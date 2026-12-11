@@ -18,6 +18,25 @@ fn tooltip_angles_are_measured_from_the_ucs_x_axis() {
     assert!((0..360).contains(&tooltip_angle(o, o, f64::NAN)));
 }
 
+/// The circle marking a factor of 1 at SCALE's factor prompt (after reLative) lies at the unit
+/// radius about the base point on screen, and is left out when it would be too small to see or too
+/// large to draw.
+#[test]
+fn the_unit_circle_is_drawn_at_the_unit_radius() {
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+    let xf = Xf { rect, center: Vec2::new(5.0, 0.0), scale: 10.0, twist: 0.3 };
+    let base = Vec2::new(2.0, 1.0);
+    let pts = unit_circle(&xf, base, 7.0).expect("a circle 70 points across");
+    let c = xf.to_screen(base);
+    assert!(pts.iter().all(|p| (p.distance(c) - 70.0).abs() < 0.01), "{pts:?}");
+    // Each chord stays close to the circle at a large radius too: its midpoint within a point.
+    let big = unit_circle(&xf, base, 50_000.0).expect("a circle 500 000 points across");
+    let mid = big[0].lerp(big[1], 0.5);
+    assert!((mid.distance(c) - 500_000.0).abs() < 1.0, "{}", mid.distance(c));
+    assert_eq!(unit_circle(&xf, base, 0.1), None, "1 point across");
+    assert_eq!(unit_circle(&xf, base, 1.0e6), None, "10 million points across");
+}
+
 fn list(handles: &[u64]) -> DisplayList {
     let prim =
         |h| DPrim { handle: Handle(h), color: Rgb(255, 255, 255), aci7: true, lw: 0.0, transparency: 0, kind: Kind::Polyline, start: 0, len: 0 };
@@ -26,6 +45,33 @@ fn list(handles: &[u64]) -> DisplayList {
 
 fn hs(v: &[u64]) -> Vec<Handle> {
     v.iter().map(|&h| Handle(h)).collect()
+}
+
+/// Zooming an unlocked viewport (no new revision) changes its scale: the faded other scales
+/// of the selection are built again.
+#[test]
+fn anno_others_follow_a_viewport_zoom() {
+    use serde_json::json;
+    let mut s = cadcraft_engine::Session::new();
+    s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true })).unwrap();
+    let r = s.execute("text", &json!({ "at": [0, 0], "text": "NOTE", "height": 0.25 })).unwrap();
+    let h = r["handle"].as_str().unwrap().to_string();
+    s.execute("objectscale", &json!({ "handles": [h], "add": "1:50" })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let vp = s.execute("mview", &json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+    let vh = vp["viewports"][0].as_str().unwrap().to_string();
+    s.execute("viewport.set", &json!({ "handle": vh, "scale": "1:50", "center": [0, 0] })).unwrap();
+    s.execute("mspace", &json!({ "handle": vh })).unwrap();
+    s.execute("select", &json!({ "handles": [h] })).unwrap();
+    let sel = s.selection();
+    let mut others = AnnoOthers::default();
+    others.update(&s, &sel, 1.0);
+    let before = others.key;
+    let v = s.state().unwrap().view();
+    s.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { height: v.height / 50.0, ..v });
+    assert!((s.anno_view().unwrap() - 1.0).abs() < 1e-9, "{:?}", s.anno_view());
+    others.update(&s, &sel, 1.0);
+    assert_ne!(others.key, before);
 }
 
 /// A dragged object keeps its transparency in the GPU preview when TRANSPARENCYDISPLAY is
@@ -184,6 +230,7 @@ fn wheel_zoom_reads_every_notch_of_the_frame() {
 #[test]
 fn a_wheel_notch_zooms_whole_in_its_own_frame() {
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     let o = ctx.options(|o| o.input_options);
     let input = egui::RawInput { events: vec![wheel(egui::MouseWheelUnit::Line, 1.0, egui::Modifiers::NONE)], ..Default::default() };
     let mut seen = (0.0, 0.0);
@@ -199,6 +246,11 @@ fn a_wheel_notch_zooms_whole_in_its_own_frame() {
 
 /// The text painted by one frame of the app at `pointer`.
 pub(crate) fn painted_text(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2) -> String {
+    painted_text_with(app, ctx, pointer, egui::Modifiers::NONE)
+}
+
+/// The text painted by one frame at `pointer`, with `modifiers` held (as egui reports them).
+fn painted_text_with(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2, modifiers: egui::Modifiers) -> String {
     fn collect(shape: &Shape, text: &mut String) {
         match shape {
             Shape::Text(s) => {
@@ -211,7 +263,7 @@ pub(crate) fn painted_text(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2)
     }
     let raw = egui::RawInput {
         screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))),
-        events: vec![egui::Event::PointerMoved(pointer)],
+        events: vec![egui::Event::ModifiersChanged(modifiers), egui::Event::PointerMoved(pointer)],
         ..Default::default()
     };
     let mut out = ctx.run_ui(raw, |ui| {
@@ -231,6 +283,7 @@ fn dynamic_input_distance_follows_the_drawing_units() {
     let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
     app.session.execute("units", &serde_json::json!({"lunits": 4, "luprec": 4})).unwrap();
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     painted_text(&mut app, &ctx, pos2(700.0, 450.0));
     app.session.cmdline("line").unwrap();
     app.session.input(Input::Point(Vec2::ZERO)).unwrap();
@@ -275,6 +328,7 @@ fn cursor_shows_pickbox_only_at_command_object_selection_prompts() {
     let at = pos2(400.0, 300.0);
     let paint = |app: &CadApp| {
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
             let painter = ui.painter_at(rect);
             let picking = app.session.picking_objects() && app.session.pending_window.is_none();
@@ -444,6 +498,37 @@ fn the_viewport_highlight_leaves_out_objects_the_viewport_does_not_draw() {
     assert_eq!(outlined(&app, &mut highlight, both), both);
 }
 
+/// The highlight of a block reference inside the active viewport shows the parts that viewport
+/// draws: not its part on a layer frozen there, which the other viewport's highlight shows.
+#[test]
+fn the_viewport_highlight_of_a_reference_leaves_out_the_parts_the_viewport_does_not_draw() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    for y in [0, 30] {
+        app.run("line", serde_json::json!({ "points": [[0, y], [100, y]] })).unwrap();
+    }
+    let lines = app.session.doc().unwrap().model.handles();
+    let (a, b) = viewports_freezing_hidden(&mut app);
+    // Inside a viewport the block's reference is made in model space, where the lines are.
+    app.session.execute("mspace", &serde_json::json!({ "handle": b })).unwrap();
+    app.session.execute("properties.set", &serde_json::json!({ "handles": [lines[1].hex()], "layer": "Hidden" })).unwrap();
+    let parts: Vec<String> = lines.iter().map(|h| h.hex()).collect();
+    let made = app.session.execute("block", &serde_json::json!({ "name": "B", "base": [0, 0], "handles": parts })).unwrap();
+    let reference = Handle::parse_hex(made["insert"].as_str().unwrap()).unwrap();
+    assert_eq!(app.session.doc().unwrap().model.handles(), [reference], "the reference must be the one object in model space");
+    /// The heights at which `highlight` draws something for the reference.
+    fn heights(app: &CadApp, highlight: &mut VpHighlight, reference: Handle) -> Vec<f64> {
+        highlight.update(app.session.state().unwrap(), &[reference], 10.0);
+        let mut ys: Vec<f64> = highlight.list.prims.iter().map(|p| highlight.list.points(p)[0].y).collect();
+        ys.sort_by(f64::total_cmp);
+        ys
+    }
+    let mut highlight = VpHighlight::default();
+    app.session.execute("mspace", &serde_json::json!({ "handle": b })).unwrap();
+    assert_eq!(heights(&app, &mut highlight, reference), [0.0, 30.0], "this viewport draws both parts");
+    app.session.execute("mspace", &serde_json::json!({ "handle": a })).unwrap();
+    assert_eq!(heights(&app, &mut highlight, reference), [0.0], "a part the viewport does not draw was highlighted");
+}
+
 /// Selection cycling's badge beside a resting pointer follows the layers frozen in the active
 /// viewport: over two overlapping lines it shows while the viewport draws both, goes when the
 /// layer of one of them is frozen there, and comes back when the layer is thawed.
@@ -459,6 +544,7 @@ fn the_cycling_badge_follows_the_frozen_layers_under_a_resting_pointer() {
     app.session.execute("setvar", &serde_json::json!({ "name": "SELECTIONCYCLING", "value": 1 })).unwrap();
     app.session.execute("mspace", &serde_json::json!({ "handle": b })).unwrap();
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     /// Whether the badge shows after a frame with the pointer resting on the two lines.
     fn badge(app: &mut CadApp, ctx: &egui::Context) -> bool {
         let (at, on_lines) = (Some(Pos2::new(200.0, 150.0)), Some(Vec2::new(50.0, 0.0)));
@@ -483,6 +569,7 @@ fn trim_highlights_the_piece_a_click_removes_once_per_cursor_position() {
     }
     app.session.zoom_extents().unwrap();
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     painted_text(&mut app, &ctx, pos2(700.0, 450.0));
     app.session.cmdline("trim").unwrap();
     let at = app.canvas.xf.unwrap().to_screen(Vec2::new(5.0, 0.0));
@@ -509,6 +596,7 @@ fn a_fence_point_taken_back_with_undo_updates_the_highlight_at_once() {
     }
     app.session.zoom_extents().unwrap();
     let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
     painted_text(&mut app, &ctx, pos2(700.0, 450.0));
     for answer in ["trim", "f", "5,-4", "5,1.5"] {
         app.session.cmdline(answer).unwrap();
@@ -530,4 +618,73 @@ fn a_fence_point_taken_back_with_undo_updates_the_highlight_at_once() {
     let below = app.canvas.xf.unwrap().to_screen(Vec2::new(6.0, -4.5));
     painted_text(&mut app, &ctx, below);
     assert!(app.canvas.hover_part.list.as_ref().is_none_or(|l| l.prims.is_empty()), "nothing is crossed");
+}
+/// #1118: at TRIM's Crossing stage the prompt does not change with Shift, so holding Shift flips
+/// the cached highlight to the opposite edit and back only through the `session.shift_down` cache bit.
+/// The cursor stays fixed; only `shift_down` changes across the frames below.
+#[test]
+fn trim_shift_flips_the_cached_crossing_highlight_with_a_steady_prompt() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    for points in [[[4, -5], [4, 5]], [[10, -5], [10, 5]], [[0, 0], [8, 0]]] {
+        app.run("line", serde_json::json!({ "points": points })).unwrap();
+    }
+    app.session.zoom_extents().unwrap();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    app.session.cmdline("trim").unwrap();
+    app.session.input(Input::Keyword("Crossing".into())).unwrap();
+    app.session.input(Input::Point(Vec2::new(4.5, -1.0))).unwrap();
+    let cursor = app.canvas.xf.unwrap().to_screen(Vec2::new(6.0, 1.0));
+    painted_text(&mut app, &ctx, cursor);
+    let prompt = app.session.prompt_text();
+    assert_eq!(prompt, "TRIM Specify opposite corner:", "the Crossing prompt is steady under Shift");
+    let part = app.canvas.hover_part.list.as_ref().expect("a part of the line is highlighted");
+    assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "the piece a click removes: {:?}", part.bounds);
+    let (hover, cursor, scale) = (app.canvas.hover, app.canvas.cursor, app.canvas.xf.unwrap().scale);
+    let computed = app.canvas.hover_part.list_gen;
+    app.session.shift_down = true;
+    app.canvas.hover_part.update(&app.session, hover, cursor, scale);
+    assert_eq!(app.session.prompt_text(), prompt, "the prompt is unchanged by Shift at Crossing");
+    assert_ne!(app.canvas.hover_part.list_gen, computed, "shift recomputes the highlight at a resting cursor");
+    let part = app.canvas.hover_part.list.as_ref().expect("the opposite part is highlighted");
+    assert!((part.bounds.min.x - 8.0).abs() < 1e-6 && (part.bounds.max.x - 10.0).abs() < 1e-6, "the stretch a shift-click adds: {:?}", part.bounds);
+    let flipped = app.canvas.hover_part.list_gen;
+    app.session.shift_down = false;
+    app.canvas.hover_part.update(&app.session, hover, cursor, scale);
+    assert_eq!(app.session.prompt_text(), prompt, "releasing Shift keeps the Crossing prompt");
+    assert_ne!(app.canvas.hover_part.list_gen, flipped, "releasing shift recomputes it again");
+    let part = app.canvas.hover_part.list.as_ref().expect("the original part is highlighted");
+    assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "back to the trim piece: {:?}", part.bounds);
+}
+/// #1118: pressing and releasing Shift through the UI (an `egui::Event::ModifiersChanged`
+/// in the frame's events) flips the TRIM rollover preview to the opposite edit and back, at a resting
+/// cursor: `canvas.rs` reads `p.mods.shift` into `session.shift_down`.
+#[test]
+fn shift_modifier_at_rest_flips_the_rollover_preview_through_the_canvas() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    for points in [[[4, -5], [4, 5]], [[10, -5], [10, 5]], [[0, 0], [8, 0]]] {
+        app.run("line", serde_json::json!({ "points": points })).unwrap();
+    }
+    app.session.zoom_extents().unwrap();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    painted_text(&mut app, &ctx, pos2(700.0, 450.0));
+    app.session.cmdline("trim").unwrap();
+    let cursor = app.canvas.xf.unwrap().to_screen(Vec2::new(6.0, 0.0));
+
+    painted_text_with(&mut app, &ctx, cursor, egui::Modifiers::NONE);
+    assert!(!app.session.shift_down, "no modifier held: shift is up");
+    let part = app.canvas.hover_part.list.as_ref().expect("a part of the line is highlighted");
+    assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "the piece a click removes: {:?}", part.bounds);
+
+    painted_text_with(&mut app, &ctx, cursor, egui::Modifiers::SHIFT);
+    assert!(app.session.shift_down, "shift held through the canvas reaches the session");
+    let part = app.canvas.hover_part.list.as_ref().expect("the opposite part is highlighted");
+    assert!((part.bounds.min.x - 8.0).abs() < 1e-6 && (part.bounds.max.x - 10.0).abs() < 1e-6, "the stretch a shift-click adds: {:?}", part.bounds);
+
+    painted_text_with(&mut app, &ctx, cursor, egui::Modifiers::NONE);
+    assert!(!app.session.shift_down, "shift released: shift is up again");
+    let part = app.canvas.hover_part.list.as_ref().expect("the original part is highlighted");
+    assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "back to the trim piece: {:?}", part.bounds);
 }

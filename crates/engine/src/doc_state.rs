@@ -28,6 +28,13 @@ pub struct DocState {
     pub title: String,
     pub saved: Arc<Drawing>,
     pub revision: u64,
+    /// How many times the names AutoLISP gave this drawing's INSERTs' ATTRIBs and SEQENDs ended all
+    /// at once (#1660): another state of the drawing was shown (Undo, Redo, opening or closing the
+    /// Block Editor, a change taken back, or a command putting an earlier drawing back through
+    /// [`DocState::restore_drawing`]), or attribute sets were rebuilt in place (ATTSYNC,
+    /// -BLOCKREPLACE). A name given before names nothing after one of these, never another
+    /// record.
+    pub(crate) names_epoch: u64,
     pub space: Space,
     /// Tiled model viewports (VPORTS).
     pub tiles: ModelTiles,
@@ -41,6 +48,9 @@ pub struct DocState {
     /// The Block Editor (BEDIT), when it is open: `doc` is then the editor's drawing, and the
     /// drawing itself waits in it ([`DocState::drawing`]).
     pub block_edit: Option<blockedit::BlockEdit>,
+    /// What the drawing's file held when it was read or last saved here: a save over it checks
+    /// that nobody else wrote it in between ([`crate::disk_stamp`]).
+    pub disk: Option<crate::disk_stamp::DiskStamp>,
     /// The user was told that the current UCS is tilted ([`Session::note_tilted_ucs`]).
     pub ucs_tilted_noted: bool,
     /// What the last erase removed, for OOPS.
@@ -48,6 +58,11 @@ pub struct DocState {
     /// The fonts missing on Windows that a save last named: the next save names them again only
     /// when they change.
     pub(crate) fonts_noted: String,
+    /// The files the user linked with DATALINK since the drawing was opened, as the file system
+    /// resolves them, each with when it was last chosen (a larger number is later):
+    /// DATALINKUPDATE reads these also outside the drawing's folder ([`crate::doc_path`]). Kept
+    /// with the open drawing only, never saved.
+    pub(crate) chosen_links: std::collections::HashMap<std::path::PathBuf, u64>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -66,6 +81,7 @@ impl DocState {
             path,
             title: title.into(),
             revision: 1,
+            names_epoch: 0,
             space: Space::Model,
             tiles: ModelTiles::default(),
             mspace: None,
@@ -74,9 +90,11 @@ impl DocState {
             uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             binary_dxf: false,
             block_edit: None,
+            disk: None,
             ucs_tilted_noted: false,
             erased: Default::default(),
             fonts_noted: String::new(),
+            chosen_links: Default::default(),
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
@@ -91,7 +109,25 @@ impl DocState {
         self.follow_layout(&cur.doc);
         self.reconcile_untiled_twist();
         self.revision += 1;
+        self.expire_names();
         cur
+    }
+    /// Names given to records without handles (an INSERT's ATTRIBs and SEQEND) stop holding: the
+    /// records of the drawing they were given for may be gone or replaced. They are never given
+    /// to another record, so a routine's stale name names nothing (`nil`) rather than something
+    /// else.
+    pub(crate) fn expire_names(&mut self) {
+        self.names_epoch = self.names_epoch.wrapping_add(1);
+    }
+    /// Show `doc` again. It is a drawing this document already showed, so its handle seed can
+    /// give the next object a handle a removed one had. Names of INSERT records end, as they do
+    /// for Undo. The same drawing already on show is left as it is: nothing was given out again.
+    pub(crate) fn restore_drawing(&mut self, doc: Arc<Drawing>) {
+        if Arc::ptr_eq(&self.doc, &doc) {
+            return;
+        }
+        self.doc = doc;
+        self.expire_names();
     }
     /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current
     /// layout no longer exists, follow it to its other name when it was renamed (same tab order,
@@ -138,6 +174,12 @@ impl DocState {
             cadcraft_doc::EntityKind::Viewport(v) if v.height > 1e-12 && v.view_height > 1e-12 => Some((h, v)),
             _ => None,
         }
+    }
+    /// The annotation scale model space is edited at in the active MSPACE viewport: the
+    /// viewport's scale (drawing units per paper unit, as the renderer draws it there); `None`
+    /// outside one (the current annotation scale applies).
+    pub fn anno_view(&self) -> Option<f64> {
+        self.active_viewport().map(|(_, v)| v.view_height / v.height).filter(|f| f.is_finite() && *f > 0.0)
     }
     /// The layers frozen in the active MSPACE viewport (VPLAYER, "VP Freeze"): that viewport does
     /// not draw their objects, so picks, selections and grips made through it leave them out.

@@ -105,13 +105,17 @@ impl CadApp {
             }
             (Choice::SaveAnyway, Some(i)) => {
                 self.activate_doc(i);
+                let path = loss.path.clone();
                 self.save_loss_accepted = Some(loss);
-                let _ = self.run("qsave", json!({}));
+                // A file another program changed meanwhile is asked about next.
+                if !self.hold_changed_save(&path, crate::save_changed::Save::Qsave) {
+                    let _ = self.run("qsave", json!({}));
+                }
             }
         }
     }
 
-    fn activate_doc(&mut self, i: usize) {
+    pub(crate) fn activate_doc(&mut self, i: usize) {
         if self.session.active != i {
             let _ = self.run("document.switch", json!({ "index": i }));
         }
@@ -192,7 +196,7 @@ pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
                 choice = Some(Choice::SaveAnyway);
             }
         });
-        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+        if crate::framework::escape_pressed(ui.ctx()) {
             choice = Some(Choice::Cancel);
         }
     });

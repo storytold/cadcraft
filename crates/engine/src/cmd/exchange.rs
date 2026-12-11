@@ -35,15 +35,15 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("import", "Import...", run_import)
             .menu(&["File", "Import..."])
             .alias(&["imp"])
-            .params("{path | data: base64, name?: \"x.dwg\"} (DXF or DWG; PDF pages can be imported too), at?: [x,y] (default 0,0), scale?: (default 1) → {imported, handles, layers, styles, blocks}"),
+            .params("{path | data: base64, name?: \"x.dwg\"} (DXF or DWG; PDF pages can be imported too), at?: [x,y] (default 0,0), scale?: (default 1) → {imported, handles, layers, styles, blocks, zoomed: whether the view moved to the imported objects, which it does only when none of their boxes is in view}"),
         CommandSpec::new("pdfimport", "Import PDF...", run_pdfimport)
             .menu(&["File", "Import PDF..."])
             .alias(&["pdfi"])
-            .params("{path | data: base64, name?: \"x.pdf\", page?: 1.. (default 1), password?, at?: [x,y] (default 0,0), scale?: (default 1), text?: true, fills?: true, lineweights?: true} → {imported, handles, layers, pages, page, warnings?}: vector paths, fills and supported text become editable objects; raster images and other unsupported content are reported. A scanned PDF has no editable vector content"),
+            .params("{path | data: base64, name?: \"x.pdf\", page?: 1.. (default 1), password?, at?: [x,y] (default 0,0), scale?: (default 1), text?: true, fills?: true, lineweights?: true} → {imported, handles, layers, pages, page, warnings?, zoomed}: vector paths, fills and supported text become editable objects; raster images and other unsupported content are reported. A scanned PDF has no editable vector content"),
         CommandSpec::new("export", "Export...", run_export)
             .menu(&["File", "Export..."])
             .alias(&["exp"])
-            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension)} → {format, bytes, path? | data}")
+            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
             .noundo(),
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
@@ -57,7 +57,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("pdfbook", "Sheet Books to PDF...", run_pdfbook)
             .menu(&["File", "Sheet Books to PDF..."])
             .alias(&["printpdf", "pdfb"])
-            .params("{path?: \"DIR/NAME^NAME2.pdf\" (default: the drawing's file; a `^` splits the name into one book name per row of frames; else returns base64 `data` per book), names?: [book names], frameHeight?: mm (default 297), unit?: mm per drawing unit (default 1)} → {books: [{name, pages, bytes, path? | data}], skipped}: closed polylines of the frame height in model space are sheet frames; each row (same lower edge, bottom to top) is one PDF, its frames left to right one page each on the paper (ISO A-series, either orientation) they match")
+            .params("{path?: \"DIR/NAME^NAME2.pdf\" (default: the drawing's file; a `^` splits the name into one book name per row of frames; else returns base64 `data` per book), names?: [book names], frameHeight?: mm (default 297), unit?: mm per drawing unit (default 1)} → {books: [{name, pages, bytes, path? | data}], skipped}: closed polylines of the frame height in model space are sheet frames; each row (same lower edge, bottom to top) is one PDF, its frames left to right one page each on the paper (any standard size — ISO, JIS, ANSI — either orientation) they match")
             .noundo(),
         CommandSpec::new("attach", "Attach", |s, p| match str_param(p, "path").map(extension) {
             Some(e) if super::image::is_image_ext(&e) => super::image::run_imageattach(s, p),
@@ -123,7 +123,23 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("export", "`format` must be dxf, dwg, svg, png or pdf (or give a `path` with one of those extensions)"));
     }
     let file = format!("export.{format}");
-    let bytes = (hooks.write)(s.doc()?, &file).map_err(|e| bad("export", e))?;
+    // DXF and DWG take SAVEAS's version and binary options; the drawing keeps its own version and
+    // name (an export is not a save).
+    let opts = super::file::save_options("export", p)?;
+    let drawing_format = matches!(format.as_str(), "dxf" | "dwg");
+    if opts.version.is_some() && !drawing_format {
+        return Err(bad("export", "`version` applies to DXF and DWG files only"));
+    }
+    if opts.binary && format != "dxf" {
+        return Err(bad("export", "`binary` applies to DXF files only"));
+    }
+    let (bytes, notes) = if opts.version.is_some() || opts.binary {
+        let w =
+            super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
+        (w(s.doc()?, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
+    } else {
+        super::file::write_noted(hooks, s.doc()?, &file).map_err(|e| bad("export", e))?
+    };
     let folder = path.and_then(super::file::new_folder);
     let mut r = match path {
         Some(path) => {
@@ -132,8 +148,12 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         }
         None => json!({ "data": base64_encode(&bytes), "format": format, "bytes": bytes.len() }),
     };
+    if let (Some(v), Some(o)) = (opts.version, r.as_object_mut()) {
+        o.insert("version".into(), json!(v.year()));
+    }
     super::file::report_new_folder(s, &mut r, folder);
-    super::file::report_loss(s, &mut r, &file);
+    super::file::report_loss(s, &mut r, &file, opts.version);
+    super::file::report_notes(s, &mut r, notes);
     Ok(r)
 }
 
@@ -326,8 +346,19 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         }
     }
     s.set_selection(handles.clone());
+    // The objects as ZOOM Extents counts them: none on a frozen layer.
+    let d = s.doc()?;
+    let mut cache = cadcraft_doc::BlockBoundsCache::default();
+    let boxes: Vec<Bounds2> = handles
+        .iter()
+        .filter_map(|h| d.entity(*h))
+        .filter(|e| d.in_extents(e))
+        .map(|e| cadcraft_doc::extent_bounds_cached(d, e, &mut cache))
+        .collect();
+    let zoomed = super::view::bring_into_view(s, &boxes)?;
     Ok(json!({
         "imported": handles.len(),
+        "zoomed": zoomed,
         "handles": handles.iter().map(|h| h.hex()).collect::<Vec<_>>(),
         "layers": layers,
         "styles": styles,
@@ -572,7 +603,8 @@ struct Frame {
     landscape: bool,
 }
 
-/// The ISO/ANSI paper a frame of `w` x `h` mm fits (either orientation), and whether it is landscape.
+/// The standard paper (ISO, JIS or ANSI) a frame of `w` x `h` mm fits (either orientation), and whether
+/// it is landscape.
 fn paper_for(w: f64, h: f64) -> Option<(&'static str, bool)> {
     cadcraft_render::PAPER_SIZES.iter().find_map(|p| {
         let (pw, ph) = (p.width_mm, p.height_mm);
@@ -638,7 +670,7 @@ fn run_pdfbook(s: &mut Session, p: &Value) -> Result<Value> {
     if books.is_empty() {
         return Err(bad("pdfbook", format!("no closed polylines {frame_height} mm high (sheet frames) in model space")));
     }
-    let target = str_param(p, "path").map(str::to_string).or_else(|| s.state().ok().and_then(|st| st.path.clone()));
+    let target = str_param(p, "path").map(str::to_string).or_else(|| s.try_state().and_then(|st| st.path.clone()));
     let pb = target.as_deref().map(std::path::Path::new);
     let dir = pb.and_then(std::path::Path::parent).map(std::path::Path::to_path_buf).unwrap_or_default();
     let stem = pb
@@ -855,13 +887,163 @@ mod tests {
         };
         assert_eq!((radius("PART"), radius("NEW"), radius("*U1"), radius("*U2")), (5.0, 2.0, 6.0, 3.0));
         assert_eq!(s.selection().len(), 4);
-        s.execute("undo", &json!({})).ok();
+        s.execute("undo", &json!({})).unwrap();
 
         // The JSON form checks its parameters before reading anything.
         our_hooks();
         for p in [json!({}), json!({ "data": "%%" }), json!({ "data": "", "scale": 0 }), json!({ "data": "", "at": "x" })] {
             assert!(s.execute("import", &p).is_err(), "{p}");
         }
+    }
+
+    /// IMPORT keeps the source's coordinates, so a drawing far from the view landed off screen
+    /// and left the canvas blank, with no sign of what was added (#2174). The view now moves to
+    /// the imported objects when none of them is in view, and stays when some of them are.
+    #[test]
+    fn import_brings_its_objects_into_view_when_none_of_them_is_in_it() {
+        let from = |a: (f64, f64), b: (f64, f64)| {
+            let mut src = Drawing::new_imperial();
+            src.add(&Space::Model, Common::default(), line(a, b)).unwrap();
+            src
+        };
+        let start = |twist: f64| {
+            let mut s = session();
+            s.viewport_px = (1500.0, 1000.0);
+            s.state_mut().unwrap().set_view_quiet(crate::View { center: Vec2::new(50.0, 25.0), height: 60.0, twist });
+            s
+        };
+        // Whether the view shows all of box `b`: both as they sit on the screen, turned by the
+        // view's twist, the view over the 3:2 drawing area above.
+        let shows = |s: &Session, b: Bounds2| {
+            let v = s.state().unwrap().view();
+            let c = v.center.rotate(v.twist);
+            let half = Vec2::new(v.height * 1.5, v.height) * 0.5;
+            Bounds2::new(c - half, c + half).contains_box(&Bounds2::from_points(b.corners().map(|p| p.rotate(v.twist))))
+        };
+
+        // Far from the view: the view moves to show all of it.
+        let mut s = start(0.0);
+        let far = Bounds2::new(Vec2::new(-3280.0, 6950.0), Vec2::new(-3215.0, 6963.0));
+        let r = import_drawing(&mut s, &from((-3280.0, 6950.0), (-3215.0, 6963.0)), Vec2::ZERO, 1.0, "far.dxf").unwrap();
+        assert_eq!(r["zoomed"], true);
+        assert!(shows(&s, far), "the view {:?} shows {far:?}", s.state().unwrap().view());
+
+        // Partly in view already: the view stays.
+        let mut s = start(0.0);
+        let before = s.state().unwrap().view();
+        let r = import_drawing(&mut s, &from((90.0, 0.0), (900.0, 0.0)), Vec2::ZERO, 1.0, "near.dxf").unwrap();
+        assert_eq!((r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(false), before));
+
+        // In view only as a turned view sees it: 35 above the centre is past the top of the
+        // plain view (30 up), but a quarter turn lays it across, within 45 of the centre.
+        let mut s = start(std::f64::consts::FRAC_PI_2);
+        let before = s.state().unwrap().view();
+        let r = import_drawing(&mut s, &from((50.0, 60.0), (50.0, 62.0)), Vec2::ZERO, 1.0, "turned.dxf").unwrap();
+        assert_eq!((r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(false), before));
+
+        // Out of view as a turned view sees it: a line across, 75 below the centre, which the
+        // quarter turn stands upright 75 to the side, past the 45 the view reaches. Taken
+        // unturned, its length of 100 would reach into the view.
+        let mut s = start(std::f64::consts::FRAC_PI_2);
+        let r = import_drawing(&mut s, &from((0.0, -50.0), (100.0, -50.0)), Vec2::ZERO, 1.0, "across.dxf").unwrap();
+        let across = Bounds2::new(Vec2::new(0.0, -50.0), Vec2::new(100.0, -50.0));
+        assert_eq!(r["zoomed"], true);
+        assert!(shows(&s, across), "the view {:?} shows {across:?}", s.state().unwrap().view());
+
+        // One object on each side of the view: together their box covers it, but neither is in
+        // it, so the view moves to show both.
+        let mut s = start(0.0);
+        let mut src = from((-1000.0, -1000.0), (-990.0, -990.0));
+        src.add(&Space::Model, Common::default(), line((1000.0, 1000.0), (1010.0, 1010.0))).unwrap();
+        let r = import_drawing(&mut s, &src, Vec2::ZERO, 1.0, "apart.dxf").unwrap();
+        let both = Bounds2::new(Vec2::new(-1000.0, -1000.0), Vec2::new(1010.0, 1010.0));
+        assert_eq!(r["zoomed"], true);
+        assert!(shows(&s, both), "the view {:?} shows {both:?}", s.state().unwrap().view());
+
+        // A lone point far away, which has no size to fit, is centred at the same zoom.
+        let mut s = start(0.0);
+        let before = s.state().unwrap().view();
+        let mut src = Drawing::new_imperial();
+        let at = Vec2::new(-3000.0, 7000.0);
+        let point = cadcraft_doc::Point { p: Vec3::new(at.x, at.y, 0.0), angle: 0.0 };
+        src.add(&Space::Model, Common::default(), EntityKind::Point(point)).unwrap();
+        let r = import_drawing(&mut s, &src, Vec2::ZERO, 1.0, "point.dxf").unwrap();
+        let v = s.state().unwrap().view();
+        assert_eq!((r["zoomed"].as_bool(), v.center, v.height), (Some(true), at, before.height));
+
+        // Objects on a frozen layer are not drawn, and ZOOM Extents leaves them out: the view
+        // does not move to them.
+        let mut s = start(0.0);
+        let before = s.state().unwrap().view();
+        let mut src = Drawing::new_imperial();
+        let mut frozen = cadcraft_doc::Layer::new("FROZEN");
+        frozen.frozen = true;
+        src.layers.push(frozen);
+        let on_frozen = Common { layer: "FROZEN".into(), ..Common::default() };
+        src.add(&Space::Model, on_frozen, line((-3280.0, 6950.0), (-3215.0, 6963.0))).unwrap();
+        let r = import_drawing(&mut s, &src, Vec2::ZERO, 1.0, "frozen.dxf").unwrap();
+        assert_eq!((r["imported"].as_u64(), r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(1), Some(false), before));
+
+        // Objects out to the limits of a number, which no view can hold with a margin around
+        // them, leave the view where it was, and the result says so.
+        let mut s = start(0.0);
+        let before = s.state().unwrap().view();
+        let r = import_drawing(&mut s, &from((-f64::MAX, 1e300), (f64::MAX, 1e300)), Vec2::ZERO, 1.0, "huge.dxf").unwrap();
+        assert_eq!((r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(false), before));
+        // The same in a view turned an eighth of a turn, and objects whose box with its margin
+        // still fits in a number but whose corners, turned, don't: turning loses corners to the
+        // overflow, and what is left is not the objects' box (review of #3792).
+        let turned = [((-f64::MAX, 1e300), (f64::MAX, 1e300)), ((1.2e308, 1.3e308), (1.3e308, 1.3e308))].map(|(a, b)| {
+            let mut s = start(std::f64::consts::FRAC_PI_4);
+            let before = s.state().unwrap().view();
+            let r = import_drawing(&mut s, &from(a, b), Vec2::ZERO, 1.0, "huge.dxf").unwrap();
+            (r["zoomed"].as_bool(), s.state().unwrap().view() == before)
+        });
+        assert_eq!(turned, [(Some(false), true); 2]);
+        // Objects whose box fits, on a canvas so narrow (1 pixel wide, 1000 high) that the view
+        // holding their width would be taller than any number: the view is refused, stays, and
+        // the result says so.
+        let mut s = start(0.0);
+        s.viewport_px = (1.0, 1000.0);
+        let before = s.state().unwrap().view();
+        let r = import_drawing(&mut s, &from((1e306, 0.0), (2e306, 0.0)), Vec2::ZERO, 1.0, "wide.dxf").unwrap();
+        assert_eq!((r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(false), before));
+
+        // Through a layout viewport the view is the viewport's, which is part of the drawing.
+        let mut s = start(0.0);
+        s.execute("layout.new", &json!({ "name": "L" })).unwrap();
+        s.execute("layout.set", &json!({ "name": "L" })).unwrap();
+        s.execute("mspace", &json!({})).unwrap();
+        let before = s.state().unwrap().view();
+        let r = import_drawing(&mut s, &from((-3280.0, 6950.0), (-3215.0, 6963.0)), Vec2::ZERO, 1.0, "far.dxf").unwrap();
+        assert_eq!((r["zoomed"].as_bool(), s.state().unwrap().view()), (Some(false), before));
+    }
+
+    /// A view turned an eighth of a turn covers a diamond of the world. A box beside the diamond
+    /// can still overlap the square that encloses the diamond, so judging by that square left such
+    /// an import off screen (review of #3792).
+    #[test]
+    fn import_beside_a_turned_view_is_brought_into_view() {
+        // A square view of height 2 centred on (10, 5); the line's ends are given from that centre.
+        let import = |a: (f64, f64), b: (f64, f64)| {
+            let mut s = session();
+            s.viewport_px = (1000.0, 1000.0);
+            let v = crate::View { center: Vec2::new(10.0, 5.0), height: 2.0, twist: std::f64::consts::FRAC_PI_4 };
+            s.state_mut().unwrap().set_view_quiet(v);
+            let mut src = Drawing::new_imperial();
+            src.add(&Space::Model, Common::default(), line((a.0 + 10.0, a.1 + 5.0), (b.0 + 10.0, b.1 + 5.0))).unwrap();
+            let r = import_drawing(&mut s, &src, Vec2::ZERO, 1.0, "turned.dxf").unwrap();
+            (r["zoomed"].as_bool(), s.state().unwrap().view() != v)
+        };
+        // From its centre the view shows |x| + |y| <= 1.41 of the world, so it reaches x = 1.41
+        // at most. A box from x = 1.6 is beside it, though the turned box's own enclosure on the
+        // screen overlaps the view.
+        assert_eq!(import((1.6, -1.0), (3.0, 1.0)), (Some(true), true));
+        // A box from x = 1.2 holds (1.2, 0), inside the view near its corner: the view stays.
+        assert_eq!(import((1.2, -0.2), (2.5, 0.2)), (Some(false), false));
+        // A line across from (0, 1.2), inside the view: on the screen it runs up at an eighth of
+        // a turn, and only its box turned with it there reaches the view.
+        assert_eq!(import((0.0, 1.2), (3.0, 1.2)), (Some(false), false));
     }
 
     #[test]
@@ -877,6 +1059,17 @@ mod tests {
         let r = s.execute("preview", &json!({ "layout": "layout1", "paper": "A4", "landscape": true, "width": 600 })).unwrap();
         assert_eq!((r["layout"].as_str(), r["width"].as_u64(), r["height"].as_u64()), (Some("Layout1"), Some(600), Some(424)));
         assert_eq!(r["paper"], "ISO A4 (210.00 x 297.00 MM)");
+        // The bare B5 is the ISO size it always was; the JIS sheet needs its explicit name, and the
+        // Japanese postcards resolve by their names and their Japanese spelling.
+        let r = s.execute("preview", &json!({ "layout": "layout1", "paper": "B5", "landscape": false, "width": 400 })).unwrap();
+        assert_eq!(r["paper"], "ISO B5 (176.00 x 250.00 MM)");
+        assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(400), Some(568)));
+        let r = s.execute("preview", &json!({ "layout": "layout1", "paper": "B5 (JIS)", "landscape": false, "width": 400 })).unwrap();
+        assert_eq!(r["paper"], "JIS B5 (182.00 x 257.00 MM)");
+        assert_eq!((r["width"].as_u64(), r["height"].as_u64()), (Some(400), Some(565)));
+        let r = s.execute("preview", &json!({ "layout": "layout1", "paper": "はがき", "landscape": false, "width": 200 })).unwrap();
+        assert_eq!(r["paper"], "Japanese Postcard (100.00 x 148.00 MM)");
+        assert_eq!(r["height"], 296);
         assert!(s.execute("preview", &json!({ "layout": "Nope" })).is_err());
         assert!(s.execute("preview", &json!({ "paper": "Nope" })).is_err());
         for p in [json!({ "scale": -1, "fit": false }), json!({ "scale": 1e-300, "fit": false }), json!({ "width": -5 }), json!({ "width": 1e30 })] {

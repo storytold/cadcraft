@@ -83,6 +83,7 @@ mod hatch_pick_tests {
         let hx = app.session.execute("hatch", &json!({ "points": [[5, 5]], "pattern": "SOLID" })).unwrap()["handle"].as_str().unwrap().to_string();
         let _ = app.session.zoom_extents();
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
         let frame = |app: &mut CadApp, events: Vec<egui::Event>, time: f64| {
             app.logic(&ctx);
@@ -122,6 +123,7 @@ mod hatch_pick_tests {
         let _ = app.session.zoom_extents();
 
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         run_frame(&mut app, &ctx, Vec::new(), 0.0);
         let at = app.canvas.xf.unwrap().to_screen(Vec2::new(5.0, 0.0));
         let rbtn =
@@ -145,6 +147,7 @@ mod hatch_pick_tests {
         app.run("bedit", json!({ "name": "PART" })).unwrap();
 
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         run_frame(&mut app, &ctx, Vec::new(), 0.0);
         let at = egui::pos2(800.0, 500.0);
         let rbtn =
@@ -193,6 +196,7 @@ mod hatch_pick_tests {
         assert_eq!(app.session.last_command, None, "entering BEDIT clears last_command");
 
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         run_frame(&mut app, &ctx, Vec::new(), 0.0);
         let at = egui::pos2(800.0, 500.0);
         let rbtn =
@@ -215,6 +219,7 @@ mod hatch_pick_tests {
         let _ = app.session.zoom_extents();
 
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         run_frame(&mut app, &ctx, Vec::new(), 0.0);
         let at = app.canvas.xf.unwrap().to_screen(Vec2::new(5.0, 0.0));
         let rbtn =
@@ -223,5 +228,41 @@ mod hatch_pick_tests {
         run_frame(&mut app, &ctx, vec![rbtn(true), rbtn(false)], 0.2);
 
         assert_eq!(app.session.selection().len(), 2, "right-click expands to all members of the selectable group");
+    }
+
+    #[test]
+    fn idle_right_click_respects_repeat_modes_over_unselected_entity() {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.cmdline("circle 0,0 5");
+        assert!(!app.session.prompting());
+        assert_eq!(app.session.last_command.as_deref(), Some("circle"));
+        app.session.set_selection(Vec::new());
+        let _ = app.session.zoom_extents();
+
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        run_frame(&mut app, &ctx, Vec::new(), 0.0);
+        let at = app.canvas.xf.unwrap().to_screen(Vec2::new(5.0, 0.0));
+        let rbtn =
+            |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::default() };
+
+        // Default = repeat, Edit = menu: over an unselected circle, Default mode repeats without selecting.
+        app.run("options", json!({ "rightClickDefault": "repeat", "rightClickEdit": "menu" })).unwrap();
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)], 0.1);
+        run_frame(&mut app, &ctx, vec![rbtn(true)], 0.15);
+        run_frame(&mut app, &ctx, vec![rbtn(false)], 0.2);
+        run_frame(&mut app, &ctx, Vec::new(), 0.25);
+        assert!(app.session.selection().is_empty(), "repeat mode must not auto-select entity under pointer");
+        assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("circle"), "Default=repeat repeats CIRCLE");
+        app.session.cancel();
+
+        // Default = menu, Edit = repeat: over an unselected circle, Default mode stays menu (no auto-select flip into repeat).
+        app.run("options", json!({ "rightClickDefault": "menu", "rightClickEdit": "repeat" })).unwrap();
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)], 0.3);
+        run_frame(&mut app, &ctx, vec![rbtn(true)], 0.35);
+        run_frame(&mut app, &ctx, vec![rbtn(false)], 0.4);
+        run_frame(&mut app, &ctx, Vec::new(), 0.45);
+        assert!(app.session.selection().is_empty(), "must not auto-select when Edit mode is repeat");
+        assert!(app.session.running.is_none(), "Default=menu must open menu rather than repeating");
     }
 }

@@ -33,6 +33,7 @@ mod nightly_session;
 mod portable;
 mod process_identity;
 mod profile_root;
+mod renderer;
 #[cfg(target_os = "macos")]
 mod sheet;
 mod single_instance;
@@ -61,9 +62,6 @@ struct App {
     /// `CADCRAFT_NO_NATIVE_MENU`: the menus stay inside the window.
     #[cfg(target_os = "macos")]
     menus_in_window: bool,
-    /// The `movable` flag last set on the main window.
-    #[cfg(target_os = "macos")]
-    movable: Option<bool>,
     /// Drawings and quit requests from Finder, the Dock and `open -a` (see `apple_events`).
     #[cfg(target_os = "macos")]
     apple_events: fmv_macos_events::Inbox,
@@ -141,17 +139,18 @@ impl eframe::App for App {
         if std::mem::take(&mut self.cad.quit_requested) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
+        self.cad.close_path(ctx);
     }
-    /// Apply the desktop-theme fallback, forward raw input to `CadApp`, and capture Tab at the command line.
+    /// Apply the desktop-theme fallback, forward raw input to `CadApp`, and hand the frame's root values to the UI
+    /// runtime.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         follow_desktop(raw, self.desktop_theme.current());
         self.cad.raw_input_hook(ctx, raw);
-        cadcraft_ui_egui::cmdline::capture_tab(ctx, raw);
+        self.cad.before_input(ctx);
     }
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        cadcraft_ui_egui::framework::before_ui(ui.ctx(), &*frame);
         self.cad.guarded_ui(ui);
-        #[cfg(target_os = "macos")]
-        craft_window::title_bar::sync_movable(ui.ctx(), &mut self.movable);
     }
     /// A normal exit: the workspace is saved, and this run's autosave files are not needed (a
     /// crash leaves them for recovery).
@@ -184,6 +183,12 @@ pub fn install_io() {
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
         plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
     });
+    // The same writers, with what an image draws short of the drawing (dashed lines past the
+    // dash limit), so EXPORT, SAVEAS and PLOT can say so.
+    cadcraft_engine::cmd::file::set_noted_io(cadcraft_engine::cmd::file::NotedIo {
+        write: |d, name| cadcraft_io::write_framed_noted(d, name, None).map_err(|e| e.to_string()),
+        plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
+    });
     cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
     cadcraft_engine::cmd::file::set_write_as(|d, name, o| {
         cadcraft_io::write_with(d, name, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
@@ -194,11 +199,14 @@ pub fn install_io() {
         groups: cadcraft_io::entity_groups,
         entity: cadcraft_io::entity_from_groups,
     });
+    // ... and one record after an entity's own (an INSERT's ATTRIBs and SEQEND) for `entnext`.
+    cadcraft_engine::cmd::file::set_entity_sub_record(cadcraft_io::entity_sub_record);
     // ... and non-graphic objects (tables, dictionaries, layouts) as DXF records.
     cadcraft_engine::cmd::file::set_object_records(cadcraft_io::object_records);
     // What a DXF before 2007 leaves out for its proxies' string streams (#3229).
     cadcraft_engine::cmd::file::set_proxies_lost(cadcraft_io::proxies_lost);
     cadcraft_engine::cmd::file::set_dwg_compat_lost(cadcraft_io::dwg_compat_lost);
+    cadcraft_engine::cmd::file::set_dwg_notes(cadcraft_io::dwg_notes);
 }
 
 fn services() -> Services {
@@ -213,9 +221,32 @@ fn services() -> Services {
         pick_pgp: Some(Box::new(|dir: Option<&str>| {
             file_dialog(&Pick::Pgp(dir.unwrap_or_default().into())).pick_file().map(|p| p.to_string_lossy().to_string())
         })),
+        open_folder: Some(Box::new(|dir: &str| open_folder(dir).map_err(Into::into))),
         // Set in `main` once the Nightly session record exists.
         at_exit: None,
     }
+}
+
+/// Why [`open_folder`] could not show a folder.
+#[derive(Debug, thiserror::Error)]
+enum OpenFolderError {
+    #[error("{dir}: {source}")]
+    Create { dir: String, source: std::io::Error },
+    #[error("{program}: {source}")]
+    Launch { program: &'static str, source: std::io::Error },
+}
+
+/// Show `dir` in the system's file manager (Finder, Explorer or the desktop's own), creating it
+/// first so a folder nothing was saved in yet still opens.
+fn open_folder(dir: &str) -> Result<(), OpenFolderError> {
+    std::fs::create_dir_all(dir).map_err(|source| OpenFolderError::Create { dir: dir.to_string(), source })?;
+    #[cfg(target_os = "macos")]
+    let program = "open";
+    #[cfg(target_os = "windows")]
+    let program = "explorer";
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let program = "xdg-open";
+    std::process::Command::new(program).arg(dir).spawn().map(|_| ()).map_err(|source| OpenFolderError::Launch { program, source })
 }
 
 /// The file types `pick` offers: (label, extensions). Shared by the blocking dialogs and the
@@ -234,9 +265,38 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
     }
 }
 
+/// `Services::start_pick` for Linux and the BSDs: the blocking dialog runs on a thread of its
+/// own, so the window keeps answering the desktop while the dialog is open; `ui` is woken when
+/// it answers. If the thread cannot start, `done` is dropped unanswered and the app says the
+/// dialog could not be shown.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn start_pick(ui: egui::Context) -> cadcraft_ui_egui::StartPick {
+    Box::new(move |pick, done| {
+        let ui = ui.clone();
+        // Here, not on the thread: the interface language is this thread's
+        // (`i18n::with_language`), and the filter labels are translated.
+        let filters = filters(&pick);
+        let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
+            let dialog = file_dialog_with(&pick, &filters);
+            let picked = if matches!(pick, Pick::Save(_)) { dialog.save_file() } else { dialog.pick_file() };
+            done(picked.map(|p| p.to_string_lossy().to_string()));
+            ui.request_repaint();
+        });
+        if let Err(e) = spawned {
+            log::warn!("file dialog: {e}");
+        }
+    })
+}
+
 /// The blocking dialog for `pick` (Windows, Linux, FreeBSD).
 fn file_dialog(pick: &Pick) -> rfd::FileDialog {
-    let dialog = filters(pick).iter().fold(rfd::FileDialog::new(), |d, (label, exts)| d.add_filter(*label, exts));
+    file_dialog_with(pick, &filters(pick))
+}
+
+/// [`file_dialog`] offering `filters`, the file types of `pick` ([`filters`]) as the caller's
+/// thread names them.
+fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) -> rfd::FileDialog {
+    let dialog = filters.iter().fold(rfd::FileDialog::new(), |d, (label, exts)| d.add_filter(*label, exts));
     match pick {
         Pick::Save(name) => dialog.set_file_name(name),
         Pick::Lisp(dir) | Pick::Pgp(dir) if !dir.is_empty() => dialog.set_directory(dir),
@@ -301,18 +361,16 @@ const MIN_INNER_SIZE: [f32; 2] = [900.0, 560.0];
 
 /// The main window: its size, title bar, placement and rendering needs. `restoring`: a window state
 /// saved by the last session is restored instead of opening centred. `stencil`: the stencil bits of
-/// its render pass ([`stencil_bits`]).
-fn window_options(restoring: bool, stencil: u8) -> eframe::NativeOptions {
+/// its render pass (each attempt at starting the graphics sets its own, see [`renderer::apply`]).
+fn window_options(restoring: bool, stencil: u8, frame: Option<&cadcraft_ui_egui::framework::Decision>) -> eframe::NativeOptions {
+    let viewport = egui::ViewportBuilder::default()
+        .with_title(os_window::name_for(os_window::identity()))
+        .with_inner_size([1600.0, 1000.0])
+        .with_min_inner_size(MIN_INNER_SIZE)
+        .with_drag_and_drop(true)
+        .with_app_id(os_window::app_id());
     eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title(os_window::name_for(os_window::identity()))
-            .with_inner_size([1600.0, 1000.0])
-            .with_min_inner_size(MIN_INNER_SIZE)
-            .with_drag_and_drop(true)
-            .with_fullsize_content_view(true)
-            .with_titlebar_shown(false)
-            .with_title_shown(false)
-            .with_app_id(os_window::app_id()),
+        viewport: cadcraft_ui_egui::framework::apply_frame(viewport, frame),
         // The size, position and maximized state are kept between sessions (#2595); eframe keeps a
         // restored window on the monitors that are connected now.
         persist_window: true,
@@ -331,17 +389,6 @@ fn window_options(restoring: bool, stencil: u8) -> eframe::NativeOptions {
 
 /// The key eframe saves the main window state under in its storage.
 const WINDOW_KEY: &str = "window";
-
-/// Stencil bits of the window's render pass (see `NativeOptions::stencil_buffer`).
-const STENCIL_BITS: u8 = 8;
-
-/// The stencil bits of the window's render pass: none when `CADCRAFT_STENCIL` is off. Some old
-/// drivers (Mesa on Intel HD 4000, old Intel drivers on Windows) accept a stencil pass without an
-/// error and then present a black window, so only an explicit opt-out drops it. Without a stencil
-/// buffer, clipped layout viewports draw unclipped.
-fn stencil_bits(stencil: Switch) -> u8 {
-    if stencil == Switch::Off { 0 } else { STENCIL_BITS }
-}
 
 #[cfg(target_os = "macos")]
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/app-icon/cadcraft-macos-512.png");
@@ -381,6 +428,32 @@ fn log_version() -> String {
     format!("{} ({})", reported_version(), option_env!("CADCRAFT_BUILD_SHA").unwrap_or("dev"))
 }
 
+/// Agents in the open window: while the ArtCraft Launcher's switch (Settings › AI agents) names
+/// CADCraft, the agent link serves the control channel for `cadcraft-cli mcp` and publishes
+/// `agent-connection.json` in the settings folder (`cadcraft_ui_egui::agents`). `--control` manages
+/// its own server for the whole run instead. A Nightly build is not the app the launcher's switch
+/// names, so it takes no agents this way.
+fn agents(control_port: Option<u16>, settings_dir: Option<std::path::PathBuf>, ctx: &egui::Context) -> cadcraft_ui_egui::agents::Agents {
+    use craft_automation::agents::{AgentLink, AgentSwitch, remove_stale_connection};
+    if is_nightly() {
+        return Default::default();
+    }
+    // A file a crashed launch left behind names a port nothing serves.
+    if let Some(dir) = &settings_dir {
+        remove_stale_connection(dir);
+    }
+    let wake = ctx.clone();
+    // The launcher's app list names CADCraft by its catalog id.
+    let switch = AgentSwitch::watch(profile_root::APP_ID, move || wake.request_repaint());
+    match control_port {
+        Some(port) => cadcraft_ui_egui::agents::Agents::managed_by_launch(port, switch, settings_dir),
+        None => {
+            let link = AgentLink::new(settings_dir.clone(), format!("CADCraft {}", cadcraft_engine::build_version()));
+            cadcraft_ui_egui::agents::Agents::new(link, switch, settings_dir)
+        }
+    }
+}
+
 /// Whether this start runs the isolated Nightly flavor.
 fn is_nightly() -> bool {
     launch_profile::current().is_nightly()
@@ -390,14 +463,23 @@ fn initialize_nightly_process_identity() -> Result<(), process_identity::Identit
     process_identity::initialize(build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1, os_window::id_for(LaunchIdentity::NightlyV1))
 }
 
-/// A refused launch profile ends with a native dialog on a desktop, and with the reason on standard
-/// error everywhere else (a headless runner must never wait for a modal).
+/// Whether a refusal may also open a native message box. Standard error always carries the reason;
+/// this only adds a box where one renders without the app's event loop. Never on macOS: rfd's alert
+/// there needs the AppKit run loop this start has not reached, so a refused nightly launch hung in
+/// an invisible modal instead of exiting (GridCraft Mac smoke, 2026-11-26).
+fn refusal_dialog(flavor: build_flavor::BuildFlavor, desktop_session: bool, macos: bool) -> bool {
+    build_flavor::needs_native_error(flavor, desktop_session) && !macos
+}
+
+/// A refused launch profile ends with a native dialog where a modal renders without the app's run
+/// loop (Windows, X11/Wayland), and with the reason on standard error everywhere else: a headless
+/// runner must never wait for a modal, and on macOS one opened before the event loop never appears.
 fn report_launch_profile_error(error: &str) {
     eprintln!("CADCraft launch profile: {error}");
     let desktop_session = cfg!(windows)
         || cfg!(target_os = "macos")
         || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())));
-    if build_flavor::needs_native_error(build_flavor::COMPILED, desktop_session) {
+    if refusal_dialog(build_flavor::COMPILED, desktop_session, cfg!(target_os = "macos")) {
         if let Err(error) = initialize_nightly_process_identity() {
             eprintln!("CADCraft launch profile: {error}");
             return;
@@ -416,35 +498,62 @@ fn report_launch_profile_error(error: &str) {
 /// should return success without opening a window.
 fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
     let argv: Vec<_> = std::env::args_os().skip(1).collect();
-    // Plain `--version`, or the Launcher's `--launch-profile nightly-v1 --profile-root <dir>
-    // --version`: answered before root validation, process identity, logging, IPC or any window.
-    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && (build_flavor::version_query(&argv) || launch_profile::version_query(&argv))
-    {
+    // Plain `--version` or `-V`: answered before resolving a home directory, root validation,
+    // process identity, logging, IPC or any window.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && build_flavor::version_query(&argv) {
         use std::io::Write as _;
         let _ = writeln!(std::io::stdout(), "{}", nightly_version_line());
         return None;
     }
-    let early = launch_profile::parse(argv)
-        .and_then(|launch| {
-            build_flavor::require_profile(build_flavor::COMPILED, &launch.profile)?;
-            initialize_nightly_process_identity().map_err(|error| error.to_string())?;
-            Ok(launch)
-        })
-        .and_then(|launch| {
-            launch_profile::prepare(launch, |root| {
-                launch_profile::validate_root(root, |key| std::env::var_os(key), std::env::current_exe().ok().as_deref())
-            })
-        })
-        .unwrap_or_else(|error| {
-            report_launch_profile_error(&error);
-            std::process::exit(2)
-        });
-    let identity = if early.profile.is_nightly() { LaunchIdentity::NightlyV1 } else { LaunchIdentity::Stable };
-    if let Err(error) = launch_profile::install(early.profile).and_then(|()| os_window::select_identity(identity)) {
+    let launch = launch_profile::prepare(build_flavor::COMPILED, argv).unwrap_or_else(|error| {
+        report_launch_profile_error(&error.to_string());
+        std::process::exit(2)
+    });
+    // Launcher's `--launch-profile nightly-v1 --profile-root <dir> --version` (or `-V`):
+    // `craft_nightly::prepare_launch` leaves the filesystem untouched and installs no profile.
+    if build_flavor::COMPILED == build_flavor::BuildFlavor::NightlyV1 && launch.is_version_query() {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "{}", nightly_version_line());
+        return None;
+    }
+    let identity = if launch.profile.is_nightly() { LaunchIdentity::NightlyV1 } else { LaunchIdentity::Stable };
+    if let Err(error) = initialize_nightly_process_identity().map_err(|e| e.to_string()).and_then(|()| os_window::select_identity(identity)) {
         report_launch_profile_error(&error);
         std::process::exit(2);
     }
-    Some(early.args)
+    Some(launch.passthrough_args)
+}
+
+/// Whether the libraries winit's X11 backend opens at startup are installed (libX11, libXcursor,
+/// libX11-xcb and libXi; libX11-xcb brings in libxcb; and libxkbcommon-x11, for the keyboard).
+/// The deb and rpm only recommend them, and a forced X11 backend without them fails to start
+/// (winit panics when libxkbcommon-x11 is missing).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn x11_libraries_load() -> bool {
+    use x11_dl::{xcursor::Xcursor, xinput2::XInput2, xlib::Xlib, xlib_xcb::Xlib_xcb};
+    let missing = [Xlib::open().err(), Xcursor::open().err(), Xlib_xcb::open().err(), XInput2::open().err()];
+    let mut missing: Vec<String> = missing.into_iter().flatten().map(|e| e.to_string()).collect();
+    if xkbcommon_dl::x11::xkbcommon_x11_option().is_none() {
+        missing.push("libxkbcommon-x11.so.0 could not be loaded".into());
+    }
+    if !missing.is_empty() {
+        log::warn!("CADCRAFT_X11: X11 libraries missing, using the native Wayland backend: {}", missing.join("; "));
+    }
+    missing.is_empty()
+}
+
+/// Whether to force winit's X11 backend (XWayland on a Wayland desktop): an X display is there,
+/// `CADCRAFT_X11` is on, and the X11 libraries load. The libraries are probed last, only when X11
+/// would otherwise be chosen.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn use_x11(display: bool, setting: Switch, x11_libraries_load: impl FnOnce() -> bool) -> bool {
+    display && setting == Switch::On && x11_libraries_load()
+}
+
+/// Whether a display variable names something: set and not empty, as winit reads them.
+#[cfg(all(unix, not(target_os = "macos")))]
+fn set(v: Option<&std::ffi::OsStr>) -> bool {
+    v.is_some_and(|v| !v.is_empty())
 }
 
 /// Parse CLI options (`--control`, `--sample`, files, `--version`), install logging and I/O hooks, build the services and app, and run eframe.
@@ -456,6 +565,7 @@ fn main() -> eframe::Result {
     }
     let Some(arguments) = prepare_launch() else { return Ok(()) };
     cadcraft_io::dwg_worker::use_own_worker();
+    cadcraft_ui_egui::dialogs::set_build_version(built_version());
     // First, so every start-up record is captured; see `logging`.
     let logger = logging::install();
     // The update helper relaunches this binary after a self-update; it runs and exits here. A
@@ -538,12 +648,21 @@ fn main() -> eframe::Result {
         cadcraft_engine::fonts::ttf::set_fallback_fonts(list);
     }
     let surface = cadcraft_ui_egui::gpu::surface_config(vars.vsync, cfg!(all(unix, not(target_os = "macos"))));
-    // The window's render pass and the canvas's pipelines must agree on it; a mismatch is a wgpu
-    // validation error.
-    let stencil = stencil_bits(vars.stencil);
-    if stencil == 0 {
-        log::warn!("CADCRAFT_STENCIL is off: the window has no stencil buffer; clipped layout viewports draw unclipped");
-    }
+    // winit runs natively on a Wayland desktop: sharp at fractional scales, with working input
+    // methods, and file drops from the file manager through storytold/winit's W15 patch.
+    // CADCRAFT_X11=1 runs through XWayland instead, as a fallback where the native backend
+    // misbehaves; 0, off or unset leaves it off. The X11 libraries are only recommended by the
+    // packages, so without them the setting is ignored rather than failing.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let forced_x11 = use_x11(set(std::env::var_os("DISPLAY").as_deref()), vars.x11, x11_libraries_load);
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    let forced_x11 = false;
+    // Read before the window opens: Use system title bar decides the window's frame.
+    let (workspace, restored, workspace_error) = workspace::Workspace::load(vars.config_dir.as_deref());
+    // Where the desktop leaves the window frame to the app (GNOME on Wayland), the framework's title
+    // bar carries the window buttons, unless Options ▸ Display ▸ Use system title bar is on.
+    let title_bar = cadcraft_ui_egui::title_bar::decide(forced_x11, restored.as_ref().is_some_and(|ui| ui.system_title_bar));
+    let frame = cadcraft_ui_egui::framework::frame_decision(forced_x11).or_else(|| title_bar.as_ref().map(|t| t.decision().clone()));
     let persistence_path = vars
         .portable_storage_file
         .clone()
@@ -553,7 +672,7 @@ fn main() -> eframe::Result {
         // swapchains hold two frames back under vsync (`CADCRAFT_VSYNC=1` restores vsync).
         wgpu_options: eframe::egui_wgpu::WgpuConfiguration::default().with_surface_config(surface),
         persistence_path: persistence_path.clone(),
-        ..window_options(restores_window(persistence_path.as_deref()), stencil)
+        ..window_options(restores_window(persistence_path.as_deref()), renderer::STENCIL_BITS, frame.as_ref())
     };
     if let Some(icon) = app_icon() {
         options.viewport = options.viewport.with_icon(icon);
@@ -561,35 +680,21 @@ fn main() -> eframe::Result {
     // Before eframe creates the wgpu instance: default Windows to DirectX 12 with FXC (see graphics.rs).
     #[cfg(target_os = "windows")]
     graphics::configure(&mut options, eframe::wgpu::Backends::from_env(), eframe::wgpu::Dx12Compiler::from_env());
-    // Command previews (COPY, MOVE...) of large selections are tessellated by egui, whose index
-    // buffer outgrew wgpu's default 256 MiB cap; the validation error is fatal. Ask for what the
-    // adapter actually supports.
+    // Ask the adapter for no limit beyond what it reports, and for its largest buffers (see
+    // renderer::device_limits).
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup {
         let base = std::sync::Arc::clone(&create.device_descriptor);
         create.device_descriptor = std::sync::Arc::new(move |adapter| {
             let mut d = base(adapter);
-            d.required_limits.max_buffer_size = d.required_limits.max_buffer_size.max(adapter.limits().max_buffer_size);
+            d.required_limits = renderer::device_limits(d.required_limits, &adapter.limits());
             d
         });
     }
-    // winit has no file drag-and-drop on Wayland (only on X11), so dropping files from the file
-    // manager showed a "no" cursor. Run through XWayland when it's there; CADCRAFT_WAYLAND=1
-    // keeps the native Wayland backend.
     #[cfg(all(unix, not(target_os = "macos")))]
-    if std::env::var_os("DISPLAY").is_some() && vars.wayland != Switch::On {
+    if forced_x11 {
         options.event_loop_builder = Some(Box::new(|b| {
             use winit::platform::x11::EventLoopBuilderExtX11;
             b.with_x11();
-        }));
-    }
-    // macOS: Quit CADCraft (Cmd+Q), the Dock's Quit and logout end the app through AppKit's
-    // terminate, which would skip the unsaved-changes prompt (#2157). winit turns each into a
-    // close request for the window instead, so it asks first, as the close button does.
-    #[cfg(target_os = "macos")]
-    {
-        options.event_loop_builder = Some(Box::new(|b| {
-            use winit::platform::macos::EventLoopBuilderExtMacOS;
-            b.with_close_requested_on_terminate(true);
         }));
     }
     // Registered before the event loop starts, so it catches the Finder event that launched us as
@@ -600,10 +705,14 @@ fn main() -> eframe::Result {
     let apple_events = &apple_events;
     // The exit hook's own handle: the app creator is a `move` closure, so the watch is cloned before it.
     let exit_watch = std::sync::Arc::clone(&nightly_watch);
-    let result = eframe::run_native(
+    // Each attempt at starting the graphics sets its backends, adapter and stencil buffer, and a
+    // failed one is followed by the next (see renderer.rs).
+    let result = renderer::run_native(
         os_window::name_for(os_window::identity()),
         options,
-        Box::new(move |cc| {
+        vars.stencil,
+        Box::new(move |cc, started| {
+            cadcraft_ui_egui::framework::install(&cc.egui_ctx, forced_x11, frame.clone())?;
             let mut app = CadApp::new(Session::empty(), services());
             // The exit hook runs in `on_exit`: macOS ends the process inside AppKit's terminate after
             // it, so nothing after `run_native` can be relied on there.
@@ -617,7 +726,13 @@ fn main() -> eframe::Result {
             if let Some(window) = cc.winit_window().cloned() {
                 app.services.start_pick = Some(sheet::start_pick(window, cc.egui_ctx.clone()));
             }
-            let (workspace, restored, workspace_error) = workspace::Workspace::load(vars.config_dir.as_deref());
+            // On Linux and the BSDs the dialog is the desktop portal's, another process: waiting
+            // for it in the event handler leaves the window unanswered for as long as it is open,
+            // and the desktop then offers to force-quit the app.
+            #[cfg(all(unix, not(target_os = "macos")))]
+            {
+                app.services.start_pick = Some(start_pick(cc.egui_ctx.clone()));
+            }
             if let Some(ui) = restored {
                 app.ui = ui;
             }
@@ -666,17 +781,20 @@ fn main() -> eframe::Result {
                 }
                 app.session.set_lisp_support_dir(Some(support));
             }
-            app.integrated_titlebar = cfg!(target_os = "macos");
+            app.integrated_titlebar = cadcraft_ui_egui::framework::draws_title_row(frame.as_ref());
+            if let Some(title_bar) = title_bar {
+                app.set_title_bar(title_bar);
+            }
             if surface.present_mode == eframe::wgpu::PresentMode::AutoNoVsync {
                 app.frame_cap = Some(cadcraft_ui_egui::gpu::FrameCap::new(240));
             }
-            if let Some(rs) = &cc.wgpu_render_state {
-                app.set_wgpu(rs, eframe::egui_wgpu::depth_format_from_bits(0, stencil));
-            }
+            // On the GPU with the window's stencil buffer, or on the CPU when the GPU refuses the canvas.
+            started.install(&mut app, cc.wgpu_render_state.as_ref());
             if let Some(port) = control_port {
                 let rx = control_server::start(port, cc.egui_ctx.clone());
                 app = app.with_control(rx);
             }
+            app.agents = agents(control_port, vars.config_dir.clone(), &cc.egui_ctx);
             if sample {
                 let _ = app.run("ui.sample", serde_json::json!({}));
             }
@@ -691,6 +809,13 @@ fn main() -> eframe::Result {
                 apple_events::poll(&inbox, &mut app, &cc.egui_ctx);
                 inbox
             };
+            if app.session.docs.is_empty() {
+                // From the default template when the profile names one (QNEWTEMPLATE, restored
+                // above); a template that cannot be read leaves a blank drawing and says why.
+                if let Err(e) = app.session.execute("new", &serde_json::json!({})) {
+                    app.set_status(e.to_string());
+                }
+            }
             if app.session.docs.is_empty() {
                 // In the units the profile asks for (MEASUREINIT, restored above).
                 let metric = app.session.settings.measureinit;
@@ -717,8 +842,6 @@ fn main() -> eframe::Result {
                 #[cfg(target_os = "macos")]
                 menus_in_window: vars.no_native_menu == Switch::On,
                 #[cfg(target_os = "macos")]
-                movable: None,
-                #[cfg(target_os = "macos")]
                 apple_events,
             }))
         }),
@@ -732,10 +855,39 @@ fn main() -> eframe::Result {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        STENCIL_BITS, filters_for_save, follow_desktop, nightly_version_line, saved_window, stencil_bits, version_string, window_options,
-        without_tiny_window,
-    };
+    use super::{filters_for_save, follow_desktop, nightly_version_line, saved_window, version_string, window_options, without_tiny_window};
+    use crate::renderer::STENCIL_BITS;
+
+    /// A Wayland desktop without the X11 libraries (libxkbcommon-x11 removed, or a package
+    /// installed without its recommendations) crashed at startup: X11 was forced through XWayland
+    /// and winit panicked loading them. Native Wayland is now the default, `CADCRAFT_X11=1` asks
+    /// for X11 only when the libraries load, and probing them never panics, whichever of them
+    /// this machine has.
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn x11_only_when_asked_for_and_the_libraries_load() {
+        use super::{use_x11, x11_libraries_load};
+        use cadcraft_ui_egui::switch::Switch;
+        let unprobed = || -> bool { panic!("the libraries are probed only when X11 would be chosen") };
+        assert!(!use_x11(true, Switch::Default, unprobed), "native Wayland by default");
+        assert!(!use_x11(true, Switch::Off, unprobed), "CADCRAFT_X11=0 leaves it off");
+        assert!(!use_x11(false, Switch::On, unprobed), "no X display");
+        assert!(use_x11(true, Switch::On, || true));
+        assert!(!use_x11(true, Switch::On, || false), "missing X11 libraries: native Wayland, no crash");
+        let loaded = x11_libraries_load();
+        assert_eq!(use_x11(true, Switch::On, || loaded), loaded);
+    }
+
+    /// An empty `DISPLAY` names no X server, so `CADCRAFT_X11=1` can't force X11 with it.
+    #[test]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    fn an_empty_display_is_no_display() {
+        use super::set;
+        use std::ffi::OsStr;
+        assert!(set(Some(OsStr::new(":0"))));
+        assert!(!set(Some(OsStr::new(""))));
+        assert!(!set(None));
+    }
 
     #[test]
     fn save_dialog_offers_dwg_with_the_drawing_format_first() {
@@ -756,7 +908,7 @@ mod tests {
     /// #1129: the first launch opens centred, not cascaded from the top-left corner.
     #[test]
     fn the_first_launch_opens_centred() {
-        let o = window_options(false, STENCIL_BITS);
+        let o = window_options(false, STENCIL_BITS, None);
         assert!(o.centered, "centred on launch");
         assert!(o.persist_window, "the window state is saved for the next launch");
     }
@@ -764,24 +916,31 @@ mod tests {
     /// #2595: a saved window state (size, position, maximized) is restored, not centred over.
     #[test]
     fn a_saved_window_reopens_where_it_was() {
-        let o = window_options(true, STENCIL_BITS);
+        let o = window_options(true, STENCIL_BITS, None);
         assert!(!o.centered, "centring would move a restored window");
         assert!(o.persist_window);
     }
 
     /// `CADCRAFT_STENCIL=0` (also `no`, `false`, any case) opens the window without a stencil
-    /// buffer; unset, blank, `1` or anything else keeps it.
+    /// buffer, and `1` keeps it on every attempt; unset, blank or anything else starts with one and
+    /// lets a failed start drop it.
     #[test]
-    fn the_stencil_buffer_is_dropped_only_when_asked() {
-        let bits = |value: Option<&str>| {
+    fn the_stencil_buffer_follows_cadcraft_stencil() {
+        let stencils = |value: Option<&str>| {
             let vars = crate::env::Env::from_vars(|k| (k == "CADCRAFT_STENCIL").then_some(value).flatten().map(Into::into));
-            stencil_bits(vars.stencil)
+            let attempts = crate::renderer::attempts(eframe::wgpu::Backends::DX12, false, vars.stencil);
+            attempts.iter().map(|a| a.stencil).collect::<std::collections::BTreeSet<_>>().into_iter().collect::<Vec<_>>()
         };
         for off in ["0", "no", "NO", "false", "False", " 0 "] {
-            assert_eq!(bits(Some(off)), 0, "{off:?}");
+            assert_eq!(stencils(Some(off)), [false], "{off:?}");
         }
-        for on in [None, Some(""), Some("1"), Some("yes"), Some("8"), Some("maybe")] {
-            assert_eq!(bits(on), STENCIL_BITS, "{on:?}");
+        for on in ["1", "yes", "On"] {
+            assert_eq!(stencils(Some(on)), [true], "{on:?}");
+        }
+        for unset in [None, Some(""), Some("8"), Some("maybe")] {
+            assert_eq!(stencils(unset), [false, true], "{unset:?}");
+            let vars = crate::env::Env::from_vars(|k| (k == "CADCRAFT_STENCIL").then_some(unset).flatten().map(Into::into));
+            assert!(crate::renderer::attempts(eframe::wgpu::Backends::DX12, false, vars.stencil)[0].stencil, "{unset:?}: the first has one");
         }
     }
 
@@ -789,8 +948,8 @@ mod tests {
     #[test]
     fn the_window_carries_the_chosen_stencil_bits() {
         for bits in [0, STENCIL_BITS] {
-            assert_eq!(window_options(false, bits).stencil_buffer, bits);
-            assert_eq!(window_options(true, bits).stencil_buffer, bits);
+            assert_eq!(window_options(false, bits, None).stencil_buffer, bits);
+            assert_eq!(window_options(true, bits, None).stencil_buffer, bits);
         }
         let format = |bits| eframe::egui_wgpu::depth_format_from_bits(0, bits);
         assert_eq!(format(0), None, "no stencil: the canvas builds no clip pipelines");
@@ -842,5 +1001,19 @@ mod tests {
         let mut raw = egui::RawInput::default();
         follow_desktop(&mut raw, None);
         assert_eq!(raw.system_theme, None);
+    }
+}
+
+#[cfg(test)]
+mod refusal_dialog_tests {
+    use super::refusal_dialog;
+    use crate::build_flavor::BuildFlavor;
+
+    #[test]
+    fn a_refusal_never_blocks_on_a_modal_before_the_event_loop_on_macos() {
+        assert!(refusal_dialog(BuildFlavor::NightlyV1, true, false), "a desktop refusal still shows the box where one renders");
+        assert!(!refusal_dialog(BuildFlavor::NightlyV1, true, true), "macOS has no run loop yet: the modal would hang");
+        assert!(!refusal_dialog(BuildFlavor::NightlyV1, false, false), "a headless session has no box");
+        assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
     }
 }

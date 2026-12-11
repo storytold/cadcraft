@@ -14,6 +14,7 @@ mod format;
 mod gdt;
 mod header;
 pub mod library;
+mod names;
 mod plotstyle;
 mod plotter;
 mod raster;
@@ -30,16 +31,17 @@ pub use cadcraft_geom as geom;
 pub use constraint::*;
 pub use entity::*;
 pub use extents::{
-    BlockBoundsCache, MAX_BLOCK_DEPTH, entity_bounds, entity_bounds_cached, extent_bounds, extent_bounds_cached, ole_frame, ole_frame_accepts,
-    ole_frame_transform,
+    BlockBoundsCache, MAX_BLOCK_DEPTH, ViewportBounds, entity_bounds, entity_bounds_cached, extent_bounds, extent_bounds_cached, ole_frame,
+    ole_frame_accepts, ole_frame_transform, point_on_defpoints,
 };
 pub use format::Format;
 pub use gdt::*;
 pub use header::{HVal, Header};
+pub use names::{Named, NamedList, NamedMap};
 pub use plotstyle::*;
 pub use plotter::*;
 pub use raster::{Raster, Rasters};
-pub use refedit::{RefEdit, WorkItem};
+pub use refedit::{RefEdit, WorkItem, XrefSource};
 pub use store::EntityStore;
 pub use tables::*;
 pub use xclip::{ClipBoundary, MAX_CLIP_VERTICES};
@@ -101,19 +103,29 @@ pub struct Drawing {
     pub header: Header,
     /// File data CADCraft does not model, written back on save.
     pub foreign: std::sync::Arc<foreign::Foreign>,
-    pub layers: Vec<Layer>,
-    pub linetypes: Vec<Linetype>,
-    pub text_styles: Vec<TextStyle>,
-    pub dim_styles: Vec<DimStyle>,
+    /// Layers in table order; [`Drawing::layer`] looks them up by name.
+    pub layers: NamedList<Layer>,
+    /// Linetypes in table order; [`Drawing::linetype`] looks them up by name.
+    pub linetypes: NamedList<Linetype>,
+    /// Text styles in table order; [`Drawing::text_style`] looks them up by name.
+    pub text_styles: NamedList<TextStyle>,
+    /// Dimension styles in table order; [`Drawing::dim_style`] looks them up by name.
+    pub dim_styles: NamedList<DimStyle>,
     pub mleader_styles: Vec<MLeaderStyle>,
-    pub table_styles: Vec<TableStyle>,
+    /// Table styles in table order; looked up by name with [`NamedList::by_name`].
+    pub table_styles: NamedList<TableStyle>,
     /// Multiline styles (MLSTYLE); STANDARD is always there.
     pub mline_styles: Vec<MLineStyle>,
-    pub blocks: BTreeMap<String, std::sync::Arc<Block>>,
+    /// Block definitions by name; [`Drawing::block`] looks them up.
+    pub blocks: NamedMap<std::sync::Arc<Block>>,
     pub model: EntityStore,
     /// Model layout's page setup, or the default extents-to-fit setup for a new drawing.
     pub model_page: Option<PageSetup>,
-    pub layouts: Vec<Layout>,
+    /// The Model layout's own flags as the file had them (see [`Layout::flags`]); `None` for a
+    /// new drawing.
+    pub model_layout_flags: Option<i64>,
+    /// Layouts in list order (`tab_order` orders the tabs); [`Drawing::layout`] looks them up by name.
+    pub layouts: NamedList<Layout>,
     /// The layout a file marks active (its block is `*Paper_Space`, the others `*Paper_SpaceN`),
     /// written active again. `None`, or a layout that no longer exists: the first by tab order.
     pub active_layout: Option<String>,
@@ -165,6 +177,9 @@ pub struct Drawing {
     /// turns those indices into the written table's (#3094). An empty name stands for a record
     /// without one. Empty for a drawing not read from a file.
     pub proxy_layers: Vec<String>,
+    /// The LTYPE table of that file in the same way, without ByBlock and ByLayer (proxy graphics
+    /// count the others).
+    pub proxy_linetypes: Vec<String>,
 }
 
 impl Default for Drawing {
@@ -187,7 +202,7 @@ impl Drawing {
         d.scales = metric_scales();
         d.dim_styles.push(DimStyle::iso25());
         d.mleader_styles = vec![MLeaderStyle::metric()];
-        d.table_styles = vec![TableStyle::metric()];
+        d.table_styles = vec![TableStyle::metric()].into();
         d.header.set_str("DIMSTYLE", "ISO-25");
         d
     }
@@ -195,21 +210,23 @@ impl Drawing {
         Drawing {
             header: Header::default(),
             foreign: std::sync::Arc::default(),
-            layers: vec![Layer::default(), Layer { name: "Defpoints".into(), plot: false, ..Layer::default() }],
+            layers: vec![Layer::default(), Layer { name: "Defpoints".into(), plot: false, ..Layer::default() }].into(),
             linetypes: vec![
                 Linetype { name: "ByBlock".into(), description: String::new(), pattern: Vec::new() },
                 Linetype { name: "ByLayer".into(), description: String::new(), pattern: Vec::new() },
                 Linetype::continuous(),
-            ],
-            text_styles: vec![TextStyle::default()],
-            dim_styles: vec![DimStyle::default()],
+            ]
+            .into(),
+            text_styles: vec![TextStyle::default()].into(),
+            dim_styles: vec![DimStyle::default()].into(),
             mleader_styles: vec![MLeaderStyle::default()],
-            table_styles: vec![TableStyle::default()],
+            table_styles: vec![TableStyle::default()].into(),
             mline_styles: vec![MLineStyle::default()],
-            blocks: BTreeMap::new(),
+            blocks: NamedMap::default(),
             model: EntityStore::new(),
             model_page: None,
-            layouts: vec![Layout::new("Layout1", 1), Layout::new("Layout2", 2)],
+            model_layout_flags: None,
+            layouts: vec![Layout::new("Layout1", 1), Layout::new("Layout2", 2)].into(),
             active_layout: None,
             views: Vec::new(),
             vports: Vec::new(),
@@ -230,6 +247,7 @@ impl Drawing {
             portable_fonts: false,
             rasters: Rasters::default(),
             proxy_layers: Vec::new(),
+            proxy_linetypes: Vec::new(),
         }
     }
 
@@ -313,20 +331,48 @@ impl Drawing {
         }
     }
 
+    /// The first layer named `name`, without case.
     pub fn layer(&self, name: &str) -> Option<&Layer> {
-        self.layers.iter().find(|l| l.name.eq_ignore_ascii_case(name))
+        self.layers.by_name(name)
     }
+    /// The first layer named `name`, without case, to change.
     pub fn layer_mut(&mut self, name: &str) -> Option<&mut Layer> {
-        self.layers.iter_mut().find(|l| l.name.eq_ignore_ascii_case(name))
+        self.layers.by_name_mut(name)
     }
+    /// The first linetype named `name`, without case.
     pub fn linetype(&self, name: &str) -> Option<&Linetype> {
-        self.linetypes.iter().find(|l| l.name.eq_ignore_ascii_case(name))
+        self.linetypes.by_name(name)
     }
+    /// The first text style named `name`, without case.
     pub fn text_style(&self, name: &str) -> Option<&TextStyle> {
-        self.text_styles.iter().find(|l| l.name.eq_ignore_ascii_case(name))
+        self.text_styles.by_name(name)
     }
+    /// The height a TEXT, ATTRIB or ATTDEF is drawn and measured at: its own, unless its file
+    /// stored none (0, which the DXF reader keeps as 1e-9); then the height a new text gets, its
+    /// style's fixed height, else TEXTSIZE (2.5 when neither is positive). The stored value is
+    /// left as read, so saving writes it back unchanged.
+    pub fn text_height(&self, t: &Text) -> f64 {
+        self.usable_text_height(t.height, &t.style)
+    }
+    /// The height an MTEXT is laid out and measured at, by the rule of [`Self::text_height`].
+    pub fn mtext_height(&self, t: &MText) -> f64 {
+        self.usable_text_height(t.height, &t.style)
+    }
+    fn usable_text_height(&self, own: f64, style: &str) -> f64 {
+        let usable = |h: f64| h.is_finite() && h > 1e-9;
+        if usable(own) {
+            return own;
+        }
+        let fixed = self.text_style(style).map_or(0.0, |s| s.height);
+        if usable(fixed) {
+            return fixed;
+        }
+        let size = self.header.f64("TEXTSIZE", 2.5);
+        if usable(size) { size } else { 2.5 }
+    }
+    /// The first dimension style named `name`, without case.
     pub fn dim_style(&self, name: &str) -> Option<&DimStyle> {
-        self.dim_styles.iter().find(|l| l.name.eq_ignore_ascii_case(name))
+        self.dim_styles.by_name(name)
     }
 
     /// The DIM* variables in the header that differ from the current dimension style, as
@@ -344,19 +390,16 @@ impl Drawing {
             }
             let Some(cv) = serde_json::to_value(&cand).ok().and_then(|c| c.get(*field).cloned()) else { continue };
             let same = match (base.get(*field), &cv) {
-                // Text style and arrow block names compare without case.
+                // An empty dimension linetype names ByBlock. DWG can spell that builtin explicitly.
                 (Some(serde_json::Value::String(a)), serde_json::Value::String(b))
-                    if matches!(
-                        *field,
-                        "textStyle"
-                            | "arrowBlock"
-                            | "arrowBlock1"
-                            | "arrowBlock2"
-                            | "leaderArrowBlock"
-                            | "dimLinetype"
-                            | "extLinetype1"
-                            | "extLinetype2"
-                    ) =>
+                    if matches!(*field, "dimLinetype" | "extLinetype1" | "extLinetype2") =>
+                {
+                    let a = if a.is_empty() { "ByBlock" } else { a };
+                    let b = if b.is_empty() { "ByBlock" } else { b };
+                    a.eq_ignore_ascii_case(b)
+                }
+                (Some(serde_json::Value::String(a)), serde_json::Value::String(b))
+                    if matches!(*field, "textStyle" | "arrowBlock" | "arrowBlock1" | "arrowBlock2" | "leaderArrowBlock") =>
                 {
                     a.eq_ignore_ascii_case(b)
                 }
@@ -394,11 +437,13 @@ impl Drawing {
             }
         }
     }
+    /// The block named exactly `name`, else the first by name order named `name` without case.
     pub fn block(&self, name: &str) -> Option<&std::sync::Arc<Block>> {
-        self.blocks.get(name).or_else(|| self.blocks.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v))
+        self.blocks.by_name(name)
     }
+    /// The first layout named `name`, without case.
     pub fn layout(&self, name: &str) -> Option<&Layout> {
-        self.layouts.iter().find(|l| l.name.eq_ignore_ascii_case(name))
+        self.layouts.by_name(name)
     }
 
     /// Add a layer if missing; returns whether it was created.
@@ -481,7 +526,14 @@ impl Drawing {
         e.common.visible && self.layer(&e.common.layer).is_none_or(|l| !l.frozen) && !self.is_hidden_object(e.handle)
     }
 
-    /// Bounds of the entities in a space that count in its extents ([`Drawing::in_extents`]).
+    /// Whether `e` is a layout's own viewport ([`Viewport::is_sheet`]) in paper space `space`: it
+    /// is left out of that space's extents.
+    pub fn is_sheet_viewport(space: &Space, e: &Entity) -> bool {
+        matches!(space, Space::Paper(_)) && matches!(&e.kind, EntityKind::Viewport(v) if v.is_sheet())
+    }
+
+    /// Bounds of the entities in a space that count in its extents ([`Drawing::in_extents`]); a
+    /// layout's own viewport (id 1) is not one of them.
     pub fn extents(&self, space: &Space) -> cadcraft_geom::Bounds2 {
         let mut b = cadcraft_geom::Bounds2::EMPTY;
         // One block-bounds cache for the whole space: every reference to a block reuses its
@@ -489,7 +541,7 @@ impl Drawing {
         let mut cache = BlockBoundsCache::default();
         if let Some(store) = self.space(space) {
             for e in store.iter() {
-                if self.in_extents(e) {
+                if self.in_extents(e) && !Self::is_sheet_viewport(space, e) {
                     b = b.union(&extent_bounds_cached(self, e, &mut cache));
                 }
             }

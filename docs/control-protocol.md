@@ -17,6 +17,12 @@ is `cadcraft-control-<port>.token` in the per-user runtime directory (`$XDG_RUNT
 from that file — which requires the desktop user's own filesystem access — and includes it on each
 line. The MCP bridge (`cadcraft-cli mcp --connect`) does this automatically.
 
+The server checks the token only once it has read the whole line, so until a request on a
+connection has carried the right token, a line may be at most 64 KiB; a longer one gets an error
+reply and the connection is closed. To send a longer request (a script, a drawing as base64) on a
+new connection, first send a short one with the token, such as `ping`, and wait for its reply.
+The MCP bridge does this too.
+
 Errors come back as `{"id": …, "ok": false, "error": "message"}`. An unknown method's error points
 to `control.methods`, which lists the methods the server answers.
 
@@ -25,7 +31,8 @@ bytes that aren't UTF-8) gets one error reply and the server closes the connecti
 after it runs. Blank lines are skipped.
 
 The server bounds what a client can hold: 16 connections at once (more get an error line and are
-closed), 256 MiB per request line (longer closes the connection), 64 queued requests (more are
+closed), 256 MiB per request line (64 KiB until the connection has shown the token; longer closes
+the connection), 64 queued requests (more are
 answered `{"ok": false, "error": "busy: …", "state": "not-run"}`), and 10 minutes idle or 30 seconds
 per blocked reply write before the socket is closed.
 
@@ -106,6 +113,57 @@ page. The selection filter combines with `type`, `layer` and `window` before `of
 The existing response is unchanged: `count` is all matches, `returned` is the page size and
 `entities` contains handles, layers and geometry. This query does not change selection, drawing
 contents or undo history. `entities` is a command, not a top-level protocol method.
+
+## The agent server
+
+While the ArtCraft Launcher's switch lets agents use CADCraft, the app runs a second server for them
+on `127.0.0.1` (Options › AI Agents › Control Port; 0 is any free port) and publishes it in
+`agent-connection.json` in the settings folder: `{"version", "pid", "port", "tokenFile", "app"}`.
+The token is in `agent-control.token` beside it, kept across launches. This server is the shared one
+of the Craft apps (`craft_automation::server`), so it differs from `--control`:
+
+- A connection signs in first, within 10 s: `{"id": 0, "method": "auth.challenge", "params":
+  {"clientNonce": "<hex>"}}` answers with `serverNonce` and `serverProof`, the app's proof that it
+  holds the token; the client checks it and sends `{"id": 0, "method": "auth", "params": {"proof":
+  "<hex>"}}`. Requests after that carry no `token`.
+- A request line is at most 1 MiB; a timeout reply says in its `error` whether the request can still
+  have run (`timeout: not run` is safe to send again).
+- Every request runs inside the agent folders (`docs/mcp.md`): `app.open`, `app.save`, commands that
+  read or write files, and the `path` of `ui.render` and `ui.screenshot` are refused outside them.
+
+The methods and replies are the same as below. `ui.inspect` reports the agent link under `agents`:
+`port`, `launchFlags` (`--control` manages the connection), `error`, `mcpFlag` and `allowed`.
+
+## Extended data (xdata)
+
+Other applications' extended data travels with an entity (it is read from the file, kept on
+copies and written back with an APPID record for each application). `entities` leaves it out
+unless asked: `xdata: true` adds an `xdata` object to each entity that has any, by application,
+each group as a `[code, value]` pair typed by its code — strings for 1000, 1002 (`{` / `}`),
+1003 (a layer name), 1004 (hex) and 1005 (a handle), a point `[x, y, z]` for 1010–1013 (its
+1020 and 1030 groups folded in), numbers for 1040–1042, integers for 1070 and 1071. An
+application name (or a list of names) instead of `true` keeps only the entities carrying that
+application's data and shows just it. `properties` lists every application's data of the
+objects it reports.
+
+```json
+{"id":8,"method":"engine.execute","params":{"command":"entities","params":{"xdata":"PE_URL","limit":100}}}
+{"id":9,"method":"engine.execute","params":{"command":"properties.set","params":{"handles":["2A"],"xdata":{"ACME":[[1000,"D-07"],[1070,3],[1010,[1.5,2.5,0]]],"PE_URL":null}}}}
+```
+
+`properties.set` takes the same form: each application named is replaced by the groups given
+(their `1001` left out) or removed by `null` (or an empty list); applications not named stay.
+Names, codes, value types and ranges, brace nesting and sizes (16,384 groups per object, 255
+bytes per string) are checked and a bad `xdata` changes nothing. The applications CADCraft
+writes from its own model (`CADCRAFT`, `AcadAnnotative`, the layer transparency and
+description applications) can't be set this way, nor can `ACAD` on a dimension, whose `ACAD`
+run holds its dimension-style overrides (set those through `textHeight`, `arrowSize` and the
+other dimension properties). On a leader the `DSTYLE` list of its `ACAD` run (a `1000 DSTYLE`
+group followed by `1002 {`) holds its dimension-style overrides in the same way: `ACAD` data
+with such a list is refused and nothing changes, while the rest of a leader's `ACAD` data can
+be set and is kept beside the overrides. `ACAD` data on any other object is kept as it is. The change is
+one undo step, like any other property edit. In AutoLISP the same data is the `-3` group of `entget`, `entmod` and `entmake`
+(see [autolisp.md](autolisp.md)).
 
 The MCP server (`cadcraft-cli mcp --connect 127.0.0.1:PORT`) wraps this protocol; headless
 (`cadcraft-cli mcp`) it serves the same methods from an in-process session.
@@ -194,7 +252,7 @@ Select a language with `engine.execute` and the UI command `ui.language`:
 {"id":1,"method":"engine.execute","params":{"command":"ui.language","params":{"lang":"uk"}}}
 ```
 
-Supported values are `auto`, `en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `it`, `ko`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka` and `ta`.
+Supported values are `auto`, `en`, `uk`, `pt-BR`, `de`, `es`, `cs`, `ru`, `fr`, `zh`, `it`, `ko`, `sv`, `ar`, `hu`, `tr`, `bs`, `el`, `ka`, `ta`, `nl` and `pt-PT`.
 Chinese needs an installed CJK font, Arabic an installed Arabic font, Tamil an installed Tamil font
 or the `Taml` face from craft-fonts; Korean needs a font covering the Korean interface from the
 optional craft-fonts input or the operating system; Georgian needs the `Geor` face from craft-fonts (an installed font

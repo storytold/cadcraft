@@ -1,18 +1,17 @@
 //! The canvas's right-click menus, after AutoCAD's shortcut menus:
 //!
-//! - **No command running** ([`entries`], opened by holding the button: a quick right-click is
-//!   Enter, which repeats the last command): Repeat the last command, Recent Commands, the
+//! - **No command running** ([`entries`], opened by right-clicking by default; with
+//!   time-sensitive right-click enabled, holding opens it while a quick right-click is Enter,
+//!   repeating the last command): Repeat the last command, Recent Commands, the
 //!   Clipboard and Isolate; with a selection the editing commands, Draw Order, Group, the edit
 //!   commands of the selected object type, Select Similar and Deselect All; then Undo/Redo,
 //!   Pan/Zoom, Quick Select, Find, Properties and Options.
-//! - **While a command runs** ([`command_entries`]): a quick right-click is Enter; holding the
-//!   button for [`HOLD_SECS`] opens Enter, Cancel, Recent Input, the prompt's options, Snap
-//!   Overrides and Pan/Zoom instead (AutoCAD's time-sensitive right-click; Options ▸ User
-//!   Preferences ▸ Right-Click Customization sets how long, `rightClickDuration`). With that turned
-//!   off (`timeSensitiveRightClick`), Command mode says what a right-click does
-//!   (`rightClickCommand`: the menu, Enter, or the menu only when the prompt has options).
-//!   With it off, `rightClickDefault` and `rightClickEdit` can make a right-click with no command
-//!   running repeat the last command instead of opening the menu.
+//! - **While a command runs** ([`command_entries`]): with `timeSensitiveRightClick` off
+//!   (default), `rightClickCommand` says what a right-click does (`"menu"` by default, `"enter"`,
+//!   or `"menuWithOptions"`), and `rightClickDefault` / `rightClickEdit` decide idle clicks. With
+//!   time-sensitive right-click enabled (Options ▸ User Preferences ▸ Right-Click Customization),
+//!   a quick right-click is Enter and holding for [`HOLD_SECS`] (`rightClickDuration`) opens
+//!   Enter, Cancel, Recent Input, the prompt's options, Snap Overrides and Pan/Zoom instead.
 //! - **Shift/Ctrl+right-click** ([`snap_entries`]): the object snap menu. Its items type the point
 //!   modifiers and snap overrides (`_from`, `_endp`, `_non`…) at the current point prompt.
 //!
@@ -46,9 +45,9 @@ const SETTINGS: &[&str] = &["options"];
 
 /// How many recent commands and inputs the menus list.
 pub const RECENT: usize = 8;
-/// How long the right button must be held while a command runs to open the command menu instead
-/// of acting as Enter, by default (AutoCAD's time-sensitive right-click; 250 ms there by
-/// default). OPTIONS `rightClickDuration` changes it.
+/// How long the right button must be held when time-sensitive right-click is enabled to open the
+/// command menu instead of acting as Enter (250 ms by default; OPTIONS `rightClickDuration`
+/// changes it).
 pub const HOLD_SECS: f64 = 0.25;
 
 /// Item ids that are not commands: keys, typed text and snap menu items.
@@ -166,7 +165,7 @@ fn object_commands(app: &CadApp) -> Vec<(&'static str, Option<&'static str>)> {
         EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) => vec![("textedit", None)],
         EntityKind::Insert(_) => {
             let mut v = vec![("bedit", None), ("refedit", None)];
-            if ents.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if !i.attribs.is_empty())) {
+            if ents.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if i.attribs.iter().any(|a| !a.constant))) {
                 v.push(("attedit", Some("Edit Attributes...")));
             }
             v.push(("explode", None));
@@ -402,6 +401,13 @@ pub fn groups_ui(ui: &mut egui::Ui, groups: &[Vec<Entry>], clicked: &mut Option<
     }
 }
 
+/// A right-click menu of the drawing. Only real clicks open and close it: with the drawing focused, egui makes Enter and
+/// Space clicks of it, and those go to the command line.
+pub(crate) fn popup(drawing: &egui::Response) -> egui::Popup<'static> {
+    let open = if drawing.secondary_clicked() { Some(true) } else { drawing.clicked_by(egui::PointerButton::Primary).then_some(false) };
+    egui::Popup::context_menu(drawing).open_memory(open.map(egui::SetOpenCommand::Bool))
+}
+
 /// Attach the menu to the canvas response: it opens on a right-click, as the object snap menu
 /// when that click held Shift or Ctrl (`CanvasState::snap_menu`).
 pub fn show(app: &mut CadApp, resp: &egui::Response) {
@@ -425,7 +431,7 @@ pub fn show(app: &mut CadApp, resp: &egui::Response) {
         }
         return;
     }
-    resp.context_menu(|ui| {
+    popup(resp).show(|ui| {
         let groups = if snap { snap_entries(app) } else { entries(app) };
         groups_ui(ui, &groups, &mut clicked);
     });
