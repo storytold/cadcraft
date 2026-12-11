@@ -833,18 +833,7 @@ fn main() -> eframe::Result {
                 apple_events::poll(&inbox, &mut app, &cc.egui_ctx);
                 inbox
             };
-            if app.session.docs.is_empty() {
-                // From the default template when the profile names one (QNEWTEMPLATE, restored
-                // above); a template that cannot be read leaves a blank drawing and says why.
-                if let Err(e) = app.session.execute("new", &serde_json::json!({})) {
-                    app.set_status(e.to_string());
-                }
-            }
-            if app.session.docs.is_empty() {
-                // In the units the profile asks for (MEASUREINIT, restored above).
-                let metric = app.session.settings.measureinit;
-                app.session.new_drawing(metric);
-            }
+            first_drawing(&mut app);
             if let Some(server) = &instance {
                 let ctx = cc.egui_ctx.clone();
                 server.set_wake(move || ctx.request_repaint());
@@ -875,6 +864,26 @@ fn main() -> eframe::Result {
     // shown: pass false and an unclean record survives for the next launch to report.
     nightly_session::finish_once(&nightly_watch, false);
     result
+}
+
+/// The drawing a start with no file of its own opens on.
+///
+/// From the default template when the profile names one (QNEWTEMPLATE, restored before this), and
+/// a template that cannot be read leaves a blank drawing and says why. While a file named on the
+/// launch line is still being read, no template is read first: a slow template (a network path)
+/// would keep the window from appearing, and the file is the drawing the launch asked for. The
+/// blank drawing in the units the profile asks for (MEASUREINIT) stands in until it arrives.
+fn first_drawing(app: &mut cadcraft_ui_egui::CadApp) {
+    if app.session.docs.is_empty()
+        && !app.opening.busy()
+        && let Err(e) = app.session.execute("new", &serde_json::json!({}))
+    {
+        app.set_status(e.to_string());
+    }
+    if app.session.docs.is_empty() {
+        let metric = app.session.settings.measureinit;
+        app.session.new_drawing(metric);
+    }
 }
 
 #[cfg(test)]
@@ -1059,5 +1068,37 @@ mod refusal_dialog_tests {
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, true, true), "macOS has no run loop yet: the modal would hang");
         assert!(!refusal_dialog(BuildFlavor::NightlyV1, false, false), "a headless session has no box");
         assert!(!refusal_dialog(BuildFlavor::Stable, true, false), "only a nightly refusal explains itself in a box");
+    }
+}
+
+#[cfg(test)]
+mod first_drawing_tests {
+    use super::first_drawing;
+    use cadcraft_engine::Session;
+    use cadcraft_ui_egui::{CadApp, Services};
+
+    /// A template that cannot be read, whichever way it is reached: it says so only if NEW tried it.
+    fn app_with_a_missing_template() -> CadApp {
+        let mut app = CadApp::new(Session::empty(), Services::default());
+        app.session.settings.qnewtemplate = "no-such-folder/missing.dwt".into();
+        app
+    }
+
+    #[test]
+    fn a_start_with_a_file_to_open_does_not_read_the_template_first() {
+        let mut app = app_with_a_missing_template();
+        app.open_path(std::path::Path::new("no-such-folder/launch.dwg"));
+        assert!(app.opening.busy(), "the launch file is being read");
+        first_drawing(&mut app);
+        assert_eq!(app.session.docs.len(), 1, "a blank drawing stands in until the file arrives");
+        assert!(app.status.is_none(), "the template was not tried: {:?}", app.status);
+    }
+
+    #[test]
+    fn a_start_with_no_file_still_begins_from_the_template_and_says_when_it_cannot() {
+        let mut app = app_with_a_missing_template();
+        first_drawing(&mut app);
+        assert_eq!(app.session.docs.len(), 1, "a blank drawing when the template cannot be read");
+        assert!(app.status.is_some(), "the unreadable template is reported");
     }
 }
