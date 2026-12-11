@@ -45,6 +45,8 @@ craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-l
 # PDF writing (krilla) for plots, and reading them back in tests. The root patches below pin
 # craft-pdf's patched backends to the same revision (Cargo ignores dependency-local patches).
 craft-pdf = { version = "=0.1.0", git = "https://github.com/storytold/craft-libs", rev = "8678a11602697e0f2e39440dd3df2dc5d7d9a93e", default-features = false }
+# System printers as plot devices: printer list and job submission (craft-libs#4859).
+craft-print = { git = "https://github.com/storytold/craft-libs", rev = "8678a11602697e0f2e39440dd3df2dc5d7d9a93e" }
 # TrueType embedding-permission classification for plotted fonts (craft-libs#778).
 craft-font-catalog = { git = "https://github.com/storytold/craft-libs", rev = "8678a11602697e0f2e39440dd3df2dc5d7d9a93e", default-features = false }
 # Delimited text (CSV/TSV) parsing (shared Craft library).

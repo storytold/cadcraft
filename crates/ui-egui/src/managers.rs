@@ -670,18 +670,42 @@ impl PageChoices {
     }
 }
 
-/// The plotter devices (built-in, then the user's files), read again at most every 2 s: the
-/// dialogs ask every frame and user devices are files.
+/// The plotter devices (built-in, system printers, then the user's files), read again at most
+/// every 2 s: the dialogs ask every frame and user devices are files. System printers are listed
+/// in the background; while that runs the list is kept only [`DEVICES_PENDING_MS`] and the dialog
+/// redraws then, so they appear soon after it ends without the files read every frame.
 fn device_choices(ctx: &egui::Context) -> std::sync::Arc<Vec<cadcraft_doc::PlotterConfig>> {
-    type Cached = (f64, std::sync::Arc<Vec<cadcraft_doc::PlotterConfig>>);
-    let now = crate::now_ms();
-    if let Some((at, list)) = temp::<Cached>(ctx, "plot_devices")
-        && now - at < 2000.0
+    use cadcraft_engine::cmd::plotters::{devices, system_printers_pending};
+    cached_devices(ctx, crate::now_ms(), system_printers_pending, devices)
+}
+
+/// How long the device list is kept (ms), and while system printers are being listed.
+const DEVICES_MS: f64 = 2000.0;
+const DEVICES_PENDING_MS: f64 = 250.0;
+
+/// [`device_choices`] at `now` (ms), with `load` reading the devices and `pending` telling
+/// whether system printers are being listed.
+fn cached_devices(
+    ctx: &egui::Context,
+    now: f64,
+    pending: impl FnOnce() -> bool,
+    load: impl FnOnce() -> Vec<cadcraft_doc::PlotterConfig>,
+) -> std::sync::Arc<Vec<cadcraft_doc::PlotterConfig>> {
+    /// When the list was made, how long it is kept (ms), and the list.
+    type Cached = (f64, f64, std::sync::Arc<Vec<cadcraft_doc::PlotterConfig>>);
+    if let Some((at, ttl, list)) = temp::<Cached>(ctx, "plot_devices")
+        && now - at < ttl
     {
         return list;
     }
-    let list = std::sync::Arc::new(cadcraft_engine::cmd::plotters::devices());
-    set_temp::<Cached>(ctx, "plot_devices", (now, list.clone()));
+    let list = std::sync::Arc::new(load());
+    let ttl = if pending() {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(DEVICES_PENDING_MS / 1000.0));
+        DEVICES_PENDING_MS
+    } else {
+        DEVICES_MS
+    };
+    set_temp::<Cached>(ctx, "plot_devices", (now, ttl, list.clone()));
     list
 }
 
@@ -901,9 +925,10 @@ fn page_rows(
 
 /// Apply a [`page_rows`] change to a page setup held by a dialog.
 /// Device and paper changes follow PAGESETUP's rules (`plotters::page_device`): a device brings
-/// its papers, orientation and printable areas.
+/// its papers, orientation and printable areas. The dialog offers only listed devices, so it
+/// never waits for the system printers.
 fn apply_page_change(page: &mut cadcraft_doc::PageSetup, key: &str, v: &Value) {
-    use cadcraft_engine::cmd::plotters::page_device;
+    use cadcraft_engine::cmd::plotters::page_device_listed as page_device;
     match key {
         "device" => {
             let _ = page_device("plot", &json!({ "device": v }), page);
@@ -977,6 +1002,8 @@ struct PlotState {
     page: cadcraft_doc::PageSetup,
     /// Plot area "window" corners in drawing units: [x1, y1, x2, y2].
     window: [f64; 4],
+    /// Copies a system printer prints.
+    copies: u32,
     /// Model-space placement; stays outside PageSetup so layouts keep their existing behavior.
     center: bool,
     offset_mm: [f64; 2],
@@ -1078,7 +1105,13 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     layouts.sort_by_key(|l| l.0);
     targets.extend(layouts.into_iter().map(|l| l.1));
     let generation = PLOT_GEN.load(Ordering::Relaxed);
-    let mut st = temp::<PlotState>(ctx, "plot_state").filter(|s| s.generation == generation && targets.contains(&s.target)).unwrap_or_else(|| {
+    let kept = temp::<PlotState>(ctx, "plot_state").filter(|s| s.generation == generation && targets.contains(&s.target));
+    // Print... from a preview belongs to the dialog it was opened from: a dialog opened afresh
+    // drops one left over.
+    if kept.is_none() {
+        set_temp(ctx, PLOT_NOW, false);
+    }
+    let mut st = kept.unwrap_or_else(|| {
         let target = app.session.layout_space().tab_name().to_string();
         let mut ext = d.extents(&cadcraft_doc::Space::Model);
         if ext.is_empty() {
@@ -1091,15 +1124,29 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             window: [ext.min.x, ext.min.y, ext.max.x, ext.max.y],
             center: true,
             offset_mm: [0.0, 0.0],
+            copies: 1,
         }
     });
     let model = st.target == "Model";
     let choices = PageChoices::new(ctx, d);
     let offset_supported =
         choices.devices.iter().find(|dev| dev.name.eq_ignore_ascii_case(&st.page.device)).is_none_or(|dev| dev.output.as_str() != "svg");
-    // Print... in a preview opened from here plots with these settings.
+    // A system printer prints the plot; other devices write a file.
+    let printer = choices.devices.iter().any(|dv| dv.system && dv.name.eq_ignore_ascii_case(&st.page.device));
+    // While the system printers are still being listed, a device the page names may turn out a
+    // printer (one not listed yet, or a user plotter a printer of the same name wins over): it
+    // is neither printed nor saved to a file until that is known. A built-in device or a printer
+    // already listed is known.
+    let device = st.page.device.trim().to_string();
+    let unresolved = !device.is_empty()
+        && !device.eq_ignore_ascii_case("None")
+        && !printer
+        && !cadcraft_engine::cmd::plotters::is_builtin(&device)
+        && cadcraft_engine::cmd::plotters::system_printers_pending();
+    // Print... in a preview opened from here plots with these settings (once the device is known).
     let mut ok = temp::<bool>(ctx, PLOT_NOW) == Some(true);
-    set_temp(ctx, PLOT_NOW, false);
+    set_temp(ctx, PLOT_NOW, ok && unresolved);
+    ok &= !unresolved;
     let (mut cancel, mut action, mut pick, mut preview) = (false, None, false, false);
     let mut menu = None;
     let center = ctx.content_rect().center();
@@ -1131,6 +1178,11 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     } else {
                         apply_page_change(&mut st.page, k, &v);
                     }
+                }
+                if printer {
+                    let label = ui.label(crate::tl!("Number of copies"));
+                    ui.add(egui::DragValue::new(&mut st.copies).range(1..=999)).labelled_by(label.id);
+                    ui.end_row();
                 }
                 if model && st.page.plot_area == "window" {
                     for (i, label) in [(0, "First corner"), (2, "Opposite corner")] {
@@ -1179,12 +1231,16 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             preview = ui.button("Preview").on_hover_text("The sheet as these settings plot it").clicked();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 cancel = ui.button("Cancel").clicked();
-                ok |= ui.button("OK").clicked();
+                let plot = ui.add_enabled(!unresolved, egui::Button::new("OK"));
+                ok |= plot.on_disabled_hover_text(crate::tl!("Looking for the system printers")).clicked();
             });
         });
+        if unresolved {
+            let shown = ui.label(crate::tf!("Looking for the printer {device}...", device = device));
+            // Focus stays where it was, so the wait is announced.
+            ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        }
     });
-    // The output file type follows the device.
-    let ext = choices.devices.iter().find(|dv| dv.name.eq_ignore_ascii_case(&st.page.device)).map_or("pdf", |dv| dv.output.as_str());
     set_temp(ctx, "plot_state", st.clone());
     // The manager takes the dialog's place and brings it back, with these settings, when it closes.
     if let Some(change) = menu
@@ -1194,6 +1250,12 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     }
     if cancel {
         *open = false;
+    }
+    if !*open {
+        // Closed or cancelled: a Print... waiting for the printers is dropped with it, also one
+        // whose printer turned up in this very frame.
+        set_temp(ctx, PLOT_NOW, false);
+        ok = false;
     }
     if pick {
         // The dialog comes back with these settings and the picked window (`plot_window_resume`).
@@ -1213,9 +1275,20 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         return action;
     }
     if ok {
-        let params = plot_params(&st, None);
+        let mut params = plot_params(&st, None);
         let target = st.target.clone();
-        if app.services.pick_save.is_some() {
+        // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
+        // printer listed since prints rather than asking for a file, and one gone since (a user
+        // plotter of that name, say) asks for one. The file type follows that device too.
+        let found = cadcraft_engine::cmd::plotters::find_device(&st.page.device);
+        let printer = found.as_ref().is_some_and(|d| d.system);
+        let ext = found.as_ref().map_or("pdf", |d| d.output.as_str());
+        if printer {
+            if let Some(o) = params.as_object_mut() {
+                o.insert("copies".into(), json!(st.copies.max(1)));
+            }
+            run_plot(app, params, &target);
+        } else if app.services.pick_save.is_some() {
             let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
             let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
             let suggested = format!("{}-{}.{ext}", stem.unwrap_or_else(|| "Drawing".into()), st.target);
@@ -1242,9 +1315,15 @@ fn run_plot(app: &mut CadApp, params: Value, target: &str) {
     }
     match app.run("plot", params) {
         Ok(r) => {
-            let msg = match r.get("path").and_then(Value::as_str) {
-                Some(path) => format!("Plotted {target} to {path}"),
-                None => format!("Plotted {target} ({} bytes of PDF; there is no file dialog here)", r["bytes"]),
+            // What the plot did, as the engine says alone: the device decides, there, between
+            // printing and a file, so a job is reported only when the engine sent one.
+            let printed = r.get("printer").and_then(Value::as_str);
+            let msg = match (printed, r.get("path").and_then(Value::as_str)) {
+                (Some(device), _) => {
+                    crate::tf!("Sent {target} to {device} (job {job})", target = target, device = device, job = r["job"].as_str().unwrap_or("?"))
+                }
+                (None, Some(path)) => format!("Plotted {target} to {path}"),
+                (None, None) => format!("Plotted {target} ({} bytes of PDF; there is no file dialog here)", r["bytes"]),
             };
             app.session.echo(msg);
         }
@@ -1352,7 +1431,38 @@ mod plot_dialog_tests {
             window: [0.0, 0.0, 10.0, 10.0],
             center: true,
             offset_mm: [0.0, 0.0],
+            copies: 1,
         }
+    }
+
+    /// While system printers are being listed the device list is still kept, only for a
+    /// shorter while: the dialogs ask every frame, and reading it reads the user's device files.
+    #[test]
+    fn the_device_list_is_kept_while_printers_are_listed() {
+        let ctx = egui::Context::default();
+        let reads = std::cell::Cell::new(0);
+        let ask = |now: f64, pending: bool| {
+            cached_devices(
+                &ctx,
+                now,
+                || pending,
+                || {
+                    reads.set(reads.get() + 1);
+                    Vec::new()
+                },
+            )
+        };
+        ask(0.0, true);
+        ask(16.0, true);
+        ask(DEVICES_PENDING_MS - 1.0, true);
+        assert_eq!(reads.get(), 1, "one read for the frames of a listing under way");
+        ask(DEVICES_PENDING_MS, true);
+        assert_eq!(reads.get(), 2, "read again shortly, for the printers once listed");
+        ask(DEVICES_PENDING_MS * 2.0, false);
+        ask(DEVICES_PENDING_MS * 2.0 + DEVICES_MS - 1.0, false);
+        assert_eq!(reads.get(), 3, "once listed, kept the full while");
+        ask(DEVICES_PENDING_MS * 2.0 + DEVICES_MS, false);
+        assert_eq!(reads.get(), 4);
     }
 
     #[test]
