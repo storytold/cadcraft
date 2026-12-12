@@ -287,6 +287,16 @@ fn blank_record_layouts_keep_distinct_generated_names() {
     assert_eq!(named("Second").entities.iter().count(), 1, "the first blank layout keeps its own block");
     assert_eq!(named("Third").block_name.as_deref(), Some("$TD_AUDIT_GENERATED_(5EFE)"));
     assert_eq!(named("Third").entities.iter().count(), 1, "the second blank layout keeps its own block");
+    // Ownership, not just counts: the fixture's lines start at x=2 (Second's block)
+    // and x=4 (Third's), so a swap between the layouts would fail here.
+    let line_x = |n: &str| {
+        named(n).entities.iter().find_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.a.x),
+            _ => None,
+        })
+    };
+    assert_eq!(line_x("Second"), Some(2.0), "Second holds its own line");
+    assert_eq!(line_x("Third"), Some(4.0), "Third holds its own line");
     assert!(d.block("$TD_AUDIT_GENERATED_(5EED)").is_none());
     assert!(d.block("$TD_AUDIT_GENERATED_(5EFE)").is_none());
 }
