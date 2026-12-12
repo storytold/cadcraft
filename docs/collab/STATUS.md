@@ -740,15 +740,45 @@
   голове `afb7e1b6` — `all 8 steps passed`. `.github` и пин `craft-live` `bd573ed6` не
   менялись; #3937 держим `MERGEABLE`.
 
+## 5.29 — 2026-12-12 — commit-байты комнаты открывает стороннее приложение (остаток §8)
+
+- `crates/collab-commit/tests/it/main.rs` — конформанс остатка TASK §8: комната с
+  двумя редакторами (`ann` — слой `WALLS`, линия 10 единиц; `bob` — слой `DOORS`,
+  линия 4 единицы), change set второго клиента несёт создание слоя; снапшот
+  комнаты (версия 2) пишется `plan`-ом в `commit.dxf`; headless LibreOffice Draw
+  (`--infilter=draw_import --convert-to pdf`) даёт PDF, а PNG-экспорт того же
+  импорта декодируется `image` и даёт две горизонтальные полосы разной ширины —
+  геометрия обоих клиентов на странице. Перед этим DXF заново читается
+  `cadcraft_io::read`: 2 сущности, слои `WALLS` и `DOORS` целы.
+- Замер (`agents`, LibreOffice 24.2.7.2): DXF 17 206 B → PDF 1 833 B, PNG 5 832 B;
+  тест 2.5 с. Команда:
+  `CRAFT_SOFFICE=1 cargo test -p cadcraft-collab-commit --test it -- --nocapture`.
+  Без `CRAFT_SOFFICE` тест возвращается до записи — `cargo xtask ci` на хосте без
+  LibreOffice зелёный.
+- Пустой чертёж контролем не годен: LibreOffice не грузит DXF без сущностей
+  (`source file could not be loaded`), поэтому пустую страницу ловят полосы на PNG,
+  а не сравнение размеров PDF.
+- Остаток §8 «commit → .dxf в LibreCAD/QCAD/AutoCAD (что доступно)»: на `agents`
+  из внешних ридеров есть только LibreOffice Draw (poppler — для PDF); LibreCAD,
+  QCAD и ezdxf отсутствуют (проверено 2026-12-12). Повторить на хосте с ними:
+  `librecad --help`, `qcad --help`, `python3 -c "import ezdxf"`, затем
+  `soffice --headless --infilter=draw_import --convert-to pdf commit.dxf`
+  (`--convert-to png` и `pdftoppm` — проверка содержимого). DWG — через мост,
+  внешнего ридера DWG на хосте нет.
+- Гейт `agents`: `cargo xtask ci` на кодовой голове `2b90a052` — 8/8;
+  `clippy -p cadcraft-collab-commit --all-targets -- -D warnings` и
+  `xtask layers` — чисто. `.github` и пин `craft-live` `bd573ed6` не менялись;
+  #3937 держим `MERGEABLE`.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Инкременты 18–22 сданы (§5.23–§5.28): registry движка, каскады удаления,
-   join по истории, поверхность `Texts`, её UI-редактор и чанкованный join
-   большого чертежа. Следующий по коду — перенос `Texts` на `craft-crdt`
-   после re-pin'а (#345); остатки `craft-live` — переезд пина после мержа
-   #8139, endpoint кабинета у хоста.
+2. Инкременты 18–23 сданы (§5.23–§5.29): registry движка, каскады удаления,
+   join по истории, поверхность `Texts`, её UI-редактор, чанкованный join
+   большого чертежа и открытие commit-байт в LibreOffice Draw. Следующий по
+   коду — перенос `Texts` на `craft-crdt` после re-pin'а (#345); остатки
+   `craft-live` — переезд пина после мержа #8139, endpoint кабинета у хоста.
 3. Контракт `craft-live`: за pin'ом #8139 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25.
 4. `loss_on_save` в `engine` — патч `9e1131d7` от `47d9d01f` готов и
