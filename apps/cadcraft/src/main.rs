@@ -55,6 +55,8 @@ struct App {
     system_animations: system_animations::SystemAnimations,
     workspace: workspace::Workspace,
     workspace_error: Option<String>,
+    /// `App::ui` ran after the last `App::logic`; hidden ticks must show the system cursor.
+    ui_since_logic: bool,
     /// The first CADCraft of this sign-in: files that later launches hand over (Windows).
     single_instance: Option<single_instance::Server>,
     #[cfg(target_os = "macos")]
@@ -66,6 +68,58 @@ struct App {
     #[cfg(target_os = "macos")]
     apple_events: fmv_macos_events::Inbox,
 }
+
+impl App {
+    /// The system cursor is hidden over the drawing area, where the drawn crosshair is the pointer.
+    /// macOS shake-to-locate reveals a transparent cursor, so hide it with AppKit only while this window is focused.
+    fn update_system_cursor(&mut self, ctx: &egui::Context) {
+        let hide =
+            !SYSTEM_CURSOR_FORCE_SHOWN.load(std::sync::atomic::Ordering::Relaxed) && self.cad.canvas.hide_system_cursor && ctx.input(|i| i.focused);
+        apply_system_cursor(hide);
+    }
+}
+
+/// Show the system cursor from logic when eframe skips App::ui for a hidden window or focus loss.
+fn system_cursor_must_show(viewport: &egui::ViewportInfo, focused: bool, ui_since_logic: bool) -> bool {
+    viewport.visible() == Some(false) || !focused || !ui_since_logic
+}
+
+static SYSTEM_CURSOR_HIDDEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SYSTEM_CURSOR_FORCE_SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn apply_system_cursor(hide: bool) {
+    if SYSTEM_CURSOR_HIDDEN.swap(hide, std::sync::atomic::Ordering::Relaxed) != hide {
+        set_system_cursor_hidden(hide);
+    }
+}
+
+/// Blocking dialogs pause the frame loop, so show the cursor while one is open.
+fn with_system_cursor<T>(dialog: impl FnOnce() -> T) -> T {
+    apply_system_cursor(false);
+    dialog()
+}
+
+/// The native sheet's callback owns this guard until the sheet answers or fails to start.
+#[cfg(target_os = "macos")]
+struct RestoreSystemCursorAfterPick;
+#[cfg(target_os = "macos")]
+impl Drop for RestoreSystemCursorAfterPick {
+    fn drop(&mut self) {
+        SYSTEM_CURSOR_FORCE_SHOWN.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_system_cursor_hidden(hide: bool) {
+    if hide {
+        objc2_app_kit::NSCursor::hide();
+    } else {
+        objc2_app_kit::NSCursor::unhide();
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn set_system_cursor_hidden(_hide: bool) {}
 
 impl App {
     /// `ctx` is `None` only for the final attempt at exit.
@@ -101,6 +155,11 @@ fn follow_desktop(raw: &mut egui::RawInput, desktop: Option<egui::Theme>) {
 impl eframe::App for App {
     /// eframe logic callback: syncs the OS animation setting and runs `CadApp::logic`; when the pass index is 0 (the first pass or a hidden tick) it also installs/polls the macOS native menu, polls the spacemouse and persists the workspace; a quit request closes the viewport.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let (viewport, focused) = ctx.input(|i| (i.raw.viewport().clone(), i.raw.focused));
+        let show = system_cursor_must_show(&viewport, focused, std::mem::replace(&mut self.ui_since_logic, false));
+        if show || SYSTEM_CURSOR_FORCE_SHOWN.load(std::sync::atomic::Ordering::Relaxed) {
+            apply_system_cursor(false);
+        }
         self.cad.system_animations = self.system_animations.current();
         // Files another launch handed over open as tabs here, and the window comes forward.
         if let Some(server) = &self.single_instance {
@@ -149,12 +208,17 @@ impl eframe::App for App {
         self.cad.before_input(ctx);
     }
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        self.cad.canvas.hide_system_cursor = false;
         cadcraft_ui_egui::framework::before_ui(ui.ctx(), &*frame);
         self.cad.guarded_ui(ui);
+        self.update_system_cursor(ui.ctx());
+        self.ui_since_logic = true;
     }
     /// A normal exit: the workspace is saved, and this run's autosave files are not needed (a
     /// crash leaves them for recovery).
     fn on_exit(&mut self) {
+        SYSTEM_CURSOR_FORCE_SHOWN.store(false, std::sync::atomic::Ordering::Relaxed);
+        apply_system_cursor(false);
         self.persist_workspace(None);
         self.cad.cancel_screenshots();
         self.cad.shutdown_autosave();
@@ -214,15 +278,19 @@ pub fn install_io() {
 
 fn services() -> Services {
     Services {
-        pick_open: Some(Box::new(|| file_dialog(&Pick::Open).pick_file().map(|p| p.to_string_lossy().to_string()))),
-        pick_save: Some(Box::new(|name: &str| file_dialog(&Pick::Save(name.into())).save_file().map(|p| p.to_string_lossy().to_string()))),
+        pick_open: Some(Box::new(|| with_system_cursor(|| file_dialog(&Pick::Open).pick_file().map(|p| p.to_string_lossy().to_string())))),
+        pick_save: Some(Box::new(|name: &str| {
+            with_system_cursor(|| file_dialog(&Pick::Save(name.into())).save_file().map(|p| p.to_string_lossy().to_string()))
+        })),
         // macOS shows the dialogs as sheets (`sheet::start_pick`), set once the window exists.
         start_pick: None,
         // APPLOAD: AutoLISP routines only, starting where the last one was loaded from.
-        pick_lisp: Some(Box::new(|dir: &str| file_dialog(&Pick::Lisp(dir.into())).pick_file().map(|p| p.to_string_lossy().to_string()))),
+        pick_lisp: Some(Box::new(|dir: &str| {
+            with_system_cursor(|| file_dialog(&Pick::Lisp(dir.into())).pick_file().map(|p| p.to_string_lossy().to_string()))
+        })),
         no_file_system: false,
         pick_pgp: Some(Box::new(|dir: Option<&str>| {
-            file_dialog(&Pick::Pgp(dir.unwrap_or_default().into())).pick_file().map(|p| p.to_string_lossy().to_string())
+            with_system_cursor(|| file_dialog(&Pick::Pgp(dir.unwrap_or_default().into())).pick_file().map(|p| p.to_string_lossy().to_string()))
         })),
         open_folder: Some(Box::new(|dir: &str| open_folder(dir).map_err(Into::into))),
         // Set in `main` once the Nightly session record exists.
@@ -748,7 +816,16 @@ fn main() -> eframe::Result {
             // app when the dialog is resized (#1527).
             #[cfg(target_os = "macos")]
             if let Some(window) = cc.winit_window().cloned() {
-                app.services.start_pick = Some(sheet::start_pick(window, cc.egui_ctx.clone()));
+                let start_pick = sheet::start_pick(window, cc.egui_ctx.clone());
+                app.services.start_pick = Some(Box::new(move |pick, done| {
+                    SYSTEM_CURSOR_FORCE_SHOWN.store(true, std::sync::atomic::Ordering::Relaxed);
+                    let restore = RestoreSystemCursorAfterPick;
+                    let done = Box::new(move |answer| {
+                        done(answer);
+                        drop(restore);
+                    });
+                    start_pick(pick, done);
+                }));
             }
             // On Linux and the BSDs the dialog is the desktop portal's, another process: waiting
             // for it in the event handler leaves the window unanswered for as long as it is open,
@@ -849,6 +926,7 @@ fn main() -> eframe::Result {
                 spacemouse: spacemouse::SpaceMouse::start(cc.egui_ctx.clone()),
                 workspace,
                 workspace_error,
+                ui_since_logic: true,
                 single_instance: instance,
                 #[cfg(target_os = "macos")]
                 native_menu: None,
@@ -888,7 +966,10 @@ fn first_drawing(app: &mut cadcraft_ui_egui::CadApp) {
 
 #[cfg(test)]
 mod tests {
-    use super::{filters_for_save, follow_desktop, nightly_version_line, saved_window, version_string, window_options, without_tiny_window};
+    use super::{
+        filters_for_save, follow_desktop, nightly_version_line, saved_window, system_cursor_must_show, version_string, window_options,
+        without_tiny_window,
+    };
     use crate::renderer::STENCIL_BITS;
 
     /// A Wayland desktop without the X11 libraries (libxkbcommon-x11 removed, or a package
@@ -920,6 +1001,20 @@ mod tests {
         assert!(set(Some(OsStr::new(":0"))));
         assert!(!set(Some(OsStr::new(""))));
         assert!(!set(None));
+    }
+
+    #[test]
+    fn a_hidden_or_unfocused_window_shows_the_system_cursor() {
+        let shown = egui::ViewportInfo { minimized: Some(false), occluded: Some(false), ..Default::default() };
+        assert!(!system_cursor_must_show(&shown, true, true), "a shown, focused window keeps the canvas choice");
+        let minimized = egui::ViewportInfo { minimized: Some(true), ..shown.clone() };
+        assert!(system_cursor_must_show(&minimized, true, true));
+        let occluded = egui::ViewportInfo { occluded: Some(true), ..shown.clone() };
+        assert!(system_cursor_must_show(&occluded, true, true));
+        assert!(system_cursor_must_show(&shown, false, true), "focus lost");
+        assert!(system_cursor_must_show(&shown, true, false), "logic did not reach App::ui");
+        let unknown = egui::ViewportInfo::default();
+        assert!(!system_cursor_must_show(&unknown, true, true), "no visibility report: the UI keeps running");
     }
 
     #[test]
