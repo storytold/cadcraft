@@ -17,6 +17,7 @@ mod attdef_command;
 mod attdef_justify_style;
 mod attdisp_attsync;
 mod attedit_prompts;
+mod attin_attout;
 mod attrib_modes;
 mod attrib_names;
 mod attrib_props;
