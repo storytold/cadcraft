@@ -156,12 +156,22 @@ pub fn write(d: &Drawing) -> String {
 
 /// The drawing's DXF tags, declaring `version` in `$ACADVER`.
 pub fn tags(d: &Drawing, version: Version) -> Vec<Tag> {
-    tags_kept(d, version).0
+    tags_kept(d, version, None).0
+}
+
+/// [`tags`] for a file saved as `name`: an attribute that shows the file name can keep its field.
+pub(crate) fn tags_saved_as(d: &Drawing, version: Version, name: &std::path::Path) -> Vec<Tag> {
+    tags_kept(d, version, saved_as(name).as_deref()).0
+}
+
+/// The name of the file a drawing is saved as, without its folder and extension.
+fn saved_as(name: &std::path::Path) -> Option<String> {
+    name.file_stem().map(|s| s.to_string_lossy().into_owned()).filter(|s| !s.is_empty())
 }
 
 /// [`tags`], with the foreign objects the file keeps, by their handles in the drawing.
-fn tags_kept(d: &Drawing, version: Version) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
-    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false);
+fn tags_kept(d: &Drawing, version: Version, saved_as: Option<&str>) -> (Vec<Tag>, std::collections::HashSet<cadcraft_doc::Handle>) {
+    let (mut tags, kept, _) = sections::tags_kept_for(d, version, version, version < Version::R2004, false, saved_as);
     // Kept proxies in this version's layout (#3229). Not for the DWG bridge, whose writer reads
     // them in the layout of the DWG they came from.
     proxy::proxy_layout(&mut tags, version);
@@ -227,16 +237,17 @@ pub const DWG_MAX_LINETYPE_ELEMENTS: usize = 255;
 
 /// The R2000 DXF the DWG bridge converts to a `dwg` version DWG: its entity types are the DWG
 /// version's (MULTILEADER from 2007), and its linetypes have at most
-/// [`DWG_MAX_LINETYPE_ELEMENTS`] elements.
-pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwritten) {
-    let (mut tags, kept, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true);
+/// [`DWG_MAX_LINETYPE_ELEMENTS`] elements. `name`: the file the DWG is saved as.
+pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version, name: &std::path::Path) -> (String, craft_dwg::Unwritten) {
+    let saved = saved_as(name);
+    let (mut tags, kept, _) = sections::tags_kept_for(d, Version::R2000, dwg, false, true, saved.as_deref());
     let mut unwritten = craft_dwg::Unwritten::new();
     if dwg == Version::R2007 {
         let omitted = legacy_visualstyles_kept(d, &kept);
         if omitted != 0 {
             let mut source = d.clone();
             std::sync::Arc::make_mut(&mut source.foreign).objects.retain(|object| !legacy_visual_style(object));
-            tags = tags_for(&source, Version::R2000, dwg, false);
+            tags = tags_for(&source, Version::R2000, dwg, false, saved.as_deref());
             unwritten.insert("VISUALSTYLE".into(), omitted);
         }
     }
@@ -249,7 +260,7 @@ pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version) -> (String, craft_dwg::Unwri
 pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
     let mut lost = craft_dwg::Unwritten::new();
     if version == Version::R2007 && d.foreign.objects.iter().any(legacy_visual_style) {
-        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true);
+        let (_, kept, _) = sections::tags_kept_for(d, Version::R2000, version, false, true, None);
         let omitted = legacy_visualstyles_kept(d, &kept);
         if omitted != 0 {
             lost.insert("VISUALSTYLE".into(), omitted);
@@ -268,7 +279,7 @@ pub fn dwg_notes(d: &Drawing) -> Vec<String> {
     }
     // The writer decides which linetypes the file holds (an xref's own only when a layer uses
     // them), so it does the counting; the LTYPE table is the same in every DWG version.
-    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true);
+    let (_, _, cut) = sections::tags_kept_for(d, Version::R2000, Version::R2004, false, true, None);
     match cut {
         0 => Vec::new(),
         1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],

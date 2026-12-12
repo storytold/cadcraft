@@ -9,6 +9,7 @@ mod annotative_text_contexts;
 mod assoc_array_roundtrip;
 mod assoc_dependency_prune;
 mod attdef_insert_dwg;
+mod attrib_field;
 mod attrib_modes;
 mod attrib_props;
 mod block_expansion;
