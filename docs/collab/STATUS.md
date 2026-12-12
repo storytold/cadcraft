@@ -601,7 +601,7 @@
   registry.
 - Тесты: `collab` +3 (merge), `engine` +6 (registry), `collab-client` +3
   MockHub (слой с объектами; rename слоя без каскада; join с локальными
-  правками), call sites `ui-egui`. +1147 строк (≤1500).
+  правками), call sites `ui-egui`. +1085 строк (≤1500, без docs).
 - Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CRAFT_I18N_DIR=
   /home/markin/build/i18n-9fa32aec`, `CRAFT_FONTS_DIR=…`): `cargo xtask ci` на
   кодовой голове `27b564d2` — `all 8 steps passed`. `.github` и пин
