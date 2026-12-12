@@ -230,7 +230,7 @@ pub(super) fn begin_unlocked(s: &mut Session) -> SelectPhase {
 /// what was found.
 pub(super) fn feed_unlocked(select: &mut SelectPhase, s: &mut Session, i: Input) -> Result<SelOutcome> {
     let (i, n) = match i {
-        Input::Pick(hs) if !select.removing => {
+        Input::Pick(hs) if !select.is_removing(s) => {
             let locked = locked(s, &hs);
             (Input::Pick(hs.into_iter().filter(|h| !locked.contains(h)).collect()), locked.len())
         }

@@ -200,10 +200,15 @@ pub(super) struct StretchM {
 }
 
 impl StretchM {
+    fn is_removing(&self, s: &Session) -> bool {
+        self.removing || (s.shift_down && s.person_input())
+    }
+
     fn add(&mut self, s: &mut Session, hs: Vec<Handle>, whole: bool) {
+        let removing = self.is_removing(s);
         let n = hs.len();
         for h in hs {
-            if self.removing {
+            if removing {
                 self.objs.retain(|o| *o != h);
                 self.whole.retain(|o| *o != h);
             } else {
@@ -242,10 +247,11 @@ impl StretchM {
             _ => None,
         };
         let whole = area.is_none();
-        if let (Some(a), true, false) = (&area, crossing, self.removing) {
+        let removing = self.is_removing(s);
+        if let (Some(a), true, false) = (&area, crossing, removing) {
             add_mline_vertex_hits(s, a, &mut hs);
         }
-        if let (Some(a), false) = (area, self.removing) {
+        if let (Some(a), false) = (area, removing) {
             self.windows.push(a);
         }
         self.add(s, hs, whole);
@@ -283,7 +289,7 @@ impl StretchM {
                     let bx = cadcraft_geom::Bounds2::new(c, p);
                     let space = s.space();
                     let mut hs = crate::select::select_window_in(s.doc()?, &space, s.viewport_frozen(), bx, p.x < c.x);
-                    if !self.removing {
+                    if !self.is_removing(s) {
                         if p.x < c.x {
                             add_mline_vertex_hits(s, &StretchArea::Box(bx), &mut hs);
                         }

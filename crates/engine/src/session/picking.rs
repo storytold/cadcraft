@@ -42,6 +42,14 @@ impl Session {
             let mut sel = if pickadd || shift { self.stored_selection() } else { Vec::new() };
             if shift && pickadd {
                 sel.retain(|h| !hs.contains(h));
+            } else if shift {
+                let before = sel.clone();
+                sel.retain(|h| !hs.contains(h));
+                for h in hs {
+                    if !before.contains(&h) && !sel.contains(&h) {
+                        sel.push(h);
+                    }
+                }
             } else {
                 sel.extend(hs);
             }
@@ -128,7 +136,11 @@ impl Session {
         }
         if self.running.is_some() {
             let hs = cmd::groups::expand(self, vec![h]);
-            return self.input(Input::Pick(hs));
+            let prev_shift = self.shift_down;
+            self.shift_down = shift || prev_shift;
+            let result = self.input(Input::Pick(hs));
+            self.shift_down = prev_shift;
+            return result;
         }
         self.idle_pick(h, shift);
         Ok(())

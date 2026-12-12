@@ -42,6 +42,11 @@ impl SelectPhase {
     pub fn single() -> Self {
         SelectPhase { single: true, ..Default::default() }
     }
+    /// Whether picks remove from the selection rather than adding: either `R`/`Remove` was typed,
+    /// or the user is holding `Shift` during a multi-object selection prompt.
+    pub fn is_removing(&self, s: &Session) -> bool {
+        !self.single && (self.removing || (s.shift_down && s.person_input()))
+    }
     pub fn prompt(&self) -> Prompt {
         let msg = if self.removing {
             "Remove objects"
@@ -55,7 +60,8 @@ impl SelectPhase {
     pub fn feed(&mut self, s: &mut Session, i: &Input) -> Result<SelOutcome> {
         match i {
             Input::Pick(hs) => {
-                let changed: Vec<Handle> = if self.removing {
+                let removing = self.is_removing(s);
+                let changed: Vec<Handle> = if removing {
                     let gone: Vec<Handle> = self.picked.iter().copied().filter(|h| hs.contains(h)).collect();
                     self.picked.retain(|h| !hs.contains(h));
                     gone
@@ -73,7 +79,7 @@ impl SelectPhase {
                     if self.history.len() >= MAX_SELECT_HISTORY {
                         self.history.remove(0);
                     }
-                    self.history.push((changed, self.removing));
+                    self.history.push((changed, removing));
                 }
                 let n = hs.len();
                 if n > 0 {
