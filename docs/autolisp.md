@@ -210,6 +210,130 @@ object dictionary and its dictionaries' entries stay the same while the drawing 
 when it changes; an object deeper down (an entry of a dictionary inside those) keeps its name
 only until the drawing changes, after which the old name finds nothing. These lists are read-only for now: `entmod` and `entmake` don't take them.
 
+## AutoLISP object model (`vla-`, `vlax-` functions)
+
+The everyday part of the object model (#2997), so routines that read and change drawings through
+the object functions run here. It follows Autodesk's public AutoLISP/ActiveX reference: the
+[property-handling functions](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP-Reference/files/GUID-656BFB33-0F62-42BF-A211-20C481C946A9.htm),
+[method invocation](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP-Reference/files/GUID-BE140F3B-7FA8-47A5-B90E-A97CBFDF7502.htm),
+[object handling](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP-Reference/files/GUID-1197B695-C73C-4B4D-AD5D-8F8EB64FB253.htm),
+[`vlax-ename->vla-object`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP-Reference/files/GUID-BD451263-76D5-4A93-B50A-3C27E89A0AD4.htm),
+[`vlax-for`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP-Reference/files/GUID-9CB1C7DD-7E25-4F8C-8858-D79FEC043BEC.htm),
+[safearrays](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP/files/GUID-FF4F04CC-9DEF-41C7-8C8A-20635DE22A41.htm),
+[`vlax-3D-point`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP-Reference/files/GUID-4C3B6017-BA57-451D-8CF8-C8539E9517F6.htm)
+and [`vlax-safearray-fill`](https://help.autodesk.com/cloudhelp/2027/ENU/AutoCAD-AutoLISP-Reference/files/GUID-7C2331B4-1A4D-40FF-B59A-D35F7942936B.htm).
+(Autodesk documents ActiveX as Windows-only; CADCraft runs these functions on every platform.)
+
+- **Objects:** `vlax-get-acad-object`, `vla-get-ActiveDocument`, `vlax-ename->vla-object`,
+  `vlax-vla-object->ename`, `vlax-release-object`, `vlax-object-released-p`, `vlax-erased-p`,
+  `vla-ObjectIDToObject`, `vla-get-ObjectID`, `vla-get-OwnerID`, `vla-get-ModelSpace`,
+  `vla-get-PaperSpace`, `vla-get-Count`, `vla-Item` (0-based), `vlax-typeinfo-available-p`.
+- **Generic access:** `vlax-get-property`, `vlax-put-property`, `vlax-invoke-method`,
+  `vlax-property-available-p`, `vlax-method-applicable-p`, `vlax-dump-object`. Any `vla-get-X` and
+  `vla-put-X` name this subset has works directly, also through `mapcar`, `apply`, `function` and
+  callbacks. The methods are `vla-Regen`, `vla-ObjectIDToObject` and `vla-Item`; a bare property
+  name such as `vla-Layer` is not a function (read it with `vla-get-Layer`). An unknown `vla-`
+  name is not a function here: calling it is "no function definition". Resolving a `vla-` name binds no variable, so `boundp` is nil for it unless the routine has set
+  a variable of that name (`boundp` asks only about variables). This subset has no `fboundp`.
+- **Properties:** `Handle`, `ObjectID`, `OwnerID`, `Layer`, `Linetype`, `Color`, `Center`,
+  `InsertionPoint`, `StartPoint`, `EndPoint`, `Radius`, `Height` and `TextString` (of a TEXT).
+  Point properties are WCS (as `entget` gives them) and return a variant of a three-double
+  safearray; a put takes that variant or a list of two or three numbers. The drawing leaves out a
+  group that holds its default, so `Color` reads 256 (ByLayer) and `Linetype` "BYLAYER" when the
+  entity's list gives neither. `Rotation`, `Thickness`, `Normal` and the text of an MTEXT are not
+  properties here (a follow-up): a get, a put or `vlax-property-available-p` of one is the same
+  error or nil as for any name that is no property, and the entity is not touched. Putting a
+  `Color` index replaces a true colour the entity had. Layer and linetype names compare without
+  regard to case. A linetype the drawing has not loaded (the built-in BYLAYER, BYBLOCK and
+  CONTINUOUS aside) and an empty layer name are refused before the entity is touched. A colour or linetype the entity's list does not carry yet is inserted right after
+  its layer group, inside the entity's common part, because a group placed after the subclass
+  marker is not read back (storytold/cadcraft#3964); the read-back after a put checks that the
+  drawing kept the value. A value the drawing would turn into another one is refused before the
+  entity is touched: a number that is not finite, a `Radius` or `Height` of zero or less, a
+  `Height` below 1e-9 (the smallest the reader keeps), a `Color` outside 0 to 256, a layer name the
+  drawing would refuse (`layer.new` does: empty, over 255 characters, control or reserved characters). `vla-put-Layer`
+  with a layer the drawing does not have makes the layer, as `entmod` does (AutoCAD raises an
+  error); the new layer is undone with the put. `vlax-property-available-p` takes the optional
+  third argument: with it true, the property must also be one that can be changed, and the entity one a put does not refuse. An entity in a
+  block definition is in the drawing (it is not erased, and its properties read); it has no owner
+  collection here, so `vla-get-OwnerID` raises "the object is in a block definition", and a put raises
+  an error that names the block definition (the entity is not changed: `entmod` reaches model space and layouts only).
+- **Writes:** a put changes the entity through the same path as `entmod` (validation, the drawing
+  change, and the undo of the routine or command it runs in). A put on an entity on a locked layer
+  raises "the object is on a locked layer"; `entmod` itself does not refuse locked layers, so
+  this check is specific to `vla-put`.
+- **Read-back:** after the change, a put reads the property back. If the drawing does not keep
+  the value, the put raises "the object's X could not be changed". That is an error, not a
+  success, and the entity is put back as it was, so a refused put changes nothing (a justified
+  text keeps its own insertion point in group 11: the drawing moves that one, so a put of its
+  `InsertionPoint` that the drawing would not keep is refused).
+- **What a put cannot carry:** the put goes through the entity's list, so an entity that holds
+  what a list cannot say is refused before it is changed: a dimension with overrides, an image,
+  a named plot style, and any kind whose list does not rebuild the entity (a 3D polyline, a
+  region: `entmod` cannot change them either) raise "the object holds data an entity list cannot
+  carry". A hatch is not refused: a put keeps its links to its boundary, as `entmod` does.
+  `entmod` keeps an annotative object's scales and the positions kept for them, a block reference's
+  attributes and a leader's style overrides. Attributes stay where they are when a block reference's
+  `InsertionPoint` is put, as for `entmod`; this subset does not move them with the reference.
+- **Errors:** an erased entity raises "the object has been erased" (for a read or a put); a
+  released object raises "the object has been released". The Autodesk reference does not state
+  these wordings, so the text is CADCraft's.
+- **Release:** `vlax-release-object` releases the object reference it is given, not the entity.
+  Another reference to the same entity, obtained later with `vlax-ename->vla-object` or
+  `vla-ObjectIDToObject`, is usable, and `vlax-object-released-p` is nil for it. Two references
+  obtained separately stay independent, and both are the same object for `equal`. The session
+  keeps the number of each released reference, so a release counts against the run's memory
+  budget like text does: a loop that makes and releases references stops with "out of memory". The session keeps at most about a million ObjectIDs and as many released references, and then refuses more. The text a `vla-get-` function returns counts like any function's result.
+- **Vlax-for:** `(vlax-for item collection expr...)` runs `foreach` over a collection's objects
+  (through CADCraft's own helper `cadcraft-vla-collection->list`, which is not a `vla-` name). The
+  form calls the global `foreach` and that helper by name, so a routine that redefines either with
+  `defun` breaks `vlax-for`.
+- **Safearrays and variants:** `vlax-make-safearray`, `vlax-safearray-fill` (fills in place),
+  `vlax-safearray->list`, `vlax-safearray-get-element`, `vlax-safearray-put-element`,
+  `vlax-safearray-get-u-bound`, `vlax-safearray-get-l-bound`, `vlax-make-variant`,
+  `vlax-variant-value`, `vlax-3d-point`, and the `vlax-vbInteger`, `vlax-vbDouble`, `vlax-vbString`,
+  `vlax-vbLong`, `vlax-vbObject` and `vlax-vbVariant` type constants. A new array is filled with zero for the
+  numeric types (`vlax-vbInteger`, `vlax-vbLong`, `vlax-vbDouble`), with "" for `vlax-vbString`, and with nil for
+  objects and variants; any other type code is refused ("invalid safearray type"). The elements
+  are not checked against the array's type. One-dimensional safearrays only: a second dimension
+  is refused ("only one-dimensional safearrays are supported here"). A safearray's elements, and
+  each variant (`vlax-make-variant`, and the point variants `vlax-3d-point` and the point
+  properties return), and each ObjectID given out, count against the run's memory budget, as the
+  text a routine makes does: a loop of large safearrays, of variants or of new ObjectIDs stops with
+  "out of memory". Listing a collection (`vla-Item`, `vla-get-Count`, `vlax-for`) counts its
+  entities as work for the step limit. A safearray cannot hold itself
+  (directly, or through a variant, a list, a function body or another safearray):
+  `vlax-safearray-put-element` and `vlax-safearray-fill` refuse it, so no cycle is made. The check
+  visits each object once (the list given to `vlax-safearray-fill` is checked as one value),
+  counts the nodes it visits as work for the interpreter's step limit, and refuses a structure of
+  more than about a million nodes ("too large to check for a cycle"). Freeing a chain of
+  variants, safearrays or lists any length long, and looking through a chain of variants for a
+  safearray or a point, are done without recursion; printing cuts a deep value at a fixed depth.
+- **ObjectIDs are local to the session and the drawing.** AutoCAD's ObjectIDs are its own
+  numbers; CADCraft counts from 1 as each object is first asked for, and never reuses a number
+  (a session keeps at most 1,048,576 of them, and after that a new object is refused with "no more ObjectIDs are available in this session"; the "out of memory" error is the run's own memory budget). `vla-ObjectIDToObject` takes such a number
+  back to the object, in the drawing the number was given for; in another drawing it raises "no
+  object has ObjectID".
+- **PaperSpace is the current layout's paper space, not every layout's.** This is CADCraft's
+  choice: `vla-get-PaperSpace` lists the entities of the layout the session is on (`layout.set`),
+  and its `Count` and an entity's `OwnerID` follow that (the tab being displayed, also while a
+  viewport is active). On the Model tab, it is the drawing's active layout. An entity on another layout has no owner collection here, so `vla-get-OwnerID` raises
+  "the object is on a layout that is not the current one". The reference does not state this rule.
+  A paper space ObjectID belongs to its layout (it is keyed by the layout's name): after a switch
+  to another layout it does not resolve to that layout's PaperSpace, and `vla-ObjectIDToObject`
+  raises "the layout of this object is not the current one". Two layouts' PaperSpace objects
+  compare equal but have different ObjectIDs.
+- **References follow handles, as enames do.** A reference or an ObjectID names an entity by its
+  handle. If undo takes an entity back and a later entity is given the same handle (undo restores the
+  handle seed), an old reference, an old ename and an old ObjectID all find the new entity; the
+  object model adds no identity of its own on top of the drawing's.
+- **Not here:** COM to other programs (`vla-GetInterfaceObject`, `vlax-get-or-create-object`)
+  and the list-returning `vlax-get`/`vlax-put`/`vlax-invoke`. Text styles, blocks and attributes
+  (`vla-GetAttributes`, `vla-Delete`, `vla-Move`, `vla-CopyObjects`, `vla-get-TextStyles`) follow
+  in a second change.
+- **Regen:** `vla-Regen` on the document refreshes the drawing; CADCraft redraws as it changes,
+  so it changes nothing else.
+
 ## Testing against the corpus
 
 The AutoLISP conformance corpus (#648) lives in its own repository. Point `CADCRAFT_LISP_CORPUS`

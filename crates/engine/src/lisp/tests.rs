@@ -1641,6 +1641,65 @@ fn deeply_nested_lists_drop_without_overflowing_the_stack() {
     assert_eq!(ok(&mut s, "(setq x nil) (repeat 100000 (setq x (list x))) (setq x nil) 1"), "1");
 }
 
+/// A million variants, each holding the one before: printing stops at the depth limit instead of
+/// recursing, and dropping frees the chain one level at a time. Runs on the test thread's own stack.
+#[test]
+fn a_million_deep_variant_chain_prints_and_drops_without_overflowing_the_stack() {
+    use super::vla::Vla;
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut v = Value::Int(1);
+    for _ in 0..1_000_000 {
+        v = Value::Vla(std::sync::Arc::new(Vla::Variant { vt: 3, value: v }));
+    }
+    let text = to_text(&v, true);
+    assert!(text.starts_with("#<VARIANT 3 #<VARIANT 3 "), "{}", text.chars().take(40).collect::<String>());
+    assert!(text.contains("..."), "the printing was not cut at the depth limit");
+    assert!(text.len() < 200_000, "{}", text.len());
+    drop(v);
+}
+
+/// A million safearrays, each holding the one before (as a chain of puts would make them): dropping
+/// the chain frees it one level at a time.
+#[test]
+fn a_million_deep_safearray_chain_drops_without_overflowing_the_stack() {
+    use super::vla::Vla;
+    let mut v = Value::Int(1);
+    for _ in 0..1_000_000 {
+        let data = std::sync::Arc::new(std::sync::Mutex::new(vec![v]));
+        v = Value::Vla(std::sync::Arc::new(Vla::SafeArray { vt: 12, bounds: vec![(0, 0)], data }));
+    }
+    drop(v);
+}
+
+/// Lists and variants alternating a million levels deep are freed without recursion either way.
+#[test]
+fn alternating_lists_and_variants_drop_without_overflowing_the_stack() {
+    use super::vla::Vla;
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut v = Value::Int(1);
+    for i in 0..1_000_000 {
+        v = if i % 2 == 0 { Value::list(vec![v]) } else { Value::Vla(std::sync::Arc::new(Vla::Variant { vt: 3, value: v })) };
+    }
+    drop(v);
+}
+
+/// A safearray shared many times over (each of 60 levels holds the one below it twice) is checked
+/// by visiting each array once: a put that makes no cycle completes, and one that would is refused.
+#[test]
+fn a_shared_safearray_dag_is_checked_once_per_array() {
+    let mut s = session();
+    ok(&mut s, "(setq a (vlax-make-safearray 5 '(0 . 1))) (setq bottom a)");
+    ok(
+        &mut s,
+        "(repeat 60 (setq n (vlax-make-safearray 5 '(0 . 1))) (vlax-safearray-put-element n 0 a) (vlax-safearray-put-element n 1 a) (setq a n))",
+    );
+    // No cycle: a fresh array may hold the whole shared structure.
+    ok(&mut s, "(setq z (vlax-make-safearray 5 '(0 . 0))) (vlax-safearray-put-element z 0 a)");
+    // A cycle: the bottom array may not hold the top, which holds it.
+    let e = eval(&mut s, "(vlax-safearray-put-element bottom 0 a)").unwrap_err();
+    assert!(e.contains("cannot hold itself"), "{e}");
+}
+
 #[test]
 fn too_many_list_cells_stop_the_routine() {
     let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
@@ -1678,6 +1737,59 @@ fn strings_are_capped() {
     assert!(e.contains("too much text"), "{e}");
     // The budget is per run: the next one starts afresh.
     assert_eq!(ok(&mut s, "(strcat \"a\" \"b\")"), "\"ab\"");
+}
+
+/// A safearray's elements are Values in memory, so they count against the run's budget like text:
+/// a loop of large safearrays stops with the out-of-memory error, while a small one still works.
+#[test]
+fn safearrays_count_against_the_memory_budget() {
+    let mut s = session();
+    let per = u64::try_from(std::mem::size_of::<super::value::Value>()).unwrap_or(u64::MAX);
+    // Room for about forty arrays of 100000 elements.
+    s.lisp.limits.string_bytes = 40 * 100_000 * per;
+    assert_eq!(ok(&mut s, "(vlax-safearray-get-u-bound (vlax-make-safearray 5 '(0 . 9)) 1)"), "9");
+    let e = eval(&mut s, "(setq l nil) (repeat 1000 (setq l (cons (vlax-make-safearray 5 '(0 . 99999)) l)))").unwrap_err();
+    assert!(e.contains("out of memory"), "{e}");
+    // Some arrays were made before the budget ran out, but not all of them.
+    let made: usize = ok(&mut s, "(length l)").parse().unwrap();
+    assert!((1..1000).contains(&made), "{made}");
+    // The budget is per run: the next one starts afresh, and a small array works.
+    assert_eq!(ok(&mut s, "(vlax-safearray-get-u-bound (vlax-make-safearray 5 '(0 . 9)) 1)"), "9");
+}
+
+/// The session keeps the number of each released object reference, so releases count against the
+/// run's budget like text: a loop that makes and releases references stops with out-of-memory.
+#[test]
+fn released_references_count_against_the_memory_budget() {
+    let mut s = session();
+    eval(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0))) (setq e (entlast))").unwrap();
+    // Room for about two thousand releases.
+    s.lisp.limits.string_bytes = 2_000 * 2 * 8;
+    assert_eq!(ok(&mut s, "(vlax-release-object (vlax-ename->vla-object e)) 1"), "1");
+    let e = eval(&mut s, "(setq n 0) (repeat 100000 (vlax-release-object (vlax-ename->vla-object e)) (setq n (1+ n)))").unwrap_err();
+    assert!(e.contains("out of memory"), "{e}");
+    // Some releases were made before the budget ran out, but not all of them.
+    let made: usize = ok(&mut s, "n").parse().unwrap();
+    assert!((1..100_000).contains(&made), "{made}");
+    // The budget is per run: the next one starts afresh.
+    assert_eq!(ok(&mut s, "(vlax-release-object (vlax-ename->vla-object e)) 2"), "2");
+}
+
+/// A variant is memory the routine holds, so a loop that wraps a value in variant after variant
+/// stops with the out-of-memory error instead of growing until the process does.
+#[test]
+fn variants_count_against_the_memory_budget() {
+    let mut s = session();
+    let per = u64::try_from(std::mem::size_of::<super::vla::Vla>()).unwrap_or(u64::MAX);
+    // Room for about two thousand variants.
+    s.lisp.limits.string_bytes = 2_000 * per;
+    assert_eq!(ok(&mut s, "(vlax-variant-value (vlax-make-variant 3))"), "3");
+    let e = eval(&mut s, "(setq n 0 v 1) (repeat 100000 (setq v (vlax-make-variant v) n (1+ n)))").unwrap_err();
+    assert!(e.contains("out of memory"), "{e}");
+    let made: usize = ok(&mut s, "n").parse().unwrap();
+    assert!((1..100_000).contains(&made), "{made}");
+    // The budget is per run: the next one starts afresh.
+    assert_eq!(ok(&mut s, "(vlax-variant-value (vlax-make-variant 4))"), "4");
 }
 
 #[test]
@@ -2912,4 +3024,132 @@ fn a_string_a_ctx_built_in_hands_back_is_charged_once() {
     let n: u64 = ok(&mut s, "(strlen (rtos 1.5 2 2))").parse().unwrap();
     assert_eq!(least_budget(&mut s, "(strlen (rtos 1.5 2 2))"), n);
     ok(&mut s, "(setq b nil c nil)");
+}
+
+/// A point variant, an ObjectID and a collection listing are memory or work the routine causes, so
+/// loops of them stop at the memory budget or the step limit.
+#[test]
+fn points_and_object_ids_count_against_the_memory_budget() {
+    let mut s = session();
+    s.lisp.limits.string_bytes = 5_000;
+    let e = eval(&mut s, "(repeat 100000 (vlax-3d-point 1 2 3))").unwrap_err();
+    assert!(e.contains("out of memory"), "{e}");
+    // The budget is per run: the next one starts afresh.
+    assert_eq!(ok(&mut s, "(vlax-safearray->list (vlax-variant-value (vlax-3d-point 1 2 3)))"), "(1.0 2.0 3.0)");
+    s.lisp.limits.string_bytes = 5_000;
+    let e = eval(&mut s, "(repeat 100000 (entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0))) (vla-get-ObjectID (vlax-ename->vla-object (entlast))))")
+        .unwrap_err();
+    assert!(e.contains("out of memory"), "{e}");
+}
+
+/// The text a `vla-get-` function returns is charged to the run like a builtin's result: a loop of
+/// them over a long text stops with the out-of-memory error.
+#[test]
+fn a_vla_get_result_counts_against_the_memory_budget() {
+    let mut s = session();
+    let long = "x".repeat(4_000);
+    eval(&mut s, &format!("(entmake '((0 . \"TEXT\") (10 0 0 0) (40 . 2.5) (1 . \"{long}\"))) (setq tx (vlax-ename->vla-object (entlast)))"))
+        .unwrap();
+    s.lisp.limits.string_bytes = 10_000;
+    let e = eval(&mut s, "(repeat 100 (vla-get-TextString tx))").unwrap_err();
+    assert!(e.contains("out of memory"), "{e}");
+    // The budget is per run: a few reads in the next run are fine.
+    assert_eq!(ok(&mut s, "(strlen (vla-get-TextString tx))"), "4000");
+}
+
+/// Reading one element of a large safearray does not copy the array: a copy is work in proportion to
+/// the array's length, which the step limit counts. A loop of reads over 100000 elements stays within a
+/// 20000-step slice, while one `vlax-safearray->list` (a real copy) goes past it.
+#[test]
+fn reading_one_element_does_not_copy_the_array() {
+    use super::eval::{Ctx, Machine, Need, Outcome};
+    // The copy makes 100000 list cells; the count is shared by the process.
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    let mut env = super::Env::default();
+    let mut ctx = Ctx { s: &mut s, env: &mut env, depth: 0 };
+    let mut build = Machine::forms(super::read::read_all("(setq sa (vlax-make-safearray vlax-vbdouble '(0 . 99999)))").unwrap());
+    assert!(matches!(build.run(&mut ctx, u64::MAX), Outcome::Done(_)));
+    let _ = super::value::take_work();
+    let mut reads = Machine::forms(super::read::read_all("(repeat 1500 (vlax-safearray-get-element sa 7))").unwrap());
+    assert!(matches!(reads.run(&mut ctx, 20_000), Outcome::Done(_)), "reading one element was charged for a copy");
+    assert!(reads.used < 20_000, "{}", reads.used);
+    let mut copy = Machine::forms(super::read::read_all("(vlax-safearray->list sa)").unwrap());
+    assert!(matches!(copy.run(&mut ctx, 20_000), Outcome::Wait(Need::Yield)), "a copy of the array was not charged");
+    assert!(copy.used >= 100_000, "{}", copy.used);
+}
+
+/// The session keeps a bounded number of ObjectIDs and released references: past the cap a new one is
+/// refused, and what was issued before still works.
+#[test]
+fn the_session_caps_object_ids_and_released_references() {
+    let mut s = session();
+    s.lisp.vla.set_cap(2);
+    eval(
+        &mut s,
+        "(entmake '((0 . \"POINT\") (10 0 0 0))) (setq a (vlax-ename->vla-object (entlast)))
+         (entmake '((0 . \"POINT\") (10 1 0 0))) (setq b (vlax-ename->vla-object (entlast)))
+         (entmake '((0 . \"POINT\") (10 2 0 0))) (setq c (vlax-ename->vla-object (entlast)))",
+    )
+    .unwrap();
+    ok(&mut s, "(vla-get-ObjectID a) (vla-get-ObjectID b) T");
+    let e = eval(&mut s, "(vla-get-ObjectID c)").unwrap_err();
+    assert!(e.contains("no more ObjectIDs"), "{e}");
+    // An object that has its ID keeps it.
+    assert_eq!(ok(&mut s, "(= (vla-get-ObjectID a) (vla-get-ObjectID a))"), "T");
+    ok(&mut s, "(vlax-release-object a) (vlax-release-object b) T");
+    let e = eval(&mut s, "(vlax-release-object c)").unwrap_err();
+    assert!(e.contains("too many objects have been released"), "{e}");
+    // Releasing one already released is not a new entry, and the third object is still usable.
+    ok(&mut s, "(vlax-release-object a) T");
+    assert_eq!(ok(&mut s, "(vlax-object-released-p c)"), "nil");
+}
+
+/// A point put that runs out of memory leaves the entity as it was: the read-back after the change
+/// must not make a charged value that can fail once the entity is already changed.
+#[test]
+fn a_failed_point_put_leaves_the_entity_unchanged() {
+    let mut s = session();
+    eval(&mut s, "(entmake '((0 . \"CIRCLE\") (10 0.0 0.0 0.0) (40 . 1.0))) (setq c (vlax-ename->vla-object (entlast)))").unwrap();
+    let original = ok(&mut s, "(cdr (assoc 10 (entget (entlast))))");
+    let (mut failed, mut passed) = (0, 0);
+    for budget in (0..4000).step_by(3) {
+        s.lisp.limits.string_bytes = budget;
+        let r = eval(&mut s, "(vla-put-Center c (vlax-3d-point 7.0 8.0 9.0))");
+        s.lisp.limits.string_bytes = 1_000_000;
+        let now = ok(&mut s, "(cdr (assoc 10 (entget (entlast))))");
+        match r {
+            Err(_) => {
+                failed += 1;
+                assert_eq!(now, original, "a refused put changed the entity at budget {budget}");
+            }
+            Ok(_) => {
+                passed += 1;
+                assert_ne!(now, original, "a put that succeeded changed nothing at budget {budget}");
+                ok(&mut s, "(vla-put-Center c (list 0.0 0.0 0.0)) T");
+            }
+        }
+    }
+    assert!(failed > 0 && passed > 0, "the sweep did not cross the budget: {failed} {passed}");
+}
+
+/// Looking through variants wrapped in variants is work in proportion to the depth, which the step
+/// limit counts: a deep chain does not pass in one slice.
+#[test]
+fn unwrapping_nested_variants_is_charged_as_work() {
+    use super::eval::{Ctx, Machine, Need, Outcome};
+    let mut s = session();
+    let mut env = super::Env::default();
+    let mut ctx = Ctx { s: &mut s, env: &mut env, depth: 0 };
+    let mut build = Machine::forms(
+        super::read::read_all(
+            "(entmake '((0 . \"CIRCLE\") (10 0.0 0.0 0.0) (40 . 1.0))) (setq c (vlax-ename->vla-object (entlast)))
+             (setq v (vlax-make-variant (list 1.0 2.0 3.0))) (repeat 30000 (setq v (vlax-make-variant v)))",
+        )
+        .unwrap(),
+    );
+    assert!(matches!(build.run(&mut ctx, u64::MAX), Outcome::Done(_)));
+    let _ = super::value::take_work();
+    let mut put = Machine::forms(super::read::read_all("(vla-put-Center c v)").unwrap());
+    assert!(matches!(put.run(&mut ctx, 10_000), Outcome::Wait(Need::Yield)), "unwrapping 30000 variants was free");
 }
