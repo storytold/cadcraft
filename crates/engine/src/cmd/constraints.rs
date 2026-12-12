@@ -825,11 +825,19 @@ fn run_autoconstrain(s: &mut Session, p: &Value) -> Result<Value> {
     if !ids.is_empty() {
         *s.doc_mut()? = d;
     }
-    let mut message = format!("{} constraint(s) applied to {} object(s)", ids.len(), hs.len());
-    if stopped {
-        message.push_str("; stopped early: the rest need more solver work than one command may spend, so run AUTOCONSTRAIN on fewer objects");
-    }
+    let message = autoconstrain_message(s, ids.len(), hs.len(), stopped);
     Ok(json!({ "added": ids.len(), "ids": ids, "stopped": stopped, "message": message }))
+}
+
+fn autoconstrain_message(s: &Session, added: usize, targets: usize, stopped: bool) -> String {
+    let mut message = format!("{added} constraint(s) applied to {targets} object(s)");
+    if stopped {
+        message.push_str("; ");
+        message.push_str(
+            s.command_text("stopped early: the rest need more solver work than one command may spend, so run AUTOCONSTRAIN on fewer objects"),
+        );
+    }
+    message
 }
 
 fn run_delconstraint(s: &mut Session, p: &Value) -> Result<Value> {
