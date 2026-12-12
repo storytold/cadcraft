@@ -580,21 +580,42 @@ fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
     }
     d.dim_styles.iter_mut().for_each(|x| fix(&mut x.text_style));
     d.mleader_styles.iter_mut().for_each(|x| fix(&mut x.text_style));
+    // A table style's cell styles name a text style, and so does the text of a complex linetype.
+    for style in &mut d.table_styles {
+        for cell in &mut style.cell_styles {
+            fix(&mut cell.text_style);
+        }
+    }
+    for linetype in &mut d.linetypes {
+        for element in &mut linetype.pattern {
+            if let Some(style) = &mut element.style {
+                fix(style);
+            }
+        }
+    }
     let uses = |k: &EntityKind| match k {
         EntityKind::Text(t) => t.style.eq_ignore_ascii_case(&from),
         EntityKind::MText(t) => t.style.eq_ignore_ascii_case(&from),
-        EntityKind::AttDef(a) => a.text.style.eq_ignore_ascii_case(&from),
-        EntityKind::Insert(i) => i.attribs.iter().any(|a| a.text.style.eq_ignore_ascii_case(&from)),
-        EntityKind::MLeader(m) => m.text.iter().any(|t| t.style.eq_ignore_ascii_case(&from)),
+        EntityKind::AttDef(a) => attrib_uses_text_style(a, &from),
+        EntityKind::Insert(i) => i.attribs.iter().any(|a| attrib_uses_text_style(a, &from)),
+        EntityKind::MLeader(m) => {
+            m.text.iter().any(|t| t.style.eq_ignore_ascii_case(&from))
+                || m.block.as_ref().is_some_and(|b| b.attribs.iter().any(|a| attrib_uses_text_style(a, &from)))
+        }
         EntityKind::Dimension(dm) => dm.overrides.iter().any(|(k, v)| is_text_style_override(k, v, &from)),
         _ => false,
     };
     let repoint = |k: &mut EntityKind| match k {
         EntityKind::Text(t) => fix(&mut t.style),
         EntityKind::MText(t) => fix(&mut t.style),
-        EntityKind::AttDef(a) => fix(&mut a.text.style),
-        EntityKind::Insert(i) => i.attribs.iter_mut().for_each(|a| fix(&mut a.text.style)),
-        EntityKind::MLeader(m) => m.text.iter_mut().for_each(|t| fix(&mut t.style)),
+        EntityKind::AttDef(a) => repoint_attrib_text_style(a, &from, &to),
+        EntityKind::Insert(i) => i.attribs.iter_mut().for_each(|a| repoint_attrib_text_style(a, &from, &to)),
+        EntityKind::MLeader(m) => {
+            m.text.iter_mut().for_each(|t| fix(&mut t.style));
+            if let Some(b) = &mut m.block {
+                b.attribs.iter_mut().for_each(|a| repoint_attrib_text_style(a, &from, &to));
+            }
+        }
         // A dimension's own text style (a DIMTXSTY override).
         EntityKind::Dimension(dm) => dm.overrides.iter_mut().filter(|(k, v)| is_text_style_override(k, v, &from)).for_each(|(_, v)| *v = json!(to)),
         _ => {}
@@ -755,6 +776,24 @@ fn is_text_style_override(k: &str, v: &Value, style: &str) -> bool {
     cadcraft_doc::DimStyle::field_name(k) == Some("textStyle") && v.as_str().is_some_and(|n| n.eq_ignore_ascii_case(style))
 }
 
+/// Whether an attribute names text style `style`: its text's, and a multiline attribute's text.
+fn attrib_uses_text_style(a: &cadcraft_doc::Attrib, style: &str) -> bool {
+    a.text.style.eq_ignore_ascii_case(style) || a.multiline.as_ref().is_some_and(|m| m.mtext.style.eq_ignore_ascii_case(style))
+}
+
+/// Point an attribute's text-style references at `to`, as `RENAME` does.
+fn repoint_attrib_text_style(a: &mut cadcraft_doc::Attrib, from: &str, to: &str) {
+    let fix = |n: &mut String| {
+        if n.eq_ignore_ascii_case(from) {
+            *n = to.to_string();
+        }
+    };
+    fix(&mut a.text.style);
+    if let Some(m) = &mut a.multiline {
+        fix(&mut m.mtext.style);
+    }
+}
+
 fn dims_using(d: &cadcraft_doc::Drawing, name: &str) -> Vec<(cadcraft_doc::Space, cadcraft_doc::Handle)> {
     let mut out = Vec::new();
     for space in std::iter::once(cadcraft_doc::Space::Model).chain(d.layouts.iter().map(|l| cadcraft_doc::Space::Paper(l.name.clone()))) {
@@ -824,6 +863,7 @@ fn run_dimstyle_rename(s: &mut Session, p: &Value) -> Result<Value> {
             std::sync::Arc::make_mut(b).entities.modify(h, |e| match &mut e.kind {
                 EntityKind::Dimension(dm) => dm.style = to.clone(),
                 EntityKind::Leader(l) => l.style = to.clone(),
+                EntityKind::Tolerance(t) => t.style = to.clone(),
                 _ => {}
             });
         }
