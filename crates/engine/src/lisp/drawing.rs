@@ -1121,21 +1121,23 @@ fn kept_loop_flags(new: &cadcraft_doc::HatchLoop, was: &cadcraft_doc::HatchLoop)
         None => Some(2 | i64::from(was.outer) | listed),
     }
 }
-
 /// Two lists of pattern lines are the same, numbers to a part in 1e9 (they go through degrees and
-/// the hatch's angle and back). A line's base point has the hatch origin added in and taken out
-/// again, in the hatch's scale: each step rounds to the float spacing at the origin's size (about
-/// `EPSILON * |origin|`), and dividing by the scale gives the error in the unit lines compared here.
-/// So the allowance grows with the origin and shrinks with the scale; it is 4 spacings, a few
-/// times what a round trip can cost and far below any change a list would make on purpose.
+/// the hatch's angle and back). Only a line's base point has the hatch origin added in and taken
+/// out again (the writer adds it to groups 43/44, the reader subtracts it; the angle, the offset and
+/// the dashes never meet it), so only the base point gets more room: each step rounds to the float
+/// spacing at the origin's size (about `EPSILON * |origin|`), and dividing by the scale the writer
+/// used gives the error in the unit lines compared here. It is 4 spacings, a few times what a round
+/// trip can cost and far below any change a list would make on purpose.
 fn lines_close(a: &[cadcraft_doc::library::PatternLine], b: &[cadcraft_doc::library::PatternLine], origin: Vec2, scale: f64) -> bool {
-    let slack = if scale.is_finite() && scale > 0.0 { 4.0 * f64::EPSILON * (origin.x.abs() + origin.y.abs()) / scale } else { 0.0 };
-    let close = |x: f64, y: f64| (x - y).abs() <= 1e-9 * (1.0 + y.abs()) + slack;
+    let k = cadcraft_doc::library::effective_hatch_pattern_scale(scale);
+    let slack = 4.0 * f64::EPSILON * (origin.x.abs() + origin.y.abs()) / k;
+    let close = |x: f64, y: f64| (x - y).abs() <= 1e-9 * (1.0 + y.abs());
+    let close_base = |x: f64, y: f64| (x - y).abs() <= 1e-9 * (1.0 + y.abs()) + slack;
     a.len() == b.len()
         && a.iter().zip(b).all(|(p, q)| {
             close(p.angle, q.angle)
-                && close(p.origin.0, q.origin.0)
-                && close(p.origin.1, q.origin.1)
+                && close_base(p.origin.0, q.origin.0)
+                && close_base(p.origin.1, q.origin.1)
                 && close(p.delta.0, q.delta.0)
                 && close(p.delta.1, q.delta.1)
                 && p.dashes.len() == q.dashes.len()

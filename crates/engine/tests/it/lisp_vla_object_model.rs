@@ -998,3 +998,36 @@ fn a_changed_pattern_at_a_large_origin_is_still_kept() {
     ));
     assert!(!hatch_of(&s, &h).pattern_lines.is_empty(), "a changed definition was taken for the library's");
 }
+
+/// A hatch at a large origin whose list was edited in one number the origin never touches: the
+/// edit is the hatch's own, not rounding, and it must be kept as the hatch's lines.
+fn edit_at_a_large_origin(name: &str, scale: f64, edit: &str) -> usize {
+    let mut s = session();
+    for pts in [[[20, 0], [30, 0]], [[30, 0], [30, 10]], [[30, 10], [20, 10]], [[20, 10], [20, 0]]] {
+        s.execute("line", &json!({ "points": pts })).unwrap();
+    }
+    let h = s.execute("hatch", &json!({ "points": [[25, 5]], "pattern": name, "scale": scale, "origin": [1.0e9, 0] })).unwrap()["handle"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    lisp(&mut s, &format!("(setq l (entget (handent \"{h}\")))")).unwrap();
+    assert!(is_t(&mut s, &format!("(entmod {edit})")), "{name}: the edit was refused");
+    hatch_of(&s, &h).pattern_lines.len()
+}
+
+#[test]
+fn an_angle_edit_at_a_large_origin_and_a_tiny_scale_is_kept() {
+    // The list's angle is in radians: half a degree (pi/360) more than the library's 45.
+    assert_eq!(
+        edit_at_a_large_origin("ANSI31", 1.0e-6, "(subst (cons 53 (+ (cdr (assoc 53 l)) 0.008726646259971648)) (assoc 53 l) l)"),
+        1,
+        "the angle edit was lost"
+    );
+}
+
+#[test]
+fn a_dash_edit_at_a_large_origin_is_kept() {
+    // The first dash length of the list (group 49), 1e-7 longer.
+    let edit = "(subst (cons 49 (+ (cdr (assoc 49 l)) 1e-7)) (assoc 49 l) l)";
+    assert!(edit_at_a_large_origin("ANSI33", 0.1, edit) > 0, "the dash edit was lost");
+}
