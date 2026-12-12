@@ -1099,7 +1099,7 @@ fn keep_from_old(d: &cadcraft_doc::Drawing, common: &mut cadcraft_doc::Common, k
         // A pattern left as it was keeps its own lines (none) unless the list gave other ones than the library's.
         if new.pattern == was.pattern
             && was.pattern_lines.is_empty()
-            && cadcraft_doc::library::pattern_for(d, &new.pattern).is_some_and(|p| lines_close(&new.pattern_lines, &p.lines))
+            && cadcraft_doc::library::pattern_for(d, &new.pattern).is_some_and(|p| lines_close(&new.pattern_lines, &p.lines, new.origin, new.scale))
         {
             new.pattern_lines.clear();
         }
@@ -1123,9 +1123,14 @@ fn kept_loop_flags(new: &cadcraft_doc::HatchLoop, was: &cadcraft_doc::HatchLoop)
 }
 
 /// Two lists of pattern lines are the same, numbers to a part in 1e9 (they go through degrees and
-/// the hatch's angle and back).
-fn lines_close(a: &[cadcraft_doc::library::PatternLine], b: &[cadcraft_doc::library::PatternLine]) -> bool {
-    let close = |x: f64, y: f64| (x - y).abs() <= 1e-9 * (1.0 + y.abs());
+/// the hatch's angle and back). A line's base point has the hatch origin added in and taken out
+/// again, in the hatch's scale: each step rounds to the float spacing at the origin's size (about
+/// `EPSILON * |origin|`), and dividing by the scale gives the error in the unit lines compared here.
+/// So the allowance grows with the origin and shrinks with the scale; it is 4 spacings, a few
+/// times what a round trip can cost and far below any change a list would make on purpose.
+fn lines_close(a: &[cadcraft_doc::library::PatternLine], b: &[cadcraft_doc::library::PatternLine], origin: Vec2, scale: f64) -> bool {
+    let slack = if scale.is_finite() && scale > 0.0 { 4.0 * f64::EPSILON * (origin.x.abs() + origin.y.abs()) / scale } else { 0.0 };
+    let close = |x: f64, y: f64| (x - y).abs() <= 1e-9 * (1.0 + y.abs()) + slack;
     a.len() == b.len()
         && a.iter().zip(b).all(|(p, q)| {
             close(p.angle, q.angle)

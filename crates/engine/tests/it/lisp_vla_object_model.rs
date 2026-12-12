@@ -952,3 +952,49 @@ fn a_scaled_or_rotated_library_hatch_keeps_no_lines_of_its_own() {
         }
     }
 }
+
+/// A library hatch far from the drawing's origin (a survey coordinate) is the same hatch after an
+/// entmod of its own list: the origin goes into the pattern lines and out again, and the rounding
+/// that costs must not make the put refuse it.
+#[test]
+fn a_library_hatch_at_a_large_origin_is_accepted() {
+    for origin in [1.0e4, 1.0e7, 1.0e8, 1.0e9] {
+        for (name, scale) in [("ANSI33", 1.0), ("ANSI31", 0.1), ("DASH", 2.0)] {
+            let mut s = session();
+            for pts in [[[20, 0], [30, 0]], [[30, 0], [30, 10]], [[30, 10], [20, 10]], [[20, 10], [20, 0]]] {
+                s.execute("line", &json!({ "points": pts })).unwrap();
+            }
+            let h = s.execute("hatch", &json!({ "points": [[25, 5]], "pattern": name, "scale": scale, "origin": [origin, 0] })).unwrap()["handle"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            lisp(&mut s, &format!("(setq ho (vlax-ename->vla-object (handent \"{h}\")))")).unwrap();
+            let what = format!("{name} scale {scale} origin {origin}");
+            assert!(is_t(&mut s, "(vlax-property-available-p ho 'Layer T)"), "{what}");
+            lisp(&mut s, "(vla-put-Layer ho \"Fill\")").unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert!(hatch_of(&s, &h).pattern_lines.is_empty(), "{what}: a put gave the hatch lines of its own");
+        }
+    }
+}
+
+/// The allowance for a large origin must not hide a real change: a list that gives other lines
+/// than the library's is kept as the hatch's own lines, at any origin.
+#[test]
+fn a_changed_pattern_at_a_large_origin_is_still_kept() {
+    let mut s = session();
+    for pts in [[[20, 0], [30, 0]], [[30, 0], [30, 10]], [[30, 10], [20, 10]], [[20, 10], [20, 0]]] {
+        s.execute("line", &json!({ "points": pts })).unwrap();
+    }
+    let h = s.execute("hatch", &json!({ "points": [[25, 5]], "pattern": "ANSI31", "origin": [1.0e8, 0] })).unwrap()["handle"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    lisp(&mut s, &format!("(setq l (entget (handent \"{h}\")))")).unwrap();
+    // The first line's spacing (group 46 / 45 deltas) is changed by an amount far above rounding.
+    assert_eq!(hatch_of(&s, &h).pattern_lines.len(), 0);
+    assert!(is_t(
+        &mut s,
+        "(entmod (subst (quote (46 . 7.0)) (assoc 46 l) (subst (quote (45 . 0.0)) (assoc 45 l) (subst (quote (53 . 0.0)) (assoc 53 l) l))))"
+    ));
+    assert!(!hatch_of(&s, &h).pattern_lines.is_empty(), "a changed definition was taken for the library's");
+}
