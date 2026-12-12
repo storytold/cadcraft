@@ -76,7 +76,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     // model space seen through it, else the drawing's (CANNOSCALE in model space, 1:1 on paper).
     if ctx.depth == 0 && cadcraft_doc::is_annotative(e) {
         let mode = if ctx.top == VIEWPORT_CONTENT {
-            cadcraft_doc::anno_draw(e, 1.0 / ctx.xf.scale_factor().max(1e-12), ctx.d.anno_all_visible())
+            cadcraft_doc::anno_draw(e, ctx.d.viewport_anno_factor(1.0 / ctx.xf.scale_factor().max(1e-12)), ctx.d.anno_all_visible())
         } else {
             ctx.d.anno_draw(e)
         };

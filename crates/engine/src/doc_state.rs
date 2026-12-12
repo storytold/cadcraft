@@ -185,7 +185,7 @@ impl DocState {
     /// viewport's scale (drawing units per paper unit, as the renderer draws it there); `None`
     /// outside one (the current annotation scale applies).
     pub fn anno_view(&self) -> Option<f64> {
-        self.active_viewport().map(|(_, v)| v.view_height / v.height).filter(|f| f.is_finite() && *f > 0.0)
+        self.active_viewport().map(|(_, v)| self.doc.viewport_anno_factor(v.view_height / v.height)).filter(|f| f.is_finite() && *f > 0.0)
     }
     /// The layers frozen in the active MSPACE viewport (VPLAYER, "VP Freeze"): that viewport does
     /// not draw their objects, so picks, selections and grips made through it leave them out.

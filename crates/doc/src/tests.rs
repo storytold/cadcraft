@@ -1316,3 +1316,15 @@ fn dimension_linetype_overrides_compare_effective_names() {
     d.header.set_str("DIMLTEX2", "ByBlock");
     assert_eq!(d.dim_overrides(), serde_json::Map::from_iter([("extLinetype2".into(), serde_json::json!("ByBlock"))]));
 }
+
+/// A viewport's annotation scale is the listed scale its stored heights round to, so annotative
+/// objects of that scale show in it; a zoom of no listed scale is kept as it is.
+#[test]
+fn a_viewport_zoom_rounded_off_a_listed_scale_takes_that_scale() {
+    let d = Drawing::new_imperial();
+    // The heights AutoCAD stores for a 1/4" = 1'-0" viewport.
+    let zoom = 553.238_482_624_106_2 / 11.525_801_736_253_854;
+    assert!(!same_factor(zoom, 48.0), "the stored ratio misses 48 by more than same_factor allows");
+    assert!(same_factor(d.viewport_anno_factor(zoom), 48.0));
+    assert!(same_factor(d.viewport_anno_factor(47.0), 47.0));
+}

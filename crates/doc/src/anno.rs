@@ -400,6 +400,14 @@ impl Drawing {
         let name = self.header.str("CANNOSCALE", "1:1");
         self.anno_scale(&name).filter(|s| s.is_valid()).cloned().unwrap_or_else(AnnoScale::unit)
     }
+    /// The annotation scale of a viewport that shows model space at `zoom` drawing units per
+    /// paper unit: the scale of the drawing's list within a millionth of `zoom`, else `zoom`. A
+    /// viewport keeps its scale as two heights (model and paper), whose ratio can miss the scale it
+    /// was set to by more than [`same_factor`] allows: a 1/4" = 1'-0" viewport saved by AutoCAD
+    /// with heights 553.2384826241062 and 11.525801736253854 is 48 × (1 − 1.3e-9).
+    pub fn viewport_anno_factor(&self, zoom: f64) -> f64 {
+        self.scales.iter().map(AnnoScale::factor).find(|f| (f - zoom).abs() <= 1e-6 * f.abs().max(zoom.abs())).unwrap_or(zoom)
+    }
     /// Whether annotative objects that don't support the view's scale show (`ANNOALLVISIBLE`).
     pub fn anno_all_visible(&self) -> bool {
         self.header.i64("ANNOALLVISIBLE", 1) != 0
