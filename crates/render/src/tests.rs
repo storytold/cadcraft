@@ -684,6 +684,32 @@ fn a_rounded_spline_sample_can_reach_beyond_its_control_box() {
     assert!(Cull::new(&d, win, &Mat3::IDENTITY).reaches(&e, &xf, 1));
 }
 
+/// A spline retained by the local bound must still draw through the layout clip. The line
+/// keeps the reference visible to the outer viewport filter and supplies a non-empty control.
+#[test]
+fn a_layout_viewport_keeps_a_spline_near_a_rounded_block_origin() {
+    let point_count = |include_spline: bool| {
+        let mut d = Drawing::new_metric();
+        let x = 1.1e16;
+        let mut blk = cadcraft_doc::Block::new("LOCAL");
+        blk.base = Vec3::new(x, 0.0, 0.0);
+        blk.entities.push(block_line(1, Vec2::new(x + 2.0, 0.25), Vec2::new(x + 2.0, 0.75)));
+        if include_spline {
+            let spline = cadcraft_geom::Spline::from_control(vec![Vec2::new(x, 0.0), Vec2::new(x, 1.0)], 1);
+            blk.entities.push(block_entity(2, Common::default(), EntityKind::Spline(spline)));
+        }
+        d.blocks.insert("LOCAL".into(), std::sync::Arc::new(blk));
+        d.add(&Space::Model, Common::default(), insert_of("LOCAL")).unwrap();
+        let paper = Space::Paper("Layout1".into());
+        let viewport = vp(Vec2::ZERO, 1.0, 1.0, Vec2::new(2.0, 0.5), 1.0, 2);
+        d.add(&paper, Common::default(), EntityKind::Viewport(viewport)).unwrap();
+        viewport_point_count(&d, &paper, &Options::default(), false)
+    };
+    let line_only = point_count(false);
+    assert!(line_only > 0, "the line reaches the layout viewport");
+    assert!(point_count(true) > line_only, "the spline samples also reach the layout viewport");
+}
+
 /// Each copy of a MINSERT array is culled on its own: a copy far from the window builds nothing,
 /// the one the window shows draws its line there.
 #[test]
