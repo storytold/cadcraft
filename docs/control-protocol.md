@@ -15,7 +15,8 @@ control server starts, and refuses (`unauthorized`) any request without a matchi
 is `cadcraft-control-<port>.token` in the per-user runtime directory (`$XDG_RUNTIME_DIR`, else
 `~/.cache`; `%LOCALAPPDATA%` on Windows); its path is logged at startup. A client reads the token
 from that file — which requires the desktop user's own filesystem access — and includes it on each
-line. The MCP bridge (`cadcraft-cli mcp --connect`) does this automatically.
+line. This server keeps clients inside no folders, so `cadcraft-cli mcp --connect` refuses it and
+takes only [the agent server](#the-agent-server), which keeps agents to the window's agent folders.
 
 The server checks the token only once it has read the whole line, so until a request on a
 connection has carried the right token, a line may be at most 64 KiB; a longer one gets an error
@@ -116,11 +117,18 @@ contents or undo history. `entities` is a command, not a top-level protocol meth
 
 ## The agent server
 
-While the ArtCraft Launcher's switch lets agents use CADCraft, the app runs a second server for them
-on `127.0.0.1` (Options › AI Agents › Control Port; 0 is any free port) and publishes it in
+While the person lets agents use CADCraft (without the suite's `AI-MCP` flag Options › AI Agents ›
+Let AI agents use this window, saved as `connectAgents` in `agent-settings.json`; with the flag
+ArtCraft Launcher › Settings › AI agents; with Allow Agent Control on), the app runs a second
+server for them on `127.0.0.1` (Control Port; 0 is any free port) and publishes it in
 `agent-connection.json` in the settings folder: `{"version", "pid", "port", "tokenFile", "app"}`.
-The token is in `agent-control.token` beside it, kept across launches. This server is the shared one
-of the Craft apps (`craft_automation::server`), so it differs from `--control`:
+The token is in `agent-control.token` beside it, kept across launches. Plain `cadcraft-cli mcp`
+finds it there ([mcp.md](mcp.md)). `connectAgents` is off by default and when it is missing (a saved
+`controlPort` is no consent). Only the person sets it, on the Options tab: no method or OPTIONS key
+writes it, the tab refuses to save while an agent's request or input runs or after an agent used it,
+and an agent's file writes may not name `agent-settings.json`, also inside its write folder. Every
+open window reads it again every 2 s, so turning it off in one window stops the others too. This server is the shared one of the Craft apps
+(`craft_automation::server`), so it differs from `--control`:
 
 - A connection signs in first, within 10 s: `{"id": 0, "method": "auth.challenge", "params":
   {"clientNonce": "<hex>"}}` answers with `serverNonce` and `serverProof`, the app's proof that it
@@ -165,8 +173,11 @@ be set and is kept beside the overrides. `ACAD` data on any other object is kept
 one undo step, like any other property edit. In AutoLISP the same data is the `-3` group of `entget`, `entmod` and `entmake`
 (see [autolisp.md](autolisp.md)).
 
-The MCP server (`cadcraft-cli mcp --connect 127.0.0.1:PORT`) wraps this protocol; headless
-(`cadcraft-cli mcp`) it serves the same methods from an in-process session.
+The MCP server (`cadcraft-cli mcp`, in the open window, and `cadcraft-cli mcp --connect
+127.0.0.1:PORT`) speaks this protocol to the agent server; headless
+(`cadcraft-cli mcp --headless` with both roots) it serves a subset of them from an in-process session:
+`control.methods` lists which, and UI-only methods are refused (`ui.screenshot` answers "no UI in
+headless mode; use render"), so an agent that needs an image uses `ui.render`.
 MCP tool names are another interface: `execute` maps to `engine.execute`, `list_commands` to
 `engine.commands`, and the MCP `open` tool to `app.open`. See [mcp.md](mcp.md).
 

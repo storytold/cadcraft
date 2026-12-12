@@ -1,5 +1,6 @@
 //! Loopback JSON-lines control server: one request per line, one reply per line.
-//! This is the transport the MCP server (`cadcraft-cli mcp --connect`) wraps.
+//! It keeps clients inside no folders, so `cadcraft-cli mcp --connect` doesn't use it: that takes
+//! only the window's agent server, which keeps agents to its agent folders.
 //!
 //! The server only reads requests: a line that is not a JSON object with a string `method` (an
 //! HTTP request line, a stray `nc`, binary data) gets one error reply and the connection is

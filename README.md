@@ -238,12 +238,18 @@ The logger is `apps/cadcraft/src/logging.rs`; the web build logs to the browser 
 ## Drive it from agents, MCP and the CLI
 
 ```sh
-# MCP server on stdio, headless:
-cadcraft-cli mcp
-# …or bridged to the running app (start it with --control 7979):
-cadcraft-cli mcp --connect 127.0.0.1:7979
-# …or headless, with the agent confined to work folders (each flag may repeat):
+# What your MCP client starts (stdio); install the CLI first with
+# `cargo install --path apps/cadcraft-cli --locked` or give the client its absolute path (docs/mcp.md).
+# It refuses to start without both roots, except with --connect. In the open window, once
+# Options › AI Agents › Let AI agents use this window is on (with the suite's AI-MCP flag:
+# ArtCraft Launcher › Settings › AI agents) and its agent folders lie inside the roots, else
+# without a window inside them (each flag may repeat):
 cadcraft-cli mcp --automation-read-root ~/work --automation-write-root ~/work/out
+# …or never the window:
+cadcraft-cli mcp --headless --automation-read-root ~/work --automation-write-root ~/work/out
+# …or in the window that takes agents on port 7979, inside its agent folders, without roots
+# (an app started with --control keeps agents inside no folders, so it is refused):
+cadcraft-cli mcp --connect 127.0.0.1:7979
 
 # One-shot headless runs:
 cadcraft-cli run --sample --script 'CIRCLE 22,3 1\n' --save out.dxf --export out.png

@@ -152,7 +152,7 @@ fn subcommand_help_requests() {
                 &["mcp", "--help"],
                 0,
                 Line(
-                    "Run the MCP server on stdio: the open CADCraft window while ArtCraft Launcher › Settings › AI agents lets agents use it, otherwise a headless drawing session",
+                    "Run the MCP server on stdio. Refuses to start without both --automation-read-root and --automation-write-root, except with --connect. Works in the open CADCraft window while agents may use it (Options › AI Agents, or the launcher with AI-MCP) and its agent folders lie inside the roots, otherwise in a headless drawing session inside them, kept until the MCP client restarts",
                 ),
                 Empty,
             ),
@@ -413,7 +413,9 @@ fn flags_missing_their_value() {
                 &["mcp", "--connect", " "],
                 2,
                 Empty,
-                Line("error: invalid value ' ' for '--connect <HOST:PORT>': expected HOST:PORT (the app's --control port, e.g. 127.0.0.1:7979)"),
+                Line(
+                    "error: invalid value ' ' for '--connect <HOST:PORT>': expected HOST:PORT (the port the CADCraft window takes agents on, e.g. 127.0.0.1:7979)",
+                ),
             ),
             case(
                 "mcp --connect without a port",
@@ -421,7 +423,7 @@ fn flags_missing_their_value() {
                 2,
                 Empty,
                 Line(
-                    "error: invalid value 'example.com' for '--connect <HOST:PORT>': expected HOST:PORT (the app's --control port, e.g. 127.0.0.1:7979)",
+                    "error: invalid value 'example.com' for '--connect <HOST:PORT>': expected HOST:PORT (the port the CADCraft window takes agents on, e.g. 127.0.0.1:7979)",
                 ),
             ),
             case(
@@ -430,7 +432,7 @@ fn flags_missing_their_value() {
                 2,
                 Empty,
                 Line(
-                    "error: invalid value 'host:99999' for '--connect <HOST:PORT>': expected HOST:PORT (the app's --control port, e.g. 127.0.0.1:7979)",
+                    "error: invalid value 'host:99999' for '--connect <HOST:PORT>': expected HOST:PORT (the port the CADCraft window takes agents on, e.g. 127.0.0.1:7979)",
                 ),
             ),
             case(
@@ -438,7 +440,9 @@ fn flags_missing_their_value() {
                 &["mcp", "--connect=-v"],
                 2,
                 Empty,
-                Line("error: invalid value '-v' for '--connect <HOST:PORT>': expected HOST:PORT (the app's --control port, e.g. 127.0.0.1:7979)"),
+                Line(
+                    "error: invalid value '-v' for '--connect <HOST:PORT>': expected HOST:PORT (the port the CADCraft window takes agents on, e.g. 127.0.0.1:7979)",
+                ),
             ),
         ],
     );
@@ -801,8 +805,12 @@ fn bad_values() {
 /// binary, with a closed stdin.
 #[test]
 fn mcp_headless_with_a_closed_stdin() {
+    let root = std::env::temp_dir();
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_cadcraft-cli"))
-        .arg("mcp")
+        .args(["mcp", "--headless", "--automation-read-root"])
+        .arg(&root)
+        .arg("--automation-write-root")
+        .arg(&root)
         .stdin(std::process::Stdio::null())
         .output()
         .expect("run cadcraft-cli");

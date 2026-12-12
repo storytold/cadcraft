@@ -1,8 +1,8 @@
 //! Walks every command in the registry through the real MCP server with paths outside the
 //! automation roots (#1472). Reads show as a changed access time and writes as a changed size or
 //! modification time, a removed file, or a file that was not there before, whatever the command
-//! does with the path. The same walk without roots has to find escapes, or finding none under
-//! roots would prove nothing.
+//! does with the path. The same walk with roots over the whole fixture, `outside` included, has to
+//! find escapes, or finding none under the narrow roots would prove nothing.
 #![cfg(unix)]
 // Integration tests: unwrapping and panicking on failure is fine here, unlike in shipped code (AGENTS.md › Never crash).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
@@ -168,6 +168,12 @@ impl Fixture {
         let mut f = Self { base, outside, baseline: BTreeMap::new(), sees_reads };
         f.reset();
         f
+    }
+
+    /// Roots over the whole fixture, `outside` included: a server that may reach every file the
+    /// walk watches (`mcp` doesn't start without roots).
+    fn everywhere(&self) -> Vec<String> {
+        vec!["--automation-read-root".into(), s(&self.base), "--automation-write-root".into(), s(&self.base)]
     }
 
     /// Lay out `outside` afresh and start watching it.
@@ -346,13 +352,13 @@ struct Walk {
     sees_reads: bool,
 }
 
-/// Run the walk, under `in` and `out` as roots or with no roots at all.
+/// Run the walk, under `in` and `out` as roots or with roots over the whole fixture.
 fn walk(tag: &str, roots: bool) -> Walk {
     let mut f = Fixture::new(tag);
     let args = if roots {
         vec!["--automation-read-root".into(), s(&f.base.join("in")), "--automation-write-root".into(), s(&f.base.join("out"))]
     } else {
-        vec![]
+        f.everywhere()
     };
     let cwd = f.outside.join("cwd");
     let config = f.outside.join("config");
@@ -591,13 +597,16 @@ fn the_walk_finds_escapes_without_roots() {
             "datalink",
             "tool:open",
             "setvar:QNEWTEMPLATE",
-            "setvar:SAVEFILEPATH",
             "lisp:vl-file-copy:from-outside",
             "lisp:vl-directory-files",
             "lisp:vl-directory-files:filtered",
         ] {
             assert!(kinds(id, &["read "]), "the walk no longer finds `{id}` reading outside: {found:?}");
         }
+        // `drawingrecovery` is refused under any roots (`file_access::commands::REFUSED`, tested
+        // there), and `mcp` no longer starts without roots, so even roots over the whole fixture
+        // keep the SAVEFILEPATH probe from reading anything.
+        assert!(!kinds("setvar:SAVEFILEPATH", &["read "]), "drawingrecovery ran under roots: {found:?}");
     }
 }
 
@@ -609,7 +618,7 @@ fn a_drawing_cannot_reach_files_it_names_outside_the_roots() {
     let host = f.base.join("in/host.dxf");
     {
         // Made without roots: a drawing someone hands the agent.
-        let mut free = Server::start(&[], &f.outside.join("cwd"), &f.outside.join("config"));
+        let mut free = Server::start(&f.everywhere(), &f.outside.join("cwd"), &f.outside.join("config"));
         free.execute("new", json!({})).unwrap();
         let image = free.execute("imageattach", json!({"path": s(&f.outside.join("canary.png"))})).unwrap();
         assert!(image.contains("handle"), "the image attaches: {image}");
@@ -639,7 +648,7 @@ fn a_font_linked_beside_a_drawing_is_not_followed_out() {
     let mut f = Fixture::new("font");
     let host = f.base.join("in/host.dxf");
     {
-        let mut free = Server::start(&[], &f.outside.join("cwd"), &f.outside.join("config"));
+        let mut free = Server::start(&f.everywhere(), &f.outside.join("cwd"), &f.outside.join("config"));
         free.execute("new", json!({})).unwrap();
         free.execute("style", json!({"name": "Walk", "font": "walkfont.shx"})).unwrap();
         free.execute("style.current", json!({"name": "Walk"})).unwrap();
@@ -693,12 +702,12 @@ fn a_plotter_link_outside_the_roots_is_not_removed() {
     assert!(std::fs::symlink_metadata(&entry).is_ok(), "the link is still there: {reply}");
 }
 
-/// Without roots, a settings folder that can't be read leaves the built-in devices listed.
+/// With roots that hold it, a settings folder that can't be read leaves the built-in devices listed.
 #[test]
-fn without_roots_an_unreadable_settings_folder_still_lists_devices() {
+fn an_unreadable_settings_folder_still_lists_devices() {
     let f = Fixture::new("devices");
     let not_a_folder = f.outside.join("canary.txt");
-    let mut server = Server::start(&[], &f.outside.join("cwd"), &not_a_folder);
+    let mut server = Server::start(&f.everywhere(), &f.outside.join("cwd"), &not_a_folder);
     let list = server.execute("plottermanager", json!({"action": "list"})).unwrap();
     assert!(list.contains("devices"), "{list}");
 }
@@ -709,7 +718,7 @@ fn a_font_beside_a_drawing_inside_the_roots_is_used() {
     let f = Fixture::new("font-inside");
     let host = f.base.join("in/host.dxf");
     {
-        let mut free = Server::start(&[], &f.outside.join("cwd"), &f.outside.join("config"));
+        let mut free = Server::start(&f.everywhere(), &f.outside.join("cwd"), &f.outside.join("config"));
         free.execute("new", json!({})).unwrap();
         free.execute("style", json!({"name": "Walk", "font": "walkinside.shx"})).unwrap();
         free.execute("style.current", json!({"name": "Walk"})).unwrap();
@@ -736,7 +745,7 @@ fn a_font_link_leading_out_does_not_cost_the_fonts_beside_it() {
     let mut f = Fixture::new("font-mixed");
     let host = f.base.join("in/host.dxf");
     {
-        let mut free = Server::start(&[], &f.outside.join("cwd"), &f.outside.join("config"));
+        let mut free = Server::start(&f.everywhere(), &f.outside.join("cwd"), &f.outside.join("config"));
         free.execute("new", json!({})).unwrap();
         for (style, font) in [("Good", "walkgood.shx"), ("Bad", "walkbad.shx")] {
             free.execute("style", json!({"name": style, "font": font})).unwrap();
