@@ -242,7 +242,7 @@
 	Dimension Style Override	Přepsat kótovací styl
 	Dimension Style...	Kótovací styl...
 	Dimension Text Edit	Upravit text kóty
-	Dimension style	Styl kótování
+	Dimension style	Kótovací styl
 	Dimensional Constraint	Rozměrová vazba
 	Dimensional Constraint Parameters	Parametry rozměrových vazeb
 	Dimensional Constraints	Rozměrové vazby
@@ -537,6 +537,7 @@
 	Measure	Rozdělit podle délky
 	Measure Distance	Změřit vzdálenost
 	Measure Geometry	Změřit geometrii
+	Menu Bar	Nabídka
 	Merge Cells	Sloučit buňky
 	Merged PRs	Sloučené PR
 	Mid Between 2 Points	Střed mezi 2 body
@@ -1126,7 +1127,7 @@
 	Text Editor	Editor textu
 	Text Height	Výška textu
 	Text Style...	Styl textu...
-	Text height	Výška písma
+	Text height	Výška textu
 	Text override	Přepsání textu
 	Text style	Styl textu
 	Thaw All Layers	Rozmrazit všechny hladiny
@@ -1326,6 +1327,14 @@ menu	Modify	Modifikace
 	Justify	Do bloku
 	Text color	Barva textu
 	Click the ruler to add a tab stop, right-click to remove one	Kliknutím na pravítko přidáte zarážku tabulátoru, kliknutím pravým tlačítkem ji odeberete
+	Who Has	Kdo má výkres otevřený
+	3 Point	3 body
+	New UCS	Nový USS
+	Origin	Počátek
+	UCS	USS
+	UCS Icon at Origin	Ikona USS v počátku
+	World	Světový
+	Z	Z
 	Select using two clicks only	Vybírat pouze dvěma kliknutími
 	Define each corner of the selection window with a separate click.	Každý roh výběrového okna určete samostatným kliknutím.
 	Type an alias name.	Zadejte název aliasu.
@@ -1399,6 +1408,12 @@ menu	Modify	Modifikace
 	Check for Updates…	Zkontrolovat aktualizace…
 	CADCraft is up to date.	CADCraft je aktuální.
 	Could not check for updates.	Aktualizace se nepodařilo zkontrolovat.
+	Edit Reference	Upravit referenci
+	Saving writes {file}	Při uložení se zapíše do souboru {file}
+	{n} in the working set	V pracovní sadě: {n}
+	Remove from Working Set	Odebrat z pracovní sady
+	Save Changes	Uložit změny
+	Discard Changes	Zahodit změny
 	Font	Písmo
 	Change	Změnit
 	Change Properties	Změnit vlastnosti
@@ -1650,6 +1665,10 @@ menu	Modify	Modifikace
 	Tolerance pos vert	Svislá poloha tolerance
 	Tolerance precision	Přesnost tolerance
 	Tolerance zero suppression	Potlačení nul tolerance
+	Edit Attributes	Upravit atributy
+	Block name:	Název bloku:
+	Tag: {tag}	Označení: {tag}
+	Values typed at the command line work too	Hodnoty lze zadat i na příkazovém řádku
 	Tolerances	Tolerance
 	Top	Nahoře
 	Top center	Uprostřed nahoře
@@ -1681,3 +1700,50 @@ menu	Modify	Modifikace
 	Don't Save	Neukládat
 	Save changes to {name}?	Uložit změny do {name}?
 	Your changes will be lost if you don't save them.	Pokud změny neuložíte, budou ztraceny.
+
+# Strings main added after the Dimension Style Manager catch-up (translation_gaps, 2026-12)
+	A segment is too small for the tile capture precision.	Úsek je příliš malý vzhledem k přesnosti zachycení dlaždice.
+	AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window.	Aplikace AI získají přístup k otevřenému oknu CADCraftu, jakmile bude na tomto počítači dostupná volba ArtCraft Launcher › Nastavení › Agenti AI. Do té doby pracují s CADCraftem bez okna.
+	AI apps work with the desktop app; the web version has no connection for them.	Aplikace AI pracují s desktopovou aplikací; webová verze pro ně nemá připojení.
+	Add line family	Přidat skupinu rovnoběžných čar
+	Backwards	Zrcadleně vodorovně
+	Both	Obojí
+	Capture hatch tile	Zachytit dlaždici šraf
+	Capture square tile from drawing	Zachytit čtvercovou dlaždici z výkresu
+	Check the pattern name, spacing and dash values.	Zkontrolujte název vzoru, rozteč a hodnoty čárkování.
+	Constant	Konstantní
+	Create a custom hatch pattern	Vytvořit vlastní vzor šraf
+	Dash	Čárkování
+	Dashed	Čárkování
+	Dashes	Čárkování
+	Drawing Units	Jednotky výkresu
+	Extended Trim	Rozšířené oříznutí
+	Generate Boundary	Vytvořit hranici
+	Import PDF...	Importovat PDF...
+	Insertion scale	Měřítko vložení
+	Invalid captured PAT definition	Neplatná zachycená definice PAT
+	Missing captured PAT definition	Chybí zachycená definice PAT
+	Multiline: edit it with Edit Attributes	Víceřádková hodnota: upravte ji v dialogu „Upravit atributy“
+	New Layout from Area...	Nové rozvržení z oblasti...
+	Next Drawing	Další výkres
+	No complete line segments in the selected tile.	Ve vybrané dlaždici nejsou žádné úplné úsečky.
+	Open Provider File	Otevřít soubor od poskytovatele
+	Paste Table	Vložit tabulku ze schránky
+	Pattern name	Název vzoru
+	Pick two opposite corners for the tile	Vyberte dva protilehlé rohy dlaždice
+	Pick two opposite corners to define the repeating tile	Vyberte dva protilehlé rohy pro určení opakující se dlaždice
+	Previous Drawing	Předchozí výkres
+	Quick Leader	Rychlý odkaz
+	Reference Nesting Levels	Úrovně vnoření referencí
+	Sample output	Ukázka výstupu
+	Save pattern	Uložit vzor
+	Selected Objects Effect	Efekt vybraných objektů
+	Selection Preview Effect	Efekt náhledu výběru
+	Selection color	Barva výběru
+	Spacing	Rozteč
+	The attributes changed: the value was not applied.	Atributy se změnily: hodnota nebyla použita.
+	Thicken	Zesílení
+	Units to scale inserted content	Jednotky pro změnu měřítka vkládaného obsahu
+	Upside down	Zrcadleně svisle
+	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	Hodnoty čárkování oddělujte mezerami: kladná kreslí čárku, záporná vytváří mezeru, nula kreslí tečku.
+	Write Block Pick	Výběr pro zápis bloku

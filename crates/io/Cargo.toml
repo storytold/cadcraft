@@ -26,6 +26,7 @@ kurbo = { workspace = true }
 lyon_tessellation = { workspace = true }
 
 [dev-dependencies]
+cadcraft-doc = { workspace = true, features = ["tag-probe"] }
 miniz_oxide = "0.9"
 tiff = "0.11"
 image = { workspace = true }

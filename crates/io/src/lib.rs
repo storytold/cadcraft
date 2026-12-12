@@ -30,6 +30,7 @@ mod svg_read;
 /// Multilines and their styles (MLINE, MLINESTYLE).
 mod dxf_mline;
 
+use cadcraft_doc::read_control::{ReadControl, ReadStage};
 use cadcraft_doc::{Drawing, Space};
 use cadcraft_geom::Bounds2;
 use std::path::{Path, PathBuf};
@@ -62,6 +63,9 @@ pub enum IoError {
     Format(String),
     #[error("unsupported file type `{0}`")]
     Unsupported(String),
+    /// The read was stopped through its [`ReadControl`] ([`read_controlled`]).
+    #[error("the read was cancelled")]
+    Cancelled,
 }
 
 pub type Result<T> = std::result::Result<T, IoError>;
@@ -96,21 +100,59 @@ pub fn read(bytes: &[u8], name: impl AsRef<Path>) -> Result<Drawing> {
     read_source(bytes, name.as_ref()).map(|(d, _)| d)
 }
 
+/// [`read`] for a read on another thread (#3830): its stages go to `control`, and once `control`
+/// is cancelled it stops at its next check with [`IoError::Cancelled`]. A DXF is checked between
+/// sections, every few hundred records and between the passes that put the drawing together; a
+/// DWG's conversion can't be stopped once it runs, so it is checked before and after.
+pub fn read_controlled(bytes: &[u8], name: impl AsRef<Path>, control: &ReadControl) -> Result<Drawing> {
+    read_source_with(bytes, name.as_ref(), control).map(|(d, _)| d)
+}
+
 /// [`read`], also returning the DXF rendition a DWG was read through (`None` for other files),
 /// which the round-trip harness counts.
 pub(crate) fn read_source(bytes: &[u8], name: &Path) -> Result<(Drawing, Option<Vec<u8>>)> {
+    read_source_with(bytes, name, &ReadControl::default())
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Tests: cancel the read while its DWG is converted, which can't be stopped from inside.
+    pub(crate) static CANCEL_IN_DECODE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// [`read_source`] with a [`ReadControl`] ([`read_controlled`]).
+fn read_source_with(bytes: &[u8], name: &Path, control: &ReadControl) -> Result<(Drawing, Option<Vec<u8>>)> {
+    let stop = || if control.cancelled() { Err(IoError::Cancelled) } else { Ok(()) };
+    stop()?;
     if craft_dwg::is_dwg(bytes) {
-        let (dxf, notes) = craft_dwg::decode(bytes, craft_dwg::Limits::DEFAULT).map_err(dwg_error)?;
-        let mut d = dxf_read::read_with_origin(&dxf, true).map_err(|e| IoError::Format(format!("{e} (in the DXF converted from this DWG)")))?;
+        control.stage(ReadStage::ConvertingDwg);
+        let decoded = craft_dwg::decode(bytes, craft_dwg::Limits::DEFAULT);
+        #[cfg(test)]
+        if CANCEL_IN_DECODE.with(std::cell::Cell::get) {
+            control.cancel();
+        }
+        // A cancel that came while the DWG was converted wins over the conversion's own failure.
+        stop()?;
+        let (dxf, notes) = decoded.map_err(dwg_error)?;
+        let mut d = dxf_read::read_with_origin(&dxf, true, control).map_err(|e| match e {
+            IoError::Cancelled => IoError::Cancelled,
+            e => IoError::Format(format!("{e} (in the DXF converted from this DWG)")),
+        })?;
+        // As for the other formats below: a cancel after the reader's last check is still a cancel.
+        stop()?;
         d.read_notes = notes.into_iter().map(|note| cadcraft_dwg_message(&note)).collect();
         return Ok((d, Some(dxf)));
     }
     let d = match (Format::from_path(name), ext(name).as_str()) {
         (Some(Format::Svg | Format::Svgz), _) => svg_read::read(bytes),
-        (Some(Format::Dxf), _) => dxf_read::read(bytes),
-        (_, e) if bytes.len() > 4 => dxf_read::read(bytes).map_err(|_| IoError::Unsupported(e.to_string())),
+        (Some(Format::Dxf), _) => dxf_read::read_with_origin(bytes, false, control),
+        (_, e) if bytes.len() > 4 => dxf_read::read_with_origin(bytes, false, control).map_err(|err| match err {
+            IoError::Cancelled => IoError::Cancelled,
+            _ => IoError::Unsupported(e.to_string()),
+        }),
         (_, e) => Err(IoError::Unsupported(e.to_string())),
     }?;
+    stop()?;
     Ok((d, None))
 }
 
