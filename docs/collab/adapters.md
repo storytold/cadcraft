@@ -554,13 +554,38 @@ checkpoint вне блокировки и save job кабинета:
    `ui-egui` +3, `engine` +1; 1457 строк. `.github` и пин `bd573ed6` не
    менялись.
 
+**Восемнадцатый (2026-12-12, в том же PR #3937).** Движок отдаёт registry
+таблиц, а join с историей сохраняет правки окна:
+
+1. `crates/engine/src/records.rs` — `Registry` идентичностей
+   слоёв/макетов/стилей/видов/UCS/слоёв-состояний/групп: rename пары по тому,
+   что не следует за именем (объекты слоя, объекты макета), цепочка
+   сворачивается в `a → c`, повторное имя гасит пару, `adopt` следует за
+   подменой чертежа молча. `DocState::take_record_renames` отдаёт пары
+   приложению; `TableRenames` переехал в `cadcraft-doc`, чтобы движок и change
+   set говорили одним типом.
+2. `LiveRoom::tick(engine, renames)` несёт таблицы, shared header и active
+   layout вместо `Waiting::Tables`/`Layers`; rename из registry — один
+   `TableRename`, а не delete+create с каскадом. Незакрытые пары копятся до
+   первого успешного submit; чужой хвост сбрасывает их.
+3. `LiveRoom::open` берёт `Window { base, local, renames }`: файл, дельту окна
+   и rename'ы. Join применяет историю к файлу, `cadcraft_collab::merge_local`
+   кладёт дельту сверху по идентичности (взятый историей handle получает
+   свежий, якоря/constraints/группы следуют; совпавший record становится
+   `RecordUpdate`), merged чертёж отдаётся окну, реплика остаётся историей —
+   первый тик публикует локальную дельту.
+4. Тесты: `collab` +3 merge, `engine` +6 registry, `collab-client` +3 MockHub
+   (слой с объектами; rename слоя без каскада; join с локальными правками),
+   `ui-egui` call sites. Гейт `agents`: `cargo xtask ci` — 8/8; `.github` и пин
+   `bd573ed6` не менялись.
+
 **Вне инкремента.** `Texts` (ждёт общего API и вердикта по #345), endpoint
 кабинета и TLS-терминация — у хоста, бамп `craft-ui` до presence-бара,
 замена пина #716.
 
-**Дальше.** `Texts` — после вердикта по `craft-crdt` #345; endpoint кабинета,
-TLS и журнал в постоянном сторе — у хоста; движок отдаёт registry для таблиц
-и каскадов; пин `craft-live` переезжает на `storytold/craft-libs` после мержа
-#8139.
+**Дальше.** Инкремент 19 — каскады удаления в registry и перенос `Texts` на
+`craft-crdt` после вердикта #345; endpoint кабинета, TLS и журнал в постоянном
+сторе — у хоста; пин `craft-live` переезжает на `storytold/craft-libs` после
+мержа #8139.
 
 

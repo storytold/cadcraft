@@ -578,14 +578,43 @@
   кодовой голове `f11a51a8` — `all 8 steps passed`. `.github` и пин
   `craft-live` `bd573ed6` не менялись; #3937 `MERGEABLE`.
 
+## 5.23 — 2026-12-12 — registry таблиц в движке и join, сохраняющий правки окна (инкремент 18)
+
+- `crates/engine/src/records.rs` — `Registry` идентичностей named-таблиц:
+  rename пары по тому, что не следует за именем (у слоя — объекты, у макета —
+  его объекты), property-edit в том же шаге не мешает паре; цепочка `a → b →
+  c` сворачивается в `a → c`, возврат имени гасит пару; `adopt` молча следует
+  за подменой чертежа. `DocState::take_record_renames` отдаёт пары приложению;
+  `TableRenames` переехал в `cadcraft-doc` (движок и change set — один тип).
+- `LiveRoom` несёт таблицы: `tick(engine, renames)` больше не ждёт
+  `Waiting::Tables`/`Layers`; rename из registry — один `TableRename`, а не
+  delete+create с каскадом. Накопленные rename'ы живут до первого успешного
+  submit, чужой хвост их сбрасывает. `Waiting` остался только `Locked`.
+- Join с историей не теряет правки окна: `LiveRoom::open` берёт `Window
+  { base, local, renames }`, применяет историю к файлу и
+  `cadcraft_collab::merge_local` кладёт локальную дельту сверху по
+  идентичности (handle, взятый историей, получает свежий, ссылки следуют;
+  совпавший record — `RecordUpdate`). Окно получает merged чертёж, реплика
+  остаётся историей — первый тик публикует дельту.
+- `apps/cadcraft` передаёт `saved` как общий предок, дельту и rename'ы;
+  `Collab::pump` — renames; `DocState::adopt_live`/`restore_drawing` ведут
+  registry.
+- Тесты: `collab` +3 (merge), `engine` +6 (registry), `collab-client` +3
+  MockHub (слой с объектами; rename слоя без каскада; join с локальными
+  правками), call sites `ui-egui`. +1055 строк (≤1500).
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CRAFT_I18N_DIR=
+  /home/markin/build/i18n-9fa32aec`, `CRAFT_FONTS_DIR=…`): `cargo xtask ci` на
+  кодовой голове `7bfbc226` — `all 8 steps passed`. `.github` и пин
+  `craft-live` `bd573ed6` не менялись; #3937 держим `MERGEABLE`.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Инкремент 17 сдан (§5.22): приложение гоняет комнату через `LiveClient`.
-   Следующий по коду — инкремент 18: движок отдаёт свой registry (слои,
-   стили, макеты и каскады), чтобы `LiveRoom` нёс таблицы вместо
-   `Waiting::Tables` и не угадывал rename из реплики.
+2. Инкремент 18 сдан (§5.23): registry движка несёт таблицы, join сохраняет
+   правки окна. Следующий по коду — инкремент 19: каскады удаления по registry
+   (что уходит с удалённым слоем/макетом) и дальше `Texts` — после вердикта по
+   `craft-crdt` #345.
 3. Контракт `craft-live`: за pin'ом #8139 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22); `Texts` — после
    вердикта по `craft-crdt` #345.
