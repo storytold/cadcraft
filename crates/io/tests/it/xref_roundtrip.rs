@@ -81,6 +81,49 @@ fn xref_dependent_symbols_are_not_saved() {
     assert!(r.layer("Doors").is_some(), "the drawing's own symbols are");
 }
 
+/// An xref linetype an entity of the host itself references (not via a layer)
+/// is kept on save, like a layer's: dropping it would redraw the entity on
+/// its layer's linetype (corpus lakeridge entity: `...|HIDDEN2` → ByLayer).
+#[test]
+fn an_xref_linetype_an_entity_references_is_saved() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = host();
+    let used = Common { linetype: "SITE|Dashed".into(), ..Common::default() };
+    d.add(&Space::Model, used, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(2.0, 0.0, 0.0) })).expect("add");
+    let r = roundtrip(&d);
+    assert!(r.linetypes.iter().any(|l| l.name == "SITE|Dashed"), "the referenced linetype is saved: {:?}", r.linetypes.iter().map(|l| &l.name).collect::<Vec<_>>());
+    let e = r.model.iter().find(|e| e.common.linetype == "SITE|Dashed").expect("entity keeps its linetype");
+    assert_eq!(e.common.layer, "0");
+    let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
+    let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+    assert!(back.linetypes.iter().any(|l| l.name == "SITE|Dashed"), "and through DWG");
+    assert!(back.model.iter().any(|e| e.common.linetype == "SITE|Dashed"), "entity keeps it through DWG");
+}
+
+/// A text style an xref linetype's embedded shape element references is
+/// kept with the linetype (like a layer's linetype): dropping it would
+/// redraw the shapes in Standard (corpus aruba pattern styles).
+#[test]
+fn an_xref_style_a_linetype_element_references_is_saved() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut d = host();
+    d.layer_mut("Doors").expect("doors").linetype = "SITE|Dashed".into();
+    let lt = d.linetypes.iter_mut().find(|l| l.name == "SITE|Dashed").expect("linetype");
+    let mut el = DashElement::dash(0.5);
+    el.shape = Some(7);
+    el.style = Some("SITE|Notes".into());
+    lt.pattern = vec![el];
+    let check = |d: &Drawing, what: &str| {
+        assert!(d.linetypes.iter().any(|l| l.name == "SITE|Dashed"), "{what}: linetype kept");
+        assert!(d.text_styles.iter().any(|t| t.name == "SITE|Notes"), "{what}: element style kept: {:?}", d.text_styles.iter().map(|t| &t.name).collect::<Vec<_>>());
+        let lt = d.linetypes.iter().find(|l| l.name == "SITE|Dashed").unwrap();
+        assert_eq!(lt.pattern.first().and_then(|e| e.style.as_deref()), Some("SITE|Notes"), "{what}");
+    };
+    check(&roundtrip(&d), "dxf");
+    let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
+    check(&cadcraft_io::read(&dwg, "x.dwg").unwrap(), "dwg");
+}
+
 #[test]
 fn xref_layers_are_saved_as_dependent_layer_records() {
     // #886: an xref's layers keep the host's settings (AutoCAD's VISRETAIN = 1). DXF Reference,
@@ -155,4 +198,28 @@ fn objects_in_a_read_xref_block_are_ignored() {
     let site = r.block("SITE").expect("kept");
     assert_eq!(site.xref_path.as_deref(), Some("site.dxf"));
     assert!(site.entities.is_empty());
+}
+
+/// A block whose BLOCK_RECORD name is blank (some DWG writers leave it so)
+/// is kept under ODA's generated name instead of being dropped with its
+/// entities (corpus ndh block handle 3EFF7: 9 lines).
+#[test]
+fn an_unnamed_block_is_kept_under_the_generated_name() {
+    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n\
+0\nTABLE\n2\nBLOCK_RECORD\n5\n1\n330\n0\n100\nAcDbSymbolTable\n70\n1\n100\nAcDbBlockTableRecord\n\
+0\nBLOCK_RECORD\n5\n3EFF7\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\n\n340\n0\n\
+0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n\
+0\nBLOCK\n5\n3F001\n330\n3EFF7\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n\n70\n0\n10\n0\n20\n0\n30\n0\n3\n\n1\n\n\
+0\nLINE\n5\n3F002\n330\n3EFF7\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n0\n20\n0\n30\n0\n11\n1\n21\n0\n31\n0\n\
+0\nENDBLK\n5\n3F003\n330\n3EFF7\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n\
+0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    let b = d.block("$TD_AUDIT_GENERATED_(3EFF7)").expect("unnamed block kept under generated name");
+    assert_eq!(b.entities.len(), 1);
+    let text = write_dxf(&d);
+    assert!(text.contains("$TD_AUDIT_GENERATED_(3EFF7)"), "written back named");
+    let again = read_dxf(text.as_bytes()).expect("reopen");
+    assert_eq!(again.block("$TD_AUDIT_GENERATED_(3EFF7)").expect("kept").entities.len(), 1);
 }
