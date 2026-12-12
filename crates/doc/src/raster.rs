@@ -78,6 +78,11 @@ impl Rasters {
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
+    /// Whether `other` holds this very set of loaded images (not merely an equal one: `==` is
+    /// always true for rasters). Loading or dropping an image while a copy is kept makes a new set.
+    pub fn same_as(&self, other: &Rasters) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
 }
 
 impl PartialEq for Rasters {
