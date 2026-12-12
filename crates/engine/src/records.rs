@@ -8,22 +8,25 @@
 //!
 //! [`Registry::observe`] compares the drawing with the last one it saw. A record that changed its
 //! name while keeping its identity is paired by what does not follow the name: a layer by the
-//! objects that stayed on it, a layout by the objects it kept. A rename that also edits the
-//! record's properties is still one identity, because the properties are not what is compared.
-//! Two edits then cancel: a name that goes back earns no rename, and a chain `a → b → c` is
-//! reported once as `a → c`. [`Registry::adopt`] follows a drawing the session replaced (a peer's
-//! change, a join's history) without claiming a rename of this window's: the relay already has
-//! it.
+//! objects that stayed on it, a layout by the objects it kept, a style by the objects and records
+//! that name it, a group by its members. A rename that also edits the record's properties is
+//! still one identity, because the properties are not what is compared. Two edits then cancel: a
+//! name that goes back earns no rename, and a chain `a → b → c` is reported once as `a → c`.
+//! [`Registry::adopt`] follows a drawing the session replaced (a peer's change, a join's history)
+//! without claiming a rename of this window's: the relay already has it.
+//!
+//! Pairing is by identity, not by table slot: a slot only shifts a rename that lost or gained a
+//! referrer in the same step, and a delete and a create of another record in that slot must not
+//! be read as one — a layer's objects would be cascaded away by a rename that never happened.
 //!
 //! Only records that are renamed by a command are tracked: annotation scales and plot style
 //! tables are created and deleted under a new name, never renamed (`RECORDKIND` in the diff).
-//! Text, dimension and other style references are not compared: a missed rename there costs a
-//! record replacement, not a cascade, and the commands that rename them do not edit their
-//! properties at the same time.
+//! Views, viewport configurations, UCSs and layer states rename without editing their contents;
+//! their own fields (the name set aside) are the identity evidence.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use cadcraft_doc::{Drawing, TableRenames};
+use cadcraft_doc::{Drawing, EntityKind, TableRenames};
 
 /// The named tables whose renames the engine follows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -148,20 +151,32 @@ impl Registry {
                 .collect();
             let mut paired_removed: BTreeSet<usize> = BTreeSet::new();
             let mut paired_added: BTreeSet<usize> = BTreeSet::new();
-            // A rename keeps the record's identity, so what does not follow the name is equal.
-            // The same table slot is the first candidate; a shifted table may still pair a
-            // unique equal mark.
+            // A rename keeps the record's identity, so what does not follow the name is what the
+            // marks compare. A unique record whose mark is exactly the added one is the rename
+            // even when another removed record happens to occupy its table slot: a deleted row
+            // shifts the table, and the slot alone is an index, not an identity.
             for &i in &added {
-                // A rename in place keeps the table slot. A layer is paired only by the objects
-                // that stayed on it, so a delete of one layer and a create of another in the
-                // same slot is not a rename; every other table's records carry no objects, and
-                // a rename there may also edit properties, so the slot alone decides.
-                let candidate = if removed.contains(&i) && (kind != Kind::Layer || previous[i].mark == current[i].mark) {
-                    Some(i)
+                let equal: Vec<usize> =
+                    removed.iter().copied().filter(|&j| !paired_removed.contains(&j) && previous[j].mark == current[i].mark).collect();
+                // A record renamed in place keeps its slot; a style that gained or lost one
+                // referrer in the same step (a user of a renamed style deleted) still pairs, so
+                // a rename is not mistaken for a cascade. A layer or a layout is paired only by
+                // an equal set: its objects going away may be the record's delete, and guessing
+                // a rename there would keep the objects the delete should have cascaded.
+                let candidate = if equal.len() == 1 {
+                    Some(equal[0])
+                } else if removed.contains(&i) && !paired_removed.contains(&i) {
+                    let related = match kind {
+                        // A layout keeps its objects through a rename, and a sheet that gained
+                        // one in the same step did not become a different record.
+                        Kind::Layout | Kind::Linetype | Kind::TextStyle | Kind::DimStyle | Kind::MLeaderStyle | Kind::TableStyle => {
+                            marks_share(&previous[i].mark, &current[i].mark)
+                        }
+                        _ => previous[i].mark == current[i].mark,
+                    };
+                    related.then_some(i)
                 } else {
-                    let equal: Vec<usize> =
-                        removed.iter().copied().filter(|&j| !paired_removed.contains(&j) && previous[j].mark == current[i].mark).collect();
-                    if equal.len() == 1 { Some(equal[0]) } else { None }
+                    None
                 };
                 if let Some(j) = candidate {
                     paired_removed.insert(j);
@@ -245,18 +260,152 @@ fn snapshot(kind: Kind, drawing: &Drawing) -> Vec<Seen> {
                 records.push(Seen { name: layout.name.clone(), mark });
             }
         }
-        Kind::Linetype => records.extend(drawing.linetypes.iter().map(|record| properties(&record.name, record))),
-        Kind::TextStyle => records.extend(drawing.text_styles.iter().map(|record| properties(&record.name, record))),
-        Kind::DimStyle => records.extend(drawing.dim_styles.iter().map(|record| properties(&record.name, record))),
-        Kind::MLeaderStyle => records.extend(drawing.mleader_styles.iter().map(|record| properties(&record.name, record))),
-        Kind::TableStyle => records.extend(drawing.table_styles.iter().map(|record| properties(&record.name, record))),
+        Kind::Linetype | Kind::TextStyle | Kind::DimStyle | Kind::MLeaderStyle | Kind::TableStyle => {
+            // A style keeps its identity through the objects that name it: a rename repoints them,
+            // while their handles stay. A delete and a create at one table slot change them.
+            records.extend(referenced(kind, drawing));
+        }
         Kind::View => records.extend(drawing.views.iter().map(|record| properties(&record.name, record))),
         Kind::Vport => records.extend(drawing.vports.iter().map(|record| properties(&record.name, record))),
         Kind::Ucs => records.extend(drawing.ucss.iter().map(|record| properties(&record.name, record))),
         Kind::LayerState => records.extend(drawing.layer_states.iter().map(|record| properties(&record.name, record))),
-        Kind::Group => records.extend(drawing.groups.iter().map(|record| properties(&record.name, record))),
+        Kind::Group => {
+            // Members are handles and follow no name, so they are what tells a rename from a
+            // delete and a create of another group in the same slot.
+            for group in &drawing.groups {
+                let members = group.members.iter().map(|h| format!("{:x}", h.0)).collect::<Vec<_>>().join(",");
+                records.push(Seen { name: group.name.clone(), mark: members });
+            }
+        }
     }
     records
+}
+
+/// The records of a style-like table, marked by the objects and records that name them.
+fn referenced(kind: Kind, drawing: &Drawing) -> Vec<Seen> {
+    let marks = reference_marks(kind, drawing);
+    let names = match kind {
+        Kind::Linetype => drawing.linetypes.iter().map(|record| record.name.clone()).collect(),
+        Kind::TextStyle => drawing.text_styles.iter().map(|record| record.name.clone()).collect(),
+        Kind::DimStyle => drawing.dim_styles.iter().map(|record| record.name.clone()).collect(),
+        Kind::MLeaderStyle => drawing.mleader_styles.iter().map(|record| record.name.clone()).collect(),
+        Kind::TableStyle => drawing.table_styles.iter().map(|record| record.name.clone()).collect(),
+        _ => Vec::new(),
+    }
+    .into_iter()
+    .collect::<Vec<String>>();
+    names
+        .into_iter()
+        .map(|name| {
+            let mark = marks.get(&name.to_ascii_lowercase()).cloned().unwrap_or_default();
+            Seen { name, mark }
+        })
+        .collect()
+}
+
+/// What names each record of a style-like table, as stable tokens: an object's handle, a layer's
+/// name, or a style record's name. A rename rewrites the name a token carries in the drawing but
+/// not the token itself.
+fn reference_marks(kind: Kind, drawing: &Drawing) -> BTreeMap<String, String> {
+    let mut refs: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    fn add(refs: &mut BTreeMap<String, Vec<String>>, name: &str, token: String) {
+        if !name.is_empty() {
+            refs.entry(name.to_ascii_lowercase()).or_default().push(token);
+        }
+    }
+    match kind {
+        Kind::Linetype => {
+            for layer in &drawing.layers {
+                add(&mut refs, &layer.linetype, format!("layer:{}", layer.name.to_ascii_lowercase()));
+            }
+            for entity in all_entities(drawing) {
+                add(&mut refs, &entity.common.linetype, format!("entity:{:x}", entity.handle.0));
+            }
+        }
+        Kind::TextStyle => {
+            for style in &drawing.dim_styles {
+                add(&mut refs, &style.text_style, format!("dimstyle:{}", style.name.to_ascii_lowercase()));
+            }
+            for style in &drawing.mleader_styles {
+                add(&mut refs, &style.text_style, format!("mleaderstyle:{}", style.name.to_ascii_lowercase()));
+            }
+            for entity in all_entities(drawing) {
+                let token = format!("entity:{:x}", entity.handle.0);
+                match &entity.kind {
+                    EntityKind::Text(text) => add(&mut refs, &text.style, token),
+                    EntityKind::MText(text) => add(&mut refs, &text.style, token),
+                    EntityKind::AttDef(attrib) => add(&mut refs, &attrib.text.style, token),
+                    EntityKind::Insert(insert) => {
+                        for attrib in &insert.attribs {
+                            add(&mut refs, &attrib.text.style, token.clone());
+                        }
+                    }
+                    EntityKind::MLeader(mleader) => {
+                        if let Some(text) = &mleader.text {
+                            add(&mut refs, &text.style, token);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Kind::DimStyle => {
+            for entity in all_entities(drawing) {
+                let token = format!("entity:{:x}", entity.handle.0);
+                let style = match &entity.kind {
+                    EntityKind::Dimension(dim) => Some(&dim.style),
+                    EntityKind::Leader(leader) => Some(&leader.style),
+                    EntityKind::Tolerance(tolerance) => Some(&tolerance.style),
+                    _ => None,
+                };
+                if let Some(style) = style {
+                    add(&mut refs, style, token);
+                }
+            }
+        }
+        Kind::MLeaderStyle => {
+            for entity in all_entities(drawing) {
+                if let EntityKind::MLeader(mleader) = &entity.kind {
+                    add(&mut refs, &mleader.style, format!("entity:{:x}", entity.handle.0));
+                }
+            }
+        }
+        Kind::TableStyle => {
+            for entity in all_entities(drawing) {
+                if let EntityKind::Table(table) = &entity.kind {
+                    add(&mut refs, &table.style, format!("entity:{:x}", entity.handle.0));
+                }
+            }
+        }
+        _ => {}
+    }
+    refs.into_iter()
+        .map(|(name, mut tokens)| {
+            tokens.sort_unstable();
+            tokens.dedup();
+            (name, tokens.join(","))
+        })
+        .collect()
+}
+
+/// Every object of the drawing: model space, every layout and every block definition.
+fn all_entities(drawing: &Drawing) -> impl Iterator<Item = &cadcraft_doc::Entity> {
+    drawing
+        .model
+        .iter()
+        .map(|entity| &**entity)
+        .chain(drawing.layouts.iter().flat_map(|layout| layout.entities.iter().map(|entity| &**entity)))
+        .chain(drawing.blocks.values().flat_map(|block| block.entities.iter().map(|entity| &**entity)))
+}
+
+/// Whether one mark is the other, or one changed only by records added to or removed from it.
+fn marks_share(one: &str, other: &str) -> bool {
+    if one == other {
+        return true;
+    }
+    let left: BTreeSet<&str> = one.split(',').filter(|token| !token.is_empty()).collect();
+    let right: BTreeSet<&str> = other.split(',').filter(|token| !token.is_empty()).collect();
+    left.is_subset(&right) || right.is_subset(&left)
 }
 
 /// The properties of a record without its name, as a comparable mark.
@@ -400,6 +549,77 @@ mod tests {
         layout.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(10), point(3.0)));
         registry.observe(&after);
         assert_eq!(registry.take_renames().layouts, vec![("Plan".to_string(), "Sheet".to_string())]);
+    }
+
+    /// A text naming a style; only the fields a reader needs are set explicitly.
+    fn text(style: &str, x: f64) -> EntityKind {
+        EntityKind::Text(cadcraft_doc::Text {
+            insert: Vec3::new(x, 0.0, 0.0),
+            align_pt: None,
+            height: 1.0,
+            value: "note".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: style.into(),
+            halign: Default::default(),
+            valign: Default::default(),
+            backwards: false,
+            upside_down: false,
+        })
+    }
+
+    #[test]
+    fn a_style_rename_pairs_by_its_referrers_not_by_the_shifted_slot() {
+        let mut before = Drawing::new_metric();
+        before.linetypes.push(cadcraft_doc::Linetype { name: "Dashed".into(), ..cadcraft_doc::Linetype::continuous() });
+        before.layers.push(cadcraft_doc::Layer::new("Walls"));
+        before.layers.iter_mut().find(|layer| layer.name == "Walls").expect("the layer").linetype = "Dashed".into();
+        let mut registry = Registry::new(&before);
+        let identity = registry.id(Kind::Linetype, "Dashed").expect("the linetype has an identity");
+        let mut after = before.clone();
+        // Deleting the row above shifts Dashed into Continuous's slot; the rename is still the
+        // same record because the layer naming it did not change.
+        after.linetypes.retain(|linetype| linetype.name != "Continuous");
+        after.linetypes.iter_mut().find(|linetype| linetype.name == "Dashed").expect("the linetype").name = "DashDot".into();
+        after.layers.iter_mut().find(|layer| layer.name == "Walls").expect("the layer").linetype = "DashDot".into();
+        registry.observe(&after);
+        let renames = registry.take_renames();
+        assert_eq!(renames.linetypes, vec![("Dashed".to_string(), "DashDot".to_string())], "{renames:?}");
+        assert!(registry.tombstone(Kind::Linetype, "Continuous").is_some(), "the row above is gone");
+        assert_eq!(registry.id(Kind::Linetype, "DashDot"), Some(identity), "the same identity followed the name");
+    }
+
+    #[test]
+    fn a_style_replaced_at_its_slot_is_not_a_rename() {
+        let mut before = Drawing::new_metric();
+        before.text_styles.push(cadcraft_doc::TextStyle { name: "Notes".into(), ..cadcraft_doc::TextStyle::default() });
+        let handle = before.add(&Space::Model, Common::default(), text("Notes", 1.0)).expect("a text");
+        let mut registry = Registry::new(&before);
+        let mut after = before.clone();
+        after.remove_entity(handle).expect("the text");
+        after.text_styles.retain(|style| style.name != "Notes");
+        // A different style takes the slot the deleted one held, and new text names it: the
+        // referrers differ, so this is a delete and a create, not a rename.
+        after.text_styles.push(cadcraft_doc::TextStyle { name: "Draft".into(), ..cadcraft_doc::TextStyle::default() });
+        after.add(&Space::Model, Common::default(), text("Draft", 2.0)).expect("a text");
+        registry.observe(&after);
+        let renames = registry.take_renames();
+        assert!(renames.text_styles.is_empty(), "{renames:?}");
+        assert!(registry.tombstone(Kind::TextStyle, "Notes").is_some());
+        assert!(registry.id(Kind::TextStyle, "Draft").is_some());
+    }
+
+    #[test]
+    fn a_group_rename_keeps_its_members() {
+        let mut before = drawing();
+        let handle = before.model.iter().next().expect("the point").handle;
+        before.groups.push(cadcraft_doc::Group { name: "Parts".into(), description: String::new(), selectable: true, members: vec![handle] });
+        let mut registry = Registry::new(&before);
+        let mut after = before.clone();
+        after.groups[0].name = "Set".into();
+        registry.observe(&after);
+        assert_eq!(registry.take_renames().groups, vec![("Parts".to_string(), "Set".to_string())]);
     }
 
     #[test]

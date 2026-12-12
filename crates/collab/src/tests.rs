@@ -359,6 +359,90 @@ fn a_remote_layer_delete_moves_the_current_layer_to_zero() {
     assert!(drawing.layers.iter().all(|layer| !layer.name.eq_ignore_ascii_case("TEMP")));
 }
 
+/// A record's objects go with it, and so does every reference to them: the cascade follows the
+/// removed handles, not their positions in a table.
+#[test]
+fn deleting_a_layer_cascades_objects_constraints_groups_and_clips() {
+    let mut drawing = Drawing::new_metric();
+    drawing.layers.push(Layer { name: "TEMP".into(), ..Layer::default() });
+    let a = drawing.add(&Space::Model, Common { layer: "TEMP".into(), ..Common::default() }, point(1.0)).unwrap();
+    let b = drawing.add(&Space::Model, Common { layer: "TEMP".into(), ..Common::default() }, point(2.0)).unwrap();
+    let kept = add(&mut drawing, &Space::Model, 3.0);
+    drawing.constraints.push(Constraint {
+        id: 7,
+        kind: ConstraintKind::Fix,
+        refs: vec![GeomRef::whole(a)],
+        name: String::new(),
+        expr: String::new(),
+    });
+    drawing.groups.push(cadcraft_doc::Group {
+        name: "Parts".into(),
+        description: String::new(),
+        selectable: true,
+        members: vec![a, b, kept],
+    });
+    let mut viewport = cadcraft_doc::Viewport::default();
+    viewport.clip = Some(a);
+    let layout = drawing.layouts.first_mut().expect("a layout");
+    layout.entities.push(Entity::new(Handle(900), EntityKind::Viewport(viewport)));
+
+    let delete = Change::TableDelete { kind: RecordKind::Layer, id: RecordId(99), name: "TEMP".into() };
+    apply(&mut drawing, &[delete]).unwrap();
+
+    assert!(drawing.constraints.is_empty(), "the constraint named a removed object");
+    assert_eq!(drawing.groups[0].members, vec![kept], "only the surviving member stays");
+    let clipped = drawing.layouts[0].entities.iter().find_map(|entity| match &entity.kind {
+        EntityKind::Viewport(viewport) => Some(viewport.clip),
+        _ => None,
+    });
+    assert_eq!(clipped, Some(None), "the clip boundary went with its object");
+    assert!(drawing.entity(a).is_none() && drawing.entity(b).is_none());
+    assert!(drawing.entity(kept).is_some());
+}
+
+#[test]
+fn deleting_a_layout_cascades_references_to_its_objects() {
+    let mut drawing = Drawing::new_metric();
+    let survivor = add(&mut drawing, &Space::Model, 1.0);
+    let mut layout = Layout::new("Sheet", 2);
+    layout.entities.push(Entity::new(Handle(910), point(2.0)));
+    drawing.layouts.push(layout);
+    drawing.constraints.push(Constraint {
+        id: 8,
+        kind: ConstraintKind::Fix,
+        refs: vec![GeomRef::whole(Handle(910))],
+        name: String::new(),
+        expr: String::new(),
+    });
+    drawing.groups.push(cadcraft_doc::Group {
+        name: "Parts".into(),
+        description: String::new(),
+        selectable: true,
+        members: vec![Handle(910), survivor],
+    });
+
+    apply(&mut drawing, &[Change::LayoutDelete { id: RecordId(3), name: "Sheet".into() }]).unwrap();
+
+    assert!(drawing.layouts.iter().all(|layout| layout.name != "Sheet"));
+    assert!(drawing.constraints.is_empty(), "the constraint named a removed object");
+    assert_eq!(drawing.groups[0].members, vec![survivor]);
+}
+
+/// A name that leaves the drawing keeps its identity as a tombstone, so a record later created
+/// under the same name is a different record (ADR 0002).
+#[test]
+fn a_deleted_name_does_not_lend_its_identity_to_a_later_record() {
+    let mut drawing = Drawing::new_metric();
+    drawing.layers.push(Layer { name: "TEMP".into(), ..Layer::default() });
+    let mut registry = TableRegistry::new();
+    registry.reconcile(&drawing);
+    let first = registry.id(RecordKind::Layer, "TEMP");
+    drawing.layers.retain(|layer| !layer.name.eq_ignore_ascii_case("TEMP"));
+    registry.prune(&drawing);
+    drawing.layers.push(Layer { name: "TEMP".into(), ..Layer::default() });
+    assert_ne!(registry.id(RecordKind::Layer, "TEMP"), first);
+}
+
 #[test]
 fn a_created_layout_keeps_its_saved_ucs() {
     let mut drawing = Drawing::new_metric();

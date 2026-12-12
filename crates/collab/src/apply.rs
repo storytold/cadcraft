@@ -8,8 +8,8 @@ use crate::table::{
     RecordKind, create_dim_style, create_group, create_layer, create_layer_state, create_linetype, create_mleader_style, create_plot_style,
     create_scale, create_table_style, create_text_style, create_ucs, create_view, create_vport, delete_dim_style, delete_group, delete_layer,
     delete_layer_state, delete_linetype, delete_mleader_style, delete_plot_style, delete_scale, delete_table_style, delete_text_style, delete_ucs,
-    delete_view, delete_vport, rename_dim_style, rename_group, rename_layer, rename_layer_state, rename_linetype, rename_mleader_style,
-    rename_table_style, rename_text_style, rename_ucs, rename_view, rename_vport,
+    delete_view, delete_vport, prune_references, rename_dim_style, rename_group, rename_layer, rename_layer_state, rename_linetype,
+    rename_mleader_style, rename_table_style, rename_text_style, rename_ucs, rename_view, rename_vport,
 };
 
 /// Apply a change set to `drawing`, in the order the changes are given.
@@ -461,14 +461,17 @@ pub fn apply(drawing: &mut Drawing, changes: &[Change]) -> Result<(), CollabErro
                 }
             }
             Change::LayoutDelete { name, .. } => {
-                let before = drawing.layouts.len();
-                drawing.layouts.retain(|l| !l.name.eq_ignore_ascii_case(name));
-                if drawing.layouts.len() == before {
+                let Some(position) = drawing.layouts.iter().position(|layout| layout.name.eq_ignore_ascii_case(name)) else {
                     return Err(CollabError::NoRecord(RecordKind::Layout, name.clone()));
-                }
+                };
+                let gone: std::collections::BTreeSet<Handle> = drawing.layouts[position].entities.iter().map(|entity| entity.handle).collect();
+                drawing.layouts.remove(position);
                 if drawing.active_layout.as_deref().is_some_and(|active| active.eq_ignore_ascii_case(name)) {
                     drawing.active_layout = None;
                 }
+                // The sheet's objects go with it, and so does every reference to them: the
+                // cascade follows the handles, not a position in a list.
+                prune_references(drawing, &gone);
             }
             Change::BlockCreate { name, properties, entities } => {
                 let key = drawing.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.clone());

@@ -6,13 +6,14 @@
 //! everywhere. Both are one change, not a burst of property edits: otherwise two participants
 //! could interleave and leave a dangling name.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cadcraft_doc::{Drawing, EntityKind, Handle, Layer};
 use serde::{Deserialize, Serialize};
 
 use crate::CollabError;
+use crate::change::Change;
 
 /// Which named table a record belongs to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -166,6 +167,105 @@ impl TableRegistry {
         self.ids.insert((kind, to.to_ascii_lowercase()), id);
         id
     }
+
+    /// Advance the identifiers by a change set applied elsewhere — the relay's tail, or this
+    /// window's own submission. A rename moves the record's identity, a delete turns it into a
+    /// tombstone, and a create keeps the identifier the set carries, so an operation that names
+    /// one record can be told from one that names another with the same name later (ADR 0002).
+    pub fn follow(&mut self, changes: &[Change]) {
+        for change in changes {
+            match change {
+                Change::TableCreate { kind, id, name, .. } => {
+                    let key = (*kind, name.to_ascii_lowercase());
+                    self.ids.entry(key).or_insert(*id);
+                    self.next = self.next.max(id.0.saturating_add(1));
+                }
+                Change::TableRename { kind, id, from, to } => {
+                    self.ids.remove(&(*kind, from.to_ascii_lowercase()));
+                    self.ids.insert((*kind, to.to_ascii_lowercase()), *id);
+                    self.next = self.next.max(id.0.saturating_add(1));
+                }
+                Change::TableDelete { kind, id, name } => {
+                    let key = (*kind, name.to_ascii_lowercase());
+                    self.ids.remove(&key);
+                    self.tombstones.insert(key, *id);
+                    self.next = self.next.max(id.0.saturating_add(1));
+                }
+                Change::LayoutCreate { id, name, .. } => {
+                    self.ids.entry((RecordKind::Layout, name.to_ascii_lowercase())).or_insert(*id);
+                    self.next = self.next.max(id.0.saturating_add(1));
+                }
+                Change::LayoutRename { id, from, to } => {
+                    self.ids.remove(&(RecordKind::Layout, from.to_ascii_lowercase()));
+                    self.ids.insert((RecordKind::Layout, to.to_ascii_lowercase()), *id);
+                    self.next = self.next.max(id.0.saturating_add(1));
+                }
+                Change::LayoutDelete { id, name } => {
+                    let key = (RecordKind::Layout, name.to_ascii_lowercase());
+                    self.ids.remove(&key);
+                    self.tombstones.insert(key, *id);
+                    self.next = self.next.max(id.0.saturating_add(1));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Tombstone every record this map knows that `drawing` no longer holds, so a record later
+    /// created under the same name gets an identity of its own. A record the relay renamed is
+    /// known by its old name only until [`TableRegistry::follow`] moves it; its old name staying
+    /// a tombstone is what tells a late operation from a new record (ADR 0002).
+    pub fn prune(&mut self, drawing: &Drawing) {
+        let mut live: BTreeSet<(RecordKind, String)> = BTreeSet::new();
+        for layer in &drawing.layers {
+            live.insert((RecordKind::Layer, layer.name.to_ascii_lowercase()));
+        }
+        for layout in &drawing.layouts {
+            live.insert((RecordKind::Layout, layout.name.to_ascii_lowercase()));
+        }
+        for linetype in &drawing.linetypes {
+            live.insert((RecordKind::Linetype, linetype.name.to_ascii_lowercase()));
+        }
+        for style in &drawing.text_styles {
+            live.insert((RecordKind::TextStyle, style.name.to_ascii_lowercase()));
+        }
+        for style in &drawing.dim_styles {
+            live.insert((RecordKind::DimStyle, style.name.to_ascii_lowercase()));
+        }
+        for style in &drawing.mleader_styles {
+            live.insert((RecordKind::MLeaderStyle, style.name.to_ascii_lowercase()));
+        }
+        for style in &drawing.table_styles {
+            live.insert((RecordKind::TableStyle, style.name.to_ascii_lowercase()));
+        }
+        for table in &drawing.plot_style_tables {
+            live.insert((RecordKind::PlotStyle, table.name.to_ascii_lowercase()));
+        }
+        for scale in &drawing.scales {
+            live.insert((RecordKind::Scale, scale.name.to_ascii_lowercase()));
+        }
+        for view in &drawing.views {
+            live.insert((RecordKind::View, view.name.to_ascii_lowercase()));
+        }
+        for config in &drawing.vports {
+            live.insert((RecordKind::Vport, config.name.to_ascii_lowercase()));
+        }
+        for ucs in &drawing.ucss {
+            live.insert((RecordKind::Ucs, ucs.name.to_ascii_lowercase()));
+        }
+        for state in &drawing.layer_states {
+            live.insert((RecordKind::LayerState, state.name.to_ascii_lowercase()));
+        }
+        for group in &drawing.groups {
+            live.insert((RecordKind::Group, group.name.to_ascii_lowercase()));
+        }
+        let stale: Vec<(RecordKind, String)> = self.ids.keys().filter(|key| !live.contains(*key)).cloned().collect();
+        for key in stale {
+            if let Some(id) = self.ids.remove(&key) {
+                self.tombstones.insert(key, id);
+            }
+        }
+    }
 }
 
 pub use cadcraft_doc::TableRenames;
@@ -239,19 +339,93 @@ pub fn delete_layer(drawing: &mut Drawing, name: &str) -> Result<(), CollabError
         .filter(|e| e.common.layer.eq_ignore_ascii_case(name))
         .map(|e| e.handle)
         .collect();
+    let mut gone: BTreeSet<Handle> = on_layer.iter().copied().collect();
     for handle in on_layer {
         drawing.remove_entity(handle);
     }
     for block in drawing.blocks.values_mut() {
         let block = Arc::make_mut(block);
         let handles = handles_on_layer(&block.entities, name);
+        gone.extend(handles.iter().copied());
         for handle in handles {
             block.entities.remove(handle);
         }
     }
     drawing.layers.remove(index);
     remove_from_viewports(drawing, name);
+    // A record's objects go with it, and so does every reference to them: an association, a
+    // hatch source, a viewport clip, a constraint or a group member that named a removed handle
+    // is a dangling reference, whatever its position in the drawing (the cascade is by identity).
+    prune_references(drawing, &gone);
     Ok(())
+}
+
+/// Drop every reference to the removed `gone` objects across the drawing: groups lose the
+/// members and disappear when none are left (as the engine prunes them), constraints and their
+/// bars lose what named a removed object, and associative dimensions, hatches and viewport clips
+/// stop pointing at one.
+pub(crate) fn prune_references(drawing: &mut Drawing, gone: &BTreeSet<Handle>) {
+    if gone.is_empty() {
+        return;
+    }
+    drawing.groups.retain_mut(|group| {
+        group.members.retain(|handle| !gone.contains(handle));
+        !group.members.is_empty()
+    });
+    drawing.constraints.retain(|constraint| constraint.refs.iter().all(|reference| !gone.contains(&reference.handle)));
+    drawing.parametric.settings.bar_exceptions.retain(|handle| !gone.contains(handle));
+    drawing.parametric.settings.dim_exceptions.retain(|handle| !gone.contains(handle));
+    let handles: Vec<Handle> = drawing.model.iter().filter(|entity| refers_to(entity, gone)).map(|entity| entity.handle).collect();
+    for handle in handles {
+        drawing.model.modify(handle, |entity| drop_references(entity, gone));
+    }
+    for layout in &mut drawing.layouts {
+        let handles: Vec<Handle> = layout.entities.iter().filter(|entity| refers_to(entity, gone)).map(|entity| entity.handle).collect();
+        for handle in handles {
+            layout.entities.modify(handle, |entity| drop_references(entity, gone));
+        }
+    }
+    for block in drawing.blocks.values_mut() {
+        let block = Arc::make_mut(block);
+        let handles: Vec<Handle> = block.entities.iter().filter(|entity| refers_to(entity, gone)).map(|entity| entity.handle).collect();
+        for handle in handles {
+            block.entities.modify(handle, |entity| drop_references(entity, gone));
+        }
+    }
+}
+
+/// Whether `entity` names one of the removed handles.
+fn refers_to(entity: &cadcraft_doc::Entity, gone: &BTreeSet<Handle>) -> bool {
+    match &entity.kind {
+        EntityKind::Dimension(dim) => dim.assoc.iter().any(|assoc| {
+            gone.contains(&assoc.handle)
+                || matches!(&assoc.snap, cadcraft_doc::AssocSnap::Intersection { other } if gone.contains(other))
+        }),
+        EntityKind::Hatch(hatch) => hatch.loops.iter().any(|loop_| loop_.sources.iter().any(|handle| gone.contains(handle))),
+        EntityKind::Viewport(viewport) => viewport.clip.is_some_and(|handle| gone.contains(&handle)),
+        _ => false,
+    }
+}
+
+/// Remove the references [`refers_to`] found.
+fn drop_references(entity: &mut cadcraft_doc::Entity, gone: &BTreeSet<Handle>) {
+    match &mut entity.kind {
+        EntityKind::Dimension(dim) => dim.assoc.retain(|assoc| {
+            !gone.contains(&assoc.handle)
+                && !matches!(&assoc.snap, cadcraft_doc::AssocSnap::Intersection { other } if gone.contains(other))
+        }),
+        EntityKind::Hatch(hatch) => {
+            for loop_ in &mut hatch.loops {
+                loop_.sources.retain(|handle| !gone.contains(handle));
+            }
+        }
+        EntityKind::Viewport(viewport) => {
+            if viewport.clip.is_some_and(|handle| gone.contains(&handle)) {
+                viewport.clip = None;
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Whether `old` differs from `new` only by the names `renames` changed.

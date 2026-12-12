@@ -25,7 +25,7 @@ use cadcraft_doc::Drawing;
 use craft_live::{Body, DocumentId, Join, JoinRequest, PeerPresence, Presence, Role, Scope, Session, SessionError, SessionId};
 
 use crate::driver::Status;
-use crate::live::{LiveClient, LiveLink};
+use crate::live::{LiveClient, LiveLink, changes_in_tail};
 
 /// The scope every drawing command runs under: one participant edits the drawing at a time.
 ///
@@ -115,6 +115,9 @@ pub struct LiveRoom<L: LiveLink> {
     /// Renames the engine knows but the relay has not carried yet: a tick that waited keeps them
     /// for the first one that submits.
     pending_renames: TableRenames,
+    /// The session's record identities, from the join's history and every applied change set: a
+    /// delete names the record it removes, not the slot the table happened to hold (ADR 0002).
+    registry: TableRegistry,
 }
 
 impl<L: LiveLink> LiveRoom<L> {
@@ -160,11 +163,19 @@ impl<L: LiveLink> LiveRoom<L> {
     ) -> Result<(LiveRoom<L>, Option<Drawing>), RoomError> {
         let request = JoinRequest { display: actor.clone(), role, resume };
         let joined = client.join(&document, &request).map_err(|error| room_error(&client, error))?;
+        // The history's tables are the identity map a local change is reconciled against: a
+        // layer the relay renamed or deleted decides where the window's own objects go.
+        let history = changes_in_tail(&joined.tail).map_err(|error| RoomError::Merge(error.to_string()))?;
         let mut merged = client.drawing();
         if !local.is_empty() {
-            merge_local(&mut merged, &local).map_err(|error| RoomError::Merge(error.to_string()))?;
+            merge_local(&mut merged, &history, &local).map_err(|error| RoomError::Merge(error.to_string()))?;
         }
         let adopted = (!joined.tail.is_empty() || !local.is_empty()).then_some(merged);
+        // The identifiers are the session's own: the history's changes name them, and the
+        // replica's drawing gives one to every record the relay held before the tail began.
+        let mut registry = TableRegistry::new();
+        registry.follow(&history);
+        registry.reconcile(&client.drawing());
         let mut room = LiveRoom {
             client,
             document,
@@ -175,6 +186,7 @@ impl<L: LiveLink> LiveRoom<L> {
             announced: BTreeMap::new(),
             presence: Vec::new(),
             pending_renames: renames,
+            registry,
         };
         // Presence is not the reason a join fails: a relay that refuses it still serves the room.
         if let Ok(peers) = room.client.snapshot(&room.document) {
@@ -233,6 +245,10 @@ impl<L: LiveLink> LiveRoom<L> {
             self.client.catch_up().map_err(|error| room_error(&self.client, error))?;
         }
         self.pending_renames = TableRenames::default();
+        // A snapshot is a fresh start: every record it holds gets the identity the session uses
+        // from here on, and the names it lacks stay unknown until a change creates them.
+        self.registry = TableRegistry::new();
+        self.registry.reconcile(&self.client.drawing());
         Ok((!joined.tail.is_empty()).then(|| self.client.drawing()))
     }
 
@@ -262,9 +278,12 @@ impl<L: LiveLink> LiveRoom<L> {
 
         self.pending_renames.absorb(renames);
         let replica = self.client.drawing();
-        let mut registry = TableRegistry::new();
-        registry.reconcile(&replica);
-        let changes = diff_all(&replica, engine, &mut registry, &self.pending_renames).map_err(|error| RoomError::Diff(error.to_string()))?;
+        // Follow the replica before diffing: a record the relay renamed is known by its new
+        // name, and a name it deleted stays a tombstone instead of lending its identity to a
+        // record this window creates under the same name later.
+        self.registry.prune(&replica);
+        self.registry.reconcile(&replica);
+        let changes = diff_all(&replica, engine, &mut self.registry, &self.pending_renames).map_err(|error| RoomError::Diff(error.to_string()))?;
         if changes.is_empty() {
             self.pending_renames = TableRenames::default();
             return Ok(Tick::default());
