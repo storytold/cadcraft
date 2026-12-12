@@ -104,6 +104,20 @@ pub(super) fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
     write_other_entity(w, d, e, owner, paper, cx);
 }
 
+/// Writes a SPLINE's fit points (group 11), with their Z when `fit_3d`. `closing` adds the closing
+/// point, which is the first one again, Z included.
+fn write_spline_fit_points(w: &mut W, s: &cadcraft_geom::Spline, closing: bool, fit_3d: bool) {
+    let z = |i: usize| s.fit_z.get(i).copied().filter(|_| fit_3d).unwrap_or(0.0);
+    for (i, f) in s.fit.iter().enumerate() {
+        w.p(11, f.to3(z(i)));
+    }
+    if let Some(f) = s.fit.first().filter(|_| closing) {
+        w.p(11, f.to3(z(0)));
+    }
+}
+
+/// Writes the entities that have no kind-specific writer of their own (LINE, POINT, CIRCLE, ...):
+/// one arm per kind, each writing the entity name, its common groups and its geometry.
 fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     match &e.kind {
         EntityKind::Line(l) => {
@@ -222,7 +236,18 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Spline(s) => {
             w.s(0, "SPLINE");
             common(w, e, owner, paper, "AcDbSpline");
-            let flags = 8 | i64::from(s.closed) | if s.is_periodic() { 2 } else { 0 } | if s.weights.is_empty() { 0 } else { 4 };
+            // Z is written only where there is one per point and some is not zero (an edit that
+            // changes the points leaves a list that no longer matches them).
+            let carried = |z: &[f64], n: usize| z.len() == n && z.iter().any(|z| *z != 0.0);
+            let (fit_3d, control_3d) = (carried(&s.fit_z, s.fit.len()), carried(&s.control_z, s.control.len()));
+            // 3D fit points that came without control points have only a control polygon rebuilt
+            // in XY here, with no Z list: writing it would put a flat curve beside them, so they go
+            // alone. A polygon from the file has a Z per point (zeros included) and is written.
+            let fit_only = fit_3d && s.control_z.len() != s.control.len() && s.weights.is_empty() && s.fit_opts.knots == Default::default();
+            let (knots, control): (&[f64], &[Vec2]) = if fit_only { (&[], &[]) } else { (&s.knots, &s.control) };
+            // Planar (flag 8) only when there is no Z to keep.
+            let planar = if fit_3d || control_3d { 0 } else { 8 };
+            let flags = planar | i64::from(s.closed) | if s.is_periodic() { 2 } else { 0 } | if s.weights.is_empty() { 0 } else { 4 };
             // AutoCAD 2024 rebuilds a spline with fit data from its fit points and end tangents,
             // whatever its flags say. A closed one starts at its first fit point, has it again at
             // the end and its tangent where it closes at both ends: without the point AutoCAD
@@ -235,8 +260,8 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             let closing = s.closed && s.fit.len() > 2 && !(s.fit.len() == 3 && ends_at_first);
             w.i(70, flags);
             w.i(71, s.degree as i64);
-            w.i(72, s.knots.len() as i64);
-            w.i(73, s.control.len() as i64);
+            w.i(72, knots.len() as i64);
+            w.i(73, control.len() as i64);
             w.i(74, (s.fit.len() + usize::from(closing)) as i64);
             w.f(42, 1e-10);
             w.f(43, 1e-10);
@@ -254,18 +279,16 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                     w.p(13, t.to3(0.0));
                 }
             }
-            for k in &s.knots {
+            for k in knots {
                 w.f(40, *k);
             }
-            for (i, c) in s.control.iter().enumerate() {
-                w.p(10, c.to3(0.0));
+            for (i, c) in control.iter().enumerate() {
+                w.p(10, c.to3(s.control_z.get(i).copied().filter(|_| control_3d).unwrap_or(0.0)));
                 if let Some(wt) = s.weights.get(i) {
                     w.f(41, *wt);
                 }
             }
-            for f in s.fit.iter().chain(s.fit.first().filter(|_| closing)) {
-                w.p(11, f.to3(0.0));
-            }
+            write_spline_fit_points(w, s, closing, fit_3d);
         }
         EntityKind::Helix(h) => {
             // A cubic spline through points on the helix, then the helix data (DXF Reference).
