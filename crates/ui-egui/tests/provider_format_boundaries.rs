@@ -373,6 +373,10 @@ fn provider_save_as_preserves_explicit_format_validation_and_the_local_dwg_picke
     assert!(picked.borrow().is_empty());
 
     app.run("ui.saveas", json!({"format":"dwg"}))?;
+    // Save As asks the file type and version first (DWG here); its Save… opens the local picker,
+    // which this one cancels.
+    assert_eq!(app.ui.dialog.as_deref(), Some("saveas"));
+    assert_eq!(cadcraft_ui_egui::saveas::save(&mut app), Some(false));
     assert_eq!(*picked.borrow(), vec![format!("{}.dwg", before.document.title)]);
     assert!(writes().is_empty());
     assert!(app.file_providers.take_events().is_empty());
@@ -388,8 +392,12 @@ fn disabled_provider_save_as_keeps_the_ordinary_picker_and_real_local_dxf_writer
     let mut app = app_with_real_formats(services)?;
     assert!(!app.file_providers.connected() && !app.file_providers.enabled());
     let before = before(&app)?;
-    let value = app.run("ui.saveas", Value::Null)?;
-    assert_local_save(&app, &path, &value)?;
+    // Save As asks the file type and version first; its Save… opens the ordinary picker.
+    assert_eq!(app.run("ui.saveas", Value::Null)?, Value::Null);
+    assert_eq!(app.ui.dialog.as_deref(), Some("saveas"));
+    assert_eq!(cadcraft_ui_egui::saveas::save(&mut app), Some(true));
+    let bytes = std::fs::metadata(&path).map_err(|error| error.to_string())?.len();
+    assert_local_save(&app, &path, &json!({ "path": path, "bytes": bytes }))?;
     assert_eq!(*picked.borrow(), vec![format!("{}.dxf", before.document.title)]);
     assert_eq!(app.file_providers.snapshot(), before.provider);
     assert_eq!(app.ui.recent_files, before.recents);
