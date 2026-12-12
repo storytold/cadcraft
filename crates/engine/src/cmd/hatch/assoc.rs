@@ -73,9 +73,20 @@ fn outline_of(vs: &[PolyVertex], tol: f64) -> Vec<Vec2> {
 /// The loop traced again from its objects in `after`; `before` places the point the loop is
 /// found around (the drawing the loop's vertices belong to).
 fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {
-    let live: Vec<Handle> = l.sources.iter().copied().filter(|h| exists(after, *h)).take(MAX_SOURCES).collect();
+    let mut live: Vec<Handle> = l.sources.iter().copied().filter(|h| exists(after, *h)).take(MAX_SOURCES).collect();
     if live.is_empty() {
         return Refill::Erased;
+    }
+    // A region's outline is all its loops at once, which never traces as one island, and a point
+    // inside its outer loop can be in a hole. A loop of one region, or an island of regions
+    // alone, is the region loop it was; an island that is also another object's loop follows
+    // that object.
+    let is_region = |h: &Handle| after.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Region(_)));
+    if live.iter().all(is_region) && (!l.outer || live.len() == 1) {
+        return region_loop(before, after, &live, l);
+    }
+    if !l.outer {
+        live.retain(|h| !is_region(h));
     }
     if let [h] = live.as_slice()
         && let Some(vs) = after.entity(*h).and_then(|e| closed_loop(after, e))
@@ -111,6 +122,53 @@ fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {
     match found {
         // Traced again from flattened curves: circular runs become arcs again (#1167).
         Some((pts, edges)) => Refill::Loop(super::arcs::with_arcs(&pts, &edges, &pieces, tol)),
+        None => Refill::Open,
+    }
+}
+
+/// The loop of the regions `hs` in `after` closest to where `l` sat in `before`, carried along
+/// with the regions (a move or a scale of a region moves its holes the same way).
+fn region_loop(before: &Drawing, after: &Drawing, hs: &[Handle], l: &HatchLoop) -> Refill {
+    // A transform keeps a region's loops in order: the loop that was `l` is the same loop now,
+    // wherever it went (a half turn swaps where the outer loop and a hole sit by bounds).
+    fn region<'a>(d: &'a Drawing, h: &Handle) -> Option<&'a cadcraft_doc::Region> {
+        match d.entity(*h).map(|e| &e.kind) {
+            Some(EntityKind::Region(r)) => Some(r),
+            _ => None,
+        }
+    }
+    for h in hs {
+        if let (Some(r0), Some(r1)) = (region(before, h), region(after, h))
+            && r0.loops.len() == r1.loops.len()
+            && let Some(i) = r0.loops.iter().position(|rl| same_shape(&rl.vertices, &l.vertices))
+        {
+            return Refill::Loop(r1.loops[i].vertices.clone());
+        }
+    }
+    let nb = bounds_of(after, hs);
+    let ob = bounds_of(before, hs);
+    let ob = if ob.is_empty() { nb } else { ob };
+    let tol = super::outline_tol(nb);
+    let old = Bounds2::from_points(outline_of(&l.vertices, tol));
+    if nb.is_empty() || old.is_empty() {
+        return Refill::Open;
+    }
+    let (lo, hi) = (map_point(old.min, &ob, &nb), map_point(old.max, &ob, &nb));
+    let best = hs
+        .iter()
+        .filter_map(|h| match after.entity(*h).map(|e| &e.kind) {
+            Some(EntityKind::Region(r)) => Some(r),
+            _ => None,
+        })
+        .flat_map(|r| &r.loops)
+        .filter_map(|rl| {
+            let b = Bounds2::from_points(outline_of(&rl.vertices, tol));
+            let off = b.min.dist(lo) + b.max.dist(hi);
+            (!b.is_empty() && off.is_finite()).then_some((off, rl))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0));
+    match best {
+        Some((_, rl)) => Refill::Loop(rl.vertices.clone()),
         None => Refill::Open,
     }
 }
