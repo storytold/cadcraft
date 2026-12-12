@@ -526,13 +526,41 @@ checkpoint вне блокировки и save job кабинета:
    сходимость, отказы viewer/`Crdt`/`Frame`, gap → snapshot, resume с локами,
    JSON-round-trip конверта. `.github` не менялся.
 
-**Вне инкремента.** `Texts` (ждёт общего API и вердикта по #345), провод,
-сокет, TLS и endpoint кабинета — у хоста, бамп `craft-ui` до presence-бара,
+**Семнадцатый (2026-12-12, в том же PR #3937).** Приложение гоняет live-сессию
+через `LiveClient` — приложение открывает комнату, тик идёт в `guarded_logic`:
+
+1. `crates/collab-client/src/room.rs` — `LiveRoom`: `open`/`resume` по
+   контракту, тик догоняет хвост, публикует presence и подаёт diff
+   (`diff_all`) одним `Body::Command` под замком `drawing`; `resync` из
+   снапшота; `leave` снимает presence и сессию. Чужой хвост применяется без
+   подачи в том же тике. Table/layout/header и объект на отсутствующем слое
+   откладываются (`Waiting`), а не угадываются: rename из одной реплики
+   выглядел бы delete+create и каскадом снёс объекты слоя.
+2. Presence — вторая половина контракта у клиента: `LiveCall::{Publish,
+   Presence,LeavePresence}` / `LiveAnswer::Presence`, `LivePresence`,
+   `impl craft_live::Presence for LiveClient`. `link_error()` отличает мёртвый
+   линк от отказа релея, чтобы приложение резюмировало, а не показывало отказ.
+3. Провод инкремента 12 получил кадры `ClientMsg::Live { id, call }` /
+   `ServerMsg::Live { id, answer }`; `Socket::live_link()` — `LiveSocket`,
+   `impl LiveLink`, auth первым кадром, синхронная пара «вызов/ответ». Хост
+   кладёт `LiveCall`/`LiveAnswer` на свой провод так же, как раньше.
+4. `apps/cadcraft/src/live.rs` + `App::pump_live`: `CADCRAFT_LIVE_ROOM/URL/
+   TOKEN/ACTOR/ROLE`, дозвон не чаще раза в 2 с, resume по `link_down`; тик —
+   в `CadApp::logic`. `DocState::adopt_live` подменяет чертёж и гасит имена и
+   undo/redo старой копии; `Collab` — `start_live/pump/publish_place/
+   resume_live/resync_live`, слова и участники из presence-снапшота.
+5. Ограничение шага: join с историей заменяет чертёж окна; таблицы/слои/
+   стили поедут, когда движок отдаст registry. Тесты: `collab-client` 48,
+   `ui-egui` +3, `engine` +1; 1457 строк. `.github` и пин `bd573ed6` не
+   менялись.
+
+**Вне инкремента.** `Texts` (ждёт общего API и вердикта по #345), endpoint
+кабинета и TLS-терминация — у хоста, бамп `craft-ui` до presence-бара,
 замена пина #716.
 
-**Дальше.** `Texts` — после вердикта по `craft-crdt` #345; хост несёт конверт
-`craft-live` на своём проводе; endpoint кабинета, TLS и журнал в постоянном
-сторе — у хоста. Пин `craft-live` переезжает на `storytold/craft-libs` после
-мержа #8139.
+**Дальше.** `Texts` — после вердикта по `craft-crdt` #345; endpoint кабинета,
+TLS и журнал в постоянном сторе — у хоста; движок отдаёт registry для таблиц
+и каскадов; пин `craft-live` переезжает на `storytold/craft-libs` после мержа
+#8139.
 
 
