@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use cadcraft_collab::{Change, apply};
-use cadcraft_collab_client::{Participant, Presence, Role};
+use cadcraft_collab_client::{Participant, Presence, Role, SnapshotChunk, split_snapshot};
 use cadcraft_doc::Drawing;
 
 use crate::journal::{Entry, Journal, ReplayError};
@@ -76,14 +76,26 @@ pub struct Answer {
 
 /// The room's drawing at one version, as a joining or resynchronising replica receives it.
 ///
-/// The snapshot is the whole drawing in memory; writing it as DXF/DWG and chunking it belong to
-/// the host, which is the only side that knows a file format.
+/// The snapshot is the whole drawing in memory; writing it as DXF/DWG belongs to the host, which
+/// is the only side that knows a file format. [`Snapshot::chunks`] splits those serialized bytes
+/// into the 512 KiB pieces a join posts, so a large drawing does not travel as one frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Snapshot {
     /// The version the drawing had when the snapshot was taken.
     pub version: u64,
     /// The authoritative drawing.
     pub drawing: Drawing,
+}
+
+impl Snapshot {
+    /// Split the snapshot into the 512 KiB chunks a joining peer receives.
+    ///
+    /// `write` serialises the drawing in the host's format and runs after the room is unlocked
+    /// (the snapshot is a clone). The joining side assembles the chunks and opens at `version`;
+    /// nothing here reads a file format.
+    pub fn chunks(&self, write: impl FnOnce(&Drawing) -> Vec<u8>) -> Vec<SnapshotChunk> {
+        split_snapshot(self.version, &write(&self.drawing))
+    }
 }
 
 /// Runs one command payload against the authoritative drawing.

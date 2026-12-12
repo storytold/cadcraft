@@ -59,6 +59,7 @@ mod live;
 mod presence;
 mod room;
 mod session;
+mod snapshot;
 mod text;
 mod transport;
 
@@ -71,6 +72,7 @@ pub use live::{
 pub use presence::{Participant, Presence, Role};
 pub use room::{DRAWING_SCOPE, LOCK_TTL_MS, LiveRoom, RoomError, Tick, Waiting, Window};
 pub use session::{Outcome, Session};
+pub use snapshot::{SNAPSHOT_CHUNK_BYTES, SnapshotAssembly, SnapshotBytes, SnapshotChunk, SnapshotError, assemble, split_snapshot};
 pub use text::{TextAddress, TextDraft, TextStore, attribute_text_id, mtext_text_id, parse_text_id, read_text, write_text};
 pub use transport::{
     APP, Auth, AuthError, Authenticator, Channel, Claims, ClientMsg, Events, HostBridge, HostLink, Inbox, Incoming, Link, LinkError, LinkEvent,

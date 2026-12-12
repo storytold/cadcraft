@@ -1,6 +1,8 @@
 //! Conformance for the authoritative half: one version order, a request applied once, a snapshot
 //! that resynchronises, a refused viewer and the presence channel the host stamps.
 
+mod big;
+
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
