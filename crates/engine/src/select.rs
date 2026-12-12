@@ -966,9 +966,9 @@ pub(crate) fn select_fence_crossings_in(d: &Drawing, space: &Space, frozen: &[St
 /// Collinear allows for rounding: each coordinate can be a few units in its last place off the
 /// value drawn, and the subtractions and products below round again. The offset is measured from
 /// `line.a` because a point snapped on the line is computed as `line.a + (line.b - line.a) * t`
-/// and carries `line.a`'s rounding. Each rounding counts only by its part across the line, so a
-/// parallel line is still a miss however long the segments are, and however far along the line
-/// they are from the origin.
+/// and carries `line.a`'s rounding. A parallel line beside the fence is a miss, except in the
+/// small band that the allowance gives; the band is widest near the end that a long sloped line
+/// is not drawn from (see ROUNDING).
 fn segments_share_length(a: &Line, b: &Line) -> bool {
     /// Units in the last place allowed for each rounding. A point that comes through block
     /// transforms has been rounded a few times; 6 is a margin above that count, not a derived
@@ -1032,24 +1032,36 @@ fn segments_share_length(a: &Line, b: &Line) -> bool {
 
 /// The straight segments `e` draws, for the fence overlap test. Curves stay with the tessellation
 /// the crossing test uses: a chord is not a drawn straight segment. A block reference, a
-/// dimension or multileader drawn from a block, and a tolerance frame draw through the renderer;
-/// there a selection-only build leaves curves and text out, so every polyline it returns is a run
-/// of drawn straight pieces, a closed block polyline's sides included. A SOLID or TRACE draws the
-/// sides of its outline.
+/// dimension or multileader drawn from a block, a tolerance frame, a table, an image and an OLE
+/// object's frame draw through the renderer; there a selection-only build leaves curves and text
+/// out, so every polyline it returns is a run of drawn straight pieces, a closed block polyline's
+/// sides included. A SOLID or TRACE draws the sides of its outline.
 fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fence: &[Line]) -> bool {
     let overlaps = |edge: Line| fence.iter().any(|f| segments_share_length(f, &edge));
-    if matches!(&e.kind, EntityKind::Insert(_) | EntityKind::Dimension(_) | EntityKind::MLeader(_) | EntityKind::Tolerance(_)) || draws_a_block(e) {
+    let polylines = |list: &cadcraft_render::DisplayList| {
+        list.prims
+            .iter()
+            .filter(|p| p.kind == cadcraft_render::Kind::Polyline)
+            .any(|p| list.points(p).windows(2).any(|w| overlaps(Line::new(w[0], w[1]))))
+    };
+    if matches!(
+        &e.kind,
+        EntityKind::Insert(_)
+            | EntityKind::Dimension(_)
+            | EntityKind::MLeader(_)
+            | EntityKind::Tolerance(_)
+            | EntityKind::Table(_)
+            | EntityKind::Image(_)
+    ) || draws_a_block(e)
+        || matches!(&e.kind, EntityKind::Unknown(u) if u.is_ole_frame())
+    {
         let list = cadcraft_render::build_straight_entities_in_viewport(
             d,
             std::iter::once(e),
             &cadcraft_render::Options { tolerance: tol, fill: false, ..Default::default() },
             frozen,
         );
-        return list
-            .prims
-            .iter()
-            .filter(|p| p.kind == cadcraft_render::Kind::Polyline)
-            .any(|p| list.points(p).windows(2).any(|w| overlaps(Line::new(w[0], w[1]))));
+        return polylines(&list);
     }
     e.kind.prims().into_iter().any(|p| match p {
         Prim::Seg(cadcraft_geom::Segment::Line(l)) => overlaps(l),
@@ -2184,6 +2196,119 @@ mod tests {
         let hidden = Bounds2::new(Vec2::new(7.0, 4.0), Vec2::new(8.0, 6.0));
         assert_eq!(select_window(&d, &Space::Model, visible, true), vec![h]);
         assert!(select_window(&d, &Space::Model, hidden, true).is_empty());
+    }
+
+    /// A fence along a table border takes the table and one beside it does not; a fence along a
+    /// drawn text stroke takes nothing, as does one on a frozen or hidden table.
+    #[test]
+    fn a_fence_along_a_table_border_selects_it() {
+        let mut s = crate::Session::new();
+        s.execute("table", &serde_json::json!({ "at": [0, 0], "rows": 2, "cols": 2, "cells": [["A1", "B1"], ["C1", "D1"]] })).unwrap();
+        let d = s.doc().unwrap();
+        let e = d.model.iter().find(|e| matches!(e.kind, EntityKind::Table(_))).expect("a table");
+        let EntityKind::Table(t) = &e.kind else { panic!("expected a table") };
+        let g = cadcraft_render::table_geometry(d, t);
+        let horizontal: Vec<&cadcraft_render::TableLine> = g.lines.iter().filter(|l| (l.a.y - l.b.y).abs() < 1e-9).collect();
+        let top = horizontal.iter().max_by(|p, q| p.a.y.total_cmp(&q.a.y)).expect("a top border");
+        let (lo, hi) = (top.a.x.min(top.b.x), top.a.x.max(top.b.x));
+        let y = top.a.y;
+        let fence = [(lo + (hi - lo) * 0.25, y), (lo + (hi - lo) * 0.75, y)];
+        assert_eq!(fence_hits_in(d, fence, &[]), 1, "along the top border");
+        assert_eq!(fence_hits_in(d, fence.map(|(x, y)| (x, y + 1e-6)), &[]), 0, "beside it");
+        // A fence along a straight stroke of the cell text: text is not an edge.
+        let text = g.texts.iter().find(|tx| tx.text == "C1").expect("the C1 text");
+        let layout = cadcraft_render::layout_table_text(d, text);
+        let segment =
+            layout.strokes.iter().flat_map(|s| s.windows(2)).max_by(|a, b| a[0].dist(a[1]).total_cmp(&b[0].dist(b[1]))).expect("a text stroke");
+        let (from, to) = (segment[0], segment[1]);
+        let text_fence = [from + (to - from) * 0.25, from + (to - from) * 0.75];
+        let edges = |sizes: &[f64]| {
+            let mut out = vec![0.0];
+            for s in sizes {
+                out.push(out.last().copied().unwrap_or(0.0) + s);
+            }
+            out
+        };
+        let (xs, ys) = (edges(&t.col_widths), edges(&t.row_heights));
+        let cell = Bounds2::new(
+            Vec2::new(t.insert.x + xs.get(text.col).copied().unwrap_or(0.0), t.insert.y - ys.get(text.row + 1).copied().unwrap_or(0.0)),
+            Vec2::new(t.insert.x + xs.get(text.col + 1).copied().unwrap_or(0.0), t.insert.y - ys.get(text.row).copied().unwrap_or(0.0)),
+        );
+        assert!(cell.contains(text_fence[0]) && cell.contains(text_fence[1]), "the stroke is inside cell ({}, {})", text.row, text.col);
+        assert_eq!(fence_hits_in(d, [(text_fence[0].x, text_fence[0].y), (text_fence[1].x, text_fence[1].y)], &[]), 0, "along the text stroke");
+        let mut hidden = d.clone();
+        hidden.modify_entity(e.handle, |e| e.common.layer = "Hidden".into()).unwrap();
+        assert_eq!(fence_hits_in(&hidden, fence, &["Hidden"]), 0, "its layer is frozen");
+        hidden.modify_entity(e.handle, |e| e.common.visible = false).unwrap();
+        assert_eq!(fence_hits_in(&hidden, fence, &[]), 0, "it is hidden");
+    }
+
+    /// A fence along an OLE object's frame side takes it, one beside it does not, and the
+    /// editing commands' fence, which takes crossings, does not take the side.
+    #[test]
+    fn a_fence_along_an_ole_frame_edge_selects_it() {
+        let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+        let mut d = Drawing::new_metric();
+        let ole = EntityKind::Unknown(cadcraft_doc::Unknown {
+            dxf_type: "OLE2FRAME".into(),
+            tags: vec![tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0")],
+            graphics: Vec::new(),
+        });
+        d.add(&Space::Model, Common::default(), ole).unwrap();
+        assert_eq!(fence_hits_in(&d, [(2.0, 0.0), (8.0, 0.0)], &[]), 1, "along the bottom side");
+        assert_eq!(fence_hits_in(&d, [(2.0, 1e-6), (8.0, 1e-6)], &[]), 0, "beside it");
+        let fence = [Vec2::new(2.0, 0.0), Vec2::new(8.0, 0.0)];
+        assert!(select_fence_crossings_in(&d, &Space::Model, &[], &fence).is_empty(), "along is not a crossing");
+    }
+
+    /// An image draws its frame and, without pixels, two diagonals: a fence along either takes
+    /// it, and one beside it does not.
+    #[test]
+    fn a_fence_along_an_image_frame_or_diagonal_selects_it() {
+        for pixels in [false, true] {
+            let mut d = Drawing::new_metric();
+            let image = Image {
+                insert: Vec3::ZERO,
+                u: Vec3::new(1.0, 0.0, 0.0),
+                v: Vec3::new(0.0, 1.0, 0.0),
+                size: Vec2::new(20.0, 20.0),
+                path: if pixels { "a.png".into() } else { "missing.png".into() },
+                ..Default::default()
+            };
+            if pixels {
+                d.rasters.insert("a.png", std::sync::Arc::new(Raster::new(2, 2, vec![255; 16]).unwrap()));
+            }
+            d.add(&Space::Model, Common::default(), EntityKind::Image(image)).unwrap();
+            let frame = [(2.0, 0.0), (8.0, 0.0)];
+            assert_eq!(fence_hits_in(&d, frame, &[]), 1, "along the frame, pixels {pixels}");
+            assert_eq!(fence_hits_in(&d, frame.map(|(x, y)| (x, y + 1e-6)), &[]), 0, "beside the frame, pixels {pixels}");
+            if !pixels {
+                let diagonal = [(6.0, 6.0), (14.0, 14.0)];
+                assert_eq!(fence_hits_in(&d, diagonal, &[]), 1, "along a drawn diagonal");
+                assert_eq!(fence_hits_in(&d, diagonal.map(|(x, y)| (x + 1e-6, y)), &[]), 0, "beside the diagonal");
+            }
+        }
+    }
+
+    /// A clipped image still draws its whole frame: a fence along a frame side the clip cuts away
+    /// takes it, and one beside it does not.
+    #[test]
+    fn a_fence_along_the_frame_of_a_clipped_image_selects_it() {
+        let mut d = Drawing::new_metric();
+        d.rasters.insert("a.png", std::sync::Arc::new(Raster::new(2, 2, vec![255; 16]).unwrap()));
+        let image = Image {
+            insert: Vec3::ZERO,
+            u: Vec3::new(1.0, 0.0, 0.0),
+            v: Vec3::new(0.0, 1.0, 0.0),
+            size: Vec2::new(20.0, 20.0),
+            path: "a.png".into(),
+            clip: vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)],
+            clipping: true,
+            ..Default::default()
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::Image(image)).unwrap();
+        assert_eq!(fence_hits_in(&d, [(2.0, 0.0), (8.0, 0.0)], &[]), 1, "along the cut-away bottom side");
+        assert_eq!(fence_hits_in(&d, [(2.0, 1e-6), (8.0, 1e-6)], &[]), 0, "beside it");
     }
 }
 
