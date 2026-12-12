@@ -792,7 +792,6 @@ dependencies = [
  "cadcraft-engine",
  "cadcraft-io",
  "cadcraft-mcp",
- "cadcraft-render",
  "clap",
  "clap_complete",
  "clap_mangen",
@@ -908,7 +907,6 @@ name = "cadcraft-mcp"
 version = "0.22.0"
 dependencies = [
  "cadcraft-engine",
- "cadcraft-io",
  "cadcraft-render",
  "clap",
  "craft-automation",
@@ -917,7 +915,6 @@ dependencies = [
  "craft-mcp",
  "getrandom 0.4.3",
  "libc",
- "log",
  "serde_json",
  "tiny-skia",
 ]
