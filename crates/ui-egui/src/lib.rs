@@ -40,10 +40,10 @@ pub mod framework;
 pub mod arraydlg;
 pub mod finddlg;
 pub mod hatchdlg;
-mod renamedlg;
 mod line_editor;
 mod mtext_editor;
 mod panel_state;
+mod renamedlg;
 pub mod spacemouse;
 pub mod switch;
 // The Edit Text window, opened from the shortcut menu's Edit Text entry.
