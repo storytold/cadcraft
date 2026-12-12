@@ -514,6 +514,23 @@
   passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm). `.github` не
   менялся; #3937 `MERGEABLE`; truth `collab/integration` = `c9c9c97a`.
 
+## 5.20 — 2026-12-12 — дрейф `origin/main` `3a0d1da2`: ZOOM/xref view fits и LISP vl-sort callbacks
+
+- `origin/main` = `3a0d1da2` (2 коммита от `47d9d01f`): `54c2918b`
+  ZOOM/OPEN/xref/VIEW Window fit у числовых пределов и `3a0d1da2` LISP
+  `vl-sort`/`vl-remove-if` как шаги routine (Esc останавливает). Merge в truth
+  `collab/integration`: `aa56808d` → `694442ff`, `git merge-tree --write-tree`
+  rc=0, дерево чистое.
+- `.github` не затронут: main не менял его от базы `47d9d01f`, truth сохраняет
+  прежнее состояние (`222339c5`), пункт `fork-workflow-scope-cadcraft` не
+  срабатывает. Правки пришли в `crates/engine` (lisp/view/xref/doc_state/
+  session) и `ui-egui` (autosave/lib); крейты адаптера `collab*` не
+  пересекаются.
+- Гейт `agents`: `cargo xtask ci` на кодовой голове `694442ff` — `all 8 steps
+  passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+- `fork/collab/integration` запушен. PR #3937 и house-rules #3935 не
+  трогались; база PR не двигалась.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
