@@ -104,4 +104,115 @@ mod hatch_pick_tests {
         // The double-click (at the hatch's centre grip) only opens the dialog: no grip edit.
         assert!(app.session.running.is_none(), "{:?}", app.session.running.as_ref().map(|r| r.machine.name()));
     }
+
+    /// WCAG 2.1 contrast ratio between two sRGB colours.
+    fn contrast_ratio(a: egui::Color32, b: egui::Color32) -> f64 {
+        let lin = |u: u8| {
+            let c = f64::from(u) / 255.0;
+            if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        let lum = |c: egui::Color32| 0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b());
+        let (l1, l2) = (lum(a), lum(b));
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+    }
+
+    #[test]
+    fn block_editor_palette_meets_contrast_in_dark_and_light_themes() {
+        for (name, base) in [("Dark", crate::theme::Tokens::DARK), ("Light", crate::theme::Tokens::LIGHT)] {
+            let bedit = base.for_block_editor();
+            assert_ne!(bedit.canvas, base.canvas, "{name}: distinct from Model Space");
+            assert_ne!(bedit.canvas, base.paper, "{name}: distinct from pure-white Paper Space sheet");
+            let ink_ratio = contrast_ratio(bedit.canvas_ink, bedit.canvas);
+            assert!(ink_ratio >= 4.5, "{name}: canvas_ink contrast {ink_ratio:.2}:1 < 4.5:1");
+            let crosshair_ratio = contrast_ratio(bedit.crosshair, bedit.canvas);
+            assert!(crosshair_ratio >= 4.5, "{name}: crosshair contrast {crosshair_ratio:.2}:1 < 4.5:1");
+            let marker_ratio = contrast_ratio(crate::theme::Tokens::LIGHT.icon_accent, bedit.canvas);
+            assert!(marker_ratio >= 3.0, "{name}: base-point marker contrast {marker_ratio:.2}:1 < 3.0:1");
+        }
+    }
+
+    #[test]
+    fn block_editor_paints_distinct_light_background_with_dark_aci7_contrast() {
+        let dark = crate::theme::Tokens::DARK;
+        let bedit_tokens = dark.for_block_editor();
+        assert_ne!(bedit_tokens.canvas, dark.canvas, "distinct from dark Model Space");
+        assert_ne!(bedit_tokens.canvas, dark.paper, "distinct from pure-white Paper Space sheet");
+        assert!(bedit_tokens.canvas.r() > 180 && bedit_tokens.canvas.g() > 180 && bedit_tokens.canvas.b() > 180, "light background");
+        assert!(bedit_tokens.crosshair.r() < 80, "dark high-contrast crosshair on light Block Editor background");
+
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let l = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+        app.run("block", json!({ "name": "SYM", "base": [0, 0], "handles": [l] })).unwrap();
+        app.run("bedit", json!({ "name": "SYM" })).unwrap();
+
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+        app.logic(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |ui| app.ui(ui));
+        out.textures_delta.clear();
+        let a11y = out.platform_output.accesskit_update.as_ref().expect("accesskit tree emitted");
+        let labels: Vec<&str> = a11y.nodes.iter().filter_map(|(_, n)| n.label()).collect();
+        assert!(labels.iter().any(|l| l.contains("Close")), "Block Editor Close control in accessibility tree: {labels:?}");
+        let mut saw_light_bg = false;
+        let mut saw_dark_stroke = false;
+        fn scan(shape: &egui::Shape, bg: egui::Color32, saw_bg: &mut bool, saw_dark: &mut bool) {
+            match shape {
+                egui::Shape::Rect(r) if r.fill == bg => *saw_bg = true,
+                egui::Shape::LineSegment { stroke, .. } if stroke.color.r() < 40 && stroke.color.g() < 40 && stroke.color.b() < 40 => {
+                    *saw_dark = true;
+                }
+                egui::Shape::Path(egui::epaint::PathShape { stroke, .. }) if matches!(stroke.color, egui::epaint::ColorMode::Solid(c) if c.r() < 40 && c.g() < 40 && c.b() < 40) =>
+                {
+                    *saw_dark = true;
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| scan(s, bg, saw_bg, saw_dark)),
+                _ => {}
+            }
+        }
+        for s in &out.shapes {
+            scan(&s.shape, dark.block_editor_canvas, &mut saw_light_bg, &mut saw_dark_stroke);
+        }
+        assert!(saw_light_bg, "Block Editor canvas should be filled with the light block_editor_canvas token");
+        assert!(saw_dark_stroke, "ACI-7 entity geometry should render dark against the light Block Editor background");
+    }
+
+    #[test]
+    fn block_editor_tiled_viewports_all_use_light_background_palette() {
+        let dark = crate::theme::Tokens::DARK;
+        let mut app = CadApp::new(Session::new(), Services::default());
+        let l = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+        app.run("block", json!({ "name": "SYM", "base": [0, 0], "handles": [l] })).unwrap();
+        app.run("bedit", json!({ "name": "SYM" })).unwrap();
+        app.run("vports.2", json!({})).unwrap();
+
+        let ctx = egui::Context::default();
+        let screen = Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0)));
+        app.logic(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput { screen_rect: screen, ..Default::default() }, |ui| app.ui(ui));
+        out.textures_delta.clear();
+
+        let bedit_ink = dark.for_block_editor().canvas_ink;
+        let mut light_fills = 0usize;
+        let mut dark_labels = 0usize;
+        fn scan_tiles(shape: &egui::Shape, light: egui::Color32, ink: egui::Color32, fills: &mut usize, labels: &mut usize) {
+            match shape {
+                egui::Shape::Rect(r) if r.rect.width() > 200.0 && r.rect.height() > 200.0 && r.fill == light => {
+                    *fills += 1;
+                }
+                egui::Shape::Text(t) if t.galley.text().contains("2D Wireframe") => {
+                    let color = t.override_text_color.or_else(|| t.galley.job.sections.first().map(|sec| sec.format.color));
+                    assert_eq!(color, Some(ink), "viewport label should use Block Editor canvas_ink");
+                    *labels += 1;
+                }
+                egui::Shape::Vec(v) => v.iter().for_each(|s| scan_tiles(s, light, ink, fills, labels)),
+                _ => {}
+            }
+        }
+        for s in &out.shapes {
+            scan_tiles(&s.shape, dark.block_editor_canvas, bedit_ink, &mut light_fills, &mut dark_labels);
+        }
+        assert!(light_fills >= 2, "both active and inactive tiles should use light block_editor_canvas (got {light_fills})");
+        assert!(dark_labels >= 2, "both active and inactive tile viewport labels should use dark canvas_ink (got {dark_labels})");
+    }
 }
