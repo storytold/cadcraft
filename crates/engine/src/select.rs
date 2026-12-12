@@ -1035,7 +1035,8 @@ fn segments_share_length(a: &Line, b: &Line) -> bool {
 /// dimension or multileader drawn from a block, a tolerance frame, a table, an image and an OLE
 /// object's frame draw through the renderer; there a selection-only build leaves curves and text
 /// out, so every polyline it returns is a run of drawn straight pieces, a closed block polyline's
-/// sides included. A SOLID or TRACE draws the sides of its outline.
+/// sides included. A ray or xline draws from its base point out, so only that part is an edge. A
+/// SOLID or TRACE draws the sides of its outline.
 fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fence: &[Line]) -> bool {
     let overlaps = |edge: Line| fence.iter().any(|f| segments_share_length(f, &edge));
     let polylines = |list: &cadcraft_render::DisplayList| {
@@ -1065,9 +1066,23 @@ fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fe
     }
     e.kind.prims().into_iter().any(|p| match p {
         Prim::Seg(cadcraft_geom::Segment::Line(l)) => overlaps(l),
+        Prim::Infinite { base, dir, ray } => infinite_straight_overlap(base, dir, ray, fence),
         // Each side of the outline, the one back to the first corner included; no diagonal.
         Prim::Fill(outline) => outline.iter().zip(outline.iter().cycle().skip(1)).any(|(a, b)| overlaps(Line::new(*a, *b))),
         _ => false,
+    })
+}
+
+/// Whether a fence runs along the part of a ray or xline that is drawn. The measured edge starts
+/// at the base point and ends at the farthest fence point: a line out to 1e9 would widen the
+/// rounding allowance of [`segments_share_length`] with its distance from the base.
+fn infinite_straight_overlap(base: Vec2, dir: Vec2, ray: bool, fence: &[Line]) -> bool {
+    let directions = if ray { [Some(dir), None] } else { [Some(dir), Some(-dir)] };
+    directions.into_iter().flatten().any(|dir| {
+        let reach = fence.iter().flat_map(|f| [f.a, f.b]).map(|p| (p - base).dot(dir)).fold(f64::NEG_INFINITY, f64::max);
+        // A ray is not drawn behind its base, and a fence touching the base at one point shares
+        // no length.
+        reach > 0.0 && fence.iter().any(|f| segments_share_length(f, &Line::new(base, base + dir * reach)))
     })
 }
 
@@ -2309,6 +2324,43 @@ mod tests {
         d.add(&Space::Model, Common::default(), EntityKind::Image(image)).unwrap();
         assert_eq!(fence_hits_in(&d, [(2.0, 0.0), (8.0, 0.0)], &[]), 1, "along the cut-away bottom side");
         assert_eq!(fence_hits_in(&d, [(2.0, 1e-6), (8.0, 1e-6)], &[]), 0, "beside it");
+    }
+
+    /// A fence along a ray or xline takes only the drawn part: behind a ray's base or touching it
+    /// at one point takes nothing, a fence across an xline's base takes it, and so does one
+    /// along a sloped xline far from its base.
+    #[test]
+    fn a_fence_along_a_ray_or_xline_selects_only_what_is_drawn() {
+        let of = |r: RayLine, make: fn(RayLine) -> EntityKind| {
+            let mut d = Drawing::new_metric();
+            d.add(&Space::Model, Common::default(), make(r)).unwrap();
+            d
+        };
+        let line = RayLine { base: Vec3::ZERO, dir: Vec3::new(1.0, 0.0, 0.0) };
+        let ray = of(line.clone(), EntityKind::Ray);
+        assert_eq!(fence_hits_in(&ray, [(2.0, 0.0), (8.0, 0.0)], &[]), 1, "along the ray");
+        assert_eq!(fence_hits_in(&ray, [(2.0, 1e-6), (8.0, 1e-6)], &[]), 0, "beside it");
+        assert_eq!(fence_hits_in(&ray, [(-8.0, 0.0), (-2.0, 0.0)], &[]), 0, "behind its start");
+        assert_eq!(fence_hits_in(&ray, [(-5.0, 0.0), (0.0, 0.0)], &[]), 0, "only its start in common");
+        assert_eq!(fence_hits_in(&ray, [(5.0, -1.0), (5.0, 1.0)], &[]), 1, "across it");
+        let xline = of(line.clone(), EntityKind::XLine);
+        assert_eq!(fence_hits_in(&xline, [(2.0, 0.0), (8.0, 0.0)], &[]), 1, "along it ahead of the base");
+        assert_eq!(fence_hits_in(&xline, [(-8.0, 0.0), (-2.0, 0.0)], &[]), 1, "along it behind the base");
+        assert_eq!(fence_hits_in(&xline, [(-8.0, 0.0), (8.0, 0.0)], &[]), 1, "through the base point");
+        assert_eq!(fence_hits_in(&xline, [(2.0, 1e-6), (8.0, 1e-6)], &[]), 0, "beside it");
+        assert_eq!(fence_hits_in(&xline, [(0.0, -1.0), (0.0, 1.0)], &[]), 1, "across the base point");
+        for d in [&ray, &xline] {
+            let fence = [Vec2::new(2.0, 0.0), Vec2::new(8.0, 0.0)];
+            assert!(select_fence_crossings_in(d, &Space::Model, &[], &fence).is_empty(), "along is not a crossing");
+        }
+        let base = Vec2::new(500_000.0, 6_250_000.0);
+        let far = RayLine { base: Vec3::new(base.x, base.y, 0.0), dir: Vec3::new(3.0, 1.0, 0.0) };
+        let far_xline = of(far, EntityKind::XLine);
+        let at = |t: f64| base + Vec2::new(3.0, 1.0) * t;
+        let fence = [(at(316.0).x, at(316.0).y), (at(632.0).x, at(632.0).y)];
+        assert_eq!(fence_hits_in(&far_xline, fence, &[]), 1, "along a sloped xline far from its base");
+        let n = Vec2::new(-1.0, 3.0).normalized() * 1e-6;
+        assert_eq!(fence_hits_in(&far_xline, fence.map(|(x, y)| (x + n.x, y + n.y)), &[]), 0, "beside it");
     }
 }
 
