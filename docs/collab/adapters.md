@@ -500,14 +500,39 @@ checkpoint вне блокировки и save job кабинета:
    presence latest-wins/leave, неизвестная сессия и отказы) и +1 unit
    маппинга ролей. `.github` не менялся.
 
-**Вне инкремента.** `Texts` (ждёт общего API и вердикта по #345), клиентская
-половина контракта (пока хост не несёт конверт `craft-live` на проводе),
-бамп `craft-ui` до presence-бара, замена пина #716, endpoint кабинета
-(`deployment.md`) и TLS-терминация (`wss://`) — у хоста.
+**Шестнадцатый (2026-12-12, в том же PR #3937).** Клиентская половина
+контракта — конверт на проводе и реплика:
 
-**Дальше.** Клиентская половина `craft_live::Session` — вместе с конвертом на
-проводе у хоста; `Texts` — после вердикта по `craft-crdt` #345; endpoint
-кабинета, TLS и журнал в постоянном сторе — у хоста. Пин `craft-live`
-переезжает на `storytold/craft-libs` после мержа #8139.
+1. `crates/collab-client/src/live.rs` — `LiveClient`: `impl craft_live::Session`
+   над `Driver` и сессией релея. Вызовы идут конвертом `LiveCall` → `LiveAnswer`
+   через `LiveLink` (хост кладёт те же значения на свой провод: `encode`/
+   `decode`, JSON, непрозрачные payload'ы); `LiveBody` несёт
+   `Command`/`Crdt`/`Frame` без изменений, `LiveError` повторяет
+   `SessionError`, роль/пир/лок/запись хвоста — словами контракта.
+2. `join` нового клиента привязан к версии реплики (`Join::After`), `resume` —
+   к сессии; хвост `Body::Frame` применяется `Driver`'ом по версии.
+   `submit` отдаёт `Sequence`, затем клиент догоняет реплику resume-хвостом
+   (`Join::Session`): свой change set приходит так же, как чужие. Пропуск в
+   хвосте, тело не change set или реплика позади sequence — `needs_snapshot`;
+   `resync(drawing, version)` и повторный `join` чинят. Реконнект
+   (`LiveClient::resume`) сохраняет session/replica/локи.
+3. `LiveRelay::submit` больше не двигает `ack`: последовательность
+   подтверждается выдачей хвоста на resume, иначе клиент не получил бы
+   собственный change set. `changes_of`/`changes_in_tail`/`FrameError`
+   переехали в `collab-client` (сервер реэкспортирует); тест resume в
+   `collab-server` ждёт три версии.
+4. Тесты: +5 в `crates/collab-client/tests/it/live.rs` — два клиента над
+   `MockHub` (shim исполняет команду в change set и помнит ack сессии),
+   сходимость, отказы viewer/`Crdt`/`Frame`, gap → snapshot, resume с локами,
+   JSON-round-trip конверта. `.github` не менялся.
+
+**Вне инкремента.** `Texts` (ждёт общего API и вердикта по #345), провод,
+сокет, TLS и endpoint кабинета — у хоста, бамп `craft-ui` до presence-бара,
+замена пина #716.
+
+**Дальше.** `Texts` — после вердикта по `craft-crdt` #345; хост несёт конверт
+`craft-live` на своём проводе; endpoint кабинета, TLS и журнал в постоянном
+сторе — у хоста. Пин `craft-live` переезжает на `storytold/craft-libs` после
+мержа #8139.
 
 

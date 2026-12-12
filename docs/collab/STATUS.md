@@ -489,13 +489,38 @@
   test, collab, i18n, assets, layers, wasm). `.github` не менялся; #3937
   `MERGEABLE`.
 
+## 5.19 — 2026-12-12 — клиентская половина контракта `craft-live`: конверт и реплика
+
+- `crates/collab-client/src/live.rs` — `LiveClient`, `impl craft_live::Session`
+  над `Driver` и сессией релея: `join`/`acquire`/`refresh`/`release`/`submit`/
+  `leave` идут конвертом `LiveCall` → `LiveAnswer` через `LiveLink`; хост кладёт
+  те же значения на свой провод (`encode`/`decode`, JSON, непрозрачные
+  payload'ы). `LiveBody` несёт `Command`/`Crdt`/`Frame`, `LiveError` повторяет
+  `SessionError`, роль/пир/лок/запись хвоста — словами контракта.
+- `join` нового клиента привязан к версии реплики (`Join::After`), `resume` — к
+  сессии (`LiveClient::resume` сохраняет session/replica/локи). `submit` отдаёт
+  `Sequence`, затем resume-хвост (`Join::Session`) применяется `Driver`'ом:
+  свой change set приходит так же, как чужие. Пропуск в хвосте, тело не change
+  set или реплика позади sequence — `needs_snapshot`; `resync` и повторный
+  `join` чинят.
+- `LiveRelay::submit` больше не двигает `ack`: sequence подтверждается выдачей
+  хвоста на resume, иначе клиент не получил бы собственный change set.
+  `changes_of`/`changes_in_tail`/`FrameError` переехали в `collab-client`
+  (сервер реэкспортирует), тест resume в `collab-server` ждёт три версии.
+- Тесты: +5 в `collab-client/tests/it/live.rs` — два клиента над `MockHub`
+  (shim исполняет команду в change set и помнит ack сессии), сходимость, отказы
+  viewer/`Crdt`/`Frame`, gap → snapshot, resume с локами, JSON-round-trip.
+- Гейт `agents`: `cargo xtask ci` на кодовой голове `440daf7c` — `all 8 steps
+  passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm). `.github` не
+  менялся; #3937 `MERGEABLE`.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
 2. Контракт `craft-live`: за pin'ом #8139 следить; клиентская половина
-   `craft_live::Session` — вместе с конвертом на проводе у хоста; `Texts` —
-   после вердикта по `craft-crdt` #345.
+   `craft_live::Session` готова (§5.19) — хост несёт конверт `LiveCall`/
+   `LiveAnswer` на своём проводе; `Texts` — после вердикта по `craft-crdt` #345.
 3. `loss_on_save` в `engine` — патч `9e1131d7` от `47d9d01f` готов и
    загейчен, PR ждёт `workflow` scope (`fork-workflow-scope-cadcraft`);
    каскад `RENAME` — PR #4091 ждёт review.
