@@ -197,6 +197,7 @@ mod refedit_xref;
 mod region;
 mod rename_cmdline;
 mod rename_keeps_extras;
+mod rename_material_plotstyle;
 mod repeated_handles;
 mod revcloud_recognised;
 mod rotate_reference;
