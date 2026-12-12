@@ -877,6 +877,52 @@ impl Default for PageSetup {
     }
 }
 
+/// A named page setup: plot settings saved under a name (a PLOTSETTINGS object, Autodesk DXF
+/// Reference, PLOTSETTINGS: group 1 is its "Page Setup name"). A layout or a plot can take it by
+/// name.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedPageSetup {
+    pub name: String,
+    /// A page setup for the Model tab (PLOTSETTINGS group 70 bit 1024, "ModelType"); otherwise
+    /// one for layouts.
+    #[serde(default)]
+    pub model: bool,
+    pub page: PageSetup,
+    /// The PLOTSETTINGS object it was read from, with the name and kind it had there; `None` for
+    /// a setup made in CADCraft. Saving writes that object back as read while the setup is
+    /// unchanged, and keeps its xdata, extension dictionary and reactors when it changes. It
+    /// names an object of this drawing's file: clear it on a setup copied from another drawing.
+    #[serde(skip)]
+    pub file: Option<FileNamedPageSetup>,
+}
+
+/// Where a [`NamedPageSetup`] came from in its file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileNamedPageSetup {
+    /// The PLOTSETTINGS object's handle in the file (a kept object of [`crate::Foreign`]).
+    pub handle: crate::Handle,
+    /// The name (dictionary key) it was read with; for an object listed under several keys, the
+    /// first of them.
+    pub name: String,
+    /// The Model kind it was read with.
+    pub model: bool,
+    /// The page it was read with. A save compares the setup's page with this one, and writes a
+    /// changed page over this one's baselines (its kept groups, plot flags, paper convention and
+    /// standard scale, the last two while they still describe the page), so what CADCraft doesn't
+    /// model stays its own, whatever page the setup was given since.
+    pub page: PageSetup,
+}
+
+/// The named page setups a drawing read from its file ([`crate::Drawing::file_page_setups`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilePageSetups {
+    /// The `ACAD_PLOTSETTINGS` dictionary's handle in the file.
+    pub dictionary: crate::Handle,
+    /// The PLOTSETTINGS objects read as named page setups, in the dictionary's order.
+    pub objects: Vec<crate::Handle>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FilePlotSettings {
     /// Groups after AcDbPlotSettings and before AcDbLayout, including unmodeled fields.

@@ -97,6 +97,7 @@ mod mtext_columns_roundtrip;
 mod mtext_embedded_object;
 mod mtext_line_spacing;
 mod multiline_attributes;
+mod named_page_setups;
 #[cfg(not(target_arch = "wasm32"))]
 mod ole2frame_roundtrip;
 #[cfg(not(target_arch = "wasm32"))]
