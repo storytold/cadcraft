@@ -2221,3 +2221,204 @@ menu	Modify	Ändra
 	Zero suppression	Nollundertryckning
 	{count} differences	{count} skillnader
 	{property}: that value can't be used here.	{property}: det värdet kan inte användas här.
+	Generate Boundary	Generera gräns
+	Enter angle of xline (0) or	Ange konstruktionslinjens vinkel (0) eller
+	Enter delta length or	Ange längdändring eller
+	Select an object to change or	Markera ett objekt att ändra eller
+	Select an object to measure or	Markera ett objekt att mäta upp eller
+	Select first object or	Markera första objektet eller
+	Select nested objects to copy or	Markera nästlade objekt att kopiera eller
+	Select polyline or	Markera polylinje eller
+	Specify base point or	Ange baspunkt eller
+	Specify base radius or	Ange basradie eller
+	Specify helix height or	Ange helixens höjd eller
+	Specify offset distance or	Ange förskjutningsavstånd eller
+	Specify rotation angle or	Ange rotationsvinkel eller
+	Specify top radius or	Ange toppradie eller
+	Specify total length or	Ange total längd eller
+	Line type	Linjetyp
+	Line weight	Linjetjocklek
+	Object type	Objekttyp
+	Attributes	Attribut
+	Lights	Ljuskällor
+	Height:	Höjd:
+	Dimensions	Mått
+	Select an annotation object or	Markera ett annoteringsobjekt eller
+	Bring to front	Flytta längst fram
+	Enter Y scale factor	Ange skalfaktor för Y
+	Enter new attribute value	Ange nytt attributvärde
+	Enter new dimension text	Ange nytt måttal
+	Enter the number of columns	Ange antal kolumner
+	Isometric plane?	Isometriskt plan?
+	Select a block reference	Markera en blockreferens
+	Select block reference	Markera blockreferens
+	Select first mline	Markera första multilinjen
+	Select objects or	Markera objekt eller
+	Select second mline	Markera andra multilinjen
+	Specify X scale factor	Ange skalfaktor för X
+	Specify angle for dimension text	Ange vinkel för måttal
+	Specify diameter of isocircle	Ange isocirkelns diameter
+	Specify dimension line position	Ange måttlinjens position
+	Specify endpoint of the arc	Ange bågens ändpunkt
+	Specify new rotation angle	Ange ny rotationsvinkel
+	Specify radius of isocircle	Ange isocirkelns radie
+	Specify second point on arc	Ange andra punkten på bågen
+	Specify start tangent	Ange starttangent
+	Specify the tangent direction for the start point of arc	Ange tangentriktningen för bågens startpunkt
+	Specify fit point	Ange anpassningspunkt
+	Close {panel}	Stäng {panel}
+	Close panel	Stäng panel
+	Menu Bar	Menyrad
+	3 Point	3 punkter
+	UCS	UCS
+	UCS Icon at Origin	UCS-ikon i origo
+	Z	Z
+	Unnamed	Namnlös
+	Decimal degrees	Decimalgrader
+menu	Edit	Redigera
+	Rows	Rader
+	Levels	Nivåer
+	Row spacing	Radavstånd
+	Level spacing	Nivåavstånd
+	Row elevation	Höjdläge för rader
+	Column spacing	Kolumnavstånd
+	Pick center	Välj centrum
+	Items	Objekt
+	Angle between	Vinkel mellan
+	Fill angle	Fyllningsvinkel
+	Rotate items	Rotera objekt
+	Select objects first	Markera objekt först
+	Check for updates when CADCraft starts	Sök efter uppdateringar när CADCraft startar
+	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	När detta är avstängt erbjuder CADCraft aldrig uppdateringar på eget initiativ; Hjälp ▸ Sök efter uppdateringar… söker fortfarande.
+	With no command running, a quick click repeats the last command or runs what was typed.	När inget kommando körs upprepar ett snabbt klick det senaste kommandot eller kör det som skrivits in.
+	(select)	(välj)
+	A file path is required.	En sökväg krävs.
+	A segment is too small for the tile capture precision.	Ett segment är för kort för precisionen när rutan hämtas.
+	Add line family	Lägg till linjefamilj
+	AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window.	AI-appar når det öppna CADCraft-fönstret när ArtCraft Launcher › Inställningar › AI-agenter finns på den här datorn. Tills dess arbetar de med CADCraft utan fönster.
+	AI apps work with the desktop app; the web version has no connection for them.	AI-appar fungerar med skrivbordsappen; webbversionen har ingen anslutning för dem.
+	Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing.	Ett annat program eller en annan person sparade filen efter att du öppnade den. Skriv över ersätter deras ändringar med den här ritningen.
+	ATTEDIT: another command is still active.	ATTEDIT: ett annat kommando är fortfarande aktivt.
+	Attribute Editor	Attributredigerare
+	Backwards	Baklänges
+	Block name:	Blocknamn:
+	Block:	Block:
+	Both	Båda
+	Can't open the plot styles folder: {why}	Det går inte att öppna mappen för plottstilar: {why}
+	Capture hatch tile	Hämta skrafferingsruta
+	Capture square tile from drawing	Hämta kvadratisk ruta från ritningen
+	Check the pattern name, spacing and dash values.	Kontrollera mönsternamn, avstånd och strecklängder.
+	Color-dependent (.ctb): a style for each color	Färgberoende (.ctb): en stil för varje färg
+	Constant	Konstant
+	Construction Geometry	Konstruktionsgeometri
+	Create a custom hatch pattern	Skapa ett anpassat skrafferingsmönster
+	Create a plot style table and use it here	Skapa en plottstilstabell och använd den här
+	Dash	Streck
+	Dashes	Streck
+	Default template	Standardmall
+	Delete {name}?	Ta bort {name}?
+	Delete...	Ta bort...
+	Destination	Mål
+	Drawing	Ritning
+	drawing	ritning
+	DXF 2007 and later keep them. Use Save As to keep them in the drawing.	DXF 2007 och senare behåller dem. Använd Spara som för att behålla dem i ritningen.
+	DXF 2013 and later keep them. Use Save As to keep them in the drawing.	DXF 2013 och senare behåller dem. Använd Spara som för att behålla dem i ritningen.
+	Edit Attributes	Redigera attribut
+	Edit Reference	Redigera referens
+	Edit this plot style table in the Plot Style Manager	Redigera plottstilstabellen i Hantera plottstilar
+	Edit...	Redigera...
+	End	End
+	Enter text (use \\P for new paragraphs)	Ange text (använd \\P för nya stycken)
+	Exit	Avsluta
+	Extended Trim	Utökad trimning
+	File name and path	Filnamn och sökväg
+	folder	mapp
+	Import failed: {error}	Importen misslyckades: {error}
+	Import filled shapes as solid hatches	Importera fyllda former som solida skrafferingar
+	Import Page	Importera sida
+	Import PDF	Importera PDF
+	Import PDF...	Importera PDF...
+	Import text as TEXT	Importera text som TEXT
+	Invalid base X coordinate.	Ogiltig X-koordinat för baspunkten.
+	Invalid base Y coordinate.	Ogiltig Y-koordinat för baspunkten.
+	Invalid captured PAT definition	Ogiltig hämtad PAT-definition
+	Justify Text	Justera text
+	Kept in this drawing only.	Sparas endast i den här ritningen.
+	Kept in this drawing, which plots with it. The plot styles folder has a file of the same name, listed apart.	Sparas i den här ritningen, som plottas med den. Mappen för plottstilar har en fil med samma namn, som visas separat.
+	Leave the default template empty to start from a blank drawing.	Lämna standardmallen tom för att börja med en tom ritning.
+	Missing captured PAT definition	Hämtad PAT-definition saknas
+	Model: {table}	Modell: {table}
+	Multiline: edit it with Edit Attributes	Multilinje: redigera den med Redigera attribut
+	Named (.stb): styles that layers and objects name	Namngivna (.stb): stilar som lager och objekt anger med namn
+	New and the first drawing at startup use these units.	Ny och den första ritningen vid start använder dessa enheter.
+	New Layout from Area...	Ny layout från område...
+	New name	Nytt namn
+	New plot style table	Ny plottstilstabell
+	Next Drawing	Nästa ritning
+	No complete line segments in the selected tile.	Inga hela linjesegment i den markerade rutan.
+	No objects selected	Inga objekt markerade
+	No table: object properties	Ingen tabell: objektegenskaper
+	Objects	Objekt
+	Only the file is renamed: drawings that keep a copy of the table keep its old name.	Bara filen byter namn: ritningar som har en kopia av tabellen behåller dess gamla namn.
+	Open folder	Öppna mapp
+	Open Provider File	Öppna leverantörsfil
+	Overwrite	Skriv över
+	Page number	Sidnummer
+	Paper units	Pappersenheter
+	Password	Lösenord
+	Paste Table	Klistra in tabell
+	Pattern name	Mönsternamn
+	Pick point	Välj punkt
+	Pick two opposite corners for the tile	Välj två motstående hörn för rutan
+	Pick two opposite corners to define the repeating tile	Välj två motstående hörn för att definiera den upprepade rutan
+	Plot styles folder:	Mapp för plottstilar:
+	Plot styles folder: every drawing can use it	Mapp för plottstilar: alla ritningar kan använda den
+	Previous Drawing	Föregående ritning
+	Prompt	Uppmaning
+	Quick Leader	Snabb hänvisningslinje
+	Reference Nesting Levels	Nästlingsnivåer för referenser
+	Remove from Working Set	Ta bort från arbetsuppsättning
+	Rename {name}	Byt namn på {name}
+	Save As and Export will write DXF and DWG files as version {version}	Spara som och Exportera skriver DXF- och DWG-filer i version {version}
+	Save As keeps both: this drawing goes to a new file and the file on disk stays as it is.	Spara som behåller båda: den här ritningen sparas i en ny fil och filen på disken förblir som den är.
+	Save cancelled: the drawing is no longer saved to {path}. Save again to check the file it uses now.	Sparandet avbröts: ritningen sparas inte längre i {path}. Spara igen för att kontrollera vilken fil den använder nu.
+	Save in	Spara i
+	Save pattern	Spara mönster
+	Saved in the plot styles folder. A layout that chooses it takes a copy into the drawing; later changes to the file don't reach that copy.	Sparas i mappen för plotstilar. En layout som väljer den tar en kopia in i ritningen; senare ändringar i filen når inte den kopian.
+	Saving writes {file}	Vid sparande skrivs {file}
+	Scale Text	Skala text
+	Select a block.	Markera ett block.
+	Selected Objects Effect	Effekt för markerade objekt
+	Selection color	Markeringsfärg
+	Selection Preview Effect	Effekt för förhandsvisning av markering
+	Skipped: {why}	Överhoppad: {why}
+	Source	Källa
+	Spacing	Avstånd
+	Specify first corner of the model area to show in the layout, or press ENTER for the whole drawing	Ange första hörnet av det modellområde som ska visas i layouten, eller tryck ENTER för hela ritningen
+	Start from	Börja från
+	Tag	Tagg
+	Tag: {tag}	Tagg: {tag}
+	The attributes changed while this dialog was open. Review them and apply again.	Attributen ändrades medan dialogrutan var öppen. Granska dem och använd igen.
+	The attributes changed: the value was not applied.	Attributen ändrades: värdet användes inte.
+	The drawing this window was opened for is closed; nothing was imported.	Ritningen som det här fönstret öppnades för är stängd; ingenting importerades.
+	The file could not be read to check whether someone else saved it ({reason}). Overwrite may replace their changes.	Filen kunde inte läsas för att kontrollera om någon annan har sparat den ({reason}). Skriv över kan ersätta deras ändringar.
+	The file is removed from the plot styles folder. Undo doesn't bring it back. Drawings that keep a copy of the table still plot with it.	Filen tas bort från mappen för plotstilar. Ångra återställer den inte. Ritningar som har en kopia av tabellen plottas fortfarande med den.
+	The table is removed from this drawing. Undo brings it back.	Tabellen tas bort från den här ritningen. Ångra återställer den.
+	There is no plot styles folder here: tables are kept in the drawing.	Det finns ingen mapp för plotstilar här: tabellerna lagras i ritningen.
+	Thicken	Förtjocka
+	This drawing only	Endast den här ritningen
+	This drawing's layouts that use the table follow the new name.	Layouter i den här ritningen som använder tabellen följer med till det nya namnet.
+	Unlock	Lås upp
+	Upside down	Upp och ned
+	Use for Model	Använd för modell
+	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	Använd blanksteg mellan streck: positiva värden ritas, negativa hoppas över, noll ger en punkt.
+	Use the PDF's line widths	Använd PDF-filens linjebredder
+	Values typed at the command line work too	Värden som skrivs in på kommandoraden fungerar också
+	What one paper-space unit is on this layout	Vad en enhet i pappersrymden motsvarar i den här layouten
+	Who Has	Vem har
+	Write Block Pick	Skriv block till fil – välj
+	Write Block was opened on another drawing; open it again.	Skriv block till fil öppnades för en annan ritning; öppna det igen.
+	{name} changed on disk	{name} har ändrats på disken
+	{name} could not be checked	{name} kunde inte kontrolleras
+	{n} in the working set	{n} i arbetsuppsättningen
+	{objects} written to "{path}".	{objects} skrevs till "{path}".
