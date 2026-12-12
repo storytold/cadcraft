@@ -167,6 +167,7 @@ mod pedit_multiple;
 mod pedit_splinedit;
 mod pick_text;
 mod pickdrag;
+mod picture_grips;
 mod pline_arc_xline_options;
 mod plot_styles;
 mod point_modifiers;
