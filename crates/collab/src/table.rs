@@ -417,11 +417,7 @@ fn drop_references(entity: &mut cadcraft_doc::Entity, gone: &BTreeSet<Handle>) {
                 loop_.sources.retain(|handle| !gone.contains(handle));
             }
         }
-        EntityKind::Viewport(viewport) => {
-            if viewport.clip.is_some_and(|handle| gone.contains(&handle)) {
-                viewport.clip = None;
-            }
-        }
+        EntityKind::Viewport(viewport) => viewport.clip = viewport.clip.filter(|handle| !gone.contains(handle)),
         _ => {}
     }
 }
