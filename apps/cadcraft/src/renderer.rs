@@ -99,13 +99,20 @@ fn backend_names(backends: Backends) -> String {
     if names.is_empty() { format!("{backends:?}") } else { names.join(" or ") }
 }
 
+impl Attempt {
+    /// The attempt's name in the language of the UI scope it is called in (`i18n::with_language`).
+    fn name(&self) -> String {
+        use cadcraft_ui_egui::tf;
+        let backends = backend_names(self.backends);
+        let renderer = if self.software { tf!("{backends} on a software adapter", backends = backends) } else { backends };
+        if self.stencil { renderer } else { tf!("{renderer} without a stencil buffer", renderer = renderer) }
+    }
+}
+
+/// The English name the log shows.
 impl std::fmt::Display for Attempt {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&backend_names(self.backends))?;
-        if self.software {
-            f.write_str(" on a software adapter")?;
-        }
-        f.write_str(if self.stencil { "" } else { " without a stencil buffer" })
+        f.write_str(&cadcraft_ui_egui::i18n::with_language("en", || self.name()))
     }
 }
 
@@ -186,24 +193,77 @@ impl From<&wgpu::AdapterInfo> for AdapterSummary {
 ///
 /// A GPU the backends list but wgpu didn't give (one that can't show the window) keeps the
 /// software adapter: its driver is installed, and on Windows that is where OpenGL can crash (#31).
-pub(crate) fn refuse_software(attempts: &[Attempt], at: usize, adapter: &AdapterSummary, available: &[AdapterSummary]) -> Option<String> {
+pub(crate) fn refuse_software(attempts: &[Attempt], at: usize, adapter: &AdapterSummary, available: &[AdapterSummary]) -> Option<Reason> {
     let attempt = attempts.get(at)?;
     if attempt.software || adapter.device_type != DeviceType::Cpu || available.iter().any(|a| a.device_type != DeviceType::Cpu) {
         return None;
     }
     let later = attempts.get(at + 1..)?;
-    let refused = format!("{} has only a software adapter, {}, which draws on the CPU", backend_names(attempt.backends), adapter.name);
+    let refused = |other: Option<Backends>| Reason::Software {
+        backends: backend_names(attempt.backends),
+        adapter: adapter.name.clone(),
+        other: other.map(backend_names),
+    };
     if attempt.after_software {
-        return later.iter().any(|a| a.software).then_some(refused);
+        return later.iter().any(|a| a.software).then(|| refused(None));
     }
     let other = later.iter().find(|a| !a.software && !attempt.backends.contains(a.backends))?;
-    Some(format!("{refused}; {} may have the GPU", backend_names(other.backends)))
+    Some(refused(Some(other.backends)))
 }
 
+/// Why an attempt isn't the one drawing, kept in its parts until the status bar says it, where it
+/// is put in the UI's language ([`Started::install`]). `Display` gives the English the log shows.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Reason {
+    /// A software adapter refused by [`refuse_software`]: `backends` have only `adapter`, and
+    /// `other`, another backend, may have the GPU (none after an earlier refusal).
+    Software { backends: String, adapter: String, other: Option<String> },
+    /// The attempt `renderer` failed with `error`, the first line of what wgpu or the check said.
+    Failed { renderer: Attempt, error: String },
+}
+
+impl Reason {
+    /// The reason in the language of the UI scope it is called in (`i18n::with_language`).
+    fn text(&self) -> String {
+        use cadcraft_ui_egui::tf;
+        match self {
+            Reason::Software { backends, adapter, other: None } => {
+                tf!("{backends} has only a software adapter, {adapter}, which draws on the CPU", backends = backends, adapter = adapter)
+            }
+            Reason::Software { backends, adapter, other: Some(other) } => tf!(
+                "{backends} has only a software adapter, {adapter}, which draws on the CPU; {other} may have the GPU",
+                backends = backends,
+                adapter = adapter,
+                other = other
+            ),
+            Reason::Failed { renderer, error } => tf!("{renderer} failed: {error}", renderer = renderer.name(), error = error),
+        }
+    }
+}
+
+impl std::fmt::Display for Reason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&cadcraft_ui_egui::i18n::with_language("en", || self.text()))
+    }
+}
+
+/// A software adapter refused by [`refuse_software`]. Returned from the app creator, it ends the
+/// attempt before the app exists, as a [`Failure::Software`].
+#[derive(Debug)]
+pub(crate) struct Refused(Reason);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for Refused {}
+
 /// The reason of a software adapter refused by [`refuse_software`], when `error` is that refusal.
-fn software_refusal(error: &eframe::Error) -> Option<String> {
+fn software_refusal(error: &eframe::Error) -> Option<Reason> {
     let eframe::Error::AppCreation(error) = error else { return None };
-    error.downcast_ref::<CheckFailed>().filter(|c| c.failure == Failure::Software).map(|c| c.message.clone())
+    error.downcast_ref::<Refused>().map(|r| r.0.clone())
 }
 
 /// What `error` from `eframe::run_native` says about the attempt: `None` when it isn't the graphics
@@ -212,6 +272,7 @@ pub(crate) fn classify(error: &eframe::Error) -> Option<Failure> {
     match error {
         eframe::Error::Wgpu(WgpuError::ConfigureSurface(_) | WgpuError::CreateRenderer(_)) => Some(Failure::Stencil),
         eframe::Error::Wgpu(_) => Some(Failure::Adapter),
+        eframe::Error::AppCreation(error) if error.is::<Refused>() => Some(Failure::Software),
         eframe::Error::AppCreation(error) => error.downcast_ref::<CheckFailed>().map(|c| c.failure),
         _ => None,
     }
@@ -415,7 +476,7 @@ pub(crate) fn run_native(name: &str, options: eframe::NativeOptions, stencil: Sw
     let mut options = Some(options);
     let mut create = Some(create);
     let mut first_failure = None;
-    let mut why = None;
+    let mut why = Vec::new();
     let mut after_refusal = false;
     let mut at = 0;
     while let Some(&attempt) = attempts.get(at) {
@@ -438,8 +499,8 @@ pub(crate) fn run_native(name: &str, options: eframe::NativeOptions, stencil: Sw
                             a.device_type = DeviceType::Cpu;
                         }
                     }
-                    if let Some(message) = refuse_software(list, started.index, &adapter, &available) {
-                        return Err(Box::new(CheckFailed { failure: Failure::Software, message }));
+                    if let Some(reason) = refuse_software(list, started.index, &adapter, &available) {
+                        return Err(Box::new(Refused(reason)));
                     }
                     fault::check(started.index, started.stencil_format())?;
                     let checking = std::time::Instant::now();
@@ -466,16 +527,14 @@ pub(crate) fn run_native(name: &str, options: eframe::NativeOptions, stencil: Sw
             }
             None => {
                 log::warn!("graphics: {attempt} failed: {error}; trying the next renderer");
-                format!("{attempt} failed: {}", error.to_string().lines().next().unwrap_or_default())
+                Reason::Failed { renderer: attempt, error: error.to_string().lines().next().unwrap_or_default().to_owned() }
             }
         };
         // The first failure says why the first choice isn't drawing; the log has the others. A
         // refused software adapter also says what came of the renderer tried in its place.
-        why = Some(match why.take() {
-            None => reason,
-            Some(earlier) if after_refusal => format!("{earlier}; {reason}"),
-            Some(earlier) => earlier,
-        });
+        if why.is_empty() || after_refusal {
+            why.push(reason);
+        }
         after_refusal = refused.is_some();
         // A refused adapter worked, so its refusal is no error to return if nothing else starts.
         if refused.is_none() {
@@ -491,8 +550,9 @@ pub(crate) struct Started {
     attempt: Attempt,
     /// Its position in [`attempts`].
     index: usize,
-    /// Why the first attempt isn't the one drawing.
-    why: Option<String>,
+    /// Why the first attempt isn't the one drawing: the first failure, and what followed each
+    /// refused software adapter.
+    why: Vec<Reason>,
 }
 
 impl Started {
@@ -518,31 +578,44 @@ impl Started {
         }
         let info = rs.adapter.get_info();
         log::info!(
-            "graphics: {} draws the window on {} ({:?}, {:?}, driver {}); the canvas draws on the {}",
+            "graphics: {} draws the window on {} ({:?}, {:?}, driver {}); the canvas draws {}",
             self.attempt,
             info.name.trim(),
             info.backend,
             info.device_type,
             [info.driver.trim(), info.driver_info.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" "),
-            if canvas_failed.is_some() { "CPU" } else { "GPU" }
+            if canvas_failed.is_some() { "on the CPU" } else { "with its pipelines on that adapter" }
         );
         if !self.attempt.stencil {
             log::warn!("graphics: no stencil buffer: clipped layout viewports draw unclipped");
         }
-        let note = match (&self.why, &canvas_failed) {
-            (_, Some(error)) => {
-                Some(cadcraft_ui_egui::tf!("Graphics: the drawing area draws on the CPU, because the GPU refused it: {error}", error = error))
-            }
-            (Some(why), None) => Some(cadcraft_ui_egui::tf!("Graphics: drawing with {renderer}, because {why}", renderer = self.attempt, why = why)),
-            (None, None) => None,
-        };
-        if let Some(note) = note {
-            log::warn!("{note}");
+        // The log says it in English, the status bar in the app's language.
+        let note = |language| status_note(language, self.attempt, &self.why, canvas_failed.as_deref());
+        if let Some(english) = note("en") {
+            log::warn!("{english}");
             if app.status.is_none() {
-                app.set_status(note);
+                let shown = note(app.language()).unwrap_or(english);
+                app.set_status(shown);
             }
         }
     }
+}
+
+/// The status bar's note on the start in `language`: why the canvas draws on the CPU
+/// (`canvas_failed`), else why `attempt` draws rather than the first one. The app is made outside
+/// its frames' language scope (`i18n::with_language`), so the language is set here.
+fn status_note(language: &'static str, attempt: Attempt, why: &[Reason], canvas_failed: Option<&str>) -> Option<String> {
+    use cadcraft_ui_egui::tf;
+    cadcraft_ui_egui::i18n::with_language(language, || {
+        if let Some(error) = canvas_failed {
+            return Some(tf!("Graphics: the drawing area draws on the CPU, because the GPU refused it: {error}", error = error));
+        }
+        if why.is_empty() {
+            return None;
+        }
+        let why = why.iter().map(Reason::text).collect::<Vec<_>>().join("; ");
+        Some(tf!("Graphics: drawing with {renderer}, because {why}", renderer = attempt.name(), why = why))
+    })
 }
 
 /// A test switch read only by debug builds: `CADCRAFT_GRAPHICS_FAULT=<attempt>:<step>[,...]` fails
@@ -776,7 +849,7 @@ mod tests {
         let (_, warp) = warp();
         let alone = std::slice::from_ref(&warp);
         let windows = attempts(Backends::DX12, BUILT, false, Switch::Default);
-        let refused = refuse_software(&windows, 0, &warp, alone).expect("WARP alone is refused");
+        let refused = refuse_software(&windows, 0, &warp, alone).expect("WARP alone is refused").to_string();
         assert!(refused.contains(&warp.name) && refused.contains("OpenGL"), "{refused}");
         assert!(refuse_software(&windows, 1, &warp, alone).is_some(), "without a stencil buffer too");
         let (_, gpu) = adapter(wgpu::Backend::Dx12, DeviceType::DiscreteGpu, "GeForce");
@@ -795,6 +868,27 @@ mod tests {
         assert_eq!(refuse_software(&attempts(Backends::DX12, Backends::DX12, false, Switch::Default), 0, &warp, alone), None);
         let linux = attempts(ANY, BUILT, false, Switch::Default);
         assert!((0..linux.len()).all(|at| refuse_software(&linux, at, &llvmpipe, std::slice::from_ref(&llvmpipe)).is_none()));
+    }
+
+    /// The status bar's note names the renderer that draws and, in order, the refusal and what came
+    /// of the renderer tried in its place, with the adapter's and the error's text as given; a canvas
+    /// the GPU refused is said instead.
+    #[test]
+    fn the_status_note_gives_the_renderer_and_each_reason_with_their_text_as_given() {
+        let windows = attempts(Backends::DX12, BUILT, false, Switch::Default);
+        let (_, warp) = warp();
+        let refused = refuse_software(&windows, 0, &warp, std::slice::from_ref(&warp)).unwrap();
+        let opengl = windows.iter().copied().find(|a| a.after_software && !a.stencil).unwrap();
+        let failed = Reason::Failed { renderer: opengl, error: "no adapter".into() };
+        let drawing = windows.iter().copied().find(|a| a.software).unwrap();
+        let note = status_note("en", drawing, &[refused.clone(), failed.clone()], None).unwrap();
+        let (refusal_at, failure_at) = (note.find(&refused.to_string()), note.find(&failed.to_string()));
+        assert!(note.contains(&drawing.to_string()) && note.contains(&warp.name), "{note}");
+        assert!(refusal_at.is_some() && failure_at.is_some() && refusal_at < failure_at, "{note}");
+        assert!(failed.to_string().contains(&opengl.to_string()) && failed.to_string().contains("no adapter"), "{failed}");
+        let canvas = status_note("en", drawing, &[refused], Some("pipeline refused")).unwrap();
+        assert!(canvas.contains("pipeline refused") && !canvas.contains(&warp.name), "{canvas}");
+        assert_eq!(status_note("en", windows[0], &[], None), None);
     }
 
     /// What a start ends on, run through [`attempts`], [`refuse_software`] and [`next`] as
@@ -873,9 +967,10 @@ mod tests {
         let black = eframe::Error::AppCreation(Box::new(CheckFailed { failure: Failure::Stencil, message: "black".into() }));
         assert_eq!(retry(&list, 0, false, &black), Some(1));
         assert_eq!(software_refusal(&black), None);
-        let warp = eframe::Error::AppCreation(Box::new(CheckFailed { failure: Failure::Software, message: "WARP".into() }));
+        let reason = Reason::Software { backends: "DirectX 12".into(), adapter: "WARP".into(), other: None };
+        let warp = eframe::Error::AppCreation(Box::new(Refused(reason.clone())));
         assert_eq!(retry(&list, 0, false, &warp).map(|i| key(&list[i])).as_deref(), Some("gl after-software"));
-        assert_eq!(software_refusal(&warp).as_deref(), Some("WARP"));
+        assert_eq!(software_refusal(&warp), Some(reason));
         assert_eq!(software_refusal(&gpu), None);
         assert_eq!(retry(&list, 0, false, &eframe::Error::AppCreation("the app's own start".into())), None);
     }
