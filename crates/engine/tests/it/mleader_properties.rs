@@ -1,0 +1,271 @@
+//! A multileader's landing (dogleg) length and arrowhead size through `properties.set`, and
+//! EXPLODE of a multileader into the objects it draws (#3134).
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::{Attrib, EntityKind, Handle, Linetype, MLeader, Text};
+use cadcraft_engine::geom::Vec3;
+use serde_json::json;
+
+fn mleader(s: &mut Session) -> Handle {
+    s.execute("mleader", &json!({"points": [[0, 0], [10, 10]], "text": "LABEL"})).unwrap();
+    s.doc().unwrap().model.last().unwrap().handle
+}
+
+fn get(s: &Session, h: Handle) -> MLeader {
+    match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::MLeader(m) => m.clone(),
+        other => panic!("not a multileader: {other:?}"),
+    }
+}
+
+#[test]
+fn properties_set_changes_dogleg_and_arrow_size() {
+    let mut s = Session::new();
+    let h = mleader(&mut s);
+    let hex = format!("{:X}", h.0);
+    let r = s.execute("properties.set", &json!({"handles": [hex], "dogleg": 0.1, "arrowSize": 0.05})).unwrap();
+    assert_eq!(r["changed"], json!(1));
+    let m = get(&s, h);
+    assert_eq!((m.dogleg, m.arrow_size), (0.1, 0.05));
+    // Zero is allowed (no landing, no arrowhead); a negative or non-numeric value is an error
+    // and changes nothing.
+    s.execute("properties.set", &json!({"handles": [hex], "dogleg": 0.0, "arrowSize": 0.0})).unwrap();
+    assert_eq!((get(&s, h).dogleg, get(&s, h).arrow_size), (0.0, 0.0));
+    for bad in [json!({"dogleg": -1.0}), json!({"dogleg": "long"}), json!({"arrowSize": -1.0}), json!({"arrowSize": "big"})] {
+        let mut p = bad.clone();
+        p["handles"] = json!([hex]);
+        p["height"] = json!(7.0);
+        assert!(s.execute("properties.set", &p).is_err(), "{bad}");
+    }
+    let m = get(&s, h);
+    assert_eq!((m.dogleg, m.arrow_size), (0.0, 0.0));
+    assert_ne!(m.text.map(|t| t.height), Some(7.0));
+}
+
+#[test]
+fn explode_turns_a_multileader_into_mtext_lines_and_a_solid() {
+    let mut s = Session::new();
+    let h = mleader(&mut s);
+    let m = get(&s, h);
+    let hex = format!("{:X}", h.0);
+    let r = s.execute("explode", &json!({"handles": [hex]})).unwrap();
+    let new = r["handles"].as_array().unwrap();
+    assert!(!new.is_empty(), "{r}");
+    let d = s.doc().unwrap();
+    assert!(d.entity(h).is_none(), "the multileader is replaced");
+    let kinds: Vec<&EntityKind> = d.model.iter().map(|e| &e.kind).collect();
+    assert!(!kinds.iter().any(|k| matches!(k, EntityKind::MLeader(_))));
+    let text = kinds.iter().find_map(|k| if let EntityKind::MText(t) = k { Some(t) } else { None }).expect("MTEXT");
+    assert_eq!(Some(&text.contents), m.text.as_ref().map(|t| &t.contents));
+    // The leader line from the arrow tip to the landing, then the landing line.
+    let lines: Vec<_> = kinds.iter().filter_map(|k| if let EntityKind::Line(l) = k { Some((l.a.xy(), l.b.xy())) } else { None }).collect();
+    assert_eq!(lines.len(), 2, "{kinds:?}");
+    assert!(lines.iter().any(|(a, b)| a.near(m.leaders[0][0].xy(), 1e-9) && b.near(m.landing.xy(), 1e-9)), "{lines:?}");
+    assert!(lines.iter().any(|(a, b)| a.near(m.landing.xy(), 1e-9) && (b.dist(*a) - m.dogleg).abs() < 1e-9), "{lines:?}");
+    // The arrowhead: a filled triangle with its tip at the first leader point.
+    let solid = kinds.iter().find_map(|k| if let EntityKind::Solid(so) = k { Some(so) } else { None }).expect("SOLID");
+    assert!(solid.corners[0].xy().near(m.leaders[0][0].xy(), 1e-9));
+}
+
+/// Raise the multileader `h` by `z`, then lift its first leader point by `lift` more.
+fn raise(s: &mut Session, h: Handle, z: f64, lift: f64) {
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::MLeader(m) = &mut e.kind else { panic!("multileader") };
+            m.leaders.iter_mut().flatten().for_each(|p| p.z += z);
+            m.landing.z += z;
+            m.text.iter_mut().for_each(|t| t.insert.z += z);
+            m.leaders[0][0].z += lift;
+        })
+        .unwrap();
+}
+
+#[test]
+fn explode_keeps_a_raised_multileader_at_its_elevation() {
+    let mut s = Session::new();
+    let h = mleader(&mut s);
+    raise(&mut s, h, 5.0, 0.0);
+    let r = s.execute("explode", &json!({"handles": [format!("{:X}", h.0)]})).unwrap();
+    let d = s.doc().unwrap();
+    let zs: Vec<f64> = d
+        .model
+        .iter()
+        .flat_map(|e| match &e.kind {
+            EntityKind::Line(l) => vec![l.a.z, l.b.z],
+            EntityKind::Solid(so) => so.corners.iter().map(|c| c.z).collect(),
+            EntityKind::MText(t) => vec![t.insert.z],
+            other => panic!("unexpected piece {other:?}"),
+        })
+        .collect();
+    assert!(r["handles"].as_array().unwrap().len() > 1, "{r}");
+    assert!(zs.iter().all(|z| (z - 5.0).abs() < 1e-9), "{zs:?}");
+}
+
+#[test]
+fn explode_leaves_a_multileader_with_a_spatial_leader_whole() {
+    let mut s = Session::new();
+    let h = mleader(&mut s);
+    raise(&mut s, h, 5.0, 3.0);
+    let before = get(&s, h);
+    let r = s.execute("explode", &json!({"handles": [format!("{:X}", h.0)]})).unwrap();
+    assert_eq!(r["handles"], json!([]));
+    assert_eq!(get(&s, h), before, "not flattened");
+}
+
+fn with_tag_block() -> Session {
+    let mut s = Session::new();
+    let sq = s.execute("pline", &json!({"vertices": [[-0.2, -1], [0.4, -1], [0.4, 1], [-0.2, 1]], "closed": true})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "TAG", "base": [0, 0], "handles": [sq], "keep": "delete"})).unwrap();
+    s
+}
+
+#[test]
+fn explode_keeps_leader_and_landing_paths_continuous() {
+    let mut s = with_tag_block();
+    s.doc_mut().unwrap().linetypes.push(Linetype::simple("DASHED", "", &[0.5, -0.25]));
+    s.execute("layer", &json!({"new": "DashedLayer", "linetype": "DASHED"})).unwrap();
+
+    // Straight text multileader with direct DASHED linetype: leader and landing lines become Continuous.
+    let h1 = s.execute("mleader", &json!({"points": [[0, 0], [10, 10]], "text": "LABEL"})).unwrap()["handle"].clone();
+    s.execute("properties.set", &json!({"handles": [&h1], "linetype": "DASHED"})).unwrap();
+    let r1 = s.execute("explode", &json!({"handles": [&h1]})).unwrap();
+    let h1_parts: Vec<Handle> = r1["handles"].as_array().unwrap().iter().map(|v| Handle::parse_hex(v.as_str().unwrap()).unwrap()).collect();
+    let d = s.doc().unwrap();
+    let line_ltypes: Vec<&str> =
+        h1_parts.iter().filter_map(|h| d.entity(*h)).filter(|e| matches!(e.kind, EntityKind::Line(_))).map(|e| e.common.linetype.as_str()).collect();
+    assert_eq!(line_ltypes, vec!["Continuous", "Continuous"]);
+
+    // Spline block multileader on a dashed layer (ByLayer): leader polyline and landing line become Continuous,
+    // while the attached block keeps ByLayer on DashedLayer.
+    let h2 = s
+        .execute("mleader", &json!({"points": [[0, 0], [5, 8], [10, 10]], "leaderType": "spline", "block": "TAG", "blockAttach": "insertion"}))
+        .unwrap()["handle"]
+        .clone();
+    s.execute("properties.set", &json!({"handles": [&h2], "layer": "DashedLayer"})).unwrap();
+    let r2 = s.execute("explode", &json!({"handles": [&h2]})).unwrap();
+    let h2_parts: Vec<Handle> = r2["handles"].as_array().unwrap().iter().map(|v| Handle::parse_hex(v.as_str().unwrap()).unwrap()).collect();
+    let d = s.doc().unwrap();
+    let spline_lt =
+        h2_parts.iter().filter_map(|h| d.entity(*h)).find(|e| matches!(e.kind, EntityKind::LwPolyline(_))).unwrap().common.linetype.as_str();
+    let land_lt = h2_parts.iter().filter_map(|h| d.entity(*h)).find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap().common.linetype.as_str();
+    let ins_e = h2_parts.iter().filter_map(|h| d.entity(*h)).find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap();
+    assert_eq!((spline_lt, land_lt), ("Continuous", "Continuous"));
+    assert_eq!((ins_e.common.layer.as_str(), ins_e.common.linetype.as_str()), ("DashedLayer", "ByLayer"));
+
+    // Block multileader with direct DASHED linetype: paths become Continuous, attached block keeps DASHED.
+    let h3 = s.execute("mleader", &json!({"points": [[20, 0], [30, 10]], "block": "TAG", "blockAttach": "insertion"})).unwrap()["handle"].clone();
+    s.execute("properties.set", &json!({"handles": [&h3], "linetype": "DASHED"})).unwrap();
+    let r3 = s.execute("explode", &json!({"handles": [&h3]})).unwrap();
+    let h3_parts: Vec<Handle> = r3["handles"].as_array().unwrap().iter().map(|v| Handle::parse_hex(v.as_str().unwrap()).unwrap()).collect();
+    let d = s.doc().unwrap();
+    let h3_lines: Vec<&str> =
+        h3_parts.iter().filter_map(|h| d.entity(*h)).filter(|e| matches!(e.kind, EntityKind::Line(_))).map(|e| e.common.linetype.as_str()).collect();
+    let h3_ins = h3_parts.iter().filter_map(|h| d.entity(*h)).find(|e| matches!(e.kind, EntityKind::Insert(_))).unwrap();
+    assert_eq!(h3_lines, vec!["Continuous", "Continuous"]);
+    assert_eq!(h3_ins.common.linetype, "DASHED");
+}
+
+#[test]
+fn properties_set_dogleg_moves_attached_content() {
+    let mut s = with_tag_block();
+
+    // Right-side text multileader: gap from landing end to text stays constant across dogleg edits.
+    let h_right = mleader(&mut s);
+    let m0 = get(&s, h_right);
+    let t0 = m0.text.as_ref().unwrap().insert;
+    let gap = t0.x - (m0.landing.x + m0.dogleg);
+    assert!(gap > 0.0);
+    for d in [0.1, 2.0, 0.0] {
+        s.execute("properties.set", &json!({"handles": [h_right.hex()], "dogleg": d})).unwrap();
+        let m = get(&s, h_right);
+        let t = m.text.as_ref().unwrap().insert;
+        assert!((t.x - (m.landing.x + d + gap)).abs() < 1e-9, "dogleg={d}: t.x={}", t.x);
+        assert!((t.y - t0.y).abs() < 1e-12 && (t.z - t0.z).abs() < 1e-12);
+    }
+
+    // Left-side text multileader: text sits to the left and moves left when dogleg grows.
+    s.execute("mleader", &json!({"points": [[20, 0], [10, 10]], "text": "LEFT"})).unwrap();
+    let h_left = s.doc().unwrap().model.last().unwrap().handle;
+    let ml0 = get(&s, h_left);
+    let left_gap = (ml0.landing.x - ml0.dogleg) - ml0.text.as_ref().unwrap().insert.x;
+    assert!(left_gap > 0.0);
+    for d in [0.1, 2.0] {
+        s.execute("properties.set", &json!({"handles": [h_left.hex()], "dogleg": d})).unwrap();
+        let m = get(&s, h_left);
+        let tx = m.text.as_ref().unwrap().insert.x;
+        assert!((tx - (m.landing.x - d - left_gap)).abs() < 1e-9, "dogleg={d}: tx={tx}");
+    }
+
+    // Left-side block multileader with insertion attachment and an attribute: shrinking dogleg to 0
+    // puts block.insert.x at landing.x, and growing back to 0.5 moves it left again via leader dir.
+    let hb_left = Handle::parse_hex(
+        s.execute("mleader", &json!({"points": [[20, 0], [10, 10]], "block": "TAG", "blockAttach": "insertion"})).unwrap()["handle"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(hb_left, |e| {
+            let EntityKind::MLeader(m) = &mut e.kind else { panic!("multileader") };
+            let bx = m.block.as_ref().unwrap().insert.x;
+            let text = Text {
+                insert: Vec3::new(bx + 0.25, 10.0, 0.0),
+                align_pt: None,
+                height: 1.0,
+                value: "A1".into(),
+                rotation: 0.0,
+                width_factor: 1.0,
+                oblique: 0.0,
+                style: "Standard".into(),
+                halign: Default::default(),
+                valign: Default::default(),
+                backwards: false,
+                upside_down: false,
+            };
+            m.block.as_mut().unwrap().attribs.push(Attrib {
+                tag: "A".into(),
+                text,
+                invisible: false,
+                constant: false,
+                prompt: String::new(),
+                props: Default::default(),
+                multiline: None,
+                modes: Default::default(),
+            });
+        })
+        .unwrap();
+    s.execute("properties.set", &json!({"handles": [hb_left.hex()], "dogleg": 0.0})).unwrap();
+    let b0 = get(&s, hb_left).block.unwrap();
+    assert!((b0.insert.x - 10.0).abs() < 1e-9 && (b0.attribs[0].text.insert.x - 10.25).abs() < 1e-9);
+    s.execute("properties.set", &json!({"handles": [hb_left.hex()], "dogleg": 0.5})).unwrap();
+    let b1 = get(&s, hb_left).block.unwrap();
+    assert!((b1.insert.x - 9.5).abs() < 1e-9 && (b1.attribs[0].text.insert.x - 9.75).abs() < 1e-9);
+
+    // Right-side block multileader with center attachment preserves existing offset from landing end,
+    // even after shrinking dogleg to 0 puts insert.x left of landing.x.
+    let hb_right = Handle::parse_hex(
+        s.execute("mleader", &json!({"points": [[0, 0], [10, 10]], "block": "TAG", "blockAttach": "center"})).unwrap()["handle"].as_str().unwrap(),
+    )
+    .unwrap();
+    let br0 = get(&s, hb_right);
+    let offset = br0.block.as_ref().unwrap().insert.x - (br0.landing.x + br0.dogleg);
+    assert!(offset < 0.0);
+    for d in [0.0, 1.5] {
+        s.execute("properties.set", &json!({"handles": [hb_right.hex()], "dogleg": d})).unwrap();
+        let br = get(&s, hb_right);
+        assert!((br.block.as_ref().unwrap().insert.x - (br.landing.x + d + offset)).abs() < 1e-9, "dogleg={d}");
+    }
+
+    // Leaderless block multileader: dogleg does not shift the block.
+    let hb_none = Handle::parse_hex(
+        s.execute("mleader", &json!({"points": [[10, 10]], "leaderType": "none", "block": "TAG", "blockAttach": "insertion"})).unwrap()["handle"]
+            .as_str()
+            .unwrap(),
+    )
+    .unwrap();
+    let bn0 = get(&s, hb_none).block.unwrap().insert;
+    s.execute("properties.set", &json!({"handles": [hb_none.hex()], "dogleg": 1.0})).unwrap();
+    assert!(get(&s, hb_none).block.unwrap().insert.xy().near(bn0.xy(), 1e-12));
+}
