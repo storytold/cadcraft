@@ -162,6 +162,106 @@ fn angular_between_lines_follows_rotation() {
 }
 
 #[test]
+fn angular_between_two_lines_measures_the_angle_that_holds_the_arc_location() {
+    // Two lines drawn from one point. Each line gives the leg on the side of the vertex that the arc
+    // location is on along that line (past or short of the perpendicular through the vertex), and the
+    // arc runs between the legs through the arc location: the angle as drawn, 180° less it, the angle
+    // between the lines' extensions, or the rest of the full turn when the location is outside it.
+    let mut s = Session::new();
+    let a = line(&mut s, [-10.0, 0.0], [0.0, 0.0]);
+    let b = line(&mut s, [0.0, 0.0], [10.0, 10.0]);
+    let measured = |s: &mut Session, at: [f64; 2]| {
+        let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": at })).unwrap());
+        cadcraft_render::dimension_in(s.doc().unwrap(), &dim(s, d)).value
+    };
+    assert_eq!(measured(&mut s, [-3.0, 5.0]), "135°", "between the two lines as drawn");
+    assert_eq!(measured(&mut s, [8.0, 2.0]), "45°", "beside the second line, on the extension of the first");
+    assert_eq!(measured(&mut s, [-8.0, -3.0]), "45°", "below the first line");
+    assert_eq!(measured(&mut s, [5.0, -6.0]), "135°", "below the second line, past the first");
+    assert_eq!(measured(&mut s, [2.0, 6.0]), "315°", "past both lines, outside the angle between them: the rest of the full turn");
+    assert_eq!(measured(&mut s, [8.0, 0.0]), "225°", "on the extension of the first line: the far ends, as before");
+
+    // A line with nothing on the arc's side is carried out to the arc by an extension line that
+    // starts at the vertex, so the arc's end is joined to the lines it measures.
+    let at: [f64; 2] = [8.0, 2.0];
+    let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": at })).unwrap());
+    let g = cadcraft_render::dimension_in(s.doc().unwrap(), &dim(&s, d));
+    let radius = (at[0] * at[0] + at[1] * at[1]).sqrt();
+    let longest = g
+        .lines
+        .iter()
+        .zip(&g.line_roles)
+        .filter(|(_, role)| **role == cadcraft_render::LineRole::Ext)
+        .map(|(l, _)| l.first().zip(l.last()).map_or(0.0, |(p, q)| p.dist(*q)))
+        .fold(0.0_f64, f64::max);
+    assert!(longest > 0.9 * radius, "an extension line runs from the vertex out to the arc: {longest} of {radius}");
+}
+#[test]
+fn angular_with_both_legs_on_extensions_keeps_no_associations() {
+    // Both lines start at one point and the arc location is behind it, so neither line has an end on
+    // the arc's side: both legs are extensions and carry no association. The dimension must not be
+    // re-associated from its definition points, which at large coordinates fall within snap range of
+    // a real endpoint and would collapse the dimension when that endpoint moves.
+    let mut s = Session::new();
+    let o = [1_000_000.0, 1_000_000.0];
+    let a = line(&mut s, o, [o[0] + 10.0, o[1]]);
+    let b = line(&mut s, o, [o[0] + 10.0, o[1] + 10.0]);
+    let at = [o[0] - 3.0, o[1] - 5.0];
+    let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": at })).unwrap());
+    assert!(dim(&s, d).assoc.is_empty(), "no leg has an end to tie to: {:?}", dim(&s, d).assoc);
+}
+#[test]
+fn angular_with_extension_legs_far_from_the_origin_still_measures_the_angle() {
+    // At coordinates around 1e9 a millimetre fraction rounds away from the vertex; the extension legs
+    // are put further out, in the lines' own directions, so the angle is still the one between them.
+    let mut s = Session::new();
+    let v = 1.0e9_f64;
+    let a = line(&mut s, [v, v], [v + 10.0, v]);
+    let b = line(&mut s, [v, v], [v + 10.0, v + 3.0]);
+    let at = [v - 5.0, v - 5.0];
+    let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": at })).unwrap());
+    // 360° less atan(3/10) = 343.3°; the slope 1/3 of a rounded leg would read 342°.
+    assert_eq!(cadcraft_render::dimension_in(s.doc().unwrap(), &dim(&s, d)).value, "343°");
+    // Both legs are extensions, built at a distance from the vertex: nothing to tie them to.
+    assert!(dim(&s, d).assoc.is_empty(), "extension legs: {:?}", dim(&s, d).assoc);
+}
+#[test]
+fn angular_with_legs_that_cannot_keep_their_direction_uses_the_far_ends() {
+    // Around 2^40 the legs on the extensions would lose their slope (1/3 for 3/10) and the arc is
+    // smaller than their offset: the far ends are used and the angle between the lines is exact.
+    let mut s = Session::new();
+    let v = 1_099_511_627_776.0_f64;
+    let a = line(&mut s, [v, v], [v + 10.0, v]);
+    let b = line(&mut s, [v, v], [v + 10.0, v + 3.0]);
+    let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": [v - 0.01, v - 0.01] })).unwrap());
+    assert_eq!(cadcraft_render::dimension_in(s.doc().unwrap(), &dim(&s, d)).value, "343°");
+    // The far ends are real line ends: the dimension stays tied to them at all four points.
+    assert_eq!(dim(&s, d).assoc.len(), 4, "far ends: {:?}", dim(&s, d).assoc);
+}
+#[test]
+fn angular_fallback_takes_the_leg_on_the_side_of_the_arc_location() {
+    // A line that crosses the vertex, with the arc location on its short side, at coordinates too coarse
+    // for extension legs: the leg is the short end on the arc's side, not the farthest end.
+    let mut s = Session::new();
+    let v = 1.0e15_f64;
+    let a = line(&mut s, [v - 10.0, 0.0], [v + 2.0, 0.0]);
+    let b = line(&mut s, [v, -10.0], [v, 10.0]);
+    let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": [v + 1.0, 1.0] })).unwrap());
+    assert_eq!(cadcraft_render::dimension_in(s.doc().unwrap(), &dim(&s, d)).value, "90°");
+}
+#[test]
+fn angular_with_coordinates_too_coarse_for_the_arc_keeps_the_old_legs() {
+    // At 1e15 a step of the coordinates is 0.125, a few of them as long as the arc's radius: no leg end
+    // can sit just off the vertex, so the far ends are used, as with an arc location on a line.
+    let mut s = Session::new();
+    let v = 1.0e15_f64;
+    let a = line(&mut s, [v, 0.0], [v - 10.0, 0.0]);
+    let b = line(&mut s, [v, 0.0], [v, 10.0]);
+    let d = h(&s.execute("dimangular", &json!({ "lines": [a.hex(), b.hex()], "at": [v + 1.0, 1.0] })).unwrap());
+    let g = cadcraft_render::dimension_in(s.doc().unwrap(), &dim(&s, d));
+    assert_eq!(g.value, "270°");
+}
+#[test]
 fn interactive_angular_picks_polyline_segments() {
     // Rectangle sides are polyline segments, not lines (issue #10).
     let mut s = Session::new();
