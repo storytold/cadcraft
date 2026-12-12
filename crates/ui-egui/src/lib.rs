@@ -55,6 +55,7 @@ pub mod xrefs;
 
 pub mod blocks_palette;
 
+pub mod command_buttons;
 pub mod dyngrips;
 pub mod dyninput;
 pub mod gpu;
@@ -307,6 +308,8 @@ struct PendingPick {
 }
 
 pub struct CadApp {
+    /// User command buttons are preferences, independent of palette layout and loaded routines.
+    pub command_buttons: Vec<command_buttons::CommandButton>,
     pub system_languages: Vec<String>,
     /// Whether the operating system shows animations, as the host reads it; `None` when the OS
     /// states nothing or the host cannot ask ([`animation`]).
@@ -454,6 +457,7 @@ impl CadApp {
         // a prompt runs a slice per frame, so Esc reaches it.
         session.lisp_by_frames(true);
         CadApp {
+            command_buttons: Vec::new(),
             system_languages: Vec::new(),
             system_animations: None,
             system_cursor_default: false,
@@ -715,20 +719,25 @@ impl CadApp {
 
     /// Start a command as if typed (interactive when it has prompts).
     pub fn start(&mut self, name: &str) {
+        if let Err(error) = self.try_start(name) {
+            self.session.echo(error);
+        }
+    }
+
+    /// The same interactive path, with errors returned for automation callers.
+    pub(crate) fn try_start(&mut self, name: &str) -> Result<(), String> {
         if clipboard::defer(self, name, None) {
-            return;
+            return Ok(());
         }
         // Starting another command drops a paste still waiting for the clipboard.
         if !self.paste.running {
             self.paste.cancel();
         }
-        if menus::run_ui_command(self, name, &Value::Null).is_some() {
-            return;
+        if let Some(result) = menus::run_ui_command(self, name, &Value::Null) {
+            return result.map(|_| ());
         }
         self.sync_bars();
-        if let Err(e) = self.session.start(name) {
-            self.session.echo(e.to_string());
-        }
+        self.session.start(name).map_err(|error| error.to_string())
     }
 
     /// Submit a line of command-line text. A refused line is echoed to the history; the error is
@@ -848,12 +857,18 @@ impl CadApp {
         if !self.ui.shortcuts.is_empty() {
             prefs["shortcuts"] = json!(self.ui.shortcuts);
         }
+        if !self.command_buttons.is_empty() {
+            prefs["commandButtons"] = json!(self.command_buttons);
+        }
         prefs.to_string()
     }
 
     /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
+        if let Some(buttons) = v.get("commandButtons") {
+            command_buttons::restore(self, buttons);
+        }
         if let Some(patterns) = v["hatchPatterns"].as_object() {
             for (name, text) in patterns {
                 if let Some(text) = text.as_str()
@@ -1390,6 +1405,7 @@ impl CadApp {
         let t = theme::Tokens::get();
         self.follow_title_bar(ui.ctx());
         chrome::title_and_toolbar(self, ui);
+        command_buttons::show(self, ui);
         if self.ui.in_window_menu {
             menus::menu_bar(self, ui);
         }
