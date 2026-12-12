@@ -125,6 +125,7 @@ mod legacy_sysvars;
 mod lin_pat_files;
 mod lisp_answer_by_frames;
 mod lisp_corpus;
+mod lisp_entmake_style;
 mod lisp_findfile;
 mod lisp_getangle_inputs;
 mod lisp_textbox;
