@@ -1,0 +1,770 @@
+//! The client half of the RFC-0020 live session: the contract's calls over an opaque envelope.
+//!
+//! `craft-live` (craft-libs#8139) defines the session a relay and an app share: a join with a
+//! role and a resume point, opaque scope locks, `submit(Body)` answered with a [`Sequence`], and a
+//! tail a joining peer applies to its replica. The relay half lives in
+//! `cadcraft-collab-server`; this module is the half a participant runs. It speaks the contract's
+//! values and never the socket: a [`LiveLink`] carries [`LiveCall`]s and returns [`LiveAnswer`]s,
+//! and the host puts that envelope on its wire exactly as it is (one JSON frame per call).
+//!
+//! [`LiveClient`] keeps the replica in step through the existing [`Driver`]: a join's tail and
+//! every catch-up tail are change-set frames, applied in sequence. The driver never executes a
+//! command locally, so a submit answers with the relay's [`Sequence`] and the change set arrives
+//! in the tail the client fetches right after. A tail that skips a version, or a replica behind
+//! the relay's sequence, is a gap the contract repairs with a snapshot: [`LiveClient::resync`]
+//! replaces the replica and the caller joins again from the new version. An answer that is not a
+//! change set, or a tail that does not fit the replica, is refused honestly and leaves
+//! [`LiveClient::needs_snapshot`] set.
+//!
+//! Reconnect is the contract's resume: [`LiveClient::resume`] joins under the session the relay
+//! minted, keeps the replica identity and the locks, and catches up from the relay's last
+//! acknowledged sequence. The envelope, the socket, TLS, tokens and the cabinet endpoint stay on
+//! the host's side; this layer only decides what a call is and what the answer means for the
+//! replica.
+
+use std::sync::{Mutex, MutexGuard};
+
+use cadcraft_collab::Change;
+use cadcraft_doc::Drawing;
+use craft_live::{
+    Body, DocumentId, Entry, Frame, Join, JoinRequest, Joined, Lock, Peer, PeerId, RelayId, ReplicaId, Role, Scope, Sequence, Session, SessionError,
+    SessionId,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::driver::{Driver, Status};
+
+/// Why a body handed to the replica is not a change set.
+#[derive(Debug, thiserror::Error)]
+pub enum FrameError {
+    /// The body is not a frame: only the relay's answers carry change sets.
+    #[error("this body carries no change set")]
+    NotAChangeSet,
+    /// The frame does not decode as a change set.
+    #[error("the change set does not decode: {0}")]
+    Decode(#[from] serde_json::Error),
+}
+
+/// The change set a tail entry from the relay carries.
+pub fn changes_of(body: &Body) -> Result<Vec<Change>, FrameError> {
+    match body {
+        Body::Frame(frame) => Ok(serde_json::from_slice(frame.bytes())?),
+        _ => Err(FrameError::NotAChangeSet),
+    }
+}
+
+/// The change sets of a joining peer's tail, oldest first, ready to apply to its replica.
+pub fn changes_in_tail(tail: &[Entry]) -> Result<Vec<Change>, FrameError> {
+    let mut changes = Vec::new();
+    for entry in tail {
+        changes.extend(changes_of(&entry.body)?);
+    }
+    Ok(changes)
+}
+
+/// The contract's role on the wire.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LiveRole {
+    /// May change the document.
+    Edit,
+    /// May annotate but not change the drawing; the cabinet narrows it to a viewer.
+    Comment,
+    /// May watch.
+    View,
+}
+
+impl From<Role> for LiveRole {
+    fn from(role: Role) -> Self {
+        match role {
+            Role::Edit => LiveRole::Edit,
+            Role::Comment => LiveRole::Comment,
+            Role::View => LiveRole::View,
+        }
+    }
+}
+
+impl From<LiveRole> for Role {
+    fn from(role: LiveRole) -> Self {
+        match role {
+            LiveRole::Edit => Role::Edit,
+            LiveRole::Comment => Role::Comment,
+            LiveRole::View => Role::View,
+        }
+    }
+}
+
+/// What a [`Body`] is on the wire. The payloads are the command layer's bytes, untouched.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "body", rename_all = "camelCase")]
+pub enum LiveBody {
+    /// A non-commuting command, sent under a held scope lock.
+    Command {
+        /// The opaque scope the command runs under.
+        scope: String,
+        /// The command layer's payload.
+        payload: Vec<u8>,
+    },
+    /// A lock-free text operation.
+    Crdt {
+        /// The app's kind, not the relay's.
+        kind: String,
+        /// The operation's payload.
+        payload: Vec<u8>,
+    },
+    /// Bytes the relay never reads.
+    Frame {
+        /// The frame's bytes.
+        bytes: Vec<u8>,
+    },
+}
+
+impl From<Body> for LiveBody {
+    fn from(body: Body) -> Self {
+        match body {
+            Body::Command { scope, payload } => LiveBody::Command { scope: scope.as_str().to_owned(), payload },
+            Body::Crdt { kind, payload } => LiveBody::Crdt { kind, payload },
+            Body::Frame(frame) => LiveBody::Frame { bytes: frame.bytes().to_vec() },
+        }
+    }
+}
+
+impl From<&Body> for LiveBody {
+    fn from(body: &Body) -> Self {
+        match body {
+            Body::Command { scope, payload } => LiveBody::Command { scope: scope.as_str().to_owned(), payload: payload.clone() },
+            Body::Crdt { kind, payload } => LiveBody::Crdt { kind: kind.clone(), payload: payload.clone() },
+            Body::Frame(frame) => LiveBody::Frame { bytes: frame.bytes().to_vec() },
+        }
+    }
+}
+
+impl From<LiveBody> for Body {
+    fn from(body: LiveBody) -> Self {
+        match body {
+            LiveBody::Command { scope, payload } => Body::Command { scope: Scope::new(scope), payload },
+            LiveBody::Crdt { kind, payload } => Body::Crdt { kind, payload },
+            LiveBody::Frame { bytes } => Body::Frame(Frame::new(bytes)),
+        }
+    }
+}
+
+/// How a call asks to join: fresh, after a version, or under a session the relay already minted.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "resume", rename_all = "camelCase")]
+pub enum LiveJoin {
+    /// A connection with no state of its own.
+    New,
+    /// A connection with state up to this sequence, asking for the tail.
+    After {
+        /// The last sequence the caller's state covers.
+        sequence: u64,
+    },
+    /// A reconnecting peer, keyed on its session rather than a socket.
+    Session {
+        /// The session the relay minted for this participant.
+        session: String,
+    },
+}
+
+/// Somebody else in the document, on the wire.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LivePeer {
+    /// The peer id the relay assigned.
+    pub id: String,
+    /// The display name the caller chose.
+    pub display: String,
+    /// What the peer may do.
+    pub role: LiveRole,
+    /// Where they are working, when the app can say.
+    pub at: Option<String>,
+}
+
+impl From<Peer> for LivePeer {
+    fn from(peer: Peer) -> Self {
+        LivePeer { id: peer.id.as_str().to_owned(), display: peer.display, role: peer.role.into(), at: peer.at }
+    }
+}
+
+impl From<LivePeer> for Peer {
+    fn from(peer: LivePeer) -> Self {
+        Peer { id: PeerId::new(peer.id), display: peer.display, role: peer.role.into(), at: peer.at }
+    }
+}
+
+/// One sequenced operation on the wire.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveEntry {
+    /// Its position in the relay's sequence.
+    pub sequence: u64,
+    /// What the operation carries.
+    pub body: LiveBody,
+}
+
+impl From<&Entry> for LiveEntry {
+    fn from(entry: &Entry) -> Self {
+        LiveEntry { sequence: entry.sequence.0, body: LiveBody::from(&entry.body) }
+    }
+}
+
+impl From<LiveEntry> for Entry {
+    fn from(entry: LiveEntry) -> Self {
+        Entry { sequence: Sequence(entry.sequence), body: entry.body.into() }
+    }
+}
+
+/// A scope lock the relay holds for a session, on the wire.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveLock {
+    /// The opaque scope.
+    pub scope: String,
+    /// The session holding it.
+    pub session: String,
+    /// How long it is still held.
+    pub expires_in_ms: u64,
+}
+
+impl From<Lock> for LiveLock {
+    fn from(lock: Lock) -> Self {
+        LiveLock { scope: lock.scope.as_str().to_owned(), session: lock.session.as_str().to_owned(), expires_in_ms: lock.expires_in_ms }
+    }
+}
+
+impl From<LiveLock> for Lock {
+    fn from(lock: LiveLock) -> Self {
+        Lock { scope: Scope::new(lock.scope), session: SessionId::new(lock.session), expires_in_ms: lock.expires_in_ms }
+    }
+}
+
+/// A contract error on the wire. It never carries a payload or a token.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "code", rename_all = "camelCase")]
+pub enum LiveError {
+    /// No live backend is connected.
+    Absent,
+    /// The relay never minted this session, or it left.
+    UnknownSession,
+    /// The requested sequence is ahead of the relay's counter.
+    SequenceAhead,
+    /// Another session holds the scope.
+    Locked {
+        /// The scope.
+        scope: String,
+        /// The holder's peer id.
+        holder: String,
+    },
+    /// The command needs its scope locked by this session first.
+    LockRequired {
+        /// The scope.
+        scope: String,
+    },
+    /// The connection may watch but not write.
+    ReadOnly,
+    /// The relay or the link refused the call for another reason.
+    Invalid {
+        /// A sentence for the status bar; it never carries a payload.
+        message: String,
+    },
+}
+
+impl From<SessionError> for LiveError {
+    fn from(error: SessionError) -> Self {
+        match error {
+            SessionError::Absent => LiveError::Absent,
+            SessionError::UnknownSession => LiveError::UnknownSession,
+            SessionError::SequenceAhead => LiveError::SequenceAhead,
+            SessionError::Locked { scope, holder } => LiveError::Locked { scope: scope.as_str().to_owned(), holder: holder.as_str().to_owned() },
+            SessionError::LockRequired(scope) => LiveError::LockRequired { scope: scope.as_str().to_owned() },
+            SessionError::ReadOnly => LiveError::ReadOnly,
+            SessionError::Invalid(message) => LiveError::Invalid { message },
+        }
+    }
+}
+
+impl From<LiveError> for SessionError {
+    fn from(error: LiveError) -> Self {
+        match error {
+            LiveError::Absent => SessionError::Absent,
+            LiveError::UnknownSession => SessionError::UnknownSession,
+            LiveError::SequenceAhead => SessionError::SequenceAhead,
+            LiveError::Locked { scope, holder } => SessionError::Locked { scope: Scope::new(scope), holder: PeerId::new(holder) },
+            LiveError::LockRequired { scope } => SessionError::LockRequired(Scope::new(scope)),
+            LiveError::ReadOnly => SessionError::ReadOnly,
+            LiveError::Invalid { message } => SessionError::Invalid(message),
+        }
+    }
+}
+
+/// One contract call, as the host puts it on its wire.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "call", rename_all = "camelCase")]
+pub enum LiveCall {
+    /// Enter the document.
+    Join {
+        /// The document the relay serves.
+        document: String,
+        /// The display name to show.
+        display: String,
+        /// What this participant may do.
+        role: LiveRole,
+        /// Where to resume from.
+        resume: LiveJoin,
+    },
+    /// Take a scope lock.
+    Acquire {
+        /// The document.
+        document: String,
+        /// The session.
+        session: String,
+        /// The scope.
+        scope: String,
+        /// How long to hold it.
+        ttl_ms: u64,
+    },
+    /// Extend a held scope lock.
+    Refresh {
+        /// The document.
+        document: String,
+        /// The session.
+        session: String,
+        /// The scope.
+        scope: String,
+        /// How long to hold it from now.
+        ttl_ms: u64,
+    },
+    /// Drop a scope lock.
+    Release {
+        /// The document.
+        document: String,
+        /// The session.
+        session: String,
+        /// The scope.
+        scope: String,
+    },
+    /// Submit one operation.
+    Submit {
+        /// The document.
+        document: String,
+        /// The session.
+        session: String,
+        /// What to sequence.
+        body: LiveBody,
+    },
+    /// Drop the connection; presence and locks go, the sequence stays.
+    Leave {
+        /// The document.
+        document: String,
+        /// The session.
+        session: String,
+    },
+}
+
+impl LiveCall {
+    /// The bytes of one call, for the host's wire.
+    pub fn encode(&self) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec(self)
+    }
+
+    /// Decode one call; an unknown tag or shape is a protocol error, not a guess.
+    pub fn decode(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        serde_json::from_slice(bytes)
+    }
+}
+
+/// The relay's answer to one contract call.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "answer", rename_all = "camelCase")]
+pub enum LiveAnswer {
+    /// The relay admitted the session.
+    Joined {
+        /// The session the relay minted or resumed.
+        session: String,
+        /// Who this participant is.
+        peer: LivePeer,
+        /// The relay serving the document.
+        relay: String,
+        /// The persistent counter after the last operation the caller may apply.
+        sequence: u64,
+        /// The replica identity the relay granted.
+        replica: u64,
+        /// Whether this was a reconnect.
+        resumed: bool,
+        /// Operations after the caller's state, oldest first.
+        tail: Vec<LiveEntry>,
+        /// Locks the session still holds.
+        locks: Vec<LiveLock>,
+    },
+    /// A lock was taken or refreshed.
+    Lock {
+        /// The scope.
+        scope: String,
+        /// The session holding it.
+        session: String,
+        /// How long it is still held.
+        expires_in_ms: u64,
+    },
+    /// A submitted operation was sequenced.
+    Sequence {
+        /// Its durable position.
+        sequence: u64,
+    },
+    /// The call did not need an answer payload.
+    Done,
+    /// The relay refused the call.
+    Refused {
+        /// Why.
+        error: LiveError,
+    },
+}
+
+impl LiveAnswer {
+    /// The bytes of one answer, for the host's wire.
+    pub fn encode(&self) -> Result<Vec<u8>, serde_json::Error> {
+        serde_json::to_vec(self)
+    }
+
+    /// Decode one answer; an unknown tag or shape is a protocol error, not a guess.
+    pub fn decode(bytes: &[u8]) -> Result<Self, serde_json::Error> {
+        serde_json::from_slice(bytes)
+    }
+}
+
+/// Why a [`LiveLink`] could not carry a call.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("the live link is closed: {0}")]
+pub struct LiveLinkError(pub String);
+
+/// The host's side of the envelope: carry one call and return one answer.
+///
+/// A socket, a browser callback and an in-process relay all implement this. The host owns the
+/// frame, the encoding, the handshake and the reconnect; the client owns what a call means for
+/// the replica, so the driver is testable without a wire.
+pub trait LiveLink {
+    /// Carry one call to the relay and return its answer.
+    fn call(&mut self, call: LiveCall) -> Result<LiveAnswer, LiveLinkError>;
+}
+
+/// A participant's half of the live session: the contract's calls and the replica under them.
+///
+/// Joining admits the session and applies the relay's tail to the replica; submitting returns the
+/// relay's sequence and then catches the replica up through the resume tail; a gap is reported by
+/// [`LiveClient::needs_snapshot`] so the host takes a snapshot and calls [`LiveClient::resync`].
+/// The tail handed back by [`Session::join`] is already applied: it reports what moved, it is not
+/// meant to be applied a second time.
+pub struct LiveClient<L: LiveLink> {
+    state: Mutex<State<L>>,
+}
+
+struct State<L> {
+    link: L,
+    document: DocumentId,
+    driver: Driver,
+    session: Option<SessionId>,
+    replica: Option<ReplicaId>,
+    display: String,
+    role: Role,
+    /// The replica could not be caught up from the tail; only a snapshot repairs it.
+    needs_snapshot: bool,
+}
+
+impl<L: LiveLink> LiveClient<L> {
+    /// A client with a replica that shows `drawing` at `version` and no session yet.
+    pub fn new(link: L, document: DocumentId, drawing: Drawing, version: u64) -> Self {
+        LiveClient::with_state(link, document, drawing, version, None)
+    }
+
+    /// A client that reconnects under `session`, with a replica that shows `drawing` at `version`.
+    ///
+    /// The replica version is the caller's snapshot: a resume whose tail starts beyond it is a
+    /// gap, and [`LiveClient::needs_snapshot`] says so instead of pretending to have caught up.
+    pub fn resume(link: L, document: DocumentId, drawing: Drawing, version: u64, session: SessionId) -> Self {
+        LiveClient::with_state(link, document, drawing, version, Some(session))
+    }
+
+    fn with_state(link: L, document: DocumentId, drawing: Drawing, version: u64, session: Option<SessionId>) -> Self {
+        LiveClient {
+            state: Mutex::new(State {
+                link,
+                document,
+                driver: Driver::new(drawing, version),
+                session,
+                replica: None,
+                display: String::new(),
+                role: Role::View,
+                needs_snapshot: false,
+            }),
+        }
+    }
+
+    /// The version the replica shows.
+    pub fn version(&self) -> u64 {
+        self.lock().driver.version()
+    }
+
+    /// The replica.
+    pub fn drawing(&self) -> Drawing {
+        self.lock().driver.drawing().clone()
+    }
+
+    /// The state a sync indicator shows.
+    pub fn status(&self) -> Status {
+        self.lock().driver.status()
+    }
+
+    /// The session the relay admitted, once there is one.
+    pub fn session(&self) -> Option<SessionId> {
+        self.lock().session.clone()
+    }
+
+    /// The replica identity the relay granted, once there is one.
+    pub fn replica(&self) -> Option<ReplicaId> {
+        self.lock().replica
+    }
+
+    /// Whether the replica cannot be used until a snapshot replaces it.
+    pub fn needs_snapshot(&self) -> bool {
+        let state = self.lock();
+        state.needs_snapshot || state.driver.needs_snapshot()
+    }
+
+    /// Replace the replica after a gap; the caller joins again from `version`.
+    pub fn resync(&self, drawing: Drawing, version: u64) {
+        let mut state = self.lock();
+        state.driver.resync(drawing, version);
+        state.needs_snapshot = false;
+    }
+
+    /// Fetch the tail the relay handed out since the last one and apply it to the replica.
+    ///
+    /// This is the app's beat: after another participant submits, a client sees the change set
+    /// here. It returns the version the replica reached, or why the catch-up failed.
+    pub fn catch_up(&self) -> Result<u64, SessionError> {
+        self.lock().catch_up_locked()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, State<L>> {
+        // A panic in one call must not take the replica down with the lock: the state is
+        // consistent when the guard drops, so the poisoned one is reused.
+        self.state.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl<L: LiveLink> Session for LiveClient<L> {
+    fn join(&self, document: &DocumentId, request: &JoinRequest) -> Result<Joined, SessionError> {
+        let mut state = self.lock();
+        state.same_document(document)?;
+        let resume = match &request.resume {
+            Join::Session(session) => {
+                state.admit(session)?;
+                LiveJoin::Session { session: session.as_str().to_owned() }
+            }
+            // A fresh join is anchored on the replica, not on a sequence the caller names: the
+            // tail has to start at the version this client actually shows.
+            Join::New | Join::After(_) => LiveJoin::After { sequence: state.driver.version() },
+        };
+        state.display = request.display.clone();
+        state.role = request.role;
+        let call = LiveCall::Join { document: document.as_str().to_owned(), display: request.display.clone(), role: request.role.into(), resume };
+        let answer = state.call(call)?;
+        let joined = match state.admit_join(answer) {
+            Ok(joined) => joined,
+            Err(error) => {
+                // A refusal here means the relay cannot serve this replica from where it stands:
+                // the journal does not reach it, or it is ahead. Only an unknown session is a
+                // connection fact, not a replica fact.
+                if !matches!(error, SessionError::UnknownSession) {
+                    state.needs_snapshot = true;
+                }
+                return Err(error);
+            }
+        };
+        state.session = Some(joined.session.clone());
+        state.replica = Some(joined.replica);
+        state.apply_tail(&joined.tail)?;
+        state.reach(joined.sequence)?;
+        Ok(joined)
+    }
+
+    fn acquire(&self, document: &DocumentId, session: &SessionId, scope: &Scope, ttl_ms: u64) -> Result<Lock, SessionError> {
+        let mut state = self.lock();
+        state.same_document(document)?;
+        state.admit(session)?;
+        let call = LiveCall::Acquire {
+            document: document.as_str().to_owned(),
+            session: session.as_str().to_owned(),
+            scope: scope.as_str().to_owned(),
+            ttl_ms,
+        };
+        lock_from(state.call(call)?)
+    }
+
+    fn refresh(&self, document: &DocumentId, session: &SessionId, scope: &Scope, ttl_ms: u64) -> Result<Lock, SessionError> {
+        let mut state = self.lock();
+        state.same_document(document)?;
+        state.admit(session)?;
+        let call = LiveCall::Refresh {
+            document: document.as_str().to_owned(),
+            session: session.as_str().to_owned(),
+            scope: scope.as_str().to_owned(),
+            ttl_ms,
+        };
+        lock_from(state.call(call)?)
+    }
+
+    fn release(&self, document: &DocumentId, session: &SessionId, scope: &Scope) -> Result<(), SessionError> {
+        let mut state = self.lock();
+        state.same_document(document)?;
+        state.admit(session)?;
+        let call =
+            LiveCall::Release { document: document.as_str().to_owned(), session: session.as_str().to_owned(), scope: scope.as_str().to_owned() };
+        done_from(state.call(call)?)
+    }
+
+    fn submit(&self, document: &DocumentId, session: &SessionId, body: Body) -> Result<Sequence, SessionError> {
+        let mut state = self.lock();
+        state.same_document(document)?;
+        state.admit(session)?;
+        let call = LiveCall::Submit { document: document.as_str().to_owned(), session: session.as_str().to_owned(), body: body.into() };
+        let answer = state.call(call)?;
+        match answer {
+            LiveAnswer::Sequence { sequence } => {
+                // The command is durable at `sequence`; the change set arrives in the tail. A
+                // failed catch-up does not un-commit it: `needs_snapshot` and the status say what
+                // the replica needs, and the caller still owns the sequence.
+                let _ = state.catch_up_locked();
+                Ok(Sequence(sequence))
+            }
+            LiveAnswer::Refused { error } => Err(error.into()),
+            other => Err(SessionError::Invalid(format!("the relay answered a submit with {other:?}"))),
+        }
+    }
+
+    fn leave(&self, document: &DocumentId, session: &SessionId) -> Result<(), SessionError> {
+        let mut state = self.lock();
+        state.same_document(document)?;
+        state.admit(session)?;
+        let call = LiveCall::Leave { document: document.as_str().to_owned(), session: session.as_str().to_owned() };
+        done_from(state.call(call)?)?;
+        state.session = None;
+        state.replica = None;
+        state.needs_snapshot = false;
+        state.driver.disconnected();
+        Ok(())
+    }
+}
+
+impl<L: LiveLink> State<L> {
+    fn same_document(&self, document: &DocumentId) -> Result<(), SessionError> {
+        if &self.document == document {
+            Ok(())
+        } else {
+            Err(SessionError::Invalid(format!("this client serves `{}`, not `{document}`", self.document)))
+        }
+    }
+
+    fn admit(&self, session: &SessionId) -> Result<(), SessionError> {
+        match &self.session {
+            Some(known) if known == session => Ok(()),
+            _ => Err(SessionError::UnknownSession),
+        }
+    }
+
+    fn call(&mut self, call: LiveCall) -> Result<LiveAnswer, SessionError> {
+        self.link.call(call).map_err(|error| SessionError::Invalid(format!("the host link: {error}")))
+    }
+
+    /// Turn a join answer into the contract's value, holding a refusal to the caller.
+    fn admit_join(&mut self, answer: LiveAnswer) -> Result<Joined, SessionError> {
+        match answer {
+            LiveAnswer::Joined { session, peer, relay, sequence, replica, resumed, tail, locks } => Ok(Joined {
+                session: SessionId::new(session),
+                peer: peer.into(),
+                relay: RelayId::new(relay),
+                sequence: Sequence(sequence),
+                replica: ReplicaId(replica),
+                resumed,
+                tail: tail.into_iter().map(Entry::from).collect(),
+                locks: locks.into_iter().map(Lock::from).collect(),
+            }),
+            LiveAnswer::Refused { error } => Err(error.into()),
+            other => Err(SessionError::Invalid(format!("the relay answered a join with {other:?}"))),
+        }
+    }
+
+    /// Apply a tail in sequence; a body that is not a change set, or a change set that does not
+    /// fit, leaves the replica unusable until a snapshot.
+    fn apply_tail(&mut self, tail: &[Entry]) -> Result<(), SessionError> {
+        for entry in tail {
+            let changes = match changes_of(&entry.body) {
+                Ok(changes) => changes,
+                Err(error) => {
+                    self.needs_snapshot = true;
+                    return Err(SessionError::Invalid(format!("the relay's tail is not a change set: {error}")));
+                }
+            };
+            if let Err(error) = self.driver.answer(entry.sequence.0, &changes, None) {
+                self.needs_snapshot = true;
+                return Err(SessionError::Invalid(format!("the relay's tail does not fit the replica: {error}")));
+            }
+        }
+        Ok(())
+    }
+
+    /// The replica must have reached the relay's sequence; anything short of it is a gap a
+    /// snapshot repairs, not a state to report as caught up.
+    fn reach(&mut self, sequence: Sequence) -> Result<(), SessionError> {
+        if self.driver.version() == sequence.0 {
+            self.needs_snapshot = false;
+            return Ok(());
+        }
+        self.needs_snapshot = true;
+        Err(SessionError::Invalid(format!("the replica is at version {}, the relay at {}: a snapshot is needed", self.driver.version(), sequence.0)))
+    }
+
+    /// Resume the admitted session and apply the tail it hands out.
+    fn catch_up_locked(&mut self) -> Result<u64, SessionError> {
+        let Some(session) = &self.session else {
+            return Err(SessionError::UnknownSession);
+        };
+        let call = LiveCall::Join {
+            document: self.document.as_str().to_owned(),
+            display: self.display.clone(),
+            role: self.role.into(),
+            resume: LiveJoin::Session { session: session.as_str().to_owned() },
+        };
+        let answer = self.call(call)?;
+        let joined = match self.admit_join(answer) {
+            Ok(joined) => joined,
+            Err(SessionError::UnknownSession) => {
+                // The relay restarted or forgot the session: a fresh join mints another one.
+                self.session = None;
+                self.replica = None;
+                return Err(SessionError::UnknownSession);
+            }
+            Err(error) => {
+                // The relay cannot serve the tail from where this replica stands.
+                self.needs_snapshot = true;
+                return Err(error);
+            }
+        };
+        self.apply_tail(&joined.tail)?;
+        self.reach(joined.sequence)?;
+        Ok(joined.sequence.0)
+    }
+}
+
+fn lock_from(answer: LiveAnswer) -> Result<Lock, SessionError> {
+    match answer {
+        LiveAnswer::Lock { scope, session, expires_in_ms } => Ok(Lock { scope: Scope::new(scope), session: SessionId::new(session), expires_in_ms }),
+        LiveAnswer::Refused { error } => Err(error.into()),
+        other => Err(SessionError::Invalid(format!("the relay answered a lock call with {other:?}"))),
+    }
+}
+
+fn done_from(answer: LiveAnswer) -> Result<(), SessionError> {
+    match answer {
+        LiveAnswer::Done => Ok(()),
+        LiveAnswer::Refused { error } => Err(error.into()),
+        other => Err(SessionError::Invalid(format!("the relay answered a release with {other:?}"))),
+    }
+}

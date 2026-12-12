@@ -1,3 +1,4 @@
+mod live;
 mod transport;
 
 use cadcraft_collab::{Change, diff};

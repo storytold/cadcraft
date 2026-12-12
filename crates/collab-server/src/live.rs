@@ -32,8 +32,8 @@
 use std::collections::BTreeMap;
 use std::sync::{Mutex, MutexGuard};
 
-use cadcraft_collab::Change;
 use cadcraft_collab_client::Role;
+pub use cadcraft_collab_client::{FrameError, changes_in_tail, changes_of};
 use craft_live::{
     Body, DocumentId, Entry as LiveEntry, Frame, Join, JoinRequest, Joined, Lock, Peer as LivePeer, PeerId, PeerPresence, Presence as LivePresence,
     PresenceError, RelayId, ReplicaId, Scope, Sequence, Session as LiveSession, SessionError, SessionId,
@@ -45,17 +45,6 @@ use crate::room::{Peer, RefusalReason, Room};
 /// The room window every contract session is admitted under: one relay link per session, so the
 /// session id is the actor and the window is this constant.
 const WINDOW: &str = "relay";
-
-/// Why a frame from the relay does not carry a change set.
-#[derive(Debug, thiserror::Error)]
-pub enum FrameError {
-    /// The body is not a frame: only the relay's answers carry change sets.
-    #[error("this body carries no change set")]
-    NotAChangeSet,
-    /// The frame does not decode as a change set.
-    #[error("the change set does not decode: {0}")]
-    Decode(#[from] serde_json::Error),
-}
 
 /// One admitted session: who it is in the contract's words, the replica the relay granted and the
 /// sequence its replica has already reached.
@@ -312,9 +301,9 @@ impl LiveSession for LiveRelay {
             RefusalReason::Forbidden => SessionError::ReadOnly,
             RefusalReason::Refused(reason) => SessionError::Invalid(reason),
         })?;
-        if let Some(record) = state.sessions.get_mut(session) {
-            record.ack = Sequence(answer.version);
-        }
+        // The sequence is acknowledged when the tail carrying its change set is handed out, not
+        // here: a contract client submits a command and has not applied the change set yet, so
+        // moving `ack` now would hide it from the next resume and leave the replica behind.
         Ok(Sequence(answer.version))
     }
 
@@ -366,23 +355,6 @@ impl LivePresence for LiveRelay {
         state.presence.retain(|(owner, _), _| owner != session);
         Ok(())
     }
-}
-
-/// The change set a frame from the relay carries.
-pub fn changes_of(body: &Body) -> Result<Vec<Change>, FrameError> {
-    match body {
-        Body::Frame(frame) => Ok(serde_json::from_slice(frame.bytes())?),
-        _ => Err(FrameError::NotAChangeSet),
-    }
-}
-
-/// The change sets of a joining peer's tail, oldest first, ready to apply to its replica.
-pub fn changes_in_tail(tail: &[LiveEntry]) -> Result<Vec<Change>, FrameError> {
-    let mut changes = Vec::new();
-    for entry in tail {
-        changes.extend(changes_of(&entry.body)?);
-    }
-    Ok(changes)
 }
 
 /// The contract's role for the cabinet's: an editor edits, a viewer views.

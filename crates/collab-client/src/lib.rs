@@ -21,6 +21,11 @@
 //! wins per window: it never enters a version, the journal or a snapshot, and an answer that
 //! stopped coming disappears after the time to live without a leave message.
 //!
+//! [`LiveClient`] is the client half of the RFC-0020 contract (`craft-live`): the join, the
+//! opaque scope locks, `submit` with its sequence and the resume tail, carried over a [`LiveLink`]
+//! as a JSON envelope the host puts on its wire. It owns a [`Driver`]: the tail is applied in
+//! version order and a gap asks for a snapshot.
+//!
 //! The driver does not execute commands locally. The authoritative result is the server's, and a
 //! replica that applied the same command itself could diverge from it (a global solver, derived
 //! geometry). Optimistic execution belongs on top of this layer, with a rollback to the
@@ -50,12 +55,17 @@
 #![forbid(unsafe_code)]
 
 mod driver;
+mod live;
 mod presence;
 mod session;
 mod transport;
 
 pub use cadcraft_collab::{Change, CollabError};
 pub use driver::{Driver, DriverError, Event, Status};
+pub use live::{
+    FrameError, LiveAnswer, LiveBody, LiveCall, LiveClient, LiveEntry, LiveError, LiveJoin, LiveLink, LiveLinkError, LiveLock, LivePeer, LiveRole,
+    changes_in_tail, changes_of,
+};
 pub use presence::{Participant, Presence, Role};
 pub use session::{Outcome, Session};
 pub use transport::{

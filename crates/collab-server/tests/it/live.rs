@@ -120,7 +120,14 @@ fn locks_expire_on_the_relay_clock_and_a_resume_keeps_what_is_left() {
         .expect("the session resumes");
     assert!(resumed.resumed);
     assert_eq!((resumed.session.clone(), resumed.replica), (ann.session.clone(), ann.replica));
-    assert_eq!(resumed.tail.len(), 1, "only the version ann has not acknowledged");
+    assert_eq!(
+        resumed.tail.len(),
+        3,
+        "every version since the last tail handed out, the peer's own submissions included: a contract client has not applied them yet"
+    );
+    let mut caught_up = Drawing::new_metric();
+    apply(&mut caught_up, &changes_in_tail(&resumed.tail).expect("the tail carries change sets")).expect("the resume tail applies");
+    assert_eq!(count(&caught_up), 3, "the resume tail catches the replica up to the relay");
     assert_eq!(resumed.locks.len(), 1, "only the lock this session still holds");
     assert_eq!(resumed.locks[0].expires_in_ms, 750);
     let again = relay

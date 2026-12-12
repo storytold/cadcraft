@@ -1,0 +1,358 @@
+//! The client half of the RFC-0020 contract, over `craft_live`'s own `MockHub`.
+//!
+//! `MockHub` owns the sequencing, the scope locks, the session identities and the tail; the shim
+//! below adds the two things a CADCraft relay adds on top of it: a command payload is executed
+//! into a change set (`Body::Frame`) before it is journaled, and a resume hands out only the tail
+//! this session has not received yet (the mock stores no per-session acknowledgement). The rest is
+//! the contract as written: two clients, one sequence, a replica each that catches up through the
+//! envelope alone.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use cadcraft_collab::diff;
+use cadcraft_collab_client::{
+    LiveAnswer, LiveBody, LiveCall, LiveClient, LiveEntry, LiveError, LiveJoin, LiveLink, LiveLinkError, LiveLock, LivePeer, LiveRole, Status,
+};
+use cadcraft_doc::geom::Vec3;
+use cadcraft_doc::{Common, Drawing, EntityKind, Point, Space};
+use craft_live::{Body, DocumentId, Join, JoinRequest, MockHub, Role, Scope, Sequence, Session as _, SessionError, SessionId};
+
+fn doc() -> DocumentId {
+    DocumentId::new("plan.dxf")
+}
+
+fn point(x: f64) -> EntityKind {
+    EntityKind::Point(Point { p: Vec3::new(x, 0.0, 0.0), angle: 0.0 })
+}
+
+fn with_point(x: f64) -> Drawing {
+    let mut drawing = Drawing::new_metric();
+    drawing.add(&Space::Model, Common::default(), point(x)).expect("a point");
+    drawing
+}
+
+fn changes(before: &Drawing, after: &Drawing) -> Vec<cadcraft_collab::Change> {
+    diff(before, after, &Space::Model).expect("a diff")
+}
+
+fn command(scope: &str, payload: &[u8]) -> Body {
+    Body::Command { scope: Scope::new(scope), payload: payload.to_vec() }
+}
+
+fn framed(changes: &[cadcraft_collab::Change]) -> Vec<u8> {
+    serde_json::to_vec(changes).expect("a change set encodes")
+}
+
+/// `MockHub` plus the relay's execution and resume-acknowledgement behaviour.
+#[derive(Clone)]
+struct MockRelay {
+    hub: Arc<MockHub>,
+    /// How far each session's tail was handed out. A resume starts after it, so a client sees
+    /// its own submissions and the peers' once, in order.
+    handed: Arc<Mutex<HashMap<String, u64>>>,
+}
+
+impl MockRelay {
+    fn new() -> Self {
+        MockRelay { hub: Arc::new(MockHub::new()), handed: Arc::new(Mutex::new(HashMap::new())) }
+    }
+
+    fn handed(&self, session: &SessionId) -> u64 {
+        self.handed.lock().expect("the ack map").get(session.as_str()).copied().unwrap_or(0)
+    }
+
+    fn remember(&self, session: &SessionId, sequence: u64) {
+        self.handed.lock().expect("the ack map").insert(session.as_str().to_owned(), sequence);
+    }
+
+    fn join(&self, document: &DocumentId, display: &str, role: Role, resume: Join) -> Result<craft_live::Joined, SessionError> {
+        self.hub.join(document, &JoinRequest { display: display.to_owned(), role, resume })
+    }
+
+    /// The relay's answer to one envelope call.
+    fn handle(&self, call: LiveCall) -> Result<LiveAnswer, LiveLinkError> {
+        match call {
+            LiveCall::Join { document, display, role, resume } => self.handle_join(&DocumentId::new(document), &display, role.into(), resume),
+            LiveCall::Acquire { document, session, scope, ttl_ms } => {
+                let lock = self.hub.acquire(&DocumentId::new(document), &SessionId::new(session), &Scope::new(scope), ttl_ms);
+                Ok(match lock {
+                    Ok(lock) => lock_answer(lock),
+                    Err(error) => LiveAnswer::Refused { error: error.into() },
+                })
+            }
+            LiveCall::Refresh { document, session, scope, ttl_ms } => {
+                let lock = self.hub.refresh(&DocumentId::new(document), &SessionId::new(session), &Scope::new(scope), ttl_ms);
+                Ok(match lock {
+                    Ok(lock) => lock_answer(lock),
+                    Err(error) => LiveAnswer::Refused { error: error.into() },
+                })
+            }
+            LiveCall::Release { document, session, scope } => {
+                let released = self.hub.release(&DocumentId::new(document), &SessionId::new(session), &Scope::new(scope));
+                Ok(match released {
+                    Ok(()) => LiveAnswer::Done,
+                    Err(error) => LiveAnswer::Refused { error: error.into() },
+                })
+            }
+            LiveCall::Submit { document, session, body } => Ok(self.submit(&DocumentId::new(document), &SessionId::new(session), body.into())),
+            LiveCall::Leave { document, session } => {
+                let left = self.hub.leave(&DocumentId::new(document), &SessionId::new(session));
+                Ok(match left {
+                    Ok(()) => LiveAnswer::Done,
+                    Err(error) => LiveAnswer::Refused { error: error.into() },
+                })
+            }
+        }
+    }
+
+    fn handle_join(&self, document: &DocumentId, display: &str, role: Role, resume: LiveJoin) -> Result<LiveAnswer, LiveLinkError> {
+        match resume {
+            LiveJoin::Session { session } => self.resume_join(document, display, role, session),
+            LiveJoin::After { sequence } => self.fresh_join(document, display, role, Join::After(Sequence(sequence))),
+            LiveJoin::New => self.fresh_join(document, display, role, Join::New),
+        }
+    }
+
+    fn fresh_join(&self, document: &DocumentId, display: &str, role: Role, resume: Join) -> Result<LiveAnswer, LiveLinkError> {
+        let joined = match self.join(document, display, role, resume) {
+            Ok(joined) => joined,
+            Err(error) => return Ok(LiveAnswer::Refused { error: error.into() }),
+        };
+        self.remember(&joined.session, joined.sequence.0);
+        let tail = joined.tail.iter().map(LiveEntry::from).collect();
+        Ok(joined_answer(joined, tail))
+    }
+
+    /// The mock keeps no per-session acknowledgement: resume the identity and the locks from
+    /// `MockHub`, then hand out the tail with a second join from the sequence this shim has
+    /// already given this session.
+    fn resume_join(&self, document: &DocumentId, display: &str, role: Role, session: String) -> Result<LiveAnswer, LiveLinkError> {
+        let id = SessionId::new(session);
+        let handed = self.handed(&id);
+        let identity = match self.join(document, display, role, Join::Session(id)) {
+            Ok(joined) => joined,
+            Err(error) => return Ok(LiveAnswer::Refused { error: error.into() }),
+        };
+        let tail = match self.join(document, display, role, Join::After(Sequence(handed))) {
+            Ok(joined) => joined.tail,
+            Err(error) => return Ok(LiveAnswer::Refused { error: error.into() }),
+        };
+        self.remember(&identity.session, identity.sequence.0);
+        Ok(joined_answer(identity, tail.iter().map(LiveEntry::from).collect()))
+    }
+
+    /// The relay's executor: a command payload becomes the change set journaled as a frame.
+    fn submit(&self, document: &DocumentId, session: &SessionId, body: Body) -> LiveAnswer {
+        let (scope, payload) = match body {
+            Body::Command { scope, payload } => (scope, payload),
+            Body::Crdt { .. } => {
+                return LiveAnswer::Refused {
+                    error: LiveError::Invalid { message: "this relay sequences structured commands only: the lock-free text path is absent".into() },
+                };
+            }
+            Body::Frame(_) => {
+                return LiveAnswer::Refused {
+                    error: LiveError::Invalid { message: "this relay returns change sets in frames; it does not accept them from a client".into() },
+                };
+            }
+        };
+        // The contract requires the scope lock before the executor runs; `refresh` succeeds only
+        // for the holder, so it is the check without a second lock table.
+        if let Err(error) = self.hub.refresh(document, session, &scope, 60_000) {
+            return LiveAnswer::Refused { error: error.into() };
+        }
+        match self.hub.submit(document, session, Body::Frame(craft_live::Frame::new(payload))) {
+            Ok(sequence) => LiveAnswer::Sequence { sequence: sequence.0 },
+            Err(error) => LiveAnswer::Refused { error: error.into() },
+        }
+    }
+}
+
+impl LiveLink for MockRelay {
+    fn call(&mut self, call: LiveCall) -> Result<LiveAnswer, LiveLinkError> {
+        self.handle(call)
+    }
+}
+
+fn lock_answer(lock: craft_live::Lock) -> LiveAnswer {
+    let lock = LiveLock::from(lock);
+    LiveAnswer::Lock { scope: lock.scope, session: lock.session, expires_in_ms: lock.expires_in_ms }
+}
+
+fn joined_answer(joined: craft_live::Joined, tail: Vec<LiveEntry>) -> LiveAnswer {
+    LiveAnswer::Joined {
+        session: joined.session.as_str().to_owned(),
+        peer: LivePeer::from(joined.peer),
+        relay: joined.relay.as_str().to_owned(),
+        sequence: joined.sequence.0,
+        replica: joined.replica.0,
+        resumed: joined.resumed,
+        tail,
+        locks: joined.locks.into_iter().map(LiveLock::from).collect(),
+    }
+}
+
+fn join(client: &LiveClient<MockRelay>, display: &str, role: LiveRole) -> craft_live::Joined {
+    client.join(&doc(), &JoinRequest { display: display.to_owned(), role: role.into(), resume: Join::New }).expect("a fresh session joins")
+}
+
+/// Two clients over one relay converge: each sees the other's command through the tail, and each
+/// command is sequenced once.
+#[test]
+fn two_clients_converge_through_the_contract() {
+    let relay = MockRelay::new();
+    let before = Drawing::new_metric();
+    let after_one = with_point(1.0);
+    let after_two = {
+        let mut drawing = after_one.clone();
+        drawing.add(&Space::Model, Common::default(), point(2.0)).expect("a second point");
+        drawing
+    };
+
+    let ann = LiveClient::new(relay.clone(), doc(), before.clone(), 0);
+    let bob = LiveClient::new(relay.clone(), doc(), before.clone(), 0);
+    assert!(!join(&ann, "ann", LiveRole::Edit).resumed);
+    join(&bob, "bob", LiveRole::Edit);
+
+    let ann_session = ann.session().expect("ann joined");
+    ann.acquire(&doc(), &ann_session, &Scope::new("model"), 60_000).expect("the scope is free");
+    let first = command("model", &framed(&changes(&before, &after_one)));
+    assert_eq!(ann.submit(&doc(), &ann_session, first).expect("the command runs"), Sequence(1));
+    assert_eq!(ann.version(), 1);
+    assert_eq!(ann.drawing().space(&Space::Model), after_one.space(&Space::Model), "the client applied the relay's change set");
+    ann.release(&doc(), &ann_session, &Scope::new("model")).expect("the scope is released");
+
+    assert_eq!(bob.catch_up().expect("the peer catches up"), 1);
+    assert_eq!(bob.drawing().space(&Space::Model), after_one.space(&Space::Model), "the peer converged through the tail alone");
+
+    let bob_session = bob.session().expect("bob joined");
+    bob.acquire(&doc(), &bob_session, &Scope::new("model"), 60_000).expect("the scope is free again");
+    let second = command("model", &framed(&changes(&after_one, &after_two)));
+    assert_eq!(bob.submit(&doc(), &bob_session, second).expect("the second command runs"), Sequence(2));
+    assert_eq!(ann.catch_up().expect("ann catches up"), 2);
+    assert_eq!(ann.drawing().space(&Space::Model), after_two.space(&Space::Model));
+
+    assert_eq!(ann.status(), Status::InSync);
+    assert_eq!(bob.status(), Status::InSync);
+    assert!(!ann.needs_snapshot());
+    assert!(!bob.needs_snapshot());
+}
+
+/// A viewer may hold a scope but not write, and the two bodies the app relay refuses are refused
+/// here as well instead of being pretended into the journal.
+#[test]
+fn a_viewer_cannot_write_and_a_refused_body_moves_no_version() {
+    let relay = MockRelay::new();
+    let viewer = LiveClient::new(relay, doc(), Drawing::new_metric(), 0);
+    join(&viewer, "v", LiveRole::View);
+    let session = viewer.session().expect("the viewer joined");
+    viewer.acquire(&doc(), &session, &Scope::new("model"), 60_000).expect("a viewer may hold a scope");
+
+    assert_eq!(viewer.submit(&doc(), &session, command("model", b"[]")), Err(SessionError::ReadOnly));
+    assert!(matches!(viewer.submit(&doc(), &session, Body::Crdt { kind: "text".into(), payload: vec![1] }), Err(SessionError::Invalid(_))));
+    assert!(matches!(viewer.submit(&doc(), &session, Body::Frame(craft_live::Frame::new(vec![1]))), Err(SessionError::Invalid(_))));
+    assert_eq!(viewer.version(), 0, "a refused body moves nothing");
+    assert!(!viewer.needs_snapshot(), "a refusal is not a broken replica");
+}
+
+/// A replica that is behind what the relay already handed out is a gap: it asks for a snapshot
+/// instead of reporting a caught-up replica, and the snapshot then rejoins.
+#[test]
+fn a_replica_behind_the_handed_tail_asks_for_a_snapshot() {
+    let relay = MockRelay::new();
+    let before = Drawing::new_metric();
+    let after_one = with_point(1.0);
+
+    let ann = LiveClient::new(relay.clone(), doc(), before.clone(), 0);
+    join(&ann, "ann", LiveRole::Edit);
+    let session = ann.session().expect("ann joined");
+    ann.acquire(&doc(), &session, &Scope::new("model"), 60_000).expect("the scope is free");
+    ann.submit(&doc(), &session, command("model", &framed(&changes(&before, &after_one)))).expect("the command runs");
+    assert_eq!(ann.version(), 1);
+
+    // The same session resumes with a snapshot from before the version the relay handed out.
+    let stale = LiveClient::resume(relay, doc(), before, 0, session.clone());
+    let refused = stale.join(&doc(), &JoinRequest { display: "ann".to_owned(), role: Role::Edit, resume: Join::Session(session.clone()) });
+    assert!(refused.is_err(), "a replica at version 0 cannot resume a session already at version 1");
+    assert!(stale.needs_snapshot());
+    assert_eq!(stale.version(), 0);
+
+    stale.resync(after_one.clone(), 1);
+    assert!(!stale.needs_snapshot());
+    let rejoined = stale
+        .join(&doc(), &JoinRequest { display: "ann".to_owned(), role: Role::Edit, resume: Join::Session(session) })
+        .expect("the snapshot rejoins the session");
+    assert!(rejoined.resumed);
+    assert_eq!(stale.version(), 1);
+    assert_eq!(stale.status(), Status::InSync);
+}
+
+/// A reconnect keeps the session, the replica identity and the locks, and the resumed session can
+/// write under the lock it never dropped.
+#[test]
+fn a_resume_keeps_identity_and_locks() {
+    let relay = MockRelay::new();
+    let before = Drawing::new_metric();
+    let after_one = with_point(1.0);
+    let after_two = {
+        let mut drawing = after_one.clone();
+        drawing.add(&Space::Model, Common::default(), point(2.0)).expect("a second point");
+        drawing
+    };
+
+    let ann = LiveClient::new(relay.clone(), doc(), before.clone(), 0);
+    join(&ann, "ann", LiveRole::Edit);
+    let session = ann.session().expect("ann joined");
+    ann.acquire(&doc(), &session, &Scope::new("model"), 60_000).expect("the scope is free");
+    ann.submit(&doc(), &session, command("model", &framed(&changes(&before, &after_one)))).expect("the command runs");
+    let replica = ann.replica().expect("the relay granted a replica");
+
+    let reconnected = LiveClient::resume(relay.clone(), doc(), ann.drawing(), 1, session.clone());
+    let joined = reconnected
+        .join(&doc(), &JoinRequest { display: "ann".to_owned(), role: Role::Edit, resume: Join::Session(session.clone()) })
+        .expect("the session resumes");
+    assert!(joined.resumed);
+    assert_eq!(joined.session, session);
+    assert_eq!(joined.replica, replica, "the replica identity is granted, not re-minted");
+    assert_eq!(joined.locks.len(), 1, "the lock survives the reconnect");
+    assert_eq!(joined.locks[0].scope, Scope::new("model"));
+
+    let second = command("model", &framed(&changes(&after_one, &after_two)));
+    assert_eq!(reconnected.submit(&doc(), &session, second).expect("the kept lock still lets this session write"), Sequence(2));
+    assert_eq!(reconnected.version(), 2);
+
+    let boris = LiveClient::new(relay, doc(), Drawing::new_metric(), 0);
+    join(&boris, "boris", LiveRole::Edit);
+    let boris_session = boris.session().expect("boris joined");
+    assert_eq!(
+        boris.acquire(&doc(), &boris_session, &Scope::new("model"), 60_000),
+        Err(SessionError::Locked { scope: Scope::new("model"), holder: craft_live::PeerId::new(session.as_str()) })
+    );
+}
+
+/// The envelope is the host's whole wire vocabulary: one call and one answer round-trip byte for
+/// byte, opaque payloads included.
+#[test]
+fn the_envelope_round_trips_for_the_host_wire() {
+    let call = LiveCall::Submit {
+        document: "plan.dxf".to_owned(),
+        session: "session-1".to_owned(),
+        body: LiveBody::Command { scope: "model".to_owned(), payload: vec![0, 1, 2, 255] },
+    };
+    let encoded = call.encode().expect("a call encodes");
+    assert_eq!(LiveCall::decode(&encoded).expect("a call decodes"), call);
+
+    let answer = LiveAnswer::Joined {
+        session: "session-1".to_owned(),
+        peer: LivePeer { id: "session-1".to_owned(), display: "ann".to_owned(), role: LiveRole::Edit, at: None },
+        relay: "relay:plan.dxf".to_owned(),
+        sequence: 3,
+        replica: 0,
+        resumed: true,
+        tail: vec![LiveEntry { sequence: 3, body: LiveBody::Frame { bytes: vec![9, 8] } }],
+        locks: vec![LiveLock { scope: "model".to_owned(), session: "session-1".to_owned(), expires_in_ms: 500 }],
+    };
+    let encoded = answer.encode().expect("an answer encodes");
+    assert_eq!(LiveAnswer::decode(&encoded).expect("an answer decodes"), answer);
+}
