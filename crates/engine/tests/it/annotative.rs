@@ -111,6 +111,21 @@ fn annoautoscale_adds_the_new_scale() {
     assert!(s.execute("setvar", &json!({ "name": "CANNOSCALE", "value": 7 })).is_err());
 }
 
+/// With ANNOAUTOSCALE on, setting CANNOSCALE to the scale it already has still gives that scale to
+/// an annotative object without it, in a step U takes back.
+#[test]
+fn annoautoscale_adds_the_current_scale_when_it_is_set_again() {
+    let (mut s, h) = with_text();
+    s.execute("objectscale", &json!({ "handles": [h.hex()], "add": "1:10", "delete": "1:1" })).unwrap();
+    let has_current = |s: &Session| scales(s, h).iter().any(|n| n == "1:1");
+    assert!(!has_current(&s), "{:?}", scales(&s, h));
+    setvar(&mut s, "ANNOAUTOSCALE", json!(4));
+    setvar(&mut s, "CANNOSCALE", json!("1:1"));
+    assert!(has_current(&s), "{:?}", scales(&s, h));
+    s.execute("u", &json!({})).unwrap();
+    assert!(!has_current(&s), "{:?}", scales(&s, h));
+}
+
 #[test]
 fn add_and_delete_current_scale_keep_one_scale() {
     let (mut s, h) = with_text();

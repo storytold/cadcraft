@@ -165,27 +165,92 @@ fn typed_setvar_still_takes_digits() {
 
 #[test]
 fn writing_the_current_header_value_keeps_the_previous_undo() {
-    for (name, value) in [("DIMASSOC", 2), ("PLINEWID", 0), ("DIMLFAC", 2), ("LUPREC", 4)] {
-        let typed_value = value.to_string();
+    let values = [
+        ("DIMASSOC", json!(2)),
+        ("PLINEWID", json!(0)),
+        ("DIMLFAC", json!(2)),
+        ("LUPREC", json!(4)),
+        ("CONSTRAINTINFER", json!(1)),
+        ("CECOLOR", json!("1")),
+        ("CANNOSCALE", json!("1:1")),
+    ];
+    for (name, value) in values {
+        // LISP takes text in quotes; the prompt takes it as typed.
+        let (lisp_value, typed_value) = match &value {
+            Value::String(t) => (format!("\"{t}\""), t.clone()),
+            v => (v.to_string(), v.to_string()),
+        };
         for route in ["Lisp", "prompt", "JSON"] {
             let mut s = Session::new();
-            assert!(setvar(&mut s, name, json!(value)));
+            assert!(setvar(&mut s, name, value.clone()));
             let before = getvar(&mut s, name);
             s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
 
             match route {
-                "Lisp" => assert!(lisp_setvar(&mut s, name, &typed_value)),
+                "Lisp" => assert!(lisp_setvar(&mut s, name, &lisp_value)),
                 "prompt" => {
                     for token in ["SETVAR", name, &typed_value] {
                         s.cmdline(token).unwrap();
                     }
                 }
-                _ => assert!(setvar(&mut s, name, json!(value))),
+                _ => assert!(setvar(&mut s, name, value.clone())),
             }
             assert_eq!(getvar(&mut s, name), before, "{name} via {route}");
             s.execute("u", &json!({})).unwrap();
             assert!(s.doc().unwrap().model.is_empty(), "Undo should remove the line after repeating {name} via {route}");
         }
+    }
+}
+
+/// The property commands that assign drawing variables leave an unchanged value alone too, so U
+/// still takes back the edit before them.
+#[test]
+fn a_property_command_given_the_current_value_keeps_the_previous_undo() {
+    let commands = [
+        ("color", json!({ "color": 1 })),
+        ("lweight", json!({ "lineweight": 0.25 })),
+        ("ltscale", json!({ "scale": 2 })),
+        ("thickness", json!({ "thickness": 3 })),
+        ("units", json!({ "luprec": 2, "aunits": 1 })),
+        ("limits", json!({ "min": [1, 2], "max": [30, 40] })),
+        ("style.current", json!({ "name": "Standard" })),
+    ];
+    for (command, params) in commands {
+        let mut s = Session::new();
+        s.execute(command, &params).unwrap();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute(command, &params).unwrap();
+        s.execute("u", &json!({})).unwrap();
+        assert!(s.doc().unwrap().model.is_empty(), "Undo should remove the line after repeating {command}");
+    }
+}
+
+/// A file can spell the name of its current annotation scale or text style in another way than the
+/// list it is in. Setting the one that is already current leaves the drawing alone, so U still
+/// takes back the edit before it; a name of nothing in the list is replaced.
+#[test]
+fn setting_the_current_scale_or_style_of_a_file_that_spells_it_otherwise_keeps_the_previous_undo() {
+    let open = |scale: &str, style: &str| {
+        let text = format!("0\nSECTION\n2\nHEADER\n9\n$CANNOSCALE\n1\n{scale}\n9\n$TEXTSTYLE\n7\n{style}\n0\nENDSEC\n0\nEOF\n");
+        let mut s = Session::new();
+        s.open_drawing(cadcraft_io::read_dxf(text.as_bytes()).unwrap(), "names.dxf", None);
+        s
+    };
+    for (name, spelled, command, params) in [
+        ("CANNOSCALE", " 1:1", "setvar", json!({ "name": "CANNOSCALE", "value": "1:1" })),
+        ("TEXTSTYLE", "STANDARD", "style.current", json!({ "name": "Standard" })),
+    ] {
+        let mut s = open(" 1:1", "STANDARD");
+        assert_eq!(getvar(&mut s, name), json!(spelled), "{name} as the file spells it");
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute(command, &params).unwrap();
+        s.execute("u", &json!({})).unwrap();
+        assert!(s.doc().unwrap().model.is_empty(), "Undo should remove the line after repeating {name}");
+
+        let mut s = open("1:999", "Gone");
+        s.execute(command, &params).unwrap();
+        let current = if name == "CANNOSCALE" { "1:1" } else { "Standard" };
+        assert_eq!(getvar(&mut s, name), json!(current), "{name} named nothing in its list");
     }
 }
 

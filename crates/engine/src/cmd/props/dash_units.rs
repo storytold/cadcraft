@@ -2,6 +2,9 @@
 
 use std::f64::consts::TAU;
 
+use cadcraft_doc::HVal;
+
+use crate::sysvars::set_header_if_changed;
 use crate::units::{AngleSettings, format_angle};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -142,13 +145,13 @@ impl Interactive for DashUnits {
             Input::Keyword(k) => Some(k.as_str()),
             _ => return Ok(Step::Continue),
         };
-        let h = &mut s.doc_mut()?.header;
+        // An answer that keeps a value stores nothing, so it records no Undo step.
         match self.ask {
             Ask::LengthFormat => {
                 let l = text.map_or(Ok(u.lunits), |t| integer(t, 1, 5))?;
                 if l != u.lunits {
-                    h.set_i64("LUNITS", l);
-                    h.set_i64("LUPREC", 4);
+                    set_header_if_changed(s, "LUNITS", HVal::Int(l))?;
+                    set_header_if_changed(s, "LUPREC", HVal::Int(4))?;
                 }
                 self.ask = Ask::LengthPrecision;
                 if matches!(l, 4 | 5) {
@@ -167,7 +170,7 @@ impl Interactive for DashUnits {
                 } else {
                     text.map_or(Ok(u.luprec), |t| integer(t, 0, 8))?
                 };
-                h.set_i64("LUPREC", prec);
+                set_header_if_changed(s, "LUPREC", HVal::Int(prec))?;
                 self.ask = Ask::AngleFormat;
                 for l in ANGLE_SYSTEMS {
                     s.echo(l);
@@ -176,13 +179,14 @@ impl Interactive for DashUnits {
             Ask::AngleFormat => {
                 let a = text.map_or(Ok(u.aunits + 1), |t| integer(t, 1, 5))? - 1;
                 if a != u.aunits {
-                    h.set_i64("AUNITS", a);
-                    h.set_i64("AUPREC", 4);
+                    set_header_if_changed(s, "AUNITS", HVal::Int(a))?;
+                    set_header_if_changed(s, "AUPREC", HVal::Int(4))?;
                 }
                 self.ask = Ask::AnglePrecision;
             }
             Ask::AnglePrecision => {
-                h.set_i64("AUPREC", text.map_or(Ok(u.auprec), |t| integer(t, 0, 8))?);
+                let prec = text.map_or(Ok(u.auprec), |t| integer(t, 0, 8))?;
+                set_header_if_changed(s, "AUPREC", HVal::Int(prec))?;
                 self.ask = Ask::Direction;
                 let u = Units::of(s);
                 s.echo(format!("Direction for angle {}:", u.direction_text(0.0)));
@@ -193,7 +197,7 @@ impl Interactive for DashUnits {
             Ask::Direction => {
                 if let Some(t) = text {
                     let a = u.direction(t).ok_or_else(|| EngineError::Other("Requires valid numeric angle or two points.".into()))?;
-                    h.set_f64("ANGBASE", a);
+                    set_header_if_changed(s, "ANGBASE", HVal::Real(a))?;
                 }
                 self.ask = Ask::Clockwise;
             }
@@ -204,7 +208,7 @@ impl Interactive for DashUnits {
                     Some(t) if t == "n" || t == "no" => false,
                     Some(_) => return Err(EngineError::Other("Invalid option keyword.".into())),
                 };
-                h.set_i64("ANGDIR", i64::from(clockwise));
+                set_header_if_changed(s, "ANGDIR", HVal::Int(i64::from(clockwise)))?;
                 return Ok(Step::Done);
             }
         }

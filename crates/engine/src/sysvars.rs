@@ -568,7 +568,12 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
                 .ok_or_else(bad)?;
             set_header_if_changed(s, &n, HVal::Int(i))?;
         }
-        "CONSTRAINTINFER" => s.doc_mut()?.parametric.settings.infer = as_bool(v).ok_or_else(bad)?,
+        "CONSTRAINTINFER" => {
+            let infer = as_bool(v).ok_or_else(bad)?;
+            if s.doc()?.parametric.settings.infer != infer {
+                s.doc_mut()?.parametric.settings.infer = infer;
+            }
+        }
         _ => {
             if let Some(r) = table::set(s, &n, v) {
                 return r;
@@ -625,7 +630,9 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
     Ok(())
 }
 
-fn set_header_if_changed(s: &mut Session, name: &str, value: HVal) -> Result<()> {
+/// Store `value` as drawing variable `name` unless it already holds it. The property commands
+/// that assign drawing variables (COLOR, LTSCALE, UNITS, ...) use it too.
+pub(crate) fn set_header_if_changed(s: &mut Session, name: &str, value: HVal) -> Result<()> {
     // Taking mutable access already counts as a drawing change for Undo.
     if s.doc()?.header.get(name) != Some(&value) {
         s.doc_mut()?.header.set(name, value);

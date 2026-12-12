@@ -215,7 +215,10 @@ fn parse_transparency(v: &Value) -> Option<Transparency> {
 
 fn run_color(s: &mut Session, p: &Value) -> Result<Value> {
     let c = p.get("color").and_then(parse_color).ok_or_else(|| bad("color", "`color` is required"))?;
-    set_current_color(s.doc_mut()?, c);
+    // Taking the drawing to change it adds an Undo step, so an unchanged colour is left alone.
+    if !stores_current_color(s.doc()?, c) {
+        set_current_color(s.doc_mut()?, c);
+    }
     ok()
 }
 
@@ -231,6 +234,10 @@ pub(crate) fn set_current_color_value(s: &mut Session, v: &Value) -> Option<()> 
         Value::Number(n) => n.as_i64().and_then(|i| Color::parse(&i.to_string())),
         _ => None,
     }?;
+    // Taking the drawing to change it adds an Undo step, so an unchanged colour is left alone.
+    if s.doc().is_ok_and(|d| stores_current_color(d, c)) {
+        return Some(());
+    }
     let d = match s.doc_mut() {
         Ok(d) => d,
         Err(e) => {
@@ -259,16 +266,30 @@ pub(crate) fn current_color_value(d: &cadcraft_doc::Drawing) -> String {
 /// A true colour keeps its RGB in CECOLOR_RGB (which wins for new objects); any other colour must
 /// clear a stale one.
 fn set_current_color(d: &mut cadcraft_doc::Drawing, c: Color) {
-    match c {
-        Color::True(rgb) => {
-            d.header.set_i64("CECOLOR", i64::from(cadcraft_color::nearest_aci(rgb)));
-            d.header.set_i64("CECOLOR_RGB", i64::from(rgb.to_u32()));
-        }
-        other => {
-            d.header.set_i64("CECOLOR", i64::from(other.to_aci()));
+    let (aci, rgb) = color_header(c);
+    d.header.set_i64("CECOLOR", aci);
+    match rgb {
+        Some(rgb) => d.header.set_i64("CECOLOR_RGB", rgb),
+        None => {
             d.header.vars.remove("CECOLOR_RGB");
         }
     }
+}
+
+/// The CECOLOR index and CECOLOR_RGB value colour `c` is stored as (no CECOLOR_RGB for an index,
+/// ByLayer or ByBlock).
+fn color_header(c: Color) -> (i64, Option<i64>) {
+    match c {
+        Color::True(rgb) => (i64::from(cadcraft_color::nearest_aci(rgb)), Some(i64::from(rgb.to_u32()))),
+        other => (i64::from(other.to_aci()), None),
+    }
+}
+
+/// Whether the drawing already stores `c` as the current colour.
+fn stores_current_color(d: &cadcraft_doc::Drawing, c: Color) -> bool {
+    use cadcraft_doc::HVal;
+    let (aci, rgb) = color_header(c);
+    d.header.get("CECOLOR") == Some(&HVal::Int(aci)) && d.header.get("CECOLOR_RGB") == rgb.map(HVal::Int).as_ref()
 }
 
 mod linfile;
@@ -310,7 +331,7 @@ fn run_lweight(s: &mut Session, p: &Value) -> Result<Value> {
         Some("default") => -3,
         _ => (v.as_f64().ok_or_else(|| bad("lweight", "bad lineweight"))? * 100.0).round().clamp(0.0, 211.0) as i64,
     };
-    s.doc_mut()?.header.set_i64("CELWEIGHT", code);
+    crate::sysvars::set_header_if_changed(s, "CELWEIGHT", cadcraft_doc::HVal::Int(code))?;
     ok()
 }
 
@@ -319,7 +340,7 @@ fn run_ltscale(s: &mut Session, p: &Value) -> Result<Value> {
     if v <= 0.0 {
         return Err(bad("ltscale", "scale must be positive"));
     }
-    s.doc_mut()?.header.set_f64("LTSCALE", v);
+    crate::sysvars::set_header_if_changed(s, "LTSCALE", cadcraft_doc::HVal::Real(v))?;
     Ok(json!({ "message": "Regenerating model." }))
 }
 
@@ -368,7 +389,7 @@ fn run_thickness(s: &mut Session, p: &Value) -> Result<Value> {
     if !thickness_in_range(t) {
         return Err(bad("thickness", "thickness is out of range (-1e12 to 1e12)"));
     }
-    s.doc_mut()?.header.set_f64("THICKNESS", t);
+    crate::sysvars::set_header_if_changed(s, "THICKNESS", cadcraft_doc::HVal::Real(t))?;
     Ok(json!({ "thickness": t }))
 }
 
@@ -410,13 +431,12 @@ impl Interactive for ThicknessM {
 pub(crate) const UNIT_RANGES: [(&str, i64, i64); 5] = [("lunits", 1, 5), ("luprec", 0, 8), ("aunits", 0, 4), ("auprec", 0, 8), ("insunits", 0, 24)];
 
 fn run_units(s: &mut Session, p: &Value) -> Result<Value> {
-    let d = s.doc_mut()?;
     for (k, lo, hi) in UNIT_RANGES {
         if let Some(v) = p.get(k).and_then(Value::as_i64) {
-            d.header.set_i64(&k.to_ascii_uppercase(), v.clamp(lo, hi));
+            crate::sysvars::set_header_if_changed(s, &k.to_ascii_uppercase(), cadcraft_doc::HVal::Int(v.clamp(lo, hi)))?;
         }
     }
-    let h = &d.header;
+    let h = &s.doc()?.header;
     Ok(
         json!({ "lunits": h.i64("LUNITS", 2), "luprec": h.i64("LUPREC", 4), "aunits": h.i64("AUNITS", 0), "auprec": h.i64("AUPREC", 0), "insunits": h.i64("INSUNITS", 1) }),
     )
@@ -425,9 +445,8 @@ fn run_units(s: &mut Session, p: &Value) -> Result<Value> {
 fn run_limits(s: &mut Session, p: &Value) -> Result<Value> {
     let a = point_req("limits", p, "min")?;
     let b = point_req("limits", p, "max")?;
-    let d = s.doc_mut()?;
-    d.header.set("LIMMIN", cadcraft_doc::HVal::Point(a.to3(0.0)));
-    d.header.set("LIMMAX", cadcraft_doc::HVal::Point(b.to3(0.0)));
+    crate::sysvars::set_header_if_changed(s, "LIMMIN", cadcraft_doc::HVal::Point(a.to3(0.0)))?;
+    crate::sysvars::set_header_if_changed(s, "LIMMAX", cadcraft_doc::HVal::Point(b.to3(0.0)))?;
     ok()
 }
 
@@ -515,9 +534,14 @@ fn run_style_list(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn run_style_current(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("style.current", "`name` is required"))?;
-    let d = s.doc_mut()?;
+    let d = s.doc()?;
     let n = d.text_style(name).map(|t| t.name.clone()).ok_or_else(|| bad("style.current", format!("no text style `{name}`")))?;
-    d.header.set_str("TEXTSTYLE", &n);
+    // Taking the drawing to change it adds an Undo step, so a style already current is left alone,
+    // also when a file or SETVAR spells its name with other case.
+    let current = d.header.get("TEXTSTYLE").and_then(|v| v.as_str()).and_then(|c| d.text_style(c));
+    if current.is_none_or(|c| c.name != n) {
+        s.doc_mut()?.header.set_str("TEXTSTYLE", &n);
+    }
     ok()
 }
 
