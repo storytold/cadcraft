@@ -157,7 +157,7 @@ pub(crate) fn build_space_within(
         fade: fade.as_ref(),
     };
     if let Space::Paper(name) = space {
-        b.list.sheet = paper::sheet(d, name);
+        b.list.sheet = if plotting { paper::sheet(d, name) } else { paper::layout_sheet(d, name) };
     }
     if let Some(store) = d.space(space) {
         let paper = matches!(space, Space::Paper(_));
