@@ -353,36 +353,87 @@ impl Formatted {
         }
     }
 
-    /// Set the indents (in drawing units, as `\p` codes have them) of the paragraphs `range` touches: `first` is relative
-    /// to `left`.
+    /// Set the indents (in drawing units) of the paragraphs `range` touches: `first` is relative to
+    /// `left`.
     pub fn set_indents(&mut self, range: std::ops::Range<usize>, first: f64, left: f64) {
-        if first.is_finite() && left.is_finite() {
-            let left = left.clamp(0.0, MAX_INDENT);
-            self.edit_paras(range, |p| {
-                p.first = first.clamp(-left, MAX_INDENT);
-                p.left = left;
-            });
+        self.set_indents_for_height(range, first, left, 1.0);
+    }
+
+    /// Set the indents (in drawing units) of the paragraphs `range` touches for an entity `height`
+    /// high: `first` is relative to `left`. Each paragraph stores the values in its own units
+    /// (drawing units, or text heights when its `\p` code carries the `x` flag).
+    pub fn set_indents_for_height(&mut self, range: std::ops::Range<usize>, first: f64, left: f64, height: f64) {
+        if !first.is_finite() || !left.is_finite() || !height.is_finite() || height <= 0.0 {
+            return;
         }
+        let left_du = left.clamp(0.0, MAX_INDENT);
+        let first_du = first.clamp(-left_du, MAX_INDENT);
+        self.edit_paras(range, |p| {
+            let fallback_rel = p.prefers_relative();
+            let left_rel = if p.left != 0.0 { p.left_relative } else { fallback_rel };
+            let first_rel = if p.first != 0.0 { p.first_relative } else { left_rel };
+            let left_val = if left_rel { left_du / height } else { left_du };
+            let first_val = if first_rel { first_du / height } else { first_du };
+            if !left_val.is_finite() || !first_val.is_finite() {
+                return;
+            }
+            p.left = left_val.clamp(0.0, MAX_INDENT);
+            p.left_relative = left_rel && p.left != 0.0;
+            let min_first = if first_rel == left_rel { -p.left } else { -MAX_INDENT };
+            p.first = first_val.clamp(min_first, MAX_INDENT);
+            p.first_relative = first_rel && p.first != 0.0;
+        });
     }
 
     /// Add a tab stop at `pos` drawing units to the paragraphs `range` touches.
     pub fn add_tab(&mut self, range: std::ops::Range<usize>, pos: f64, kind: TabKind) {
-        if !pos.is_finite() || !(0.0..=MAX_INDENT).contains(&pos) {
+        self.add_tab_for_height(range, pos, kind, 1.0);
+    }
+
+    /// Add a tab stop at `pos` drawing units for an entity `height` high to the paragraphs `range`
+    /// touches, storing it in each paragraph's own tab units.
+    pub fn add_tab_for_height(&mut self, range: std::ops::Range<usize>, pos: f64, kind: TabKind, height: f64) {
+        if !pos.is_finite() || pos < 0.0 || !height.is_finite() || height <= 0.0 {
             return;
         }
         self.edit_paras(range, |p| {
-            if p.tabs.len() < 64 && !p.tabs.iter().any(|(t, _)| (t - pos).abs() < 1e-6) {
-                let at = p.tabs.partition_point(|(t, _)| *t < pos);
-                p.tabs.insert(at, (pos, kind));
+            let rel = if p.tabs.iter().any(|(t, _)| *t > 0.0) { p.tabs_relative } else { p.prefers_relative() };
+            let val = if rel { pos / height } else { pos };
+            if !val.is_finite() || !(0.0..=MAX_INDENT).contains(&val) {
+                return;
+            }
+            if p.tabs.len() < 64 && !p.tabs.iter().any(|(t, _)| (t - val).abs() < 1e-6) {
+                let at = p.tabs.partition_point(|(t, _)| *t < val);
+                p.tabs.insert(at, (val, kind));
+                if val > 0.0 {
+                    p.tabs_relative = rel;
+                }
             }
         });
     }
 
     /// Remove the tab stop nearest `pos` (within `tolerance`) from the paragraphs `range` touches.
     pub fn remove_tab(&mut self, range: std::ops::Range<usize>, pos: f64, tolerance: f64) {
+        self.remove_tab_for_height(range, pos, tolerance, 1.0);
+    }
+
+    /// Remove the tab stop nearest `pos` drawing units (within `tolerance` drawing units) for an
+    /// entity `height` high from the paragraphs `range` touches, comparing in each paragraph's own
+    /// tab units.
+    pub fn remove_tab_for_height(&mut self, range: std::ops::Range<usize>, pos: f64, tolerance: f64, height: f64) {
+        if !pos.is_finite() || !tolerance.is_finite() || tolerance < 0.0 || !height.is_finite() || height <= 0.0 {
+            return;
+        }
         self.edit_paras(range, |p| {
-            if let Some(i) = p.tabs.iter().position(|(t, _)| (t - pos).abs() <= tolerance) {
+            let (val, tol) = if p.tabs_relative { (pos / height, tolerance / height) } else { (pos, tolerance) };
+            if !val.is_finite() || !tol.is_finite() {
+                return;
+            }
+            if let Some(i) = p.tabs.iter().position(|(t, _)| (t - val).abs() <= tol) {
                 p.tabs.remove(i);
+                if !p.tabs.iter().any(|(t, _)| *t > 0.0) {
+                    p.tabs_relative = false;
+                }
             }
         });
     }
@@ -581,6 +632,8 @@ mod tests {
             "x \\S1/2; y",
             "{\\H2;big}{\\C1;red}{\\c16711680;rgb}",
             "\\pxi-3,l3,t3;1.\tone\\P2.\ttwo",
+            "\\pxi-3,l3;one\\P\\pqc;two",
+            "\\pxi-3,l3,t4;one\\P\\pi2;two",
             "esc \\{ \\} \\\\",
         ] {
             let f = Formatted::from_contents(src);
@@ -614,12 +667,61 @@ mod tests {
         f.set_indents(0..0, -2.0, 4.0);
         f.add_tab(0..3, 4.0, TabKind::Left);
         let c = f.to_contents();
-        assert!(c.starts_with("\\pxi-2,l4,t4;one"), "{c}");
+        assert!(c.starts_with("\\pi-2,l4,t4;one"), "{c}");
         f.make_list(0..f.len(), ListStyle::Number, 3.0);
         assert_eq!(f.text(), "1.\tone\n2.\ttwo");
-        assert_eq!(f.to_contents(), "\\pxi-3,l3,t3;1.\tone\\P2.\ttwo");
+        assert_eq!(f.to_contents(), "\\pi-3,l3,t3;1.\tone\\P2.\ttwo");
         f.remove_tab(0..f.len(), 3.0, 0.1);
         assert!(!f.to_contents().contains("t3"));
+    }
+
+    #[test]
+    fn ruler_edits_convert_per_paragraph_across_mixed_units() {
+        // Para 0 uses `\px` (text heights), para 1 uses `\p` (drawing units) at height 10.
+        let mut f = Formatted::from_contents("\\pxi-2,l3;one\\P\\pi-10,l10;two");
+        let all = 0..f.len();
+
+        // Adding a tab at 30 drawing units (= 3 text heights) stores 3 in para 0 and 30 in para 1.
+        f.add_tab_for_height(all.clone(), 30.0, TabKind::Left, 10.0);
+        assert_eq!(f.para(0).tabs, vec![(3.0, TabKind::Left)]);
+        assert!(f.para(0).tabs_relative);
+        assert_eq!(f.para(1).tabs, vec![(30.0, TabKind::Left)]);
+        assert!(!f.para(1).tabs_relative);
+        assert_eq!(f.para(0).scaled(10.0).tabs, f.para(1).scaled(10.0).tabs);
+
+        // Removing with 0.6 text-height (= 6 drawing-unit) tolerance misses at 38 and hits at 32 in both.
+        f.remove_tab_for_height(all.clone(), 38.0, 6.0, 10.0);
+        assert_eq!(f.para(0).tabs.len(), 1);
+        assert_eq!(f.para(1).tabs.len(), 1);
+        f.remove_tab_for_height(all.clone(), 32.0, 6.0, 10.0);
+        assert!(f.para(0).tabs.is_empty());
+        assert!(f.para(1).tabs.is_empty());
+
+        // Setting indents to first = -15, left = 40 drawing units stores -1.5/4 in para 0 and -15/40 in para 1.
+        f.set_indents_for_height(all, -15.0, 40.0, 10.0);
+        assert_eq!((f.para(0).first, f.para(0).left), (-1.5, 4.0));
+        assert!(f.para(0).first_relative && f.para(0).left_relative);
+        assert_eq!((f.para(1).first, f.para(1).left), (-15.0, 40.0));
+        assert!(!f.para(1).first_relative && !f.para(1).left_relative);
+        assert_eq!(f.para(0).scaled(10.0), f.para(1).scaled(10.0));
+
+        // Homogeneous relative selection keeps relative units and tolerance.
+        let mut rel = Formatted::from_contents("\\pxi-2,l3,t5;one\\Ptwo");
+        let len = rel.len();
+        rel.add_tab_for_height(0..len, 80.0, TabKind::Left, 10.0);
+        assert_eq!(rel.para(0).tabs, vec![(5.0, TabKind::Left), (8.0, TabKind::Left)]);
+        assert_eq!(rel.para(1).tabs, vec![(5.0, TabKind::Left), (8.0, TabKind::Left)]);
+        rel.remove_tab_for_height(0..len, 52.0, 6.0, 10.0);
+        assert_eq!(rel.para(0).tabs, vec![(8.0, TabKind::Left)]);
+        assert_eq!(rel.para(1).tabs, vec![(8.0, TabKind::Left)]);
+
+        // A paragraph with relative indents and only a zero tab stop (`t0`) still stores a newly
+        // added tab stop in text heights so it scales with the indents.
+        let mut zero_tab = Formatted::from_contents("\\pxi-3,l3,t0;one");
+        zero_tab.add_tab_for_height(0..3, 30.0, TabKind::Left, 10.0);
+        assert_eq!(zero_tab.para(0).tabs, vec![(0.0, TabKind::Left), (3.0, TabKind::Left)]);
+        assert!(zero_tab.para(0).tabs_relative);
+        assert_eq!(zero_tab.to_contents(), "\\pxi-3,l3,t0,3;one");
     }
 
     #[test]

@@ -68,8 +68,10 @@ pub enum ParaLineSpacing {
 }
 
 /// Paragraph properties set by `\p…;`. Indents and tab stops are in drawing units (as in
-/// `AutoCAD` files: `\pi4.86;` indents the first line by 4.86 units), space before and after in
-/// text heights. They stay in effect for the following paragraphs until another `\p` changes them.
+/// `AutoCAD` files: `\pi4.86;` indents the first line by 4.86 units), unless the code carries the
+/// `x` flag (`\px…;`), when `i`, `l`, `r` and `t` are multiples of the text height instead
+/// (observed in GstarCAD 2021; #3822). Space before and after are in text heights either way.
+/// They stay in effect for the following paragraphs until another `\p` changes them.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ParaProps {
     /// `i`: first-line indent, relative to the left indent (negative: a hanging indent).
@@ -88,6 +90,14 @@ pub struct ParaProps {
     pub before: f64,
     /// `a`: space after the paragraph.
     pub after: f64,
+    /// Whether `first` is in text heights (`\pxi`) rather than drawing units (`\pi`).
+    pub first_relative: bool,
+    /// Whether `left` is in text heights (`\pxl`) rather than drawing units (`\pl`).
+    pub left_relative: bool,
+    /// Whether `right` is in text heights (`\pxr`) rather than drawing units (`\pr`).
+    pub right_relative: bool,
+    /// Whether `tabs` are in text heights (`\pxt`) rather than drawing units (`\pt`).
+    pub tabs_relative: bool,
 }
 
 /// Upper bound on tab stops per paragraph (hostile contents).
@@ -100,6 +110,8 @@ const MAX_COLUMNS: usize = 1_000;
 pub const DEFAULT_TAB: f64 = 4.0;
 /// Largest indent, tab position or spacing accepted.
 const MAX_UNITS: f64 = 10_000.0;
+/// Largest scaled indent or tab position in drawing units (guards against overflow for huge heights).
+const MAX_SCALED: f64 = 1e15;
 
 fn units(s: &str) -> Option<f64> {
     if s.trim() == "*" {
@@ -110,9 +122,13 @@ fn units(s: &str) -> Option<f64> {
 
 impl ParaProps {
     /// Apply one `\p` argument (`xi-3,l3,t3`, `qc`, `t2,c4,r6`, `tz` …) on top of these
-    /// properties. Unknown items are ignored.
+    /// properties. Unknown items are ignored. Each unit-bearing field (`i`, `l`, `r`, `t`) keeps
+    /// its own unit flag, so a later code without `x` (e.g. `\pqc;`) does not reinterpret
+    /// inherited values.
     pub fn apply(&mut self, arg: &str) {
         let a = arg.trim();
+        // The `x` flag applies only to the indents and tab stops set by this code.
+        let relative = a.starts_with('x');
         let a = a.strip_prefix('x').unwrap_or(a);
         let mut in_tabs = false;
         for item in a.split(',').map(str::trim) {
@@ -128,7 +144,9 @@ impl ParaProps {
                     _ => None,
                 };
                 if let Some(t) = tab {
-                    self.push_tab(t);
+                    if self.push_tab(t) && t.0 > 0.0 {
+                        self.tabs_relative = relative;
+                    }
                     continue;
                 }
                 if matches!(key, 'c' | 'r' | 'd') || key.is_ascii_digit() {
@@ -137,9 +155,24 @@ impl ParaProps {
                 in_tabs = false;
             }
             match key {
-                'i' => self.first = units(rest).unwrap_or(self.first),
-                'l' => self.left = units(rest).unwrap_or(self.left).max(0.0),
-                'r' => self.right = units(rest).unwrap_or(self.right).max(0.0),
+                'i' => {
+                    if let Some(v) = units(rest) {
+                        self.first = v;
+                        self.first_relative = relative && v != 0.0;
+                    }
+                }
+                'l' => {
+                    if let Some(v) = units(rest) {
+                        self.left = v.max(0.0);
+                        self.left_relative = relative && self.left != 0.0;
+                    }
+                }
+                'r' => {
+                    if let Some(v) = units(rest) {
+                        self.right = v.max(0.0);
+                        self.right_relative = relative && self.right != 0.0;
+                    }
+                }
                 'b' => self.before = units(rest).unwrap_or(self.before).max(0.0),
                 'a' => self.after = units(rest).unwrap_or(self.after).max(0.0),
                 'q' => {
@@ -174,6 +207,7 @@ impl ParaProps {
                 }
                 't' => {
                     self.tabs.clear();
+                    self.tabs_relative = false;
                     in_tabs = true;
                     let rest = rest.trim();
                     if !rest.is_empty() && rest != "z" && rest != "*" {
@@ -183,8 +217,11 @@ impl ParaProps {
                             ("d", v) => units(v).map(|v| (v, TabKind::Decimal)),
                             _ => units(rest).map(|v| (v, TabKind::Left)),
                         };
-                        if let Some(t) = t {
-                            self.push_tab(t);
+                        if let Some(t) = t
+                            && self.push_tab(t)
+                            && t.0 > 0.0
+                        {
+                            self.tabs_relative = relative;
                         }
                     }
                 }
@@ -193,10 +230,52 @@ impl ParaProps {
         }
     }
 
-    fn push_tab(&mut self, t: (f64, TabKind)) {
+    /// Whether this paragraph's existing non-zero indents or tab stops are all in text heights
+    /// (`\px`), so a newly added indent or tab stop should stay in text heights too.
+    pub fn prefers_relative(&self) -> bool {
+        let has_rel = (self.first_relative && self.first != 0.0)
+            || (self.left_relative && self.left != 0.0)
+            || (self.right_relative && self.right != 0.0)
+            || (self.tabs_relative && self.tabs.iter().any(|(p, _)| *p > 0.0));
+        let has_abs = (!self.first_relative && self.first != 0.0)
+            || (!self.left_relative && self.left != 0.0)
+            || (!self.right_relative && self.right != 0.0)
+            || (!self.tabs_relative && self.tabs.iter().any(|(p, _)| *p > 0.0));
+        has_rel && !has_abs
+    }
+
+    /// These properties in drawing units for an entity `height` high: any field set with the `x`
+    /// flag is multiplied by `height` and clamped to a finite bound. Space before and after are
+    /// text heights already and are left as they are.
+    pub fn scaled(&self, height: f64) -> ParaProps {
+        let h = if height.is_finite() && height > 0.0 { height } else { 1.0 };
+        let scale = |v: f64, relative: bool| -> f64 {
+            if !v.is_finite() {
+                return 0.0;
+            }
+            let scaled = if relative { v * h } else { v };
+            scaled.clamp(-MAX_SCALED, MAX_SCALED)
+        };
+        ParaProps {
+            first: scale(self.first, self.first_relative),
+            left: scale(self.left, self.left_relative).max(0.0),
+            right: scale(self.right, self.right_relative).max(0.0),
+            tabs: self.tabs.iter().map(|(p, k)| (scale(*p, self.tabs_relative).max(0.0), *k)).collect(),
+            first_relative: false,
+            left_relative: false,
+            right_relative: false,
+            tabs_relative: false,
+            ..self.clone()
+        }
+    }
+
+    fn push_tab(&mut self, t: (f64, TabKind)) -> bool {
         if self.tabs.len() < MAX_TABS && t.0 >= 0.0 {
             let at = self.tabs.partition_point(|(p, _)| *p < t.0);
             self.tabs.insert(at, t);
+            true
+        } else {
+            false
         }
     }
 
@@ -207,20 +286,48 @@ impl ParaProps {
     }
 
     /// The `\p…;` code for these properties following `prev`: emits explicit resets (`s*`, `b0`,
-    /// `a0`) when a paragraph drops an earlier override back to the default.
+    /// `a0`, `r0`, `tz`) when a paragraph drops an earlier override back to the default. When a
+    /// paragraph mixes drawing-unit and text-height values, emits `\p…;\px…;` so each keeps its
+    /// own unit on round-trip.
     pub fn code_after(&self, prev: &Self) -> String {
         let n = |v: f64| {
             let s = format!("{v:.4}");
             let s = s.trim_end_matches('0').trim_end_matches('.');
             if s == "-0" { "0".to_string() } else { s.to_string() }
         };
-        let mut items = vec![format!("i{}", n(self.first)), format!("l{}", n(self.left))];
-        if self.right > 0.0 {
-            items.push(format!("r{}", n(self.right)));
-        }
+        let first_rel = self.first_relative && self.first != 0.0;
+        let left_rel = self.left_relative && self.left != 0.0;
+        let right_rel = self.right_relative && self.right > 0.0;
+        let tabs_rel = self.tabs_relative && self.tabs.iter().any(|(p, _)| *p > 0.0);
+
+        let has_rel = first_rel || left_rel || right_rel || tabs_rel;
+        let has_abs = (!self.first_relative && self.first != 0.0)
+            || (!self.left_relative && self.left != 0.0)
+            || (!self.right_relative && self.right > 0.0)
+            || (!self.tabs_relative && self.tabs.iter().any(|(p, _)| *p > 0.0));
+
+        let format_tabs = |tabs: &[(f64, TabKind)], prev_has_tabs: bool| -> Vec<String> {
+            if tabs.is_empty() {
+                return if prev_has_tabs { vec!["tz".to_string()] } else { Vec::new() };
+            }
+            tabs.iter()
+                .enumerate()
+                .map(|(i, (p, k))| {
+                    let kind = match k {
+                        TabKind::Left => "",
+                        TabKind::Center => "c",
+                        TabKind::Right => "r",
+                        TabKind::Decimal => "d",
+                    };
+                    format!("{}{kind}{}", if i == 0 { "t" } else { "" }, n(*p))
+                })
+                .collect()
+        };
+
+        let mut common = Vec::new();
         for (key, v, prev_v) in [('b', self.before, prev.before), ('a', self.after, prev.after)] {
             if v > 0.0 || prev_v > 0.0 {
-                items.push(format!("{key}{}", n(v.max(0.0))));
+                common.push(format!("{key}{}", n(v.max(0.0))));
             }
         }
         let q = match self.align {
@@ -231,7 +338,7 @@ impl ParaProps {
             ParaAlign::Justify => Some("qj"),
             ParaAlign::Distributed => Some("qd"),
         };
-        items.extend(q.map(String::from));
+        common.extend(q.map(String::from));
         let s = match self.line_spacing {
             Some(ParaLineSpacing::Multiple(v)) => Some(format!("sm{}", n(v))),
             Some(ParaLineSpacing::Exact(v)) => Some(format!("se{}", n(v))),
@@ -239,17 +346,46 @@ impl ParaProps {
             None if prev.line_spacing.is_some() => Some("s*".to_string()),
             None => None,
         };
-        items.extend(s);
-        for (i, (p, k)) in self.tabs.iter().enumerate() {
-            let kind = match k {
-                TabKind::Left => "",
-                TabKind::Center => "c",
-                TabKind::Right => "r",
-                TabKind::Decimal => "d",
-            };
-            items.push(format!("{}{kind}{}", if i == 0 { "t" } else { "" }, n(*p)));
+        common.extend(s);
+
+        if !(has_rel && has_abs) {
+            let mut items = vec![format!("i{}", n(self.first)), format!("l{}", n(self.left))];
+            if self.right > 0.0 || prev.right > 0.0 {
+                items.push(format!("r{}", n(self.right.max(0.0))));
+            }
+            items.extend(common);
+            items.extend(format_tabs(&self.tabs, !prev.tabs.is_empty()));
+            return format!("\\p{}{};", if has_rel { "x" } else { "" }, items.join(","));
         }
-        format!("\\px{};", items.join(","))
+
+        let mut abs_items = Vec::new();
+        let mut rel_items = Vec::new();
+        if first_rel {
+            rel_items.push(format!("i{}", n(self.first)));
+        } else {
+            abs_items.push(format!("i{}", n(self.first)));
+        }
+        if left_rel {
+            rel_items.push(format!("l{}", n(self.left)));
+        } else {
+            abs_items.push(format!("l{}", n(self.left)));
+        }
+        if self.right > 0.0 || prev.right > 0.0 {
+            let r = format!("r{}", n(self.right.max(0.0)));
+            if right_rel {
+                rel_items.push(r);
+            } else {
+                abs_items.push(r);
+            }
+        }
+        abs_items.extend(common);
+        let tab_items = format_tabs(&self.tabs, !prev.tabs.is_empty());
+        if tabs_rel {
+            rel_items.extend(tab_items);
+        } else {
+            abs_items.extend(tab_items);
+        }
+        format!("\\p{};\\px{};", abs_items.join(","), rel_items.join(","))
     }
 }
 
@@ -291,7 +427,7 @@ impl ListStyle {
 }
 
 /// Paragraphs as a list: a hanging indent of `indent` drawing units with a tab stop there, and
-/// each paragraph its label and a tab (`\pxi-3,l3,t3;1.<tab>First\P2.<tab>Second`).
+/// each paragraph its label and a tab (`\pi-3,l3,t3;1.<tab>First\P2.<tab>Second`).
 pub fn list_contents(paragraphs: &[&str], style: ListStyle, indent: f64) -> String {
     let indent = if indent.is_finite() && indent > 0.0 { indent.min(MAX_UNITS) } else { 3.0 };
     let props = ParaProps { first: -indent, left: indent, tabs: vec![(indent, TabKind::Left)], ..ParaProps::default() };
@@ -317,24 +453,34 @@ impl Paragraphs {
         use craft_dxf::mtext_tokens::{StackMode, Token, Tokens};
         let mut out = Paragraphs { states: vec![ParaProps::default()], ..Default::default() };
         let mut cur = 0usize;
-        let brk = |out: &mut Paragraphs, cur: usize, column: bool| {
+        // True once `cur` is a fresh state cloned for the current paragraph and not yet pushed into
+        // `out.para`, so consecutive `\p` codes in the same paragraph (such as mixed-unit `\p…;\px…;`)
+        // update it in place without consuming extra `MAX_STATES` slots.
+        let mut dirty = false;
+        let brk = |out: &mut Paragraphs, cur: usize, column: bool, dirty: &mut bool| {
             out.para.push(cur);
             out.column_break.push(column);
+            *dirty = false;
         };
         for token in Tokens::new(&contents, StackMode::Structured) {
             match token {
                 // An unknown code is text, as typed (as the layout reads it), so a line feed after a
                 // lone backslash still breaks the paragraph.
-                Token::Control('P') | Token::Char('\n') | Token::Unknown('\n') => brk(&mut out, cur, false),
-                Token::Control('N') => brk(&mut out, cur, true),
+                Token::Control('P') | Token::Char('\n') | Token::Unknown('\n') => brk(&mut out, cur, false, &mut dirty),
+                Token::Control('N') => brk(&mut out, cur, true, &mut dirty),
                 Token::Argument('p', a) => {
-                    if out.states.len() < MAX_STATES
+                    if dirty {
+                        if let Some(st) = out.states.get_mut(cur) {
+                            st.apply(a);
+                        }
+                    } else if out.states.len() < MAX_STATES
                         && let Some(st) = out.states.get(cur)
                     {
                         let mut st = st.clone();
                         st.apply(a);
                         out.states.push(st);
                         cur = out.states.len() - 1;
+                        dirty = true;
                     }
                 }
                 _ => {}
@@ -342,8 +488,15 @@ impl Paragraphs {
         }
         // A `\p` anywhere in a paragraph applies to all of it: the break pushed the state at
         // the paragraph's end, so the last paragraph gets the final state.
-        brk(&mut out, cur, false);
+        brk(&mut out, cur, false, &mut dirty);
         out
+    }
+
+    /// Scale every stored paragraph state to drawing units for an entity `height` high.
+    fn scale_all(&mut self, height: f64) {
+        for st in &mut self.states {
+            *st = st.scaled(height);
+        }
     }
 
     /// Properties of paragraph `k`.
@@ -363,8 +516,20 @@ impl Paragraphs {
     }
 }
 
-static DEFAULT_PROPS: ParaProps =
-    ParaProps { first: 0.0, left: 0.0, right: 0.0, align: ParaAlign::Default, line_spacing: None, tabs: Vec::new(), before: 0.0, after: 0.0 };
+static DEFAULT_PROPS: ParaProps = ParaProps {
+    first: 0.0,
+    left: 0.0,
+    right: 0.0,
+    align: ParaAlign::Default,
+    line_spacing: None,
+    tabs: Vec::new(),
+    before: 0.0,
+    after: 0.0,
+    first_relative: false,
+    left_relative: false,
+    right_relative: false,
+    tabs_relative: false,
+};
 
 /// Contents or columns that need the paragraph layout.
 pub(super) fn needed(contents: &str, p: &MTextParams) -> bool {
@@ -460,6 +625,10 @@ impl<'a> LineBuilder<'a> {
         self.formats.get(index).unwrap_or(self.base)
     }
 
+    fn props(&self, paragraph: usize) -> &ParaProps {
+        self.paragraphs.props(paragraph)
+    }
+
     fn build(mut self, atoms: &[Atom]) -> Vec<PLine> {
         for atom in atoms {
             self.push_atom(atom);
@@ -488,7 +657,7 @@ impl<'a> LineBuilder<'a> {
     }
 
     fn first_start(&self, paragraph: usize) -> f64 {
-        let props = self.paragraphs.props(paragraph);
+        let props = self.props(paragraph);
         (props.left + props.first).max(0.0)
     }
 
@@ -515,10 +684,10 @@ impl<'a> LineBuilder<'a> {
     fn push_tab(&mut self, parts: &[Part], index: usize) {
         self.pending_space = None;
         let (available, left) = {
-            let props = self.paragraphs.props(self.paragraph);
+            let props = self.props(self.paragraph);
             (self.available_width(props), props.left.max(0.0))
         };
-        let (stop, kind) = next_tab(self.line.width, self.paragraphs.props(self.paragraph), self.height);
+        let (stop, kind) = next_tab(self.line.width, self.props(self.paragraph), self.height);
         let next_width: f64 = match parts.get(index + 1) {
             Some(Part::Text(segments)) => segments.iter().map(|(segment, format)| seg_width(segment, self.format(*format))).sum(),
             _ => 0.0,
@@ -542,7 +711,7 @@ impl<'a> LineBuilder<'a> {
         // An empty line can't wrap, so the word gets the room from where the line starts (a
         // first-line indent or a tab stop); otherwise it can wrap to a line at the left indent.
         let room = {
-            let props = self.paragraphs.props(self.paragraph);
+            let props = self.props(self.paragraph);
             let start = if self.line.items.is_empty() { self.line.width } else { props.left.max(0.0) };
             self.available_width(props) - start
         };
@@ -570,7 +739,7 @@ impl<'a> LineBuilder<'a> {
             0.0
         };
         let (available, left) = {
-            let props = self.paragraphs.props(self.paragraph);
+            let props = self.props(self.paragraph);
             (self.available_width(props), props.left.max(0.0))
         };
         if self.width > 0.0 && !self.line.items.is_empty() && self.line.width + space_width + word_width > available + 1e-9 {
@@ -628,7 +797,8 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
     let height = base.height;
     let width = if params.width.is_finite() && params.width > 0.0 { params.width } else { 0.0 };
     let rotation = if params.rotation.is_finite() { params.rotation } else { 0.0 };
-    let paragraphs = Paragraphs::scan(contents);
+    let mut paragraphs = Paragraphs::scan(contents);
+    paragraphs.scale_all(height);
     let (atoms, fmts) = parse(contents, base.clone());
     let fmt = |index: usize| fmts.get(index).unwrap_or(base);
     let lines = LineBuilder::new(&paragraphs, &fmts, base, width, height).build(&atoms);
@@ -800,7 +970,7 @@ mod tests {
         assert_eq!(ListStyle::LowerLetter.label(0), "a.");
         assert_eq!(ListStyle::LowerLetter.label(26), "aa.");
         assert_eq!(ListStyle::UpperLetter.label(27), "AB.");
-        assert_eq!(list_contents(&["one", "two"], ListStyle::Number, 2.0), "\\pxi-2,l2,t2;1.\tone\\P2.\ttwo");
+        assert_eq!(list_contents(&["one", "two"], ListStyle::Number, 2.0), "\\pi-2,l2,t2;1.\tone\\P2.\ttwo");
     }
 
     #[test]
@@ -837,6 +1007,77 @@ mod tests {
             let mut round = ParaProps::default();
             round.apply(pp.code().trim_start_matches("\\p").trim_end_matches(';'));
             assert_eq!(round, pp, "{code}");
+        }
+    }
+
+    #[test]
+    fn x_codes_are_text_heights_and_plain_codes_drawing_units() {
+        // Plain `\p` values are drawing units; the `x` flag makes i/l/r/t text heights.
+        let plain = Paragraphs::scan("\\pi2,l3,t4;x");
+        assert!(!plain.props(0).first_relative && !plain.props(0).left_relative && !plain.props(0).tabs_relative);
+        assert_eq!(plain.props(0).scaled(10.0).left, 3.0);
+        let rel = Paragraphs::scan("\\pxi-3,l3,t4;x");
+        assert!(rel.props(0).first_relative && rel.props(0).left_relative && rel.props(0).tabs_relative);
+        let units = rel.props(0).scaled(10.0);
+        assert_eq!((units.first, units.left, units.right), (-30.0, 30.0, 0.0));
+        assert_eq!(units.tabs, vec![(40.0, TabKind::Left)]);
+        assert!(!units.first_relative && !units.left_relative && !units.tabs_relative);
+        // The code comes back with the same flag, so the units survive a round trip.
+        assert!(plain.props(0).code().starts_with("\\pi"));
+        assert!(rel.props(0).code().starts_with("\\pxi"));
+    }
+
+    #[test]
+    fn inherited_relative_units_survive_plain_followup_code() {
+        // A later `\p` code without `x` (such as `\pqc;`) must not reinterpret inherited `\px` values.
+        let seq = Paragraphs::scan("\\pxi-3,l3,t4;one\\P\\pqc;two");
+        let p1 = seq.props(1);
+        assert_eq!(p1.align, ParaAlign::Center);
+        assert!(p1.first_relative && p1.left_relative && p1.tabs_relative);
+        let scaled = p1.scaled(10.0);
+        assert_eq!((scaled.first, scaled.left), (-30.0, 30.0));
+        assert_eq!(scaled.tabs, vec![(40.0, TabKind::Left)]);
+        assert_eq!(p1.code(), "\\pxi-3,l3,qc,t4;");
+
+        // Overriding one field without `x` changes only that field's unit; inherited fields stay relative.
+        let mixed = Paragraphs::scan("\\pxi-3,l3,t4;one\\P\\pi2;two");
+        let p1 = mixed.props(1);
+        assert!(!p1.first_relative && p1.left_relative && p1.tabs_relative);
+        let scaled = p1.scaled(10.0);
+        assert_eq!((scaled.first, scaled.left), (2.0, 30.0));
+        assert_eq!(scaled.tabs, vec![(40.0, TabKind::Left)]);
+        let round = Paragraphs::scan(&p1.code());
+        assert_eq!(round.props(0), p1, "mixed code: {}", p1.code());
+
+        // Consecutive `\p` codes in one paragraph (such as serialized mixed-unit `\p…;\px…;`)
+        // update the current paragraph's state in place, so >5,000 alternating mixed-unit
+        // paragraphs still fit inside `MAX_STATES`.
+        let mut big = String::from("\\pxl1;p0");
+        for k in 1..=5_000 {
+            let i = if k % 2 == 1 { 1 } else { 2 };
+            big.push_str(&format!("\\P\\pi{i};\\pxl1;p{k}"));
+        }
+        let scanned = Paragraphs::scan(&big);
+        assert_eq!(scanned.props(5_000).first, 2.0);
+        assert!(!scanned.props(5_000).first_relative);
+        assert_eq!(scanned.props(5_000).left, 1.0);
+        assert!(scanned.props(5_000).left_relative);
+    }
+
+    #[test]
+    fn scaled_clamps_overflow_for_huge_height() {
+        let rel = Paragraphs::scan("\\pxi-3,l3,r2,t4;x");
+        let units = rel.props(0).scaled(f64::MAX);
+        assert!(units.first.is_finite() && units.first < 0.0, "{units:?}");
+        assert!(units.left.is_finite() && units.left > 0.0, "{units:?}");
+        assert!(units.right.is_finite() && units.right > 0.0, "{units:?}");
+        assert!(units.tabs.iter().all(|(p, _)| p.is_finite() && *p > 0.0), "{units:?}");
+        assert!((units.left + units.first).is_finite());
+        // Non-positive or non-finite height falls back to 1.0 rather than flipping signs or producing NaN.
+        for bad in [-5.0, 0.0, f64::NAN, f64::INFINITY] {
+            let u = rel.props(0).scaled(bad);
+            assert_eq!((u.first, u.left, u.right), (-3.0, 3.0, 2.0), "{bad}");
+            assert_eq!(u.tabs, vec![(4.0, TabKind::Left)], "{bad}");
         }
     }
 
