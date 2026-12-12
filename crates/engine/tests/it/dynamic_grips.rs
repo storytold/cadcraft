@@ -80,8 +80,13 @@ fn grips_are_listed_and_dragged_in_one_undo_step() {
 fn a_grip_drag_previews_the_reference_and_takes_a_point_or_a_distance() {
     let (mut s, h) = session();
     s.start_dyn_grip(h, 2, GripPart::End).unwrap();
-    // The preview is the reference re-evaluated at the cursor, and the rubber band.
-    assert!(s.preview(Vec2::new(132.0, 0.0)).len() > 1);
+    // The preview is the reference re-evaluated at the cursor, and the rubber band. It works on
+    // a copy of its own, so the drawing's next handle stays where it was (#4010).
+    let next = s.doc().unwrap().next_handle();
+    for x in [131.0, 132.0, 135.0] {
+        assert!(s.preview(Vec2::new(x, 0.0)).len() > 1);
+    }
+    assert_eq!(s.doc().unwrap().next_handle(), next);
     s.input(Input::Point(Vec2::new(132.2, 3.0))).unwrap();
     assert!(s.running.is_none());
     assert_eq!(width(&mut s, h), "32.0000");

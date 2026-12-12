@@ -256,6 +256,7 @@ mod trim_keeps_z_and_width;
 mod ucs;
 mod ucs_drafting;
 mod undo_count;
+mod undo_handles;
 mod undo_layout_tab;
 mod units_bearing;
 mod usage;
