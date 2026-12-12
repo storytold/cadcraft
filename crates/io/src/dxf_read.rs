@@ -81,11 +81,13 @@ struct Rx {
     ucss: HashMap<String, String>,
     /// Upper-case UCS name → UCS name, for a viewport that names its UCS in CADCraft's xdata.
     ucs_names: HashMap<String, String>,
-    /// Owner handle, paper flag and enclosing block (upper case) of each generated sheet viewport
-    /// (PAPERVIEW) the reader dropped.
-    paper_views_dropped: Vec<(Option<String>, bool, Option<String>)>,
+    /// Enclosing BLOCK's owner handle, the viewport's owner handle, paper flag and enclosing
+    /// block (upper case) of each generated sheet viewport (PAPERVIEW) the reader dropped.
+    paper_views_dropped: Vec<(Option<String>, Option<String>, bool, Option<String>)>,
     /// Upper-case name of the BLOCK whose entities are being read, if any.
     block: Option<String>,
+    /// Owner handle (upper case) of that BLOCK, if any.
+    block_owner: Option<String>,
     /// The points HATCH boundary curves may still be sampled into.
     curves: hatch::CurvePoints,
     /// LTYPE records read with only their first `MAX_LINETYPE_ELEMENTS` dash elements.

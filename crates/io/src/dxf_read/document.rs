@@ -141,7 +141,7 @@ pub(super) fn parse_entities(
         let paper = t.i(67) == Some(1);
         let handle = tags.iter().find(|t| t.code == 5).and_then(Tag::str_ref).and_then(Handle::parse_hex);
         if kind == "VIEWPORT" && crate::dxf_ext::is_paper_view(tags) {
-            rx.paper_views_dropped.push((owner.clone(), paper, rx.block.clone()));
+            rx.paper_views_dropped.push((rx.block_owner.clone(), owner.clone(), paper, rx.block.clone()));
         }
         let mut kindent = entity_with_table_budget(kind, tags, table_cells_left, &mut rx.curves, rx.from_dwg);
         if let Some((c, _)) = kindent.as_mut()
@@ -266,6 +266,7 @@ pub(super) fn read_blocks(
             }
             let body = recs.get(i + 1..j).unwrap_or(&[]);
             rx.block = Some(name.to_ascii_uppercase());
+            rx.block_owner = Some(block_owner(&t));
             let ents = parse_entities(
                 body,
                 d,
@@ -275,6 +276,7 @@ pub(super) fn read_blocks(
                 &mut HandlePolicy { seen: seen_handles, reserved: reserved_handles, source_wins: false },
             )?;
             rx.block = None;
+            rx.block_owner = None;
             blocks.try_reserve(1).map_err(|_| out_of_memory(blocks.len().saturating_add(1), "block definitions"))?;
             blocks.push((name, base, description, ents, xref, block_owner(&t)));
             i = j + 1;
@@ -337,6 +339,13 @@ pub(super) fn setup_layouts(d: &mut Drawing, layout_objs: &mut [LayoutDef], rx: 
         }
         let mut layout = Layout { page: page.clone(), limits: *limits, flags: *flags, ..Layout::new(name, *order) };
         if let Some(bname) = rx.brs.get(br) {
+            // A blank record name is held under its generated name, indexed by this
+            // record's handle, so two blank layouts never share an empty key.
+            let bname = if bname.is_empty() {
+                format!("$TD_AUDIT_GENERATED_({})", br.trim().to_ascii_uppercase())
+            } else {
+                bname.clone()
+            };
             layout.block_name = Some(bname.clone());
             paper_block_for.insert(bname.to_ascii_uppercase(), name.clone());
         }
@@ -505,7 +514,19 @@ pub(super) fn place_entities(
 pub(super) fn dropped_paper_views(rx: &Rx, paper_block_for: &HashMap<String, String>, first_layout: &str) -> std::collections::HashSet<String> {
     rx.paper_views_dropped
         .iter()
-        .filter_map(|(owner, paper, block)| match block {
+        .filter_map(|(block_owner, owner, paper, block)| {
+            // The enclosing BLOCK's owner record first, as `place_blocks` routes the
+            // block: a marker spelled differently from its layout's record still
+            // attributes the sheet to that layout. The viewport's own owner is only
+            // a fallback (it may have no 330 at all).
+            if let Some(l) = block_owner
+                .as_ref()
+                .and_then(|o| rx.brs.get(o))
+                .and_then(|n| paper_block_for.get(&n.to_ascii_uppercase()).cloned())
+            {
+                return Some(l);
+            }
+            match block {
             // In a paper-space block the sheet is that block's layout, where `place_blocks` puts
             // the block's other entities, whatever its owner group says. A generated-name
             // layout's block is identified by its layout association (by name, or by the
@@ -518,6 +539,7 @@ pub(super) fn dropped_paper_views(rx: &Rx, paper_block_for: &HashMap<String, Str
                 .and_then(|o| rx.brs.get(&o.trim().to_ascii_uppercase()))
                 .and_then(|n| paper_block_for.get(&n.to_ascii_uppercase()).cloned()),
             None => paper_layout(owner.clone(), *paper, rx, paper_block_for, first_layout),
+            }
         })
         .collect()
 }

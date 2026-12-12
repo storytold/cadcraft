@@ -251,6 +251,46 @@ fn generated_layout_name_keeps_its_block_in_the_layout() {
     assert!(r.block("CUSTOM").is_none(), "the differently named marker made no user block");
 }
 
+/// Two layouts whose block records are both unnamed keep distinct generated names
+/// (indexed by their record handles): each layout's block entities land in its own
+/// layout, and no empty-name key routes one layout's block into the other.
+#[test]
+fn blank_record_layouts_keep_distinct_generated_names() {
+    let record = |handle: &str, name: &str| format!("0\nBLOCK_RECORD\n5\n{handle}\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\n{name}\n340\n0\n");
+    let block = |handle: &str, owner: &str, name: &str, x: i32| {
+        format!(
+            "0\nBLOCK\n5\n{handle}\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n{name}\n70\n0\n10\n0\n20\n0\n30\n0\n\
+             0\nLINE\n5\n{handle}L\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n{x}\n20\n0\n30\n0\n11\n{x}\n21\n1\n31\n0\n\
+             0\nENDBLK\n5\n{handle}E\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n"
+        )
+    };
+    let layout = |handle: &str, name: &str, order: u32, br: &str| format!("0\nLAYOUT\n5\n{handle}\n330\nC0\n100\nAcDbLayout\n1\n{name}\n71\n{order}\n330\n{br}\n");
+    let dxf = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nTABLES\n{}\n{}\n{}\n0\nENDTAB\n0\nENDSEC\n\
+         0\nSECTION\n2\nBLOCKS\n{}\n{}\n{}\n0\nENDSEC\n\
+         0\nSECTION\n2\nOBJECTS\n{}\n{}\n{}\n0\nENDSEC\n0\nEOF\n",
+        record("A1", "*Paper_Space"),
+        record("5EED", ""),
+        record("5EFE", ""),
+        block("B1", "A1", "*Paper_Space", 0),
+        block("B2", "5EED", "", 2),
+        block("B3", "5EFE", "", 4),
+        layout("L1", "Layout1", 1, "A1"),
+        layout("L2", "Second", 2, "5EED"),
+        layout("L3", "Third", 3, "5EFE"),
+    );
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    let named = |n: &str| d.layouts.iter().find(|l| l.name == n).unwrap_or_else(|| panic!("layout {n}"));
+    assert_eq!(named("Layout1").entities.iter().count(), 1);
+    assert_eq!(named("Second").block_name.as_deref(), Some("$TD_AUDIT_GENERATED_(5EED)"));
+    assert_eq!(named("Second").entities.iter().count(), 1, "the first blank layout keeps its own block");
+    assert_eq!(named("Third").block_name.as_deref(), Some("$TD_AUDIT_GENERATED_(5EFE)"));
+    assert_eq!(named("Third").entities.iter().count(), 1, "the second blank layout keeps its own block");
+    assert!(d.block("$TD_AUDIT_GENERATED_(5EED)").is_none());
+    assert!(d.block("$TD_AUDIT_GENERATED_(5EFE)").is_none());
+}
+
 /// A numbered paper-space layout keeps its record name when the BLOCK marker spells it
 /// in different case: the block's entities still land in that layout, and a save writes
 /// the record name back.
