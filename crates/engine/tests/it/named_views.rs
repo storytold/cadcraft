@@ -273,3 +273,26 @@ fn zoomfactor_scales_the_wheel() {
     assert!(close(s.wheel_zoom_factor(-50.0), 1.0 / at3));
     assert_eq!(s.wheel_zoom_factor(f64::INFINITY), 1.0);
 }
+
+#[test]
+fn zoomwheel_reverses_the_wheel_direction_only() {
+    let mut s = session();
+    assert_eq!(s.execute("getvar", &json!({ "name": "ZOOMWHEEL" })).unwrap()["value"], json!(0));
+    let (fwd, back) = (s.wheel_zoom_factor(50.0), s.wheel_zoom_factor(-50.0));
+    assert!(fwd > 1.0 && back < 1.0);
+    for bad in [json!(2), json!(-1), json!("x")] {
+        assert!(s.execute("setvar", &json!({ "name": "ZOOMWHEEL", "value": bad })).is_err());
+    }
+    s.execute("setvar", &json!({ "name": "ZOOMWHEEL", "value": 1 })).unwrap();
+    assert_eq!(s.execute("getvar", &json!({ "name": "ZOOMWHEEL" })).unwrap()["value"], json!(1));
+    // Reversed: the same step in the other direction, and the size of a step is unchanged.
+    assert!(close(s.wheel_zoom_factor(50.0), back) && close(s.wheel_zoom_factor(-50.0), fwd));
+    // It is a profile setting: a saved profile brings it back in the next session, and a reset of
+    // the options puts the wheel back the usual way round.
+    let saved = cadcraft_engine::cmd::options::profile(&s);
+    let mut next = session();
+    cadcraft_engine::cmd::options::restore(&mut next, &saved);
+    assert!(close(next.wheel_zoom_factor(50.0), back), "a restored profile keeps the reversed wheel");
+    next.execute("options", &json!({ "reset": true })).unwrap();
+    assert!(close(next.wheel_zoom_factor(50.0), fwd), "a reset puts it back");
+}
