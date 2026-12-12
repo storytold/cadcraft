@@ -1,4 +1,4 @@
-use super::view::{ModelTiles, View, usable_view};
+use super::view::{ModelTiles, Refused, View, usable_view};
 use super::{Arc, Drawing, Handle, Space, Vec2, blockedit, undoctl};
 
 #[derive(Clone, Debug)]
@@ -28,6 +28,13 @@ pub struct DocState {
     pub title: String,
     pub saved: Arc<Drawing>,
     pub revision: u64,
+    /// How many times the names AutoLISP gave this drawing's INSERTs' ATTRIBs and SEQENDs ended all
+    /// at once (#1660): another state of the drawing was shown (Undo, Redo, opening or closing the
+    /// Block Editor, a change taken back, or a command putting an earlier drawing back through
+    /// [`DocState::restore_drawing`]), or attribute sets were rebuilt in place (ATTSYNC,
+    /// -BLOCKREPLACE). A name given before names nothing after one of these, never another
+    /// record.
+    pub(crate) names_epoch: u64,
     pub space: Space,
     /// Tiled model viewports (VPORTS).
     pub tiles: ModelTiles,
@@ -41,11 +48,26 @@ pub struct DocState {
     /// The Block Editor (BEDIT), when it is open: `doc` is then the editor's drawing, and the
     /// drawing itself waits in it ([`DocState::drawing`]).
     pub block_edit: Option<blockedit::BlockEdit>,
+    /// What the drawing's file held when it was read or last saved here: a save over it checks
+    /// that nobody else wrote it in between ([`crate::disk_stamp`]).
+    pub disk: Option<crate::disk_stamp::DiskStamp>,
+    /// The user was told that the current UCS is tilted ([`Session::note_tilted_ucs`]).
+    pub ucs_tilted_noted: bool,
     /// What the last erase removed, for OOPS.
     pub(crate) erased: crate::cmd::Erased,
     /// The fonts missing on Windows that a save last named: the next save names them again only
     /// when they change.
     pub(crate) fonts_noted: String,
+    /// The files the user linked with DATALINK since the drawing was opened, as the file system
+    /// resolves them, each with when it was last chosen (a larger number is later):
+    /// DATALINKUPDATE reads these also outside the drawing's folder ([`crate::doc_path`]). Kept
+    /// with the open drawing only, never saved.
+    pub(crate) chosen_links: std::collections::HashMap<std::path::PathBuf, u64>,
+    /// Opening the drawing could not fit it in a view (#3812), and the command line says so:
+    /// OPEN, for its own extents (the xref pass after it then does not say it again), or the xref
+    /// pass, for the drawing with its xrefs; RECOVER says it after its repair, if still true.
+    /// The replies of OPEN and RECOVER report it.
+    pub(crate) open_fit_refused: bool,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -64,6 +86,7 @@ impl DocState {
             path,
             title: title.into(),
             revision: 1,
+            names_epoch: 0,
             space: Space::Model,
             tiles: ModelTiles::default(),
             mspace: None,
@@ -72,8 +95,12 @@ impl DocState {
             uid: NEXT_UID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             binary_dxf: false,
             block_edit: None,
+            disk: None,
+            ucs_tilted_noted: false,
             erased: Default::default(),
             fonts_noted: String::new(),
+            chosen_links: Default::default(),
+            open_fit_refused: false,
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
@@ -88,7 +115,25 @@ impl DocState {
         self.follow_layout(&cur.doc);
         self.reconcile_untiled_twist();
         self.revision += 1;
+        self.expire_names();
         cur
+    }
+    /// Names given to records without handles (an INSERT's ATTRIBs and SEQEND) stop holding: the
+    /// records of the drawing they were given for may be gone or replaced. They are never given
+    /// to another record, so a routine's stale name names nothing (`nil`) rather than something
+    /// else.
+    pub(crate) fn expire_names(&mut self) {
+        self.names_epoch = self.names_epoch.wrapping_add(1);
+    }
+    /// Show `doc` again. It is a drawing this document already showed, so its handle seed can
+    /// give the next object a handle a removed one had. Names of INSERT records end, as they do
+    /// for Undo. The same drawing already on show is left as it is: nothing was given out again.
+    pub(crate) fn restore_drawing(&mut self, doc: Arc<Drawing>) {
+        if Arc::ptr_eq(&self.doc, &doc) {
+            return;
+        }
+        self.doc = doc;
+        self.expire_names();
     }
     /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current
     /// layout no longer exists, follow it to its other name when it was renamed (same tab order,
@@ -135,6 +180,12 @@ impl DocState {
             cadcraft_doc::EntityKind::Viewport(v) if v.height > 1e-12 && v.view_height > 1e-12 => Some((h, v)),
             _ => None,
         }
+    }
+    /// The annotation scale model space is edited at in the active MSPACE viewport: the
+    /// viewport's scale (drawing units per paper unit, as the renderer draws it there); `None`
+    /// outside one (the current annotation scale applies).
+    pub fn anno_view(&self) -> Option<f64> {
+        self.active_viewport().map(|(_, v)| v.view_height / v.height).filter(|f| f.is_finite() && *f > 0.0)
     }
     /// The layers frozen in the active MSPACE viewport (VPLAYER, "VP Freeze"): that viewport does
     /// not draw their objects, so picks, selections and grips made through it leave them out.
@@ -201,9 +252,9 @@ impl DocState {
         }
     }
     /// Map a requested screen view to the paper view, or (in MSPACE) to the viewport's model view.
-    /// A finite request can still map to a view too large to represent: then nothing changes and
-    /// this returns false.
-    fn store_view(&mut self, v: View) -> bool {
+    /// A finite request can still map to a view too large (or too small, as in a locked viewport at a
+    /// large scale) to represent: then nothing changes and this says which.
+    fn store_view(&mut self, v: View) -> Result<(), Refused> {
         if let Some((h, vp)) = self.active_viewport() {
             let pv = self.paper_view();
             let k = v.height / pv.height.max(1e-12);
@@ -212,8 +263,8 @@ impl DocState {
                 let k0 = vp.view_height / vp.height;
                 let pc = vp.model_to_paper(v.center);
                 let paper = View { center: pc, height: v.height / k0, twist: pv.twist };
-                if !usable_view(&paper) {
-                    return false;
+                if let Some(r) = Refused::of(&paper) {
+                    return Err(r);
                 }
                 self.put_paper_view(paper);
             } else {
@@ -221,8 +272,8 @@ impl DocState {
                 let twist = if v.twist.is_finite() { v.twist } else { vp.view_twist() };
                 let center = v.center - ((pv.center - vp.center.xy()) * k).rotate(-twist);
                 let height = vp.height * k;
-                if !usable_view(&View { center, height, twist }) {
-                    return false;
+                if let Some(r) = Refused::of(&View { center, height, twist }) {
+                    return Err(r);
                 }
                 let doc = Arc::make_mut(&mut self.doc);
                 if let Some(store) = doc.space_mut(&self.space.clone()) {
@@ -235,10 +286,10 @@ impl DocState {
                     });
                 }
             }
-            return true;
+            return Ok(());
         }
         self.put_paper_view(v);
-        true
+        Ok(())
     }
     fn put_paper_view(&mut self, v: View) {
         match self.views.iter_mut().find(|(s, _)| *s == self.space) {
@@ -279,20 +330,22 @@ impl DocState {
     /// Set the view, recording view history. Returns false, changing nothing, when the view (or,
     /// in MSPACE, the viewport view it maps to) isn't finite with a positive height.
     pub fn set_view(&mut self, v: View) -> bool {
-        if !usable_view(&v) {
-            return false;
+        self.try_set_view(v).is_ok()
+    }
+    /// [`Self::set_view`], saying why a refused view was refused.
+    pub(crate) fn try_set_view(&mut self, v: View) -> Result<(), Refused> {
+        if let Some(r) = Refused::of(&v) {
+            return Err(r);
         }
         let old = self.view();
-        if !self.store_view(v) {
-            return false;
-        }
+        self.store_view(v)?;
         if old != v {
             self.view_history.push(old);
             if self.view_history.len() > 50 {
                 self.view_history.remove(0);
             }
         }
-        true
+        Ok(())
     }
     /// The active MSPACE viewport when ZOOM works on its own view, as in AutoCAD: extents and
     /// windows fit the viewport, and zooms keep its centre. A locked viewport keeps its scale, so
@@ -313,6 +366,11 @@ impl DocState {
     }
     /// Set the view ZOOM works on (see [`Self::zoom_frame`]), recording view history.
     pub fn set_zoom_frame(&mut self, f: View) {
+        let _ = self.try_zoom_frame(f);
+    }
+    /// [`Self::set_zoom_frame`], saying why a refused view was refused and nothing changed (see
+    /// [`Self::set_view`]).
+    pub(crate) fn try_zoom_frame(&mut self, f: View) -> Result<(), Refused> {
         let v = match self.zoom_viewport() {
             // The screen view that `store_view` maps to this model view of the viewport.
             Some(vp) => {
@@ -324,13 +382,13 @@ impl DocState {
             }
             None => f,
         };
-        self.set_view(v);
+        self.try_set_view(v)
     }
     /// Set without recording view history (realtime pan/zoom frames).
     pub fn set_view_quiet(&mut self, v: View) {
         if !usable_view(&v) {
             return;
         }
-        self.store_view(v);
+        let _ = self.store_view(v);
     }
 }

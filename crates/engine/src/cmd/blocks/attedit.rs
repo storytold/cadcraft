@@ -3,7 +3,8 @@
 //! time or by replacing a string in all of them. Attribute tags match in any case, as in AutoCAD.
 
 use cadcraft_doc::color::Color;
-use cadcraft_doc::{AttribProps, Common, EntityKind, HAlign, Handle, Text, VAlign};
+use cadcraft_doc::{Attrib, AttribProps, Common, Drawing, EntityKind, HAlign, Handle, Text, VAlign};
+use cadcraft_geom::Vec3;
 use serde_json::{Map, Value, json};
 
 use crate::cmd::curves::KW;
@@ -19,7 +20,7 @@ pub(super) fn attedit_spec() -> CommandSpec {
     CommandSpec::new("attedit", "Single...", run)
         .menu(&["Modify", "Object", "Attribute", "Single..."])
         .alias(&["ate", "eattedit"])
-        .params("{handle, values: {TAG: value} (tags in any case)} → {changed, unknownTags?}")
+        .params("{handle, values?: {TAG: value} (tags in any case; every attribute with the tag), at?: {index: value} (one attribute, by its place in the reference, for repeated tags); constant attributes are left alone} → {changed, unknownTags?, constantTags?}")
         .interactive(|_| Ok(Box::new(AtteditM::default())))
 }
 
@@ -27,14 +28,18 @@ pub(super) fn dash_attedit_spec() -> CommandSpec {
     CommandSpec::new("-attedit", "Global", run_global)
         .menu(&["Modify", "Object", "Attribute", "Global"])
         .alias(&["-ate", "atte"])
-        .params("{find, replace?, block?, tag?, value? (wildcard specifications, default *), handles? (default: every block reference in the current space)} → {changed}")
+        .params("{find, replace?, block?, tag?, value? (wildcard specifications, default *), handles? (default: every block reference in the current space); references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out} → {changed, locked, outside}")
         .interactive(|_| Ok(Box::new(DashAtteditM::default())))
 }
 
 /// The value `values` gives for `tag`, matching the tag in any case. Numbers and booleans count
 /// as their text.
 pub(super) fn value_for(values: &Map<String, Value>, tag: &str) -> Option<String> {
-    let v = values.get(tag).or_else(|| values.iter().find(|(k, _)| k.eq_ignore_ascii_case(tag)).map(|(_, v)| v))?;
+    text_of(values.get(tag).or_else(|| values.iter().find(|(k, _)| k.eq_ignore_ascii_case(tag)).map(|(_, v)| v))?)
+}
+
+/// A value given for an attribute as its text (numbers and booleans count as their text).
+fn text_of(v: &Value) -> Option<String> {
     match v {
         Value::String(t) => Some(t.clone()),
         Value::Number(n) => Some(n.to_string()),
@@ -62,18 +67,103 @@ pub(super) fn with_unknown_tags(s: &Session, h: Handle, values: &Map<String, Val
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let h = targets(s, p)?.first().copied().ok_or_else(|| bad("attedit", "`handle` is required"))?;
     let vals = p.get("values").and_then(Value::as_object).cloned().unwrap_or_default();
+    let Some(EntityKind::Insert(ins)) = s.doc()?.entity(h).map(|e| &e.kind) else {
+        return Err(bad("attedit", format!("{} is not a block reference", h.hex())));
+    };
+    if super::super::curves::is_locked(s, h) {
+        return Err(bad("attedit", "the reference is on a locked layer"));
+    }
+    // Values by place (`at`): one attribute each, where a tag repeats (a DXF reference may carry
+    // two attributes with one tag; `values` changes both).
+    let mut at: Vec<(usize, String)> = Vec::new();
+    if let Some(m) = p.get("at").filter(|v| !v.is_null()) {
+        let m = m.as_object().ok_or_else(|| bad("attedit", "`at` must be an object of {index: value}"))?;
+        for (k, v) in m {
+            let i = k
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|i| *i < ins.attribs.len())
+                .ok_or_else(|| bad("attedit", format!("`at`: {k} is not the index of one of the reference's attributes")))?;
+            at.push((i, text_of(v).ok_or_else(|| bad("attedit", format!("`at`: the value for {k} must be text")))?));
+        }
+    }
+    let given = |i: usize, tag: &str| at.iter().find(|(j, _)| *j == i).map(|(_, v)| v.clone()).or_else(|| value_for(&vals, tag));
+    // Constant attributes keep their definition's value.
+    let constant: Vec<String> =
+        ins.attribs.iter().enumerate().filter(|(i, a)| a.constant && given(*i, &a.tag).is_some()).map(|(_, a)| a.tag.clone()).collect();
+    if let Some((_, a)) = ins.attribs.iter().enumerate().find(|(i, a)| given(*i, &a.tag).is_some_and(|v| v.len() > MAX_VALUE)) {
+        return Err(bad("attedit", format!("the value for {} is longer than {MAX_VALUE} bytes", a.tag)));
+    }
     let mut n = 0;
     s.doc_mut()?.modify_entity(h, |e| {
         if let EntityKind::Insert(i) = &mut e.kind {
-            for a in &mut i.attribs {
-                if let Some(v) = value_for(&vals, &a.tag) {
+            for (j, a) in i.attribs.iter_mut().enumerate().filter(|(_, a)| !a.constant) {
+                if let Some(v) = given(j, &a.tag) {
                     set_value(&mut a.text, v);
                     n += 1;
                 }
             }
         }
     })?;
-    Ok(with_unknown_tags(s, h, &vals, json!({ "changed": n })))
+    let mut r = with_unknown_tags(s, h, &vals, json!({ "changed": n }));
+    if !constant.is_empty()
+        && let Some(o) = r.as_object_mut()
+    {
+        o.insert("constantTags".into(), json!(constant));
+    }
+    Ok(r)
+}
+
+/// One attribute of a block reference, as the Properties palette and the Edit Attributes dialog
+/// list it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AttributeRow {
+    pub tag: String,
+    /// The definition's prompt (the tag when it has none).
+    pub prompt: String,
+    pub value: String,
+    /// Where the attribute's text is inserted: two attributes can share a tag and a value, and a
+    /// reorder of the block's definitions moves them.
+    pub at: Vec3,
+    /// Not constant: the value can be changed.
+    pub editable: bool,
+    pub invisible: bool,
+    /// A multiline attribute: its value may hold line breaks.
+    pub multiline: bool,
+    /// The whole stored attribute this row was made from. The fields above are what a list shows;
+    /// this is what a pending edit is bound to, so a row is stale when any stored property differs
+    /// (text height, rotation, alignment point, justification, style, its own layer/colour/
+    /// linetype/lineweight overrides, its modes, …) and not only when the shown ones do.
+    pub record: Attrib,
+}
+
+/// The attributes of block reference `h`, in order (empty for other objects). The prompt comes
+/// from the attribute, else from its definition in the reference's block.
+pub fn attributes(d: &cadcraft_doc::Drawing, h: Handle) -> Vec<AttributeRow> {
+    let Some(EntityKind::Insert(ins)) = d.entity(h).map(|e| &e.kind) else { return Vec::new() };
+    let block = d.block(&ins.block);
+    let def_prompt = |tag: &str| {
+        block.and_then(|b| {
+            b.entities.iter().find_map(|e| match &e.kind {
+                EntityKind::AttDef(ad) if ad.tag.eq_ignore_ascii_case(tag) && !ad.prompt.is_empty() => Some(ad.prompt.clone()),
+                _ => None,
+            })
+        })
+    };
+    ins.attribs
+        .iter()
+        .map(|a| AttributeRow {
+            tag: a.tag.clone(),
+            prompt: if a.prompt.is_empty() { def_prompt(&a.tag).unwrap_or_else(|| a.tag.clone()) } else { a.prompt.clone() },
+            value: a.text.value.clone(),
+            at: a.text.insert,
+            editable: !a.constant,
+            invisible: a.invisible,
+            multiline: a.multiline.is_some(),
+            record: a.clone(),
+        })
+        .collect()
 }
 
 /// A block name, tag or value specification: comma-separated wildcard patterns, any case. For
@@ -96,24 +186,82 @@ impl Default for Specs {
     }
 }
 
+/// Why a block reference can't be changed, as `properties.set` leaves objects out: while a
+/// reference is edited in place (REFEDIT), it is not in the working set; else its layer is locked.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Barred {
+    Outside,
+    Locked,
+}
+
+fn barred(d: &Drawing, h: Handle) -> Option<Barred> {
+    if super::refedit::locked(d, h) {
+        Some(Barred::Outside)
+    } else if d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked) {
+        Some(Barred::Locked)
+    } else {
+        None
+    }
+}
+
+/// How many references with a matching attribute were left out, for each reason.
+#[derive(Debug, Default, PartialEq)]
+struct LeftOut {
+    locked: usize,
+    outside: usize,
+}
+
+impl LeftOut {
+    /// What the command line says about the references left out, in the words `properties.set`
+    /// uses.
+    fn notes(&self) -> impl Iterator<Item = String> {
+        let say = |n: usize, why: &str| match n {
+            0 => None,
+            1 => Some(format!("1 object was {why}.")),
+            n => Some(format!("{n} objects were {why}.")),
+        };
+        [say(self.locked, "on a locked layer"), say(self.outside, "not in the working set")].into_iter().flatten()
+    }
+}
+
 /// The attributes of block references `hs` that match `specs`, as (block reference, attribute
-/// index). Invisible attributes count only with `invisible` (or while ATTMODE shows them).
-fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<Vec<(Handle, usize)>> {
+/// index), and how many references with a matching attribute were left out. A reference given more
+/// than once is taken once. Invisible attributes count only with `invisible` (or while ATTMODE
+/// shows them).
+fn matching(s: &Session, hs: &[Handle], specs: &Specs, invisible: bool) -> Result<(Vec<(Handle, usize)>, LeftOut)> {
     let d = s.doc()?;
     let invisible = invisible || d.header.i64("ATTMODE", 1) == 2;
     let mut out = Vec::new();
-    for h in hs {
+    let mut left = LeftOut::default();
+    let mut seen = std::collections::HashSet::new();
+    for h in hs.iter().filter(|h| seen.insert(**h)) {
         let Some(EntityKind::Insert(ins)) = d.entity(*h).map(|e| &e.kind) else { continue };
         if !spec_matches(&specs.block, &ins.block) {
             continue;
         }
-        for (k, a) in ins.attribs.iter().enumerate() {
-            if !a.constant && (invisible || !a.invisible) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value) {
-                out.push((*h, k));
-            }
+        let found = ins.attribs.iter().enumerate().filter(|(_, a)| {
+            !a.constant && (invisible || !a.invisible) && spec_matches(&specs.tag, &a.tag) && spec_matches(&specs.value, &a.text.value)
+        });
+        match barred(d, *h) {
+            Some(Barred::Outside) => left.outside += usize::from(found.count() > 0),
+            Some(Barred::Locked) => left.locked += usize::from(found.count() > 0),
+            None => out.extend(found.map(|(k, _)| (*h, k))),
         }
     }
-    Ok(out)
+    Ok((out, left))
+}
+
+/// Refuse to change block reference `h` when it can no longer be changed: it was erased, or, since
+/// it was chosen, its layer was locked or a reference edit in place left it out of the working set.
+fn editable(s: &Session, h: Handle) -> Result<()> {
+    let d = s.doc()?;
+    let why = match (d.entity(h), barred(d, h)) {
+        (None, _) => "the reference was erased",
+        (Some(_), Some(Barred::Outside)) => "the reference is not in the working set",
+        (Some(_), Some(Barred::Locked)) => "the reference is on a locked layer",
+        (Some(_), None) => return Ok(()),
+    };
+    Err(EngineError::Other(why.into()))
 }
 
 /// Every object in the current space.
@@ -153,8 +301,50 @@ fn set_value(text: &mut Text, value: String) {
     }
 }
 
+/// Move `text` so the point it is placed by lands on `to`: the alignment point of justified text,
+/// else the insertion point. Both points move by the same offset, so aligned and fit text keep the
+/// baseline between them.
+fn move_text(text: &mut Text, to: cadcraft_geom::Vec2) {
+    let anchor = match text.align_pt {
+        Some(ap) if !matches!((text.halign, text.valign), (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _)) => ap,
+        _ => text.insert,
+    };
+    let d = Vec3::new(to.x - anchor.x, to.y - anchor.y, 0.0);
+    text.insert = text.insert + d;
+    text.align_pt = text.align_pt.map(|ap| ap + d);
+}
+
+/// Move attribute `a` so the point it is placed by lands on `to`. A multiline attribute is drawn
+/// as its multiline text: that text's insertion point lands on `to`, and the single-line text
+/// moves with it.
+fn move_attrib(a: &mut cadcraft_doc::Attrib, to: cadcraft_geom::Vec2) {
+    match &mut a.multiline {
+        Some(m) => {
+            let d = Vec3::new(to.x - m.mtext.insert.x, to.y - m.mtext.insert.y, 0.0);
+            m.mtext.insert = m.mtext.insert + d;
+            a.text.insert = a.text.insert + d;
+            a.text.align_pt = a.text.align_pt.map(|ap| ap + d);
+        }
+        None => move_text(&mut a.text, to),
+    }
+}
+
+/// Turn `text` to angle `ang` (radians). Aligned and fit text is drawn along its baseline from
+/// the insertion point to the alignment point, so that baseline turns about the insertion point,
+/// its length kept.
+fn turn_text(text: &mut Text, ang: f64) {
+    text.rotation = ang;
+    if matches!(text.halign, HAlign::Aligned | HAlign::Fit)
+        && let Some(ap) = text.align_pt
+    {
+        let to = text.insert.xy() + cadcraft_geom::Vec2::from_angle(ang) * ap.xy().dist(text.insert.xy());
+        text.align_pt = Some(to.to3(ap.z));
+    }
+}
+
 /// Change the properties set on attribute `k` of block reference `h`.
 fn set_props(s: &mut Session, (h, k): (Handle, usize), f: impl FnOnce(&mut AttribProps)) -> Result<()> {
+    editable(s, h)?;
     s.doc_mut()?.modify_entity(h, |e| {
         if let EntityKind::Insert(ins) = &mut e.kind
             && let Some(a) = ins.attribs.get_mut(k)
@@ -165,8 +355,21 @@ fn set_props(s: &mut Session, (h, k): (Handle, usize), f: impl FnOnce(&mut Attri
     Ok(())
 }
 
+/// Modify the attribute `k` of block reference `h`.
+fn modify_attrib(s: &mut Session, (h, k): (Handle, usize), f: impl FnOnce(&mut cadcraft_doc::Attrib)) -> Result<()> {
+    editable(s, h)?;
+    s.doc_mut()?.modify_entity(h, |e| {
+        if let EntityKind::Insert(ins) = &mut e.kind
+            && let Some(a) = ins.attribs.get_mut(k)
+        {
+            f(a);
+        }
+    })?;
+    Ok(())
+}
+
 /// The layer and colour attribute `k` of block reference `h` is drawn with: its own, else its
-/// definition's (layer 0 is the reference's layer).
+/// definition's (layer 0 from the definition is the reference's layer).
 fn current_props(s: &Session, (h, k): (Handle, usize)) -> Option<(String, Color)> {
     let d = s.doc().ok()?;
     let e = d.entity(h)?;
@@ -176,8 +379,34 @@ fn current_props(s: &Session, (h, k): (Handle, usize)) -> Option<(String, Color)
         .block(&ins.block)
         .and_then(|b| b.entities.iter().find(|be| matches!(&be.kind, EntityKind::AttDef(ad) if ad.tag.eq_ignore_ascii_case(&a.tag))));
     let c = a.props.over(&def.map(|de| de.common.clone()).unwrap_or_else(Common::default));
-    let layer = if c.layer == "0" { e.common.layer.clone() } else { c.layer };
+    let layer = if a.props.layer.is_none() && c.layer == "0" { e.common.layer.clone() } else { c.layer };
     Some((layer, c.color))
+}
+
+/// The current text properties of attribute `k` of block reference `h`: a multiline attribute's
+/// height, rotation and style are its multiline text's, which is what is drawn.
+fn current_text(s: &Session, (h, k): (Handle, usize)) -> Option<cadcraft_doc::Text> {
+    let d = s.doc().ok()?;
+    let e = d.entity(h)?;
+    let EntityKind::Insert(ins) = &e.kind else { return None };
+    let a = ins.attribs.get(k)?;
+    let mut t = a.text.clone();
+    if let Some(m) = &a.multiline {
+        t.height = m.mtext.height;
+        t.rotation = m.mtext.rotation;
+        t.style.clone_from(&m.mtext.style);
+    }
+    Some(t)
+}
+
+/// The point attribute `k` of block reference `h` is placed by, which a picked height or angle is
+/// measured from: a multiline attribute's multiline text insertion point, else the text's
+/// alignment point when justified, else its insertion point.
+fn placement_point(s: &Session, (h, k): (Handle, usize)) -> Option<cadcraft_geom::Vec2> {
+    let d = s.doc().ok()?;
+    let EntityKind::Insert(ins) = &d.entity(h)?.kind else { return None };
+    let a = ins.attribs.get(k)?;
+    Some(a.multiline.as_ref().map_or_else(|| a.text.justify_point(), |m| m.mtext.insert.xy()))
 }
 
 /// Replace every `find` in `value` with `with`, unless the result would be too long.
@@ -190,8 +419,13 @@ fn replaced(value: &str, find: &str, with: &str) -> Option<String> {
     (len <= MAX_VALUE).then(|| value.replace(find, with))
 }
 
-/// Replace `find` with `with` in the given attributes; returns how many changed.
+/// Replace `find` with `with` in the given attributes; returns how many changed. Every reference is
+/// checked before the first write, so a refused replacement changes nothing and can be retried
+/// without applying it twice: once each reference exists, a write can't fail.
 fn replace_all(s: &mut Session, items: &[(Handle, usize)], find: &str, with: &str) -> Result<usize> {
+    for (h, _) in items {
+        editable(s, *h)?;
+    }
     let mut n = 0;
     for it in items {
         if edit(s, *it, |v| replaced(v, find, with))? {
@@ -207,9 +441,9 @@ fn run_global(s: &mut Session, p: &Value) -> Result<Value> {
     let spec = |k| str_param(p, k).unwrap_or("*").to_string();
     let specs = Specs { block: spec("block"), tag: spec("tag"), value: spec("value") };
     let hs = if p.get("handles").is_some() || p.get("handle").is_some() { targets(s, p)? } else { all_in_space(s)? };
-    let items = matching(s, &hs, &specs, true)?;
+    let (items, left) = matching(s, &hs, &specs, true)?;
     let (find, with) = (find.to_string(), with.to_string());
-    Ok(json!({ "changed": replace_all(s, &items, &find, &with)? }))
+    Ok(json!({ "changed": replace_all(s, &items, &find, &with)?, "locked": left.locked, "outside": left.outside }))
 }
 
 // ---------------- ATTEDIT / EATTEDIT ----------------
@@ -246,6 +480,14 @@ impl AtteditM {
 impl Interactive for AtteditM {
     fn name(&self) -> &'static str {
         "ATTEDIT"
+    }
+    /// A selected block reference is taken at once (Edit Attributes from the shortcut menu).
+    fn begin(&mut self, s: &mut Session) -> Result<Step> {
+        let pre = s.selection();
+        if s.settings.pickfirst && !pre.is_empty() && self.pick(s, &pre).is_ok() {
+            s.set_selection(Vec::new());
+        }
+        Ok(Step::Continue)
     }
     fn prompt(&self, _s: &Session) -> Prompt {
         match self.attribs.get(self.values.len()) {
@@ -292,6 +534,10 @@ enum Stage {
     Select,
     /// One at a time: what to do with the current attribute.
     Option,
+    Position,
+    Height,
+    Angle,
+    Style,
     ValueKind,
     NewValue,
     Layer,
@@ -331,8 +577,12 @@ impl DashAtteditM {
     }
     /// The attributes are chosen: start editing them.
     fn chosen(&mut self, s: &mut Session, hs: &[Handle]) -> Result<Step> {
-        self.items = matching(s, hs, &self.specs, !self.visible_only && !self.one_at_a_time)?;
+        let (items, left) = matching(s, hs, &self.specs, !self.visible_only && !self.one_at_a_time)?;
+        self.items = items;
         s.set_selection(Vec::new());
+        for note in left.notes() {
+            s.echo(note);
+        }
         let n = self.items.len();
         s.echo(format!("{n} attribute{} selected.", if n == 1 { "" } else { "s" }));
         if n == 0 {
@@ -365,6 +615,7 @@ impl Interactive for DashAtteditM {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         let cur = self.items.get(self.cur).and_then(|it| current_props(s, *it));
+        let cur_text = self.items.get(self.cur).and_then(|it| current_text(s, *it));
         match self.stage {
             Stage::OneAtATime => Prompt::new("Edit attributes one at a time?", KW).kw(&["Yes", "No"]).default("Y"),
             Stage::VisibleOnly => Prompt::new("Edit only attributes visible on screen?", KW).kw(&["Yes", "No"]).default("Y"),
@@ -372,7 +623,31 @@ impl Interactive for DashAtteditM {
             Stage::TagSpec => Prompt::new("Enter attribute tag specification", Accept::TEXT).default("*"),
             Stage::ValueSpec => Prompt::new("Enter attribute value specification", Accept::TEXT).default("*"),
             Stage::Select => Prompt::new("Select attributes", Accept::SELECT),
-            Stage::Option => Prompt::new("Enter an option", KW).kw(&["Value", "Layer", "Color", "Next"]).default("N"),
+            Stage::Option => {
+                Prompt::new("Enter an option", KW).kw(&["Value", "Position", "Height", "Angle", "Style", "Layer", "Color", "Next"]).default("N")
+            }
+            Stage::Position => Prompt::new("Enter new text insertion point", Accept::POINT),
+            Stage::Height => {
+                let p = Prompt::new("Enter new text height", Accept::POINT_OR_NUMBER);
+                match cur_text {
+                    Some(t) => p.default(format!("{:.4}", t.height)),
+                    None => p,
+                }
+            }
+            Stage::Angle => {
+                let p = Prompt::new("Enter new text rotation angle", Accept::POINT_OR_NUMBER);
+                match cur_text {
+                    Some(t) => p.default(format!("{:.4}", t.rotation.to_degrees())),
+                    None => p,
+                }
+            }
+            Stage::Style => {
+                let p = Prompt::new("Enter new text style", Accept::TEXT);
+                match cur_text {
+                    Some(t) => p.default(t.style),
+                    None => p,
+                }
+            }
             Stage::ValueKind => Prompt::new("Enter type of value modification", KW).kw(&["Change", "Replace"]).default("R"),
             Stage::NewValue => Prompt::new("Enter new attribute value", Accept::TEXT),
             Stage::Layer => {
@@ -446,6 +721,10 @@ impl Interactive for DashAtteditM {
             }
             Stage::Option => match &i {
                 Input::Keyword(k) if k == "Value" => self.stage = Stage::ValueKind,
+                Input::Keyword(k) if k == "Position" => self.stage = Stage::Position,
+                Input::Keyword(k) if k == "Height" => self.stage = Stage::Height,
+                Input::Keyword(k) if k == "Angle" => self.stage = Stage::Angle,
+                Input::Keyword(k) if k == "Style" => self.stage = Stage::Style,
                 Input::Keyword(k) if k == "Layer" => self.stage = Stage::Layer,
                 Input::Keyword(k) if k == "Color" => self.stage = Stage::Color,
                 Input::Keyword(_) | Input::Enter => {
@@ -457,14 +736,114 @@ impl Interactive for DashAtteditM {
                 }
                 Input::Text(t) => {
                     let tl = t.trim().to_ascii_lowercase();
-                    let later = ["Position", "Height", "Angle", "Style"];
-                    return match later.iter().find(|k| !tl.is_empty() && k.to_ascii_lowercase().starts_with(&tl)) {
-                        Some(k) => Err(EngineError::Other(format!("{k} is not available yet."))),
-                        None => Err(invalid_keyword()),
-                    };
+                    let opts = ["Value", "Position", "Height", "Angle", "Style", "Layer", "Color", "Next"];
+                    match opts.iter().find(|k| !tl.is_empty() && k.to_ascii_lowercase().starts_with(&tl)) {
+                        Some(&"Value") => self.stage = Stage::ValueKind,
+                        Some(&"Position") => self.stage = Stage::Position,
+                        Some(&"Height") => self.stage = Stage::Height,
+                        Some(&"Angle") => self.stage = Stage::Angle,
+                        Some(&"Style") => self.stage = Stage::Style,
+                        Some(&"Layer") => self.stage = Stage::Layer,
+                        Some(&"Color") => self.stage = Stage::Color,
+                        Some(&"Next") => {
+                            self.cur += 1;
+                            if self.cur >= self.items.len() {
+                                return Ok(Step::Done);
+                            }
+                            self.show_current(s);
+                        }
+                        _ => return Err(invalid_keyword()),
+                    }
                 }
                 _ => {}
             },
+            Stage::Position => {
+                let p = match i {
+                    Input::Point(p) => p,
+                    Input::Enter => {
+                        self.stage = Stage::Option;
+                        return Ok(Step::Continue);
+                    }
+                    _ => return Ok(Step::Continue),
+                };
+                if let Some(it) = self.items.get(self.cur).copied() {
+                    modify_attrib(s, it, |a| move_attrib(a, p))?;
+                }
+                self.stage = Stage::Option;
+            }
+            Stage::Height => {
+                let h = match &i {
+                    Input::Point(p) => {
+                        let cur_pt = self.items.get(self.cur).and_then(|it| placement_point(s, *it));
+                        match cur_pt {
+                            Some(base) => base.dist(*p).max(1e-9),
+                            None => p.len().max(1e-9),
+                        }
+                    }
+                    Input::Text(t) if !t.trim().is_empty() => crate::units::parse_distance(t.trim())
+                        .filter(|v| *v > 0.0)
+                        .ok_or_else(|| EngineError::Other("Requires a positive number.".into()))?,
+                    Input::Enter => {
+                        self.stage = Stage::Option;
+                        return Ok(Step::Continue);
+                    }
+                    _ => return Ok(Step::Continue),
+                };
+                if let Some(it) = self.items.get(self.cur).copied() {
+                    modify_attrib(s, it, |a| {
+                        a.text.height = h;
+                        if let Some(m) = &mut a.multiline {
+                            m.mtext.height = h;
+                        }
+                    })?;
+                }
+                self.stage = Stage::Option;
+            }
+            Stage::Angle => {
+                let ang = match &i {
+                    Input::Point(p) => {
+                        let cur_pt = self.items.get(self.cur).and_then(|it| placement_point(s, *it));
+                        match cur_pt {
+                            Some(base) => base.angle_to(*p),
+                            None => p.y.atan2(p.x),
+                        }
+                    }
+                    Input::Text(t) if !t.trim().is_empty() => {
+                        s.angle_settings().direction(t.trim()).ok_or_else(|| EngineError::Other("Requires an angle.".into()))?
+                    }
+                    Input::Enter => {
+                        self.stage = Stage::Option;
+                        return Ok(Step::Continue);
+                    }
+                    _ => return Ok(Step::Continue),
+                };
+                if let Some(it) = self.items.get(self.cur).copied() {
+                    modify_attrib(s, it, |a| {
+                        turn_text(&mut a.text, ang);
+                        if let Some(m) = &mut a.multiline {
+                            m.mtext.rotation = ang;
+                        }
+                    })?;
+                }
+                self.stage = Stage::Option;
+            }
+            Stage::Style => {
+                let Some(t) = text else { return Ok(Step::Continue) };
+                let t = t.trim();
+                if !t.is_empty() {
+                    let st =
+                        s.doc()?.text_style(t).map(|st| st.name.clone()).ok_or_else(|| EngineError::Other(format!("Cannot find style \"{t}\".")))?;
+                    if let Some(it) = self.items.get(self.cur).copied() {
+                        modify_attrib(s, it, |a| {
+                            if let Some(m) = &mut a.multiline {
+                                m.mtext.style.clone_from(&st);
+                            }
+                            a.text.style = st;
+                        })?;
+                    }
+                }
+                self.stage = Stage::Option;
+            }
             Stage::ValueKind => match &i {
                 Input::Keyword(k) if k == "Change" => self.stage = Stage::Find,
                 Input::Keyword(_) | Input::Enter => self.stage = Stage::NewValue,
@@ -473,6 +852,7 @@ impl Interactive for DashAtteditM {
             Stage::NewValue => {
                 let Some(v) = text else { return Ok(Step::Continue) };
                 if let Some(it) = self.items.get(self.cur).copied() {
+                    editable(s, it.0)?;
                     edit(s, it, |_| Some(v))?;
                 }
                 self.show_current(s);
@@ -522,7 +902,9 @@ impl Interactive for DashAtteditM {
             },
             Stage::Replace => {
                 let Some(with) = text else { return Ok(Step::Continue) };
-                let find = std::mem::take(&mut self.find);
+                // Kept until the replacement is made: a refused one (a reference locked or erased since it
+                // was chosen) changes nothing and can be retried.
+                let find = self.find.clone();
                 if self.one_at_a_time {
                     let items: Vec<(Handle, usize)> = self.items.get(self.cur).copied().into_iter().collect();
                     replace_all(s, &items, &find, &with)?;
