@@ -235,3 +235,26 @@ fn shift_click_and_shift_drag_subtract_on_canvas() {
     drag_with_mods(&mut h, Vec2::new(70.0, 20.0), Vec2::new(90.0, 80.0), Modifiers::SHIFT, Modifiers::SHIFT, 30);
     assert_eq!(h.state().session.selection(), vec![ids[0]], "MOVE Shift+drag subtracts ids[1]");
 }
+
+#[test]
+fn same_frame_shift_change_does_not_taint_prior_unmodified_press_or_drag() {
+    let mut h = select_harness();
+    let (ids, at) = (handles(&h), screen(&h, Vec2::new(25.0, 50.0)));
+    let btn = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([Event::ModifiersChanged(Modifiers::SHIFT), Event::PointerMoved(at), btn(at, true)]);
+    h.run_steps(1);
+    assert_eq!(h.state().session.selection(), vec![ids[0]], "unmodified press keeps its own modifiers");
+    h.input_mut().events.extend([btn(at, false), Event::ModifiersChanged(Modifiers::NONE)]);
+    h.run_steps(1);
+
+    let (d, u) = (screen(&h, Vec2::new(70.0, 20.0)), screen(&h, Vec2::new(90.0, 80.0)));
+    button(&mut h, d, true);
+    h.run_steps(1);
+    for i in 1..=30 {
+        h.event(Event::PointerMoved(d + (u - d) * (i as f32 / 30.0)));
+        h.run_steps(1);
+    }
+    h.input_mut().events.extend([Event::PointerMoved(u), btn(u, false), Event::ModifiersChanged(Modifiers::SHIFT)]);
+    h.run_steps(1);
+    assert_eq!(h.state().session.selection(), ids, "earlier unmodified drag stays unmodified");
+}

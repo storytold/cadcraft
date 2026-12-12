@@ -91,9 +91,14 @@ impl Session {
         }
     }
 
-    /// One token typed while a command runs.
+    /// One token typed while a command runs. Keyboard Shift (e.g. typing `ALL` or `@10,10`) is
+    /// not a pointer Shift-removal or Shift-trim/extend modifier.
     pub(crate) fn typed(&mut self, t: &str) -> Result<()> {
-        self.typed_token(t, true)
+        let prev_shift = self.shift_down;
+        self.shift_down = false;
+        let result = self.typed_token(t, true);
+        self.shift_down = prev_shift;
+        result
     }
 
     /// One token typed while a command runs; `lisp` evaluates a LISP expression first. The value

@@ -95,8 +95,8 @@ impl SelectPhase {
             }
             Input::Text(t) | Input::Keyword(t) => {
                 match t.trim().to_ascii_lowercase().as_str() {
-                    "r" | "remove" => self.removing = true,
-                    "a" | "add" => self.removing = false,
+                    "r" | "remove" if !self.single => self.removing = true,
+                    "a" | "add" if !self.single => self.removing = false,
                     // Undo: take back the last selection that changed the set.
                     "u" | "undo" => {
                         match self.history.pop() {

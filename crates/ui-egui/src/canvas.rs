@@ -888,7 +888,6 @@ struct PressContext {
     xf: Xf,
     inside: bool,
     middle_down: bool,
-    mods: egui::Modifiers,
     /// Whether a press on a grip clicks it when the button comes up. Not on the second click of a
     /// double-click with no command running: that one opened the Hatch Edit dialog or did nothing,
     /// and must not also start a grip edit.
@@ -904,13 +903,12 @@ struct PressContext {
 /// Presses while ZOOM Realtime runs are left to the clicks in [`show`]. Returns whether a press
 /// handled here was released this frame (its click must not count again).
 fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bool {
-    let PressContext { rect, xf, inside, middle_down, mods, grip_clicks } = *context;
+    let PressContext { rect, xf, inside, middle_down, grip_clicks } = *context;
     let (steps, now, primary_down) = ui.input(|i| (press::steps(&i.events), i.time, i.pointer.primary_down()));
     let mut click_used = false;
     for step in steps {
         match step {
             press::Step::Down(pos, m) => {
-                let m = egui::Modifiers { shift: m.shift || mods.shift, ..m };
                 app.canvas.press = None;
                 if !inside || !rect.contains(pos) || middle_down {
                     continue;
@@ -960,7 +958,7 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 // PICKDRAG off: a window takes two clicks, a drag doesn't close it (#1032).
                 if app.session.settings.pickdrag && p.released_as_drag(pos, now) && p.opened_window && app.session.pending_window.is_some() {
                     let end = xf.to_world(pos);
-                    let shift = up_mods.shift || mods.shift || p.shift;
+                    let shift = up_mods.shift || p.shift;
                     let done = if app.session.prompting() {
                         with_shift(&mut app.session, shift, |s| s.input(Input::Point(end)))
                     } else {
@@ -1115,7 +1113,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     let idle_double = dbl_primary && app.session.running.is_none();
     let grip_clicks = !hatch_dialog && !idle_double;
-    let click_used = handle_presses(app, ui, &PressContext { rect, xf, inside, middle_down, mods, grip_clicks });
+    let click_used = handle_presses(app, ui, &PressContext { rect, xf, inside, middle_down, grip_clicks });
 
     let (raw_world, dyn_frame) = update_canvas_cursor(app, ui, &xf, inside, hover_pos);
 
@@ -1159,10 +1157,11 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
                 app.cmd.clear_entry();
             }
             // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
-            let result = match app.canvas.snap {
-                Some(hit) => app.session.input_snapped(hit),
-                None => app.session.input(Input::Point(p)),
-            };
+            let snap = app.canvas.snap;
+            let result = with_shift(&mut app.session, mods.shift, |s| match snap {
+                Some(hit) => s.input_snapped(hit),
+                None => s.input(Input::Point(p)),
+            });
             if let Err(e) = result {
                 app.session.echo(e.to_string());
             }

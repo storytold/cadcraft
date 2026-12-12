@@ -41,12 +41,14 @@ impl Session {
             let hs = cmd::groups::expand(self, hs);
             let mut sel = if pickadd || shift { self.stored_selection() } else { Vec::new() };
             if shift && pickadd {
-                sel.retain(|h| !hs.contains(h));
+                let hit: std::collections::HashSet<Handle> = hs.into_iter().collect();
+                sel.retain(|h| !hit.contains(h));
             } else if shift {
-                let before = sel.clone();
-                sel.retain(|h| !hs.contains(h));
+                let mut seen: std::collections::HashSet<Handle> = sel.iter().copied().collect();
+                let hit: std::collections::HashSet<Handle> = hs.iter().copied().collect();
+                sel.retain(|h| !hit.contains(h));
                 for h in hs {
-                    if !before.contains(&h) && !sel.contains(&h) {
+                    if seen.insert(h) {
                         sel.push(h);
                     }
                 }
@@ -137,7 +139,7 @@ impl Session {
         if self.running.is_some() {
             let hs = cmd::groups::expand(self, vec![h]);
             let prev_shift = self.shift_down;
-            self.shift_down = shift || prev_shift;
+            self.shift_down = shift;
             let result = self.input(Input::Pick(hs));
             self.shift_down = prev_shift;
             return result;

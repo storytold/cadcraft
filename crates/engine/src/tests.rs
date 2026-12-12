@@ -450,6 +450,37 @@ fn shift_removes_objects_during_select_phase_and_stretch() {
 }
 
 #[test]
+fn shift_removal_handles_mline_vertex_crossings_and_cycled_picks() {
+    let mut s = Session::new();
+    s.execute("mline", &json!({"points": [[0, 0], [10, 0]], "justification": "zero", "scale": 2})).unwrap();
+    let m = s.doc().unwrap().model.handles()[0];
+    let (p1, p2) = (Vec2::new(10.1, 0.1), Vec2::new(9.9, -0.1));
+    s.start("stretch").unwrap();
+    for typed in [false, true] {
+        for removing in [false, true] {
+            s.shift_down = removing;
+            if typed {
+                s.input(Input::Text("c".into())).unwrap();
+            }
+            s.input(Input::Point(p1)).unwrap();
+            s.input(Input::Point(p2)).unwrap();
+            assert_eq!(s.selection(), if removing { vec![] } else { vec![m] });
+        }
+    }
+    s.cancel();
+    s.start("move").unwrap();
+    s.shift_down = true;
+    s.cmdline("ALL").unwrap();
+    assert_eq!((s.selection(), s.shift_down), (vec![m], true));
+    s.shift_down = false;
+    s.pick_cycled(m, true).unwrap();
+    assert!(s.selection().is_empty());
+    s.shift_down = true;
+    s.pick_cycled(m, false).unwrap();
+    assert_eq!((s.selection(), s.shift_down), (vec![m], true));
+}
+
+#[test]
 fn fillet_two_lines() {
     let mut s = Session::new();
     s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();

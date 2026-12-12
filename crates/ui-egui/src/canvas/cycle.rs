@@ -39,7 +39,7 @@ pub(super) fn cycle_click(app: &mut CadApp, xf: &Xf, hover: Option<Pos2>, world:
     }
     if let Some(list) = app.canvas.cycle.take() {
         let Some(h) = hover.and_then(|hp| list.row_at(hp)).filter(|_| picks) else { return picks };
-        if let Err(e) = app.session.pick_cycled(h, list.shift) {
+        if let Err(e) = app.session.pick_cycled(h, list.shift || shift) {
             app.session.echo(e.to_string());
         }
         return true;
