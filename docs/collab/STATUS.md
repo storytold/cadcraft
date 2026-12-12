@@ -601,10 +601,10 @@
   registry.
 - Тесты: `collab` +3 (merge), `engine` +6 (registry), `collab-client` +3
   MockHub (слой с объектами; rename слоя без каскада; join с локальными
-  правками), call sites `ui-egui`. +1055 строк (≤1500).
+  правками), call sites `ui-egui`. +1147 строк (≤1500).
 - Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CRAFT_I18N_DIR=
   /home/markin/build/i18n-9fa32aec`, `CRAFT_FONTS_DIR=…`): `cargo xtask ci` на
-  кодовой голове `fe94429a` — `all 8 steps passed`. `.github` и пин
+  кодовой голове `27b564d2` — `all 8 steps passed`. `.github` и пин
   `craft-live` `bd573ed6` не менялись; #3937 держим `MERGEABLE`.
 
 ## Next session

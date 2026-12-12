@@ -574,7 +574,7 @@ checkpoint вне блокировки и save job кабинета:
    свежий, якоря/constraints/группы следуют; совпавший record становится
    `RecordUpdate`), merged чертёж отдаётся окну, реплика остаётся историей —
    первый тик публикует локальную дельту.
-4. Тесты: `collab` +3 merge, `engine` +6 registry, `collab-client` +3 MockHub
+4. Тесты: `collab` +3 merge, `engine` +7 registry, `collab-client` +3 MockHub
    (слой с объектами; rename слоя без каскада; join с локальными правками),
    `ui-egui` call sites. Гейт `agents`: `cargo xtask ci` — 8/8; `.github` и пин
    `bd573ed6` не менялись.
