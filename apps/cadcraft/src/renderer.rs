@@ -476,15 +476,14 @@ pub(crate) fn run_native(name: &str, options: eframe::NativeOptions, stencil: Sw
     let mut options = Some(options);
     let mut create = Some(create);
     let mut first_failure = None;
-    let mut why = Vec::new();
-    let mut after_refusal = false;
+    let mut history = History::default();
     let mut at = 0;
     while let Some(&attempt) = attempts.get(at) {
         let mut attempt_options = options.take().unwrap_or_else(|| template.clone());
         apply(&mut attempt_options, attempt);
         fault::refuse_adapter(&mut attempt_options, at);
         log::info!("graphics: starting with {attempt} (attempt {} of {})", at + 1, attempts.len());
-        let started = Started { attempt, index: at, why: why.clone() };
+        let started = Started { attempt, index: at, why: history.why.clone() };
         let slot = &mut create;
         let list = &attempts;
         let result = eframe::run_native(
@@ -530,12 +529,7 @@ pub(crate) fn run_native(name: &str, options: eframe::NativeOptions, stencil: Sw
                 Reason::Failed { renderer: attempt, error: error.to_string().lines().next().unwrap_or_default().to_owned() }
             }
         };
-        // The first failure says why the first choice isn't drawing; the log has the others. A
-        // refused software adapter also says what came of the renderer tried in its place.
-        if why.is_empty() || after_refusal {
-            why.push(reason);
-        }
-        after_refusal = refused.is_some();
+        history.add(reason);
         // A refused adapter worked, so its refusal is no error to return if nothing else starts.
         if refused.is_none() {
             first_failure.get_or_insert(error);
@@ -545,13 +539,32 @@ pub(crate) fn run_native(name: &str, options: eframe::NativeOptions, stencil: Sw
     Err(first_failure.unwrap_or_else(|| eframe::Error::AppCreation("no renderer to start the window with".into())))
 }
 
+/// Why the first attempt isn't the one drawing, gathered as [`run_native`] tries them: the first
+/// failure, each refused software adapter, and what came of the renderer tried in its place. The log
+/// has the others.
+#[derive(Default)]
+struct History {
+    why: Vec<Reason>,
+    after_refusal: bool,
+}
+
+impl History {
+    /// Add why the attempt just tried isn't drawing.
+    fn add(&mut self, reason: Reason) {
+        let refusal = matches!(reason, Reason::Software { .. });
+        if self.why.is_empty() || refusal || self.after_refusal {
+            self.why.push(reason);
+        }
+        self.after_refusal = refusal;
+    }
+}
+
 /// The attempt that started the window, handed to the app creator.
 pub(crate) struct Started {
     attempt: Attempt,
     /// Its position in [`attempts`].
     index: usize,
-    /// Why the first attempt isn't the one drawing: the first failure, and what followed each
-    /// refused software adapter.
+    /// Why the first attempt isn't the one drawing ([`History`]).
     why: Vec<Reason>,
 }
 
@@ -889,6 +902,26 @@ mod tests {
         let canvas = status_note("en", drawing, &[refused], Some("pipeline refused")).unwrap();
         assert!(canvas.contains("pipeline refused") && !canvas.contains(&warp.name), "{canvas}");
         assert_eq!(status_note("en", windows[0], &[], None), None);
+    }
+
+    /// The note keeps every refused software adapter, also one refused after another failure:
+    /// DirectX 12 failing with its stencil buffer, then refusing WARP without one, says both when
+    /// OpenGL draws; what came of OpenGL is kept too, and failures past that are left to the log.
+    #[test]
+    fn the_note_keeps_a_software_adapter_refused_after_another_failure() {
+        let windows = attempts(Backends::DX12, BUILT, false, Switch::Default);
+        let attempt = |k: &str| windows.iter().copied().find(|a| key(a) == k).unwrap();
+        let (_, warp) = warp();
+        let stencil = Reason::Failed { renderer: attempt("dx12"), error: "the surface refused the stencil buffer".into() };
+        let refused = refuse_software(&windows, 1, &warp, std::slice::from_ref(&warp)).expect("WARP without a stencil buffer is refused");
+        let mut history = History::default();
+        history.add(stencil.clone());
+        history.add(refused.clone());
+        assert_eq!(history.why, [stencil.clone(), refused.clone()], "OpenGL draws");
+        let opengl = Reason::Failed { renderer: attempt("gl after-software"), error: "the surface refused the stencil buffer".into() };
+        history.add(opengl.clone());
+        history.add(Reason::Failed { renderer: attempt("gl after-software no-stencil"), error: "no adapter".into() });
+        assert_eq!(history.why, [stencil, refused, opengl], "WARP draws");
     }
 
     /// What a start ends on, run through [`attempts`], [`refuse_software`] and [`next`] as
