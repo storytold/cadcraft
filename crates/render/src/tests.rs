@@ -2663,6 +2663,43 @@ fn layout_plot_style_outlines_stop_at_the_list_limits_and_say_so() {
 }
 
 #[test]
+fn a_pen_reaching_into_a_viewport_from_a_line_beside_it_is_drawn() {
+    // Model objects are picked by their bounds against the viewport's box with some slack, before
+    // their plot style pens become outlines. A line beside the viewport, past the slack, is still
+    // drawn where its 2.11 mm outline reaches inside (#3963).
+    let wide = cadcraft_doc::PlotStyleTable::color_dependent("wide.ctb", "", |i| {
+        let (end, join) = (cadcraft_doc::EndStyle::Square, cadcraft_doc::JoinStyle::Miter);
+        (i == 1).then(|| cadcraft_doc::PlotStyle { lineweight: Some(211), end, join, ..Default::default() })
+    });
+    let table = Some(std::sync::Arc::new(wide));
+    let paper = Space::Paper("Layout1".into());
+    // (viewport side, viewport scale, plot scale, the line in the model): the view is centred on
+    // the model's origin, and the slack is 5% of its side there.
+    let cases: [(f64, f64, f64, &[(f64, f64)]); 4] = [
+        // At 1:1, beside a small viewport.
+        (8.0, 1.0, 1.0, &[(-4.0, -4.45), (4.0, -4.45)]),
+        // A reduced plot makes the pen wider on the layout.
+        (50.0, 1.0, 0.01, &[(-25.0, -45.0), (25.0, -45.0)]),
+        // A viewport that shows the model smaller puts the line further off in the model.
+        (8.0, 0.05, 0.1, &[(-80.0, -230.0), (80.0, -230.0)]),
+        // A sharp corner that points at the viewport reaches it with its miter alone.
+        (8.0, 1.0, 1.0, &[(-1.0, -14.0), (0.0, -7.0), (1.0, -14.0)]),
+    ];
+    for (side, scale, plot_scale, line) in cases {
+        let mut d = Drawing::new_metric();
+        let vertices = line.iter().map(|&(x, y)| PolyVertex::new(Vec2::new(x, y))).collect();
+        let pline = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
+        d.add(&Space::Model, Common { color: Color::Index(1), ..Default::default() }, EntityKind::LwPolyline(pline)).unwrap();
+        let mid = Vec2::new(side / 2.0, side / 2.0);
+        d.add(&paper, Common::default(), EntityKind::Viewport(vp(mid, side, side, Vec2::ZERO, side / scale, 2))).unwrap();
+        let opts = Options { plot_style_table: table.clone(), lineweights: true, plot_scale, ..Default::default() };
+        let l = build_plot(&d, &paper, &opts);
+        let outlined = l.prims.iter().any(|p| p.handle == VIEWPORT_CONTENT && p.kind == Kind::Tris && !l.points(p).is_empty());
+        assert!(outlined, "side {side} x {scale} at {plot_scale}: {line:?}");
+    }
+}
+
+#[test]
 fn viewport_outlines_stop_at_the_room_the_layout_has_left() {
     // Viewport contents get their plot style outlines before they are clipped into the layout's
     // list, which already holds the objects drawn before the viewport. Outlines made within the

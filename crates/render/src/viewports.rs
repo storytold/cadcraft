@@ -119,7 +119,12 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     // The model box the area covers (turned, with a twist), with slack: entity bounds are
     // approximate (text, dimensions).
     let mbox = Bounds2::from_points(area.corners().map(|p| vp.paper_to_model(p)));
-    let win = mbox.expand(mbox.width().max(mbox.height()) * 0.05);
+    // A wide line a plot style draws as an outline reaches into the area from outside it: by half
+    // the widest outline, and at a sharp join by the miter limit as far.
+    let mm = unit_mm * b.opts.plot_scale;
+    let outlined = b.styles.is_some_and(|t| t.shapes_lines()) && mm.is_finite() && mm > 0.0;
+    let reach = if outlined { f64::from(pen::MAX_OUTLINE_MM) / 2.0 * pen::MITER_LIMIT / mm / s } else { 0.0 };
+    let win = mbox.expand(mbox.width().max(mbox.height()) * 0.05 + reach);
     // PSLTSCALE on: model-space dashes are scaled so they measure the same on paper as in
     // paper space, whatever the viewport scale.
     let lt_factor = if d.header.i64("PSLTSCALE", 1) != 0 { 1.0 / s } else { 1.0 };
@@ -219,7 +224,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     // out contents and layout objects whose plain lines fit.
     let limits = b.limits();
     let room = limits.points.saturating_sub(b.list.verts.len().saturating_add(b.list.tris.len()));
-    pen::apply_within(&mut sub.list, unit_mm, room);
+    pen::apply_within(&mut sub.list, mm, room);
     b.list.expanded = b.list.expanded.saturating_add(sub.list.expanded);
     b.list.truncated |= sub.list.truncated;
     b.list.undashed = b.list.undashed.saturating_add(sub.list.undashed);

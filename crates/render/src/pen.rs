@@ -41,7 +41,7 @@ impl Pen {
         *self == Pen::default()
     }
     /// End or join styles that change how a wide line is drawn.
-    fn shapes_lines(&self) -> bool {
+    pub(crate) fn shapes_lines(&self) -> bool {
         self.end != EndStyle::Object || self.join != JoinStyle::Object
     }
     /// A fill pattern that replaces a solid fill.
@@ -53,6 +53,10 @@ impl Pen {
 /// Lines up to this width on paper (mm) are drawn as plain strokes: their ends and joins are too
 /// small to see.
 pub const WIDE_MM: f32 = 0.25;
+
+/// An outline is at most this wide on paper (mm), the widest lineweight there is
+/// ([`cadcraft_doc::Lineweight`]): how far a pen reaches around its line is known before it is drawn.
+pub(crate) const MAX_OUTLINE_MM: f32 = 2.11;
 
 /// Repeat distance of the fill patterns on paper (mm).
 pub const PATTERN_MM: f64 = 1.0;
@@ -94,7 +98,7 @@ pub(crate) fn apply_within(list: &mut DisplayList, mm_per_unit: f64, max_points:
         let room = max_points.saturating_sub(list.verts.len().saturating_add(list.tris.len()));
         let out = match p.kind {
             Kind::Polyline if pen.shapes_lines() && p.lw > WIDE_MM => {
-                let hw = f64::from(p.lw) / 2.0 / mm_per_unit;
+                let hw = f64::from(p.lw.min(MAX_OUTLINE_MM)) / 2.0 / mm_per_unit;
                 stroke_within(list.points(&p), hw, pen.end, pen.join, room)
             }
             Kind::Tris if pen.patterned() => {
@@ -447,6 +451,18 @@ mod tests {
             pens: pens.to_vec(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn an_outline_is_no_wider_than_the_widest_lineweight() {
+        // A viewport picks what it shows by how far an outline can reach (#3963).
+        let butt = Pen { end: EndStyle::Butt, ..Default::default() };
+        let mut l = styled([butt, butt, Pen::default(), Pen::default()]);
+        l.prims[0].lw = MAX_OUTLINE_MM;
+        l.prims[1].lw = 5.0;
+        apply(&mut l, 1.0);
+        let (widest, wider) = (area(l.points(&l.prims[0])), area(l.points(&l.prims[1])));
+        assert!(widest > 0.0 && (wider - widest).abs() < 1e-9, "{widest} {wider}");
     }
 
     #[test]
