@@ -625,7 +625,7 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
 #[test]
 fn interface_fonts_cover_every_letter_in_each_catalog() {
     for language in translated() {
-        let extra_font = ["ko", "zh", "ar", "he", "vi", "ka", "ta"].contains(&language.code);
+        let extra_font = ["ko", "zh", "zh-TW", "ar", "he", "vi", "ka", "ta"].contains(&language.code);
         if extra_font && !crate::theme::can_show(language.code) {
             continue;
         }
@@ -770,6 +770,49 @@ fn production_font_chain_covers_latin_and_shortcut_symbols() {
 #[test]
 fn chinese_menus_and_commands_are_fully_translated() {
     assert_eq!(missing_commands_menus_tools_and_snap_labels("zh"), Vec::<String>::new());
+}
+
+#[test]
+fn traditional_chinese_is_fully_translated() {
+    assert_eq!(missing_commands_menus_tools_and_snap_labels("zh-TW"), Vec::<String>::new());
+    assert!(missing_marked_ui_literals("zh-TW").is_empty());
+    assert_eq!(missing_property_labels("zh-TW"), Vec::<String>::new());
+}
+
+#[test]
+fn traditional_chinese_registration_locale_and_counts() {
+    assert!(Preference::for_picker().contains(&Preference::TraditionalChinese));
+    assert_eq!(Preference::parse("zh-TW"), Some(Preference::TraditionalChinese));
+    assert_eq!(Preference::TraditionalChinese.resolve(&[]), "zh-TW");
+    assert_eq!(Preference::Chinese.resolve(&[]), "zh");
+    assert_eq!(locale_language("zh-Hant"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-TW"), Some("zh-TW"));
+    assert_eq!(locale_language("zh_TW.UTF-8"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-HK"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-MO"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-TW-u-nu-hanidec"), Some("zh-TW"));
+    assert_eq!(locale_language("zh-Hans"), Some("zh"));
+    assert_eq!(locale_language("zh-Hans-TW"), Some("zh"));
+    assert_eq!(locale_language("zh-CN"), Some("zh"));
+    assert_eq!(locale_language("zh"), Some("zh"));
+    assert_eq!(Preference::Auto.resolve(&["zh-TW".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-Hant".into()]), "zh-TW");
+    let zh_tw = LANGUAGES.iter().find(|l| l.code == "zh-TW").unwrap();
+    assert_eq!(zh_tw.plural_forms, 2);
+    with_language("zh-TW", || {
+        assert_eq!(count(1, "{n} commit", "{n} commits"), "1 次提交");
+        assert_eq!(count(5, "{n} commit", "{n} commits"), "5 次提交");
+        assert_eq!(count(1, "{n} contributor", "{n} contributors"), "1 位貢獻者");
+        assert_eq!(count(2, "{n} contributor", "{n} contributors"), "2 位貢獻者");
+        assert_eq!(menu("Dimension"), "標註");
+        assert_eq!(menu("Draw"), "繪圖");
+        assert_eq!(menu("Edit"), "編輯");
+        assert_eq!(menu("Modify"), "修改");
+        assert_eq!(menu("View"), "檢視");
+        assert_eq!(t("Dimension"), "標註");
+        assert_eq!(t("Layers"), "圖層");
+        assert_eq!(t("Properties"), "性質");
+    });
 }
 
 /// Bosnian counts: 1, 21 `one`; 2–4, 22–24 (not 12–14) `few`; everything else `other`.
