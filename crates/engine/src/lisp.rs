@@ -732,6 +732,22 @@ impl Session {
         }
     }
 
+    /// Whether the routine waits for text that takes the whole line a script gives it, spaces
+    /// included: `getstring` with its first argument non-nil, or `getfiled` (a file name may have
+    /// spaces) except while it asks whether to replace a file (Yes/No). The same holds for a CAD
+    /// prompt that takes free text. `getstring` without that argument stops at the first space, so
+    /// a script splits its line there as before, and a prompt with keywords still reads a word at
+    /// a time.
+    pub(crate) fn lisp_takes_line(&self) -> bool {
+        let Some(Need::Get(req)) = self.lisp.run.as_ref().and_then(|r| r.waiting.as_ref()) else { return false };
+        req.initget.keywords.is_empty()
+            && match req.kind {
+                input::GetKind::String { spaces } => spaces,
+                input::GetKind::File { .. } => req.file.replace.is_none(),
+                _ => false,
+            }
+    }
+
     /// A routine waits for the user's answer to a `get…` function: its prompt.
     pub(crate) fn lisp_prompt(&self) -> Option<Prompt> {
         match self.lisp.run.as_ref()?.waiting.as_ref()? {
