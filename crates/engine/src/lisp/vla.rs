@@ -960,7 +960,10 @@ pub fn property_available_p(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, Li
             // A put reaches model space and layouts, not the entities of a block definition.
             // ... and not an entity whose data a put would lose (the put refuses it).
             Vla::Entity { h, .. } => {
-                WRITABLE.contains(&prop.as_str()) && ctx.s.doc().is_ok_and(|d| d.entity(*h).is_some()) && entmod_keeps_all(ctx, *h)
+                WRITABLE.contains(&prop.as_str())
+                    && ctx.s.doc().is_ok_and(|d| d.entity(*h).is_some())
+                    && !crate::cmd::curves::is_locked(ctx.s, *h)
+                    && entmod_keeps_all(ctx, *h)
             }
             _ => false,
         };

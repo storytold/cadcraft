@@ -1073,7 +1073,7 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
 /// overrides (read from its `ACAD` DSTYLE xdata with the file's handle tables, which a list has
 /// not; a list that gives a DSTYLE list as raw xdata was refused in `entity_from_list`), and an
 /// annotative object's scales with the positions kept for them.
-fn keep_from_old(common: &mut cadcraft_doc::Common, kind: &mut cadcraft_doc::EntityKind, old: &cadcraft_doc::Entity) {
+fn keep_from_old(d: &cadcraft_doc::Drawing, common: &mut cadcraft_doc::Common, kind: &mut cadcraft_doc::EntityKind, old: &cadcraft_doc::Entity) {
     if let (cadcraft_doc::EntityKind::Insert(new), cadcraft_doc::EntityKind::Insert(was)) = (&mut *kind, &old.kind)
         && new.attribs.is_empty()
     {
@@ -1092,16 +1092,50 @@ fn keep_from_old(common: &mut cadcraft_doc::Common, kind: &mut cadcraft_doc::Ent
                     if n.sources.is_empty() {
                         n.sources.clone_from(&w.sources);
                     }
-                    n.boundary_flags = w.boundary_flags;
+                    n.boundary_flags = kept_loop_flags(n, w);
                 }
             }
         }
-        if new.pattern == was.pattern && was.pattern_lines.is_empty() {
+        // A pattern left as it was keeps its own lines (none) unless the list gave other ones than the library's.
+        if new.pattern == was.pattern
+            && was.pattern_lines.is_empty()
+            && cadcraft_doc::library::pattern_for(d, &new.pattern).is_some_and(|p| lines_close(&new.pattern_lines, &p.lines))
+        {
             new.pattern_lines.clear();
         }
     }
     common.anno_scales.clone_from(&old.common.anno_scales);
     common.anno_moves.clone_from(&old.common.anno_moves);
+}
+
+/// The flags of a loop the edit left as it was (same vertices). The list carries the Textbox (8)
+/// and Outermost (16) bits as the writer gives them: those are the list's, so an edit of group 92
+/// that sets or clears one is kept. Every other bit (Derived, others a file gave) is the old
+/// loop's; a loop that had no flags stays without while the list adds none.
+fn kept_loop_flags(new: &cadcraft_doc::HatchLoop, was: &cadcraft_doc::HatchLoop) -> Option<i64> {
+    const LISTED: i64 = 8 | 16;
+    let listed = new.boundary_flags.unwrap_or(0) & LISTED;
+    match was.boundary_flags {
+        Some(o) => Some((o & !LISTED) | listed),
+        None if listed == 0 => None,
+        None => Some(2 | i64::from(was.outer) | listed),
+    }
+}
+
+/// Two lists of pattern lines are the same, numbers to a part in 1e9 (they go through degrees and
+/// the hatch's angle and back).
+fn lines_close(a: &[cadcraft_doc::library::PatternLine], b: &[cadcraft_doc::library::PatternLine]) -> bool {
+    let close = |x: f64, y: f64| (x - y).abs() <= 1e-9 * (1.0 + y.abs());
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(p, q)| {
+            close(p.angle, q.angle)
+                && close(p.origin.0, q.origin.0)
+                && close(p.origin.1, q.origin.1)
+                && close(p.delta.0, q.delta.0)
+                && close(p.delta.1, q.delta.1)
+                && p.dashes.len() == q.dashes.len()
+                && p.dashes.iter().zip(&q.dashes).all(|(x, y)| close(*x, *y))
+        })
 }
 
 /// Two JSON values are equal, numbers to a part in 1e9 (angles go through degrees and back).
@@ -1129,7 +1163,8 @@ pub(crate) fn entmod_keeps_all(ctx: &mut Ctx<'_>, h: cadcraft_doc::Handle) -> bo
     if !name.eq_ignore_ascii_case(old.kind.dxf_name()) {
         return false;
     }
-    keep_from_old(&mut common, &mut kind, &old);
+    let Ok(doc) = ctx.s.doc() else { return false };
+    keep_from_old(doc, &mut common, &mut kind, &old);
     // The kind as the list rebuilds it is the kind it has (to rounding): data the list lacks (a
     // dimension's overrides, an image's file, a hatch's links to its boundary) would be lost.
     let list_holds_it = match (serde_json::to_value(&kind), serde_json::to_value(&old.kind)) {
@@ -1172,7 +1207,8 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             return Ok(Flow::Value(Value::Nil));
         }
     }
-    keep_from_old(&mut common, &mut kind, &old);
+    let Ok(doc) = ctx.s.doc() else { return Ok(Flow::Value(Value::Nil)) };
+    keep_from_old(doc, &mut common, &mut kind, &old);
     let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);
     let ok = d

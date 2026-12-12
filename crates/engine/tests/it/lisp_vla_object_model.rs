@@ -843,3 +843,82 @@ fn a_put_reaches_the_everyday_kinds() {
     assert_eq!(refused, ["\"POLYLINE\"", "\"REGION\""]);
     assert_eq!(accepted.values().sum::<usize>(), handles.len() - 2);
 }
+
+/// A closed associative hatch of four lines, and a function to read its first loop.
+fn linked_hatch(s: &mut Session) -> (String, impl Fn(&Session) -> cadcraft_engine::doc::HatchLoop + use<>) {
+    for pts in [[[20, 0], [30, 0]], [[30, 0], [30, 10]], [[30, 10], [20, 10]], [[20, 10], [20, 0]]] {
+        s.execute("line", &json!({ "points": pts })).unwrap();
+    }
+    let h = s.execute("hatch", &json!({ "points": [[25, 5]] })).unwrap()["handle"].as_str().unwrap().to_string();
+    let hh = h.clone();
+    let first_loop = move |s: &Session| match &s.doc().unwrap().entity(cadcraft_engine::doc::Handle::parse_hex(&hh).unwrap()).unwrap().kind {
+        cadcraft_engine::doc::EntityKind::Hatch(x) => x.loops[0].clone(),
+        k => panic!("{k:?}"),
+    };
+    (h, first_loop)
+}
+
+fn hatch_of(s: &Session, h: &str) -> cadcraft_engine::doc::Hatch {
+    match &s.doc().unwrap().entity(cadcraft_engine::doc::Handle::parse_hex(h).unwrap()).unwrap().kind {
+        cadcraft_engine::doc::EntityKind::Hatch(x) => x.clone(),
+        k => panic!("{k:?}"),
+    }
+}
+
+/// An explicit change of a loop's flags (group 92) through `entmod` is kept; so are the links, and
+/// a put that leaves the flags alone leaves them as they were.
+#[test]
+fn an_entmod_of_the_boundary_flags_is_kept_and_a_put_leaves_them() {
+    let mut s = session();
+    let (h, first_loop) = linked_hatch(&mut s);
+    let before = first_loop(&s);
+    lisp(&mut s, &format!("(setq ho (vlax-ename->vla-object (handent \"{h}\")))")).unwrap();
+    lisp(&mut s, "(vla-put-Layer ho \"Fill\")").unwrap();
+    assert_eq!(first_loop(&s).boundary_flags, before.boundary_flags, "a put changed the loop flags");
+    lisp(&mut s, &format!("(setq l (entget (handent \"{h}\")))")).unwrap();
+    assert!(is_t(&mut s, "(entmod (subst '(92 . 19) (assoc 92 l) l))"));
+    let after = first_loop(&s);
+    assert_eq!(after.boundary_flags.map(|f| f & 16), Some(16), "the Outermost bit asked for was dropped: {:?}", after.boundary_flags);
+    assert_eq!(after.sources, before.sources, "the links were lost");
+}
+
+/// A pattern the list spells out as the library's lines stays without lines of its own; a
+/// definition `entmod` supplies is kept.
+#[test]
+fn an_entmod_of_the_pattern_lines_is_kept_and_a_put_leaves_them() {
+    let mut s = session();
+    let (h, _) = linked_hatch(&mut s);
+    lisp(&mut s, &format!("(setq ho (vlax-ename->vla-object (handent \"{h}\")))")).unwrap();
+    lisp(&mut s, "(vla-put-Layer ho \"Fill\")").unwrap();
+    assert!(hatch_of(&s, &h).pattern_lines.is_empty(), "a put gave the hatch lines of its own");
+    lisp(&mut s, &format!("(setq l (entget (handent \"{h}\")))")).unwrap();
+    assert!(is_t(&mut s, "(entmod (subst '(46 . 7.0) (assoc 46 l) (subst '(45 . 0.0) (assoc 45 l) (subst '(53 . 0.0) (assoc 53 l) l))))"));
+    let lines = hatch_of(&s, &h).pattern_lines;
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!((lines[0].delta.1.abs() - 7.0).abs() < 1e-6 || (lines[0].delta.0.abs() - 7.0).abs() < 1e-6, "{lines:?}");
+}
+
+/// An entmod that moves a loop's vertices does not carry the old links over to the new shape.
+#[test]
+fn an_entmod_that_moves_the_boundary_drops_the_links() {
+    let mut s = session();
+    let (h, first_loop) = linked_hatch(&mut s);
+    assert!(!first_loop(&s).sources.is_empty());
+    lisp(&mut s, &format!("(setq l (entget (handent \"{h}\")))")).unwrap();
+    assert!(is_t(&mut s, "(entmod (subst '(10 31.0 0.0) '(10 30.0 0.0) l))"));
+    let after = first_loop(&s);
+    assert!(after.sources.is_empty(), "links copied to a changed boundary: {:?}", after.sources);
+    assert!(after.vertices.iter().any(|v| (v.p.x - 31.0).abs() < 1e-9), "{:?}", after.vertices);
+}
+
+/// The change flag is nil on a locked layer, where every put fails; the flagless one stays t.
+#[test]
+fn availability_of_a_change_is_nil_on_a_locked_layer() {
+    let mut s = session();
+    lisp(&mut s, "(setq o (vlax-ename->vla-object (entlast)))").unwrap();
+    assert!(is_t(&mut s, "(vlax-property-available-p o 'Layer T)"));
+    s.execute("layer.set", &json!({ "name": "0", "locked": true })).unwrap();
+    assert!(lisp(&mut s, "(vla-put-Layer o \"Z\")").is_err());
+    assert!(!is_t(&mut s, "(vlax-property-available-p o 'Layer T)"));
+    assert!(is_t(&mut s, "(vlax-property-available-p o 'Layer)"));
+}
