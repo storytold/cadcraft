@@ -359,3 +359,5 @@ fn a_checkpoint_is_written_outside_the_room_lock() {
     assert_eq!(written, Some((1, 1)));
     assert_eq!(net.entries_since(0).map(|entries| entries.len()), Ok(1));
 }
+
+mod live;

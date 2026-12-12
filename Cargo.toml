@@ -46,6 +46,9 @@ craft-automation = { git = "https://github.com/storytold/craft-libs", rev = "858
 craft-svg = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 # Which paths stored in a drawing (xrefs, data links) may be opened.
 craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
+# The RFC-0020 live-session contracts (craft-libs#8139). Pinned to the fork until the PR merges
+# (ADR-0016 §3); the revision is the one PR #8139 was opened at.
+craft-live = { git = "https://github.com/copoka/craft-libs", rev = "bd573ed6ab04b057d404bc99ec2ea3a67c9ec2da", version = "0.1.0" }
 # PDF writing (krilla) for plots, and reading them back in tests. The root patches below pin
 # craft-pdf's patched backends to the same revision (Cargo ignores dependency-local patches).
 craft-pdf = { version = "=0.1.0", git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c", default-features = false }

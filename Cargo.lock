@@ -841,7 +841,9 @@ dependencies = [
  "cadcraft-collab",
  "cadcraft-collab-client",
  "cadcraft-doc",
+ "craft-live",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -1736,6 +1738,11 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "craft-live"
+version = "0.1.0"
+source = "git+https://github.com/copoka/craft-libs?rev=bd573ed6ab04b057d404bc99ec2ea3a67c9ec2da#bd573ed6ab04b057d404bc99ec2ea3a67c9ec2da"
 
 [[package]]
 name = "craft-mcp"

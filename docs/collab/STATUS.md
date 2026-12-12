@@ -462,19 +462,46 @@
 - Следующий шаг: (a) пушится с токеном/App с `workflow` scope или хостом;
   без него — инкремент 15 адаптера ждёт contracts-PR `craft-libs`.
 
+## 5.18 — 2026-12-12 — контракт `craft-live` (RFC-0020) над ядром адаптера
+
+- `craft-libs#8139` (`craft-live`, голова `bd573ed6ab`, `MERGEABLE`) запинован
+  в `Cargo.toml` по ADR-0016 §3 из `copoka/craft-libs`; `Cargo.lock` — одна
+  git-запись плюс `craft-live`/`serde_json` в зависимостях `collab-server`.
+  Пин переезжает на `storytold/craft-libs` после мержа #8139.
+- `crates/collab-server/src/live.rs` — `LiveRelay`: `impl craft_live::Session`
+  и `impl craft_live::Presence` над одной `Room`. Сессия — участник комнаты
+  (id от relay, роль сужается до кабинетных: `comment` → viewer);
+  `Body::Command` — запрос исполнителю, ответ — версия комнаты как `Sequence`;
+  scope-locks с TTL и логическими часами (`advance_ms`) живут в адаптере;
+  хвост журнала отдаётся как `Body::Frame` с change set в JSON
+  (`changes_in_tail`/`changes_of`), `Join::After`/`Join::Session` догоняют;
+  presence — непрозрачные байты, latest-wins на (сессия, kind).
+- Отказы честные: `Body::Crdt` (lock-free текста нет, `#345`), клиентский
+  `Body::Frame`, чужой документ и неизвестная/ушедшая сессия — ошибки
+  контракта. Wire, сокет, TLS, JWT и кабинет не входят — это слой за
+  конвертом хоста; маппинг кабинета не трогался.
+- Тесты: +5 интеграционных (`tests/it/live.rs`: подача через контракт и
+  сходимость пира по хвосту, замок и viewer-отказ, истечение и resume,
+  presence latest-wins/leave, неизвестная сессия и отказы) и +1 unit
+  маппинга ролей.
+- Гейт `agents` (`umask 022`, `CRAFT_I18N_DIR` на пине `9fa32aec`,
+  `CRAFT_FONTS_DIR`): `cargo xtask ci` — `all 8 steps passed` (fmt, clippy,
+  test, collab, i18n, assets, layers, wasm). `.github` не менялся; #3937
+  `MERGEABLE`.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Постоянный стор журнала, endpoint кабинета и TLS (`wss://`) — у хоста;
-   журнал и checkpoint адаптера готовы. `Texts` — после вердикта по
-   `craft-crdt` #345.
+2. Контракт `craft-live`: за pin'ом #8139 следить; клиентская половина
+   `craft_live::Session` — вместе с конвертом на проводе у хоста; `Texts` —
+   после вердикта по `craft-crdt` #345.
 3. `loss_on_save` в `engine` — патч `9e1131d7` от `47d9d01f` готов и
    загейчен, PR ждёт `workflow` scope (`fork-workflow-scope-cadcraft`);
-   каскад `RENAME` — PR #4091 ждёт review; `Texts` — после вердикта по
-   `craft-crdt` #345.
-4. Дрейф `main`: `47d9d01f` сведён (§5.16, merge `5132b921`). Полный rebase
-   на свежий `main` возможен (deploy key), но не обязателен, пока
-   `merge-tree` даёт 0 конфликтов; `MERGEABLE` проверяется после каждого пуша.
+   каскад `RENAME` — PR #4091 ждёт review.
+4. Дрейф `main`: `47d9d01f` сведён (§5.16); полный rebase возможен (deploy
+   key), но не обязателен, пока `merge-tree` даёт 0 конфликтов; `MERGEABLE`
+   проверяется после каждого пуша.
 5. CodeRabbit: новые треды закрывать проверкой по коду, правкой с тестом,
    ответом и `resolve`.
+

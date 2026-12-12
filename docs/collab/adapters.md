@@ -93,9 +93,16 @@ RFC-0020; открыт один PR из форка — #3937 (`feat/collab-adapt
   `Event::Saved`, `Fault::Conflict`, `Entry::etag`/`writable`, presence-контрол
   в `craft-ui`. `main` CADCraft пинит `craft-libs` на `8678a116`; подключение
   #160 — отдельный коммит-бамп, не часть адаптера.
-- Контрактного PR RFC-0020 (session/presence/Texts) нет. `#128` — ядро
-  CraftHub §2.15, не live-сессия; `#345` (`craft-crdt`) — оракул
-  дифференциального набора; `#716` (web-host) открыт, его пин в
+- Контрактный PR RFC-0020 открыт: `craft-libs#8139` (`crates/live`,
+  `craft-live`, голова `bd573ed6ab`, `MERGEABLE`, 0 конфликтов с `3e267d9d` и
+  `5b4824cb`). Состав: `Session` (ordered submit, scope locks с TTL, lock-free
+  `crdt.*`, join от persistent counter, реплики от relay), `Presence`,
+  `Invites`, `Conversations`, `Texts`, `MockHub`, `NoLive`. Пока PR не влит,
+  адаптер пинит его по ADR-0016 §3 из форка `copoka/craft-libs`
+  (`Cargo.toml`: `craft-live`, `rev = bd573ed6…`); после мержа пин
+  переезжает на `storytold/craft-libs`. `#128` — ядро CraftHub §2.15, не
+  live-сессия; `#345` (`craft-crdt`) — оракул дифференциального набора, от
+  него зависит `Texts`; `#716` (web-host) открыт, его пин в
   `apps/cadcraft-web` — исключение ADR-0016 §3, в адаптер не переносится;
   `#2108` — статусы хоста, индикатор остаётся в приложении до мержа.
 
@@ -464,10 +471,43 @@ checkpoint вне блокировки и save job кабинета:
    реоткрывается). `Cargo.lock` — `sha2` и версии коллаб-крейтов 0.22.0 после
    merge `main`. `.github` не менялся.
 
-**Вне инкремента.** `Texts` (ждёт общего API и вердикта по #345), scope-locks,
+**Пятнадцатый (2026-12-12, в том же PR #3937).** Общий контракт RFC-0020
+поверх ядра адаптера — `craft-live` (пин см. «Состояние контрактов»):
+
+1. `crates/collab-server/src/live.rs` — `LiveRelay`: `impl craft_live::Session`
+   и `impl craft_live::Presence` над одной `Room`. Сессия — участник комнаты:
+   id от relay, актор — он же, роль сужается до двух кабинетных
+   (`adapter_role`: `comment` не меняет чертёж, значит `viewer`).
+   `Body::Command` — один запрос исполнителю комнаты; ответ — версия комнаты
+   как `Sequence`. Scope-locks живут в адаптере (у комнаты их нет): TTL,
+   `refresh`, `Locked { scope, holder }`, `LockRequired`, отказ viewer'а до
+   команды; часы релея логические, хост двигает их `advance_ms` на том же
+   такте, что presence. `join` нового пира отдаёт хвост журнала, `Join::After`
+   и `Join::Session` — догон от версии/последнего ack, `SequenceAhead` и промах
+   журнала — ошибки; выданный хвост становится состоянием пира, поэтому
+   повторный resume ничего не повторяет; замки возвращаются на resume с
+   остатком TTL.
+2. Хвост — по одному `Body::Frame` на версию с change set'ом в JSON; клиент
+   применяет их к реплике, `changes_in_tail`/`changes_of` декодируют. Presence
+   — непрозрачные байты приложения, latest-wins на (сессия, kind), в версию и
+   журнал не попадает; leave сессии и leave presence — разные.
+3. Отказы честные: `Body::Crdt` (lock-free текста нет, `#345`) и клиентский
+   `Body::Frame` — `SessionError::Invalid`; неизвестная/ушедшая сессия —
+   `UnknownSession`, чужой документ — `Invalid`/`Absent`. Wire, сокет, TLS,
+   JWT и кабинет не входят: это слой за конвертом хоста.
+4. Тесты: +5 интеграционных (`tests/it/live.rs`: подача через контракт и
+   сходимость пира по хвосту, замок и viewer-отказ, истечение и resume,
+   presence latest-wins/leave, неизвестная сессия и отказы) и +1 unit
+   маппинга ролей. `.github` не менялся.
+
+**Вне инкремента.** `Texts` (ждёт общего API и вердикта по #345), клиентская
+половина контракта (пока хост не несёт конверт `craft-live` на проводе),
 бамп `craft-ui` до presence-бара, замена пина #716, endpoint кабинета
 (`deployment.md`) и TLS-терминация (`wss://`) — у хоста.
 
-**Дальше.** impl общих session/presence трейтов — когда появится контрактный
-PR RFC-0020; `Texts` — после вердикта по `craft-crdt` #345; endpoint кабинета,
-TLS и журнал в постоянном сторе — у хоста.
+**Дальше.** Клиентская половина `craft_live::Session` — вместе с конвертом на
+проводе у хоста; `Texts` — после вердикта по `craft-crdt` #345; endpoint
+кабинета, TLS и журнал в постоянном сторе — у хоста. Пин `craft-live`
+переезжает на `storytold/craft-libs` после мержа #8139.
+
+

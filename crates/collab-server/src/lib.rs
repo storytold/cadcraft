@@ -19,6 +19,10 @@
 //! window. A window that stops talking disappears after the client's time to live; [`Endpoint::leave`]
 //! removes it at once.
 //!
+//! [`LiveRelay`] is the RFC-0020 contract (`craft-live`) over the same room: sessions, scope locks,
+//! ordered sequences and ephemeral presence, with the journal tail handed to a joining peer as
+//! change-set frames. The room, the versions and the change sets stay the seam under it.
+//!
 //! # Example
 //!
 //! ```
@@ -47,11 +51,13 @@
 #![forbid(unsafe_code)]
 
 mod journal;
+mod live;
 mod net;
 mod room;
 mod window;
 
 pub use journal::{DEFAULT_JOURNAL, Entry, Journal, ReplayError};
+pub use live::{FrameError, LiveRelay, adapter_role, changes_in_tail, changes_of, contract_role};
 pub use net::{Endpoint, Net, PresenceEvent};
 pub use room::{Answer, Executor, Peer, Refusal, RefusalReason, Room, Snapshot};
 pub use window::{DEFAULT_RETRY_WINDOW, RetryWindow};
