@@ -39,13 +39,13 @@ RFC-0020; открыт один PR из форка — #3937 (`feat/collab-adapt
    хоста `role_from_host` не угадывает: при подключении #716 её надо свести к
    `viewer`, не к `editor`.
 
-3. **Texts.** Сейчас текстового пути нет: `text`/`mtext` создают сущность
-   целиком, правка — `EntityReplace`, undo хранит образы чертежа. RFC-0020
-   уводит текст на lock-free путь `Texts`; пробел — адресация `(handle, поле)`,
-   CRDT и возврат потерянного текста. План: поля `Text`/`MText`/`ATTDEF`/
-   `ATTRIB`/override размера, кадры непрозрачны, оболочка остаётся на
-   упорядоченном пути, геометрическое удаление выигрывает, текст возвращается
-   копией. В первый инкремент не входит: общего `Texts` API нет, #345 — оракул.
+3. **Texts.** Есть с инкремента 20: `craft_live::Texts` на релее и в клиенте,
+   адрес — `cadcraft:mtext/<HANDLE>` (содержимое `MTEXT`) и
+   `cadcraft:attrib/<HANDLE>/<TAG>` (значение атрибута блока). Оболочка
+   (геометрия, стиль, размещение) остаётся на упорядоченном пути, символы —
+   lock-free. `Text`/`ATTDEF` и override размера пока не адресуются: их правка
+   — `EntityReplace`. `Texts` на `craft-crdt` — после re-pin'а (#345);
+   геометрическое удаление выигрывает, текст возвращается копией.
 
 4. **Модель DXF/DWG.** `Drawing` покрывает header, `foreign` (сырые объекты
    файла), слои/типы линий/стили, блоки, model space и layouts, активный layout,
@@ -604,12 +604,39 @@ checkpoint вне блокировки и save job кабинета:
 5. Тесты: `collab` +4, `merge` +6, `engine` +3; гейт `agents` на `8fbf3ce5` —
    8/8; `.github` и пин `bd573ed6` не менялись.
 
-**Вне инкремента.** `Texts` (ждёт общего API и вердикта по #345), endpoint
-кабинета и TLS-терминация — у хоста, бамп `craft-ui` до presence-бара,
-замена пина #716.
+**Двадцатый (2026-12-12, в том же PR #3937).** Поверхность `Texts`: текст
+mtext и атрибутов как адрес:
 
-**Дальше.** Инкремент 20 — перенос `Texts` на `craft-crdt` после вердикта
-#345; endpoint кабинета, TLS и журнал в постоянном сторе — у хоста; пин
-`craft-live` переезжает на `storytold/craft-libs` после мержа #8139.
+1. `crates/collab-server/src/live.rs` — `LiveRelay` реализует пинованный
+   `craft_live::Texts`: один `RgaEngine` и карта `TextId`→`TextState` на
+   комнату; `create`/`apply`/`state`/`text`, чужой документ и незаведённый
+   текст — `Unknown`, версия не двигается, замок не берётся. `Body::Crdt`
+   по-прежнему отклонён: текст — своя поверхность контракта, не тело
+   последовательности.
+2. Адрес — `cadcraft:mtext/<HANDLE>` (сырое содержимое `MTEXT`, инлайн-коды
+   включительно) и `cadcraft:attrib/<HANDLE>/<TAG>` (значение атрибута
+   блока); `TextAddress::parse` возвращает адрес, реестр не ездит.
+3. `crates/collab-client/src/text.rs` — `TextStore` (клиентский конец
+   `Texts`), `TextDraft` (свой прогон; `clear` метит только свои символы),
+   `read_text`/`write_text` (зеркало в `Drawing` без версии).
+   `LiveCall::{CreateText, ApplyText, ReadText}` / `LiveAnswer::Text`,
+   `LiveTextOp`; `impl craft_live::Texts for LiveClient`;
+   `LiveRoom::{read_text, adopt_text, append_text, replace_text}` — viewer
+   отказан до провода; `LiveRelay::text_writer` — editor-проверка, которую
+   транспорт зовёт перед поверхностью, как для команды. Кадры провода не
+   менялись: вызовы внутри непрозрачного конверта инкремента 17.
+4. Тесты: `collab-client` +4 unit (адреса, порядконезависимый merge, clear
+   своего прогона, запись mtext/attrib), +1 конверта, +1 комнаты;
+   `collab-server` +2. Гейт `agents`: `cargo xtask ci` — 8/8; `.github` и пин
+   `bd573ed6` не менялись.
+
+**Вне инкремента.** Endpoint кабинета и TLS-терминация — у хоста, бамп
+`craft-ui` до presence-бара, замена пина #716, UI-редактор текста поверх
+поверхности `Texts`.
+
+**Дальше.** Инкремент 21 — перенос `Texts` на `craft-crdt`, когда re-pin
+разрешит (#345); endpoint кабинета, TLS и журнал в постоянном сторе — у
+хоста; пин `craft-live` переезжает на `storytold/craft-libs` после мержа
+#8139.
 
 

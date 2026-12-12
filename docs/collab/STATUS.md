@@ -638,17 +638,48 @@
   кодовой голове `8fbf3ce5` — `all 8 steps passed`. `.github` и пин
   `craft-live` `bd573ed6` не менялись; #3937 держим `MERGEABLE`.
 
+## 5.25 — 2026-12-12 — поверхность `Texts`: содержимое mtext и атрибутов как адрес (инкремент 20)
+
+- `crates/collab-server/src/live.rs` — `LiveRelay` реализует пинованный
+  `craft_live::Texts` (`bd573ed6`): один `RgaEngine` и карта
+  `TextId`→`TextState` на комнату. `create` заводит текст, `apply` сливает
+  причинную операцию, `state`/`text` читают; чужой документ и незаведённый
+  текст — `Unknown`; текст не двигает версию и не берёт замок. `Body::Crdt`
+  по-прежнему отклонён: текст — своя поверхность контракта.
+- Адрес — `cadcraft:mtext/<HANDLE>` (сырое содержимое `MTEXT`, инлайн-коды
+  включительно) и `cadcraft:attrib/<HANDLE>/<TAG>` (значение атрибута
+  блока); `TextAddress::parse` читает адрес обратно, реестр не ездит.
+  Геометрия, стиль и размещение остаются на упорядоченном change set.
+- `crates/collab-client/src/text.rs` — `TextStore`, `TextDraft` (`clear` метит
+  только свой прогон) и `read_text`/`write_text` — зеркало в `Drawing` без
+  версии. `LiveCall::{CreateText, ApplyText, ReadText}` / `LiveAnswer::Text`
+  и `LiveTextOp` едут в непрозрачном конверте инкремента 17, кадры провода не
+  менялись. `LiveClient` реализует `Texts`: версия строки — всегда ответ
+  релея, локальное состояние — свой прогон. `LiveRoom::{read_text, adopt_text,
+  append_text, replace_text}`; viewer отказан до провода
+  (`SessionError::ReadOnly`), а `LiveRelay::text_writer` даёт транспорту ту же
+  проверку роли, что и для команды.
+- Тесты: `collab-client` +4 unit (адреса, порядконезависимый merge, clear
+  своего прогона, запись mtext/attrib), +1 конверта, +1 комнаты (зеркало,
+  пир, viewer, текст не в упорядоченном диффе); `collab-server` +2
+  (сходимость без версии, документ/незаведённый текст, editor-проверка).
+  +976 строк кода и тестов с новым модулем (≤1500, без docs).
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CRAFT_I18N_DIR=
+  /home/markin/build/i18n-9fa32aec`, `CRAFT_FONTS_DIR=…`): `cargo xtask ci` на
+  кодовой голове `199f90fb` — `all 8 steps passed`. `.github` и пин
+  `craft-live` `bd573ed6` не менялись; #3937 держим `MERGEABLE`.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Инкременты 18–19 сданы (§5.23, §5.24): registry движка, каскады удаления и
-   join по истории. Следующий по коду — инкремент 20: `Texts` на `craft-crdt`
-   после вердикта по #345; без него — остатки `craft-live` (переезд пина после
-   мержа #8139, endpoint кабинета у хоста).
+2. Инкременты 18–20 сданы (§5.23–§5.25): registry движка, каскады удаления,
+   join по истории и поверхность `Texts`. Следующий по коду — инкремент 21:
+   `Texts` на `craft-crdt` после re-pin'а (#345) либо UI-редактор текста поверх
+   поверхности `Texts`; остатки `craft-live` — переезд пина после мержа #8139,
+   endpoint кабинета у хоста.
 3. Контракт `craft-live`: за pin'ом #8139 следить; клиентская половина
-   `craft_live::Session` и presence готовы (§5.19, §5.22); `Texts` — после
-   вердикта по `craft-crdt` #345.
+   `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25.
 4. `loss_on_save` в `engine` — патч `9e1131d7` от `47d9d01f` готов и
    загейчен, PR ждёт `workflow` scope (`fork-workflow-scope-cadcraft`);
    каскад `RENAME` — PR #4091 ждёт review.
