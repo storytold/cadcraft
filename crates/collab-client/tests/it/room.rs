@@ -275,6 +275,9 @@ fn a_room_authors_and_adopts_an_mtext_through_the_relay() {
     bob.replace_text(&address, "Cancel").expect("bob writes").expect("the replica is adopted");
     let merged = bob.read_text(&address).expect("read").expect("the text");
     assert!(merged.contains("Note") && merged.contains("Cancel"), "both runs survive: {merged}");
+    assert_eq!(ann.read_text(&address).expect("read").as_deref(), Some(merged.as_str()), "both rooms converge on the relay's reading");
+    let adopted = ann.adopt_text(&address).expect("ann adopts").expect("the relay has the text");
+    assert_eq!(text_of(&adopted, &address).as_deref(), Some(merged.as_str()), "ann's drawing mirrors the same string");
 
     // The ordered path never sees the text: a tick with the same engine finds nothing to publish.
     let tick = ann.tick(&adopted, &TableRenames::default()).expect("ann ticks");

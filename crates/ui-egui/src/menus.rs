@@ -137,6 +137,8 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     // The participants window exists only in a build with the shared session compiled in.
     #[cfg(feature = "collab")]
     ("ui.toggle.presence", "Participants", &["Window", "Participants"], None),
+    #[cfg(feature = "collab")]
+    ("ui.toggle.text", "Shared Text", &["Window", "Shared Text"], None),
     ("ui.cmdline.lines", "Command Line History Lines", &[], None),
     ("ui.cmdline.clear", "Clear Command History", &[], None),
     ("ui.dialog.language", "Interface Language", &["Edit", "Interface Language"], None),
@@ -357,6 +359,11 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
         "ui.toggle.presence" => {
             let on = params.get("on").and_then(Value::as_bool);
             Ok(json!({ "on": app.collab.toggle(on) }))
+        }
+        #[cfg(feature = "collab")]
+        "ui.toggle.text" => {
+            let on = params.get("on").and_then(Value::as_bool);
+            Ok(json!({ "on": app.live_text_toggle(on) }))
         }
         _ => return None,
     };

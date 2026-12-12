@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use cadcraft_collab::TableRenames;
-use cadcraft_collab_client::{Driver, Event, LiveLink, LiveRoom, Participant, Presence, Role, RoomError, Status, Window};
+use cadcraft_collab_client::{Driver, Event, LiveLink, LiveRoom, Participant, Presence, Role, RoomError, Status, TextAddress, Window};
 use cadcraft_doc::Drawing;
 use craft_live::{CURSOR, DocumentId, Role as LiveRole, SessionId};
 use egui::{Color32, Sense, pos2, vec2};
@@ -189,6 +189,8 @@ pub struct Collab {
     role: Role,
     /// Whether the participants window is open.
     open: bool,
+    /// Whether the live text window is open.
+    text_open: bool,
 }
 
 impl Collab {
@@ -204,6 +206,7 @@ impl Collab {
             presence: Presence::default(),
             role: Role::Editor,
             open: false,
+            text_open: false,
         }
     }
 
@@ -417,6 +420,22 @@ impl Collab {
         self.open
     }
 
+    /// Whether a live room is joined, so the text window has a relay to read and write.
+    pub fn is_live(&self) -> bool {
+        self.live.is_some()
+    }
+
+    /// Whether the live text window is open.
+    pub fn is_text_open(&self) -> bool {
+        self.text_open
+    }
+
+    /// Open or close the live text window; `on` is the command's `on` parameter, if any.
+    pub fn toggle_text(&mut self, on: Option<bool>) -> bool {
+        self.text_open = on.unwrap_or(!self.text_open);
+        self.text_open
+    }
+
     /// Open or close the participants window; `on` is the command's `on` parameter, if any.
     pub fn toggle(&mut self, on: Option<bool>) -> bool {
         self.open = on.unwrap_or(!self.open);
@@ -426,6 +445,35 @@ impl Collab {
     /// Take the host's latest answer about one participant's window, replacing the one before it.
     pub fn publish(&mut self, participant: Participant, now_ms: u64) -> Option<Participant> {
         self.presence.publish(participant, now_ms)
+    }
+
+    /// Read the relay's resolved string at a text address. `None` means the room has no text
+    /// there yet, not that the entity is empty.
+    pub fn live_text(&self, address: &TextAddress) -> Result<Option<String>, String> {
+        let live = self.live.as_ref().ok_or_else(|| "no live session is connected".to_owned())?;
+        live.room.read_text(address).map_err(|error| error.to_string())
+    }
+
+    /// Pull the relay's resolved string into the replica's addressed field and report the
+    /// drawing the window should adopt. A text never moves the drawing's version or takes its
+    /// lock.
+    pub fn live_adopt_text(&mut self, address: &TextAddress) -> Result<Option<Drawing>, String> {
+        let live = self.live.as_mut().ok_or_else(|| "no live session is connected".to_owned())?;
+        live.room.adopt_text(address).map_err(|error| error.to_string())
+    }
+
+    /// Replace this room's own run at `address` and mirror the resolved string. A viewer is
+    /// refused here as the engine and the relay refuse it. Text is the lock-free surface: the
+    /// drawing's version does not move.
+    pub fn live_replace_text(&mut self, address: &TextAddress, text: &str) -> Result<Option<Drawing>, String> {
+        if !self.can_edit() {
+            return Err("a viewer cannot change the shared text".to_owned());
+        }
+        let live = self.live.as_mut().ok_or_else(|| "no live session is connected".to_owned())?;
+        let adopted = live.room.replace_text(address, text).map_err(|error| error.to_string())?;
+        self.live_word = Some(SyncStatus::Pending);
+        self.live_error = None;
+        Ok(adopted)
     }
 
     /// Who else is in the session now, expired answers dropped.

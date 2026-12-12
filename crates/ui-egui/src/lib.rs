@@ -34,6 +34,8 @@ pub mod closing;
 pub mod cmdline;
 #[cfg(feature = "collab")]
 pub mod collab;
+#[cfg(feature = "collab")]
+pub mod collab_text;
 pub mod context_menu;
 pub mod control;
 pub mod credits;
@@ -1346,6 +1348,52 @@ impl CadApp {
         self.collab.live_drawing()
     }
 
+    /// Whether a live room is joined and the text window can reach a relay.
+    #[cfg(feature = "collab")]
+    pub fn live_is_live(&self) -> bool {
+        self.collab.is_live()
+    }
+
+    /// Whether this participant may change the shared text.
+    #[cfg(feature = "collab")]
+    pub fn live_can_edit_text(&self) -> bool {
+        self.collab.can_edit()
+    }
+
+    /// The relay's resolved string at an address, or `None` before the relay holds one.
+    #[cfg(feature = "collab")]
+    pub fn live_text_read(&self, address: &cadcraft_collab_client::TextAddress) -> Result<Option<String>, String> {
+        self.collab.live_text(address)
+    }
+
+    /// Replace this room's own run at an address and adopt the mirrored drawing. The text
+    /// surface moves no version and takes no scope lock.
+    #[cfg(feature = "collab")]
+    pub fn live_text_replace(&mut self, address: &cadcraft_collab_client::TextAddress, text: &str) -> Result<(), String> {
+        if let Some(drawing) = self.collab.live_replace_text(address, text)? {
+            self.adopt_live_drawing(drawing);
+        }
+        Ok(())
+    }
+
+    /// Pull the relay's string into the addressed field and adopt the mirrored drawing.
+    #[cfg(feature = "collab")]
+    pub fn live_text_adopt(&mut self, address: &cadcraft_collab_client::TextAddress) -> Result<bool, String> {
+        match self.collab.live_adopt_text(address)? {
+            Some(drawing) => {
+                self.adopt_live_drawing(drawing);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Open or close the live text window; used by the Window menu and the command line.
+    #[cfg(feature = "collab")]
+    pub fn live_text_toggle(&mut self, on: Option<bool>) -> bool {
+        self.collab.toggle_text(on)
+    }
+
     /// One shared-session beat inside `logic`: publish this window's place, pump the room and
     /// adopt the replica's drawing when it moved. Runs once per frame, like autosave.
     #[cfg(feature = "collab")]
@@ -1559,6 +1607,8 @@ impl CadApp {
         chrome::title_and_toolbar(self, ui);
         #[cfg(feature = "collab")]
         self.collab.show(ui.ctx());
+        #[cfg(feature = "collab")]
+        collab_text::show(self, ui.ctx());
         if self.ui.in_window_menu {
             menus::menu_bar(self, ui);
         }
