@@ -312,9 +312,67 @@ fn read_corrupt(_: &[u8], name: &str) -> Result<Drawing, String> {
         return Err("not a drawing".into());
     }
     let mut d = Drawing::new_imperial();
+    if name.starts_with("emptied") {
+        // Only zero-length lines far away: AUDIT removes them all.
+        raw(&mut d, &Space::Model, on("0"), line((-1e308, 0.0), (-1e308, 0.0)));
+        raw(&mut d, &Space::Model, on("0"), line((1e308, 0.0), (1e308, 0.0)));
+        d.vports.retain(|c| !c.is_active());
+        return Ok(d);
+    }
+    if name.starts_with("junk") {
+        // A small drawing, and zero-length lines far away that AUDIT removes.
+        raw(&mut d, &Space::Model, on("0"), line((0.0, 0.0), (10.0, 5.0)));
+        raw(&mut d, &Space::Model, on("0"), line((-1e308, 0.0), (-1e308, 0.0)));
+        raw(&mut d, &Space::Model, on("0"), line((1e308, 0.0), (1e308, 0.0)));
+        d.vports.retain(|c| !c.is_active());
+        return Ok(d);
+    }
+    if name.starts_with("wide") {
+        // Corners a number holds, a span it does not; no saved view, so OPEN fits the extents.
+        raw(&mut d, &Space::Model, on("0"), line((-1e308, 0.0), (1e308, 0.0)));
+        d.vports.retain(|c| !c.is_active());
+        return Ok(d);
+    }
     raw(&mut d, &Space::Model, on("Ghost"), line((0.0, 0.0), (1.0, 0.0)));
     raw(&mut d, &Space::Model, on("0"), EntityKind::Circle(Circle { center: Vec3::ZERO, radius: -1.0 }));
     Ok(d)
+}
+
+/// Corners a number holds, a span it does not: no view fits the drawing, and the reply says so
+/// (a viewer must not fit it again, #3812).
+#[test]
+fn recover_says_when_the_drawing_is_too_large_for_a_view() {
+    set_io(IoHooks { read: read_corrupt, write: |_, _| Ok(Vec::new()), plot: None });
+    let mut s = Session::new();
+    let r = s.execute("recover", &json!({"data": base64_encode(b"0\nEOF\n"), "name": "wide.dxf"})).unwrap();
+    assert_eq!(r["view_refused"], true, "{r:#}");
+    assert_eq!(s.log.iter().filter(|l| l.contains("too large")).count(), 1, "{:?}", s.log);
+}
+
+/// OPEN fits the drawing as read, so far-off junk makes it "too large"; once AUDIT has removed
+/// the junk the drawing fits, and the view and the reply say so.
+#[test]
+fn recover_fits_the_drawing_again_when_the_repair_makes_it_fit() {
+    set_io(IoHooks { read: read_corrupt, write: |_, _| Ok(Vec::new()), plot: None });
+    let mut s = Session::new();
+    let r = s.execute("recover", &json!({"data": base64_encode(b"0\nEOF\n"), "name": "junk.dxf"})).unwrap();
+    assert!(r["fixed"].as_u64().unwrap() >= 1, "{r:#}");
+    assert_eq!(r["view_refused"], false, "{r:#}");
+    // The line OPEN says of a drawing too large is not said of the repaired one.
+    assert!(!s.log.iter().any(|l| l.contains("too large")), "{:?}", s.log);
+    let v = s.state().unwrap().view();
+    assert!(v.center.x > 0.0 && v.center.x < 10.0 && v.height < 1e3, "{v:?}");
+}
+
+/// A drawing AUDIT empties has nothing left to be too large.
+#[test]
+fn recover_does_not_call_a_drawing_the_repair_emptied_too_large() {
+    set_io(IoHooks { read: read_corrupt, write: |_, _| Ok(Vec::new()), plot: None });
+    let mut s = Session::new();
+    let r = s.execute("recover", &json!({"data": base64_encode(b"0\nEOF\n"), "name": "emptied.dxf"})).unwrap();
+    assert!(r["fixed"].as_u64().unwrap() >= 1, "{r:#}");
+    assert_eq!(r["view_refused"], false, "{r:#}");
+    assert!(!s.log.iter().any(|l| l.contains("too large")), "{:?}", s.log);
 }
 
 #[test]
@@ -325,6 +383,7 @@ fn recover_opens_the_file_with_the_fixes_applied() {
     assert_eq!(r["errors"], 2, "{r:#}");
     assert_eq!(r["fixed"], 2);
     assert_eq!(r["index"], 1);
+    assert_eq!(r["view_refused"], false, "a drawing a view can hold: {r:#}");
     let st = s.state().unwrap();
     assert_eq!(st.title, "plan.dxf");
     assert!(st.is_dirty(), "the fixes are unsaved changes");

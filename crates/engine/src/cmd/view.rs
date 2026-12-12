@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::machines::{SelectRun, number};
 use super::{CommandSpec, bad, bool_or, f64_or, f64_req, ok, point_param, point_req, str_param, targets};
 
+use crate::view::Refused;
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step, View};
 
 mod dview;
@@ -20,7 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
     let mut v = vec![
         CommandSpec::new("zoom", "Zoom", run_zoom)
             .alias(&["z"])
-            .params("{mode: extents|all|window|previous|in|out|center|dynamic|scale|realtime|object, p1?, p2?, center?, height?, factor?, xp?: bool (scale relative to paper space: in a viewport, `factor` paper units per model unit), limits?: bool (scale relative to the limits)} (center/dynamic: `center` + `height`, or `factor` with `xp`/`limits`; realtime: `factor` about the view centre; typed: Enter at the first prompt starts Realtime)")
+            .params("{mode: extents|all|window|previous|in|out|center|dynamic|scale|realtime|object, p1?, p2?, center?, height?, factor?, xp?: bool (scale relative to paper space: in a viewport, `factor` paper units per model unit), limits?: bool (scale relative to the limits)} (center/dynamic: `center` + `height`, or `factor` with `xp`/`limits`; realtime: `factor` about the view centre; typed: Enter at the first prompt starts Realtime) → {refused?: why a fit (extents, all, window, object) left the view alone, as said on the command line}")
             .noundo()
             .transparent()
             .interactive(|_| Ok(Box::new(ZoomM::default()))),
@@ -122,19 +123,33 @@ fn ext_bounds(s: &Session) -> Result<Bounds2> {
     Ok(s.doc()?.extents(&space))
 }
 
-fn fit(s: &mut Session, b: Bounds2) -> Result<()> {
+/// Fit the view to `b`. A refused fit keeps the view, says why on the command line and returns
+/// that message. (ZOOM's result carries it as `refused`: most callers echo a result's `message`
+/// and would say it twice. The `cmd {json}` command line prints every result, this one too.)
+fn fit(s: &mut Session, b: Bounds2) -> Result<Option<&'static str>> {
     if b.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let (w, h) = s.viewport_px;
     let st = s.state_mut()?;
     let aspect = st.zoom_aspect(w / h.max(1.0));
-    // A twisted view fits the box the bounds make on screen.
+    // A twisted view fits the box the bounds make on screen. Near the limits of a number the
+    // margin or the turn overflows corners of the box, or its span, or the view holding it would
+    // be taller than a number: the view stays, and the command line says so (#3812). A
+    // viewport at a large scale can refuse a view as too small instead.
     let twist = st.zoom_frame().twist;
-    let (center, bw, bh) = View::twisted_box(b, twist);
-    let height = bh.max(bw / aspect.max(1e-6)).max(1e-9);
-    st.set_zoom_frame(View { center, height, twist });
-    Ok(())
+    let refused = match View::twisted_box_whole(b, twist) {
+        None => Some(Refused::TooLarge),
+        Some((center, bw, bh)) => {
+            let height = bh.max(bw / aspect.max(1e-6)).max(1e-9);
+            st.try_zoom_frame(View { center, height, twist }).err()
+        }
+    };
+    let said = refused.map(Refused::zoom_message);
+    if let Some(m) = said {
+        s.echo(m);
+    }
+    Ok(said)
 }
 
 /// Fit the objects whose boxes are `boxes` as ZOOM Object does when none of them is in view, and
@@ -190,16 +205,19 @@ pub(crate) fn bring_into_view(s: &mut Session, boxes: &[Bounds2]) -> Result<bool
 
 pub(crate) fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
     let mode = str_param(p, "mode").unwrap_or("extents").to_ascii_lowercase();
+    // The message a refused fit put on the command line, returned too (as `refused`, not
+    // `message`, which most callers echo: it would be said twice).
+    let mut refused = None;
     match mode.as_str() {
-        "extents" | "e" => s.zoom_extents()?,
+        "extents" | "e" => refused = s.zoom_extents()?,
         "all" | "a" => {
             let b = ext_bounds(s)?.union(&s.zoom_limits()?);
-            fit(s, b.expand(b.height().max(b.width()) * 0.02))?;
+            refused = fit(s, b.expand(b.height().max(b.width()) * 0.02))?;
         }
         "window" | "w" => {
             let a = point_req("zoom", p, "p1")?;
             let b = point_req("zoom", p, "p2")?;
-            fit(s, Bounds2::new(a, b))?;
+            refused = fit(s, Bounds2::new(a, b))?;
         }
         "previous" | "p" => {
             let st = s.state_mut()?;
@@ -238,14 +256,14 @@ pub(crate) fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
             let hs = targets(s, p)?;
             let d = s.doc()?;
             let b = hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&entity_bounds(d, e, 0)));
-            fit(s, b.expand(b.height().max(b.width()) * 0.05))?;
+            refused = fit(s, b.expand(b.height().max(b.width()) * 0.05))?;
         }
         _ => return Err(bad("zoom", "unknown mode")),
     }
     // No `touch`: a zoom changes the view, not the drawing. The canvas follows the view by
     // itself and regenerates in the background (AutoCAD redraws instead of regenerating);
     // zooming an unlocked viewport changes the drawing, which shows on its own.
-    Ok(Value::Null)
+    Ok(refused.map_or(Value::Null, |m| json!({ "refused": m })))
 }
 
 /// The view height for a zoom `factor`: relative to the current height `cur` (nX), to paper space

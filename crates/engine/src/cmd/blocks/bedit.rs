@@ -147,10 +147,17 @@ fn open_closed(s: &mut Session, name: &str, create: bool) -> Result<Value> {
     let new = create && !name.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING) && s.doc()?.block(name).is_none();
     s.state_mut()?.open_block_editor(name, create)?;
     let name = s.state()?.block_editor().unwrap_or(name).to_string();
-    // The block's objects with room around them (and the editor's bar above them).
-    s.zoom_extents()?;
-    let c = s.state()?.view().center;
-    s.zoom_about(0.75, c)?;
+    // The block's objects with room around them (and the editor's bar above them). Objects too
+    // large for a view keep the editor's start view (no fit was made, as the command line
+    // says), with no room to add (#3812). So does a block whose fit is not under the height
+    // `zoom_about` keeps: above it, `zoom_about` would cut the fit down. A shorter fit gets its
+    // room, up to that height.
+    if s.zoom_extents()?.is_none() {
+        let v = s.state()?.view();
+        if v.height < Session::MAX_ZOOM_HEIGHT {
+            s.zoom_about(0.75, v.center)?;
+        }
+    }
     s.echo(if new {
         format!("Block Editor: new block \"{name}\". BSAVE creates it in the drawing; BCLOSE closes the editor.")
     } else {
