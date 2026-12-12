@@ -964,14 +964,18 @@ pub(crate) fn select_fence_crossings_in(d: &Drawing, space: &Space, frozen: &[St
 
 /// Whether the finite straight segments `a` and `b` are collinear and share more than a point.
 /// Collinear allows for rounding: each coordinate can be a few units in its last place off the
-/// value drawn, and the subtractions and products below round again. Each rounding counts only
-/// by its part across the line, so a parallel line is still a miss however long the segments
-/// are, and however far along the line they are from the origin.
+/// value drawn, and the subtractions and products below round again. The offset is measured from
+/// `line.a` because a point snapped on the line is computed as `line.a + (line.b - line.a) * t`
+/// and carries `line.a`'s rounding. Each rounding counts only by its part across the line, so a
+/// parallel line is still a miss however long the segments are, and however far along the line
+/// they are from the origin.
 fn segments_share_length(a: &Line, b: &Line) -> bool {
     /// Units in the last place allowed for each rounding. A point that comes through block
     /// transforms has been rounded a few times; 6 is a margin above that count, not a derived
-    /// bound. Near (1e12, 1e12) it refuses a fence 0.004 beside a diagonal, about 33 units in the
-    /// last place of the coordinates.
+    /// bound. Beside a diagonal from (0, 0) to (1e12, 1e12), a fence near the origin misses from
+    /// an offset of about 0.008 when the line is drawn from the far end, and from 1.6e-14 when it
+    /// is drawn from the origin. Beside a short line near (1e12, 1e12), a fence misses from about
+    /// 0.003 in both directions.
     const ROUNDING: f64 = 6.0;
     let scale = |v: Vec2| v.x.abs().max(v.y.abs());
     let (da, db) = (a.b - a.a, b.b - b.a);
@@ -1003,7 +1007,7 @@ fn segments_share_length(a: &Line, b: &Line) -> bool {
         // difference, moves a point across the line, per unit of rounding.
         let spread = |p: Vec2, q: Vec2| [direction.y.abs() * p.x.abs().max(q.x.abs()), direction.x.abs() * p.y.abs().max(q.y.abs())];
         let ([px, py], [lx, ly]) = (spread(line.a, point), spread(line.a, line.b));
-        // Across the line: the rounding of the base point and the probe point, and of the offset
+        // Across the line: the rounding of `line.a` and the probe point, and of the offset
         // between them; the direction's, which only the offset's part along the line multiplies,
         // from both ends of the line (over its length, and only as a part of their size: a whole
         // subnormal over a line a few subnormals long would turn it by any angle) and from its
@@ -1484,6 +1488,19 @@ mod tests {
                 assert_eq!(fence_hits(sloped.clone(), [(a.0, a.1 + 1e-5), (b.0, b.1 + 1e-5)]), 0, "beside it at {a:?}");
             }
         }
+    }
+
+    /// A point snapped with Nearest is computed as `line.a + (line.b - line.a) * t`, so it
+    /// carries `line.a`'s rounding even when that end is far away. A fence snapped near the
+    /// origin end of a 10,000-long line drawn from its far end still selects the line.
+    #[test]
+    fn a_fence_snapped_near_the_end_of_a_far_drawn_line_selects_it() {
+        let far = (8000.0, 6000.0);
+        let near = (0.0, 0.0);
+        let geometry = Line::new(Vec2::new(far.0, far.1), Vec2::new(near.0, near.1));
+        let fence =
+            [geometry.closest(Vec2::new(1.0075185857112956, 0.7556389392839264)), geometry.closest(Vec2::new(6.565257161982117, 4.92394287148727))];
+        assert_eq!(fence_hits(line(far, near), [(fence[0].x, fence[0].y), (fence[1].x, fence[1].y)]), 1);
     }
 
     /// The rounding allowed is across the line only, and comes from the points near the probe:
