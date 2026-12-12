@@ -51,6 +51,8 @@ pub(super) fn specs() -> Vec<CommandSpec> {
 
 /// Load the xrefs of drawing `i`, just opened (OPEN): the opened state counts as saved, and the
 /// view frames the drawing with them, unless the drawing opened on the view it was saved at.
+/// When the drawing with its xrefs is too large for a view, the view stays as OPEN left it and
+/// the command line says so, once: not again when OPEN already said it of the drawing alone.
 pub(crate) fn after_open(s: &mut Session, i: usize) {
     let px = s.viewport_px;
     let Some(st) = s.docs.get_mut(i) else { return };
@@ -58,16 +60,31 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
         return;
     }
     let path = st.path.clone();
+    // Fit in the frame of the saved twist, which open_drawing has restored.
+    let (refit, twist) = (crate::view::saved_view(&st.doc).is_none(), st.view().twist);
+    // open_drawing has already said so when the host's own extents were too large for a view.
+    let host_too_large = st.open_fit_refused;
     let out = load::load_all(Arc::make_mut(&mut st.doc), path.as_deref());
     st.saved = st.doc.clone();
     let ext = st.doc.extents(&cadcraft_doc::Space::Model);
-    if !ext.is_empty() && crate::view::saved_view(&st.doc).is_none() {
-        // Fit in the frame of the saved twist, which open_drawing has restored.
-        let twist = st.view().twist;
-        let (center, w, h) = crate::View::twisted_box(ext, twist);
-        st.set_view_quiet(crate::View { center, height: (h.max(w * px.1 / px.0.max(1.0)) * 1.1).max(1e-6), twist });
+    let mut too_large = false;
+    if refit && !ext.is_empty() {
+        // Extents too large for a view keep the view open_drawing chose.
+        match crate::view::open_fit(ext, twist, px) {
+            Some(v) => {
+                st.set_view_quiet(v);
+                st.open_fit_refused = false;
+            }
+            None => {
+                too_large = !host_too_large;
+                st.open_fit_refused = true;
+            }
+        }
     }
     echo_all(s, &out);
+    if too_large {
+        s.echo(crate::view::OPEN_TOO_LARGE);
+    }
 }
 
 /// The file a reference saved as `path` in a drawing at `host` is read from, if there is one

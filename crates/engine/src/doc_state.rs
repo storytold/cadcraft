@@ -1,4 +1,4 @@
-use super::view::{ModelTiles, View, usable_view};
+use super::view::{ModelTiles, Refused, View, usable_view};
 use super::{Arc, Drawing, Handle, Space, Vec2, blockedit, undoctl};
 
 #[derive(Clone, Debug)]
@@ -63,6 +63,11 @@ pub struct DocState {
     /// DATALINKUPDATE reads these also outside the drawing's folder ([`crate::doc_path`]). Kept
     /// with the open drawing only, never saved.
     pub(crate) chosen_links: std::collections::HashMap<std::path::PathBuf, u64>,
+    /// Opening the drawing could not fit it in a view (#3812), and the command line says so:
+    /// OPEN, for its own extents (the xref pass after it then does not say it again), or the xref
+    /// pass, for the drawing with its xrefs; RECOVER says it after its repair, if still true.
+    /// The replies of OPEN and RECOVER report it.
+    pub(crate) open_fit_refused: bool,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -95,6 +100,7 @@ impl DocState {
             erased: Default::default(),
             fonts_noted: String::new(),
             chosen_links: Default::default(),
+            open_fit_refused: false,
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
@@ -246,9 +252,9 @@ impl DocState {
         }
     }
     /// Map a requested screen view to the paper view, or (in MSPACE) to the viewport's model view.
-    /// A finite request can still map to a view too large to represent: then nothing changes and
-    /// this returns false.
-    fn store_view(&mut self, v: View) -> bool {
+    /// A finite request can still map to a view too large (or too small, as in a locked viewport at a
+    /// large scale) to represent: then nothing changes and this says which.
+    fn store_view(&mut self, v: View) -> Result<(), Refused> {
         if let Some((h, vp)) = self.active_viewport() {
             let pv = self.paper_view();
             let k = v.height / pv.height.max(1e-12);
@@ -257,8 +263,8 @@ impl DocState {
                 let k0 = vp.view_height / vp.height;
                 let pc = vp.model_to_paper(v.center);
                 let paper = View { center: pc, height: v.height / k0, twist: pv.twist };
-                if !usable_view(&paper) {
-                    return false;
+                if let Some(r) = Refused::of(&paper) {
+                    return Err(r);
                 }
                 self.put_paper_view(paper);
             } else {
@@ -266,8 +272,8 @@ impl DocState {
                 let twist = if v.twist.is_finite() { v.twist } else { vp.view_twist() };
                 let center = v.center - ((pv.center - vp.center.xy()) * k).rotate(-twist);
                 let height = vp.height * k;
-                if !usable_view(&View { center, height, twist }) {
-                    return false;
+                if let Some(r) = Refused::of(&View { center, height, twist }) {
+                    return Err(r);
                 }
                 let doc = Arc::make_mut(&mut self.doc);
                 if let Some(store) = doc.space_mut(&self.space.clone()) {
@@ -280,10 +286,10 @@ impl DocState {
                     });
                 }
             }
-            return true;
+            return Ok(());
         }
         self.put_paper_view(v);
-        true
+        Ok(())
     }
     fn put_paper_view(&mut self, v: View) {
         match self.views.iter_mut().find(|(s, _)| *s == self.space) {
@@ -324,20 +330,22 @@ impl DocState {
     /// Set the view, recording view history. Returns false, changing nothing, when the view (or,
     /// in MSPACE, the viewport view it maps to) isn't finite with a positive height.
     pub fn set_view(&mut self, v: View) -> bool {
-        if !usable_view(&v) {
-            return false;
+        self.try_set_view(v).is_ok()
+    }
+    /// [`Self::set_view`], saying why a refused view was refused.
+    pub(crate) fn try_set_view(&mut self, v: View) -> Result<(), Refused> {
+        if let Some(r) = Refused::of(&v) {
+            return Err(r);
         }
         let old = self.view();
-        if !self.store_view(v) {
-            return false;
-        }
+        self.store_view(v)?;
         if old != v {
             self.view_history.push(old);
             if self.view_history.len() > 50 {
                 self.view_history.remove(0);
             }
         }
-        true
+        Ok(())
     }
     /// The active MSPACE viewport when ZOOM works on its own view, as in AutoCAD: extents and
     /// windows fit the viewport, and zooms keep its centre. A locked viewport keeps its scale, so
@@ -358,6 +366,11 @@ impl DocState {
     }
     /// Set the view ZOOM works on (see [`Self::zoom_frame`]), recording view history.
     pub fn set_zoom_frame(&mut self, f: View) {
+        let _ = self.try_zoom_frame(f);
+    }
+    /// [`Self::set_zoom_frame`], saying why a refused view was refused and nothing changed (see
+    /// [`Self::set_view`]).
+    pub(crate) fn try_zoom_frame(&mut self, f: View) -> Result<(), Refused> {
         let v = match self.zoom_viewport() {
             // The screen view that `store_view` maps to this model view of the viewport.
             Some(vp) => {
@@ -369,13 +382,13 @@ impl DocState {
             }
             None => f,
         };
-        self.set_view(v);
+        self.try_set_view(v)
     }
     /// Set without recording view history (realtime pan/zoom frames).
     pub fn set_view_quiet(&mut self, v: View) {
         if !usable_view(&v) {
             return;
         }
-        self.store_view(v);
+        let _ = self.store_view(v);
     }
 }
