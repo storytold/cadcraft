@@ -152,7 +152,11 @@ impl Registry {
             // The same table slot is the first candidate; a shifted table may still pair a
             // unique equal mark.
             for &i in &added {
-                let candidate = if removed.contains(&i) && previous[i].mark == current[i].mark {
+                // A rename in place keeps the table slot. A layer is paired only by the objects
+                // that stayed on it, so a delete of one layer and a create of another in the
+                // same slot is not a rename; every other table's records carry no objects, and
+                // a rename there may also edit properties, so the slot alone decides.
+                let candidate = if removed.contains(&i) && (kind != Kind::Layer || previous[i].mark == current[i].mark) {
                     Some(i)
                 } else {
                     let equal: Vec<usize> =
@@ -379,6 +383,21 @@ mod tests {
         let mut registry = Registry::new(&before);
         let mut after = before.clone();
         after.layouts.iter_mut().find(|layout| layout.name == "Plan").expect("the layout").name = "Sheet".into();
+        registry.observe(&after);
+        assert_eq!(registry.take_renames().layouts, vec![("Plan".to_string(), "Sheet".to_string())]);
+    }
+
+    #[test]
+    fn a_layout_rename_with_a_new_object_is_still_a_rename() {
+        let mut before = Drawing::new_metric();
+        let mut layout = cadcraft_doc::Layout::new("Plan", 0);
+        layout.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(9), point(2.0)));
+        before.layouts.push(layout);
+        let mut registry = Registry::new(&before);
+        let mut after = before.clone();
+        let layout = after.layouts.iter_mut().find(|layout| layout.name == "Plan").expect("the layout");
+        layout.name = "Sheet".into();
+        layout.entities.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(10), point(3.0)));
         registry.observe(&after);
         assert_eq!(registry.take_renames().layouts, vec![("Plan".to_string(), "Sheet".to_string())]);
     }
