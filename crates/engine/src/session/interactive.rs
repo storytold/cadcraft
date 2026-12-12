@@ -264,8 +264,8 @@ impl Session {
         if z.is_finite() { z } else { 0.0 }
     }
 
-    /// Make `p` LASTPOINT with Z 0, as a 2D point given at a prompt does: for a command that
-    /// accepts a point without it being fed in (a default taken with Enter).
+    /// Make `p` LASTPOINT with Z 0, as a typed `x,y` at a prompt does: for a command that accepts
+    /// a point without it being fed in (a default taken with Enter).
     pub fn set_last_point(&mut self, p: Vec2) {
         self.last_point = p;
         self.last_point_z = (p, 0.0);
@@ -489,8 +489,8 @@ impl Session {
             }
             Some(i) => {
                 if let Input::Point(p) = &i {
-                    // A point the command refuses must not become the last point: `@` alone answers
-                    // with it, so a non-finite one would poison relative input for the session.
+                    // A non-finite point must not become the last point: `@` alone answers with it, so one would
+                    // poison relative input for the session.
                     if p.is_finite() {
                         self.last_point = *p;
                         self.last_point_z = (*p, self.point_z);

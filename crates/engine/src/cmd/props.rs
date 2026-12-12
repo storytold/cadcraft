@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 
 use super::{CommandSpec, always, bad, bool_or, f64_req, find_command, ok, point_req, str_param, targets};
 
-use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
+use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -71,7 +71,12 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("limits", "Drawing Limits", run_limits)
             .menu(&["Format", "Drawing Limits"])
             .params("{min: [x,y], max: [x,y]} (the command line asks for the lower left, then the upper right corner; Enter keeps each)")
-            .interactive(|_| Ok(Box::new(LimitsM::default()))),
+            .interactive(|s| {
+                if s.space().is_paper() {
+                    return Err(EngineError::Other(LIMITS_PAPER_SPACE.into()));
+                }
+                Ok(Box::new(LimitsM::default()))
+            }),
         CommandSpec::new("style", "Text Style...", run_style)
             .menu(&["Format", "Text Style..."])
             .alias(&["st"])
@@ -425,19 +430,21 @@ fn run_units(s: &mut Session, p: &Value) -> Result<Value> {
     )
 }
 
+const LIMITS_PAPER_SPACE: &str = "A layout's limits are its sheet; switch to Model space to set drawing limits.";
+
 fn run_limits(s: &mut Session, p: &Value) -> Result<Value> {
     let a = point_req("limits", p, "min")?;
     let b = point_req("limits", p, "max")?;
-    let (a, b) = (a.to3(0.0), b.to3(0.0));
     // Keeping both corners (Enter twice) changes nothing, so it records no undo step and keeps
-    // a pending Redo. A missing or non-finite stored corner never compares equal and is rewritten.
+    // a pending Redo. A missing or non-finite stored corner never compares equal and is rewritten;
+    // only X and Y are compared because LIMMIN/LIMMAX are 2D points.
     let h = &s.doc()?.header;
-    if h.point("LIMMIN") == Some(a) && h.point("LIMMAX") == Some(b) {
+    if h.point("LIMMIN").map(cadcraft_geom::Vec3::xy) == Some(a) && h.point("LIMMAX").map(cadcraft_geom::Vec3::xy) == Some(b) {
         return ok();
     }
     let d = s.doc_mut()?;
-    d.header.set("LIMMIN", cadcraft_doc::HVal::Point(a));
-    d.header.set("LIMMAX", cadcraft_doc::HVal::Point(b));
+    d.header.set("LIMMIN", cadcraft_doc::HVal::Point(a.to3(0.0)));
+    d.header.set("LIMMAX", cadcraft_doc::HVal::Point(b.to3(0.0)));
     ok()
 }
 
@@ -463,11 +470,12 @@ impl Interactive for LimitsM {
         "LIMITS"
     }
     fn prompt(&self, s: &Session) -> Prompt {
-        // Shown in the UCS typed points are read in, so typing the default gives the same corner.
+        // Shown in the UCS typed points are read in, so typing the default gives the corner to the
+        // precision shown (Enter keeps the stored corner exactly).
         let cur = s.ucs_point(self.current(s));
         let default = format!("{:.4},{:.4}", cur.x, cur.y);
         match self.lower {
-            None => Prompt::new("Specify lower left corner", Accept::POINT).default(default),
+            None => Prompt::new("Specify lower left corner", Accept::POINT).kw(&["ON", "OFF"]).default(default),
             Some(lo) => Prompt::new("Specify upper right corner", Accept::POINT).default(default).corner(lo),
         }
     }
@@ -481,15 +489,17 @@ impl Interactive for LimitsM {
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
-        let p = match i {
+        if s.space().is_paper() {
+            s.echo(LIMITS_PAPER_SPACE);
+            return Ok(Step::Done);
+        }
+        let (p, from_enter) = match i {
             Input::Cancel => return Ok(Step::Cancel),
-            Input::Point(p) => p,
-            Input::Enter => {
-                let p = self.current(s);
-                // Enter accepts the corner, so relative input next resolves from it (as a typed
-                // point already does), with Z 0.
-                s.set_last_point(p);
-                p
+            Input::Point(p) => (p, false),
+            Input::Enter => (self.current(s), true),
+            Input::Keyword(k) if self.lower.is_none() && (k.eq_ignore_ascii_case("ON") || k.eq_ignore_ascii_case("OFF")) => {
+                s.echo("Limits checking (ON/OFF) is not supported.");
+                return Ok(Step::Done);
             }
             Input::Text(_) | Input::Keyword(_) => {
                 s.echo("Requires a point.");
@@ -503,10 +513,22 @@ impl Interactive for LimitsM {
         }
         match self.lower {
             None => {
+                if from_enter {
+                    // Enter accepts the corner, so relative input next resolves from it (as a
+                    // typed `x,y` already does), with Z 0.
+                    s.set_last_point(p);
+                }
                 self.lower = Some(p);
                 Ok(Step::Continue)
             }
             Some(lo) => {
+                if !(p.x > lo.x && p.y > lo.y) {
+                    s.echo("Upper right corner must be above and to the right of lower left corner.");
+                    return Ok(Step::Continue);
+                }
+                if from_enter {
+                    s.set_last_point(p);
+                }
                 run_limits(s, &json!({ "min": [lo.x, lo.y], "max": [p.x, p.y] }))?;
                 Ok(Step::Done)
             }

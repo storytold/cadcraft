@@ -1753,7 +1753,7 @@ fn typed_limits_asks_for_the_corners() {
     // Issue #3181: typing LIMITS failed with "'min' ([x, y]) is required" instead of asking.
     let mut s = Session::new();
     s.cmdline("limits").unwrap();
-    assert!(s.prompt_text().contains("Specify lower left corner <0.0000,0.0000>"), "{}", s.prompt_text());
+    assert!(s.prompt_text().contains("Specify lower left corner or [ON/OFF] <0.0000,0.0000>"), "{}", s.prompt_text());
     // Text that is not a point is refused and asked again.
     s.cmdline("abc").unwrap();
     assert!(s.prompt_text().contains("Specify lower left corner"), "{}", s.prompt_text());
@@ -1855,12 +1855,21 @@ fn typed_limits_keeping_both_corners_keeps_a_pending_redo() {
     assert!(s.current_prompt().is_none());
     s.execute("redo", &json!({})).unwrap();
     assert_eq!(kinds(&s), vec!["Line"], "LIMITS with both corners kept cleared the pending Redo");
+    // A stored corner with a non-zero Z still keeps the pending Redo when Enter keeps both corners.
+    s.execute("undo", &json!({})).unwrap();
+    s.doc_mut().unwrap().header.set("LIMMIN", cadcraft_doc::HVal::Point(cadcraft_geom::Vec3::new(0.0, 0.0, 5.0)));
+    s.cmdline("limits").unwrap();
+    s.cmdline("").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.current_prompt().is_none());
+    s.execute("redo", &json!({})).unwrap();
+    assert_eq!(kinds(&s), vec!["Line"], "LIMITS with a stored non-zero Z cleared the pending Redo");
 }
 
 #[test]
 fn a_non_finite_point_never_becomes_the_last_point() {
     // Every point used to be stored as the last point before the running command judged it, so a
-    // point the command refused still answered a later `@` with itself, for the rest of the session.
+    // non-finite point still answered a later `@` with itself, for the rest of the session.
     let mut s = Session::new();
     s.execute("limits", &json!({"min": [0, 0], "max": [420, 297]})).unwrap();
     s.last_point = Vec2::new(1.0, 2.0);
@@ -1879,7 +1888,7 @@ fn a_limits_corner_stored_as_non_finite_reads_as_the_default() {
     let mut s = Session::new();
     s.doc_mut().unwrap().header.set("LIMMIN", cadcraft_doc::HVal::Point(cadcraft_geom::Vec3::new(f64::INFINITY, 0.0, 0.0)));
     s.cmdline("limits").unwrap();
-    assert!(s.prompt_text().contains("Specify lower left corner <0.0000,0.0000>"), "{}", s.prompt_text());
+    assert!(s.prompt_text().contains("Specify lower left corner or [ON/OFF] <0.0000,0.0000>"), "{}", s.prompt_text());
     s.cmdline("").unwrap();
     assert_eq!(s.last_point, Vec2::ZERO);
     assert!(s.prompt_text().contains("Specify upper right corner <12.0000,9.0000>"), "{}", s.prompt_text());
@@ -1887,6 +1896,62 @@ fn a_limits_corner_stored_as_non_finite_reads_as_the_default() {
     let h = &s.doc().unwrap().header;
     assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((0.0, 0.0)));
     assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((12.0, 9.0)));
+}
+
+#[test]
+fn typed_limits_in_paper_space_leaves_model_limits_alone() {
+    let mut s = Session::new();
+    s.execute("limits", &json!({"min": [0, 0], "max": [420, 297]})).unwrap();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    assert!(s.space().is_paper());
+    let err = s.cmdline("limits 1,1 2,2").unwrap_err().to_string();
+    assert!(err.contains("sheet") && err.contains("Model space"), "{err}");
+    assert!(s.current_prompt().is_none());
+    let err = s.cmdline("limits").unwrap_err().to_string();
+    assert!(err.contains("sheet") && err.contains("Model space"), "{err}");
+    assert!(s.current_prompt().is_none());
+    s.execute("layout.set", &json!({"name": "Model"})).unwrap();
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((0.0, 0.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((420.0, 297.0)));
+}
+
+#[test]
+fn limits_on_off_in_a_script_leaves_limits_alone_and_runs_the_rest() {
+    let mut s = Session::new();
+    s.execute("limits", &json!({"min": [0, 0], "max": [420, 297]})).unwrap();
+    s.script("LIMITS OFF\nLINE 0,0 5,5\n\n").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((0.0, 0.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((420.0, 297.0)));
+    assert_eq!(kinds(&s), vec!["Line"]);
+    assert!(s.log.iter().any(|l| l.contains("not supported")), "{:?}", s.log);
+    s.script("LIMITS ON\n").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((0.0, 0.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((420.0, 297.0)));
+}
+
+#[test]
+fn typed_limits_refuses_an_upper_right_corner_not_above_and_right() {
+    let mut s = Session::new();
+    s.cmdline("limits 100,100").unwrap();
+    assert!(s.prompt_text().contains("Specify upper right corner <12.0000,9.0000>"), "{}", s.prompt_text());
+    // The default (12, 9) is below and left of (100, 100): refused without overwriting LASTPOINT.
+    s.cmdline("").unwrap();
+    assert!(s.prompt_text().contains("Specify upper right corner"), "{}", s.prompt_text());
+    assert_eq!(s.last_point, Vec2::new(100.0, 100.0));
+    for bad in ["100,100", "100,200", "200,100"] {
+        s.cmdline(bad).unwrap();
+        assert!(s.prompt_text().contains("Specify upper right corner"), "{bad}: {}", s.prompt_text());
+    }
+    s.cmdline("200,150").unwrap();
+    assert!(s.current_prompt().is_none());
+    let h = &s.doc().unwrap().header;
+    assert_eq!(h.point("LIMMIN").map(|p| (p.x, p.y)), Some((100.0, 100.0)));
+    assert_eq!(h.point("LIMMAX").map(|p| (p.x, p.y)), Some((200.0, 150.0)));
 }
 
 #[test]
