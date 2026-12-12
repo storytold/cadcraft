@@ -15,3 +15,10 @@ cadcraft-io = { workspace = true }
 serde = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
+
+[dev-dependencies]
+cadcraft-collab = { workspace = true }
+cadcraft-collab-client = { workspace = true }
+cadcraft-collab-server = { workspace = true }
+image = { workspace = true }
+serde_json = { workspace = true }

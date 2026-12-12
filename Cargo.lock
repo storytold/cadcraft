@@ -751,6 +751,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 name = "cadcraft"
 version = "0.22.0"
 dependencies = [
+ "cadcraft-collab-client",
  "cadcraft-engine",
  "cadcraft-io",
  "cadcraft-mcp",
@@ -758,6 +759,7 @@ dependencies = [
  "chrono",
  "clap",
  "craft-automation",
+ "craft-live",
  "craft-nightly",
  "craft-quit",
  "craft-update",
@@ -817,6 +819,7 @@ version = "0.22.0"
 dependencies = [
  "cadcraft-collab",
  "cadcraft-doc",
+ "craft-live",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -826,10 +829,15 @@ dependencies = [
 name = "cadcraft-collab-commit"
 version = "0.22.0"
 dependencies = [
+ "cadcraft-collab",
+ "cadcraft-collab-client",
+ "cadcraft-collab-server",
  "cadcraft-doc",
  "cadcraft-engine",
  "cadcraft-io",
+ "image",
  "serde",
+ "serde_json",
  "sha2 0.11.3",
  "thiserror 2.0.21",
 ]
@@ -841,6 +849,7 @@ dependencies = [
  "cadcraft-collab",
  "cadcraft-collab-client",
  "cadcraft-doc",
+ "cadcraft-io",
  "craft-live",
  "serde",
  "serde_json",
@@ -987,6 +996,7 @@ dependencies = [
 name = "cadcraft-ui-egui"
 version = "0.22.0"
 dependencies = [
+ "cadcraft-collab",
  "cadcraft-collab-client",
  "cadcraft-color",
  "cadcraft-doc",
@@ -1002,6 +1012,7 @@ dependencies = [
  "craft-host",
  "craft-image-codecs",
  "craft-keymap",
+ "craft-live",
  "craft-theme",
  "craft-ui",
  "craft-update",
