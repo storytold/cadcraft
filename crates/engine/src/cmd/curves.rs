@@ -638,30 +638,10 @@ pub fn sub_spline(sp: &Spline, a: f64, b: f64) -> Option<Spline> {
     sp.sub_between(a, b)
 }
 
-/// Parameter of the point on the spline nearest `p`.
+/// Parameter of the point on the spline nearest `p` ([`Spline::nearest_param`]: every knot span
+/// is looked at, however short it is in parameter).
 pub fn spline_param_of(sp: &Spline, p: Vec2) -> f64 {
-    let (lo, hi) = sp.domain();
-    let n = 400;
-    let mut best = (f64::INFINITY, lo);
-    for i in 0..=n {
-        let t = lo + (hi - lo) * i as f64 / n as f64;
-        let d = sp.eval(t).dist(p);
-        if d < best.0 {
-            best = (d, t);
-        }
-    }
-    let step = (hi - lo) / n as f64;
-    let (mut a, mut b) = ((best.1 - step).max(lo), (best.1 + step).min(hi));
-    for _ in 0..60 {
-        let m1 = a + (b - a) / 3.0;
-        let m2 = b - (b - a) / 3.0;
-        if sp.eval(m1).dist(p) < sp.eval(m2).dist(p) {
-            b = m2;
-        } else {
-            a = m1;
-        }
-    }
-    (a + b) / 2.0
+    sp.nearest_param(p)
 }
 
 /// Reverse a spline's direction (control, weights, fit points and knots).

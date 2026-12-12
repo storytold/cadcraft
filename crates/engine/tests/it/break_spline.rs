@@ -1,0 +1,298 @@
+//! BREAKATPOINT, and BREAK at one point, split an open spline into two splines that meet at the
+//! point and together follow the original curve (#3775); a point at an end is refused as before.
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::{EntityKind, Handle};
+use cadcraft_engine::geom::{Line, Spline, Vec2};
+use serde_json::{Value, json};
+
+fn handle(v: &Value) -> Handle {
+    Handle::parse_hex(v.get("handle").unwrap_or(&v["handles"][0]).as_str().unwrap()).unwrap()
+}
+
+fn splines(s: &Session) -> Vec<Spline> {
+    s.doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Spline(sp) => Some(sp.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn ends(sp: &Spline) -> (Vec2, Vec2) {
+    let (lo, hi) = sp.domain();
+    (sp.eval(lo), sp.eval(hi))
+}
+
+/// Distance from `p` to the curve, against a fine polyline of it.
+fn dist_to(sp: &Spline, p: Vec2) -> f64 {
+    sp.tessellate(1e-7).windows(2).map(|w| Line::new(w[0], w[1]).closest(p).dist(p)).fold(f64::INFINITY, f64::min)
+}
+
+fn samples(sp: &Spline) -> Vec<Vec2> {
+    let (lo, hi) = sp.domain();
+    (0..=40).map(|i| sp.eval(lo + (hi - lo) * f64::from(i) / 40.0)).collect()
+}
+
+/// `pieces` meet at `at`, run from the original's start to its end, lie on it, and cover it.
+fn assert_split_keeps_the_curve(orig: &Spline, pieces: &[Spline], at: Vec2) {
+    let [a, b] = pieces else { panic!("expected two splines, got {}", pieces.len()) };
+    let tol = 1e-6;
+    let ((a0, a1), (b0, b1)) = (ends(a), ends(b));
+    let (o0, o1) = ends(orig);
+    assert!(a1.near(b0, tol), "the pieces don't meet: {a1:?} vs {b0:?}");
+    assert!(a1.near(at, 1e-4), "the pieces meet at {a1:?}, not at the break point {at:?}");
+    assert!(a0.near(o0, tol) && b1.near(o1, tol), "the pieces don't keep the original's ends");
+    for p in samples(a).into_iter().chain(samples(b)) {
+        assert!(dist_to(orig, p) < 1e-5, "{p:?} is off the original curve");
+    }
+    for p in samples(orig) {
+        assert!(dist_to(a, p).min(dist_to(b, p)) < 1e-5, "{p:?} of the original is on neither piece");
+    }
+}
+
+#[test]
+fn breakatpoint_splits_an_open_fit_spline_at_a_fit_point() {
+    let mut s = Session::new();
+    let r = s.execute("spline", &json!({ "fit": [[10, 45], [30, 60], [50, 65], [70, 60], [90, 45]] })).unwrap();
+    let h = handle(&r);
+    let orig = splines(&s).remove(0);
+    // On the start point, and far off past the end (it projects onto the end), the break is
+    // refused as before and the spline stays whole.
+    for at in [[10, 45], [500, 45]] {
+        let r = s.execute("breakatpoint", &json!({ "handle": h.hex(), "at": at }));
+        assert!(r.is_err_and(|e| e.to_string().contains("Cannot break that object.")), "{at:?}");
+        assert_eq!(splines(&s), vec![orig.clone()], "{at:?}");
+    }
+    let r = s.execute("breakatpoint", &json!({ "handle": h.hex(), "at": [50, 65] })).unwrap();
+    assert_eq!(r["handles"].as_array().map(Vec::len), Some(2), "{r}");
+    assert_split_keeps_the_curve(&orig, &splines(&s), Vec2::new(50.0, 65.0));
+
+    // Saved and read back, the drawing still holds the two splines meeting at the point.
+    let text = cadcraft_io::write_dxf(s.doc().unwrap());
+    let read = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    let back: Vec<Spline> = read
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Spline(sp) => Some(sp.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_split_keeps_the_curve(&orig, &back, Vec2::new(50.0, 65.0));
+
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(splines(&s), vec![orig]);
+}
+
+#[test]
+fn break_with_the_same_point_twice_splits_an_open_spline() {
+    let fit = json!({ "fit": [[10, -65], [30, -50], [50, -45], [70, -50], [90, -65]] });
+    let at = Vec2::new(50.0, -45.0);
+    // The command's JSON form, with the second point left out or given again.
+    for second in [None, Some([50, -45])] {
+        let mut s = Session::new();
+        let h = handle(&s.execute("spline", &fit).unwrap());
+        let orig = splines(&s).remove(0);
+        let mut p = json!({ "handle": h.hex(), "p1": [50, -45] });
+        if let Some(p2) = second {
+            p["p2"] = json!(p2);
+        }
+        s.execute("break", &p).unwrap();
+        assert_split_keeps_the_curve(&orig, &splines(&s), at);
+    }
+    // At the prompts: pick the spline, First point, the same point twice.
+    let mut s = Session::new();
+    s.execute("spline", &fit).unwrap();
+    let orig = splines(&s).remove(0);
+    s.script("BR 30,-50 F 50,-45 50,-45\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(!s.log.iter().any(|l| l.contains("Cannot break")), "{:?}", s.log);
+    assert_split_keeps_the_curve(&orig, &splines(&s), at);
+}
+
+#[test]
+fn breakatpoint_splits_a_rational_spline_at_one_of_its_knots() {
+    let mut s = Session::new();
+    let mut sp = Spline::from_control(
+        vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 20.0), Vec2::new(25.0, -5.0), Vec2::new(40.0, 15.0), Vec2::new(55.0, 0.0), Vec2::new(70.0, 10.0)],
+        3,
+    );
+    sp.weights = vec![1.0, 2.5, 0.4, 1.7, 0.8, 1.0];
+    let (lo, hi) = sp.domain();
+    let knot = sp.knots.iter().copied().find(|k| *k > lo && *k < hi).unwrap();
+    let at = sp.eval(knot);
+    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+    s.execute("breakatpoint", &json!({ "handle": h.hex(), "at": [at.x, at.y] })).unwrap();
+    assert_split_keeps_the_curve(&sp, &splines(&s), at);
+}
+
+/// A polyline-like spline (degree 1) through `pts` with the given interior knots.
+fn linear_spline(pts: [(f64, f64); 4], inner: [f64; 2]) -> Spline {
+    Spline {
+        degree: 1,
+        knots: vec![0.0, 0.0, inner[0], inner[1], 1.0, 1.0],
+        control: pts.iter().map(|(x, y)| Vec2::new(*x, *y)).collect(),
+        ..Spline::default()
+    }
+}
+
+/// A knot span can be very short in parameter and long on the drawing. The point picked on such
+/// a span is still found, so the pieces meet there and not on a longer span far from the pick.
+#[test]
+fn breakatpoint_finds_the_point_on_a_knot_span_that_is_short_in_parameter() {
+    let mut s = Session::new();
+    let sp = linear_spline([(0.0, 0.0), (50.0, 50.0), (0.0, 0.0), (100.0, 0.0)], [0.0001, 0.0002]);
+    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+    s.execute("breakatpoint", &json!({ "handle": h.hex(), "at": [50, 50] })).unwrap();
+    assert_split_keeps_the_curve(&sp, &splines(&s), Vec2::new(50.0, 50.0));
+}
+
+/// Two picks at the ends of such a span are close in parameter and far apart on the drawing:
+/// BREAK removes what lies between them, it does not take them for one point. Nor on a curve
+/// far from the origin, whose coordinates are large and whose size is not.
+#[test]
+fn break_between_two_points_on_a_short_knot_span_removes_what_lies_between() {
+    let far = 1e12;
+    let bent = [(0.0, 0.0), (0.0, 10.0), (100.0, 10.0), (100.0, 0.0)];
+    let straight_far_off = [(-1000.0, far), (0.0, far), (100.0, far), (1000.0, far)];
+    for pts in [bent, straight_far_off] {
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(linear_spline(pts, [0.5, 0.500_000_000_5]))).unwrap();
+        let (gap_from, gap_to) = (Vec2::new(pts[1].0, pts[1].1), Vec2::new(pts[2].0, pts[2].1));
+        s.execute("break", &json!({ "handle": h.hex(), "p1": [gap_from.x, gap_from.y], "p2": [gap_to.x, gap_to.y] })).unwrap();
+        let pieces = splines(&s);
+        let [a, b] = pieces.as_slice() else { panic!("expected two splines, got {} ({pts:?})", pieces.len()) };
+        assert!(ends(a).1.near(gap_from, 1e-4) && ends(b).0.near(gap_to, 1e-4), "{:?} {:?}", ends(a), ends(b));
+        for p in [a, b] {
+            assert!(dist_to(p, (gap_from + gap_to) / 2.0) > 1.0, "the stretch between the two points is still there ({pts:?})");
+        }
+    }
+}
+
+/// The part of the curve before the first point can be very short in parameter too, and long on
+/// the drawing. It is a piece like any other: a break keeps it, and a split there is no split at
+/// the end of the curve.
+#[test]
+fn a_break_keeps_the_piece_before_it_that_is_short_in_parameter() {
+    let sp = linear_spline([(0.0, 0.0), (50.0, 50.0), (100.0, 50.0), (100.0, 0.0)], [5e-10, 0.5]);
+    let (corner, next) = (Vec2::new(50.0, 50.0), Vec2::new(100.0, 50.0));
+
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+    s.execute("break", &json!({ "handle": h.hex(), "p1": [corner.x, corner.y], "p2": [next.x, next.y] })).unwrap();
+    let pieces = splines(&s);
+    let [a, b] = pieces.as_slice() else { panic!("expected two splines, got {}", pieces.len()) };
+    assert!(ends(a).0.near(ends(&sp).0, 1e-6) && ends(a).1.near(corner, 1e-4), "the piece before the break: {:?}", ends(a));
+    assert!(ends(b).0.near(next, 1e-4) && ends(b).1.near(ends(&sp).1, 1e-6), "the piece after the break: {:?}", ends(b));
+
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+    s.execute("breakatpoint", &json!({ "handle": h.hex(), "at": [corner.x, corner.y] })).unwrap();
+    assert_split_keeps_the_curve(&sp, &splines(&s), corner);
+}
+
+/// One knot layout for [`a_break_leaves_what_is_outside_its_two_points_whatever_the_knots`]: a
+/// degree 1 spline (it runs through its control points), the two points of the break, the ends
+/// of the pieces that must be left, a point of the curve that must still be on one of them and
+/// one that must be gone.
+struct KnotCase {
+    knots: &'static [f64],
+    control: &'static [(f64, f64)],
+    points: [(f64, f64); 2],
+    left: &'static [[(f64, f64); 2]],
+    kept: Option<(f64, f64)>,
+    gone: (f64, f64),
+}
+
+/// A break leaves exactly what lies before its first point and after its second, however the
+/// knots lie: a whole parameter range shorter than the smallest step a cut is usually made at
+/// (broken from end to end, and inside), a first span that short, two knots that close together
+/// with a stretch before them that leaves its start and comes back to it, and a range so short
+/// that no single f64 factor makes it long.
+#[test]
+fn a_break_leaves_what_is_outside_its_two_points_whatever_the_knots() {
+    let line: &[(f64, f64)] = &[(0.0, 0.0), (100.0, 0.0)];
+    let cases = [
+        KnotCase { knots: &[0.0, 0.0, 5e-13, 5e-13], control: line, points: [(0.0, 0.0), (100.0, 0.0)], left: &[], kept: None, gone: (50.0, 0.0) },
+        KnotCase {
+            knots: &[0.0, 0.0, 5e-13, 5e-13],
+            control: line,
+            points: [(25.0, 0.0), (75.0, 0.0)],
+            left: &[[(0.0, 0.0), (25.0, 0.0)], [(75.0, 0.0), (100.0, 0.0)]],
+            kept: Some((10.0, 0.0)),
+            gone: (50.0, 0.0),
+        },
+        KnotCase {
+            knots: &[0.0, 0.0, 5e-13, 0.5, 1.0, 1.0],
+            control: &[(0.0, 0.0), (100.0, 0.0), (100.0, 100.0), (200.0, 100.0)],
+            points: [(0.0, 0.0), (100.0, 0.0)],
+            left: &[[(100.0, 0.0), (200.0, 100.0)]],
+            kept: Some((100.0, 100.0)),
+            gone: (50.0, 0.0),
+        },
+        KnotCase {
+            knots: &[0.0, 0.0, 0.1, 0.25, 0.250_000_000_000_5, 1.0, 1.0],
+            control: &[(0.0, 0.0), (50.0, 50.0), (1e-8, 0.0), (0.0, -10.0), (100.0, -10.0)],
+            points: [(1e-8, 0.0), (50.0, -10.0)],
+            left: &[[(0.0, 0.0), (1e-8, 0.0)], [(50.0, -10.0), (100.0, -10.0)]],
+            kept: Some((50.0, 50.0)),
+            gone: (0.0, -10.0),
+        },
+        KnotCase {
+            knots: &[1e-292, 1e-292, 2e-292, 2e-292],
+            control: line,
+            points: [(25.0, 0.0), (75.0, 0.0)],
+            left: &[[(0.0, 0.0), (25.0, 0.0)], [(75.0, 0.0), (100.0, 0.0)]],
+            kept: Some((10.0, 0.0)),
+            gone: (50.0, 0.0),
+        },
+    ];
+    let at = |p: (f64, f64)| Vec2::new(p.0, p.1);
+    for KnotCase { knots, control, points: [p1, p2], left, kept, gone } in cases {
+        let sp = Spline { degree: 1, knots: knots.to_vec(), control: control.iter().map(|p| at(*p)).collect(), ..Spline::default() };
+        let mut s = Session::new();
+        let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+        s.execute("break", &json!({ "handle": h.hex(), "p1": [p1.0, p1.1], "p2": [p2.0, p2.1] })).unwrap();
+        let pieces = splines(&s);
+        assert_eq!(pieces.len(), left.len(), "pieces left of {knots:?} broken from {p1:?} to {p2:?}");
+        for (piece, [from, to]) in pieces.iter().zip(left) {
+            assert!(ends(piece).0.near(at(*from), 1e-6) && ends(piece).1.near(at(*to), 1e-6), "{:?} for {from:?} to {to:?} ({knots:?})", ends(piece));
+            assert!(samples(piece).into_iter().all(|p| dist_to(&sp, p) < 1e-5), "a piece is off the original ({knots:?})");
+        }
+        let on_a_piece = |p: (f64, f64)| pieces.iter().any(|piece| dist_to(piece, at(p)) < 1e-5);
+        assert!(kept.is_none_or(on_a_piece), "{kept:?} outside the two points is gone ({knots:?})");
+        assert!(!on_a_piece(gone), "{gone:?} between the two points is still there ({knots:?})");
+    }
+}
+
+/// Two knots can lie much closer to each other than to the ends of the range, and far apart on
+/// the drawing. A split at one of them is made at that one: the other is not taken for it, which
+/// would put the ends of the pieces off the curve. The pieces keep the parameters of the curve,
+/// so each is compared with it parameter by parameter.
+#[test]
+fn breakatpoint_at_a_knot_does_not_take_a_knot_close_by_for_it() {
+    let (knot, close_by) = (1e-29, 1.04e-29);
+    let sp = Spline {
+        degree: 2,
+        knots: vec![0.0, 0.0, 0.0, knot, close_by, 1.0, 1.0, 1.0],
+        control: [(0.0, 0.0), (0.0, 100.0), (100.0, 100.0), (200.0, 0.0), (300.0, 0.0)].iter().map(|(x, y)| Vec2::new(*x, *y)).collect(),
+        ..Spline::default()
+    };
+    let at = sp.eval(knot);
+    let mut s = Session::new();
+    let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+    s.execute("breakatpoint", &json!({ "handle": h.hex(), "at": [at.x, at.y] })).unwrap();
+    let pieces = splines(&s);
+    let [a, b] = pieces.as_slice() else { panic!("expected two splines, got {}", pieces.len()) };
+    assert!(ends(a).1.near(at, 1e-6) && ends(b).0.near(at, 1e-6), "the pieces end at {:?} and start at {:?}, not at {at:?}", ends(a).1, ends(b).0);
+    for piece in [a, b] {
+        let (lo, hi) = piece.domain();
+        for t in (0..=40).map(|i| lo + (hi - lo) * f64::from(i) / 40.0) {
+            assert!(piece.eval(t).near(sp.eval(t), 1e-6), "at {t:e} a piece is at {:?}, the curve at {:?}", piece.eval(t), sp.eval(t));
+        }
+    }
+}

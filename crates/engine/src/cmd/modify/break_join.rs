@@ -101,9 +101,111 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
                 v
             }
         }
+        // An open spline is cut by knot insertion, so each piece follows the original exactly; the
+        // pieces are control-point splines, without fit data (as TRIM leaves them). A closed
+        // spline, or one that is invalid or has weights that aren't positive, is left alone.
+        EntityKind::Spline(sp) if !sp.closed && sp.is_valid() && weights_positive(sp) => match break_spline(sp, p1, p2) {
+            Some(v) => v.into_iter().map(EntityKind::Spline).collect(),
+            None => return Err(EngineError::Other("Cannot break that object.".into())),
+        },
         _ => return Err(EngineError::Other("Cannot break that object.".into())),
     };
     replace_with_pieces(s, h, pieces)
+}
+
+/// Weights all finite and positive (or none: a plain B-spline).
+fn weights_positive(sp: &cadcraft_geom::Spline) -> bool {
+    sp.weights.is_empty() || (sp.weights.len() == sp.control.len() && sp.weights.iter().all(|w| w.is_finite() && *w > 0.0))
+}
+
+/// The pieces of an open spline left by a break from `p1` to `p2`: what lies before the first
+/// point and after the second, each cut exactly where the point is ([`cut_between`]). The two
+/// may be one point, which splits the spline there. `None` when the break can't be made: a cut
+/// the spline can't take, or one point at or beyond an end, where nothing is split off.
+///
+/// Nothing is decided by how far apart two parameters are: a knot span can be as short as
+/// wanted in parameter and long on the drawing. A piece is left out only when it is one place
+/// on the drawing, with all its control points there.
+fn break_spline(sp: &cadcraft_geom::Spline, p1: Vec2, p2: Vec2) -> Option<Vec<cadcraft_geom::Spline>> {
+    let (lo, hi) = sp.domain();
+    if !(lo.is_finite() && hi.is_finite() && hi > lo) {
+        return None;
+    }
+    let (mut t1, mut t2) = (crate::cmd::curves::spline_param_of(sp, p1), crate::cmd::curves::spline_param_of(sp, p2));
+    if t1 > t2 {
+        std::mem::swap(&mut t1, &mut t2);
+    }
+    // One place on the drawing is measured by the size of the curve, wherever it lies, with
+    // room for the rounding of coordinates that far from the origin.
+    let frame = cadcraft_geom::Bounds2::from_points(sp.control.iter().copied());
+    let reach = frame.corners().iter().fold(0.0_f64, |m, c| m.max(c.x.abs()).max(c.y.abs()));
+    let same_place = 1e-9 * frame.width().max(frame.height()) + 8.0 * f64::EPSILON * reach;
+    // The curve lies within its control points (the weights are positive).
+    let is_point = |piece: &cadcraft_geom::Spline| {
+        let frame = cadcraft_geom::Bounds2::from_points(piece.control.iter().copied());
+        frame.width().max(frame.height()) <= same_place
+    };
+    let mut v = Vec::new();
+    for (from, to) in [(lo, t1), (t2, hi)] {
+        if to <= from {
+            continue;
+        }
+        let piece = cut_between(sp, from, to)?;
+        if !is_point(&piece) {
+            v.push(piece);
+        }
+    }
+    // With nothing taken away between the two points and nothing split off, the point is an end
+    // of the curve.
+    let takes_away = || t2 > t1 && !cut_between(sp, t1, t2).is_some_and(|between| is_point(&between));
+    (v.len() == 2 || takes_away()).then_some(v)
+}
+
+/// The stretch of `sp` from parameter `from` to `to`, cut exactly there; `None` when it can't be.
+///
+/// [`cadcraft_geom::Spline::sub_between`] takes parameters closer than 1e-12 for one: it then
+/// leaves a cut out, can't make it, or takes a knot close by for the cut and leaves the curve.
+/// So the knots are scaled up for the cut by a power of two, which is exact and leaves the curve
+/// as it is, until each cut is well clear of the other and of every knot it is not on, and the
+/// piece gets its knots scaled back. A cut that can't be brought clear is refused, and so is a
+/// piece that still does not start and end where asked.
+fn cut_between(sp: &cadcraft_geom::Spline, from: f64, to: f64) -> Option<cadcraft_geom::Spline> {
+    let (lo, hi) = sp.domain();
+    let largest = sp.knots.iter().fold(0.0_f64, |m, k| m.max(k.abs()));
+    if !(hi > lo && largest.is_finite()) {
+        return None;
+    }
+    // How near a cut comes to the other cut or to a knot it is not on. Near zero that can be far
+    // less than the 1e-12 above while the whole range is long.
+    let cuts = [from, to];
+    let nearest = sp.knots.iter().chain(&cuts).flat_map(|k| cuts.map(|c| (k - c).abs())).filter(|d| *d > 0.0).fold(f64::INFINITY, f64::min);
+    // That gets at least 1 long, as far as the knots stay well inside f64 (under 2^900). It can
+    // need a factor past what one f64 holds (2^1030 for a range of 2^-970), so the doublings are
+    // counted and applied as two factors, each well inside f64.
+    let (clear, too_large) = (1.0, 2.0_f64.powi(900));
+    let (mut nearest, mut top, mut doublings) = (nearest, largest, 0_i32);
+    while nearest < clear && top < too_large {
+        nearest *= 2.0;
+        top *= 2.0;
+        doublings += 1;
+    }
+    if nearest < clear {
+        return None;
+    }
+    let (first, second) = (2.0_f64.powi(doublings / 2), 2.0_f64.powi(doublings - doublings / 2));
+    let (up, down) = (|k: f64| k * first * second, |k: f64| k / first / second);
+    let mut scaled = sp.clone();
+    for k in &mut scaled.knots {
+        *k = up(*k);
+    }
+    let mut piece = scaled.sub_between(up(from), up(to))?;
+    if piece.domain() != (up(from), up(to)) {
+        return None;
+    }
+    for k in &mut piece.knots {
+        *k = down(*k);
+    }
+    Some(piece)
 }
 
 pub(super) fn run_break(s: &mut Session, p: &Value) -> Result<Value> {
