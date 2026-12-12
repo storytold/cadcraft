@@ -59,6 +59,16 @@ fn fence_selects_what_it_crosses() {
 }
 
 #[test]
+fn fence_selects_a_line_it_runs_along() {
+    let mut s = drawing();
+    // A fence along A (0–10 on the X axis) selects it; B and C are off the fence.
+    s.cmdline("ERASE F -1,0 11,0").unwrap();
+    s.cmdline("").unwrap();
+    s.cmdline("").unwrap();
+    assert_eq!(left(&s), vec![12.0, 30.0]);
+}
+
+#[test]
 fn window_and_crossing_polygons() {
     let mut s = drawing();
     s.cmdline("ERASE WP 5,-1 25,-1 25,1 5,1").unwrap();

@@ -502,6 +502,28 @@ fn an_inspection_frame_takes_the_place_of_the_dimgap_frame() {
 }
 
 #[test]
+fn fence_keeps_angular_inspection_edges_but_omits_rounded_chords() {
+    let drawing = cadcraft_doc::Drawing::new_metric();
+    for (shape, straight) in [(0, false), (1, true)] {
+        let mut dim = lin((0.0, 0.0), (10.0, 0.0), (0.0, 5.0), 0.0);
+        dim.marks.inspect = Some(cadcraft_doc::Inspection { shape, label: "A".into(), rate: "50%".into() });
+        let geometry = crate::dimension_in(&drawing, &dim);
+        let [.., left, right] = geometry.text_marks.as_slice() else { panic!("inspection frame must have two ends") };
+        let entity = cadcraft_doc::Entity::new(cadcraft_doc::Handle(1), cadcraft_doc::EntityKind::Dimension(dim));
+        let opts = crate::Options { fill: false, text: false, ..Default::default() };
+        let drawn = crate::build_entities_in_viewport(&drawing, [&entity], &opts, &[]);
+        let edges = crate::build_straight_entities_in_viewport(&drawing, [&entity], &opts, &[]);
+        for end in [&geometry.lines[*left], &geometry.lines[*right]] {
+            let has_end = |list: &crate::DisplayList| {
+                list.prims.iter().filter(|p| p.kind == crate::Kind::Polyline).any(|p| list.points(p).windows(2).any(|w| w == &end[..2]))
+            };
+            assert!(has_end(&drawn));
+            assert_eq!(has_end(&edges), straight);
+        }
+    }
+}
+
+#[test]
 fn dimtad_one_uses_autocad_text_clearance() {
     let d = lin((0.0, 0.10), (0.0, 0.70), (0.30, 0.40), std::f64::consts::FRAC_PI_2);
     let st = st_with(|s| {

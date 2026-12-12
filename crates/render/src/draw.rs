@@ -10,6 +10,7 @@ use super::{
     Builder, Ctx, DimGeometry, Drawing, Entity, EntityKind, Handle, Ink, Mat3, Polyline, Prim, Vec2, dim, fill, hatch, linetype, linetype_text,
     mline, point, table, tolerance, wide,
 };
+use cadcraft_geom::Segment;
 
 /// The layer `e` is drawn on, as an index in the layer table: layer 0 inside a block is the
 /// block reference's layer.
@@ -136,7 +137,9 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     // every vertex.
     let centre_line = |b: &mut Builder, p: &cadcraft_doc::LwPolyline| {
         let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
-        if p.plinegen && p.closed {
+        if b.straight {
+            straight_sides(b, ctx, rgb, lw, &pl);
+        } else if p.plinegen && p.closed {
             stroke_as(b, &pl.tessellate(tol), Layout::Closed { anchor: wide::second_vertex_at(p, tol) });
         } else if !b.opts.linetypes || p.plinegen || lt.is_none() {
             stroke(b, &pl.tessellate(tol));
@@ -149,6 +152,8 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         }
     };
     match &e.kind {
+        // Attribute glyphs and view-dependent point markers are not geometric edges.
+        EntityKind::AttDef(_) | EntityKind::Point(_) if b.straight => {}
         EntityKind::Text(t) => {
             if !b.opts.text {
                 return;
@@ -181,7 +186,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         EntityKind::Dimension(dm) => draw_dimension(b, ctx, e, dm, lw, (lt.as_ref(), ltscale), own),
         EntityKind::Hatch(h) => hatch::draw(b, ctx, e, h, rgb, lw, tol),
         EntityKind::MLine(m) => mline::draw(b, ctx, e, m, rgb, lw, tol),
-        EntityKind::LwPolyline(p) if p.const_width > 0.0 || p.vertices.iter().any(|v| v.start_width > 0.0 || v.end_width > 0.0) => {
+        EntityKind::LwPolyline(p) if (p.const_width > 0.0 || p.vertices.iter().any(|v| v.start_width > 0.0 || v.end_width > 0.0)) && !b.straight => {
             if b.opts.fill && ctx.d.header.i64("FILLMODE", 1) != 0 {
                 // The GPU canvas has no MSAA: a band narrower than a pixel lights only where it
                 // covers pixel centres, so whole sides vanish at some zooms (#1434). On screen the
@@ -249,16 +254,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             // arrowhead, as a dimension's dimension line; without one it has its own colour.
             let rgb = leader_color_override(ctx, e, l).unwrap_or(rgb);
             stroke_in(b, rgb, &pts, Layout::Open);
-            if l.arrow
-                && let (Some(a), Some(n)) = (pts.first(), pts.get(1))
-            {
-                let (kind, size) = leader_arrow(ctx.d, l);
-                let g = dim::arrowhead(kind, *a, (*a - *n).normalized(), size);
-                for l in &g.lines {
-                    b.polyline(ctx, rgb, lw, l);
-                }
-                b.tris(ctx, rgb, &g.tris);
-            }
+            draw_leader_arrow(b, ctx, l, rgb, lw, &pts);
         }
         EntityKind::MLeader(m) => draw_mleader(b, ctx, e, m, rgb, lw, own),
         EntityKind::Point(p) => {
@@ -276,36 +272,78 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             }
         }
         EntityKind::Unknown(u) if !u.graphics.is_empty() || u.is_ole_frame() => draw_unknown(b, ctx, e, u, rgb, lw, own),
-        kind => {
-            for prim in kind.prims() {
-                match prim {
-                    Prim::Seg(s) => {
-                        let mut pts = Vec::new();
-                        s.tessellate(tol, &mut pts);
-                        stroke(b, &pts);
-                    }
-                    // Closed runs from angle 0 (or the ellipse's start parameter).
-                    Prim::Circle(c) => {
-                        let mut pts = Vec::new();
-                        c.tessellate(tol, &mut pts);
-                        stroke_as(b, &pts, Layout::Closed { anchor: 0.0 });
-                    }
-                    Prim::Ellipse(el) => {
-                        let mut pts = Vec::new();
-                        el.tessellate(tol, &mut pts);
-                        stroke_as(b, &pts, if el.is_full() { Layout::Closed { anchor: 0.0 } } else { Layout::Open });
-                    }
-                    Prim::Spline(s) => stroke(b, &s.tessellate(tol)),
-                    Prim::Point(p) => b.point(ctx, rgb, p),
-                    Prim::Infinite { base, dir, ray } => b.infinite(ctx, rgb, base, dir, ray),
-                    Prim::Fill(pts) => {
-                        let tris = b.region_tris(&[pts]);
-                        b.tris(ctx, rgb, &tris);
-                    }
-                }
+        kind => draw_prims(b, ctx, kind, rgb, lw, tol, &mut |b: &mut Builder, pts: &[Vec2], how: Layout| stroke_as(b, pts, how)),
+    }
+}
+
+/// The primitives a simple entity draws. A selection-only build keeps only its drawn straight
+/// pieces: a line as drawn, and a curve's chord left out.
+fn draw_prims(b: &mut Builder, ctx: &Ctx, kind: &EntityKind, rgb: Ink, lw: f32, tol: f64, stroke_as: &mut dyn FnMut(&mut Builder, &[Vec2], Layout)) {
+    for prim in kind.prims() {
+        match prim {
+            Prim::Seg(s) if b.straight => straight_segment(b, ctx, rgb, lw, s),
+            Prim::Seg(s) => {
+                let mut pts = Vec::new();
+                s.tessellate(tol, &mut pts);
+                stroke_as(b, &pts, Layout::Open);
+            }
+            // Closed runs from angle 0 (or the ellipse's start parameter).
+            Prim::Circle(_) | Prim::Ellipse(_) | Prim::Spline(_) if b.straight => {}
+            Prim::Circle(c) => {
+                let mut pts = Vec::new();
+                c.tessellate(tol, &mut pts);
+                stroke_as(b, &pts, Layout::Closed { anchor: 0.0 });
+            }
+            Prim::Ellipse(el) => {
+                let mut pts = Vec::new();
+                el.tessellate(tol, &mut pts);
+                stroke_as(b, &pts, if el.is_full() { Layout::Closed { anchor: 0.0 } } else { Layout::Open });
+            }
+            Prim::Spline(s) => {
+                let pts = s.tessellate(tol);
+                stroke_as(b, &pts, Layout::Open);
+            }
+            Prim::Point(p) => b.point(ctx, rgb, p),
+            Prim::Infinite { base, dir, ray } => b.infinite(ctx, rgb, base, dir, ray),
+            Prim::Fill(pts) => {
+                let tris = b.region_tris(&[pts]);
+                b.tris(ctx, rgb, &tris);
             }
         }
     }
+}
+
+/// A polyline's straight sides, as a selection along a fence sees them: a curved side has no
+/// straight piece, not even its chord.
+fn straight_sides(b: &mut Builder, ctx: &Ctx, rgb: Ink, lw: f32, pl: &Polyline) {
+    for s in pl.segments() {
+        if let Segment::Line(l) = s {
+            b.polyline(ctx, rgb, lw, &[l.a, l.b]);
+        }
+    }
+}
+
+/// A segment as a selection along a fence sees it: a line as it is drawn, and a curve left out,
+/// since its chord is not a drawn straight piece.
+fn straight_segment(b: &mut Builder, ctx: &Ctx, rgb: Ink, lw: f32, s: Segment) {
+    if let Segment::Line(l) = s {
+        b.polyline(ctx, rgb, lw, &[l.a, l.b]);
+    }
+}
+
+fn draw_leader_arrow(b: &mut Builder, ctx: &Ctx, leader: &cadcraft_doc::Leader, rgb: Ink, lw: f32, pts: &[Vec2]) {
+    let [tip, next, ..] = pts else { return };
+    if !leader.arrow {
+        return;
+    }
+    let (kind, size) = leader_arrow(ctx.d, leader);
+    let arrow = dim::arrowhead(kind, *tip, (*tip - *next).normalized(), size);
+    if !b.straight || !kind.has_curved_outline() {
+        for outline in &arrow.lines {
+            b.polyline(ctx, rgb, lw, outline);
+        }
+    }
+    b.tris(ctx, rgb, &arrow.tris);
 }
 
 /// Fill off (FILLMODE 0): a wide polyline as the outline of its band, not its centre line. With
@@ -379,6 +417,10 @@ fn thin_runs(p: &cadcraft_doc::LwPolyline) -> Vec<cadcraft_doc::LwPolyline> {
 fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeader, rgb: Ink, lw: f32, own: u8) {
     // Straight or spline leader lines; block content draws like a block reference.
     for pts in m.leader_paths() {
+        // A spline leader draws a curve: a selection along a fence takes no chord of it.
+        if b.straight && m.spline {
+            continue;
+        }
         b.polyline(ctx, rgb, lw, &pts);
         if let (Some(a), Some(n)) = (pts.first(), pts.get(1)) {
             b.tris(ctx, rgb, &dim::arrow(*a, (*a - *n).normalized(), m.arrow_size));

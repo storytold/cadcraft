@@ -943,7 +943,7 @@ fn in_window_in<'a>(
     false
 }
 
-/// Fence selection: entities crossed by the fence polyline.
+/// Fence selection: entities crossed by, or running along, the fence polyline.
 pub fn select_fence(d: &Drawing, space: &Space, fence: &[Vec2]) -> Vec<Handle> {
     select_fence_in(d, space, &[], fence)
 }
@@ -955,6 +955,70 @@ pub fn select_fence_in(d: &Drawing, space: &Space, frozen: &[String], fence: &[V
     select_fence_with(d, space, &ix, frozen, fence)
 }
 
+/// Fence selection for editing commands that work at crossings. Ordinary FENCE also takes
+/// collinear edges.
+pub(crate) fn select_fence_crossings_in(d: &Drawing, space: &Space, frozen: &[String], fence: &[Vec2]) -> Vec<Handle> {
+    let ix = spatial::index(d, space);
+    fence_hits_with(d, space, &ix, frozen, fence, false)
+}
+
+/// Whether the finite straight segments `a` and `b` are collinear and share more than a point,
+/// allowing for roundoff in the cross product.
+fn segments_share_length(a: &Line, b: &Line) -> bool {
+    let scale = |v: Vec2| v.x.abs().max(v.y.abs());
+    let (da, db) = (a.b - a.a, b.b - b.a);
+    let (sa, sb) = (scale(da), scale(db));
+    if !(da.is_finite() && db.is_finite() && sa > 0.0 && sb > 0.0) {
+        return false;
+    }
+    let (line, probe, direction) = if sa >= sb { (a, b, da / sa) } else { (b, a, db / sb) };
+    let on_line = |point: Vec2| {
+        let offset = point - line.a;
+        if !offset.is_finite() {
+            return false;
+        }
+        // Normalize the local vectors before the products. The error bound follows the two
+        // products, independent of the drawing's origin.
+        let offset = offset / scale(offset).max(f64::MIN_POSITIVE);
+        let (left, right) = (direction.x * offset.y, direction.y * offset.x);
+        (left - right).abs() <= 8.0 * f64::EPSILON * (left.abs() + right.abs())
+    };
+    if !on_line(probe.a) || !on_line(probe.b) {
+        return false;
+    }
+    // The dominant axis already measures the common interval. It also works for a short
+    // segment whose length is smaller than the usual drawing tolerance.
+    let coord = |p: Vec2| if direction.x.abs() >= direction.y.abs() { p.x } else { p.y };
+    let (a0, a1, b0, b1) = (coord(a.a), coord(a.b), coord(b.a), coord(b.b));
+    a0.min(a1).max(b0.min(b1)) < a0.max(a1).min(b0.max(b1))
+}
+
+/// The straight segments `e` draws, for the fence overlap test. Curves stay with the tessellation
+/// the crossing test uses: a chord is not a drawn straight segment. A block reference, and a
+/// dimension or multileader drawn from a block, draws its contents through the renderer; there a
+/// selection-only build leaves curves out, so every polyline it returns is a run of drawn straight
+/// pieces, a closed block polyline's sides included.
+fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fence: &[Line]) -> bool {
+    let overlaps = |edge: Line| fence.iter().any(|f| segments_share_length(f, &edge));
+    if matches!(&e.kind, EntityKind::Insert(_) | EntityKind::Dimension(_) | EntityKind::MLeader(_)) || draws_a_block(e) {
+        let list = cadcraft_render::build_straight_entities_in_viewport(
+            d,
+            std::iter::once(e),
+            &cadcraft_render::Options { tolerance: tol, fill: false, ..Default::default() },
+            frozen,
+        );
+        return list
+            .prims
+            .iter()
+            .filter(|p| p.kind == cadcraft_render::Kind::Polyline)
+            .any(|p| list.points(p).windows(2).any(|w| overlaps(Line::new(w[0], w[1]))));
+    }
+    e.kind.prims().into_iter().any(|p| match p {
+        Prim::Seg(cadcraft_geom::Segment::Line(l)) => overlaps(l),
+        _ => false,
+    })
+}
+
 pub(crate) fn select_fence_with(
     d: &Drawing,
     space: &Space,
@@ -962,9 +1026,24 @@ pub(crate) fn select_fence_with(
     frozen: &[String],
     fence: &[Vec2],
 ) -> Vec<Handle> {
+    fence_hits_with(d, space, ix, frozen, fence, true)
+}
+
+fn fence_hits_with(
+    d: &Drawing,
+    space: &Space,
+    ix: &Option<std::sync::Arc<SpatialIndex>>,
+    frozen: &[String],
+    fence: &[Vec2],
+    include_overlap: bool,
+) -> Vec<Handle> {
     let fb = Bounds2::from_points(fence.iter().copied());
     let tol = (fb.width() + fb.height()).max(1e-9) / 2000.0;
     let probe = fb.expand(tol);
+    let fence_lines: Vec<Line> = fence.windows(2).filter_map(|f| Some(Line::new(*f.first()?, *f.get(1)?))).collect();
+    if fence_lines.is_empty() {
+        return Vec::new();
+    }
     let Some(cands) = candidates(d, space, ix, &probe, true, false) else { return Vec::new() };
     let mut view = ViewportBounds::new(frozen);
     let mut out = Vec::new();
@@ -974,14 +1053,13 @@ pub(crate) fn select_fence_with(
             continue;
         }
         let polys = selection_polylines(d, e, &mut view, tol);
-        let hit = fence.windows(2).any(|f| {
-            let (Some(a), Some(b)) = (f.first(), f.get(1)) else { return false };
-            let fl = Line::new(*a, *b);
+        let crossed = fence_lines.iter().any(|fl| {
             polys.iter().any(|pl| {
-                pl.windows(2).any(|w| w.first().zip(w.get(1)).is_some_and(|(p, q)| cadcraft_geom::line_line(&fl, &Line::new(*p, *q)).is_some()))
+                pl.windows(2).any(|w| w.first().zip(w.get(1)).is_some_and(|(p, q)| cadcraft_geom::line_line(fl, &Line::new(*p, *q)).is_some()))
             })
         });
-        if hit {
+        let along = include_overlap && !crossed && has_straight_overlap(d, e, tol, frozen, &fence_lines);
+        if crossed || along {
             out.push(e.handle);
         }
     }
@@ -1155,6 +1233,195 @@ mod tests {
         d.add(&Space::Model, Common::default(), kind).unwrap();
         let f = [Vec2::new(fence[0].0, fence[0].1), Vec2::new(fence[1].0, fence[1].1)];
         select_fence(&d, &Space::Model, &f).len()
+    }
+
+    /// A fence selects an object whose drawn straight segment shares a positive length with
+    /// one of its segments, whichever way either runs.
+    fn line(a: (f64, f64), b: (f64, f64)) -> EntityKind {
+        EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) })
+    }
+
+    /// A block `name` of `parts`, with handles 10, 11, ….
+    fn block_of(name: &str, parts: Vec<EntityKind>) -> cadcraft_doc::Block {
+        let mut block = cadcraft_doc::Block::new(name);
+        for (i, kind) in parts.into_iter().enumerate() {
+            block.entities.push(Entity::new(Handle(10 + u64::try_from(i).unwrap_or(0)), kind));
+        }
+        block
+    }
+
+    /// A reference to block `name` at `at`, uniformly scaled and turned by `rotation`.
+    fn insert_of(name: &str, at: (f64, f64), scale: f64, rotation: f64) -> cadcraft_doc::Insert {
+        cadcraft_doc::Insert {
+            block: name.into(),
+            insert: Vec3::new(at.0, at.1, 0.0),
+            scale: Vec3::new(scale, scale, 1.0),
+            rotation,
+            ..Default::default()
+        }
+    }
+
+    /// How many objects a fence from `a` to `b` takes in `d`, with `frozen` layers left out as a
+    /// viewport leaves them out.
+    fn fence_hits_in(d: &Drawing, fence: [(f64, f64); 2], frozen: &[&str]) -> usize {
+        let f = [Vec2::new(fence[0].0, fence[0].1), Vec2::new(fence[1].0, fence[1].1)];
+        let frozen: Vec<String> = frozen.iter().map(|name| (*name).to_string()).collect();
+        select_fence_in(d, &Space::Model, &frozen, &f).len()
+    }
+
+    /// How many objects a fence from `a` to `b` takes of `block` inserted as `insert`.
+    fn block_fence_hits(block: &cadcraft_doc::Block, insert: &cadcraft_doc::Insert, fence: [(f64, f64); 2], frozen: &[&str]) -> usize {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert(block.name.clone(), std::sync::Arc::new(block.clone()));
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(insert.clone())).unwrap();
+        fence_hits_in(&d, fence, frozen)
+    }
+
+    #[test]
+    fn fence_selects_a_line_it_runs_along() {
+        let along = line((2.0, 0.0), (8.0, 0.0));
+        assert_eq!(fence_hits(along.clone(), [(0.0, 0.0), (10.0, 0.0)]), 1, "same direction");
+        assert_eq!(fence_hits(along.clone(), [(10.0, 0.0), (0.0, 0.0)]), 1, "fence reversed");
+        assert_eq!(fence_hits(line((8.0, 0.0), (2.0, 0.0)), [(0.0, 0.0), (10.0, 0.0)]), 1, "line reversed");
+        assert_eq!(fence_hits(along.clone(), [(0.0, 1e-6), (10.0, 1e-6)]), 0, "a nearby parallel miss");
+        assert_eq!(fence_hits(along.clone(), [(5.0, 0.0), (5.0, 0.0)]), 0, "a zero-length probe");
+        assert_eq!(fence_hits(along.clone(), [(8.0, 0.0), (12.0, 0.0)]), 0, "only an endpoint in common");
+        assert_eq!(fence_hits(along.clone(), [(2.0, 0.0), (5.0, 0.0)]), 1, "both start at the same point");
+        assert_eq!(fence_hits(along, [(2.0, 0.0), (8.0, 0.0)]), 1, "both endpoints match");
+        let tiny = line((1e6 + 2.0, 0.0), (1e6 + 2.000001, 0.0));
+        assert_eq!(fence_hits(tiny, [(0.0, 0.0), (1e6 + 10.0, 0.0)]), 1, "a short overlap on a long fence");
+        let translated = line((1e12 + 2.0, 0.001), (1e12 + 8.0, 0.001));
+        assert_eq!(fence_hits(translated, [(1e12, 0.0), (1e12 + 10.0, 0.0)]), 0, "a translated parallel miss");
+        let long = line((0.0, 0.0), (1.0, 0.0));
+        assert_eq!(fence_hits(long, [(0.5, 0.0), (0.5000000001, 0.0)]), 1, "a very short fence inside a line");
+    }
+
+    /// A block's arc is a curve, whatever one chord its tessellation at a fence's tolerance
+    /// becomes: a fence along that chord does not run along a straight edge of the block.
+    #[test]
+    fn a_fence_along_a_blocks_arc_chord_does_not_select_it() {
+        // Radius 1, from 0 to 0.001 rad: one chord at the tolerance a fence this size has.
+        let arc = EntityKind::Arc(cadcraft_doc::Arc { center: Vec3::ZERO, radius: 1.0, start: 0.0, end: 0.001 });
+        let block = block_of("arc", vec![arc]);
+        let insert = insert_of("arc", (0.0, 0.0), 1.0, 0.0);
+        let (x, y) = (0.001f64.cos(), 0.001f64.sin());
+        assert_eq!(block_fence_hits(&block, &insert, [(1.0, 0.0), (x, y)], &[]), 0, "along the arc's chord");
+        assert_eq!(block_fence_hits(&block, &insert, [(2.0, 0.0005), (0.5, 0.0005)], &[]), 1, "across the arc");
+    }
+
+    /// An arc length dimension draws its arc as a run of chords: a fence along the chord does not
+    /// run along a straight piece of it.
+    #[test]
+    fn a_fence_along_a_dimensions_arc_chord_does_not_select_it() {
+        let mut d = Drawing::new_metric();
+        let dim = cadcraft_doc::Dimension {
+            kind: cadcraft_doc::DimKind::ArcLength,
+            defpt: Vec3::new(100.0, 0.0, 0.0),
+            text_mid: Vec3::new(150.0, 150.0, 0.0),
+            p13: Vec3::new(100.0, 0.0, 0.0),
+            p14: Vec3::new(0.0, 100.0, 0.0),
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: String::new(),
+            style: "Standard".into(),
+            measurement: 0.0,
+            text_rotation: 0.0,
+            user_text_pos: true,
+            block: None,
+            insertion_point: Vec3::ZERO,
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: Default::default(),
+        };
+        // Take one part of a middle chord, clear of the arrowheads and the pick box's sides.
+        let geom = cadcraft_render::dimension_in(&d, &dim);
+        let arc = &geom.lines[0];
+        let mid = arc.len() / 2;
+        let (a, b) = (arc[mid - 1], arc[mid]);
+        let fence = [a + (b - a) * 0.25, a + (b - a) * 0.75];
+        d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+        assert!(select_fence_crossings_in(&d, &Space::Model, &[], &fence).is_empty(), "fixture has no crossings");
+        assert!(select_fence(&d, &Space::Model, &fence).is_empty(), "along the arc's chord");
+    }
+
+    /// A block's closed polyline draws its sides straight: a fence along one runs along it,
+    /// though the renderer draws the closed polyline as one run of five points.
+    #[test]
+    fn a_fence_along_a_blocks_polyline_side_selects_it() {
+        let at = |x, y| cadcraft_geom::PolyVertex::new(Vec2::new(x, y));
+        let rectangle = cadcraft_doc::LwPolyline {
+            vertices: vec![at(0.0, 0.0), at(10.0, 0.0), at(10.0, 5.0), at(0.0, 5.0)],
+            closed: true,
+            const_width: 0.0,
+            elevation: 0.0,
+            plinegen: false,
+        };
+        let block = block_of("rectangle", vec![EntityKind::LwPolyline(rectangle)]);
+        // At (30, 40), a quarter turn and scaled 2: the side from (0,0) to (10,0) runs from
+        // (30,40) to (30,60).
+        let insert = insert_of("rectangle", (30.0, 40.0), 2.0, std::f64::consts::FRAC_PI_2);
+        assert_eq!(block_fence_hits(&block, &insert, [(30.0, 45.0), (30.0, 55.0)], &[]), 1, "along the drawn side");
+        assert_eq!(block_fence_hits(&block, &insert, [(29.0, 45.0), (29.0, 55.0)], &[]), 0, "beside it");
+    }
+
+    #[test]
+    fn fence_follows_a_quarter_turned_block_edge() {
+        let block = block_of("edge", vec![line((0.0, 0.0), (10.0, 0.0))]);
+        let insert = insert_of("edge", (0.0, 0.0), 1.0, std::f64::consts::FRAC_PI_2);
+        assert_eq!(block_fence_hits(&block, &insert, [(0.0, 2.0), (0.0, 8.0)], &[]), 1);
+        assert_eq!(block_fence_hits(&block, &insert, [(1e-8, 2.0), (1e-8, 8.0)], &[]), 0);
+        let shifted_edge = block_of("edge", vec![line((30.0, 0.0), (40.0, 0.0))]);
+        assert_eq!(block_fence_hits(&shifted_edge, &insert, [(0.0, 32.0), (0.0, 38.0)], &[]), 1);
+    }
+
+    #[test]
+    fn fence_distinguishes_parallel_misses_on_translated_rotated_blocks() {
+        let block = block_of("edge", vec![line((0.0, 0.0), (10.0, 0.0))]);
+        let y = 1e12;
+        let mut insert = insert_of("edge", (0.0, y), 1.0, std::f64::consts::FRAC_PI_2);
+        assert_eq!(block_fence_hits(&block, &insert, [(0.0, y + 2.0), (0.0, y + 8.0)], &[]), 1);
+        assert_eq!(block_fence_hits(&block, &insert, [(1e-5, y + 2.0), (1e-5, y + 8.0)], &[]), 0);
+        insert.cols = 2;
+        insert.col_spacing = 40.0;
+        assert_eq!(block_fence_hits(&block, &insert, [(0.0, y + 42.0), (0.0, y + 48.0)], &[]), 1);
+    }
+
+    #[test]
+    fn fence_follows_a_quarter_turn_composed_from_nested_rotations() {
+        let angle = std::f64::consts::FRAC_PI_4;
+        let mut d = Drawing::new_metric();
+        let edge = block_of("edge", vec![line((0.0, 0.0), (10.0, 0.0))]);
+        let inner = EntityKind::Insert(insert_of("edge", (3.0, 3.0), 1.0, angle));
+        let outer = block_of("outer", vec![inner]);
+        for block in [edge, outer] {
+            d.blocks.insert(block.name.clone(), std::sync::Arc::new(block));
+        }
+        for y in [0.0, 1e12] {
+            let mut sample = d.clone();
+            let insert = insert_of("outer", (0.0, y), 1.0, angle);
+            sample.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+            assert_eq!(fence_hits_in(&sample, [(0.0, y + 6.0), (0.0, y + 10.0)], &[]), 1);
+            assert_eq!(fence_hits_in(&sample, [(1e-5, y + 6.0), (1e-5, y + 10.0)], &[]), 0);
+        }
+    }
+
+    /// A block's straight edge counts only where it is drawn: a fence along the part an XCLIP
+    /// cuts away, or along a line on a frozen layer, takes nothing.
+    #[test]
+    fn a_fence_along_a_blocks_clipped_or_hidden_edge() {
+        let block = block_of("edge", vec![line((0.0, 0.0), (10.0, 0.0))]);
+        let mut clip = insert_of("edge", (0.0, 0.0), 1.0, 0.0);
+        clip.clip = Some(cadcraft_doc::ClipBoundary::new(vec![Vec2::new(0.0, -1.0), Vec2::new(4.0, 1.0)]));
+        assert_eq!(block_fence_hits(&block, &clip, [(1.0, 0.0), (3.0, 0.0)], &[]), 1, "along the part the clip shows");
+        assert_eq!(block_fence_hits(&block, &clip, [(5.0, 0.0), (9.0, 0.0)], &[]), 0, "along the part it cuts away");
+
+        let mut hidden = cadcraft_doc::Block::new("hidden");
+        let mut on_hidden = Entity::new(Handle(10), line((0.0, 0.0), (10.0, 0.0)));
+        on_hidden.common.layer = "Hidden".into();
+        hidden.entities.push(on_hidden);
+        let insert = insert_of("hidden", (0.0, 0.0), 1.0, 0.0);
+        assert_eq!(block_fence_hits(&hidden, &insert, [(5.0, 0.0), (9.0, 0.0)], &["Hidden"]), 0, "the viewport freezes its layer");
+        assert_eq!(block_fence_hits(&hidden, &insert, [(5.0, 0.0), (9.0, 0.0)], &[]), 1, "drawn where nothing is frozen");
     }
 
     #[test]
