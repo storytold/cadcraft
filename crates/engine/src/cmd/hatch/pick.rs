@@ -2,11 +2,13 @@
 //! origin, or the hatches to edit), kept in the session for the dialog to take. It never changes
 //! the drawing.
 
+use std::collections::HashSet;
+
 use cadcraft_doc::{EntityKind, Handle, HatchLoop};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
-use super::{HatchSettings, closed_loop, loops_at, loops_from_handles};
+use super::{HatchSettings, boundary_loops, boundary_object, loops_at};
 use crate::cmd::{bad, points_param, targets};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -61,6 +63,7 @@ pub(super) fn run_hatchpick(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("hatchpick", "give internal `points` or boundary `handles`"));
     }
     let mut picks = HatchPicks::default();
+    let mut left_out = 0usize;
     if given("points") {
         let pts = points_param(p, "points").ok_or_else(|| bad("hatchpick", "`points` is an array of [x, y]"))?;
         if pts.len() > MAX_PICKS {
@@ -76,12 +79,23 @@ pub(super) fn run_hatchpick(s: &mut Session, p: &Value) -> Result<Value> {
         if hs.len() > MAX_PICKS {
             return Err(bad("hatchpick", format!("at most {MAX_PICKS} objects")));
         }
-        let d = s.doc()?;
+        // Kept: closed objects and the open curves (LINEs) that close a boundary together; the
+        // rest is left out and counted, as the interactive picks do. None at all is an error.
+        let (_, used) = boundary_loops(s.doc()?, &hs)?;
+        let mut seen = std::collections::HashSet::new();
         for h in hs {
-            match d.entity(h) {
-                Some(e) if closed_loop(d, e).is_some() => picks.handles.push(h),
-                _ => return Err(bad("hatchpick", format!("{} is not a closed object", h.hex()))),
+            if used.contains(&h) {
+                if seen.insert(h) {
+                    picks.handles.push(h);
+                }
+            } else {
+                left_out += 1;
             }
+        }
+        // Refused only when nothing bounds a hatch: internal points given with an empty
+        // `handles` are kept, as they were before open curves were taken.
+        if picks.handles.is_empty() && picks.points.is_empty() {
+            return Err(bad("hatchpick", "no selected object is closed or closes a boundary with the others"));
         }
         if picks.points.is_empty() {
             picks.mode = PickMode::Objects;
@@ -90,6 +104,7 @@ pub(super) fn run_hatchpick(s: &mut Session, p: &Value) -> Result<Value> {
     let out = json!({
         "points": picks.points.iter().map(|q| [q.x, q.y]).collect::<Vec<_>>(),
         "handles": picks.handles.iter().map(|h| h.hex()).collect::<Vec<_>>(),
+        "leftOut": left_out,
     });
     s.hatch_picks = Some(picks);
     Ok(out)
@@ -98,13 +113,15 @@ pub(super) fn run_hatchpick(s: &mut Session, p: &Value) -> Result<Value> {
 /// One pick, so Undo can drop it.
 enum Pick {
     Point(Vec2, Vec<HatchLoop>),
-    Objects(Vec<Handle>, Vec<HatchLoop>),
+    Objects(Vec<Handle>),
 }
 
 #[derive(Default)]
 pub(super) struct HatchPickM {
     mode: Option<PickMode>,
     picks: Vec<Pick>,
+    /// The loops of every object picked so far: separate LINEs close a boundary only together.
+    object_loops: Vec<HatchLoop>,
 }
 
 impl HatchPickM {
@@ -113,7 +130,7 @@ impl HatchPickM {
             .iter()
             .map(|p| match p {
                 Pick::Point(..) => 1,
-                Pick::Objects(hs, _) => hs.len(),
+                Pick::Objects(hs) => hs.len(),
             })
             .sum()
     }
@@ -122,10 +139,33 @@ impl HatchPickM {
         for p in &self.picks {
             match p {
                 Pick::Point(q, _) => out.points.push(*q),
-                Pick::Objects(hs, _) => out.handles.extend(hs.iter().copied()),
+                Pick::Objects(hs) => out.handles.extend(hs.iter().copied()),
+            }
+        }
+        // Kept: closed objects and the curves that close a boundary together, not a stray line.
+        if let Ok((_, used)) = s.doc().and_then(|d| boundary_loops(d, &out.handles)) {
+            let picked = out.handles.len();
+            out.handles.retain(|h| used.contains(h));
+            if out.handles.len() < picked {
+                s.echo(format!("{} selected object(s) close no boundary and are left out", picked - out.handles.len()));
             }
         }
         s.hatch_picks = Some(out);
+    }
+    fn objects(&self) -> Vec<Handle> {
+        self.picks
+            .iter()
+            .flat_map(|p| match p {
+                Pick::Point(..) => &[][..],
+                Pick::Objects(hs) => hs.as_slice(),
+            })
+            .copied()
+            .collect()
+    }
+    /// Trace the picked objects' loops again (after a pick or an Undo).
+    fn retrace(&mut self, s: &Session) -> Result<()> {
+        self.object_loops = boundary_loops(s.doc()?, &self.objects())?.0;
+        Ok(())
     }
 }
 
@@ -161,10 +201,14 @@ impl Interactive for HatchPickM {
                 if self.picks.pop().is_none() {
                     s.echo("Nothing to undo.");
                 }
+                self.retrace(s)?;
                 Ok(Step::Continue)
             }
             (PickMode::TileRect, Input::Enter) => Ok(Step::Continue),
             (PickMode::Points | PickMode::Objects, Input::Enter) => {
+                if mode == PickMode::Objects && !self.picks.is_empty() && self.object_loops.is_empty() {
+                    s.echo("The selected objects close no boundary.");
+                }
                 self.keep(s, mode);
                 Ok(Step::Done)
             }
@@ -195,16 +239,24 @@ impl Interactive for HatchPickM {
             }
             (PickMode::Objects, Input::Pick(hs)) => {
                 let room = MAX_PICKS.saturating_sub(self.count());
-                let closed: Vec<Handle> = {
+                let picked: HashSet<Handle> = self.objects().into_iter().collect();
+                // Closed objects, and open curves that may close a boundary with other picks.
+                let taken: Vec<Handle> = {
                     let d = s.doc()?;
-                    hs.iter().copied().filter(|h| d.entity(*h).is_some_and(|e| closed_loop(d, e).is_some())).take(room).collect()
+                    hs.iter().copied().filter(|h| !picked.contains(h) && d.entity(*h).is_some_and(|e| boundary_object(d, e))).take(room).collect()
                 };
-                let others = hs.len().saturating_sub(closed.len());
-                if !closed.is_empty() {
-                    let loops = loops_from_handles(s, &closed)?;
-                    self.picks.push(Pick::Objects(closed.clone(), loops));
+                let kept: HashSet<Handle> = taken.iter().copied().collect();
+                let others = hs.iter().filter(|h| !kept.contains(h) && !picked.contains(h)).count();
+                if !taken.is_empty() {
+                    self.picks.push(Pick::Objects(taken.clone()));
+                    self.retrace(s)?;
                 }
-                s.echo(if others == 0 { format!("{} found", closed.len()) } else { format!("{} found, {others} not closed", closed.len()) });
+                let loops = self.object_loops.len();
+                s.echo(match (others, loops) {
+                    (0, 0) => format!("{} found; they close no boundary yet", taken.len()),
+                    (0, l) => format!("{} found, {l} boundary loop(s)", taken.len()),
+                    (o, _) => format!("{} found, {o} cannot bound a hatch", taken.len()),
+                });
                 Ok(Step::Continue)
             }
             (PickMode::Origin, Input::Point(q)) => {
@@ -232,8 +284,11 @@ impl Interactive for HatchPickM {
             .picks
             .iter()
             .flat_map(|p| match p {
-                Pick::Point(_, l) | Pick::Objects(_, l) => l.iter().cloned(),
+                Pick::Point(_, l) => l.as_slice(),
+                Pick::Objects(_) => &[][..],
             })
+            .chain(&self.object_loops)
+            .cloned()
             .collect();
         if loops.is_empty() {
             return Vec::new();
