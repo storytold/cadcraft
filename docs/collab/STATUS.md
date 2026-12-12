@@ -793,19 +793,45 @@
   `dd1e9d6e` — 8/8. Per-user history, `.github` и `collab-server` не менялись;
   #3937 держим `MERGEABLE`.
 
+## 5.31 — 2026-12-12 — серверная половина `LiveRelay` на общем `craft-live-relay` (инкремент 25)
+
+- `crates/collab-server/src/live.rs` (`2db42d77`): `LiveRelay` больше не держит свою
+  таблицу сессий, реплики, замки, часы и presence — это общий
+  `craft_live_relay::Relay` с пина `269f4327`. Комната осталась исполнителем и
+  владельцем change set'ов.
+- `submit`: общий `craft_live::Session` проверяет роль и scope-lock и резервирует
+  sequence; `RoomJournal` (`Journal`) исполняет команду в комнате до подтверждения и
+  кладёт на этот sequence `Body::Frame` с change set'ом. Отказ исполнителя возвращает
+  ошибку, sequence не двигается. `Body::Crdt` и клиентский `Body::Frame` отклонены до
+  общего релея; `comment` сужен до viewer'а комнатой (общий релей знает только `View`).
+- `Sequence` контракта — версия комнаты; хвост join/resume — журнал комнаты (фреймы
+  change set) после последней выданной версии, счётчик общего релея внутренний.
+  Presence latest-wins, ids/реплики/замки/`advance_ms` — общие; wire-конверт и
+  replay-дедуп (`Net`/`Room`) не менялись.
+- Пин `269f4327` и `.github` не менялись; `craft-live-relay` — workspace-зависимость с
+  тем же rev, `Cargo.lock` — только этот пакет.
+- Тесты `cadcraft-collab-server`: 26 интеграционных (двухклиентский join,
+  reconnect/resume с локами, presence, большой чертёж) + unit + doctest;
+  `clippy -p cadcraft-collab-server --all-targets -- -D warnings` — чисто.
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на `2db42d77` —
+  8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm); #3937 держим
+  `MERGEABLE`.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Инкременты 18–24 сданы (§5.23–§5.30): registry движка, каскады удаления,
+2. Инкременты 18–25 сданы (§5.23–§5.31): registry движка, каскады удаления,
    join по истории, поверхность `Texts`, её UI-редактор, чанкованный join
-   большого чертежа, открытие commit-байт в LibreOffice Draw и `Texts` на
-   общем `craft-crdt`. Следующий по коду — серверная половина `LiveRelay` на
-   общем `craft-live-relay`; остатки `craft-live` — переезд пинов после мержа
-   #8139/#8201, endpoint кабинета у хоста.
+   большого чертежа, открытие commit-байт в LibreOffice Draw, `Texts` на общем
+   `craft-crdt` и серверная половина `LiveRelay` на общем `craft-live-relay`.
+   Дальше по коду — журнал общего релея у хоста (`LiveRelay::with_journal`/
+   `journal`); переезд пинов — после мержа #8139/#8201/#345.
 3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25 и
-   §5.30.
+   §5.30, серверная половина — §5.31.
 4. `loss_on_save` в `engine` — патч `9e1131d7` от `47d9d01f` готов и
    загейчен, PR ждёт `workflow` scope (`fork-workflow-scope-cadcraft`);
    каскад `RENAME` — PR #4091 ждёт review.

@@ -697,12 +697,29 @@ commit-байты комнаты открывает стороннее прил�
    любом порядке; replay не дублирует; чужой документ — `Unknown`; зеркало
    двигает версию 0. Гейт `agents` — 8/8; `.github` не менялся.
 
+**Двадцать пятый (2026-12-12, в том же PR #3937).** Серверная половина `LiveRelay` на
+общем `craft-live-relay`:
+
+1. `crates/collab-server/src/live.rs`: `LiveRelay` держит `craft_live_relay::Relay` с
+   пина `269f4327` — сессии, реплики, scope-locks с TTL, логические часы и presence
+   общие. Комната остаётся исполнителем и владельцем change set'ов.
+2. `submit` идёт через общий `craft_live::Session`: роль и замок проверяет он, sequence
+   резервируется там же; `RoomJournal` (`Journal`) исполняет команду в комнате до
+   подтверждения и хранит на этом sequence `Body::Frame` с change set'ом. Отказ
+   исполнителя не двигает sequence. `Body::Crdt` и клиентский `Body::Frame` отклонены
+   до общего релея; `comment` сужен до viewer'а комнатой.
+3. Хвост join/resume — журнал комнаты (фреймы change set) после последней выданной
+   версии; `Sequence` контракта — версия комнаты, счётчик общего релея внутренний.
+   Presence latest-wins, `advance_ms`, id и реплики — общие; wire-конверт и
+   replay-дедуп не менялись.
+4. Тесты: `collab-server` 26 интеграционных (двухклиентский join, reconnect/resume с
+   локами, presence, большой чертёж) + unit и doctest; `Cargo.lock` — только
+   `craft-live-relay`. Гейт `agents` — 8/8; `.github` и пин не менялись.
+
 **Вне инкремента.** Endpoint кабинета и TLS-терминация — у хоста, бамп
 `craft-ui` до presence-бара, замена пина #716.
 
-**Дальше.** Серверная половина `LiveRelay` на общем `craft-live-relay`
-(пин `269f4327` его уже несёт); endpoint кабинета, TLS и журнал в постоянном
-сторе — у хоста; пины переезжают на `storytold/craft-libs` после мержа
-#8139/#8201.
+**Дальше.** Endpoint кабинета, TLS и журнал в постоянном сторе — у хоста;
+пины переезжают на `storytold/craft-libs` после мержа #8139/#8201/#345.
 
 
