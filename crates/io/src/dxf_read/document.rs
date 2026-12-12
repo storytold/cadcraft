@@ -502,6 +502,36 @@ pub(super) fn place_blocks(
     Ok(())
 }
 
+/// Point blank-name INSERTs at the drawing's one unnamed block, when there is
+/// exactly one: a blank group 2 identifies no target among several generated
+/// names, so with more than one (or none) the reference stays blank rather
+/// than guessing. Named INSERTs are untouched.
+pub(super) fn remap_blank_inserts(d: &mut Drawing) {
+    let mut generated = d.blocks.keys().filter(|n| n.starts_with("$TD_AUDIT_GENERATED_("));
+    let (Some(target), None) = (generated.next().cloned(), generated.next()) else { return };
+    let fix = |store: &mut cadcraft_doc::EntityStore| {
+        let hs: Vec<Handle> = store
+            .iter()
+            .filter(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block.is_empty()))
+            .map(|e| e.handle)
+            .collect();
+        for h in hs {
+            store.modify(h, |e| {
+                if let EntityKind::Insert(i) = &mut e.kind {
+                    i.block = target.clone();
+                }
+            });
+        }
+    };
+    fix(&mut d.model);
+    for l in &mut d.layouts {
+        fix(&mut l.entities);
+    }
+    for b in d.blocks.values_mut() {
+        fix(&mut std::sync::Arc::make_mut(b).entities);
+    }
+}
+
 /// The layout an entity record belongs to: paper space when flagged (67=1) or owned by a
 /// `*PAPER_SPACE` block, else `None` for model space.
 fn paper_layout(owner: Option<String>, paper: bool, rx: &Rx, paper_block_for: &HashMap<String, String>, first_layout: &str) -> Option<String> {

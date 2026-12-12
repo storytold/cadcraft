@@ -1147,7 +1147,17 @@ fn arrow_block_definitions(
     arrow_defs
 }
 
-fn table_block_definitions(d: &Drawing, every: &[&Entity], w: &mut W, cx: &mut Ctx) -> Vec<(String, String, Vec<Entity>)> {
+fn table_block_definitions(
+    d: &Drawing,
+    every: &[&Entity],
+    ps_brs: &[(String, String, &Layout)],
+    w: &mut W,
+    cx: &mut Ctx,
+) -> Vec<(String, String, Vec<Entity>)> {
+    // Preserved layout block names share this namespace: a layout stored as
+    // *T1 must not collide with a generated table block of the same name
+    // (on reopen the table's geometry would route into the layout).
+    let layout_names: HashSet<String> = ps_brs.iter().map(|(n, _, _)| n.to_ascii_uppercase()).collect();
     let mut table_defs = Vec::new();
     let mut tn = 1;
     for e in every {
@@ -1156,7 +1166,7 @@ fn table_block_definitions(d: &Drawing, every: &[&Entity], w: &mut W, cx: &mut C
                 continue;
             }
             let mut name = format!("*T{tn}");
-            while d.block(&name).is_some() {
+            while d.block(&name).is_some() || layout_names.contains(&name.to_ascii_uppercase()) {
                 tn += 1;
                 name = format!("*T{tn}");
             }
@@ -1269,7 +1279,7 @@ pub(super) fn tags_kept_for(
         .chain(d.blocks.values().flat_map(|b| b.entities.iter().map(|e| e.as_ref())))
         .collect();
     let mut arrow_defs = arrow_block_definitions(d, &every, &user_blocks, &mut w, &mut cx);
-    let mut table_defs = table_block_definitions(d, &every, &mut w, &mut cx);
+    let mut table_defs = table_block_definitions(d, &every, &ps_brs, &mut w, &mut cx);
     // Image definitions (IMAGEDEF objects) of raster images anywhere in the drawing.
     cx.images = crate::dxf_image::plan(every.iter().copied(), || w.h());
     cx.mlines = crate::dxf_mline::plan(d, every.iter().copied(), || w.h());
