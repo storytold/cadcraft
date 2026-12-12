@@ -113,6 +113,30 @@ fn explode_leaves_a_multileader_with_a_spatial_leader_whole() {
     assert_eq!(get(&s, h), before, "not flattened");
 }
 
+#[test]
+fn explode_leaves_an_empty_multileader_whole() {
+    let mut s = Session::new();
+    let h = Handle::parse_hex(s.execute("mleader", &json!({"points": [[5, 5]], "leaderType": "none"})).unwrap()["handle"].as_str().unwrap()).unwrap();
+    let before = get(&s, h);
+    let r = s.execute("explode", &json!({"handles": [h.hex()]})).unwrap();
+    assert_eq!(r["handles"], json!([]));
+    assert_eq!(s.doc().unwrap().model.len(), 1);
+    assert_eq!(get(&s, h), before);
+
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::MLeader(m) = &mut e.kind else { panic!("multileader") };
+            m.leaders = vec![Vec::new()];
+        })
+        .unwrap();
+    let before_empty_path = get(&s, h);
+    let r = s.execute("explode", &json!({"handles": [h.hex()]})).unwrap();
+    assert_eq!(r["handles"], json!([]));
+    assert_eq!(s.doc().unwrap().model.len(), 1);
+    assert_eq!(get(&s, h), before_empty_path);
+}
+
 fn with_tag_block() -> Session {
     let mut s = Session::new();
     let sq = s.execute("pline", &json!({"vertices": [[-0.2, -1], [0.4, -1], [0.4, 1], [-0.2, 1]], "closed": true})).unwrap()["handle"].clone();

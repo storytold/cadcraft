@@ -189,7 +189,7 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
 /// A multileader as drawn: each leader line (a LINE, or a polyline through a spline leader's
 /// curve), its closed arrowhead as a SOLID, the landing line, then the MTEXT or block reference.
 /// The pieces sit at the landing's elevation. `None` (left whole) when a leader point is off that
-/// plane, as the pieces are drawn flat.
+/// plane, as the pieces are drawn flat, or when there are no pieces to emit.
 fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Option<Vec<Entity>> {
     if !mleader_is_flat(m) {
         return None;
@@ -235,7 +235,7 @@ fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Option<Vec<Entity>>
     if let Some(b) = &m.block {
         v.push(piece(EntityKind::Insert(b.clone())));
     }
-    Some(v)
+    (!v.is_empty()).then_some(v)
 }
 
 /// Every leader point lies at the landing's elevation.
