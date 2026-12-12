@@ -469,7 +469,7 @@ impl Machine {
                     if !rest.is_nil() {
                         self.stack.push(Frame::CommandRest { rest });
                     }
-                    self.flow(flow);
+                    self.flow(flow)?;
                 }
             },
             Frame::CommandRest { rest } => self.command_next(rest),
