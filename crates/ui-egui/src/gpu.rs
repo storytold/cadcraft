@@ -247,9 +247,12 @@ pub fn build_mesh_until(list: &DisplayList, origin: Vec2, bg: Rgb, lwdisplay: bo
             }
             Kind::Mask => {
                 m.breaks.push([m.tri_vertices(), m.line_vertices(), m.quad_instances()]);
+                // The background colour with the wipeout's own transparency: 0 % hides what is
+                // under it, 50 % fades it to half, as AutoCAD draws a transparent wipeout.
+                let mask = premultiplied(bg, prim.alpha());
                 for t in pts.as_chunks::<3>().0 {
                     for q in t {
-                        push_vertex(&mut m.tris, rel(*q, origin), [bg.0, bg.1, bg.2, 255]);
+                        push_vertex(&mut m.tris, rel(*q, origin), mask);
                     }
                 }
             }
@@ -1021,9 +1024,15 @@ mod tests {
         let m = build_mesh(&l, Vec2::ZERO, Rgb(0, 0, 0), false);
         assert_eq!(&m.lines[8..12], &[128, 128, 128, 128]);
         assert_eq!(&m.tris[8..12], &[128, 128, 128, 128]);
-        // A wipeout's mask stays opaque.
+        // A transparent wipeout's mask is the background colour with the wipeout's transparency
+        // (it fades what is under it); an opaque one hides it.
         if let Some(p) = l.prims.get_mut(1) {
             p.kind = Kind::Mask;
+        }
+        let m = build_mesh(&l, Vec2::ZERO, Rgb(10, 20, 30), false);
+        assert_eq!(&m.tris[8..12], &[5, 10, 15, 128]);
+        if let Some(p) = l.prims.get_mut(1) {
+            p.transparency = 0;
         }
         let m = build_mesh(&l, Vec2::ZERO, Rgb(10, 20, 30), false);
         assert_eq!(&m.tris[8..12], &[10, 20, 30, 255]);

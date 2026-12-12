@@ -124,7 +124,8 @@ pub fn render(list: &DisplayList, view: &View, o: &RasterOptions) -> Option<Pixm
             }
             Kind::Tris | Kind::Mask => {
                 if p.kind == Kind::Mask {
-                    paint.set_color_rgba8(o.background.0, o.background.1, o.background.2, 255);
+                    // The background, faded by the wipeout's transparency (as in AutoCAD).
+                    paint.set_color_rgba8(o.background.0, o.background.1, o.background.2, p.alpha());
                 }
                 let mut pb = PathBuilder::new();
                 for t in pts.chunks(3) {
