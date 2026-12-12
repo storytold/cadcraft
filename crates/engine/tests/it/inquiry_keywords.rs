@@ -433,3 +433,41 @@ fn tools_inquiry_volume_adds_and_subtracts_a_running_total() {
     assert!(has(&log, "Volume = 1200"), "{log:?}");
     assert!(!has(&log, "'-"), "{log:?}");
 }
+
+#[test]
+fn check_parallel_picks_lines_and_polyline_segments_and_refuses_arcs() {
+    // A line, one turned by 0.001 over 10000, and a polyline whose second segment is an arc.
+    let setup = ["line 0,0 10000,0 ", "line 0,500 10000,500.001 ", "pline 0,2000 5000,2000 a 7000,4000 "];
+    let typed = |picks: &[&str]| {
+        let mut s = Session::new();
+        for l in setup.iter().chain(&["parallel.check"]).chain(picks) {
+            s.cmdline(l).unwrap();
+        }
+        s
+    };
+
+    let s = typed(&["5000,0", "2500,2000"]);
+    assert!(has(&s.log, "PARALLEL: exactly"), "{:?}", s.log);
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+
+    let s = typed(&["5000,0", "5000,500"]);
+    assert!(has(&s.log, "NOT PARALLEL: off by 0.001 over 10000"), "{:?}", s.log);
+
+    // The arc segment is refused and the prompt stays for a line.
+    let s = typed(&["5000,0", "6414.2136,2585.7864"]);
+    assert!(has(&s.log, "Select a line or a straight polyline segment."), "{:?}", s.log);
+    assert!(s.prompt_text().contains("Select second line"), "{}", s.prompt_text());
+}
+
+#[test]
+fn check_parallel_json_takes_handles_or_points() {
+    let mut s = Session::new();
+    let h1 = s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap()["handles"][0].clone();
+    let h2 = s.execute("line", &json!({"points": [[10, 3], [0, 3]]})).unwrap()["handles"][0].clone();
+    let r = s.execute("parallel.check", &json!({"h1": h1, "h2": h2})).unwrap();
+    assert_eq!(r["parallel"], true, "{r}");
+    let r = s.execute("parallel.check", &json!({"a": [[0, 0], [10, 0]], "b": [[0, 3], [10, 4]]})).unwrap();
+    assert_eq!(r["parallel"], false, "{r}");
+    assert!(r["distanceEnd"].as_f64() > r["distanceStart"].as_f64(), "{r}");
+    assert!(s.execute("parallel.check", &json!({"a": [[0, 0], [0, 0]], "b": [[0, 3], [10, 4]]})).is_err());
+}
