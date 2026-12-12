@@ -81,6 +81,11 @@ fn discard_file(_: &str) {}
 fn run_audit(s: &mut Session, p: &Value) -> Result<Value> {
     let fix = bool_or(p, "fix", false);
     let mut copy = (*s.doc()?).clone();
+    if !fix {
+        // A report only: the copy is thrown away, so the handles its repair takes must not move
+        // the drawing's floor. A fixed copy replaces the drawing and keeps sharing it.
+        copy.detach_floor();
+    }
     let issues = crate::audit::repair(&mut copy);
     // A drawing without errors stays the same object: no undo step, no unsaved changes.
     if fix && !issues.is_empty() {

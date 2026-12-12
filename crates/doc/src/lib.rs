@@ -51,7 +51,8 @@ pub use xclip::{ClipBoundary, MAX_CLIP_VERTICES};
 /// growth. A file's handles keep their identity, however high they are (#913, #939).
 pub const HANDLE_LIMIT: u64 = u64::MAX - 0xFFFF_FFFF;
 
-/// The highest handle seed a drawing and its copies have reached ([`Drawing::handle_floor`]).
+/// The highest handle seed a drawing and its copies have reached ([`Drawing::handle_floor`]); it
+/// comes back down only when a seed wraps past the top of the reserved band.
 /// Cloning shares it: the copies an undo keeps are the same drawing at other times.
 #[derive(Clone, Debug, Default)]
 pub struct HandleFloor(std::sync::Arc<std::sync::atomic::AtomicU64>);
@@ -64,10 +65,13 @@ impl HandleFloor {
     pub fn get(&self) -> u64 {
         self.0.load(std::sync::atomic::Ordering::Relaxed)
     }
-    /// Raises the floor to `seed`, but never into the reserved band above [`HANDLE_LIMIT`]: a
-    /// seed there wraps back to the band's start, and a floor left above it would hold it there.
     fn raise(&self, seed: u64) {
-        self.0.fetch_max(seed.min(HANDLE_LIMIT), std::sync::atomic::Ordering::Relaxed);
+        self.0.fetch_max(seed, std::sync::atomic::Ordering::Relaxed);
+    }
+    /// Puts the floor at `seed`, lower if need be: for a seed that wrapped back past the top of
+    /// the reserved band, where a floor left above it would hold every new handle there.
+    fn wrap_to(&self, seed: u64) {
+        self.0.store(seed, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -298,9 +302,16 @@ impl Drawing {
         if floor > self.handseed {
             self.passed_over.push(self.handseed..floor);
         }
+        let start = self.handseed.max(floor);
         let h = self.next_handle();
         self.handseed = h.0.checked_add(1).unwrap_or(HANDLE_LIMIT);
-        self.handle_floor.raise(self.handseed);
+        if h.0 < start || h.0 == u64::MAX {
+            // The search wrapped past the top of the reserved band: the floor follows the seed
+            // back down, or every later handle would start at the top again.
+            self.handle_floor.wrap_to(self.handseed);
+        } else {
+            self.handle_floor.raise(self.handseed);
+        }
         h
     }
     /// Whether this drawing gave `h` out: it is below the seed and not one the drawing passed over

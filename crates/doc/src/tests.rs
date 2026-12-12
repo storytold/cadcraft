@@ -962,6 +962,31 @@ fn new_handles_in_the_reserved_band_skip_every_held_handle_and_wrap() {
     assert_eq!(d.new_handle(), Handle(1));
 }
 
+/// The top handle is given out once: the seed after it wraps back to the band's start, and so
+/// does the floor, so the next handle is not the top one again.
+#[test]
+fn the_top_handle_is_given_out_once() {
+    let mut d = Drawing::new_metric();
+    d.handseed = u64::MAX - 1;
+    let hs = [d.new_handle(), d.new_handle(), d.new_handle()];
+    assert_eq!(hs, [Handle(u64::MAX - 1), Handle(u64::MAX), Handle(HANDLE_LIMIT)]);
+}
+
+/// The same inside the reserved band: a file whose `$HANDSEED` is [`HANDLE_LIMIT`], a line, an
+/// undo, another line. The second line does not take the first one's handle (#4010).
+#[test]
+fn an_older_copy_in_the_reserved_band_gives_out_no_handle_a_later_one_did() {
+    let mut d = Drawing::new_metric();
+    d.handseed = HANDLE_LIMIT;
+    let before = d.clone();
+    let first = d.new_handle();
+    d.model.push(Entity::new(first, line((0.0, 0.0), (1.0, 0.0))));
+    let mut older = before.clone();
+    let second = older.new_handle();
+    assert_ne!(second, first);
+    assert!(older.gave_out(second) && !older.gave_out(first));
+}
+
 /// An older copy of a drawing (an undo step) gives out no handle a later copy gave out, and knows
 /// it did not give those out itself (#4010).
 #[test]

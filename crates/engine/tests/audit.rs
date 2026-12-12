@@ -415,3 +415,22 @@ fn an_ordinary_handle_behind_a_reserved_band_one_is_still_repaired() {
     let r = cadcraft_engine::audit::repair(&mut d.clone());
     assert!(r.iter().all(|i| i.kind != "handseed"), "the repair does not stick: {r:?}");
 }
+
+/// A report-only audit leaves the drawing's next handle where it was, though the repair it runs
+/// on a copy gives a duplicated handle a new one (#4010). A fixing audit does take it.
+#[test]
+fn a_report_only_audit_takes_no_handle_from_the_drawing() {
+    let mut d = Drawing::new_imperial();
+    let dup = d.add(&Space::Model, Common::default(), line((0.0, 0.0), (1.0, 0.0))).unwrap();
+    d.space_mut(&Space::Paper("Layout1".into())).unwrap().push(Entity { handle: dup, common: Common::default(), kind: line((0.0, 0.0), (1.0, 1.0)) });
+    let next = d.next_handle();
+    let r = cadcraft_engine::audit::check(&d);
+    assert!(!r.issues.is_empty(), "the duplicate is found");
+    assert_eq!(d.next_handle(), next);
+    let mut s = Session::empty();
+    s.open_drawing(d, "dup", None);
+    s.execute("audit", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().next_handle(), next, "a report-only AUDIT");
+    s.execute("audit", &json!({ "fix": true })).unwrap();
+    assert!(s.doc().unwrap().next_handle() > next, "the fixed drawing took a handle");
+}
