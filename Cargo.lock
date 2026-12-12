@@ -802,6 +802,52 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadcraft-collab"
+version = "0.22.0"
+dependencies = [
+ "cadcraft-doc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "cadcraft-collab-client"
+version = "0.22.0"
+dependencies = [
+ "cadcraft-collab",
+ "cadcraft-doc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "cadcraft-collab-commit"
+version = "0.22.0"
+dependencies = [
+ "cadcraft-doc",
+ "cadcraft-engine",
+ "cadcraft-io",
+ "serde",
+ "sha2 0.11.3",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "cadcraft-collab-server"
+version = "0.22.0"
+dependencies = [
+ "cadcraft-collab",
+ "cadcraft-collab-client",
+ "cadcraft-doc",
+ "craft-live",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cadcraft-color"
 version = "0.22.0"
 dependencies = [
@@ -941,6 +987,7 @@ dependencies = [
 name = "cadcraft-ui-egui"
 version = "0.22.0"
 dependencies = [
+ "cadcraft-collab-client",
  "cadcraft-color",
  "cadcraft-doc",
  "cadcraft-engine",
@@ -1693,6 +1740,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-live"
+version = "0.1.0"
+source = "git+https://github.com/copoka/craft-libs?rev=bd573ed6ab04b057d404bc99ec2ea3a67c9ec2da#bd573ed6ab04b057d404bc99ec2ea3a67c9ec2da"
+
+[[package]]
 name = "craft-mcp"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=85856141f16244b6487273426b6b72973bc1225c#85856141f16244b6487273426b6b72973bc1225c"
@@ -2286,6 +2338,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f1dd6dbb5841937940781866fa1281a1ff7bd3bf827091440879f9994983d5c2"
 dependencies = [
  "block-buffer 0.12.2",
+ "const-oid",
  "crypto-common 0.2.2",
 ]
 

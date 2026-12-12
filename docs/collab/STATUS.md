@@ -1,0 +1,717 @@
+# CADCraft — состояние проекта
+
+Раздел 5 — хронология (новое сверху). Один датированный раздел на проход, ≤30 строк.
+
+## 5.3 — 2026-12-07 — третий круг ревью: DWG-потери, перенос из удалённого макета, Connecting
+
+- #3937, голова `b2f1bbfc` (было `458ecc31`): три новых треда CodeRabbit
+  22:45Z — 2 major + 1 minor; все закрыты ответом и resolve (25/25).
+- DWG-потери: `plan` считает `not_saved` на чертеже, который пишет, —
+  `not_saved_as(state().drawing(), save_version.max(R2004))` для DWG; DXF
+  остаётся на `loss_on_save` (там хостовый чертёж уже был). Правка в
+  `collab-commit`, не в `engine`: `main` переписал `cmd/file.rs`, изменение
+  там конфликтует и для пуша нужен `workflow` scope. Тест
+  `a_dwg_commit_counts_the_host_drawing_while_the_block_editor_is_open`
+  открывает Block Editor, кладёт `ACAD_PROXY_ENTITY` в host model space и
+  проверяет `not_saved` и `may_publish == false` на `plan(..., Dwg)`.
+- Перенос H из удаляемого Sheet в Model: `diff_all` шлёт `EntityDelete(H)`
+  для handle, который выживает вне удаляемого макета, до создания; каскад
+  `LayoutDelete` остаётся для остальных. Тест
+  `a_transfer_out_of_a_deleted_layout_deletes_before_it_creates` — round-trip
+  `apply` без `Duplicate`.
+- `Connecting` не гаснет от `enqueue`: `refresh` (очередь) сохраняет
+  `Connecting`, отдельный `settle` срабатывает на ответ (applied/repeated/
+  rejected) и считает `InSync`/`Pending` по outbox. Тест
+  `queueing_while_connecting_keeps_the_connecting_state`.
+- Ветка снова merge-tree rc 0 против `origin/main` `9b787dab` (после отката
+  правки `engine`); PR `MERGEABLE`/`UNSTABLE`, 25/25 тредов resolved.
+- Гейты не прогонялись: `agents` — `Permission denied` (ключ и пароль),
+  `remote-build.sh` отказ. Пункт очереди: тесты трёх крейтов,
+  `ui-egui --features collab`, `xtask ci` на `b2f1bbfc`; зелёным не считается.
+- Остаток `loss_on_save` (DWG-ветка читает активный документ) — общий баг
+  движка, виден и в интерактивном сохранении; отдельный upstream-PR после
+  `workflow` scope или синка `main`.
+
+## 5.2 — 2026-12-07 — ревью #3937: свойства записей, переносы, layer-merge, moves
+
+- Закрыты шесть открытых находок CodeRabbit по `diff`/`apply`; четыре уже
+  исправленные отвечены и разрешены (включая `try_doc`, `CLAYER`, `space`).
+- `Change::RecordUpdate` — правка свойств Layer/Layout без пересоздания: цвет,
+  frozen, page setup, tab order. Переименование и правка свойств одной записи —
+  два изменения, сначала `TableRename`/`LayoutRename`.
+- `diff_all` упорядочивает поток под `apply`: создания, переименования и правки
+  → entity-изменения → каскадные удаления. Survivor `laymrg` переезжает раньше
+  `TableDelete(TEMP)`; перенос `chspace` удаляет старую копию раньше создания
+  (один handle в двух пространствах).
+- Новый макет (undo удаления) шлёт свои объекты в порядке отрисовки.
+- `moves` переписан на симуляцию порядка (`OrderSim`, двусвязный список):
+  позиции ставятся снизу вверх по финальному порядку, сущность едет за
+  сдвинувшимся соседом, созданная — за финальным якорем. Линейно по n.
+- +9 conformance-тестов: свойства слоя/макета, rename+правка, layer-merge
+  survivor, cross-space в обе стороны, возврат макета с объектами, move за
+  соседом, созданная сущность за финальным якорем.
+- Второй круг того же ревью, `3a30e6a3`: пробел версии не гаснет от
+  запоздавшей младшей версии (только `resync`); `Connecting` сходится на
+  повторном ответе; `needs_snapshot` = poisoned, не зависит от линии; commit
+  пишет `state().drawing()` — host чертежа при открытом Block Editor; имя слоя
+  сохраняет пробелы, валидация по `trim`; +5 тестов.
+- Коммиты `c11c13d0`, `3a30e6a3`; голова — `git log -1`. 22 треда, 0
+  открытых. `.github` не менялся.
+- Гейты не прогонялись: `agents` — `Permission denied` (ключ и пароль).
+  Пункт очереди: `cargo test` трёх крейтов, `ui-egui --features collab`,
+  `xtask ci`; зелёным не считается.
+
+## 5.1 — 2026-12-07 — адаптер RFC-0020: ядро, commit, драйвер, транспортный шов
+
+- Ветка `feat/collab-adapter-cadcraft` от `1ed59388` (PR #3937): `1872ea48`
+  — ядро `crates/collab` (L2) и `crates/collab-commit` (L5) с `adapters.md`,
+  14 conformance-тестов; `513ac80d` — драйвер `crates/collab-client` (L3),
+  feature `collab` в `cadcraft-ui-egui` и apps, 8 тестов, шаг `xtask ci`.
+- `513ac80d`: `Driver` держит версии, outbox непрозрачных id, `Gap`→resync,
+  `Repeated`, `Rejected`, `Poisoned`; приём — `(version, &[Change])`, не
+  байты. Слова кабинета `synced`/`pending`/`offline`/`error`, feature off.
+- Инкремент 3: `Transport` (`send`, `deliver`, `take`), `Loopback` — оба конца
+  линии в процессе (`requests`/`answer`, `close`/`reopen`), `Session` —
+  `submit`/`poll`/`refuse`/`reconnect`/`resync`, повтор outbox по порядку,
+  снапшот после gap и `Poisoned`. Wire и сокет не входят: сокет — `impl
+  Transport`.
+- Ревью CodeRabbit: починены 9 находок — `collab-commit` звал несуществующий
+  `Session::try_doc` (теперь `doc()`), gap не гаснет при пустом outbox и не
+  прячет `Offline`, пустое имя слоя отклоняется, `OpContext::space` с
+  `#[serde(default)]`, порядок таблиц из чертежа, tombstone при удалении
+  невиданной записи, локальный `CLAYER` при удалённом удалении слоя,
+  сохранённый UCS макета; +8 тестов.
+- Коммиты: `f95fac86` (шов), `b5800030` (docs), затем ревью-правки; голова —
+  `git log -1`.
+- Дрейф `origin/main` `9b787dab`: merge-tree rc 0; база PR `1ed59388`, потому
+  что пуш от текущего main форк отклоняет без scope `workflow`.
+- Гейты не прогонялись: `agents` — `Permission denied` (ключ и пароль).
+  `cargo test` трёх крейтов, `ui-egui --features collab`, `xtask ci` — пункт
+  очереди; зелёным не считается. `.github` не менялся.
+
+## 5.4 — 2026-12-07 — четвёртый круг ревью: poisoned-статус, cfg DWG, перенос с удалённого слоя
+
+- Три новых треда CodeRabbit на `f4cdd067` разобраны, исправлены и закрыты
+  (28/28 resolved): `driver.rs:225` (minor), `collab-commit/src/lib.rs:173`
+  (major), `collab/src/diff.rs:102` (minor).
+- Драйвер: `disconnected`, `reconnecting` и `update_status` держат `Error`,
+  пока реплика poisoned; опустевший outbox больше не выдаёт «synced». Тест
+  `a_poisoned_replica_stays_in_error_through_a_reconnect_and_a_refusal`:
+  неудачный `apply`, close, reconnect, `reject`, затем снапшот.
+- `collab-commit`: DWG-тест получил тот же `cfg`, что тесты `crates/io`
+  (wasm32, FreeBSD aarch64); на исключённых целях — тест на
+  `CommitError::Io { format: Dwg }` вместо `unwrap` несобранного плана.
+- `diff`: handle, ушедший из пространства и с удалённого слоя, получает
+  явный `EntityDelete` — в `diff_space` и в цикле несопоставленных макетов:
+  каскад слоя/макета отложен, иначе `apply` мог упасть `Duplicate`. Два
+  теста: перенос с удалённого слоя и перенос из удалённого макета с
+  удалённым слоем; round-trip `apply`.
+- Коммиты: код `3b21a9d6`, docs — этот раздел; голова ветки — `git log -1`.
+  Форк синхронен, PR `MERGEABLE`, 0 открытых тредов.
+- Гейты Rust не прогонялись: `agents` — `Permission denied` (ключ и пароль);
+  раны CI на голове — `action_required` (approve мейнтейнера — платформа).
+  Формат правленых файлов проверен `rustfmt --check`; зелёным не считается.
+- `.github` не менялся.
+
+## 5.5 — 2026-12-08 — presence, окно участников и гейт через форк-CI
+
+- Гейт без хоста `agents`: `workflow_dispatch` в форке даёт 404 (у токена нет
+  `workflow` scope). Обход — same-repo PR в `copoka/cadcraft`:
+  `gate/collab-base` (`1ed59388`) ← `feat/collab-adapter-cadcraft`, PR #1
+  (мержить нельзя, это только триггер). Каждый пуш перезапускает CI.
+  Прогоны: 47973945476 на `d9418377` — `fmt` красный (7 файлов);
+  47977421330 на `3cb61044` — `fmt`/`clippy`/`test` ok, `collab` красный на
+  `egui::Id::new` (deprecated, `ab5aeeb1`); 47980461859 на `5a1424d8` —
+  `fmt`/`clippy`/`test` ok, `collab` красный на китайском каталоге
+  (`Participants`, `dd0ce664`). 47984852030 на `dd0ce664` — все восемь
+  шагов (`fmt`, `clippy`, `test`, `collab`, `i18n`, `assets`, `layers`,
+  `wasm`) прошли; job красный только на `git diff --exit-code -- Cargo.lock`:
+  cargo пересортировал `cadcraft-color` (alphabetical member order), порядок
+  применён отдельным коммитом (`abc0c356`). 47988785723 на `79ffdf14` —
+  `success`: все восемь шагов и `Lockfile unchanged`; гейт на голове закрыт.
+- `cargo fmt --all`: расхождения настоящие (переносы, которые stable rustfmt
+  1.11 склеивает), исправлены коммитом `3a086ff5`; локальный
+  `cargo fmt --all -- --check` чист.
+- Presence (`collab-client::Presence`): latest-wins на `(actor, window)`,
+  `Role` от сервера, пространство, активный слой, курсор; TTL 30 с без leave.
+  Четыре теста: latest-wins, два окна одного actor, expiry, дефолты.
+- Окно `Participants` в `ui-egui`: слово синхронизации, имя, роль,
+  пространство/слой/курсор, стабильный цвет (цвет хоста `#rrggbb` выигрывает,
+  незнакомый формат — палитра). `CadApp` держит `Collab` и рисует окно;
+  `Window ▸ Participants` и `ui.toggle.presence` — только с feature `collab`.
+  Четыре теста шва: выключенный режим, старт/ответ, слова, toggle, presence.
+- Дрейф `main`: PR #3937 показывал `CONFLICTING` — вставки в
+  `ui-egui/src/lib.rs` попадали в те же швы, куда main добавил `open_error` и
+  `run_framework_dialogs`. Вставки перенесены в свободные швы (`canvas`,
+  `title_and_toolbar`); `git merge-file` против `8fc84a70` чист, PR снова
+  `MERGEABLE`. Полный rebase упирается в `workflow` scope (перенос
+  main-коммитов в форк) — пункт очереди, обход: мерж мейнтейнера.
+- Голова — docs/lockfile-коммит после `dd0ce664`; финальный прогон — см.
+  Next session (каждый пуш форка — новый прогон). `.github` не менялся.
+
+## 5.6 — 2026-12-08 — host-bridge, гейт viewer'а, header и активный layout
+
+- Инкремент 5: `collab-client` получил `Inbox`, `HostLink`, `HostBridge`
+  (хост отдаёт запрос, ответы приходят в очередь) и `Channel::pair`
+  (писатель и читатель сокета); оба — `impl Transport`, драйвер и сессия не
+  менялись. Закрытый канал — `Closed`, запрос остаётся в outbox (`2dd70caf`).
+- UI-гейт viewer'а: `Collab` держит роль от хоста, `allows` пускает zoom,
+  pan, выбор, inquiry и интерфейсные команды, но отклоняет undoable-команды,
+  undo/redo и удаляющие примитивы в `run`/`start`/`cmdline`; сервер остаётся
+  авторитетом. Тесты: мост и inbox, reconnect закрытого моста, каналы
+  сокета, допуск viewer/editor, возврат прав после `stop`.
+- Инкремент 6 (ядро): `Change::HeaderSet` (снятие — `value: None`) и
+  `Change::ActiveLayout`; `diff_header`, место в `diff_all` — после таблиц и
+  до сущностей. Не едут `HANDSEED`, `EXTMIN`/`EXTMAX`, вид
+  (`VIEW*`/`TARGET`/`VPOINT`) и текущие настройки (`CLAYER`, `CE*`); `apply`
+  отказывает такому `HeaderSet`. Четыре теста: установка, появление и
+  снятие переменной, локальные значения не едут, активный layout в обе
+  стороны с написанием чертежа, отказ `HANDSEED` и отсутствующего layout
+  (`12e54904`).
+- Гейт форка: прогон 48009376303 на `12e54904` — `success`, все восемь
+  шагов (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+  `.github` не менялся; PR #3937 держится `MERGEABLE`.
+- Дрейф: после новых правок `ui-egui/src/lib.rs` PR стал `CONFLICTING` на
+  `cmdline_or` (main добавил блок пользовательских алиасов); гейт вынесен в
+  `collab_cmdline_refusal` и вызывается сверху функции (`5845cd99`),
+  `git merge-file` против `8fc84a70` чист, PR снова `MERGEABLE`. Прогон
+  48018286897 на `5845cd99` — `success` (8/8).
+
+## 5.7 — 2026-12-08 — типы линий и стили текста в change set
+
+- Инкремент 7 (ядро, `22068cbc`): `RecordKind::Linetype` и
+  `RecordKind::TextStyle`; записи едут существующими
+  `TableCreate`/`TableRename`/`RecordUpdate`/`TableDelete` с `properties`,
+  wire получает только два значения `kind` (`linetype`, `textStyle`).
+  `TableRegistry::reconcile` даёт идентификаторы и им.
+- Переименование — одна запись; каскад ссылок ровно как у `RENAME` движка.
+  Тип линии: слои, `common.linetype` сущностей (model space, layouts,
+  блоки), локальный `CELTYPE`. Стиль текста: `TEXTSTYLE`, стили размеров,
+  мультивыносок и ячеек таблиц, стили текста сложных типов линий, текст
+  `Text`/`MText`/`ATTDEF`, атрибуты вхождений, текст мультивыносок,
+  override `DIMTXSTY`. Мультистрочные атрибуты и атрибуты блока у
+  мультивыноски движок не переписывает — реплика тоже: иначе она разошлась
+  бы с авторитетным чертежом (расширение каскада — отдельный PR в `engine`).
+- `diff`: общий `diff_records` для двух плоских таблиц (создание, rename,
+  свойство, удаление) идёт перед слоями, чтобы слой или блок из того же
+  набора уже видел новую запись. `TableRenames` получил `linetypes` и
+  `text_styles`; удаление записи каскада не имеет — своих объектов у неё нет
+  (в наборе оно идёт вместе с прочими `TableDelete`, в конце). Воссоздание
+  (undo удаления) несёт `properties`: шаблон типа линии и шрифт стиля.
+- Тесты (8): создание типа линии до правки слоя; переименование типа линии
+  одной записью со ссылками и `CELTYPE`; переименование стиля текста с
+  размерным стилем, текстом и текущим стилем; переименование в определении
+  блока; правка свойств как `RecordUpdate`; удаление с отказом для
+  `Continuous`/`Standard`; воссоздание с properties; round-trip JSON с
+  `kind`. Всего в `crates/collab` 44 теста (36 + 8).
+- `.github` не менялся; дрейф `main` проверен `git merge-tree` против
+  `86992cd8` — 0 конфликтов. Гейт форка: прогон 48043483446 на кодовой
+  голове `8ca60104` — `success` (Gate 8/8 + `Lockfile unchanged`); коммит
+  после него — только этот раздел.
+
+## 5.8 — 2026-12-08 — стили размеров, мультивыносок и таблиц в change set
+
+- Инкремент 8 (ядро, `b971e2ab`): `RecordKind::DimStyle`,
+  `MLeaderStyle`, `TableStyle` (`dimStyle`/`mleaderStyle`/`tableStyle` на
+  проводе) едут теми же `TableCreate`/`TableRename`/`RecordUpdate`/
+  `TableDelete`; `TableRegistry` и `TableRenames` знают три таблицы,
+  `diff_records` идёт после стилей текста и до слоёв.
+- Переименование — одна запись плюс ссылки ровно как у движка: размерный
+  стиль — `DIMSTYLE`, размеры/выноски/допуски в model space и макетах, а в
+  блоках только размеры и выноски (допуск там движок не трогает — реплика
+  тоже); мультивыноска — `CMLEADERSTYLE` и все `MLeader`; таблица —
+  `CTABLESTYLE` и все `Table`; вхождения — model space, макеты и блоки.
+  Имена проверяются по правилам `-DIMSTYLE` и `RENAME`. Удаление каскада не
+  имеет; `Standard` защищён, in-use проверяет авторитетный `PURGE`.
+- Побочно закрыто: переименование стиля текста меняет `text_style`
+  размерных и мультивыносочных стилей — раньше эти правки не доезжали,
+  теперь едут `RecordUpdate`.
+- Тесты (9): новый размерный стиль до своего размера; rename с размерами/
+  выносками/допусками и `DIMSTYLE`; паритет с движком в блоке (допуск
+  остаётся); новые стили мультивыносок и таблиц до сущностей; их rename с
+  model/layout/block и `CMLEADERSTYLE`/`CTABLESTYLE`; правки свойств;
+  удаление и отказ для `Standard`, воссоздание с properties; round-trip
+  JSON с тремя `kind`; text-style rename доезжает до двух стилей. Всего в
+  `crates/collab` 53 теста (44 + 9).
+- `.github` не менялся; дрейф `main` — `git merge-tree` против `e6290db6`
+  чист. Гейт форка: прогон 48081312313 на `59c99dae` — `success`
+  (8/8 + `Lockfile unchanged`); первый прогон 48080020896 падал только на
+  `clippy` (два `unnecessary_mut_passed`, два `unused_mut`), исправлено.
+
+## 5.9 — 2026-12-08 — constraints и таблицы печати в change set
+
+- Инкремент 9 (ядро, `5aaabdf0`; голова `94b7b009`): `RecordKind::PlotStyle`
+  (`plotStyle`) — таблицы печати едут теми же
+  `TableCreate`/`RecordUpdate`/`TableDelete` с `properties` (целиком
+  `PlotStyleTable`) и диффятся первыми, до page setup макета; rename
+  отвергается (`load` под новым именем создаёт таблицу). Constraints —
+  записи со своим `id`: `ConstraintCreate`/`ConstraintUpdate`/
+  `ConstraintDelete` и `diff_constraints` тем же циклом, что `diff_records`;
+  удаления идут первыми (номер может достаться созданию в том же наборе),
+  создания и правки — после сущностей. Солвер на реплике не бежит, геометрия
+  едет `EntityReplace`; параметры — `Change::ParametricSet` до constraints.
+  +5 тестов (58 в `crates/collab`).
+- `docs/collab/adapters.md`: девятый инкремент и обновлённый список вне
+  инкремента (группы, виды, VPORTS, UCS, состояния слоёв).
+- Гейт форка: прогон 48121697045 на кодовой голове `94b7b009` — `success`
+  (Gate 8/8). Коммит после него — только документация.
+- Дрейф `main`: `git merge-tree --write-tree origin/main HEAD` против
+  `e6290db6` — 0 конфликтов; PR #3937 `MERGEABLE`, 0 unresolved из 28
+  тредов, голова `94b7b009`.
+
+## 5.10 — 2026-12-08 — группы, виды, VPORTS, UCS и состояния слоёв
+
+- Инкремент 10 (ядро): `RecordKind::View`/`Vport`/`Ucs`/`LayerState`/`Group`
+  (`view`/`vport`/`ucs`/`layerState`/`group` на проводе) едут теми же
+  `TableCreate`/`TableRename`/`RecordUpdate`/`TableDelete` с `properties`;
+  `TableRegistry` и `TableRenames` знают пять таблиц.
+- Переименования — одна запись, ровно как у движка: `RENAME view`/`ucs`/
+  `vport` (сохранённая конфигурация, не `*Active`), `LAYERSTATE rename`
+  (отказ и на собственный регистр), `GROUPEDIT rename`; каскада нет.
+- Удаления каскада не имеют: вид не удаляет свой снимок слоёв (`*VIEW <view>`
+  приходит своим `TableDelete`); `UCS delete` очищает только сессионные
+  истории `UCS Previous`, а `UCSNAME` и кадр макета едут `HeaderSet` и
+  `RecordUpdate`; группа `*A1` воссоздаётся с ведущим `*`.
+- Порядок: UCS, VPORTS, состояния слоёв, вид, группа — до слоёв, макетов и
+  сущностей; члены группы — handle'ы как данные.
+- +7 тестов (65 в `crates/collab`). `.github` не менялся. Гейт форка:
+  прогон 48141669134 на `8a61a80e` — `success`: `CI summary: all 8 steps
+  passed (fmt, clippy, test, collab, i18n, assets, layers, wasm)` +
+  `Lockfile unchanged`. Первый прогон 48137731290 падал только на тесте
+  UCS-истории (сравнивал макет целиком), исправлено `8a61a80e`.
+- Дрейф `main` (`e6290db6`): `git merge-tree --write-tree origin/main HEAD` —
+  0 конфликтов; PR #3937 `MERGEABLE`, 0 unresolved из 28. Голова — `8a61a80e`
+  (с этим docs-коммитом — новый прогон).
+- `docs/collab/adapters.md` — десятый инкремент; `Next session` ниже.
+
+## 5.11 — 2026-12-08 — аннотативные масштабы (`SCALELISTEDIT`)
+
+- Инкремент 11 (ядро): `RecordKind::Scale` (`scale` на проводе); `AnnoScale`
+  — `NamedRecord`, `TableRegistry::reconcile` знает список чертежа. Масштабы
+  едут теми же `TableCreate`/`RecordUpdate`/`TableDelete` с `properties`
+  (целиком запись) и диффятся первыми в `diff_tables`.
+- Rename нет: `RENAME` для масштаба в движке не существует, а аннотативный
+  объект хранит копию масштаба, а не ссылку на запись. Поэтому `TableRename`
+  с `kind: scale` — протокольная ошибка, а смена имени в чертеже едет как
+  `TableCreate` + `TableDelete`, копия объекта — `EntityReplace`.
+- Добавление повторяет `SCALELISTEDIT add`: имя 1–255 символов, свободное
+  без учёта регистра, положительные конечные единицы, предел `MAX_SCALES`;
+  `fill_scale` отказывает отношению, которого движок создать не мог.
+  Правка отношения — `RecordUpdate` (reset списка меняет вектор целиком).
+- Удаление без каскада: движок отказывает текущему и используемым масштабам,
+  поэтому авторитетный чертёж удаляет только свободный; реплика не
+  отказывает, а `CANNOSCALE`, ещё называющий снятую запись, падает на 1:1.
+- +5 тестов (70 в `crates/collab`) и шестой `kind` в JSON-round-trip.
+  `.github` не менялся. Гейт форка: прогон 48162856216 на `e1a930ab` —
+  `success`: `CI summary: all 8 steps passed (fmt, clippy, test, collab,
+  i18n, assets, layers, wasm)`. До него прогон 48156440878 на `5b2a6357`
+  падал только на `clippy` (`cloned_ref_to_slice_refs`), прогон 48157705297
+  на `fd1a87a1` — на самом тесте (переиспользовал реплику после отказа);
+  оба исправлены. Docs-прогон 48168616683 на `daab0ae1` — `success`
+  (8/8).
+- Дрейф `main` (`6619368a`): `git merge-tree --write-tree origin/main HEAD` —
+  0 конфликтов; PR #3937 `MERGEABLE`, 0 unresolved из 28 тредов.
+- Пуш в форк — по deploy key `id_craft_fork_cadcraft` (ssh), `workflow` scope
+  больше не нужен.
+- `docs/collab/adapters.md` — одиннадцатый инкремент; `Next session` ниже.
+
+## 5.12 — 2026-12-08 — линия по ту сторону `Transport`: wire и сокет
+
+- Инкремент 12 (`757064f1`): `transport/wire.rs` — один JSON-конверт кадра,
+  имена как у suite-сервера: `ClientMsg::{Auth, Request, Ping, Leave}` и
+  `ServerMsg::{Welcome, Answer, Pong, Error, Close}`. Данные те же, что у
+  шва (id + payload туда, версия + `[Change]` + id обратно); `Token`
+  прозрачен и не попадает ни в `Debug`, ни в ошибку, `Authenticator` у
+  хоста, роль — слова контракта `editor`/`viewer` (derive на `presence::Role`).
+- `transport/ws.rs` — нативный RFC 6455 на `std::net`: маскировка, `ping`,
+  `close`, проверка `Sec-WebSocket-Accept`; SHA-1 и base64 свои, список
+  зависимостей тот же. `transport/socket.rs` — `Socket: impl Transport`:
+  `Auth` первым кадром, ответы в `Inbox`, `Welcome`/`Error`/`Closed` в
+  `Events`; закрытый сокет — `TransportError::Closed`, запрос остаётся в
+  outbox, повторы решает сессия. На wasm хост строит `Socket::over` над `Link`.
+- 8 тестов в `tests/it/transport.rs` плюс unit-тесты `ws.rs`: auth/payload,
+  `Welcome` с ролью, ответ двигает реплику, закрытая линия держит outbox и
+  новый сокет повторяет `a1`/`a2`, `Error` не трогает outbox, битый кадр
+  закрывает сокет, `Close` несёт `retryable`, JSON-round-trip и токен; плюс
+  реальный TCP-handshake и SHA-1 на известных векторах. Драйвер, сессия,
+  presence и `.github` не менялись.
+- Дрейф `main` (`6619368a`): `git merge-tree --write-tree origin/main HEAD` —
+  0 конфликтов; PR #3937 `MERGEABLE`, 0 unresolved из 28.
+- Гейт (2026-12-11): хост `agents`, `cargo xtask ci` на `757064f1` — `all 8
+  steps passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm);
+  первый прогон упал только на переполненном диске хоста. Форк-CI
+  48192087763 висит `queued` с 2026-12-09 (Actions форков,
+  `fork-ci-dispatch-disabled`); Nix/SonarCloud — `success`.
+  `docs/collab/adapters.md` — двенадцатый инкремент; `Next session` ниже.
+
+## 5.13 — 2026-12-11 — авторитетная половина сессии: `Room` и `net`
+
+- Инкремент 13 (`29892112`): новый `crates/collab-server` (L4,
+  `cadcraft-collab-server`) — `Room` владеет авторитетным `Drawing` и одним
+  монотонным `version`; `RetryWindow` на 10 000 ответов (ADR 0003) отвечает
+  повтор `(actor, id)` сохранённым change set, не исполняя команду; ответ вне
+  окна — новый запрос. `Peer` — actor/window/роль от хоста; viewer
+  отказывается до исполнителя; `Executor` отдаёт `[Change]`, его ошибка не
+  двигает ни версию, ни чертёж. `Snapshot { version, drawing }` и
+  `join`/`snapshot`/`from_snapshot` дают догон; presence — latest-wins, actor,
+  window и роль штампует комната.
+- `net.rs` — `Net`/`Endpoint`: endpoint — `impl Transport`; `send` идёт в
+  комнату, автор получает ответ с `request: Some(id)`, остальные — broadcast
+  без id, повтор из окна — только автору. Presence-канал (`announce`/`leave`/
+  `presence`) и `refused()` — отдельные очереди; ушедший endpoint —
+  `TransportError::Closed`, запрос остаётся в outbox. `Session` и драйвер не
+  менялись: `snapshot()` + `resync` закрывают `Outcome::Resync`.
+- Wire, сокет, TLS и JWT не входят — это сторона хоста; `Role::may_write`
+  добавлен в `collab-client` как общий гейт роли.
+- 13 интеграционных и 2 unit-теста окна. `.github` не менялся. Гейт на хосте
+  `agents`: `cargo xtask ci` на `29892112` — `all 8 steps passed` (fmt,
+  clippy, test, collab, i18n, assets, layers, wasm). Дрейф `main`
+  (`629fd104`): `git merge-tree --write-tree origin/main HEAD` — 0 конфликтов.
+  `docs/collab/adapters.md` — тринадцатый инкремент.
+
+## 5.14 — 2026-12-11 — истина `collab/integration` сведена с `main`
+
+- Ветка-истина поднята fast-forward с `4ff15573` до головы PR `c67691e8`
+  (8 коммитов инкрементов 12–13) и затем слита с `origin/main` `629fd104`;
+  `git merge-tree --write-tree origin/main HEAD` до и после слияния — 0
+  конфликтов. Код истины — дерево полного merge (`04212e36` на хосте гейта).
+- Дрейф `main` в модели документа снят в collab-крейтах: `Text::{backwards,
+  upside_down}`, `Leader::overrides` и `Unknown::graphics` в тестовых
+  конструкторах `collab` и `collab-commit`; DWG-тест commit теперь зовёт
+  `dwg_worker::allow_in_process()` — main требует настроенный воркер и без
+  него отказывает `Io { format: Dwg }`.
+- Гейт на хосте `agents`: `cargo xtask ci` на `04212e36` — `all 8 steps
+  passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm); пины
+  `craft-libs`/`egui` не двигались, `Cargo.lock` — только добавка инкремента 12.
+- Пуш в форк ограничен платформой: deploy key и OAuth-токен `copoka` без
+  `workflow` scope не дают **создавать** файлы `.github/workflows`. Поэтому
+  в запушенном `fork/collab/integration` `.github` оставлен в состоянии до
+  merge `main` (новые `cache-prune`/`nightly-*` не создаются, правки
+  `release`/`sonarcloud` не переносятся); код, тесты и доки — из `main`.
+  Пункт очереди `fork-workflow-scope-cadcraft`: снять после появления
+  токена/приложения с `workflow` scope (или переноса форка интегратором).
+- PR #3937 остаётся артефактом «под клик» от `c67691e8`. Кандидат `d9ec30db`
+  (`collab/integration-main-candidate`) устарел и не используется.
+
+## 5.15 — 2026-12-11 — журнал комнаты, checkpoint вне блокировки и save job кабинета
+
+- Инкремент 14 (код `29117fc6`): `crates/collab-server/src/journal.rs` —
+  `Entry { version, changes }` и `Journal` (`DEFAULT_JOURNAL = 10 000`):
+  `record` принимает только следующую версию (повтор из окна, отказ и старый
+  id ничего не добавляют), `since`/`entries_since` отдают хвост для догона и
+  стора хоста, вытеснение и запрос впереди головы — `ReplayError::{Gap,
+  Apply}`. `Room` пишет журнал под тем же замком, под которым двигает
+  версию; `Room::restore(snapshot, &[Entry], executor)` поднимает чертёж и
+  версию из checkpoint и хвоста через `apply`, не исполняя команды снова.
+- `Net::{journal, since, entries_since, checkpoint}`: `checkpoint(write)`
+  клонирует снапшот под замком и отдаёт writer'у после снятия, поэтому
+  DXF-запись, стор или кабинет комнату не держат (тест: writer зовёт
+  `net.version()` изнутри и не встаёт). `Session` и драйвер не менялись;
+  `snapshot` + `resync` остаются путём при промахе журнала.
+- `crates/collab-commit`: `plan_checkpoint(drawing, version, format)` пишет
+  DXF из снапшота без пользовательского `Session` тем же `loss_on_save`;
+  `cabinet` — `Publication { fileId, name, bytes, sha256, version,
+  expectedVersion }` (digest считается здесь, `sha2`) и `Answer::{Saved
+  { etag }, Conflict, Refused}` с `published`/`keeps_copy`/`etag`: stale etag
+  не перезаписывает, а оставляет байты для «сохранить копию» (TASK.md §6,
+  ADR-0009). Endpoint кабинета остаётся у хоста.
+- Тесты: +4 интеграционных и +3 unit в `collab-server`, +4 в
+  `collab-commit`. `Cargo.lock` догоняет merge `main`: версии коллаб-крейтов
+  0.22.0 и `sha2` (уже транзитивно в lockfile). `.github` не менялся.
+- Гейт на хосте `agents`: `cargo xtask ci` на `29117fc6` и docs-коммите —
+  `all 8 steps passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm);
+  дрейф `main` (`db5d8474`) — `merge-tree` 0 конфликтов, #3937 `MERGEABLE`.
+  `docs/collab/adapters.md` — четырнадцатый инкремент.
+
+## 5.16 — 2026-12-12 — истина `collab/integration` сведена с `origin/main` `47d9d01f`
+
+- Merge `origin/main` `47d9d01f` в `collab/integration` (`d82ba7bf` → merge
+  `5132b921`, `--no-ff`): `db5d8474` (#4041, native Intel/Apple-silicon macOS
+  updates в `Cargo.toml`/`Cargo.lock`), `369fba85`/`47d9d01f` (#4088/#4089,
+  docs cross-link). Пять файлов (`Cargo.toml`, `Cargo.lock`, `README.md`,
+  `apps/cadcraft/Cargo.toml`, `apps/cadcraft-web/Cargo.toml`), конфликтов нет:
+  `git merge-tree --write-tree HEAD origin/main` — `rc=0` до и после.
+- `.github` в `629fd104..47d9d01f` не менялся, поэтому merge не трогает
+  workflow-файлы и оставляет прежнее состояние truth (пункт
+  `fork-workflow-scope-cadcraft` не затронут).
+- Гейт на хосте `agents`: `cargo xtask ci` на мерж-голове — `all 8 steps
+  passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm); docs-коммит
+  с этой записью — отдельным прогоном.
+- PR #3937 (`c67691e8`) и house-rules #3935 (`6e2a9898`) не трогались,
+  `MERGEABLE`; `fork/collab/integration` = истина.
+
+## 5.17 — 2026-12-12 — upstream-остатки §Next session п.3: каскад RENAME в PR #4091, loss_on_save — патч при платформенном блоке
+
+- (b) каскад `RENAME` в `engine`: PR #4091 `fix/rename-cascade` от `1ed59388`
+  (голова `ce34cd1c`), `MERGEABLE`; `git merge-tree --write-tree origin/main
+  HEAD` rc=0, правка ложится семантически — код `props.rs` у main тот же.
+  Гейт `agents`: fmt, `clippy -p cadcraft-engine --all-targets -- -D warnings`,
+  `cargo test -p cadcraft-engine` — зелёные. Стиль текста теперь следует в
+  ячейки таблиц, сложные типы линий, мультистрочные атрибуты (и блок
+  мультивыноски); стиль размера — в допуск внутри определения блока.
+- (a) `loss_on_save`/`save_reporting`/`document.bytes` считали потери DWG на
+  чертеже Block Editor, а файл пишется из host: исправление готово коммитом
+  `9e1131d7` от `origin/main` `47d9d01f`, гейт engine зелёный, но PR нет.
+- Причина: пуш новых веток в форк с любым из свежих `.github/workflows`
+  отклоняется без `workflow` scope (deploy key и OAuth `copoka`); ветка от
+  `1ed59388` проходит, и для (b) её достаточно. Для (a) main переписал те же
+  строки (`s.doc()` → `s.try_doc()`), merge-tree чист, но правка теряется —
+  проверено по merged tree. Патч и инструкция:
+  `.craft/artifacts/cadcraft/20261212/`; пункт `fork-workflow-scope-cadcraft`.
+- #3937 (`c67691e8`) — `MERGEABLE`; house-rules #3935 не трогались.
+- Следующий шаг: (a) пушится с токеном/App с `workflow` scope или хостом;
+  без него — инкремент 15 адаптера ждёт contracts-PR `craft-libs`.
+
+## 5.18 — 2026-12-12 — контракт `craft-live` (RFC-0020) над ядром адаптера
+
+- `craft-libs#8139` (`craft-live`, голова `bd573ed6ab`, `MERGEABLE`) запинован
+  в `Cargo.toml` по ADR-0016 §3 из `copoka/craft-libs`; `Cargo.lock` — одна
+  git-запись плюс `craft-live`/`serde_json` в зависимостях `collab-server`.
+  Пин переезжает на `storytold/craft-libs` после мержа #8139.
+- `crates/collab-server/src/live.rs` — `LiveRelay`: `impl craft_live::Session`
+  и `impl craft_live::Presence` над одной `Room`. Сессия — участник комнаты
+  (id от relay, роль сужается до кабинетных: `comment` → viewer);
+  `Body::Command` — запрос исполнителю, ответ — версия комнаты как `Sequence`;
+  scope-locks с TTL и логическими часами (`advance_ms`) живут в адаптере;
+  хвост журнала отдаётся как `Body::Frame` с change set в JSON
+  (`changes_in_tail`/`changes_of`), `Join::After`/`Join::Session` догоняют;
+  presence — непрозрачные байты, latest-wins на (сессия, kind).
+- Отказы честные: `Body::Crdt` (lock-free текста нет, `#345`), клиентский
+  `Body::Frame`, чужой документ и неизвестная/ушедшая сессия — ошибки
+  контракта. Wire, сокет, TLS, JWT и кабинет не входят — это слой за
+  конвертом хоста; маппинг кабинета не трогался.
+- Тесты: +5 интеграционных (`tests/it/live.rs`: подача через контракт и
+  сходимость пира по хвосту, замок и viewer-отказ, истечение и resume,
+  presence latest-wins/leave, неизвестная сессия и отказы) и +1 unit
+  маппинга ролей.
+- Гейт `agents` (`umask 022`, `CRAFT_I18N_DIR` на пине `9fa32aec`,
+  `CRAFT_FONTS_DIR`): `cargo xtask ci` — `all 8 steps passed` (fmt, clippy,
+  test, collab, i18n, assets, layers, wasm). `.github` не менялся; #3937
+  `MERGEABLE`.
+
+## 5.19 — 2026-12-12 — клиентская половина контракта `craft-live`: конверт и реплика
+
+- `crates/collab-client/src/live.rs` — `LiveClient`, `impl craft_live::Session`
+  над `Driver` и сессией релея: `join`/`acquire`/`refresh`/`release`/`submit`/
+  `leave` идут конвертом `LiveCall` → `LiveAnswer` через `LiveLink`; хост кладёт
+  те же значения на свой провод (`encode`/`decode`, JSON, непрозрачные
+  payload'ы). `LiveBody` несёт `Command`/`Crdt`/`Frame`, `LiveError` повторяет
+  `SessionError`, роль/пир/лок/запись хвоста — словами контракта.
+- `join` нового клиента привязан к версии реплики (`Join::After`), `resume` — к
+  сессии (`LiveClient::resume` сохраняет session/replica/локи). `submit` отдаёт
+  `Sequence`, затем resume-хвост (`Join::Session`) применяется `Driver`'ом:
+  свой change set приходит так же, как чужие. Пропуск в хвосте, тело не change
+  set или реплика позади sequence — `needs_snapshot`; `resync` и повторный
+  `join` чинят.
+- `LiveRelay::submit` больше не двигает `ack`: sequence подтверждается выдачей
+  хвоста на resume, иначе клиент не получил бы собственный change set.
+  `changes_of`/`changes_in_tail`/`FrameError` переехали в `collab-client`
+  (сервер реэкспортирует), тест resume в `collab-server` ждёт три версии.
+- Тесты: +5 в `collab-client/tests/it/live.rs` — два клиента над `MockHub`
+  (shim исполняет команду в change set и помнит ack сессии), сходимость, отказы
+  viewer/`Crdt`/`Frame`, gap → snapshot, resume с локами, JSON-round-trip.
+- Гейт `agents`: `cargo xtask ci` на кодовой голове `440daf7c` — `all 8 steps
+  passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm). `.github` не
+  менялся; #3937 `MERGEABLE`; truth `collab/integration` = `c9c9c97a`.
+
+## 5.20 — 2026-12-12 — дрейф `origin/main` `3a0d1da2`: ZOOM/xref view fits и LISP vl-sort callbacks
+
+- `origin/main` = `3a0d1da2` (2 коммита от `47d9d01f`): `54c2918b`
+  ZOOM/OPEN/xref/VIEW Window fit у числовых пределов и `3a0d1da2` LISP
+  `vl-sort`/`vl-remove-if` как шаги routine (Esc останавливает). Merge в truth
+  `collab/integration`: `aa56808d` → `694442ff`, `git merge-tree --write-tree`
+  rc=0, дерево чистое.
+- `.github` не затронут: main не менял его от базы `47d9d01f`, truth сохраняет
+  прежнее состояние (`222339c5`), пункт `fork-workflow-scope-cadcraft` не
+  срабатывает. Правки пришли в `crates/engine` (lisp/view/xref/doc_state/
+  session) и `ui-egui` (autosave/lib); крейты адаптера `collab*` не
+  пересекаются.
+- Гейт `agents`: `cargo xtask ci` на кодовой голове `694442ff` — `all 8 steps
+  passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+- `fork/collab/integration` запушен. PR #3937 и house-rules #3935 не
+  трогались; база PR не двигалась.
+
+## 5.21 — 2026-12-12 — дрейф `origin/main` `8273ef22`: culling блоков в layout viewport
+
+- `origin/main` = `8273ef22` (9 коммитов от `3a0d1da2`, #3898/#1719): culling
+  объектов блоков вне окна layout-viewport с сохранением декорированных типов
+  линий и широких plot-style перьев, остановка отменённой сборки до копии
+  блока, видимость rounded spline samples в layout viewport. 7 файлов в
+  `crates/render` (+1204/−22); крейты адаптера `collab*` не затронуты.
+- Merge в truth `collab/integration`: `d51e00fb` → `9fccaf14`,
+  `git merge-tree --write-tree` rc=0 до merge, дерево чистое, конфликтов нет.
+- `.github` не затронут: main не менял его от базы `47d9d01f`, truth
+  сохраняет прежнее состояние, пункт `fork-workflow-scope-cadcraft` не
+  срабатывает.
+- Гейт `agents`: `cargo xtask ci` на кодовой голове `9fccaf14` — `all 8 steps
+  passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+- `fork/collab/integration` запушен. PR #3937 и house-rules #3935 не
+  трогались; база PR не двигалась.
+
+## 5.22 — 2026-12-12 — приложение гоняет `craft-live`-сессию через `LiveClient` (инкремент 17)
+
+- `crates/collab-client/src/room.rs` — `LiveRoom` над `LiveClient`: `open`/
+  `resume`, `tick` (хвост, presence, diff под замком `drawing`, `acquire`/
+  `submit`), `resync`, `announce`/`leave`; чужой хвост применяется без подачи.
+  Table/layout/header и слой, которого нет в реплике, откладываются
+  (`Waiting`), а не угадываются: rename как delete+create снёс бы объекты
+  слоя. `LiveClient` — presence-половина (`impl craft_live::Presence`) и
+  `link_error()`, отличающий мёртвый линк от отказа.
+- Конверт на проводе: `ClientMsg::Live { id, call }` / `ServerMsg::Live { id,
+  answer }`; `Socket::live_link()` — `LiveSocket` (`impl LiveLink`, auth первым
+  кадром) поверх сокета инкремента 12, синхронный вызов пары «запрос/ответ».
+- `apps/cadcraft/src/live.rs` (`CADCRAFT_LIVE_ROOM/URL/TOKEN/ACTOR/ROLE`) и
+  `App::pump_live`: открыть комнату на первом кадре, повторять дозвон не чаще
+  раза в 2 с, резюмировать по `link_down`; сам тик — в `CadApp::logic`
+  (`guarded_logic`). `DocState::adopt_live` подменяет чертёж, гасит имена и
+  историю undo/redo старой копии; `Collab` получил `start_live/pump/
+  publish_place/resume_live/resync_live`, слова `synced`/`pending`/`offline`/
+  `error` и участников — из presence-снапшота (пространство/слой).
+- Ограничение первого шага: join с историей заменяет чертёж окна (локальные
+  правки до join не мержатся); таблицы/слои/стили поедут, когда движок отдаст
+  свой registry, а не реплика. `Texts` — по-прежнему после `craft-crdt` #345.
+- Тесты: `collab-client` 48 (сходимость, обрыв линка + resume с замком,
+  stale→`Snapshot`+`resync`, viewer, presence, `Waiting::Tables`,
+  `LiveSocket`-кадр), `ui-egui` +3, `engine` +1; добавлено 1457 строк (≤1500).
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CRAFT_I18N_DIR=
+  /home/markin/build/i18n-9fa32aec`, `CRAFT_FONTS_DIR=…`): `cargo xtask ci` на
+  кодовой голове `f11a51a8` — `all 8 steps passed`. `.github` и пин
+  `craft-live` `bd573ed6` не менялись; #3937 `MERGEABLE`.
+
+## 5.23 — 2026-12-12 — registry таблиц в движке и join, сохраняющий правки окна (инкремент 18)
+
+- `crates/engine/src/records.rs` — `Registry` идентичностей named-таблиц:
+  rename пары по тому, что не следует за именем (у слоя — объекты, у макета —
+  его объекты), property-edit в том же шаге не мешает паре; цепочка `a → b →
+  c` сворачивается в `a → c`, возврат имени гасит пару; `adopt` молча следует
+  за подменой чертежа. `DocState::take_record_renames` отдаёт пары приложению;
+  `TableRenames` переехал в `cadcraft-doc` (движок и change set — один тип).
+- `LiveRoom` несёт таблицы: `tick(engine, renames)` больше не ждёт
+  `Waiting::Tables`/`Layers`; rename из registry — один `TableRename`, а не
+  delete+create с каскадом. Накопленные rename'ы живут до первого успешного
+  submit, чужой хвост их сбрасывает. `Waiting` остался только `Locked`.
+- Join с историей не теряет правки окна: `LiveRoom::open` берёт `Window
+  { base, local, renames }`, применяет историю к файлу и
+  `cadcraft_collab::merge_local` кладёт локальную дельту сверху по
+  идентичности (handle, взятый историей, получает свежий, ссылки следуют;
+  совпавший record — `RecordUpdate`). Окно получает merged чертёж, реплика
+  остаётся историей — первый тик публикует дельту.
+- `apps/cadcraft` передаёт `saved` как общий предок, дельту и rename'ы;
+  `Collab::pump` — renames; `DocState::adopt_live`/`restore_drawing` ведут
+  registry.
+- Тесты: `collab` +3 (merge), `engine` +6 (registry), `collab-client` +3
+  MockHub (слой с объектами; rename слоя без каскада; join с локальными
+  правками), call sites `ui-egui`. +1085 строк (≤1500, без docs).
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CRAFT_I18N_DIR=
+  /home/markin/build/i18n-9fa32aec`, `CRAFT_FONTS_DIR=…`): `cargo xtask ci` на
+  кодовой голове `27b564d2` — `all 8 steps passed`. `.github` и пин
+  `craft-live` `bd573ed6` не менялись; #3937 держим `MERGEABLE`.
+
+## 5.24 — 2026-12-12 — каскады удаления по идентичности и join по истории (инкремент 19)
+
+- `crates/collab/src/table.rs` — `prune_references`: удалённая запись уносит
+  ссылки на свои объекты по handle, а не по позиции: группы теряют членов и
+  исчезают пустыми, constraints и их bars — ссылки на удалённое, assoc-размеры,
+  `HatchLoop.sources` и `Viewport.clip` перестают указывать на него. Вызывается
+  из `delete_layer` и `LayoutDelete` (слой/лист снимает своё и чужое).
+- `crates/collab/src/merge.rs` — join с историей сводит дельту окна с неё по
+  идентичности: объект на переименованном слое едет за записью, на удалённом —
+  уходит каскадом; якорь порядка на удалённый объект переставляется в порядок
+  окна; constraint на удалённую ссылку не пишется; группа теряет удалённых
+  членов и пустой не создаётся; delete/rename переименованной peer'ом записи
+  бьёт по новому имени, а не пропадает.
+- `TableRegistry::follow`/`prune`: реестр комнаты живёт всю сессию — id из
+  хвоста и из собственного submit'а, tombstone на имя, ушедшее из чертежа;
+  `LiveRoom` больше не собирает реестр заново каждый тик (id — запись, а не
+  позиция в таблице).
+- `crates/engine/src/records.rs` — mark стиля/группы — то, что на него
+  ссылается (handle объекта, имя слоя, члены группы), а не свойства; пара
+  rename ищется по точному совпадению mark по всей таблице и лишь затем по
+  слоту (подмножество для стилей и макета). Удаление строки выше больше не
+  превращает rename в delete+create со каскадом.
+- Тесты: `collab` +4 (каскад слоя/листа, tombstone после delete), `merge` +6
+  (rename/delete слоя, constraints, группа, якорь, delete по identity),
+  `engine` +3 (rename по referrer'ам, замена в слоте, группа). +992 строк
+  кода/тестов (≤1500, без docs).
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CRAFT_I18N_DIR=
+  /home/markin/build/i18n-9fa32aec`, `CRAFT_FONTS_DIR=…`): `cargo xtask ci` на
+  кодовой голове `8fbf3ce5` — `all 8 steps passed`. `.github` и пин
+  `craft-live` `bd573ed6` не менялись; #3937 держим `MERGEABLE`.
+
+## 5.25 — 2026-12-12 — поверхность `Texts`: содержимое mtext и атрибутов как адрес (инкремент 20)
+
+- `crates/collab-server/src/live.rs` — `LiveRelay` реализует пинованный
+  `craft_live::Texts` (`bd573ed6`): один `RgaEngine` и карта
+  `TextId`→`TextState` на комнату. `create` заводит текст, `apply` сливает
+  причинную операцию, `state`/`text` читают; чужой документ и незаведённый
+  текст — `Unknown`; текст не двигает версию и не берёт замок. `Body::Crdt`
+  по-прежнему отклонён: текст — своя поверхность контракта.
+- Адрес — `cadcraft:mtext/<HANDLE>` (сырое содержимое `MTEXT`, инлайн-коды
+  включительно) и `cadcraft:attrib/<HANDLE>/<TAG>` (значение атрибута
+  блока); `TextAddress::parse` читает адрес обратно, реестр не ездит.
+  Геометрия, стиль и размещение остаются на упорядоченном change set.
+- `crates/collab-client/src/text.rs` — `TextStore`, `TextDraft` (`clear` метит
+  только свой прогон) и `read_text`/`write_text` — зеркало в `Drawing` без
+  версии. `LiveCall::{CreateText, ApplyText, ReadText}` / `LiveAnswer::Text`
+  и `LiveTextOp` едут в непрозрачном конверте инкремента 17, кадры провода не
+  менялись. `LiveClient` реализует `Texts`: версия строки — всегда ответ
+  релея, локальное состояние — свой прогон. `LiveRoom::{read_text, adopt_text,
+  append_text, replace_text}`; viewer отказан до провода
+  (`SessionError::ReadOnly`), а `LiveRelay::text_writer` даёт транспорту ту же
+  проверку роли, что и для команды.
+- Тесты: `collab-client` +4 unit (адреса, порядконезависимый merge, clear
+  своего прогона, запись mtext/attrib), +1 конверта, +1 комнаты (зеркало,
+  пир, viewer, текст не в упорядоченном диффе); `collab-server` +2
+  (сходимость без версии, документ/незаведённый текст, editor-проверка).
+  +976 строк кода и тестов с новым модулем (≤1500, без docs).
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CRAFT_I18N_DIR=
+  /home/markin/build/i18n-9fa32aec`, `CRAFT_FONTS_DIR=…`): `cargo xtask ci` на
+  кодовой голове `199f90fb` — `all 8 steps passed`. `.github` и пин
+  `craft-live` `bd573ed6` не менялись; #3937 держим `MERGEABLE`.
+
+## 5.26 — 2026-12-12 — UI-редактор текста поверх `Texts` (инкремент 21)
+
+- `crates/ui-egui/src/collab_text.rs` — окно `Window ▸ Shared Text`
+  (`ui.toggle.text`, feature `collab`): адреса из выделения — каждый `MTEXT`
+  как `cadcraft:mtext/<HANDLE>`, каждый атрибут выбранного `INSERT` как
+  `cadcraft:attrib/<HANDLE>/<TAG>`; уже открытый адрес не уезжает при смене
+  выделения, чтобы набранный текст не достался другому объекту.
+- `Collab::{live_text,live_adopt_text,live_replace_text}` и
+  `CadApp::{live_text_read,live_text_replace,live_text_adopt}`: чтение —
+  разрешённая строка релея, запись — свой прогон через
+  `LiveRoom::replace_text`, зеркало возвращается в окно через
+  `adopt_live_drawing`. Версия чертежа и `drawing`-замок не двигаются.
+- Окно показывает источник (`Shared text` / `Local text, not shared yet`),
+  версию чертежа и предлагает Refresh — `adopt_text` тянет строку релея в
+  чертёж. Viewer читает, поле и Apply недоступны; `LiveRoom` и релей
+  отказывают запись независимо от UI.
+- Тесты: `collab-client` room — обе комнаты читают одну строку, adopt даёт
+  тот же текст; `ui-egui` +5 unit — адреса из выделения, паритет содержимого
+  релея и чертежа после замены/adopt, сходимость двух окон на одном релее
+  (оба прогона сохранены, обе стороны читают `AnnBob`), viewer отказан,
+  версия остаётся 0.
+- +544 строки кода и тестов (≤1500, без docs). Гейт `agents` (`umask 022`,
+  `CARGO_INCREMENTAL=0`, `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`): `cargo xtask ci` на кодовой
+  голове `232cf5f1` — `all 8 steps passed`. `.github` и пин `craft-live`
+  `bd573ed6` не менялись; #3937 держим `MERGEABLE`.
+
+## Next session
+
+1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
+   в ветке.
+2. Инкременты 18–21 сданы (§5.23–§5.26): registry движка, каскады удаления,
+   join по истории, поверхность `Texts` и её UI-редактор. Следующий по коду —
+   перенос `Texts` на `craft-crdt` после re-pin'а (#345); остатки `craft-live`
+   — переезд пина после мержа #8139, endpoint кабинета у хоста.
+3. Контракт `craft-live`: за pin'ом #8139 следить; клиентская половина
+   `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25.
+4. `loss_on_save` в `engine` — патч `9e1131d7` от `47d9d01f` готов и
+   загейчен, PR ждёт `workflow` scope (`fork-workflow-scope-cadcraft`);
+   каскад `RENAME` — PR #4091 ждёт review.
+5. Дрейф `main`: `47d9d01f` сведён (§5.16), `3a0d1da2` — §5.20, `8273ef22` —
+   §5.21; полный rebase возможен (deploy key), но не обязателен, пока
+   `merge-tree` даёт 0 конфликтов; `MERGEABLE` проверяется после каждого пуша.
+6. CodeRabbit: новые треды закрывать проверкой по коду, правкой с тестом,
+   ответом и `resolve`.
+

@@ -30,7 +30,12 @@ pub mod capture;
 pub mod chrome;
 pub mod clipboard;
 pub mod closing;
+// The shared-session seam (RFC-0020); the feature is off by default.
 pub mod cmdline;
+#[cfg(feature = "collab")]
+pub mod collab;
+#[cfg(feature = "collab")]
+pub mod collab_text;
 pub mod context_menu;
 pub mod control;
 pub mod credits;
@@ -324,6 +329,10 @@ pub struct CadApp {
     /// Disabled until an explicit same-origin web host registers a provider.
     pub file_providers: file_providers::Host,
     pub canvas: canvas::CanvasState,
+    /// The shared session (RFC-0020): off until the host starts it, and compiled out without the
+    /// `collab` feature.
+    #[cfg(feature = "collab")]
+    pub collab: collab::Collab,
     /// Desktop HID status and navigation preferences; the web host supplies no HID backend.
     pub spacemouse: spacemouse::State,
     /// Calculator data shared by its floating and docked views; durable fields live in prefs.
@@ -464,6 +473,8 @@ impl CadApp {
             services,
             file_providers: file_providers::Host::default(),
             canvas: canvas::CanvasState::default(),
+            #[cfg(feature = "collab")]
+            collab: collab::Collab::disabled(),
             spacemouse: spacemouse::State::default(),
             quickcalc: palettes::quickcalc::State::default(),
             cmd: cmdline::CmdLine::default(),
@@ -685,6 +696,14 @@ impl CadApp {
         if let Some(r) = menus::run_ui_command(self, id, &params) {
             return r;
         }
+        #[cfg(feature = "collab")]
+        {
+            if !self.collab.allows(id) {
+                let message = crate::i18n::t("A viewer cannot change the shared drawing.").to_owned();
+                self.session.echo(message.clone());
+                return Err(message);
+            }
+        }
         // The bars as the interface shows them now (a `ui.set` may have just changed one), and any
         // MENUBAR or TOOLBAR request applied at once.
         self.sync_bars();
@@ -725,6 +744,13 @@ impl CadApp {
         if menus::run_ui_command(self, name, &Value::Null).is_some() {
             return;
         }
+        #[cfg(feature = "collab")]
+        {
+            if !self.collab.allows(name) {
+                self.session.echo(crate::i18n::t("A viewer cannot change the shared drawing.").to_owned());
+                return;
+            }
+        }
         self.sync_bars();
         if let Err(e) = self.session.start(name) {
             self.session.echo(e.to_string());
@@ -737,10 +763,33 @@ impl CadApp {
         self.cmdline_or(text, None)
     }
 
+    /// Whether a typed line is a drawing change a viewer may not run. The gate sits at the top of
+    /// the command line, before the interactive prompt: a line typed into a running command is
+    /// that command's input, not a new command.
+    #[cfg(feature = "collab")]
+    fn collab_cmdline_refusal(&self, text: &str) -> Option<String> {
+        if self.session.prompting() || !self.collab.is_enabled() {
+            return None;
+        }
+        let first = text.split_whitespace().next().unwrap_or("");
+        if first.is_empty() {
+            return None;
+        }
+        let name = cadcraft_engine::keyboard::latin_keys(first)
+            .filter(|_| !self.session.greek_word_is_a_command(first))
+            .unwrap_or_else(|| first.to_ascii_lowercase());
+        if self.collab.allows(&name) { None } else { Some(crate::i18n::t("A viewer cannot change the shared drawing.").to_owned()) }
+    }
+
     /// [`CadApp::cmdline`], but a command name nothing knows (no command, alias, UI command, LISP
     /// command or system variable) runs `fallback` instead: Enter on a partly typed name accepts
     /// the highlighted AutoComplete suggestion.
     pub fn cmdline_or(&mut self, text: &str, fallback: Option<&str>) -> Option<String> {
+        #[cfg(feature = "collab")]
+        if let Some(message) = self.collab_cmdline_refusal(text) {
+            self.session.echo(message.clone());
+            return Some(message);
+        }
         self.sync_bars();
         // Repeating the last command (empty line + Enter, or Space, which trims to empty) opens the
         // window of a command that has one (ARRAYRECT, ARRAYPOLAR); every other empty submit keeps
@@ -1208,6 +1257,172 @@ impl CadApp {
             request_paint_while_hidden(ctx);
         }
         capture::request_hidden_paint(self, ctx);
+        #[cfg(feature = "collab")]
+        self.live_tick(ctx);
+    }
+
+    /// Join the app's live room from the file this window opened: the window's own changes are
+    /// merged into the relay's history by identity, so a join carries them instead of dropping
+    /// them. A failed join leaves the editor usable and the word says why.
+    #[cfg(feature = "collab")]
+    pub fn start_live(
+        &mut self,
+        link: Box<dyn cadcraft_collab_client::LiveLink>,
+        document: craft_live::DocumentId,
+        actor: String,
+        role: craft_live::Role,
+    ) -> Result<(), String> {
+        let Some(doc) = self.session.docs.get_mut(self.session.active) else {
+            return Err("no drawing is open".to_owned());
+        };
+        // The file as it was opened is the common ancestor: the window's delta from it is what
+        // the relay has not seen, and the engine's registry names the renames behind it.
+        let base = (*doc.saved).clone();
+        let drawing = (*doc.doc).clone();
+        let renames = doc.take_record_renames();
+        let mut registry = cadcraft_collab::TableRegistry::new();
+        registry.reconcile(&base);
+        let local = cadcraft_collab::diff_all(&base, &drawing, &mut registry, &renames)
+            .map_err(|error| format!("cannot compare the window with the file: {error}"))?;
+        let window = cadcraft_collab_client::Window { base, local, renames };
+        let adopted = self.collab.start_live(link, document, actor, role, window, 0)?;
+        if let Some(drawing) = adopted {
+            self.adopt_live_drawing(drawing);
+        }
+        Ok(())
+    }
+
+    /// Dial a fresh link and resume the room under the session the relay minted.
+    #[cfg(feature = "collab")]
+    pub fn resume_live(&mut self, link: Box<dyn cadcraft_collab_client::LiveLink>) -> Result<(), String> {
+        let adopted = self.collab.resume_live(link)?;
+        if let Some(drawing) = adopted {
+            self.adopt_live_drawing(drawing);
+        }
+        Ok(())
+    }
+
+    /// Replace the replica from a cabinet snapshot and rejoin the session.
+    #[cfg(feature = "collab")]
+    pub fn resync_live(&mut self, drawing: cadcraft_doc::Drawing, version: u64) -> Result<(), String> {
+        let adopted = self.collab.resync_live(drawing, version)?;
+        if let Some(drawing) = adopted {
+            self.adopt_live_drawing(drawing);
+        }
+        Ok(())
+    }
+
+    /// Whether the replica waits for a snapshot from the cabinet.
+    #[cfg(feature = "collab")]
+    pub fn live_needs_snapshot(&self) -> bool {
+        self.collab.live_needs_snapshot()
+    }
+
+    /// Whether the live link is gone and the app should dial again and resume.
+    #[cfg(feature = "collab")]
+    pub fn live_link_down(&self) -> bool {
+        self.collab.live_link_down()
+    }
+
+    /// Whether a live room is joined right now.
+    #[cfg(feature = "collab")]
+    pub fn live_running(&self) -> bool {
+        self.collab.is_enabled()
+    }
+
+    /// Why the shared session last stopped, for the status bar.
+    #[cfg(feature = "collab")]
+    pub fn live_error(&self) -> Option<&str> {
+        self.collab.live_error()
+    }
+
+    /// The version the live replica shows.
+    #[cfg(feature = "collab")]
+    pub fn live_version(&self) -> Option<u64> {
+        self.collab.live_version()
+    }
+
+    /// The drawing the live replica shows, for a snapshot written from it.
+    #[cfg(feature = "collab")]
+    pub fn live_drawing(&self) -> Option<cadcraft_doc::Drawing> {
+        self.collab.live_drawing()
+    }
+
+    /// Whether a live room is joined and the text window can reach a relay.
+    #[cfg(feature = "collab")]
+    pub fn live_is_live(&self) -> bool {
+        self.collab.is_live()
+    }
+
+    /// Whether this participant may change the shared text.
+    #[cfg(feature = "collab")]
+    pub fn live_can_edit_text(&self) -> bool {
+        self.collab.can_edit()
+    }
+
+    /// The relay's resolved string at an address, or `None` before the relay holds one.
+    #[cfg(feature = "collab")]
+    pub fn live_text_read(&self, address: &cadcraft_collab_client::TextAddress) -> Result<Option<String>, String> {
+        self.collab.live_text(address)
+    }
+
+    /// Replace this room's own run at an address and adopt the mirrored drawing. The text
+    /// surface moves no version and takes no scope lock.
+    #[cfg(feature = "collab")]
+    pub fn live_text_replace(&mut self, address: &cadcraft_collab_client::TextAddress, text: &str) -> Result<(), String> {
+        if let Some(drawing) = self.collab.live_replace_text(address, text)? {
+            self.adopt_live_drawing(drawing);
+        }
+        Ok(())
+    }
+
+    /// Pull the relay's string into the addressed field and adopt the mirrored drawing.
+    #[cfg(feature = "collab")]
+    pub fn live_text_adopt(&mut self, address: &cadcraft_collab_client::TextAddress) -> Result<bool, String> {
+        match self.collab.live_adopt_text(address)? {
+            Some(drawing) => {
+                self.adopt_live_drawing(drawing);
+                Ok(true)
+            }
+            None => Ok(false),
+        }
+    }
+
+    /// Open or close the live text window; used by the Window menu and the command line.
+    #[cfg(feature = "collab")]
+    pub fn live_text_toggle(&mut self, on: Option<bool>) -> bool {
+        self.collab.toggle_text(on)
+    }
+
+    /// One shared-session beat inside `logic`: publish this window's place, pump the room and
+    /// adopt the replica's drawing when it moved. Runs once per frame, like autosave.
+    #[cfg(feature = "collab")]
+    fn live_tick(&mut self, ctx: &egui::Context) {
+        if !self.collab.is_enabled() {
+            return;
+        }
+        let Some((space, layer, renames, drawing)) = self.session.docs.get_mut(self.session.active).map(|doc| {
+            let space = doc.space.tab_name().to_owned();
+            let layer = doc.doc.header.str("CLAYER", "0").to_owned();
+            let renames = doc.take_record_renames();
+            (space, layer, renames, (*doc.doc).clone())
+        }) else {
+            return;
+        };
+        self.collab.publish_place(&space, &layer, None);
+        if let Some(applied) = self.collab.pump(&drawing, &renames) {
+            self.adopt_live_drawing(applied);
+        }
+        // A peer's change has to arrive without a keystroke of ours.
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+
+    /// Show the replica's drawing in the active tab; the history is dropped with the old copy.
+    #[cfg(feature = "collab")]
+    fn adopt_live_drawing(&mut self, drawing: cadcraft_doc::Drawing) {
+        if let Some(doc) = self.session.docs.get_mut(self.session.active) {
+            doc.adopt_live(drawing);
+        }
     }
 
     /// Queue keys typed in a floating panel's own OS window (craft-ui's
@@ -1390,6 +1605,10 @@ impl CadApp {
         let t = theme::Tokens::get();
         self.follow_title_bar(ui.ctx());
         chrome::title_and_toolbar(self, ui);
+        #[cfg(feature = "collab")]
+        self.collab.show(ui.ctx());
+        #[cfg(feature = "collab")]
+        collab_text::show(self, ui.ctx());
         if self.ui.in_window_menu {
             menus::menu_bar(self, ui);
         }

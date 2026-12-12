@@ -68,6 +68,12 @@ pub struct DocState {
     /// pass, for the drawing with its xrefs; RECOVER says it after its repair, if still true.
     /// The replies of OPEN and RECOVER report it.
     pub(crate) open_fit_refused: bool,
+    /// The identities of the drawing's named table records, so a table rename is a rename for
+    /// the shared session and not a delete and a create ([`crate::records`]).
+    pub(crate) records: crate::records::Registry,
+    /// The revision [`DocState::records`] last followed: a frame that changed nothing does not
+    /// walk the drawing again.
+    pub(crate) records_revision: Option<u64>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -75,6 +81,7 @@ static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 impl DocState {
     pub fn new(doc: Drawing, title: &str, path: Option<String>) -> Self {
         let doc = Arc::new(doc);
+        let records = crate::records::Registry::new(&doc);
         DocState {
             saved: doc.clone(),
             doc,
@@ -101,6 +108,8 @@ impl DocState {
             fonts_noted: String::new(),
             chosen_links: Default::default(),
             open_fit_refused: false,
+            records,
+            records_revision: Some(1),
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
@@ -112,6 +121,8 @@ impl DocState {
     /// it was, as the step back.
     pub(crate) fn swap_in(&mut self, snap: Snapshot) -> Snapshot {
         let cur = Snapshot { label: snap.label, doc: std::mem::replace(&mut self.doc, snap.doc), selection: std::mem::take(&mut self.selection) };
+        self.records.observe(&self.doc.clone());
+        self.records_revision = None;
         self.follow_layout(&cur.doc);
         self.reconcile_untiled_twist();
         self.revision += 1;
@@ -125,6 +136,40 @@ impl DocState {
     pub(crate) fn expire_names(&mut self) {
         self.names_epoch = self.names_epoch.wrapping_add(1);
     }
+    /// Show the drawing a shared session's replica holds: the authoritative version replaced
+    /// what this window had.
+    ///
+    /// The records are another drawing's, so names given by AutoLISP end; the undo history
+    /// describes the copy that was on show and would take the drawing back to it, so it is
+    /// dropped rather than let an undo overwrite a peer's change. A layer or layout that only
+    /// the old drawing had is not followed: the drawing's own active tab decides.
+    pub fn adopt_live(&mut self, doc: Drawing) {
+        let before = std::mem::replace(&mut self.doc, Arc::new(doc));
+        self.expire_names();
+        self.undo.clear();
+        self.redo.clear();
+        self.undo_ctl = undoctl::UndoCtl::default();
+        self.selection.clear();
+        self.previous_selection.clear();
+        self.follow_layout(&before);
+        self.records.adopt(&self.doc.clone());
+        self.revision = self.revision.wrapping_add(1);
+        self.records_revision = Some(self.revision);
+    }
+
+    /// The table renames this window made since the last call, following the drawing as it is
+    /// now: the shared session carries each as one change, and a replica that only saw the two
+    /// names would take a layer's objects away.
+    pub fn take_record_renames(&mut self) -> cadcraft_doc::TableRenames {
+        if self.records_revision == Some(self.revision) {
+            return cadcraft_doc::TableRenames::default();
+        }
+        let doc = self.doc.clone();
+        self.records.observe(&doc);
+        self.records_revision = Some(self.revision);
+        self.records.take_renames()
+    }
+
     /// Show `doc` again. It is a drawing this document already showed, so its handle seed can
     /// give the next object a handle a removed one had. Names of INSERT records end, as they do
     /// for Undo. The same drawing already on show is left as it is: nothing was given out again.
@@ -133,6 +178,8 @@ impl DocState {
             return;
         }
         self.doc = doc;
+        self.records.observe(&self.doc.clone());
+        self.records_revision = None;
         self.expire_names();
     }
     /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current
@@ -390,5 +437,38 @@ impl DocState {
             return;
         }
         let _ = self.store_view(v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadcraft_doc::geom::Vec3;
+    use cadcraft_doc::{EntityKind, Point};
+
+    /// A peer's change replaces the drawing, ends the names and drops the history that would
+    /// take the window back over the peer's work.
+    #[test]
+    fn adopt_live_replaces_the_drawing_and_drops_the_old_history() {
+        let mut state = DocState::new(Drawing::new_metric(), "plan.dxf", None);
+        let old = state.doc.clone();
+        state.undo.push(Snapshot { label: "LINE".into(), doc: old.clone(), selection: Vec::new() });
+        state.redo.push(Snapshot { label: "MOVE".into(), doc: old.clone(), selection: Vec::new() });
+        state.selection.push(Handle(1));
+        state.previous_selection.push(Handle(2));
+        state.space = Space::Paper("Sheet".into());
+        state.revision = 5;
+        let names_before = state.names_epoch;
+
+        let mut live = Drawing::new_metric();
+        live.add(&Space::Model, Default::default(), EntityKind::Point(Point { p: Vec3::new(1.0, 0.0, 0.0), angle: 0.0 })).expect("a point");
+        state.adopt_live(live.clone());
+
+        assert_eq!(state.doc.space(&Space::Model), live.space(&Space::Model), "the replica's drawing is on show");
+        assert_eq!(state.revision, 6, "the change is a revision");
+        assert!(state.undo.is_empty() && state.redo.is_empty(), "history described the old drawing");
+        assert!(state.selection.is_empty() && state.previous_selection.is_empty(), "the old handles mean nothing");
+        assert_eq!(state.space, Space::Model, "the old drawing's tab is gone");
+        assert_ne!(state.names_epoch, names_before, "AutoLISP names ended with the old records");
     }
 }

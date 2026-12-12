@@ -26,6 +26,8 @@ mod env;
 mod graphics;
 mod launch_args;
 mod launch_profile;
+#[cfg(feature = "collab")]
+mod live;
 mod logging;
 #[cfg(target_os = "macos")]
 mod native_menu;
@@ -55,6 +57,13 @@ struct App {
     system_animations: system_animations::SystemAnimations,
     workspace: workspace::Workspace,
     workspace_error: Option<String>,
+    /// The shared room the environment named, once the first frame has tried to open it.
+    #[cfg(feature = "collab")]
+    live: Option<live::Config>,
+    #[cfg(feature = "collab")]
+    live_started: bool,
+    #[cfg(feature = "collab")]
+    live_retry: Option<std::time::Instant>,
     /// The first CADCraft of this sign-in: files that later launches hand over (Windows).
     single_instance: Option<single_instance::Server>,
     #[cfg(target_os = "macos")]
@@ -88,6 +97,65 @@ impl App {
             self.workspace_error = None;
         }
     }
+
+    /// Open the shared room (`CADCRAFT_LIVE_*`) on the first frame, then resume it whenever the
+    /// link is gone. A dial that fails is reported and retried at most every two seconds, so a
+    /// relay that is down never stalls the editor.
+    #[cfg(feature = "collab")]
+    fn pump_live(&mut self) {
+        if !self.live_started {
+            self.live_started = true;
+            if let Some(config) = live::config_from_env() {
+                self.live = Some(config);
+                self.open_live();
+            }
+        }
+        if self.live.is_none() {
+            return;
+        }
+        let retry_due = self.live_retry.is_none_or(|at| at.elapsed() >= std::time::Duration::from_secs(2));
+        if !self.cad.live_running() {
+            if retry_due {
+                // The first join failed or no drawing was open yet: try again without blocking
+                // the editor on a relay that is down.
+                self.live_retry = Some(std::time::Instant::now());
+                self.open_live();
+            }
+            return;
+        }
+        if !self.cad.live_link_down() || !retry_due {
+            return;
+        }
+        self.live_retry = Some(std::time::Instant::now());
+        let Some(config) = &self.live else { return };
+        match live::link(config) {
+            Ok(link) => match self.cad.resume_live(link) {
+                Ok(()) => self.live_retry = None,
+                Err(error) => self.cad.set_status(format!("Shared session: {error}")),
+            },
+            Err(error) => self.cad.set_status(format!("Shared session: {error}")),
+        }
+    }
+
+    #[cfg(feature = "collab")]
+    fn open_live(&mut self) {
+        let Some(config) = &self.live else { return };
+        match live::link(config) {
+            Ok(link) => {
+                let document = config.document.clone();
+                let actor = config.actor.clone();
+                let role = config.role;
+                match self.cad.start_live(link, document, actor, role) {
+                    Ok(()) => {
+                        self.live_retry = None;
+                        self.cad.set_status("Shared session started.");
+                    }
+                    Err(error) => self.cad.set_status(format!("Shared session: {error}")),
+                }
+            }
+            Err(error) => self.cad.set_status(format!("Shared session: {error}")),
+        }
+    }
 }
 
 /// View ▸ Theme ▸ System resolves against `raw.system_theme`, which winit leaves empty on Linux
@@ -118,6 +186,10 @@ impl eframe::App for App {
         apple_events::poll(&self.apple_events, &mut self.cad, ctx);
         // Consume control/open/screenshot queues and time-based autosave, including hidden ticks.
         self.cad.guarded_logic(ctx);
+        // Open the shared room the environment names and resume it after a dropped link. The
+        // pump itself runs inside `guarded_logic`, so a panic there is the app's usual notice.
+        #[cfg(feature = "collab")]
+        self.pump_live();
         // Host frame work runs here, once per frame, and so also on a hidden logic-only tick (which
         // never reaches `App::ui`): native menus stay current, the spacemouse still navigates and a
         // workspace changed while hidden is persisted. `current_pass_index()` is zero on the first
@@ -849,6 +921,12 @@ fn main() -> eframe::Result {
                 spacemouse: spacemouse::SpaceMouse::start(cc.egui_ctx.clone()),
                 workspace,
                 workspace_error,
+                #[cfg(feature = "collab")]
+                live: None,
+                #[cfg(feature = "collab")]
+                live_started: false,
+                #[cfg(feature = "collab")]
+                live_retry: None,
                 single_instance: instance,
                 #[cfg(target_os = "macos")]
                 native_menu: None,

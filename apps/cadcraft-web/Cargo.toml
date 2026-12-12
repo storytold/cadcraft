@@ -14,6 +14,11 @@ workspace = true
 name = "cadcraft-web"
 path = "src/main.rs"
 
+[features]
+default = []
+# The shared session (RFC-0020); off by default. The web host bridge turns it on later.
+collab = ["cadcraft-ui-egui/collab"]
+
 [dependencies]
 cadcraft-engine = { workspace = true }
 cadcraft-ui-egui = { workspace = true }

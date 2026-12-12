@@ -1,0 +1,290 @@
+//! The app's beat over the contract, over `craft_live`'s own `MockHub`.
+//!
+//! The relay shim adds what a CADCraft relay does on top of the hub: a command payload is
+//! executed into the change-set frame it sequences, and a resume hands out only the tail this
+//! session has not received. The room is written against the contract, so these tests exercise
+//! the same join/feed/pump/resume path the app runs, with a link that can fail on demand.
+
+use cadcraft_collab::{TableRegistry, TableRenames, diff_all};
+use cadcraft_collab_client::{LiveRoom, RoomError, Status, TextAddress, Tick, Window, read_text as text_of};
+use cadcraft_doc::geom::Vec3;
+use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Layer, MText, Point, Space};
+use craft_live::{DocumentId, Role, SessionError};
+
+use crate::live::MockRelay;
+
+fn doc() -> DocumentId {
+    DocumentId::new("plan.dxf")
+}
+
+fn point(x: f64) -> EntityKind {
+    EntityKind::Point(Point { p: Vec3::new(x, 0.0, 0.0), angle: 0.0 })
+}
+
+fn with_point(x: f64) -> Drawing {
+    let mut drawing = Drawing::new_metric();
+    drawing.add(&Space::Model, Common::default(), point(x)).expect("a point");
+    drawing
+}
+
+fn open(relay: &MockRelay, actor: &str, role: Role) -> (LiveRoom<MockRelay>, Option<Drawing>) {
+    LiveRoom::open(relay.clone(), doc(), actor, role, Window { base: Drawing::new_metric(), local: Vec::new(), renames: TableRenames::default() }, 0)
+        .expect("a fresh room opens")
+}
+
+/// Two rooms over one relay converge: the peer's command arrives through the tail, and the
+/// adopting window sees the same model space.
+#[test]
+fn two_rooms_converge_through_the_tail() {
+    let relay = MockRelay::new();
+    let (mut ann, adopted) = open(&relay, "ann", Role::Edit);
+    assert!(adopted.is_none(), "a fresh room has no history to adopt");
+    let (mut bob, _) = open(&relay, "bob", Role::Edit);
+
+    let engine = with_point(1.0);
+    let tick = ann.tick(&engine, &TableRenames::default()).expect("ann's tick");
+    assert!(tick.published);
+    assert_eq!(tick.applied.as_ref().map(|d| d.space(&Space::Model)), Some(engine.space(&Space::Model)));
+    assert_eq!(ann.version(), 1);
+    assert_eq!(ann.status(), Status::InSync);
+
+    let tick = bob.tick(&Drawing::new_metric(), &TableRenames::default()).expect("bob's tick");
+    let applied = tick.applied.expect("bob adopts the peer's set");
+    assert_eq!(applied.space(&Space::Model), engine.space(&Space::Model));
+    assert_eq!(bob.version(), 1);
+    assert!(!bob.needs_snapshot());
+}
+
+/// A broken link is reported as a link error, and a resume under the same session keeps the
+/// replica and the drawing lock: the peer still cannot take the scope from the resumed room.
+#[test]
+fn a_reconnect_resumes_the_session_and_keeps_the_lock() {
+    let relay = MockRelay::new();
+    let (mut ann, _) = open(&relay, "ann", Role::Edit);
+    let mut engine = with_point(1.0);
+    assert!(ann.tick(&engine, &TableRenames::default()).expect("ann publishes").published);
+
+    relay.set_down(true);
+    assert!(matches!(ann.tick(&engine, &TableRenames::default()), Err(RoomError::Link(_))), "a dropped link is not a relay refusal");
+    relay.set_down(false);
+
+    let session = ann.session().clone();
+    let (mut reconnected, adopted) =
+        LiveRoom::resume(relay.clone(), doc(), "ann", Role::Edit, ann.drawing(), ann.version(), session).expect("the session resumes");
+    assert!(adopted.is_none(), "nothing was sequenced while the link was down");
+
+    engine.add(&Space::Model, Common::default(), point(2.0)).expect("a second point");
+    let tick = reconnected.tick(&engine, &TableRenames::default()).expect("the resumed room feeds under its kept lock");
+    assert!(tick.published);
+    assert_eq!(reconnected.version(), 2);
+
+    let (bob, adopted) = open(&relay, "bob", Role::Edit);
+    let adopted = adopted.expect("a room with history adopts it on join");
+    assert_eq!(adopted.space(&Space::Model), engine.space(&Space::Model));
+    assert_eq!(bob.version(), 2);
+}
+
+/// A snapshot from before what the relay already handed this session is refused, not pretended
+/// away; the right snapshot rejoins and the room keeps writing.
+#[test]
+fn resync_rejoins_under_the_session_and_a_stale_snapshot_is_refused() {
+    let relay = MockRelay::new();
+    let (mut ann, _) = open(&relay, "ann", Role::Edit);
+    let engine = with_point(1.0);
+    assert!(ann.tick(&engine, &TableRenames::default()).expect("ann publishes").published);
+
+    assert!(matches!(ann.resync(Drawing::new_metric(), 0), Err(RoomError::Snapshot)), "a version-zero snapshot cannot rejoin a version-one session");
+
+    ann.resync(engine.clone(), 1).expect("the snapshot rejoins");
+    assert_eq!(ann.version(), 1);
+    assert!(!ann.needs_snapshot());
+
+    let mut engine = engine;
+    engine.add(&Space::Model, Common::default(), point(2.0)).expect("a second point");
+    assert!(ann.tick(&engine, &TableRenames::default()).expect("the resynced room feeds").published);
+    assert_eq!(ann.version(), 2);
+}
+
+/// A viewer reads the room and never feeds it.
+#[test]
+fn a_viewer_does_not_feed_the_drawing() {
+    let relay = MockRelay::new();
+    let (mut viewer, _) = open(&relay, "vic", Role::View);
+    assert_eq!(viewer.role(), Role::View);
+    let tick = viewer.tick(&with_point(1.0), &TableRenames::default()).expect("a viewer's tick");
+    assert_eq!(tick, Tick::default(), "a viewer submits nothing");
+    assert_eq!(viewer.version(), 0);
+
+    let (mut ann, _) = open(&relay, "ann", Role::Edit);
+    assert!(ann.tick(&with_point(1.0), &TableRenames::default()).expect("ann publishes").published);
+    let tick = viewer.tick(&with_point(1.0), &TableRenames::default()).expect("the viewer catches up");
+    assert!(tick.applied.is_some());
+    assert_eq!(viewer.version(), 1);
+}
+
+/// Presence is published through the same room and is what the participants window reads.
+#[test]
+fn presence_travels_between_rooms() {
+    let relay = MockRelay::new();
+    let (mut ann, _) = open(&relay, "ann", Role::Edit);
+    let (mut bob, _) = open(&relay, "bob", Role::Edit);
+
+    assert!(ann.announce("cursor", b"1,2".to_vec()).expect("ann publishes presence"));
+    assert!(!ann.announce("cursor", b"1,2".to_vec()).expect("a repeated value is not sent again"));
+    assert!(ann.announce("cursor", b"3,4".to_vec()).expect("a move is sent"));
+    assert!(bob.announce("cursor", b"0,0".to_vec()).expect("bob publishes presence"));
+    bob.tick(&Drawing::new_metric(), &TableRenames::default()).expect("a tick refreshes the snapshot");
+
+    let rows = bob.presence();
+    assert_eq!(rows.len(), 2, "both windows are in the room");
+    let ann_row = rows.iter().find(|row| row.peer.display == "ann").expect("ann's row");
+    assert_eq!(ann_row.peer.role, Role::Edit);
+    assert_eq!(ann_row.peer.id.as_str(), ann.session().as_str());
+}
+
+/// A layer creation and the objects on it travel as one change set, in the order that lets a
+/// peer create the layer first.
+#[test]
+fn a_layer_travels_with_its_objects() {
+    let relay = MockRelay::new();
+    let (mut ann, _) = open(&relay, "ann", Role::Edit);
+    let mut engine = Drawing::new_metric();
+    engine.layers.push(Layer::new("Walls"));
+    engine.add(&Space::Model, Common { layer: "Walls".into(), ..Common::default() }, point(1.0)).expect("a point");
+
+    let tick = ann.tick(&engine, &TableRenames::default()).expect("a layer change is not a deferral");
+    assert!(tick.published, "table changes ride the contract now");
+    assert_eq!(tick.waiting, None);
+    assert_eq!(ann.version(), 1);
+
+    let (mut bob, adopted) = open(&relay, "bob", Role::Edit);
+    let adopted = adopted.expect("a room with history adopts it on join");
+    assert!(adopted.layers.iter().any(|layer| layer.name == "Walls"));
+    assert_eq!(adopted.space(&Space::Model).expect("model space").len(), 1, "the object on the new layer is there");
+    bob.tick(&Drawing::new_metric(), &TableRenames::default()).expect("bob is at the relay's version");
+    assert_eq!(bob.version(), 1);
+}
+
+/// The engine reports a layer rename, and the room carries it as one change: a peer renames the
+/// layer and keeps every object on it, where a delete and a create would cascade it away.
+#[test]
+fn a_layer_rename_keeps_its_objects_on_every_replica() {
+    let relay = MockRelay::new();
+    let (mut ann, _) = open(&relay, "ann", Role::Edit);
+    let mut engine = Drawing::new_metric();
+    engine.layers.push(Layer::new("Walls"));
+    engine.add(&Space::Model, Common { layer: "Walls".into(), ..Common::default() }, point(1.0)).expect("a point");
+    assert!(ann.tick(&engine, &TableRenames::default()).expect("ann publishes").published);
+
+    let mut renamed = engine.clone();
+    let layer = renamed.layers.iter_mut().find(|layer| layer.name == "Walls").expect("the layer");
+    layer.name = "WALLS-2".into();
+    let handle = renamed.space(&Space::Model).expect("model space").iter().next().expect("the point").handle;
+    renamed.modify_entity(handle, |entity| entity.common.layer = "WALLS-2".into()).expect("the point follows its layer");
+    let renames = TableRenames { layers: vec![("Walls".to_string(), "WALLS-2".to_string())], ..TableRenames::default() };
+
+    let tick = ann.tick(&renamed, &renames).expect("the rename travels");
+    assert!(tick.published);
+    assert_eq!(ann.version(), 2);
+
+    let (_, adopted) = open(&relay, "bob", Role::Edit);
+    let adopted = adopted.expect("bob adopts the history");
+    assert!(adopted.layers.iter().any(|layer| layer.name == "WALLS-2"));
+    assert!(!adopted.layers.iter().any(|layer| layer.name == "Walls"), "a rename is not a delete and a create");
+    let point = adopted.space(&Space::Model).expect("model space").iter().next().expect("the object survived the rename");
+    assert_eq!(point.common.layer, "WALLS-2");
+}
+
+/// A join with history keeps the window's own edits: they are merged into the relay's drawing by
+/// identity (a taken handle is reassigned), the window adopts the merge, and the next tick
+/// publishes the local delta so the peers see it too.
+#[test]
+fn a_join_with_history_keeps_the_windows_own_edits() {
+    let relay = MockRelay::new();
+    let (mut ann, _) = open(&relay, "ann", Role::Edit);
+    assert!(ann.tick(&with_point(1.0), &TableRenames::default()).expect("ann publishes").published);
+    ann.leave().expect("ann leaves the drawing lock with her session");
+
+    let base = Drawing::new_metric();
+    let window = with_point(2.0);
+    let mut registry = TableRegistry::new();
+    let local = diff_all(&base, &window, &mut registry, &TableRenames::default()).expect("the local delta");
+    let (mut bob, adopted) =
+        LiveRoom::open(relay.clone(), doc(), "bob", Role::Edit, Window { base, local, renames: TableRenames::default() }, 0).expect("bob joins");
+    let adopted = adopted.expect("the join hands the merged drawing back");
+    assert_eq!(adopted.space(&Space::Model).expect("model space").len(), 2, "ann's point and bob's, under distinct handles");
+
+    let tick = bob.tick(&adopted, &TableRenames::default()).expect("bob's first tick publishes his point");
+    assert!(tick.published);
+    assert_eq!(bob.version(), 2);
+
+    let (_, adopted) = open(&relay, "cara", Role::Edit);
+    let adopted = adopted.expect("a fresh peer adopts the room's drawing");
+    assert_eq!(adopted.space(&Space::Model).expect("model space").len(), 2, "the peers see both objects");
+}
+
+/// One `MTEXT` entity at a known handle: the address the text surface names.
+fn with_mtext(handle: Handle, contents: &str) -> Drawing {
+    let mut drawing = Drawing::new_metric();
+    let mtext = MText {
+        insert: Vec3::ZERO,
+        height: 2.5,
+        width: 0.0,
+        attach: 1,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: contents.into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    drawing.space_mut(&Space::Model).expect("model space").push(Entity::new(handle, EntityKind::MText(mtext)));
+    drawing
+}
+
+fn open_on(relay: &MockRelay, actor: &str, role: Role, base: Drawing) -> LiveRoom<MockRelay> {
+    LiveRoom::open(relay.clone(), doc(), actor, role, Window { base, local: Vec::new(), renames: TableRenames::default() }, 0)
+        .expect("a fresh room opens")
+        .0
+}
+
+/// The lock-free text surface over the room: one editor authors a run, a peer reads and adopts
+/// it, a viewer may read but not write, and no tick sees the text as an ordered change.
+#[test]
+fn a_room_authors_and_adopts_an_mtext_through_the_relay() {
+    let relay = MockRelay::new();
+    let handle = Handle(0x2A);
+    let address = TextAddress::MText { handle };
+    let base = with_mtext(handle, "old");
+    let mut ann = open_on(&relay, "ann", Role::Edit, base.clone());
+    let mut bob = open_on(&relay, "bob", Role::Edit, base.clone());
+
+    assert_eq!(ann.read_text(&address).expect("read"), None, "the relay has no text there yet");
+    let adopted = ann.append_text(&address, "Note").expect("ann writes").expect("the replica is adopted");
+    assert_eq!(text_of(&adopted, &address).as_deref(), Some("Note"), "the mirror writes the addressed field");
+    assert_eq!(ann.read_text(&address).expect("read").as_deref(), Some("Note"));
+
+    // A peer reads the same string and mirrors it; the entity keeps its handle and the rest.
+    let adopted = bob.adopt_text(&address).expect("bob pulls").expect("the relay has the text");
+    assert_eq!(text_of(&adopted, &address).as_deref(), Some("Note"));
+    assert_eq!(bob.version(), 0, "a text moves no version");
+    assert_eq!(ann.version(), 0);
+
+    // Bob's own run does not tombstone ann's characters: the engine keeps both.
+    bob.replace_text(&address, "Cancel").expect("bob writes").expect("the replica is adopted");
+    let merged = bob.read_text(&address).expect("read").expect("the text");
+    assert!(merged.contains("Note") && merged.contains("Cancel"), "both runs survive: {merged}");
+    assert_eq!(ann.read_text(&address).expect("read").as_deref(), Some(merged.as_str()), "both rooms converge on the relay's reading");
+    let adopted = ann.adopt_text(&address).expect("ann adopts").expect("the relay has the text");
+    assert_eq!(text_of(&adopted, &address).as_deref(), Some(merged.as_str()), "ann's drawing mirrors the same string");
+
+    // The ordered path never sees the text: a tick with the same engine finds nothing to publish.
+    let tick = ann.tick(&adopted, &TableRenames::default()).expect("ann ticks");
+    assert!(!tick.published, "the text is not an ordered change");
+
+    // A viewer reads the relay's string and is refused before anything reaches the wire.
+    let mut viewer = open_on(&relay, "vic", Role::View, base);
+    assert_eq!(viewer.read_text(&address).expect("a viewer reads"), Some(merged));
+    assert_eq!(viewer.append_text(&address, "!"), Err(RoomError::Contract(SessionError::ReadOnly)));
+}
