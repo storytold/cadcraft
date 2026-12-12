@@ -2,7 +2,7 @@
 //! Left/Right/Center/Home/Angle.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Dimension, EntityKind};
+use cadcraft_engine::doc::{Dimension, EntityKind, Handle};
 use cadcraft_engine::geom::Vec2;
 
 fn the_dim(s: &Session) -> Dimension {
@@ -218,4 +218,117 @@ fn align_text_angle_menu_entry_asks_for_the_angle() {
     s.set_selection(vec![]);
     s.start("dimtedit.angle").unwrap();
     assert!(s.prompt_text().contains("Select dimension"), "{}", s.prompt_text());
+}
+
+fn dim_by_handle(s: &Session, hex: &str) -> Dimension {
+    let h = Handle::parse_hex(hex).unwrap();
+    match &s.doc().unwrap().entity(h).unwrap().kind {
+        EntityKind::Dimension(d) => d.clone(),
+        other => panic!("expected dimension, got {other:?}"),
+    }
+}
+
+fn text_pos_of(s: &Session, hex: &str) -> Vec2 {
+    cadcraft_engine::render::dimension_in(s.doc().unwrap(), &dim_by_handle(s, hex)).text_pos
+}
+
+#[test]
+fn left_and_right_on_short_dimension_stay_on_their_side() {
+    let mut s = Session::new();
+    s.script("dimlinear 0,0 1.2,0 0.6,1\n").unwrap();
+    s.script("dimtedit 0.6,1 l\n").unwrap();
+    let left = text_pos(&s).x;
+    s.script("dimtedit 0.6,1 c\n").unwrap();
+    let center = text_pos(&s).x;
+    s.script("dimtedit 0.6,1 r\n").unwrap();
+    let right = text_pos(&s).x;
+    assert!(left > 0.0 && left < 0.6, "left={left}");
+    assert!((center - 0.6).abs() < 1e-9, "center={center}");
+    assert!(right > 0.6 && right < 1.2, "right={right}");
+    assert!(left < center && center < right, "left={left} center={center} right={right}");
+
+    let mut s = Session::new();
+    s.script("dimlinear 0,0 1,0 0.5,1\n").unwrap();
+    s.script("dimtedit 0.5,1 l\n").unwrap();
+    let left = text_pos(&s).x;
+    s.script("dimtedit 0.5,1 r\n").unwrap();
+    let right = text_pos(&s).x;
+    assert!((0.0..=0.5 + 1e-9).contains(&left), "left={left}");
+    assert!((0.5 - 1e-9..=1.0).contains(&right), "right={right}");
+    assert!(left <= right + 1e-9, "left={left} right={right}");
+}
+
+#[test]
+fn dimcontinue_and_dimbaseline_drop_forced_text_inside_and_restore_marker() {
+    use serde_json::json;
+
+    // 1. Source with no prior textInside -> Center -> DIMCONTINUE / DIMBASELINE keeps short segments outside.
+    for (cmd, next_pt, outside_x) in [("dimcontinue", [10.5, 0.0], 10.5), ("dimbaseline", [0.5, 0.0], 0.5)] {
+        let mut s = Session::new();
+        s.script("dimlinear 0,0 10,0 5,3\n").unwrap();
+        s.script("dimtedit 2,3 c\n").unwrap();
+        let r = s.execute(cmd, &json!({ "points": [next_pt] })).unwrap();
+        let next = r["handles"][0].as_str().unwrap();
+        let dm = dim_by_handle(&s, next);
+        assert!(!dm.overrides.contains_key("textInside"), "{cmd}: {:?}", dm.overrides);
+        assert!(!dm.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE), "{cmd}: {:?}", dm.overrides);
+        assert!(text_pos_of(&s, next).x > outside_x, "{cmd}: {:?}", text_pos_of(&s, next));
+    }
+
+    // 2. Source with textInside=false -> Center -> chained dim strips TEXT_INSIDE_BEFORE and Home works independently.
+    for (cmd, next_pt, outside_x) in [("dimcontinue", [2.0, 0.0], 2.0), ("dimbaseline", [0.8, 0.0], 0.8)] {
+        let mut s = Session::new();
+        s.script("dimlinear 0,0 1,0 0.5,1\n").unwrap();
+        let orig = s.doc().unwrap().model.last().unwrap().handle.hex();
+        s.execute("dimoverride", &json!({ "handles": [&orig], "textInside": false })).unwrap();
+        s.execute("dimtedit", &json!({ "handles": [&orig], "mode": "center" })).unwrap();
+
+        let r = s.execute(cmd, &json!({ "points": [next_pt] })).unwrap();
+        let next = r["handles"][0].as_str().unwrap();
+        let dm = dim_by_handle(&s, next);
+        assert!(!dm.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE), "{cmd}: {:?}", dm.overrides);
+        assert_eq!(dm.overrides.get("textInside"), Some(&json!(false)), "{cmd}: {:?}", dm.overrides);
+        assert!(text_pos_of(&s, next).x > outside_x, "{cmd}: {:?}", text_pos_of(&s, next));
+
+        // Home on the chained dimension leaves orig untouched.
+        s.execute("dimtedit", &json!({ "handles": [next], "mode": "home" })).unwrap();
+        assert_eq!(dim_by_handle(&s, next).overrides.get("textInside"), Some(&json!(false)));
+        assert!(text_pos_of(&s, next).x > outside_x);
+        let o = dim_by_handle(&s, &orig);
+        assert_eq!(o.overrides.get("textInside"), Some(&json!(true)));
+        assert_eq!(o.overrides.get(Dimension::TEXT_INSIDE_BEFORE), Some(&json!(false)));
+        assert!((0.0..1.0).contains(&text_pos_of(&s, &orig).x));
+
+        // Explicit textInside=true on next stays true after Home (no inherited restore marker).
+        s.execute("dimoverride", &json!({ "handles": [next], "textInside": true })).unwrap();
+        s.execute("dimtedit", &json!({ "handles": [next], "mode": "home" })).unwrap();
+        assert_eq!(dim_by_handle(&s, next).overrides.get("textInside"), Some(&json!(true)));
+
+        // Home on orig restores orig's false without disturbing next.
+        s.execute("dimtedit", &json!({ "handles": [&orig], "mode": "home" })).unwrap();
+        let o = dim_by_handle(&s, &orig);
+        assert_eq!(o.overrides.get("textInside"), Some(&json!(false)));
+        assert!(!o.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE));
+        assert!(text_pos_of(&s, &orig).x > 1.0);
+        assert_eq!(dim_by_handle(&s, next).overrides.get("textInside"), Some(&json!(true)));
+    }
+
+    // 3. Source with user's own textInside=true -> Center -> chained dim keeps textInside=true without restore marker.
+    for (cmd, next_pt, inside_range) in [("dimcontinue", [2.0, 0.0], 1.0..2.0), ("dimbaseline", [0.8, 0.0], 0.0..0.8)] {
+        let mut s = Session::new();
+        s.script("dimlinear 0,0 1,0 0.5,1\n").unwrap();
+        let orig = s.doc().unwrap().model.last().unwrap().handle.hex();
+        s.execute("dimoverride", &json!({ "handles": [&orig], "textInside": true })).unwrap();
+        s.execute("dimtedit", &json!({ "handles": [&orig], "mode": "center" })).unwrap();
+
+        let r = s.execute(cmd, &json!({ "points": [next_pt] })).unwrap();
+        let next = r["handles"][0].as_str().unwrap();
+        let dm = dim_by_handle(&s, next);
+        assert!(!dm.overrides.contains_key(Dimension::TEXT_INSIDE_BEFORE), "{cmd}: {:?}", dm.overrides);
+        assert_eq!(dm.overrides.get("textInside"), Some(&json!(true)), "{cmd}: {:?}", dm.overrides);
+        assert!(inside_range.contains(&text_pos_of(&s, next).x), "{cmd}: {:?}", text_pos_of(&s, next));
+
+        s.execute("dimtedit", &json!({ "handles": [next], "mode": "home" })).unwrap();
+        assert_eq!(dim_by_handle(&s, next).overrides.get("textInside"), Some(&json!(true)));
+    }
 }
