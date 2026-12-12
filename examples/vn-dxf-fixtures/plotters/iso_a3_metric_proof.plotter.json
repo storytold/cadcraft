@@ -1,0 +1,29 @@
+{
+  "cadcraftPlotter": 1,
+  "name": "ISO A3 Metric Proof",
+  "description": "Metric ISO A3 and A4 PDF proof plotter for 1:1 mm architectural and structural drawings",
+  "output": "pdf",
+  "resolution": 300,
+  "orientation": "landscape",
+  "defaultPaper": "ISO A3 (297.00 x 420.00 MM)",
+  "papers": [
+    {
+      "name": "ISO A3 (297.00 x 420.00 MM)",
+      "width": 297,
+      "height": 420,
+      "margins": [5, 5, 5, 5]
+    },
+    {
+      "name": "ISO A3 Full Bleed (297.00 x 420.00 MM)",
+      "width": 297,
+      "height": 420,
+      "margins": [0, 0, 0, 0]
+    },
+    {
+      "name": "ISO A4 (210.00 x 297.00 MM)",
+      "width": 210,
+      "height": 297,
+      "margins": [5, 5, 5, 5]
+    }
+  ]
+}
