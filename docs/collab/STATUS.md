@@ -423,6 +423,23 @@
   дрейф `main` (`db5d8474`) — `merge-tree` 0 конфликтов, #3937 `MERGEABLE`.
   `docs/collab/adapters.md` — четырнадцатый инкремент.
 
+## 5.16 — 2026-12-12 — истина `collab/integration` сведена с `origin/main` `47d9d01f`
+
+- Merge `origin/main` `47d9d01f` в `collab/integration` (`d82ba7bf` → merge
+  `5132b921`, `--no-ff`): `db5d8474` (#4041, native Intel/Apple-silicon macOS
+  updates в `Cargo.toml`/`Cargo.lock`), `369fba85`/`47d9d01f` (#4088/#4089,
+  docs cross-link). Пять файлов (`Cargo.toml`, `Cargo.lock`, `README.md`,
+  `apps/cadcraft/Cargo.toml`, `apps/cadcraft-web/Cargo.toml`), конфликтов нет:
+  `git merge-tree --write-tree HEAD origin/main` — `rc=0` до и после.
+- `.github` в `629fd104..47d9d01f` не менялся, поэтому merge не трогает
+  workflow-файлы и оставляет прежнее состояние truth (пункт
+  `fork-workflow-scope-cadcraft` не затронут).
+- Гейт на хосте `agents`: `cargo xtask ci` на мерж-голове — `all 8 steps
+  passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm); docs-коммит
+  с этой записью — отдельным прогоном.
+- PR #3937 (`c67691e8`) и house-rules #3935 (`6e2a9898`) не трогались,
+  `MERGEABLE`; `fork/collab/integration` = истина.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
@@ -433,8 +450,8 @@
 3. Остаток: `loss_on_save` в `engine` — отдельный upstream-PR от свежего
    `main`; расширение каскада `RENAME` в `engine` — отдельным upstream-PR;
    `Texts` — после вердикта по `craft-crdt` #345.
-4. Дрейф `main`: полный rebase на свежий `main` возможен (deploy key), но не
-   обязателен, пока `merge-tree` даёт 0 конфликтов; `MERGEABLE` проверяется
-   после каждого пуша.
+4. Дрейф `main`: `47d9d01f` сведён (§5.16, merge `5132b921`). Полный rebase
+   на свежий `main` возможен (deploy key), но не обязателен, пока
+   `merge-tree` даёт 0 конфликтов; `MERGEABLE` проверяется после каждого пуша.
 5. CodeRabbit: новые треды закрывать проверкой по коду, правкой с тестом,
    ответом и `resolve`.
