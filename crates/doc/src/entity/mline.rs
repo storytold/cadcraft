@@ -395,13 +395,57 @@ impl MLine {
             }
         }
         if self.def.fill.is_some() {
-            let side = |e: usize| (0..n).map(|k| at(k, off(e))).collect::<Vec<Vec2>>();
-            if self.closed {
-                g.fill = vec![side(top), side(bottom)];
+            let cut = self.vertices.iter().any(|v| !v.cuts.is_empty());
+            if !cut {
+                // No breaks: the whole band is filled, as one loop per side (closed) or one loop
+                // around it (open).
+                let side = |e: usize| (0..n).map(|k| at(k, off(e))).collect::<Vec<Vec2>>();
+                if self.closed {
+                    g.fill = vec![side(top), side(bottom)];
+                } else {
+                    let mut poly = side(top);
+                    poly.extend(side(bottom).into_iter().rev());
+                    g.fill = vec![poly];
+                }
             } else {
-                let mut poly = side(top);
-                poly.extend(side(bottom).into_iter().rev());
-                g.fill = vec![poly];
+                // A break takes the fill out with it, so the fill is built from the parts of the
+                // two outer elements that are left. Both elements run from the same vertex, so a
+                // position is filled while each of them still has material there.
+                let cuts = |k: usize, e: usize| -> Vec<(f64, f64)> {
+                    self.vertices.get(k).map(|v| v.cuts.iter().filter(|c| c.element == e).map(|c| (c.start, c.end)).collect()).unwrap_or_default()
+                };
+                let present = |len: f64, cuts: Vec<(f64, f64)>| -> Vec<(f64, f64)> {
+                    // A side collapsed to a point (a sharp bend) is all material: its whole
+                    // fraction range. Its two ends coincide, so the quad there is a triangle.
+                    if len <= 1e-12 {
+                        return vec![(0.0, 1.0)];
+                    }
+                    pieces(len, cuts.into_iter()).into_iter().map(|(s, t)| (s / len, t / len)).collect()
+                };
+                let lerp = |a: Vec2, b: Vec2, u: f64| a + (b - a) * u;
+                let mut fill = Vec::new();
+                for k in 0..nseg {
+                    let (ta, tb) = (at(k, off(top)), at(k + 1, off(top)));
+                    let (ba, bb) = (at(k, off(bottom)), at(k + 1, off(bottom)));
+                    let (lt, lb) = (ta.dist(tb), ba.dist(bb));
+                    // Both sides collapsed: no band to fill. One side collapsed still fills a
+                    // triangle.
+                    if lt <= 1e-12 && lb <= 1e-12 {
+                        continue;
+                    }
+                    for &(ts, te) in &present(lt, cuts(k, top)) {
+                        for &(bs, be) in &present(lb, cuts(k, bottom)) {
+                            // The fractions are of each side's own length, so an interval this
+                            // narrow is empty only when it is reversed or zero.
+                            let (u0, u1) = (ts.max(bs), te.min(be));
+                            if u1 <= u0 {
+                                continue;
+                            }
+                            fill.push(vec![lerp(ta, tb, u0), lerp(ta, tb, u1), lerp(ba, bb, u1), lerp(ba, bb, u0)]);
+                        }
+                    }
+                }
+                g.fill = fill;
             }
         }
         g
@@ -512,5 +556,52 @@ mod tests {
         assert_eq!(miters.len(), pts.len());
         assert!(miters.iter().all(|v| v.is_finite()));
         assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
+    }
+
+    /// Whether the even-odd region `loops` covers `p`.
+    fn covers(loops: &[Vec<Vec2>], p: Vec2) -> bool {
+        loops.iter().filter(|l| cadcraft_geom::point_in_polygon(l, p)).count() % 2 == 1
+    }
+
+    #[test]
+    fn a_cut_takes_the_fill_out_with_it() {
+        let style = MLineStyle {
+            fill: Some(Color::Index(7)),
+            elements: vec![MLineElement { offset: 1.0, ..Default::default() }, MLineElement { offset: -1.0, ..Default::default() }],
+            ..Default::default()
+        };
+        let mut m = MLine::new(&style, &[Vec2::ZERO, Vec2::new(10.0, 0.0)], false, MLineJust::Zero, 1.0);
+        for e in 0..2 {
+            m.vertices[0].cuts.push(MLineCut { element: e, start: 4.0, end: 6.0 });
+        }
+        let g = m.geometry();
+        assert!(!g.fill.is_empty());
+        assert!(!covers(&g.fill, Vec2::new(5.0, 0.0)), "the fill runs through the cut");
+        assert!(covers(&g.fill, Vec2::new(2.0, 0.0)), "the fill is left before the cut");
+
+        // Without the cut the same multiline is filled right across.
+        m.vertices[0].cuts.clear();
+        assert!(covers(&m.geometry().fill, Vec2::new(5.0, 0.0)));
+    }
+
+    #[test]
+    fn a_cut_keeps_the_fill_of_a_collapsed_side() {
+        // A sharp bend: the inner element of the first segment collapses to a point, so the band
+        // there is a triangle. A cut on the second segment must not remove it.
+        let style = MLineStyle {
+            fill: Some(Color::Index(7)),
+            elements: vec![MLineElement { offset: 1.0, ..Default::default() }, MLineElement { offset: -1.0, ..Default::default() }],
+            ..Default::default()
+        };
+        let mut m = MLine::new(&style, &[Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(1.0, 5.0)], false, MLineJust::Zero, 1.0);
+        // Cut both outer elements of the second segment between fractions 0.5 and 0.75 of their
+        // lengths (4 and 6): the fill goes there.
+        m.vertices[1].cuts.push(MLineCut { element: 0, start: 2.0, end: 3.0 });
+        m.vertices[1].cuts.push(MLineCut { element: 1, start: 3.0, end: 4.5 });
+        let g = m.geometry();
+        assert!(!g.fill.is_empty());
+        assert!(covers(&g.fill, Vec2::new(0.5, -0.5)), "the collapsed side's triangle is filled");
+        assert!(covers(&g.fill, Vec2::new(1.0, 1.75)), "the second segment is filled before the cut");
+        assert!(!covers(&g.fill, Vec2::new(1.0, 3.0)), "the cut leaves no fill");
     }
 }
