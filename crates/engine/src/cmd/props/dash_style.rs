@@ -32,11 +32,19 @@ pub(super) struct DashStyle {
     ask: Ask,
     name: String,
     v: Values,
+    font_changed: bool,
+    oblique_set: bool,
 }
 
 impl Default for DashStyle {
     fn default() -> Self {
-        DashStyle { ask: Ask::Name, name: String::new(), v: Values { font: "txt".into(), height: 0.0, width: 1.0, oblique: 0.0, flags: [false; 3] } }
+        DashStyle {
+            ask: Ask::Name,
+            name: String::new(),
+            v: Values { font: "txt".into(), height: 0.0, width: 1.0, oblique: 0.0, flags: [false; 3] },
+            font_changed: false,
+            oblique_set: false,
+        }
     }
 }
 
@@ -44,10 +52,23 @@ fn num(v: f64) -> String {
     format!("{v}")
 }
 
+fn angle(deg: f64) -> String {
+    let v = (deg * 1e12).round() / 1e12;
+    num(if v == 0.0 { 0.0 } else { v })
+}
+
+fn current_style(d: &cadcraft_doc::Drawing) -> String {
+    let cur = d.header.str("TEXTSTYLE", "Standard");
+    let cur = cur.trim();
+    if cur.is_empty() { "Standard".to_string() } else { cur.to_string() }
+}
+
 impl DashStyle {
     /// Start from the named style when it exists.
     fn pick(&mut self, s: &Session, name: &str) {
         self.name = name.to_string();
+        self.font_changed = false;
+        self.oblique_set = false;
         if let Some(st) = s.doc().ok().and_then(|d| d.text_style(name)) {
             self.name = st.name.clone();
             self.v = Values {
@@ -61,17 +82,22 @@ impl DashStyle {
     }
 
     fn finish(&self, s: &mut Session) -> Result<Step> {
-        let p = json!({
+        let mut p = json!({
             "name": self.name, "font": self.v.font, "height": self.v.height, "widthFactor": self.v.width,
-            "oblique": self.v.oblique, "backwards": self.v.flags[0], "upsideDown": self.v.flags[1], "vertical": self.v.flags[2],
+            "backwards": self.v.flags[0], "upsideDown": self.v.flags[1], "vertical": self.v.flags[2],
         });
+        if self.oblique_set
+            && let Some(o) = p.as_object_mut()
+        {
+            o.insert("oblique".into(), json!(self.v.oblique));
+        }
         match run_style(s, &p) {
             Ok(_) => {
                 s.echo(format!("Text style {} is now current.", self.name));
                 Ok(Step::Done)
             }
             Err(e) => {
-                // The name was refused (empty or too long): the drawing is untouched.
+                // Report any failure from run_style without leaving the command active.
                 s.echo(e.to_string());
                 Ok(Step::Done)
             }
@@ -87,13 +113,13 @@ impl Interactive for DashStyle {
     fn prompt(&self, s: &Session) -> Prompt {
         match self.ask {
             Ask::Name => {
-                let cur = s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_default();
+                let cur = s.doc().map(current_style).unwrap_or_else(|_| "Standard".to_string());
                 Prompt::new("Enter name of text style or [?]", Accept::TEXT).kw(&["?"]).default(cur)
             }
             Ask::Font => Prompt::new("Specify full font name or font file name (TTF or SHX)", Accept::TEXT).default(self.v.font.clone()),
             Ask::Height => Prompt::new("Specify height of text", Accept::NUMBER).default(num(self.v.height)),
             Ask::Width => Prompt::new("Specify width factor", Accept::NUMBER).default(num(self.v.width)),
-            Ask::Oblique => Prompt::new("Specify obliquing angle", Accept::NUMBER).default(num(self.v.oblique)),
+            Ask::Oblique => Prompt::new("Specify obliquing angle", Accept::NUMBER).default(angle(self.v.oblique)),
             Ask::Backwards => yes_no("Display text backwards?", self.v.flags[0]),
             Ask::UpsideDown => yes_no("Display text upside-down?", self.v.flags[1]),
             Ask::Vertical => yes_no("Vertical?", self.v.flags[2]),
@@ -117,8 +143,9 @@ impl Interactive for DashStyle {
                 }
             }
             Ask::Name => {
-                let name = if t.is_empty() { s.doc()?.header.str("TEXTSTYLE", "Standard").trim().to_string() } else { t };
-                if name.is_empty() || name.len() > 255 {
+                let name = if t.is_empty() { current_style(s.doc()?) } else { t };
+                let exists = s.doc()?.text_style(&name).is_some();
+                if name.is_empty() || name.len() > 255 || (!exists && !super::rename::valid_name(&name)) {
                     s.echo("Invalid style name.");
                 } else {
                     self.pick(s, &name);
@@ -127,6 +154,9 @@ impl Interactive for DashStyle {
             }
             Ask::Font => {
                 if !t.is_empty() {
+                    if !t.eq_ignore_ascii_case(&self.v.font) {
+                        self.font_changed = true;
+                    }
                     self.v.font = t;
                 }
                 self.ask = Ask::Height;
@@ -145,7 +175,10 @@ impl Interactive for DashStyle {
             }
             Ask::Oblique => {
                 if let Some(o) = self.number(s, &t, |o| o.abs() <= 85.0, "Requires an angle from -85 to 85 degrees.") {
-                    self.v.oblique = o;
+                    if !t.is_empty() {
+                        self.v.oblique = o;
+                        self.oblique_set = true;
+                    }
                     self.ask = Ask::Backwards;
                 }
             }
@@ -173,7 +206,9 @@ impl Interactive for DashStyle {
                     // Only a stroke (SHX) font is asked about vertical text; an outline font
                     // cannot be vertical, so its sequence ends here.
                     Ask::UpsideDown if is_outline_font(&self.v.font) => {
-                        self.v.flags[2] = false;
+                        if self.font_changed {
+                            self.v.flags[2] = false;
+                        }
                         return self.finish(s);
                     }
                     Ask::UpsideDown => self.ask = Ask::Vertical,
@@ -196,7 +231,8 @@ impl DashStyle {
                 _ => self.v.oblique,
             });
         }
-        match t.parse::<f64>().ok().filter(|v| v.is_finite() && ok(*v)) {
+        let parsed = if self.ask == Ask::Height { super::super::machines::number(t) } else { t.parse::<f64>().ok() };
+        match parsed.filter(|v| v.is_finite() && ok(*v)) {
             Some(v) => Some(v),
             None => {
                 s.echo(msg.to_string());
@@ -206,11 +242,18 @@ impl DashStyle {
     }
 }
 
-/// A TrueType or OpenType font file, judged by its name so a script's answers do not depend on
-/// which fonts are installed.
+/// Whether `font` is an outline (TrueType/OpenType) font: judged by file extension first so
+/// scripts naming `.ttf`/`.ttc`/`.otf`/`.otc` files do not depend on installed fonts, then by
+/// the font resolver for family names without an extension.
 fn is_outline_font(font: &str) -> bool {
     let f = font.trim().to_ascii_lowercase();
-    [".ttf", ".ttc", ".otf"].iter().any(|ext| f.ends_with(ext))
+    if [".ttf", ".ttc", ".otf", ".otc"].iter().any(|ext| f.ends_with(ext)) {
+        return true;
+    }
+    if f.ends_with(".shx") {
+        return false;
+    }
+    cadcraft_fonts::ttf::find(font).is_some()
 }
 
 fn yes_no(msg: &str, cur: bool) -> Prompt {

@@ -74,7 +74,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Format", "Text Style..."])
             .alias(&["st"])
             .params("{name, font?, bigFont?, height?, widthFactor?, oblique? (degrees), backwards?, upsideDown?, vertical?, annotative?, current?} → styles"),
-        CommandSpec::new("-style", "Text Style", run_style)
+        CommandSpec::new("-style", "Text Style...", run_style)
             .params("(as STYLE)")
             .interactive(|_| Ok(Box::new(dash_style::DashStyle::default()))),
         CommandSpec::new("style.list", "List Text Styles", run_style_list).params("{} → text styles").noundo(),
