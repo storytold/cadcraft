@@ -1027,13 +1027,14 @@ fn segments_share_length(a: &Line, b: &Line) -> bool {
 }
 
 /// The straight segments `e` draws, for the fence overlap test. Curves stay with the tessellation
-/// the crossing test uses: a chord is not a drawn straight segment. A block reference, and a
-/// dimension or multileader drawn from a block, draws its contents through the renderer; there a
-/// selection-only build leaves curves out, so every polyline it returns is a run of drawn straight
-/// pieces, a closed block polyline's sides included.
+/// the crossing test uses: a chord is not a drawn straight segment. A block reference, a
+/// dimension or multileader drawn from a block, and a tolerance frame draw through the renderer;
+/// there a selection-only build leaves curves and text out, so every polyline it returns is a run
+/// of drawn straight pieces, a closed block polyline's sides included. A SOLID or TRACE draws the
+/// sides of its outline.
 fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fence: &[Line]) -> bool {
     let overlaps = |edge: Line| fence.iter().any(|f| segments_share_length(f, &edge));
-    if matches!(&e.kind, EntityKind::Insert(_) | EntityKind::Dimension(_) | EntityKind::MLeader(_)) || draws_a_block(e) {
+    if matches!(&e.kind, EntityKind::Insert(_) | EntityKind::Dimension(_) | EntityKind::MLeader(_) | EntityKind::Tolerance(_)) || draws_a_block(e) {
         let list = cadcraft_render::build_straight_entities_in_viewport(
             d,
             std::iter::once(e),
@@ -1048,6 +1049,8 @@ fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fe
     }
     e.kind.prims().into_iter().any(|p| match p {
         Prim::Seg(cadcraft_geom::Segment::Line(l)) => overlaps(l),
+        // Each side of the outline, the one back to the first corner included; no diagonal.
+        Prim::Fill(outline) => outline.iter().zip(outline.iter().cycle().skip(1)).any(|(a, b)| overlaps(Line::new(*a, *b))),
         _ => false,
     })
 }
@@ -1590,6 +1593,64 @@ mod tests {
             d.add(&Space::Model, Common::default(), EntityKind::Insert(insert_of("b15", (0.0, 0.0), 1.0, 0.0))).unwrap();
             assert_eq!(fence_hits_in(&d, [(2.0, 100.0), (8.0, 100.0)], &[]), 1, "the outer edge, nested turns {turn}");
         }
+    }
+
+    /// How many objects the two-point `fence` takes in `s`'s model space, and how many it crosses
+    /// (what the editing commands take).
+    fn session_fence(s: &crate::Session, fence: [Vec2; 2]) -> (usize, usize) {
+        let d = s.doc().unwrap();
+        (select_fence(d, &Space::Model, &fence).len(), select_fence_crossings_in(d, &Space::Model, &[], &fence).len())
+    }
+
+    /// A tolerance frame draws its sides straight: a fence along one takes the frame, as it does
+    /// inside a block reference.
+    #[test]
+    fn a_fence_along_a_tolerance_frame_side_selects_it() {
+        let mut s = crate::Session::new();
+        s.execute("tolerance", &serde_json::json!({ "at": [0, 0], "symbol": "position", "tol1": "0.1" })).unwrap();
+        let d = s.doc().unwrap();
+        let e = d.model.iter().next().unwrap();
+        // The frame's left side as the renderer draws it: the vertical drawn segment farthest left.
+        let list = cadcraft_render::build_entities(d, std::iter::once(&**e), &cadcraft_render::Options::default());
+        let segments: Vec<(Vec2, Vec2)> = list
+            .prims
+            .iter()
+            .filter(|p| p.kind == cadcraft_render::Kind::Polyline)
+            .flat_map(|p| list.points(p).windows(2).map(|w| (w[0], w[1])).collect::<Vec<_>>())
+            .collect();
+        let (a, b) = segments
+            .into_iter()
+            .filter(|(a, b)| (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() > 1e-3)
+            .min_by(|p, q| p.0.x.total_cmp(&q.0.x))
+            .unwrap();
+        let fence = [a + (b - a) * 0.25, a + (b - a) * 0.75];
+        assert_eq!(session_fence(&s, fence), (1, 0), "along the left side, crossing nothing");
+        assert_eq!(session_fence(&s, fence.map(|p| p - Vec2::new(1e-6, 0.0))).0, 0, "beside it");
+    }
+
+    /// A SOLID draws the sides of its outline: a fence along one takes it, the side back to the
+    /// first corner included, but a fence along a diagonal inside it takes nothing.
+    #[test]
+    fn a_fence_along_a_solid_side_selects_it() {
+        let mut s = crate::Session::new();
+        s.execute("solid", &serde_json::json!({ "points": [[0, 0], [10, 0], [0, 10], [10, 10]] })).unwrap();
+        let v = Vec2::new;
+        assert_eq!(session_fence(&s, [v(2.0, 0.0), v(8.0, 0.0)]), (1, 0), "along the first side");
+        assert_eq!(session_fence(&s, [v(0.0, 8.0), v(0.0, 2.0)]), (1, 0), "along the side back to the first corner");
+        assert_eq!(session_fence(&s, [v(2.0, -1e-6), v(8.0, -1e-6)]).0, 0, "beside a side");
+        assert_eq!(session_fence(&s, [v(2.0, 2.0), v(8.0, 8.0)]).0, 0, "along one diagonal");
+        assert_eq!(session_fence(&s, [v(8.0, 2.0), v(2.0, 8.0)]).0, 0, "along the other");
+    }
+
+    /// A spline multileader with only an arrow point and a landing draws that leader straight: a
+    /// fence along it takes the multileader.
+    #[test]
+    fn a_fence_along_a_two_point_spline_leader_selects_it() {
+        let mut s = crate::Session::new();
+        s.execute("mleader", &serde_json::json!({ "points": [[0, 0], [10, 10]], "leaderType": "spline" })).unwrap();
+        let v = Vec2::new;
+        assert_eq!(session_fence(&s, [v(4.0, 4.0), v(6.0, 6.0)]), (1, 0), "along the leader");
+        assert_eq!(session_fence(&s, [v(4.0, 4.0 + 1e-6), v(6.0, 6.0 + 1e-6)]).0, 0, "beside it");
     }
 
     #[test]

@@ -417,8 +417,9 @@ fn thin_runs(p: &cadcraft_doc::LwPolyline) -> Vec<cadcraft_doc::LwPolyline> {
 fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeader, rgb: Ink, lw: f32, own: u8) {
     // Straight or spline leader lines; block content draws like a block reference.
     for pts in m.leader_paths() {
-        // A spline leader draws a curve: a selection along a fence takes no chord of it.
-        if b.straight && m.spline {
+        // A spline leader draws a curve: a selection along a fence takes no chord of it. With
+        // only two points it draws a straight line (`leader_paths` samples longer paths only).
+        if b.straight && m.spline && pts.len() > 2 {
             continue;
         }
         b.polyline(ctx, rgb, lw, &pts);
