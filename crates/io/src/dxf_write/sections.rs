@@ -963,10 +963,11 @@ fn write_objects(w: &mut W, plan: ObjectWritePlan<'_>) {
     w.s(0, "ENDSEC");
 }
 
-/// The next free `*D` block name at or after `*D{n}`.
-fn fresh_dim_name(d: &Drawing, n: &mut usize) -> String {
+/// The next free `*D` block name at or after `*D{n}`: free of the drawing's
+/// blocks and of preserved layout block names (`taken`, upper case) alike.
+fn fresh_dim_name(d: &Drawing, n: &mut usize, taken: &HashSet<String>) -> String {
     let mut name = format!("*D{n}");
-    while d.block(&name).is_some() {
+    while d.block(&name).is_some() || taken.contains(&name.to_ascii_uppercase()) {
         *n += 1;
         name = format!("*D{n}");
     }
@@ -982,6 +983,7 @@ fn annotative_dimension_blocks(
     d: &Drawing,
     e: &Entity,
     n: &mut usize,
+    taken: &HashSet<String>,
     w: &mut W,
     (cx, dim_defs): (&mut Ctx, &mut Vec<DimDef>),
 ) -> Option<Vec<String>> {
@@ -995,7 +997,7 @@ fn annotative_dimension_blocks(
         let at = crate::dxf_anno::at_scale(e, s.factor());
         let EntityKind::Dimension(sdm) = &at.kind else { continue };
         let ents = dim_block_entities(d, sdm, &e.common.layer);
-        let name = fresh_dim_name(d, n);
+        let name = fresh_dim_name(d, n, taken);
         dim_defs.push((name.clone(), w.h(), ents));
         names.push(name);
     }
@@ -1047,6 +1049,7 @@ fn dimension_block_definitions(
     d: &Drawing,
     all_spaces: &[&EntityStore],
     (dim_plan, contexts): (&super::blocks::DimBlockPlan, bool),
+    taken: &HashSet<String>,
     w: &mut W,
     cx: &mut Ctx,
 ) -> (Vec<DimDef>, HashMap<Handle, Vec<String>>) {
@@ -1058,7 +1061,7 @@ fn dimension_block_definitions(
         for e in st.iter() {
             if contexts
                 && crate::dxf_anno::has_contexts(e)
-                && let Some(names) = annotative_dimension_blocks(d, e, &mut n, w, (cx, &mut dim_defs))
+                && let Some(names) = annotative_dimension_blocks(d, e, &mut n, taken, w, (cx, &mut dim_defs))
             {
                 anno_dim_blocks.insert(e.handle, names);
                 continue;
@@ -1083,7 +1086,7 @@ fn dimension_block_definitions(
                     }
                     None => {
                         ents = dim_block_entities(d, dm, &e.common.layer);
-                        fresh_dim_name(d, &mut n)
+                        fresh_dim_name(d, &mut n, taken)
                     }
                 };
                 let brh = w.h();
@@ -1099,6 +1102,7 @@ fn arrow_block_definitions(
     d: &Drawing,
     every: &[&Entity],
     user_blocks: &[(String, String, &Block)],
+    taken: &HashSet<String>,
     w: &mut W,
     cx: &mut Ctx,
 ) -> Vec<(String, String, Vec<Entity>)> {
@@ -1136,8 +1140,22 @@ fn arrow_block_definitions(
         let h = match existing {
             Some(h) => h,
             None => {
+                // A preserved layout name (_DOT and the like) is taken too:
+                // allocate the next unused variant and map the style's arrow
+                // request to its handle. The variant is trailing underscores,
+                // which arrowhead parsing filters out — _DOT_ still reads back
+                // as Dot, where _DOT1 would read as ClosedFilled.
+                let mut alloc = bname.clone();
+                let mut suffix = 0;
+                while taken.contains(&alloc.to_ascii_uppercase())
+                    || user_blocks.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(&alloc))
+                    || arrow_defs.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(&alloc))
+                {
+                    suffix += 1;
+                    alloc = format!("{bname}{}", "_".repeat(suffix));
+                }
                 let h = w.h();
-                arrow_defs.push((bname, h.clone(), arrow_block_entities(kind)));
+                arrow_defs.push((alloc, h.clone(), arrow_block_entities(kind)));
                 h
             }
         };
@@ -1147,7 +1165,17 @@ fn arrow_block_definitions(
     arrow_defs
 }
 
-fn table_block_definitions(d: &Drawing, every: &[&Entity], w: &mut W, cx: &mut Ctx) -> Vec<(String, String, Vec<Entity>)> {
+fn table_block_definitions(
+    d: &Drawing,
+    every: &[&Entity],
+    ps_brs: &[(String, String, &Layout)],
+    w: &mut W,
+    cx: &mut Ctx,
+) -> Vec<(String, String, Vec<Entity>)> {
+    // Preserved layout block names share this namespace: a layout stored as
+    // *T1 must not collide with a generated table block of the same name
+    // (on reopen the table's geometry would route into the layout).
+    let layout_names: HashSet<String> = ps_brs.iter().map(|(n, _, _)| n.to_ascii_uppercase()).collect();
     let mut table_defs = Vec::new();
     let mut tn = 1;
     for e in every {
@@ -1156,7 +1184,7 @@ fn table_block_definitions(d: &Drawing, every: &[&Entity], w: &mut W, cx: &mut C
                 continue;
             }
             let mut name = format!("*T{tn}");
-            while d.block(&name).is_some() {
+            while d.block(&name).is_some() || layout_names.contains(&name.to_ascii_uppercase()) {
                 tn += 1;
                 name = format!("*T{tn}");
             }
@@ -1239,12 +1267,17 @@ pub(super) fn tags_kept_for(
     // Xrefs are saved as references: without their objects and the symbols that came with them.
     let saved_view = crate::dxf_xref::saved_view(d);
     let d = saved_view.as_ref().unwrap_or(d);
-    let ps_brs: Vec<(String, String, &Layout)> = paper_layouts
-        .iter()
-        .enumerate()
-        .map(|(i, l)| (if i == 0 { "*Paper_Space".to_string() } else { format!("*Paper_Space{}", i - 1) }, String::new(), *l))
+    let ps_brs: Vec<(String, String, &Layout)> = Layout::block_record_names(&paper_layouts)
+        .into_iter()
+        .zip(&paper_layouts)
+        .map(|(name, l)| (name, String::new(), *l))
         .collect();
     let ps_brs: Vec<(String, String, &Layout)> = ps_brs.into_iter().map(|(n, _, l)| (n, w.h(), l)).collect();
+    // Preserved layout block names are reserved for every generated-name
+    // allocator (dimensions, arrows, tables): emitting a second definition
+    // under one of these names would route its geometry into the layout on
+    // reopen.
+    let layout_names: HashSet<String> = ps_brs.iter().map(|(n, _, _)| n.to_ascii_uppercase()).collect();
     let dim_plan = dim_block_plan(d);
     let mut user_blocks: Vec<(String, String, &Block)> = d
         .blocks
@@ -1261,15 +1294,15 @@ pub(super) fn tags_kept_for(
     // yet, which doesn't convert them (storytold/craft-libs#2005): a DWG keeps CADCraft's own
     // record of the scales instead, as an older format does.
     let contexts = target >= Version::R2007 && !bridge;
-    let (mut dim_defs, anno_dim_blocks) = dimension_block_definitions(d, &all_spaces, (&dim_plan, contexts), &mut w, &mut cx);
+    let (mut dim_defs, anno_dim_blocks) = dimension_block_definitions(d, &all_spaces, (&dim_plan, contexts), &layout_names, &mut w, &mut cx);
     // Every entity, including block contents (for arrows, tables and overrides).
     let every: Vec<&Entity> = all_spaces
         .iter()
         .flat_map(|s| s.iter().map(|e| e.as_ref()))
         .chain(d.blocks.values().flat_map(|b| b.entities.iter().map(|e| e.as_ref())))
         .collect();
-    let mut arrow_defs = arrow_block_definitions(d, &every, &user_blocks, &mut w, &mut cx);
-    let mut table_defs = table_block_definitions(d, &every, &mut w, &mut cx);
+    let mut arrow_defs = arrow_block_definitions(d, &every, &user_blocks, &layout_names, &mut w, &mut cx);
+    let mut table_defs = table_block_definitions(d, &every, &ps_brs, &mut w, &mut cx);
     // Image definitions (IMAGEDEF objects) of raster images anywhere in the drawing.
     cx.images = crate::dxf_image::plan(every.iter().copied(), || w.h());
     cx.mlines = crate::dxf_mline::plan(d, every.iter().copied(), || w.h());

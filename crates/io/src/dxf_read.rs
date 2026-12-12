@@ -28,7 +28,7 @@ mod text;
 
 use document::{
     HandlePolicy, append, apply_sortents, count_skipped, drop_followed_attrib_layers, dropped_paper_views, out_of_memory, outside_sections,
-    parse_entities, place_blocks, place_entities, read_blocks, read_objects, setup_layouts,
+    parse_entities, place_blocks, place_entities, read_blocks, read_objects, remap_blank_inserts, setup_layouts,
 };
 #[cfg(test)]
 use entities::acad_table;
@@ -83,11 +83,13 @@ struct Rx {
     ucss: HashMap<String, String>,
     /// Upper-case UCS name → UCS name, for a viewport that names its UCS in CADCraft's xdata.
     ucs_names: HashMap<String, String>,
-    /// Owner handle, paper flag and enclosing block (upper case) of each generated sheet viewport
-    /// (PAPERVIEW) the reader dropped.
-    paper_views_dropped: Vec<(Option<String>, bool, Option<String>)>,
+    /// Enclosing BLOCK's owner handle, the viewport's owner handle, paper flag and enclosing
+    /// block (upper case) of each generated sheet viewport (PAPERVIEW) the reader dropped.
+    paper_views_dropped: Vec<(Option<String>, Option<String>, bool, Option<String>)>,
     /// Upper-case name of the BLOCK whose entities are being read, if any.
     block: Option<String>,
+    /// Owner handle (upper case) of that BLOCK, if any.
+    block_owner: Option<String>,
     /// The points HATCH boundary curves may still be sampled into.
     curves: hatch::CurvePoints,
     /// LTYPE records read with only their first `MAX_LINETYPE_ELEMENTS` dash elements.
@@ -231,7 +233,7 @@ pub(super) fn read_with_origin(bytes: &[u8], from_dwg: bool, control: &ReadContr
 
 /// A block definition read from BLOCKS: name, base point, description, entities (owner, paper
 /// flag, entity) and block flags.
-type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64);
+type BlockDef = (String, Vec3, String, Vec<(Option<String>, bool, Entity)>, i64, String);
 
 /// A layout read from OBJECTS: name, tab order, paper block handle and page setup.
 /// A LAYOUT object: name, tab order, block record, page setup, its limits (groups 10/11) and
@@ -381,6 +383,9 @@ fn read_budgeted(
     rx.check()?;
     control.stage(ReadStage::Finishing);
     let (paper_block_for, first_layout) = setup_layouts(&mut d, &mut layout_objs, &rx);
+    // Resolve blank INSERT targets before attribute normalization, which
+    // looks definitions up by the INSERT's block name.
+    remap_blank_inserts(&mut blocks, &mut entities, &paper_block_for, &rx.brs);
     drop_followed_attrib_layers(&mut blocks, &mut entities);
     place_blocks(&mut d, blocks, &mut rx, &paper_block_for, &first_layout)?;
     rx.check()?;
