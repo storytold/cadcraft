@@ -531,6 +531,23 @@
 - `fork/collab/integration` запушен. PR #3937 и house-rules #3935 не
   трогались; база PR не двигалась.
 
+## 5.21 — 2026-12-12 — дрейф `origin/main` `8273ef22`: culling блоков в layout viewport
+
+- `origin/main` = `8273ef22` (9 коммитов от `3a0d1da2`, #3898/#1719): culling
+  объектов блоков вне окна layout-viewport с сохранением декорированных типов
+  линий и широких plot-style перьев, остановка отменённой сборки до копии
+  блока, видимость rounded spline samples в layout viewport. 7 файлов в
+  `crates/render` (+1204/−22); крейты адаптера `collab*` не затронуты.
+- Merge в truth `collab/integration`: `d51e00fb` → `9fccaf14`,
+  `git merge-tree --write-tree` rc=0 до merge, дерево чистое, конфликтов нет.
+- `.github` не затронут: main не менял его от базы `47d9d01f`, truth
+  сохраняет прежнее состояние, пункт `fork-workflow-scope-cadcraft` не
+  срабатывает.
+- Гейт `agents`: `cargo xtask ci` на кодовой голове `9fccaf14` — `all 8 steps
+  passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+- `fork/collab/integration` запушен. PR #3937 и house-rules #3935 не
+  трогались; база PR не двигалась.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
@@ -541,9 +558,9 @@
 3. `loss_on_save` в `engine` — патч `9e1131d7` от `47d9d01f` готов и
    загейчен, PR ждёт `workflow` scope (`fork-workflow-scope-cadcraft`);
    каскад `RENAME` — PR #4091 ждёт review.
-4. Дрейф `main`: `47d9d01f` сведён (§5.16); полный rebase возможен (deploy
-   key), но не обязателен, пока `merge-tree` даёт 0 конфликтов; `MERGEABLE`
-   проверяется после каждого пуша.
+4. Дрейф `main`: `47d9d01f` сведён (§5.16), `3a0d1da2` — §5.20, `8273ef22` —
+   §5.21; полный rebase возможен (deploy key), но не обязателен, пока
+   `merge-tree` даёт 0 конфликтов; `MERGEABLE` проверяется после каждого пуша.
 5. CodeRabbit: новые треды закрывать проверкой по коду, правкой с тестом,
    ответом и `resolve`.
 
