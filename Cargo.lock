@@ -852,6 +852,7 @@ dependencies = [
  "cadcraft-doc",
  "cadcraft-io",
  "craft-live",
+ "craft-live-relay",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1763,6 +1764,14 @@ dependencies = [
 name = "craft-live"
 version = "0.1.0"
 source = "git+https://github.com/copoka/craft-libs?rev=269f43275b90f9b3f713d79355c3af14e1c663f9#269f43275b90f9b3f713d79355c3af14e1c663f9"
+
+[[package]]
+name = "craft-live-relay"
+version = "0.1.0"
+source = "git+https://github.com/copoka/craft-libs?rev=269f43275b90f9b3f713d79355c3af14e1c663f9#269f43275b90f9b3f713d79355c3af14e1c663f9"
+dependencies = [
+ "craft-live",
+]
 
 [[package]]
 name = "craft-mcp"

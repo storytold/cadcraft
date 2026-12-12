@@ -19,9 +19,10 @@
 //! window. A window that stops talking disappears after the client's time to live; [`Endpoint::leave`]
 //! removes it at once.
 //!
-//! [`LiveRelay`] is the RFC-0020 contract (`craft-live`) over the same room: sessions, scope locks,
-//! ordered sequences and ephemeral presence, with the journal tail handed to a joining peer as
-//! change-set frames. The room, the versions and the change sets stay the seam under it.
+//! [`LiveRelay`] is the RFC-0020 contract (`craft-live`) over the same room, on the shared
+//! `craft-live-relay` backend: sessions, replicas, scope locks, ordered sequences and ephemeral
+//! presence, with the journal tail handed to a joining peer as change-set frames. The room, the
+//! versions and the change sets stay the seam under it.
 //!
 //! # Example
 //!

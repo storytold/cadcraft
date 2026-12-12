@@ -54,6 +54,9 @@ craft-live = { git = "https://github.com/copoka/craft-libs", rev = "269f43275b90
 # The replicated character sequence behind `craft_live::Texts` (craft-libs#345/#8201): the shared
 # RGA engine the adapter keeps behind an mtext or attribute address.
 craft-crdt = { git = "https://github.com/copoka/craft-libs", rev = "269f43275b90f9b3f713d79355c3af14e1c663f9", version = "0.1.0" }
+# The shared server half behind `craft_live::Session` (ordered submission, scope locks, journal and
+# replay tail), from the same pinned revision.
+craft-live-relay = { git = "https://github.com/copoka/craft-libs", rev = "269f43275b90f9b3f713d79355c3af14e1c663f9", version = "0.1.0" }
 # PDF writing (krilla) for plots, and reading them back in tests. The root patches below pin
 # craft-pdf's patched backends to the same revision (Cargo ignores dependency-local patches).
 craft-pdf = { version = "=0.1.0", git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c", default-features = false }
