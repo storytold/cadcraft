@@ -39,8 +39,8 @@ use select_then::{DisplaceM, Op, SelectThen};
 pub(crate) use select_then::{extents_size, scale_drag_factor, scale_point_unit, scale_preview_factor, selection_extents};
 use stretch::{StretchM, run_stretch};
 pub(crate) use transform::{
-    at_elevation, holds_ole_frame, ole_refusal, refuse_ole_frames, say_skipped, scale_entities, skipped_json, transform_entities,
-    transform_entities_quiet,
+    at_elevation, holds_ole_frame, keep_read_records, ole_refusal, read_records, refuse_ole_frames, say_skipped, scale_entities, skipped_json,
+    transform_entities, transform_entities_quiet,
 };
 use transform::{mirror_entities, mirror_kind, run_copy, run_erase, run_mirror, run_move, run_rotate, run_scale};
 pub(crate) use trim::{
