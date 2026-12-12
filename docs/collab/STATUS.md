@@ -512,7 +512,7 @@
   viewer/`Crdt`/`Frame`, gap → snapshot, resume с локами, JSON-round-trip.
 - Гейт `agents`: `cargo xtask ci` на кодовой голове `440daf7c` — `all 8 steps
   passed` (fmt, clippy, test, collab, i18n, assets, layers, wasm). `.github` не
-  менялся; #3937 `MERGEABLE`.
+  менялся; #3937 `MERGEABLE`; truth `collab/integration` = `c9c9c97a`.
 
 ## Next session
 
