@@ -393,6 +393,94 @@ fn pickadd_controls_idle_picks() {
 }
 
 #[test]
+fn pickadd_off_shift_window_toggles_selection() {
+    let mut s = Session::new();
+    for y in [0, 5] {
+        s.execute("line", &json!({"points": [[0, y], [10, y]]})).unwrap();
+    }
+    s.execute("line", &json!({"points": [[20, 0], [30, 0]]})).unwrap();
+    let hs = s.doc().unwrap().model.handles();
+    let (a, b, c) = (hs[0], hs[1], hs[2]);
+    s.execute("setvar", &json!({"name": "PICKADD", "value": 0})).unwrap();
+    s.idle_click(Vec2::new(5.0, 0.0), false).unwrap();
+    s.idle_click(Vec2::new(5.0, 5.0), true).unwrap();
+    assert_eq!(s.selection(), vec![a, b]);
+    // Shift+crossing over a and c removes a, keeps b, and adds c.
+    s.idle_click(Vec2::new(25.0, 1.0), true).unwrap();
+    s.idle_click(Vec2::new(4.0, -1.0), true).unwrap();
+    assert_eq!(s.selection(), vec![b, c]);
+}
+
+#[test]
+fn shift_removes_objects_during_select_phase_and_stretch() {
+    let mut s = Session::new();
+    for y in [0, 10] {
+        s.execute("line", &json!({"points": [[0, y], [10, y]]})).unwrap();
+    }
+    let hs = s.doc().unwrap().model.handles();
+    let (a, b) = (hs[0], hs[1]);
+
+    s.start("move").unwrap();
+    s.input(Input::Point(Vec2::new(5.0, 0.0))).unwrap();
+    s.input(Input::Point(Vec2::new(5.0, 10.0))).unwrap();
+    assert_eq!(s.selection(), vec![a, b]);
+    s.shift_down = true;
+    s.input(Input::Point(Vec2::new(5.0, 0.0))).unwrap();
+    assert_eq!(s.selection(), vec![b], "Shift+pick removes a in SelectPhase");
+    s.shift_down = false;
+    s.input(Input::Point(Vec2::new(5.0, 0.0))).unwrap();
+    s.shift_down = true;
+    s.input(Input::Point(Vec2::new(11.0, 12.0))).unwrap();
+    s.input(Input::Point(Vec2::new(-1.0, 8.0))).unwrap();
+    assert_eq!(s.selection(), vec![a], "Shift+crossing removes b in SelectPhase");
+    s.shift_down = false;
+    s.input(Input::Text("u".into())).unwrap();
+    assert_eq!(s.selection(), vec![a, b], "Undo in SelectPhase restores Shift-removed object");
+    s.cancel();
+
+    s.start("stretch").unwrap();
+    s.input(Input::Point(Vec2::new(5.0, 0.0))).unwrap();
+    s.input(Input::Point(Vec2::new(5.0, 10.0))).unwrap();
+    s.shift_down = true;
+    s.input(Input::Point(Vec2::new(11.0, 2.0))).unwrap();
+    s.input(Input::Point(Vec2::new(-1.0, -2.0))).unwrap();
+    assert_eq!(s.selection(), vec![b], "Shift+crossing removes a in StretchM");
+    s.shift_down = false;
+    s.cancel();
+}
+
+#[test]
+fn shift_removal_handles_mline_vertex_crossings_and_cycled_picks() {
+    let mut s = Session::new();
+    s.execute("mline", &json!({"points": [[0, 0], [10, 0]], "justification": "zero", "scale": 2})).unwrap();
+    let m = s.doc().unwrap().model.handles()[0];
+    let (p1, p2) = (Vec2::new(10.1, 0.1), Vec2::new(9.9, -0.1));
+    s.start("stretch").unwrap();
+    for typed in [false, true] {
+        for removing in [false, true] {
+            s.shift_down = removing;
+            if typed {
+                s.input(Input::Text("c".into())).unwrap();
+            }
+            s.input(Input::Point(p1)).unwrap();
+            s.input(Input::Point(p2)).unwrap();
+            assert_eq!(s.selection(), if removing { vec![] } else { vec![m] });
+        }
+    }
+    s.cancel();
+    s.start("move").unwrap();
+    s.shift_down = true;
+    s.cmdline("ALL").unwrap();
+    assert_eq!((s.selection(), s.shift_down), (vec![m], true));
+    s.shift_down = false;
+    s.pick_cycled(m, true).unwrap();
+    assert!(s.selection().is_empty());
+    s.shift_down = true;
+    s.pick_cycled(m, false).unwrap();
+    assert_eq!((s.selection(), s.shift_down), (vec![m], true));
+}
+
+#[test]
 fn fillet_two_lines() {
     let mut s = Session::new();
     s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
