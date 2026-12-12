@@ -85,6 +85,13 @@ pub fn build_plot(d: &Drawing, space: &Space, opts: &Options) -> DisplayList {
     build_space(d, space, opts, true)
 }
 
+/// [`build_plot`] of model space as a view turned by `twist` (radians counterclockwise, as
+/// VIEWTWIST) shows it: the model is drawn turned by `twist` about the origin, so a plot window
+/// taken in the view's frame plots square to the screen (#3401). Layouts ignore it.
+pub fn build_plot_turned(d: &Drawing, space: &Space, opts: &Options, twist: f64) -> DisplayList {
+    build_space_turned(d, space, opts, true, (MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS), Mat3::rotate(twist))
+}
+
 pub(crate) fn top_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [String], vp_colors: &'a [(String, Color)]) -> Ctx<'a> {
     Ctx {
         d,
@@ -133,6 +140,13 @@ pub(crate) fn build_space_within(
     max_prims: usize,
     max_dashes: usize,
 ) -> DisplayList {
+    build_space_turned(d, space, opts, plotting, (max_points, max_prims, max_dashes), Mat3::IDENTITY)
+}
+
+/// [`build_space_within`] with model space drawn through `model_xf` ([`build_plot_turned`]); `limits`
+/// are its `(max_points, max_prims, max_dashes)`.
+fn build_space_turned(d: &Drawing, space: &Space, opts: &Options, plotting: bool, limits: (usize, usize, usize), model_xf: Mat3) -> DisplayList {
+    let (max_points, max_prims, max_dashes) = limits;
     let opts = &with_point_view(d, space, opts);
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
@@ -166,6 +180,7 @@ pub(crate) fn build_space_within(
         let paper_frozen = if paper { main_viewport_frozen(store) } else { Vec::new() };
         #[cfg(not(target_arch = "wasm32"))]
         if !paper && !plotting && b.styles.is_none() && store.len() >= 2 * PARALLEL_CHUNK {
+            // Never a plot, so never turned: the parallel build draws model space untransformed.
             build_parallel(&mut b, d, store);
             return b.list;
         }
@@ -181,7 +196,7 @@ pub(crate) fn build_space_within(
                 }
                 continue;
             }
-            entity(&mut b, &top_ctx(d, Mat3::IDENTITY, e.handle, &paper_frozen, &[]), e);
+            entity(&mut b, &top_ctx(d, if paper { Mat3::IDENTITY } else { model_xf }, e.handle, &paper_frozen, &[]), e);
         }
     }
     // A layout is drawn in paper units, so its pens become geometry now.

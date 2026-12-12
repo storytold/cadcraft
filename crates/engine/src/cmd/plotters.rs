@@ -408,13 +408,40 @@ fn run_plotwindow(s: &mut Session, p: &Value) -> Result<Value> {
     set_plot_window(s, a, b)
 }
 
+/// The twist (radians, VIEWTWIST) of the view a model plot window is square to (#3401): the
+/// active MSPACE viewport's inside one, else the Model tab's (also from a layout's sheet).
+pub fn view_twist(s: &Session) -> f64 {
+    let Ok(st) = s.state() else { return 0.0 };
+    let t = match st.active_viewport() {
+        Some(_) => st.view().twist,
+        None => st.views.iter().find(|(sp, _)| *sp == cadcraft_doc::Space::Model).map_or(0.0, |(_, v)| v.twist),
+    };
+    if t.is_finite() { t } else { 0.0 }
+}
+
+/// Whether a plot window (in the frame of a view turned by `twist`) has an area a plot can use.
+/// Turning leaves rounding of a few ulps of the coordinates, so a turned window's sides must also
+/// clear that; an unturned one keeps the plain floor.
+pub(crate) fn has_area(w: &Bounds2, twist: f64) -> bool {
+    let size = w.min.x.abs().max(w.min.y.abs()).max(w.max.x.abs()).max(w.max.y.abs());
+    let tol = if twist == 0.0 { 1e-9 } else { 1e-9_f64.max(4.0 * f64::EPSILON * size) };
+    w.min.is_finite() && w.max.is_finite() && w.width() > tol && w.height() > tol && w.width().is_finite() && w.height().is_finite()
+}
+
 fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2) -> Result<Value> {
-    let w = Bounds2::new(a, b);
-    if !(w.width() > 0.0 && w.height() > 0.0) {
+    // The window as the view shows it; kept as its lower-left and upper-right corners.
+    let t = view_twist(s);
+    let w = Bounds2::new(a.rotate(t), b.rotate(t));
+    let (lo, hi) = (w.min.rotate(-t), w.max.rotate(-t));
+    // The window must have an area on screen, and also in the window the plot rebuilds from these
+    // corners and the twist in degrees, so PLOT never refuses a window kept here.
+    let tp = t.to_degrees().rem_euclid(360.0).to_radians();
+    let rebuilt = Bounds2::new(lo.rotate(tp), hi.rotate(tp));
+    if !(has_area(&w, t) && lo.is_finite() && hi.is_finite() && has_area(&rebuilt, tp)) {
         return Err(bad("plotwindow", "the window needs a width and a height"));
     }
-    s.plot_window = Some(w);
-    Ok(json!({ "window": [[w.min.x, w.min.y], [w.max.x, w.max.y]] }))
+    s.plot_window = Some(([lo, hi], t));
+    Ok(json!({ "window": [[lo.x, lo.y], [hi.x, hi.y]], "twist": t.to_degrees() }))
 }
 
 /// PLOTWINDOW: two corners picked in the drawing, with the window's rectangle following the cursor.
@@ -449,9 +476,12 @@ impl Interactive for PlotWindowM {
             _ => Ok(Step::Continue),
         }
     }
-    fn preview(&self, _s: &Session, c: Vec2) -> Vec<cadcraft_doc::EntityKind> {
+    fn preview(&self, s: &Session, c: Vec2) -> Vec<cadcraft_doc::EntityKind> {
         let Some(a) = self.first else { return Vec::new() };
-        let corners = [a, Vec2::new(c.x, a.y), c, Vec2::new(a.x, c.y), a];
+        // The rectangle as the view shows it: square to the screen in a turned view.
+        let t = view_twist(s);
+        let (p, q) = (a.rotate(t), c.rotate(t));
+        let corners = [p, Vec2::new(q.x, p.y), q, Vec2::new(p.x, q.y), p].map(|v| v.rotate(-t));
         corners
             .windows(2)
             .filter_map(|w| match w {
@@ -467,7 +497,7 @@ impl Interactive for PlotWindowM {
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("plotwindow", "Plot Window", run_plotwindow)
-            .params("{p1: [x,y], p2: [x,y]} (typed: two corners): the window the Plot dialog's \"Window <\" plots, kept in the session")
+            .params("{p1: [x,y], p2: [x,y]} (typed: two corners): the window the Plot dialog's \"Window <\" plots, kept in the session with the twist of the view it was picked in; returns {window, twist (degrees)}")
             .enabled(has_doc)
             .noundo()
             .interactive(|_| Ok(Box::new(PlotWindowM::default()))),
