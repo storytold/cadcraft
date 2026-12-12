@@ -429,6 +429,15 @@ pub trait Interactive: Send {
     fn array_live(&self) -> Option<crate::ArrayLive> {
         None
     }
+    /// The live array parameters of the running array, read in the current drawing/session.
+    /// Default: the old value (create commands keep their own state).
+    fn array_live_in(&self, _s: &Session) -> Option<crate::ArrayLive> {
+        self.array_live()
+    }
+    /// Whether the array this command edits still exists (ARRAYEDIT). Default: true.
+    fn array_alive(&self, _s: &Session) -> bool {
+        true
+    }
     /// Replace the running array's live parameters, as the array window's fields change them.
     fn set_array_live(&mut self, _s: &mut Session, _v: &crate::ArrayLive) -> Result<()> {
         Err(crate::EngineError::Other("this command has no live array parameters".into()))
