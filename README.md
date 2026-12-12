@@ -362,6 +362,10 @@ A silent install is per-user by default; add `ALLUSERS=1`, from an elevated term
 **If the app doesn't open on Windows:** the desktop app initializes only DirectX 12 by default.
 Letting wgpu also create an OpenGL instance can crash some graphics drivers (AMD's
 `atio6axx.dll`) before the window appears, so the app would flash in Task Manager and quit.
+Only where DirectX 12 lists no adapter but its software one (Microsoft Basic Render Driver, which
+draws on the CPU: on a GPU without DirectX 12, an Intel Haswell GPU, or a virtual machine) does the
+app try OpenGL, before falling back to that software adapter; `WGPU_BACKEND=dx12` keeps the
+software adapter without trying OpenGL.
 `WGPU_BACKEND` overrides the default for troubleshooting (for example `dx12` or `vulkan`). In
 PowerShell, from the folder containing the executable:
 
