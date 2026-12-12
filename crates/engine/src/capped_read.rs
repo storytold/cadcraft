@@ -44,8 +44,13 @@ pub fn read_capped_with(path: &Path, max: usize, control: &ReadControl) -> io::R
     // the metadata length (which a device may misreport).
     let mut buf = Vec::new();
     let cap = (max as u64).saturating_add(1);
-    // The length is only for the progress shown; the limit is checked on the bytes read.
+    // The length is only for the progress shown and the room reserved; the limit is checked on
+    // the bytes read.
     let length = meta.len();
+    // Room for the file as its metadata gives it (up to the limit), so reading it doesn't grow the
+    // buffer by doubling to as much as twice the file (a 164 MB drawing took a 256 MB buffer);
+    // a wrong length only costs the growth it saves.
+    let _ = buf.try_reserve_exact(usize::try_from(length.min(cap)).unwrap_or(0));
     let mut reader = file.take(cap);
     let mut read = 0u64;
     loop {
