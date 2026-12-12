@@ -120,6 +120,75 @@ fn circle_circle_hits() {
 }
 
 #[test]
+fn tangent_circles_off_the_axes_touch_once() {
+    // A fillet circle drawn tangent to a boss: its centre distance rounds to 1 ulp past r1 + r2.
+    let boss = Circle::new(Vec2::new(-0.75, 1.875), 0.8125);
+    let fillet = Circle::new(Vec2::new(0.5859769567836768, 2.405633414838367), 0.625);
+    for hits in [circle_circle(&boss, &fillet), circle_circle(&fillet, &boss)] {
+        assert_eq!(hits.len(), 1, "{hits:?}");
+        assert!((hits[0].dist(boss.center) - boss.radius).abs() < 1e-9, "{hits:?}");
+        assert!((hits[0].dist(fillet.center) - fillet.radius).abs() < 1e-9, "{hits:?}");
+    }
+    // Touching from outside and from inside at angles all around: rounding lands either side.
+    let big = Circle::new(Vec2::new(1.25, -0.5), 1.375);
+    for k in 0..360 {
+        let a = (k as f64).to_radians();
+        let dir = Vec2::new(a.cos(), a.sin());
+        for (r, d) in [(0.625, 1.375 + 0.625), (0.4375, 1.375 - 0.4375)] {
+            let small = Circle::new(big.center + dir * d, r);
+            for hits in [circle_circle(&big, &small), circle_circle(&small, &big)] {
+                assert_eq!(hits.len(), 1, "angle {k}°, r {r}: {hits:?}");
+                assert!(hits[0].dist(big.center + dir * 1.375) < 1e-6, "angle {k}°, r {r}: {hits:?}");
+            }
+        }
+    }
+    // The same kind of tangency far from the origin, where world coordinates carry rounding.
+    let base = Vec2::new(2f64.powi(30), 2f64.powi(30));
+    let (small, large) = (Circle::new(base, 1.0), Circle::new(base + Vec2::new(3.0, 4.0), 4.0));
+    for hits in [circle_circle(&small, &large), circle_circle(&large, &small)] {
+        assert_eq!(hits.len(), 1, "far from the origin: {hits:?}");
+        assert!(hits[0].dist(base + Vec2::new(0.6, 0.8)) < 1e-6, "far from the origin: {hits:?}");
+    }
+    // Nearly concentric and touching inside: the radius difference must not be lost to rounding.
+    let q = 5.0 * 2f64.powi(-29);
+    let (inner, outer) = (Circle::new(Vec2::ZERO, 1.0), Circle::new(Vec2::new(q, 0.0), 1.0 + q));
+    for hits in [circle_circle(&inner, &outer), circle_circle(&outer, &inner)] {
+        assert_eq!(hits.len(), 1, "touching inside: {hits:?}");
+        assert!(hits[0].dist(Vec2::new(-1.0, 0.0)) < 1e-9, "touching inside: {hits:?}");
+    }
+    // Nearly concentric, one inside the other: no point may be reported off either circle.
+    let inner = Circle::new(Vec2::ZERO, 1.0);
+    let outer = Circle::new(Vec2::new(2f64.powi(-51), 0.0), 1.0 + 2f64.powi(-50));
+    for hits in [circle_circle(&inner, &outer), circle_circle(&outer, &inner)] {
+        for p in &hits {
+            assert!((p.dist(inner.center) - inner.radius).abs() < 1e-9, "{p:?} is off the inner circle");
+            assert!((p.dist(outer.center) - outer.radius).abs() < 1e-9, "{p:?} is off the outer circle");
+        }
+    }
+    // Nearly concentric and crossing just short of tangency: the two close points are real.
+    let (inner, outer) = (
+        Circle::new(Vec2::ZERO, 1.0),
+        Circle::new(Vec2::new(2f64.powi(-24), 0.0), 1.0 + 2f64.powi(-24) - 2f64.powi(-52)),
+    );
+    for hits in [circle_circle(&inner, &outer), circle_circle(&outer, &inner)] {
+        assert_eq!(hits.len(), 2, "crossing near tangency: {hits:?}");
+        for p in &hits {
+            assert!((p.dist(inner.center) - inner.radius).abs() < 1e-9, "{p:?} is off the inner circle");
+            assert!((p.dist(outer.center) - outer.radius).abs() < 1e-9, "{p:?} is off the outer circle");
+        }
+    }
+    // A real gap far wider than rounding is a miss, outside and inside, in both orders.
+    let left = Circle::new(Vec2::ZERO, 100_000.0);
+    for other in [
+        Circle::new(Vec2::new(200_000.00000005, 0.0), 100_000.0),
+        Circle::new(Vec2::new(0.00000005, 0.0), 200_000.0),
+    ] {
+        assert!(circle_circle(&left, &other).is_empty(), "{other:?}");
+        assert!(circle_circle(&other, &left).is_empty(), "{other:?}");
+    }
+}
+
+#[test]
 fn small_circle_crossing_a_huge_circle_gives_two_hits() {
     // Radii 1e7 and 1 with centres 1e7 apart: the small circle crosses the large one.
     let big = Circle::new(Vec2::ZERO, 1e7);
