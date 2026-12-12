@@ -334,6 +334,14 @@ mod native {
         age.is_some_and(|a| a < Duration::from_secs(STALE_LOCK_SECS))
     }
 
+    fn remove_file_logged(path: &Path) {
+        if let Err(e) = std::fs::remove_file(path)
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("autosave: could not remove {}: {e}", path.display());
+        }
+    }
+
     fn lock_age(dir: &Path, instance: &str) -> Option<Duration> {
         let m = std::fs::metadata(lock_path(dir, instance)).and_then(|m| m.modified()).ok()?;
         // A time in the future (clock changes) counts as fresh.
@@ -415,7 +423,7 @@ mod native {
         for n in &names {
             let Some(instance) = parse_lock_name(n) else { continue };
             if !with_files.contains(instance) && !owner_alive(dir, instance) {
-                let _ = std::fs::remove_file(dir.join(n));
+                remove_file_logged(&dir.join(n));
             }
         }
     }
@@ -670,11 +678,11 @@ mod native {
             self.docs.clear();
             for (path, file) in self.locks.drain(..) {
                 drop(file);
-                let _ = std::fs::remove_file(path);
+                remove_file_logged(&path);
             }
             let dir = savefilepath();
             if !dir.is_empty() && is_instance_id(&self.instance) {
-                let _ = std::fs::remove_file(lock_path(Path::new(&dir), &self.instance));
+                remove_file_logged(&lock_path(Path::new(&dir), &self.instance));
             }
         }
     }
