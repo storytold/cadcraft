@@ -99,7 +99,7 @@
   subject to supported-version mapping and the DWG minimum. SAVEAS `version` overrides this choice and is remembered for later
   saves. Export to SVG and PNG today.
 - **Fast and native.** Pure Rust and egui, no Electron, no web view. One binary on macOS
-  (universal), Windows, Linux and FreeBSD, plus a WebAssembly build for the browser.
+  (Apple silicon and Intel), Windows, Linux and FreeBSD, plus a WebAssembly build for the browser.
 - **Built for agents.** Every menu item, tool and prompt is a command. Agents can type at the
   command line exactly like a person, call any command with JSON, inspect the drawing to verify
   their work, and render it — over MCP, a JSON control channel, or the CLI.
@@ -340,7 +340,7 @@ See [ROADMAP.md](ROADMAP.md) for the stage, measured parity and the estimate of 
 > Download official CADCraft builds from the [storytold/cadcraft releases](https://github.com/storytold/cadcraft/releases). Verify that the repository owner is `storytold`. Before you run a download, check that its checksum matches the line for that file in the release's `SHA256SUMS.txt`:
 >
 > ```sh
-> shasum -a 256 cadcraft-<ver>-macos-universal.dmg     # macOS (on Linux: sha256sum FILE)
+> shasum -a 256 cadcraft-<ver>-macos-aarch64.dmg     # Apple silicon (on Linux: sha256sum FILE)
 > Get-FileHash .\cadcraft-<ver>-windows-x64.msi        # Windows PowerShell
 > ```
 
@@ -376,10 +376,12 @@ and web backend defaults are unchanged.
 
 ### macOS
 
+Choose `aarch64` for Apple silicon or `x86_64` for Intel wherever the filename uses `<arch>`. The `universal` download runs on either Mac.
+
 | Build | File | Notes |
 |---|---|---|
-| App, universal (Apple silicon + Intel) | `cadcraft-<ver>-macos-universal.dmg` | Signed and notarized |
-| Command-line tool, universal | `cadcraft-cli-<ver>-macos-universal.zip` | Signed and notarized |
+| App, Apple silicon or Intel | `cadcraft-<ver>-macos-<arch>.dmg` | Signed and notarized |
+| Command-line tool, Apple silicon or Intel | `cadcraft-cli-<ver>-macos-<arch>.zip` | Signed and notarized |
 
 ### Linux
 
