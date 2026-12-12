@@ -42,16 +42,24 @@ fn entmake_style_creates_the_text_style() {
 fn entmake_style_refuses_what_style_cannot_make() {
     let mut s = session();
     let before = s.doc().unwrap().text_styles.len();
-    // A shape-file record (70 bit 1) isn't a text style; an oblique angle past ±85° is out of STYLE's range.
+    // A shape-file record (70 bit 1) isn't a text style; an oblique angle past ±85° or width factor > 100 is out of STYLE's range.
     s.cmdline("(setq r8 (entmake '((0 . \"STYLE\") (2 . \"Shapes\") (70 . 1) (3 . \"shapes.shx\"))))").unwrap();
     s.cmdline("(setq r9 (entmake '((0 . \"STYLE\") (2 . \"Steep\") (70 . 0) (50 . 1.5))))").unwrap();
     s.cmdline("(setq r10 (entmake '((0 . \"STYLE\") (2 . \"SteepBack\") (70 . 0) (50 . -1.5))))").unwrap();
-    assert!(s.lisp_var("R8").is_nil() && s.lisp_var("R9").is_nil() && s.lisp_var("R10").is_nil());
+    s.cmdline("(setq r12 (entmake '((0 . \"STYLE\") (2 . \"TooWide\") (70 . 0) (41 . 101.0))))").unwrap();
+    assert!(s.lisp_var("R8").is_nil() && s.lisp_var("R9").is_nil() && s.lisp_var("R10").is_nil() && s.lisp_var("R12").is_nil());
+    assert!(s.doc().unwrap().text_style("TooWide").is_none());
     assert_eq!(s.doc().unwrap().text_styles.len(), before);
+    s.cmdline("(setq m (getvar \"DBMOD\"))").unwrap();
+    assert_eq!(s.lisp_var("M").as_number(), Some(0.0));
+    assert!(!s.state().unwrap().is_dirty());
     // Just inside the limit still makes the style.
     s.cmdline("(setq r11 (entmake '((0 . \"STYLE\") (2 . \"Leaning\") (70 . 0) (50 . 1.48))))").unwrap();
     assert!(!s.lisp_var("R11").is_nil());
     assert!(s.doc().unwrap().text_style("Leaning").is_some());
+    s.cmdline("(setq r13 (entmake '((0 . \"STYLE\") (2 . \"MaxWidth\") (70 . 0) (41 . 100.0))))").unwrap();
+    assert!(!s.lisp_var("R13").is_nil());
+    assert_eq!(s.doc().unwrap().text_style("MaxWidth").map(|st| st.width_factor), Some(100.0));
 }
 
 #[test]

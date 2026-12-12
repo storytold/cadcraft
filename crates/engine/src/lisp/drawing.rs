@@ -1042,7 +1042,13 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
         name,
         annotative: false,
     };
-    if !(style.height.is_finite() && style.height >= 0.0 && style.width_factor.is_finite() && style.width_factor > 0.0 && style.oblique.is_finite()) {
+    if !(style.height.is_finite()
+        && style.height >= 0.0
+        && style.width_factor.is_finite()
+        && style.width_factor > 0.0
+        && style.width_factor <= 100.0
+        && style.oblique.is_finite())
+    {
         return Value::Nil;
     }
     let Ok(d) = ctx.s.doc() else { return Value::Nil };
