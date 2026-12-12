@@ -1,6 +1,6 @@
 //! Dimensions and leaders: DIMLINEAR, DIMALIGNED, DIMRADIUS, DIMDIAMETER, DIMANGULAR, DIMARC,
 //! DIMORDINATE, DIMCONTINUE, DIMBASELINE, QDIM, DIM (smart), MLEADER, LEADER, QLEADER, DIMOVERRIDE,
-//! DIMREASSOCIATE / DIMDISASSOCIATE, DIMTEDIT, DIMSPACE; DIMEDIT, DIMJOGGED, DIMJOGLINE,
+//! DIMREASSOCIATE / DIMDISASSOCIATE, DIMREGEN, DIMTEDIT, DIMSPACE; DIMEDIT, DIMJOGGED, DIMJOGLINE,
 //! DIMBREAK and DIMINSPECT in `annotate_dimedit.rs`.
 
 use cadcraft_doc::{AssocSnap, DimAssoc, DimKind, Dimension, EntityKind, Handle, MLeader, MText, Prim};
@@ -117,6 +117,11 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["dda"])
             .params("{handles?}")
             .interactive(|_| Ok(Box::new(SelectRun::new("dimdisassociate", "DIMDISASSOCIATE")))),
+        CommandSpec::new("dimregen", "Regenerate Associative Dimensions", |s, _| {
+            let updated = crate::assoc::refresh(&mut s.state_mut()?.doc)?;
+            Ok(json!({ "updated": updated }))
+        })
+        .params("{} → {updated} (refresh attached dimensions in model space and layouts)"),
         CommandSpec::new("dimtedit.home", "Home", |s, p| run_tedit(s, p, "home")).menu(&["Dimension", "Align Text", "Home"]).params("{handles?}"),
         CommandSpec::new("dimtedit.angle", "Angle", |s, p| run_tedit(s, p, "angle"))
             .menu(&["Dimension", "Align Text", "Angle"])

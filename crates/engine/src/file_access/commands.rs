@@ -215,6 +215,7 @@ pub const NO_FILES: &[&str] = &[
     "dimoverride",
     "dimreassociate",
     "dimdisassociate",
+    "dimregen",
     "dimtedit.home",
     "dimtedit.angle",
     "dimtedit.left",
