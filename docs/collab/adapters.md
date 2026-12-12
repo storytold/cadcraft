@@ -648,12 +648,29 @@ mtext и атрибутов как адрес:
    (`Ann`+`Bob`), viewer, версия 0. Гейт `agents` на `232cf5f1` — 8/8;
    `.github` и пин `bd573ed6` не менялись.
 
+**Двадцать второй (2026-12-12, в том же PR #3937).** Большой чертёж: join
+снапшотом по 512 KiB и apply 10k+:
+
+1. `crates/collab-client/src/snapshot.rs` — `SNAPSHOT_CHUNK_BYTES` 512 KiB,
+   `split_snapshot`, `SnapshotChunk { version, index, count, bytes }` (serde)
+   и `SnapshotAssembly`/`assemble`: строгий порядок, одна версия и один
+   count, лимит на чанк; дубль, разрыв, чужая версия и чанк после конца —
+   отказ. Пустой снапшот — один пустой чанк.
+2. `collab-server`: `Snapshot::chunks(write)` режет сериализованный
+   клонированный снапшот на 512 KiB после снятия замка комнаты; формат байтов
+   остаётся у хоста (`cadcraft-io` зовёт тест, не crate).
+3. Conformance `crates/collab-server/tests/it/big.rs` (12 000 + 12 000 линий):
+   DXF 1 682 421 B → 4 чанка (max 524 288), сборка байт-в-байт, декод 12k;
+   join 0.4 мс, peer join 0.1 мс; change set 12 000 изменений (5 196 001 B):
+   submit+apply 304 мс, догон пира 109 мс, прямой `apply` 24 мс; оба клиента
+   сходятся, `InSync`; DXF реплики 3 374 543 B. Гейт `agents`: `cargo xtask ci`
+   — 8/8; `.github` и пин `bd573ed6` не менялись.
+
 **Вне инкремента.** Endpoint кабинета и TLS-терминация — у хоста, бамп
 `craft-ui` до presence-бара, замена пина #716.
 
-**Дальше.** Инкремент 22 — перенос `Texts` на `craft-crdt`, когда re-pin
-разрешит (#345); endpoint кабинета, TLS и журнал в постоянном сторе — у
-хоста; пин `craft-live` переезжает на `storytold/craft-libs` после мержа
-#8139.
+**Дальше.** Перенос `Texts` на `craft-crdt`, когда re-pin разрешит (#345);
+endpoint кабинета, TLS и журнал в постоянном сторе — у хоста; пин
+`craft-live` переезжает на `storytold/craft-libs` после мержа #8139.
 
 

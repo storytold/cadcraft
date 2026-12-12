@@ -716,14 +716,39 @@
   каноном напрямую (`diff` тела и `sha256`).
 - `.github` и пин `craft-live` `bd573ed6` не менялись; #3937 не трогали.
 
+## 5.28 — 2026-12-12 — большой чертёж: join снапшотом по 512 KiB и apply 10k (инкремент 22)
+
+- `crates/collab-client/src/snapshot.rs` — `SNAPSHOT_CHUNK_BYTES` (512 KiB),
+  `split_snapshot`, `SnapshotChunk { version, index, count, bytes }` (serde) и
+  `SnapshotAssembly`/`assemble`: чанки одной версии и одного count, строго по
+  порядку и не больше лимита; дубль, разрыв, чужая версия и чанк после конца —
+  отказ (`SnapshotError`), а не тихая замена реплики. Пустой снапшот — один
+  пустой чанк, count никогда не 0.
+- `collab-server`: `Snapshot::chunks(write)` — клонированный под замком комнаты
+  снапшот сериализуется вне блокировки и режется на 512 KiB; формат байтов
+  (DXF/DWG) остаётся у хоста, в тесте его даёт dev-зависимость `collab-server`.
+- Conformance `crates/collab-server/tests/it/big.rs` (12 000 + 12 000 линий):
+  DXF снапшота 1 682 421 B → 4 чанка (max 524 288), сборка байт-в-байт, декод
+  12k сущностей; join комнаты 0.4 мс, peer join 0.1 мс; один change set
+  12 000 изменений (5 196 001 B JSON): submit+apply 304 мс, догон пира 109 мс,
+  прямой `apply` 24 мс; оба клиента сходятся на движке, `InSync`; DXF реплики
+  после apply 3 374 543 B. Память в замере — объём в игре (снапшот + чанки +
+  JSON изменения + DXF реплики), а не RSS: тест идёт рядом с другими.
+- +554 строк кода и тестов (≤1500, без docs). Гейт `agents` (`umask 022`,
+  `CARGO_INCREMENTAL=0`, `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`): `cargo xtask ci` на кодовой
+  голове `afb7e1b6` — `all 8 steps passed`. `.github` и пин `craft-live` `bd573ed6` не
+  менялись; #3937 держим `MERGEABLE`.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Инкременты 18–21 сданы (§5.23–§5.26): registry движка, каскады удаления,
-   join по истории, поверхность `Texts` и её UI-редактор. Следующий по коду —
-   перенос `Texts` на `craft-crdt` после re-pin'а (#345); остатки `craft-live`
-   — переезд пина после мержа #8139, endpoint кабинета у хоста.
+2. Инкременты 18–22 сданы (§5.23–§5.28): registry движка, каскады удаления,
+   join по истории, поверхность `Texts`, её UI-редактор и чанкованный join
+   большого чертежа. Следующий по коду — перенос `Texts` на `craft-crdt`
+   после re-pin'а (#345); остатки `craft-live` — переезд пина после мержа
+   #8139, endpoint кабинета у хоста.
 3. Контракт `craft-live`: за pin'ом #8139 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25.
 4. `loss_on_save` в `engine` — патч `9e1131d7` от `47d9d01f` готов и
