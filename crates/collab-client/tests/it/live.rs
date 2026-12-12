@@ -12,11 +12,12 @@ use std::sync::{Arc, Mutex};
 
 use cadcraft_collab::diff;
 use cadcraft_collab_client::{
-    LiveAnswer, LiveBody, LiveCall, LiveClient, LiveEntry, LiveError, LiveJoin, LiveLink, LiveLinkError, LiveLock, LivePeer, LiveRole, Status,
+    LiveAnswer, LiveBody, LiveCall, LiveClient, LiveEntry, LiveError, LiveJoin, LiveLink, LiveLinkError, LiveLock, LivePeer, LivePresence, LiveRole,
+    Status,
 };
 use cadcraft_doc::geom::Vec3;
 use cadcraft_doc::{Common, Drawing, EntityKind, Point, Space};
-use craft_live::{Body, DocumentId, Join, JoinRequest, MockHub, Role, Scope, Sequence, Session as _, SessionError, SessionId};
+use craft_live::{Body, DocumentId, Join, JoinRequest, MockHub, Presence, Role, Scope, Sequence, Session, SessionError, SessionId};
 
 fn doc() -> DocumentId {
     DocumentId::new("plan.dxf")
@@ -46,16 +47,27 @@ fn framed(changes: &[cadcraft_collab::Change]) -> Vec<u8> {
 
 /// `MockHub` plus the relay's execution and resume-acknowledgement behaviour.
 #[derive(Clone)]
-struct MockRelay {
+pub(crate) struct MockRelay {
     hub: Arc<MockHub>,
     /// How far each session's tail was handed out. A resume starts after it, so a client sees
     /// its own submissions and the peers' once, in order.
     handed: Arc<Mutex<HashMap<String, u64>>>,
+    /// The link is down: every call fails as a dropped socket does.
+    down: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl MockRelay {
-    fn new() -> Self {
-        MockRelay { hub: Arc::new(MockHub::new()), handed: Arc::new(Mutex::new(HashMap::new())) }
+    pub(crate) fn new() -> Self {
+        MockRelay {
+            hub: Arc::new(MockHub::new()),
+            handed: Arc::new(Mutex::new(HashMap::new())),
+            down: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+
+    /// Take the link down, or bring it back.
+    pub(crate) fn set_down(&self, down: bool) {
+        self.down.store(down, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn handed(&self, session: &SessionId) -> u64 {
@@ -97,10 +109,28 @@ impl MockRelay {
             }
             LiveCall::Submit { document, session, body } => Ok(self.submit(&DocumentId::new(document), &SessionId::new(session), body.into())),
             LiveCall::Leave { document, session } => {
-                let left = self.hub.leave(&DocumentId::new(document), &SessionId::new(session));
+                let left = Session::leave(&*self.hub, &DocumentId::new(document), &SessionId::new(session));
                 Ok(match left {
                     Ok(()) => LiveAnswer::Done,
                     Err(error) => LiveAnswer::Refused { error: error.into() },
+                })
+            }
+            LiveCall::Publish { document, session, kind, payload } => {
+                let published = self.hub.publish(&DocumentId::new(document), &SessionId::new(session), &kind, payload);
+                Ok(match published {
+                    Ok(()) => LiveAnswer::Done,
+                    Err(error) => LiveAnswer::Refused { error: presence_live_error(error) },
+                })
+            }
+            LiveCall::Presence { document } => match self.hub.snapshot(&DocumentId::new(document)) {
+                Ok(peers) => Ok(LiveAnswer::Presence { peers: peers.into_iter().map(LivePresence::from).collect() }),
+                Err(error) => Ok(LiveAnswer::Refused { error: presence_live_error(error) }),
+            },
+            LiveCall::LeavePresence { document, session } => {
+                let left = Presence::leave(&*self.hub, &DocumentId::new(document), &SessionId::new(session));
+                Ok(match left {
+                    Ok(()) => LiveAnswer::Done,
+                    Err(error) => LiveAnswer::Refused { error: presence_live_error(error) },
                 })
             }
         }
@@ -171,7 +201,17 @@ impl MockRelay {
 
 impl LiveLink for MockRelay {
     fn call(&mut self, call: LiveCall) -> Result<LiveAnswer, LiveLinkError> {
+        if self.down.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(LiveLinkError("the link is down".into()));
+        }
         self.handle(call)
+    }
+}
+
+fn presence_live_error(error: craft_live::PresenceError) -> LiveError {
+    match error {
+        craft_live::PresenceError::Absent => LiveError::Absent,
+        craft_live::PresenceError::UnknownSession => LiveError::UnknownSession,
     }
 }
 
@@ -329,6 +369,33 @@ fn a_resume_keeps_identity_and_locks() {
         boris.acquire(&doc(), &boris_session, &Scope::new("model"), 60_000),
         Err(SessionError::Locked { scope: Scope::new("model"), holder: craft_live::PeerId::new(session.as_str()) })
     );
+}
+
+/// Presence rides the same envelope: latest-wins per peer and kind, readable without a write
+/// right, and a leave drops only the ephemeral values while the session stays.
+#[test]
+fn presence_is_latest_wins_and_leaves_the_session_alone() {
+    let relay = MockRelay::new();
+    let ann = LiveClient::new(relay.clone(), doc(), Drawing::new_metric(), 0);
+    join(&ann, "ann", LiveRole::Edit);
+    let session = ann.session().expect("ann joined");
+
+    Presence::publish(&ann, &doc(), &session, "cursor", b"1,2".to_vec()).expect("publish");
+    let snapshot = Presence::snapshot(&ann, &doc()).expect("snapshot");
+    assert_eq!(snapshot.len(), 1);
+    assert_eq!(snapshot[0].peer.display, "ann");
+    assert_eq!(snapshot[0].peer.role, Role::Edit);
+    assert_eq!(snapshot[0].kind, "cursor");
+    assert_eq!(snapshot[0].payload, b"1,2");
+
+    Presence::publish(&ann, &doc(), &session, "cursor", b"3,4".to_vec()).expect("replace");
+    let snapshot = Presence::snapshot(&ann, &doc()).expect("snapshot");
+    assert_eq!(snapshot.len(), 1, "latest wins per peer and kind");
+    assert_eq!(snapshot[0].payload, b"3,4");
+
+    Presence::leave(&ann, &doc(), &session).expect("presence leaves");
+    assert!(Presence::snapshot(&ann, &doc()).expect("snapshot").is_empty());
+    assert_eq!(ann.session(), Some(session), "the session itself stays");
 }
 
 /// The envelope is the host's whole wire vocabulary: one call and one answer round-trip byte for

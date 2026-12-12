@@ -145,6 +145,14 @@ pub enum ClientMsg {
         /// What the command layer sends; the wire never reads it.
         payload: String,
     },
+    /// One `craft-live` envelope call, opaque to this wire: the id pairs the answer and the bytes
+    /// are the host's contract frame (`LiveCall::encode`).
+    Live {
+        /// The request id the answer names.
+        id: String,
+        /// The host's contract frame; the wire never reads it.
+        call: Vec<u8>,
+    },
     /// A liveness probe on the same clock as `Welcome::expires_at`.
     Ping {
         /// The client's tick, echoed by `Pong`.
@@ -196,6 +204,14 @@ pub enum ServerMsg {
         changes: Vec<Change>,
         /// The request this answer completes, when it answers one instead of broadcasting.
         request: Option<String>,
+    },
+    /// The answer to a `Live` frame: the id it completes and the host's contract frame
+    /// (`LiveAnswer::encode`).
+    Live {
+        /// The id of the call this answers.
+        id: String,
+        /// The host's contract frame; the wire never reads it.
+        answer: Vec<u8>,
     },
     /// The reply to `Ping`, on the same tick.
     Pong {

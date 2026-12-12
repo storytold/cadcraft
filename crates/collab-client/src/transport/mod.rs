@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use cadcraft_collab::Change;
 
 pub use link::{Link, LinkError, LinkEvent};
-pub use socket::{Auth, Events, Socket, SocketEvent};
+pub use socket::{Auth, Events, LiveSocket, Socket, SocketEvent};
 pub use wire::{APP, AuthError, Authenticator, Claims, ClientMsg, ServerMsg, Token, WireError};
 
 /// Why a request could not be handed to the link.

@@ -12,8 +12,8 @@ use cadcraft_doc::geom::Vec3;
 use cadcraft_doc::{Common, Drawing, EntityKind, Point, Space};
 
 use cadcraft_collab_client::{
-    APP, Auth, ClientMsg, Driver, Event, Events, Incoming, Link, LinkError, LinkEvent, Outcome, Role, ServerMsg, Session, Socket, SocketEvent,
-    Status, Token, Transport, TransportError,
+    APP, Auth, ClientMsg, Driver, Event, Events, Incoming, Link, LinkError, LinkEvent, LiveAnswer, LiveCall, LiveLink, Outcome, Role, ServerMsg,
+    Session, Socket, SocketEvent, Status, Token, Transport, TransportError,
 };
 
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -276,6 +276,32 @@ fn a_retireable_close_is_reported_with_its_retry_word() {
     room.push(&ServerMsg::Close { reason: "the token has expired".into(), retryable: true });
     let events = events_at_least(&events, 1);
     assert_eq!(events[0], SocketEvent::Closed { reason: "the token has expired".into(), retryable: true });
+}
+
+/// The contract envelope used by the app rides the same authenticated socket: one `Live` frame
+/// out, one back, paired by id.
+#[test]
+fn the_live_envelope_rides_the_same_socket() {
+    let (room, pipe) = link();
+    let socket = Socket::over(pipe, auth());
+    let mut live = socket.live_link();
+    room.open();
+    assert!(matches!(room.recv(), ClientMsg::Auth { .. }), "auth is still the first frame");
+
+    let call = LiveCall::Presence { document: "drawing-1".into() };
+    let answer = LiveAnswer::Presence { peers: Vec::new() };
+    let expected_call = call.clone();
+    let expected_answer = answer.clone();
+    let caller = thread::spawn(move || live.call(call));
+
+    let (id, payload) = match room.recv() {
+        ClientMsg::Live { id, call } => (id, call),
+        other => panic!("a live frame was expected, got {other:?}"),
+    };
+    assert_eq!(LiveCall::decode(&payload).unwrap(), expected_call, "the envelope is carried untouched");
+    room.push(&ServerMsg::Live { id, answer: answer.encode().unwrap() });
+    assert_eq!(caller.join().unwrap().unwrap(), expected_answer);
+    assert_eq!(socket.events().len(), 0, "the envelope answer is not an event");
 }
 
 #[test]

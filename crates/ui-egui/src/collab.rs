@@ -7,8 +7,11 @@
 //! `session-state.status` carries. The socket and the host bridge are added on top; this module
 //! only fixes the seam and the words, so the front end never invents its own sync vocabulary.
 
-use cadcraft_collab_client::{Driver, Event, Participant, Presence, Role, Status};
+use std::collections::BTreeMap;
+
+use cadcraft_collab_client::{Driver, Event, LiveLink, LiveRoom, Participant, Presence, Role, RoomError, Status};
 use cadcraft_doc::Drawing;
+use craft_live::{CURSOR, DocumentId, Role as LiveRole, SessionId};
 use egui::{Color32, Sense, pos2, vec2};
 
 /// The word a build with the session seam enabled shows for a state, in the cabinet contract's
@@ -101,6 +104,47 @@ fn mutates(command: &str) -> bool {
         .is_some_and(|spec| spec.undoable)
 }
 
+/// The cabinet's two roles for the contract's three. `comment` cannot change a CADCraft drawing,
+/// so it is a viewer here, as the relay narrows it.
+fn adapter_role(role: LiveRole) -> Role {
+    match role {
+        LiveRole::Edit => Role::Editor,
+        LiveRole::Comment | LiveRole::View => Role::Viewer,
+    }
+}
+
+/// The status-bar word for a difference the tick could not send yet.
+fn waiting_word(waiting: cadcraft_collab_client::Waiting) -> &'static str {
+    match waiting {
+        cadcraft_collab_client::Waiting::Locked => "Another participant is editing the drawing.",
+        cadcraft_collab_client::Waiting::Tables => "Layer, style and layout changes wait for the next increment.",
+        cadcraft_collab_client::Waiting::Layers => "A new layer has to reach the session before its objects can.",
+    }
+}
+
+/// Rebuild the participants window from the relay's presence snapshot, decoding this app's
+/// place payload and leaving a peer's location empty when it published none.
+fn refresh_from_live(presence: &mut Presence, live: &LiveSession, now: u64) {
+    let mut rows: BTreeMap<String, Participant> = BTreeMap::new();
+    for entry in live.room.presence() {
+        let id = entry.peer.id.as_str().to_owned();
+        let row = rows.entry(id.clone()).or_insert_with(|| {
+            let mut participant = Participant::new(entry.peer.id.as_str(), entry.peer.id.as_str());
+            participant.name = entry.peer.display.clone();
+            participant.role = adapter_role(entry.peer.role);
+            participant
+        });
+        if entry.kind == CURSOR
+            && let Ok(place) = serde_json::from_slice::<Place>(&entry.payload)
+        {
+            row.space = place.space;
+            row.layer = place.layer;
+            row.cursor = place.cursor;
+        }
+    }
+    presence.replace(rows.into_values(), now);
+}
+
 fn hex_colour(colour: &str) -> Option<Color32> {
     let hex = colour.strip_prefix('#')?;
     if hex.len() != 6 {
@@ -110,10 +154,36 @@ fn hex_colour(colour: &str) -> Option<Color32> {
     Some(Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8))
 }
 
+/// Where this participant is, as presence reports it: the tab, the layer and the cursor.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+struct Place {
+    space: String,
+    layer: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cursor: Option<[f64; 2]>,
+}
+
+/// The app's live session over the contract: one room, one link and the place this window
+/// publishes. The room does the protocol; this only keeps what a resume repeats.
+struct LiveSession {
+    room: LiveRoom<Box<dyn LiveLink>>,
+    document: DocumentId,
+    actor: String,
+    /// The role the join requested; a resume repeats it and the relay stamps the real one again.
+    role: LiveRole,
+}
+
 /// The shared session as the front end holds it: off until the app enables it.
-#[derive(Debug)]
 pub struct Collab {
     driver: Option<Driver>,
+    /// The app's live session over `craft-live`, when the app started one.
+    live: Option<LiveSession>,
+    /// The live session's word, which wins over the transport-free driver's while it exists.
+    live_word: Option<SyncStatus>,
+    /// Why the live session last refused or stopped, for the status bar.
+    live_error: Option<String>,
+    /// The live link is gone or the relay forgot the session; the app dials again.
+    resume_needed: bool,
     /// Who else is in the session, as the host last reported them.
     presence: Presence,
     /// What the local participant may do, as the server stamps it from the credential.
@@ -126,17 +196,56 @@ impl Collab {
     /// The feature is off: no driver, no requests, no participants beyond the local one, and no
     /// session words beyond `offline`.
     pub fn disabled() -> Self {
-        Collab { driver: None, presence: Presence::default(), role: Role::Editor, open: false }
+        Collab {
+            driver: None,
+            live: None,
+            live_word: None,
+            live_error: None,
+            resume_needed: false,
+            presence: Presence::default(),
+            role: Role::Editor,
+            open: false,
+        }
     }
 
     /// The session is on: a replica of `drawing` at `version`, waiting for its first answer.
     pub fn start(drawing: Drawing, version: u64) -> Self {
-        Collab { driver: Some(Driver::connecting(drawing, version)), presence: Presence::default(), role: Role::Editor, open: false }
+        Collab { driver: Some(Driver::connecting(drawing, version)), ..Collab::disabled() }
+    }
+
+    /// Start the app's live session over a link the host dialled.
+    ///
+    /// The role is only the join's hint: the relay stamps the real one and this takes it. The
+    /// second value is the room's drawing when the join carried history the window should adopt.
+    pub fn start_live(
+        &mut self,
+        link: Box<dyn LiveLink>,
+        document: DocumentId,
+        actor: String,
+        role: LiveRole,
+        drawing: Drawing,
+        version: u64,
+    ) -> Result<Option<Drawing>, String> {
+        match LiveRoom::open(link, document.clone(), actor.clone(), role, drawing, version) {
+            Ok((room, adopted)) => {
+                self.role = adapter_role(room.role());
+                self.live = Some(LiveSession { room, document, actor, role });
+                self.live_word = Some(SyncStatus::Pending);
+                self.live_error = None;
+                self.resume_needed = false;
+                Ok(adopted)
+            }
+            Err(error) => {
+                self.live_word = Some(SyncStatus::Error);
+                self.live_error = Some(error.to_string());
+                Err(error.to_string())
+            }
+        }
     }
 
     /// Whether the app turned the session on.
     pub fn is_enabled(&self) -> bool {
-        self.driver.is_some()
+        self.driver.is_some() || self.live.is_some()
     }
 
     /// What this participant may do. The host sets it from the session credential; the engine
@@ -173,9 +282,135 @@ impl Collab {
         self.driver.as_mut()
     }
 
-    /// The sync word for the indicator.
+    /// The sync word for the indicator: the app's live session when there is one, the
+    /// transport-free driver otherwise.
     pub fn status(&self) -> SyncStatus {
-        SyncStatus::of(self.driver.as_ref().map(Driver::status))
+        self.live_word.unwrap_or_else(|| SyncStatus::of(self.driver.as_ref().map(Driver::status)))
+    }
+
+    /// Why the live session last refused or stopped, for the status bar.
+    pub fn live_error(&self) -> Option<&str> {
+        self.live_error.as_deref()
+    }
+
+    /// Whether the live link is gone and the app should dial again and resume.
+    pub fn live_link_down(&self) -> bool {
+        self.live.is_some() && self.resume_needed
+    }
+
+    /// The version the live replica shows.
+    pub fn live_version(&self) -> Option<u64> {
+        self.live.as_ref().map(|live| live.room.version())
+    }
+
+    /// The drawing the live replica shows, for a resume.
+    pub fn live_drawing(&self) -> Option<Drawing> {
+        self.live.as_ref().map(|live| live.room.drawing())
+    }
+
+    /// Whether the replica waits for a snapshot from the cabinet.
+    pub fn live_needs_snapshot(&self) -> bool {
+        self.live.as_ref().is_some_and(|live| live.room.needs_snapshot())
+    }
+
+    /// Publish the tab, the layer and (when known) the cursor, if the place changed.
+    pub fn publish_place(&mut self, space: &str, layer: &str, cursor: Option<[f64; 2]>) {
+        let Some(live) = &mut self.live else { return };
+        let payload = match serde_json::to_vec(&Place { space: space.to_owned(), layer: layer.to_owned(), cursor }) {
+            Ok(payload) => payload,
+            Err(error) => {
+                self.live_error = Some(format!("cannot encode presence: {error}"));
+                return;
+            }
+        };
+        match live.room.announce(CURSOR, payload) {
+            Ok(_) => self.live_error = None,
+            Err(error) => self.live_error = Some(error.to_string()),
+        }
+    }
+
+    /// One app beat: catch up, publish this window's place, feed the difference and take the
+    /// replica's answer. Returns the drawing the window should adopt.
+    pub fn pump(&mut self, drawing: &Drawing) -> Option<Drawing> {
+        let now = crate::now_ms().max(0.0) as u64;
+        let live = self.live.as_mut()?;
+        let outcome = live.room.tick(drawing);
+        match outcome {
+            Ok(tick) => {
+                let status = live.room.status();
+                self.live_word = Some(match status {
+                    Status::InSync if tick.waiting.is_none() => SyncStatus::Synced,
+                    Status::Error => SyncStatus::Error,
+                    Status::Offline => SyncStatus::Offline,
+                    _ => SyncStatus::Pending,
+                });
+                self.live_error = tick.waiting.map(|waiting| waiting_word(waiting).to_owned());
+                self.resume_needed = false;
+                refresh_from_live(&mut self.presence, live, now);
+                tick.applied
+            }
+            Err(error) => {
+                self.live_word = Some(match error {
+                    RoomError::Link(_) | RoomError::SessionGone => {
+                        self.resume_needed = true;
+                        SyncStatus::Offline
+                    }
+                    RoomError::Snapshot | RoomError::Contract(_) | RoomError::Diff(_) => SyncStatus::Error,
+                });
+                self.live_error = Some(error.to_string());
+                refresh_from_live(&mut self.presence, live, now);
+                None
+            }
+        }
+    }
+
+    /// Resume the live session over a freshly dialled link, under the session the relay minted.
+    pub fn resume_live(&mut self, link: Box<dyn LiveLink>) -> Result<Option<Drawing>, String> {
+        let Some(live) = &self.live else {
+            return Err("no live session is running".into());
+        };
+        let document = live.document.clone();
+        let actor = live.actor.clone();
+        let role = live.role;
+        let drawing = live.room.drawing();
+        let version = live.room.version();
+        let session = SessionId::new(live.room.session().as_str());
+        match LiveRoom::resume(link, document.clone(), actor.clone(), role, drawing, version, session) {
+            Ok((room, adopted)) => {
+                self.role = adapter_role(room.role());
+                self.live = Some(LiveSession { room, document, actor, role });
+                self.live_word = Some(SyncStatus::Pending);
+                self.live_error = None;
+                self.resume_needed = false;
+                Ok(adopted)
+            }
+            Err(error) => {
+                self.live_word = Some(SyncStatus::Offline);
+                self.live_error = Some(error.to_string());
+                self.resume_needed = true;
+                Err(error.to_string())
+            }
+        }
+    }
+
+    /// Replace the replica after the relay's journal no longer reaches it.
+    pub fn resync_live(&mut self, drawing: Drawing, version: u64) -> Result<Option<Drawing>, String> {
+        let Some(live) = &mut self.live else {
+            return Err("no live session is running".into());
+        };
+        match live.room.resync(drawing, version) {
+            Ok(adopted) => {
+                self.live_word = Some(SyncStatus::Pending);
+                self.live_error = None;
+                self.resume_needed = false;
+                Ok(adopted)
+            }
+            Err(error) => {
+                self.live_word = Some(SyncStatus::Error);
+                self.live_error = Some(error.to_string());
+                Err(error.to_string())
+            }
+        }
     }
 
     /// Whether the participants window is open.
@@ -204,9 +439,14 @@ impl Collab {
         self.driver.as_mut().map(|driver| driver.broadcast(version, changes))
     }
 
-    /// Turn the session off again; a queued request and the participants are dropped with it.
+    /// Turn the session off again; a queued request, the live link and the participants are
+    /// dropped with it.
     pub fn stop(&mut self) {
         self.driver = None;
+        self.live = None;
+        self.live_word = None;
+        self.live_error = None;
+        self.resume_needed = false;
         self.presence.clear();
     }
 
@@ -265,6 +505,7 @@ impl Collab {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cadcraft_collab_client::{LiveAnswer, LiveCall, LiveLinkError};
 
     #[test]
     fn the_feature_is_off_until_the_app_starts_a_session() {
@@ -336,6 +577,45 @@ mod tests {
         collab.publish(Participant::new("ann", "w1"), 0);
         assert_eq!(collab.participants(1_000).len(), 1);
         assert!(collab.participants(60_000).is_empty(), "presence expires without a leave message");
+    }
+
+    /// A link that cannot reach the relay fails even the join: the window stays usable and says
+    /// why, instead of pretending to be in a session.
+    #[test]
+    fn a_dead_link_reports_an_error_word() {
+        struct DeadLink;
+        impl LiveLink for DeadLink {
+            fn call(&mut self, _call: LiveCall) -> Result<LiveAnswer, LiveLinkError> {
+                Err(LiveLinkError("the relay did not answer".into()))
+            }
+        }
+
+        let mut collab = Collab::disabled();
+        let error = collab.start_live(Box::new(DeadLink), DocumentId::new("plan.dxf"), "ann".into(), LiveRole::Edit, Drawing::new_metric(), 0);
+        assert!(error.is_err());
+        assert_eq!(collab.status().word(), "error");
+        assert!(collab.live_error().is_some());
+        assert!(!collab.live_link_down(), "there is no room to resume");
+    }
+
+    /// The app's live word wins over the transport-free driver, and stopping forgets both.
+    #[test]
+    fn the_live_word_wins_and_stopping_returns_to_single_user() {
+        let mut collab = Collab::start(Drawing::new_metric(), 0);
+        assert_eq!(collab.status().word(), "pending");
+        collab.live_word = Some(SyncStatus::Synced);
+        assert_eq!(collab.status().word(), "synced");
+
+        collab.stop();
+        assert_eq!(collab.status().word(), "offline");
+        assert!(!collab.is_enabled());
+    }
+
+    #[test]
+    fn the_place_payload_round_trips_for_presence() {
+        let place = Place { space: "Sheet A".into(), layer: "Walls".into(), cursor: Some([1.0, 2.5]) };
+        let bytes = serde_json::to_vec(&place).expect("a place encodes");
+        assert_eq!(serde_json::from_slice::<Place>(&bytes).expect("a place decodes"), place);
     }
 
     #[test]

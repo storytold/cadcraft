@@ -125,6 +125,25 @@ impl DocState {
     pub(crate) fn expire_names(&mut self) {
         self.names_epoch = self.names_epoch.wrapping_add(1);
     }
+    /// Show the drawing a shared session's replica holds: the authoritative version replaced
+    /// what this window had.
+    ///
+    /// The records are another drawing's, so names given by AutoLISP end; the undo history
+    /// describes the copy that was on show and would take the drawing back to it, so it is
+    /// dropped rather than let an undo overwrite a peer's change. A layer or layout that only
+    /// the old drawing had is not followed: the drawing's own active tab decides.
+    pub fn adopt_live(&mut self, doc: Drawing) {
+        let before = std::mem::replace(&mut self.doc, Arc::new(doc));
+        self.expire_names();
+        self.undo.clear();
+        self.redo.clear();
+        self.undo_ctl = undoctl::UndoCtl::default();
+        self.selection.clear();
+        self.previous_selection.clear();
+        self.follow_layout(&before);
+        self.revision = self.revision.wrapping_add(1);
+    }
+
     /// Show `doc` again. It is a drawing this document already showed, so its handle seed can
     /// give the next object a handle a removed one had. Names of INSERT records end, as they do
     /// for Undo. The same drawing already on show is left as it is: nothing was given out again.
@@ -390,5 +409,38 @@ impl DocState {
             return;
         }
         let _ = self.store_view(v);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadcraft_doc::geom::Vec3;
+    use cadcraft_doc::{EntityKind, Point};
+
+    /// A peer's change replaces the drawing, ends the names and drops the history that would
+    /// take the window back over the peer's work.
+    #[test]
+    fn adopt_live_replaces_the_drawing_and_drops_the_old_history() {
+        let mut state = DocState::new(Drawing::new_metric(), "plan.dxf", None);
+        let old = state.doc.clone();
+        state.undo.push(Snapshot { label: "LINE".into(), doc: old.clone(), selection: Vec::new() });
+        state.redo.push(Snapshot { label: "MOVE".into(), doc: old.clone(), selection: Vec::new() });
+        state.selection.push(Handle(1));
+        state.previous_selection.push(Handle(2));
+        state.space = Space::Paper("Sheet".into());
+        state.revision = 5;
+        let names_before = state.names_epoch;
+
+        let mut live = Drawing::new_metric();
+        live.add(&Space::Model, Default::default(), EntityKind::Point(Point { p: Vec3::new(1.0, 0.0, 0.0), angle: 0.0 })).expect("a point");
+        state.adopt_live(live.clone());
+
+        assert_eq!(state.doc.space(&Space::Model), live.space(&Space::Model), "the replica's drawing is on show");
+        assert_eq!(state.revision, 6, "the change is a revision");
+        assert!(state.undo.is_empty() && state.redo.is_empty(), "history described the old drawing");
+        assert!(state.selection.is_empty() && state.previous_selection.is_empty(), "the old handles mean nothing");
+        assert_eq!(state.space, Space::Model, "the old drawing's tab is gone");
+        assert_ne!(state.names_epoch, names_before, "AutoLISP names ended with the old records");
     }
 }

@@ -20,13 +20,19 @@ use std::time::Duration;
 
 use cadcraft_collab::Change;
 
-use super::link::{Link, LinkError, LinkEvent};
+#[cfg(not(target_arch = "wasm32"))]
+use super::link::LinkError;
+use super::link::{Link, LinkEvent};
 use super::wire::{APP, ClientMsg, ServerMsg, Token, WireError};
 use super::{Inbox, Incoming, Transport, TransportError};
+use crate::live::{LiveAnswer, LiveCall, LiveLink, LiveLinkError};
 use crate::presence::Role;
 
 /// How long the socket thread waits before polling the link and the outbox again.
 const POLL_WAIT: Duration = Duration::from_millis(5);
+/// How long a [`LiveSocket`] waits for the answer to one contract call. A closed link or an
+/// expired wait is an error the caller retries with a fresh socket.
+const LIVE_WAIT: Duration = Duration::from_secs(5);
 
 /// Who the socket claims to be and which version its replica shows.
 ///
@@ -126,10 +132,28 @@ impl Events {
     }
 }
 
-fn lock(events: &Mutex<VecDeque<SocketEvent>>) -> std::sync::MutexGuard<'_, VecDeque<SocketEvent>> {
+fn lock<T>(events: &Mutex<VecDeque<T>>) -> std::sync::MutexGuard<'_, VecDeque<T>> {
     // A panic while an event was being pushed must not lose the events already queued and must
     // not turn a closed link into a second panic: the queue is consistent when the lock drops.
     events.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Contract answers that arrived on the socket and were not taken yet. One reader (the
+/// [`LiveSocket`]) owns them; the socket thread only pushes.
+#[derive(Clone, Debug, Default)]
+struct LiveAnswers(Arc<Mutex<VecDeque<(String, Vec<u8>)>>>);
+
+impl LiveAnswers {
+    fn push(&self, id: String, answer: Vec<u8>) {
+        lock(&self.0).push_back((id, answer));
+    }
+
+    /// The answer to `id`, if it has arrived; other ids stay queued for their callers.
+    fn take(&self, id: &str) -> Option<Vec<u8>> {
+        let mut answers = lock(&self.0);
+        let index = answers.iter().position(|(answered, _)| answered == id)?;
+        answers.remove(index).map(|(_, answer)| answer)
+    }
 }
 
 /// A [`Transport`] over a socket: the client's end of the wire.
@@ -140,6 +164,7 @@ fn lock(events: &Mutex<VecDeque<SocketEvent>>) -> std::sync::MutexGuard<'_, VecD
 pub struct Socket {
     outgoing: Option<mpsc::Sender<ClientMsg>>,
     inbox: Inbox,
+    live: LiveAnswers,
     events: Events,
     closed: Arc<AtomicBool>,
 }
@@ -156,14 +181,15 @@ impl Socket {
     pub fn over<L: Link>(link: L, auth: Auth) -> Self {
         let (outgoing, requests) = mpsc::channel();
         let inbox = Inbox::new();
+        let live = LiveAnswers::default();
         let events = Events::new();
         let closed = Arc::new(AtomicBool::new(false));
-        let worker = Worker { link, auth, inbox: inbox.clone(), events: events.clone(), closed: closed.clone() };
+        let worker = Worker { link, auth, inbox: inbox.clone(), live: live.clone(), events: events.clone(), closed: closed.clone() };
         // A failed spawn leaves the receiver dropped, so every send reports a closed link and the
         // session keeps the outbox: the failure is visible, not silent.
         let spawned = thread::Builder::new().name("cadcraft-collab-socket".into()).spawn(move || worker.run(requests));
         std::mem::drop(spawned);
-        Socket { outgoing: Some(outgoing), inbox, events, closed }
+        Socket { outgoing: Some(outgoing), inbox, live, events, closed }
     }
 
     /// Dial `ws://host[:port]/path` and start the socket thread. On wasm32 the browser host owns
@@ -176,6 +202,78 @@ impl Socket {
     /// The event queue, to keep before the socket moves into a session.
     pub fn events(&self) -> Events {
         self.events.clone()
+    }
+
+    /// The contract seam over this socket: one `craft-live` envelope call at a time, in order,
+    /// with the auth frame and the socket thread shared with the request seam.
+    ///
+    /// The caller keeps the returned link; dropping the `Socket` is safe while the link lives,
+    /// because the link holds the outbox. A closed socket makes the next call fail, and the
+    /// caller dials a new one.
+    pub fn live_link(&self) -> LiveSocket {
+        LiveSocket { outgoing: self.outgoing.clone(), answers: self.live.clone(), events: self.events.clone(), closed: self.closed.clone(), next: 0 }
+    }
+}
+
+/// The `craft-live` envelope over a socket: a synchronous call for a synchronous contract.
+///
+/// Every call is one `ClientMsg::Live` carrying `LiveCall::encode`, answered by one
+/// `ServerMsg::Live` with the id it completes and `LiveAnswer::encode`. The host decides how the
+/// frame reaches the relay; this link only pairs the call and its answer, and never resends: the
+/// contract's join and resume are the retry path.
+#[derive(Debug)]
+pub struct LiveSocket {
+    outgoing: Option<mpsc::Sender<ClientMsg>>,
+    answers: LiveAnswers,
+    events: Events,
+    closed: Arc<AtomicBool>,
+    next: u64,
+}
+
+impl LiveSocket {
+    /// Dial `ws://host[:port]/path` and present `auth`. The auth frame is the first one the room
+    /// sees, exactly as on the request seam.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn connect(url: &str, auth: Auth) -> Result<Self, LinkError> {
+        Ok(Socket::connect(url, auth)?.live_link())
+    }
+
+    /// The socket's events, for the status bar and a reconnect decision.
+    pub fn events(&self) -> Events {
+        self.events.clone()
+    }
+
+    /// Whether the socket thread stopped.
+    pub fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+}
+
+impl LiveLink for LiveSocket {
+    fn call(&mut self, call: LiveCall) -> Result<LiveAnswer, LiveLinkError> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(LiveLinkError("the socket is closed".into()));
+        }
+        let Some(outgoing) = &self.outgoing else {
+            return Err(LiveLinkError("the socket is closed".into()));
+        };
+        let id = format!("live-{}", self.next);
+        self.next = self.next.saturating_add(1);
+        let bytes = call.encode().map_err(|error| LiveLinkError(format!("cannot encode the call: {error}")))?;
+        outgoing.send(ClientMsg::Live { id: id.clone(), call: bytes }).map_err(|_| LiveLinkError("the socket is closed".into()))?;
+        let deadline = std::time::Instant::now() + LIVE_WAIT;
+        loop {
+            if let Some(answer) = self.answers.take(&id) {
+                return LiveAnswer::decode(&answer).map_err(|error| LiveLinkError(format!("cannot decode the answer: {error}")));
+            }
+            if self.closed.load(Ordering::SeqCst) {
+                return Err(LiveLinkError("the socket closed before the answer".into()));
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(LiveLinkError("the relay did not answer the call".into()));
+            }
+            thread::sleep(POLL_WAIT);
+        }
     }
 }
 
@@ -202,6 +300,7 @@ struct Worker<L: Link> {
     link: L,
     auth: Auth,
     inbox: Inbox,
+    live: LiveAnswers,
     events: Events,
     /// Set before the close event is queued, so a send observes the close even if the thread has
     /// not returned yet: no request is queued behind a link the session already knows is gone.
@@ -282,6 +381,7 @@ impl<L: Link> Worker<L> {
             ServerMsg::Welcome { actor, session_id, role, app: _, version, expires_at } => {
                 self.events.push(SocketEvent::Welcome { actor, session_id, role, version, expires_at });
             }
+            ServerMsg::Live { id, answer } => self.live.push(id, answer),
             ServerMsg::Pong { ts } => self.events.push(SocketEvent::Pong { ts }),
             ServerMsg::Error { code, message, retryable } => self.events.push(SocketEvent::Error { code, message, retryable }),
             ServerMsg::Close { reason, retryable } => return Ok(Some((reason, retryable))),

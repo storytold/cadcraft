@@ -27,8 +27,8 @@ use std::sync::{Mutex, MutexGuard};
 use cadcraft_collab::Change;
 use cadcraft_doc::Drawing;
 use craft_live::{
-    Body, DocumentId, Entry, Frame, Join, JoinRequest, Joined, Lock, Peer, PeerId, RelayId, ReplicaId, Role, Scope, Sequence, Session, SessionError,
-    SessionId,
+    Body, DocumentId, Entry, Frame, Join, JoinRequest, Joined, Lock, Peer, PeerId, PeerPresence, Presence, PresenceError, RelayId, ReplicaId, Role,
+    Scope, Sequence, Session, SessionError, SessionId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -189,6 +189,30 @@ impl From<Peer> for LivePeer {
 impl From<LivePeer> for Peer {
     fn from(peer: LivePeer) -> Self {
         Peer { id: PeerId::new(peer.id), display: peer.display, role: peer.role.into(), at: peer.at }
+    }
+}
+
+/// One peer's latest ephemeral value on the wire. Presence never enters the sequence, the journal
+/// or a snapshot: the relay keeps one value per peer and kind and nothing else.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LivePresence {
+    /// Who the value belongs to.
+    pub peer: LivePeer,
+    /// The kind the app chose (the contract's `cursor`, `selection`, `camera`, or its own).
+    pub kind: String,
+    /// The app's bytes, untouched by the relay.
+    pub payload: Vec<u8>,
+}
+
+impl From<PeerPresence> for LivePresence {
+    fn from(presence: PeerPresence) -> Self {
+        LivePresence { peer: presence.peer.into(), kind: presence.kind, payload: presence.payload }
+    }
+}
+
+impl From<LivePresence> for PeerPresence {
+    fn from(presence: LivePresence) -> Self {
+        PeerPresence { peer: presence.peer.into(), kind: presence.kind, payload: presence.payload }
     }
 }
 
@@ -357,6 +381,29 @@ pub enum LiveCall {
         /// The session.
         session: String,
     },
+    /// Replace this peer's ephemeral value for one kind.
+    Publish {
+        /// The document.
+        document: String,
+        /// The session.
+        session: String,
+        /// The kind the app chose.
+        kind: String,
+        /// The app's bytes, untouched by the relay.
+        payload: Vec<u8>,
+    },
+    /// Everyone's latest ephemeral values.
+    Presence {
+        /// The document.
+        document: String,
+    },
+    /// Drop this peer's ephemeral values; the session and the sequence stay.
+    LeavePresence {
+        /// The document.
+        document: String,
+        /// The session.
+        session: String,
+    },
 }
 
 impl LiveCall {
@@ -408,6 +455,11 @@ pub enum LiveAnswer {
         /// Its durable position.
         sequence: u64,
     },
+    /// Everyone's latest ephemeral values, oldest peer first as the relay reports them.
+    Presence {
+        /// One value per peer and kind.
+        peers: Vec<LivePresence>,
+    },
     /// The call did not need an answer payload.
     Done,
     /// The relay refused the call.
@@ -444,6 +496,14 @@ pub trait LiveLink {
     fn call(&mut self, call: LiveCall) -> Result<LiveAnswer, LiveLinkError>;
 }
 
+/// A boxed link is a link, so an app can hand its own transport to a session that does not name
+/// it (a socket on the desktop, the browser's link on the web).
+impl LiveLink for Box<dyn LiveLink> {
+    fn call(&mut self, call: LiveCall) -> Result<LiveAnswer, LiveLinkError> {
+        (**self).call(call)
+    }
+}
+
 /// A participant's half of the live session: the contract's calls and the replica under them.
 ///
 /// Joining admits the session and applies the relay's tail to the replica; submitting returns the
@@ -465,6 +525,10 @@ struct State<L> {
     role: Role,
     /// The replica could not be caught up from the tail; only a snapshot repairs it.
     needs_snapshot: bool,
+    /// Why the last call could not reach the relay, when it could not. The contract's
+    /// [`SessionError`] has no word for a dead link, so the app reads this to decide to
+    /// reconnect instead of treating the refusal as the relay's.
+    link_error: Option<String>,
 }
 
 impl<L: LiveLink> LiveClient<L> {
@@ -492,6 +556,7 @@ impl<L: LiveLink> LiveClient<L> {
                 display: String::new(),
                 role: Role::View,
                 needs_snapshot: false,
+                link_error: None,
             }),
         }
     }
@@ -525,6 +590,11 @@ impl<L: LiveLink> LiveClient<L> {
     pub fn needs_snapshot(&self) -> bool {
         let state = self.lock();
         state.needs_snapshot || state.driver.needs_snapshot()
+    }
+
+    /// Why the last call could not reach the relay, until a call answers again.
+    pub fn link_error(&self) -> Option<String> {
+        self.lock().link_error.clone()
     }
 
     /// Replace the replica after a gap; the caller joins again from `version`.
@@ -653,6 +723,67 @@ impl<L: LiveLink> Session for LiveClient<L> {
     }
 }
 
+/// Presence over the same envelope: ephemeral values published and read for the admitted session.
+///
+/// A link failure or a wrong document has no word of its own in [`PresenceError`], so it is
+/// reported as `Absent`: the caller reconnects and tries again, exactly as for a missing relay.
+impl<L: LiveLink> Presence for LiveClient<L> {
+    fn publish(&self, document: &DocumentId, session: &SessionId, kind: &str, payload: Vec<u8>) -> Result<(), PresenceError> {
+        let mut state = self.lock();
+        if state.same_document(document).is_err() {
+            return Err(PresenceError::Absent);
+        }
+        if state.admit(session).is_err() {
+            return Err(PresenceError::UnknownSession);
+        }
+        let call = LiveCall::Publish { document: document.as_str().to_owned(), session: session.as_str().to_owned(), kind: kind.to_owned(), payload };
+        match state.call(call) {
+            Ok(LiveAnswer::Done) => Ok(()),
+            Ok(LiveAnswer::Refused { error }) => Err(presence_error(error)),
+            Ok(_) => Err(PresenceError::UnknownSession),
+            Err(_) => Err(PresenceError::Absent),
+        }
+    }
+
+    fn snapshot(&self, document: &DocumentId) -> Result<Vec<PeerPresence>, PresenceError> {
+        let mut state = self.lock();
+        if state.same_document(document).is_err() {
+            return Err(PresenceError::Absent);
+        }
+        match state.call(LiveCall::Presence { document: document.as_str().to_owned() }) {
+            Ok(LiveAnswer::Presence { peers }) => Ok(peers.into_iter().map(PeerPresence::from).collect()),
+            Ok(LiveAnswer::Refused { error }) => Err(presence_error(error)),
+            Ok(_) => Err(PresenceError::UnknownSession),
+            Err(_) => Err(PresenceError::Absent),
+        }
+    }
+
+    fn leave(&self, document: &DocumentId, session: &SessionId) -> Result<(), PresenceError> {
+        let mut state = self.lock();
+        if state.same_document(document).is_err() {
+            return Err(PresenceError::Absent);
+        }
+        if state.admit(session).is_err() {
+            return Err(PresenceError::UnknownSession);
+        }
+        let call = LiveCall::LeavePresence { document: document.as_str().to_owned(), session: session.as_str().to_owned() };
+        match state.call(call) {
+            Ok(LiveAnswer::Done) => Ok(()),
+            Ok(LiveAnswer::Refused { error }) => Err(presence_error(error)),
+            Ok(_) => Err(PresenceError::UnknownSession),
+            Err(_) => Err(PresenceError::Absent),
+        }
+    }
+}
+
+/// The contract's presence errors carry no reason beyond "absent" and "unknown session".
+fn presence_error(error: LiveError) -> PresenceError {
+    match error {
+        LiveError::Absent => PresenceError::Absent,
+        _ => PresenceError::UnknownSession,
+    }
+}
+
 impl<L: LiveLink> State<L> {
     fn same_document(&self, document: &DocumentId) -> Result<(), SessionError> {
         if &self.document == document {
@@ -670,7 +801,18 @@ impl<L: LiveLink> State<L> {
     }
 
     fn call(&mut self, call: LiveCall) -> Result<LiveAnswer, SessionError> {
-        self.link.call(call).map_err(|error| SessionError::Invalid(format!("the host link: {error}")))
+        match self.link.call(call) {
+            Ok(answer) => {
+                self.link_error = None;
+                Ok(answer)
+            }
+            // `Absent` is the contract's word for "no live backend is connected"; the reason
+            // stays here for the app, which reconnects instead of reporting a relay refusal.
+            Err(error) => {
+                self.link_error = Some(error.to_string());
+                Err(SessionError::Absent)
+            }
+        }
     }
 
     /// Turn a join answer into the contract's value, holding a refusal to the caller.

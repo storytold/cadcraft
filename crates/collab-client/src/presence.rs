@@ -132,6 +132,15 @@ impl Presence {
         self.entries.insert(key, Entry { participant, at: now_ms }).map(|entry| entry.participant)
     }
 
+    /// Replace the whole table with one answer, for a session that reports presence as a
+    /// snapshot: a window the snapshot leaves out is gone now, not after the time to live.
+    pub fn replace(&mut self, participants: impl IntoIterator<Item = Participant>, now_ms: u64) {
+        self.entries.clear();
+        for participant in participants {
+            self.publish(participant, now_ms);
+        }
+    }
+
     /// A window left on purpose; an expired one is dropped by [`Presence::expire`] instead.
     pub fn remove(&mut self, actor: &str, window: &str) -> Option<Participant> {
         self.entries.remove(&(actor.to_owned(), window.to_owned())).map(|entry| entry.participant)

@@ -10,7 +10,7 @@ rust-version = "1.95"
 default = []
 # The shared-session seam (RFC-0020): compiles the client driver and the sync indicator into the
 # front end. Off by default; the app's own `collab` feature forwards to it.
-collab = ["dep:cadcraft-collab-client"]
+collab = ["dep:cadcraft-collab-client", "dep:craft-live"]
 
 [lints]
 workspace = true
@@ -25,6 +25,7 @@ cadcraft-geom = { workspace = true }
 cadcraft-color = { workspace = true }
 cadcraft-doc = { workspace = true }
 cadcraft-collab-client = { workspace = true, optional = true }
+craft-live = { workspace = true, optional = true }
 cadcraft-render = { workspace = true }
 cadcraft-engine = { workspace = true }
 cadcraft-io = { workspace = true }

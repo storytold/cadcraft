@@ -1255,6 +1255,116 @@ impl CadApp {
             request_paint_while_hidden(ctx);
         }
         capture::request_hidden_paint(self, ctx);
+        #[cfg(feature = "collab")]
+        self.live_tick(ctx);
+    }
+
+    /// Join the app's live room: the window's drawing becomes the replica and the relay's
+    /// history, when the join carried one, replaces it. A failed join leaves the editor usable
+    /// and the word says why.
+    #[cfg(feature = "collab")]
+    pub fn start_live(
+        &mut self,
+        link: Box<dyn cadcraft_collab_client::LiveLink>,
+        document: craft_live::DocumentId,
+        actor: String,
+        role: craft_live::Role,
+    ) -> Result<(), String> {
+        let Some(doc) = self.session.docs.get(self.session.active) else {
+            return Err("no drawing is open".to_owned());
+        };
+        let drawing = (*doc.doc).clone();
+        let adopted = self.collab.start_live(link, document, actor, role, drawing, 0)?;
+        if let Some(drawing) = adopted {
+            self.adopt_live_drawing(drawing);
+        }
+        Ok(())
+    }
+
+    /// Dial a fresh link and resume the room under the session the relay minted.
+    #[cfg(feature = "collab")]
+    pub fn resume_live(&mut self, link: Box<dyn cadcraft_collab_client::LiveLink>) -> Result<(), String> {
+        let adopted = self.collab.resume_live(link)?;
+        if let Some(drawing) = adopted {
+            self.adopt_live_drawing(drawing);
+        }
+        Ok(())
+    }
+
+    /// Replace the replica from a cabinet snapshot and rejoin the session.
+    #[cfg(feature = "collab")]
+    pub fn resync_live(&mut self, drawing: cadcraft_doc::Drawing, version: u64) -> Result<(), String> {
+        let adopted = self.collab.resync_live(drawing, version)?;
+        if let Some(drawing) = adopted {
+            self.adopt_live_drawing(drawing);
+        }
+        Ok(())
+    }
+
+    /// Whether the replica waits for a snapshot from the cabinet.
+    #[cfg(feature = "collab")]
+    pub fn live_needs_snapshot(&self) -> bool {
+        self.collab.live_needs_snapshot()
+    }
+
+    /// Whether the live link is gone and the app should dial again and resume.
+    #[cfg(feature = "collab")]
+    pub fn live_link_down(&self) -> bool {
+        self.collab.live_link_down()
+    }
+
+    /// Whether a live room is joined right now.
+    #[cfg(feature = "collab")]
+    pub fn live_running(&self) -> bool {
+        self.collab.is_enabled()
+    }
+
+    /// Why the shared session last stopped, for the status bar.
+    #[cfg(feature = "collab")]
+    pub fn live_error(&self) -> Option<&str> {
+        self.collab.live_error()
+    }
+
+    /// The version the live replica shows.
+    #[cfg(feature = "collab")]
+    pub fn live_version(&self) -> Option<u64> {
+        self.collab.live_version()
+    }
+
+    /// The drawing the live replica shows, for a snapshot written from it.
+    #[cfg(feature = "collab")]
+    pub fn live_drawing(&self) -> Option<cadcraft_doc::Drawing> {
+        self.collab.live_drawing()
+    }
+
+    /// One shared-session beat inside `logic`: publish this window's place, pump the room and
+    /// adopt the replica's drawing when it moved. Runs once per frame, like autosave.
+    #[cfg(feature = "collab")]
+    fn live_tick(&mut self, ctx: &egui::Context) {
+        if !self.collab.is_enabled() {
+            return;
+        }
+        let Some((space, layer, drawing)) = self.session.docs.get(self.session.active).map(|doc| {
+            let space = doc.space.tab_name().to_owned();
+            let layer = doc.doc.header.str("CLAYER", "0").to_owned();
+            (space, layer, (*doc.doc).clone())
+        }) else {
+            return;
+        };
+        self.collab.publish_place(&space, &layer, None);
+        if let Some(applied) = self.collab.pump(&drawing) {
+            self.adopt_live_drawing(applied);
+        }
+        // A peer's change has to arrive without a keystroke of ours.
+        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+
+    /// Show the replica's drawing in the active tab; the history is dropped with the old copy.
+    #[cfg(feature = "collab")]
+    fn adopt_live_drawing(&mut self, drawing: cadcraft_doc::Drawing) {
+        if let Some(doc) = self.session.docs.get_mut(self.session.active) {
+            doc.adopt_live(drawing);
+        }
     }
 
     /// Queue keys typed in a floating panel's own OS window (craft-ui's

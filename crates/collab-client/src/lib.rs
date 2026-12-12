@@ -57,18 +57,20 @@
 mod driver;
 mod live;
 mod presence;
+mod room;
 mod session;
 mod transport;
 
 pub use cadcraft_collab::{Change, CollabError};
 pub use driver::{Driver, DriverError, Event, Status};
 pub use live::{
-    FrameError, LiveAnswer, LiveBody, LiveCall, LiveClient, LiveEntry, LiveError, LiveJoin, LiveLink, LiveLinkError, LiveLock, LivePeer, LiveRole,
-    changes_in_tail, changes_of,
+    FrameError, LiveAnswer, LiveBody, LiveCall, LiveClient, LiveEntry, LiveError, LiveJoin, LiveLink, LiveLinkError, LiveLock, LivePeer,
+    LivePresence, LiveRole, changes_in_tail, changes_of,
 };
 pub use presence::{Participant, Presence, Role};
+pub use room::{DRAWING_SCOPE, LOCK_TTL_MS, LiveRoom, RoomError, Tick, Waiting};
 pub use session::{Outcome, Session};
 pub use transport::{
     APP, Auth, AuthError, Authenticator, Channel, Claims, ClientMsg, Events, HostBridge, HostLink, Inbox, Incoming, Link, LinkError, LinkEvent,
-    Loopback, Outgoing, ServerMsg, Socket, SocketEvent, Token, Transport, TransportError, WireError,
+    LiveSocket, Loopback, Outgoing, ServerMsg, Socket, SocketEvent, Token, Transport, TransportError, WireError,
 };
