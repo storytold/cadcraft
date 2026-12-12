@@ -25,7 +25,8 @@ use craft_pdf::write::{self, Metadata, WriteError, Writer};
 use kr::action::LinkAction;
 use kr::annotation::{Annotation, LinkAnnotation, Target};
 use kr::error::KrillaError;
-use kr::geom::{Path, PathBuilder, Point, Rect, Transform};
+use kr::geom::{Path, PathBuilder, Point, Rect, Size, Transform};
+use kr::image::Image as KrillaImage;
 use kr::num::NormalizedF32;
 use kr::optional_content::OcgId;
 use kr::page::{PageLabel, PageSettings};
@@ -478,6 +479,7 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
         let mut writer = Writer::new(settings, metadata);
         let mut fonts = fonts::Fonts::new(!text_as_geometry);
         let mut groups = Groups::default();
+        let mut images: std::collections::HashMap<(usize, u32, u32), KrillaImage> = std::collections::HashMap::new();
         // Link annotations of the whole file: each page keeps its own copy of the targets, so the
         // pages times the links must not multiply without a bound.
         let mut annotations_left = MAX_FILE_ANNOTATIONS;
@@ -492,7 +494,7 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
             let doc = writer.document_mut();
             // Groups are added to the document, so they must exist before the page starts.
             groups.add(doc, d, &page.layers);
-            write_page(doc, &page, &groups, &mut fonts)?;
+            write_page(doc, &page, &groups, &mut fonts, &mut images)?;
             undashed = undashed.saturating_add(page.list.undashed);
         }
         if items.len() == 1 && !groups.ids.is_empty() {
@@ -619,7 +621,15 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let mut list = list;
     cadcraft_render::pen::apply(&mut list, map.s * unit_mm);
     let media = sheet.size * k;
-    let clip_pt = if placed { Bounds2::new(sheet.printable.min * k, sheet.printable.max * k) } else { Bounds2::new(Vec2::ZERO, media) };
+    let clip_pt = match window {
+        // A window plot shows only what lies inside the window (#3087), not the rest of the sheet.
+        Some(w) => {
+            let c = plot_area(&sheet.printable, Some((&w, map.from, map.s, map.to)));
+            Bounds2::new(c.min * k, c.max * k)
+        }
+        None if placed => Bounds2::new(sheet.printable.min * k, sheet.printable.max * k),
+        None => Bounds2::new(Vec2::ZERO, media),
+    };
     // The layers drawn on, in order of first use.
     let mut layers: Vec<u32> = Vec::new();
     if o.layers {
@@ -632,6 +642,22 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     }
     let links = links(&list, &map, &clip_pt, links_to);
     Ok(SheetPage { media, list, map, clip_pt, layers, links, label: sheet_name(space) })
+}
+
+/// The area a placed plot shows, in paper units: the printable area, cut to the plot window when
+/// there is one (`window`, then the mapping `p' = (p - from) * s + to`). A window plot is clipped
+/// to the window, so what lies outside it never reaches the sheet even when the window's shape
+/// leaves paper to spare (#3087). A window placed off the printable area gives an empty area.
+pub(crate) fn plot_area(printable: &Bounds2, window: Option<(&Bounds2, Vec2, f64, Vec2)>) -> Bounds2 {
+    let Some((w, from, s, to)) = window else { return *printable };
+    let (a, b) = ((w.min - from) * s + to, (w.max - from) * s + to);
+    let min = a.min(b).max(printable.min);
+    let max = a.max(b).min(printable.max);
+    // Not finite, or no overlap: an empty area at the printable corner (draws nothing).
+    if !(min.is_finite() && max.is_finite()) {
+        return Bounds2 { min: printable.min, max: printable.min };
+    }
+    Bounds2 { min, max: max.max(min) }
 }
 
 /// Source and destination origins for the shared model-space PDF/PNG placement behavior.
@@ -777,7 +803,13 @@ fn circle_path(x: f32, y: f32, r: f32) -> Option<Path> {
 }
 
 /// Write one sheet as a page: its size, label, link annotations and marks.
-fn write_page(doc: &mut kr::Document, p: &SheetPage, groups: &Groups, fonts: &mut fonts::Fonts) -> std::result::Result<(), Failure> {
+fn write_page(
+    doc: &mut kr::Document,
+    p: &SheetPage,
+    groups: &Groups,
+    fonts: &mut fonts::Fonts,
+    images: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>,
+) -> std::result::Result<(), Failure> {
     let (w, h) = (p.media.x as f32, p.media.y as f32);
     let label = PageLabel::new(None, Some(p.label.chars().take(MAX_TEXT).collect()), None);
     let settings = PageSettings::from_wh(w, h).ok_or_else(|| IoError::Format("the sheet has no area".into()))?.with_page_label(label);
@@ -796,7 +828,7 @@ fn write_page(doc: &mut kr::Document, p: &SheetPage, groups: &Groups, fonts: &mu
     let mut drawn = Ok(());
     if let Some(clip) = rect_path(p.clip_pt.min, p.clip_pt.max) {
         surface.push_clip_path(&clip, &FillRule::NonZero);
-        drawn = marks(&mut surface, p, groups, fonts);
+        drawn = marks(&mut surface, p, groups, fonts, images);
         surface.pop();
     }
     surface.pop();
@@ -812,6 +844,123 @@ struct StrokeStyle {
     rgb: Rgb,
     width: f32,
     transparency: u8,
+}
+
+/// Encode a raster as PNG so the PDF preserves exact `(width, height)` in `IHDR` (avoiding
+/// `KrillaImage::from_rgba8`'s dimension-blind pixel hash) and omits `/SMask` for opaque images.
+fn encode_png(r: &cadcraft_doc::Raster) -> Option<Vec<u8>> {
+    use craft_image_codecs::{ChannelLayout, EncodeOptions, Image as CodecImage, PngRows};
+    let (w, h) = (r.width(), r.height());
+    let stride = usize::try_from(w).ok()?.checked_mul(4).filter(|n| *n > 0)?;
+    let expected = stride.checked_mul(usize::try_from(h).ok()?)?;
+    if h == 0 || r.rgba().len() != expected {
+        return None;
+    }
+    let opaque = r.opaque();
+    let layout = if opaque { ChannelLayout::Rgb } else { ChannelLayout::Rgba };
+    let mut rows = r.rgba().chunks_exact(stride);
+    let make_row = |rgba_row: &[u8]| -> Option<CodecImage> {
+        let bytes = if opaque {
+            let mut rgb = Vec::with_capacity(usize::try_from(w).ok()?.checked_mul(3)?);
+            for px in rgba_row.as_chunks::<4>().0 {
+                rgb.extend_from_slice(&px[..3]);
+            }
+            rgb
+        } else {
+            rgba_row.to_vec()
+        };
+        CodecImage::from_u8(w, 1, layout, bytes).ok()
+    };
+    let first = make_row(rows.next()?)?;
+    let mut out = Vec::new();
+    let mut encoder = PngRows::new(&mut out, &first, h, &EncodeOptions::default()).ok()?;
+    encoder.push(&first).ok()?;
+    for row in rows {
+        encoder.push(&make_row(row)?).ok()?;
+    }
+    encoder.finish().ok()?;
+    Some(out)
+}
+
+fn krilla_image(r: &std::sync::Arc<cadcraft_doc::Raster>, cache: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>) -> KrillaImage {
+    let key = (std::sync::Arc::as_ptr(r) as usize, r.width(), r.height());
+    if let Some(existing) = cache.get(&key) {
+        return existing.clone();
+    }
+    let img = if let Some(png) = encode_png(r)
+        && let Ok(kimg) = KrillaImage::from_png(png.into(), true)
+    {
+        kimg
+    } else {
+        KrillaImage::from_rgba8(r.rgba().to_vec(), r.width(), r.height())
+    };
+    cache.insert(key, img.clone());
+    img
+}
+
+/// Draw a raster image onto the Y-up PDF surface, respecting its world-to-page transform,
+/// clip outlines and fade/transparency.
+fn draw_raster_image(
+    s: &mut Surface<'_>,
+    p: &SheetPage,
+    img: &cadcraft_render::DImage,
+    t: u8,
+    cache: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>,
+) {
+    let (w, h) = (img.raster.width(), img.raster.height());
+    if w == 0 || h == 0 {
+        return;
+    }
+    let Some(size) = Size::from_wh(w as f32, h as f32) else { return };
+    let scale = p.map.s * p.map.k;
+    let Some((ox, oy)) = coord(p.map.pt(img.origin)) else { return };
+    let Some((rx, ry)) = coord(img.right * scale) else { return };
+    let Some((dx, dy)) = coord(img.down * scale) else { return };
+    let det = rx * dy - ry * dx;
+    if !det.is_finite() || det == 0.0 {
+        return;
+    }
+    let mut clip_paths = Vec::with_capacity(img.clips.len());
+    for outline in &img.clips {
+        let mut pb = PathBuilder::new();
+        let mut count = 0usize;
+        for &q in outline {
+            let Some((x, y)) = coord(p.map.pt(q)) else { return };
+            if count == 0 {
+                pb.move_to(x, y);
+            } else {
+                pb.line_to(x, y);
+            }
+            count += 1;
+        }
+        if count < 3 {
+            return;
+        }
+        pb.close();
+        let Some(path) = pb.finish() else { return };
+        clip_paths.push(path);
+    }
+    let k_img = krilla_image(&img.raster, cache);
+    let clips_pushed = clip_paths.len();
+    for path in &clip_paths {
+        s.push_clip_path(path, &FillRule::EvenOdd);
+    }
+    s.push_transform(&Transform::from_row(rx, ry, dx, dy, ox, oy));
+    let op = opacity(t).get() * (1.0 - f32::from(img.fade.min(100)) / 100.0);
+    let pushed_opacity = if op < 1.0 {
+        s.push_opacity(NormalizedF32::new(op.max(0.0)).unwrap_or(NormalizedF32::ONE));
+        true
+    } else {
+        false
+    };
+    s.draw_image(k_img, size);
+    if pushed_opacity {
+        s.pop();
+    }
+    s.pop();
+    for _ in 0..clips_pushed {
+        s.pop();
+    }
 }
 
 /// Opacity of a transparency in percent.
@@ -873,7 +1022,13 @@ fn krilla_failure(e: KrillaError) -> Failure {
 /// Primitives that stand for a glyph in an embeddable font (see [`fonts::Fonts`]) are written
 /// as text instead: the glyph at font size 1 under its glyph matrix (the matrix axes are one
 /// em).
-fn marks(s: &mut Surface<'_>, p: &SheetPage, groups: &Groups, fonts: &mut fonts::Fonts) -> std::result::Result<(), Failure> {
+fn marks(
+    s: &mut Surface<'_>,
+    p: &SheetPage,
+    groups: &Groups,
+    fonts: &mut fonts::Fonts,
+    images: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>,
+) -> std::result::Result<(), Failure> {
     let list = &p.list;
     let texts = fonts::texts(list);
     let white = Rgb(255, 255, 255);
@@ -905,13 +1060,17 @@ fn marks(s: &mut Surface<'_>, p: &SheetPage, groups: &Groups, fonts: &mut fonts:
                 let text_font =
                     u32::try_from(i).ok().and_then(|i| texts.get(&i).copied()).and_then(|text| fonts.font(&text.glyph.face).map(|font| (text, font)));
                 match text_font {
-                    Some((text, font)) => glyph(s, font, text, &p.map, m.rgb, m.t),
+                    Some((text, font)) => glyph(s, font, text, &p.map, &p.clip_pt, m.rgb, m.t),
                     None => fill_tris(s, p, raw, m.rgb, m.t),
                 }
             }
             Kind::Point => point(s, &mut batch, &p.map, raw, m),
-            // Raster images are not written to PDF yet: their frame is.
-            Kind::Image { .. } => {}
+            Kind::Image { index } => {
+                flush(s, &mut batch);
+                if let Some(img) = list.images.get(index as usize) {
+                    draw_raster_image(s, p, img, t, images);
+                }
+            }
         }
     }
     flush(s, &mut batch);
@@ -928,13 +1087,15 @@ struct Mark {
 
 /// Stroke a polyline or infinite line, clipped to the plot area, into the open batch.
 fn polyline(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)>, p: &SheetPage, prim: &DPrim, raw: &[Vec2], m: Mark) {
-    let Some(pts) = polyline_points(prim, raw, &p.map, &p.clip_pt) else { return };
+    // Centre lines are cut to the plot area widened by the stroke, so a wide stroke just outside
+    // it still shows its edge; the page clip then cuts the stroke exactly.
+    let reach = p.clip_pt.expand(m.w + 1.0);
+    let Some(pts) = polyline_points(prim, raw, &p.map, &reach) else { return };
     if pts.len() < 2 {
         return;
     }
-    // With a vertex out of range, keep the pieces inside the plot area, widened so
-    // a wide stroke just outside it still shows its edge.
-    let runs = if pts.iter().all(|q| coord(*q).is_some()) { vec![pts] } else { clip::clip_polyline(&pts, &p.clip_pt.expand(m.w + 1.0)) };
+    // With a vertex out of range, keep the pieces inside that widened area.
+    let runs = if pts.iter().all(|q| coord(*q).is_some()) { vec![pts] } else { clip::clip_polyline(&pts, &reach) };
     let style = StrokeStyle { rgb: m.rgb, width: m.w as f32, transparency: m.t };
     if m.t > 0 || batch.as_ref().is_some_and(|(b, _)| *b != style) {
         flush(s, batch);
@@ -944,15 +1105,15 @@ fn polyline(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)>,
     }
 }
 
-/// The page points of a polyline, or of an infinite line clipped to the plot area; `None` when
-/// there is nothing to draw.
-fn polyline_points(prim: &DPrim, raw: &[Vec2], map: &Map, clip_pt: &Bounds2) -> Option<Vec<Vec2>> {
+/// The page points of a polyline, or of an infinite line cut to `reach` (the plot area with room
+/// for the stroke's width); `None` when there is nothing to draw.
+fn polyline_points(prim: &DPrim, raw: &[Vec2], map: &Map, reach: &Bounds2) -> Option<Vec<Vec2>> {
     match prim.kind {
         Kind::Infinite { ray } => {
             let (Some(base), Some(dir)) = (raw.first(), raw.get(1)) else { return None };
             let a = map.pt(*base);
             let dir_pt = map.pt(*base + *dir) - a;
-            let (x, y) = clip::clip_infinite(a, dir_pt, ray, clip_pt)?;
+            let (x, y) = clip::clip_infinite(a, dir_pt, ray, reach)?;
             Some(vec![x, y])
         }
         _ => Some(raw.iter().map(|q| map.pt(*q)).collect()),
@@ -1021,10 +1182,23 @@ fn point(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)>, ma
 
 /// Write one glyph as text in its embedded font: font size 1, placed by the glyph's matrix (one
 /// em along each axis). A glyph whose matrix is out of range or collapses is left out.
-fn glyph(s: &mut Surface<'_>, font: kr::text::Font, t: &cadcraft_render::PlotText, map: &Map, rgb: Rgb, transparency: u8) {
+fn glyph(s: &mut Surface<'_>, font: kr::text::Font, t: &cadcraft_render::PlotText, map: &Map, clip_pt: &Bounds2, rgb: Rgb, transparency: u8) {
     let k = map.s * map.k;
     let g = &t.glyph;
-    let (Some((a, b)), Some((c, d)), Some((e, f))) = (coord(g.x * k), coord(g.y * k), coord(map.pt(g.origin))) else { return };
+    let pt = map.pt(g.origin);
+    // Why: cull against the shaped `PlotText::bounds` rather than `g.origin` so wide or rotated
+    // glyphs whose origin sits just outside `clip_pt` are kept whenever their ink enters the clip.
+    if t.bounds.is_empty() {
+        if !clip_pt.contains(pt) {
+            return;
+        }
+    } else {
+        let glyph_pt = Bounds2::from_points(t.bounds.corners().map(|c| map.pt(c)));
+        if !clip_pt.intersects(&glyph_pt) {
+            return;
+        }
+    }
+    let (Some((a, b)), Some((c, d)), Some((e, f))) = (coord(g.x * k), coord(g.y * k), coord(pt)) else { return };
     let det = a * d - b * c;
     if !det.is_finite() || det == 0.0 {
         return;
@@ -1130,6 +1304,28 @@ mod saved_setup_tests {
         d.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page.plot_area = "layout".into();
         let m = map(&d, json!({}));
         assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::ZERO));
+    }
+
+    /// A window plot is clipped to the window placed on the sheet, not to the whole printable
+    /// area, so objects beside the window never reach the page (#3087).
+    #[test]
+    fn a_window_plot_is_clipped_to_the_window() {
+        let mut d = Drawing::new_metric();
+        let line = |x0: f64, x1: f64| EntityKind::Line(Line { a: Vec3::new(x0, 50.0, 0.0), b: Vec3::new(x1, 50.0, 0.0) });
+        d.add(&Space::Model, Common::default(), line(0.0, 60.0)).unwrap();
+        d.add(&Space::Model, Common::default(), line(-30.0, -10.0)).unwrap();
+        // A4 landscape, 10 mm margins: the window (0,0)-(60,100) fits 1.9 mm per unit, 114 mm wide,
+        // centred at x = 148.5 mm.
+        let o = json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [60, 100]]});
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &[]).unwrap();
+        let mm = |v: f64| v * PT_PER_MM;
+        let want = Bounds2::new(Vec2::new(mm(91.5), mm(10.0)), Vec2::new(mm(205.5), mm(200.0)));
+        assert!(p.clip_pt.min.dist(want.min) < 1e-6 && p.clip_pt.max.dist(want.max) < 1e-6, "clip {:?}, want {want:?}", p.clip_pt);
+        // Without a window the plot area is still the whole printable area.
+        let p =
+            sheet(&d, &Space::Model, &PdfOptions::from_json(&json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10]})), &[]).unwrap();
+        let want = Bounds2::new(Vec2::new(mm(10.0), mm(10.0)), Vec2::new(mm(287.0), mm(200.0)));
+        assert!(p.clip_pt.min.dist(want.min) < 1e-6 && p.clip_pt.max.dist(want.max) < 1e-6, "clip {:?}, want {want:?}", p.clip_pt);
     }
 
     /// An explicit `scale` beats a saved scale to fit, in the PDF as in the preview.

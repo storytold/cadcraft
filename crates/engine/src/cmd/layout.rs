@@ -122,8 +122,19 @@ fn layout_viewports(s: &Session) -> Result<Vec<(Handle, Viewport)>> {
     if sp == Space::Model {
         return Err(bad("mspace", "** Command not allowed in Model Tab **"));
     }
-    let d = s.doc()?;
-    Ok(d.space(&sp)
+    Ok(space_viewports(s.doc()?, &sp))
+}
+
+fn try_layout_viewports(s: &Session) -> Option<Vec<(Handle, Viewport)>> {
+    let sp = s.layout_space();
+    if sp == Space::Model {
+        return None;
+    }
+    Some(space_viewports(s.try_doc()?, &sp))
+}
+
+fn space_viewports(d: &cadcraft_doc::Drawing, sp: &Space) -> Vec<(Handle, Viewport)> {
+    d.space(sp)
         .map(|st| {
             st.iter()
                 .filter_map(|e| match &e.kind {
@@ -132,7 +143,7 @@ fn layout_viewports(s: &Session) -> Result<Vec<(Handle, Viewport)>> {
                 })
                 .collect()
         })
-        .unwrap_or_default())
+        .unwrap_or_default()
 }
 
 fn run_mspace(s: &mut Session, p: &Value) -> Result<Value> {
@@ -223,7 +234,7 @@ impl Interactive for NewLayoutM {
         "LAYOUT"
     }
     fn prompt(&self, s: &Session) -> Prompt {
-        let next = s.doc().map(next_layout_name).unwrap_or_else(|_| "Layout1".into());
+        let next = s.try_doc().map(next_layout_name).unwrap_or_else(|| "Layout1".into());
         Prompt::new("Enter name of new layout", Accept::TEXT).default(next)
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -268,7 +279,7 @@ impl Interactive for NewLayoutAreaM {
     fn prompt(&self, s: &Session) -> Prompt {
         match (&self.name, self.first) {
             (None, _) => {
-                let next = s.doc().map(next_layout_name).unwrap_or_else(|_| "Layout1".into());
+                let next = s.try_doc().map(next_layout_name).unwrap_or_else(|| "Layout1".into());
                 Prompt::new("Enter name of new layout", Accept::TEXT).default(next)
             }
             (Some(_), None) => {
