@@ -669,15 +669,41 @@
   кодовой голове `199f90fb` — `all 8 steps passed`. `.github` и пин
   `craft-live` `bd573ed6` не менялись; #3937 держим `MERGEABLE`.
 
+## 5.26 — 2026-12-12 — UI-редактор текста поверх `Texts` (инкремент 21)
+
+- `crates/ui-egui/src/collab_text.rs` — окно `Window ▸ Shared Text`
+  (`ui.toggle.text`, feature `collab`): адреса из выделения — каждый `MTEXT`
+  как `cadcraft:mtext/<HANDLE>`, каждый атрибут выбранного `INSERT` как
+  `cadcraft:attrib/<HANDLE>/<TAG>`; уже открытый адрес не уезжает при смене
+  выделения, чтобы набранный текст не достался другому объекту.
+- `Collab::{live_text,live_adopt_text,live_replace_text}` и
+  `CadApp::{live_text_read,live_text_replace,live_text_adopt}`: чтение —
+  разрешённая строка релея, запись — свой прогон через
+  `LiveRoom::replace_text`, зеркало возвращается в окно через
+  `adopt_live_drawing`. Версия чертежа и `drawing`-замок не двигаются.
+- Окно показывает источник (`Shared text` / `Local text, not shared yet`),
+  версию чертежа и предлагает Refresh — `adopt_text` тянет строку релея в
+  чертёж. Viewer читает, поле и Apply недоступны; `LiveRoom` и релей
+  отказывают запись независимо от UI.
+- Тесты: `collab-client` room — обе комнаты читают одну строку, adopt даёт
+  тот же текст; `ui-egui` +5 unit — адреса из выделения, паритет содержимого
+  релея и чертежа после замены/adopt, сходимость двух окон на одном релее
+  (оба прогона сохранены, обе стороны читают `AnnBob`), viewer отказан,
+  версия остаётся 0.
+- +544 строки кода и тестов (≤1500, без docs). Гейт `agents` (`umask 022`,
+  `CARGO_INCREMENTAL=0`, `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`): `cargo xtask ci` на кодовой
+  голове `232cf5f1` — `all 8 steps passed`. `.github` и пин `craft-live`
+  `bd573ed6` не менялись; #3937 держим `MERGEABLE`.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Инкременты 18–20 сданы (§5.23–§5.25): registry движка, каскады удаления,
-   join по истории и поверхность `Texts`. Следующий по коду — инкремент 21:
-   `Texts` на `craft-crdt` после re-pin'а (#345) либо UI-редактор текста поверх
-   поверхности `Texts`; остатки `craft-live` — переезд пина после мержа #8139,
-   endpoint кабинета у хоста.
+2. Инкременты 18–21 сданы (§5.23–§5.26): registry движка, каскады удаления,
+   join по истории, поверхность `Texts` и её UI-редактор. Следующий по коду —
+   перенос `Texts` на `craft-crdt` после re-pin'а (#345); остатки `craft-live`
+   — переезд пина после мержа #8139, endpoint кабинета у хоста.
 3. Контракт `craft-live`: за pin'ом #8139 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25.
 4. `loss_on_save` в `engine` — патч `9e1131d7` от `47d9d01f` готов и

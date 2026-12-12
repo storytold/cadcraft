@@ -630,11 +630,28 @@ mtext и атрибутов как адрес:
    `collab-server` +2. Гейт `agents`: `cargo xtask ci` — 8/8; `.github` и пин
    `bd573ed6` не менялись.
 
-**Вне инкремента.** Endpoint кабинета и TLS-терминация — у хоста, бамп
-`craft-ui` до presence-бара, замена пина #716, UI-редактор текста поверх
-поверхности `Texts`.
+**Двадцать первый (2026-12-12, в том же PR #3937).** UI-редактор текста:
 
-**Дальше.** Инкремент 21 — перенос `Texts` на `craft-crdt`, когда re-pin
+1. `crates/ui-egui/src/collab_text.rs` — окно `Window ▸ Shared Text`
+   (`ui.toggle.text`, feature `collab`): адреса из выделения — `MTEXT` и
+   атрибуты выбранного `INSERT`; combo сохраняет уже открытый адрес, поле
+   многострочное для mtext и однострочное для атрибута. `Apply` пишет свой
+   прогон через `LiveRoom::replace_text`, `Refresh` тянет разрешённую строку
+   через `adopt_text`; источник и версия чертежа показаны.
+2. `Collab::{live_text,live_adopt_text,live_replace_text}` и
+   `CadApp::{live_text_read,live_text_replace,live_text_adopt}`: чтение —
+   ответ релея, запись — свой прогон, зеркало чертежа возвращается в окно.
+   Viewer читает и не пишет (UI + `LiveRoom` + релей); текст не двигает
+   версию и не берёт `drawing`-замок.
+3. Тесты: `collab-client` — обе комнаты читают одну строку, adopt совпадает;
+   `ui-egui` +5 unit — адреса, паритет релея и чертежа, сходимость двух окон
+   (`Ann`+`Bob`), viewer, версия 0. Гейт `agents` на `232cf5f1` — 8/8;
+   `.github` и пин `bd573ed6` не менялись.
+
+**Вне инкремента.** Endpoint кабинета и TLS-терминация — у хоста, бамп
+`craft-ui` до presence-бара, замена пина #716.
+
+**Дальше.** Инкремент 22 — перенос `Texts` на `craft-crdt`, когда re-pin
 разрешит (#345); endpoint кабинета, TLS и журнал в постоянном сторе — у
 хоста; пин `craft-live` переезжает на `storytold/craft-libs` после мержа
 #8139.
