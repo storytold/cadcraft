@@ -410,6 +410,36 @@ mod tests {
     }
 
     #[test]
+    fn pastetable_contains_an_overwide_word_in_its_cell() {
+        let mut s = Session::new();
+        let word = "W".repeat(120);
+        let res = s.execute("pastetable", &json!({ "tsv": format!("Label\t{word}"), "at": [10, 20] })).unwrap();
+        let h = cadcraft_doc::Handle::parse_hex(res["handle"].as_str().unwrap()).unwrap();
+        let doc = s.doc().unwrap();
+        let EntityKind::Table(t) = &doc.entity(h).unwrap().kind else { panic!("expected table") };
+
+        let g = cadcraft_render::table_geometry(doc, t);
+        let tx = g.texts.iter().find(|tx| tx.row == 0 && tx.col == 1).unwrap();
+        let laid = cadcraft_render::layout_table_text(doc, tx);
+        assert!(laid.lines.len() > 1, "a pasted overwide word must wrap onto multiple lines");
+
+        let left = t.insert.x + t.col_widths[0];
+        let right = left + t.col_widths[1];
+        assert!(!laid.strokes.is_empty(), "the pasted word must draw glyphs");
+        for p in laid.strokes.iter().flatten() {
+            assert!((left - 1e-6..=right + 1e-6).contains(&p.x), "pasted glyph spilled outside column [{left}, {right}]: {p:?}");
+        }
+        let st = style_of(&s);
+        let margin_v = st.cell_style(CellStyle::DATA).margin_v * (t.text_height / st.text_height);
+        let required_height = laid.lines.len() as f64 * tx.height * 5.0 / 3.0 + 2.0 * margin_v;
+        assert!(
+            t.row_heights[0] + 1e-6 >= required_height,
+            "pasted row height {} must cover all wrapped lines and margins ({required_height})",
+            t.row_heights[0]
+        );
+    }
+
+    #[test]
     fn cell_wrapping_past_fifty_lines_is_not_clamped() {
         let mut s = Session::new();
         let long_cell = vec!["word"; 800].join(" ");

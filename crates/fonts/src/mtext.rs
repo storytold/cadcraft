@@ -68,6 +68,9 @@ pub struct MTextParams {
     pub oblique: f64,
     /// Columns the text flows through (each `width` wide); `None`: one column.
     pub columns: Option<para::MTextColumnSpec>,
+    /// Break a word too wide for a line of its own between its characters, so it stays inside
+    /// `width` (table cells). Off: such a word keeps its own line and runs past `width`.
+    pub break_long_words: bool,
 }
 
 impl MTextParams {
@@ -84,6 +87,7 @@ impl MTextParams {
             width_factor: 1.0,
             oblique: 0.0,
             columns: None,
+            break_long_words: false,
         }
     }
 }
@@ -430,6 +434,222 @@ fn split_thai(word: Vec<(Seg, usize)>) -> Vec<Vec<(Seg, usize)>> {
     pieces
 }
 
+/// `pieces` (of one word) with each piece wider than its line broken between its characters, for
+/// [`MTextParams::break_long_words`]: every new piece holds as much as fits in `room` (on the
+/// line the word starts) or `rest` (on the lines after), measured slice by slice in its own
+/// format, and at least one character with its marks or one stacked fraction, so even a column
+/// narrower than one character moves on. A piece is never only toggles or other zero-width text.
+/// Segments keep their formats and order, and a line's share of a format run stays one segment,
+/// so it shapes as before.
+///
+/// `budget` caps the extra pieces of a whole layout, as `MAX_ATOMS` caps its words: once it is
+/// spent, the rest of a word stays whole and may run over.
+///
+/// Also returns the indices, ascending, of the pieces that start after a cut made here: each
+/// starts a line, since pieces measured apart are narrower than together and would re-pack. A
+/// cut before the first piece (0) leaves the line the word starts on: nothing fits in `room`.
+fn break_wide(
+    pieces: Vec<Vec<(Seg, usize)>>,
+    room: f64,
+    rest: f64,
+    fmts: &[Fmt],
+    base: &Fmt,
+    budget: &mut usize,
+) -> (Vec<Vec<(Seg, usize)>>, Vec<usize>) {
+    let fmt = |index: usize| fmts.get(index).unwrap_or(base);
+    let mut b = Breaker { out: Vec::with_capacity(pieces.len()), cuts: Vec::new(), piece: Vec::new(), used: 0.0, room, rest, budget };
+    for word in pieces {
+        if word.iter().map(|(segment, format)| seg_width(segment, fmt(*format))).sum::<f64>() <= b.room + 1e-9 {
+            b.out.push(word);
+            b.room = rest;
+            continue;
+        }
+        for (segment, format) in word {
+            let f = fmt(format);
+            match segment {
+                Seg::Text(t) => b.text(&t, format, f),
+                stack => {
+                    let w = seg_width(&stack, f);
+                    if b.used + w > b.room + 1e-9 {
+                        b.flush(w);
+                    }
+                    b.push(stack, format, w);
+                }
+            }
+        }
+        if !b.piece.is_empty() {
+            b.out.push(std::mem::take(&mut b.piece));
+            (b.used, b.room) = (0.0, rest);
+        }
+    }
+    (b.out, b.cuts)
+}
+
+/// A word being broken into pieces by [`break_wide`].
+struct Breaker<'a> {
+    out: Vec<Vec<(Seg, usize)>>,
+    /// Indices in `out` of the pieces that start after a cut.
+    cuts: Vec<usize>,
+    piece: Vec<(Seg, usize)>,
+    /// Width of `piece`.
+    used: f64,
+    /// Room on the current line, then on each line after a cut.
+    room: f64,
+    rest: f64,
+    budget: &'a mut usize,
+}
+
+impl Breaker<'_> {
+    /// End the piece so the rest of the word starts a line; false (nothing done) when the piece
+    /// has no width or the budget is spent. A piece with no width leaves the word's first line
+    /// only when that line is narrower than the rest and the `next` width fits a line after it.
+    fn flush(&mut self, next: f64) -> bool {
+        let leave = self.room < self.rest && next <= self.rest + 1e-9;
+        if *self.budget == 0 || (self.used <= 0.0 && !leave) {
+            return false;
+        }
+        *self.budget -= 1;
+        if self.used > 0.0 {
+            self.out.push(std::mem::take(&mut self.piece));
+        }
+        self.cuts.push(self.out.len());
+        (self.used, self.room) = (0.0, self.rest);
+        true
+    }
+
+    fn push(&mut self, segment: Seg, format: usize, width: f64) {
+        self.piece.push((segment, format));
+        self.used += width;
+    }
+
+    /// Add text `t` in format `f`, one slice per line, each measured as a whole. Each slice is
+    /// decoded on its own, so one that starts inside an underlined or overlined run opens with
+    /// that run's toggles (which have no width).
+    fn text(&mut self, t: &str, format: usize, f: &Fmt) {
+        let ends = line_ends(t);
+        // Units before the zero-width run that ends `t` (measured from the back, stopping at the
+        // first unit with width), which no slice leaves on a line alone. Each unit is measured on
+        // its own, so a long zero-width run costs linear time, not one measure per suffix.
+        let zero = |s: &str| crate::text_width(&f.font, s, f.height, f.wf) <= 0.0;
+        let tail = ends.len() - ends.windows(2).rev().take_while(|w| matches!(w, [(a, ..), (b, ..)] if t.get(*a..*b).is_some_and(zero))).count();
+        let (mut done, mut start, mut under, mut over) = (0usize, 0usize, false, false);
+        while let Some(rest) = ends.get(done..).filter(|rest| !rest.is_empty()) {
+            let measure = |k: usize| {
+                rest.get(k.saturating_sub(1))
+                    .and_then(|&(end, ..)| t.get(start..end))
+                    .map_or(f64::INFINITY, |s| crate::text_width(&f.font, s, f.height, f.wf))
+            };
+            let (fit, width) = if *self.budget == 0 {
+                (rest.len(), measure(rest.len()))
+            } else {
+                match longest_fit(rest.len(), self.room - self.used, measure) {
+                    (0, _) if self.flush(measure(1)) => continue,
+                    (0, _) => (1, measure(1)),
+                    found => found,
+                }
+            };
+            let (fit, width) = if fit < rest.len() && done + fit >= tail { (rest.len(), measure(rest.len())) } else { (fit, width) };
+            let Some(&(end, end_under, end_over)) = rest.get(fit.saturating_sub(1)) else { break };
+            done += fit;
+            // A piece with no width yet can't end a line: it goes on with the next slice, in one segment.
+            if done < ends.len() && self.used + width <= 0.0 {
+                continue;
+            }
+            let open = format!("{}{}", if under { "%%u" } else { "" }, if over { "%%o" } else { "" });
+            self.push(Seg::Text(open + t.get(start..end).unwrap_or_default()), format, width);
+            (start, under, over) = (end, end_under, end_over);
+            if done < ends.len() {
+                self.flush(0.0);
+            }
+        }
+    }
+}
+
+/// Byte offsets in `t` where a line may end inside a word: after each character with its marks
+/// (and a Thai following vowel), never inside a `%%` code such as `%%d` or `%%nnn`, which draws as
+/// one character: codes are read as [`crate::decode_controls`] reads them, so each slice decodes
+/// to its share of the word. A `\U+XXXX` escape is one character too. The last is `t.len()`.
+/// Each offset comes with whether underline and overline are on there, after the `%%u` and `%%o`
+/// toggles before it. A toggle has no width, so it is never a line of its own: no line ends right
+/// after one, nor right before toggles that end `t`.
+fn line_ends(t: &str) -> Vec<(usize, bool, bool)> {
+    let chars: Vec<char> = t.chars().collect();
+    let mut ends: Vec<(usize, bool, bool)> = Vec::new();
+    let (mut under, mut over) = (false, false);
+    // Byte offset where the run of toggles just read starts.
+    let mut toggles_from = None;
+    // `i` in characters and `at` in bytes.
+    let (mut i, mut at) = (0, 0);
+    let token_len = |i: usize| if crate::unicode_escape(&chars, i).is_some() { 7 } else { crate::percent_code_len(&chars, i).unwrap_or(1) };
+    let is_toggle = |i: usize| token_len(i) == 3 && matches!(chars.get(i + 2), Some('u' | 'U' | 'o' | 'O'));
+    // The character drawn at or after `i`, past any toggles, with a code decoded: a coded mark
+    // stays with its base as a literal one does, across a toggle too.
+    let drawn = |mut i: usize| {
+        while is_toggle(i) {
+            i += 3;
+        }
+        if !matches!(chars.get(i), Some('%' | '\\')) {
+            return chars.get(i).copied();
+        }
+        let token: String = chars.get(i..i + token_len(i)).unwrap_or_default().iter().collect();
+        crate::decode_controls(&token).first().map(|c| c.0)
+    };
+    while i < chars.len() {
+        let len = token_len(i);
+        let toggle = is_toggle(i);
+        let c = if toggle { None } else { drawn(i) };
+        if len == 3 {
+            match chars.get(i + 2).map(char::to_ascii_lowercase) {
+                Some('u') => under = !under,
+                Some('o') => over = !over,
+                _ => {}
+            }
+        }
+        toggles_from = if toggle { toggles_from.or(Some(at)) } else { None };
+        at += chars.get(i..i + len).unwrap_or_default().iter().map(|c| c.len_utf8()).sum::<usize>();
+        i += len;
+        match (c, chars.get(i)) {
+            (_, None) => {
+                ends.pop_if(|&mut (end, ..)| Some(end) == toggles_from);
+                ends.push((t.len(), under, over));
+            }
+            _ if toggle => {}
+            (Some(c), Some(_)) if drawn(i).is_none_or(|next| crate::linebreak::cluster_boundary(c, next)) => ends.push((at, under, over)),
+            _ => {}
+        }
+    }
+    ends
+}
+
+/// The most of `n` units whose run fits `avail` (`width(k)`: the width of the first `k`), with
+/// that width; (0, 0) when not even one fits. A run with no width always fits. Doubles `k`, then
+/// bisects: O(log n) measures, none of more than twice the units that fit, so breaking a word
+/// costs O(k log k) per line of k units, never a re-measure of the rest of the word.
+fn longest_fit(n: usize, avail: f64, width: impl Fn(usize) -> f64) -> (usize, f64) {
+    let avail = avail.max(0.0);
+    let (mut ok, mut ok_width, mut over) = (0usize, 0.0, n + 1);
+    let mut k = 1usize;
+    while k <= n {
+        let w = width(k);
+        if w > avail + 1e-9 {
+            over = k;
+            break;
+        }
+        (ok, ok_width) = (k, w);
+        k = if k == n { n + 1 } else { (k * 2).min(n) };
+    }
+    while over - ok > 1 {
+        let mid = ok + (over - ok) / 2;
+        let w = width(mid);
+        if w > avail + 1e-9 {
+            over = mid;
+        } else {
+            (ok, ok_width) = (mid, w);
+        }
+    }
+    (ok, ok_width)
+}
+
 fn seg_width(seg: &Seg, f: &Fmt) -> f64 {
     match seg {
         Seg::Text(t) => text_width(&f.font, t, f.height, f.wf),
@@ -561,9 +781,11 @@ pub fn layout_mtext(contents: &str, insert: Vec2, height: f64, width: f64, attac
 }
 
 /// The lines of MTEXT without paragraph codes: words wrap at spaces to `width` (0: no wrapping),
-/// and a word too wide for a line of its own wraps between its Thai words.
-fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64) -> Vec<Line> {
+/// and a word too wide for a line of its own wraps between its Thai words, then, with
+/// `break_long`, between its characters ([`break_wide`]).
+fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, break_long: bool) -> Vec<Line> {
     let fmt = |index: usize| fmts.get(index).unwrap_or(base);
+    let mut splits = MAX_ATOMS;
     let mut lines = Vec::new();
     let mut line = Line::default();
     let mut pending_space = None;
@@ -596,16 +818,24 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64) -> Vec<Line
                     |segments: &[(Seg, usize)]| -> f64 { segments.iter().map(|(segment, format)| seg_width(segment, fmt(*format))).sum() };
                 // Wider than the column: Thai breaks between its words (see `split_thai`).
                 let split;
+                let mut cuts = Vec::new();
                 let pieces = if width > 0.0 && word_width(word) > width + 1e-9 {
-                    split = split_thai(word.clone());
+                    split = if break_long {
+                        let broken;
+                        (broken, cuts) = break_wide(split_thai(word.clone()), width, width, fmts, base, &mut splits);
+                        broken
+                    } else {
+                        split_thai(word.clone())
+                    };
                     split.as_slice()
                 } else {
                     std::slice::from_ref(word)
                 };
-                for segments in pieces {
+                for (k, segments) in pieces.iter().enumerate() {
                     let word_width = word_width(segments);
                     let space_width = pending_space.map_or(0.0, |format| crate::space_width(&fmt(format).font, fmt(format).height, fmt(format).wf));
-                    if width > 0.0 && !line.items.is_empty() && line.width + space_width + word_width > width + 1e-9 {
+                    let cut = cuts.binary_search(&k).is_ok();
+                    if width > 0.0 && !line.items.is_empty() && (cut || line.width + space_width + word_width > width + 1e-9) {
                         finish(&mut lines, &mut line, fmt(last_fmt), paragraph);
                     } else if !line.items.is_empty() || pending_space.is_some() {
                         if let Some(format) = pending_space {
@@ -652,7 +882,7 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
     }
     let (atoms, fmts) = parse(contents, base.clone());
     let fmt = |i: usize| fmts.get(i).unwrap_or(&base);
-    let mut lines = plain_lines(&atoms, &fmts, &base, width);
+    let mut lines = plain_lines(&atoms, &fmts, &base, width, p.break_long_words);
     // Right-to-left text: each line in display order, its paragraph's direction from the
     // paragraph's first strong character.
     let mut bases: Vec<Option<bool>> = Vec::new();
@@ -1087,6 +1317,194 @@ mod tests {
         let mixed = split_thai(vec![(Seg::Text("ภาษา".into()), 0), (Seg::Stack("1".into(), "2".into(), '/'), 0), (Seg::Text("ภาษาไทย".into()), 1)]);
         let flat: Vec<String> = mixed.iter().map(|p| p.iter().map(|(s, _)| seg_plain(s)).collect()).collect();
         assert_eq!(flat, ["ภาษา1/2ภาษา", "ไทย"]);
+    }
+
+    /// A word too wide for its column stays whole on a line of its own unless the caller asks for
+    /// long words to break (table cells), in the plain and the paragraph layout.
+    #[test]
+    fn long_words_break_only_when_asked() {
+        let word = "W".repeat(40);
+        for contents in [word.clone(), format!("\\pxql;{word}")] {
+            assert_eq!(lay(&contents, 5.0).lines, vec![word.clone()], "{contents}");
+            let on = layout_mtext_with(&contents, &MTextParams { width: 5.0, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+            assert!(on.lines.len() > 1, "{contents}: {:?}", on.lines);
+        }
+    }
+
+    /// A broken word keeps every character, its format runs and stacked fraction, never starts a
+    /// line with a combining mark and never cuts a `%%` code; it stays inside the column.
+    #[test]
+    fn broken_words_keep_marks_formats_and_codes() {
+        let word = format!("{{\\C1;ab{m}cd}}{{\\H2x;efgh}}%%dij\\S1/2;kl{m}m", m = '\u{301}');
+        for contents in [word.clone(), format!("\\pxql;{word}")] {
+            let whole = lay(&contents, 0.0).lines.concat();
+            let l = layout_mtext_with(&contents, &MTextParams { width: 2.5, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+            assert!(l.lines.len() > 2, "{contents}: {:?}", l.lines);
+            assert_eq!(l.lines.concat(), whole, "{contents}");
+            for line in &l.lines {
+                assert!(!line.starts_with('\u{301}') && !line.ends_with('%'), "{contents}: {:?}", l.lines);
+            }
+            assert!(l.strokes.iter().flatten().all(|p| p.x > -1e-6 && p.x < 2.5 + 1e-6), "{contents}: {:?}", l.lines);
+        }
+    }
+
+    /// Adjacent `%%` codes of different lengths are cut only between codes, so the lines decode
+    /// to the word's characters, in the plain and the paragraph layout.
+    #[test]
+    fn broken_words_cut_between_percent_codes() {
+        let decode = |s: &str| crate::decode_controls(s).iter().map(|c| c.0).collect::<String>();
+        let word = "%%d%%p%%65%%c%%%x";
+        let width = crate::line_width("A", 1.0, 1.0) * 1.2;
+        for contents in [word.to_string(), format!("\\pxql;{word}")] {
+            let l = layout_mtext_with(&contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+            assert!(l.lines.len() > 2, "{contents}: {:?}", l.lines);
+            assert_eq!(l.lines.iter().map(|line| decode(line)).collect::<String>(), decode(word), "{contents}: {:?}", l.lines);
+        }
+    }
+
+    /// A literal `\U+XXXX` in the text (from an escaped backslash) draws as one character, so a
+    /// cut falls only before or after its seven characters, in the plain and the paragraph layout.
+    #[test]
+    fn broken_words_keep_unicode_escapes_whole() {
+        let decode = |s: &str| crate::decode_controls(s).iter().map(|c| c.0).collect::<String>();
+        let word = "\\U+0041\\U+0042\\U+0043\\U+0044";
+        let escaped = word.replace('\\', "\\\\");
+        let width = crate::line_width("A", 1.0, 1.0) * 1.5;
+        for contents in [escaped.clone(), format!("\\pxql;{escaped}")] {
+            let l = layout_mtext_with(&contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+            assert!(l.lines.len() > 1, "{contents}: {:?}", l.lines);
+            assert_eq!(l.lines.iter().map(|line| decode(line)).collect::<String>(), decode(word), "{contents}: {:?}", l.lines);
+        }
+    }
+
+    /// A combining mark or Thai leading vowel written as a code (`\U+0301`, `%%769`, `\U+0E40`)
+    /// stays in its cluster as the literal character does, across a toggle too: no line starts
+    /// with the mark or ends with the vowel, in the plain and the paragraph layout.
+    #[test]
+    fn broken_words_keep_coded_marks_with_their_base() {
+        let decode = |s: &str| crate::decode_controls(s).iter().map(|c| c.0).collect::<String>();
+        let width = crate::line_width("W", 1.0, 1.0) * 1.2;
+        for word in ["W\\U+0301".repeat(4), "W%%769".repeat(4), "W%%u%%769".repeat(4), "\\U+0E40W".repeat(4)] {
+            let escaped = word.replace('\\', "\\\\");
+            for contents in [escaped.clone(), format!("\\pxql;{escaped}")] {
+                let l = layout_mtext_with(&contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+                assert!(l.lines.len() > 1, "{contents}: {:?}", l.lines);
+                assert_eq!(l.lines.iter().map(|line| decode(line)).collect::<String>(), decode(&word), "{contents}: {:?}", l.lines);
+                for line in &l.lines {
+                    assert!(!decode(line).starts_with('\u{301}') && !decode(line).ends_with('\u{e40}'), "{contents}: {:?}", l.lines);
+                }
+            }
+        }
+    }
+
+    /// A broken word draws each character underlined and overlined as the whole word does: every
+    /// line, decoded on its own, carries the styles of the toggles on earlier lines, in the plain
+    /// and the paragraph layout.
+    #[test]
+    fn broken_words_keep_underline_and_overline() {
+        let (two, three) = (crate::line_width("WW", 1.0, 1.0), crate::line_width("WWW", 1.0, 1.0));
+        let words = ["%%uWWWW", "%%uWWW%%uW", "WW%%u%%o%%oWW", "%%oWWWW", "%%uW%%oWWW%%uWW%%oW", "%%UWWW%%uW", "WWWWW"];
+        for word in words {
+            for contents in [word.to_string(), format!("\\pxql;{word}")] {
+                let l = layout_mtext_with(
+                    &contents,
+                    &MTextParams { width: (two + three) / 2.0, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) },
+                );
+                assert!(l.lines.len() > 1, "{contents}: {:?}", l.lines);
+                let drawn: Vec<_> = l.lines.iter().flat_map(|line| crate::decode_controls(line)).collect();
+                assert_eq!(drawn, crate::decode_controls(word), "{contents}: {:?}", l.lines);
+            }
+        }
+    }
+
+    /// `%%u` and `%%o` have no width, so a broken word never leaves them on a line of their own,
+    /// in a column narrower than one character or wider: every line draws a character and the
+    /// styles stay as the whole word draws them, in the plain and the paragraph layout.
+    #[test]
+    fn broken_words_never_leave_a_toggle_alone() {
+        let [one, two, three] = ["W", "WW", "WWW"].map(|s| crate::line_width(s, 1.0, 1.0));
+        for word in ["%%uW", "%%oW", "%%u%%oW", "WW%%u", "W%%u%%oW%%u", "%%uWWW%%uW"] {
+            let whole = crate::decode_controls(word);
+            for width in [one / 2.0, (two + three) / 2.0] {
+                for contents in [word.to_string(), format!("\\pxql;{word}")] {
+                    let l = layout_mtext_with(&contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+                    let drawn: Vec<Vec<_>> = l.lines.iter().map(|line| crate::decode_controls(line)).collect();
+                    assert!(drawn.iter().all(|line| !line.is_empty()), "{contents} at {width}: {:?}", l.lines);
+                    assert!(l.lines.len() <= whole.len(), "{contents} at {width}: {:?}", l.lines);
+                    assert_eq!(drawn.concat(), whole, "{contents} at {width}: {:?}", l.lines);
+                }
+            }
+        }
+    }
+
+    /// Under a hanging indent a word that fits after the label on the first line stays there
+    /// whole, though it is wider than a continuation line.
+    #[test]
+    fn hanging_indent_word_that_fits_stays_whole() {
+        let l = layout_mtext_with("\\pxi-5,l5;1. WWWWWW", &MTextParams { width: 10.0, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+        assert_eq!(l.lines.len(), 1, "{:?}", l.lines);
+    }
+
+    /// Pieces cut from one word never share a line, though apart they measure narrower than
+    /// together, in the plain and the paragraph layout.
+    #[test]
+    fn broken_word_pieces_keep_their_own_lines() {
+        let word = "W".repeat(10);
+        let (one, two) = (crate::line_width("W", 1.0, 1.0), crate::line_width("WW", 1.0, 1.0));
+        assert!(2.0 * one < two, "the stroke font measures a run without its trailing gap");
+        for contents in [word.clone(), format!("\\pxql;{word}")] {
+            let l = layout_mtext_with(
+                &contents,
+                &MTextParams { width: (2.0 * one + two) / 2.0, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) },
+            );
+            assert_eq!(l.lines.len(), word.len(), "{contents}: {:?}", l.lines);
+            assert!(l.lines.iter().all(|line| line.chars().count() == 1), "{contents}: {:?}", l.lines);
+        }
+    }
+
+    /// Indents that leave a word no room at all keep it whole rather than one character a line.
+    #[test]
+    fn no_room_keeps_a_long_word_whole() {
+        let l = layout_mtext_with("\\pl10;HELLO", &MTextParams { width: 5.0, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+        assert_eq!(l.lines, ["HELLO"]);
+    }
+
+    /// A first-line indent or a leading tab that leaves a short first line shortens only that
+    /// line: the rest of a broken word fills lines from the left indent, inside the column.
+    #[test]
+    fn broken_words_fill_the_lines_after_a_short_first_line() {
+        let (width, word) = (10.0, "W".repeat(60));
+        let (one, total) = (crate::line_width("W", 1.0, 1.0), crate::line_width(&word, 1.0, 1.0));
+        let start = width - one / 2.0;
+        for contents in [format!("\\pi{start},l0;{word}"), format!("\\pxt{start};\t{word}"), format!("\\pi8,l0;{word}")] {
+            let l = layout_mtext_with(&contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+            assert!(l.lines.len() as f64 <= total / width + 2.0, "{contents}: {:?}", l.lines);
+            let middle = l.lines.get(1..l.lines.len().saturating_sub(1)).unwrap_or_default();
+            assert!(!middle.is_empty() && middle.iter().all(|line| line.chars().count() > 1), "{contents}: {:?}", l.lines);
+            assert_eq!(l.lines.concat().trim_start(), word, "{contents}: {:?}", l.lines);
+            let points: Vec<_> = l.strokes.iter().flatten().collect();
+            assert!(!points.is_empty() && points.iter().all(|p| p.x > -1e-6 && p.x < width + 1e-6), "{contents}: {:?}", l.lines);
+        }
+    }
+
+    /// A piece with no width (a `%%u` or `%%o` toggle, a zero-width character) never makes a line
+    /// of its own next to another format run or a stacked fraction, in a column narrower than one
+    /// character, also when it ends the word after a cut, and after a first-line indent that
+    /// leaves no room: every line draws something, in the plain and the paragraph layout.
+    #[test]
+    fn broken_words_never_leave_a_zero_width_piece_alone() {
+        let narrow = crate::line_width("W", 1.0, 1.0) / 4.0;
+        let drawn = |c: char| crate::line_width(&c.to_string(), 1.0, 1.0) > 0.0;
+        let words = ["%%u\\S1111/2222;", "{\\C1;%%u}W", "\\S1111/2222;%%u", "{\\C1;W}{\\C2;%%u}", "\u{200B}W", "\u{200C}W"];
+        for word in words.into_iter().chain(["W\u{200B}", "W\u{200C}", "WW\u{200B}"]) {
+            let whole: Vec<_> = lay(word, 0.0).lines.iter().flat_map(|line| crate::decode_controls(line)).collect();
+            for (contents, width) in [(word.to_string(), narrow), (format!("\\pxql;{word}"), narrow), (format!("\\pi0.25,l0;{word}"), 0.25)] {
+                let l = layout_mtext_with(&contents, &MTextParams { width, break_long_words: true, ..MTextParams::new(Vec2::ZERO, 1.0) });
+                let lines: Vec<Vec<_>> = l.lines.iter().map(|line| crate::decode_controls(line)).collect();
+                assert!(lines.iter().all(|line| line.iter().any(|&(c, ..)| drawn(c))), "{contents}: {:?}", l.lines);
+                assert_eq!(lines.concat(), whole, "{contents}: {:?}", l.lines);
+            }
+        }
     }
 
     /// A Thai run that would fit a line at the left indent but not after a first-line indent or a

@@ -62,7 +62,7 @@ pub fn decode_controls(text: &str) -> Vec<(char, bool, bool)> {
             index += 7;
             continue;
         }
-        if character == '%' && chars.get(index + 1) == Some(&'%') {
+        if let Some(len) = percent_code_len(&chars, index) {
             let code = chars.get(index + 2).copied().unwrap_or(' ');
             match code.to_ascii_lowercase() {
                 'd' => out.push(('°', under, over)),
@@ -72,25 +72,33 @@ pub fn decode_controls(text: &str) -> Vec<(char, bool, bool)> {
                 'u' => under = !under,
                 'o' => over = !over,
                 digit if digit.is_ascii_digit() => {
-                    let digits: String = chars.iter().skip(index + 2).take(3).take_while(|character| character.is_ascii_digit()).collect();
+                    let digits: String = chars.iter().skip(index + 2).take(len - 2).collect();
                     let codepoint: u32 = digits.parse().unwrap_or(32);
                     out.push((char::from_u32(codepoint).unwrap_or('?'), under, over));
-                    index += 2 + digits.len();
-                    continue;
                 }
-                _ => {
-                    out.push(('%', under, over));
-                    index += 1;
-                    continue;
-                }
+                _ => out.push(('%', under, over)),
             }
-            index += 3;
+            index += len;
             continue;
         }
         out.push((character, under, over));
         index += 1;
     }
     out
+}
+
+/// Characters of the `%%` code at `chars[i]` that [`decode_controls`] reads as one token: three
+/// for `%%d`, `%%p`, `%%c`, `%%%`, `%%u`, `%%o`, two plus the digits for `%%nnn`, and one (the
+/// first `%` alone) for `%%` before anything else. `None`: no `%%` there.
+pub(crate) fn percent_code_len(chars: &[char], i: usize) -> Option<usize> {
+    if chars.get(i) != Some(&'%') || chars.get(i + 1) != Some(&'%') {
+        return None;
+    }
+    Some(match chars.get(i + 2).map(char::to_ascii_lowercase) {
+        Some('d' | 'p' | 'c' | '%' | 'u' | 'o') => 3,
+        Some(digit) if digit.is_ascii_digit() => 2 + chars.iter().skip(i + 2).take(3).take_while(|c| c.is_ascii_digit()).count(),
+        _ => 1,
+    })
 }
 
 /// Characters a font may show in place of `c` when it lacks it, best first: the diameter sign
