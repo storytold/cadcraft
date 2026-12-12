@@ -225,6 +225,35 @@ fn a_property_command_given_the_current_value_keeps_the_previous_undo() {
     }
 }
 
+/// A file can spell the name of its current annotation scale or text style in another way than the
+/// list it is in. Setting the one that is already current leaves the drawing alone, so U still
+/// takes back the edit before it; a name of nothing in the list is replaced.
+#[test]
+fn setting_the_current_scale_or_style_of_a_file_that_spells_it_otherwise_keeps_the_previous_undo() {
+    let open = |scale: &str, style: &str| {
+        let text = format!("0\nSECTION\n2\nHEADER\n9\n$CANNOSCALE\n1\n{scale}\n9\n$TEXTSTYLE\n7\n{style}\n0\nENDSEC\n0\nEOF\n");
+        let mut s = Session::new();
+        s.open_drawing(cadcraft_io::read_dxf(text.as_bytes()).unwrap(), "names.dxf", None);
+        s
+    };
+    for (name, spelled, command, params) in [
+        ("CANNOSCALE", " 1:1", "setvar", json!({ "name": "CANNOSCALE", "value": "1:1" })),
+        ("TEXTSTYLE", "STANDARD", "style.current", json!({ "name": "Standard" })),
+    ] {
+        let mut s = open(" 1:1", "STANDARD");
+        assert_eq!(getvar(&mut s, name), json!(spelled), "{name} as the file spells it");
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute(command, &params).unwrap();
+        s.execute("u", &json!({})).unwrap();
+        assert!(s.doc().unwrap().model.is_empty(), "Undo should remove the line after repeating {name}");
+
+        let mut s = open("1:999", "Gone");
+        s.execute(command, &params).unwrap();
+        let current = if name == "CANNOSCALE" { "1:1" } else { "Standard" };
+        assert_eq!(getvar(&mut s, name), json!(current), "{name} named nothing in its list");
+    }
+}
+
 #[test]
 fn changing_a_header_value_still_adds_an_undo() {
     let mut s = Session::new();

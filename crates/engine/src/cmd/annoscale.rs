@@ -99,8 +99,10 @@ pub(crate) fn set_current(s: &mut Session, name: &str) -> Result<()> {
     } else {
         Vec::new()
     };
-    // Taking the drawing to change it adds an Undo step, so a scale already current is left alone.
-    if hs.is_empty() && d.header.get("CANNOSCALE").and_then(|v| v.as_str()) == Some(sc.name.as_str()) {
+    // Taking the drawing to change it adds an Undo step, so a scale already current is left alone,
+    // also when a file spells its name with other case or spaces.
+    let current = d.header.get("CANNOSCALE").and_then(|v| v.as_str()).and_then(|n| d.anno_scale(n));
+    if hs.is_empty() && current.is_some_and(|c| c.name == sc.name) {
         return Ok(());
     }
     let d = s.doc_mut()?;

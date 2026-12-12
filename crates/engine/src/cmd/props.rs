@@ -534,8 +534,14 @@ fn run_style_list(s: &mut Session, _p: &Value) -> Result<Value> {
 
 fn run_style_current(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("style.current", "`name` is required"))?;
-    let n = s.doc()?.text_style(name).map(|t| t.name.clone()).ok_or_else(|| bad("style.current", format!("no text style `{name}`")))?;
-    crate::sysvars::set_header_if_changed(s, "TEXTSTYLE", cadcraft_doc::HVal::Str(n))?;
+    let d = s.doc()?;
+    let n = d.text_style(name).map(|t| t.name.clone()).ok_or_else(|| bad("style.current", format!("no text style `{name}`")))?;
+    // Taking the drawing to change it adds an Undo step, so a style already current is left alone,
+    // also when a file or SETVAR spells its name with other case.
+    let current = d.header.get("TEXTSTYLE").and_then(|v| v.as_str()).and_then(|c| d.text_style(c));
+    if current.is_none_or(|c| c.name != n) {
+        s.doc_mut()?.header.set_str("TEXTSTYLE", &n);
+    }
     ok()
 }
 
