@@ -143,6 +143,7 @@ mod rectang_ortho;
 mod rectang_polygon_order;
 mod refedit;
 mod region;
+mod rename_cascade;
 mod rename_cmdline;
 mod rotate_reference;
 mod scale_offset_z;
