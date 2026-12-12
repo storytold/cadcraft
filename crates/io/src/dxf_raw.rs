@@ -186,6 +186,25 @@ fn head(tags: &[Tag]) -> Head {
     h
 }
 
+/// [`head`]'s handle, read as a handle ([`handle`]), without the rest of the head: the loops of
+/// reading that take only the handle run over every record of the file, and building each head
+/// (its texts, reactors and extension dictionary) was most of their time.
+fn record_handle(tags: &[Tag]) -> Option<Handle> {
+    let mut in_group = false;
+    for t in tags.iter().take_while(|t| t.code < 1000) {
+        match t.code {
+            102 => in_group = t.str_ref().and_then(|v| v.trim().strip_prefix('{')).is_some(),
+            5 | 105 if !in_group => {
+                if let Some(v) = t.str_ref() {
+                    return handle(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// Whether a record has any `102` group (reactors, an extension dictionary or an application's
 /// own group). Without one [`head`] finds no reactors and no extension dictionary, so the scan
 /// and its handle text are spared: most entities of a large drawing have none (#1076).
@@ -413,13 +432,9 @@ fn put_xdata(d: &mut Drawing, mut xdata: HashMap<Handle, Vec<RawTag>>) {
     if xdata.is_empty() {
         return;
     }
+    // One pass per store: nearly every entity of a file from some applications has their xdata.
     let mut give = |store: &mut cadcraft_doc::EntityStore| {
-        let hs: Vec<Handle> = store.iter().map(|e| e.handle).filter(|h| xdata.contains_key(h)).collect();
-        for h in hs {
-            if let Some(xd) = xdata.remove(&h) {
-                store.modify(h, |e| e.common.xdata = xd);
-            }
-        }
+        store.modify_each(|e| xdata.remove(&e.handle), |e, xd| e.common.xdata = xd);
     };
     give(&mut d.model);
     for l in &mut d.layouts {
@@ -486,7 +501,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         if matches!(*kind, "BLOCK" | "ENDBLK") {
             continue;
         }
-        let Some(hh) = head(t).handle.as_deref().and_then(handle) else { continue };
+        let Some(hh) = record_handle(t) else { continue };
         let Some(&unknown) = ents.get(&hh) else { continue };
         let mut x = extra(kind, t, true, unknown, &kept);
         // Xdata belongs to the entity itself (it follows the entity's copies).
@@ -2683,6 +2698,34 @@ impl Fresh {
 /// The largest handle of a record (groups 5 and 105).
 fn max_handle(tags: &[Tag]) -> u64 {
     tags.iter().filter(|t| t.code == 5 || t.code == 105).filter_map(|t| Handle::parse_hex(&t.str())).map(|h| h.0).max().unwrap_or(0)
+}
+
+#[cfg(test)]
+mod record_handle_tests {
+    use super::*;
+
+    /// `record_handle` reads the handle `head` does: the first `5` or `105` outside `102` groups,
+    /// trimmed, in any case, with `0` and text that is no handle read as none.
+    #[test]
+    fn record_handle_is_heads_handle() {
+        let s = |c: i32, v: &str| Tag::s(c, v);
+        let records: Vec<Vec<Tag>> = vec![
+            vec![s(5, "2A"), s(330, "1F")],
+            vec![s(5, " 002a "), s(330, "1F")],
+            vec![s(105, "ff")],
+            vec![s(5, "0")],
+            vec![s(5, "zz"), s(5, "2B")],
+            vec![s(102, "{ACAD_REACTORS"), s(5, "99"), s(330, "1"), s(102, "}"), s(5, "3C")],
+            vec![s(102, "{ACAD_XDICTIONARY"), s(360, "7"), s(102, "}")],
+            vec![s(102, "{APP"), s(5, "77"), s(102, "{NESTED"), s(102, "}"), s(5, "4D")],
+            vec![s(8, "0"), Tag::i(62, 1), s(5, "5E")],
+            vec![s(1001, "APP"), s(5, "6F")],
+            vec![],
+        ];
+        for r in &records {
+            assert_eq!(record_handle(r), head(r).handle.and_then(|h| handle(&h)), "{r:?}");
+        }
+    }
 }
 
 #[cfg(test)]

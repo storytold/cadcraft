@@ -471,7 +471,7 @@ impl DimStyle {
     }
 
     /// Whether `coerced` is outside the range its `field` can take.
-    fn out_of_range(field: &str, coerced: &serde_json::Value) -> bool {
+    pub fn out_of_range(field: &str, coerced: &serde_json::Value) -> bool {
         let x = coerced.as_f64();
         match field {
             "textHeight" | "tolScale" => x.is_some_and(|x| x <= 0.0),
