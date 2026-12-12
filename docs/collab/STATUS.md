@@ -440,6 +440,28 @@
 - PR #3937 (`c67691e8`) и house-rules #3935 (`6e2a9898`) не трогались,
   `MERGEABLE`; `fork/collab/integration` = истина.
 
+## 5.17 — 2026-12-12 — upstream-остатки §Next session п.3: каскад RENAME в PR #4091, loss_on_save — патч при платформенном блоке
+
+- (b) каскад `RENAME` в `engine`: PR #4091 `fix/rename-cascade` от `1ed59388`
+  (голова `ce34cd1c`), `MERGEABLE`; `git merge-tree --write-tree origin/main
+  HEAD` rc=0, правка ложится семантически — код `props.rs` у main тот же.
+  Гейт `agents`: fmt, `clippy -p cadcraft-engine --all-targets -- -D warnings`,
+  `cargo test -p cadcraft-engine` — зелёные. Стиль текста теперь следует в
+  ячейки таблиц, сложные типы линий, мультистрочные атрибуты (и блок
+  мультивыноски); стиль размера — в допуск внутри определения блока.
+- (a) `loss_on_save`/`save_reporting`/`document.bytes` считали потери DWG на
+  чертеже Block Editor, а файл пишется из host: исправление готово коммитом
+  `9e1131d7` от `origin/main` `47d9d01f`, гейт engine зелёный, но PR нет.
+- Причина: пуш новых веток в форк с любым из свежих `.github/workflows`
+  отклоняется без `workflow` scope (deploy key и OAuth `copoka`); ветка от
+  `1ed59388` проходит, и для (b) её достаточно. Для (a) main переписал те же
+  строки (`s.doc()` → `s.try_doc()`), merge-tree чист, но правка теряется —
+  проверено по merged tree. Патч и инструкция:
+  `.craft/artifacts/cadcraft/20261212/`; пункт `fork-workflow-scope-cadcraft`.
+- #3937 (`c67691e8`) — `MERGEABLE`; house-rules #3935 не трогались.
+- Следующий шаг: (a) пушится с токеном/App с `workflow` scope или хостом;
+  без него — инкремент 15 адаптера ждёт contracts-PR `craft-libs`.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
@@ -447,9 +469,10 @@
 2. Постоянный стор журнала, endpoint кабинета и TLS (`wss://`) — у хоста;
    журнал и checkpoint адаптера готовы. `Texts` — после вердикта по
    `craft-crdt` #345.
-3. Остаток: `loss_on_save` в `engine` — отдельный upstream-PR от свежего
-   `main`; расширение каскада `RENAME` в `engine` — отдельным upstream-PR;
-   `Texts` — после вердикта по `craft-crdt` #345.
+3. `loss_on_save` в `engine` — патч `9e1131d7` от `47d9d01f` готов и
+   загейчен, PR ждёт `workflow` scope (`fork-workflow-scope-cadcraft`);
+   каскад `RENAME` — PR #4091 ждёт review; `Texts` — после вердикта по
+   `craft-crdt` #345.
 4. Дрейф `main`: `47d9d01f` сведён (§5.16, merge `5132b921`). Полный rebase
    на свежий `main` возможен (deploy key), но не обязателен, пока
    `merge-tree` даёт 0 конфликтов; `MERGEABLE` проверяется после каждого пуша.
