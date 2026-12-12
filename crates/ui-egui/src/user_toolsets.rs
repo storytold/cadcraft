@@ -120,7 +120,10 @@ struct FileTool {
 }
 
 fn clip(s: &str, n: usize) -> String {
-    s.trim().chars().filter(|c| !c.is_control() || *c == '\n').take(n).collect()
+    // Controls go first, so a name such as "\u{0} \u{0}" ends up empty and is refused, not kept
+    // as a blank name the workspace would refuse to save.
+    let kept: String = s.chars().filter(|c| !c.is_control() || *c == '\n').collect();
+    kept.trim().chars().take(n).collect()
 }
 
 /// A tool's input as written, without control characters other than line breaks and capped at
@@ -346,7 +349,8 @@ fn icon(app: &mut CadApp, tool: &Tool) -> Option<Arc<DisplayList>> {
         // What an inserted block shows: nothing on layers that are off, and of the attribute
         // definitions only the visible constant ones, drawn with their value (as the renderer
         // draws them in a nested insert).
-        let constants: Vec<cadcraft_doc::Entity> = b
+        // Each in its place in the block, so a wipeout after a constant still covers it.
+        let ents: Vec<std::borrow::Cow<'_, cadcraft_doc::Entity>> = b
             .entities
             .iter()
             .filter(|e| st.doc.is_visible(e))
@@ -354,22 +358,16 @@ fn icon(app: &mut CadApp, tool: &Tool) -> Option<Arc<DisplayList>> {
                 EntityKind::AttDef(a) if a.constant && !a.invisible => {
                     let mut c = e.as_ref().clone();
                     c.kind = a.multiline_text().map(EntityKind::MText).unwrap_or_else(|| EntityKind::Text(a.text.clone()));
-                    Some(c)
+                    Some(std::borrow::Cow::Owned(c))
                 }
-                _ => None,
+                EntityKind::AttDef(_) => None,
+                _ => Some(std::borrow::Cow::Borrowed(e.as_ref())),
             })
             .collect();
-        let ents: Vec<&cadcraft_doc::Entity> = b
-            .entities
-            .iter()
-            .map(|e| e.as_ref())
-            .filter(|e| !matches!(e.kind, EntityKind::AttDef(_)) && st.doc.is_visible(e))
-            .chain(constants.iter())
-            .collect();
-        let rough = cadcraft_render::build_entities(&st.doc, ents.iter().copied(), &cadcraft_render::Options::default());
+        let rough = cadcraft_render::build_entities(&st.doc, ents.iter().map(|e| e.as_ref()), &cadcraft_render::Options::default());
         let size = rough.bounds.width().max(rough.bounds.height());
         let opts = cadcraft_render::Options { tolerance: (size / 120.0).max(1e-9), ..Default::default() };
-        Arc::new(if rough.bounds.is_empty() { rough } else { cadcraft_render::build_entities(&st.doc, ents.iter().copied(), &opts) })
+        Arc::new(if rough.bounds.is_empty() { rough } else { cadcraft_render::build_entities(&st.doc, ents.iter().map(|e| e.as_ref()), &opts) })
     });
     let built = built.filter(|l| !l.bounds.is_empty() && !l.prims.is_empty());
     app.user_toolsets.icons.insert(key, built.clone());
@@ -493,15 +491,19 @@ fn group_key(set: &str, group: &str) -> String {
     format!("{}{tail}", &key[..end])
 }
 
-/// Before a user group is collapsed: forget collapsed user groups whose tool set or group is gone,
-/// then, if the list is still full, the oldest user group. Built-in groups are never dropped.
+/// Before a group is collapsed, when the list is full: forget one collapsed user group, the
+/// oldest whose tool set or group is not loaded now, else the oldest one. Nothing is forgotten
+/// while there is room, so a group of a file that could not be read on one reload is still
+/// collapsed when the file is back. Built-in groups are never dropped.
 pub(crate) fn make_room_for_collapsed(app: &mut CadApp) {
+    if app.ui.collapsed_groups.len() < MAX_COLLAPSED {
+        return;
+    }
     let sets = &app.user_toolsets.sets;
     let alive = |key: &str| sets.iter().any(|s| s.groups.iter().any(|g| key == group_key(&s.name, &g.name)));
-    app.ui.collapsed_groups.retain(|k| !k.contains('/') || alive(k));
-    if app.ui.collapsed_groups.len() >= MAX_COLLAPSED
-        && let Some(i) = app.ui.collapsed_groups.iter().position(|k| k.contains('/'))
-    {
+    let keys = &app.ui.collapsed_groups;
+    let gone = keys.iter().position(|k| k.contains('/') && !alive(k));
+    if let Some(i) = gone.or_else(|| keys.iter().position(|k| k.contains('/'))) {
         app.ui.collapsed_groups.remove(i);
     }
 }
@@ -628,7 +630,19 @@ mod tests {
         app.user_toolsets.sets = vec![set_with("P&ID", &["Valves", "Pumps"])];
         app.ui.collapsed_groups = vec!["Draw".into(), "Old/Gone".into(), "P&ID/Pumps".into()];
         make_room_for_collapsed(&mut app);
-        assert_eq!(app.ui.collapsed_groups, ["Draw", "P&ID/Pumps"], "a group of a set no longer read is forgotten");
+        assert_eq!(
+            app.ui.collapsed_groups,
+            ["Draw", "Old/Gone", "P&ID/Pumps"],
+            "with room, a set not read now (maybe for a moment) keeps its groups"
+        );
+
+        let mut full: Vec<String> = vec!["Draw".into(), "P&ID/Pumps".into(), "Old/Gone".into()];
+        full.extend((0..MAX_COLLAPSED as u32 - 3).map(|i| format!("Older/G{i}")));
+        app.ui.collapsed_groups = full;
+        app.user_toolsets.sets = vec![set_with("P&ID", &["Pumps"]), set_with("Older", &["G0", "G1"])];
+        make_room_for_collapsed(&mut app);
+        assert!(!app.ui.collapsed_groups.iter().any(|k| k == "Old/Gone"), "when full, a group not loaded goes first");
+        assert!(app.ui.collapsed_groups.iter().any(|k| k == "P&ID/Pumps"));
 
         let many: Vec<String> = (0..MAX_COLLAPSED as u32 - 1).map(|i| format!("G{i}")).collect();
         app.user_toolsets.sets = vec![set_with("P&ID", &many.iter().map(String::as_str).collect::<Vec<_>>())];
@@ -673,6 +687,15 @@ mod tests {
     }
 
     #[test]
+    fn a_name_of_controls_and_spaces_is_refused() {
+        assert!(parse("{\"name\":\"\\u0000 \\u0000\",\"groups\":[]}").is_err(), "a blank tool set name is refused");
+        assert!(parse("{\"name\":\"\\u3000\",\"groups\":[]}").is_err(), "an ideographic space is blank too");
+        let s = parse("{\"name\":\"\\u0007P&ID \",\"groups\":[{\"name\":\" \\u0007 \",\"tools\":[{\"input\":\"line\"}]}]}").unwrap();
+        assert_eq!(s.name, "P&ID", "controls are dropped before trimming");
+        assert_eq!(s.groups[0].name, "", "a group name of controls and spaces is empty, as a missing one");
+    }
+
+    #[test]
     fn a_slash_in_a_name_does_not_merge_two_groups() {
         assert_ne!(group_key("A/B", "C"), group_key("A", "B/C"));
         assert_ne!(group_key("A%2FB", "C"), group_key("A/B", "C"));
@@ -692,9 +715,12 @@ mod tests {
     #[test]
     fn a_refused_ui_command_stops_the_tool() {
         let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let mark = app.session.log_mark();
         run_tool(&mut app, "ui.dock\ncircle 0,0 5");
         let st = app.session.state().unwrap();
         assert!(!st.doc.model.iter().any(|e| matches!(e.kind, EntityKind::Circle(_))), "the circle after the refusal is not drawn");
+        let shown = app.session.log_since(mark).to_vec();
+        assert_eq!(shown.len(), 1, "the refusal is shown once: {shown:?}");
     }
 
     #[test]

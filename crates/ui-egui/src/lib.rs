@@ -783,12 +783,16 @@ impl CadApp {
                 name
             };
             // A UI command that refuses (a missing parameter) is echoed and reported like an engine
-            // error, so a caller that stops at a refusal (a Tool Sets tool) stops here too.
+            // error, so a caller that stops at a refusal (a Tool Sets tool) stops here too. One that
+            // already echoed its refusal (typed IMPORT with no file dialog) is not echoed twice.
             if !first.is_empty() && !json_form {
+                let mark = self.session.log_mark();
                 match menus::run_ui_command(self, &name, &Value::Null) {
                     Some(Ok(_)) => return None,
                     Some(Err(e)) => {
-                        self.session.echo(e.clone());
+                        if !self.session.log_since(mark).contains(&e) {
+                            self.session.echo(e.clone());
+                        }
                         return Some(e);
                     }
                     None => {}
