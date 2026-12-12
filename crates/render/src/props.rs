@@ -5,6 +5,10 @@ use super::{Color, Ctx, Drawing, Entity, Ink, Lineweight, ink};
 /// of the layer it is drawn on (for ByLayer, see [`transparency`]) and its locked-layer fade.
 type Resolved = (Ink, f32, Option<cadcraft_doc::Linetype>, f64, bool, u8, u8);
 
+/// The layer AutoCAD keeps its dynamic dimensional constraints on (DIMENSION objects whose text
+/// is `name=expression`). AutoCAD shows them on screen and never plots them.
+pub(crate) const DYNAMIC_CONSTRAINT_LAYER: &str = "*LayerNameForDynamicConstraint";
+
 pub(crate) fn resolve(ctx: &Ctx, e: &Entity, plotting: bool) -> Resolved {
     // A selection through a viewport counts a point on Defpoints inside a block whatever the
     // viewport freezes.
@@ -23,8 +27,10 @@ fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, frozen: &[Str
     // Layer "0" inside a block takes the insert's layer.
     let layer_name = if c.layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { c.layer.as_str() };
     let layer = d.layer(layer_name);
-    let visible =
-        c.visible && layer.is_none_or(|l| l.visible() && (!plotting || l.plot)) && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name));
+    let visible = c.visible
+        && layer.is_none_or(|l| l.visible() && (!plotting || l.plot))
+        && !frozen.iter().any(|f| f.eq_ignore_ascii_case(layer_name))
+        && !(plotting && layer_name.eq_ignore_ascii_case(DYNAMIC_CONSTRAINT_LAYER));
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
     let rgb = ink(c.color, layer_color, ctx.block_color);
     let lw = match c.lineweight {
