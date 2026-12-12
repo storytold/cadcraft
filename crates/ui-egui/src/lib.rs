@@ -1174,6 +1174,7 @@ impl CadApp {
         self.drain_control(ctx);
         self.finish_pick(ctx);
         self.finish_opening();
+        self.canvas.sync_attribute_drawing(self.session.state().ok().map(|st| st.uid));
         // Finishing an open switches to the new drawing.
         capture::note_identity(self, ctx);
         capture::drain(self, ctx);

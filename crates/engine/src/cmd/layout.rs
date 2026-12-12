@@ -117,6 +117,13 @@ pub fn specs() -> Vec<CommandSpec> {
 
 // ---------- model space through viewports ----------
 
+impl Session {
+    /// The viewport MSPACE would enter at this point on the current sheet.
+    pub fn viewport_at(&self, at: Vec2) -> Option<Handle> {
+        viewports::viewport_at(self, at)
+    }
+}
+
 fn layout_viewports(s: &Session) -> Result<Vec<(Handle, Viewport)>> {
     let sp = s.layout_space();
     if sp == Space::Model {

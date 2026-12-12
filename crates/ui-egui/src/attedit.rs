@@ -103,18 +103,31 @@ fn load(app: &mut CadApp, h: Handle) {
 /// when that attribute can't be changed, the first one that can. False, and nothing opens, when
 /// `h` is not a block reference with an attribute that can be changed.
 pub fn open(app: &mut CadApp, h: Handle, current: Option<usize>) -> bool {
-    let Ok(st) = app.session.state() else { return false };
+    match open_reference(app, h, current) {
+        Ok(opened) => opened,
+        Err(message) => {
+            app.session.echo(message);
+            false
+        }
+    }
+}
+
+fn open_reference(app: &mut CadApp, h: Handle, current: Option<usize>) -> Result<bool, String> {
+    let Ok(st) = app.session.state() else { return Ok(false) };
     if !matches!(st.doc.entity(h).map(|e| &e.kind), Some(EntityKind::Insert(_))) {
-        return false;
+        return Ok(false);
+    }
+    if cadcraft_engine::cmd::curves::is_locked(&app.session, h) {
+        return Err(crate::tl!("the reference is on a locked layer").to_string());
     }
     let attribs = cadcraft_engine::attributes(&st.doc, h);
-    let Some(first) = attribs.iter().position(|a| a.editable) else { return false };
+    let Some(first) = attribs.iter().position(|a| a.editable) else { return Ok(false) };
     let current = current.filter(|i| attribs.get(*i).is_some_and(|a| a.editable)).unwrap_or(first);
     app.attedit.current = Some(current);
     load(app, h);
     app.attedit.focus = true;
     app.ui.dialog = Some("attedit".into());
-    true
+    Ok(true)
 }
 
 /// The block reference the dialog edits, while the drawing it was opened for is the active one
@@ -138,8 +151,16 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         app.session.echo(crate::tl!("ATTEDIT: another command is still active."));
         return Some(Err("another command is still active".into()));
     }
+    app.session.pending_window = None;
     app.session.echo(format!("Command: {}", id.to_ascii_uppercase()));
-    open(app, h, None).then_some(Ok(Value::Null))
+    match open_reference(app, h, None) {
+        Ok(true) => Some(Ok(Value::Null)),
+        Ok(false) => None,
+        Err(message) => {
+            app.session.echo(message.clone());
+            Some(Err(message))
+        }
+    }
 }
 
 /// The values typed that differ from the drawing's, as `attedit`'s `at` (by row, so attributes
