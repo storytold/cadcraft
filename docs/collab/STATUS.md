@@ -604,7 +604,7 @@
   правками), call sites `ui-egui`. +1055 строк (≤1500).
 - Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CRAFT_I18N_DIR=
   /home/markin/build/i18n-9fa32aec`, `CRAFT_FONTS_DIR=…`): `cargo xtask ci` на
-  кодовой голове `7bfbc226` — `all 8 steps passed`. `.github` и пин
+  кодовой голове `fe94429a` — `all 8 steps passed`. `.github` и пин
   `craft-live` `bd573ed6` не менялись; #3937 держим `MERGEABLE`.
 
 ## Next session
