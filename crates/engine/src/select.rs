@@ -11,6 +11,11 @@ fn draws_a_block(e: &Entity) -> bool {
     matches!(&e.kind, EntityKind::Unknown(u) if u.graphics.iter().any(|g| matches!(g.kind, EntityKind::Insert(_))))
 }
 
+/// Whether a hatch draws pattern strokes: not solid, not a gradient and not the SOLID pattern.
+fn draws_pattern_lines(h: &cadcraft_doc::Hatch) -> bool {
+    !h.solid && h.gradient.is_none() && !h.pattern.eq_ignore_ascii_case("SOLID")
+}
+
 /// Polylines approximating an entity for hit testing, tessellated at `tol`.
 pub fn hit_polylines(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
     hit_polylines_in(d, e, &mut ViewportBounds::new(&[]), tol)
@@ -128,9 +133,7 @@ fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a
             }
             // A pattern hatch is also picked on its drawn pattern strokes, not only its boundary.
             if let EntityKind::Hatch(h) = kind
-                && !h.solid
-                && h.gradient.is_none()
-                && !h.pattern.eq_ignore_ascii_case("SOLID")
+                && draws_pattern_lines(h)
             {
                 let list = cadcraft_render::build_entities(
                     d,
@@ -1035,8 +1038,9 @@ fn segments_share_length(a: &Line, b: &Line) -> bool {
 /// dimension or multileader drawn from a block, a tolerance frame, a table, an image and an OLE
 /// object's frame draw through the renderer; there a selection-only build leaves curves and text
 /// out, so every polyline it returns is a run of drawn straight pieces, a closed block polyline's
-/// sides included. A ray or xline draws from its base point out, so only that part is an edge. A
-/// SOLID or TRACE draws the sides of its outline.
+/// sides included. A pattern hatch's drawn strokes count too, its boundary sides staying with
+/// prims. A ray or xline draws from its base point out, so only that part is an edge. A SOLID or
+/// TRACE draws the sides of its outline.
 fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fence: &[Line]) -> bool {
     let overlaps = |edge: Line| fence.iter().any(|f| segments_share_length(f, &edge));
     let polylines = |list: &cadcraft_render::DisplayList| {
@@ -1045,7 +1049,7 @@ fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fe
             .filter(|p| p.kind == cadcraft_render::Kind::Polyline)
             .any(|p| list.points(p).windows(2).any(|w| overlaps(Line::new(w[0], w[1]))))
     };
-    if matches!(
+    let renderer = matches!(
         &e.kind,
         EntityKind::Insert(_)
             | EntityKind::Dimension(_)
@@ -1054,15 +1058,25 @@ fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fe
             | EntityKind::Table(_)
             | EntityKind::Image(_)
     ) || draws_a_block(e)
-        || matches!(&e.kind, EntityKind::Unknown(u) if u.is_ole_frame())
-    {
+        || matches!(&e.kind, EntityKind::Unknown(u) if u.is_ole_frame());
+    let hatch = matches!(&e.kind, EntityKind::Hatch(h) if draws_pattern_lines(h));
+    if renderer || hatch {
         let list = cadcraft_render::build_straight_entities_in_viewport(
             d,
             std::iter::once(e),
             &cadcraft_render::Options { tolerance: tol, fill: false, ..Default::default() },
             frozen,
         );
-        return polylines(&list);
+        let drawn = polylines(&list);
+        if renderer {
+            // What these types draw comes from the renderer, so a miss there is a miss: prims()
+            // could add a spline multileader's chords.
+            return drawn;
+        }
+        if drawn {
+            return true;
+        }
+        // A pattern hatch's boundary sides stay with prims.
     }
     e.kind.prims().into_iter().any(|p| match p {
         Prim::Seg(cadcraft_geom::Segment::Line(l)) => overlaps(l),
@@ -1292,7 +1306,7 @@ impl SelectMode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadcraft_doc::{Common, Image, Raster, RayLine};
+    use cadcraft_doc::{Common, Hatch, HatchLoop, Image, Raster, RayLine};
     use cadcraft_geom::Vec3;
 
     fn fence_hits(kind: EntityKind, fence: [(f64, f64); 2]) -> usize {
@@ -2361,6 +2375,75 @@ mod tests {
         assert_eq!(fence_hits_in(&far_xline, fence, &[]), 1, "along a sloped xline far from its base");
         let n = Vec2::new(-1.0, 3.0).normalized() * 1e-6;
         assert_eq!(fence_hits_in(&far_xline, fence.map(|(x, y)| (x + n.x, y + n.y)), &[]), 0, "beside it");
+    }
+
+    /// A pattern hatch of the square `lo`..`hi`, as ANSI31 draws it.
+    fn ansi31_square(lo: f64, hi: f64) -> Drawing {
+        let vertices = [(lo, lo), (hi, lo), (hi, hi), (lo, hi)].iter().map(|&(x, y)| cadcraft_geom::PolyVertex::new(Vec2::new(x, y))).collect();
+        let hatch = Hatch {
+            pattern: "ANSI31".into(),
+            solid: false,
+            loops: vec![HatchLoop { vertices, outer: true, boundary_flags: None, sources: Vec::new() }],
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: Vec::new(),
+        };
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch)).unwrap();
+        d
+    }
+
+    /// The polylines a build of the only object in `d` draws.
+    fn drawn(d: &Drawing, fill: bool) -> Vec<Vec<Vec2>> {
+        let e = d.model.iter().next().unwrap();
+        let list = cadcraft_render::build_entities(
+            d,
+            std::iter::once(&**e),
+            &cadcraft_render::Options { tolerance: 0.005, text: false, fill, ..Default::default() },
+        );
+        list.prims.iter().map(|p| list.points(p).to_vec()).collect()
+    }
+
+    /// A fence along a hatch's pattern stroke takes the hatch, one between two strokes does not,
+    /// and one along the boundary does.
+    #[test]
+    fn a_fence_along_a_hatch_pattern_line_selects_it() {
+        let d = ansi31_square(0.0, 10.0);
+        let strokes: Vec<Vec<Vec2>> = drawn(&d, false).into_iter().filter(|p| p.len() >= 2).collect();
+        let longest = strokes
+            .iter()
+            .max_by(|p, q| {
+                let len = |s: &&Vec<Vec2>| s.first().zip(s.last()).map_or(0.0, |(a, b)| a.dist(*b));
+                len(p).total_cmp(&len(q))
+            })
+            .expect("a pattern stroke");
+        let (p0, p1) = (longest[0], longest[longest.len() - 1]);
+        let dir = (p1 - p0).normalized();
+        let normal = Vec2::new(-dir.y, dir.x);
+        let (from, to) = (p0 + (p1 - p0) * 0.25, p0 + (p1 - p0) * 0.75);
+        assert_eq!(fence_hits_in(&d, [(from.x, from.y), (to.x, to.y)], &[]), 1, "along a pattern stroke");
+        let beside = [(from.x + normal.x * 1e-6, from.y + normal.y * 1e-6), (to.x + normal.x * 1e-6, to.y + normal.y * 1e-6)];
+        assert_eq!(fence_hits_in(&d, beside, &[]), 0, "beside it");
+        assert!(select_fence_crossings_in(&d, &Space::Model, &[], &[from, to]).is_empty(), "along is not a crossing");
+        let c0 = normal.dot(p0);
+        let next = strokes
+            .iter()
+            .filter_map(|s| {
+                let c = normal.dot(s[0]);
+                ((c - c0).abs() > 1e-9).then_some(c)
+            })
+            .min_by(|p, q| (p - c0).abs().total_cmp(&(q - c0).abs()))
+            .expect("a neighbouring stroke");
+        let mid = (from + to) / 2.0 + normal * ((next - c0) / 2.0);
+        let half = (to - from) / 2.0;
+        assert_eq!(fence_hits_in(&d, [(mid.x - half.x, mid.y - half.y), (mid.x + half.x, mid.y + half.y)], &[]), 0, "between two strokes");
+        assert_eq!(fence_hits_in(&d, [(2.0, 0.0), (8.0, 0.0)], &[]), 1, "along the boundary");
     }
 }
 
