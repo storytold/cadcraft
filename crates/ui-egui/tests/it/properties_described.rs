@@ -8,7 +8,7 @@ use cadcraft_engine::doc::{Dimension, EntityKind, MText};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Key, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::{Queryable, by};
+use egui_kittest::kittest::{NodeT, Queryable, by};
 use serde_json::json;
 
 /// The palettes with `setup` run on a new drawing, then everything in it selected.
@@ -38,8 +38,13 @@ fn harness(setup: impl FnOnce(&mut CadApp), render: bool) -> Harness<'static, Ca
     h
 }
 
+/// The editable field showing `shown`; a read-only value shown the same way is not one.
 fn field<'h>(h: &'h Harness<'static, CadApp>, shown: &'h str) -> egui_kittest::Node<'h> {
-    h.get(by().role(egui::accesskit::Role::TextInput).value(shown))
+    editable(h, shown).next().unwrap_or_else(|| panic!("no editable field shows `{shown}`"))
+}
+
+fn editable<'h>(h: &'h Harness<'static, CadApp>, shown: &'h str) -> impl Iterator<Item = egui_kittest::Node<'h>> {
+    h.query_all(by().role(egui::accesskit::Role::TextInput).value(shown)).filter(|n| !n.accesskit_node().is_read_only())
 }
 
 fn type_into(h: &mut Harness<'static, CadApp>, shown: &str, text: &str) {
@@ -143,8 +148,8 @@ fn a_fixed_height_text_style_shows_the_height_it_fixes() {
         app.run("dimlinear", json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 3] })).unwrap();
     });
     // No field to type a height into: neither the style's fixed height nor DIMTXT.
-    assert!(h.query(by().role(egui::accesskit::Role::TextInput).value("0.5000")).is_none());
-    assert!(h.query(by().role(egui::accesskit::Role::TextInput).value("0.1230")).is_none());
+    assert!(editable(&h, "0.5000").next().is_none());
+    assert!(editable(&h, "0.1230").next().is_none());
 }
 
 #[test]
