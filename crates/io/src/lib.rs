@@ -331,6 +331,7 @@ pub fn write_dxf(d: &Drawing) -> String {
     dxf_write::write(d)
 }
 
+mod acis_outline;
 /// Regions, written as closed polylines.
 mod dxf_region;
 

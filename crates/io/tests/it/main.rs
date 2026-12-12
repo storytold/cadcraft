@@ -121,6 +121,7 @@ mod proxy_graphics;
 mod proxy_layers;
 mod raster_decode;
 mod raster_foreign_files;
+mod region_outline;
 mod region_roundtrip;
 mod registered_applications_kept;
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]

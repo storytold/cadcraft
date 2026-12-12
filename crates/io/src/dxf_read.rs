@@ -160,6 +160,103 @@ fn keep_file_order<T>(items: &mut [T], name: impl Fn(&T) -> &str, order: &[Strin
     });
 }
 
+/// The SAT lines of a foreign REGION's groups, read as `cadcraft_doc::foreign::has_sat_text`
+/// reads them: groups 1 and 3 inside its `AcDbModelerGeometry` subclass. A group 3 continues the
+/// group 1 before it (a line longer than one group holds), so it joins that line with no newline.
+fn sat_lines(tags: &[RawTag]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let marked = tags.iter().take_while(|t| t.code < 1000).any(|t| t.code == 100);
+    let mut in_modeler = !marked;
+    let mut continuing = false;
+    for t in tags.iter().take_while(|t| t.code < 1000) {
+        if t.code == 100 {
+            in_modeler = t.value.trim().eq_ignore_ascii_case("AcDbModelerGeometry");
+            continuing = false;
+        } else if in_modeler && t.code == 1 {
+            out.push(t.value.clone());
+            continuing = true;
+        } else if in_modeler && t.code == 3 {
+            match out.last_mut() {
+                Some(last) if continuing => last.push_str(&t.value),
+                _ => out.push(t.value.clone()),
+            }
+            continuing = true;
+        } else {
+            continuing = false;
+        }
+    }
+    out
+}
+
+/// A REGION kept as read (`Unknown`) draws its outline, read from its ACIS data
+/// ([`crate::acis_outline`]), as a proxy's graphics do: display only, its groups are saved as
+/// they were read. A region whose outline cannot be read exactly stays undrawn.
+///
+/// The outlines' points are charged to the read's curve-point allowance, the one HATCH boundary
+/// curves share (#1922): a region that would pass it stays undrawn, and the count of those is
+/// returned. Each region's SAT text is small beside the points it can make, and a file can hold
+/// many regions.
+fn draw_foreign_regions(d: &mut Drawing, curves: &mut hatch::CurvePoints) -> usize {
+    let mut refused = 0usize;
+    let mut outlines = |store: &cadcraft_doc::EntityStore| -> Vec<(Handle, Entity)> {
+        store
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Unknown(u) if u.dxf_type.eq_ignore_ascii_case("REGION") && u.graphics.is_empty() => {
+                    let lines = sat_lines(&u.tags);
+                    let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+                    let loops = crate::acis_outline::outline(&refs)?;
+                    let points: usize = loops.iter().map(|l| l.vertices.len()).sum();
+                    if points > curves.left {
+                        refused += 1;
+                        return None;
+                    }
+                    curves.left -= points;
+                    let kind = EntityKind::Region(cadcraft_doc::Region { loops });
+                    // Layer 0 and ByBlock, as the dimension's graphic is: the proxy's own properties
+                    // (its ltscale too) apply through the block context, once and as edited.
+                    let common = Common {
+                        layer: "0".into(),
+                        color: Color::ByBlock,
+                        linetype: "ByBlock".into(),
+                        lineweight: Lineweight::ByBlock,
+                        transparency: Transparency::ByBlock,
+                        plot_style: "ByBlock".into(),
+                        ..Common::default()
+                    };
+                    Some((e.handle, Entity { handle: e.handle, common, kind }))
+                }
+                _ => None,
+            })
+            .collect()
+    };
+    let apply = |store: &mut cadcraft_doc::EntityStore, found: Vec<(Handle, Entity)>| {
+        for (h, outline) in found {
+            store.modify(h, |e| {
+                if let EntityKind::Unknown(u) = &mut e.kind {
+                    u.graphics = vec![outline];
+                }
+            });
+        }
+    };
+    let found = outlines(&d.model);
+    apply(&mut d.model, found);
+    for i in 0..d.layouts.len() {
+        let found = outlines(&d.layouts[i].entities);
+        apply(&mut d.layouts[i].entities, found);
+    }
+    let names: Vec<String> = d.blocks.keys().cloned().collect();
+    for name in names {
+        let found = d.blocks.get(&name).map(|b| outlines(&b.entities)).unwrap_or_default();
+        if !found.is_empty()
+            && let Some(b) = d.blocks.get_mut(&name)
+        {
+            apply(&mut std::sync::Arc::make_mut(b).entities, found);
+        }
+    }
+    refused
+}
+
 /// A dimension kept as read (LARGE_RADIAL_DIMENSION, ARC_DIMENSION) draws its `*D` block, as
 /// AutoCAD does, in place of the proxy graphics it may carry: those can differ from what AutoCAD
 /// shows (an exporter's picture without the arrowheads; #3438). Its graphics become one reference
@@ -387,6 +484,7 @@ fn read_budgeted(
     place_entities(&mut d, entities, &rx, &paper_block_for, &first_layout)?;
     rx.check()?;
     draw_kept_dimensions_from_their_blocks(&mut d);
+    let regions_refused = draw_foreign_regions(&mut d, &mut rx.curves);
     number_unknown_viewport_ids(&mut d, &dropped_paper_views(&rx, &paper_block_for, &first_layout));
     apply_sortents(&mut d, &objs.sortents, &rx.brs, &paper_block_for, &first_layout);
     objs.apply(&mut d, &rx);
@@ -427,6 +525,11 @@ fn read_budgeted(
         d.read_notes.push(format!(
             "DXF: {n} {which} more boundary curve points than CADCraft reads from one file; past that, elliptic and spline edges were read coarsely."
         ));
+    }
+    if regions_refused > 0 {
+        let n = regions_refused;
+        let which = if n == 1 { "REGION is" } else { "REGIONs are" };
+        d.read_notes.push(format!("DXF: {n} {which} not drawn: their outlines would have more points than CADCraft reads from one file."));
     }
     d.skipped_records = skipped;
     // Every record is placed now, and an object holding a reserved handle keeps it from new
@@ -838,6 +941,75 @@ mod hatch_budget_tests {
         assert!(hatch_points(&d) <= 1000 + 4001 + 20 * 4, "{}", hatch_points(&d));
         assert_eq!(d.model.len(), 2);
         assert!(matches!(d.read_notes.as_slice(), [note] if note.contains("2 hatches")), "{:?}", d.read_notes);
+    }
+}
+
+#[cfg(test)]
+mod region_budget_tests {
+    use super::*;
+
+    /// The SAT text of a 10 by 6 square of four straight edges on z = 0, in the pre-2013 group 1
+    /// encoding (each character but a space is `159 - c`).
+    fn square_region(handle: &str) -> String {
+        let sat = [
+            "20800 33 1 0",
+            "@8 Autodesk @3 ASM",
+            "25.4 1e-006 1e-010",
+            "asmheader $-1 -1 @12 216.0.0.4501 #",
+            "body $-1 -1 $-1 $2 $-1 $-1 #",
+            "lump $-1 -1 $-1 $-1 $3 $1 #",
+            "shell $-1 -1 $-1 $-1 $-1 $4 $-1 $2 #",
+            "face $-1 -1 $-1 $-1 $5 $3 $-1 $6 forward single out #",
+            "loop $-1 -1 $-1 $-1 $7 $4 #",
+            "plane-surface $-1 -1 $-1 0 0 0 0 0 1 1 0 0 forward_v I I I I #",
+            "coedge $-1 -1 $-1 $8 $10 $-1 $11 forward $5 $-1 #",
+            "coedge $-1 -1 $-1 $9 $7 $-1 $12 forward $5 $-1 #",
+            "coedge $-1 -1 $-1 $10 $8 $-1 $13 forward $5 $-1 #",
+            "coedge $-1 -1 $-1 $7 $9 $-1 $14 forward $5 $-1 #",
+            "edge $-1 -1 $-1 $15 0 $16 10 $7 $25 forward @7 unknown #",
+            "edge $-1 -1 $-1 $16 0 $17 6 $8 $26 forward @7 unknown #",
+            "edge $-1 -1 $-1 $17 0 $18 10 $9 $27 forward @7 unknown #",
+            "edge $-1 -1 $-1 $18 0 $15 6 $10 $28 forward @7 unknown #",
+            "vertex $-1 -1 $-1 $11 $20 #",
+            "vertex $-1 -1 $-1 $12 $21 #",
+            "vertex $-1 -1 $-1 $13 $22 #",
+            "vertex $-1 -1 $-1 $14 $23 #",
+            "vertex $-1 -1 $-1 $14 $24 #",
+            "point $-1 -1 $-1 0 0 0 #",
+            "point $-1 -1 $-1 10 0 0 #",
+            "point $-1 -1 $-1 10 6 0 #",
+            "point $-1 -1 $-1 0 6 0 #",
+            "point $-1 -1 $-1 0 1 0 #",
+            "straight-curve $-1 -1 $-1 0 0 0 1 0 0 I I #",
+            "straight-curve $-1 -1 $-1 10 0 0 0 1 0 I I #",
+            "straight-curve $-1 -1 $-1 10 6 0 -1 0 0 I I #",
+            "straight-curve $-1 -1 $-1 0 6 0 0 -1 0 I I #",
+            "End-of-ACIS-data",
+        ];
+        let mut t = format!("0\nREGION\n5\n{handle}\n100\nAcDbEntity\n8\n0\n100\nAcDbModelerGeometry\n70\n1\n");
+        for line in sat {
+            let enc: String = line.chars().map(|c| if c == ' ' { ' ' } else { char::from(159 - c as u8) }).collect();
+            t.push_str(&format!("1\n{enc}\n"));
+        }
+        t
+    }
+
+    fn outlines_drawn(d: &Drawing) -> usize {
+        d.model.iter().filter(|e| matches!(&e.kind, EntityKind::Unknown(u) if !u.graphics.is_empty())).count()
+    }
+
+    /// Region outlines share the file's curve-point allowance with the hatches (#1922): past it a
+    /// region stays undrawn, and opening the file says so.
+    #[test]
+    fn region_outlines_stop_at_the_read_budget_and_say_so() {
+        let dxf = format!("0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n", square_region("2B"), square_region("2C"));
+        let full = read_budgeted(dxf.as_bytes(), 4_000_000, hatch::MAX_READ_CURVE_POINTS, None, false).unwrap();
+        assert_eq!(outlines_drawn(&full), 2, "both squares are drawn within the allowance");
+        assert!(full.read_notes.is_empty(), "{:?}", full.read_notes);
+        // Four points a square, six in all: the first is drawn, the second would pass the allowance.
+        let d = read_budgeted(dxf.as_bytes(), 4_000_000, 6, None, false).unwrap();
+        assert_eq!(outlines_drawn(&d), 1, "one square is drawn, the other is refused");
+        assert!(matches!(d.read_notes.as_slice(), [note] if note.contains("1 REGION is not drawn")), "{:?}", d.read_notes);
     }
 }
 
