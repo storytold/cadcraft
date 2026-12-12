@@ -276,6 +276,44 @@ MCP tools include `command_line` (type at the prompt), `execute` (any command wi
 `screenshot` and `ui_click`. The desktop app's JSON control channel is documented in
 [docs/control-protocol.md](docs/control-protocol.md).
 
+### Connect it to Claude
+
+CADCraft's MCP server speaks stdio, so any MCP client can start it. In Claude Code:
+
+```sh
+claude mcp add cadcraft -- cadcraft-cli mcp
+```
+
+For Claude Desktop, or any other client that reads a JSON config, add the server by hand
+(Claude Desktop: Settings ▸ Developer ▸ Edit Config, which opens
+`claude_desktop_config.json` — macOS `~/Library/Application Support/Claude/`,
+Windows `%APPDATA%\Claude\`):
+
+```json
+{
+  "mcpServers": {
+    "cadcraft": {
+      "command": "cadcraft-cli",
+      "args": ["mcp", "--automation-read-root", "~/cad", "--automation-write-root", "~/cad/out"]
+    }
+  }
+}
+```
+
+Give the full path to `cadcraft-cli` unless it's on your `PATH`: the Linux `.deb`, `.rpm` and
+Arch packages put it there, while the macOS CLI is a separate download, and the Windows MSI, the
+portable ZIP, the AppImage and the tarballs leave it wherever you unpacked it (building from
+source: `target/release/cadcraft-cli`). Restart the client after editing the file. `--automation-read-root` and `--automation-write-root` confine the agent to the
+folders you name; without them it can read and write anywhere you can. To drive the drawing you
+have open on screen instead of a headless session, start the desktop app with `--control 7979`
+and add `"--connect", "127.0.0.1:7979"` to `args` — then `screenshot` and `ui_click` work too.
+
+Once connected, the client lists CADCraft's tools (`command_line`, `execute`, `inspect_drawing`,
+`query_entities`, `render`, and `screenshot` / `ui_click` when bridged to the app). Ask it for
+something drafting-shaped — *"open examples/apartment.dxf, add a 900 mm door on the north wall of
+the bedroom, and show me a render"* — and it will type at the command line, inspect the result and
+send back a PNG.
+
 To run LISP routines, scripts and alias files, or to drive CADCraft from your own programs, see
 [docs/customization.md](docs/customization.md).
 
