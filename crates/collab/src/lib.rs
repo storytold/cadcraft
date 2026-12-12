@@ -44,6 +44,7 @@ mod change;
 mod context;
 mod diff;
 mod error;
+mod merge;
 mod table;
 
 #[cfg(test)]
@@ -54,4 +55,5 @@ pub use change::{Anchor, Change};
 pub use context::OpContext;
 pub use diff::{diff, diff_all, diff_header, diff_tables};
 pub use error::CollabError;
+pub use merge::merge_local;
 pub use table::{RecordId, RecordKind, TableRegistry, TableRenames};

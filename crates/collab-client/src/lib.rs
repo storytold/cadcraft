@@ -68,7 +68,7 @@ pub use live::{
     LivePresence, LiveRole, changes_in_tail, changes_of,
 };
 pub use presence::{Participant, Presence, Role};
-pub use room::{DRAWING_SCOPE, LOCK_TTL_MS, LiveRoom, RoomError, Tick, Waiting};
+pub use room::{DRAWING_SCOPE, LOCK_TTL_MS, LiveRoom, RoomError, Tick, Waiting, Window};
 pub use session::{Outcome, Session};
 pub use transport::{
     APP, Auth, AuthError, Authenticator, Channel, Claims, ClientMsg, Events, HostBridge, HostLink, Inbox, Incoming, Link, LinkError, LinkEvent,

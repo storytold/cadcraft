@@ -1048,5 +1048,159 @@ pub struct Group {
     pub members: Vec<crate::Handle>,
 }
 
+/// Renames the drawing performed on its named table records: a record keeps its identity across
+/// a rename, so a collaborator can carry the rename as one change instead of a delete and a
+/// create (which would cascade a layer's or a layout's objects away).
+///
+/// The engine records these as its commands run; [`crate::TableRenames::layer`] and its siblings
+/// follow the drawing's own spelling, case-insensitively, as every table lookup does.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TableRenames {
+    /// `(from, to)` for layers, in the drawing's own spelling.
+    pub layers: Vec<(String, String)>,
+    /// `(from, to)` for layouts.
+    pub layouts: Vec<(String, String)>,
+    /// `(from, to)` for linetypes, as the drawing spells them.
+    pub linetypes: Vec<(String, String)>,
+    /// `(from, to)` for text styles.
+    pub text_styles: Vec<(String, String)>,
+    /// `(from, to)` for dimension styles.
+    pub dim_styles: Vec<(String, String)>,
+    /// `(from, to)` for multileader styles.
+    pub mleader_styles: Vec<(String, String)>,
+    /// `(from, to)` for table styles.
+    pub table_styles: Vec<(String, String)>,
+    /// `(from, to)` for named views.
+    pub views: Vec<(String, String)>,
+    /// `(from, to)` for saved viewport configurations.
+    pub vports: Vec<(String, String)>,
+    /// `(from, to)` for named UCSs.
+    pub ucss: Vec<(String, String)>,
+    /// `(from, to)` for layer states.
+    pub layer_states: Vec<(String, String)>,
+    /// `(from, to)` for groups.
+    pub groups: Vec<(String, String)>,
+}
+
+impl TableRenames {
+    /// Whether nothing was renamed.
+    pub fn is_empty(&self) -> bool {
+        self.layers.is_empty()
+            && self.layouts.is_empty()
+            && self.linetypes.is_empty()
+            && self.text_styles.is_empty()
+            && self.dim_styles.is_empty()
+            && self.mleader_styles.is_empty()
+            && self.table_styles.is_empty()
+            && self.views.is_empty()
+            && self.vports.is_empty()
+            && self.ucss.is_empty()
+            && self.layer_states.is_empty()
+            && self.groups.is_empty()
+    }
+
+    /// The new layer name for `from`, case-insensitively.
+    pub fn layer(&self, from: &str) -> Option<&str> {
+        self.layers.iter().find(|(old, _)| old.eq_ignore_ascii_case(from)).map(|(_, new)| new.as_str())
+    }
+
+    /// The new linetype name for `from`, case-insensitively.
+    pub fn linetype(&self, from: &str) -> Option<&str> {
+        self.linetypes.iter().find(|(old, _)| old.eq_ignore_ascii_case(from)).map(|(_, new)| new.as_str())
+    }
+
+    /// The new text style name for `from`, case-insensitively.
+    pub fn text_style(&self, from: &str) -> Option<&str> {
+        self.text_styles.iter().find(|(old, _)| old.eq_ignore_ascii_case(from)).map(|(_, new)| new.as_str())
+    }
+
+    /// The new dimension style name for `from`, case-insensitively.
+    pub fn dim_style(&self, from: &str) -> Option<&str> {
+        self.dim_styles.iter().find(|(old, _)| old.eq_ignore_ascii_case(from)).map(|(_, new)| new.as_str())
+    }
+
+    /// The new multileader style name for `from`, case-insensitively.
+    pub fn mleader_style(&self, from: &str) -> Option<&str> {
+        self.mleader_styles.iter().find(|(old, _)| old.eq_ignore_ascii_case(from)).map(|(_, new)| new.as_str())
+    }
+
+    /// The new table style name for `from`, case-insensitively.
+    pub fn table_style(&self, from: &str) -> Option<&str> {
+        self.table_styles.iter().find(|(old, _)| old.eq_ignore_ascii_case(from)).map(|(_, new)| new.as_str())
+    }
+
+    /// Add the renames of `other` that are not here yet.
+    pub fn absorb(&mut self, other: &TableRenames) {
+        fn extend(into: &mut Vec<(String, String)>, from: &[(String, String)]) {
+            for (old, new) in from {
+                if !into.iter().any(|(a, b)| a.eq_ignore_ascii_case(old) && b.eq_ignore_ascii_case(new)) {
+                    into.push((old.clone(), new.clone()));
+                }
+            }
+        }
+        extend(&mut self.layers, &other.layers);
+        extend(&mut self.layouts, &other.layouts);
+        extend(&mut self.linetypes, &other.linetypes);
+        extend(&mut self.text_styles, &other.text_styles);
+        extend(&mut self.dim_styles, &other.dim_styles);
+        extend(&mut self.mleader_styles, &other.mleader_styles);
+        extend(&mut self.table_styles, &other.table_styles);
+        extend(&mut self.views, &other.views);
+        extend(&mut self.vports, &other.vports);
+        extend(&mut self.ucss, &other.ucss);
+        extend(&mut self.layer_states, &other.layer_states);
+        extend(&mut self.groups, &other.groups);
+    }
+
+    /// Fold each kind's chain: `a → b`, `b → c` becomes `a → c`, and a name that came back
+    /// disappears. A round trip while a tick is locked leaves one rename for the first tick that
+    /// submits.
+    pub fn collapse(&mut self) {
+        fn fold(list: &mut Vec<(String, String)>) {
+            for _ in 0..64 {
+                let mut changed = false;
+                let mut i = 0;
+                while i < list.len() {
+                    if list[i].0.eq_ignore_ascii_case(&list[i].1) {
+                        list.remove(i);
+                        changed = true;
+                        continue;
+                    }
+                    let mut j = i + 1;
+                    while j < list.len() {
+                        if list[j].0.eq_ignore_ascii_case(&list[i].1) {
+                            list[i].1 = list[j].1.clone();
+                            list.remove(j);
+                            changed = true;
+                        } else if list[j].1.eq_ignore_ascii_case(&list[i].0) {
+                            list[i].0 = list[j].0.clone();
+                            list.remove(j);
+                            changed = true;
+                        } else {
+                            j += 1;
+                        }
+                    }
+                    i += 1;
+                }
+                if !changed {
+                    break;
+                }
+            }
+        }
+        fold(&mut self.layers);
+        fold(&mut self.layouts);
+        fold(&mut self.linetypes);
+        fold(&mut self.text_styles);
+        fold(&mut self.dim_styles);
+        fold(&mut self.mleader_styles);
+        fold(&mut self.table_styles);
+        fold(&mut self.views);
+        fold(&mut self.vports);
+        fold(&mut self.ucss);
+        fold(&mut self.layer_states);
+        fold(&mut self.groups);
+    }
+}
+
 /// Shared ownership helper: blocks are cloned on write.
 pub type BlockRef = Arc<Block>;

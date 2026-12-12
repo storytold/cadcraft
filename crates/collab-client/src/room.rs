@@ -5,11 +5,14 @@
 //! submits the drawing's difference as one ordered change set under a scope lock; the caller
 //! adopts the drawing the replica shows.
 //!
-//! Entity, block and constraint changes ride the contract now; table records, the shared header
-//! and the active layout wait for the engine's registry, because a diff from a replica alone
-//! cannot tell a rename from a delete and a create — and that pair would cascade a layer's
-//! objects away. A tick that sees such a change reports [`Waiting::Tables`] and sends nothing,
-//! as does an entity on a layer the replica lacks.
+//! Entity, block, constraint and table changes ride the contract now. A rename is not guessed
+//! from the replica: the engine's registry (the engine's record registry) saw it and the
+//! caller hands the pairs to [`LiveRoom::tick`], so one change carries the rename and a layer's
+//! objects are not cascaded away by a delete the rename never was.
+//!
+//! A join with history does not lose this window's own edits: [`LiveRoom::open`] applies them to
+//! the replica by identity ([`cadcraft_collab::merge_local`]) and hands the merged drawing back
+//! to adopt, while the replica stays the history so the first tick publishes the local delta.
 //!
 //! Reconnect is the contract's resume: a new room under the relay's session applies the tail
 //! after the replica's version. A replica the journal no longer serves asks for a snapshot:
@@ -17,7 +20,7 @@
 
 use std::collections::BTreeMap;
 
-use cadcraft_collab::{Change, TableRegistry, TableRenames, diff_all};
+use cadcraft_collab::{Change, TableRegistry, TableRenames, diff_all, merge_local};
 use cadcraft_doc::Drawing;
 use craft_live::{Body, DocumentId, Join, JoinRequest, PeerPresence, Presence, Role, Scope, Session, SessionError, SessionId};
 
@@ -46,6 +49,8 @@ pub enum RoomError {
     Snapshot,
     /// The two drawings could not be compared.
     Diff(String),
+    /// This window's own changes did not fit the history the join brought.
+    Merge(String),
 }
 
 impl std::fmt::Display for RoomError {
@@ -56,6 +61,7 @@ impl std::fmt::Display for RoomError {
             RoomError::SessionGone => f.write_str("the relay no longer knows this session"),
             RoomError::Snapshot => f.write_str("the replica needs a snapshot"),
             RoomError::Diff(message) => write!(f, "cannot compare the drawings: {message}"),
+            RoomError::Merge(message) => write!(f, "cannot keep this window's changes: {message}"),
         }
     }
 }
@@ -67,10 +73,18 @@ impl std::error::Error for RoomError {}
 pub enum Waiting {
     /// Another participant holds the drawing's scope lock.
     Locked,
-    /// A table, layout or header change is not carried by this increment.
-    Tables,
-    /// An entity names a layer the replica does not have yet.
-    Layers,
+}
+
+/// What a window brings to a fresh room: the file it was opened from, the changes it made since,
+/// and the table renames behind them. The join applies the relay's history to the file and merges
+/// these changes by identity, so a join does not lose the window's own edits.
+pub struct Window {
+    /// The drawing as the file holds it: the common ancestor the relay's history shares.
+    pub base: Drawing,
+    /// The delta from `base` to what the window shows ([`cadcraft_collab::diff_all`]).
+    pub local: Vec<Change>,
+    /// The renames the engine's registry saw behind those changes.
+    pub renames: TableRenames,
 }
 
 /// What one tick did.
@@ -98,23 +112,27 @@ pub struct LiveRoom<L: LiveLink> {
     announced: BTreeMap<String, Vec<u8>>,
     /// The relay's latest presence values.
     presence: Vec<PeerPresence>,
+    /// Renames the engine knows but the relay has not carried yet: a tick that waited keeps them
+    /// for the first one that submits.
+    pending_renames: TableRenames,
 }
 
 impl<L: LiveLink> LiveRoom<L> {
-    /// Join a fresh session with `drawing` as the replica at `version`.
+    /// Join a fresh session from `base` at `version`, then put this window's own changes on top.
     ///
     /// `role` is only the request's hint: the relay stamps the real role on the peer. The second
-    /// value is the room's drawing when the join carried a tail the caller should adopt.
+    /// value is the drawing the window should adopt: the relay's history with the window's
+    /// changes merged by identity, or `None` when there is nothing new.
     pub fn open(
         link: L,
         document: DocumentId,
         actor: impl Into<String>,
         role: Role,
-        drawing: Drawing,
+        window: Window,
         version: u64,
     ) -> Result<(LiveRoom<L>, Option<Drawing>), RoomError> {
-        let client = LiveClient::new(link, document.clone(), drawing, version);
-        LiveRoom::joined(client, document, actor.into(), role, Join::New)
+        let client = LiveClient::new(link, document.clone(), window.base, version);
+        LiveRoom::joined(client, document, actor.into(), role, Join::New, window.local, window.renames)
     }
 
     /// Reconnect under `session`: the relay keeps the identity, the locks and the tail's place.
@@ -128,7 +146,7 @@ impl<L: LiveLink> LiveRoom<L> {
         session: SessionId,
     ) -> Result<(LiveRoom<L>, Option<Drawing>), RoomError> {
         let client = LiveClient::resume(link, document.clone(), drawing, version, session.clone());
-        LiveRoom::joined(client, document, actor.into(), role, Join::Session(session))
+        LiveRoom::joined(client, document, actor.into(), role, Join::Session(session), Vec::new(), TableRenames::default())
     }
 
     fn joined(
@@ -137,10 +155,16 @@ impl<L: LiveLink> LiveRoom<L> {
         actor: String,
         role: Role,
         resume: Join,
+        local: Vec<Change>,
+        renames: TableRenames,
     ) -> Result<(LiveRoom<L>, Option<Drawing>), RoomError> {
         let request = JoinRequest { display: actor.clone(), role, resume };
         let joined = client.join(&document, &request).map_err(|error| room_error(&client, error))?;
-        let adopted = (!joined.tail.is_empty()).then(|| client.drawing());
+        let mut merged = client.drawing();
+        if !local.is_empty() {
+            merge_local(&mut merged, &local).map_err(|error| RoomError::Merge(error.to_string()))?;
+        }
+        let adopted = (!joined.tail.is_empty() || !local.is_empty()).then_some(merged);
         let mut room = LiveRoom {
             client,
             document,
@@ -150,6 +174,7 @@ impl<L: LiveLink> LiveRoom<L> {
             locked: !joined.locks.is_empty(),
             announced: BTreeMap::new(),
             presence: Vec::new(),
+            pending_renames: renames,
         };
         // Presence is not the reason a join fails: a relay that refuses it still serves the room.
         if let Ok(peers) = room.client.snapshot(&room.document) {
@@ -207,19 +232,23 @@ impl<L: LiveLink> LiveRoom<L> {
         if !joined.tail.is_empty() {
             self.client.catch_up().map_err(|error| room_error(&self.client, error))?;
         }
+        self.pending_renames = TableRenames::default();
         Ok((!joined.tail.is_empty()).then(|| self.client.drawing()))
     }
 
     /// One app beat: catch up, publish presence, then feed the local difference.
     ///
-    /// A tick that applied a remote tail returns before feeding, so a stale local copy never
-    /// overwrites a peer's write in the same step. Presence is published before the feed, so a
-    /// tick refused by the lock still tells the others where this participant is.
-    pub fn tick(&mut self, engine: &Drawing) -> Result<Tick, RoomError> {
+    /// `renames` are the table renames the engine made since the last tick: a rename is one
+    /// change, so a layer keeps its objects on every replica. A tick that applied a remote tail
+    /// returns before feeding, so a stale local copy never overwrites a peer's write in the same
+    /// step. Presence is published before the feed, so a tick refused by the lock still tells the
+    /// others where this participant is.
+    pub fn tick(&mut self, engine: &Drawing, renames: &TableRenames) -> Result<Tick, RoomError> {
         let before = self.client.version();
         match self.client.catch_up() {
             Ok(version) => {
                 if version != before {
+                    self.pending_renames = TableRenames::default();
                     self.refresh_presence();
                     return Ok(Tick { applied: Some(self.client.drawing()), published: false, waiting: None });
                 }
@@ -231,18 +260,14 @@ impl<L: LiveLink> LiveRoom<L> {
             return Ok(Tick::default());
         }
 
+        self.pending_renames.absorb(renames);
         let replica = self.client.drawing();
         let mut registry = TableRegistry::new();
         registry.reconcile(&replica);
-        let changes = diff_all(&replica, engine, &mut registry, &TableRenames::default()).map_err(|error| RoomError::Diff(error.to_string()))?;
+        let changes = diff_all(&replica, engine, &mut registry, &self.pending_renames).map_err(|error| RoomError::Diff(error.to_string()))?;
         if changes.is_empty() {
+            self.pending_renames = TableRenames::default();
             return Ok(Tick::default());
-        }
-        if changes.iter().any(waits_for_tables) {
-            return Ok(Tick { waiting: Some(Waiting::Tables), ..Tick::default() });
-        }
-        if changes.iter().filter_map(named_layer).any(|layer| !replica.layers.iter().any(|l| l.name.eq_ignore_ascii_case(&layer))) {
-            return Ok(Tick { waiting: Some(Waiting::Layers), ..Tick::default() });
         }
         match self.client.acquire(&self.document, &self.session, &Scope::new(DRAWING_SCOPE), LOCK_TTL_MS) {
             Ok(_) => self.locked = true,
@@ -252,6 +277,7 @@ impl<L: LiveLink> LiveRoom<L> {
         let payload = serde_json::to_vec(&changes).map_err(|error| RoomError::Diff(error.to_string()))?;
         let body = Body::Command { scope: Scope::new(DRAWING_SCOPE), payload };
         self.client.submit(&self.document, &self.session, body).map_err(|error| room_error(&self.client, error))?;
+        self.pending_renames = TableRenames::default();
         self.refresh_presence();
         Ok(Tick { applied: Some(self.client.drawing()), published: true, waiting: None })
     }
@@ -278,31 +304,6 @@ impl<L: LiveLink> LiveRoom<L> {
         if let Ok(peers) = self.client.snapshot(&self.document) {
             self.presence = peers;
         }
-    }
-}
-
-/// A change this increment does not carry, because it needs more than a replica-to-drawing diff.
-fn waits_for_tables(change: &Change) -> bool {
-    matches!(
-        change,
-        Change::TableCreate { .. }
-            | Change::TableRename { .. }
-            | Change::RecordUpdate { .. }
-            | Change::TableDelete { .. }
-            | Change::HeaderSet { .. }
-            | Change::ActiveLayout { .. }
-            | Change::LayoutCreate { .. }
-            | Change::LayoutRename { .. }
-            | Change::LayoutDelete { .. }
-    )
-}
-
-/// The layer an entity change names, when it names one.
-fn named_layer(change: &Change) -> Option<String> {
-    match change {
-        Change::EntityCreate { entity, .. } | Change::EntityReplace { entity, .. } => Some(entity.common.layer.clone()),
-        Change::BlockCreate { entities, .. } => entities.first().map(|entity| entity.common.layer.clone()),
-        _ => None,
     }
 }
 

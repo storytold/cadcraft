@@ -68,6 +68,9 @@ pub struct DocState {
     /// pass, for the drawing with its xrefs; RECOVER says it after its repair, if still true.
     /// The replies of OPEN and RECOVER report it.
     pub(crate) open_fit_refused: bool,
+    /// The identities of the drawing's named table records, so a tablet rename is a rename for
+    /// the shared session and not a delete and a create ([`crate::records`]).
+    pub(crate) records: crate::records::Registry,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -75,6 +78,7 @@ static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::ne
 impl DocState {
     pub fn new(doc: Drawing, title: &str, path: Option<String>) -> Self {
         let doc = Arc::new(doc);
+        let records = crate::records::Registry::new(&doc);
         DocState {
             saved: doc.clone(),
             doc,
@@ -101,6 +105,7 @@ impl DocState {
             fonts_noted: String::new(),
             chosen_links: Default::default(),
             open_fit_refused: false,
+            records,
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
@@ -112,6 +117,7 @@ impl DocState {
     /// it was, as the step back.
     pub(crate) fn swap_in(&mut self, snap: Snapshot) -> Snapshot {
         let cur = Snapshot { label: snap.label, doc: std::mem::replace(&mut self.doc, snap.doc), selection: std::mem::take(&mut self.selection) };
+        self.records.observe(&self.doc.clone());
         self.follow_layout(&cur.doc);
         self.reconcile_untiled_twist();
         self.revision += 1;
@@ -141,7 +147,17 @@ impl DocState {
         self.selection.clear();
         self.previous_selection.clear();
         self.follow_layout(&before);
+        self.records.adopt(&self.doc.clone());
         self.revision = self.revision.wrapping_add(1);
+    }
+
+    /// The table renames this window made since the last call, following the drawing as it is
+    /// now: the shared session carries each as one change, and a replica that only saw the two
+    /// names would take a layer's objects away.
+    pub fn take_record_renames(&mut self) -> cadcraft_doc::TableRenames {
+        let doc = self.doc.clone();
+        self.records.observe(&doc);
+        self.records.take_renames()
     }
 
     /// Show `doc` again. It is a drawing this document already showed, so its handle seed can
@@ -152,6 +168,7 @@ impl DocState {
             return;
         }
         self.doc = doc;
+        self.records.observe(&self.doc.clone());
         self.expire_names();
     }
     /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current

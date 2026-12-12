@@ -9,7 +9,8 @@
 
 use std::collections::BTreeMap;
 
-use cadcraft_collab_client::{Driver, Event, LiveLink, LiveRoom, Participant, Presence, Role, RoomError, Status};
+use cadcraft_collab::TableRenames;
+use cadcraft_collab_client::{Driver, Event, LiveLink, LiveRoom, Participant, Presence, Role, RoomError, Status, Window};
 use cadcraft_doc::Drawing;
 use craft_live::{CURSOR, DocumentId, Role as LiveRole, SessionId};
 use egui::{Color32, Sense, pos2, vec2};
@@ -117,8 +118,6 @@ fn adapter_role(role: LiveRole) -> Role {
 fn waiting_word(waiting: cadcraft_collab_client::Waiting) -> &'static str {
     match waiting {
         cadcraft_collab_client::Waiting::Locked => "Another participant is editing the drawing.",
-        cadcraft_collab_client::Waiting::Tables => "Layer, style and layout changes wait for the next increment.",
-        cadcraft_collab_client::Waiting::Layers => "A new layer has to reach the session before its objects can.",
     }
 }
 
@@ -223,10 +222,10 @@ impl Collab {
         document: DocumentId,
         actor: String,
         role: LiveRole,
-        drawing: Drawing,
+        window: Window,
         version: u64,
     ) -> Result<Option<Drawing>, String> {
-        match LiveRoom::open(link, document.clone(), actor.clone(), role, drawing, version) {
+        match LiveRoom::open(link, document.clone(), actor.clone(), role, window, version) {
             Ok((room, adopted)) => {
                 self.role = adapter_role(room.role());
                 self.live = Some(LiveSession { room, document, actor, role });
@@ -331,10 +330,10 @@ impl Collab {
 
     /// One app beat: catch up, publish this window's place, feed the difference and take the
     /// replica's answer. Returns the drawing the window should adopt.
-    pub fn pump(&mut self, drawing: &Drawing) -> Option<Drawing> {
+    pub fn pump(&mut self, drawing: &Drawing, renames: &TableRenames) -> Option<Drawing> {
         let now = crate::now_ms().max(0.0) as u64;
         let live = self.live.as_mut()?;
-        let outcome = live.room.tick(drawing);
+        let outcome = live.room.tick(drawing, renames);
         match outcome {
             Ok(tick) => {
                 let status = live.room.status();
@@ -355,7 +354,7 @@ impl Collab {
                         self.resume_needed = true;
                         SyncStatus::Offline
                     }
-                    RoomError::Snapshot | RoomError::Contract(_) | RoomError::Diff(_) => SyncStatus::Error,
+                    RoomError::Snapshot | RoomError::Contract(_) | RoomError::Diff(_) | RoomError::Merge(_) => SyncStatus::Error,
                 });
                 self.live_error = Some(error.to_string());
                 refresh_from_live(&mut self.presence, live, now);
@@ -591,7 +590,14 @@ mod tests {
         }
 
         let mut collab = Collab::disabled();
-        let error = collab.start_live(Box::new(DeadLink), DocumentId::new("plan.dxf"), "ann".into(), LiveRole::Edit, Drawing::new_metric(), 0);
+        let error = collab.start_live(
+            Box::new(DeadLink),
+            DocumentId::new("plan.dxf"),
+            "ann".into(),
+            LiveRole::Edit,
+            Window { base: Drawing::new_metric(), local: Vec::new(), renames: TableRenames::default() },
+            0,
+        );
         assert!(error.is_err());
         assert_eq!(collab.status().word(), "error");
         assert!(collab.live_error().is_some());

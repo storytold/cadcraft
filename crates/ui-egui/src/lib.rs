@@ -1259,9 +1259,9 @@ impl CadApp {
         self.live_tick(ctx);
     }
 
-    /// Join the app's live room: the window's drawing becomes the replica and the relay's
-    /// history, when the join carried one, replaces it. A failed join leaves the editor usable
-    /// and the word says why.
+    /// Join the app's live room from the file this window opened: the window's own changes are
+    /// merged into the relay's history by identity, so a join carries them instead of dropping
+    /// them. A failed join leaves the editor usable and the word says why.
     #[cfg(feature = "collab")]
     pub fn start_live(
         &mut self,
@@ -1270,11 +1270,20 @@ impl CadApp {
         actor: String,
         role: craft_live::Role,
     ) -> Result<(), String> {
-        let Some(doc) = self.session.docs.get(self.session.active) else {
+        let Some(doc) = self.session.docs.get_mut(self.session.active) else {
             return Err("no drawing is open".to_owned());
         };
+        // The file as it was opened is the common ancestor: the window's delta from it is what
+        // the relay has not seen, and the engine's registry names the renames behind it.
+        let base = (*doc.saved).clone();
         let drawing = (*doc.doc).clone();
-        let adopted = self.collab.start_live(link, document, actor, role, drawing, 0)?;
+        let renames = doc.take_record_renames();
+        let mut registry = cadcraft_collab::TableRegistry::new();
+        registry.reconcile(&base);
+        let local = cadcraft_collab::diff_all(&base, &drawing, &mut registry, &renames)
+            .map_err(|error| format!("cannot compare the window with the file: {error}"))?;
+        let window = cadcraft_collab_client::Window { base, local, renames };
+        let adopted = self.collab.start_live(link, document, actor, role, window, 0)?;
         if let Some(drawing) = adopted {
             self.adopt_live_drawing(drawing);
         }
@@ -1344,15 +1353,16 @@ impl CadApp {
         if !self.collab.is_enabled() {
             return;
         }
-        let Some((space, layer, drawing)) = self.session.docs.get(self.session.active).map(|doc| {
+        let Some((space, layer, renames, drawing)) = self.session.docs.get_mut(self.session.active).map(|doc| {
             let space = doc.space.tab_name().to_owned();
             let layer = doc.doc.header.str("CLAYER", "0").to_owned();
-            (space, layer, (*doc.doc).clone())
+            let renames = doc.take_record_renames();
+            (space, layer, renames, (*doc.doc).clone())
         }) else {
             return;
         };
         self.collab.publish_place(&space, &layer, None);
-        if let Some(applied) = self.collab.pump(&drawing) {
+        if let Some(applied) = self.collab.pump(&drawing, &renames) {
             self.adopt_live_drawing(applied);
         }
         // A peer's change has to arrive without a keystroke of ours.
