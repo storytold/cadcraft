@@ -157,6 +157,14 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                     // not the whole block to clip it away afterwards (#1719). An object that draws
                     // past its box before the clip (a decorated linetype, a plot style's wide ends)
                     // is built and clipped as before.
+                    // For a spline the cull may scan its controls and knots on every copy.
+                    // An invisible one pays no geometry cost, as in the normal draw path.
+                    if sub.cull.is_some() && matches!(be.kind, EntityKind::Spline(_)) {
+                        let (_, _, _, _, visible, _, _) = resolve(&sub, be, target.plotting);
+                        if !visible {
+                            continue;
+                        }
+                    }
                     if sub.cull.is_some_and(|c| !c.reaches(be, &sub.xf, sub.depth)) && !draws_past_box(target, &sub, be) {
                         continue;
                     }

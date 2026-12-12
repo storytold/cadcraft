@@ -669,6 +669,21 @@ fn splines_in_a_block_are_culled_by_their_control_points() {
     assert_eq!(viewport_points(&l).len(), 1);
 }
 
+/// The rendered sample can round outside the control box, then appear in a small viewport
+/// after the block's large origin has been subtracted.
+#[test]
+fn a_rounded_spline_sample_can_reach_beyond_its_control_box() {
+    let d = Drawing::new_metric();
+    let x = 1.1e16;
+    let s = cadcraft_geom::Spline::from_control(vec![Vec2::new(x, 0.0), Vec2::new(x, 1.0)], 1);
+    let xf = Mat3 { e: -x, ..Mat3::IDENTITY };
+    let sample = xf.apply(s.eval(9.0 / 63.0));
+    let win = Bounds2::new(Vec2::new(1.5, 0.0), Vec2::new(2.5, 1.0));
+    assert!(win.intersects(&Bounds2::new(sample, sample)));
+    let e = block_entity(1, Common::default(), EntityKind::Spline(s));
+    assert!(Cull::new(&d, win, &Mat3::IDENTITY).reaches(&e, &xf, 1));
+}
+
 /// Each copy of a MINSERT array is culled on its own: a copy far from the window builds nothing,
 /// the one the window shows draws its line there.
 #[test]

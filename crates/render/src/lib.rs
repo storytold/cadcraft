@@ -181,7 +181,8 @@ impl Fade {
 /// shape in a block ([`Cull::boxed`]) whose box, through the transform it is drawn with, misses the
 /// window is not built, where it used to be built whole and clipped away (#1719), unless it draws
 /// past its box (text or shapes of its linetype, wide ends from a plot style: `draws_past_box` in
-/// `blocks.rs`). A spline without weights whose knots are well formed ([`knots_normalise`]) is culled by the box of its control points. Anything else in a block is
+/// `blocks.rs`). A spline with a conservative sample box ([`spline_cull_box`]) is also culled.
+/// Anything else in a block is
 /// drawn as before, a nested reference having its own shapes culled in turn; an object it can't
 /// measure is built.
 struct Cull<'a> {
@@ -230,6 +231,38 @@ fn knots_normalise(s: &cadcraft_geom::Spline) -> bool {
     domain.windows(2).last().is_some_and(wide) && domain.windows(2).filter(|w| positive(w)).all(wide)
 }
 
+/// A conservative box for the rounded samples of a spline, not just its exact curve.
+fn spline_cull_box(s: &cadcraft_geom::Spline) -> Option<Bounds2> {
+    // Limit the error bound to a small, unweighted sum. The knot guard keeps the
+    // evaluator on its normalized path; other splines are built and clipped.
+    if !s.weights.is_empty() || s.degree > 16 || !knots_normalise(s) {
+        return None;
+    }
+    let mut bounds = Bounds2::EMPTY;
+    for &point in &s.control {
+        // Leave headroom for the numerator and for expanding the bounds.
+        if !point.is_finite() || point.x.abs().max(point.y.abs()) > 1e100 {
+            return None;
+        }
+        bounds.add(point);
+    }
+    if bounds.is_empty() {
+        return None;
+    }
+    // Both sums use the same nonnegative weights. Budget rounding in at most 17
+    // products and additions, the weight sum and division. The unit floor also
+    // covers underflow in a product before division by the weight sum.
+    let pad = |low: f64, high: f64| 128.0 * f64::EPSILON * low.abs().max(high.abs()).max(1.0);
+    let x = pad(bounds.min.x, bounds.max.x);
+    let y = pad(bounds.min.y, bounds.max.y);
+    // Expand before transforming: translating a large block origin away can make
+    // a few local ULPs large compared with the paper viewport.
+    Some(Bounds2 {
+        min: Vec2::new((bounds.min.x - x).next_down(), (bounds.min.y - y).next_down()),
+        max: Vec2::new((bounds.max.x + x).next_up(), (bounds.max.y + y).next_up()),
+    })
+}
+
 impl<'a> Cull<'a> {
     /// Culling drawing `d` to model window `win` drawn through `xf`. A window whose corners don't
     /// all stay finite through `xf` culls nothing: the box of those that do covers only part of it.
@@ -268,12 +301,12 @@ impl<'a> Cull<'a> {
         }
         let Some(win) = self.win else { return true };
         let eb = match &e.kind {
-            // Its control points' box, which holds the curve of a spline without weights whose knots
-            // are well formed ([`knots_normalise`]): the spline's own box is sampled and can fall
-            // short of a bulge (#1719). A spline with weights is built and clipped.
-            EntityKind::Spline(s) if s.weights.is_empty() && s.control.iter().all(|c| c.is_finite()) && knots_normalise(s) => {
-                Bounds2::from_points(s.control.iter().copied())
-            }
+            // The sampled entity box can miss a bulge. Use a conservative
+            // control-point box or retain the spline for ordinary clipping.
+            EntityKind::Spline(s) => match spline_cull_box(s) {
+                Some(bounds) => bounds,
+                None => return true,
+            },
             _ if Self::boxed(e) => self.bounds(e, depth),
             _ => return true,
         };
