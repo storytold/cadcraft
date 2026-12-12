@@ -406,6 +406,24 @@ fn dimaso_on_while_already_on_leaves_the_drawing_unmodified() {
     assert_eq!(getvar(&mut s, "DBMOD"), json!(0), "nothing changed, so not modified");
 }
 
+/// ANNOALLVISIBLE is a table variable: 0 or 1, default on (the drawing template's seed),
+/// settable and readable through SETVAR and LISP like AutoCAD's.
+#[test]
+fn annoallvisible_is_a_settable_variable() {
+    let mut s = Session::new();
+    assert_eq!(getvar(&mut s, "ANNOALLVISIBLE"), json!(1), "default on");
+    assert!(setvar(&mut s, "ANNOALLVISIBLE", json!(0)));
+    assert_eq!(getvar(&mut s, "ANNOALLVISIBLE"), json!(0));
+    assert_eq!(lisp_getvar(&mut s, "ANNOALLVISIBLE"), 0);
+    assert!(lisp_setvar(&mut s, "ANNOALLVISIBLE", "1"));
+    assert_eq!(getvar(&mut s, "ANNOALLVISIBLE"), json!(1));
+    assert!(!setvar(&mut s, "ANNOALLVISIBLE", json!(2)), "only 0 or 1");
+    assert!(!setvar(&mut s, "ANNOALLVISIBLE", json!("x")), "not text");
+    assert!(!setvar(&mut s, "$ANNOALLVISIBLE", json!(2)), "the $-form is validated too");
+    assert!(setvar(&mut s, "$ANNOALLVISIBLE", json!(0)), "the $-form sets the same variable");
+    assert_eq!(getvar(&mut s, "ANNOALLVISIBLE"), json!(0));
+}
+
 #[test]
 fn the_remembered_mode_is_not_a_variable_and_is_not_reported_lost() {
     let mut s = Session::new();

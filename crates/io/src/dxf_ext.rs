@@ -1039,7 +1039,9 @@ const MAX_ANNO_OBJECTS: usize = 1_000_000;
 /// written with AutoCAD's annotation scale contexts (`dxf_anno`) are left to them.
 pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing, contexts: bool) -> Option<Vec<String>> {
     let cannoscale = d.header.str("CANNOSCALE", "1:1");
-    let annoallvisible = d.header.i64("ANNOALLVISIBLE", 1);
+    // Absent stays absent: the variable's default differs by container (on in a DXF, the
+    // DWG's stored per-space value in a DWG), so a drawing that never set it must not gain one.
+    let annoallvisible = d.header.get("ANNOALLVISIBLE").and_then(cadcraft_doc::HVal::as_i64);
     let blocks: Vec<String> = d.blocks.values().filter(|b| b.annotative).map(|b| b.name.clone()).collect();
     let objects: Vec<AnnoObject> = d
         .model
@@ -1048,10 +1050,10 @@ pub(crate) fn anno_chunks(d: &cadcraft_doc::Drawing, contexts: bool) -> Option<V
         .filter(|e| cadcraft_doc::is_annotative(e) && !(contexts && crate::dxf_anno::has_contexts(e)))
         .map(|e| AnnoObject { handle: e.handle.hex(), scales: e.common.anno_scales.clone(), moves: e.common.anno_moves.clone() })
         .collect();
-    if cannoscale == "1:1" && annoallvisible == 1 && blocks.is_empty() && objects.is_empty() {
+    if cannoscale == "1:1" && annoallvisible != Some(0) && blocks.is_empty() && objects.is_empty() {
         return None;
     }
-    let p = AnnoPayload { version: 1, cannoscale: Some(cannoscale), annoallvisible: Some(annoallvisible), blocks, objects };
+    let p = AnnoPayload { version: 1, cannoscale: Some(cannoscale), annoallvisible, blocks, objects };
     Some(json_chunks(&serde_json::to_string(&p).ok()?))
 }
 
