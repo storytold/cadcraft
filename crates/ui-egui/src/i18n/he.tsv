@@ -15,6 +15,7 @@
 	 or [	 או [
 	% of all commits	% מכלל ההפקדות
 	(1, 2, 4, 8, 16, 32, 64, 128, or 256)	(1, 2, 4, 8, 16, 32, 64, 128 או 256)
+	(select)	(בחירה)
 	* Wildcard Match	* התאמת תווים כלליים
 	*VARIES*	*משתנה*
 	+  |  Top  |  2D Wireframe	+  |  עליון  |  שלד קווים דו-ממדי
@@ -24,6 +25,7 @@
 	2 Points	2 נקודות
 	2 Viewports	2 חלונות תצוגה
 	2D Solid	גוף דו-ממדי מלא
+	3 Point	3 נקודות
 	3 Points	3 נקודות
 	3 Viewports	3 חלונות תצוגה
 	3D Face	פאה תלת-ממדית
@@ -41,15 +43,24 @@
 	< Less than	< קטן מ-
 	<> Not Equal	<> שונה מ-
 	<Offset>	<היסט>
+	<style overrides>	<דריסות סגנון>
 	= Equals	= שווה ל-
 	> Greater than	> גדול מ-
 	>> Expression	>> ביטוי
 	A built-in table: editing it keeps an edited copy in the drawing.	טבלה מובנית: עריכתה שומרת עותק ערוך בשרטוט.
+	A dimension style with this name already exists.	כבר קיים סגנון מידות בשם הזה.
 	A drawing opened from a file keeps that file's format.	שרטוט שנפתח מקובץ שומר על תבנית הקובץ.
+	A file path is required.	נדרש נתיב קובץ.
+	A segment is too small for the tile capture precision.	אחד המקטעים קטן מדי ביחס לדיוק של לכידת האריח.
 	A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time.	קיצור מקלדת שיוגדר גובר על ברירת המחדל של CADCraft. השינויים חלים מיד ונשמרים לפעם הבאה.
 	A variable name starts with a letter and has only letters, digits and _	שם משתנה מתחיל באות ומכיל רק אותיות, ספרות ו-_
+	AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window.	יישומי AI יוכלו להתחבר לחלון הפתוח של CADCraft לאחר שהאפשרות ArtCraft Launcher › הגדרות › סוכני AI תהיה זמינה במחשב הזה. עד אז הם עובדים עם CADCraft ללא חלון.
+	AI apps work with the desktop app; the web version has no connection for them.	יישומי AI עובדים עם יישום שולחן העבודה; בגרסת האינטרנט אין להם דרך להתחבר.
+	ATTEDIT: another command is still active.	לא ניתן להפעיל את ATTEDIT: פקודה אחרת עדיין פעילה.
 	About	אודות
 	About CADCraft	אודות CADCraft
+	Above	מעל
+	Above text	מעל הטקסט
 	Absolute	מוחלט
 	Accessibility	נגישות
 	Add	הוספה
@@ -58,6 +69,7 @@
 	Add Vertex	הוספת קודקוד
 	Add a drawing file as a block library	הוספת קובץ שרטוט כספריית בלוקים
 	Add a folder of drawings or a drawing file to use its blocks.	יש להוסיף תיקיית שרטוטים או קובץ שרטוט כדי להשתמש בבלוקים שבהם.
+	Add line family	הוספת משפחת קווים
 	Add to Working Set	הוספה לערכת העבודה
 	Add/Delete Scales...	הוספה/מחיקה של קני מידה...
 	Add: Pick points	הוספה: בחירת נקודות
@@ -78,11 +90,28 @@
 	All Scales	כל קני המידה
 	All Used Layers	כל השכבות שבשימוש
 	All files	כל הקבצים
+	All properties of {style}	כל המאפיינים של {style}
+	All styles	כל הסגנונות
+	Alt enabled	יחידות חלופיות פעילות
+	Alt format	תבנית חלופית
+	Alt precision	דיוק חלופי
+	Alt prefix	קידומת חלופית
+	Alt prefix and suffix	קידומת וסיומת חלופיות
+	Alt round	עיגול ערכים חלופיים
+	Alt scale factor	מקדם קנה מידה חלופי
+	Alt suffix	סיומת חלופית
+	Alt zero suppression	השמטת אפסים ביחידות חלופיות
+	Alternate Units	יחידות חלופיות
 	An array that would create more objects than this is refused.	מערך שייצור יותר אובייקטים ממספר זה יידחה.
 	Analyze Shapes	ניתוח צורות
 	Analyze Usage	ניתוח שימוש
 	Angle	זווית
+	Angle between	זווית בין פריטים
+	Angle format	תבנית זוויות
+	Angle precision	דיוק זוויות
+	Angstroms	אנגסטרמים
 	Angular	זוויתי
+	Angular zero suppression	השמטת אפסים בזוויות
 	Animation Effects	אפקטי הנפשה
 	Animation effects	אפקטים של הנפשה
 	Annotation	ביאור
@@ -91,25 +120,40 @@
 	Annotative	מותאם לקנה מידה של הערות
 	Annotative Object Scale	קנה מידה של אובייקט הערה
 	Annotative Update	עדכון הערות
+	Another program or person saved this file after you opened it. Overwrite replaces their changes with this drawing.	תוכנה אחרת או אדם אחר שמרו את הקובץ הזה לאחר שנפתח כאן. ״דריסה״ תכתוב את השרטוט הזה במקום השינויים שלהם.
 	Apparent Intersection	חיתוך מדומה
 	Append to current selection set	הוספה לקבוצת הבחירה הנוכחית
 	Apply	החלה
+	Apply to Layout	החלה על הפריסה
 	Apply to:	החלה על:
 	Apply true color	החלת צבע אמיתי
 	Arc	קשת
 	Arc Length	אורך קשת
+	Arc length symbol	סמל אורך קשת
+	Architectural	אדריכלי
+	Architectural stacked	אדריכלי מוערם
+	Architectural tick	שנתה אדריכלית
 	Area	שטח
 	Arrange Panel	סידור חלונית
 	Array	מערך
+	Arrow 1	חץ 1
+	Arrow 2	חץ 2
 	Arrow size	גודל החץ
+	Arrowheads	ראשי חץ
+	Arrows	חיצים
 	Associate the hatch with the new boundary?	האם לשייך את המילוי לגבול החדש?
 	Associative	אסוציאטיבי
 	Associative dimension priority	עדיפות מידה מקושרת
+	Astronomical Units	יחידות אסטרונומיות
+	At Ext Line 1	ליד קו עזר 1
+	At Ext Line 2	ליד קו עזר 2
+	At least	לפחות
 	Attach	צירוף
 	Attach DWG...	צירוף DWG...
 	Attribute	תכונה
 	Attribute Definition	הגדרת תכונה
 	Attribute Display	תצוגת תכונות
+	Attribute Editor	עורך תכונות
 	Audit	ביקורת
 	Auto (system language)	אוטומטי (שפת המערכת)
 	Auto Constrain	אילוץ אוטומטי
@@ -122,11 +166,16 @@
 	Back to CADCraft's shortcut	חזרה לקיצור של CADCraft
 	Backup copies are off, so the current file will be replaced.	יצירת עותקי גיבוי כבויה, לכן הקובץ הנוכחי יוחלף.
 	Backup copy	עותק גיבוי
+	Backwards	כתב ראי
 	Base	בסיס
 	Base point	נקודת בסיס
 	Baseline	קו בסיס
+	Baseline spacing	מרווח קו בסיס
 	Batch Publish	פרסום אצווה
 	Batch Publish...	פרסום אצווה...
+	Before text	לפני הטקסט
+	Below	מתחת
+	Best fit	התאמה מיטבית
 	Binary assets added	נכסים בינאריים שנוספו
 	Binary assets removed	נכסים בינאריים שהוסרו
 	Bind	קישור
@@ -140,14 +189,18 @@
 	Block Libraries	ספריות בלוקים
 	Block Library	ספריית בלוקים
 	Block Reference	הפניית בלוק
+	Block name:	שם הבלוק:
 	Block to create or edit	בלוק ליצירה או לעריכה
 	Block...	בלוק...
+	Block:	בלוק:
 	Blocks	בלוקים
 	Blocks Palette	לוח בלוקים
 	Blue	כחול
 	Bold	מודגש
 	Boolean	בוליאני
+	Both	שניהם
 	Bottom	למטה
+	Bottom center	למטה במרכז
 	Bottom left	למטה משמאל
 	Bottom right	למטה מימין
 	Boundaries	גבולות
@@ -155,6 +208,8 @@
 	Boundary	גבול
 	Boundary...	גבול...
 	Box	תיבה
+	Box blank	ריבוע ריק
+	Box filled	ריבוע מלא
 	Break	שבירה
 	Break At Point	שבירה בנקודה
 	Break-line Symbol	סמל קו שבור
@@ -175,7 +230,10 @@
 	Calculate rectangle dimensions based on	חישוב מידות מלבן לפי
 	Calibrate	כיול
 	Calibrate 3D Mouse	כיול עכבר תלת-ממדי
+	Can't open the plot styles folder: {why}	לא ניתן לפתוח את תיקיית סגנונות ההדפסה: {why}
 	Cancel	ביטול
+	Capture hatch tile	לכידת אריח קווקוו
+	Capture square tile from drawing	לכידת אריח ריבועי מהשרטוט
 	Cartesian (x, y)	קרטזי (x, y)
 	Center	מרכז
 	Center Line	קו מרכז
@@ -183,12 +241,16 @@
 	Center X	מרכז X
 	Center Y	מרכז Y
 	Center Z	מרכז Z
+	Center mark size	גודל סימן המרכז
+	Center the plot	מרכוז ההדפסה
+	Center the plotted model bounds on the printable area	מרכוז תחום המודל המודפס באזור הניתן להדפסה
 	Center, Diameter	מרכז, קוטר
 	Center, Radius	מרכז, רדיוס
 	Center, Start, Angle	מרכז, התחלה, זווית
 	Center, Start, End	מרכז, התחלה, סיום
 	Center, Start, Length	מרכז, התחלה, אורך
 	Centered	ממורכז
+	Centimeters	סנטימטרים
 	Chamfer	פאזה
 	Change	שינוי
 	Change Properties	שינוי מאפיינים
@@ -197,6 +259,8 @@
 	Changed: {n}	שונו: {n}
 	Changes apply at once and are kept for next time.	השינויים חלים מיד ונשמרים לפעם הבאה.
 	Check for Updates…	בדיקת עדכונים…
+	Check for updates when CADCraft starts	בדיקת עדכונים בעת הפעלת CADCraft
+	Check the pattern name, spacing and dash values.	יש לבדוק את שם התבנית, את המרווח ואת ערכי המקטעים.
 	Choose mode for selected object conversion	יש לבחור מצב להמרת האובייקטים שנבחרו
 	Choose the command the alias starts.	יש לבחור את הפקודה שהכינוי מפעיל.
 	Circle	עיגול
@@ -219,6 +283,8 @@
 	Close Block Editor	סגירת עורך בלוקים
 	Close Comparison	סגירת השוואה
 	Closed	סגור
+	Closed blank	סגור ריק
+	Closed filled	סגור מלא
 	Coincident	מתלכד
 	Collapse Palettes	כיווץ לוחות כלים
 	Collapse Tool Sets	כיווץ ערכות כלים
@@ -231,13 +297,18 @@
 	Color 8	צבע 8
 	Color 9	צבע 9
 	Color-dependent	תלוי-צבע
+	Color-dependent (.ctb): a style for each color	תלוית צבע (CTB): סגנון לכל צבע
 	Color...	צבע...
+	Column spacing	מרווח בין עמודות
+	Columns	עמודות
 	Combine collinear objects that meet end to end	איחוד אובייקטים קוליניאריים הנפגשים קצה אל קצה
 	Combine collinear objects that partially overlap	איחוד אובייקטים קוליניאריים החופפים חלקית
 	Combine identical rows?	האם לאחד שורות זהות?
 	Combine layer property changes into one undo step?	האם לאחד שינויי מאפייני שכבה לצעד ביטול אחד?
 	Combine text into a single MTEXT?	האם לאחד טקסט ל-MTEXT יחיד?
 	Combine zooms and pans into one undo step?	האם לאחד פעולות זום והזזה לצעד ביטול אחד?
+	Combined arc segments form a circle.  Convert to circle?	מקטעי הקשת המשולבים יוצרים מעגל.  להמיר למעגל?
+	Comma	פסיק
 	Command	פקודה
 	Command Aliases	כינויי פקודות
 	Command History	היסטוריית פקודות
@@ -248,10 +319,14 @@
 	Command line history	היסטוריית שורת פקודה
 	Commits	הפקדות
 	Company	חברה
+	Compare	השוואה
+	Compare Dimension Styles	השוואת סגנונות מידות
 	Compare Drawings...	השוואת שרטוטים...
+	Compare...	השוואה...
 	Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust.	תיכון ושרטוט בעזרת מחשב: יישום CAD בקוד פתוח שנכתב מאפס ב-Rust טהור.
 	Concentric	משותף-מרכז
 	Cone	חרוט
+	Constant	קבוע
 	Constant?	קבוע?
 	Constraint Bars	סרגלי אילוצים
 	Constraint Settings	הגדרות אילוצים
@@ -280,6 +355,10 @@
 	Count Table	טבלת ספירה
 	Create	יצירה
 	Create Block	יצירת בלוק
+	Create New Dimension Style	יצירת סגנון מידות חדש
+	Create a custom hatch pattern	יצירת תבנית קווקוו מותאמת אישית
+	Create a plot style table and use it here	יצירת טבלת סגנון הדפסה ושימוש בה כאן
+	Create annotative dimension style	יצירת סגנון מידות מותאם לקנה מידה של הערות
 	Create associative array	יצירת מערך מקושר
 	Create backup copy with each save	יצירת עותק גיבוי בכל שמירה
 	Create separate hatches	יצירת קווקווים נפרדים
@@ -291,6 +370,7 @@
 	Current	נוכחי
 	Current Drawing	השרטוט הנוכחי
 	Current Scale Only	קנה מידה נוכחי בלבד
+	Current dimension style: {style}	סגנון מידות נוכחי: {style}
 	Current layer	שכבה נוכחית
 	Current selection	בחירה נוכחית
 	Current: {color}	נוכחי: {color}
@@ -305,22 +385,38 @@
 	DWG	DWG
 	DWG Reference...	הפניית DWG...
 	DXF	DXF
+	DXF 2007 and later keep them. Use Save As to keep them in the drawing.	גרסאות DXF 2007 ואילך שומרות אותם. יש להשתמש ב״שמירה בשם״ כדי להשאיר אותם בשרטוט.
 	DXF 2010 and earlier keep them. Use Save As to keep them in the drawing.	גרסאות DXF 2010 וקודמותיה שומרות אותם. יש להשתמש ב״שמירה בשם״ כדי להשאיר אותם בשרטוט.
+	DXF 2013 and later keep them. Use Save As to keep them in the drawing.	גרסאות DXF 2013 ואילך שומרות אותם. יש להשתמש ב״שמירה בשם״ כדי להשאיר אותם בשרטוט.
 	DXF keeps them. Use Save As to keep them in the drawing.	פורמט DXF שומר אותם. יש להשתמש ב״שמירה בשם״ כדי להשאיר אותם בשרטוט.
 	Dark	כהה
+	Dash	קו מקווקו
+	Dashed	מקווקו
+	Dashes	מקטעים
 	Data Extraction...	חילוץ נתונים...
 	Data Link...	קישור נתונים...
+	Datum triangle	משולש ייחוס
+	Datum triangle filled	משולש ייחוס מלא
+	Decameters	דקאמטרים
+	Decimal	עשרוני
+	Decimal Degrees	מעלות עשרוניות
+	Decimal degrees	מעלות עשרוניות
+	Decimal separator	מפריד עשרוני
+	Decimeters	דצימטרים
 	Default	ברירת מחדל
 	Default Mode	מצב ברירת מחדל
 	Default Save Format	תבנית שמירה כברירת מחדל
 	Default Save Version	גרסת שמירה כברירת מחדל
 	Default save version	גרסת שמירה כברירת מחדל
+	Default template	תבנית ברירת מחדל
 	Default to boundary extents	ברירת מחדל לגבולות התחום
 	Define Attributes	הגדרת תכונות
 	Define Attributes...	הגדרת תכונות...
 	Define each corner of the selection window with a separate click.	יש להגדיר כל פינה של חלון הבחירה בלחיצה נפרדת.
 	Defined width	רוחב מוגדר
+	Deg/Min/Sec	מעלות/דקות/שניות
 	Degree	מעלה
+	Degrees Minutes Seconds	מעלות, דקות, שניות
 	Degrees of Freedom	דרגות חופש
 	Degrees of freedom: {n}	דרגות חופש: {n}
 	Delete	מחיקה
@@ -335,22 +431,39 @@
 	Delete Row	מחיקת שורה
 	Delete Text Style	מחיקת סגנון טקסט
 	Delete old boundary(s)?	האם למחוק גבול(ות) ישנים?
+	Delete {name}?	למחוק את ״{name}״?
+	Delete...	מחיקה...
 	Delta X	דלתא X
 	Delta Y	דלתא Y
 	Describe Properties	תיאור מאפיינים
 	Description	תיאור
 	Deselect All	ביטול בחירת הכול
+	Destination	יעד
 	Detach	ניתוק
 	Details	פרטים
+	Diagonal stacking	מוערם באלכסון
 	Diameter	קוטר
+	Dim line color	צבע קו המידה
+	Dim line ext	הארכת קו המידה
+	Dim line forced	כפיית קו מידה
+	Dim line linetype	סוג הקו של קו המידה
+	Dim line lineweight	עובי קו המידה
+	Dim prefix	קידומת מידה
+	Dim roundoff	עיגול ערכי מידה
+	Dim scale linear	קנה מידה ליניארי של המידות
 	Dim scale overall	קנה מידה כולל של המידות
 	Dim style	סגנון מידות
+	Dim suffix	סיומת מידה
+	Dim units	יחידות מידה
 	Dimension	מידה
 	Dimension Break	שבירת קו מידה
 	Dimension Edit	עריכת מידה
 	Dimension Objects Only	אובייקטי מידות בלבד
 	Dimension Space	מרווח מידות
+	Dimension Style	סגנון מידות
+	Dimension Style Manager	מנהל סגנונות מידות
 	Dimension Style Override	דריסת סגנון מידות
+	Dimension Style Overrides	דריסות סגנון מידות
 	Dimension Style...	סגנון מידות...
 	Dimension Text Edit	עריכת טקסט מידה
 	Dimension style	סגנון מידות
@@ -360,14 +473,20 @@
 	Dimensions	מידות
 	Disassociate Dimensions	ביטול שיוך מידות
 	Discard	ביטול
+	Discard Changes	ביטול שינויים
 	Display	תצוגה
 	Display name	שם תצוגה
 	Display plot styles	הצגת סגנונות הדפסה
 	Distance	מרחק
+	Distance from the printable area's lower-left corner; values range from −100000 to 100000 mm	המרחק מהפינה השמאלית התחתונה של האזור הניתן להדפסה; הטווח הוא ±100000 מ״מ
 	Divide	חלוקה
 	Do not plot (click: plot)	ללא הדפסה (לחיצה: הדפסה)
 	Don't Save	לא לשמור
 	Donut	טבעת
+	Dot	נקודה
+	Dot blank	נקודה ריקה
+	Dot small	נקודה קטנה
+	Double hatch area?	האם לבצע קווקוו כפול?
 	Double-click to edit the description	לחיצה כפולה לעריכת התיאור
 	Down	למטה
 	Drafting	שרטוט
@@ -399,11 +518,13 @@
 	ENTER	ENTER
 	Edit	עריכה
 	Edit Array	עריכת מערך
+	Edit Attributes	עריכת תכונות
 	Edit Attributes...	עריכת תכונות...
 	Edit Block Definition	עריכת הגדרת בלוק
 	Edit Command Aliases (PGP)...	עריכת כינויי פקודות (PGP)...
 	Edit Mode	מצב עריכה
 	Edit Multileader	עריכת קו הובלה מרובה
+	Edit Reference	עריכת הפניה
 	Edit Reference In-Place	עריכת הפניה במקום
 	Edit Table Cell	עריכת תא בטבלה
 	Edit Text	עריכת טקסט
@@ -411,6 +532,8 @@
 	Edit attributes one at a time?	האם לערוך תכונות אחת בכל פעם?
 	Edit only attributes visible on screen?	האם לערוך רק תכונות הגלויות על המסך?
 	Edit path for which xref(s)	עבור אילו הפניות חיצוניות יש לערוך נתיב
+	Edit this plot style table in the Plot Style Manager	עריכת טבלת סגנון ההדפסה הזו במנהל סגנונות ההדפסה
+	Edit...	עריכה...
 	Edit…	עריכה…
 	Elevation	גובה (Elevation)
 	Ellipse	אליפסה
@@ -424,20 +547,29 @@
 	End Y	Y סיום
 	End angle	זווית סיום
 	Endpoint	נקודת קצה
+	Engineering	הנדסי
 	Enter	Enter
 	Enter Top, Zero or Bottom.	יש להזין Top, Zero או Bottom.
 	Enter Trim mode option	יש להזין אפשרות מצב חיתוך (Trim)
+	Enter UCS name(s) to delete	יש להזין שם(ות) UCS למחיקה
+	Enter UCS name(s) to list	יש להזין שם(ות) UCS להצגה
 	Enter UNDO Auto mode	יש להזין מצב UNDO אוטומטי
 	Enter X scale factor, specify opposite corner	יש להזין מקדם קנה מידה ב-X ולציין פינה נגדית
 	Enter Y scale factor	יש להזין מקדם קנה מידה ב-Y
+	Enter a base point option for scaling	יש להזין אפשרות נקודת בסיס לשינוי קנה מידה
 	Enter a boundary loop number to remove (starting at 1)	יש להזין מספר לולאת גבול להסרה (החל מ-1)
 	Enter a configuration option	יש להזין אפשרות תצורה
+	Enter a copy mode option	יש להזין אפשרות מצב העתקה
 	Enter a default viewport visibility option	יש להזין אפשרות ברירת מחדל לנראות חלון תצוגה
+	Enter a dimension style name, [?] or <select dimension>	יש להזין שם סגנון מידות, [?] או <בחירת מידה>
+	Enter a dimension style name, [?] or <select dimensions>	יש להזין שם סגנון מידות, [?] או <בחירת מידות>
+	Enter a dimension style option	יש להזין אפשרות סגנון מידות
 	Enter a fit data option	יש להזין אפשרות נתוני התאמה
 	Enter a group description	יש להזין תיאור קבוצה
 	Enter a group name	יש להזין שם קבוצה
 	Enter a group option	יש להזין אפשרות קבוצה
 	Enter a hatch option	יש להזין אפשרות מילוי (Hatch)
+	Enter a justification option	יש להזין אפשרות יישור
 	Enter a loaded linetype name	יש להזין שם סוג קו טעון
 	Enter a name for the new plotter	יש להזין שם למדפסת/מתווין החדש
 	Enter a new name for the group	יש להזין שם חדש לקבוצה
@@ -483,12 +615,14 @@
 	Enter degree of spline	יש להזין מעלת עקום (Spline)
 	Enter delta angle	יש להזין זווית דלתא
 	Enter delta length	יש להזין את השינוי באורך
+	Enter dimension style(s) to list	יש להזין סגנון(ות) מידות להצגה
 	Enter dimension text (<> = measurement)	יש להזין טקסט מידה (<> = מדידה)
 	Enter dimension value or [name=expression]	יש להזין ערך מידה או [name=expression]
 	Enter dimension variable name to override	יש להזין שם משתנה מידה לדריסה
 	Enter distance between rows or specify unit cell (---)	יש להזין מרחק בין שורות או לציין תא יחידה (---)
 	Enter file name	יש להזין שם קובץ
 	Enter first angle constraint	יש להזין אילוץ זווית ראשון
+	Enter first line of annotation text	יש להזין שורה ראשונה של טקסט ביאור
 	Enter first line of annotation text or	יש להזין שורה ראשונה של טקסט ביאור או
 	Enter first tolerance value	יש להזין ערך סבילות ראשון
 	Enter fit tolerance	יש להזין סבילות התאמה
@@ -527,11 +661,13 @@
 	Enter mline scale	יש להזין קנה מידה של קו מרובה
 	Enter mline style name or [?]	יש להזין שם סגנון קו מרובה או [?]
 	Enter mode	יש להזין מצב
+	Enter name for new dimension style or [?]	יש להזין שם לסגנון מידות חדש או [?]
 	Enter name for new layer (becomes the current layer)	יש להזין שם לשכבה חדשה (תהפוך לשכבה הנוכחית)
 	Enter name for new scale	יש להזין שם לקנה מידה חדש
 	Enter name for new viewport configuration	יש להזין שם לתצורת חלונות תצוגה חדשה
 	Enter name list for new layer(s)	יש להזין רשימת שמות לשכבה(ות) חדשות
 	Enter name of LISP file to load	יש להזין שם של קובץ LISP לטעינה
+	Enter name of UCS to restore	יש להזין שם UCS לשחזור
 	Enter name of block to insert	יש להזין שם בלוק להוספה
 	Enter name of block to manage	יש להזין שם בלוק לניהול
 	Enter name of block to sync	יש להזין שם בלוק לסנכרון
@@ -541,11 +677,13 @@
 	Enter name of layout to copy	יש להזין שם גיליון להעתקה
 	Enter name of layout to delete	יש להזין שם גיליון למחיקה
 	Enter name of linetype file	יש להזין שם קובץ סוגי קווים
+	Enter name of new dimension style	יש להזין שם לסגנון מידות חדש
 	Enter name of new layout	יש להזין שם לגיליון חדש
 	Enter name of output file	יש להזין שם קובץ פלט
 	Enter name of scale to delete	יש להזין שם קנה מידה למחיקה
 	Enter name of script file	יש להזין שם קובץ סקריפט
 	Enter name of viewport configuration to restore	יש להזין שם תצורת חלונות תצוגה לשחזור
+	Enter name to save current UCS	יש להזין שם לשמירת ה-UCS הנוכחי
 	Enter name(s) of new layers frozen in all viewports	יש להזין שם(ות) של שכבות חדשות הקפואות בכל חלונות התצוגה
 	Enter name(s) of viewport configurations to delete	יש להזין שם(ות) של תצורות חלונות תצוגה למחיקה
 	Enter name(s) of viewport configurations to list	יש להזין שם(ות) של תצורות חלונות תצוגה להצגה
@@ -558,6 +696,7 @@
 	Enter new dimension text	יש להזין טקסט מידה חדש
 	Enter new group name	יש להזין שם קבוצה חדש
 	Enter new layer name	יש להזין שם שכבה חדש
+	Enter new layer state name	יש להזין שם חדש למצב שכבות
 	Enter new layout name	יש להזין שם גיליון חדש
 	Enter new linetype name	יש להזין שם סוג קו חדש
 	Enter new linetype scale factor	יש להזין מקדם קנה מידה חדש לסוג קו
@@ -567,8 +706,12 @@
 	Enter new string	יש להזין מחרוזת חדשה
 	Enter new tag	יש להזין תג חדש
 	Enter new text	יש להזין טקסט חדש
+	Enter new text height	יש להזין גובה טקסט חדש
+	Enter new text insertion point	יש להזין נקודת החדרה חדשה של הטקסט
+	Enter new text rotation angle	יש להזין זווית סיבוב חדשה של הטקסט
 	Enter new text style	יש להזין סגנון טקסט חדש
 	Enter new value for CONSTRAINTINFER	יש להזין ערך חדש עבור CONSTRAINTINFER
+	Enter new value for MENUBAR	יש להזין ערך חדש עבור MENUBAR
 	Enter new value for PICKSTYLE	יש להזין ערך חדש עבור PICKSTYLE
 	Enter new value for THICKNESS	יש להזין ערך חדש עבור THICKNESS
 	Enter new value for XCLIPFRAME	יש להזין ערך חדש עבור XCLIPFRAME
@@ -583,6 +726,7 @@
 	Enter number of fractional places for display of angles (0 to 8)	יש להזין מספר ספרות עשרוניות להצגת זוויות (0 עד 8)
 	Enter number of items along path	יש להזין מספר פריטים לאורך הנתיב
 	Enter number of items in array	יש להזין מספר פריטים במערך
+	Enter number of items to array	יש להזין מספר פריטים למערך
 	Enter number of rows (---)	יש להזין מספר שורות (---)
 	Enter number of sides	יש להזין מספר צלעות
 	Enter number of turns	יש להזין מספר כריכות
@@ -593,7 +737,13 @@
 	Enter old layer name	יש להזין שם שכבה ישן
 	Enter option	יש להזין אפשרות
 	Enter option [Save/Discard reference changes] <Save>	יש להזין אפשרות [שמירה/ביטול שינויי הפניה] <שמירה>
+	Enter output device or [?]	יש להזין התקן פלט או [?]
+	Enter output file name	יש להזין שם קובץ פלט
+	Enter page setup to plot with	יש להזין הגדרת עמוד להדפסה
+	Enter paper size or [?]	יש להזין גודל נייר או [?]
 	Enter percentage length	יש להזין אורך באחוזים
+	Enter pick mode	יש להזין מצב בחירה
+	Enter plot style table or [?] (. for none)	יש להזין טבלת סגנון הדפסה או [?] (. ללא טבלה)
 	Enter properties to match (SELECTSIMILARMODE bit code)	יש להזין מאפיינים להתאמה (קוד סיביות SELECTSIMILARMODE)
 	Enter property to change	יש להזין מאפיין לשינוי
 	Enter rectangle length	יש להזין אורך מלבן
@@ -602,6 +752,7 @@
 	Enter second angle constraint	יש להזין אילוץ זווית שני
 	Enter second tolerance value	יש להזין ערך סבילות שני
 	Enter spline creation method	יש להזין שיטת יצירת עקום (Spline)
+	Enter states to change	יש להזין מצבים לשינוי
 	Enter string to change	יש להזין מחרוזת לשינוי
 	Enter style name	יש להזין שם סגנון
 	Enter symbol type to bind	יש להזין סוג סמל לקישור (Bind)
@@ -629,6 +780,7 @@
 	Enter the plotter to delete	יש להזין את המדפסת/מתווין למחיקה
 	Enter the type of array	יש להזין את סוג המערך
 	Enter tolerance location	יש להזין מיקום סבילות
+	Enter tool bar option	יש להזין אפשרות סרגל כלים
 	Enter transparency value	יש להזין ערך שקיפות
 	Enter transparency value (0-90)	יש להזין ערך שקיפות (0-90)
 	Enter trim method	יש להזין שיטת חיתוך
@@ -638,6 +790,7 @@
 	Enter type of value modification	יש להזין סוג שינוי ערך
 	Enter value	יש להזין ערך
 	Enter variable name	יש להזין שם משתנה
+	Enter view name	יש להזין שם תצוגה
 	Enter view name to restore	יש להזין שם תצוגה לשחזור
 	Enter view name to save	יש להזין שם תצוגה לשמירה
 	Enter view name(s) to delete	יש להזין שם(ות) תצוגה למחיקה
@@ -654,6 +807,7 @@
 	Erase source objects?	האם למחוק את אובייקטי המקור?
 	Evaluate	חישוב
 	Evaluate LISP	חישוב LISP
+	Exactly	בדיוק
 	Exclude from new selection set	הוצאה מקבוצת הבחירה החדשה
 	Exclude:	הוצאה:
 	Exit	יציאה
@@ -665,7 +819,16 @@
 	Export to PDF...	ייצוא ל-PDF...
 	Export...	ייצוא...
 	Expression	ביטוי
+	Ext line 1 linetype	סוג הקו של קו עזר 1
+	Ext line 2 linetype	סוג הקו של קו עזר 2
+	Ext line color	צבע קו העזר
+	Ext line ext	הארכת קו העזר
+	Ext line fixed	קו עזר באורך קבוע
+	Ext line length	אורך קו העזר
+	Ext line lineweight	עובי קו העזר
+	Ext line offset	הסטת קו העזר
 	Extend	הארכה
+	Extended Trim	קיצוץ מורחב
 	Extension	המשך קו
 	Extents	גבולות תחום
 	External Reference	הפניה חיצונית
@@ -673,8 +836,11 @@
 	Extra Large Icons	סמלים גדולים במיוחד
 	Extrude	משיכה (Extrude)
 	Face	פאה
+	Feet	רגל
 	File	קובץ
 	File Tab	כרטיסיית קובץ
+	File name and path	שם קובץ ונתיב
+	Fill angle	זווית מילוי
 	Fillet	עיגול פינה
 	Filter	מסנן
 	Filters	מסננים
@@ -684,16 +850,21 @@
 	Find...	חיפוש...
 	First	ראשון
 	First commit	ההפקדה הראשונה
+	First corner	פינה ראשונה
 	First point of mid	נקודה ראשונה של אמצע
 	First tracking point	נקודת מעקב ראשונה
 	Fit	התאמה
 	Fit Points	נקודות התאמה
+	Fit to paper	התאמה לנייר
 	Fix	קיבוע
 	Fix any errors detected?	לתקן שגיאות שנמצאו?
 	Flatten Objects	שיטוח אובייקטים
 	Folder or file	תיקייה או קובץ
 	Font	גופן
 	Format	עיצוב
+	Fraction format	תבנית שברים
+	Fractional	שברי
+	Fractional stacked	שברי מוערם
 	Freehand	יד חופשית
 	Freeze	הקפאה
 	Freeze Layer	הקפאת שכבה
@@ -705,6 +876,7 @@
 	From Template...	מתבנית...
 	Front	חזית
 	General	כללי
+	Generate Boundary	יצירת גבול
 	Geometric Center	מרכז גאומטרי
 	Geometric Constraint	אילוץ גאומטרי
 	Geometric Constraints	אילוצים גאומטריים
@@ -713,11 +885,14 @@
 	Get View	קבלת תצוגה
 	Get from the Drawing	קבלה מהשרטוט
 	Get from the drawing or [Point/Distance/Angle/Intersection]	קבלת ערך מהשרטוט או [נקודה/מרחק/זווית/חיתוך]
+	Gigameters	גיגה-מטרים
 	Global	גלובלי
 	Global width	רוחב גלובלי
 	Grab bag	אוסף כלים
+	Gradians	גראדים
 	Gradient	מעבר צבע
 	Gradient...	מעבר צבע...
+	Grads	גראדים
 	Grayscale	גווני אפור
 	Green	ירוק
 	Grid	רשת
@@ -749,6 +924,7 @@
 	Hatch origin	ראשית קווקוו
 	Hatch...	קווקוו...
 	Hatches	קווקווים
+	Hectometers	הקטומטרים
 	Height	גובה
 	Helix	סליל
 	Help	עזרה
@@ -764,10 +940,15 @@
 	Hide Others	הסתרת אחרים
 	Hide Palette	הסתרת לוח כלים
 	Hide Palettes	הסתרת לוחות כלים
+	Hide dim line 1	הסתרת קו מידה 1
+	Hide dim line 2	הסתרת קו מידה 2
+	Hide ext line 1	הסתרת קו עזר 1
+	Hide ext line 2	הסתרת קו עזר 2
 	History	היסטוריה
 	Hold Shift to add to the selection	יש להחזיק Shift כדי להוסיף לבחירה
 	Home	בית
 	Horizontal	אופקי
+	Horizontal stacking	מוערם אופקית
 	HorizontalDistance	מרחק אופקי
 	How to apply:	אופן החלה:
 	ID Point	זיהוי נקודה
@@ -776,13 +957,20 @@
 	Implied Loops	לולאות משתמעות
 	Import	ייבוא
 	Import Library Block	ייבוא בלוק מספרייה
+	Import PDF	ייבוא PDF
+	Import PDF...	ייבוא PDF...
+	Import Page	ייבוא עמוד
 	Import and replace	ייבוא והחלפה
+	Import failed: {error}	הייבוא נכשל: {error}
+	Import filled shapes as solid hatches	ייבוא צורות ממולאות כקווקווים מלאים
+	Import text as TEXT	ייבוא טקסט כאובייקטי TEXT
 	Import...	ייבוא...
 	Import: there is no file dialog here; run ALIASEDIT with the file's contents using its text parameter.	ייבוא: אין כאן חלון לבחירת קובץ. יש להפעיל את הפקודה ALIASEDIT ולהעביר את תוכן הקובץ בפרמטר text.
 	Importing a file replaces your {n} aliases, and any changes not applied yet.	ייבוא הקובץ יחליף {n} כינויים קיימים ושינויים שטרם הוחלו.
 	Import…	ייבוא…
 	In	פנימה
 	In-window Menu Bar	סרגל תפריטים בתוך החלון
+	Inches	אינצ'ים
 	Include in new selection set	הכללה בקבוצת הבחירה החדשה
 	Increment angle	זווית קידום
 	Index Color	צבע אינדקס
@@ -804,9 +992,11 @@
 	Insertion Y	Y הוספה
 	Insertion Z	Z הוספה
 	Insertion point	נקודת החדרה
+	Insertion scale	קנה מידה בהוספה
 	Inspect Constraints	בדיקת אילוצים
 	Inspect Drawing	בדיקת שרטוט
 	Inspection	בדיקה
+	Integral	אינטגרל
 	Interface Language	שפת ממשק
 	Interface Theme	ערכת נושא לממשק
 	Interface language	שפת הממשק
@@ -815,6 +1005,9 @@
 	Internal error; press Enter to end the command	שגיאה פנימית; יש להקיש Enter לסיום הפקודה
 	Intersect	חיתוך (Intersect)
 	Intersection	חיתוך
+	Invalid base X coordinate.	קואורדינטת X של נקודת הבסיס אינה תקינה.
+	Invalid base Y coordinate.	קואורדינטת Y של נקודת הבסיס אינה תקינה.
+	Invalid captured PAT definition	הגדרת ה-PAT שנלכדה אינה תקינה
 	Inverted	הפוך
 	Invisible?	בלתי נראה?
 	Island	אי
@@ -828,18 +1021,28 @@
 	Isometric plane?	מישור איזומטרי?
 	Isometric snap	הצמדה איזומטרית
 	Italic	נטוי
+	Items	פריטים
+	JIS	JIS
+	Jog angle	זווית הזגזוג
 	Jogged	מזוגזג
 	Jogged Linear	ליניארי מזוגזג
 	Join	חיבור
 	Join the ArtCraft Discord…	הצטרפות ל-Discord של ArtCraft…
 	Join us on Discord	הצטרפות אלינו ב-Discord
+	Justification	יישור
 	Justify	יישור לשני הצדדים
+	Justify Text	שינוי יישור טקסט
 	Keep an editable copy of this table in the drawing	שמירת עותק ניתן לעריכה של טבלה זו בשרטוט
 	Keep associative objects	שמירה על אובייקטים מקושרים
+	Keep dim line with text	השארת קו המידה עם הטקסט
 	Keep my aliases	שמירת הכינויים הקיימים
 	Keep the system cursor visible over the drawing area	השארת סמן המערכת גלוי מעל אזור השרטוט
+	Kept in this drawing only.	שמורה בשרטוט זה בלבד.
+	Kept in this drawing, which plots with it. The plot styles folder has a file of the same name, listed apart.	שמורה בשרטוט זה, וההדפסה שלו נעשית לפיה. בתיקיית סגנונות ההדפסה יש קובץ באותו שם, המופיע ברשימה בנפרד.
 	Keyboard Shortcuts	קיצורי מקלדת
 	Keyboard Shortcuts...	קיצורי מקלדת...
+	Kilometers	קילומטרים
+	Landscape	לרוחב
 	Language	שפה
 	Large Icons	סמלים גדולים
 	Largest array	מערך מרבי
@@ -866,19 +1069,30 @@
 	Layout paper	נייר פריסה
 	Layout {name}: {table}	פריסה {name}: {table}
 	Leader	קו הובלה
+	Leader arrow	חץ קו ההובלה
 	Leaders Only	קווי הובלה בלבד
+	Leading	מובילים
+	Leave the default template empty to start from a blank drawing.	כדי להתחיל משרטוט ריק, יש להשאיר את תבנית ברירת המחדל ריקה.
 	Left	שמאל
 	Left device button: zoom extents. Right device button: calibrate.	לחצן שמאלי בהתקן: הצגת גבולות תחום. לחצן ימני בהתקן: כיול.
 	Length	אורך
 	Length X	אורך X
 	Length Y	אורך Y
 	Lengthen	הארכה
+	Level spacing	מרווח בין רמות
+	Levels	רמות
 	Libraries	ספריות
 	Light	בהיר
+	Light Years	שנות אור
 	Limits	גבולות
 	Line	קו
 	Line delta	הפרש שורות
+	Line space distance	מרחק ריווח שורות
+	Line space factor	מקדם ריווח שורות
+	Line space style	סגנון ריווח שורות
 	Linear	לינארי
+	Lines	קווים
+	Lines & Arrows	קווים וחיצים
 	Lines +/−	שורות +/−
 	Lines added	שורות שנוספו
 	Lines deleted	שורות שנמחקו
@@ -910,6 +1124,7 @@
 	Lock/Unlock	נעילה/ביטול נעילה
 	Loft	מעבר צורות (Loft)
 	Longer click duration:	משך לחיצה ארוכה:
+	Lower tolerance	סבילות תחתונה
 	Ltscale	קנה מידה לסוג קו (Ltscale)
 	MIT OR Apache-2.0. Not affiliated with Autodesk, Inc.	MIT או Apache-2.0. אינו קשור ל-Autodesk, Inc.
 	MODEL	מודל
@@ -928,23 +1143,43 @@
 	Measure Distance	מדידת מרחק
 	Measure Geometry	מדידת גאומטריה
 	Measure angles clockwise?	האם למדוד זוויות עם כיוון השעון?
+	Measurement	מדידה
 	Medium Icons	סמלים בינוניים
+	Menu Bar	סרגל תפריטים
 	Merge Cells	מיזוג תאים
 	Merged PRs	בקשות משיכה שמוזגו
+	Meters	מטרים
 	Metric (millimetres)	מטרי (מילימטרים)
+	Microinches	מיקרו-אינצ'ים
+	Microns	מיקרונים
 	Mid Between 2 Points	אמצע בין 2 נקודות
+	Middle	אמצע
+	Middle center	באמצע במרכז
+	Middle left	באמצע משמאל
+	Middle right	באמצע מימין
 	Midpoint	נקודת אמצע
+	Miles	מיילים
+	Millimeters	מילימטרים
+	Mils	אלפיות אינץ'
 	Mirror	שיקוף
+	Misc	שונות
+	Missing captured PAT definition	הגדרת ה-PAT שנלכדה חסרה
 	Model	מודל
 	Model Space (in viewport)	מרחב מודל (בחלון תצוגה)
 	Model background	רקע מודל
+	Model-space offset placement is not supported by SVG	מיקום ההיסט במרחב המודל אינו נתמך ב-SVG
+	Model: {table}	מודל: {table}
 	Modeling	מידול
 	Models	מודלים
 	Modify	עריכה
+	Modify Dimension Style: {style}	עריכת סגנון מידות: {style}
+	Modify...	עריכה...
 	More than {n} aliases.	יותר מ־{n} כינויי פקודות.
 	More toolbar commands	פקודות נוספות בסרגל הכלים
 	Move	הזזה
 	Move sideways to pan; push/pull or twist to zoom.	יש להזיז הצידה להזזת התצוגה; לדחוף/למשוך או לסובב לשינוי מרחק התצוגה.
+	Move text, add leader	הזזת טקסט והוספת קו הובלה
+	Move text, no leader	הזזת טקסט, ללא קו הובלה
 	Move/Copy/Rotate	העברה/העתקה/סיבוב
 	Multileader	קו הובלה מרובה
 	Multileader Style...	סגנון קו הובלה מרובה...
@@ -955,6 +1190,7 @@
 	Multiline Text...	טקסט מרובה שורות...
 	Multiline text	טקסט מרובה שורות
 	Multiline...	קו מרובה...
+	Multiline: edit it with Edit Attributes	מרובה שורות: יש לערוך באמצעות ״עריכת תכונות״
 	Multiple	מרובה
 	Multiple Insert	הוספה מרובה
 	Multiple Point	נקודות מרובות
@@ -964,43 +1200,55 @@
 	Name	שם
 	Name (A–Z)	שם (א–ת)
 	Named	בעל שם
+	Named (.stb): styles that layers and objects name	לפי שם (STB): סגנונות ששכבות ואובייקטים מציינים בשמם
 	Named Viewports...	אשנבי תצוגה בעלי שם...
 	Named Views...	תצוגות שמורות...
+	Nanometers	ננומטרים
 	Nearest	הקרוב ביותר
 	Needs Ctrl, Alt or a function key	נדרש Ctrl, Alt או מקש פונקציה
 	New	חדש
 	New (metric)	חדש (מטרי)
 	New CTB	CTB חדש
+	New Dimension Style: {style}	סגנון מידות חדש: {style}
 	New Drawing	שרטוט חדש
 	New Drawing...	שרטוט חדש...
 	New Layer	שכבה חדשה
 	New Layout	פריסה חדשה
+	New Layout from Area...	פריסה חדשה מאזור...
 	New STB	STB חדש
 	New UCS	UCS חדש
 	New VP Freeze	הקפאה בחלונות תצוגה חדשים
 	New Viewports...	חלונות תצוגה חדשים...
 	New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE).	הפקודה New והשרטוט הראשון בעת ההפעלה משתמשים ביחידות האלה, אלא אם הוגדרה תבנית ברירת מחדל (QNEWTEMPLATE).
+	New and the first drawing at startup use these units.	הפקודה New והשרטוט הראשון בעת ההפעלה משתמשים ביחידות האלה.
 	New block	בלוק חדש
 	New color	צבע חדש
 	New from Template...	חדש מתבנית...
 	New layout	פריסה חדשה
+	New name	שם חדש
+	New plot style table	טבלת סגנון הדפסה חדשה
 	New state name	שם מצב חדש
 	New style	סגנון חדש
+	New style name	שם הסגנון החדש
 	New...	חדש...
 	Next Change	השינוי הבא
+	Next Drawing	השרטוט הבא
 	Next point (Press ENTER to end tracking)	הנקודה הבאה (יש להקיש ENTER לסיום המעקב)
 	No	לא
 	No alias file loaded. REINIT replaces these aliases with a file's.	לא נטען קובץ כינויים. הפקודה REINIT מחליפה את הכינויים האלה בכינויים מתוך קובץ.
 	No block matches the filter.	אין בלוקים התואמים למסנן.
+	No complete line segments in the selected tile.	אין באריח שנבחר מקטעי קו שלמים.
 	No contributor data was built into this copy.	לא נכללו נתוני תורמים בעותק זה.
 	No external references are attached.	לא מצורפות הפניות חיצוניות.
 	No mark: undo everything?	אין סימון: לבטל הכול?
 	No model credits were built into this copy.	לא נכללו קרדיטים למודלים בעותק זה.
+	No objects selected	לא נבחרו אובייקטים
 	No objects selected and no command running:	כאשר לא נבחרו אובייקטים ואין פקודה פעילה:
 	No plot style tables.	אין טבלאות סגנון הדפסה.
 	No saved layer states	אין מצבי שכבות שמורים
 	No selection	אין בחירה
 	No supported 3D mouse found	לא נמצא עכבר תלת-ממדי נתמך
+	No table: object properties	ללא טבלה: מאפייני האובייקטים
 	Node	צומת
 	None	ללא
 	Normal	רגיל
@@ -1009,6 +1257,7 @@
 	Not available	לא זמין
 	Not available yet	עדיין לא זמין
 	Not loaded	לא טעון
+	Not stacked	לא מוערם
 	Nothing found	לא נמצאו תוצאות
 	Number of objects to move	מספר אובייקטים להזזה
 	Numbered list	רשימה ממוספרת
@@ -1030,32 +1279,43 @@
 	Objects on locked layers	אובייקטים בשכבות נעולות
 	Objects selected and no command running:	כאשר נבחרו אובייקטים ואין פקודה פעילה:
 	Oblique	נטוי
+	Obliquing	זווית הטיה
 	Off	כבוי
 	Offset	הסטה
+	Offsets must be within ±100000 mm	ההיסטים חייבים להיות בטווח ±100000 מ״מ
 	On	מופעל
 	On/Off	פעיל/כבוי
 	One of the Crafting Apps by the ArtCraft team and community.	אחד מיישומי היצירה מבית צוות ArtCraft והקהילה.
 	Only in this drawing: {n}	רק בשרטוט זה: {n}
 	Only in {name}: {n}	רק ב-{name}: {n}
+	Only the file is renamed: drawings that keep a copy of the table keep its old name.	רק שם הקובץ משתנה: שרטוטים שמחזיקים עותק של הטבלה שומרים על שמה הישן.
 	Only the first {n} are shown.	מוצגים רק {n} הפריטים הראשונים.
 	Oops	אופס
 	Open	פתיחה
+	Open 30	פתוח 30
 	Open Library...	פתיחת ספרייה...
+	Open Provider File	פתיחת קובץ מתוך ספק הקבצים
 	Open Recent	פתיחת אחרונים
 	Open Sample Drawing	פתיחת שרטוט לדוגמה
 	Open Xref	פתיחת הפניה חיצונית (Xref)
 	Open a drawing first.	יש לפתוח שרטוט תחילה.
 	Open and Save	פתיחה ושמירה
+	Open arrow	חץ פתוח
+	Open folder	פתיחת התיקייה
 	Open in Block Editor	פתיחה בעורך הבלוקים
 	Open sample drawing	פתיחת שרטוט לדוגמה
 	Open...	פתיחה...
 	Operator:	אופרטור:
+	Opposite corner	פינה נגדית
 	Optimize segments within polylines	מיטוב מקטעים בתוך קווים רב-קטעיים
 	Options	אפשרויות
 	Options...	אפשרויות...
 	Orbit	סיבוב במסלול (Orbit)
 	Ordinate	קואורדינטה
+	Orientation	כיוון
 	Origin	ראשית הצירים
+	Origin indicator	מחוון ראשית
+	Origin indicator 2	מחוון ראשית 2
 	Origin: {x}, {y}	ראשית: {x}, {y}
 	Ortho	אורתו (Ortho)
 	Ortho (F8)	אורתוגונלי (F8)
@@ -1064,14 +1324,23 @@
 	Osnap Settings...	הגדרות הצמדה לאובייקט...
 	Out	החוצה
 	Outer	חיצוני
+	Outside	בחוץ
+	Over Ext Line 1	מעל קו עזר 1
+	Over Ext Line 2	מעל קו עזר 2
 	Over-constrained	מאולץ יתר על המידה
 	Overlay	שכבת־על
 	Overline	קו עילי
 	Override	דריסה
+	Override Current Style: {style}	דריסת הסגנון הנוכחי: {style}
+	Override...	דריסה...
+	Overrides the dimension style. Right-click to use the style's value.	דריסה של סגנון המידות. לחיצה ימנית מאפשרת להשתמש בערך שבסגנון.
+	Overwrite	דריסה
 	PAPER	נייר
+	PDF on the paper chosen below	קובץ PDF בגודל הנייר שנבחר למטה
 	PRs	בקשות משיכה
 	Page Setup Manager	מנהל הגדרת עמוד
 	Page Setup Manager...	מנהל הגדרת עמוד...
+	Page number	מספר עמוד
 	Pan	הזזת תצוגה
 	Pan Down	הזזת תצוגה למטה
 	Pan Left	הזזת תצוגה שמאלה
@@ -1079,20 +1348,33 @@
 	Pan Up	הזזת תצוגה למעלה
 	Pan sensitivity	רגישות הזזת תצוגה
 	Paper Space	מרחב נייר
+	Paper size	גודל נייר
+	Paper units	יחידות נייר
+	Paper units per drawing unit, or a ratio such as 1:50	יחידות נייר לכל יחידת שרטוט, או יחס כגון 1:50
 	Parallel	מקביל
 	Parameters Manager	מנהל פרמטרים
 	Parametric	פרמטרי
+	Parsecs	פרסקים
+	Password	סיסמה
 	Paste	הדבקה
+	Paste Table	הדבקת טבלה
 	Paste as Block	הדבקה כבלוק
 	Paste to Command Line	הדבקה לשורת הפקודה
 	Paste to Original Coordinates	הדבקה לקואורדינטות המקוריות
 	Path Array	מערך נתיב
 	Pattern	תבנית
+	Pattern name	שם התבנית
 	Percent	אחוז
+	Period	נקודה
 	Perpendicular	מאונך
 	Pick a table cell	יש לבחור תא בטבלה
 	Pick an internal point for the new boundary	יש לבחור נקודה פנימית עבור הגבול החדש
+	Pick center	בחירת מרכז
 	Pick internal point	בחירת נקודה פנימית
+	Pick point	בחירת נקודה
+	Pick the window's corners in the drawing	בחירת פינות החלון בשרטוט
+	Pick two opposite corners for the tile	יש לבחור שתי פינות נגדיות לאריח
+	Pick two opposite corners to define the repeating tile	יש לבחור שתי פינות נגדיות להגדרת האריח החוזר
 	Pickbox size	גודל תיבת בחירה
 	Plot	הדפסת שרטוט (Plot)
 	Plot (click: do not plot)	הדפסה (לחיצה: ללא הדפסה)
@@ -1102,10 +1384,17 @@
 	Plot Style...	סגנון הדפסה...
 	Plot Styles...	סגנונות הדפסה...
 	Plot Window	חלון הדפסה
+	Plot area	אזור הדפסה
+	Plot object lineweights	הדפסת עוביי הקו של האובייקטים
+	Plot objects with their transparency (PLOTTRANSPARENCYOVERRIDE can override it)	הדפסת אובייקטים עם השקיפות שלהם (אפשר לדרוס זאת באמצעות PLOTTRANSPARENCYOVERRIDE)
+	Plot offset	היסט הדפסה
 	Plot style	סגנון הדפסה
 	Plot style attached to	סגנון הדפסה משויך אל
 	Plot style table	טבלת סגנון הדפסה
+	Plot styles folder:	תיקיית סגנונות ההדפסה:
+	Plot styles folder: every drawing can use it	תיקיית סגנונות ההדפסה: כל שרטוט יכול להשתמש בה
 	Plot table type	סוג טבלת הדפסה
+	Plot transparency	הדפסת שקיפות
 	Plotter Manager	מנהל פלוטרים
 	Plotter Manager...	מנהל פלוטרים...
 	Plus/minus	פלוס/מינוס
@@ -1127,20 +1416,28 @@
 	Polygonal Viewport	חלון תצוגה מצולע
 	Polyline	פוליליין
 	Polyline Edit	עריכת קו רב-קטעי
+	Portrait	לאורך
 	Position	מיקום
 	Position X	מיקום X
 	Position Y	מיקום Y
 	Position Z	מיקום Z
 	Precision	דיוק
+	Prefix and suffix	קידומת וסיומת
 	Press the keys	יש להקיש על המקשים
 	Preview	תצוגה מקדימה
+	Preview of: {style}	תצוגה מקדימה של: {style}
+	Preview of: {style} (overrides)	תצוגה מקדימה של: {style} (דריסות)
 	Previous	הקודם
 	Previous Change	השינוי הקודם
+	Previous Drawing	השרטוט הקודם
 	Previous Layer	שכבה קודמת
+	Primary Units	יחידות ראשיות
 	Primitives	צורות יסוד
 	Print	הדפסה
 	Print...	הדפסה...
+	Printer/plotter	מדפסת/מתווין
 	Profiles	פרופילים
+	Prompt	הנחיה
 	Properties	מאפיינים
 	Properties Inspector	מבקר מאפיינים
 	Properties:	מאפיינים:
@@ -1153,6 +1450,7 @@
 	Query Texts	תחקור טקסטים
 	Quick	מהיר
 	Quick Dimension	מידה מהירה
+	Quick Leader	קו הובלה מהיר
 	Quick Properties	מאפיינים מהירים
 	Quick Select	בחירה מהירה
 	Quick Select Properties	מאפייני בחירה מהירה
@@ -1160,6 +1458,7 @@
 	QuickCalc	מחשבון מהיר
 	QuickCalc Pick	בחירה למחשבון מהיר
 	Quit CADCraft	יציאה מ-CADCraft
+	Radians	רדיאנים
 	Radius	רדיוס
 	Raster Image	תמונת רסטר
 	Raster Image Reference...	הפניית תמונת רסטר...
@@ -1187,6 +1486,7 @@
 	Redraw	ציור מחדש
 	Reference Manager	מנהל הפניות
 	Reference Name	שם הפניה
+	Reference Nesting Levels	רמות קינון של הפניה
 	References: {n}	הפניות: {n}
 	Refresh	רענון
 	Regen	רענון שרטוט (Regen)
@@ -1201,7 +1501,9 @@
 	Reload All	טעינת הכול מחדש
 	Remove	הסרה
 	Remove Leader	הסרת קו הובלה
+	Remove Style Overrides	הסרת דריסות סגנון
 	Remove Vertex	הסרת קודקוד
+	Remove from Working Set	הסרה מתוך ערכת העבודה
 	Remove from the list	הסרה מהרשימה
 	Remove objects	הסרת אובייקטים
 	Remove the viewport override	הסרת דריסת חלון התצוגה
@@ -1211,6 +1513,7 @@
 	Rename Layer State	שינוי שם מצב שכבות
 	Rename Layout	שינוי שם פריסה
 	Rename Text Style	שינוי שם סגנון טקסט
+	Rename {name}	שינוי השם של ״{name}״
 	Rename...	יש לשנות שם...
 	Repeat Placement	הצבה חוזרת
 	Repeat last command	חזרה על הפקודה האחרונה
@@ -1231,44 +1534,64 @@
 	Restore Layer State	שחזור מצב שכבות
 	Results	תוצאות
 	Reverse	היפוך
+	Reverse direction	היפוך כיוון
 	Reverse the order	היפוך הסדר
 	Reverse zoom direction	היפוך כיוון התקרבות/התרחקות
 	Revision Cloud	ענן מהדורה
 	Revolve	סיבוב סביב ציר (Revolve)
 	Right	ימין
+	Right angle	זווית ישרה
 	Right-Click Customization	התאמה אישית של לחיצה ימנית
 	Right-Click Customization...	התאמה אישית של לחיצה ימנית...
 	Rotate	סיבוב
 	Rotate arrayed items?	האם לסובב פריטים במערך?
 	Rotate arrayed objects?	האם לסובב אובייקטים במערך?
+	Rotate items	סיבוב פריטים
 	Rotation	סיבוב
+	Row elevation	הפרש גובה בין שורות
+	Row spacing	מרווח בין שורות
+	Rows	שורות
 	Run ALIASEDIT with the file's contents using its text parameter.	יש להפעיל את הפקודה ALIASEDIT ולהעביר את תוכן הקובץ בפרמטר text.
 	Run Script...	הרצת סקריפט...
 	S	ד'
 	SVG drawings (SVG, SVGZ)	שרטוטי SVG (SVG, SVGZ)
+	Sample output	פלט לדוגמה
 	Save	שמירה
 	Save Anyway	שמירה בכל זאת
 	Save As	שמירה בשם
+	Save As and Export will write DXF and DWG files as version {version}	בפעולות ״שמירה בשם״ ו״ייצוא״ ייכתבו קובצי DXF ו-DWG בגרסה {version}
+	Save As keeps both: this drawing goes to a new file and the file on disk stays as it is.	״שמירה בשם״ משאירה את שניהם: השרטוט הזה נשמר בקובץ חדש, והקובץ שבדיסק נשאר כפי שהוא.
 	Save As...	שמירה בשם...
 	Save Block	שמירת בלוק
 	Save Block As	שמירת בלוק בשם
+	Save Changes	שמירת שינויים
 	Save Layer State	שמירת מצב שכבות
 	Save Layout as Template	שמירת פריסה כתבנית
 	Save Reference Edits	שמירת עריכות הפניה
 	Save State	שמירת מצב
 	Save alias	שמירת כינוי
+	Save as New Style...	שמירה כסגנון חדש...
+	Save cancelled: the drawing is no longer saved to {path}. Save again to check the file it uses now.	השמירה בוטלה: השרטוט כבר אינו משויך לקובץ {path}. יש לשמור שוב כדי לבדוק את הקובץ שבשימוש כעת.
 	Save cancelled: {path} was not changed.	השמירה בוטלה: {path} לא שונה.
 	Save changes to array?	האם לשמור שינויים במערך?
 	Save changes to block "{name}"?	האם לשמור שינויים בבלוק "{name}"?
 	Save changes to {name}?	האם לשמור שינויים ב־{name}?
+	Save in	מיקום שמירה
 	Save layer settings with views?	האם לשמור הגדרות שכבה יחד עם תצוגות?
 	Save new drawings as	שמירת שרטוטים חדשים בתור
+	Save pattern	שמירת תבנית
+	Save these settings in the layout's page setup	שמירת הגדרות אלה בהגדרת העמוד של הפריסה
+	Save to current style	שמירה לסגנון הנוכחי
 	Saved Path	נתיב שמור
+	Saved in the plot styles folder. A layout that chooses it takes a copy into the drawing; later changes to the file don't reach that copy.	שמורה בתיקיית סגנונות ההדפסה. כשפריסה בוחרת בה, עותק שלה נשמר בשרטוט; שינויים מאוחרים יותר בקובץ לא יגיעו לעותק הזה.
+	Saving writes {file}	השינויים יישמרו בקובץ {file}
 	Saving {name} will remove content	שמירת {name} תסיר תוכן
 	Scale	קנה מידה
 	Scale List...	רשימת קני מידה...
+	Scale Text	שינוי קנה מידה לטקסט
 	Scale factor	מקדם קנה מידה
 	Scale objects based on alignment points?	האם לשנות קנה מידה לאובייקטים לפי נקודות היישור?
+	Scientific	מדעי
 	Screen magnifiers, screen readers and recorders follow the system cursor.	זכוכיות מגדלת למסך, קוראי מסך ומקליטים עוקבים אחר סמן המערכת.
 	Screening	סינון עוצמת דיו (Screening)
 	Search for layer	חיפוש שכבה
@@ -1286,12 +1609,14 @@
 	Select a block	יש לבחור בלוק
 	Select a block reference	יש לבחור הפניית בלוק
 	Select a block reference.	יש לבחור הפניית בלוק.
+	Select a block.	יש לבחור בלוק.
 	Select a circle or arc.	יש לבחור מעגל או קשת.
 	Select a closed polyline	בחירת קו רב-קטעי סגור
 	Select a closed polyline, circle, ellipse or closed spline.	יש לבחור קו רב-קטעי סגור, מעגל, אליפסה או עקום סגור.
 	Select a closed polyline.	יש לבחור קו רב-קטעי סגור.
 	Select a content type	יש לבחור סוג תוכן
 	Select a curve as the path.	יש לבחור עקומה כנתיב.
+	Select a dimension	יש לבחור מידה
 	Select a dimension constraint type	בחירת סוג אילוץ מידתי
 	Select a leader type	יש לבחור סוג קו הובלה
 	Select a line object	בחירת אובייקט קו
@@ -1303,6 +1628,7 @@
 	Select a multileader	יש לבחור קו הובלה מרובה
 	Select a polyline.	יש לבחור קו רב-קטעי.
 	Select a table	יש לבחור טבלה
+	Select a text object with the height to match	יש לבחור אובייקט טקסט שלפיו יותאם הגובה
 	Select a viewport	יש לבחור חלון תצוגה
 	Select an annotation object	בחירת אובייקט הערה
 	Select an arc.	יש לבחור קשת.
@@ -1349,9 +1675,11 @@
 	Select mline	יש לבחור קו מרובה
 	Select multileader to align to or [Options]	יש לבחור קו הובלה מרובה ליישור אליו או [אפשרויות]
 	Select nested objects to copy	יש לבחור אובייקטים מקוננים להעתקה
+	Select nesting level	יש לבחור רמת קינון
 	Select new datum point	יש לבחור נקודת ייחוס חדשה
 	Select object	בחירת אובייקט
 	Select object on target layer	יש לבחור אובייקט בשכבת היעד
+	Select object to align UCS	יש לבחור אובייקט ליישור ה-UCS
 	Select object to break dimension	יש לבחור אובייקט לשבירת קו המידה
 	Select object to clip viewport	יש לבחור אובייקט לחיתוך חלון התצוגה
 	Select object to count or [List/Spaces]	יש לבחור אובייקט לספירה או [רשימה/מרחבים]
@@ -1362,6 +1690,7 @@
 	Select object to offset	בחירת אובייקט להיסט
 	Select object to trim or shift-select to extend	יש לבחור אובייקט לקיצוץ או לבחור עם Shift להארכה
 	Select objects	בחירת אובייקטים
+	Select objects first	יש לבחור אובייקטים תחילה
 	Select objects first, then choose a command	יש לבחור אובייקטים תחילה, ולאחר מכן לבחור פקודה
 	Select objects or	יש לבחור אובייקטים או
 	Select objects to add to the group	יש לבחור אובייקטים להוספה לקבוצה
@@ -1372,6 +1701,7 @@
 	Select path curve	בחירת עקומת נתיב
 	Select point or object	בחירת נקודה או אובייקט
 	Select polyline	יש לבחור פוליליין
+	Select reference	יש לבחור הפניה
 	Select reference objects	יש לבחור אובייקטי הפניה
 	Select replacement objects	יש לבחור אובייקטים מחליפים
 	Select second line	בחירת קו שני
@@ -1383,15 +1713,19 @@
 	Select source object	יש לבחור אובייקט מקור
 	Select spline	בחירת עקום (Spline)
 	Select symmetry line	בחירת קו סימטריה
+	Select the cutting edge (line, arc, circle, ellipse, polyline or spline)	יש לבחור את קצה החיתוך (קו, קשת, מעגל, אליפסה, קו רב-קטעי או עקום)
 	Select two points	בחירת שתי נקודות
 	Select using two clicks only	יש לבחור באמצעות שתי לחיצות בלבד
 	Select viewport to clip	יש לבחור חלון תצוגה לחיתוך
 	Select viewports	יש לבחור חלונות תצוגה
+	Selected Objects Effect	אפקט אובייקטים נבחרים
 	Selection	בחירה
 	Selection Area Effect	אפקט אזור בחירה
 	Selection Cycling	מחזור בחירה
+	Selection Preview Effect	אפקט תצוגה מקדימה של בחירה
 	Selection Preview Filter	מסנן תצוגה מקדימה של בחירה
 	Selection area opacity:	אטימות אזור בחירה:
+	Selection color	צבע בחירה
 	Selection effect color	צבע אפקט בחירה
 	Selection modes	מצבי בחירה
 	Selection preview	תצוגה מקדימה של בחירה
@@ -1410,6 +1744,7 @@
 	Set Table Cell Style	הגדרת סגנון תא בטבלה
 	Set Variable	הגדרת משתנה
 	Set View	הגדרת תצוגה
+	Set by text style "{style}", which has a fixed height. Give the style a height of 0 to use the dimension text height.	נקבע לפי סגנון הטקסט ״{style}״, שגובהו קבוע. כדי להשתמש בגובה טקסט המידה, יש להגדיר לסגנון גובה 0.
 	Settings	הגדרות
 	Settings...	הגדרות...
 	Shape	צורה
@@ -1426,6 +1761,7 @@
 	Show Layer List	הצגת רשימת שכבות
 	Show Quick Properties for selected objects	הצגת מאפיינים מהירים עבור אובייקטים נבחרים
 	Show System Cursor	הצגת סמן מערכת
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	הצגת שורת כותרת בסיסית ללחצני החלון, מעל שורת הכותרת של CADCraft עצמו. GNOME אינו מצייר שורות כותרת ליישומים, ולכן שורה זו אינה תואמת את ערכת הנושא שלו.
 	Show and hide the tools of this category	הצגה והסתרה של הכלים בקטגוריה זו
 	Show command prompting near the crosshairs	הצגת הנחיות פקודה ליד צלב הסימון
 	Show grips	הצגת נקודות אחיזה
@@ -1435,6 +1771,8 @@
 	Single Line Text	טקסט בשורה אחת
 	Single Point	נקודה בודדת
 	Single...	בודד...
+	Skipped: {why}	דולג: {why}
+	Small	קטן
 	Small Icons	סמלים קטנים
 	Smooth	חלק
 	Snap	הצמדה
@@ -1448,8 +1786,12 @@
 	Snap, grid, polar tracking and Dynamic Input:	הצמדה, רשת, מעקב קוטבי וקלט דינמי:
 	Solid	מלא
 	Solid Editing	עריכת גופים מלאים
+	Some of these dimensions take their text height from a fixed-height text style.	חלק מהמידות האלה מקבלות את גובה הטקסט מסגנון טקסט בעל גובה קבוע.
 	Sort	מיון
 	Sort text top-down?	האם למיין טקסט מלמעלה למטה?
+	Source	מקור
+	Space	רווח
+	Spacing	מרווח
 	Specified origin	ראשית מוגדרת
 	Specify X scale factor	יש לציין מקדם קנה מידה ב-X
 	Specify Z scale factor or	יש לציין מקדם קנה מידה ב-Z או
@@ -1459,6 +1801,7 @@
 	Specify a precision	יש לציין דיוק
 	Specify a scale for the hatch pattern	יש לציין קנה מידה לתבנית הקווקוו
 	Specify a second extension line origin	יש לציין ראשית לקו עזר שני של המידה
+	Specify a spacing between the lines	יש לציין מרווח בין הקווים
 	Specify an angle for the hatch pattern	יש לציין זווית לתבנית הקווקוו
 	Specify angle end point	יש לציין נקודת סיום לזווית
 	Specify angle for dimension text	יש לציין זווית לטקסט המידה
@@ -1475,6 +1818,7 @@
 	Specify base point or displacement (drag with the middle mouse button for realtime pan)	יש לציין נקודת בסיס או הזזה (יש לגרור עם לחצן העכבר האמצעי להזזת תצוגה בזמן אמת)
 	Specify base radius	יש לציין רדיוס בסיס
 	Specify block attachment	יש לציין נקודת חיבור של בלוק
+	Specify break point	יש לציין נקודת שבירה
 	Specify center location override	יש לציין מיקום מרכז עוקף
 	Specify center of donut	יש לציין מרכז טבעת
 	Specify center of ellipse	יש לציין מרכז אליפסה
@@ -1531,6 +1875,7 @@
 	Specify first chamfer distance for rectangles	יש לציין מרחק שיפוע קצה ראשון למלבנים
 	Specify first constraint point	יש לציין נקודת אילוץ ראשונה
 	Specify first corner	יש לציין פינה ראשונה
+	Specify first corner of the model area to show in the layout, or press ENTER for the whole drawing	יש לציין פינה ראשונה של אזור המודל להצגה בפריסה, או להקיש ENTER לשרטוט כולו
 	Specify first corner of the unit cell	יש לציין פינה ראשונה של תא היחידה
 	Specify first corner point	יש לציין נקודת פינה ראשונה
 	Specify first destination point	יש לציין נקודת יעד ראשונה
@@ -1538,6 +1883,7 @@
 	Specify first endpoint of edge	יש לציין נקודת קצה ראשונה לצלע
 	Specify first extension line origin	יש לציין ראשית לקו עזר ראשון של המידה
 	Specify first fence point	יש לציין נקודת גדר ראשונה
+	Specify first leader point,	יש לציין נקודה ראשונה של קו ההובלה
 	Specify first point	יש לציין נקודה ראשונה
 	Specify first point for arc length dimension	יש לציין נקודה ראשונה למידת אורך קשת
 	Specify first point for breakline	יש לציין נקודה ראשונה לקו השבירה
@@ -1559,6 +1905,7 @@
 	Specify inside diameter of donut	יש לציין קוטר פנימי של טבעת
 	Specify jog location	יש לציין מיקום זגזוג
 	Specify jog location (or press ENTER)	יש לציין מיקום זגזוג (או להקיש ENTER)
+	Specify key point on replacement objects to use as base point	יש לציין נקודת מפתח באובייקטים המחליפים לשימוש כנקודת בסיס
 	Specify leader arrowhead location	יש לציין מיקום ראש חץ לקו הובלה
 	Specify leader arrowhead location or [Remove leaders]	יש לציין מיקום ראש החץ של קו ההובלה או [הסרת קווי הובלה]
 	Specify leader endpoint	יש לציין נקודת קצה לקו הובלה
@@ -1575,6 +1922,8 @@
 	Specify location for break symbol	יש לציין מיקום לסמל קו השבירה
 	Specify location for new vertex	יש לציין מיקום לקודקוד חדש
 	Specify location of the text	יש לציין מיקום הטקסט
+	Specify lower left corner of window	יש לציין פינה שמאלית תחתונה של החלון
+	Specify maximum length of arc	יש לציין אורך מרבי לקשת
 	Specify minimum length of arc	יש לציין אורך מזערי לקשת
 	Specify new angle	יש לציין זווית חדשה
 	Specify new block insertion point	יש לציין נקודת החדרה חדשה של בלוק
@@ -1589,6 +1938,7 @@
 	Specify new location	יש לציין מיקום חדש
 	Specify new location for dimension text	יש לציין מיקום חדש לטקסט המידה
 	Specify new location for marked vertex	יש לציין מיקום חדש לקודקוד המסומן
+	Specify new origin point	יש לציין נקודת ראשית חדשה
 	Specify new point on spline <exit>	יש לציין נקודה חדשה על העקום <יציאה>
 	Specify new rotation angle	יש לציין זווית סיבוב חדשה
 	Specify new text insertion point	יש לציין נקודת החדרה חדשה של הטקסט
@@ -1599,14 +1949,17 @@
 	Specify number of columns	יש לציין מספר עמודות
 	Specify offset distance	יש לציין מרחק היסט
 	Specify opposite corner	יש לציין פינה נגדית
+	Specify origin of UCS	יש לציין את ראשית ה-UCS
 	Specify other corner	יש לציין פינה אחרת
 	Specify other corner point	יש לציין נקודת פינה נגדית
 	Specify other endpoint of axis	יש לציין נקודת קצה שנייה לציר
 	Specify outside diameter of donut	יש לציין קוטר חיצוני של טבעת
 	Specify point	יש לציין נקודה
+	Specify point on X-axis	יש לציין נקודה על ציר X
 	Specify point on object for first tangent of circle	יש לציין נקודה על אובייקט עבור המשיק הראשון של המעגל
 	Specify point on object for second tangent of circle	יש לציין נקודה על אובייקט עבור המשיק השני של המעגל
 	Specify point on side to offset	יש לציין נקודה בצד להיסט
+	Specify point on the XY plane	יש לציין נקודה על מישור XY
 	Specify quadrant	יש לציין רבע מעגל
 	Specify radius	יש לציין רדיוס
 	Specify radius of arc	יש לציין רדיוס קשת
@@ -1615,6 +1968,7 @@
 	Specify reference angle	יש לציין זווית ייחוס
 	Specify reference length	יש לציין אורך ייחוס
 	Specify rotation angle	יש לציין זווית סיבוב
+	Specify rotation angle about Z axis	יש לציין זווית סיבוב סביב ציר Z
 	Specify rotation angle of text	יש לציין זווית סיבוב של הטקסט
 	Specify rotation around major axis	יש לציין סיבוב סביב הציר הראשי
 	Specify scale factor	יש לציין מקדם קנה מידה
@@ -1650,6 +2004,7 @@
 	Specify tangent direction for the start point of arc	יש לציין כיוון משיק לנקודת ההתחלה של הקשת
 	Specify temporary OTRACK point	יש לציין נקודת מעקב זמנית (OTRACK)
 	Specify text height	יש לציין גובה טקסט
+	Specify text width	יש לציין רוחב טקסט
 	Specify the angle between items	יש לציין את הזווית בין פריטים
 	Specify the angle to fill (+=ccw, -=cw)	יש לציין את הזווית למילוי (+=נגד כיוון השעון, -=עם כיוון השעון)
 	Specify the distance between columns (|||)	יש לציין את המרחק בין עמודות (|||)
@@ -1658,6 +2013,7 @@
 	Specify the new angle	יש לציין את הזווית החדשה
 	Specify the pattern origin	יש לציין את ראשית התבנית
 	Specify the reference angle	יש לציין את זווית הייחוס
+	Specify the side to trim on	יש לציין את הצד לקיצוץ
 	Specify the tangent direction for the start point of arc	יש לציין את כיוון המשיק לנקודת ההתחלה של הקשת
 	Specify thickness for rectangles	יש לציין עובי למלבנים
 	Specify third point	יש לציין נקודה שלישית
@@ -1671,6 +2027,7 @@
 	Specify total angle	יש לציין זווית כוללת
 	Specify total length	יש לציין אורך כולל
 	Specify total width	יש לציין רוחב כולל
+	Specify upper right corner of window	יש לציין פינה ימנית עליונה של החלון
 	Specify view twist angle	יש לציין זווית פיתול תצוגה
 	Specify width	יש לציין רוחב
 	Specify width for rectangles	יש לציין רוחב למלבנים
@@ -1685,6 +2042,8 @@
 	Start X	X התחלה
 	Start Y	Y התחלה
 	Start angle	זווית התחלה
+	Start from	על בסיס
+	Start with	על בסיס
 	Start, Center, Angle	התחלה, מרכז, זווית
 	Start, Center, End	התחלה, מרכז, סיום
 	Start, Center, Length	התחלה, מרכז, אורך
@@ -1697,11 +2056,15 @@
 	Stretch Vertex	מתיחת קודקוד
 	Style	סגנון
 	Styles	סגנונות
+	Styles in use	סגנונות בשימוש
 	Subtract	חיסור (Subtract)
+	Suppress arrows	הסתרת חיצים
+	Surveyor's Units	יחידות מודדים
 	Sweep	סחיפה (Sweep)
 	Switch Drawing	החלפת שרטוט
 	Switch Layout	החלפת פריסה
 	Switch between model space in a viewport and paper space	מעבר בין מרחב מודל בחלון תצוגה לבין מרחב נייר
+	Symbols and Arrows	סמלים וחיצים
 	Symmetric	סימטרי
 	Synchronize Attributes	סנכרון תכונות
 	Synchronize Multiple-scale Positions	סנכרון מיקומים בקני מידה מרובים
@@ -1713,6 +2076,8 @@
 	Table style	סגנון טבלה
 	Table...	טבלה...
 	Tables	טבלאות
+	Tag	תג
+	Tag: {tag}	תג: {tag}
 	Tan, Tan, Radius	משיק, משיק, רדיוס
 	Tan, Tan, Tan	משיק, משיק, משיק
 	Tangent	משיק
@@ -1722,40 +2087,75 @@
 	Text Objects Only	אובייקטי טקסט בלבד
 	Text Style	סגנון טקסט
 	Text Style...	סגנון טקסט...
+	Text alignment X	נקודת יישור X
+	Text alignment Y	נקודת יישור Y
+	Text and arrows	טקסט וחיצים
 	Text color	צבע טקסט
 	Text height	גובה טקסט
+	Text inside	טקסט בפנים
+	Text inside align	יישור טקסט פנימי
+	Text movement	הזזת טקסט
+	Text offset	הסטת טקסט
+	Text outside align	יישור טקסט חיצוני
 	Text override	דריסת טקסט
+	Text pos hor	מיקום אופקי של הטקסט
+	Text pos vert	מיקום אנכי של הטקסט
+	Text position X	מיקום טקסט X
+	Text position Y	מיקום טקסט Y
+	Text rotation	סיבוב טקסט
 	Text style	סגנון טקסט
 	Text to find	טקסט לחיפוש
+	Text vertical position	היסט אנכי של הטקסט
+	That name is already in use, redefine it?	השם כבר בשימוש, להגדיר אותו מחדש?
 	Thaw All Layers	הפשרת כל השכבות
 	Thaw Layer	הפשרת שכבה
 	The aperture is how near the cursor must come to a point for an object snap to find it.	מפתח ההצמדה הוא המרחק המרבי שבו הסמן צריך להימצא מנקודה כדי שהצמדה לאובייקט תאתר אותה.
+	The attributes changed while this dialog was open. Review them and apply again.	התכונות השתנו בזמן שהחלון היה פתוח. יש לבדוק אותן ולהחיל שוב.
+	The attributes changed: the value was not applied.	התכונות השתנו: הערך לא הוחל.
 	The current file doesn't look whole, so {name} stays as it is and the current file will be replaced.	הקובץ הנוכחי אינו נראה שלם, לכן {name} יישאר ללא שינוי והקובץ הנוכחי יוחלף.
 	The current file is kept as {name} until the next save.	הקובץ הנוכחי נשמר בשם {name} עד לשמירה הבאה.
 	The drawing changed. Close the window and open it again.	השרטוט השתנה. יש לסגור את החלון ולפתוח אותו מחדש.
+	The drawing this window was opened for is closed; nothing was imported.	השרטוט שעבורו נפתח החלון הזה סגור; לא בוצע ייבוא.
+	The file could not be read to check whether someone else saved it ({reason}). Overwrite may replace their changes.	לא ניתן היה לקרוא את הקובץ כדי לבדוק אם מישהו אחר שמר אותו ({reason}). ״דריסה״ עלולה למחוק את השינויים שלו.
+	The file is removed from the plot styles folder. Undo doesn't bring it back. Drawings that keep a copy of the table still plot with it.	הקובץ יוסר מתיקיית סגנונות ההדפסה. ביטול פעולה לא ישחזר אותו. שרטוטים שיש בהם עותק של הטבלה ימשיכו להיות מודפסים לפיה.
+	The sheet as these settings plot it	הגיליון כפי שיודפס לפי הגדרות אלה
+	The table is removed from this drawing. Undo brings it back.	הטבלה תוסר מהשרטוט הזה. ביטול פעולה ישחזר אותה.
+	There is no plot styles folder here: tables are kept in the drawing.	אין כאן תיקיית סגנונות הדפסה: הטבלאות נשמרות בשרטוט.
 	There is nothing here yet.	אין כאן דבר עדיין.
+	Thicken	עיבוי
 	Thickness	עובי
 	This block is already in the drawing, so its definition is used.	הבלוק כבר קיים בשרטוט, ולכן נעשה שימוש בהגדרה הקיימת שלו.
 	This drawing	שרטוט זה
 	This drawing has no blocks.	אין בלוקים בשרטוט זה.
+	This drawing only	שרטוט זה בלבד
+	This drawing's layouts that use the table follow the new name.	הפריסות בשרטוט זה שמשתמשות בטבלה יתעדכנו לשם החדש.
 	This format can't keep these objects yet: {objects}.	הפורמט הזה עדיין אינו יכול לשמור את האובייקטים הבאים: {objects}.
 	This library has no drawings or blocks.	אין שרטוטים או בלוקים בספרייה זו.
+	Tick size	גודל השנתה
 	Time	זמן
 	Time-sensitive right-click: a quick click is Enter, holding opens the menu	לחיצה ימנית תלוית-זמן: לחיצה מהירה היא Enter, החזקה פותחת את התפריט
 	To	עד
 	To get started, create or open a drawing.	כדי להתחיל, ניתן ליצור או לפתוח שרטוט.
 	Toggle PICKADD (off: each pick replaces the selection)	החלפת מצב PICKADD (כבוי: כל בחירה מחליפה את הבחירה הקודמת)
 	Toggle PICKADD (on: picks add to the selection)	החלפת מצב PICKADD (פעיל: בחירות מתווספות לבחירה הקיימת)
+	Tolerance height	גובה טקסט הסבילות
+	Tolerance pos vert	מיקום אנכי של הסבילות
+	Tolerance precision	דיוק הסבילות
+	Tolerance zero suppression	השמטת אפסים בסבילות
 	Tolerance...	סבילות...
+	Tolerances	סבילויות
 	Tool Bar	סרגל כלים
 	Tool Sets	ערכות כלים
 	Tools	כלים
+	Top	למעלה
+	Top center	למעלה במרכז
 	Top left	למעלה משמאל
 	Top right	למעלה מימין
 	Torus	טורוס
 	Trace	עקיבה (Trace)
 	Track orthogonally only	מעקב אורתוגונלי בלבד
 	Track using all polar angle settings	מעקב באמצעות כל הגדרות הזווית הקוטבית
+	Trailing	נגררים
 	Transparency	שקיפות
 	Trim	קיצוץ
 	True Color	צבע אמיתי
@@ -1764,6 +2164,7 @@
 	Turn On Layer	הפעלת שכבה
 	Turn Quick Properties off (QPMODE)	כיבוי מאפיינים מהירים (QPMODE)
 	Turn on time-sensitive right-click	הפעלת לחיצה ימנית לפי משך הלחיצה
+	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	כאשר אפשרות זו כבויה, CADCraft אף פעם לא מציע עדכון מיוזמתו; הפקודה עזרה › בדיקת עדכונים… עדיין בודקת.
 	Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode.	כאשר אפשרות זו כבויה, לחיצה ימנית בזמן הפעלת פקודה פועלת לפי ההגדרות של התאמה אישית של לחיצה ימנית במצב פקודה.
 	Type	סוג
 	Type a command	יש להקליד פקודה
@@ -1772,14 +2173,21 @@
 	Type something to find	יש להקליד טקסט לחיפוש
 	UCS	UCS
 	UCS Icon	סמל UCS
+	UCS Icon at Origin	סמל UCS בראשית הצירים
+	US Survey Feet	רגל מדידה אמריקאית
+	US Survey Inch	אינץ' מדידה אמריקאי
+	US Survey Mile	מייל מדידה אמריקאי
+	US Survey Yard	יארד מדידה אמריקאי
 	Underline	קו תחתון
 	Undo	ביטול פעולה
 	Ungroup	פירוק קבוצה
 	Union	איחוד
 	Unisolate Layer	ביטול בידוד שכבה
+	Unitless	ללא יחידות
 	Units	יחידות
 	Units Conversion	המרת יחידות
 	Units of new drawings	יחידות לשרטוטים חדשים
+	Units to scale inserted content	יחידות להתאמת קנה המידה של תוכן שנוסף
 	Units...	יחידות...
 	Unload	פריקה
 	Unloaded	לא טעון
@@ -1787,6 +2195,7 @@
 	Unlock Layer	ביטול נעילת שכבה
 	Unlock viewport	ביטול נעילת חלון תצוגה
 	Unmerge Cells	ביטול מיזוג תאים
+	Unnamed	ללא שם
 	Unreferenced	ללא הפניה
 	Unresolved	לא פתור
 	Unsaved Layer State	מצב שכבות שלא נשמר
@@ -1794,12 +2203,19 @@
 	Up	למעלה
 	Update	עדכון
 	Update Data Links	עדכון קישורי נתונים
+	Upper tolerance	סבילות עליונה
+	Upside down	הפוך אנכית
 	Use System Setting	שימוש בהגדרת המערכת
 	Use current origin	שימוש בראשית הנוכחית
+	Use for Model	שימוש עבור המודל
 	Use for this layout	שימוש עבור פריסה זו
 	Use landing	שימוש בקו נחיתה (Landing)
 	Use object linetype	שימוש בסוג הקו של האובייקט
 	Use object lineweight	שימוש בעובי הקו של האובייקט
+	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	יש להפריד בין ערכי המקטעים ברווחים: ערך חיובי משרטט, ערך שלילי מדלג ואפס מסמן נקודה.
+	Use system title bar	שימוש בשורת הכותרת של המערכת
+	Use the PDF's line widths	שימוש בעוביי הקו של ה-PDF
+	Use the style's value	שימוש בערך שבסגנון
 	User	משתמש
 	User Parameters	פרמטרי משתמש
 	User Preferences	העדפות משתמש
@@ -1808,6 +2224,8 @@
 	VP Freeze	הקפאה בחלון תצוגה
 	Value	ערך
 	Value:	ערך:
+	Values typed at the command line work too	אפשר גם להקליד את הערכים בשורת הפקודה
+	Variable	משתנה
 	Variables	משתנים
 	Verify each name to be purged?	האם לאמת כל שם לניקוי?
 	Version	גרסה
@@ -1834,33 +2252,50 @@
 	Volume	נפח
 	W	מע'
 	WCS	WCS
+	What one paper-space unit is on this layout	מה מייצגת יחידה אחת של מרחב הנייר בפריסה הזו
 	When a command is active	כאשר פקודה פעילה
 	When no command is active	כאשר אין פקודה פעילה
 	Where should the data go?	היכן לשמור את הנתונים?
+	Which drawing orientation?	איזה כיוון שרטוט?
+	Which paper units?	אילו יחידות נייר?
+	Which plot area?	איזה אזור להדפסה?
+	Which shade plot setting?	איזו הגדרת הצללה להדפסה?
 	While a command runs, a quick click is Enter and a longer click opens the shortcut menu.	בזמן הפעלת פקודה, לחיצה קצרה שקולה ל-Enter ולחיצה ארוכה פותחת את תפריט הקיצור.
 	While a command runs:	בזמן הפעלת פקודה:
 	White	לבן
+	Who Has	מי פתח את הקובץ
 	Whole words	מילים שלמות
 	Width	רוחב
 	Width factor	מקדם רוחב
 	Window	חלון
+	Window <	חלון <
 	Window selection color:	צבע בחירה בחלון:
+	Windows desktop	שולחן העבודה של Windows
 	Wipeout	מיסוך (Wipeout)
+	With	עם
+	With no command running, a quick click repeats the last command or runs what was typed.	כאשר אין פקודה פעילה, לחיצה קצרה חוזרת על הפקודה האחרונה או מפעילה את מה שהוקלד.
 	Word-wrap text?	האם לגלוש שורות בטקסט?
 	Working Set	ערכת עבודה
 	Workspace Switching	החלפת סביבת עבודה
 	World	עולמי (World)
 	Write Block	כתיבת בלוק לקובץ
+	Write Block Pick	בחירה לכתיבת בלוק לקובץ
+	Write Block was opened on another drawing; open it again.	החלון ״כתיבת בלוק לקובץ״ נפתח בשרטוט אחר; יש לפתוח אותו מחדש.
 	X	X
+	X offset (mm)	היסט X (mm)
 	Xline	קו עזר אינסופי (Xline)
 	Xref	הפניה חיצונית
 	Xref Clip Frame	מסגרת חיתוך של הפניה חיצונית
 	Xref and Block In-place Editing	עריכת הפניה חיצונית ובלוק במקום
 	Xrefs	הפניות חיצוניות (Xrefs)
 	Y	Y
+	Y offset (mm)	היסט Y (mm)
+	Yards	יארדים
 	Yellow	צהוב
 	Yes	כן
 	Your changes will be lost if you don't save them.	השינויים יאבדו אם לא יישמרו.
+	Z	Z
+	Zero suppression	השמטת אפסים
 	Zoom	זום
 	Zoom All	הצגת הכול
 	Zoom Dynamic	מרחק תצוגה דינמי
@@ -1874,7 +2309,10 @@
 	Zoom sensitivity	רגישות מרחק תצוגה
 	built-in	מובנה
 	contains authoring elements. Open in Block Editor?	מכיל רכיבי עריכה. לפתוח בעורך הבלוקים?
+	drawing	שרטוט
 	error	שגיאה
+	folder	תיקייה
+	invisible	בלתי נראה
 	milliseconds	אלפיות שנייה
 	min	דק'
 	objects	אובייקטים
@@ -1882,11 +2320,17 @@
 	{alias} is already defined; select it and use Edit.	הכינוי {alias} כבר הוגדר; יש לבחור בו ולהשתמש באפשרות עריכה.
 	{command} is an unknown command.	הפקודה {command} אינה מוכרת.
 	{contributors} · {commits}	{contributors} · {commits}
+	{count} differences	הבדלים: {count}
 	{count} more types	עוד {count} סוגים
 	{kind} (constraint {id})	{kind} (אילוץ {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	אילוץ {kind} {name} = {expression}  (לחיצה כפולה לעריכה)
+	{name} changed on disk	הקובץ {name} השתנה בדיסק
+	{name} could not be checked	לא ניתן היה לבדוק את הקובץ {name}
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°
+	{n} in the working set	{n} בערכת העבודה
 	{n} more warnings; see the command line.	עוד {n} אזהרות; יש לעיין בשורת הפקודה.
+	{objects} written to "{path}".	הכתיבה אל ״{path}״ הושלמה: {objects}.
+	{property}: that value can't be used here.	{property}: לא ניתן להשתמש כאן בערך הזה.
 	ƒx  New User Parameter	ƒx  פרמטר משתמש חדש
 	ΔLOC	Δשורות קוד
 	−Bin	−Bin
@@ -1894,6 +2338,8 @@
 	⌘↩ to finish	⌘↩ לסיום
 @plural	{n} commit	{n} הפקדה|{n} הפקדות|{n} הפקדות
 @plural	{n} contributor	{n} תורם|{n} תורמים|{n} תורמים
+@plural	{n} object	{n} אובייקט|{n} אובייקטים|{n} אובייקטים
+@plural	{n} object selected	{n} אובייקט נבחר|{n} אובייקטים נבחרו|{n} אובייקטים נבחרו
 menu	Dimension	מידות
 menu	Draw	ציור
 menu	Modify	שינוי
