@@ -43,10 +43,25 @@ impl Server {
     }
 
     /// Serve newline-delimited JSON-RPC until `input` closes (logs to stderr only).
-    pub fn serve(&mut self, input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
-        for line in input.lines() {
-            let line = line?;
-            if let Some(reply) = self.handle_line(&line) {
+    pub fn serve(&mut self, mut input: impl BufRead, mut output: impl Write) -> std::io::Result<()> {
+        let mut buf = Vec::new();
+        loop {
+            buf.clear();
+            if input.read_until(b'\n', &mut buf)? == 0 {
+                break;
+            }
+            // MCP messages are UTF-8: reject anything else instead of passing altered text on.
+            let reply = match std::str::from_utf8(&buf) {
+                Ok(line) => self.handle_line(line),
+                Err(e) => Some(
+                    craft_jsonrpc::error_response(
+                        Value::Null,
+                        craft_jsonrpc::RpcError::new(PARSE_ERROR, format!("parse error: input is not valid UTF-8: {e}")),
+                    )
+                    .to_string(),
+                ),
+            };
+            if let Some(reply) = reply {
                 output.write_all(reply.as_bytes())?;
                 output.write_all(b"\n")?;
                 output.flush()?;
