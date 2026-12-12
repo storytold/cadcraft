@@ -27,7 +27,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("table", "Table...", run_table)
             .menu(&["Draw", "Table..."])
             .alias(&["tb"])
-            .params("{at: [x,y], rows (data rows), cols, rowHeight?, colWidth?, cells?: [[text]], title?: text, header?: [text]}")
+            .params("{at: [x,y], rows (data rows), cols, rowHeight?, colWidth? (a number, or one width per column), cells?: [[text]], title?: text, header?: [text]}")
             .interactive(|s| Ok(Box::new(TableM::new(s)))),
         CommandSpec::new("table.set", "Set Table Cell", run_set)
             .params("{handle, row, col, text? (text starting with = is a formula), formula?: \"=Sum(A2:A5)\"}"),
@@ -64,7 +64,7 @@ pub fn make_table(
     rows: usize,
     cols: usize,
     row_h: Option<f64>,
-    col_w: Option<f64>,
+    col_widths: Option<&[f64]>,
     title: Option<&str>,
     header: Option<Vec<String>>,
     cells: &[Vec<String>],
@@ -75,7 +75,15 @@ pub fn make_table(
     let data_h = row_h.unwrap_or(th * 5.0 / 3.0 + 2.0 * st.margin);
     let mut t = Table {
         insert: v3(at),
-        col_widths: vec![col_w.unwrap_or(2.5); cols],
+        col_widths: col_widths.map_or_else(
+            || vec![2.5; cols],
+            |w| {
+                // One width per column; a shorter list repeats its last width.
+                let mut v: Vec<f64> = w.iter().copied().take(cols).collect();
+                v.resize(cols, v.last().copied().unwrap_or(2.5));
+                v
+            },
+        ),
         row_heights: Vec::new(),
         cells: Vec::new(),
         style: st.name.clone(),
@@ -115,7 +123,33 @@ pub fn make_table(
     t
 }
 
+/// `colWidth`: a positive size for every column (returned as a one-item list) or one positive size
+/// per column.
+fn col_width_param(p: &Value) -> Result<Option<Vec<f64>>> {
+    let positive = |x: &Value, msg: &str| -> Result<f64> { x.as_f64().filter(|w| w.is_finite() && *w > 0.0).ok_or_else(|| bad("table", msg)) };
+    match p.get("colWidth") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(a)) => {
+            if a.is_empty() || a.len() > MAX_COLS {
+                return Err(bad("table", format!("`colWidth` needs 1..={MAX_COLS} widths")));
+            }
+            let mut out = Vec::with_capacity(a.len());
+            for x in a {
+                out.push(positive(x, "`colWidth` widths must be positive numbers")?);
+            }
+            Ok(Some(out))
+        }
+        Some(v) => Ok(Some(vec![positive(v, "`colWidth` must be positive, or an array of positive widths")?])),
+    }
+}
+
 fn run_table(s: &mut Session, p: &Value) -> Result<Value> {
+    const KEYS: [&str; 8] = ["at", "rows", "cols", "rowHeight", "colWidth", "cells", "title", "header"];
+    if let Some(obj) = p.as_object()
+        && let Some(k) = obj.keys().find(|k| !KEYS.contains(&k.as_str()))
+    {
+        return Err(bad("table", format!("unknown parameter `{k}` (at, rows, cols, rowHeight, colWidth, cells, title, header)")));
+    }
     let at = point_req("table", p, "at")?;
     let cells: Vec<Vec<String>> = p
         .get("cells")
@@ -132,16 +166,26 @@ fn run_table(s: &mut Session, p: &Value) -> Result<Value> {
         })
         .unwrap_or_default();
     let rows = usize_param(p, "rows").unwrap_or(cells.len().max(1));
-    let cols = usize_param(p, "cols").unwrap_or_else(|| cells.iter().map(Vec::len).max().unwrap_or(1).max(1));
+    let col_width = col_width_param(p)?;
+    let cols = match usize_param(p, "cols") {
+        Some(c) => c,
+        // A per-column list of widths gives the column count when `cols` is not given.
+        None => col_width.as_ref().filter(|w| w.len() > 1).map_or_else(|| cells.iter().map(Vec::len).max().unwrap_or(1).max(1), Vec::len),
+    };
     if rows > MAX_ROWS || cols > MAX_COLS || cols == 0 {
         return Err(bad("table", format!("rows must be ≤ {MAX_ROWS} and columns 1..={MAX_COLS}")));
     }
+    if let Some(w) = &col_width
+        && w.len() > 1
+        && w.len() != cols
+    {
+        return Err(bad("table", format!("`colWidth` gives {} widths but the table has {cols} columns", w.len())));
+    }
     let row_height = size_param("table", p, "rowHeight", false)?;
-    let col_width = size_param("table", p, "colWidth", false)?;
     let header: Option<Vec<String>> =
         p.get("header").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_str().unwrap_or("").to_string()).collect());
     let st = style_of(s);
-    let t = make_table(&st, at, rows, cols, row_height, col_width, str_param(p, "title"), header, &cells);
+    let t = make_table(&st, at, rows, cols, row_height, col_width.as_deref(), str_param(p, "title"), header, &cells);
     let h = s.add_entity(EntityKind::Table(t))?;
     Ok(json!({ "handle": h.hex() }))
 }

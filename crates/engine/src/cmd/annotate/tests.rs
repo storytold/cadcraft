@@ -537,6 +537,24 @@ fn table_create_edit_merge() {
 }
 
 #[test]
+fn table_col_width_takes_a_width_per_column() {
+    let mut s = Session::new();
+    let get = |s: &Session, r: &Value| match &s.doc().unwrap().entity(h(r)).unwrap().kind {
+        EntityKind::Table(t) => t.col_widths.clone(),
+        _ => panic!("not a table"),
+    };
+    // An array sets one width per column; its length is the column count.
+    let r = s.execute("table", &json!({ "at": [0, 0], "cells": [["No", "Name"]], "colWidth": [4.0, 40.0] })).unwrap();
+    assert_eq!(get(&s, &r), vec![4.0, 40.0]);
+    // A single number still sets every column.
+    let r = s.execute("table", &json!({ "at": [0, 10], "cols": 2, "colWidth": 7.0 })).unwrap();
+    assert_eq!(get(&s, &r), vec![7.0, 7.0]);
+    // A width list that does not match the column count, and an unknown key, are refused.
+    assert!(s.execute("table", &json!({ "at": [0, 0], "cols": 3, "colWidth": [4.0, 40.0] })).is_err());
+    assert!(s.execute("table", &json!({ "at": [0, 0], "colWidths": [4.0, 40.0] })).is_err());
+}
+
+#[test]
 fn covered_text_survives_save_and_unmerge() {
     let text = "CoveredText".repeat(30);
     let table = cadcraft_doc::Table {
