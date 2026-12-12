@@ -962,33 +962,66 @@ pub(crate) fn select_fence_crossings_in(d: &Drawing, space: &Space, frozen: &[St
     fence_hits_with(d, space, &ix, frozen, fence, false)
 }
 
-/// Whether the finite straight segments `a` and `b` are collinear and share more than a point,
-/// allowing for roundoff in the cross product.
+/// Whether the finite straight segments `a` and `b` are collinear and share more than a point.
+/// Collinear allows for rounding: each coordinate can be a few units in its last place off the
+/// value drawn, and the subtractions and products below round again. Each rounding counts only
+/// by its part across the line, so a parallel line is still a miss however long the segments
+/// are, and however far along the line they are from the origin.
 fn segments_share_length(a: &Line, b: &Line) -> bool {
+    /// Units in the last place allowed for each rounding. A point that comes through block
+    /// transforms has been rounded a few times; 6 is a margin above that count, not a derived
+    /// bound. Near (1e12, 1e12) it refuses a fence 0.004 beside a diagonal, about 33 units in the
+    /// last place of the coordinates.
+    const ROUNDING: f64 = 6.0;
     let scale = |v: Vec2| v.x.abs().max(v.y.abs());
     let (da, db) = (a.b - a.a, b.b - b.a);
     let (sa, sb) = (scale(da), scale(db));
     if !(da.is_finite() && db.is_finite() && sa > 0.0 && sb > 0.0) {
         return false;
     }
-    let (line, probe, direction) = if sa >= sb { (a, b, da / sa) } else { (b, a, db / sb) };
+    let (line, probe, run, length) = if sa >= sb { (a, b, da, sa) } else { (b, a, db, sb) };
+    let direction = run / length;
+    // The direction's smaller part is rounded to a multiple of the smallest subnormal when it is
+    // that small. A horizontal or vertical line has none to round.
+    let tilt = if run.x == 0.0 || run.y == 0.0 { 0.0 } else { ROUNDING * f64::from_bits(1) };
+    // The coordinate along the line's dominant axis, where the direction is exactly 1 or -1.
+    let coord = |p: Vec2| if direction.x.abs() >= direction.y.abs() { p.x } else { p.y };
     let on_line = |point: Vec2| {
         let offset = point - line.a;
         if !offset.is_finite() {
             return false;
         }
-        // Normalize the local vectors before the products. The error bound follows the two
-        // products, independent of the drawing's origin.
-        let offset = offset / scale(offset).max(f64::MIN_POSITIVE);
-        let (left, right) = (direction.x * offset.y, direction.y * offset.x);
-        (left - right).abs() <= 8.0 * f64::EPSILON * (left.abs() + right.abs())
+        // The distance from the line, times the direction's length (1 to √2).
+        let across = (direction.x * offset.y - direction.y * offset.x).abs();
+        // `ROUNDING` units in the last place of a magnitude `v`, taken before any sum, so that
+        // coordinates near the largest finite value cannot overflow the allowance.
+        let relative = |v: f64| ROUNDING * f64::EPSILON * v;
+        // The same for a value rounded where it is stored or computed: below the normal range a
+        // unit in the last place is the smallest subnormal, not a part of the value.
+        let ulps = |v: f64| relative(v).max(ROUNDING * f64::from_bits(1));
+        // How far a rounding of the x and the y coordinates of `p` and `q`, or of their
+        // difference, moves a point across the line, per unit of rounding.
+        let spread = |p: Vec2, q: Vec2| [direction.y.abs() * p.x.abs().max(q.x.abs()), direction.x.abs() * p.y.abs().max(q.y.abs())];
+        let ([px, py], [lx, ly]) = (spread(line.a, point), spread(line.a, line.b));
+        // Across the line: the rounding of the base point and the probe point, and of the offset
+        // between them; the direction's, which only the offset's part along the line multiplies,
+        // from both ends of the line (over its length, and only as a part of their size: a whole
+        // subnormal over a line a few subnormals long would turn it by any angle) and from its
+        // smaller part; and the products'.
+        let along = coord(offset).abs();
+        let allowance = ulps(px)
+            + ulps(py)
+            + (relative(lx) + relative(ly)) * (along / length)
+            + tilt * along
+            + ulps((direction.x * offset.y).abs())
+            + ulps((direction.y * offset.x).abs());
+        allowance.is_finite() && across <= allowance
     };
     if !on_line(probe.a) || !on_line(probe.b) {
         return false;
     }
     // The dominant axis already measures the common interval. It also works for a short
     // segment whose length is smaller than the usual drawing tolerance.
-    let coord = |p: Vec2| if direction.x.abs() >= direction.y.abs() { p.x } else { p.y };
     let (a0, a1, b0, b1) = (coord(a.a), coord(a.b), coord(b.a), coord(b.b));
     a0.min(a1).max(b0.min(b1)) < a0.max(a1).min(b0.max(b1))
 }
@@ -1422,6 +1455,141 @@ mod tests {
         let insert = insert_of("hidden", (0.0, 0.0), 1.0, 0.0);
         assert_eq!(block_fence_hits(&hidden, &insert, [(5.0, 0.0), (9.0, 0.0)], &["Hidden"]), 0, "the viewport freezes its layer");
         assert_eq!(block_fence_hits(&hidden, &insert, [(5.0, 0.0), (9.0, 0.0)], &[]), 1, "drawn where nothing is frozen");
+    }
+
+    /// Decimal coordinates far from the origin are rounded to binary, so a line collinear in the
+    /// drawing is a few units in the last place off the fence. A fence along it takes it; a
+    /// parallel fence 1e-6 away does not.
+    #[test]
+    fn a_fence_along_a_line_with_rounded_coordinates_selects_it() {
+        let along = line((1_000_000.0, 1_000_000.0), (1_000_010.0, 1_000_003.0));
+        assert_eq!(fence_hits(along.clone(), [(1_000_001.0, 1_000_000.3), (1_000_006.0, 1_000_001.8)]), 1, "along it");
+        let beside = [(1_000_001.0, 1_000_000.3 + 1e-6), (1_000_006.0, 1_000_001.8 + 1e-6)];
+        assert_eq!(fence_hits(along, beside), 0, "a nearby parallel miss");
+    }
+
+    /// The same at the sizes drawings have, for a fence between two inner points of a sloped line:
+    /// the points are a few units in the last place off it. A fence 1e-5 beside it does not take it.
+    #[test]
+    fn a_fence_between_two_inner_points_of_a_sloped_line_selects_it() {
+        for (x, y) in [(10_000.0, 10_000.0), (500_000.0, 6_250_000.0)] {
+            let sloped = line((x + 12.345, y + 67.891), (x + 98.765, y + 23.457));
+            let at = |t: f64| (x + 12.345 + 86.42 * t, y + 67.891 - 44.434 * t);
+            for (from, to) in [(0.1, 0.9), (0.23, 0.71), (0.37, 0.64)] {
+                let (a, b) = (at(from), at(to));
+                assert_eq!(fence_hits(sloped.clone(), [a, b]), 1, "along it from {a:?} to {b:?}");
+                assert_eq!(fence_hits(sloped.clone(), [(a.0, a.1 + 1e-5), (b.0, b.1 + 1e-5)]), 0, "beside it at {a:?}");
+            }
+        }
+    }
+
+    /// The rounding allowed is across the line only, and comes from the points near the probe:
+    /// far along a long horizontal line, or near the base of a long diagonal whose far end is
+    /// large, a parallel fence 0.001 away still misses. Far from the origin it is a few units in
+    /// the last place of the coordinates: near (1e12, 1e12) a fence 0.005 beside a diagonal
+    /// (about 41 of them) misses, whichever end the line starts from. Coordinates near the
+    /// largest finite value neither make the allowance unlimited nor overflow it. Near the
+    /// smallest, where a unit in the last place is the smallest subnormal and not a part of the
+    /// coordinate, a fence along a line still takes it and one 1e-320 beside it misses; a line a
+    /// few subnormals long is not turned by that unit, so a fence 1e-16 above it misses.
+    #[test]
+    fn the_rounding_allowance_takes_no_separate_parallel_line() {
+        let long = line((0.0, 0.0), (1e12, 0.0));
+        assert_eq!(fence_hits(long.clone(), [(1e12 - 8.0, 0.0), (1e12 - 2.0, 0.0)]), 1, "along it");
+        assert_eq!(fence_hits(long, [(1e12 - 8.0, 0.001), (1e12 - 2.0, 0.001)]), 0, "0.001 above it");
+        let diagonal = line((0.0, 0.0), (1e12, 1e12));
+        assert_eq!(fence_hits(diagonal.clone(), [(2.0, 2.0), (8.0, 8.0)]), 1, "along the diagonal");
+        assert_eq!(fence_hits(diagonal, [(2.0, 2.001), (8.0, 8.001)]), 0, "0.001 above the diagonal");
+        let t = 1e12;
+        for far in [line((t, t), (t + 10.0, t + 10.0)), line((t + 10.0, t + 10.0), (t, t))] {
+            assert_eq!(fence_hits(far.clone(), [(t + 2.0, t + 2.0), (t + 8.0, t + 8.0)]), 1, "along the far diagonal");
+            assert_eq!(fence_hits(far, [(t + 2.0, t + 2.005), (t + 8.0, t + 8.005)]), 0, "0.005 above the far diagonal");
+        }
+        let huge = line((0.0, 0.0), (1e308, 1e308));
+        assert_eq!(fence_hits(huge.clone(), [(2.0, 2.0), (8.0, 8.0)]), 1, "along a line that ends near the largest value");
+        assert_eq!(fence_hits(huge.clone(), [(5e307, 5e307), (7e307, 7e307)]), 1, "along it far out");
+        assert_eq!(fence_hits(huge, [(5e307, 6e307), (7e307, 8e307)]), 0, "a parallel 1e307 away");
+        let s = 1e-308;
+        let tiny = line((0.0, 0.0), (8.0 * s, 3.0 * s));
+        assert_eq!(fence_hits(tiny.clone(), [(0.24 * s, 0.09 * s), (6.0 * s, 2.25 * s)]), 1, "along a line near the smallest values");
+        assert_eq!(fence_hits(tiny, [(0.24 * s, 0.09 * s + 1e-320), (6.0 * s, 2.25 * s + 1e-320)]), 0, "a parallel 1e-320 away");
+        let m = f64::from_bits(1);
+        let short = line((0.0, 0.0), (8.0 * m, 0.0));
+        assert_eq!(fence_hits(short, [(2.0 * m, 1e-16), (6.0 * m, 1e-16)]), 0, "1e-16 above a line 8 subnormals long");
+    }
+
+    /// A direction whose smaller part is subnormal is rounded to a multiple of the smallest
+    /// subnormal, and a long offset multiplies that rounding: a fence along such a line still
+    /// takes it, and one 1e-13 beside it does not. A horizontal or vertical line has no such part, so
+    /// a fence as little as 2^-51 beside a long one misses.
+    #[test]
+    fn a_fence_along_a_line_with_a_subnormal_slope_selects_it() {
+        let (x, y) = (2f64.powi(1023), 3.0 * 2f64.powi(-52));
+        let flat = line((0.0, 0.0), (x, y));
+        assert_eq!(fence_hits(flat.clone(), [(x / 4.0, y / 4.0), (x / 2.0, y / 2.0)]), 1, "along it");
+        assert_eq!(fence_hits(flat, [(x / 4.0, y / 4.0 + 1e-13), (x / 2.0, y / 2.0 + 1e-13)]), 0, "1e-13 beside it");
+        let h = 2f64.powi(-51);
+        assert_eq!(fence_hits(line((0.0, 0.0), (x, 0.0)), [(x / 4.0, h), (x / 2.0, h)]), 0, "above a horizontal line");
+        assert_eq!(fence_hits(line((0.0, 0.0), (0.0, x)), [(h, x / 4.0), (h, x / 2.0)]), 0, "beside a vertical line");
+    }
+
+    /// The direction of a side only a few units in the last place long is uncertain, but that moves
+    /// a point across it only as far as the point is along it: a fence 1000 units beside the short
+    /// first side of a polyline far from the origin misses, and one along it takes the polyline.
+    #[test]
+    fn a_fence_beside_a_side_a_few_units_long_misses() {
+        let (x, unit) = (2f64.powi(32), 2f64.powi(-20));
+        let at = |x, y| cadcraft_geom::PolyVertex::new(Vec2::new(x, y));
+        let pline = cadcraft_doc::LwPolyline {
+            vertices: vec![at(x, 0.0), at(x, 4.0 * unit), at(x - 1.0, 1.0)],
+            closed: false,
+            elevation: 0.0,
+            const_width: 0.0,
+            plinegen: false,
+        };
+        let fence = |x: f64| [(x, unit), (x, 3.0 * unit)];
+        assert_eq!(fence_hits(EntityKind::LwPolyline(pline.clone()), fence(x)), 1, "along it");
+        assert_eq!(fence_hits(EntityKind::LwPolyline(pline), fence(x - 1000.0 * unit)), 0, "beside it");
+    }
+
+    /// The edge of a reference turned a unit off a quarter turn is off the exact axis where it is
+    /// drawn far from the base point: a fence along it as drawn takes the reference.
+    #[test]
+    fn a_fence_along_the_drawn_edge_of_a_nearly_quarter_turned_reference_selects_it() {
+        let block = block_of("edge", vec![line((1e12, 0.0), (1e12 + 10.0, 0.0))]);
+        let insert = insert_of("edge", (0.0, 0.0), 1.0, f64::from_bits(std::f64::consts::FRAC_PI_2.to_bits() + 1));
+        let mut d = Drawing::new_metric();
+        d.blocks.insert(block.name.clone(), std::sync::Arc::new(block));
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+        // The edge as the renderer draws it.
+        let e = d.model.iter().next().unwrap();
+        let list = cadcraft_render::build_entities(&d, std::iter::once(&**e), &cadcraft_render::Options::default());
+        let drawn = list.prims.iter().find(|p| p.kind == cadcraft_render::Kind::Polyline).map(|p| list.points(p)).unwrap();
+        let (a, b) = (drawn[0], drawn[drawn.len() - 1]);
+        assert!(a.x.abs() > 1e-5, "the drawn edge is off the axis: {a:?}");
+        let fence = [a + (b - a) * 0.25, a + (b - a) * 0.75].map(|p| (p.x, p.y));
+        assert_eq!(fence_hits_in(&d, fence, &[]), 1, "along the drawn edge");
+        assert_eq!(fence_hits_in(&d, fence.map(|(x, y)| (x + 1e-6, y)), &[]), 0, "beside the drawn edge");
+    }
+
+    /// 16 levels of nested references, with a quarter turn or none, the deepest holding 64 lines,
+    /// still reach the outer block's own edge, drawn after its nested reference, within the
+    /// block-expansion budget.
+    #[test]
+    fn deep_nesting_still_reaches_the_outer_edge() {
+        for turn in [0.0, 90f64.to_radians()] {
+            let mut d = Drawing::new_metric();
+            d.blocks.insert("b0".into(), std::sync::Arc::new(block_of("b0", vec![line((0.0, 0.0), (10.0, 0.0)); 64])));
+            for level in 1..16 {
+                let mut parts = vec![EntityKind::Insert(insert_of(&format!("b{}", level - 1), (0.0, 0.0), 1.0, turn))];
+                if level == 15 {
+                    parts.push(line((0.0, 100.0), (10.0, 100.0)));
+                }
+                d.blocks.insert(format!("b{level}"), std::sync::Arc::new(block_of(&format!("b{level}"), parts)));
+            }
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(insert_of("b15", (0.0, 0.0), 1.0, 0.0))).unwrap();
+            assert_eq!(fence_hits_in(&d, [(2.0, 100.0), (8.0, 100.0)], &[]), 1, "the outer edge, nested turns {turn}");
+        }
     }
 
     #[test]
