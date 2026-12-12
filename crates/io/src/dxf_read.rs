@@ -383,11 +383,13 @@ fn read_budgeted(
     rx.check()?;
     control.stage(ReadStage::Finishing);
     let (paper_block_for, first_layout) = setup_layouts(&mut d, &mut layout_objs, &rx);
+    // Resolve blank INSERT targets before attribute normalization, which
+    // looks definitions up by the INSERT's block name.
+    remap_blank_inserts(&mut blocks, &mut entities);
     drop_followed_attrib_layers(&mut blocks, &mut entities);
     place_blocks(&mut d, blocks, &mut rx, &paper_block_for, &first_layout)?;
     rx.check()?;
     place_entities(&mut d, entities, &rx, &paper_block_for, &first_layout)?;
-    remap_blank_inserts(&mut d);
     rx.check()?;
     draw_kept_dimensions_from_their_blocks(&mut d);
     number_unknown_viewport_ids(&mut d, &dropped_paper_views(&rx, &paper_block_for, &first_layout));

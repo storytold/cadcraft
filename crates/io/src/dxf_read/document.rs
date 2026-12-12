@@ -506,29 +506,28 @@ pub(super) fn place_blocks(
 /// exactly one: a blank group 2 identifies no target among several generated
 /// names, so with more than one (or none) the reference stays blank rather
 /// than guessing. Named INSERTs are untouched.
-pub(super) fn remap_blank_inserts(d: &mut Drawing) {
-    let mut generated = d.blocks.keys().filter(|n| n.starts_with("$TD_AUDIT_GENERATED_("));
-    let (Some(target), None) = (generated.next().cloned(), generated.next()) else { return };
-    let fix = |store: &mut cadcraft_doc::EntityStore| {
-        let hs: Vec<Handle> = store
-            .iter()
-            .filter(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block.is_empty()))
-            .map(|e| e.handle)
-            .collect();
-        for h in hs {
-            store.modify(h, |e| {
-                if let EntityKind::Insert(i) = &mut e.kind {
-                    i.block = target.clone();
-                }
-            });
+pub(super) fn remap_blank_inserts(blocks: &mut [BlockDef], entities: &mut [(Option<String>, bool, Entity)]) {
+    let mut generated: Vec<String> = blocks
+        .iter()
+        .map(|(n, ..)| n.clone())
+        .filter(|n| n.starts_with("$TD_AUDIT_GENERATED_("))
+        .collect();
+    generated.sort();
+    generated.dedup();
+    let [target] = generated.as_slice() else { return };
+    let target = target.clone();
+    let fix = |ents: &mut [(Option<String>, bool, Entity)]| {
+        for (_, _, e) in ents {
+            if let EntityKind::Insert(i) = &mut e.kind
+                && i.block.is_empty()
+            {
+                i.block = target.clone();
+            }
         }
     };
-    fix(&mut d.model);
-    for l in &mut d.layouts {
-        fix(&mut l.entities);
-    }
-    for b in d.blocks.values_mut() {
-        fix(&mut std::sync::Arc::make_mut(b).entities);
+    fix(entities);
+    for b in blocks.iter_mut() {
+        fix(&mut b.3);
     }
 }
 

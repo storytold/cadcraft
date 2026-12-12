@@ -343,6 +343,85 @@ fn table_blocks_do_not_take_a_layouts_preserved_name() {
     assert!(second.entities.is_empty(), "no table geometry routed into the *T1 layout");
 }
 
+/// A blank-target INSERT resolves to the sole unnamed block before attribute-layer
+/// normalization: its ATTRIB's explicit layer (the INSERT's own, differing from the
+/// definition's) survives the read instead of being cleared as following a
+/// definition that was never found.
+#[test]
+fn blank_insert_resolves_before_attrib_layer_normalization() {
+    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n\
+0\nBLOCK_RECORD\n5\n5EED\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\n\n340\n0\n\
+0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n\
+0\nBLOCK\n5\n5F01\n330\n5EED\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n\n70\n0\n10\n0\n20\n0\n30\n0\n3\n\n1\n\n\
+0\nATTDEF\n5\n5F02\n330\n5EED\n100\nAcDbEntity\n8\nDEF\n100\nAcDbText\n8\nDEF\n10\n0\n20\n0\n30\n0\n40\n2.5\n1\ndefval\n2\nA\n70\n0\n72\n0\n73\n0\n50\n0\n71\n0\n\
+0\nENDBLK\n5\n5F03\n330\n5EED\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n\
+0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nINSERT\n5\n5F10\n330\n0\n100\nAcDbEntity\n8\nREF\n100\nAcDbBlockReference\n66\n1\n2\n\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n5F11\n330\n5F10\n100\nAcDbEntity\n8\nREF\n100\nAcDbText\n8\nREF\n10\n0\n20\n0\n30\n0\n40\n2.5\n2\nA\n1\naval\n70\n0\n72\n0\n73\n0\n50\n0\n71\n0\n\
+0\nSEQEND\n5\n5F12\n330\n5F10\n100\nAcDbEntity\n8\nREF\n\
+0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    let ins = d.model.iter().find_map(|e| match &e.kind {
+        EntityKind::Insert(i) => Some(i),
+        _ => None,
+    }).expect("the blank INSERT");
+    assert_eq!(ins.block, "$TD_AUDIT_GENERATED_(5EED)");
+    assert_eq!(ins.attribs.len(), 1);
+    assert_eq!(ins.attribs[0].props.layer.as_deref(), Some("REF"), "explicit layer survives normalization");
+}
+
+/// Generated dimension (*D{n}) and arrow blocks must not take preserved layout
+/// block names: layouts stored as *D1 and _DOT keep theirs, the dimension's
+/// picture is allocated *D2 and its _DOT arrow a fresh variant, and on reopen
+/// nothing routes into those layouts.
+#[test]
+fn generated_dim_and_arrow_blocks_avoid_preserved_layout_names() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("*D1".into());
+    d.layouts.push(second);
+    let mut third = cadcraft_doc::Layout::new("Third", 3);
+    third.block_name = Some("_DOT".into());
+    d.layouts.push(third);
+    d.dim_styles.first_mut().unwrap().arrow_block = "_DOT".into();
+    let dim = cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+        defpt: cadcraft_doc::geom::Vec3::new(20.0, 10.0, 0.0),
+        text_mid: cadcraft_doc::geom::Vec3::ZERO,
+        p13: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0),
+        p14: cadcraft_doc::geom::Vec3::new(10.0, 0.0, 0.0),
+        p15: cadcraft_doc::geom::Vec3::ZERO,
+        p16: cadcraft_doc::geom::Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 0.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: None,
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+        insertion_point: cadcraft_doc::geom::Vec3::ZERO,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+    let text = write_dxf(&d);
+    let named = |n: &str| text.lines().filter(|l| l.trim() == n).count();
+    assert_eq!(named("*D1"), 3, "the layout's *D1 record, marker and end only: {text}");
+    assert!(text.lines().any(|l| l.trim() == "*D2"), "the dimension picture took the next free name");
+    assert_eq!(named("_DOT"), 3, "the layout's _DOT record, marker and end only");
+    assert!(text.lines().any(|l| l.trim() == "_DOT1"), "the arrow definition took a fresh variant name");
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    assert!(r.model.iter().any(|e| matches!(e.kind, EntityKind::Dimension(_))), "the dimension survived in model space");
+    for n in ["Second", "Third"] {
+        let l = r.layouts.iter().find(|l| l.name == n).expect("layout");
+        assert!(l.entities.is_empty(), "nothing routed into {n}");
+    }
+}
+
 /// A numbered paper-space layout keeps its record name when the BLOCK marker spells it
 /// in different case: the block's entities still land in that layout, and a save writes
 /// the record name back.
