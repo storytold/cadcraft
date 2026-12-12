@@ -506,11 +506,23 @@ pub(super) fn place_blocks(
 /// exactly one: a blank group 2 identifies no target among several generated
 /// names, so with more than one (or none) the reference stays blank rather
 /// than guessing. Named INSERTs are untouched.
-pub(super) fn remap_blank_inserts(blocks: &mut [BlockDef], entities: &mut [(Option<String>, bool, Entity)]) {
+pub(super) fn remap_blank_inserts(
+    blocks: &mut [BlockDef],
+    entities: &mut [(Option<String>, bool, Entity)],
+    paper_block_for: &HashMap<String, String>,
+    brs: &HashMap<String, String>,
+) {
+    // Candidates are the generated-name blocks `place_blocks` keeps in the block
+    // table: a layout's own unnamed block routes into its layout instead, so it
+    // must not count toward (or win) the one-target rule.
     let mut generated: Vec<String> = blocks
         .iter()
+        .filter(|(name, _, _, _, _, owner)| {
+            name.starts_with("$TD_AUDIT_GENERATED_(")
+                && !paper_block_for.contains_key(&name.to_ascii_uppercase())
+                && !brs.get(owner).is_some_and(|n| paper_block_for.contains_key(&n.to_ascii_uppercase()))
+        })
         .map(|(n, ..)| n.clone())
-        .filter(|n| n.starts_with("$TD_AUDIT_GENERATED_("))
         .collect();
     generated.sort();
     generated.dedup();

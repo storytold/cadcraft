@@ -1142,7 +1142,9 @@ fn arrow_block_definitions(
             None => {
                 // A preserved layout name (_DOT and the like) is taken too:
                 // allocate the next unused variant and map the style's arrow
-                // request to its handle.
+                // request to its handle. The variant is trailing underscores,
+                // which arrowhead parsing filters out — _DOT_ still reads back
+                // as Dot, where _DOT1 would read as ClosedFilled.
                 let mut alloc = bname.clone();
                 let mut suffix = 0;
                 while taken.contains(&alloc.to_ascii_uppercase())
@@ -1150,7 +1152,7 @@ fn arrow_block_definitions(
                     || arrow_defs.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(&alloc))
                 {
                     suffix += 1;
-                    alloc = format!("{bname}{suffix}");
+                    alloc = format!("{bname}{}", "_".repeat(suffix));
                 }
                 let h = w.h();
                 arrow_defs.push((alloc, h.clone(), arrow_block_entities(kind)));

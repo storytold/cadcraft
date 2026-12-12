@@ -373,6 +373,43 @@ fn blank_insert_resolves_before_attrib_layer_normalization() {
     assert_eq!(ins.attribs[0].props.layer.as_deref(), Some("REF"), "explicit layer survives normalization");
 }
 
+/// With one ordinary unnamed block and one unnamed layout block, a blank INSERT
+/// resolves to the ordinary block: the layout's block routes into its layout at
+/// placement, so it is not a candidate target.
+#[test]
+fn blank_insert_resolves_to_the_unnamed_block_not_the_unnamed_layout() {
+    let record = |handle: &str| format!("0\nBLOCK_RECORD\n5\n{handle}\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\n\n340\n0\n");
+    let block = |handle: &str, owner: &str, x: i32| {
+        format!(
+            "0\nBLOCK\n5\n{handle}\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n\n70\n0\n10\n0\n20\n0\n30\n0\n\
+             0\nLINE\n5\n{handle}L\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n{x}\n20\n0\n30\n0\n11\n{x}\n21\n1\n31\n0\n\
+             0\nENDBLK\n5\n{handle}E\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n"
+        )
+    };
+    let dxf = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nTABLES\n{}\n{}\n0\nENDTAB\n0\nENDSEC\n\
+         0\nSECTION\n2\nBLOCKS\n{}\n{}\n0\nENDSEC\n\
+         0\nSECTION\n2\nOBJECTS\n0\nLAYOUT\n5\nL3\n330\nC0\n100\nAcDbLayout\n1\nThird\n71\n3\n330\n5EFE\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nINSERT\n5\n5F10\n330\n0\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockReference\n66\n0\n2\n\n10\n0\n20\n0\n30\n0\n\
+         0\nENDSEC\n0\nEOF\n",
+        record("5EED"),
+        record("5EFE"),
+        block("B2", "5EED", 2),
+        block("B3", "5EFE", 4),
+    );
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    let ins = d.model.iter().find_map(|e| match &e.kind {
+        EntityKind::Insert(i) => Some(i),
+        _ => None,
+    }).expect("the blank INSERT");
+    assert_eq!(ins.block, "$TD_AUDIT_GENERATED_(5EED)", "the ordinary unnamed block is the target");
+    let third = d.layouts.iter().find(|l| l.name == "Third").expect("the third layout");
+    assert_eq!(third.entities.iter().count(), 1, "the layout block's line stayed in the layout");
+    assert!(d.block("$TD_AUDIT_GENERATED_(5EFE)").is_none());
+}
+
 /// Generated dimension (*D{n}) and arrow blocks must not take preserved layout
 /// block names: layouts stored as *D1 and _DOT keep theirs, the dimension's
 /// picture is allocated *D2 and its _DOT arrow a fresh variant, and on reopen
@@ -413,8 +450,12 @@ fn generated_dim_and_arrow_blocks_avoid_preserved_layout_names() {
     assert_eq!(named("*D1"), 3, "the layout's *D1 record, marker and end only: {text}");
     assert!(text.lines().any(|l| l.trim() == "*D2"), "the dimension picture took the next free name");
     assert_eq!(named("_DOT"), 3, "the layout's _DOT record, marker and end only");
-    assert!(text.lines().any(|l| l.trim() == "_DOT1"), "the arrow definition took a fresh variant name");
+    assert!(text.lines().any(|l| l.trim() == "_DOT_"), "the arrow definition took a fresh variant name");
     let r = read_dxf(text.as_bytes()).expect("reopen");
+    // The renamed arrow keeps its identity: _DOT_ parses back to Dot, not the
+    // ClosedFilled default a digit suffix would give.
+    let arrow = r.dim_styles.first().map(|s| s.arrow_block.as_str()).unwrap_or("");
+    assert_eq!(cadcraft_render::Arrowhead::parse(arrow), cadcraft_render::Arrowhead::Dot, "arrow {arrow:?} reads back as Dot");
     assert!(r.model.iter().any(|e| matches!(e.kind, EntityKind::Dimension(_))), "the dimension survived in model space");
     for n in ["Second", "Third"] {
         let l = r.layouts.iter().find(|l| l.name == n).expect("layout");

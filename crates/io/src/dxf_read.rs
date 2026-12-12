@@ -385,7 +385,7 @@ fn read_budgeted(
     let (paper_block_for, first_layout) = setup_layouts(&mut d, &mut layout_objs, &rx);
     // Resolve blank INSERT targets before attribute normalization, which
     // looks definitions up by the INSERT's block name.
-    remap_blank_inserts(&mut blocks, &mut entities);
+    remap_blank_inserts(&mut blocks, &mut entities, &paper_block_for, &rx.brs);
     drop_followed_attrib_layers(&mut blocks, &mut entities);
     place_blocks(&mut d, blocks, &mut rx, &paper_block_for, &first_layout)?;
     rx.check()?;
