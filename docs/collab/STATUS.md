@@ -770,17 +770,42 @@
   `xtask layers` — чисто. `.github` и пин `craft-live` `bd573ed6` не менялись;
   #3937 держим `MERGEABLE`.
 
+## 5.30 — 2026-12-12 — `Texts` на общем `craft-crdt` (инкремент 24)
+
+- `crates/collab-client/src/text.rs`: `TextStore` — привязка к документу над
+  `craft_crdt::CrdtTexts` вместо локального `craft_live::RgaEngine`. Адреса
+  `cadcraft:mtext/<HANDLE>` и `cadcraft:attrib/<HANDLE>/<TAG>` те же; чужой
+  документ — `Unknown` до движка; повтор op-id — no-op, удаление — tombstone;
+  `TextState` непрозрачен и синхронен с эталонным движком контракта.
+  `ensure` теперь отдаёт `Result`, три вызова в `live.rs` поправлены.
+- Пин `craft-live` сдвинут `bd573ed6` → `269f4327`: прямой child, `crates/live`
+  байт-в-байт (1217 строк дельты — только `crates/crdt` и `live-relay`), но без
+  сдвига `craft_crdt` реализует `Texts` из другой копии контракта.
+  `craft-crdt` добавлен workspace-зависимостью с тем же rev; `Cargo.lock` —
+  только эти два пакета.
+- Тесты `collab-client`: вставка внутри удалённого прогона выживает при
+  `replace` автора; два стора сходятся в любом порядке; replay не дублирует;
+  чужой документ отклонён до движка; зеркало разрешённой строки в чертёж
+  версию не двигает. `cargo test -p cadcraft-collab-client` — 53 + 1 doctest.
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на
+  `dd1e9d6e` — 8/8. Per-user history, `.github` и `collab-server` не менялись;
+  #3937 держим `MERGEABLE`.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Инкременты 18–23 сданы (§5.23–§5.29): registry движка, каскады удаления,
+2. Инкременты 18–24 сданы (§5.23–§5.30): registry движка, каскады удаления,
    join по истории, поверхность `Texts`, её UI-редактор, чанкованный join
-   большого чертежа и открытие commit-байт в LibreOffice Draw. Следующий по
-   коду — перенос `Texts` на `craft-crdt` после re-pin'а (#345); остатки
-   `craft-live` — переезд пина после мержа #8139, endpoint кабинета у хоста.
-3. Контракт `craft-live`: за pin'ом #8139 следить; клиентская половина
-   `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25.
+   большого чертежа, открытие commit-байт в LibreOffice Draw и `Texts` на
+   общем `craft-crdt`. Следующий по коду — серверная половина `LiveRelay` на
+   общем `craft-live-relay`; остатки `craft-live` — переезд пинов после мержа
+   #8139/#8201, endpoint кабинета у хоста.
+3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
+   `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25 и
+   §5.30.
 4. `loss_on_save` в `engine` — патч `9e1131d7` от `47d9d01f` готов и
    загейчен, PR ждёт `workflow` scope (`fork-workflow-scope-cadcraft`);
    каскад `RENAME` — PR #4091 ждёт review.

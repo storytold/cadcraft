@@ -681,11 +681,28 @@ commit-байты комнаты открывает стороннее прил�
 3. Остаток §8: на `agents` нет LibreCAD/QCAD/ezdxf — проверка и команда замера
    в STATUS §5.29; внешнего ридера DWG на хосте нет (DWG идёт через мост).
 
+**Двадцать четвёртый (2026-12-12, в том же PR #3937).** `Texts` на общем
+`craft-crdt`:
+
+1. `crates/collab-client/src/text.rs`: `TextStore` — привязка к документу над
+   `craft_crdt::CrdtTexts` вместо локального `craft_live::RgaEngine`; адреса
+   `cadcraft:mtext/<HANDLE>` и `cadcraft:attrib/<HANDLE>/<TAG>` не менялись,
+   чужой документ — `Unknown` до движка, повтор op-id — no-op, удаление —
+   tombstone, `TextState` непрозрачен. `ensure` теперь отдаёт `Result`.
+2. Пин `craft-live` сдвинут с `bd573ed6` на `269f4327` — прямой child, чьё
+   `crates/live` байт-в-байт равно `bd573ed6`; иначе `craft_crdt` реализует
+   `Texts` из другой копии контракта. `craft-crdt` — workspace-зависимость с
+   тем же rev.
+3. Тесты: вставка внутри удалённого прогона выживает; два стора сходятся в
+   любом порядке; replay не дублирует; чужой документ — `Unknown`; зеркало
+   двигает версию 0. Гейт `agents` — 8/8; `.github` не менялся.
+
 **Вне инкремента.** Endpoint кабинета и TLS-терминация — у хоста, бамп
 `craft-ui` до presence-бара, замена пина #716.
 
-**Дальше.** Перенос `Texts` на `craft-crdt`, когда re-pin разрешит (#345);
-endpoint кабинета, TLS и журнал в постоянном сторе — у хоста; пин
-`craft-live` переезжает на `storytold/craft-libs` после мержа #8139.
+**Дальше.** Серверная половина `LiveRelay` на общем `craft-live-relay`
+(пин `269f4327` его уже несёт); endpoint кабинета, TLS и журнал в постоянном
+сторе — у хоста; пины переезжают на `storytold/craft-libs` после мержа
+#8139/#8201.
 
 
