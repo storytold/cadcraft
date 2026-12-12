@@ -141,3 +141,6 @@ sync_github_name = false
 
 [people.iHateStupidPeople]
 sync_github_name = true
+
+[people.ashokram-si]
+real_name = "Ashok Ram"
