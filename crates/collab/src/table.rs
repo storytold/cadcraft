@@ -398,8 +398,7 @@ pub(crate) fn prune_references(drawing: &mut Drawing, gone: &BTreeSet<Handle>) {
 fn refers_to(entity: &cadcraft_doc::Entity, gone: &BTreeSet<Handle>) -> bool {
     match &entity.kind {
         EntityKind::Dimension(dim) => dim.assoc.iter().any(|assoc| {
-            gone.contains(&assoc.handle)
-                || matches!(&assoc.snap, cadcraft_doc::AssocSnap::Intersection { other } if gone.contains(other))
+            gone.contains(&assoc.handle) || matches!(&assoc.snap, cadcraft_doc::AssocSnap::Intersection { other } if gone.contains(other))
         }),
         EntityKind::Hatch(hatch) => hatch.loops.iter().any(|loop_| loop_.sources.iter().any(|handle| gone.contains(handle))),
         EntityKind::Viewport(viewport) => viewport.clip.is_some_and(|handle| gone.contains(&handle)),
@@ -411,8 +410,7 @@ fn refers_to(entity: &cadcraft_doc::Entity, gone: &BTreeSet<Handle>) -> bool {
 fn drop_references(entity: &mut cadcraft_doc::Entity, gone: &BTreeSet<Handle>) {
     match &mut entity.kind {
         EntityKind::Dimension(dim) => dim.assoc.retain(|assoc| {
-            !gone.contains(&assoc.handle)
-                && !matches!(&assoc.snap, cadcraft_doc::AssocSnap::Intersection { other } if gone.contains(other))
+            !gone.contains(&assoc.handle) && !matches!(&assoc.snap, cadcraft_doc::AssocSnap::Intersection { other } if gone.contains(other))
         }),
         EntityKind::Hatch(hatch) => {
             for loop_ in &mut hatch.loops {

@@ -375,12 +375,7 @@ fn deleting_a_layer_cascades_objects_constraints_groups_and_clips() {
         name: String::new(),
         expr: String::new(),
     });
-    drawing.groups.push(cadcraft_doc::Group {
-        name: "Parts".into(),
-        description: String::new(),
-        selectable: true,
-        members: vec![a, b, kept],
-    });
+    drawing.groups.push(cadcraft_doc::Group { name: "Parts".into(), description: String::new(), selectable: true, members: vec![a, b, kept] });
     let mut viewport = cadcraft_doc::Viewport::default();
     viewport.clip = Some(a);
     let layout = drawing.layouts.first_mut().expect("a layout");

@@ -263,8 +263,7 @@ fn reconciled(merged: &Merged, placed: &mut BTreeMap<String, Handle>, change: Ch
         }
         Change::ConstraintDelete { id } => merged.has_object_constraint(id).then_some(Change::ConstraintDelete { id }),
         Change::BlockCreate { name, properties, entities } => {
-            let entities: Vec<Entity> =
-                entities.into_iter().filter_map(|mut entity| merged.follow_entity(&mut entity).then_some(entity)).collect();
+            let entities: Vec<Entity> = entities.into_iter().filter_map(|mut entity| merged.follow_entity(&mut entity).then_some(entity)).collect();
             Some(Change::BlockCreate { name, properties, entities })
         }
         // The window's own tab is presence, not a document edit; a peer's active layout stays.
@@ -345,7 +344,6 @@ impl Merged<'_> {
         }
         true
     }
-
 }
 
 /// A group's properties with the members the merge no longer holds dropped.
