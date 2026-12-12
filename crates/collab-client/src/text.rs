@@ -1,0 +1,409 @@
+//! The `Texts` path behind a drawing address.
+//!
+//! RFC-0020 keeps text lock-free: a [`TextOp`] names characters causally, so the relay sequences
+//! it without a scope lock and the engine merges concurrent operations in any order and on a
+//! repeat. A CADCraft text is the contents of one `MTEXT` entity or the value of one attribute of
+//! a block reference; the [`TextId`] is derived from the entity's file `Handle`, so two replicas
+//! name the same text without a table. Everything else about the entity — its geometry, its
+//! style, an attribute's placement — stays on the ordered change set: only the characters are
+//! addressed.
+//!
+//! [`TextStore`] is one replica's end of the contract: a map from text id to the engine's opaque
+//! [`TextState`]. [`TextDraft`] is the authoring side: it remembers the ids this author inserted,
+//! so a later edit deletes exactly those characters and a concurrent insertion inside the deleted
+//! run survives.
+
+use std::collections::BTreeMap;
+use std::sync::{Mutex, MutexGuard};
+
+use cadcraft_doc::{Drawing, EntityKind, Handle};
+use craft_live::{DocumentId, ElementId, ReplicaId, RgaEngine, TextEngine, TextError, TextId, TextOp, TextState, Texts};
+
+/// The entity field a text carries.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TextAddress {
+    /// The raw contents of an `MTEXT` entity (inline codes included).
+    MText { handle: Handle },
+    /// The value of one attribute of a block reference, named by the reference's handle and the
+    /// attribute's tag.
+    Attribute { handle: Handle, tag: String },
+}
+
+impl TextAddress {
+    /// The contract id this address maps to. An mtext and an attribute never share an id.
+    pub fn text_id(&self) -> TextId {
+        match self {
+            TextAddress::MText { handle } => mtext_text_id(*handle),
+            TextAddress::Attribute { handle, tag } => attribute_text_id(*handle, tag),
+        }
+    }
+}
+
+/// The stable id of one `MTEXT` entity's contents.
+pub fn mtext_text_id(handle: Handle) -> TextId {
+    TextId::new(format!("cadcraft:mtext/{}", handle.hex()))
+}
+
+/// The stable id of one block reference's attribute value.
+pub fn attribute_text_id(handle: Handle, tag: &str) -> TextId {
+    TextId::new(format!("cadcraft:attrib/{}/{}", handle.hex(), tag))
+}
+
+/// Read a text id back to the address it names. `None` for an id this adapter does not name.
+pub fn parse_text_id(text: &TextId) -> Option<TextAddress> {
+    let mut parts = text.as_str().splitn(3, '/');
+    match parts.next()? {
+        "cadcraft:mtext" => {
+            let handle = Handle::parse_hex(parts.next()?)?;
+            parts.next().is_none().then_some(TextAddress::MText { handle })
+        }
+        "cadcraft:attrib" => {
+            let handle = Handle::parse_hex(parts.next()?)?;
+            let tag = parts.next()?;
+            (!tag.is_empty()).then(|| TextAddress::Attribute { handle, tag: tag.to_owned() })
+        }
+        _ => None,
+    }
+}
+
+/// What the drawing holds at `address` today: the mtext's contents or the attribute's value.
+pub fn read_text(drawing: &Drawing, address: &TextAddress) -> Option<String> {
+    match address {
+        TextAddress::MText { handle } => match &drawing.entity(*handle)?.kind {
+            EntityKind::MText(mtext) => Some(mtext.contents.clone()),
+            _ => None,
+        },
+        TextAddress::Attribute { handle, tag } => match &drawing.entity(*handle)?.kind {
+            EntityKind::Insert(insert) => insert.attribs.iter().find(|attrib| &attrib.tag == tag).map(|attrib| attrib.text.value.clone()),
+            _ => None,
+        },
+    }
+}
+
+/// Write a text the relay resolved into the drawing without moving a version.
+///
+/// The text surface is lock-free, so this is the local mirror of a string the relay's engine
+/// resolved, not an ordered change: the entity keeps its handle, its geometry and its style.
+pub fn write_text(drawing: &mut Drawing, address: &TextAddress, resolved: &str) -> Result<(), TextError> {
+    match address {
+        TextAddress::MText { handle } => {
+            if !matches!(drawing.entity(*handle).map(|entity| &entity.kind), Some(EntityKind::MText(_))) {
+                return Err(TextError::Unknown);
+            }
+            drawing
+                .modify_entity(*handle, |entity| {
+                    if let EntityKind::MText(mtext) = &mut entity.kind {
+                        mtext.contents = resolved.to_owned();
+                    }
+                })
+                .map_err(|_| TextError::Unknown)
+        }
+        TextAddress::Attribute { handle, tag } => {
+            let present = matches!(
+                drawing.entity(*handle).map(|entity| &entity.kind),
+                Some(EntityKind::Insert(insert)) if insert.attribs.iter().any(|attrib| &attrib.tag == tag)
+            );
+            if !present {
+                return Err(TextError::Unknown);
+            }
+            drawing
+                .modify_entity(*handle, |entity| {
+                    if let EntityKind::Insert(insert) = &mut entity.kind
+                        && let Some(attrib) = insert.attribs.iter_mut().find(|attrib| &attrib.tag == tag)
+                    {
+                        attrib.text.value = resolved.to_owned();
+                    }
+                })
+                .map_err(|_| TextError::Unknown)
+        }
+    }
+}
+
+/// One replica's `Texts` boundary: the shared engine behind a map from text id to its state.
+///
+/// The store is bound to a single document, the way a joined replica is. An operation for another
+/// document is refused `Unknown`, never filed under this one. The engine already merges a repeated
+/// operation idempotently, so the store keeps no second de-duplication set.
+pub struct TextStore {
+    engine: RgaEngine,
+    document: DocumentId,
+    texts: Mutex<BTreeMap<TextId, TextState>>,
+}
+
+impl TextStore {
+    /// A store for `document`, with no texts yet. A caller creates a text before applying to it.
+    pub fn new(document: impl Into<DocumentId>) -> TextStore {
+        TextStore { engine: RgaEngine, document: document.into(), texts: Mutex::new(BTreeMap::new()) }
+    }
+
+    /// The document this replica is bound to.
+    pub fn document(&self) -> &DocumentId {
+        &self.document
+    }
+
+    /// Whether `document` is the one this store answers for.
+    pub fn bind(&self, document: &DocumentId) -> Result<(), TextError> {
+        if document == &self.document { Ok(()) } else { Err(TextError::Unknown) }
+    }
+
+    fn guard(&self) -> MutexGuard<'_, BTreeMap<TextId, TextState>> {
+        self.texts.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Create `text` if it is absent and return its current state.
+    pub fn ensure(&self, text: &TextId) -> TextState {
+        let empty = self.engine.empty();
+        self.guard().entry(text.clone()).or_insert(empty).clone()
+    }
+
+    /// A copy of the state of `text`, if this replica has created it.
+    pub fn snapshot(&self, text: &TextId) -> Option<TextState> {
+        self.guard().get(text).cloned()
+    }
+
+    /// The reading of `text`, if this replica has created it.
+    pub fn read(&self, text: &TextId) -> Option<String> {
+        let state = self.snapshot(text)?;
+        Some(self.engine.text(&state))
+    }
+
+    /// Merge one operation into a text that already exists.
+    pub fn merge_op(&self, text: &TextId, op: &TextOp) -> Result<TextState, TextError> {
+        let mut texts = self.guard();
+        let current = texts.get(text).cloned().ok_or(TextError::Unknown)?;
+        let next = self.engine.apply(&current, op);
+        texts.insert(text.clone(), next.clone());
+        Ok(next)
+    }
+}
+
+impl Texts for TextStore {
+    fn create(&self, document: &DocumentId, text: &TextId) -> Result<TextState, TextError> {
+        self.bind(document)?;
+        Ok(self.ensure(text))
+    }
+
+    fn apply(&self, document: &DocumentId, text: &TextId, op: &TextOp) -> Result<TextState, TextError> {
+        self.bind(document)?;
+        self.merge_op(text, op)
+    }
+
+    fn state(&self, document: &DocumentId, text: &TextId) -> Result<TextState, TextError> {
+        self.bind(document)?;
+        self.snapshot(text).ok_or(TextError::Unknown)
+    }
+
+    fn text(&self, document: &DocumentId, text: &TextId) -> Result<String, TextError> {
+        self.bind(document)?;
+        self.read(text).ok_or(TextError::Unknown)
+    }
+}
+
+/// The authoring side of one text: the ids this replica inserted, in the order it inserted them.
+///
+/// An append chains after the previous character this draft wrote, and [`TextDraft::clear`]
+/// tombstones exactly those characters. A character another replica inserted inside that run is
+/// not named, so the engine keeps it.
+pub struct TextDraft {
+    text: TextId,
+    replica: ReplicaId,
+    next: u64,
+    last: Option<ElementId>,
+    visible: Vec<ElementId>,
+}
+
+impl TextDraft {
+    /// A draft that authors into `text` under the relay-granted `replica`.
+    pub fn new(text: TextId, replica: ReplicaId) -> TextDraft {
+        TextDraft { text, replica, next: 0, last: None, visible: Vec::new() }
+    }
+
+    /// The text this draft writes.
+    pub fn text(&self) -> &TextId {
+        &self.text
+    }
+
+    /// The ids this draft inserted and has not cleared.
+    pub fn visible(&self) -> &[ElementId] {
+        &self.visible
+    }
+
+    /// Insert `text` after the last character this draft wrote, one [`TextOp`] per scalar.
+    pub fn append(&mut self, text: &str) -> Vec<TextOp> {
+        let mut ops = Vec::with_capacity(text.chars().count());
+        for scalar in text.chars() {
+            let id = ElementId { replica: self.replica, counter: self.next };
+            self.next = self.next.saturating_add(1);
+            ops.push(TextOp::Insert { id, after: self.last, text: scalar });
+            self.last = Some(id);
+            self.visible.push(id);
+        }
+        ops
+    }
+
+    /// Tombstone every character this draft inserted.
+    pub fn clear(&mut self) -> Vec<TextOp> {
+        let ops = self.visible.iter().map(|id| TextOp::Delete { id: *id }).collect();
+        self.visible.clear();
+        self.last = None;
+        ops
+    }
+
+    /// Tombstone the draft's run and insert `text` in its place.
+    pub fn replace(&mut self, text: &str) -> Vec<TextOp> {
+        let mut ops = self.clear();
+        ops.extend(self.append(text));
+        ops
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TextAddress, TextDraft, TextStore, attribute_text_id, mtext_text_id, parse_text_id, read_text, write_text};
+    use cadcraft_doc::geom::Vec3;
+    use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, Handle, Insert, MText, Space, Text};
+    use craft_live::{DocumentId, ElementId, ReplicaId, TextOp, Texts};
+
+    fn mtext(contents: &str) -> EntityKind {
+        EntityKind::MText(MText {
+            insert: Vec3::ZERO,
+            height: 2.5,
+            width: 0.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: contents.into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        })
+    }
+
+    fn attrib(tag: &str, value: &str) -> Attrib {
+        Attrib {
+            tag: tag.into(),
+            text: Text {
+                insert: Vec3::ZERO,
+                align_pt: None,
+                height: 2.5,
+                value: value.into(),
+                rotation: 0.0,
+                width_factor: 1.0,
+                oblique: 0.0,
+                style: "Standard".into(),
+                halign: Default::default(),
+                valign: Default::default(),
+                backwards: false,
+                upside_down: false,
+            },
+            invisible: false,
+            constant: false,
+            prompt: String::new(),
+            props: Default::default(),
+            multiline: None,
+            modes: Default::default(),
+        }
+    }
+
+    fn insert(handle: Handle, tag: &str, value: &str) -> Entity {
+        Entity::new(handle, EntityKind::Insert(Insert { block: "TITLE".into(), attribs: vec![attrib(tag, value)], ..Insert::default() }))
+    }
+
+    #[test]
+    fn an_mtext_and_an_attribute_have_stable_distinct_ids() {
+        let text = mtext_text_id(Handle(0x2A));
+        assert_eq!(text.as_str(), "cadcraft:mtext/2A");
+        assert_eq!(parse_text_id(&text), Some(TextAddress::MText { handle: Handle(0x2A) }));
+
+        let value = attribute_text_id(Handle(0x2A), "PART_NO");
+        assert_eq!(value.as_str(), "cadcraft:attrib/2A/PART_NO");
+        assert_eq!(parse_text_id(&value), Some(TextAddress::Attribute { handle: Handle(0x2A), tag: "PART_NO".into() }));
+        assert_ne!(text, value);
+        assert_eq!(parse_text_id(&craft_live::TextId::new("cadcraft:attrib/2A")), None, "an attribute without a tag names nothing");
+        assert_eq!(parse_text_id(&craft_live::TextId::new("gridcraft:cell/0/A1")), None);
+    }
+
+    #[test]
+    fn two_stores_merge_the_same_operations_in_any_order_without_duplicates() {
+        let document = DocumentId::new("plan.dxf");
+        let text = mtext_text_id(Handle(1));
+        let left = TextStore::new(document.clone());
+        let right = TextStore::new(document.clone());
+        left.create(&document, &text).expect("the left text exists");
+        right.create(&document, &text).expect("the right text exists");
+
+        let mut first = TextDraft::new(text.clone(), ReplicaId(1));
+        let mut second = TextDraft::new(text.clone(), ReplicaId(2));
+        let first_ops = first.append("abc");
+        let second_ops = second.append("XY");
+
+        for op in first_ops.iter().chain(second_ops.iter()) {
+            left.apply(&document, &text, op).expect("the left store merges");
+        }
+        for op in second_ops.iter().rev().chain(first_ops.iter().rev()) {
+            right.apply(&document, &text, op).expect("the right store merges");
+        }
+        assert_eq!(left.text(&document, &text), right.text(&document, &text), "the engine is order-independent");
+
+        for op in first_ops.iter().chain(second_ops.iter()) {
+            left.apply(&document, &text, op).expect("a replay is accepted");
+        }
+        assert_eq!(left.text(&document, &text), right.text(&document, &text), "a repeat is idempotent");
+    }
+
+    #[test]
+    fn a_clear_tombstones_only_the_drafts_own_run() {
+        let document = DocumentId::new("plan.dxf");
+        let text = mtext_text_id(Handle(1));
+        let store = TextStore::new(document.clone());
+        store.create(&document, &text).expect("the text exists");
+        let mut draft = TextDraft::new(text.clone(), ReplicaId(1));
+        for op in draft.append("hello") {
+            store.apply(&document, &text, &op).expect("merged");
+        }
+        for op in draft.replace("bye") {
+            store.apply(&document, &text, &op).expect("merged");
+        }
+        assert_eq!(store.text(&document, &text).expect("the text reads"), "bye");
+
+        // An unrelated insert by another replica is not named by this draft's clear.
+        let other = TextOp::Insert { id: ElementId { replica: ReplicaId(9), counter: 0 }, after: None, text: '!' };
+        store.apply(&document, &text, &other).expect("the other replica inserts");
+        let cleared = draft.clear();
+        assert_eq!(cleared.len(), 3, "only the three characters `bye` are named");
+        for op in cleared {
+            store.apply(&document, &text, &op).expect("merged");
+        }
+        assert_eq!(store.text(&document, &text).expect("the text reads"), "!");
+    }
+
+    #[test]
+    fn a_resolved_text_writes_the_mtext_and_the_attribute_without_moving_anything() {
+        let mut drawing = Drawing::new_metric();
+        let mtext_handle = Handle(0x2A);
+        let insert_handle = Handle(0x41);
+        let model = drawing.space_mut(&Space::Model).expect("model space");
+        model.push(Entity::new(mtext_handle, mtext("old")));
+        model.push(insert(insert_handle, "PART_NO", "A-1"));
+
+        let text = TextAddress::MText { handle: mtext_handle };
+        assert_eq!(read_text(&drawing, &text).as_deref(), Some("old"));
+        write_text(&mut drawing, &text, "new").expect("the mtext takes the resolved text");
+        assert_eq!(read_text(&drawing, &text).as_deref(), Some("new"));
+
+        let value = TextAddress::Attribute { handle: insert_handle, tag: "PART_NO".into() };
+        assert_eq!(read_text(&drawing, &value).as_deref(), Some("A-1"));
+        write_text(&mut drawing, &value, "B-2").expect("the attribute takes the resolved text");
+        assert_eq!(read_text(&drawing, &value).as_deref(), Some("B-2"));
+
+        // A field that is not there, or is not the named kind, is `Unknown`, not a new entity.
+        assert_eq!(write_text(&mut drawing, &TextAddress::MText { handle: insert_handle }, "x"), Err(craft_live::TextError::Unknown));
+        assert_eq!(
+            write_text(&mut drawing, &TextAddress::Attribute { handle: mtext_handle, tag: "PART_NO".into() }, "x"),
+            Err(craft_live::TextError::Unknown)
+        );
+        assert_eq!(read_text(&drawing, &TextAddress::MText { handle: Handle(0x99) }), None);
+        assert_eq!(drawing.entity_count(), 2, "a text write creates nothing");
+    }
+}

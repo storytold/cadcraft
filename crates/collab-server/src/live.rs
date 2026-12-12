@@ -21,10 +21,14 @@
 //! - presence is the payload bytes the app chose, kept latest-wins per session and kind; it never
 //!   enters a version, the journal or a snapshot.
 //!
-//! The lock-free text path ([`Body::Crdt`]) and client frames ([`Body::Frame`]) are refused: this
-//! app has no CRDT text yet (`Texts` waits on craft-crdt #345) and no opaque relay frames, and an
-//! answer that pretended otherwise would be a silent divergence. The relay's clock is logical;
-//! the host advances it with [`LiveRelay::advance_ms`] on the same beat it publishes presence on.
+//! The lock-free text surface is [`craft_live::Texts`] beside the session, not a [`Body`]: a text
+//! moves no version and takes no lock, so it is not sequenced here. The trait carries no session,
+//! so the transport checks a writer with [`LiveRelay::text_writer`] before it calls the surface,
+//! exactly as it checks the role of a submitted command. [`Body::Crdt`] and client
+//! frames ([`Body::Frame`]) are refused: the app has no generic CRDT body and no opaque relay
+//! frames, and an answer that pretended otherwise would be a silent divergence. The relay's clock
+//! is logical; the host advances it with [`LiveRelay::advance_ms`] on the same beat it publishes
+//! presence on.
 //!
 //! The wire, the socket, TLS, authentication and the cabinet endpoint stay on the host's side:
 //! this type runs behind them, over the same room the in-process network uses.
@@ -36,7 +40,8 @@ use cadcraft_collab_client::Role;
 pub use cadcraft_collab_client::{FrameError, changes_in_tail, changes_of};
 use craft_live::{
     Body, DocumentId, Entry as LiveEntry, Frame, Join, JoinRequest, Joined, Lock, Peer as LivePeer, PeerId, PeerPresence, Presence as LivePresence,
-    PresenceError, RelayId, ReplicaId, Scope, Sequence, Session as LiveSession, SessionError, SessionId,
+    PresenceError, RelayId, ReplicaId, RgaEngine, Scope, Sequence, Session as LiveSession, SessionError, SessionId, TextEngine, TextError, TextId,
+    TextOp, TextState, Texts,
 };
 
 use crate::journal::ReplayError;
@@ -72,6 +77,9 @@ struct State {
     sessions: BTreeMap<SessionId, Admitted>,
     locks: BTreeMap<Scope, Held>,
     presence: BTreeMap<(SessionId, String), Vec<u8>>,
+    /// The lock-free text surface: one opaque engine state per text id, never part of a version.
+    engine: RgaEngine,
+    texts: BTreeMap<TextId, TextState>,
 }
 
 impl State {
@@ -156,6 +164,8 @@ impl LiveRelay {
                 sessions: BTreeMap::new(),
                 locks: BTreeMap::new(),
                 presence: BTreeMap::new(),
+                engine: RgaEngine,
+                texts: BTreeMap::new(),
             }),
         }
     }
@@ -170,6 +180,18 @@ impl LiveRelay {
     pub fn advance_ms(&self, ms: u64) {
         let mut state = self.lock();
         state.now_ms = state.now_ms.saturating_add(ms);
+    }
+
+    /// Whether `session` may create or change a text. The contract's [`Texts`] carries no session,
+    /// so the transport asks this before it calls the surface: an editor writes, a comment or a
+    /// viewer is refused, and an unknown session is absent.
+    pub fn text_writer(&self, document: &DocumentId, session: &SessionId) -> Result<(), TextError> {
+        let state = self.lock();
+        if document != &state.document {
+            return Err(TextError::Unknown);
+        }
+        let admitted = state.sessions.get(session).ok_or(TextError::Absent)?;
+        if adapter_role(admitted.peer.role) == Role::Editor { Ok(()) } else { Err(TextError::Invalid) }
     }
 
     fn lock(&self) -> MutexGuard<'_, State> {
@@ -280,7 +302,9 @@ impl LiveSession for LiveRelay {
         let (scope, payload) = match &body {
             Body::Command { scope, payload } => (scope, payload),
             Body::Crdt { .. } => {
-                return Err(SessionError::Invalid("this relay sequences structured commands only: the lock-free text path is absent".into()));
+                return Err(SessionError::Invalid(
+                    "the text surface is its own contract (`Texts`); a crdt body carries no text operation here".into(),
+                ));
             }
             Body::Frame(_) => {
                 return Err(SessionError::Invalid("this relay returns change sets in frames; it does not accept them from a client".into()));
@@ -354,6 +378,49 @@ impl LivePresence for LiveRelay {
         }
         state.presence.retain(|(owner, _), _| owner != session);
         Ok(())
+    }
+}
+
+/// The lock-free text surface. A text is created before it is used, and an operation merges with
+/// the engine's own rule, so the relay stores no order and moves no version. The contract carries
+/// no session: the transport checks the role and admits the connection, exactly as it does for a
+/// command.
+impl Texts for LiveRelay {
+    fn create(&self, document: &DocumentId, text: &TextId) -> Result<TextState, TextError> {
+        let mut state = self.lock();
+        if document != &state.document {
+            return Err(TextError::Unknown);
+        }
+        let empty = state.engine.empty();
+        Ok(state.texts.entry(text.clone()).or_insert(empty).clone())
+    }
+
+    fn apply(&self, document: &DocumentId, text: &TextId, op: &TextOp) -> Result<TextState, TextError> {
+        let mut state = self.lock();
+        if document != &state.document {
+            return Err(TextError::Unknown);
+        }
+        let current = state.texts.get(text).cloned().ok_or(TextError::Unknown)?;
+        let next = state.engine.apply(&current, op);
+        state.texts.insert(text.clone(), next.clone());
+        Ok(next)
+    }
+
+    fn state(&self, document: &DocumentId, text: &TextId) -> Result<TextState, TextError> {
+        let state = self.lock();
+        if document != &state.document {
+            return Err(TextError::Unknown);
+        }
+        state.texts.get(text).cloned().ok_or(TextError::Unknown)
+    }
+
+    fn text(&self, document: &DocumentId, text: &TextId) -> Result<String, TextError> {
+        let state = self.lock();
+        if document != &state.document {
+            return Err(TextError::Unknown);
+        }
+        let held = state.texts.get(text).ok_or(TextError::Unknown)?;
+        Ok(state.engine.text(held))
     }
 }
 

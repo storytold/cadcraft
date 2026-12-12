@@ -13,11 +13,14 @@ use std::sync::{Arc, Mutex};
 use cadcraft_collab::diff;
 use cadcraft_collab_client::{
     LiveAnswer, LiveBody, LiveCall, LiveClient, LiveEntry, LiveError, LiveJoin, LiveLink, LiveLinkError, LiveLock, LivePeer, LivePresence, LiveRole,
-    Status,
+    Status, TextDraft, mtext_text_id,
 };
 use cadcraft_doc::geom::Vec3;
-use cadcraft_doc::{Common, Drawing, EntityKind, Point, Space};
-use craft_live::{Body, DocumentId, Join, JoinRequest, MockHub, Presence, Role, Scope, Sequence, Session, SessionError, SessionId};
+use cadcraft_doc::{Common, Drawing, EntityKind, Handle, Point, Space};
+use craft_live::{
+    Body, DocumentId, Join, JoinRequest, MockHub, Presence, ReplicaId, Role, Scope, Sequence, Session, SessionError, SessionId, TextError, TextId,
+    Texts,
+};
 
 fn doc() -> DocumentId {
     DocumentId::new("plan.dxf")
@@ -133,6 +136,31 @@ impl MockRelay {
                     Err(error) => LiveAnswer::Refused { error: presence_live_error(error) },
                 })
             }
+            // The hub owns the text engine; the role check lives in the room (a text has no scope
+            // lock to test the session's role against here).
+            LiveCall::CreateText { document, text, .. } => {
+                let created = self.hub.create(&DocumentId::new(document), &TextId::new(text));
+                Ok(match created {
+                    Ok(_) => LiveAnswer::Done,
+                    Err(error) => LiveAnswer::Refused { error: text_live_error(error) },
+                })
+            }
+            LiveCall::ApplyText { document, text, operation, .. } => {
+                let operation = match operation.to_op() {
+                    Ok(operation) => operation,
+                    Err(message) => return Ok(LiveAnswer::Refused { error: LiveError::Invalid { message } }),
+                };
+                let document = DocumentId::new(document);
+                let text = TextId::new(text);
+                Ok(match self.hub.apply(&document, &text, &operation).and_then(|_| self.hub.text(&document, &text)) {
+                    Ok(resolved) => LiveAnswer::Text { text: resolved },
+                    Err(error) => LiveAnswer::Refused { error: text_live_error(error) },
+                })
+            }
+            LiveCall::ReadText { document, text, .. } => Ok(match self.hub.text(&DocumentId::new(document), &TextId::new(text)) {
+                Ok(resolved) => LiveAnswer::Text { text: resolved },
+                Err(error) => LiveAnswer::Refused { error: text_live_error(error) },
+            }),
         }
     }
 
@@ -205,6 +233,14 @@ impl LiveLink for MockRelay {
             return Err(LiveLinkError("the link is down".into()));
         }
         self.handle(call)
+    }
+}
+
+fn text_live_error(error: TextError) -> LiveError {
+    match error {
+        TextError::Absent => LiveError::Absent,
+        TextError::Unknown => LiveError::Invalid { message: "unknown text".into() },
+        TextError::Invalid => LiveError::Invalid { message: "the engine rejected the operation".into() },
     }
 }
 
@@ -422,4 +458,44 @@ fn the_envelope_round_trips_for_the_host_wire() {
     };
     let encoded = answer.encode().expect("an answer encodes");
     assert_eq!(LiveAnswer::decode(&encoded).expect("an answer decodes"), answer);
+}
+
+/// The `Texts` surface rides the same envelope: character operations merge in any order, a repeat
+/// does not duplicate, and a text the relay never created is `Unknown`.
+#[test]
+fn a_text_converges_through_the_envelope() {
+    let relay = MockRelay::new();
+    let ann = LiveClient::new(relay.clone(), doc(), Drawing::new_metric(), 0);
+    join(&ann, "ann", LiveRole::Edit);
+    let bob = LiveClient::new(relay, doc(), Drawing::new_metric(), 0);
+    join(&bob, "bob", LiveRole::Edit);
+
+    let text = mtext_text_id(Handle(0x2A));
+    assert_eq!(ann.text(&doc(), &text), Err(TextError::Unknown), "a text is created before it is read");
+    Texts::create(&ann, &doc(), &text).expect("ann creates the text");
+
+    let mut first = TextDraft::new(text.clone(), ReplicaId(1));
+    let ops = first.append("hello");
+    for op in &ops {
+        ann.apply(&doc(), &text, op).expect("ann merges the op");
+    }
+    assert_eq!(Texts::text(&ann, &doc(), &text).expect("ann reads"), "hello");
+    assert_eq!(Texts::text(&bob, &doc(), &text).expect("bob reads the same text"), "hello");
+
+    // A second editor appends its own run, and a replay of the first editor's operations is
+    // accepted without duplicating a character.
+    let mut second = TextDraft::new(text.clone(), ReplicaId(2));
+    for op in &second.append("!") {
+        bob.apply(&doc(), &text, op).expect("bob merges its own run");
+    }
+    for op in &ops {
+        bob.apply(&doc(), &text, op).expect("a repeat is accepted");
+    }
+    let from_bob = Texts::text(&bob, &doc(), &text).expect("bob reads");
+    assert_eq!(from_bob, Texts::text(&ann, &doc(), &text).expect("ann reads"), "the engine converges");
+    assert!(from_bob == "hello!" || from_bob == "!hello", "both runs survive: {from_bob}");
+    assert_eq!(bob.version(), 0, "a text moves no version");
+
+    // A wrong document belongs to nobody; the store refuses it before inventing a text.
+    assert_eq!(Texts::text(&ann, &DocumentId::new("other.dxf"), &text), Err(TextError::Unknown));
 }

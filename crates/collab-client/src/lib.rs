@@ -59,6 +59,7 @@ mod live;
 mod presence;
 mod room;
 mod session;
+mod text;
 mod transport;
 
 pub use cadcraft_collab::{Change, CollabError};
@@ -70,6 +71,7 @@ pub use live::{
 pub use presence::{Participant, Presence, Role};
 pub use room::{DRAWING_SCOPE, LOCK_TTL_MS, LiveRoom, RoomError, Tick, Waiting, Window};
 pub use session::{Outcome, Session};
+pub use text::{TextAddress, TextDraft, TextStore, attribute_text_id, mtext_text_id, parse_text_id, read_text, write_text};
 pub use transport::{
     APP, Auth, AuthError, Authenticator, Channel, Claims, ClientMsg, Events, HostBridge, HostLink, Inbox, Incoming, Link, LinkError, LinkEvent,
     LiveSocket, Loopback, Outgoing, ServerMsg, Socket, SocketEvent, Token, Transport, TransportError, WireError,

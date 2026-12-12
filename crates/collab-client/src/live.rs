@@ -16,6 +16,11 @@
 //! change set, or a tail that does not fit the replica, is refused honestly and leaves
 //! [`LiveClient::needs_snapshot`] set.
 //!
+//! Text is the contract's [`Texts`] surface beside the session: [`LiveClient`] carries create,
+//! apply and read calls on the same envelope and keeps a local [`TextStore`] for the opaque state,
+//! while the resolved string always comes from the relay. A text moves no version and takes no
+//! scope lock.
+//!
 //! Reconnect is the contract's resume: [`LiveClient::resume`] joins under the session the relay
 //! minted, keeps the replica identity and the locks, and catches up from the relay's last
 //! acknowledged sequence. The envelope, the socket, TLS, tokens and the cabinet endpoint stay on
@@ -27,12 +32,13 @@ use std::sync::{Mutex, MutexGuard};
 use cadcraft_collab::Change;
 use cadcraft_doc::Drawing;
 use craft_live::{
-    Body, DocumentId, Entry, Frame, Join, JoinRequest, Joined, Lock, Peer, PeerId, PeerPresence, Presence, PresenceError, RelayId, ReplicaId, Role,
-    Scope, Sequence, Session, SessionError, SessionId,
+    Body, DocumentId, ElementId, Entry, Frame, Join, JoinRequest, Joined, Lock, Peer, PeerId, PeerPresence, Presence, PresenceError, RelayId,
+    ReplicaId, Role, Scope, Sequence, Session, SessionError, SessionId, TextError, TextId, TextOp, TextState, Texts,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::driver::{Driver, Status};
+use crate::text::{TextAddress, TextStore, write_text};
 
 /// Why a body handed to the replica is not a change set.
 #[derive(Debug, thiserror::Error)]
@@ -260,6 +266,74 @@ impl From<LiveLock> for Lock {
     }
 }
 
+/// One character position on the wire. The element id is the causal name the engine merges by,
+/// never a byte offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LiveElement {
+    /// The replica that authored the character.
+    pub replica: u64,
+    /// The author's own counter.
+    pub counter: u64,
+}
+
+impl From<ElementId> for LiveElement {
+    fn from(id: ElementId) -> Self {
+        LiveElement { replica: id.replica.0, counter: id.counter }
+    }
+}
+
+impl From<LiveElement> for ElementId {
+    fn from(element: LiveElement) -> Self {
+        ElementId { replica: ReplicaId(element.replica), counter: element.counter }
+    }
+}
+
+/// One `craft_live::TextOp` on the wire. An insert carries one scalar; a multi-character edit is a
+/// run of these, so the engine's causal merge applies unchanged.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "camelCase")]
+pub enum LiveTextOp {
+    /// One character inserted after another element (or at the start).
+    Insert {
+        /// The character's causal name.
+        id: LiveElement,
+        /// The element it follows; `None` is the start of the text.
+        after: Option<LiveElement>,
+        /// One scalar.
+        text: String,
+    },
+    /// One character tombstoned.
+    Delete {
+        /// The character's causal name.
+        id: LiveElement,
+    },
+}
+
+impl LiveTextOp {
+    /// The wire form of one contract operation.
+    pub fn of(op: &TextOp) -> LiveTextOp {
+        match *op {
+            TextOp::Insert { id, after, text } => LiveTextOp::Insert { id: id.into(), after: after.map(LiveElement::from), text: text.to_string() },
+            TextOp::Delete { id } => LiveTextOp::Delete { id: id.into() },
+        }
+    }
+
+    /// The contract operation, or why the wire form is not one.
+    pub fn to_op(&self) -> Result<TextOp, String> {
+        match self {
+            LiveTextOp::Insert { id, after, text } => {
+                let mut scalars = text.chars();
+                let scalar = scalars.next().ok_or_else(|| "an inserted text is one scalar".to_owned())?;
+                if scalars.next().is_some() {
+                    return Err("an inserted text is one scalar".to_owned());
+                }
+                Ok(TextOp::Insert { id: (*id).into(), after: after.map(ElementId::from), text: scalar })
+            }
+            LiveTextOp::Delete { id } => Ok(TextOp::Delete { id: (*id).into() }),
+        }
+    }
+}
+
 /// A contract error on the wire. It never carries a payload or a token.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "code", rename_all = "camelCase")]
@@ -404,6 +478,35 @@ pub enum LiveCall {
         /// The session.
         session: String,
     },
+    /// Create a text before its first operation.
+    CreateText {
+        /// The document.
+        document: String,
+        /// The session, which the relay admits as the author.
+        session: String,
+        /// The text's address id.
+        text: String,
+    },
+    /// Merge one lock-free character operation; the reply is the resolved string.
+    ApplyText {
+        /// The document.
+        document: String,
+        /// The session, which the relay admits as the author.
+        session: String,
+        /// The text's address id.
+        text: String,
+        /// The operation, named causally.
+        operation: LiveTextOp,
+    },
+    /// Read a text's resolved string.
+    ReadText {
+        /// The document.
+        document: String,
+        /// The session.
+        session: String,
+        /// The text's address id.
+        text: String,
+    },
 }
 
 impl LiveCall {
@@ -459,6 +562,12 @@ pub enum LiveAnswer {
     Presence {
         /// One value per peer and kind.
         peers: Vec<LivePresence>,
+    },
+    /// A text's resolved string after a create/apply/read. The opaque `TextState` never crosses the
+    /// wire: the engine merges the operations, and only the reading is shared.
+    Text {
+        /// The whole text as the relay's engine reads it.
+        text: String,
     },
     /// The call did not need an answer payload.
     Done,
@@ -529,6 +638,9 @@ struct State<L> {
     /// [`SessionError`] has no word for a dead link, so the app reads this to decide to
     /// reconnect instead of treating the refusal as the relay's.
     link_error: Option<String>,
+    /// This replica's mirror of the text surface. The relay is authoritative for the resolved
+    /// string; this store only answers `state`, which the contract keeps local to a replica.
+    texts: TextStore,
 }
 
 impl<L: LiveLink> LiveClient<L> {
@@ -546,6 +658,7 @@ impl<L: LiveLink> LiveClient<L> {
     }
 
     fn with_state(link: L, document: DocumentId, drawing: Drawing, version: u64, session: Option<SessionId>) -> Self {
+        let texts = TextStore::new(document.clone());
         LiveClient {
             state: Mutex::new(State {
                 link,
@@ -557,8 +670,20 @@ impl<L: LiveLink> LiveClient<L> {
                 role: Role::View,
                 needs_snapshot: false,
                 link_error: None,
+                texts,
             }),
         }
+    }
+
+    /// Write a string the relay's engine resolved into the replica, without moving its version.
+    ///
+    /// The text surface is lock-free: this mirrors the reading into the drawing's addressed field
+    /// (an mtext's contents or an attribute's value) so the window and the replica agree on the
+    /// characters, while the ordered change set stays what carries geometry and style.
+    pub fn mirror_text(&self, address: &TextAddress, resolved: &str) -> Result<(), TextError> {
+        let mut state = self.lock();
+        state.texts.bind(&state.document)?;
+        write_text(state.driver.drawing_mut(), address, resolved)
     }
 
     /// The version the replica shows.
@@ -776,6 +901,83 @@ impl<L: LiveLink> Presence for LiveClient<L> {
     }
 }
 
+/// The lock-free text surface over the same envelope. Only an editor writes it: the relay's
+/// transport checks the admitted session's role, and a viewer's call is refused there. The client
+/// mirrors the operations it authors, so `state` stays meaningful locally; `text` is the relay's
+/// reading, which is the authority for the resolved string.
+impl<L: LiveLink> Texts for LiveClient<L> {
+    fn create(&self, document: &DocumentId, text: &TextId) -> Result<TextState, TextError> {
+        let mut state = self.lock();
+        state.texts.bind(document)?;
+        let session = state.session.clone().ok_or(TextError::Absent)?;
+        let call =
+            LiveCall::CreateText { document: document.as_str().to_owned(), session: session.as_str().to_owned(), text: text.as_str().to_owned() };
+        match state.text_call(call)? {
+            LiveAnswer::Done => Ok(state.texts.ensure(text)),
+            LiveAnswer::Refused { error } => Err(text_error(error)),
+            _ => Err(TextError::Invalid),
+        }
+    }
+
+    fn apply(&self, document: &DocumentId, text: &TextId, op: &TextOp) -> Result<TextState, TextError> {
+        let mut state = self.lock();
+        state.texts.bind(document)?;
+        let session = state.session.clone().ok_or(TextError::Absent)?;
+        let call = LiveCall::ApplyText {
+            document: document.as_str().to_owned(),
+            session: session.as_str().to_owned(),
+            text: text.as_str().to_owned(),
+            operation: LiveTextOp::of(op),
+        };
+        match state.text_call(call)? {
+            LiveAnswer::Text { .. } => {
+                // A text the relay already held is created locally by the first operation this
+                // replica applies: the mirror holds the operations it saw, not the whole history.
+                state.texts.ensure(text);
+                state.texts.merge_op(text, op)
+            }
+            LiveAnswer::Refused { error } => Err(text_error(error)),
+            _ => Err(TextError::Invalid),
+        }
+    }
+
+    fn state(&self, document: &DocumentId, text: &TextId) -> Result<TextState, TextError> {
+        let state = self.lock();
+        state.texts.bind(document)?;
+        state.texts.snapshot(text).ok_or(TextError::Unknown)
+    }
+
+    fn text(&self, document: &DocumentId, text: &TextId) -> Result<String, TextError> {
+        let mut state = self.lock();
+        state.texts.bind(document)?;
+        let session = state.session.clone().ok_or(TextError::Absent)?;
+        let call =
+            LiveCall::ReadText { document: document.as_str().to_owned(), session: session.as_str().to_owned(), text: text.as_str().to_owned() };
+        match state.text_call(call)? {
+            LiveAnswer::Text { text } => Ok(text),
+            LiveAnswer::Refused { error } => Err(text_error(error)),
+            _ => Err(TextError::Invalid),
+        }
+    }
+}
+
+/// A transport failure has no text word of its own: the caller reconnects, exactly as for a
+/// missing relay. A refusal the relay did not name as an unknown text is the engine's rejection.
+fn text_transport(error: SessionError) -> TextError {
+    match error {
+        SessionError::Absent | SessionError::UnknownSession => TextError::Absent,
+        _ => TextError::Invalid,
+    }
+}
+
+fn text_error(error: LiveError) -> TextError {
+    match error {
+        LiveError::Absent | LiveError::UnknownSession => TextError::Absent,
+        LiveError::Invalid { message } if message.starts_with("unknown") => TextError::Unknown,
+        _ => TextError::Invalid,
+    }
+}
+
 /// The contract's presence errors carry no reason beyond "absent" and "unknown session".
 fn presence_error(error: LiveError) -> PresenceError {
     match error {
@@ -798,6 +1000,11 @@ impl<L: LiveLink> State<L> {
             Some(known) if known == session => Ok(()),
             _ => Err(SessionError::UnknownSession),
         }
+    }
+
+    /// One text call; a dead link is `Absent` to the text contract, which has no word for it.
+    fn text_call(&mut self, call: LiveCall) -> Result<LiveAnswer, TextError> {
+        self.call(call).map_err(text_transport)
     }
 
     fn call(&mut self, call: LiveCall) -> Result<LiveAnswer, SessionError> {

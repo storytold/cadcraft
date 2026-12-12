@@ -2,11 +2,12 @@
 //! sequences it under a scope lock, and a joining peer converges from the tail it is handed.
 
 use cadcraft_collab::apply;
+use cadcraft_collab_client::TextDraft;
 use cadcraft_collab_server::{LiveRelay, changes_in_tail};
 use cadcraft_doc::{Drawing, Space};
 use craft_live::{
-    Body, DocumentId, Frame, Join, JoinRequest, Joined, PeerId, Presence as _, PresenceError, Role as LiveRole, Scope, Sequence, Session as _,
-    SessionError, SessionId,
+    Body, DocumentId, Frame, Join, JoinRequest, Joined, PeerId, Presence as _, PresenceError, ReplicaId, Role as LiveRole, Scope, Sequence,
+    Session as _, SessionError, SessionId, TextError, TextId, Texts,
 };
 
 use super::{count, room};
@@ -179,12 +180,73 @@ fn a_session_that_left_or_never_joined_is_unknown_and_moves_no_version() {
     relay.acquire(&document(), &ann.session, &scope, 1_000).expect("the scope is free");
     assert_eq!(
         relay.submit(&document(), &ann.session, Body::Crdt { kind: "text".to_owned(), payload: vec![1] }),
-        Err(SessionError::Invalid("this relay sequences structured commands only: the lock-free text path is absent".to_owned())),
-        "the lock-free path is not adopted yet"
+        Err(SessionError::Invalid("the text surface is its own contract (`Texts`); a crdt body carries no text operation here".to_owned())),
+        "text is a contract surface, not a sequenced body"
     );
     assert!(matches!(relay.submit(&document(), &ann.session, Body::Frame(Frame::new(vec![1]))), Err(SessionError::Invalid(_))));
 
     craft_live::Session::leave(&relay, &document(), &ann.session).expect("ann leaves");
     assert_eq!(relay.submit(&document(), &ann.session, command(&scope, "1.0")), Err(SessionError::UnknownSession));
     assert_eq!(relay.version(), 0, "a refused body and a leave move no version");
+}
+
+/// The lock-free text surface: a text is created before it is used, operations merge in any order
+/// and on a repeat, and none of it moves the room's version.
+#[test]
+fn a_text_converges_over_the_contract_without_moving_a_version() {
+    let relay = LiveRelay::new(document(), room());
+    let _ann = join(&relay, "ann", LiveRole::Edit);
+    let text = TextId::new("cadcraft:mtext/2A");
+    assert_eq!(relay.text(&document(), &text), Err(TextError::Unknown), "a text is created before it is read");
+
+    relay.create(&document(), &text).expect("the text is created");
+    let mut draft = TextDraft::new(text.clone(), ReplicaId(1));
+    let ops = draft.append("hello");
+    for op in &ops {
+        relay.apply(&document(), &text, op).expect("the op merges");
+    }
+    assert_eq!(relay.text(&document(), &text).expect("the text reads"), "hello");
+    assert_eq!(relay.version(), 0, "a text moves no version");
+
+    // A second session applies the same operations again; the engine de-duplicates by element id.
+    let _bob = join(&relay, "bob", LiveRole::Edit);
+    for op in &ops {
+        relay.apply(&document(), &text, op).expect("a repeat is accepted");
+    }
+    assert_eq!(relay.text(&document(), &text).expect("the text reads"), "hello", "a repeat does not duplicate");
+    assert_eq!(relay.version(), 0);
+}
+
+/// A text is bound to the relay's document: another document is `Unknown`, and an operation on a
+/// text nobody created is refused instead of inventing one.
+#[test]
+fn a_text_is_scoped_to_its_document_and_created_first() {
+    let relay = LiveRelay::new(document(), room());
+    let _ann = join(&relay, "ann", LiveRole::Edit);
+    let text = TextId::new("cadcraft:attrib/41/PART_NO");
+    let op = TextDraft::new(text.clone(), ReplicaId(1)).append("x").remove(0);
+    assert_eq!(relay.apply(&document(), &text, &op), Err(TextError::Unknown), "an apply needs a created text");
+
+    let other = DocumentId::new("other.dxf");
+    assert_eq!(relay.create(&other, &text), Err(TextError::Unknown));
+    assert_eq!(relay.text(&other, &text), Err(TextError::Unknown));
+
+    relay.create(&document(), &text).expect("the text is created");
+    relay.apply(&document(), &text, &op).expect("the created text takes the op");
+    assert_eq!(relay.text(&document(), &text).expect("the attribute text reads"), "x");
+}
+
+/// Only an editor writes text: the contract carries no session, so the transport asks the relay
+/// for the writer before it calls the surface, and a viewer or a comment is refused there.
+#[test]
+fn only_an_editor_is_a_text_writer() {
+    let relay = LiveRelay::new(document(), room());
+    let ann = join(&relay, "ann", LiveRole::Edit);
+    let commenter = join(&relay, "carl", LiveRole::Comment);
+    let viewer = join(&relay, "vic", LiveRole::View);
+    assert_eq!(relay.text_writer(&document(), &ann.session), Ok(()));
+    assert_eq!(relay.text_writer(&document(), &commenter.session), Err(TextError::Invalid), "a comment may not change the drawing");
+    assert_eq!(relay.text_writer(&document(), &viewer.session), Err(TextError::Invalid));
+    assert_eq!(relay.text_writer(&document(), &SessionId::new("ghost")), Err(TextError::Absent));
+    assert_eq!(relay.text_writer(&DocumentId::new("other.dxf"), &ann.session), Err(TextError::Unknown));
 }

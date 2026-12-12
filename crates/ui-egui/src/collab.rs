@@ -354,7 +354,7 @@ impl Collab {
                         self.resume_needed = true;
                         SyncStatus::Offline
                     }
-                    RoomError::Snapshot | RoomError::Contract(_) | RoomError::Diff(_) | RoomError::Merge(_) => SyncStatus::Error,
+                    RoomError::Snapshot | RoomError::Contract(_) | RoomError::Diff(_) | RoomError::Merge(_) | RoomError::Text(_) => SyncStatus::Error,
                 });
                 self.live_error = Some(error.to_string());
                 refresh_from_live(&mut self.presence, live, now);

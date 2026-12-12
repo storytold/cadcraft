@@ -6,10 +6,10 @@
 //! the same join/feed/pump/resume path the app runs, with a link that can fail on demand.
 
 use cadcraft_collab::{TableRegistry, TableRenames, diff_all};
-use cadcraft_collab_client::{LiveRoom, RoomError, Status, Tick, Window};
+use cadcraft_collab_client::{LiveRoom, RoomError, Status, TextAddress, Tick, Window, read_text as text_of};
 use cadcraft_doc::geom::Vec3;
-use cadcraft_doc::{Common, Drawing, EntityKind, Layer, Point, Space};
-use craft_live::{DocumentId, Role};
+use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Layer, MText, Point, Space};
+use craft_live::{DocumentId, Role, SessionError};
 
 use crate::live::MockRelay;
 
@@ -221,4 +221,67 @@ fn a_join_with_history_keeps_the_windows_own_edits() {
     let (_, adopted) = open(&relay, "cara", Role::Edit);
     let adopted = adopted.expect("a fresh peer adopts the room's drawing");
     assert_eq!(adopted.space(&Space::Model).expect("model space").len(), 2, "the peers see both objects");
+}
+
+/// One `MTEXT` entity at a known handle: the address the text surface names.
+fn with_mtext(handle: Handle, contents: &str) -> Drawing {
+    let mut drawing = Drawing::new_metric();
+    let mtext = MText {
+        insert: Vec3::ZERO,
+        height: 2.5,
+        width: 0.0,
+        attach: 1,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: contents.into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    drawing.space_mut(&Space::Model).expect("model space").push(Entity::new(handle, EntityKind::MText(mtext)));
+    drawing
+}
+
+fn open_on(relay: &MockRelay, actor: &str, role: Role, base: Drawing) -> LiveRoom<MockRelay> {
+    LiveRoom::open(relay.clone(), doc(), actor, role, Window { base, local: Vec::new(), renames: TableRenames::default() }, 0)
+        .expect("a fresh room opens")
+        .0
+}
+
+/// The lock-free text surface over the room: one editor authors a run, a peer reads and adopts
+/// it, a viewer may read but not write, and no tick sees the text as an ordered change.
+#[test]
+fn a_room_authors_and_adopts_an_mtext_through_the_relay() {
+    let relay = MockRelay::new();
+    let handle = Handle(0x2A);
+    let address = TextAddress::MText { handle };
+    let base = with_mtext(handle, "old");
+    let mut ann = open_on(&relay, "ann", Role::Edit, base.clone());
+    let mut bob = open_on(&relay, "bob", Role::Edit, base.clone());
+
+    assert_eq!(ann.read_text(&address).expect("read"), None, "the relay has no text there yet");
+    let adopted = ann.append_text(&address, "Note").expect("ann writes").expect("the replica is adopted");
+    assert_eq!(text_of(&adopted, &address).as_deref(), Some("Note"), "the mirror writes the addressed field");
+    assert_eq!(ann.read_text(&address).expect("read").as_deref(), Some("Note"));
+
+    // A peer reads the same string and mirrors it; the entity keeps its handle and the rest.
+    let adopted = bob.adopt_text(&address).expect("bob pulls").expect("the relay has the text");
+    assert_eq!(text_of(&adopted, &address).as_deref(), Some("Note"));
+    assert_eq!(bob.version(), 0, "a text moves no version");
+    assert_eq!(ann.version(), 0);
+
+    // Bob's own run does not tombstone ann's characters: the engine keeps both.
+    bob.replace_text(&address, "Cancel").expect("bob writes").expect("the replica is adopted");
+    let merged = bob.read_text(&address).expect("read").expect("the text");
+    assert!(merged.contains("Note") && merged.contains("Cancel"), "both runs survive: {merged}");
+
+    // The ordered path never sees the text: a tick with the same engine finds nothing to publish.
+    let tick = ann.tick(&adopted, &TableRenames::default()).expect("ann ticks");
+    assert!(!tick.published, "the text is not an ordered change");
+
+    // A viewer reads the relay's string and is refused before anything reaches the wire.
+    let mut viewer = open_on(&relay, "vic", Role::View, base);
+    assert_eq!(viewer.read_text(&address).expect("a viewer reads"), Some(merged));
+    assert_eq!(viewer.append_text(&address, "!"), Err(RoomError::Contract(SessionError::ReadOnly)));
 }

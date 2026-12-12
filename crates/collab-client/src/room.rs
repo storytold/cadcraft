@@ -14,6 +14,12 @@
 //! the replica by identity ([`cadcraft_collab::merge_local`]) and hands the merged drawing back
 //! to adopt, while the replica stays the history so the first tick publishes the local delta.
 //!
+//! Text is the contract's lock-free surface: [`LiveRoom::read_text`] reads the string the relay's
+//! engine resolved, [`LiveRoom::append_text`]/[`LiveRoom::replace_text`] author this room's own
+//! run, and [`LiveRoom::adopt_text`] mirrors it into the replica's addressed field. A text is the
+//! contents of one mtext or the value of one attribute, named by the entity's handle; geometry,
+//! style and placement stay on the ordered change set.
+//!
 //! Reconnect is the contract's resume: a new room under the relay's session applies the tail
 //! after the replica's version. A replica the journal no longer serves asks for a snapshot:
 //! [`LiveRoom::resync`] replaces it and joins again. Nothing here names a socket or a frame.
@@ -22,10 +28,13 @@ use std::collections::BTreeMap;
 
 use cadcraft_collab::{Change, TableRegistry, TableRenames, diff_all, merge_local};
 use cadcraft_doc::Drawing;
-use craft_live::{Body, DocumentId, Join, JoinRequest, PeerPresence, Presence, Role, Scope, Session, SessionError, SessionId};
+use craft_live::{
+    Body, DocumentId, Join, JoinRequest, PeerPresence, Presence, Role, Scope, Session, SessionError, SessionId, TextError, TextId, TextOp, Texts,
+};
 
 use crate::driver::Status;
 use crate::live::{LiveClient, LiveLink, changes_in_tail};
+use crate::text::{TextAddress, TextDraft};
 
 /// The scope every drawing command runs under: one participant edits the drawing at a time.
 ///
@@ -51,6 +60,8 @@ pub enum RoomError {
     Diff(String),
     /// This window's own changes did not fit the history the join brought.
     Merge(String),
+    /// The lock-free text surface refused the call (an uncreated text, a wrong document).
+    Text(TextError),
 }
 
 impl std::fmt::Display for RoomError {
@@ -62,6 +73,7 @@ impl std::fmt::Display for RoomError {
             RoomError::Snapshot => f.write_str("the replica needs a snapshot"),
             RoomError::Diff(message) => write!(f, "cannot compare the drawings: {message}"),
             RoomError::Merge(message) => write!(f, "cannot keep this window's changes: {message}"),
+            RoomError::Text(error) => write!(f, "the text surface refused the call: {error}"),
         }
     }
 }
@@ -118,6 +130,9 @@ pub struct LiveRoom<L: LiveLink> {
     /// The session's record identities, from the join's history and every applied change set: a
     /// delete names the record it removes, not the slot the table happened to hold (ADR 0002).
     registry: TableRegistry,
+    /// The character runs this room has written, by text id. The relay's engine is the merge
+    /// authority; the draft only names the ids a later delete tombstones.
+    drafts: BTreeMap<TextId, TextDraft>,
 }
 
 impl<L: LiveLink> LiveRoom<L> {
@@ -187,6 +202,7 @@ impl<L: LiveLink> LiveRoom<L> {
             presence: Vec::new(),
             pending_renames: renames,
             registry,
+            drafts: BTreeMap::new(),
         };
         // Presence is not the reason a join fails: a relay that refuses it still serves the room.
         if let Ok(peers) = room.client.snapshot(&room.document) {
@@ -299,6 +315,54 @@ impl<L: LiveLink> LiveRoom<L> {
         self.pending_renames = TableRenames::default();
         self.refresh_presence();
         Ok(Tick { applied: Some(self.client.drawing()), published: true, waiting: None })
+    }
+
+    /// Read a text through the relay's `Texts` surface. `None` means the room has no text at that
+    /// address yet, not that the entity is empty.
+    pub fn read_text(&self, address: &TextAddress) -> Result<Option<String>, RoomError> {
+        match Texts::text(&self.client, &self.document, &address.text_id()) {
+            Ok(text) => Ok(Some(text)),
+            Err(TextError::Unknown) => Ok(None),
+            Err(error) => Err(RoomError::Text(error)),
+        }
+    }
+
+    /// Pull the resolved text at `address` into the replica's drawing and report what the window
+    /// should adopt. `None` means the relay has no text there.
+    pub fn adopt_text(&mut self, address: &TextAddress) -> Result<Option<Drawing>, RoomError> {
+        let Some(resolved) = self.read_text(address)? else { return Ok(None) };
+        self.client.mirror_text(address, &resolved).map_err(RoomError::Text)?;
+        Ok(Some(self.client.drawing()))
+    }
+
+    /// Append `text` to this room's own run at `address`, then mirror the resolved string.
+    ///
+    /// A viewer is refused before anything reaches the relay; the relay's transport checks the
+    /// same rule against the admitted session. The run is this room's: a character a peer inserted
+    /// is not named by a later [`LiveRoom::replace_text`], so the engine keeps it.
+    pub fn append_text(&mut self, address: &TextAddress, text: &str) -> Result<Option<Drawing>, RoomError> {
+        self.author_text(address, |draft| draft.append(text))
+    }
+
+    /// Tombstone this room's own run at `address` and write `text` in its place.
+    pub fn replace_text(&mut self, address: &TextAddress, text: &str) -> Result<Option<Drawing>, RoomError> {
+        self.author_text(address, |draft| draft.replace(text))
+    }
+
+    fn author_text(&mut self, address: &TextAddress, write: impl FnOnce(&mut TextDraft) -> Vec<TextOp>) -> Result<Option<Drawing>, RoomError> {
+        if self.role == Role::View {
+            return Err(RoomError::Contract(SessionError::ReadOnly));
+        }
+        let replica = self.client.replica().ok_or(RoomError::Contract(SessionError::Absent))?;
+        let id = address.text_id();
+        let ops = write(self.drafts.entry(id.clone()).or_insert_with(|| TextDraft::new(id.clone(), replica)));
+        Texts::create(&self.client, &self.document, &id).map_err(RoomError::Text)?;
+        for op in &ops {
+            Texts::apply(&self.client, &self.document, &id, op).map_err(RoomError::Text)?;
+        }
+        let resolved = Texts::text(&self.client, &self.document, &id).map_err(RoomError::Text)?;
+        self.client.mirror_text(address, &resolved).map_err(RoomError::Text)?;
+        Ok(Some(self.client.drawing()))
     }
 
     /// Publish this participant's latest value for one kind, when it changed.

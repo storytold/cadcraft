@@ -80,6 +80,12 @@ impl Driver {
         &self.drawing
     }
 
+    /// The replica, writable for a lock-free text the relay resolved: a text write moves no
+    /// version and is not an answer the server sent.
+    pub(crate) fn drawing_mut(&mut self) -> &mut Drawing {
+        &mut self.drawing
+    }
+
     /// The version this replica shows.
     pub fn version(&self) -> u64 {
         self.version
