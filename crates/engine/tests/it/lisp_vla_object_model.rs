@@ -794,6 +794,9 @@ fn a_put_reaches_the_everyday_kinds() {
     // A hatch without links, and one with.
     s.execute("circle", &json!({ "center": [90, 30], "radius": 5 })).unwrap();
     s.execute("hatch", &json!({ "points": [[90, 30]], "associative": false })).unwrap();
+    // A scaled and rotated patterned hatch (a dashed pattern) in a circle.
+    s.execute("circle", &json!({ "center": [120, 30], "radius": 5 })).unwrap();
+    s.execute("hatch", &json!({ "points": [[120, 30]], "pattern": "ANSI33", "scale": 2.0, "angle": 30.0 })).unwrap();
     for pts in [[[20, 0], [30, 0]], [[30, 0], [30, 10]], [[30, 10], [20, 10]], [[20, 10], [20, 0]]] {
         s.execute("line", &json!({ "points": pts })).unwrap();
     }
@@ -839,7 +842,7 @@ fn a_put_reaches_the_everyday_kinds() {
             "\"TEXT\""
         ]
     );
-    assert_eq!(accepted["\"HATCH\""], 2, "a hatch with links and one without");
+    assert_eq!(accepted["\"HATCH\""], 3, "a hatch with links, one without, and a scaled and rotated one");
     assert_eq!(refused, ["\"POLYLINE\"", "\"REGION\""]);
     assert_eq!(accepted.values().sum::<usize>(), handles.len() - 2);
 }
@@ -921,4 +924,31 @@ fn availability_of_a_change_is_nil_on_a_locked_layer() {
     assert!(lisp(&mut s, "(vla-put-Layer o \"Z\")").is_err());
     assert!(!is_t(&mut s, "(vlax-property-available-p o 'Layer T)"));
     assert!(is_t(&mut s, "(vlax-property-available-p o 'Layer)"));
+}
+
+/// A library pattern at any scale and angle (dashed ones too) is rebuilt from its list as the
+/// library's own lines, so a put or an entmod that leaves the pattern alone is accepted and gives
+/// the hatch no lines of its own.
+#[test]
+fn a_scaled_or_rotated_library_hatch_keeps_no_lines_of_its_own() {
+    for name in ["ANSI31", "ANSI33", "DASH", "AR-CONC", "ZIGZAG"] {
+        for (scale, angle) in [(1.0, 0.0), (2.0, 30.0), (0.5, 90.0)] {
+            let mut s = session();
+            for pts in [[[20, 0], [30, 0]], [[30, 0], [30, 10]], [[30, 10], [20, 10]], [[20, 10], [20, 0]]] {
+                s.execute("line", &json!({ "points": pts })).unwrap();
+            }
+            let h = s.execute("hatch", &json!({ "points": [[25, 5]], "pattern": name, "scale": scale, "angle": angle })).unwrap()["handle"]
+                .as_str()
+                .unwrap()
+                .to_string();
+            assert!(hatch_of(&s, &h).pattern_lines.is_empty(), "{name}");
+            lisp(&mut s, &format!("(setq ho (vlax-ename->vla-object (handent \"{h}\")))")).unwrap();
+            assert!(is_t(&mut s, "(vlax-property-available-p ho 'Layer T)"), "{name} {scale} {angle}");
+            lisp(&mut s, "(vla-put-Layer ho \"Fill\")").unwrap_or_else(|e| panic!("{name} {scale} {angle}: {e}"));
+            assert!(hatch_of(&s, &h).pattern_lines.is_empty(), "{name} {scale} {angle}: a put gave the hatch lines of its own");
+            lisp(&mut s, &format!("(setq l (entget (handent \"{h}\")))")).unwrap();
+            assert!(is_t(&mut s, "(entmod (subst '(8 . \"Q\") (assoc 8 l) l))"));
+            assert!(hatch_of(&s, &h).pattern_lines.is_empty(), "{name} {scale} {angle}: an entmod gave the hatch lines of its own");
+        }
+    }
 }
