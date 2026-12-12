@@ -60,6 +60,11 @@ pub(super) struct Ctx {
     /// The version the file ends up in (the DWG version for a DWG save): it decides which
     /// entity types exist (MULTILEADER from 2007).
     pub(super) target: Version,
+    /// Multileaders are written as MULTILEADER before 2007 too when the drawing is saved in the
+    /// version its file declares or a newer one (not a down-conversion): R2000 and 2004 files
+    /// hold MULTILEADER entities (ACadSharp's `sample_AC1015_ascii.dxf`,
+    /// `sample_AC1018_ascii.dxf`), so such a file keeps them instead of getting LEADER + MTEXT.
+    pub(super) mleader_as_read: bool,
     pub(super) modern_table_values: bool,
     /// A VIEWPORT's frozen layers in group 341, as an R2000 DXF has them; otherwise 331 (DXF 2004
     /// and later, and the DWG bridge, which reads only 331).
@@ -73,10 +78,11 @@ pub(super) struct Ctx {
 }
 
 impl Ctx {
-    /// Whether multileaders are written as MULTILEADER (AutoCAD 2007 / AC1021 and later);
-    /// older files get LEADER + MTEXT/INSERT.
+    /// Whether multileaders are written as MULTILEADER (AutoCAD 2007 / AC1021 and later, or the
+    /// version a drawing that had them was read from); otherwise older files get LEADER +
+    /// MTEXT/INSERT.
     pub(super) fn native_mleader(&self) -> bool {
-        self.target >= Version::R2007
+        self.target >= Version::R2007 || self.mleader_as_read
     }
     /// Annotative object `e` as its groups are written: at its default annotation scale (`None`:
     /// not written with contexts, as it is).
