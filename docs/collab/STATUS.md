@@ -696,6 +696,26 @@
   голове `232cf5f1` — `all 8 steps passed`. `.github` и пин `craft-live`
   `bd573ed6` не менялись; #3937 держим `MERGEABLE`.
 
+## 5.27 — 2026-12-12 — house-rules блок `AGENTS.md` на канон 4c019fab
+
+- Ветка `chore/app-agents-bb36ef2` (PR #3935): блок `craft-agents` приведён к
+  `standards/app-agents.md@4c019fab` (`sha256=20a1813e…`), маркер
+  `source=4c019fabad682a1c3e9560eb244a5fb6db2ff6e4`; тело блока байт-в-байт
+  равно канону. Дельта против `bb36ef2` — одна строка: правило 4 больше не
+  ссылается на `standards/releases.md`.
+- `## This repository` не менялся; в ветку добавлены строки `main` о колонке
+  `headless` (RFC-0052), чтобы файл вне блока совпадал с `main`. Голова
+  `dd2d938e`, PR #3935 `MERGEABLE`, заголовок и описание обновлены.
+- Ребейз PR на `main` (`8273ef22`) платформенно невозможен: пуш ветки от
+  свежего `main` вводит `.github/workflows` и отклоняется без `workflow` scope
+  (deploy key и OAuth-токен; пункт `fork-workflow-scope-cadcraft`). Ветка
+  остаётся на базе `1ed59388`, `merge-tree` с `main` чистый: при мерже берутся
+  `.github` из `main` и новый блок.
+- `scripts/craft-rules.sh check cadcraft` читает `origin/main`, где пока
+  `5b1a2b19`, поэтому до мержа PR показывает `agents=stale`; сам блок сверен с
+  каноном напрямую (`diff` тела и `sha256`).
+- `.github` и пин `craft-live` `bd573ed6` не менялись; #3937 не трогали.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
