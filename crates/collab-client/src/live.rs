@@ -913,7 +913,7 @@ impl<L: LiveLink> Texts for LiveClient<L> {
         let call =
             LiveCall::CreateText { document: document.as_str().to_owned(), session: session.as_str().to_owned(), text: text.as_str().to_owned() };
         match state.text_call(call)? {
-            LiveAnswer::Done => Ok(state.texts.ensure(text)),
+            LiveAnswer::Done => state.texts.ensure(text),
             LiveAnswer::Refused { error } => Err(text_error(error)),
             _ => Err(TextError::Invalid),
         }
@@ -933,7 +933,7 @@ impl<L: LiveLink> Texts for LiveClient<L> {
             LiveAnswer::Text { .. } => {
                 // A text the relay already held is created locally by the first operation this
                 // replica applies: the mirror holds the operations it saw, not the whole history.
-                state.texts.ensure(text);
+                state.texts.ensure(text)?;
                 state.texts.merge_op(text, op)
             }
             LiveAnswer::Refused { error } => Err(text_error(error)),

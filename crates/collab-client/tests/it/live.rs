@@ -16,7 +16,7 @@ use cadcraft_collab_client::{
     Status, TextDraft, mtext_text_id,
 };
 use cadcraft_doc::geom::Vec3;
-use cadcraft_doc::{Common, Drawing, EntityKind, Handle, Point, Space};
+use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, MText, Point, Space};
 use craft_live::{
     Body, DocumentId, Join, JoinRequest, MockHub, Presence, ReplicaId, Role, Scope, Sequence, Session, SessionError, SessionId, TextError, TextId,
     Texts,
@@ -498,4 +498,38 @@ fn a_text_converges_through_the_envelope() {
 
     // A wrong document belongs to nobody; the store refuses it before inventing a text.
     assert_eq!(Texts::text(&ann, &DocumentId::new("other.dxf"), &text), Err(TextError::Unknown));
+}
+
+/// A resolved string mirrors into the drawing's field, and the mirror moves no version: the
+/// characters stay on the lock-free surface while geometry and style stay in the ordered change set.
+#[test]
+fn a_resolved_text_mirrors_into_the_drawing_and_moves_no_version() {
+    use cadcraft_collab_client::{TextAddress, read_text};
+
+    let relay = MockRelay::new();
+    let handle = Handle(0x2A);
+    let mut drawing = Drawing::new_metric();
+    drawing.space_mut(&Space::Model).expect("model space").push(Entity::new(
+        handle,
+        EntityKind::MText(MText {
+            insert: Vec3::ZERO,
+            height: 2.5,
+            width: 0.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: "old".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        }),
+    ));
+    let ann = LiveClient::new(relay, doc(), drawing, 0);
+    join(&ann, "ann", LiveRole::Edit);
+
+    let address = TextAddress::MText { handle };
+    ann.mirror_text(&address, "new").expect("the resolved text mirrors");
+    assert_eq!(read_text(&ann.drawing(), &address).as_deref(), Some("new"));
+    assert_eq!(ann.version(), 0, "the mirror moves no version");
 }

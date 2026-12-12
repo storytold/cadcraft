@@ -819,6 +819,7 @@ version = "0.22.0"
 dependencies = [
  "cadcraft-collab",
  "cadcraft-doc",
+ "craft-crdt",
  "craft-live",
  "serde",
  "serde_json",
@@ -1552,6 +1553,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-crdt"
+version = "0.1.0"
+source = "git+https://github.com/copoka/craft-libs?rev=269f43275b90f9b3f713d79355c3af14e1c663f9#269f43275b90f9b3f713d79355c3af14e1c663f9"
+dependencies = [
+ "craft-live",
+]
+
+[[package]]
 name = "craft-csv"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=85856141f16244b6487273426b6b72973bc1225c#85856141f16244b6487273426b6b72973bc1225c"
@@ -1753,7 +1762,7 @@ dependencies = [
 [[package]]
 name = "craft-live"
 version = "0.1.0"
-source = "git+https://github.com/copoka/craft-libs?rev=bd573ed6ab04b057d404bc99ec2ea3a67c9ec2da#bd573ed6ab04b057d404bc99ec2ea3a67c9ec2da"
+source = "git+https://github.com/copoka/craft-libs?rev=269f43275b90f9b3f713d79355c3af14e1c663f9#269f43275b90f9b3f713d79355c3af14e1c663f9"
 
 [[package]]
 name = "craft-mcp"

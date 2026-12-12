@@ -8,16 +8,16 @@
 //! style, an attribute's placement — stays on the ordered change set: only the characters are
 //! addressed.
 //!
-//! [`TextStore`] is one replica's end of the contract: a map from text id to the engine's opaque
-//! [`TextState`]. [`TextDraft`] is the authoring side: it remembers the ids this author inserted,
-//! so a later edit deletes exactly those characters and a concurrent insertion inside the deleted
-//! run survives.
-
-use std::collections::BTreeMap;
-use std::sync::{Mutex, MutexGuard};
+//! [`TextStore`] is one replica's end of the contract: the shared [`craft_crdt::CrdtTexts`] store
+//! bound to one document, serving the engine's opaque [`TextState`]. The characters live in the
+//! shared [`craft_crdt::CrdtText`] engine, not in a second, local list: a repeated operation id is
+//! a no-op and a tombstone names characters, so convergence is the shared engine's property.
+//! [`TextDraft`] is the authoring side: it remembers the ids this author inserted, so a later edit
+//! deletes exactly those characters and a concurrent insertion inside the deleted run survives.
 
 use cadcraft_doc::{Drawing, EntityKind, Handle};
-use craft_live::{DocumentId, ElementId, ReplicaId, RgaEngine, TextEngine, TextError, TextId, TextOp, TextState, Texts};
+use craft_crdt::CrdtTexts;
+use craft_live::{DocumentId, ElementId, ReplicaId, TextError, TextId, TextOp, TextState, Texts};
 
 /// The entity field a text carries.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,21 +119,20 @@ pub fn write_text(drawing: &mut Drawing, address: &TextAddress, resolved: &str) 
     }
 }
 
-/// One replica's `Texts` boundary: the shared engine behind a map from text id to its state.
+/// One replica's `Texts` boundary: the shared engine behind a document binding.
 ///
 /// The store is bound to a single document, the way a joined replica is. An operation for another
-/// document is refused `Unknown`, never filed under this one. The engine already merges a repeated
-/// operation idempotently, so the store keeps no second de-duplication set.
+/// document is refused `Unknown`, never filed under this one. The shared engine already merges a
+/// repeated operation idempotently, so the store keeps no second de-duplication set.
 pub struct TextStore {
-    engine: RgaEngine,
+    texts: CrdtTexts,
     document: DocumentId,
-    texts: Mutex<BTreeMap<TextId, TextState>>,
 }
 
 impl TextStore {
     /// A store for `document`, with no texts yet. A caller creates a text before applying to it.
     pub fn new(document: impl Into<DocumentId>) -> TextStore {
-        TextStore { engine: RgaEngine, document: document.into(), texts: Mutex::new(BTreeMap::new()) }
+        TextStore { texts: CrdtTexts::new(), document: document.into() }
     }
 
     /// The document this replica is bound to.
@@ -146,41 +145,31 @@ impl TextStore {
         if document == &self.document { Ok(()) } else { Err(TextError::Unknown) }
     }
 
-    fn guard(&self) -> MutexGuard<'_, BTreeMap<TextId, TextState>> {
-        self.texts.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
-    }
-
     /// Create `text` if it is absent and return its current state.
-    pub fn ensure(&self, text: &TextId) -> TextState {
-        let empty = self.engine.empty();
-        self.guard().entry(text.clone()).or_insert(empty).clone()
+    pub fn ensure(&self, text: &TextId) -> Result<TextState, TextError> {
+        self.texts.create(&self.document, text)
     }
 
     /// A copy of the state of `text`, if this replica has created it.
     pub fn snapshot(&self, text: &TextId) -> Option<TextState> {
-        self.guard().get(text).cloned()
+        self.texts.state(&self.document, text).ok()
     }
 
     /// The reading of `text`, if this replica has created it.
     pub fn read(&self, text: &TextId) -> Option<String> {
-        let state = self.snapshot(text)?;
-        Some(self.engine.text(&state))
+        self.texts.text(&self.document, text).ok()
     }
 
     /// Merge one operation into a text that already exists.
     pub fn merge_op(&self, text: &TextId, op: &TextOp) -> Result<TextState, TextError> {
-        let mut texts = self.guard();
-        let current = texts.get(text).cloned().ok_or(TextError::Unknown)?;
-        let next = self.engine.apply(&current, op);
-        texts.insert(text.clone(), next.clone());
-        Ok(next)
+        self.texts.apply(&self.document, text, op)
     }
 }
 
 impl Texts for TextStore {
     fn create(&self, document: &DocumentId, text: &TextId) -> Result<TextState, TextError> {
         self.bind(document)?;
-        Ok(self.ensure(text))
+        self.ensure(text)
     }
 
     fn apply(&self, document: &DocumentId, text: &TextId, op: &TextOp) -> Result<TextState, TextError> {
@@ -376,6 +365,50 @@ mod tests {
             store.apply(&document, &text, &op).expect("merged");
         }
         assert_eq!(store.text(&document, &text).expect("the text reads"), "!");
+    }
+
+    #[test]
+    fn an_insert_inside_a_deleted_run_survives_and_replicas_converge_in_any_order() {
+        let document = DocumentId::new("plan.dxf");
+        let foreign = DocumentId::new("other.dxf");
+        let text = mtext_text_id(Handle(1));
+        let left = TextStore::new(document.clone());
+        let right = TextStore::new(document.clone());
+        left.create(&document, &text).expect("the left text exists");
+        right.create(&document, &text).expect("the right text exists");
+        assert_eq!(left.create(&foreign, &text), Err(craft_live::TextError::Unknown), "another document is refused before the engine");
+        assert_eq!(left.text(&foreign, &text), Err(craft_live::TextError::Unknown));
+
+        // Ann enters `hello`; bob inserts one character inside her run before ann replaces it.
+        let mut ann = TextDraft::new(text.clone(), ReplicaId(1));
+        let mut ops = ann.append("hello");
+        let ids: Vec<ElementId> = ops
+            .iter()
+            .filter_map(|op| match op {
+                TextOp::Insert { id, .. } => Some(*id),
+                TextOp::Delete { .. } => None,
+            })
+            .collect();
+        ops.push(TextOp::Insert { id: ElementId { replica: ReplicaId(2), counter: 0 }, after: Some(ids[1]), text: 'X' });
+        let replacement = ann.replace("bye");
+        ops.extend(replacement.iter().copied());
+
+        for op in &ops {
+            left.apply(&document, &text, op).expect("the left store merges");
+        }
+        for op in ops.iter().rev() {
+            right.apply(&document, &text, op).expect("the right store merges");
+        }
+        let merged = left.text(&document, &text).expect("the text reads");
+        assert_eq!(right.text(&document, &text), Ok(merged.clone()), "the shared engine converges in any order");
+        assert!(merged.contains("bye") && merged.contains('X'), "ann's replacement and bob's insert both stand: {merged}");
+        assert!(!merged.contains("hello"), "ann's first run is tombstoned: {merged}");
+
+        // A replay of the replacement de-duplicates by element id and duplicates no character.
+        for op in &replacement {
+            left.apply(&document, &text, op).expect("a replay is accepted");
+        }
+        assert_eq!(left.text(&document, &text), Ok(merged), "a repeat does not duplicate a character");
     }
 
     #[test]
