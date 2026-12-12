@@ -551,14 +551,12 @@
 ## 5.22 — 2026-12-12 — приложение гоняет `craft-live`-сессию через `LiveClient` (инкремент 17)
 
 - `crates/collab-client/src/room.rs` — `LiveRoom` над `LiveClient`: `open`/
-  `resume` по контракту, `tick` (догон хвоста, presence, diff под замком
-  `drawing`, `acquire`/`submit`), `resync` из снапшота, `announce`/`leave`.
-  Тик, применивший чужой хвост, не подаёт в том же шаге; table/layout/header
-  и объект на отсутствующем слое откладываются (`Waiting::{Tables,Layers,
-  Locked}`), а не угадываются из реплики — rename, посланный как delete+create,
-  снёс бы объекты слоя. `LiveClient` получил presence-половину контракта
-  (`impl craft_live::Presence`) и `link_error()`, отличающий мёртвый линк от
-  отказа релея.
+  `resume`, `tick` (хвост, presence, diff под замком `drawing`, `acquire`/
+  `submit`), `resync`, `announce`/`leave`; чужой хвост применяется без подачи.
+  Table/layout/header и слой, которого нет в реплике, откладываются
+  (`Waiting`), а не угадываются: rename как delete+create снёс бы объекты
+  слоя. `LiveClient` — presence-половина (`impl craft_live::Presence`) и
+  `link_error()`, отличающий мёртвый линк от отказа.
 - Конверт на проводе: `ClientMsg::Live { id, call }` / `ServerMsg::Live { id,
   answer }`; `Socket::live_link()` — `LiveSocket` (`impl LiveLink`, auth первым
   кадром) поверх сокета инкремента 12, синхронный вызов пары «запрос/ответ».
@@ -572,11 +570,9 @@
 - Ограничение первого шага: join с историей заменяет чертёж окна (локальные
   правки до join не мержатся); таблицы/слои/стили поедут, когда движок отдаст
   свой registry, а не реплика. `Texts` — по-прежнему после `craft-crdt` #345.
-- Тесты: `collab-client` 48 (сходимость двух `LiveRoom`, обрыв линка и resume
-  с сохранением замка, stale-снапшот → `Snapshot` и `resync`, viewer без
-  подачи, presence latest-wins, `Waiting::Tables`, `LiveSocket`-кадр, конверт
-  presence); `ui-egui` +3 (мёртвый линк, слово live поверх driver, payload
-  места); `engine` +1 (`adopt_live`). Добавлено 1457 строк — в пределах 1500.
+- Тесты: `collab-client` 48 (сходимость, обрыв линка + resume с замком,
+  stale→`Snapshot`+`resync`, viewer, presence, `Waiting::Tables`,
+  `LiveSocket`-кадр), `ui-egui` +3, `engine` +1; добавлено 1457 строк (≤1500).
 - Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CRAFT_I18N_DIR=
   /home/markin/build/i18n-9fa32aec`, `CRAFT_FONTS_DIR=…`): `cargo xtask ci` на
   кодовой голове `f11a51a8` — `all 8 steps passed`. `.github` и пин
