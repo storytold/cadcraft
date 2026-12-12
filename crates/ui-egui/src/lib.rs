@@ -46,6 +46,7 @@ pub mod hatchdlg;
 mod line_editor;
 mod mtext_editor;
 mod panel_state;
+mod renamedlg;
 pub mod spacemouse;
 pub mod switch;
 // The Edit Text window, opened from the shortcut menu's Edit Text entry.
@@ -432,6 +433,7 @@ pub struct CadApp {
     pub alias_dlg: Option<aliasdlg::AliasDlgState>,
     /// The Hatch and Gradient dialog while open or picking ([`hatchdlg`]).
     pub hatch_dlg: Option<hatchdlg::HatchDlgState>,
+    rename_dlg: Option<renamedlg::State>,
     /// The Array dialog while open or picking ([`arraydlg`]).
     pub array_dlg: Option<arraydlg::ArrayDlgState>,
     /// The Edit Attributes dialog ([`attedit`]).
@@ -517,6 +519,7 @@ impl CadApp {
             autosave_notice: None,
             alias_dlg: None,
             hatch_dlg: None,
+            rename_dlg: None,
             array_dlg: None,
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
@@ -778,7 +781,8 @@ impl CadApp {
             } else {
                 name
             };
-            if !first.is_empty() && !json_form && menus::run_ui_command(self, &name, &Value::Null).is_some() {
+            let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
+            if !first.is_empty() && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
                 return None;
             }
             // A bare PASTECLIP, PASTEBLOCK or PASTEORIG reads the system clipboard first.
