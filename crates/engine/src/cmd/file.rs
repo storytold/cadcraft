@@ -1202,7 +1202,9 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let fmt = str_param(p, "format").unwrap_or("dxf");
     let opts = save_options("document.bytes", p)?;
     let version = opts.version.unwrap_or_else(|| drawing_version(s, &format!("drawing.{fmt}")));
-    let lost = not_saved_as(s.doc()?, version);
+    // A drawing file is the drawing outside the Block Editor (see `write_bytes`), so count the
+    // drawing the bytes come from.
+    let lost = not_saved_as(s.state()?.drawing(), version);
     let (bytes, notes) = write_bytes(s, "document.bytes", &format!("drawing.{fmt}"), &opts)?;
     let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
     report_notes(s, &mut r, notes);
@@ -1297,7 +1299,8 @@ pub fn not_saved_message(lost: &std::collections::BTreeMap<String, usize>) -> Op
 
 /// What saving the active drawing to `path` would leave out, before anything is written: empty
 /// when the format keeps everything. The interactive save asks with this; [`save_reporting`]
-/// reports the same list afterwards to callers that never get a dialog.
+/// reports the same list afterwards to callers that never get a dialog. A drawing file is the
+/// drawing outside the Block Editor, so that is the drawing counted there too.
 pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<String, usize> {
     let version = drawing_version(s, path);
     if is_dxf_file(path) {
@@ -1306,7 +1309,7 @@ pub fn loss_on_save(s: &Session, path: &str) -> std::collections::BTreeMap<Strin
     if !drops_unknown(path) {
         return Default::default();
     }
-    s.try_doc().map(|d| not_saved_as(d, version)).unwrap_or_default()
+    s.try_state().map(|st| not_saved_as(st.drawing(), version)).unwrap_or_default()
 }
 
 /// What a DXF of `version` leaves out of the drawing a save writes: the host while the Block
@@ -1445,7 +1448,8 @@ fn save_reporting(s: &mut Session, p: &Value, run: fn(&mut Session, &Value) -> R
     // QSAVE takes no `version` and keeps the drawing's own; SAVEAS writes the one asked for.
     let path = str_param(p, "path").map(str::to_string).or_else(|| s.try_state().and_then(|st| st.path.clone())).unwrap_or_default();
     let version = asked.unwrap_or_else(|| drawing_version(s, &path));
-    let lost = s.try_doc().map(|d| not_saved_as(d, version)).unwrap_or_default();
+    // A drawing file is the drawing outside the Block Editor, which is what the save writes.
+    let lost = s.try_state().map(|st| not_saved_as(st.drawing(), version)).unwrap_or_default();
     let folder = new_folder(&path);
     let mut r = run(s, p)?;
     report_new_folder(s, &mut r, folder);
