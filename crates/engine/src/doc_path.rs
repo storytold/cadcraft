@@ -33,12 +33,35 @@ pub fn resolve(stored: &str, document: Option<&Path>) -> Result<PathBuf, Refused
 pub fn drawing_folder(document: Option<&Path>) -> Option<PathBuf> {
     let document = document.filter(|d| !d.as_os_str().is_empty())?;
     let folder = std::path::absolute(document).ok()?.parent()?.to_path_buf();
-    std::fs::canonicalize(folder).ok()
+    match std::fs::canonicalize(&folder) {
+        Ok(p) => Some(p),
+        Err(e) => {
+            log::trace!("{}", unresolved_message(&e));
+            None
+        }
+    }
+}
+
+/// The trace text for a drawing folder that can't be resolved: the OS error only, never the
+/// folder, which can carry a person's or client's name.
+fn unresolved_message(e: &std::io::Error) -> String {
+    format!("drawing folder can't be resolved: {e}")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unresolved_folder_message_keeps_the_os_error_but_not_the_folder() {
+        let folder = std::env::temp_dir().join("client-jane-doe-missing").join("sub");
+        let e = std::fs::canonicalize(&folder).unwrap_err();
+        let msg = unresolved_message(&e);
+        assert!(msg.contains("can't be resolved"));
+        assert!(msg.contains(&e.to_string()));
+        assert!(!msg.contains("client-jane-doe-missing"));
+        assert_eq!(drawing_folder(Some(&folder.join("a.dxf"))), None);
+    }
 
     #[test]
     fn relative_paths_resolve_beside_the_drawing_and_other_computers_are_refused() {
