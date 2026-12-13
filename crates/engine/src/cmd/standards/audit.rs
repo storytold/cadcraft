@@ -1,15 +1,16 @@
 //! CAD Standards auditing and undoable auto-fixing (`CHECKSTANDARDS`).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_color::Color;
-use cadcraft_doc::{DimStyle, Drawing, Entity, EntityStore, Layer, Linetype, Lineweight, TextStyle, Transparency};
+use cadcraft_doc::{Block, DimStyle, Drawing, Entity, EntityStore, Layer, Linetype, Lineweight, TextStyle, Transparency};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::bad;
 use super::super::layer::merge::xref_layer;
+use super::super::props::{dim_text_style, regen_dims};
 use super::{LoadedStandard, MAX_OFFENDER_HANDLES, MAX_STANDARDS, load_standard_drawings, path_list_param, strict_bool, string_array_param};
 use crate::{Result, Session};
 
@@ -96,11 +97,17 @@ pub(super) struct StandardTables {
     pub text_styles: BTreeMap<String, TextStyle>,
     pub dim_styles: BTreeMap<String, DimStyle>,
     pub linetypes: BTreeMap<String, Linetype>,
+    pub blocks: BTreeMap<String, Arc<Block>>,
 }
 
 pub(super) fn merge_standard_tables(standards: &[LoadedStandard]) -> StandardTables {
-    let mut tables =
-        StandardTables { layers: BTreeMap::new(), text_styles: BTreeMap::new(), dim_styles: BTreeMap::new(), linetypes: BTreeMap::new() };
+    let mut tables = StandardTables {
+        layers: BTreeMap::new(),
+        text_styles: BTreeMap::new(),
+        dim_styles: BTreeMap::new(),
+        linetypes: BTreeMap::new(),
+        blocks: BTreeMap::new(),
+    };
     for std in standards {
         for layer in &std.drawing.layers {
             if !xref_layer(&layer.name) {
@@ -120,6 +127,11 @@ pub(super) fn merge_standard_tables(standards: &[LoadedStandard]) -> StandardTab
         for lt in &std.drawing.linetypes {
             if !xref_layer(&lt.name) && !builtin_linetype(&lt.name) {
                 tables.linetypes.entry(lt.name.to_ascii_lowercase()).or_insert_with(|| lt.clone());
+            }
+        }
+        for blk in std.drawing.blocks.values() {
+            if blk.xref_path.is_none() && !xref_layer(&blk.name) {
+                tables.blocks.entry(blk.name.to_ascii_lowercase()).or_insert_with(|| blk.clone());
             }
         }
     }
@@ -175,7 +187,7 @@ pub(super) fn run_checkstandards(s: &mut Session, p: &Value) -> Result<Value> {
             active
         } else {
             let d = s.doc_mut()?;
-            fixed_ids = apply_fixes(d, &tables, &selected);
+            fixed_ids = apply_fixes(d, &tables, &selected)?;
             let after = collect_violations(d, &tables, &opts);
             split_ignored(after, &opts.ignore_ids).0
         }
@@ -247,6 +259,7 @@ fn collect_violations(d: &Drawing, tables: &StandardTables, opts: &CheckOptions)
 }
 
 fn audit_layers(d: &Drawing, tables: &StandardTables, check_non_standard: bool, out: &mut Vec<Violation>) {
+    let layer_handles = if check_non_standard { Some(index_handles_by_layer(d)) } else { None };
     for layer in &d.layers {
         if xref_layer(&layer.name) {
             continue;
@@ -265,7 +278,7 @@ fn audit_layers(d: &Drawing, tables: &StandardTables, check_non_standard: bool, 
                 });
             }
         } else if check_non_standard && layer.name != "0" && !layer.name.eq_ignore_ascii_case("Defpoints") {
-            let handles = handles_on_layer(d, &layer.name);
+            let handles = layer_handles.as_ref().and_then(|m| m.get(&layer.name.to_ascii_lowercase())).cloned().unwrap_or_default();
             out.push(Violation {
                 id: format!("layer:nonstandard:{}", layer.name),
                 kind: ViolationKind::NonStandardName,
@@ -277,6 +290,26 @@ fn audit_layers(d: &Drawing, tables: &StandardTables, check_non_standard: bool, 
             });
         }
     }
+}
+
+fn index_handles_by_layer(d: &Drawing) -> HashMap<String, Vec<String>> {
+    let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    let mut scan = |store: &EntityStore| {
+        for e in store.iter() {
+            let entry = map.entry(e.common.layer.to_ascii_lowercase()).or_default();
+            if entry.len() < MAX_OFFENDER_HANDLES {
+                entry.push(e.handle.hex());
+            }
+        }
+    };
+    scan(&d.model);
+    for layout in &d.layouts {
+        scan(&layout.entities);
+    }
+    for block in d.blocks.values().filter(|b| b.xref_path.is_none()) {
+        scan(&block.entities);
+    }
+    map
 }
 
 pub(super) fn diff_layer(actual: &Layer, expected: &Layer) -> Vec<FieldDiff> {
@@ -351,6 +384,15 @@ pub(super) fn diff_text_style(actual: &TextStyle, expected: &TextStyle) -> Vec<F
     if !approx_eq(actual.oblique, expected.oblique) {
         diffs.push(FieldDiff { field: "oblique".into(), actual: actual.oblique.to_string(), expected: expected.oblique.to_string() });
     }
+    if actual.backwards != expected.backwards {
+        diffs.push(FieldDiff { field: "backwards".into(), actual: actual.backwards.to_string(), expected: expected.backwards.to_string() });
+    }
+    if actual.upside_down != expected.upside_down {
+        diffs.push(FieldDiff { field: "upsideDown".into(), actual: actual.upside_down.to_string(), expected: expected.upside_down.to_string() });
+    }
+    if actual.vertical != expected.vertical {
+        diffs.push(FieldDiff { field: "vertical".into(), actual: actual.vertical.to_string(), expected: expected.vertical.to_string() });
+    }
     if actual.annotative != expected.annotative {
         diffs.push(FieldDiff { field: "annotative".into(), actual: actual.annotative.to_string(), expected: expected.annotative.to_string() });
     }
@@ -390,48 +432,42 @@ fn audit_dim_styles(d: &Drawing, tables: &StandardTables, check_non_standard: bo
 }
 
 pub(super) fn diff_dim_style(actual: &DimStyle, expected: &DimStyle) -> Vec<FieldDiff> {
+    let (Ok(Value::Object(a_map)), Ok(Value::Object(e_map))) = (serde_json::to_value(actual), serde_json::to_value(expected)) else {
+        return Vec::new();
+    };
     let mut diffs = Vec::new();
-    if !approx_eq(actual.scale, expected.scale) {
-        diffs.push(FieldDiff { field: "scale".into(), actual: actual.scale.to_string(), expected: expected.scale.to_string() });
-    }
-    if !approx_eq(actual.arrow_size, expected.arrow_size) {
-        diffs.push(FieldDiff { field: "arrowSize".into(), actual: actual.arrow_size.to_string(), expected: expected.arrow_size.to_string() });
-    }
-    if !approx_eq(actual.text_height, expected.text_height) {
-        diffs.push(FieldDiff { field: "textHeight".into(), actual: actual.text_height.to_string(), expected: expected.text_height.to_string() });
-    }
-    if !actual.text_style.eq_ignore_ascii_case(&expected.text_style) {
-        diffs.push(FieldDiff { field: "textStyle".into(), actual: actual.text_style.clone(), expected: expected.text_style.clone() });
-    }
-    if actual.dim_line_color != expected.dim_line_color {
-        diffs.push(FieldDiff { field: "dimLineColor".into(), actual: actual.dim_line_color.name(), expected: expected.dim_line_color.name() });
-    }
-    if actual.ext_line_color != expected.ext_line_color {
-        diffs.push(FieldDiff { field: "extLineColor".into(), actual: actual.ext_line_color.name(), expected: expected.ext_line_color.name() });
-    }
-    if actual.text_color != expected.text_color {
-        diffs.push(FieldDiff { field: "textColor".into(), actual: actual.text_color.name(), expected: expected.text_color.name() });
-    }
-    if actual.decimals != expected.decimals {
-        diffs.push(FieldDiff { field: "decimals".into(), actual: actual.decimals.to_string(), expected: expected.decimals.to_string() });
-    }
-    if !approx_eq(actual.linear_factor, expected.linear_factor) {
-        diffs.push(FieldDiff {
-            field: "linearFactor".into(),
-            actual: actual.linear_factor.to_string(),
-            expected: expected.linear_factor.to_string(),
-        });
-    }
-    if !actual.arrow_block.eq_ignore_ascii_case(&expected.arrow_block) {
-        diffs.push(FieldDiff { field: "arrowBlock".into(), actual: actual.arrow_block.clone(), expected: expected.arrow_block.clone() });
-    }
-    if !approx_eq(actual.tick_size, expected.tick_size) {
-        diffs.push(FieldDiff { field: "tickSize".into(), actual: actual.tick_size.to_string(), expected: expected.tick_size.to_string() });
-    }
-    if actual.annotative != expected.annotative {
-        diffs.push(FieldDiff { field: "annotative".into(), actual: actual.annotative.to_string(), expected: expected.annotative.to_string() });
+    for (field, exp_val) in &e_map {
+        if field == "name" {
+            continue;
+        }
+        let Some(act_val) = a_map.get(field) else { continue };
+        let matches = dim_field_matches(field, act_val, exp_val);
+        if !matches {
+            diffs.push(FieldDiff { field: field.clone(), actual: format_json_val(act_val), expected: format_json_val(exp_val) });
+        }
     }
     diffs
+}
+
+fn dim_field_matches(field: &str, a: &Value, b: &Value) -> bool {
+    const CI_FIELDS: &[&str] =
+        &["textStyle", "arrowBlock", "arrowBlock1", "arrowBlock2", "leaderArrowBlock", "dimLinetype", "extLinetype1", "extLinetype2"];
+    if let (Some(fa), Some(fb)) = (a.as_f64(), b.as_f64()) {
+        return approx_eq(fa, fb);
+    }
+    if CI_FIELDS.contains(&field)
+        && let (Some(sa), Some(sb)) = (a.as_str(), b.as_str())
+    {
+        return sa.eq_ignore_ascii_case(sb);
+    }
+    a == b
+}
+
+fn format_json_val(v: &Value) -> String {
+    match v {
+        Value::String(s) => s.clone(),
+        other => other.to_string(),
+    }
 }
 
 fn audit_linetypes(d: &Drawing, tables: &StandardTables, check_non_standard: bool, out: &mut Vec<Violation>) {
@@ -487,13 +523,21 @@ fn patterns_match(a: &[cadcraft_doc::DashElement], b: &[cadcraft_doc::DashElemen
             approx_eq(x.length, y.length)
                 && x.text == y.text
                 && x.shape == y.shape
-                && x.style == y.style
+                && opt_ci_eq(&x.style, &y.style)
                 && approx_eq(x.scale, y.scale)
                 && approx_eq(x.rotation, y.rotation)
                 && approx_eq(x.offset.x, y.offset.x)
                 && approx_eq(x.offset.y, y.offset.y)
                 && x.absolute == y.absolute
         })
+}
+
+fn opt_ci_eq(a: &Option<String>, b: &Option<String>) -> bool {
+    match (a, b) {
+        (Some(sa), Some(sb)) => sa.eq_ignore_ascii_case(sb),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 fn audit_bylayer_overrides(d: &Drawing, out: &mut Vec<Violation>) {
@@ -543,15 +587,15 @@ fn entity_override_diffs(e: &Entity) -> Vec<FieldDiff> {
     diffs
 }
 
-fn apply_fixes(d: &mut Drawing, tables: &StandardTables, selected: &[Violation]) -> Vec<String> {
+fn apply_fixes(d: &mut Drawing, tables: &StandardTables, selected: &[Violation]) -> Result<Vec<String>> {
     let mut fixed = Vec::new();
     let mut override_ids = HashSet::new();
 
     for v in selected {
         match (v.kind, v.category.as_str()) {
             (ViolationKind::PropertyMismatch, "layers") if fix_layer(d, tables, &v.name) => fixed.push(v.id.clone()),
-            (ViolationKind::PropertyMismatch, "textStyles") if fix_text_style(d, tables, &v.name) => fixed.push(v.id.clone()),
-            (ViolationKind::PropertyMismatch, "dimStyles") if fix_dim_style(d, tables, &v.name) => fixed.push(v.id.clone()),
+            (ViolationKind::PropertyMismatch, "textStyles") if fix_text_style(d, tables, &v.name)? => fixed.push(v.id.clone()),
+            (ViolationKind::PropertyMismatch, "dimStyles") if fix_dim_style(d, tables, &v.name)? => fixed.push(v.id.clone()),
             (ViolationKind::PropertyMismatch, "linetypes") if fix_linetype(d, tables, &v.name) => fixed.push(v.id.clone()),
             (ViolationKind::EntityOverride, _) => {
                 override_ids.insert(v.id.clone());
@@ -563,7 +607,7 @@ fn apply_fixes(d: &mut Drawing, tables: &StandardTables, selected: &[Violation])
     if !override_ids.is_empty() {
         fixed.extend(reset_entity_overrides(d, &override_ids));
     }
-    fixed
+    Ok(fixed)
 }
 
 fn fix_layer(d: &mut Drawing, tables: &StandardTables, name: &str) -> bool {
@@ -579,39 +623,64 @@ fn fix_layer(d: &mut Drawing, tables: &StandardTables, name: &str) -> bool {
     true
 }
 
-fn fix_text_style(d: &mut Drawing, tables: &StandardTables, name: &str) -> bool {
-    let Some(std_ts) = tables.text_styles.get(&name.to_ascii_lowercase()) else { return false };
-    let Some(ts) = d.text_styles.by_name_mut(name) else { return false };
+fn fix_text_style(d: &mut Drawing, tables: &StandardTables, name: &str) -> Result<bool> {
+    let Some(std_ts) = tables.text_styles.get(&name.to_ascii_lowercase()) else { return Ok(false) };
+    let Some(ts) = d.text_styles.by_name_mut(name) else { return Ok(false) };
+    let before = ts.clone();
     ts.font = std_ts.font.clone();
     ts.big_font = std_ts.big_font.clone();
     ts.height = std_ts.height;
     ts.width_factor = std_ts.width_factor;
     ts.oblique = std_ts.oblique;
+    ts.backwards = std_ts.backwards;
+    ts.upside_down = std_ts.upside_down;
+    ts.vertical = std_ts.vertical;
     ts.annotative = std_ts.annotative;
-    true
+    let changed = *ts != before;
+    if changed {
+        let text_style_of: HashMap<String, String> = d.dim_styles.iter().map(|st| (st.name.to_ascii_lowercase(), st.text_style.clone())).collect();
+        regen_dims(d, |dm| dim_text_style(dm, &text_style_of).eq_ignore_ascii_case(name))?;
+    }
+    Ok(true)
 }
 
-fn fix_dim_style(d: &mut Drawing, tables: &StandardTables, name: &str) -> bool {
-    let Some(std_ds) = tables.dim_styles.get(&name.to_ascii_lowercase()) else { return false };
+fn fix_dim_style(d: &mut Drawing, tables: &StandardTables, name: &str) -> Result<bool> {
+    let Some(std_ds) = tables.dim_styles.get(&name.to_ascii_lowercase()) else { return Ok(false) };
     ensure_text_style(d, tables, &std_ds.text_style);
-    let Some(ds) = d.dim_styles.by_name_mut(name) else { return false };
-    ds.scale = std_ds.scale;
-    ds.arrow_size = std_ds.arrow_size;
-    ds.text_height = std_ds.text_height;
-    ds.text_style = std_ds.text_style.clone();
-    ds.dim_line_color = std_ds.dim_line_color;
-    ds.ext_line_color = std_ds.ext_line_color;
-    ds.text_color = std_ds.text_color;
-    ds.decimals = std_ds.decimals;
-    ds.linear_factor = std_ds.linear_factor;
-    ds.arrow_block = std_ds.arrow_block.clone();
-    ds.tick_size = std_ds.tick_size;
-    ds.annotative = std_ds.annotative;
-    true
+    ensure_arrow_blocks(d, tables, std_ds);
+    ensure_linetype(d, tables, &std_ds.dim_linetype);
+    ensure_linetype(d, tables, &std_ds.ext_linetype1);
+    ensure_linetype(d, tables, &std_ds.ext_linetype2);
+
+    let Some(ds) = d.dim_styles.by_name_mut(name) else { return Ok(false) };
+    let before = ds.clone();
+    let keep_name = ds.name.clone();
+    *ds = DimStyle { name: keep_name, ..std_ds.clone() };
+    let changed = *ds != before;
+    if changed {
+        regen_dims(d, |dm| dm.style.eq_ignore_ascii_case(name))?;
+    }
+    if d.header.str("DIMSTYLE", "Standard").eq_ignore_ascii_case(name) {
+        d.sync_dim_vars();
+    }
+    Ok(true)
+}
+
+fn ensure_arrow_blocks(d: &mut Drawing, tables: &StandardTables, ds: &DimStyle) {
+    for raw in [&ds.arrow_block, &ds.arrow_block1, &ds.arrow_block2, &ds.leader_arrow_block] {
+        let name = raw.trim();
+        if name.is_empty() || d.block(name).is_some() {
+            continue;
+        }
+        if let Some(std_blk) = tables.blocks.get(&name.to_ascii_lowercase()) {
+            d.blocks.insert(std_blk.name.clone(), std_blk.clone());
+        }
+    }
 }
 
 fn fix_linetype(d: &mut Drawing, tables: &StandardTables, name: &str) -> bool {
     let Some(std_lt) = tables.linetypes.get(&name.to_ascii_lowercase()) else { return false };
+    ensure_linetype_styles(d, tables, std_lt);
     let Some(lt) = d.linetypes.by_name_mut(name) else { return false };
     lt.description = std_lt.description.clone();
     lt.pattern = std_lt.pattern.clone();
@@ -650,11 +719,23 @@ pub(super) fn set_common_bylayer(e: &mut Entity) {
 }
 
 pub(super) fn ensure_linetype(d: &mut Drawing, tables: &StandardTables, name: &str) {
-    if builtin_linetype(name) || d.linetype(name).is_some() {
+    if name.trim().is_empty() || builtin_linetype(name) || d.linetype(name).is_some() {
         return;
     }
     if let Some(std_lt) = tables.linetypes.get(&name.to_ascii_lowercase()) {
+        ensure_linetype_styles(d, tables, std_lt);
         d.linetypes.push(std_lt.clone());
+    }
+}
+
+fn ensure_linetype_styles(d: &mut Drawing, tables: &StandardTables, lt: &Linetype) {
+    for dash in &lt.pattern {
+        let Some(ref style_name) = dash.style else { continue };
+        let t = style_name.trim();
+        if t.is_empty() || t.to_ascii_lowercase().ends_with(".shx") {
+            continue;
+        }
+        ensure_text_style(d, tables, t);
     }
 }
 
@@ -665,28 +746,6 @@ fn ensure_text_style(d: &mut Drawing, tables: &StandardTables, name: &str) {
     if let Some(std_ts) = tables.text_styles.get(&name.to_ascii_lowercase()) {
         d.text_styles.push(std_ts.clone());
     }
-}
-
-fn handles_on_layer(d: &Drawing, name: &str) -> Vec<String> {
-    let mut handles = Vec::new();
-    let mut collect = |store: &EntityStore| {
-        for e in store.iter() {
-            if handles.len() >= MAX_OFFENDER_HANDLES {
-                return;
-            }
-            if e.common.layer.eq_ignore_ascii_case(name) {
-                handles.push(e.handle.hex());
-            }
-        }
-    };
-    collect(&d.model);
-    for layout in &d.layouts {
-        collect(&layout.entities);
-    }
-    for block in d.blocks.values().filter(|b| b.xref_path.is_none()) {
-        collect(&block.entities);
-    }
-    handles
 }
 
 fn builtin_linetype(name: &str) -> bool {

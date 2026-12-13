@@ -168,6 +168,17 @@ fn checkstandards_audits_priority_overrides_and_undoable_fixes() {
     s.execute("undo", &json!({})).unwrap();
     assert_eq!(s.doc().unwrap().layer("A-WALL").unwrap().color, Color::Index(5));
 
+    // Also test DIMSCALE header sync when ARCH is current.
+    let mut s_sync = Session::new();
+    {
+        let d = s_sync.doc_mut().unwrap();
+        d.dim_styles.push(DimStyle { name: "ARCH".into(), scale: 10.0, ..DimStyle::default() });
+        d.header.set_str("DIMSTYLE", "ARCH");
+        d.sync_dim_vars();
+    }
+    s_sync.execute("checkstandards", &json!({ "standards": primary_path.to_str().unwrap(), "fix": true })).unwrap();
+    assert_eq!(s_sync.doc().unwrap().header.f64("DIMSCALE", 1.0), 50.0);
+
     // Standards remove/clear work cleanly.
     let cleared = s.execute("standards", &json!({ "action": "clear" })).unwrap();
     assert!(cleared["standards"].as_array().unwrap().is_empty());
@@ -331,4 +342,67 @@ fn standards_and_laytrans_enforce_automation_roots_and_protected_layers() {
         assert!(s.doc().unwrap().layer("0").is_some());
         assert!(s.doc().unwrap().layer("Defpoints").is_some());
     });
+}
+
+#[test]
+fn laytrans_single_pass_chaining_and_skipped_block_purge_safety() {
+    init_io();
+    let mut s = Session::new();
+    {
+        let d = s.doc_mut().unwrap();
+        d.layers.push(Layer::new("A"));
+        d.layers.push(Layer::new("B"));
+        d.layers.push(Layer::new("BLK_ONLY"));
+        let _ = add_line(d, "A");
+        let _ = add_line(d, "B");
+        let _ = add_line(d, "BLK_ONLY");
+
+        let mut blk = Block::new("KEEP_BLK");
+        let bh = d.new_handle();
+        let mut be = Entity::new(bh, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) }));
+        be.common.layer = "BLK_ONLY".into();
+        blk.entities.push(be);
+        d.blocks.insert("KEEP_BLK".into(), Arc::new(blk));
+
+        let vh = d.new_handle();
+        let vp = Viewport {
+            center: Vec3::ZERO,
+            width: 10.0,
+            height: 10.0,
+            view_center: cadcraft_doc::geom::Vec2::ZERO,
+            view_height: 10.0,
+            id: 2,
+            locked: false,
+            frozen_layers: vec!["A".into(), "B".into()],
+            layer_colors: Vec::new(),
+            clip: None,
+            on: true,
+            ucs: None,
+            ucs_per_viewport: false,
+            extra: Vec::new(),
+            twist: 0.0,
+        };
+        let layout = d.layouts.iter_mut().next().unwrap();
+        layout.entities.push(Entity::new(vh, EntityKind::Viewport(vp)));
+    }
+
+    // Chained map A->B, B->C translates viewport frozen list in a single pass ([B, C], not [C, C]),
+    // and translateBlocks: false retains BLK_ONLY in d.layers because KEEP_BLK still references it.
+    s.execute(
+        "laytrans",
+        &json!({
+            "map": { "A": "B", "B": "C", "BLK_ONLY": "C" },
+            "translateBlocks": false,
+            "purge": true
+        }),
+    )
+    .unwrap();
+
+    let d = s.doc().unwrap();
+    let vp = match &d.layouts.iter().next().unwrap().entities.iter().next().unwrap().kind {
+        EntityKind::Viewport(v) => v,
+        _ => panic!("expected viewport"),
+    };
+    assert_eq!(vp.frozen_layers, vec!["B".to_string(), "C".to_string()]);
+    assert!(d.layer("BLK_ONLY").is_some(), "still-referenced layer in skipped block must not be purged");
 }

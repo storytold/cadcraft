@@ -84,6 +84,7 @@
 	ByBlock	ByBlock
 	ByColor	ByColor
 	ByLayer	ByLayer
+	CAD Standards	CAD 标准
 	CADCraft Help	CADCraft 帮助
 	Cancel	取消
 	Cartesian (x, y)	笛卡尔坐标 (x, y)
@@ -101,6 +102,8 @@
 	Chamfer	倒角
 	Change Space	修改空间
 	Change to Current Layer	改至当前图层
+	Check Standards...	检查标准...
+	Check...	检查...
 	Circle	圆
 	Circumference	圆周
 	Clear	清除
@@ -126,6 +129,8 @@
 	Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust.	计算机辅助设计与绘图：一个用纯 Rust 编写的开源、自主实现的 CAD 应用程序。
 	Concentric	同心
 	Cone	圆锥体
+	Configure Standards...	配置标准...
+	Configure...	配置...
 	Constraint Bars	约束栏
 	Constraint Settings	约束设置
 	Construction Line	构造线
@@ -381,6 +386,7 @@
 	Layer State	图层状态
 	Layer States Manager...	图层状态管理器...
 	Layer Tools	图层工具
+	Layer Translator...	图层转换器...
 	Layer contains objects (double-click to make current)	图层包含对象（双击将其置为当前）
 	Layer is empty (double-click to make current)	图层为空（双击将其置为当前）
 	Layers	图层

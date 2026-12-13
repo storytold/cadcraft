@@ -36,7 +36,9 @@ pub(super) fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("standards", "Configure Standards...", run_standards)
             .menu(&["Tools", "CAD Standards", "Configure..."])
-            .params("{action?: \"list\"|\"add\"|\"remove\"|\"clear\" (default \"list\"), path?: standards file (.dws/.dwt/.dwg/.dxf), paths?: [paths]} → {standards}")
+            .params(
+                "{action?: \"list\"|\"add\"|\"remove\"|\"clear\" (default \"list\"), path?: standards file (.dws/.dwt/.dwg/.dxf), paths?: [paths]} → {standards}",
+            )
             .enabled(has_doc)
             .noundo(),
         CommandSpec::new("checkstandards", "Check Standards...", audit::run_checkstandards)
@@ -52,6 +54,15 @@ pub(super) fn specs() -> Vec<CommandSpec> {
             )
             .enabled(has_doc),
     ]
+}
+
+fn path_identity(raw: &str) -> PathBuf {
+    let p = Path::new(raw);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Ok(canon) = std::fs::canonicalize(p) {
+        return canon;
+    }
+    p.to_path_buf()
 }
 
 fn run_standards(s: &mut Session, p: &Value) -> Result<Value> {
@@ -72,22 +83,27 @@ fn run_standards(s: &mut Session, p: &Value) -> Result<Value> {
             if inputs.is_empty() {
                 return Err(bad(cmd, "pass `path` or `paths` to add"));
             }
-            let host = s.state()?.path.clone();
-            let mut resolved = Vec::with_capacity(inputs.len());
+            let st = s.state()?;
+            let host = st.path.clone();
+            let mut next = st.standards.clone();
+            let mut seen_ids: Vec<PathBuf> = next.iter().map(|s| path_identity(s)).collect();
+
             for raw in inputs {
                 let path = resolve_standard_path(cmd, host.as_deref(), &raw)?;
                 ensure_readable_standard_file(cmd, &path)?;
-                resolved.push(path.to_string_lossy().into_owned());
-            }
-            let st = s.state_mut()?;
-            for item in resolved {
-                if !st.standards.iter().any(|existing| existing.eq_ignore_ascii_case(&item)) {
-                    if st.standards.len() >= MAX_STANDARDS {
+                let item = path.to_string_lossy().into_owned();
+                let id = path_identity(&item);
+                if !seen_ids.contains(&id) {
+                    if next.len() >= MAX_STANDARDS {
                         return Err(bad(cmd, format!("at most {MAX_STANDARDS} standards files may be attached")));
                     }
-                    st.standards.push(item);
+                    seen_ids.push(id);
+                    next.push(item);
                 }
             }
+
+            let st = s.state_mut()?;
+            st.standards = next;
             Ok(json!({ "standards": st.standards }))
         }
         "remove" => {
@@ -96,14 +112,19 @@ fn run_standards(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, "pass `path` or `paths` to remove"));
             }
             let host = s.state()?.path.clone();
-            let mut targets = inputs.clone();
+            let mut target_strings = Vec::with_capacity(inputs.len() * 2);
+            let mut target_ids = Vec::with_capacity(inputs.len() * 2);
             for raw in &inputs {
+                target_strings.push(raw.clone());
+                target_ids.push(path_identity(raw));
                 if let Ok(path) = resolve_standard_path(cmd, host.as_deref(), raw) {
-                    targets.push(path.to_string_lossy().into_owned());
+                    let s = path.to_string_lossy().into_owned();
+                    target_ids.push(path_identity(&s));
+                    target_strings.push(s);
                 }
             }
             let st = s.state_mut()?;
-            st.standards.retain(|existing| !targets.iter().any(|t| existing.eq_ignore_ascii_case(t)));
+            st.standards.retain(|existing| !target_strings.iter().any(|t| existing == t) && !target_ids.contains(&path_identity(existing)));
             Ok(json!({ "standards": st.standards }))
         }
         other => Err(bad(cmd, format!("unknown action `{other}` (use list, add, remove, or clear)"))),

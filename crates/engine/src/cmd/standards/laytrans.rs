@@ -5,12 +5,13 @@ use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, EntityStore, Layer};
+use cadcraft_color::Color;
+use cadcraft_doc::{Drawing, EntityKind, EntityStore, Layer, Lineweight};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::super::bad;
-use super::super::layer::merge::{rename_in_viewports, xref_layer};
+use super::super::layer::merge::xref_layer;
 use super::audit::{StandardTables, ensure_linetype, merge_standard_tables, set_common_bylayer};
 use super::{
     MAPPING_MARKER, MAPPING_VERSION, MAX_MAPPING_FILE_BYTES, MAX_MAPPINGS, load_standard_drawings, path_list_param, read_capped_bytes,
@@ -48,7 +49,7 @@ impl MappingFile {
 }
 
 struct LaytransOptions {
-    map: BTreeMap<String, String>,
+    map: BTreeMap<String, (String, String)>,
     std_paths: Vec<String>,
     map_same_names: bool,
     mapping_file: Option<String>,
@@ -86,7 +87,7 @@ fn str_opt(cmd: &str, p: &Value, key: &str) -> Result<Option<String>> {
     }
 }
 
-fn parse_map_param(cmd: &str, p: &Value) -> Result<BTreeMap<String, String>> {
+fn parse_map_param(cmd: &str, p: &Value) -> Result<BTreeMap<String, (String, String)>> {
     let Some(val) = p.get("map").filter(|v| !v.is_null()) else {
         return Ok(BTreeMap::new());
     };
@@ -94,11 +95,19 @@ fn parse_map_param(cmd: &str, p: &Value) -> Result<BTreeMap<String, String>> {
     if obj.len() > MAX_MAPPINGS {
         return Err(bad(cmd, format!("`map` exceeds {MAX_MAPPINGS} entries")));
     }
-    let mut out = BTreeMap::new();
+    let mut out: BTreeMap<String, (String, String)> = BTreeMap::new();
     for (k, v) in obj {
         let target = v.as_str().ok_or_else(|| bad(cmd, format!("target layer for `{k}` must be a string")))?;
         validate_layer_pair(cmd, k, target)?;
-        out.insert(k.trim().to_string(), target.trim().to_string());
+        let src = k.trim().to_string();
+        let dst = target.trim().to_string();
+        let lower = src.to_ascii_lowercase();
+        if let Some((prev_src, prev_dst)) = out.get(&lower)
+            && !prev_dst.eq_ignore_ascii_case(&dst)
+        {
+            return Err(bad(cmd, format!("conflicting case-insensitive mappings for `{prev_src}` and `{src}`")));
+        }
+        out.insert(lower, (src, dst));
     }
     Ok(out)
 }
@@ -124,14 +133,16 @@ pub(super) fn run_laytrans(s: &mut Session, p: &Value) -> Result<Value> {
     let loaded = if opts.std_paths.is_empty() { Vec::new() } else { load_standard_drawings(cmd, host.as_deref(), &opts.std_paths)? };
     let std_tables = merge_standard_tables(&loaded);
 
-    let mut raw_mappings = BTreeMap::new();
+    let mut merged: BTreeMap<String, (String, String)> = BTreeMap::new();
     if let Some(ref mf) = opts.mapping_file {
         let path = resolve_standard_path(cmd, host.as_deref(), mf)?;
         let bytes = read_capped_bytes(cmd, &path, MAX_MAPPING_FILE_BYTES)?;
         let file = MappingFile::from_bytes(cmd, &bytes)?;
         for (src, dst) in file.mappings {
             validate_layer_pair(cmd, &src, &dst)?;
-            raw_mappings.insert(src, dst);
+            let src_trim = src.trim().to_string();
+            let dst_trim = dst.trim().to_string();
+            merged.insert(src_trim.to_ascii_lowercase(), (src_trim, dst_trim));
         }
     }
     if opts.map_same_names {
@@ -139,37 +150,40 @@ pub(super) fn run_laytrans(s: &mut Session, p: &Value) -> Result<Value> {
             if !xref_layer(&layer.name)
                 && let Some(std_layer) = std_tables.layers.get(&layer.name.to_ascii_lowercase())
             {
-                raw_mappings.entry(layer.name.clone()).or_insert_with(|| std_layer.name.clone());
+                merged.entry(layer.name.to_ascii_lowercase()).or_insert_with(|| (layer.name.clone(), std_layer.name.clone()));
             }
         }
     }
-    for (src, dst) in &opts.map {
-        raw_mappings.insert(src.clone(), dst.clone());
+    for (src_lower, pair) in &opts.map {
+        merged.insert(src_lower.clone(), pair.clone());
     }
 
-    if raw_mappings.is_empty() {
+    if merged.is_empty() {
         return Err(bad(cmd, "no layer mappings provided (pass `map`, `mappingFile`, or `standards` with matching layer names)"));
     }
-    if raw_mappings.len() > MAX_MAPPINGS {
+    if merged.len() > MAX_MAPPINGS {
         return Err(bad(cmd, format!("too many layer mappings (limit {MAX_MAPPINGS})")));
     }
 
-    let save_target = prepare_mapping_write(cmd, opts.save_mapping.as_deref(), &raw_mappings, opts.overwrite)?;
+    let translated: BTreeMap<String, String> = merged.values().cloned().collect();
+    let save_target = prepare_mapping_write(cmd, opts.save_mapping.as_deref(), &translated, opts.overwrite)?;
 
     let mut lower_map: BTreeMap<String, String> = BTreeMap::new();
-    for (src, dst) in &raw_mappings {
-        lower_map.insert(src.to_ascii_lowercase(), dst.clone());
+    for (src_lower, (_, dst)) in &merged {
+        lower_map.insert(src_lower.clone(), dst.clone());
     }
 
-    let d = s.doc_mut()?;
-    let stats = apply_translation(d, &std_tables, &lower_map, opts.translate_blocks, opts.force_by_layer, opts.purge);
+    // Stage on a cloned drawing and persist mappingFile first so write errors never partially mutate the drawing.
+    let mut staged = (**st.drawing()).clone();
+    let stats = apply_translation(&mut staged, &std_tables, &lower_map, opts.translate_blocks, opts.force_by_layer, opts.purge);
 
     if let Some((path, bytes)) = &save_target {
-        write_mapping_file(cmd, path, bytes)?;
+        write_mapping_file(cmd, path, bytes, opts.overwrite)?;
     }
+    *s.doc_mut()? = staged;
 
     Ok(json!({
-        "translated": raw_mappings,
+        "translated": translated,
         "objectsMoved": stats.objects_moved,
         "blocksUpdated": stats.blocks_updated,
         "layersCreated": stats.layers_created,
@@ -225,12 +239,7 @@ fn apply_translation(
         }
     }
 
-    for (src_lower, dst_name) in &canonical_map {
-        rename_in_viewports(d, src_lower, dst_name);
-        if !src_lower.eq_ignore_ascii_case(dst_name) {
-            d.rename_proxy_layer(src_lower, dst_name);
-        }
-    }
+    translate_viewports_and_proxies(d, &canonical_map);
 
     let clayer = d.header.str("CLAYER", "0");
     if let Some(dst_name) = canonical_map.get(&clayer.to_ascii_lowercase())
@@ -246,6 +255,37 @@ fn apply_translation(
         stats.layers_purged = purge_translated_sources(d, &canonical_map);
     }
     stats
+}
+
+fn translate_viewports_and_proxies(d: &mut Drawing, canonical_map: &BTreeMap<String, String>) {
+    let vp_needs = |vp: &cadcraft_doc::Viewport| {
+        vp.frozen_layers.iter().any(|l| canonical_map.contains_key(&l.to_ascii_lowercase()))
+            || vp.layer_colors.iter().any(|(l, _)| canonical_map.contains_key(&l.to_ascii_lowercase()))
+    };
+    for layout in &mut d.layouts {
+        let hs: Vec<_> = layout.entities.iter().filter(|e| matches!(&e.kind, EntityKind::Viewport(v) if vp_needs(v))).map(|e| e.handle).collect();
+        for h in hs {
+            layout.entities.modify(h, |e| {
+                if let EntityKind::Viewport(v) = &mut e.kind {
+                    for l in &mut v.frozen_layers {
+                        if let Some(dst) = canonical_map.get(&l.to_ascii_lowercase()) {
+                            *l = dst.clone();
+                        }
+                    }
+                    for (l, _) in &mut v.layer_colors {
+                        if let Some(dst) = canonical_map.get(&l.to_ascii_lowercase()) {
+                            *l = dst.clone();
+                        }
+                    }
+                }
+            });
+        }
+    }
+    for entry in &mut d.proxy_layers {
+        if let Some(dst) = canonical_map.get(&entry.to_ascii_lowercase()) {
+            *entry = dst.clone();
+        }
+    }
 }
 
 fn ensure_target_layers(
@@ -287,24 +327,33 @@ fn ensure_target_layers(
     targets
 }
 
+fn entity_needs_update(
+    e: &cadcraft_doc::Entity,
+    canonical_map: &BTreeMap<String, String>,
+    target_set: &HashSet<String>,
+    force_by_layer: bool,
+) -> bool {
+    let layer_lower = e.common.layer.to_ascii_lowercase();
+    if canonical_map.contains_key(&layer_lower) || (force_by_layer && target_set.contains(&layer_lower)) {
+        return true;
+    }
+    if let EntityKind::Insert(ins) = &e.kind {
+        return ins.attribs.iter().any(|attr| {
+            let eff = attr.props.layer.as_deref().unwrap_or(&e.common.layer).to_ascii_lowercase();
+            canonical_map.contains_key(&eff) || (force_by_layer && target_set.contains(&eff))
+        });
+    }
+    false
+}
+
 fn store_needs_update(store: &EntityStore, canonical_map: &BTreeMap<String, String>, force_by_layer: bool) -> bool {
     let target_set: HashSet<String> = canonical_map.values().map(|s| s.to_ascii_lowercase()).collect();
-    store.iter().any(|e| {
-        let layer_lower = e.common.layer.to_ascii_lowercase();
-        canonical_map.contains_key(&layer_lower) || (force_by_layer && target_set.contains(&layer_lower))
-    })
+    store.iter().any(|e| entity_needs_update(e, canonical_map, &target_set, force_by_layer))
 }
 
 fn translate_store(store: &mut EntityStore, canonical_map: &BTreeMap<String, String>, force_by_layer: bool, stats: &mut TranslateStats) {
     let target_set: HashSet<String> = canonical_map.values().map(|s| s.to_ascii_lowercase()).collect();
-    let handles: Vec<_> = store
-        .iter()
-        .filter(|e| {
-            let l = e.common.layer.to_ascii_lowercase();
-            canonical_map.contains_key(&l) || (force_by_layer && target_set.contains(&l))
-        })
-        .map(|e| e.handle)
-        .collect();
+    let handles: Vec<_> = store.iter().filter(|e| entity_needs_update(e, canonical_map, &target_set, force_by_layer)).map(|e| e.handle).collect();
 
     for h in handles {
         store.modify(h, |e| {
@@ -323,17 +372,86 @@ fn translate_store(store: &mut EntityStore, canonical_map: &BTreeMap<String, Str
                 set_common_bylayer(e);
                 stats.by_layer_reset += 1;
             }
+            if let EntityKind::Insert(ins) = &mut e.kind {
+                for attr in &mut ins.attribs {
+                    let mut attr_affected = false;
+                    if let Some(ref own) = attr.props.layer {
+                        let own_lower = own.to_ascii_lowercase();
+                        if let Some(dst) = canonical_map.get(&own_lower) {
+                            attr_affected = true;
+                            if own != dst {
+                                attr.props.layer = Some(dst.clone());
+                                stats.objects_moved += 1;
+                            }
+                        } else if target_set.contains(&own_lower) {
+                            attr_affected = true;
+                        }
+                    } else if affected {
+                        attr_affected = true;
+                    }
+                    if force_by_layer && attr_affected && clear_attrib_overrides(&mut attr.props) {
+                        stats.by_layer_reset += 1;
+                    }
+                }
+            }
         });
     }
 }
 
+fn clear_attrib_overrides(props: &mut cadcraft_doc::AttribProps) -> bool {
+    let mut reset = false;
+    if props.color.is_some_and(|c| c != Color::ByLayer) {
+        props.color = Some(Color::ByLayer);
+        reset = true;
+    }
+    if props.linetype.as_deref().is_some_and(|l| !l.eq_ignore_ascii_case("ByLayer")) {
+        props.linetype = Some("ByLayer".into());
+        reset = true;
+    }
+    if props.lineweight.is_some_and(|w| w != Lineweight::ByLayer) {
+        props.lineweight = Some(Lineweight::ByLayer);
+        reset = true;
+    }
+    reset
+}
+
+fn referenced_layers(d: &Drawing) -> HashSet<String> {
+    let mut used = HashSet::new();
+    let mut scan = |store: &EntityStore| {
+        for e in store.iter() {
+            used.insert(e.common.layer.to_ascii_lowercase());
+            if let EntityKind::Insert(ins) = &e.kind {
+                for attr in &ins.attribs {
+                    if let Some(ref l) = attr.props.layer {
+                        used.insert(l.to_ascii_lowercase());
+                    }
+                }
+            }
+        }
+    };
+    scan(&d.model);
+    for layout in &d.layouts {
+        scan(&layout.entities);
+    }
+    for block in d.blocks.values().filter(|b| b.xref_path.is_none()) {
+        scan(&block.entities);
+    }
+    used
+}
+
 fn purge_translated_sources(d: &mut Drawing, canonical_map: &BTreeMap<String, String>) -> usize {
     let target_set: HashSet<String> = canonical_map.values().map(|s| s.to_ascii_lowercase()).collect();
+    let still_used = referenced_layers(d);
     let clayer_lower = d.header.str("CLAYER", "0").to_ascii_lowercase();
     let remove_set: HashSet<String> = canonical_map
         .keys()
         .filter(|src| {
-            *src != "0" && !src.eq_ignore_ascii_case("Defpoints") && !xref_layer(src) && *src != &clayer_lower && !target_set.contains(src.as_str())
+            *src != "0"
+                && !src.eq_ignore_ascii_case("Defpoints")
+                && !xref_layer(src)
+                && *src != &clayer_lower
+                && !target_set.contains(src.as_str())
+                && !still_used.contains(src.as_str())
         })
         .cloned()
         .collect();
@@ -362,18 +480,33 @@ fn prepare_mapping_write(
             return Err(bad(cmd, format!("{path_str} already exists (pass overwrite: true to replace it)")));
         }
         let payload = MappingFile { version: MAPPING_VERSION, mappings: mappings.clone() }.to_bytes(cmd)?;
+        if payload.len() > MAX_MAPPING_FILE_BYTES {
+            return Err(bad(cmd, format!("mapping preset exceeds {} MiB limit", MAX_MAPPING_FILE_BYTES >> 20)));
+        }
         Ok(Some((path_str.to_string(), payload)))
     }
 }
 
-fn write_mapping_file(cmd: &str, path_str: &str, bytes: &[u8]) -> Result<()> {
+fn write_mapping_file(cmd: &str, path_str: &str, bytes: &[u8], overwrite: bool) -> Result<()> {
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (path_str, bytes);
+        let _ = (path_str, bytes, overwrite);
         Err(bad(cmd, "saving mapping files to disk is not available in the web build"))
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        crate::atomic_write::write_atomic_making_folders(Path::new(path_str), bytes).map_err(|e| bad(cmd, format!("cannot write {path_str}: {e}")))
+        let target = Path::new(path_str);
+        let res = if overwrite {
+            crate::atomic_write::write_atomic_making_folders(target, bytes)
+        } else {
+            crate::atomic_write::write_new_making_folders(target, bytes)
+        };
+        res.map_err(|e| {
+            if e.kind() == std::io::ErrorKind::AlreadyExists {
+                bad(cmd, format!("{path_str} already exists (pass overwrite: true to replace it)"))
+            } else {
+                bad(cmd, format!("cannot write {path_str}: {e}"))
+            }
+        })
     }
 }

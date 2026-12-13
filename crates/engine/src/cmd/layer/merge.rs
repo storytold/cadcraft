@@ -116,7 +116,7 @@ pub(super) fn forget_in_viewports(d: &mut Drawing, set: &HashSet<String>) {
 }
 
 /// Point every layout viewport's frozen list and colour overrides at a renamed layer.
-pub(in crate::cmd) fn rename_in_viewports(d: &mut Drawing, old: &str, new: &str) {
+pub(super) fn rename_in_viewports(d: &mut Drawing, old: &str, new: &str) {
     for layout in &mut d.layouts {
         let hs: Vec<Handle> = layout
             .entities
