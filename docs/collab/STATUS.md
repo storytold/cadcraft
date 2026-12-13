@@ -971,17 +971,44 @@
   `layout_lookups…` под нагрузкой 112, повтор на 54 — зелёный; `.github`,
   пин `269f4327` и `Cargo.lock` не менялись.
 
+## 5.37 — 2026-12-13 — снапшот комнаты и компакция журнала (инкремент 31, TASK §7)
+
+- `crates/collab-server/src/store.rs`: `StoredSnapshot` (`CADCSNP1`: версия, sequence,
+  байты формата хоста) рядом с журналом; `FileJournal::{write_snapshot, read_snapshot,
+  compact}`. `compact` декодирует конверты, дропает записи ≤ версии снапшота, требует
+  первый оставшийся sequence = version+1 (`SnapshotGap`), переписывает файл через
+  временный и `rename`; счётчики `journal_bytes`/`journal_versions`/`compactions`.
+  Рваный/чужой журнал — прежние `TornTail`/`Changed`; `Broken` не обещает префикс.
+- `Retention { max_bytes, max_versions }` — байтовый потолок и TTL в версиях;
+  `compaction::{compact, retain}` берут `LiveRelay::checkpoint()` (чертёж + версия +
+  durable seq), пишут снапшот и усекают журнал; `retain` — только когда потолок
+  превышен.
+- `LiveRelay`: `checkpoint`, `replay(after)` и `join_with_snapshot`; `RoomJournal`
+  нумерует общий релей от 1 на `base` снапшота и пишет абсолютный sequence,
+  `restore` поднимает комнату из снапшота и хвоста, `sequence()` — base + durable
+  tail. Клиент позади compacted floor получает снапшот и хвост фреймов; обычный
+  `join` остаётся честным отказом с просьбой о снапшоте.
+- Метрики: `cadcraft_relay_compactions_total`, `cadcraft_relay_journal_versions`.
+- Тесты `collab-server/tests/it/snapshot.rs` (4): join снапшот+хвост = полный журнал;
+  компакция оставляет хвост и ни одной принятой команды; рестарт из TTL-усечённого
+  стора даёт ту же версию и чертёж; байтовый лимит запускает компакцию. Пакет — 50
+  интеграционных + 3 доктеста, clippy `--all-targets -- -D warnings` чист.
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`): `cargo
+  xtask ci` на голове инкремента — ожидается 8/8. Пин `269f4327`, `.github` и
+  `Cargo.lock` не менялись.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Инкременты 18–30 сданы (§5.23–§5.36): registry движка, каскады удаления,
+2. Инкременты 18–31 сданы (§5.23–§5.37): registry движка, каскады удаления,
    join по истории, поверхность `Texts`, её UI-редактор, чанкованный join
    большого чертежа, открытие commit-байт в LibreOffice Draw, `Texts` на общем
    `craft-crdt`, серверная половина `LiveRelay` на общем `craft-live-relay`,
    журнал релея у хоста, постоянный стор (`FileJournal`), endpoint кабинета с
-   TLS-терминацией, его клиентская половина с идентичностью по тикету и
-   метрики/лимиты релея. Дальше — переезд пинов после мержа #8139/#8201/#345.
+   TLS-терминацией, его клиентская половина с идентичностью по тикету,
+   метрики/лимиты релея и снапшот+компакция журнала. Дальше — переезд пинов
+   после мержа #8139/#8201/#345.
 3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25 и
    §5.30, серверная половина — §5.31.

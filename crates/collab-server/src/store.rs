@@ -18,12 +18,16 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use craft_live_relay::Journal;
+use craft_live_relay::{Envelope, Journal};
 
 use crate::metrics::Counters;
 
 /// The bytes a store file starts with. A file that does not begin with them is not this store.
 pub const STORE_MAGIC: &[u8; 8] = b"CADCJRN1";
+
+/// The bytes a snapshot file starts with. The journal beside it holds only the records after the
+/// snapshot's version, so the pair is the whole history.
+pub const SNAPSHOT_MAGIC: &[u8; 8] = b"CADCSNP1";
 
 /// The largest record the store accepts. A length field above it is a corrupt file, not a record:
 /// one relay envelope carries one change set, far below this bound.
@@ -31,6 +35,9 @@ pub const STORE_RECORD_LIMIT: usize = 64 * 1024 * 1024;
 
 /// Bytes of the little-endian length that precedes every record.
 const LENGTH_BYTES: usize = 4;
+
+/// Bytes before the snapshot payload: magic, version, sequence and its length, all 64-bit.
+const SNAPSHOT_HEADER: usize = STORE_MAGIC.len() + 3 * 8;
 
 /// Why a store could not be opened, read back or appended to.
 #[derive(Debug, thiserror::Error)]
@@ -93,6 +100,85 @@ pub enum StoreError {
         /// Why the rollback failed.
         reason: String,
     },
+    /// A record that validated as a length-prefixed entry is not a relay envelope, so its version
+    /// cannot be read and the journal cannot be split at a snapshot.
+    #[error("store {path}: a record is not a relay envelope: {reason}")]
+    Envelope {
+        /// The store file.
+        path: PathBuf,
+        /// What the envelope layer reported.
+        reason: String,
+    },
+    /// The first record kept after compaction is not the version after the snapshot: replaying the
+    /// pair would skip a version, so the snapshot does not belong to this journal.
+    #[error("store {path}: snapshot at version {through} but the first kept record is {got}")]
+    SnapshotGap {
+        /// The store file.
+        path: PathBuf,
+        /// The version the snapshot covers.
+        through: u64,
+        /// The version of the first kept record.
+        got: u64,
+    },
+    /// The snapshot file is not the header and payload this store writes.
+    #[error("store {path}: the snapshot is not readable: {reason}")]
+    Snapshot {
+        /// The snapshot file.
+        path: PathBuf,
+        /// Why it was refused.
+        reason: String,
+    },
+}
+
+/// The drawing a host serialised at the version the journal was truncated to.
+///
+/// The bytes are the host's format (DXF in the application); the store keeps them opaque, so the
+/// adapter never depends on a file format. `sequence` is the journal's durable counter at the same
+/// point, which is the room's version while the relay is healthy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredSnapshot {
+    /// The room version the drawing shows.
+    pub version: u64,
+    /// The sequence the journal reached there.
+    pub sequence: u64,
+    /// The serialised drawing, in the host's format.
+    pub bytes: Vec<u8>,
+}
+
+/// What one compaction did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Compacted {
+    /// Records dropped from the front of the journal.
+    pub dropped: usize,
+    /// Records kept after the snapshot.
+    pub kept: usize,
+    /// The journal's durable length afterwards, header included.
+    pub bytes: u64,
+}
+
+/// When a host compacts on its own: a byte ceiling and a version time to live.
+///
+/// Both are journal state, not wall-clock time, so a deployment decides the beat: a scrape, an
+/// idle tick or every N accepted commands. Exceeding either is a signal to call
+/// [`compact`](crate::compact), which writes the relay's checkpoint and truncates the journal.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Retention {
+    /// Compact when the journal file is larger than this, header included.
+    pub max_bytes: u64,
+    /// Compact when the journal holds more versions than this.
+    pub max_versions: u64,
+}
+
+impl Retention {
+    /// The two ceilings.
+    pub fn new(max_bytes: u64, max_versions: u64) -> Self {
+        Retention { max_bytes, max_versions }
+    }
+
+    /// Whether a journal of `bytes` and `versions` is over either ceiling.
+    pub fn exceeded_by(&self, bytes: u64, versions: u64) -> bool {
+        bytes > self.max_bytes || versions > self.max_versions
+    }
 }
 
 /// What the store remembers about the file it validated.
@@ -135,6 +221,7 @@ impl FileJournal {
             Ok(mut store) => {
                 if let Some(counters) = &counters {
                     counters.journal_bytes(store.len());
+                    counters.journal_versions(store.entries() as u64);
                 }
                 store.counters = counters;
                 Ok(store)
@@ -188,6 +275,104 @@ impl FileJournal {
         self.entries() == 0
     }
 
+    /// The sidecar that holds the snapshot the journal was truncated to.
+    pub fn snapshot_path(&self) -> PathBuf {
+        self.path.with_extension("snapshot")
+    }
+
+    /// Whether the journal is over either ceiling of `retention`.
+    pub fn exceeds(&self, retention: Retention) -> bool {
+        let state = self.lock();
+        retention.exceeded_by(state.len, state.entries as u64)
+    }
+
+    /// Write the snapshot beside the journal, atomically: a reader sees the old file or the new
+    /// one, never a half-written header.
+    pub fn write_snapshot(&self, snapshot: &StoredSnapshot) -> Result<(), StoreError> {
+        let path = self.snapshot_path();
+        if snapshot.bytes.is_empty() || snapshot.bytes.len() > STORE_RECORD_LIMIT {
+            return Err(StoreError::Snapshot { path, reason: format!("the payload is {} bytes", snapshot.bytes.len()) });
+        }
+        let mut bytes = Vec::with_capacity(SNAPSHOT_HEADER + snapshot.bytes.len());
+        bytes.extend_from_slice(SNAPSHOT_MAGIC);
+        bytes.extend_from_slice(&snapshot.version.to_le_bytes());
+        bytes.extend_from_slice(&snapshot.sequence.to_le_bytes());
+        bytes.extend_from_slice(&(snapshot.bytes.len() as u64).to_le_bytes());
+        bytes.extend_from_slice(&snapshot.bytes);
+        replace(&path, &bytes)
+    }
+
+    /// The snapshot beside the journal, or `None` when the host has not written one.
+    pub fn read_snapshot(&self) -> Result<Option<StoredSnapshot>, StoreError> {
+        let path = self.snapshot_path();
+        let bytes = match fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(source) => return Err(StoreError::Io { path, step: "read the snapshot", source }),
+        };
+        if bytes.len() < SNAPSHOT_HEADER || &bytes[..STORE_MAGIC.len()] != SNAPSHOT_MAGIC {
+            return Err(StoreError::Snapshot { path, reason: "the header is missing or foreign".to_owned() });
+        }
+        let field = |at: usize| {
+            u64::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3], bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]])
+        };
+        let version = field(STORE_MAGIC.len());
+        let sequence = field(STORE_MAGIC.len() + 8);
+        let expected = field(STORE_MAGIC.len() + 16);
+        let start = SNAPSHOT_HEADER;
+        if expected == 0 || expected > STORE_RECORD_LIMIT as u64 || bytes.len() as u64 != start as u64 + expected {
+            return Err(StoreError::Snapshot { path, reason: format!("it claims {expected} payload bytes") });
+        }
+        Ok(Some(StoredSnapshot { version, sequence, bytes: bytes[start..].to_vec() }))
+    }
+
+    /// Drop the records up to `through` (the snapshot's version) and keep the tail after it.
+    ///
+    /// The file is rewritten beside itself and renamed over the old one, so an interrupted
+    /// compaction leaves the previous journal intact. The first kept record must be the version
+    /// after the snapshot, or the pair would skip a commit and a restore refuses it. A record that
+    /// no longer decodes as a relay envelope is refused before anything is written.
+    pub fn compact(&self, through: u64) -> Result<Compacted, StoreError> {
+        let mut state = self.lock();
+        if let Some(reason) = &state.broken {
+            return Err(StoreError::Broken { path: self.path.clone(), reason: reason.clone() });
+        }
+        let bytes = fs::read(&self.path).map_err(|source| StoreError::Io { path: self.path.clone(), step: "read", source })?;
+        if bytes.len() as u64 != state.len {
+            return Err(StoreError::Changed { path: self.path.clone(), expected: state.len, actual: bytes.len() as u64 });
+        }
+        let records = records(&self.path, &bytes)?;
+        let mut kept: Vec<&[u8]> = Vec::new();
+        let mut dropped = 0usize;
+        for record in records.iter().copied() {
+            let envelope = Envelope::decode(record).map_err(|error| StoreError::Envelope { path: self.path.clone(), reason: error.to_string() })?;
+            if envelope.sequence.0 > through {
+                kept.push(record);
+            } else {
+                dropped += 1;
+            }
+        }
+        if let Some(first) = kept.first()
+            && let Ok(envelope) = Envelope::decode(first)
+            && envelope.sequence.0 != through.saturating_add(1)
+        {
+            return Err(StoreError::SnapshotGap { path: self.path.clone(), through, got: envelope.sequence.0 });
+        }
+        let mut rewritten = Vec::with_capacity(bytes.len());
+        rewritten.extend_from_slice(STORE_MAGIC);
+        for &kept_record in &kept {
+            rewritten.extend_from_slice(&record(kept_record));
+        }
+        replace(&self.path, &rewritten)?;
+        state.len = rewritten.len() as u64;
+        state.entries = kept.len();
+        let compacted = Compacted { dropped, kept: kept.len(), bytes: state.len };
+        if let Some(counters) = &self.counters {
+            counters.compacted(state.len, state.entries as u64);
+        }
+        Ok(compacted)
+    }
+
     /// Every record, oldest first, or why the file can no longer be read as this store.
     pub fn read(&self) -> Result<Vec<Vec<u8>>, StoreError> {
         let result = self.read_all_checked();
@@ -211,7 +396,9 @@ impl FileJournal {
 
     fn note_bytes(&self) {
         if let Some(counters) = &self.counters {
-            counters.journal_bytes(self.len());
+            let state = self.lock();
+            counters.journal_bytes(state.len);
+            counters.journal_versions(state.entries as u64);
         }
     }
 
@@ -304,6 +491,31 @@ fn create(path: &Path) -> Result<(), StoreError> {
     // The file's bytes are durable; syncing the directory makes the new name durable too. Not
     // every file system lets a directory be opened for sync, so a refusal here is not fatal: the
     // data is already flushed and the next append would fail loudly if the name were lost.
+    if let Some(parent) = path.parent()
+        && let Ok(directory) = fs::File::open(if parent.as_os_str().is_empty() { Path::new(".") } else { parent })
+    {
+        let _ = directory.sync_all();
+    }
+    Ok(())
+}
+
+/// Replace `path` with `bytes` atomically: write a sibling, flush it, rename it over the target
+/// and flush the directory. An interrupted compaction leaves the old file in place.
+fn replace(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
+    let temporary = path.with_file_name(format!(".{}.tmp", path.file_name().and_then(|name| name.to_str()).unwrap_or("store")));
+    let written = (|| -> std::io::Result<()> {
+        let mut file = OpenOptions::new().write(true).create(true).truncate(true).open(&temporary)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(source) = written {
+        let _ = fs::remove_file(&temporary);
+        return Err(StoreError::Io { path: path.to_owned(), step: "write the replacement", source });
+    }
+    if let Err(source) = fs::rename(&temporary, path) {
+        let _ = fs::remove_file(&temporary);
+        return Err(StoreError::Io { path: path.to_owned(), step: "rename the replacement", source });
+    }
     if let Some(parent) = path.parent()
         && let Ok(directory) = fs::File::open(if parent.as_os_str().is_empty() { Path::new(".") } else { parent })
     {

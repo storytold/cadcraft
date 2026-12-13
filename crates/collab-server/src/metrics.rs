@@ -39,6 +39,10 @@ pub struct Metrics {
     pub commands_refused: u64,
     /// Bytes the host's journal file holds, header included.
     pub journal_bytes: u64,
+    /// Versions the host's journal still holds after the last compaction.
+    pub journal_versions: u64,
+    /// Compactions that rewrote the journal around a snapshot.
+    pub compactions: u64,
     /// Sessions the relay has admitted and not seen leave.
     pub sessions: u64,
     /// Connections the listener is serving right now.
@@ -72,9 +76,13 @@ impl Metrics {
         counter("cadcraft_relay_tickets_refused_total", self.tickets_refused);
         counter("cadcraft_relay_frames_refused_total", self.frames_refused);
         counter("cadcraft_relay_connections_refused_total", self.connections_refused);
-        for (name, value) in
-            [("cadcraft_relay_journal_bytes", self.journal_bytes), ("cadcraft_relay_sessions", self.sessions), ("cadcraft_relay_peers", self.peers)]
-        {
+        counter("cadcraft_relay_compactions_total", self.compactions);
+        for (name, value) in [
+            ("cadcraft_relay_journal_bytes", self.journal_bytes),
+            ("cadcraft_relay_journal_versions", self.journal_versions),
+            ("cadcraft_relay_sessions", self.sessions),
+            ("cadcraft_relay_peers", self.peers),
+        ] {
             let _ = writeln!(text, "# TYPE {name} gauge");
             let _ = writeln!(text, "{name} {value}");
         }
@@ -88,6 +96,8 @@ pub struct Counters {
     commands_accepted: AtomicU64,
     commands_refused: AtomicU64,
     journal_bytes: AtomicU64,
+    journal_versions: AtomicU64,
+    compactions: AtomicU64,
     sessions: AtomicU64,
     peers: AtomicU64,
     store_torn_tail: AtomicU64,
@@ -152,6 +162,18 @@ impl Counters {
         self.journal_bytes.store(bytes, Ordering::Relaxed);
     }
 
+    /// The versions the journal still holds, as the store last reported them.
+    pub fn journal_versions(&self, versions: u64) {
+        self.journal_versions.store(versions, Ordering::Relaxed);
+    }
+
+    /// A compaction rewrote the journal: its new size, its retained versions and one more run.
+    pub fn compacted(&self, bytes: u64, versions: u64) {
+        self.journal_bytes.store(bytes, Ordering::Relaxed);
+        self.journal_versions.store(versions, Ordering::Relaxed);
+        Self::add(&self.compactions);
+    }
+
     /// A store operation was refused; the kind decides the counter.
     pub fn store_refused(&self, error: &StoreError) {
         match error {
@@ -178,6 +200,8 @@ impl Counters {
             commands_accepted: self.commands_accepted.load(Ordering::Relaxed),
             commands_refused: self.commands_refused.load(Ordering::Relaxed),
             journal_bytes: self.journal_bytes.load(Ordering::Relaxed),
+            journal_versions: self.journal_versions.load(Ordering::Relaxed),
+            compactions: self.compactions.load(Ordering::Relaxed),
             sessions: self.sessions.load(Ordering::Relaxed),
             peers: self.peers.load(Ordering::Relaxed),
             store_torn_tail: self.store_torn_tail.load(Ordering::Relaxed),
@@ -208,7 +232,9 @@ mod tests {
         counters.command_accepted();
         counters.command_accepted();
         counters.command_refused();
+        counters.compacted(32, 0);
         counters.journal_bytes(64);
+        counters.journal_versions(3);
         counters.session_joined();
         counters.ticket_refused();
         counters.store_refused(&StoreError::TornTail { path: "/j".into(), offset: 8, kept: 0 });
@@ -229,6 +255,8 @@ mod tests {
         assert!(text.contains("cadcraft_relay_store_changed_total 1"));
         assert!(text.contains("# TYPE cadcraft_relay_sessions gauge"));
         assert!(text.contains("cadcraft_relay_journal_bytes 64"));
+        assert!(text.contains("cadcraft_relay_journal_versions 3"));
+        assert!(text.contains("cadcraft_relay_compactions_total 1"));
         assert!(text.contains("cadcraft_relay_tickets_refused_total 1"));
         assert!(!text.contains("segments"), "no drawing bytes reach the scrape");
     }

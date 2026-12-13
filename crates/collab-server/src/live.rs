@@ -44,14 +44,22 @@
 //! the shared counter where it was: the executor already ran, so the host restarts the process
 //! from the store instead of continuing on a drawing that is ahead of it.
 //!
+//! A store cannot append forever: [`LiveRelay::checkpoint`] is the drawing, its version and the
+//! durable sequence a host serialises on its compaction beat, and [`compact`](crate::compact)
+//! writes that snapshot beside the journal and drops the records it covers. A restart from the
+//! pair reaches the same version, and [`LiveRelay::replay`] hands a peer that is behind the
+//! compacted floor the snapshot and the tail after it. [`retain`](crate::retain) runs that beat
+//! only when the configured byte ceiling or version time to live is exceeded.
+//!
 //! The wire, the socket, TLS, authentication and the cabinet endpoint stay on the host's side:
 //! this type runs behind them, over the same room the in-process network uses.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use cadcraft_collab_client::Role;
 pub use cadcraft_collab_client::{FrameError, changes_in_tail, changes_of};
+use cadcraft_collab_client::{Role, SnapshotChunk, split_snapshot};
+use cadcraft_doc::Drawing;
 use craft_live::{
     Body, DocumentId, Entry as LiveEntry, Frame, Join, JoinRequest, Joined, Lock, PeerPresence, Presence as LivePresence, PresenceError, RgaEngine,
     Scope, Sequence, Session as LiveSession, SessionError, SessionId, TextEngine, TextError, TextId, TextOp, TextState, Texts,
@@ -65,6 +73,41 @@ use crate::room::{Executor, Peer, RefusalReason, Room, Snapshot};
 /// The room window every contract session is admitted under: one relay link per session, so the
 /// session id is the actor and the window is this constant.
 const WINDOW: &str = "relay";
+
+/// The drawing, its version and the durable sequence, as the host persists one snapshot.
+///
+/// The store keeps the serialised drawing (DXF in the application) beside a journal truncated to
+/// `version`; [`Checkpoint::chunks`] splits it for a joining peer exactly as a live snapshot does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Checkpoint {
+    /// The room version the drawing shows.
+    pub version: u64,
+    /// The journal's durable counter there; the room's version while the relay is healthy.
+    pub sequence: u64,
+    /// The authoritative drawing.
+    pub drawing: Drawing,
+}
+
+impl Checkpoint {
+    /// Split the snapshot into the 512 KiB chunks a joining peer receives.
+    pub fn chunks(&self, write: impl FnOnce(&Drawing) -> Vec<u8>) -> Vec<SnapshotChunk> {
+        split_snapshot(self.version, &write(&self.drawing))
+    }
+}
+
+/// What a joining peer needs when the journal no longer reaches the version it shows.
+///
+/// The host sends the snapshot through its own channel (the same chunks a first join uses) and
+/// then the tail frames; both are applied in order, never the commands again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Replay {
+    /// The drawing at the compacted floor, when the requested version is behind it.
+    pub snapshot: Option<Snapshot>,
+    /// The frames committed after the snapshot (or after the peer's own version).
+    pub tail: Vec<LiveEntry>,
+    /// The room's version after the tail.
+    pub sequence: Sequence,
+}
 
 /// The room and the sequences each session has already been handed.
 struct RoomState {
@@ -112,35 +155,52 @@ struct RoomJournal {
     current: Arc<Mutex<Option<Peer>>>,
     /// The durable store the host owns. Nothing is kept here beside it.
     store: Arc<dyn Journal>,
+    /// The version a snapshot covers; the store holds only the records after it. The shared relay
+    /// numbers from one, so its envelopes are renumbered against this floor on replay and the
+    /// absolute version is written back on append.
+    base: u64,
 }
 
 impl Journal for RoomJournal {
     fn read_all(&self) -> Result<Vec<Vec<u8>>, String> {
-        self.store.read_all()
+        let raw = self.store.read_all()?;
+        let mut out = Vec::with_capacity(raw.len());
+        for bytes in raw {
+            let envelope = Envelope::decode(&bytes).map_err(|error| error.to_string())?;
+            let absolute = envelope.sequence.0;
+            if absolute <= self.base {
+                continue;
+            }
+            let relative = absolute - self.base;
+            let renamed = Envelope::new(Sequence(relative), envelope.body).encode().map_err(|error| error.to_string())?;
+            out.push(renamed);
+        }
+        Ok(out)
     }
 
     fn append(&self, bytes: &[u8]) -> Result<(), String> {
         let envelope = Envelope::decode(bytes).map_err(|error| error.to_string())?;
+        let absolute = self.base.checked_add(envelope.sequence.0).ok_or_else(|| "the journal's sequence is exhausted".to_owned())?;
         let peer = lock(&self.current).clone().ok_or_else(|| "no session is submitting".to_owned())?;
         let body = match &envelope.body {
             Body::Command { payload, .. } => {
                 let payload = std::str::from_utf8(payload).map_err(|error| error.to_string())?;
-                let id = format!("live-{}", envelope.sequence.0);
+                let id = format!("live-{absolute}");
                 let mut state = lock(&self.room);
                 let answer = state.room.submit(&peer, &id, payload).map_err(|refusal| match refusal.reason {
                     RefusalReason::NotInSession => "the participant left the room".to_owned(),
                     RefusalReason::Forbidden => "the participant may view the drawing, not change it".to_owned(),
                     RefusalReason::Refused(reason) => reason,
                 })?;
-                if answer.version != envelope.sequence.0 {
-                    return Err(format!("the room committed version {} where the relay reserved {}", answer.version, envelope.sequence.0));
+                if answer.version != absolute {
+                    return Err(format!("the room committed version {} where the relay reserved {absolute}", answer.version));
                 }
                 Body::Frame(Frame::new(serde_json::to_vec(&answer.changes).map_err(|error| error.to_string())?))
             }
             Body::Frame(_) => envelope.body.clone(),
             Body::Crdt { .. } => return Err("the text surface is not a sequenced body".to_owned()),
         };
-        let stored = Envelope::new(envelope.sequence, body).encode().map_err(|error| error.to_string())?;
+        let stored = Envelope::new(Sequence(absolute), body).encode().map_err(|error| error.to_string())?;
         self.store.append(&stored)
     }
 }
@@ -224,6 +284,13 @@ pub struct LiveRelay {
     /// The store the host owns. The shared relay appends through [`RoomJournal`], which runs the
     /// command first; this is the same store handed back, never a second copy.
     store: Arc<dyn Journal>,
+    /// The version a snapshot covers: the store holds only the records after it. Zero for a relay
+    /// that read a full journal; a restart from a truncated one sets it to the checkpoint's
+    /// version, and the shared relay's relative numbering is shifted by it.
+    base: u64,
+    /// The drawing at `base`, when the relay came back from a snapshot. A peer behind `base` is
+    /// handed this instead of a tail that no longer reaches it.
+    snapshot: Option<Snapshot>,
     texts: Mutex<TextSurface>,
     /// What a host scrapes; zeroed counters when nobody wired the relay into `/metrics`.
     counters: Arc<Counters>,
@@ -240,12 +307,12 @@ impl LiveRelay {
         let state = Arc::new(Mutex::new(RoomState { room, acked: BTreeMap::new() }));
         let current = Arc::new(Mutex::new(None));
         let store: Arc<dyn Journal> = Arc::new(MemoryJournal::new());
-        let appender = RoomJournal { room: Arc::clone(&state), current: Arc::clone(&current), store: Arc::clone(&store) };
+        let appender = RoomJournal { room: Arc::clone(&state), current: Arc::clone(&current), store: Arc::clone(&store), base: 0 };
         let appender: Arc<dyn Journal> = Arc::new(appender);
         // This store was just made and holds nothing, so the replay reads zero envelopes and
         // cannot fail; an empty `Relay` is the same relay over an empty store.
         let relay = Relay::with_journal(document.clone(), appender).unwrap_or_else(|_| Relay::new(document.clone()));
-        Self::assemble(document, relay, state, current, store)
+        Self::assemble(document, relay, state, current, store, 0, None)
     }
 
     /// A relay that replays `journal` before it accepts anything new.
@@ -255,16 +322,27 @@ impl LiveRelay {
     /// authoritative drawing at the journal's head — [`LiveRelay::restore`] builds it from a
     /// checkpoint and the store — because the next command commits at the next version.
     pub fn with_journal(document: DocumentId, room: Room, journal: Arc<dyn Journal>) -> Result<Self, RestoreError> {
+        Self::with_journal_at(document, room, journal, 0, None)
+    }
+
+    /// The same restart, with `base` versions already covered by a snapshot the host kept.
+    fn with_journal_at(
+        document: DocumentId,
+        room: Room,
+        journal: Arc<dyn Journal>,
+        base: u64,
+        snapshot: Option<Snapshot>,
+    ) -> Result<Self, RestoreError> {
         let version = room.version();
         let state = Arc::new(Mutex::new(RoomState { room, acked: BTreeMap::new() }));
         let current = Arc::new(Mutex::new(None));
-        let appender = RoomJournal { room: Arc::clone(&state), current: Arc::clone(&current), store: Arc::clone(&journal) };
+        let appender = RoomJournal { room: Arc::clone(&state), current: Arc::clone(&current), store: Arc::clone(&journal), base };
         let appender: Arc<dyn Journal> = Arc::new(appender);
         let relay = Relay::with_journal(document.clone(), appender)?;
-        if relay.sequence().0 != version {
-            return Err(RestoreError::Version { journal: relay.sequence().0, room: version });
+        if base.saturating_add(relay.sequence().0) != version {
+            return Err(RestoreError::Version { journal: base.saturating_add(relay.sequence().0), room: version });
         }
-        Ok(Self::assemble(document, relay, state, current, journal))
+        Ok(Self::assemble(document, relay, state, current, journal, base, snapshot))
     }
 
     /// A relay restarted from a checkpoint and the store the host kept.
@@ -281,17 +359,29 @@ impl LiveRelay {
         journal: Arc<dyn Journal>,
     ) -> Result<Self, RestoreError> {
         let entries = journaled_entries(journal.as_ref())?;
+        let base = checkpoint.version;
+        let snapshot = checkpoint.clone();
         let room = Room::restore(checkpoint, &entries, executor).map_err(RestoreError::Replay)?;
-        Self::with_journal(document, room, journal)
+        Self::with_journal_at(document, room, journal, base, Some(snapshot))
     }
 
-    fn assemble(document: DocumentId, relay: Relay, room: Arc<Mutex<RoomState>>, current: Arc<Mutex<Option<Peer>>>, store: Arc<dyn Journal>) -> Self {
+    fn assemble(
+        document: DocumentId,
+        relay: Relay,
+        room: Arc<Mutex<RoomState>>,
+        current: Arc<Mutex<Option<Peer>>>,
+        store: Arc<dyn Journal>,
+        base: u64,
+        snapshot: Option<Snapshot>,
+    ) -> Self {
         LiveRelay {
             document,
             relay,
             room,
             current,
             store,
+            base,
+            snapshot,
             texts: Mutex::new(TextSurface { engine: RgaEngine, texts: BTreeMap::new() }),
             counters: Counters::shared(),
             ops: Mutex::new(()),
@@ -311,7 +401,48 @@ impl LiveRelay {
     /// The durable counter: the sequence of the last accepted command in the store. It is the
     /// room's version while the relay is healthy; a store that refused an append leaves it behind.
     pub fn sequence(&self) -> u64 {
-        self.relay.sequence().0
+        self.base.saturating_add(self.relay.sequence().0)
+    }
+
+    /// The drawing, its version and the durable sequence, as a host persists one snapshot.
+    ///
+    /// A host calls this on its compaction beat, serialises the drawing in its own format and
+    /// hands the bytes to its store beside the journal; nothing here reads a file format.
+    pub fn checkpoint(&self) -> Checkpoint {
+        // The sequence and the room move together under the ops lock: a command that commits
+        // while the host serialises the drawing is after the snapshot and stays in the tail.
+        let _ops = lock(&self.ops);
+        let sequence = self.sequence();
+        let state = lock(&self.room);
+        Checkpoint { version: state.room.version(), sequence, drawing: state.room.drawing().clone() }
+    }
+
+    /// What a joining peer needs when the journal no longer reaches the version it shows.
+    ///
+    /// `Ok` with `snapshot: None` is the ordinary case: the tail alone catches the peer up. A
+    /// snapshot is returned when the peer is behind the compacted floor; the host sends it and the
+    /// tail beside it, and the peer applies the snapshot and then the frames.
+    pub fn replay(&self, after: Sequence) -> Result<Replay, SessionError> {
+        let _ops = lock(&self.ops);
+        self.replay_locked(after)
+    }
+
+    fn replay_locked(&self, after: Sequence) -> Result<Replay, SessionError> {
+        let state = lock(&self.room);
+        if after.0 > state.room.version() {
+            return Err(SessionError::SequenceAhead);
+        }
+        if let Ok(tail) = state.tail(after) {
+            return Ok(Replay { snapshot: None, tail, sequence: Sequence(state.room.version()) });
+        }
+        // The room's journal starts after `after`. A snapshot is the only honest answer; the tail
+        // after it is whatever the journal still holds.
+        let snapshot = match &self.snapshot {
+            Some(checkpoint) if after.0 < checkpoint.version => checkpoint.clone(),
+            _ => state.room.snapshot(),
+        };
+        let tail = state.tail(Sequence(snapshot.version)).unwrap_or_default();
+        Ok(Replay { snapshot: Some(snapshot), tail, sequence: Sequence(state.room.version()) })
     }
 
     /// The version the authoritative drawing shows.
@@ -346,20 +477,36 @@ impl LiveRelay {
             Err(SessionError::Invalid(format!("this relay serves `{}`, not `{document}`", self.document)))
         }
     }
-}
 
-impl LiveSession for LiveRelay {
-    fn join(&self, document: &DocumentId, request: &JoinRequest) -> Result<Joined, SessionError> {
+    /// A join whose peer may be behind the compacted floor: the snapshot it needs and the join.
+    ///
+    /// The transport calls this instead of [`Session::join`] when it can send a snapshot first.
+    /// The snapshot is `None` for an ordinary join; the tail in both values is the same and must
+    /// be applied once.
+    pub fn join_with_snapshot(&self, document: &DocumentId, request: &JoinRequest) -> Result<(Option<Snapshot>, Joined), SessionError> {
         let _ops = lock(&self.ops);
         self.same_document(document)?;
+        let after = match &request.resume {
+            Join::Session(session) => lock(&self.room).acked.get(session).copied().unwrap_or(Sequence(0)),
+            Join::After(after) => *after,
+            Join::New => Sequence(0),
+        };
+        let replay = self.replay_locked(after)?;
+        let joined = self.join_locked(document, request, Some(replay.tail.clone()))?;
+        Ok((replay.snapshot, joined))
+    }
 
+    fn join_locked(&self, document: &DocumentId, request: &JoinRequest, tail: Option<Vec<LiveEntry>>) -> Result<Joined, SessionError> {
         // A resume keeps its session, its replica and its locks; what it missed is the tail after
         // the last version it was handed. The shared relay refuses a session it never minted.
         if let Join::Session(session) = &request.resume {
             let joined = self.relay.join(document, request)?;
             let mut state = lock(&self.room);
             let after = state.acked.get(session).copied().unwrap_or(Sequence(0));
-            let tail = state.tail(after)?;
+            let tail = match tail {
+                Some(tail) => tail,
+                None => state.tail(after)?,
+            };
             let sequence = Sequence(state.room.version());
             if !state.room.is_member(session.as_str(), WINDOW) {
                 state.room.join(Peer::new(session.as_str(), WINDOW, adapter_role(joined.peer.role)));
@@ -384,7 +531,10 @@ impl LiveSession for LiveRelay {
             Join::After(after) => *after,
             _ => Sequence(0),
         };
-        let tail = lock(&self.room).tail(after)?;
+        let tail = match tail {
+            Some(tail) => tail,
+            None => lock(&self.room).tail(after)?,
+        };
         // The shared counter is internal here; a fresh session is always its `Join::New`.
         let fresh = JoinRequest { display: request.display.clone(), role: request.role, resume: Join::New };
         let joined = self.relay.join(document, &fresh)?;
@@ -403,6 +553,14 @@ impl LiveSession for LiveRelay {
             tail,
             locks: joined.locks,
         })
+    }
+}
+
+impl LiveSession for LiveRelay {
+    fn join(&self, document: &DocumentId, request: &JoinRequest) -> Result<Joined, SessionError> {
+        let _ops = lock(&self.ops);
+        self.same_document(document)?;
+        self.join_locked(document, request, None)
     }
 
     fn acquire(&self, document: &DocumentId, session: &SessionId, scope: &Scope, ttl_ms: u64) -> Result<Lock, SessionError> {

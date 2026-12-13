@@ -54,6 +54,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod compaction;
 mod endpoint;
 mod journal;
 mod live;
@@ -65,16 +66,17 @@ mod store;
 mod tls;
 mod window;
 
+pub use compaction::{compact, retain};
 pub use endpoint::{
     CONTRACT_VERSION, Cabinet, DEFAULT_MAX_CONNECTIONS, Health, JoinToken, Limits, Listener, MAX_HEAD, Method, Request, RequestError, Response,
     TokenRefusal, Version, route, serve_one,
 };
 pub use journal::{DEFAULT_JOURNAL, Entry, Journal, ReplayError};
-pub use live::{FrameError, LiveRelay, RestoreError, adapter_role, changes_in_tail, changes_of, contract_role};
+pub use live::{Checkpoint, FrameError, LiveRelay, Replay, RestoreError, adapter_role, changes_in_tail, changes_of, contract_role};
 pub use metrics::{Counters, MAX_FRAME_BYTES, Metrics, PeerGuard};
 pub use net::{Endpoint, Net, PresenceEvent};
 pub use room::{Answer, Executor, Peer, Refusal, RefusalReason, Room, Snapshot};
-pub use store::{FileJournal, STORE_MAGIC, STORE_RECORD_LIMIT, StoreError};
+pub use store::{Compacted, FileJournal, Retention, SNAPSHOT_MAGIC, STORE_MAGIC, STORE_RECORD_LIMIT, StoreError, StoredSnapshot};
 #[cfg(not(target_arch = "wasm32"))]
 pub use tls::{TlsError, TlsListener, server_config};
 pub use window::{DEFAULT_RETRY_WINDOW, RetryWindow};

@@ -366,4 +366,5 @@ fn a_checkpoint_is_written_outside_the_room_lock() {
 mod journal;
 mod live;
 mod metrics;
+mod snapshot;
 mod store;
