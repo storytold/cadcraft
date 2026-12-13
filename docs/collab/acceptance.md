@@ -2,10 +2,12 @@
 
 - Дата: 2026-12-13.
 - Кодовая голова: `a8e414f6` (инкремент 35 — курсор и выделение в presence);
-  truth `collab/integration` и голова `feat/collab-adapter-cadcraft` — docs-коммит
-  поверх кода. PR #3937 `OPEN`, `MERGEABLE`, база `main`.
-- Гейт: `cargo xtask ci` на `agents` — 8/8 на `a8e414f6` (STATUS §5.42):
-  fmt, clippy, test, collab, i18n, assets, layers, wasm.
+  docs поверх кода — `b208795f` и этот коммит. Truth `collab/integration` и
+  голова `feat/collab-adapter-cadcraft` совпадают. PR #3937 `OPEN`,
+  `MERGEABLE`, база `main`.
+- Гейт: `cargo xtask ci` на `agents` (env гейта, STATUS §5.42–§5.45) — 8/8 на
+  `a8e414f6`: fmt, clippy, test, collab, i18n, assets, layers, wasm. Docs-коммиты
+  поверх кода собственного прогона не требуют.
 - Обозначения: ✅ — критерий закрыт и есть исполняемое доказательство;
   ◐ — закрыт частично, дыра записана и назначен следующий инкремент.
 
@@ -14,7 +16,7 @@
 | # | Критерий (TASK.md:112–122) | Итог | Главное доказательство |
 |---|---|---|---|
 | 1 | Два и более клиента одновременно редактируют один чертёж | ✅ | `collab-client/tests/it/live.rs::two_clients_converge_through_the_contract`; `collab-server/tests/it/main.rs::two_sessions_converge_through_one_room` |
-| 2 | Курсоры/выделения/участники видны | ◐ | участники — `ui-egui/src/collab.rs` (окно Participants); курсор не публикуется, выделения нет — см. §2 |
+| 2 | Курсоры/выделения/участники видны | ✅ | участники — `ui-egui/src/collab.rs` (окно Participants); курсор — `CanvasState::pointer` → `Collab::publish_place`, выделение — `Session::selection()` → `publish_selection`, чужие — `canvas.rs::paint_peers`; тесты §2 |
 | 3 | Сущности, слои и блоки сходятся без потерь | ✅ | `crates/collab/src/tests.rs`, `collab-client/tests/it/room.rs`, `collab-server/tests/it/big.rs` (12 000 линий) |
 | 4 | Reconnect работает | ✅ | `collab-client/tests/it/main.rs::a_closed_link_keeps_the_outbox_and_a_reconnect_resends_it_in_order`; `room.rs::a_reconnect_resumes_the_session_and_keeps_the_lock` |
 | 5 | Undo/redo на пользователя | ✅ | `collab-client/src/history.rs`; `room.rs::a_peers_change_does_not_take_away_this_participants_undo`, `undo_survives_a_reconnect`, `redo_brings_a_step_again_and_a_new_change_clears_it`, `undo_of_a_new_layer_is_not_recorded_as_a_new_step`; одиночный undo — `engine/tests/undo_control.rs` |
@@ -189,7 +191,7 @@
 - RFC-0020 「Live collaboration」 смержен в `storytold/craft-contrib`
   2026-11-13; ADR 0001–0010 — в `../.craft/bus/decisions/`.
 - Локально: `docs/collab/adapters.md` — инвентарь шести поверхностей и
-  инкрементов; `docs/collab/STATUS.md` §5.1–§5.43 — состояние и замеры; этот
+  инкрементов; `docs/collab/STATUS.md` §5.1–§5.46 — состояние и замеры; этот
   файл — трассировка приёмки.
 - Тесты на голове: `collab` 73 unit; `collab-server` 54 integration;
   `collab-client` 66 integration; `collab-commit` 2 integration + unit;
@@ -214,13 +216,20 @@
 - Истина — `collab/integration` в форке `copoka/cadcraft` (ADR-0027 §3); мерж
   мейнтейнером — внешнее действие, не на критическом пути, PR держится «под клик».
 
-## Дыра и следующий инкремент
+## Следующий инкремент
 
-### Инкремент 35 — курсоры и выделения
+Критериев ◐ не осталось. Ближайший выполнимый шаг по RFC-0020 — **инкремент
+36: предупреждения до версии**.
 
-- Публиковать курсор с канвы (`Some([x, y])`) вместо `None` в
-  `CadApp::live_tick`; обновлять не чаще presence-такта.
-- Добавить в `Place` выделение (пространство + handles или рамка) и рисовать
-  курсор/выделение участника на канве, а не только строкой в окне Participants.
-- Тесты: два клиента видят курсор и выделение друг друга; выделение исчезает по
-  leave/TTL; viewer тоже видит, но не пишет; выделение не двигает версию.
+- `CommitPlan` уже несёт `not_saved` и `unsupported` (ADR-0009), но
+  `cabinet::Publication` отдаёт хосту только байты, `version` и
+  `expected_version`: список потерь и неподмоделированных записей до кабинета
+  не доходит, аудит (§7, ADR-0009) их не видит.
+- Сделать: поля `not_saved`/`unsupported` в `Publication` (и в ответе `Answer`
+  там, где хост возвращает отказ), чтобы кабинет записал оба списка в аудит и
+  показал пользователю до публикации версии; тест — публикация с
+  `ACAD_PROXY_ENTITY` несёт те же счётчики, что и `CommitPlan::warning`.
+- Это по-прежнему не блокирует `may_publish` и не меняет байты файла.
+
+Вне инкремента: переезд пинов на `storytold/craft-libs` после мержа
+#8139/#8201/#345; `loss_on_save` ждёт `workflow` scope.

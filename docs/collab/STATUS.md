@@ -1267,3 +1267,24 @@
   у которого есть `workflow` scope; пункт `fork-workflow-scope-cadcraft`.
 - Truth `collab/integration` `17dc9835` и пин `83724dbd` не тронуты; #3937 —
   этот docs-коммит, MERGEABLE.
+
+## 5.46 — 2026-12-13 — сводка приёмки сведена с §2; truth догнала docs-хвост
+
+- `docs/collab/acceptance.md`: строка сводки 2 (критерий «курсоры, выделения,
+  участники») ◐ → ✅ с доказательством — `CanvasState::pointer` →
+  `Collab::publish_place`, `Session::selection()` → `publish_selection`,
+  `canvas.rs::paint_peers`, §2 самого файла (инкремент 35, §5.42); дыра из
+  ревью chair `cadcraft-acceptance-summary-stale-20261213` закрыта.
+- Шапка файла: docs-голова названа явно (`b208795f` + эта правка), truth
+  `collab/integration` и голова #3937 совпадают; гейт — 8/8 на кодовой голове
+  `a8e414f6` (env гейта, §5.42–§5.45). §10: `STATUS` §5.1–§5.46.
+- Раздел «Дыра и следующий инкремент» стал «Следующий инкремент»: назван
+  **инкремент 36** — `not_saved`/`unsupported` из `CommitPlan` в
+  `cabinet::Publication` (и в отказ `Answer`), чтобы кабинет писал оба списка
+  в аудит и показывал пользователю до публикации версии (ADR-0009);
+  `may_publish` и байты файла не меняются.
+- Ветки: `feat/collab-adapter-cadcraft` и truth `collab/integration` несут
+  один docs-хвост (`b208795f` + этот коммит) и запушены в форк; #3937/#4091/
+  #3935 `MERGEABLE`; пин `83724dbd`, `Cargo.lock` и `.github` не тронуты;
+  `origin/main` `8273ef22`, behind 0.
+- Код не менялся — отдельного полного прогона docs-коммит не требует.
