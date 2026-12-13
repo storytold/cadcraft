@@ -1201,9 +1201,10 @@
 3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25 и
    §5.30, серверная половина — §5.31.
-4. `loss_on_save` в `engine` — патч `9e1131d7` от `47d9d01f` готов и
-   загейчен, PR ждёт `workflow` scope (`fork-workflow-scope-cadcraft`);
-   каскад `RENAME` — PR #4091 ждёт review.
+4. `loss_on_save` в `engine` — `9e1131d7` сведён в truth merge-коммитом
+   `ca1523e6` (гейт 8/8, §5.48), пуш в форк и #3937 (`2d1d69b8`) сделаны;
+   `workflow` scope остаётся только для ребейза #3935. Каскад `RENAME` —
+   PR #4091 (`ce34cd1c`) ждёт review.
 5. Дрейф `main`: `47d9d01f` сведён (§5.16), `3a0d1da2` — §5.20, `8273ef22` —
    §5.21; полный rebase возможен (deploy key), но не обязателен, пока
    `merge-tree` даёт 0 конфликтов; `MERGEABLE` проверяется после каждого пуша.
