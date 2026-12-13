@@ -993,9 +993,11 @@
   компакция оставляет хвост и ни одной принятой команды; рестарт из TTL-усечённого
   стора даёт ту же версию и чертёж; байтовый лимит запускает компакцию. Пакет — 50
   интеграционных + 3 доктеста, clippy `--all-targets -- -D warnings` чист.
-- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`): `cargo
-  xtask ci` на голове инкремента — ожидается 8/8. Пин `269f4327`, `.github` и
-  `Cargo.lock` не менялись.
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на кодовой
+  голове `d25dbee6` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+  Пин `269f4327`, `.github` и `Cargo.lock` не менялись.
 
 ## Next session
 

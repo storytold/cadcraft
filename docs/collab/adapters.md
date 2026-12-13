@@ -828,6 +828,31 @@ commit-байты комнаты открывает стороннее прил�
    Пакет — 46 интеграционных + 3 доктеста; clippy чист, fmt чист. `.github`,
    пин `269f4327` и `Cargo.lock` не менялись.
 
+**Тридцать первый (2026-12-13, в том же PR #3937).** Снапшот комнаты и
+компакция журнала (TASK §7):
+
+1. `crates/collab-server/src/store.rs`: `StoredSnapshot` (`CADCSNP1`: версия,
+   durable sequence, байты формата хоста) — sidecar рядом с журналом;
+   `FileJournal::{write_snapshot, read_snapshot, compact}`. `compact` декодирует
+   конверты, дропает записи ≤ версии снапшота, требует первый оставшийся
+   sequence = version+1 (`SnapshotGap`), пишет временный файл, `fsync` и
+   `rename`; рваный/чужой журнал — прежние `TornTail`/`Changed`.
+2. `Retention { max_bytes, max_versions }` — байтовый потолок и TTL в версиях;
+   `compaction::{compact, retain}` берут `LiveRelay::checkpoint()` (чертёж +
+   версия + durable seq), пишут снапшот и усекают журнал; `retain` срабатывает
+   только при превышении.
+3. `LiveRelay`: `checkpoint`, `replay(after)`, `join_with_snapshot`; `RoomJournal`
+   нумерует общий релей от 1 на `base` снапшота и пишет абсолютный sequence;
+   `restore` поднимает комнату из снапшота и хвоста; `sequence()` — base +
+   durable tail. Клиент позади compacted floor получает снапшот и хвост фреймов;
+   обычный `join` остаётся отказом «возьми снапшот».
+4. Метрики: `cadcraft_relay_compactions_total`, `cadcraft_relay_journal_versions`.
+   Тесты `tests/it/snapshot.rs` (4): join снапшот+хвост = полный журнал;
+   компакция сохраняет хвост; рестарт из TTL-усечённого стора даёт ту же
+   версию; байтовый лимит запускает компакцию. Пакет — 50 интеграционных + 3
+   доктеста; clippy и fmt чисты. `.github`, пин `269f4327` и `Cargo.lock` не
+   менялись.
+
 **Вне инкремента.** Бамп `craft-ui` до presence-бара, замена пина #716.
 
 **Дальше.** Пины переезжают на `storytold/craft-libs` после мержа
