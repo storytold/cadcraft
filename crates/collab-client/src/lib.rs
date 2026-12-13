@@ -54,6 +54,8 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+#[cfg(not(target_arch = "wasm32"))]
+mod cabinet;
 mod driver;
 mod live;
 mod presence;
@@ -63,6 +65,8 @@ mod snapshot;
 mod text;
 mod transport;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use cabinet::{ANSWER_LIMIT, Cabinet, CabinetError, JOIN_TOKEN_WAIT, JoinTicket, now_ms};
 pub use cadcraft_collab::{Change, CollabError};
 pub use driver::{Driver, DriverError, Event, Status};
 pub use live::{

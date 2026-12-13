@@ -1,3 +1,4 @@
+mod cabinet;
 mod live;
 mod room;
 mod transport;

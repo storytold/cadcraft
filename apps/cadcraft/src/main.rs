@@ -105,9 +105,13 @@ impl App {
     fn pump_live(&mut self) {
         if !self.live_started {
             self.live_started = true;
-            if let Some(config) = live::config_from_env() {
-                self.live = Some(config);
-                self.open_live();
+            match live::config_from_env() {
+                Ok(Some(config)) => {
+                    self.live = Some(config);
+                    self.open_live();
+                }
+                Ok(None) => {}
+                Err(error) => self.cad.set_status(format!("Shared session: {error}")),
             }
         }
         if self.live.is_none() {
