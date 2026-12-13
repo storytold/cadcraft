@@ -11,7 +11,7 @@
 #   * `CRAFT_FONTS_DIR` embeds the fonts from storytold/craft-fonts (the `craft-fonts` flake input, pinned to
 #     the revision the release workflow uses); without it everything builds and runs, but some
 #     scripts (e.g. Japanese, Chinese) have no glyphs;
-#   * `doCheck` is off: the test suite needs corpora and a GPU the Nix sandbox cannot provide
+#   * `doCheck` is off: the UI crate's gpu_* tests need a wgpu adapter the Nix sandbox lacks
 #     (`cargo xtask ci` is the gate). `pkgs.cadcraft.overrideAttrs { doCheck = true; }` runs it.
 #
 # Everything in the product is pure Rust, so this needs no build system beyond cargo plus the
@@ -121,6 +121,14 @@ rustPlatform.buildRustPackage {
     "cadcraft-cli"
   ];
 
+  # For `overrideAttrs { doCheck = true; }`: every crate but the UI, whose gpu_* tests render through a
+  # wgpu adapter (tests/gpu_viewport_stencil.rs reads pixels back) and panic without one.
+  cargoTestFlags = [
+    "--workspace"
+    "--exclude"
+    "cadcraft-ui-egui"
+  ];
+
   doCheck = false;
 
   strictDeps = true;
@@ -156,6 +164,7 @@ rustPlatform.buildRustPackage {
     # Desktop integration: byte-for-byte the files the .deb/.rpm/.AppImage install.
     install -Dm644 packaging/linux/${appId}.desktop $out/share/applications/${appId}.desktop
     install -Dm644 packaging/linux/${appId}.mime.xml $out/share/mime/packages/${appId}.xml
+    mkdir -p $out/share/icons
     cp -r assets/app-icon/hicolor $out/share/icons/
     install -d $out/share/metainfo
     substitute packaging/linux/${appId}.metainfo.xml.in \
@@ -200,10 +209,13 @@ rustPlatform.buildRustPackage {
       It ships with cadcraft-cli, a headless converter, command runner and MCP server for AI agents.
     '';
     homepage = "https://getartcraft.com/apps/cadcraft";
-    license = with lib.licenses; [
-      mit
-      asl20
-    ];
+    license =
+      with lib.licenses;
+      [
+        mit
+        asl20
+      ]
+      ++ lib.optional (craft-fonts != null) ofl;
     sourceProvenance = with lib.sourceTypes; [ fromSource ];
     platforms = lib.platforms.linux ++ lib.platforms.darwin;
     # `nix run` and the desktop entry both start the GUI.
