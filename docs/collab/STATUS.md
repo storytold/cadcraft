@@ -1159,10 +1159,12 @@
   §3 11/11, команды и результат гейта, чек-лист `../PR-CHECKLIST.md`,
   совместимость и ограничения. Заголовок —
   `feat(collab): realtime collaborative editing for drawings`.
-- Сверка с `../PR-CHECKLIST.md`: 131 коммит вне `origin/main`; каждый
+- Сверка с `../PR-CHECKLIST.md`: 133 коммита вне `origin/main`; каждый
   инкремент — свои коммиты, код и docs раздельно; крупнейший коммит — 1500
   строк (инкремент 1), крупнейший инкремент по коду — 1457 (§5.22), остальные
-  ≤1500; ни один коммит ветки не меняет `.github`; `Cargo.lock` несёт только
+  ≤1500; ни один не-merge коммит ветки не меняет `.github` (workflow-набор —
+  из `1ed59388`, merge `7f961118` сохранил его при вливании `main`);
+  `Cargo.lock` несёт только
   объявленные зависимости (`craft-live`/`craft-crdt`/`craft-live-relay` на
   пине `269f4327`), пин не двигался.
 - `TASK.md` §3 — 11/11: `docs/collab/acceptance.md` (голова `a8e414f6`, гейт
@@ -1178,8 +1180,7 @@
   `workflow` scope, пункт `fork-workflow-scope-cadcraft`), а не изменение
   ветки; записано в теле PR и §11 `acceptance.md`. `merge-tree` с
   `origin/main` — 0 конфликтов.
-- #3937/#4091/#3935 — `MERGEABLE`; truth `collab/integration` = `916432c8`,
-  голова PR — docs-коммит поверх `a8e414f6`.
+- #3937/#4091/#3935 — `MERGEABLE`; truth `collab/integration` = `916432c8`, голова PR — docs поверх `a8e414f6`.
 
 ## Next session
 

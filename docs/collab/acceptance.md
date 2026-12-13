@@ -204,7 +204,8 @@
   заголовок «feat(collab): realtime collaborative editing for drawings»; тело
   сверено с `../PR-CHECKLIST.md` (35 инкрементов, гейт, чек-лист).
 - Файловый список PR показывает 5 удалённых и 3 изменённых workflow `main`:
-  ни один коммит ветки `.github` не трогает, это артефакт базы `1ed59388`
+  ни один не-merge коммит ветки `.github` не трогает, набор workflow — из базы
+  `1ed59388` (merge `7f961118` сохранил его); это артефакт базы
   (форк не пушит `.github/workflows` без `workflow` scope, пункт
   `fork-workflow-scope-cadcraft`). `merge-tree` с `origin/main` — 0
   конфликтов.
