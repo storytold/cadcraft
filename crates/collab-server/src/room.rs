@@ -92,6 +92,9 @@ pub struct Answer {
 pub const MAX_ENTITIES_PER_OPERATION: usize = 100_000;
 
 /// What one room admits, beyond the protocol itself.
+///
+/// The cap is checked after the executor returns, and the room then restores its own drawing; an
+/// executor that keeps side effects of its own must not carry them past a refusal.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RoomLimits {
     /// The most entities one command may create, replace or delete.
