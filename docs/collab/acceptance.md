@@ -37,24 +37,41 @@
 - Одновременность записи сериализована scope-lock'ом `drawing`; это ограничение
   движка (нет operation-level scope), а не отсутствие второго клиента.
 
-## 2. Курсоры/выделения/участники видны — ◐
+## 2. Курсоры/выделения/участники видны — ✅
 
-Закрыто: участники видны в окне `Participants` (`crates/ui-egui/src/collab.rs`,
-строки 555–585): имя, роль, пространство, слой и, если пришёл, курсор.
-Presence — latest-wins, TTL 30 с: `collab-server/tests/it/main.rs::the_host_stamps_actor_window_and_role_on_presence`,
-`presence_is_fanned_out_to_the_other_windows`; `collab-client/tests/it/room.rs::presence_travels_between_rooms`,
-`live.rs::presence_is_latest_wins_and_leaves_the_session_alone`.
+- Участники — окно `Participants` (`crates/ui-egui/src/collab.rs`): имя, роль,
+  пространство, слой и, если пришёл, курсор. Presence — latest-wins per window,
+  TTL 30 с; релей отдаёт последнее значение на вид.
+- Курсор — `CanvasState::pointer` (мировая точка под указателем, model space или
+  лист) → `CadApp::live_tick` → `Collab::publish_place` (presence-такт 200 мс,
+  покоящийся указатель не шлётся) → `LiveRoom::announce_place`, контрактный вид
+  `cursor` с `Place { space, layer, cursor }`.
+- Выделение — `Session::selection()` → `Collab::publish_selection` →
+  `LiveRoom::announce_selection`, контрактный вид `selection` с
+  `Selection { space, handles }` (handles таблицы чертежа, ADR 0002); набор
+  сортируется и уникализуется, поэтому тот же набор — те же байты и повтор не
+  идёт в сеть.
+- Канва — `crates/ui-egui/src/canvas.rs::paint_peers`: кольцо с именем в цвете
+  участника и пунктирная подсветка его handles, только в опубликованной
+  вкладке; в активном MSPACE подсветка пропускается (там модель рисуется из
+  своего списка), курсор рисуется.
+- Выход — `LiveRoom::leave` (из `Collab::stop` и `CadApp::shutdown_shared_session`
+  в `on_exit` приложения) снимает место и выделение в релее.
+- Чужая правка выделение не сбрасывает: `DocState::adopt_live` оставляет
+  handles, пережившие change set.
+- Viewer видит presence и публикует своё место, но не пишет: релейный отказ и
+  клиентский гейт те же, что в п.5.
+- Одиночный режим: без сессии (feature `collab` выключен по умолчанию, или нет
+  `CADCRAFT_LIVE_*`) `participants` пуст и канва не рисует ничего.
+- Исправлена дыра §5.40: `Place` больше не живёт в `ui-egui`; кодировка,
+  декодировка и сводка видов — в `collab-client` (`presence.rs`), поэтому два
+  клиента проверяются без UI.
 
-Дыра:
-
-- `CadApp::live_tick` всегда публикует `publish_place(&space, &layer, None)`
-  (`crates/ui-egui/src/lib.rs:1439`), поэтому координата курсора с канвы в
-  presence не попадает; окно показывает только вкладку и слой.
-- `Place` (`crates/ui-egui/src/collab.rs:156–163`) не несёт выделения, и
-  отдельного presence-канала для него нет. На канве курсоры/выделения не
-  рисуются.
-
-Следующий инкремент 35 (ниже).
+Тесты: `collab-client/tests/it/room.rs::a_peer_sees_the_cursor_and_selection_and_a_leave_takes_them`,
+`::a_viewer_publishes_presence_and_feeds_nothing`; unit `presence.rs::both_kinds_make_one_row_and_a_selection_alone_is_a_peer`,
+`::a_selection_encodes_in_table_order`; `ui-egui/canvas/tests.rs::a_peer_cursor_and_selection_are_painted_on_the_canvas`,
+`::a_peer_is_painted_only_in_the_space_it_published`;
+`engine/doc_state.rs::adopt_live_replaces_the_drawing_and_drops_the_old_history`.
 
 ## 3. Сущности, слои и блоки сходятся без потерь — ✅
 

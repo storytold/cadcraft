@@ -1122,20 +1122,51 @@
   Пин `269f4327`, `.github` и `Cargo.lock` не менялись; #3937 — head ветки
   (docs поверх `d9c9ebb1`), MERGEABLE.
 
+## 5.42 — 2026-12-13 — курсор и выделение в presence (инкремент 35)
+
+- `collab-client/src/presence.rs`: `Place { space, layer, cursor }` и
+  `Selection { space, handles }` — нагрузка контрактных видов
+  `cursor`/`selection`; `place_payload`/`selection_payload` (handles сортируются
+  и уникализуются: тот же набор — те же байты); `participants()` сводит виды в
+  строку на окно (место поверх выделения, неизвестный вид пропускается);
+  `Participant.selection: Vec<Handle>`.
+- `LiveRoom::announce_place`/`announce_selection` поверх `announce` (дедуп по
+  виду и байтам); `leave` чистит присутствие и последние значения;
+  `RoomError::Presence` — ошибка кодирования.
+- `ui-egui` (feature `collab`): `CanvasState.pointer` — мировая точка под
+  указателем; `live_tick` публикует курсор и `Session::selection()`;
+  `Collab::publish_place` держит такт 200 мс и не шлёт покоящийся указатель,
+  `publish_selection` — новый вид. `canvas::paint_peers` рисует кольцо с именем
+  и пунктирную подсветку handles в цвете участника только в его вкладке (в
+  MSPACE подсветка пропускается); `Collab::stop` и
+  `CadApp::shutdown_shared_session` (из `on_exit`) отправляют leave, так что
+  выход убирает курсор и выделение у пиров.
+- `DocState::adopt_live` сохраняет пережившее выделение (тест adopt расширен).
+  Тесты: `collab-client` +2 интеграционных и +2 unit; `ui-egui` +2.
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на голове
+  `a8e414f6` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+  Первый прогон упал на тайминговом `cadcraft-doc tests::layout_lookups…` под
+  нагрузкой; изолированно и повторно — зелёный. Пин `269f4327`, `.github` и
+  `Cargo.lock` не менялись; #3937 MERGEABLE; `TASK.md` §3 — 11/11,
+  `acceptance.md` §2 — ✅.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Инкременты 18–33 сданы (§5.23–§5.39): registry движка, каскады удаления,
+2. Инкременты 18–35 сданы (§5.23–§5.42): registry движка, каскады удаления,
    join по истории, поверхность `Texts`, её UI-редактор, чанкованный join
    большого чертежа, открытие commit-байт в LibreOffice Draw, `Texts` на общем
    `craft-crdt`, серверная половина `LiveRelay` на общем `craft-live-relay`,
    журнал релея у хоста, постоянный стор (`FileJournal`), endpoint кабинета с
    TLS-терминацией, его клиентская половина с идентичностью по тикету,
    метрики/лимиты релея, снапшот+компакция журнала, видимая область с лимитом
-   операции, предупреждение о неподдерживаемых сущностях и per-user undo
-   (§5.41). Дальше — инкремент 35 (`acceptance.md`: курсор/выделение в
-   presence), затем переезд пинов после мержа #8139/#8201/#345.
+   операции, предупреждение о неподдерживаемых сущностях, per-user undo,
+   курсор и выделение в presence (§5.42). Приёмка 2026-12-13 — 11/11 критериев
+   `TASK.md`. Дальше — переезд пинов на `storytold/craft-libs` после мержа
+   #8139/#8201/#345 и новые инкременты из очереди и `acceptance.md`.
 3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25 и
    §5.30, серверная половина — §5.31.

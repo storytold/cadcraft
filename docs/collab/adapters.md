@@ -948,6 +948,35 @@ commit-байты комнаты открывает стороннее прил�
    clippy `--all-targets -- -D warnings` и fmt чисты. `.github`, пин `269f4327`
    и `Cargo.lock` не менялись.
 
+**Тридцать пятый (2026-12-13, в том же PR #3937).** Курсор и выделение в
+presence:
+
+1. `crates/collab-client/src/presence.rs`: `Place` (вкладка, слой, `cursor` в
+   мировых координатах) и `Selection` (вкладка + handles таблицы чертежа) —
+   полезная нагрузка контрактных видов `cursor`/`selection`;
+   `place_payload`/`selection_payload` (handles сортируются и уникализуются, так
+   что тот же набор — те же байты, и повтор не идёт в сеть); `participants()`
+   сводит виды в строку на окно (выделение декодируется первым, место — вторым,
+   чтобы вкладка и слой были от курсора; неизвестный вид пропускается).
+   `Participant.selection: Vec<Handle>`.
+2. `LiveRoom`: `announce_place`/`announce_selection` поверх существующего
+   `announce` (дедуп по виду и байтам), `leave` чистит и присутствие, и
+   последние значения. `RoomError::Presence` — ошибка кодирования.
+3. `ui-egui` (feature `collab`): `CadApp::live_tick` публикует курсор с канвы
+   (`CanvasState.pointer` — мировая точка под указателем) и выделение
+   `Session::selection()`; `Collab::publish_place` держит presence-такт 200 мс и
+   не шлёт покоящийся указатель, `publish_selection` — новый вид.
+   `paint_peers` рисует кольцо с именем и пунктирную подсветку чужих handles в
+   цвете участника, только в его вкладке; в MSPACE подсветка пропускается.
+   `Collab::stop` и `CadApp::shutdown_shared_session` (вызов в `on_exit`)
+   отправляют leave, чтобы выход убрал курсор у пиров.
+4. `DocState::adopt_live` сохраняет выделение по handle, если объект пережил
+   чужую правку (раньше чистил всё). Тесты: `collab-client` +2 (курсор и
+   выделение у второго, leave убирает, viewer публикует presence и не пишет),
+   unit +2 (сводка видов, стабильная кодировка); `engine` +0 (тест adopt
+   расширен); `ui-egui` +2 (канва рисует имя/кольцо/подсветку, чужая вкладка не
+   рисуется). `.github`, пин `269f4327` и `Cargo.lock` не менялись.
+
 **Вне инкремента.** Бамп `craft-ui` до presence-бара, замена пина #716.
 
 **Дальше.** Пины переезжают на `storytold/craft-libs` после мержа
