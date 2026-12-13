@@ -447,6 +447,25 @@ pub fn saved_plot(page: &PageSetup) -> SavedPlot {
     SavedPlot { window, fit, scale, center: page.center }
 }
 
+/// The area a placed plot shows, in paper units: the printable area, cut to the plot window when
+/// there is one (`window`, then the mapping `p' = (p - from) * s + to`). A window plot is clipped
+/// to the window, so what lies outside it never reaches the sheet even when the window's shape
+/// leaves paper to spare (#3087). A window placed off the printable area gives an empty area.
+/// The PDF plot, the PNG plot and the preview all take their clip from here.
+pub fn plot_area(printable: &Bounds2, window: Option<(&Bounds2, Vec2, f64, Vec2)>) -> Bounds2 {
+    let Some((w, from, s, to)) = window else { return *printable };
+    let (a, b) = ((w.min - from) * s + to, (w.max - from) * s + to);
+    let min = a.min(b).max(printable.min);
+    let max = a.max(b).min(printable.max);
+    // Not finite: an empty area at the printable corner.
+    if !(min.is_finite() && max.is_finite()) {
+        return Bounds2 { min: printable.min, max: printable.min };
+    }
+    // No overlap: `max` falls below `min` on an axis; raised to `min`, it leaves an empty area
+    // there. Either way nothing is drawn.
+    Bounds2 { min, max: max.max(min) }
+}
+
 #[cfg(test)]
 mod wide_name_tests {
     use super::*;
