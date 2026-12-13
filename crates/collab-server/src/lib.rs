@@ -58,7 +58,7 @@ mod room;
 mod window;
 
 pub use journal::{DEFAULT_JOURNAL, Entry, Journal, ReplayError};
-pub use live::{FrameError, LiveRelay, adapter_role, changes_in_tail, changes_of, contract_role};
+pub use live::{FrameError, LiveRelay, RestoreError, adapter_role, changes_in_tail, changes_of, contract_role};
 pub use net::{Endpoint, Net, PresenceEvent};
 pub use room::{Answer, Executor, Peer, Refusal, RefusalReason, Room, Snapshot};
 pub use window::{DEFAULT_RETRY_WINDOW, RetryWindow};

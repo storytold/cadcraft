@@ -33,6 +33,14 @@
 //! is logical; the host advances it with [`LiveRelay::advance_ms`] on the same beat it publishes
 //! presence on.
 //!
+//! The journal belongs to the host: [`LiveRelay::with_journal`] replays the store a deployment
+//! kept and [`LiveRelay::journal`] hands it back, so the adapter never keeps a second copy of it.
+//! What the store holds at each sequence is the change set the room committed there, so
+//! [`LiveRelay::restore`] rebuilds the room from a checkpoint and the frames after it without
+//! running a command a second time. A store that refuses an append refuses the command and leaves
+//! the shared counter where it was: the executor already ran, so the host restarts the process
+//! from the store instead of continuing on a drawing that is ahead of it.
+//!
 //! The wire, the socket, TLS, authentication and the cabinet endpoint stay on the host's side:
 //! this type runs behind them, over the same room the in-process network uses.
 
@@ -45,10 +53,10 @@ use craft_live::{
     Body, DocumentId, Entry as LiveEntry, Frame, Join, JoinRequest, Joined, Lock, PeerPresence, Presence as LivePresence, PresenceError, RgaEngine,
     Scope, Sequence, Session as LiveSession, SessionError, SessionId, TextEngine, TextError, TextId, TextOp, TextState, Texts,
 };
-use craft_live_relay::{Envelope, Journal, Relay};
+use craft_live_relay::{Envelope, Journal, MemoryJournal, Relay, RelayError};
 
-use crate::journal::ReplayError;
-use crate::room::{Peer, RefusalReason, Room};
+use crate::journal::{Entry, ReplayError};
+use crate::room::{Executor, Peer, RefusalReason, Room, Snapshot};
 
 /// The room window every contract session is admitted under: one relay link per session, so the
 /// session id is the actor and the window is this constant.
@@ -85,23 +93,26 @@ impl RoomState {
     }
 }
 
-/// The journal the shared relay appends every accepted operation to.
+/// The journal the shared relay appends every accepted operation to, over the host's store.
 ///
 /// A command is run on the room here, under the same lock the shared relay holds while it reserves
-/// the sequence, and what is kept for a restart is the change set it produced at that sequence. A
-/// refused command returns an error, so the shared relay does not advance its counter; the room's
-/// executor contract leaves the drawing as it found it.
+/// the sequence, and what is written to the host's store is the change set it produced at that
+/// sequence. A refused command returns an error, so the shared relay does not advance its counter;
+/// the room's executor contract leaves the drawing as it found it. A store that refuses the write
+/// does the same, but the command it was asked to keep has already run: the room is then ahead of
+/// the durable point and the host restarts from the store.
 struct RoomJournal {
     room: Arc<Mutex<RoomState>>,
     /// The session whose command is being journaled right now. Contract calls are serialized, so
     /// one slot is enough to carry the peer the room needs into the append.
     current: Arc<Mutex<Option<Peer>>>,
-    entries: Mutex<Vec<Vec<u8>>>,
+    /// The durable store the host owns. Nothing is kept here beside it.
+    store: Arc<dyn Journal>,
 }
 
 impl Journal for RoomJournal {
     fn read_all(&self) -> Result<Vec<Vec<u8>>, String> {
-        Ok(lock(&self.entries).clone())
+        self.store.read_all()
     }
 
     fn append(&self, bytes: &[u8]) -> Result<(), String> {
@@ -126,9 +137,65 @@ impl Journal for RoomJournal {
             Body::Crdt { .. } => return Err("the text surface is not a sequenced body".to_owned()),
         };
         let stored = Envelope::new(envelope.sequence, body).encode().map_err(|error| error.to_string())?;
-        lock(&self.entries).push(stored);
-        Ok(())
+        self.store.append(&stored)
     }
+}
+
+/// Why a relay could not come back from its journal.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RestoreError {
+    /// The store is not a contiguous relay journal from sequence one.
+    Store(RelayError),
+    /// The room is not at the version the journal ends at, so the next command would commit where
+    /// the journal already reserved: the restart needs the checkpoint that matches the store.
+    Version {
+        /// The last sequence the store holds.
+        journal: u64,
+        /// The version the room was handed.
+        room: u64,
+    },
+    /// An entry of the store is not the change set the room committed at its sequence.
+    Entry {
+        /// The sequence of the entry that does not decode.
+        sequence: u64,
+        /// What the change-set layer reported.
+        reason: String,
+    },
+    /// The checkpoint and the journal do not join: the entry after the checkpoint is not the next
+    /// version, or it does not apply to the checkpointed drawing.
+    Replay(ReplayError),
+}
+
+impl std::fmt::Display for RestoreError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RestoreError::Store(error) => write!(f, "the journal does not replay: {error}"),
+            RestoreError::Version { journal, room } => {
+                write!(f, "the journal ends at sequence {journal} but the room is at version {room}; restart from the matching checkpoint")
+            }
+            RestoreError::Entry { sequence, reason } => write!(f, "the journal entry at sequence {sequence} is not a change set: {reason}"),
+            RestoreError::Replay(error) => write!(f, "the checkpoint and the journal do not join: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for RestoreError {}
+
+impl From<RelayError> for RestoreError {
+    fn from(error: RelayError) -> Self {
+        RestoreError::Store(error)
+    }
+}
+
+/// The room journal the host's store implies: one committed version per sequence.
+fn journaled_entries(journal: &dyn Journal) -> Result<Vec<Entry>, RestoreError> {
+    let mut entries = Vec::new();
+    for raw in journal.read_all().map_err(|error| RestoreError::Store(RelayError::Journal(error)))? {
+        let envelope = Envelope::decode(&raw).map_err(RelayError::Wire)?;
+        let changes = changes_of(&envelope.body).map_err(|error| RestoreError::Entry { sequence: envelope.sequence.0, reason: error.to_string() })?;
+        entries.push(Entry { version: envelope.sequence.0, changes });
+    }
+    Ok(entries)
 }
 
 /// The lock-free text surface: one opaque engine state per text id, never part of a version.
@@ -150,6 +217,9 @@ pub struct LiveRelay {
     relay: Relay,
     room: Arc<Mutex<RoomState>>,
     current: Arc<Mutex<Option<Peer>>>,
+    /// The store the host owns. The shared relay appends through [`RoomJournal`], which runs the
+    /// command first; this is the same store handed back, never a second copy.
+    store: Arc<dyn Journal>,
     texts: Mutex<TextSurface>,
     /// Contract calls that touch the room and its tail are serialized, so a join never catches a
     /// half-executed command and a retry cannot mint a second session.
@@ -157,22 +227,79 @@ pub struct LiveRelay {
 }
 
 impl LiveRelay {
-    /// A relay for `document` over `room`, with its clock at zero and nobody admitted.
+    /// A relay for `document` over `room`, with its clock at zero, nobody admitted and a fresh
+    /// in-memory store. A room restored at a version takes [`LiveRelay::with_journal`] instead: a
+    /// fresh store ends at sequence zero.
     pub fn new(document: DocumentId, room: Room) -> Self {
         let state = Arc::new(Mutex::new(RoomState { room, acked: BTreeMap::new() }));
         let current = Arc::new(Mutex::new(None));
-        let journal = Arc::new(RoomJournal { room: Arc::clone(&state), current: Arc::clone(&current), entries: Mutex::new(Vec::new()) });
-        // A freshly built journal is empty, so replaying it cannot fail; the fallback only keeps
-        // the constructor infallible without a panic.
-        let relay = Relay::with_journal(document.clone(), journal).unwrap_or_else(|_| Relay::new(document.clone()));
+        let store: Arc<dyn Journal> = Arc::new(MemoryJournal::new());
+        let appender = RoomJournal { room: Arc::clone(&state), current: Arc::clone(&current), store: Arc::clone(&store) };
+        let appender: Arc<dyn Journal> = Arc::new(appender);
+        // This store was just made and holds nothing, so the replay reads zero envelopes and
+        // cannot fail; an empty `Relay` is the same relay over an empty store.
+        let relay = Relay::with_journal(document.clone(), appender).unwrap_or_else(|_| Relay::new(document.clone()));
+        Self::assemble(document, relay, state, current, store)
+    }
+
+    /// A relay that replays `journal` before it accepts anything new.
+    ///
+    /// The same journal passed to a second relay is a restart: the shared counter and the accepted
+    /// change sets come back, and a joining peer is handed them as its tail. `room` has to be the
+    /// authoritative drawing at the journal's head — [`LiveRelay::restore`] builds it from a
+    /// checkpoint and the store — because the next command commits at the next version.
+    pub fn with_journal(document: DocumentId, room: Room, journal: Arc<dyn Journal>) -> Result<Self, RestoreError> {
+        let version = room.version();
+        let state = Arc::new(Mutex::new(RoomState { room, acked: BTreeMap::new() }));
+        let current = Arc::new(Mutex::new(None));
+        let appender = RoomJournal { room: Arc::clone(&state), current: Arc::clone(&current), store: Arc::clone(&journal) };
+        let appender: Arc<dyn Journal> = Arc::new(appender);
+        let relay = Relay::with_journal(document.clone(), appender)?;
+        if relay.sequence().0 != version {
+            return Err(RestoreError::Version { journal: relay.sequence().0, room: version });
+        }
+        Ok(Self::assemble(document, relay, state, current, journal))
+    }
+
+    /// A relay restarted from a checkpoint and the store the host kept.
+    ///
+    /// `checkpoint` is the drawing the host saved at some version; the store's frames after it are
+    /// the change sets the room committed since, and they are applied — never the commands again —
+    /// so a command whose result depends on its order of arrival cannot land twice. The retry
+    /// window starts empty, as it does for any restart: a client that resends an identifier the
+    /// window no longer holds runs it again.
+    pub fn restore(
+        document: DocumentId,
+        checkpoint: Snapshot,
+        executor: impl Executor + 'static,
+        journal: Arc<dyn Journal>,
+    ) -> Result<Self, RestoreError> {
+        let entries = journaled_entries(journal.as_ref())?;
+        let room = Room::restore(checkpoint, &entries, executor).map_err(RestoreError::Replay)?;
+        Self::with_journal(document, room, journal)
+    }
+
+    fn assemble(document: DocumentId, relay: Relay, room: Arc<Mutex<RoomState>>, current: Arc<Mutex<Option<Peer>>>, store: Arc<dyn Journal>) -> Self {
         LiveRelay {
             document,
             relay,
-            room: state,
+            room,
             current,
+            store,
             texts: Mutex::new(TextSurface { engine: RgaEngine, texts: BTreeMap::new() }),
             ops: Mutex::new(()),
         }
+    }
+
+    /// The store the host owns, for a restart or an external store.
+    pub fn journal(&self) -> Arc<dyn Journal> {
+        Arc::clone(&self.store)
+    }
+
+    /// The durable counter: the sequence of the last accepted command in the store. It is the
+    /// room's version while the relay is healthy; a store that refused an append leaves it behind.
+    pub fn sequence(&self) -> u64 {
+        self.relay.sequence().0
     }
 
     /// The version the authoritative drawing shows.
