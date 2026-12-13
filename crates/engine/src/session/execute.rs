@@ -26,7 +26,12 @@ impl Session {
 
     /// Run a command by id, unless the automation roots, its own state or the block editor refuse it.
     fn execute_guarded(&mut self, id: &str, params: &Value) -> Result<Value> {
-        let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        let Some(spec) = find_command(id) else {
+            if let Some(plugin_cmd) = self.plugin_command_id(id) {
+                return self.execute_plugin_command(&plugin_cmd, params);
+            }
+            return Err(EngineError::UnknownCommand(id.to_string()));
+        };
         if let Some(why) = crate::file_access::commands::refusal(spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
@@ -72,6 +77,7 @@ impl Session {
         let grouped = self.lisp_groups_undo();
         let mut in_routine = None;
         if spec.undoable
+            && !self.in_plugin
             && let Some((doc, sel, uid)) = before
             && let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
             && !Arc::ptr_eq(&doc, &st.doc)

@@ -31,6 +31,7 @@ mod guard;
 pub mod keyboard;
 pub mod lisp;
 pub mod mtext_edit;
+pub mod plugin;
 pub mod pointmod;
 pub mod prompt;
 pub mod properties;
@@ -212,6 +213,10 @@ pub struct Session {
     lisp: lisp::LispState,
     /// How the last LISP run ended (its value or error message).
     lisp_last: Option<std::result::Result<lisp::value::Value, String>>,
+    /// Sandboxed WebAssembly plug-ins loaded into this session ([`plugin`]).
+    plugins: cadcraft_plugin::PluginRegistry,
+    /// True while a WebAssembly plug-in command is executing (groups undo and blocks re-entrancy).
+    in_plugin: bool,
     /// What the last HATCHPICK kept (the Hatch and Gradient dialog's picks).
     pub hatch_picks: Option<cmd::hatch::HatchPicks>,
     /// What the last WBLOCKPICK kept (the Write Block dialog's picks).
@@ -288,6 +293,8 @@ impl Session {
             plot_window: None,
             lisp: lisp::LispState::default(),
             lisp_last: None,
+            plugins: cadcraft_plugin::PluginRegistry::new(),
+            in_plugin: false,
             hatch_picks: None,
             wblock_picks: None,
             bars_shown: Default::default(),
