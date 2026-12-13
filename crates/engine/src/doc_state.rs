@@ -152,7 +152,11 @@ impl DocState {
         self.undo.clear();
         self.redo.clear();
         self.undo_ctl = undoctl::UndoCtl::default();
-        self.selection.clear();
+        // A peer's change replaces the drawing, not this window's picks: the handles it did not
+        // touch stay selected, so a remote edit never silently clears the selection a command is
+        // about to use. The ones the change removed go.
+        let doc = self.doc.clone();
+        self.selection.retain(|handle| doc.entity(*handle).is_some());
         self.previous_selection.clear();
         self.follow_layout(&before);
         self.records.adopt(&self.doc.clone());
@@ -450,27 +454,30 @@ mod tests {
     use cadcraft_doc::{EntityKind, Point};
 
     /// A peer's change replaces the drawing, ends the names and drops the history that would
-    /// take the window back over the peer's work.
+    /// take the window back over the peer's work. The picks that survived the change stay: a
+    /// remote edit does not silently clear the selection.
     #[test]
     fn adopt_live_replaces_the_drawing_and_drops_the_old_history() {
         let mut state = DocState::new(Drawing::new_metric(), "plan.dxf", None);
         let old = state.doc.clone();
         state.undo.push(Snapshot { label: "LINE".into(), doc: old.clone(), selection: Vec::new() });
         state.redo.push(Snapshot { label: "MOVE".into(), doc: old.clone(), selection: Vec::new() });
-        state.selection.push(Handle(1));
-        state.previous_selection.push(Handle(2));
         state.space = Space::Paper("Sheet".into());
         state.revision = 5;
         let names_before = state.names_epoch;
 
         let mut live = Drawing::new_metric();
         live.add(&Space::Model, Default::default(), EntityKind::Point(Point { p: Vec3::new(1.0, 0.0, 0.0), angle: 0.0 })).expect("a point");
+        let point = live.space(&Space::Model).expect("the model space").handles()[0];
+        state.selection = vec![point, Handle(1)];
+        state.previous_selection = vec![Handle(2)];
         state.adopt_live(live.clone());
 
         assert_eq!(state.doc.space(&Space::Model), live.space(&Space::Model), "the replica's drawing is on show");
         assert_eq!(state.revision, 6, "the change is a revision");
         assert!(state.undo.is_empty() && state.redo.is_empty(), "history described the old drawing");
-        assert!(state.selection.is_empty() && state.previous_selection.is_empty(), "the old handles mean nothing");
+        assert_eq!(state.selection, vec![point], "the pick the change kept is still selected; the gone handle is not");
+        assert!(state.previous_selection.is_empty(), "the previous selection named the old drawing");
         assert_eq!(state.space, Space::Model, "the old drawing's tab is gone");
         assert_ne!(state.names_epoch, names_before, "AutoLISP names ended with the old records");
     }

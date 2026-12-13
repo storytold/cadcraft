@@ -75,7 +75,7 @@ pub use live::{
     FrameError, LiveAnswer, LiveBody, LiveCall, LiveClient, LiveEntry, LiveError, LiveJoin, LiveLink, LiveLinkError, LiveLock, LivePeer,
     LivePresence, LiveRole, changes_in_tail, changes_of,
 };
-pub use presence::{Participant, Presence, Role};
+pub use presence::{Participant, Place, Presence, Role, Selection, participants, place_payload, selection_payload};
 pub use room::{DRAWING_SCOPE, LOCK_TTL_MS, LiveRoom, Resume, RoomError, Tick, Waiting, Window};
 pub use session::{Outcome, Session};
 pub use snapshot::{SNAPSHOT_CHUNK_BYTES, SnapshotAssembly, SnapshotBytes, SnapshotChunk, SnapshotError, assemble, split_snapshot};

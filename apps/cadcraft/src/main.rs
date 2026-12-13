@@ -234,6 +234,10 @@ impl eframe::App for App {
         self.persist_workspace(None);
         self.cad.cancel_screenshots();
         self.cad.shutdown_autosave();
+        // Leave the shared room first: the relay drops this window's cursor and selection, so
+        // the others stop drawing them as soon as the editor is gone.
+        #[cfg(feature = "collab")]
+        self.cad.shutdown_shared_session();
         // The host's last step, once: on macOS Cmd+Q ends the process here, after this, so the
         // Nightly session record is finished by this hook and never by the code after `run_native`.
         if let Some(at_exit) = self.cad.services.at_exit.take() {

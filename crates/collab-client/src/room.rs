@@ -33,7 +33,7 @@
 use std::collections::BTreeMap;
 
 use cadcraft_collab::{Change, TableRegistry, TableRenames, diff_all, merge_local};
-use cadcraft_doc::Drawing;
+use cadcraft_doc::{Drawing, Handle};
 use craft_live::{
     Body, DocumentId, Join, JoinRequest, PeerPresence, Presence, Role, Scope, Session, SessionError, SessionId, TextError, TextId, TextOp, Texts,
 };
@@ -41,6 +41,7 @@ use craft_live::{
 use crate::driver::Status;
 use crate::history::LiveHistory;
 use crate::live::{LiveClient, LiveLink, changes_in_tail};
+use crate::presence::{Place, Selection, place_payload, selection_payload};
 use crate::text::{TextAddress, TextDraft};
 
 /// The scope every drawing command runs under: one participant edits the drawing at a time.
@@ -69,6 +70,8 @@ pub enum RoomError {
     Merge(String),
     /// The lock-free text surface refused the call (an uncreated text, a wrong document).
     Text(TextError),
+    /// The app's presence payload did not encode.
+    Presence(String),
 }
 
 impl std::fmt::Display for RoomError {
@@ -81,6 +84,7 @@ impl std::fmt::Display for RoomError {
             RoomError::Diff(message) => write!(f, "cannot compare the drawings: {message}"),
             RoomError::Merge(message) => write!(f, "cannot keep this window's changes: {message}"),
             RoomError::Text(error) => write!(f, "the text surface refused the call: {error}"),
+            RoomError::Presence(message) => write!(f, "cannot encode presence: {message}"),
         }
     }
 }
@@ -458,11 +462,35 @@ impl<L: LiveLink> LiveRoom<L> {
         Ok(true)
     }
 
+    /// Publish this window's place: the tab and layer it shows and its pointer, in world
+    /// coordinates when the pointer is over the drawing. A repeated place is not sent again.
+    ///
+    /// Presence is the contract's ephemeral state: it moves no version and takes no lock, and a
+    /// viewer publishes it like an editor while still being refused every drawing change.
+    pub fn announce_place(&mut self, space: &str, layer: &str, cursor: Option<[f64; 2]>) -> Result<bool, RoomError> {
+        let place = Place { space: space.to_owned(), layer: layer.to_owned(), cursor };
+        let payload = place_payload(&place).map_err(|error| RoomError::Presence(error.to_string()))?;
+        self.announce(craft_live::CURSOR, payload)
+    }
+
+    /// Publish the objects this window has selected, by handle, under the contract's `selection`
+    /// kind. The tab rides along, so a peer in another layout does not highlight the wrong sheet.
+    pub fn announce_selection(&mut self, space: &str, handles: &[Handle]) -> Result<bool, RoomError> {
+        let selection = Selection { space: space.to_owned(), handles: handles.iter().map(|handle| handle.0).collect() };
+        let payload = selection_payload(&selection).map_err(|error| RoomError::Presence(error.to_string()))?;
+        self.announce(craft_live::SELECTION, payload)
+    }
+
     /// Drop the session and this participant's presence; the drawing stays where it is.
+    ///
+    /// The relay forgets the session's place and selection with it, so peers stop drawing this
+    /// window's cursor the moment it leaves.
     pub fn leave(&mut self) -> Result<(), RoomError> {
         Presence::leave(&self.client, &self.document, &self.session).map_err(presence_error)?;
         Session::leave(&self.client, &self.document, &self.session).map_err(|error| room_error(&self.client, error))?;
         self.locked = false;
+        self.presence.clear();
+        self.announced.clear();
         Ok(())
     }
 

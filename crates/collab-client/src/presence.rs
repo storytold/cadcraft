@@ -4,10 +4,17 @@
 //! version, the journal or a snapshot. The server stamps each participant's role from the session
 //! credential before forwarding it; this type only keeps the latest answer per participant and
 //! drops the ones that stopped talking, so a closed window disappears without an explicit leave.
+//!
+//! Two contract kinds carry the app's view: [`craft_live::CURSOR`] with this window's [`Place`]
+//! (the tab, the layer and the pointer in world coordinates) and [`craft_live::SELECTION`] with
+//! the objects it has picked, by the drawing table's handles ([`Selection`]). A leave or a lost
+//! window drops both, so a peer's cursor and highlight never outlive its presence.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+use cadcraft_doc::Handle;
+use craft_live::PeerPresence;
 use serde::{Deserialize, Serialize};
 
 /// What a participant may do in the session, as the server stamps it from the credential.
@@ -60,6 +67,8 @@ pub struct Participant {
     pub space: String,
     /// Where the cursor is in world coordinates, when it is over the drawing.
     pub cursor: Option<[f64; 2]>,
+    /// The objects this window has selected, by the drawing table's handles.
+    pub selection: Vec<Handle>,
     /// The layer the participant is drawing on.
     pub layer: String,
 }
@@ -76,6 +85,7 @@ impl Participant {
             role: Role::Editor,
             space: "Model".into(),
             cursor: None,
+            selection: Vec::new(),
             layer: "0".into(),
         }
     }
@@ -182,5 +192,128 @@ impl Presence {
 
     fn alive(&self, entry: &Entry, now_ms: u64) -> bool {
         now_ms.saturating_sub(entry.at) < self.ttl_ms
+    }
+}
+
+/// The place a window publishes under [`craft_live::CURSOR`]: the tab it shows, the layer it
+/// draws on and where its pointer is, in the drawing's world coordinates.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Place {
+    /// Model space or the layout name, in the drawing's own words.
+    pub space: String,
+    /// The layer the participant draws on.
+    pub layer: String,
+    /// Where the pointer is over the drawing, when it is over it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<[f64; 2]>,
+}
+
+/// The objects a window has selected, published under [`craft_live::SELECTION`].
+///
+/// The handles are the drawing table's, so a peer highlights the same objects whatever slots its
+/// replica happens to hold them in (ADR 0002). Presence moves no version and takes no lock.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Selection {
+    /// The tab the selection belongs to.
+    pub space: String,
+    /// The selected objects, by handle, in the drawing table's order.
+    pub handles: Vec<u64>,
+}
+
+/// Encode a place for [`LiveRoom::announce_place`](crate::LiveRoom::announce_place).
+pub fn place_payload(place: &Place) -> Result<Vec<u8>, serde_json::Error> {
+    serde_json::to_vec(place)
+}
+
+/// Encode a selection for [`LiveRoom::announce_selection`](crate::LiveRoom::announce_selection).
+///
+/// Handles are sorted and made unique first, so the same set always encodes the same bytes and a
+/// repeated selection is not put on the wire again.
+pub fn selection_payload(selection: &Selection) -> Result<Vec<u8>, serde_json::Error> {
+    let mut handles = selection.handles.clone();
+    handles.sort_unstable();
+    handles.dedup();
+    serde_json::to_vec(&Selection { space: selection.space.clone(), handles })
+}
+
+/// Decode the relay's latest values into one row per window.
+///
+/// Each window may publish either or both kinds; a kind that does not decode is left out instead
+/// of failing the whole table, and a peer that published only a selection still appears. The
+/// place is applied after the selection, so the tab and layer a row shows are the ones its cursor
+/// named.
+pub fn participants(presence: &[PeerPresence]) -> Vec<Participant> {
+    let mut rows: BTreeMap<String, Participant> = BTreeMap::new();
+    for entry in presence {
+        if entry.kind != craft_live::CURSOR && entry.kind != craft_live::SELECTION {
+            continue;
+        }
+        let id = entry.peer.id.as_str().to_owned();
+        let row = rows.entry(id.clone()).or_insert_with(|| {
+            let mut participant = Participant::new(entry.peer.id.as_str(), entry.peer.id.as_str());
+            participant.name = entry.peer.display.clone();
+            participant.role = match entry.peer.role {
+                craft_live::Role::View => Role::Viewer,
+                craft_live::Role::Edit | craft_live::Role::Comment => Role::Editor,
+            };
+            participant
+        });
+        if entry.kind == craft_live::SELECTION
+            && let Ok(selection) = serde_json::from_slice::<Selection>(&entry.payload)
+        {
+            row.selection = selection.handles.into_iter().map(Handle).collect();
+        }
+    }
+    for entry in presence {
+        if entry.kind == craft_live::CURSOR
+            && let Some(row) = rows.get_mut(entry.peer.id.as_str())
+            && let Ok(place) = serde_json::from_slice::<Place>(&entry.payload)
+        {
+            row.space = place.space;
+            row.layer = place.layer;
+            row.cursor = place.cursor;
+        }
+    }
+    rows.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use craft_live::{Peer, PeerId, Role as LiveRole};
+
+    fn entry(id: &str, kind: &str, payload: Vec<u8>) -> PeerPresence {
+        PeerPresence { peer: Peer { id: PeerId::new(id), display: format!("{id} name"), role: LiveRole::Edit, at: None }, kind: kind.into(), payload }
+    }
+
+    /// The two kinds make one row per window; a selection-only peer still appears, and a kind
+    /// this app does not know is left out instead of failing the table.
+    #[test]
+    fn both_kinds_make_one_row_and_a_selection_alone_is_a_peer() {
+        let place = place_payload(&Place { space: "Sheet A".into(), layer: "Walls".into(), cursor: Some([1.0, 2.0]) }).unwrap();
+        let selection = selection_payload(&Selection { space: "Sheet A".into(), handles: vec![9, 4, 9] }).unwrap();
+        let rows = participants(&[
+            entry("ann", craft_live::CURSOR, place),
+            entry("ann", craft_live::SELECTION, selection),
+            entry("vic", craft_live::SELECTION, selection_payload(&Selection { space: "Model".into(), handles: vec![2] }).unwrap()),
+            entry("eve", "camera", b"{}".to_vec()),
+        ]);
+        assert_eq!(rows.len(), 2, "a window that published only an unknown kind has no place to show");
+        let ann = rows.iter().find(|row| row.actor == "ann").expect("ann's row");
+        assert_eq!((ann.space.as_str(), ann.layer.as_str()), ("Sheet A", "Walls"));
+        assert_eq!(ann.cursor, Some([1.0, 2.0]));
+        assert_eq!(ann.selection, vec![Handle(4), Handle(9)], "sorted and unique");
+        let vic = rows.iter().find(|row| row.actor == "vic").expect("a selection-only peer");
+        assert_eq!(vic.cursor, None);
+        assert_eq!(vic.selection, vec![Handle(2)]);
+        assert!(rows.iter().all(|row| row.actor != "eve"), "an unknown kind names no place worth showing");
+    }
+
+    /// The same set always encodes the same bytes, so a repeated selection is not sent again.
+    #[test]
+    fn a_selection_encodes_in_table_order() {
+        let one = selection_payload(&Selection { space: "Model".into(), handles: vec![5, 1, 5] }).unwrap();
+        let two = selection_payload(&Selection { space: "Model".into(), handles: vec![1, 5] }).unwrap();
+        assert_eq!(one, two);
     }
 }

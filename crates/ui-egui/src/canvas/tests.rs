@@ -350,6 +350,79 @@ fn painted_text_with(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2, modif
     text
 }
 
+/// The participants in the space on show, ready to paint: a peer in another tab is left out,
+/// its cursor and its picks travel with the row, and the colour is the participant's.
+#[cfg(feature = "collab")]
+#[test]
+fn peer_marks_are_the_participants_in_the_space_on_show() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let now = crate::now_ms().max(0.0) as u64;
+    let mut on_sheet = cadcraft_collab_client::Participant::new("vic", "w1");
+    on_sheet.name = "Vic".into();
+    on_sheet.space = "Sheet A".into();
+    on_sheet.cursor = Some([1.0, 2.0]);
+    let mut here = cadcraft_collab_client::Participant::new("bob", "w2");
+    here.name = "Bob".into();
+    here.cursor = Some([50.0, 10.0]);
+    here.selection = vec![Handle(1), Handle(2)];
+    app.collab.publish(on_sheet, now);
+    app.collab.publish(here, now);
+
+    let marks = peer_marks(&app, now, "Model");
+    assert_eq!(marks.len(), 1, "model space leaves the sheet's peer out");
+    assert_eq!(marks[0].name, "Bob");
+    assert_eq!(marks[0].cursor, Some([50.0, 10.0]));
+    assert_eq!(marks[0].selection, vec![Handle(1), Handle(2)]);
+    assert_eq!(peer_marks(&app, now, "Sheet A").len(), 1, "the sheet on show draws its peer");
+}
+
+/// The canvas draws a peer's cursor as a ring with its name and outlines the objects it has
+/// picked in its colour: the two marks TASK.md §3 asks for. A pointer outside the view draws
+/// nothing.
+#[cfg(feature = "collab")]
+#[test]
+fn a_peer_cursor_and_selection_are_painted_in_its_colour() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.run("line", serde_json::json!({ "points": [[0, 0], [100, 0]] })).unwrap();
+    let doc = app.session.doc().unwrap().clone();
+    let line = doc.space(&cadcraft_doc::Space::Model).unwrap().handles()[0];
+    let store = doc.space(&cadcraft_doc::Space::Model).unwrap();
+    let list = cadcraft_render::build_entities(&doc, store.iter().map(|entity| &**entity), &cadcraft_render::Options::default());
+    assert!(list.prims.iter().any(|prim| prim.handle == line), "the line reached the display list");
+
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
+    let xf = Xf { rect, center: Vec2::new(50.0, 0.0), scale: 2.0, twist: 0.0 };
+    let now = crate::now_ms().max(0.0) as u64;
+    let mut peer = cadcraft_collab_client::Participant::new("bob", "w2");
+    peer.name = "Bob".into();
+    peer.cursor = Some([50.0, 10.0]);
+    peer.selection = vec![line];
+    let colour = crate::collab::participant_colour(&peer);
+    app.collab.publish(peer, now);
+    app.canvas.list = Some(list);
+    app.canvas.list_gen = 1;
+
+    let ctx = egui::Context::default();
+    let raw = egui::RawInput { screen_rect: Some(rect), ..Default::default() };
+    let mut out = ctx.run_ui(raw, |ui| {
+        paint_peers(&mut app, ui.painter(), &xf, rect, false);
+    });
+    out.textures_delta.clear();
+    let shapes: Vec<Shape> = out.shapes.into_iter().map(|s| s.shape).collect();
+    assert!(
+        shapes.iter().any(|shape| matches!(shape, Shape::Text(text) if text.galley.text() == "Bob")),
+        "the peer's name is drawn beside its cursor"
+    );
+    assert!(
+        shapes.iter().any(|shape| matches!(shape, Shape::Circle(circle) if circle.stroke.color == colour && circle.radius == 5.0)),
+        "the peer's cursor is a ring in its colour"
+    );
+    assert!(
+        shapes.iter().any(|shape| matches!(shape, Shape::LineSegment { stroke, .. } if stroke.color == colour)),
+        "the peer's picked line is outlined in its colour"
+    );
+}
+
 /// The Dynamic Input distance box shows the cursor's live distance in the drawing's length
 /// units (LUNITS/LUPREC), as DIST and the status bar do (#841).
 #[test]

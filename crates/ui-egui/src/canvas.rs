@@ -162,6 +162,9 @@ pub struct CanvasState {
     pub snap: Option<SnapHit>,
     /// Effective cursor point after snaps/ortho/polar.
     pub cursor: Option<Vec2>,
+    /// Where the pointer is over the drawing, in the active space's world coordinates: what
+    /// presence publishes as this window's cursor. `None` while it is outside the canvas.
+    pub pointer: Option<Vec2>,
     /// The polar or object snap tracking path(s) the cursor is on.
     pub track: Option<snap::tracking::Track>,
     pan_last: Option<Pos2>,
@@ -609,6 +612,94 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
             }
         }
     }
+    #[cfg(feature = "collab")]
+    paint_peers(app, painter, &xf, rect, active_vp.is_some());
+}
+
+/// One other participant, as this view needs them: who, in which colour, where their pointer is
+/// and what they have picked. Owned, so painting can borrow the canvas while it draws.
+#[cfg(feature = "collab")]
+pub(crate) struct PeerMark {
+    name: String,
+    colour: Color32,
+    cursor: Option<[f64; 2]>,
+    selection: Vec<Handle>,
+}
+
+/// The participants in `space`, ready to paint: a peer in another tab is left out, because its
+/// coordinates mean nothing here and its handles belong to that tab's drawing.
+#[cfg(feature = "collab")]
+fn peer_marks(app: &CadApp, now: u64, space: &str) -> Vec<PeerMark> {
+    app.collab
+        .participants(now)
+        .into_iter()
+        .filter(|peer| peer.space == space)
+        .map(|peer| PeerMark {
+            name: peer.name.clone(),
+            colour: crate::collab::participant_colour(peer),
+            cursor: peer.cursor,
+            selection: peer.selection.clone(),
+        })
+        .collect()
+}
+
+/// Draw the other participants' cursors and the objects they have selected, in the space this
+/// view shows.
+///
+/// Presence is ephemeral, so nothing here moves the drawing or the selection: the marks are
+/// painted over it. A peer's selection is drawn dashed in its colour, distinct from this
+/// window's own solid highlight; a peer's cursor is a ring with its name beside it.
+#[cfg(feature = "collab")]
+fn paint_peers(app: &mut CadApp, painter: &egui::Painter, xf: &Xf, rect: Rect, inside_viewport: bool) {
+    let now = crate::now_ms().max(0.0) as u64;
+    let space = app.session.layout_space().tab_name().to_owned();
+    let marks = peer_marks(app, now, &space);
+    if marks.is_empty() {
+        return;
+    }
+    // Inside the active viewport the model is drawn from its own list; the tab's list is the
+    // sheet's, so a peer's model selection is not highlighted there (the cursor still is).
+    if !inside_viewport {
+        let CanvasState { list, list_gen, prim_index, .. } = &mut app.canvas;
+        if let Some(list) = list {
+            for mark in &marks {
+                if mark.selection.is_empty() {
+                    continue;
+                }
+                let prims = prim_index.prims(*list_gen, list, &mark.selection);
+                if prims.is_empty() {
+                    continue;
+                }
+                draw_highlight(painter, xf, list, &prims, mark.colour, Look { width: 2.0, dashed: true });
+            }
+        }
+    }
+    for mark in &marks {
+        draw_peer_cursor(painter, xf, rect, mark);
+    }
+}
+
+/// A peer's cursor: a ring with short ticks and the participant's name beside it, in their
+/// colour. A pointer outside the view (or one the peer has not put over the drawing) draws
+/// nothing.
+#[cfg(feature = "collab")]
+fn draw_peer_cursor(painter: &egui::Painter, xf: &Xf, rect: Rect, mark: &PeerMark) {
+    let Some([x, y]) = mark.cursor else { return };
+    let at = xf.to_screen(Vec2::new(x, y));
+    if !rect.expand(24.0).contains(at) {
+        return;
+    }
+    let stroke = Stroke::new(1.5, mark.colour);
+    painter.add(Shape::circle_stroke(at, 5.0, stroke));
+    for (from, to) in [
+        (vec2(-10.0, 0.0), vec2(-6.0, 0.0)),
+        (vec2(6.0, 0.0), vec2(10.0, 0.0)),
+        (vec2(0.0, -10.0), vec2(0.0, -6.0)),
+        (vec2(0.0, 6.0), vec2(0.0, 10.0)),
+    ] {
+        painter.line_segment([at + from, at + to], stroke);
+    }
+    painter.text(at + vec2(9.0, 7.0), egui::Align2::LEFT_TOP, &mark.name, egui::FontId::proportional(11.0), mark.colour);
 }
 
 fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, surround: Color32, sheet: Option<cadcraft_render::Sheet>) {
@@ -828,6 +919,7 @@ fn update_canvas_cursor(
     hover: Option<Pos2>,
 ) -> (Option<Vec2>, Option<crate::dyninput::Frame>) {
     let raw_world = hover.filter(|_| inside).map(|p| xf.to_world(p));
+    app.canvas.pointer = raw_world;
     // A point typed into the Dynamic Input boxes holds the cursor, and a click uses it up; at a
     // scale factor prompt too, which shows one box but reads a typed point the same way.
     let dyn_frame = crate::cmdline::entry_frame(app);

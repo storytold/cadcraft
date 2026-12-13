@@ -7,13 +7,18 @@
 //! `session-state.status` carries. The socket and the host bridge are added on top; this module
 //! only fixes the seam and the words, so the front end never invents its own sync vocabulary.
 
-use std::collections::BTreeMap;
-
 use cadcraft_collab::TableRenames;
-use cadcraft_collab_client::{Driver, Event, LiveLink, LiveRoom, Participant, Presence, Resume, Role, RoomError, Status, TextAddress, Window};
-use cadcraft_doc::Drawing;
-use craft_live::{CURSOR, DocumentId, Role as LiveRole, SessionId};
+use cadcraft_collab_client::{
+    Driver, Event, LiveLink, LiveRoom, Participant, Place, Presence, Resume, Role, RoomError, Selection, Status, TextAddress, Window,
+};
+use cadcraft_doc::{Drawing, Handle};
+use craft_live::{DocumentId, Role as LiveRole, SessionId};
 use egui::{Color32, Sense, pos2, vec2};
+
+/// How often a moving pointer is put on the wire: the presence beat. The tick repaints about
+/// four times a second when nothing happens, so this changes little while idle and keeps a
+/// dragged view from flooding the relay.
+const PRESENCE_BEAT_MS: f64 = 200.0;
 
 /// The word a build with the session seam enabled shows for a state, in the cabinet contract's
 /// vocabulary: `synced`, `pending`, `offline` or `error`.
@@ -72,7 +77,7 @@ fn colour_for(actor: &str) -> Color32 {
     PALETTE[(hash as usize) % PALETTE.len()]
 }
 
-fn participant_colour(participant: &Participant) -> Color32 {
+pub(crate) fn participant_colour(participant: &Participant) -> Color32 {
     participant.colour.as_deref().and_then(hex_colour).unwrap_or_else(|| colour_for(&participant.actor))
 }
 
@@ -121,27 +126,10 @@ fn waiting_word(waiting: cadcraft_collab_client::Waiting) -> &'static str {
     }
 }
 
-/// Rebuild the participants window from the relay's presence snapshot, decoding this app's
-/// place payload and leaving a peer's location empty when it published none.
+/// Rebuild the participants window from the relay's presence snapshot: the place and selection
+/// the client decodes, with a peer's location left empty when it published none.
 fn refresh_from_live(presence: &mut Presence, live: &LiveSession, now: u64) {
-    let mut rows: BTreeMap<String, Participant> = BTreeMap::new();
-    for entry in live.room.presence() {
-        let id = entry.peer.id.as_str().to_owned();
-        let row = rows.entry(id.clone()).or_insert_with(|| {
-            let mut participant = Participant::new(entry.peer.id.as_str(), entry.peer.id.as_str());
-            participant.name = entry.peer.display.clone();
-            participant.role = adapter_role(entry.peer.role);
-            participant
-        });
-        if entry.kind == CURSOR
-            && let Ok(place) = serde_json::from_slice::<Place>(&entry.payload)
-        {
-            row.space = place.space;
-            row.layer = place.layer;
-            row.cursor = place.cursor;
-        }
-    }
-    presence.replace(rows.into_values(), now);
+    presence.replace(cadcraft_collab_client::participants(live.room.presence()), now);
 }
 
 fn hex_colour(colour: &str) -> Option<Color32> {
@@ -151,15 +139,6 @@ fn hex_colour(colour: &str) -> Option<Color32> {
     }
     let value = u32::from_str_radix(hex, 16).ok()?;
     Some(Color32::from_rgb((value >> 16) as u8, (value >> 8) as u8, value as u8))
-}
-
-/// Where this participant is, as presence reports it: the tab, the layer and the cursor.
-#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-struct Place {
-    space: String,
-    layer: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cursor: Option<[f64; 2]>,
 }
 
 /// The app's live session over the contract: one room, one link and the place this window
@@ -194,6 +173,12 @@ pub struct Collab {
     open: bool,
     /// Whether the live text window is open.
     text_open: bool,
+    /// The place this window last put on the wire, so a resting pointer publishes nothing.
+    last_place: Option<Place>,
+    /// When it did, in milliseconds: the presence beat keeps cursor moves off every frame.
+    last_place_at: Option<f64>,
+    /// The selection this window last put on the wire, by tab and handles.
+    last_selection: Option<Selection>,
 }
 
 impl Collab {
@@ -211,6 +196,9 @@ impl Collab {
             role: Role::Editor,
             open: false,
             text_open: false,
+            last_place: None,
+            last_place_at: None,
+            last_selection: None,
         }
     }
 
@@ -237,6 +225,9 @@ impl Collab {
                 self.role = adapter_role(room.role());
                 self.unsupported = room.unsupported();
                 self.live = Some(LiveSession { room, document, actor, role });
+                self.last_place = None;
+                self.last_place_at = None;
+                self.last_selection = None;
                 self.live_word = Some(SyncStatus::Pending);
                 self.live_error = None;
                 self.resume_needed = false;
@@ -337,18 +328,53 @@ impl Collab {
     }
 
     /// Publish the tab, the layer and (when known) the cursor, if the place changed.
+    ///
+    /// A resting pointer publishes nothing, and a moving one is held to the presence beat: the
+    /// room would dedupe only an identical payload, so a frame-rate stream of coordinates is
+    /// throttled here and the last place goes out on the next beat. The window's selection rides
+    /// beside the place under its own contract kind ([`Collab::publish_selection`]).
     pub fn publish_place(&mut self, space: &str, layer: &str, cursor: Option<[f64; 2]>) {
+        if self.live.is_none() {
+            return;
+        }
+        let place = Place { space: space.to_owned(), layer: layer.to_owned(), cursor };
+        if self.last_place.as_ref() == Some(&place) {
+            return;
+        }
+        let now = crate::now_ms();
+        if self.last_place_at.is_some_and(|at| now - at < PRESENCE_BEAT_MS) {
+            return;
+        }
+        self.last_place = Some(place.clone());
+        self.last_place_at = Some(now);
         let Some(live) = &mut self.live else { return };
-        let payload = match serde_json::to_vec(&Place { space: space.to_owned(), layer: layer.to_owned(), cursor }) {
-            Ok(payload) => payload,
-            Err(error) => {
-                self.live_error = Some(format!("cannot encode presence: {error}"));
-                return;
-            }
-        };
-        match live.room.announce(CURSOR, payload) {
+        match live.room.announce_place(&place.space, &place.layer, place.cursor) {
             Ok(_) => self.live_error = None,
-            Err(error) => self.live_error = Some(error.to_string()),
+            Err(error) => {
+                self.last_place = None;
+                self.live_error = Some(error.to_string());
+            }
+        }
+    }
+
+    /// Publish the objects this window has selected, by the drawing table's handles, beside the
+    /// tab they belong to. The same set is not sent again; a viewer publishes it like an editor.
+    pub fn publish_selection(&mut self, space: &str, handles: &[Handle]) {
+        if self.live.is_none() {
+            return;
+        }
+        let selection = Selection { space: space.to_owned(), handles: handles.iter().map(|handle| handle.0).collect() };
+        if self.last_selection.as_ref() == Some(&selection) {
+            return;
+        }
+        self.last_selection = Some(selection.clone());
+        let Some(live) = &mut self.live else { return };
+        match live.room.announce_selection(&selection.space, handles) {
+            Ok(_) => self.live_error = None,
+            Err(error) => {
+                self.last_selection = None;
+                self.live_error = Some(error.to_string());
+            }
         }
     }
 
@@ -381,7 +407,12 @@ impl Collab {
                         self.resume_needed = true;
                         SyncStatus::Offline
                     }
-                    RoomError::Snapshot | RoomError::Contract(_) | RoomError::Diff(_) | RoomError::Merge(_) | RoomError::Text(_) => SyncStatus::Error,
+                    RoomError::Snapshot
+                    | RoomError::Contract(_)
+                    | RoomError::Diff(_)
+                    | RoomError::Merge(_)
+                    | RoomError::Text(_)
+                    | RoomError::Presence(_) => SyncStatus::Error,
                 });
                 self.live_error = Some(error.to_string());
                 refresh_from_live(&mut self.presence, live, now);
@@ -534,8 +565,16 @@ impl Collab {
     /// Turn the session off again; a queued request, the live link and the participants are
     /// dropped with it.
     pub fn stop(&mut self) {
+        // Leaving tells the relay to forget this window's place and selection, so peers stop
+        // drawing its cursor at once instead of keeping the last answer forever.
+        if let Some(live) = &mut self.live {
+            let _ = live.room.leave();
+        }
         self.driver = None;
         self.live = None;
+        self.last_place = None;
+        self.last_place_at = None;
+        self.last_selection = None;
         self.live_word = None;
         self.live_error = None;
         self.resume_needed = false;

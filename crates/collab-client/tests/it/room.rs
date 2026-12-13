@@ -6,7 +6,7 @@
 //! the same join/feed/pump/resume path the app runs, with a link that can fail on demand.
 
 use cadcraft_collab::{TableRegistry, TableRenames, diff_all};
-use cadcraft_collab_client::{LOCK_TTL_MS, LiveRoom, Resume, RoomError, Status, TextAddress, Tick, Window, read_text as text_of};
+use cadcraft_collab_client::{LOCK_TTL_MS, LiveRoom, Resume, RoomError, Status, TextAddress, Tick, Window, participants, read_text as text_of};
 use cadcraft_doc::geom::Vec3;
 use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Layer, MText, Point, Space, Unknown};
 use craft_live::{DocumentId, Role, SessionError};
@@ -142,6 +142,56 @@ fn presence_travels_between_rooms() {
     let ann_row = rows.iter().find(|row| row.peer.display == "ann").expect("ann's row");
     assert_eq!(ann_row.peer.role, Role::Edit);
     assert_eq!(ann_row.peer.id.as_str(), ann.session().as_str());
+}
+
+/// Two participants see each other's cursor and selection by handle; a window that leaves takes
+/// both, and a viewer's place is visible although it never feeds the drawing.
+#[test]
+fn a_peer_sees_the_cursor_and_selection_and_a_leave_takes_them() {
+    let relay = MockRelay::new();
+    let (mut ann, _) = open(&relay, "ann", Role::Edit);
+    let (mut bob, _) = open(&relay, "bob", Role::Edit);
+
+    assert!(ann.announce_place("Model", "Walls", Some([1.5, -2.0])).expect("ann publishes her place"));
+    let picked = [Handle(7), Handle(3), Handle(7)];
+    assert!(ann.announce_selection("Model", &picked).expect("ann publishes her selection"));
+    assert!(!ann.announce_selection("Model", &[Handle(3), Handle(7)]).expect("the same set is not sent again"));
+    assert_eq!(ann.version(), 0, "presence moves no version");
+
+    bob.tick(&Drawing::new_metric(), &TableRenames::default()).expect("a tick refreshes the relay's presence");
+    let rows = participants(bob.presence());
+    let row = rows.iter().find(|row| row.name == "ann").expect("ann's row");
+    assert_eq!(row.space, "Model");
+    assert_eq!(row.layer, "Walls");
+    assert_eq!(row.cursor, Some([1.5, -2.0]), "the pointer is in world coordinates");
+    assert_eq!(row.selection, vec![Handle(3), Handle(7)], "the picks by the drawing's handles, in table order");
+    assert_eq!(row.role, cadcraft_collab_client::Role::Editor);
+
+    ann.leave().expect("ann leaves the session");
+    bob.tick(&Drawing::new_metric(), &TableRenames::default()).expect("bob's tick");
+    assert!(participants(bob.presence()).iter().all(|row| row.name != "ann"), "a leave takes the cursor and the selection");
+}
+
+/// A viewer publishes its place like an editor and is still refused every drawing change.
+#[test]
+fn a_viewer_publishes_presence_and_feeds_nothing() {
+    let relay = MockRelay::new();
+    let (mut vic, _) = open(&relay, "vic", Role::View);
+    let (mut ann, _) = open(&relay, "ann", Role::Edit);
+
+    assert!(vic.announce_place("Sheet A", "0", Some([0.0, 3.0])).expect("a viewer publishes presence"));
+    assert!(vic.announce_selection("Sheet A", &[Handle(9)]).expect("a viewer publishes a selection"));
+    assert_eq!(vic.tick(&with_point(1.0), &TableRenames::default()).expect("a viewer's tick"), Tick::default(), "a viewer submits nothing");
+    assert_eq!(vic.version(), 0);
+
+    ann.tick(&Drawing::new_metric(), &TableRenames::default()).expect("ann's tick");
+    let rows = participants(ann.presence());
+    let row = rows.iter().find(|row| row.name == "vic").expect("vic's row");
+    assert_eq!(row.space, "Sheet A");
+    assert_eq!(row.cursor, Some([0.0, 3.0]));
+    assert_eq!(row.selection, vec![Handle(9)]);
+    assert_eq!(row.role, cadcraft_collab_client::Role::Viewer);
+    assert_eq!(ann.version(), 0, "the viewer's presence and its tick moved neither the drawing nor the sequence");
 }
 
 /// A layer creation and the objects on it travel as one change set, in the order that lets a

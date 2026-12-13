@@ -1433,6 +1433,14 @@ impl CadApp {
         self.collab.toggle_text(on)
     }
 
+    /// Leave the shared session for good, telling the relay to forget this window's place and
+    /// selection. The app calls it as it quits, so peers stop drawing the cursor at once instead
+    /// of keeping the last answer the relay stored.
+    #[cfg(feature = "collab")]
+    pub fn shutdown_shared_session(&mut self) {
+        self.collab.stop();
+    }
+
     /// One shared-session beat inside `logic`: publish this window's place, pump the room and
     /// adopt the replica's drawing when it moved. Runs once per frame, like autosave.
     #[cfg(feature = "collab")]
@@ -1448,7 +1456,10 @@ impl CadApp {
         }) else {
             return;
         };
-        self.collab.publish_place(&space, &layer, None);
+        let cursor = self.canvas.pointer.map(|p| [p.x, p.y]);
+        self.collab.publish_place(&space, &layer, cursor);
+        let selection = self.session.selection();
+        self.collab.publish_selection(&space, &selection);
         if let Some(applied) = self.collab.pump(&drawing, &renames) {
             self.adopt_live_drawing(applied);
         }
