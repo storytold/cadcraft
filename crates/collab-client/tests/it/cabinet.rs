@@ -95,6 +95,9 @@ fn the_endpoint_names_only_a_plain_listener_and_a_safe_request() {
         assert!(matches!(cabinet(url).request_head("plan"), Err(CabinetError::Url(_))), "{url}");
     }
     assert!(matches!(cabinet("http://127.0.0.1:9").request_head("a/b"), Err(CabinetError::Request(_))));
+    for session in ["..", "."] {
+        assert!(matches!(cabinet("http://127.0.0.1:9").request_head(session), Err(CabinetError::Request(_))), "{session}");
+    }
     let unsafe_request = Cabinet::new("http://127.0.0.1:9", Token::new("two\r\nwords"));
     assert!(matches!(unsafe_request.request_head("plan"), Err(CabinetError::Request(_))));
 }

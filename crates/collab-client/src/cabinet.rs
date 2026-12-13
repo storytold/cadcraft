@@ -283,7 +283,8 @@ fn parse_port(port: &str) -> Result<u16, CabinetError> {
 }
 
 fn path_segment(session: &str) -> Result<&str, CabinetError> {
-    let valid = !session.is_empty() && session.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~'));
+    let characters = session.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~'));
+    let valid = !session.is_empty() && session != "." && session != ".." && characters;
     if valid { Ok(session) } else { Err(CabinetError::Request("the session id is not one path segment".into())) }
 }
 
