@@ -1051,38 +1051,77 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
 /// Pressing and releasing Alt on its own shows a hidden in-window menu bar, as in other Windows and
 /// Linux programs: once the bar is hidden, nothing in the window says how to bring it back (#3836).
 /// Alt with a key, a click, the wheel or typed text is a shortcut, not this, and so is Alt-Tab (the
-/// window loses focus before Alt comes up), and Alt with Shift, Ctrl or Win (a keyboard-layout
-/// switch) is not either. Where the host has a native menu bar (macOS), Option on
-/// its own does nothing.
+/// window loses focus before Alt comes up), Alt with Shift, Ctrl or Win (a keyboard-layout switch),
+/// and Alt tapped while a mouse button or another key is already held. Where the host has a native
+/// menu bar (macOS), Option on its own does nothing.
+///
+/// The frame's events are read in order, so Alt going down and up within one frame counts. A real
+/// Alt arrives as a change of the modifiers and as a key event of its own (`AltLeft`, `AltRight`),
+/// in either order; both are taken for the same press, and the Alt keys themselves are not "another key".
 pub(crate) fn alt_shows_menu_bar(app: &mut CadApp, ctx: &egui::Context) {
-    use egui::Event;
-    let (alt, interrupted) = ctx.input(|i| {
-        // A key's release counts too: a key forwarded from a floating panel's window arrives with
-        // its own Alt, apart from the press.
-        let interrupted = i.events.iter().any(|e| {
-            matches!(
-                e,
-                Event::Key { .. } | Event::PointerButton { pressed: true, .. } | Event::MouseWheel { .. } | Event::Text(_) | Event::WindowFocused(_)
-            )
-        });
-        // Shift, Ctrl and Win make no event of their own, only a change of the modifiers.
-        let m = i.modifiers;
-        (m.alt, interrupted || m.shift || m.ctrl || m.command || m.mac_cmd)
-    });
-    app.alt_alone = match (app.alt_alone, alt) {
-        // Alt went down this frame, with nothing else happening in it.
-        (None, true) => Some(!interrupted),
-        // Still down: any other input makes it a shortcut.
-        (Some(alone), true) => Some(alone && !interrupted),
-        // Let go: the menu bar comes back when nothing else happened meanwhile.
-        (Some(alone), false) => {
-            if alone && !interrupted && !app.native_menus {
-                app.ui.in_window_menu = true;
+    use egui::{Event, Key};
+    fn is_alt(key: &Key) -> bool {
+        matches!(key, Key::AltLeft | Key::AltRight)
+    }
+    /// Alt went down (`Some(true)`: so far with nothing else) or came up (shows the bar if still alone).
+    fn step(state: &mut Option<bool>, down: bool, held: bool, show: &mut bool) {
+        match (*state, down) {
+            (None, true) => *state = Some(!held),
+            (Some(alone), false) => {
+                *show |= alone;
+                *state = None;
             }
-            None
+            _ => {}
         }
-        (None, false) => None,
-    };
+    }
+    fn interrupt(state: &mut Option<bool>) {
+        if let Some(alone) = state {
+            *alone = false;
+        }
+    }
+    let mut state = app.alt_alone;
+    let mut show = false;
+    let mut focus_changed = false;
+    ctx.input(|i| {
+        // A button or key that was down before Alt (a drag in progress) makes Alt part of that.
+        let held = i.pointer.any_down() || i.keys_down.iter().any(|k| !is_alt(k));
+        for e in &i.events {
+            match e {
+                // With both Alt keys down, letting go of one is not letting go of Alt: the modifiers
+                // change says when the last one is up.
+                Event::Key { key, pressed: false, .. } if is_alt(key) && i.keys_down.iter().any(is_alt) => {}
+                Event::Key { key, pressed, .. } if is_alt(key) => step(&mut state, *pressed, held, &mut show),
+                Event::ModifiersChanged(m) => {
+                    // Shift, Ctrl and Win make no event of their own besides this.
+                    if m.shift || m.ctrl || m.command || m.mac_cmd {
+                        interrupt(&mut state);
+                    }
+                    step(&mut state, m.alt, held, &mut show);
+                    if m.alt && (m.shift || m.ctrl || m.command || m.mac_cmd) {
+                        interrupt(&mut state);
+                    }
+                }
+                // A key's release counts too: a key forwarded from a floating panel's window
+                // arrives with its own Alt, apart from the press.
+                Event::Key { .. } | Event::PointerButton { .. } | Event::MouseWheel { .. } | Event::Text(_) => interrupt(&mut state),
+                // A window that loses focus (Alt-Tab) first reports Alt as released, then the focus
+                // change, in the same frame: the release alone must not count as a tap.
+                Event::WindowFocused(_) => {
+                    focus_changed = true;
+                    interrupt(&mut state);
+                }
+                _ => {}
+            }
+        }
+        let m = i.modifiers;
+        if m.shift || m.ctrl || m.command || m.mac_cmd {
+            interrupt(&mut state);
+        }
+    });
+    app.alt_alone = state;
+    if show && !focus_changed && !app.native_menus {
+        app.ui.in_window_menu = true;
+    }
 }
 
 /// Keyboard shortcuts and function keys: the user's ([`crate::keys`]) and CADCraft's own.

@@ -124,6 +124,20 @@ fn alt(down: bool) -> egui::Event {
     egui::Event::ModifiersChanged(if down { egui::Modifiers::ALT } else { egui::Modifiers::NONE })
 }
 
+/// What a real window sends for Alt going down or up: the change of the modifiers and a key event
+/// of Alt's own (egui-winit emits both; which comes first depends on the platform, so both orders run).
+fn alt_key(key: egui::Key, pressed: bool) -> egui::Event {
+    let modifiers = if pressed { egui::Modifiers::ALT } else { egui::Modifiers::NONE };
+    egui::Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers }
+}
+
+fn native_alt(down: bool, modifiers_first: bool) -> Vec<egui::Event> {
+    let m = if down { egui::Modifiers::ALT } else { egui::Modifiers::NONE };
+    let key = egui::Event::Key { key: egui::Key::AltLeft, physical_key: Some(egui::Key::AltLeft), pressed: down, repeat: false, modifiers: m };
+    let mods = egui::Event::ModifiersChanged(m);
+    if modifiers_first { vec![mods, key] } else { vec![key, mods] }
+}
+
 /// An app with the host's menus in the window (Windows, Linux) and the menu bar hidden.
 fn hidden_menu_app() -> (CadApp, egui::Context) {
     let mut app = app();
@@ -146,6 +160,30 @@ fn alt_on_its_own_shows_a_hidden_menu_bar() {
 }
 
 #[test]
+fn alt_as_a_real_window_reports_it_shows_a_hidden_menu_bar() {
+    for modifiers_first in [true, false] {
+        // Down and up in separate frames, and both within one frame.
+        let (mut app, ctx) = hidden_menu_app();
+        frame(&mut app, &ctx, native_alt(true, modifiers_first));
+        assert!(!app.ui.in_window_menu, "pressing Alt is not enough (modifiers_first={modifiers_first})");
+        frame(&mut app, &ctx, native_alt(false, modifiers_first));
+        assert!(app.ui.in_window_menu, "Alt as a window reports it did not show the bar (modifiers_first={modifiers_first})");
+
+        let (mut app, ctx) = hidden_menu_app();
+        let both = [native_alt(true, modifiers_first), native_alt(false, modifiers_first)].concat();
+        frame(&mut app, &ctx, both);
+        assert!(app.ui.in_window_menu, "Alt down and up in one frame did not show the bar (modifiers_first={modifiers_first})");
+    }
+}
+
+#[test]
+fn alt_down_and_up_in_one_frame_shows_a_hidden_menu_bar() {
+    let (mut app, ctx) = hidden_menu_app();
+    frame(&mut app, &ctx, vec![alt(true), alt(false)]);
+    assert!(app.ui.in_window_menu, "a tap that starts and ends within one frame was missed");
+}
+
+#[test]
 fn alt_with_something_else_leaves_the_menu_bar_hidden() {
     let key = |pressed| egui::Event::Key { key: egui::Key::L, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::ALT };
     let click = |pressed| egui::Event::PointerButton {
@@ -154,7 +192,25 @@ fn alt_with_something_else_leaves_the_menu_bar_hidden() {
         pressed,
         modifiers: egui::Modifiers::ALT,
     };
+    let key_alone = |pressed| egui::Event::Key { key: egui::Key::L, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
     let cases: Vec<(&str, Vec<Vec<egui::Event>>)> = vec![
+        (
+            "Alt tapped while a mouse button is held (a drag in progress)",
+            vec![vec![click(true)], vec![alt(true)], vec![alt(false)], vec![click(false)]],
+        ),
+        (
+            "Alt tapped while a mouse button is held, released in between",
+            vec![vec![click(true)], vec![alt(true)], vec![click(false)], vec![alt(false)]],
+        ),
+        ("Alt tapped while another key is held", vec![vec![key_alone(true)], vec![alt(true)], vec![alt(false)], vec![key_alone(false)]]),
+        (
+            "Alt as a window reports it, with a key in between",
+            vec![native_alt(true, true), vec![key(true)], vec![key(false)], native_alt(false, true)],
+        ),
+        (
+            "Alt as a window reports it, while a key is held",
+            vec![vec![key_alone(true)], native_alt(true, false), native_alt(false, false), vec![key_alone(false)]],
+        ),
         ("Alt+key in a later frame", vec![vec![alt(true)], vec![key(true)], vec![key(false)], vec![alt(false)]]),
         ("Alt+key in the frame Alt went down", vec![vec![alt(true), key(true)], vec![key(false)], vec![alt(false)]]),
         ("Alt+click", vec![vec![alt(true)], vec![click(true)], vec![click(false)], vec![alt(false)]]),
@@ -195,6 +251,22 @@ fn alt_with_something_else_leaves_the_menu_bar_hidden() {
             vec![vec![alt(true), key(true)], vec![alt(false)], vec![alt(true), key(false)], vec![alt(false)]],
         ),
         ("Alt-Tab (the window loses focus)", vec![vec![alt(true)], vec![egui::Event::WindowFocused(false)], vec![alt(false)]]),
+        (
+            // winit reports Alt as released before the focus change, in the same frame.
+            "Alt-Tab as a window reports it (Alt released, then the focus change)",
+            vec![native_alt(true, true), [native_alt(false, true), vec![egui::Event::WindowFocused(false)]].concat()],
+        ),
+        (
+            "Both Alt keys down, one let go, then a key with the other",
+            vec![
+                native_alt(true, true),
+                vec![alt_key(egui::Key::AltRight, true)],
+                vec![alt_key(egui::Key::AltLeft, false)],
+                vec![key(true)],
+                vec![key(false)],
+                native_alt(false, true),
+            ],
+        ),
     ];
     for (what, frames) in cases {
         let (mut app, ctx) = hidden_menu_app();
