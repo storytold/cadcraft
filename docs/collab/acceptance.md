@@ -1,10 +1,10 @@
 # Приёмка CADCraft — трассировка критериев TASK.md
 
 - Дата: 2026-12-13.
-- Кодовая голова: `d9c9ebb1` (инкремент 34 — per-user undo); truth
-  `collab/integration` и голова `feat/collab-adapter-cadcraft` — docs-коммит
+- Кодовая голова: `a8e414f6` (инкремент 35 — курсор и выделение в presence);
+  truth `collab/integration` и голова `feat/collab-adapter-cadcraft` — docs-коммит
   поверх кода. PR #3937 `OPEN`, `MERGEABLE`, база `main`.
-- Гейт: `cargo xtask ci` на `agents` — 8/8 на `d9c9ebb1` (STATUS §5.41):
+- Гейт: `cargo xtask ci` на `agents` — 8/8 на `a8e414f6` (STATUS §5.42):
   fmt, clippy, test, collab, i18n, assets, layers, wasm.
 - Обозначения: ✅ — критерий закрыт и есть исполняемое доказательство;
   ◐ — закрыт частично, дыра записана и назначен следующий инкремент.
@@ -189,7 +189,7 @@
 - RFC-0020 「Live collaboration」 смержен в `storytold/craft-contrib`
   2026-11-13; ADR 0001–0010 — в `../.craft/bus/decisions/`.
 - Локально: `docs/collab/adapters.md` — инвентарь шести поверхностей и
-  инкрементов; `docs/collab/STATUS.md` §5.1–§5.40 — состояние и замеры; этот
+  инкрементов; `docs/collab/STATUS.md` §5.1–§5.43 — состояние и замеры; этот
   файл — трассировка приёмки.
 - Тесты на голове: `collab` 73 unit; `collab-server` 54 integration;
   `collab-client` 66 integration; `collab-commit` 2 integration + unit;
@@ -200,9 +200,14 @@
 
 ## 11. PR в `storytold/cadcraft` — ✅
 
-- `gh pr view 3937`: `OPEN`, `MERGEABLE`, `headRefOid` — docs-коммит поверх `d9c9ebb1`, база `main`,
-  заголовок «collab: the RFC-0020 adapter core, commit plan, client driver and
-  conformance suite».
+- `gh pr view 3937`: `OPEN`, `MERGEABLE`, `headRefOid` — docs-коммит поверх `a8e414f6`, база `main`,
+  заголовок «feat(collab): realtime collaborative editing for drawings»; тело
+  сверено с `../PR-CHECKLIST.md` (35 инкрементов, гейт, чек-лист).
+- Файловый список PR показывает 5 удалённых и 3 изменённых workflow `main`:
+  ни один коммит ветки `.github` не трогает, это артефакт базы `1ed59388`
+  (форк не пушит `.github/workflows` без `workflow` scope, пункт
+  `fork-workflow-scope-cadcraft`). `merge-tree` с `origin/main` — 0
+  конфликтов.
 - #4091 (каскад `RENAME`) — отдельный upstream-остаток, не трогался; пин
   `bd573ed6`/`269f4327` не менялся.
 - Истина — `collab/integration` в форке `copoka/cadcraft` (ADR-0027 §3); мерж

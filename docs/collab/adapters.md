@@ -18,7 +18,7 @@ RFC-0020; открыт один PR из форка — #3937 (`feat/collab-adapt
 | `crates/ui-egui/src/collab.rs` | 1 267 | Feature flag, индикатор `synced`/`pending`/`offline`/`error`, окно участников, курсоры presence, гейт viewer, `save` → commit комнаты, `undo`/`redo` — свои шаги участника (`LiveHistory`), inverse уходит как обычная правка. |
 | `crates/ui-egui/tests/collab_cmdline.rs` | 1 767 | Сценарии с двумя/тремя клиентами — заготовка conformance-набора. |
 | `apps/cadcraft-web` | 1 273 | Host-bridge: `cadcraft:session`, `cadcraft:commit`/`cadcraft:committed`; таб `craft_web_host` запинен на голову незалитого #716. |
-| `docs/collab` | 1 339 | `rfc.md`, `study.md`, `options.md`, `deployment.md`; сценарии приёмки — `rfc.md` §11. |
+| `docs/collab` | — | `adapters.md` — этот инвентарь; `acceptance.md` — трассировка 11 критериев `TASK.md`; `STATUS.md` — инкременты, замеры и гейты. |
 
 ## Шесть поверхностей
 
@@ -78,8 +78,9 @@ RFC-0020; открыт один PR из форка — #3937 (`feat/collab-adapt
    комнаты, повтор той же версии отвечается из памяти. Пробел — словарь:
    локальные `CabinetConfig`/`Published` вместо влитого `craft_cloud`
    (`Entry::etag`/`writable`, `Event::Saved`, `Fault::Conflict`). Это маппинг,
-   а не второй протокол; endpoint кабинета — вне репозитория (`deployment.md`,
-   дыра P0).
+   а не второй протокол; endpoint кабинета — в репозитории (инкремент 28,
+   `collab-server/src/endpoint.rs` и `tls.rs`), открыт только маппинг на
+   `craft_cloud`.
 
 6. **Роли.** JWT HS256 → `sub`; `Role::{Owner,Editor,Viewer}`; сервер
    подставляет роль в presence и отказывает viewer'у в `policy` до движка (гейт
@@ -88,24 +89,43 @@ RFC-0020; открыт один PR из форка — #3937 (`feat/collab-adapt
    сообщения закрытия комнаты в конверте нет; JWT с обязательным `exp`
    проверяется на handshake, отозванный токен открытый сокет не выбивает.
 
-## Состояние контрактов (2026-12-07)
+## Запуск
+
+- Сервер: хост строит `LiveRelay` над `Room`, даёт ему `Journal`
+  (`FileJournal` для рестарта) и обслуживает `Listener` или `TlsListener`
+  (инкременты 26–31): `GET /healthz`, `GET /v1/version`,
+  `POST /v1/sessions/{id}/join-token`, `GET /metrics`. Сокет — после
+  WS-upgrade; TLS-терминация — файлами сертификата и ключа на старте.
+- Приложение: `CADCRAFT_LIVE_URL` + `CADCRAFT_LIVE_ROOM` (+
+  `CADCRAFT_LIVE_TOKEN`, `CADCRAFT_LIVE_ACTOR`, `CADCRAFT_LIVE_ROLE`), либо
+  кабинетный путь `CADCRAFT_CABINET_URL` + `CADCRAFT_CABINET_TOKEN` (+
+  `CADCRAFT_LIVE_SESSION`); одна переменная пары — ошибка конфигурации.
+- Фича: `--features collab`; по умолчанию выключена, без переменных сессия не
+  открывается и редактор остаётся одиночным.
+- Лимиты: кадр 16 MiB, голова 8 KiB, соединения/участники/сущности на
+  операцию — по настройкам релея (инкременты 30 и 32).
+
+## Состояние контрактов (2026-12-13)
 
 - `craft-libs#160` (cloud contracts) влит 2026-11-17 (`fd7232d7`):
   `Event::Saved`, `Fault::Conflict`, `Entry::etag`/`writable`, presence-контрол
-  в `craft-ui`. `main` CADCraft пинит `craft-libs` на `8678a116`; подключение
-  #160 — отдельный коммит-бамп, не часть адаптера.
-- Контрактный PR RFC-0020 открыт: `craft-libs#8139` (`crates/live`,
-  `craft-live`, голова `bd573ed6ab`, `MERGEABLE`, 0 конфликтов с `3e267d9d` и
-  `5b4824cb`). Состав: `Session` (ordered submit, scope locks с TTL, lock-free
-  `crdt.*`, join от persistent counter, реплики от relay), `Presence`,
-  `Invites`, `Conversations`, `Texts`, `MockHub`, `NoLive`. Пока PR не влит,
-  адаптер пинит его по ADR-0016 §3 из форка `copoka/craft-libs`
-  (`Cargo.toml`: `craft-live`, `rev = bd573ed6…`); после мержа пин
-  переезжает на `storytold/craft-libs`. `#128` — ядро CraftHub §2.15, не
-  live-сессия; `#345` (`craft-crdt`) — оракул дифференциального набора, от
-  него зависит `Texts`; `#716` (web-host) открыт, его пин в
-  `apps/cadcraft-web` — исключение ADR-0016 §3, в адаптер не переносится;
-  `#2108` — статусы хоста, индикатор остаётся в приложении до мержа.
+  в `craft-ui`. `main` CADCraft пинит `craft-libs` на `85856141` (DXF/DWG
+  bridge); live-контракты — отдельный пин ниже.
+- Контрактные PR RFC-0020 открыты: `craft-libs#8139` (`crates/live`,
+  `craft-live`) и `#345` (`craft-crdt`), `#8201` — их общий хвост. Состав:
+  `Session` (ordered submit, scope locks с TTL, lock-free `crdt.*`, join от
+  persistent counter, реплики от relay), `Presence`, `Invites`,
+  `Conversations`, `Texts`, `MockHub`, `NoLive`. Пока PR не влиты, адаптер
+  пинит их по ADR-0016 §3 из форка `copoka/craft-libs`: `craft-live`,
+  `craft-crdt` и `craft-live-relay` — `rev = 269f4327…` (прямой child
+  `bd573ed6`, `crates/live` байт-в-байт). После мержа пин переезжает на
+  `storytold/craft-libs`.
+- `Texts` работает на общем `craft-crdt` (инкремент 24), серверная половина
+  `LiveRelay` — на общем `craft-live-relay` (инкремент 25); журнал, стор,
+  endpoint/TLS, метрики и компакция остаются app-local (инкременты 26–31).
+  `#128` — ядро CraftHub §2.15, не live-сессия; `#716` (web-host) открыт, его
+  пин в `apps/cadcraft-web` — исключение ADR-0016 §3, в адаптер не
+  переносится; `#2108` — статусы хоста, индикатор остаётся в приложении.
 
 ## Инкременты
 
