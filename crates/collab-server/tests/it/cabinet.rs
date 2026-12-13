@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::thread;
 
-use cadcraft_collab_server::{Cabinet, Health, JoinToken, Listener, MAX_HEAD, TlsListener, TokenRefusal, Version, serve_one};
+use cadcraft_collab_server::{Cabinet, Counters, Health, JoinToken, Limits, Listener, MAX_HEAD, TlsListener, TokenRefusal, Version, serve_one};
 
 struct Host;
 
@@ -145,4 +145,41 @@ fn the_tls_listener_handshakes_on_a_self_signed_certificate() {
     server.join().expect("the listener thread finishes").expect("the handshake and the request are served");
     assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
     assert!(answer.contains("\"sessions\":2"));
+}
+
+#[test]
+fn the_scrape_is_public_text_without_a_token() {
+    let answer = ask("GET /metrics?probe=1 HTTP/1.1\r\nHost: cad\r\n\r\n");
+    assert!(answer.starts_with("HTTP/1.1 200 OK"), "{answer}");
+    assert!(answer.contains("Content-Type: text/plain; version=0.0.4"), "{answer}");
+    assert!(answer.contains("# TYPE cadcraft_relay_commands_accepted_total counter"), "{answer}");
+    assert!(answer.contains("cadcraft_relay_sessions 0"), "an unwired host publishes zeros, not a guess");
+    assert!(!answer.to_lowercase().contains("authorization"), "the scrape carries no credential");
+}
+
+#[test]
+fn a_refused_ticket_and_a_connection_above_the_limit_are_counted() {
+    let counters = Counters::shared();
+    let listener = Listener::metered(Host, "127.0.0.1:0", Arc::clone(&counters), Limits { max_connections: 4 }).expect("the listener binds");
+    let address = listener.local_addr().expect("the port is resolved");
+    let server = thread::spawn(move || listener.accept_once());
+    let mut stream = TcpStream::connect(address).expect("the client connects");
+    stream.write_all(b"POST /v1/sessions/plan/join-token HTTP/1.1\r\nHost: cad\r\n\r\n").expect("the request is sent");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).expect("the answer is read");
+    server.join().expect("the listener thread finishes").expect("the connection is answered");
+    assert!(answer.starts_with("HTTP/1.1 401 Unauthorized"), "{answer}");
+    assert_eq!(counters.snapshot().tickets_refused, 1, "a refused join token is counted");
+    assert_eq!(counters.live_peers(), 0, "an answered connection is no longer a peer");
+
+    let full = Listener::metered(Host, "127.0.0.1:0", Arc::clone(&counters), Limits { max_connections: 0 }).expect("the listener binds");
+    let address = full.local_addr().expect("the port is resolved");
+    let server = thread::spawn(move || full.accept_once());
+    let mut stream = TcpStream::connect(address).expect("the client connects");
+    stream.write_all(b"GET /healthz HTTP/1.1\r\nHost: cad\r\n\r\n").expect("the request is sent");
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).expect("the answer is read");
+    server.join().expect("the listener thread finishes").expect("the connection is answered");
+    assert!(answer.starts_with("HTTP/1.1 503 Service Unavailable"), "{answer}");
+    assert_eq!(counters.snapshot().connections_refused, 1, "the refusal is visible in the scrape");
 }

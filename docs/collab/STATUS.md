@@ -939,17 +939,46 @@
   `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` — 8/8.
   `.github`, пин `269f4327` и `Cargo.lock` не менялись.
 
+## 5.36 — 2026-12-13 — метрики и лимиты релея (инкремент 30, TASK §7)
+
+- `crates/collab-server/src/metrics.rs`: `Counters` (атомики) и `Metrics`
+  (снимок) с Prometheus text 0.0.4 — принятые/отказанные команды, durable-байты
+  журнала, сессии и пиры, отказы store по видам (`torn_tail`, `changed`),
+  отказы тикета, кадры сверх лимита, отказы соединений. `MAX_FRAME_BYTES` =
+  16 MiB, как лимит сообщения сокета; тело скрейпа не несёт ни чертежа, ни
+  токена.
+- `endpoint.rs`: `GET /metrics` на том же `Listener`/`TlsListener` до
+  WS-upgrade и без токена (`Cabinet::metrics`, по умолчанию нули). Листенеры
+  получили `metered(cabinet, addr, counters, limits)`: соединение сверх
+  `Limits::max_connections` читает голову, получает `503` и виден счётчиком;
+  `401`/`403` на join-token считаются в `tickets_refused_total`; `peers` —
+  открытые соединения через guard.
+- `LiveRelay::metered`: `submit` считает команду один раз (accepted/refused),
+  кадр больше `MAX_FRAME_BYTES` отказывается до комнаты и считается в
+  `frames_refused_total`; `join`/`leave` двигают `sessions` (resume не дважды).
+  `FileJournal::open_metered`: `journal_bytes` — длина файла, `TornTail` и
+  `Changed` — раздельные счётчики; `read`/`append` идут через ту же обёртку.
+- Тесты: `tests/it/metrics.rs` (3) — два клиента и счётчики команд, кадр сверх
+  лимита, отказы store по видам с байтами журнала; `cabinet.rs` +2 — скрейп
+  без токена, отказ тикета и `503` по лимиту соединений в счётчиках. Пакет —
+  46 интеграционных + 3 доктеста; clippy `--all-targets -- -D warnings` и fmt
+  чисты.
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` — см.
+  запись ниже по прогону; `.github`, пин `269f4327` и `Cargo.lock` не менялись.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Инкременты 18–29 сданы (§5.23–§5.35): registry движка, каскады удаления,
+2. Инкременты 18–30 сданы (§5.23–§5.36): registry движка, каскады удаления,
    join по истории, поверхность `Texts`, её UI-редактор, чанкованный join
    большого чертежа, открытие commit-байт в LibreOffice Draw, `Texts` на общем
    `craft-crdt`, серверная половина `LiveRelay` на общем `craft-live-relay`,
    журнал релея у хоста, постоянный стор (`FileJournal`), endpoint кабинета с
-   TLS-терминацией и его клиентская половина с идентичностью по тикету. Дальше —
-   переезд пинов после мержа #8139/#8201/#345.
+   TLS-терминацией, его клиентская половина с идентичностью по тикету и
+   метрики/лимиты релея. Дальше — переезд пинов после мержа #8139/#8201/#345.
 3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25 и
    §5.30, серверная половина — §5.31.

@@ -15,7 +15,8 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::{ServerConfig, ServerConnection, StreamOwned};
 
-use crate::endpoint::{self, Cabinet};
+use crate::endpoint::{self, Cabinet, Limits};
+use crate::metrics::Counters;
 
 /// Why the TLS listener could not be built or a connection could not be served.
 #[derive(Debug, thiserror::Error)]
@@ -78,14 +79,29 @@ pub struct TlsListener<C: Cabinet> {
     cabinet: Arc<C>,
     listener: TcpListener,
     config: Arc<ServerConfig>,
+    counters: Option<Arc<Counters>>,
+    limits: Limits,
 }
 
 impl<C: Cabinet> TlsListener<C> {
     /// Listen on `addr` with the certificate and key in `certificate` and `key`.
     pub fn bind(cabinet: C, addr: impl ToSocketAddrs, certificate: impl AsRef<Path>, key: impl AsRef<Path>) -> Result<Self, TlsError> {
+        Self::metered(cabinet, addr, certificate, key, None, Limits::default())
+    }
+
+    /// Listen and count into `counters`, refusing a connection above `limits.max_connections` the
+    /// way the plain listener does.
+    pub fn metered(
+        cabinet: C,
+        addr: impl ToSocketAddrs,
+        certificate: impl AsRef<Path>,
+        key: impl AsRef<Path>,
+        counters: Option<Arc<Counters>>,
+        limits: Limits,
+    ) -> Result<Self, TlsError> {
         let config = server_config(certificate, key)?;
         let listener = TcpListener::bind(addr)?;
-        Ok(TlsListener { cabinet: Arc::new(cabinet), listener, config })
+        Ok(TlsListener { cabinet: Arc::new(cabinet), listener, config, counters, limits })
     }
 
     /// The address the host reached: the port is resolved when it was `0`.
@@ -101,11 +117,35 @@ impl<C: Cabinet> TlsListener<C> {
 
     /// Hand the accepted socket to the endpoint over a server-side TLS stream.
     pub fn serve(&self, stream: TcpStream) -> Result<(), TlsError> {
+        match &self.counters {
+            Some(counters) => {
+                if counters.live_peers() >= self.limits.max_connections as u64 {
+                    counters.connection_refused();
+                    return self.refuse(stream);
+                }
+                let _peer = counters.peer();
+                self.handshake(stream, Some(counters.as_ref()))
+            }
+            None => self.handshake(stream, None),
+        }
+    }
+
+    fn handshake(&self, stream: TcpStream, counters: Option<&Counters>) -> Result<(), TlsError> {
         let connection = ServerConnection::new(Arc::clone(&self.config))?;
         let mut stream = StreamOwned::new(connection, stream);
-        endpoint::serve_one(self.cabinet.as_ref(), &mut stream)?;
+        endpoint::serve_metered(self.cabinet.as_ref(), &mut stream, counters)?;
         // The response is written; the close_notify tells the client the stream ended on purpose
         // rather than by a dropped socket.
+        stream.conn.send_close_notify();
+        stream.flush()?;
+        Ok(())
+    }
+
+    /// Answer a connection refused at the limit, then close it.
+    fn refuse(&self, stream: TcpStream) -> Result<(), TlsError> {
+        let connection = ServerConnection::new(Arc::clone(&self.config))?;
+        let mut stream = StreamOwned::new(connection, stream);
+        endpoint::refuse_over_limit(&mut stream)?;
         stream.conn.send_close_notify();
         stream.flush()?;
         Ok(())

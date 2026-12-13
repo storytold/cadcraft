@@ -23,6 +23,9 @@
 //!   internal: the contract's `Sequence` is the room's version;
 //! - presence is the payload bytes the app chose, kept latest-wins per session and kind by the
 //!   shared backend; it never enters a version, the journal or a snapshot.
+//! - the counters a host scrapes are [`Counters`] (`/metrics`): a command is counted once as
+//!   accepted or refused, a session once when it joins and once when it leaves, and a frame over
+//!   [`MAX_FRAME_BYTES`] is refused and counted before the room sees it.
 //!
 //! The lock-free text surface is [`craft_live::Texts`] beside the session, not a [`Body`]: a text
 //! moves no version and takes no lock, so it is not sequenced here. The trait carries no session,
@@ -56,6 +59,7 @@ use craft_live::{
 use craft_live_relay::{Envelope, Journal, MemoryJournal, Relay, RelayError};
 
 use crate::journal::{Entry, ReplayError};
+use crate::metrics::{Counters, MAX_FRAME_BYTES};
 use crate::room::{Executor, Peer, RefusalReason, Room, Snapshot};
 
 /// The room window every contract session is admitted under: one relay link per session, so the
@@ -221,6 +225,8 @@ pub struct LiveRelay {
     /// command first; this is the same store handed back, never a second copy.
     store: Arc<dyn Journal>,
     texts: Mutex<TextSurface>,
+    /// What a host scrapes; zeroed counters when nobody wired the relay into `/metrics`.
+    counters: Arc<Counters>,
     /// Contract calls that touch the room and its tail are serialized, so a join never catches a
     /// half-executed command and a retry cannot mint a second session.
     ops: Mutex<()>,
@@ -287,8 +293,14 @@ impl LiveRelay {
             current,
             store,
             texts: Mutex::new(TextSurface { engine: RgaEngine, texts: BTreeMap::new() }),
+            counters: Counters::shared(),
             ops: Mutex::new(()),
         }
+    }
+
+    /// Count into `counters`, the ones the host's `/metrics` publishes.
+    pub fn metered(self, counters: Arc<Counters>) -> Self {
+        LiveRelay { counters, ..self }
     }
 
     /// The store the host owns, for a restart or an external store.
@@ -351,6 +363,7 @@ impl LiveSession for LiveRelay {
             let sequence = Sequence(state.room.version());
             if !state.room.is_member(session.as_str(), WINDOW) {
                 state.room.join(Peer::new(session.as_str(), WINDOW, adapter_role(joined.peer.role)));
+                self.counters.session_joined();
             }
             state.acked.insert(session.clone(), sequence);
             return Ok(Joined {
@@ -377,6 +390,7 @@ impl LiveSession for LiveRelay {
         let joined = self.relay.join(document, &fresh)?;
         let mut state = lock(&self.room);
         state.room.join(Peer::new(joined.session.as_str(), WINDOW, adapter_role(joined.peer.role)));
+        self.counters.session_joined();
         let sequence = Sequence(state.room.version());
         state.acked.insert(joined.session.clone(), sequence);
         Ok(Joined {
@@ -407,9 +421,36 @@ impl LiveSession for LiveRelay {
     }
 
     fn submit(&self, document: &DocumentId, session: &SessionId, body: Body) -> Result<Sequence, SessionError> {
+        let result = self.submit_counted(document, session, body);
+        match &result {
+            Ok(_) => self.counters.command_accepted(),
+            Err(_) => self.counters.command_refused(),
+        }
+        result
+    }
+
+    fn leave(&self, document: &DocumentId, session: &SessionId) -> Result<(), SessionError> {
+        let _ops = lock(&self.ops);
+        self.same_document(document)?;
+        LiveSession::leave(&self.relay, document, session)?;
+        let mut state = lock(&self.room);
+        if state.room.leave(session.as_str(), WINDOW) {
+            self.counters.session_left();
+        }
+        state.acked.remove(session);
+        Ok(())
+    }
+}
+
+impl LiveRelay {
+    fn submit_counted(&self, document: &DocumentId, session: &SessionId, body: Body) -> Result<Sequence, SessionError> {
         let _ops = lock(&self.ops);
         self.same_document(document)?;
         match &body {
+            Body::Command { payload, .. } if payload.len() > MAX_FRAME_BYTES => {
+                self.counters.frame_refused();
+                return Err(SessionError::Invalid(format!("the command frame is {} bytes, above the {MAX_FRAME_BYTES} byte limit", payload.len())));
+            }
             Body::Command { .. } => {}
             Body::Crdt { .. } => {
                 return Err(SessionError::Invalid(
@@ -433,16 +474,6 @@ impl LiveSession for LiveRelay {
         answer?;
         // The contract's sequence is the room's version; the shared counter is the journal's own.
         Ok(Sequence(lock(&self.room).room.version()))
-    }
-
-    fn leave(&self, document: &DocumentId, session: &SessionId) -> Result<(), SessionError> {
-        let _ops = lock(&self.ops);
-        self.same_document(document)?;
-        LiveSession::leave(&self.relay, document, session)?;
-        let mut state = lock(&self.room);
-        state.room.leave(session.as_str(), WINDOW);
-        state.acked.remove(session);
-        Ok(())
     }
 }
 

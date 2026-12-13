@@ -3,7 +3,9 @@
 //! The cabinet owns the service token and the ACL, the app only needs a room to join: this module
 //! answers those three questions over a plain [`Listener`] or the [`TlsListener`](crate::TlsListener)
 //! the host terminates. Routing, request parsing and the response bytes are here, so every host
-//! serves the same JSON under the contract version in [`CONTRACT_VERSION`].
+//! serves the same JSON under the contract version in [`CONTRACT_VERSION`]. `GET /metrics` is the
+//! same surface: a Prometheus text scrape, no token, before any WebSocket upgrade; its body is the
+//! [`Metrics`] snapshot of the counters the host wired, never a drawing or a credential.
 //!
 //! What the host still owns is the answer: a [`Cabinet`] decides when a service token may mint a
 //! join token and what the room's health is. Nothing here dials, signs or keeps a secret.
@@ -33,11 +35,17 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
+use crate::metrics::{Counters, Metrics};
+
 /// The cabinet contract this endpoint speaks (`INTEGRATION.md` §4: contract `"1"`).
 pub const CONTRACT_VERSION: &str = "1";
 
 /// The most a request head may take. A larger one is refused with `431`, not read to the end.
 pub const MAX_HEAD: usize = 8 * 1024;
+
+/// How many connections a metered listener serves at once; beyond it a connection is refused with
+/// `503` and counted. A host that needs more sets its own [`Limits`].
+pub const DEFAULT_MAX_CONNECTIONS: usize = 64;
 
 /// What a host reports about the room it serves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -97,6 +105,11 @@ pub trait Cabinet {
     fn version(&self) -> Version;
     /// Mint a join token for `session` after checking the cabinet's `service` token.
     fn join_token(&self, service: &str, session: &str) -> Result<JoinToken, TokenRefusal>;
+    /// What `GET /metrics` publishes. A host that wired no [`Counters`] answers zeros: the scrape
+    /// stays well-formed and never carries a drawing or a token.
+    fn metrics(&self) -> Metrics {
+        Metrics::default()
+    }
 }
 
 /// Which HTTP method a request used. The endpoint serves only these two.
@@ -191,6 +204,11 @@ impl Response {
     pub fn json(status: u16, body: Value) -> Self {
         Response { status, content_type: "application/json", body: serde_json::to_vec(&body).unwrap_or_default() }
     }
+
+    /// A Prometheus text response with `status`.
+    pub fn text(status: u16, body: String) -> Self {
+        Response { status, content_type: "text/plain; version=0.0.4", body: body.into_bytes() }
+    }
 }
 
 /// Route one parsed request to the host, without touching a socket.
@@ -199,6 +217,7 @@ pub fn route<C: Cabinet>(cabinet: &C, request: &Request) -> Response {
     match (request.method, path) {
         (Method::Get, "/healthz") => Response::json(200, health_json(cabinet.health())),
         (Method::Get, "/v1/version") => Response::json(200, version_json(cabinet.version())),
+        (Method::Get, "/metrics") => Response::text(200, cabinet.metrics().render()),
         (Method::Post, route) => token_response(cabinet, request.bearer.as_deref(), route),
         _ => not_found(path),
     }
@@ -232,7 +251,11 @@ fn not_found(path: &str) -> Response {
 
 /// Answer one connection: read the head, route it and write the response. A request that does not
 /// parse is a `400`; a head above [`MAX_HEAD`] is a `431`; an empty one is a client that left.
-pub fn serve_one<C: Cabinet, S: Read + Write>(cabinet: &C, mut stream: S) -> io::Result<()> {
+pub fn serve_one<C: Cabinet, S: Read + Write>(cabinet: &C, stream: S) -> io::Result<()> {
+    serve_metered(cabinet, stream, None)
+}
+
+pub(crate) fn serve_metered<C: Cabinet, S: Read + Write>(cabinet: &C, mut stream: S, counters: Option<&Counters>) -> io::Result<()> {
     let head = match read_head(&mut stream)? {
         ReadHead::Closed => return Ok(()),
         ReadHead::Oversize => {
@@ -241,19 +264,32 @@ pub fn serve_one<C: Cabinet, S: Read + Write>(cabinet: &C, mut stream: S) -> io:
         ReadHead::Head(head) => head,
     };
     let response = match Request::parse(&head) {
-        Ok(request) => route(cabinet, &request),
+        Ok(request) => {
+            let response = route(cabinet, &request);
+            if let Some(counters) = counters
+                && refused_ticket(&request, &response)
+            {
+                counters.ticket_refused();
+            }
+            response
+        }
         Err(error) => Response::json(400, json!({ "error": error.to_string() })),
     };
     write_response(&mut stream, &response)
 }
 
-enum ReadHead {
+/// Whether the answer refused a join token the cabinet was asked for.
+fn refused_ticket(request: &Request, response: &Response) -> bool {
+    matches!(response.status, 401 | 403) && request.path.starts_with("/v1/sessions/") && request.path.contains("/join-token")
+}
+
+pub(crate) enum ReadHead {
     Head(Vec<u8>),
     Closed,
     Oversize,
 }
 
-fn read_head<S: Read>(stream: &mut S) -> io::Result<ReadHead> {
+pub(crate) fn read_head<S: Read>(stream: &mut S) -> io::Result<ReadHead> {
     let mut head = Vec::with_capacity(1024);
     let mut buffer = [0u8; 1024];
     loop {
@@ -284,6 +320,14 @@ fn write_response<S: Write>(stream: &mut S, response: &Response) -> io::Result<(
     stream.flush()
 }
 
+/// Answer a connection the listener refused at its limit; the TLS listener uses the same bytes
+/// after its handshake. The request head is read first: a refusal written over unread request
+/// bytes can be lost to a reset when the socket closes.
+pub(crate) fn refuse_over_limit<S: Read + Write>(stream: &mut S) -> io::Result<()> {
+    let _ = read_head(stream);
+    write_response(stream, &Response::json(503, json!({ "error": "the relay is at its connection limit" })))
+}
+
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
@@ -292,6 +336,7 @@ fn reason(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         431 => "Request Header Fields Too Large",
+        503 => "Service Unavailable",
         _ => "Error",
     }
 }
@@ -301,12 +346,35 @@ fn reason(status: u16) -> &'static str {
 pub struct Listener<C: Cabinet> {
     cabinet: Arc<C>,
     listener: TcpListener,
+    counters: Option<Arc<Counters>>,
+    limits: Limits,
+}
+
+/// The bounds a metered listener holds. A host that needs other values passes its own.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Limits {
+    /// How many connections the listener serves at once. A connection above it is answered with
+    /// `503` and counted, not dropped.
+    pub max_connections: usize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Limits { max_connections: DEFAULT_MAX_CONNECTIONS }
+    }
 }
 
 impl<C: Cabinet> Listener<C> {
-    /// Listen on `addr` and answer with `cabinet`.
+    /// Listen on `addr` and answer with `cabinet`, counting nothing.
     pub fn bind(cabinet: C, addr: impl ToSocketAddrs) -> io::Result<Self> {
-        Ok(Listener { cabinet: Arc::new(cabinet), listener: TcpListener::bind(addr)? })
+        Ok(Listener { cabinet: Arc::new(cabinet), listener: TcpListener::bind(addr)?, counters: None, limits: Limits::default() })
+    }
+
+    /// Listen and count into `counters`: peers, refused connections and refused tickets, under
+    /// `limits`. The host hands the same counters to its [`Cabinet`] so `GET /metrics` publishes
+    /// them.
+    pub fn metered(cabinet: C, addr: impl ToSocketAddrs, counters: Arc<Counters>, limits: Limits) -> io::Result<Self> {
+        Ok(Listener { cabinet: Arc::new(cabinet), listener: TcpListener::bind(addr)?, counters: Some(counters), limits })
     }
 
     /// The address the host reached: the port is resolved when it was `0`.
@@ -318,7 +386,20 @@ impl<C: Cabinet> Listener<C> {
     /// the same path `run` uses.
     pub fn accept_once(&self) -> io::Result<()> {
         let (stream, _) = self.listener.accept()?;
-        serve_one(self.cabinet.as_ref(), stream)
+        self.serve(stream)
+    }
+
+    /// Answer one accepted socket, counting it as a peer and refusing it at the connection limit.
+    pub fn serve(&self, mut stream: std::net::TcpStream) -> io::Result<()> {
+        let Some(counters) = &self.counters else {
+            return serve_one(self.cabinet.as_ref(), stream);
+        };
+        if counters.live_peers() >= self.limits.max_connections as u64 {
+            counters.connection_refused();
+            return refuse_over_limit(&mut stream);
+        }
+        let _peer = counters.peer();
+        serve_metered(self.cabinet.as_ref(), stream, Some(counters))
     }
 
     /// Answer connections until the process stops. A refused connection is not fatal: the next

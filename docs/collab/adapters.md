@@ -801,6 +801,33 @@ commit-байты комнаты открывает стороннее прил�
    `--all-targets -- -D warnings` чист. `.github`, пин `269f4327` и
    `Cargo.lock` не менялись.
 
+**Тридцатый (2026-12-13, в том же PR #3937).** Метрики и лимиты (TASK §7):
+
+1. `crates/collab-server/src/metrics.rs`: `Counters` (атомики) и `Metrics`
+   (снимок) с рендером Prometheus text 0.0.4 —
+   `cadcraft_relay_commands_accepted_total`/`commands_refused_total`,
+   `journal_bytes`, `sessions`, `peers`, `store_torn_tail_total`,
+   `store_changed_total`, `tickets_refused_total`, `frames_refused_total`,
+   `connections_refused_total`. Ни содержимого чертежа, ни токенов в теле нет;
+   `MAX_FRAME_BYTES` = 16 MiB, как лимит сообщения сокета.
+2. `endpoint.rs`: `GET /metrics` на том же листенере, до WS-upgrade и без
+   токена, — трейт `Cabinet::metrics` по умолчанию отдаёт нули. `Listener` и
+   `TlsListener` получают `metered(...)` c `Counters` и `Limits`: соединение
+   сверх `max_connections` читает голову и получает `503`, счётчик
+   `connections_refused_total` растёт; отказ join-token (`401`/`403`)
+   считается в `serve_metered`. `peers` — соединения в обслуживании (guard).
+3. `LiveRelay::metered`: `submit` считает команду ровно один раз (accepted или
+   refused), кадр больше `MAX_FRAME_BYTES` отказывается до комнаты и считается
+   в `frames_refused_total`; `join`/`leave` двигают `sessions` (resume не
+   считается дважды). `FileJournal::open_metered`: `journal_bytes` —
+   durable-длина файла, `store_refused` раскладывает `TornTail`/`Changed` по
+   своим счётчикам; `read`/`append` считают через ту же обёртку.
+4. Тесты: `tests/it/metrics.rs` (3 — два клиента и счётчики команд, кадр сверх
+   лимита, отказы store по видам и байты журнала), `cabinet.rs` +2 (`/metrics`
+   без токена; отказ тикета и `503` по лимиту соединений видны в счётчиках).
+   Пакет — 46 интеграционных + 3 доктеста; clippy чист, fmt чист. `.github`,
+   пин `269f4327` и `Cargo.lock` не менялись.
+
 **Вне инкремента.** Бамп `craft-ui` до presence-бара, замена пина #716.
 
 **Дальше.** Пины переезжают на `storytold/craft-libs` после мержа

@@ -13,7 +13,9 @@
 //! this crate owns the order, the versions, the retry window, the snapshots and the presence
 //! handoff without depending on a UI or a file format. The frame format and the socket stay on the
 //! host's side of the seam; [`Listener`] and [`TlsListener`] are the HTTP surface and the TLS
-//! termination that side runs, over a host-supplied certificate file.
+//! termination that side runs, over a host-supplied certificate file. The same surface answers
+//! `GET /metrics` from the [`Counters`] a host wires into the relay, the store and the listener;
+//! the scrape publishes counts and sizes only, never a drawing or a token.
 //!
 //! Presence is ephemeral (ADR 0006): [`Room::announce`] stamps the role the host resolved and
 //! [`Net`] fans the latest view out, but nothing here enters a version, a snapshot or the retry
@@ -55,6 +57,7 @@
 mod endpoint;
 mod journal;
 mod live;
+mod metrics;
 mod net;
 mod room;
 mod store;
@@ -63,11 +66,12 @@ mod tls;
 mod window;
 
 pub use endpoint::{
-    CONTRACT_VERSION, Cabinet, Health, JoinToken, Listener, MAX_HEAD, Method, Request, RequestError, Response, TokenRefusal, Version, route,
-    serve_one,
+    CONTRACT_VERSION, Cabinet, DEFAULT_MAX_CONNECTIONS, Health, JoinToken, Limits, Listener, MAX_HEAD, Method, Request, RequestError, Response,
+    TokenRefusal, Version, route, serve_one,
 };
 pub use journal::{DEFAULT_JOURNAL, Entry, Journal, ReplayError};
 pub use live::{FrameError, LiveRelay, RestoreError, adapter_role, changes_in_tail, changes_of, contract_role};
+pub use metrics::{Counters, MAX_FRAME_BYTES, Metrics, PeerGuard};
 pub use net::{Endpoint, Net, PresenceEvent};
 pub use room::{Answer, Executor, Peer, Refusal, RefusalReason, Room, Snapshot};
 pub use store::{FileJournal, STORE_MAGIC, STORE_RECORD_LIMIT, StoreError};

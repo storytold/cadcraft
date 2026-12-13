@@ -16,9 +16,11 @@
 use std::fs::{self, OpenOptions};
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use craft_live_relay::Journal;
+
+use crate::metrics::Counters;
 
 /// The bytes a store file starts with. A file that does not begin with them is not this store.
 pub const STORE_MAGIC: &[u8; 8] = b"CADCJRN1";
@@ -109,6 +111,7 @@ struct Durable {
 pub struct FileJournal {
     path: PathBuf,
     durable: Mutex<Durable>,
+    counters: Option<Arc<Counters>>,
 }
 
 impl FileJournal {
@@ -118,7 +121,34 @@ impl FileJournal {
     /// an impossible length, does not start with [`STORE_MAGIC`] or is not a file is refused, and
     /// the caller starts no relay on it: nothing is replayed, so no sequence moves.
     pub fn open(path: impl Into<PathBuf>) -> Result<Self, StoreError> {
-        let path = path.into();
+        Self::open_with(path.into(), None)
+    }
+
+    /// Open the same store and count its bytes and its refusals into `counters`, the ones the
+    /// host's `/metrics` publishes.
+    pub fn open_metered(path: impl Into<PathBuf>, counters: Arc<Counters>) -> Result<Self, StoreError> {
+        Self::open_with(path.into(), Some(counters))
+    }
+
+    fn open_with(path: PathBuf, counters: Option<Arc<Counters>>) -> Result<Self, StoreError> {
+        match Self::open_checked(path) {
+            Ok(mut store) => {
+                if let Some(counters) = &counters {
+                    counters.journal_bytes(store.len());
+                }
+                store.counters = counters;
+                Ok(store)
+            }
+            Err(error) => {
+                if let Some(counters) = &counters {
+                    counters.store_refused(&error);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    fn open_checked(path: PathBuf) -> Result<Self, StoreError> {
         if let Some(parent) = path.parent()
             && !parent.as_os_str().is_empty()
         {
@@ -135,7 +165,7 @@ impl FileJournal {
         } else {
             (records(&path, &bytes)?.len(), bytes.len() as u64)
         };
-        Ok(Self { path, durable: Mutex::new(Durable { entries, len, broken: None }) })
+        Ok(Self { path, durable: Mutex::new(Durable { entries, len, broken: None }), counters: None })
     }
 
     /// The path the store keeps.
@@ -148,15 +178,47 @@ impl FileJournal {
         self.lock().entries
     }
 
+    /// The durable length of the file, header included.
+    pub fn len(&self) -> u64 {
+        self.lock().len
+    }
+
+    /// Whether the store holds no record.
+    pub fn is_empty(&self) -> bool {
+        self.entries() == 0
+    }
+
     /// Every record, oldest first, or why the file can no longer be read as this store.
     pub fn read(&self) -> Result<Vec<Vec<u8>>, StoreError> {
-        self.read_all_checked()
+        let result = self.read_all_checked();
+        match &result {
+            Ok(_) => self.note_bytes(),
+            Err(error) => self.note_refusal(error),
+        }
+        result
     }
 
     /// Append one record and flush it with `fsync`; on failure the file is back at its previous
     /// length, so the version the record would have carried is not durable.
     pub fn append(&self, entry: &[u8]) -> Result<(), StoreError> {
-        self.append_checked(entry)
+        let result = self.append_checked(entry);
+        match &result {
+            Ok(()) => self.note_bytes(),
+            Err(error) => self.note_refusal(error),
+        }
+        result
+    }
+
+    fn note_bytes(&self) {
+        if let Some(counters) = &self.counters {
+            counters.journal_bytes(self.len());
+        }
+    }
+
+    fn note_refusal(&self, error: &StoreError) {
+        if let Some(counters) = &self.counters {
+            counters.store_refused(error);
+        }
     }
 
     fn lock(&self) -> MutexGuard<'_, Durable> {
@@ -216,11 +278,11 @@ impl FileJournal {
 
 impl Journal for FileJournal {
     fn read_all(&self) -> Result<Vec<Vec<u8>>, String> {
-        self.read_all_checked().map_err(|error| error.to_string())
+        self.read().map_err(|error| error.to_string())
     }
 
     fn append(&self, entry: &[u8]) -> Result<(), String> {
-        self.append_checked(entry).map_err(|error| error.to_string())
+        FileJournal::append(self, entry).map_err(|error| error.to_string())
     }
 }
 
