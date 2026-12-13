@@ -999,6 +999,29 @@ presence:
    расширен); `ui-egui` +2 (канва рисует имя/кольцо/подсветку, чужая вкладка не
    рисуется). `.github`, пин `269f4327` и `Cargo.lock` не менялись.
 
+**Тридцать шестой (2026-12-13, в том же PR #3937).** Оба списка ADR-0009 в
+job и ответе кабинета:
+
+1. `crates/collab-commit/src/cabinet.rs`: `CommitLists { not_saved, unsupported }`
+   из `CommitPlan` с общим `warning()` (сначала неподмоделированные объекты,
+   затем форматные потери); `CommitPlan::warning` делегирует ему, поэтому
+   план, job и ответ говорят одно и то же. `cadcraft_doc::Unsupported`
+   получил `Serialize`/`Deserialize` (поля без переименований).
+2. `Publication` несёт `#[serde(flatten)] lists`: на проводе `notSaved` и
+   `unsupported` рядом с `fileId`/`sha256`/`version`/`expectedVersion`; пустые
+   списки не сериализуются. `bytes` и `sha256` по-прежнему считаются из плана,
+   `may_publish` не менялся.
+3. `Answer::{Saved, Conflict, Refused}` несут те же списки; конструкторы
+   `saved`/`conflict`/`refused`, чтение — `lists()`/`warning()`. Отказ называет
+   потери, которые кабинет записал в аудит, хотя версия не опубликована;
+   конфликт оставляет предупреждение копии, которую сохраняет пользователь.
+4. Тесты: unit 6 в `cabinet.rs` (job с обоими списками не трогает байты,
+   пустые списки не едут, все три ответа несут `lists`, warning совпадает с
+   планом) и integration `tests/it/publication.rs` +2 — прокси
+   `ACAD_PROXY_ENTITY` и форматная потеря `MLINE` в одном плане: JSON job,
+   digest, warning отказа; чистый план публикуется без списков. Пакеты, fmt и
+   clippy зелёные; `.github`, пин `83724dbd` и `Cargo.lock` не менялись.
+
 **Вне инкремента.** Бамп `craft-ui` до presence-бара, замена пина #716.
 
 **Дальше.** Пины стоят на merge-коммите `83724dbd` форка; переезд на

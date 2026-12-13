@@ -1186,7 +1186,7 @@
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Инкременты 18–35 сданы (§5.23–§5.42): registry движка, каскады удаления,
+2. Инкременты 18–36 сданы (§5.23–§5.47): registry движка, каскады удаления,
    join по истории, поверхность `Texts`, её UI-редактор, чанкованный join
    большого чертежа, открытие commit-байт в LibreOffice Draw, `Texts` на общем
    `craft-crdt`, серверная половина `LiveRelay` на общем `craft-live-relay`,
@@ -1194,9 +1194,10 @@
    TLS-терминацией, его клиентская половина с идентичностью по тикету,
    метрики/лимиты релея, снапшот+компакция журнала, видимая область с лимитом
    операции, предупреждение о неподдерживаемых сущностях, per-user undo,
-   курсор и выделение в presence (§5.42). Приёмка 2026-12-13 — 11/11 критериев
-   `TASK.md`. Дальше — переезд пинов на `storytold/craft-libs` после мержа
-   #8139/#8201/#345 и новые инкременты из очереди и `acceptance.md`.
+   курсор и выделение в presence, оба списка коммита в job и ответе (§5.47).
+   Приёмка 2026-12-13 — 11/11 критериев `TASK.md`. Дальше — переезд пинов на
+   `storytold/craft-libs` после мержа #8139/#8201/#345 и новые инкременты из
+   очереди и `acceptance.md`.
 3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25 и
    §5.30, серверная половина — §5.31.
@@ -1288,3 +1289,27 @@
   #3935 `MERGEABLE`; пин `83724dbd`, `Cargo.lock` и `.github` не тронуты;
   `origin/main` `8273ef22`, behind 0.
 - Код не менялся — отдельного полного прогона docs-коммит не требует.
+
+## 5.47 — 2026-12-13 — инкремент 36: оба списка ADR-0009 в job и ответе кабинета
+
+- `crates/collab-commit/src/cabinet.rs`: `CommitLists { not_saved, unsupported }`
+  из `CommitPlan` с общим `warning()` (неподмоделированные объекты, затем
+  форматные потери); `CommitPlan::warning` делегирует, поэтому план, job и
+  ответ говорят одно. `cadcraft_doc::Unsupported` получил serde.
+- `Publication` несёт `#[serde(flatten)] lists`: на проводе `notSaved` и
+  `unsupported` рядом с `fileId`/`sha256`/`version`; пустые списки не
+  сериализуются. Байты и digest — из того же плана; `may_publish` не менялся.
+- `Answer::{Saved,Conflict,Refused}` несут те же списки (`saved`/`conflict`/
+  `refused`, `lists()`/`warning()`): отказ называет то, что кабинет записал в
+  аудит, хотя версия не опубликована; конфликт оставляет предупреждение копии.
+- Тесты: unit 6 в `cabinet.rs` (оба списка в job не трогают байты, пустые не
+  едут, три ответа несут `lists`, warning = план) и integration
+  `collab-commit/tests/it/publication.rs` +2 (прокси `ACAD_PROXY_ENTITY` и
+  форматная потеря `MLINE` в одном плане — JSON job, digest, warning отказа;
+  чистый план публикуется без списков).
+- Гейт `agents` (env §5.44): `cargo xtask ci` на `917c2eab` — 8/8 (fmt, clippy,
+  test, collab, i18n, assets, layers, wasm); nextest 6798 passed, 24 skipped,
+  0 failed.
+- Ветки: код `917c2eab` + этот docs; truth `collab/integration` и #3937 — та же
+  пара; #3937/#4091/#3935 `MERGEABLE`; пин `83724dbd`, `Cargo.lock` и `.github`
+  не тронуты; `origin/main` `8273ef22`.

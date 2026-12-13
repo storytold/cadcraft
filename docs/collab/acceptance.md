@@ -1,12 +1,12 @@
 # Приёмка CADCraft — трассировка критериев TASK.md
 
 - Дата: 2026-12-13.
-- Кодовая голова: `a8e414f6` (инкремент 35 — курсор и выделение в presence);
-  docs поверх кода — `b208795f` и этот коммит. Truth `collab/integration` и
-  голова `feat/collab-adapter-cadcraft` совпадают. PR #3937 `OPEN`,
+- Кодовая голова: `917c2eab` (инкремент 36 — оба списка ADR-0009 в job и
+  ответе кабинета); docs поверх кода — этот коммит. Truth `collab/integration`
+  и голова `feat/collab-adapter-cadcraft` совпадают. PR #3937 `OPEN`,
   `MERGEABLE`, база `main`.
-- Гейт: `cargo xtask ci` на `agents` (env гейта, STATUS §5.42–§5.45) — 8/8 на
-  `a8e414f6`: fmt, clippy, test, collab, i18n, assets, layers, wasm. Docs-коммиты
+- Гейт: `cargo xtask ci` на `agents` (env гейта, STATUS §5.44–§5.47) — 8/8 на
+  `917c2eab`: fmt, clippy, test, collab, i18n, assets, layers, wasm. Docs-коммиты
   поверх кода собственного прогона не требуют.
 - Обозначения: ✅ — критерий закрыт и есть исполняемое доказательство;
   ◐ — закрыт частично, дыра записана и назначен следующий инкремент.
@@ -145,15 +145,19 @@
 
 - `collab-commit/src/lib.rs::plan` пишет байты из авторитетного чертежа на его
   `version`; `cabinet.rs::Publication` несёт `version`, `sha256` и
-  `expected_version` (etag предыдущего коммита); `Answer::Saved { etag }` — новая
-  версия, `Answer::Conflict` — предыдущая остаётся, байты сохраняются как копия
-  (`Answer::keeps_copy`).
+  `expected_version` (etag предыдущего коммита), а с инкрементом 36 — и оба
+  списка ADR-0009 (`notSaved`/`unsupported`) для аудита кабинета;
+  `Answer::Saved { etag, lists }` — новая версия, `Answer::Conflict { lists }` —
+  предыдущая остаётся, байты сохраняются как копия (`Answer::keeps_copy`),
+  `Answer::Refused { reason, lists }` — ничего не опубликовано, но потери
+  названы.
 - `may_publish` не публикует молча файл с потерями (`not_saved`): кабинет
   сохраняет предыдущую версию (ADR-0009).
 - Конформанс: `collab-commit/tests/it/main.rs::a_room_commit_opens_in_a_third_party_reader`
   — комната на версии 2, DXF открывается в LibreOffice Draw (env-gated
-  `CRAFT_SOFFICE=1`); unit-тесты `cabinet.rs` — первый коммит без precondition и
-  конфликт; `collab-server/tests/it/main.rs::every_committed_version_is_journaled_once`.
+  `CRAFT_SOFFICE=1`); unit-тесты `cabinet.rs` — первый коммит без precondition,
+  конфликт и оба списка в job/ответе; `tests/it/publication.rs` — прокси и
+  форматная потеря в одном плане; `collab-server/tests/it/main.rs::every_committed_version_is_journaled_once`.
 - Публикация — у хоста (кабинет), адаптер отдаёт `Publication`/`Answer`; кнопки
   commit в приложении нет, потому что файл принадлежит кабинету.
 
@@ -191,10 +195,10 @@
 - RFC-0020 「Live collaboration」 смержен в `storytold/craft-contrib`
   2026-11-13; ADR 0001–0010 — в `../.craft/bus/decisions/`.
 - Локально: `docs/collab/adapters.md` — инвентарь шести поверхностей и
-  инкрементов; `docs/collab/STATUS.md` §5.1–§5.46 — состояние и замеры; этот
+  инкрементов; `docs/collab/STATUS.md` §5.1–§5.47 — состояние и замеры; этот
   файл — трассировка приёмки.
 - Тесты на голове: `collab` 73 unit; `collab-server` 54 integration;
-  `collab-client` 66 integration; `collab-commit` 2 integration + unit;
+  `collab-client` 66 integration; `collab-commit` 4 integration + unit;
   `ui-egui` 20 unit (`collab` + `collab_text`); плюс 8 шагов гейта.
 - Примечание: `docs/collab/rfc.md` был локальной копией до мержа RFC в
   `craft-contrib` и в ветке отсутствует; канонический текст — внешний. Это не
@@ -202,9 +206,9 @@
 
 ## 11. PR в `storytold/cadcraft` — ✅
 
-- `gh pr view 3937`: `OPEN`, `MERGEABLE`, `headRefOid` — docs-коммит поверх `a8e414f6`, база `main`,
+- `gh pr view 3937`: `OPEN`, `MERGEABLE`, `headRefOid` — docs-коммит поверх `917c2eab`, база `main`,
   заголовок «feat(collab): realtime collaborative editing for drawings»; тело
-  сверено с `../PR-CHECKLIST.md` (35 инкрементов, гейт, чек-лист).
+  сверено с `../PR-CHECKLIST.md` (36 инкрементов, гейт, чек-лист).
 - Файловый список PR показывает 5 удалённых и 3 изменённых workflow `main`:
   ни один не-merge коммит ветки `.github` не трогает, набор workflow — из базы
   `1ed59388` (merge `7f961118` сохранил его); это артефакт базы
@@ -218,18 +222,10 @@
 
 ## Следующий инкремент
 
-Критериев ◐ не осталось. Ближайший выполнимый шаг по RFC-0020 — **инкремент
-36: предупреждения до версии**.
+Критериев ◐ не осталось, и предупреждения до версии сданы инкрементом 36
+(§7/§8, STATUS §5.47): `Publication` несёт оба списка ADR-0009, `Answer`
+возвращает их и на отказе, `may_publish` и байты не менялись.
 
-- `CommitPlan` уже несёт `not_saved` и `unsupported` (ADR-0009), но
-  `cabinet::Publication` отдаёт хосту только байты, `version` и
-  `expected_version`: список потерь и неподмоделированных записей до кабинета
-  не доходит, аудит (§7, ADR-0009) их не видит.
-- Сделать: поля `not_saved`/`unsupported` в `Publication` (и в ответе `Answer`
-  там, где хост возвращает отказ), чтобы кабинет записал оба списка в аудит и
-  показал пользователю до публикации версии; тест — публикация с
-  `ACAD_PROXY_ENTITY` несёт те же счётчики, что и `CommitPlan::warning`.
-- Это по-прежнему не блокирует `may_publish` и не меняет байты файла.
-
-Вне инкремента: переезд пинов на `storytold/craft-libs` после мержа
-#8139/#8201/#345; `loss_on_save` ждёт `workflow` scope.
+Ближайшее по RFC-0020 — переезд пинов на `storytold/craft-libs` после мержа
+#8139/#8201/#345; `loss_on_save` ждёт `workflow` scope (пункт
+`fork-workflow-scope-cadcraft`). Новые инкременты — из очереди.
