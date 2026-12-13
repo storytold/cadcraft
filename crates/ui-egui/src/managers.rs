@@ -1023,8 +1023,13 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
                 o.insert("device".into(), json!("None"));
                 o.insert("output".into(), json!("png"));
                 o.insert("resolution".into(), json!(dpi));
-                o.insert("width".into(), json!(page.width_mm));
-                o.insert("height".into(), json!(page.height_mm));
+                if !device && st.target == "Model" && cadcraft_render::paper_size(&page.paper).is_some() {
+                    // A named standard paper also supplies the model plot's paper units.
+                    o.insert("paper".into(), json!(page.paper));
+                } else {
+                    o.insert("width".into(), json!(page.width_mm));
+                    o.insert("height".into(), json!(page.height_mm));
+                }
                 o.insert("margins".into(), json!(page.margins_mm));
             }
             None if device => {
@@ -1353,6 +1358,19 @@ mod plot_dialog_tests {
             center: true,
             offset_mm: [0.0, 0.0],
         }
+    }
+
+    #[test]
+    fn plot_preview_keeps_named_ansi_paper_units() {
+        let drawing = cadcraft_doc::Drawing::new_imperial();
+        let mut st = state("Model");
+        apply_page_change(&mut st.page, "device", &json!("None"));
+        apply_page_change(&mut st.page, "paper", &json!("ANSI A"));
+        st.page.scale_to_fit = false;
+        st.page.scale = 0.5;
+        let preview = cadcraft_io::PdfOptions::from_json(&plot_params(&st, Some(100.0)));
+        let page = cadcraft_io::pdf::page_for(&drawing, &cadcraft_doc::Space::Model, &preview).unwrap();
+        assert_eq!(cadcraft_render::paper::page_unit_mm(&drawing, &page), 25.4);
     }
 
     #[test]
