@@ -17,13 +17,13 @@
 
 mod cabinet;
 
-pub use cabinet::{Answer, Publication, digest};
+pub use cabinet::{Answer, CommitLists, Publication, digest};
 
 use std::collections::BTreeMap;
 
 use cadcraft_doc::{Drawing, Unsupported};
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{loss_on_save, not_saved_as, not_saved_message};
+use cadcraft_engine::cmd::file::{loss_on_save, not_saved_as};
 use cadcraft_io::{SaveOptions, Version, save_version, write_with};
 use serde::{Deserialize, Serialize};
 
@@ -73,14 +73,12 @@ impl CommitPlan {
     /// shows `not_saved`, and writes both to the cabinet's audit (ADR-0009). Nothing here blocks
     /// the commit: the previous version stays the cabinet's to keep.
     pub fn warning(&self) -> Option<String> {
-        let mut parts: Vec<String> = Vec::new();
-        if let Some(message) = self.unsupported.message() {
-            parts.push(message);
-        }
-        if let Some(message) = not_saved_message(&self.not_saved) {
-            parts.push(message);
-        }
-        (!parts.is_empty()).then(|| parts.join(". "))
+        self.lists().warning()
+    }
+
+    /// Both lists ADR-0009 requires, as the cabinet's save job and its answer carry them.
+    pub fn lists(&self) -> CommitLists {
+        CommitLists::of(self)
     }
 }
 

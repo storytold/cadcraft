@@ -2,6 +2,8 @@
 
 use std::collections::BTreeMap;
 
+use serde::{Deserialize, Serialize};
+
 use crate::foreign;
 use crate::{Drawing, EntityKind};
 
@@ -13,7 +15,7 @@ use crate::{Drawing, EntityKind};
 /// they came from ([`Drawing::skipped_records`]), and [`Drawing::read_notes`] says what a read
 /// left out. [`Drawing::unsupported`] gathers the three into one list: what a join and a commit
 /// hand to the user (TASK.md §6), so a shared drawing never hides what CADCraft cannot edit.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unsupported {
     /// Entity and object types CADCraft does not model, upper-cased, with how many there are:
     /// the raw records a file keeps and the unmodeled objects of its OBJECTS section.
