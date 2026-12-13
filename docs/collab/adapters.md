@@ -755,11 +755,29 @@ commit-байты комнаты открывает стороннее прил�
    интеграционных + doctest; `clippy --all-targets -- -D warnings` чист; гейт
    `agents` — 8/8. `.github`, пин `269f4327` и `Cargo.lock` не менялись.
 
-**Вне инкремента.** Endpoint кабинета и TLS-терминация — у хоста, бамп
-`craft-ui` до presence-бара, замена пина #716.
+**Двадцать восьмой (2026-12-13, в том же PR #3937).** Endpoint кабинета и TLS:
 
-**Дальше.** Endpoint кабинета и TLS — у хоста; пины переезжают на
-`storytold/craft-libs` после мержа #8139/#8201/#345.
+1. `crates/collab-server/src/endpoint.rs`: `GET /healthz` (статус, sequence, версия,
+   число окон), `GET /v1/version` (сервер и контракт `"1"`),
+   `POST /v1/sessions/{id}/join-token` за сервисным Bearer-токеном кабинета.
+   Разбор головы с лимитом 8 KiB, `400`/`404`/`431` — в адаптере; health и
+   выдача токена — трейт `Cabinet` хоста (ACL и секрет остаются у него).
+2. `crates/collab-server/src/tls.rs`: `TlsListener`/`server_config` на rustls с
+   провайдером `ring`; сертификат (цепочка PEM) и ключ (PKCS#8/PKCS#1/SEC1)
+   читаются из файлов на старте, битая пара отказывает до `bind`. После ответа
+   уходит `close_notify`. Plain `Listener` — для хоста с TLS перед процессом;
+   TLS-модуль нативный (`cfg(not(wasm32))`), wasm-гейт L4 не меняется.
+3. Тесты `collab-server/tests/it/cabinet.rs`: health/version, три исхода
+   join-token, `404`/`431`, TCP-листенер и TLS-handshake на самоподписанном
+   сертификате (ключ генерируется в тесте, в дерево не попадает). Пакет — 41
+   интеграционный + доктест; clippy `--all-targets -- -D warnings` чист.
+4. `Cargo.lock`: `rustls` уже был в lock, добавлен `rcgen` с зависимостями;
+   `.github` и пин `269f4327` не менялись.
+
+**Вне инкремента.** Бамп `craft-ui` до presence-бара, замена пина #716.
+
+**Дальше.** Пины переезжают на `storytold/craft-libs` после мержа
+#8139/#8201/#345.
 
 
 

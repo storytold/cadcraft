@@ -878,17 +878,48 @@
   `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на `c05ea1e4`
   — 8/8. Пин `269f4327`, `.github` и `Cargo.lock` не менялись.
 
+## 5.34 — 2026-12-13 — endpoint кабинета и TLS-терминация (инкремент 28)
+
+- `crates/collab-server/src/endpoint.rs`: кабинетный HTTP-контракт над транспортом
+  хоста — `GET /healthz` (`status/sequence/version/sessions`), `GET /v1/version`
+  (`server/contract`, контракт `"1"` по `INTEGRATION.md` §4.1),
+  `POST /v1/sessions/{id}/join-token` за `Authorization: Bearer <service token>`.
+  Маршрутизация, разбор головы (лимит 8 KiB → `431`), `400` на неразобранный
+  запрос и `404` на чужой путь — в адаптере; что такое health и кому выдавать
+  токен, решает трейт `Cabinet` хоста. Секрета, подписи и ACL в адаптере нет.
+- `crates/collab-server/src/tls.rs`: `TlsListener`/`server_config` — rustls с
+  провайдером `ring`, сертификат и ключ читаются из файлов на старте (цепочка
+  PEM; ключ PKCS#8/PKCS#1/SEC1), битая пара — `TlsError` до `bind`, а не на
+  первом клиенте. Handshake и запрос идут через тот же `serve_one`; после ответа
+  уходит `close_notify`. Своего сертификата адаптер не хранит. Модуль нативный
+  (`cfg(not(target_arch = "wasm32"))`): браузерная сборка остаётся без сокета и
+  без `ring`, wasm-гейт собирает L4 как раньше.
+- `Listener` (plain TCP) — хост с терминацией TLS перед процессом:
+  `bind`/`local_addr`/`accept_once`/`run`; `accept_once` — тот же путь, что у
+  `run`, поэтому тест гоняет реальный сокет.
+- Тесты `collab-server/tests/it/cabinet.rs` (5): health/version JSON без токена;
+  join-token — `401` без Bearer, `403` на чужой, `200` с сервисным токеном;
+  `404` на чужой путь и `431` на голову больше лимита; plain-листенер отвечает
+  по TCP; TLS-handshake на самоподписанном сертификате (`rcgen` в
+  dev-dependencies, ключ генерируется в тесте и в дерево не попадает) с
+  проверкой тела ответа. Пакет — 41 интеграционный + доктест.
+- `Cargo.lock`: `rustls` уже был в lock (провайдер `ring`), добавлен только
+  `rcgen` с зависимостями; пин `269f4327` и `.github` не менялись.
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на
+  `d2417692` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Инкременты 18–27 сданы (§5.23–§5.33): registry движка, каскады удаления,
+2. Инкременты 18–28 сданы (§5.23–§5.34): registry движка, каскады удаления,
    join по истории, поверхность `Texts`, её UI-редактор, чанкованный join
    большого чертежа, открытие commit-байт в LibreOffice Draw, `Texts` на общем
    `craft-crdt`, серверная половина `LiveRelay` на общем `craft-live-relay`,
-   журнал релея у хоста и постоянный стор (`FileJournal`). Дальше — endpoint
-   кабинета и TLS-терминация у хоста; переезд пинов — после мержа
-   #8139/#8201/#345.
+   журнал релея у хоста, постоянный стор (`FileJournal`) и endpoint кабинета с
+   TLS-терминацией. Дальше — переезд пинов после мержа #8139/#8201/#345.
 3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25 и
    §5.30, серверная половина — §5.31.
