@@ -13,6 +13,7 @@
 //! Only hatches whose own objects changed are traced again, so a command costs a scan of the
 //! hatches plus the work on the ones it touched.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use cadcraft_doc::{Drawing, EntityKind, Handle, Hatch, HatchLoop, entity_bounds};
@@ -72,7 +73,14 @@ fn outline_of(vs: &[PolyVertex], tol: f64) -> Vec<Vec2> {
 
 /// The loop traced again from its objects in `after`; `before` places the point the loop is
 /// found around (the drawing the loop's vertices belong to).
-fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {
+fn refill(
+    before: &Drawing,
+    after: &Drawing,
+    l: &HatchLoop,
+    prev_l: Option<&HatchLoop>,
+    hatch_changed: bool,
+    used: &mut HashSet<(Handle, usize)>,
+) -> Refill {
     let mut live: Vec<Handle> = l.sources.iter().copied().filter(|h| exists(after, *h)).take(MAX_SOURCES).collect();
     if live.is_empty() {
         return Refill::Erased;
@@ -83,7 +91,7 @@ fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {
     // that object.
     let is_region = |h: &Handle| after.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Region(_)));
     if live.iter().all(is_region) && (!l.outer || live.len() == 1) {
-        return region_loop(before, after, &live, l);
+        return region_loop(before, after, &live, l, prev_l, hatch_changed, used);
     }
     if !l.outer {
         live.retain(|h| !is_region(h));
@@ -110,9 +118,10 @@ fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {
     let gap = gap_tolerance(after);
     let found = if l.outer {
         // The face around a point inside the old loop, carried along with the objects.
-        let ob = bounds_of(before, &live);
+        let ob = if hatch_changed && prev_l.is_none() { nb } else { bounds_of(before, &live) };
         let ob = if ob.is_empty() { nb } else { ob };
-        let old = outline_of(&l.vertices, (ob.width() + ob.height()).max(1e-9) / 20000.0);
+        let ref_l = prev_l.unwrap_or(l);
+        let old = outline_of(&ref_l.vertices, (ob.width() + ob.height()).max(1e-9) / 20000.0);
         region::interior_point(&old)
             .and_then(|q| region::enclosing_loop_edges_gap(&polys, map_point(q, &ob, &nb), snap, gap))
             .or_else(|| region::outline_edges(&polys, snap, gap))
@@ -126,64 +135,137 @@ fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {
     }
 }
 
-/// The loop of the regions `hs` in `after` closest to where `l` sat in `before`, carried along
-/// with the regions (a move or a scale of a region moves its holes the same way).
-fn region_loop(before: &Drawing, after: &Drawing, hs: &[Handle], l: &HatchLoop) -> Refill {
-    // A transform keeps a region's loops in order: the loop that was `l` is the same loop now,
-    // wherever it went (a half turn swaps where the outer loop and a hole sit by bounds).
-    fn region<'a>(d: &'a Drawing, h: &Handle) -> Option<&'a cadcraft_doc::Region> {
-        match d.entity(*h).map(|e| &e.kind) {
-            Some(EntityKind::Region(r)) => Some(r),
-            _ => None,
+fn region_of(d: &Drawing, h: Handle) -> Option<&cadcraft_doc::Region> {
+    match d.entity(h).map(|e| &e.kind) {
+        Some(EntityKind::Region(r)) => Some(r),
+        _ => None,
+    }
+}
+
+fn best_shape_match(
+    d: &Drawing,
+    hs: &[Handle],
+    target: &[PolyVertex],
+    outer: bool,
+    used: &HashSet<(Handle, usize)>,
+    filter: impl Fn(Handle, &cadcraft_doc::Region) -> bool,
+) -> Option<(Handle, usize)> {
+    let mut best: Option<(f64, bool, Handle, usize)> = None;
+    for &h in hs {
+        let Some(r) = region_of(d, h).filter(|r| filter(h, r)) else { continue };
+        for (i, rl) in r.loops.iter().enumerate() {
+            if used.contains(&(h, i)) {
+                continue;
+            }
+            let Some(err) = shape_error(&rl.vertices, target) else { continue };
+            let role_diff = rl.outer != outer;
+            if best.is_none_or(|(be, br, ..)| err.total_cmp(&be).then_with(|| role_diff.cmp(&br)).is_lt()) {
+                best = Some((err, role_diff, h, i));
+            }
         }
     }
-    for h in hs {
-        if let (Some(r0), Some(r1)) = (region(before, h), region(after, h))
-            && r0.loops.len() == r1.loops.len()
-            && let Some(i) = r0.loops.iter().position(|rl| same_shape(&rl.vertices, &l.vertices))
-        {
-            return Refill::Loop(r1.loops[i].vertices.clone());
-        }
+    best.map(|(_, _, h, i)| (h, i))
+}
+
+/// The loop of the regions `hs` in `after` matching `l` (or `prev_l` before the command),
+/// without assigning two loops of the same hatch to the same region loop.
+fn region_loop(
+    before: &Drawing,
+    after: &Drawing,
+    hs: &[Handle],
+    l: &HatchLoop,
+    prev_l: Option<&HatchLoop>,
+    hatch_changed: bool,
+    used: &mut HashSet<(Handle, usize)>,
+) -> Refill {
+    // When the hatch itself changed in the same command (or is a new hatch), match `l` directly
+    // against the region in `after` first so a shared move/rotate doesn't double-map bounds.
+    if (hatch_changed || std::ptr::eq(before, after))
+        && let Some((h, i)) = best_shape_match(after, hs, &l.vertices, l.outer, used, |_, _| true)
+        && let Some(rl) = region_of(after, h).and_then(|r| r.loops.get(i))
+    {
+        used.insert((h, i));
+        return Refill::Loop(rl.vertices.clone());
+    }
+    let ref_l = prev_l.unwrap_or(l);
+    // A transform keeps a region's loops in order: the loop that was `ref_l` is the same loop
+    // index now, wherever it went (a half turn swaps where the outer loop and a hole sit by bounds).
+    if let Some((h, i)) =
+        best_shape_match(before, hs, &ref_l.vertices, l.outer, used, |h, r0| region_of(after, h).is_some_and(|r1| r0.loops.len() == r1.loops.len()))
+        && let Some(rl) = region_of(after, h).and_then(|r| r.loops.get(i))
+    {
+        used.insert((h, i));
+        return Refill::Loop(rl.vertices.clone());
+    }
+    // If the loop count changed (e.g. UNION/SUBTRACT), surviving loops may still sit at the same
+    // shape in `after`.
+    if let Some((h, i)) = best_shape_match(after, hs, &ref_l.vertices, l.outer, used, |_, _| true)
+        && let Some(rl) = region_of(after, h).and_then(|r| r.loops.get(i))
+    {
+        used.insert((h, i));
+        return Refill::Loop(rl.vertices.clone());
     }
     let nb = bounds_of(after, hs);
-    let ob = bounds_of(before, hs);
+    let ob = if hatch_changed && prev_l.is_none() { nb } else { bounds_of(before, hs) };
     let ob = if ob.is_empty() { nb } else { ob };
     let tol = super::outline_tol(nb);
-    let old = Bounds2::from_points(outline_of(&l.vertices, tol));
+    let old = Bounds2::from_points(outline_of(&ref_l.vertices, tol));
     if nb.is_empty() || old.is_empty() {
-        return Refill::Open;
+        return if l.outer { Refill::Open } else { Refill::Erased };
     }
     let (lo, hi) = (map_point(old.min, &ob, &nb), map_point(old.max, &ob, &nb));
+    let mapped_size = (hi.x - lo.x).abs() + (hi.y - lo.y).abs();
+    let max_off = 1e-3 * (1.0 + mapped_size);
     let best = hs
         .iter()
-        .filter_map(|h| match after.entity(*h).map(|e| &e.kind) {
-            Some(EntityKind::Region(r)) => Some(r),
-            _ => None,
-        })
-        .flat_map(|r| &r.loops)
-        .filter_map(|rl| {
+        .filter_map(|&h| region_of(after, h).map(|r| (h, r)))
+        .flat_map(|(h, r)| r.loops.iter().enumerate().map(move |(i, rl)| (h, i, rl)))
+        .filter(|(h, i, rl)| rl.outer == l.outer && !used.contains(&(*h, *i)))
+        .filter_map(|(h, i, rl)| {
             let b = Bounds2::from_points(outline_of(&rl.vertices, tol));
             let off = b.min.dist(lo) + b.max.dist(hi);
-            (!b.is_empty() && off.is_finite()).then_some((off, rl))
+            (!b.is_empty() && off.is_finite() && off <= max_off).then_some((off, h, i, rl))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0));
     match best {
-        Some((_, rl)) => Refill::Loop(rl.vertices.clone()),
-        None => Refill::Open,
+        Some((_, h, i, rl)) => {
+            used.insert((h, i));
+            Refill::Loop(rl.vertices.clone())
+        }
+        None => {
+            if l.outer {
+                Refill::Open
+            } else {
+                Refill::Erased
+            }
+        }
+    }
+}
+
+/// How closely two loops match in extents and area (`None` when outside `same_shape` tolerance).
+fn shape_error(a: &[PolyVertex], b: &[PolyVertex]) -> Option<f64> {
+    let pa = outline_of(a, 1e-3);
+    let pb = outline_of(b, 1e-3);
+    let (ba, bb) = (Bounds2::from_points(pa.iter().copied()), Bounds2::from_points(pb.iter().copied()));
+    if ba.is_empty() || bb.is_empty() {
+        return None;
+    }
+    let size = ba.width() + ba.height();
+    let eps = 1e-4 * (1.0 + size);
+    let dmin = ba.min.dist(bb.min);
+    let dmax = ba.max.dist(bb.max);
+    let da = (shoelace(&pa).abs() - shoelace(&pb).abs()).abs();
+    if dmin <= eps && dmax <= eps && da <= eps * (1.0 + size) {
+        let err = dmin + dmax + da / (1.0 + size);
+        err.is_finite().then_some(err)
+    } else {
+        None
     }
 }
 
 /// Two loops cover the same area (same extents and area, within a small tolerance).
 pub(super) fn same_shape(a: &[PolyVertex], b: &[PolyVertex]) -> bool {
-    let pa = outline_of(a, 1e-3);
-    let pb = outline_of(b, 1e-3);
-    let (ba, bb) = (Bounds2::from_points(pa.iter().copied()), Bounds2::from_points(pb.iter().copied()));
-    if ba.is_empty() || bb.is_empty() {
-        return false;
-    }
-    let size = ba.width() + ba.height();
-    let eps = 1e-4 * (1.0 + size);
-    ba.min.dist(bb.min) <= eps && ba.max.dist(bb.max) <= eps && (shoelace(&pa).abs() - shoelace(&pb).abs()).abs() <= eps * (1.0 + size)
+    shape_error(a, b).is_some()
 }
 
 pub(crate) fn detach(h: &mut Hatch) {
@@ -209,9 +291,13 @@ fn valid_loop_edit(prev: &Hatch, h: &Hatch, after: &Drawing) -> bool {
     if prev.loops.len().saturating_mul(h.loops.len()) > 4_000_000 {
         return false;
     }
-    h.loops.iter().all(|l| {
+    let mut order: Vec<usize> = (0..h.loops.len()).collect();
+    order.sort_by_key(|&i| !h.loops[i].outer);
+    let mut used = HashSet::new();
+    order.into_iter().all(|i| {
+        let Some(l) = h.loops.get(i) else { return false };
         prev.loops.iter().any(|old| old.vertices == l.vertices)
-            || (!l.sources.is_empty() && matches!(refill(after, after, l), Refill::Loop(vs) if same_shape(&vs, &l.vertices)))
+            || (!l.sources.is_empty() && matches!(refill(after, after, l, None, true, &mut used), Refill::Loop(vs) if same_shape(&vs, &l.vertices)))
     })
 }
 
@@ -241,10 +327,16 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
                 // A new hatch (a copy, a paste, an exploded block) keeps its link only when its
                 // loops are where its objects are.
                 *checked += 1;
+                let mut order: Vec<usize> = (0..h.loops.len()).collect();
+                order.sort_by_key(|&i| !h.loops[i].outer);
+                let mut used = HashSet::new();
                 let fits = *checked <= MAX_NEW_CHECKED
-                    && h.loops
-                        .iter()
-                        .all(|l| l.sources.is_empty() || matches!(refill(after, after, l), Refill::Loop(vs) if same_shape(&vs, &l.vertices)));
+                    && order.into_iter().all(|i| {
+                        h.loops.get(i).is_some_and(|l| {
+                            l.sources.is_empty()
+                                || matches!(refill(after, after, l, None, true, &mut used), Refill::Loop(vs) if same_shape(&vs, &l.vertices))
+                        })
+                    });
                 if fits {
                     return None;
                 }
@@ -253,17 +345,23 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
             }
         }
     }
-    let mut loops = Vec::with_capacity(h.loops.len());
-    for l in &h.loops {
+    let hatch_changed = prev.is_some_and(|p| reshaped(p, h));
+    let mut order: Vec<usize> = (0..h.loops.len()).collect();
+    order.sort_by_key(|&i| !h.loops[i].outer);
+    let mut used = HashSet::new();
+    let mut out: Vec<Option<HatchLoop>> = vec![None; h.loops.len()];
+    for i in order {
+        let Some(l) = h.loops.get(i) else { continue };
         if l.sources.is_empty() {
-            loops.push(l.clone());
+            out[i] = Some(l.clone());
             continue;
         }
         let from = if prev.is_some() { before } else { after };
-        match refill(from, after, l) {
+        let prev_l = prev.filter(|p| p.loops.len() == h.loops.len()).and_then(|p| p.loops.get(i));
+        match refill(from, after, l, prev_l, hatch_changed, &mut used) {
             Refill::Loop(vertices) => {
                 let sources = l.sources.iter().copied().filter(|s| exists(after, *s)).take(MAX_SOURCES).collect();
-                loops.push(HatchLoop { vertices, outer: l.outer, boundary_flags: l.boundary_flags, sources });
+                out[i] = Some(HatchLoop { vertices, outer: l.outer, boundary_flags: l.boundary_flags, sources });
             }
             // An erased island: the hatch fills its area.
             Refill::Erased if !l.outer => {}
@@ -274,6 +372,7 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
             }
         }
     }
+    let loops: Vec<HatchLoop> = out.into_iter().flatten().collect();
     if !loops.iter().any(|l| l.outer) && h.loops.iter().any(|l| l.outer) {
         detach(&mut nh);
         return Some((nh, None));

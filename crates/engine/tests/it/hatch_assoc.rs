@@ -379,3 +379,81 @@ fn hatch_over_a_rotated_region_keeps_its_hole() {
     let hole = hh.loops.iter().find(|l| !l.outer).expect("the hole stays");
     assert!(Bounds2::from_points(outline(hole)).min.x > 10.0, "the hole is where the region's hole went");
 }
+
+#[test]
+fn moving_or_rotating_holed_region_with_its_hatch_keeps_hole() {
+    let mut s = Session::new();
+    let a = handle(&s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap());
+    let b = handle(&s.execute("rectang", &json!({ "p1": [1, 1], "p2": [5, 5] })).unwrap());
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 10 10) \"\")").unwrap();
+    let r = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle.hex();
+    s.execute("erase", &json!({ "handles": [a, b] })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[10, 10]] })).unwrap());
+
+    s.execute("move", &json!({ "handles": [r.clone(), h.clone()], "delta": [100, 0] })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert_eq!(hh.loops.len(), 2);
+    assert!(close(area(&hh), 384.0), "area {}", area(&hh));
+    let hole = hh.loops.iter().find(|l| !l.outer).expect("hole stays");
+    assert!(Bounds2::from_points(outline(hole)).min.dist(Vec2::new(101.0, 1.0)) < 1e-6);
+
+    s.execute("move", &json!({ "handles": [r.clone(), h.clone()], "delta": [-100, 0] })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert_eq!(hh.loops.len(), 2);
+    assert!(close(area(&hh), 384.0), "area {}", area(&hh));
+    let hole = hh.loops.iter().find(|l| !l.outer).expect("hole stays");
+    assert!(Bounds2::from_points(outline(hole)).min.dist(Vec2::new(1.0, 1.0)) < 1e-6);
+
+    s.execute("rotate", &json!({ "handles": [r, h.clone()], "base": [50, 50], "angle": 180 })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert_eq!(hh.loops.len(), 2);
+    assert!(close(area(&hh), 384.0), "area {}", area(&hh));
+}
+
+#[test]
+fn union_filling_region_hole_drops_hatch_island() {
+    let mut s = Session::new();
+    let (a, b, r) = square_with_hole_region(&mut s);
+    s.execute("erase", &json!({ "handles": [a, b] })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[2, 2]] })).unwrap());
+    assert_eq!(hatch(&s, &h).loops.len(), 2);
+
+    let c = handle(&s.execute("circle", &json!({ "center": [10, 10], "radius": 4 })).unwrap());
+    s.execute("region", &json!({ "handles": [c.clone()] })).unwrap();
+    s.execute("union", &json!({ "handles": [r, c] })).unwrap();
+
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert_eq!(hh.loops.len(), 1, "filled hole is dropped: {:?}", hh.loops);
+    assert!(hh.loops[0].outer);
+    assert!(close(area(&hh), 400.0), "area {}", area(&hh));
+}
+
+#[test]
+fn thin_walled_region_hatch_keeps_its_hole_on_move() {
+    let mut s = Session::new();
+    let a = handle(&s.execute("rectang", &json!({ "p1": [0, 0], "p2": [1000, 1000] })).unwrap());
+    let b = handle(&s.execute("rectang", &json!({ "p1": [0.05, 0.05], "p2": [999.95, 999.95] })).unwrap());
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 0.025 500) \"\")").unwrap();
+    let r = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle.hex();
+    s.execute("erase", &json!({ "handles": [a, b] })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[0.025, 500]] })).unwrap());
+    let expected = 1000.0 * 1000.0 - 999.9 * 999.9;
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert_eq!(hh.loops.len(), 2);
+    assert!(close(area(&hh), expected), "area {}", area(&hh));
+
+    s.execute("move", &json!({ "handles": [r], "delta": [10, 0] })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert_eq!(hh.loops.len(), 2);
+    let outer = hh.loops.iter().find(|l| l.outer).unwrap();
+    let island = hh.loops.iter().find(|l| !l.outer).unwrap();
+    assert!(close(shoelace(&outline(outer)).abs(), 1_000_000.0));
+    assert!(close(shoelace(&outline(island)).abs(), 999.9 * 999.9));
+    assert!(close(area(&hh), expected), "area {}", area(&hh));
+}

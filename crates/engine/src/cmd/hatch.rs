@@ -86,8 +86,9 @@ fn outlines(
     space: &Space,
     near: Option<Bounds2>,
     only: Option<&HashSet<Handle>>,
+    pick: Option<Vec2>,
 ) -> (Vec<Vec<Vec2>>, Vec<Handle>, Vec<Option<arcs::Piece>>, f64) {
-    let ext = candidate_extents(d, space, only);
+    let ext = candidate_extents(d, space, only, pick);
     let tol = outline_tol(ext);
     let Some(store) = d.space(space) else { return (Vec::new(), Vec::new(), Vec::new(), tol) };
     let mut out = Vec::new();
@@ -116,27 +117,68 @@ fn outlines(
 
 /// The extents of the boundary candidates: the space, or the objects in `only`, so objects
 /// left out of a boundary set don't coarsen the tolerances its loops are traced with.
-fn candidate_extents(d: &Drawing, space: &Space, only: Option<&HashSet<Handle>>) -> Bounds2 {
-    let Some(hs) = only else { return d.extents(space) };
-    let Some(store) = d.space(space) else { return Bounds2::EMPTY };
-    store.iter().filter(|e| hs.contains(&e.handle) && d.is_visible(e)).fold(Bounds2::EMPTY, |b, e| b.union(&entity_bounds(d, e, 0)))
+/// Construction lines and rays have empty `entity_bounds`, so their base points and `pick` are
+/// included when no finite geometry sets the extent or when a boundary set contains them.
+fn candidate_extents(d: &Drawing, space: &Space, only: Option<&HashSet<Handle>>, pick: Option<Vec2>) -> Bounds2 {
+    let mut b = match only {
+        None => d.extents(space),
+        Some(hs) => {
+            let Some(store) = d.space(space) else { return Bounds2::EMPTY };
+            store.iter().filter(|e| hs.contains(&e.handle) && d.is_visible(e)).fold(Bounds2::EMPTY, |b, e| b.union(&entity_bounds(d, e, 0)))
+        }
+    };
+    if let Some(store) = d.space(space) {
+        let include_infinite = b.is_empty()
+            || only.is_some_and(|hs| {
+                store.iter().any(|e| hs.contains(&e.handle) && d.is_visible(e) && matches!(e.kind, EntityKind::XLine(_) | EntityKind::Ray(_)))
+            });
+        if include_infinite {
+            for e in store.iter() {
+                if d.is_visible(e)
+                    && only.is_none_or(|hs| hs.contains(&e.handle))
+                    && let EntityKind::XLine(x) | EntityKind::Ray(x) = &e.kind
+                {
+                    b.add(x.base.xy());
+                }
+            }
+            if let Some(p) = pick {
+                b.add(p);
+            }
+        }
+    }
+    b
 }
 
 /// An object's outline as polylines (tolerance `tol`), infinite lines clipped to a generous
 /// box around the extents `ext`.
 fn object_polys(d: &Drawing, e: &Entity, tol: f64, ext: Bounds2) -> Vec<Vec<Vec2>> {
-    let mut polys = crate::select::hit_polylines(d, e, tol);
-    if matches!(e.kind, EntityKind::XLine(_) | EntityKind::Ray(_)) {
-        let r = (ext.width() + ext.height()).max(1.0) * 4.0;
-        for pl in &mut polys {
-            if let [a, b] = pl.as_slice() {
-                let m = a.mid(*b);
-                let dir = (*b - *a).normalized();
-                *pl = vec![m - dir * r, m + dir * r];
+    match &e.kind {
+        EntityKind::XLine(x) => {
+            let v = x.dir.xy();
+            let base = x.base.xy();
+            if !(base.is_finite() && v.is_finite() && v.len2() > 1e-24) {
+                return Vec::new();
             }
+            let dir = v.normalized();
+            let r = (ext.width() + ext.height()).max(1.0) * 4.0;
+            let center = if ext.is_empty() { base } else { ext.center() };
+            let m = base + dir * (center - base).dot(dir);
+            vec![vec![m - dir * r, m + dir * r]]
         }
+        EntityKind::Ray(x) => {
+            let v = x.dir.xy();
+            let base = x.base.xy();
+            if !(base.is_finite() && v.is_finite() && v.len2() > 1e-24) {
+                return Vec::new();
+            }
+            let dir = v.normalized();
+            let r = (ext.width() + ext.height()).max(1.0) * 4.0;
+            let center = if ext.is_empty() { base } else { ext.center() };
+            let reach = base.dist(center) + r;
+            vec![vec![base, base + dir * reach]]
+        }
+        _ => crate::select::hit_polylines(d, e, tol),
     }
-    polys
 }
 
 /// The objects behind input polylines (indices into `owners`), without repeats.
@@ -283,7 +325,7 @@ pub(crate) fn island_style(t: &str) -> Option<u8> {
 
 /// Boundary loops (outer + islands) around an internal point.
 pub(crate) fn loops_at(s: &Session, p: Vec2) -> Result<Vec<HatchLoop>> {
-    loops_at_in(s, p, None, true)
+    loops_at_in(s, p, None, true, false)
 }
 
 /// True when `q` is within `eps` of an edge of the closed outline `poly`.
@@ -302,11 +344,64 @@ fn trace_tol(ext: Bounds2) -> f64 {
     ((ext.width() + ext.height()) * 1e-9).max(1e-9)
 }
 
-fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bool) -> Result<Vec<HatchLoop>> {
+struct IslandCandidate {
+    loop_: HatchLoop,
+    curve_tol: f64,
+    from_region: bool,
+}
+
+/// True when two loops cover the same closed outline within `eps` (used for curved boundaries
+/// flattened with different tolerances).
+fn same_outline_within(a: &[PolyVertex], b: &[PolyVertex], eps: f64) -> bool {
+    let t = (eps * 0.25).max(1e-9);
+    let pa = Polyline { vertices: a.to_vec(), closed: true }.tessellate(t);
+    let pb = Polyline { vertices: b.to_vec(), closed: true }.tessellate(t);
+    if pa.is_empty() || pb.is_empty() || pa.len().saturating_mul(pb.len()) > 4_000_000 {
+        return false;
+    }
+    let (ba, bb) = (Bounds2::from_points(pa.iter().copied()), Bounds2::from_points(pb.iter().copied()));
+    if ba.is_empty() || bb.is_empty() || ba.min.dist(bb.min) > eps || ba.max.dist(bb.max) > eps {
+        return false;
+    }
+    pa.iter().all(|q| on_outline(&pb, *q, eps)) && pb.iter().all(|q| on_outline(&pa, *q, eps))
+}
+
+fn same_island(a: &IslandCandidate, b: &IslandCandidate, tol: f64) -> bool {
+    let ja = join_collinear(&a.loop_.vertices, tol);
+    let jb = join_collinear(&b.loop_.vertices, tol);
+    if same_vertices_within(&ja, &jb, tol) {
+        return true;
+    }
+    let curve_eps = a.curve_tol.max(b.curve_tol);
+    curve_eps > 0.0 && same_outline_within(&a.loop_.vertices, &b.loop_.vertices, curve_eps)
+}
+
+fn dedup_islands(candidates: Vec<IslandCandidate>, tol: f64) -> Vec<HatchLoop> {
+    let mut unique: Vec<IslandCandidate> = Vec::with_capacity(candidates.len());
+    for c in candidates {
+        if let Some(existing) = unique.iter_mut().find(|u| same_island(u, &c, tol)) {
+            for s in c.loop_.sources {
+                if !existing.loop_.sources.contains(&s) {
+                    existing.loop_.sources.push(s);
+                }
+            }
+            existing.curve_tol = existing.curve_tol.max(c.curve_tol);
+            if existing.from_region && !c.from_region {
+                existing.loop_.vertices = c.loop_.vertices;
+                existing.from_region = false;
+            }
+        } else {
+            unique.push(c);
+        }
+    }
+    unique.into_iter().map(|c| c.loop_).collect()
+}
+
+fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bool, merge_crossing: bool) -> Result<Vec<HatchLoop>> {
     let d = s.doc()?;
     let space = s.space();
-    let tol = trace_tol(candidate_extents(d, &space, only));
-    let (polys, owners, pieces, ftol) = outlines(d, &space, None, only);
+    let tol = trace_tol(candidate_extents(d, &space, only, Some(p)));
+    let (polys, owners, pieces, ftol) = outlines(d, &space, None, only, Some(p));
     // A line that ends on a flattened curve (an ellipse) can stop short of its chords.
     let polys = cadcraft_geom::region::snap_ends(&polys, ftol, tol);
     let found = cadcraft_geom::region::boundary_at_gap(&polys, p, tol, gap_tolerance(d))
@@ -323,21 +418,27 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bo
     // Islands: closed objects entirely inside the outer loop that don't contain the pick point.
     // A region's own loops are candidates too, so a boundary set holding a region keeps its holes
     // (its outer loop is the traced boundary itself, and is dropped as the same loop).
+    let mut island_candidates: Vec<IslandCandidate> = Vec::new();
     if let Some(store) = d.space(&space) {
         for e in store.iter() {
             if !d.is_visible(e) || only.is_some_and(|hs| !hs.contains(&e.handle)) {
                 continue;
             }
-            let candidates: Vec<Vec<PolyVertex>> = match &e.kind {
+            let (candidates, entity_curve_tol, from_region): (Vec<Vec<PolyVertex>>, f64, bool) = match &e.kind {
                 // A region's loops are tested one by one: its own outer loop is the traced
                 // boundary itself, and its other loops can reach past a boundary traced in one
                 // of its faces. The entity-wide box is the shortcut for single-loop objects.
-                EntityKind::Region(r) => r.loops.iter().map(|l| l.vertices.clone()).collect(),
+                EntityKind::Region(r) => (r.loops.iter().map(|l| l.vertices.clone()).collect(), 0.0, true),
                 _ => {
                     if !ob.contains_box(&entity_bounds(d, e, 0)) {
                         continue;
                     }
-                    closed_loop(d, e).into_iter().collect()
+                    let ctol = match &e.kind {
+                        EntityKind::Ellipse(el) => (el.major.xy().len() * 1e-3).max(ftol) * 2.0,
+                        EntityKind::Spline(_) => 1e-3_f64.max(ftol) * 2.0,
+                        _ => 0.0,
+                    };
+                    (closed_loop(d, e).into_iter().collect(), ctol, false)
                 }
             };
             for vs in candidates {
@@ -354,26 +455,89 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bo
                 let same_as_outer = (cadcraft_geom::shoelace(&pts).abs() - cadcraft_geom::shoelace(&outer).abs()).abs() < tol.max(1e-6) * 1000.0
                     && pts.iter().all(|q| on_outline(&outer, *q, eps));
                 if inside && !same_as_outer && !point_in_polygon(&pts, p) {
-                    loops.push(HatchLoop { vertices: vs, outer: false, boundary_flags: None, sources: vec![e.handle] });
+                    let curve_tol =
+                        if vs.iter().any(|v| v.bulge != 0.0) { entity_curve_tol.max((tol * 10.0).max(ftol * 2.0)) } else { entity_curve_tol };
+                    island_candidates.push(IslandCandidate {
+                        loop_: HatchLoop { vertices: vs, outer: false, boundary_flags: None, sources: vec![e.handle] },
+                        curve_tol,
+                        from_region,
+                    });
                 }
             }
         }
     }
     // Islands made of separate open curves (four LINEs around a square). Groups that include a
     // closed object were handled above, object by object.
-    for island in found.islands {
+    let mut crossing_islands = Vec::new();
+    for island in &found.islands {
         let open_curves = !island.sources.is_empty()
             && island.sources.iter().all(|&i| owners.get(i).and_then(|h| d.entity(*h)).is_some_and(|e| island_curve(d, e)));
         if open_curves {
             let sources = handles_of(&owners, &island.sources);
-            loops.push(HatchLoop {
-                vertices: arcs::with_arcs(&island.outline, &island.edges, &pieces, ftol),
-                outer: false,
-                boundary_flags: None,
-                sources,
+            let vs = arcs::with_arcs(&island.outline, &island.edges, &pieces, ftol);
+            let mut curve_tol = if vs.iter().any(|v| v.bulge != 0.0) { (tol * 10.0).max(ftol * 2.0) } else { 0.0 };
+            for &h in &sources {
+                if let Some(e) = d.entity(h) {
+                    curve_tol = match &e.kind {
+                        EntityKind::Ellipse(el) => curve_tol.max((el.major.xy().len() * 1e-3).max(ftol) * 2.0),
+                        EntityKind::Spline(_) => curve_tol.max(1e-3_f64.max(ftol) * 2.0),
+                        _ => curve_tol,
+                    };
+                }
+            }
+            island_candidates.push(IslandCandidate {
+                loop_: HatchLoop { vertices: vs, outer: false, boundary_flags: None, sources },
+                curve_tol,
+                from_region: false,
             });
+        } else if merge_crossing {
+            crossing_islands.push(island);
         }
     }
+    let mut island_loops = dedup_islands(island_candidates, tol);
+    if merge_crossing && !crossing_islands.is_empty() {
+        let pad = ftol * 4.0 + tol * 10.0;
+        let mut merged = vec![false; island_loops.len()];
+        let mut replacements = Vec::new();
+        for island in crossing_islands {
+            let ih: HashSet<Handle> = handles_of(&owners, &island.sources).into_iter().collect();
+            if ih.is_empty() {
+                continue;
+            }
+            let ib = Bounds2::from_points(island.outline.iter().copied()).expand(pad);
+            let matched: Vec<usize> = island_loops
+                .iter()
+                .enumerate()
+                .filter(|(idx, l)| {
+                    !merged[*idx]
+                        && l.sources.iter().any(|h| ih.contains(h))
+                        && ib.contains_box(&Polyline { vertices: l.vertices.clone(), closed: true }.bounds())
+                })
+                .map(|(idx, _)| idx)
+                .collect();
+            if matched.len() >= 2 {
+                for idx in matched {
+                    merged[idx] = true;
+                }
+                replacements.push(HatchLoop {
+                    vertices: arcs::with_arcs(&island.outline, &island.edges, &pieces, ftol),
+                    outer: false,
+                    boundary_flags: None,
+                    sources: handles_of(&owners, &island.sources),
+                });
+            }
+        }
+        if !replacements.is_empty() {
+            let mut idx = 0;
+            island_loops.retain(|_| {
+                let keep = !merged[idx];
+                idx += 1;
+                keep
+            });
+            island_loops.extend(replacements);
+        }
+    }
+    loops.extend(island_loops);
     Ok(loops)
 }
 
@@ -534,27 +698,29 @@ fn make(s: &mut Session, p: &Value, gradient: bool, loaded: &[String]) -> Result
     Ok(json!({ "handle": hex.first(), "handles": hex }))
 }
 
-/// True when two loops have the same vertex sequence (ignoring cyclic shift and winding order).
+/// True when two loops have the same vertex sequence after joining collinear straight edges
+/// (ignoring cyclic shift and winding order).
 fn same_loop(a: &HatchLoop, b: &HatchLoop) -> bool {
-    same_loop_within(a, b, 1e-6)
+    let eps = 1e-6;
+    same_vertices_within(&join_collinear(&a.vertices, eps), &join_collinear(&b.vertices, eps), eps)
 }
 
-/// [`same_loop`] with vertices matching within `eps`.
-fn same_loop_within(a: &HatchLoop, b: &HatchLoop, eps: f64) -> bool {
-    if a.vertices.len() != b.vertices.len() {
+/// True when two vertex loops match within `eps` (ignoring cyclic shift and winding order).
+fn same_vertices_within(a: &[PolyVertex], b: &[PolyVertex], eps: f64) -> bool {
+    if a.len() != b.len() {
         return false;
     }
-    let n = a.vertices.len();
+    let n = a.len();
     if n == 0 {
         return true;
     }
     let near = |v1: &PolyVertex, v2: &PolyVertex| v1.p.near(v2.p, eps) && (v1.bulge - v2.bulge).abs() < 1e-6;
-    (0..n).any(|k| (0..n).all(|i| near(&a.vertices[i], &b.vertices[(i + k) % n])))
+    (0..n).any(|k| (0..n).all(|i| near(&a[i], &b[(i + k) % n])))
         || (0..n).any(|k| {
             (0..n).all(|i| {
                 let j = (k + n - (i % n)) % n;
                 let prev_j = (j + n - 1) % n;
-                a.vertices[i].p.near(b.vertices[j].p, eps) && (a.vertices[i].bulge + b.vertices[prev_j].bulge).abs() < 1e-6
+                a[i].p.near(b[j].p, eps) && (a[i].bulge + b[prev_j].bulge).abs() < 1e-6
             })
         })
 }
@@ -564,15 +730,6 @@ fn same_loop_within(a: &HatchLoop, b: &HatchLoop, eps: f64) -> bool {
 /// twice: merged, the island would be gone and the even-odd fill would leave the circle empty.
 fn dedup_loops(loops: &mut Vec<HatchLoop>) {
     dedup_loops_by(loops, same_loop);
-}
-
-/// [`dedup_loops`] with vertices matching within `eps`, after straight edges split into
-/// collinear pieces are joined again (one source can have a midpoint the other lacks).
-fn dedup_loops_within(loops: &mut Vec<HatchLoop>, eps: f64) {
-    dedup_loops_by(loops, |a, b| {
-        let joined = |l: &HatchLoop| HatchLoop { vertices: join_collinear(&l.vertices, eps), ..l.clone() };
-        same_loop_within(&joined(a), &joined(b), eps)
-    });
 }
 
 /// The closed loop `vs` without vertices that only split a straight edge (within `eps` of
@@ -664,12 +821,7 @@ fn boundary_at(s: &mut Session, q: Vec2) -> Result<Vec<Handle>> {
 }
 
 fn boundary_at_with(s: &mut Session, q: Vec2, only: Option<&HashSet<Handle>>, islands: bool, region: bool) -> Result<Vec<Handle>> {
-    let mut loops = loops_at_in(s, q, only, islands)?;
-    // A region and the objects it was made from can supply the same loop (its hole), so the
-    // candidate pass collects it twice: make one boundary, and one hole in a region. Loops that
-    // tracing keeps apart are different boundaries, so they match only within its tolerance.
-    let tol = trace_tol(candidate_extents(s.doc()?, &s.space(), only));
-    dedup_loops_within(&mut loops, tol);
+    let loops = loops_at_in(s, q, only, islands, region)?;
     if region {
         // The island pass only knows the depth of the loop it traced: a loop inside an island
         // (a square in a square in a square) is an outer loop again. Nest by depth, and make no
@@ -1906,5 +2058,93 @@ mod tests {
         s.cmdline("(command \"_.-boundary\" (list 2 2) \"\")").unwrap();
         assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
         assert_eq!(s.doc().unwrap().model.len(), before + 2, "one outer polyline and one hole polyline");
+    }
+
+    #[test]
+    fn hatch_merges_region_hole_and_polyline_with_extra_vertex() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        let inner = s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+        let region_h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle;
+        s.execute("erase", &json!({ "handles": [inner["handle"]] })).unwrap();
+        s.cmdline("(command \"_.pline\" (list 8 8) (list 10 8) (list 12 8) (list 12 12) (list 8 12) \"_C\")").unwrap();
+        let pline_h = s.doc().unwrap().model.iter().last().unwrap().handle;
+        let hatch_r = s.execute("hatch", &json!({ "points": [[2, 2]] })).unwrap();
+        let hatch_h = Handle::parse_hex(hatch_r["handle"].as_str().unwrap()).unwrap();
+        let EntityKind::Hatch(h) = &s.doc().unwrap().entity(hatch_h).unwrap().kind else { panic!("expected hatch") };
+        assert_eq!(h.loops.len(), 2, "one outer loop and one merged island");
+        let island = h.loops.iter().find(|l| !l.outer).expect("island loop");
+        assert!(island.sources.contains(&region_h) && island.sources.contains(&pline_h), "sources: {:?}", island.sources);
+        assert_eq!(cadcraft_render::hatch_fill_loops(h, 1e-3).len(), 2, "islands must not cancel in even-odd fill");
+    }
+
+    #[test]
+    fn hatch_and_boundary_merge_ellipse_and_its_region() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        let el = s.execute("ellipse", &json!({ "center": [10, 10], "major": [5, 0], "ratio": 0.5 })).unwrap();
+        let ellipse_h = Handle::parse_hex(el["handle"].as_str().unwrap()).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 10 10) \"\")").unwrap();
+        let region_h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle;
+
+        let hatch_r = s.execute("hatch", &json!({ "points": [[1, 1]] })).unwrap();
+        let hatch_h = Handle::parse_hex(hatch_r["handle"].as_str().unwrap()).unwrap();
+        let EntityKind::Hatch(h) = &s.doc().unwrap().entity(hatch_h).unwrap().kind else { panic!("expected hatch") };
+        assert_eq!(h.loops.len(), 2, "one outer loop and one merged ellipse island");
+        assert!(h.associative, "hatch over ellipse and its region stays associative");
+        let island = h.loops.iter().find(|l| !l.outer).expect("island loop");
+        assert!(island.sources.contains(&ellipse_h) && island.sources.contains(&region_h), "sources: {:?}", island.sources);
+        assert_eq!(cadcraft_render::hatch_fill_loops(h, 1e-3).len(), 2, "ellipse island must not cancel");
+
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 1 1) \"\")").unwrap();
+        let d = s.doc().unwrap();
+        let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+        assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false]);
+        let expected = 400.0 - std::f64::consts::PI * 12.5;
+        assert!((r.area() - expected).abs() < 1.0, "area {} expected {expected}", r.area());
+    }
+
+    #[test]
+    fn boundary_region_merges_overlapping_islands() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("circle", &json!({ "center": [8, 10], "radius": 3 })).unwrap();
+        s.execute("circle", &json!({ "center": [11, 10], "radius": 3 })).unwrap();
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 1 1) \"\")").unwrap();
+        let d = s.doc().unwrap();
+        let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+        assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false]);
+        // Two radius-3 circles with centres 3 apart: union area is 2*9*pi - (6*pi - 9*sqrt(3)/2) = 12*pi + 4.5*sqrt(3).
+        let expected = 400.0 - (12.0 * std::f64::consts::PI + 4.5 * 3.0_f64.sqrt());
+        assert!((r.area() - expected).abs() < 0.5, "area {} expected {expected}", r.area());
+    }
+
+    #[test]
+    fn boundary_set_of_only_construction_lines_finds_boundary() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [1000, 1000], "p2": [1010, 1010] })).unwrap();
+        let mut xhandles = Vec::new();
+        for p in [
+            json!({ "base": [0, 0], "ver": true }),
+            json!({ "base": [10, 0], "ver": true }),
+            json!({ "base": [0, 0], "hor": true }),
+            json!({ "base": [0, 10], "hor": true }),
+        ] {
+            xhandles.push(s.execute("xline", &p).unwrap()["handle"].as_str().unwrap().to_string());
+        }
+        let ss = format!(
+            "(ssadd (handent \"{}\") (ssadd (handent \"{}\") (ssadd (handent \"{}\") (ssadd (handent \"{}\")))))",
+            xhandles[0], xhandles[1], xhandles[2], xhandles[3]
+        );
+        let before = s.doc().unwrap().model.len();
+        s.cmdline(&format!("(command \"_.-boundary\" \"_A\" \"_B\" \"_N\" {ss} \"\" \"\" (list 5 5) \"\")")).unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let d = s.doc().unwrap();
+        assert_eq!(d.model.len(), before + 1, "one boundary polyline from construction lines");
+        let EntityKind::LwPolyline(pl) = &d.model.iter().last().unwrap().kind else { panic!("expected polyline") };
+        assert!(pl.closed);
+        let area = Polyline { vertices: pl.vertices.clone(), closed: true }.area().abs();
+        assert!((area - 100.0).abs() < 1e-6, "area {area}");
     }
 }
