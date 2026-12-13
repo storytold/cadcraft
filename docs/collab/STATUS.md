@@ -965,8 +965,11 @@
   чисты.
 - Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
   `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
-  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` — см.
-  запись ниже по прогону; `.github`, пин `269f4327` и `Cargo.lock` не менялись.
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на
+  `31c19673` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm);
+  первый прогон упал на тайминге `cadcraft-doc`
+  `layout_lookups…` под нагрузкой 112, повтор на 54 — зелёный; `.github`,
+  пин `269f4327` и `Cargo.lock` не менялись.
 
 ## Next session
 
