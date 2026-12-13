@@ -367,7 +367,7 @@ fn folder_output_and_in_memory_base64_zip() {
 
     // Attempting to write folder again without overwrite fails; overwrite: true succeeds.
     assert!(s.execute("etransmit", &json!({ "path": out_dir.to_str().unwrap(), "format": "folder" })).is_err());
-    assert!(s.execute("etransmit", &json!({ "path": out_dir.to_str().unwrap(), "format": "folder", "overwrite": true })).is_ok());
+    s.execute("etransmit", &json!({ "path": out_dir.to_str().unwrap(), "format": "folder", "overwrite": true })).unwrap();
 
     // 2. Path omitted -> base64 ZIP payload.
     let mem_res = s.execute("etransmit", &json!({})).unwrap();
@@ -433,5 +433,62 @@ fn missing_refused_circular_and_automation_roots() {
 
         let report = res["report"].as_str().unwrap();
         assert!(report.contains("circular xref reference"));
+
+        // Non-string or blank path is rejected instead of falling back to base64 delivery.
+        assert!(s.execute("etransmit", &json!({ "path": 42, "format": "zip" })).is_err());
+        assert!(s.execute("etransmit", &json!({ "path": "   ", "format": "zip" })).is_err());
+
+        // Writing a folder package directly into the automation write root is allowed (each entry is authorized).
+        let direct_folder = s.execute("etransmit", &json!({ "path": out_root.to_str().unwrap(), "format": "folder" })).unwrap();
+        assert_eq!(direct_folder["format"], "folder");
+        assert!(out_root.join("host.dxf").is_file());
+        assert!(out_root.join("Xrefs/a.dxf").is_file());
+        assert!(out_root.join("transmittal-report.txt").is_file());
     });
+}
+
+#[test]
+fn keep_mode_avoids_reserved_prefix_collision_and_bind_keeps_xref_asset_dir() {
+    super::refedit_xref::hooks();
+    let dir = temp_folder("prefix-and-bind-dir");
+
+    std::fs::create_dir_all(dir.join("transmittal-report.txt")).unwrap();
+    std::fs::write(dir.join("transmittal-report.txt/seal.png"), b"SEAL").unwrap();
+
+    // Root and parts/ each have a distinct logo.png.
+    std::fs::write(dir.join("logo.png"), b"ROOT-LOGO").unwrap();
+    std::fs::create_dir_all(dir.join("parts")).unwrap();
+    std::fs::write(dir.join("parts/logo.png"), b"PART-LOGO").unwrap();
+
+    let mut part = Drawing::new_imperial();
+    add_image_entity(&mut part, "part_logo", "logo.png");
+    write_dxf(&dir.join("parts/sub.dxf"), &part);
+
+    let mut host = Drawing::new_imperial();
+    add_xref_block(&mut host, "sub", "parts/sub.dxf", false);
+    add_image_entity(&mut host, "root_logo", "logo.png");
+    add_image_entity(&mut host, "seal", "transmittal-report.txt/seal.png");
+    let host_path = dir.join("host.dxf");
+    write_dxf(&host_path, &host);
+
+    let mut s = Session::new();
+    open_path(&mut s, &host_path);
+
+    // Keep mode must relocate `transmittal-report.txt/seal.png` out of the reserved report filename prefix.
+    let keep_dir = dir.join("keep_folder");
+    s.execute("etransmit", &json!({ "path": keep_dir.to_str().unwrap(), "format": "folder", "pathMode": "keep" })).unwrap();
+    assert!(keep_dir.join("transmittal-report.txt").is_file());
+    assert!(keep_dir.join("Images/seal.png").is_file());
+
+    // Binding the loaded XREF preserves `parts/logo.png` separately from root's `logo.png`.
+    let bind_zip = dir.join("bound.zip");
+    s.execute("etransmit", &json!({ "path": bind_zip.to_str().unwrap(), "bindXrefs": "bind" })).unwrap();
+    let bind_bytes = std::fs::read(&bind_zip).unwrap();
+    let mut arch = open_zip(&bind_bytes);
+    let names = zip_names(&arch);
+    assert!(names.contains(&"Images/logo.png".into()));
+    assert!(names.contains(&"Images/logo_2.png".into()));
+    let p1 = zip_read(&mut arch, "Images/logo.png");
+    let p2 = zip_read(&mut arch, "Images/logo_2.png");
+    assert!([p1, p2].contains(&b"PART-LOGO".to_vec()));
 }

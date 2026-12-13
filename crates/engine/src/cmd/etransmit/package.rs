@@ -115,10 +115,7 @@ fn deliver_zip(cmd: &str, plan: &TransmittalPlan, opts: &TransmittalOptions, out
         {
             let target = Path::new(path_str);
             crate::file_access::check_write(target).map_err(|e| bad(cmd, e))?;
-            if target.exists() && !opts.overwrite {
-                return Err(bad(cmd, format!("{path_str} already exists (pass overwrite: true to replace it)")));
-            }
-            crate::atomic_write::write_atomic_making_folders(target, &zip_bytes).map_err(|e| bad(cmd, format!("cannot write {path_str}: {e}")))?;
+            write_package_file(cmd, target, &zip_bytes, opts.overwrite)?;
             return Ok(json!({
                 "path": path_str,
                 "format": "zip",
@@ -162,7 +159,6 @@ fn write_folder(cmd: &str, plan: &TransmittalPlan, opts: &TransmittalOptions, ou
     {
         let path_str = out_path.ok_or_else(|| bad(cmd, "pass `path` for folder packages"))?;
         let root = Path::new(path_str);
-        crate::file_access::check_write(root).map_err(|e| bad(cmd, e))?;
         if root.exists() && !root.is_dir() {
             return Err(bad(cmd, format!("{path_str} exists and is not a folder")));
         }
@@ -183,8 +179,7 @@ fn write_folder(cmd: &str, plan: &TransmittalPlan, opts: &TransmittalOptions, ou
 
         for entry in sorted {
             let target = root.join(&entry.archive_path);
-            crate::atomic_write::write_atomic_making_folders(&target, &entry.bytes)
-                .map_err(|e| bad(cmd, format!("cannot write {}: {e}", target.display())))?;
+            write_package_file(cmd, &target, &entry.bytes, opts.overwrite)?;
         }
 
         Ok(json!({
@@ -195,6 +190,22 @@ fn write_folder(cmd: &str, plan: &TransmittalPlan, opts: &TransmittalOptions, ou
             "report": report,
         }))
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_package_file(cmd: &str, target: &Path, bytes: &[u8], overwrite: bool) -> Result<()> {
+    let res = if overwrite {
+        crate::atomic_write::write_atomic_making_folders(target, bytes)
+    } else {
+        crate::atomic_write::write_new_making_folders(target, bytes)
+    };
+    res.map_err(|e| {
+        if e.kind() == std::io::ErrorKind::AlreadyExists {
+            bad(cmd, format!("{} already exists (pass overwrite: true to replace it)", target.display()))
+        } else {
+            bad(cmd, format!("cannot write {}: {e}", target.display()))
+        }
+    })
 }
 
 fn default_zip_name(drawing_name: &str) -> String {

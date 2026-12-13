@@ -108,7 +108,8 @@ fn report_renders_sorted_entries_and_warnings() {
     let text = render_report(&plan, &opts);
     assert!(text.contains("Root drawing: main.dxf"));
     assert!(text.contains("For review"));
-    assert!(text.contains("[PACKAGED] (drawing) `main.dxf` -> `main.dxf` (42 B)"));
-    assert!(text.contains("[MISSING] (xref) `missing.dxf` -> `-` (-) — file not found"));
+    let drawing_pos = text.find("[PACKAGED] (drawing) `main.dxf` -> `main.dxf` (42 B)").unwrap();
+    let xref_pos = text.find("[MISSING] (xref) `missing.dxf` -> `-` (-) — file not found").unwrap();
+    assert!(drawing_pos < xref_pos, "drawing row must appear before xref row");
     assert!(text.contains("circular xref reference skipped"));
 }

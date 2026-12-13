@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::file::SaveAs;
-use super::{CommandSpec, bad, has_doc, str_param};
+use super::{CommandSpec, bad, has_doc};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Maximum packaged files allowed in a single transmittal (drawing, dependencies, and report).
@@ -299,10 +299,24 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+fn parse_out_path(cmd: &str, p: &Value) -> Result<Option<String>> {
+    match p.get("path") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(v)) => {
+            let trimmed = v.trim();
+            if trimmed.is_empty() {
+                return Err(bad(cmd, "`path` must be a non-empty string"));
+            }
+            Ok(Some(trimmed.to_string()))
+        }
+        Some(_) => Err(bad(cmd, "`path` must be a non-empty string")),
+    }
+}
+
 fn run_etransmit(s: &mut Session, p: &Value) -> Result<Value> {
     let cmd = "etransmit";
     let opts = parse_options(cmd, p)?;
-    let out_path = str_param(p, "path").map(|v| v.trim().to_string()).filter(|v| !v.is_empty());
+    let out_path = parse_out_path(cmd, p)?;
     if opts.format == PackageFormat::Folder && out_path.is_none() {
         return Err(bad(cmd, "pass `path` for folder packages"));
     }
