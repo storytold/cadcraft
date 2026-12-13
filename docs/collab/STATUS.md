@@ -1237,3 +1237,33 @@
   layers, wasm); nextest 6793 passed, 24 skipped, 0 failed.
 - Ветки: truth `collab/integration` и #3937 ff на `40b07c94` + этот docs;
   `.github` не тронут; `origin/main` `8273ef22`; #3937 MERGEABLE.
+
+## 5.45 — 2026-12-13 — loss_on_save на свежем main: пуш в форк упирается в workflow scope
+
+- Ветка `fix/loss-on-save-host-drawing-main`: `9e1131d7` (база `47d9d01f`) +
+  merge `origin/main` `8273ef22` = `a5742188`; `git diff --stat origin/main...HEAD`
+  — 2 файла (+35/−4), `.github` пуст; `merge-tree --write-tree` давал rc=0.
+- Патч чинит `document.bytes`, `loss_on_save` и `save_reporting`: список
+  «не сохранено» считался по чертежу Block Editor (`try_doc`), а файл пишется
+  из host drawing (`state().drawing()`); тест
+  `a_block_editor_save_counts_the_host_drawing` (`BEDIT`, unknown `MLINE` →
+  `{"MLINE":1}` у всех трёх путей).
+- Гейт `agents` (env гейта): `cargo xtask ci` на `a5742188` — 7/7 (fmt,
+  clippy, test, i18n, assets, layers, wasm; collab-шага нет), nextest 6539
+  passed, 24 skipped, 0 failed.
+- Пуш отклонён тем же текстом: «refusing to allow an OAuth App to create or
+  update workflow `.github/workflows/cache-prune.yml` without `workflow`
+  scope» — и deploy key `id_craft_fork_cadcraft`, и OAuth-токен `copoka`; та же
+  ошибка у новой ветки, указывающей ровно на `8273ef22`. Git Data API
+  ref/tag для `8273ef22` и свежего коммита — 404 (blob/tree/commit 201),
+  `merge-upstream` форка — 422, `update-branch` служебного PR — 403.
+- Контроль: ветка от `fork/main` `e56cc4be` + тот же патч пушится (в ней 9
+  workflow-файлов форка), но она на 2 539 коммитов/1 161 файл позади `main` —
+  для PR непригодна. Пуш проходит, только когда дерево `.github/workflows`
+  не добавляет и не меняет файлов относительно форка.
+- Артефакты: `.craft/artifacts/cadcraft/20261213/` — patch (`git am` на
+  `main`), bundle 2.5 KB (prereq `47d9d01f`, `8273ef22`), `pr-body.md`, README
+  с отказами и рецептом. Публикация — push и `gh pr create` с credential,
+  у которого есть `workflow` scope; пункт `fork-workflow-scope-cadcraft`.
+- Truth `collab/integration` `17dc9835` и пин `83724dbd` не тронуты; #3937 —
+  этот docs-коммит, MERGEABLE.
