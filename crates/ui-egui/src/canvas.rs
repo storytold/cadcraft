@@ -1296,6 +1296,8 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool) -> cadc
         && app.session.active_command_id() == Some("vertexedit")
         && app.session.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "Toggle"))
     {
+        // Toggle uses the raw pointer, consuming any one-shot NON override.
+        app.session.point_mods.retain(|m| !matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }));
         app.session.input(Input::Keyword("Toggle".into()))?;
         return app.session.input(Input::Point(raw));
     }
@@ -1444,24 +1446,25 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     blockedit::paint(app, ui.ctx(), painter, &xf_paper, rect);
     refedit::paint(app, ui.ctx(), rect);
     // Constraint bars and dynamic dimensional constraints (model space, or inside a viewport).
+    let clip = match &active_vp {
+        Some(vp) => Rect::from_two_pos(
+            xf_paper.to_screen(Vec2::new(vp.center.x - vp.width / 2.0, vp.center.y + vp.height / 2.0)),
+            xf_paper.to_screen(Vec2::new(vp.center.x + vp.width / 2.0, vp.center.y - vp.height / 2.0)),
+        )
+        .intersect(rect),
+        None => rect,
+    };
     if sheet.is_none() || active_vp.is_some() {
-        let clip = match &active_vp {
-            Some(vp) => Rect::from_two_pos(
-                xf_paper.to_screen(Vec2::new(vp.center.x - vp.width / 2.0, vp.center.y + vp.height / 2.0)),
-                xf_paper.to_screen(Vec2::new(vp.center.x + vp.width / 2.0, vp.center.y - vp.height / 2.0)),
-            )
-            .intersect(rect),
-            None => rect,
-        };
         let p = painter.with_clip_rect(clip);
         crate::parametric::draw_overlay(app, ui, &p, &xf);
     } else {
         crate::parametric::dismiss_inline(app, ui.ctx());
     }
     if let Some(running) = &app.session.running {
+        let painter = painter.with_clip_rect(clip);
         for (point, selected) in running.machine.vertex_markers(&app.session) {
             let screen = xf.to_screen(point);
-            if rect.contains(screen) {
+            if clip.contains(screen) && active_clip.as_ref().is_none_or(|c| c.contains(xf_paper.to_world(screen))) {
                 let size = app.session.settings.gripsize as f32 * 2.0;
                 let marker = Rect::from_center_size(screen, vec2(size, size));
                 painter.rect_filled(marker, 0.0, if selected { t.grip_hot } else { t.grip });

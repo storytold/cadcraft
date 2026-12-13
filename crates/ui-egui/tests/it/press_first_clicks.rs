@@ -216,10 +216,18 @@ fn cpolygon_points_clicked_on_the_move_all_count() {
 /// A Shift-click submitted through the drawing changes the vertex selection exactly once.
 #[test]
 fn shift_click_toggles_a_single_vertex_before_displacement() {
+    for non in [false, true] {
+        shift_click_vertex(non);
+    }
+}
+fn shift_click_vertex(non: bool) {
     let mut h = harness();
     let line = h.state().session.doc().unwrap().model.last().unwrap().handle;
     h.state_mut().session.set_selection(vec![line]);
     h.state_mut().session.start("vertexedit").unwrap();
+    if non {
+        h.state_mut().session.cmdline("NON").unwrap();
+    }
     let pos = screen(&h, Vec2::new(60., 20.));
     h.event(Event::ModifiersChanged(Modifiers::SHIFT));
     h.event(Event::PointerMoved(pos));

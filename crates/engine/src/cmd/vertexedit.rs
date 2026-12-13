@@ -14,7 +14,9 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{handles?, delta:[x,y], first:[x,y], second:[x,y]} or replace both corners with vertices:[{handle,index}] (zero-based)")
             .interactive(|s| {
                 let hs = checked(s, &Value::Null)?;
-                Ok(Box::new(Edit { hs, phase: Phase::Select, selected: BTreeSet::new() }))
+                let doc = s.doc()?;
+                let originals = hs.iter().filter_map(|h| doc.entity(*h).cloned()).collect();
+                Ok(Box::new(Edit { originals, hs, phase: Phase::Select, selected: BTreeSet::new() }))
             }),
     ]
 }
@@ -37,7 +39,7 @@ fn checked(s: &Session, p: &Value) -> Result<Vec<Handle>> {
         // Bound the handles drawn and hit-tested on every interactive frame.
         vertex_count = vertex_count.saturating_add(match &e.kind {
             EntityKind::Line(_) => 2,
-            EntityKind::LwPolyline(_) if e.common.extrusion.x != 0.0 || e.common.extrusion.y != 0.0 => {
+            EntityKind::LwPolyline(_) if cadcraft_geom::Mat4::ocs(e.common.extrusion) != cadcraft_geom::Mat4::IDENTITY => {
                 return Err(bad("vertexedit", "Cannot edit vertices of a lightweight polyline in a tilted plane"));
             }
             EntityKind::LwPolyline(p) => p.vertices.len(),
@@ -128,6 +130,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     apply(s, &hs, delta, |_, _, p| area.contains(p))
 }
 struct Edit {
+    originals: Vec<std::sync::Arc<cadcraft_doc::Entity>>,
     hs: Vec<Handle>,
     phase: Phase,
     selected: BTreeSet<(Handle, usize)>,
@@ -178,6 +181,10 @@ impl Interactive for Edit {
         }
     }
     fn input(&mut self, s: &mut Session, input: Input) -> Result<Step> {
+        let doc = s.doc()?;
+        if self.originals.iter().any(|e| doc.entity(e.handle).is_none_or(|current| !std::sync::Arc::ptr_eq(e, current))) {
+            return Err(bad("vertexedit", "Selected objects changed. Restart VERTEXEDIT."));
+        }
         match (self.phase, input) {
             (Phase::Select | Phase::Window(_), Input::Keyword(k)) if k == "Toggle" => {
                 self.phase = Phase::Toggle(match self.phase {

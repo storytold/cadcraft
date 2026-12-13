@@ -137,3 +137,30 @@ fn tilted_lightweight_polyline_is_refused_before_any_vertex_moves() {
     let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!() };
     assert_eq!((l.a.x, l.a.y, l.b.x, l.b.y), (0., 0., 10., 0.));
 }
+
+#[test]
+fn planar_extrusion_noise_allows_vertex_edits() {
+    let mut s = Session::new();
+    let h = handle(&s.execute("pline", &json!({"vertices":[[0,0],[2,3]]})).unwrap());
+    s.doc_mut().unwrap().modify_entity(h, |e| e.common.extrusion.x = 1e-13).unwrap();
+    s.execute("vertexedit", &json!({"handles":[h.hex()],"first":[-1,-1],"second":[1,1],"delta":[3,4]})).unwrap();
+}
+
+#[test]
+fn reversed_line_invalidates_pending_vertex_indices() {
+    use cadcraft_engine::{Input, geom::Vec2};
+    let mut s = Session::new();
+    let h = handle(&s.execute("line", &json!({"points":[[0,0],[10,0]]})).unwrap());
+    s.set_selection(vec![h]);
+    s.start("vertexedit").unwrap();
+    for p in [Vec2::new(-1., -1.), Vec2::new(1., 1.)] {
+        s.input(Input::Point(p)).unwrap();
+    }
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Point(Vec2::ZERO)).unwrap();
+    s.execute("reverse", &json!({"handles":[h.hex()]})).unwrap();
+    s.input(Input::Point(Vec2::new(5., 0.))).unwrap();
+    assert!(s.running.is_some(), "the invalid displacement should be refused");
+    let EntityKind::Line(l) = &s.doc().unwrap().entity(h).unwrap().kind else { panic!() };
+    assert_eq!((l.a.x, l.b.x), (10., 0.));
+}
