@@ -47,16 +47,17 @@ craft-svg = { git = "https://github.com/storytold/craft-libs", rev = "85856141f1
 # Which paths stored in a drawing (xrefs, data links) may be opened.
 craft-docpath = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 # The RFC-0020 live-session contracts (craft-libs#8139). Pinned to the fork until the PR merges
-# (ADR-0016 §3). The revision is the child of `bd573ed6` that adds the shared `craft-crdt` backend
-# (craft-libs#8201) beside a `crates/live` tree byte-identical to `bd573ed6`: the pin moves because
-# `craft_crdt` must implement the same `Texts` trait instance the app uses, not a second copy.
-craft-live = { git = "https://github.com/copoka/craft-libs", rev = "269f43275b90f9b3f713d79355c3af14e1c663f9", version = "0.1.0" }
+# (ADR-0016 §3). #8139 (`a2dacd5e`, chunked text state) and #8201 (`410d71b4`, the shared
+# `craft-crdt` backend beside a `crates/live` tree byte-identical to `bd573ed6`) diverged after
+# `bd573ed6`, and `craft-crdt`/`craft-live-relay` pull `craft-live` by path: one merge commit
+# (`83724dbd`) keeps a single `craft_live` in the graph and the same `Texts` trait instance.
+craft-live = { git = "https://github.com/copoka/craft-libs", rev = "83724dbd82aaa851b807a96b477b43b33e072052", version = "0.1.0" }
 # The replicated character sequence behind `craft_live::Texts` (craft-libs#345/#8201): the shared
 # RGA engine the adapter keeps behind an mtext or attribute address.
-craft-crdt = { git = "https://github.com/copoka/craft-libs", rev = "269f43275b90f9b3f713d79355c3af14e1c663f9", version = "0.1.0" }
+craft-crdt = { git = "https://github.com/copoka/craft-libs", rev = "83724dbd82aaa851b807a96b477b43b33e072052", version = "0.1.0" }
 # The shared server half behind `craft_live::Session` (ordered submission, scope locks, journal and
 # replay tail), from the same pinned revision.
-craft-live-relay = { git = "https://github.com/copoka/craft-libs", rev = "269f43275b90f9b3f713d79355c3af14e1c663f9", version = "0.1.0" }
+craft-live-relay = { git = "https://github.com/copoka/craft-libs", rev = "83724dbd82aaa851b807a96b477b43b33e072052", version = "0.1.0" }
 # PDF writing (krilla) for plots, and reading them back in tests. The root patches below pin
 # craft-pdf's patched backends to the same revision (Cargo ignores dependency-local patches).
 craft-pdf = { version = "=0.1.0", git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c", default-features = false }

@@ -1600,7 +1600,7 @@ dependencies = [
 [[package]]
 name = "craft-crdt"
 version = "0.1.0"
-source = "git+https://github.com/copoka/craft-libs?rev=269f43275b90f9b3f713d79355c3af14e1c663f9#269f43275b90f9b3f713d79355c3af14e1c663f9"
+source = "git+https://github.com/copoka/craft-libs?rev=83724dbd82aaa851b807a96b477b43b33e072052#83724dbd82aaa851b807a96b477b43b33e072052"
 dependencies = [
  "craft-live",
 ]
@@ -1807,12 +1807,12 @@ dependencies = [
 [[package]]
 name = "craft-live"
 version = "0.1.0"
-source = "git+https://github.com/copoka/craft-libs?rev=269f43275b90f9b3f713d79355c3af14e1c663f9#269f43275b90f9b3f713d79355c3af14e1c663f9"
+source = "git+https://github.com/copoka/craft-libs?rev=83724dbd82aaa851b807a96b477b43b33e072052#83724dbd82aaa851b807a96b477b43b33e072052"
 
 [[package]]
 name = "craft-live-relay"
 version = "0.1.0"
-source = "git+https://github.com/copoka/craft-libs?rev=269f43275b90f9b3f713d79355c3af14e1c663f9#269f43275b90f9b3f713d79355c3af14e1c663f9"
+source = "git+https://github.com/copoka/craft-libs?rev=83724dbd82aaa851b807a96b477b43b33e072052#83724dbd82aaa851b807a96b477b43b33e072052"
 dependencies = [
  "craft-live",
 ]
