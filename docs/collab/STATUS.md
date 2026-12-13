@@ -1062,9 +1062,9 @@
 
 ## 5.40 — 2026-12-13 — приёмка TASK.md: 9 из 11 закрыты, undo и курсор/выделение — инкременты 34–35
 
-- Трассировка `docs/collab/acceptance.md` по 11 критериям `TASK.md` на голове
-  `f2568742` (код `86deeb50`, docs `f2568742`); гейт `agents` — 8/8 на
-  `86deeb50` (§5.39). Код не менялся.
+- Трассировка `docs/collab/acceptance.md` по 11 критериям `TASK.md` на кодовой
+  голове `f2568742` (`86deeb50`); truth `collab/integration` — `2fb0468b`
+  (docs-only поверх). Гейт `agents` — 8/8 на `86deeb50` (§5.39). Код не менялся.
 - Закрыты 9: два клиента (`two_clients_converge_through_the_contract`,
   `two_sessions_converge_through_one_room`), сходимость сущностей/слоёв/блоков
   (`crates/collab/src/tests.rs`, `room.rs`, `big.rs` — 12 000 линий), reconnect

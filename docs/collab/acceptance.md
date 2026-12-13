@@ -1,9 +1,9 @@
 # Приёмка CADCraft — трассировка критериев TASK.md
 
 - Дата: 2026-12-13.
-- Голова: `feat/collab-adapter-cadcraft` = `collab/integration` = `f2568742`
-  (код инкремента 33 — `86deeb50`, docs — `f2568742`); PR #3937 `OPEN`,
-  `MERGEABLE`, база `main`.
+- Кодовая голова: `feat/collab-adapter-cadcraft` = `f2568742` (инкремент 33 —
+  `86deeb50`); truth `collab/integration` = `2fb0468b` (docs-only поверх
+  `f2568742`). PR #3937 `OPEN`, `MERGEABLE`, база `main`, голова `f2568742`.
 - Гейт: `cargo xtask ci` на `agents` — 8/8 на `86deeb50` (STATUS §5.39):
   fmt, clippy, test, collab, i18n, assets, layers, wasm.
 - Обозначения: ✅ — критерий закрыт и есть исполняемое доказательство;
