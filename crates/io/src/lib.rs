@@ -183,7 +183,9 @@ pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Re
         // The DWG bridge reads our R2000 DXF and writes the DWG at the version asked for. Without
         // one, at least 2004: R2000 DWG has no true colours, transparency, table styles or
         // gradients, so a drawing from an R2000 DXF doesn't lose them by default.
-        Some(Format::Dwg) if !opts.binary => write_dwg(d, opts.version.unwrap_or_else(|| version.max(Version::R2004))).map(|(dwg, _)| dwg),
+        Some(Format::Dwg | Format::Dwt | Format::Dws) if !opts.binary => {
+            write_dwg(d, opts.version.unwrap_or_else(|| version.max(Version::R2004))).map(|(dwg, _)| dwg)
+        }
         _ if opts.binary => Err(IoError::Format(format!("binary output is for DXF files, not `{}`", ext(name)))),
         _ => write_framed(d, name, None),
     }
@@ -194,7 +196,7 @@ pub fn write_with(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Re
 /// objects); for other formats, nothing.
 pub fn write_noted(d: &Drawing, name: impl AsRef<Path>, opts: &SaveOptions) -> Result<(Vec<u8>, craft_dwg::Unwritten)> {
     let name = name.as_ref();
-    if matches!(Format::from_path(name), Some(Format::Dwg)) && !opts.binary {
+    if matches!(Format::from_path(name), Some(Format::Dwg | Format::Dwt | Format::Dws)) && !opts.binary {
         return write_dwg(d, opts.version.unwrap_or_else(|| save_version(d).max(Version::R2004)));
     }
     write_with(d, name, opts).map(|b| (b, craft_dwg::Unwritten::new()))
@@ -227,9 +229,9 @@ pub fn write_framed(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>
 /// ([`undashed_note`]). DXF and DWG have none.
 pub fn write_framed_noted(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>) -> Result<(Vec<u8>, Vec<String>)> {
     let name = name.as_ref();
-    // A drawing template (.dwt) is DWG content.
+    // A drawing template (.dwt) or CAD standards drawing (.dws) is DWG content.
     let format = Format::from_path(name);
-    if format == Some(Format::Dwt) {
+    if matches!(format, Some(Format::Dwt | Format::Dws)) {
         let mut dwg = name.as_os_str().to_owned();
         dwg.push(".dwg");
         return write_framed_noted(d, PathBuf::from(dwg), None);

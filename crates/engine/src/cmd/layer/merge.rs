@@ -13,7 +13,7 @@ use super::super::{bad, find_command, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Layers whose names carry `|` belong to an attached xref and are managed by it.
-pub(super) fn xref_layer(name: &str) -> bool {
+pub(in crate::cmd) fn xref_layer(name: &str) -> bool {
     name.contains('|')
 }
 
@@ -116,7 +116,7 @@ pub(super) fn forget_in_viewports(d: &mut Drawing, set: &HashSet<String>) {
 }
 
 /// Point every layout viewport's frozen list and colour overrides at a renamed layer.
-pub(super) fn rename_in_viewports(d: &mut Drawing, old: &str, new: &str) {
+pub(in crate::cmd) fn rename_in_viewports(d: &mut Drawing, old: &str, new: &str) {
     for layout in &mut d.layouts {
         let hs: Vec<Handle> = layout
             .entities

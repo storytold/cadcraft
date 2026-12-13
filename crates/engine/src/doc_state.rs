@@ -68,6 +68,8 @@ pub struct DocState {
     /// pass, for the drawing with its xrefs; RECOVER says it after its repair, if still true.
     /// The replies of OPEN and RECOVER report it.
     pub(crate) open_fit_refused: bool,
+    /// Reference CAD standards files attached to this drawing for CHECKSTANDARDS.
+    pub(crate) standards: Vec<String>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -101,6 +103,7 @@ impl DocState {
             fonts_noted: String::new(),
             chosen_links: Default::default(),
             open_fit_refused: false,
+            standards: Vec::new(),
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
