@@ -15,7 +15,7 @@ RFC-0020; открыт один PR из форка — #3937 (`feat/collab-adapt
 | `crates/collab` | 4 417 | Change set (`EntityCreate/Replace/Delete/Order`, table/layout с каскадами и tombstone, block definition целиком), `apply`, `diff`/`diff_all`, `TableRegistry`, `OpContext`, `Presence`, конверт `message.rs`, wire `Op/Applied/Reject/Outcome`, парсер команд (2 503). Ядро без cmdline — около 900. |
 | `crates/collab-server` | 4 872 | `Room` — авторитетная половина session-контракта: версия, дедуп `opId`, structural на актуальной `baseVersion`, per-user undo, журнал, checkpoint и снапшот DXF вне блокировки, `cabinet.rs` (commit), `auth` (HS256), `policy` (роль, deny-list, лимиты), `presence` (TTL 30 с), `net` (WebSocket). |
 | `crates/collab-client` | 1 788 | Реплика: порядок версий, `Gap`, resync, outbox; `driver` — транспортно-независимый автомат; `ws` и web-wasm транспорты. |
-| `crates/ui-egui/src/collab.rs` | 1 267 | Feature flag, индикатор `synced`/`pending`/`offline`/`error`, окно участников, курсоры presence, гейт viewer, `save` → commit комнаты, `undo`/`redo` → серверные сообщения. |
+| `crates/ui-egui/src/collab.rs` | 1 267 | Feature flag, индикатор `synced`/`pending`/`offline`/`error`, окно участников, курсоры presence, гейт viewer, `save` → commit комнаты, `undo`/`redo` — свои шаги участника (`LiveHistory`), inverse уходит как обычная правка. |
 | `crates/ui-egui/tests/collab_cmdline.rs` | 1 767 | Сценарии с двумя/тремя клиентами — заготовка conformance-набора. |
 | `apps/cadcraft-web` | 1 273 | Host-bridge: `cadcraft:session`, `cadcraft:commit`/`cadcraft:committed`; таб `craft_web_host` запинен на голову незалитого #716. |
 | `docs/collab` | 1 339 | `rfc.md`, `study.md`, `options.md`, `deployment.md`; сценарии приёмки — `rfc.md` §11. |
@@ -914,6 +914,36 @@ commit-байты комнаты открывает стороннее прил�
    называют прокси, `may_publish` = true), `ui-egui` +1. Пакеты и fmt зелёные;
    clippy `--all-targets -- -D warnings` чист. `.github`, пин `269f4327` и
    `Cargo.lock` не менялись.
+
+**Тридцать четвёртый (2026-12-13, в том же PR #3937).** Per-user undo в общей
+сессии:
+
+1. `crates/collab-client/src/history.rs`: `LiveHistory` хранит шаги участника как
+   change set'ы. `record(before, after, forward, renames)` вызывается на
+   принятом `submit` и считает inverse через `diff_all(after, before)` с
+   обращёнными `TableRenames` (цепочка `a→b` читается как `b→a`); `undo`/`redo`
+   накладывают inverse/forward на текущий чертёж через `apply`, поэтому чужая
+   правка, сделанная после шага, остаётся, а шаг, чьи объекты пир удалил или
+   заменил, отбрасывается, и пробуется следующий. `replaying` не даёт записать
+   публикацию собственного undo/redo новым шагом; новый шаг чистит redo.
+2. `LiveRoom` (`crates/collab-client/src/room.rs`): поле `history`, запись на
+   принятом `submit`, `undo`/`redo`/`undo_len`/`redo_len`/`history`. Reconnect
+   несёт историю через `Resume { drawing, version, session, history }`; `resync`
+   её сохраняет. В истории только собственные публикации окна (по актору):
+   чужие change set'ы приходят через `Tick.applied` и её не трогают.
+3. Приложение (`ui-egui`, feature `collab`): `Collab::undo`/`redo`;
+   `CadApp::live_undo` сначала публикует непубликованные правки (`pump`), затем
+   накладывает шаг и адоптирует результат; `run`/`start`/`cmdline_or`
+   перехватывают `u`/`undo`/`redo`/`mredo` при включённой сессии и праве
+   редактора, viewer идёт прежним отказом. `DocState::adopt_live` по-прежнему
+   чистит snapshot-историю (она описывала старую копию); per-user undo живёт в
+   адаптере.
+4. Тесты `collab-client/tests/it/room.rs` +3: Ann/Bob — чужая правка не трогает
+   undo Ann, её undo удаляет только её точку, redo возвращает; undo после
+   reconnect; redo и очистка redo новой правкой. `MockRelay` получил
+   `advance_ms` (истечение scope-lock). Пакет — 65 интеграционных + doctest;
+   clippy `--all-targets -- -D warnings` и fmt чисты. `.github`, пин `269f4327`
+   и `Cargo.lock` не менялись.
 
 **Вне инкремента.** Бамп `craft-ui` до presence-бара, замена пина #716.
 

@@ -1086,6 +1086,39 @@
   инкременты; `adapters.md`/`STATUS.md` указывают на трассировку.
 - Пин `269f4327`, #3937/#4091 и `.github` не трогались.
 
+## 5.41 — 2026-12-13 — per-user undo в общей сессии (инкремент 34)
+
+- `crates/collab-client/src/history.rs`: `LiveHistory` — шаги участника как change
+  set'ы. `record(before, after, forward, renames)` вызывается на принятом
+  `submit` и считает inverse через `diff_all(after, before)` с обращёнными
+  `TableRenames`; `undo`/`redo` накладывают inverse/forward на текущий чертёж
+  (`apply`), поэтому чужая правка после шага остаётся, а шаг, чьи объекты пир
+  успел удалить или заменить, отбрасывается. `replaying` не записывает
+  публикацию собственного undo/redo новым шагом; новый шаг чистит redo.
+- `LiveRoom` (`crates/collab-client/src/room.rs`): поле `history`, запись на
+  принятом `submit`, `undo`/`redo`/`undo_len`/`redo_len`/`history`; reconnect
+  несёт историю через `Resume { drawing, version, session, history }`, `resync`
+  её сохраняет. История — только собственные публикации окна (по актору):
+  чужие `Tick.applied` её не трогают.
+- Приложение (`ui-egui`, feature `collab`): `Collab::undo`/`redo`;
+  `CadApp::live_undo` сначала публикует непубликованные правки (`pump`), затем
+  накладывает шаг и адоптирует результат; `run`/`start`/`cmdline_or`
+  перехватывают `u`/`undo`/`redo`/`mredo` при включённой сессии и праве
+  редактора, viewer идёт прежним отказом. `DocState::adopt_live` по-прежнему
+  чистит snapshot-историю (она описывала старую копию); per-user undo живёт в
+  адаптере.
+- Тесты `collab-client/tests/it/room.rs` +3: Ann/Bob — чужая правка не трогает
+  undo Ann, её undo удаляет только её точку, redo возвращает; undo после
+  reconnect; redo и очистка redo новой правкой. `MockRelay` получил
+  `advance_ms` (истечение scope-lock). Пакет `collab-client` — 65 + doctest;
+  clippy `--all-targets -- -D warnings` и fmt чисты.
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на кодовой
+  голове `340e25b5` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+  Пин `269f4327`, `.github` и `Cargo.lock` не менялись; #3937 — голова
+  `340e25b5`, MERGEABLE.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
@@ -1097,9 +1130,9 @@
    журнал релея у хоста, постоянный стор (`FileJournal`), endpoint кабинета с
    TLS-терминацией, его клиентская половина с идентичностью по тикету,
    метрики/лимиты релея, снапшот+компакция журнала, видимая область с лимитом
-   операции и предупреждение о неподдерживаемых сущностях. Дальше — инкременты
-   34–35 (`acceptance.md`: per-user undo, курсор/выделение в presence), затем
-   переезд пинов после мержа #8139/#8201/#345.
+   операции, предупреждение о неподдерживаемых сущностях и per-user undo
+   (§5.41). Дальше — инкремент 35 (`acceptance.md`: курсор/выделение в
+   presence), затем переезд пинов после мержа #8139/#8201/#345.
 3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25 и
    §5.30, серверная половина — §5.31.

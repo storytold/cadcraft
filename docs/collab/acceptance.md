@@ -1,10 +1,10 @@
 # Приёмка CADCraft — трассировка критериев TASK.md
 
 - Дата: 2026-12-13.
-- Кодовая голова: `feat/collab-adapter-cadcraft` = `f2568742` (инкремент 33 —
-  `86deeb50`); truth `collab/integration` = `2fb0468b` (docs-only поверх
-  `f2568742`). PR #3937 `OPEN`, `MERGEABLE`, база `main`, голова `f2568742`.
-- Гейт: `cargo xtask ci` на `agents` — 8/8 на `86deeb50` (STATUS §5.39):
+- Кодовая голова: `feat/collab-adapter-cadcraft` = `340e25b5` (инкремент 34 —
+  per-user undo); truth `collab/integration` — docs-коммит поверх `340e25b5`.
+  PR #3937 `OPEN`, `MERGEABLE`, база `main`, голова `340e25b5`.
+- Гейт: `cargo xtask ci` на `agents` — 8/8 на `340e25b5` (STATUS §5.41):
   fmt, clippy, test, collab, i18n, assets, layers, wasm.
 - Обозначения: ✅ — критерий закрыт и есть исполняемое доказательство;
   ◐ — закрыт частично, дыра записана и назначен следующий инкремент.
@@ -17,13 +17,13 @@
 | 2 | Курсоры/выделения/участники видны | ◐ | участники — `ui-egui/src/collab.rs` (окно Participants); курсор не публикуется, выделения нет — см. §2 |
 | 3 | Сущности, слои и блоки сходятся без потерь | ✅ | `crates/collab/src/tests.rs`, `collab-client/tests/it/room.rs`, `collab-server/tests/it/big.rs` (12 000 линий) |
 | 4 | Reconnect работает | ✅ | `collab-client/tests/it/main.rs::a_closed_link_keeps_the_outbox_and_a_reconnect_resends_it_in_order`; `room.rs::a_reconnect_resumes_the_session_and_keeps_the_lock` |
-| 5 | Undo/redo на пользователя | ◐ | одиночный undo — `engine/tests/undo_control.rs`; в общей сессии история чистится — см. §5 |
+| 5 | Undo/redo на пользователя | ✅ | `collab-client/src/history.rs`; `room.rs::a_peers_change_does_not_take_away_this_participants_undo`, `undo_survives_a_reconnect`, `redo_brings_a_step_again_and_a_new_change_clears_it`; одиночный undo — `engine/tests/undo_control.rs` |
 | 6 | Viewer не может редактировать | ✅ | сервер, клиент и UI гейтят; см. §6 |
 | 7 | Commit создаёт новую версию, исходная сохраняется | ✅ | `collab-commit` `plan`/`Publication`/`Answer`; `a_room_commit_opens_in_a_third_party_reader` |
 | 8 | Есть предупреждение о неподдерживаемых сущностях | ✅ | `doc/src/unsupported.rs`; `collab-commit/tests/it/unsupported.rs`; окно Participants |
 | 9 | Одиночный режим не сломан; фича за флагом | ✅ | `default = []` в `apps/cadcraft` и `ui-egui`; `Collab::disabled`; см. §9 |
 | 10 | RFC, протокол, тесты, документация | ✅ | RFC-0020 в `storytold/craft-contrib`; ADR 0001–0010; `adapters.md`; `STATUS.md`; 8/8 |
-| 11 | PR в `storytold/cadcraft` | ✅ | #3937 `OPEN/MERGEABLE`, голова `f2568742` |
+| 11 | PR в `storytold/cadcraft` | ✅ | #3937 `OPEN/MERGEABLE`, голова `340e25b5` |
 
 ## 1. Два и более клиента одновременно редактируют один чертёж — ✅
 
@@ -87,22 +87,27 @@ Presence — latest-wins, TTL 30 с: `collab-server/tests/it/main.rs::the_host_s
 - Приложение: `apps/cadcraft/src/main.rs::pump_live` переподключается через 2 с и
   зовёт `CadApp::resume_live`; `Collab::resume_live` покрыт unit-тестом.
 
-## 5. Undo/redo на пользователя — ◐
+## 5. Undo/redo на пользователя — ✅
 
 - Одиночный режим: undo/redo движка работают и покрыты
   `crates/engine/tests/undo_control.rs`, `undo_layout_tab.rs`, `dview.rs` и др.
-- В общей сессии истории нет: `DocState::adopt_live`
-  (`crates/engine/src/doc_state.rs:146–158`) очищает `undo`/`redo`;
-  `CadApp::live_tick` зовёт `adopt_live_drawing` каждый раз, когда
-  `Tick.applied` = `Some` (`crates/ui-egui/src/lib.rs:1437–1450`);
-  `LiveRoom::tick` возвращает `Some(реплика)` и после догона чужого хвоста, и
-  после собственного `submit` (`crates/collab-client/src/room.rs:288–327`).
-  Поэтому после первой же команды (или чужой правки) undo в общей сессии
-  недоступен; это поведение прямо зафиксировано тестом
-  `adopt_live_replaces_the_drawing_and_drops_the_old_history`.
-- Это не «undo у всех общий»: история именно теряется. Критерий не закрыт.
-
-Следующий инкремент 34 (ниже).
+- Общая сессия: `crates/collab-client/src/history.rs` — `LiveHistory` хранит
+  собственные шаги участника как change set'ы (forward и inverse). Публикация
+  записывается на принятом `submit` (`LiveRoom::tick`), inverse считается из
+  двух чертежей через `diff_all` с обращёнными `TableRenames`, а `undo`/`redo`
+  накладывают его на текущий чертёж — чужая правка, сделанная после шага,
+  остаётся. Шаг, чьи объекты пир удалил или заменил, отбрасывается.
+- Reconnect несёт историю (`Resume`), `resync` её сохраняет; `Tick.applied` и
+  `DocState::adopt_live` чистят только snapshot-стек движка, который описывал
+  старую копию, — per-user стек живёт в адаптере и от чужих change set'ов не
+  зависит.
+- UI: `CadApp::run`/`start`/`cmdline_or` перехватывают `u`/`undo`/`redo` в
+  включённой сессии, публикуют непубликованное и адоптируют результат; viewer
+  идёт прежним отказом.
+- Тесты: `room.rs::a_peers_change_does_not_take_away_this_participants_undo`
+  (Ann и Bob, undo Ann удаляет только её точку), `undo_survives_a_reconnect`,
+  `redo_brings_a_step_again_and_a_new_change_clears_it`; история движка на
+  adopt по-прежнему покрыта `adopt_live_replaces_the_drawing_and_drops_the_old_history`.
 
 ## 6. Viewer не может редактировать — ✅
 
@@ -170,7 +175,7 @@ Presence — latest-wins, TTL 30 с: `collab-server/tests/it/main.rs::the_host_s
   инкрементов; `docs/collab/STATUS.md` §5.1–§5.40 — состояние и замеры; этот
   файл — трассировка приёмки.
 - Тесты на голове: `collab` 73 unit; `collab-server` 54 integration;
-  `collab-client` 62 integration; `collab-commit` 2 integration + unit;
+  `collab-client` 65 integration; `collab-commit` 2 integration + unit;
   `ui-egui` 20 unit (`collab` + `collab_text`); плюс 8 шагов гейта.
 - Примечание: `docs/collab/rfc.md` был локальной копией до мержа RFC в
   `craft-contrib` и в ветке отсутствует; канонический текст — внешний. Это не
@@ -178,7 +183,7 @@ Presence — latest-wins, TTL 30 с: `collab-server/tests/it/main.rs::the_host_s
 
 ## 11. PR в `storytold/cadcraft` — ✅
 
-- `gh pr view 3937`: `OPEN`, `MERGEABLE`, `headRefOid = f2568742`, база `main`,
+- `gh pr view 3937`: `OPEN`, `MERGEABLE`, `headRefOid = 340e25b5`, база `main`,
   заголовок «collab: the RFC-0020 adapter core, commit plan, client driver and
   conformance suite».
 - #4091 (каскад `RENAME`) — отдельный upstream-остаток, не трогался; пин
@@ -186,20 +191,7 @@ Presence — latest-wins, TTL 30 с: `collab-server/tests/it/main.rs::the_host_s
 - Истина — `collab/integration` в форке `copoka/cadcraft` (ADR-0027 §3); мерж
   мейнтейнером — внешнее действие, не на критическом пути, PR держится «под клик».
 
-## Дыры и следующие инкременты
-
-### Инкремент 34 — per-user undo в общей сессии
-
-- Не сбрасывать локальную историю на собственную публикацию: `Tick` не должен
-  требовать `adopt_live` для чертежа, который уже показан; собственный submit
-  возвращает версию, а не замену документа.
-- Чужой change set применять без записи undo-шага и не терять историю этого
-  пользователя: либо применять дельту к текущему документу, либо хранить
-  per-user стек change set'ов (forward/inverse) и при undo отправлять inverse
-  под scope-lock.
-- Тесты: Ann рисует линию → tick публикует → Ann Undo удаляет её, Bob видит
-  удаление; правка Bob не ломает undo Ann; undo после чужой правки; viewer
-  получает отказ; join/resync — единственные места, где история сбрасывается.
+## Дыра и следующий инкремент
 
 ### Инкремент 35 — курсоры и выделения
 
