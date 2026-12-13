@@ -1313,3 +1313,30 @@
 - Ветки: код `917c2eab` + этот docs; truth `collab/integration` и #3937 — та же
   пара; #3937/#4091/#3935 `MERGEABLE`; пин `83724dbd`, `Cargo.lock` и `.github`
   не тронуты; `origin/main` `8273ef22`.
+
+## 5.48 — 2026-12-13 — loss_on_save сведён в truth merge-коммитом и выложен в форк
+
+- Причина прежнего отказа `workflow` scope — цель пушa: новая ветка от
+  `origin/main` тащила апстримные `.github/workflows`. Truth `collab/integration`
+  уже несла `origin/main` `8273ef22` (behind 0), поэтому патч `9e1131d7`
+  (база `47d9d01f`) сведён merge-коммитом `ca1523e6` (родители `46a805f2`,
+  `9e1131d7`), а не новой веткой.
+- Diff пушa `46a805f2..ca1523e6` — 2 файла (+35/−4):
+  `crates/engine/src/cmd/file.rs`,
+  `crates/engine/tests/save_reports_not_saved.rs`; `.github` — 0 файлов; пин
+  `83724dbd` и `Cargo.lock` не менялись. `git diff origin/main...9e1131d7` —
+  те же 2 файла/35 строк, `.github` пуст.
+- Что чинит: `document.bytes`, `loss_on_save` и `save_reporting` считают
+  «не сохранено» по `st.drawing()` (host drawing, из которой пишется файл), а
+  не по чертежу Block Editor (`try_doc`); при открытом `BEDIT` список больше
+  не пуст. Тест `a_block_editor_save_counts_the_host_drawing` (`BEDIT`, unknown
+  `MLINE` → `{"MLINE":1}` у всех трёх путей).
+- Гейт `agents` (env §5.44): `cargo xtask ci` на `ca1523e6` — 8/8 (fmt,
+  clippy, test, collab, i18n, assets, layers, wasm); nextest 6799 passed,
+  24 skipped, 0 failed.
+- Пуш в форк принят (`46a805f2..ca1523e6`) для truth `collab/integration` и
+  `feat/collab-adapter-cadcraft`; отказа `workflow` scope нет — диапазон пушa
+  без `.github/workflows`. #3937 переведён на `ca1523e6`, `MERGEABLE`;
+  отдельный upstream-PR для loss_on_save не нужен — патч вошёл в #3937.
+- Пункт `cadcraft-loss-on-save-truth-20261213` закрыт; #4091/#3935 не
+  трогались.
