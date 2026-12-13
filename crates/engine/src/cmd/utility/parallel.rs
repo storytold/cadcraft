@@ -13,7 +13,7 @@ use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 const CMD: &str = "parallel.check";
 
 pub(super) const PARAMS: &str = "{h1, h2, p1?, p2? (a point on each object: picks the polyline segment, required for a polyline)} | \
-     {a: [[x,y],[x,y]], b: [[x,y],[x,y]]}, tolerance? (drawing units; default: the rounding of coordinates this large) → \
+     {a: [[x,y],[x,y]], b: [[x,y],[x,y]]}, tolerance? (drawing units; default 1e-12 × the larger of: the first line's largest coordinate × the second line's length / the first line's length, and the second line's largest coordinate; each largest coordinate at least 1) → \
      {parallel, exact (the offset is exactly 0), angle (degrees, 0 to 90), offset (how far the second line moves sideways \
      from the first over its own length), length (of the second line), distanceStart, distanceEnd (from the first line, \
      extended, to the second line's ends), tolerance, message}; measured in plan (XY)";
@@ -84,24 +84,33 @@ fn fine(v: f64) -> String {
     format!("{v:.4e}")
 }
 
-/// Compare segment `b` with segment `a`; `None` when either has no length.
+/// Compare segment `b` with segment `a`; `None` when either has no length, or a line or the gap
+/// between them is too large to hold.
 fn compare((a1, a2): (Vec2, Vec2), (b1, b2): (Vec2, Vec2), tolerance: Option<f64>) -> Option<Report> {
     let (u, v) = (a2 - a1, b2 - b1);
     let (l1, l2) = (u.len(), v.len());
     if !(l1 > 0.0 && l2 > 0.0 && l1.is_finite() && l2.is_finite()) {
         return None;
     }
-    let c = u.cross(v);
+    let (ds, de) = (b1 - a1, b2 - a1);
+    if !(ds.is_finite() && de.is_finite()) {
+        return None;
+    }
+    // Unit directions: their products neither underflow on tiny lines nor overflow on huge ones.
+    let (du, dv) = (u / l1, v / l2);
+    let sin = du.cross(dv).abs();
     // The rounding of the coordinates themselves: two lines drawn parallel far from the origin
-    // differ by this much without anyone having moved them.
-    let size = [a1, a2, b1, b2].iter().flat_map(|p| [p.x.abs(), p.y.abs()]).fold(1.0, f64::max);
-    let noise = 1e-12 * size * (l2 / l1).max(1.0);
+    // differ by this much without anyone having moved them. The first line's direction is only as
+    // exact as its ends, and that error grows over the second line's length; the second line's
+    // ends add their own.
+    let size = |p: Vec2, q: Vec2| [p.x.abs(), p.y.abs(), q.x.abs(), q.y.abs()].into_iter().fold(1.0, f64::max);
+    let noise = 1e-12 * (size(a1, a2) * (l2 / l1)).max(size(b1, b2));
     Some(Report {
-        angle: c.abs().atan2(u.dot(v).abs()).to_degrees(),
-        offset: c.abs() / l1,
+        angle: sin.atan2(du.dot(dv).abs()).to_degrees(),
+        offset: sin * l2,
         length: l2,
-        start: u.cross(b1 - a1).abs() / l1,
-        end: u.cross(b2 - a1).abs() / l1,
+        start: du.cross(ds).abs(),
+        end: du.cross(de).abs(),
         tolerance: tolerance.filter(|t| t.is_finite() && *t >= 0.0).unwrap_or(noise),
     })
 }
@@ -145,7 +154,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
     if tolerance.is_some_and(|t| !(t.is_finite() && t >= 0.0)) {
         return Err(bad(CMD, "`tolerance` must be 0 or more"));
     }
-    Ok(compare(a, b, tolerance).ok_or_else(|| bad(CMD, "a line has no length"))?.json())
+    Ok(compare(a, b, tolerance).ok_or_else(|| bad(CMD, "a line has no length, or the lines are too large to measure"))?.json())
 }
 
 /// Pick two lines or straight polyline segments, then report how parallel they are.
@@ -189,7 +198,7 @@ impl Interactive for ParallelM {
         s.set_selection(Vec::new());
         match compare(first, seg, None) {
             Some(r) => echo_message(s, &json!({ "message": r.message() })),
-            None => s.echo("A line has no length."),
+            None => s.echo("A line has no length, or the lines are too large to measure."),
         }
         Ok(Step::Done)
     }
@@ -232,6 +241,32 @@ mod tests {
         assert!(small.end > small.start);
         // A tolerance the user gives accepts the small turn.
         assert!(compare(a, seg((0.0, 500.0), (10_000.0, 500.001)), Some(0.01)).unwrap().parallel());
+    }
+
+    #[test]
+    fn tiny_and_huge_lines_are_measured_without_underflow_or_overflow() {
+        // Perpendicular lines 1e-200 long: the raw cross product (1e-400) would underflow to 0.
+        let r = compare(seg((0.0, 0.0), (1e-200, 0.0)), seg((0.0, 0.0), (0.0, 1e-200)), Some(0.0)).unwrap();
+        assert!(!r.parallel() && r.offset > 0.0, "offset {}", r.offset);
+        assert!((r.angle - 90.0).abs() < 1e-9, "angle {}", r.angle);
+        // Collinear diagonals near 1e155: the raw cross product (1e310) would overflow.
+        let r = compare(seg((0.0, 0.0), (1e155, 1e155)), seg((1e155, 1e155), (2e155, 2e155)), None).unwrap();
+        assert!(r.parallel() && r.offset.is_finite(), "offset {} over tolerance {}", r.offset, r.tolerance);
+        // Ends too far apart for their difference to hold: refused, not reported as infinite.
+        assert!(compare(seg((-1.7e308, 0.0), (-1.6e308, 0.0)), seg((1.6e308, 1.0), (1.7e308, 1.0)), None).is_none());
+    }
+
+    #[test]
+    fn a_long_second_line_does_not_widen_the_tolerance_past_its_coordinates() {
+        // A unit line at the origin and a 10000-long one turned by 1e-5: the first line's
+        // direction is exact to its rounding (1e-16), so the turn is real.
+        let short = seg((0.0, 0.0), (1.0, 0.0));
+        let long = seg((0.0, 1.0), (10_000.0, 1.00001));
+        let r = compare(short, long, None).unwrap();
+        assert!(!r.parallel(), "offset {} under tolerance {}", r.offset, r.tolerance);
+        assert!(r.tolerance < r.offset / 100.0, "tolerance {} near offset {}", r.tolerance, r.offset);
+        // The same answer as a tolerance given in drawing units.
+        assert_eq!(compare(short, long, Some(1e-8)).unwrap().parallel(), r.parallel());
     }
 
     #[test]

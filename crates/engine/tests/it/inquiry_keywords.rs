@@ -468,6 +468,8 @@ fn check_parallel_json_takes_handles_or_points() {
     assert_eq!(r["parallel"], true, "{r}");
     let r = s.execute("parallel.check", &json!({"a": [[0, 0], [10, 0]], "b": [[0, 3], [10, 4]]})).unwrap();
     assert_eq!(r["parallel"], false, "{r}");
-    assert!(r["distanceEnd"].as_f64() > r["distanceStart"].as_f64(), "{r}");
+    let start = r["distanceStart"].as_f64().expect("distanceStart is a number");
+    let end = r["distanceEnd"].as_f64().expect("distanceEnd is a number");
+    assert!(end > start, "{r}");
     assert!(s.execute("parallel.check", &json!({"a": [[0, 0], [0, 0]], "b": [[0, 3], [10, 4]]})).is_err());
 }
