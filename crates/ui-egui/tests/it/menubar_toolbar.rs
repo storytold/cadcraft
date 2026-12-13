@@ -177,6 +177,17 @@ fn alt_as_a_real_window_reports_it_shows_a_hidden_menu_bar() {
 }
 
 #[test]
+fn a_tap_with_both_alt_keys_shows_a_hidden_menu_bar() {
+    let (mut app, ctx) = hidden_menu_app();
+    frame(&mut app, &ctx, native_alt(true, true));
+    frame(&mut app, &ctx, vec![alt_key(egui::Key::AltRight, true)]);
+    frame(&mut app, &ctx, vec![alt_key(egui::Key::AltLeft, false)]);
+    assert!(!app.ui.in_window_menu, "one Alt key let go while the other is down is not a tap");
+    frame(&mut app, &ctx, vec![alt_key(egui::Key::AltRight, false), alt(false)]);
+    assert!(app.ui.in_window_menu, "both Alt keys pressed and released alone did not show the bar");
+}
+
+#[test]
 fn alt_down_and_up_in_one_frame_shows_a_hidden_menu_bar() {
     let (mut app, ctx) = hidden_menu_app();
     frame(&mut app, &ctx, vec![alt(true), alt(false)]);
@@ -201,6 +212,28 @@ fn alt_with_something_else_leaves_the_menu_bar_hidden() {
         (
             "Alt tapped while a mouse button is held, released in between",
             vec![vec![click(true)], vec![alt(true)], vec![click(false)], vec![alt(false)]],
+        ),
+        (
+            "Alt tapped in one frame while a key is held, the key let go after it in that frame",
+            vec![vec![key_alone(true)], vec![alt(true), alt(false), key_alone(false)]],
+        ),
+        (
+            "Alt tapped in one frame while a button is held, the button let go after it in that frame",
+            vec![vec![click(true)], vec![alt(true), alt(false), click(false)]],
+        ),
+        (
+            "Both Alt keys: the other goes down and the first up, a key comes and goes, then the second goes up (one frame)",
+            vec![
+                native_alt(true, true),
+                vec![
+                    alt_key(egui::Key::AltRight, true),
+                    alt_key(egui::Key::AltLeft, false),
+                    key_alone(true),
+                    key_alone(false),
+                    alt_key(egui::Key::AltRight, false),
+                    alt(false),
+                ],
+            ],
         ),
         ("Alt tapped while another key is held", vec![vec![key_alone(true)], vec![alt(true)], vec![alt(false)], vec![key_alone(false)]]),
         (
@@ -268,12 +301,45 @@ fn alt_with_something_else_leaves_the_menu_bar_hidden() {
             ],
         ),
     ];
+    let mut showed = Vec::new();
     for (what, frames) in cases {
         let (mut app, ctx) = hidden_menu_app();
         for events in frames {
             frame(&mut app, &ctx, events);
         }
-        assert!(!app.ui.in_window_menu, "{what} showed the menu bar");
+        if app.ui.in_window_menu {
+            showed.push(what);
+        }
+    }
+    assert!(showed.is_empty(), "these showed the menu bar: {showed:#?}");
+}
+
+/// A key or button whose release never arrived must not stop Alt from showing the bar for good:
+/// what is down is taken from egui's own state each frame, which here forgets it.
+#[test]
+fn a_lost_release_does_not_block_a_later_alt_tap() {
+    let l = |pressed| egui::Event::Key { key: egui::Key::L, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
+    let click = egui::Event::PointerButton {
+        pos: egui::pos2(700.0, 400.0),
+        button: egui::PointerButton::Primary,
+        pressed: true,
+        modifiers: egui::Modifiers::NONE,
+    };
+    for (what, down) in [("key", l(true)), ("button", click)] {
+        let (mut app, ctx) = hidden_menu_app();
+        frame(&mut app, &ctx, vec![down]);
+        // Alt tapped while it is still down: not a tap.
+        frame(&mut app, &ctx, native_alt(true, true));
+        frame(&mut app, &ctx, native_alt(false, true));
+        assert!(!app.ui.in_window_menu, "Alt with a {what} held showed the bar");
+        // egui no longer has it down, and no release event ever came.
+        ctx.input_mut(|i| {
+            i.keys_down.clear();
+            i.pointer = Default::default();
+        });
+        frame(&mut app, &ctx, native_alt(true, true));
+        frame(&mut app, &ctx, native_alt(false, true));
+        assert!(app.ui.in_window_menu, "a {what} release that never came blocked Alt for good");
     }
 }
 
