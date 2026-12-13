@@ -925,7 +925,9 @@ commit-байты комнаты открывает стороннее прил�
    накладывают inverse/forward на текущий чертёж через `apply`, поэтому чужая
    правка, сделанная после шага, остаётся, а шаг, чьи объекты пир удалил или
    заменил, отбрасывается, и пробуется следующий. `replaying` не даёт записать
-   публикацию собственного undo/redo новым шагом; новый шаг чистит redo.
+   публикацию собственного undo/redo новым шагом и узнаёт её по чертежу, а не
+   по change set (id табличной записи у локального inverse и сессионного diff
+   могут быть разными); новый шаг чистит redo.
 2. `LiveRoom` (`crates/collab-client/src/room.rs`): поле `history`, запись на
    принятом `submit`, `undo`/`redo`/`undo_len`/`redo_len`/`history`. Reconnect
    несёт историю через `Resume { drawing, version, session, history }`; `resync`
@@ -938,10 +940,11 @@ commit-байты комнаты открывает стороннее прил�
    редактора, viewer идёт прежним отказом. `DocState::adopt_live` по-прежнему
    чистит snapshot-историю (она описывала старую копию); per-user undo живёт в
    адаптере.
-4. Тесты `collab-client/tests/it/room.rs` +3: Ann/Bob — чужая правка не трогает
+4. Тесты `collab-client/tests/it/room.rs` +4: Ann/Bob — чужая правка не трогает
    undo Ann, её undo удаляет только её точку, redo возвращает; undo после
-   reconnect; redo и очистка redo новой правкой. `MockRelay` получил
-   `advance_ms` (истечение scope-lock). Пакет — 65 интеграционных + doctest;
+   reconnect; redo и очистка redo новой правкой; undo нового слоя (другой
+   record id) не становится новым шагом. `MockRelay` получил `advance_ms`
+   (истечение scope-lock). Пакет — 66 интеграционных + doctest;
    clippy `--all-targets -- -D warnings` и fmt чисты. `.github`, пин `269f4327`
    и `Cargo.lock` не менялись.
 

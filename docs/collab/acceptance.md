@@ -1,11 +1,10 @@
 # Приёмка CADCraft — трассировка критериев TASK.md
 
 - Дата: 2026-12-13.
-- Кодовая голова: `340e25b5` (инкремент 34 — per-user undo); truth
-  `collab/integration` и голова `feat/collab-adapter-cadcraft` — `3b7ff59f`
-  (docs-коммит поверх кода). PR #3937 `OPEN`, `MERGEABLE`, база `main`,
-  голова `3b7ff59f`.
-- Гейт: `cargo xtask ci` на `agents` — 8/8 на `340e25b5` (STATUS §5.41):
+- Кодовая голова: `d9c9ebb1` (инкремент 34 — per-user undo); truth
+  `collab/integration` и голова `feat/collab-adapter-cadcraft` — docs-коммит
+  поверх кода. PR #3937 `OPEN`, `MERGEABLE`, база `main`.
+- Гейт: `cargo xtask ci` на `agents` — 8/8 на `d9c9ebb1` (STATUS §5.41):
   fmt, clippy, test, collab, i18n, assets, layers, wasm.
 - Обозначения: ✅ — критерий закрыт и есть исполняемое доказательство;
   ◐ — закрыт частично, дыра записана и назначен следующий инкремент.
@@ -18,13 +17,13 @@
 | 2 | Курсоры/выделения/участники видны | ◐ | участники — `ui-egui/src/collab.rs` (окно Participants); курсор не публикуется, выделения нет — см. §2 |
 | 3 | Сущности, слои и блоки сходятся без потерь | ✅ | `crates/collab/src/tests.rs`, `collab-client/tests/it/room.rs`, `collab-server/tests/it/big.rs` (12 000 линий) |
 | 4 | Reconnect работает | ✅ | `collab-client/tests/it/main.rs::a_closed_link_keeps_the_outbox_and_a_reconnect_resends_it_in_order`; `room.rs::a_reconnect_resumes_the_session_and_keeps_the_lock` |
-| 5 | Undo/redo на пользователя | ✅ | `collab-client/src/history.rs`; `room.rs::a_peers_change_does_not_take_away_this_participants_undo`, `undo_survives_a_reconnect`, `redo_brings_a_step_again_and_a_new_change_clears_it`; одиночный undo — `engine/tests/undo_control.rs` |
+| 5 | Undo/redo на пользователя | ✅ | `collab-client/src/history.rs`; `room.rs::a_peers_change_does_not_take_away_this_participants_undo`, `undo_survives_a_reconnect`, `redo_brings_a_step_again_and_a_new_change_clears_it`, `undo_of_a_new_layer_is_not_recorded_as_a_new_step`; одиночный undo — `engine/tests/undo_control.rs` |
 | 6 | Viewer не может редактировать | ✅ | сервер, клиент и UI гейтят; см. §6 |
 | 7 | Commit создаёт новую версию, исходная сохраняется | ✅ | `collab-commit` `plan`/`Publication`/`Answer`; `a_room_commit_opens_in_a_third_party_reader` |
 | 8 | Есть предупреждение о неподдерживаемых сущностях | ✅ | `doc/src/unsupported.rs`; `collab-commit/tests/it/unsupported.rs`; окно Participants |
 | 9 | Одиночный режим не сломан; фича за флагом | ✅ | `default = []` в `apps/cadcraft` и `ui-egui`; `Collab::disabled`; см. §9 |
 | 10 | RFC, протокол, тесты, документация | ✅ | RFC-0020 в `storytold/craft-contrib`; ADR 0001–0010; `adapters.md`; `STATUS.md`; 8/8 |
-| 11 | PR в `storytold/cadcraft` | ✅ | #3937 `OPEN/MERGEABLE`, голова `3b7ff59f` |
+| 11 | PR в `storytold/cadcraft` | ✅ | #3937 `OPEN/MERGEABLE` |
 
 ## 1. Два и более клиента одновременно редактируют один чертёж — ✅
 
@@ -176,7 +175,7 @@ Presence — latest-wins, TTL 30 с: `collab-server/tests/it/main.rs::the_host_s
   инкрементов; `docs/collab/STATUS.md` §5.1–§5.40 — состояние и замеры; этот
   файл — трассировка приёмки.
 - Тесты на голове: `collab` 73 unit; `collab-server` 54 integration;
-  `collab-client` 65 integration; `collab-commit` 2 integration + unit;
+  `collab-client` 66 integration; `collab-commit` 2 integration + unit;
   `ui-egui` 20 unit (`collab` + `collab_text`); плюс 8 шагов гейта.
 - Примечание: `docs/collab/rfc.md` был локальной копией до мержа RFC в
   `craft-contrib` и в ветке отсутствует; канонический текст — внешний. Это не
@@ -184,7 +183,7 @@ Presence — latest-wins, TTL 30 с: `collab-server/tests/it/main.rs::the_host_s
 
 ## 11. PR в `storytold/cadcraft` — ✅
 
-- `gh pr view 3937`: `OPEN`, `MERGEABLE`, `headRefOid = 3b7ff59f`, база `main`,
+- `gh pr view 3937`: `OPEN`, `MERGEABLE`, `headRefOid` — docs-коммит поверх `d9c9ebb1`, база `main`,
   заголовок «collab: the RFC-0020 adapter core, commit plan, client driver and
   conformance suite».
 - #4091 (каскад `RENAME`) — отдельный upstream-остаток, не трогался; пин

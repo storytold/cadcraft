@@ -1093,8 +1093,10 @@
   `submit` и считает inverse через `diff_all(after, before)` с обращёнными
   `TableRenames`; `undo`/`redo` накладывают inverse/forward на текущий чертёж
   (`apply`), поэтому чужая правка после шага остаётся, а шаг, чьи объекты пир
-  успел удалить или заменить, отбрасывается. `replaying` не записывает
-  публикацию собственного undo/redo новым шагом; новый шаг чистит redo.
+  успел удалить или заменить, отбрасывается. `replaying` узнаёт публикацию
+  собственного undo/redo по чертежу, который она вернула, а не по change set:
+  id табличной записи у локального inverse и у сессионного diff могут быть
+  разными. Новый шаг чистит redo.
 - `LiveRoom` (`crates/collab-client/src/room.rs`): поле `history`, запись на
   принятом `submit`, `undo`/`redo`/`undo_len`/`redo_len`/`history`; reconnect
   несёт историю через `Resume { drawing, version, session, history }`, `resync`
@@ -1107,17 +1109,18 @@
   редактора, viewer идёт прежним отказом. `DocState::adopt_live` по-прежнему
   чистит snapshot-историю (она описывала старую копию); per-user undo живёт в
   адаптере.
-- Тесты `collab-client/tests/it/room.rs` +3: Ann/Bob — чужая правка не трогает
+- Тесты `collab-client/tests/it/room.rs` +4: Ann/Bob — чужая правка не трогает
   undo Ann, её undo удаляет только её точку, redo возвращает; undo после
-  reconnect; redo и очистка redo новой правкой. `MockRelay` получил
-  `advance_ms` (истечение scope-lock). Пакет `collab-client` — 65 + doctest;
-  clippy `--all-targets -- -D warnings` и fmt чисты.
+  reconnect; redo и очистка redo новой правкой; undo нового слоя (другой
+  record id) не становится новым шагом. `MockRelay` получил `advance_ms`
+  (истечение scope-lock). Пакет `collab-client` — 66 + doctest; clippy
+  `--all-targets -- -D warnings` и fmt чисты.
 - Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
   `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
   `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на кодовой
-  голове `340e25b5` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
-  Пин `269f4327`, `.github` и `Cargo.lock` не менялись; #3937 — голова
-  `3b7ff59f` (код `340e25b5` + docs), MERGEABLE.
+  голове `d9c9ebb1` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+  Пин `269f4327`, `.github` и `Cargo.lock` не менялись; #3937 — head ветки
+  (docs поверх `d9c9ebb1`), MERGEABLE.
 
 ## Next session
 
