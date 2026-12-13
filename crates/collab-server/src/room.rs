@@ -249,6 +249,17 @@ impl Room {
         self.version
     }
 
+    /// What the authoritative drawing holds that CADCraft does not model: raw records of unknown
+    /// types (proxies among them), records the reader could not place and what it left coarse.
+    ///
+    /// A join hands the drawing to a newcomer and a commit writes it, so both carry the list
+    /// ([`cadcraft_doc::Drawing::unsupported`]) and neither hides an object the user cannot edit
+    /// (TASK.md §6). The list moves with the drawing: a change set that brings in a raw record
+    /// counts on the next call.
+    pub fn unsupported(&self) -> cadcraft_doc::Unsupported {
+        self.drawing.unsupported()
+    }
+
     /// One page of the entities whose boxes meet `area` in `space`, for a peer that draws a
     /// viewport at a time instead of joining the whole space (TASK.md §7 big drawings).
     ///

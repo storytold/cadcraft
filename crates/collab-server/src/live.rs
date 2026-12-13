@@ -454,6 +454,13 @@ impl LiveRelay {
         lock(&self.room).room.version()
     }
 
+    /// What the authoritative drawing holds that CADCraft does not model (TASK.md §6): the host
+    /// shows it after a join and after a commit, and writes it to the cabinet's audit beside
+    /// `not_saved`. A join hands the drawing to the newcomer, so the list travels with it.
+    pub fn unsupported(&self) -> cadcraft_doc::Unsupported {
+        lock(&self.room).room.unsupported()
+    }
+
     /// One page of a space's visible area at the current version (TASK.md §7 big drawings).
     ///
     /// The host asks this with the viewport a peer looks at and sends the page on its own channel,

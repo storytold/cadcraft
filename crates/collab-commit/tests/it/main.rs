@@ -16,6 +16,8 @@
 //! anything, so `cargo xtask ci` on a host without LibreOffice stays green. The commands and the
 //! measurement are recorded in `docs/collab/STATUS.md` §5.29.
 
+mod unsupported;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

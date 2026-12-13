@@ -112,7 +112,7 @@ mod tests {
     use super::*;
 
     fn plan(version: u64, bytes: &[u8]) -> CommitPlan {
-        CommitPlan { version, bytes: bytes.to_vec(), not_saved: Default::default() }
+        CommitPlan { version, bytes: bytes.to_vec(), not_saved: Default::default(), unsupported: Default::default() }
     }
 
     #[test]

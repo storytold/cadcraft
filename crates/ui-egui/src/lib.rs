@@ -1289,6 +1289,7 @@ impl CadApp {
         if let Some(drawing) = adopted {
             self.adopt_live_drawing(drawing);
         }
+        self.announce_unsupported();
         Ok(())
     }
 
@@ -1299,6 +1300,7 @@ impl CadApp {
         if let Some(drawing) = adopted {
             self.adopt_live_drawing(drawing);
         }
+        self.announce_unsupported();
         Ok(())
     }
 
@@ -1309,7 +1311,32 @@ impl CadApp {
         if let Some(drawing) = adopted {
             self.adopt_live_drawing(drawing);
         }
+        self.announce_unsupported();
         Ok(())
+    }
+
+    /// Tell the user, in the status line, what the joined drawing holds that CADCraft does not
+    /// model (TASK.md §6). The participants window keeps the same lines while the session lasts;
+    /// editing is not held: the objects are drawn and round-trip, they are just not editable.
+    #[cfg(feature = "collab")]
+    fn announce_unsupported(&mut self) {
+        if let Some(message) = self.collab.unsupported_message() {
+            self.set_status(message);
+        }
+    }
+
+    /// What the live replica holds that CADCraft does not model: raw records of unknown types
+    /// (proxies among them), records a damaged file lost and what the reader left coarse. Empty
+    /// while no shared session is on.
+    #[cfg(feature = "collab")]
+    pub fn live_unsupported(&self) -> &cadcraft_doc::Unsupported {
+        self.collab.unsupported()
+    }
+
+    /// The line about [`CadApp::live_unsupported`], or `None` when there is nothing to say.
+    #[cfg(feature = "collab")]
+    pub fn live_unsupported_message(&self) -> Option<String> {
+        self.collab.unsupported_message()
     }
 
     /// Whether the replica waits for a snapshot from the cabinet.

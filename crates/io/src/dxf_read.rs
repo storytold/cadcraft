@@ -219,6 +219,11 @@ fn draw_kept_dimensions_from_their_blocks(d: &mut Drawing) {
 }
 
 /// Read a DXF file into a drawing.
+///
+/// What the read did not put into the model — entity and object types CADCraft does not model
+/// (kept as raw records, proxies among them), records it could not place and the notes on what it
+/// left coarse — is on the drawing as [`Drawing::unsupported`], the list a shared session hands to
+/// the user.
 pub fn read(bytes: &[u8]) -> Result<Drawing> {
     read_with_origin(bytes, false, &ReadControl::default())
 }

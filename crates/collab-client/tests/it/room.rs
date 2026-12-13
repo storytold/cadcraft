@@ -8,7 +8,7 @@
 use cadcraft_collab::{TableRegistry, TableRenames, diff_all};
 use cadcraft_collab_client::{LiveRoom, RoomError, Status, TextAddress, Tick, Window, read_text as text_of};
 use cadcraft_doc::geom::Vec3;
-use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Layer, MText, Point, Space};
+use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Layer, MText, Point, Space, Unknown};
 use craft_live::{DocumentId, Role, SessionError};
 
 use crate::live::MockRelay;
@@ -287,4 +287,33 @@ fn a_room_authors_and_adopts_an_mtext_through_the_relay() {
     let mut viewer = open_on(&relay, "vic", Role::View, base);
     assert_eq!(viewer.read_text(&address).expect("a viewer reads"), Some(merged));
     assert_eq!(viewer.append_text(&address, "!"), Err(RoomError::Contract(SessionError::ReadOnly)));
+}
+
+/// A drawing holding an object CADCraft does not model joins with the warning and keeps editing:
+/// the raw record is drawn and round-trips, so the list is advice, not a lock (TASK.md §6).
+#[test]
+fn a_raw_record_joins_with_a_warning_and_the_drawing_stays_editable() {
+    let relay = MockRelay::new();
+    let mut base = Drawing::new_metric();
+    base.add(
+        &Space::Model,
+        Common::default(),
+        EntityKind::Unknown(Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: Vec::new() }),
+    )
+    .expect("a raw record");
+    let mut ann = open_on(&relay, "ann", Role::Edit, base.clone());
+
+    let unsupported = ann.unsupported();
+    assert_eq!(unsupported.types.get("ACAD_PROXY_ENTITY").copied(), Some(1), "{unsupported:?}");
+    assert!(unsupported.proxies >= 1, "the proxy is named as one: {unsupported:?}");
+    let message = unsupported.message().expect("the window is warned");
+    assert!(message.contains("ACAD_PROXY_ENTITY"), "{message}");
+
+    // Editing goes on, and the record survives the change set it was not part of.
+    let mut engine = base;
+    engine.add(&Space::Model, Common::default(), point(7.0)).expect("a point");
+    let tick = ann.tick(&engine, &TableRenames::default()).expect("the tick runs");
+    assert!(tick.published, "the warning does not hold the drawing's lock");
+    assert_eq!(ann.version(), 1);
+    assert_eq!(ann.unsupported().types.get("ACAD_PROXY_ENTITY").copied(), Some(1), "the replica keeps the raw record");
 }

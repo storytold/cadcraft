@@ -185,6 +185,9 @@ pub struct Collab {
     resume_needed: bool,
     /// Who else is in the session, as the host last reported them.
     presence: Presence,
+    /// What the live replica holds that CADCraft does not model (TASK.md §6), refreshed when the
+    /// replica moves so the panel costs no drawing scan per frame.
+    unsupported: cadcraft_doc::Unsupported,
     /// What the local participant may do, as the server stamps it from the credential.
     role: Role,
     /// Whether the participants window is open.
@@ -204,6 +207,7 @@ impl Collab {
             live_error: None,
             resume_needed: false,
             presence: Presence::default(),
+            unsupported: cadcraft_doc::Unsupported::default(),
             role: Role::Editor,
             open: false,
             text_open: false,
@@ -231,6 +235,7 @@ impl Collab {
         match LiveRoom::open(link, document.clone(), actor.clone(), role, window, version) {
             Ok((room, adopted)) => {
                 self.role = adapter_role(room.role());
+                self.unsupported = room.unsupported();
                 self.live = Some(LiveSession { room, document, actor, role });
                 self.live_word = Some(SyncStatus::Pending);
                 self.live_error = None;
@@ -310,6 +315,22 @@ impl Collab {
         self.live.as_ref().map(|live| live.room.drawing())
     }
 
+    /// What the replica holds that CADCraft does not model: raw records of unknown types
+    /// (proxies among them), records a damaged file lost and what the reader left coarse.
+    ///
+    /// It is refreshed at a join and whenever an answer moves the replica, so reading it costs no
+    /// drawing scan. Empty while no live session is on, and for a drawing of modeled objects only.
+    pub fn unsupported(&self) -> &cadcraft_doc::Unsupported {
+        &self.unsupported
+    }
+
+    /// The line the status bar and the participants window show about [`Collab::unsupported`],
+    /// or `None` when there is nothing the user must know. It is advice, not a lock: the objects
+    /// are drawn and round-trip, so editing goes on (TASK.md §6).
+    pub fn unsupported_message(&self) -> Option<String> {
+        self.unsupported.message()
+    }
+
     /// Whether the replica waits for a snapshot from the cabinet.
     pub fn live_needs_snapshot(&self) -> bool {
         self.live.as_ref().is_some_and(|live| live.room.needs_snapshot())
@@ -349,6 +370,9 @@ impl Collab {
                 self.live_error = tick.waiting.map(|waiting| waiting_word(waiting).to_owned());
                 self.resume_needed = false;
                 refresh_from_live(&mut self.presence, live, now);
+                if let Some(applied) = &tick.applied {
+                    self.unsupported = applied.unsupported();
+                }
                 tick.applied
             }
             Err(error) => {
@@ -380,6 +404,7 @@ impl Collab {
         match LiveRoom::resume(link, document.clone(), actor.clone(), role, drawing, version, session) {
             Ok((room, adopted)) => {
                 self.role = adapter_role(room.role());
+                self.unsupported = room.unsupported();
                 self.live = Some(LiveSession { room, document, actor, role });
                 self.live_word = Some(SyncStatus::Pending);
                 self.live_error = None;
@@ -402,6 +427,7 @@ impl Collab {
         };
         match live.room.resync(drawing, version) {
             Ok(adopted) => {
+                self.unsupported = live.room.unsupported();
                 self.live_word = Some(SyncStatus::Pending);
                 self.live_error = None;
                 self.resume_needed = false;
@@ -495,6 +521,7 @@ impl Collab {
         self.live_error = None;
         self.resume_needed = false;
         self.presence.clear();
+        self.unsupported = cadcraft_doc::Unsupported::default();
     }
 
     /// Draw the participants window when it is open, and drop the answers that stopped coming.
@@ -507,6 +534,8 @@ impl Collab {
         let mut open = self.open;
         let status = self.status();
         let participants = self.participants(now);
+        let warning = self.unsupported.lines();
+        let warn = crate::theme::Tokens::get().warn;
         egui::Window::new(crate::i18n::t("Participants"))
             .id(egui::Id::unique("cc_collab_presence"))
             .open(&mut open)
@@ -519,6 +548,12 @@ impl Collab {
                 });
                 if !self.is_enabled() {
                     ui.weak(crate::i18n::t("No shared session is connected."));
+                }
+                if !warning.is_empty() {
+                    ui.separator();
+                    for line in &warning {
+                        ui.label(egui::RichText::new(line).color(warn));
+                    }
                 }
                 ui.separator();
                 if participants.is_empty() {
@@ -553,6 +588,7 @@ impl Collab {
 mod tests {
     use super::*;
     use cadcraft_collab_client::{LiveAnswer, LiveCall, LiveLinkError};
+    use cadcraft_doc::{Common, EntityKind, Space, Unknown};
 
     #[test]
     fn the_feature_is_off_until_the_app_starts_a_session() {
@@ -650,6 +686,57 @@ mod tests {
         assert_eq!(collab.status().word(), "error");
         assert!(collab.live_error().is_some());
         assert!(!collab.live_link_down(), "there is no room to resume");
+    }
+
+    /// A join names the objects CADCraft does not model and keeps the session editable: the
+    /// warning is advice, not a lock (TASK.md §6).
+    #[test]
+    fn a_join_names_the_objects_cadcraft_does_not_model() {
+        struct QuietLink;
+        impl LiveLink for QuietLink {
+            fn call(&mut self, call: LiveCall) -> Result<LiveAnswer, LiveLinkError> {
+                match call {
+                    LiveCall::Join { .. } => Ok(LiveAnswer::Joined {
+                        session: "s1".into(),
+                        peer: cadcraft_collab_client::LivePeer { id: "p1".into(), display: "ann".into(), role: LiveRole::Edit.into(), at: None },
+                        relay: "test".into(),
+                        sequence: 0,
+                        replica: 1,
+                        resumed: false,
+                        tail: Vec::new(),
+                        locks: Vec::new(),
+                    }),
+                    LiveCall::Presence { .. } => Ok(LiveAnswer::Presence { peers: Vec::new() }),
+                    other => Err(LiveLinkError(format!("unexpected call: {other:?}"))),
+                }
+            }
+        }
+
+        let mut base = Drawing::new_metric();
+        base.add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Unknown(Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: Vec::new() }),
+        )
+        .expect("a raw record");
+        let mut collab = Collab::disabled();
+        collab
+            .start_live(
+                Box::new(QuietLink),
+                DocumentId::new("plan.dxf"),
+                "ann".into(),
+                LiveRole::Edit,
+                Window { base, local: Vec::new(), renames: TableRenames::default() },
+                0,
+            )
+            .expect("the room joins");
+
+        assert_eq!(collab.unsupported().types.get("ACAD_PROXY_ENTITY").copied(), Some(1));
+        let message = collab.unsupported_message().expect("the status line is warned");
+        assert!(message.contains("ACAD_PROXY_ENTITY"), "{message}");
+        assert!(collab.can_edit(), "the warning does not take the editing rights");
+        collab.stop();
+        assert_eq!(collab.unsupported_message(), None, "single-user mode has nothing to warn about");
     }
 
     /// The app's live word wins over the transport-free driver, and stopping forgets both.

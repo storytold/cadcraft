@@ -21,9 +21,9 @@ pub use cabinet::{Answer, Publication, digest};
 
 use std::collections::BTreeMap;
 
-use cadcraft_doc::Drawing;
+use cadcraft_doc::{Drawing, Unsupported};
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{loss_on_save, not_saved_as};
+use cadcraft_engine::cmd::file::{loss_on_save, not_saved_as, not_saved_message};
 use cadcraft_io::{SaveOptions, Version, save_version, write_with};
 use serde::{Deserialize, Serialize};
 
@@ -57,6 +57,31 @@ pub struct CommitPlan {
     /// What the format leaves out, by object type: the cabinet warns, keeps the previous version
     /// and writes this to the audit (ADR-0009).
     pub not_saved: BTreeMap<String, usize>,
+    /// What the committed drawing holds that CADCraft does not model at all (a proxy, a raw
+    /// record of an unknown type, a record a damaged file lost), as the room read it.
+    ///
+    /// This does not block the commit: the file keeps what DXF can write, and the user is warned
+    /// that the objects are shown but not editable (TASK.md §6). [`CommitPlan::warning`] is the
+    /// line the user sees beside `not_saved`.
+    pub unsupported: Unsupported,
+}
+
+impl CommitPlan {
+    /// What the user must be told when this file is published: what CADCraft does not model and
+    /// what the format leaves out. `None` when the file keeps everything and the drawing holds
+    /// only modeled objects — the host shows it with the app's status line after the commit, as it
+    /// shows `not_saved`, and writes both to the cabinet's audit (ADR-0009). Nothing here blocks
+    /// the commit: the previous version stays the cabinet's to keep.
+    pub fn warning(&self) -> Option<String> {
+        let mut parts: Vec<String> = Vec::new();
+        if let Some(message) = self.unsupported.message() {
+            parts.push(message);
+        }
+        if let Some(message) = not_saved_message(&self.not_saved) {
+            parts.push(message);
+        }
+        (!parts.is_empty()).then(|| parts.join(". "))
+    }
 }
 
 /// Why a commit could not be built.
@@ -87,7 +112,7 @@ pub fn plan(session: &Session, version: u64, format: CommitFormat) -> Result<Com
         CommitFormat::Dxf => loss_on_save(session, path),
     };
     let bytes = write_with(drawing.as_ref(), path, &SaveOptions::default()).map_err(|error| CommitError::Io { format, reason: error.to_string() })?;
-    Ok(CommitPlan { version, bytes, not_saved })
+    Ok(CommitPlan { version, bytes, not_saved, unsupported: drawing.unsupported() })
 }
 
 /// Whether the cabinet may take this plan as the new version.
@@ -230,9 +255,32 @@ mod tests {
 
     #[test]
     fn a_lossy_plan_is_not_published() {
-        let plan = CommitPlan { version: 1, bytes: vec![0], not_saved: [("ACAD_PROXY_ENTITY".to_string(), 1)].into() };
+        let plan =
+            CommitPlan { version: 1, bytes: vec![0], not_saved: [("ACAD_PROXY_ENTITY".to_string(), 1)].into(), unsupported: Unsupported::default() };
         assert!(!may_publish(&plan), "a file that leaves an object out is not a silent publication");
         let clean = CommitPlan { not_saved: BTreeMap::new(), ..plan };
         assert!(may_publish(&clean));
+    }
+
+    /// The commit result names the objects CADCraft does not model without refusing the file: a
+    /// DXF keeps their raw records, so the warning is for the user, not a reason to withhold bytes.
+    #[test]
+    fn a_drawing_with_a_raw_record_commits_and_says_what_it_cannot_edit() {
+        let mut drawing = Drawing::new_metric();
+        a_point(&mut drawing);
+        drawing
+            .add(
+                &Space::Model,
+                Common::default(),
+                EntityKind::Unknown(Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: Vec::new() }),
+            )
+            .unwrap();
+        let plan = plan(&session(drawing), 3, CommitFormat::Dxf).unwrap();
+
+        assert_eq!(plan.unsupported.types.get("ACAD_PROXY_ENTITY").copied(), Some(1));
+        assert!(plan.unsupported.proxies >= 1, "{:?}", plan.unsupported);
+        assert!(may_publish(&plan), "the DXF writes the raw record back: the warning does not block the commit");
+        let warning = plan.warning().expect("the user is warned about the unmodeled object");
+        assert!(warning.contains("ACAD_PROXY_ENTITY"), "{warning}");
     }
 }

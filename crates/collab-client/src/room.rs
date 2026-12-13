@@ -236,6 +236,16 @@ impl<L: LiveLink> LiveRoom<L> {
         self.client.drawing()
     }
 
+    /// What the replica holds that CADCraft does not model: raw records of unknown types
+    /// (proxies among them), records the reader could not place and what it left coarse.
+    ///
+    /// A join and a snapshot carry the authoritative drawing, so the same list the room holds
+    /// reaches this window ([`cadcraft_doc::Unsupported`]); the window warns and goes on editing,
+    /// because the objects are drawn and round-trip even though they cannot be edited.
+    pub fn unsupported(&self) -> cadcraft_doc::Unsupported {
+        self.client.drawing().unsupported()
+    }
+
     /// The state a sync indicator shows.
     pub fn status(&self) -> Status {
         self.client.status()
