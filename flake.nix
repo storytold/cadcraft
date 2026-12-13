@@ -2,8 +2,8 @@
   description = "CadCraft — computer-aided design, a free alternative to AutoCAD, in pure Rust";
 
   inputs = {
-    # CadCraft needs edition 2024 and rustc ≥ 1.90, so the flake tracks unstable. Consumers on a
-    # release channel can retarget it: `inputs.cadcraft.inputs.nixpkgs.follows = "nixpkgs";`
+    # CadCraft needs edition 2024 and rustc ≥ 1.95 (Cargo.lock: egui 0.36), so the flake tracks unstable. Consumers on a
+    # release channel that ships rustc ≥ 1.95 can retarget it: `inputs.cadcraft.inputs.nixpkgs.follows = "nixpkgs";`
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";
 
     # Optional build input of the repository: the fonts that the build embeds when `CRAFT_FONTS_DIR`
@@ -11,7 +11,7 @@
     # scripts have no glyphs. Pinned to the revision the release workflow uses — bump deliberately
     # (`nix flake update craft-fonts`).
     craft-fonts = {
-      url = "github:storytold/craft-fonts/3d9ab3a132ed0eff457e424226a435a901da30d3";
+      url = "github:storytold/craft-fonts/b076417b5880bd4154bd22f00695b1d28c6bea83";
       flake = false;
     };
   };
@@ -70,6 +70,7 @@
           default = {
             type = "app";
             program = lib.getExe self.packages.${system}.cadcraft;
+            meta.description = self.packages.${system}.cadcraft.meta.description;
           };
         }
       );
