@@ -117,9 +117,11 @@ RFC-0020; открыт один PR из форка — #3937 (`feat/collab-adapt
   persistent counter, реплики от relay), `Presence`, `Invites`,
   `Conversations`, `Texts`, `MockHub`, `NoLive`. Пока PR не влиты, адаптер
   пинит их по ADR-0016 §3 из форка `copoka/craft-libs`: `craft-live`,
-  `craft-crdt` и `craft-live-relay` — `rev = 269f4327…` (прямой child
-  `bd573ed6`, `crates/live` байт-в-байт). После мержа пин переезжает на
-  `storytold/craft-libs`.
+  `craft-crdt` и `craft-live-relay` — `rev = 83724dbd…`, merge-коммит
+  #8139 `a2dacd5e` и #8201 `410d71b4` над `bd573ed6`. Один rev обязателен:
+  `craft-crdt`/`craft-live-relay` тянут `craft-live` через `path`, и два rev
+  дали бы вторую копию `craft_live` и рассыпали бы типы `Session`. После
+  мержа пин переезжает на `storytold/craft-libs`.
 - `Texts` работает на общем `craft-crdt` (инкремент 24), серверная половина
   `LiveRelay` — на общем `craft-live-relay` (инкремент 25); журнал, стор,
   endpoint/TLS, метрики и компакция остаются app-local (инкременты 26–31).
@@ -999,8 +1001,8 @@ presence:
 
 **Вне инкремента.** Бамп `craft-ui` до presence-бара, замена пина #716.
 
-**Дальше.** Пины переезжают на `storytold/craft-libs` после мержа
-#8139/#8201/#345.
+**Дальше.** Пины стоят на merge-коммите `83724dbd` форка; переезд на
+`storytold/craft-libs` — после мержа #8139/#8201/#345.
 
 
 

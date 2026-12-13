@@ -1209,3 +1209,31 @@
 6. CodeRabbit: новые треды закрывать проверкой по коду, правкой с тестом,
    ответом и `resolve`.
 
+
+## 5.44 — 2026-12-13 — re-pin craft-libs на merge-коммит `83724dbd`
+
+- `craft-live`, `craft-crdt` и `craft-live-relay` сдвинуты `269f4327` →
+  `83724dbd` (форк `copoka/craft-libs`, ветка `repin/live-8139-8201`,
+  ADR-0016 §3); код не переписывался — `Cargo.toml` (rev и пояснение) и три
+  source-строки `Cargo.lock`.
+- Причина: #8139 (`a2dacd5e`, chunked state) и #8201 (`410d71b4`, общий
+  `craft-crdt`) разошлись после `bd573ed6`, а `craft-crdt`/`craft-live-relay`
+  тянут `craft-live` через `path` — два rev дали бы две копии `craft_live` и
+  рассыпали бы типы `Session`/`Texts`. Конфликты merge'а — только
+  `crates/live/src/texts.rs` и его conformance-тест, разрешены объединением
+  (chunked state + `from_ops`/`ops`); deckcraft проверил тот же коммит
+  (гейт 8/8, 2614 passed).
+- Проверка на `agents` (rustc 1.99.1): `cargo metadata` переписал только три
+  source-строки `Cargo.lock`; `cargo check --all-targets -j 4` для
+  `cadcraft-collab`, `cadcraft-collab-client`, `cadcraft-collab-server`,
+  `cadcraft-collab-commit` и `cadcraft-ui-egui --features collab` — чисто.
+- Conformance L2–L5: `cargo test` четырёх крейтов — 246 passed, 0 failed
+  (11 бинарей и doctest), включая `big` (12k+12k линий), `store`/`journal`,
+  `snapshot`-компакцию, `visible`, TLS и cabinet.
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на
+  кодовой голове `40b07c94` — 8/8 (fmt, clippy, test, collab, i18n, assets,
+  layers, wasm); nextest 6793 passed, 24 skipped, 0 failed.
+- Ветки: truth `collab/integration` и #3937 ff на `40b07c94` + этот docs;
+  `.github` не тронут; `origin/main` `8273ef22`; #3937 MERGEABLE.
