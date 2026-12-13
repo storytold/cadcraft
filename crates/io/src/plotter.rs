@@ -63,6 +63,38 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<(Sheet, cadcraft_
     Ok((Sheet::from_page(&page, paper::page_unit_mm(d, &page)), page))
 }
 
+/// Sheet and window geometry in millimetres from the sheet's lower left.
+#[derive(Clone, Copy, Debug)]
+pub struct ModelPlotWindow {
+    pub size_mm: Vec2,
+    pub printable_mm: Bounds2,
+    pub visible_mm: Bounds2,
+    pub cropped: bool,
+}
+
+/// The selected model-space window on a PDF or PNG sheet.
+pub fn model_window_on_paper(d: &Drawing, opts: &Value) -> Option<ModelPlotWindow> {
+    if opts.get("output").and_then(Value::as_str).is_some_and(|output| output.eq_ignore_ascii_case("svg")) {
+        // SVG uses the window as its view box and has no printable-area crop.
+        return None;
+    }
+    let o = PdfOptions::from_json(opts);
+    let window = o.window?;
+    let (sheet, _) = sheet(d, &Space::Model, &o).ok()?;
+    let fit = o.fit.unwrap_or(true);
+    let scale = pdf::plot_scale(&window, &sheet, fit, o.scale);
+    let (from, to) = pdf::placement(&Space::Model, &window, fit, &sheet, &o);
+    let mapped = Bounds2::new((window.min - from) * scale + to, (window.max - from) * scale + to);
+    let cropped = !sheet.printable.expand(1e-9).contains_box(&mapped);
+    let visible = pdf::plot_area(&sheet.printable, Some((&window, from, scale, to)));
+    Some(ModelPlotWindow {
+        size_mm: sheet.size * sheet.unit_mm,
+        printable_mm: Bounds2::new(sheet.printable.min * sheet.unit_mm, sheet.printable.max * sheet.unit_mm),
+        visible_mm: Bounds2::new(visible.min * sheet.unit_mm, visible.max * sheet.unit_mm),
+        cropped,
+    })
+}
+
 /// Paper units per drawing unit fitting `b` into the printable area; with `fit: false`, the
 /// `scale` option or 1:1, as PDF plots it.
 fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
@@ -220,6 +252,34 @@ mod tests {
             pdf::placement(&model, &bounds, true, &imperial_sheet, &negative),
             (bounds.min, imperial_sheet.printable.min - Vec2::new(10.0 / 25.4, 20.0 / 25.4))
         );
+    }
+
+    #[test]
+    fn model_window_thumbnail_uses_the_plotted_scale_and_printable_area() {
+        let d = drawing();
+        let mut options = json!({"width": 210, "height": 297, "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [100, 50]]});
+        let fitted = model_window_on_paper(&d, &options).unwrap();
+        assert!(!fitted.cropped);
+        assert!((fitted.visible_mm.width() - 277.0).abs() < 1e-9);
+        assert!((fitted.visible_mm.height() - 138.5).abs() < 1e-9);
+
+        options["fit"] = json!(false);
+        options["scale"] = json!(1.0);
+        let actual = model_window_on_paper(&d, &options).unwrap();
+        assert!(!actual.cropped);
+        assert_eq!(actual.visible_mm, Bounds2::new(Vec2::new(98.5, 80.0), Vec2::new(198.5, 130.0)));
+
+        options["scale"] = json!(3.0);
+        options["center"] = json!(false);
+        options["offset"] = json!([20.0, 15.0]);
+        options["margins"] = json!([5, 10, 15, 20]);
+        let cropped = model_window_on_paper(&d, &options).unwrap();
+        assert!(cropped.cropped);
+        assert_eq!(cropped.size_mm, Vec2::new(297.0, 210.0));
+        assert_eq!(cropped.printable_mm, Bounds2::new(Vec2::new(5.0, 10.0), Vec2::new(282.0, 190.0)));
+        assert_eq!(cropped.visible_mm, Bounds2::new(Vec2::new(25.0, 25.0), Vec2::new(282.0, 175.0)));
+        options["output"] = json!("svg");
+        assert!(model_window_on_paper(&d, &options).is_none());
     }
 
     #[test]
