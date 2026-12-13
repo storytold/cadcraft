@@ -774,6 +774,33 @@ commit-байты комнаты открывает стороннее прил�
 4. `Cargo.lock`: `rustls` уже был в lock, добавлен `rcgen` с зависимостями;
    `.github` и пин `269f4327` не менялись.
 
+**Двадцать девятый (2026-12-13, в том же PR #3937).** Клиентская половина
+кабинетного endpoint:
+
+1. `crates/collab-client/src/cabinet.rs` (native, `cfg(not(wasm32))`): `Cabinet`
+   над `http://host[:port][/prefix]` и сервисным токеном кабинета строит
+   `POST /v1/sessions/{id}/join-token` (`request_head`), диалит plain-листенер
+   (`join_token`, таймауты 5 с, ответ не больше 16 KiB) и разбирает
+   `{token,expiresAt}` / `{error}` (`JoinTicket::parse`). `JoinTicket::auth`
+   отдаёт тот же `Auth`, что шлёт сокет, и отказывает `Expired` до диала;
+   `now_ms` — часы `expiresAt`.
+2. Идентичность не теряется: `Token` и `JoinTicket` в `Debug` — `<redacted>`,
+   ошибки несут статус и фразу кабинета, но не токен; сессия и токен
+   проверяются как один path-сегмент/header до форматирования; `https://`,
+   userinfo и query — `Url`, а не тихий dial.
+3. `apps/cadcraft/src/live.rs`: с `CADCRAFT_CABINET_URL` +
+   `CADCRAFT_CABINET_TOKEN` каждый диал минтит свежий тикет
+   (`CADCRAFT_LIVE_SESSION`, по умолчанию имя комнаты) и входит с ним;
+   `CADCRAFT_LIVE_TOKEN` остаётся путём предвыданного токена. Одинокая
+   переменная кабинета — ошибка конфигурации в статусе, а не тихий одиночный
+   режим.
+4. Тесты `collab-client/tests/it/cabinet.rs` (8): голова запроса с Bearer и
+   сессией, тикет как `Auth`, `Expired` и редактирование в `Debug`, `403` с
+   фразой кабинета, битый/`500` ответ, `https`/чужой сегмент/CRLF, префикс
+   пути, недоступный порт. Пакет — 61 интеграционный + доктест; clippy
+   `--all-targets -- -D warnings` чист. `.github`, пин `269f4327` и
+   `Cargo.lock` не менялись.
+
 **Вне инкремента.** Бамп `craft-ui` до presence-бара, замена пина #716.
 
 **Дальше.** Пины переезжают на `storytold/craft-libs` после мержа

@@ -910,16 +910,46 @@
   `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на
   `d2417692` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
 
+## 5.35 — 2026-12-13 — клиентская половина кабинетного endpoint (инкремент 29)
+
+- `crates/collab-client/src/cabinet.rs` (native, `cfg(not(wasm32))`): `Cabinet`
+  над `http://host[:port][/prefix]` и сервисным токеном кабинета. `request_head`
+  строит `POST /v1/sessions/{id}/join-token` (Bearer, `Content-Length: 0`,
+  `Connection: close`), `join_token` диалит plain-листенер с таймаутами 5 с и
+  лимитом ответа 16 KiB, `JoinTicket::parse` читает `{token,expiresAt}` и
+  `{error}` (401/403/404 — `Refused`, иной статус и битый JSON — `Protocol`).
+- `JoinTicket::auth(now, client_id, document)` отдаёт тот же `Auth`, что шлёт
+  сокет, и до диала отказывает `Expired`, если `expiresAt` не впереди часов;
+  `now_ms` — те же миллисекунды. Токен и тикет в `Debug` — `<redacted>`, ошибки
+  несут статус и фразу кабинета, но не токен; сессия и токен валидируются как
+  path-сегмент/header до форматирования, `https://`/userinfo/query — `Url`.
+- `apps/cadcraft/src/live.rs`: с `CADCRAFT_CABINET_URL` + `CADCRAFT_CABINET_TOKEN`
+  каждый диал минтит свежий тикет (`CADCRAFT_LIVE_SESSION`, по умолчанию имя
+  комнаты) и входит с ним; `CADCRAFT_LIVE_TOKEN` — прежний путь предвыданного
+  токена. Одинокая переменная кабинета — ошибка конфигурации в статусе, а не
+  тихий одиночный режим (`config_from_env` → `Result<Option<_>>`).
+- Тесты `collab-client/tests/it/cabinet.rs` (8): голова запроса с Bearer и
+  сессией по TCP, тикет как `Auth`, `Expired` и редактирование, `403` с фразой
+  кабинета, битый/`500` ответ, `https`/чужой сегмент/CRLF, префикс пути,
+  недоступный порт. Пакет — 61 интеграционный + доктест; clippy
+  `--all-targets -- -D warnings` по `collab-client` и `cadcraft --features
+  collab` чист.
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` — 8/8.
+  `.github`, пин `269f4327` и `Cargo.lock` не менялись.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Инкременты 18–28 сданы (§5.23–§5.34): registry движка, каскады удаления,
+2. Инкременты 18–29 сданы (§5.23–§5.35): registry движка, каскады удаления,
    join по истории, поверхность `Texts`, её UI-редактор, чанкованный join
    большого чертежа, открытие commit-байт в LibreOffice Draw, `Texts` на общем
    `craft-crdt`, серверная половина `LiveRelay` на общем `craft-live-relay`,
-   журнал релея у хоста, постоянный стор (`FileJournal`) и endpoint кабинета с
-   TLS-терминацией. Дальше — переезд пинов после мержа #8139/#8201/#345.
+   журнал релея у хоста, постоянный стор (`FileJournal`), endpoint кабинета с
+   TLS-терминацией и его клиентская половина с идентичностью по тикету. Дальше —
+   переезд пинов после мержа #8139/#8201/#345.
 3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25 и
    §5.30, серверная половина — §5.31.
