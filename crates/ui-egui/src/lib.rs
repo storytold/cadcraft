@@ -316,6 +316,9 @@ pub struct CadApp {
     /// Whether the host has a native menu bar: off where the menus stay in the window
     /// ([`Self::set_native_menus`]).
     pub native_menus: bool,
+    /// Whether Alt is down and nothing else has happened since it went down: letting go of it then
+    /// shows a hidden menu bar ([`menus::alt_shows_menu_bar`]). `None` while Alt is up.
+    pub(crate) alt_alone: Option<bool>,
     pub session: Session,
     pub ui: UiState,
     /// The interface's own preferences from the Options dialog ([`options`]).
@@ -458,6 +461,7 @@ impl CadApp {
             system_animations: None,
             system_cursor_default: false,
             native_menus: cfg!(target_os = "macos"),
+            alt_alone: None,
             session,
             ui: UiState::default(),
             options: options::UiOptions::default(),
@@ -1362,6 +1366,7 @@ impl CadApp {
 
     /// Input-derived work, once per layout frame.
     fn ui_input(&mut self, ctx: &egui::Context) {
+        menus::alt_shows_menu_bar(self, ctx);
         menus::shortcuts(self, ctx);
         self.zoom_keys(ctx, egui::ViewportId::ROOT);
         #[cfg(not(target_arch = "wasm32"))]

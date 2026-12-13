@@ -1048,6 +1048,43 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
     ]
 }
 
+/// Pressing and releasing Alt on its own shows a hidden in-window menu bar, as in other Windows and
+/// Linux programs: once the bar is hidden, nothing in the window says how to bring it back (#3836).
+/// Alt with a key, a click, the wheel or typed text is a shortcut, not this, and so is Alt-Tab (the
+/// window loses focus before Alt comes up), and Alt with Shift, Ctrl or Win (a keyboard-layout
+/// switch) is not either. Where the host has a native menu bar (macOS), Option on
+/// its own does nothing.
+pub(crate) fn alt_shows_menu_bar(app: &mut CadApp, ctx: &egui::Context) {
+    use egui::Event;
+    let (alt, interrupted) = ctx.input(|i| {
+        // A key's release counts too: a key forwarded from a floating panel's window arrives with
+        // its own Alt, apart from the press.
+        let interrupted = i.events.iter().any(|e| {
+            matches!(
+                e,
+                Event::Key { .. } | Event::PointerButton { pressed: true, .. } | Event::MouseWheel { .. } | Event::Text(_) | Event::WindowFocused(_)
+            )
+        });
+        // Shift, Ctrl and Win make no event of their own, only a change of the modifiers.
+        let m = i.modifiers;
+        (m.alt, interrupted || m.shift || m.ctrl || m.command || m.mac_cmd)
+    });
+    app.alt_alone = match (app.alt_alone, alt) {
+        // Alt went down this frame, with nothing else happening in it.
+        (None, true) => Some(!interrupted),
+        // Still down: any other input makes it a shortcut.
+        (Some(alone), true) => Some(alone && !interrupted),
+        // Let go: the menu bar comes back when nothing else happened meanwhile.
+        (Some(alone), false) => {
+            if alone && !interrupted && !app.native_menus {
+                app.ui.in_window_menu = true;
+            }
+            None
+        }
+        (None, false) => None,
+    };
+}
+
 /// Keyboard shortcuts and function keys: the user's ([`crate::keys`]) and CADCraft's own.
 pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     use egui::{Key, KeyboardShortcut, Modifiers};

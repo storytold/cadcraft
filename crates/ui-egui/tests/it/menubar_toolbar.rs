@@ -106,3 +106,142 @@ fn enter_through_the_control_api_applies_the_bar_before_the_next_request() {
     assert!(app.session.running.is_none());
     assert!(app.ui.show_toolbar, "TOOLBAR's default Show is applied before the next request");
 }
+
+// ---- A hidden menu bar can be brought back from the window (#3836) ----
+
+/// One UI frame of the app in a 1400×900 window with `events`.
+fn frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+    let raw =
+        egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))), events, ..Default::default() };
+    let mut out = ctx.run_ui(raw, |ui| {
+        app.logic(ui.ctx());
+        app.ui(ui);
+    });
+    out.textures_delta.clear();
+}
+
+fn alt(down: bool) -> egui::Event {
+    egui::Event::ModifiersChanged(if down { egui::Modifiers::ALT } else { egui::Modifiers::NONE })
+}
+
+/// An app with the host's menus in the window (Windows, Linux) and the menu bar hidden.
+fn hidden_menu_app() -> (CadApp, egui::Context) {
+    let mut app = app();
+    app.set_native_menus(false);
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    app.run("ui.toggle.menubar", json!({ "on": false })).unwrap();
+    frame(&mut app, &ctx, Vec::new());
+    assert!(!app.ui.in_window_menu, "the test did not hide the menu bar");
+    (app, ctx)
+}
+
+#[test]
+fn alt_on_its_own_shows_a_hidden_menu_bar() {
+    let (mut app, ctx) = hidden_menu_app();
+    frame(&mut app, &ctx, vec![alt(true)]);
+    assert!(!app.ui.in_window_menu, "pressing Alt is not enough: it may start a shortcut");
+    frame(&mut app, &ctx, vec![alt(false)]);
+    assert!(app.ui.in_window_menu, "releasing Alt alone did not bring the menu bar back");
+}
+
+#[test]
+fn alt_with_something_else_leaves_the_menu_bar_hidden() {
+    let key = |pressed| egui::Event::Key { key: egui::Key::L, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::ALT };
+    let click = |pressed| egui::Event::PointerButton {
+        pos: egui::pos2(700.0, 400.0),
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::ALT,
+    };
+    let cases: Vec<(&str, Vec<Vec<egui::Event>>)> = vec![
+        ("Alt+key in a later frame", vec![vec![alt(true)], vec![key(true)], vec![key(false)], vec![alt(false)]]),
+        ("Alt+key in the frame Alt went down", vec![vec![alt(true), key(true)], vec![key(false)], vec![alt(false)]]),
+        ("Alt+click", vec![vec![alt(true)], vec![click(true)], vec![click(false)], vec![alt(false)]]),
+        (
+            "Alt+wheel",
+            vec![
+                vec![alt(true)],
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Line,
+                    delta: egui::vec2(0.0, 1.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Unknown,
+                    modifiers: egui::Modifiers::ALT,
+                }],
+                vec![alt(false)],
+            ],
+        ),
+        (
+            "Shift then Alt (a keyboard-layout switch)",
+            vec![
+                vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)],
+                vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT | egui::Modifiers::ALT)],
+                vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT)],
+                vec![alt(false)],
+            ],
+        ),
+        (
+            "Alt then Shift",
+            vec![
+                vec![alt(true)],
+                vec![egui::Event::ModifiersChanged(egui::Modifiers::SHIFT | egui::Modifiers::ALT)],
+                vec![egui::Event::ModifiersChanged(egui::Modifiers::ALT)],
+                vec![alt(false)],
+            ],
+        ),
+        (
+            "Alt+key typed in a floating panel (press and release apart)",
+            vec![vec![alt(true), key(true)], vec![alt(false)], vec![alt(true), key(false)], vec![alt(false)]],
+        ),
+        ("Alt-Tab (the window loses focus)", vec![vec![alt(true)], vec![egui::Event::WindowFocused(false)], vec![alt(false)]]),
+    ];
+    for (what, frames) in cases {
+        let (mut app, ctx) = hidden_menu_app();
+        for events in frames {
+            frame(&mut app, &ctx, events);
+        }
+        assert!(!app.ui.in_window_menu, "{what} showed the menu bar");
+    }
+}
+
+#[test]
+fn alt_does_nothing_where_the_menu_is_native() {
+    let mut app = app();
+    app.set_native_menus(true);
+    app.ui.in_window_menu = false;
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    frame(&mut app, &ctx, vec![alt(true)]);
+    frame(&mut app, &ctx, vec![alt(false)]);
+    assert!(!app.ui.in_window_menu, "Option on its own must not add a second menu bar on macOS");
+}
+
+#[test]
+fn right_clicking_the_tool_bar_strip_offers_the_menu_bar() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = app();
+    app.set_native_menus(false);
+    app.run("ui.toggle.menubar", json!({ "on": false })).unwrap();
+    let mut h = egui_kittest::Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(egui::vec2(1400.0, 900.0))
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(2);
+    // The right end of the strip holds no button.
+    let at = egui::pos2(1350.0, 17.0);
+    h.event(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(2);
+    }
+    h.get_by_label("Show Menu Bar").click();
+    h.run_steps(3);
+    assert!(h.state().ui.in_window_menu, "the Show Menu Bar item did not bring the menu bar back");
+}
