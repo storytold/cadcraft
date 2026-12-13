@@ -31,9 +31,11 @@ pub struct LiveHistory {
     actor: String,
     undo: Vec<Step>,
     redo: Vec<Step>,
-    /// The change set this participant's last undo or redo handed the window. The tick that
-    /// publishes it must not record it as a new step: the undo/redo stacks already moved.
-    replaying: Option<Vec<Change>>,
+    /// The drawing this participant's last undo or redo handed the window. The tick that
+    /// publishes it must not record it as a new step: the undo/redo stacks already moved. The
+    /// drawing is compared, not the change set: the change set of a table operation names a
+    /// session record id, and the inverse computed from two drawings may name another one.
+    replaying: Option<Drawing>,
 }
 
 impl LiveHistory {
@@ -72,11 +74,9 @@ impl LiveHistory {
     /// a rename comes back reversed. Returns whether a step was added: the publish of this
     /// participant's own undo or redo is the step that already moved the stacks, and is not one.
     pub fn record(&mut self, before: &Drawing, after: &Drawing, forward: Vec<Change>, renames: &TableRenames) -> bool {
-        if self.replaying.as_ref() == Some(&forward) {
-            self.replaying = None;
+        if self.replaying.take().is_some_and(|replayed| &replayed == after) {
             return false;
         }
-        self.replaying = None;
         let mut registry = TableRegistry::new();
         registry.reconcile(after);
         let Ok(inverse) = diff_all(after, before, &mut registry, &inverse_renames(renames)) else {
@@ -97,7 +97,7 @@ impl LiveHistory {
         while let Some(step) = self.undo.pop() {
             let mut next = drawing.clone();
             if apply(&mut next, &step.inverse).is_ok() {
-                self.replaying = Some(step.inverse.clone());
+                self.replaying = Some(next.clone());
                 self.redo.push(step);
                 return Some(next);
             }
@@ -110,7 +110,7 @@ impl LiveHistory {
         while let Some(step) = self.redo.pop() {
             let mut next = drawing.clone();
             if apply(&mut next, &step.forward).is_ok() {
-                self.replaying = Some(step.forward.clone());
+                self.replaying = Some(next.clone());
                 self.undo.push(step);
                 return Some(next);
             }

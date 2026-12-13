@@ -416,3 +416,33 @@ fn redo_brings_a_step_again_and_a_new_change_clears_it() {
     assert_eq!(ann.redo_len(), 0, "a new step clears the redo stack");
     assert_eq!(ann.undo_len(), 1);
 }
+
+/// Undo of a new table record: the inverse names a record id the local diff gave it, which is
+/// not the session's, so the publish of the undo is recognised by the drawing it put back. It is
+/// not recorded as another step, and the redo step survives.
+#[test]
+fn undo_of_a_new_layer_is_not_recorded_as_a_new_step() {
+    let relay = MockRelay::new();
+    let (mut ann, _) = open(&relay, "ann", Role::Edit);
+    let mut engine = Drawing::new_metric();
+    engine.layers.push(Layer::new("A"));
+    assert!(ann.tick(&engine, &TableRenames::default()).expect("ann publishes A").published);
+
+    let current = ann.drawing();
+    let undone = ann.undo(&current).expect("undo A").expect("the step fits");
+    assert!(ann.tick(&undone, &TableRenames::default()).expect("the undo publishes").published);
+    assert_eq!(ann.undo_len(), 0);
+    assert_eq!(ann.redo_len(), 1, "the undo of a creation is the redo step");
+
+    // The session registry remembers A as a tombstone, so B gets another record id than the one
+    // a registry built from the two drawings alone would give it.
+    let mut with_b = undone;
+    with_b.layers.push(Layer::new("B"));
+    assert!(ann.tick(&with_b, &TableRenames::default()).expect("ann publishes B").published);
+    let current = ann.drawing();
+    let undone = ann.undo(&current).expect("undo B").expect("the step fits");
+    assert!(undone.layers.iter().all(|layer| layer.name != "B"), "B is gone");
+    assert!(ann.tick(&undone, &TableRenames::default()).expect("the undo publishes").published);
+    assert_eq!(ann.undo_len(), 0, "publishing the undo is not a new step");
+    assert_eq!(ann.redo_len(), 1, "and the redo step is still there");
+}
