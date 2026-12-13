@@ -1060,6 +1060,32 @@
   clippy, test, collab, i18n, assets, layers, wasm). Пин `269f4327`, `.github` и
   `Cargo.lock` не менялись.
 
+## 5.40 — 2026-12-13 — приёмка TASK.md: 9 из 11 закрыты, undo и курсор/выделение — инкременты 34–35
+
+- Трассировка `docs/collab/acceptance.md` по 11 критериям `TASK.md` на голове
+  `f2568742` (код `86deeb50`, docs `f2568742`); гейт `agents` — 8/8 на
+  `86deeb50` (§5.39). Код не менялся.
+- Закрыты 9: два клиента (`two_clients_converge_through_the_contract`,
+  `two_sessions_converge_through_one_room`), сходимость сущностей/слоёв/блоков
+  (`crates/collab/src/tests.rs`, `room.rs`, `big.rs` — 12 000 линий), reconnect
+  (`a_closed_link_keeps_the_outbox…`, `a_reconnect_resumes…`), viewer
+  (server/client/ui), commit (`plan` + `Publication` + `Answer`,
+  `a_room_commit_opens_in_a_third_party_reader`), неподдерживаемые
+  (`unsupported.rs`), одиночный режим/флаг (`default = []`), RFC/тесты/доки,
+  PR #3937 `OPEN/MERGEABLE`.
+- Дыра 1 — per-user undo: `DocState::adopt_live` чистит undo/redo, а
+  `CadApp::live_tick` зовёт его после каждого `Tick.applied`, в том числе после
+  собственной публикации (`LiveRoom::tick` → `Some(drawing)`); в общей сессии
+  undo после команды теряется. Инкремент 34: не сбрасывать историю на own
+  publish, вносить только чужие change set'ы; тесты Ann/Bob.
+- Дыра 2 — курсоры/выделения: окно Participants и `Place.cursor` есть, но
+  `CadApp::live_tick` публикует `None` (`lib.rs:1439`), выделения в `Place` нет.
+  Инкремент 35: курсор с канвы + selection в presence и отрисовка; тест двух
+  клиентов.
+- `TASK.md` отмечен: 9 `[x]`, два `[ ]` со ссылкой на `acceptance.md` и
+  инкременты; `adapters.md`/`STATUS.md` указывают на трассировку.
+- Пин `269f4327`, #3937/#4091 и `.github` не трогались.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
