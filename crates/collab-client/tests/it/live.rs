@@ -73,6 +73,12 @@ impl MockRelay {
         self.down.store(down, std::sync::atomic::Ordering::SeqCst);
     }
 
+    /// Move the relay's clock forward, so a scope lock taken earlier expires and the next
+    /// participant can take the drawing.
+    pub(crate) fn advance_ms(&self, ms: u64) {
+        self.hub.advance_ms(ms);
+    }
+
     fn handed(&self, session: &SessionId) -> u64 {
         self.handed.lock().expect("the ack map").get(session.as_str()).copied().unwrap_or(0)
     }

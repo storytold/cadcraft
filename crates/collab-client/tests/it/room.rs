@@ -6,7 +6,7 @@
 //! the same join/feed/pump/resume path the app runs, with a link that can fail on demand.
 
 use cadcraft_collab::{TableRegistry, TableRenames, diff_all};
-use cadcraft_collab_client::{LiveRoom, RoomError, Status, TextAddress, Tick, Window, read_text as text_of};
+use cadcraft_collab_client::{LOCK_TTL_MS, LiveRoom, Resume, RoomError, Status, TextAddress, Tick, Window, read_text as text_of};
 use cadcraft_doc::geom::Vec3;
 use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Layer, MText, Point, Space, Unknown};
 use craft_live::{DocumentId, Role, SessionError};
@@ -69,8 +69,10 @@ fn a_reconnect_resumes_the_session_and_keeps_the_lock() {
     relay.set_down(false);
 
     let session = ann.session().clone();
+    let history = ann.history().clone();
     let (mut reconnected, adopted) =
-        LiveRoom::resume(relay.clone(), doc(), "ann", Role::Edit, ann.drawing(), ann.version(), session).expect("the session resumes");
+        LiveRoom::resume(relay.clone(), doc(), "ann", Role::Edit, Resume { drawing: ann.drawing(), version: ann.version(), session, history })
+            .expect("the session resumes");
     assert!(adopted.is_none(), "nothing was sequenced while the link was down");
 
     engine.add(&Space::Model, Common::default(), point(2.0)).expect("a second point");
@@ -316,4 +318,101 @@ fn a_raw_record_joins_with_a_warning_and_the_drawing_stays_editable() {
     assert!(tick.published, "the warning does not hold the drawing's lock");
     assert_eq!(ann.version(), 1);
     assert_eq!(ann.unsupported().types.get("ACAD_PROXY_ENTITY").copied(), Some(1), "the replica keeps the raw record");
+}
+
+/// Undo is this participant's own: a peer's change replaces the drawing but not the steps this
+/// window published, and taking a step back leaves the peer's work alone.
+#[test]
+fn a_peers_change_does_not_take_away_this_participants_undo() {
+    let relay = MockRelay::new();
+    let (mut ann, _) = open(&relay, "ann", Role::Edit);
+    let ann_engine = with_point(1.0);
+    assert!(ann.tick(&ann_engine, &TableRenames::default()).expect("ann publishes").published);
+    assert_eq!(ann.undo_len(), 1, "ann's publish is her own step");
+
+    // Ann's scope lock expires, so bob can edit the same drawing; his session then leaves and
+    // hands the lock back, as a client that finished its step does.
+    relay.advance_ms(LOCK_TTL_MS + 1);
+    let (mut bob, adopted) = open(&relay, "bob", Role::Edit);
+    let mut bob_engine = adopted.expect("bob joins ann's point");
+    bob_engine.add(&Space::Model, Common::default(), point(2.0)).expect("bob's point");
+    assert!(bob.tick(&bob_engine, &TableRenames::default()).expect("bob publishes").published);
+    assert_eq!(bob.undo_len(), 1, "bob's step is his own");
+    bob.leave().expect("bob leaves and his lock goes");
+
+    let tick = ann.tick(&ann_engine, &TableRenames::default()).expect("ann catches up");
+    let both = tick.applied.expect("bob's point is on ann's replica");
+    assert_eq!(ann.undo_len(), 1, "a peer's change does not clear this participant's steps");
+
+    let undone = ann.undo(&both).expect("ann's undo").expect("her own step fits");
+    let left: Vec<EntityKind> = undone.space(&Space::Model).expect("model space").iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(left, vec![point(2.0)], "only the peer's point remains");
+
+    let tick = ann.tick(&undone, &TableRenames::default()).expect("the undo publishes");
+    assert!(tick.published);
+    assert_eq!(ann.undo_len(), 0);
+    assert_eq!(ann.redo_len(), 1, "the step is the one redo brings again");
+
+    let (_, adopted) = open(&relay, "cara", Role::Edit);
+    let applied = adopted.expect("the relay keeps the peer's point");
+    let left: Vec<EntityKind> = applied.space(&Space::Model).expect("model space").iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(left, vec![point(2.0)], "the peer's own point stays on the relay");
+}
+
+/// The steps travel with a reconnect: a room that lost its link resumes with the history, and
+/// an undo after it takes the step back on the relay like any other write.
+#[test]
+fn undo_survives_a_reconnect() {
+    let relay = MockRelay::new();
+    let (mut ann, _) = open(&relay, "ann", Role::Edit);
+    let engine = with_point(1.0);
+    assert!(ann.tick(&engine, &TableRenames::default()).expect("ann publishes").published);
+
+    let history = ann.history().clone();
+    assert_eq!(history.actor(), "ann");
+    let session = ann.session().clone();
+    let (mut resumed, adopted) =
+        LiveRoom::resume(relay.clone(), doc(), "ann", Role::Edit, Resume { drawing: ann.drawing(), version: ann.version(), session, history })
+            .expect("the session resumes");
+    assert!(adopted.is_none(), "nothing was sequenced while the link was down");
+    assert_eq!(resumed.undo_len(), 1, "the steps came with the history");
+
+    let current = resumed.drawing();
+    let undone = resumed.undo(&current).expect("the resumed room undoes").expect("the step fits");
+    assert!(undone.space(&Space::Model).expect("model space").is_empty(), "ann's point is gone");
+    assert!(resumed.tick(&undone, &TableRenames::default()).expect("the undo publishes").published);
+    assert_eq!(resumed.undo_len(), 0);
+    assert_eq!(resumed.redo_len(), 1);
+}
+
+/// Redo brings an undone step again, and a new change of this participant clears the redo stack.
+#[test]
+fn redo_brings_a_step_again_and_a_new_change_clears_it() {
+    let relay = MockRelay::new();
+    let (mut ann, _) = open(&relay, "ann", Role::Edit);
+    let engine = with_point(1.0);
+    assert!(ann.tick(&engine, &TableRenames::default()).expect("ann publishes").published);
+
+    let current = ann.drawing();
+    let undone = ann.undo(&current).expect("undo").expect("the step fits");
+    assert!(ann.tick(&undone, &TableRenames::default()).expect("the undo publishes").published);
+    assert_eq!(ann.undo_len(), 0);
+    assert_eq!(ann.redo_len(), 1);
+
+    let current = ann.drawing();
+    let redone = ann.redo(&current).expect("redo").expect("the step fits");
+    let left: Vec<EntityKind> = redone.space(&Space::Model).expect("model space").iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(left, vec![point(1.0)], "the step is back");
+    assert!(ann.tick(&redone, &TableRenames::default()).expect("the redo publishes").published);
+    assert_eq!(ann.undo_len(), 1, "publishing the redo is not a new step");
+    assert_eq!(ann.redo_len(), 0);
+
+    // An undo followed by a new change branches: the redo stack is cleared, as in the engine.
+    let current = ann.drawing();
+    let mut edited = ann.undo(&current).expect("undo").expect("the step fits");
+    assert_eq!(ann.redo_len(), 1);
+    edited.add(&Space::Model, Common::default(), point(9.0)).expect("a new point");
+    assert!(ann.tick(&edited, &TableRenames::default()).expect("the new change publishes").published);
+    assert_eq!(ann.redo_len(), 0, "a new step clears the redo stack");
+    assert_eq!(ann.undo_len(), 1);
 }

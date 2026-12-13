@@ -693,6 +693,10 @@ impl CadApp {
         if self.file_providers.busy() && matches!(id, "close" | "closeall" | "revert") {
             return Err("finish or cancel the pending file provider operation before closing or reverting".into());
         }
+        #[cfg(feature = "collab")]
+        if self.live_undo_command(id) {
+            return Ok(Value::Null);
+        }
         if let Some(r) = menus::run_ui_command(self, id, &params) {
             return r;
         }
@@ -734,6 +738,10 @@ impl CadApp {
 
     /// Start a command as if typed (interactive when it has prompts).
     pub fn start(&mut self, name: &str) {
+        #[cfg(feature = "collab")]
+        if self.live_undo_command(name) {
+            return;
+        }
         if clipboard::defer(self, name, None) {
             return;
         }
@@ -789,6 +797,10 @@ impl CadApp {
         if let Some(message) = self.collab_cmdline_refusal(text) {
             self.session.echo(message.clone());
             return Some(message);
+        }
+        #[cfg(feature = "collab")]
+        if self.live_undo_command(text) {
+            return None;
         }
         self.sync_bars();
         // Repeating the last command (empty line + Enter, or Space, which trims to empty) opens the
@@ -1442,6 +1454,55 @@ impl CadApp {
         }
         // A peer's change has to arrive without a keystroke of ours.
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+
+    /// Run this window's own undo or redo when `command` names one and a live session is on.
+    /// Returns whether the command was handled.
+    ///
+    /// The engine's snapshot stack is not used here: it describes the copy that was on show
+    /// before a replica replaced it, and is dropped on adopt. The live layer keeps this
+    /// participant's own steps instead, so a peer's change never takes them away.
+    #[cfg(feature = "collab")]
+    fn live_undo_command(&mut self, command: &str) -> bool {
+        if !self.collab.is_enabled() || !self.collab.can_edit() || self.session.prompting() {
+            return false;
+        }
+        let name = command.split_whitespace().next().unwrap_or("").to_ascii_lowercase();
+        let redo = match name.as_str() {
+            "u" | "undo" => false,
+            "redo" | "mredo" => true,
+            _ => return false,
+        };
+        self.live_undo(redo);
+        true
+    }
+
+    /// Take this participant's newest step back (`redo` false) or bring it again, over the shared
+    /// drawing. The window's unpublished changes are published first, so they are one step like
+    /// any other; then the step is replayed on the replica and the window adopts the result.
+    #[cfg(feature = "collab")]
+    fn live_undo(&mut self, redo: bool) {
+        let Some((renames, drawing)) = self.session.docs.get_mut(self.session.active).map(|doc| {
+            let renames = doc.take_record_renames();
+            (renames, (*doc.doc).clone())
+        }) else {
+            return;
+        };
+        if let Some(applied) = self.collab.pump(&drawing, &renames) {
+            self.adopt_live_drawing(applied);
+        }
+        let Some(drawing) = self.session.docs.get(self.session.active).map(|doc| (*doc.doc).clone()) else {
+            return;
+        };
+        let outcome = if redo { self.collab.redo(&drawing) } else { self.collab.undo(&drawing) };
+        match outcome {
+            Ok(Some(drawing)) => {
+                self.adopt_live_drawing(drawing);
+                self.session.echo(if redo { "Redo" } else { "Undo" }.to_owned());
+            }
+            Ok(None) => self.session.echo(if redo { "Nothing to redo." } else { "Nothing to undo." }.to_owned()),
+            Err(error) => self.session.echo(error),
+        }
     }
 
     /// Show the replica's drawing in the active tab; the history is dropped with the old copy.

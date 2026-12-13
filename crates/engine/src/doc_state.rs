@@ -141,7 +141,10 @@ impl DocState {
     ///
     /// The records are another drawing's, so names given by AutoLISP end; the undo history
     /// describes the copy that was on show and would take the drawing back to it, so it is
-    /// dropped rather than let an undo overwrite a peer's change. A layer or layout that only
+    /// dropped rather than let an undo overwrite a peer's change. A live participant's own steps
+    /// are kept by the adapter as change sets (`cadcraft_collab_client::LiveHistory`) and replayed
+    /// on whatever the replica shows now, so per-user undo survives this drop.
+    /// A layer or layout that only
     /// the old drawing had is not followed: the drawing's own active tab decides.
     pub fn adopt_live(&mut self, doc: Drawing) {
         let before = std::mem::replace(&mut self.doc, Arc::new(doc));

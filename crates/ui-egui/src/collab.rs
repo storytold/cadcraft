@@ -10,7 +10,7 @@
 use std::collections::BTreeMap;
 
 use cadcraft_collab::TableRenames;
-use cadcraft_collab_client::{Driver, Event, LiveLink, LiveRoom, Participant, Presence, Role, RoomError, Status, TextAddress, Window};
+use cadcraft_collab_client::{Driver, Event, LiveLink, LiveRoom, Participant, Presence, Resume, Role, RoomError, Status, TextAddress, Window};
 use cadcraft_doc::Drawing;
 use craft_live::{CURSOR, DocumentId, Role as LiveRole, SessionId};
 use egui::{Color32, Sense, pos2, vec2};
@@ -390,9 +390,23 @@ impl Collab {
         }
     }
 
+    /// Take this participant's own newest change back on `drawing`: the peer's changes stay, and
+    /// the window should adopt the result. Only the steps this window published are here; a
+    /// viewer has none.
+    pub fn undo(&mut self, drawing: &Drawing) -> Result<Option<Drawing>, String> {
+        let Some(live) = &mut self.live else { return Ok(None) };
+        live.room.undo(drawing).map_err(|error| error.to_string())
+    }
+
+    /// Bring this participant's own newest undone change again, on `drawing`.
+    pub fn redo(&mut self, drawing: &Drawing) -> Result<Option<Drawing>, String> {
+        let Some(live) = &mut self.live else { return Ok(None) };
+        live.room.redo(drawing).map_err(|error| error.to_string())
+    }
+
     /// Resume the live session over a freshly dialled link, under the session the relay minted.
     pub fn resume_live(&mut self, link: Box<dyn LiveLink>) -> Result<Option<Drawing>, String> {
-        let Some(live) = &self.live else {
+        let Some(live) = &mut self.live else {
             return Err("no live session is running".into());
         };
         let document = live.document.clone();
@@ -401,7 +415,12 @@ impl Collab {
         let drawing = live.room.drawing();
         let version = live.room.version();
         let session = SessionId::new(live.room.session().as_str());
-        match LiveRoom::resume(link, document.clone(), actor.clone(), role, drawing, version, session) {
+        // This participant's own steps travel to the resumed room: a reconnect does not take
+        // back its undo. They are cloned, so a refused resume leaves the old room's history as it
+        // was.
+        let history = live.room.history().clone();
+        let resume = Resume { drawing, version, session, history };
+        match LiveRoom::resume(link, document.clone(), actor.clone(), role, resume) {
             Ok((room, adopted)) => {
                 self.role = adapter_role(room.role());
                 self.unsupported = room.unsupported();

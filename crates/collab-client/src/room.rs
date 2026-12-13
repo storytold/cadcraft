@@ -23,6 +23,12 @@
 //! Reconnect is the contract's resume: a new room under the relay's session applies the tail
 //! after the replica's version. A replica the journal no longer serves asks for a snapshot:
 //! [`LiveRoom::resync`] replaces it and joins again. Nothing here names a socket or a frame.
+//!
+//! Undo is per participant. Each publish records this window's own change set and its inverse
+//! ([`LiveHistory`]); [`LiveRoom::undo`] replays the inverse on the shared drawing, so a peer's
+//! change made after the step stays. The engine's snapshot history is dropped on adopt, which is
+//! why these steps travel as changes instead: they survive a peer's update, a reconnect
+//! ([`LiveRoom::resume`] takes the history) and a snapshot.
 
 use std::collections::BTreeMap;
 
@@ -33,6 +39,7 @@ use craft_live::{
 };
 
 use crate::driver::Status;
+use crate::history::LiveHistory;
 use crate::live::{LiveClient, LiveLink, changes_in_tail};
 use crate::text::{TextAddress, TextDraft};
 
@@ -99,6 +106,27 @@ pub struct Window {
     pub renames: TableRenames,
 }
 
+/// What a reconnect brings over from the room that lost its link: the replica it showed, the
+/// version, the relay's session and this participant's own undo/redo.
+pub struct Resume {
+    /// The replica the old room showed.
+    pub drawing: Drawing,
+    /// The version that replica was at.
+    pub version: u64,
+    /// The session the relay minted; a resume keeps the identity, the locks and the tail's place.
+    pub session: SessionId,
+    /// This participant's own steps ([`LiveRoom::history`]), so a step survives the reconnect.
+    pub history: LiveHistory,
+}
+
+/// What a join carries into the new room: the window's local delta, the renames behind it and
+/// this participant's own undo/redo.
+struct Carry {
+    local: Vec<Change>,
+    renames: TableRenames,
+    history: LiveHistory,
+}
+
 /// What one tick did.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Tick {
@@ -133,6 +161,10 @@ pub struct LiveRoom<L: LiveLink> {
     /// The character runs this room has written, by text id. The relay's engine is the merge
     /// authority; the draft only names the ids a later delete tombstones.
     drafts: BTreeMap<TextId, TextDraft>,
+    /// This participant's own steps over the live drawing: what it published, and the changes
+    /// that take each back. A peer's change replaces the drawing but not these steps, and a
+    /// reconnect carries them to the resumed room, so undo works after either.
+    history: LiveHistory,
 }
 
 impl<L: LiveLink> LiveRoom<L> {
@@ -150,21 +182,26 @@ impl<L: LiveLink> LiveRoom<L> {
         version: u64,
     ) -> Result<(LiveRoom<L>, Option<Drawing>), RoomError> {
         let client = LiveClient::new(link, document.clone(), window.base, version);
-        LiveRoom::joined(client, document, actor.into(), role, Join::New, window.local, window.renames)
+        let actor = actor.into();
+        let history = LiveHistory::new(actor.clone());
+        let carry = Carry { local: window.local, renames: window.renames, history };
+        LiveRoom::joined(client, document, actor, role, Join::New, carry)
     }
 
-    /// Reconnect under `session`: the relay keeps the identity, the locks and the tail's place.
+    /// Reconnect under the session and with what the old room carried ([`Resume`]): the relay
+    /// keeps the identity, the locks and the tail's place, and this participant's own steps come
+    /// with the history (`LiveRoom::history`), so a step can still be taken back after a
+    /// reconnect.
     pub fn resume(
         link: L,
         document: DocumentId,
         actor: impl Into<String>,
         role: Role,
-        drawing: Drawing,
-        version: u64,
-        session: SessionId,
+        resume: Resume,
     ) -> Result<(LiveRoom<L>, Option<Drawing>), RoomError> {
-        let client = LiveClient::resume(link, document.clone(), drawing, version, session.clone());
-        LiveRoom::joined(client, document, actor.into(), role, Join::Session(session), Vec::new(), TableRenames::default())
+        let client = LiveClient::resume(link, document.clone(), resume.drawing, resume.version, resume.session.clone());
+        let carry = Carry { local: Vec::new(), renames: TableRenames::default(), history: resume.history };
+        LiveRoom::joined(client, document, actor.into(), role, Join::Session(resume.session), carry)
     }
 
     fn joined(
@@ -173,23 +210,23 @@ impl<L: LiveLink> LiveRoom<L> {
         actor: String,
         role: Role,
         resume: Join,
-        local: Vec<Change>,
-        renames: TableRenames,
+        carry: Carry,
     ) -> Result<(LiveRoom<L>, Option<Drawing>), RoomError> {
+        let Carry { local, renames, history } = carry;
         let request = JoinRequest { display: actor.clone(), role, resume };
         let joined = client.join(&document, &request).map_err(|error| room_error(&client, error))?;
-        // The history's tables are the identity map a local change is reconciled against: a
+        // The tail's tables are the identity map a local change is reconciled against: a
         // layer the relay renamed or deleted decides where the window's own objects go.
-        let history = changes_in_tail(&joined.tail).map_err(|error| RoomError::Merge(error.to_string()))?;
+        let tail_changes = changes_in_tail(&joined.tail).map_err(|error| RoomError::Merge(error.to_string()))?;
         let mut merged = client.drawing();
         if !local.is_empty() {
-            merge_local(&mut merged, &history, &local).map_err(|error| RoomError::Merge(error.to_string()))?;
+            merge_local(&mut merged, &tail_changes, &local).map_err(|error| RoomError::Merge(error.to_string()))?;
         }
         let adopted = (!joined.tail.is_empty() || !local.is_empty()).then_some(merged);
-        // The identifiers are the session's own: the history's changes name them, and the
+        // The identifiers are the session's own: the tail's changes name them, and the
         // replica's drawing gives one to every record the relay held before the tail began.
         let mut registry = TableRegistry::new();
-        registry.follow(&history);
+        registry.follow(&tail_changes);
         registry.reconcile(&client.drawing());
         let mut room = LiveRoom {
             client,
@@ -203,6 +240,7 @@ impl<L: LiveLink> LiveRoom<L> {
             pending_renames: renames,
             registry,
             drafts: BTreeMap::new(),
+            history,
         };
         // Presence is not the reason a join fails: a relay that refuses it still serves the room.
         if let Ok(peers) = room.client.snapshot(&room.document) {
@@ -322,9 +360,44 @@ impl<L: LiveLink> LiveRoom<L> {
         let payload = serde_json::to_vec(&changes).map_err(|error| RoomError::Diff(error.to_string()))?;
         let body = Body::Command { scope: Scope::new(DRAWING_SCOPE), payload };
         self.client.submit(&self.document, &self.session, body).map_err(|error| room_error(&self.client, error))?;
-        self.pending_renames = TableRenames::default();
+        // The relay accepted the step: it is this participant's own, so it is the one undo takes
+        // back. The inverse is computed from the two drawings, not guessed from the changes.
+        let renames_sent = std::mem::take(&mut self.pending_renames);
+        self.history.record(&replica, engine, changes, &renames_sent);
         self.refresh_presence();
         Ok(Tick { applied: Some(self.client.drawing()), published: true, waiting: None })
+    }
+
+    /// Take this participant's own newest change back on `drawing` and return the drawing the
+    /// window should adopt. A peer's change made after it stays: the step travels as the change
+    /// set that undoes it, not as a drawing to put back.
+    ///
+    /// The caller adopts the result, and the next tick publishes the difference as this
+    /// participant's write. `None` means every step has been taken back, or no step fits the
+    /// shared drawing any more (a peer deleted or replaced what it named).
+    pub fn undo(&mut self, drawing: &Drawing) -> Result<Option<Drawing>, RoomError> {
+        Ok(self.history.undo(drawing))
+    }
+
+    /// Bring this participant's own newest undone change again, on `drawing`.
+    pub fn redo(&mut self, drawing: &Drawing) -> Result<Option<Drawing>, RoomError> {
+        Ok(self.history.redo(drawing))
+    }
+
+    /// How many of this participant's steps can be taken back.
+    pub fn undo_len(&self) -> usize {
+        self.history.undo_len()
+    }
+
+    /// How many of this participant's steps can be brought again.
+    pub fn redo_len(&self) -> usize {
+        self.history.redo_len()
+    }
+
+    /// This participant's own undo/redo, for a room that reconnects under a new link. Another
+    /// participant's steps are never here: a room records only what this window published.
+    pub fn history(&self) -> &LiveHistory {
+        &self.history
     }
 
     /// Read a text through the relay's `Texts` surface. `None` means the room has no text at that
