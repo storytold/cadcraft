@@ -80,6 +80,14 @@ log = "0.4"
 # All date/time conversion goes through chrono (no hand-rolled calendar code beyond the 400-year range extension; AGENTS.md).
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 rayon = "1"
+# TLS termination of the cabinet endpoint (increment 28): the host's listener, not a second
+# crypto stack under the room. The `ring` provider reuses the packages already in the lock.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+
+# test-only
+# A self-signed certificate for the TLS handshake test. The key is generated in the test and never
+# checked in, so no private key lands in the tree.
+rcgen = "0.14"
 
 # rendering / formats
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }

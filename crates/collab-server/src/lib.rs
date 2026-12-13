@@ -11,8 +11,9 @@
 //! The room executes commands through an [`Executor`], not through a shell: an application
 //! supplies the command layer (the CADCraft engine in production, a small parser in tests), so
 //! this crate owns the order, the versions, the retry window, the snapshots and the presence
-//! handoff without depending on a UI or a file format. The frame format, the socket and TLS stay
-//! on the host's side of the seam; this is the half that runs behind them.
+//! handoff without depending on a UI or a file format. The frame format and the socket stay on the
+//! host's side of the seam; [`Listener`] and [`TlsListener`] are the HTTP surface and the TLS
+//! termination that side runs, over a host-supplied certificate file.
 //!
 //! Presence is ephemeral (ADR 0006): [`Room::announce`] stamps the role the host resolved and
 //! [`Net`] fans the latest view out, but nothing here enters a version, a snapshot or the retry
@@ -51,16 +52,25 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+mod endpoint;
 mod journal;
 mod live;
 mod net;
 mod room;
 mod store;
+#[cfg(not(target_arch = "wasm32"))]
+mod tls;
 mod window;
 
+pub use endpoint::{
+    CONTRACT_VERSION, Cabinet, Health, JoinToken, Listener, MAX_HEAD, Method, Request, RequestError, Response, TokenRefusal, Version, route,
+    serve_one,
+};
 pub use journal::{DEFAULT_JOURNAL, Entry, Journal, ReplayError};
 pub use live::{FrameError, LiveRelay, RestoreError, adapter_role, changes_in_tail, changes_of, contract_role};
 pub use net::{Endpoint, Net, PresenceEvent};
 pub use room::{Answer, Executor, Peer, Refusal, RefusalReason, Room, Snapshot};
 pub use store::{FileJournal, STORE_MAGIC, STORE_RECORD_LIMIT, StoreError};
+#[cfg(not(target_arch = "wasm32"))]
+pub use tls::{TlsError, TlsListener, server_config};
 pub use window::{DEFAULT_RETRY_WINDOW, RetryWindow};

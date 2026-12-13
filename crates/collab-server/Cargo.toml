@@ -18,5 +18,13 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 
+# TLS termination is a host concern: the browser build has no socket to terminate, and the
+# `ring` provider does not build for wasm32.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rustls = { workspace = true }
+
 [dev-dependencies]
 cadcraft-io = { workspace = true }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+rcgen = { workspace = true }

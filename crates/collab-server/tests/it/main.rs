@@ -2,6 +2,7 @@
 //! that resynchronises, a refused viewer and the presence channel the host stamps.
 
 mod big;
+mod cabinet;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
