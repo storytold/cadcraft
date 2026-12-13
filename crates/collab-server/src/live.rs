@@ -59,7 +59,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 pub use cadcraft_collab_client::{FrameError, changes_in_tail, changes_of};
 use cadcraft_collab_client::{Role, SnapshotChunk, split_snapshot};
-use cadcraft_doc::Drawing;
+use cadcraft_doc::geom::Bounds2;
+use cadcraft_doc::{Drawing, Space};
 use craft_live::{
     Body, DocumentId, Entry as LiveEntry, Frame, Join, JoinRequest, Joined, Lock, PeerPresence, Presence as LivePresence, PresenceError, RgaEngine,
     Scope, Sequence, Session as LiveSession, SessionError, SessionId, TextEngine, TextError, TextId, TextOp, TextState, Texts,
@@ -68,7 +69,7 @@ use craft_live_relay::{Envelope, Journal, MemoryJournal, Relay, RelayError};
 
 use crate::journal::{Entry, ReplayError};
 use crate::metrics::{Counters, MAX_FRAME_BYTES};
-use crate::room::{Executor, Peer, RefusalReason, Room, Snapshot};
+use crate::room::{Executor, Peer, RefusalReason, Room, Snapshot, VisiblePage};
 
 /// The room window every contract session is admitted under: one relay link per session, so the
 /// session id is the actor and the window is this constant.
@@ -191,6 +192,9 @@ impl Journal for RoomJournal {
                     RefusalReason::NotInSession => "the participant left the room".to_owned(),
                     RefusalReason::Forbidden => "the participant may view the drawing, not change it".to_owned(),
                     RefusalReason::Refused(reason) => reason,
+                    RefusalReason::TooLarge { entities, limit } => {
+                        format!("the operation changes {entities} entities, above the {limit} the room admits in one command")
+                    }
                 })?;
                 if answer.version != absolute {
                     return Err(format!("the room committed version {} where the relay reserved {absolute}", answer.version));
@@ -448,6 +452,18 @@ impl LiveRelay {
     /// The version the authoritative drawing shows.
     pub fn version(&self) -> u64 {
         lock(&self.room).room.version()
+    }
+
+    /// One page of a space's visible area at the current version (TASK.md §7 big drawings).
+    ///
+    /// The host asks this with the viewport a peer looks at and sends the page on its own channel,
+    /// as it sends snapshot chunks: the shared contract carries no viewport request, so the wire
+    /// stays the host's. Each page carries the version it was indexed at; a peer that sees a new
+    /// version starts its cursor at zero.
+    pub fn visible_area(&self, space: &Space, area: &Bounds2, after: usize, cap: usize) -> VisiblePage {
+        let _ops = lock(&self.ops);
+        let mut state = lock(&self.room);
+        state.room.visible_area(space, area, after, cap)
     }
 
     /// Move the relay's logical clock forward; the host does this on its presence beat, so a lock

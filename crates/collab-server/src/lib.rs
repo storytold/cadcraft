@@ -75,7 +75,7 @@ pub use journal::{DEFAULT_JOURNAL, Entry, Journal, ReplayError};
 pub use live::{Checkpoint, FrameError, LiveRelay, Replay, RestoreError, adapter_role, changes_in_tail, changes_of, contract_role};
 pub use metrics::{Counters, MAX_FRAME_BYTES, Metrics, PeerGuard};
 pub use net::{Endpoint, Net, PresenceEvent};
-pub use room::{Answer, Executor, Peer, Refusal, RefusalReason, Room, Snapshot};
+pub use room::{Answer, Executor, MAX_ENTITIES_PER_OPERATION, Peer, Refusal, RefusalReason, Room, RoomLimits, Snapshot, VisiblePage};
 pub use store::{Compacted, FileJournal, Retention, SNAPSHOT_MAGIC, STORE_MAGIC, STORE_RECORD_LIMIT, StoreError, StoredSnapshot};
 #[cfg(not(target_arch = "wasm32"))]
 pub use tls::{TlsError, TlsListener, server_config};

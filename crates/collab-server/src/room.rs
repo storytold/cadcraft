@@ -9,9 +9,10 @@
 
 use std::collections::BTreeMap;
 
-use cadcraft_collab::{Change, apply};
+use cadcraft_collab::{Change, VisibleAreaIndex, VisibleAreaPage, apply};
 use cadcraft_collab_client::{Participant, Presence, Role, SnapshotChunk, split_snapshot};
-use cadcraft_doc::Drawing;
+use cadcraft_doc::geom::Bounds2;
+use cadcraft_doc::{Drawing, Handle, Space};
 
 use crate::journal::{Entry, Journal, ReplayError};
 use crate::window::RetryWindow;
@@ -52,6 +53,15 @@ pub enum RefusalReason {
     /// The command layer refused the payload, and the drawing was left as it was.
     #[error("{0}")]
     Refused(String),
+    /// One command would have changed more entities than the room admits; the drawing was put
+    /// back and the command never happened. A client splits the work or the host raises its cap.
+    #[error("this operation changes {entities} entities, above the room's {limit} per operation")]
+    TooLarge {
+        /// The entities the command would have created, replaced or deleted.
+        entities: usize,
+        /// The room's cap, from [`RoomLimits`].
+        limit: usize,
+    },
 }
 
 /// A refused request, with the identifier the client keeps in its outbox until it is dropped.
@@ -72,6 +82,42 @@ pub struct Answer {
     pub changes: Vec<Change>,
     /// Whether the answer came from a repeated request instead of a fresh execution.
     pub replayed: bool,
+}
+
+/// The most entities one command may create, replace or delete unless a host says otherwise.
+///
+/// A change set of twelve thousand entities is a working batch (TASK.md §8), so the default leaves
+/// it room; the cap is the guard against a command that would put an unbounded set on the wire, and
+/// a host with smaller budgets lowers it through [`RoomLimits`].
+pub const MAX_ENTITIES_PER_OPERATION: usize = 100_000;
+
+/// What one room admits, beyond the protocol itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RoomLimits {
+    /// The most entities one command may create, replace or delete.
+    pub max_entities_per_operation: usize,
+}
+
+impl Default for RoomLimits {
+    fn default() -> Self {
+        RoomLimits { max_entities_per_operation: MAX_ENTITIES_PER_OPERATION }
+    }
+}
+
+/// One page of a space's visible area, tied to the version it was indexed at.
+///
+/// A cursor is only meaningful within one version: any change can move an entity in the draw
+/// order, so a caller that sees a new `version` starts again at zero.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VisiblePage {
+    /// The room version the page was indexed at.
+    pub version: u64,
+    /// The entity handles whose boxes meet the area, in draw order.
+    pub handles: Vec<Handle>,
+    /// How many candidates the area has in this space.
+    pub matches: usize,
+    /// The cursor after this page; `None` on the last one.
+    pub next: Option<usize>,
 }
 
 /// The room's drawing at one version, as a joining or resynchronising replica receives it.
@@ -127,6 +173,9 @@ pub struct Room {
     journal: Journal,
     peers: BTreeMap<(String, String), Peer>,
     presence: Presence,
+    limits: RoomLimits,
+    /// The visible-area index of one space at one version, rebuilt when either moves.
+    index: Option<(Space, u64, VisibleAreaIndex)>,
 }
 
 impl Room {
@@ -138,6 +187,12 @@ impl Room {
     /// A room with a chosen retry window, for a deployment that sizes it or a test that has to
     /// watch an old answer leave.
     pub fn with_window(drawing: Drawing, executor: impl Executor + 'static, window: RetryWindow) -> Self {
+        Room::with_limits(drawing, executor, window, RoomLimits::default())
+    }
+
+    /// A room with chosen retry window and limits, for a deployment that sizes them or a test
+    /// that has to watch one refuse.
+    pub fn with_limits(drawing: Drawing, executor: impl Executor + 'static, window: RetryWindow, limits: RoomLimits) -> Self {
         Room {
             drawing,
             version: 0,
@@ -146,6 +201,8 @@ impl Room {
             journal: Journal::default(),
             peers: BTreeMap::new(),
             presence: Presence::default(),
+            limits,
+            index: None,
         }
     }
 
@@ -187,6 +244,30 @@ impl Room {
     /// The version the authoritative drawing shows.
     pub fn version(&self) -> u64 {
         self.version
+    }
+
+    /// One page of the entities whose boxes meet `area` in `space`, for a peer that draws a
+    /// viewport at a time instead of joining the whole space (TASK.md §7 big drawings).
+    ///
+    /// The index of one space at one version is kept: paging through a viewport measures the
+    /// drawing once, and any change (a new `version`) rebuilds it, because a cursor means nothing
+    /// across draw orders. The page is candidates in draw order, as [`VisibleAreaIndex`] gives
+    /// them; the caller runs its own exact test. The wire message is the host's, like the snapshot
+    /// chunks — this is the room's half of it.
+    pub fn visible_area(&mut self, space: &Space, area: &Bounds2, after: usize, cap: usize) -> VisiblePage {
+        let version = self.version;
+        let fresh = match &self.index {
+            Some((held, held_version, _)) => held != space || *held_version != version,
+            None => true,
+        };
+        if fresh {
+            self.index = Some((space.clone(), version, VisibleAreaIndex::build(&self.drawing, space)));
+        }
+        let page = match &self.index {
+            Some((_, _, index)) => index.page(area, after, cap),
+            None => VisibleAreaPage { handles: Vec::new(), matches: 0, next: None },
+        };
+        VisiblePage { version, handles: page.handles, matches: page.matches, next: page.next }
     }
 
     /// The drawing and its version, for a joining or resynchronising replica.
@@ -235,10 +316,18 @@ impl Room {
         if let Some((version, changes)) = self.window.held(&member.actor, id) {
             return Ok(Answer { version, changes, replayed: true });
         }
+        // The room takes a copy before the executor runs: a store clones chunk pointers, so an
+        // unchanged chunk costs a pointer, and a change set over the cap can be put back whole.
+        let before = self.drawing.clone();
         let changes = match self.executor.execute(&mut self.drawing, payload) {
             Ok(changes) => changes,
             Err(reason) => return Err(Refusal { id: id.to_owned(), reason: RefusalReason::Refused(reason) }),
         };
+        let entities = entities_touched(&changes);
+        if entities > self.limits.max_entities_per_operation {
+            self.drawing = before;
+            return Err(Refusal { id: id.to_owned(), reason: RefusalReason::TooLarge { entities, limit: self.limits.max_entities_per_operation } });
+        }
         self.version = self.version.saturating_add(1);
         // The room's journal is written under the same lock the version moves under: a commit and
         // its record cannot part. Writing the record to a store is the host's job, outside.
@@ -294,4 +383,19 @@ impl Room {
     pub fn entries_since(&self, version: u64) -> Result<Vec<Entry>, ReplayError> {
         self.journal.entries_since(version)
     }
+}
+
+/// How many entities a change set creates, replaces or deletes.
+///
+/// A block definition carries its objects inside one change, so its entities count too; a move in
+/// the draw order or a table edit names no entity and costs nothing here.
+fn entities_touched(changes: &[Change]) -> usize {
+    changes.iter().fold(0usize, |total, change| {
+        let entities = match change {
+            Change::EntityCreate { .. } | Change::EntityReplace { .. } | Change::EntityDelete { .. } => 1,
+            Change::BlockCreate { entities, .. } => entities.len(),
+            _ => 0,
+        };
+        total.saturating_add(entities)
+    })
 }

@@ -45,6 +45,7 @@ mod context;
 mod diff;
 mod error;
 mod merge;
+mod spatial;
 mod table;
 
 #[cfg(test)]
@@ -56,4 +57,5 @@ pub use context::OpContext;
 pub use diff::{diff, diff_all, diff_header, diff_tables};
 pub use error::CollabError;
 pub use merge::merge_local;
+pub use spatial::{VISIBLE_AREA_PAGE, VisibleAreaIndex, VisibleAreaPage};
 pub use table::{RecordId, RecordKind, TableRegistry, TableRenames};

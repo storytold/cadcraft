@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use cadcraft_collab::{Change, apply, diff};
 use cadcraft_collab_client::{Driver, Event, Outcome, Participant, Role, Session, Status, TransportError};
-use cadcraft_collab_server::{Entry, Net, Peer, ReplayError, RetryWindow, Room, Snapshot};
+use cadcraft_collab_server::{Entry, Net, Peer, RefusalReason, ReplayError, RetryWindow, Room, RoomLimits, Snapshot};
 use cadcraft_doc::geom::Vec3;
 use cadcraft_doc::{Common, Drawing, EntityKind, Point, Space};
 
@@ -30,6 +30,16 @@ fn points(drawing: &mut Drawing, payload: &str) -> Result<Vec<Change>, String> {
 
 fn room() -> Room {
     Room::new(Drawing::new_metric(), points)
+}
+
+/// A command that adds `payload` points at once, so one change set can be as large as a test asks.
+fn bulk(drawing: &mut Drawing, payload: &str) -> Result<Vec<Change>, String> {
+    let count: usize = payload.parse().map_err(|_| format!("`{payload}` is not a count"))?;
+    let before = drawing.clone();
+    for index in 0..count {
+        drawing.add(&Space::Model, Common::default(), point(index as f64)).map_err(|error| error.to_string())?;
+    }
+    diff(&before, drawing, &Space::Model).map_err(|error| error.to_string())
 }
 
 fn peer(actor: &str, window: &str, role: Role) -> Peer {
@@ -94,6 +104,27 @@ fn a_refused_command_leaves_the_room_at_its_version() {
 
     let applied = room.submit(&ann, "a1", "1.0").expect("the same id may run after a refusal");
     assert_eq!((applied.version, applied.replayed), (1, false));
+}
+
+#[test]
+fn an_operation_over_the_entity_cap_changes_nothing() {
+    let mut room = Room::with_limits(Drawing::new_metric(), bulk, RetryWindow::default(), RoomLimits { max_entities_per_operation: 5 });
+    let ann = editor("ann");
+    let _ = joined(&mut room, ann.clone());
+
+    let at_cap = room.submit(&ann, "a1", "5").expect("a set at the cap runs");
+    assert_eq!((at_cap.version, at_cap.changes.len()), (1, 5));
+    assert_eq!(count(room.drawing()), 5);
+
+    let refusal = room.submit(&ann, "a2", "6").expect_err("a set over the cap is refused");
+    assert_eq!(refusal.reason, RefusalReason::TooLarge { entities: 6, limit: 5 });
+    assert_eq!(room.version(), 1, "a refused command moves no version");
+    assert_eq!(count(room.drawing()), 5, "the drawing is put back, entity for entity");
+    assert_eq!(room.held_answers(), 1, "a refused request enters no retry window");
+
+    let after = room.submit(&ann, "a2", "4").expect("the same id may run smaller after a refusal");
+    assert_eq!((after.version, after.changes.len()), (2, 4));
+    assert_eq!(count(room.drawing()), 9);
 }
 
 #[test]
@@ -368,3 +399,4 @@ mod live;
 mod metrics;
 mod snapshot;
 mod store;
+mod visible;
