@@ -1,9 +1,10 @@
 # Приёмка CADCraft — трассировка критериев TASK.md
 
 - Дата: 2026-12-13.
-- Кодовая голова: `feat/collab-adapter-cadcraft` = `340e25b5` (инкремент 34 —
-  per-user undo); truth `collab/integration` — docs-коммит поверх `340e25b5`.
-  PR #3937 `OPEN`, `MERGEABLE`, база `main`, голова `340e25b5`.
+- Кодовая голова: `340e25b5` (инкремент 34 — per-user undo); truth
+  `collab/integration` и голова `feat/collab-adapter-cadcraft` — `3b7ff59f`
+  (docs-коммит поверх кода). PR #3937 `OPEN`, `MERGEABLE`, база `main`,
+  голова `3b7ff59f`.
 - Гейт: `cargo xtask ci` на `agents` — 8/8 на `340e25b5` (STATUS §5.41):
   fmt, clippy, test, collab, i18n, assets, layers, wasm.
 - Обозначения: ✅ — критерий закрыт и есть исполняемое доказательство;
@@ -23,7 +24,7 @@
 | 8 | Есть предупреждение о неподдерживаемых сущностях | ✅ | `doc/src/unsupported.rs`; `collab-commit/tests/it/unsupported.rs`; окно Participants |
 | 9 | Одиночный режим не сломан; фича за флагом | ✅ | `default = []` в `apps/cadcraft` и `ui-egui`; `Collab::disabled`; см. §9 |
 | 10 | RFC, протокол, тесты, документация | ✅ | RFC-0020 в `storytold/craft-contrib`; ADR 0001–0010; `adapters.md`; `STATUS.md`; 8/8 |
-| 11 | PR в `storytold/cadcraft` | ✅ | #3937 `OPEN/MERGEABLE`, голова `340e25b5` |
+| 11 | PR в `storytold/cadcraft` | ✅ | #3937 `OPEN/MERGEABLE`, голова `3b7ff59f` |
 
 ## 1. Два и более клиента одновременно редактируют один чертёж — ✅
 
@@ -183,7 +184,7 @@ Presence — latest-wins, TTL 30 с: `collab-server/tests/it/main.rs::the_host_s
 
 ## 11. PR в `storytold/cadcraft` — ✅
 
-- `gh pr view 3937`: `OPEN`, `MERGEABLE`, `headRefOid = 340e25b5`, база `main`,
+- `gh pr view 3937`: `OPEN`, `MERGEABLE`, `headRefOid = 3b7ff59f`, база `main`,
   заголовок «collab: the RFC-0020 adapter core, commit plan, client driver and
   conformance suite».
 - #4091 (каскад `RENAME`) — отдельный upstream-остаток, не трогался; пин

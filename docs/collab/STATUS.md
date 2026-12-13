@@ -1117,7 +1117,7 @@
   `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на кодовой
   голове `340e25b5` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
   Пин `269f4327`, `.github` и `Cargo.lock` не менялись; #3937 — голова
-  `340e25b5`, MERGEABLE.
+  `3b7ff59f` (код `340e25b5` + docs), MERGEABLE.
 
 ## Next session
 
