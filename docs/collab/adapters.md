@@ -884,6 +884,36 @@ commit-байты комнаты открывает стороннее прил�
    окно на месте). Пакет — 54 интеграционных + 3 доктеста; clippy и fmt чисты.
    `.github`, пин `269f4327` и `Cargo.lock` не менялись.
 
+**Тридцать третий (2026-12-13, в том же PR #3937).** Предупреждение о
+неподдерживаемых сущностях (TASK §6):
+
+1. `crates/doc/src/unsupported.rs`: `Unsupported { types, proxies, records, notes }`
+   — что чтение файла не положило в модель: типы сущностей и объектов, которые
+   CADCraft не моделирует (сырые записи `EntityKind::Unknown`; прокси отдельным
+   счётчиком, включая `ACAD_PROXY_OBJECT` из OBJECTS), отвергнутые записи по
+   секциям и `read_notes`. `Drawing::unsupported()` собирает список из модели,
+   поэтому change set с сырой записью учитывается сразу, а `Drawing` не получил
+   нового поля (и не разошёлся со старым в сравнениях); `message()`/`lines()` —
+   одна строка статуса и строки панели. `dxf_read::read` документирует, что
+   отдаёт его результат.
+2. Комната и реплика: `Room::unsupported()`/`LiveRelay::unsupported()`
+   (`collab-server`) и `LiveRoom::unsupported()` (`collab-client`) — join,
+   снапшот и коммит несут тот же список. Коммит: `CommitPlan.unsupported` в
+   плане DXF и checkpoint и `CommitPlan::warning()`, объединяющий его с
+   `not_saved`; `may_publish` не менялся — DXF пишет сырые записи обратно, и
+   предупреждение не блокирует публикацию (ADR-0009 остаётся за `not_saved`).
+3. Приложение (`ui-egui`, feature `collab`): `Collab` кэширует список на
+   join/resume/resync и на каждый применённый change set; окно Participants
+   показывает строки, `CadApp::start_live`/`resume_live`/`resync_live` ставят
+   строку в статус, `live_unsupported()` отдаёт её хосту. Права участника не
+   трогаются: `can_edit` тот же, правка идёт дальше.
+4. Тесты: `doc` +3, `collab-client` +1 (join с сырой записью предупреждает и
+   публикует правку), `collab-commit` +2 (unit; integration `unsupported.rs` —
+   фикстура DXF с `ACAD_PROXY_ENTITY`: чтение, комната, join и commit-план
+   называют прокси, `may_publish` = true), `ui-egui` +1. Пакеты и fmt зелёные;
+   clippy `--all-targets -- -D warnings` чист. `.github`, пин `269f4327` и
+   `Cargo.lock` не менялись.
+
 **Вне инкремента.** Бамп `craft-ui` до presence-бара, замена пина #716.
 
 **Дальше.** Пины переезжают на `storytold/craft-libs` после мержа

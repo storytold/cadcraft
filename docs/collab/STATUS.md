@@ -1029,18 +1029,50 @@
   `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на кодовой голове
   `9c81015a` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
 
+## 5.39 — 2026-12-13 — предупреждение о неподдерживаемых сущностях (инкремент 33, TASK §6)
+
+- `crates/doc/src/unsupported.rs`: `Unsupported { types, proxies, records, notes }` —
+  что чтение файла не положило в модель: типы сущностей/объектов, которые CADCraft не
+  моделирует (сырые записи `EntityKind::Unknown`, прокси отдельным счётчиком, включая
+  `ACAD_PROXY_OBJECT` из OBJECTS), отвергнутые записи по секциям и `read_notes` (грубая
+  штриховка, обрезанные типы линий). `Drawing::unsupported()` — единый список,
+  `message()`/`lines()` — строка статуса и строки панели. Поле `Drawing` не добавлено:
+  список выводится из модели, поэтому change set с сырой записью учитывается сразу;
+  `dxf_read::read` документирует, что отдаёт его результат.
+- Комната: `Room::unsupported()` и `LiveRelay::unsupported()` (`collab-server`), реплика
+  `LiveRoom::unsupported()` (`collab-client`). Коммит: `CommitPlan.unsupported` (DXF и
+  checkpoint) и `CommitPlan::warning()` — список вместе с `not_saved`; `may_publish` не
+  менялся: DXF пишет сырые записи обратно, предупреждение не блокирует публикацию.
+- Приложение (`ui-egui`, feature `collab`): `Collab` кэширует список на join/resume/
+  resync и на применённый change set; `unsupported()`/`unsupported_message()`; окно
+  Participants показывает строки под заголовком сессии; `CadApp::start_live`/
+  `resume_live`/`resync_live` ставят строку в статус; `live_unsupported()` — хосту.
+  Права не трогаются: `can_edit` тот же.
+- Тесты: `doc` +3 (пустой, полный список, блок/лист), `collab-client` +1 (join
+  предупреждает, правка публикуется), `collab-commit` +2 (unit; integration
+  `unsupported.rs` — фикстура DXF с `ACAD_PROXY_ENTITY`: чтение, комната, join и commit
+  называют прокси, `may_publish` = true), `ui-egui` +1 (join предупреждает, `can_edit`
+  цел, `stop` чистит). Пакеты и fmt зелёные; clippy `--all-targets -- -D warnings` по
+  doc/io/collab-server/collab-client/collab-commit и ui-egui (`collab`) чист.
+- Гейт `agents` (`umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` — 8/8 (fmt,
+  clippy, test, collab, i18n, assets, layers, wasm). Пин `269f4327`, `.github` и
+  `Cargo.lock` не менялись.
+
 ## Next session
 
 1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
    в ветке.
-2. Инкременты 18–32 сданы (§5.23–§5.38): registry движка, каскады удаления,
+2. Инкременты 18–33 сданы (§5.23–§5.39): registry движка, каскады удаления,
    join по истории, поверхность `Texts`, её UI-редактор, чанкованный join
    большого чертежа, открытие commit-байт в LibreOffice Draw, `Texts` на общем
    `craft-crdt`, серверная половина `LiveRelay` на общем `craft-live-relay`,
    журнал релея у хоста, постоянный стор (`FileJournal`), endpoint кабинета с
    TLS-терминацией, его клиентская половина с идентичностью по тикету,
-   метрики/лимиты релея, снапшот+компакция журнала и видимая область с лимитом
-   операции. Дальше — переезд пинов после мержа #8139/#8201/#345.
+   метрики/лимиты релея, снапшот+компакция журнала, видимая область с лимитом
+   операции и предупреждение о неподдерживаемых сущностях. Дальше — переезд
+   пинов после мержа #8139/#8201/#345.
 3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25 и
    §5.30, серверная половина — §5.31.
