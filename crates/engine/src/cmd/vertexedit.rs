@@ -166,6 +166,11 @@ impl Interactive for Edit {
     fn vertex_markers(&self, s: &Session) -> Vec<(Vec2, bool)> {
         nodes(s, &self.hs).into_iter().map(|(h, i, p)| (p, self.selected.contains(&(h, i)))).collect()
     }
+    /// Whether the pending point identifies a vertex directly under the pointer.
+    fn picks_raw_vertex(&self) -> bool {
+        matches!(self.phase, Phase::Toggle(_))
+    }
+
     fn name(&self) -> &'static str {
         "vertexedit"
     }

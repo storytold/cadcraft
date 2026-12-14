@@ -53,6 +53,11 @@ impl Interactive for Guarded {
             Vec::new()
         })
     }
+    /// Whether the pending point identifies a vertex directly under the pointer.
+    fn picks_raw_vertex(&self) -> bool {
+        self.broken.get().is_none() && catch_unwind(AssertUnwindSafe(|| self.inner.picks_raw_vertex())).unwrap_or(false)
+    }
+
     fn name(&self) -> &'static str {
         self.inner.name()
     }

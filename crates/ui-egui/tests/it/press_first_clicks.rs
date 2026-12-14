@@ -243,3 +243,22 @@ fn shift_click_vertex(non: bool) {
     let EntityKind::Line(edited) = &session.doc().unwrap().entity(line).unwrap().kind else { panic!() };
     assert_eq!((edited.a.x, edited.b.x), (20., 65.));
 }
+
+#[test]
+fn explicit_vertex_toggle_picks_the_endpoint_under_the_cursor_with_midpoint_snap() {
+    let mut h = harness();
+    let session = &mut h.state_mut().session;
+    session.execute("line", &json!({"points":[[20,20],[22,20]]})).unwrap();
+    let line = session.doc().unwrap().model.last().unwrap().handle;
+    session.settings.osmode = 2;
+    session.set_selection(vec![line]);
+    session.start("vertexedit").unwrap();
+    session.input(Input::Keyword("Toggle".into())).unwrap();
+    quick_moving_click(&mut h, Vec2::new(22., 20.));
+    let session = &mut h.state_mut().session;
+    session.input(Input::Enter).unwrap();
+    session.input(Input::Point(Vec2::ZERO)).unwrap();
+    session.input(Input::Point(Vec2::new(5., 0.))).unwrap();
+    let EntityKind::Line(l) = &session.doc().unwrap().entity(line).unwrap().kind else { panic!() };
+    assert_eq!((l.a.x, l.b.x), (20., 27.));
+}

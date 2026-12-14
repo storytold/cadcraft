@@ -356,6 +356,11 @@ pub trait Interactive: Send {
     fn vertex_markers(&self, _s: &Session) -> Vec<(Vec2, bool)> {
         Vec::new()
     }
+    /// Whether the pending point identifies a vertex directly under the pointer.
+    fn picks_raw_vertex(&self) -> bool {
+        false
+    }
+
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;

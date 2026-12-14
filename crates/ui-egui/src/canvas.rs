@@ -1301,6 +1301,9 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool) -> cadc
         app.session.input(Input::Keyword("Toggle".into()))?;
         return app.session.input(Input::Point(raw));
     }
+    if app.session.running.as_ref().is_some_and(|r| r.machine.picks_raw_vertex()) {
+        return app.session.input(Input::Point(raw));
+    }
     match app.canvas.snap {
         Some(hit) => app.session.input_snapped(hit),
         None => app.session.input(Input::Point(p)),
