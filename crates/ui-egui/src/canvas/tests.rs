@@ -762,3 +762,26 @@ fn shift_modifier_at_rest_flips_the_rollover_preview_through_the_canvas() {
     let part = app.canvas.hover_part.list.as_ref().expect("the original part is highlighted");
     assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "back to the trim piece: {:?}", part.bounds);
 }
+
+/// A grip triangle that points along a world direction follows the view twist: with the view
+/// turned a quarter, world +X points up on screen.
+#[test]
+fn frame_grip_directions_follow_the_view_twist() {
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 100.0));
+    let xf = |twist| Xf { rect, center: Vec2::ZERO, scale: 10.0, twist };
+    let plain = grips::screen_direction(&xf(0.0), Vec2::X);
+    assert!((plain.x - 1.0).abs() < 1e-5 && plain.y.abs() < 1e-5, "{plain:?}");
+    let turned = grips::screen_direction(&xf(std::f64::consts::FRAC_PI_2), Vec2::X);
+    assert!(turned.x.abs() < 1e-5 && (turned.y + 1.0).abs() < 1e-5, "{turned:?}");
+}
+
+#[test]
+fn frame_grip_directions_survive_huge_coordinates() {
+    let rect = Rect::from_min_size(pos2(0.0, 0.0), vec2(200.0, 100.0));
+    let xf = Xf { rect, center: Vec2::new(1e9, 0.0), scale: 1e9, twist: 0.0 };
+    let d = grips::screen_direction(&xf, Vec2::X);
+    assert!((d.x - 1.0).abs() < 1e-5 && d.y.abs() < 1e-5, "{d:?}");
+    let xf = Xf { twist: std::f64::consts::FRAC_PI_2, ..xf };
+    let d = grips::screen_direction(&xf, Vec2::X);
+    assert!(d.x.abs() < 1e-5 && (d.y + 1.0).abs() < 1e-5, "{d:?}");
+}
