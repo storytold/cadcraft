@@ -114,9 +114,8 @@ fn tiled_viewports_and_saved_configurations_round_trip() {
 
 /// With drawing content but no saved view, the extents fallback fits height
 /// through the stored tile's aspect (0.75 here), untwisted and twisted alike:
-/// a 100x10 drawing fits to 146.67 tall untwisted (100/0.75*1.1) and, turned a
-/// quarter, to 110 tall (100*1.1) — not the 68.75/110 the fixed 1.6 would give
-/// the untwisted case.
+/// a 100x10 drawing fits to 146.67 tall untwisted (100/0.75*1.1) and, turned
+/// 45 degrees, to 114.08 tall — not the 68.75/85.56 the fixed 1.6 would give.
 #[test]
 fn extents_fallback_fits_through_the_stored_aspect() {
     let height_of = |text: &str| -> f64 {
@@ -139,8 +138,11 @@ fn extents_fallback_fits_through_the_stored_aspect() {
     };
     let untwisted = height_of(&write_dxf(&drawing(0.0)));
     assert!((untwisted - 146.6667).abs() < 0.01, "untwisted fit through 0.75: {untwisted}");
-    let twisted = height_of(&write_dxf(&drawing(std::f64::consts::FRAC_PI_2)));
-    assert!((twisted - 110.0).abs() < 0.01, "twisted fit through 0.75: {twisted}");
+    // At 45 degrees the rotated box is 77.78 x 77.78: fitting through 0.75 gives
+    // 114.08 tall where the old fixed 1.6 would give 85.56, so this case
+    // discriminates the aspect (a quarter turn would not: both give 110).
+    let twisted = height_of(&write_dxf(&drawing(std::f64::consts::FRAC_PI_4)));
+    assert!((twisted - 114.08).abs() < 0.01, "45-degree fit through 0.75: {twisted}");
 }
 
 /// VPORT records with corners outside 0..1, no area (or turned around), or an unusable view
