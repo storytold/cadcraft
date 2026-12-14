@@ -25,6 +25,52 @@ pub(crate) enum RoundtripError {
     BaselineWrite { path: std::path::PathBuf, source: std::io::Error },
     #[error("roundtrip: {} differences from the baseline:\n{}", .0.len(), .0.join("\n"))]
     Baseline(Vec<String>),
+    #[error("roundtrip: the baseline {} is inside the report folder {}, which the run rewrites", .baseline.display(), .out.display())]
+    BaselineInReport { baseline: std::path::PathBuf, out: std::path::PathBuf },
+    #[error("roundtrip: the folder was not read completely, so it is neither checked against nor written as a baseline:\n{}", .0.join("\n"))]
+    BaselineIncomplete(Vec<String>),
+}
+
+/// `p` made absolute, with its longest existing part resolved (links, case, short names, the
+/// `\\?\` prefix) and the rest, which does not exist yet, appended: two paths into the same folder
+/// compare alike whether or not either exists.
+fn resolved(p: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
+    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
+    // `..` taken out by the text of the path (a link in front of it is not followed).
+    let mut clean = std::path::PathBuf::new();
+    for c in abs.components() {
+        match c {
+            Component::ParentDir if matches!(clean.components().next_back(), Some(Component::Normal(_))) => {
+                clean.pop();
+            }
+            c => clean.push(c),
+        }
+    }
+    let abs = clean;
+    let mut rest = Vec::new();
+    let mut base = abs.as_path();
+    loop {
+        if let Ok(real) = base.canonicalize() {
+            return rest.iter().rev().fold(real, |acc, part| acc.join(part));
+        }
+        match (base.parent(), base.file_name()) {
+            (Some(parent), Some(name)) => {
+                rest.push(name);
+                base = parent;
+            }
+            _ => return abs,
+        }
+    }
+}
+
+/// Whether `path` is `dir` or in it; names differing only in case are the same on Windows and macOS.
+fn inside(path: &std::path::Path, dir: &std::path::Path) -> bool {
+    if !cfg!(any(windows, target_os = "macos")) {
+        return path.starts_with(dir);
+    }
+    let fold = |p: &std::path::Path| -> Vec<String> { p.components().map(|c| c.as_os_str().to_string_lossy().to_lowercase()).collect() };
+    fold(path).starts_with(&fold(dir))
 }
 
 /// What the walk couldn't look at, so the report isn't taken for the whole corpus: said on
@@ -64,6 +110,12 @@ pub(crate) fn roundtrip(a: &RoundtripArgs, io: &mut Streams) -> Result {
         // A folder it couldn't read isn't an empty one.
         return Err(if missed.is_empty() { RoundtripError::Empty(root) } else { RoundtripError::Strict(missed) }.into());
     }
+    if let Some(b) = &a.baseline {
+        // The report folder is rewritten before the baseline is read or written.
+        if inside(&resolved(b), &resolved(&out)) {
+            return Err(RoundtripError::BaselineInReport { baseline: b.clone(), out }.into());
+        }
+    }
     let mut opts = corpus::CorpusOptions { cross_format: !a.same_format, census: !a.no_census, ..Default::default() };
     opts.compare.abs_tol = a.tolerance;
     if a.keep_saved {
@@ -91,6 +143,10 @@ pub(crate) fn roundtrip(a: &RoundtripArgs, io: &mut Streams) -> Result {
     let (md, json) = report.write(&out).map_err(|source| RoundtripError::Report { path: out.clone(), source })?;
     io.outln(format_args!("report: {}", md.display()));
     io.outln(format_args!("        {}", json.display()));
+    if a.baseline.is_some() && !missed.is_empty() {
+        // A folder the walk could not read in full is not the corpus the baseline lists.
+        return Err(RoundtripError::BaselineIncomplete(missed).into());
+    }
     baseline_step(a, &report, io)?;
     // CADCRAFT_CORPUS_STRICT=1: a file that doesn't open, save or reopen, or records a writer
     // leaves out, fail the run (the report is written first).
