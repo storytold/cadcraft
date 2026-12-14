@@ -97,10 +97,15 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
 /// Launcher's switch lets agents in; without it CADCraft's own consent, Let AI agents use this
 /// window (off by default, as PhotoCraft's `connectAgents`), above the page's Allow Agent Control
 /// and Control Port, with the agent folders and the closed-app choice below them
-/// ([`agent_folders_and_closed`]), which the page shows only with the flag.
+/// ([`agent_folders_and_closed`]), which the page shows only with the flag. A build that takes no
+/// agents in the window (Nightly) says so instead of showing settings that can't take effect.
 #[cfg(not(target_arch = "wasm32"))]
 fn agents(app: &mut CadApp, ui: &mut egui::Ui) {
     use craft_ui::patterns::preferences::SettingsDraft;
+    if !app.agents.in_this_build() {
+        hint(ui, crate::tl!("This build of CADCraft doesn't let AI agents use its window; AI apps work with CADCraft without a window."));
+        return;
+    }
     let mcp_flag = app.agents.mcp_flag();
     app.agents.page_shown(ui.ctx().cumulative_frame_nr());
     if !mcp_flag {

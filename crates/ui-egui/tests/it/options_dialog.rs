@@ -343,4 +343,10 @@ fn the_ai_agents_tab_shows_the_launchers_switch() {
         assert!(text.contains(shown), "{shown}: {text}");
     }
     assert!(!text.contains("Allow Agent Control"), "the launcher's switch decides: {text}");
+    // A build that takes no agents in the window (Nightly) offers no setting that can't work.
+    a.agents = Agents::default();
+    let text = render(&mut a, &ctx);
+    for hidden in ["Let AI agents use this window", "Control Port", "Folder agents can save to"] {
+        assert!(!text.contains(hidden), "{hidden}: {text}");
+    }
 }

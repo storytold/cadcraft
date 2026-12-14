@@ -148,6 +148,12 @@ impl Agents {
         status
     }
 
+    /// Whether this build takes agents in the window at all: a Nightly build doesn't (no switch, no
+    /// link, no settings), so the AI Agents tab has nothing to set.
+    pub fn in_this_build(&self) -> bool {
+        self.switch.is_some()
+    }
+
     /// The suite's `AI-MCP` flag: the Agents page points to the launcher's switch.
     pub fn mcp_flag(&self) -> bool {
         self.switch.as_ref().is_some_and(AgentSwitch::mcp_flag)
