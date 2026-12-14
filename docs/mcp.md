@@ -57,7 +57,9 @@ and no token and keeps working when CADCraft restarts. Agent requests in the win
 files only inside the window's agent folders (Options › AI Agents, by default
 `Documents/ArtCraft/Agents/CADCraft`), and the server uses the window only while those folders lie
 inside the roots: the read folder inside a read root or a write root, the write folder inside a
-write root. Otherwise it works without a window, inside the roots, for the rest of the MCP session.
+write root. It asks the window which folders it holds agents to (`agents.folders`) before every call,
+rather than reading the saved settings, which another CADCraft window may have changed. Otherwise it
+works without a window, inside the roots, for the rest of the MCP session.
 The `agent_folders` tool names the folders the session has. While CADCraft is closed, Options › AI
 Agents › When CADCraft is closed decides (`--when-closed launch|headless|error` overrides it): open
 CADCraft and wait for it, work without a window inside the roots, or answer with an error that asks
@@ -73,9 +75,10 @@ it to the window. Restart the MCP client (or reconnect the server in it) to reac
 cadcraft-cli mcp --connect 127.0.0.1:7979
 ```
 
-`--connect HOST:PORT` needs no roots, and takes none: it works in the CADCraft window that takes
-agents on PORT, and the window holds every request to its agent folders (Options › AI Agents). Set a
-fixed **Control Port** there so the configuration can name it. The server refuses to start, and says
+`--connect HOST:PORT` needs no roots, and takes none: it works in the CADCraft window on this
+computer that takes agents on PORT (HOST is `127.0.0.1`, `localhost` or `::1`; any other is
+refused), and the window holds every request to its agent folders (Options › AI Agents). Set a fixed
+**Control Port** there so the configuration can name it. The server refuses to start, and says
 why, when no window takes agents on that port: when CADCraft is closed, when agents aren't let in,
 when the window serves agents on another port, and when the app on that port was started with
 `cadcraft --control PORT`, whose control channel keeps agents inside no folders. `--lazy` reaches

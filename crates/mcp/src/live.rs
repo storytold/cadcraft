@@ -5,8 +5,9 @@
 //! AI agents use this window ([`agent_settings::consent`]). The file is read again on every tool call, so
 //! the app may start, quit or move to another port while the MCP client stays connected; the
 //! client's configuration holds no port and no token. The CLI starts plain `mcp` only with both
-//! automation roots (AGENTS.md rule 18), and the window is used only while its agent folders lie
-//! inside them ([`window_inside`]); otherwise the session works without a window inside the roots.
+//! automation roots (AGENTS.md rule 18), and the window is used only while the agent folders it
+//! holds requests to lie inside them ([`window_held`], [`window_inside`]), asked before every call;
+//! otherwise the session works without a window inside the roots.
 //! `mcp --connect PORT` takes no roots: it works in the window that takes agents on PORT, inside
 //! the agent folders the window keeps it to ([`connect_window`]).
 //!
@@ -85,14 +86,49 @@ pub fn roots_reply(folders: &AgentFolders, roots: Option<&AutomationRoots>, conf
     answer
 }
 
-/// `None` when the window's agent folders (Options › AI Agents, saved in `dir`; `default` for an
-/// empty setting) lie inside `roots`: the window reads from its read folder and reads and writes in
-/// its write folder, so the roots must allow the same. Otherwise why not.
-pub fn window_inside(roots: &AutomationRoots, dir: &Path, default: Option<&Path>) -> Option<String> {
-    let folders = window_folders(&agent_settings::load(dir), default);
+/// The folders the open window holds agent requests to, as it enforces them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HeldFolders {
+    pub read: Vec<PathBuf>,
+    pub write: Vec<PathBuf>,
+}
+
+/// The `agent_folders` tool's answer for the window that holds agents to `held`: the first folder
+/// of each kind.
+fn held_reply(held: Option<&HeldFolders>) -> Value {
+    let mut shown = AgentFolders::default();
+    shown.read = held.and_then(|h| h.read.first().cloned());
+    shown.write = held.and_then(|h| h.write.first().cloned());
+    folders_reply(&shown, held.is_some())
+}
+
+/// The folders `window` holds agent requests to, as it reports them (`agents.folders`): what it
+/// enforces, not what the settings file says, which can differ (another window with the same
+/// settings folder saved other folders, or the window's own save failed). `None` when it holds
+/// them to no folders; `Err` when it can't be asked or doesn't say.
+pub fn window_held(window: &mut Remote) -> Result<Option<HeldFolders>, String> {
+    let answer = window.call("agents.folders", json!({}))?;
+    if answer["confined"] != json!(true) {
+        return Ok(None);
+    }
+    let list = |key: &str| {
+        answer[key]
+            .as_array()
+            .ok_or_else(|| format!("the {APP_NAME} window didn't name its agent folders"))?
+            .iter()
+            .map(|p| p.as_str().map(PathBuf::from).ok_or_else(|| format!("the {APP_NAME} window named an agent folder that isn't text")))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(Some(HeldFolders { read: list("read")?, write: list("write")? }))
+}
+
+/// `None` when the folders the window holds agents to (`held`, [`window_held`]) lie inside
+/// `roots`: the window reads from its read folders and reads and writes in its write folders, so
+/// the roots must allow the same. Otherwise why not.
+pub fn window_inside(roots: &AutomationRoots, held: &HeldFolders) -> Option<String> {
     // A file in the write folder: the folder itself is never written.
-    let write = folders.write.iter().flat_map(|f| [(f.clone(), f.clone(), Access::Read), (f.clone(), f.join("drawing.dwg"), Access::Write)]);
-    let checks = folders.read.iter().map(|f| (f.clone(), f.clone(), Access::Read)).chain(write);
+    let write = held.write.iter().flat_map(|f| [(f.clone(), f.clone(), Access::Read), (f.clone(), f.join("drawing.dwg"), Access::Write)]);
+    let checks = held.read.iter().map(|f| (f.clone(), f.clone(), Access::Read)).chain(write);
     for (folder, path, access) in checks {
         if let Err(e) = roots.check(&path, access) {
             return Some(format!("the {APP_NAME} window's agent folder {} isn't inside the automation roots ({e})", folder.display()));
@@ -125,14 +161,13 @@ pub struct WindowOnPort {
     port: u16,
     launch: Option<LaunchFn>,
     launch_timeout: Duration,
-    default_folder: Option<PathBuf>,
     remote: Option<Remote>,
 }
 
 impl WindowOnPort {
     /// The window with its settings in `dir` that takes agents on `port`, reached at the first call.
     pub fn new(dir: PathBuf, port: u16, launch: Option<LaunchFn>) -> Self {
-        WindowOnPort { dir, port, launch, launch_timeout: LAUNCH_TIMEOUT, default_folder: default_folder(), remote: None }
+        WindowOnPort { dir, port, launch, launch_timeout: LAUNCH_TIMEOUT, remote: None }
     }
 
     /// The window, reached (and opened, with `launch`) now if it wasn't yet.
@@ -177,8 +212,7 @@ impl Backend for WindowOnPort {
         }
     }
     fn agent_folders(&mut self) -> Result<Value, String> {
-        self.reach()?;
-        Ok(folders_reply(&window_folders(&agent_settings::load(&self.dir), self.default_folder.as_deref()), true))
+        Ok(held_reply(window_held(self.reach()?)?.as_ref()))
     }
 }
 
@@ -233,7 +267,6 @@ type Shared = agents::Live<Arc<Mutex<Remote>>, Arc<Mutex<HeadlessSession>>>;
 pub struct Live {
     shared: Shared,
     config_dir: PathBuf,
-    default_folder: Option<PathBuf>,
     allowed: fn(&Path) -> bool,
     /// The command's roots, which the window's agent folders must lie inside ([`window_inside`]).
     roots: Result<Option<Arc<AutomationRoots>>, String>,
@@ -271,13 +304,13 @@ impl Live {
         shared.write_root = first_write;
         shared.launch = launch;
         shared.launch_timeout = launch_timeout;
-        shared.default_folder = default_folder.clone();
-        Live { shared: agents::Live::new(shared), config_dir, default_folder, allowed, roots, kept: Mutex::new(None) }
+        shared.default_folder = default_folder;
+        Live { shared: agents::Live::new(shared), config_dir, allowed, roots, kept: Mutex::new(None) }
     }
 
-    /// Where this call goes: where the lookup says, except a window whose agent folders aren't
-    /// inside the command's roots, for which the session works without a window inside the roots
-    /// from then on.
+    /// Where this call goes: where the lookup says, except a window that holds agents to folders
+    /// outside the command's roots (asked each time, [`window_held`]), for which the session works
+    /// without a window inside the roots from then on. A window that can't be asked fails this call.
     fn route(&self) -> Result<Target, String> {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(session) = kept.as_ref() {
@@ -286,7 +319,10 @@ impl Live {
         match self.shared.resolve()? {
             Route::Window(window) => {
                 let roots = self.roots.clone()?;
-                if roots.as_deref().and_then(|r| window_inside(r, &self.config_dir, self.default_folder.as_deref())).is_none() {
+                let Some(command_roots) = roots.as_deref() else { return Ok(Target::Window(window)) };
+                let held = window_held(&mut window.lock().unwrap_or_else(PoisonError::into_inner))
+                    .map_err(|e| format!("couldn't ask the {APP_NAME} window which folders it holds agents to: {e}"))?;
+                if held.is_some_and(|held| window_inside(command_roots, &held).is_none()) {
                     return Ok(Target::Window(window));
                 }
                 let session = Arc::new(Mutex::new(roots_session(roots)));
@@ -365,10 +401,7 @@ impl Backend for Live {
     }
     fn agent_folders(&mut self) -> Result<Value, String> {
         match self.route()? {
-            Target::Window(_) => {
-                let settings = agent_settings::load(&self.config_dir);
-                Ok(folders_reply(&window_folders(&settings, self.default_folder.as_deref()), true))
-            }
+            Target::Window(window) => Ok(held_reply(window_held(&mut window.lock().unwrap_or_else(PoisonError::into_inner))?.as_ref())),
             Target::Headless(session) => {
                 let session = session.lock().unwrap_or_else(PoisonError::into_inner);
                 Ok(roots_reply(&session.folders, session.roots.as_deref(), session.confined))
@@ -403,9 +436,9 @@ mod tests {
     }
 
     /// A stand-in for the window's agent server (`craft_automation::server`): the challenge
-    /// handshake with `token`, then every request answered `{"window": true}`. Returns the port and
-    /// every line it read.
-    fn agent_server(token: &'static str) -> (u16, Arc<Mutex<Vec<Value>>>) {
+    /// handshake with `token`, then `agents.folders` answered `held` and every other request
+    /// `{"window": true}`. Returns the port and every line it read.
+    fn agent_server(token: &'static str, held: Value) -> (u16, Arc<Mutex<Vec<Value>>>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let seen = Arc::new(Mutex::new(Vec::new()));
@@ -414,6 +447,7 @@ mod tests {
             for conn in listener.incoming() {
                 let Ok(conn) = conn else { continue };
                 let log = Arc::clone(&log);
+                let held = held.clone();
                 std::thread::spawn(move || {
                     let mut out = conn.try_clone().unwrap();
                     let mut handshake = ServerHandshake::new();
@@ -423,7 +457,8 @@ mod tests {
                         let req: Value = serde_json::from_str(&line).unwrap();
                         log.lock().unwrap().push(req.clone());
                         let reply = if signed_in {
-                            json!({"id": req["id"], "ok": true, "result": {"window": true}})
+                            let result = if req["method"] == "agents.folders" { held.clone() } else { json!({"window": true}) };
+                            json!({"id": req["id"], "ok": true, "result": result})
                         } else {
                             let (reply, step) = handshake.reply(&line, token);
                             signed_in = step == AuthStep::Authenticated;
@@ -441,6 +476,12 @@ mod tests {
             }
         });
         (port, seen)
+    }
+
+    /// The window's answer to `agents.folders` for a window that holds agents to `write` (and to no
+    /// read folder).
+    fn holding(write: &Path) -> Value {
+        json!({"confined": true, "read": [], "write": [write.to_string_lossy()]})
     }
 
     /// Publish a window on `port` in `dir` with `token` in its token file, as the app's link does.
@@ -468,7 +509,7 @@ mod tests {
     #[test]
     fn live_calls_go_to_the_open_window_while_the_switch_allows() {
         let dir = temp("window");
-        let (port, seen) = agent_server(TOKEN);
+        let (port, seen) = agent_server(TOKEN, holding(&dir.join("Agents")));
         publish(&dir, port, TOKEN);
         let mut live = live(&dir, |_| true, None);
         assert_eq!(live.call("ping", json!({})), Ok(json!({"window": true})));
@@ -594,7 +635,7 @@ mod tests {
         let err = connect_window(&dir, 1).err().unwrap();
         assert!(err.contains("no CADCraft window takes agents") && err.contains("--control 1"), "{err}");
 
-        let (port, seen) = agent_server(TOKEN);
+        let (port, seen) = agent_server(TOKEN, holding(&dir.join("Agents")));
         publish(&dir, port, TOKEN);
         let mut window = connect_window(&dir, port).unwrap();
         assert_eq!(window.call("drawing.inspect", json!({})), Ok(json!({"window": true})));
@@ -606,7 +647,6 @@ mod tests {
 
         // At the first call, the same window; its folders are the agent folders.
         let mut lazy = WindowOnPort::new(dir.clone(), port, None);
-        lazy.default_folder = Some(dir.join("Agents"));
         assert_eq!(lazy.call("ping", json!({})), Ok(json!({"window": true})));
         let folders = lazy.agent_folders().unwrap();
         assert_eq!((folders["confined"].clone(), folders["write_folder"].clone()), (json!(true), json!(dir.join("Agents").to_string_lossy())));
@@ -628,7 +668,7 @@ mod tests {
             Live::new(cfg)
         };
         let dir = temp("roots-window");
-        let (port, _) = agent_server(TOKEN);
+        let (port, _) = agent_server(TOKEN, holding(&dir.join("Agents")));
         publish(&dir, port, TOKEN);
         let mut inside = with_roots(&dir, &dir);
         assert_eq!(inside.call("ping", json!({})), Ok(json!({"window": true})), "the agent folder lies inside the roots");
@@ -647,12 +687,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The roots are checked against the folders the window holds agents to, not the settings
+    /// file: another window with the same settings folder may have saved folders inside the roots
+    /// while this one still holds agents to one outside them, or its own save failed.
+    #[test]
+    fn the_window_is_asked_which_folders_it_holds_agents_to() {
+        let dir = temp("roots-held");
+        let (inside, outside) = (dir.join("inside"), dir.join("outside"));
+        for folder in [&inside, &outside] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let mut saved = agent_settings::AgentSettings::default();
+        saved.write_root = inside.to_string_lossy().into_owned();
+        agent_settings::save(&dir, &saved).unwrap();
+        let (port, seen) = agent_server(TOKEN, holding(&outside));
+        publish(&dir, port, TOKEN);
+        let mut cfg = LiveConfig::new(dir.clone());
+        cfg.allowed = |_| true;
+        cfg.read_roots = vec![inside.clone()];
+        cfg.write_roots = vec![inside.clone()];
+        let mut live = Live::new(cfg);
+        assert_eq!(live.call("ping", json!({})), Ok(json!("pong")), "the window holds agents outside the roots, whatever the file says");
+        assert!(!live.has_ui());
+        assert!(seen.lock().unwrap().iter().all(|req| req["method"] != "ping"), "nothing but the question went to the window");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// A program on the published port that doesn't hold the token gets nothing from the client:
     /// it can't prove itself, so no request is sent.
     #[test]
     fn a_window_without_the_token_is_refused() {
         let dir = temp("bad-token");
-        let (port, seen) = agent_server(OTHER);
+        let (port, seen) = agent_server(OTHER, holding(&dir.join("Agents")));
         publish(&dir, port, TOKEN);
         let err = live(&dir, |_| true, Some(WhenAppClosed::Error)).call("drawing.inspect", json!({})).unwrap_err();
         assert!(err.contains("did not prove"), "{err}");
