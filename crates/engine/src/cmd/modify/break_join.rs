@@ -113,9 +113,9 @@ pub(crate) fn break_entity(s: &mut Session, h: Handle, p1: Vec2, p2: Vec2) -> Re
     replace_with_pieces(s, h, pieces)
 }
 
-/// Weights all finite and positive (or none: a plain B-spline).
+/// A finite positive weight for every control point (or no weights: a plain B-spline).
 fn weights_positive(sp: &cadcraft_geom::Spline) -> bool {
-    sp.weights.is_empty() || (sp.weights.len() == sp.control.len() && sp.weights.iter().all(|w| w.is_finite() && *w > 0.0))
+    (sp.weights.is_empty() || sp.weights.len() == sp.control.len()) && sp.weights_positive()
 }
 
 /// The pieces of an open spline left by a break from `p1` to `p2`: what lies before the first
@@ -131,10 +131,6 @@ fn break_spline(sp: &cadcraft_geom::Spline, p1: Vec2, p2: Vec2) -> Option<Vec<ca
     if !(lo.is_finite() && hi.is_finite() && hi > lo) {
         return None;
     }
-    let (mut t1, mut t2) = (crate::cmd::curves::spline_param_of(sp, p1), crate::cmd::curves::spline_param_of(sp, p2));
-    if t1 > t2 {
-        std::mem::swap(&mut t1, &mut t2);
-    }
     // One place on the drawing is measured by the size of the curve, wherever it lies, with
     // room for the rounding of coordinates that far from the origin.
     let frame = cadcraft_geom::Bounds2::from_points(sp.control.iter().copied());
@@ -145,6 +141,22 @@ fn break_spline(sp: &cadcraft_geom::Spline, p1: Vec2, p2: Vec2) -> Option<Vec<ca
         let frame = cadcraft_geom::Bounds2::from_points(piece.control.iter().copied());
         frame.width().max(frame.height()) <= same_place
     };
+    // A point that is one place with a knot beside it is cut on the knot, so no piece gets a
+    // sliver of a knot span at its end. What counts is the stretch of the curve from the point
+    // to the knot on the drawing, never how close the two are in parameter.
+    let on_knot = |t: f64| {
+        let after = sp.knots.partition_point(|k| *k < t);
+        let beside = [after.checked_sub(1).and_then(|i| sp.knots.get(i)), sp.knots.get(after)];
+        if beside.contains(&Some(&t)) {
+            return t;
+        }
+        let one_place = |k: &f64| cut_between(sp, k.min(t), k.max(t)).is_some_and(|stretch| is_point(&stretch));
+        beside.into_iter().flatten().copied().find(one_place).unwrap_or(t)
+    };
+    let (mut t1, mut t2) = (on_knot(crate::cmd::curves::spline_param_of(sp, p1)), on_knot(crate::cmd::curves::spline_param_of(sp, p2)));
+    if t1 > t2 {
+        std::mem::swap(&mut t1, &mut t2);
+    }
     let mut v = Vec::new();
     for (from, to) in [(lo, t1), (t2, hi)] {
         if to <= from {

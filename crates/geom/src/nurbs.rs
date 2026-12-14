@@ -330,6 +330,13 @@ impl Spline {
         (l.is_valid() && r.is_valid()).then_some((l, r))
     }
 
+    /// Whether every weight is finite and positive (a spline without weights has none that
+    /// isn't). The curve over a knot span then lies within the control points that shape the
+    /// span, and so does every piece cut from it.
+    pub fn weights_positive(&self) -> bool {
+        self.weights.iter().all(|w| w.is_finite() && *w > 0.0)
+    }
+
     /// Parameter of the point of the curve nearest `p`. The curve is sampled over its whole
     /// range and inside every knot span, so a span that is short in parameter but long on the
     /// drawing is not stepped over; the best sample is then refined towards each of its two
@@ -402,8 +409,7 @@ impl Spline {
         // The curve over a span lies within the box of the control points that shape it (the
         // weights being positive), so a span whose box is further off than the point found is
         // left out.
-        let in_hull = self.weights.is_empty() || self.weights.iter().all(|w| w.is_finite() && *w > 0.0);
-        if in_hull && fine {
+        if self.weights_positive() && fine {
             let mut near: Vec<(f64, f64, f64)> = spans
                 .windows(2)
                 .enumerate()
@@ -448,6 +454,13 @@ impl Spline {
     }
 
     /// The open piece between parameters `a < b`.
+    ///
+    /// A cut within 1e-12 of an end of the range is left out, two cuts that close give `None`,
+    /// and a knot that close to a cut is taken for it (`split_raw`). That 1e-12 is a distance in
+    /// parameter, whatever the length of the range. BREAK on a spline (`cut_between` in the
+    /// engine) counts on that: it scales the knots up until its cuts are clear of each other and
+    /// of the knots by more than it. A tolerance relative to the range would scale along with
+    /// the knots and undo that.
     pub fn sub_between(&self, a: f64, b: f64) -> Option<Spline> {
         let (lo, hi) = self.domain();
         let mut s = self.clone();
@@ -1070,6 +1083,23 @@ mod tests {
             ..Spline::default()
         };
         let on_curve = s.eval(2.8e-8);
+        let found = s.eval(s.nearest_param(on_curve));
+        assert!(found.dist(on_curve) < 1e-6, "{found:?} for {on_curve:?}");
+    }
+
+    /// A spline of more knot spans than get a search each. Every span is still looked at, so a
+    /// point on a span near the end of the curve is found there, between two samples.
+    #[test]
+    fn nearest_param_finds_a_point_on_a_late_span_of_a_spline_of_very_many_spans() {
+        let spans = 5000_u32;
+        let s = Spline {
+            degree: 1,
+            knots: [0.0].into_iter().chain((0..=spans).map(f64::from)).chain([f64::from(spans)]).collect(),
+            control: (0..=spans).map(|i| Vec2::new(f64::from(i), f64::from(i % 2))).collect(),
+            ..Spline::default()
+        };
+        assert!(s.control.len() > NEAREST_FINE_SPANS + 1, "the spline must be past the limit to test it");
+        let on_curve = s.eval(f64::from(spans) - 200.3);
         let found = s.eval(s.nearest_param(on_curve));
         assert!(found.dist(on_curve) < 1e-6, "{found:?} for {on_curve:?}");
     }

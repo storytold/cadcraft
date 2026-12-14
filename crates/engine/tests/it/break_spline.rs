@@ -296,3 +296,95 @@ fn breakatpoint_at_a_knot_does_not_take_a_knot_close_by_for_it() {
         }
     }
 }
+
+/// The fit spline the next tests break, and its pieces after `command` ran on it with `params`
+/// (the handle is filled in).
+fn arch() -> Value {
+    json!({ "fit": [[10, 45], [30, 60], [50, 65], [70, 60], [90, 45]] })
+}
+
+fn arch_after(command: &str, mut params: Value) -> Vec<Spline> {
+    let mut s = Session::new();
+    let h = handle(&s.execute("spline", &arch()).unwrap());
+    params["handle"] = json!(h.hex());
+    s.execute(command, &params).unwrap();
+    splines(&s)
+}
+
+/// A point that misses a knot by less than counts as a place on the drawing is cut on the knot:
+/// the pieces are those of a break at the knot itself, with no sliver of a knot span at an end.
+/// A point visibly beside the knot is cut where it is.
+#[test]
+fn a_break_that_misses_a_knot_by_less_than_a_place_is_made_on_the_knot() {
+    let knot = Vec2::new(50.0, 65.0);
+    let on_the_knot = arch_after("breakatpoint", json!({ "at": [knot.x, knot.y] }));
+    assert_eq!(on_the_knot.len(), 2);
+    let a_hair_off = arch_after("breakatpoint", json!({ "at": [knot.x + 1e-9, knot.y + 1e-9] }));
+    assert_eq!(a_hair_off, on_the_knot, "a break 1e-9 from the knot");
+
+    let beside = Vec2::new(50.5, 65.0);
+    let pieces = arch_after("breakatpoint", json!({ "at": [beside.x, beside.y] }));
+    let [a, b] = pieces.as_slice() else { panic!("expected two splines, got {}", pieces.len()) };
+    for end in [ends(a).1, ends(b).0] {
+        assert!(end.dist(beside) < end.dist(knot), "a break half a unit from the knot is made at {end:?}");
+    }
+}
+
+/// The two points of a break can come in either order along the curve, and neither has to lie
+/// on it: a point off the curve stands for the point of the curve nearest to it.
+#[test]
+fn break_takes_its_two_points_in_either_order_and_off_the_curve() {
+    let in_order = arch_after("break", json!({ "p1": [30, 60], "p2": [70, 60] }));
+    assert_eq!(in_order.len(), 2);
+    assert_eq!(arch_after("break", json!({ "p1": [70, 60], "p2": [30, 60] })), in_order, "the same two points, the later one first");
+
+    let off = Vec2::new(75.0, 80.0);
+    let pieces = arch_after("break", json!({ "p1": [30, 60], "p2": [off.x, off.y] }));
+    let [a, b] = pieces.as_slice() else { panic!("expected two splines, got {}", pieces.len()) };
+    assert!(ends(a).1.near(Vec2::new(30.0, 60.0), 1e-4), "the first piece ends at {:?}", ends(a).1);
+    let mut s = Session::new();
+    s.execute("spline", &arch()).unwrap();
+    let whole = splines(&s).remove(0);
+    let starts = ends(b).0;
+    assert!(dist_to(&whole, starts) < 1e-5, "the second piece starts off the curve, at {starts:?}");
+    let nearer = whole.tessellate(1e-4).into_iter().find(|q| q.dist(off) < starts.dist(off) - 1e-3);
+    assert_eq!(nearer, None, "the second piece starts at {starts:?}, further from {off:?} than the curve comes");
+}
+
+/// A closed spline, and a spline with a weight that is not positive, are refused and stay as
+/// they were: the first has no ends to keep, the second need not lie within its control points.
+#[test]
+fn break_refuses_a_closed_spline_and_a_weight_that_is_not_positive() {
+    let mut s = Session::new();
+    let closed = handle(&s.execute("spline", &json!({ "fit": [[0, 0], [40, 30], [80, 0], [40, -30]], "closed": true })).unwrap());
+    let mut weighted = Spline::from_control(vec![Vec2::new(0.0, 100.0), Vec2::new(30.0, 140.0), Vec2::new(60.0, 100.0), Vec2::new(90.0, 140.0)], 3);
+    weighted.weights = vec![1.0, 0.0, 1.0, 1.0];
+    let (lo, hi) = weighted.domain();
+    let on_weighted = weighted.eval(f64::midpoint(lo, hi));
+    let weighted = s.add_entity(EntityKind::Spline(weighted)).unwrap();
+    let before = splines(&s);
+    assert_eq!(before.len(), 2);
+    for (h, at) in [(closed, Vec2::new(40.0, 30.0)), (weighted, on_weighted)] {
+        for command in [json!({ "handle": h.hex(), "at": [at.x, at.y] }), json!({ "handle": h.hex(), "p1": [at.x, at.y] })] {
+            let name = if command.get("at").is_some() { "breakatpoint" } else { "break" };
+            let r = s.execute(name, &command);
+            assert!(r.is_err_and(|e| e.to_string().contains("Cannot break that object.")), "{name} at {at:?}");
+            assert_eq!(splines(&s), before, "{name} at {at:?}");
+        }
+    }
+}
+
+/// A break from one end to the other leaves nothing of the spline, as it leaves nothing of a
+/// line; undo brings the spline back.
+#[test]
+fn a_break_from_end_to_end_removes_the_spline_and_undo_brings_it_back() {
+    let mut s = Session::new();
+    let h = handle(&s.execute("spline", &arch()).unwrap());
+    let orig = splines(&s).remove(0);
+    let line = handle(&s.execute("line", &json!({ "points": [[10, 0], [90, 0]] })).unwrap());
+    s.execute("break", &json!({ "handle": line.hex(), "p1": [10, 0], "p2": [90, 0] })).unwrap();
+    s.execute("break", &json!({ "handle": h.hex(), "p1": [10, 45], "p2": [90, 45] })).unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 0, "the line and the spline are both gone");
+    s.execute("undo", &json!({})).unwrap();
+    assert_eq!(splines(&s), vec![orig]);
+}
