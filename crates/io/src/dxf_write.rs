@@ -18,7 +18,7 @@ use crate::dxf_ext::{self, DimVal, K};
 
 mod assoc;
 mod blocks;
-pub(crate) mod common;
+mod common;
 #[cfg(test)]
 pub(crate) use common::{attdef_definition_visits, reset_attdef_definition_visits};
 mod ctx;
@@ -264,7 +264,9 @@ fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
         if matches!(tag.code, 176 | 177) {
             return false;
         }
-        fixed |= matches!(tag.code, 40 | 71);
+        // The bridge's fixed-layout field list, so this count agrees with
+        // what the encoder omits at R2007.
+        fixed |= matches!(tag.code, 40..=44 | 62..=67 | 70..=79 | 90..=93 | 170 | 171 | 173..=175 | 290 | 291 | 421);
     }
     fixed
 }
