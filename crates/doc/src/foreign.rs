@@ -444,7 +444,7 @@ impl Foreign {
     /// [`Foreign::adopt_tree`] with `src`'s [`Foreign::object_index`] already built, where a
     /// reference to something outside the tree that `links` names (an object of the source copied
     /// along with the tree, such as an entity of the block whose dictionary it is) points at the
-    /// handle `links` gives it instead of becoming null.
+    /// handle `links` gives it instead of becoming null. Returns how many references became null.
     pub fn adopt_linked_tree(
         &mut self,
         src: &Foreign,
@@ -453,12 +453,13 @@ impl Foreign {
         fresh: &[Handle],
         owner: Handle,
         links: &BTreeMap<Handle, Handle>,
-    ) {
+    ) -> usize {
         if fresh.len() < tree.len() + 2 {
-            return;
+            return 0;
         }
         let map: BTreeMap<Handle, Handle> = tree.iter().copied().zip(fresh.iter().copied()).collect();
         let mut kinds = Vec::new();
+        let mut cleared = 0;
         for (n, h) in tree.iter().enumerate() {
             let Some(o) = by_handle.get(h) else { continue };
             let mut c = (*o).clone();
@@ -468,9 +469,11 @@ impl Foreign {
                 if t.code == 5 {
                     t.value = new.hex();
                 } else if is_handle_group(t.code) {
-                    let to = Handle::parse_hex(t.value.trim())
-                        .and_then(|h| map.get(&h).or_else(|| links.get(&h)).copied())
-                        .or((n == 0 && t.code == 330).then_some(owner));
+                    let old = Handle::parse_hex(t.value.trim()).filter(|h| h.0 != 0);
+                    let to = old.and_then(|h| map.get(&h).or_else(|| links.get(&h)).copied()).or((n == 0 && t.code == 330).then_some(owner));
+                    if to.is_none() && old.is_some() {
+                        cleared += 1;
+                    }
                     t.value = to.map_or_else(|| "0".to_string(), Handle::hex);
                 }
             }
@@ -483,7 +486,7 @@ impl Foreign {
         if has_field
             && let Some(list) = src.objects.iter().find(|o| o.kind == "FIELDLIST").filter(|_| !self.objects.iter().any(|o| o.kind == "FIELDLIST"))
         {
-            let (Some(&h), Some(&nod)) = (fresh.get(tree.len()), fresh.get(tree.len() + 1)) else { return };
+            let (Some(&h), Some(&nod)) = (fresh.get(tree.len()), fresh.get(tree.len() + 1)) else { return cleared };
             let mut c = list.clone();
             c.handle = h;
             for t in &mut c.tags {
@@ -507,6 +510,7 @@ impl Foreign {
                 self.classes.extend(src.classes.iter().filter(|c| named(c)).cloned());
             }
         }
+        cleared
     }
 }
 
