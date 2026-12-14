@@ -1146,14 +1146,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id == "grip") {
                 let _ = app.session.input(Input::Keyword("Copy".into()));
             }
-            // Clicking places the point; a value typed into the Dynamic Input boxes is used up.
-            if let Some(f) = dyn_frame
-                && crate::dyninput::parse(&app.cmd.buffer, &f).is_some()
-            {
-                app.cmd.clear_entry();
-            }
-            // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
-            let result = pick_command_point(app, p, raw_world.unwrap_or(p), mods.shift);
+            let result = pick_command_point(app, p, raw_world.unwrap_or(p), mods.shift, dyn_frame);
             if let Err(e) = result {
                 app.session.echo(e.to_string());
             }
@@ -1291,7 +1284,14 @@ fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
 }
 
 /// Toggle the unsnapped vertex under the pointer, or submit the normal snapped point.
-fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool) -> cadcraft_engine::Result<()> {
+fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: Option<crate::dyninput::Frame>) -> cadcraft_engine::Result<()> {
+    let mut vertex = raw;
+    if let Some(entry) = frame.and_then(|f| crate::dyninput::parse(&app.cmd.buffer, &f)) {
+        if crate::dyninput::holds_cursor(&entry, app.cmd.second_locked()) {
+            vertex = p;
+        }
+        app.cmd.clear_entry();
+    }
     if shift
         && app.session.active_command_id() == Some("vertexedit")
         && app.session.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "Toggle"))
@@ -1299,10 +1299,10 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool) -> cadc
         // Toggle uses the raw pointer, consuming any one-shot NON override.
         app.session.point_mods.retain(|m| !matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }));
         app.session.input(Input::Keyword("Toggle".into()))?;
-        return app.session.input(Input::Point(raw));
+        return app.session.input(Input::Point(vertex));
     }
-    if app.session.running.as_ref().is_some_and(|r| r.machine.picks_raw_vertex()) {
-        return app.session.input(Input::Point(raw));
+    if app.session.point_mods.is_empty() && app.session.running.as_ref().is_some_and(|r| r.machine.picks_raw_vertex()) {
+        return app.session.input(Input::Point(vertex));
     }
     match app.canvas.snap {
         Some(hit) => app.session.input_snapped(hit),
@@ -1326,14 +1326,7 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
         if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id == "grip") {
             let _ = app.session.input(Input::Keyword("Copy".into()));
         }
-        // Clicking places the point; a value typed into the Dynamic Input boxes is used up.
-        if let Some(f) = dyn_frame
-            && crate::dyninput::parse(&app.cmd.buffer, &f).is_some()
-        {
-            app.cmd.clear_entry();
-        }
-        // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
-        let result = pick_command_point(app, p, raw, mods.shift);
+        let result = pick_command_point(app, p, raw, mods.shift, dyn_frame);
         if let Err(e) = result {
             app.session.echo(e.to_string());
         }
