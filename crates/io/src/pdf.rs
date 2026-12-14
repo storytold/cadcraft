@@ -668,9 +668,9 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
             }
         }
     }
-    let links = links(&list, &map, &clip_pt, links_to);
     // Under a twist the window on the sheet is a parallelogram: clip to it
-    // (intersected with the printable area), as PNG blanks to it.
+    // (intersected with the printable area), as PNG blanks to it. Computed
+    // before links so annotations outside it are dropped too.
     let clip_poly = match (twist, window) {
         (Some((t, c)), Some(w)) => {
             let poly: Vec<Vec2> = w.corners().iter().map(|p| (c + (*p - c).rotate(t) - map.from) * map.s + map.to).collect();
@@ -679,6 +679,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         }
         _ => None,
     };
+    let links = links(&list, &map, &clip_pt, clip_poly.as_deref(), links_to);
     Ok(SheetPage { media, list, map, clip_pt, clip_poly, layers, links, label: sheet_name(space) })
 }
 
@@ -754,7 +755,13 @@ fn pe_url(xdata: &[cadcraft_doc::RawTag]) -> Option<String> {
 
 /// Link annotation rectangles: the area (in points) each linked entity covers on the sheet,
 /// clipped to the plot area.
-fn links(list: &cadcraft_render::DisplayList, map: &Map, clip_pt: &Bounds2, links: &[(Handle, String)]) -> Vec<(Bounds2, String)> {
+fn links(
+    list: &cadcraft_render::DisplayList,
+    map: &Map,
+    clip_pt: &Bounds2,
+    clip_poly: Option<&[Vec2]>,
+    links: &[(Handle, String)],
+) -> Vec<(Bounds2, String)> {
     if links.is_empty() {
         return Vec::new();
     }
@@ -780,7 +787,10 @@ fn links(list: &cadcraft_render::DisplayList, map: &Map, clip_pt: &Bounds2, link
         // A little slack so thin lines are easy to click.
         let b = b.expand(2.0);
         let r = Bounds2 { min: b.min.max(clip_pt.min), max: b.max.min(clip_pt.max) };
-        if r.min.x < r.max.x && r.min.y < r.max.y {
+        // A twisted window's annotations are clipped by the page polygon, not
+        // announced: skip areas with no intersection with it.
+        let visible = clip_poly.is_none_or(|poly| rect_poly_intersect(&r, poly));
+        if visible && r.min.x < r.max.x && r.min.y < r.max.y {
             out.push((r, url.clone()));
         }
     }
@@ -849,6 +859,30 @@ fn clip_polygon_rect(poly: Vec<Vec2>, rect: &Bounds2) -> Vec<Vec2> {
         }
     }
     out
+}
+
+/// Whether an axis-aligned rectangle and a polygon overlap: a polygon vertex
+/// in the rect, a rect corner in the polygon, or any edges crossing.
+fn rect_poly_intersect(r: &Bounds2, poly: &[Vec2]) -> bool {
+    if poly.iter().any(|p| r.min.x <= p.x && p.x <= r.max.x && r.min.y <= p.y && p.y <= r.max.y) {
+        return true;
+    }
+    let corners = [r.min, Vec2::new(r.max.x, r.min.y), r.max, Vec2::new(r.min.x, r.max.y)];
+    if corners.iter().any(|c| cadcraft_geom::point_in_polygon(poly, *c)) {
+        return true;
+    }
+    let orient = |a: Vec2, b: Vec2, c: Vec2| (b - a).x * (c - a).y - (b - a).y * (c - a).x;
+    let crosses = |a: Vec2, b: Vec2, c: Vec2, d: Vec2| {
+        let d1 = orient(c, d, a);
+        let d2 = orient(c, d, b);
+        let d3 = orient(a, b, c);
+        let d4 = orient(a, b, d);
+        ((d1 > 0.0) != (d2 > 0.0)) && ((d3 > 0.0) != (d4 > 0.0))
+    };
+    poly.iter().enumerate().any(|(i, p)| {
+        let q = poly[(i + 1) % poly.len()];
+        corners.iter().enumerate().any(|(j, c)| crosses(*p, q, *c, corners[(j + 1) % 4]))
+    })
 }
 
 /// A closed polygon path through points (points), if it has at least three.
@@ -1412,16 +1446,21 @@ mod saved_setup_tests {
     #[test]
     fn a_twisted_window_plot_fits_the_rotated_window() {
         let mut d = Drawing::new_metric();
-        for (a, b) in [((0.0, 0.0), (100.0, 100.0)), ((1000.0, 1000.0), (1001.0, 1001.0))] {
+        let mut handles = Vec::new();
+        for (a, b) in [((0.0, 0.0), (100.0, 100.0)), ((1000.0, 1000.0), (1001.0, 1001.0)), ((108.0, 48.0), (112.0, 52.0))] {
             let line = EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) });
-            d.add(&Space::Model, Common::default(), line).unwrap();
+            handles.push(d.add(&Space::Model, Common::default(), line).unwrap());
         }
         d.vports.push(cadcraft_doc::VportConfig {
             name: cadcraft_doc::VportConfig::ACTIVE.into(),
             tiles: vec![cadcraft_doc::VportTile { twist: std::f64::consts::FRAC_PI_4, center: Vec2::ZERO, ..Default::default() }],
         });
         let o = json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [100, 100]]});
-        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &[]).unwrap();
+        let links_to = [(handles[0], "https://example.com/inside".to_string()), (handles[2], "https://example.com/outside".to_string())];
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &links_to).unwrap();
+        // The outside segment's annotation is excluded with its geometry.
+        assert_eq!(p.links.len(), 1, "{:?}", p.links);
+        assert_eq!(p.links[0].1, "https://example.com/inside");
         // Rotated window bounds are 141.42 x 141.42; printable 277 x 190 mm.
         let want = 190.0 / (100.0 * std::f64::consts::SQRT_2);
         assert!((p.map.s / want - 1.0).abs() < 1e-9, "scale {} not {want}", p.map.s);
