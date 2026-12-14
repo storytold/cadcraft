@@ -1197,9 +1197,10 @@
    курсор и выделение в presence, оба списка коммита в job и ответе (§5.47).
    Приёмка 2026-12-13 — 11/11 критериев `TASK.md`; 2026-12-14 — браузерная
    половина и её приёмка в Chromium (§5.51, инкремент 37); кадр снапшота в
-   wire сдан (§5.52, инкремент 38). Дальше — ответ кабинета на commit
-   страницы, переезд пинов на `storytold/craft-libs` после мержа
-   #8139/#8201/#345 и новые инкременты из очереди и `acceptance.md`.
+   wire (§5.52, инкремент 38) и ответ кабинета на commit страницы (§5.53,
+   инкремент 39) сданы. Дальше — переезд пинов на `storytold/craft-libs`
+   после мержа #8139/#8201/#345 и новые инкременты из очереди и
+   `acceptance.md`.
 3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25 и
    §5.30, серверная половина — §5.31.
@@ -1441,3 +1442,32 @@
 - Truth `collab/integration` = `feat/collab-adapter-cadcraft` на коде + этот
   docs, запушены в форк; #3937/#3935/#4091 `MERGEABLE`; пин `83724dbd`,
   `Cargo.lock` и `.github` не тронуты.
+
+## 5.53 — 2026-12-14 — инкремент 39: ответ кабинета на commit страницы
+
+- `crates/collab-commit/src/commit.rs`: `Verdict` читает ответ кабинета
+  (`200`/`201` `{version, etag}` — `Saved`, `409` — `Conflict`, прочие `4xx`,
+  кроме `408`/`429`, — `Refused`, обрыв/`5xx`/битый `2xx` — `Retryable`).
+  `SaveQueue` держит один ожидающий job (`Publication::identity` =
+  `fileId:version:sha256`), подставляет etag прошлого `Saved` как
+  `expectedVersion`, после `Retryable` оставляет тот же job и шлёт его снова
+  через `RETRY_MS` (1 с), а `Conflict`/`Refused` роняют job без «сохранено».
+- `crates/engine`: `Delivery::{Stored, Pending}` у `DeliverHook`; `commit_save`
+  при `Pending` не трогает `saved`/`path`/`title`, а кладёт снимок чертежа в
+  `PendingSave`; `confirm_pending_save` помечает ровно снимок (правка после
+  Save остаётся несохранённой), `cancel_pending_save` снимает отказ. `qsave`/
+  `saveas` возвращают `pending: true`. Тест
+  `a_pending_save_keeps_the_drawing_unsaved_until_the_host_accepts_it`.
+- `apps/cadcraft-web/src/commit.rs`: Save строит `Publication` из последней
+  реплики и отдаёт `Delivery::Pending`; тик разбирает ответы fetch, на `Saved`
+  подтверждает снимок и ставит etag, на `Conflict` скачивает байты копией, на
+  `Refused` снимает ожидание, на `Retryable` повторяет тот же job; не-drawing
+  доставки идут прежним download. `main.rs` зовёт `commit::tick` в `Shell`.
+- Тесты: `collab-commit` +5 (парсинг ответов, переживание обрыва и повтор того
+  же job, etag следующего, отказ/конфликт без сохранения, занятый слот);
+  `engine` +1; `acceptance.mjs` — 18/18 в Chromium (hold ответа, обрыв/повтор,
+  отказ, следующий Save).
+- Гейт `agents` (env §5.44): `cargo xtask ci` на `80deff32` — 8/8 (fmt, clippy,
+  test, collab, i18n, assets, layers, wasm). Truth `collab/integration` =
+  `feat/collab-adapter-cadcraft` на коде + этот docs, запушены в форк; #3937/
+  #3935/#4091 `MERGEABLE`; пин `83724dbd`, `Cargo.lock` и `.github` не тронуты.
