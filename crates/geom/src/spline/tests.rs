@@ -94,6 +94,36 @@ fn stack_basis_matches_the_heap_basis_bit_for_bit() {
 }
 
 #[test]
+fn extra_end_knots_do_not_pull_the_spline_to_the_origin() {
+    let end = Vec2::new(50.0, 10.0);
+    let mut s = Spline::from_control(vec![Vec2::new(10.0, 10.0), Vec2::new(20.0, 30.0), Vec2::new(40.0, 30.0), end], 2);
+    // Each extra knot leaves one more control point with no span on which to contribute.
+    for _ in 0..2 {
+        s.knots.push(1.0);
+        s.control.push(Vec2::new(60.0, 40.0));
+        assert!(s.eval(1.0).near(end, 1e-9));
+        assert!(s.tessellate(0.01).last().unwrap().near(end, 1e-9));
+        assert!(s.tessellate_spans(0.01).last().unwrap().near(end, 1e-9));
+        assert!(!s.bounds().contains(Vec2::ZERO));
+    }
+}
+
+#[test]
+fn an_empty_last_span_keeps_the_unclamped_endpoint_and_tangent() {
+    // The domain ends at 1, where the last two active controls contribute equally.
+    let a = Vec2::new(10.0, 6.0);
+    let b = Vec2::new(14.0, 12.0);
+    let s = Spline {
+        degree: 3,
+        knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 2.0, 2.0, 2.0],
+        control: vec![Vec2::new(1.0, 1.0), Vec2::new(4.0, 3.0), a, b, Vec2::new(40.0, 50.0)],
+        ..Spline::default()
+    };
+    assert!(s.eval(1.0).near((a + b) * 0.5, 1e-9));
+    assert!(s.derivative(1.0).near((b - a) * 1.5, 1e-9));
+}
+
+#[test]
 fn basis_into_needs_room_for_every_function() {
     let knots = clamped_uniform_knots(6, 3);
     let (mut n, mut left, mut right) = ([0.5; 3], [0.0; 4], [0.0; 4]);
