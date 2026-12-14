@@ -565,6 +565,11 @@ fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if d.header.str("TEXTSTYLE", "Standard").eq_ignore_ascii_case(&from) {
         d.header.set_str("TEXTSTYLE", &to);
     }
+    // The header's own DIMTXSTY names a text style too; leaving it on the old name would make
+    // dim_overrides report an override for a style that no longer exists.
+    if d.header.get("DIMTXSTY").and_then(|v| v.as_str()).is_some_and(|n| n.eq_ignore_ascii_case(&from)) {
+        d.header.set_str("DIMTXSTY", &to);
+    }
     d.dim_styles.iter_mut().for_each(|x| fix(&mut x.text_style));
     d.mleader_styles.iter_mut().for_each(|x| fix(&mut x.text_style));
     // A table style's cell styles name a text style, and so does the text of a complex linetype.

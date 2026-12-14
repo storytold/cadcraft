@@ -123,6 +123,23 @@ fn a_text_style_rename_follows_table_linetype_and_multiline_references() {
 }
 
 #[test]
+fn a_text_style_rename_repoints_the_header_dimtextstyle_variable() {
+    let mut s = session();
+    {
+        let d = s.doc_mut().unwrap();
+        if let Some(st) = d.dim_styles.iter_mut().find(|st| st.name.eq_ignore_ascii_case("ISO-25")) {
+            st.text_style = "Notes".into();
+        }
+        d.header.set_str("DIMTXSTY", "Notes");
+    }
+    assert_eq!(s.doc().unwrap().dim_overrides().get("textStyle"), None, "the header matches the current style");
+    s.execute("rename", &json!({ "table": "style", "from": "Notes", "to": "Comments" })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.header.str("DIMTXSTY", ""), "Comments", "the header's DIMTXSTY names the renamed text style");
+    assert_eq!(d.dim_overrides().get("textStyle"), None, "no dangling textStyle override is reported");
+}
+
+#[test]
 fn a_dimension_style_rename_follows_a_tolerance_in_a_block() {
     let mut s = session();
     {
