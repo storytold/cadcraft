@@ -237,35 +237,49 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, kind: DialogKind, open: &mu
     }
 }
 
+fn run_pick(app: &mut CadApp, pick: Pick, then: impl FnOnce(&mut CadApp, String) -> Result<Value, String> + 'static) {
+    if app.pick_then(pick, then).is_none() {
+        app.standardsdlg.error = Some("File picker is not available in this environment.".into());
+        app.standardsdlg.notice = None;
+    }
+}
+
+fn try_add_laytrans_standard(app: &mut CadApp, path: String) {
+    let mut candidate = app.standardsdlg.lt_standards.clone();
+    if !candidate.iter().any(|p| p == &path) {
+        candidate.push(path);
+    }
+    match cadcraft_engine::standard_layer_names(&app.session, &candidate) {
+        Ok(layers) => {
+            app.standardsdlg.lt_standards = candidate;
+            app.standardsdlg.lt_std_layers = layers;
+            app.standardsdlg.error = None;
+        }
+        Err(e) => {
+            app.standardsdlg.error = Some(e.to_string());
+            app.standardsdlg.notice = None;
+        }
+    }
+}
+
 fn handle_post_action(app: &mut CadApp, act: PostAction) {
     match act {
-        PostAction::PickAddStandard => {
-            let _ = app.pick_then(Pick::Open, |app, path| {
-                add_standard_path(app, &path);
-                Ok(Value::Null)
-            });
-        }
-        PostAction::PickLaytransStandard => {
-            let _ = app.pick_then(Pick::Open, |app, path| {
-                if !app.standardsdlg.lt_standards.iter().any(|p| p == &path) {
-                    app.standardsdlg.lt_standards.push(path);
-                }
-                refresh_standard_layers(app);
-                Ok(Value::Null)
-            });
-        }
-        PostAction::PickMappingPreset => {
-            let _ = app.pick_then(Pick::Open, |app, path| {
-                app.standardsdlg.lt_mapping_file = path;
-                Ok(Value::Null)
-            });
-        }
-        PostAction::PickSavePreset => {
-            let _ = app.pick_then(Pick::Save("layer-mapping.json".into()), |app, path| {
-                app.standardsdlg.lt_save_mapping = path;
-                Ok(Value::Null)
-            });
-        }
+        PostAction::PickAddStandard => run_pick(app, Pick::Open, |app, path| {
+            add_standard_path(app, &path);
+            Ok(Value::Null)
+        }),
+        PostAction::PickLaytransStandard => run_pick(app, Pick::Open, |app, path| {
+            try_add_laytrans_standard(app, path);
+            Ok(Value::Null)
+        }),
+        PostAction::PickMappingPreset => run_pick(app, Pick::Open, |app, path| {
+            app.standardsdlg.lt_mapping_file = path;
+            Ok(Value::Null)
+        }),
+        PostAction::PickSavePreset => run_pick(app, Pick::Save("layer-mapping.json".into()), |app, path| {
+            app.standardsdlg.lt_save_mapping = path;
+            Ok(Value::Null)
+        }),
         PostAction::OpenDialog(kind) => open_dialog(app, kind),
     }
 }
@@ -284,7 +298,7 @@ fn display_filename(path: &str) -> String {
     Path::new(path).file_name().and_then(|s| s.to_str()).map(str::to_string).unwrap_or_else(|| path.to_string())
 }
 
-fn show_standards_body(app: &mut CadApp, ui: &mut egui::Ui, open: &mut bool, action: &mut Option<PostAction>) {
+fn show_standards_body(app: &mut CadApp, ui: &mut egui::Ui, close_clicked: &mut bool, action: &mut Option<PostAction>) {
     let t = Tokens::get();
     ui.label(crate::tl!("Associated standards drawings (.dws/.dwt/.dwg/.dxf) checked in priority order:"));
     ui.add_space(6.0);
@@ -359,7 +373,7 @@ fn show_standards_body(app: &mut CadApp, ui: &mut egui::Ui, open: &mut bool, act
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add_sized(vec2(88.0, 26.0), egui::Button::new(crate::tl!("Close"))).clicked() {
-                *open = false;
+                *close_clicked = true;
             }
         });
     });
@@ -375,7 +389,10 @@ fn add_standard_path(app: &mut CadApp, path: &str) {
             app.standardsdlg.error = None;
             app.standardsdlg.notice = Some(format!("Attached {}", display_filename(path)));
         }
-        Err(e) => app.standardsdlg.error = Some(e),
+        Err(e) => {
+            app.standardsdlg.error = Some(e);
+            app.standardsdlg.notice = None;
+        }
     }
 }
 
@@ -388,11 +405,14 @@ fn apply_standards_list(app: &mut CadApp, next: Vec<String>, next_sel: Option<us
             app.standardsdlg.selected_standard = next_sel;
             app.standardsdlg.error = None;
         }
-        Err(e) => app.standardsdlg.error = Some(e),
+        Err(e) => {
+            app.standardsdlg.error = Some(e);
+            app.standardsdlg.notice = None;
+        }
     }
 }
 
-fn show_check_body(app: &mut CadApp, ui: &mut egui::Ui, open: &mut bool, action: &mut Option<PostAction>) {
+fn show_check_body(app: &mut CadApp, ui: &mut egui::Ui, close_clicked: &mut bool, action: &mut Option<PostAction>) {
     let t = Tokens::get();
     ui.horizontal_wrapped(|ui| {
         ui.label(crate::tl!("Categories:"));
@@ -475,7 +495,7 @@ fn show_check_body(app: &mut CadApp, ui: &mut egui::Ui, open: &mut bool, action:
     ui.horizontal(|ui| {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.add_sized(vec2(88.0, 26.0), egui::Button::new(crate::tl!("Close"))).clicked() {
-                *open = false;
+                *close_clicked = true;
             }
         });
     });
@@ -561,12 +581,16 @@ fn run_audit(app: &mut CadApp, fix: bool, fix_ids: Vec<String>) {
     }
 }
 
-fn show_laytrans_body(app: &mut CadApp, ui: &mut egui::Ui, open: &mut bool, action: &mut Option<PostAction>) {
+fn show_laytrans_body(app: &mut CadApp, ui: &mut egui::Ui, close_clicked: &mut bool, action: &mut Option<PostAction>) {
     let t = Tokens::get();
     ui.horizontal(|ui| {
         ui.label(crate::tl!("Target standards:"));
         if ui.button(crate::tl!("Load Standard...")).clicked() {
             *action = Some(PostAction::PickLaytransStandard);
+        }
+        if ui.add_enabled(!app.standardsdlg.lt_standards.is_empty(), egui::Button::new(crate::tl!("Clear Standards"))).clicked() {
+            app.standardsdlg.lt_standards.clear();
+            app.standardsdlg.lt_std_layers.clear();
         }
         if ui.add_enabled(!app.standardsdlg.lt_std_layers.is_empty(), egui::Button::new(crate::tl!("Map Same Names"))).clicked() {
             map_same_names(&mut app.standardsdlg);
@@ -605,7 +629,7 @@ fn show_laytrans_body(app: &mut CadApp, ui: &mut egui::Ui, open: &mut bool, acti
         ui.checkbox(&mut app.standardsdlg.lt_force_by_layer, crate::tl!("Force ByLayer"));
         ui.checkbox(&mut app.standardsdlg.lt_translate_blocks, crate::tl!("Translate Blocks"));
         ui.checkbox(&mut app.standardsdlg.lt_purge, crate::tl!("Purge Source Layers"));
-        ui.checkbox(&mut app.standardsdlg.lt_overwrite, crate::tl!("Overwrite Target Properties"));
+        ui.checkbox(&mut app.standardsdlg.lt_overwrite, crate::tl!("Overwrite Existing Preset"));
     });
 
     show_feedback(ui, app.standardsdlg.error.as_deref(), app.standardsdlg.notice.as_deref());
@@ -618,7 +642,7 @@ fn show_laytrans_body(app: &mut CadApp, ui: &mut egui::Ui, open: &mut bool, acti
                 do_translate = true;
             }
             if ui.add_sized(vec2(88.0, 26.0), egui::Button::new(crate::tl!("Close"))).clicked() {
-                *open = false;
+                *close_clicked = true;
             }
         });
     });
@@ -820,6 +844,13 @@ mod tests {
         app.standardsdlg.lt_overwrite = true;
         run_laytrans_from_state(&mut app);
         assert!(app.standardsdlg.error.is_none());
+
+        // Missing standard file does not pollute lt_standards, and unavailable picker reports error.
+        try_add_laytrans_standard(&mut app, dir.join("missing.dws").to_string_lossy().into_owned());
+        assert_eq!(app.standardsdlg.lt_standards.len(), 1);
+        assert!(app.standardsdlg.error.is_some());
+        handle_post_action(&mut app, PostAction::PickAddStandard);
+        assert!(app.standardsdlg.error.as_deref().is_some_and(|e| e.contains("picker")));
 
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);

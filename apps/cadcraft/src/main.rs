@@ -313,6 +313,10 @@ fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) 
 /// first one. DWG must be listed for a `.dwg` name to survive, and a drawing opened from DWG
 /// then defaults to DWG; other names keep DXF first.
 fn filters_for_save(name: &str) -> Vec<(&'static str, &'static str)> {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".json") {
+        return vec![("JSON mapping (JSON)", "json")];
+    }
     let mut filters = vec![
         ("Drawing (DXF)", "dxf"),
         ("Drawing (DWG)", "dwg"),
@@ -321,9 +325,7 @@ fn filters_for_save(name: &str) -> Vec<(&'static str, &'static str)> {
         ("SVG", "svg"),
         ("PNG", "png"),
         ("PDF", "pdf"),
-        ("JSON mapping (JSON)", "json"),
     ];
-    let lower = name.to_ascii_lowercase();
     filters.sort_by_key(|(_, ext)| !lower.ends_with(&format!(".{ext}")));
     filters
 }
@@ -945,7 +947,7 @@ mod tests {
         assert_eq!(first("layers.json"), "json");
         for name in ["a.dwg", "b.dxf", "c"] {
             let exts: Vec<_> = filters_for_save(name).iter().map(|(_, e)| *e).collect();
-            assert!(exts.contains(&"dwg") && exts.contains(&"dxf"), "{name}");
+            assert!(exts.contains(&"dwg") && exts.contains(&"dxf") && !exts.contains(&"json"), "{name}");
         }
     }
 
