@@ -487,7 +487,10 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
             Some(EntityKind::Dimension(s)) => s,
             _ => dm,
         };
-        let g = cadcraft_render::dimension_geometry(at, &style, d.header.f64("DIMSCALE", 1.0));
+        // Measured in the dimension's space, as its regenerated block is (a negative DIMLFAC
+        // scales the text in paper space only).
+        let font = cadcraft_render::DimText { width_factor: 1.0, ..Default::default() };
+        let g = cadcraft_render::dimension_geometry_in(at, &style, d.header.f64("DIMSCALE", 1.0), &font, paper);
         // The text midpoint: where the user put it, or, for a dimension unchanged since it was
         // read (its block written as read), where the file had it, which is where that block
         // draws the text; otherwise where the regenerated block puts it.

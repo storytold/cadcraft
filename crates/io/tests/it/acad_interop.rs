@@ -351,6 +351,34 @@ fn negative_dimlfac_text_follows_the_dimension_space() {
     assert!((in_paper - 2.0 * raw).abs() < 1e-9, "paper space writes it times the absolute DIMLFAC, not {in_paper}");
 }
 
+#[test]
+fn negative_dimlfac_text_midpoint_follows_the_dimension_space() {
+    // Text over the first extension line (DIMJUST 3) sits further along it the longer it is.
+    let in_paper = |factor: f64| {
+        let mut model = with_linear_factor(linear(0.0), factor);
+        model.dim_styles.last_mut().expect("S25").text_just = 3;
+        let entity = model.model.iter().next().expect("the linear dimension");
+        let mut paper = Drawing::new_metric();
+        paper.dim_styles = model.dim_styles.clone();
+        paper.add(&Space::Paper("Layout1".into()), entity.common.clone(), entity.kind.clone()).unwrap();
+        text_midpoint_dxf(&paper)
+    };
+    let (scaled, negative, unscaled) = (in_paper(1000.0), in_paper(-1000.0), in_paper(1.0));
+    assert!((scaled.1 - unscaled.1).abs() > 1e-6, "the longer number moves the text: {scaled:?} vs {unscaled:?}");
+    assert!(
+        (negative.0 - scaled.0).abs() < 1e-9 && (negative.1 - scaled.1).abs() < 1e-9,
+        "paper space places it as DIMLFAC 1000: {negative:?} vs {scaled:?}"
+    );
+}
+
+/// Group 11 (the text midpoint) in CADCraft's direct DXF output.
+fn text_midpoint_dxf(d: &Drawing) -> (f64, f64) {
+    let t = tags(&write_dxf(d));
+    let dim = t.iter().position(|(c, v)| *c == 0 && v == "DIMENSION").unwrap();
+    let group = |code: i32| t[dim..].iter().find(|(c, _)| *c == code).unwrap().1.parse::<f64>().unwrap();
+    (group(11), group(21))
+}
+
 /// Group 42 in CADCraft's direct DXF output.
 fn stored_measurement_dxf(d: &Drawing) -> f64 {
     let t = tags(&write_dxf(d));
