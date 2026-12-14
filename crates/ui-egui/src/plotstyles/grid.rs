@@ -511,3 +511,17 @@ pub(super) fn show(
     set_temp(&ctx, "pstyle_ui_state", state);
     action
 }
+
+#[test]
+fn bylayer_attribute_on_layer_zero_uses_the_insert_layer() {
+    use cadcraft_doc::{Attrib, Common, Insert, Space};
+    let mut drawing = Drawing::default();
+    drawing.ensure_layer("Frame");
+    drawing.layer_mut("Frame").unwrap().color = Color::Index(4);
+    let mut attr: Attrib = serde_json::from_value(json!({"tag":"ID","text":{"value":"A","height":1,"insert":[0,0,0]}})).unwrap();
+    attr.props.layer = Some("0".into());
+    attr.props.color = Some(Color::ByLayer);
+    let insert = Insert { block: "Frame".into(), attribs: vec![attr], ..Default::default() };
+    drawing.add(&Space::Model, Common { layer: "Frame".into(), ..Default::default() }, EntityKind::Insert(insert)).unwrap();
+    assert_eq!(used_aci_colors(&drawing), BTreeSet::from([4]));
+}

@@ -14,7 +14,7 @@ use crate::{CadApp, Pick};
 mod grid;
 use crate::theme::Tokens;
 
-/// Open the dialog for a typed or menu-invoked STYLESMANAGER (no parameters), with the plot style
+/// Open the dockable palette for a typed or menu-invoked STYLESMANAGER (no parameters), with the plot style
 /// folder read again so files added outside CADCraft show.
 pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if !params.is_null() || id != "stylesmanager" {
