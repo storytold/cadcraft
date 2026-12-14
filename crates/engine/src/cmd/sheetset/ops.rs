@@ -211,7 +211,7 @@ pub(super) fn run_add_sheet(s: &mut Session, cmd: &str, p: &Value) -> Result<Val
     if st.data.sheets.iter().any(|x| x.id == id) {
         return Err(bad(cmd, format!("sheet `{id}` already exists")));
     }
-    let number = explicit_number.unwrap_or_else(|| format!("{:02}", st.data.sheets.len() + 1));
+    let number = explicit_number.unwrap_or_else(|| next_sheet_number(&st.data.sheets));
     let title = explicit_title
         .unwrap_or_else(|| Path::new(&drawing_path).file_stem().and_then(|v| v.to_str()).filter(|v| !v.is_empty()).unwrap_or("Sheet").to_string());
     let sheet = Sheet { id, subset_id, number, title, description, drawing_path, layout, revision, properties: Default::default() };
@@ -622,6 +622,7 @@ pub(super) fn run_etransmit_sheetset(s: &mut Session, cmd: &str, p: &Value) -> R
 
     let mut packaged_manifest = data.clone();
     packaged_manifest.root_folder = None;
+    packaged_manifest.sheets.retain(|sh| resolved_by_sheet.contains_key(&sh.id));
     for sh in &mut packaged_manifest.sheets {
         if let Some(canon) = resolved_by_sheet.get(&sh.id)
             && let Some(arch) = sheet_archive_by_canon.get(canon)
@@ -629,6 +630,18 @@ pub(super) fn run_etransmit_sheetset(s: &mut Session, cmd: &str, p: &Value) -> R
             sh.drawing_path = arch.clone();
         }
     }
+    let parent_by_id: HashMap<&str, Option<&str>> = data.subsets.iter().map(|s| (s.id.as_str(), s.parent_id.as_deref())).collect();
+    let mut keep_subsets: HashSet<String> = HashSet::new();
+    for sh in &packaged_manifest.sheets {
+        let mut cur = sh.subset_id.as_deref();
+        while let Some(sid) = cur {
+            if !keep_subsets.insert(sid.to_string()) {
+                break;
+            }
+            cur = parent_by_id.get(sid).and_then(|p| *p);
+        }
+    }
+    packaged_manifest.subsets.retain(|sub| keep_subsets.contains(&sub.id));
     if let Ok(cset_bytes) = serde_json::to_vec_pretty(&packaged_manifest)
         && cset_bytes.len() <= MAX_TOTAL_BYTES
     {
@@ -884,5 +897,17 @@ fn write_bytes_to_disk(cmd: &str, path: &Path, bytes: &[u8], overwrite: bool) ->
             crate::atomic_write::write_new_making_folders(path, bytes)
         };
         res.map_err(|e| bad(cmd, format!("{}: {e}", path.display())))
+    }
+}
+
+fn next_sheet_number(sheets: &[Sheet]) -> String {
+    let start = sheets.iter().filter_map(|s| s.number.trim().parse::<usize>().ok()).max().unwrap_or(sheets.len()).saturating_add(1);
+    let mut n = start;
+    loop {
+        let candidate = format!("{n:02}");
+        if !sheets.iter().any(|s| s.number.eq_ignore_ascii_case(&candidate)) {
+            return candidate;
+        }
+        n = n.saturating_add(1);
     }
 }

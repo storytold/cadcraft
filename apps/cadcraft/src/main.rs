@@ -225,6 +225,7 @@ fn services() -> Services {
             file_dialog(&Pick::Pgp(dir.unwrap_or_default().into())).pick_file().map(|p| p.to_string_lossy().to_string())
         })),
         open_folder: Some(Box::new(|dir: &str| open_folder(dir).map_err(Into::into))),
+        pick_folder: Some(Box::new(|dir: &str| file_dialog(&Pick::Folder(dir.into())).pick_folder().map(|p| p.to_string_lossy().to_string()))),
         // Set in `main` once the Nightly session record exists.
         at_exit: None,
     }
@@ -264,6 +265,7 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
             (i18n::t("All files"), vec!["*"]),
         ],
         Pick::Save(name) => filters_for_save(name).iter().map(|(label, ext)| (i18n::t(label), vec![*ext])).collect(),
+        Pick::Folder(_) => Vec::new(),
         Pick::Lisp(_) => vec![(i18n::t("AutoLISP (LSP)"), vec!["lsp"]), (i18n::t("All files"), vec!["*"])],
         Pick::Pgp(_) => vec![(i18n::t("Alias files (PGP)"), vec!["pgp"])],
     }
@@ -282,7 +284,11 @@ fn start_pick(ui: egui::Context) -> cadcraft_ui_egui::StartPick {
         let filters = filters(&pick);
         let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
             let dialog = file_dialog_with(&pick, &filters);
-            let picked = if matches!(pick, Pick::Save(_)) { dialog.save_file() } else { dialog.pick_file() };
+            let picked = match &pick {
+                Pick::Save(_) => dialog.save_file(),
+                Pick::Folder(_) => dialog.pick_folder(),
+                _ => dialog.pick_file(),
+            };
             done(picked.map(|p| p.to_string_lossy().to_string()));
             ui.request_repaint();
         });
@@ -303,7 +309,7 @@ fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) 
     let dialog = filters.iter().fold(rfd::FileDialog::new(), |d, (label, exts)| d.add_filter(*label, exts));
     match pick {
         Pick::Save(name) => dialog.set_file_name(name),
-        Pick::Lisp(dir) | Pick::Pgp(dir) if !dir.is_empty() => dialog.set_directory(dir),
+        Pick::Folder(dir) | Pick::Lisp(dir) | Pick::Pgp(dir) if !dir.is_empty() => dialog.set_directory(dir),
         _ => dialog,
     }
 }

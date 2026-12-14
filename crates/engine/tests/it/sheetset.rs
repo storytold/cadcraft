@@ -233,3 +233,80 @@ fn sheetset_respects_automation_roots() {
         assert!(s.execute("sheetset", &json!({ "action": "etransmit" })).is_err());
     });
 }
+
+#[test]
+fn sheetset_review_guards_validation_bounds_default_numbers_and_filtered_manifest() {
+    install_io();
+    let dir = temp_folder("review-guards");
+    let d1 = dir.join("a1.dxf");
+    let d2 = dir.join("secret/excluded.dxf");
+    write_titleblock_dxf(&d1, "01", "Included", "A");
+    write_titleblock_dxf(&d2, "02", "Excluded", "B");
+
+    // 1. Default sheet numbering does not collide after removing a middle sheet.
+    let mut s = Session::empty();
+    s.execute("sheetset", &json!({ "action": "new", "name": "Tower" })).unwrap();
+    s.execute("sheetset", &json!({ "action": "addSubset", "name": "KeepSub" })).unwrap();
+    s.execute("sheetset", &json!({ "action": "addSubset", "name": "DropSub" })).unwrap();
+    let subs = s.session_sheet_set_subset_ids();
+    let sh1 =
+        s.execute("sheetset", &json!({ "action": "addSheet", "drawingPath": d1.to_string_lossy(), "subsetId": subs.0 })).unwrap()["sheet"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let sh2 =
+        s.execute("sheetset", &json!({ "action": "addSheet", "drawingPath": d2.to_string_lossy(), "subsetId": subs.1 })).unwrap()["sheet"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    let sh3 =
+        s.execute("sheetset", &json!({ "action": "addSheet", "drawingPath": d1.to_string_lossy(), "subsetId": subs.0 })).unwrap()["sheet"]["id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    assert_eq!(s.sheet_set.as_ref().unwrap().data.sheets.iter().find(|x| x.id == sh3).unwrap().number, "03");
+
+    s.execute("sheetset", &json!({ "action": "removeSheet", "id": sh2 })).unwrap();
+    let sh4_num = s.execute("sheetset", &json!({ "action": "addSheet", "drawingPath": d2.to_string_lossy(), "subsetId": subs.1 })).unwrap()["sheet"]
+        ["number"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert_eq!(sh4_num, "04", "removed middle sheet must not cause next default number to collide with `03`");
+
+    // 2. Filtered `sheetIds` eTransmit omits excluded sheets and their unreferenced subsets from packaged `.cset`.
+    let zip_path = dir.join("filtered.zip");
+    s.execute("sheetset", &json!({ "action": "etransmit", "path": zip_path.to_string_lossy(), "sheetIds": [sh1] })).unwrap();
+    let zip_bytes = std::fs::read(&zip_path).unwrap();
+    let mut arch = craft_zip::Archive::open(&zip_bytes, craft_zip::Limits { max_entries: 500, max_total_bytes: 64 << 20 }).unwrap();
+    let pkg_cset_bytes = arch.read("Tower.cset", 4 << 20).unwrap().unwrap();
+    let pkg_cset: serde_json::Value = serde_json::from_slice(&pkg_cset_bytes).unwrap();
+    assert_eq!(pkg_cset["sheets"].as_array().unwrap().len(), 1);
+    assert_eq!(pkg_cset["sheets"][0]["drawingPath"], json!("a1.dxf"));
+    assert_eq!(pkg_cset["subsets"].as_array().unwrap().len(), 1);
+    assert_eq!(pkg_cset["subsets"][0]["name"], json!("KeepSub"));
+
+    // 3. `.cset` validation rejects oversized sheet text fields, paths, and custom properties.
+    let too_long_text = "x".repeat(600);
+    let too_long_path = "a".repeat(5000);
+    for bad_cset in [
+        json!({ "cadcraftSheetSet": 1, "name": "Bad", "sheets": [{ "id": "sh-1", "title": too_long_text, "drawingPath": "a.dxf" }] }),
+        json!({ "cadcraftSheetSet": 1, "name": "Bad", "sheets": [{ "id": "sh-1", "title": "A", "drawingPath": too_long_path }] }),
+        json!({ "cadcraftSheetSet": 1, "name": "Bad", "sheets": [{ "id": "sh-1", "title": "A", "drawingPath": "a.dxf", "properties": { "K": too_long_text } }] }),
+    ] {
+        let bad_path = dir.join("bad.cset");
+        std::fs::write(&bad_path, bad_cset.to_string()).unwrap();
+        assert!(s.execute("sheetset", &json!({ "action": "open", "path": bad_path.to_string_lossy() })).is_err());
+    }
+}
+
+trait SessionTestExt {
+    fn session_sheet_set_subset_ids(&self) -> (String, String);
+}
+
+impl SessionTestExt for Session {
+    fn session_sheet_set_subset_ids(&self) -> (String, String) {
+        let ss = self.sheet_set.as_ref().unwrap();
+        (ss.data.subsets[0].id.clone(), ss.data.subsets[1].id.clone())
+    }
+}

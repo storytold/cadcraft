@@ -23,6 +23,8 @@ pub const MAX_CUSTOM_PROPS: usize = 256;
 pub const MAX_CSET_FILE_BYTES: usize = 16 << 20;
 /// Maximum byte length of metadata/property text fields.
 pub const MAX_TEXT_LEN: usize = 512;
+/// Maximum byte length of drawing/root folder paths stored in a `.cset`.
+pub const MAX_PATH_LEN: usize = 4096;
 
 /// Hierarchical grouping node inside a [`SheetSet`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -127,6 +129,10 @@ impl SheetSet {
         if self.properties.len() > MAX_CUSTOM_PROPS {
             return Err(bad(cmd, format!("at most {MAX_CUSTOM_PROPS} custom properties allowed")));
         }
+        if self.root_folder.as_ref().is_some_and(|rf| rf.len() > MAX_PATH_LEN) {
+            return Err(bad(cmd, "sheet set `rootFolder` exceeds maximum path length"));
+        }
+        validate_props(cmd, "sheet set", &self.properties)?;
         let mut parent_by_id = std::collections::HashMap::with_capacity(self.subsets.len());
         for sub in &self.subsets {
             if !valid_id(&sub.id) || sub.name.trim().is_empty() || sub.name.len() > MAX_TEXT_LEN {
@@ -158,6 +164,17 @@ impl SheetSet {
             if sh.drawing_path.trim().is_empty() {
                 return Err(bad(cmd, format!("sheet `{}` has an empty `drawingPath`", sh.id)));
             }
+            if sh.drawing_path.len() > MAX_PATH_LEN {
+                return Err(bad(cmd, format!("sheet `{}` `drawingPath` exceeds maximum length", sh.id)));
+            }
+            if sh.title.len() > MAX_TEXT_LEN
+                || sh.number.len() > MAX_TEXT_LEN
+                || sh.description.len() > MAX_TEXT_LEN
+                || sh.revision.len() > MAX_TEXT_LEN
+                || sh.layout.as_ref().is_some_and(|l| l.len() > MAX_TEXT_LEN)
+            {
+                return Err(bad(cmd, format!("sheet `{}` metadata text exceeds {MAX_TEXT_LEN} bytes", sh.id)));
+            }
             if let Some(sid) = &sh.subset_id
                 && !parent_by_id.contains_key(sid.as_str())
             {
@@ -166,6 +183,7 @@ impl SheetSet {
             if sh.properties.len() > MAX_CUSTOM_PROPS {
                 return Err(bad(cmd, format!("sheet `{}` exceeds {MAX_CUSTOM_PROPS} custom properties", sh.id)));
             }
+            validate_props(cmd, &format!("sheet `{}`", sh.id), &sh.properties)?;
         }
         Ok(())
     }
@@ -181,6 +199,15 @@ impl SheetSet {
 
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id == id.trim() && id.len() <= MAX_TEXT_LEN
+}
+
+fn validate_props(cmd: &str, scope: &str, props: &BTreeMap<String, String>) -> Result<()> {
+    for (k, v) in props {
+        if k.trim().is_empty() || k.len() > MAX_TEXT_LEN || v.len() > MAX_TEXT_LEN {
+            return Err(bad(cmd, format!("{scope} custom property `{k}` must be non-empty and at most {MAX_TEXT_LEN} bytes")));
+        }
+    }
+    Ok(())
 }
 
 fn next_unique_id<'a>(prefix: &str, existing: impl Iterator<Item = &'a str>) -> String {

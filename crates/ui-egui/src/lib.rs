@@ -269,6 +269,8 @@ pub struct Services {
     /// Show a folder in the system's file manager, creating it first if needed. `None` where
     /// there is no file manager to open (the web).
     pub open_folder: Option<Box<dyn Fn(&str) -> Result<(), Box<dyn std::error::Error>>>>,
+    /// Pick a destination folder, starting in the given folder (empty for the default one).
+    pub pick_folder: Option<Box<dyn Fn(&str) -> Option<String>>>,
     /// The app binary's last step as the app leaves, run once at the end of its `on_exit`. On
     /// macOS every quit ends the process inside AppKit's terminate, after `on_exit`, so code
     /// after `eframe::run_native` never runs there (the Nightly session record is finished here).
@@ -284,6 +286,7 @@ pub type AtExitFn = Box<dyn FnOnce()>;
 pub enum Pick {
     Open,
     Save(String),
+    Folder(String),
     Lisp(String),
     Pgp(String),
 }
@@ -568,6 +571,7 @@ impl CadApp {
         let available = match pick {
             Pick::Open => self.services.pick_open.is_some(),
             Pick::Save(_) => self.services.pick_save.is_some(),
+            Pick::Folder(_) => self.services.pick_folder.is_some(),
             Pick::Lisp(_) => self.services.pick_lisp.is_some(),
             Pick::Pgp(_) => self.services.pick_pgp.is_some(),
         };
@@ -600,6 +604,7 @@ impl CadApp {
         let path = match &pick {
             Pick::Open => self.services.pick_open.as_ref().and_then(|f| f()),
             Pick::Save(name) => self.services.pick_save.as_ref().and_then(|f| f(name)),
+            Pick::Folder(dir) => self.services.pick_folder.as_ref().and_then(|f| f(dir)),
             Pick::Lisp(dir) => self.services.pick_lisp.as_ref().and_then(|f| f(dir)),
             Pick::Pgp(dir) => self.services.pick_pgp.as_ref().and_then(|f| f(Some(dir.as_str()).filter(|d| !d.is_empty()))),
         };

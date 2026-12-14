@@ -185,13 +185,37 @@ fn run_package(app: &mut CadApp) {
     }
 }
 
+pub(crate) fn sync_out_path_for_format(out_path: &mut String, format: &str) {
+    let trimmed = out_path.trim_end();
+    if format == "folder" {
+        if trimmed.len() >= 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".zip") {
+            let keep = trimmed.len() - 4;
+            *out_path = trimmed[..keep].to_string();
+        }
+    } else if format == "zip" && !trimmed.is_empty() && !trimmed.to_ascii_lowercase().ends_with(".zip") {
+        *out_path = format!("{trimmed}.zip");
+    }
+}
+
+fn folder_seed(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let pb = Path::new(trimmed);
+    if pb.is_dir() {
+        return trimmed.to_string();
+    }
+    pb.parent().filter(|p| !p.as_os_str().is_empty()).map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 /// Render the eTransmit dialog.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     if !on_its_drawing(app) || crate::framework::escape_pressed(ctx) {
         *open = false;
         return;
     }
-    let mut pick_save = false;
+    let mut pick_dest = false;
     let mut do_refresh = false;
     let mut do_package = false;
     let mut close_clicked = false;
@@ -214,7 +238,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 ui.label(crate::tl!("Output path:"));
                 ui.add(egui::TextEdit::singleline(&mut app.etransmitdlg.out_path).desired_width(360.0));
                 if ui.button(crate::tl!("Browse...")).clicked() {
-                    pick_save = true;
+                    pick_dest = true;
                 }
             });
             show_feedback(ui, app.etransmitdlg.error.as_deref(), app.etransmitdlg.notice.as_deref());
@@ -243,16 +267,25 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     if do_package {
         run_package(app);
     }
-    if pick_save {
-        let suggested = if app.etransmitdlg.out_path.trim().is_empty() { "transmittal.zip".into() } else { app.etransmitdlg.out_path.clone() };
+    if pick_dest {
+        let is_folder = app.etransmitdlg.format == "folder";
+        let pick = if is_folder {
+            Pick::Folder(folder_seed(&app.etransmitdlg.out_path))
+        } else {
+            let suggested = if app.etransmitdlg.out_path.trim().is_empty() { "transmittal.zip".into() } else { app.etransmitdlg.out_path.clone() };
+            Pick::Save(suggested)
+        };
         if app
-            .pick_then(Pick::Save(suggested), |app, path| {
+            .pick_then(pick, |app, path| {
                 app.etransmitdlg.out_path = path;
                 Ok(Value::Null)
             })
             .is_none()
         {
-            app.etransmitdlg.error = Some("File picker is not available in this environment.".into());
+            app.etransmitdlg.error = Some(
+                if is_folder { "Folder picker is not available in this environment." } else { "File picker is not available in this environment." }
+                    .into(),
+            );
             app.etransmitdlg.notice = None;
         }
     }
@@ -261,10 +294,14 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 fn show_options(ui: &mut egui::Ui, st: &mut State, do_refresh: &mut bool) {
     ui.horizontal(|ui| {
         ui.label(crate::tl!("Format:"));
+        let prev_format = st.format.clone();
         egui::ComboBox::from_id_salt("etx_format").selected_text(&st.format).show_ui(ui, |ui| {
             ui.selectable_value(&mut st.format, "zip".into(), "zip");
             ui.selectable_value(&mut st.format, "folder".into(), "folder");
         });
+        if prev_format != st.format {
+            sync_out_path_for_format(&mut st.out_path, &st.format);
+        }
         ui.label(crate::tl!("Path mode:"));
         let prev_mode = st.path_mode.clone();
         egui::ComboBox::from_id_salt("etx_path_mode").selected_text(&st.path_mode).show_ui(ui, |ui| {
@@ -399,6 +436,12 @@ mod tests {
         let mut out2 = ctx.run_ui(Default::default(), |ctx| dialog(&mut app, ctx, &mut open2));
         out2.textures_delta.clear();
         assert!(!open2);
+
+        let mut p = "plan-etransmit.zip".to_string();
+        sync_out_path_for_format(&mut p, "folder");
+        assert_eq!(p, "plan-etransmit");
+        sync_out_path_for_format(&mut p, "zip");
+        assert_eq!(p, "plan-etransmit.zip");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
