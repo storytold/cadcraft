@@ -120,6 +120,11 @@ impl Region {
         }
         for (l, d) in self.loops.iter_mut().zip(depth) {
             l.outer = d % 2 == 0;
+            // Keep the stored External (1) bit in step: the writer derives it
+            // from `outer`, so a stale bit would report a flag change on save.
+            if let Some(f) = &mut l.boundary_flags {
+                *f = (*f & !1) | i64::from(l.outer);
+            }
         }
         true
     }

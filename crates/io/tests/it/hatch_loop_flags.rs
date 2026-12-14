@@ -139,8 +139,9 @@ fn reclassified_loops_write_current_external_bit() {
             hatch.loops = region.loops;
             assert!(!hatch.loops[1].outer);
             // As read, a loop's stored flags are canonical (see
-            // `loops_are_read_with_the_flags_the_writer_writes`); renesting keeps them.
-            assert_eq!(hatch.loops[1].boundary_flags, Some(2 | (imported & 1) | (imported & (8 | 16))));
+            // `loops_are_read_with_the_flags_the_writer_writes`); renesting
+            // re-syncs the External bit to the loop's new classification.
+            assert_eq!(hatch.loops[1].boundary_flags, Some(2 | (imported & (8 | 16))));
         });
         let written = flags_written(&drawing)[1];
         assert_eq!(written & 1, 0);

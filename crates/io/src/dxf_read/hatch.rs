@@ -79,8 +79,8 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         let sources = boundary_sources(tags, &mut i);
         // Stored as the writer writes it: Polyline (2) set (the vertices above are a polyline
         // whether the path was an edge path or not) and Derived (4) kept only when the hatch
-        // brought its pixel size (group 47) with it — without one AutoCAD refuses the bit,
-        // and the writer clears it too (#3664, #3972). Textbox (8) and Outermost (16) are
+        // brought its pixel size (group 47) with it — without one AutoCAD rejects the bit
+        // (observed, #3664), and the writer clears it too (#3972). Textbox (8) and Outermost (16) are
         // the file's, External (1) is the loop's `outer`.
         let stored = 2 | (flags & 1) | (flags & (8 | 16)) | if has_pixel { flags & 4 } else { 0 };
         loops.push(HatchLoop { vertices: verts, outer, boundary_flags: Some(stored), sources });
@@ -90,7 +90,7 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         curves.cut = curves.cut.saturating_add(1);
     }
     let solid = solid || pattern.eq_ignore_ascii_case("SOLID");
-    // A solid fill writes no angle or scale (AutoCAD refuses them there), so defaults are
+    // A solid fill writes no angle or scale (AutoCAD rejects them there), so defaults are
     // held here rather than the file's values flipping to them on the first save.
     let (scale, angle) = if solid { (1.0, 0.0) } else { (t.fd(41, 1.0), t.fd(52, 0.0).to_radians()) };
     // Keep the file's definition lines even for a name the library knows: the library's versions
