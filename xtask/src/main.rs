@@ -23,10 +23,11 @@ commands:
   test            cargo nextest run (cargo test without nextest) plus the doctests
   i18n            print the strings each interface language shows in English (never fails)
   ci              fmt --check, clippy -D warnings, test, i18n, assets, layers, wasm (stops at first failure)
-  corpus [DIR] [--out DIR] [--keep-saved] [--same-format]
+  corpus [DIR] [--out DIR] [--keep-saved] [--same-format] [--baseline FILE [--update-baseline | --baseline-exact]]
                   open -> save -> reopen every DXF/DWG of a real-file corpus (DIR, default
                   $CADCRAFT_CORPUS_DIR or ../cadcraft-corpus) and write report.md + report.json
-                  (default DIR/report); runs `cadcraft-cli roundtrip` in release mode
+                  (default DIR/report); runs `cadcraft-cli roundtrip` in release mode. With --baseline FILE it
+                  fails when a file does worse than the baseline says (--update-baseline rewrites it)
   stats [--exact] count tests and lines per crate (--exact: ask the test harness via `-- --list`)
   parity          recompute the AutoCAD menu-breadth checklist in docs/parity-checklist.md
   ico <out.ico> <in.png>...
@@ -242,6 +243,14 @@ fn cmd_corpus(args: &[&str]) -> Result<(), String> {
             "--out" => {
                 let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
                 pass.extend([a.to_string(), here.join(v).display().to_string()]);
+            }
+            "--baseline" => {
+                let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;
+                pass.extend([a.to_string(), here.join(v).display().to_string()]);
+            }
+            s if s.starts_with("--baseline=") => {
+                let v = s.trim_start_matches("--baseline=");
+                pass.extend(["--baseline".to_string(), here.join(v).display().to_string()]);
             }
             "--tolerance" => {
                 let v = it.next().ok_or_else(|| format!("{a} needs a value"))?;

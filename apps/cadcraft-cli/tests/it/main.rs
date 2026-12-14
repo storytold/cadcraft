@@ -9,6 +9,7 @@ mod lisp_script;
 mod ltype_dwg_note;
 mod mcp_connect;
 mod pdf_import;
+mod roundtrip_baseline;
 mod skipped_records;
 mod undrawn_entities;
 mod usage;

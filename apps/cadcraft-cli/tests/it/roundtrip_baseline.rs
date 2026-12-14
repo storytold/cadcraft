@@ -1,0 +1,120 @@
+//! `roundtrip --baseline`: a corpus run is checked against what each file may lose, add or change.
+
+use std::path::{Path, PathBuf};
+
+struct Run {
+    code: i32,
+    stdout: String,
+    stderr: String,
+}
+
+fn invoke(args: &[&str]) -> Run {
+    // The files here are the test's own; no worker process is needed for DWG.
+    cadcraft_io::dwg_worker::allow_in_process();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = cadcraft_cli::run(args, &mut out, &mut err);
+    Run { code, stdout: String::from_utf8_lossy(&out).into_owned(), stderr: String::from_utf8_lossy(&err).into_owned() }
+}
+
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(tag: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!("cc-cli-baseline-{tag}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("corpus")).expect("create scratch dir");
+        Scratch(dir)
+    }
+    fn path(&self, rel: &str) -> String {
+        self.0.join(rel).to_string_lossy().into_owned()
+    }
+    fn sample(&self, name: &str, to: &str) {
+        let r = invoke(&["sample", name, &self.path(to)]);
+        assert_eq!(r.code, 0, "{}", r.stderr);
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn exists(p: &str) -> bool {
+    Path::new(p).is_file()
+}
+
+#[test]
+fn a_baseline_is_written_then_checked_and_a_regression_fails() {
+    let s = Scratch::new("flow");
+    s.sample("bracket", "corpus/bracket.dxf");
+    s.sample("floorplan", "corpus/floorplan.dxf");
+    let (dir, base, out) = (s.path("corpus"), s.path("base.json"), s.path("report"));
+
+    // Without a baseline file the run says how to make one, and fails.
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base]);
+    assert_eq!(r.code, 1, "{}", r.stderr);
+    assert!(r.stderr.contains("--update-baseline"), "{}", r.stderr);
+
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base, "--update-baseline"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(exists(&base), "{}", r.stdout);
+
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stdout.contains("matches"), "{}", r.stdout);
+
+    // A file the baseline doesn't know, and one it knows that the corpus lost, both fail.
+    s.sample("bracket", "corpus/another.dxf");
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("another.dxf: not in the baseline"), "{}", r.stderr);
+    std::fs::remove_file(s.path("corpus/another.dxf")).expect("remove");
+    std::fs::remove_file(s.path("corpus/floorplan.dxf")).expect("remove");
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("floorplan.dxf: in the baseline but not in the corpus"), "{}", r.stderr);
+}
+
+#[test]
+fn a_better_run_says_so_and_fails_only_when_exact() {
+    let s = Scratch::new("better");
+    s.sample("bracket", "corpus/bracket.dxf");
+    let (dir, base, out) = (s.path("corpus"), s.path("base.json"), s.path("report"));
+    assert_eq!(invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base, "--update-baseline"]).code, 0);
+    // A baseline that allows more than the run has: 4 geometry items lost in one route.
+    let mut v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(&base).expect("read baseline")).expect("baseline is JSON");
+    v["files"]["bracket.dxf"]["routes"]["dxf → dxf"]["totals"]["geometry"] = serde_json::json!([4, 0, 0]);
+    std::fs::write(&base, serde_json::to_string_pretty(&v).expect("serialise")).expect("write baseline");
+
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(r.stdout.contains("better than the baseline: bracket.dxf (dxf → dxf): geometry lost 4 → 0"), "{}", r.stdout);
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base, "--baseline-exact"]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("update the baseline"), "{}", r.stderr);
+}
+
+#[test]
+fn baseline_flags_are_checked() {
+    let s = Scratch::new("flags");
+    s.sample("bracket", "corpus/bracket.dxf");
+    let (dir, file, base) = (s.path("corpus"), s.path("corpus/bracket.dxf"), s.path("base.json"));
+    // The baseline lists a whole folder: a file, a partial run and other tolerances can't match it.
+    let r = invoke(&["roundtrip", &file, "--baseline", &base]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("checks a folder"), "{}", r.stderr);
+    for extra in ["--same-format", "--no-census"] {
+        let r = invoke(&["roundtrip", &dir, "--baseline", &base, extra]);
+        assert_eq!(r.code, 2, "{extra}: {}", r.stdout);
+    }
+    assert_eq!(invoke(&["roundtrip", &dir, "--baseline", &base, "--tolerance", "0.1"]).code, 2);
+    assert_eq!(invoke(&["roundtrip", &dir, "--update-baseline"]).code, 2, "--update-baseline needs --baseline");
+    assert_eq!(invoke(&["roundtrip", &dir, "--baseline-exact"]).code, 2, "--baseline-exact needs --baseline");
+    assert_eq!(invoke(&["roundtrip", &dir, "--baseline", &base, "--update-baseline", "--baseline-exact"]).code, 2);
+    // A baseline that is not one is read as an error, not as an empty baseline.
+    std::fs::write(&base, "{\"version\": 9, \"files\": {}}").expect("write");
+    let r = invoke(&["roundtrip", &dir, "--out", &s.path("report"), "--baseline", &base]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("version 9"), "{}", r.stderr);
+}
