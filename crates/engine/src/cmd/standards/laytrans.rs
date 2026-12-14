@@ -142,7 +142,13 @@ pub(super) fn run_laytrans(s: &mut Session, p: &Value) -> Result<Value> {
             validate_layer_pair(cmd, &src, &dst)?;
             let src_trim = src.trim().to_string();
             let dst_trim = dst.trim().to_string();
-            merged.insert(src_trim.to_ascii_lowercase(), (src_trim, dst_trim));
+            let key = src_trim.to_ascii_lowercase();
+            if let Some((_, prev_dst)) = merged.get(&key)
+                && !prev_dst.eq_ignore_ascii_case(&dst_trim)
+            {
+                return Err(bad(cmd, format!("conflicting mapping for `{src_trim}` in mapping file (`{prev_dst}` vs `{dst_trim}`)")));
+            }
+            merged.entry(key).or_insert((src_trim, dst_trim));
         }
     }
     if opts.map_same_names {
@@ -272,11 +278,15 @@ fn translate_viewports_and_proxies(d: &mut Drawing, canonical_map: &BTreeMap<Str
                             *l = dst.clone();
                         }
                     }
+                    let mut seen_frozen = HashSet::new();
+                    v.frozen_layers.retain(|l| seen_frozen.insert(l.to_ascii_lowercase()));
                     for (l, _) in &mut v.layer_colors {
                         if let Some(dst) = canonical_map.get(&l.to_ascii_lowercase()) {
                             *l = dst.clone();
                         }
                     }
+                    let mut seen_colors = HashSet::new();
+                    v.layer_colors.retain(|(l, _)| seen_colors.insert(l.to_ascii_lowercase()));
                 }
             });
         }
@@ -398,7 +408,7 @@ fn translate_store(store: &mut EntityStore, canonical_map: &BTreeMap<String, Str
     }
 }
 
-fn clear_attrib_overrides(props: &mut cadcraft_doc::AttribProps) -> bool {
+pub(super) fn clear_attrib_overrides(props: &mut cadcraft_doc::AttribProps) -> bool {
     let mut reset = false;
     if props.color.is_some_and(|c| c != Color::ByLayer) {
         props.color = Some(Color::ByLayer);

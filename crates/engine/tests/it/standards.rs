@@ -6,7 +6,10 @@ use std::sync::Arc;
 
 use cadcraft_color::Color;
 use cadcraft_doc::geom::Vec3;
-use cadcraft_doc::{Block, DashElement, DimStyle, Drawing, Entity, EntityKind, Layer, Line, Linetype, Lineweight, TextStyle, Viewport};
+use cadcraft_doc::{
+    Attrib, AttribModes, AttribProps, Block, DashElement, DimStyle, Drawing, Entity, EntityKind, HAlign, Insert, Layer, Line, Linetype, Lineweight,
+    Text, TextStyle, VAlign, Viewport,
+};
 use cadcraft_engine::Session;
 use cadcraft_engine::file_access::{AutomationRoots, confine};
 use serde_json::json;
@@ -405,4 +408,120 @@ fn laytrans_single_pass_chaining_and_skipped_block_purge_safety() {
     };
     assert_eq!(vp.frozen_layers, vec!["B".to_string(), "C".to_string()]);
     assert!(d.layer("BLK_ONLY").is_some(), "still-referenced layer in skipped block must not be purged");
+}
+
+#[test]
+fn laytrans_rejects_conflicting_mapping_file_and_dedups_viewport_lists() {
+    init_io();
+    let dir = temp_folder("laytrans-dedup");
+    let conflict_path = dir.join("conflict.layers.json");
+    std::fs::write(&conflict_path, r#"{"cadcraftLayerMapping":1,"mappings":{"OLD":"A-WALL","old":"A-DOOR"}}"#).unwrap();
+
+    let mut s = Session::new();
+    let r = s.execute("laytrans", &json!({ "mappingFile": conflict_path.to_str().unwrap() }));
+    assert!(r.is_err(), "conflicting case-insensitive keys in mappingFile must fail");
+
+    {
+        let d = s.doc_mut().unwrap();
+        d.layers.push(Layer::new("A"));
+        d.layers.push(Layer::new("B"));
+        let vh = d.new_handle();
+        let vp = Viewport {
+            center: Vec3::ZERO,
+            width: 10.0,
+            height: 10.0,
+            view_center: cadcraft_doc::geom::Vec2::ZERO,
+            view_height: 10.0,
+            id: 2,
+            locked: false,
+            frozen_layers: vec!["A".into(), "B".into()],
+            layer_colors: vec![("A".into(), Color::Index(1)), ("B".into(), Color::Index(3))],
+            clip: None,
+            on: true,
+            ucs: None,
+            ucs_per_viewport: false,
+            extra: Vec::new(),
+            twist: 0.0,
+        };
+        let layout = d.layouts.iter_mut().next().unwrap();
+        layout.entities.push(Entity::new(vh, EntityKind::Viewport(vp)));
+    }
+    s.execute("laytrans", &json!({ "map": { "A": "C", "B": "C" } })).unwrap();
+    let d = s.doc().unwrap();
+    let vp = match &d.layouts.iter().next().unwrap().entities.iter().next().unwrap().kind {
+        EntityKind::Viewport(v) => v,
+        _ => panic!("expected viewport"),
+    };
+    assert_eq!(vp.frozen_layers, vec!["C".to_string()]);
+    assert_eq!(vp.layer_colors, vec![("C".to_string(), Color::Index(1))]);
+}
+
+#[test]
+fn checkstandards_audits_and_fixes_insert_attrib_overrides_and_layer_handles() {
+    init_io();
+    let dir = temp_folder("audit-attrib-overrides");
+    let mut std_doc = Drawing::new_metric();
+    std_doc.layers.push(Layer::new("0"));
+    let dws_path = dir.join("std.dws");
+    write_drawing(&dws_path, &std_doc);
+
+    let mut s = Session::new();
+    let ins_hex = {
+        let d = s.doc_mut().unwrap();
+        d.layers.push(Layer::new("ATTR_LAYER"));
+        d.blocks.insert("TAG_BLK".into(), Arc::new(Block::new("TAG_BLK")));
+        let ih = d.new_handle();
+        let hex = ih.hex();
+        let mut ins = Insert { block: "TAG_BLK".into(), ..Insert::default() };
+        ins.attribs.push(Attrib {
+            tag: "ROOM".into(),
+            text: Text {
+                insert: Vec3::ZERO,
+                align_pt: None,
+                height: 2.5,
+                value: "101".into(),
+                rotation: 0.0,
+                width_factor: 1.0,
+                oblique: 0.0,
+                style: "Standard".into(),
+                halign: HAlign::Left,
+                valign: VAlign::Baseline,
+                backwards: false,
+                upside_down: false,
+            },
+            invisible: false,
+            constant: false,
+            prompt: String::new(),
+            props: AttribProps {
+                layer: Some("ATTR_LAYER".into()),
+                color: Some(Color::Index(1)),
+                linetype: Some("DASHED".into()),
+                lineweight: Some(Lineweight::Mm100(50)),
+            },
+            multiline: None,
+            modes: AttribModes::default(),
+        });
+        let mut e = Entity::new(ih, EntityKind::Insert(ins));
+        e.common.layer = "0".into();
+        d.model.push(e);
+        hex
+    };
+
+    let report = s.execute("checkstandards", &json!({ "standards": [dws_path.to_str().unwrap()], "checkByLayer": true, "fix": false })).unwrap();
+    let violations = report["violations"].as_array().unwrap();
+    assert!(
+        violations
+            .iter()
+            .any(|v| v["kind"] == "nonStandardName" && v["name"] == "ATTR_LAYER" && v["handles"].as_array().unwrap().iter().any(|h| h == &ins_hex)),
+        "attrib-only layer must include insert handle: {report}"
+    );
+    assert!(
+        violations.iter().any(|v| v["kind"] == "entityOverride" && v["handles"] == json!([ins_hex])),
+        "attrib overrides must be flagged: {report}"
+    );
+
+    s.execute("checkstandards", &json!({ "standards": [dws_path.to_str().unwrap()], "checkByLayer": true, "fix": true })).unwrap();
+    let after = s.execute("checkstandards", &json!({ "standards": [dws_path.to_str().unwrap()], "checkByLayer": true, "fix": false })).unwrap();
+    let overrides_left = after["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "entityOverride").count();
+    assert_eq!(overrides_left, 0, "all attrib overrides must be cleared: {after}");
 }

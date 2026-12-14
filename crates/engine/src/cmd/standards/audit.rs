@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_color::Color;
-use cadcraft_doc::{Block, DimStyle, Drawing, Entity, EntityStore, Layer, Linetype, Lineweight, TextStyle, Transparency};
+use cadcraft_doc::{Block, DimStyle, Drawing, Entity, EntityKind, EntityStore, Layer, Linetype, Lineweight, TextStyle, Transparency};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -294,11 +294,22 @@ fn audit_layers(d: &Drawing, tables: &StandardTables, check_non_standard: bool, 
 
 fn index_handles_by_layer(d: &Drawing) -> HashMap<String, Vec<String>> {
     let mut map: HashMap<String, Vec<String>> = HashMap::new();
+    let mut record = |layer_lower: String, hex: &str| {
+        let entry = map.entry(layer_lower).or_default();
+        if entry.len() < MAX_OFFENDER_HANDLES && !entry.iter().any(|h| h == hex) {
+            entry.push(hex.to_string());
+        }
+    };
     let mut scan = |store: &EntityStore| {
         for e in store.iter() {
-            let entry = map.entry(e.common.layer.to_ascii_lowercase()).or_default();
-            if entry.len() < MAX_OFFENDER_HANDLES {
-                entry.push(e.handle.hex());
+            let hex = e.handle.hex();
+            record(e.common.layer.to_ascii_lowercase(), &hex);
+            if let EntityKind::Insert(ins) = &e.kind {
+                for attr in &ins.attribs {
+                    if let Some(ref l) = attr.props.layer {
+                        record(l.to_ascii_lowercase(), &hex);
+                    }
+                }
             }
         }
     };
@@ -584,6 +595,25 @@ fn entity_override_diffs(e: &Entity) -> Vec<FieldDiff> {
     if !e.common.plot_style.eq_ignore_ascii_case("ByLayer") {
         diffs.push(FieldDiff { field: "plotStyle".into(), actual: e.common.plot_style.clone(), expected: "ByLayer".into() });
     }
+    if let EntityKind::Insert(ins) = &e.kind {
+        for attr in &ins.attribs {
+            if let Some(c) = attr.props.color
+                && c != Color::ByLayer
+            {
+                diffs.push(FieldDiff { field: format!("attrib:{}.color", attr.tag), actual: c.name(), expected: "ByLayer".into() });
+            }
+            if let Some(ref lt) = attr.props.linetype
+                && !lt.eq_ignore_ascii_case("ByLayer")
+            {
+                diffs.push(FieldDiff { field: format!("attrib:{}.linetype", attr.tag), actual: lt.clone(), expected: "ByLayer".into() });
+            }
+            if let Some(lw) = attr.props.lineweight
+                && lw != Lineweight::ByLayer
+            {
+                diffs.push(FieldDiff { field: format!("attrib:{}.lineweight", attr.tag), actual: lw.name(), expected: "ByLayer".into() });
+            }
+        }
+    }
     diffs
 }
 
@@ -692,7 +722,14 @@ fn reset_entity_overrides(d: &mut Drawing, targets: &HashSet<String>) -> Vec<Str
     let mut clear_store = |store: &mut EntityStore| {
         let hs: Vec<_> = store.iter().filter(|e| targets.contains(&format!("override:{}", e.handle.hex()))).map(|e| e.handle).collect();
         for h in hs {
-            if store.modify(h, set_common_bylayer) {
+            if store.modify(h, |e| {
+                set_common_bylayer(e);
+                if let EntityKind::Insert(ins) = &mut e.kind {
+                    for attr in &mut ins.attribs {
+                        super::laytrans::clear_attrib_overrides(&mut attr.props);
+                    }
+                }
+            }) {
                 fixed.push(format!("override:{}", h.hex()));
             }
         }
