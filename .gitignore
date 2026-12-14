@@ -17,3 +17,6 @@
 /craft-i18n
 /craft-fonts
 __pycache__/
+
+# crates/io/corpus/run.sh output
+/corpus-report/

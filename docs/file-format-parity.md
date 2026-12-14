@@ -1,6 +1,6 @@
  # File-format parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-14 · **Change:** minor (the corpus baseline: what it records and how to run and update it; previously minor: re-audit against main 9a1c0919: PDFIMPORT (#3419), SHX fonts (#1944), dynamic block reference actions (#3424), proxy graphics, the DIMENSION rows merged into one, raster pyramid, crate locations, io test count; percentages and hours not re-scored; previously: re-audit against main 7cee28580: justification, ATTDEF and CLASS rows; file-test count; previously: an entity's xdata is readable and editable through `entities`, `properties.set` and AutoLISP's `-3` group; previously: R2000 DXF CLASS records without instance counts, so AutoCAD LT 2026 opens them; previously: attribute value edits refresh exported baselines; previously: LAYOUT SAveas writes a layout as a DWT template; previously: re-audit against main 41d9b5e95: acadrust 0.6.5, ACIS data, dynamic block, SCRIPT and SHX rows, io test count; previously: DIMASSOC objects for angular, diametric and radial dimensions) · **Target:** Autodesk AutoCAD 2027
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-14 · **Change:** minor (the corpus baseline and its CI job: what it records, how to run and update it, how to move the pin; previously minor: re-audit against main 9a1c0919: PDFIMPORT (#3419), SHX fonts (#1944), dynamic block reference actions (#3424), proxy graphics, the DIMENSION rows merged into one, raster pyramid, crate locations, io test count; percentages and hours not re-scored; previously: re-audit against main 7cee28580: justification, ATTDEF and CLASS rows; file-test count; previously: an entity's xdata is readable and editable through `entities`, `properties.set` and AutoLISP's `-3` group; previously: R2000 DXF CLASS records without instance counts, so AutoCAD LT 2026 opens them; previously: attribute value edits refresh exported baselines; previously: LAYOUT SAveas writes a layout as a DWT template; previously: re-audit against main 41d9b5e95: acadrust 0.6.5, ACIS data, dynamic block, SCRIPT and SHX rows, io test count; previously: DIMASSOC objects for angular, diametric and radial dimensions) · **Target:** Autodesk AutoCAD 2027
 
 Every format AutoCAD 2027 reads or writes, with CADCraft's support, fidelity and tests. Work
 items are in [gaps.md](gaps.md#file-formats); the weighted score feeds
@@ -180,6 +180,19 @@ cargo xtask corpus ../cadcraft-corpus --baseline crates/io/corpus/baseline.json 
   what the file loses in the diff. Accepting a loss is a visible change to the file.
 - A baseline run needs the whole folder, both routes and the file census, so `--baseline` refuses a
   single file, `--same-format`, `--no-census` and `--tolerance`.
+
+CI (`.github/workflows/corpus.yml`) runs the check on pull requests and pushes that touch the DXF/DWG
+code, `Cargo.lock`, `cadcraft-cli`, `xtask` or the baseline. It is informational: not a required check.
+`crates/io/corpus/fetch.sh` fetches `storytold/cadcraft-corpus` at the commit in `crates/io/corpus/pin`
+(a full 40-digit hash; nothing else is accepted), checks every drawing against the corpus's own
+`SHA256SUMS` and runs nothing from it; `crates/io/corpus/run.sh` runs the harness against the baseline and puts
+the report in the job summary (a failing run uploads no artifact) and, when it passes, in the
+`corpus-report` artifact.
+
+To **move the pin** (the corpus gained or changed files): merge the corpus change in
+`storytold/cadcraft-corpus` first, put its commit on that repository's `main` in `crates/io/corpus/pin` (GitHub serves a commit of a fork of the corpus under the same hash, so a reviewer checks the pin is on `main`), run
+`cargo xtask corpus <your checkout at that commit> --baseline crates/io/corpus/baseline.json --update-baseline`
+and commit both with the diff of the baseline in view: it shows what the new files lose.
 
 ## Revision history
 
