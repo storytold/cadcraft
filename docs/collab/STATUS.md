@@ -1206,7 +1206,8 @@
    `workflow` scope остаётся только для ребейза #3935. Каскад `RENAME` —
    PR #4091 (`ce34cd1c`) ждёт review.
 5. Дрейф `main`: `47d9d01f` сведён (§5.16), `3a0d1da2` — §5.20, `8273ef22` —
-   §5.21; полный rebase возможен (deploy key), но не обязателен, пока
+   §5.21, `9d98dc75` — §5.49 (merge-коммитами, пин/`Cargo.lock`/`.github`
+   не тронуты); полный rebase возможен (deploy key), но не обязателен, пока
    `merge-tree` даёт 0 конфликтов; `MERGEABLE` проверяется после каждого пуша.
 6. CodeRabbit: новые треды закрывать проверкой по коду, правкой с тестом,
    ответом и `resolve`.
@@ -1341,3 +1342,25 @@
   отдельный upstream-PR для loss_on_save не нужен — патч вошёл в #3937.
 - Пункт `cadcraft-loss-on-save-truth-20261213` закрыт; #4091/#3935 не
   трогались.
+
+## 5.49 — 2026-12-14 — дрейф `main` `9d98dc75` сведён merge-коммитами
+
+- `origin/main` уехал `8273ef22` → `5953b111` → `9d98dc75` за проход:
+  open-cancel тест `f0533c36`, DXF group pairs `8e0b71c6` (#4039), ATTEDIT
+  locked layers `9a26e9a1` (#4000), spline endpoints `0b538efb` (#4022),
+  merges #4099/#4104/#4108. Diff `8273ef22..9d98dc75` — 12 файлов, +238/−40
+  (`engine/audit.rs` + `audit_read_notes.rs`, `attedit.rs` + `attedit_prompts.rs`,
+  `geom/spline.rs` + tests, `io/dxf_read*.rs` + `skipped_records.rs`,
+  `render/tests.rs`, `ui-egui/opening.rs`, `engine/tests/it/main.rs`).
+- `git merge-tree --write-tree` на каждом шаге — rc=0; конфликтов не было.
+  Merge-коммит `182e865e` (родители `b0b8d5b6`, `5953b111`; 10 файлов,
+  +175/−30) и `e251b37b` (родители `182e865e`, `9d98dc75`; 2 файла, +63/−10 —
+  `attedit.rs` и `attedit_prompts.rs`). В диффах merge'ей нет `.github`,
+  `Cargo.lock`, `Cargo.toml` и пинов: пин `83724dbd` не тронут.
+- Гейт `agents` (env §5.44): `cargo xtask ci` на `182e865e` — 8/8 (fmt,
+  clippy, test, collab, i18n, assets, layers, wasm), nextest 6806 passed,
+  24 skipped, 0 failed; на `e251b37b` — 8/8, nextest 6809 passed (три новых
+  теста ATTEDIT), 24 skipped, 0 failed.
+- Truth `collab/integration` и `feat/collab-adapter-cadcraft` — на docs-голове
+  поверх `e251b37b`, запушены в форк (`b0b8d5b6..`); #3937 переведён на неё,
+  `MERGEABLE`; `behind origin/main` — 0.
