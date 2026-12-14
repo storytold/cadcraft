@@ -130,6 +130,7 @@ fn hatch(pattern: &str, gradient: Option<Gradient>) -> Hatch {
         origin: Vec2::new(1.0, 2.0),
         background: Some(Color::Index(2)),
         pattern_lines: Vec::new(),
+        pixel_size: None,
     }
 }
 
