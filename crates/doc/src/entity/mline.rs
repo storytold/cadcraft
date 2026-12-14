@@ -408,42 +408,20 @@ impl MLine {
                     g.fill = vec![poly];
                 }
             } else {
-                // A break takes the fill out with it, so the fill is built from the parts of the
-                // two outer elements that are left. Both elements run from the same vertex, so a
-                // position is filled while each of them still has material there.
-                let cuts = |k: usize, e: usize| -> Vec<(f64, f64)> {
-                    self.vertices.get(k).map(|v| v.cuts.iter().filter(|c| c.element == e).map(|c| (c.start, c.end)).collect()).unwrap_or_default()
-                };
-                let present = |len: f64, cuts: Vec<(f64, f64)>| -> Vec<(f64, f64)> {
-                    // A side collapsed to a point (a sharp bend) is all material: its whole
-                    // fraction range. Its two ends coincide, so the quad there is a triangle.
-                    if len <= 1e-12 {
-                        return vec![(0.0, 1.0)];
-                    }
-                    pieces(len, cuts.into_iter()).into_iter().map(|(s, t)| (s / len, t / len)).collect()
-                };
-                let lerp = |a: Vec2, b: Vec2, u: f64| a + (b - a) * u;
+                // A break takes the fill out with it: project each outer element's cuts onto the
+                // segment axis and clip the band polygon to the intervals that remain.
                 let mut fill = Vec::new();
                 for k in 0..nseg {
-                    let (ta, tb) = (at(k, off(top)), at(k + 1, off(top)));
-                    let (ba, bb) = (at(k, off(bottom)), at(k + 1, off(bottom)));
-                    let (lt, lb) = (ta.dist(tb), ba.dist(bb));
-                    // Both sides collapsed: no band to fill. One side collapsed still fills a
-                    // triangle.
-                    if lt <= 1e-12 && lb <= 1e-12 {
-                        continue;
-                    }
-                    for &(ts, te) in &present(lt, cuts(k, top)) {
-                        for &(bs, be) in &present(lb, cuts(k, bottom)) {
-                            // The fractions are of each side's own length, so an interval this
-                            // narrow is empty only when it is reversed or zero.
-                            let (u0, u1) = (ts.max(bs), te.min(be));
-                            if u1 <= u0 {
-                                continue;
-                            }
-                            fill.push(vec![lerp(ta, tb, u0), lerp(ta, tb, u1), lerp(ba, bb, u1), lerp(ba, bb, u0)]);
-                        }
-                    }
+                    let seg_origin = pts.get(k % n).copied().unwrap_or_default();
+                    let seg_end = pts.get((k + 1) % n).copied().unwrap_or_default();
+                    let cuts = self.vertices.get(k).map(|v| v.cuts.as_slice()).unwrap_or(&[]);
+                    cut_fill_segment(
+                        cuts,
+                        (top, at(k, off(top)), at(k + 1, off(top))),
+                        (bottom, at(k, off(bottom)), at(k + 1, off(bottom))),
+                        (seg_origin, seg_end),
+                        &mut fill,
+                    );
                 }
                 g.fill = fill;
             }
@@ -473,6 +451,105 @@ fn pieces(len: f64, gaps: impl Iterator<Item = (f64, f64)>) -> Vec<(f64, f64)> {
     }
     if len > from + 1e-12 {
         out.push((from, len));
+    }
+    out
+}
+
+/// Clips one multiline segment's fill polygon against cuts projected onto its segment axis.
+fn cut_fill_segment(cuts: &[MLineCut], top: (usize, Vec2, Vec2), bottom: (usize, Vec2, Vec2), seg_pts: (Vec2, Vec2), out: &mut Vec<Vec<Vec2>>) {
+    let ((top_e, ta, tb), (bot_e, ba, bb)) = (top, bottom);
+    let (lt, lb) = (ta.dist(tb), ba.dist(bb));
+    if lt <= 1e-12 && lb <= 1e-12 {
+        return;
+    }
+    let quad = if lt <= 1e-12 {
+        vec![ta, bb, ba]
+    } else if lb <= 1e-12 {
+        vec![ta, tb, ba]
+    } else {
+        vec![ta, tb, bb, ba]
+    };
+    let mut seg_dir = (seg_pts.1 - seg_pts.0).normalized();
+    if seg_dir == Vec2::ZERO {
+        seg_dir = (tb - ta).normalized();
+    }
+    if seg_dir == Vec2::ZERO {
+        seg_dir = (bb - ba).normalized();
+    }
+    if seg_dir == Vec2::ZERO {
+        return;
+    }
+    let proj = |q: Vec2| (q - seg_pts.0).dot(seg_dir);
+    let (mut x_min, mut x_max) = (f64::INFINITY, f64::NEG_INFINITY);
+    for &v in &quad {
+        let x = proj(v);
+        x_min = x_min.min(x);
+        x_max = x_max.max(x);
+    }
+    if x_max <= x_min + 1e-12 {
+        return;
+    }
+    let mut gaps = Vec::new();
+    for (e, a, b, len) in [(top_e, ta, tb, lt), (bot_e, ba, bb, lb)] {
+        if len <= 1e-12 {
+            continue;
+        }
+        let dir = (b - a) / len;
+        for c in cuts.iter().filter(|c| c.element == e && c.start.is_finite() && c.end.is_finite()) {
+            let (s, t) = (c.start.min(c.end).max(0.0), c.start.max(c.end).min(len));
+            if t <= s {
+                continue;
+            }
+            let (xs, xt) = (proj(a + dir * s), proj(a + dir * t));
+            let (lo, hi) = (xs.min(xt).max(x_min), xs.max(xt).min(x_max));
+            if hi > lo + 1e-12 {
+                gaps.push((lo, hi));
+            }
+        }
+    }
+    if gaps.is_empty() {
+        out.push(quad);
+        return;
+    }
+    gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut push_slab = |u0: f64, u1: f64| {
+        let p = clip_half_plane(&quad, |q| proj(q) - u0);
+        let p = clip_half_plane(&p, |q| u1 - proj(q));
+        if p.len() >= 3 {
+            out.push(p);
+        }
+    };
+    let mut from = x_min;
+    for (a, b) in gaps {
+        if a > from + 1e-12 {
+            push_slab(from, a);
+        }
+        from = from.max(b);
+    }
+    if x_max > from + 1e-12 {
+        push_slab(from, x_max);
+    }
+}
+
+/// Clips a polygon to the half-plane `keep(p) >= 0.0`.
+fn clip_half_plane(poly: &[Vec2], keep: impl Fn(Vec2) -> f64) -> Vec<Vec2> {
+    if poly.is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::with_capacity(poly.len() + 1);
+    let n = poly.len();
+    for i in 0..n {
+        let (Some(&a), Some(&b)) = (poly.get(i), poly.get((i + 1) % n)) else { continue };
+        let (ka, kb) = (keep(a), keep(b));
+        if ka >= 0.0 {
+            out.push(a);
+        }
+        if (ka > 0.0 && kb < 0.0) || (ka < 0.0 && kb > 0.0) {
+            let denom = ka - kb;
+            if denom.abs() > 0.0 {
+                out.push(a + (b - a) * (ka / denom));
+            }
+        }
     }
     out
 }
@@ -594,14 +671,50 @@ mod tests {
             ..Default::default()
         };
         let mut m = MLine::new(&style, &[Vec2::ZERO, Vec2::new(1.0, 0.0), Vec2::new(1.0, 5.0)], false, MLineJust::Zero, 1.0);
-        // Cut both outer elements of the second segment between fractions 0.5 and 0.75 of their
-        // lengths (4 and 6): the fill goes there.
-        m.vertices[1].cuts.push(MLineCut { element: 0, start: 2.0, end: 3.0 });
-        m.vertices[1].cuts.push(MLineCut { element: 1, start: 3.0, end: 4.5 });
+        // Cut both outer elements of the second segment across y = 2..3 (top starts at y = 1 so
+        // distance 1..2; bottom starts at y = -1 so distance 3..4).
+        m.vertices[1].cuts.push(MLineCut { element: 0, start: 1.0, end: 2.0 });
+        m.vertices[1].cuts.push(MLineCut { element: 1, start: 3.0, end: 4.0 });
         let g = m.geometry();
         assert!(!g.fill.is_empty());
         assert!(covers(&g.fill, Vec2::new(0.5, -0.5)), "the collapsed side's triangle is filled");
         assert!(covers(&g.fill, Vec2::new(1.0, 1.75)), "the second segment is filled before the cut");
-        assert!(!covers(&g.fill, Vec2::new(1.0, 3.0)), "the cut leaves no fill");
+        assert!(!covers(&g.fill, Vec2::new(1.0, 2.5)), "the cut leaves no fill");
+        assert!(covers(&g.fill, Vec2::new(1.0, 3.5)), "the second segment is filled after the cut");
+    }
+
+    #[test]
+    fn a_cut_on_a_mitered_segment_lines_up_with_the_element_lines() {
+        let style = MLineStyle {
+            fill: Some(Color::Index(7)),
+            elements: vec![MLineElement { offset: 1.0, ..Default::default() }, MLineElement { offset: -1.0, ..Default::default() }],
+            ..Default::default()
+        };
+        // L-bend: segment 0 upper side is x = 0..9 (len 9), lower side is x = 0..11 (len 11).
+        // Cut All across x = 4..6 stores distance 4..6 on both elements.
+        let mut open = MLine::new(&style, &[Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0)], false, MLineJust::Zero, 1.0);
+        for e in 0..2 {
+            open.vertices[0].cuts.push(MLineCut { element: e, start: 4.0, end: 6.0 });
+        }
+        let g = open.geometry();
+        assert!(covers(&g.fill, Vec2::new(3.5, 0.0)));
+        assert!(covers(&g.fill, Vec2::new(3.8, 0.0)), "filled right up to the x=4 cut");
+        assert!(!covers(&g.fill, Vec2::new(4.5, 0.0)), "cut removes fill at x=4.5");
+        assert!(!covers(&g.fill, Vec2::new(5.5, 0.0)), "cut removes fill at x=5.5");
+        assert!(covers(&g.fill, Vec2::new(6.2, 0.0)), "filled immediately after the x=6 cut");
+        assert!(covers(&g.fill, Vec2::new(6.5, 0.0)));
+        assert!(covers(&g.fill, Vec2::new(7.0, 0.0)));
+        assert!(covers(&g.fill, Vec2::new(9.5, -0.5)), "miter corner after the cut stays filled");
+
+        // Closed square: segment 0 top runs x = 1..9 (cut x = 4..6 => distance 3..5) and bottom
+        // runs x = -1..11 (cut x = 4..6 => distance 5..7).
+        let mut closed =
+            MLine::new(&style, &[Vec2::ZERO, Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)], true, MLineJust::Zero, 1.0);
+        closed.vertices[0].cuts.push(MLineCut { element: 0, start: 3.0, end: 5.0 });
+        closed.vertices[0].cuts.push(MLineCut { element: 1, start: 5.0, end: 7.0 });
+        let cg = closed.geometry();
+        assert!(covers(&cg.fill, Vec2::new(3.8, 0.0)));
+        assert!(!covers(&cg.fill, Vec2::new(5.0, 0.0)));
+        assert!(covers(&cg.fill, Vec2::new(6.2, 0.0)));
     }
 }
