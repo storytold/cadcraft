@@ -2,7 +2,7 @@
 //! a selectable group selects the whole group; with bit 2, picking an associative hatch
 //! selects its boundary objects — the direction Autodesk documents for the Associative Hatch
 //! selection option
-//! (<https://help.autodesk.com/view/ACD/2027/ENU/?guid=GUID-0F1D2321-E474-48AA-9179-98F17CCCA239>).
+//! (<https://help.autodesk.com/cloudhelp/2022/ENU/AutoCAD-Core/files/GUID-DD2A36B6-1196-4205-9A07-32056292F0B5.htm>).
 //! Ctrl+Shift+A (the `pickstyle` command without a value) turns group selection on and off.
 
 use std::collections::{HashMap, HashSet};
