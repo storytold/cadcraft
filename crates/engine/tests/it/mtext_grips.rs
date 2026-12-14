@@ -292,3 +292,49 @@ fn reversed_dynamic_columns_land_the_grip_where_it_was_dragged() {
     let after = s.grips_of(h).unwrap()[1];
     assert!(after.near(to, 1e-6), "{to:?} -> {after:?}");
 }
+
+/// Dynamic right-to-left text in 1-unit-high columns: one line per column.
+fn reversed_dynamic_words() -> (Session, Handle) {
+    let (mut s, h) = setup();
+    edit(&mut s, h, |t| {
+        t.attach = 1;
+        t.width = 20.0;
+        t.columns =
+            Some(MTextColumns { flow_reversed: true, count: 2, gutter: 0.0, height: 1.0, ..columns(MTextColumnType::Dynamic, false, vec![]) });
+    });
+    (s, h)
+}
+
+#[test]
+fn reversed_dynamic_columns_can_grow_past_the_stored_count() {
+    // One column at width 20; a target of 10.4 is reached with three narrower columns, more than
+    // both the stored count (2) and the current one (1).
+    let (mut s, h) = reversed_dynamic_words();
+    let top = top_left(&s, h);
+    let to = Vec2::new(top.x + 10.4, s.grips_of(h).unwrap()[1].y);
+    s.grip_edit(h, 1, to, GripMode::Stretch).unwrap();
+    let after = s.grips_of(h).unwrap()[1];
+    assert!(after.near(to, 1e-6), "{to:?} -> {after:?}");
+}
+
+#[test]
+fn a_reversed_dynamic_width_grip_lands_where_dragged_or_stays() {
+    // Whatever the target, the grip ends exactly there or the edit is refused: never somewhere
+    // in between.
+    let (s0, h) = reversed_dynamic_words();
+    let top = top_left(&s0, h);
+    drop(s0);
+    let mut landed = 0;
+    for i in 1..=240 {
+        let mut s = reversed_dynamic_words().0;
+        let before = s.grips_of(h).unwrap()[1];
+        let to = Vec2::new(top.x + f64::from(i) * 0.25, before.y);
+        let _ = s.grip_edit(h, 1, to, GripMode::Stretch);
+        let after = s.grips_of(h).unwrap()[1];
+        if !after.near(before, 1e-9) {
+            assert!(after.near(to, 1e-6), "target {to:?}, grip {after:?}");
+            landed += 1;
+        }
+    }
+    assert!(landed > 100, "only {landed} of 240 targets were reachable");
+}

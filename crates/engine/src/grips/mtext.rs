@@ -131,33 +131,40 @@ pub(super) fn stretch(d: &Drawing, t: &MText, index: usize, to: Vec2) -> Option<
     Some(EntityKind::MText(n))
 }
 
-/// The column width that puts the right edge of a right-to-left box at `to`. The edge is `k`
-/// widths and `k - 1` gutters from the anchor for `k` columns, but with dynamic columns `k` is
-/// what the new layout gives, so each count is tried (the current one first, then fewer, then
-/// more) and the first width whose layout has that count wins. The count can jump as the width
-/// changes, so an exact solution may not exist (or there may be two): then the nearest
-/// reachable right edge is used, never a guess.
+/// Most layouts [`reversed_width`] runs for one grip move.
+const SOLVE_LAYOUTS: usize = 32;
+
+/// The column width that puts the right edge of a right-to-left box at `to`, or `None`.
+///
+/// For `k` columns the right edge is `k` widths and `k - 1` gutters from the box's anchor, so
+/// the width for `k` columns is `w(k) = (x - (k - 1) * gutter) / k`. The number of columns the
+/// layout really gives at that width, `h(k)`, is the layout's own answer (static columns always
+/// have their stored count; dynamic ones as many as the text needs, up to a thousand), so a
+/// width is a solution exactly when `h(k) == k`. Starting at one column, `k` is replaced by
+/// `h(k)` until that holds: the count only grows while the columns narrow, so this reaches the
+/// fewest columns (the widest solution) when narrower columns never need fewer columns.
+///
+/// What this guarantees: a returned width was checked by laying the text out at it, and gives
+/// exactly `k` columns whose right edge is `to`. What it does not: when no width is found within
+/// [`SOLVE_LAYOUTS`] layouts (the column count does not settle, or the target is too narrow for
+/// the columns it needs) the answer is `None` and the edit is refused, not approximated. The cost
+/// is at most [`SOLVE_LAYOUTS`] layouts per grip move, usually two or three.
 fn reversed_width(d: &Drawing, t: &MText, f: &Frame, c: &MTextColumns, to: Vec2) -> Option<f64> {
     let x = (to - f.anchor).rotate(-t.rotation).x;
     let gutter = c.gutter.max(0.0);
-    let most = usize::from(c.count).max(f.columns).min(f.columns + 16);
-    let mut best: Option<(f64, f64)> = None;
-    for k in (1..=f.columns).rev().chain(f.columns + 1..=most) {
+    let mut k = 1usize;
+    for _ in 0..SOLVE_LAYOUTS {
         let w = (x - (k as f64 - 1.0) * gutter) / k as f64;
         if !(w.is_finite() && w > EPS) {
-            continue;
+            return None;
         }
         let mut n = t.clone();
         n.width = w;
-        let Some(got) = frame(d, &n) else { continue };
-        let edge = got.columns as f64 * w + (got.columns as f64 - 1.0) * gutter;
-        let miss = (edge - x).abs();
-        if miss <= 1e-9 * (1.0 + x.abs()) {
+        let got = frame(d, &n)?.columns;
+        if got == k {
             return Some(w);
         }
-        if best.is_none_or(|(_, m)| miss < m) {
-            best = Some((w, miss));
-        }
+        k = got;
     }
-    best.map(|(w, _)| w)
+    None
 }
