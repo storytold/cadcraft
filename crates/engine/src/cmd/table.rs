@@ -123,9 +123,13 @@ pub fn make_table(
     t
 }
 
-/// `colWidth`: a positive size for every column (returned as a one-item list) or one positive size
-/// per column.
-fn col_width_param(p: &Value) -> Result<Option<Vec<f64>>> {
+enum ColWidth {
+    Uniform(f64),
+    PerCol(Vec<f64>),
+}
+
+/// `colWidth`: a uniform positive size for every column or one positive size per column.
+fn col_width_param(p: &Value) -> Result<Option<ColWidth>> {
     let positive = |x: &Value, msg: &str| -> Result<f64> { x.as_f64().filter(|w| w.is_finite() && *w > 0.0).ok_or_else(|| bad("table", msg)) };
     match p.get("colWidth") {
         None | Some(Value::Null) => Ok(None),
@@ -137,9 +141,9 @@ fn col_width_param(p: &Value) -> Result<Option<Vec<f64>>> {
             for x in a {
                 out.push(positive(x, "`colWidth` widths must be positive numbers")?);
             }
-            Ok(Some(out))
+            Ok(Some(ColWidth::PerCol(out)))
         }
-        Some(v) => Ok(Some(vec![positive(v, "`colWidth` must be positive, or an array of positive widths")?])),
+        Some(v) => Ok(Some(ColWidth::Uniform(positive(v, "`colWidth` must be positive, or an array of positive widths")?))),
     }
 }
 
@@ -165,27 +169,35 @@ fn run_table(s: &mut Session, p: &Value) -> Result<Value> {
                 .collect()
         })
         .unwrap_or_default();
+    let header: Option<Vec<String>> =
+        p.get("header").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_str().unwrap_or("").to_string()).collect());
     let rows = usize_param(p, "rows").unwrap_or(cells.len().max(1));
     let col_width = col_width_param(p)?;
+    let data_cols = cells.iter().map(Vec::len).chain(header.as_ref().map(Vec::len)).max().unwrap_or(0);
     let cols = match usize_param(p, "cols") {
         Some(c) => c,
-        // A per-column list of widths gives the column count when `cols` is not given.
-        None => col_width.as_ref().filter(|w| w.len() > 1).map_or_else(|| cells.iter().map(Vec::len).max().unwrap_or(1).max(1), Vec::len),
+        None if data_cols > 0 => data_cols,
+        None => match &col_width {
+            Some(ColWidth::PerCol(w)) => w.len(),
+            _ => 1,
+        },
     };
     if rows > MAX_ROWS || cols > MAX_COLS || cols == 0 {
         return Err(bad("table", format!("rows must be ≤ {MAX_ROWS} and columns 1..={MAX_COLS}")));
     }
-    if let Some(w) = &col_width
-        && w.len() > 1
+    if let Some(ColWidth::PerCol(w)) = &col_width
         && w.len() != cols
     {
         return Err(bad("table", format!("`colWidth` gives {} widths but the table has {cols} columns", w.len())));
     }
     let row_height = size_param("table", p, "rowHeight", false)?;
-    let header: Option<Vec<String>> =
-        p.get("header").and_then(Value::as_array).map(|a| a.iter().map(|v| v.as_str().unwrap_or("").to_string()).collect());
+    let col_widths_slice: Option<&[f64]> = match &col_width {
+        None => None,
+        Some(ColWidth::Uniform(w)) => Some(std::slice::from_ref(w)),
+        Some(ColWidth::PerCol(v)) => Some(v.as_slice()),
+    };
     let st = style_of(s);
-    let t = make_table(&st, at, rows, cols, row_height, col_width.as_deref(), str_param(p, "title"), header, &cells);
+    let t = make_table(&st, at, rows, cols, row_height, col_widths_slice, str_param(p, "title"), header, &cells);
     let h = s.add_entity(EntityKind::Table(t))?;
     Ok(json!({ "handle": h.hex() }))
 }

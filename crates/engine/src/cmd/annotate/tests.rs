@@ -487,15 +487,26 @@ fn table_col_width_takes_a_width_per_column() {
         EntityKind::Table(t) => t.col_widths.clone(),
         _ => panic!("not a table"),
     };
-    // An array sets one width per column; its length is the column count.
+    // An array sets one width per column when `cols` is omitted and matches `cells` / `header`.
     let r = s.execute("table", &json!({ "at": [0, 0], "cells": [["No", "Name"]], "colWidth": [4.0, 40.0] })).unwrap();
     assert_eq!(get(&s, &r), vec![4.0, 40.0]);
-    // A single number still sets every column.
+    let r = s.execute("table", &json!({ "at": [0, 5], "colWidth": [4.0, 40.0] })).unwrap();
+    assert_eq!(get(&s, &r), vec![4.0, 40.0]);
+    // A single number sets every column.
     let r = s.execute("table", &json!({ "at": [0, 10], "cols": 2, "colWidth": 7.0 })).unwrap();
     assert_eq!(get(&s, &r), vec![7.0, 7.0]);
-    // A width list that does not match the column count, and an unknown key, are refused.
-    assert!(s.execute("table", &json!({ "at": [0, 0], "cols": 3, "colWidth": [4.0, 40.0] })).is_err());
-    assert!(s.execute("table", &json!({ "at": [0, 0], "colWidths": [4.0, 40.0] })).is_err());
+    // Width lists that disagree with `cols`, `cells`, `header`, or a 1-item array for >1 cols are refused.
+    for p in [
+        json!({ "at": [0, 0], "cols": 3, "colWidth": [4.0, 40.0] }),
+        json!({ "at": [0, 0], "cells": [["1", "Bolt", "M8"]], "colWidth": [4.0, 40.0] }),
+        json!({ "at": [0, 0], "header": ["a", "b", "c"], "colWidth": [4.0, 40.0] }),
+        json!({ "at": [0, 0], "cols": 3, "colWidth": [40.0] }),
+    ] {
+        let msg = s.execute("table", &p).unwrap_err().to_string();
+        assert!(msg.contains("colWidth"), "unexpected error: {msg}");
+    }
+    let msg = s.execute("table", &json!({ "at": [0, 0], "colWidths": [4.0, 40.0] })).unwrap_err().to_string();
+    assert!(msg.contains("colWidths"), "unexpected error: {msg}");
 }
 
 #[test]
