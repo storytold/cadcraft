@@ -889,6 +889,35 @@ struct AttAsk {
     value: Option<String>,
 }
 
+impl AttAsk {
+    /// The attributes INSERT asks for in block `b`, in its order: not constant, not Preset.
+    fn of(b: &Block) -> Vec<AttAsk> {
+        b.entities
+            .iter()
+            .enumerate()
+            .filter_map(|(def, e)| {
+                if let EntityKind::AttDef(a) = &e.kind {
+                    (!a.constant && !a.modes.preset).then(|| AttAsk {
+                        def,
+                        tag: a.tag.clone(),
+                        prompt: a.prompt.clone(),
+                        default: a.text.value.clone(),
+                        verify: a.modes.verify,
+                        value: None,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// The same definition, asked for at the same place in the block.
+    fn same_as(&self, other: &AttAsk) -> bool {
+        (self.def, &self.tag, &self.prompt, self.verify) == (other.def, &other.tag, &other.prompt, other.verify)
+    }
+}
+
 #[derive(Default)]
 struct InsertM {
     stage: InsStage,
@@ -959,6 +988,14 @@ impl InsertM {
             && self.asked >= self.attdefs.len()
             && let (Some(n), Some(a), Some(sc), Some(r)) = (self.name.clone(), self.at, self.scale, self.rotation)
         {
+            // The answers belong to the definitions they were asked for. A block redefined since
+            // (a JSON `block` call while INSERT asks) may hold others at those places: insert
+            // nothing rather than give its attributes answers meant for other definitions.
+            let now = s.doc()?.block(&n).map(|b| AttAsk::of(b)).unwrap_or_default();
+            if !self.attdefs.is_empty() && !(now.len() == self.attdefs.len() && now.iter().zip(&self.attdefs).all(|(a, b)| a.same_as(b))) {
+                s.echo(format!("Block \"{n}\" was redefined while its attribute values were asked for; nothing was inserted."));
+                return Ok(Step::Cancel);
+            }
             let asked = &self.attdefs;
             let by_def = |i: usize, _: &Attrib| asked.iter().find(|a| a.def == i).and_then(|a| a.value.clone());
             let h = insert_scaled(s, &n, a, self.scale3(sc), r, self.base, &by_def, self.grid())?;
@@ -1016,28 +1053,7 @@ impl InsertM {
         };
         // A program cannot click the dialog: it asks at the command line, as ATTDIA 0 does.
         self.dialog = s.settings.attdia && self.person;
-        self.attdefs = if self.explode || !s.settings.attreq {
-            Vec::new()
-        } else {
-            b.entities
-                .iter()
-                .enumerate()
-                .filter_map(|(def, e)| {
-                    if let EntityKind::AttDef(a) = &e.kind {
-                        (!a.constant && !a.modes.preset).then(|| AttAsk {
-                            def,
-                            tag: a.tag.clone(),
-                            prompt: a.prompt.clone(),
-                            default: a.text.value.clone(),
-                            verify: a.modes.verify,
-                            value: None,
-                        })
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        };
+        self.attdefs = if self.explode || !s.settings.attreq { Vec::new() } else { AttAsk::of(&b) };
         self.asked = 0;
         self.name = Some(b.name.clone());
         self.stage = InsStage::Point;

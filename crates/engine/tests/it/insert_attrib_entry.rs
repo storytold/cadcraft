@@ -511,3 +511,66 @@ fn same_tag_verify_attributes_each_offer_and_keep_their_own_answer() {
     assert!(s.running.is_none(), "{}", s.prompt_text());
     assert_eq!(values(&s), pairs(&[("T", "X"), ("T", "Z")]));
 }
+
+#[test]
+fn a_block_redefined_while_insert_asks_is_not_given_the_old_answers() {
+    // A JSON `block` call can redefine the block while INSERT is still asking for its attribute
+    // values. The answers were collected for the old definitions, so INSERT inserts nothing and
+    // says why, instead of filling the new definitions from the old ones.
+    let none = AttribModes::default();
+    let mut s = block_session("S", vec![def("A", "First", "1", 2.0, false, none), def("B", "Second", "2", 4.0, false, none)], false);
+    // The new definition's objects: a line first, then A and B.
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    s.add_entity(EntityKind::AttDef(def("A", "First", "1", 2.0, false, none))).unwrap();
+    s.add_entity(EntityKind::AttDef(def("B", "Second", "2", 4.0, false, none))).unwrap();
+    let handles: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    assert_eq!(handles.len(), 3);
+    let before = s.doc().unwrap().model.len();
+
+    s.start("insert").unwrap();
+    s.cmdline("S").unwrap();
+    s.input(Input::Point(Vec2::new(100.0, 0.0))).unwrap();
+    for _ in 0..3 {
+        s.input(Input::Enter).unwrap();
+    }
+    assert_eq!(s.prompt_text(), "INSERT First <1>:");
+    s.input(Input::Text("X".into())).unwrap();
+    s.execute("block", &json!({ "name": "S", "base": [0, 0], "handles": handles, "keep": "retain" })).unwrap();
+    assert_eq!(s.prompt_text(), "INSERT Second <2>:");
+    s.input(Input::Text("Y".into())).unwrap();
+    assert!(s.running.is_none(), "INSERT ends: {}", s.prompt_text());
+    assert!(s.log.iter().any(|m| m.contains("redefined")), "INSERT says why: {:?}", s.log.last());
+    let d = s.doc().unwrap();
+    let inserts: Vec<Vec<(String, String)>> = d
+        .model
+        .iter()
+        .filter_map(|e| {
+            if let EntityKind::Insert(i) = &e.kind { Some(i.attribs.iter().map(|a| (a.tag.clone(), a.text.value.clone())).collect()) } else { None }
+        })
+        .collect();
+    assert_eq!(inserts, Vec::<Vec<(String, String)>>::new(), "no block reference with misplaced answers");
+    assert_eq!(d.model.len(), before);
+}
+
+#[test]
+fn a_block_redefined_with_the_same_definitions_still_takes_the_answers() {
+    // Redefined with its attribute definitions where they were (one more object after them),
+    // the block still takes the answers given for them.
+    let none = AttribModes::default();
+    let mut s = block_session("S", vec![def("A", "First", "1", 2.0, false, none), def("B", "Second", "2", 4.0, false, none)], false);
+    s.add_entity(EntityKind::AttDef(def("A", "First", "1", 2.0, false, none))).unwrap();
+    s.add_entity(EntityKind::AttDef(def("B", "Second", "2", 4.0, false, none))).unwrap();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let handles: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.start("insert").unwrap();
+    s.cmdline("S").unwrap();
+    s.input(Input::Point(Vec2::new(100.0, 0.0))).unwrap();
+    for _ in 0..3 {
+        s.input(Input::Enter).unwrap();
+    }
+    s.input(Input::Text("X".into())).unwrap();
+    s.execute("block", &json!({ "name": "S", "base": [0, 0], "handles": handles, "keep": "retain" })).unwrap();
+    s.input(Input::Text("Y".into())).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(values(&s), pairs(&[("A", "X"), ("B", "Y")]));
+}
