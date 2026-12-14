@@ -321,7 +321,7 @@ impl Live {
                 let roots = self.roots.clone()?;
                 let Some(command_roots) = roots.as_deref() else { return Ok(Target::Window(window)) };
                 let held = window_held(&mut window.lock().unwrap_or_else(PoisonError::into_inner))
-                    .map_err(|e| format!("couldn't ask the {APP_NAME} window which folders it holds agents to: {e}"))?;
+                    .map_err(|e| format!("couldn't ask the {APP_NAME} window which folders it holds agents to: {e} (a {APP_NAME} older than this command can't answer: restart it)"))?;
                 if held.is_some_and(|held| window_inside(command_roots, &held).is_none()) {
                     return Ok(Target::Window(window));
                 }

@@ -60,6 +60,9 @@ inside the roots: the read folder inside a read root or a write root, the write 
 write root. It asks the window which folders it holds agents to (`agents.folders`) before every call,
 rather than reading the saved settings, which another CADCraft window may have changed. Otherwise it
 works without a window, inside the roots, for the rest of the MCP session.
+A call already sent is judged on the answer before it: changing the agent folders in the window
+takes effect from the next call. A CADCraft older than the CLI can't answer the question, so each
+call fails until CADCraft is restarted.
 The `agent_folders` tool names the folders the session has. While CADCraft is closed, Options › AI
 Agents › When CADCraft is closed decides (`--when-closed launch|headless|error` overrides it): open
 CADCraft and wait for it, work without a window inside the roots, or answer with an error that asks
