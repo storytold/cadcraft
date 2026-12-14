@@ -252,8 +252,29 @@ mod hit_geom_cache {
         }
     }
 
-    /// Display points kept, over all entries, before the cache starts over: about 64 MB.
-    const MAX_POINTS: usize = 4_000_000;
+    /// Bytes kept, over all entries ([`bytes`]), before the cache starts over.
+    const MAX_BYTES: usize = 64 << 20;
+    /// An entry larger than this is not kept: the object is drawn again each time, as without the
+    /// cache, rather than pushing out everything else.
+    const MAX_ENTRY_BYTES: usize = MAX_BYTES / 16;
+
+    /// About how many bytes an entry holds: the copy of the object it is checked against (by its
+    /// serialised size, so a proxy object's tags and graphics, which can run to megabytes, count)
+    /// and everything drawn and worked out from it.
+    fn bytes(e: &Entity, h: &Hit) -> usize {
+        use std::mem::{size_of, size_of_val};
+        let entity = size_of::<Entity>() + serde_json::to_vec(e).map_or(0, |v| v.len());
+        let l = &h.list;
+        let list = size_of_val(&*l.prims)
+            + size_of_val(&*l.verts)
+            + size_of_val(&*l.tris)
+            + size_of_val(&*l.images)
+            + size_of_val(&*l.prim_layers)
+            + size_of_val(&*l.texts)
+            + size_of_val(&*l.pens);
+        let polys = h.polys.iter().map(|p| size_of::<Vec<Vec2>>() + size_of_val(&**p)).sum::<usize>();
+        entity + list + polys
+    }
 
     /// What an object's geometry depends on besides the object.
     struct Context {
@@ -319,8 +340,8 @@ mod hit_geom_cache {
     struct Cache {
         context: Context,
         generation: u64,
-        entries: HashMap<(Handle, u64), (Entity, Arc<Hit>)>,
-        points: usize,
+        entries: HashMap<(Handle, u64), (Entity, Arc<Hit>, usize)>,
+        bytes: usize,
     }
 
     static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
@@ -345,7 +366,7 @@ mod hit_geom_cache {
             return c.generation;
         }
         let generation = GENERATION.fetch_add(1, Ordering::Relaxed) + 1;
-        *cache = Some(Cache { context: Context::new(d, frozen), generation, entries: HashMap::new(), points: 0 });
+        *cache = Some(Cache { context: Context::new(d, frozen), generation, entries: HashMap::new(), bytes: 0 });
         generation
     }
 
@@ -378,25 +399,28 @@ mod hit_geom_cache {
         let key = (e.handle, tol.to_bits());
         if let Some(c) = lock().as_ref()
             && c.generation == generation
-            && let Some((cached, list)) = c.entries.get(&key)
+            && let Some((cached, list, _)) = c.entries.get(&key)
             && cached == e
         {
             return list.clone();
         }
         // Build outside the lock so other threads aren't blocked.
         let list = Arc::new(build());
-        let size = |h: &Hit| h.list.verts.len() + h.list.tris.len() + h.polys.iter().map(Vec::len).sum::<usize>();
+        let size = bytes(e, &list);
+        if size > MAX_ENTRY_BYTES {
+            return list;
+        }
         if let Some(c) = lock().as_mut()
             && c.generation == generation
         {
-            if c.points + size(&list) > MAX_POINTS {
+            if c.bytes + size > MAX_BYTES {
                 c.entries.clear();
-                c.points = 0;
+                c.bytes = 0;
             }
-            if let Some((_, old)) = c.entries.insert(key, (e.clone(), list.clone())) {
-                c.points -= size(&old);
+            if let Some((_, _, old)) = c.entries.insert(key, (e.clone(), list.clone(), size)) {
+                c.bytes -= old;
             }
-            c.points += size(&list);
+            c.bytes += size;
         }
         list
     }
@@ -2207,6 +2231,27 @@ mod hit_geom_cache_tests {
         cadcraft_fonts::ttf::register("hit-geom-cache-test.ttf", Vec::new());
         let _ = hit_geom_cache::get(&d, &e, 0.1, &[], build);
         assert_eq!(builds.get(), 2, "drawn again after the fonts changed");
+    }
+
+    /// An object too large to keep (a proxy object carrying megabytes of data) is drawn again each
+    /// time rather than kept: the cache's size counts the copy of the object it keeps, not only
+    /// the points drawn.
+    #[test]
+    fn large_objects_are_not_kept() {
+        let d = Drawing::new_metric();
+        let tags = (0..20_000).map(|i| cadcraft_doc::RawTag { code: 310, value: format!("{i:0>250}") }).collect();
+        let large = Entity::new(
+            Handle(1_000_005),
+            EntityKind::Unknown(cadcraft_doc::Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags, graphics: Vec::new() }),
+        );
+        let builds = std::cell::Cell::new(0);
+        let build = || {
+            builds.set(builds.get() + 1);
+            hit_geom_cache::Hit { list: Default::default(), polys: Vec::new(), bounds: Bounds2::EMPTY }
+        };
+        let _ = hit_geom_cache::get(&d, &large, 0.1, &[], build);
+        let _ = hit_geom_cache::get(&d, &large, 0.1, &[], build);
+        assert_eq!(builds.get(), 2, "a 5 MB object is drawn each time");
     }
 
     /// A dimension is picked from cached geometry too: it follows the dimension when it moves and
