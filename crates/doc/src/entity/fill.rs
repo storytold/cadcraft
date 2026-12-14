@@ -7,11 +7,10 @@ pub struct HatchLoop {
     pub vertices: Vec<PolyVertex>,
     #[serde(default)]
     pub outer: bool,
-    /// DXF group 92 bits as written: Textbox (8) and Outermost (16) as read, External (1)
-    /// derived from `outer` at write, Polyline (2) set (the loop's vertices are a polyline
-    /// either way). Derived (4) is kept as read only when the hatch's pixel size (group 47)
-    /// was read with it; without one it is cleared, AutoCAD having been observed
-    /// to reject the bit (#3664, #3972).
+    /// DXF group 92 bits as read, except Derived (4) cleared when the hatch's pixel
+    /// size (group 47) was not read with it (AutoCAD rejects the bit without one,
+    /// observed #3664; the writer clears it too, #3972). At write the writer sets
+    /// Polyline (2) and derives External (1) from `outer`.
     /// None uses the flags of a locally created loop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub boundary_flags: Option<i64>,

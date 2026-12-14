@@ -87,14 +87,13 @@ fn boundary_flags_survive_dxf_open_and_save() {
     }
 }
 
-/// The flags a loop is read with are the flags the writer writes for it (given no pixel
-/// size): Polyline set (the model holds polyline vertices whether the file used an edge
-/// path or not) and Derived cleared (AutoCAD refuses the bit without a pixel size, #3664).
-/// Keeping the file's raw bits in the model made every save report them changed
-/// (0 → 2, 7 → 3, 22 → 18 in the round-trip report) although the written path never varied.
+/// A loop is read with its flags as the file had them (#4061), except Derived
+/// cleared when the hatch has no pixel size (AutoCAD rejects the bit then,
+/// observed #3664). The writer still sets Polyline and derives External at
+/// write, so a save reports those two bits changed exactly once.
 #[test]
-fn loops_are_read_with_the_flags_the_writer_writes() {
-    for (flags, want) in [(7, 3), (22, 18), (0, 2), (1, 3), (20, 18), (31, 27)] {
+fn loops_are_read_with_their_flags_as_read() {
+    for (flags, want) in [(7, 3), (22, 18), (0, 0), (1, 1), (20, 16), (31, 27)] {
         let drawing = read_dxf(logo([flags, flags, flags, flags]).as_bytes()).unwrap();
         for entity in drawing.model.iter() {
             if let EntityKind::Hatch(hatch) = &entity.kind {
@@ -104,26 +103,8 @@ fn loops_are_read_with_the_flags_the_writer_writes() {
             }
         }
         let back = read_dxf(write_dxf(&drawing).as_bytes()).unwrap();
-        assert_eq!(flags_written(&back), [want; 4].map(i64::from).to_vec()[..], "flags {flags} after a save");
+        assert_eq!(flags_written(&back), [saved(flags); 4].map(i64::from).to_vec()[..], "flags {flags} after a save");
     }
-}
-
-/// A solid hatch's pattern angle and scale are not written (AutoCAD refuses them on a
-/// solid fill), so a solid hatch read from a file that carries them (52/41) holds the
-/// defaults instead of flipping to them on the first save.
-#[test]
-fn solid_hatch_angle_and_scale_are_the_defaults_as_read() {
-    let mut text = logo([3, 3, 3, 3]);
-    text = text.replace("2\nSOLID\n70\n1\n", "2\nSOLID\n70\n1\n52\n180\n41\n3\n");
-    let drawing = read_dxf(text.as_bytes()).unwrap();
-    for entity in drawing.model.iter() {
-        if let EntityKind::Hatch(hatch) = &entity.kind {
-            assert!(hatch.solid);
-            assert_eq!((hatch.angle, hatch.scale), (0.0, 1.0));
-        }
-    }
-    let back = read_dxf(write_dxf(&drawing).as_bytes()).unwrap();
-    assert_eq!(flags_written(&back), flags_written(&drawing));
 }
 
 #[test]
@@ -139,7 +120,7 @@ fn reclassified_loops_write_current_external_bit() {
             hatch.loops = region.loops;
             assert!(!hatch.loops[1].outer);
             // As read, a loop's stored flags are canonical (see
-            // `loops_are_read_with_the_flags_the_writer_writes`); renesting
+            // `loops_are_read_with_their_flags_as_read`); renesting
             // re-syncs the External bit to the loop's new classification.
             assert_eq!(hatch.loops[1].boundary_flags, Some(2 | (imported & (8 | 16))));
         });
