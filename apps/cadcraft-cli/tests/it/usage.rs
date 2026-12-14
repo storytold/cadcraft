@@ -414,7 +414,7 @@ fn flags_missing_their_value() {
                 2,
                 Empty,
                 Line(
-                    "error: invalid value ' ' for '--connect <HOST:PORT>': expected HOST:PORT (the port the CADCraft window takes agents on, e.g. 127.0.0.1:7979)",
+                    "error: invalid value ' ' for '--connect <HOST:PORT>': expected HOST:PORT with HOST on this computer (127.0.0.1, localhost or ::1) and PORT the one the CADCraft window takes agents on, e.g. 127.0.0.1:7979",
                 ),
             ),
             case(
@@ -423,7 +423,7 @@ fn flags_missing_their_value() {
                 2,
                 Empty,
                 Line(
-                    "error: invalid value 'example.com' for '--connect <HOST:PORT>': expected HOST:PORT (the port the CADCraft window takes agents on, e.g. 127.0.0.1:7979)",
+                    "error: invalid value 'example.com' for '--connect <HOST:PORT>': expected HOST:PORT with HOST on this computer (127.0.0.1, localhost or ::1) and PORT the one the CADCraft window takes agents on, e.g. 127.0.0.1:7979",
                 ),
             ),
             case(
@@ -432,7 +432,7 @@ fn flags_missing_their_value() {
                 2,
                 Empty,
                 Line(
-                    "error: invalid value 'host:99999' for '--connect <HOST:PORT>': expected HOST:PORT (the port the CADCraft window takes agents on, e.g. 127.0.0.1:7979)",
+                    "error: invalid value 'host:99999' for '--connect <HOST:PORT>': expected HOST:PORT with HOST on this computer (127.0.0.1, localhost or ::1) and PORT the one the CADCraft window takes agents on, e.g. 127.0.0.1:7979",
                 ),
             ),
             case(
@@ -441,7 +441,7 @@ fn flags_missing_their_value() {
                 2,
                 Empty,
                 Line(
-                    "error: invalid value '-v' for '--connect <HOST:PORT>': expected HOST:PORT (the port the CADCraft window takes agents on, e.g. 127.0.0.1:7979)",
+                    "error: invalid value '-v' for '--connect <HOST:PORT>': expected HOST:PORT with HOST on this computer (127.0.0.1, localhost or ::1) and PORT the one the CADCraft window takes agents on, e.g. 127.0.0.1:7979",
                 ),
             ),
         ],

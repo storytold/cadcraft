@@ -410,7 +410,9 @@ pub(crate) enum WindowError {
 /// Why a value is refused: clap prints it after the flag and its value (exit 2).
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ValueError {
-    #[error("expected HOST:PORT (the port the CADCraft window takes agents on, e.g. 127.0.0.1:7979)")]
+    #[error(
+        "expected HOST:PORT with HOST on this computer (127.0.0.1, localhost or ::1) and PORT the one the CADCraft window takes agents on, e.g. 127.0.0.1:7979"
+    )]
     Connect,
     #[error("expected a command id, then optionally its JSON parameters")]
     CmdId,
@@ -574,13 +576,16 @@ impl McpArgs {
 }
 
 /// `mcp --connect`: an empty, flag-like or port-less address is an error, never a silent fall back
-/// to a headless session (#103). The host is not resolved here.
+/// to a headless session (#103). The window is found through its connection file on this computer,
+/// so a host elsewhere is refused rather than quietly replaced by this computer's window. The host
+/// is not resolved here.
 fn connect_addr(s: &str) -> Result<String, ValueError> {
     let s = s.trim();
     let valid = !s.starts_with('-')
         && s.rsplit_once(':').is_some_and(|(host, port)| {
             let host = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
-            !host.is_empty() && port.parse::<u16>().is_ok()
+            let here = host.eq_ignore_ascii_case("localhost") || host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
+            here && port.parse::<u16>().is_ok()
         });
     if valid { Ok(s.to_string()) } else { Err(ValueError::Connect) }
 }
@@ -782,6 +787,8 @@ mod tests {
             &["--connect", ":7979"],
             &["--connect", "host:99999"],
             &["--connect", "[]:1"],
+            &["--connect", "10.0.0.5:7979"],
+            &["--connect", "example.com:7979"],
         ] {
             let r = mcp(bad);
             let Err(e) = r else { panic!("{bad:?} should be rejected, got {r:?}") };
