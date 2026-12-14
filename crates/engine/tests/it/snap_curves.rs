@@ -147,3 +147,39 @@ fn perpendicular_to_a_ray_needs_the_cursor_on_the_ray() {
     let hit = snap::osnap(d, &Space::Model, Vec2::new(2.0, 0.0), 0.5, mode::PER, base, false).expect("the foot on the ray");
     assert!(hit.point.near(Vec2::new(5.0, 0.0), 1e-9), "{hit:?}");
 }
+
+#[test]
+fn spline_exact_nearest_and_intersection_snaps() {
+    let mut s = Session::new();
+    s.execute("spline", &serde_json::json!({"fit": [[0, 0], [3, 4], [6, -2], [10, 1]]})).unwrap();
+    s.execute("spline", &serde_json::json!({"fit": [[0, 2], [4, -1], [8, 3], [10, -1]]})).unwrap();
+    s.execute("line", &serde_json::json!({"points": [[-1, 1], [11, 1]]})).unwrap();
+    s.execute("circle", &serde_json::json!({"center": [5, 1], "radius": 3})).unwrap();
+    let d = s.doc().unwrap();
+
+    // Exact nearest snap on the first spline.
+    let sp0 = match &d.model.iter().next().unwrap().kind {
+        EntityKind::Spline(sp) => sp.clone(),
+        _ => panic!("expected spline"),
+    };
+    let expected_nea = sp0.closest(Vec2::new(3.0, 4.3)).unwrap();
+    let nea = snap::osnap(d, &Space::Model, Vec2::new(3.0, 4.3), 1.0, mode::NEA, None, false).expect("NEA snap");
+    assert_eq!(nea.mode, mode::NEA);
+    assert!(nea.point.near(expected_nea, 1e-10), "{nea:?} vs {expected_nea:?}");
+
+    // Exact INT between spline and line near first y=1 crossing.
+    let expected_line_int = sp0.intersect_line(&cadcraft_geom::Line::new(Vec2::new(-1.0, 1.0), Vec2::new(11.0, 1.0)), false)[1].1;
+    let hi_line = snap::osnap(d, &Space::Model, expected_line_int + Vec2::new(0.05, -0.05), 0.5, mode::INT, None, false).expect("spline-line INT");
+    assert_eq!(hi_line.mode, mode::INT);
+    assert!(hi_line.point.near(expected_line_int, 1e-10), "{hi_line:?}");
+
+    // Exact INT between two splines.
+    let sp1 = match &d.model.iter().nth(1).unwrap().kind {
+        EntityKind::Spline(sp) => sp.clone(),
+        _ => panic!("expected spline"),
+    };
+    let expected_sp_int = sp0.intersect_spline(&sp1)[0].2;
+    let hi_sp = snap::osnap(d, &Space::Model, expected_sp_int + Vec2::new(0.04, 0.04), 0.5, mode::INT, None, false).expect("spline-spline INT");
+    assert_eq!(hi_sp.mode, mode::INT);
+    assert!(hi_sp.point.near(expected_sp_int, 1e-9), "{hi_sp:?}");
+}

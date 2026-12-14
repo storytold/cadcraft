@@ -443,7 +443,7 @@ impl Spline {
     }
 
     /// The non-empty knot spans the curve is defined over, in parameter order.
-    fn knot_spans(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
+    pub(crate) fn knot_spans(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
         self.indexed_knot_spans().map(|(_, a, b)| (a, b))
     }
 

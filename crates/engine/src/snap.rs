@@ -482,6 +482,31 @@ fn collect_in(
         let real = if osmode & mode::INT != 0 { mode::INT } else { mode::APP };
         for i in 0..segs.len() {
             for j in i + 1..segs.len() {
+                if let Some((sp, other)) = match (near_prims.get(i), near_prims.get(j)) {
+                    (Some(Prim::Spline(sp)), Some(other)) => Some((sp, other)),
+                    (Some(other), Some(Prim::Spline(sp))) => Some((sp, other)),
+                    _ => None,
+                } && let Some(hits) = exact_spline_prim_hits(sp, other, false)
+                {
+                    for x in hits {
+                        if x.dist(cursor) <= aperture {
+                            cands.push((real, x));
+                            src.cands.push(src.prims.get(i).copied().flatten());
+                        }
+                    }
+                    if osmode & mode::APP != 0
+                        && extendable(other)
+                        && let Some(app_hits) = exact_spline_prim_hits(sp, other, true)
+                    {
+                        for x in app_hits {
+                            if x.is_finite() && x.dist(cursor) <= aperture {
+                                cands.push((mode::APP, x));
+                                src.cands.push(src.prims.get(i).copied().flatten());
+                            }
+                        }
+                    }
+                    continue;
+                }
                 // Extending a tessellated ellipse or spline chord means nothing.
                 let extend = osmode & mode::APP != 0 && [i, j].iter().all(|k| near_prims.get(*k).is_some_and(extendable));
                 for a in segs.get(i).into_iter().flatten() {
@@ -861,6 +886,14 @@ fn finish_all(
 /// distance: each segment's closest point is checked before the closest is chosen, so a curve
 /// whose closest point is clipped away (outside a viewport) still offers the visible one.
 fn nearest_point(p: &Prim, cursor: Vec2, aperture: f64, visible: &impl Fn(Vec2) -> bool) -> Option<(f64, Vec2)> {
+    if let Prim::Spline(s) = p
+        && let Some(c) = s.closest(cursor)
+    {
+        let dd = c.dist(cursor);
+        if visible(c) && dd <= aperture {
+            return Some((dd, c));
+        }
+    }
     let mut nb: Option<(f64, Vec2)> = None;
     let mut consider = |c: Vec2| {
         let dd = c.dist(cursor);
@@ -875,6 +908,28 @@ fn nearest_point(p: &Prim, cursor: Vec2, aperture: f64, visible: &impl Fn(Vec2) 
         consider(c.closest(cursor));
     }
     nb
+}
+
+fn exact_spline_prim_hits(sp: &cadcraft_geom::Spline, other: &Prim, extend_other: bool) -> Option<Vec<Vec2>> {
+    Some(match other {
+        Prim::Seg(s) => {
+            let fs = fix_circle(s);
+            if extend_other {
+                match &fs {
+                    Segment::Line(l) => sp.intersect_line(l, true).into_iter().map(|(_, p)| p).collect(),
+                    Segment::Arc { arc, .. } => sp.intersect_circle(&Circle::new(arc.center, arc.radius)).into_iter().map(|(_, p)| p).collect(),
+                }
+            } else {
+                sp.intersect_segment(&fs).into_iter().map(|(_, p)| p).collect()
+            }
+        }
+        Prim::Circle(c) => sp.intersect_circle(c).into_iter().map(|(_, p)| p).collect(),
+        Prim::Infinite { base, dir, .. } => {
+            sp.intersect_line(&cadcraft_geom::Line::new(*base, *base + *dir), true).into_iter().map(|(_, p)| p).collect()
+        }
+        Prim::Spline(other_sp) => sp.intersect_spline(other_sp).into_iter().map(|(_, _, p)| p).collect(),
+        Prim::Ellipse(_) | Prim::Fill(_) | Prim::Point(_) => return None,
+    })
 }
 
 /// The perpendicular and tangent points from the base point `base` (none without one), each
