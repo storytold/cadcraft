@@ -6,9 +6,11 @@
 //! Only the person changes them, in the Options dialog: the OPTIONS JSON form has no such keys,
 //! so an agent can't widen its own folders through a command.
 
+use std::fs::TryLockError;
 use std::io;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 pub use craft_control::agents::{AgentSettings, WhenAppClosed};
 
@@ -76,12 +78,26 @@ pub fn save_consent(dir: &Path, on: bool) -> io::Result<()> {
 /// revoked consent coming back with the other window's settings).
 const LOCK: &str = "agent-settings.lock";
 
+/// How long a save waits for another process's save to finish. Saves run on the UI thread, so a
+/// process that hangs holding the lock fails the save instead of freezing the window.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+
 /// Runs `f` holding the lock on [`LOCK`] in `dir` (made if missing), across processes; the lock goes
-/// when the file is closed.
+/// when the file is closed. Waits at most [`LOCK_WAIT`] for it.
 fn locked<T>(dir: &Path, f: impl FnOnce() -> io::Result<T>) -> io::Result<T> {
     std::fs::create_dir_all(dir)?;
     let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(dir.join(LOCK))?;
-    lock.lock()?;
+    let started = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => break,
+            Err(TryLockError::WouldBlock) if started.elapsed() < LOCK_WAIT => std::thread::sleep(Duration::from_millis(20)),
+            Err(TryLockError::WouldBlock) => {
+                return Err(io::Error::new(io::ErrorKind::TimedOut, "another program is saving the agent settings; try again"));
+            }
+            Err(TryLockError::Error(e)) => return Err(e),
+        }
+    }
     let out = f();
     drop(lock);
     out
