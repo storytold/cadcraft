@@ -29,39 +29,35 @@ pub(crate) enum RoundtripError {
     BaselineInReport { baseline: std::path::PathBuf, out: std::path::PathBuf },
     #[error("roundtrip: the folder was not read completely, so it is neither checked against nor written as a baseline:\n{}", .0.join("\n"))]
     BaselineIncomplete(Vec<String>),
+    #[error("roundtrip: the baseline would be {len} bytes, more than the {} a run reads; {} is left as it was", cadcraft_io::roundtrip::baseline::MAX_BYTES, .path.display())]
+    BaselineTooBig { path: std::path::PathBuf, len: usize },
 }
 
-/// `p` made absolute, with its longest existing part resolved (links, case, short names, the
-/// `\\?\` prefix) and the rest, which does not exist yet, appended: two paths into the same folder
-/// compare alike whether or not either exists.
+/// `p` made absolute, as the file system reads it: the longest part that exists is resolved first
+/// (links, `..` after a link, case, short names, the `\\?\` prefix), and what is left, which does
+/// not exist yet, is appended, where a `..` only cancels a name that is not there.
 fn resolved(p: &std::path::Path) -> std::path::PathBuf {
     use std::path::Component;
-    let abs = std::path::absolute(p).unwrap_or_else(|_| p.to_path_buf());
-    // `..` taken out by the text of the path (a link in front of it is not followed).
-    let mut clean = std::path::PathBuf::new();
-    for c in abs.components() {
-        match c {
-            Component::ParentDir if matches!(clean.components().next_back(), Some(Component::Normal(_))) => {
-                clean.pop();
-            }
-            c => clean.push(c),
+    // `absolute` is the system's own reading of the text (Windows cuts `..` and trailing dots out
+    // of it, which is what the file system will do to the path it creates); on Unix it keeps `..`.
+    let abs = std::path::absolute(p).unwrap_or_else(|_| std::env::current_dir().map_or_else(|_| p.to_path_buf(), |cwd| cwd.join(p)));
+    let parts: Vec<Component> = abs.components().collect();
+    for n in (1..=parts.len()).rev() {
+        let head: std::path::PathBuf = parts[..n].iter().collect();
+        if let Ok(real) = head.canonicalize() {
+            return parts[n..].iter().fold(real, |mut acc, part| {
+                match part {
+                    Component::ParentDir => {
+                        acc.pop();
+                    }
+                    Component::CurDir => {}
+                    part => acc.push(part),
+                }
+                acc
+            });
         }
     }
-    let abs = clean;
-    let mut rest = Vec::new();
-    let mut base = abs.as_path();
-    loop {
-        if let Ok(real) = base.canonicalize() {
-            return rest.iter().rev().fold(real, |acc, part| acc.join(part));
-        }
-        match (base.parent(), base.file_name()) {
-            (Some(parent), Some(name)) => {
-                rest.push(name);
-                base = parent;
-            }
-            _ => return abs,
-        }
-    }
+    abs
 }
 
 /// Whether `path` is `dir` or in it; names differing only in case are the same on Windows and macOS.
@@ -171,6 +167,9 @@ fn baseline_step(
     let Some(path) = &a.baseline else { return Ok(()) };
     if a.update_baseline {
         let text = Baseline::from_report(report).to_json();
+        if !cadcraft_io::roundtrip::baseline::fits(&text) {
+            return Err(RoundtripError::BaselineTooBig { path: path.clone(), len: text.len() });
+        }
         std::fs::write(path, text).map_err(|source| RoundtripError::BaselineWrite { path: path.clone(), source })?;
         io.outln(format_args!("baseline: wrote {}", path.display()));
         return Ok(());
