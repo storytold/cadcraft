@@ -941,10 +941,15 @@ mod tests {
         for name in ["a.dwg", "b.dxf", "c"] {
             let exts: Vec<_> = filters_for_save(name).iter().map(|(_, e)| *e).collect();
             assert!(exts.contains(&"dwg") && exts.contains(&"dxf"), "{name}");
+            assert!(!exts.contains(&"dxe") && !exts.contains(&"xlsx") && !exts.contains(&"csv"), "{name}");
         }
         assert_eq!(first("bom.xlsx"), "xlsx");
         assert_eq!(first("BOM.CSV"), "csv");
         assert_eq!(first("takeoff.dxe"), "dxe");
+        for name in ["bom.xlsx", "BOM.CSV", "takeoff.dxe"] {
+            let exts: Vec<_> = filters_for_save(name).iter().map(|(_, e)| *e).collect();
+            assert!(!exts.contains(&"dwg") && !exts.contains(&"dxf"), "{name}");
+        }
     }
 
     /// #1129: the first launch opens centred, not cascaded from the top-left corner.

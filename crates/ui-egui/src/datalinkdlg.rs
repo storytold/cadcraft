@@ -19,6 +19,7 @@ const MAX_INSPECT_XLSX_BYTES: u64 = 8 << 20;
 struct TableSummary {
     handle: Handle,
     hex: String,
+    has_title: bool,
     title: String,
     rows: usize,
     cols: usize,
@@ -84,6 +85,7 @@ fn collect_tables(app: &CadApp) -> Vec<TableSummary> {
             Some(TableSummary {
                 handle: e.handle,
                 hex: e.handle.hex(),
+                has_title: t.title,
                 title,
                 rows: t.cells.len(),
                 cols: t.col_widths.len(),
@@ -97,6 +99,7 @@ fn select_table_in_state(app: &mut CadApp, tables: &[TableSummary], hex: &str) {
     app.datalink_dlg.selected_table = Some(hex.to_string());
     app.datalink_dlg.error = None;
     app.datalink_dlg.status = None;
+    let host_path = app.session.state().ok().and_then(|s| s.path.clone());
     if let Some(tbl) = tables.iter().find(|t| t.hex == hex) {
         if let Some(link) = &tbl.link {
             app.datalink_dlg.path = link.path.clone();
@@ -104,12 +107,12 @@ fn select_table_in_state(app: &mut CadApp, tables: &[TableSummary], hex: &str) {
             app.datalink_dlg.range = link.range.clone().unwrap_or_default();
             app.datalink_dlg.start_row = link.start_row;
             let path = app.datalink_dlg.path.clone();
-            inspect_workbook_sheets(&mut app.datalink_dlg, &path);
+            inspect_workbook_sheets(&mut app.datalink_dlg, &path, host_path.as_deref());
         } else {
             app.datalink_dlg.path.clear();
             app.datalink_dlg.sheet.clear();
             app.datalink_dlg.range.clear();
-            app.datalink_dlg.start_row = usize::from(!tbl.title.is_empty());
+            app.datalink_dlg.start_row = usize::from(tbl.has_title);
             app.datalink_dlg.available_sheets.clear();
         }
     }
@@ -123,19 +126,33 @@ fn is_xlsm(path: &str) -> bool {
     std::path::Path::new(path.trim()).extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsm"))
 }
 
-fn inspect_workbook_sheets(st: &mut State, path: &str) {
+fn inspect_workbook_sheets(st: &mut State, path: &str, host_drawing: Option<&str>) {
     st.available_sheets.clear();
-    if !is_xlsx_or_xlsm(path) {
+    let trimmed = path.trim();
+    if trimmed.is_empty() || !is_xlsx_or_xlsm(trimmed) {
         return;
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        let p = std::path::Path::new(path.trim());
-        let Ok(file) = std::fs::File::open(p) else { return };
-        let Ok(meta) = file.metadata() else { return };
+        let raw_p = std::path::Path::new(trimmed);
+        let resolved = if raw_p.is_absolute() {
+            raw_p.to_path_buf()
+        } else if let Some(host) = host_drawing {
+            let Ok(p) = cadcraft_engine::doc_path::resolve(trimmed, Some(std::path::Path::new(host))) else {
+                return;
+            };
+            p
+        } else {
+            raw_p.to_path_buf()
+        };
+        if cadcraft_engine::file_access::check_read(&resolved).is_err() {
+            return;
+        }
+        let Ok(meta) = std::fs::metadata(&resolved) else { return };
         if !meta.is_file() {
             return;
         }
+        let Ok(file) = std::fs::File::open(&resolved) else { return };
         let mut bytes = Vec::new();
         if file.take(MAX_INSPECT_XLSX_BYTES + 1).read_to_end(&mut bytes).is_err() || bytes.len() as u64 > MAX_INSPECT_XLSX_BYTES {
             return;
@@ -305,9 +322,9 @@ fn draw_selected_table(ui: &mut egui::Ui, tbl: &TableSummary, st: &mut State, ac
 
     ui.heading(crate::tl!("Spreadsheet / CSV Data Link"));
     egui::Grid::new("dl_editor").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
-        ui.label(crate::tl!("Linked file"));
+        let path_lbl = ui.label(crate::tl!("Linked file"));
         ui.horizontal(|ui| {
-            ui.add(egui::TextEdit::singleline(&mut st.path).desired_width(300.0).hint_text("bom.xlsx or parts.csv"));
+            ui.add(egui::TextEdit::singleline(&mut st.path).desired_width(300.0).hint_text("bom.xlsx or parts.csv")).labelled_by(path_lbl.id);
             if ui.button("…").clicked() {
                 *action = Action::BrowseLinkFile;
             }
@@ -318,9 +335,9 @@ fn draw_selected_table(ui: &mut egui::Ui, tbl: &TableSummary, st: &mut State, ac
         ui.end_row();
 
         if is_xlsx_or_xlsm(&st.path) || !st.sheet.trim().is_empty() || !st.available_sheets.is_empty() {
-            ui.label(crate::tl!("Worksheet"));
+            let sheet_lbl = ui.label(crate::tl!("Worksheet"));
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut st.sheet).desired_width(160.0).hint_text("Sheet1 or 1"));
+                ui.add(egui::TextEdit::singleline(&mut st.sheet).desired_width(160.0).hint_text("Sheet1 or 1")).labelled_by(sheet_lbl.id);
                 if !st.available_sheets.is_empty() {
                     egui::ComboBox::from_id_salt("dl_sheet_pick").selected_text(&st.sheet).show_ui(ui, |ui| {
                         for name in &st.available_sheets {
@@ -331,9 +348,9 @@ fn draw_selected_table(ui: &mut egui::Ui, tbl: &TableSummary, st: &mut State, ac
             });
             ui.end_row();
 
-            ui.label(crate::tl!("Cell range (A1)"));
+            let range_lbl = ui.label(crate::tl!("Cell range (A1)"));
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut st.range).desired_width(140.0).hint_text("A1:D20 (optional)"));
+                ui.add(egui::TextEdit::singleline(&mut st.range).desired_width(140.0).hint_text("A1:D20 (optional)")).labelled_by(range_lbl.id);
                 if !st.range.trim().is_empty() {
                     if let Err(e) = cadcraft_engine::xlsx::parse_a1_range(&st.range) {
                         ui.label(format!("({e})"));
@@ -345,8 +362,8 @@ fn draw_selected_table(ui: &mut egui::Ui, tbl: &TableSummary, st: &mut State, ac
             ui.end_row();
         }
 
-        ui.label(crate::tl!("Start row (0-based)"));
-        ui.add(egui::DragValue::new(&mut st.start_row).range(0..=1999));
+        let start_lbl = ui.label(crate::tl!("Start row (0-based)"));
+        ui.add(egui::DragValue::new(&mut st.start_row).range(0..=1999)).labelled_by(start_lbl.id);
         ui.end_row();
     });
 
@@ -378,13 +395,15 @@ fn handle_action(app: &mut CadApp, tables: &[TableSummary], action: Action) {
         Action::SelectTable(hex) => select_table_in_state(app, tables, &hex),
         Action::RefreshSheets => {
             let p = app.datalink_dlg.path.clone();
-            inspect_workbook_sheets(&mut app.datalink_dlg, &p);
+            let host_path = app.session.state().ok().and_then(|s| s.path.clone());
+            inspect_workbook_sheets(&mut app.datalink_dlg, &p, host_path.as_deref());
         }
         Action::BrowseLinkFile => {
             let _ = app.pick_then(crate::Pick::Open, |app, path| {
                 app.datalink_dlg.path = path.clone();
                 app.datalink_dlg.error = None;
-                inspect_workbook_sheets(&mut app.datalink_dlg, &path);
+                let host_path = app.session.state().ok().and_then(|s| s.path.clone());
+                inspect_workbook_sheets(&mut app.datalink_dlg, &path, host_path.as_deref());
                 Ok(Value::Null)
             });
         }
@@ -502,7 +521,7 @@ mod tests {
         route(&mut app, "datalink", &Value::Null);
         app.datalink_dlg.path = book.to_str().unwrap().to_string();
         let book_str = app.datalink_dlg.path.clone();
-        inspect_workbook_sheets(&mut app.datalink_dlg, &book_str);
+        inspect_workbook_sheets(&mut app.datalink_dlg, &book_str, None);
         assert_eq!(app.datalink_dlg.available_sheets, vec!["Parts"]);
 
         run_link(&mut app, &hex);
@@ -531,5 +550,16 @@ mod tests {
         assert!(matches!(app.session.doc().unwrap().model.iter().next().map(|e| &e.kind), None | Some(EntityKind::Table(_)) | Some(_)));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn empty_title_row_table_defaults_start_row_to_one() {
+        let mut s = Session::new();
+        let r = s.execute("table", &json!({ "at": [0, 0], "rows": 2, "cols": 2, "title": "" })).unwrap();
+        let hex = r["handle"].as_str().unwrap().to_string();
+        let mut app = CadApp::new(s, Services::default());
+        route(&mut app, "datalink", &Value::Null);
+        assert_eq!(app.datalink_dlg.selected_table.as_deref(), Some(hex.as_str()));
+        assert_eq!(app.datalink_dlg.start_row, 1);
     }
 }

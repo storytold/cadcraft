@@ -107,6 +107,7 @@ pub struct State {
     pub aggregates: Vec<AggRow>,
     pub sort_column: String,
     pub sort_desc: bool,
+    pub extra_sort: Vec<ExtractionSort>,
     pub preview_columns: Vec<String>,
     pub preview_rows: Vec<Vec<String>>,
     pub preview_total_rows: usize,
@@ -146,6 +147,7 @@ impl Default for State {
             aggregates: Vec::new(),
             sort_column: String::new(),
             sort_desc: false,
+            extra_sort: Vec::new(),
             preview_columns: Vec::new(),
             preview_rows: Vec::new(),
             preview_total_rows: 0,
@@ -199,9 +201,11 @@ impl State {
         if let Some(first_sort) = spec.sort_by.first() {
             self.sort_column = first_sort.column.clone();
             self.sort_desc = first_sort.desc;
+            self.extra_sort = spec.sort_by.iter().skip(1).cloned().collect();
         } else {
             self.sort_column.clear();
             self.sort_desc = false;
+            self.extra_sort.clear();
         }
         self.table_title = spec.title.clone().unwrap_or_default();
     }
@@ -258,6 +262,14 @@ fn build_query_params(st: &State) -> Value {
             if !ly.is_empty() && ly != "*" {
                 map.insert("layers".into(), json!(ly));
             }
+            let b = st.blocks.trim();
+            if !b.is_empty() && b != "*" {
+                map.insert("blocks".into(), json!(b));
+            }
+            let t = st.tags.trim();
+            if !t.is_empty() && t != "*" {
+                map.insert("tags".into(), json!(t));
+            }
         }
     }
     if st.scope == Scope::Selection && !st.selected_handles.is_empty() {
@@ -300,8 +312,13 @@ fn build_query_params(st: &State) -> Value {
     if !aggs.is_empty() {
         map.insert("aggregates".into(), json!(aggs));
     }
+    let mut sort_list = Vec::new();
     if !st.sort_column.trim().is_empty() {
-        map.insert("sortBy".into(), json!([ExtractionSort { column: st.sort_column.trim().into(), desc: st.sort_desc }]));
+        sort_list.push(ExtractionSort { column: st.sort_column.trim().into(), desc: st.sort_desc });
+    }
+    sort_list.extend(st.extra_sort.iter().filter(|s| !s.column.trim().is_empty()).cloned());
+    if !sort_list.is_empty() {
+        map.insert("sortBy".into(), json!(sort_list));
     }
     Value::Object(map)
 }
@@ -353,11 +370,11 @@ fn load_dxe_from_disk(app: &mut CadApp, path: &str) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let p = std::path::Path::new(path.trim());
-        let Ok(file) = std::fs::File::open(p) else {
-            app.extract_dlg.error = Some(format!("Cannot open template: {}", p.display()));
+        if let Err(e) = cadcraft_engine::file_access::check_read(p) {
+            app.extract_dlg.error = Some(e);
             return;
-        };
-        let Ok(meta) = file.metadata() else {
+        }
+        let Ok(meta) = std::fs::metadata(p) else {
             app.extract_dlg.error = Some(format!("Cannot read template metadata: {}", p.display()));
             return;
         };
@@ -365,6 +382,10 @@ fn load_dxe_from_disk(app: &mut CadApp, path: &str) {
             app.extract_dlg.error = Some(format!("Not a regular file: {}", p.display()));
             return;
         }
+        let Ok(file) = std::fs::File::open(p) else {
+            app.extract_dlg.error = Some(format!("Cannot open template: {}", p.display()));
+            return;
+        };
         let mut buf = Vec::new();
         if let Err(e) = file.take(MAX_DXE_BYTES + 1).read_to_end(&mut buf) {
             app.extract_dlg.error = Some(format!("Failed reading template: {e}"));
@@ -656,7 +677,8 @@ fn draw_output_step(ui: &mut egui::Ui, st: &mut State, action: &mut Action) {
             });
             ui.end_row();
         });
-        ui.checkbox(&mut st.live_link, crate::tl!("Live linked BOM (auto-refresh via DATALINKUPDATE)"));
+        let can_link = !(st.scope == Scope::Selection && !st.selected_handles.is_empty());
+        ui.add_enabled(can_link, egui::Checkbox::new(&mut st.live_link, crate::tl!("Live linked BOM (auto-refresh via DATALINKUPDATE)")));
     });
 
     ui.add_space(6.0);
@@ -805,7 +827,8 @@ pub fn confirm(app: &mut CadApp) -> bool {
         if !app.extract_dlg.table_title.trim().is_empty() {
             map.insert("title".into(), json!(app.extract_dlg.table_title.trim()));
         }
-        if app.extract_dlg.live_link {
+        let selection_scoped = app.extract_dlg.scope == Scope::Selection && !app.extract_dlg.selected_handles.is_empty();
+        if app.extract_dlg.live_link && !selection_scoped {
             map.insert("link".into(), json!(true));
         }
     }
@@ -916,5 +939,21 @@ mod tests {
         let mut out = ctx.run_ui(Default::default(), |ctx| dialog(&mut app, ctx, &mut open));
         out.textures_delta.clear();
         assert!(!open);
+    }
+
+    #[test]
+    fn apply_spec_preserves_multi_sort_and_entity_block_filter() {
+        let spec = DataExtractionSpec {
+            blocks: Some("VALVE*".into()),
+            types: Some("Insert".into()),
+            sort_by: vec![ExtractionSort { column: "Layer".into(), desc: false }, ExtractionSort { column: "Length".into(), desc: true }],
+            ..Default::default()
+        };
+        let mut st = State::default();
+        st.apply_spec(&spec);
+        assert_eq!(st.mode, ExtractMode::Entities);
+        let params = build_query_params(&st);
+        assert_eq!(params["blocks"], json!("VALVE*"));
+        assert_eq!(params["sortBy"], json!([{ "column": "Layer", "desc": false }, { "column": "Length", "desc": true }]));
     }
 }
