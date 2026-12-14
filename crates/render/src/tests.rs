@@ -1124,12 +1124,29 @@ fn a_spline_with_huge_weights_is_not_culled_by_its_control_box() {
     assert!(points(true) > points(false), "the spline's strokes to the origin are culled");
 }
 
-/// A spline whose last knot span is empty evaluates to the block origin at the end of its domain,
-/// the basis functions being all zero there: the stroke to the origin is drawn, so the control box
-/// does not hold what the spline draws and it is not culled by it (#3898).
+/// An extra end knot must leave the curve visible near its controls without drawing a
+/// diagonal across the window halfway to the block origin (#4022).
+#[test]
+fn an_empty_last_knot_span_does_not_draw_a_stroke_to_the_block_origin() {
+    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let on_curve = Vec2::new(101.0, 100.0);
+    assert!(spline_stroke_points_at(true, &knots, on_curve) > spline_stroke_points_at(false, &knots, on_curve));
+    assert_eq!(spline_stroke_points(true, &knots), spline_stroke_points(false, &knots));
+}
+
+/// With no positive knot span, every sample is at the block origin even though all the
+/// controls are outside the viewport (#3898).
+#[test]
+fn a_spline_with_a_zero_width_domain_is_not_culled_by_its_control_box() {
+    let points = |with_spline| spline_stroke_points_at(with_spline, &[0.0; 6], Vec2::ZERO);
+    assert!(points(true) > points(false), "the spline's samples at the origin are culled");
+}
+
+/// If the last non-empty span is narrower than the evaluator's 1e-300, its samples still
+/// reach the origin. The control box must not cull the stroke across the window (#3898).
 #[test]
 fn a_spline_with_an_empty_last_knot_span_is_not_culled_by_its_control_box() {
-    let knots = [0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    let knots = [-1.0, -1.0, -1.0, 0.0, 1e-301, 1e-301, 1e-301, 1e-301];
     assert!(spline_stroke_points(true, &knots) > spline_stroke_points(false, &knots), "the spline's stroke across the window is culled");
 }
 
@@ -1148,20 +1165,25 @@ fn a_spline_with_overflowing_knot_differences_is_not_culled_by_its_control_box()
     assert!(spline_stroke_points(true, &knots) > spline_stroke_points(false, &knots), "the spline's stroke across the window is culled");
 }
 
-/// The points a block holding (or not) the spline of degree 2, `knots` and the first control
-/// points of (100, 100), (101, 101), (102, 100), (103, 100) draws in a viewport around (50, 50).
+/// Points drawn in a viewport halfway between the controls and the block origin.
 fn spline_stroke_points(with_spline: bool, knots: &[f64]) -> usize {
+    spline_stroke_points_at(with_spline, knots, Vec2::new(50.0, 50.0))
+}
+
+fn spline_stroke_points_at(with_spline: bool, knots: &[f64], center: Vec2) -> usize {
     let mut d = Drawing::new_metric();
     let mut blk = cadcraft_doc::Block::new("B");
+    // Keep the block visible to the outer filter when the spline's bounds miss the origin.
+    blk.entities.push(block_line(2, Vec2::new(1.0, 0.0), Vec2::new(1.1, 0.0)));
     if with_spline {
-        let controls = [(100.0, 100.0), (101.0, 101.0), (102.0, 100.0), (103.0, 100.0)].map(|(x, y)| Vec2::new(x, y));
+        let controls = [(100.0, 100.0), (101.0, 101.0), (102.0, 100.0), (103.0, 100.0), (104.0, 100.0)].map(|(x, y)| Vec2::new(x, y));
         let s = cadcraft_geom::Spline { degree: 2, knots: knots.to_vec(), control: controls[..knots.len() - 3].to_vec(), ..Default::default() };
         assert!(s.is_valid(), "the knot vector is accepted");
         blk.entities.push(block_entity(1, Common::default(), EntityKind::Spline(s)));
     }
     d.blocks.insert("B".into(), std::sync::Arc::new(blk));
     d.add(&Space::Model, Common::default(), insert_of("B")).unwrap();
-    let paper = small_viewport(&mut d, Vec2::new(50.0, 50.0));
+    let paper = small_viewport(&mut d, center);
     viewport_point_count(&d, &paper, &Options::default(), false)
 }
 

@@ -14,11 +14,11 @@ pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("audit", "Audit", run_audit)
             .menu(&["File", "Drawing Utilities", "Audit"])
-            .params("{fix?: bool} → {errors, fixed, issues: [{kind, location, handle?, message, fix}], message}")
+            .params("{fix?: bool} → {errors, fixed, issues: [{kind, location, handle?, message, fix}], message, warnings?: file read notes}")
             .interactive(|_| Ok(Box::new(Audit))),
         CommandSpec::new("recover", "Recover...", run_recover)
             .menu(&["File", "Drawing Utilities", "Recover..."])
-            .params("{path, copy?: bool (an unsaved copy without a file name), title?} | {data: base64, name} → {index, uid, errors, fixed, issues, message, view_refused: too large to fit in a view}")
+            .params("{path, copy?: bool (an unsaved copy without a file name), title?} | {data: base64, name} → {index, uid, errors, fixed, issues, message, warnings?: file read notes, view_refused: too large to fit in a view}")
             .enabled(always)
             .noundo()
             .interactive(|_| Ok(Box::new(Recover))),
@@ -86,11 +86,7 @@ fn run_audit(s: &mut Session, p: &Value) -> Result<Value> {
     if fix && !issues.is_empty() {
         s.state_mut()?.doc = Arc::new(copy);
     }
-    let report = crate::audit::Report { issues, fixed: fix };
-    if s.settings.auditctl {
-        write_audit_log(s, &report);
-    }
-    Ok(report.to_json())
+    audit_result(s, &crate::audit::Report { issues, fixed: fix })
 }
 
 /// Open a drawing file as tolerantly as the readers allow, then fix what AUDIT finds. The
@@ -145,13 +141,22 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
     if view_refused {
         s.echo(crate::view::OPEN_TOO_LARGE);
     }
-    if s.settings.auditctl {
-        write_audit_log(s, &report);
-    }
-    let mut r = report.to_json();
+    let mut r = audit_result(s, &report)?;
     r["index"] = json!(i);
     r["uid"] = json!(uid);
     r["view_refused"] = json!(view_refused);
+    Ok(r)
+}
+
+/// A partial read can leave a valid drawing. Tell the user even when the audit finds no
+/// errors, without counting missing file contents as something AUDIT or RECOVER can fix.
+fn audit_result(s: &mut Session, report: &crate::audit::Report) -> Result<Value> {
+    if s.settings.auditctl {
+        write_audit_log(s, report);
+    }
+    let mut r = report.to_json();
+    let notes = s.doc()?.read_notes.clone();
+    file::report_notes(s, &mut r, notes);
     Ok(r)
 }
 

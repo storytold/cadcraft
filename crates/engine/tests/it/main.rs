@@ -23,6 +23,7 @@ mod attrib_props;
 mod attribute_tag_matching;
 mod attribute_tools;
 mod attribute_value_baseline;
+mod audit_read_notes;
 mod base64_compat;
 mod block_description;
 mod block_keep;
