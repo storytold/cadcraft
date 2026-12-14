@@ -576,8 +576,10 @@ fn text(t: &mut Text, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
     if let Some(st) = &c.text_style {
         // Only an actual change spends the baseline (as set_value does): a
         // no-op edit keeps the stored point the writer would otherwise
-        // recompute with a substituted font.
-        if *st != t.style {
+        // recompute with a substituted font. Style names compare
+        // case-insensitively (the table's "Standard" is an imported
+        // text's "standard"); on a match the stored spelling stays.
+        if !st.eq_ignore_ascii_case(&t.style) {
             t.style.clone_from(st);
             crate::cmd::blocks::attedit::spend_baseline(t);
         }

@@ -583,7 +583,16 @@ pub(super) fn text_tags(
     // alignment point. An unchanged read definition keeps its stored point
     // through `text_insert`'s since-read path, as for any text.
     let insert = match attrib {
-        Some((a, _)) if attdef && t.value.is_empty() => text_insert(d, &Text { value: a.tag.clone(), ..t.clone() }, since_read, rotation),
+        // An unchanged read definition keeps its stored point even at the
+        // alignment point (the at-alignment shortcut in text_insert would
+        // otherwise shift it by half the tag's width).
+        Some((a, _)) if attdef && t.value.is_empty() => {
+            if since_read == Some(false) && t.insert.x.is_finite() && t.insert.y.is_finite() {
+                t.insert
+            } else {
+                text_insert(d, &Text { value: a.tag.clone(), ..t.clone() }, since_read, rotation)
+            }
+        }
         _ => own,
     };
     w.p(10, insert);
