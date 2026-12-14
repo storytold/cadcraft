@@ -425,3 +425,89 @@ fn two_definitions_with_one_tag_are_both_asked_once() {
     assert!(s.running.is_none(), "{}", s.prompt_text());
     assert_eq!(values(&s).len(), 2);
 }
+
+/// Block S with three definitions that share the tag T: the first Verify, the second Preset,
+/// the third plain.
+fn same_tag_session(attdia: bool) -> Session {
+    let none = AttribModes::default();
+    block_session(
+        "S",
+        vec![
+            def("T", "First", "1", 2.0, false, AttribModes { verify: true, ..none }),
+            def("T", "Second", "two", 4.0, false, AttribModes { preset: true, ..none }),
+            def("T", "Third", "3", 6.0, false, none),
+        ],
+        attdia,
+    )
+}
+
+/// A drawing with block `name` made of the attribute definitions `defs`, and ATTDIA as given.
+fn block_session(name: &str, defs: Vec<Attrib>, attdia: bool) -> Session {
+    let mut d = cadcraft_engine::doc::Drawing::new_imperial();
+    let mut b = Block::new(name);
+    for a in defs {
+        let h = d.new_handle();
+        b.entities.push(Entity::new(h, EntityKind::AttDef(a)));
+    }
+    d.blocks.insert(name.into(), Arc::new(b));
+    let mut s = Session::empty();
+    s.open_drawing(d, "same tag", None);
+    s.settings.attdia = attdia;
+    s
+}
+
+#[test]
+fn same_tag_attributes_each_keep_their_own_answer() {
+    // #3999: two definitions with one tag are each asked once, and each keeps the answer given
+    // at its own prompt. The Preset one keeps its default, and Verify shows the first's answer.
+    let mut s = same_tag_session(false);
+    s.start("insert").unwrap();
+    s.cmdline("S").unwrap();
+    s.input(Input::Point(Vec2::new(100.0, 0.0))).unwrap();
+    s.input(Input::Enter).unwrap(); // X scale 1
+    s.input(Input::Enter).unwrap(); // Y scale = X
+    s.input(Input::Enter).unwrap(); // rotation 0
+    assert_eq!(s.prompt_text(), "INSERT First <1>:");
+    s.input(Input::Text("X".into())).unwrap();
+    assert_eq!(s.prompt_text(), "INSERT Third <3>:", "the Preset one is not asked");
+    s.input(Input::Text("Y".into())).unwrap();
+    assert_eq!(s.prompt_text(), "INSERT First <X>:", "Verify shows the first prompt's answer");
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(values(&s), pairs(&[("T", "X"), ("T", "two"), ("T", "Y")]));
+
+    // A script answers each prompt in turn, and a new answer at Verify replaces only the first.
+    s.script("-INSERT S 0,50 1 1 0\na\nb\nc\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(values(&s), pairs(&[("T", "c"), ("T", "two"), ("T", "b")]));
+
+    // The dialog's answers arrive in the same order.
+    let mut s = same_tag_session(true);
+    s.start("insert").unwrap();
+    s.cmdline("S").unwrap();
+    s.input(Input::Point(Vec2::new(100.0, 0.0))).unwrap();
+    for _ in 0..3 {
+        s.input(Input::Enter).unwrap();
+    }
+    let e = s.attribute_entry().expect("the dialog's rows");
+    for a in e.answers(&["p".into(), "q".into()]) {
+        s.input(Input::Text(a)).unwrap();
+    }
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(values(&s), pairs(&[("T", "p"), ("T", "two"), ("T", "q")]));
+}
+
+#[test]
+fn same_tag_verify_attributes_each_offer_and_keep_their_own_answer() {
+    // #3999: two Verify definitions with one tag. Each Verify prompt offers the answer given at
+    // its own first prompt, and a new value typed there replaces only that attribute's.
+    let verify = AttribModes { verify: true, ..AttribModes::default() };
+    let mut s = block_session("V", vec![def("T", "First", "1", 2.0, false, verify), def("T", "Second", "2", 4.0, false, verify)], false);
+    s.script("-INSERT V 0,0 1 1 0\nX\nY\n").unwrap();
+    assert_eq!(s.prompt_text(), "INSERT First <X>:", "the first Verify offers the first answer");
+    s.input(Input::Enter).unwrap();
+    assert_eq!(s.prompt_text(), "INSERT Second <Y>:", "the second Verify offers the second answer");
+    s.input(Input::Text("Z".into())).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(values(&s), pairs(&[("T", "X"), ("T", "Z")]));
+}
