@@ -15,7 +15,7 @@ const MAX_SHARED_STRINGS: usize = 200_000;
 const MAX_PARSED_CELLS: usize = 400_000;
 
 /// Local XML tag name (stripping any namespace prefix like `x:` or `r:`).
-fn local_name(name: &str) -> &str {
+pub(super) fn local_name(name: &str) -> &str {
     match name.rsplit_once(':') {
         Some((_, local)) => local,
         None => name,
@@ -23,7 +23,7 @@ fn local_name(name: &str) -> &str {
 }
 
 /// Read an XML attribute by local name (ignoring namespace prefix).
-fn attr_value(tag: &BytesStart<'_>, name: &str) -> Option<String> {
+pub(super) fn attr_value(tag: &BytesStart<'_>, name: &str) -> Option<String> {
     for attr in tag.attributes().flatten() {
         if local_name(attr.key.as_ref()) == name
             && let Ok(val) = attr.normalized_value(quick_xml::XmlVersion::Implicit1_0)
@@ -127,7 +127,7 @@ fn parse_workbook_rels(xml: &str) -> Result<HashMap<String, String>, String> {
 }
 
 /// Parse optional `xl/sharedStrings.xml`.
-pub(super) fn parse_shared_strings(archive: &ZipArchive<'_>, budget: &mut usize) -> Result<Vec<String>, String> {
+fn parse_shared_strings(archive: &ZipArchive<'_>, budget: &mut usize) -> Result<Vec<String>, String> {
     if !archive.contains("xl/sharedStrings.xml") {
         return Ok(Vec::new());
     }
@@ -317,7 +317,7 @@ impl SheetState {
 }
 
 /// Parse a worksheet XML string into a sparse `(row, col) -> XlsxCell` map (0-based indices).
-pub(super) fn parse_worksheet_grid(xml: &str, shared: &[String]) -> Result<BTreeMap<(usize, usize), XlsxCell>, String> {
+fn parse_worksheet_grid(xml: &str, shared: &[String]) -> Result<BTreeMap<(usize, usize), XlsxCell>, String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
     let mut st = SheetState::new();

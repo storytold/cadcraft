@@ -208,53 +208,6 @@ pub(crate) fn table_xdata(t: &Table) -> Vec<String> {
     std::iter::once(TABLEX.to_string()).chain(chunks(&json)).collect()
 }
 
-/// Validate and normalize an untrusted `DataExtractionSpec` loaded from DXF xdata; returns `None`
-/// if any field exceeds bounds so partial/truncated predicates are never silently applied.
-fn sanitize_extraction(mut spec: DataExtractionSpec) -> Option<DataExtractionSpec> {
-    let check_str = |s: &str| s.chars().count() <= 512;
-    let check_opt = |o: Option<String>| -> Result<Option<String>, ()> {
-        let Some(s) = o else { return Ok(None) };
-        let trimmed = s.trim();
-        if trimmed.is_empty() {
-            return Ok(None);
-        }
-        if !check_str(trimmed) {
-            return Err(());
-        }
-        Ok(Some(s))
-    };
-    spec.blocks = check_opt(spec.blocks).ok()?;
-    spec.tags = check_opt(spec.tags).ok()?;
-    spec.types = check_opt(spec.types).ok()?;
-    spec.layers = check_opt(spec.layers).ok()?;
-    spec.title = match spec.title {
-        Some(t) if !check_str(&t) => return None,
-        other => other,
-    };
-    if spec.properties.len() > 200 || spec.properties.iter().any(|s| !check_str(s)) {
-        return None;
-    }
-    if spec.group_by.len() > 200 || spec.group_by.iter().any(|s| !check_str(s)) {
-        return None;
-    }
-    if spec.filters.len() > 200 || spec.filters.iter().any(|f| !check_str(&f.property) || !check_str(&f.op) || !check_str(&f.value)) {
-        return None;
-    }
-    if spec.aggregates.len() > 200 {
-        return None;
-    }
-    for a in &mut spec.aggregates {
-        if !check_str(&a.column) || !check_str(&a.op) {
-            return None;
-        }
-        a.alias = check_opt(a.alias.take()).ok()?;
-    }
-    if spec.sort_by.len() > 200 || spec.sort_by.iter().any(|s| !check_str(&s.column)) {
-        return None;
-    }
-    Some(spec)
-}
-
 /// Apply a table's extra data from its xdata.
 pub(crate) fn read_table_xdata(tags: &[Tag], t: &mut Table) {
     let Some(x) = payload(tags, TABLEX).and_then(|j| serde_json::from_str::<TableExtra>(&j).ok()).filter(|x| x.v == 1) else { return };
@@ -274,7 +227,7 @@ pub(crate) fn read_table_xdata(tags: &[Tag], t: &mut Table) {
     t.data_link = x.link.filter(|l| l.path.len() <= 4096 && (!l.path.trim().is_empty() || l.extraction.is_some())).and_then(|mut l| {
         l.sheet = l.sheet.map(|s| s.chars().take(255).collect::<String>()).filter(|s| !s.trim().is_empty());
         l.range = l.range.map(|r| r.chars().take(255).collect::<String>()).filter(|r| !r.trim().is_empty());
-        l.extraction = l.extraction.and_then(sanitize_extraction);
+        l.extraction = l.extraction.and_then(DataExtractionSpec::sanitize);
         (!l.path.trim().is_empty() || l.extraction.is_some()).then_some(l)
     });
 }
@@ -294,9 +247,9 @@ mod tests {
     #[test]
     fn overlong_extraction_xdata_is_rejected_without_truncation() {
         let bad = DataExtractionSpec { blocks: Some("A".repeat(513)), ..Default::default() };
-        assert!(sanitize_extraction(bad).is_none());
+        assert!(bad.sanitize().is_none());
 
         let good = DataExtractionSpec { blocks: Some("VALVE".into()), ..Default::default() };
-        assert!(sanitize_extraction(good).is_some());
+        assert!(good.sanitize().is_some());
     }
 }

@@ -2,12 +2,15 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
+use std::io::{Cursor, Write as _};
 
 use quick_xml::escape::escape;
+use quick_xml::events::{BytesEnd, BytesStart, Event};
+use quick_xml::{Reader, Writer};
 
-use super::read::{parse_shared_strings, parse_worksheet_grid, resolve_sheet_target};
+use super::read::{attr_value, local_name, resolve_sheet_target};
 use super::zip::{ZipArchive, ZipWriter};
-use super::{XlsxCell, format_a1_ref, parse_a1_range};
+use super::{CellRange, XlsxCell, format_a1_ref, parse_a1_range, parse_a1_ref};
 
 const CONTENT_TYPES_XML: &str = r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -94,10 +97,10 @@ fn build_worksheet_xml(grid: &BTreeMap<(usize, usize), XlsxCell>, bold_header_ro
     }
     for (r, cells) in rows {
         let row_num = r + 1;
-        let style_attr = if bold_header_row == Some(r) { " s=\"1\"" } else { "" };
+        let style = (bold_header_row == Some(r)).then_some("1");
         let _ = writeln!(xml, "    <row r=\"{row_num}\">");
         for (c, cell) in cells {
-            write_cell_xml(&mut xml, r, c, style_attr, cell);
+            write_cell_xml(&mut xml, r, c, style, cell);
         }
         xml.push_str("    </row>\n");
     }
@@ -105,8 +108,9 @@ fn build_worksheet_xml(grid: &BTreeMap<(usize, usize), XlsxCell>, bold_header_ro
     xml
 }
 
-fn write_cell_xml(xml: &mut String, r: usize, c: usize, style_attr: &str, cell: &XlsxCell) {
+fn write_cell_xml(xml: &mut String, r: usize, c: usize, style: Option<&str>, cell: &XlsxCell) {
     let r_ref = format_a1_ref(r, c);
+    let style_attr = style.map(|s| format!(" s=\"{}\"", escape(s))).unwrap_or_default();
     match cell {
         XlsxCell::Empty => {}
         XlsxCell::Number(v) if v.is_finite() => {
@@ -173,17 +177,8 @@ pub fn write_back_xlsx(existing_bytes: Option<&[u8]>, sheet: Option<&str>, range
     let archive = ZipArchive::open(bytes)?;
     let mut budget = 0usize;
     let (_sheet_name, target_path) = resolve_sheet_target(&archive, sheet, &mut budget)?;
-    let shared = parse_shared_strings(&archive, &mut budget)?;
     let sheet_xml = archive.read_entry_str(&target_path, &mut budget)?;
-    let mut grid = parse_worksheet_grid(&sheet_xml, &shared)?;
-
-    if let Some(rng) = parsed_range {
-        grid.retain(|&(r, c), _| !(r >= rng.start_row && r <= rng.end_row && c >= rng.start_col && c <= rng.end_col));
-    } else {
-        grid.clear();
-    }
-    apply_rows_to_grid(&mut grid, origin, parsed_range, rows);
-    let updated_xml = build_worksheet_xml(&grid, None);
+    let updated_xml = patch_worksheet_xml(&sheet_xml, parsed_range, rows)?;
 
     let mut zw = ZipWriter::new();
     let mut replaced = false;
@@ -202,7 +197,7 @@ pub fn write_back_xlsx(existing_bytes: Option<&[u8]>, sheet: Option<&str>, range
     zw.finish()
 }
 
-fn apply_rows_to_grid(grid: &mut BTreeMap<(usize, usize), XlsxCell>, origin: (usize, usize), clip: Option<super::CellRange>, rows: &[Vec<XlsxCell>]) {
+fn apply_rows_to_grid(grid: &mut BTreeMap<(usize, usize), XlsxCell>, origin: (usize, usize), clip: Option<CellRange>, rows: &[Vec<XlsxCell>]) {
     for (dr, row) in rows.iter().enumerate() {
         let r = origin.0.saturating_add(dr);
         if clip.is_some_and(|rng| r > rng.end_row) {
@@ -220,4 +215,303 @@ fn apply_rows_to_grid(grid: &mut BTreeMap<(usize, usize), XlsxCell>, origin: (us
             }
         }
     }
+}
+
+fn collect_pending_rows(parsed_range: Option<CellRange>, rows: &[Vec<XlsxCell>]) -> BTreeMap<usize, BTreeMap<usize, &XlsxCell>> {
+    let origin = parsed_range.map(|r| (r.start_row, r.start_col)).unwrap_or((0, 0));
+    let mut pending: BTreeMap<usize, BTreeMap<usize, &XlsxCell>> = BTreeMap::new();
+    for (dr, row) in rows.iter().enumerate() {
+        let r0 = origin.0.saturating_add(dr);
+        if parsed_range.is_some_and(|rng| r0 > rng.end_row) {
+            break;
+        }
+        for (dc, cell) in row.iter().enumerate() {
+            let c0 = origin.1.saturating_add(dc);
+            if parsed_range.is_some_and(|rng| c0 > rng.end_col) {
+                break;
+            }
+            if !matches!(cell, XlsxCell::Empty) {
+                pending.entry(r0).or_default().insert(c0, cell);
+            }
+        }
+    }
+    pending
+}
+
+fn row_in_target(parsed_range: Option<CellRange>, r0: usize) -> bool {
+    parsed_range.is_none_or(|rng| r0 >= rng.start_row && r0 <= rng.end_row)
+}
+
+fn cell_in_target(parsed_range: Option<CellRange>, r0: usize, c0: usize) -> bool {
+    parsed_range.is_none_or(|rng| r0 >= rng.start_row && r0 <= rng.end_row && c0 >= rng.start_col && c0 <= rng.end_col)
+}
+
+fn write_xml_raw(writer: &mut Writer<Cursor<Vec<u8>>>, raw: &str) -> Result<(), String> {
+    writer.get_mut().write_all(raw.as_bytes()).map_err(|e| format!("failed to write worksheet XML: {e}"))
+}
+
+fn emit_event(writer: &mut Writer<Cursor<Vec<u8>>>, ev: Event<'_>) -> Result<(), String> {
+    writer.write_event(ev).map_err(|e| format!("failed to write worksheet XML: {e}"))
+}
+
+fn row_index_from_tag(tag: &BytesStart<'_>, next_auto_row: &mut usize) -> usize {
+    let r_1based = attr_value(tag, "r").and_then(|s| s.parse::<usize>().ok()).filter(|&r| r >= 1).unwrap_or(*next_auto_row);
+    *next_auto_row = r_1based.saturating_add(1);
+    r_1based - 1
+}
+
+fn col_index_from_tag(tag: &BytesStart<'_>, next_auto_col: &mut usize) -> usize {
+    let c0 = attr_value(tag, "r").and_then(|r| parse_a1_ref(&r)).map_or(*next_auto_col, |(_, c)| c);
+    *next_auto_col = c0.saturating_add(1);
+    c0
+}
+
+fn copy_subtree(reader: &mut Reader<&[u8]>, writer: &mut Writer<Cursor<Vec<u8>>>) -> Result<(), String> {
+    let mut depth = 1usize;
+    while depth > 0 {
+        match reader.read_event() {
+            Ok(Event::Start(e)) => {
+                depth += 1;
+                emit_event(writer, Event::Start(e))?;
+            }
+            Ok(Event::End(e)) => {
+                depth -= 1;
+                emit_event(writer, Event::End(e))?;
+            }
+            Ok(Event::Eof) => return Err("unexpected EOF while reading worksheet XML element".to_string()),
+            Ok(ev) => emit_event(writer, ev)?,
+            Err(e) => return Err(format!("failed to parse worksheet XML: {e}")),
+        }
+    }
+    Ok(())
+}
+
+fn skip_subtree(reader: &mut Reader<&[u8]>) -> Result<(), String> {
+    let mut depth = 1usize;
+    while depth > 0 {
+        match reader.read_event() {
+            Ok(Event::Start(_)) => depth += 1,
+            Ok(Event::End(_)) => depth -= 1,
+            Ok(Event::Eof) => return Err("unexpected EOF while skipping replaced cell XML".to_string()),
+            Ok(_) => {}
+            Err(e) => return Err(format!("failed to parse worksheet XML: {e}")),
+        }
+    }
+    Ok(())
+}
+
+fn emit_cells_before(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    r0: usize,
+    row_updates: &mut BTreeMap<usize, &XlsxCell>,
+    before_col: Option<usize>,
+) -> Result<(), String> {
+    let keys: Vec<usize> = match before_col {
+        Some(limit) => row_updates.range(..limit).map(|(&c, _)| c).collect(),
+        None => row_updates.keys().copied().collect(),
+    };
+    let mut buf = String::new();
+    for c0 in keys {
+        if let Some(cell) = row_updates.remove(&c0) {
+            write_cell_xml(&mut buf, r0, c0, None, cell);
+        }
+    }
+    if !buf.is_empty() {
+        write_xml_raw(writer, &buf)?;
+    }
+    Ok(())
+}
+
+fn emit_replaced_cell(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    r0: usize,
+    c0: usize,
+    new_cell: Option<&XlsxCell>,
+    existing_style: Option<&str>,
+) -> Result<(), String> {
+    let mut buf = String::new();
+    if let Some(cell) = new_cell {
+        write_cell_xml(&mut buf, r0, c0, existing_style, cell);
+    } else if let Some(style) = existing_style {
+        let r_ref = format_a1_ref(r0, c0);
+        let _ = writeln!(buf, "      <c r=\"{r_ref}\" s=\"{}\"/>", escape(style));
+    }
+    if !buf.is_empty() {
+        write_xml_raw(writer, &buf)?;
+    }
+    Ok(())
+}
+
+fn emit_rows_before(
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    pending: &mut BTreeMap<usize, BTreeMap<usize, &XlsxCell>>,
+    before_row: Option<usize>,
+) -> Result<(), String> {
+    let keys: Vec<usize> = match before_row {
+        Some(limit) => pending.range(..limit).map(|(&r, _)| r).collect(),
+        None => pending.keys().copied().collect(),
+    };
+    let mut buf = String::new();
+    for r0 in keys {
+        if let Some(cells) = pending.remove(&r0) {
+            let row_num = r0 + 1;
+            let _ = writeln!(buf, "    <row r=\"{row_num}\">");
+            for (c0, cell) in cells {
+                write_cell_xml(&mut buf, r0, c0, None, cell);
+            }
+            buf.push_str("    </row>\n");
+        }
+    }
+    if !buf.is_empty() {
+        write_xml_raw(writer, &buf)?;
+    }
+    Ok(())
+}
+
+fn patch_row(
+    reader: &mut Reader<&[u8]>,
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    parsed_range: Option<CellRange>,
+    r0: usize,
+    row_updates: &mut BTreeMap<usize, &XlsxCell>,
+) -> Result<(), String> {
+    let mut next_auto_col = 0usize;
+    loop {
+        match reader.read_event() {
+            Ok(Event::End(e)) => {
+                emit_cells_before(writer, r0, row_updates, None)?;
+                emit_event(writer, Event::End(e))?;
+                return Ok(());
+            }
+            Ok(Event::Start(e)) if local_name(e.name().as_ref()) == "c" => {
+                let c0 = col_index_from_tag(&e, &mut next_auto_col);
+                emit_cells_before(writer, r0, row_updates, Some(c0))?;
+                if !cell_in_target(parsed_range, r0, c0) {
+                    emit_event(writer, Event::Start(e))?;
+                    copy_subtree(reader, writer)?;
+                } else {
+                    let existing_style = attr_value(&e, "s");
+                    skip_subtree(reader)?;
+                    emit_replaced_cell(writer, r0, c0, row_updates.remove(&c0), existing_style.as_deref())?;
+                }
+            }
+            Ok(Event::Empty(e)) if local_name(e.name().as_ref()) == "c" => {
+                let c0 = col_index_from_tag(&e, &mut next_auto_col);
+                emit_cells_before(writer, r0, row_updates, Some(c0))?;
+                if !cell_in_target(parsed_range, r0, c0) {
+                    emit_event(writer, Event::Empty(e))?;
+                } else {
+                    let existing_style = attr_value(&e, "s");
+                    emit_replaced_cell(writer, r0, c0, row_updates.remove(&c0), existing_style.as_deref())?;
+                }
+            }
+            Ok(Event::Start(e)) => {
+                emit_cells_before(writer, r0, row_updates, None)?;
+                emit_event(writer, Event::Start(e))?;
+                copy_subtree(reader, writer)?;
+            }
+            Ok(Event::Empty(e)) => {
+                if local_name(e.name().as_ref()) == "extLst" {
+                    emit_cells_before(writer, r0, row_updates, None)?;
+                }
+                emit_event(writer, Event::Empty(e))?;
+            }
+            Ok(Event::Eof) => return Err("unexpected EOF inside <row>".to_string()),
+            Ok(ev) => emit_event(writer, ev)?,
+            Err(e) => return Err(format!("failed to parse worksheet XML: {e}")),
+        }
+    }
+}
+
+fn patch_sheet_data(
+    reader: &mut Reader<&[u8]>,
+    writer: &mut Writer<Cursor<Vec<u8>>>,
+    parsed_range: Option<CellRange>,
+    pending: &mut BTreeMap<usize, BTreeMap<usize, &XlsxCell>>,
+) -> Result<(), String> {
+    let mut next_auto_row = 1usize;
+    loop {
+        match reader.read_event() {
+            Ok(Event::End(e)) => {
+                emit_rows_before(writer, pending, None)?;
+                emit_event(writer, Event::End(e))?;
+                return Ok(());
+            }
+            Ok(Event::Start(e)) if local_name(e.name().as_ref()) == "row" => {
+                let r0 = row_index_from_tag(&e, &mut next_auto_row);
+                emit_rows_before(writer, pending, Some(r0))?;
+                if !row_in_target(parsed_range, r0) {
+                    emit_event(writer, Event::Start(e))?;
+                    copy_subtree(reader, writer)?;
+                } else {
+                    let mut row_updates = pending.remove(&r0).unwrap_or_default();
+                    emit_event(writer, Event::Start(e))?;
+                    patch_row(reader, writer, parsed_range, r0, &mut row_updates)?;
+                }
+            }
+            Ok(Event::Empty(e)) if local_name(e.name().as_ref()) == "row" => {
+                let r0 = row_index_from_tag(&e, &mut next_auto_row);
+                emit_rows_before(writer, pending, Some(r0))?;
+                if !row_in_target(parsed_range, r0) {
+                    emit_event(writer, Event::Empty(e))?;
+                } else {
+                    let mut row_updates = pending.remove(&r0).unwrap_or_default();
+                    if row_updates.is_empty() {
+                        emit_event(writer, Event::Empty(e))?;
+                    } else {
+                        let tag_name = e.name().as_ref().to_owned();
+                        emit_event(writer, Event::Start(e))?;
+                        emit_cells_before(writer, r0, &mut row_updates, None)?;
+                        emit_event(writer, Event::End(BytesEnd::new(&tag_name)))?;
+                    }
+                }
+            }
+            Ok(Event::Start(e)) => {
+                emit_event(writer, Event::Start(e))?;
+                copy_subtree(reader, writer)?;
+            }
+            Ok(Event::Eof) => return Err("unexpected EOF inside <sheetData>".to_string()),
+            Ok(ev) => emit_event(writer, ev)?,
+            Err(e) => return Err(format!("failed to parse worksheet XML: {e}")),
+        }
+    }
+}
+
+/// Patch only `<sheetData>` cells within `parsed_range` (or all `<sheetData>` cells when `None`),
+/// leaving all worksheet elements outside `<sheetData>` and untouched cells' formulas/styles verbatim.
+fn patch_worksheet_xml(sheet_xml: &str, parsed_range: Option<CellRange>, rows: &[Vec<XlsxCell>]) -> Result<String, String> {
+    let mut pending = collect_pending_rows(parsed_range, rows);
+    let mut reader = Reader::from_str(sheet_xml);
+    reader.config_mut().trim_text(false);
+    let mut writer = Writer::new(Cursor::new(Vec::new()));
+    let mut saw_sheet_data = false;
+
+    loop {
+        match reader.read_event() {
+            Ok(Event::Start(e)) if local_name(e.name().as_ref()) == "sheetData" => {
+                saw_sheet_data = true;
+                emit_event(&mut writer, Event::Start(e))?;
+                patch_sheet_data(&mut reader, &mut writer, parsed_range, &mut pending)?;
+            }
+            Ok(Event::Empty(e)) if local_name(e.name().as_ref()) == "sheetData" => {
+                saw_sheet_data = true;
+                if pending.is_empty() {
+                    emit_event(&mut writer, Event::Empty(e))?;
+                } else {
+                    let tag_name = e.name().as_ref().to_owned();
+                    emit_event(&mut writer, Event::Start(e))?;
+                    emit_rows_before(&mut writer, &mut pending, None)?;
+                    emit_event(&mut writer, Event::End(BytesEnd::new(&tag_name)))?;
+                }
+            }
+            Ok(Event::Eof) => break,
+            Ok(ev) => emit_event(&mut writer, ev)?,
+            Err(e) => return Err(format!("failed to parse worksheet XML: {e}")),
+        }
+    }
+
+    if !saw_sheet_data {
+        return Err("worksheet XML missing <sheetData>".to_string());
+    }
+    String::from_utf8(writer.into_inner().into_inner()).map_err(|e| format!("invalid UTF-8 in patched worksheet XML: {e}"))
 }

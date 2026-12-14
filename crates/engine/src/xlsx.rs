@@ -184,7 +184,7 @@ pub fn parse_a1_range(s: &str) -> Result<CellRange, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::zip::ZipWriter;
+    use super::zip::{ZipArchive, ZipWriter};
     use super::*;
 
     #[test]
@@ -336,5 +336,81 @@ mod tests {
         let rows = vec![vec![XlsxCell::Text("A".into()), XlsxCell::Text("B".into())], vec![XlsxCell::Text("C".into()), XlsxCell::Text("D".into())]];
         assert!(write_back_xlsx(None, None, Some("A1:A2"), &rows).is_err());
         assert!(write_back_xlsx(None, None, Some("A1:B1"), &rows).is_err());
+    }
+
+    #[test]
+    fn write_back_preserves_formulas_styles_merges_cols_and_views() {
+        let mut zw = ZipWriter::new();
+        zw.add_entry(
+            "[Content_Types].xml",
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+</Types>"#,
+        )
+        .unwrap();
+        zw.add_entry(
+            "xl/workbook.xml",
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets><sheet name="Sheet1" sheetId="1" r:id="rId1"/></sheets>
+</workbook>"#,
+        )
+        .unwrap();
+        zw.add_entry(
+            "xl/_rels/workbook.xml.rels",
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+</Relationships>"#,
+        )
+        .unwrap();
+        zw.add_entry(
+            "xl/worksheets/sheet1.xml",
+            br#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetViews><sheetView workbookViewId="0"><selection activeCell="C1"/></sheetView></sheetViews>
+  <cols><col min="1" max="1" width="24" customWidth="1"/></cols>
+  <sheetData>
+    <row r="1" ht="20" customHeight="1">
+      <c r="A1" s="1" t="inlineStr"><is><t>OldA1</t></is></c>
+      <c r="B1" t="n"><v>10</v></c>
+      <c r="C1" s="2"><f>SUM(B1:B2)</f><v>30</v></c>
+    </row>
+    <row r="2">
+      <c r="A2" t="n"><v>1</v></c>
+      <c r="B2" s="3" t="n"><v>20</v></c>
+    </row>
+    <row r="4">
+      <c r="A4" s="2"><f>A1</f><v>0</v></c>
+    </row>
+  </sheetData>
+  <mergeCells count="1"><mergeCell ref="D1:E1"/></mergeCells>
+</worksheet>"#,
+        )
+        .unwrap();
+        let bytes = zw.finish().unwrap();
+
+        let new_rows = vec![vec![XlsxCell::Text("NewA1".into()), XlsxCell::Number(7.0)], vec![XlsxCell::Number(8.0), XlsxCell::Empty]];
+        let updated = write_back_xlsx(Some(&bytes), Some("Sheet1"), Some("A1:B2"), &new_rows).unwrap();
+
+        let arch = ZipArchive::open(&updated).unwrap();
+        let mut budget = 0usize;
+        let xml = arch.read_entry_str("xl/worksheets/sheet1.xml", &mut budget).unwrap();
+
+        assert!(xml.contains(r#"<sheetView workbookViewId="0">"#), "{xml}");
+        assert!(xml.contains(r#"<col min="1" max="1" width="24" customWidth="1""#), "{xml}");
+        assert!(xml.contains(r#"<mergeCells count="1"><mergeCell ref="D1:E1"/></mergeCells>"#), "{xml}");
+        assert!(xml.contains(r#"<row r="1" ht="20" customHeight="1">"#), "{xml}");
+        assert!(xml.contains(r#"<c r="A1" s="1" t="inlineStr">"#), "{xml}");
+        assert!(xml.contains(r#"<c r="B2" s="3"/>"#), "{xml}");
+        assert!(xml.contains(r#"<c r="C1" s="2"><f>SUM(B1:B2)</f><v>30</v></c>"#), "{xml}");
+        assert!(xml.contains(r#"<c r="A4" s="2"><f>A1</f><v>0</v></c>"#), "{xml}");
+
+        let data = read_xlsx(&updated, Some("Sheet1"), None, 100, 100).unwrap();
+        assert_eq!(data.rows[0], vec!["NewA1", "7", "30"]);
+        assert_eq!(data.rows[1], vec!["8", "", ""]);
     }
 }

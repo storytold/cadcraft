@@ -394,3 +394,42 @@ fn non_uniform_scaled_block_world_metrics_lossless_grouping_and_count_star() {
     // `link: true` together with explicit `handles` selection must be rejected.
     assert!(s.execute("dataextraction", &json!({ "handles": [h1], "at": [10, 10], "link": true })).is_err());
 }
+
+#[test]
+fn oversized_dxe_template_is_rejected_and_numeric_groupby_is_not_summed_in_totals() {
+    let mut s = Session::new();
+    let dir = std::env::temp_dir().join(format!("cadcraft-dx-bounds-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // `.dxe` templates must enforce the same bounds as DXF xdata (<= 512 chars, <= 200 items).
+    let bad_selector_tpl = dir.join("too_long.dxe");
+    std::fs::write(&bad_selector_tpl, json!({ "version": 1, "spec": { "blocks": "A".repeat(513) } }).to_string()).unwrap();
+    assert!(s.execute("dataextraction", &json!({ "template": bad_selector_tpl.to_str().unwrap() })).is_err());
+
+    let many_filters: Vec<Value> = (0..201).map(|i| json!({ "property": "Layer", "op": "=", "value": format!("L{i}") })).collect();
+    let bad_filters_tpl = dir.join("too_many_filters.dxe");
+    std::fs::write(&bad_filters_tpl, json!({ "version": 1, "spec": { "filters": many_filters } }).to_string()).unwrap();
+    assert!(s.execute("dataextraction", &json!({ "template": bad_filters_tpl.to_str().unwrap() })).is_err());
+
+    // Grouping by a numeric property (`Radius`) with `totalsRow: true` must NOT sum the group-by column.
+    s.execute("circle", &json!({ "center": [0, 0], "radius": 5 })).unwrap();
+    s.execute("circle", &json!({ "center": [10, 0], "radius": 10 })).unwrap();
+    let grouped = s
+        .execute(
+            "dataextraction",
+            &json!({
+                "types": "Circle",
+                "groupBy": ["Radius"],
+                "aggregates": [{ "column": "*", "op": "count" }],
+                "totalsRow": true
+            }),
+        )
+        .unwrap();
+    let rows = grouped["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{grouped}");
+    assert_eq!(rows[2][0], json!("Total"));
+    assert_eq!(rows[2][1], json!(2));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

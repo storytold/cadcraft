@@ -710,8 +710,8 @@ fn append_totals_row(columns: &[String], rows: &mut Vec<Vec<Cell>>, numeric_cols
     let mut label_placed = false;
     for (c, is_num) in numeric_cols.iter().enumerate() {
         let all_count = rows.iter().all(|r| matches!(r.get(c), Some(Cell::Count(_))));
-        let has_num = rows.iter().any(|r| matches!(r.get(c), Some(Cell::Count(_) | Cell::Num(_))));
-        if *is_num || (has_num && rows.iter().all(|r| r.get(c).is_some_and(|cell| cell.as_f64().is_some() || cell.text().is_empty()))) {
+        let has_num = rows.iter().any(|r| r.get(c).and_then(Cell::as_f64).is_some());
+        if *is_num && has_num && rows.iter().all(|r| r.get(c).is_some_and(|cell| cell.as_f64().is_some() || cell.text().is_empty())) {
             if all_count {
                 let sum: u64 = rows
                     .iter()
@@ -882,4 +882,19 @@ pub(super) fn execute_query(d: &Drawing, handles: Option<&[Handle]>, exclude: Op
         return run_legacy_blocks(d, &roots, spec);
     }
     run_general(d, &roots, spec)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn totals_row_does_not_sum_columns_marked_non_numeric() {
+        let cols = vec!["Radius".to_string(), "Qty".to_string()];
+        let mut rows = vec![vec![Cell::Num(5.0), Cell::Count(2)], vec![Cell::Num(10.0), Cell::Count(3)]];
+        append_totals_row(&cols, &mut rows, &[false, true]);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[2][0], Cell::Text("Total".into()));
+        assert_eq!(rows[2][1], Cell::Count(5));
+    }
 }

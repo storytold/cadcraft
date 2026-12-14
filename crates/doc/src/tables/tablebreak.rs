@@ -114,6 +114,55 @@ pub struct DataExtractionSpec {
     pub title: Option<String>,
 }
 
+impl DataExtractionSpec {
+    /// Validate and normalize all selector/predicate/list bounds on a `DataExtractionSpec`,
+    /// returning `None` if any field exceeds limits (matching DXF xdata and `.dxe` limits).
+    pub fn sanitize(mut self) -> Option<Self> {
+        let check_str = |s: &str| s.chars().count() <= 512;
+        let check_opt = |o: Option<String>| -> Result<Option<String>, ()> {
+            let Some(s) = o else { return Ok(None) };
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if !check_str(trimmed) {
+                return Err(());
+            }
+            Ok(Some(s))
+        };
+        self.blocks = check_opt(self.blocks).ok()?;
+        self.tags = check_opt(self.tags).ok()?;
+        self.types = check_opt(self.types).ok()?;
+        self.layers = check_opt(self.layers).ok()?;
+        self.title = match self.title {
+            Some(t) if !check_str(&t) => return None,
+            other => other,
+        };
+        if self.properties.len() > 200 || self.properties.iter().any(|s| !check_str(s)) {
+            return None;
+        }
+        if self.group_by.len() > 200 || self.group_by.iter().any(|s| !check_str(s)) {
+            return None;
+        }
+        if self.filters.len() > 200 || self.filters.iter().any(|f| !check_str(&f.property) || !check_str(&f.op) || !check_str(&f.value)) {
+            return None;
+        }
+        if self.aggregates.len() > 200 {
+            return None;
+        }
+        for a in &mut self.aggregates {
+            if !check_str(&a.column) || !check_str(&a.op) {
+                return None;
+            }
+            a.alias = check_opt(a.alias.take()).ok()?;
+        }
+        if self.sort_by.len() > 200 || self.sort_by.iter().any(|s| !check_str(&s.column)) {
+            return None;
+        }
+        Some(self)
+    }
+}
+
 /// A spreadsheet/CSV file or live drawing extraction the table's cells come from (`DATALINK`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]

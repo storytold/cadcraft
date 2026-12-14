@@ -410,3 +410,42 @@ fn xlsx_datalink_range_update_write_back_and_tableexport() {
 
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn xlsx_ranged_write_back_refuses_when_linked_range_exceeds_table_limits() {
+    use cadcraft_engine::xlsx::{XlsxCell, read_xlsx, write_back_xlsx, write_xlsx};
+
+    use_file_io();
+    let base = std::env::temp_dir().join(format!("cadcraft-datalink-xlsx-limit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    // Workbook with data at A1:B2 and an extra row at A2200 inside an oversized linked range A1:B2500.
+    let initial = write_xlsx(
+        "Data",
+        &[vec![XlsxCell::Text("Item".into()), XlsxCell::Text("Qty".into())], vec![XlsxCell::Text("Bolt".into()), XlsxCell::Number(3.0)]],
+        false,
+    )
+    .unwrap();
+    let with_tail = write_back_xlsx(Some(&initial), Some("Data"), Some("A2200:A2200"), &[vec![XlsxCell::Text("PRESERVE_ROW_2200".into())]]).unwrap();
+    let book_path = base.join("large_range.xlsx");
+    std::fs::write(&book_path, &with_tail).unwrap();
+
+    let mut s = Session::new();
+    let host = base.join("host.dxf");
+    s.execute("saveas", &json!({ "path": host.to_str().unwrap() })).unwrap();
+    let t = s.execute("table", &json!({ "at": [0, 0], "cols": 2, "rows": 2 })).unwrap();
+    let h = t["handle"].as_str().unwrap().to_string();
+
+    s.execute("datalink", &json!({ "handle": h, "path": book_path.to_str().unwrap(), "sheet": "Data", "range": "A1:B2500", "startRow": 0 })).unwrap();
+    s.execute("table.set", &json!({ "handle": h, "row": 1, "col": 1, "text": "99" })).unwrap();
+
+    let err = s.execute("datalinkupdate", &json!({ "handle": h, "direction": "write" })).unwrap();
+    assert_eq!(err["updated"], 0, "{err}");
+    assert!(err["errors"][0].as_str().unwrap().contains("exceeds"), "{err}");
+
+    let tail = read_xlsx(&std::fs::read(&book_path).unwrap(), Some("Data"), Some("A2200:A2200"), 10, 10).unwrap();
+    assert_eq!(tail.rows, vec![vec!["PRESERVE_ROW_2200"]]);
+
+    let _ = std::fs::remove_dir_all(&base);
+}

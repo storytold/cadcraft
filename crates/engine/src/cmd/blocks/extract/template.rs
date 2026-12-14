@@ -35,7 +35,7 @@ pub(super) fn load_template(path: &str) -> Result<DataExtractionSpec> {
         if tpl.version != DXE_VERSION {
             return Err(bad(id, format!("{path}: unsupported .dxe template version {} (expected {DXE_VERSION})", tpl.version)));
         }
-        Ok(tpl.spec)
+        tpl.spec.sanitize().ok_or_else(|| bad(id, format!("{path}: extraction template exceeds field or item limits")))
     }
 }
 
@@ -51,7 +51,8 @@ pub(super) fn save_template(path: &str, spec: &DataExtractionSpec) -> Result<()>
         let id = "dataextraction";
         let p = std::path::Path::new(path);
         crate::file_access::check_write(p).map_err(|e| bad(id, e))?;
-        let tpl = DxeTemplate { version: DXE_VERSION, spec: spec.clone() };
+        let spec = spec.clone().sanitize().ok_or_else(|| bad(id, format!("{path}: extraction template exceeds field or item limits")))?;
+        let tpl = DxeTemplate { version: DXE_VERSION, spec };
         let json = serde_json::to_vec_pretty(&tpl).map_err(|e| bad(id, format!("{path}: {e}")))?;
         if json.len() > MAX_TEMPLATE_BYTES {
             return Err(bad(id, format!("{path}: template exceeds {MAX_TEMPLATE_BYTES} bytes")));

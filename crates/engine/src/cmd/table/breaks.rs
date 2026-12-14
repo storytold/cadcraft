@@ -438,11 +438,13 @@ fn write_back(s: &mut Session, h: Handle, folder: Option<&std::path::Path>) -> R
         if is_xlsx_or_xlsm(&file) || is_xlsx_or_xlsm(&link.path) {
             let existing_sheet = crate::xlsx::read_xlsx(&existing, link.sheet.as_deref(), link.range.as_deref(), MAX_ROWS, MAX_COLS)
                 .map_err(|e| bad(id, format!("{}: {e}", link.path)))?;
-            if link.range.as_deref().is_none_or(|r| r.trim().is_empty()) && existing_sheet.truncated {
-                return Err(bad(
-                    id,
-                    format!("{}: linked worksheet exceeds {MAX_ROWS}x{MAX_COLS}; specify a target range before writing back", link.path),
-                ));
+            if existing_sheet.truncated {
+                let msg = if link.range.as_deref().is_none_or(|r| r.trim().is_empty()) {
+                    format!("{}: linked worksheet exceeds {MAX_ROWS}x{MAX_COLS}; specify a target range before writing back", link.path)
+                } else {
+                    format!("{}: linked range exceeds {MAX_ROWS}x{MAX_COLS}; refusing write-back to avoid data loss", link.path)
+                };
+                return Err(bad(id, msg));
             }
             let xlsx_rows: Vec<Vec<crate::xlsx::XlsxCell>> =
                 rows.iter().map(|r| r.iter().map(|t| crate::xlsx::XlsxCell::from_table_text(t)).collect()).collect();

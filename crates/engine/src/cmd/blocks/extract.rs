@@ -325,7 +325,7 @@ fn build_spec(p: &Value) -> Result<DataExtractionSpec> {
     if let Some(v) = capped_selector(p, "title")? {
         spec.title = Some(v);
     }
-    Ok(spec)
+    spec.sanitize().ok_or_else(|| bad("dataextraction", "extraction specification exceeds field or item limits"))
 }
 
 #[derive(Default)]
@@ -370,7 +370,8 @@ fn extract(s: &mut Session, p: &Value, spec: &DataExtractionSpec, out: OutputOpt
             let bytes = write_xlsx(out.sheet.unwrap_or("Extraction"), &xlsx_rows, true).map_err(|e| bad("dataextraction", format!("{path}: {e}")))?;
             write_output_bytes(path, &bytes)?;
         } else {
-            let tab = out.tab || std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("tsv"));
+            let tab =
+                out.tab || std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("tsv"));
             let csv = format_csv(&res.columns, &res.rows, if tab { '\t' } else { ',' });
             write_output_bytes(path, csv.as_bytes())?;
         }
@@ -394,6 +395,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         at,
         save_tpl: str_param(p, "saveTemplate").filter(|f| !f.trim().is_empty()),
         live_link: bool_or(p, "link", false),
+        tab: false,
     };
     extract(s, p, &spec, out)
 }
@@ -401,8 +403,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
 /// ATTOUT: DATAEXTRACTION with one row per reference, written tab-separated: the file ATTIN reads.
 fn run_attout(s: &mut Session, p: &Value) -> Result<Value> {
     let spec = DataExtractionSpec {
-        blocks: str_param(p, "blocks").filter(|b| !b.trim().is_empty()).map(str::to_string),
-        tags: str_param(p, "tags").filter(|b| !b.trim().is_empty()).map(str::to_string),
+        blocks: capped_selector(p, "blocks")?,
+        tags: capped_selector(p, "tags")?,
         combine: Some(false),
         ..DataExtractionSpec::default()
     };
