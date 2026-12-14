@@ -50,6 +50,7 @@ mod selecttools;
 mod settings;
 mod spline_opts;
 mod standards;
+pub use standards::standard_layer_names;
 pub mod table;
 mod text_justify;
 mod tolerance;

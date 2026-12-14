@@ -37,7 +37,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("standards", "Configure Standards...", run_standards)
             .menu(&["Tools", "CAD Standards", "Configure..."])
             .params(
-                "{action?: \"list\"|\"add\"|\"remove\"|\"clear\" (default \"list\"), path?: standards file (.dws/.dwt/.dwg/.dxf), paths?: [paths]} → {standards}",
+                "{action?: \"list\"|\"add\"|\"remove\"|\"set\"|\"clear\" (default \"list\"), path?: standards file (.dws/.dwt/.dwg/.dxf), paths?: [paths]} → {standards}",
             )
             .enabled(has_doc)
             .noundo(),
@@ -84,24 +84,15 @@ fn run_standards(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, "pass `path` or `paths` to add"));
             }
             let st = s.state()?;
-            let host = st.path.clone();
-            let mut next = st.standards.clone();
-            let mut seen_ids: Vec<PathBuf> = next.iter().map(|s| path_identity(s)).collect();
-
-            for raw in inputs {
-                let path = resolve_standard_path(cmd, host.as_deref(), &raw)?;
-                ensure_readable_standard_file(cmd, &path)?;
-                let item = path.to_string_lossy().into_owned();
-                let id = path_identity(&item);
-                if !seen_ids.contains(&id) {
-                    if next.len() >= MAX_STANDARDS {
-                        return Err(bad(cmd, format!("at most {MAX_STANDARDS} standards files may be attached")));
-                    }
-                    seen_ids.push(id);
-                    next.push(item);
-                }
-            }
-
+            let next = collect_standards(cmd, st.path.as_deref(), st.standards.clone(), &inputs)?;
+            let st = s.state_mut()?;
+            st.standards = next;
+            Ok(json!({ "standards": st.standards }))
+        }
+        "set" => {
+            let inputs = path_list_param(cmd, p, "path", "paths")?;
+            let host = s.state()?.path.clone();
+            let next = collect_standards(cmd, host.as_deref(), Vec::new(), &inputs)?;
             let st = s.state_mut()?;
             st.standards = next;
             Ok(json!({ "standards": st.standards }))
@@ -127,8 +118,37 @@ fn run_standards(s: &mut Session, p: &Value) -> Result<Value> {
             st.standards.retain(|existing| !target_strings.iter().any(|t| existing == t) && !target_ids.contains(&path_identity(existing)));
             Ok(json!({ "standards": st.standards }))
         }
-        other => Err(bad(cmd, format!("unknown action `{other}` (use list, add, remove, or clear)"))),
+        other => Err(bad(cmd, format!("unknown action `{other}` (use list, add, remove, set, or clear)"))),
     }
+}
+
+fn collect_standards(cmd: &str, host: Option<&str>, mut next: Vec<String>, inputs: &[String]) -> Result<Vec<String>> {
+    let mut seen_ids: Vec<PathBuf> = next.iter().map(|s| path_identity(s)).collect();
+    for raw in inputs {
+        let path = resolve_standard_path(cmd, host, raw)?;
+        ensure_readable_standard_file(cmd, &path)?;
+        let item = path.to_string_lossy().into_owned();
+        let id = path_identity(&item);
+        if !seen_ids.contains(&id) {
+            if next.len() >= MAX_STANDARDS {
+                return Err(bad(cmd, format!("at most {MAX_STANDARDS} standards files may be attached")));
+            }
+            seen_ids.push(id);
+            next.push(item);
+        }
+    }
+    Ok(next)
+}
+
+/// Return the deduplicated layer names defined across the given standards drawing paths.
+pub fn standard_layer_names(s: &Session, paths: &[String]) -> Result<Vec<String>> {
+    if paths.is_empty() {
+        return Ok(Vec::new());
+    }
+    let host = s.state()?.path.clone();
+    let loaded = load_standard_drawings("laytrans", host.as_deref(), paths)?;
+    let tables = audit::merge_standard_tables(&loaded);
+    Ok(tables.layers.values().map(|l| l.name.clone()).collect())
 }
 
 pub(super) fn path_list_param(cmd: &str, p: &Value, single_key: &str, list_key: &str) -> Result<Vec<String>> {
