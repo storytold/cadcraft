@@ -516,6 +516,7 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let ro = RasterOptions {
         background: Rgb(255, 255, 255),
         hairline: 1.0,
+        point_scale: 1.0,
         px_per_mm: if lineweights && px_per_mm.is_finite() { px_per_mm } else { 0.0 },
         antialias: true,
     };

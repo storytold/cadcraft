@@ -536,6 +536,10 @@ struct SheetPage {
     list: cadcraft_render::DisplayList,
     map: Map,
     clip_pt: Bounds2,
+    /// The rotated window polygon (points) when a window is plotted under a
+    /// twist: the rectangle clip alone would keep what lies past the slanted
+    /// edges, so the page clip intersects this polygon with the printable area.
+    clip_poly: Option<Vec<Vec2>>,
     /// The drawing layers (indices in the layer table) drawn on, in order of first use: the
     /// candidates for PDF layers.
     layers: Vec<u32>,
@@ -665,7 +669,17 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         }
     }
     let links = links(&list, &map, &clip_pt, links_to);
-    Ok(SheetPage { media, list, map, clip_pt, layers, links, label: sheet_name(space) })
+    // Under a twist the window on the sheet is a parallelogram: clip to it
+    // (intersected with the printable area), as PNG blanks to it.
+    let clip_poly = match (twist, window) {
+        (Some((t, c)), Some(w)) => {
+            let poly: Vec<Vec2> = w.corners().iter().map(|p| (c + (*p - c).rotate(t) - map.from) * map.s + map.to).collect();
+            let clipped = clip_polygon_rect(poly, &sheet.printable);
+            Some(if clipped.is_empty() { vec![sheet.printable.min * k; 3] } else { clipped.iter().map(|p| *p * k).collect() })
+        }
+        _ => None,
+    };
+    Ok(SheetPage { media, list, map, clip_pt, clip_poly, layers, links, label: sheet_name(space) })
 }
 
 /// The area a placed plot shows, in paper units: the printable area, cut to the plot window when
@@ -799,6 +813,62 @@ fn coord(p: Vec2) -> Option<(f32, f32)> {
     (ok(p.x) && ok(p.y)).then_some((p.x as f32, p.y as f32))
 }
 
+/// Clip a polygon to an axis-aligned rectangle (Sutherland–Hodgman against
+/// the four half-planes), preserving vertex order.
+fn clip_polygon_rect(poly: Vec<Vec2>, rect: &Bounds2) -> Vec<Vec2> {
+    // Counter-clockwise edges; the interior is left of each edge.
+    let cross = |u: Vec2, v: Vec2| u.x * v.y - u.y * v.x;
+    let mut out = poly;
+    let edges: [(Vec2, Vec2); 4] = [
+        (rect.min, Vec2::new(rect.max.x, rect.min.y)),
+        (Vec2::new(rect.max.x, rect.min.y), rect.max),
+        (rect.max, Vec2::new(rect.min.x, rect.max.y)),
+        (Vec2::new(rect.min.x, rect.max.y), rect.min),
+    ];
+    for (a, b) in edges {
+        let edge = b - a;
+        let inside = |p: Vec2| cross(edge, p - a) >= 0.0;
+        let mut input = std::mem::take(&mut out);
+        if input.is_empty() {
+            break;
+        }
+        let mut prev = *input.last().unwrap();
+        let mut prev_in = inside(prev);
+        for cur in input.drain(..) {
+            let cur_in = inside(cur);
+            if cur_in != prev_in {
+                let denom = cross(edge, cur - prev);
+                let t = if denom != 0.0 { -cross(edge, prev - a) / denom } else { 0.0 };
+                out.push(prev + (cur - prev) * t);
+            }
+            if cur_in {
+                out.push(cur);
+            }
+            prev = cur;
+            prev_in = cur_in;
+        }
+    }
+    out
+}
+
+/// A closed polygon path through points (points), if it has at least three.
+fn polygon_path(points: &[Vec2]) -> Option<Path> {
+    if points.len() < 3 {
+        return None;
+    }
+    let mut pb = PathBuilder::new();
+    for (i, p) in points.iter().enumerate() {
+        let (x, y) = coord(*p)?;
+        if i == 0 {
+            pb.move_to(x, y);
+        } else {
+            pb.line_to(x, y);
+        }
+    }
+    pb.close();
+    pb.finish()
+}
+
 /// A rectangle path between two corners (points), if it has an area.
 fn rect_path(min: Vec2, max: Vec2) -> Option<Path> {
     let (x0, y0) = coord(min)?;
@@ -852,7 +922,14 @@ fn write_page(
     let mut drawn = Ok(());
     if let Some(clip) = rect_path(p.clip_pt.min, p.clip_pt.max) {
         surface.push_clip_path(&clip, &FillRule::NonZero);
-        drawn = marks(&mut surface, p, groups, fonts, images);
+        // A twisted window clips further to its rotated polygon (as PNG blanks to it).
+        if let Some(poly) = p.clip_poly.as_deref().and_then(polygon_path) {
+            surface.push_clip_path(&poly, &FillRule::NonZero);
+            drawn = marks(&mut surface, p, groups, fonts, images);
+            surface.pop();
+        } else {
+            drawn = marks(&mut surface, p, groups, fonts, images);
+        }
         surface.pop();
     }
     surface.pop();
@@ -1348,6 +1425,16 @@ mod saved_setup_tests {
         // Rotated window bounds are 141.42 x 141.42; printable 277 x 190 mm.
         let want = 190.0 / (100.0 * std::f64::consts::SQRT_2);
         assert!((p.map.s / want - 1.0).abs() < 1e-9, "scale {} not {want}", p.map.s);
+        // The page clip is the rotated polygon: the window centre is inside it,
+        // a point past the window's right edge (inside the bounding rectangle)
+        // is outside it.
+        let poly = p.clip_poly.as_deref().expect("twisted window clip polygon");
+        assert!(poly.len() >= 4, "{poly:?}");
+        let to_pt = |display: Vec2| (display - p.map.from) * p.map.s * p.map.k + p.map.to * p.map.k;
+        let centre = to_pt(cadcraft_geom::Vec2::new(50.0, 50.0).rotate(std::f64::consts::FRAC_PI_4));
+        assert!(cadcraft_geom::point_in_polygon(poly, centre), "window centre inside the polygon clip");
+        let past_edge = to_pt(cadcraft_geom::Vec2::new(110.0, 50.0).rotate(std::f64::consts::FRAC_PI_4));
+        assert!(!cadcraft_geom::point_in_polygon(poly, past_edge), "past the window edge is outside the polygon clip");
     }
 
     /// A window plot is clipped to the window placed on the sheet, not to the whole printable

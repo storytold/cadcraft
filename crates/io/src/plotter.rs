@@ -207,7 +207,13 @@ fn svg(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let s = fit_scale(&b, &sheet, &o);
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
     let clip = window.map(|_| b);
-    Ok((crate::svg::export_list(&list, clip).into_bytes(), list.undashed))
+    // Under a twist the window is a parallelogram in list coordinates: clip to
+    // it with an SVG clipPath, not just the viewBox rectangle.
+    let clip_poly: Option<Vec<Vec2>> = match (twist, window) {
+        (Some((t, c)), Some(w)) => Some(w.corners().iter().map(|p| c + (*p - c).rotate(t)).collect()),
+        _ => None,
+    };
+    Ok((crate::svg::export_list(&list, clip, clip_poly.as_deref()).into_bytes(), list.undashed))
 }
 
 #[cfg(test)]
@@ -294,6 +300,10 @@ mod tests {
         let png = plot(&d, &Space::Model, &o).unwrap();
         assert!(inked(&png, 145.0, 152.0, 105.0), "the window's diagonal is drawn");
         assert!(!inked(&png, 204.0, 213.0, 161.0), "the line past the window's edge is clipped away");
+        // SVG clips to the same rotated polygon via a clipPath.
+        let svg = plot(&d, &Space::Model, &json!({"output": "svg", "width": 210, "height": 297, "landscape": true, "margins": [5, 5, 5, 5], "window": [[0, 0], [100, 100]]})).unwrap();
+        let svg = String::from_utf8(svg).unwrap();
+        assert!(svg.contains("clipPath") && svg.contains("url(#twist-window)"), "SVG carries the polygon clip: {svg}");
     }
 
     #[test]
