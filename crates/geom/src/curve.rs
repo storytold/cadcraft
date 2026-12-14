@@ -623,6 +623,131 @@ impl Polyline {
         let scale = self.vertices.iter().map(|v| (v.p - origin).len()).fold(0.0, f64::max);
         (area.is_finite() && area.abs() > 1e-12 * scale * scale).then(|| origin + Vec2::new(mx / area, my / area))
     }
+
+    /// Exact analytical Green's-theorem moments (signed area, first moments, and second moments)
+    /// about `origin`, including bulge circular arcs without tessellation.
+    pub fn moments(&self, origin: Vec2) -> LoopMoments {
+        let mut total = LoopMoments::default();
+        let n = self.vertices.len();
+        if n == 0 {
+            return total;
+        }
+        for i in 0..n {
+            let (Some(a), Some(b)) = (self.vertices.get(i), self.vertices.get((i + 1) % n)) else { continue };
+            let chord_tri = triangle_moments(a.p - origin, b.p - origin);
+            total.add_shifted(chord_tri, Vec2::ZERO);
+
+            if !(i + 1 < n || self.closed) {
+                continue;
+            }
+            let Some((arc, ccw)) = bulge_to_arc(a.p, b.p, a.bulge) else { continue };
+            let dt = if ccw { arc.sweep() } else { -arc.sweep() };
+            let t0 = if ccw { arc.start } else { arc.end };
+            let t1 = t0 + dt;
+            let r = arc.radius;
+            if dt.abs() >= 1e-3 {
+                let r2 = r * r;
+                let r3 = r2 * r;
+                let r4 = r2 * r2;
+                let sector = LoopMoments {
+                    area: 0.5 * r2 * dt,
+                    my: (r3 / 3.0) * (t1.sin() - t0.sin()),
+                    mx: (r3 / 3.0) * (t0.cos() - t1.cos()),
+                    iyy: (r4 / 4.0) * (0.5 * dt + 0.25 * ((2.0 * t1).sin() - (2.0 * t0).sin())),
+                    ixx: (r4 / 4.0) * (0.5 * dt - 0.25 * ((2.0 * t1).sin() - (2.0 * t0).sin())),
+                    ixy: (r4 / 16.0) * ((2.0 * t0).cos() - (2.0 * t1).cos()),
+                };
+                let sub = triangle_moments(a.p - arc.center, b.p - arc.center);
+                let cap = LoopMoments {
+                    area: sector.area - sub.area,
+                    mx: sector.mx - sub.mx,
+                    my: sector.my - sub.my,
+                    ixx: sector.ixx - sub.ixx,
+                    iyy: sector.iyy - sub.iyy,
+                    ixy: sector.ixy - sub.ixy,
+                };
+                total.add_shifted(cap, arc.center - origin);
+            } else {
+                // Cancellation-free 5-point Gauss-Legendre integration over the shallow circular cap.
+                let mid = a.p.mid(b.p);
+                let chord = a.p.dist(b.p);
+                let w = 0.5 * chord;
+                if w <= 0.0 || r < w || !r.is_finite() {
+                    continue;
+                }
+                let u_hat = (b.p - a.p) / chord;
+                // A CCW bulge (> 0) bows to the right of a→b; a CW bulge bows to the left.
+                let v_hat = if ccw { -u_hat.perp() } else { u_hat.perp() };
+                const GL_NODES: [f64; 5] = [-0.906_179_845_938_664, -0.538_469_310_105_683_1, 0.0, 0.538_469_310_105_683_1, 0.906_179_845_938_664];
+                const GL_WEIGHTS: [f64; 5] =
+                    [0.236_926_885_056_189_1, 0.478_628_670_499_366_5, 0.568_888_888_888_888_9, 0.478_628_670_499_366_5, 0.236_926_885_056_189_1];
+                let r2 = r * r;
+                let w2 = w * w;
+                let h_chord = (r2 - w2).max(0.0).sqrt();
+                let mut cap_a = 0.0;
+                let mut cap_mv = 0.0;
+                let mut cap_ivv = 0.0; // ∫ u² dA
+                let mut cap_iuu = 0.0; // ∫ v² dA
+                for (xi, wi) in GL_NODES.iter().zip(&GL_WEIGHTS) {
+                    let u = w * xi;
+                    let u2 = u * u;
+                    let denom = (r2 - u2).max(0.0).sqrt() + h_chord;
+                    let v = if denom > 0.0 { (w2 - u2) / denom } else { 0.0 };
+                    let weight = w * wi;
+                    cap_a += weight * v;
+                    cap_mv += weight * 0.5 * v * v;
+                    cap_iuu += weight * (1.0 / 3.0) * v * v * v;
+                    cap_ivv += weight * u2 * v;
+                }
+                let sgn = if ccw { 1.0 } else { -1.0 };
+                let cap_world = LoopMoments {
+                    area: sgn * cap_a,
+                    my: sgn * cap_mv * v_hat.x,
+                    mx: sgn * cap_mv * v_hat.y,
+                    ixx: sgn * (u_hat.y * u_hat.y * cap_ivv + v_hat.y * v_hat.y * cap_iuu),
+                    iyy: sgn * (u_hat.x * u_hat.x * cap_ivv + v_hat.x * v_hat.x * cap_iuu),
+                    ixy: sgn * (u_hat.x * u_hat.y * cap_ivv + v_hat.x * v_hat.y * cap_iuu),
+                };
+                total.add_shifted(cap_world, mid - origin);
+            }
+        }
+        total
+    }
+}
+
+/// Signed Green's-theorem area and first/second moments of a closed loop about a reference origin.
+/// `my = ∫ x dA`, `mx = ∫ y dA`, `ixx = ∫ y² dA`, `iyy = ∫ x² dA`, `ixy = ∫ x y dA`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct LoopMoments {
+    pub area: f64,
+    pub mx: f64,
+    pub my: f64,
+    pub ixx: f64,
+    pub iyy: f64,
+    pub ixy: f64,
+}
+
+impl LoopMoments {
+    fn add_shifted(&mut self, local: LoopMoments, offset: Vec2) {
+        self.area += local.area;
+        self.mx += local.mx + offset.y * local.area;
+        self.my += local.my + offset.x * local.area;
+        self.ixx += local.ixx + 2.0 * offset.y * local.mx + offset.y * offset.y * local.area;
+        self.iyy += local.iyy + 2.0 * offset.x * local.my + offset.x * offset.x * local.area;
+        self.ixy += local.ixy + offset.x * local.mx + offset.y * local.my + offset.x * offset.y * local.area;
+    }
+}
+
+fn triangle_moments(p: Vec2, q: Vec2) -> LoopMoments {
+    let c = p.x * q.y - q.x * p.y;
+    LoopMoments {
+        area: c / 2.0,
+        mx: (p.y + q.y) * c / 6.0,
+        my: (p.x + q.x) * c / 6.0,
+        ixx: (p.y * p.y + p.y * q.y + q.y * q.y) * c / 12.0,
+        iyy: (p.x * p.x + p.x * q.x + q.x * q.x) * c / 12.0,
+        ixy: (p.x * q.y + 2.0 * p.x * p.y + 2.0 * q.x * q.y + q.x * p.y) * c / 24.0,
+    }
 }
 
 /// Area centroid of a closed polygon. `None` at zero area.

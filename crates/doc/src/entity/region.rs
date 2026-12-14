@@ -73,9 +73,9 @@ impl Region {
         if b.is_empty() { 1e-6 } else { ((b.width() + b.height()) * 1e-5).max(1e-12) }
     }
 
-    /// Whether `p` lies inside the region (odd parity over its loops).
+    /// Whether `p` lies inside the region (exact line+arc even-odd containment).
     pub fn contains(&self, p: Vec2) -> bool {
-        self.tessellate(self.fine_tol()).iter().filter(|l| point_in_polygon(l, p)).count() % 2 == 1
+        cadcraft_geom::bool2d::point_in_loops(&self.polylines(), p)
     }
 
     /// Set each loop's `outer` flag from how deeply other loops enclose it: an even depth is
@@ -124,31 +124,31 @@ impl Region {
         true
     }
 
-    /// Area, perimeter, bounding box, centroid and second moments (outer loops counted
-    /// counter-clockwise, islands clockwise).
+    /// Exact analytical area, perimeter, bounding box, centroid and second moments (outer loops
+    /// counted counter-clockwise, islands clockwise).
     pub fn props(&self) -> RegionProps {
-        let tol = self.fine_tol();
-        let (mut a, mut cx, mut cy, mut ixx, mut iyy, mut ixy) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        for (l, pts) in self.loops.iter().zip(self.tessellate(tol)) {
-            let signed = cadcraft_geom::shoelace(&pts);
+        let b = self.bounds();
+        let origin = if b.is_empty() { Vec2::ZERO } else { b.min };
+        let (mut a, mut mx, mut my, mut ixx_o, mut iyy_o, mut ixy_o) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        for l in &self.loops {
+            let poly = Polyline { vertices: l.vertices.clone(), closed: true };
+            let m = poly.moments(origin);
             // Outer loops add, islands subtract, whatever way they run.
-            let flip = if (signed >= 0.0) == l.outer { 1.0 } else { -1.0 };
-            let n = pts.len();
-            for i in 0..n {
-                let (Some(p), Some(q)) = (pts.get(i), pts.get((i + 1) % n)) else { continue };
-                let c = (p.x * q.y - q.x * p.y) * flip;
-                a += c / 2.0;
-                cx += (p.x + q.x) * c / 6.0;
-                cy += (p.y + q.y) * c / 6.0;
-                ixx += (p.y * p.y + p.y * q.y + q.y * q.y) * c / 12.0;
-                iyy += (p.x * p.x + p.x * q.x + q.x * q.x) * c / 12.0;
-                ixy += (p.x * q.y + 2.0 * p.x * p.y + 2.0 * q.x * q.y + q.x * p.y) * c / 24.0;
-            }
+            let flip = if (m.area >= 0.0) == l.outer { 1.0 } else { -1.0 };
+            a += m.area * flip;
+            mx += m.mx * flip;
+            my += m.my * flip;
+            ixx_o += m.ixx * flip;
+            iyy_o += m.iyy * flip;
+            ixy_o += m.ixy * flip;
         }
-        let c = if a.abs() > 1e-300 { Vec2::new(cx / a, cy / a) } else { Vec2::ZERO };
-        // Shifted with the area of the same outline the moments were taken from.
-        let centroid_moments = [ixx - a * c.y * c.y, iyy - a * c.x * c.x, ixy - a * c.x * c.y];
-        RegionProps { area: self.area(), perimeter: self.perimeter(), bounds: self.bounds(), centroid: c, ixx, iyy, ixy, centroid_moments }
+        let c_loc = if a.abs() > 1e-300 { Vec2::new(my / a, mx / a) } else { Vec2::ZERO };
+        let centroid_moments = [ixx_o - a * c_loc.y * c_loc.y, iyy_o - a * c_loc.x * c_loc.x, ixy_o - a * c_loc.x * c_loc.y];
+        let c = origin + c_loc;
+        let ixx = ixx_o + 2.0 * origin.y * mx + origin.y * origin.y * a;
+        let iyy = iyy_o + 2.0 * origin.x * my + origin.x * origin.x * a;
+        let ixy = ixy_o + origin.x * mx + origin.y * my + origin.x * origin.y * a;
+        RegionProps { area: self.area(), perimeter: self.perimeter(), bounds: b, centroid: c, ixx, iyy, ixy, centroid_moments }
     }
 }
 
@@ -192,5 +192,20 @@ mod tests {
         let before = r.clone();
         assert!(!r.renest());
         assert_eq!(r, before, "flags left as they were");
+    }
+
+    #[test]
+    fn props_at_large_coordinates_keep_exact_centroid_moments() {
+        let shift = Vec2::new(1_000_000.0, 2_000_000.0);
+        let r = 2.0_f64;
+        let reg =
+            Region::from_loop(vec![PolyVertex::with_bulge(shift + Vec2::new(r, 0.0), 1.0), PolyVertex::with_bulge(shift + Vec2::new(-r, 0.0), 1.0)]);
+        let p = reg.props();
+        assert!((p.area - std::f64::consts::PI * r * r).abs() < 1e-11);
+        assert!(p.centroid.near(shift, 1e-9));
+        let expected_i = std::f64::consts::PI * r.powi(4) / 4.0;
+        assert!((p.centroid_moments[0] - expected_i).abs() < 1e-8);
+        assert!((p.centroid_moments[1] - expected_i).abs() < 1e-8);
+        assert!(p.centroid_moments[2].abs() < 1e-8);
     }
 }

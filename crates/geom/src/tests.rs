@@ -458,3 +458,35 @@ fn tiny_arc_sweep_is_not_a_full_circle() {
     assert!(!a.contains_angle(1.0));
     assert!(a.mid_point().near(Vec2::new(1e6, 0.0), 1e-2));
 }
+
+#[test]
+fn polyline_analytical_moments_circle_semicircle_flat_bulge_and_far_origin() {
+    let r = 3.0_f64;
+    let circle =
+        Polyline { vertices: vec![PolyVertex::with_bulge(Vec2::new(r, 0.0), 1.0), PolyVertex::with_bulge(Vec2::new(-r, 0.0), 1.0)], closed: true };
+    let cm = circle.moments(Vec2::ZERO);
+    assert!((cm.area - PI * r * r).abs() < 1e-12);
+    assert!((cm.ixx - PI * r.powi(4) / 4.0).abs() < 1e-11);
+    assert!((cm.iyy - PI * r.powi(4) / 4.0).abs() < 1e-11);
+    assert!(cm.ixy.abs() < 1e-11);
+
+    let semi = Polyline { vertices: vec![PolyVertex::with_bulge(Vec2::new(r, 0.0), 1.0), PolyVertex::new(Vec2::new(-r, 0.0))], closed: true };
+    let sm = semi.moments(Vec2::ZERO);
+    assert!((sm.area - 0.5 * PI * r * r).abs() < 1e-12);
+    let cy = sm.mx / sm.area;
+    assert!((cy - 4.0 * r / (3.0 * PI)).abs() < 1e-12, "cy={cy}");
+
+    // Very flat bulge (< 1e-3 sweep -> cancellation-free Gauss-Legendre cap beats `theta - sin(theta)`).
+    let flat = Polyline { vertices: vec![PolyVertex::with_bulge(Vec2::new(-1.0, 0.0), 1e-4), PolyVertex::new(Vec2::new(1.0, 0.0))], closed: true };
+    let fm = flat.moments(Vec2::new(-1.0, 0.0));
+    assert!((fm.area - 0.000_133_333_333_600_000_02).abs() < 1e-16, "fm.area={}", fm.area);
+    assert!((fm.area - flat.area()).abs() < 1e-12, "area diff: {} vs {}", fm.area, flat.area());
+
+    // Survey coordinates (1e6, 2e6) keep full precision relative to local origin.
+    let shift = Vec2::new(1_000_000.0, 2_000_000.0);
+    let far_circle = Polyline { vertices: circle.vertices.iter().map(|v| PolyVertex::with_bulge(v.p + shift, v.bulge)).collect(), closed: true };
+    let far = far_circle.moments(shift);
+    assert!((far.area - PI * r * r).abs() < 1e-12);
+    assert!((far.ixx - PI * r.powi(4) / 4.0).abs() < 1e-11);
+    assert!((far.iyy - PI * r.powi(4) / 4.0).abs() < 1e-11);
+}
