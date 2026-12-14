@@ -1022,7 +1022,35 @@ job и ответе кабинета:
    digest, warning отказа; чистый план публикуется без списков. Пакеты, fmt и
    clippy зелёные; `.github`, пин `83724dbd` и `Cargo.lock` не менялись.
 
-**Вне инкремента.** Бамп `craft-ui` до presence-бара, замена пина #716.
+**Тридцать седьмой (2026-12-14, в том же PR #3937).** Браузерная половина и
+приёмка в реальном браузере:
+
+1. `collab-client`: `LiveLinkError::pending()`/`is_pending()` и
+   `RoomError::Pending`; `LiveClient::link_pending`; `room_error` отдаёт
+   ожидание вместо мёртвой ссылки. `ui-egui`: `Collab::join_pending`,
+   `pump` держит `Pending` без `resume_needed`, `CadApp::live_join_pending`.
+   Тест `room::a_join_and_a_beat_wait_for_an_answer_the_host_has_not_received_yet`
+   и `ui-egui` `a_browser_join_and_beat_wait...` падают без маппинга.
+2. `apps/cadcraft-web`: `room_url.rs` (`?room=&live=&token=&actor=&role=&cabinet=`),
+   `live.rs` (`BrowserLink` над `web_sys::WebSocket`: auth первым кадром,
+   один вызов в полёте на байты вызова, ответ из очереди на ретрай, один
+   новый сокет на обрыв), `commit.rs` (Save → `plan_checkpoint` +
+   `Publication` через fetch), `main.rs` (join/pump/resume, `?cabinet=`
+   выбирает доставляющий хук один раз — `set_deliver` это `OnceLock`).
+   `collab.inspect` в control API (роль, статус, версия, участники с
+   курсором и выделением) и строка в `docs/control-protocol.md`.
+3. `crates/collab-server`: `host.rs` + `src/main.rs` (бинарь
+   `cadcraft-relay`): RFC 6455 handshake, WS-фреймы, `ClientMsg`/`ServerMsg`,
+   диспетчер `LiveCall`→`LiveRelay`, роль из токена `edit.<sub>`/`view.<sub>`,
+   `/healthz`, `/close` (обрыв сокетов для reconnect-теста), gated на wasm.
+   Тест `tests/it/host.rs` — публикация, tail, viewer `ReadOnly`, presence.
+4. `apps/cadcraft-web/tests/browser/acceptance.mjs`: две страницы одного
+   `?room=` в headless Chromium (SwiftShader) против собранного release-бандла
+   с `--features collab` и `cadcraft-relay`; 13/13 проверок (см. STATUS
+   §5.51), скриншоты и summary — в `.craft/artifacts/cadcraft/20261214/`.
+
+**Вне инкремента.** Бамп `craft-ui` до presence-бара, замена пина #716, кадр
+снапшота в wire, ответ кабинета на commit страницы.
 
 **Дальше.** Пины стоят на merge-коммите `83724dbd` форка; переезд на
 `storytold/craft-libs` — после мержа #8139/#8201/#345.

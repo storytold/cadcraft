@@ -1,13 +1,16 @@
 # Приёмка CADCraft — трассировка критериев TASK.md
 
-- Дата: 2026-12-13.
-- Кодовая голова: `917c2eab` (инкремент 36 — оба списка ADR-0009 в job и
-  ответе кабинета); docs поверх кода — этот коммит. Truth `collab/integration`
-  и голова `feat/collab-adapter-cadcraft` совпадают. PR #3937 `OPEN`,
-  `MERGEABLE`, база `main`.
-- Гейт: `cargo xtask ci` на `agents` (env гейта, STATUS §5.44–§5.47) — 8/8 на
-  `917c2eab`: fmt, clippy, test, collab, i18n, assets, layers, wasm. Docs-коммиты
-  поверх кода собственного прогона не требуют.
+- Дата: 2026-12-14.
+- Кодовая голова: `4b4c3c42` (инкремент 37 — браузерная половина: pending-бит
+  контракта, `?room=` в `cadcraft-web`, WS-хост `cadcraft-relay`, commit
+  страницы) на `origin/main` `878e47f1`; docs поверх кода — этот коммит.
+  Truth `collab/integration` и голова `feat/collab-adapter-cadcraft`
+  совпадают. PR #3937 `OPEN`, `MERGEABLE`, база `main`.
+- Гейт: `cargo xtask ci` на `agents` (env гейта, STATUS §5.44–§5.51).
+- Браузерная приёмка: `apps/cadcraft-web/tests/browser/acceptance.mjs` на
+  headless Chromium (SwiftShader), release-сборка `trunk build --features
+  collab`; 13 проверок, артефакты — `.craft/artifacts/cadcraft/20261214/`.
+  Команда и измеренные значения — STATUS §5.51, критерии 1/2/4/6/7 ниже.
 - Обозначения: ✅ — критерий закрыт и есть исполняемое доказательство;
   ◐ — закрыт частично, дыра записана и назначен следующий инкремент.
 
@@ -15,13 +18,13 @@
 
 | # | Критерий (TASK.md:112–122) | Итог | Главное доказательство |
 |---|---|---|---|
-| 1 | Два и более клиента одновременно редактируют один чертёж | ✅ | `collab-client/tests/it/live.rs::two_clients_converge_through_the_contract`; `collab-server/tests/it/main.rs::two_sessions_converge_through_one_room` |
-| 2 | Курсоры/выделения/участники видны | ✅ | участники — `ui-egui/src/collab.rs` (окно Participants); курсор — `CanvasState::pointer` → `Collab::publish_place`, выделение — `Session::selection()` → `publish_selection`, чужие — `canvas.rs::paint_peers`; тесты §2 |
+| 1 | Два и более клиента одновременно редактируют один чертёж | ✅ | `collab-client/tests/it/live.rs::two_clients_converge_through_the_contract`; `collab-server/tests/it/main.rs::two_sessions_converge_through_one_room`; браузер — `apps/cadcraft-web/tests/browser/acceptance.mjs` |
+| 2 | Курсоры/выделения/участники видны | ✅ | участники — `ui-egui/src/collab.rs` (окно Participants); курсор — `CanvasState::pointer` → `Collab::publish_place`, выделение — `Session::selection()` → `publish_selection`, чужие — `canvas.rs::paint_peers`; тесты §2; браузер §2 |
 | 3 | Сущности, слои и блоки сходятся без потерь | ✅ | `crates/collab/src/tests.rs`, `collab-client/tests/it/room.rs`, `collab-server/tests/it/big.rs` (12 000 линий) |
-| 4 | Reconnect работает | ✅ | `collab-client/tests/it/main.rs::a_closed_link_keeps_the_outbox_and_a_reconnect_resends_it_in_order`; `room.rs::a_reconnect_resumes_the_session_and_keeps_the_lock` |
+| 4 | Reconnect работает | ✅ | `collab-client/tests/it/main.rs::a_closed_link_keeps_the_outbox_and_a_reconnect_resends_it_in_order`; `room.rs::a_reconnect_resumes_the_session_and_keeps_the_lock`; браузер §4 |
 | 5 | Undo/redo на пользователя | ✅ | `collab-client/src/history.rs`; `room.rs::a_peers_change_does_not_take_away_this_participants_undo`, `undo_survives_a_reconnect`, `redo_brings_a_step_again_and_a_new_change_clears_it`, `undo_of_a_new_layer_is_not_recorded_as_a_new_step`; одиночный undo — `engine/tests/undo_control.rs` |
 | 6 | Viewer не может редактировать | ✅ | сервер, клиент и UI гейтят; см. §6 |
-| 7 | Commit создаёт новую версию, исходная сохраняется | ✅ | `collab-commit` `plan`/`Publication`/`Answer`; `a_room_commit_opens_in_a_third_party_reader` |
+| 7 | Commit создаёт новую версию, исходная сохраняется | ✅ | `collab-commit` `plan`/`Publication`/`Answer`; `a_room_commit_opens_in_a_third_party_reader`; браузер §7 |
 | 8 | Есть предупреждение о неподдерживаемых сущностях | ✅ | `doc/src/unsupported.rs`; `collab-commit/tests/it/unsupported.rs`; окно Participants |
 | 9 | Одиночный режим не сломан; фича за флагом | ✅ | `default = []` в `apps/cadcraft` и `ui-egui`; `Collab::disabled`; см. §9 |
 | 10 | RFC, протокол, тесты, документация | ✅ | RFC-0020 в `storytold/craft-contrib`; ADR 0001–0010; `adapters.md`; `STATUS.md`; 8/8 |
@@ -38,6 +41,9 @@
   — 12 000 + 12 000 линий, join 0.4 мс, submit+apply 304 мс, догон пира 109 мс.
 - Одновременность записи сериализована scope-lock'ом `drawing`; это ограничение
   движка (нет operation-level scope), а не отсутствие второго клиента.
+- Браузер: `acceptance.mjs` — две страницы одного `?room=plan.dxf` на
+  release-бандле (`--features collab`) через `cadcraft-relay`; линия Bob
+  доходит до Ann без перезагрузки (1 сущность, версии равны).
 
 ## 2. Курсоры/выделения/участники видны — ✅
 
@@ -68,6 +74,10 @@
 - Исправлена дыра §5.40: `Place` больше не живёт в `ui-egui`; кодировка,
   декодировка и сводка видов — в `collab-client` (`presence.rs`), поэтому два
   клиента проверяются без UI.
+- Браузер: реальный указатель на канве (SwiftShader) ставит
+  `CanvasState::pointer` (мир `[6,4.5]`); Ann читает курсор Bob и его
+  выделение `[\"100\"]` через `collab.inspect`; скриншот
+  `ann-sees-bob.png` в артефактах.
 
 Тесты: `collab-client/tests/it/room.rs::a_peer_sees_the_cursor_and_selection_and_a_leave_takes_them`,
 `::a_viewer_publishes_presence_and_feeds_nothing`; unit `presence.rs::both_kinds_make_one_row_and_a_selection_alone_is_a_peer`,
@@ -105,6 +115,9 @@
   `a_gap_is_repaired_by_the_room_snapshot`; клиент сам просит snapshot.
 - Приложение: `apps/cadcraft/src/main.rs::pump_live` переподключается через 2 с и
   зовёт `CadApp::resume_live`; `Collab::resume_live` покрыт unit-тестом.
+- Браузер: `GET /close` на `cadcraft-relay` рвёт все сокеты; страница
+  поднимает новый сокет, возобновляет сессию под прежним id и правка,
+  сделанная во время обрыва, доезжает до пира (версия 2 у обоих).
 
 ## 5. Undo/redo на пользователя — ✅
 
@@ -140,6 +153,9 @@
   `an_editor_may_change_the_drawing`; гейт стоит в `CadApp::run`, `start` и
   `cmdline_or` (`lib.rs:695–790`), плюс `can_edit` и отказ текстовой записи.
 - Роль ставит хост из credential, тело запроса её не задаёт (ADR-0008).
+- Браузер: токен `view.vic` штампует роль `viewer`; `cmdline.input` линии
+  получает отказ, ни один чертёж не меняется (ни Ann, ни Vic). Гейт UI —
+  `cmdline_or`; сервер отвечает `ReadOnly` (host-тест).
 
 ## 7. Commit создаёт новую версию, исходная сохраняется — ✅
 
@@ -160,6 +176,11 @@
   форматная потеря в одном плане; `collab-server/tests/it/main.rs::every_committed_version_is_journaled_once`.
 - Публикация — у хоста (кабинет), адаптер отдаёт `Publication`/`Answer`; кнопки
   commit в приложении нет, потому что файл принадлежит кабинету.
+- Браузер: Save с `?cabinet=` шлёт `Publication` (fileId `plan.dxf`,
+  version 1, 18699 байт) в макет кабинета; байты — DXF с
+  SECTION/ENTITIES/LINE; второй commit (version 2) оставляет version 1 в
+  сторе. Дыры: страница помечает документ сохранённым до асинхронного
+  ответа кабинета (отказ только логируется), и в wire нет кадра снапшота.
 
 ## 8. Есть предупреждение о неподдерживаемых сущностях — ✅
 
@@ -222,10 +243,13 @@
 
 ## Следующий инкремент
 
-Критериев ◐ не осталось, и предупреждения до версии сданы инкрементом 36
-(§7/§8, STATUS §5.47): `Publication` несёт оба списка ADR-0009, `Answer`
-возвращает их и на отказе, `may_publish` и байты не менялись.
+Браузерная половина сдана инкрементом 37 (STATUS §5.51): `?room=`,
+`web_sys::WebSocket`, presence через `CanvasState::pointer`, `collab.inspect`,
+commit страницы и WS-хост `cadcraft-relay`; приёмка — 13 проверок
+`acceptance.mjs`. Критериев ◐ не осталось.
 
-Ближайшее по RFC-0020 — переезд пинов на `storytold/craft-libs` после мержа
-#8139/#8201/#345; `loss_on_save` ждёт `workflow` scope (пункт
-`fork-workflow-scope-cadcraft`). Новые инкременты — из очереди.
+Ближайшее по RFC-0020 — кадр снапшота в wire (сейчас join после компакции
+хост честно отказывает), ответ кабинета на commit страницы (сейчас Save
+помечает документ сохранённым до ответа) и переезд пинов на
+`storytold/craft-libs` после мержа #8139/#8201/#345. Новые инкременты — из
+очереди.

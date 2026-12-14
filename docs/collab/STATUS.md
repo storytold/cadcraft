@@ -1195,7 +1195,9 @@
    метрики/лимиты релея, снапшот+компакция журнала, видимая область с лимитом
    операции, предупреждение о неподдерживаемых сущностях, per-user undo,
    курсор и выделение в presence, оба списка коммита в job и ответе (§5.47).
-   Приёмка 2026-12-13 — 11/11 критериев `TASK.md`. Дальше — переезд пинов на
+   Приёмка 2026-12-13 — 11/11 критериев `TASK.md`; 2026-12-14 — браузерная
+   половина и её приёмка в Chromium (§5.51, инкремент 37). Дальше — кадр
+   снапшота в wire, ответ кабинета на commit страницы, переезд пинов на
    `storytold/craft-libs` после мержа #8139/#8201/#345 и новые инкременты из
    очереди и `acceptance.md`.
 3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
@@ -1383,3 +1385,34 @@
 - Truth `collab/integration` и `feat/collab-adapter-cadcraft` — на этой
   голове (docs-коммит сверху), запушены в форк; #3937 переведён на неё,
   `MERGEABLE`; `behind origin/main` — 0.
+
+## 5.51 — 2026-12-14 — инкремент 37: браузерная половина и приёмка в Chromium
+
+- `LiveLinkError::pending()`/`RoomError::Pending`: браузерный сокет пишет вызов и
+  отвечает позже; бит приложения повторяет его (ответ из очереди, без второй
+  отправки). `Collab::join_pending`; join и beat держат ожидание, resume после
+  обрыва — один новый сокет на обрыв, пока ответ не придёт.
+- `apps/cadcraft-web`: `?room=&live=&token=&actor=&role=&cabinet=`;
+  `BrowserLink` над `web_sys::WebSocket` (auth первым кадром), presence через
+  `CanvasState::pointer`, Save → `plan_checkpoint`+`Publication` через fetch;
+  `collab.inspect` (роль, статус, версия, участники с курсором и выделением).
+- `crates/collab-server/src/host.rs` + `cadcraft-relay`: WS-хост над `LiveRelay`
+  (роль из `edit.<sub>`/`view.<sub>`, `/healthz`, `/close`, tail пира);
+  `tests/it/host.rs` — публикация, tail, viewer `ReadOnly`, presence.
+- Браузерная приёмка `apps/cadcraft-web/tests/browser/acceptance.mjs`: headless
+  Chromium 1259 (SwiftShader), release-бандл `trunk build --features collab`
+  (52.6 MB wasm), `cadcraft-relay`, макет кабинета; 13/13 — бандл стартует; две
+  страницы `?room=plan.dxf` сходятся; линия Bob видна Ann без перезагрузки;
+  реальный указатель даёт мир `[6,4.5]`, Ann видит курсор Bob и выделение
+  `["100"]`; Save шлёт `Publication {plan.dxf, v1, 18699 B}`, байты — DXF с
+  SECTION/ENTITIES/LINE; `view.vic` штампован и отказ; `/close` рвёт 3 сокета,
+  Bob возобновляет v2 и его правка доезжает до Ann; commit v2 оставляет v1.
+- Браузером найдено и починено (тест падает без правки): ожидающий join не
+  ретраился; `set_deliver` — `OnceLock`, кабинетный хук ставился поздно;
+  reconnect диалил новый сокет каждый такт и терял ответ resume.
+- Артефакты: `.craft/artifacts/cadcraft/20261214/` (summary.json, два PNG, commit.dxf).
+- Дыры: в wire нет кадра снапшота; Save сохранён до ответа кабинета; presence
+  зовёт пира id сессии релея; viewer гейтит UI, сервер — `ReadOnly`.
+- Дрейф `origin/main` `878e47f1` сведён merge-коммитом `4b4c3c42` (`.github`,
+  `Cargo.lock`, пин `83724dbd` не тронуты); гейт `agents` `cargo xtask ci` — 8/8;
+  truth = `feat/collab-adapter-cadcraft` = `b56edc80`, behind 0; #3937 `MERGEABLE`.
