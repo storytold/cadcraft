@@ -1364,3 +1364,22 @@
 - Truth `collab/integration` и `feat/collab-adapter-cadcraft` — на docs-голове
   поверх `e251b37b`, запушены в форк (`b0b8d5b6..`); #3937 переведён на неё,
   `MERGEABLE`; `behind origin/main` — 0.
+
+## 5.50 — 2026-12-14 — дрейф `main` `f4a74503` сведён merge-коммитом
+
+- `origin/main` уехал `9d98dc75` → `f4a74503` за 4 коммита: `eb21e0a0`
+  (DIMSPACE common-vertex angular, #3997), `78b11d05` (unchanged dimension
+  keeps the text midpoint and measurement it was read with, #4038) и merge
+  #4038/#3997. Diff 6 файлов, +272/−7:
+  `engine/cmd/annotate/{edit,tests}.rs`,
+  `io/src/dxf_write/{ctx,entity,sections}.rs`,
+  `io/tests/it/dim_block_resave_roundtrip.rs`.
+- `git merge-tree --write-tree collab/integration origin/main` → `16dd15da`,
+  rc=0. Merge-коммит `f3c7adc8` (родители `c225ad61`, `f4a74503`) несёт тот же
+  diff; `.github`, `Cargo.lock`, `Cargo.toml` и пин `83724dbd` не тронуты.
+- Гейт `agents` (env §5.44): `cargo xtask ci` на `f3c7adc8` — 8/8 (fmt,
+  clippy, test, collab, i18n, assets, layers, wasm); nextest 6814 passed,
+  24 skipped, 0 failed.
+- Truth `collab/integration` и `feat/collab-adapter-cadcraft` — на этой
+  голове (docs-коммит сверху), запушены в форк; #3937 переведён на неё,
+  `MERGEABLE`; `behind origin/main` — 0.
