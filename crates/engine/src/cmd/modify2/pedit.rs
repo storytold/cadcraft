@@ -1,7 +1,7 @@
 use super::{
-    Accept, Chain, Entity, EntityKind, Handle, Input, Interactive, LwPolyline, MAX_GEN, PolyVertex, Prompt, Result, SelOutcome, SelectPhase, Session,
-    Spline, Step, Value, Vec2, Vec3, as_lwpoly, bad, bool_or, curves, f64_or, f64_req, json, line, number, other, pedit_vertex, point_req,
-    polyline_of, set_kind, set_polyline, str_param, targets,
+    Accept, Chain, Entity, EntityKind, Handle, Input, Interactive, LwPolyline, MAX_GEN, PolyVertex, Prompt, Result, Segment, SelOutcome, SelectPhase,
+    Session, Spline, Step, Value, Vec2, Vec3, as_lwpoly, bad, bool_or, curves, f64_or, f64_req, json, line, line_line_infinite, number, other,
+    pedit_vertex, point_req, polyline_of, set_kind, set_polyline, str_param, targets,
 };
 
 /// Fit curve: a tangent-continuous pair of arcs (biarc) per segment through every vertex,
@@ -120,6 +120,9 @@ pub(crate) fn spline_vertices(vs: &[PolyVertex], closed: bool, segs: usize) -> V
 /// doesn't widen. After a sloped line the chain's end is at the line's far end, so the next object
 /// meets it there; AutoCAD's polyline then lies in the lines' plane, CADCraft's keeps the source's
 /// elevation and runs through the objects' points seen from above.
+///
+/// With a fuzz, two lines joined across a gap are extended or trimmed to where they cross
+/// ([`meet_lines_at_corners`]).
 pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f64, same_height: bool) -> Result<usize> {
     let e = curves::entity(s, h)?;
     let mut base = as_lwpoly(&e.kind).ok_or_else(|| other("Select a polyline."))?;
@@ -210,6 +213,9 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
         return Ok(0);
     }
     chain.closed = chain.start().zip(chain.end()).is_some_and(|(a, b)| at(a, st_h, b, en_h)) && chain.segs.len() > 1;
+    if fuzz > 0.0 {
+        meet_lines_at_corners(&mut chain, tol);
+    }
     base.vertices = chain.vertices();
     base.closed = chain.closed;
     let d = s.doc_mut()?;
@@ -218,6 +224,43 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
         d.remove_entity(*o);
     }
     Ok(joined.len())
+}
+
+/// How far, in fuzz distances, an end may move to the crossing in [`meet_lines_at_corners`]. Two
+/// ends within the fuzz of each other are at most fuzz / sin(angle) from where their lines cross,
+/// so every corner at least asin(1/10), about 5.7 degrees, away from parallel meets at its
+/// crossing unless a line is too short to reach it without turning round; lines nearer parallel
+/// meet there only when the crossing is within reach.
+const CORNER_REACH: f64 = 10.0;
+
+/// Two lines in a row whose ends a fuzz distance bridged (#3784) meet where they cross, as the
+/// default join type in AutoCAD's help extends or trims them, so each keeps its direction and its
+/// far end. Only when their ends are within `tol` of each other, neither moves further than
+/// [`CORNER_REACH`] times `tol` and neither line turns round; any other gap (an arc, parallel or
+/// nearly parallel lines, a line too short) stays as before, the polyline running on to the next
+/// segment's start.
+fn meet_lines_at_corners(chain: &mut Chain, tol: f64) {
+    let n = chain.segs.len();
+    let pairs = if chain.closed { n } else { n.saturating_sub(1) };
+    for i in 0..pairs {
+        let j = (i + 1) % n;
+        let (Some(Segment::Line(a)), Some(Segment::Line(b))) = (chain.segs.get(i).copied(), chain.segs.get(j).copied()) else { continue };
+        if a.b == b.a || a.b.dist(b.a) > tol {
+            continue;
+        }
+        let Some((x, _, _)) = line_line_infinite(a.a, a.b, b.a, b.b) else { continue };
+        // The end `near` moves to the crossing, within reach and on the same side of `far`.
+        let keeps = |far: Vec2, near: Vec2| near.dist(x) <= CORNER_REACH * tol && (near - far).dot(x - far) > 0.0;
+        if !(keeps(a.a, a.b) && keeps(b.b, b.a)) {
+            continue;
+        }
+        if let Some(Segment::Line(l)) = chain.segs.get_mut(i) {
+            l.b = x;
+        }
+        if let Some(Segment::Line(l)) = chain.segs.get_mut(j) {
+            l.a = x;
+        }
+    }
 }
 
 /// Whether the points `pts` lie in one plane, to within 1e-6 (points in a line always do).

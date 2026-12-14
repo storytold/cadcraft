@@ -195,3 +195,164 @@ fn decurve_after_width_keeps_the_new_width() {
     }
     assert!(widths(&s).iter().all(|w| *w == 0.0), "single: {:?}", widths(&s));
 }
+
+/// The points of the one polyline in the drawing, and whether it is closed.
+fn only_polyline(s: &Session) -> (Vec<[f64; 2]>, bool) {
+    let d = s.doc().unwrap();
+    let ps: Vec<_> = d.model.iter().filter_map(|e| if let EntityKind::LwPolyline(p) = &e.kind { Some(p.clone()) } else { None }).collect();
+    assert_eq!((ps.len(), d.model.len()), (1, 1), "one polyline and nothing else");
+    (ps[0].vertices.iter().map(|v| [v.p.x, v.p.y]).collect(), ps[0].closed)
+}
+
+fn multiple_join(s: &mut Session, fuzz: &str) {
+    for t in ["PE", "M", "ALL", "", "Y", "J", fuzz, ""] {
+        s.cmdline(t).unwrap();
+    }
+}
+
+/// Whether `p` lies on the infinite line through `a` and `b`.
+fn on_line(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> bool {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    ((p[0] - a[0]) * dy - (p[1] - a[1]) * dx).abs() / dx.hypot(dy) < 1e-9
+}
+
+#[test]
+fn join_with_a_fuzz_meets_two_lines_at_their_corner() {
+    // #3784: the first line runs 0.2 past the second, which stops 0.3 short of the first; with a
+    // fuzz of 0.5 the first is trimmed and the second extended to where they cross, as a fillet of
+    // radius 0 would leave them, and each keeps its far end and its direction.
+    let (l1, l2) = ([[0.0, 0.0], [10.2, 0.0]], [[10.0, 0.3], [10.0, 5.0]]);
+    let mut s = Session::new();
+    lines(&mut s, &[[l1[0][0], l1[0][1], l1[1][0], l1[1][1]], [l2[0][0], l2[0][1], l2[1][0], l2[1][1]]]);
+    multiple_join(&mut s, "0.5");
+    let (mut v, closed) = only_polyline(&s);
+    assert!(!closed);
+    if v.first() != Some(&l1[0]) {
+        v.reverse();
+    }
+    assert_eq!(v.len(), 3, "{v:?}");
+    assert_eq!((v[0], v[2]), (l1[0], l2[1]), "the far ends stay exactly where they were: {v:?}");
+    assert!(on_line(v[1], l1[0], l1[1]) && on_line(v[1], l2[0], l2[1]), "the corner is on both lines: {v:?}");
+}
+
+#[test]
+fn join_with_a_fuzz_closes_three_lines_into_a_triangle_at_their_corners() {
+    // #3784: three lines along the sides of the triangle P Q R, each end short of or past its
+    // corner by 0.2 to 0.3, join with a fuzz of 0.5 into the closed triangle P Q R.
+    let (p, q, r) = ([0.0, 0.0], [10.0, 0.0], [4.0, 8.0]);
+    let along = |a: [f64; 2], b: [f64; 2], t: f64| {
+        let l = (b[0] - a[0]).hypot(b[1] - a[1]);
+        [a[0] + (b[0] - a[0]) * t / l, a[1] + (b[1] - a[1]) * t / l]
+    };
+    // P Q starts 0.2 short of P and runs 0.2 past Q; Q R starts and ends short; R P runs past both.
+    let sides = [[along(p, q, 0.2), along(q, p, -0.2)], [along(q, r, 0.3), along(r, q, 0.2)], [along(r, p, -0.25), along(p, r, -0.2)]];
+    let mut s = Session::new();
+    lines(&mut s, &sides.map(|[a, b]| [a[0], a[1], b[0], b[1]]));
+    multiple_join(&mut s, "0.5");
+    let (v, closed) = only_polyline(&s);
+    assert!(closed, "{v:?}");
+    assert_eq!(v.len(), 3, "{v:?}");
+    for c in [p, q, r] {
+        assert!(v.iter().any(|x| (x[0] - c[0]).hypot(x[1] - c[1]) < 1e-9), "a vertex at the corner {c:?}: {v:?}");
+    }
+}
+
+#[test]
+fn join_with_a_fuzz_leaves_lines_further_apart_and_meeting_lines_as_they_are() {
+    // The same corner as above, 0.36 apart, stays two polylines with a fuzz of 0.3.
+    let mut s = Session::new();
+    lines(&mut s, &[[0.0, 0.0, 10.2, 0.0], [10.0, 0.3, 10.0, 5.0]]);
+    multiple_join(&mut s, "0.3");
+    assert_eq!(polylines(&s).len(), 2, "the gap is wider than the fuzz");
+    // Lines whose ends meet keep their points exactly, with no fuzz and with one.
+    for fuzz in ["0", "0.5"] {
+        let mut s = Session::new();
+        lines(&mut s, &[[0.0, 0.0, 10.0, 0.0], [10.0, 0.0, 13.0, 4.0]]);
+        multiple_join(&mut s, fuzz);
+        let (mut v, _) = only_polyline(&s);
+        if v.first() != Some(&[0.0, 0.0]) {
+            v.reverse();
+        }
+        assert_eq!(v, vec![[0.0, 0.0], [10.0, 0.0], [13.0, 4.0]], "fuzz {fuzz}");
+    }
+}
+
+/// Two lines towards a corner at the origin: the first along +X from 10 stopping `s1` short of
+/// it, the second out from it at `deg` degrees starting `s2` short of it and running 10.
+fn corner(deg: f64, s1: f64, s2: f64) -> ([[f64; 2]; 2], [[f64; 2]; 2]) {
+    let (c, s) = (deg.to_radians().cos(), deg.to_radians().sin());
+    ([[10.0, 0.0], [s1, 0.0]], [[s2 * c, s2 * s], [10.0 * c, 10.0 * s]])
+}
+
+/// The polyline's points from the first line's far end.
+fn from(s: &Session, start: [f64; 2]) -> Vec<[f64; 2]> {
+    let (mut v, _) = only_polyline(s);
+    if v.first() != Some(&start) {
+        v.reverse();
+    }
+    v
+}
+
+#[test]
+fn join_with_a_fuzz_meets_lines_at_corners_from_6_to_170_degrees() {
+    // #3784: both lines stop short of the corner, their ends within the fuzz of 0.5 of each other
+    // (0.35 to 0.46 apart), though at a sharp corner the crossing is further than the fuzz from
+    // them. Each line is extended to the corner and keeps its far end. Every angle is checked
+    // before the test fails, so a failure lists all the angles that went wrong.
+    let mut wrong = Vec::new();
+    for (deg, s1, s2) in [
+        (6.0, 4.3, 4.3),
+        (10.0, 2.58, 2.58),
+        (20.0, 1.0, 1.0),
+        (30.0, 0.8, 0.8),
+        (45.0, 0.6, 0.6),
+        (60.0, 0.52, 0.26),
+        (90.0, 0.3, 0.3),
+        (135.0, 0.24, 0.24),
+        (170.0, 0.22, 0.22),
+    ] {
+        let (l1, l2) = corner(deg, s1, s2);
+        let gap = (l1[1][0] - l2[0][0]).hypot(l1[1][1] - l2[0][1]);
+        assert!(gap < 0.5, "{deg}: the ends are {gap} apart");
+        let mut s = Session::new();
+        lines(&mut s, &[[l1[0][0], l1[0][1], l1[1][0], l1[1][1]], [l2[0][0], l2[0][1], l2[1][0], l2[1][1]]]);
+        multiple_join(&mut s, "0.5");
+        let v = from(&s, l1[0]);
+        let ok = v.len() == 3 && (v[0], v[2]) == (l1[0], l2[1]) && v[1][0].hypot(v[1][1]) < 1e-9;
+        if !ok {
+            wrong.push((deg, v));
+        }
+    }
+    assert!(wrong.is_empty(), "far ends kept and the corner at the origin, not: {wrong:?}");
+}
+
+#[test]
+fn json_join_with_a_fuzz_meets_lines_at_their_corner() {
+    // The JSON form's single-polyline Join with a fuzz takes the same corner (30 degrees, ends
+    // 0.41 apart, fuzz 0.5).
+    let (l1, l2) = corner(30.0, 0.8, 0.8);
+    let mut s = Session::new();
+    let h = |v: serde_json::Value| v["handle"].as_str().or_else(|| v["handles"][0].as_str()).unwrap().to_string();
+    let a = h(s.execute("line", &json!({ "points": [l1[0], l1[1]] })).unwrap());
+    let b = h(s.execute("line", &json!({ "points": [l2[0], l2[1]] })).unwrap());
+    let r = s.execute("pedit", &json!({ "handle": a, "option": "join", "join": [b], "fuzz": 0.5 })).unwrap();
+    assert_eq!(r["joined"], json!(1), "{r}");
+    let v = from(&s, l1[0]);
+    assert_eq!((v.len(), v[0], v[2]), (3, l1[0], l2[1]), "{v:?}");
+    assert!(v[1][0].hypot(v[1][1]) < 1e-9, "the corner is at the origin: {v:?}");
+}
+
+#[test]
+fn join_with_a_fuzz_does_not_run_nearly_parallel_lines_out_to_a_far_crossing() {
+    // Lines 1 degree apart, ends 0.25 apart: their crossing is over 8 back along both, more than
+    // ten times the fuzz of 0.5, so they join without either end moving further than the fuzz.
+    let (c, s1) = (1f64.to_radians().cos(), 1f64.to_radians().sin());
+    let (l1, l2) = ([[-20.0, 0.0], [10.0, 0.0]], [[10.2, 0.15], [10.2 + 20.0 * c, 0.15 + 20.0 * s1]]);
+    let mut s = Session::new();
+    lines(&mut s, &[[l1[0][0], l1[0][1], l1[1][0], l1[1][1]], [l2[0][0], l2[0][1], l2[1][0], l2[1][1]]]);
+    multiple_join(&mut s, "0.5");
+    let v = from(&s, l1[0]);
+    assert_eq!((v.len(), v[0], v[2]), (3, l1[0], l2[1]), "{v:?}");
+    let near = |p: [f64; 2]| (v[1][0] - p[0]).hypot(v[1][1] - p[1]) <= 0.5;
+    assert!(near(l1[1]) && near(l2[0]), "the joint stays by the ends: {v:?}");
+}
