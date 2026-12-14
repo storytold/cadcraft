@@ -117,6 +117,27 @@ impl DimGeometry {
     }
     /// Leave out the parts of the lines (of `role`, or all) within `r` of `c`.
     fn cut(&mut self, c: Vec2, r: f64, role: Option<LineRole>) {
+        self.cut_lines(c, r, |g, i| role.is_none_or(|x| g.line_roles.get(i) == Some(&x)));
+    }
+    /// Leave out of the dimension line what is under the text `rows` (centre, size) at angle
+    /// `angle`, with `gap` round them. A line beside the rows, or between them, stays whole.
+    fn cut_under_text(&mut self, rows: [(Vec2, (f64, f64)); 2], angle: f64, gap: f64) {
+        let Some((a, b)) = self.dim_axis else { return };
+        let (u, x) = ((b - a).normalized(), Vec2::from_angle(angle));
+        // A hair inside the text box: a row that only touches the line isn't on it.
+        let hit = rows.iter().filter(|(c, (w, h))| line_in_box(a, u, *c, x, 0.999 * w, 0.999 * h).is_some());
+        let spans = hit.filter_map(|(c, (w, h))| line_in_box(a, u, *c, x, w + 2.0 * gap, h + 2.0 * gap));
+        let Some((t0, t1)) = spans.reduce(|p, q| (p.0.min(q.0), p.1.max(q.1))) else { return };
+        // Arrowheads, ticks, the jog, the text's own marks and DIMTMOVE 1's leader aren't on the line.
+        let near = 1e-3 * self.text_height;
+        self.cut_lines(a + u * ((t0 + t1) / 2.0), (t1 - t0) / 2.0, |g, i| {
+            g.line_roles.get(i) == Some(&LineRole::Dim)
+                && !g.text_marks.contains(&i)
+                && g.lines.get(i).is_some_and(|l| l.iter().all(|p| (*p - a).dot(u.perp()).abs() <= near))
+        });
+    }
+    /// Leave out the parts within `r` of `c` of the lines `takes` says (by their index).
+    fn cut_lines(&mut self, c: Vec2, r: f64, takes: impl Fn(&Self, usize) -> bool) {
         if !(r > 0.0 && r.is_finite() && c.is_finite()) {
             return;
         }
@@ -124,7 +145,7 @@ impl DimGeometry {
         let mut roles = Vec::with_capacity(self.lines.len());
         let (mut ext2, mut marks) = (Vec::new(), Vec::new());
         for (i, (l, rl)) in self.lines.iter().zip(&self.line_roles).enumerate() {
-            let pieces = if role.is_none_or(|x| x == *rl) { cut_polyline(l, c, r) } else { vec![l.clone()] };
+            let pieces = if takes(self, i) { cut_polyline(l, c, r) } else { vec![l.clone()] };
             for p in pieces {
                 if self.ext2_lines.contains(&i) {
                     ext2.push(lines.len());
@@ -164,6 +185,24 @@ impl DimGeometry {
         }
         self.fill(a.tris);
     }
+}
+
+/// The part of the line through `a` along `u` inside the box `w` by `h` centred on `c`, `w` along
+/// `x`, as distances from `a`. `None` when the line misses the box.
+fn line_in_box(a: Vec2, u: Vec2, c: Vec2, x: Vec2, w: f64, h: f64) -> Option<(f64, f64)> {
+    let (mut t0, mut t1) = (f64::NEG_INFINITY, f64::INFINITY);
+    for (axis, half) in [(x, w / 2.0), (x.perp(), h / 2.0)] {
+        let (p, v) = ((a - c).dot(axis), u.dot(axis));
+        if v.abs() < 1e-9 {
+            if p.abs() >= half {
+                return None;
+            }
+            continue;
+        }
+        let (s, e) = ((-half - p) / v, (half - p) / v);
+        (t0, t1) = (t0.max(s.min(e)), t1.min(s.max(e)));
+    }
+    (t0 < t1).then_some((t0, t1))
 }
 
 /// The pieces of a polyline outside the circle (`c`, `r`).
@@ -384,7 +423,7 @@ pub fn dimension_geometry_with(d: &Dimension, st: &DimStyle, dimscale: f64, font
     if let (above, Some(below)) = split_below(&g.mtext) {
         let (above, below) = (above.to_string(), below.to_string());
         let n = Vec2::from_angle(text_angle).perp();
-        let ((_, ha), (_, hb)) = (config.measure_one(&above), config.measure_one(&below));
+        let ((wa, ha), (wb, hb)) = (config.measure_one(&above), config.measure_one(&below));
         // The dimension line under the text: the line through its longest piece (arrowheads and
         // ticks are short; the line may be broken round centred text), not DIMTMOVE 1's leader.
         let leader = g.text_leader;
@@ -433,6 +472,8 @@ pub fn dimension_geometry_with(d: &Dimension, st: &DimStyle, dimscale: f64, font
                 let clearance = if above_off <= gap + ha { above_off } else { gap + ha / 2.0 };
                 f - n * (side * (clearance + (hb - ha) / 2.0))
             };
+            // Horizontal text on a vertical or sloped line is on the line, which goes round it.
+            g.cut_under_text([(text_mid, (wa, ha)), (below_mid, (wb, hb))], text_angle, gap);
             let l = cadcraft_fonts::layout_mtext_with(&below, &params(below_mid, text_angle));
             for p in l.pieces {
                 let base = g.text_glyphs.len();

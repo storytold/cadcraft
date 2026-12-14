@@ -158,12 +158,13 @@ fn valid_loop_edit(prev: &Hatch, h: &Hatch, after: &Drawing) -> bool {
 }
 
 /// What happens to one associative hatch after a command; `None` when nothing changes.
-fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, checked: &mut usize) -> Option<(Hatch, Option<String>)> {
+fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_source: bool, checked: &mut usize) -> Option<(Hatch, Option<String>)> {
     let prev = match before.entity(handle).map(|e| &e.kind) {
         Some(EntityKind::Hatch(p)) => Some(p),
         _ => None,
     };
-    let touched = h.loops.iter().flat_map(|l| &l.sources).any(|s| changed(before, after, *s));
+    // A boundary created and erased within one Lisp routine is absent from both snapshots.
+    let touched = erased_source || h.loops.iter().flat_map(|l| &l.sources).any(|s| changed(before, after, *s));
     let mut nh = h.clone();
     if !touched {
         if let (Some(x), Some(y)) = (before.entity(handle), after.entity(handle))
@@ -226,6 +227,16 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, checked:
 /// After a change: fill every associative hatch whose boundary objects changed again, and
 /// unlink hatches that no longer follow their boundary. Returns the messages to show.
 pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> Vec<String> {
+    update_hatches(after, before, None)
+}
+
+/// A LISP routine may use `entdel` without starting a command. At the end of the routine, refresh
+/// only hatches that still have an erased source. A source brought back by `entdel` or Undo is live.
+pub fn refill_erased_boundaries(after: &mut Arc<Drawing>, before: &Drawing, erased: impl Fn(Handle) -> bool) -> Vec<String> {
+    update_hatches(after, before, Some(&erased))
+}
+
+fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dyn Fn(Handle) -> bool>) -> Vec<String> {
     let mut changes: Vec<(Handle, Hatch)> = Vec::new();
     let mut notes = Vec::new();
     {
@@ -237,7 +248,13 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> Vec<String> {
                 if !h.associative || h.loops.iter().all(|l| l.sources.is_empty()) {
                     continue;
                 }
-                if let Some((nh, note)) = follow(before, d, e.handle, h, &mut checked) {
+                let erased_source = erased.is_some_and(|erased| {
+                    h.loops.iter().flat_map(|loop_| &loop_.sources).copied().any(|source| erased(source) && !exists(d, source))
+                });
+                if erased.is_some() && !erased_source {
+                    continue;
+                }
+                if let Some((nh, note)) = follow(before, d, e.handle, h, erased_source, &mut checked) {
                     changes.push((e.handle, nh));
                     notes.extend(note);
                 }

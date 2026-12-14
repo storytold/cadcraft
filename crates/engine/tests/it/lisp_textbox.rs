@@ -57,6 +57,14 @@ fn textbox_measures_text_as_drawn() {
     let blank = textbox(&mut s, "'((1 . \"   \"))").expect("spaces");
     assert!(blank[0] == 0.0 && blank[1] == 0.0 && blank[2] > 0.0 && blank[3] > 0.0, "{blank:?}");
 
+    // A text too long to shape in bounded memory is an error that names the function, and one
+    // well under the limit still measures.
+    let long_text = |n: usize| json!({ "code": format!("(textbox '((1 . \"{}\")))", "8".repeat(n)) });
+    let refused = s.execute("lisp", &long_text(1_000_000)).unwrap();
+    assert!(refused["error"].as_str().is_some_and(|e| e.contains("textbox")), "{refused}");
+    let measured = s.execute("lisp", &long_text(1_000)).unwrap();
+    assert!(measured["error"].is_null() && measured["value"] != "nil", "{measured}");
+
     // Not a text: nil.
     assert_eq!(textbox(&mut s, "'((0 . \"LINE\") (10 0.0 0.0 0.0) (11 5.0 5.0 0.0) (1 . \"x\"))"), None);
     assert_eq!(textbox(&mut s, "'((0 . \"TEXT\") (40 . 1.0))"), None, "no string");

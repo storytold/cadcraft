@@ -543,13 +543,17 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
         egui::FontId::proportional(28.0),
         t.text,
     );
-    p.text(
-        pos2(left.left() + 34.0, left.top() + 98.0),
-        egui::Align2::LEFT_CENTER,
-        crate::tf!("Version {version}", version = env!("CARGO_PKG_VERSION")),
-        crate::theme::small(),
-        t.text_faint,
-    );
+    // A downstream build can add a long `+label`: keep the line inside this column, elided, and
+    // show the whole version on hover (About shows it in full too).
+    let version = crate::tf!("Version {version}", version = crate::dialogs::build_version());
+    let mut job = egui::text::LayoutJob::simple_singleline(version.clone(), crate::theme::small(), t.text_faint);
+    job.wrap.max_width = left.width() - 34.0 - 16.0;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = p.layout_job(job);
+    let version_rect = Rect::from_min_size(pos2(left.left() + 34.0, left.top() + 98.0 - galley.size().y / 2.0), galley.size());
+    p.galley(version_rect.min, galley, t.text_faint);
+    ui.interact(version_rect, ui.scope_id().with("start_version"), Sense::hover()).on_hover_text(version);
     let mut y = left.top() + 140.0;
     let mut action = None;
     for (label, cmd) in [("Open...", "open"), ("New", "new"), ("New (metric)", "new.metric"), ("Open sample drawing", "sample")] {
