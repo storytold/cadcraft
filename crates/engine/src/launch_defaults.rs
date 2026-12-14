@@ -6,7 +6,10 @@
 //! OPTIONS lists), except the two the drawing keeps in its own header: [`accepts`]. A name in the
 //! file is set on every start from that shortcut, over what the profile holds, so changing the
 //! file changes every user's start; a name left out of the file is not touched. The file is
-//! checked whole before anything is set: one bad line sets nothing and says which line.
+//! checked whole before anything is set: one bad line sets nothing and says which line. Only
+//! whole-line comments exist: a ` #` or ` ;` inside an unquoted value is refused, so a trailing note
+//! is never taken for part of the value (quote the value to keep one). The option is desktop only;
+//! the web build has no command line, though OPTIONS still returns the template there.
 //! [`template`] writes a file that holds every name with its current value, to start from.
 
 use crate::Session;
@@ -17,9 +20,19 @@ use serde_json::{Value, json};
 #[cfg(not(target_arch = "wasm32"))]
 const MAX_BYTES: usize = 64 * 1024;
 
-/// The variables whose value is text, kept as text however it looks: a template named `2024` is not
-/// the number 2024.
-const TEXT_VARS: &[&str] = &["QNEWTEMPLATE", "DIMLAYER", "POLARADDANG"];
+/// A name or value as an error shows it: a garbage file cannot fill the status line.
+fn shown(text: &str) -> String {
+    const LIMIT: usize = 64;
+    match text.char_indices().nth(LIMIT) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text.to_string(),
+    }
+}
+
+/// Whether an unquoted value holds what looks like a trailing comment.
+fn has_comment_mark(value: &str) -> bool {
+    [" #", " ;", "\t#", "\t;"].iter().any(|m| value.contains(m))
+}
 
 /// One setting from a defaults file.
 #[derive(Debug, PartialEq, Eq)]
@@ -53,7 +66,7 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
         };
         let key = key.trim();
         let Some(name) = PROFILE_VARS.iter().copied().find(|n| n.eq_ignore_ascii_case(key)) else {
-            return Err(format!("line {line}: {key} is not a profile setting (OPTIONS lists them)"));
+            return Err(format!("line {line}: {} is not a profile setting (OPTIONS lists them)", shown(key)));
         };
         if DRAWING_VARS.contains(&name) {
             return Err(format!("line {line}: {name} belongs to the drawing, so a defaults file cannot set it"));
@@ -63,23 +76,30 @@ pub fn parse(text: &str) -> Result<Vec<Entry>, String> {
         }
         let value = value.trim();
         // Quotes are delimiters: both or none, a lone one is a mistake worth naming.
+        let quoted = value.starts_with('"');
         let value = match (value.strip_prefix('"'), value.ends_with('"')) {
             (Some(rest), true) if !rest.is_empty() => &rest[..rest.len() - 1],
             (None, false) => value,
-            _ => return Err(format!("line {line}: {key} has an unmatched quote")),
+            _ => return Err(format!("line {line}: {name} has an unmatched quote")),
         };
+        if !quoted && has_comment_mark(value) {
+            return Err(format!(
+                "line {line}: {name} has a comment after the value: put the value in quotes to keep it, or move the comment to its own line"
+            ));
+        }
         if name == "DIMLAYER" && crate::sysvars::dim_layer_name(value).is_none() {
-            return Err(format!("line {line}: {value:?} is not a valid layer name"));
+            return Err(format!("line {line}: {:?} is not a valid layer name", shown(value)));
         }
         entries.push(Entry { name, value: value.to_string(), line });
     }
     Ok(entries)
 }
 
-/// A file's value as the variable takes it: text for the text variables, a number when it reads as
-/// one, text otherwise (SETVAR accepts both for the rest, and says what it refuses).
-fn json_value(name: &str, text: &str) -> Value {
-    if TEXT_VARS.contains(&name) {
+/// A file's value as the variable takes it: text for a variable that holds text (a template named
+/// `2024` is not the number 2024), a number when it reads as one, text otherwise (SETVAR accepts
+/// both for the rest, and says what it refuses).
+fn json_value(session: &Session, name: &str, text: &str) -> Value {
+    if matches!(crate::sysvars::get(session, name), Some(Value::String(_))) {
         return json!(text);
     }
     if let Ok(i) = text.parse::<i64>() {
@@ -97,7 +117,8 @@ pub fn apply(session: &mut Session, text: &str) -> Result<Vec<&'static str>, Str
     let entries = parse(text)?;
     let before = session.settings.clone();
     for entry in &entries {
-        if let Err(e) = crate::sysvars::set(session, entry.name, &json_value(entry.name, &entry.value)) {
+        let value = json_value(session, entry.name, &entry.value);
+        if let Err(e) = crate::sysvars::set(session, entry.name, &value) {
             session.settings = before;
             return Err(format!("line {}: {}: {e}", entry.line, entry.name));
         }
@@ -116,8 +137,14 @@ pub fn template(session: &Session) -> String {
             Value::Bool(b) => i32::from(b).to_string(),
             other => other.to_string(),
         };
-        // The reader trims an unquoted value and takes a quote at either end as a delimiter, so those are quoted.
-        let plain = text == text.trim() && !text.starts_with('"') && !text.ends_with('"');
+        // A line break would split the value over two lines, and the second would not read back.
+        if text.chars().any(char::is_control) {
+            out.push_str(&format!("# {name} is not written: its value holds a control character\n"));
+            continue;
+        }
+        // The reader trims an unquoted value, takes a quote at either end as a delimiter and refuses
+        // a comment mark in it, so a value that has any of those is quoted.
+        let plain = text == text.trim() && !text.starts_with('"') && !text.ends_with('"') && !has_comment_mark(&text);
         if plain {
             out.push_str(&format!("{name}={text}\n"));
         } else {

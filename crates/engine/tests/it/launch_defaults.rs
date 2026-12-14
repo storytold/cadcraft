@@ -144,3 +144,52 @@ fn the_template_file_holds_every_name_and_gives_the_same_settings_back() {
         assert_eq!(value(&mut fresh, name), value(&mut s, name), "{name}");
     }
 }
+
+#[test]
+fn a_text_value_that_reads_as_a_number_is_kept_as_text_for_every_variable_that_holds_text() {
+    let s = Session::new();
+    let text_vars: Vec<&str> = launch_defaults::accepts().filter(|n| cadcraft_engine::sysvars::get(&s, n).is_some_and(|v| v.is_string())).collect();
+    assert!(text_vars.contains(&"QNEWTEMPLATE") && text_vars.contains(&"DIMLAYER"), "{text_vars:?}");
+    for name in text_vars {
+        let mut s = Session::new();
+        // A value this variable accepts as text stays text; one it refuses names the line, never a type error.
+        match launch_defaults::apply(&mut s, &format!("{name}=2024\n")) {
+            Ok(_) => assert_eq!(var(&mut s, name), "2024", "{name}"),
+            Err(e) => assert!(e.contains("line 1") && e.contains(name), "{name}: {e}"),
+        }
+    }
+}
+
+#[test]
+fn a_comment_after_an_unquoted_value_is_refused_and_a_quoted_one_is_kept() {
+    let mut s = Session::new();
+    for text in ["QNEWTEMPLATE=office.dwt # office\n", "QNEWTEMPLATE=office.dwt ; office\n", "DIMLAYER=QUOTE\t# dims\n"] {
+        let err = launch_defaults::apply(&mut s, text).unwrap_err();
+        assert!(err.contains("line 1") && err.contains("comment"), "{text:?}: {err}");
+    }
+    assert_eq!(var(&mut s, "QNEWTEMPLATE"), "", "a refused file sets nothing");
+    // Without a space before it the mark is part of the value (a path such as C:\a#b.dwt), and quotes keep any.
+    launch_defaults::apply(&mut s, "QNEWTEMPLATE=\"C:\\a #b.dwt\"\nDIMLAYER=A#B\n").unwrap();
+    assert_eq!((var(&mut s, "QNEWTEMPLATE"), var(&mut s, "DIMLAYER")), ("C:\\a #b.dwt".to_string(), "A#B".to_string()));
+    // The template writes such a value in quotes, so it reads back.
+    let mut fresh = Session::new();
+    launch_defaults::apply(&mut fresh, &launch_defaults::template(&s)).unwrap();
+    assert_eq!(var(&mut fresh, "QNEWTEMPLATE"), "C:\\a #b.dwt");
+}
+
+#[test]
+fn a_value_with_a_line_break_is_left_out_of_the_template_and_the_file_still_reads() {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({ "name": "QNEWTEMPLATE", "value": "a\nb.dwt" })).unwrap();
+    let text = launch_defaults::template(&s);
+    assert!(text.contains("QNEWTEMPLATE is not written"), "{text}");
+    let mut fresh = Session::new();
+    launch_defaults::apply(&mut fresh, &text).unwrap();
+    assert_eq!(var(&mut fresh, "QNEWTEMPLATE"), "");
+}
+
+#[test]
+fn a_long_name_is_cut_in_the_message() {
+    let err = launch_defaults::parse(&format!("{}=1\n", "X".repeat(5000))).unwrap_err();
+    assert!(err.contains("line 1") && err.len() < 300, "{} bytes", err.len());
+}
