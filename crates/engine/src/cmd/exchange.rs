@@ -374,13 +374,14 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
     }))
 }
 
-/// What a message adds when copying the blocks' kept data cleared `n` references (to objects of
-/// the source drawing that have no counterpart here).
+/// What a message adds when copying the blocks' extension dictionaries removed `n` links (to
+/// objects of the source drawing that were not copied).
 pub(super) fn cleared_note(n: usize) -> String {
-    if n == 0 {
-        return String::new();
+    match n {
+        0 => String::new(),
+        1 => "; 1 link in the blocks' extension dictionaries pointed at an object that was not copied and was removed".to_string(),
+        n => format!("; {n} links in the blocks' extension dictionaries pointed at objects that were not copied and were removed"),
     }
-    format!("; {n} references in the blocks' kept data named objects not brought along and were cleared")
 }
 
 /// The bytes of the file to import, held to the automation roots.

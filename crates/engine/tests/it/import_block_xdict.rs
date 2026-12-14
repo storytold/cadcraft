@@ -1,5 +1,5 @@
-//! IMPORT of a drawing file keeps the extension dictionary of each block record it
-//! copies (#1614): a dynamic block keeps its parameters there. The dictionary's objects come along
+//! IMPORT and INSERT of a drawing file keep the extension dictionary of each block record they
+//! copy (#1614): a dynamic block keeps its parameters there. The dictionary's objects come along
 //! under new handles, their references to the block's own objects follow to the copies, and the
 //! saved file keeps all of it. Every handle in them names this drawing's counterpart (another
 //! copied block's record, a layer) or is cleared and counted, so none can name whatever this
@@ -134,7 +134,7 @@ fn library() -> Drawing {
 }
 
 /// The library written by the real writer to `lib.dxf` in `dir`, and the drawing read back from it
-/// (the source as IMPORT sees it).
+/// (the source as IMPORT and INSERT see it).
 fn library_file(dir: &TempDir) -> (String, Drawing) {
     let bytes = cadcraft_io::write(&library(), "lib.dxf").unwrap();
     let path = dir.file("lib.dxf", "");
@@ -272,7 +272,7 @@ fn renamed_anonymous(d: &Drawing) -> String {
     names[0].clone()
 }
 
-/// The checks after IMPORT: every copied record keeps its dictionary, the target's own
+/// The checks after IMPORT or INSERT: every copied record keeps its dictionary, the target's own
 /// `*U1` and the plain block get none, no handle names a source object, the library's field list
 /// stays behind, and a save keeps it all.
 fn check(s: &mut Session, src: &Drawing, dir: &TempDir, saved: &str) {
@@ -311,4 +311,41 @@ fn import_keeps_the_block_records_extension_dictionaries() {
     let r = s.execute("import", &json!({ "path": path })).unwrap();
     assert_eq!(r["clearedReferences"], 1, "the reference to the model-space object is cleared and counted: {r}");
     check(&mut s, &src, &dir, "imported.dxf");
+}
+
+#[test]
+fn insert_of_a_file_keeps_the_block_records_extension_dictionaries() {
+    let dir = TempDir::new("insert-block-xdict");
+    let (path, src) = library_file(&dir);
+    let mut s = target();
+    let r = s.execute("insert", &json!({ "name": "LIB", "file": path, "at": [0, 0] })).unwrap();
+    // In the result, which is all an agent or script sees, as well as on the command line.
+    assert_eq!(r["clearedReferences"], 1, "the reference to the model-space object is cleared and counted: {r}");
+    assert!(s.log.iter().any(|l| l.contains("1 link ")), "the removed link is told: {:?}", s.log);
+    check(&mut s, &src, &dir, "inserted.dxf");
+}
+
+/// A block picked from a library drawing keeps its own record's dictionary. What the library
+/// leaves behind is cleared and counted: the model-space reference, layer WALLS (only the
+/// dictionary names it, so the library drops it) and the library's `*U1`, which is not copied and
+/// is not the target's own `*U1`.
+#[test]
+fn a_block_picked_from_a_library_keeps_its_extension_dictionary() {
+    let dir = TempDir::new("library-block-xdict");
+    let (path, src) = library_file(&dir);
+    let mut s = target();
+    let r = s.execute("blocklibimport", &json!({ "path": path, "block": "SYM" })).unwrap();
+    let d = s.doc().unwrap().clone();
+    assert_kept(&d, &src, "SYM", "SYM", "kept?");
+    let links = handles_of(&d, "SYM", "kept?");
+    let value = |code: i32| links.iter().filter(|(c, _)| *c == code).map(|(_, v)| v.clone()).collect::<Vec<_>>();
+    assert!(matches!(value(1005).as_slice(), [v] if matches!(of_block(&d, "SYM", v), Some(EntityKind::Line(_)))), "1005 names SYM's line: {links:?}");
+    assert!(
+        matches!(value(480).as_slice(), [v] if matches!(of_block(&d, "SYM", v), Some(EntityKind::Circle(_)))),
+        "480 names SYM's circle: {links:?}"
+    );
+    assert_eq!(value(340), ["0", "0", "0"], "nothing left behind is named, the target's own *U1 included");
+    assert_eq!(r["clearedReferences"], 3, "the three are counted: {r}");
+    assert!(xdict(&d, "*U1").is_none(), "the drawing's own *U1 gets nothing");
+    assert_dynamic(&mut s, "SYM");
 }
