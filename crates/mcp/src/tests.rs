@@ -571,4 +571,21 @@ fn serve_survives_non_utf8_line() {
     assert_eq!(replies.len(), 2, "output: {text}");
     assert_eq!(replies[0]["error"]["code"], -32700);
     assert_eq!(replies[1]["id"], 7);
+    assert!(replies[1].get("result").is_some() && replies[1].get("error").is_none(), "reply: {}", replies[1]);
+
+    // A bad byte inside an otherwise valid JSON string is still a parse error: the request is
+    // never run with altered text, and the session keeps serving.
+    let mut input = b"{\"jsonrpc\":\"2.0\",\"id\":\"a\xe9b\",\"method\":\"ping\"}\n".to_vec();
+    input.extend_from_slice(br#"{"jsonrpc":"2.0","id":8,"method":"ping"}"#);
+    input.push(b'\n');
+    let mut out = Vec::new();
+    let res = server.serve(&input[..], &mut out);
+    assert!(res.is_ok(), "serve stopped: {res:?}");
+    let text = String::from_utf8_lossy(&out).into_owned();
+    let replies: Vec<Value> = text.lines().map(|l| serde_json::from_str(l).expect("reply is JSON")).collect();
+    assert_eq!(replies.len(), 2, "output: {text}");
+    assert_eq!(replies[0]["error"]["code"], -32700);
+    assert!(replies[0]["id"].is_null());
+    assert_eq!(replies[1]["id"], 8);
+    assert!(replies[1].get("result").is_some() && replies[1].get("error").is_none());
 }
