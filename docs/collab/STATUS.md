@@ -1196,10 +1196,10 @@
    операции, предупреждение о неподдерживаемых сущностях, per-user undo,
    курсор и выделение в presence, оба списка коммита в job и ответе (§5.47).
    Приёмка 2026-12-13 — 11/11 критериев `TASK.md`; 2026-12-14 — браузерная
-   половина и её приёмка в Chromium (§5.51, инкремент 37). Дальше — кадр
-   снапшота в wire, ответ кабинета на commit страницы, переезд пинов на
-   `storytold/craft-libs` после мержа #8139/#8201/#345 и новые инкременты из
-   очереди и `acceptance.md`.
+   половина и её приёмка в Chromium (§5.51, инкремент 37); кадр снапшота в
+   wire сдан (§5.52, инкремент 38). Дальше — ответ кабинета на commit
+   страницы, переезд пинов на `storytold/craft-libs` после мержа
+   #8139/#8201/#345 и новые инкременты из очереди и `acceptance.md`.
 3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
    `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25 и
    §5.30, серверная половина — §5.31.
@@ -1416,3 +1416,28 @@
 - Дрейф `origin/main` `878e47f1` сведён merge-коммитом `4b4c3c42` (`.github`,
   `Cargo.lock`, пин `83724dbd` не тронуты); гейт `agents` `cargo xtask ci` — 8/8;
   truth = `feat/collab-adapter-cadcraft` = `b56edc80`, behind 0; #3937 `MERGEABLE`.
+
+## 5.52 — 2026-12-14 — инкремент 38: кадр снапшота в wire
+
+- Wire: `ServerMsg::Snapshot(SnapshotChunk)` несёт один 512 KiB кусок снапшота
+  перед `Live`-ответом на join. `host.rs`: `join_with_snapshot` при
+  `Some(snapshot)` шлёт чанки (чертёж как change set из пустого `Drawing`
+  через `diff_all`, JSON) и затем `Joined` с хвостом после снапшота — отказ
+  «a snapshot is needed» убран; `message` возвращает пачку кадров.
+- Клиент: `SnapshotReceiver` в `collab-client::snapshot` собирает чанки
+  (экспортирован); `LiveLink::take_snapshot` (default `None`) реализован у
+  `LiveSocket` (общий приёмник с потоком сокета) и `BrowserLink`; `LiveClient`
+  в `join` и `catch_up_locked` после `Joined` декодирует change set, применяет
+  к `Drawing::new_metric()`, делает `driver.resync(drawing, version)` и снимает
+  `needs_snapshot` до применения хвоста и `reach`.
+- Тест `collab-server/tests/it/host.rs::a_join_behind_a_compacted_journal_receives_the_snapshot_over_the_host`:
+  пять версий, `compact` с DXF-снапшотом, рестарт релея, join Bob с v0 через
+  реальный сокет — входит на v5 с 5 точками; без фикса хост отказывает и тест
+  падает. Unit `SnapshotReceiver` в `snapshot.rs` (сборка, отказ экстра-чанка,
+  одноразовая выдача).
+- Гейт `agents` (env §5.44): `cargo xtask ci` — 8/8 (fmt, clippy, test,
+  collab, i18n, assets, layers, wasm); `collab-client` 69 + doctest,
+  `collab-server` 56 интеграционных.
+- Truth `collab/integration` = `feat/collab-adapter-cadcraft` на коде + этот
+  docs, запушены в форк; #3937/#3935/#4091 `MERGEABLE`; пин `83724dbd`,
+  `Cargo.lock` и `.github` не тронуты.
