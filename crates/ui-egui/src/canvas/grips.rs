@@ -81,9 +81,10 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
                     if let cadcraft_doc::EntityKind::MText(m) = &e.kind
                         && gi > 0
                     {
-                        // The width and column-height grips point the way they stretch the frame.
+                        // The width and column-height grips point the way they stretch the frame, on
+                        // screen: the view twist turns them with the drawing.
                         let axis = if gi == 1 { cadcraft_geom::Vec2::X } else { cadcraft_geom::Vec2::new(0.0, -1.0) }.rotate(m.rotation);
-                        let v = vec2(axis.x as f32, -axis.y as f32) * gs;
+                        let v = screen_direction(xf, g, axis) * gs;
                         let side = vec2(-v.y, v.x) * 0.8;
                         painter.add(egui::Shape::convex_polygon(vec![sp + v, sp - v + side, sp - v - side], fill, outline));
                     } else {
@@ -200,4 +201,11 @@ pub(super) fn grip_at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<(Han
         }
     }
     None
+}
+
+/// The unit direction on screen (y down) of the world direction `axis` at the world point `at`.
+/// The view twist turns it with the drawing.
+pub(super) fn screen_direction(xf: &Xf, at: cadcraft_geom::Vec2, axis: cadcraft_geom::Vec2) -> egui::Vec2 {
+    let step = 20.0 / xf.scale.max(1e-300);
+    (xf.to_screen(at + axis * step) - xf.to_screen(at)).normalized()
 }

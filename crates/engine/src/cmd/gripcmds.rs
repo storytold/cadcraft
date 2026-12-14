@@ -292,6 +292,12 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         let Some(e) = d.entity(h) else { continue };
         let mut ne = (**e).clone();
         let mut changed = false;
+        let mut mv = mv;
+        // An MTEXT's shape grips are relative to its insertion point, so the insertion point moves
+        // first whatever order the grips were picked in.
+        if matches!(ne.kind, EntityKind::MText(_)) {
+            mv.sort_by_key(|(i, _)| *i != 0);
+        }
         for (i, to) in mv {
             if let Some(n) = stretch_shown(d, &ne, i, to, view) {
                 ne = n;

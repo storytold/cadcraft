@@ -231,3 +231,46 @@ fn a_one_entry_height_list_keeps_the_later_columns_height() {
     assert!((c.heights[0] - 2.0).abs() < 1e-9);
     assert_eq!(c.heights[1], 3.0);
 }
+
+#[test]
+fn reversed_columns_follow_the_width_grip_exactly() {
+    let (mut s, h) = setup();
+    edit(&mut s, h, |t| t.columns = Some(MTextColumns { flow_reversed: true, ..columns(MTextColumnType::Static, false, vec![]) }));
+    let grip = s.grips_of(h).unwrap()[1];
+    s.grip_edit(h, 1, grip + Vec2::new(2.0, 0.0), GripMode::Stretch).unwrap();
+    // The width is per column: two columns, one gutter, so the box grows by twice the column
+    // growth and the grip must land where it was dragged.
+    let after = s.grips_of(h).unwrap()[1];
+    assert!(after.near(grip + Vec2::new(2.0, 0.0), 1e-6), "{grip:?} -> {after:?}");
+    assert!((text(&s, h).width - 6.0).abs() < 1e-6);
+}
+
+#[test]
+fn the_column_height_cannot_go_below_the_formatted_line_height() {
+    let (mut s, h) = setup();
+    edit(&mut s, h, |t| {
+        t.contents = "\\H3x;X".into();
+        t.columns = Some(columns(MTextColumnType::Static, false, vec![]));
+    });
+    let top = top_left(&s, h);
+    let x = s.grips_of(h).unwrap()[2].x;
+    // The line is three units tall, though the character height is one.
+    let _ = s.grip_edit(h, 2, Vec2::new(x, top.y - 2.0), GripMode::Stretch);
+    assert_eq!(text(&s, h).columns.unwrap().height, 3.0);
+    s.grip_edit(h, 2, Vec2::new(x, top.y - 4.0), GripMode::Stretch).unwrap();
+    assert_eq!(text(&s, h).columns.unwrap().height, 4.0);
+}
+
+#[test]
+fn hot_grips_give_the_same_result_in_either_order() {
+    let run = |order: [usize; 2]| {
+        let (mut s, h) = setup();
+        let grips: Vec<_> = order.iter().map(|i| json!([h.hex(), i])).collect();
+        s.execute("grip.stretch", &json!({ "grips": grips, "delta": [2, 0] })).unwrap();
+        let t = text(&s, h);
+        (t.width, t.insert.x)
+    };
+    let (w, x) = run([0, 1]);
+    assert_eq!((w, x), run([1, 0]));
+    assert!((w - 5.0).abs() < 1e-9 && (x - 2.0).abs() < 1e-9, "{w} {x}");
+}

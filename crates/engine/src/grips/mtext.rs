@@ -23,6 +23,8 @@ struct Frame {
     width: f64,
     /// Height of the first column.
     height: f64,
+    /// Columns the text flows through, as laid out.
+    columns: usize,
 }
 
 fn frame(d: &Drawing, t: &MText) -> Option<Frame> {
@@ -44,7 +46,7 @@ fn frame(d: &Drawing, t: &MText) -> Option<Frame> {
     // Width 0 means no wrapping: the frame is as wide as the text.
     let width = if t.width > EPS { t.width } else { first.width() };
     let ok = anchor.is_finite() && column.is_finite() && width.is_finite() && width > EPS && first.height().is_finite();
-    ok.then_some(Frame { anchor, column, width, height: first.height() })
+    ok.then_some(Frame { anchor, column, width, height: first.height(), columns: layout.column_bounds.len().max(1) })
 }
 
 /// The grips of an MTEXT as drawn: insertion, width and, with columns, column height.
@@ -81,8 +83,23 @@ pub(super) fn stretch(d: &Drawing, t: &MText, index: usize, to: Vec2) -> Option<
     let local = (to - f.column).rotate(-t.rotation);
     let mut n = t.clone();
     match index {
-        WIDTH if local.x.is_finite() && local.x > EPS => n.width = local.x,
-        COLUMN_HEIGHT if local.y.is_finite() && -local.y >= d.mtext_height(t) => {
+        WIDTH => {
+            // With columns running right to left the first column is the rightmost: the grip is
+            // at the box's right edge, which is n widths and n - 1 gutters from the anchor, and
+            // the first column's own left edge moves when the width changes.
+            let w = match &t.columns {
+                Some(c) if c.flow_reversed && f.columns > 1 => {
+                    let n = f.columns as f64;
+                    ((to - f.anchor).rotate(-t.rotation).x - (n - 1.0) * c.gutter.max(0.0)) / n
+                }
+                _ => local.x,
+            };
+            if !(w.is_finite() && w > EPS) {
+                return None;
+            }
+            n.width = w;
+        }
+        COLUMN_HEIGHT if local.y.is_finite() && -local.y > EPS => {
             let height = -local.y;
             let c = n.columns.as_mut()?;
             match (c.kind, c.auto_height) {
@@ -102,7 +119,13 @@ pub(super) fn stretch(d: &Drawing, t: &MText, index: usize, to: Vec2) -> Option<
         }
         _ => return None,
     }
-    let new_anchor = frame(d, &n)?.anchor;
+    let new = frame(d, &n)?;
+    // A column the text cannot fit in (a taller line than the height asked for, say a \\H3x; size
+    // change) is drawn taller: refuse the height, which the grip could not reach.
+    if index == COLUMN_HEIGHT && new.height > -local.y + 1e-9 * (1.0 + local.y.abs()) {
+        return None;
+    }
+    let new_anchor = new.anchor;
     let insert = t.insert.xy() + f.anchor - new_anchor;
     if !insert.is_finite() {
         return None;
