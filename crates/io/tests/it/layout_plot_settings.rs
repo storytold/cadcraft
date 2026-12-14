@@ -166,6 +166,34 @@ fn changed_page_fields_override_only_their_saved_groups() {
 }
 
 #[test]
+fn enabling_fit_replaces_the_whole_imported_scale_ratio() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let text = source(3, 11936).replace("142\n1\n143\n3.56\n", "142\n50\n143\n100\n").replace("147\n0.37\n", "147\n0.5\n");
+    let mut drawing = read(text.as_bytes(), "source.dxf").unwrap();
+    let original = saved_plots(&drawing);
+    for code in [142, 143, 147] {
+        let value = |s: &str| s.trim().parse::<f64>().unwrap();
+        assert_eq!(value(&original["Layout1"][&code]), value(&plots(&text)["Layout1"][&code]), "unchanged group {code}");
+    }
+
+    let page = &mut drawing.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+    assert_eq!(page.scale, 0.5);
+    page.scale_to_fit = true;
+    page.fit_scale_pending = true;
+    for name in ["changed.dxf", "changed.dwg"] {
+        let reopened = read(&write(&drawing, name).unwrap(), name).unwrap();
+        let page = &reopened.layout("Layout1").unwrap().page;
+        assert!(page.scale_to_fit && page.fit_scale_pending, "{name}");
+        assert_eq!(page.scale, 0.5, "{name}: retained custom scale");
+        assert_eq!(cadcraft_render::layout_sheet(&reopened, "Layout1"), cadcraft_render::sheet(&reopened, "Layout1"), "{name}");
+        let saved = saved_plots(&reopened);
+        for code in [142, 143, 147] {
+            assert_eq!(saved["Layout1"][&code].trim().parse::<f64>().unwrap(), 1.0, "{name}: group {code}");
+        }
+    }
+}
+
+#[test]
 fn changing_only_paper_or_device_keeps_other_plot_settings() {
     cadcraft_io::dwg_worker::allow_in_process();
     let source = source(3, 11952);

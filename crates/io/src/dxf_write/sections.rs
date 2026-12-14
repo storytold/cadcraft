@@ -543,8 +543,10 @@ fn write_plot_settings(w: &mut W, d: &Drawing, page: &PageSetup, model: bool) {
         let current = w.t.split_off(start);
         write_plot_settings(w, d, &kept.page, model);
         let baseline = w.t.split_off(start);
+        // A changed effective scale must replace the saved numerator and denominator together.
+        let scale_changed = current.iter().find(|tag| tag.code == 142) != baseline.iter().find(|tag| tag.code == 142);
         let changed = |code| {
-            (matches!(code, 142 | 143 | 147) && page.scale != kept.page.scale)
+            (matches!(code, 142 | 143 | 147) && scale_changed)
                 || (code == 72
                     && (page.paper_mm != kept.page.paper_mm
                         || (page.paper_mm.is_none()
