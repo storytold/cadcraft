@@ -69,15 +69,19 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         }
     };
     if let Some((cmd, p)) = action {
-        // Errors are echoed on the command line by `run`.
-        let r = app.run(cmd, p);
-        if let Ok(v) = r
-            && let Some(ignored) = v.get("ignored").and_then(Value::as_array)
-            && !ignored.is_empty()
-        {
-            let names: Vec<_> = ignored.iter().filter_map(Value::as_str).collect();
-            set_temp(ctx, &format!("{cmd}_err"), Some(format!("Ignored invalid value for: {}", names.join(", "))));
-        }
+        apply_action(app, ctx, cmd, p);
+    }
+}
+
+fn apply_action(app: &mut CadApp, ctx: &egui::Context, cmd: &str, p: Value) {
+    // Errors are echoed on the command line by `run`.
+    let r = app.run(cmd, p);
+    if let Ok(v) = r
+        && let Some(ignored) = v.get("ignored").and_then(Value::as_array)
+        && !ignored.is_empty()
+    {
+        let names: Vec<_> = ignored.iter().filter_map(Value::as_str).collect();
+        set_temp(ctx, &format!("{cmd}_err"), Some(format!("Ignored invalid value for: {}", names.join(", "))));
     }
 }
 
@@ -372,10 +376,10 @@ fn cached_used_text_styles(ctx: &egui::Context, key: (u64, u64), d: &cadcraft_do
 fn draw_text_style_preview(p: &egui::Painter, rect: egui::Rect, style: &cadcraft_doc::TextStyle, t: &Tokens) {
     p.rect_filled(rect, 2.0, t.control);
     p.rect_stroke(rect, 2.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-    let font = cadcraft_fonts::TextFont::resolve(&style.font);
+    let font = cadcraft_fonts::TextFont::resolve_style(&style.font, &style.big_font, style.vertical);
     let params = cadcraft_fonts::TextParams {
         height: 1.0,
-        width_factor: style.width_factor.clamp(0.1, 10.0),
+        width_factor: style.width_factor.clamp(0.01, 100.0),
         oblique: style.oblique,
         backwards: style.backwards,
         upside_down: style.upside_down,
@@ -424,6 +428,15 @@ fn draw_text_style_preview(p: &egui::Painter, rect: egui::Rect, style: &cadcraft
     }
 }
 
+fn ascii_style_label(raw: &str, index: usize) -> String {
+    if raw.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
+        return raw.to_string();
+    }
+    let stripped: String = raw.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').collect();
+    let trimmed = stripped.trim();
+    if trimmed.is_empty() { format!("Style {}", index + 1) } else { trimmed.to_string() }
+}
+
 fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let t = Tokens::get();
     let Ok(st) = app.session.state() else {
@@ -441,34 +454,59 @@ fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
     let sel_key = "style_sel";
     let new_key = "style_new";
     let filter_key = "style_filter_in_use";
+    let err_key = "style_err";
+    let big_key = "style_last_big";
     let mut sel =
         temp::<String>(ctx, sel_key).filter(|s| all_styles.iter().any(|x| x.name.eq_ignore_ascii_case(s))).unwrap_or_else(|| current.clone());
     let mut new_name = temp::<String>(ctx, new_key).unwrap_or_default();
     let mut only_in_use = temp::<bool>(ctx, filter_key).unwrap_or(false);
-    let mut action = None;
+    let mut err_msg = temp::<Option<String>>(ctx, err_key).flatten();
+    let mut last_big_fonts = temp::<std::collections::HashMap<String, String>>(ctx, big_key).unwrap_or_default();
+    let mut actions: Vec<(&'static str, Value)> = Vec::new();
     let mut close = false;
 
-    egui::Window::new("Text Style").open(open).default_size(vec2(610.0, 350.0)).resizable(true).show(ctx, |ui| {
+    egui::Window::new("Text Style").open(open).default_size(vec2(610.0, 365.0)).resizable(true).show(ctx, |ui| {
         ui.label(RichText::new(format!("Current text style: {current}")).color(t.text_dim));
         ui.add_space(4.0);
         let selected = all_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&sel)).or_else(|| all_styles.first()).cloned().unwrap_or_default();
         sel = selected.name.clone();
 
         let trimmed = selected.font.trim();
-        let clean_font = if trimmed.is_empty()
-            || trimmed.eq_ignore_ascii_case("txt")
-            || trimmed.len() > 128
-            || !trimmed.chars().all(|c| c.is_ascii_graphic() || c == ' ')
-        {
+        let is_default_stroke = trimmed.is_empty() || trimmed.eq_ignore_ascii_case(cadcraft_fonts::BUILTIN_FONT);
+        let described = (!is_default_stroke).then(|| cadcraft_fonts::ttf::describe_font(trimmed)).flatten();
+        let is_ttf = described.is_some() || (!is_default_stroke && cadcraft_fonts::ttf::find(trimmed).is_some());
+        let safe_display = !trimmed.is_empty() && trimmed.len() <= 128 && trimmed.chars().all(|c| !c.is_control() && !('\u{E000}'..='\u{F8FF}').contains(&c));
+        let invalid_stored_font = !is_default_stroke && !is_ttf && !safe_display;
+        let clean_font = if is_default_stroke || invalid_stored_font {
             cadcraft_fonts::BUILTIN_FONT.to_string()
         } else {
             trimmed.to_string()
         };
-        let described = cadcraft_fonts::ttf::describe_font(&clean_font);
-        let is_ttf = described.is_some() || cadcraft_fonts::ttf::find(&clean_font).is_some();
-        let (family_display, style_display, style_choices) = match described {
-            Some((fam, st, choices)) => (fam, st, choices),
-            None => (clean_font.clone(), "Regular".to_string(), vec!["Regular".to_string()]),
+        let (family_raw, family_display, style_raw, style_display, style_choices) = match described {
+            Some((fam, st, choices)) => {
+                let pairs: Vec<(String, String)> = if choices.is_empty() {
+                    vec![("Regular".to_string(), "Regular".to_string())]
+                } else {
+                    choices.into_iter().enumerate().map(|(i, raw)| {
+                        let label = ascii_style_label(&raw, i);
+                        (raw, label)
+                    }).collect()
+                };
+                let st_display = pairs
+                    .iter()
+                    .find(|(raw, _)| raw.eq_ignore_ascii_case(&st))
+                    .map(|(_, label)| label.clone())
+                    .unwrap_or_else(|| ascii_style_label(&st, 0));
+                let fam_display = if fam.chars().all(|ch| ch.is_ascii_graphic() || ch == ' ') { fam.clone() } else { clean_font.clone() };
+                (fam, fam_display, st, st_display, pairs)
+            }
+            None => (
+                clean_font.clone(),
+                clean_font.clone(),
+                "Regular".to_string(),
+                "Regular".to_string(),
+                vec![("Regular".to_string(), "Regular".to_string())],
+            ),
         };
         let mut fonts = available.clone();
         if !fonts.iter().any(|f| f.eq_ignore_ascii_case(&family_display)) {
@@ -502,10 +540,14 @@ fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                                 }
                                 let r = ui.selectable_label(s.name.eq_ignore_ascii_case(&sel), label);
                                 if r.clicked() {
+                                    if !sel.eq_ignore_ascii_case(&s.name) {
+                                        err_msg = None;
+                                    }
                                     sel = s.name.clone();
                                 }
                                 if r.double_clicked() {
-                                    action = Some(("style.current", json!({ "name": s.name })));
+                                    err_msg = None;
+                                    actions.push(("style.current", json!({ "name": s.name })));
                                 }
                             }
                         });
@@ -545,25 +587,33 @@ fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                                 .show_ui(ui, |ui| {
                                     for c in &fonts {
                                         let same = c.eq_ignore_ascii_case(&family_display);
-                                        if ui.selectable_label(same, c).clicked() && !same {
+                                        if ui.selectable_label(same, c).clicked() && (!same || invalid_stored_font) {
                                             picked_fam = Some(c.clone());
                                         }
                                     }
                                 });
                             combo.response.labelled_by(fn_lbl.id);
                             if let Some(fam) = picked_fam {
-                                let next_font = match cadcraft_fonts::ttf::describe_font(&fam) {
+                                match cadcraft_fonts::ttf::describe_font(&fam) {
                                     Some((canon_fam, _, styles)) => {
                                         let keep = styles
                                             .iter()
-                                            .find(|s| s.eq_ignore_ascii_case(&style_display))
+                                            .find(|s| s.eq_ignore_ascii_case(&style_raw))
                                             .cloned()
                                             .unwrap_or_else(|| "Regular".to_string());
-                                        cadcraft_fonts::ttf::compose_font(&canon_fam, &keep)
+                                        let next_font = cadcraft_fonts::ttf::compose_font(&canon_fam, &keep);
+                                        if cadcraft_fonts::ttf::find(&next_font).is_some() {
+                                            err_msg = None;
+                                            actions.push(("style", json!({ "name": selected.name, "font": next_font, "current": false })));
+                                        } else {
+                                            err_msg = Some(format!("Font: could not load {canon_fam}"));
+                                        }
                                     }
-                                    None => fam,
-                                };
-                                action = Some(("style", json!({ "name": selected.name, "font": next_font, "current": false })));
+                                    None => {
+                                        err_msg = None;
+                                        actions.push(("style", json!({ "name": selected.name, "font": fam, "current": false })));
+                                    }
+                                }
                             }
                         });
                         ui.add_space(6.0);
@@ -575,25 +625,40 @@ fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                                     .selected_text(style_display.as_str())
                                     .width(105.0)
                                     .show_ui(ui, |ui| {
-                                        for st in &style_choices {
-                                            let same = st.eq_ignore_ascii_case(&style_display);
-                                            if ui.selectable_label(same, st).clicked() && !same {
-                                                picked_style = Some(st.clone());
+                                        for (raw_st, label_st) in &style_choices {
+                                            let same = raw_st.eq_ignore_ascii_case(&style_raw);
+                                            if ui.selectable_label(same, label_st).clicked() && !same {
+                                                picked_style = Some((raw_st.clone(), label_st.clone()));
                                             }
                                         }
                                     });
                                 combo.response.labelled_by(fs_lbl.id);
                             });
-                            if let Some(st) = picked_style {
-                                let next_font = cadcraft_fonts::ttf::compose_font(&family_display, &st);
-                                action = Some(("style", json!({ "name": selected.name, "font": next_font, "current": false })));
+                            if let Some((raw_st, label_st)) = picked_style {
+                                let next_font = cadcraft_fonts::ttf::compose_font(&family_raw, &raw_st);
+                                if cadcraft_fonts::ttf::find(&next_font).is_some() {
+                                    err_msg = None;
+                                    actions.push(("style", json!({ "name": selected.name, "font": next_font, "current": false })));
+                                } else {
+                                    err_msg = Some(format!("Font Style: could not load {family_display} {label_st}"));
+                                }
                             }
                         });
                     });
-                    let mut use_big = !selected.big_font.trim().is_empty();
+                    let cur_big = selected.big_font.trim();
+                    let style_big_key = selected.name.to_ascii_lowercase();
+                    if !cur_big.is_empty() {
+                        last_big_fonts.insert(style_big_key.clone(), cur_big.to_string());
+                    }
+                    let mut use_big = !cur_big.is_empty();
                     if ui.add_enabled(!is_ttf, egui::Checkbox::new(&mut use_big, "Use Big Font")).changed() {
-                        let big = if use_big { "bigfont.shx" } else { "" };
-                        action = Some(("style", json!({ "name": selected.name, "bigFont": big, "current": false })));
+                        let big = if use_big {
+                            last_big_fonts.get(&style_big_key).cloned().unwrap_or_else(|| "bigfont.shx".to_string())
+                        } else {
+                            String::new()
+                        };
+                        err_msg = None;
+                        actions.push(("style", json!({ "name": selected.name, "bigFont": big, "current": false })));
                     }
                 });
 
@@ -607,7 +672,8 @@ fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                             ui.set_width(175.0);
                             let mut annotative = selected.annotative;
                             if ui.checkbox(&mut annotative, "Annotative").changed() {
-                                action = Some(("style", json!({ "name": selected.name, "annotative": annotative, "current": false })));
+                                err_msg = None;
+                                actions.push(("style", json!({ "name": selected.name, "annotative": annotative, "current": false })));
                             }
                             let mut match_orient = false;
                             ui.add_enabled(false, egui::Checkbox::new(&mut match_orient, "Match text orientation to layout"));
@@ -615,9 +681,15 @@ fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                         ui.add_space(6.0);
                         ui.vertical(|ui| {
                             let h_lbl = ui.label("Height");
-                            if let Some(v) = num_field(ui, ("style", &selected.name, "height"), selected.height, Some(h_lbl.id)).filter(|v| *v >= 0.0)
-                            {
-                                action = Some(("style", json!({ "name": selected.name, "height": v, "current": false })));
+                            if let Some(parsed) = parse_num_field(ui, ("style", &selected.name, "height"), selected.height, Some(h_lbl.id)) {
+                                match parsed {
+                                    Ok(v) if v >= 0.0 => {
+                                        err_msg = None;
+                                        actions.push(("style", json!({ "name": selected.name, "height": v, "current": false })));
+                                    }
+                                    Ok(_) => err_msg = Some("Height: must be 0 or greater".into()),
+                                    Err(()) => err_msg = Some("Height: Enter a valid number".into()),
+                                }
                             }
                         });
                     });
@@ -633,30 +705,45 @@ fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                             ui.set_width(175.0);
                             let mut upside_down = selected.upside_down;
                             if ui.checkbox(&mut upside_down, "Upside down").changed() {
-                                action = Some(("style", json!({ "name": selected.name, "upsideDown": upside_down, "current": false })));
+                                err_msg = None;
+                                actions.push(("style", json!({ "name": selected.name, "upsideDown": upside_down, "current": false })));
                             }
                             let mut backwards = selected.backwards;
                             if ui.checkbox(&mut backwards, "Backwards").changed() {
-                                action = Some(("style", json!({ "name": selected.name, "backwards": backwards, "current": false })));
+                                err_msg = None;
+                                actions.push(("style", json!({ "name": selected.name, "backwards": backwards, "current": false })));
                             }
                             let mut vertical = selected.vertical;
                             if ui.add_enabled(!is_ttf, egui::Checkbox::new(&mut vertical, "Vertical")).changed() {
-                                action = Some(("style", json!({ "name": selected.name, "vertical": vertical, "current": false })));
+                                err_msg = None;
+                                actions.push(("style", json!({ "name": selected.name, "vertical": vertical, "current": false })));
                             }
                         });
                         ui.add_space(6.0);
                         ui.vertical(|ui| {
                             let wf_lbl = ui.label("Width Factor:");
-                            if let Some(v) = num_field(ui, ("style", &selected.name, "widthFactor"), selected.width_factor, Some(wf_lbl.id))
-                                .filter(|v| *v > 0.0 && *v <= 100.0)
+                            if let Some(parsed) = parse_num_field(ui, ("style", &selected.name, "widthFactor"), selected.width_factor, Some(wf_lbl.id))
                             {
-                                action = Some(("style", json!({ "name": selected.name, "widthFactor": v, "current": false })));
+                                match parsed {
+                                    Ok(v) if v > 0.0 && v <= 100.0 => {
+                                        err_msg = None;
+                                        actions.push(("style", json!({ "name": selected.name, "widthFactor": v, "current": false })));
+                                    }
+                                    Ok(_) => err_msg = Some("Width Factor: must be greater than 0 and at most 100".into()),
+                                    Err(()) => err_msg = Some("Width Factor: Enter a valid number".into()),
+                                }
                             }
                             let ob_lbl = ui.label("Oblique Angle:");
                             let ob_deg = selected.oblique.to_degrees();
-                            if let Some(v) = num_field(ui, ("style", &selected.name, "oblique"), ob_deg, Some(ob_lbl.id)).filter(|v| v.abs() <= 85.0)
-                            {
-                                action = Some(("style", json!({ "name": selected.name, "oblique": v, "current": false })));
+                            if let Some(parsed) = parse_num_field(ui, ("style", &selected.name, "oblique"), ob_deg, Some(ob_lbl.id)) {
+                                match parsed {
+                                    Ok(v) if v.abs() <= 85.0 => {
+                                        err_msg = None;
+                                        actions.push(("style", json!({ "name": selected.name, "oblique": v, "current": false })));
+                                    }
+                                    Ok(_) => err_msg = Some("Oblique Angle: must be between -85 and 85".into()),
+                                    Err(()) => err_msg = Some("Oblique Angle: Enter a valid number".into()),
+                                }
                             }
                         });
                     });
@@ -671,7 +758,7 @@ fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                 ui.add_space(18.0);
                 let is_cur = selected.name.eq_ignore_ascii_case(&current);
                 if ui.add_enabled(!is_cur, egui::Button::new("Set Current").min_size(vec2(90.0, 0.0))).clicked() {
-                    action = Some(("style.current", json!({ "name": selected.name })));
+                    actions.push(("style.current", json!({ "name": selected.name })));
                 }
                 ui.add_space(6.0);
                 ui.add(egui::TextEdit::singleline(&mut new_name).hint_text("New style name").desired_width(90.0))
@@ -680,7 +767,8 @@ fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                 let candidate = new_name.trim().to_string();
                 let can_new = !candidate.is_empty() && !all_styles.iter().any(|s| s.name.eq_ignore_ascii_case(&candidate));
                 if ui.add_enabled(can_new, egui::Button::new("New...").min_size(vec2(90.0, 0.0))).clicked() {
-                    action = Some(("style", json!({ "name": candidate, "current": false })));
+                    err_msg = None;
+                    actions.push(("style", json!({ "name": candidate, "current": false })));
                     sel = candidate;
                     new_name.clear();
                 }
@@ -689,11 +777,17 @@ fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                     && !selected.name.eq_ignore_ascii_case(&current)
                     && !used_styles.contains(&selected.name.to_ascii_lowercase());
                 if ui.add_enabled(can_delete, egui::Button::new("Delete").min_size(vec2(90.0, 0.0))).clicked() {
-                    action = Some(("style.delete", json!({ "name": selected.name })));
+                    err_msg = None;
+                    actions.push(("style.delete", json!({ "name": selected.name })));
                     sel = current.clone();
                 }
             });
         });
+
+        if let Some(msg) = &err_msg {
+            ui.add_space(4.0);
+            ui.colored_label(t.warn, msg);
+        }
 
         ui.add_space(6.0);
         ui.separator();
@@ -710,7 +804,12 @@ fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
     set_temp(ctx, sel_key, sel);
     set_temp(ctx, new_key, new_name);
     set_temp(ctx, filter_key, only_in_use);
-    action
+    set_temp(ctx, err_key, err_msg);
+    set_temp(ctx, big_key, last_big_fonts);
+    for (cmd, p) in actions {
+        apply_action(app, ctx, cmd, p);
+    }
+    None
 }
 
 fn table_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {

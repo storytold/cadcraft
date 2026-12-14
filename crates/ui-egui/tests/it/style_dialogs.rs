@@ -223,18 +223,69 @@ fn text_style_dialog_exposes_font_picker_and_updates_the_style_font() {
     let st = h.state().session.doc().unwrap().text_style("Standard").unwrap().clone();
     assert!(st.annotative && st.upside_down && st.backwards);
 
-    // A style with an SHX or custom font not in the system font list still shows its font name.
-    h.state_mut().run("style", json!({ "name": "Standard", "font": "romans.shx" })).unwrap();
+    // A style with an SHX or custom font not in the system font list still shows its font name,
+    // including `txt` (distinct from CADCraft Stroke) and valid non-ASCII filenames.
+    h.state_mut().run("style", json!({ "name": "Standard", "font": "romans.shx", "bigFont": "gbcbig.shx" })).unwrap();
     h.run_steps(2);
     let combo = h.get_by_role_and_label(Role::ComboBox, "Font Name:");
     assert_eq!(combo.accesskit_node().value().as_deref(), Some("romans.shx"));
     assert_eq!(h.state().session.doc().unwrap().text_style("Standard").unwrap().font, "romans.shx");
+    // Unchecking and rechecking Use Big Font restores the previously configured big font.
+    h.get_by_role_and_label(Role::CheckBox, "Use Big Font").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.doc().unwrap().text_style("Standard").unwrap().big_font, "");
+    h.get_by_role_and_label(Role::CheckBox, "Use Big Font").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session.doc().unwrap().text_style("Standard").unwrap().big_font, "gbcbig.shx");
 
-    // Hostile or unmapped characters in a drawing's style font fall back cleanly without panicking.
+    h.state_mut().run("style", json!({ "name": "Standard", "font": "txt" })).unwrap();
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Font Name:").accesskit_node().value().as_deref(), Some("txt"));
+
+    h.state_mut().run("style", json!({ "name": "Standard", "font": "écriture.ttf" })).unwrap();
+    h.run_steps(2);
+    let combo = h.get_by_role_and_label(Role::ComboBox, "Font Name:");
+    assert_eq!(combo.accesskit_node().value().as_deref(), Some("écriture.ttf"));
+
+    // Invalid numeric edits show a diagnostic message instead of failing silently.
+    let height_field = h.get_by_role_and_label(Role::TextInput, "Height");
+    height_field.click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("-1".into()));
+    h.key_press(egui::Key::Enter);
+    h.run_steps(2);
+    assert!(h.query_by_label("Height: must be 0 or greater").is_some(), "expected height validation error");
+
+    // Hostile or unmapped characters in a drawing's style font fall back cleanly without panicking,
+    // and explicitly selecting the displayed fallback replaces the corrupt stored reference.
     h.state_mut().run("style", json!({ "name": "Standard", "font": "bad\u{E000}font" })).unwrap();
     h.run_steps(2);
     let combo = h.get_by_role_and_label(Role::ComboBox, "Font Name:");
     assert_eq!(combo.accesskit_node().value().as_deref(), Some("CADCraft Stroke"));
+    combo.click();
+    h.run_steps(2);
+    let (target_node, target_tree) = h.get_by_label("CADCraft Stroke").accesskit_node().locate();
+    for action in [Action::ScrollIntoView, Action::Click] {
+        h.event(egui::Event::AccessKitActionRequest(ActionRequest { action, target_node, target_tree, data: None }));
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().session.doc().unwrap().text_style("Standard").unwrap().font, "CADCraft Stroke");
+    let rev_after_replace = h.state().session.state().unwrap().revision;
+    if h.query_by_label("CADCraft Stroke").is_none() {
+        h.get_by_role_and_label(Role::ComboBox, "Font Name:").click();
+        h.run_steps(2);
+    }
+    let (target_node, target_tree) = h.get_by_label("CADCraft Stroke").accesskit_node().locate();
+    for action in [Action::ScrollIntoView, Action::Click] {
+        h.event(egui::Event::AccessKitActionRequest(ActionRequest { action, target_node, target_tree, data: None }));
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().session.state().unwrap().revision, rev_after_replace, "re-selecting an already valid font is a no-op");
+    if h.query_by_label("CADCraft Stroke").is_some() {
+        h.get_by_role_and_label(Role::ComboBox, "Font Name:").click();
+        h.run_steps(2);
+    }
 
     // Edits outside the dialog while it stays open invalidate the (uid, revision) in-use cache:
     // a newly created unused style can be deleted until an MTEXT entity references it.

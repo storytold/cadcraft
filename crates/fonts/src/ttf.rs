@@ -314,10 +314,19 @@ struct Db {
     /// The keys of `files` given by [`register`]: kept over a file of the same stem, and by a
     /// rescan.
     registered: std::collections::HashSet<String>,
+    /// Supported font file extensions (`"ttf"`, `"otf"`, `"ttc"`, `"otc"`) remembered for fonts
+    /// added via [`register`] or [`register_static`], keyed by lower-case stem.
+    registered_exts: HashMap<String, &'static str>,
     /// Name lookups already answered, found or not.
     resolved: HashMap<String, Option<Face>>,
     /// Discovered font families and their styles from each font's `name` table.
     families: Option<Vec<FamilyEntry>>,
+    /// Reverse map from `(lower-case file stem, face index)` to `(family, style)` for every
+    /// scanned source face, so filename and collection-index lookups work even when another file
+    /// won deduplication for a style.
+    stem_faces: HashMap<(String, u32), (String, String)>,
+    /// Normalized legacy family/style and full-name aliases (`norm(alias) -> (family, style, stem, index)`).
+    alias_faces: HashMap<String, (String, String, String, u32)>,
     /// Cached list of font names offered by font pickers (`BUILTIN_FONT` first, then sorted).
     names: Option<Vec<String>>,
     fallback: Fallback,
@@ -533,11 +542,14 @@ pub fn rescan() {
     // Fonts registered by name stay, also where a found file has the same stem; bytes read
     // from found files go.
     let paths = std::mem::take(&mut g.paths);
-    let Db { files, registered, .. } = &mut *g;
+    let Db { files, registered, registered_exts, .. } = &mut *g;
     files.retain(|k, _| registered.contains(k) || !paths.contains_key(k));
+    registered_exts.retain(|k, _| registered.contains(k));
     g.scanned = false;
     g.resolved.clear();
     g.families = None;
+    g.stem_faces.clear();
+    g.alias_faces.clear();
     g.names = None;
     g.fallback = Fallback::default();
     g.loaded_bytes = 0;
@@ -655,11 +667,30 @@ pub fn available(name: &str) -> bool {
 const MAX_FILE_BYTES: u64 = 96 << 20;
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_file(path: &std::path::Path) -> Option<Vec<u8>> {
-    if std::fs::metadata(path).ok()?.len() > MAX_FILE_BYTES {
+fn open_regular_font_file(path: &std::path::Path) -> Option<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let file = options.open(path).ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > MAX_FILE_BYTES {
         return None;
     }
-    std::fs::read(path).ok()
+    Some(file)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn read_file(path: &std::path::Path) -> Option<Vec<u8>> {
+    use std::io::Read as _;
+    let file = open_regular_font_file(path)?;
+    let mut buf = Vec::new();
+    let limit = MAX_FILE_BYTES.saturating_add(1);
+    file.take(limit).read_to_end(&mut buf).ok()?;
+    (u64::try_from(buf.len()).unwrap_or(u64::MAX) <= MAX_FILE_BYTES).then_some(buf)
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -667,9 +698,17 @@ fn read_file(_path: &std::path::Path) -> Option<Vec<u8>> {
     None
 }
 
-/// Read `(face_index, family_name, subfamily_name)` for each face of an sfnt font or TTC
-/// collection from a seekable reader, reading only the table directories and `name` tables.
-fn read_reader_names(r: &mut (impl std::io::Read + std::io::Seek)) -> Vec<(u32, String, String)> {
+/// Family, subfamily, and normalized lookup aliases extracted from one face's `name` table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct ParsedFaceName {
+    family: String,
+    style: String,
+    aliases: Vec<String>,
+}
+
+/// Read `(face_index, ParsedFaceName)` for each face of an sfnt font or TTC collection from a
+/// seekable reader, reading only the table directories and `name` tables.
+fn read_reader_names(r: &mut (impl std::io::Read + std::io::Seek)) -> Vec<(u32, ParsedFaceName)> {
     let mut hdr = [0u8; 12];
     if r.seek(std::io::SeekFrom::Start(0)).is_err() || r.read_exact(&mut hdr).is_err() {
         return Vec::new();
@@ -687,19 +726,19 @@ fn read_reader_names(r: &mut (impl std::io::Read + std::io::Seek)) -> Vec<(u32, 
         for (i, chunk) in offs.as_chunks::<4>().0.iter().enumerate() {
             let off = u64::from(u32::from_be_bytes(*chunk));
             let idx = u32::try_from(i).unwrap_or(0);
-            if let Some((fam, sub)) = read_sfnt_name(r, off) {
-                out.push((idx, fam, sub));
+            if let Some(info) = read_sfnt_name(r, off) {
+                out.push((idx, info));
             }
         }
         out
-    } else if let Some((fam, sub)) = read_sfnt_name(r, 0) {
-        vec![(0, fam, sub)]
+    } else if let Some(info) = read_sfnt_name(r, 0) {
+        vec![(0, info)]
     } else {
         Vec::new()
     }
 }
 
-fn read_sfnt_name(r: &mut (impl std::io::Read + std::io::Seek), sfnt_offset: u64) -> Option<(String, String)> {
+fn read_sfnt_name(r: &mut (impl std::io::Read + std::io::Seek), sfnt_offset: u64) -> Option<ParsedFaceName> {
     r.seek(std::io::SeekFrom::Start(sfnt_offset)).ok()?;
     let mut hdr = [0u8; 12];
     r.read_exact(&mut hdr).ok()?;
@@ -730,93 +769,172 @@ fn read_sfnt_name(r: &mut (impl std::io::Read + std::io::Seek), sfnt_offset: u64
 
 fn pick_name_string(name: &skrifa::raw::tables::name::Name<'_>, id: skrifa::string::StringId) -> Option<String> {
     let data = name.string_data();
-    let mut best: Option<(u8, String)> = None;
+    let mut best: Option<((u8, u8), String)> = None;
     for rec in name.name_record() {
         if rec.name_id() != id {
             continue;
         }
-        let rank = match (rec.platform_id(), rec.language_id()) {
+        let platform_rank = match (rec.platform_id(), rec.language_id()) {
             (3, 0x0409) => 0,
             (0, _) => 1,
             (1, 0) => 2,
             _ => 3,
         };
-        if best.as_ref().is_some_and(|(b, _)| *b <= rank) {
-            continue;
-        }
         let Ok(s) = rec.string(data) else { continue };
         let text: String = s.chars().take(128).collect();
         let trimmed = text.trim();
-        if usable_font_name(trimmed) {
-            best = Some((rank, trimmed.to_string()));
-            if rank == 0 {
-                break;
-            }
+        if !usable_font_name(trimmed) {
+            continue;
+        }
+        let rank = (u8::from(!is_ascii_display_name(trimmed)), platform_rank);
+        if best.as_ref().is_some_and(|(b, _)| *b <= rank) {
+            continue;
+        }
+        best = Some((rank, trimmed.to_string()));
+        if rank == (0, 0) {
+            break;
         }
     }
     best.map(|(_, s)| s)
 }
 
-fn parse_name_table(buf: &[u8]) -> Option<(String, String)> {
+fn parse_name_table(buf: &[u8]) -> Option<ParsedFaceName> {
     use skrifa::raw::{FontData, FontRead, tables::name::Name};
     use skrifa::string::StringId;
     let name = Name::read(FontData::new(buf)).ok()?;
-    let family = pick_name_string(&name, StringId::FAMILY_NAME).or_else(|| pick_name_string(&name, StringId::TYPOGRAPHIC_FAMILY_NAME))?;
-    let style = pick_name_string(&name, StringId::SUBFAMILY_NAME)
-        .or_else(|| pick_name_string(&name, StringId::TYPOGRAPHIC_SUBFAMILY_NAME))
+    let typo_fam = pick_name_string(&name, StringId::TYPOGRAPHIC_FAMILY_NAME);
+    let typo_sub = pick_name_string(&name, StringId::TYPOGRAPHIC_SUBFAMILY_NAME);
+    let leg_fam = pick_name_string(&name, StringId::FAMILY_NAME);
+    let leg_sub = pick_name_string(&name, StringId::SUBFAMILY_NAME);
+    let full_name = pick_name_string(&name, StringId::FULL_NAME);
+
+    let family = typo_fam.clone().or_else(|| leg_fam.clone())?;
+    let style = if typo_fam.is_some() { typo_sub.or_else(|| leg_sub.clone()) } else { leg_sub.clone().or(typo_sub) }
         .unwrap_or_else(|| "Regular".to_string());
-    Some((family, style))
+
+    let mut aliases = Vec::new();
+    let mut push_alias = |raw: &str| {
+        let n = norm(raw);
+        if !n.is_empty() && !aliases.contains(&n) {
+            aliases.push(n);
+        }
+    };
+    if let Some(lf) = leg_fam.as_deref()
+        && !lf.eq_ignore_ascii_case(&family)
+    {
+        push_alias(lf);
+        if let Some(ls) = leg_sub.as_deref() {
+            push_alias(&format!("{lf} {ls}"));
+        }
+    } else if let Some(ls) = leg_sub.as_deref()
+        && !ls.eq_ignore_ascii_case(&style)
+    {
+        push_alias(&format!("{family} {ls}"));
+    }
+    if let Some(full) = full_name.as_deref() {
+        push_alias(full);
+    }
+
+    Some(ParsedFaceName { family, style, aliases })
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn read_path_names(path: &std::path::Path) -> Vec<(u32, String, String)> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let Ok(file) = options.open(path) else { return Vec::new() };
-    if file.metadata().ok().is_none_or(|m| !m.is_file() || m.len() > MAX_FILE_BYTES) {
-        return Vec::new();
-    }
+fn read_path_names(path: &std::path::Path) -> Vec<(u32, ParsedFaceName)> {
+    let Some(file) = open_regular_font_file(path) else { return Vec::new() };
     let mut reader = std::io::BufReader::with_capacity(4096, file);
     read_reader_names(&mut reader)
 }
 
 #[cfg(target_arch = "wasm32")]
-fn read_path_names(_path: &std::path::Path) -> Vec<(u32, String, String)> {
+fn read_path_names(_path: &std::path::Path) -> Vec<(u32, ParsedFaceName)> {
     Vec::new()
+}
+
+/// Find a face inside `bytes` matching the normalized query `want` by `(family, style)` or
+/// legacy/full-name aliases. When `allow_unnamed` is true (direct filename candidates), a header-only
+/// sfnt without a `name` table still returns face 0.
+fn match_face_in_bytes(bytes: &Arc<Vec<u8>>, want: &str, allow_unnamed: bool) -> Option<Face> {
+    let mut cur = std::io::Cursor::new(bytes.as_slice());
+    let parsed = read_reader_names(&mut cur);
+    if parsed.is_empty() {
+        return allow_unnamed.then(|| faces(bytes).into_iter().next()).flatten();
+    }
+    for (idx, info) in &parsed {
+        if norm(&format!("{} {}", info.family, info.style)) == want || info.aliases.iter().any(|a| a == want) {
+            return Face::new(Arc::clone(bytes), *idx);
+        }
+    }
+    let mut best: Option<(u8, String, u32)> = None;
+    for (idx, info) in &parsed {
+        let fam_norm = norm(&info.family);
+        if fam_norm == want || format!("{fam_norm}regular") == want {
+            let (rank, lower) = style_rank(&info.style);
+            let key = (rank, lower, *idx);
+            if best.as_ref().is_none_or(|b| key < *b) {
+                best = Some(key);
+            }
+        }
+    }
+    if let Some((_, _, idx)) = best {
+        return Face::new(Arc::clone(bytes), idx);
+    }
+    faces(bytes).into_iter().find(|f| f.names().iter().any(|n| *n == want))
 }
 
 fn style_rank(style: &str) -> (u8, String) {
     let lower = style.trim().to_ascii_lowercase();
     let rank = match lower.as_str() {
-        "regular" | "roman" | "normal" | "book" | "plain" => 0,
-        "italic" | "oblique" => 1,
-        "bold" => 2,
-        "bold italic" | "bold oblique" => 3,
-        _ => 4,
+        "regular" => 0,
+        "roman" | "normal" | "book" | "plain" => 1,
+        "italic" | "oblique" => 2,
+        "bold" => 3,
+        "bold italic" | "bold oblique" => 4,
+        _ => 5,
     };
     (rank, lower)
 }
 
-fn insert_family_style(families: &mut Vec<FamilyEntry>, family: String, style: String, stem: String, index: u32) {
-    if !usable_font_name(&family) || !usable_font_name(&style) {
-        return;
-    }
-    if let Some(entry) = families.iter_mut().find(|e| e.family.eq_ignore_ascii_case(&family)) {
-        if let Some(existing) = entry.styles.iter_mut().find(|s| s.style.eq_ignore_ascii_case(&style)) {
-            if (stem.len(), &stem, index) < (existing.stem.len(), &existing.stem, existing.index) {
-                existing.stem = stem;
-                existing.index = index;
-            }
-        } else {
-            entry.styles.push(FamilyStyle { style, stem, index });
+#[derive(Default)]
+struct FamilyBuilder {
+    families: Vec<FamilyEntry>,
+    family_idx: HashMap<String, usize>,
+    stem_faces: HashMap<(String, u32), (String, String)>,
+    alias_faces: HashMap<String, (String, String, String, u32)>,
+}
+
+impl FamilyBuilder {
+    fn insert(&mut self, info: ParsedFaceName, stem: String, index: u32) {
+        if !usable_font_name(&info.family) || !usable_font_name(&info.style) {
+            return;
         }
-    } else {
-        families.push(FamilyEntry { family, styles: vec![FamilyStyle { style, stem, index }] });
+        let fam_key = info.family.to_ascii_lowercase();
+        let (canon_family, canon_style) = if let Some(&fi) = self.family_idx.get(&fam_key) {
+            let entry = &mut self.families[fi];
+            let canon_fam = entry.family.clone();
+            let canon_st = if let Some(existing) = entry.styles.iter_mut().find(|s| s.style.eq_ignore_ascii_case(&info.style)) {
+                if (index > 0, stem.len(), &stem, index) < (existing.index > 0, existing.stem.len(), &existing.stem, existing.index) {
+                    existing.stem = stem.clone();
+                    existing.index = index;
+                }
+                existing.style.clone()
+            } else {
+                let st_name = info.style.clone();
+                entry.styles.push(FamilyStyle { style: info.style, stem: stem.clone(), index });
+                st_name
+            };
+            (canon_fam, canon_st)
+        } else {
+            let fi = self.families.len();
+            self.family_idx.insert(fam_key, fi);
+            let canon_fam = info.family.clone();
+            let canon_st = info.style.clone();
+            self.families.push(FamilyEntry { family: info.family, styles: vec![FamilyStyle { style: info.style, stem: stem.clone(), index }] });
+            (canon_fam, canon_st)
+        };
+        self.stem_faces.entry((stem.clone(), index)).or_insert_with(|| (canon_family.clone(), canon_style.clone()));
+        for alias in info.aliases {
+            self.alias_faces.entry(alias).or_insert_with(|| (canon_family.clone(), canon_style.clone(), stem.clone(), index));
+        }
     }
 }
 
@@ -858,44 +976,60 @@ impl Db {
         Some(names)
     }
 
-    fn face_at(&mut self, stem: &str, index: u32) -> Option<Face> {
-        let bytes = self.file(stem)?;
-        Face::new(bytes, index)
-    }
-
     fn stem_file_name(&self, stem: &str) -> String {
-        let ext = match self.paths.get(stem) {
-            Some(Source::File(path)) => path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(str::to_ascii_lowercase)
-                .filter(|e| matches!(e.as_str(), "ttf" | "otf" | "ttc" | "otc"))
-                .unwrap_or_else(|| "ttf".to_string()),
-            _ => "ttf".to_string(),
+        let ext: &str = if self.registered.contains(stem) {
+            self.registered_exts.get(stem).copied().unwrap_or("ttf")
+        } else if let Some(&ext) = self.registered_exts.get(stem) {
+            ext
+        } else if let Some(Source::File(path)) = self.paths.get(stem) {
+            path.to_str().and_then(font_ext).unwrap_or("ttf")
+        } else {
+            "ttf"
         };
         format!("{stem}.{ext}")
     }
 
+    fn is_active_embedded(&self, f: &crate::CraftFont) -> bool {
+        let stem = f.stem();
+        !self.registered.contains(&stem)
+            && matches!(
+                self.paths.get(&stem),
+                Some(Source::Static(bytes)) if std::ptr::eq(bytes.as_ptr(), f.bytes.as_ptr()) && bytes.len() == f.bytes.len()
+            )
+    }
+
     fn ensure_families(&mut self) -> &[FamilyEntry] {
+        self.ensure_families_with(crate::CRAFT_FONTS)
+    }
+
+    fn ensure_families_with(&mut self, embedded: &[crate::CraftFont]) -> &[FamilyEntry] {
         if self.families.is_none() {
-            let mut families: Vec<FamilyEntry> = Vec::new();
-            for f in crate::CRAFT_FONTS {
-                insert_family_style(&mut families, f.family.to_string(), f.style.to_string(), f.stem(), 0);
+            let mut builder = FamilyBuilder::default();
+            let mut active_embedded = std::collections::HashSet::new();
+            for f in embedded {
+                if self.is_active_embedded(f) {
+                    let stem = f.stem();
+                    active_embedded.insert(stem.clone());
+                    builder.insert(ParsedFaceName { family: f.family.to_string(), style: f.style.to_string(), aliases: Vec::new() }, stem, 0);
+                }
             }
             let mut file_stems: Vec<String> = self.files.keys().cloned().collect();
             file_stems.sort();
             for stem in file_stems {
+                if active_embedded.contains(&stem) {
+                    continue;
+                }
                 if let Some(bytes) = self.files.get(&stem) {
                     let mut cur = std::io::Cursor::new(bytes.as_slice());
-                    for (idx, fam, sub) in read_reader_names(&mut cur) {
-                        insert_family_style(&mut families, fam, sub, stem.clone(), idx);
+                    for (idx, info) in read_reader_names(&mut cur) {
+                        builder.insert(info, stem.clone(), idx);
                     }
                 }
             }
             let mut path_stems: Vec<String> = self.paths.keys().cloned().collect();
             path_stems.sort();
             for stem in path_stems {
-                if self.files.contains_key(&stem) || crate::craft_fonts::is_embedded(&stem) {
+                if self.files.contains_key(&stem) || active_embedded.contains(&stem) {
                     continue;
                 }
                 let entries = match self.paths.get(&stem) {
@@ -903,17 +1037,43 @@ impl Db {
                     Some(Source::Static(bytes)) => read_reader_names(&mut std::io::Cursor::new(*bytes)),
                     None => Vec::new(),
                 };
-                for (idx, fam, sub) in entries {
-                    insert_family_style(&mut families, fam, sub, stem.clone(), idx);
+                for (idx, info) in entries {
+                    builder.insert(info, stem.clone(), idx);
                 }
             }
-            for entry in &mut families {
+            for entry in &mut builder.families {
                 entry.styles.sort_by(|a, b| style_rank(&a.style).cmp(&style_rank(&b.style)).then_with(|| a.stem.cmp(&b.stem)));
             }
-            families.sort_by(|a, b| a.family.to_ascii_lowercase().cmp(&b.family.to_ascii_lowercase()).then_with(|| a.family.cmp(&b.family)));
-            self.families = Some(families);
+            builder.families.sort_by(|a, b| a.family.to_ascii_lowercase().cmp(&b.family.to_ascii_lowercase()).then_with(|| a.family.cmp(&b.family)));
+            self.stem_faces = builder.stem_faces;
+            self.alias_faces = builder.alias_faces;
+            self.families = Some(builder.families);
         }
         self.families.as_deref().unwrap_or(&[])
+    }
+
+    fn find_indexed_target(&mut self, want: &str) -> Option<(String, u32, String, String, bool)> {
+        self.ensure_families();
+        let entries = self.families.as_deref().unwrap_or(&[]);
+        for entry in entries {
+            for st in &entry.styles {
+                if norm(&format!("{} {}", entry.family, st.style)) == want {
+                    return Some((st.stem.clone(), st.index, entry.family.clone(), st.style.clone(), false));
+                }
+            }
+        }
+        if let Some((fam, st, stem, index)) = self.alias_faces.get(want) {
+            return Some((stem.clone(), *index, fam.clone(), st.clone(), true));
+        }
+        for entry in entries {
+            let fam_norm = norm(&entry.family);
+            if (fam_norm == want || format!("{fam_norm}regular") == want)
+                && let Some(first) = entry.styles.first()
+            {
+                return Some((first.stem.clone(), first.index, entry.family.clone(), first.style.clone(), false));
+            }
+        }
+        None
     }
 
     fn by_family_table(&mut self, k: &str) -> Option<Face> {
@@ -921,34 +1081,66 @@ impl Db {
         if want.is_empty() {
             return None;
         }
-        let mut target: Option<(String, u32)> = None;
-        for entry in self.ensure_families() {
-            let fam_norm = norm(&entry.family);
-            if (fam_norm == want || format!("{fam_norm}regular") == want)
-                && let Some(first) = entry.styles.first()
-            {
-                target = Some((first.stem.clone(), first.index));
-                break;
-            }
-            for st in &entry.styles {
-                if norm(&format!("{} {}", entry.family, st.style)) == want {
-                    target = Some((st.stem.clone(), st.index));
-                    break;
+        for attempt in 0..2 {
+            let (stem, index, expected_fam, expected_style, via_alias) = self.find_indexed_target(&want)?;
+            let Some(bytes) = self.file(&stem) else {
+                // If the load budget blocked the read, do not rescan; otherwise the disk file may
+                // have disappeared since the metadata scan, so refresh once for another source.
+                if attempt == 0 && self.loaded_bytes < MAX_LOADED_BYTES {
+                    self.families = None;
+                    self.stem_faces.clear();
+                    self.alias_faces.clear();
+                    self.names = None;
+                    continue;
+                }
+                return None;
+            };
+            // Verify that a non-embedded source still supplies the indexed face (and alias when
+            // matched via alias); if replaced on disk since the metadata scan, refresh once.
+            let is_embedded_active = crate::CRAFT_FONTS.iter().any(|f| f.stem() == stem && self.is_active_embedded(f));
+            if !is_embedded_active {
+                let mut cur = std::io::Cursor::new(bytes.as_slice());
+                let parsed = read_reader_names(&mut cur);
+                let matches = parsed.iter().any(|(idx, info)| {
+                    *idx == index
+                        && if via_alias {
+                            info.aliases.iter().any(|a| a == &want)
+                        } else {
+                            info.family.eq_ignore_ascii_case(&expected_fam) && info.style.eq_ignore_ascii_case(&expected_style)
+                        }
+                });
+                if !matches {
+                    if attempt == 0 {
+                        self.families = None;
+                        self.stem_faces.clear();
+                        self.alias_faces.clear();
+                        self.names = None;
+                        continue;
+                    }
+                    return None;
                 }
             }
-            if target.is_some() {
-                break;
-            }
+            return Face::new(bytes, index);
         }
-        let (stem, index) = target?;
-        self.face_at(&stem, index)
+        None
     }
 
     fn lookup(&mut self, k: &str) -> Option<Face> {
+        if let Some((base, idx)) = split_face_index(k) {
+            let bytes = self.file(&key(base))?;
+            return Face::new(bytes, idx);
+        }
         let candidates = [k.to_string(), k.replace(' ', ""), format!("{k} regular"), format!("{}-regular", k.replace(' ', ""))];
+        let want = norm(k);
         for c in &candidates {
-            if let Some(face) = self.file(c).and_then(|b| faces(&b).into_iter().next()) {
-                return Some(face);
+            if let Some(bytes) = self.file(c) {
+                if c == k {
+                    if let Some(face) = faces(&bytes).into_iter().next() {
+                        return Some(face);
+                    }
+                } else if let Some(face) = match_face_in_bytes(&bytes, &want, true) {
+                    return Some(face);
+                }
             }
         }
         self.by_family(k).or_else(|| self.user_family(k))
@@ -975,26 +1167,25 @@ impl Db {
         None
     }
 
-    /// A face whose family or full name is `k`, among files with a similar stem, then among the
-    /// files whose stem begins with the name's first word (`GOST.TTF` for "GOST type A"), or in
-    /// the scanned `name` table index (`AGENCYR.TTF` / `AGENCYB.TTF` for "Agency FB").
+    /// A face whose family or full name is `k`: consults the scanned `name`-table family index
+    /// first (preferring Regular over other styles across all files without loading non-matching
+    /// bytes), then falls back to similar-stem files inspected via `face_names` before charging
+    /// `MAX_LOADED_BYTES`.
     fn by_family(&mut self, k: &str) -> Option<Face> {
-        if self.families.is_some()
-            && let Some(face) = self.by_family_table(k)
-        {
+        if let Some(face) = self.by_family_table(k) {
             return Some(face);
         }
         let want = norm(k);
         if want.len() >= 5 {
             let stems: Vec<String> = self.paths.keys().chain(self.files.keys()).cloned().collect();
             for stem in family_candidates(&stems, &want, &norm(k.split_whitespace().next().unwrap_or(""))) {
+                let Some(names) = self.face_names(&stem) else { continue };
+                let Some(i) = names.faces.iter().position(|f| f.iter().any(|n| *n == want || format!("{n}regular") == want)) else { continue };
                 let Some(bytes) = self.file(&stem) else { continue };
-                if let Some(face) = faces(&bytes).into_iter().find(|f| f.names().iter().any(|n| *n == want || format!("{n}regular") == want)) {
-                    return Some(face);
-                }
+                return faces(&bytes).into_iter().nth(i);
             }
         }
-        self.by_family_table(k)
+        None
     }
 
     /// Load the next fallback candidate file. False when none is left or a bound is reached.
@@ -1126,10 +1317,17 @@ pub(crate) fn rank_fallback(stems: &[String]) -> Vec<String> {
 pub fn register(name: &str, bytes: Vec<u8>) {
     let mut g = lock();
     let k = key(name);
+    if let Some(ext) = font_ext(name) {
+        g.registered_exts.insert(k.clone(), ext);
+    } else {
+        g.registered_exts.remove(&k);
+    }
     g.files.insert(k.clone(), Arc::new(bytes));
     g.registered.insert(k);
     g.resolved.clear();
     g.families = None;
+    g.stem_faces.clear();
+    g.alias_faces.clear();
     g.names = None;
     g.fallback = Fallback::default();
     changed();
@@ -1141,21 +1339,61 @@ pub fn register(name: &str, bytes: Vec<u8>) {
 pub(crate) fn register_static(name: &str, bytes: &'static [u8]) {
     let mut g = lock();
     let k = key(name);
+    if let Some(ext) = font_ext(name) {
+        g.registered_exts.insert(k.clone(), ext);
+    } else {
+        g.registered_exts.remove(&k);
+    }
     g.files.remove(&k);
     g.registered.remove(&k);
     g.paths.insert(k, Source::Static(bytes));
     g.resolved.clear();
     g.families = None;
+    g.stem_faces.clear();
+    g.alias_faces.clear();
     g.names = None;
     g.fallback = Fallback::default();
     changed();
 }
 
-/// Whether `s` is a visible ASCII font name suitable for a font picker (not a hidden dotfile or
-/// the built-in stroke font, which is always placed first).
+/// Supported font file extension from `name`, lower-cased.
+fn font_ext(name: &str) -> Option<&'static str> {
+    let ext = std::path::Path::new(name.trim()).extension()?.to_str()?;
+    if ext.eq_ignore_ascii_case("ttf") {
+        Some("ttf")
+    } else if ext.eq_ignore_ascii_case("otf") {
+        Some("otf")
+    } else if ext.eq_ignore_ascii_case("ttc") {
+        Some("ttc")
+    } else if ext.eq_ignore_ascii_case("otc") {
+        Some("otc")
+    } else {
+        None
+    }
+}
+
+/// Split a collection-face reference (`"bundle.ttc#1"`) into `(file_name, face_index)`.
+fn split_face_index(name: &str) -> Option<(&str, u32)> {
+    let (base, idx_str) = name.trim().rsplit_once('#')?;
+    font_ext(base)?;
+    let idx = idx_str.parse::<u32>().ok().filter(|&i| i < MAX_FACES_PER_FILE)?;
+    Some((base, idx))
+}
+
+/// Whether `s` is safe to display in an ASCII-only UI font picker without requiring extra script
+/// fallback fonts in the UI renderer.
+fn is_ascii_display_name(s: &str) -> bool {
+    s.chars().all(|c| c.is_ascii_graphic() || c == ' ')
+}
+
+/// Whether `s` is a valid font name for face identity (not a hidden dotfile, control sequence,
+/// Private Use Area glyph, or the built-in stroke font, which is always placed first).
 fn usable_font_name(s: &str) -> bool {
     let s = s.trim();
-    !s.is_empty() && !s.starts_with('.') && !s.eq_ignore_ascii_case(crate::BUILTIN_FONT) && s.chars().all(|c| c.is_ascii_graphic() || c == ' ')
+    !s.is_empty()
+        && !s.starts_with('.')
+        && !s.eq_ignore_ascii_case(crate::BUILTIN_FONT)
+        && s.chars().all(|c| !c.is_control() && !('\u{E000}'..='\u{F8FF}').contains(&c))
 }
 
 /// Font family names for a Text Style font picker: [`crate::BUILTIN_FONT`] (`"CADCraft Stroke"`)
@@ -1167,23 +1405,35 @@ pub fn available_fonts() -> Vec<String> {
         return names.clone();
     }
     let families: Vec<String> = g.ensure_families().iter().map(|e| e.family.clone()).collect();
+    let family_keys: std::collections::HashSet<String> = families.iter().map(|f| f.to_ascii_lowercase()).collect();
     let mut out: Vec<String> = Vec::with_capacity(families.len() + 1);
-    out.push(crate::BUILTIN_FONT.to_string());
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::with_capacity(families.len() + 1);
+    let mut push_unique = |name: String| {
+        if is_ascii_display_name(&name) && seen.insert(name.to_ascii_lowercase()) {
+            out.push(name);
+        }
+    };
+    push_unique(crate::BUILTIN_FONT.to_string());
     for &common in COMMON_FAMILIES {
-        let found = families.iter().any(|f| f.eq_ignore_ascii_case(common)) || g.lookup(&key(common)).is_some();
-        if found && !out.iter().any(|existing| existing.eq_ignore_ascii_case(common)) {
-            out.push(common.to_string());
+        let lower = common.to_ascii_lowercase();
+        let ck = key(common);
+        let found = family_keys.contains(&lower)
+            || g.alias_faces.contains_key(&norm(&ck))
+            || g.paths.contains_key(&ck)
+            || g.files.contains_key(&ck)
+            || g.paths.contains_key(&ck.replace(' ', ""))
+            || g.files.contains_key(&ck.replace(' ', ""));
+        if found {
+            push_unique(common.to_string());
         }
     }
     for f in crate::CRAFT_FONTS {
-        if usable_font_name(f.family) && !out.iter().any(|existing| existing.eq_ignore_ascii_case(f.family)) {
-            out.push(f.family.to_string());
+        if g.is_active_embedded(f) && usable_font_name(f.family) {
+            push_unique(f.family.to_string());
         }
     }
     for fam in families {
-        if !out.iter().any(|existing| existing.eq_ignore_ascii_case(&fam)) {
-            out.push(fam);
-        }
+        push_unique(fam);
     }
     g.names = Some(out.clone());
     out
@@ -1199,40 +1449,72 @@ pub fn describe_font(name: &str) -> Option<(String, String, Vec<String>)> {
     }
     let want = norm(&k);
     let mut g = lock();
-    let entries = g.ensure_families();
+    g.ensure_families();
+    let entries = g.families.as_deref().unwrap_or(&[]);
+    let by_family_name = |entries: &[FamilyEntry], fam: &str, st: &str| -> Option<(String, String, Vec<String>)> {
+        let entry = entries.iter().find(|e| e.family.eq_ignore_ascii_case(fam))?;
+        let styles = entry.styles.iter().map(|s| s.style.clone()).collect();
+        Some((entry.family.clone(), st.to_string(), styles))
+    };
+    if let Some((base, idx)) = split_face_index(name) {
+        let bk = key(base);
+        return g.stem_faces.get(&(bk, idx)).and_then(|(fam, st)| by_family_name(entries, fam, st));
+    }
+    let by_stem = |g: &Db, entries: &[FamilyEntry]| -> Option<(String, String, Vec<String>)> {
+        let (fam, st) = g.stem_faces.get(&(k.clone(), 0))?;
+        by_family_name(entries, fam, st)
+    };
+    if font_ext(name).is_some()
+        && let Some(found) = by_stem(&g, entries)
+    {
+        return Some(found);
+    }
     for entry in entries {
-        let styles = || entry.styles.iter().map(|s| s.style.clone()).collect::<Vec<_>>();
         for st in &entry.styles {
-            if norm(&format!("{} {}", entry.family, st.style)) == want || (st.stem.eq_ignore_ascii_case(&k) && st.index == 0) {
-                return Some((entry.family.clone(), st.style.clone(), styles()));
+            if norm(&format!("{} {}", entry.family, st.style)) == want {
+                let styles = entry.styles.iter().map(|s| s.style.clone()).collect();
+                return Some((entry.family.clone(), st.style.clone(), styles));
             }
         }
+    }
+    if let Some((fam, st, _, _)) = g.alias_faces.get(&want)
+        && let Some(found) = by_family_name(entries, fam, st)
+    {
+        return Some(found);
+    }
+    for entry in entries {
         let fam_norm = norm(&entry.family);
         if fam_norm == want || format!("{fam_norm}regular") == want {
             let cur = entry.styles.first().map_or_else(|| "Regular".to_string(), |s| s.style.clone());
-            return Some((entry.family.clone(), cur, styles()));
+            let styles = entry.styles.iter().map(|s| s.style.clone()).collect();
+            return Some((entry.family.clone(), cur, styles));
         }
     }
-    None
+    by_stem(&g, entries)
 }
 
 /// Resolve a font family and subfamily style (`"Arial"` + `"Regular"` → `"arial.ttf"`,
-/// `"Arial"` + `"Bold"` → `"arialbd.ttf"`) to the face's font file name for DXF `STYLE` group 3.
+/// `"Arial"` + `"Bold"` → `"arialbd.ttf"`, nonzero collection face → `"bundle.ttc#1"`) to an
+/// unambiguous font reference for DXF `STYLE` group 3.
 pub fn compose_font(family: &str, style: &str) -> String {
     let fam = family.trim();
     let st = style.trim();
     let mut g = lock();
     g.ensure_families();
-    let target_stem = g.families.as_deref().unwrap_or(&[]).iter().find(|e| e.family.eq_ignore_ascii_case(fam)).and_then(|entry| {
+    let resolved = g.families.as_deref().unwrap_or(&[]).iter().find(|e| e.family.eq_ignore_ascii_case(fam)).and_then(|entry| {
         let chosen = if st.is_empty() || st.eq_ignore_ascii_case("Regular") {
             entry.styles.iter().find(|s| s.style.eq_ignore_ascii_case("Regular")).or_else(|| entry.styles.first())
         } else {
             entry.styles.iter().find(|s| s.style.eq_ignore_ascii_case(st))
         }?;
-        (chosen.index == 0).then(|| chosen.stem.clone())
+        Some((chosen.stem.clone(), chosen.index))
     });
-    if let Some(stem) = target_stem {
-        return g.stem_file_name(&stem);
+    if let Some((stem, index)) = resolved {
+        let file_name = g.stem_file_name(&stem);
+        if index == 0 {
+            return file_name;
+        }
+        return format!("{file_name}#{index}");
     }
     if st.is_empty() || st.eq_ignore_ascii_case("Regular") { fam.to_string() } else { format!("{fam} {st}") }
 }
@@ -2097,7 +2379,226 @@ mod family_tests {
         assert!(found.contains_key("linkedface"), "symlink to regular font should be admitted: {found:?}");
 
         assert!(read_path_names(&fifo).is_empty(), "direct open of FIFO returns empty without blocking");
-        assert_eq!(read_path_names(&linked_font), vec![(0, "Linked Family".to_string(), "Regular".to_string())]);
+        assert!(read_file(&fifo).is_none(), "full read of FIFO returns None without blocking");
+        let linked = read_path_names(&linked_font);
+        assert_eq!(linked.len(), 1);
+        assert_eq!((linked[0].0, linked[0].1.family.as_str(), linked[0].1.style.as_str()), (0, "Linked Family", "Regular"));
+    }
+
+    /// Build a minimal TrueType Collection (`.ttc`) whose faces each carry a `name` table.
+    fn ttc_with_faces(face_records: &[&[Record]]) -> Vec<u8> {
+        let count = u32::try_from(face_records.len()).unwrap();
+        let name_tables: Vec<Vec<u8>> = face_records
+            .iter()
+            .map(|records| {
+                let n = u16::try_from(records.len()).unwrap();
+                let mut name: Vec<u8> = [0, n, 6 + 12 * n].into_iter().flat_map(u16::to_be_bytes).collect();
+                let mut strings = Vec::new();
+                for (platform, encoding, language, id, text) in *records {
+                    let (len, offset) = (u16::try_from(text.len()).unwrap(), u16::try_from(strings.len()).unwrap());
+                    name.extend([*platform, *encoding, *language, *id, len, offset].into_iter().flat_map(u16::to_be_bytes));
+                    strings.extend_from_slice(text);
+                }
+                name.extend(strings);
+                name
+            })
+            .collect();
+        let header_len = 12usize + 4 * face_records.len();
+        let dir_len = 28usize; // 12-byte sfnt header + 16-byte single `name` table record
+        let mut ttc = Vec::new();
+        ttc.extend_from_slice(b"ttcf");
+        ttc.extend_from_slice(&1u16.to_be_bytes());
+        ttc.extend_from_slice(&0u16.to_be_bytes());
+        ttc.extend_from_slice(&count.to_be_bytes());
+        for i in 0..face_records.len() {
+            let off = u32::try_from(header_len + i * dir_len).unwrap();
+            ttc.extend_from_slice(&off.to_be_bytes());
+        }
+        let mut next_name_off = header_len + face_records.len() * dir_len;
+        for tbl in &name_tables {
+            ttc.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+            ttc.extend([1u16, 16, 0, 0].into_iter().flat_map(u16::to_be_bytes));
+            ttc.extend_from_slice(b"name");
+            ttc.extend([0u32, u32::try_from(next_name_off).unwrap(), u32::try_from(tbl.len()).unwrap()].into_iter().flat_map(u32::to_be_bytes));
+            next_name_off += tbl.len();
+        }
+        for tbl in &name_tables {
+            ttc.extend_from_slice(tbl);
+        }
+        ttc
+    }
+
+    /// Regular sorts ahead of aliases like Book, deduplicated filename aliases stay resolvable via
+    /// `describe_font`, non-TTF registered extensions are preserved, and nonzero `.ttc` faces keep
+    /// an unambiguous composed name that resolves back to the selected collection index.
+    #[test]
+    fn family_index_handles_regular_aliases_extensions_and_ttc_faces() {
+        // 1. Regular takes precedence over aliases like Book.
+        let book = font_with_names(&[(3, 1, 0x409, 1, utf16("CADCraft Rank Family")), (3, 1, 0x409, 2, utf16("Book"))]);
+        let regular = font_with_names(&[(3, 1, 0x409, 1, utf16("CADCraft Rank Family")), (3, 1, 0x409, 2, utf16("Regular"))]);
+        register("ccrankbook.ttf", book.clone());
+        register("ccrankreg.ttf", regular.clone());
+        let (fam, style, styles) = describe_font("CADCraft Rank Family").unwrap();
+        assert_eq!((fam.as_str(), style.as_str()), ("CADCraft Rank Family", "Regular"));
+        assert_eq!(styles, vec!["Regular".to_string(), "Book".to_string()]);
+        assert_eq!(find("CADCraft Rank Family").unwrap().bytes.as_slice(), regular.as_slice());
+        assert_eq!(find("CADCraft Rank Family Regular").unwrap().bytes.as_slice(), regular.as_slice());
+        assert_eq!(find("CADCraft Rank Family Book").unwrap().bytes.as_slice(), book.as_slice());
+
+        // 2. Deduplicated filename aliases remain recognized by `describe_font`.
+        let alias_a = font_with_names(&[(3, 1, 0x409, 1, utf16("CADCraft Alias Family")), (3, 1, 0x409, 2, utf16("Regular"))]);
+        let alias_zz = font_with_names(&[(3, 1, 0x409, 1, utf16("CADCraft Alias Family")), (3, 1, 0x409, 2, utf16("Regular"))]);
+        register("cca.ttf", alias_a);
+        register("cczzalias.ttf", alias_zz);
+        assert!(find("cczzalias.ttf").is_some());
+        let (afam, astyle, _) = describe_font("cczzalias.ttf").unwrap();
+        assert_eq!((afam.as_str(), astyle.as_str()), ("CADCraft Alias Family", "Regular"));
+
+        // 3. Registered non-TTF extensions (.otf, .ttc, .otc) are preserved in `compose_font`.
+        let otf = font_with_names(&[(3, 1, 0x409, 1, utf16("CADCraft OTF Family")), (3, 1, 0x409, 2, utf16("Regular"))]);
+        let otc = font_with_names(&[(3, 1, 0x409, 1, utf16("CADCraft OTC Family")), (3, 1, 0x409, 2, utf16("Regular"))]);
+        let noext = font_with_names(&[(3, 1, 0x409, 1, utf16("CADCraft NoExt Family")), (3, 1, 0x409, 2, utf16("Regular"))]);
+        register("ccsampleotf.OTF", otf);
+        register("ccsampleotc.otc", otc);
+        register("ccsamplenoext", noext);
+        assert_eq!(compose_font("CADCraft OTF Family", "Regular"), "ccsampleotf.otf");
+        assert_eq!(compose_font("CADCraft OTC Family", "Regular"), "ccsampleotc.otc");
+        assert_eq!(compose_font("CADCraft NoExt Family", "Regular"), "ccsamplenoext.ttf");
+
+        // 4. Nonzero `.ttc` collection face returns an unambiguous `<file>#<index>` reference that
+        //    resolves to face 1 without colliding with bare file stems.
+        let face0 = [(3, 1, 0x409, 1, utf16("CADCraft Bundle Other")), (3, 1, 0x409, 2, utf16("Regular"))];
+        let face1 = [(3, 1, 0x409, 1, utf16("CADCraft Bundle")), (3, 1, 0x409, 2, utf16("Regular"))];
+        let ttc = ttc_with_faces(&[&face0, &face1]);
+        register("cadcraftbundle.ttc", ttc);
+        assert_eq!(compose_font("CADCraft Bundle Other", "Regular"), "cadcraftbundle.ttc");
+        let composed_face1 = compose_font("CADCraft Bundle", "Regular");
+        assert_eq!(composed_face1, "cadcraftbundle.ttc#1");
+        let resolved_face1 = find(&composed_face1).expect("nonzero collection face resolves");
+        assert_eq!(resolved_face1.index, 1, "resolves to collection face 1, not face 0");
+        assert_eq!(describe_font(&composed_face1).map(|(f, s, _)| (f, s)), Some(("CADCraft Bundle".into(), "Regular".into())));
+        assert_eq!(describe_font("cadcraftbundle.ttc").map(|(f, s, _)| (f, s)), Some(("CADCraft Bundle Other".into(), "Regular".into())));
+
+        // 5. Derived space-free collection candidate checks subfamily rather than returning face 0
+        //    (e.g. Bold at index 0, Regular at index 1 in `<family>regular.ttc`), while explicit
+        //    filename lookup still returns face 0.
+        let bold0 = [(3, 1, 0x409, 1, utf16("CADCraft SubTtc")), (3, 1, 0x409, 2, utf16("Bold"))];
+        let reg1 = [(3, 1, 0x409, 1, utf16("CADCraft SubTtc")), (3, 1, 0x409, 2, utf16("Regular"))];
+        register("cadcraftsubttcregular.ttc", ttc_with_faces(&[&bold0, &reg1]));
+        let composed_sub_reg = compose_font("CADCraft SubTtc", "Regular");
+        assert_eq!(composed_sub_reg, "cadcraftsubttcregular.ttc#1");
+        assert_eq!(find(&composed_sub_reg).expect("Regular resolves").index, 1, "selects Regular at index 1, not Bold at index 0");
+        assert_eq!(find("CADCraft SubTtc Regular").expect("qualified name resolves").index, 1, "qualified name selects Regular at index 1");
+        assert_eq!(find("cadcraftsubttcregular.ttc").expect("explicit filename resolves").index, 0, "explicit filename preserves face 0");
+
+        // 6. Composed collection face is not shadowed by an unrelated standalone `<family> <style>.ttf`,
+        //    and collection face full-name (ID 4) lookup works.
+        let other_standalone = font_with_names(&[(3, 1, 0x409, 1, utf16("CADCraft Unrelated")), (3, 1, 0x409, 2, utf16("Regular"))]);
+        register("cadcraft colacme regular.ttf", other_standalone);
+        let col0 = [(3, 1, 0x409, 1, utf16("CADCraft ColOther")), (3, 1, 0x409, 2, utf16("Regular"))];
+        let col1 = [
+            (3, 1, 0x409, 1, utf16("CADCraft ColAcme")),
+            (3, 1, 0x409, 2, utf16("Regular")),
+            (3, 1, 0x409, 4, utf16("CADCraft ColAcme Display")),
+        ];
+        register("cadcraftcolbundle.ttc", ttc_with_faces(&[&col0, &col1]));
+        let composed_col = compose_font("CADCraft ColAcme", "Regular");
+        assert_eq!(composed_col, "cadcraftcolbundle.ttc#1");
+        let resolved_col = find(&composed_col).expect("collection face resolves");
+        assert_eq!(resolved_col.index, 1, "resolves collection face 1 rather than unrelated standalone file");
+        assert_eq!(find("CADCraft ColAcme Display").expect("full-name lookup on collection face").index, 1);
+
+        // 7. Typographic names (IDs 16/17) group extended families (including localized subfamilies)
+        //    while keeping legacy IDs 1/2 as aliases.
+        let light = font_with_names(&[
+            (3, 1, 0x409, 1, utf16("CADCraft Typo Light")),
+            (3, 1, 0x409, 2, utf16("Regular")),
+            (3, 1, 0x409, 16, utf16("CADCraft Typo")),
+            (3, 1, 0x409, 17, utf16("Light")),
+        ]);
+        let cjk_sub = font_with_names(&[
+            (3, 1, 0x409, 1, utf16("CADCraft Typo")),
+            (3, 1, 0x409, 2, utf16("Regular")),
+            (3, 1, 0x409, 16, utf16("CADCraft Typo")),
+            (3, 1, 0x0804, 17, utf16("中黑")),
+        ]);
+        let reg = font_with_names(&[(3, 1, 0x409, 1, utf16("CADCraft Typo")), (3, 1, 0x409, 2, utf16("Regular"))]);
+        register("cctypolight.ttf", light.clone());
+        register("cctypocjk.ttf", cjk_sub);
+        register("cctyporeg.ttf", reg);
+        let (tfam, tstyle, tstyles) = describe_font("CADCraft Typo Light").unwrap();
+        assert_eq!((tfam.as_str(), tstyle.as_str()), ("CADCraft Typo", "Light"));
+        assert!(tstyles.iter().any(|s| s == "Light") && tstyles.iter().any(|s| s == "Regular") && tstyles.iter().any(|s| s == "中黑"), "{tstyles:?}");
+        assert_eq!(find("CADCraft Typo Light").unwrap().bytes.as_slice(), light.as_slice());
+
+        // 8. Known family lookup resolves Regular from the index even when a Bold face has a
+        //    more similar file stem.
+        let sim_bold = font_with_names(&[(3, 1, 0x409, 1, utf16("CADCraft SimFam")), (3, 1, 0x409, 2, utf16("Bold"))]);
+        let sim_reg = font_with_names(&[(3, 1, 0x409, 1, utf16("CADCraft SimFam")), (3, 1, 0x409, 2, utf16("Regular"))]);
+        register("cadcraftsimfam-bold.ttf", sim_bold);
+        register("zvendor-r.ttf", sim_reg.clone());
+        assert_eq!(find("CADCraft SimFam").unwrap().bytes.as_slice(), sim_reg.as_slice());
+    }
+
+    /// Compiled embedded font metadata is only used when the embedded source is active; user disk
+    /// overrides and registered-byte overrides replace the compiled family with their own names.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn active_source_replaces_embedded_family_metadata() {
+        struct TestDir(std::path::PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        static EMBEDDED_BYTES: [u8; 12] = [0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        let embedded = [crate::CraftFont { family: "Compiled Family", style: "Regular", scripts: &["Latn"], bytes: &EMBEDDED_BYTES }];
+        let stem = embedded[0].stem();
+
+        // Active embedded source uses compiled metadata.
+        let mut db = Db::default();
+        db.paths.insert(stem.clone(), Source::Static(&EMBEDDED_BYTES));
+        let fams: Vec<&str> = db.ensure_families_with(&embedded).iter().map(|e| e.family.as_str()).collect();
+        assert_eq!(fams, vec!["Compiled Family"]);
+
+        // User file override replaces compiled metadata with the file's actual family.
+        let mut attempt = 0u32;
+        let dir = loop {
+            let d = std::env::temp_dir().join(format!("cadcraft-embed-override-{}-{attempt}", std::process::id()));
+            match std::fs::create_dir(&d) {
+                Ok(()) => break TestDir(d),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+                Err(e) => panic!("{}: {e}", d.display()),
+            }
+        };
+        let user_path = dir.0.join(format!("{stem}.ttf"));
+        let user_bytes = font_with_names(&[(3, 1, 0x409, 1, utf16("User Override Family")), (3, 1, 0x409, 2, utf16("Regular"))]);
+        std::fs::write(&user_path, &user_bytes).unwrap();
+        let mut db_user = Db::default();
+        db_user.paths.insert(stem.clone(), Source::File(user_path));
+        let user_fams: Vec<&str> = db_user.ensure_families_with(&embedded).iter().map(|e| e.family.as_str()).collect();
+        assert_eq!(user_fams, vec!["User Override Family"]);
+
+        // Registered bytes override replaces compiled metadata even while Static remains in paths.
+        let reg_bytes = font_with_names(&[(3, 1, 0x409, 1, utf16("Registered Override Family")), (3, 1, 0x409, 2, utf16("Regular"))]);
+        let mut db_reg = Db::default();
+        db_reg.paths.insert(stem.clone(), Source::Static(&EMBEDDED_BYTES));
+        db_reg.files.insert(stem.clone(), Arc::new(reg_bytes));
+        db_reg.registered.insert(stem);
+        let reg_fams: Vec<&str> = db_reg.ensure_families_with(&embedded).iter().map(|e| e.family.as_str()).collect();
+        assert_eq!(reg_fams, vec!["Registered Override Family"]);
+
+        // Stale disk file replaced after metadata scan is detected and refreshed on lookup.
+        let swap_path = dir.0.join("swapfont.ttf");
+        let before = font_with_names(&[(3, 1, 0x409, 1, utf16("Swap Before")), (3, 1, 0x409, 2, utf16("Regular"))]);
+        let after = font_with_names(&[(3, 1, 0x409, 1, utf16("Swap After")), (3, 1, 0x409, 2, utf16("Regular"))]);
+        std::fs::write(&swap_path, &before).unwrap();
+        let mut db_swap = Db::default();
+        db_swap.paths.insert("swapfont".into(), Source::File(swap_path.clone()));
+        assert_eq!(db_swap.ensure_families_with(&[]).iter().map(|e| e.family.as_str()).collect::<Vec<_>>(), vec!["Swap Before"]);
+        std::fs::write(&swap_path, &after).unwrap();
+        assert!(db_swap.by_family_table("swap before").is_none(), "replaced file is not returned under stale family");
+        assert!(db_swap.by_family_table("swap after").is_some(), "refreshed index resolves the replacement family");
     }
 
     #[test]
