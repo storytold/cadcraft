@@ -8,7 +8,9 @@
 //! row and cell styles and the formulas go into CADCraft xdata (`TABLEX`, JSON).
 
 use cadcraft_color::Color;
-use cadcraft_doc::{CellBorder, CellStyle, DataLink, Lineweight, MAX_CELL_STYLES, MAX_TABLE_PARTS, Table, TableBreak, TableStyle};
+use cadcraft_doc::{
+    CellBorder, CellStyle, DataExtractionSpec, DataLink, Lineweight, MAX_CELL_STYLES, MAX_TABLE_PARTS, Table, TableBreak, TableStyle,
+};
 use craft_dxf::Tag;
 use serde::{Deserialize, Serialize};
 
@@ -206,6 +208,36 @@ pub(crate) fn table_xdata(t: &Table) -> Vec<String> {
     std::iter::once(TABLEX.to_string()).chain(chunks(&json)).collect()
 }
 
+/// Sanitize an untrusted `DataExtractionSpec` loaded from DXF xdata.
+fn sanitize_extraction(mut spec: DataExtractionSpec) -> DataExtractionSpec {
+    let cap_str = |s: String| s.chars().take(512).collect::<String>();
+    let cap_opt = |o: Option<String>| o.map(cap_str).filter(|s| !s.trim().is_empty());
+    spec.blocks = cap_opt(spec.blocks);
+    spec.tags = cap_opt(spec.tags);
+    spec.types = cap_opt(spec.types);
+    spec.layers = cap_opt(spec.layers);
+    spec.title = spec.title.map(cap_str);
+    spec.properties = spec.properties.into_iter().take(200).map(cap_str).collect();
+    spec.group_by = spec.group_by.into_iter().take(200).map(cap_str).collect();
+    spec.filters.truncate(200);
+    for f in &mut spec.filters {
+        f.property = cap_str(std::mem::take(&mut f.property));
+        f.op = cap_str(std::mem::take(&mut f.op));
+        f.value = cap_str(std::mem::take(&mut f.value));
+    }
+    spec.aggregates.truncate(200);
+    for a in &mut spec.aggregates {
+        a.column = cap_str(std::mem::take(&mut a.column));
+        a.op = cap_str(std::mem::take(&mut a.op));
+        a.alias = a.alias.take().map(cap_str).filter(|s| !s.trim().is_empty());
+    }
+    spec.sort_by.truncate(200);
+    for s in &mut spec.sort_by {
+        s.column = cap_str(std::mem::take(&mut s.column));
+    }
+    spec
+}
+
 /// Apply a table's extra data from its xdata.
 pub(crate) fn read_table_xdata(tags: &[Tag], t: &mut Table) {
     let Some(x) = payload(tags, TABLEX).and_then(|j| serde_json::from_str::<TableExtra>(&j).ok()).filter(|x| x.v == 1) else { return };
@@ -222,7 +254,12 @@ pub(crate) fn read_table_xdata(tags: &[Tag], t: &mut Table) {
         b.offsets.truncate(MAX_TABLE_PARTS);
         b
     });
-    t.data_link = x.link.filter(|l| !l.path.trim().is_empty() && l.path.len() <= 4096);
+    t.data_link = x.link.filter(|l| l.path.len() <= 4096 && (!l.path.trim().is_empty() || l.extraction.is_some())).map(|mut l| {
+        l.sheet = l.sheet.map(|s| s.chars().take(255).collect::<String>()).filter(|s| !s.trim().is_empty());
+        l.range = l.range.map(|r| r.chars().take(255).collect::<String>()).filter(|r| !r.trim().is_empty());
+        l.extraction = l.extraction.map(sanitize_extraction);
+        l
+    });
 }
 
 #[cfg(test)]

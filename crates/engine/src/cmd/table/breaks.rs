@@ -26,11 +26,12 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(BreakM::default()))),
         CommandSpec::new("datalink", "Data Link...", run_datalink)
             .menu(&["Insert", "Data Link..."])
-            .params("{handle, path (.csv, .txt/.tsv tab-separated), startRow? (default: below the title), remove?: bool} → {rows, cols}"),
+            .params("{handle, path (.csv, .txt/.tsv tab-separated, .xlsx, .xlsm), sheet? (name or 1-based index), range? (e.g. A2:D10), startRow? (default: below the title), remove?: bool} → {handle, rows, cols}"),
         CommandSpec::new("datalinkupdate", "Update Data Links", run_update)
             .params(
-                "{handles?} (default: every linked table) → {updated, errors}; a link saved in the drawing is read only from the drawing's \
-                 folder or below it, unless DATALINK linked that file since the drawing was opened",
+                "{handles?, direction?: read|write (default: read)} (default: every linked table) → {updated, direction, errors, message}; \
+                 supports CSV/TSV, .xlsx/.xlsm, and live DATAEXTRACTION tables; a saved file link is read/written only inside the drawing's \
+                 folder, unless DATALINK linked that file since the drawing was opened",
             )
             .interactive(|_| Ok(Box::new(SelectRun::new("datalinkupdate", "DATALINKUPDATE")))),
     ]
@@ -270,17 +271,28 @@ fn remember_link(st: &mut DocState, real: std::path::PathBuf) {
     links.insert(real, latest);
 }
 
-/// Read a linked file through the host (natively the file system; not on the web).
-fn read_link(id: &str, file: &std::path::Path) -> Result<String> {
+fn is_xlsx_or_xlsm(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx") || e.eq_ignore_ascii_case("xlsm"))
+}
+
+fn is_xlsm(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsm"))
+}
+
+fn decode_utf8_bom(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned()
+}
+
+/// Read a linked file's raw bytes through the host (natively the file system; not on the web).
+fn read_link_bytes(id: &str, file: &std::path::Path) -> Result<Vec<u8>> {
     let path = file.display();
     #[cfg(not(target_arch = "wasm32"))]
     {
         crate::file_access::check_read(file).map_err(|e| bad(id, e))?;
         // The limit is enforced on the bytes read, not on reported metadata, so a device or FIFO
         // that misreports its length can't be buffered to EOF.
-        let bytes = crate::capped_read::read_capped(file, MAX_LINK_BYTES).map_err(|e| bad(id, format!("{path}: {e}")))?;
-        let text = String::from_utf8_lossy(&bytes);
-        Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
+        crate::capped_read::read_capped(file, MAX_LINK_BYTES).map_err(|e| bad(id, format!("{path}: {e}")))
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -289,8 +301,14 @@ fn read_link(id: &str, file: &std::path::Path) -> Result<String> {
     }
 }
 
+/// Read a linked text file as UTF-8 with BOM stripped.
+#[cfg(test)]
+fn read_link(id: &str, file: &std::path::Path) -> Result<String> {
+    Ok(decode_utf8_bom(&read_link_bytes(id, file)?))
+}
+
 /// Put `data` into `t` from row `start`: the table gets exactly the rows and columns needed.
-fn fill(t: &mut Table, start: usize, data: &[Vec<String>]) {
+pub(crate) fn fill(t: &mut Table, start: usize, data: &[Vec<String>]) {
     let cols = data.iter().map(Vec::len).max().unwrap_or(1).clamp(1, MAX_COLS);
     let start = start.min(t.cells.len());
     let rows = (start + data.len().max(1)).min(MAX_ROWS);
@@ -325,28 +343,106 @@ fn fill(t: &mut Table, start: usize, data: &[Vec<String>]) {
     }
 }
 
-/// Re-read the linked file of table `h`; `chosen` says its path was just given by the user, else
-/// it is read from the drawing's `folder` ([`crate::doc_path::drawing_folder`]) or a file the user
-/// linked.
+/// Re-read the linked file (or re-run a live `DATAEXTRACTION`) for table `h`.
 fn update(s: &mut Session, h: Handle, folder: Option<&std::path::Path>, chosen: bool) -> Result<(usize, usize)> {
     let id = "datalinkupdate";
     let link = match s.doc()?.entity(h).map(|e| &e.kind) {
         Some(EntityKind::Table(t)) => t.data_link.clone().ok_or_else(|| bad(id, "the table has no data link"))?,
         _ => return Err(bad(id, "object is not a table")),
     };
+    if link.extraction.is_some() {
+        return crate::cmd::blocks::extract::refresh_extraction_table(s, h, &link);
+    }
     let file = link_file(id, &link.path, s.state()?, folder, chosen)?;
-    let text = read_link(id, &file)?;
+    let bytes = read_link_bytes(id, &file)?;
     if chosen && let Ok(real) = std::fs::canonicalize(&file) {
         remember_link(s.state_mut()?, real);
     }
-    let data = parse_csv(&text, separator(&link.path, &text));
+    let data = if is_xlsx_or_xlsm(&link.path) {
+        crate::xlsx::read_xlsx(&bytes, link.sheet.as_deref(), link.range.as_deref(), MAX_ROWS, MAX_COLS)
+            .map(|sheet| sheet.rows)
+            .map_err(|e| bad(id, format!("{}: {e}", link.path)))?
+    } else {
+        let text = decode_utf8_bom(&bytes);
+        parse_csv(&text, separator(&link.path, &text))
+    };
     let mut size = (0, 0);
     edit(s, &json!({ "handle": h.hex() }), id, |t| {
         fill(t, link.start_row, &data);
         size = (t.cells.len(), t.col_widths.len());
         Ok(())
     })?;
+    if s.doc()?.entity(h).is_some_and(|e| matches!(&e.kind, EntityKind::Table(t) if t.cells.iter().flatten().any(|c| c.formula.is_some()))) {
+        let _ = super::recalc(s, Some(vec![h]));
+    }
     Ok(size)
+}
+
+/// Extract display cells from `t` starting at `start_row` for write-back.
+fn table_write_rows(t: &Table, start_row: usize) -> Vec<Vec<String>> {
+    let cov = cadcraft_render::table_covered(t);
+    let rows = t.row_heights.len().min(t.cells.len()).min(MAX_ROWS);
+    let cols = t.col_widths.len().min(MAX_COLS);
+    let start = start_row.min(rows);
+    (start..rows)
+        .map(|r| {
+            (0..cols)
+                .map(|c| {
+                    let covered = cov.get(r).and_then(|v| v.get(c)).copied().unwrap_or(false);
+                    if covered { String::new() } else { t.cells.get(r).and_then(|row| row.get(c)).map(|x| x.text.clone()).unwrap_or_default() }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Write table `h`'s linked cells back to its CSV/TSV or `.xlsx` file.
+fn write_back(s: &mut Session, h: Handle, folder: Option<&std::path::Path>) -> Result<()> {
+    let id = "datalinkupdate";
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, h, folder, id);
+        return Err(bad(id, "data links can't write files in the browser"));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (link, table) = match s.doc()?.entity(h).map(|e| &e.kind) {
+            Some(EntityKind::Table(t)) => {
+                let link = t.data_link.clone().ok_or_else(|| bad(id, "the table has no data link"))?;
+                (link, t.clone())
+            }
+            _ => return Err(bad(id, "object is not a table")),
+        };
+        if link.extraction.is_some() || link.path.trim().is_empty() {
+            return Err(bad(id, "live extraction tables cannot be written back to a data link file; use TABLEEXPORT instead"));
+        }
+        if is_xlsm(&link.path) {
+            return Err(bad(id, "write-back to macro-enabled .xlsm files is not supported; link or export an .xlsx file instead"));
+        }
+        let file = link_file(id, &link.path, s.state()?, folder, false)?;
+        crate::file_access::check_write(&file).map_err(|e| bad(id, e))?;
+        let existing = read_link_bytes(id, &file)?;
+        let rows = table_write_rows(&table, link.start_row);
+        if is_xlsx_or_xlsm(&link.path) {
+            let xlsx_rows: Vec<Vec<crate::xlsx::XlsxCell>> =
+                rows.iter().map(|r| r.iter().map(|t| crate::xlsx::XlsxCell::from_table_text(t)).collect()).collect();
+            let updated = crate::xlsx::write_back_xlsx(Some(&existing), link.sheet.as_deref(), link.range.as_deref(), &xlsx_rows)
+                .map_err(|e| bad(id, format!("{}: {e}", link.path)))?;
+            crate::atomic_write::write_atomic(&file, &updated).map_err(|e| bad(id, format!("{}: {e}", file.display())))?;
+        } else {
+            let text_existing = decode_utf8_bom(&existing);
+            let sep = separator(&link.path, &text_existing);
+            let sep_str = sep.to_string();
+            let mut out = String::new();
+            for row in &rows {
+                let line: Vec<String> = row.iter().map(|c| super::cells::csv_field(c, sep)).collect();
+                out.push_str(&line.join(&sep_str));
+                out.push_str("\r\n");
+            }
+            crate::atomic_write::write_atomic(&file, out.as_bytes()).map_err(|e| bad(id, format!("{}: {e}", file.display())))?;
+        }
+        Ok(())
+    }
 }
 
 fn run_datalink(s: &mut Session, p: &Value) -> Result<Value> {
@@ -358,11 +454,23 @@ fn run_datalink(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         return Ok(json!({ "removed": true }));
     }
-    let path = str_param(p, "path").map(str::trim).filter(|x| !x.is_empty()).ok_or_else(|| bad(id, "`path` of a CSV file is required"))?.to_string();
+    let path = str_param(p, "path")
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .ok_or_else(|| bad(id, "`path` of a CSV or .xlsx file is required"))?
+        .to_string();
+    let sheet = str_param(p, "sheet").map(str::trim).filter(|x| !x.is_empty()).map(|x| x.chars().take(255).collect::<String>());
+    let range = match str_param(p, "range").map(str::trim).filter(|x| !x.is_empty()) {
+        Some(r) => {
+            crate::xlsx::parse_a1_range(r).map_err(|e| bad(id, e))?;
+            Some(r.chars().take(255).collect::<String>())
+        }
+        None => None,
+    };
     let start = usize_param(p, "startRow");
     let r = edit(s, p, id, |t| {
         let start_row = start.unwrap_or(usize::from(t.title)).min(t.cells.len());
-        t.data_link = Some(DataLink { path: path.clone(), start_row });
+        t.data_link = Some(DataLink { path: path.clone(), start_row, sheet: sheet.clone(), range: range.clone(), extraction: None });
         Ok(())
     })?;
     let h = r.get("handle").and_then(Value::as_str).and_then(Handle::parse_hex).ok_or_else(|| bad(id, "no table"))?;
@@ -371,6 +479,12 @@ fn run_datalink(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
+    let id = "datalinkupdate";
+    let direction = match str_param(p, "direction").map(|d| d.trim().to_ascii_lowercase()) {
+        None => "read".to_string(),
+        Some(d) if d == "read" || d == "write" => d,
+        Some(other) => return Err(bad(id, format!("invalid direction {other:?} (expected \"read\" or \"write\")"))),
+    };
     let given: Option<Vec<Handle>> = p
         .get("handles")
         .and_then(Value::as_array)
@@ -395,17 +509,18 @@ fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
     // Resolved once for every table, and only when there is one.
     let folder = if hs.is_empty() { None } else { crate::doc_path::drawing_folder(s.state()?.path.as_deref().map(std::path::Path::new)) };
     for h in hs {
-        match update(s, h, folder.as_deref(), false) {
-            Ok(_) => updated += 1,
+        let res = if direction == "write" { write_back(s, h, folder.as_deref()) } else { update(s, h, folder.as_deref(), false).map(|_| ()) };
+        match res {
+            Ok(()) => updated += 1,
             Err(e) => errors.push(e.to_string()),
         }
     }
-    let mut msg = format!("{updated} data link(s) updated.");
+    let mut msg = format!("{updated} data link(s) updated ({direction}).");
     for e in &errors {
         msg.push('\n');
         msg.push_str(e);
     }
-    Ok(json!({ "updated": updated, "errors": errors, "message": msg }))
+    Ok(json!({ "updated": updated, "direction": direction, "errors": errors, "message": msg }))
 }
 
 #[cfg(test)]

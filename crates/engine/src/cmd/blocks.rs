@@ -23,7 +23,7 @@ mod attin;
 mod burst;
 mod description;
 mod dyngrip;
-mod extract;
+pub(in crate::cmd) mod extract;
 pub(crate) mod refedit;
 mod wblock;
 mod xclip;

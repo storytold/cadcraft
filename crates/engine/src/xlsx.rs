@@ -1,0 +1,302 @@
+//! Pure-Rust, bounded OOXML (`.xlsx`/`.xlsm`) spreadsheet reader and `.xlsx` writer.
+//!
+//! Used by `DATALINK`, `DATALINKUPDATE`, `TABLEEXPORT`, and `DATAEXTRACTION`.
+
+mod read;
+mod write;
+mod zip;
+
+pub use read::read_xlsx;
+pub use write::{write_back_xlsx, write_xlsx};
+
+/// Maximum Excel row index (1-based: 1..=1_048_576).
+const MAX_SHEET_ROWS: usize = 1_048_576;
+/// Maximum Excel column index (1-based: 1..=16_384, i.e. `XFD`).
+const MAX_SHEET_COLS: usize = 16_384;
+
+/// One typed spreadsheet cell.
+#[derive(Clone, Debug, PartialEq)]
+pub enum XlsxCell {
+    Empty,
+    Number(f64),
+    Text(String),
+    Bool(bool),
+}
+
+impl XlsxCell {
+    /// Classify a CAD table cell's display text as an Excel value while preserving leading-zero
+    /// identifiers (e.g. `"0042"`) as text.
+    pub fn from_table_text(text: &str) -> Self {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return XlsxCell::Empty;
+        }
+        let has_leading_zero_code = (trimmed.len() > 1 && trimmed.starts_with('0') && !trimmed.starts_with("0."))
+            || (trimmed.len() > 2 && trimmed.starts_with("-0") && !trimmed.starts_with("-0."));
+        if !has_leading_zero_code
+            && let Ok(v) = trimmed.parse::<f64>()
+            && v.is_finite()
+        {
+            return XlsxCell::Number(v);
+        }
+        XlsxCell::Text(text.to_string())
+    }
+
+    /// Format this cell for display in a CAD `Table`.
+    pub fn display(&self) -> String {
+        match self {
+            XlsxCell::Empty => String::new(),
+            XlsxCell::Bool(b) => if *b { "TRUE" } else { "FALSE" }.to_string(),
+            XlsxCell::Text(s) => s.clone(),
+            XlsxCell::Number(v) => {
+                if !v.is_finite() {
+                    String::new()
+                } else if *v == 0.0 {
+                    "0".to_string()
+                } else {
+                    format!("{v}")
+                }
+            }
+        }
+    }
+}
+
+/// 0-based inclusive cell range parsed from Excel A1 notation (e.g. `A2:D10`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CellRange {
+    pub start_row: usize,
+    pub start_col: usize,
+    pub end_row: usize,
+    pub end_col: usize,
+}
+
+/// Worksheet read result.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct XlsxSheetData {
+    pub sheet_name: String,
+    pub rows: Vec<Vec<String>>,
+}
+
+/// Parse an Excel A1 cell reference (optional `$` anchors) into 0-based `(row, col)`.
+pub fn parse_a1_ref(s: &str) -> Option<(usize, usize)> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() || trimmed.len() > 16 {
+        return None;
+    }
+    let bytes = trimmed.as_bytes();
+    let mut i = usize::from(bytes.first() == Some(&b'$'));
+    let (col, next) = parse_a1_col(bytes, i)?;
+    i = next;
+    if bytes.get(i) == Some(&b'$') {
+        i += 1;
+    }
+    let row = parse_a1_row(bytes, i)?;
+    Some((row - 1, col - 1))
+}
+
+fn parse_a1_col(bytes: &[u8], start: usize) -> Option<(usize, usize)> {
+    let mut i = start;
+    let mut col: usize = 0;
+    while let Some(&b) = bytes.get(i) {
+        if !b.is_ascii_alphabetic() {
+            break;
+        }
+        let digit = usize::from(b.to_ascii_uppercase() - b'A') + 1;
+        col = col.checked_mul(26)?.checked_add(digit)?;
+        if col > MAX_SHEET_COLS {
+            return None;
+        }
+        i += 1;
+    }
+    (i > start && col > 0).then_some((col, i))
+}
+
+fn parse_a1_row(bytes: &[u8], start: usize) -> Option<usize> {
+    let mut i = start;
+    let mut row: usize = 0;
+    while let Some(&b) = bytes.get(i) {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        row = row.checked_mul(10)?.checked_add(usize::from(b - b'0'))?;
+        if row > MAX_SHEET_ROWS {
+            return None;
+        }
+        i += 1;
+    }
+    (i > start && row > 0).then_some(row)
+}
+
+/// Format 0-based `(row, col)` into Excel A1 notation (e.g. `(0, 0)` -> `"A1"`).
+pub fn format_a1_ref(row: usize, col: usize) -> String {
+    let mut letters = Vec::new();
+    let mut n = col + 1;
+    while n > 0 {
+        let rem = (n - 1) % 26;
+        letters.push((b'A' + rem as u8) as char);
+        n = (n - 1) / 26;
+    }
+    let col_str: String = letters.into_iter().rev().collect();
+    format!("{col_str}{}", row + 1)
+}
+
+/// Parse an Excel A1 range (e.g. `"A1:D20"` or single cell `"B3"`).
+pub fn parse_a1_range(s: &str) -> Result<CellRange, String> {
+    let trimmed = s.trim();
+    if trimmed.is_empty() {
+        return Err("range cannot be empty".into());
+    }
+    let parts: Vec<&str> = trimmed.split(':').collect();
+    match parts.as_slice() {
+        [single] => {
+            let (r, c) = parse_a1_ref(single).ok_or_else(|| format!("invalid A1 cell reference: {trimmed:?}"))?;
+            Ok(CellRange { start_row: r, start_col: c, end_row: r, end_col: c })
+        }
+        [a, b] => {
+            let (r1, c1) = parse_a1_ref(a).ok_or_else(|| format!("invalid A1 range start: {a:?}"))?;
+            let (r2, c2) = parse_a1_ref(b).ok_or_else(|| format!("invalid A1 range end: {b:?}"))?;
+            Ok(CellRange { start_row: r1.min(r2), start_col: c1.min(c2), end_row: r1.max(r2), end_col: c1.max(c2) })
+        }
+        _ => Err(format!("invalid A1 range: {trimmed:?}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::zip::ZipWriter;
+    use super::*;
+
+    #[test]
+    fn a1_ref_and_range_roundtrip() {
+        assert_eq!(parse_a1_ref("A1"), Some((0, 0)));
+        assert_eq!(parse_a1_ref("$B$12"), Some((11, 1)));
+        assert_eq!(parse_a1_ref("Z1"), Some((0, 25)));
+        assert_eq!(parse_a1_ref("AA2"), Some((1, 26)));
+        assert_eq!(parse_a1_ref("XFD1048576"), Some((1_048_575, 16_383)));
+        assert_eq!(parse_a1_ref("XFE1"), None);
+        assert_eq!(parse_a1_ref("A0"), None);
+        assert_eq!(parse_a1_ref("1A"), None);
+
+        assert_eq!(format_a1_ref(0, 0), "A1");
+        assert_eq!(format_a1_ref(0, 25), "Z1");
+        assert_eq!(format_a1_ref(1, 26), "AA2");
+
+        let rng = parse_a1_range("D5:B2").unwrap();
+        assert_eq!(rng, CellRange { start_row: 1, start_col: 1, end_row: 4, end_col: 3 });
+        assert!(parse_a1_range("A1:B2:C3").is_err());
+        assert!(parse_a1_range("").is_err());
+    }
+
+    #[test]
+    fn xlsx_write_and_read_roundtrip_with_special_chars_and_ranges() {
+        let rows = vec![
+            vec![XlsxCell::Text("Part & <Code>".into()), XlsxCell::Text("Qty".into()), XlsxCell::Text("Active".into())],
+            vec![XlsxCell::Text("0042".into()), XlsxCell::Number(12.5), XlsxCell::Bool(true)],
+            vec![XlsxCell::Text("Valve \"A\"".into()), XlsxCell::Number(-0.0), XlsxCell::Empty],
+        ];
+        let bytes = write_xlsx("BOM / Schedule", &rows, true).unwrap();
+        let data = read_xlsx(&bytes, None, None, 2000, 200).unwrap();
+        assert_eq!(data.sheet_name, "BOM  Schedule");
+        assert_eq!(data.rows, vec![vec!["Part & <Code>", "Qty", "Active"], vec!["0042", "12.5", "TRUE"], vec!["Valve \"A\"", "0", ""],]);
+
+        let sliced = read_xlsx(&bytes, Some("1"), Some("A2:B3"), 2000, 200).unwrap();
+        assert_eq!(sliced.rows, vec![vec!["0042", "12.5"], vec!["Valve \"A\"", "0"]]);
+    }
+
+    #[test]
+    fn multisheet_read_and_write_back_preserves_other_cells_and_sheets() {
+        let mut zw = ZipWriter::new();
+        zw.add_entry(
+            "[Content_Types].xml",
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+</Types>"#,
+        )
+        .unwrap();
+        zw.add_entry(
+            "xl/workbook.xml",
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+          xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Summary" sheetId="1" r:id="rId1"/>
+    <sheet name="Parts" sheetId="2" r:id="rId2"/>
+  </sheets>
+</workbook>"#,
+        )
+        .unwrap();
+        zw.add_entry(
+            "xl/_rels/workbook.xml.rels",
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="/xl/worksheets/sheet2.xml"/>
+</Relationships>"#,
+        )
+        .unwrap();
+        zw.add_entry(
+            "xl/sharedStrings.xml",
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<sst xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <si><t>KeepMe</t></si>
+  <si><r><t>Rich </t></r><r><t>Bolt &amp; Nut</t></r></si>
+  <si><t>SheetOneText</t></si>
+</sst>"#,
+        )
+        .unwrap();
+        zw.add_entry(
+            "xl/worksheets/sheet1.xml",
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData><row r="1"><c r="A1" t="s"><v>2</v></c></row></sheetData>
+</worksheet>"#,
+        )
+        .unwrap();
+        zw.add_entry(
+            "xl/worksheets/sheet2.xml",
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+  <sheetData>
+    <row r="1"><c r="A1" t="s"><v>0</v></c><c r="B1" t="n"><v>99</v></c></row>
+    <row r="2"><c r="A2" t="s"><v>1</v></c><c r="B2" t="n"><v>4</v></c></row>
+  </sheetData>
+</worksheet>"#,
+        )
+        .unwrap();
+        let bytes = zw.finish().unwrap();
+
+        let p = read_xlsx(&bytes, Some("parts"), Some("A2:B2"), 2000, 200).unwrap();
+        assert_eq!(p.sheet_name, "Parts");
+        assert_eq!(p.rows, vec![vec!["Rich Bolt & Nut", "4"]]);
+
+        let updated =
+            write_back_xlsx(Some(&bytes), Some("Parts"), Some("A2:B2"), &[vec![XlsxCell::Text("Washer".into()), XlsxCell::Number(16.0)]]).unwrap();
+        let p_after = read_xlsx(&updated, Some("Parts"), None, 2000, 200).unwrap();
+        assert_eq!(p_after.rows, vec![vec!["KeepMe", "99"], vec!["Washer", "16"]]);
+        let s_after = read_xlsx(&updated, Some("Summary"), None, 2000, 200).unwrap();
+        assert_eq!(s_after.rows, vec![vec!["SheetOneText"]]);
+    }
+
+    #[test]
+    fn rejects_corrupted_and_traversal_archives() {
+        assert!(read_xlsx(b"not a zip file", None, None, 100, 100).is_err());
+
+        let mut zw = ZipWriter::new();
+        zw.add_entry(
+            "xl/workbook.xml",
+            br#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#,
+        )
+        .unwrap();
+        zw.add_entry("xl/_rels/workbook.xml.rels", br#"<Relationships><Relationship Id="rId1" Target="../../etc/passwd"/></Relationships>"#).unwrap();
+        let bad = zw.finish().unwrap();
+        assert!(read_xlsx(&bad, None, None, 100, 100).is_err());
+
+        let huge = vec![b'A'; 17 << 20];
+        let mut bomb = ZipWriter::new();
+        bomb.add_entry("xl/workbook.xml", &huge).unwrap();
+        let bomb_bytes = bomb.finish().unwrap();
+        assert!(read_xlsx(&bomb_bytes, None, None, 100, 100).is_err());
+    }
+}

@@ -509,11 +509,9 @@ fn too_large(a: f64, per: f64) -> Option<&'static str> {
     }
 }
 
-/// Area and perimeter of a closed object (AREA's Object option).
-pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
-    let d = s.doc()?;
-    let e = d.entity(h).ok_or_else(|| bad("area", "no such object"))?;
-    Ok(match &e.kind {
+/// Exact `(area, perimeter)` of a closed object (returns `None` when the entity has no area).
+pub(crate) fn entity_area_perimeter(e: &cadcraft_doc::Entity) -> Option<(f64, f64)> {
+    Some(match &e.kind {
         EntityKind::Circle(c) => (c.radius * c.radius * cadcraft_geom::PI, c.radius * cadcraft_geom::TAU),
         EntityKind::LwPolyline(pl) => {
             // An open polyline is measured as if closed for the area, but its perimeter is its own length (AutoCAD's AREA help).
@@ -524,7 +522,7 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
         EntityKind::Ellipse(el) => {
             let arc = cadcraft_geom::Ellipse { center: el.center.xy(), major: el.major.xy(), ratio: el.ratio, start: el.start, end: el.end };
             if !arc.is_full() {
-                return Err(bad("area", "object has no area"));
+                return None;
             }
             let a = el.major.xy().len();
             let b = a * el.ratio;
@@ -558,8 +556,15 @@ pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
             // A length past f64's range is too large to report, as a polyline's is, not 0.
             (cadcraft_geom::shoelace(&pts).abs(), sp.checked_length().unwrap_or(f64::INFINITY))
         }
-        _ => return Err(bad("area", "object has no area")),
+        _ => return None,
     })
+}
+
+/// Area and perimeter of a closed object (AREA's Object option).
+pub(super) fn object_area(s: &Session, h: Handle) -> Result<(f64, f64)> {
+    let d = s.doc()?;
+    let e = d.entity(h).ok_or_else(|| bad("area", "no such object"))?;
+    entity_area_perimeter(e).ok_or_else(|| bad("area", "object has no area"))
 }
 
 fn run_time(s: &mut Session, _p: &Value) -> Result<Value> {

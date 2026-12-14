@@ -166,3 +166,172 @@ fn eattext_at_the_command_line_writes_a_file() {
     assert_eq!(text.lines().count(), 4);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn nested_blocks_and_cycle_guard_work() {
+    let mut s = Session::new();
+    block(&mut s, "BOLT", &["SIZE"]);
+    // Build sub-assembly SUB containing two BOLTs at local (1,0) and (3,0), base (0,0).
+    insert(&mut s, "BOLT", 1.0, json!({"SIZE": "M8"}));
+    insert(&mut s, "BOLT", 3.0, json!({"SIZE": "M10"}));
+    let sub_hs: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.execute("block", &json!({"name": "SUB", "base": [0, 0], "handles": sub_hs, "keep": "delete"})).unwrap();
+
+    // Insert SUB rotated 0 deg at (10, 0).
+    s.execute("insert", &json!({"name": "SUB", "at": [10, 0], "rotation": 0})).unwrap();
+
+    // Non-nested only sees top-level SUB (no SIZE tags).
+    let flat = s.execute("dataextraction", &json!({"blocks": "BOLT"})).unwrap();
+    assert_eq!(flat["rows"], json!([]));
+
+    // Nested traverses into SUB and transforms BOLT world X coordinates.
+    let nested = s.execute("dataextraction", &json!({"blocks": "BOLT", "nested": true, "combine": false})).unwrap();
+    assert_eq!(nested["columns"], json!(["Name", "Handle", "Layer", "Position X", "Position Y", "Rotation", "Parent", "Depth", "SIZE"]));
+    let rows = nested["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0][3], json!(11.0));
+    assert_eq!(rows[0][6], json!("SUB"));
+    assert_eq!(rows[0][7], json!(1));
+    assert_eq!(rows[0][8], json!("M8"));
+    assert_eq!(rows[1][3], json!(13.0));
+    assert_eq!(rows[1][8], json!("M10"));
+
+    // Inject a direct cycle (SUB -> SUB) into block definition to ensure cycle safety.
+    let sample_ins = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.clone()) } else { None }).unwrap();
+    let d = s.doc_mut().unwrap();
+    let cyc = cadcraft_doc::Entity::new(
+        d.next_handle(),
+        EntityKind::Insert(cadcraft_doc::Insert { block: "SUB".into(), attribs: Vec::new(), ..sample_ins }),
+    );
+    let sub_def = std::sync::Arc::make_mut(d.blocks.get_mut("SUB").unwrap());
+    sub_def.entities.push(cyc);
+    let guarded = s.execute("dataextraction", &json!({"blocks": "*", "nested": true})).unwrap();
+    assert!(guarded["rows"].as_array().unwrap().len() >= 2);
+}
+
+#[test]
+fn general_entity_query_aggregates_filters_sort_totals_and_dxe_templates() {
+    let mut s = Session::new();
+    let dir = std::env::temp_dir().join(format!("cadcraft-dx-gen-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    s.execute("layer.new", &json!({"name": "WALLS", "current": true})).unwrap();
+    // Two lines on WALLS (length 10 and 20) and one tiny construction line (length 1) that filter drops.
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    s.execute("line", &json!({"points": [[0, 1], [20, 1]]})).unwrap();
+    s.execute("line", &json!({"points": [[0, 2], [1, 2]]})).unwrap();
+    // Closed 4x5 rectangle polyline on SLABS (area 20, length 18) and SOLID hatch on SLABS (area 20, length 18).
+    s.execute("layer.new", &json!({"name": "SLABS", "current": true})).unwrap();
+    s.execute("pline", &json!({"vertices": [[0, 0], [4, 0], [4, 5], [0, 5]], "closed": true})).unwrap();
+    let pl_h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::LwPolyline(_))).unwrap().handle.hex();
+    s.execute("hatch", &json!({"handles": [pl_h], "pattern": "SOLID"})).unwrap();
+
+    let dxe_path = dir.join("wall_takeoff.dxe");
+    let xlsx_path = dir.join("takeoff.xlsx");
+    let r = s
+        .execute(
+            "dataextraction",
+            &json!({
+                "types": "Line,LwPolyline,Hatch",
+                "layers": "WALLS,SLABS",
+                "filters": [{ "property": "Length", "op": ">", "value": 5 }],
+                "groupBy": ["Layer"],
+                "aggregates": [
+                    { "column": "Length", "op": "sum", "alias": "Total Length" },
+                    { "column": "Area", "op": "sum", "alias": "Total Area" }
+                ],
+                "sortBy": [{ "column": "Layer", "desc": true }],
+                "totalsRow": true,
+                "at": [100, 100],
+                "title": "Quantity Takeoff",
+                "saveTemplate": dxe_path.to_str().unwrap(),
+                "file": xlsx_path.to_str().unwrap(),
+                "sheet": "Takeoff"
+            }),
+        )
+        .unwrap();
+
+    assert_eq!(r["columns"], json!(["Layer", "Count", "Total Length", "Total Area"]));
+    let rows = r["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 3, "{r}"); // WALLS, SLABS, Total
+    assert_eq!(rows[0][0], json!("WALLS"));
+    assert_eq!(rows[0][1], json!(2));
+    assert!((rows[0][2].as_f64().unwrap() - 30.0).abs() < 1e-6);
+    assert_eq!(rows[1][0], json!("SLABS"));
+    assert_eq!(rows[1][1], json!(2));
+    assert!((rows[1][2].as_f64().unwrap() - 36.0).abs() < 1e-6);
+    assert!((rows[1][3].as_f64().unwrap() - 40.0).abs() < 1e-6);
+    // Totals row: Count = 4, Total Length = 66, Total Area = 40.
+    assert_eq!(rows[2][0], json!("Total"));
+    assert_eq!(rows[2][1], json!(4));
+    assert!((rows[2][2].as_f64().unwrap() - 66.0).abs() < 1e-6);
+    assert!((rows[2][3].as_f64().unwrap() - 40.0).abs() < 1e-6);
+
+    // Table totals row carries real =Sum(...) formulas recalculated by formula::recalc.
+    let th = cadcraft_doc::Handle::parse_hex(r["table"].as_str().unwrap()).unwrap();
+    let EntityKind::Table(tbl) = &s.doc().unwrap().entity(th).unwrap().kind else { panic!("expected table") };
+    assert_eq!(tbl.cells[4][1].formula.as_deref(), Some("=Sum(B3:B4)"));
+    assert_eq!(tbl.cells[4][1].text, "4");
+    assert_eq!(tbl.cells[4][2].formula.as_deref(), Some("=Sum(C3:C4)"));
+    assert_eq!(tbl.cells[4][2].text, "66");
+
+    // .xlsx output reads back accurately.
+    let wb = cadcraft_engine::xlsx::read_xlsx(&std::fs::read(&xlsx_path).unwrap(), Some("Takeoff"), None, 100, 100).unwrap();
+    assert_eq!(wb.rows[0], vec!["Layer", "Count", "Total Length", "Total Area"]);
+    assert_eq!(wb.rows[3], vec!["Total", "4", "66", "40"]);
+
+    // Reload .dxe template and override `layers` to filter only WALLS.
+    let re = s.execute("dataextraction", &json!({ "template": dxe_path.to_str().unwrap(), "layers": "WALLS" })).unwrap();
+    assert_eq!(re["rows"].as_array().unwrap().len(), 2); // WALLS + Total
+    assert_eq!(re["rows"][0][0], json!("WALLS"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn live_linked_bom_table_updates_on_datalinkupdate_and_survives_dxf_roundtrip() {
+    let mut s = drawing();
+    let r = s
+        .execute(
+            "dataextraction",
+            &json!({
+                "blocks": "VALVE",
+                "at": [0, 50],
+                "title": "Valve BOM",
+                "link": true,
+                "totalsRow": true
+            }),
+        )
+        .unwrap();
+    let th_hex = r["table"].as_str().unwrap().to_string();
+    let th = cadcraft_doc::Handle::parse_hex(&th_hex).unwrap();
+
+    // Initially 3 valves (two V-1 qty 2, one V-2). Verify totals row count formula.
+    let EntityKind::Table(tbl) = &s.doc().unwrap().entity(th).unwrap().kind else { panic!("expected table") };
+    assert!(tbl.data_link.as_ref().is_some_and(|l| l.extraction.is_some()));
+    assert_eq!(tbl.cells[4][0].text, "3");
+
+    // Save through DXF and reload to confirm live extraction DataLink persists.
+    let dxf_bytes = cadcraft_io::write(s.doc().unwrap(), "live_bom.dxf").unwrap();
+    *s.doc_mut().unwrap() = cadcraft_io::read(&dxf_bytes, "live_bom.dxf").unwrap();
+
+    // Add another VALVE V-1 (qty 2) and refresh via DATALINKUPDATE.
+    insert(&mut s, "VALVE", 50.0, json!({"PART": "V-1", "QTY": "2"}));
+    let up = s.execute("datalinkupdate", &json!({})).unwrap();
+    assert_eq!(up["updated"], 1, "{up}");
+
+    let tbl2 = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Table(t) if t.data_link.as_ref().is_some_and(|l| l.extraction.is_some()) => Some(t.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(tbl2.cells[2][0].text, "3"); // V-1 count went from 2 to 3
+    assert_eq!(tbl2.cells[4][0].formula.as_deref(), Some("=Sum(A3:A4)"));
+    assert_eq!(tbl2.cells[4][0].text, "4"); // Total count updated from 3 to 4
+}

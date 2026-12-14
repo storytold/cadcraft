@@ -54,13 +54,82 @@ impl Default for TableBreak {
     }
 }
 
-/// A CSV file the table's cells come from (DATALINK).
+/// A property filter rule inside a saved [`DataExtractionSpec`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ExtractionFilter {
+    pub property: String,
+    pub op: String,
+    pub value: String,
+}
+
+/// An aggregate column definition inside a saved [`DataExtractionSpec`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ExtractionAggregate {
+    pub column: String,
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+}
+
+/// A sort specification inside a saved [`DataExtractionSpec`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ExtractionSort {
+    pub column: String,
+    #[serde(default)]
+    pub desc: bool,
+}
+
+/// A query/aggregation specification for live `DATAEXTRACTION` BOM tables and `.dxe` templates.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DataExtractionSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub types: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<String>,
+    #[serde(default)]
+    pub nested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combine: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<ExtractionFilter>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_by: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aggregates: Vec<ExtractionAggregate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sort_by: Vec<ExtractionSort>,
+    #[serde(default)]
+    pub totals_row: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+/// A spreadsheet/CSV file or live drawing extraction the table's cells come from (`DATALINK`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DataLink {
     pub path: String,
-    /// The first table row the file's rows fill.
+    /// The first table row the data rows fill.
     pub start_row: usize,
+    /// Optional worksheet name or 1-based sheet index for `.xlsx`/`.xlsm` workbooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
+    /// Optional A1 range (e.g. `A2:E40`) for `.xlsx`/`.xlsm` workbooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+    /// Live `DATAEXTRACTION` specification for BOM / schedule tables refreshed by `DATALINKUPDATE`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extraction: Option<DataExtractionSpec>,
 }
 
 /// One part of a (broken) table: the rows it shows, top to bottom, and its insertion point.
