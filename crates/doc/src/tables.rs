@@ -983,7 +983,12 @@ impl Drawing {
     /// saved view as AutoCAD does. `None` when the view is unrotated or untiled.
     pub fn active_model_view_twist(&self) -> Option<(f64, Vec2)> {
         let tile = self.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first())?;
-        (tile.twist != 0.0 && tile.twist.is_finite() && tile.center.is_finite()).then_some((tile.twist, tile.center))
+        if !tile.twist.is_finite() || !tile.center.is_finite() {
+            return None;
+        }
+        // Reduced modulo a full turn: 2*pi (or 1e-15) is no twist, not a twist path.
+        let t = tile.twist.rem_euclid(std::f64::consts::TAU);
+        (t > 1e-9 && (std::f64::consts::TAU - t) > 1e-9).then_some((t, tile.center))
     }
 }
 

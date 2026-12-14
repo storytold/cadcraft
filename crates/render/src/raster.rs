@@ -59,6 +59,10 @@ pub struct RasterOptions {
     pub background: Rgb,
     /// Line width in pixels for zero-lineweight lines.
     pub hairline: f32,
+    /// Scale for point marks (1.5px squares at scale 1): a supersampled plot
+    /// passes its factor here so marks keep their final size after downscale,
+    /// independent of any caller's hairline width.
+    pub point_scale: f32,
     /// Pixels per mm for lineweights (0 = ignore lineweights).
     pub px_per_mm: f32,
     pub antialias: bool,
@@ -71,7 +75,7 @@ impl RasterOptions {
 
 impl Default for RasterOptions {
     fn default() -> Self {
-        RasterOptions { background: Self::DARK_BACKGROUND, hairline: 1.0, px_per_mm: 0.0, antialias: true }
+        RasterOptions { background: Self::DARK_BACKGROUND, hairline: 1.0, point_scale: 1.0, px_per_mm: 0.0, antialias: true }
     }
 }
 
@@ -145,10 +149,10 @@ pub fn render(list: &DisplayList, view: &View, o: &RasterOptions) -> Option<Pixm
             Kind::Point => {
                 if let Some(q) = pts.first() {
                     let (x, y) = view.to_screen(*q);
-                    // A device-pixel mark: it scales with the hairline width (the plot
-                    // supersamples at hairline 2, and the mark must survive the downscale
-                    // at its intended 1.5 final pixels).
-                    let s = f64::from(o.hairline.max(1.0));
+                    // A device-pixel mark: it scales with point_scale (a supersampled
+                    // plot passes its factor, and the mark survives the downscale at
+                    // its intended 1.5 final pixels).
+                    let s = f64::from(o.point_scale.max(1.0));
                     // Filled as a path: tiny-skia's anti-aliased `fill_rect` trips a debug
                     // assertion on rects under two pixels wide whose sides both fall mid-pixel.
                     if let Some(r) = tiny_skia::Rect::from_xywh(x - 0.5 * s as f32, y - 0.5 * s as f32, 1.5 * s as f32, 1.5 * s as f32) {
@@ -278,9 +282,10 @@ pub fn blank_outside_polygon(pm: &mut Pixmap, poly: &[Vec2]) {
         return;
     }
     let stride = pm.width() as usize * 4;
+    let mut xs: Vec<f64> = Vec::with_capacity(poly.len());
     for (r, line) in pm.data_mut().chunks_exact_mut(stride.max(4)).enumerate() {
         let y = r as f64 + 0.5;
-        let mut xs: Vec<f64> = Vec::with_capacity(poly.len());
+        xs.clear();
         for i in 0..poly.len() {
             let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
             if (a.y <= y) != (b.y <= y) && b.y != a.y {

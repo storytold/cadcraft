@@ -614,8 +614,13 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     // Relative point sizes follow the plotted window (else the extents).
     let view_height = window.map(|w| w.height()).unwrap_or(0.0);
     let list = cadcraft_render::build_plot(d, space, &cadcraft_render::Options { tolerance, view_height, ..ropts });
-    // With a view twist the fitted bounds are the rotated view's, not the window's.
-    let b = if twist.is_some() { list.bounds } else { window.unwrap_or(list.bounds) };
+    // With a view twist the fitted bounds are the rotated view's, not the window's —
+    // unless the caller gave an explicit window, which rotates with the view (as PNG).
+    let b = match (twist, window) {
+        (Some((t, c)), Some(w)) => Bounds2::from_points(w.corners().map(|p| c + (p - c).rotate(t))),
+        (_, Some(w)) => w,
+        _ => list.bounds,
+    };
     let s = plot_scale(&b, &sheet, fit, o.scale);
     // A layout plotted over a window is placed like model space: the window on the printable area.
     let placed = fit || window.is_some() || matches!(space, Space::Model);
@@ -1323,6 +1328,26 @@ mod saved_setup_tests {
         d.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page.plot_area = "layout".into();
         let m = map(&d, json!({}));
         assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::ZERO));
+    }
+
+    /// With a view twist and a window, the PDF fits the rotated window (as PNG
+    /// does), not the whole rotated drawing: the same options give the same sheet.
+    #[test]
+    fn a_twisted_window_plot_fits_the_rotated_window() {
+        let mut d = Drawing::new_metric();
+        for (a, b) in [((0.0, 0.0), (100.0, 100.0)), ((1000.0, 1000.0), (1001.0, 1001.0))] {
+            let line = EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) });
+            d.add(&Space::Model, Common::default(), line).unwrap();
+        }
+        d.vports.push(cadcraft_doc::VportConfig {
+            name: cadcraft_doc::VportConfig::ACTIVE.into(),
+            tiles: vec![cadcraft_doc::VportTile { twist: std::f64::consts::FRAC_PI_4, center: Vec2::ZERO, ..Default::default() }],
+        });
+        let o = json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [100, 100]]});
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &[]).unwrap();
+        // Rotated window bounds are 141.42 x 141.42; printable 277 x 190 mm.
+        let want = 190.0 / (100.0 * std::f64::consts::SQRT_2);
+        assert!((p.map.s / want - 1.0).abs() < 1e-9, "scale {} not {want}", p.map.s);
     }
 
     /// A window plot is clipped to the window placed on the sheet, not to the whole printable
