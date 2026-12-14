@@ -420,6 +420,15 @@ fn parse_worksheet_grid(xml: &str, shared: &[String]) -> Result<(BTreeMap<(usize
     Ok((st.grid, st.pending_recalc))
 }
 
+/// Return the ordered list of worksheet names from an `.xlsx` / `.xlsm` workbook.
+pub fn list_sheets(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let archive = ZipArchive::open(bytes)?;
+    let mut budget = 0usize;
+    let wb_xml = archive.read_entry_str("xl/workbook.xml", &mut budget)?;
+    let sheets = parse_workbook_sheets(&wb_xml)?;
+    Ok(sheets.into_iter().map(|(name, _)| name).collect())
+}
+
 /// Read an `.xlsx` / `.xlsm` workbook from `bytes`, returning string rows for `sheet` and `range`.
 pub fn read_xlsx(bytes: &[u8], sheet: Option<&str>, range: Option<&str>, max_rows: usize, max_cols: usize) -> Result<XlsxSheetData, String> {
     let explicit_range = match range.map(str::trim).filter(|s| !s.is_empty()) {

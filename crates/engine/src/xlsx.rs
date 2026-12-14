@@ -6,7 +6,7 @@ mod read;
 mod write;
 mod zip;
 
-pub use read::read_xlsx;
+pub use read::{list_sheets, read_xlsx};
 pub use write::{write_back_xlsx, write_xlsx};
 
 /// Maximum Excel row index (1-based: 1..=1_048_576).
@@ -332,6 +332,7 @@ mod tests {
         .unwrap();
         let bytes = zw.finish().unwrap();
 
+        assert_eq!(list_sheets(&bytes).unwrap(), vec!["Summary", "Parts"]);
         let p = read_xlsx(&bytes, Some("parts"), Some("A2:B2"), 2000, 200).unwrap();
         assert_eq!(p.sheet_name, "Parts");
         assert_eq!(p.rows, vec![vec!["Rich Bolt & Nut", "4"]]);
