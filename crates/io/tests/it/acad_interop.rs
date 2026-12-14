@@ -371,6 +371,25 @@ fn negative_dimlfac_text_midpoint_follows_the_dimension_space() {
     );
 }
 
+#[test]
+fn negative_dimlfac_on_a_later_layout_writes_paper_space_values() {
+    // Layouts after the first are written inside their *Paper_Space blocks, not in ENTITIES.
+    let on_layout = |layout: &str| {
+        let mut model = with_linear_factor(linear(0.0), -1000.0);
+        model.dim_styles.last_mut().expect("S25").text_just = 3;
+        let entity = model.model.iter().next().expect("the linear dimension");
+        let mut paper = Drawing::new_metric();
+        paper.dim_styles = model.dim_styles.clone();
+        paper.add(&Space::Paper(layout.into()), entity.common.clone(), entity.kind.clone()).unwrap();
+        (stored_measurement_dxf(&paper), text_midpoint_dxf(&paper), block_text_value(&paper))
+    };
+    let (first, later) = (on_layout("Layout1"), on_layout("Layout2"));
+    assert!((first.0 - 100_000.0).abs() < 1e-6 && (first.2 - first.0).abs() < 1e-6, "the first layout: {first:?}");
+    assert!((later.2 - later.0).abs() < 1e-6, "group 42 and the block text agree on a later layout: {later:?}");
+    assert!((later.0 - first.0).abs() < 1e-6, "group 42 as on the first layout: {later:?} vs {first:?}");
+    assert!((later.1.0 - first.1.0).abs() < 1e-9 && (later.1.1 - first.1.1).abs() < 1e-9, "group 11 as on the first layout: {later:?} vs {first:?}");
+}
+
 /// Group 11 (the text midpoint) in CADCraft's direct DXF output.
 fn text_midpoint_dxf(d: &Drawing) -> (f64, f64) {
     let t = tags(&write_dxf(d));

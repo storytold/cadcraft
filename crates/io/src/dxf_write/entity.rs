@@ -477,6 +477,9 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
     if let EntityKind::Dimension(dm) = &e.kind {
         w.s(0, "DIMENSION");
         common_x(w, e, owner, paper, "AcDbDimension", cx.assoc.get(&e.handle));
+        // What a negative DIMLFAC does follows the dimension's own space, as in its *D block;
+        // `paper` is false for the entities of later layouts, written inside their blocks.
+        let in_paper = d.space_of(e.handle).is_some_and(|s| s.is_paper());
         let bname = cx.dim_blocks.get(&e.handle).cloned().or_else(|| dm.block.clone()).unwrap_or_default();
         w.s(2, bname);
         w.p(10, dm.defpt);
@@ -490,7 +493,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         // Measured in the dimension's space, as its regenerated block is (a negative DIMLFAC
         // scales the text in paper space only).
         let font = cadcraft_render::DimText { width_factor: 1.0, ..Default::default() };
-        let g = cadcraft_render::dimension_geometry_in(at, &style, d.header.f64("DIMSCALE", 1.0), &font, paper);
+        let g = cadcraft_render::dimension_geometry_in(at, &style, d.header.f64("DIMSCALE", 1.0), &font, in_paper);
         // The text midpoint: where the user put it, or, for a dimension unchanged since it was
         // read (its block written as read), where the file had it, which is where that block
         // draws the text; otherwise where the regenerated block puts it.
@@ -521,7 +524,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         // file that left it at 0 gets it computed.
         let measurement = match dm.kind {
             DimKind::Angular | DimKind::Angular3P => g.measurement,
-            _ => g.measurement * style.with_overrides(&dm.overrides).linear_factor_in(paper),
+            _ => g.measurement * style.with_overrides(&dm.overrides).linear_factor_in(in_paper),
         };
         w.f(42, if as_read && dm.measurement != 0.0 && dm.measurement.is_finite() { dm.measurement } else { measurement });
         if !dm.text.is_empty() {
