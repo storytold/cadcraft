@@ -334,7 +334,6 @@ fn dimassoc(s: &Session) -> Option<i64> {
 fn as_bool(v: &Value) -> Option<bool> {
     v.as_bool().or_else(|| v.as_i64().map(|i| i != 0)).or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()).map(|i| i != 0))
 }
-/// QPMODE is -1/0 (off), 1 or 2 (on) in AutoCAD; booleans work too.
 /// A DIMLAYER value as the setting keeps it: exactly "" or "." is the current layer, anything else
 /// must be a valid layer name and is kept as typed, as LAYER keeps the names it makes.
 fn dim_layer_name(text: &str) -> Option<String> {
@@ -344,6 +343,7 @@ fn dim_layer_name(text: &str) -> Option<String> {
     crate::cmd::valid_layer_name(text).then(|| text.to_string())
 }
 
+/// QPMODE is -1/0 (off), 1 or 2 (on) in AutoCAD; booleans work too.
 fn as_i(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_bool().map(i64::from)).or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
 }

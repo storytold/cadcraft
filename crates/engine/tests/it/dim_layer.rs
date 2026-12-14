@@ -99,6 +99,25 @@ fn a_dimension_made_on_the_dimlayer_can_be_undone() {
 }
 
 #[test]
+fn undo_takes_away_the_layer_the_dimension_made() {
+    let mut s = session_with_layers();
+    set(&mut s, "DIMLAYER", json!("NUOVO"));
+    s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 5] })).unwrap();
+    assert!(s.doc().unwrap().layer("NUOVO").is_some());
+    s.execute("undo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().layer("NUOVO").is_none(), "the layer made with the dimension goes with it");
+}
+
+#[test]
+fn a_dimlayer_that_differs_only_in_case_uses_the_existing_layers_spelling() {
+    let mut s = session_with_layers();
+    set(&mut s, "DIMLAYER", json!("quote"));
+    let r = s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 5] })).unwrap();
+    assert_eq!(layer_of(&s, &r), "QUOTE", "the layer table's spelling, not the typed one");
+    assert!(s.doc().unwrap().layers.iter().filter(|l| l.name.eq_ignore_ascii_case("quote")).count() == 1);
+}
+
+#[test]
 fn a_bad_dimlayer_is_refused_and_changes_nothing() {
     let mut s = session_with_layers();
     set(&mut s, "DIMLAYER", json!("QUOTE"));
