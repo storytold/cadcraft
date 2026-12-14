@@ -348,8 +348,9 @@ mod hit_geom_cache {
     static GENERATION: AtomicU64 = AtomicU64::new(0);
 
     thread_local! {
-        /// The drawing (address), frozen layers (address, length) and generation of the open [`scope`].
-        static CURRENT: Cell<Option<(usize, usize, usize, u64)>> = const { Cell::new(None) };
+        /// The drawing (address), frozen layers (address, length) of the open [`scope`], and the
+        /// generation once a lookup in it has checked the context.
+        static CURRENT: Cell<Option<(usize, usize, usize, Option<u64>)>> = const { Cell::new(None) };
     }
 
     fn lock() -> std::sync::MutexGuard<'static, Option<Cache>> {
@@ -370,16 +371,17 @@ mod hit_geom_cache {
         generation
     }
 
-    /// While this lives, lookups for `d` through `frozen` skip comparing the context: `d` is
-    /// borrowed for as long, so it cannot change.
+    /// While this lives, lookups for `d` through `frozen` compare the context only once, at the
+    /// first of them: `d` is borrowed for as long, so it cannot change. Opening a scope costs
+    /// nothing, so a pick that finds no slow-to-draw candidate never compares the context (on a
+    /// drawing with thousands of blocks that comparison is most of a pick).
     pub(super) struct Scope<'a> {
-        previous: Option<(usize, usize, usize, u64)>,
+        previous: Option<(usize, usize, usize, Option<u64>)>,
         _drawing: PhantomData<&'a Drawing>,
     }
 
     pub(super) fn scope<'a>(d: &'a Drawing, frozen: &'a [String]) -> Scope<'a> {
-        let generation = generation_for(d, frozen);
-        let current = (std::ptr::from_ref(d) as usize, frozen.as_ptr() as usize, frozen.len(), generation);
+        let current = (std::ptr::from_ref(d) as usize, frozen.as_ptr() as usize, frozen.len(), None);
         Scope { previous: CURRENT.replace(Some(current)), _drawing: PhantomData }
     }
 
@@ -393,7 +395,12 @@ mod hit_geom_cache {
     pub(super) fn get(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], build: impl FnOnce() -> Hit) -> Arc<Hit> {
         let here = (std::ptr::from_ref(d) as usize, frozen.as_ptr() as usize, frozen.len());
         let generation = match CURRENT.get() {
-            Some((d_at, f_at, f_len, generation)) if (d_at, f_at, f_len) == here => generation,
+            Some((d_at, f_at, f_len, Some(generation))) if (d_at, f_at, f_len) == here => generation,
+            Some((d_at, f_at, f_len, None)) if (d_at, f_at, f_len) == here => {
+                let generation = generation_for(d, frozen);
+                CURRENT.set(Some((d_at, f_at, f_len, Some(generation))));
+                generation
+            }
             _ => generation_for(d, frozen),
         };
         let key = (e.handle, tol.to_bits());
