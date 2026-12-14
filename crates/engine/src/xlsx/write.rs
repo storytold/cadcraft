@@ -155,6 +155,14 @@ pub fn write_back_xlsx(existing_bytes: Option<&[u8]>, sheet: Option<&str>, range
         Some(r) => Some(parse_a1_range(r)?),
         None => None,
     };
+    if let Some(rng) = parsed_range {
+        let cap_rows = rng.end_row.saturating_sub(rng.start_row).saturating_add(1);
+        let cap_cols = rng.end_col.saturating_sub(rng.start_col).saturating_add(1);
+        let max_row_cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+        if rows.len() > cap_rows || max_row_cols > cap_cols {
+            return Err(format!("table data ({}x{max_row_cols}) exceeds linked range ({cap_rows}x{cap_cols})", rows.len()));
+        }
+    }
     let origin = parsed_range.map(|r| (r.start_row, r.start_col)).unwrap_or((0, 0));
     let Some(bytes) = existing_bytes else {
         let mut grid = BTreeMap::new();

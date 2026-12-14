@@ -23,20 +23,40 @@ pub enum XlsxCell {
     Bool(bool),
 }
 
+/// Parse `trimmed` as an `f64` only when IEEE-754 float representation preserves exact meaning
+/// (rejecting leading-zero identifier codes and integers outside exact 53-bit integer range).
+pub(crate) fn parse_exact_f64(trimmed: &str) -> Option<f64> {
+    let has_leading_zero_code =
+        (trimmed.len() > 1 && trimmed.starts_with('0') && !trimmed.starts_with("0.") && !trimmed.starts_with("0e") && !trimmed.starts_with("0E"))
+            || (trimmed.len() > 2
+                && trimmed.starts_with("-0")
+                && !trimmed.starts_with("-0.")
+                && !trimmed.starts_with("-0e")
+                && !trimmed.starts_with("-0E"));
+    if has_leading_zero_code {
+        return None;
+    }
+    let unsigned = trimmed.strip_prefix('-').or_else(|| trimmed.strip_prefix('+')).unwrap_or(trimmed);
+    if !unsigned.is_empty() && unsigned.bytes().all(|b| b.is_ascii_digit()) {
+        let n = trimmed.parse::<i128>().ok()?;
+        let v = n as f64;
+        if !v.is_finite() || n.unsigned_abs() > (1u128 << 53) || (v as i128) != n {
+            return None;
+        }
+        return Some(v);
+    }
+    trimmed.parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
 impl XlsxCell {
     /// Classify a CAD table cell's display text as an Excel value while preserving leading-zero
-    /// identifiers (e.g. `"0042"`) as text.
+    /// identifiers (e.g. `"0042"`) and >53-bit integer IDs as text.
     pub fn from_table_text(text: &str) -> Self {
         let trimmed = text.trim();
         if trimmed.is_empty() {
             return XlsxCell::Empty;
         }
-        let has_leading_zero_code = (trimmed.len() > 1 && trimmed.starts_with('0') && !trimmed.starts_with("0."))
-            || (trimmed.len() > 2 && trimmed.starts_with("-0") && !trimmed.starts_with("-0."));
-        if !has_leading_zero_code
-            && let Ok(v) = trimmed.parse::<f64>()
-            && v.is_finite()
-        {
+        if let Some(v) = parse_exact_f64(trimmed) {
             return XlsxCell::Number(v);
         }
         XlsxCell::Text(text.to_string())
@@ -75,6 +95,7 @@ pub struct CellRange {
 pub struct XlsxSheetData {
     pub sheet_name: String,
     pub rows: Vec<Vec<String>>,
+    pub truncated: bool,
 }
 
 /// Parse an Excel A1 cell reference (optional `$` anchors) into 0-based `(row, col)`.
@@ -295,8 +316,25 @@ mod tests {
 
         let huge = vec![b'A'; 17 << 20];
         let mut bomb = ZipWriter::new();
-        bomb.add_entry("xl/workbook.xml", &huge).unwrap();
+        bomb.add_entry_unchecked("xl/workbook.xml", &huge).unwrap();
         let bomb_bytes = bomb.finish().unwrap();
         assert!(read_xlsx(&bomb_bytes, None, None, 100, 100).is_err());
+
+        let mut bounded = ZipWriter::new();
+        assert!(bounded.add_entry("xl/worksheets/sheet1.xml", &huge).is_err());
+    }
+
+    #[test]
+    fn preserves_leading_zero_and_large_integer_identifiers() {
+        assert_eq!(XlsxCell::from_table_text("00123"), XlsxCell::Text("00123".into()));
+        assert_eq!(XlsxCell::from_table_text("9007199254740993"), XlsxCell::Text("9007199254740993".into()));
+        assert_eq!(XlsxCell::from_table_text("-5.25"), XlsxCell::Number(-5.25));
+    }
+
+    #[test]
+    fn write_back_rejects_range_overflow() {
+        let rows = vec![vec![XlsxCell::Text("A".into()), XlsxCell::Text("B".into())], vec![XlsxCell::Text("C".into()), XlsxCell::Text("D".into())]];
+        assert!(write_back_xlsx(None, None, Some("A1:A2"), &rows).is_err());
+        assert!(write_back_xlsx(None, None, Some("A1:B1"), &rows).is_err());
     }
 }

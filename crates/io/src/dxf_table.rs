@@ -208,34 +208,51 @@ pub(crate) fn table_xdata(t: &Table) -> Vec<String> {
     std::iter::once(TABLEX.to_string()).chain(chunks(&json)).collect()
 }
 
-/// Sanitize an untrusted `DataExtractionSpec` loaded from DXF xdata.
-fn sanitize_extraction(mut spec: DataExtractionSpec) -> DataExtractionSpec {
-    let cap_str = |s: String| s.chars().take(512).collect::<String>();
-    let cap_opt = |o: Option<String>| o.map(cap_str).filter(|s| !s.trim().is_empty());
-    spec.blocks = cap_opt(spec.blocks);
-    spec.tags = cap_opt(spec.tags);
-    spec.types = cap_opt(spec.types);
-    spec.layers = cap_opt(spec.layers);
-    spec.title = spec.title.map(cap_str);
-    spec.properties = spec.properties.into_iter().take(200).map(cap_str).collect();
-    spec.group_by = spec.group_by.into_iter().take(200).map(cap_str).collect();
-    spec.filters.truncate(200);
-    for f in &mut spec.filters {
-        f.property = cap_str(std::mem::take(&mut f.property));
-        f.op = cap_str(std::mem::take(&mut f.op));
-        f.value = cap_str(std::mem::take(&mut f.value));
+/// Validate and normalize an untrusted `DataExtractionSpec` loaded from DXF xdata; returns `None`
+/// if any field exceeds bounds so partial/truncated predicates are never silently applied.
+fn sanitize_extraction(mut spec: DataExtractionSpec) -> Option<DataExtractionSpec> {
+    let check_str = |s: &str| s.chars().count() <= 512;
+    let check_opt = |o: Option<String>| -> Result<Option<String>, ()> {
+        let Some(s) = o else { return Ok(None) };
+        let trimmed = s.trim();
+        if trimmed.is_empty() {
+            return Ok(None);
+        }
+        if !check_str(trimmed) {
+            return Err(());
+        }
+        Ok(Some(s))
+    };
+    spec.blocks = check_opt(spec.blocks).ok()?;
+    spec.tags = check_opt(spec.tags).ok()?;
+    spec.types = check_opt(spec.types).ok()?;
+    spec.layers = check_opt(spec.layers).ok()?;
+    spec.title = match spec.title {
+        Some(t) if !check_str(&t) => return None,
+        other => other,
+    };
+    if spec.properties.len() > 200 || spec.properties.iter().any(|s| !check_str(s)) {
+        return None;
     }
-    spec.aggregates.truncate(200);
+    if spec.group_by.len() > 200 || spec.group_by.iter().any(|s| !check_str(s)) {
+        return None;
+    }
+    if spec.filters.len() > 200 || spec.filters.iter().any(|f| !check_str(&f.property) || !check_str(&f.op) || !check_str(&f.value)) {
+        return None;
+    }
+    if spec.aggregates.len() > 200 {
+        return None;
+    }
     for a in &mut spec.aggregates {
-        a.column = cap_str(std::mem::take(&mut a.column));
-        a.op = cap_str(std::mem::take(&mut a.op));
-        a.alias = a.alias.take().map(cap_str).filter(|s| !s.trim().is_empty());
+        if !check_str(&a.column) || !check_str(&a.op) {
+            return None;
+        }
+        a.alias = check_opt(a.alias.take()).ok()?;
     }
-    spec.sort_by.truncate(200);
-    for s in &mut spec.sort_by {
-        s.column = cap_str(std::mem::take(&mut s.column));
+    if spec.sort_by.len() > 200 || spec.sort_by.iter().any(|s| !check_str(&s.column)) {
+        return None;
     }
-    spec
+    Some(spec)
 }
 
 /// Apply a table's extra data from its xdata.
@@ -254,11 +271,11 @@ pub(crate) fn read_table_xdata(tags: &[Tag], t: &mut Table) {
         b.offsets.truncate(MAX_TABLE_PARTS);
         b
     });
-    t.data_link = x.link.filter(|l| l.path.len() <= 4096 && (!l.path.trim().is_empty() || l.extraction.is_some())).map(|mut l| {
+    t.data_link = x.link.filter(|l| l.path.len() <= 4096 && (!l.path.trim().is_empty() || l.extraction.is_some())).and_then(|mut l| {
         l.sheet = l.sheet.map(|s| s.chars().take(255).collect::<String>()).filter(|s| !s.trim().is_empty());
         l.range = l.range.map(|r| r.chars().take(255).collect::<String>()).filter(|r| !r.trim().is_empty());
-        l.extraction = l.extraction.map(sanitize_extraction);
-        l
+        l.extraction = l.extraction.and_then(sanitize_extraction);
+        (!l.path.trim().is_empty() || l.extraction.is_some()).then_some(l)
     });
 }
 
@@ -272,5 +289,14 @@ mod tests {
         let c = chunks(&s);
         assert!(c.iter().all(|x| x.len() <= 250));
         assert_eq!(c.concat(), s);
+    }
+
+    #[test]
+    fn overlong_extraction_xdata_is_rejected_without_truncation() {
+        let bad = DataExtractionSpec { blocks: Some("A".repeat(513)), ..Default::default() };
+        assert!(sanitize_extraction(bad).is_none());
+
+        let good = DataExtractionSpec { blocks: Some("VALVE".into()), ..Default::default() };
+        assert!(sanitize_extraction(good).is_some());
     }
 }

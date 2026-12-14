@@ -481,13 +481,30 @@ impl Interactive for TableEditM {
 
 // ---------------------------------------------------------------- TABLEEXPORT
 
+/// Neutralize spreadsheet formula triggers (`=`, `+`, `-`, `@`, `\t`, `\r`) in literal CSV text
+/// cells that are not stored formulas and do not parse as finite numbers.
+pub(crate) fn csv_safe_text(text: &str, is_formula: bool) -> std::borrow::Cow<'_, str> {
+    let trigger = matches!(text.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r'));
+    if !is_formula && trigger && !text.trim().parse::<f64>().is_ok_and(f64::is_finite) {
+        std::borrow::Cow::Owned(format!("'{text}"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
+    }
+}
+
+/// `text` as a safe CSV field, neutralizing non-numeric literal formula prefixes when `!is_formula`.
+pub(crate) fn csv_safe_field(text: &str, sep: char, is_formula: bool) -> String {
+    let safe = csv_safe_text(text, is_formula);
+    if safe.contains(sep) || safe.contains('"') || safe.contains('\n') || safe.contains('\r') {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe.into_owned()
+    }
+}
+
 /// `text` as a CSV field: quoted when it holds the separator, a quote or a line break.
 pub(super) fn csv_field(text: &str, sep: char) -> String {
-    if text.contains(sep) || text.contains('"') || text.contains('\n') || text.contains('\r') {
-        format!("\"{}\"", text.replace('"', "\"\""))
-    } else {
-        text.to_string()
-    }
+    csv_safe_field(text, sep, false)
 }
 
 /// The table's cell values as CSV (cells covered by a merge are empty).
@@ -500,8 +517,14 @@ pub(crate) fn table_csv(t: &Table, sep: char) -> String {
         let line: Vec<String> = (0..cols)
             .map(|c| {
                 let covered = cov.get(r).and_then(|v| v.get(c)).copied().unwrap_or(false);
-                let text = if covered { "" } else { t.cells.get(r).and_then(|row| row.get(c)).map(|x| x.text.as_str()).unwrap_or("") };
-                csv_field(text, sep)
+                if covered {
+                    csv_safe_field("", sep, false)
+                } else {
+                    let cell = t.cells.get(r).and_then(|row| row.get(c));
+                    let text = cell.map(|x| x.text.as_str()).unwrap_or("");
+                    let is_formula = cell.is_some_and(|x| x.formula.is_some());
+                    csv_safe_field(text, sep, is_formula)
+                }
             })
             .collect();
         out.push_str(&line.join(&sep.to_string()));

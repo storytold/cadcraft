@@ -169,22 +169,25 @@ impl Interactive for BreakM {
 
 // ---------------------------------------------------------------- data links
 
-/// Parse CSV text (quotes with doubled quotes inside, CRLF or LF), bounded to the table limits.
-pub(crate) fn parse_csv(text: &str, sep: char) -> Vec<Vec<String>> {
+/// Parse CSV text and report whether rows/columns were truncated at `MAX_ROWS` / `MAX_COLS`.
+pub(crate) fn parse_csv_checked(text: &str, sep: char) -> (Vec<Vec<String>>, bool) {
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut row: Vec<String> = Vec::new();
     let mut field = String::new();
     let mut quoted = false;
+    let mut truncated = false;
     let mut chars = text.chars().peekable();
-    let push_field = |row: &mut Vec<String>, field: &mut String| {
+    let push_field = |row: &mut Vec<String>, field: &mut String, truncated: &mut bool| {
         if row.len() < MAX_COLS {
             row.push(std::mem::take(field));
         } else {
             field.clear();
+            *truncated = true;
         }
     };
     while let Some(c) = chars.next() {
         if rows.len() >= MAX_ROWS {
+            truncated = true;
             break;
         }
         if quoted {
@@ -201,22 +204,31 @@ pub(crate) fn parse_csv(text: &str, sep: char) -> Vec<Vec<String>> {
         } else if c == '"' && field.is_empty() {
             quoted = true;
         } else if c == sep {
-            push_field(&mut row, &mut field);
+            push_field(&mut row, &mut field, &mut truncated);
         } else if c == '\n' || c == '\r' {
             if c == '\r' && chars.peek() == Some(&'\n') {
                 chars.next();
             }
-            push_field(&mut row, &mut field);
+            push_field(&mut row, &mut field, &mut truncated);
             rows.push(std::mem::take(&mut row));
         } else {
             field.push(c);
         }
     }
-    if (!field.is_empty() || !row.is_empty()) && rows.len() < MAX_ROWS {
-        push_field(&mut row, &mut field);
-        rows.push(row);
+    if !field.is_empty() || !row.is_empty() {
+        if rows.len() < MAX_ROWS {
+            push_field(&mut row, &mut field, &mut truncated);
+            rows.push(row);
+        } else {
+            truncated = true;
+        }
     }
-    rows
+    (rows, truncated)
+}
+
+/// Parse CSV text (quotes with doubled quotes inside, CRLF or LF), bounded to the table limits.
+pub(crate) fn parse_csv(text: &str, sep: char) -> Vec<Vec<String>> {
+    parse_csv_checked(text, sep).0
 }
 
 /// The separator of a linked file: tab for .txt/.tsv, else `;` when the first line has semicolons
@@ -271,12 +283,12 @@ fn remember_link(st: &mut DocState, real: std::path::PathBuf) {
     links.insert(real, latest);
 }
 
-fn is_xlsx_or_xlsm(path: &str) -> bool {
-    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx") || e.eq_ignore_ascii_case("xlsm"))
+fn is_xlsx_or_xlsm(path: impl AsRef<std::path::Path>) -> bool {
+    path.as_ref().extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx") || e.eq_ignore_ascii_case("xlsm"))
 }
 
-fn is_xlsm(path: &str) -> bool {
-    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsm"))
+fn is_xlsm(path: impl AsRef<std::path::Path>) -> bool {
+    path.as_ref().extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsm"))
 }
 
 fn decode_utf8_bom(bytes: &[u8]) -> String {
@@ -358,7 +370,7 @@ fn update(s: &mut Session, h: Handle, folder: Option<&std::path::Path>, chosen: 
     if chosen && let Ok(real) = std::fs::canonicalize(&file) {
         remember_link(s.state_mut()?, real);
     }
-    let data = if is_xlsx_or_xlsm(&link.path) {
+    let data = if is_xlsx_or_xlsm(&file) || is_xlsx_or_xlsm(&link.path) {
         crate::xlsx::read_xlsx(&bytes, link.sheet.as_deref(), link.range.as_deref(), MAX_ROWS, MAX_COLS)
             .map(|sheet| sheet.rows)
             .map_err(|e| bad(id, format!("{}: {e}", link.path)))?
@@ -416,14 +428,22 @@ fn write_back(s: &mut Session, h: Handle, folder: Option<&std::path::Path>) -> R
         if link.extraction.is_some() || link.path.trim().is_empty() {
             return Err(bad(id, "live extraction tables cannot be written back to a data link file; use TABLEEXPORT instead"));
         }
-        if is_xlsm(&link.path) {
+        let file = link_file(id, &link.path, s.state()?, folder, false)?;
+        if is_xlsm(&file) || is_xlsm(&link.path) {
             return Err(bad(id, "write-back to macro-enabled .xlsm files is not supported; link or export an .xlsx file instead"));
         }
-        let file = link_file(id, &link.path, s.state()?, folder, false)?;
         crate::file_access::check_write(&file).map_err(|e| bad(id, e))?;
         let existing = read_link_bytes(id, &file)?;
         let rows = table_write_rows(&table, link.start_row);
-        if is_xlsx_or_xlsm(&link.path) {
+        if is_xlsx_or_xlsm(&file) || is_xlsx_or_xlsm(&link.path) {
+            let existing_sheet = crate::xlsx::read_xlsx(&existing, link.sheet.as_deref(), link.range.as_deref(), MAX_ROWS, MAX_COLS)
+                .map_err(|e| bad(id, format!("{}: {e}", link.path)))?;
+            if link.range.as_deref().is_none_or(|r| r.trim().is_empty()) && existing_sheet.truncated {
+                return Err(bad(
+                    id,
+                    format!("{}: linked worksheet exceeds {MAX_ROWS}x{MAX_COLS}; specify a target range before writing back", link.path),
+                ));
+            }
             let xlsx_rows: Vec<Vec<crate::xlsx::XlsxCell>> =
                 rows.iter().map(|r| r.iter().map(|t| crate::xlsx::XlsxCell::from_table_text(t)).collect()).collect();
             let updated = crate::xlsx::write_back_xlsx(Some(&existing), link.sheet.as_deref(), link.range.as_deref(), &xlsx_rows)
@@ -432,6 +452,13 @@ fn write_back(s: &mut Session, h: Handle, folder: Option<&std::path::Path>) -> R
         } else {
             let text_existing = decode_utf8_bom(&existing);
             let sep = separator(&link.path, &text_existing);
+            let (_, truncated) = parse_csv_checked(&text_existing, sep);
+            if truncated {
+                return Err(bad(
+                    id,
+                    format!("{}: linked file exceeds {MAX_ROWS} rows or {MAX_COLS} columns; refusing write-back to avoid data loss", link.path),
+                ));
+            }
             let sep_str = sep.to_string();
             let mut out = String::new();
             for row in &rows {
@@ -594,5 +621,14 @@ mod tests {
         let text = text.expect("read link");
         let rows = parse_csv(&text, separator("bom.csv", &text));
         assert_eq!(rows, vec![vec!["Item, name", "Qty"], vec!["Bolt", "4"]]);
+    }
+
+    #[test]
+    fn parse_csv_checked_reports_truncation_and_csv_safe_text_preserves_formulas() {
+        let wide = ",".repeat(MAX_COLS + 5);
+        assert!(parse_csv_checked(&wide, ',').1);
+        assert_eq!(super::super::cells::csv_safe_field("=cmd|x", ',', false), "'=cmd|x");
+        assert_eq!(super::super::cells::csv_safe_field("=SUM(A1:A2)", ',', true), "=SUM(A1:A2)");
+        assert_eq!(super::super::cells::csv_safe_field("-42.5", ',', false), "-42.5");
     }
 }

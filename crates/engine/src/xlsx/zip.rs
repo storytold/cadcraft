@@ -10,7 +10,7 @@ const MAX_ZIP_ENTRIES: usize = 512;
 /// Largest single decompressed entry accepted (16 MiB).
 const MAX_ENTRY_UNCOMPRESSED: usize = 16 << 20;
 /// Largest cumulative decompressed payload across a workbook read (32 MiB).
-const MAX_TOTAL_UNCOMPRESSED: usize = 32 << 20;
+pub(super) const MAX_TOTAL_UNCOMPRESSED: usize = 32 << 20;
 
 const SIG_LOCAL: u32 = 0x0403_4b50;
 const SIG_CENTRAL: u32 = 0x0201_4b50;
@@ -246,6 +246,7 @@ fn parse_central_directory(bytes: &[u8], cd_off: usize, cd_end: usize, count: us
 pub(super) struct ZipWriter {
     buf: Vec<u8>,
     records: Vec<ZipEntryInfo>,
+    total_uncompressed: usize,
 }
 
 impl ZipWriter {
@@ -255,6 +256,21 @@ impl ZipWriter {
 
     /// Add an entry, deflating it when compression reduces size.
     pub(super) fn add_entry(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
+        if data.len() > MAX_ENTRY_UNCOMPRESSED {
+            return Err(format!("ZIP entry {name} exceeds {MAX_ENTRY_UNCOMPRESSED} bytes"));
+        }
+        if self.total_uncompressed.saturating_add(data.len()) > MAX_TOTAL_UNCOMPRESSED {
+            return Err(format!("ZIP total uncompressed size exceeds {MAX_TOTAL_UNCOMPRESSED} bytes"));
+        }
+        self.add_entry_inner(name, data)
+    }
+
+    #[cfg(test)]
+    pub(super) fn add_entry_unchecked(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
+        self.add_entry_inner(name, data)
+    }
+
+    fn add_entry_inner(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
         let crc = crc32(data);
         let uncomp = u32::try_from(data.len()).map_err(|_| "entry too large for ZIP".to_string())?;
         let deflated = miniz_oxide::deflate::compress_to_vec(data, 6);
@@ -274,6 +290,7 @@ impl ZipWriter {
         let name_len = u16::try_from(name_bytes.len()).map_err(|_| "ZIP entry name too long".to_string())?;
         let comp_len = u32::try_from(compressed.len()).map_err(|_| "ZIP entry too large".to_string())?;
         let local_offset = u32::try_from(self.buf.len()).map_err(|_| "ZIP archive too large".to_string())?;
+        self.total_uncompressed = self.total_uncompressed.saturating_add(uncompressed_size as usize);
 
         let _ = self.buf.write_all(&SIG_LOCAL.to_le_bytes());
         let _ = self.buf.write_all(&20u16.to_le_bytes());

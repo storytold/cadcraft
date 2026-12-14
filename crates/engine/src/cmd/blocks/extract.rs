@@ -46,9 +46,9 @@ pub(in crate::cmd::blocks) fn eattext_spec() -> CommandSpec {
     CommandSpec::new("eattext", "Data Extraction...", run).params(PARAMS).interactive(|_| Ok(Box::new(ExtractM::default())))
 }
 
-/// `text` as a CSV field: quoted when it holds a separator, quote or line break.
+/// `text` as a CSV field: neutralizes non-numeric literal formula prefixes and quotes when needed.
 fn csv_field(text: &str, sep: char) -> String {
-    if text.contains([sep, '"', '\n', '\r']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text.to_string() }
+    crate::cmd::table::csv_safe_field(text, sep, false)
 }
 
 /// The rows as CSV (or tab-separated with `sep` '\t'), header first.
@@ -271,6 +271,14 @@ fn parse_sort_param(p: &Value) -> Result<Option<Vec<ExtractionSort>>> {
     Ok(Some(out))
 }
 
+fn capped_selector(p: &Value, key: &str) -> Result<Option<String>> {
+    let Some(v) = str_param(p, key).map(str::trim).filter(|s| !s.is_empty()) else { return Ok(None) };
+    if v.chars().count() > 512 {
+        return Err(bad("dataextraction", format!("`{key}` exceeds 512 characters")));
+    }
+    Ok(Some(v.to_string()))
+}
+
 /// Build an effective [`DataExtractionSpec`] by loading an optional `.dxe` template and merging
 /// explicit JSON overrides.
 fn build_spec(p: &Value) -> Result<DataExtractionSpec> {
@@ -278,17 +286,17 @@ fn build_spec(p: &Value) -> Result<DataExtractionSpec> {
         Some(path) => template::load_template(path)?,
         None => DataExtractionSpec::default(),
     };
-    if let Some(v) = str_param(p, "blocks").map(str::trim).filter(|s| !s.is_empty()) {
-        spec.blocks = Some(v.to_string());
+    if let Some(v) = capped_selector(p, "blocks")? {
+        spec.blocks = Some(v);
     }
-    if let Some(v) = str_param(p, "tags").map(str::trim).filter(|s| !s.is_empty()) {
-        spec.tags = Some(v.to_string());
+    if let Some(v) = capped_selector(p, "tags")? {
+        spec.tags = Some(v);
     }
-    if let Some(v) = str_param(p, "types").map(str::trim).filter(|s| !s.is_empty()) {
-        spec.types = Some(v.to_string());
+    if let Some(v) = capped_selector(p, "types")? {
+        spec.types = Some(v);
     }
-    if let Some(v) = str_param(p, "layers").map(str::trim).filter(|s| !s.is_empty()) {
-        spec.layers = Some(v.to_string());
+    if let Some(v) = capped_selector(p, "layers")? {
+        spec.layers = Some(v);
     }
     if let Some(v) = p.get("nested").and_then(Value::as_bool) {
         spec.nested = v;
@@ -314,8 +322,8 @@ fn build_spec(p: &Value) -> Result<DataExtractionSpec> {
     if let Some(v) = p.get("totalsRow").and_then(Value::as_bool) {
         spec.totals_row = v;
     }
-    if let Some(v) = str_param(p, "title").map(str::trim).filter(|s| !s.is_empty()) {
-        spec.title = Some(v.to_string());
+    if let Some(v) = capped_selector(p, "title")? {
+        spec.title = Some(v);
     }
     Ok(spec)
 }
@@ -337,6 +345,9 @@ fn extract(s: &mut Session, p: &Value, spec: &DataExtractionSpec, out: OutputOpt
         return Err(bad("dataextraction", "`link: true` requires `at` to insert a table"));
     }
     let handles = if p.get("handles").is_some() || p.get("handle").is_some() { Some(targets(s, p)?) } else { None };
+    if out.live_link && handles.is_some() {
+        return Err(bad("dataextraction", "`link: true` is only supported for full-drawing extractions, not explicit `handles` selections"));
+    }
     let res = execute_query(s.doc()?, handles.as_deref(), None, spec)?;
 
     if out.at.is_some() && (res.rows.len().saturating_add(2) > MAX_TABLE_ROWS || res.columns.len() > MAX_TABLE_COLS) {
@@ -530,6 +541,11 @@ mod tests {
         assert_eq!(csv_field("a,b", ','), "\"a,b\"");
         assert_eq!(csv_field("say \"hi\"", ','), "\"say \"\"hi\"\"\"");
         assert_eq!(csv_field("a,b", '\t'), "a,b");
+        assert_eq!(csv_field("=1+1", ','), "'=1+1");
+        assert_eq!(csv_field("-1+1", ','), "'-1+1");
+        assert_eq!(csv_field("-5.5", ','), "-5.5");
+        assert_eq!(csv_field("\tcmd", ','), "'\tcmd");
+        assert_eq!(csv_field("\tcmd", '\t'), "\"'\tcmd\"");
         assert_eq!(Cell::Num(-0.00001).text(), "0");
         assert_eq!(Cell::Num(2.5).text(), "2.5");
     }

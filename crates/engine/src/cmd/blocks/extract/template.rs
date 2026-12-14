@@ -53,6 +53,9 @@ pub(super) fn save_template(path: &str, spec: &DataExtractionSpec) -> Result<()>
         crate::file_access::check_write(p).map_err(|e| bad(id, e))?;
         let tpl = DxeTemplate { version: DXE_VERSION, spec: spec.clone() };
         let json = serde_json::to_vec_pretty(&tpl).map_err(|e| bad(id, format!("{path}: {e}")))?;
+        if json.len() > MAX_TEMPLATE_BYTES {
+            return Err(bad(id, format!("{path}: template exceeds {MAX_TEMPLATE_BYTES} bytes")));
+        }
         crate::atomic_write::write_atomic(p, &json).map_err(|e| bad(id, format!("{path}: {e}")))
     }
 }

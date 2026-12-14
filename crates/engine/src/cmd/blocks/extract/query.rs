@@ -31,6 +31,16 @@ pub(super) enum Cell {
 }
 
 impl Cell {
+    fn group_key(&self) -> GroupKey {
+        match self {
+            Cell::Count(n) => GroupKey::Count(*n),
+            Cell::Num(v) if v.is_finite() => GroupKey::Num(CanonicalF64::new(*v)),
+            Cell::Num(_) => GroupKey::Empty,
+            Cell::Text(s) if s.is_empty() => GroupKey::Empty,
+            Cell::Text(s) => GroupKey::Text(s.clone()),
+        }
+    }
+
     pub(super) fn json(&self) -> Value {
         match self {
             Cell::Count(n) => json!(n),
@@ -67,6 +77,64 @@ impl Cell {
             Cell::Num(_) => XlsxCell::Empty,
             Cell::Text(s) => XlsxCell::from_table_text(s),
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct CanonicalF64(f64);
+
+impl CanonicalF64 {
+    fn new(v: f64) -> Self {
+        Self(if v == 0.0 { 0.0 } else { v })
+    }
+}
+
+impl PartialEq for CanonicalF64 {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.total_cmp(&other.0) == std::cmp::Ordering::Equal
+    }
+}
+
+impl Eq for CanonicalF64 {}
+
+impl PartialOrd for CanonicalF64 {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for CanonicalF64 {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum GroupKey {
+    Empty,
+    Count(u64),
+    Num(CanonicalF64),
+    Text(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum SortVal {
+    Empty,
+    Num(CanonicalF64),
+    Text(String, String),
+}
+
+impl SortVal {
+    fn from_cell(cell: Option<&Cell>) -> Self {
+        let Some(c) = cell else { return Self::Empty };
+        if c.text().trim().is_empty() {
+            return Self::Empty;
+        }
+        if let Some(v) = c.as_f64() {
+            return Self::Num(CanonicalF64::new(v));
+        }
+        let exact = c.text();
+        Self::Text(exact.to_ascii_lowercase(), exact)
     }
 }
 
@@ -175,11 +243,13 @@ struct Walk<'a> {
     nested: bool,
     stack: Vec<String>,
     out: Vec<VisitedEntity>,
+    truncated: bool,
 }
 
 impl<'a> Walk<'a> {
     fn visit(&mut self, e: &Arc<Entity>, parent_tx: Transform2D, parent_path: &str, depth: usize) {
         if self.out.len() >= MAX_VISITED {
+            self.truncated = true;
             return;
         }
         self.out.push(VisitedEntity { entity: Arc::clone(e), tx: parent_tx, parent: parent_path.to_string(), depth });
@@ -200,6 +270,7 @@ impl<'a> Walk<'a> {
         self.stack.push(key);
         for child in block.entities.iter() {
             if self.out.len() >= MAX_VISITED {
+                self.truncated = true;
                 break;
             }
             self.visit(child, child_tx, &next_path, depth + 1);
@@ -208,15 +279,19 @@ impl<'a> Walk<'a> {
     }
 }
 
-fn walk_entities(d: &Drawing, roots: &[Arc<Entity>], nested: bool) -> Vec<VisitedEntity> {
-    let mut walk = Walk { d, nested, stack: Vec::new(), out: Vec::new() };
+fn walk_entities(d: &Drawing, roots: &[Arc<Entity>], nested: bool) -> Result<Vec<VisitedEntity>> {
+    let mut walk = Walk { d, nested, stack: Vec::new(), out: Vec::new(), truncated: false };
     for e in roots {
         if walk.out.len() >= MAX_VISITED {
+            walk.truncated = true;
             break;
         }
         walk.visit(e, Transform2D::identity(), "", 0);
     }
-    walk.out
+    if walk.truncated {
+        return Err(bad("dataextraction", format!("extraction exceeded {MAX_VISITED} visited entities; narrow your selection or filter")));
+    }
+    Ok(walk.out)
 }
 
 // ---------------------------------------------------------------- legacy block-attribute mode
@@ -304,11 +379,11 @@ fn selected_tags(items: &[VisitedEntity], d: &Drawing, blocks_pat: &str, tags_pa
     selected
 }
 
-fn run_legacy_blocks(d: &Drawing, roots: &[Arc<Entity>], spec: &DataExtractionSpec) -> QueryResult {
+fn run_legacy_blocks(d: &Drawing, roots: &[Arc<Entity>], spec: &DataExtractionSpec) -> Result<QueryResult> {
     let blocks_pat = spec.blocks.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("*");
     let tags_pat = spec.tags.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("*");
     let combine = spec.combine.unwrap_or(true);
-    let visited = walk_entities(d, roots, spec.nested);
+    let visited = walk_entities(d, roots, spec.nested)?;
     let selected = selected_tags(&visited, d, blocks_pat, tags_pat);
 
     let mut found = Vec::new();
@@ -398,7 +473,7 @@ fn run_legacy_blocks(d: &Drawing, roots: &[Arc<Entity>], spec: &DataExtractionSp
     if has_totals_row {
         append_totals_row(&columns, &mut rows, &numeric_cols);
     }
-    QueryResult { columns, rows, numeric_cols, has_totals_row }
+    Ok(QueryResult { columns, rows, numeric_cols, has_totals_row })
 }
 
 // ---------------------------------------------------------------- general query mode
@@ -436,22 +511,42 @@ fn insert_prop_map(d: &Drawing, item: &VisitedEntity) -> HashMap<String, Cell> {
 }
 
 fn apply_geometry_metrics(e: &Entity, tx: Transform2D, map: &mut HashMap<String, Cell>) {
+    let [a, b, _, c, d, _] = tx.0;
     let scale_area = tx.det().abs();
-    let scale_len = scale_area.sqrt();
+    let scale_len = 0.5 * (a.hypot(c) + b.hypot(d));
     if let EntityKind::Line(l) = &e.kind {
         let len = tx.apply(l.a.xy()).dist(tx.apply(l.b.xy()));
         map.insert("length".into(), Cell::Num(len));
+    } else if let EntityKind::LwPolyline(pl) = &e.kind
+        && pl.vertices.iter().all(|v| v.bulge == 0.0)
+    {
+        let pts: Vec<Vec2> = pl.vertices.iter().map(|v| tx.apply(v.p)).collect();
+        let area = if pts.len() >= 3 { cadcraft_geom::shoelace(&pts).abs() } else { 0.0 };
+        let drawn_len = if pts.len() < 2 {
+            0.0
+        } else {
+            let segs: f64 = pts.windows(2).map(|w| w[0].dist(w[1])).sum();
+            if pl.closed { segs + pts[pts.len() - 1].dist(pts[0]) } else { segs }
+        };
+        map.insert("area".into(), Cell::Num(area));
+        map.insert("length".into(), Cell::Num(drawn_len));
+        map.insert("perimeter".into(), Cell::Num(drawn_len));
     } else if let Some((area, perim)) = crate::cmd::inquiry::entity_area_perimeter(e) {
-        map.entry("area".into()).or_insert_with(|| Cell::Num(area * scale_area));
-        map.entry("length".into()).or_insert_with(|| Cell::Num(perim * scale_len));
-        map.entry("perimeter".into()).or_insert_with(|| Cell::Num(perim * scale_len));
-    }
-    if !map.contains_key("length") {
-        if let Some(v) = map.get("arclength").cloned() {
-            map.insert("length".into(), v);
-        } else if let Some(v) = map.get("circumference").cloned() {
-            map.insert("length".into(), v);
+        let scaled_perim = perim * scale_len;
+        map.insert("area".into(), Cell::Num(area * scale_area));
+        map.insert("length".into(), Cell::Num(scaled_perim));
+        map.insert("perimeter".into(), Cell::Num(scaled_perim));
+        if map.contains_key("circumference") {
+            map.insert("circumference".into(), Cell::Num(scaled_perim));
         }
+    } else if let Some(v) = map.get("arclength").and_then(Cell::as_f64) {
+        let scaled = v * scale_len;
+        map.insert("arclength".into(), Cell::Num(scaled));
+        map.insert("length".into(), Cell::Num(scaled));
+    } else if let Some(v) = map.get("circumference").and_then(Cell::as_f64) {
+        let scaled = v * scale_len;
+        map.insert("circumference".into(), Cell::Num(scaled));
+        map.insert("length".into(), Cell::Num(scaled));
     }
 }
 
@@ -562,7 +657,7 @@ fn parse_aggregates(spec: &[ExtractionAggregate]) -> Result<Vec<(String, AggOp, 
 
 fn aggregate_values(rows: &[&HashMap<String, Cell>], key: &str, op: AggOp) -> Cell {
     if op == AggOp::Count {
-        let n = if key.is_empty() {
+        let n = if key.is_empty() || key == "*" {
             rows.len() as u64
         } else {
             rows.iter().filter(|m| m.get(key).is_some_and(|c| !c.text().trim().is_empty())).count() as u64
@@ -598,12 +693,7 @@ fn sort_rows(columns: &[String], rows: &mut [Vec<Cell>], sort_by: &[ExtractionSo
     }
     rows.sort_by(|a, b| {
         for &(col, desc) in &keys {
-            let ca = a.get(col);
-            let cb = b.get(col);
-            let ord = match (ca.and_then(Cell::as_f64), cb.and_then(Cell::as_f64)) {
-                (Some(x), Some(y)) => x.total_cmp(&y),
-                _ => ca.map(Cell::text).unwrap_or_default().to_ascii_lowercase().cmp(&cb.map(Cell::text).unwrap_or_default().to_ascii_lowercase()),
-            };
+            let ord = SortVal::from_cell(a.get(col)).cmp(&SortVal::from_cell(b.get(col)));
             if ord != std::cmp::Ordering::Equal {
                 return if desc { ord.reverse() } else { ord };
             }
@@ -655,7 +745,7 @@ fn run_general(d: &Drawing, roots: &[Arc<Entity>], spec: &DataExtractionSpec) ->
     let aggs = parse_aggregates(&spec.aggregates)?;
     let combine = spec.combine.unwrap_or(true);
 
-    let visited = walk_entities(d, roots, spec.nested);
+    let visited = walk_entities(d, roots, spec.nested)?;
     let mut matched: Vec<HashMap<String, Cell>> = Vec::new();
     for item in &visited {
         let e = &item.entity;
@@ -695,11 +785,11 @@ fn build_grouped_rows(
     aggs: &[(String, AggOp, String)],
     include_count: bool,
 ) -> (Vec<String>, Vec<Vec<Cell>>, Vec<bool>) {
-    let mut groups: BTreeMap<Vec<String>, (Vec<Cell>, Vec<&HashMap<String, Cell>>)> = BTreeMap::new();
+    let mut groups: BTreeMap<Vec<GroupKey>, (Vec<Cell>, Vec<&HashMap<String, Cell>>)> = BTreeMap::new();
     let group_norms: Vec<String> = group_by.iter().take(MAX_GENERAL_COLS).map(|g| norm(g)).collect();
     for row in matched {
         let g_cells: Vec<Cell> = group_norms.iter().map(|k| row.get(k).cloned().unwrap_or_else(|| Cell::Text(String::new()))).collect();
-        let g_keys: Vec<String> = g_cells.iter().map(|c| c.text().to_ascii_lowercase()).collect();
+        let g_keys: Vec<GroupKey> = g_cells.iter().map(Cell::group_key).collect();
         let entry = groups.entry(g_keys).or_insert_with(|| (g_cells, Vec::new()));
         entry.1.push(row);
     }
@@ -746,10 +836,10 @@ fn build_flat_rows(matched: &[HashMap<String, Cell>], requested_props: &[String]
     let prop_norms: Vec<String> = props.iter().map(|p| norm(p)).collect();
 
     if combine {
-        let mut counted: BTreeMap<Vec<String>, (Vec<Cell>, u64)> = BTreeMap::new();
+        let mut counted: BTreeMap<Vec<GroupKey>, (Vec<Cell>, u64)> = BTreeMap::new();
         for m in matched {
             let cells: Vec<Cell> = prop_norms.iter().map(|k| m.get(k).cloned().unwrap_or_else(|| Cell::Text(String::new()))).collect();
-            let key: Vec<String> = cells.iter().map(|c| c.text().to_ascii_lowercase()).collect();
+            let key: Vec<GroupKey> = cells.iter().map(Cell::group_key).collect();
             let entry = counted.entry(key).or_insert_with(|| (cells, 0));
             entry.1 = entry.1.saturating_add(1);
         }
@@ -789,7 +879,7 @@ fn build_flat_rows(matched: &[HashMap<String, Cell>], requested_props: &[String]
 pub(super) fn execute_query(d: &Drawing, handles: Option<&[Handle]>, exclude: Option<Handle>, spec: &DataExtractionSpec) -> Result<QueryResult> {
     let roots = collect_roots(d, handles, exclude);
     if legacy_mode(spec) {
-        return Ok(run_legacy_blocks(d, &roots, spec));
+        return run_legacy_blocks(d, &roots, spec);
     }
     run_general(d, &roots, spec)
 }

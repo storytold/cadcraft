@@ -335,3 +335,62 @@ fn live_linked_bom_table_updates_on_datalinkupdate_and_survives_dxf_roundtrip() 
     assert_eq!(tbl2.cells[4][0].formula.as_deref(), Some("=Sum(A3:A4)"));
     assert_eq!(tbl2.cells[4][0].text, "4"); // Total count updated from 3 to 4
 }
+
+#[test]
+fn non_uniform_scaled_block_world_metrics_lossless_grouping_and_count_star() {
+    let mut s = Session::new();
+    // Create a 1x1 unit square polyline inside block BOX, then insert it scaled by [2, 1].
+    s.execute("pline", &json!({ "vertices": [[0, 0], [1, 0], [1, 1], [0, 1]], "closed": true })).unwrap();
+    let hs: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.execute("block", &json!({ "name": "BOX", "base": [0, 0], "handles": hs, "keep": "delete" })).unwrap();
+    s.execute("insert", &json!({ "name": "BOX", "at": [0, 0], "scale": [2, 1] })).unwrap();
+
+    // Non-uniform [2, 1] scale maps the 1x1 square to a 2x1 rectangle: world perimeter = 6, area = 2.
+    let w = s
+        .execute(
+            "dataextraction",
+            &json!({
+                "types": "LwPolyline",
+                "nested": true,
+                "combine": false,
+                "properties": ["Layer", "Length", "Area"]
+            }),
+        )
+        .unwrap();
+    let wrow = &w["rows"][0];
+    assert!((wrow[1].as_f64().unwrap() - 6.0).abs() < 1e-6, "{w}");
+    assert!((wrow[2].as_f64().unwrap() - 2.0).abs() < 1e-6, "{w}");
+
+    // `COUNT(*)` counts every matched row in the group even when no `*` property key exists.
+    let c = s
+        .execute(
+            "dataextraction",
+            &json!({
+                "types": "LwPolyline",
+                "nested": true,
+                "groupBy": ["Layer"],
+                "aggregates": [{ "column": "*", "op": "count", "alias": "StarCount" }]
+            }),
+        )
+        .unwrap();
+    assert_eq!(c["rows"][0][2], json!(1), "{c}");
+
+    // Two lines of slightly different lengths (1.00001 vs 1.00002) must NOT collapse under combine=true.
+    s.execute("line", &json!({ "points": [[0, 10], [1.00001, 10]] })).unwrap();
+    let h1 = s.doc().unwrap().model.last().unwrap().handle.hex();
+    s.execute("line", &json!({ "points": [[0, 12], [1.00002, 12]] })).unwrap();
+    let grp = s
+        .execute(
+            "dataextraction",
+            &json!({
+                "types": "Line",
+                "combine": true,
+                "properties": ["Length"]
+            }),
+        )
+        .unwrap();
+    assert_eq!(grp["rows"].as_array().unwrap().len(), 2, "{grp}");
+
+    // `link: true` together with explicit `handles` selection must be rejected.
+    assert!(s.execute("dataextraction", &json!({ "handles": [h1], "at": [10, 10], "link": true })).is_err());
+}

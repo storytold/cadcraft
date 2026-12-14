@@ -237,9 +237,7 @@ fn decode_cell(kind: &str, val: &str, inline: &str, shared: &[String]) -> XlsxCe
             let trimmed = val.trim();
             if trimmed.is_empty() {
                 XlsxCell::Empty
-            } else if let Ok(n) = trimmed.parse::<f64>()
-                && n.is_finite()
-            {
+            } else if let Some(n) = super::parse_exact_f64(trimmed) {
                 XlsxCell::Number(n)
             } else {
                 XlsxCell::Text(val.to_string())
@@ -253,11 +251,12 @@ struct SheetState {
     next_col: usize,
     acc: CellAccum,
     grid: BTreeMap<(usize, usize), XlsxCell>,
+    text_bytes: usize,
 }
 
 impl SheetState {
     fn new() -> Self {
-        Self { cur_row: 0, next_col: 0, acc: CellAccum::default(), grid: BTreeMap::new() }
+        Self { cur_row: 0, next_col: 0, acc: CellAccum::default(), grid: BTreeMap::new(), text_bytes: 0 }
     }
 
     fn handle_start(&mut self, e: &BytesStart<'_>) {
@@ -292,6 +291,12 @@ impl SheetState {
                 if let Some((coord, cell)) = self.acc.finish(shared) {
                     if self.grid.len() >= MAX_PARSED_CELLS {
                         return Err(format!("worksheet exceeds {MAX_PARSED_CELLS} cells"));
+                    }
+                    if let XlsxCell::Text(s) = &cell {
+                        self.text_bytes = self.text_bytes.saturating_add(s.len());
+                        if self.text_bytes > super::zip::MAX_TOTAL_UNCOMPRESSED {
+                            return Err(format!("worksheet text exceeds {} bytes", super::zip::MAX_TOTAL_UNCOMPRESSED));
+                        }
                     }
                     self.grid.insert(coord, cell);
                 }
@@ -358,7 +363,7 @@ pub fn read_xlsx(bytes: &[u8], sheet: Option<&str>, range: Option<&str>, max_row
         Some(rng) => (rng.start_row, rng.start_col, rng.end_row, rng.end_col),
         None => {
             if grid.is_empty() {
-                return Ok(XlsxSheetData { sheet_name, rows: Vec::new() });
+                return Ok(XlsxSheetData { sheet_name, rows: Vec::new(), truncated: false });
             }
             let max_r = grid.keys().map(|(r, _)| *r).max().unwrap_or(0);
             let max_c = grid.keys().map(|(_, c)| *c).max().unwrap_or(0);
@@ -366,16 +371,25 @@ pub fn read_xlsx(bytes: &[u8], sheet: Option<&str>, range: Option<&str>, max_row
         }
     };
 
-    let row_count = r1.saturating_sub(r0).saturating_add(1).min(max_rows);
-    let col_count = c1.saturating_sub(c0).saturating_add(1).min(max_cols);
+    let span_rows = r1.saturating_sub(r0).saturating_add(1);
+    let span_cols = c1.saturating_sub(c0).saturating_add(1);
+    let truncated = span_rows > max_rows || span_cols > max_cols;
+    let row_count = span_rows.min(max_rows);
+    let col_count = span_cols.min(max_cols);
     let mut rows = Vec::with_capacity(row_count);
+    let mut mat_bytes = 0usize;
+    const MAX_MATERIALIZED_BYTES: usize = 32 << 20;
     for dr in 0..row_count {
         let mut row = Vec::with_capacity(col_count);
         for dc in 0..col_count {
             let text = grid.get(&(r0 + dr, c0 + dc)).map(XlsxCell::display).unwrap_or_default();
+            mat_bytes = mat_bytes.saturating_add(text.len());
+            if mat_bytes > MAX_MATERIALIZED_BYTES {
+                return Err(format!("worksheet materialized output exceeds {MAX_MATERIALIZED_BYTES} bytes"));
+            }
             row.push(text);
         }
         rows.push(row);
     }
-    Ok(XlsxSheetData { sheet_name, rows })
+    Ok(XlsxSheetData { sheet_name, rows, truncated })
 }
