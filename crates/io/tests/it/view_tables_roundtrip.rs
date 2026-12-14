@@ -143,6 +143,12 @@ fn extents_fallback_fits_through_the_stored_aspect() {
     // discriminates the aspect (a quarter turn would not: both give 110).
     let twisted = height_of(&write_dxf(&drawing(std::f64::consts::FRAC_PI_4)));
     assert!((twisted - 114.08).abs() < 0.01, "45-degree fit through 0.75: {twisted}");
+    // A stored aspect too tiny to fit through (1e-320) falls back like the
+    // twisted branch instead of writing an infinite height.
+    let mut tiny = drawing(0.0);
+    tiny.vports[0].tiles[0].aspect = 1e-320;
+    let fallback = height_of(&write_dxf(&tiny));
+    assert_eq!(fallback, 9.0, "non-finite fit falls back: {fallback}");
 }
 
 /// VPORT records with corners outside 0..1, no area (or turned around), or an unusable view
