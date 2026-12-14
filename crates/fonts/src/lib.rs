@@ -757,6 +757,65 @@ mod tests {
         assert_eq!(inked_past, ['&', '1', '@', 'Q', 'V', 'W', 'a', 'f', 'l', '\u{00E0}', '\u{00E1}', '\u{00E2}', '\u{00E3}', '\u{00E4}', '\u{00E5}']);
     }
 
+    /// Relational invariants between glyph advances and outlines, so widening
+    /// or reshaping one glyph cannot pass merely by staying inside the grid
+    /// bounds checked above. These assert relationships (equal/shared/widest/
+    /// narrowest), not the calibrated measurements themselves.
+    #[test]
+    fn glyph_advances_and_outlines_keep_their_relationships() {
+        let advance = |c: char| stroke::glyph(c).unwrap().0;
+        let points = |c: char| stroke::strokes(stroke::glyph(c).unwrap().1).into_iter().flatten().collect::<Vec<_>>();
+        let max_y = |c: char| points(c).iter().map(|p| p.1).fold(f64::MIN, f64::max);
+        let min_y = |c: char| points(c).iter().map(|p| p.1).fold(f64::MAX, f64::min);
+
+        // Tabular figures: every digit but '1' shares one advance; '1' is narrower.
+        for d in "023456789".chars() {
+            assert_eq!(advance(d), advance('0'), "digit {d} advance differs from '0'");
+        }
+        assert!(advance('1') < advance('0'), "'1' should be narrower than the other digits");
+
+        // V and W are equal, and at least as wide as every other capital.
+        assert_eq!(advance('V'), advance('W'));
+        for c in 'A'..='Z' {
+            if c != 'V' && c != 'W' {
+                assert!(advance('V') >= advance(c), "'V' narrower than {c}");
+            }
+        }
+
+        // Flat-topped capitals share the cap height; no capital but Q descends
+        // below the baseline, and no digit does.
+        let cap = max_y('H');
+        for c in "EFI".chars() {
+            assert_eq!(max_y(c), cap, "{c} does not reach the cap height 'H' reaches");
+        }
+        for c in 'A'..='Z' {
+            if c != 'Q' {
+                assert!(min_y(c) >= 0.0, "capital {c} descends below the baseline");
+            }
+        }
+        for c in '0'..='9' {
+            assert!(min_y(c) >= 0.0, "digit {c} descends below the baseline");
+        }
+
+        // Lowercase letters do not descend except the descender letters.
+        for c in 'a'..='z' {
+            if !"gjpqy".contains(c) {
+                assert!(min_y(c) >= 0.0, "lowercase {c} descends below the baseline");
+            }
+        }
+
+        // 'i' is the narrowest lowercase letter; 'm' or 'w' is the widest.
+        let lowercase_advances: Vec<f64> = ('a'..='z').map(advance).collect();
+        let narrowest = lowercase_advances.iter().cloned().fold(f64::MAX, f64::min);
+        let widest = lowercase_advances.iter().cloned().fold(f64::MIN, f64::max);
+        assert_eq!(advance('i'), narrowest, "'i' is not the narrowest lowercase letter");
+        assert!(advance('m') == widest || advance('w') == widest, "neither 'm' nor 'w' is the widest lowercase letter");
+
+        // The space advances without drawing ink.
+        let (space_advance, space_spec) = stroke::glyph(' ').unwrap();
+        assert!(space_advance > 0.0 && space_spec.trim().is_empty());
+    }
+
     /// A TEXT that starts with neutral characters before a Hebrew word ("- פרוייקט") keeps them
     /// on the left, as `AutoCAD` draws it; the line's own direction (first strong character) would
     /// put the dash on the right (#2500).

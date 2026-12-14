@@ -590,7 +590,13 @@ fn blank(s: &str) -> bool {
 fn mtext_box(t: &crate::MText) -> Bounds2 {
     let lines = t.contents.split("\\P").count().max(1);
     let longest = t.contents.split("\\P").map(|l| l.chars().count()).max().unwrap_or(1);
-    let estimate = t.height * 0.8 * longest as f64;
+    // One cap-height per character covers every glyph's ink: in the stroke
+    // grid x runs 0..=6 with cap height 6, advances are at most 5.85 (V/W), and
+    // V/W ink itself reaches x = 6, so a string's rightmost ink stays within
+    // one height per character. Anything less (the old 0.8) cuts V/W (and
+    // Q/a/&/@, which reach 5/6) out of the box, and spatial picking then
+    // rejects points on those strokes before testing glyph geometry.
+    let estimate = t.height * longest as f64;
     // The wrap width only narrows the box: a garbage width must not stretch the drawing extents (#2465).
     let mut w = if t.width > 0.0 { t.width.min(estimate) } else { estimate };
     let mut h = t.height * 1.66 * lines as f64;
@@ -1016,8 +1022,9 @@ mod tests {
     #[test]
     fn a_huge_mtext_wrap_width_does_not_inflate_the_extents() {
         let b = bounds(EntityKind::MText(mtext("AB", 300_000_009_519_104.0)));
-        // "AB" at height 2.5 is 2 chars * 0.8 * 2.5 = 4 wide.
-        assert!(b.max.x <= 10.0 + 4.0 + 1e-9, "box ends at x = {}", b.max.x);
+        // "AB" at height 2.5 is 2 chars * 1.0 * 2.5 = 5 wide (the widest ink
+        // any glyph reaches is one cap-height per character: V/W).
+        assert!(b.max.x <= 10.0 + 5.0 + 1e-9, "box ends at x = {}", b.max.x);
         assert!(b.min.x >= 10.0 - 1e-9);
     }
 
