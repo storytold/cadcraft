@@ -577,11 +577,13 @@ pub(super) fn text_tags(
     } else {
         text_insert(d, t, since_read, rotation)
     };
-    // A definition that changed gets the start of its tag wherever its point was stored: also at
-    // the empty text's own start, which for centred or right-justified text is the alignment point.
-    let stale = own != t.insert || since_read == Some(true);
+    // A definition with no default value is drawn as its tag, so its baseline is
+    // judged from the tag wherever its point was stored — also at the empty
+    // text's own start, which for centred or right-justified text is the
+    // alignment point. An unchanged read definition keeps its stored point
+    // through `text_insert`'s since-read path, as for any text.
     let insert = match attrib {
-        Some((a, _)) if attdef && t.value.is_empty() && stale => text_insert(d, &Text { value: a.tag.clone(), ..t.clone() }, since_read, rotation),
+        Some((a, _)) if attdef && t.value.is_empty() => text_insert(d, &Text { value: a.tag.clone(), ..t.clone() }, since_read, rotation),
         _ => own,
     };
     w.p(10, insert);

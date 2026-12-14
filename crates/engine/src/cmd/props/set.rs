@@ -574,15 +574,20 @@ fn text(t: &mut Text, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
         used.insert("text");
     }
     if let Some(st) = &c.text_style {
-        t.style.clone_from(st);
-        // A new font changes where a justified baseline starts: spend it like
-        // a value edit so the writer (and UCS/LIST/TEXTS) recompute it.
-        crate::cmd::blocks::attedit::spend_baseline(t);
+        // Only an actual change spends the baseline (as set_value does): a
+        // no-op edit keeps the stored point the writer would otherwise
+        // recompute with a substituted font.
+        if *st != t.style {
+            t.style.clone_from(st);
+            crate::cmd::blocks::attedit::spend_baseline(t);
+        }
         used.insert("style");
     }
     if let Some(x) = c.num("height").filter(|x| *x > 0.0) {
-        t.height = x;
-        crate::cmd::blocks::attedit::spend_baseline(t);
+        if x != t.height {
+            t.height = x;
+            crate::cmd::blocks::attedit::spend_baseline(t);
+        }
         used.insert("height");
     }
     if let Some(x) = c.num("rotation") {
@@ -597,8 +602,10 @@ fn text(t: &mut Text, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
         used.insert("rotation");
     }
     if let Some(x) = c.num("widthFactor").filter(|x| *x > 0.0) {
-        t.width_factor = x;
-        crate::cmd::blocks::attedit::spend_baseline(t);
+        if x != t.width_factor {
+            t.width_factor = x;
+            crate::cmd::blocks::attedit::spend_baseline(t);
+        }
         used.insert("widthFactor");
     }
     if let Some(x) = c.num("oblique").filter(|x| x.abs() <= 85.0) {
