@@ -444,6 +444,9 @@ fn scan_dirs(dirs: &[PathBuf], in_order: bool) -> HashMap<String, PathBuf> {
                 stack.push(p);
                 continue;
             }
+            if !p.is_file() {
+                continue;
+            }
             let ext = p.extension().map(|x| x.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
             if !matches!(ext.as_str(), "ttf" | "otf" | "ttc" | "otc") {
                 continue;
@@ -767,8 +770,15 @@ fn parse_name_table(buf: &[u8]) -> Option<(String, String)> {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn read_path_names(path: &std::path::Path) -> Vec<(u32, String, String)> {
-    let Ok(file) = std::fs::File::open(path) else { return Vec::new() };
-    if file.metadata().ok().is_none_or(|m| m.len() > MAX_FILE_BYTES) {
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.custom_flags(libc::O_NONBLOCK);
+    }
+    let Ok(file) = options.open(path) else { return Vec::new() };
+    if file.metadata().ok().is_none_or(|m| !m.is_file() || m.len() > MAX_FILE_BYTES) {
         return Vec::new();
     }
     let mut reader = std::io::BufReader::with_capacity(4096, file);
@@ -2046,6 +2056,48 @@ mod family_tests {
         assert!(found.contains_key("linkedface"), "{found:?}");
         assert_eq!(shx_dirs(std::slice::from_ref(&root)).len(), 1, "the folder with the SHX file, once");
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Non-regular font entries (such as a FIFO with no writer) are skipped without blocking,
+    /// while symlinks to regular font files are still scanned and read.
+    #[cfg(unix)]
+    #[test]
+    fn non_regular_font_entries_are_skipped_without_blocking_and_symlinks_work() {
+        struct TestDir(std::path::PathBuf);
+        impl Drop for TestDir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let mut attempt = 0u32;
+        let root = loop {
+            let dir = std::env::temp_dir().join(format!("cadcraft-font-fifo-{}-{attempt}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => break TestDir(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+                Err(e) => panic!("{}: {e}", dir.display()),
+            }
+        };
+        let real_dir = root.0.join("real");
+        let scan_dir = root.0.join("scan");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        std::fs::create_dir_all(&scan_dir).unwrap();
+
+        let real_font = real_dir.join("RealFace.ttf");
+        let bytes = font_with_names(&[(3, 1, 0x409, 1, utf16("Linked Family")), (3, 1, 0x409, 2, utf16("Regular"))]);
+        std::fs::write(&real_font, bytes).unwrap();
+        let linked_font = scan_dir.join("LinkedFace.ttf");
+        std::os::unix::fs::symlink(&real_font, &linked_font).unwrap();
+
+        let fifo = scan_dir.join("PipeFace.ttf");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+
+        let found = scan_dirs(std::slice::from_ref(&scan_dir), true);
+        assert!(!found.contains_key("pipeface"), "FIFO should not be admitted: {found:?}");
+        assert!(found.contains_key("linkedface"), "symlink to regular font should be admitted: {found:?}");
+
+        assert!(read_path_names(&fifo).is_empty(), "direct open of FIFO returns empty without blocking");
+        assert_eq!(read_path_names(&linked_font), vec![(0, "Linked Family".to_string(), "Regular".to_string())]);
     }
 
     #[test]
