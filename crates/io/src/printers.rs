@@ -246,7 +246,7 @@ pub fn printers() -> Vec<PlotterConfig> {
 /// The craft-print job for a plot sent to `printer` on its paper called `paper`.
 #[cfg(all(any(unix, windows), not(target_arch = "wasm32")))]
 fn job(printer: &str, paper: &str, copies: u32, title: &str) -> Result<craft_print::Job, String> {
-    let mut job = craft_print::Job {
+    let job = craft_print::Job {
         printer: Some(printer.to_string()),
         copies: copies.clamp(1, MAX_COPIES),
         title: title.chars().filter(|c| !c.is_control()).take(100).collect(),
@@ -254,14 +254,18 @@ fn job(printer: &str, paper: &str, copies: u32, title: &str) -> Result<craft_pri
         scaling: craft_print::Scaling::Exact,
         ..craft_print::Job::default()
     };
+    // Only CUPS takes the paper as a job option; Windows prints on the driver's paper. A `cfg(unix)`
+    // shadow keeps `job` immutable where nothing changes it (`unused_mut` on Windows).
     #[cfg(unix)]
-    {
+    let job = {
         // The PPD's keyword for the paper: a printer that no longer offers it refuses the plot
         // rather than printing it on its default paper.
         let ppd = ppd(printer).ok_or_else(|| format!("`{printer}` has no printer description (PPD) to take the paper from"))?;
         let keyword = ppd_keyword(&ppd, paper).ok_or_else(|| format!("`{printer}` no longer offers the paper `{paper}`"))?;
+        let mut job = job;
         job.options.push(("media".into(), keyword.into()));
-    }
+        job
+    };
     #[cfg(windows)]
     let _ = paper;
     Ok(job)
