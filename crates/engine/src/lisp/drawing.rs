@@ -685,7 +685,10 @@ fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
             }
             if ok {
                 // Return the record as it now stands (its group 10 may have moved
-                // with the baseline recompute), not the submitted list.
+                // with the baseline recompute), not the submitted list. Deliberate
+                // divergence from the other entmod paths, which return the argument:
+                // a submitted list here would present a stale group 10 that the
+                // next entget contradicts. (Not checked against AutoCAD.)
                 match ctx.s.doc().ok().and_then(|d| record_list(d, name, owner, slot)) {
                     Some((fresh, _)) => fresh,
                     None => Value::Nil,

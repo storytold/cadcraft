@@ -223,7 +223,9 @@ pub(crate) fn text_origin(d: &Drawing, t: &cadcraft_doc::Text, rotation: f64) ->
     use cadcraft_doc::{HAlign, VAlign};
     let justified = !matches!((t.halign, t.valign), (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _));
     let Some(a) = t.align_pt.filter(|_| justified) else { return t.insert };
-    if t.insert.xy() != a.xy() {
+    // Spent within the writer's tolerance (at_alignment), not only exactly on
+    // the alignment point: the writer recomputes in both cases.
+    if t.insert.xy().dist(a.xy()) > 1e-6 * t.height.abs() {
         return t.insert;
     }
     let ts = d.text_style(&t.style).cloned().unwrap_or_default();
@@ -279,11 +281,14 @@ fn object_frame(d: &Drawing, common: &cadcraft_doc::Common, cur: &UcsFrame, kind
             let rotation = if common.matches_layout_orientation() { 0.0 } else { t.rotation };
             along(text_origin(d, t, rotation), Vec2::from_angle(rotation))
         }
-        // An ATTDEF displays its tag, so a spent centred definition's baseline is
-        // measured from the tag the renderer draws, not its default value.
+        // An ATTDEF with no default value displays its tag; with one, its value —
+        // the same rule the writer's baseline uses, so origin and saved group 10
+        // agree either way.
         EntityKind::AttDef(a) => {
             let mut t = a.text.clone();
-            t.value = a.tag.clone();
+            if t.value.is_empty() {
+                t.value = a.tag.clone();
+            }
             along(text_origin(d, &t, a.text.rotation), Vec2::from_angle(a.text.rotation))
         }
         EntityKind::Insert(i) => along(i.insert, Vec2::from_angle(i.rotation)),

@@ -293,6 +293,13 @@ pub(crate) fn set_value(text: &mut Text, value: String) {
         return;
     }
     text.value = value;
+    spend_baseline(text);
+}
+
+/// Spend a justified text's insertion point to its alignment point: the
+/// writer's signal that the baseline start must be recomputed on save (its
+/// metrics changed), for a value edit as for a height/style/width edit.
+pub(crate) fn spend_baseline(text: &mut Text) {
     if !matches!((text.halign, text.valign), (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _))
         && let Some(anchor) = text.align_pt
     {
