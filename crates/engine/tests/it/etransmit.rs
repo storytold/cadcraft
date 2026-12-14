@@ -492,3 +492,62 @@ fn keep_mode_avoids_reserved_prefix_collision_and_bind_keeps_xref_asset_dir() {
     let p2 = zip_read(&mut arch, "Images/logo_2.png");
     assert!([p1, p2].contains(&b"PART-LOGO".to_vec()));
 }
+
+#[test]
+fn duplicate_plot_styles_and_scoped_data_links_record_distinct_manifest_entries() {
+    super::refedit_xref::hooks();
+    let dir = temp_folder("manifest-distinct-archive-paths");
+
+    // 1. Shared CSV data link referenced both from root and XREF in organized mode (same canonical
+    // file packaged under distinct archive paths).
+    std::fs::write(dir.join("bom.csv"), b"Mark,Qty\nA,1\n").unwrap();
+
+    // 2. XREF with same-named custom plot style `custom.ctb` whose styles differ from host's `custom.ctb`.
+    let mut part = Drawing::new_imperial();
+    add_linked_table(&mut part, "../bom.csv");
+    let mut part_ctb = PlotStyleTable::builtin(cadcraft_doc::MONOCHROME_CTB).unwrap();
+    part_ctb.name = "custom.ctb".into();
+    part.plot_style_tables.push(part_ctb);
+    if let Some(layout) = part.layouts.iter_mut().next() {
+        layout.page.plot_style_table = "custom.ctb".into();
+    }
+    write_dxf(&dir.join("sub/part.dxf"), &part);
+
+    let mut host = Drawing::new_imperial();
+    add_xref_block(&mut host, "part", "sub/part.dxf", false);
+    add_linked_table(&mut host, "bom.csv");
+    let mut host_ctb = PlotStyleTable::builtin(DEFAULT_CTB).unwrap();
+    host_ctb.name = "custom.ctb".into();
+    host.plot_style_tables.push(host_ctb);
+    if let Some(layout) = host.layouts.iter_mut().next() {
+        layout.page.plot_style_table = "custom.ctb".into();
+    }
+    let host_path = dir.join("host.dxf");
+    write_dxf(&host_path, &host);
+
+    let mut s = Session::new();
+    open_path(&mut s, &host_path);
+
+    let zip_path = dir.join("out.zip");
+    let res = s.execute("etransmit", &json!({ "path": zip_path.to_str().unwrap(), "pathMode": "organized" })).unwrap();
+    let files = res["files"].as_array().unwrap();
+    let ctb_entries: Vec<_> = files.iter().filter(|f| f["kind"] == "plotStyle").collect();
+    assert_eq!(ctb_entries.len(), 2, "both plot styles must appear in manifest: {res}");
+    let link_entries: Vec<_> = files.iter().filter(|f| f["kind"] == "dataLink").collect();
+    assert_eq!(link_entries.len(), 2, "both scoped data links must appear in manifest: {res}");
+
+    let zip_bytes = std::fs::read(&zip_path).unwrap();
+    let mut arch = open_zip(&zip_bytes);
+    let names = zip_names(&arch);
+    assert!(names.contains(&"PlotStyles/custom.ctb.json".into()));
+    assert!(names.contains(&"PlotStyles/custom.ctb_2.json".into()));
+
+    let pkg_part = cadcraft_io::read(&zip_read(&mut arch, "Xrefs/part.dxf"), "part.dxf").unwrap();
+    let part_ctb = &pkg_part.layouts.iter().next().unwrap().page.plot_style_table;
+    assert_eq!(part_ctb, "custom.ctb", "child xref packaged first keeps the base table name");
+
+    let pkg_host = cadcraft_io::read(&zip_read(&mut arch, "host.dxf"), "host.dxf").unwrap();
+    let host_ctb = &pkg_host.layouts.iter().next().unwrap().page.plot_style_table;
+    assert_eq!(host_ctb, "custom.ctb_2", "colliding host drawing must reference the renamed table");
+    assert!(pkg_host.plot_style_tables.iter().any(|t| t.name == "custom.ctb_2"));
+}

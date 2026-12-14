@@ -270,7 +270,11 @@ impl<'a> CollectCtx<'a> {
     }
 
     fn record_dep(&mut self, entry: DepEntry) -> usize {
-        let key_path = entry.resolved_path.clone().unwrap_or_else(|| entry.stored_path.clone());
+        let key_path = entry
+            .archive_path
+            .as_ref()
+            .map(|p| format!("arch:{}", p.to_ascii_lowercase()))
+            .unwrap_or_else(|| entry.resolved_path.clone().unwrap_or_else(|| entry.stored_path.clone()));
         if let Some(&idx) = self.seen_dep_keys.get(&(entry.kind, key_path.clone())) {
             return idx;
         }
@@ -671,7 +675,7 @@ fn collect_fonts(ctx: &mut CollectCtx<'_>, d: &mut Drawing, host: Option<&Path>)
     Ok(())
 }
 
-fn collect_plot_styles(ctx: &mut CollectCtx<'_>, d: &Drawing) -> Result<()> {
+fn collect_plot_styles(ctx: &mut CollectCtx<'_>, d: &mut Drawing) -> Result<()> {
     let mut table_names: Vec<String> = Vec::new();
     if let Some(page) = &d.model_page
         && !cadcraft_doc::no_plot_style_table(&page.plot_style_table)
@@ -684,6 +688,8 @@ fn collect_plot_styles(ctx: &mut CollectCtx<'_>, d: &Drawing) -> Result<()> {
         }
     }
 
+    let ext = super::super::plotstyle_folder::file_name("");
+    let mut rewrites: HashMap<String, String> = HashMap::new();
     for raw in table_names {
         let name_lower = raw.trim().to_ascii_lowercase();
         let in_drawing_or_folder = d.plot_style_tables.iter().any(|t| t.name.eq_ignore_ascii_case(raw.trim()))
@@ -693,27 +699,41 @@ fn collect_plot_styles(ctx: &mut CollectCtx<'_>, d: &Drawing) -> Result<()> {
             continue;
         }
         match cadcraft_doc::plot_style_table(d, raw.trim()) {
-            Some(table) => {
-                let text = table.to_file_text();
-                let dedup_key = (name_lower, text.clone());
-                if ctx.by_plot_style.contains_key(&dedup_key) {
-                    continue;
+            Some(mut table) => {
+                let orig_text = table.to_file_text();
+                let dedup_key = (name_lower, orig_text.clone());
+                let archive_path = if let Some(existing) = ctx.by_plot_style.get(&dedup_key) {
+                    existing.clone()
+                } else {
+                    let file_name = super::super::plotstyle_folder::file_name(&table.name);
+                    let archive_path = ctx.allocate_archive_path(DepKind::PlotStyle, &file_name, None, None, "")?;
+                    let target_file = stored_file_name(&archive_path);
+                    let target_name = target_file.strip_suffix(&ext).unwrap_or(&target_file).to_string();
+                    let bytes = if target_name.eq_ignore_ascii_case(&table.name) {
+                        orig_text.into_bytes()
+                    } else {
+                        table.name = target_name.clone();
+                        table.to_file_text().into_bytes()
+                    };
+                    let byte_len = bytes.len();
+                    ctx.by_plot_style.insert(dedup_key, archive_path.clone());
+                    ctx.push_packaged_bytes(archive_path.clone(), bytes)?;
+                    ctx.record_dep(DepEntry {
+                        kind: DepKind::PlotStyle,
+                        stored_path: target_name,
+                        resolved_path: None,
+                        archive_path: Some(archive_path.clone()),
+                        status: DepStatus::Found,
+                        bytes: Some(byte_len),
+                        detail: None,
+                    });
+                    archive_path
+                };
+                let target_file = stored_file_name(&archive_path);
+                let target_name = target_file.strip_suffix(&ext).unwrap_or(&target_file).to_string();
+                if !target_name.eq_ignore_ascii_case(raw.trim()) {
+                    rewrites.insert(raw.trim().to_ascii_lowercase(), target_name);
                 }
-                let file_name = super::super::plotstyle_folder::file_name(&table.name);
-                let bytes = text.into_bytes();
-                let byte_len = bytes.len();
-                let archive_path = ctx.allocate_archive_path(DepKind::PlotStyle, &file_name, None, None, "")?;
-                ctx.by_plot_style.insert(dedup_key, archive_path.clone());
-                ctx.push_packaged_bytes(archive_path.clone(), bytes)?;
-                ctx.record_dep(DepEntry {
-                    kind: DepKind::PlotStyle,
-                    stored_path: table.name,
-                    resolved_path: None,
-                    archive_path: Some(archive_path),
-                    status: DepStatus::Found,
-                    bytes: Some(byte_len),
-                    detail: None,
-                });
             }
             None => {
                 ctx.record_dep(DepEntry {
@@ -725,6 +745,23 @@ fn collect_plot_styles(ctx: &mut CollectCtx<'_>, d: &Drawing) -> Result<()> {
                     bytes: None,
                     detail: Some("plot style table not found".into()),
                 });
+            }
+        }
+    }
+    if !rewrites.is_empty() {
+        if let Some(page) = &mut d.model_page
+            && let Some(next) = rewrites.get(&page.plot_style_table.trim().to_ascii_lowercase())
+        {
+            page.plot_style_table = next.clone();
+        }
+        for layout in &mut d.layouts {
+            if let Some(next) = rewrites.get(&layout.page.plot_style_table.trim().to_ascii_lowercase()) {
+                layout.page.plot_style_table = next.clone();
+            }
+        }
+        for table in &mut d.plot_style_tables {
+            if let Some(next) = rewrites.get(&table.name.trim().to_ascii_lowercase()) {
+                table.name = next.clone();
             }
         }
     }
