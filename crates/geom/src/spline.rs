@@ -280,32 +280,34 @@ impl Spline {
     /// [`Spline::indexed_knot_spans`] numbers it, `width` wide in parameter) within `tol` of its
     /// chords, for a non-rational spline. A chord over a step `h` strays from the curve by at
     /// most `h² / 8` times the largest second derivative there, and on the span that is at most
-    /// the largest of the second derivative's control points (its convex hull). The first
-    /// derivative's control points are `p (P[i+1] - P[i]) / (u[i+p+1] - u[i+1])`, the second's
-    /// the same of those with `p - 1` and `u[i+p+1] - u[i+2]`; each knot difference contains
-    /// the span, so none is zero. Both are taken in the span's own parameter (0 to 1): the
-    /// span's width over each knot difference is at most 1, where the bare differences of a
-    /// huge knot vector would take the second derivative to zero and those of a tiny one to
-    /// infinity. At least one; `None` when the bound is not finite (huge or
-    /// non-finite coordinates or knots).
-    #[expect(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss,
-        reason = "The degree is at most MAX_DEGREE, and the finite count is clamped to 1..=MAX_SAMPLES before its truncating conversion."
-    )]
+    /// the largest of the second derivative's control points (its convex hull), from
+    /// [`Spline::span_second_derivative_bound`]. At least one; `None` when the bound is not
+    /// finite (huge or non-finite coordinates or knots).
     fn span_sag_segments(&self, j: usize, width: f64, tol: f64) -> Option<usize> {
+        sag_segments(self.span_second_derivative_bound(j, width, |i| self.control.get(i).copied())?, tol)
+    }
+
+    /// The largest second derivative control point on knot span `j` (`width` wide in
+    /// parameter) of the non-rational spline with this one's degree and knots whose control
+    /// point `i` is `value(i)`, which bounds its second derivative there (its convex hull). The
+    /// first derivative's control points are `p (V[i+1] - V[i]) / (u[i+p+1] - u[i+1])`, the
+    /// second's the same of those with `p - 1` and `u[i+p+1] - u[i+2]`; each knot difference
+    /// contains the span, so none is zero. Both are taken in the span's own parameter (0 to 1):
+    /// the span's width over each knot difference is at most 1, where the bare differences of
+    /// a huge knot vector would take the second derivative to zero and those of a tiny one to
+    /// infinity. A NaN counts as unbounded; `None` when a control point or knot is missing.
+    #[expect(clippy::cast_precision_loss, reason = "The degree is at most MAX_DEGREE.")]
+    fn span_second_derivative_bound(&self, j: usize, width: f64, value: impl Fn(usize) -> Option<Vec2>) -> Option<f64> {
         let p = self.degree;
         let knot = |i: usize| self.knots.get(i).copied();
-        let first = |i: usize| Some((*self.control.get(i + 1)? - *self.control.get(i)?) * (p as f64 * (width / (knot(i + p + 1)? - knot(i + 1)?))));
+        let first = |i: usize| Some((value(i + 1)? - value(i)?) * (p as f64 * (width / (knot(i + p + 1)? - knot(i + 1)?))));
         let mut most = 0.0_f64;
         for i in j..(j + p).saturating_sub(1) {
             let second = ((first(i + 1)? - first(i)?) * ((p - 1) as f64 * (width / (knot(i + p + 1)? - knot(i + 2)?)))).len();
             // A NaN counts as unbounded, which `max` would drop.
             most = if second.is_nan() { f64::INFINITY } else { most.max(second) };
         }
-        let n = (most / (8.0 * tol)).sqrt().ceil();
-        n.is_finite().then(|| n.clamp(1.0, MAX_SAMPLES as f64) as usize)
+        Some(most)
     }
 
     fn polygon_length(&self) -> f64 {
@@ -458,6 +460,21 @@ impl Spline {
 /// Most segments `tessellate` and `bounds` evaluate for one spline (#268: a high degree on many
 /// control points took minutes).
 const MAX_SAMPLES: usize = 4000;
+
+/// The fewest equal steps over a span's own parameter (0 to 1) that keep its chords within
+/// `tol` of a curve whose second derivative there is at most `most`: a chord over a step `h`
+/// strays by at most `h² / 8` times it. At least one, at most `MAX_SAMPLES`; `None` when the
+/// count is not finite.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "The finite count is clamped to 1..=MAX_SAMPLES before its truncating conversion."
+)]
+fn sag_segments(most: f64, tol: f64) -> Option<usize> {
+    let n = (most / (8.0 * tol)).sqrt().ceil();
+    n.is_finite().then(|| n.clamp(1.0, MAX_SAMPLES as f64) as usize)
+}
 
 #[expect(
     clippy::cast_precision_loss,
