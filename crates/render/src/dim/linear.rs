@@ -31,7 +31,7 @@ struct LinearDimState {
 
 pub(super) fn draw_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_angle_out: &mut f64, text_mid_out: &mut Vec2) {
     let mut state = prepare_linear(config, g, *text_mid_out);
-    position_linear_text(config, &mut state);
+    g.text_moved_off_line = position_linear_text(config, &mut state);
     draw_linear_lines(config, g, &state);
     *text_angle_out = state.angle;
     *text_mid_out = state.text_mid;
@@ -143,7 +143,8 @@ fn text_angle(config: &DimConfig<'_>, horizontal: bool, along: f64) -> f64 {
     }
 }
 
-fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) {
+/// Places the text; true when DIMTMOVE 2 moved it off the dimension line.
+fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) -> bool {
     let st = config.style;
     let along_angle = readable(state.u.angle());
     let extent = |angle: f64| {
@@ -195,16 +196,18 @@ fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) {
             + outward * (config.gap + state.text_height / 2.0);
     } else if state.moved {
         let mid = state.f1.mid(state.f2);
-        state.text_mid = if st.text_move == 1 {
+        if st.text_move == 1 {
             // Half the text height either way, whatever DIMTAD says (#2222).
             let lift = clearance(state.side_out, 0.5) + 2.0 * config.arrow_size.max(config.tick_size);
-            mid + state.side_out * lift + state.u * state.half_extent
+            state.text_mid = mid + state.side_out * lift + state.u * state.half_extent;
         } else {
-            mid + state.side_out * moved_text_distance(config, state)
-        };
+            state.text_mid = mid + state.side_out * moved_text_distance(config, state);
+            return true;
+        }
     } else if !config.dimension.user_text_pos {
         state.text_mid = state.along_center + state.offset;
     }
+    false
 }
 
 /// How far DIMTMOVE 2 puts the text's centre from the dimension line (#2513): DIMEXE, one and a

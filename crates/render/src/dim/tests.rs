@@ -664,6 +664,29 @@ fn dimtmove_2_text_distance_follows_dimexe_dimgap_and_dimtsz() {
 }
 
 #[test]
+fn dimtmove_2_split_text_keeps_its_distance_from_the_line() {
+    // #2513: text moved off the line by DIMTMOVE 2 and turned so that its own up direction is
+    // slanted to the line. `\X` moves text centred on the line above it; moved text is not
+    // centred there and stays at its distance, at least 2 DIMTSZ, with the part below under the line.
+    let st = st_with(|s| {
+        s.scale = 1.0;
+        s.text_height = 1.0;
+        s.text_gap = 0.04;
+        s.ext_extend = 0.0;
+        s.tick_size = 0.4;
+        s.arrow_size = 1.0;
+        s.text_move = 2;
+        s.fit = 0;
+    });
+    let d = Dimension { text: "1\\X2".into(), text_rotation: 0.6f64.acos(), ..lin((0.0, 0.0), (0.001, 0.0), (0.0, 3.0), 0.0) };
+    let g = dimension_geometry(&d, &st, 1.0);
+    let distance = g.text_pos.y - 3.0;
+    assert!(distance >= 0.8 - 1e-9, "the text above: {distance} from the line, 2 DIMTSZ is 0.8");
+    let below = g.below.as_ref().map(|(_, at)| at.y - 3.0);
+    assert!(below.is_some_and(|b| b < 0.0), "the part below: {below:?}");
+}
+
+#[test]
 fn text_that_does_not_fit_follows_dimtmove_1() {
     // Moved off the line with a leader from the middle of the dimension line.
     let d = lin((0.0, 0.0), (0.5, 0.0), (0.0, 5.0), 0.0);

@@ -73,6 +73,9 @@ pub struct DimGeometry {
     /// A linear dimension's whole dimension line (its two feet), drawn or not: with DIMSD1 and
     /// DIMSD2 both on nothing of it is drawn, yet the text above and below `\X` still sits by it.
     pub dim_axis: Option<(Vec2, Vec2)>,
+    /// DIMTMOVE 2 moved the text off the dimension line (#2513): `\X` leaves it at that distance
+    /// rather than treating it as text centred on the line.
+    text_moved_off_line: bool,
 }
 
 impl DimGeometry {
@@ -461,7 +464,7 @@ pub fn dimension_geometry_with(d: &Dimension, st: &DimStyle, dimscale: f64, font
                 let off = (text_mid - f).dot(n);
                 // Text centred on the line moves above it; text already off it stays where it is.
                 let side = if off < 0.0 { -1.0 } else { 1.0 };
-                if off.abs() < ha / 2.0 + gap * 0.5 && !d.user_text_pos {
+                if off.abs() < ha / 2.0 + gap * 0.5 && !d.user_text_pos && !g.text_moved_off_line {
                     text_mid = f + n * (side * (gap + ha / 2.0));
                 }
                 // As far from the line as the text above is when it sits at its place (whatever
@@ -469,7 +472,7 @@ pub fn dimension_geometry_with(d: &Dimension, st: &DimStyle, dimscale: f64, font
                 // DIMTMOVE) leaves the part below at the usual clearance under the line. A taller
                 // or shorter part below moves by half the difference.
                 let above_off = (text_mid - f).dot(n).abs();
-                let clearance = if above_off <= gap + ha { above_off } else { gap + ha / 2.0 };
+                let clearance = if above_off <= gap + ha && !g.text_moved_off_line { above_off } else { gap + ha / 2.0 };
                 f - n * (side * (clearance + (hb - ha) / 2.0))
             };
             // Horizontal text on a vertical or sloped line is on the line, which goes round it.
