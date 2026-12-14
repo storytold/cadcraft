@@ -887,6 +887,7 @@ dependencies = [
  "kurbo",
  "lyon_tessellation",
  "miniz_oxide 0.9.1",
+ "rayon",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
