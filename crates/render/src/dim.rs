@@ -460,11 +460,19 @@ pub fn dimension_geometry_with(d: &Dimension, st: &DimStyle, dimscale: f64, font
             let across = (b - a).normalized().perp().dot(n).abs() < 0.5;
             let below_mid = if across && st.text_just >= 3 && !d.user_text_pos {
                 text_mid - n * (ha / 2.0 + gap + hb / 2.0)
+            } else if g.text_moved_off_line {
+                // Text DIMTMOVE 2 moved off the line stays at its distance (#2513); the part below
+                // goes to the other side of the dimension line, DIMGAP clear of it by its own
+                // extent across the line, which for turned text is along its rows.
+                let m = (b - a).normalized().perp();
+                let side = if (text_mid - f).dot(m) < 0.0 { -1.0 } else { 1.0 };
+                let x = Vec2::from_angle(text_angle);
+                f - m * (side * (gap + (wb * x.dot(m).abs() + hb * n.dot(m).abs()) / 2.0))
             } else {
                 let off = (text_mid - f).dot(n);
                 // Text centred on the line moves above it; text already off it stays where it is.
                 let side = if off < 0.0 { -1.0 } else { 1.0 };
-                if off.abs() < ha / 2.0 + gap * 0.5 && !d.user_text_pos && !g.text_moved_off_line {
+                if off.abs() < ha / 2.0 + gap * 0.5 && !d.user_text_pos {
                     text_mid = f + n * (side * (gap + ha / 2.0));
                 }
                 // As far from the line as the text above is when it sits at its place (whatever
@@ -472,7 +480,7 @@ pub fn dimension_geometry_with(d: &Dimension, st: &DimStyle, dimscale: f64, font
                 // DIMTMOVE) leaves the part below at the usual clearance under the line. A taller
                 // or shorter part below moves by half the difference.
                 let above_off = (text_mid - f).dot(n).abs();
-                let clearance = if above_off <= gap + ha && !g.text_moved_off_line { above_off } else { gap + ha / 2.0 };
+                let clearance = if above_off <= gap + ha { above_off } else { gap + ha / 2.0 };
                 f - n * (side * (clearance + (hb - ha) / 2.0))
             };
             // Horizontal text on a vertical or sloped line is on the line, which goes round it.

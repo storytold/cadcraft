@@ -928,3 +928,30 @@ fn mtext_contents_write_the_diameter_sign_as_a_code() {
         assert!(!g.mtext_contents().contains('⌀'));
     }
 }
+
+#[test]
+fn dimtmove_2_turned_split_text_rows_stay_apart() {
+    // #2513 review: `\X` text moved off the line by DIMTMOVE 2 and turned a quarter turn, so its
+    // rows run across the dimension line. The row above keeps its distance; the row below must
+    // not land on it.
+    let st = st_with(|s| {
+        s.scale = 1.0;
+        s.text_height = 1.0;
+        s.text_gap = 0.04;
+        s.ext_extend = 0.0;
+        s.tick_size = 0.4;
+        s.arrow_size = 1.0;
+        s.text_move = 2;
+        s.fit = 0;
+    });
+    let d = Dimension { text: "88888\\X88888".into(), text_rotation: std::f64::consts::FRAC_PI_2, ..lin((0.0, 0.0), (0.001, 0.0), (0.0, 3.0), 0.0) };
+    let g = dimension_geometry(&d, &st, 1.0);
+    // Both rows are the same text: the row below is laid out first, then the row above.
+    let half = g.text.len() / 2;
+    assert!(half > 0 && g.text.len() == 2 * half, "two rows of the same text: {} strokes", g.text.len());
+    let (below, above) = (bbox(&g.text[..half]), bbox(&g.text[half..]));
+    let apart = below.max.x < above.min.x || above.max.x < below.min.x || below.max.y < above.min.y || above.max.y < below.min.y;
+    assert!(apart, "the rows overlap: above {above:?}, below {below:?}");
+    let distance = g.text_pos.y - 3.0;
+    assert!((distance - 2.26).abs() < 1e-9, "the text above stays at its distance: {distance}");
+}
