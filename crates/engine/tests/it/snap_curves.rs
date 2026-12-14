@@ -182,4 +182,14 @@ fn spline_exact_nearest_and_intersection_snaps() {
     let hi_sp = snap::osnap(d, &Space::Model, expected_sp_int + Vec2::new(0.04, 0.04), 0.5, mode::INT, None, false).expect("spline-spline INT");
     assert_eq!(hi_sp.mode, mode::INT);
     assert!(hi_sp.point.near(expected_sp_int, 1e-9), "{hi_sp:?}");
+
+    // Horizontal XLINE at x = 2e16 crossing a vertical spline near x = 2e16 (adding base + dir would round away).
+    let mut s2 = Session::new();
+    let big_x = 2.0e16_f64;
+    s2.execute("spline", &serde_json::json!({"control": [[big_x, -10.0], [big_x, 10.0]], "degree": 1})).unwrap();
+    s2.execute("xline", &serde_json::json!({"base": [big_x, 0.0], "through": [big_x + 1e12, 0.0]})).unwrap();
+    let d2 = s2.doc().unwrap();
+    let hit_big = snap::osnap(d2, &Space::Model, Vec2::new(big_x, 0.1), 1.0, mode::INT, None, false).expect("XLINE at 2e16 INT");
+    assert_eq!(hit_big.mode, mode::INT);
+    assert!(hit_big.point.near(Vec2::new(big_x, 0.0), 1e-6), "{hit_big:?}");
 }

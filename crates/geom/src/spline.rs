@@ -449,7 +449,7 @@ impl Spline {
 
     /// The non-empty knot spans with the index of the first of the `degree + 1` control points
     /// that shape each.
-    fn indexed_knot_spans(&self) -> impl Iterator<Item = (usize, f64, f64)> + '_ {
+    pub(crate) fn indexed_knot_spans(&self) -> impl Iterator<Item = (usize, f64, f64)> + '_ {
         let knots = self.knots.get(self.degree..=self.control.len()).unwrap_or(&[]);
         knots.windows(2).enumerate().filter_map(|(j, w)| w.first().zip(w.get(1)).map(|(a, b)| (j, *a, *b)).filter(|(_, a, b)| b > a))
     }

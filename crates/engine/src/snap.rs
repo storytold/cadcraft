@@ -472,6 +472,14 @@ fn collect_in(
     // that don't reach each other).
     if osmode & (mode::INT | mode::APP) != 0 {
         let mut segs: Vec<Vec<Segment>> = near_prims.iter().take(200).map(prim_segments).collect();
+        let prepared_splines: Vec<Option<cadcraft_geom::PreparedSpline>> = near_prims
+            .iter()
+            .take(200)
+            .map(|p| match p {
+                Prim::Spline(sp) => cadcraft_geom::PreparedSpline::new(sp),
+                _ => None,
+            })
+            .collect();
         let probe = finite_intersection_probe(cursor, aperture);
         for (i, segments) in segs.iter_mut().enumerate() {
             let preserves_app = osmode & mode::APP != 0 && near_prims.get(i).is_some_and(extendable);
@@ -482,26 +490,34 @@ fn collect_in(
         let real = if osmode & mode::INT != 0 { mode::INT } else { mode::APP };
         for i in 0..segs.len() {
             for j in i + 1..segs.len() {
-                if let Some((sp, other)) = match (near_prims.get(i), near_prims.get(j)) {
-                    (Some(Prim::Spline(sp)), Some(other)) => Some((sp, other)),
-                    (Some(other), Some(Prim::Spline(sp))) => Some((sp, other)),
+                let exact_match = match (
+                    prepared_splines.get(i).and_then(Option::as_ref),
+                    prepared_splines.get(j).and_then(Option::as_ref),
+                    near_prims.get(i),
+                    near_prims.get(j),
+                ) {
+                    (Some(pi), Some(pj), _, _) => Some((i, pi, None::<&Prim>, Some(pj))),
+                    (Some(pi), None, _, Some(pj_prim)) => Some((i, pi, Some(pj_prim), None)),
+                    (None, Some(pj), Some(pi_prim), _) => Some((j, pj, Some(pi_prim), None)),
                     _ => None,
-                } && let Some(hits) = exact_spline_prim_hits(sp, other, false)
+                };
+                if let Some((sp_idx, prep, other_prim, other_prep)) = exact_match
+                    && let Some(hits) = exact_spline_hits(prep, other_prim, other_prep, false, probe)
                 {
                     for x in hits {
                         if x.dist(cursor) <= aperture {
                             cands.push((real, x));
-                            src.cands.push(src.prims.get(i).copied().flatten());
+                            src.cands.push(src.prims.get(sp_idx).copied().flatten());
                         }
                     }
                     if osmode & mode::APP != 0
-                        && extendable(other)
-                        && let Some(app_hits) = exact_spline_prim_hits(sp, other, true)
+                        && other_prim.is_some_and(extendable)
+                        && let Some(app_hits) = exact_spline_hits(prep, other_prim, other_prep, true, probe)
                     {
                         for x in app_hits {
                             if x.is_finite() && x.dist(cursor) <= aperture {
                                 cands.push((mode::APP, x));
-                                src.cands.push(src.prims.get(i).copied().flatten());
+                                src.cands.push(src.prims.get(sp_idx).copied().flatten());
                             }
                         }
                     }
@@ -910,25 +926,36 @@ fn nearest_point(p: &Prim, cursor: Vec2, aperture: f64, visible: &impl Fn(Vec2) 
     nb
 }
 
-fn exact_spline_prim_hits(sp: &cadcraft_geom::Spline, other: &Prim, extend_other: bool) -> Option<Vec<Vec2>> {
+fn exact_spline_hits(
+    prep: &cadcraft_geom::PreparedSpline,
+    other_prim: Option<&Prim>,
+    other_prep: Option<&cadcraft_geom::PreparedSpline>,
+    extend_other: bool,
+    probe: Option<Bounds2>,
+) -> Option<Vec<Vec2>> {
+    if let Some(other_sp) = other_prep {
+        return Some(prep.intersect_spline_in_box(other_sp, probe).into_iter().map(|(_, _, p)| p).collect());
+    }
+    let other = other_prim?;
     Some(match other {
         Prim::Seg(s) => {
             let fs = fix_circle(s);
             if extend_other {
                 match &fs {
-                    Segment::Line(l) => sp.intersect_line(l, true).into_iter().map(|(_, p)| p).collect(),
-                    Segment::Arc { arc, .. } => sp.intersect_circle(&Circle::new(arc.center, arc.radius)).into_iter().map(|(_, p)| p).collect(),
+                    Segment::Line(l) => prep.intersect_line_in_box(l, true, probe).into_iter().map(|(_, p)| p).collect(),
+                    Segment::Arc { arc, .. } => {
+                        prep.intersect_circle_in_box(&Circle::new(arc.center, arc.radius), probe).into_iter().map(|(_, p)| p).collect()
+                    }
                 }
             } else {
-                sp.intersect_segment(&fs).into_iter().map(|(_, p)| p).collect()
+                prep.intersect_segment_in_box(&fs, probe).into_iter().map(|(_, p)| p).collect()
             }
         }
-        Prim::Circle(c) => sp.intersect_circle(c).into_iter().map(|(_, p)| p).collect(),
-        Prim::Infinite { base, dir, .. } => {
-            sp.intersect_line(&cadcraft_geom::Line::new(*base, *base + *dir), true).into_iter().map(|(_, p)| p).collect()
+        Prim::Circle(c) => prep.intersect_circle_in_box(c, probe).into_iter().map(|(_, p)| p).collect(),
+        Prim::Infinite { base, dir, ray } => {
+            prep.intersect_ray_line_in_box(*base, *dir, !*ray || extend_other, probe).into_iter().map(|(_, p)| p).collect()
         }
-        Prim::Spline(other_sp) => sp.intersect_spline(other_sp).into_iter().map(|(_, _, p)| p).collect(),
-        Prim::Ellipse(_) | Prim::Fill(_) | Prim::Point(_) => return None,
+        Prim::Spline(_) | Prim::Ellipse(_) | Prim::Fill(_) | Prim::Point(_) => return None,
     })
 }
 

@@ -29,6 +29,7 @@ pub use intersect::{circle_circle, intersect_ext, intersect_segments, line_circl
 pub use mat::{Mat3, Mat4};
 pub use spline::{MAX_DEGREE as MAX_SPLINE_DEGREE, Spline};
 pub use spline_fit::{FitOptions, KnotParam};
+pub use spline_geom::PreparedSpline;
 pub use vec::{Vec2, Vec3};
 
 /// Geometric tolerance for coincidence tests in drawing units.
