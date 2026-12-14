@@ -313,7 +313,7 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
         // ATTMODE (ATTDISP): 0 shows no attributes, 1 the visible ones, 2 all of them.
         let attmode = ctx.d.header.i64("ATTMODE", 1);
         // The reference's transparency; each attribute draws with its own.
-        let reference = b.transparency;
+        let reference = (b.transparency, b.own_transparency);
         // The block's first definition per tag (without case), built once for all the attributes.
         let mut defs: std::collections::HashMap<String, &Entity> = std::collections::HashMap::new();
         if !ins.attribs.is_empty()
@@ -350,12 +350,12 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
                     let (ink, lw, _, _, shown, layer_t, fade) = resolve_common(&sub, &c, b.plotting);
                     // ByBlock takes the reference's own transparency, not its locked-layer fade.
                     let t = if b.opts.transparency { transparency(c.transparency, layer_t, own) } else { 0 };
-                    let t = if b.opts.on_screen { t.max(fade) } else { t };
-                    (ink, lw, shown, t, sub, c.layer)
+                    let shown_t = if b.opts.on_screen { t.max(fade) } else { t };
+                    (ink, lw, shown, (shown_t, t), sub, c.layer)
                 }
             };
             if shown {
-                b.transparency = t;
+                (b.transparency, b.own_transparency) = t;
                 let lw = if b.opts.lineweights { lw } else { 0.0 };
                 match (&multiline, &sh) {
                     (Some(m), _) => mtext(b, &attr_ctx, &attr_layer, m, ink, lw),
@@ -364,7 +364,7 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
                 }
             }
         }
-        b.transparency = reference;
+        (b.transparency, b.own_transparency) = reference;
     }
 }
 

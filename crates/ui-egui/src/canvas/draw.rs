@@ -751,3 +751,45 @@ mod zoomed_highlight_tests {
         assert!(dashed_rect(SCREEN, small.translate(egui::vec2(5000.0, 0.0)), stroke, 4.0, 4.0).is_empty());
     }
 }
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    /// The CPU canvas paints a mask in the background colour at the mask's own alpha: opaque at
+    /// 0 %, half at 50 %.
+    #[test]
+    fn cpu_masks_take_their_transparency() {
+        let p = |x, y| Vec2::new(x, y);
+        let mut list = DisplayList { tris: vec![p(0.0, 0.0), p(7.0, 0.0), p(7.0, 3.0)], ..Default::default() };
+        list.prims.push(cadcraft_render::DPrim {
+            handle: Handle(256),
+            color: Rgb(255, 0, 0),
+            aci7: false,
+            lw: 0.0,
+            transparency: 0,
+            kind: Kind::Mask,
+            start: 0,
+            len: 3,
+        });
+        let mask_color = |list: &DisplayList| {
+            let ctx = egui::Context::default();
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                draw_list(ui.painter(), &Xf { rect, center: Vec2::ZERO, scale: 11.0, twist: 0.0 }, list, Rgb(10, 20, 30), false);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Mesh(m) => m.vertices.first().map(|v| v.color),
+                    _ => None,
+                })
+                .expect("the mask's mesh")
+        };
+        assert_eq!(mask_color(&list), Color32::from_rgba_unmultiplied(10, 20, 30, 255));
+        list.prims[0].transparency = 50;
+        assert_eq!(mask_color(&list), Color32::from_rgba_unmultiplied(10, 20, 30, 128));
+    }
+}
