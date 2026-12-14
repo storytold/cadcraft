@@ -274,3 +274,21 @@ fn hot_grips_give_the_same_result_in_either_order() {
     assert_eq!((w, x), run([1, 0]));
     assert!((w - 5.0).abs() < 1e-9 && (x - 2.0).abs() < 1e-9, "{w} {x}");
 }
+
+#[test]
+fn reversed_dynamic_columns_land_the_grip_where_it_was_dragged() {
+    let (mut s, h) = setup();
+    edit(&mut s, h, |t| {
+        t.attach = 1;
+        t.contents = "A A".into();
+        t.width = 1.0;
+        t.columns = Some(MTextColumns { flow_reversed: true, height: 1.0, ..columns(MTextColumnType::Dynamic, false, vec![]) });
+    });
+    // Two columns now; a wide target makes the text fit one, so the width is solved for the
+    // count the new layout has, not the old one.
+    let grip = s.grips_of(h).unwrap()[1];
+    let to = Vec2::new(100.0, grip.y);
+    s.grip_edit(h, 1, to, GripMode::Stretch).unwrap();
+    let after = s.grips_of(h).unwrap()[1];
+    assert!(after.near(to, 1e-6), "{to:?} -> {after:?}");
+}

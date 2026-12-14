@@ -2,7 +2,7 @@
 //! columns, the height of the first column. The frame comes from the renderer's own layout, so
 //! the grips follow wrapped text, every attachment point and the rotation.
 
-use cadcraft_doc::{Drawing, EntityKind, MText, MTextColumnType};
+use cadcraft_doc::{Drawing, EntityKind, MText, MTextColumnType, MTextColumns};
 use cadcraft_geom::{EPS, Vec2, Vec3};
 
 use super::{set_xy, stretch_grip};
@@ -88,10 +88,7 @@ pub(super) fn stretch(d: &Drawing, t: &MText, index: usize, to: Vec2) -> Option<
             // at the box's right edge, which is n widths and n - 1 gutters from the anchor, and
             // the first column's own left edge moves when the width changes.
             let w = match &t.columns {
-                Some(c) if c.flow_reversed && f.columns > 1 => {
-                    let n = f.columns as f64;
-                    ((to - f.anchor).rotate(-t.rotation).x - (n - 1.0) * c.gutter.max(0.0)) / n
-                }
+                Some(c) if c.flow_reversed => reversed_width(d, t, &f, c, to)?,
                 _ => local.x,
             };
             if !(w.is_finite() && w > EPS) {
@@ -132,4 +129,35 @@ pub(super) fn stretch(d: &Drawing, t: &MText, index: usize, to: Vec2) -> Option<
     }
     set_xy(&mut n.insert, insert);
     Some(EntityKind::MText(n))
+}
+
+/// The column width that puts the right edge of a right-to-left box at `to`. The edge is `k`
+/// widths and `k - 1` gutters from the anchor for `k` columns, but with dynamic columns `k` is
+/// what the new layout gives, so each count is tried (the current one first, then fewer, then
+/// more) and the first width whose layout has that count wins. The count can jump as the width
+/// changes, so an exact solution may not exist (or there may be two): then the nearest
+/// reachable right edge is used, never a guess.
+fn reversed_width(d: &Drawing, t: &MText, f: &Frame, c: &MTextColumns, to: Vec2) -> Option<f64> {
+    let x = (to - f.anchor).rotate(-t.rotation).x;
+    let gutter = c.gutter.max(0.0);
+    let most = usize::from(c.count).max(f.columns).min(f.columns + 16);
+    let mut best: Option<(f64, f64)> = None;
+    for k in (1..=f.columns).rev().chain(f.columns + 1..=most) {
+        let w = (x - (k as f64 - 1.0) * gutter) / k as f64;
+        if !(w.is_finite() && w > EPS) {
+            continue;
+        }
+        let mut n = t.clone();
+        n.width = w;
+        let Some(got) = frame(d, &n) else { continue };
+        let edge = got.columns as f64 * w + (got.columns as f64 - 1.0) * gutter;
+        let miss = (edge - x).abs();
+        if miss <= 1e-9 * (1.0 + x.abs()) {
+            return Some(w);
+        }
+        if best.is_none_or(|(_, m)| miss < m) {
+            best = Some((w, miss));
+        }
+    }
+    best.map(|(w, _)| w)
 }
