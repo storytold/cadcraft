@@ -58,7 +58,7 @@ fn just_of(s: &str) -> Option<MLineJust> {
 
 /// CMLJUST and CMLSCALE (20 in metric drawings when unset).
 fn mline_defaults(s: &Session) -> (MLineJust, f64) {
-    let d = s.doc().ok();
+    let d = s.try_doc();
     let metric = d.is_some_and(|d| d.header.i64("MEASUREMENT", 0) == 1);
     let scale = d.map(|d| d.header.f64("CMLSCALE", if metric { 20.0 } else { 1.0 })).filter(|v| v.is_finite()).unwrap_or(1.0);
     (MLineJust::from_dxf(d.map(|d| d.header.i64("CMLJUST", 0)).unwrap_or(0)), scale)
@@ -106,7 +106,7 @@ struct MlineM {
 impl MlineM {
     fn new(s: &Session) -> Self {
         let (just, scale) = mline_defaults(s);
-        let style = s.doc().map(|d| d.current_mline_style()).unwrap_or_default();
+        let style = s.try_doc().map(|d| d.current_mline_style()).unwrap_or_default();
         MlineM { pts: Vec::new(), just, scale, style, asking: 0 }
     }
     fn finish(&self, s: &mut Session, closed: bool) -> Result<Step> {

@@ -1,0 +1,513 @@
+use cadcraft_color::{Color, aci_rgb};
+use cadcraft_doc::{Drawing, Entity, EntityKind};
+use egui::RichText;
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use super::{LINEWEIGHTS, set_temp, temp};
+// Column widths are stored by egui and remain editable independently for CTB and STB.
+const DEFAULT_WIDTHS: [f32; 7] = [150.0, 190.0, 125.0, 110.0, 190.0, 190.0, 90.0];
+const MIN_WIDTH: f32 = 25.0;
+const COLUMN_GAP: f32 = 8.0;
+const CELL_PADDING: f32 = 7.0;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct ColumnWidths {
+    widths: [f32; 7],
+    manual: [bool; 7],
+}
+impl Default for ColumnWidths {
+    fn default() -> Self {
+        Self { widths: DEFAULT_WIDTHS, manual: [false; 7] }
+    }
+}
+
+fn column_state(ctx: &egui::Context, named: bool) -> (egui::Id, ColumnWidths) {
+    let id = egui::Id::unique(if named { "pstyle_columns_stb" } else { "pstyle_columns_ctb" });
+    let state = ctx.data_mut(|d| d.get_persisted::<ColumnWidths>(id)).unwrap_or_default();
+    (id, state)
+}
+
+// Keep manual widths; automatic columns use measured content, without filling spare space.
+fn displayed_widths(state: &ColumnWidths, count: usize, fitted: &[f32; 7]) -> [f32; 7] {
+    let mut widths = state.widths;
+    for i in 0..count {
+        widths[i] = if state.manual[i] { state.widths[i] } else { fitted[i] }.max(MIN_WIDTH);
+    }
+    widths
+}
+
+fn text_width(ui: &egui::Ui, text: &str) -> f32 {
+    ui.painter().layout_no_wrap(text.to_owned(), crate::theme::body(), egui::Color32::WHITE).size().x
+}
+
+// An ACI index is used only when an actual entity resolves to that exact index.
+// RGB colours remain RGB: no nearest-index approximation.
+fn used_aci_colors(d: &Drawing) -> BTreeSet<u8> {
+    fn resolved(d: &Drawing, e: &Entity, inherited_layer: Option<&str>, inherited_block: Color) -> Color {
+        let layer_name = if e.common.layer == "0" { inherited_layer.unwrap_or(&e.common.layer) } else { &e.common.layer };
+        let layer_color = d.layer(layer_name).map(|l| l.color).unwrap_or(Color::Index(7));
+        match e.common.color {
+            Color::ByLayer => layer_color,
+            Color::ByBlock => inherited_block,
+            color => color,
+        }
+    }
+    struct VisitState {
+        used: BTreeSet<u8>,
+        stack: Vec<String>,
+        visited: HashSet<(String, String, String)>,
+    }
+    fn visit(d: &Drawing, e: &Entity, inherited_layer: Option<&str>, inherited_block: Color, state: &mut VisitState, depth: usize) {
+        if depth > 64 {
+            return;
+        }
+        let layer_name = if e.common.layer == "0" { inherited_layer.unwrap_or(&e.common.layer) } else { &e.common.layer };
+        let color = resolved(d, e, inherited_layer, inherited_block);
+        match &e.kind {
+            EntityKind::Insert(insert) => {
+                // An INSERT is a container; only its instantiated geometry and attributes count.
+                if let Some(block) = d.block(&insert.block)
+                    && !state.stack.iter().any(|name| name.eq_ignore_ascii_case(&insert.block))
+                {
+                    // Repeated instances with the same effective layer and colour have
+                    // identical block-definition colours. Attributes are still checked below.
+                    let context = (insert.block.to_ascii_lowercase(), layer_name.to_ascii_lowercase(), format!("{color:?}"));
+                    if state.visited.insert(context) {
+                        state.stack.push(insert.block.clone());
+                        for child in block.entities.iter() {
+                            // Layer 0 and ByBlock inherit the insertion context.
+                            visit(d, child, Some(layer_name), color, state, depth + 1);
+                        }
+                        state.stack.pop();
+                    }
+                }
+                // Attribute instances can override their definition's colour and layer.
+                for attr in &insert.attribs {
+                    if !attr.shown() {
+                        continue;
+                    }
+                    let attr_layer = attr.props.layer.as_deref().filter(|l| *l != "0").unwrap_or(layer_name);
+                    let attr_color = attr.props.color.unwrap_or(Color::ByBlock);
+                    let effective = match attr_color {
+                        Color::ByLayer => d.layer(attr_layer).map(|l| l.color).unwrap_or(Color::Index(7)),
+                        Color::ByBlock => color,
+                        c => c,
+                    };
+                    if let Color::Index(i) = effective
+                        && i > 0
+                    {
+                        state.used.insert(i);
+                    }
+                }
+            }
+            EntityKind::AttDef(_) => {} // Definitions do not draw as independent objects.
+            _ => {
+                if let Color::Index(i) = color
+                    && i > 0
+                {
+                    state.used.insert(i);
+                }
+            }
+        }
+    }
+    let mut state = VisitState { used: BTreeSet::new(), stack: Vec::new(), visited: HashSet::new() };
+    for e in d.model.iter() {
+        visit(d, e, None, Color::Index(7), &mut state, 0);
+    }
+    for layout in &d.layouts {
+        for e in layout.entities.iter() {
+            visit(d, e, None, Color::Index(7), &mut state, 0);
+        }
+    }
+    state.used
+}
+
+fn style_aci(name: &str) -> Option<u8> {
+    name.strip_prefix("Color_").and_then(|s| s.parse::<u8>().ok()).filter(|i| *i > 0)
+}
+
+// Clip content to the cell: even a 25-pixel column must not displace its neighbour.
+fn cell(ui: &mut egui::Ui, width: f32, add: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
+    // Reserve the exact footprint in the parent before laying out any controls.
+    // A child widget may request more space, but cannot move subsequent columns.
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 24.0), egui::Sense::hover());
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    child.set_clip_rect(ui.clip_rect().intersect(rect));
+    child.add_space(CELL_PADDING.min((width - 1.0).max(0.0)));
+    add(&mut child);
+    rect
+}
+
+// Draw the handle on the actual right border, not after the heading text.
+fn resize_handle(ui: &mut egui::Ui, rect: egui::Rect, index: usize, width: f32, columns: &mut ColumnWidths, fit: f32) {
+    let x = rect.right();
+    let hit = egui::Rect::from_min_max(egui::pos2(x - 4.0, rect.top()), egui::pos2(x + 4.0, rect.bottom()));
+    let response = ui
+        .interact(hit, ui.scope_id().with(("pstyle_resize", index)), egui::Sense::click_and_drag())
+        .on_hover_cursor(egui::CursorIcon::ResizeHorizontal)
+        .on_hover_text(crate::tl!("Drag to resize; double-click to fit"));
+    ui.painter().vline(x, rect.y_range(), egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.bg_stroke.color));
+    if response.dragged() {
+        columns.widths[index] = (width + response.drag_delta().x).max(MIN_WIDTH);
+        columns.manual[index] = true;
+    }
+    if response.double_clicked() {
+        columns.widths[index] = fit.max(MIN_WIDTH);
+        columns.manual[index] = false;
+    }
+}
+
+type Sort = Option<(usize, bool)>;
+#[derive(Clone, Default)]
+struct TableUiState {
+    table: String,
+    used_key: Option<(u64, u64)>,
+    used: BTreeSet<u8>,
+    used_only: bool,
+    fit: Option<std::sync::Arc<Fitted>>,
+
+    selected: BTreeSet<String>,
+    sort: Option<(usize, bool)>,
+    secondary: Option<(usize, bool)>,
+    // Sorting is a snapshot: editing a value must not move its widget mid-interaction.
+    displayed_order: Vec<String>,
+    applied_sort: Option<(Sort, Sort)>,
+}
+
+struct Fitted {
+    table: cadcraft_doc::PlotStyleTable,
+    types: Vec<String>,
+    font: egui::FontId,
+    headings: [&'static str; 7],
+    widths: [f32; 7],
+}
+fn aci_swatch(index: usize) -> egui::Color32 {
+    let c = aci_rgb(index.min(255) as u8);
+    egui::Color32::from_rgb(c.0, c.1, c.2)
+}
+
+fn swatch(ui: &mut egui::Ui, color: egui::Color32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 1.0, color);
+    ui.painter().rect_stroke(rect, 1.0, egui::Stroke::new(1.0, ui.visuals().widgets.noninteractive.fg_stroke.color), egui::StrokeKind::Inside);
+}
+
+pub(super) fn show(
+    ui: &mut egui::Ui,
+    table: &cadcraft_doc::PlotStyleTable,
+    linetypes: &[String],
+    d: &Drawing,
+    key: (u64, u64),
+    place: &str,
+) -> Vec<Value> {
+    let ctx = ui.ctx().clone();
+    let named = !table.is_color_dependent();
+    let sel = format!("{}:{place}:{}", key.0, table.name);
+    let mut state =
+        temp::<TableUiState>(&ctx, "pstyle_ui_state").filter(|s| s.table == sel).unwrap_or_else(|| TableUiState { table: sel, ..Default::default() });
+    let mut action = Vec::new();
+    if !named && state.used_key != Some(key) {
+        state.used = used_aci_colors(d);
+        state.used_key = Some(key);
+    }
+    if !named {
+        ui.checkbox(&mut state.used_only, crate::tl!("Show only used colors"));
+    }
+    let used_colors = &state.used;
+    // Selection is keyed by style name, never by its displayed row position.
+    let mut rows: Vec<_> = table.styles.iter().collect();
+    macro_rules! sort_key {
+        ($style:expr, $col:expr) => {
+            match $col {
+                0 => $style.name.to_lowercase(),
+                1 => $style.color.map(|c| c.hex()).unwrap_or_default(),
+                2 => format!("{}", u8::from($style.grayscale)),
+                3 => format!("{:03}", $style.screening),
+                4 => $style.linetype.clone().unwrap_or_default().to_lowercase(),
+                5 => format!("{:05}", $style.lineweight.unwrap_or(0)),
+                6 => format!("{}", u8::from(style_aci(&$style.name).is_some_and(|i| used_colors.contains(&i)))),
+                _ => $style.name.to_lowercase(),
+            }
+        };
+    }
+    // Re-sort only when the sorting choice or the set of styles changes.
+    // Applying an edit can change a sorting key, but must not reposition the
+    // active DragValue/TextEdit widget before the user finishes interacting.
+    let sort_config = (state.sort, state.secondary);
+    let row_names: BTreeSet<_> = rows.iter().map(|st| st.name.as_str()).collect();
+    let saved_names: BTreeSet<_> = state.displayed_order.iter().map(String::as_str).collect();
+    if state.applied_sort != Some(sort_config) || row_names != saved_names {
+        if let Some((col, descending)) = state.sort {
+            rows.sort_by(|a, b| {
+                let mut cmp = sort_key!(a, col).cmp(&sort_key!(b, col));
+                if descending {
+                    cmp = cmp.reverse();
+                }
+                if cmp == std::cmp::Ordering::Equal
+                    && let Some((second, reverse)) = state.secondary
+                {
+                    cmp = sort_key!(a, second).cmp(&sort_key!(b, second));
+                    if reverse {
+                        cmp = cmp.reverse();
+                    }
+                }
+                cmp
+            });
+        }
+        state.displayed_order = rows.iter().map(|st| st.name.clone()).collect();
+        state.applied_sort = Some(sort_config);
+    } else {
+        let positions: BTreeMap<&str, usize> = state.displayed_order.iter().enumerate().map(|(index, name)| (name.as_str(), index)).collect();
+        rows.sort_by_key(|st| positions.get(st.name.as_str()).copied().unwrap_or(usize::MAX));
+    }
+    // Remove names deleted from the table so a later batch edit cannot recreate them.
+    let current_names: BTreeSet<String> = table.styles.iter().map(|st| st.name.clone()).collect();
+    state.selected.retain(|name| current_names.contains(name));
+    if state.used_only && !named {
+        rows.retain(|st| style_aci(&st.name).is_some_and(|i| used_colors.contains(&i)));
+        state.selected.retain(|name| style_aci(name).is_some_and(|i| used_colors.contains(&i)));
+    }
+    let count = 7;
+    let (state_id, mut columns) = column_state(&ctx, named);
+    let fit_requested = ui.button(crate::tl!("Fit columns")).clicked();
+    let height = (ui.available_height().min(ui.clip_rect().bottom() - ui.cursor().top()) - if named { 125.0 } else { 85.0 }).max(120.0);
+    let headings = [
+        crate::tl!("Plot style"),
+        crate::tl!("Color"),
+        crate::tl!("Grayscale"),
+        crate::tl!("Screening"),
+        crate::tl!("Linetype"),
+        crate::tl!("Lineweight"),
+        if named { crate::tl!("Remove") } else { crate::tl!("Used") },
+    ];
+    let font = crate::theme::body();
+    let fitted = if let Some(f) =
+        state.fit.as_ref().filter(|f| !fit_requested && f.table == *table && f.types == linetypes && f.font == font && f.headings == headings)
+    {
+        f.widths
+    } else {
+        let mut fitted = [MIN_WIDTH; 7];
+        for i in 0..count {
+            fitted[i] = text_width(ui, headings[i]) + 26.0;
+        }
+        for st in &table.styles {
+            fitted[0] = fitted[0].max(text_width(ui, &st.name) + 40.0);
+            fitted[1] = fitted[1].max(text_width(ui, &st.color.map(|c| c.hex()).unwrap_or_else(|| crate::tl!("Object").to_owned())) + 42.0);
+            fitted[3] = fitted[3].max(text_width(ui, &format!("{} %", st.screening)) + 28.0);
+            fitted[4] = fitted[4].max(text_width(ui, st.linetype.as_deref().unwrap_or(crate::tl!("Default"))) + 42.0);
+            let lw = st.lineweight.map(|w| format!("{:.2} mm", f64::from(w) / 100.0)).unwrap_or_else(|| crate::tl!("Default").to_owned());
+            fitted[5] = fitted[5].max(text_width(ui, &lw) + 42.0);
+        }
+        for name in linetypes {
+            fitted[4] = fitted[4].max(text_width(ui, name) + 42.0);
+        }
+        for mm in LINEWEIGHTS {
+            fitted[5] = fitted[5].max(text_width(ui, &format!("{mm:.2} mm")) + 42.0);
+        }
+        state.fit = Some(std::sync::Arc::new(Fitted { table: table.clone(), types: linetypes.to_vec(), font, headings, widths: fitted }));
+        fitted
+    };
+    if fit_requested {
+        columns.manual = [false; 7];
+    }
+    let widths = displayed_widths(&columns, count, &fitted);
+    let total_width = widths[..count].iter().sum::<f32>() + COLUMN_GAP * count as f32;
+    ui.label(format!("{} {}", state.selected.len(), crate::tl!("styles selected")));
+    // One scrollable grid: a single horizontal coordinate system for headers and rows.
+    // The selection checkboxes share the same vertical scroll as their data rows.
+    egui::ScrollArea::horizontal().id_salt("pstyle_horizontal").auto_shrink([false, false]).show(ui, |ui| {
+        ui.set_min_width(total_width + 36.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = COLUMN_GAP;
+            let all = !rows.is_empty() && rows.iter().all(|s| state.selected.contains(&s.name));
+            let mut check = all;
+            if ui
+                .add_sized([24.0, 24.0], egui::Checkbox::without_text(&mut check))
+                .accessible_name(crate::tl!("Select all displayed styles"))
+                .changed()
+            {
+                for st in &rows {
+                    if check {
+                        state.selected.insert(st.name.clone());
+                    } else {
+                        state.selected.remove(&st.name);
+                    }
+                }
+            }
+            for i in 0..count {
+                let label = if let Some((_, desc)) = state.secondary.filter(|(c, _)| *c == i) {
+                    format!("{} {}2", headings[i], if desc { "▼" } else { "▲" })
+                } else if let Some((col, desc)) = state.sort {
+                    if col == i { format!("{} {}", headings[i], if desc { "▼" } else { "▲" }) } else { headings[i].to_owned() }
+                } else {
+                    headings[i].to_owned()
+                };
+                let rect = cell(ui, widths[i], |ui| {
+                    if ui.add(egui::Button::new(RichText::new(label).strong()).truncate()).clicked() {
+                        let secondary = ui.input(|input| input.modifiers.shift) && state.sort.is_some_and(|(c, _)| c != i);
+                        let next = match if secondary { state.secondary } else { state.sort } {
+                            Some((c, false)) if c == i => Some((i, true)),
+                            Some((c, true)) if c == i => None,
+                            _ => Some((i, false)),
+                        };
+                        if secondary {
+                            state.secondary = next;
+                        } else {
+                            state.sort = next;
+                            state.secondary = None;
+                        }
+                    }
+                    if i == 4 {
+                        ui.label("?").on_hover_text(crate::tl!("Use object linetype"));
+                    }
+                    if i == 5 {
+                        ui.label("?").on_hover_text(crate::tl!("Use object lineweight"));
+                    }
+                });
+                resize_handle(ui, rect, i, widths[i], &mut columns, fitted[i]);
+            }
+        });
+        egui::ScrollArea::vertical().id_salt("pstyle_rows_vertical").max_height(height - 30.0).auto_shrink([false, false]).show(ui, |ui| {
+            for st in &rows {
+                ui.push_id((&table.name, &st.name), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = COLUMN_GAP;
+                        let mut checked = state.selected.contains(&st.name);
+                        if ui
+                            .add_sized([24.0, 24.0], egui::Checkbox::without_text(&mut checked))
+                            .accessible_name(format!("{} {}", crate::tl!("Select"), st.name))
+                            .changed()
+                        {
+                            if checked {
+                                state.selected.insert(st.name.clone());
+                            } else {
+                                state.selected.remove(&st.name);
+                            }
+                        }
+                        let label = |i: usize| format!("{} {}", headings[i], st.name);
+                        let mut edit = |key: &str, value: Value| {
+                            let mut add = |name: &str| action.push(json!({"action":"set","name":table.name,"style":{"name":name,(key):value}}));
+                            if state.selected.contains(&st.name) {
+                                for name in &state.selected {
+                                    add(name);
+                                }
+                            } else {
+                                add(&st.name);
+                            }
+                        };
+                        cell(ui, widths[0], |ui| {
+                            let index = style_aci(&st.name).map(usize::from).unwrap_or(7);
+                            if !named {
+                                swatch(ui, aci_swatch(index));
+                            } else if let Some(c) = st.color {
+                                swatch(ui, egui::Color32::from_rgb(c.0, c.1, c.2));
+                            }
+                            ui.add(egui::Label::new(&st.name).truncate());
+                        });
+                        cell(ui, widths[1], |ui| {
+                            let current = st.color.map(Color::True).unwrap_or(Color::Index(7));
+                            let id = ui.scope_id().with(("pstyle_color", &st.name));
+                            let text = st.color.map(|c| c.hex()).unwrap_or_else(|| crate::tl!("Object").to_owned());
+                            if let Some(rgb) = st.color {
+                                swatch(ui, egui::Color32::from_rgb(rgb.0, rgb.1, rgb.2));
+                            }
+                            let response = ui.add(egui::Button::new(text.as_str()).truncate()).accessible_name(format!("{text} {}", label(1)));
+                            egui::Popup::from_toggle_button_response(&response)
+                                .id(id)
+                                .width(310.0)
+                                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                                .show(|ui| {
+                                    // The popup must not inherit the clipped grid cell: the RGB
+                                    // picker paints its gradient outside the cell's bounds.
+                                    ui.set_clip_rect(ui.ctx().content_rect());
+                                    if ui.button(crate::tl!("Object color")).clicked() {
+                                        edit("color", Value::Null);
+                                        ui.close();
+                                    }
+                                    if let Some(picked) = crate::layers::color_palette(ui, id, current, false) {
+                                        let rgb = picked.resolve(Color::WHITE, Color::WHITE);
+                                        edit("color", json!(rgb.hex()));
+                                        ui.close();
+                                    }
+                                });
+                        });
+                        cell(ui, widths[2], |ui| {
+                            let mut gray = st.grayscale;
+                            if ui.checkbox(&mut gray, "").accessible_name(label(2)).on_hover_text(crate::tl!("Print in grayscale")).changed() {
+                                edit("grayscale", json!(gray));
+                            }
+                        });
+                        cell(ui, widths[3], |ui| {
+                            let mut screen = st.screening.min(100);
+                            ui.push_id(("pstyle_screening", &table.name, &st.name), |ui| {
+                                if ui.add(egui::DragValue::new(&mut screen).range(0..=100).suffix(" %")).accessible_name(label(3)).changed() {
+                                    edit("screening", json!(screen));
+                                }
+                            });
+                        });
+                        cell(ui, widths[4], |ui| {
+                            let lt = st.linetype.clone().unwrap_or_else(|| crate::tl!("Default").to_string());
+                            egui::ComboBox::from_id_salt(("pstyle_lt", &st.name))
+                                .selected_text(lt)
+                                .width((widths[4] - 18.0).max(12.0))
+                                .show_ui(ui, |ui| {
+                                    if ui.selectable_label(st.linetype.is_none(), crate::tl!("Default")).clicked() {
+                                        edit("linetype", Value::Null);
+                                    }
+                                    for n in linetypes {
+                                        if ui.selectable_label(st.linetype.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(n)), n).clicked() {
+                                            edit("linetype", json!(n));
+                                        }
+                                    }
+                                })
+                                .response
+                                .accessible_name(label(4));
+                        });
+                        cell(ui, widths[5], |ui| {
+                            let lw =
+                                st.lineweight.map(|w| format!("{:.2} mm", f64::from(w) / 100.0)).unwrap_or_else(|| crate::tl!("Default").to_string());
+                            egui::ComboBox::from_id_salt(("pstyle_lw", &st.name))
+                                .selected_text(lw)
+                                .width((widths[5] - 18.0).max(12.0))
+                                .show_ui(ui, |ui| {
+                                    if ui.selectable_label(st.lineweight.is_none(), crate::tl!("Default")).clicked() {
+                                        edit("lineweight", Value::Null);
+                                    }
+                                    for mm in LINEWEIGHTS {
+                                        let hundredths = (mm * 100.0).round() as u16;
+                                        if ui.selectable_label(st.lineweight == Some(hundredths), format!("{mm:.2} mm")).clicked() {
+                                            edit("lineweight", json!(mm));
+                                        }
+                                    }
+                                })
+                                .response
+                                .accessible_name(label(5));
+                        });
+
+                        if !named {
+                            cell(ui, widths[6], |ui| {
+                                if style_aci(&st.name).is_some_and(|i| used_colors.contains(&i)) {
+                                    ui.label("✓").on_hover_text(crate::tl!("Color used by at least one object"));
+                                }
+                            });
+                        }
+                        if named {
+                            cell(ui, widths[6], |ui| {
+                                let normal = st.name.eq_ignore_ascii_case(cadcraft_doc::NORMAL_STYLE);
+                                if ui.add_enabled(!normal, egui::Button::new(crate::tl!("Remove"))).clicked() {
+                                    state.selected.remove(&st.name);
+                                    action.push(json!({ "action": "set", "name": table.name, "removeStyle": st.name }));
+                                }
+                            });
+                        }
+                    });
+                });
+            }
+        });
+    });
+    ctx.data_mut(|d| d.insert_persisted(state_id, columns));
+
+    set_temp(&ctx, "pstyle_ui_state", state);
+    action
+}

@@ -1,13 +1,12 @@
 use super::common::{T, common, ocs_n};
 use super::{Attrib, AttribModes, AttribProps, Common, HAlign, MText, MultilineAttrib, Tag, Text, VAlign, Vec2, Vec3, mtext_dxf};
 
-/// The properties an ATTRIB carries itself: those it has groups for. Its layer counts only when
-/// it differs from its block reference's (an attribute defined on layer 0 goes on the reference's
-/// layer, as it is drawn anyway).
-pub(super) fn attrib_props(t: &T, insert_layer: &str) -> AttribProps {
+/// The properties an ATTRIB carries itself: those it has groups for, its layer (group 8) among
+/// them even when it is its block reference's, as its definition may be on another layer.
+pub(super) fn attrib_props(t: &T) -> AttribProps {
     let c = common(t);
     AttribProps {
-        layer: t.s(8).filter(|l| !l.is_empty() && !l.eq_ignore_ascii_case(insert_layer)),
+        layer: t.s(8).filter(|l| !l.is_empty()),
         color: (t.i(62).is_some() || t.i(420).is_some()).then_some(c.color),
         linetype: t.s(6).filter(|l| !l.is_empty()),
         lineweight: t.i(370).is_some().then_some(c.lineweight),
@@ -21,7 +20,7 @@ pub(super) fn attrib_modes(own: &[Tag]) -> AttribModes {
     let sub = own.iter().position(|t| t.code == 100 && t.str().trim().starts_with("AcDbAttribute")).unwrap_or(0);
     let rest = own.get(sub..).unwrap_or_default();
     let lock_position = rest.iter().position(|t| t.code == 2).is_some_and(|at| rest.iter().skip(at + 1).any(|t| t.code == 280 && t.i64() != 0));
-    AttribModes { verify: flags & 4 != 0, preset: flags & 8 != 0, lock_position }
+    AttribModes { verify: flags & 4 != 0, preset: flags & 8 != 0, lock_position, hidden: false }
 }
 
 /// An ATTRIB's or ATTDEF's groups split at its embedded multiline text (`101 Embedded Object`):
@@ -73,6 +72,16 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
             a => a,
         };
     }
+    let background = own.i(90).filter(|&m| (m & 0x03) != 0).map(|m| {
+        let mask = (m & 0x03) as u8;
+        let color = if let Some(tc) = own.i(421) {
+            Some(cadcraft_color::Color::True(cadcraft_color::Rgb::from_u32(tc as u32)))
+        } else {
+            own.i(63).map(|aci| cadcraft_color::Color::from_aci(aci as i16))
+        };
+        let scale = own.fd(45, 1.5).clamp(1.0, 5.0);
+        cadcraft_doc::MTextBackground { mask, color, scale }
+    });
     MText {
         insert: t.p(10),
         height: t.fd(40, 0.2).max(1e-9),
@@ -89,6 +98,7 @@ pub(super) fn mtext_from(tags: &[Tag], c: &Common) -> MText {
         line_spacing: t.fd(44, 1.0),
         line_spacing_exact: t.i(73) == Some(2),
         columns: columns.map(|(c, _)| c),
+        background,
     }
 }
 
@@ -108,6 +118,10 @@ pub(super) fn text_from(t: &T) -> Text {
         _ => VAlign::Baseline,
     };
     let align = if t.f(11).is_some() { Some(t.p(11)) } else { None };
+    // Text generation flags (AcDbText's 71): 2 backwards, 4 upside down. An attribute's own
+    // subclass has a 71 of its own (its multiline flag), so only the groups before it count.
+    let text_groups = t.0.iter().position(|g| g.code == 100 && g.str().trim().starts_with("AcDbAttribute")).and_then(|i| t.0.get(..i));
+    let generation = T(text_groups.unwrap_or(t.0)).i(71).unwrap_or(0);
     let mut text = Text {
         insert: t.p(10),
         align_pt: if h == HAlign::Left && v == VAlign::Baseline { None } else { align },
@@ -119,6 +133,8 @@ pub(super) fn text_from(t: &T) -> Text {
         style: t.s(7).unwrap_or_else(|| "Standard".into()),
         halign: h,
         valign: v,
+        backwards: generation & 2 != 0,
+        upside_down: generation & 4 != 0,
     };
     let n = Vec3::new(t.fd(210, 0.0), t.fd(220, 0.0), t.fd(230, 1.0));
     if n.z < 0.0 {
@@ -157,13 +173,47 @@ fn mirror_text(t: &mut Text, align: Option<Vec3>, insert: Vec3) {
     }
 }
 
-/// An ATTDEF, whose multiline text is embedded MTEXT after its own groups.
-pub(super) fn attdef(tags: &[Tag], c: &Common) -> Attrib {
+/// An attribute's text (ATTRIB or ATTDEF, read by [`text_from`] from its own groups `t`) in a
+/// tilted plane, drawn as seen from above. Its insertion point, alignment point and rotation
+/// (groups 10, 11 and 50) are in the OCS of its extrusion (210): the DXF Reference gives both
+/// points as "in OCS" for ATTRIB and ATTDEF, and its "Object Coordinate Systems (OCS)" lists both
+/// among the planar entities whose axes come from the arbitrary axis algorithm. Read as world
+/// points they put the attribute millions of units from its place in a drawing near survey
+/// coordinates (#3541). `Text` cannot hold the plane, so the points are mapped to the WCS and the
+/// rotation becomes the way the plane's turned x axis runs in plan, as a tilted LWPOLYLINE or HATCH
+/// is drawn flat (#1886); a direction seen edge-on keeps the file's turn. Returns whether the text
+/// was mapped: its points are then plan coordinates, and the extrusion is spent.
+///
+/// A plane facing down (z < 0) is left to `mirror_text`, which has mapped the points already. On
+/// the Z axis (within the `Mat4::ocs` tolerance) the OCS is the WCS, and an extrusion too short for
+/// `Vec3::normalized` names no plane (`Mat4::ocs` takes it as the Z axis): nothing changes for those.
+pub(super) fn flatten_tilted(text: &mut Text, t: &T) -> bool {
+    let n = Vec3::new(t.fd(210, 0.0), t.fd(220, 0.0), t.fd(230, 1.0));
+    let unit = n.normalized();
+    if unit.z < 0.0 || (unit.x.abs() < 1e-12 && unit.y.abs() < 1e-12) {
+        return false;
+    }
+    let m = cadcraft_geom::Mat4::ocs(n);
+    text.insert = m.apply(text.insert);
+    text.align_pt = text.align_pt.map(|a| m.apply(a));
+    let along = m.apply(Vec3::new(text.rotation.cos(), text.rotation.sin(), 0.0)).xy();
+    if along.len() > 1e-9 {
+        text.rotation = cadcraft_geom::norm_angle(along.angle());
+    }
+    true
+}
+
+/// An ATTDEF, whose multiline text is embedded MTEXT after its own groups. One in a tilted plane
+/// is drawn as seen from above, and its extrusion in `c` is spent ([`flatten_tilted`]).
+pub(super) fn attdef(tags: &[Tag], c: &mut Common) -> Attrib {
     // A multiline definition has its text as embedded MTEXT after its own groups.
     let (own, embedded) = split_embedded(tags);
     let multiline = multiline_attrib(embedded, c);
     let own = T(own);
     let mut text = text_from(&own);
+    if flatten_tilted(&mut text, &own) {
+        c.extrusion = Vec3::Z;
+    }
     if let Some(m) = &multiline {
         text.value.clone_from(&m.read_as);
     }
