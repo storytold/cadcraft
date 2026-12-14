@@ -1172,7 +1172,9 @@ mod tests {
     fn anno_payload_keeps_an_absent_annoallvisible_absent() {
         // A payload forced by a non-default scale carries no ANNOALLVISIBLE
         // when the drawing never set one (its default differs by container).
-        let mut d = cadcraft_doc::Drawing::default();
+        // A template drawing seeds ANNOALLVISIBLE=1; remove it for the absent case.
+        let mut d = cadcraft_doc::Drawing::new_metric();
+        d.header.vars.remove("ANNOALLVISIBLE");
         d.header.set_str("CANNOSCALE", "2:1");
         let chunks = anno_chunks(&d, false).expect("payload for a non-default scale");
         let payload = parse_anno(&chunks.concat()).expect("payload parses");
