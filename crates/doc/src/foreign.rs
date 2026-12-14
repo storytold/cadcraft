@@ -434,8 +434,9 @@ impl Foreign {
 
     /// Copy the objects of `tree` (see [`Foreign::tree`]) of `src` into this one under the handles
     /// `fresh` (the same order; two more follow for a field list), `owner` taking the place of the
-    /// root's owner. References ([`is_handle_group`]) to objects outside the tree become null. Fields keep a field
-    /// list: this one gets a copy of the source's if it has none.
+    /// root's owner. References ([`is_handle_group`]) to objects outside the tree become null.
+    /// Fields keep a field list: when the tree holds a field, this one gets a copy of the source's
+    /// if it has none.
     pub fn adopt_tree(&mut self, src: &Foreign, tree: &[Handle], fresh: &[Handle], owner: Handle) {
         self.adopt_linked_tree(src, &src.object_index(), tree, fresh, owner, &BTreeMap::new());
     }
@@ -476,7 +477,12 @@ impl Foreign {
             kinds.push(c.kind.clone());
             self.objects.push(c);
         }
-        if let Some(list) = src.objects.iter().find(|o| o.kind == "FIELDLIST").filter(|_| !self.objects.iter().any(|o| o.kind == "FIELDLIST")) {
+        // Only a tree that holds a field needs the field list (a block record's dictionary usually
+        // holds none). Asked first: finding the list walks every kept object of both drawings.
+        let has_field = kinds.iter().any(|k| k.eq_ignore_ascii_case("FIELD"));
+        if has_field
+            && let Some(list) = src.objects.iter().find(|o| o.kind == "FIELDLIST").filter(|_| !self.objects.iter().any(|o| o.kind == "FIELDLIST"))
+        {
             let (Some(&h), Some(&nod)) = (fresh.get(tree.len()), fresh.get(tree.len() + 1)) else { return };
             let mut c = list.clone();
             c.handle = h;
@@ -576,6 +582,27 @@ mod tests {
         let got: Vec<(i32, &str)> =
             copy.tags.iter().filter(|t| is_handle_group(t.code) && t.code != 330).map(|t| (t.code, t.value.as_str())).collect();
         assert_eq!(got, [(340, "90"), (340, "0"), (480, "90"), (481, "0"), (1005, "90"), (1005, "0")]);
+    }
+
+    /// The source's field list comes along with a tree that holds a field, and not with one that
+    /// holds none (a block record's dictionary): a stray list would name fields that aren't here.
+    #[test]
+    fn only_a_tree_with_a_field_brings_the_field_list() {
+        let mut src = Foreign::default();
+        src.objects.push(kept(0x40, "DICTIONARY", &[(5, "40"), (330, "10"), (3, "A"), (360, "41")]));
+        src.objects.push(kept(0x41, "XRECORD", &[(5, "41"), (330, "40"), (1, "data")]));
+        src.objects.push(kept(0x50, "DICTIONARY", &[(5, "50"), (330, "11"), (3, "TEXT"), (360, "51")]));
+        src.objects.push(kept(0x51, "FIELD", &[(5, "51"), (330, "50"), (1, "_text")]));
+        src.objects.push(kept(0x60, "FIELDLIST", &[(5, "60"), (330, "C"), (330, "51")]));
+        let lists = |f: &Foreign| f.objects.iter().filter(|o| o.kind == "FIELDLIST").count();
+        let mut ours = Foreign::default();
+        let fresh: Vec<Handle> = (0x90..0x94).map(Handle).collect();
+        ours.adopt_tree(&src, &src.tree(Handle(0x40)), &fresh, Handle(0x20));
+        assert_eq!((lists(&ours), ours.dictionary.len()), (0, 0), "no field, no field list");
+        let fresh: Vec<Handle> = (0xA0..0xA4).map(Handle).collect();
+        ours.adopt_tree(&src, &src.tree(Handle(0x50)), &fresh, Handle(0x21));
+        assert_eq!(lists(&ours), 1, "a field brings the list");
+        assert!(ours.dictionary.iter().any(|(k, _)| k == "ACAD_FIELDLIST"));
     }
 
     #[test]
