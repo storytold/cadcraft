@@ -255,7 +255,9 @@ fn show_sheet_column(
         });
     });
 
-    let sel_idx = dlg.selected_sheet.as_deref().and_then(|id| set.sheets.iter().position(|s| s.id == id));
+    let sel_idx = dlg.selected_sheet.as_deref().and_then(|id| {
+        set.sheets.iter().position(|s| s.id == id && dlg.selected_subset.as_ref().is_none_or(|sid| s.subset_id.as_ref() == Some(sid)))
+    });
     ui.horizontal_wrapped(|ui| {
         if ui.button(crate::tl!("Add Sheet...")).clicked() {
             *action = Some(PostAction::AddSheet);
@@ -299,38 +301,41 @@ fn show_sheet_column(
     });
 }
 
+fn run_pick_open(app: &mut CadApp, pick: Pick, then: impl FnOnce(&mut CadApp, String) -> Result<Value, String> + 'static) {
+    if app.pick_then_open(pick, then).is_none() {
+        app.sheetsetdlg.error = Some("File picker is not available in this environment.".into());
+        app.sheetsetdlg.notice = None;
+    }
+}
+
 fn handle_post_action(app: &mut CadApp, act: PostAction) {
     match act {
-        PostAction::OpenCset => {
-            let _ = app.pick_then_open(Pick::Open, |app, path| {
-                exec_sheetset(app, json!({ "action": "open", "path": path }), "Opened sheet set.");
-                Ok(Value::Null)
-            });
-        }
+        PostAction::OpenCset => run_pick_open(app, Pick::Open, |app, path| {
+            exec_sheetset(app, json!({ "action": "open", "path": path }), "Opened sheet set.");
+            Ok(Value::Null)
+        }),
         PostAction::SaveCsetAs => {
             let suggested = app.session.sheet_set.as_ref().map(|s| format!("{}.cset", s.data.name)).unwrap_or_else(|| "project.cset".into());
-            let _ = app.pick_then_open(Pick::Save(suggested), |app, path| {
+            run_pick_open(app, Pick::Save(suggested), |app, path| {
                 exec_sheetset(app, json!({ "action": "save", "path": path, "overwrite": true }), "Saved sheet set.");
                 Ok(Value::Null)
             });
         }
         PostAction::AddSheet => {
             let subset_id = app.sheetsetdlg.selected_subset.clone();
-            let _ = app.pick_then_open(Pick::Open, move |app, path| {
+            run_pick_open(app, Pick::Open, move |app, path| {
                 exec_sheetset(app, json!({ "action": "addSheet", "drawingPath": path, "subsetId": subset_id }), "Added sheet.");
                 Ok(Value::Null)
             });
         }
-        PostAction::PublishPdfs => {
-            let _ = app.pick_then_open(Pick::Save("sheetset-publish.pdf".into()), |app, path| {
-                exec_sheetset(app, json!({ "action": "publish", "path": path }), "Published sheet set PDFs.");
-                Ok(Value::Null)
-            });
-        }
+        PostAction::PublishPdfs => run_pick_open(app, Pick::Save("sheetset-publish.pdf".into()), |app, path| {
+            exec_sheetset(app, json!({ "action": "publish", "path": path }), "Published sheet set PDFs.");
+            Ok(Value::Null)
+        }),
         PostAction::PackageEtransmit => {
             let suggested =
                 app.session.sheet_set.as_ref().map(|s| format!("{}-etransmit.zip", s.data.name)).unwrap_or_else(|| "sheetset-etransmit.zip".into());
-            let _ = app.pick_then_open(Pick::Save(suggested), |app, path| {
+            run_pick_open(app, Pick::Save(suggested), |app, path| {
                 exec_sheetset(app, json!({ "action": "etransmit", "path": path, "overwrite": true }), "Packaged sheet set eTransmit.");
                 Ok(Value::Null)
             });
@@ -347,23 +352,52 @@ fn resolve_sheet_ui_path(app: &CadApp, raw: &str) -> String {
     if p.is_absolute() {
         return raw.to_string();
     }
-    if let Some(st) = &app.session.sheet_set
-        && let Some(cset) = &st.file_path
-        && let Some(dir) = Path::new(cset).parent()
-    {
-        return dir.join(p).to_string_lossy().into_owned();
+    if let Some(st) = &app.session.sheet_set {
+        let cset_dir = st.file_path.as_deref().and_then(|c| Path::new(c).parent());
+        let base_dir = match (cset_dir, st.data.root_folder.as_deref()) {
+            (Some(cdir), Some(rf)) => {
+                let rfp = Path::new(rf);
+                Some(if rfp.is_absolute() { rfp.to_path_buf() } else { cdir.join(rfp) })
+            }
+            (None, Some(rf)) => Some(std::path::PathBuf::from(rf)),
+            (Some(cdir), None) => Some(cdir.to_path_buf()),
+            (None, None) => None,
+        };
+        if let Some(dir) = base_dir {
+            return dir.join(p).to_string_lossy().into_owned();
+        }
     }
     raw.to_string()
 }
 
 fn exec_sheetset(app: &mut CadApp, payload: Value, ok_msg: &str) {
+    let action = payload.get("action").and_then(Value::as_str).unwrap_or("").to_string();
     match app.run("sheetset", payload) {
         Ok(res) => {
+            if matches!(action.as_str(), "new" | "open" | "close") {
+                app.sheetsetdlg.selected_subset = None;
+                app.sheetsetdlg.selected_sheet = None;
+            }
+            if action == "syncAttributes" {
+                let proc_cnt = res.get("sheetsProcessed").and_then(Value::as_u64).unwrap_or(0);
+                let attr_cnt = res.get("attributesUpdated").and_then(Value::as_u64).unwrap_or(0);
+                let skipped_len = res.get("skipped").and_then(Value::as_array).map_or(0, Vec::len);
+                if skipped_len > 0 {
+                    app.sheetsetdlg.error = Some(format!("Skipped {skipped_len} missing or refused sheet(s) during sync."));
+                } else {
+                    app.sheetsetdlg.error = None;
+                }
+                app.sheetsetdlg.notice = Some(format!("Processed {proc_cnt} sheet(s), updated {attr_cnt} attribute(s)."));
+                return;
+            }
             let msg = res.get("message").and_then(Value::as_str).unwrap_or(ok_msg);
             app.sheetsetdlg.notice = Some(msg.to_string());
             app.sheetsetdlg.error = None;
         }
-        Err(e) => app.sheetsetdlg.error = Some(e),
+        Err(e) => {
+            app.sheetsetdlg.error = Some(e);
+            app.sheetsetdlg.notice = None;
+        }
     }
 }
 

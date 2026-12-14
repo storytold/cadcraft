@@ -127,29 +127,39 @@ impl SheetSet {
         if self.properties.len() > MAX_CUSTOM_PROPS {
             return Err(bad(cmd, format!("at most {MAX_CUSTOM_PROPS} custom properties allowed")));
         }
-        let mut subset_ids = HashSet::new();
+        let mut parent_by_id = std::collections::HashMap::with_capacity(self.subsets.len());
         for sub in &self.subsets {
-            if sub.id.trim().is_empty() || sub.name.trim().is_empty() || !subset_ids.insert(sub.id.clone()) {
-                return Err(bad(cmd, format!("invalid or duplicate subset id `{}`", sub.id)));
+            if !valid_id(&sub.id) || sub.name.trim().is_empty() || sub.name.len() > MAX_TEXT_LEN {
+                return Err(bad(cmd, format!("invalid subset id or name `{}`", sub.id)));
+            }
+            if parent_by_id.insert(sub.id.as_str(), sub.parent_id.as_deref()).is_some() {
+                return Err(bad(cmd, format!("duplicate subset id `{}`", sub.id)));
             }
         }
         for sub in &self.subsets {
-            if let Some(pid) = &sub.parent_id
-                && (pid == &sub.id || !subset_ids.contains(pid))
-            {
-                return Err(bad(cmd, format!("subset `{}` references missing/cyclic parent `{pid}`", sub.id)));
+            let mut cursor = sub.parent_id.as_deref();
+            let mut seen = HashSet::new();
+            seen.insert(sub.id.as_str());
+            while let Some(pid) = cursor {
+                let Some(next) = parent_by_id.get(pid) else {
+                    return Err(bad(cmd, format!("subset `{}` references missing parent `{pid}`", sub.id)));
+                };
+                if !seen.insert(pid) {
+                    return Err(bad(cmd, format!("subset hierarchy contains a cycle involving `{}`", sub.id)));
+                }
+                cursor = *next;
             }
         }
         let mut sheet_ids = HashSet::new();
         for sh in &self.sheets {
-            if sh.id.trim().is_empty() || !sheet_ids.insert(sh.id.clone()) {
+            if !valid_id(&sh.id) || !sheet_ids.insert(sh.id.clone()) {
                 return Err(bad(cmd, format!("invalid or duplicate sheet id `{}`", sh.id)));
             }
             if sh.drawing_path.trim().is_empty() {
                 return Err(bad(cmd, format!("sheet `{}` has an empty `drawingPath`", sh.id)));
             }
             if let Some(sid) = &sh.subset_id
-                && !subset_ids.contains(sid)
+                && !parent_by_id.contains_key(sid.as_str())
             {
                 return Err(bad(cmd, format!("sheet `{}` references unknown subset `{sid}`", sh.id)));
             }
@@ -167,6 +177,10 @@ impl SheetSet {
     pub fn next_sheet_id(&self) -> String {
         next_unique_id("sh", self.sheets.iter().map(|s| s.id.as_str()))
     }
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty() && id == id.trim() && id.len() <= MAX_TEXT_LEN
 }
 
 fn next_unique_id<'a>(prefix: &str, existing: impl Iterator<Item = &'a str>) -> String {

@@ -153,7 +153,12 @@ fn refresh_inspect(app: &mut CadApp) {
 }
 
 fn run_package(app: &mut CadApp) {
+    app.etransmitdlg.notice = None;
     let out = app.etransmitdlg.out_path.trim().to_string();
+    if out.is_empty() && cadcraft_engine::cmd::file::deliver().is_none() {
+        app.etransmitdlg.error = Some("Choose an output file path or folder for the transmittal package.".into());
+        return;
+    }
     let payload = json!({
         "path": (!out.is_empty()).then_some(out.as_str()),
         "format": app.etransmitdlg.format,
@@ -169,11 +174,14 @@ fn run_package(app: &mut CadApp) {
     match app.run("etransmit", payload) {
         Ok(val) => {
             let found = val.get("summary").and_then(|s| s.get("found")).and_then(Value::as_u64).unwrap_or(0);
-            let dest = val.get("path").and_then(Value::as_str).unwrap_or("memory ZIP");
+            let dest = val.get("path").and_then(Value::as_str).unwrap_or("browser download");
             app.etransmitdlg.notice = Some(format!("Packaged {found} file(s) to {dest}."));
             app.etransmitdlg.error = None;
         }
-        Err(e) => app.etransmitdlg.error = Some(e),
+        Err(e) => {
+            app.etransmitdlg.error = Some(e);
+            app.etransmitdlg.notice = None;
+        }
     }
 }
 
@@ -237,10 +245,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     }
     if pick_save {
         let suggested = if app.etransmitdlg.out_path.trim().is_empty() { "transmittal.zip".into() } else { app.etransmitdlg.out_path.clone() };
-        let _ = app.pick_then(Pick::Save(suggested), |app, path| {
-            app.etransmitdlg.out_path = path;
-            Ok(Value::Null)
-        });
+        if app
+            .pick_then(Pick::Save(suggested), |app, path| {
+                app.etransmitdlg.out_path = path;
+                Ok(Value::Null)
+            })
+            .is_none()
+        {
+            app.etransmitdlg.error = Some("File picker is not available in this environment.".into());
+            app.etransmitdlg.notice = None;
+        }
     }
 }
 
@@ -360,6 +374,12 @@ mod tests {
         assert!(menus::run_ui_command(&mut app, "etransmit", &Value::Null).is_some());
         assert_eq!(app.ui.dialog.as_deref(), Some("etransmit"));
         assert!(!app.etransmitdlg.files.is_empty());
+
+        // Blank path with no delivery hook reports an actionable error instead of false success.
+        app.etransmitdlg.out_path.clear();
+        run_package(&mut app);
+        assert!(app.etransmitdlg.error.is_some());
+        assert!(app.etransmitdlg.notice.is_none());
 
         let zip_path = dir.join("out.zip");
         app.etransmitdlg.out_path = zip_path.to_string_lossy().into_owned();

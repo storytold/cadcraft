@@ -44,11 +44,17 @@ pub(super) fn run_new(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
 
     let data = SheetSet { version: CSET_VERSION, name, description, root_folder, ..SheetSet::default() };
     data.validate(cmd)?;
-    s.sheet_set = Some(SheetSetState { file_path: None, dirty: false, data });
+    let file_path = if let Some(raw_path) = save_path {
+        let host = s.try_state().and_then(|st| st.path.clone());
+        let resolved = resolve_output_path(cmd, host.as_deref(), &raw_path)?;
+        let bytes = serialize_cset_bounded(cmd, &data)?;
+        write_bytes_to_disk(cmd, &resolved, &bytes, overwrite)?;
+        Some(resolved.to_string_lossy().into_owned())
+    } else {
+        None
+    };
 
-    if let Some(raw_path) = save_path {
-        save_to_path(s, cmd, &raw_path, overwrite)?;
-    }
+    s.sheet_set = Some(SheetSetState { file_path, dirty: false, data });
     Ok(info_json(s))
 }
 
@@ -72,13 +78,21 @@ pub(super) fn run_save(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
     Ok(info_json(s))
 }
 
+fn serialize_cset_bounded(cmd: &str, data: &SheetSet) -> Result<Vec<u8>> {
+    data.validate(cmd)?;
+    let bytes = serde_json::to_vec_pretty(data).map_err(|e| bad(cmd, format!("failed to serialize sheet set: {e}")))?;
+    if bytes.len() > MAX_CSET_FILE_BYTES {
+        return Err(bad(cmd, format!("serialized sheet set exceeds {MAX_CSET_FILE_BYTES} bytes")));
+    }
+    Ok(bytes)
+}
+
 fn save_to_path(s: &mut Session, cmd: &str, raw_path: &str, overwrite: bool) -> Result<()> {
     let host = s.try_state().and_then(|st| st.path.clone());
     let resolved = resolve_output_path(cmd, host.as_deref(), raw_path)?;
     let bytes = {
         let st = s.sheet_set.as_ref().ok_or_else(|| bad(cmd, "no sheet set is open"))?;
-        st.data.validate(cmd)?;
-        serde_json::to_vec_pretty(&st.data).map_err(|e| bad(cmd, format!("failed to serialize sheet set: {e}")))?
+        serialize_cset_bounded(cmd, &st.data)?
     };
     write_bytes_to_disk(cmd, &resolved, &bytes, overwrite)?;
     if let Some(st) = s.sheet_set.as_mut() {
@@ -286,16 +300,19 @@ pub(super) fn run_reorder_sheets(s: &mut Session, cmd: &str, p: &Value) -> Resul
     if ids.len() != st.data.sheets.len() {
         return Err(bad(cmd, "`ids` must contain every sheet id exactly once"));
     }
+    let existing: HashSet<&str> = st.data.sheets.iter().map(|sh| sh.id.as_str()).collect();
+    let mut seen = HashSet::with_capacity(ids.len());
+    for id in &ids {
+        if !existing.contains(id.as_str()) || !seen.insert(id.as_str()) {
+            return Err(bad(cmd, format!("invalid or duplicate sheet id `{id}` in `ids`")));
+        }
+    }
     let mut by_id: HashMap<String, Sheet> = st.data.sheets.drain(..).map(|sh| (sh.id.clone(), sh)).collect();
     let mut next = Vec::with_capacity(ids.len());
     for id in ids {
-        let Some(sh) = by_id.remove(&id) else {
-            // Restore before failing so state isn't truncated if invalid.
-            st.data.sheets.extend(next);
-            st.data.sheets.extend(by_id.into_values());
-            return Err(bad(cmd, format!("invalid or duplicate sheet id `{id}` in `ids`")));
-        };
-        next.push(sh);
+        if let Some(sh) = by_id.remove(&id) {
+            next.push(sh);
+        }
     }
     st.data.sheets = next;
     st.dirty = true;
@@ -396,17 +413,18 @@ pub(super) fn run_sync_attributes(s: &mut Session, cmd: &str, p: &Value) -> Resu
         let fname = resolved.file_name().and_then(|v| v.to_str()).unwrap_or("sheet.dxf");
         let mut doc = (hooks.read)(&bytes, fname).map_err(|e| bad(cmd, format!("{}: {e}", resolved.display())))?;
         let replacements = build_tag_map(&data, sheet);
-        let changed = apply_sheet_tags_to_drawing(&mut doc, &replacements);
+        let changed = apply_sheet_tags_to_drawing(&mut doc, sheet.layout.as_deref(), &replacements);
         processed += 1;
         if changed > 0 {
+            crate::file_access::check_write(&resolved).map_err(|e| bad(cmd, e))?;
             let out_bytes = (hooks.write)(&doc, fname).map_err(|e| bad(cmd, format!("{}: {e}", resolved.display())))?;
             write_bytes_to_disk(cmd, &resolved, &out_bytes, true)?;
-            if open_doc_canon.as_ref().is_some_and(|p| p == &normalized_cmp_path(&resolved.to_string_lossy()))
-                && let Ok(live) = s.doc_mut()
-            {
-                apply_sheet_tags_to_drawing(live, &replacements);
-            }
             updated_attrs += changed;
+        }
+        if open_doc_canon.as_ref().is_some_and(|p| p == &normalized_cmp_path(&resolved.to_string_lossy()))
+            && let Ok(live) = s.doc_mut()
+        {
+            apply_sheet_tags_to_drawing(live, sheet.layout.as_deref(), &replacements);
         }
     }
 
@@ -443,12 +461,20 @@ fn build_tag_map(set: &SheetSet, sheet: &Sheet) -> HashMap<String, String> {
     map
 }
 
-fn apply_sheet_tags_to_drawing(doc: &mut Drawing, replacements: &HashMap<String, String>) -> usize {
-    let mut changed = apply_tags_to_store(&mut doc.model, replacements);
-    for layout in &mut doc.layouts {
-        changed += apply_tags_to_store(&mut layout.entities, replacements);
+fn apply_sheet_tags_to_drawing(doc: &mut Drawing, target_layout: Option<&str>, replacements: &HashMap<String, String>) -> usize {
+    match target_layout.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(name) if name.eq_ignore_ascii_case("model") => apply_tags_to_store(&mut doc.model, replacements),
+        Some(name) => {
+            doc.layouts.iter_mut().filter(|l| l.name.eq_ignore_ascii_case(name)).map(|l| apply_tags_to_store(&mut l.entities, replacements)).sum()
+        }
+        None => {
+            let mut changed = apply_tags_to_store(&mut doc.model, replacements);
+            for layout in &mut doc.layouts {
+                changed += apply_tags_to_store(&mut layout.entities, replacements);
+            }
+            changed
+        }
     }
-    changed
 }
 
 fn apply_tags_to_store(store: &mut EntityStore, replacements: &HashMap<String, String>) -> usize {
@@ -509,18 +535,28 @@ pub(super) fn run_publish_sheetset(s: &mut Session, cmd: &str, p: &Value) -> Res
         (dir, stem)
     });
 
+    let mut used_pdf_names = HashSet::new();
+    let mut planned_pdfs = Vec::with_capacity(targets.len());
+    for sheet in &targets {
+        let planned = base_parts.as_ref().map(|(dir, stem)| {
+            let num = safe_filename_part(&sheet.number);
+            let title = safe_filename_part(&sheet.title);
+            let base = if num.is_empty() { format!("{stem}-{title}.pdf") } else { format!("{stem}-{num}-{title}.pdf") };
+            let unique = claim_unique_ci(&mut used_pdf_names, &base);
+            dir.join(unique).to_string_lossy().into_owned()
+        });
+        planned_pdfs.push(planned);
+    }
+
     let mut published = Vec::with_capacity(targets.len());
-    for sheet in targets {
+    for (sheet, planned_path) in targets.into_iter().zip(planned_pdfs) {
         let resolved = resolve_sheet_drawing_path(cmd, file_path.as_deref(), data.root_folder.as_deref(), &sheet.drawing_path)?;
         let mut tmp = Session::empty();
         tmp.execute("open", &json!({ "path": resolved.to_string_lossy() })).map_err(|e| map_engine_err(cmd, e))?;
         let layout_name = resolve_sheet_layout(&tmp, sheet.layout.as_deref())?;
         let mut plot_args = json!({ "layout": layout_name });
-        if let Some((dir, stem)) = &base_parts {
-            let num = safe_filename_part(&sheet.number);
-            let title = safe_filename_part(&sheet.title);
-            let fname = if num.is_empty() { format!("{stem}-{title}.pdf") } else { format!("{stem}-{num}-{title}.pdf") };
-            plot_args["path"] = json!(dir.join(fname).to_string_lossy());
+        if let Some(out) = planned_path {
+            plot_args["path"] = json!(out);
         }
         let mut res = tmp.execute("plot", &plot_args).map_err(|e| bad(cmd, format!("sheet `{}`: {e}", sheet.id)))?;
         if let Some(obj) = res.as_object_mut() {
@@ -565,38 +601,54 @@ pub(super) fn run_etransmit_sheetset(s: &mut Session, cmd: &str, p: &Value) -> R
     }
 
     let mut state = MergeState::default();
-    let mut seen_drawings = HashSet::new();
+    let mut sheet_archive_by_canon: HashMap<PathBuf, String> = HashMap::new();
+    let mut resolved_by_sheet: HashMap<String, PathBuf> = HashMap::new();
 
     for sheet in targets {
         let resolved = resolve_sheet_drawing_path(cmd, file_path.as_deref(), data.root_folder.as_deref(), &sheet.drawing_path)?;
         let key = normalized_cmp_path(&resolved.to_string_lossy());
-        if !seen_drawings.insert(key) {
+        resolved_by_sheet.insert(sheet.id.clone(), key.clone());
+        if sheet_archive_by_canon.contains_key(&key) {
             continue;
         }
         let mut tmp = Session::empty();
         tmp.execute("open", &json!({ "path": resolved.to_string_lossy() })).map_err(|e| map_engine_err(cmd, e))?;
         let plan = etransmit::collect::plan(&tmp, cmd, &opts, true)?;
-        merge_sheet_plan(cmd, &mut state, plan)?;
+        let root_archive = merge_sheet_plan(cmd, &mut state, plan)?;
+        if let Some(arch) = root_archive {
+            sheet_archive_by_canon.insert(key, arch);
+        }
     }
 
-    if let Ok(cset_bytes) = serde_json::to_vec_pretty(&data)
+    let mut packaged_manifest = data.clone();
+    packaged_manifest.root_folder = None;
+    for sh in &mut packaged_manifest.sheets {
+        if let Some(canon) = resolved_by_sheet.get(&sh.id)
+            && let Some(arch) = sheet_archive_by_canon.get(canon)
+        {
+            sh.drawing_path = arch.clone();
+        }
+    }
+    if let Ok(cset_bytes) = serde_json::to_vec_pretty(&packaged_manifest)
         && cset_bytes.len() <= MAX_TOTAL_BYTES
     {
         let cset_name = format!("{}.cset", safe_filename_part(&data.name));
-        let dest = claim_unique_path(&mut state.claimed_paths, &cset_name);
+        let dest = claim_unique_ci(&mut state.claimed_paths_lower, &cset_name);
         state.add_entry(cmd, PackagedFile { archive_path: dest, bytes: cset_bytes })?;
     }
 
     let summary = summarize_deps(&state.files);
-    let mut combined = TransmittalPlan {
+    let temp_plan = TransmittalPlan {
         drawing_name: format!("{}.cset", safe_filename_part(&data.name)),
-        files: state.files,
+        files: std::mem::take(&mut state.files),
         summary,
-        notes: state.notes,
-        entries: state.entries,
+        notes: std::mem::take(&mut state.notes),
+        entries: Vec::new(),
     };
-    let report = etransmit::package::render_report(&combined, &opts);
-    combined.entries.push(PackagedFile { archive_path: REPORT_NAME.into(), bytes: report.as_bytes().to_vec() });
+    let report = etransmit::package::render_report(&temp_plan, &opts);
+    state.claimed_paths_lower.insert(REPORT_NAME.to_ascii_lowercase());
+    state.add_entry(cmd, PackagedFile { archive_path: REPORT_NAME.into(), bytes: report.as_bytes().to_vec() })?;
+    let combined = TransmittalPlan { entries: state.entries, ..temp_plan };
     etransmit::package::deliver_package(cmd, &combined, &opts, out_path.as_deref(), report)
 }
 
@@ -605,7 +657,7 @@ struct MergeState {
     files: Vec<DepEntry>,
     notes: Vec<String>,
     entries: Vec<PackagedFile>,
-    claimed_paths: HashSet<String>,
+    claimed_paths_lower: HashSet<String>,
     total_bytes: usize,
 }
 
@@ -623,13 +675,18 @@ impl MergeState {
     }
 }
 
-fn merge_sheet_plan(cmd: &str, state: &mut MergeState, plan: TransmittalPlan) -> Result<()> {
+fn merge_sheet_plan(cmd: &str, state: &mut MergeState, plan: TransmittalPlan) -> Result<Option<String>> {
     let mut payload_by_path: HashMap<String, Vec<u8>> = plan.entries.into_iter().map(|e| (e.archive_path, e.bytes)).collect();
+    let mut root_archive: Option<String> = None;
     for mut dep in plan.files {
         if let Some(orig_archive) = dep.archive_path.clone() {
-            if state.claimed_paths.contains(&orig_archive) {
+            let lower = orig_archive.to_ascii_lowercase();
+            if state.claimed_paths_lower.contains(&lower) {
                 if dep.kind == DepKind::Drawing {
-                    let unique = claim_unique_path(&mut state.claimed_paths, &orig_archive);
+                    let unique = claim_unique_ci(&mut state.claimed_paths_lower, &orig_archive);
+                    if root_archive.is_none() {
+                        root_archive = Some(unique.clone());
+                    }
                     if let Some(bytes) = payload_by_path.remove(&orig_archive) {
                         state.add_entry(cmd, PackagedFile { archive_path: unique.clone(), bytes })?;
                     }
@@ -638,7 +695,10 @@ fn merge_sheet_plan(cmd: &str, state: &mut MergeState, plan: TransmittalPlan) ->
                 }
                 continue;
             }
-            state.claimed_paths.insert(orig_archive.clone());
+            state.claimed_paths_lower.insert(lower);
+            if dep.kind == DepKind::Drawing && root_archive.is_none() {
+                root_archive = Some(orig_archive.clone());
+            }
             if let Some(bytes) = payload_by_path.remove(&orig_archive) {
                 state.add_entry(cmd, PackagedFile { archive_path: orig_archive, bytes })?;
             }
@@ -646,11 +706,11 @@ fn merge_sheet_plan(cmd: &str, state: &mut MergeState, plan: TransmittalPlan) ->
         state.files.push(dep);
     }
     state.notes.extend(plan.notes);
-    Ok(())
+    Ok(root_archive)
 }
 
-fn claim_unique_path(claimed: &mut HashSet<String>, desired: &str) -> String {
-    if claimed.insert(desired.to_string()) {
+fn claim_unique_ci(claimed_lower: &mut HashSet<String>, desired: &str) -> String {
+    if claimed_lower.insert(desired.to_ascii_lowercase()) {
         return desired.to_string();
     }
     let p = Path::new(desired);
@@ -664,7 +724,7 @@ fn claim_unique_path(claimed: &mut HashSet<String>, desired: &str) -> String {
             None => format!("{stem}-{i}"),
         };
         let candidate = if parent.is_empty() { name } else { format!("{parent}/{name}") };
-        if claimed.insert(candidate.clone()) {
+        if claimed_lower.insert(candidate.to_ascii_lowercase()) {
             return candidate;
         }
         i += 1;

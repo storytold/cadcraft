@@ -130,6 +130,27 @@ fn sheetset_crud_save_open_reorder_and_renumber() {
     let after_rm = s2.execute("sheetset", &json!({ "action": "removeSubset", "id": sid })).unwrap();
     assert!(after_rm["sheetSet"]["subsets"].as_array().unwrap().is_empty());
     assert_eq!(after_rm["sheetSet"]["sheets"].as_array().unwrap().len(), 2);
+
+    // Multi-node subset cycles (`A -> B -> A`) are rejected.
+    let cycle_cset = dir.join("cycle.cset");
+    std::fs::write(
+        &cycle_cset,
+        r#"{"cadcraftSheetSet":1,"name":"Cycle","subsets":[{"id":"a","name":"A","parentId":"b"},{"id":"b","name":"B","parentId":"a"}],"sheets":[]}"#,
+    )
+    .unwrap();
+    assert!(s2.execute("sheetset", &json!({ "action": "open", "path": cycle_cset.to_string_lossy() })).is_err());
+
+    // Invalid reorderSheets preserves existing sheet order cleanly without mutating state.
+    let before_order: Vec<String> = s2.sheet_set.as_ref().unwrap().data.sheets.iter().map(|sh| sh.id.clone()).collect();
+    assert!(s2.execute("sheetset", &json!({ "action": "reorderSheets", "ids": [id2.clone(), "missing"] })).is_err());
+    let after_order: Vec<String> = s2.sheet_set.as_ref().unwrap().data.sheets.iter().map(|sh| sh.id.clone()).collect();
+    assert_eq!(before_order, after_order);
+
+    // Failed `new` (e.g. overwrite: false onto existing file) leaves active sheet set untouched.
+    assert!(
+        s2.execute("sheetset", &json!({ "action": "new", "name": "OverwriteFail", "path": cset.to_string_lossy(), "overwrite": false })).is_err()
+    );
+    assert_eq!(s2.sheet_set.as_ref().unwrap().data.name, "Tower A");
 }
 
 #[test]
@@ -181,6 +202,13 @@ fn sheetset_syncs_attributes_publishes_pdfs_and_packages_etransmit() {
     assert!(names.iter().any(|n| n == "PermitSet.cset"));
     assert!(names.iter().any(|n| n.ends_with("s1.dxf")));
     assert!(names.iter().any(|n| n.ends_with("s2.dxf")));
+
+    // Packaged `.cset` rewrites sheet `drawingPath` entries to archive-relative filenames.
+    let mut arch = craft_zip::Archive::open(&zip_bytes, craft_zip::Limits { max_entries: 500, max_total_bytes: 64 << 20 }).unwrap();
+    let pkg_cset_bytes = arch.read("PermitSet.cset", 4 << 20).unwrap().unwrap();
+    let pkg_cset: serde_json::Value = serde_json::from_slice(&pkg_cset_bytes).unwrap();
+    assert_eq!(pkg_cset["sheets"][0]["drawingPath"], json!("s1.dxf"));
+    assert_eq!(pkg_cset["sheets"][1]["drawingPath"], json!("s2.dxf"));
 
     // Base64 ZIP mode when `path` is omitted decodes cleanly too.
     let mem = s.execute("sheetset", &json!({ "action": "etransmit" })).unwrap();

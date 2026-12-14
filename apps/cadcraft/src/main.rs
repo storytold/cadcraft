@@ -313,17 +313,15 @@ fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) 
 /// first one. DWG must be listed for a `.dwg` name to survive, and a drawing opened from DWG
 /// then defaults to DWG; other names keep DXF first.
 fn filters_for_save(name: &str) -> Vec<(&'static str, &'static str)> {
-    let mut filters = vec![
-        ("Drawing (DXF)", "dxf"),
-        ("Drawing (DWG)", "dwg"),
-        ("Drawing Template (DWT)", "dwt"),
-        ("Sheet Set (CSET)", "cset"),
-        ("ZIP archive (ZIP)", "zip"),
-        ("SVG", "svg"),
-        ("PNG", "png"),
-        ("PDF", "pdf"),
-    ];
     let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".cset") {
+        return vec![("Sheet Set (CSET)", "cset")];
+    }
+    if lower.ends_with(".zip") {
+        return vec![("ZIP archive (ZIP)", "zip")];
+    }
+    let mut filters =
+        vec![("Drawing (DXF)", "dxf"), ("Drawing (DWG)", "dwg"), ("Drawing Template (DWT)", "dwt"), ("SVG", "svg"), ("PNG", "png"), ("PDF", "pdf")];
     filters.sort_by_key(|(_, ext)| !lower.ends_with(&format!(".{ext}")));
     filters
 }
@@ -945,7 +943,7 @@ mod tests {
         assert_eq!(first("package.zip"), "zip");
         for name in ["a.dwg", "b.dxf", "c"] {
             let exts: Vec<_> = filters_for_save(name).iter().map(|(_, e)| *e).collect();
-            assert!(exts.contains(&"dwg") && exts.contains(&"dxf"), "{name}");
+            assert!(exts.contains(&"dwg") && exts.contains(&"dxf") && !exts.contains(&"cset") && !exts.contains(&"zip"), "{name}");
         }
     }
 
