@@ -1,7 +1,10 @@
-//! "CADCraft Stroke": an original single-stroke drafting font, designed for CADCraft on a
-//! small grid (public domain / CC0 as part of this codebase). Where AutoCAD's substitute SHX
-//! font's shapes were measured from its plotted output, the strokes here follow those
-//! measurements (apex and crossbar heights, tail ends, loop forms), re-derived on this grid.
+//! "CADCraft Stroke": a single-stroke drafting font, written for CADCraft on a
+//! small grid (public domain / CC0 as part of this codebase). Provenance: the glyph
+//! shapes and advances were re-derived on this grid from measurements of plotted
+//! output of AutoCAD's substitute SHX font (apex and crossbar heights, tail ends,
+//! loop forms), checked against the original fonts in the original investigation
+//! (#4048). No Autodesk font files, glyph data or code are included; every stroke
+//! below is original work for this codebase.
 //!
 //! Each glyph is `(width, strokes)`. A stroke is a run of points; each point is two characters:
 //! an x digit `0..=6` and a y letter where `a` = -2, `c` = 0 (baseline), `g` = 4 (x-height),

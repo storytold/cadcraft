@@ -15,7 +15,12 @@ exception is the ArtCraft brand in `docs/brand/`: ArtCraft trademarks, not open 
 
 Generated-in-code assets are original and have no file to list:
 - the UI icon set (`crates/ui-egui/src/icons.rs`);
-- the "CADCraft Stroke" single-stroke drafting font (`crates/fonts/src/stroke.rs`);
+- the "CADCraft Stroke" single-stroke drafting font (`crates/fonts/src/stroke.rs`):
+  original strokes written for CADCraft on its own grid; the shapes and advances
+  were re-derived from measurements of plotted output of AutoCAD's substitute SHX
+  font (apex/crossbar heights, tail ends, loop forms), checked against the
+  original fonts in the original investigation (#4048). No Autodesk font files,
+  glyph data or code are included;
 - the standard linetype and hatch-pattern libraries (`crates/doc/src/library.rs`; industry-common
   names, our own dash/spacing values);
 - the colour index palette, generated from its structure (`crates/color/src/lib.rs`);

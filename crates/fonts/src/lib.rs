@@ -738,6 +738,25 @@ pub fn place_text(
 mod tests {
     use super::*;
 
+    /// Only the documented glyphs ink past their advance (the extents overhang
+    /// table in cadcraft-doc mirrors this list): a typo introducing ink past
+    /// another glyph's advance fails here.
+    #[test]
+    fn only_the_documented_glyphs_ink_past_their_advance() {
+        let inked_past: Vec<char> = (0x20u32..=0x2FFF)
+            .filter_map(char::from_u32)
+            .filter_map(|c| {
+                let (width, strokes) = stroke::glyph(c)?;
+                let max_x = strokes
+                    .split_whitespace()
+                    .flat_map(|tok| tok.chars().enumerate().filter(|(i, _)| i % 2 == 0).filter_map(|(_, x)| x.to_digit(10)))
+                    .max()?;
+                (max_x as f64 > width).then_some(c)
+            })
+            .collect();
+        assert_eq!(inked_past, ['&', '1', '@', 'Q', 'V', 'W', 'a', 'f', 'l', '\u{00E0}', '\u{00E1}', '\u{00E2}', '\u{00E3}', '\u{00E4}', '\u{00E5}']);
+    }
+
     /// A TEXT that starts with neutral characters before a Hebrew word ("- פרוייקט") keeps them
     /// on the left, as `AutoCAD` draws it; the line's own direction (first strong character) would
     /// put the dash on the right (#2500).
