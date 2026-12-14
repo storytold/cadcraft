@@ -387,3 +387,53 @@ fn a_kept_dimension_block_with_another_name_keeps_its_properties_and_an_empty_on
     assert_eq!(back(&build(true)), props(Vec3::new(1.0, 2.0, 0.0)), "kept picture");
     assert_eq!(back(&build(false)), props(Vec3::ZERO), "regenerated picture");
 }
+
+/// The DIMENSION record's (group, value) pairs: its text midpoint (11, 21) and measurement (42).
+fn dimension_values(dxf: &str) -> (f64, f64, f64) {
+    let mut kind = String::new();
+    let (mut x, mut y, mut m) = (f64::NAN, f64::NAN, f64::NAN);
+    for (code, v) in pairs(dxf) {
+        if code == 0 {
+            kind = v;
+            continue;
+        }
+        if kind == "DIMENSION" {
+            match code {
+                11 => x = v.parse().unwrap(),
+                21 => y = v.parse().unwrap(),
+                42 => m = v.parse().unwrap(),
+                _ => {}
+            }
+        }
+    }
+    (x, y, m)
+}
+
+/// A dimension saved as it was read keeps the text midpoint and measurement its file gave it,
+/// as its block (written as read) still draws the text there with that value; the program that
+/// made the file placed them, and CADCraft's own placement would move them on every save.
+#[test]
+fn an_unchanged_dimension_keeps_its_stored_text_midpoint_and_measurement() {
+    let mut d = Drawing::new_metric();
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(linear([0.0, 0.0], [10.0, 0.0], [5.0, 3.0]))).unwrap();
+    let written = cadcraft_io::write_dxf(&d);
+    let (x, y, m) = dimension_values(&written);
+    assert!(x.is_finite() && y.is_finite() && m.is_finite());
+    // The file another program wrote: the text half a unit to the right, the value as it measured it.
+    let mut kind = String::new();
+    let mut lines: Vec<String> = written.lines().map(str::to_string).collect();
+    for i in (0..lines.len().saturating_sub(1)).step_by(2) {
+        let code: i32 = lines[i].trim().parse().unwrap_or(-1);
+        if code == 0 {
+            kind = lines[i + 1].trim().to_string();
+        } else if kind == "DIMENSION" && code == 11 {
+            lines[i + 1] = format!("{}", x + 0.5);
+        } else if kind == "DIMENSION" && code == 42 {
+            lines[i + 1] = "10.0004".to_string();
+        }
+    }
+    let file = lines.join("\n") + "\n";
+    let (sx, sy, sm) = dimension_values(&resave(&file));
+    assert!((sx - (x + 0.5)).abs() < 1e-9 && (sy - y).abs() < 1e-9, "text midpoint moved to {sx}, {sy}");
+    assert!((sm - 10.0004).abs() < 1e-9, "measurement rewritten as {sm}");
+}
