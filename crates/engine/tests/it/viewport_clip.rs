@@ -317,6 +317,60 @@ fn erased_boundary_handle_does_not_drag_its_viewport() {
     assert!(viewport(&s, &vh).center.xy().near(c0 + Vec2::new(10.0, 0.0), 1e-9), "live viewport still moves");
 }
 
+/// A locked seed drops its pair too: moving by a viewport on a locked layer
+/// moves neither it nor its unlocked boundary (and conversely, moving the
+/// boundary alone leaves the locked viewport where it was).
+#[test]
+fn locked_seed_drops_its_clip_pair() {
+    let mut s = session();
+    let r = s.execute("mview", &json!({"option": "polygonal", "points": L})).unwrap();
+    let vh = r["viewport"].as_str().unwrap().to_string();
+    let bh = r["boundary"].as_str().unwrap().to_string();
+    let boundary_first = |s: &Session| -> Vec2 {
+        let d = s.doc().unwrap();
+        match &d.entity(Handle::parse_hex(&bh).unwrap()).unwrap().kind {
+            EntityKind::LwPolyline(p) => p.vertices[0].p,
+            k => panic!("boundary: {k:?}"),
+        }
+    };
+    let d = s.doc_mut().unwrap();
+    d.ensure_layer("LOCKED");
+    d.layer_mut("LOCKED").unwrap().locked = true;
+    let vh_h = Handle::parse_hex(&vh).unwrap();
+    d.modify_entity(vh_h, |e| e.common.layer = "LOCKED".into()).unwrap();
+    let b0 = boundary_first(&s);
+    let c0 = viewport(&s, &vh).center.xy();
+    let r = s.execute("move", &json!({"handles": [vh], "delta": [10, 5]})).unwrap();
+    assert_eq!(r["moved"], 0, "locked seed moves nothing: {r}");
+    assert!(boundary_first(&s).near(b0, 1e-9), "boundary stayed with its locked viewport");
+    // The unlocked boundary alone still moves; the locked partner stays.
+    s.execute("move", &json!({"handles": [bh], "delta": [10, 5]})).unwrap();
+    assert!(boundary_first(&s).near(b0 + Vec2::new(10.0, 5.0), 1e-9), "boundary moved alone");
+    assert!(viewport(&s, &vh).center.xy().near(c0, 1e-9), "locked viewport stayed");
+}
+
+/// Grip MOVE is a coupled transform like MOVE: cycling a boundary grip to MOVE
+/// and placing it carries the clipped viewport with the boundary.
+#[test]
+fn grip_move_of_the_boundary_carries_its_viewport() {
+    let mut s = session();
+    let r = s.execute("mview", &json!({"option": "polygonal", "points": L})).unwrap();
+    let vh = r["viewport"].as_str().unwrap().to_string();
+    let bh = Handle::parse_hex(r["boundary"].as_str().unwrap()).unwrap();
+    let c0 = viewport(&s, &vh).center.xy();
+    let idx = s.grips_of(bh).unwrap().iter().position(|g| g.near(Vec2::new(10.0, 10.0), 1e-9)).unwrap();
+    s.start_grip_edit(&[(bh, idx)]).unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.prompt_text().contains("** MOVE **"), "{}", s.prompt_text());
+    s.cmdline("20,15").unwrap();
+    assert!(viewport(&s, &vh).center.xy().near(c0 + Vec2::new(10.0, 5.0), 1e-9), "viewport followed the grip move");
+    let d = s.doc().unwrap();
+    match &d.entity(bh).unwrap().kind {
+        EntityKind::LwPolyline(p) => assert!(p.vertices[0].p.near(Vec2::new(20.0, 15.0), 1e-9), "{:?}", p.vertices[0].p),
+        k => panic!("boundary: {k:?}"),
+    }
+}
+
 #[test]
 fn polygonal_viewport_menu_item_asks_for_points() {
     let mut s = session();
