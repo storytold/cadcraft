@@ -300,13 +300,20 @@ pub fn check_bytes(bytes: &[u8], rel: &str, opts: &CorpusOptions) -> FileReport 
         f.version = d.header.str("ACADVER", "");
     }
     f.open_notes = notes(&d);
-    f.drawing_census = guard(|| census_of(&d)).ok();
+    f.drawing_census = match guard(|| census_of(&d)) {
+        Ok(c) => Some(c),
+        Err(e) => {
+            f.open_notes.push(format!("counting what was read: {e}"));
+            None
+        }
+    };
     if opts.census {
         let source = dxf.as_deref().unwrap_or(bytes);
         match guard(|| census(source)) {
             Ok(Some(c)) => {
-                if let Ok(read) = guard(|| compare_census(&c, &d, &opts.compare)) {
-                    f.read = read;
+                match guard(|| compare_census(&c, &d, &opts.compare)) {
+                    Ok(read) => f.read = read,
+                    Err(e) => f.open_notes.push(format!("comparing what was read with the file: {e}")),
                 }
                 f.file_census = Some(c);
             }

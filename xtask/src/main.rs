@@ -249,7 +249,7 @@ fn cmd_corpus(args: &[&str]) -> Result<(), String> {
                 pass.extend([a.to_string(), here.join(v).display().to_string()]);
             }
             s if s.starts_with("--baseline=") => {
-                let v = s.trim_start_matches("--baseline=");
+                let v = &s["--baseline=".len()..];
                 pass.extend(["--baseline".to_string(), here.join(v).display().to_string()]);
             }
             "--tolerance" => {
@@ -257,7 +257,7 @@ fn cmd_corpus(args: &[&str]) -> Result<(), String> {
                 pass.extend([a.to_string(), v.to_string()]);
             }
             s if s.starts_with("--out=") => {
-                let v = s.trim_start_matches("--out=");
+                let v = &s["--out=".len()..];
                 pass.extend(["--out".to_string(), here.join(v).display().to_string()]);
             }
             s if s.starts_with("--") => pass.push(s.to_string()),

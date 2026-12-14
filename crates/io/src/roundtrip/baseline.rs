@@ -162,6 +162,10 @@ fn crashes(f: &FileReport, v: &mut Verdict) {
     if is_crash(&f.open_error) {
         v.regressions.push(format!("{}: CADCraft panicked opening it", f.path));
     }
+    // The harness's own notes, from steps that do not stop a run: counting what was read, comparing it.
+    for n in f.open_notes.iter().filter(|n| n.contains(PANIC_MARKS[0])) {
+        v.regressions.push(format!("{}: CADCraft panicked ({n})", f.path));
+    }
     for r in &f.routes {
         if is_crash(&r.save_error) || is_crash(&r.reopen_error) {
             v.regressions.push(format!("{} ({}): CADCraft panicked", f.path, r.route));
@@ -182,9 +186,12 @@ fn check_file(path: &str, base: &FileBaseline, f: &FileReport, v: &mut Verdict) 
         (false, false) => return,
         (true, true) => {}
     }
-    if f.file_census.is_none() && !base.read.is_empty() {
-        // Without the count, every "read" number would be 0 and read as an improvement.
+    if f.file_census.is_none() {
+        // Without the count, every "read" number would be 0: an improvement against a baseline
+        // that has read losses, and a pass against one that has none.
         v.regressions.push(format!("{path}: what the file holds could not be counted, so what reading leaves out is unknown"));
+    } else if f.open_notes.iter().any(|n| n.contains(PANIC_MARKS[0])) {
+        // The comparison panicked: `read` is empty, not better. `crashes` reports the panic.
     } else {
         diff_counts(&format!("{path} (read)"), &base.read, &totals(&f.read.totals), v);
     }
@@ -212,14 +219,26 @@ fn check_route(scope: &str, base: &RouteBaseline, r: &RouteReport, v: &mut Verdi
             v.improvements.push(format!("{scope}: now saves and reopens"));
             return;
         }
-        (false, false) => return,
+        (false, false) => {
+            // The unwritten types are known as soon as the file is saved, whether or not it
+            // reopens. A run that did not save has none to compare (the baseline does not say
+            // which of its own failures it was).
+            if r.save_error.is_none() {
+                not_written(scope, base, r, v);
+            }
+            return;
+        }
         (true, true) => {}
     }
+    not_written(scope, base, r, v);
+    diff_counts(scope, &base.totals, &totals(&r.comparison.totals), v);
+}
+
+fn not_written(scope: &str, base: &RouteBaseline, r: &RouteReport, v: &mut Verdict) {
     for ty in base.not_written.keys().chain(r.not_written.keys()).collect::<BTreeSet<_>>() {
         let (b, n) = (base.not_written.get(ty).copied().unwrap_or(0), r.not_written.get(ty).copied().unwrap_or(0));
         note(scope, &format!("not written: {ty}"), b, n, v);
     }
-    diff_counts(scope, &base.totals, &totals(&r.comparison.totals), v);
 }
 
 fn diff_counts(scope: &str, base: &BTreeMap<Category, Counts>, now: &BTreeMap<Category, Counts>, v: &mut Verdict) {

@@ -118,3 +118,58 @@ fn baseline_flags_are_checked() {
     assert_eq!(r.code, 1, "{}", r.stdout);
     assert!(r.stderr.contains("version 9"), "{}", r.stderr);
 }
+
+#[test]
+fn a_folder_not_read_in_full_is_neither_checked_nor_written() {
+    let s = Scratch::new("partial");
+    s.sample("bracket", "corpus/bracket.dxf");
+    let (dir, base, out) = (s.path("corpus"), s.path("base.json"), s.path("report"));
+    assert_eq!(invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base, "--update-baseline"]).code, 0);
+    let before = std::fs::read_to_string(&base).expect("read baseline");
+    // Folders past the harness's depth limit are left out: what is in them is not in the report.
+    let deep = (0..40).fold(PathBuf::from(&dir), |p, _| p.join("d"));
+    std::fs::create_dir_all(&deep).expect("create deep folders");
+
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("not read completely"), "{}", r.stderr);
+    assert!(!r.stdout.contains("matches"), "{}", r.stdout);
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base, "--update-baseline"]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("not read completely"), "{}", r.stderr);
+    assert_eq!(std::fs::read_to_string(&base).expect("read baseline"), before, "the baseline was rewritten");
+    // The report is still written.
+    assert!(exists(&s.path("report/report.json")));
+}
+
+#[test]
+fn a_baseline_inside_the_report_folder_is_refused_before_anything_is_written() {
+    let s = Scratch::new("inside");
+    s.sample("bracket", "corpus/bracket.dxf");
+    let (dir, out) = (s.path("corpus"), s.path("report"));
+    std::fs::create_dir_all(&out).expect("create report folder");
+    let base = s.path("report/report.json");
+    std::fs::write(&base, "kept").expect("write");
+    for extra in [&[][..], &["--update-baseline"][..]] {
+        let mut args = vec!["roundtrip", &dir, "--out", &out, "--baseline", &base];
+        args.extend_from_slice(extra);
+        let r = invoke(&args);
+        assert_eq!(r.code, 1, "{}", r.stdout);
+        assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
+        assert_eq!(std::fs::read_to_string(&base).expect("read"), "kept");
+        assert!(!exists(&s.path("report/report.md")), "the report was written before the refusal");
+    }
+    // The default report folder is inside the corpus folder: a baseline there is refused too.
+    let r = invoke(&["roundtrip", &dir, "--baseline", &s.path("corpus/report/base.json"), "--update-baseline"]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
+    assert!(!Path::new(&s.path("corpus/report")).exists(), "the default report folder was created before the refusal");
+    // A `..` and a different case in a folder that does not exist yet are looked through.
+    let r = invoke(&["roundtrip", &dir, "--baseline", &s.path("corpus/other/../report/base.json"), "--update-baseline"]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
+    if cfg!(any(windows, target_os = "macos")) {
+        let r = invoke(&["roundtrip", &dir, "--out", &s.path("Fresh"), "--baseline", &s.path("fresh/base.json"), "--update-baseline"]);
+        assert_eq!(r.code, 1, "{}", r.stdout);
+    }
+}

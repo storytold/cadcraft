@@ -163,7 +163,7 @@ counts per category. Counts only, no detail text, so rewording a detail or renum
 does not change it.
 
 ```sh
-# check a run (what CI runs): fails on a regression
+# check a run: fails on a regression
 cargo xtask corpus ../cadcraft-corpus --baseline crates/io/corpus/baseline.json
 # after a fix, or when the corpus changed: rewrite the baseline, read the diff, commit it
 cargo xtask corpus ../cadcraft-corpus --baseline crates/io/corpus/baseline.json --update-baseline
@@ -179,7 +179,9 @@ cargo xtask corpus ../cadcraft-corpus --baseline crates/io/corpus/baseline.json 
 - **A new corpus file** fails until its rows are in the baseline: `--update-baseline`, then read
   what the file loses in the diff. Accepting a loss is a visible change to the file.
 - A baseline run needs the whole folder, both routes and the file census, so `--baseline` refuses a
-  single file, `--same-format`, `--no-census` and `--tolerance`.
+  single file, `--same-format`, `--no-census` and `--tolerance`. It also fails when the walk could
+  not read the folder in full (an unreadable subfolder, a folder past the limits), and refuses a
+  baseline file inside the report folder, which the run rewrites.
 
 ## Revision history
 
