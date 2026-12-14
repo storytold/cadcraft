@@ -132,8 +132,9 @@ fn dash_group_options_typed() {
     assert_eq!(s.doc().unwrap().groups[0].name, "*A1");
 }
 
-/// PICKSTYLE bit 2: picking an associative hatch or one of its boundary objects selects
-/// the hatch and all its boundary objects together; bit 1 alone does not.
+/// PICKSTYLE bit 2: picking an associative hatch selects its boundary objects
+/// with it (the direction Autodesk documents); picking a boundary alone does
+/// not expand to the hatch, and bit 1 alone does not either.
 #[test]
 fn pickstyle_hatch_bit_selects_hatch_and_boundaries() {
     let mut s = Session::new();
@@ -153,10 +154,10 @@ fn pickstyle_hatch_bit_selects_hatch_and_boundaries() {
     want.push(hatch.clone());
     want.sort();
 
-    // Bit 2 alone: clicking a boundary line takes the hatch and every boundary with it.
+    // Bit 2 alone: clicking a boundary line does not expand to its hatch.
     s.execute("pickstyle", &json!({ "value": 2 })).unwrap();
     s.idle_click(Vec2::new(5.0, 0.0), false).unwrap();
-    assert_eq!(sorted(&s.selection()), want, "boundary pick expands to hatch and boundaries");
+    assert_eq!(s.selection(), vec![line_hs[0]], "boundary pick stays single under bit 2");
     // Clicking the hatch interior does the same.
     s.set_selection(Vec::new());
     s.idle_click(Vec2::new(5.0, 5.0), false).unwrap();

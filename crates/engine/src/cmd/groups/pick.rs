@@ -1,6 +1,7 @@
 //! PICKSTYLE: with group selection on (bit 1, the default), picking or windowing an object of a
-//! selectable group selects the whole group. Ctrl+Shift+A (the `pickstyle` command without a
-//! value) turns group selection on and off.
+//! selectable group selects the whole group; with bit 2, picking an associative hatch selects
+//! its boundary objects (the direction Autodesk documents). Ctrl+Shift+A (the `pickstyle`
+//! command without a value) turns group selection on and off.
 
 use std::collections::{HashMap, HashSet};
 
@@ -64,44 +65,33 @@ pub(crate) fn expand(s: &Session, hs: Vec<Handle>) -> Vec<Handle> {
         }
     }
     if s.settings.pickstyle & 2 != 0 {
-        // Associative hatches: picking the hatch or one of its boundary objects selects
-        // the hatch and every boundary object together.
-        let mut hatch_of: HashMap<Handle, Vec<Handle>> = HashMap::new();
-        let mut sources_of: HashMap<Handle, Vec<Handle>> = HashMap::new();
-        for e in store.iter() {
-            if let cadcraft_doc::EntityKind::Hatch(hatch) = &e.kind {
-                if !hatch.associative {
-                    continue;
-                }
-                let mut seen_src: HashSet<Handle> = HashSet::new();
-                for l in &hatch.loops {
-                    for src in &l.sources {
-                        hatch_of.entry(*src).or_default().push(e.handle);
-                        if seen_src.insert(*src) {
-                            sources_of.entry(e.handle).or_default().push(*src);
+        // Associative hatches: picking the hatch selects its boundary objects
+        // with it — the direction Autodesk documents for the Associative Hatch
+        // selection option. Picking a boundary object alone does not expand to
+        // its hatch. The source map is built only when a picked object is an
+        // associative hatch, so ordinary picks never walk the space for it.
+        let seeds_hatch: Vec<Handle> = hs
+            .iter()
+            .copied()
+            .filter(|h| store.get(*h).is_some_and(|e| matches!(&e.kind, cadcraft_doc::EntityKind::Hatch(hatch) if hatch.associative)))
+            .collect();
+        if !seeds_hatch.is_empty() {
+            let mut sources_of: HashMap<Handle, Vec<Handle>> = HashMap::new();
+            for e in store.iter() {
+                if let cadcraft_doc::EntityKind::Hatch(hatch) = &e.kind
+                    && hatch.associative
+                {
+                    let mut seen_src: HashSet<Handle> = HashSet::new();
+                    for l in &hatch.loops {
+                        for src in &l.sources {
+                            if seen_src.insert(*src) {
+                                sources_of.entry(e.handle).or_default().push(*src);
+                            }
                         }
                     }
                 }
             }
-        }
-        if !hatch_of.is_empty() {
-            // Expand each distinct hatch family once, however many of its
-            // boundary objects were picked.
-            let mut families: Vec<Handle> = Vec::new();
-            let mut fam_seen: HashSet<Handle> = HashSet::new();
-            for h in &hs {
-                if sources_of.contains_key(h) && fam_seen.insert(*h) {
-                    families.push(*h);
-                }
-                if let Some(hatches) = hatch_of.get(h) {
-                    for hh in hatches {
-                        if fam_seen.insert(*hh) {
-                            families.push(*hh);
-                        }
-                    }
-                }
-            }
-            for hh in families {
+            for hh in seeds_hatch {
                 let mut related = vec![hh];
                 if let Some(srcs) = sources_of.get(&hh) {
                     related.extend(srcs.iter().copied());
