@@ -48,6 +48,7 @@ const SET_KEYS: &[&str] = &[
     "suffix",
     "altPrefix",
     "altSuffix",
+    "xdata",
     // An insert's or hatch's scale; a dimension's overall scale is `dimScale` (or DIMSCALE).
     "scale",
 ];
@@ -203,6 +204,7 @@ fn set_override(dm: &mut cadcraft_doc::Dimension, field: &'static str, v: Value)
 /// A `properties.set` call, checked before any object changes: the values every object takes,
 /// and what the edits need to know beforehand.
 struct Call<'a> {
+    hatch_lines: Option<Vec<cadcraft_doc::library::PatternLine>>,
     p: &'a Value,
     color: Option<Color>,
     transparency: Option<Transparency>,
@@ -324,8 +326,50 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|n| d.text_style(n).map(|st| st.name.clone()).ok_or_else(|| bad("properties.set", format!("text style `{n}` not found"))))
         .transpose()?;
     let dim_vars = DimVars::new(d, p)?;
+    // xdata is checked before anything changes (`ensure_layer` below adds a layer the drawing
+    // keeps even when the command then fails): no object may end up with more xdata than a
+    // file holds for one.
+    let xd = p.get("xdata").filter(|v| !v.is_null()).map(super::xdata::xdata_from_json).transpose().map_err(|m| bad("properties.set", m))?;
+    if let Some(changes) = &xd {
+        for h in &hs {
+            let Some(e) = d.entity(*h) else { continue };
+            // A dimension's `ACAD` run is written from its overrides (textHeight, arrowSize…) and
+            // read back into them: raw groups under that name would be lost on save.
+            if let Some((app, _)) = changes.iter().find(|(app, _)| cadcraft_doc::is_model_xdata_app(app, &e.kind)) {
+                return Err(bad(
+                    "properties.set",
+                    format!(
+                        "{}: xdata application {app} of a {} is written from its own properties and can't be set as raw data",
+                        h.hex(),
+                        e.kind.dxf_name()
+                    ),
+                ));
+            }
+            // On a leader that holds for the DSTYLE list of its `ACAD` run (its overrides); the
+            // rest of the run is kept raw and may be set.
+            if let Some((app, _)) =
+                changes.iter().find(|(app, groups)| cadcraft_doc::is_model_xdata(app, groups.as_deref().unwrap_or_default(), &e.kind))
+            {
+                return Err(bad(
+                    "properties.set",
+                    format!(
+                        "{}: the DSTYLE list in xdata application {app} of a {} holds its dimension-style overrides, written from its own properties, and can't be set as raw data",
+                        h.hex(),
+                        e.kind.dxf_name()
+                    ),
+                ));
+            }
+            let mut after = e.common.xdata.clone();
+            super::xdata::apply(&mut after, changes);
+            if after.len() > cadcraft_doc::MAX_XDATA_GROUPS {
+                return Err(bad("properties.set", format!("{}: xdata would exceed {} groups", h.hex(), cadcraft_doc::MAX_XDATA_GROUPS)));
+            }
+        }
+    }
+    let hatch_lines = str_param(p, "pattern").and_then(|n| crate::cmd::hatch::drawing_lines(d, n.trim()));
     // A pattern must be one each hatch can take, as HATCHEDIT refuses others.
     if let Some(v) = str_param(p, "pattern").filter(|v| !v.trim().is_empty())
+        && hatch_lines.is_none()
         && hs.iter().any(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(x)) if !crate::cmd::hatch::takes_pattern(x, v)))
     {
         return Err(bad("properties.set", format!("unknown pattern {}", v.trim().to_ascii_uppercase())));
@@ -336,7 +380,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let prep = Prepared::new(d, p, &hs);
     let anno_scale = d.current_anno_scale();
-    let c = Call { p, color, transparency, thickness, lineweight, linetype, dim_style, text_style, dim_vars, prep, anno_scale };
+    let c = Call { hatch_lines, p, color, transparency, thickness, lineweight, linetype, dim_style, text_style, dim_vars, prep, anno_scale };
     // A failed call changes nothing (a command's error doesn't undo what it did), so the drawing
     // is taken for writing, and the layer made, only after every check.
     let d = s.doc_mut()?;
@@ -372,6 +416,10 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 EntityKind::Dimension(dm) => dimension(dm, &c, h, &mut used),
                 EntityKind::Hatch(ha) => hatch(ha, &c, &mut used),
                 _ => {}
+            }
+            if let Some(changes) = &xd {
+                super::xdata::apply(&mut e.common.xdata, changes);
+                used.insert("xdata");
             }
         })?;
     }
@@ -547,6 +595,14 @@ fn text(t: &mut Text, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
     if let Some(x) = c.num("oblique").filter(|x| x.abs() <= 85.0) {
         t.oblique = x.to_radians();
         used.insert("oblique");
+    }
+    if let Some(b) = p.get("backwards").and_then(Value::as_bool) {
+        t.backwards = b;
+        used.insert("backwards");
+    }
+    if let Some(b) = p.get("upsideDown").and_then(Value::as_bool) {
+        t.upside_down = b;
+        used.insert("upsideDown");
     }
     if let Some((ha, va)) = str_param(p, "justify").and_then(crate::cmd::draw::justify) {
         set_justify(t, ha, va, c.prep.ends.get(&h).copied());
@@ -766,7 +822,7 @@ fn dimension_posts(dm: &mut Dimension, c: &Call<'_>, used: &mut Used<'_>) {
 fn hatch(ha: &mut Hatch, c: &Call<'_>, used: &mut Used<'_>) {
     // HATCHEDIT's pattern edit (a blank name changes nothing, so it's ignored).
     if let Some(v) = str_param(c.p, "pattern")
-        && crate::cmd::hatch::set_pattern(ha, v)
+        && crate::cmd::hatch::set_pattern(ha, v, c.hatch_lines.as_deref())
     {
         used.insert("pattern");
     }
@@ -777,5 +833,43 @@ fn hatch(ha: &mut Hatch, c: &Call<'_>, used: &mut Used<'_>) {
     if let Some(x) = c.num("angle") {
         ha.angle = x.to_radians();
         used.insert("angle");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The hatch of a drawing, by handle.
+    fn hatch_of(s: &Session, h: Handle) -> Hatch {
+        match &s.doc().unwrap().entity(h).unwrap().kind {
+            EntityKind::Hatch(ha) => ha.clone(),
+            other => panic!("{h:?} is a {}", other.type_name()),
+        }
+    }
+
+    #[test]
+    fn setting_the_same_pattern_keeps_the_lines_the_hatch_carries() {
+        // The loaded patterns are session-wide: HATCH.PATTERNS can clear them, and a drawing
+        // reopened without its .pat file leaves the hatch's own families as the only copy.
+        // Setting the name the hatch already carries must keep them (#1232).
+        let mut s = Session::new();
+        let kind = EntityKind::Hatch(
+            serde_json::from_value(json!({
+                "pattern": "MYGRID",
+                "solid": false,
+                "loops": [],
+                "patternLines": [{"angle": 0.0, "origin": [0.0, 0.0], "delta": [0.0, 0.5], "dashes": []}],
+            }))
+            .unwrap(),
+        );
+        let h = s.add_entity(kind).unwrap();
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "pattern": "mygrid" })).unwrap();
+        let ha = hatch_of(&s, h);
+        assert_eq!(ha.pattern, "MYGRID");
+        assert_eq!(ha.pattern_lines.len(), 1, "the definition the hatch carries was dropped");
+        // A library pattern is drawn from the library: it has no lines of its own.
+        s.execute("properties.set", &json!({ "handles": [h.hex()], "pattern": "ANSI31" })).unwrap();
+        assert!(hatch_of(&s, h).pattern_lines.is_empty());
     }
 }

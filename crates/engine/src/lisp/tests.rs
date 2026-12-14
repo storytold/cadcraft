@@ -1,11 +1,16 @@
 #![allow(clippy::unwrap_used)]
 
+use cadcraft_doc::Handle;
+use serde_json::json;
+
 use super::value::{Value, to_text};
 use crate::Session;
-use crate::cmd::file::{EntityCodec, set_entity_codec, set_object_records};
+use crate::cmd::file::{EntityCodec, set_entity_codec, set_entity_sub_record, set_object_records};
 
 pub(super) fn session() -> Session {
     set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    // ... and one record after an entity's own (an INSERT's ATTRIBs and SEQEND) for `entnext`.
+    set_entity_sub_record(cadcraft_io::entity_sub_record);
     // ... and non-graphic objects (tables, dictionaries, layouts) as DXF records.
     set_object_records(cadcraft_io::object_records);
     Session::new()
@@ -235,16 +240,313 @@ fn runaway_routines_are_errors_not_crashes() {
     assert_eq!(r, Ok("3000000".into()));
 }
 
-/// An infinite comparator stops at its callback cap, and a later finite comparator still succeeds.
+/// #3634: the function `vl-sort`, `vl-remove-if`, `vl-remove-if-not`, `vl-member-if`, `vl-every`
+/// or `vl-some` calls runs as steps of the routine, a slice per frame, so the window keeps drawing
+/// and Esc stops the routine inside the call; a later call still works. Each loop here takes
+/// several slices.
 #[test]
-fn synchronous_callback_loop_is_an_error_not_a_hang() {
-    // A comparator with an infinite loop used to run with u64::MAX fuel and hang the thread; it
-    // now terminates at the synchronous-callback step cap (CWE-400, finding row 2).
+fn a_callback_runs_a_slice_at_a_time_and_esc_stops_it() {
+    let count = |s: &Session| to_text(&s.lisp_var("I"), true).parse::<i64>().unwrap();
+    let n = 1_000_000;
+    let body = format!("(repeat {n} (setq i (1+ i)))");
+    let cases = [
+        format!("(vl-sort '(1 2) '(lambda (a b) {body} (< a b)))"),
+        format!("(vl-remove-if '(lambda (x) {body} nil) '(1))"),
+        format!("(vl-remove-if-not '(lambda (x) {body} t) '(1))"),
+        format!("(vl-member-if '(lambda (x) {body} nil) '(1))"),
+        format!("(vl-every '(lambda (x) {body} t) '(1))"),
+        format!("(vl-some '(lambda (x) {body} nil) '(1))"),
+        // A callback inside a callback inside a callback.
+        format!("(vl-every '(lambda (x) (vl-sort '(1 2) '(lambda (a b) (vl-some '(lambda (y) {body} nil) '(1))))) '(1))"),
+    ];
+    for code in cases {
+        let mut s = session();
+        ok(&mut s, "(setq i 0)");
+        let r = s.lisp_eval(&code, false, false, Vec::new()).unwrap();
+        assert!(r.is_none() && s.lisp_busy(), "{code}: the routine gave the interface a frame");
+        let first = count(&s);
+        assert!(first > 0 && first < n, "{code}: the first frame came inside the callback ({first})");
+        s.lisp_tick();
+        let second = count(&s);
+        assert!(second > first && second < n, "{code}: the next frame carried on inside it ({second})");
+        s.cancel();
+        assert!(!s.lisp_running(), "{code}: Esc ended the routine");
+        assert!(s.log.iter().any(|l| l.contains("Function cancelled")), "{code}: {:?}", s.log);
+        s.lisp_tick();
+        assert_eq!(count(&s), second, "{code}: nothing ran after Esc");
+        assert_eq!(ok(&mut s, "(vl-sort '(3 1 2) '(lambda (a b) (< a b)))"), "(1 2 3)");
+    }
+}
+
+/// A call's arguments and locals hide the variable's value for as long as the call lasts. A
+/// routine stopped in the middle of such a call (Esc, a step cap) gives the values back,
+/// innermost call first, once `*error*` has run; a variable the stopped routine wrote that no call
+/// hid stays written. The first frame of each case is inside the call.
+fn failing(cases: &[impl AsRef<str>], check: impl Fn(&str) -> Result<(), String>) -> Vec<String> {
+    cases.iter().filter_map(|c| check(c.as_ref()).err().map(|e| format!("{}: {e}", c.as_ref()))).collect()
+}
+
+fn shadow_state(s: &Session) -> (String, i64, String) {
+    let n = |name: &str| to_text(&s.lisp_var(name), true);
+    (n("GX"), n("I").parse().unwrap_or(-1), n("FRESH"))
+}
+
+#[test]
+fn esc_in_a_suspended_call_gives_back_the_bindings_it_hid() {
+    let spin = "(repeat 1000000 (setq i (1+ i)))";
+    let cases = [
+        format!("(vl-sort '(1 2) '(lambda (gx b) (setq fresh 9) {spin} (< gx b)))"),
+        format!("(vl-remove-if '(lambda (gx) (setq fresh 9) {spin} nil) '(1))"),
+        format!("(vl-remove-if-not '(lambda (gx) (setq fresh 9) {spin} t) '(1))"),
+        format!("(vl-member-if '(lambda (gx) (setq fresh 9) {spin} nil) '(1))"),
+        format!("(vl-every '(lambda (gx) (setq fresh 9) {spin} t) '(1))"),
+        format!("(vl-some '(lambda (gx) (setq fresh 9) {spin} nil) '(1))"),
+        // A local, not an argument.
+        format!("(vl-remove-if '(lambda (x / gx) (setq gx 55 fresh 9) {spin} nil) '(1))"),
+        // A callback inside a function that hides the same name.
+        format!("(defun outer (gx) (vl-remove-if '(lambda (gx) (setq fresh 9) {spin} nil) '(7))) (outer 50)"),
+        // Calls that are not callbacks of these six: a user function, `mapcar`, `foreach`.
+        format!("(defun f (gx) (setq fresh 9) {spin}) (f 5)"),
+        format!("(mapcar '(lambda (gx) (setq fresh 9) {spin}) '(1))"),
+        format!("(foreach gx '(1 2) (setq fresh 9) {spin})"),
+    ];
+    let bad = failing(&cases, |code| {
+        let mut s = session();
+        ok(&mut s, "(setq gx 100 i 0)");
+        let r = s.lisp_eval(code, false, false, Vec::new()).unwrap();
+        if !(r.is_none() && s.lisp_busy()) {
+            return Err("the routine did not give the interface a frame".into());
+        }
+        let inside = shadow_state(&s);
+        if !(inside.0 != "100" && inside.1 > 0 && inside.1 < 1_000_000) {
+            return Err(format!("the first frame is not inside the call {inside:?}"));
+        }
+        s.cancel();
+        if s.lisp_running() {
+            return Err("Esc did not end the routine".into());
+        }
+        let (gx, i, fresh) = shadow_state(&s);
+        if gx != "100" || ok(&mut s, "gx") != "100" {
+            return Err(format!("the next command sees GX = {gx}, not the value from before the call"));
+        }
+        if i <= 0 || fresh != "9" {
+            return Err(format!("what no call hid is not still written ({i}, {fresh})"));
+        }
+        Ok(())
+    });
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A routine stopped at an input (`getint`, a command's `pause`) inside a call is stopped by Esc
+/// in the same way.
+#[test]
+fn esc_at_an_input_inside_a_call_gives_back_the_bindings_it_hid() {
+    let cases = [
+        "(defun f (gx) (getint \"n: \")) (f 5)",
+        "(vl-remove-if '(lambda (gx) (getint \"n: \")) '(1))",
+        "(defun f (gx) (command \"_.CIRCLE\" \"0,0\" pause) (setq fresh 9)) (f 5)",
+    ];
+    let bad = failing(&cases, |code| {
+        let mut s = session();
+        ok(&mut s, "(setq gx 100)");
+        let r = s.lisp_eval(code, false, false, Vec::new()).unwrap();
+        if !(r.is_none() && s.lisp_running() && !s.lisp_busy()) {
+            return Err("the routine does not wait for input".into());
+        }
+        if to_text(&s.lisp_var("GX"), true) == "100" {
+            return Err("the call's value is not in place while it waits".into());
+        }
+        s.cancel();
+        if s.lisp_running() || s.running.is_some() {
+            return Err("Esc did not end the routine and the command".into());
+        }
+        match ok(&mut s, "gx").as_str() {
+            "100" => Ok(()),
+            other => Err(format!("the next command sees GX = {other}")),
+        }
+    });
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// `*error*` runs in the scope of the calls the routine was stopped in (Esc, a step cap), and the
+/// calls give their bindings back once it has run: the handler sees
+/// what the stopped call had (the callback's own value), the next command the value from before.
+/// Esc and the script step cap give the same.
+#[test]
+fn error_handler_runs_in_the_stopped_calls_scope_then_they_give_back_their_bindings() {
+    let spin = "(repeat 1000000 (setq i (1+ i)))";
+    let handler = "(defun *error* (m) (setq seen (list m gx)))";
+    let seen = |s: &Session| to_text(&s.lisp_var("SEEN"), true);
+    let gx = |s: &Session| to_text(&s.lisp_var("GX"), true);
+    // Esc inside a comparator that hides GX, in a function that hides it too.
     let mut s = session();
-    s.lisp.limits.callback_steps = 1_000;
-    assert!(eval(&mut s, "(vl-sort '(1 2) (function (lambda (a b) (while t))))").is_err());
-    // A well-behaved comparator still works afterwards.
-    assert_eq!(ok(&mut s, "(vl-sort '(3 1 2) '<)"), "(1 2 3)");
+    ok(&mut s, &format!("(setq gx 100 i 0) {handler} (defun outer (gx) (vl-sort '(1 2) '(lambda (gx b) {spin} (< gx b))))"));
+    s.lisp_eval("(outer 50)", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_busy() && gx(&s) != "100");
+    let inside = gx(&s);
+    s.cancel();
+    assert_eq!(seen(&s), format!("(\"Function cancelled\" {inside})"), "the handler ran in the callback's scope");
+    assert_eq!(ok(&mut s, "gx"), "100", "the next command sees the value from before the calls");
+    // The same after the script's step cap, inside a comparator.
+    let mut s = session();
+    s.lisp.limits.frameless_steps = 4 * super::SLICE;
+    let script = format!("(setq gx 100 i 0)\n{handler}\n(vl-sort '(1 2) '(lambda (gx b) (while T (setq i (1+ i)))))\n(setq after gx)\n");
+    s.script(&script).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(seen(&s).starts_with("(\"routine stopped after") && !seen(&s).ends_with(" 100)"), "{}", seen(&s));
+    assert_eq!(ok(&mut s, "(list gx after)"), "(100 100)", "the line after the stopped routine runs");
+    // A handler that fails or waits is stopped the same way: both stacks give back.
+    let mut s = session();
+    ok(&mut s, "(setq gx 100) (defun *error* (gx) (getint \"again: \"))");
+    s.lisp_eval("(defun f (gx) (getint \"n: \")) (f 5)", false, false, Vec::new()).unwrap();
+    s.cancel();
+    assert!(s.lisp_running(), "the handler waits for input");
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert_eq!(ok(&mut s, "gx"), "100");
+}
+
+/// The usual way to restore a setting on Esc: a function-local `*error*` and the saved value. Esc
+/// at `getpoint` runs the handler, which puts the setting back (a guard: main ran it too), and the
+/// handler and its local are gone afterwards.
+#[test]
+fn a_local_error_handler_restores_a_setting_on_esc_at_getpoint() {
+    let mut s = session();
+    ok(&mut s, "(setvar \"OSMODE\" 33)");
+    let code = "(defun f (/ *error* oldos) (setq oldos (getvar \"OSMODE\")) (defun *error* (m) (setvar \"OSMODE\" oldos)) (setvar \"OSMODE\" 0) (setq mid (getvar \"OSMODE\")) (getpoint \"pick: \"))";
+    ok(&mut s, code);
+    s.lisp_eval("(f)", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy());
+    assert_eq!(to_text(&s.lisp_var("MID"), true), "0", "the routine changed the setting");
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert_eq!(ok(&mut s, "(getvar \"OSMODE\")"), "33", "the handler put the setting back");
+    assert!(s.lisp_var("*ERROR*").is_nil() && s.lisp_var("OLDOS").is_nil(), "the handler and its local went with the call");
+}
+
+/// A handler that fails, or no handler at all: the stopped calls still give their bindings back
+/// and the next command sees the value from before. Esc inside a callback that hides GX.
+#[test]
+fn a_failing_or_absent_error_handler_still_gives_back_the_bindings() {
+    let spin = "(repeat 1000000 (setq i (1+ i)))";
+    let stop = |setup: &str| {
+        let mut s = session();
+        ok(&mut s, &format!("(setq gx 100 i 0) {setup}"));
+        s.lisp_eval(&format!("(defun outer (gx) (vl-remove-if '(lambda (gx) {spin} nil) '(7))) (outer 50)"), false, false, Vec::new()).unwrap();
+        assert!(s.lisp_busy() && to_text(&s.lisp_var("GX"), true) != "100", "{setup}: inside the callback");
+        s.cancel();
+        assert!(!s.lisp_running(), "{setup}: the run ended");
+        (to_text(&s.lisp_var("GX"), true), ok(&mut s, "gx"))
+    };
+    for setup in ["(defun *error* (gx) (car 5))", "(defun *error* (gx) (exit))", ""] {
+        let (after, next) = stop(setup);
+        assert_eq!((after.as_str(), next.as_str()), ("100", "100"), "{setup:?}");
+    }
+}
+
+/// A `*error*` a function made local (`/ *error* oldos`), the usual way to restore settings on Esc,
+/// runs on Esc at an input with its locals in place, and is gone with them afterwards.
+#[test]
+fn a_local_error_handler_runs_on_esc_then_goes_with_its_locals() {
+    let mut s = session();
+    let code = "(defun f (/ *error* oldos) (setq oldos 7) (defun *error* (m) (setq seen (list m oldos))) (getint \"n: \"))";
+    ok(&mut s, code);
+    s.lisp_eval("(f)", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy());
+    s.cancel();
+    assert_eq!(to_text(&s.lisp_var("SEEN"), true), "(\"Function cancelled\" 7)", "the handler saw its function's local");
+    assert!(s.lisp_var("*ERROR*").is_nil() && s.lisp_var("OLDOS").is_nil(), "the locals went with the call");
+    // An error raised in the machine unwinds its calls first, as on main (current behaviour, not a
+    // goal; a follow-up may change it): the local handler is gone
+    // when `lisp_error` looks for it and is not run.
+    ok(&mut s, "(setq seen nil)");
+    assert!(eval(&mut s, "(defun g (/ *error* oldos) (setq oldos 7) (defun *error* (m) (setq seen 1)) (car 5)) (g)").is_err());
+    assert!(s.lisp_var("*ERROR*").is_nil() && s.lisp_var("SEEN").is_nil(), "the local handler did not run");
+}
+
+/// The routine `*error*` replaces is kept for the bindings it gives back, not for what it holds:
+/// the lists in its frames and the result of its last step would count against the handler's cell
+/// limit (on main the machine was dropped whole). Here: a step makes a copy of a list that goes
+/// past the limit, and its result is what the stopped machine would still hold.
+#[test]
+fn error_handler_does_not_pay_for_the_result_of_the_step_that_broke_the_limit() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    // A step makes a copy that goes past the limit (20,000 cells held, 20,000 more made).
+    let mut s = session();
+    s.lisp.limits.cells = 30_000;
+    ok(&mut s, "(defun *error* (m) (setq seen m))");
+    let e = eval(&mut s, "(setq l nil) (repeat 20000 (setq l (cons 1 l))) (reverse l)").unwrap_err();
+    assert!(e.contains("too many list cells"), "{e}");
+    let seen = to_text(&s.lisp_var("SEEN"), true);
+    assert!(seen.contains("too many list cells"), "the handler did not run: SEEN = {seen}");
+    ok(&mut s, "(setq l nil seen nil)");
+}
+
+/// Esc while a `foreach` holds its own copy of a list: the handler makes one more copy, which
+/// fits only when the stopped routine's copy is not counted.
+#[test]
+fn error_handler_does_not_pay_for_the_list_a_foreach_held_at_esc() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    s.lisp.limits.cells = 50_000;
+    ok(&mut s, "(setq l nil) (repeat 20000 (setq l (cons 1 l))) (defun *error* (m) (setq seen (length (reverse l))))");
+    let r = s.lisp_eval("(foreach x (reverse l) (getint \"n: \"))", false, false, Vec::new()).unwrap();
+    assert!(r.is_none() && s.lisp_running(), "the routine does not wait for input");
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert_eq!(to_text(&s.lisp_var("SEEN"), true), "20000", "the handler did not run");
+    ok(&mut s, "(setq l nil seen nil)");
+}
+
+/// Carried on over frames, these functions give what they give run in one go, with the same
+/// calls: `vl-sort` keeps its merge (equal items keep their order), the others their place in
+/// their lists. Each call takes about a slice.
+#[test]
+fn callbacks_carried_on_over_frames_give_the_same_values() {
+    let calls = |s: &Session| to_text(&s.lisp_var("CALLS"), true).parse::<i64>().unwrap();
+    let slow = "(defun slow (v) (repeat 100000 (setq k 1)) (setq calls (1+ calls)) v)";
+    let cases = [
+        ("(vl-sort '((3 a) (1 b) (3 c) (2 d) (1 e) (2 f)) '(lambda (p q) (< (slow (car p)) (car q))))", "((1 B) (1 E) (2 D) (2 F) (3 A) (3 C))"),
+        ("(vl-remove-if '(lambda (x) (zerop (rem (slow x) 2))) '(1 2 3 4 5 6))", "(1 3 5)"),
+        ("(vl-remove-if-not '(lambda (x) (zerop (rem (slow x) 2))) '(1 2 3 4 5 6))", "(2 4 6)"),
+        ("(vl-member-if '(lambda (x) (> (slow x) 3)) '(1 2 3 4 5 6))", "(4 5 6)"),
+        ("(vl-member-if '(lambda (x) (> (slow x) 9)) '(1 2 3))", "nil"),
+        ("(vl-every '(lambda (x y) (< (slow x) y)) '(1 2 3) '(2 3 4))", "T"),
+        ("(vl-every '(lambda (x y) (< (slow x) y)) '(1 5 3) '(2 3 4))", "nil"),
+        ("(vl-some '(lambda (x) (if (> (slow x) 2) (* x 10))) '(1 2 3 4))", "30"),
+        ("(vl-some '(lambda (x) (if (> (slow x) 9) (* x 10))) '(1 2 3))", "nil"),
+    ];
+    for (code, value) in cases {
+        let mut s = session();
+        ok(&mut s, slow);
+        // In one go, as a programmatic call runs it.
+        assert_eq!(ok(&mut s, &format!("(setq calls 0) {code}")), value, "{code}");
+        let all = calls(&s);
+        // At Command:, a slice per frame.
+        ok(&mut s, "(setq calls 0)");
+        let r = s.lisp_eval(&format!("(setq result {code})"), false, false, Vec::new()).unwrap();
+        assert!(r.is_none() && calls(&s) < all, "{code}: the first frame came before the last call");
+        for _ in 0..100 {
+            if !s.lisp_busy() {
+                break;
+            }
+            s.lisp_tick();
+        }
+        assert!(!s.lisp_running(), "{code}: the routine ended");
+        assert_eq!(to_text(&s.lisp_var("RESULT"), true), value, "{code}");
+        assert_eq!(calls(&s), all, "{code}: the same calls");
+    }
+}
+
+/// A function these call may ask for input, as `mapcar`'s may: a programmatic run answers it from
+/// its inputs, and with none left it gets nil, as `mapcar`'s does.
+#[test]
+fn a_callback_may_ask_for_input() {
+    let mut s = session();
+    let inputs = vec![Value::Int(2), Value::Int(5), Value::Int(3)];
+    assert_eq!(eval_with(&mut s, "(vl-remove-if '(lambda (x) (= x (getint))) '(1 2 3))", inputs), Ok("(1 2)".into()));
+    let none_left = "(list (vl-remove-if '(lambda (x) (getint)) '(1 2)) (mapcar '(lambda (x) (getint)) '(1 2)))";
+    assert_eq!(eval_with(&mut s, none_left, Vec::new()), Ok("((1 2) (nil nil))".into()));
 }
 
 /// A step that walks a long list counts its work: one `length` of 32768 cells is past a 1000-step
@@ -255,7 +557,7 @@ fn walking_a_long_list_counts_against_the_slice() {
     let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = session();
     let mut env = super::Env::default();
-    let mut ctx = Ctx { s: &mut s, env: &mut env, depth: 0 };
+    let mut ctx = Ctx { s: &mut s, env: &mut env };
     // Built before the measured run, so only the `length` is counted.
     let mut build = Machine::forms(super::read::read_all("(setq l '(1)) (repeat 15 (setq l (append l l)))").unwrap());
     assert!(matches!(build.run(&mut ctx, u64::MAX), Outcome::Done(_)));
@@ -301,126 +603,93 @@ fn the_last_steps_list_walk_is_charged_to_its_run() {
     let mut env = super::Env::default();
     env.globals.insert(super::value::Sym::new("L"), Value::list(vec![Value::Int(1); 100_000]));
     let mut m = super::eval::Machine::forms(super::read::read_all("(acad_strlsort l)").unwrap());
-    let mut ctx = super::eval::Ctx { s: &mut s, env: &mut env, depth: 0 };
+    let mut ctx = super::eval::Ctx { s: &mut s, env: &mut env };
     assert!(matches!(m.run(&mut ctx, u64::MAX), super::eval::Outcome::Error(_)));
     assert!(m.used > 100_000, "{}", m.used);
     assert_eq!(super::value::take_work(), 0, "nothing is left for the next run");
 }
 
-/// Nested callbacks share one cap: an inner endless callback retried by an outer one stops.
+/// A sort's comparisons are steps of the run that sorts: all their work reaches it.
 #[test]
-fn nested_callback_steps_count_against_the_outer_callback() {
+fn a_sorts_comparisons_are_steps_of_its_run() {
     let mut s = session();
-    s.lisp.limits.callback_steps = 10_000;
-    // Each level retried the endless level inside it with a fresh cap: 10000^3 steps, a hang.
-    let code = "(defun g (a b) (while t)) \
-                (defun f (a b) (while t (vl-catch-all-apply 'vl-sort (list '(1 2) 'g)))) \
-                (defun h (a b) (while t (vl-catch-all-apply 'vl-sort (list '(1 2) 'f)))) \
-                (vl-sort '(1 2) 'h)";
-    assert_eq!(eval(&mut s, code), Err("callback stopped after 10000 steps".into()));
-    // A callback's own steps count once, however many slices it runs in: three slices do three
-    // times the work of one.
-    let counts: Vec<u64> = [400_000, 1_200_000]
-        .into_iter()
-        .map(|cap| {
-            s.lisp.limits.callback_steps = cap;
-            ok(&mut s, "(setq n 0)");
-            assert!(eval(&mut s, "(vl-remove-if '(lambda (x) (while t (setq n (1+ n)))) '(1))").is_err());
-            ok(&mut s, "n").parse().unwrap()
-        })
-        .collect();
-    assert!(counts[1] * 10 >= counts[0] * 29, "{counts:?}");
-}
-
-/// The callback cap holds for each callback: a sort's comparisons together take more steps than
-/// it, and all their work still reaches the enclosing run.
-#[test]
-fn each_callback_has_its_own_cap_and_its_work_reaches_the_caller() {
-    let mut s = session();
-    s.lisp.limits.callback_steps = 1_000;
     let mut env = super::Env::default();
     env.globals.insert(super::value::Sym::new("L"), Value::list((0..300).rev().map(Value::Int)));
     let mut m = super::eval::Machine::forms(super::read::read_all("(vl-sort l (function (lambda (a b) (< a b))))").unwrap());
-    let mut ctx = super::eval::Ctx { s: &mut s, env: &mut env, depth: 0 };
+    let mut ctx = super::eval::Ctx { s: &mut s, env: &mut env };
     let v = match m.run(&mut ctx, u64::MAX) {
         super::eval::Outcome::Done(v) => v,
         super::eval::Outcome::Error(e) => panic!("the sort failed: {e:?}"),
         super::eval::Outcome::Wait(_) => panic!("the sort waited"),
     };
     assert_eq!(to_text(&v, true), to_text(&Value::list((0..300).map(Value::Int)), true));
-    // Over a thousand comparisons of several steps each, together well past the cap.
+    // Over a thousand comparisons of several steps each.
     assert!(m.used > 3_000, "{}", m.used);
     assert_eq!(super::value::take_work(), 0, "nothing is left for the next run");
+    // A built-in comparator is called inside the sort's own step: the sort costs its walks of the
+    // list (in and out, about 600), not a step for each of its more than a thousand comparisons.
+    let mut m = super::eval::Machine::forms(super::read::read_all("(vl-sort l '<)").unwrap());
+    let v = match m.run(&mut ctx, u64::MAX) {
+        super::eval::Outcome::Done(v) => v,
+        _ => panic!("the sort did not finish"),
+    };
+    assert_eq!(to_text(&v, true), to_text(&Value::list((0..300).map(Value::Int)), true));
+    assert!(m.used < 3 * 300, "{}", m.used);
 }
 
-/// A zero-step callback limit prevents even the first callback side effect.
+/// A callback's steps are steps of the machine running its caller: a slice of no steps doesn't
+/// start it, a slice of 1,000 ends inside one that counts to 1,000, sooner after an outer
+/// callback's own steps, and the next slice carries on from there.
 #[test]
-fn a_zero_callback_budget_does_not_run_the_callback() {
-    let mut s = session();
-    s.lisp.limits.callback_steps = 0;
-    ok(&mut s, "(setq callback-ran nil)");
-    let result = eval(&mut s, "(vl-remove-if '(lambda (x) (setq callback-ran t)) '(1))");
-    assert_eq!(result, Err("callback stopped after 0 steps".into()));
-    assert_eq!(ok(&mut s, "callback-ran"), "nil");
-}
-
-/// A callback stops at a cap smaller than one scheduling slice without completing all its assignments.
-#[test]
-fn a_callback_must_fit_within_a_partial_slice() {
-    let mut s = session();
-    s.lisp.limits.callback_steps = 1_000;
-    ok(&mut s, "(setq callback-count 0)");
-    let result = eval(&mut s, "(vl-remove-if '(lambda (x) (repeat 1000 (setq callback-count (1+ callback-count)))) '(1))");
-    assert_eq!(result, Err("callback stopped after 1000 steps".into()));
-    assert_eq!(ok(&mut s, "(and (> callback-count 0) (< callback-count 1000))"), "T");
-}
-
-/// Crossing a scheduling boundary grants only the additional configured step, rather than another slice.
-#[test]
-fn reaching_a_callback_slice_boundary_does_not_grant_another_slice() {
-    let counts: Vec<u64> = [399_999, 400_000]
+fn a_callback_runs_within_its_callers_slice() {
+    use super::eval::{Ctx, Machine, Need, Outcome};
+    let count = |env: &super::Env| to_text(&env.get("C"), true).parse::<i64>().unwrap();
+    let cases = [
+        "(vl-remove-if '(lambda (x) (repeat 1000 (setq c (1+ c)))) '(1))",
+        "(vl-remove-if '(lambda (x) (repeat 150 (setq a 1)) (vl-remove-if '(lambda (y) (repeat 1000 (setq c (1+ c)))) '(1)) nil) '(1))",
+    ];
+    let parts: Vec<i64> = cases
         .into_iter()
-        .map(|cap| {
+        .map(|code| {
             let mut s = session();
-            s.lisp.limits.callback_steps = cap;
-            ok(&mut s, "(setq callback-count 0)");
-            let result = eval(&mut s, "(vl-remove-if '(lambda (x) (while t (setq callback-count (1+ callback-count)))) '(1))");
-            assert_eq!(result, Err(format!("callback stopped after {cap} steps")));
-            ok(&mut s, "callback-count").parse().unwrap()
+            let mut env = super::Env::default();
+            env.set(&super::value::Sym::new("C"), Value::Int(0));
+            let mut m = Machine::forms(super::read::read_all(code).unwrap());
+            let mut ctx = Ctx { s: &mut s, env: &mut env };
+            assert!(matches!(m.run(&mut ctx, 0), Outcome::Wait(Need::Yield)));
+            assert_eq!(count(ctx.env), 0, "{code}: a slice of no steps didn't start it");
+            assert!(matches!(m.run(&mut ctx, 1_000), Outcome::Wait(Need::Yield)));
+            let part = count(ctx.env);
+            assert!(part > 0 && part < 1_000, "{code}: {part}");
+            assert!(matches!(m.run(&mut ctx, u64::MAX), Outcome::Done(_)));
+            assert_eq!(count(ctx.env), 1_000, "{code}: the next slice carried on where it stopped");
+            part
         })
         .collect();
-    // One additional VM step can perform at most one assignment, even at SYNC_SLICE's boundary.
-    assert!(counts[0] > 0);
-    assert!(counts[1] >= counts[0] && counts[1] - counts[0] <= 1, "{counts:?}");
+    assert!(parts[1] < parts[0], "the outer callback's steps came out of the same slice: {parts:?}");
 }
 
-/// Callbacks that call callbacks share one allowance: a branching routine can't multiply it.
+/// `vl-sort` asks its comparator what a recursive merge sort asks, in the same order: each half
+/// sorted, left first, before the two merge, the right half's item first.
 #[test]
-fn nested_callbacks_share_one_step_allowance() {
+fn vl_sort_compares_in_merge_sort_order() {
     let mut s = session();
-    s.lisp.limits.callback_steps = 1_000_000;
-    // 4^14 leaf calls if every callback took a fresh allowance; the whole tree gets one.
-    let started = std::time::Instant::now();
-    let e = eval(&mut s, "(defun f (n) (if (> n 0) (vl-every '(lambda (x) (f (1- n)) t) '(1 2 3 4)) t)) (f 14)").unwrap_err();
-    assert!(e.contains("callback stopped after 1000000 steps"), "{e}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(60));
-    // The next run starts afresh.
-    assert_eq!(ok(&mut s, "(f 1)"), "T");
+    let code = "(setq asked nil) (vl-sort '(5 3 8 1 9 2 7) '(lambda (a b) (setq asked (cons (list a b) asked)) (< a b))) (reverse asked)";
+    assert_eq!(ok(&mut s, code), "((8 3) (3 5) (8 5) (9 1) (7 2) (2 1) (2 9) (7 9) (1 3) (2 3) (7 3) (7 5) (7 8) (9 8))");
 }
 
-/// An outer callback's own steps count against the allowance before the callbacks it calls run.
+/// Callbacks nest only a few dozen deep (a `vl-sort` holds a copy of its list meanwhile): deeper
+/// is the error deep recursion gets, long before the machine's stack is full. A callback an error
+/// left, caught or not, no longer counts.
 #[test]
-fn an_outer_callbacks_steps_are_charged_before_a_nested_one() {
+fn callbacks_nest_a_bounded_depth() {
     let mut s = session();
-    s.lisp.limits.callback_steps = 1_000;
-    ok(&mut s, "(setq inner-steps 0)");
-    // The outer callback spends ~600 steps, then a nested one tries to spend ~600 more.
-    let r = eval(
-        &mut s,
-        "(vl-remove-if '(lambda (x) (repeat 150 (setq a 1)) (vl-remove-if '(lambda (y) (repeat 150 (setq inner-steps (1+ inner-steps)))) '(1)) nil) '(1))",
-    );
-    assert_eq!(r, Err("callback stopped after 1000 steps".into()));
-    assert!(ok(&mut s, "inner-steps").parse::<i64>().unwrap() < 150);
+    ok(&mut s, "(defun f (n) (if (> n 0) (vl-every '(lambda (x) (f (1- n))) '(1)) t))");
+    assert_eq!(ok(&mut s, "(f 30)"), "T");
+    assert_eq!(eval(&mut s, "(f 1000)"), Err("internal stack limit reached".into()));
+    assert_eq!(ok(&mut s, "(f 2)"), "T");
+    let caught = "(repeat 100 (vl-catch-all-apply 'vl-some (list '(lambda (x) (/ x 0)) '(1))))";
+    assert_eq!(ok(&mut s, &format!("{caught} (f 30)")), "T");
 }
 
 /// System-variable conversion rejects a shared list whose owned JSON expansion would exceed its budget.
@@ -452,6 +721,38 @@ fn printing_many_lines_is_linear() {
     ok(&mut s, "(setq x \"a\\r\\n\") (repeat 17 (setq x (strcat x x))) (princ x) (princ)");
     assert!(started.elapsed() < std::time::Duration::from_secs(10), "took {:?}", started.elapsed());
     assert_eq!(s.log.last().map(String::as_str), Some("a"));
+}
+
+#[test]
+fn command_block_runs_the_command_line_form_and_erases_the_selection() {
+    // #2990: `command` runs -BLOCK, which erases the selected objects once the block is defined.
+    for name in ["_.block", "BLOCK", "'BLOCK", "'_.block", "b", "-block"] {
+        let mut s = session();
+        let code =
+            format!("(command \"_.line\" (list 0 0) (list 10 0) \"\") (command \"{name}\" \"B1\" (list 0 0) (ssget \"_L\") \"\") (ssget \"_X\")");
+        assert_eq!(ok(&mut s, &code), "nil", "{name}: the line is erased");
+        assert!(s.doc().unwrap().blocks.contains_key("B1"), "{name}: the block is defined");
+    }
+    // Typed at Command:, BLOCK keeps converting the selection into a reference.
+    let mut s = session();
+    for t in ["line 0,0 10,0", "", "block", "B1", "0,0", "all", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(ok(&mut s, "(sslength (ssget \"_X\"))"), "1");
+    assert_eq!(ok(&mut s, "(sslength (ssget \"_X\" '((0 . \"INSERT\"))))"), "1", "the line became a reference");
+}
+
+#[test]
+fn lisp_pline_keeps_current_elevation() {
+    let mut s = session();
+    ok(&mut s, r#"(setvar "ELEVATION" 800.0)"#);
+    ok(&mut s, r#"(command "_PLINE" '(0 0) '(1000 0) '(1000 100) "")"#);
+    assert_eq!(ok(&mut s, "(cdr (assoc 38 (entget (entlast))))"), "800.0");
+
+    ok(&mut s, r#"(setvar "ELEVATION" -2.5)"#);
+    s.execute("pline", &serde_json::json!({"vertices": [[0, 0], [10, 0]], "width": 2})).unwrap();
+    assert_eq!(ok(&mut s, "(cdr (assoc 38 (entget (entlast))))"), "-2.5");
+    assert_eq!(ok(&mut s, "(cdr (assoc 43 (entget (entlast))))"), "2.0");
 }
 
 #[test]
@@ -510,6 +811,46 @@ fn entity_lists_round_trip() {
     assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget e)))"), "\"LINE\"");
     assert_eq!(ok(&mut s, "(entmake '((0 . \"NOSUCHTHING\")))"), "nil");
     assert_eq!(ok(&mut s, "(handent \"ZZZZZZ\")"), "nil");
+}
+
+/// `command` passes each argument to the command line before it evaluates the next, so an
+/// `(entlast)` after LINE's closing "" is the new line (#2983). `vl-cmdf` evaluates them all first.
+#[test]
+fn command_evaluates_each_argument_after_the_previous_one_ran() {
+    let mut s = session();
+    let code = "(command \"_.-layer\" \"_m\" \"L1\" \"\") (setvar \"CLAYER\" \"0\") \
+                (command \"_.line\" '(0 0) '(10 0) \"\" \"_.chprop\" (entlast) \"\" \"_la\" \"L1\" \"\") \
+                (cdr (assoc 8 (entget (entlast))))";
+    assert_eq!(ok(&mut s, code), "\"L1\"");
+    assert!(s.running.is_none(), "CHPROP finished");
+    // An argument may also see a variable an earlier command changed.
+    assert_eq!(ok(&mut s, "(command \"_.-layer\" \"_m\" \"L2\" \"\" (setq c (getvar \"CLAYER\"))) c"), "\"L2\"");
+    // `vl-cmdf` evaluates every argument before any runs: its `(entlast)` is the entity that was
+    // last before the call, not the line the call makes.
+    let code = "(setq before (entlast)) (vl-cmdf \"_.line\" '(0 0) '(0 10) \"\" (setq e (entlast))) \
+                (list (eq e before) (eq e (entlast)))";
+    assert_eq!(ok(&mut s, code), "(T nil)");
+}
+
+/// After a `pause` in `command`, the arguments still to come are evaluated once the user answered,
+/// so an `(entlast)` among them is the line the answer finished. The routine resumes with nil,
+/// which `command` drops: the answered point goes in once, from the user, and LINE makes one line.
+#[test]
+fn command_evaluates_the_arguments_after_a_pause_once_it_is_answered() {
+    let mut s = session();
+    let lines = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Line(_))).count();
+    ok(&mut s, "(command \"_.-layer\" \"_m\" \"L1\" \"\") (setvar \"CLAYER\" \"0\")");
+    s.cmdline("(command \"_.line\" \"0,0\" pause \"\" \"_.chprop\" (setq e (entlast)) \"\" \"_la\" \"L1\" \"\")").unwrap();
+    assert!(s.lisp_running());
+    assert_eq!(lines(&s), 0);
+    assert!(s.lisp_var("E").is_nil(), "nothing after the pause ran yet");
+    s.input(crate::Input::Point(cadcraft_geom::Vec2::new(7.0, 3.0))).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(s.running.is_none(), "CHPROP finished");
+    assert_eq!(lines(&s), 1, "{:?}", s.log);
+    assert_eq!(ok(&mut s, "(eq e (entlast))"), "T");
+    assert_eq!(ok(&mut s, "(cdr (assoc 11 (entget e)))"), "(7.0 3.0 0.0)");
+    assert_eq!(ok(&mut s, "(cdr (assoc 8 (entget e)))"), "\"L1\"");
 }
 
 /// entlast, entnext and (ssget "L") see what the routine itself just made, changed or deleted:
@@ -601,6 +942,91 @@ fn entmod_of_a_block_reference_keeps_its_attributes() {
     assert_eq!(insert(&s).1, want);
 }
 
+/// entmod of a leader keeps its own dimension style overrides: they come from its DSTYLE xdata,
+/// read with the file's handle tables, and a list rebuilds the leader without them (#3721).
+#[test]
+fn entmod_of_a_leader_keeps_its_style_overrides() {
+    let mut s = session();
+    let overrides = serde_json::json!({ "arrowSize": 1.5, "leaderArrowBlock": "_ArchTick" });
+    let overrides = overrides.as_object().cloned().unwrap();
+    let leader = cadcraft_doc::Leader {
+        vertices: vec![cadcraft_geom::Vec3::ZERO, cadcraft_geom::Vec3::new(10.0, 0.0, 0.0)],
+        arrow: true,
+        spline: false,
+        style: "Standard".into(),
+        overrides: overrides.clone(),
+    };
+    s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), cadcraft_doc::EntityKind::Leader(leader)).unwrap();
+    let leader = |s: &Session| {
+        s.doc()
+            .unwrap()
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                cadcraft_doc::EntityKind::Leader(l) => Some((e.common.layer.clone(), l.overrides.clone())),
+                _ => None,
+            })
+            .unwrap()
+    };
+    ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 8 \"UGO\") (assoc 8 d) d))");
+    assert_eq!(leader(&s), ("UGO".to_string(), overrides));
+}
+
+/// A session with one leader that has `overrides`.
+fn session_with_leader(overrides: serde_json::Value) -> Session {
+    let mut s = session();
+    let leader = cadcraft_doc::Leader {
+        vertices: vec![cadcraft_geom::Vec3::ZERO, cadcraft_geom::Vec3::new(10.0, 0.0, 0.0)],
+        arrow: true,
+        spline: false,
+        style: "Standard".into(),
+        overrides: overrides.as_object().cloned().unwrap(),
+    };
+    s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), cadcraft_doc::EntityKind::Leader(leader)).unwrap();
+    s
+}
+
+/// The overrides of the one leader of a drawing.
+fn leader_overrides(d: &cadcraft_doc::Drawing) -> serde_json::Map<String, serde_json::Value> {
+    d.model
+        .iter()
+        .find_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Leader(l) => Some(l.overrides.clone()),
+            _ => None,
+        })
+        .unwrap()
+}
+
+/// A leader's DSTYLE list is its style overrides, written from the model: `ACAD` xdata that
+/// holds one is refused by entmod and entmake (nil, nothing changes), with or without overrides
+/// on the leader. Other `ACAD` data on a leader is taken and survives a save beside them.
+#[test]
+fn a_dstyle_list_in_a_leaders_acad_xdata_is_refused_and_other_acad_data_kept() {
+    const DSTYLE: &str = "(-3 (\"ACAD\" (1000 . \"DSTYLE\") (1002 . \"{\") (1070 . 41) (1040 . 9.0) (1002 . \"}\")))";
+    for overrides in [serde_json::json!({}), serde_json::json!({ "arrowSize": 1.5 })] {
+        let mut s = session_with_leader(overrides.clone());
+        let want = overrides.as_object().cloned().unwrap();
+        let count = s.doc().unwrap().model.len();
+        assert_eq!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '({DSTYLE})))")), "nil", "{overrides}");
+        assert_eq!(ok(&mut s, "(assoc -3 (entget (entlast) '(\"*\")))"), "nil", "{overrides}");
+        assert_eq!(leader_overrides(s.doc().unwrap()), want);
+        // The same list after other groups of the run, and a new leader made with it.
+        let later = DSTYLE.replace("(\"ACAD\" ", "(\"ACAD\" (1000 . \"MINE\") ");
+        assert_eq!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '({later})))")), "nil", "{overrides}");
+        assert_eq!(ok(&mut s, &format!("(entmake (append (entget (entlast)) '({DSTYLE})))")), "nil", "{overrides}");
+        assert_eq!(s.doc().unwrap().model.len(), count, "nothing was made");
+        // Other ACAD data, also a string that only reads DSTYLE, is foreign data and stays.
+        let other = "(\"ACAD\" (1000 . \"DSTYLE\") (1000 . \"MINE\") (1070 . 42))";
+        assert!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '((-3 {other}))))")).contains("LEADER"));
+        assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"ACAD\"))))"), format!("({other})"));
+        assert_eq!(leader_overrides(s.doc().unwrap()), want);
+        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+        assert_eq!(leader_overrides(&back), want, "the overrides after a save and reopen");
+        s.open_drawing(back, "back", None);
+        assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"ACAD\"))))"), format!("({other})"), "{overrides}");
+    }
+}
+
 /// An edit that leaves every handle where it was (a layer change) keeps entlast's cached order;
 /// one that adds an entity rebuilds it.
 #[test]
@@ -651,6 +1077,154 @@ fn handseed_follows_new_objects() {
     assert_eq!(ok(&mut s, "(getvar \"HANDSEED\")"), format!("\"{:X}\"", held + 1));
     ok(&mut s, "(entmake '((0 . \"LINE\") (10 0.0 0.0 0.0) (11 1.0 0.0 0.0)))");
     assert_eq!(ok(&mut s, "(cdr (assoc 5 (entget (entlast))))"), format!("\"{:X}\"", held + 1));
+}
+
+#[test]
+fn entity_lists_carry_xdata_in_group_minus_3() {
+    let mut s = session();
+    // entmake with a -3 group puts the xdata on the new entity; entget shows it only when asked.
+    let made = ok(
+        &mut s,
+        "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0) (-3 (\"ACME\" (1000 . \"D-07\") (1070 . 3) (1040 . 2.5) (1010 1.0 2.0 0.0) (1005 . \"2A\") (1071 . 100000)) (\"PE_URL\" (1000 . \"https://example.com\")))))",
+    );
+    assert!(made.contains("LINE"));
+    assert_eq!(ok(&mut s, "(assoc -3 (entget (entlast)))"), "nil");
+    assert_eq!(
+        ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"acme\"))))"),
+        "((\"ACME\" (1000 . \"D-07\") (1070 . 3) (1040 . 2.5) (1010 1.0 2.0 0.0) (1005 . \"2A\") (1071 . 100000.0)))"
+    );
+    // Group 1070 is INT, whereas group 1071 is REAL in AutoLISP's entget while remaining a 32-bit
+    // integer in the drawing/API and when written back with entmod.
+    assert_eq!(
+        ok(
+            &mut s,
+            "(setq g (cdr (car (cdr (assoc -3 (entget (entlast) '(\"ACME\"))))))) (list (type (cdr (assoc 1070 g))) (type (cdr (assoc 1071 g))))"
+        ),
+        "(INT REAL)"
+    );
+    assert!(ok(&mut s, "(entmod (entget (entlast) '(\"ACME\")))").contains("LINE"));
+    assert_eq!(ok(&mut s, "(length (cdr (assoc -3 (entget (entlast) '(\"*\")))))"), "2");
+    assert_eq!(ok(&mut s, "(length (cdr (assoc -3 (entget (entlast) '(\"PE_*\" \"nope\")))))"), "1");
+    assert_eq!(ok(&mut s, "(assoc -3 (entget (entlast) '(\"nope\")))"), "nil");
+    // The xdata is what the drawing holds (the API sees 1070 and 1071 as integers too).
+    let x = s.execute("entities", &serde_json::json!({"xdata": "ACME"})).unwrap();
+    assert_eq!(x["entities"][0]["xdata"]["ACME"][1], serde_json::json!([1070, 3]));
+    assert_eq!(x["entities"][0]["xdata"]["ACME"][5], serde_json::json!([1071, 100000]));
+    // entmod without -3 keeps the xdata; with -3 it replaces the named applications' data and
+    // removes one listed without groups; the others stay.
+    ok(&mut s, "(setq d (entget (entlast))) (entmod (subst (cons 8 \"WALLS\") (assoc 8 d) d))");
+    assert_eq!(ok(&mut s, "(length (cdr (assoc -3 (entget (entlast) '(\"*\")))))"), "2");
+    ok(&mut s, "(entmod (append (entget (entlast)) (list (list -3 (list \"ACME\" (cons 1070 9))))))");
+    assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"ACME\"))))"), "((\"ACME\" (1070 . 9)))");
+    assert_eq!(ok(&mut s, "(length (cdr (assoc -3 (entget (entlast) '(\"*\")))))"), "2");
+    ok(&mut s, "(entmod (append (entget (entlast)) '((-3 (\"PE_URL\")))))");
+    assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"*\"))))"), "((\"ACME\" (1070 . 9)))");
+    // Bad xdata is refused as a bad list (nil), and nothing changes.
+    for bad in [
+        "(-3 (\"ACME\" (1002 . \"{\")))",
+        "(-3 (\"ACME\" (8 . \"0\")))",
+        "(-3 (\"ACME\" (1070 . 70000)))",
+        "(-3 (\"ACME\" (1071 . 1.5)))",
+        "(-3 (\"ACME\" (1071 . 2147483648.0)))",
+        "(-3 (\"ACME\" (1071 . -2147483649.0)))",
+        "(-3 (\"ACME\" (1010 1.0)))",
+        "(-3 (\"CADCRAFT\" (1000 . \"x\")))",
+        "(-3 (\"\" (1000 . \"x\")))",
+        "(-3 (7 (1000 . \"x\")))",
+        "(-3 (\"ACME\" 5))",
+    ] {
+        assert_eq!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '({bad})))")), "nil", "{bad}");
+        assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"*\"))))"), "((\"ACME\" (1070 . 9)))", "{bad}");
+    }
+    assert!(eval(&mut s, "(entget (entlast) \"ACME\")").is_err(), "the second argument is a list");
+    // regapp: the name when new, nil once registered (by regapp or by xdata an object carries);
+    // the APPID table lists both.
+    assert_eq!(ok(&mut s, "(regapp \"ACME\")"), "nil");
+    assert_eq!(ok(&mut s, "(regapp \"MYAPP\")"), "\"MYAPP\"");
+    assert_eq!(ok(&mut s, "(regapp \"myapp\")"), "nil");
+    assert_eq!(ok(&mut s, "(regapp \"bad*name\")"), "nil");
+    assert_eq!(ok(&mut s, "(cdr (assoc 2 (tblsearch \"APPID\" \"acme\")))"), "\"ACME\"");
+    assert_eq!(ok(&mut s, "(cdr (assoc 2 (tblsearch \"APPID\" \"MYAPP\")))"), "\"MYAPP\"");
+    assert_eq!(ok(&mut s, "(tblsearch \"APPID\" \"PE_URL\")"), "nil");
+}
+
+#[test]
+fn group_1071_boundary_reals_round_trip_as_32bit_integers() {
+    let mut s = session();
+    let made =
+        ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0) (-3 (\"LIMITS\" (1071 . 2147483647.0) (1071 . -2147483648.0) (1071 . -0.0)))))");
+    assert!(made.contains("LINE"));
+    assert_eq!(ok(&mut s, "(type (cdr (assoc 1071 (cdr (car (cdr (assoc -3 (entget (entlast) '(\"LIMITS\")))))))))"), "REAL");
+    assert!(ok(&mut s, "(entmod (entget (entlast) '(\"LIMITS\")))").contains("LINE"));
+    let lim = s.execute("entities", &serde_json::json!({"xdata": "LIMITS"})).unwrap();
+    assert_eq!(lim["entities"][0]["xdata"]["LIMITS"], serde_json::json!([[1071, 2147483647], [1071, -2147483648], [1071, 0]]));
+}
+
+#[test]
+fn entmake_refuses_xdata_over_the_object_limit_across_applications() {
+    // Each application's groups fit the per-application cap; together they exceed what an object
+    // may hold, so the list is refused (nil) and nothing is made.
+    let mut s = session();
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0)))");
+    let last = ok(&mut s, "(entlast)");
+    let groups = "(1000 . \"x\") ".repeat(cadcraft_doc::MAX_XDATA_GROUPS / 2 + 8);
+    let code = format!("(entmake '((0 . \"LINE\") (10 0 0 0) (11 9 0 0) (-3 (\"A1\" {groups}) (\"A2\" {groups}))))");
+    assert_eq!(ok(&mut s, &code), "nil");
+    assert_eq!(ok(&mut s, "(entlast)"), last, "nothing was made");
+    // Half of that on one application is within the limit and is made.
+    let code = format!("(entmake '((0 . \"LINE\") (10 0 0 0) (11 9 0 0) (-3 (\"A1\" {groups}))))");
+    assert!(ok(&mut s, &code).contains("LINE"));
+    assert_ne!(ok(&mut s, "(entlast)"), last);
+}
+
+#[test]
+fn a_dotted_minus_3_group_is_refused() {
+    // `(-3 . 7)` names no applications; it is a bad list (nil), not an empty one.
+    let mut s = session();
+    ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0) (-3 (\"ACME\" (1070 . 9)))))");
+    let last = ok(&mut s, "(entlast)");
+    assert_eq!(ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 9 0 0) (-3 . 7)))"), "nil");
+    assert_eq!(ok(&mut s, "(entlast)"), last, "nothing was made");
+    assert_eq!(ok(&mut s, "(entmod (append (entget (entlast)) '((-3 . 7))))"), "nil");
+    assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"*\"))))"), "((\"ACME\" (1070 . 9)))");
+    // The same one level down: an application whose groups are not a proper list is refused,
+    // not read as "no groups" (which would remove its data), and a dotted tail after real
+    // groups is not dropped.
+    for bad in ["(\"ACME\" . 7)", "(\"ACME\" (1070 . 1) . 5)", "(\"NEW\" . \"x\")"] {
+        assert_eq!(ok(&mut s, &format!("(entmod (append (entget (entlast)) '((-3 {bad}))))")), "nil", "{bad}");
+        assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"*\"))))"), "((\"ACME\" (1070 . 9)))", "{bad}");
+        assert_eq!(ok(&mut s, &format!("(entmake '((0 . \"LINE\") (10 0 0 0) (11 9 0 0) (-3 {bad})))")), "nil", "{bad}");
+        assert_eq!(ok(&mut s, "(entlast)"), last, "{bad}");
+    }
+}
+
+#[test]
+fn runs_of_one_application_in_any_case_are_one_list() {
+    // A file with `ACME` and `acme` runs on one entity: entget shows one application with every
+    // group, and writing that list back with entmod keeps them all.
+    let dxf = "0\nSECTION\n2\nENTITIES\n0\nLINE\n5\n2A\n8\n0\n10\n0\n20\n0\n30\n0\n11\n10\n21\n0\n31\n0\n\
+        1001\nACME\n1070\n1\n1001\nacme\n1070\n2\n1001\nOTHER\n1000\nx\n0\nENDSEC\n0\nEOF\n";
+    let mut s = session();
+    s.open_drawing(cadcraft_io::read_dxf(dxf.as_bytes()).unwrap(), "runs", None);
+    let want = "((\"ACME\" (1070 . 1) (1070 . 2)) (\"OTHER\" (1000 . \"x\")))";
+    assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"*\"))))"), want);
+    assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"acme\"))))"), "((\"ACME\" (1070 . 1) (1070 . 2)))");
+    assert!(ok(&mut s, "(entmod (entget (entlast) '(\"*\")))").contains("LINE"));
+    assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"*\"))))"), want);
+}
+
+#[test]
+fn acad_xdata_of_a_dimension_is_refused_but_kept_on_other_entities() {
+    // A dimension's ACAD run is its DSTYLE overrides, written from the model: raw ACAD groups
+    // on it are refused (nil, nothing changes). On a line, ACAD is foreign data and stays.
+    let mut s = session();
+    s.script("dimlinear 0,0 10,0 5,-3\n").unwrap();
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget (entlast))))"), "\"DIMENSION\"");
+    assert_eq!(ok(&mut s, "(entmod (append (entget (entlast)) '((-3 (\"ACAD\" (1070 . 1))))))"), "nil");
+    assert_eq!(ok(&mut s, "(assoc -3 (entget (entlast) '(\"*\")))"), "nil");
+    let made = ok(&mut s, "(entmake '((0 . \"LINE\") (10 0 0 0) (11 5 0 0) (-3 (\"ACAD\" (1000 . \"MINE\") (1070 . 42)))))");
+    assert!(made.contains("LINE"));
+    assert_eq!(ok(&mut s, "(cdr (assoc -3 (entget (entlast) '(\"ACAD\"))))"), "((\"ACAD\" (1000 . \"MINE\") (1070 . 42)))");
 }
 
 #[test]
@@ -893,6 +1467,48 @@ fn appload_and_load() {
     assert_eq!(r["output"][0], "x");
     let r = s.execute("lisp", &serde_json::json!({"code": "(car 1)"})).unwrap();
     assert!(r["error"].as_str().is_some_and(|e| e.contains("bad argument type")));
+}
+
+/// Echo lines until the next one trims the command history from the front.
+fn fill_history(s: &mut Session) {
+    // Grow it to its first trim, then back up to the length it had just before it.
+    let mut top = 0;
+    loop {
+        let len = s.log.len();
+        s.echo("filler");
+        if s.log.len() < len {
+            break;
+        }
+        top = s.log.len();
+    }
+    while s.log.len() < top {
+        s.echo("filler");
+    }
+}
+
+/// #3643: the `lisp` and `appload` JSON commands report the lines their run printed, also when
+/// the command history is trimmed from the front while it runs.
+#[test]
+fn a_lisp_calls_output_survives_the_history_trim() {
+    let mut s = session();
+    // The `y` lines a reply reports; it reports nothing from before the call.
+    let ys = |r: &serde_json::Value| {
+        let out = r["output"].as_array().cloned().unwrap_or_default();
+        assert!(!out.contains(&serde_json::json!("filler")), "{r}");
+        out.iter().filter(|l| *l == "y").count()
+    };
+    let lines = |n: usize| format!("(repeat {n} (princ \"y\") (terpri))");
+    fill_history(&mut s);
+    let r = s.execute("lisp", &serde_json::json!({"code": lines(20)})).unwrap();
+    assert_eq!(ys(&r), 20, "{r}");
+    fill_history(&mut s);
+    let r = s.execute("appload", &serde_json::json!({"name": "ys.lsp", "text": lines(20)})).unwrap();
+    assert_eq!(ys(&r), 20, "{r}");
+    // A run that prints more than the history holds reports every line still held: all its own.
+    fill_history(&mut s);
+    let held = s.log.len();
+    let r = s.execute("lisp", &serde_json::json!({"code": lines(held + 100)})).unwrap();
+    assert_eq!(ys(&r), s.log.len(), "{r}");
 }
 
 /// `command` gives an entity name, alone or as `entsel` returns it (name and point), to a prompt
@@ -1168,6 +1784,51 @@ fn a_leading_newline_ends_the_command_line_instead_of_adding_an_empty_one() {
     assert_eq!(&s.log[from..], ["Hello", "", "After a blank"]);
 }
 
+/// A module written on Windows names its include in one case and ships the file in another.
+/// Windows resolved that for free; a case-sensitive file system does not.
+#[test]
+fn load_finds_a_support_file_named_in_another_case() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-lisp-case-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("UpperCase.lsp"), "(setq case-test-loaded 1)").unwrap();
+
+    let mut s = session();
+    s.set_lisp_support_dir(Some(dir.clone()));
+    let _ = ok(&mut s, "(load \"uppercase\")");
+    assert_eq!(to_text(&s.lisp_var("CASE-TEST-LOADED"), true), "1", "(load \"uppercase\") reads UpperCase.lsp");
+
+    // An exact name still wins when the folder also holds a spelling that differs only by case.
+    // Where the folder ignores case (Windows and macOS by default) the two names are one file, so
+    // there is nothing to choose between.
+    std::fs::write(dir.join("case-probe"), "").unwrap();
+    if !dir.join("CASE-PROBE").exists() {
+        std::fs::write(dir.join("variant.lsp"), "(setq picked 1)").unwrap();
+        std::fs::write(dir.join("Variant.lsp"), "(setq picked 2)").unwrap();
+        let _ = ok(&mut s, "(load \"variant\")");
+        assert_eq!(to_text(&s.lisp_var("PICKED"), true), "1", "the exact name wins");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A support file may be a link: it counts as the file it leads to.
+#[cfg(unix)]
+#[test]
+fn load_finds_a_linked_support_file_named_in_another_case() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-lisp-case-link-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("kept")).unwrap();
+    std::fs::write(dir.join("kept/real.lsp"), "(setq linked-loaded 1)").unwrap();
+    // The target is read from the link's own folder, so it holds even where `dir` is relative.
+    std::os::unix::fs::symlink("kept/real.lsp", dir.join("Linked.lsp")).unwrap();
+
+    let mut s = session();
+    s.set_lisp_support_dir(Some(dir.clone()));
+    let _ = ok(&mut s, "(load \"linked\")");
+    assert_eq!(to_text(&s.lisp_var("LINKED-LOADED"), true), "1", "(load \"linked\") reads through Linked.lsp");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn startup_files_load_from_the_support_folder() {
     let dir = std::env::temp_dir().join(format!("cadcraft-lisp-startup-{}", std::process::id()));
@@ -1281,6 +1942,42 @@ fn strings_are_capped() {
     assert!(e.contains("too much text"), "{e}");
     // The budget is per run: the next one starts afresh.
     assert_eq!(ok(&mut s, "(strcat \"a\" \"b\")"), "\"ab\"");
+}
+
+/// A built-in given to `vl-every`, `vl-sort` and the like is called inside the routine's step, and
+/// the strings it makes count against the run's text budget as when the routine calls it itself.
+#[test]
+fn a_built_in_callbacks_strings_count_against_the_budget() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    s.lisp.limits.string_bytes = 1_000_000;
+    let setup = "(setq a \"0123456789\") (repeat 3 (setq a (strcat a a a a))) (setq l nil) (repeat 2000 (setq l (cons a l))) (strlen a)";
+    assert_eq!(ok(&mut s, setup), "640");
+    // 2,000 copies of 640 bytes: more than the budget, though each call stays far under it.
+    let e = eval(&mut s, "(vl-every 'strcat l)").unwrap_err();
+    assert!(e.contains("too much text"), "{e}");
+    let e = eval(&mut s, "(vl-sort l 'strcat)").unwrap_err();
+    assert!(e.contains("too much text"), "{e}");
+    // Under the budget it gives its value.
+    assert_eq!(ok(&mut s, "(vl-every 'strcat (list a a))"), "T");
+    ok(&mut s, "(setq l nil)");
+}
+
+/// A string a callback makes and `vl-some` returns is counted once, when the callback makes it,
+/// as when the routine makes it itself: 640 bytes fit a budget of 640 and not one of 639.
+#[test]
+fn a_string_vl_some_returns_is_charged_once() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    let setup = "(setq a \"0123456789\") (repeat 3 (setq a (strcat a a a a))) (strlen a)";
+    assert_eq!(ok(&mut s, setup), "640");
+    for expr in ["(strlen (strcat a))", "(strlen (vl-some 'strcat (list a)))", "(strlen (vl-some '(lambda (x) (strcat x)) (list a)))"] {
+        s.lisp.limits.string_bytes = 640;
+        assert_eq!(ok(&mut s, expr), "640", "{expr}");
+        s.lisp.limits.string_bytes = 639;
+        let e = eval(&mut s, expr).unwrap_err();
+        assert!(e.contains("too much text"), "{expr}: {e}");
+    }
 }
 
 #[test]
@@ -1589,6 +2286,115 @@ fn a_lisp_value_at_a_prompt_is_not_evaluated_again() {
     assert_eq!(r, Some(4.0));
 }
 
+/// #1926: an expression typed at a command's prompt runs to the end before the prompt takes its
+/// value, so the interface waits for it: it gets a far smaller allowance than a programmatic run,
+/// and the callbacks it runs share that allowance instead of each taking a callback's own.
+#[test]
+fn an_expression_at_a_prompt_has_a_short_allowance() {
+    let mut s = session();
+    let circles = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Circle(_))).count();
+    let last_error = |s: &Session, from: usize| s.log.get(from..).and_then(|l| l.iter().rev().find(|l| l.starts_with("; error:")).cloned());
+    let endless = "(while (< i 2000000000) (setq i (1+ i)))";
+    s.cmdline(&format!("circle 0,0 (progn (setq i 0) {endless} 5)")).unwrap();
+    let typed: i64 = ok(&mut s, "i").parse().unwrap();
+    let stopped = last_error(&s, 0);
+    assert!(typed > 0 && stopped.is_some(), "the loop ran and was stopped");
+    assert_eq!(circles(&s), 0, "the stopped expression gave no radius");
+    assert!(s.running.is_none(), "CIRCLE ends with the failed expression");
+    // The same loop run programmatically goes on to twice as far.
+    let further = format!("(setq i 0) (while (< i {}) (setq i (1+ i))) i", typed * 2);
+    assert_eq!(ok(&mut s, &further), (typed * 2).to_string());
+    // Half the loop, then a comparator's endless loop: the comparator gets what the expression
+    // has left, not a callback's own allowance, and the expression stops as the loop alone did.
+    let half = format!("(while (< i {}) (setq i (1+ i)))", typed / 2);
+    let from = s.log.len();
+    s.cmdline(&format!("circle 0,0 (progn (setq i 0) {half} (vl-sort '(1 2) '(lambda (a b) {endless} (< a b))) 5)")).unwrap();
+    let with_callback: i64 = ok(&mut s, "i").parse().unwrap();
+    assert!(with_callback > typed / 2 && with_callback < typed * 5 / 4, "{with_callback} against {typed}");
+    assert_eq!(last_error(&s, from), stopped);
+    assert_eq!(circles(&s), 0);
+}
+
+/// #3635: a script's next input goes to a routine an earlier input started only once that routine
+/// has run on to its end or to the input it waits for: where there is no window, nothing else
+/// carries on a routine that gave the interface a frame. Each loop here takes more than a slice.
+#[test]
+fn a_script_runs_a_long_routine_on_before_its_next_input() {
+    let mut s = session();
+    let circles = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Circle(_))).count();
+    let n = super::SLICE;
+    // CIRCLE's radius (a `pause`) and the `getint` answer come on the next lines, after a loop
+    // each; the last line's routine runs on before the script returns.
+    let script = format!(
+        "(progn (repeat {n} (setq x 1)) (command \"circle\" \"0,0\" pause) (setq k (getint \"Count: \")) (repeat {n} (setq x 2)))\n\
+         5\n\
+         42\n\
+         (setq after (list x k))\n\
+         (progn (repeat {n} (setq x 3)) (setq last x))\n"
+    );
+    s.script(&script).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert_eq!(circles(&s), 1, "{:?}", s.log);
+    assert_eq!(ok(&mut s, "after"), "(2 42)");
+    assert_eq!(ok(&mut s, "last"), "3");
+}
+
+/// #3635: a routine a script runs on gets no frames, so nothing can stop it by hand: an endless
+/// one is stopped with an error once it has taken the steps it may, an endless `*error*` handler
+/// in turn, and the script goes on.
+#[test]
+fn a_script_stops_an_endless_routine() {
+    let mut s = session();
+    let slice = super::SLICE;
+    // How far an endless count gets with a cap of `cap` steps; the line after it still runs.
+    let count = |s: &mut Session, cap: u64| {
+        s.lisp.limits.frameless_steps = cap;
+        s.script("(setq i 0)\n(while T (setq i (1+ i)))\n(setq after i)\n").unwrap();
+        assert!(!s.lisp_running(), "{:?}", s.log);
+        ok(s, "after").parse::<i64>().unwrap()
+    };
+    // Stopped after its first slice, and after five: about five times as far, not unbounded.
+    let first = count(&mut s, 0);
+    let five = count(&mut s, 4 * slice);
+    assert!(first > 0 && five > 3 * first && five < 7 * first, "{first} {five}");
+    assert!(s.log.iter().any(|l| l.starts_with("; error: routine stopped after")), "{:?}", s.log);
+    s.script("(defun *error* (msg) (setq caught msg) (while T))\n(while T)\n").unwrap();
+    assert!(!s.lisp_running(), "the routine and its handler were stopped: {:?}", s.log);
+    assert!(ok(&mut s, "caught").contains("routine stopped after"));
+}
+
+/// #3634: a routine a script runs on that is stuck in a callback (`vl-sort`'s comparator) is
+/// stopped the same way, at the steps it may take, since the callback's steps are the routine's;
+/// the script goes on.
+#[test]
+fn a_script_stops_a_routine_stuck_in_a_callback() {
+    let mut s = session();
+    s.lisp.limits.frameless_steps = 4 * super::SLICE;
+    let lines = "(setq i 0)\n(vl-sort '(1 2) '(lambda (a b) (while T (setq i (1+ i)))))\n(setq after i)\n";
+    s.script(lines).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(s.log.iter().any(|l| l.starts_with("; error: routine stopped after")), "{:?}", s.log);
+    assert!(ok(&mut s, "after").parse::<i64>().unwrap() > 0, "the comparator ran, then the next line");
+}
+
+/// #1933: a whole number past 32 bits is a real, as the reader and `fix` make one, not a wrapped
+/// or clamped integer: `atoi` gives the number its digits read as, `gcd` the true divisor.
+#[test]
+fn atoi_and_gcd_past_32_bits_give_reals() {
+    let mut s = session();
+    for digits in ["2147483648", "-2147483649", "99999999999", "99999999999999999999"] {
+        assert_eq!(ok(&mut s, &format!("(= (atoi \"{digits}\") (read \"{digits}\"))")), "T", "{digits}");
+    }
+    // Past every real too: the largest, as `atof` reads it.
+    let huge = "9".repeat(400);
+    assert_eq!(ok(&mut s, &format!("(= (atoi \"{huge}\") (atof \"{huge}\"))")), "T");
+    // Within the range, integers as before.
+    assert_eq!(ok(&mut s, "(list (atoi \" -2147483648x\") (atoi \"+2147483647\") (atoi \"-\"))"), "(-2147483648 2147483647 0)");
+    let past = "(abs (float -2147483648))";
+    assert_eq!(ok(&mut s, &format!("(= (gcd -2147483648 0) (gcd 0 -2147483648) (gcd -2147483648 -2147483648) {past})")), "T");
+    assert_eq!(ok(&mut s, "(list (gcd -2147483648 6) (gcd 2147483647 0))"), "(2 2147483647)");
+}
+
 #[test]
 fn atof_out_of_range_exponent_reads_whole_token() {
     let mut s = Session::new();
@@ -1667,4 +2473,757 @@ fn append_checks_the_cell_cap_before_building_its_result() {
     assert!(e.contains("too many list cells"), "{e}");
     assert!(super::value::live_cells() < before + 50_000, "no oversized result was built");
     assert_eq!(ok(&mut s, "(setq l nil m nil) (length (append '(1) '(2 3)))"), "3");
+}
+
+// ---------------- an INSERT's ATTRIBs and SEQEND (#1660) ----------------
+
+/// A session with block K: a circle and attributes (tag, DXF flags, default value). `entmake`
+/// goes through the DXF codec, as in the app.
+fn with_attributes(defs: &[(&str, i32, &str)]) -> Session {
+    let mut s = session();
+    let mut code =
+        String::from("(entmake '((0 . \"BLOCK\") (2 . \"K\") (70 . 2) (10 0.0 0.0 0.0))) (entmake '((0 . \"CIRCLE\") (10 0.0 0.0 0.0) (40 . 3.0)))");
+    for (i, (tag, flags, default)) in defs.iter().enumerate() {
+        let y = 5.0 + 3.0 * i as f64;
+        code += &format!(
+            " (entmake '((0 . \"ATTDEF\") (10 0.0 {y:.1} 0.0) (40 . 2.5) (1 . \"{default}\") (3 . \"P{tag}\") (2 . \"{tag}\") (70 . {flags})))"
+        );
+    }
+    code += " (entmake '((0 . \"ENDBLK\")))";
+    s.cmdline(&format!("(progn {code})")).unwrap();
+    s.log.clear();
+    s
+}
+
+/// `s` with one reference of K at (10,10), its values `attribs`, and the reference's handle; the
+/// LISP global `i` names it.
+fn inserted(s: &mut Session, attribs: serde_json::Value) -> Handle {
+    s.execute("insert", &json!({ "name": "K", "at": [10, 10], "attribs": attribs })).unwrap();
+    let h = *s.doc().unwrap().model.handles().last().unwrap();
+    ok(s, &format!("(setq i (handent \"{}\")) i", h.hex()));
+    h
+}
+
+/// Every reference's attributes (tag, value) from the model, in order.
+fn attribute_values(s: &Session) -> Vec<(String, String)> {
+    let d = s.doc().unwrap();
+    d.model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Insert(i) => Some(i.attribs.iter().map(|a| (a.tag.clone(), a.text.value.clone())).collect::<Vec<_>>()),
+            _ => None,
+        })
+        .flatten()
+        .collect()
+}
+
+/// The records from `i` in order: (type, tag, value) and the SEQEND's owner.
+const WALK: &str = r#"(progn
+  (setq e (entnext i) out nil)
+  (while (and e (= "ATTRIB" (cdr (assoc 0 (setq ed (entget e))))))
+    (setq out (append out (list (list (cdr (assoc 0 ed)) (cdr (assoc 2 ed)) (cdr (assoc 1 ed))
+                                     (if (equal (cdr (assoc -2 ed)) i) T nil))))
+          e (entnext e)))
+  (list out (cdr (assoc 0 ed)) (equal (cdr (assoc -2 ed)) i)))"#;
+
+#[test]
+fn entnext_walks_an_inserts_attribs_then_the_seqend_then_the_next_entity() {
+    let mut s = with_attributes(&[("T1", 0, "D1"), ("T2", 8, "P2"), ("T3", 0, "D3")]);
+    inserted(&mut s, json!({ "T1": "A1", "T3": "A3" }));
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget i)))"), "\"INSERT\"");
+    assert_eq!(ok(&mut s, "(cdr (assoc 66 (entget i)))"), "1");
+    assert_eq!(ok(&mut s, WALK), "(((\"ATTRIB\" \"T1\" \"A1\" T) (\"ATTRIB\" \"T2\" \"P2\" T) (\"ATTRIB\" \"T3\" \"A3\" T)) \"SEQEND\" T)");
+    // After the SEQEND the main order goes on: a line made later is next, then nil.
+    s.execute("line", &json!({ "points": [[0, -10], [10, -10]] })).unwrap();
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget (entnext (entnext (entnext (entnext (entnext i))))))))"), "\"LINE\"");
+    assert_eq!(ok(&mut s, "(entnext (entlast))"), "nil");
+    // A reference of a block without attributes is followed by the next main entity, no SEQEND.
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    s.cmdline("(progn (entmake '((0 . \"BLOCK\") (2 . \"E\") (70 . 2) (10 0.0 0.0 0.0))) (entmake '((0 . \"LINE\") (10 0.0 0.0 0.0) (11 1.0 0.0 0.0))) (entmake '((0 . \"ENDBLK\"))))").unwrap();
+    s.execute("insert", &json!({ "name": "E", "at": [0, 0] })).unwrap();
+    let plain = *s.doc().unwrap().model.handles().last().unwrap();
+    s.execute("line", &json!({ "points": [[0, -20], [10, -20]] })).unwrap();
+    assert_eq!(ok(&mut s, &format!("(cdr (assoc 0 (entget (entnext (handent \"{}\")))))", plain.hex())), "\"LINE\"");
+    // The owner is group -2 in a record's list and not 330, and the reference's own list has
+    // neither (as `entity_groups` keeps it).
+    inserted(&mut s, json!({ "T1": "A1" }));
+    assert_eq!(ok(&mut s, "(assoc 330 (entget (entnext i)))"), "nil");
+    assert!(attribute_values(&s).iter().any(|(t, v)| t == "T1" && v == "A1"));
+}
+
+#[test]
+fn entmod_of_an_attrib_changes_only_its_value() {
+    let mut s = with_attributes(&[("T1", 0, "D1"), ("T2", 8, "P2")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i) d (entget a) seq (entnext (entnext a)))");
+    // The value (group 1) is the one edit an ATTRIB's list takes.
+    let r = ok(&mut s, "(entmod (subst (cons 1 \"A2\") (assoc 1 d) d))");
+    assert!(r.contains("(1 . \"A2\")"), "{r}");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"A2\"");
+    assert_eq!(ok(&mut s, "(cdr (assoc 2 (entget a)))"), "\"T1\"");
+    assert_eq!(attribute_values(&s), [("T1".into(), "A2".into()), ("T2".into(), "P2".into())]);
+    // A list asking for anything else, and any edit of the SEQEND, is refused and changes nothing.
+    for code in [
+        "(entmod (subst (cons 2 \"X\") (assoc 2 d) d))",
+        "(entmod (subst (cons 40 9.0) (assoc 40 d) d))",
+        "(entmod (subst (cons 8 \"L\") (assoc 8 d) d))",
+        "(entmod (subst (cons 0 \"SEQEND\") (assoc 0 d) d))",
+        "(entmod (entget seq))",
+        // Groups `list_to_groups` does not keep are still the reference's: an edit (or an added
+        // group) is refused, also when the same list changes group 1.
+        "(entmod (subst (cons 410 \"Layout2\") (assoc 410 d) d))",
+        "(entmod (subst (cons -2 a) (assoc -2 d) d))",
+        "(entmod (append d (list (cons 5 \"FF\"))))",
+        "(entmod (append d (list (cons 330 a))))",
+        "(entmod (append d (list (cons 360 \"FF\"))))",
+        "(entmod (append d (list (cons 102 \"{X\"))))",
+        "(entmod (subst (cons 1 \"A2\") (assoc 1 d) (subst (cons 410 \"Layout2\") (assoc 410 d) d)))",
+        // The same items, but the outer list ends in an atom: iterating it would drop the tail
+        // and accept a list `entget` never returned.
+        "(progn (setq r \"X\" p (reverse d)) (while p (setq r (cons (car p) r) p (cdr p))) (entmod r))",
+    ] {
+        assert_eq!(ok(&mut s, code), "nil", "{code}");
+    }
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"A2\"", "no refused edit changed the value");
+    // `entdel` of a record, and `entdel` of the SEQEND, do nothing either.
+    assert_eq!(ok(&mut s, "(progn (entdel a) (entdel seq))"), "nil");
+    assert_eq!(attribute_values(&s), [("T1".into(), "A2".into()), ("T2".into(), "P2".into())]);
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"A2\"", "the name still holds: nothing changed");
+    // The edit is one undo step: the value goes back with it.
+    s.undo().unwrap();
+    assert_eq!(attribute_values(&s), [("T1".into(), "A1".into()), ("T2".into(), "P2".into())]);
+}
+
+#[test]
+fn a_subentity_name_expires_when_its_record_is_rebuilt() {
+    let mut s = with_attributes(&[("T1", 0, "D1"), ("T2", 8, "P2")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    // Erased: the records go with the reference.
+    s.execute("erase", &json!({ "handles": [h.hex()] })).unwrap();
+    assert_eq!(ok(&mut s, "(list (entget a) (entnext a))"), "(nil nil)");
+    // Undone: the reference is back, the name given before the Undo is not.
+    s.undo().unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    assert_eq!(ok(&mut s, &format!("(cdr (assoc 1 (entget (entnext (handent \"{}\")))))", h.hex())), "\"A1\"");
+    // ATTSYNC rebuilds the attributes in place: the old name names nothing, the values stay.
+    ok(&mut s, "(setq b (entnext i))");
+    s.execute("attsync", &json!({ "name": "K" })).unwrap();
+    assert_eq!(ok(&mut s, "(entget b)"), "nil");
+    assert_eq!(attribute_values(&s), [("T1".into(), "A1".into()), ("T2".into(), "P2".into())]);
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"A1\"");
+    // A name never resolves to another attribute: when the record at its place has another tag
+    // now, it names nothing (the change makes no new epoch), and a new walk reaches the new tag.
+    ok(&mut s, "(setq c (entnext i))");
+    assert_eq!(ok(&mut s, "(cdr (assoc 2 (entget c)))"), "\"T1\"");
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind
+                && let Some(a) = i.attribs.first_mut()
+            {
+                a.tag = "T9".into();
+            }
+        })
+        .unwrap();
+    assert_eq!(ok(&mut s, "(entget c)"), "nil", "the record at that place has another tag now");
+    assert_eq!(ok(&mut s, "(list (cdr (assoc 0 (entget (entnext i)))) (cdr (assoc 2 (entget (entnext i)))))"), "(\"ATTRIB\" \"T9\")");
+}
+
+#[test]
+fn an_empty_attrib_and_a_seqend_have_distinct_names() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i) end (entnext a))");
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget end)))"), "\"SEQEND\"");
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+                let mut blank = i.attribs[0].clone();
+                blank.tag.clear();
+                i.attribs.push(blank);
+            }
+        })
+        .unwrap();
+    assert_eq!(ok(&mut s, "(entget end)"), "nil");
+    assert_eq!(ok(&mut s, "(setq b (entnext a)) (list (cdr (assoc 0 (entget b))) (eq b (entnext a)))"), "(\"ATTRIB\" T)");
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+                i.attribs.truncate(1);
+            }
+        })
+        .unwrap();
+    assert_eq!(ok(&mut s, "(list (entget b) (cdr (assoc 0 (entget (entnext a)))))"), "(nil \"SEQEND\")");
+}
+
+#[test]
+fn explode_and_burst_retire_the_removed_inserts_record_names() {
+    for command in ["explode", "burst"] {
+        let mut s = with_attributes(&[("T1", 0, "D1"), ("T2", 0, "D2")]);
+        let h = inserted(&mut s, json!({ "T1": "A1" }));
+        ok(&mut s, "(setq a (entnext i) end (entnext (entnext a)))");
+        let original = s.doc().unwrap().entity(h).unwrap().as_ref().clone();
+        inserted(&mut s, json!({ "T1": "B1" }));
+        ok(&mut s, "(setq b (entnext i))");
+        // A host can shorten the run before removal and later reuse the handle.
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+                    i.attribs.truncate(1);
+                }
+            })
+            .unwrap();
+        let result = s.execute(command, &json!({ "handles": [h.hex()] })).unwrap();
+        assert!(!result["handles"].as_array().unwrap().is_empty(), "{command} creates pieces");
+        assert!(s.doc().unwrap().entity(h).is_none(), "{command} removes the reference");
+        s.doc_mut().unwrap().model.push(original);
+        assert_eq!(ok(&mut s, "(list (entget a) (entget end) (cdr (assoc 1 (entget b))))"), "(nil nil \"B1\")", "{command}");
+    }
+}
+
+#[test]
+fn entmod_obeys_the_refedit_working_set_for_attrib_owners() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let editing = inserted(&mut s, json!({ "T1": "E1" }));
+    let outside = inserted(&mut s, json!({ "T1": "A1" }));
+    s.execute("refedit", &json!({ "handle": editing.hex() })).unwrap();
+    let read = "(cdr (assoc 1 (entget (entnext i))))";
+    let edit = r#"(progn (setq d (entget (entnext i))) (entmod (subst (cons 1 "A2") (assoc 1 d) d)))"#;
+    assert_eq!(ok(&mut s, read), "\"A1\"");
+    assert_eq!(ok(&mut s, edit), "nil");
+    assert_eq!(ok(&mut s, read), "\"A1\"");
+    s.execute("refset", &json!({ "add": [outside.hex()] })).unwrap();
+    assert_ne!(ok(&mut s, edit), "nil");
+    assert_eq!(ok(&mut s, read), "\"A2\"");
+}
+
+#[test]
+fn a_restored_reference_does_not_revive_an_old_name() {
+    // entdel of the reference, then entdel again to bring it back: the name given before the
+    // first entdel names nothing, also after the reference returns.
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    assert_eq!(ok(&mut s, "(progn (entdel i) (entget a))"), "nil");
+    assert_eq!(ok(&mut s, "(progn (entdel i) (entget a))"), "nil", "the name must not come back");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"A1\"");
+    // ERASE, then OOPS: the same. Erasing expires the names it took with it.
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    s.execute("erase", &json!({ "handles": [h.hex()] })).unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    s.execute("oops", &json!({})).unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil", "OOPS must not revive the name");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"A1\"");
+}
+
+#[test]
+fn erasing_another_object_keeps_an_attrib_name() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i) d (entget a))");
+    s.execute("line", &json!({ "points": [[0, -10], [10, -10]] })).unwrap();
+    let line = *s.doc().unwrap().model.handles().last().unwrap();
+    // Erasing another object leaves the reference and its records as they were: the name holds
+    // and takes the value edit it always took.
+    s.execute("erase", &json!({ "handles": [line.hex()] })).unwrap();
+    assert_eq!(ok(&mut s, "(cdr (assoc 2 (entget a)))"), "\"T1\"");
+    let r = ok(&mut s, "(entmod (subst (cons 1 \"A2\") (assoc 1 d) d))");
+    assert!(r.contains("(1 . \"A2\")"), "{r}");
+    assert_eq!(attribute_values(&s), [("T1".into(), "A2".into())]);
+    // Erasing the reference itself ends its names, and OOPS bringing it back revives none.
+    s.execute("erase", &json!({ "handles": [h.hex()] })).unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    s.execute("oops", &json!({})).unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil", "the name of an erased reference stays dead");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"A2\"");
+}
+
+#[test]
+fn entdel_of_another_object_keeps_an_attrib_name() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    s.execute("line", &json!({ "points": [[0, -10], [10, -10]] })).unwrap();
+    ok(&mut s, "(setq line (entlast))");
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget line)))"), "\"LINE\"");
+    ok(&mut s, "(entdel line)");
+    assert_eq!(ok(&mut s, "(entget line)"), "nil");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"A1\"");
+}
+
+#[test]
+fn a_name_given_in_the_block_editor_never_resolves_in_the_host() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    s.execute("bedit", &json!({ "name": "K" })).unwrap();
+    // A reference made in the editor's drawing, named there. The editor starts from the host's
+    // drawing, so its handle is the one the host gives its next new object.
+    s.execute("insert", &json!({ "name": "K", "at": [40, 40], "attribs": { "T1": "E1" } })).unwrap();
+    let editor = *s.doc().unwrap().model.handles().last().unwrap();
+    ok(&mut s, &format!("(setq a (entnext (handent \"{}\")))", editor.hex()));
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"E1\"");
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    // The host's next reference takes the handle the editor's reference had: the name given in
+    // the editor must not reach its ATTRIB, or `entmod` through it would edit the wrong one.
+    s.execute("insert", &json!({ "name": "K", "at": [80, 80], "attribs": { "T1": "H1" } })).unwrap();
+    let host = *s.doc().unwrap().model.handles().last().unwrap();
+    assert_eq!(host, editor, "the host takes the handle the editor's reference had");
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    assert_eq!(ok(&mut s, "(entdel a)"), "nil");
+    assert_eq!(
+        ok(&mut s, &format!("(cdr (assoc 1 (entget (entnext (handent \"{}\")))))", host.hex())),
+        "\"H1\"",
+        "the host's own attribute is untouched"
+    );
+}
+
+#[test]
+fn without_a_record_provider_entnext_walks_the_next_entity() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    s.execute("line", &json!({ "points": [[0, -20], [10, -20]] })).unwrap();
+    // A host that installed no provider has no records to name: the walk goes on to the next
+    // main entity as it always did, rather than answering nil at the reference.
+    let next = crate::cmd::file::without_entity_sub_record(|| ok(&mut s, "(entnext i)"));
+    assert_ne!(next, "nil");
+    assert_eq!(crate::cmd::file::without_entity_sub_record(|| ok(&mut s, "(cdr (assoc 0 (entget (entnext i))))")), "\"LINE\"");
+}
+
+#[test]
+fn a_redo_does_not_revive_an_old_name() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i) d (entget a))");
+    ok(&mut s, "(entmod (subst (cons 1 \"A2\") (assoc 1 d) d))");
+    s.undo().unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    s.redo().unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil", "Redo must not revive the name");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"A2\"");
+}
+
+#[test]
+fn a_block_replace_expires_an_old_attrib_name() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    // A replacement block with the same tag as K's first attribute: without the expiry, the old
+    // name would keep naming that place and return the new record.
+    s.cmdline(
+        "(progn (entmake '((0 . \"BLOCK\") (2 . \"L\") (70 . 2) (10 0.0 0.0 0.0))) \
+         (entmake '((0 . \"ATTDEF\") (10 0.0 0.0 0.0) (40 . 2.5) (1 . \"Z1\") (3 . \"P\") (2 . \"T1\") (70 . 0))) \
+         (entmake '((0 . \"ENDBLK\"))))",
+    )
+    .unwrap();
+    inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    s.execute("blockreplace", &json!({ "block": "K", "with": "L" })).unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil", "-BLOCKREPLACE rebuilt the record");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"A1\"");
+}
+
+#[test]
+fn a_reinsert_after_undo_takes_the_handle_and_no_old_name() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    // U takes the reference back; INSERT then gives a new one the handle it had.
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().entity(h).is_none());
+    let again = inserted(&mut s, json!({ "T1": "B1" }));
+    assert_eq!(again, h, "the same handle");
+    assert_eq!(ok(&mut s, "(list (entget a) (cdr (assoc 1 (entget (entnext i)))))"), "(nil \"B1\")");
+}
+
+/// A drawing with one reference of `attribs` attributes (all value V), for the bounds.
+fn drawing_with_attributes(attribs: usize) -> (Session, Handle) {
+    let text = |v: &str| cadcraft_doc::Text {
+        insert: cadcraft_geom::Vec3::ZERO,
+        align_pt: None,
+        height: 1.0,
+        value: v.into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: cadcraft_doc::HAlign::Left,
+        valign: cadcraft_doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    };
+    let mut d = cadcraft_doc::Drawing::new_metric();
+    let list = (0..attribs)
+        .map(|i| cadcraft_doc::Attrib {
+            tag: format!("T{i}"),
+            text: text("V"),
+            invisible: false,
+            constant: false,
+            prompt: String::new(),
+            props: cadcraft_doc::AttribProps::default(),
+            multiline: None,
+            modes: cadcraft_doc::AttribModes::default(),
+        })
+        .collect();
+    let insert = cadcraft_doc::Insert { block: "B".into(), attribs: list, ..cadcraft_doc::Insert::default() };
+    let h = d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), cadcraft_doc::EntityKind::Insert(insert)).expect("add");
+    let mut s = session();
+    s.open_drawing(d, "attributes", None);
+    ok(&mut s, &format!("(setq i (handent \"{}\"))", h.hex()));
+    (s, h)
+}
+
+/// The number of records a walk from `i` names.
+const COUNT: &str = "(progn (setq e (entnext i) n 0) (while e (setq n (1+ n) e (entnext e))) n)";
+
+#[test]
+fn a_session_names_at_most_65536_records_and_nothing_changes() {
+    let (mut s, h) = drawing_with_attributes(65_537);
+    assert_eq!(ok(&mut s, COUNT), "65536");
+    // The names given hold: a second walk is the same, and the drawing kept every attribute.
+    assert_eq!(ok(&mut s, COUNT), "65536");
+    // Erasing and bringing the reference back frees the 65,536 names it held: the old name names
+    // nothing, and a new walk can name the records again.
+    ok(&mut s, "(setq a (entnext i))");
+    ok(&mut s, "(progn (entdel i) (entdel i))");
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    assert_eq!(ok(&mut s, COUNT), "65536");
+    let d = s.doc().unwrap();
+    let kept = d.entity(h).and_then(|e| match &e.kind {
+        cadcraft_doc::EntityKind::Insert(i) => Some(i.attribs.len()),
+        _ => None,
+    });
+    assert_eq!(kept, Some(65_537));
+}
+
+#[test]
+fn a_new_object_at_any_handle_is_never_a_record() {
+    // A hostile $HANDSEED at the top of the range: the line made after the walk takes that
+    // handle, and the record keeps its own name, which is no handle.
+    let (mut s, _) = drawing_with_attributes(1);
+    s.doc_mut().unwrap().handseed = u64::MAX - 1;
+    ok(&mut s, "(setq a (entnext i))");
+    assert_eq!(
+        ok(&mut s, r#"(progn (entmake '((0 . "LINE") (10 0.0 0.0 0.0) (11 1.0 0.0 0.0))) (cdr (assoc 5 (entget (entlast)))))"#),
+        "\"FFFFFFFFFFFFFFFE\""
+    );
+    assert_eq!(
+        ok(&mut s, "(list (cdr (assoc 0 (entget a))) (eq a (entlast)) (entdel a) (cdr (assoc 0 (entget (entlast)))))"),
+        "(\"ATTRIB\" nil nil \"LINE\")"
+    );
+}
+
+#[test]
+fn objects_at_the_top_of_the_handle_range_walk_as_objects() {
+    let (mut s, _) = drawing_with_attributes(1);
+    {
+        let d = s.doc_mut().unwrap();
+        d.handseed = u64::MAX;
+        for handle in [Handle(u64::MAX - 1), Handle(u64::MAX)] {
+            let line =
+                cadcraft_doc::EntityKind::Line(cadcraft_doc::Line { a: cadcraft_geom::Vec3::ZERO, b: cadcraft_geom::Vec3::new(1.0, 0.0, 0.0) });
+            d.model.push(cadcraft_doc::Entity { handle, common: cadcraft_doc::Common::default(), kind: line });
+        }
+    }
+    ok(&mut s, "(setq a (entnext i))");
+    // The lines' handles are theirs: `entnext` of the first finds the second, then the end.
+    assert_eq!(ok(&mut s, "(equal (entnext (handent \"FFFFFFFFFFFFFFFE\")) (handent \"FFFFFFFFFFFFFFFF\"))"), "T");
+    assert_eq!(ok(&mut s, "(entnext (handent \"FFFFFFFFFFFFFFFF\"))"), "nil");
+    // The record, a table record and the lines each keep their own name.
+    assert_eq!(
+        ok(&mut s, "(list (cdr (assoc 0 (entget a))) (equal a (tblobjname \"LAYER\" \"0\")) (equal a (handent \"FFFFFFFFFFFFFFFE\")))"),
+        "(\"ATTRIB\" nil nil)"
+    );
+}
+
+#[test]
+fn a_record_name_is_an_entity_name_but_no_handle() {
+    let mut s = with_attributes(&[("T1", 0, "D1"), ("T2", 0, "D2")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i) b (entnext a))");
+    assert_eq!(ok(&mut s, "(type a)"), "ENAME");
+    // The same record has the same name on every walk; another record and the reference have
+    // their own.
+    assert_eq!(ok(&mut s, "(list (eq a (entnext i)) (equal a (entnext i)) (eq a b) (eq a i) (equal a i))"), "(T T nil nil nil)");
+    // It prints as the reference's handle, a dot and its number: never a handle's text.
+    let printed = ok(&mut s, "a");
+    assert!(printed.starts_with(&format!("<Entity name: {:x}.", h.0)) && printed.ends_with('>'), "{printed}");
+    // No handle reaches it: its list has no group 5, and `handent` of the reference's handle is
+    // the reference.
+    assert_eq!(ok(&mut s, "(list (assoc 5 (entget a)) (eq a (handent (cdr (assoc 5 (entget i))))))"), "(nil nil)");
+    // A DXF group cannot point at it: `entmake` of a list that does is refused.
+    assert_eq!(ok(&mut s, "(entmake (list '(0 . \"LINE\") '(10 0.0 0.0 0.0) '(11 1.0 0.0 0.0) (cons 340 a)))"), "nil");
+}
+
+#[test]
+fn selection_sets_and_commands_take_no_record() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i) ss (ssadd i))");
+    // A selection set holds objects of the drawing; a record is not one on its own.
+    assert_eq!(ok(&mut s, "(list (ssadd a) (ssadd a ss) (sslength ss) (ssmemb a ss) (ssdel a ss) (sslength ss))"), "(nil nil 1 nil nil 1)");
+    // A command given the name picks nothing: the reference stays, and the name holds.
+    ok(&mut s, "(command \"_.ERASE\" a \"\")");
+    assert!(s.doc().unwrap().entity(h).is_some());
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"A1\"");
+}
+
+#[test]
+fn entupd_of_a_record_answers_its_name_while_it_holds() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i) d (entget a))");
+    assert_eq!(ok(&mut s, "(progn (entmod (subst (cons 1 \"A2\") (assoc 1 d) d)) (eq (entupd a) a))"), "T");
+    s.execute("erase", &json!({ "handles": [h.hex()] })).unwrap();
+    assert_eq!(ok(&mut s, "(entupd a)"), "nil");
+}
+
+#[test]
+fn a_record_name_holds_while_commands_keep_its_record() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    // Moving the reference, or changing its colour, keeps its records in their places.
+    s.execute("move", &json!({ "handles": [h.hex()], "delta": [5, 5] })).unwrap();
+    s.execute("chprop", &json!({ "handles": [h.hex()], "color": 1 })).unwrap();
+    assert_eq!(ok(&mut s, "(list (cdr (assoc 1 (entget a))) (eq a (entnext i)))"), "(\"A1\" T)");
+}
+
+#[test]
+fn each_record_name_is_one_entry_and_walking_again_adds_none() {
+    const N: usize = 64;
+    let (mut s, _) = drawing_with_attributes(N);
+    let before = s.state().unwrap().doc.clone();
+    ok(&mut s, "(setq e nil)");
+    // The R3 pattern: each new name, then state access. Nothing is copied or replayed.
+    for _ in 0..=N {
+        ok(&mut s, "(setq e (if e (entnext e) (entnext i)))");
+        let _ = s.state_mut().unwrap();
+    }
+    let uid = s.state().unwrap().uid;
+    let held = |s: &Session| s.lisp.records.get(&uid).map_or(0, super::drawing::RecordNames::count);
+    assert_eq!(held(&s), N + 1, "the attributes and the SEQEND, one entry each");
+    assert_eq!(ok(&mut s, COUNT), (N + 1).to_string());
+    assert_eq!(held(&s), N + 1, "a walk again gives the same names");
+    assert!(std::sync::Arc::ptr_eq(&before, &s.state().unwrap().doc), "naming changes nothing in the drawing");
+    // Undo or redo ends them: the next walk starts over with as many.
+    s.execute("line", &json!({ "points": [[0, -4], [1, -4]] })).unwrap();
+    s.undo().unwrap();
+    assert_eq!(ok(&mut s, COUNT), (N + 1).to_string());
+    assert_eq!(held(&s), N + 1);
+}
+
+/// A saved drawing with one named attribute. The name comes from the command line, which does
+/// not run the after-command pass.
+fn clean_named() -> Session {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    {
+        let st = s.state_mut().unwrap();
+        st.saved = st.doc.clone();
+        st.undo.clear();
+        st.redo.clear();
+    }
+    s.cmdline("(setq a (entnext i))").unwrap();
+    assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget a)))"), "\"ATTRIB\"");
+    assert!(!s.state().unwrap().is_dirty(), "naming from the command line saves nothing");
+    s
+}
+
+#[test]
+fn issued_name_reads_keep_the_drawing_clean() {
+    let mut s = clean_named();
+    s.cmdline("(getvar \"DBMOD\")").unwrap();
+    assert_eq!(ok(&mut s, "(getvar \"DBMOD\")"), "0");
+    assert!(std::sync::Arc::ptr_eq(&s.state().unwrap().doc, &s.state().unwrap().saved));
+    // A programmatic read runs the after-command pass. That pass must not make a saved drawing dirty.
+    s.execute("lisp", &json!({ "code": "(entget a)" })).unwrap();
+    assert_eq!(ok(&mut s, "(getvar \"DBMOD\")"), "0");
+    assert!(std::sync::Arc::ptr_eq(&s.state().unwrap().doc, &s.state().unwrap().saved));
+    assert_eq!(s.state().unwrap().undo.len(), 0, "a read is not an undo step");
+}
+
+#[test]
+fn issued_name_selection_keeps_the_drawing_clean() {
+    let mut s = clean_named();
+    let saved = s.state().unwrap().saved.clone();
+    s.execute("select", &json!({ "clear": true })).unwrap();
+    assert!(s.state().unwrap().selection.is_empty());
+    assert!(std::sync::Arc::ptr_eq(&s.state().unwrap().doc, &saved));
+    assert!(!s.state().unwrap().is_dirty());
+    assert_eq!(ok(&mut s, "(getvar \"DBMOD\")"), "0");
+    assert_eq!(s.state().unwrap().undo.len(), 0, "clearing an empty selection is not an undo step");
+}
+
+#[test]
+fn issued_name_undo_restores_the_saved_drawing() {
+    let mut s = clean_named();
+    let saved = s.state().unwrap().saved.clone();
+    // A selection change writes no undo step. If it also changes the drawing, the next command
+    // records that copy, and undo cannot return to the saved drawing.
+    s.execute("select", &json!({ "clear": true })).unwrap();
+    assert_eq!(s.state().unwrap().undo.len(), 0);
+    s.execute("line", &json!({ "points": [[0, -3], [1, -3]] })).unwrap();
+    assert!(s.undo().unwrap().is_some());
+    assert!(std::sync::Arc::ptr_eq(&s.state().unwrap().doc, &saved), "undo returns the saved drawing, not a reservation copy");
+    assert!(!s.state().unwrap().is_dirty());
+    assert_eq!(ok(&mut s, "(getvar \"DBMOD\")"), "0");
+}
+
+#[test]
+fn a_name_given_in_the_host_never_resolves_in_the_block_editor() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    let mut same = cadcraft_doc::Entity::clone(s.doc().unwrap().entity(h).unwrap());
+    if let cadcraft_doc::EntityKind::Insert(ins) = &mut same.kind
+        && let Some(at) = ins.attribs.first_mut()
+    {
+        at.text.value = "E1".into();
+    }
+    s.execute("bedit", &json!({ "name": "K" })).unwrap();
+    // An object of the editor's drawing with the handle the host's reference has: the host's
+    // name must not reach its ATTRIB.
+    s.doc_mut().unwrap().model.push(same);
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"A1\"");
+}
+
+#[test]
+fn a_drawing_put_back_after_a_refused_change_ends_its_names() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let before = s.state().unwrap().doc.clone();
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    ok(&mut s, "(setq a (entnext i))");
+    // A change with a number that is not finite: the drawing goes back as it was, without the
+    // reference the name was given for.
+    let bad = cadcraft_doc::EntityKind::Line(cadcraft_doc::Line { a: cadcraft_geom::Vec3::new(f64::NAN, 0.0, 0.0), b: cadcraft_geom::Vec3::ZERO });
+    s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), bad).unwrap();
+    assert!(s.refuse_non_finite(None, &before, &[], "line").is_err());
+    assert!(s.doc().unwrap().entity(h).is_none());
+    // The next reference takes the handle back: the old name names nothing in it.
+    assert_eq!(inserted(&mut s, json!({ "T1": "B1" })), h);
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"B1\"");
+}
+
+/// MOCORO's own Undo puts the drawing from before the Copy back, handle seed included.
+/// The next Copy is given that handle again. The name of the removed copy's attribute
+/// must not read it, walk from it, or change it.
+#[test]
+fn mocoro_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    inserted(&mut s, json!({ "T1": "A1" }));
+    ok(
+        &mut s,
+        r#"(progn
+        (sssetfirst nil nil)
+        (command "_.MOCORO" i "" '(0 0) "_Copy" '(10 0))
+        (setq c (entlast) ch (cdr (assoc 5 (entget c))) a (entnext c) v (cdr (assoc 1 (entget a))))
+        (command "_Undo" "_Copy" '(20 0) "_eXit"))"#,
+    );
+    // The name was given for a copy with a handle of its own, and it read that copy's attribute.
+    // The copy made after the Undo has the removed copy's handle.
+    assert_eq!(ok(&mut s, "(list (= ch (cdr (assoc 5 (entget i)))) v (= ch (cdr (assoc 5 (entget (entlast))))))"), "(nil \"A1\" T)");
+    assert_eq!(
+        ok(
+            &mut s,
+            r#"(progn
+            (setq d (entget a) w (entnext a))
+            (if d (entmod (subst (cons 1 "WRONG") (assoc 1 d) d)))
+            (list (null d) (null w) (cdr (assoc 1 (entget (entnext (entlast)))))))"#
+        ),
+        "(T T \"A1\")"
+    );
+}
+
+/// A grip Copy's Undo is the same kind of restore: the next copy reuses the handle.
+#[test]
+fn grip_copy_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A1" }));
+    s.start_grip_edit(&[(h, 0)]).unwrap();
+    // Enter leaves STRETCH for MOVE, which copies the reference whole.
+    s.input(crate::Input::Enter).unwrap();
+    s.input(crate::Input::Keyword("Copy".into())).unwrap();
+    s.input(crate::Input::Point(cadcraft_geom::Vec2::new(20.0, 10.0))).unwrap();
+    // The name is given for a copy with a handle of its own, and it reads that copy's attribute.
+    assert_eq!(
+        ok(
+            &mut s,
+            r#"(progn
+            (setq c (entlast) ch (cdr (assoc 5 (entget c))) a (entnext c))
+            (list (= ch (cdr (assoc 5 (entget i)))) (cdr (assoc 1 (entget a)))))"#
+        ),
+        "(nil \"A1\")"
+    );
+    s.input(crate::Input::Keyword("Undo".into())).unwrap();
+    s.input(crate::Input::Point(cadcraft_geom::Vec2::new(30.0, 10.0))).unwrap();
+    assert_eq!(ok(&mut s, "(= ch (cdr (assoc 5 (entget (entlast)))))"), "T", "the next copy takes the removed copy's handle");
+    assert_eq!(
+        ok(
+            &mut s,
+            r#"(progn
+            (setq d (entget a) w (entnext a))
+            (if d (entmod (subst (cons 1 "WRONG") (assoc 1 d) d)))
+            (list (null d) (null w) (cdr (assoc 1 (entget (entnext (entlast)))))))"#
+        ),
+        "(T T \"A1\")"
+    );
+}
+
+/// The least text budget `expr` runs under (it must fit 64 KiB).
+fn least_budget(s: &mut Session, expr: &str) -> u64 {
+    let (mut lo, mut hi) = (0, 1 << 16);
+    s.lisp.limits.string_bytes = hi;
+    assert!(eval(s, expr).is_ok(), "{expr}: {:?}", eval(s, expr));
+    while lo + 1 < hi {
+        let mid = (lo + hi) / 2;
+        s.lisp.limits.string_bytes = mid;
+        match eval(s, expr) {
+            Ok(_) => hi = mid,
+            Err(e) if e.contains("too much text") => lo = mid,
+            Err(e) => panic!("{expr} at {mid}: {e}"),
+        }
+    }
+    hi
+}
+
+/// A Ctx built-in that hands back its argument (`princ` and the other printers, `write-line`,
+/// `setvar`, `load`'s failure value) returns a string the routine already paid for when it made
+/// it: only the text it prints is new. Handing it a string just made costs what handing it the
+/// same string kept in a variable costs, not that plus the string once more.
+#[test]
+fn a_string_a_ctx_built_in_hands_back_is_charged_once() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    let setup = "(setq a \"0123456789\") (repeat 3 (setq a (strcat a a a a))) (strlen a)";
+    assert_eq!(ok(&mut s, setup), "640");
+    // Each expression, and the same work with the string kept in variable `c` (charged once).
+    let cases = [
+        ("(strlen (princ (strcat a)))", "(setq c (strcat a)) (strlen (princ c))"),
+        ("(strlen (prin1 (strcat a)))", "(setq c (strcat a)) (strlen (prin1 c))"),
+        ("(strlen (print (strcat a)))", "(setq c (strcat a)) (strlen (print c))"),
+        ("(strlen (write-line (strcat a)))", "(setq c (strcat a)) (strlen (write-line c))"),
+        ("(strlen (load \"cadcraft-no-such-file\" (strcat a)))", "(setq c (strcat a)) (strlen (load \"cadcraft-no-such-file\" c))"),
+        ("(strlen (set 'b (strcat a)))", "(setq c (strcat a)) (strlen c)"),
+        ("(setvar \"OSMODE\" (itoa 33))", "(setq c (itoa 33)) (setvar \"OSMODE\" c)"),
+    ];
+    let mut wrong = Vec::new();
+    for (expr, kept) in cases {
+        let (got, want) = (least_budget(&mut s, expr), least_budget(&mut s, kept));
+        if got != want {
+            wrong.push(format!("{expr} needs {got} bytes, {want} with the string kept"));
+        }
+    }
+    assert!(wrong.is_empty(), "{wrong:#?}");
+    // A string a Ctx built-in makes itself is still charged: its length, and no less.
+    s.lisp.limits.string_bytes = 1 << 16;
+    let n: u64 = ok(&mut s, "(strlen (rtos 1.5 2 2))").parse().unwrap();
+    assert_eq!(least_budget(&mut s, "(strlen (rtos 1.5 2 2))"), n);
+    ok(&mut s, "(setq b nil c nil)");
 }
