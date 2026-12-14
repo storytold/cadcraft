@@ -213,8 +213,9 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
         return Ok(0);
     }
     chain.closed = chain.start().zip(chain.end()).is_some_and(|(a, b)| at(a, st_h, b, en_h)) && chain.segs.len() > 1;
+    // The requested fuzz, not `tol`: below 1e-6 no end moves further than ten of it.
     if fuzz > 0.0 {
-        meet_lines_at_corners(&mut chain, tol);
+        meet_lines_at_corners(&mut chain, fuzz);
     }
     base.vertices = chain.vertices();
     base.closed = chain.closed;
@@ -235,22 +236,22 @@ const CORNER_REACH: f64 = 10.0;
 
 /// Two lines in a row whose ends a fuzz distance bridged (#3784) meet where they cross, as the
 /// default join type in AutoCAD's help extends or trims them, so each keeps its direction and its
-/// far end. Only when their ends are within `tol` of each other, neither moves further than
-/// [`CORNER_REACH`] times `tol` and neither line turns round; any other gap (an arc, parallel or
+/// far end. Only when their ends are within `fuzz` of each other, neither moves further than
+/// [`CORNER_REACH`] times `fuzz` and neither line turns round; any other gap (an arc, parallel or
 /// nearly parallel lines, a line too short) stays as before, the polyline running on to the next
 /// segment's start.
-fn meet_lines_at_corners(chain: &mut Chain, tol: f64) {
+fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
     let n = chain.segs.len();
     let pairs = if chain.closed { n } else { n.saturating_sub(1) };
     for i in 0..pairs {
         let j = (i + 1) % n;
         let (Some(Segment::Line(a)), Some(Segment::Line(b))) = (chain.segs.get(i).copied(), chain.segs.get(j).copied()) else { continue };
-        if a.b == b.a || a.b.dist(b.a) > tol {
+        if a.b == b.a || a.b.dist(b.a) > fuzz {
             continue;
         }
         let Some((x, _, _)) = line_line_infinite(a.a, a.b, b.a, b.b) else { continue };
         // The end `near` moves to the crossing, within reach and on the same side of `far`.
-        let keeps = |far: Vec2, near: Vec2| near.dist(x) <= CORNER_REACH * tol && (near - far).dot(x - far) > 0.0;
+        let keeps = |far: Vec2, near: Vec2| near.dist(x) <= CORNER_REACH * fuzz && (near - far).dot(x - far) > 0.0;
         if !(keeps(a.a, a.b) && keeps(b.b, b.a)) {
             continue;
         }

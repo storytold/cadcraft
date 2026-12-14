@@ -356,3 +356,20 @@ fn join_with_a_fuzz_does_not_run_nearly_parallel_lines_out_to_a_far_crossing() {
     let near = |p: [f64; 2]| (v[1][0] - p[0]).hypot(v[1][1] - p[1]) <= 0.5;
     assert!(near(l1[1]) && near(l2[0]), "the joint stays by the ends: {v:?}");
 }
+
+#[test]
+fn join_with_a_fuzz_below_one_millionth_moves_no_end_more_than_ten_fuzz_distances() {
+    // A fuzz of 1e-9, under the 1e-6 the ends are matched within: lines 0.0057 degrees apart, ends
+    // 5e-10 apart, cross 5e-6 back from both ends, 5000 fuzz distances. No end moves further than
+    // ten fuzz distances, so the joint stays by the ends instead of going to that crossing.
+    let fuzz = 1e-9;
+    let (l1, l2) = ([[-10.0, 0.0], [0.0, 0.0]], [[0.0, 5e-10], [10.0, 0.0010000005]]);
+    let mut s = Session::new();
+    lines(&mut s, &[[l1[0][0], l1[0][1], l1[1][0], l1[1][1]], [l2[0][0], l2[0][1], l2[1][0], l2[1][1]]]);
+    multiple_join(&mut s, "0.000000001");
+    let v = from(&s, l1[0]);
+    assert_eq!((v.len(), v[0], v[2]), (3, l1[0], l2[1]), "{v:?}");
+    let moved = |p: [f64; 2]| (v[1][0] - p[0]).hypot(v[1][1] - p[1]) / fuzz;
+    let (m1, m2) = (moved(l1[1]), moved(l2[0]));
+    assert!(m1 <= 10.0 && m2 <= 10.0, "the ends moved {m1} and {m2} fuzz distances: {v:?}");
+}
