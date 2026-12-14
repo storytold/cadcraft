@@ -383,8 +383,10 @@ pub fn data_store_owner(record: &[RawTag]) -> Option<&RawTag> {
 }
 
 impl Foreign {
-    /// The kept objects by handle (the first of any that share one).
-    fn object_index(&self) -> BTreeMap<Handle, &ForeignObject> {
+    /// The kept objects by handle (the first of any that share one). A caller that copies several
+    /// trees from one drawing builds it once and passes it to [`Foreign::tree_in`] and
+    /// [`Foreign::adopt_linked_tree`].
+    pub fn object_index(&self) -> BTreeMap<Handle, &ForeignObject> {
         let mut m = BTreeMap::new();
         for o in &self.objects {
             m.entry(o.handle).or_insert(o);
@@ -397,7 +399,11 @@ impl Foreign {
     pub fn tree(&self, root: Handle) -> Vec<Handle> {
         // Indexed once: a file can keep many objects, and a lookup per pointer would grow with
         // their product.
-        let by_handle = self.object_index();
+        Self::tree_in(&self.object_index(), root)
+    }
+
+    /// [`Foreign::tree`] with the drawing's [`Foreign::object_index`] already built.
+    pub fn tree_in(by_handle: &BTreeMap<Handle, &ForeignObject>, root: Handle) -> Vec<Handle> {
         let mut out = vec![root];
         let mut seen = BTreeSet::from([root]);
         let mut i = 0;
@@ -418,11 +424,26 @@ impl Foreign {
     /// root's owner. References to objects outside the tree become null. Fields keep a field
     /// list: this one gets a copy of the source's if it has none.
     pub fn adopt_tree(&mut self, src: &Foreign, tree: &[Handle], fresh: &[Handle], owner: Handle) {
+        self.adopt_linked_tree(src, &src.object_index(), tree, fresh, owner, &BTreeMap::new());
+    }
+
+    /// [`Foreign::adopt_tree`] with `src`'s [`Foreign::object_index`] already built, where a
+    /// reference to something outside the tree that `links` names (an object of the source copied
+    /// along with the tree, such as an entity of the block whose dictionary it is) points at the
+    /// handle `links` gives it instead of becoming null.
+    pub fn adopt_linked_tree(
+        &mut self,
+        src: &Foreign,
+        by_handle: &BTreeMap<Handle, &ForeignObject>,
+        tree: &[Handle],
+        fresh: &[Handle],
+        owner: Handle,
+        links: &BTreeMap<Handle, Handle>,
+    ) {
         if fresh.len() < tree.len() + 2 {
             return;
         }
         let map: BTreeMap<Handle, Handle> = tree.iter().copied().zip(fresh.iter().copied()).collect();
-        let by_handle = src.object_index();
         let mut kinds = Vec::new();
         for (n, h) in tree.iter().enumerate() {
             let Some(o) = by_handle.get(h) else { continue };
@@ -433,7 +454,9 @@ impl Foreign {
                 if t.code == 5 {
                     t.value = new.hex();
                 } else if matches!(t.code, 320..=369 | 390..=399) {
-                    let to = Handle::parse_hex(t.value.trim()).and_then(|h| map.get(&h).copied()).or((n == 0 && t.code == 330).then_some(owner));
+                    let to = Handle::parse_hex(t.value.trim())
+                        .and_then(|h| map.get(&h).or_else(|| links.get(&h)).copied())
+                        .or((n == 0 && t.code == 330).then_some(owner));
                     t.value = to.map_or_else(|| "0".to_string(), Handle::hex);
                 }
             }
