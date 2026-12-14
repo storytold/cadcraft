@@ -68,38 +68,32 @@ pub(crate) fn expand(s: &Session, hs: Vec<Handle>) -> Vec<Handle> {
         // Associative hatches: picking the hatch selects its boundary objects
         // with it — the direction Autodesk documents for the Associative Hatch
         // selection option. Picking a boundary object alone does not expand to
-        // its hatch. The source map is built only when a picked object is an
-        // associative hatch, so ordinary picks never walk the space for it.
+        // its hatch. Sources are read from the picked hatches themselves, so
+        // ordinary picks never walk the space for them.
         let seeds_hatch: Vec<Handle> = hs
             .iter()
             .copied()
             .filter(|h| store.get(*h).is_some_and(|e| matches!(&e.kind, cadcraft_doc::EntityKind::Hatch(hatch) if hatch.associative)))
             .collect();
-        if !seeds_hatch.is_empty() {
-            let mut sources_of: HashMap<Handle, Vec<Handle>> = HashMap::new();
-            for e in store.iter() {
-                if let cadcraft_doc::EntityKind::Hatch(hatch) = &e.kind
-                    && hatch.associative
-                {
-                    let mut seen_src: HashSet<Handle> = HashSet::new();
-                    for l in &hatch.loops {
-                        for src in &l.sources {
-                            if seen_src.insert(*src) {
-                                sources_of.entry(e.handle).or_default().push(*src);
-                            }
+        for hh in seeds_hatch {
+            // Read this hatch's sources directly, in loop order: no walk of
+            // the whole space is needed to expand a picked hatch.
+            let mut related = vec![hh];
+            if let Some(e) = store.get(hh)
+                && let cadcraft_doc::EntityKind::Hatch(hatch) = &e.kind
+            {
+                let mut seen_src: HashSet<Handle> = HashSet::new();
+                for l in &hatch.loops {
+                    for src in &l.sources {
+                        if seen_src.insert(*src) {
+                            related.push(*src);
                         }
                     }
                 }
             }
-            for hh in seeds_hatch {
-                let mut related = vec![hh];
-                if let Some(srcs) = sources_of.get(&hh) {
-                    related.extend(srcs.iter().copied());
-                }
-                for m in related {
-                    if store.get(m).is_some_and(|e| crate::select::selectable(d, e, frozen)) && seen.insert(m) {
-                        out.push(m);
-                    }
+            for m in related {
+                if store.get(m).is_some_and(|e| crate::select::selectable(d, e, frozen)) && seen.insert(m) {
+                    out.push(m);
                 }
             }
         }
