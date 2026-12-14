@@ -84,8 +84,30 @@ fn fine(v: f64) -> String {
     format!("{v:.4e}")
 }
 
-/// Compare segment `b` with segment `a`; `None` when either has no length, or a line or the gap
-/// between them is too large to hold.
+/// |`u` × `w`| / `lu`, `lu` being `u`'s length: how far `w` reaches sideways from `u`'s direction.
+/// The plain products keep an exact 0 for proportional directions and every offset they can hold;
+/// only when one of them overflows, or underflows from two nonzero factors, it is measured again
+/// from scaled vectors, which can't overflow on the way.
+fn sideways(u: Vec2, w: Vec2, lu: f64) -> f64 {
+    let lost = |a: f64, b: f64| {
+        let t = a * b;
+        !t.is_finite() || (a != 0.0 && b != 0.0 && t.abs() < f64::MIN_POSITIVE)
+    };
+    if !lost(u.x, w.y) && !lost(u.y, w.x) {
+        let c = u.x * w.y - u.y * w.x;
+        if c.is_finite() {
+            return c.abs() / lu;
+        }
+    }
+    let sw = w.x.abs().max(w.y.abs());
+    if sw == 0.0 {
+        return 0.0;
+    }
+    (u / lu).cross(w / sw).abs() * sw
+}
+
+/// Compare segment `b` with segment `a`; `None` when either has no length, or a line, the gap
+/// between them, a distance or the default tolerance is too large to hold.
 fn compare((a1, a2): (Vec2, Vec2), (b1, b2): (Vec2, Vec2), tolerance: Option<f64>) -> Option<Report> {
     let (u, v) = (a2 - a1, b2 - b1);
     let (l1, l2) = (u.len(), v.len());
@@ -96,23 +118,27 @@ fn compare((a1, a2): (Vec2, Vec2), (b1, b2): (Vec2, Vec2), tolerance: Option<f64
     if !(ds.is_finite() && de.is_finite()) {
         return None;
     }
-    // Unit directions: their products neither underflow on tiny lines nor overflow on huge ones.
-    let (du, dv) = (u / l1, v / l2);
-    let sin = du.cross(dv).abs();
+    let offset = sideways(u, v, l1);
+    // How far the second line runs along the first; with the offset it gives the angle, so an
+    // offset of exactly 0 is an angle of exactly 0.
+    let along = (u / l1).dot(v / l2).abs() * l2;
     // The rounding of the coordinates themselves: two lines drawn parallel far from the origin
     // differ by this much without anyone having moved them. The first line's direction is only as
     // exact as its ends, and that error grows over the second line's length; the second line's
-    // ends add their own.
+    // ends add their own. The small factor goes first, so the product overflows only when the
+    // result itself would.
     let size = |p: Vec2, q: Vec2| [p.x.abs(), p.y.abs(), q.x.abs(), q.y.abs()].into_iter().fold(1.0, f64::max);
-    let noise = 1e-12 * (size(a1, a2) * (l2 / l1)).max(size(b1, b2));
-    Some(Report {
-        angle: sin.atan2(du.dot(dv).abs()).to_degrees(),
-        offset: sin * l2,
+    let noise = (1e-12 * size(a1, a2) / l1 * l2).max(1e-12 * size(b1, b2));
+    let r = Report {
+        angle: offset.atan2(along).to_degrees(),
+        offset,
         length: l2,
-        start: du.cross(ds).abs(),
-        end: du.cross(de).abs(),
+        start: sideways(u, ds, l1),
+        end: sideways(u, de, l1),
         tolerance: tolerance.filter(|t| t.is_finite() && *t >= 0.0).unwrap_or(noise),
-    })
+    };
+    // A length ratio or a distance past f64's range is refused rather than reported as infinite.
+    [r.offset, r.start, r.end, r.tolerance].iter().all(|v| v.is_finite()).then_some(r)
 }
 
 /// The straight piece of `h`: a line, or the polyline line segment nearest `at`. A polyline needs
@@ -254,6 +280,28 @@ mod tests {
         assert!(r.parallel() && r.offset.is_finite(), "offset {} over tolerance {}", r.offset, r.tolerance);
         // Ends too far apart for their difference to hold: refused, not reported as infinite.
         assert!(compare(seg((-1.7e308, 0.0), (-1.6e308, 0.0)), seg((1.6e308, 1.0), (1.7e308, 1.0)), None).is_none());
+        // A diagonal first line and ends whose distance to it (about 2.4e308) is past f64's range.
+        assert!(compare(seg((0.0, 0.0), (1.0, 1.0)), seg((1.7e308, -1.7e308), (1.7e308, -1.6e308)), None).is_none());
+        // A length ratio of 1e400 would make the default tolerance infinite and call any pair parallel.
+        assert!(compare(seg((0.0, 0.0), (1e-200, 0.0)), seg((0.0, 0.0), (0.0, 1e200)), None).is_none());
+        // With a tolerance given, the same pair is measured: perpendicular, not parallel.
+        let r = compare(seg((0.0, 0.0), (1e-200, 0.0)), seg((0.0, 0.0), (0.0, 1e200)), Some(1.0)).unwrap();
+        assert!(!r.parallel());
+        // Ends near ±8e307 with both differences finite, but distances past f64's range.
+        assert!(compare(seg((-8e307, 8e307), (-7e307, 9e307)), seg((8e307, -8e307), (9e307, -7e307)), None).is_none());
+        // The default tolerance of a huge first line stays finite: perpendicular is not parallel.
+        let r = compare(seg((1e300, 0.0), (1.0000000001e300, 0.0)), seg((0.0, 0.0), (0.0, 1e300)), None).unwrap();
+        assert!(r.tolerance.is_finite() && !r.parallel(), "offset {} tolerance {}", r.offset, r.tolerance);
+    }
+
+    #[test]
+    fn proportional_directions_are_exactly_parallel_and_a_tiny_lean_on_a_long_line_is_kept() {
+        // 2:5 and 6:15: the same direction, which unit vectors would round apart.
+        let r = compare(seg((0.0, 0.0), (2.0, 5.0)), seg((0.0, 1.0), (6.0, 16.0)), Some(0.0)).unwrap();
+        assert!(r.parallel() && r.offset == 0.0 && r.angle == 0.0, "offset {} angle {}", r.offset, r.angle);
+        // A 1e200-long line rising 1e-200 against a level one: the offset (1e-200) is representable.
+        let r = compare(seg((0.0, 0.0), (1e200, 1e-200)), seg((0.0, 0.0), (1e200, 0.0)), Some(0.0)).unwrap();
+        assert!(!r.parallel() && r.offset > 0.0, "offset {}", r.offset);
     }
 
     #[test]
