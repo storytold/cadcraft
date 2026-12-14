@@ -38,6 +38,7 @@ use craft_live::{
 use serde::{Deserialize, Serialize};
 
 use crate::driver::{Driver, Status};
+use crate::snapshot::SnapshotBytes;
 use crate::text::{TextAddress, TextStore, write_text};
 
 /// Why a body handed to the replica is not a change set.
@@ -625,6 +626,14 @@ impl LiveLinkError {
 pub trait LiveLink {
     /// Carry one call to the relay and return its answer.
     fn call(&mut self, call: LiveCall) -> Result<LiveAnswer, LiveLinkError>;
+
+    /// Take the snapshot the host sent ahead of a join answer, when it sent one.
+    ///
+    /// A host that frames snapshots on the wire collects their chunks and hands the assembled
+    /// bytes here; a link without a snapshot frame keeps the default of no snapshot.
+    fn take_snapshot(&mut self) -> Option<SnapshotBytes> {
+        None
+    }
 }
 
 /// A boxed link is a link, so an app can hand its own transport to a session that does not name
@@ -632,6 +641,10 @@ pub trait LiveLink {
 impl LiveLink for Box<dyn LiveLink> {
     fn call(&mut self, call: LiveCall) -> Result<LiveAnswer, LiveLinkError> {
         (**self).call(call)
+    }
+
+    fn take_snapshot(&mut self) -> Option<SnapshotBytes> {
+        (**self).take_snapshot()
     }
 }
 
@@ -807,6 +820,7 @@ impl<L: LiveLink> Session for LiveClient<L> {
         };
         state.session = Some(joined.session.clone());
         state.replica = Some(joined.replica);
+        state.take_snapshot()?;
         state.apply_tail(&joined.tail)?;
         state.reach(joined.sequence)?;
         Ok(joined)
@@ -1076,6 +1090,28 @@ impl<L: LiveLink> State<L> {
         }
     }
 
+    /// Replace the replica with a snapshot the host framed beside the join answer. The snapshot's
+    /// bytes are the change set from an empty drawing, so the adapter needs no file codec; the
+    /// tail that follows the answer starts at the snapshot's version.
+    fn take_snapshot(&mut self) -> Result<(), SessionError> {
+        let Some(snapshot) = self.link.take_snapshot() else { return Ok(()) };
+        let changes: Vec<Change> = match serde_json::from_slice(&snapshot.bytes) {
+            Ok(changes) => changes,
+            Err(error) => {
+                self.needs_snapshot = true;
+                return Err(SessionError::Invalid(format!("the snapshot's change set does not decode: {error}")));
+            }
+        };
+        let mut drawing = Drawing::new_metric();
+        if let Err(error) = cadcraft_collab::apply(&mut drawing, &changes) {
+            self.needs_snapshot = true;
+            return Err(SessionError::Invalid(format!("the snapshot does not apply: {error}")));
+        }
+        self.driver.resync(drawing, snapshot.version);
+        self.needs_snapshot = false;
+        Ok(())
+    }
+
     /// Apply a tail in sequence; a body that is not a change set, or a change set that does not
     /// fit, leaves the replica unusable until a snapshot.
     fn apply_tail(&mut self, tail: &[Entry]) -> Result<(), SessionError> {
@@ -1132,6 +1168,7 @@ impl<L: LiveLink> State<L> {
                 return Err(error);
             }
         };
+        self.take_snapshot()?;
         self.apply_tail(&joined.tail)?;
         self.reach(joined.sequence)?;
         Ok(joined.sequence.0)

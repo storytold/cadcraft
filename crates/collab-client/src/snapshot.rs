@@ -14,6 +14,8 @@
 //!
 //! [`LiveRoom::open`]: crate::LiveRoom::open
 
+use std::sync::{Arc, Mutex};
+
 use serde::{Deserialize, Serialize};
 
 /// The largest snapshot chunk a join posts: 512 KiB, the same bound the host puts on one frame.
@@ -153,9 +155,58 @@ impl SnapshotAssembly {
     }
 }
 
+/// Collects the snapshot chunks a host sends ahead of a join answer.
+///
+/// One socket carries one snapshot transfer at a time: chunks go into an assembly until the last
+/// one completes the snapshot, which waits for the joining client to take it. A chunk of another
+/// transfer after completion, or any malformed order, is refused instead of overwriting a
+/// complete snapshot.
+#[derive(Clone, Default)]
+pub struct SnapshotReceiver(Arc<Mutex<ReceiverState>>);
+
+impl std::fmt::Debug for SnapshotReceiver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let state = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        f.debug_struct("SnapshotReceiver").field("complete", &state.complete.is_some()).finish()
+    }
+}
+
+#[derive(Default)]
+struct ReceiverState {
+    assembly: Option<SnapshotAssembly>,
+    complete: Option<SnapshotBytes>,
+}
+
+impl SnapshotReceiver {
+    /// An empty receiver.
+    pub fn new() -> Self {
+        SnapshotReceiver::default()
+    }
+
+    /// Feed one chunk; a protocol violation is the sender's error, never a silent overwrite.
+    pub fn push(&self, chunk: SnapshotChunk) -> Result<(), SnapshotError> {
+        let mut state = self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.complete.is_some() {
+            return Err(SnapshotError::Extra { index: chunk.index });
+        }
+        let version = chunk.version;
+        let assembly = state.assembly.get_or_insert_with(|| SnapshotAssembly::new(version));
+        if let Some(snapshot) = assembly.push(chunk)? {
+            state.assembly = None;
+            state.complete = Some(snapshot);
+        }
+        Ok(())
+    }
+
+    /// Take the completed snapshot, if all its chunks arrived.
+    pub fn take(&self) -> Option<SnapshotBytes> {
+        self.0.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).complete.take()
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{SNAPSHOT_CHUNK_BYTES, SnapshotAssembly, SnapshotChunk, SnapshotError, assemble, split_snapshot};
+    use super::{SNAPSHOT_CHUNK_BYTES, SnapshotAssembly, SnapshotChunk, SnapshotError, SnapshotReceiver, assemble, split_snapshot};
 
     fn snapshot(size: usize) -> Vec<u8> {
         (0..size).map(|index| u8::try_from(index % 251).unwrap_or(0)).collect()
@@ -226,5 +277,19 @@ mod tests {
         assert!(assembly.push(last).expect("the last chunk").is_some());
         let after = SnapshotChunk { version: 3, index: 2, count: 2, bytes: vec![3] };
         assert_eq!(assembly.push(after), Err(SnapshotError::Extra { index: 2 }));
+    }
+
+    #[test]
+    fn a_receiver_holds_the_snapshot_until_the_last_chunk_and_takes_it_once() {
+        let receiver = SnapshotReceiver::new();
+        let bytes = snapshot(SNAPSHOT_CHUNK_BYTES + 3);
+        let chunks = split_snapshot(7, &bytes);
+        receiver.push(chunks[0].clone()).expect("the first chunk fits");
+        assert!(receiver.take().is_none(), "an unfinished snapshot is not handed out");
+        receiver.push(chunks[1].clone()).expect("the last chunk completes the snapshot");
+        assert_eq!(receiver.push(chunks[0].clone()), Err(SnapshotError::Extra { index: 0 }), "a chunk after completion is refused");
+        let complete = receiver.take().expect("the assembled snapshot waits");
+        assert_eq!((complete.version, complete.bytes), (7, bytes));
+        assert!(receiver.take().is_none(), "the snapshot is handed out once");
     }
 }

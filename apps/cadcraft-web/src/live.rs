@@ -13,7 +13,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use cadcraft_collab_client::{ClientMsg, LiveAnswer, LiveCall, LiveLink, LiveLinkError, ServerMsg, Token};
+use cadcraft_collab_client::{ClientMsg, LiveAnswer, LiveCall, LiveLink, LiveLinkError, ServerMsg, SnapshotBytes, SnapshotReceiver, Token};
 use wasm_bindgen::JsCast;
 use wasm_bindgen::closure::Closure;
 use web_sys::{BinaryType, CloseEvent, MessageEvent, WebSocket};
@@ -30,6 +30,8 @@ struct Shared {
     inflight: HashMap<Vec<u8>, String>,
     /// Answers that arrived, keyed by the call they answer.
     answers: HashMap<Vec<u8>, Vec<u8>>,
+    /// The snapshot chunks a host sent ahead of a join answer, assembled as they arrive.
+    snapshots: SnapshotReceiver,
     next: u64,
     /// The last frame the relay refused for no single call.
     last_error: Option<String>,
@@ -62,6 +64,7 @@ impl BrowserLink {
             queue: Vec::new(),
             inflight: HashMap::new(),
             answers: HashMap::new(),
+            snapshots: SnapshotReceiver::new(),
             next: 0,
             last_error: None,
         }));
@@ -100,6 +103,11 @@ impl BrowserLink {
                         state.answers.insert(call, answer);
                     } else {
                         log::warn!("the relay answered an unknown call {id}");
+                    }
+                }
+                ServerMsg::Snapshot(chunk) => {
+                    if let Err(error) = state.snapshots.push(chunk) {
+                        state.last_error = Some(format!("the snapshot chunks do not fit: {error}"));
                     }
                 }
                 ServerMsg::Welcome { .. } => {}
@@ -173,6 +181,10 @@ impl LiveLink for BrowserLink {
             state.queue.push(bytes);
         }
         Err(LiveLinkError::pending())
+    }
+
+    fn take_snapshot(&mut self) -> Option<SnapshotBytes> {
+        self.shared.borrow().snapshots.take()
     }
 }
 

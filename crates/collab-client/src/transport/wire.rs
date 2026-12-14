@@ -16,6 +16,7 @@ use cadcraft_collab::Change;
 use serde::{Deserialize, Serialize};
 
 use crate::presence::Role;
+use crate::snapshot::SnapshotChunk;
 
 /// The application a token and a room belong to; a room refuses another app's token.
 pub const APP: &str = "cadcraft";
@@ -196,6 +197,10 @@ pub enum ServerMsg {
         /// The token's expiry on the room's clock, in seconds.
         expires_at: u64,
     },
+    /// One chunk of the snapshot a joining replica behind the compacted journal needs. Chunks
+    /// precede the `Live` answer to that join; the joining side assembles them and opens at the
+    /// snapshot's version.
+    Snapshot(SnapshotChunk),
     /// One change set the room applied: the version it produced and the request it completes.
     Answer {
         /// The version the authoritative drawing reached with this change set.

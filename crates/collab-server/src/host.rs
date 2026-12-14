@@ -7,8 +7,9 @@
 //! (`edit.<subject>` / `view.<subject>`); a cabinet's signed ticket and ACL stay with the host that
 //! embeds this listener.
 //!
-//! A client's replica that the journal no longer reaches needs a snapshot. The wire has no frame
-//! for one yet, so this host refuses that join honestly instead of pretending the tail reaches it.
+//! A client's replica that the journal no longer reaches needs a snapshot. The host sends the
+//! snapshot as wire frames (512 KiB chunks) ahead of the join answer, and the joining client
+//! assembles them, replaces its replica and applies the tail after the snapshot's version.
 
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
@@ -18,7 +19,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use cadcraft_collab_client::{
     APP, ClientMsg, LiveAnswer, LiveCall, LiveEntry as WireEntry, LiveError, LiveJoin, LiveLock as WireLock, LivePeer as WirePeer,
-    LivePresence as WirePresence, ServerMsg,
+    LivePresence as WirePresence, ServerMsg, SnapshotChunk, split_snapshot,
 };
 use craft_live::{DocumentId, Join, JoinRequest, Lock, Presence as _, PresenceError, Role, Sequence, Session as LiveSession, SessionId};
 
@@ -134,8 +135,7 @@ fn handle(mut stream: TcpStream, relay: &LiveRelay, document: &DocumentId, id: u
             }
             0xA => {}
             0x1 | 0x2 => {
-                let answer = message(&payload, relay, document, &mut state);
-                if let Some(answer) = answer {
+                for answer in message(&payload, relay, document, &mut state) {
                     write_frame(&mut stream, 0x1, &answer)?;
                 }
             }
@@ -149,23 +149,24 @@ struct State {
     identity: Option<Identity>,
 }
 
-/// One client frame, or the answer the room owes it. The auth frame is the only one answered
-/// before an identity is known; a refused identity closes the answer without a session.
-fn message(bytes: &[u8], relay: &LiveRelay, document: &DocumentId, state: &mut State) -> Option<Vec<u8>> {
+/// The frames one client frame is owed: snapshot chunks first (a join behind the compacted
+/// journal), then the answer itself. The auth frame is the only one answered before an identity
+/// is known; a refused identity closes the answer without a session.
+fn message(bytes: &[u8], relay: &LiveRelay, document: &DocumentId, state: &mut State) -> Vec<Vec<u8>> {
     let message = match ClientMsg::decode(bytes) {
         Ok(message) => message,
-        Err(error) => return error_frame("protocol", &format!("cannot decode the frame: {error}")),
+        Err(error) => return error_frame("protocol", &format!("cannot decode the frame: {error}")).into_iter().collect(),
     };
     match message {
         ClientMsg::Auth { token, app, doc, .. } => {
             if app != APP {
-                return error_frame("wrong_app", "the token belongs to another application");
+                return error_frame("wrong_app", "the token belongs to another application").into_iter().collect();
             }
             if doc != document.as_str() {
-                return error_frame("wrong_doc", "the token is for another document");
+                return error_frame("wrong_doc", "the token is for another document").into_iter().collect();
             }
             let Some(identity) = identify(token.expose()) else {
-                return error_frame("unauthorized", "the token is not one this host issued");
+                return error_frame("unauthorized", "the token is not one this host issued").into_iter().collect();
             };
             state.identity = Some(identity.clone());
             let welcome = ServerMsg::Welcome {
@@ -176,31 +177,45 @@ fn message(bytes: &[u8], relay: &LiveRelay, document: &DocumentId, state: &mut S
                 version: relay.version(),
                 expires_at: now_s() + 3_600,
             };
-            welcome.encode().ok()
+            welcome.encode().ok().into_iter().collect()
         }
         ClientMsg::Live { id, call } => {
             let Some(identity) = state.identity.clone() else {
-                return error_frame("unauthorized", "the first frame must be auth");
+                return error_frame("unauthorized", "the first frame must be auth").into_iter().collect();
             };
+            let mut chunks = Vec::new();
             let answer = match LiveCall::decode(&call) {
-                Ok(call) => answer(call, relay, document, &identity),
+                Ok(call) => answer(call, relay, document, &identity, &mut chunks),
                 Err(error) => LiveAnswer::Refused { error: LiveError::Invalid { message: format!("cannot decode the call: {error}") } },
             };
+            let mut frames = Vec::with_capacity(chunks.len() + 1);
+            for chunk in chunks {
+                match ServerMsg::Snapshot(chunk).encode() {
+                    Ok(frame) => frames.push(frame),
+                    Err(_) => return error_frame("protocol", "the snapshot chunk does not encode").into_iter().collect(),
+                }
+            }
             let Ok(answer) = answer.encode() else {
-                return error_frame("protocol", "the answer does not encode");
+                return error_frame("protocol", "the answer does not encode").into_iter().collect();
             };
-            ServerMsg::Live { id, answer }.encode().ok()
+            match (ServerMsg::Live { id, answer }).encode() {
+                Ok(frame) => frames.push(frame),
+                Err(_) => return error_frame("protocol", "the answer frame does not encode").into_iter().collect(),
+            }
+            frames
         }
-        ClientMsg::Ping { ts } => ServerMsg::Pong { ts }.encode().ok(),
+        ClientMsg::Ping { ts } => ServerMsg::Pong { ts }.encode().ok().into_iter().collect(),
         ClientMsg::Leave => {
             state.identity = None;
-            ServerMsg::Close { reason: "left the room".into(), retryable: true }.encode().ok()
+            ServerMsg::Close { reason: "left the room".into(), retryable: true }.encode().ok().into_iter().collect()
         }
-        ClientMsg::Request { .. } => error_frame("unsupported", "this host serves the live envelope, not the legacy request seam"),
+        ClientMsg::Request { .. } => {
+            error_frame("unsupported", "this host serves the live envelope, not the legacy request seam").into_iter().collect()
+        }
     }
 }
 
-fn answer(call: LiveCall, relay: &LiveRelay, document: &DocumentId, identity: &Identity) -> LiveAnswer {
+fn answer(call: LiveCall, relay: &LiveRelay, document: &DocumentId, identity: &Identity, chunks: &mut Vec<SnapshotChunk>) -> LiveAnswer {
     match call {
         LiveCall::Join { document: requested, display, resume, .. } => {
             if requested != document.as_str() {
@@ -209,19 +224,24 @@ fn answer(call: LiveCall, relay: &LiveRelay, document: &DocumentId, identity: &I
             // The identity the host resolved decides the role; the join's own hint is ignored.
             let request = JoinRequest { display, role: identity.role, resume: join_of(resume) };
             match relay.join_with_snapshot(document, &request) {
-                Ok((None, joined)) => LiveAnswer::Joined {
-                    session: joined.session.as_str().to_owned(),
-                    peer: WirePeer::from(joined.peer),
-                    relay: joined.relay.as_str().to_owned(),
-                    sequence: joined.sequence.0,
-                    replica: joined.replica.0,
-                    resumed: joined.resumed,
-                    tail: joined.tail.iter().map(WireEntry::from).collect(),
-                    locks: joined.locks.into_iter().map(WireLock::from).collect(),
-                },
-                Ok((Some(_), _)) => LiveAnswer::Refused {
-                    error: LiveError::Invalid { message: "the journal no longer reaches this replica; a snapshot is needed".into() },
-                },
+                Ok((snapshot, joined)) => {
+                    if let Some(snapshot) = snapshot {
+                        match snapshot_chunks(&snapshot) {
+                            Ok(sent) => chunks.extend(sent),
+                            Err(message) => return LiveAnswer::Refused { error: LiveError::Invalid { message } },
+                        }
+                    }
+                    LiveAnswer::Joined {
+                        session: joined.session.as_str().to_owned(),
+                        peer: WirePeer::from(joined.peer),
+                        relay: joined.relay.as_str().to_owned(),
+                        sequence: joined.sequence.0,
+                        replica: joined.replica.0,
+                        resumed: joined.resumed,
+                        tail: joined.tail.iter().map(WireEntry::from).collect(),
+                        locks: joined.locks.into_iter().map(WireLock::from).collect(),
+                    }
+                }
                 Err(error) => LiveAnswer::Refused { error: error.into() },
             }
         }
@@ -286,6 +306,18 @@ fn presence_error(error: PresenceError) -> LiveError {
         PresenceError::Absent => LiveError::Absent,
         PresenceError::UnknownSession => LiveError::UnknownSession,
     }
+}
+
+/// Frame a snapshot as chunks: the drawing travels as the change set from an empty drawing, the
+/// same shape every tail frame uses, so a peer that speaks this adapter assembles the bytes and
+/// applies them without a file codec.
+fn snapshot_chunks(snapshot: &crate::room::Snapshot) -> Result<Vec<SnapshotChunk>, String> {
+    let mut registry = cadcraft_collab::TableRegistry::new();
+    let changes =
+        cadcraft_collab::diff_all(&cadcraft_doc::Drawing::new_metric(), &snapshot.drawing, &mut registry, &cadcraft_collab::TableRenames::default())
+            .map_err(|error| format!("the snapshot does not encode: {error}"))?;
+    let bytes = serde_json::to_vec(&changes).map_err(|error| format!("the snapshot does not encode: {error}"))?;
+    Ok(split_snapshot(snapshot.version, &bytes))
 }
 
 fn error_frame(code: &str, message: &str) -> Option<Vec<u8>> {

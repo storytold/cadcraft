@@ -7,7 +7,7 @@ use std::sync::Arc;
 use cadcraft_collab::{Change, diff};
 use cadcraft_collab_client::{Auth, LiveClient, LiveSocket, Token};
 use cadcraft_collab_server::host;
-use cadcraft_collab_server::{LiveRelay, Room};
+use cadcraft_collab_server::{FileJournal, LiveRelay, Room, Snapshot, compact};
 use cadcraft_doc::geom::Vec3;
 use cadcraft_doc::{Common, Drawing, EntityKind, Point, Space};
 use craft_live::{Body, DocumentId, Join, JoinRequest, Presence as _, Role, Scope, Session as _, SessionError};
@@ -86,6 +86,52 @@ fn a_change_set_published_over_the_host_reaches_a_peer_and_a_viewer_is_refused()
     ann.publish(&document(), &joined.session, "cursor", b"1,2".to_vec()).expect("the cursor is published");
     let peers = bob.snapshot(&document()).expect("the peer reads presence");
     assert!(peers.iter().any(|peer| peer.kind == "cursor" && peer.payload == b"1,2"), "the peer sees the cursor");
+
+    drop(served);
+}
+
+/// Compaction drops the journal records a snapshot covers; a peer that joins from zero afterwards
+/// needs the snapshot itself. The host frames it on the wire ahead of the join answer, and the
+/// joining client assembles it, resynchronises and enters at the snapshot's version.
+#[test]
+fn a_join_behind_a_compacted_journal_receives_the_snapshot_over_the_host() {
+    let directory = std::env::temp_dir().join(format!("cadcraft-host-snapshot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&directory);
+    std::fs::create_dir_all(&directory).expect("the temporary directory is created");
+    let store = Arc::new(FileJournal::open(directory.join("journal.bin")).expect("a fresh store opens"));
+    let relay = LiveRelay::with_journal(document(), super::room(), store.clone()).expect("an empty store starts at zero");
+    let ann = relay.join(&document(), &JoinRequest { display: "ann".into(), role: Role::Edit, resume: Join::New }).expect("the editor joins").session;
+    let scope = Scope::new("model");
+    relay.acquire(&document(), &ann, &scope, 60_000).expect("the scope is free");
+    for payload in ["1.0", "2.0", "3.0", "4.0", "5.0"] {
+        relay.submit(&document(), &ann, Body::Command { scope: scope.clone(), payload: payload.as_bytes().to_vec() }).expect("the command commits");
+    }
+    let compacted =
+        compact(&relay, &store, |drawing| cadcraft_io::write_dxf(drawing).into_bytes()).expect("the journal compacts around the snapshot");
+    assert_eq!(compacted.dropped, 5, "the snapshot covers every committed version");
+    let stored = store.read_snapshot().expect("the snapshot reads back").expect("compaction wrote a snapshot");
+    let drawing = cadcraft_io::read_dxf(&stored.bytes).expect("the snapshot is a drawing");
+    let restored = Arc::new(
+        LiveRelay::restore(document(), Snapshot { version: stored.version, drawing }, super::points, store)
+            .expect("the compacted store restarts the relay"),
+    );
+    assert_eq!(restored.version(), 5);
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a loopback port");
+    let address = listener.local_addr().expect("the bound address").to_string();
+    let served = {
+        let relay = Arc::clone(&restored);
+        std::thread::spawn(move || host::serve(relay, document(), listener).expect("the host serves"))
+    };
+
+    let bob = client(&address, "edit.bob", "bob");
+    let joined = bob
+        .join(&document(), &JoinRequest { display: "bob".into(), role: Role::Edit, resume: Join::New })
+        .expect("a peer behind the compacted journal joins with the snapshot sent over the wire");
+    assert_eq!(joined.sequence.0, 5, "the join enters at the snapshot's version");
+    assert_eq!(bob.version(), 5);
+    assert_eq!(super::count(&bob.drawing()), 5, "the assembled snapshot carries the drawing");
+    assert!(!bob.needs_snapshot(), "the replica is usable after the snapshot joined");
 
     drop(served);
 }

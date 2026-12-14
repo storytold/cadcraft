@@ -27,6 +27,7 @@ use super::wire::{APP, ClientMsg, ServerMsg, Token, WireError};
 use super::{Inbox, Incoming, Transport, TransportError};
 use crate::live::{LiveAnswer, LiveCall, LiveLink, LiveLinkError};
 use crate::presence::Role;
+use crate::snapshot::{SnapshotBytes, SnapshotReceiver};
 
 /// How long the socket thread waits before polling the link and the outbox again.
 const POLL_WAIT: Duration = Duration::from_millis(5);
@@ -165,6 +166,7 @@ pub struct Socket {
     outgoing: Option<mpsc::Sender<ClientMsg>>,
     inbox: Inbox,
     live: LiveAnswers,
+    snapshots: SnapshotReceiver,
     events: Events,
     closed: Arc<AtomicBool>,
 }
@@ -182,14 +184,23 @@ impl Socket {
         let (outgoing, requests) = mpsc::channel();
         let inbox = Inbox::new();
         let live = LiveAnswers::default();
+        let snapshots = SnapshotReceiver::new();
         let events = Events::new();
         let closed = Arc::new(AtomicBool::new(false));
-        let worker = Worker { link, auth, inbox: inbox.clone(), live: live.clone(), events: events.clone(), closed: closed.clone() };
+        let worker = Worker {
+            link,
+            auth,
+            inbox: inbox.clone(),
+            live: live.clone(),
+            snapshots: snapshots.clone(),
+            events: events.clone(),
+            closed: closed.clone(),
+        };
         // A failed spawn leaves the receiver dropped, so every send reports a closed link and the
         // session keeps the outbox: the failure is visible, not silent.
         let spawned = thread::Builder::new().name("cadcraft-collab-socket".into()).spawn(move || worker.run(requests));
         std::mem::drop(spawned);
-        Socket { outgoing: Some(outgoing), inbox, live, events, closed }
+        Socket { outgoing: Some(outgoing), inbox, live, snapshots, events, closed }
     }
 
     /// Dial `ws://host[:port]/path` and start the socket thread. On wasm32 the browser host owns
@@ -211,7 +222,14 @@ impl Socket {
     /// because the link holds the outbox. A closed socket makes the next call fail, and the
     /// caller dials a new one.
     pub fn live_link(&self) -> LiveSocket {
-        LiveSocket { outgoing: self.outgoing.clone(), answers: self.live.clone(), events: self.events.clone(), closed: self.closed.clone(), next: 0 }
+        LiveSocket {
+            outgoing: self.outgoing.clone(),
+            answers: self.live.clone(),
+            snapshots: self.snapshots.clone(),
+            events: self.events.clone(),
+            closed: self.closed.clone(),
+            next: 0,
+        }
     }
 }
 
@@ -225,6 +243,7 @@ impl Socket {
 pub struct LiveSocket {
     outgoing: Option<mpsc::Sender<ClientMsg>>,
     answers: LiveAnswers,
+    snapshots: SnapshotReceiver,
     events: Events,
     closed: Arc<AtomicBool>,
     next: u64,
@@ -275,6 +294,10 @@ impl LiveLink for LiveSocket {
             thread::sleep(POLL_WAIT);
         }
     }
+
+    fn take_snapshot(&mut self) -> Option<SnapshotBytes> {
+        self.snapshots.take()
+    }
 }
 
 impl Transport for Socket {
@@ -301,6 +324,7 @@ struct Worker<L: Link> {
     auth: Auth,
     inbox: Inbox,
     live: LiveAnswers,
+    snapshots: SnapshotReceiver,
     events: Events,
     /// Set before the close event is queued, so a send observes the close even if the thread has
     /// not returned yet: no request is queued behind a link the session already knows is gone.
@@ -382,6 +406,9 @@ impl<L: Link> Worker<L> {
                 self.events.push(SocketEvent::Welcome { actor, session_id, role, version, expires_at });
             }
             ServerMsg::Live { id, answer } => self.live.push(id, answer),
+            ServerMsg::Snapshot(chunk) => {
+                self.snapshots.push(chunk).map_err(|error| format!("the snapshot chunks do not fit: {error}"))?;
+            }
             ServerMsg::Pong { ts } => self.events.push(SocketEvent::Pong { ts }),
             ServerMsg::Error { code, message, retryable } => self.events.push(SocketEvent::Error { code, message, retryable }),
             ServerMsg::Close { reason, retryable } => return Ok(Some((reason, retryable))),

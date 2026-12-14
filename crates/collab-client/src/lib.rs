@@ -78,7 +78,7 @@ pub use live::{
 pub use presence::{Participant, Place, Presence, Role, Selection, participants, place_payload, selection_payload};
 pub use room::{DRAWING_SCOPE, LOCK_TTL_MS, LiveRoom, Resume, RoomError, Tick, Waiting, Window};
 pub use session::{Outcome, Session};
-pub use snapshot::{SNAPSHOT_CHUNK_BYTES, SnapshotAssembly, SnapshotBytes, SnapshotChunk, SnapshotError, assemble, split_snapshot};
+pub use snapshot::{SNAPSHOT_CHUNK_BYTES, SnapshotAssembly, SnapshotBytes, SnapshotChunk, SnapshotError, SnapshotReceiver, assemble, split_snapshot};
 pub use text::{TextAddress, TextDraft, TextStore, attribute_text_id, mtext_text_id, parse_text_id, read_text, write_text};
 pub use transport::{
     APP, Auth, AuthError, Authenticator, Channel, Claims, ClientMsg, Events, HostBridge, HostLink, Inbox, Incoming, Link, LinkError, LinkEvent,
