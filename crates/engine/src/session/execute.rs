@@ -16,7 +16,7 @@ impl Session {
                 if let Some((doc, sel, uid)) = before
                     && let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
                 {
-                    st.doc = doc;
+                    st.restore_drawing(doc);
                     st.selection = sel;
                 }
                 Err(EngineError::Internal(id.into(), crate::guard::message(&*p)))
@@ -24,8 +24,12 @@ impl Session {
         }
     }
 
+    /// Run a command by id, unless the automation roots, its own state or the block editor refuse it.
     fn execute_guarded(&mut self, id: &str, params: &Value) -> Result<Value> {
         let spec = find_command(id).ok_or_else(|| EngineError::UnknownCommand(id.to_string()))?;
+        if let Some(why) = crate::file_access::commands::refusal(spec.id) {
+            return Err(EngineError::Disabled(spec.id.into(), why));
+        }
         (spec.enabled)(self).map_err(|m| EngineError::Disabled(spec.id.into(), m))?;
         if let Some(why) = cmd::blocks::bedit::refused_in_editor(self, spec.id) {
             return Err(EngineError::Disabled(spec.id.into(), why));
@@ -46,7 +50,7 @@ impl Session {
                 if let Some((doc, sel, uid)) = &before
                     && let Some(st) = self.docs.iter_mut().find(|d| d.uid == *uid)
                 {
-                    st.doc = doc.clone();
+                    st.restore_drawing(doc.clone());
                     st.selection = sel.clone();
                 }
                 return Err(EngineError::Internal(id.into(), msg));
@@ -100,10 +104,17 @@ impl Session {
     /// Take the last step back. Inside a LISP routine, the routine's last command first; past
     /// those, the drawing's step before the routine, which then starts from there.
     pub fn undo(&mut self) -> Result<Option<String>> {
+        // A REFCLOSE Save that wrote an xref's file stops U inside a routine as it does outside.
+        if let Some(why) = self.lisp_undo_barrier() {
+            return Err(EngineError::Other(why));
+        }
         if let Some(label) = self.lisp_take_back(false) {
             return Ok(Some(label));
         }
         let st = self.state_mut()?;
+        if let Some(why) = st.undo.last().and_then(|snap| cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)) {
+            return Err(EngineError::Other(why));
+        }
         let Some(snap) = st.undo.pop() else { return Ok(None) };
         let cur = st.swap_in(snap);
         let label = cur.label.clone();

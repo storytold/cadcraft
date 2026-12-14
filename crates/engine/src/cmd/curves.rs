@@ -343,6 +343,11 @@ fn eq_variants(o: &TanObj) -> Vec<Eq3> {
 
 /// Circle tangent to three objects, nearest the pick points (Newton on all sign combinations).
 pub fn ttt(objs: [(TanObj, Vec2); 3]) -> Option<Circle> {
+    ttt_where(objs, |_| true)
+}
+
+/// [`ttt`] among the circles `ok` accepts.
+pub fn ttt_where(objs: [(TanObj, Vec2); 3], ok: impl Fn(&Circle) -> bool) -> Option<Circle> {
     let [(o1, p1), (o2, p2), (o3, p3)] = objs;
     let mut starts: Vec<[f64; 3]> = Vec::new();
     let cen = (p1 + p2 + p3) / 3.0;
@@ -350,6 +355,20 @@ pub fn ttt(objs: [(TanObj, Vec2); 3]) -> Option<Circle> {
     starts.push([cen.x, cen.y, rad.max(1e-3)]);
     if let Some(c) = Circle::from_3_points(p1, p2, p3) {
         starts.push([c.center.x, c.center.y, c.radius]);
+    } else {
+        // The picks lie in one line. When the circles picked are centred on it too, every Newton
+        // step from a start on that line stays on it: start off it as well, on both sides, from
+        // the circle through the two picks farthest apart and a point beside them.
+        let (a, b) = [(p1, p2), (p1, p3), (p2, p3)].into_iter().max_by(|x, y| x.0.dist(x.1).total_cmp(&y.0.dist(y.1))).unwrap_or((p1, p3));
+        let span = a.dist(b);
+        let n = (b - a).normalized().perp();
+        if span.is_finite() && span > 0.0 && n.is_finite() {
+            for side in [1.0, -1.0] {
+                if let Some(c) = Circle::from_3_points(a, b, (a + b) / 2.0 + n * (span * side)) {
+                    starts.push([c.center.x, c.center.y, c.radius]);
+                }
+            }
+        }
     }
     let mut best: Option<(f64, Circle)> = None;
     let scale = rad.max(p1.dist(p2)).max(1e-6);
@@ -379,6 +398,9 @@ pub fn ttt(objs: [(TanObj, Vec2); 3]) -> Option<Circle> {
                         continue;
                     }
                     let c = Circle::new(Vec2::new(x[0], x[1]), x[2]);
+                    if !ok(&c) {
+                        continue;
+                    }
                     let sc = score(&c, &objs);
                     if best.is_none_or(|(b, _)| sc < b - 1e-12) {
                         best = Some((sc, c));
@@ -453,14 +475,32 @@ impl Chain {
     }
     /// Point and unit tangent at arc length `d` from the start (clamped).
     pub fn at_length(&self, d: f64) -> Option<(Vec2, Vec2)> {
-        let mut acc = 0.0;
-        for s in &self.segs {
-            let l = s.len();
-            if d <= acc + l + 1e-12 && l > 0.0 {
-                let t = ((d - acc) / l).clamp(0.0, 1.0);
-                return Some((s.at(t), s.tangent(t)));
-            }
-            acc += l;
+        self.at_length_in(&self.end_lengths(), d)
+    }
+    /// The arc length from the chain's start to the end of each segment, for [`Self::at_length_in`].
+    pub fn end_lengths(&self) -> Vec<f64> {
+        self.segs
+            .iter()
+            .scan(0.0, |acc, s| {
+                *acc += s.len();
+                Some(*acc)
+            })
+            .collect()
+    }
+    /// [`Self::at_length`] with the segment end lengths computed once (`ends` from
+    /// [`Self::end_lengths`]), so many samples along one chain each cost a binary search.
+    pub fn at_length_in(&self, ends: &[f64], d: f64) -> Option<(Vec2, Vec2)> {
+        let first = ends.partition_point(|e| d > e + 1e-12);
+        // A segment of no length can't hold the point; the next one that has length does.
+        // `ends` never decreases, so the first segment past `first` with length is found by search
+        // (a run of zero-length segments can be long) instead of a scan.
+        let base = first.checked_sub(1).and_then(|p| ends.get(p)).copied().unwrap_or(0.0);
+        let i = first + ends.get(first..).unwrap_or_default().partition_point(|e| *e <= base);
+        let i = (i < self.segs.len()).then_some(i);
+        if let Some(s) = i.and_then(|i| self.segs.get(i)) {
+            let start = i.and_then(|i| i.checked_sub(1)).and_then(|p| ends.get(p)).copied().unwrap_or(0.0);
+            let t = ((d - start) / s.len()).clamp(0.0, 1.0);
+            return Some((s.at(t), s.tangent(t)));
         }
         self.segs.last().map(|s| (s.end(), s.tangent(1.0)))
     }
@@ -546,7 +586,17 @@ pub fn seg_param(s: &Segment, p: Vec2) -> f64 {
     match s {
         Segment::Line(l) => l.param_of(p).clamp(0.0, 1.0),
         Segment::Arc { arc, ccw } => {
-            let t = (cadcraft_geom::norm_angle(arc.center.angle_to(p) - arc.start) / arc.sweep().max(1e-15)).clamp(0.0, 1.0);
+            // A point just outside the sweep (on the arc within tolerance of an end) goes to the
+            // nearer end: a hair before the start is the start, not round the circle to the end.
+            let a = cadcraft_geom::norm_angle(arc.center.angle_to(p) - arc.start);
+            let sweep = arc.sweep().max(1e-15);
+            let t = if a <= sweep {
+                a / sweep
+            } else if a - sweep < TAU - a {
+                1.0
+            } else {
+                0.0
+            };
             if *ccw { t } else { 1.0 - t }
         }
     }
@@ -554,24 +604,26 @@ pub fn seg_param(s: &Segment, p: Vec2) -> f64 {
 
 /// Distance from `p` to an entity's geometry (prims; text and blocks by insertion point).
 pub fn kind_distance(k: &EntityKind, p: Vec2) -> f64 {
-    k.prims()
-        .iter()
-        .map(|pr| match pr {
-            Prim::Seg(s) => s.closest(p).dist(p),
-            Prim::Circle(c) => c.closest(p).dist(p),
-            Prim::Ellipse(e) => e.closest(p).dist(p),
-            Prim::Spline(sp) => {
-                let pts = sp.tessellate(1e-3);
-                pts.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
-            }
-            Prim::Point(q) => q.dist(p),
-            Prim::Infinite { base, dir, .. } => Line::new(*base, *base + *dir).project(p).dist(p),
-            Prim::Fill(f) => {
-                let n = f.len();
-                (0..n).filter_map(|i| Some(Line::new(*f.get(i)?, *f.get((i + 1) % n)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
-            }
-        })
-        .fold(f64::INFINITY, f64::min)
+    k.prims().iter().map(|pr| prim_distance(pr, p)).fold(f64::INFINITY, f64::min)
+}
+
+/// Distance from `p` to one primitive.
+pub fn prim_distance(pr: &Prim, p: Vec2) -> f64 {
+    match pr {
+        Prim::Seg(s) => s.closest(p).dist(p),
+        Prim::Circle(c) => c.closest(p).dist(p),
+        Prim::Ellipse(e) => e.closest(p).dist(p),
+        Prim::Spline(sp) => {
+            let pts = sp.tessellate(1e-3);
+            pts.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
+        }
+        Prim::Point(q) => q.dist(p),
+        Prim::Infinite { base, dir, .. } => Line::new(*base, *base + *dir).project(p).dist(p),
+        Prim::Fill(f) => {
+            let n = f.len();
+            (0..n).filter_map(|i| Some(Line::new(*f.get(i)?, *f.get((i + 1) % n)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
+        }
+    }
 }
 
 // ---------------- splines ----------------
@@ -639,6 +691,34 @@ pub fn reverse_vertices(vs: &[PolyVertex], closed: bool) -> Vec<PolyVertex> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The indexed lookup gives the point and tangent a scan from the start gives, also past the
+    /// ends and over a segment of no length.
+    #[test]
+    fn at_length_in_matches_a_scan() {
+        let l = |a: (f64, f64), b: (f64, f64)| Segment::Line(Line::new(Vec2::new(a.0, a.1), Vec2::new(b.0, b.1)));
+        let c = Chain {
+            segs: vec![l((0.0, 0.0), (0.0, 0.0)), l((0.0, 0.0), (4.0, 0.0)), l((4.0, 0.0), (4.0, 0.0)), l((4.0, 0.0), (4.0, 3.0))],
+            closed: false,
+        };
+        let ends = c.end_lengths();
+        for d in [-1.0, 0.0, 1.5, 4.0, 4.0 + 1e-13, 5.0, 7.0, 9.0] {
+            // The scan this replaced.
+            let mut acc = 0.0;
+            let mut want = c.segs.last().map(|s| (s.end(), s.tangent(1.0)));
+            for s in &c.segs {
+                let len = s.len();
+                if d <= acc + len + 1e-12 && len > 0.0 {
+                    let t = ((d - acc) / len).clamp(0.0, 1.0);
+                    want = Some((s.at(t), s.tangent(t)));
+                    break;
+                }
+                acc += len;
+            }
+            assert_eq!(c.at_length_in(&ends, d), want, "d = {d}");
+            assert_eq!(c.at_length(d), want);
+        }
+    }
 
     #[test]
     fn arc_builders() {
