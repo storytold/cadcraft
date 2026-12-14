@@ -227,8 +227,6 @@ impl Session {
     /// Feed an object-snap pick, retaining its viewport origin for measurements. Point modifiers
     /// that combine or constrain coordinates produce ordinary drawing-space points.
     pub fn input_snapped(&mut self, hit: snap::SnapHit) -> Result<()> {
-
-    pub fn input_snapped(&mut self, hit: snap::SnapHit) -> Result<()> {
         self.input_snapped_with_shift(hit, false)
     }
 
