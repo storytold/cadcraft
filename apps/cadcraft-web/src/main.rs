@@ -89,8 +89,10 @@ mod web {
                 if let (Some(drawing), Some(version)) = (app.live_drawing(), app.live_version())
                     && self.version != Some(version)
                 {
-                    // A Save writes this replica; a commit names the same version.
-                    crate::commit::track(drawing, version);
+                    // A Save writes this replica; a commit names the same version and document.
+                    if let Some(uid) = app.session.state().ok().map(|doc| doc.uid) {
+                        crate::commit::track(uid, drawing, version);
+                    }
                     self.version = Some(version);
                 }
                 if !app.live_link_down() || self.failed.is_some() {
@@ -165,6 +167,8 @@ mod web {
                 live.pump(&mut self.0, ctx);
             }
             self.0.logic(ctx);
+            #[cfg(feature = "collab")]
+            crate::commit::tick(&mut self.0, ctx);
             report_open_error(&mut self.0, self.2.as_ref());
             crate::file_providers::publish(&self.0.file_providers);
             let drawing = self.0.session.state().ok();

@@ -304,6 +304,17 @@ impl Session {
     pub fn state_mut(&mut self) -> Result<&mut DocState> {
         self.docs.get_mut(self.active).ok_or(EngineError::NoDocument)
     }
+
+    /// Complete a save the host accepted later for the drawing `uid`. A drawing edited after that
+    /// save stays unsaved; returns whether the drawing had a pending save.
+    pub fn confirm_pending_save(&mut self, uid: u64) -> bool {
+        self.docs.iter_mut().find(|doc| doc.uid == uid).is_some_and(DocState::confirm_pending_save)
+    }
+
+    /// Drop a pending save for `uid` without marking it saved (the host refused it).
+    pub fn cancel_pending_save(&mut self, uid: u64) -> bool {
+        self.docs.iter_mut().find(|doc| doc.uid == uid).is_some_and(DocState::cancel_pending_save)
+    }
     pub fn try_state(&self) -> Option<&DocState> {
         self.docs.get(self.active)
     }

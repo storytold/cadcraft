@@ -16,8 +16,10 @@
 #![forbid(unsafe_code)]
 
 mod cabinet;
+mod commit;
 
 pub use cabinet::{Answer, CommitLists, Publication, digest};
+pub use commit::{RETRY_MS, SaveQueue, Settled, Step, Verdict};
 
 use std::collections::BTreeMap;
 

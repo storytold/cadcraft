@@ -3,6 +3,7 @@
 //! produces a file: drawing saves today (installed as the engine's
 //! [`cadcraft_engine::cmd::file::set_deliver`] hook), plots next.
 
+use cadcraft_engine::cmd::file::Delivery;
 use wasm_bindgen::JsCast as _;
 use web_sys::js_sys;
 
@@ -13,7 +14,7 @@ const REVOKE_AFTER_MS: i32 = 60_000;
 ///
 /// `Ok` once the download was triggered. Where it lands (or whether the user cancels a "save as"
 /// prompt of the browser) is up to the browser and can't be observed from the page.
-pub fn download(name: &str, mime: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn download(name: &str, mime: &str, bytes: &[u8]) -> Result<Delivery, String> {
     if name.trim().is_empty() {
         return Err("a file name is required".into());
     }
@@ -36,7 +37,7 @@ pub fn download(name: &str, mime: &str, bytes: &[u8]) -> Result<(), String> {
     if window.set_timeout_with_callback_and_timeout_and_arguments_0(revoke.unchecked_ref(), REVOKE_AFTER_MS).is_err() {
         let _ = web_sys::Url::revoke_object_url(&url);
     }
-    Ok(())
+    Ok(Delivery::Stored)
 }
 
 fn click_link(document: &web_sys::Document, body: &web_sys::HtmlElement, url: &str, name: &str) -> Result<(), String> {

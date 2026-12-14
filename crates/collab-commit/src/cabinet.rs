@@ -119,6 +119,11 @@ impl Publication {
     pub fn warning(&self) -> Option<String> {
         self.lists.warning()
     }
+
+    /// `fileId:version:sha256`: names one save job, so a later answer or retry is matched to it.
+    pub fn identity(&self) -> String {
+        format!("{}:{}:{}", self.file_id, self.version, self.sha256)
+    }
 }
 
 /// The cabinet's answer to one save job.

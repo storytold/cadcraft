@@ -13,6 +13,7 @@ cadcraft-doc = { workspace = true }
 cadcraft-engine = { workspace = true }
 cadcraft-io = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 sha2 = { workspace = true }
 thiserror = { workspace = true }
 
@@ -21,4 +22,3 @@ cadcraft-collab = { workspace = true }
 cadcraft-collab-client = { workspace = true }
 cadcraft-collab-server = { workspace = true }
 image = { workspace = true }
-serde_json = { workspace = true }

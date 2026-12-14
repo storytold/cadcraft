@@ -14,6 +14,19 @@ pub struct Snapshot {
 /// one handle for every 47 and for every 18 objects.
 const LOOKUP_COST: usize = 32;
 
+/// What a save handed to a host that answers later will mark saved once the host accepts it.
+///
+/// The snapshot is the drawing the file was written from. An edit made while the answer is on its
+/// way is not part of the snapshot, so confirming this save leaves that edit unsaved.
+#[derive(Clone, Debug)]
+pub struct PendingSave {
+    pub(crate) drawing: Arc<Drawing>,
+    pub(crate) path: String,
+    pub(crate) title: String,
+    pub(crate) disk: Option<crate::disk_stamp::DiskStamp>,
+    pub(crate) binary_dxf: bool,
+}
+
 /// One open drawing.
 #[derive(Clone, Debug)]
 pub struct DocState {
@@ -74,6 +87,9 @@ pub struct DocState {
     /// The revision [`DocState::records`] last followed: a frame that changed nothing does not
     /// walk the drawing again.
     pub(crate) records_revision: Option<u64>,
+    /// A save the host took for an answer it will give later (the cabinet commit). The drawing
+    /// stays unsaved until the host accepts it ([`DocState::confirm_pending_save`]).
+    pub(crate) pending_save: Option<PendingSave>,
 }
 
 static NEXT_UID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
@@ -110,12 +126,31 @@ impl DocState {
             open_fit_refused: false,
             records,
             records_revision: Some(1),
+            pending_save: None,
         }
     }
     /// The drawing has changes not saved to its file, or the Block Editor has changes not yet
     /// saved into its block.
     pub fn is_dirty(&self) -> bool {
         !Arc::ptr_eq(self.drawing(), &self.saved) || self.block_unsaved()
+    }
+
+    /// Mark the snapshot a pending save captured as saved under its path and title. Later edits
+    /// stay unsaved because they are a different drawing; returns whether a save was pending.
+    pub fn confirm_pending_save(&mut self) -> bool {
+        let Some(pending) = self.pending_save.take() else { return false };
+        self.saved = pending.drawing;
+        self.path = Some(pending.path);
+        self.title = pending.title;
+        self.disk = pending.disk;
+        self.binary_dxf = pending.binary_dxf;
+        self.end_undo_group();
+        true
+    }
+
+    /// Drop a pending save without marking the drawing saved (the host refused the commit).
+    pub fn cancel_pending_save(&mut self) -> bool {
+        self.pending_save.take().is_some()
     }
     /// Show the drawing an undo or redo step holds, with nothing selected; returns the drawing as
     /// it was, as the step back.

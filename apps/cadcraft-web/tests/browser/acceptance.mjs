@@ -37,6 +37,8 @@ const MIME = {
 
 const results = [];
 const stored = [];
+const requests = [];
+const cabinetControl = { hold: false, held: [], failNext: 0, refuseNext: 0 };
 const check = (name, ok, detail) => {
   results.push({ name, ok, ...(detail === undefined ? {} : { detail }) });
   console.log(`${ok ? "ok" : "FAIL"}  ${name}${detail === undefined ? "" : `  ${JSON.stringify(detail)}`}`);
@@ -67,7 +69,20 @@ function startRelay(bind, room) {
 }
 
 // The cabinet's commit endpoint: the page posts a Publication, this keeps every version and
-// answers with the version it took, so two commits leave the first stored.
+// answers with the version it took. A test can hold the answer, drop a connection before it
+// answers, or refuse one commit.
+function answerCommit(publication, response) {
+  if (cabinetControl.refuseNext > 0) {
+    cabinetControl.refuseNext -= 1;
+    response.writeHead(403, { "content-type": "application/json" });
+    response.end(JSON.stringify({ error: "the cabinet refused this commit" }));
+    return;
+  }
+  stored.push(publication);
+  response.writeHead(200, { "content-type": "application/json" });
+  response.end(JSON.stringify({ version: publication.version, etag: `v${publication.version}` }));
+}
+
 function cabinetServer() {
   return createServer((request, response) => {
     response.setHeader("access-control-allow-origin", "*");
@@ -88,9 +103,17 @@ function cabinetServer() {
     request.on("end", () => {
       try {
         const publication = JSON.parse(body);
-        stored.push(publication);
-        response.writeHead(200, { "content-type": "application/json" });
-        response.end(JSON.stringify({ version: publication.version, etag: `v${publication.version}` }));
+        requests.push(publication);
+        if (cabinetControl.failNext > 0) {
+          cabinetControl.failNext -= 1;
+          request.socket.destroy();
+          return;
+        }
+        if (cabinetControl.hold) {
+          cabinetControl.held.push({ publication, response });
+          return;
+        }
+        answerCommit(publication, response);
       } catch (error) {
         response.writeHead(400);
         response.end(JSON.stringify({ error: String(error) }));
@@ -122,6 +145,11 @@ async function inspect(page) {
 async function canvases(page) {
   const view = await call(page, "drawing.inspect");
   return view?.entities?.length ?? 0;
+}
+
+async function dirty(page) {
+  const view = await call(page, "ui.inspect");
+  return (view?.session?.documents ?? []).some((doc) => doc.active && doc.dirty);
 }
 
 async function openPage(base, room, ws, token, actor, cabinet) {
@@ -252,12 +280,25 @@ async function main() {
     });
     await ann.screenshot({ path: join(artifacts, "ann-sees-bob.png") });
 
-    // A Save in the room posts the file to the cabinet; the first version stays stored when the
-    // next commit takes a newer one.
+    // A Save in the room posts the file to the cabinet; the document stays unsaved until the
+    // cabinet's answer arrives, and the answer's etag is the next commit's precondition.
     const committedVersion = (await inspect(ann)).version;
-    await call(ann, "app.save", { path: room });
+    cabinetControl.hold = true;
+    const pendingReply = await call(ann, "app.save", { path: room });
+    const dirtyWhilePending = await dirty(ann);
+    check("Save stays unsaved while the cabinet has not answered", pendingReply?.pending === true && dirtyWhilePending, {
+      pending: pendingReply?.pending,
+      dirty: dirtyWhilePending,
+    });
+    await waitFor(async () => cabinetControl.held.length >= 1, 20_000, "the cabinet holding the first commit");
+    const heldFirst = cabinetControl.held.shift();
+    cabinetControl.hold = false;
+    answerCommit(heldFirst.publication, heldFirst.response);
     await waitFor(async () => stored.length >= 1, 20_000, "the cabinet's first commit");
+    await waitFor(async () => !(await dirty(ann)), 20_000, "Ann saved after the cabinet's answer");
+    check("the cabinet's answer marks the drawing saved", true, { version: heldFirst.publication.version });
     const first = stored[0];
+    const firstEtag = `v${first.version}`;
     const bytes = Buffer.from(first.bytes ?? []);
     await writeFile(join(artifacts, "commit.dxf"), bytes);
     const text = bytes.toString("latin1");
@@ -299,11 +340,45 @@ async function main() {
     });
     await bob.screenshot({ path: join(artifacts, "bob-after-resume.png") });
 
+    // The next Save names the first commit's etag. Its connection is dropped before the cabinet
+    // answers: the document stays unsaved and the same job is sent again.
+    const beforeDrop = requests.length;
+    cabinetControl.failNext = 1;
     await call(ann, "app.save", { path: room });
-    await waitFor(async () => stored.length >= 2, 20_000, "the cabinet's second commit");
+    const dirtyAfterDrop = await dirty(ann);
+    await waitFor(async () => requests.length >= beforeDrop + 1, 20_000, "the dropped commit request");
+    await waitFor(async () => stored.length >= 2, 20_000, "the cabinet's second commit after a drop");
+    const resent = requests.filter((publication) => publication.version === stored[1].version && publication.sha256 === stored[1].sha256);
+    check(
+      "a pending commit survives a dropped connection and is sent again",
+      dirtyAfterDrop && resent.length >= 2 && stored[1].expectedVersion === firstEtag,
+      { sends: resent.length, expectedVersion: stored[1].expectedVersion, firstEtag },
+    );
+    await waitFor(async () => !(await dirty(ann)), 20_000, "Ann saved after the resent commit");
     check("a newer commit leaves the first version stored", stored[1].version > stored[0].version && stored[0].bytes.length > 0, {
       versions: stored.map((publication) => publication.version),
     });
+
+    // A refused commit leaves the drawing unsaved and is not retried; a later Save publishes.
+    const beforeRefusal = await canvases(ann);
+    await call(bob, "cmdline.input", { text: "line 0,14 10,14" });
+    await waitFor(async () => (await canvases(ann)) > beforeRefusal, 30_000, "a change before the refused commit");
+    await waitFor(async () => (await inspect(ann)).version === (await inspect(bob)).version, 30_000, "both versions before refusal");
+    const refusedCount = stored.length;
+    const beforeRefusalRequests = requests.length;
+    cabinetControl.refuseNext = 1;
+    await call(ann, "app.save", { path: room });
+    await waitFor(async () => requests.length >= beforeRefusalRequests + 1, 20_000, "the refused commit request");
+    await sleep(600);
+    check("a refused commit leaves the drawing unsaved", (await dirty(ann)) && stored.length === refusedCount, {
+      dirty: await dirty(ann),
+      stored: stored.length,
+    });
+    const beforeRecovery = requests.length;
+    await call(ann, "app.save", { path: room });
+    await waitFor(async () => requests.length >= beforeRecovery + 1 && stored.length >= refusedCount + 1, 20_000, "the commit after the refusal");
+    await waitFor(async () => !(await dirty(ann)), 20_000, "Ann saved after the retry");
+    check("a later Save publishes after a refusal", stored.length === refusedCount + 1, { version: stored.at(-1).version });
 
     const summary = { room, relay: relayHttp, checks: results };
     await writeFile(join(artifacts, "summary.json"), JSON.stringify(summary, null, 2));
