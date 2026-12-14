@@ -432,7 +432,7 @@ fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
     };
     let d = &st.doc;
     let available = cadcraft_fonts::ttf::available_fonts();
-    let mut all_styles: Vec<cadcraft_doc::TextStyle> = d.text_styles.clone();
+    let mut all_styles: Vec<cadcraft_doc::TextStyle> = d.text_styles.to_vec();
     if all_styles.is_empty() {
         all_styles.push(cadcraft_doc::TextStyle::default());
     }
