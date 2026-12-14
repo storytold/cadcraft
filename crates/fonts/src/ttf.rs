@@ -1231,7 +1231,10 @@ pub fn descent_ratio(face: &Face) -> Option<f64> {
     let f = face.font()?;
     let descent = -f64::from(f.metrics(Size::new(UPEM), LocationRef::default()).descent);
     let r = descent / cached_cap_height(face, &f);
-    (r.is_finite() && r > 0.0 && r < 2.0).then_some(r)
+    // The bound is on the descent itself (two ems is nonsense), not on its ratio to the cap
+    // height: a short "A" makes a sound descent a large ratio, and the glyphs are scaled by that
+    // same cap height.
+    (r.is_finite() && r > 0.0 && descent < 2.0 * f64::from(UPEM)).then_some(r)
 }
 
 /// Cap heights the installation pins for metric-compatible substitutes, from `CADCRAFT_CAP_HEIGHT`

@@ -123,3 +123,16 @@ fn a_thin_contour_with_area_above_the_a_counts() {
     // The thin contour is the highest drawn point, and it is the text height.
     assert_near(drawn_top(&f, 'A'), 100.0, "the top of the A with its thin contour");
 }
+
+/// The descent is read against the same cap height the glyphs are scaled by, even when the "A" is
+/// so short that the ratio reaches 2: a bottom-justified text must not fall back to a third of
+/// its height while its glyphs follow the measured "A".
+#[test]
+fn a_short_a_keeps_the_descent_on_the_glyph_scale() {
+    // The face's descent is 200 units: an "A" 100 high makes the ratio exactly 2, one 90 high more.
+    for top in [100, 90] {
+        let f = face(&[('A', vec![rect(top)])], Some(650));
+        let d = ttf::descent_ratio(&f).expect("a valid descent is not rejected for a short A");
+        assert_near(d * f64::from(top), 200.0, "descent over the cap height");
+    }
+}
