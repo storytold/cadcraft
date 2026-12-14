@@ -162,6 +162,9 @@ pub struct Collab {
     live_error: Option<String>,
     /// The live link is gone or the relay forgot the session; the app dials again.
     resume_needed: bool,
+    /// The host wrote the last join and is waiting for its answer: the app retries the join on
+    /// its next beat instead of treating the wait as a failed link.
+    join_pending: bool,
     /// Who else is in the session, as the host last reported them.
     presence: Presence,
     /// What the live replica holds that CADCraft does not model (TASK.md §6), refreshed when the
@@ -191,6 +194,7 @@ impl Collab {
             live_word: None,
             live_error: None,
             resume_needed: false,
+            join_pending: false,
             presence: Presence::default(),
             unsupported: cadcraft_doc::Unsupported::default(),
             role: Role::Editor,
@@ -231,14 +235,24 @@ impl Collab {
                 self.live_word = Some(SyncStatus::Pending);
                 self.live_error = None;
                 self.resume_needed = false;
+                self.join_pending = false;
                 Ok(adopted)
             }
             Err(error) => {
-                self.live_word = Some(SyncStatus::Error);
+                // A browser host answers on a later event: the join is written and the app retries
+                // the same join next beat, so the wait is not an error word.
+                self.join_pending = error == RoomError::Pending;
+                self.live_word = Some(if self.join_pending { SyncStatus::Pending } else { SyncStatus::Error });
                 self.live_error = Some(error.to_string());
                 Err(error.to_string())
             }
         }
+    }
+
+    /// Whether a join written by the host is still waiting for the relay's answer. The app retries
+    /// the join while this holds, instead of dialling again or reporting an offline session.
+    pub fn join_pending(&self) -> bool {
+        self.join_pending
     }
 
     /// Whether the app turned the session on.
@@ -403,6 +417,7 @@ impl Collab {
             }
             Err(error) => {
                 self.live_word = Some(match error {
+                    RoomError::Pending => SyncStatus::Pending,
                     RoomError::Link(_) | RoomError::SessionGone => {
                         self.resume_needed = true;
                         SyncStatus::Offline
@@ -462,9 +477,12 @@ impl Collab {
                 Ok(adopted)
             }
             Err(error) => {
-                self.live_word = Some(SyncStatus::Offline);
+                self.join_pending = error == RoomError::Pending;
+                self.live_word = Some(if self.join_pending { SyncStatus::Pending } else { SyncStatus::Offline });
                 self.live_error = Some(error.to_string());
-                self.resume_needed = true;
+                // A wait for the answer is not a dead link: the app retries this resume over the
+                // same link rather than dialling a new one.
+                self.resume_needed = !self.join_pending;
                 Err(error.to_string())
             }
         }
@@ -744,6 +762,93 @@ mod tests {
         assert_eq!(collab.status().word(), "error");
         assert!(collab.live_error().is_some());
         assert!(!collab.live_link_down(), "there is no room to resume");
+    }
+
+    /// A browser host writes a call now and its answer arrives on a later event. The app must
+    /// retry the join instead of calling the link dead, and a beat held at its first call is a
+    /// wait, not a reconnect: without that the window drops the room on its first frame.
+    #[test]
+    fn a_browser_join_and_beat_wait_for_an_answer_that_has_not_arrived_yet() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        struct BrowserQuiet {
+            joined: Rc<Cell<bool>>,
+            hold_next: Rc<Cell<usize>>,
+        }
+        impl LiveLink for BrowserQuiet {
+            fn call(&mut self, call: LiveCall) -> Result<LiveAnswer, LiveLinkError> {
+                if self.hold_next.get() > 0 {
+                    self.hold_next.set(self.hold_next.get() - 1);
+                    return Err(LiveLinkError::pending());
+                }
+                match call {
+                    LiveCall::Join { .. } => {
+                        // The join the page wrote first is answered now, so the retry completes.
+                        self.joined.set(true);
+                        Ok(LiveAnswer::Joined {
+                            session: "s1".into(),
+                            peer: cadcraft_collab_client::LivePeer { id: "p1".into(), display: "ann".into(), role: LiveRole::Edit.into(), at: None },
+                            relay: "test".into(),
+                            sequence: 0,
+                            replica: 1,
+                            resumed: true,
+                            tail: Vec::new(),
+                            locks: Vec::new(),
+                        })
+                    }
+                    LiveCall::Presence { .. } => Ok(LiveAnswer::Presence { peers: Vec::new() }),
+                    LiveCall::Acquire { scope, session, .. } => Ok(LiveAnswer::Lock { scope, session, expires_in_ms: 60_000 }),
+                    LiveCall::Submit { .. } => Ok(LiveAnswer::Sequence { sequence: 0 }),
+                    other => Err(LiveLinkError(format!("unexpected call: {other:?}"))),
+                }
+            }
+        }
+
+        let joined = Rc::new(Cell::new(false));
+        let hold_next = Rc::new(Cell::new(1));
+        let window = || Window { base: Drawing::new_metric(), local: Vec::new(), renames: TableRenames::default() };
+        let mut collab = Collab::disabled();
+        let first = collab.start_live(
+            Box::new(BrowserQuiet { joined: joined.clone(), hold_next: hold_next.clone() }),
+            DocumentId::new("plan.dxf"),
+            "ann".into(),
+            LiveRole::Edit,
+            window(),
+            0,
+        );
+        assert!(first.is_err(), "the first join is only written");
+        assert!(collab.join_pending(), "the wait is a pending join, not a failed link");
+        assert_eq!(collab.status().word(), "pending");
+        assert!(!collab.live_link_down());
+
+        collab
+            .start_live(
+                Box::new(BrowserQuiet { joined: joined.clone(), hold_next: hold_next.clone() }),
+                DocumentId::new("plan.dxf"),
+                "ann".into(),
+                LiveRole::Edit,
+                window(),
+                0,
+            )
+            .expect("the retried join completes");
+        assert!(!collab.join_pending());
+        assert!(collab.is_enabled());
+
+        // The next beat's first call is held: the room survives it, and the retry publishes.
+        hold_next.set(1);
+        let mut engine = Drawing::new_metric();
+        engine
+            .add(
+                &Space::Model,
+                Common::default(),
+                EntityKind::Point(cadcraft_doc::Point { p: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0), angle: 0.0 }),
+            )
+            .expect("a point");
+        assert!(collab.pump(&engine, &TableRenames::default()).is_none(), "the beat waits");
+        assert!(!collab.live_link_down(), "waiting for an answer is not a dropped link");
+        assert_eq!(collab.status().word(), "pending");
+        assert!(collab.pump(&engine, &TableRenames::default()).is_some(), "the retried beat publishes");
     }
 
     /// A join names the objects CADCraft does not model and keeps the session editable: the

@@ -242,6 +242,36 @@ impl LiveLink for MockRelay {
     }
 }
 
+/// A host whose answers arrive on a later event, as a browser's socket does: the next `hold` calls
+/// are written but report [`LiveLinkError::pending`] without reaching the relay. Retrying the same
+/// room call is what the app does on its next beat.
+#[derive(Clone)]
+pub(crate) struct Deferred {
+    inner: MockRelay,
+    hold: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Deferred {
+    pub(crate) fn new(inner: MockRelay, hold: usize) -> Self {
+        Deferred { inner, hold: Arc::new(std::sync::atomic::AtomicUsize::new(hold)) }
+    }
+
+    /// Hold back the next `calls` calls, as a browser link whose answers have not arrived.
+    pub(crate) fn hold(&self, calls: usize) {
+        self.hold.store(calls, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+impl LiveLink for Deferred {
+    fn call(&mut self, call: LiveCall) -> Result<LiveAnswer, LiveLinkError> {
+        if self.hold.load(std::sync::atomic::Ordering::SeqCst) > 0 {
+            self.hold.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+            return Err(LiveLinkError::pending());
+        }
+        self.inner.call(call)
+    }
+}
+
 fn text_live_error(error: TextError) -> LiveError {
     match error {
         TextError::Absent => LiveError::Absent,

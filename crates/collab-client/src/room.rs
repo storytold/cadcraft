@@ -58,6 +58,9 @@ pub const LOCK_TTL_MS: u64 = 60_000;
 pub enum RoomError {
     /// The link is gone: build a new room with [`LiveRoom::resume`].
     Link(String),
+    /// The host wrote the call and has not received the relay's answer yet. Not a failure: retry
+    /// the same beat, and the room keeps every call it already sent.
+    Pending,
     /// The relay refused the call; the status word says which.
     Contract(SessionError),
     /// The relay no longer knows the session; the caller joins fresh and takes a snapshot.
@@ -78,6 +81,7 @@ impl std::fmt::Display for RoomError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             RoomError::Link(message) => write!(f, "the live link: {message}"),
+            RoomError::Pending => f.write_str("the relay's answer has not arrived yet"),
             RoomError::Contract(error) => write!(f, "the relay refused the call: {error}"),
             RoomError::SessionGone => f.write_str("the relay no longer knows this session"),
             RoomError::Snapshot => f.write_str("the replica needs a snapshot"),
@@ -502,6 +506,9 @@ impl<L: LiveLink> LiveRoom<L> {
 }
 
 fn room_error<L: LiveLink>(client: &LiveClient<L>, error: SessionError) -> RoomError {
+    if client.link_pending() {
+        return RoomError::Pending;
+    }
     if let Some(message) = client.link_error() {
         return RoomError::Link(message);
     }

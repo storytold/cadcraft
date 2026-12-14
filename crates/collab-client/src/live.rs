@@ -591,9 +591,31 @@ impl LiveAnswer {
 }
 
 /// Why a [`LiveLink`] could not carry a call.
+///
+/// A browser's socket answers asynchronously: the call is written now and the answer arrives in a
+/// later event. [`LiveLink::call`] is synchronous, so such a host reports [`LiveLinkError::pending`]
+/// and the app retries the same call on its next beat. The room keeps every call it has not
+/// answered, so retrying is safe; a closed link is an ordinary error instead.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("the live link is closed: {0}")]
 pub struct LiveLinkError(pub String);
+
+/// The sentence a browser host returns while the relay has not answered yet. It never reaches the
+/// user: the room turns it into [`RoomError::Pending`](crate::RoomError::Pending), which the app
+/// retries instead of reporting.
+const PENDING: &str = "the host has not answered this call yet";
+
+impl LiveLinkError {
+    /// The host wrote the call and has not received its answer yet; retry the same call later.
+    pub fn pending() -> Self {
+        LiveLinkError(PENDING.to_owned())
+    }
+
+    /// Whether this is a wait for an answer, not a failed link.
+    pub fn is_pending(&self) -> bool {
+        self.0 == PENDING
+    }
+}
 
 /// The host's side of the envelope: carry one call and return one answer.
 ///
@@ -638,6 +660,9 @@ struct State<L> {
     /// [`SessionError`] has no word for a dead link, so the app reads this to decide to
     /// reconnect instead of treating the refusal as the relay's.
     link_error: Option<String>,
+    /// The host wrote the last call and its answer had not arrived: the app retries instead of
+    /// reconnecting.
+    link_pending: bool,
     /// This replica's mirror of the text surface. The relay is authoritative for the resolved
     /// string; this store only answers `state`, which the contract keeps local to a replica.
     texts: TextStore,
@@ -670,6 +695,7 @@ impl<L: LiveLink> LiveClient<L> {
                 role: Role::View,
                 needs_snapshot: false,
                 link_error: None,
+                link_pending: false,
                 texts,
             }),
         }
@@ -720,6 +746,12 @@ impl<L: LiveLink> LiveClient<L> {
     /// Why the last call could not reach the relay, until a call answers again.
     pub fn link_error(&self) -> Option<String> {
         self.lock().link_error.clone()
+    }
+
+    /// Whether the host is still waiting for the answer to the last call. The room turns this into
+    /// [`RoomError::Pending`](crate::RoomError::Pending), and the app retries its beat.
+    pub fn link_pending(&self) -> bool {
+        self.lock().link_pending
     }
 
     /// Replace the replica after a gap; the caller joins again from `version`.
@@ -1011,12 +1043,16 @@ impl<L: LiveLink> State<L> {
         match self.link.call(call) {
             Ok(answer) => {
                 self.link_error = None;
+                self.link_pending = false;
                 Ok(answer)
             }
             // `Absent` is the contract's word for "no live backend is connected"; the reason
-            // stays here for the app, which reconnects instead of reporting a relay refusal.
+            // stays here for the app, which reconnects instead of reporting a relay refusal. A
+            // browser host that has only written the call is not a dead link: the room reports the
+            // wait and the app retries the same beat.
             Err(error) => {
-                self.link_error = Some(error.to_string());
+                self.link_pending = error.is_pending();
+                self.link_error = (!self.link_pending).then(|| error.to_string());
                 Err(SessionError::Absent)
             }
         }

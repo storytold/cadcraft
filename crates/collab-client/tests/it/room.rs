@@ -11,7 +11,7 @@ use cadcraft_doc::geom::Vec3;
 use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Layer, MText, Point, Space, Unknown};
 use craft_live::{DocumentId, Role, SessionError};
 
-use crate::live::MockRelay;
+use crate::live::{Deferred, MockRelay};
 
 fn doc() -> DocumentId {
     DocumentId::new("plan.dxf")
@@ -53,6 +53,28 @@ fn two_rooms_converge_through_the_tail() {
     assert_eq!(applied.space(&Space::Model), engine.space(&Space::Model));
     assert_eq!(bob.version(), 1);
     assert!(!bob.needs_snapshot());
+}
+
+/// A browser host answers on a later event. A join it wrote but has not heard back is a wait, not
+/// a dead link: the room opens on the retry, and a beat held at its first call publishes on the
+/// beat after it. Without the wait the room reports a link failure and the window would drop it.
+#[test]
+fn a_join_and_a_beat_wait_for_an_answer_the_host_has_not_received_yet() {
+    let relay = MockRelay::new();
+    let link = Deferred::new(relay.clone(), 1);
+    let window = || Window { base: Drawing::new_metric(), local: Vec::new(), renames: TableRenames::default() };
+
+    assert!(matches!(LiveRoom::open(link.clone(), doc(), "ann", Role::Edit, window(), 0), Err(RoomError::Pending)), "a join only written is a wait");
+    let (mut ann, adopted) = LiveRoom::open(link.clone(), doc(), "ann", Role::Edit, window(), 0).expect("the join completes on the retry");
+    assert!(adopted.is_none(), "a fresh room has no history to adopt");
+
+    // The beat's first call is held: the room reports the wait and keeps what it already sent.
+    link.hold(1);
+    let engine = with_point(1.0);
+    assert_eq!(ann.tick(&engine, &TableRenames::default()).unwrap_err(), RoomError::Pending);
+    let tick = ann.tick(&engine, &TableRenames::default()).expect("the retried beat publishes");
+    assert!(tick.published);
+    assert_eq!(ann.version(), 1);
 }
 
 /// A broken link is reported as a link error, and a resume under the same session keeps the

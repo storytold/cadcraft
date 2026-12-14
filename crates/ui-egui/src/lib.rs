@@ -1363,6 +1363,13 @@ impl CadApp {
         self.collab.live_link_down()
     }
 
+    /// Whether a join or resume was written and the relay's answer has not arrived yet. A browser
+    /// host answers on a later event, so the page retries while this holds.
+    #[cfg(feature = "collab")]
+    pub fn live_join_pending(&self) -> bool {
+        self.collab.join_pending()
+    }
+
     /// Whether a live room is joined right now.
     #[cfg(feature = "collab")]
     pub fn live_running(&self) -> bool {

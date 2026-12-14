@@ -56,6 +56,8 @@
 
 mod compaction;
 mod endpoint;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod host;
 mod journal;
 mod live;
 mod metrics;
