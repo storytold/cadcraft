@@ -1169,6 +1169,23 @@ mod tests {
     use super::*;
 
     #[test]
+    fn anno_payload_keeps_an_absent_annoallvisible_absent() {
+        // A payload forced by a non-default scale carries no ANNOALLVISIBLE
+        // when the drawing never set one (its default differs by container).
+        let mut d = cadcraft_doc::Drawing::default();
+        d.header.set_str("CANNOSCALE", "2:1");
+        let chunks = anno_chunks(&d, false).expect("payload for a non-default scale");
+        let payload = parse_anno(&chunks.concat()).expect("payload parses");
+        assert_eq!(payload.annoallvisible, None, "absent stays absent");
+        d.header.set_i64("ANNOALLVISIBLE", 0);
+        let chunks = anno_chunks(&d, false).expect("payload");
+        assert_eq!(parse_anno(&chunks.concat()).unwrap().annoallvisible, Some(0));
+        d.header.set_i64("ANNOALLVISIBLE", 1);
+        let chunks = anno_chunks(&d, false).expect("payload");
+        assert_eq!(parse_anno(&chunks.concat()).unwrap().annoallvisible, Some(1));
+    }
+
+    #[test]
     fn every_dimvar_has_a_code() {
         for (_, field) in cadcraft_doc::DIMVARS {
             assert!(dim_code(field).is_some(), "{field} has no DXF group code");
