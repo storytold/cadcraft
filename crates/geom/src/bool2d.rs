@@ -8,6 +8,7 @@ use crate::{Arc, Bounds2, Line, PI, PolyVertex, Polyline, Segment, TAU, Vec2, ar
 /// Upper bounds keeping planar arrangement construction predictable on hostile inputs.
 pub const MAX_INPUT_SEGMENTS: usize = 20_000;
 const MAX_PAIR_TESTS: usize = 10_000_000;
+const MAX_CLASSIFY_STEPS: usize = 50_000_000;
 const MAX_SUB_SEGMENTS: usize = 100_000;
 pub const MAX_OUTPUT_LOOPS: usize = 10_000;
 
@@ -52,73 +53,186 @@ fn split_arc_by_ts(arc: Arc, ccw: bool, ts_ccw: &[f64]) -> Vec<Segment> {
     out
 }
 
-fn monotone_arc_pieces(seg: Segment) -> Vec<Segment> {
-    match seg {
-        Segment::Line(_) => vec![seg],
-        Segment::Arc { arc, ccw } => {
-            let sweep = arc.sweep();
-            let mut ts = vec![0.0_f64, 1.0];
-            for k in 0..4 {
-                let a = f64::from(k) * std::f64::consts::FRAC_PI_2;
-                let d = norm_angle(a - arc.start);
-                if d > 1e-12 && d < sweep - 1e-12 {
-                    ts.push(d / sweep);
+#[derive(Clone, Copy)]
+enum QuerySegKind {
+    Line,
+    Arc(Arc),
+}
+
+#[derive(Clone, Copy)]
+struct QuerySeg {
+    p0: Vec2,
+    p1: Vec2,
+    kind: QuerySegKind,
+    min_y: f64,
+    max_y: f64,
+    max_x: f64,
+}
+
+impl QuerySeg {
+    fn from_line(p0: Vec2, p1: Vec2, out_bb: &mut Bounds2) -> Option<Self> {
+        if !(p0.is_finite() && p1.is_finite()) {
+            return None;
+        }
+        *out_bb = out_bb.union(&Bounds2::new(p0, p1));
+        Some(Self { p0, p1, kind: QuerySegKind::Line, min_y: p0.y.min(p1.y), max_y: p0.y.max(p1.y), max_x: p0.x.max(p1.x) })
+    }
+
+    fn from_arc_piece(p0: Vec2, p1: Vec2, arc: Arc, out_bb: &mut Bounds2) -> Option<Self> {
+        if !(p0.is_finite() && p1.is_finite() && arc.center.is_finite() && arc.radius.is_finite()) {
+            return None;
+        }
+        let mut bb = Bounds2::new(p0, p1);
+        bb = bb.union(&arc.bounds());
+        *out_bb = out_bb.union(&bb);
+        Some(Self {
+            p0,
+            p1,
+            kind: QuerySegKind::Arc(arc),
+            min_y: bb.min.y.min(p0.y).min(p1.y),
+            max_y: bb.max.y.max(p0.y).max(p1.y),
+            max_x: bb.max.x.max(p0.x).max(p1.x),
+        })
+    }
+}
+
+/// Pre-indexed closed line+arc loop for `O(log N)` exact point-in-loop queries with bit-exact
+/// shared endpoints across adjacent segments and quadrant splits.
+pub struct LoopQuery {
+    bb: Bounds2,
+    segs: Vec<QuerySeg>,
+    prefix_max_y: Vec<f64>,
+    raw_seg_count: usize,
+    probe: Option<Vec2>,
+}
+
+impl LoopQuery {
+    /// Build a reusable spatial query structure from a closed polyline.
+    pub fn new(poly: &Polyline) -> Self {
+        let n = poly.vertices.len();
+        let mut bb = Bounds2::EMPTY;
+        let mut segs = Vec::with_capacity(n);
+        let mut probe: Option<Vec2> = None;
+
+        for i in 0..n {
+            let (Some(a), Some(b)) = (poly.vertices.get(i), poly.vertices.get((i + 1) % n)) else {
+                continue;
+            };
+            if !(a.p.is_finite() && b.p.is_finite() && a.bulge.is_finite()) {
+                continue;
+            }
+            if let Some((arc, ccw)) = bulge_to_arc(a.p, b.p, a.bulge) {
+                if probe.is_none() && arc.len() > 1e-12 && arc.mid_point().is_finite() {
+                    probe = Some(arc.mid_point());
+                }
+                let sweep = arc.sweep();
+                let mut splits: Vec<(f64, Vec2)> = Vec::new();
+                for k in 0..4u32 {
+                    let ang = f64::from(k) * std::f64::consts::FRAC_PI_2;
+                    let d = norm_angle(ang - arc.start);
+                    if d > 1e-12 && d < sweep - 1e-12 {
+                        let pt = match k {
+                            0 => Vec2::new(arc.center.x + arc.radius, arc.center.y),
+                            1 => Vec2::new(arc.center.x, arc.center.y + arc.radius),
+                            2 => Vec2::new(arc.center.x - arc.radius, arc.center.y),
+                            _ => Vec2::new(arc.center.x, arc.center.y - arc.radius),
+                        };
+                        splits.push((d / sweep, pt));
+                    }
+                }
+                splits.sort_by(|x, y| x.0.total_cmp(&y.0));
+                splits.dedup_by(|x, y| (x.0 - y.0).abs() <= 1e-12);
+
+                let (ccw_start, ccw_end) = if ccw { (a.p, b.p) } else { (b.p, a.p) };
+                let mut chain = Vec::with_capacity(splits.len() + 2);
+                chain.push((0.0_f64, ccw_start));
+                chain.extend(splits);
+                chain.push((1.0_f64, ccw_end));
+
+                for w in chain.windows(2) {
+                    let (Some(&(t0, p0)), Some(&(t1, p1))) = (w.first(), w.get(1)) else { continue };
+                    let piece_arc = Arc::new(arc.center, arc.radius, arc.start + sweep * t0, arc.start + sweep * t1);
+                    if let Some(qs) = QuerySeg::from_arc_piece(p0, p1, piece_arc, &mut bb) {
+                        segs.push(qs);
+                    }
+                }
+            } else {
+                if probe.is_none() && a.p.dist(b.p) > 1e-12 {
+                    let m = a.p.mid(b.p);
+                    if m.is_finite() {
+                        probe = Some(m);
+                    }
+                }
+                if let Some(qs) = QuerySeg::from_line(a.p, b.p, &mut bb) {
+                    segs.push(qs);
                 }
             }
-            ts.sort_by(f64::total_cmp);
-            ts.dedup_by(|a, b| (*a - *b).abs() <= 1e-12);
-            split_arc_by_ts(arc, ccw, &ts)
         }
-    }
-}
 
-fn build_query_loops(loops: &[Polyline]) -> Vec<(Bounds2, Vec<Segment>)> {
-    let mut out = Vec::with_capacity(loops.len());
-    for poly in loops {
-        let closed_poly = Polyline { vertices: poly.vertices.clone(), closed: true };
-        let mut segs = Vec::new();
-        let mut bb = Bounds2::EMPTY;
-        for seg in closed_poly.segments() {
-            for piece in monotone_arc_pieces(seg) {
-                bb = bb.union(&piece.bounds());
-                segs.push(piece);
+        let raw_seg_count = segs.len();
+        segs.sort_by(|x, y| x.min_y.total_cmp(&y.min_y));
+        let mut prefix_max_y = Vec::with_capacity(segs.len());
+        let mut cur_max = f64::NEG_INFINITY;
+        for s in &segs {
+            cur_max = cur_max.max(s.max_y);
+            prefix_max_y.push(cur_max);
+        }
+        Self { bb, segs, prefix_max_y, raw_seg_count, probe }
+    }
+
+    pub fn bounds(&self) -> Bounds2 {
+        self.bb
+    }
+
+    pub fn seg_count(&self) -> usize {
+        self.raw_seg_count
+    }
+
+    /// A finite interior-segment midpoint suitable for nesting checks.
+    pub fn probe_point(&self) -> Option<Vec2> {
+        self.probe
+    }
+
+    /// Exact even-odd containment test for `p` inside this single loop.
+    pub fn contains(&self, p: Vec2) -> bool {
+        let mut steps = 0usize;
+        self.contains_counted(p, &mut steps, usize::MAX).unwrap_or(false)
+    }
+
+    fn contains_counted(&self, p: Vec2, steps: &mut usize, max_steps: usize) -> Result<bool, BoolError> {
+        if !p.is_finite() || self.segs.is_empty() || !self.bb.contains(p) {
+            return Ok(false);
+        }
+        let hi = self.segs.partition_point(|s| s.min_y <= p.y);
+        let mut inside = false;
+        for idx in (0..hi).rev() {
+            if self.prefix_max_y.get(idx).is_some_and(|&m| m < p.y) {
+                break;
             }
-        }
-        if !segs.is_empty() {
-            out.push((bb, segs));
-        }
-    }
-    out
-}
-
-fn point_in_query_loops(qloops: &[(Bounds2, Vec<Segment>)], p: Vec2) -> bool {
-    if !p.is_finite() {
-        return false;
-    }
-    let mut inside = false;
-    for (bb, segs) in qloops {
-        if !bb.contains(p) {
-            continue;
-        }
-        for seg in segs {
-            let p0 = seg.start();
-            let p1 = seg.end();
-            let crosses_y = (p0.y <= p.y && p1.y > p.y) || (p1.y <= p.y && p0.y > p.y);
+            *steps = steps.saturating_add(1);
+            if *steps > max_steps {
+                return Err(BoolError::TooComplex);
+            }
+            let Some(s) = self.segs.get(idx) else { continue };
+            if s.max_y < p.y || s.max_x < p.x {
+                continue;
+            }
+            let crosses_y = (s.p0.y <= p.y && s.p1.y > p.y) || (s.p1.y <= p.y && s.p0.y > p.y);
             if !crosses_y {
                 continue;
             }
-            let x_hit = match seg {
-                Segment::Line(l) => {
-                    let dy = l.b.y - l.a.y;
+            let x_hit = match s.kind {
+                QuerySegKind::Line => {
+                    let dy = s.p1.y - s.p0.y;
                     if dy.abs() <= 1e-300 {
                         continue;
                     }
-                    l.a.x + (p.y - l.a.y) * (l.b.x - l.a.x) / dy
+                    s.p0.x + (p.y - s.p0.y) * (s.p1.x - s.p0.x) / dy
                 }
-                Segment::Arc { arc, .. } => {
+                QuerySegKind::Arc(arc) => {
                     let dy = p.y - arc.center.y;
                     let dx = (arc.radius * arc.radius - dy * dy).max(0.0).sqrt();
-                    let right = (p0.x - arc.center.x) + (p1.x - arc.center.x) >= 0.0;
+                    let right = (s.p0.x - arc.center.x) + (s.p1.x - arc.center.x) >= 0.0;
                     if right { arc.center.x + dx } else { arc.center.x - dx }
                 }
             };
@@ -126,8 +240,25 @@ fn point_in_query_loops(qloops: &[(Bounds2, Vec<Segment>)], p: Vec2) -> bool {
                 inside = !inside;
             }
         }
+        Ok(inside)
     }
-    inside
+}
+
+fn build_query_loops(loops: &[Polyline]) -> Vec<LoopQuery> {
+    loops.iter().map(LoopQuery::new).filter(|q| !q.segs.is_empty()).collect()
+}
+
+fn point_in_query_loops(qloops: &[LoopQuery], p: Vec2, steps: &mut usize, max_steps: usize) -> Result<bool, BoolError> {
+    if !p.is_finite() {
+        return Ok(false);
+    }
+    let mut inside = false;
+    for q in qloops {
+        if q.contains_counted(p, steps, max_steps)? {
+            inside = !inside;
+        }
+    }
+    Ok(inside)
 }
 
 /// Exact even-odd containment test for a point inside closed line+arc loops.
@@ -136,13 +267,17 @@ pub fn point_in_loops(loops: &[Polyline], p: Vec2) -> bool {
         return false;
     }
     let qloops = build_query_loops(loops);
-    point_in_query_loops(&qloops, p)
+    let mut steps = 0usize;
+    point_in_query_loops(&qloops, p, &mut steps, usize::MAX).unwrap_or(false)
 }
 
 fn extract_presplit_segments(loops: &[Polyline], tol: f64, out: &mut Vec<Segment>) -> Result<(), BoolError> {
     for poly in loops {
         let closed_poly = Polyline { vertices: poly.vertices.clone(), closed: true };
-        for seg in closed_poly.segments() {
+        let segs = closed_poly.segments();
+        let has_non_deg = segs.iter().any(|s| s.len() > 0.0);
+        let mut pushed_for_loop = 0usize;
+        for seg in segs {
             if seg.len() <= tol {
                 continue;
             }
@@ -152,6 +287,7 @@ fn extract_presplit_segments(loops: &[Polyline], tol: f64, out: &mut Vec<Segment
                         return Err(BoolError::TooComplex);
                     }
                     out.push(seg);
+                    pushed_for_loop += 1;
                 }
                 Segment::Arc { arc, ccw } => {
                     let sweep = arc.sweep();
@@ -172,8 +308,12 @@ fn extract_presplit_segments(loops: &[Polyline], tol: f64, out: &mut Vec<Segment
                         let ts: Vec<f64> = (0..=parts).map(|i| f64::from(u32::try_from(i).unwrap_or(0)) / pf).collect();
                         out.extend(split_arc_by_ts(arc, ccw, &ts));
                     }
+                    pushed_for_loop += parts;
                 }
             }
+        }
+        if has_non_deg && pushed_for_loop == 0 {
+            return Err(BoolError::TooComplex);
         }
     }
     Ok(())
@@ -581,33 +721,70 @@ fn classify_half_edges(
     b_shifted: &[Polyline],
     op: BoolOp,
     scale: f64,
-) -> (Vec<HalfEdge>, Vec<Vec<usize>>) {
+) -> Result<(Vec<HalfEdge>, Vec<Vec<usize>>), BoolError> {
     let q_a = build_query_loops(a_shifted);
     let q_b = build_query_loops(b_shifted);
     let mut half_edges: Vec<HalfEdge> = Vec::new();
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); vertex_count];
 
+    let mut x_order: Vec<usize> = (0..arr_edges.len()).collect();
+    x_order.sort_by(|&i, &j| {
+        let ax = arr_edges.get(i).map_or(0.0, |e| e.bb.min.x);
+        let bx = arr_edges.get(j).map_or(0.0, |e| e.bb.min.x);
+        ax.total_cmp(&bx)
+    });
+    let mut prefix_max_x = Vec::with_capacity(x_order.len());
+    let mut cur_max_x = f64::NEG_INFINITY;
+    for &i in &x_order {
+        cur_max_x = cur_max_x.max(arr_edges.get(i).map_or(f64::NEG_INFINITY, |e| e.bb.max.x));
+        prefix_max_x.push(cur_max_x);
+    }
+    let mut steps = 0usize;
+
     for (idx, edge) in arr_edges.iter().enumerate() {
         let m = edge.seg.at(0.5);
-        let mut d_min = f64::INFINITY;
-        for (other_idx, other) in arr_edges.iter().enumerate() {
-            if other_idx != idx && other.bb.expand(d_min.min(scale)).contains(m) {
-                d_min = d_min.min(point_seg_dist(m, &other.seg));
-            }
-        }
         let mut cap = (0.1 * edge.seg.len()).min(scale * 1e-4);
         if let Segment::Arc { arc, .. } = edge.seg {
             cap = cap.min(0.1 * arc.radius);
         }
-        let eps_probe = if d_min.is_finite() { (0.25 * d_min).min(cap) } else { cap };
+        let mut d_min = cap * 4.0;
+        let hi = x_order.partition_point(|&k| arr_edges.get(k).is_some_and(|e| e.bb.min.x <= m.x + d_min));
+        for pos in (0..hi).rev() {
+            if prefix_max_x.get(pos).is_some_and(|&mx| mx < m.x - d_min) {
+                break;
+            }
+            steps = steps.saturating_add(1);
+            if steps > MAX_CLASSIFY_STEPS {
+                return Err(BoolError::TooComplex);
+            }
+            let Some(&other_idx) = x_order.get(pos) else { continue };
+            if other_idx == idx {
+                continue;
+            }
+            let Some(other) = arr_edges.get(other_idx) else { continue };
+            if other.bb.max.x < m.x - d_min || other.bb.min.y > m.y + d_min || other.bb.max.y < m.y - d_min {
+                continue;
+            }
+            d_min = d_min.min(point_seg_dist(m, &other.seg));
+        }
+
+        let eps_probe = (0.25 * d_min).min(cap);
         if !(eps_probe > 0.0 && eps_probe.is_finite()) {
-            continue;
+            return Err(BoolError::TooComplex);
         }
         let n_left = edge.seg.tangent(0.5).perp();
         let p_left = m + n_left * eps_probe;
         let p_right = m - n_left * eps_probe;
-        let keep_left = eval_op(point_in_query_loops(&q_a, p_left), point_in_query_loops(&q_b, p_left), op);
-        let keep_right = eval_op(point_in_query_loops(&q_a, p_right), point_in_query_loops(&q_b, p_right), op);
+        let keep_left = eval_op(
+            point_in_query_loops(&q_a, p_left, &mut steps, MAX_CLASSIFY_STEPS)?,
+            point_in_query_loops(&q_b, p_left, &mut steps, MAX_CLASSIFY_STEPS)?,
+            op,
+        );
+        let keep_right = eval_op(
+            point_in_query_loops(&q_a, p_right, &mut steps, MAX_CLASSIFY_STEPS)?,
+            point_in_query_loops(&q_b, p_right, &mut steps, MAX_CLASSIFY_STEPS)?,
+            op,
+        );
 
         if keep_left && !keep_right {
             let hid = half_edges.len();
@@ -624,7 +801,7 @@ fn classify_half_edges(
         }
     }
 
-    (half_edges, adj)
+    Ok((half_edges, adj))
 }
 
 fn trace_kept_loops(mut half_edges: Vec<HalfEdge>, adj: &[Vec<usize>], origin: Vec2, tol: f64) -> Result<Vec<Polyline>, BoolError> {
@@ -643,9 +820,11 @@ fn trace_kept_loops(mut half_edges: Vec<HalfEdge>, adj: &[Vec<usize>], origin: V
 
         for _ in 0..max_walk {
             let (cur_to, cur_seg, cur_c_end) = {
-                let Some(he) = half_edges.get_mut(cur_id) else { break };
+                let Some(he) = half_edges.get_mut(cur_id) else {
+                    return Err(BoolError::TooComplex);
+                };
                 if he.used {
-                    break;
+                    return Err(BoolError::TooComplex);
                 }
                 he.used = true;
                 (he.to, he.seg, he.curvature_end())
@@ -657,7 +836,9 @@ fn trace_kept_loops(mut half_edges: Vec<HalfEdge>, adj: &[Vec<usize>], origin: V
             }
             let d_in_rev = -cur_seg.tangent(1.0);
             let c_in_rev = -cur_c_end;
-            let Some(cands) = adj.get(cur_to) else { break };
+            let Some(cands) = adj.get(cur_to) else {
+                return Err(BoolError::TooComplex);
+            };
             let mut best_next: Option<usize> = None;
             for &cand_id in cands {
                 let Some(cand) = half_edges.get(cand_id) else { continue };
@@ -674,22 +855,110 @@ fn trace_kept_loops(mut half_edges: Vec<HalfEdge>, adj: &[Vec<usize>], origin: V
                     best_next = Some(cand_id);
                 }
             }
-            let Some(next_id) = best_next else { break };
+            let Some(next_id) = best_next else {
+                return Err(BoolError::TooComplex);
+            };
             cur_id = next_id;
         }
 
-        if closed_ok && !chain.is_empty() {
-            let poly = simplify_loop(chain, tol);
-            if poly.vertices.len() >= 2 && poly.area().abs() > tol * tol {
-                if out_loops.len() >= MAX_OUTPUT_LOOPS {
-                    return Err(BoolError::TooComplex);
-                }
-                out_loops.push(Polyline { vertices: poly.vertices.into_iter().map(|v| PolyVertex { p: v.p + origin, ..v }).collect(), closed: true });
+        if !closed_ok || chain.is_empty() {
+            return Err(BoolError::TooComplex);
+        }
+        let poly = simplify_loop(chain, tol);
+        if poly.vertices.len() >= 2 && poly.area().abs() > tol * tol {
+            if out_loops.len() >= MAX_OUTPUT_LOOPS {
+                return Err(BoolError::TooComplex);
             }
+            out_loops.push(Polyline { vertices: poly.vertices.into_iter().map(|v| PolyVertex { p: v.p + origin, ..v }).collect(), closed: true });
         }
     }
 
     Ok(out_loops)
+}
+
+fn find_root(parent: &mut [usize], mut x: usize) -> usize {
+    while let Some(&p) = parent.get(x) {
+        if p == x {
+            break;
+        }
+        let gp = parent.get(p).copied().unwrap_or(p);
+        if let Some(slot) = parent.get_mut(x) {
+            *slot = gp;
+        }
+        x = p;
+    }
+    x
+}
+
+fn union_sets(parent: &mut [usize], a: usize, b: usize) {
+    let ra = find_root(parent, a);
+    let rb = find_root(parent, b);
+    if ra != rb
+        && let Some(slot) = parent.get_mut(rb)
+    {
+        *slot = ra;
+    }
+}
+
+fn cluster_loops(a: &[Polyline], b: &[Polyline]) -> Vec<(Vec<Polyline>, Vec<Polyline>)> {
+    let total = a.len() + b.len();
+    let boxes: Vec<Bounds2> = a
+        .iter()
+        .chain(b.iter())
+        .map(|l| {
+            let bb = l.bounds();
+            let pad = bb.width().max(bb.height()).max(1.0) * 1e-7;
+            if bb.is_empty() { bb } else { bb.expand(pad) }
+        })
+        .collect();
+    let mut parent: Vec<usize> = (0..total).collect();
+    let mut order: Vec<usize> = (0..total).collect();
+    order.sort_by(|&i, &j| {
+        let ax = boxes.get(i).map_or(0.0, |bb| bb.min.x);
+        let bx = boxes.get(j).map_or(0.0, |bb| bb.min.x);
+        ax.total_cmp(&bx)
+    });
+    for pos in 0..order.len() {
+        let Some(&i) = order.get(pos) else { continue };
+        let Some(bi) = boxes.get(i) else { continue };
+        if bi.is_empty() {
+            continue;
+        }
+        for &j in order.iter().skip(pos + 1) {
+            let Some(bj) = boxes.get(j) else { continue };
+            if bj.is_empty() {
+                continue;
+            }
+            if bj.min.x > bi.max.x {
+                break;
+            }
+            if bi.intersects(bj) {
+                union_sets(&mut parent, i, j);
+            }
+        }
+    }
+
+    let mut groups: HashMap<usize, usize> = HashMap::new();
+    let mut clusters: Vec<(Vec<Polyline>, Vec<Polyline>)> = Vec::new();
+    for (idx, poly) in a.iter().chain(b.iter()).enumerate() {
+        let root = find_root(&mut parent, idx);
+        let gidx = if let Some(&existing) = groups.get(&root) {
+            existing
+        } else {
+            let next = clusters.len();
+            groups.insert(root, next);
+            clusters.push((Vec::new(), Vec::new()));
+            next
+        };
+        if let Some(pair) = clusters.get_mut(gidx) {
+            if idx < a.len() {
+                pair.0.push(poly.clone());
+            } else {
+                pair.1.push(poly.clone());
+            }
+        }
+    }
+    clusters
 }
 
 /// Compute exact 2D boolean combination of two line+arc closed loop sets.
@@ -701,37 +970,72 @@ pub fn boolean_regions(a: &[Polyline], b: &[Polyline], op: BoolOp) -> Result<Vec
         return Ok(Vec::new());
     }
     if a.is_empty() {
-        return Ok(match op {
-            BoolOp::Union => b.to_vec(),
-            BoolOp::Subtract | BoolOp::Intersect => Vec::new(),
-        });
+        return match op {
+            BoolOp::Union if b.len() > MAX_OUTPUT_LOOPS => Err(BoolError::TooComplex),
+            BoolOp::Union => Ok(b.to_vec()),
+            BoolOp::Subtract | BoolOp::Intersect => Ok(Vec::new()),
+        };
     }
     if b.is_empty() {
-        return Ok(match op {
-            BoolOp::Union | BoolOp::Subtract => a.to_vec(),
-            BoolOp::Intersect => Vec::new(),
-        });
+        return match op {
+            BoolOp::Union | BoolOp::Subtract if a.len() > MAX_OUTPUT_LOOPS => Err(BoolError::TooComplex),
+            BoolOp::Union | BoolOp::Subtract => Ok(a.to_vec()),
+            BoolOp::Intersect => Ok(Vec::new()),
+        };
     }
 
-    let mut overall = Bounds2::EMPTY;
-    for l in a.iter().chain(b.iter()) {
-        overall = overall.union(&l.bounds());
+    let total_raw_segs: usize = a.iter().chain(b.iter()).map(|l| l.vertices.len()).sum();
+    if total_raw_segs > MAX_INPUT_SEGMENTS {
+        return Err(BoolError::TooComplex);
     }
-    if overall.is_empty() {
-        return Ok(Vec::new());
-    }
-    let origin = overall.min;
-    let scale = overall.width().max(overall.height()).max(1.0);
-    let tol = (scale * 1e-9).max(1e-10);
 
-    let a_shifted = shift_loops(a, -origin);
-    let b_shifted = shift_loops(b, -origin);
-    let (arr_edges, vertex_count) = build_arrangement(&a_shifted, &b_shifted, tol)?;
-    if arr_edges.is_empty() {
-        return Ok(Vec::new());
+    let clusters = cluster_loops(a, b);
+    let mut out = Vec::new();
+    for (ca, cb) in clusters {
+        if cb.is_empty() {
+            if matches!(op, BoolOp::Union | BoolOp::Subtract) {
+                if out.len() + ca.len() > MAX_OUTPUT_LOOPS {
+                    return Err(BoolError::TooComplex);
+                }
+                out.extend(ca);
+            }
+            continue;
+        }
+        if ca.is_empty() {
+            if matches!(op, BoolOp::Union) {
+                if out.len() + cb.len() > MAX_OUTPUT_LOOPS {
+                    return Err(BoolError::TooComplex);
+                }
+                out.extend(cb);
+            }
+            continue;
+        }
+
+        let mut cluster_bb = Bounds2::EMPTY;
+        for l in ca.iter().chain(cb.iter()) {
+            cluster_bb = cluster_bb.union(&l.bounds());
+        }
+        if cluster_bb.is_empty() {
+            continue;
+        }
+        let origin = cluster_bb.min;
+        let scale = cluster_bb.width().max(cluster_bb.height()).max(1.0);
+        let tol = (scale * 1e-9).max(1e-10);
+
+        let a_shifted = shift_loops(&ca, -origin);
+        let b_shifted = shift_loops(&cb, -origin);
+        let (arr_edges, vertex_count) = build_arrangement(&a_shifted, &b_shifted, tol)?;
+        if arr_edges.is_empty() {
+            continue;
+        }
+        let (half_edges, adj) = classify_half_edges(&arr_edges, vertex_count, &a_shifted, &b_shifted, op, scale)?;
+        let res = trace_kept_loops(half_edges, &adj, origin, tol)?;
+        if out.len() + res.len() > MAX_OUTPUT_LOOPS {
+            return Err(BoolError::TooComplex);
+        }
+        out.extend(res);
     }
-    let (half_edges, adj) = classify_half_edges(&arr_edges, vertex_count, &a_shifted, &b_shifted, op, scale);
-    trace_kept_loops(half_edges, &adj, origin, tol)
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -856,5 +1160,81 @@ mod tests {
         // Non-finite inputs fail cleanly.
         let bad = vec![Polyline::from_points(&[Vec2::new(f64::NAN, 0.0), Vec2::X, Vec2::Y], true)];
         assert_eq!(boolean_regions(&bad, &r, BoolOp::Union), Err(BoolError::NonFinite));
+    }
+
+    #[test]
+    fn hard_edge_cases_identical_tangent_disjoint_far_and_limits() {
+        let sq = vec![rect(0.0, 0.0, 10.0, 10.0)];
+        // Identical inputs: A U A, A & A, A \ A.
+        assert!(near(total_area(&boolean_regions(&sq, &sq, BoolOp::Union).unwrap()), 100.0));
+        assert!(near(total_area(&boolean_regions(&sq, &sq, BoolOp::Intersect).unwrap()), 100.0));
+        assert!(boolean_regions(&sq, &sq, BoolOp::Subtract).unwrap().is_empty());
+
+        // Internally tangent circles: outer r=5 at (0,0), inner r=2 at (3,0) tangent at (5,0)
+        // yields a pinched ring (2 loops: outer circle CCW + tangent hole circle CW).
+        let outer = vec![circle_poly(Vec2::ZERO, 5.0)];
+        let inner = vec![circle_poly(Vec2::new(3.0, 0.0), 2.0)];
+        let sub = boolean_regions(&outer, &inner, BoolOp::Subtract).unwrap();
+        assert_eq!(sub.len(), 2);
+        assert!(near(total_area(&sub), PI * (25.0 - 4.0)));
+
+        // Collinear partial overlap between two squares sharing y=0 from x=0..6 and x=4..10.
+        let p1 = vec![rect(0.0, 0.0, 6.0, 4.0)];
+        let p2 = vec![rect(4.0, 0.0, 10.0, 6.0)];
+        let cu = boolean_regions(&p1, &p2, BoolOp::Union).unwrap();
+        assert_eq!(cu.len(), 1);
+        assert!(near(total_area(&cu), 24.0 + 36.0 - 8.0));
+
+        // Circle center containment must hold along exact join heights y=0 and y=1e-12.
+        assert!(point_in_loops(&outer, Vec2::ZERO));
+        assert!(point_in_loops(&outer, Vec2::new(0.0, 1e-12)));
+
+        // Disjoint operand separation (0.5x0.5 at origin + 10x10 at (1e9, 1e9)) preserves both.
+        let small = vec![rect(0.0, 0.0, 0.5, 0.5)];
+        let far = vec![rect(1e9, 1e9, 1e9 + 10.0, 1e9 + 10.0)];
+        let du = boolean_regions(&small, &far, BoolOp::Union).unwrap();
+        assert_eq!(du.len(), 2);
+        assert!(near(total_area(&du), 100.25));
+        let ds = boolean_regions(&small, &far, BoolOp::Subtract).unwrap();
+        assert_eq!(ds.len(), 1);
+        assert!(near(total_area(&ds), 0.25));
+
+        // `[small, far]` united with an overlapping third square near the origin preserves `far`.
+        let small_ov = vec![rect(0.25, 0.0, 0.75, 0.5)];
+        let mut both = small.clone();
+        both.extend(far);
+        let mu = boolean_regions(&both, &small_ov, BoolOp::Union).unwrap();
+        assert_eq!(mu.len(), 2);
+        assert!(near(total_area(&mu), 100.375));
+
+        // Extreme nested ratio inside the same overlapping cluster rejects cleanly instead of erasing.
+        let huge = vec![rect(-1e9, -1e9, 1e9, 1e9)];
+        let tiny_inside = vec![rect(0.0, 0.0, 1e-5, 1e-5)];
+        assert_eq!(boolean_regions(&huge, &tiny_inside, BoolOp::Subtract), Err(BoolError::TooComplex));
+
+        // Enforces MAX_INPUT_SEGMENTS and MAX_OUTPUT_LOOPS on identity path.
+        let many_segs = Polyline::from_points(&(0..=MAX_INPUT_SEGMENTS).map(|i| Vec2::new(i as f64, 0.0)).collect::<Vec<_>>(), true);
+        assert_eq!(boolean_regions(&[many_segs], &sq, BoolOp::Union), Err(BoolError::TooComplex));
+        let many_loops: Vec<Polyline> = (0..=MAX_OUTPUT_LOOPS).map(|i| rect(i as f64 * 2.0, 0.0, i as f64 * 2.0 + 1.0, 1.0)).collect();
+        assert_eq!(boolean_regions(&[], &many_loops, BoolOp::Union), Err(BoolError::TooComplex));
+
+        // Large overlapping N-gons (1000 vertices each) complete accurately via spatial sweep.
+        let ngon = |off: Vec2| -> Polyline {
+            let pts: Vec<Vec2> = (0..1000)
+                .map(|k| {
+                    let ang = 2.0 * PI * (k as f64) / 1000.0;
+                    off + Vec2::new(ang.cos() * 10.0, ang.sin() * 10.0)
+                })
+                .collect();
+            Polyline::from_points(&pts, true)
+        };
+        let na = vec![ngon(Vec2::ZERO)];
+        let nb = vec![ngon(Vec2::new(10.0, 0.0))];
+        let ni = boolean_regions(&na, &nb, BoolOp::Intersect).unwrap();
+        assert_eq!(ni.len(), 1);
+        let r = 10.0_f64;
+        let d = 10.0_f64;
+        let expected_lens = 2.0 * r * r * (d / (2.0 * r)).acos() - 0.5 * d * (4.0 * r * r - d * d).sqrt();
+        assert!((total_area(&ni) - expected_lens).abs() < 0.05);
     }
 }

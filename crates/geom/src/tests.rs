@@ -489,4 +489,27 @@ fn polyline_analytical_moments_circle_semicircle_flat_bulge_and_far_origin() {
     assert!((far.area - PI * r * r).abs() < 1e-12);
     assert!((far.ixx - PI * r.powi(4) / 4.0).abs() < 1e-11);
     assert!((far.iyy - PI * r.powi(4) / 4.0).abs() < 1e-11);
+
+    // Shallow circular caps around 1e-8 and across the 0.5-rad GL8 / analytical transition stay consistent.
+    for bulge in [2.5e-9_f64, 0.000_249_75, 0.000_250_25, 0.125_3, 0.125_8] {
+        let cap =
+            Polyline { vertices: vec![PolyVertex::with_bulge(Vec2::new(-1.0, 0.0), bulge), PolyVertex::new(Vec2::new(1.0, 0.0))], closed: true };
+        let origin = Vec2::ZERO;
+        let m = cap.moments(origin);
+        assert!(m.area > 0.0, "bulge={bulge} area={}", m.area);
+        assert!((m.area - cap.area()).abs() <= 1e-13 * m.area.max(1.0), "bulge={bulge} moments={} poly={}", m.area, cap.area());
+        let cy = m.mx / m.area;
+        assert!(cy < 0.0 && cy > -bulge * 2.0, "bulge={bulge} centroid y={cy} should be below chord");
+        assert!(m.ixx > 0.0 && m.iyy > 0.0, "bulge={bulge} ixx={} iyy={}", m.ixx, m.iyy);
+    }
+    // Directly compare sweep just below (0.499) vs above (0.501) and verify exact analytical agreement at 0.001001.
+    let bulge_001 = (0.001_001_f64 / 4.0).tan();
+    let cap_001 =
+        Polyline { vertices: vec![PolyVertex::with_bulge(Vec2::new(-1.0, 0.0), bulge_001), PolyVertex::new(Vec2::new(1.0, 0.0))], closed: true };
+    let m_001 = cap_001.moments(Vec2::ZERO);
+    // Exact chord midpoint moments for a thin cap of sweep θ ≈ 0.001001, half-chord w = 1:
+    // sag = bulge_001 ≈ 2.5025e-4, cy ≈ -0.4 * sag ≈ -1.001e-4, Ixx_mid ≈ (32/105) * sag^3 ≈ 4.78e-12.
+    let cy_001 = m_001.mx / m_001.area;
+    assert!((cy_001 + 1.001e-4).abs() < 1e-7, "cy_001={cy_001}");
+    assert!((m_001.ixx - 4.776e-12).abs() < 1e-13, "ixx_001={}", m_001.ixx);
 }

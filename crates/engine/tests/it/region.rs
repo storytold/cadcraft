@@ -263,3 +263,20 @@ fn hostile_region_params_never_panic() {
         let _ = s.cmdline(t);
     }
 }
+
+#[test]
+fn tiny_hole_near_curved_circle_boundary_is_subtracted_accurately() {
+    let mut s = Session::new();
+    let big = circle_region(&mut s, [0.0, 0.0], 10.0);
+    let cx = 7.007_607_818_3_f64;
+    let cy = 7.133_823_145_8_f64;
+    let half = 0.000_02_f64;
+    let hole = rect_region(&mut s, [cx - half, cy - half], [cx + half, cy + half]);
+    s.execute("subtract", &json!({"from": [big.hex()], "remove": [hole.hex()]})).unwrap();
+    let r = region(&s, big);
+    assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), vec![true, false]);
+    let expected = 100.0 * PI - 4.0 * half * half;
+    let mp = s.execute("massprop", &json!({"handles": [big.hex()]})).unwrap();
+    let got_area = mp["regions"][0]["area"].as_f64().unwrap();
+    assert!((got_area - expected).abs() < 1e-11, "got={got_area} expected={expected}");
+}

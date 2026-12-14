@@ -570,8 +570,7 @@ impl Polyline {
             if (i + 1 < n || self.closed)
                 && let Some((arc, ccw)) = bulge_to_arc(a.p, b.p, a.bulge)
             {
-                let sweep = if ccw { arc.sweep() } else { -arc.sweep() };
-                twice_area += arc.radius * arc.radius * (sweep - sweep.sin());
+                twice_area += 2.0 * circular_cap_area(a.p, b.p, arc, ccw);
             }
         }
         twice_area / 2.0
@@ -641,78 +640,99 @@ impl Polyline {
                 continue;
             }
             let Some((arc, ccw)) = bulge_to_arc(a.p, b.p, a.bulge) else { continue };
-            let dt = if ccw { arc.sweep() } else { -arc.sweep() };
-            let t0 = if ccw { arc.start } else { arc.end };
-            let t1 = t0 + dt;
-            let r = arc.radius;
-            if dt.abs() >= 1e-3 {
-                let r2 = r * r;
-                let r3 = r2 * r;
-                let r4 = r2 * r2;
-                let sector = LoopMoments {
-                    area: 0.5 * r2 * dt,
-                    my: (r3 / 3.0) * (t1.sin() - t0.sin()),
-                    mx: (r3 / 3.0) * (t0.cos() - t1.cos()),
-                    iyy: (r4 / 4.0) * (0.5 * dt + 0.25 * ((2.0 * t1).sin() - (2.0 * t0).sin())),
-                    ixx: (r4 / 4.0) * (0.5 * dt - 0.25 * ((2.0 * t1).sin() - (2.0 * t0).sin())),
-                    ixy: (r4 / 16.0) * ((2.0 * t0).cos() - (2.0 * t1).cos()),
-                };
-                let sub = triangle_moments(a.p - arc.center, b.p - arc.center);
-                let cap = LoopMoments {
-                    area: sector.area - sub.area,
-                    mx: sector.mx - sub.mx,
-                    my: sector.my - sub.my,
-                    ixx: sector.ixx - sub.ixx,
-                    iyy: sector.iyy - sub.iyy,
-                    ixy: sector.ixy - sub.ixy,
-                };
-                total.add_shifted(cap, arc.center - origin);
-            } else {
-                // Cancellation-free 5-point Gauss-Legendre integration over the shallow circular cap.
-                let mid = a.p.mid(b.p);
-                let chord = a.p.dist(b.p);
-                let w = 0.5 * chord;
-                if w <= 0.0 || r < w || !r.is_finite() {
-                    continue;
-                }
-                let u_hat = (b.p - a.p) / chord;
-                // A CCW bulge (> 0) bows to the right of a→b; a CW bulge bows to the left.
-                let v_hat = if ccw { -u_hat.perp() } else { u_hat.perp() };
-                const GL_NODES: [f64; 5] = [-0.906_179_845_938_664, -0.538_469_310_105_683_1, 0.0, 0.538_469_310_105_683_1, 0.906_179_845_938_664];
-                const GL_WEIGHTS: [f64; 5] =
-                    [0.236_926_885_056_189_1, 0.478_628_670_499_366_5, 0.568_888_888_888_888_9, 0.478_628_670_499_366_5, 0.236_926_885_056_189_1];
-                let r2 = r * r;
-                let w2 = w * w;
-                let h_chord = (r2 - w2).max(0.0).sqrt();
-                let mut cap_a = 0.0;
-                let mut cap_mv = 0.0;
-                let mut cap_ivv = 0.0; // ∫ u² dA
-                let mut cap_iuu = 0.0; // ∫ v² dA
-                for (xi, wi) in GL_NODES.iter().zip(&GL_WEIGHTS) {
-                    let u = w * xi;
-                    let u2 = u * u;
-                    let denom = (r2 - u2).max(0.0).sqrt() + h_chord;
-                    let v = if denom > 0.0 { (w2 - u2) / denom } else { 0.0 };
-                    let weight = w * wi;
-                    cap_a += weight * v;
-                    cap_mv += weight * 0.5 * v * v;
-                    cap_iuu += weight * (1.0 / 3.0) * v * v * v;
-                    cap_ivv += weight * u2 * v;
-                }
-                let sgn = if ccw { 1.0 } else { -1.0 };
-                let cap_world = LoopMoments {
-                    area: sgn * cap_a,
-                    my: sgn * cap_mv * v_hat.x,
-                    mx: sgn * cap_mv * v_hat.y,
-                    ixx: sgn * (u_hat.y * u_hat.y * cap_ivv + v_hat.y * v_hat.y * cap_iuu),
-                    iyy: sgn * (u_hat.x * u_hat.x * cap_ivv + v_hat.x * v_hat.x * cap_iuu),
-                    ixy: sgn * (u_hat.x * u_hat.y * cap_ivv + v_hat.x * v_hat.y * cap_iuu),
-                };
-                total.add_shifted(cap_world, mid - origin);
-            }
+            let (cap, shift) = circular_cap_moments(a.p, b.p, arc, ccw);
+            total.add_shifted(cap, shift - origin);
         }
         total
     }
+}
+
+/// Threshold (radians) below which circular cap area/moments use chord-relative 8-point
+/// Gauss-Legendre quadrature instead of sector-minus-triangle subtraction.
+const SHALLOW_CAP_RAD: f64 = 0.5;
+
+fn circular_cap_area(a: Vec2, b: Vec2, arc: Arc, ccw: bool) -> f64 {
+    let dt = if ccw { arc.sweep() } else { -arc.sweep() };
+    if dt.abs() < SHALLOW_CAP_RAD { cap_moments_gl(a, b, arc.radius, ccw).area } else { 0.5 * arc.radius * arc.radius * (dt - dt.sin()) }
+}
+
+fn cap_moments_gl(a: Vec2, b: Vec2, r: f64, ccw: bool) -> LoopMoments {
+    let chord = a.dist(b);
+    let w = 0.5 * chord;
+    if w <= 0.0 || r < w || !r.is_finite() {
+        return LoopMoments::default();
+    }
+    let u_hat = (b - a) / chord;
+    // A CCW bulge (> 0) bows to the right of a→b; a CW bulge bows to the left.
+    let v_hat = if ccw { -u_hat.perp() } else { u_hat.perp() };
+    const GL8: [(f64, f64); 8] = [
+        (-0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
+        (-0.796_666_477_413_626_7, 0.222_381_034_453_374_47),
+        (-0.525_532_409_916_329, 0.313_706_645_877_887_29),
+        (-0.183_434_642_495_649_8, 0.362_683_783_378_362),
+        (0.183_434_642_495_649_8, 0.362_683_783_378_362),
+        (0.525_532_409_916_329, 0.313_706_645_877_887_29),
+        (0.796_666_477_413_626_7, 0.222_381_034_453_374_47),
+        (0.960_289_856_497_536_3, 0.101_228_536_290_376_26),
+    ];
+    let r2 = r * r;
+    let w2 = w * w;
+    let h_chord = (r2 - w2).max(0.0).sqrt();
+    let mut cap_a = 0.0;
+    let mut cap_mv = 0.0;
+    let mut cap_ivv = 0.0; // ∫ u² dA
+    let mut cap_iuu = 0.0; // ∫ v² dA
+    for &(xi, wi) in &GL8 {
+        let u = w * xi;
+        let u2 = u * u;
+        let denom = (r2 - u2).max(0.0).sqrt() + h_chord;
+        let v = if denom > 0.0 { (w2 - u2) / denom } else { 0.0 };
+        let weight = w * wi;
+        cap_a += weight * v;
+        cap_mv += weight * 0.5 * v * v;
+        cap_iuu += weight * (1.0 / 3.0) * v * v * v;
+        cap_ivv += weight * u2 * v;
+    }
+    let sgn = if ccw { 1.0 } else { -1.0 };
+    LoopMoments {
+        area: sgn * cap_a,
+        my: sgn * cap_mv * v_hat.x,
+        mx: sgn * cap_mv * v_hat.y,
+        ixx: sgn * (u_hat.y * u_hat.y * cap_ivv + v_hat.y * v_hat.y * cap_iuu),
+        iyy: sgn * (u_hat.x * u_hat.x * cap_ivv + v_hat.x * v_hat.x * cap_iuu),
+        ixy: sgn * (u_hat.x * u_hat.y * cap_ivv + v_hat.x * v_hat.y * cap_iuu),
+    }
+}
+
+fn circular_cap_moments(a: Vec2, b: Vec2, arc: Arc, ccw: bool) -> (LoopMoments, Vec2) {
+    let dt = if ccw { arc.sweep() } else { -arc.sweep() };
+    if dt.abs() < SHALLOW_CAP_RAD {
+        return (cap_moments_gl(a, b, arc.radius, ccw), a.mid(b));
+    }
+    let t0 = if ccw { arc.start } else { arc.end };
+    let t1 = t0 + dt;
+    let r = arc.radius;
+    let r2 = r * r;
+    let r3 = r2 * r;
+    let r4 = r2 * r2;
+    let sector = LoopMoments {
+        area: 0.5 * r2 * dt,
+        my: (r3 / 3.0) * (t1.sin() - t0.sin()),
+        mx: (r3 / 3.0) * (t0.cos() - t1.cos()),
+        iyy: (r4 / 4.0) * (0.5 * dt + 0.25 * ((2.0 * t1).sin() - (2.0 * t0).sin())),
+        ixx: (r4 / 4.0) * (0.5 * dt - 0.25 * ((2.0 * t1).sin() - (2.0 * t0).sin())),
+        ixy: (r4 / 16.0) * ((2.0 * t0).cos() - (2.0 * t1).cos()),
+    };
+    let sub = triangle_moments(a - arc.center, b - arc.center);
+    let cap = LoopMoments {
+        area: sector.area - sub.area,
+        mx: sector.mx - sub.mx,
+        my: sector.my - sub.my,
+        ixx: sector.ixx - sub.ixx,
+        iyy: sector.iyy - sub.iyy,
+        ixy: sector.ixy - sub.ixy,
+    };
+    (cap, arc.center)
 }
 
 /// Signed Green's-theorem area and first/second moments of a closed loop about a reference origin.

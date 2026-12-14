@@ -1,7 +1,8 @@
 //! Regions (REGION): a closed planar area bounded by loops of lines and arcs. Outer loops add
 //! area, island loops (holes) take it away; loops don't cross.
 
-use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Segment, Vec2, point_in_polygon};
+use cadcraft_geom::bool2d::LoopQuery;
+use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Segment, Vec2};
 use serde::{Deserialize, Serialize};
 
 use super::HatchLoop;
@@ -67,52 +68,41 @@ impl Region {
         self.polylines().iter().map(Polyline::len).sum()
     }
 
-    /// A chord tolerance fine enough for measuring: 1e-5 of the region's size.
-    fn fine_tol(&self) -> f64 {
-        let b = self.bounds();
-        if b.is_empty() { 1e-6 } else { ((b.width() + b.height()) * 1e-5).max(1e-12) }
-    }
-
     /// Whether `p` lies inside the region (exact line+arc even-odd containment).
     pub fn contains(&self, p: Vec2) -> bool {
         cadcraft_geom::bool2d::point_in_loops(&self.polylines(), p)
     }
 
-    /// Set each loop's `outer` flag from how deeply other loops enclose it: an even depth is
-    /// an outer loop, odd an island. `false`, with the flags left as they were, when that takes
-    /// more than [`MAX_RENEST_EDGE_VISITS`] polygon edge tests.
+    /// Set each loop's `outer` flag from how deeply other loops enclose it using exact line+arc
+    /// containment: an even depth is an outer loop, odd an island. `false`, with the flags left as
+    /// they were, when that takes more than [`MAX_RENEST_EDGE_VISITS`] edge tests.
     #[must_use]
     pub fn renest(&mut self) -> bool {
-        let polys = self.tessellate(self.fine_tol());
-        // A loop's probe can only be inside loops whose box holds it: test only those. A box with
-        // a non-finite corner says nothing (an edge through a non-finite point never counts, so
-        // such a polygon need not be closed), so its loop is always tested.
-        let boxes: Vec<Option<Bounds2>> = polys
-            .iter()
-            .map(|l| {
-                let b = Bounds2::from_points(l.iter().copied());
-                (l.iter().all(|p| p.is_finite()) && b.min.is_finite() && b.max.is_finite()).then_some(b)
-            })
-            .collect();
+        let polys = self.polylines();
+        let queries: Vec<LoopQuery> = polys.iter().map(LoopQuery::new).collect();
         let mut visits = 0usize;
-        let mut depth = Vec::with_capacity(polys.len());
-        for (i, l) in polys.iter().enumerate() {
-            let Some(p) = probe(l) else {
+        let mut depth = Vec::with_capacity(queries.len());
+        for (i, qi) in queries.iter().enumerate() {
+            let Some(p) = qi.probe_point() else {
                 depth.push(0);
                 continue;
             };
             let mut d = 0;
-            for (j, (o, b)) in polys.iter().zip(&boxes).enumerate() {
-                if j == i || b.is_some_and(|b| !b.contains(p)) {
+            for (j, qj) in queries.iter().enumerate() {
+                if j == i {
                     continue;
                 }
-                // Each loop against every other is loops x vertices: bounded so a region of many
-                // large nested loops cannot hold the thread (CWE-407).
-                visits = visits.saturating_add(o.len());
+                let bb = qj.bounds();
+                if !bb.is_empty() && !bb.contains(p) {
+                    continue;
+                }
+                // Each loop against every other is bounded so a region of many large nested loops
+                // cannot hold the thread (CWE-407).
+                visits = visits.saturating_add(qj.seg_count());
                 if visits > MAX_RENEST_EDGE_VISITS {
                     return false;
                 }
-                if point_in_polygon(o, p) {
+                if qj.contains(p) {
                     d += 1;
                 }
             }
@@ -142,23 +132,18 @@ impl Region {
             iyy_o += m.iyy * flip;
             ixy_o += m.ixy * flip;
         }
-        let c_loc = if a.abs() > 1e-300 { Vec2::new(my / a, mx / a) } else { Vec2::ZERO };
+        let (c_loc, c) = if a.abs() > 1e-300 {
+            let loc = Vec2::new(my / a, mx / a);
+            (loc, origin + loc)
+        } else {
+            (Vec2::ZERO, Vec2::ZERO)
+        };
         let centroid_moments = [ixx_o - a * c_loc.y * c_loc.y, iyy_o - a * c_loc.x * c_loc.x, ixy_o - a * c_loc.x * c_loc.y];
-        let c = origin + c_loc;
         let ixx = ixx_o + 2.0 * origin.y * mx + origin.y * origin.y * a;
         let iyy = iyy_o + 2.0 * origin.x * my + origin.x * origin.x * a;
         let ixy = ixy_o + origin.x * mx + origin.y * my + origin.x * origin.y * a;
         RegionProps { area: self.area(), perimeter: self.perimeter(), bounds: b, centroid: c, ixx, iyy, ixy, centroid_moments }
     }
-}
-
-/// A point of a loop to test its nesting with: the middle of its first non-degenerate edge.
-fn probe(l: &[Vec2]) -> Option<Vec2> {
-    let n = l.len();
-    (0..n).find_map(|i| {
-        let (a, b) = (*l.get(i)?, *l.get((i + 1) % n)?);
-        (a.dist(b) > 1e-12).then(|| (a + b) * 0.5).filter(|m| m.is_finite())
-    })
 }
 
 #[cfg(test)]
@@ -207,5 +192,15 @@ mod tests {
         assert!((p.centroid_moments[0] - expected_i).abs() < 1e-8);
         assert!((p.centroid_moments[1] - expected_i).abs() < 1e-8);
         assert!(p.centroid_moments[2].abs() < 1e-8);
+    }
+
+    #[test]
+    fn zero_area_collinear_region_keeps_origin_centroid_fallback() {
+        let mut reg =
+            Region::from_loop(vec![PolyVertex::new(Vec2::new(1.0, 1.0)), PolyVertex::new(Vec2::new(2.0, 1.0)), PolyVertex::new(Vec2::new(3.0, 1.0))]);
+        assert!(reg.renest());
+        let p = reg.props();
+        assert_eq!(p.area, 0.0);
+        assert_eq!(p.centroid, Vec2::ZERO);
     }
 }
