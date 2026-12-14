@@ -434,7 +434,7 @@ impl Foreign {
 
     /// Copy the objects of `tree` (see [`Foreign::tree`]) of `src` into this one under the handles
     /// `fresh` (the same order; two more follow for a field list), `owner` taking the place of the
-    /// root's owner. References to objects outside the tree become null. Fields keep a field
+    /// root's owner. References ([`is_handle_group`]) to objects outside the tree become null. Fields keep a field
     /// list: this one gets a copy of the source's if it has none.
     pub fn adopt_tree(&mut self, src: &Foreign, tree: &[Handle], fresh: &[Handle], owner: Handle) {
         self.adopt_linked_tree(src, &src.object_index(), tree, fresh, owner, &BTreeMap::new());
@@ -466,7 +466,7 @@ impl Foreign {
             for t in &mut c.tags {
                 if t.code == 5 {
                     t.value = new.hex();
-                } else if matches!(t.code, 320..=369 | 390..=399) {
+                } else if is_handle_group(t.code) {
                     let to = Handle::parse_hex(t.value.trim())
                         .and_then(|h| map.get(&h).or_else(|| links.get(&h)).copied())
                         .or((n == 0 && t.code == 330).then_some(owner));
@@ -554,6 +554,28 @@ mod tests {
         assert_eq!(f.targets.get(&Handle(0x10)), Some(&key("BLOCK_RECORD", "GATE")));
         assert_eq!(f.targets.get(&Handle(0x11)), Some(&key("BLOCK", "GATE")));
         assert_eq!(f.targets.get(&Handle(0x12)), Some(&key("LAYER", "DOOR")));
+    }
+
+    fn kept(handle: u64, kind: &str, tags: &[(i32, &str)]) -> ForeignObject {
+        ForeignObject { handle: Handle(handle), kind: kind.into(), tags: tags.iter().map(|(c, v)| RawTag { code: *c, value: (*v).into() }).collect() }
+    }
+
+    /// Every kind of handle group in a copied tree follows to the copy or becomes null: none keeps
+    /// a handle of the drawing it came from, which would name whatever has that number here.
+    #[test]
+    fn a_copied_tree_keeps_no_handle_of_its_source() {
+        let mut src = Foreign::default();
+        src.objects.push(kept(0x40, "DICTIONARY", &[(5, "40"), (330, "10"), (3, "A"), (360, "41")]));
+        let refs = [(340, "40"), (340, "77"), (480, "40"), (481, "77"), (1001, "APP"), (1005, "40"), (1005, "77")];
+        src.objects.push(kept(0x41, "XRECORD", &[&[(5, "41"), (330, "40")][..], &refs[..]].concat()));
+        let tree = src.tree(Handle(0x40));
+        assert_eq!(tree.len(), 2);
+        let mut ours = Foreign::default();
+        ours.adopt_tree(&src, &tree, &[Handle(0x90), Handle(0x91), Handle(0x92), Handle(0x93)], Handle(0x20));
+        let copy = ours.objects.iter().find(|o| o.handle == Handle(0x91)).expect("the XRECORD is copied");
+        let got: Vec<(i32, &str)> =
+            copy.tags.iter().filter(|t| is_handle_group(t.code) && t.code != 330).map(|t| (t.code, t.value.as_str())).collect();
+        assert_eq!(got, [(340, "90"), (340, "0"), (480, "90"), (481, "0"), (1005, "90"), (1005, "0")]);
     }
 
     #[test]
