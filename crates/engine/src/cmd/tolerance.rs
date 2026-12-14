@@ -146,10 +146,13 @@ fn run_tolerance(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// TOLERANCE at the command line: characteristic, two tolerance values, up to three datums,
 /// then the location.
-struct ToleranceM {
+pub(crate) struct ToleranceM {
     step: usize,
     line: GdtLine,
     style: String,
+    /// Asked for QLEADER's Tolerance annotation: the frame goes at the leader's end, so the
+    /// prompts end after the datums, without a location.
+    embedded: bool,
 }
 
 const SYMBOL_KW: &[&str] = &[
@@ -175,7 +178,17 @@ const VALUE: Accept = Accept { point: false, number: false, text: false, select:
 
 impl ToleranceM {
     fn new(s: &Session) -> Self {
-        ToleranceM { step: 0, line: GdtLine { symbol: Some(GdtSymbol::Position), ..Default::default() }, style: current_dimstyle(s) }
+        ToleranceM { step: 0, line: GdtLine { symbol: Some(GdtSymbol::Position), ..Default::default() }, style: current_dimstyle(s), embedded: false }
+    }
+    /// The prompts without the location: the frame's contents are taken with
+    /// [`ToleranceM::frame_text`] once input ends with [`Step::Done`]; [`Step::Cancel`] is an
+    /// empty frame.
+    pub(crate) fn embedded(s: &Session) -> Self {
+        ToleranceM { embedded: true, ..ToleranceM::new(s) }
+    }
+    /// The frame's contents as asked so far.
+    pub(crate) fn frame_text(&self) -> String {
+        self.text()
     }
     fn text(&self) -> String {
         cadcraft_doc::compose_frame(&GdtFrame { lines: vec![self.line.clone()], ..Default::default() })
@@ -186,7 +199,7 @@ impl ToleranceM {
             s.echo("The feature control frame is empty.");
             return Step::Cancel;
         }
-        Step::Continue
+        if self.embedded { Step::Done } else { Step::Continue }
     }
 }
 

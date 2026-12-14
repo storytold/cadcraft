@@ -196,12 +196,13 @@ fn qleader_without_text_or_points() {
     let mut s = session();
     qleader(&mut s, &["0,0", ""]);
     assert_eq!(s.doc().unwrap().model.iter().count(), 0);
-    // Settings, typed or by Enter: no dialog yet, the first point is asked again.
+    // Settings, typed or by Enter: the Leader Settings dialog opens on the first point's prompt.
     for settings in ["S", ""] {
         let mut s = session();
         s.cmdline("QLEADER").unwrap();
         s.cmdline(settings).unwrap();
-        assert!(s.log.iter().any(|l| l == "The QLEADER Settings dialog is not available yet."), "{settings:?}: {:?}", s.log);
+        assert_eq!(s.settings_dialog(), Some("qleader"), "{settings:?}");
+        assert!(!s.log.iter().any(|l| l.contains("not available")), "{settings:?}: {:?}", s.log);
         assert_eq!(s.current_prompt().unwrap().display(), "Specify first leader point, or [Settings] <Settings>:", "{settings:?}");
     }
     // LE starts it too.

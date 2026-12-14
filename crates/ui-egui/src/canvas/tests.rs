@@ -318,6 +318,26 @@ fn a_wheel_notch_zooms_whole_in_its_own_frame() {
     assert!(smoothed < raw, "egui's smoothed delta lags behind: {smoothed} of {raw}");
 }
 
+/// A click with `button` on the drawing area, `60` points in from its left edge and halfway down
+/// (beside a dialog centred on the window), on a new context, after a frame that moves the pointer there.
+pub(crate) fn click_drawing(app: &mut CadApp, button: egui::PointerButton) {
+    let canvas = app.canvas.rect.unwrap();
+    let at = egui::pos2(canvas.left() + 60.0, canvas.center().y);
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let screen = Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0)));
+    let m = egui::Modifiers::NONE;
+    for events in [
+        vec![egui::Event::PointerMoved(at)],
+        vec![egui::Event::PointerButton { pos: at, button, pressed: true, modifiers: m }],
+        vec![egui::Event::PointerButton { pos: at, button, pressed: false, modifiers: m }],
+        vec![],
+    ] {
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: screen, events, ..Default::default() }, |ui| app.ui(ui));
+        output.textures_delta.clear();
+    }
+}
+
 /// The text painted by one frame of the app at `pointer`.
 pub(crate) fn painted_text(app: &mut CadApp, ctx: &egui::Context, pointer: Pos2) -> String {
     painted_text_with(app, ctx, pointer, egui::Modifiers::NONE)
@@ -761,4 +781,76 @@ fn shift_modifier_at_rest_flips_the_rollover_preview_through_the_canvas() {
     assert!(!app.session.shift_down, "shift released: shift is up again");
     let part = app.canvas.hover_part.list.as_ref().expect("the original part is highlighted");
     assert!((part.bounds.min.x - 4.0).abs() < 1e-6 && (part.bounds.max.x - 8.0).abs() < 1e-6, "back to the trim piece: {:?}", part.bounds);
+}
+
+/// Edit Attributes (INSERT with ATTDIA 1) is modal like Leader Settings: a quick right-click on the
+/// drawing beside it is no Enter, which would take the first value's default and close the dialog.
+/// (A left click there is no answer anyway: INSERT ignores a point at a value prompt.)
+#[test]
+fn the_drawing_takes_no_right_click_while_edit_attributes_is_up() {
+    use serde_json::json;
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.run("setvar", json!({ "name": "ATTDIA", "value": 1 })).unwrap();
+    let a = app.run("attdef", json!({ "tag": "A", "prompt": "Room", "default": "101", "at": [0, 2] })).unwrap();
+    app.run("block", json!({ "name": "T", "base": [0, 0], "handles": [a["handle"]], "keep": "delete" })).unwrap();
+    app.start("insert");
+    app.cmdline("T");
+    for i in [Input::Point(Vec2::new(50.0, 0.0)), Input::Enter, Input::Enter, Input::Enter] {
+        app.session.input(i).unwrap();
+    }
+    assert!(app.session.attribute_entry().is_some());
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0))), ..Default::default() };
+    for _ in 0..4 {
+        let mut output = ctx.run_ui(input.clone(), |ui| app.ui(ui));
+        output.textures_delta.clear();
+    }
+    click_drawing(&mut app, egui::PointerButton::Secondary);
+    assert!(app.session.attribute_entry().is_some());
+}
+
+/// A press on a line's grip with no command running, held while QLEADER and its Settings are typed:
+/// releasing it beside Leader Settings is no grip click, which would cancel QLEADER for a grip edit
+/// and lose the dialog's draft.
+#[test]
+fn a_press_held_from_before_a_command_dialog_is_no_click_on_release() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    app.run("line", serde_json::json!({ "points": [[0, 0], [100, 0]] })).unwrap();
+    let line = app.session.doc().unwrap().model.handles()[0];
+    // The grip at (0, 0) well left of the dialog, which is centred on the window.
+    app.session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::new(100.0, 0.0), height: 200.0, twist: 0.0 });
+    app.session.set_selection(vec![line]);
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let screen = Some(Rect::from_min_size(Pos2::ZERO, vec2(1600.0, 1000.0)));
+    let frame = |app: &mut CadApp, events: Vec<egui::Event>| {
+        let mut output = ctx.run_ui(egui::RawInput { screen_rect: screen, events, ..Default::default() }, |ui| app.ui(ui));
+        output.textures_delta.clear();
+    };
+    for _ in 0..3 {
+        frame(&mut app, vec![]);
+    }
+    let grip = app.canvas.xf.unwrap().to_screen(Vec2::new(0.0, 0.0));
+    let m = egui::Modifiers::NONE;
+    // The pointer comes from beside the grip and goes down on it in one frame.
+    frame(&mut app, vec![egui::Event::PointerMoved(grip + vec2(40.0, 40.0))]);
+    frame(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(grip),
+            egui::Event::PointerButton { pos: grip, button: egui::PointerButton::Primary, pressed: true, modifiers: m },
+        ],
+    );
+    assert!(app.canvas.press.as_ref().is_some_and(press::Press::is_on_grip), "the press is on the grip");
+    app.cmdline("qleader");
+    app.cmdline("s");
+    for _ in 0..3 {
+        frame(&mut app, vec![]);
+    }
+    app.qleader_dlg.as_mut().unwrap().draft.underline = true;
+    frame(&mut app, vec![egui::Event::PointerButton { pos: grip, button: egui::PointerButton::Primary, pressed: false, modifiers: m }]);
+    frame(&mut app, vec![]);
+    assert!(app.qleader_dlg.as_ref().is_some_and(|st| st.draft.underline));
+    assert_eq!(app.session.settings_dialog(), Some("qleader"));
 }
