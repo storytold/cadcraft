@@ -1,0 +1,384 @@
+//! Interactive eTransmit (`ETRANSMIT`) dialog: inspects dependencies, lets the user configure
+//! path layout, xref binding, included assets, transmittal notes, and destination `.zip`/folder,
+//! and writes the transmittal package.
+
+use std::path::Path;
+
+use egui::vec2;
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::theme::Tokens;
+use crate::{CadApp, Pick};
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DepItem {
+    pub kind: String,
+    pub stored_path: String,
+    #[serde(default)]
+    pub archive_path: Option<String>,
+    pub status: String,
+    #[serde(default)]
+    pub bytes: Option<usize>,
+    #[serde(default)]
+    pub detail: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InspectSummary {
+    pub total: usize,
+    pub found: usize,
+    pub missing: usize,
+    pub refused: usize,
+    pub total_bytes: usize,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InspectResponse {
+    #[serde(default)]
+    drawing: String,
+    #[serde(default)]
+    files: Vec<DepItem>,
+    #[serde(default)]
+    summary: InspectSummary,
+    #[serde(default)]
+    report: String,
+}
+
+/// Persistent UI state for the eTransmit dialog.
+pub struct State {
+    pub uid: Option<u64>,
+    pub drawing: String,
+    pub format: String,
+    pub path_mode: String,
+    pub bind_xrefs: String,
+    pub purge: bool,
+    pub include_fonts: bool,
+    pub include_plot_styles: bool,
+    pub include_data_links: bool,
+    pub overwrite: bool,
+    pub notes: String,
+    pub out_path: String,
+    pub files: Vec<DepItem>,
+    pub summary: Option<InspectSummary>,
+    pub report: String,
+    pub notice: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            uid: None,
+            drawing: String::new(),
+            format: "zip".into(),
+            path_mode: "organized".into(),
+            bind_xrefs: "none".into(),
+            purge: false,
+            include_fonts: true,
+            include_plot_styles: true,
+            include_data_links: true,
+            overwrite: true,
+            notes: String::new(),
+            out_path: String::new(),
+            files: Vec::new(),
+            summary: None,
+            report: String::new(),
+            notice: None,
+            error: None,
+        }
+    }
+}
+
+/// Route parameterless `ETRANSMIT` invocations to this dialog.
+pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
+    if id != "etransmit" || !params.is_null() {
+        return None;
+    }
+    open_dialog(app);
+    Some(Ok(Value::Null))
+}
+
+fn open_dialog(app: &mut CadApp) {
+    let uid = app.session.state().ok().map(|s| s.uid);
+    let suggested = default_archive_name(app);
+    app.etransmitdlg = State { uid, out_path: suggested, ..Default::default() };
+    refresh_inspect(app);
+    app.ui.dialog = Some("etransmit".into());
+}
+
+fn default_archive_name(app: &CadApp) -> String {
+    let path_opt = app.session.state().ok().and_then(|s| s.path.clone());
+    match path_opt {
+        Some(p) => {
+            let pb = Path::new(&p);
+            let stem = pb.file_stem().and_then(|s| s.to_str()).filter(|s| !s.is_empty()).unwrap_or("drawing");
+            let name = format!("{stem}-etransmit.zip");
+            pb.parent().map(|d| d.join(&name).to_string_lossy().into_owned()).unwrap_or(name)
+        }
+        None => "drawing-etransmit.zip".into(),
+    }
+}
+
+fn on_its_drawing(app: &CadApp) -> bool {
+    app.etransmitdlg.uid.is_some() && app.etransmitdlg.uid == app.session.state().ok().map(|s| s.uid)
+}
+
+fn refresh_inspect(app: &mut CadApp) {
+    let payload = json!({
+        "pathMode": app.etransmitdlg.path_mode,
+        "bindXrefs": app.etransmitdlg.bind_xrefs,
+        "purge": app.etransmitdlg.purge,
+        "includeFonts": app.etransmitdlg.include_fonts,
+        "includePlotStyles": app.etransmitdlg.include_plot_styles,
+        "includeDataLinks": app.etransmitdlg.include_data_links,
+        "notes": (!app.etransmitdlg.notes.trim().is_empty()).then(|| app.etransmitdlg.notes.trim()),
+    });
+    match app.run("etransmit.inspect", payload) {
+        Ok(val) => match serde_json::from_value::<InspectResponse>(val) {
+            Ok(parsed) => {
+                app.etransmitdlg.drawing = parsed.drawing;
+                app.etransmitdlg.files = parsed.files;
+                app.etransmitdlg.summary = Some(parsed.summary);
+                app.etransmitdlg.report = parsed.report;
+                app.etransmitdlg.error = None;
+            }
+            Err(e) => app.etransmitdlg.error = Some(e.to_string()),
+        },
+        Err(e) => app.etransmitdlg.error = Some(e),
+    }
+}
+
+fn run_package(app: &mut CadApp) {
+    let out = app.etransmitdlg.out_path.trim().to_string();
+    let payload = json!({
+        "path": (!out.is_empty()).then_some(out.as_str()),
+        "format": app.etransmitdlg.format,
+        "pathMode": app.etransmitdlg.path_mode,
+        "bindXrefs": app.etransmitdlg.bind_xrefs,
+        "purge": app.etransmitdlg.purge,
+        "includeFonts": app.etransmitdlg.include_fonts,
+        "includePlotStyles": app.etransmitdlg.include_plot_styles,
+        "includeDataLinks": app.etransmitdlg.include_data_links,
+        "overwrite": app.etransmitdlg.overwrite,
+        "notes": (!app.etransmitdlg.notes.trim().is_empty()).then(|| app.etransmitdlg.notes.trim()),
+    });
+    match app.run("etransmit", payload) {
+        Ok(val) => {
+            let found = val.get("summary").and_then(|s| s.get("found")).and_then(Value::as_u64).unwrap_or(0);
+            let dest = val.get("path").and_then(Value::as_str).unwrap_or("memory ZIP");
+            app.etransmitdlg.notice = Some(format!("Packaged {found} file(s) to {dest}."));
+            app.etransmitdlg.error = None;
+        }
+        Err(e) => app.etransmitdlg.error = Some(e),
+    }
+}
+
+/// Render the eTransmit dialog.
+pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+    if !on_its_drawing(app) || crate::framework::escape_pressed(ctx) {
+        *open = false;
+        return;
+    }
+    let mut pick_save = false;
+    let mut do_refresh = false;
+    let mut do_package = false;
+    let mut close_clicked = false;
+
+    egui::Window::new(crate::tl!("Create Transmittal (eTransmit)"))
+        .id(egui::Id::unique("etransmit"))
+        .open(open)
+        .resizable(true)
+        .min_width(620.0)
+        .show(ctx, |ui| {
+            ui.set_min_width(620.0);
+            show_options(ui, &mut app.etransmitdlg, &mut do_refresh);
+            ui.add_space(4.0);
+            show_file_tree(ui, &app.etransmitdlg);
+            ui.add_space(6.0);
+            ui.label(crate::tl!("Transmittal notes:"));
+            ui.add(egui::TextEdit::multiline(&mut app.etransmitdlg.notes).desired_rows(2).desired_width(590.0));
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                ui.label(crate::tl!("Output path:"));
+                ui.add(egui::TextEdit::singleline(&mut app.etransmitdlg.out_path).desired_width(360.0));
+                if ui.button(crate::tl!("Browse...")).clicked() {
+                    pick_save = true;
+                }
+            });
+            show_feedback(ui, app.etransmitdlg.error.as_deref(), app.etransmitdlg.notice.as_deref());
+            ui.separator();
+            ui.horizontal(|ui| {
+                if ui.button(crate::tl!("Refresh")).clicked() {
+                    do_refresh = true;
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add_sized(vec2(96.0, 26.0), egui::Button::new(crate::tl!("Package"))).clicked() {
+                        do_package = true;
+                    }
+                    if ui.add_sized(vec2(88.0, 26.0), egui::Button::new(crate::tl!("Close"))).clicked() {
+                        close_clicked = true;
+                    }
+                });
+            });
+        });
+
+    if close_clicked {
+        *open = false;
+    }
+    if do_refresh {
+        refresh_inspect(app);
+    }
+    if do_package {
+        run_package(app);
+    }
+    if pick_save {
+        let suggested = if app.etransmitdlg.out_path.trim().is_empty() { "transmittal.zip".into() } else { app.etransmitdlg.out_path.clone() };
+        let _ = app.pick_then(Pick::Save(suggested), |app, path| {
+            app.etransmitdlg.out_path = path;
+            Ok(Value::Null)
+        });
+    }
+}
+
+fn show_options(ui: &mut egui::Ui, st: &mut State, do_refresh: &mut bool) {
+    ui.horizontal(|ui| {
+        ui.label(crate::tl!("Format:"));
+        egui::ComboBox::from_id_salt("etx_format").selected_text(&st.format).show_ui(ui, |ui| {
+            ui.selectable_value(&mut st.format, "zip".into(), "zip");
+            ui.selectable_value(&mut st.format, "folder".into(), "folder");
+        });
+        ui.label(crate::tl!("Path mode:"));
+        let prev_mode = st.path_mode.clone();
+        egui::ComboBox::from_id_salt("etx_path_mode").selected_text(&st.path_mode).show_ui(ui, |ui| {
+            ui.selectable_value(&mut st.path_mode, "organized".into(), "organized");
+            ui.selectable_value(&mut st.path_mode, "flat".into(), "flat");
+            ui.selectable_value(&mut st.path_mode, "keep".into(), "keep");
+        });
+        ui.label(crate::tl!("Xrefs:"));
+        let prev_bind = st.bind_xrefs.clone();
+        egui::ComboBox::from_id_salt("etx_bind").selected_text(&st.bind_xrefs).show_ui(ui, |ui| {
+            ui.selectable_value(&mut st.bind_xrefs, "none".into(), "none");
+            ui.selectable_value(&mut st.bind_xrefs, "bind".into(), "bind");
+            ui.selectable_value(&mut st.bind_xrefs, "insert".into(), "insert");
+        });
+        if prev_mode != st.path_mode || prev_bind != st.bind_xrefs {
+            *do_refresh = true;
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        let f_changed = ui.checkbox(&mut st.include_fonts, crate::tl!("Include fonts")).changed();
+        let p_changed = ui.checkbox(&mut st.include_plot_styles, crate::tl!("Include plot styles")).changed();
+        let d_changed = ui.checkbox(&mut st.include_data_links, crate::tl!("Include data links")).changed();
+        let purge_changed = ui.checkbox(&mut st.purge, crate::tl!("Purge unused")).changed();
+        ui.checkbox(&mut st.overwrite, crate::tl!("Overwrite existing"));
+        if f_changed || p_changed || d_changed || purge_changed {
+            *do_refresh = true;
+        }
+    });
+}
+
+fn show_file_tree(ui: &mut egui::Ui, st: &State) {
+    let t = Tokens::get();
+    if let Some(sum) = &st.summary {
+        ui.colored_label(
+            t.text_dim,
+            format!("Files: {} total ({} found, {} missing, {} refused, {} B)", sum.total, sum.found, sum.missing, sum.refused, sum.total_bytes),
+        );
+    }
+    egui::Frame::group(ui.style()).show(ui, |ui| {
+        ui.set_min_width(590.0);
+        egui::ScrollArea::vertical().max_height(180.0).show(ui, |ui| {
+            egui::Grid::new("etx_files_grid").num_columns(4).striped(true).show(ui, |ui| {
+                ui.strong(crate::tl!("Type"));
+                ui.strong(crate::tl!("Source"));
+                ui.strong(crate::tl!("Archive Path"));
+                ui.strong(crate::tl!("Status"));
+                ui.end_row();
+                for f in &st.files {
+                    ui.label(&f.kind);
+                    ui.label(&f.stored_path);
+                    ui.label(f.archive_path.as_deref().unwrap_or("-"));
+                    let status = if let Some(b) = f.bytes { format!("{} ({b} B)", f.status) } else { f.status.clone() };
+                    if f.status == "found" {
+                        ui.label(status);
+                    } else {
+                        ui.colored_label(t.warn, status);
+                    }
+                    ui.end_row();
+                }
+            });
+        });
+    });
+}
+
+fn show_feedback(ui: &mut egui::Ui, error: Option<&str>, notice: Option<&str>) {
+    let t = Tokens::get();
+    if let Some(err) = error {
+        ui.colored_label(t.warn, err);
+    }
+    if let Some(msg) = notice {
+        ui.colored_label(t.text_dim, msg);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Services, menus};
+    use cadcraft_engine::{Session, cmd::file::IoHooks};
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    fn test_dir(tag: &str) -> PathBuf {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!("cadcraft-etxdlg-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    fn test_app() -> CadApp {
+        cadcraft_engine::cmd::file::set_io(IoHooks {
+            read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
+            write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
+            plot: None,
+        });
+        let mut s = Session::new();
+        let _ = s.execute("line", &json!({ "points": [[0, 0], [10, 0]] }));
+        CadApp::new(s, Services::default())
+    }
+
+    #[test]
+    fn route_inspects_packages_zip_and_renders_headless() {
+        let dir = test_dir("pkg");
+        let mut app = test_app();
+        assert!(route(&mut app, "etransmit", &json!({ "format": "zip" })).is_none());
+
+        assert!(menus::run_ui_command(&mut app, "etransmit", &Value::Null).is_some());
+        assert_eq!(app.ui.dialog.as_deref(), Some("etransmit"));
+        assert!(!app.etransmitdlg.files.is_empty());
+
+        let zip_path = dir.join("out.zip");
+        app.etransmitdlg.out_path = zip_path.to_string_lossy().into_owned();
+        run_package(&mut app);
+        assert!(app.etransmitdlg.error.is_none());
+        assert!(zip_path.is_file());
+
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut open = true;
+        let mut out = ctx.run_ui(Default::default(), |ctx| dialog(&mut app, ctx, &mut open));
+        out.textures_delta.clear();
+        assert!(open);
+
+        app.session.new_drawing(false);
+        let mut open2 = true;
+        let mut out2 = ctx.run_ui(Default::default(), |ctx| dialog(&mut app, ctx, &mut open2));
+        out2.textures_delta.clear();
+        assert!(!open2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

@@ -63,6 +63,7 @@ pub const FILES: &[&str] = &[
     "script",
     "setvar",
     "share",
+    "sheetset",
     "stylesmanager",
     "tableexport",
     "wblock",

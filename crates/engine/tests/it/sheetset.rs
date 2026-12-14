@@ -1,0 +1,207 @@
+//! Integration tests for SHEETSET (`.cset` persistence, CRUD, renumbering, attribute
+//! synchronization, batch PDF publishing, multi-drawing eTransmit packaging, and AutomationRoots).
+
+use std::path::{Path, PathBuf};
+
+use cadcraft_doc::EntityKind;
+use cadcraft_engine::Session;
+use cadcraft_engine::cmd::file::{IoHooks, base64_decode, io, set_io};
+use cadcraft_engine::file_access::{AutomationRoots, confine};
+use serde_json::json;
+
+struct TempFolder(PathBuf);
+
+impl std::ops::Deref for TempFolder {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempFolder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn temp_folder(tag: &str) -> TempFolder {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("sheetset-it").join(format!("{}-{tag}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::create_dir_all(&dir);
+    TempFolder(dir)
+}
+
+fn install_io() {
+    set_io(IoHooks {
+        read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
+        write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
+        plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
+    });
+}
+
+fn write_titleblock_dxf(path: &Path, num_val: &str, title_val: &str, proj_val: &str) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    let mut s = Session::new();
+    for (i, tag) in ["SHEET_NUMBER", "SHEET_TITLE", "PROJECT_NO"].iter().enumerate() {
+        s.execute("attdef", &json!({ "tag": tag, "prompt": tag, "default": "0", "at": [0, i as f64 * 5.0], "height": 2.5 })).unwrap();
+    }
+    s.execute("line", &json!({ "points": [[0, 0], [100, 0]] })).unwrap();
+    let hs: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.execute("block", &json!({ "name": "TITLEBLOCK", "base": [0, 0], "handles": hs, "keep": "delete" })).unwrap();
+    s.execute(
+        "insert",
+        &json!({
+            "name": "TITLEBLOCK",
+            "at": [0, 0],
+            "attribs": {
+                "SHEET_NUMBER": num_val,
+                "SHEET_TITLE": title_val,
+                "PROJECT_NO": proj_val
+            }
+        }),
+    )
+    .unwrap();
+    s.execute("saveas", &json!({ "path": path.to_string_lossy() })).unwrap();
+}
+
+fn zip_names(bytes: &[u8]) -> Vec<String> {
+    let arch = craft_zip::Archive::open(bytes, craft_zip::Limits { max_entries: 500, max_total_bytes: 64 << 20 }).unwrap();
+    arch.names().map(|n| n.into_owned()).collect()
+}
+
+#[test]
+fn sheetset_crud_save_open_reorder_and_renumber() {
+    install_io();
+    let dir = temp_folder("crud");
+    let d1 = dir.join("arch-plan.dxf");
+    let d2 = dir.join("arch-sec.dxf");
+    write_titleblock_dxf(&d1, "00", "Old", "P0");
+    write_titleblock_dxf(&d2, "00", "Old2", "P0");
+
+    let cset = dir.join("project.cset");
+    let mut s = Session::empty();
+
+    let created = s.execute("sheetset", &json!({ "action": "new", "name": "Tower A", "description": "Core & Shell" })).unwrap();
+    assert_eq!(created["open"], json!(true));
+    assert_eq!(created["sheetSet"]["cadcraftSheetSet"], json!(1));
+    assert_eq!(created["sheetSet"]["name"], json!("Tower A"));
+
+    let sub = s.execute("sheetset", &json!({ "action": "addSubset", "name": "Architectural" })).unwrap();
+    let sid = sub["subset"]["id"].as_str().unwrap().to_string();
+
+    let sh1 =
+        s.execute("sheetset", &json!({ "action": "addSheet", "drawingPath": d1.to_string_lossy(), "title": "Floor Plan", "subsetId": sid })).unwrap();
+    let id1 = sh1["sheet"]["id"].as_str().unwrap().to_string();
+
+    let sh2 =
+        s.execute("sheetset", &json!({ "action": "addSheet", "drawingPath": d2.to_string_lossy(), "title": "Section A", "subsetId": sid })).unwrap();
+    let id2 = sh2["sheet"]["id"].as_str().unwrap().to_string();
+
+    s.execute("sheetset", &json!({ "action": "reorderSheets", "ids": [id2.clone(), id1.clone()] })).unwrap();
+    let renum = s.execute("sheetset", &json!({ "action": "renumber", "subsetId": sid, "prefix": "A-", "start": 101, "pad": 3 })).unwrap();
+    assert_eq!(renum["updated"], json!(2));
+    assert_eq!(renum["sheetSet"]["sheets"][0]["id"], json!(id2));
+    assert_eq!(renum["sheetSet"]["sheets"][0]["number"], json!("A-101"));
+    assert_eq!(renum["sheetSet"]["sheets"][1]["number"], json!("A-102"));
+
+    s.execute("sheetset", &json!({ "action": "setProperty", "name": "PROJECT_NO", "value": "2026-04" })).unwrap();
+    s.execute("sheetset", &json!({ "action": "save", "path": cset.to_string_lossy() })).unwrap();
+    assert!(cset.is_file());
+
+    // Close and reload in a fresh session.
+    s.execute("sheetset", &json!({ "action": "close" })).unwrap();
+    let closed = s.execute("sheetset", &json!({ "action": "info" })).unwrap();
+    assert_eq!(closed["open"], json!(false));
+
+    let mut s2 = Session::empty();
+    let reopened = s2.execute("sheetset", &json!({ "action": "open", "path": cset.to_string_lossy() })).unwrap();
+    assert_eq!(reopened["sheetSet"]["name"], json!("Tower A"));
+    assert_eq!(reopened["sheetSet"]["sheets"].as_array().unwrap().len(), 2);
+    assert_eq!(reopened["sheetSet"]["properties"]["PROJECT_NO"], json!("2026-04"));
+
+    // Corrupt / wrong-version .cset files are cleanly rejected.
+    let bad_cset = dir.join("bad.cset");
+    std::fs::write(&bad_cset, r#"{"cadcraftSheetSet": 99, "name": "Future"}"#).unwrap();
+    assert!(s2.execute("sheetset", &json!({ "action": "open", "path": bad_cset.to_string_lossy() })).is_err());
+
+    // Removing the subset reparents sheets cleanly without losing them.
+    let after_rm = s2.execute("sheetset", &json!({ "action": "removeSubset", "id": sid })).unwrap();
+    assert!(after_rm["sheetSet"]["subsets"].as_array().unwrap().is_empty());
+    assert_eq!(after_rm["sheetSet"]["sheets"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn sheetset_syncs_attributes_publishes_pdfs_and_packages_etransmit() {
+    install_io();
+    let dir = temp_folder("ops");
+    let d1 = dir.join("s1.dxf");
+    let d2 = dir.join("s2.dxf");
+    write_titleblock_dxf(&d1, "OLD-1", "Old Title 1", "P-OLD");
+    write_titleblock_dxf(&d2, "OLD-2", "Old Title 2", "P-OLD");
+
+    let mut s = Session::empty();
+    s.execute("sheetset", &json!({ "action": "new", "name": "PermitSet" })).unwrap();
+    s.execute("sheetset", &json!({ "action": "setProperty", "name": "PROJECT_NO", "value": "PRJ-77" })).unwrap();
+    s.execute("sheetset", &json!({ "action": "addSheet", "drawingPath": d1.to_string_lossy(), "number": "A-101", "title": "Ground Plan" })).unwrap();
+    s.execute("sheetset", &json!({ "action": "addSheet", "drawingPath": d2.to_string_lossy(), "number": "A-102", "title": "Roof Plan" })).unwrap();
+
+    // Sync attributes writes updated tags into both drawings on disk.
+    let sync = s.execute("sheetset", &json!({ "action": "syncAttributes" })).unwrap();
+    assert_eq!(sync["sheetsProcessed"], json!(2));
+    assert_eq!(sync["attributesUpdated"], json!(6));
+
+    let reloaded = cadcraft_io::read(&std::fs::read(&d1).unwrap(), d1.to_str().unwrap()).unwrap();
+    let EntityKind::Insert(ins) = &reloaded.model.iter().next().unwrap().kind else { panic!("expected Insert") };
+    assert_eq!(ins.attribs[0].text.value, "A-101");
+    assert_eq!(ins.attribs[1].text.value, "Ground Plan");
+    assert_eq!(ins.attribs[2].text.value, "PRJ-77");
+
+    // Batch publish outputs per-sheet PDFs when the process OnceLock has a plotter hook installed.
+    let pdf_base = dir.join("out").join("Permit");
+    let pub_res = s.execute("sheetset", &json!({ "action": "publish", "path": pdf_base.to_string_lossy() }));
+    if io().and_then(|h| h.plot).is_some() {
+        let ok = pub_res.unwrap();
+        assert_eq!(ok["sheets"].as_array().unwrap().len(), 2);
+        assert!(dir.join("out").join("Permit-A-101-Ground_Plan.pdf").is_file());
+        assert!(dir.join("out").join("Permit-A-102-Roof_Plan.pdf").is_file());
+    } else {
+        assert!(pub_res.unwrap_err().to_string().contains("plotting is not available"));
+    }
+
+    // Multi-drawing eTransmit packages both sheets, .cset manifest, and report into a valid ZIP.
+    let zip_out = dir.join("PermitSet.zip");
+    let etx = s.execute("sheetset", &json!({ "action": "etransmit", "path": zip_out.to_string_lossy(), "overwrite": true })).unwrap();
+    assert!(zip_out.is_file());
+    assert!(etx["summary"]["found"].as_u64().unwrap() >= 2);
+    let zip_bytes = std::fs::read(&zip_out).unwrap();
+    let names = zip_names(&zip_bytes);
+    assert!(names.iter().any(|n| n == "transmittal-report.txt"));
+    assert!(names.iter().any(|n| n == "PermitSet.cset"));
+    assert!(names.iter().any(|n| n.ends_with("s1.dxf")));
+    assert!(names.iter().any(|n| n.ends_with("s2.dxf")));
+
+    // Base64 ZIP mode when `path` is omitted decodes cleanly too.
+    let mem = s.execute("sheetset", &json!({ "action": "etransmit" })).unwrap();
+    let raw = base64_decode(mem["data"].as_str().unwrap()).unwrap();
+    assert!(!zip_names(&raw).is_empty());
+}
+
+#[test]
+fn sheetset_respects_automation_roots() {
+    install_io();
+    let allowed = temp_folder("roots-allowed");
+    let blocked = temp_folder("roots-blocked");
+    let outside_dxf = blocked.join("secret.dxf");
+    write_titleblock_dxf(&outside_dxf, "01", "Outside", "X");
+
+    let roots = AutomationRoots::new(Some(&allowed), Some(&allowed)).unwrap();
+    confine(roots.as_ref(), || {
+        let mut s = Session::empty();
+        assert!(s.execute("sheetset", &json!({ "action": "new", "name": "Test", "path": blocked.join("no.cset").to_string_lossy() })).is_err());
+        s.execute("sheetset", &json!({ "action": "new", "name": "Test" })).unwrap();
+        s.execute("sheetset", &json!({ "action": "addSheet", "drawingPath": outside_dxf.to_string_lossy(), "title": "S1" })).unwrap();
+        assert!(s.execute("sheetset", &json!({ "action": "etransmit" })).is_err());
+    });
+}

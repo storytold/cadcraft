@@ -1,0 +1,182 @@
+//! Data model, schema validation, and bounded limits for `.cset` Sheet Sets.
+
+use std::collections::{BTreeMap, HashSet};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::super::bad;
+use crate::Result;
+
+/// JSON schema marker required on every `.cset` sheet set file.
+pub const CSET_MARKER: &str = "cadcraftSheetSet";
+/// Supported `.cset` schema version.
+pub const CSET_VERSION: u64 = 1;
+
+/// Maximum subsets stored in one sheet set.
+pub const MAX_SUBSETS: usize = 256;
+/// Maximum sheets stored in one sheet set.
+pub const MAX_SHEETS: usize = 1_000;
+/// Maximum custom properties on a sheet set or individual sheet.
+pub const MAX_CUSTOM_PROPS: usize = 256;
+/// Maximum `.cset` file size read from disk (16 MiB).
+pub const MAX_CSET_FILE_BYTES: usize = 16 << 20;
+/// Maximum byte length of metadata/property text fields.
+pub const MAX_TEXT_LEN: usize = 512;
+
+/// Hierarchical grouping node inside a [`SheetSet`].
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Subset {
+    pub id: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_id: Option<String>,
+}
+
+/// One sheet entry pointing to a drawing file and optional paper-space layout.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Sheet {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub subset_id: Option<String>,
+    #[serde(default)]
+    pub number: String,
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    pub drawing_path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layout: Option<String>,
+    #[serde(default)]
+    pub revision: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<String, String>,
+}
+
+/// Serialized `.cset` project document.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SheetSet {
+    #[serde(rename = "cadcraftSheetSet")]
+    pub version: u64,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub root_folder: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page_setup_override: Option<String>,
+    #[serde(default)]
+    pub subsets: Vec<Subset>,
+    #[serde(default)]
+    pub sheets: Vec<Sheet>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub properties: BTreeMap<String, String>,
+}
+
+impl Default for SheetSet {
+    fn default() -> Self {
+        Self {
+            version: CSET_VERSION,
+            name: "New Sheet Set".into(),
+            description: String::new(),
+            root_folder: None,
+            page_setup_override: None,
+            subsets: Vec::new(),
+            sheets: Vec::new(),
+            properties: BTreeMap::new(),
+        }
+    }
+}
+
+/// Session-held sheet set state with disk path and dirty tracking.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SheetSetState {
+    pub file_path: Option<String>,
+    pub dirty: bool,
+    pub data: SheetSet,
+}
+
+impl SheetSet {
+    /// Parse and validate a `.cset` JSON payload strictly.
+    pub fn from_bytes(cmd: &str, bytes: &[u8]) -> Result<Self> {
+        let text = std::str::from_utf8(bytes).map_err(|_| bad(cmd, "sheet set file is not valid UTF-8"))?;
+        let val: Value = serde_json::from_str(text).map_err(|e| bad(cmd, format!("invalid .cset JSON: {e}")))?;
+        match val.get(CSET_MARKER).and_then(Value::as_u64) {
+            Some(v) if v == CSET_VERSION => {}
+            Some(v) => return Err(bad(cmd, format!("unsupported sheet set version {v}"))),
+            None => return Err(bad(cmd, format!("not a CADCraft sheet set file (missing `{CSET_MARKER}`)"))),
+        }
+        let parsed: Self = serde_json::from_value(val).map_err(|e| bad(cmd, format!("invalid sheet set structure: {e}")))?;
+        parsed.validate(cmd)?;
+        Ok(parsed)
+    }
+
+    pub fn validate(&self, cmd: &str) -> Result<()> {
+        if self.name.trim().is_empty() || self.name.len() > MAX_TEXT_LEN {
+            return Err(bad(cmd, "sheet set `name` must be non-empty and bounded"));
+        }
+        if self.subsets.len() > MAX_SUBSETS {
+            return Err(bad(cmd, format!("at most {MAX_SUBSETS} subsets allowed")));
+        }
+        if self.sheets.len() > MAX_SHEETS {
+            return Err(bad(cmd, format!("at most {MAX_SHEETS} sheets allowed")));
+        }
+        if self.properties.len() > MAX_CUSTOM_PROPS {
+            return Err(bad(cmd, format!("at most {MAX_CUSTOM_PROPS} custom properties allowed")));
+        }
+        let mut subset_ids = HashSet::new();
+        for sub in &self.subsets {
+            if sub.id.trim().is_empty() || sub.name.trim().is_empty() || !subset_ids.insert(sub.id.clone()) {
+                return Err(bad(cmd, format!("invalid or duplicate subset id `{}`", sub.id)));
+            }
+        }
+        for sub in &self.subsets {
+            if let Some(pid) = &sub.parent_id
+                && (pid == &sub.id || !subset_ids.contains(pid))
+            {
+                return Err(bad(cmd, format!("subset `{}` references missing/cyclic parent `{pid}`", sub.id)));
+            }
+        }
+        let mut sheet_ids = HashSet::new();
+        for sh in &self.sheets {
+            if sh.id.trim().is_empty() || !sheet_ids.insert(sh.id.clone()) {
+                return Err(bad(cmd, format!("invalid or duplicate sheet id `{}`", sh.id)));
+            }
+            if sh.drawing_path.trim().is_empty() {
+                return Err(bad(cmd, format!("sheet `{}` has an empty `drawingPath`", sh.id)));
+            }
+            if let Some(sid) = &sh.subset_id
+                && !subset_ids.contains(sid)
+            {
+                return Err(bad(cmd, format!("sheet `{}` references unknown subset `{sid}`", sh.id)));
+            }
+            if sh.properties.len() > MAX_CUSTOM_PROPS {
+                return Err(bad(cmd, format!("sheet `{}` exceeds {MAX_CUSTOM_PROPS} custom properties", sh.id)));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn next_subset_id(&self) -> String {
+        next_unique_id("sub", self.subsets.iter().map(|s| s.id.as_str()))
+    }
+
+    pub fn next_sheet_id(&self) -> String {
+        next_unique_id("sh", self.sheets.iter().map(|s| s.id.as_str()))
+    }
+}
+
+fn next_unique_id<'a>(prefix: &str, existing: impl Iterator<Item = &'a str>) -> String {
+    let used: HashSet<&str> = existing.collect();
+    let mut n = 1usize;
+    loop {
+        let candidate = format!("{prefix}-{n}");
+        if !used.contains(candidate.as_str()) {
+            return candidate;
+        }
+        n += 1;
+    }
+}

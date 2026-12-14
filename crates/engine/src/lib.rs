@@ -224,6 +224,8 @@ pub struct Session {
     /// ([`Session::input_object`]): a pick at exactly that point picks that object
     /// ([`Session::pick_object`]).
     pick_hint: Option<(Handle, Vec2)>,
+    /// Currently open Sheet Set (`.cset`) in this session ([`cmd::sheetset`]).
+    pub sheet_set: Option<cmd::sheetset::SheetSetState>,
 }
 
 impl Default for Session {
@@ -293,6 +295,7 @@ impl Session {
             bars_shown: Default::default(),
             bars_request: Default::default(),
             pick_hint: None,
+            sheet_set: None,
         }
     }
 

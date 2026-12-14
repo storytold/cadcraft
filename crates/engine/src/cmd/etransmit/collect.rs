@@ -17,7 +17,7 @@ use crate::{DocState, Result, Session};
 
 /// Collect all dependencies from the active drawing (cloned, never mutated in `Session`),
 /// prepare rewritten drawings, and assemble the [`TransmittalPlan`].
-pub(super) fn plan(s: &Session, cmd: &str, opts: &TransmittalOptions, include_bytes: bool) -> Result<TransmittalPlan> {
+pub(in crate::cmd) fn plan(s: &Session, cmd: &str, opts: &TransmittalOptions, include_bytes: bool) -> Result<TransmittalPlan> {
     let st = s.state()?;
     let host_path = st.path.as_deref().map(Path::new);
     let mut root_doc = (**st.drawing()).clone();

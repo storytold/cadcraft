@@ -57,6 +57,7 @@ pub mod blocks_palette;
 
 pub mod dyngrips;
 pub mod dyninput;
+pub mod etransmitdlg;
 pub mod gpu;
 pub mod grip_dyn;
 pub mod i18n;
@@ -75,6 +76,7 @@ pub mod plotstyles;
 pub mod quick;
 pub mod save_changed;
 pub mod save_loss;
+pub mod sheetsetdlg;
 pub mod shortcut_menus;
 pub mod theme;
 pub mod title_bar;
@@ -440,6 +442,10 @@ pub struct CadApp {
     pub bedit: bedit::State,
     /// The Write Block dialog ([`wblock`]).
     pub wblock: wblock::State,
+    /// The eTransmit packaging dialog ([`etransmitdlg`]).
+    pub etransmitdlg: etransmitdlg::State,
+    /// The Sheet Set Manager dialog ([`sheetsetdlg`]).
+    pub sheetsetdlg: sheetsetdlg::State,
     /// A file dialog shown with [`Services::start_pick`]: its answer, and what to do with it.
     pending_pick: Option<PendingPick>,
     /// The startup update check and its prompt (desktop; [`updates_ui`]).
@@ -521,6 +527,8 @@ impl CadApp {
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
+            etransmitdlg: etransmitdlg::State::default(),
+            sheetsetdlg: sheetsetdlg::State::default(),
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
             pending_pick: None,

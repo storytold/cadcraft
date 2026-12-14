@@ -5,8 +5,8 @@
 //! cloned drawing (never mutating the open drawing), generates a deterministic manifest report, and
 //! writes either a ZIP archive (or base64 ZIP bytes) or an unpacked folder.
 
-mod collect;
-mod package;
+pub(in crate::cmd) mod collect;
+pub(in crate::cmd) mod package;
 #[cfg(test)]
 mod tests;
 
@@ -20,15 +20,15 @@ use super::{CommandSpec, bad, has_doc};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Maximum packaged files allowed in a single transmittal (drawing, dependencies, and report).
-pub(super) const MAX_PACKAGE_FILES: usize = 500;
+pub(in crate::cmd) const MAX_PACKAGE_FILES: usize = 500;
 /// Maximum uncompressed size of any single file packaged into a transmittal (128 MiB).
 pub(super) const MAX_ENTRY_BYTES: usize = 128 << 20;
 /// Maximum uncompressed size across all files in a transmittal (512 MiB).
-pub(super) const MAX_TOTAL_BYTES: usize = 512 << 20;
+pub(in crate::cmd) const MAX_TOTAL_BYTES: usize = 512 << 20;
 /// Maximum byte length of caller-supplied transmittal notes (16 KiB).
 pub(super) const MAX_NOTES_BYTES: usize = 16 << 10;
 /// Fixed filename of the plain-text transmittal report at the package root.
-pub(super) const REPORT_NAME: &str = "transmittal-report.txt";
+pub(in crate::cmd) const REPORT_NAME: &str = "transmittal-report.txt";
 
 /// How referenced dependency paths are arranged inside the package and written into drawings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -133,7 +133,7 @@ impl PackageFormat {
 
 /// Normalized parameters for `etransmit` and `etransmit.inspect`.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct TransmittalOptions {
+pub(in crate::cmd) struct TransmittalOptions {
     pub format: PackageFormat,
     pub path_mode: PathMode,
     pub bind_xrefs: BindMode,
@@ -220,7 +220,7 @@ pub struct PlanSummary {
 }
 
 /// In-memory transmittal plan returned by `collect::plan`.
-pub(super) struct TransmittalPlan {
+pub(in crate::cmd) struct TransmittalPlan {
     pub drawing_name: String,
     pub files: Vec<DepEntry>,
     pub summary: PlanSummary,
@@ -230,7 +230,7 @@ pub(super) struct TransmittalPlan {
 
 /// One file payload ready to be written into the ZIP or folder output.
 #[derive(Clone, Debug)]
-pub(super) struct PackagedFile {
+pub(in crate::cmd) struct PackagedFile {
     pub archive_path: String,
     pub bytes: Vec<u8>,
 }
@@ -262,7 +262,7 @@ fn strict_bool(cmd: &str, p: &Value, key: &str, default: bool) -> Result<bool> {
     }
 }
 
-fn parse_options(cmd: &str, p: &Value) -> Result<TransmittalOptions> {
+pub(in crate::cmd) fn parse_options(cmd: &str, p: &Value) -> Result<TransmittalOptions> {
     let format = PackageFormat::parse(cmd, p)?;
     let path_mode = PathMode::parse(cmd, p)?;
     let bind_xrefs = BindMode::parse(cmd, p)?;
@@ -299,7 +299,7 @@ fn run_inspect(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
-fn parse_out_path(cmd: &str, p: &Value) -> Result<Option<String>> {
+pub(in crate::cmd) fn parse_out_path(cmd: &str, p: &Value) -> Result<Option<String>> {
     match p.get("path") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(v)) => {
@@ -380,14 +380,14 @@ pub(super) fn relative_archive_path(from_file: &str, to_file: &str) -> String {
 }
 
 /// Extract a clean UTF-8 filename from either Windows or POSIX path separators.
-pub(super) fn stored_file_name(raw: &str) -> String {
+pub(in crate::cmd) fn stored_file_name(raw: &str) -> String {
     let trimmed = raw.trim().trim_end_matches(['/', '\\']);
     trimmed.rsplit(['/', '\\']).next().filter(|s| !s.is_empty()).unwrap_or("file").to_string()
 }
 
 /// Normalize a path string into forward-slash relative segments if it has no traversal,
 /// drive prefixes, or leading slashes.
-pub(super) fn safe_relative_archive_path(raw: &str) -> Option<String> {
+pub(in crate::cmd) fn safe_relative_archive_path(raw: &str) -> Option<String> {
     let normalized = raw.trim().replace('\\', "/");
     if normalized.is_empty() || normalized.starts_with('/') {
         return None;

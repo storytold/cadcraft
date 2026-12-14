@@ -11,7 +11,7 @@ use super::{DepEntry, DepStatus, PackageFormat, PackagedFile, TransmittalOptions
 use crate::Result;
 
 /// Format the deterministic plain-text transmittal report (`transmittal-report.txt`).
-pub(super) fn render_report(plan: &TransmittalPlan, opts: &TransmittalOptions) -> String {
+pub(in crate::cmd) fn render_report(plan: &TransmittalPlan, opts: &TransmittalOptions) -> String {
     let mut out = String::new();
     let _ = writeln!(out, "CADCraft eTransmit Report");
     let _ = writeln!(out, "=======================");
@@ -70,7 +70,7 @@ fn write_dep_line(out: &mut String, entry: &DepEntry) {
 }
 
 /// Build a deterministic ZIP archive containing `entries`.
-pub(super) fn build_zip(cmd: &str, entries: &[PackagedFile]) -> Result<Vec<u8>> {
+pub(in crate::cmd) fn build_zip(cmd: &str, entries: &[PackagedFile]) -> Result<Vec<u8>> {
     let mut sorted: Vec<&PackagedFile> = entries.iter().collect();
     sorted.sort_by(|a, b| a.archive_path.cmp(&b.archive_path));
 
@@ -87,7 +87,13 @@ pub(super) fn build_zip(cmd: &str, entries: &[PackagedFile]) -> Result<Vec<u8>> 
 }
 
 /// Write or deliver the packaged files according to [`PackageFormat`] and `out_path`.
-pub(super) fn deliver_package(cmd: &str, plan: &TransmittalPlan, opts: &TransmittalOptions, out_path: Option<&str>, report: String) -> Result<Value> {
+pub(in crate::cmd) fn deliver_package(
+    cmd: &str,
+    plan: &TransmittalPlan,
+    opts: &TransmittalOptions,
+    out_path: Option<&str>,
+    report: String,
+) -> Result<Value> {
     match opts.format {
         PackageFormat::Zip => deliver_zip(cmd, plan, opts, out_path, report),
         PackageFormat::Folder => write_folder(cmd, plan, opts, out_path, report),
