@@ -120,26 +120,35 @@ fn pe_url_hyperlinks_become_link_annotations() {
     assert!(own.contains(&"https://example.org/own".to_string()) && !own.contains(&"https://example.com/plan".to_string()), "{own:?}");
 }
 
-/// Only web and mail targets become links: a drawing's links to files, network shares and other
-/// protocols are left out of the plot.
+/// Only web and mail targets become links: a drawing's links to files, network shares, other
+/// protocols and relative targets are left out of the plot, and so is one given in the plot
+/// options. A web address written without a scheme links over https.
 #[test]
 fn pe_url_links_to_files_and_shares_are_left_out() {
-    let mut d = Drawing::new_metric();
-    for i in 0..6 {
-        let y = 20.0 * f64::from(i);
-        line(&mut d, (0.0, y), (100.0, y));
-    }
     let urls = [
         "https://example.com/plan",
         "mailto:office@example.com",
+        "www.example.com/site",
         "file:///C:/plans/site.dwg",
         "\\\\fileserver\\plans\\site.dwg",
         "smb://fileserver/plans/site.dwg",
         "otherapp://open?file=site.dwg",
+        "sheet2.pdf",
     ];
+    let mut d = Drawing::new_metric();
+    let mut y = 0.0;
+    for _ in urls {
+        line(&mut d, (0.0, y), (100.0, y));
+        y += 20.0;
+    }
     let text = with_pe_urls(&d, &urls);
     assert_eq!(text.matches("PE_URL").count(), urls.len(), "the test drawing carries the links");
-    let pdf = uris(&pdf_doc(&read_dxf(text.as_bytes()).unwrap(), json!({})));
-    assert!(pdf.contains(&urls[0].to_string()) && pdf.contains(&urls[1].to_string()), "web and mail links stay: {pdf:?}");
-    assert!(pdf.iter().all(|u| u.starts_with("https:") || u.starts_with("mailto:")), "only web and mail links: {pdf:?}");
+    let read = read_dxf(text.as_bytes()).unwrap();
+    let mut pdf = uris(&pdf_doc(&read, json!({})));
+    pdf.sort();
+    assert_eq!(pdf, ["https://example.com/plan", "https://www.example.com/site", "mailto:office@example.com"], "only web and mail links");
+    // A file given in the plot options replaces the object's web link and is left out too.
+    let first = read.model.iter().next().unwrap().handle.hex();
+    let own = uris(&pdf_doc(&read, json!({"links": [{"handle": first, "url": "file:///C:/plans/site.dwg"}]})));
+    assert!(own.len() == 2 && own.iter().all(|u| !u.starts_with("file:")), "{own:?}");
 }
