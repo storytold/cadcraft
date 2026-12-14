@@ -230,7 +230,8 @@ pub struct DimStyle {
     pub alt_unit: u8,
     /// DIMALTZ zero suppression of alternate units (DIMZIN bits).
     pub alt_zero_suppression: u8,
-    /// DIMALTTZ zero suppression of alternate tolerance values, tight form (DIMZIN bits).
+    /// DIMALTTZ zero suppression of alternate tolerance values (DIMZIN bits; see
+    /// Autodesk's DIMALTTZ reference).
     pub alt_tol_zero_tight: u8,
     /// DIMAUNIT: 0 decimal degrees, 1 deg/min/sec, 2 grads, 3 radians.
     pub angular_unit: u8,
@@ -259,7 +260,8 @@ pub struct DimStyle {
     /// DIMTOLJ, vertical place of tolerance values next to the measurement: 0 bottom,
     /// 1 middle, 2 top.
     pub tol_just: u8,
-    /// DIMUPT: the dimension text sits at a user-positioned place, not the style's default.
+    /// DIMUPT: the dimension text sits at a user-positioned place, not the style's
+    /// default (see Autodesk's DIMUPT reference).
     pub user_positioned_text: bool,
     /// DIMAZIN zero suppression of angular dimensions: 1 leading, 2 trailing.
     pub angular_zero_suppression: u8,
