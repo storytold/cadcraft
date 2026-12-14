@@ -90,6 +90,10 @@ fn a_single_untiled_view_keeps_its_twist_through_a_dxf_round_trip() {
     let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
     let written = lines.windows(2).any(|w| w[0] == "51" && w[1].parse::<f64>().is_ok_and(|a| near(a, 30.0)));
     assert!(written, "the lone *ACTIVE VPORT carries group 51");
+    // Its aspect is the writer's fallback (1.6), not a 1.0 placeholder: the
+    // writer fits the saved view through the aspect it writes.
+    let aspect = lines.windows(2).any(|w| w[0] == "41" && w[1].parse::<f64>().is_ok_and(|a| near(a, 1.6)));
+    assert!(aspect, "the lone *ACTIVE VPORT carries the fallback aspect in group 41");
     let back = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
     let mut o = Session::new();
     o.viewport_px = (1200.0, 800.0);

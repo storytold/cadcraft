@@ -98,7 +98,10 @@ pub(super) fn vport_table(w: &mut W, d: &Drawing, ext: Bounds2) {
     let (center, height) = match d.header.saved_view() {
         Some(v) => v,
         None if ext.is_empty() => (Vec2::new(6.0, 4.5), 9.0),
-        None if twist == 0.0 => (ext.center(), (ext.height().max(ext.width() / aspect) * 1.1).max(1e-6)),
+        None if twist == 0.0 => {
+            let height = ext.height().max(ext.width() / aspect) * 1.1;
+            (ext.center(), if height.is_finite() { height.max(1e-6) } else { 9.0 })
+        }
         // The extents fitted as the turned view sees them.
         None => {
             let r = Bounds2::from_points(ext.corners().map(|p| p.rotate(twist)));

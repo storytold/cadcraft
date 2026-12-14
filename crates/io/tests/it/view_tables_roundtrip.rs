@@ -3,7 +3,7 @@
 //! configurations (#463).
 
 use cadcraft_doc::geom::Vec2;
-use cadcraft_doc::{Drawing, NamedView, VportConfig, VportTile};
+use cadcraft_doc::{Common, Drawing, EntityKind, Line, NamedView, Space, VportConfig, VportTile};
 use cadcraft_io::{read_dxf, write_dxf};
 
 fn round_trip(d: &Drawing) -> Drawing {
@@ -110,6 +110,37 @@ fn tiled_viewports_and_saved_configurations_round_trip() {
     let from = pairs.iter().position(|l| l.trim() == "*Active").expect("*Active record");
     let at = from + pairs[from..].iter().position(|l| l.trim() == "41").expect("aspect group");
     assert_eq!(pairs[at + 1].trim(), "0.75", "the single tile's aspect survives: {:?}", &pairs[at.saturating_sub(6)..at + 2]);
+}
+
+/// With drawing content but no saved view, the extents fallback fits height
+/// through the stored tile's aspect (0.75 here), untwisted and twisted alike:
+/// a 100x10 drawing fits to 146.67 tall untwisted (100/0.75*1.1) and, turned a
+/// quarter, to 110 tall (100*1.1) — not the 68.75/110 the fixed 1.6 would give
+/// the untwisted case.
+#[test]
+fn extents_fallback_fits_through_the_stored_aspect() {
+    let height_of = |text: &str| -> f64 {
+        let pairs: Vec<&str> = text.lines().map(str::trim).collect();
+        let from = pairs.iter().position(|l| *l == "*Active").expect("*Active record");
+        let at = from + pairs[from..].iter().position(|l| *l == "40").expect("height group");
+        pairs[at + 1].parse().unwrap()
+    };
+    let drawing = |twist: f64| {
+        let mut d = Drawing::new_imperial();
+        d.add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Line(Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(100.0, 10.0, 0.0) }),
+        )
+        .unwrap();
+        let tile = VportTile { twist, ..tile((0.0, 0.0), (1.0, 1.0), (0.0, 0.0), 1.0) };
+        d.vports = vec![VportConfig { name: VportConfig::ACTIVE.into(), tiles: vec![tile] }];
+        d
+    };
+    let untwisted = height_of(&write_dxf(&drawing(0.0)));
+    assert!((untwisted - 146.6667).abs() < 0.01, "untwisted fit through 0.75: {untwisted}");
+    let twisted = height_of(&write_dxf(&drawing(std::f64::consts::FRAC_PI_2)));
+    assert!((twisted - 110.0).abs() < 0.01, "twisted fit through 0.75: {twisted}");
 }
 
 /// VPORT records with corners outside 0..1, no area (or turned around), or an unusable view
