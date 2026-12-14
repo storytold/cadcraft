@@ -118,7 +118,7 @@ prints as `Normal`. A colour-dependent table ignores the property.
 - `layer.set {name, plotStyle}` sets a layer's plot style.
 - `stylesmanager {action, …}` manages the tables: `list` (each table's `source`: `folder`,
   `drawing` or `builtin`; the folder's place in `folder`), `get`, `new` (`kind`, `from`,
-  `fromWhere`, `description`, `where`), `set` (`style: {name, …fields}`, `removeStyle`, `description`; it
+  `fromWhere`, `description`, `where`, and `freeInDrawing` to refuse a folder name the drawing holds, as `rename` also takes), `set` (`style: {name, …fields}`, `removeStyle`, `description`; it
   replies with the table's name and only what changed; `where: folder` writes the folder's
   file), `rename` (`to`), `delete` (`where`), `load`
   (`path` or `text`, `where`), `save` (`path`, or returns `text`) and `reload` (read the folder
@@ -129,6 +129,11 @@ prints as `Normal`. A colour-dependent table ignores the property.
   table to start from, a description and where to save it; **Rename...** and **Delete...** work
   on the folder's file or the drawing's table, and the folder's place is shown at the bottom, with **Open folder** to show it in the
   system's file manager.
+- The plot style table menus of **Page Setup**, the **Plot** dialog and the **Properties**
+  palette (a layout's table, or Model's) end with **New...**, which opens the manager's New window
+  and then uses the new table there, and have an **Edit...** button that opens the manager on the
+  chosen table. Closing the manager brings back the dialog it was opened from; the Plot dialog
+  keeps its settings, with the new table chosen.
 
 ## Table files
 
