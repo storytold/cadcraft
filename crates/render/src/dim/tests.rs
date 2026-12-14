@@ -592,6 +592,8 @@ fn dimtmove_2_text_clearance_matches_autocad() {
         s.text_height = 0.0025;
         s.text_gap = 0.0008;
         s.arrow_size = 0.0015;
+        // The style's DIMEXE: the moved text's distance includes it (#2513).
+        s.ext_extend = 0.0015;
         s.text_above = 1;
         s.text_inside_horizontal = false;
         s.text_outside_horizontal = false;
@@ -604,6 +606,61 @@ fn dimtmove_2_text_clearance_matches_autocad() {
     let d = lin((0.0, 0.0), (0.10, 0.0), (0.0, -0.30), 0.0);
     let g = dimension_geometry(&d, &st, 50.0);
     assert!(g.text_pos.dist(Vec2::new(0.05, -0.658214)) < 0.005, "horizontal: {:?}", g.text_pos);
+}
+
+#[test]
+fn dimtmove_2_text_distance_follows_dimexe_dimgap_and_dimtsz() {
+    // #2513: the 0.10 dimension of #1998 in the #2004 1:50 style with ticks. AutoCAD 2026 puts
+    // the moved text DIMEXE + 1.5 DIMGAP + half the text box (plus the whole box when the text's
+    // top faces the dimension line) from the line, and at least 2 DIMTSZ; DIMASZ does not count.
+    let style = |f: &dyn Fn(&mut DimStyle)| {
+        st_with(|s| {
+            s.scale = 50.0;
+            s.text_height = 0.0025;
+            s.text_gap = 0.0008;
+            s.arrow_size = 0.0015;
+            s.arrow_block = "_ArchTick".into();
+            s.ext_extend = 0.0015;
+            s.text_above = 1;
+            s.text_inside_horizontal = false;
+            s.text_outside_horizontal = false;
+            s.decimals = 2;
+            s.text_move = 2;
+            f(s);
+        })
+    };
+    // Distance from the dimension line with the text's top facing it (vertical, line right of
+    // the points) and facing away (line left of them; horizontal, line above them).
+    let distances = |st: &DimStyle| {
+        let right = dimension_geometry(&lin((0.0, 0.0), (0.0, 0.10), (0.30, 0.0), std::f64::consts::FRAC_PI_2), st, 50.0);
+        let left = dimension_geometry(&lin((0.0, 0.0), (0.0, 0.10), (-0.30, 0.0), std::f64::consts::FRAC_PI_2), st, 50.0);
+        let above = dimension_geometry(&lin((0.0, 0.0), (0.10, 0.0), (0.0, 0.30), 0.0), st, 50.0);
+        assert!((right.text_pos.y - 0.05).abs() < 1e-9 && (left.text_pos.y - 0.05).abs() < 1e-9, "over the middle of the line");
+        assert!((above.text_pos.x - 0.05).abs() < 1e-9, "over the middle of the line");
+        (right.text_pos.x - 0.30, -0.30 - left.text_pos.x, above.text_pos.y - 0.30)
+    };
+    let close = |got: f64, autocad: f64, case: &str| assert!((got - autocad).abs() < 0.005, "{case}: {got}, AutoCAD {autocad}");
+
+    let (facing, away, above) = distances(&style(&|_| {}));
+    close(facing, 0.358214, "top facing the line");
+    close(away, 0.209405, "top facing away");
+    close(above, 0.209405, "horizontal, top facing away");
+    assert!(away < facing - 0.1, "the text's own height lies between the line and a text facing it");
+
+    let (facing2, away2, _) = distances(&style(&|s| s.arrow_size = 0.003));
+    assert!((facing2 - facing).abs() < 1e-9 && (away2 - away).abs() < 1e-9, "DIMASZ does not move the text");
+
+    let (facing2, _, above2) = distances(&style(&|s| s.ext_extend = 0.003));
+    assert!((facing2 - facing - 0.075).abs() < 1e-9 && (above2 - above - 0.075).abs() < 1e-9, "DIMEXE adds itself");
+    close(facing2, 0.433214, "DIMEXE x 2, top facing the line");
+    close(above2, 0.284405, "DIMEXE x 2, top facing away");
+
+    let (facing2, away2, _) = distances(&style(&|s| s.tick_size = 0.003));
+    close(facing2, 0.358214, "DIMTSZ 0.003, top facing the line");
+    close(away2, 0.300000, "DIMTSZ 0.003, top facing away");
+    let (facing2, away2, _) = distances(&style(&|s| s.tick_size = 0.006));
+    close(facing2, 0.600000, "DIMTSZ 0.006, top facing the line");
+    close(away2, 0.600000, "DIMTSZ 0.006, top facing away");
 }
 
 #[test]

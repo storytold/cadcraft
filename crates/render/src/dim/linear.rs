@@ -195,14 +195,31 @@ fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) {
             + outward * (config.gap + state.text_height / 2.0);
     } else if state.moved {
         let mid = state.f1.mid(state.f2);
-        // Half the text height either way, whatever DIMTAD says (#2222).
-        let clear = clearance(state.side_out, 0.5);
-        let lift = clear + 2.0 * config.arrow_size.max(config.tick_size);
-        state.text_mid =
-            if st.text_move == 1 { mid + state.side_out * lift + state.u * state.half_extent } else { mid + state.side_out * (lift + clear) };
+        state.text_mid = if st.text_move == 1 {
+            // Half the text height either way, whatever DIMTAD says (#2222).
+            let lift = clearance(state.side_out, 0.5) + 2.0 * config.arrow_size.max(config.tick_size);
+            mid + state.side_out * lift + state.u * state.half_extent
+        } else {
+            mid + state.side_out * moved_text_distance(config, state)
+        };
     } else if !config.dimension.user_text_pos {
         state.text_mid = state.along_center + state.offset;
     }
+}
+
+/// How far DIMTMOVE 2 puts the text's centre from the dimension line (#2513): DIMEXE, one and a
+/// half DIMGAP and half the text box across the line, plus the box height again when the text's
+/// top faces the line; at least twice DIMTSZ. DIMASZ does not count.
+fn moved_text_distance(config: &DimConfig<'_>, state: &LinearDimState) -> f64 {
+    // The box is at least one line with room below the baseline: about 1.2 text heights
+    // (25/21 with SHX fonts, a little more with TrueType; the same allowance as DIMTAD 1, #2004).
+    let box_height = state.text_height.max(1.2 * config.text_height);
+    let top = state.text_axis.perp();
+    let half_across = (state.text_width * state.text_axis.dot(state.side_out).abs() + box_height * top.dot(state.side_out).abs()) / 2.0;
+    let top_toward_line = (-top.dot(state.side_out)).max(0.0);
+    let extension = (config.style.ext_extend * config.scale).max(0.0);
+    let distance = extension + 1.5 * config.gap + half_across + box_height * top_toward_line;
+    distance.max(2.0 * config.tick_size)
 }
 
 fn draw_linear_lines(config: &DimConfig<'_>, g: &mut DimGeometry, state: &LinearDimState) {
