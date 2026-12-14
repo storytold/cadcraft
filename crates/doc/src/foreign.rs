@@ -376,6 +376,19 @@ pub fn has_sat_text(tags: &[RawTag]) -> bool {
     false
 }
 
+/// Whether a group of kept data holds the handle of another object (DXF Reference, group code
+/// ranges): arbitrary object handles (320-329), soft and hard pointers and owners (330-369),
+/// handle strings (390-399), hard pointers (480-481) and xdata database handles (1005). The
+/// reader, the writer and any copy of kept data use this one list, so a handle none of them sees
+/// is never left pointing at whatever has that number elsewhere.
+///
+/// The DXF Reference says 320-329 are taken as is, not translated when a drawing is inserted or
+/// attached. They are in the list on purpose: a value kept verbatim would name whatever has that
+/// number in the drawing it lands in, so a copy points it at the copied object or clears it.
+pub fn is_handle_group(code: i32) -> bool {
+    matches!(code, 320..=369 | 390..=399 | 480..=481 | 1005)
+}
+
 /// The group naming the entity a data store record belongs to: its first `320`. A record is kept
 /// or dropped by this handle alone, in the writer and wherever the store is read.
 pub fn data_store_owner(record: &[RawTag]) -> Option<&RawTag> {
