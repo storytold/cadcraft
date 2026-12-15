@@ -834,7 +834,10 @@ fn embedded_ui_faces<'a>(faces: &[&'a cadcraft_fonts::CraftFont], language: &str
     let cjk = |f: &&cadcraft_fonts::CraftFont| f.style == "Regular" && f.scripts.iter().any(|s| matches!(*s, "Jpan" | "Hans" | "Hant"));
     let mut out: Vec<_> = faces.iter().copied().filter(cjk).collect();
     out.sort_by_key(|f| !f.family.contains("Gothic") && !f.family.contains("Sans"));
-    if language.starts_with("zh") {
+    if language == "zh-TW" {
+        // A Traditional Chinese interface takes the Hant face first, as Simplified takes Hans.
+        out.sort_by_key(|f| !f.scripts.contains(&"Hant"));
+    } else if language.starts_with("zh") {
         out.sort_by_key(|f| !f.scripts.contains(&"Hans"));
     }
     out.extend(faces.iter().copied().filter(|f| f.style == "Regular" && f.scripts.contains(&"Geor")));
@@ -910,15 +913,30 @@ pub fn cjk_font() -> Option<&'static std::path::Path> {
         FOUND
             .get_or_init(|| {
                 let candidates: &[&str] = if cfg!(target_os = "macos") {
-                    &["/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/STHeiti Light.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc"]
+                    &[
+                        "/System/Library/Fonts/PingFang.ttc",
+                        "/System/Library/Fonts/STHeiti Light.ttc",
+                        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                        "/System/Library/Fonts/Hiragino Sans CNS.ttc",
+                    ]
                 } else if cfg!(windows) {
-                    &["C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\msyh.ttf", "C:\\Windows\\Fonts\\simsun.ttc"]
+                    &[
+                        "C:\\Windows\\Fonts\\msyh.ttc",
+                        "C:\\Windows\\Fonts\\msyh.ttf",
+                        "C:\\Windows\\Fonts\\simsun.ttc",
+                        // Microsoft JhengHei / MingLiU: the Traditional Chinese faces on
+                        // a Taiwan Windows install without YaHei.
+                        "C:\\Windows\\Fonts\\msjh.ttc",
+                        "C:\\Windows\\Fonts\\msjh.ttf",
+                        "C:\\Windows\\Fonts\\mingliu.ttc",
+                    ]
                 } else {
                     &[
                         "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
                         "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
                         "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
                         "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+                        "/usr/share/fonts/opentype/noto/NotoSansCJKtc-Regular.otf",
                         "/usr/local/share/fonts/noto/NotoSansCJK-Regular.ttc",
                         "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
                         "/usr/share/fonts/wqy-microhei/wqy-microhei.ttc",
@@ -1277,6 +1295,9 @@ pub fn can_show(language: &str) -> bool {
         "he" => hebrew_font().is_some() || embedded_script("Hebr"),
         "ka" => embedded_script("Geor"),
         "ta" => tamil_font().is_some() || embedded_script("Taml"),
+        // Traditional Chinese needs a Hant face (or an installed CJK font, which covers
+        // both scripts); a Hans-only embedded face lacks Traditional-only glyphs.
+        "zh-TW" => cjk_font().is_some() || embedded_script("Hant"),
         l if l.starts_with("zh") => cjk_font().is_some() || embedded_script("Hans") || embedded_script("Hant"),
         _ => true,
     }
