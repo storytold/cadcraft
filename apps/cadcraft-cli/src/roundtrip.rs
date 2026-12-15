@@ -253,9 +253,14 @@ mod tests {
         std::os::unix::fs::symlink(target, link).expect("link");
         #[cfg(windows)]
         {
-            // `cmd` takes a `/` for a switch, so the paths are spelt with `\`.
+            // `cmd` takes a `/` for a switch, so the paths are spelt with `\`, and it reads `&`, `^`,
+            // `|`, `<` and `>` in a name unless the paths are quoted (on the raw command line). It
+            // expands `%name%` even inside quotes, so a path with a `%` stops the test with a message.
+            use std::os::windows::process::CommandExt;
             let spelt = |p: &std::path::Path| p.to_string_lossy().replace('/', "\\");
-            let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J", &spelt(link), &spelt(target)]).output().expect("run mklink");
+            let (l, t) = (spelt(link), spelt(target));
+            assert!(!l.contains('%') && !t.contains('%'), "the temp folder's name has a `%`, which `cmd` would expand in `mklink`: {l}");
+            let made = std::process::Command::new("cmd").raw_arg(format!("/S /C \"mklink /J \"{l}\" \"{t}\"\"")).output().expect("run mklink");
             assert!(made.status.success(), "{}{}", String::from_utf8_lossy(&made.stdout), String::from_utf8_lossy(&made.stderr));
         }
     }
