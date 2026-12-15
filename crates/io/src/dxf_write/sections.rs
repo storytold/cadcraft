@@ -1073,6 +1073,7 @@ fn dimension_block_definitions(
                     Some(b) if !b.entities.is_empty() => {
                         ents = b.entities.iter().map(|x| x.as_ref().clone()).collect();
                         reused_handles.extend(ents.iter().map(|x| x.handle).filter(|h| h.0 != 0));
+                        cx.dim_blocks_as_read.insert(e.handle);
                         b.name.clone()
                     }
                     Some(b) => {
