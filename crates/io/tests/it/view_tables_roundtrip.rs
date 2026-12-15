@@ -599,13 +599,9 @@ fn numbered_layout_name_survives_a_differently_cased_block_marker() {
 #[test]
 fn two_blank_blocks_without_handles_both_survive() {
     let block = |handle: &str, lines: &[i32]| {
-        let mut s = format!(
-            "0\nBLOCK\n5\n{handle}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n\n70\n0\n10\n0\n20\n0\n30\n0\n"
-        );
+        let mut s = format!("0\nBLOCK\n5\n{handle}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n\n70\n0\n10\n0\n20\n0\n30\n0\n");
         for (i, x) in lines.iter().enumerate() {
-            s += &format!(
-                "0\nLINE\n5\n{handle}L{i}\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n{x}\n20\n0\n30\n0\n11\n{x}\n21\n1\n31\n0\n"
-            );
+            s += &format!("0\nLINE\n5\n{handle}L{i}\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n{x}\n20\n0\n30\n0\n11\n{x}\n21\n1\n31\n0\n");
         }
         s += &format!("0\nENDBLK\n5\n{handle}E\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n");
         s
@@ -624,10 +620,14 @@ fn two_blank_blocks_without_handles_both_survive() {
     assert_eq!(first.entities.iter().count(), 1, "the first blank block keeps its line");
     let second = d.block("$TD_AUDIT_GENERATED_(#1)").expect("the second blank block");
     assert_eq!(second.entities.iter().count(), 2, "the second blank block keeps its lines");
-    let insert = d.model.iter().find_map(|e| match &e.kind {
-        EntityKind::Insert(i) => Some(i),
-        _ => None,
-    }).expect("the blank INSERT");
+    let insert = d
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i),
+            _ => None,
+        })
+        .expect("the blank INSERT");
     assert_eq!(insert.block, "", "with two candidates the blank reference is not guessed");
 }
 
