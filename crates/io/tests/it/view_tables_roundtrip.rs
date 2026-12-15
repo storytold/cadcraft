@@ -733,6 +733,43 @@ fn explicit_generated_style_name_is_reserved_from_blank_blocks() {
     assert_eq!(line_x("$TD_AUDIT_GENERATED_(5EED#1)"), Some(2.0), "the blank block takes the next variant");
 }
 
+/// An explicit block carrying a generated-style name is not a blank-INSERT
+/// candidate: with one genuinely blank block beside it, the blank reference
+/// still resolves to the blank block.
+#[test]
+fn explicit_generated_name_block_does_not_block_blank_insert_remapping() {
+    let block = |handle: &str, owner: &str, name: &str, x: i32| {
+        format!(
+            "0\nBLOCK\n5\n{handle}\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n{name}\n70\n0\n10\n0\n20\n0\n30\n0\n\
+             0\nLINE\n5\n{handle}L\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n{x}\n20\n0\n30\n0\n11\n{x}\n21\n1\n31\n0\n\
+             0\nENDBLK\n5\n{handle}E\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n"
+        )
+    };
+    let dxf = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nBLOCKS\n{}{}0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nINSERT\n5\n200\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockReference\n66\n1\n2\n\n10\n0\n20\n0\n30\n0\n\
+         0\nSEQEND\n0\nENDSEC\n0\nEOF\n",
+        block("B1", "9999", "$TD_AUDIT_GENERATED_(5EED)", 1),
+        block("B2", "5EED", "", 2),
+    );
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    let ins = d
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i),
+            _ => None,
+        })
+        .expect("the blank INSERT");
+    assert_eq!(ins.block, "$TD_AUDIT_GENERATED_(5EED#1)", "the blank reference resolves to the genuinely blank block");
+    let target = d.block(&ins.block).expect("the resolved block");
+    assert!(target.entities.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if l.a.x == 2.0)), "the blank block's line");
+    let explicit = d.block("$TD_AUDIT_GENERATED_(5EED)").expect("the explicit block");
+    assert!(explicit.entities.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if l.a.x == 1.0)), "the explicit block keeps its line");
+}
+
 /// The same collision through the BLOCK_RECORD path: a blank record indexed
 /// under the generated name must not hand that name to its blank block when an
 /// explicit block already carries it.

@@ -556,14 +556,17 @@ pub(super) fn remap_blank_inserts(
     entities: &mut [(Option<String>, bool, Entity)],
     paper_block_for: &HashMap<String, String>,
     brs: &HashMap<String, String>,
+    explicit: &std::collections::HashSet<String>,
 ) {
     // Candidates are the generated-name blocks `place_blocks` keeps in the block
     // table: a layout's own unnamed block routes into its layout instead, so it
-    // must not count toward (or win) the one-target rule.
+    // must not count toward (or win) the one-target rule. A block the file named
+    // explicitly (even with a generated-style name) is not a candidate either.
     let mut generated: Vec<String> = blocks
         .iter()
         .filter(|(name, _, _, _, _, owner)| {
             name.starts_with("$TD_AUDIT_GENERATED_(")
+                && !explicit.contains(&name.to_ascii_uppercase())
                 && !paper_block_for.contains_key(&name.to_ascii_uppercase())
                 && !brs.get(owner).is_some_and(|n| paper_block_for.contains_key(&n.to_ascii_uppercase()))
         })
