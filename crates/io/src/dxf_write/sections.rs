@@ -1193,8 +1193,10 @@ fn table_block_definitions(
 ) -> Vec<(String, String, Vec<Entity>)> {
     // Preserved layout block names share this namespace: a layout stored as
     // *T1 must not collide with a generated table block of the same name
-    // (on reopen the table's geometry would route into the layout).
-    let layout_names: HashSet<String> = ps_brs.iter().map(|(n, _, _)| n.to_ascii_uppercase()).collect();
+    // (on reopen the table's geometry would route into the layout). Renamed
+    // user-block output names are reserved too, for the same reason.
+    let mut layout_names: HashSet<String> = ps_brs.iter().map(|(n, _, _)| n.to_ascii_uppercase()).collect();
+    layout_names.extend(cx.block_renames.values().map(|n| n.to_ascii_uppercase()));
     let mut table_defs = Vec::new();
     let mut tn = 1;
     for e in every {
@@ -1345,7 +1347,12 @@ pub(super) fn tags_kept_for(
     // yet, which doesn't convert them (storytold/craft-libs#2005): a DWG keeps CADCraft's own
     // record of the scales instead, as an older format does.
     let contexts = target >= Version::R2007 && !bridge;
-    let (mut dim_defs, anno_dim_blocks) = dimension_block_definitions(d, &all_spaces, (&dim_plan, contexts), &layout_names, &mut w, &mut cx);
+    // Generated dimension names also stay clear of renamed user-block output
+    // names (a renamed `*D11` must not be reallocated to a dimension). The
+    // arrow allocator keeps the layout-only set: its variant walk must still
+    // find and reuse a renamed user arrow block under its variant name.
+    let alloc_taken: HashSet<String> = layout_names.iter().cloned().chain(cx.block_renames.values().map(|n| n.to_ascii_uppercase())).collect();
+    let (mut dim_defs, anno_dim_blocks) = dimension_block_definitions(d, &all_spaces, (&dim_plan, contexts), &alloc_taken, &mut w, &mut cx);
     // Every entity, including block contents (for arrows, tables and overrides).
     let every: Vec<&Entity> = all_spaces
         .iter()

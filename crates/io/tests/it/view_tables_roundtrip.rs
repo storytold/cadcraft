@@ -874,6 +874,60 @@ fn arrow_reuse_avoids_a_layouts_preserved_name() {
     );
 }
 
+/// Generated dimension names reserve renamed user-block output names too: a
+/// user `*D1` under a `*D1` layout renames to `*D11`, and the tenth fresh
+/// dimension must not also allocate `*D11`.
+#[test]
+fn generated_dimension_names_avoid_renamed_user_blocks() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("*D1".into());
+    d.layouts.push(second);
+    let mut user = cadcraft_doc::Block::new("*D1");
+    user.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x77A),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0), b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(user.name.clone(), std::sync::Arc::new(user));
+    d.add(
+        &Space::Model,
+        Common::default(),
+        EntityKind::Insert(cadcraft_doc::Insert { block: "*D1".into(), insert: cadcraft_doc::geom::Vec3::new(5.0, 5.0, 0.0), ..Default::default() }),
+    )
+    .unwrap();
+    let dim = || cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+        defpt: cadcraft_doc::geom::Vec3::new(20.0, 10.0, 0.0),
+        text_mid: cadcraft_doc::geom::Vec3::ZERO,
+        p13: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0),
+        p14: cadcraft_doc::geom::Vec3::new(10.0, 0.0, 0.0),
+        p15: cadcraft_doc::geom::Vec3::ZERO,
+        p16: cadcraft_doc::geom::Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 0.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: None,
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+        insertion_point: cadcraft_doc::geom::Vec3::ZERO,
+    };
+    for _ in 0..10 {
+        d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim())).unwrap();
+    }
+    let text = write_dxf(&d);
+    let named = |n: &str| text.lines().filter(|l| l.trim() == n).count();
+    // 4 = the renamed user block's record, marker and end, plus the INSERT reference.
+    assert_eq!(named("*D11"), 4, "only the renamed user block defines *D11: {text}");
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let renamed = r.block("*D11").expect("the renamed user block");
+    assert!(renamed.entities.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if l.b.x == 1.0)), "the user geometry kept");
+    assert_eq!(r.model.iter().filter(|e| matches!(e.kind, EntityKind::Dimension(_))).count(), 10, "all ten dimensions kept");
+}
+
 /// A user block carrying a layout's stored name is renamed at write time (and
 /// its INSERTs with it), so the file holds one definition under the layout
 /// name (the layout's) and the user's geometry under the fresh name.
