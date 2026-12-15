@@ -4434,3 +4434,9 @@ fn transcode_mtext_returns_borrowed_when_unmodified() {
     assert!(matches!(crate::transcode_mtext(r"\c16711680;João\PPiù", Some("Arial")), std::borrow::Cow::Borrowed(_)));
     assert!(matches!(crate::transcode_mtext(r"{\f.VnTime;ASCII 123}", None), std::borrow::Cow::Borrowed(_)));
 }
+
+#[test]
+fn mtext_unknown_escape_preserves_literal_and_transcodes_following_text() {
+    let transcoded = crate::transcode_mtext(r"\?tiªu chuÈn", Some(".VnTime"));
+    assert_eq!(transcoded, r"\?tiêu chuẩn");
+}

@@ -249,7 +249,7 @@ pub fn is_already_unicode_vietnamese(s: &str) -> bool {
                 if matches!(c, 'Ô' | 'ô' | 'Ò' | 'ò' | 'Ó' | 'ó') {
                     // Protect Unicode words like "TÔI", "CÔNG", "CÔ" when preceded by uppercase or followed by vowel/NG
                     if next_c.is_some_and(|post| matches!(post, 'A' | 'a' | 'I' | 'i' | 'N' | 'n'))
-                        || (c.is_uppercase() && prev.is_some_and(|p| p.is_ascii_uppercase()) && next_c.is_none_or(|n| n.is_whitespace()))
+                        || (c.is_uppercase() && prev.is_some_and(|p| p.is_ascii_uppercase()) && next_c.is_none_or(|n| !n.is_alphanumeric()))
                     {
                         return true;
                     }
@@ -897,7 +897,7 @@ mod adversarial_tests {
 
     #[test]
     fn test_unicode_latin1_standalone_never_corrupted() {
-        let words = ["TÒA NHÀ", "TÒA ÁN", "TÔI ĐI", "CÔ GÁI", "BÁO CÁO", "CHÚ Ý", "LÝ DO", "ĐỒNG HỒ", "GIA ĐÌNH", "TÓM TẮT"];
+        let words = ["TÒA NHÀ", "TÒA ÁN", "TÔI ĐI", "CÔ", "CÔ)", "CÔ GÁI", "BÁO CÁO", "CHÚ Ý", "LÝ DO", "ĐỒNG HỒ", "GIA ĐÌNH", "TÓM TẮT"];
         for w in words {
             assert_eq!(transcode_vietnamese(w, Some("VNI-Helve")), w, "Failed on {w}");
             assert_eq!(transcode_vietnamese(w, None), w, "Failed on {w}");

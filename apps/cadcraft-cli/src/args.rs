@@ -132,7 +132,7 @@ pub(crate) struct Settings {
     #[arg(long, value_name = "FONTS", env = "CADCRAFT_FONTFALLBACK")]
     pub(crate) fontfallback: Option<String>,
     /// Disable legacy 8-bit font-name hinting (TCVN3/VNI)
-    #[arg(long, env = "CADCRAFT_DISABLE_LEGACY_FONT_HINT")]
+    #[arg(long, action = ArgAction::SetTrue, env = "CADCRAFT_DISABLE_LEGACY_FONT_HINT", value_parser = clap::builder::BoolishValueParser::new())]
     pub(crate) disable_legacy_font_hint: bool,
 }
 
@@ -921,5 +921,23 @@ mod tests {
         assert!(text.contains("for 'CARGO_PKG_NAME'") && !text.contains("--fontalt"), "{text}");
         let text = parse_with(cmd(), &args(&["sample", "--fontalt", "x"])).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(text.contains("--fontalt"), "{text}");
+    }
+
+    #[test]
+    fn disable_legacy_font_hint_accepts_boolish_values_and_blank_env() {
+        let args = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>();
+        for (val, expected) in [("1", true), ("0", false)] {
+            let cmd = Cli::command().mut_subcommand("sample", |s| s.mut_arg("disable_legacy_font_hint", |a| a.env(None).default_value(val)));
+            let Command::Sample(s) = parse_with(cmd, &args(&["sample", "bracket", "b.dxf"])).unwrap().command else {
+                panic!("not sample");
+            };
+            assert_eq!(s.settings.disable_legacy_font_hint, expected, "value {val:?}");
+        }
+
+        let cmd_blank = command(|k| (k == OsStr::new("CADCRAFT_DISABLE_LEGACY_FONT_HINT")).then(|| OsString::from("")));
+        let Command::Sample(s) = parse_with(cmd_blank, &args(&["sample", "bracket", "b.dxf"])).unwrap().command else {
+            panic!("not sample");
+        };
+        assert!(!s.settings.disable_legacy_font_hint);
     }
 }

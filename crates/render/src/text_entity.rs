@@ -306,8 +306,8 @@ pub fn transcode_mtext<'a>(contents: &'a str, hint: Option<&str>) -> std::borrow
                         }
                         i = j;
                     }
-                    // Codes with arguments terminated by ';' (\c, \C, \H, \W, \Q, \A, \f, \F, \T, \p, etc.)
-                    _ => {
+                    // Codes with arguments terminated by ';' (\f, \F, \H, \W, \Q, \C, \c, \A, \T, \p)
+                    'f' | 'F' | 'H' | 'W' | 'Q' | 'C' | 'c' | 'A' | 'T' | 'p' => {
                         flush_text(&mut text_run, &mut out, current_hint.as_deref(), &mut changed);
                         let start = i;
                         let mut j = i + 2;
@@ -333,6 +333,13 @@ pub fn transcode_mtext<'a>(contents: &'a str, hint: Option<&str>) -> std::borrow
                             }
                         }
                         i = j;
+                    }
+                    // Unknown escape codes (e.g. `\?`): keep literal and continue transcoding following text
+                    _ => {
+                        flush_text(&mut text_run, &mut out, current_hint.as_deref(), &mut changed);
+                        out.push('\\');
+                        out.push(code);
+                        i += 2;
                     }
                 }
             }
