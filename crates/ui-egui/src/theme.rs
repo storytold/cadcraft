@@ -367,7 +367,7 @@ fn language_fonts(language: &str) -> egui::FontDefinitions {
         if !chinese {
             paths.extend(japanese_font());
         }
-        paths.extend(cjk_font());
+        paths.extend(cjk_font_for(language));
         paths.dedup();
         added.extend(
             paths
@@ -904,52 +904,102 @@ fn installed<'a>(candidates: &'a [&'a str]) -> impl Iterator<Item = std::path::P
     direct.chain(by_stem)
 }
 
+/// Installed-font candidates with Chinese characters, in preference order for the interface's
+/// script: a Traditional Chinese interface takes the Traditional faces first (JhengHei before
+/// YaHei, the TC OTF before the SC one), every other interface the Simplified order. The other
+/// script's faces stay in the list as fallbacks, so a system with only one still shows Chinese.
+#[cfg(not(target_arch = "wasm32"))]
+fn cjk_candidates(traditional: bool) -> &'static [&'static str] {
+    if cfg!(target_os = "macos") {
+        if traditional {
+            &[
+                "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/Hiragino Sans CNS.ttc",
+                "/System/Library/Fonts/STHeiti Light.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+            ]
+        } else {
+            &[
+                "/System/Library/Fonts/PingFang.ttc",
+                "/System/Library/Fonts/STHeiti Light.ttc",
+                "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                "/System/Library/Fonts/Hiragino Sans CNS.ttc",
+            ]
+        }
+    } else if cfg!(windows) {
+        if traditional {
+            &[
+                // Microsoft JhengHei / MingLiU: the Traditional Chinese faces on a Taiwan
+                // Windows install, ahead of YaHei / SimSun when both are present.
+                "C:\\Windows\\Fonts\\msjh.ttc",
+                "C:\\Windows\\Fonts\\msjh.ttf",
+                "C:\\Windows\\Fonts\\mingliu.ttc",
+                "C:\\Windows\\Fonts\\msyh.ttc",
+                "C:\\Windows\\Fonts\\msyh.ttf",
+                "C:\\Windows\\Fonts\\simsun.ttc",
+            ]
+        } else {
+            &[
+                "C:\\Windows\\Fonts\\msyh.ttc",
+                "C:\\Windows\\Fonts\\msyh.ttf",
+                "C:\\Windows\\Fonts\\simsun.ttc",
+                "C:\\Windows\\Fonts\\msjh.ttc",
+                "C:\\Windows\\Fonts\\msjh.ttf",
+                "C:\\Windows\\Fonts\\mingliu.ttc",
+            ]
+        }
+    } else if traditional {
+        &[
+            "/usr/share/fonts/opentype/noto/NotoSansCJKtc-Regular.otf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+            "/usr/local/share/fonts/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/wqy-microhei/wqy-microhei.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        ]
+    } else {
+        &[
+            "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
+            "/usr/share/fonts/opentype/noto/NotoSansCJKtc-Regular.otf",
+            "/usr/local/share/fonts/noto/NotoSansCJK-Regular.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
+            "/usr/share/fonts/wqy-microhei/wqy-microhei.ttc",
+            "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
+            "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
+        ]
+    }
+}
+
 /// An installed font with Chinese characters, for the Chinese interface; fonts are never bundled
 /// (only looked for where the OS or common packages put them). Checked once.
 pub fn cjk_font() -> Option<&'static std::path::Path> {
+    cjk_font_for("zh")
+}
+
+/// [`cjk_font`] for `language`: the Traditional Chinese interface prefers Traditional faces
+/// ([`cjk_candidates`]), so its glyphs take the installed face ahead of the embedded Hant ones
+/// in [`language_fonts`]. Each script's answer is checked once.
+pub fn cjk_font_for(language: &str) -> Option<&'static std::path::Path> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        static FOUND: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-        FOUND
-            .get_or_init(|| {
-                let candidates: &[&str] = if cfg!(target_os = "macos") {
-                    &[
-                        "/System/Library/Fonts/PingFang.ttc",
-                        "/System/Library/Fonts/STHeiti Light.ttc",
-                        "/System/Library/Fonts/Hiragino Sans GB.ttc",
-                        "/System/Library/Fonts/Hiragino Sans CNS.ttc",
-                    ]
-                } else if cfg!(windows) {
-                    &[
-                        "C:\\Windows\\Fonts\\msyh.ttc",
-                        "C:\\Windows\\Fonts\\msyh.ttf",
-                        "C:\\Windows\\Fonts\\simsun.ttc",
-                        // Microsoft JhengHei / MingLiU: the Traditional Chinese faces on
-                        // a Taiwan Windows install without YaHei.
-                        "C:\\Windows\\Fonts\\msjh.ttc",
-                        "C:\\Windows\\Fonts\\msjh.ttf",
-                        "C:\\Windows\\Fonts\\mingliu.ttc",
-                    ]
-                } else {
-                    &[
-                        "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
-                        "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
-                        "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
-                        "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
-                        "/usr/share/fonts/opentype/noto/NotoSansCJKtc-Regular.otf",
-                        "/usr/local/share/fonts/noto/NotoSansCJK-Regular.ttc",
-                        "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
-                        "/usr/share/fonts/wqy-microhei/wqy-microhei.ttc",
-                        "/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc",
-                        "/usr/share/fonts/truetype/droid/DroidSansFallbackFull.ttf",
-                    ]
-                };
-                first_font(candidates)
-            })
-            .as_deref()
+        static SIMPLIFIED: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+        static TRADITIONAL: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+        let traditional = language == "zh-TW";
+        let found = if traditional { &TRADITIONAL } else { &SIMPLIFIED };
+        found.get_or_init(|| first_font(cjk_candidates(traditional))).as_deref()
     }
     #[cfg(target_arch = "wasm32")]
-    None
+    {
+        let _ = language;
+        None
+    }
 }
 
 /// An installed font with Arabic glyphs, for the العربية interface; fonts are never bundled
@@ -1297,8 +1347,8 @@ pub fn can_show(language: &str) -> bool {
         "ta" => tamil_font().is_some() || embedded_script("Taml"),
         // Traditional Chinese needs a Hant face (or an installed CJK font, which covers
         // both scripts); a Hans-only embedded face lacks Traditional-only glyphs.
-        "zh-TW" => cjk_font().is_some() || embedded_script("Hant"),
-        l if l.starts_with("zh") => cjk_font().is_some() || embedded_script("Hans") || embedded_script("Hant"),
+        "zh-TW" => cjk_font_for("zh-TW").is_some() || embedded_script("Hant"),
+        l if l.starts_with("zh") => cjk_font_for(l).is_some() || embedded_script("Hans") || embedded_script("Hant"),
         _ => true,
     }
 }
@@ -1638,6 +1688,30 @@ mod tests {
                 assert!(view.has_glyph(&egui::FontId::proportional(12.0), c), "missing Hebrew glyph {c} in English interface");
             }
         });
+    }
+
+    /// The installed CJK candidates lead with the interface script's faces and keep the other
+    /// script's as fallbacks: Traditional prefers JhengHei / the TC OTF, Simplified YaHei / SC.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn cjk_candidates_prefer_the_interface_script() {
+        let position = |candidates: &[&str], needle: &str| candidates.iter().position(|c| c.contains(needle));
+        let (traditional, simplified) = (super::cjk_candidates(true), super::cjk_candidates(false));
+        // Both lists name the same files; only the order differs.
+        let (mut a, mut b) = (traditional.to_vec(), simplified.to_vec());
+        a.sort_unstable();
+        b.sort_unstable();
+        assert_eq!(a, b);
+        if cfg!(windows) {
+            assert!(position(traditional, "msjh") < position(traditional, "msyh"));
+            assert!(position(simplified, "msyh") < position(simplified, "msjh"));
+        } else if cfg!(target_os = "macos") {
+            assert!(position(traditional, "CNS") < position(traditional, "GB"));
+            assert!(position(simplified, "GB") < position(simplified, "CNS"));
+        } else {
+            assert!(position(traditional, "CJKtc") < position(traditional, "CJKsc"));
+            assert!(position(simplified, "CJKsc") < position(simplified, "CJKtc"));
+        }
     }
 
     /// What the gate asks of the table: an embedded face of the script stands in for an installed

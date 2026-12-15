@@ -781,6 +781,8 @@ fn chinese_menus_and_commands_are_fully_translated() {
 fn traditional_chinese_taiwan_locale_preference_and_wording() {
     assert_eq!(Preference::parse("zh-TW"), Some(Preference::TraditionalChinese));
     assert_eq!(Preference::TraditionalChinese.native_name(), "繁體中文");
+    // The picker label falls back to English without a Han-capable font; sorting keeps 繁體中文.
+    assert_eq!(Preference::TraditionalChinese.name(), if crate::theme::can_show("zh-TW") { "繁體中文" } else { "Traditional Chinese" });
     assert_eq!(Preference::Auto.resolve(&["zh-TW".into()]), "zh-TW");
     assert_eq!(Preference::Auto.resolve(&["zh-Hant".into(), "zh-CN".into()]), "zh-TW");
     assert_eq!(Preference::Auto.resolve(&["zh-HK".into()]), "zh-TW");

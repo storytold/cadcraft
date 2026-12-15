@@ -174,7 +174,15 @@ impl Preference {
             Self::Russian => "Русский",
             Self::French => "Français",
             Self::Chinese => "简体中文",
-            Self::TraditionalChinese => "繁體中文",
+            // Without a Han-capable font the label would render as boxes (as Korean and
+            // Georgian do); the registry keeps 繁體中文 for sorting (`native_name`).
+            Self::TraditionalChinese => {
+                if crate::theme::can_show("zh-TW") {
+                    "繁體中文"
+                } else {
+                    "Traditional Chinese"
+                }
+            }
             Self::Italian => "Italiano",
             Self::Korean => {
                 if crate::theme::shows_hangul(CURRENT.with(Cell::get)) {
