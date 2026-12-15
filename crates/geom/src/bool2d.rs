@@ -10,6 +10,7 @@ pub const MAX_INPUT_SEGMENTS: usize = 20_000;
 const MAX_PAIR_TESTS: usize = 10_000_000;
 const MAX_CLASSIFY_STEPS: usize = 50_000_000;
 const MAX_SUB_SEGMENTS: usize = 100_000;
+const MAX_PENDING_SPLITS: usize = 200_000;
 pub const MAX_OUTPUT_LOOPS: usize = 10_000;
 
 /// Supported 2D region boolean operations.
@@ -57,6 +58,68 @@ fn split_arc_by_ts(arc: Arc, ccw: bool, ts_ccw: &[f64]) -> Vec<Segment> {
 enum QuerySegKind {
     Line,
     Arc(Arc),
+    ShallowArc { bulge: f64, ccw: bool },
+}
+
+fn eval_shallow_arc(p0: Vec2, p1: Vec2, bulge: f64, ccw: bool, su: f64) -> (Vec2, Vec2) {
+    let chord = p1 - p0;
+    let len = chord.len();
+    if len <= 1e-18 {
+        return (p0, Vec2::ZERO);
+    }
+    let w = 0.5 * len;
+    let su = su.clamp(-w, w);
+    let u_hat = chord / len;
+    let n_hat = if ccw { -u_hat.perp() } else { u_hat.perp() };
+    let b = bulge.abs();
+    let b2 = b * b;
+    let rad = (w * w * (1.0 + b2) * (1.0 + b2) - 4.0 * b2 * su * su).max(0.0).sqrt();
+    let denom = rad + w * (1.0 - b2);
+    let h = if denom > 0.0 { (w * w - su * su) * (2.0 * b) / denom } else { 0.0 };
+    let dh = if rad > 1e-18 { -2.0 * b * su / rad } else { 0.0 };
+    (p0.mid(p1) + u_hat * su + n_hat * h, u_hat + n_hat * dh)
+}
+
+fn dist_to_query_seg(s: &QuerySeg, p: Vec2) -> f64 {
+    match s.kind {
+        QuerySegKind::Line => {
+            let d = s.p1 - s.p0;
+            let l2 = d.len2();
+            let t = if l2 > 0.0 { ((p - s.p0).dot(d) / l2).clamp(0.0, 1.0) } else { 0.0 };
+            p.dist(s.p0 + d * t)
+        }
+        QuerySegKind::Arc(arc) => {
+            if arc.contains_angle(arc.center.angle_to(p)) {
+                (p.dist(arc.center) - arc.radius).abs()
+            } else {
+                p.dist(s.p0).min(p.dist(s.p1))
+            }
+        }
+        QuerySegKind::ShallowArc { bulge, ccw } => {
+            let chord = s.p1 - s.p0;
+            let len = chord.len();
+            if len <= 1e-18 {
+                return p.dist(s.p0);
+            }
+            let w = 0.5 * len;
+            let u_hat = chord / len;
+            let mut su = (p - s.p0.mid(s.p1)).dot(u_hat).clamp(-w, w);
+            for _ in 0..5 {
+                let (pt, dt) = eval_shallow_arc(s.p0, s.p1, bulge, ccw, su);
+                let dt2 = dt.len2();
+                if dt2 <= 1e-30 {
+                    break;
+                }
+                let step = (p - pt).dot(dt) / dt2;
+                su = (su + step).clamp(-w, w);
+                if step.abs() <= 1e-14 * w {
+                    break;
+                }
+            }
+            let (q, _) = eval_shallow_arc(s.p0, s.p1, bulge, ccw, su);
+            p.dist(q).min(p.dist(s.p0)).min(p.dist(s.p1))
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -78,11 +141,28 @@ impl QuerySeg {
         Some(Self { p0, p1, kind: QuerySegKind::Line, min_y: p0.y.min(p1.y), max_y: p0.y.max(p1.y), max_x: p0.x.max(p1.x) })
     }
 
-    fn from_arc_piece(p0: Vec2, p1: Vec2, arc: Arc, out_bb: &mut Bounds2) -> Option<Self> {
+    fn from_arc_piece(p0: Vec2, p1: Vec2, arc: Arc, sweep: f64, ccw: bool, out_bb: &mut Bounds2) -> Option<Self> {
         if !(p0.is_finite() && p1.is_finite() && arc.center.is_finite() && arc.radius.is_finite()) {
             return None;
         }
         let mut bb = Bounds2::new(p0, p1);
+        if sweep < 0.5 && sweep > 0.0 {
+            let bulge = (0.25 * sweep).tan();
+            let (mid_arc, _) = eval_shallow_arc(p0, p1, bulge, ccw, 0.0);
+            if mid_arc.is_finite() {
+                bb = bb.union(&Bounds2::new(mid_arc, mid_arc));
+            }
+            bb = bb.expand((0.5 * p0.dist(p1) * bulge * 1e-12).max(0.0));
+            *out_bb = out_bb.union(&bb);
+            return Some(Self {
+                p0,
+                p1,
+                kind: QuerySegKind::ShallowArc { bulge, ccw },
+                min_y: bb.min.y.min(p0.y).min(p1.y),
+                max_y: bb.max.y.max(p0.y).max(p1.y),
+                max_x: bb.max.x.max(p0.x).max(p1.x),
+            });
+        }
         bb = bb.union(&arc.bounds());
         *out_bb = out_bb.union(&bb);
         Some(Self {
@@ -104,6 +184,7 @@ pub struct LoopQuery {
     prefix_max_y: Vec<f64>,
     raw_seg_count: usize,
     probe: Option<Vec2>,
+    probes: Vec<Vec2>,
 }
 
 impl LoopQuery {
@@ -113,6 +194,7 @@ impl LoopQuery {
         let mut bb = Bounds2::EMPTY;
         let mut segs = Vec::with_capacity(n);
         let mut probe: Option<Vec2> = None;
+        let mut raw_probes: Vec<Vec2> = Vec::new();
 
         for i in 0..n {
             let (Some(a), Some(b)) = (poly.vertices.get(i), poly.vertices.get((i + 1) % n)) else {
@@ -151,22 +233,56 @@ impl LoopQuery {
 
                 for w in chain.windows(2) {
                     let (Some(&(t0, p0)), Some(&(t1, p1))) = (w.first(), w.get(1)) else { continue };
+                    let piece_sweep = sweep * (t1 - t0);
                     let piece_arc = Arc::new(arc.center, arc.radius, arc.start + sweep * t0, arc.start + sweep * t1);
-                    if let Some(qs) = QuerySeg::from_arc_piece(p0, p1, piece_arc, &mut bb) {
+                    if let Some(qs) = QuerySeg::from_arc_piece(p0, p1, piece_arc, piece_sweep, true, &mut bb) {
                         segs.push(qs);
+                    }
+                    if raw_probes.len() < 32 && p0.dist(p1) > 1e-12 {
+                        let m =
+                            if piece_sweep < 0.5 { eval_shallow_arc(p0, p1, (0.25 * piece_sweep).tan(), true, 0.0).0 } else { piece_arc.mid_point() };
+                        if m.is_finite() {
+                            raw_probes.push(m);
+                        }
                     }
                 }
             } else {
-                if probe.is_none() && a.p.dist(b.p) > 1e-12 {
+                if a.p.dist(b.p) > 1e-12 {
                     let m = a.p.mid(b.p);
                     if m.is_finite() {
-                        probe = Some(m);
+                        if probe.is_none() {
+                            probe = Some(m);
+                        }
+                        if raw_probes.len() < 32 {
+                            raw_probes.push(m);
+                        }
+                        if n <= 2 && raw_probes.len() < 32 {
+                            raw_probes.push(a.p.lerp(b.p, 0.25));
+                            raw_probes.push(a.p.lerp(b.p, 0.75));
+                        }
                     }
                 }
                 if let Some(qs) = QuerySeg::from_line(a.p, b.p, &mut bb) {
                     segs.push(qs);
                 }
             }
+        }
+
+        let mut probes: Vec<Vec2> = Vec::with_capacity(raw_probes.len().min(16));
+        if let Some(p0) = probe {
+            probes.push(p0);
+        }
+        let step = (raw_probes.len() / 16).max(1);
+        for p in raw_probes.into_iter().step_by(step) {
+            if probes.len() >= 16 {
+                break;
+            }
+            if !probes.iter().any(|existing| existing.dist(p) <= 1e-12) {
+                probes.push(p);
+            }
+        }
+        if probe.is_none() {
+            probe = probes.first().copied();
         }
 
         let raw_seg_count = segs.len();
@@ -177,7 +293,7 @@ impl LoopQuery {
             cur_max = cur_max.max(s.max_y);
             prefix_max_y.push(cur_max);
         }
-        Self { bb, segs, prefix_max_y, raw_seg_count, probe }
+        Self { bb, segs, prefix_max_y, raw_seg_count, probe, probes }
     }
 
     pub fn bounds(&self) -> Bounds2 {
@@ -191,6 +307,37 @@ impl LoopQuery {
     /// A finite interior-segment midpoint suitable for nesting checks.
     pub fn probe_point(&self) -> Option<Vec2> {
         self.probe
+    }
+
+    /// Up to 16 candidate points spread around this loop for strict nesting checks.
+    pub fn probe_candidates(&self) -> &[Vec2] {
+        &self.probes
+    }
+
+    /// Strict even-odd containment test for `p`, returning `None` if `p` lies within `tol` of
+    /// any segment boundary of this loop, bounded by `max_steps`.
+    pub fn contains_strict_counted(&self, p: Vec2, tol: f64, steps: &mut usize, max_steps: usize) -> Result<Option<bool>, BoolError> {
+        if !p.is_finite() || self.segs.is_empty() || !self.bb.expand(tol).contains(p) {
+            return Ok(Some(false));
+        }
+        let hi = self.segs.partition_point(|s| s.min_y <= p.y + tol);
+        for idx in (0..hi).rev() {
+            if self.prefix_max_y.get(idx).is_some_and(|&m| m < p.y - tol) {
+                break;
+            }
+            *steps = steps.saturating_add(1);
+            if *steps > max_steps {
+                return Err(BoolError::TooComplex);
+            }
+            let Some(s) = self.segs.get(idx) else { continue };
+            if s.max_y < p.y - tol || p.x < s.p0.x.min(s.p1.x) - tol && p.x < s.max_x - tol {
+                continue;
+            }
+            if dist_to_query_seg(s, p) <= tol {
+                return Ok(None);
+            }
+        }
+        Ok(Some(self.contains_counted(p, steps, max_steps)?))
     }
 
     /// Exact even-odd containment test for `p` inside this single loop.
@@ -234,6 +381,36 @@ impl LoopQuery {
                     let dx = (arc.radius * arc.radius - dy * dy).max(0.0).sqrt();
                     let right = (s.p0.x - arc.center.x) + (s.p1.x - arc.center.x) >= 0.0;
                     if right { arc.center.x + dx } else { arc.center.x - dx }
+                }
+                QuerySegKind::ShallowArc { bulge, ccw } => {
+                    let chord = s.p1 - s.p0;
+                    let len = chord.len();
+                    if len <= 1e-300 {
+                        continue;
+                    }
+                    let w = 0.5 * len;
+                    let mut lo = -w;
+                    let mut hi = w;
+                    let f0 = s.p0.y - p.y;
+                    for _ in 0..54 {
+                        let mid = 0.5 * (lo + hi);
+                        if mid == lo || mid == hi {
+                            break;
+                        }
+                        let (pt, _) = eval_shallow_arc(s.p0, s.p1, bulge, ccw, mid);
+                        let fm = pt.y - p.y;
+                        if fm == 0.0 {
+                            lo = mid;
+                            hi = mid;
+                            break;
+                        }
+                        if (f0 <= 0.0 && fm <= 0.0) || (f0 > 0.0 && fm > 0.0) {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    eval_shallow_arc(s.p0, s.p1, bulge, ccw, 0.5 * (lo + hi)).0.x
                 }
             };
             if x_hit > p.x {
@@ -382,11 +559,26 @@ fn ccw_diff(start: f64, end: f64) -> f64 {
     if d >= TAU - 1e-12 { 0.0 } else { d }
 }
 
+fn push_split(splits: &mut [Vec<f64>], total_splits: &mut usize, idx: usize, t: f64) -> Result<(), BoolError> {
+    if t <= 1e-12 || t >= 1.0 - 1e-12 {
+        return Ok(());
+    }
+    *total_splits += 1;
+    if *total_splits > MAX_PENDING_SPLITS {
+        return Err(BoolError::TooComplex);
+    }
+    if let Some(v) = splits.get_mut(idx) {
+        v.push(t);
+    }
+    Ok(())
+}
+
 fn collect_split_params(segs: &[Segment], tol: f64) -> Result<Vec<Vec<f64>>, BoolError> {
     let n = segs.len();
     let boxes: Vec<Bounds2> = segs.iter().map(|s| s.bounds().expand(tol * 2.0)).collect();
     let mut splits = vec![vec![0.0_f64, 1.0_f64]; n];
     let mut tests = 0usize;
+    let mut total_splits = 0usize;
 
     let mut test_pair = |i: usize, j: usize| -> Result<(), BoolError> {
         let (Some(si), Some(sj)) = (segs.get(i), segs.get(j)) else { return Ok(()) };
@@ -399,29 +591,21 @@ fn collect_split_params(segs: &[Segment], tol: f64) -> Result<Vec<Vec<f64>>, Boo
             return Err(BoolError::TooComplex);
         }
         for hit in intersect_segments(si, sj) {
-            if let Some(ti) = param_on_segment(si, hit, tol * 4.0)
-                && let Some(v) = splits.get_mut(i)
-            {
-                v.push(ti);
+            if let Some(ti) = param_on_segment(si, hit, tol * 4.0) {
+                push_split(&mut splits, &mut total_splits, i, ti)?;
             }
-            if let Some(tj) = param_on_segment(sj, hit, tol * 4.0)
-                && let Some(v) = splits.get_mut(j)
-            {
-                v.push(tj);
+            if let Some(tj) = param_on_segment(sj, hit, tol * 4.0) {
+                push_split(&mut splits, &mut total_splits, j, tj)?;
             }
         }
         for pt in [si.start(), si.end()] {
-            if let Some(tj) = param_on_segment(sj, pt, tol * 2.0)
-                && let Some(v) = splits.get_mut(j)
-            {
-                v.push(tj);
+            if let Some(tj) = param_on_segment(sj, pt, tol * 2.0) {
+                push_split(&mut splits, &mut total_splits, j, tj)?;
             }
         }
         for pt in [sj.start(), sj.end()] {
-            if let Some(ti) = param_on_segment(si, pt, tol * 2.0)
-                && let Some(v) = splits.get_mut(i)
-            {
-                v.push(ti);
+            if let Some(ti) = param_on_segment(si, pt, tol * 2.0) {
+                push_split(&mut splits, &mut total_splits, i, ti)?;
             }
         }
         Ok(())
@@ -702,9 +886,8 @@ fn build_arrangement(a_shifted: &[Polyline], b_shifted: &[Polyline], tol: f64) -
             let rev = snapped.reversed();
             ArrEdge { u: v, v: u, seg: rev, bb: rev.bounds() }
         };
-        let mid = canon.seg.at(0.5);
         let list = bucket_map.entry((canon.u, canon.v)).or_default();
-        if list.iter().any(|existing| existing.seg.at(0.5).dist(mid) <= tol * 4.0) {
+        if list.iter().any(|existing| edges_duplicate(&existing.seg, &canon.seg, tol)) {
             continue;
         }
         list.push(canon);
@@ -712,6 +895,23 @@ fn build_arrangement(a_shifted: &[Polyline], b_shifted: &[Polyline], tol: f64) -
     }
 
     Ok((arr_edges, welder.verts.len()))
+}
+
+fn edges_duplicate(a: &Segment, b: &Segment, tol: f64) -> bool {
+    match (a, b) {
+        (Segment::Line(_), Segment::Line(_)) => true,
+        (Segment::Arc { ccw: ca, .. }, Segment::Arc { ccw: cb, .. }) => {
+            if ca != cb {
+                return false;
+            }
+            let chord_mid_a = a.start().mid(a.end());
+            let chord_mid_b = b.start().mid(b.end());
+            let sag_min = a.at(0.5).dist(chord_mid_a).min(b.at(0.5).dist(chord_mid_b));
+            let dup_tol = (tol * 4.0).min(0.25 * sag_min.max(tol * 1e-3));
+            a.at(0.5).dist(b.at(0.5)) <= dup_tol
+        }
+        _ => false,
+    }
 }
 
 fn classify_half_edges(
@@ -1236,5 +1436,22 @@ mod tests {
         let d = 10.0_f64;
         let expected_lens = 2.0 * r * r * (d / (2.0 * r)).acos() - 0.5 * d * (4.0 * r * r - d * d).sqrt();
         assert!((total_area(&ni) - expected_lens).abs() < 0.05);
+
+        // Shallow circular cap intersected with covering square preserves the nonzero cap face
+        // (arc + chord share endpoints with sagitta ~ 1e-5; must not be deduplicated away).
+        let bulge = 1e-5_f64;
+        let cap_loop = vec![Polyline {
+            vertices: vec![PolyVertex::with_bulge(Vec2::new(-1.0, 0.0), bulge), PolyVertex::new(Vec2::new(1.0, 0.0))],
+            closed: true,
+        }];
+        let cover = vec![rect(-2.0, -1.0, 2.0, 1.0)];
+        let cap_int = boolean_regions(&cap_loop, &cover, BoolOp::Intersect).unwrap();
+        assert_eq!(cap_int.len(), 1, "shallow cap dropped by edge dedup");
+        let expected_cap_area = cap_loop[0].area();
+        assert!((total_area(&cap_int) - expected_cap_area).abs() <= 1e-10 * expected_cap_area, "cap area mismatch");
+
+        // Shallow-arc point-in-loop containment matches analytical interior near y=0.
+        assert!(point_in_loops(&cap_loop, Vec2::new(0.0, -5e-6)));
+        assert!(!point_in_loops(&cap_loop, Vec2::new(0.0, -2e-5)));
     }
 }

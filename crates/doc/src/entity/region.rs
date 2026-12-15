@@ -83,26 +83,45 @@ impl Region {
         let mut visits = 0usize;
         let mut depth = Vec::with_capacity(queries.len());
         for (i, qi) in queries.iter().enumerate() {
-            let Some(p) = qi.probe_point() else {
+            let candidates = qi.probe_candidates();
+            if candidates.is_empty() {
                 depth.push(0);
                 continue;
-            };
+            }
             let mut d = 0;
             for (j, qj) in queries.iter().enumerate() {
                 if j == i {
                     continue;
                 }
                 let bb = qj.bounds();
-                if !bb.is_empty() && !bb.contains(p) {
-                    continue;
+                let tol = (bb.width().max(bb.height()) * 1e-9).max(1e-9);
+                let mut resolved: Option<bool> = None;
+                let mut charged = false;
+                for &p in candidates {
+                    if !bb.is_empty() && !bb.expand(tol).contains(p) {
+                        resolved = Some(false);
+                        break;
+                    }
+                    if !charged {
+                        charged = true;
+                        visits = visits.saturating_add(qj.seg_count());
+                        if visits > MAX_RENEST_EDGE_VISITS {
+                            return false;
+                        }
+                    }
+                    let Ok(strict) = qj.contains_strict_counted(p, tol, &mut visits, MAX_RENEST_EDGE_VISITS) else {
+                        return false;
+                    };
+                    if strict.is_some() {
+                        resolved = strict;
+                        break;
+                    }
                 }
-                // Each loop against every other is bounded so a region of many large nested loops
-                // cannot hold the thread (CWE-407).
-                visits = visits.saturating_add(qj.seg_count());
-                if visits > MAX_RENEST_EDGE_VISITS {
-                    return false;
-                }
-                if qj.contains(p) {
+                let inside = match resolved {
+                    Some(v) => v,
+                    None => candidates.first().is_some_and(|&p0| qj.contains(p0)),
+                };
+                if inside {
                     d += 1;
                 }
             }
@@ -202,5 +221,27 @@ mod tests {
         let p = reg.props();
         assert_eq!(p.area, 0.0);
         assert_eq!(p.centroid, Vec2::ZERO);
+    }
+
+    #[test]
+    fn renest_treats_internally_tangent_circle_with_boundary_midpoint_as_island() {
+        // Outer circle R=5 at (0,0), inner circle R=2 at (3,0) tangent at (5,0).
+        // Construct inner circle starting at (3, 2) -> (3, -2) so its first arc midpoint lies on (5,0).
+        let outer = HatchLoop {
+            vertices: vec![PolyVertex::with_bulge(Vec2::new(5.0, 0.0), 1.0), PolyVertex::with_bulge(Vec2::new(-5.0, 0.0), 1.0)],
+            outer: false,
+            boundary_flags: None,
+            sources: Vec::new(),
+        };
+        let inner = HatchLoop {
+            vertices: vec![PolyVertex::with_bulge(Vec2::new(3.0, 2.0), -1.0), PolyVertex::with_bulge(Vec2::new(3.0, -2.0), -1.0)],
+            outer: false,
+            boundary_flags: None,
+            sources: Vec::new(),
+        };
+        let mut reg = Region { loops: vec![outer, inner] };
+        assert!(reg.renest());
+        assert_eq!(reg.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false]);
+        assert!((reg.props().area - 21.0 * std::f64::consts::PI).abs() < 1e-9);
     }
 }

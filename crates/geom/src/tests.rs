@@ -512,4 +512,32 @@ fn polyline_analytical_moments_circle_semicircle_flat_bulge_and_far_origin() {
     let cy_001 = m_001.mx / m_001.area;
     assert!((cy_001 + 1.001e-4).abs() < 1e-7, "cy_001={cy_001}");
     assert!((m_001.ixx - 4.776e-12).abs() < 1e-13, "ixx_001={}", m_001.ixx);
+
+    // Exact analytical check on the two bulges straddling the 0.5-rad GL8 / analytical switch (0.1253 and 0.1258).
+    for bulge in [0.125_3_f64, 0.125_8] {
+        let cap =
+            Polyline { vertices: vec![PolyVertex::with_bulge(Vec2::new(-1.0, 0.0), bulge), PolyVertex::new(Vec2::new(1.0, 0.0))], closed: true };
+        let m = cap.moments(Vec2::ZERO);
+        let t = 4.0 * bulge.atan();
+        let r = (1.0 + bulge * bulge) / (2.0 * bulge);
+        let h_c = (1.0 - bulge * bulge) / (2.0 * bulge);
+        let area_ex = 0.5 * r * r * (t - t.sin());
+        let d_ex = 4.0 * r * (0.5 * t).sin().powi(3) / (3.0 * (t - t.sin()));
+        let cy_ex = -(d_ex - h_c);
+        let ix_center = (r.powi(4) / 8.0) * (t + t.sin()) - 0.5 * h_c.powi(3);
+        let ixx_ex = ix_center - 2.0 * h_c * area_ex * d_ex + h_c * h_c * area_ex;
+        assert!((m.area - area_ex).abs() < 1e-12 * area_ex, "bulge={bulge} area diff");
+        assert!((m.mx / m.area - cy_ex).abs() < 1e-11, "bulge={bulge} cy diff");
+        assert!((m.ixx - ixx_ex).abs() < 1e-10 * ixx_ex, "bulge={bulge} ixx={} expected={ixx_ex}", m.ixx);
+    }
+
+    // Far-coordinate loop with distant origin still keeps area and shifted moments accurate.
+    let far_shift = Vec2::new(1e7, 2e7);
+    let far_origin_circle =
+        Polyline { vertices: circle.vertices.iter().map(|v| PolyVertex::with_bulge(v.p + far_shift, v.bulge)).collect(), closed: true };
+    let fm_zero = far_origin_circle.moments(Vec2::ZERO);
+    assert!((fm_zero.area - PI * r * r).abs() < 1e-12, "area drifted under far origin: {}", fm_zero.area);
+    let cx_zero = fm_zero.my / fm_zero.area;
+    let cy_zero = fm_zero.mx / fm_zero.area;
+    assert!((cx_zero - far_shift.x).abs() < 1e-5 && (cy_zero - far_shift.y).abs() < 1e-5);
 }

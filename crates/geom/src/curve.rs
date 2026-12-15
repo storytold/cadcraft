@@ -626,23 +626,26 @@ impl Polyline {
     /// Exact analytical Green's-theorem moments (signed area, first moments, and second moments)
     /// about `origin`, including bulge circular arcs without tessellation.
     pub fn moments(&self, origin: Vec2) -> LoopMoments {
-        let mut total = LoopMoments::default();
         let n = self.vertices.len();
         if n == 0 {
-            return total;
+            return LoopMoments::default();
         }
+        let local = self.vertices.iter().map(|v| v.p).find(|p| p.is_finite()).unwrap_or(origin);
+        let mut local_total = LoopMoments::default();
         for i in 0..n {
             let (Some(a), Some(b)) = (self.vertices.get(i), self.vertices.get((i + 1) % n)) else { continue };
-            let chord_tri = triangle_moments(a.p - origin, b.p - origin);
-            total.add_shifted(chord_tri, Vec2::ZERO);
+            let chord_tri = triangle_moments(a.p - local, b.p - local);
+            local_total.add_shifted(chord_tri, Vec2::ZERO);
 
             if !(i + 1 < n || self.closed) {
                 continue;
             }
             let Some((arc, ccw)) = bulge_to_arc(a.p, b.p, a.bulge) else { continue };
             let (cap, shift) = circular_cap_moments(a.p, b.p, arc, ccw);
-            total.add_shifted(cap, shift - origin);
+            local_total.add_shifted(cap, shift - local);
         }
+        let mut total = LoopMoments::default();
+        total.add_shifted(local_total, local - origin);
         total
     }
 }
