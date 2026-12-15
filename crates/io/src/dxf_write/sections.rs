@@ -1097,7 +1097,10 @@ fn dimension_block_definitions(
                         reused_handles.extend(ents.iter().map(|x| x.handle).filter(|h| h.0 != 0));
                         cx.dim_blocks_as_read.insert(e.handle);
                     }
-                    fresh_dim_name(d, &mut n, taken)
+                    let new_name = fresh_dim_name(d, &mut n, taken);
+                    let base = if b.entities.is_empty() { Vec3::ZERO } else { b.base };
+                    cx.dim_block_props.insert(new_name.clone(), (b.description.clone(), base, i64::from(b.anonymous)));
+                    new_name
                 } else {
                     ents = dim_block_entities(d, dm, &e.common.layer);
                     fresh_dim_name(d, &mut n, taken)
@@ -1582,10 +1585,15 @@ pub(super) fn tags_kept_for(
         // and base point as read (#3299); `*D` blocks are anonymous at the origin. A picture
         // regenerated into an empty read block is drawn in world coordinates, so it is at the
         // origin too.
-        let (desc, base, flags) = match super::blocks::kept_named_dim_block(d, n) {
-            Some(b) => (b.description.as_str(), if b.entities.is_empty() { Vec3::ZERO } else { b.base }, i64::from(b.anonymous)),
-            None => ("", Vec3::ZERO, 1),
+        let carried = cx.dim_block_props.get(n).cloned().or_else(|| {
+            super::blocks::kept_named_dim_block(d, n)
+                .map(|b| (b.description.clone(), if b.entities.is_empty() { Vec3::ZERO } else { b.base }, i64::from(b.anonymous)))
+        });
+        let (desc, base, flags) = match carried {
+            Some((desc, base, flags)) => (desc, base, flags),
+            None => (String::new(), Vec3::ZERO, 1),
         };
+        let desc = desc.as_str();
         block(&mut w, (n, desc), h, base, flags, &mut ents.iter(), false);
     }
     for (n, h, ents) in &arrow_defs {

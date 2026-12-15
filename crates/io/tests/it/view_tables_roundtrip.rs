@@ -775,6 +775,8 @@ fn dimension_picture_reuse_avoids_a_layouts_preserved_name() {
     second.block_name = Some("*D1".into());
     d.layouts.push(second);
     let mut picture = cadcraft_doc::Block::new("*D1");
+    picture.base = cadcraft_doc::geom::Vec3::new(3.0, 4.0, 0.0);
+    picture.description = "pic".into();
     picture.entities.push(cadcraft_doc::Entity::new(
         cadcraft_doc::Handle(0x777),
         EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0), b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
@@ -818,6 +820,8 @@ fn dimension_picture_reuse_avoids_a_layouts_preserved_name() {
         })
         .expect("the picture's line");
     assert_eq!((line.0.x, line.0.y, line.1.x, line.1.y), (0.0, 0.0, 1.0, 0.0), "the picture's own geometry, not regenerated dimension linework");
+    assert_eq!((pic.base.x, pic.base.y), (3.0, 4.0), "the picture's base point survives the rename");
+    assert_eq!(pic.description, "pic", "the picture's description survives the rename");
     let second = r.layouts.iter().find(|l| l.name == "Second").expect("the Second layout");
     assert!(second.entities.is_empty(), "nothing routed into Second");
 }

@@ -61,6 +61,9 @@ pub(super) struct Ctx {
     /// Upper-case user block name → the name it is written under because a layout
     /// holds its own (references are pointed at the new name).
     pub(super) block_renames: HashMap<String, String>,
+    /// Renamed dimension picture name → (description, base point, flags) carried
+    /// over from the linked block it was read with.
+    pub(super) dim_block_props: HashMap<String, (String, Vec3, i64)>,
     /// Raster images' IMAGEDEF, IMAGEDEF_REACTOR and dictionary handles.
     pub(super) images: crate::dxf_image::Plan,
     /// The version the file ends up in (the DWG version for a DWG save): it decides which
