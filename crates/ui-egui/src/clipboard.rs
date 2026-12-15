@@ -19,6 +19,9 @@ fn serial_id() -> egui::Id {
 fn text_id() -> egui::Id {
     egui::Id::unique("cc_clipboard_text")
 }
+fn marker_id() -> egui::Id {
+    egui::Id::unique("cc_clipboard_marker")
+}
 
 /// Line endings normalised (pasted text arrives with `\n`), so our own text is recognised.
 fn hash(text: &str) -> u64 {
@@ -30,17 +33,36 @@ fn hash(text: &str) -> u64 {
 /// Put a new copy (COPYCLIP, CUTCLIP, COPYBASE from anywhere) on the system clipboard, once.
 /// When the selection exceeds `system_text` bounds, a lightweight marker is mirrored so `Ctrl+V`
 /// still arrives cleanly and pastes from the in-memory session clipboard.
-pub fn mirror(app: &CadApp, ctx: &egui::Context) {
+pub fn mirror(app: &mut CadApp, ctx: &egui::Context) {
     let Some(src) = &app.session.clipboard_source else { return };
     if src.uid.is_none() || ctx.data(|d| d.get_temp::<u64>(serial_id())) == Some(src.serial) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(serial_id(), src.serial));
-    let text = clipboard::system_text(&app.session)
-        .or_else(|| (!app.session.clipboard.is_empty()).then(|| format!("CADCraft clipboard ({} objects)", app.session.clipboard.len())));
-    if let Some(text) = text {
-        ctx.data_mut(|d| d.insert_temp(text_id(), hash(&text)));
+    if let Some(text) = clipboard::system_text(&app.session) {
+        ctx.data_mut(|d| {
+            d.insert_temp(text_id(), hash(&text));
+            d.remove_temp::<u64>(marker_id());
+        });
         ctx.copy_text(text);
+    } else if !app.session.clipboard.is_empty() {
+        let count = app.session.clipboard.len();
+        let marker = format!("CADCraft clipboard ({count} objects)");
+        let h = hash(&marker);
+        ctx.data_mut(|d| {
+            d.insert_temp(text_id(), h);
+            d.insert_temp(marker_id(), h);
+        });
+        ctx.copy_text(marker);
+        if count > clipboard::MAX_SYSTEM_OBJECTS {
+            app.session.echo(crate::tf!(
+                "Copied {count} objects to this window's clipboard only (over the {limit}-object system clipboard limit).",
+                count = count,
+                limit = clipboard::MAX_SYSTEM_OBJECTS
+            ));
+        } else {
+            app.session.echo(crate::tl!("Copied to this window's clipboard only (could not write DXF to the system clipboard)."));
+        }
     }
 }
 
@@ -49,6 +71,7 @@ pub fn mirror(app: &CadApp, ctx: &egui::Context) {
 pub enum ShortcutAction {
     Command(&'static str),
     PasteTable(String),
+    PasteImage,
 }
 
 /// The actions the Cut/Copy/Paste events of this frame ask for. Pasted DXF text that isn't our
@@ -60,7 +83,7 @@ pub enum ShortcutAction {
 pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::Event>) -> Vec<ShortcutAction> {
     // Each event with its Shift: the fired chords have none, whatever is held by the time this window reads them.
     let events: Vec<(egui::Event, bool)> = ctx.input(|i| {
-        let own = i.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)));
+        let own = i.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::PasteImage(_)));
         fired.into_iter().map(|e| (e, false)).chain(own.map(|e| (e.clone(), i.modifiers.shift))).collect()
     });
     let mut out = Vec::new();
@@ -69,6 +92,7 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
         match e {
             egui::Event::Copy => out.push(ShortcutAction::Command(if shift { "copybase" } else { "copyclip" })),
             egui::Event::Cut => out.push(ShortcutAction::Command("cutclip")),
+            egui::Event::PasteImage(_) => out.push(ShortcutAction::PasteImage),
             egui::Event::Paste(text) => {
                 // The oldest request sent in an earlier frame and still unanswered gets this
                 // `Paste`. It completes the held command only if the command asked for that
@@ -82,10 +106,14 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 let held = if mine { app.paste.wait.take().map(|(p, _, _)| p) } else { None };
                 // The text is the system clipboard's either way, so a stale answer still counts.
                 let h = hash(&text);
+                let from_marker = ctx.data(|d| d.get_temp::<u64>(marker_id())) == Some(h);
                 let is_dxf = if ctx.data(|d| d.get_temp::<u64>(text_id())) == Some(h) {
                     true
                 } else if clipboard::load_system_text(&mut app.session, &text) {
-                    ctx.data_mut(|d| d.insert_temp(text_id(), h));
+                    ctx.data_mut(|d| {
+                        d.insert_temp(text_id(), h);
+                        d.remove_temp::<u64>(marker_id());
+                    });
                     true
                 } else {
                     false
@@ -100,6 +128,9 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 {
                     out.push(ShortcutAction::PasteTable(text));
                     continue;
+                }
+                if from_marker && !app.session.clipboard.is_empty() {
+                    app.session.echo(crate::tl!("Pasting from this window's in-memory clipboard."));
                 }
                 // A paste asked for from a menu or the command line is the command that was held.
                 match held {

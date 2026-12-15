@@ -11,6 +11,7 @@
 //! end can put it on the system clipboard and paste it into another CADCraft window.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, HVal, Handle};
@@ -20,7 +21,7 @@ use super::{bad, has_doc};
 use crate::{Result, Session};
 
 /// More objects than this aren't mirrored to (or read from) the system clipboard.
-const MAX_SYSTEM_OBJECTS: usize = 50_000;
+pub const MAX_SYSTEM_OBJECTS: usize = 50_000;
 /// Bounds the walk through nested block references.
 const MAX_WALK: usize = 5_000_000;
 
@@ -30,6 +31,9 @@ pub struct ClipSource {
     /// `DocState::uid` of the drawing they were copied from; `None` when they came from the system
     /// clipboard.
     pub uid: Option<u64>,
+    /// File path of the drawing they were copied from, if saved (`DocState::path`), so relative
+    /// image paths can be rebased when pasted into another folder.
+    pub source_path: Option<String>,
     /// The layers, linetypes, styles and blocks the objects reference (and the source's header).
     pub defs: Arc<Drawing>,
     /// Counts copies, so a front end mirrors each new clipboard to the system clipboard once.
@@ -38,17 +42,19 @@ pub struct ClipSource {
 
 /// Put copies of `ents` from the active drawing on the clipboard, with `base` as base point.
 pub(crate) fn copy(s: &mut Session, ents: Vec<Entity>, base: Vec2) -> Result<()> {
-    let uid = s.state()?.uid;
+    let st = s.state()?;
+    let uid = st.uid;
+    let source_path = st.path.clone();
     let defs = defs_for(s.doc()?, &ents);
-    set(s, ents, base, defs, Some(uid));
+    set(s, ents, base, defs, Some(uid), source_path);
     Ok(())
 }
 
-fn set(s: &mut Session, ents: Vec<Entity>, base: Vec2, defs: Drawing, uid: Option<u64>) {
+fn set(s: &mut Session, ents: Vec<Entity>, base: Vec2, defs: Drawing, uid: Option<u64>, source_path: Option<String>) {
     let serial = s.clipboard_source.as_ref().map_or(0, |c| c.serial).wrapping_add(1);
     s.clipboard = ents;
     s.clipboard_base = base;
-    s.clipboard_source = Some(ClipSource { uid, defs: Arc::new(defs), serial });
+    s.clipboard_source = Some(ClipSource { uid, source_path, defs: Arc::new(defs), serial });
 }
 
 /// Enabled check of PASTECLIP and PASTEBLOCK: something to paste.
@@ -77,15 +83,18 @@ pub fn from_active(s: &Session) -> bool {
 pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let ents = s.clipboard.clone();
     let defs = s.clipboard_source.as_ref().map(|c| c.defs.clone());
+    let src_folder = folder_of(s.clipboard_source.as_ref().and_then(|c| c.source_path.as_deref()));
+    let dst_folder = folder_of(s.state()?.path.as_deref());
     let space = s.space();
     let d = s.doc_mut()?;
-    let mut raster_map = HashMap::new();
-    let renames = defs.as_deref().map(|x| merge(d, x, &mut raster_map)).unwrap_or_default();
+    let mut ctx =
+        AdoptCtx { defs: defs.as_deref(), src_folder: src_folder.as_deref(), dst_folder: dst_folder.as_deref(), raster_collisions: Vec::new() };
+    let renames = defs.as_deref().map(|x| merge(d, x, &mut ctx)).unwrap_or_default();
     let mut out = Vec::new();
     let mut copies = Vec::new();
     for e in &ents {
         let old_h = e.handle;
-        let mut e = adopt(d, defs.as_deref(), e, &renames, &mut raster_map);
+        let mut e = adopt(d, e, &renames, &mut ctx);
         e.kind.transform(m);
         e.common.transform_moves(m);
         d.ensure_layer(&e.common.layer);
@@ -102,6 +111,10 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     } else {
         super::groups::replicate_groups_for_copies(d, &copies);
     }
+    let collisions = ctx.raster_collisions;
+    for path in collisions {
+        s.echo(format!("Paste: kept the target drawing's existing image for '{path}' because different pixels are already loaded at that path."));
+    }
     s.set_selection(out.clone());
     Ok(out)
 }
@@ -114,10 +127,13 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
         return Err(bad("pasteblock", "the clipboard is empty"));
     }
     let defs = s.clipboard_source.as_ref().map(|c| c.defs.clone());
+    let src_folder = folder_of(s.clipboard_source.as_ref().and_then(|c| c.source_path.as_deref()));
+    let dst_folder = folder_of(s.state()?.path.as_deref());
     let base = s.clipboard_base;
     let d = s.doc_mut()?;
-    let mut raster_map = HashMap::new();
-    let renames = defs.as_deref().map(|x| merge(d, x, &mut raster_map)).unwrap_or_default();
+    let mut ctx =
+        AdoptCtx { defs: defs.as_deref(), src_folder: src_folder.as_deref(), dst_folder: dst_folder.as_deref(), raster_collisions: Vec::new() };
+    let renames = defs.as_deref().map(|x| merge(d, x, &mut ctx)).unwrap_or_default();
     let seed = d.handseed;
     let name = (0..1_000_000u64)
         .map(|i| format!("A$C{:08X}", seed.wrapping_add(i) & 0xFFFF_FFFF))
@@ -126,11 +142,15 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     let mut b = Block::new(&name);
     b.base = base.to3(0.0);
     for e in &ents {
-        let e = adopt(d, defs.as_deref(), e, &renames, &mut raster_map);
+        let e = adopt(d, e, &renames, &mut ctx);
         d.ensure_layer(&e.common.layer);
         b.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(b));
+    let collisions = ctx.raster_collisions;
+    for path in collisions {
+        s.echo(format!("Paste: kept the target drawing's existing image for '{path}' because different pixels are already loaded at that path."));
+    }
     let h = super::blocks::insert(s, &name, at, 1.0, 0.0, &serde_json::Map::new())?;
     s.set_selection(vec![h]);
     Ok(h)
@@ -145,11 +165,12 @@ pub fn system_text(s: &Session) -> Option<String> {
     let hooks = super::file::io()?;
     let mut d = Drawing::new_imperial();
     let defs = s.clipboard_source.as_ref().map(|c| c.defs.as_ref());
-    let mut raster_map = HashMap::new();
+    let src_folder = folder_of(s.clipboard_source.as_ref().and_then(|c| c.source_path.as_deref()));
+    let mut ctx = AdoptCtx { defs, src_folder: src_folder.as_deref(), dst_folder: None, raster_collisions: Vec::new() };
     let renames = match &s.clipboard_source {
         Some(c) => {
             d.header = c.defs.header.clone();
-            merge(&mut d, &c.defs, &mut raster_map)
+            merge(&mut d, &c.defs, &mut ctx)
         }
         None => Renames::default(),
     };
@@ -160,7 +181,7 @@ pub fn system_text(s: &Session) -> Option<String> {
     // and another window had nothing to paste. 2018 writes UTF-8.
     d.header.set("ACADVER", HVal::Str("AC1032".into()));
     for e in &s.clipboard {
-        let e = adopt(&mut d, defs, e, &renames, &mut raster_map);
+        let e = adopt(&mut d, e, &renames, &mut ctx);
         d.ensure_layer(&e.common.layer);
         d.model.push(e);
     }
@@ -184,7 +205,7 @@ pub fn load_system_text(s: &mut Session, text: &str) -> bool {
     let ents: Vec<Entity> = src.model.iter().map(|e| (**e).clone()).collect();
     let base = src.header.point("INSBASE").map(|p| p.xy()).filter(|p| p.is_finite()).unwrap_or(Vec2::ZERO);
     let defs = defs_for(&src, &ents);
-    set(s, ents, base, defs, None);
+    set(s, ents, base, defs, None, None);
     true
 }
 
@@ -323,9 +344,16 @@ struct Renames {
     lower: HashMap<String, Option<String>>,
 }
 
+struct AdoptCtx<'a> {
+    defs: Option<&'a Drawing>,
+    src_folder: Option<&'a Path>,
+    dst_folder: Option<&'a Path>,
+    raster_collisions: Vec<String>,
+}
+
 /// Add `defs`' table records and blocks that `d` doesn't have. Returns the blocks copied, from
 /// their name in `defs` to their name in `d` (plus a case-insensitive lookup index).
-fn merge(d: &mut Drawing, defs: &Drawing, raster_map: &mut HashMap<String, String>) -> Renames {
+fn merge(d: &mut Drawing, defs: &Drawing, ctx: &mut AdoptCtx<'_>) -> Renames {
     use crate::cmd::merge::merge_named as add;
     add(&mut d.layers, &defs.layers, |l| &l.name);
     add(&mut d.linetypes, &defs.linetypes, |l| &l.name);
@@ -346,7 +374,7 @@ fn merge(d: &mut Drawing, defs: &Drawing, raster_map: &mut HashMap<String, Strin
         nb.name = to.clone();
         nb.entities = Default::default();
         for e in b.entities.iter() {
-            let e = adopt(d, Some(defs), e, &renames, raster_map);
+            let e = adopt(d, e, &renames, ctx);
             d.ensure_layer(&e.common.layer);
             nb.entities.push(e);
         }
@@ -359,28 +387,26 @@ fn rename_for<'a>(renames: &'a Renames, name: &str) -> Option<&'a str> {
     renames.exact.get(name).map(String::as_str).or_else(|| renames.lower.get(&name.to_ascii_lowercase()).and_then(|v| v.as_deref()))
 }
 
-fn raster_candidate_key(path: &str, suffix: usize) -> String {
-    let file_start = path.rfind(['/', '\\']).map_or(0, |i| i + 1);
-    if let Some(dot_rel) = path[file_start..].rfind('.')
-        && dot_rel > 0
-    {
-        let split = file_start + dot_rel;
-        return format!("{}__{}{}", &path[..split], suffix, &path[split..]);
-    }
-    format!("{path}__{suffix}")
+fn is_full_path(path: &str) -> bool {
+    let b = path.trim().as_bytes();
+    Path::new(path.trim()).is_absolute() || b.starts_with(b"\\\\") || matches!(b, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic())
 }
 
-fn unique_raster_key(rasters: &cadcraft_doc::Rasters, path: &str, src: &cadcraft_doc::Raster) -> Option<String> {
-    (2..=1_000_000usize).map(|i| raster_candidate_key(path, i)).find(|k| match rasters.get(k) {
-        None => true,
-        Some(existing) => existing.as_ref() == src,
-    })
+fn folder_of(path: Option<&str>) -> Option<PathBuf> {
+    let parent = Path::new(path?).parent()?;
+    let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
+    Some(std::path::absolute(parent).unwrap_or_else(|_| parent.to_path_buf()))
+}
+
+fn rebase_relative(path: &str, src_folder: &Path) -> String {
+    let joined = src_folder.join(path);
+    std::path::absolute(&joined).unwrap_or(joined).to_string_lossy().to_string()
 }
 
 /// A copy of a clipboard object for `d`: a fresh handle, block references renamed, rasters carried
 /// into the target drawing, and links to objects of the source drawing (associative dimension
 /// points) dropped.
-fn adopt(d: &mut Drawing, defs: Option<&Drawing>, e: &Entity, renames: &Renames, raster_map: &mut HashMap<String, String>) -> Entity {
+fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames, ctx: &mut AdoptCtx<'_>) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
     match &mut e.kind {
@@ -403,23 +429,22 @@ fn adopt(d: &mut Drawing, defs: Option<&Drawing>, e: &Entity, renames: &Renames,
             }
         }
         EntityKind::Image(img) => {
-            if let Some(src_raster) = defs.and_then(|s| s.rasters.get(&img.path)).cloned() {
-                if let Some(mapped) = raster_map.get(&img.path)
-                    && d.rasters.get(mapped).is_some_and(|existing| Arc::ptr_eq(existing, &src_raster) || existing.as_ref() == src_raster.as_ref())
-                {
-                    img.path = mapped.clone();
-                } else {
-                    match d.rasters.get(&img.path) {
-                        None => d.rasters.insert(&img.path, src_raster),
-                        Some(existing) if Arc::ptr_eq(existing, &src_raster) || existing.as_ref() == src_raster.as_ref() => {}
-                        Some(_) => {
-                            if let Some(new_key) = unique_raster_key(&d.rasters, &img.path, &src_raster) {
-                                if d.rasters.get(&new_key).is_none() {
-                                    d.rasters.insert(&new_key, src_raster);
-                                }
-                                raster_map.insert(img.path.clone(), new_key.clone());
-                                img.path = new_key;
-                            }
+            let orig_path = img.path.clone();
+            let src_raster = ctx.defs.and_then(|s| s.rasters.get(&orig_path)).cloned();
+            if !orig_path.trim().is_empty()
+                && !is_full_path(&orig_path)
+                && let Some(src_dir) = ctx.src_folder
+                && ctx.dst_folder != Some(src_dir)
+            {
+                img.path = rebase_relative(&orig_path, src_dir);
+            }
+            if let Some(src_raster) = src_raster {
+                match d.rasters.get(&img.path) {
+                    None => d.rasters.insert(&img.path, src_raster),
+                    Some(existing) if Arc::ptr_eq(existing, &src_raster) || existing.as_ref() == src_raster.as_ref() => {}
+                    Some(_) => {
+                        if !ctx.raster_collisions.contains(&img.path) {
+                            ctx.raster_collisions.push(img.path.clone());
                         }
                     }
                 }

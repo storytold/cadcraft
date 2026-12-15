@@ -503,8 +503,8 @@ fn copy_paste_handles_case_insensitive_block_renames_and_colliding_raster_keys()
     d_b.rasters.insert("logo.png", Arc::clone(&dst_raster));
 
     let mut s = Session::empty();
-    let _a = s.open_drawing(d_a, "A", None);
-    let _b = s.open_drawing(d_b, "B", None);
+    let _a = s.open_drawing(d_a, "A", Some("dir_a/a.dxf".into()));
+    let _b = s.open_drawing(d_b, "B", Some("dir_b/b.dxf".into()));
     s.execute("document.switch", &json!({ "index": 0 })).unwrap();
     s.execute("copyclip", &json!({ "handles": copy_hs.iter().map(|h| h.hex()).collect::<Vec<_>>() })).unwrap();
 
@@ -517,14 +517,15 @@ fn copy_paste_handles_case_insensitive_block_renames_and_colliding_raster_keys()
     // 1. Target's original `logo.png` must remain untouched.
     assert_eq!(d_b.rasters.get("logo.png").unwrap().rgba(), dst_raster.rgba());
 
-    // 2. Pasted Image (and Image inside copied block) use the disambiguated key with source pixels.
+    // 2. Pasted Image (and Image inside copied block) are rebased to `dir_a/logo.png` (never `logo__2.png`).
+    let expected_rebased = std::path::absolute(std::path::Path::new("dir_a").join("logo.png")).unwrap().to_string_lossy().to_string();
     let EntityKind::Image(pasted_img) = &d_b.entity(pasted_hs[0]).unwrap().kind else { panic!("expected Image") };
-    assert_ne!(pasted_img.path, "logo.png");
+    assert_eq!(pasted_img.path, expected_rebased);
     assert_eq!(d_b.rasters.get(&pasted_img.path).unwrap().rgba(), src_raster.rgba());
 
     let blk = d_b.block("IMG_BLK").unwrap();
     let EntityKind::Image(blk_pasted_img) = &blk.entities.iter().next().unwrap().kind else { panic!("expected Image in block") };
-    assert_eq!(blk_pasted_img.path, pasted_img.path);
+    assert_eq!(blk_pasted_img.path, expected_rebased);
 
     // 3. Both Insert and MLeader referencing `*U1` (case-insensitive vs `*u1`) point to the renamed block.
     let EntityKind::Insert(pasted_ins) = &d_b.entity(pasted_hs[2]).unwrap().kind else { panic!("expected Insert") };
@@ -532,6 +533,42 @@ fn copy_paste_handles_case_insensitive_block_renames_and_colliding_raster_keys()
     assert!(!pasted_ins.block.eq_ignore_ascii_case("*U1"));
     assert_eq!(pasted_ml.block.as_ref().unwrap().block, pasted_ins.block);
     assert!(d_b.block(&pasted_ins.block).is_some());
+}
+
+#[test]
+fn copy_paste_unsaved_raster_collision_keeps_path_and_warns() {
+    use cadcraft_engine::doc::{Image, Raster};
+
+    let mut d_a = Drawing::new_metric();
+    let src_raster = Arc::new(Raster::new(1, 1, vec![255, 0, 0, 255]).unwrap());
+    d_a.rasters.insert("logo.png", Arc::clone(&src_raster));
+    let img = Entity {
+        handle: d_a.new_handle(),
+        common: Common::default(),
+        kind: EntityKind::Image(Image { path: "logo.png".into(), size: Vec2::new(2.0, 2.0), ..Image::default() }),
+    };
+    let copy_h = img.handle;
+    d_a.model.push(img);
+
+    let mut d_b = drawing_b();
+    let dst_raster = Arc::new(Raster::new(1, 1, vec![0, 0, 255, 255]).unwrap());
+    d_b.rasters.insert("logo.png", Arc::clone(&dst_raster));
+
+    let mut s = Session::empty();
+    let _a = s.open_drawing(d_a, "A", None);
+    let _b = s.open_drawing(d_b, "B", None);
+    s.execute("document.switch", &json!({ "index": 0 })).unwrap();
+    s.execute("copyclip", &json!({ "handles": [copy_h.hex()] })).unwrap();
+
+    s.execute("document.switch", &json!({ "index": 1 })).unwrap();
+    let pasted = s.execute("pasteclip", &json!({ "at": [10, 10] })).unwrap();
+    let pasted_h = Handle::parse_hex(pasted["handles"][0].as_str().unwrap()).unwrap();
+
+    let d_b = s.doc().unwrap();
+    let EntityKind::Image(pasted_img) = &d_b.entity(pasted_h).unwrap().kind else { panic!("expected Image") };
+    assert_eq!(pasted_img.path, "logo.png", "must keep original Image.path instead of fabricating logo__2.png");
+    assert_eq!(d_b.rasters.get("logo.png").unwrap().rgba(), dst_raster.rgba());
+    assert!(s.log.iter().any(|line| line.contains("logo.png") && line.contains("existing image")), "expected collision warning in log: {:?}", s.log);
 }
 
 #[test]

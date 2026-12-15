@@ -49,7 +49,7 @@ fn copy_in_one_drawing_and_paste_in_another() {
     let text = {
         let ctx = egui::Context::default();
         cadcraft_ui_egui::framework::install_headless(&ctx);
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| cadcraft_ui_egui::clipboard::mirror(h.state(), ui.ctx()));
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| cadcraft_ui_egui::clipboard::mirror(h.state_mut(), ui.ctx()));
         out.textures_delta.clear();
         out.platform_output.commands.iter().find_map(|c| match c {
             egui::OutputCommand::CopyText(t) => Some(t.clone()),
@@ -106,5 +106,79 @@ fn copy_in_one_drawing_and_paste_in_another() {
             .iter()
             .any(|e| matches!(&e.kind, EntityKind::Table(t) if t.cells.len() == 3 && t.col_widths.len() == 2 && t.cells[1][0].text == "Bolt")),
         "expected 3x2 native Table from pasted TSV"
+    );
+}
+
+#[test]
+fn paste_image_reports_unsupported_instead_of_pasting_cad_objects() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let all: Vec<_> = app.session.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    app.session.set_selection(all);
+    let mut h = harness(app);
+    h.event(Event::Copy);
+    h.run_steps(2);
+    assert_eq!(h.state().session.clipboard.len(), 1);
+
+    h.state_mut().run("new", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(h.state().session.doc().unwrap().model.is_empty());
+
+    h.event(Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([2, 2], egui::Color32::WHITE))));
+    h.run_steps(3);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), None);
+    assert!(h.state().session.doc().unwrap().model.is_empty());
+    assert!(h.state().session.log.iter().any(|l| l.contains("IMAGEATTACH")), "expected IMAGEATTACH notice in log: {:?}", h.state().session.log);
+}
+
+#[test]
+fn large_copy_mirrors_marker_and_echoes_in_memory_fallback() {
+    use cadcraft_engine::doc::{Entity, Point};
+    use cadcraft_engine::geom::Vec3;
+
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let limit = cadcraft_engine::cmd::clipboard::MAX_SYSTEM_OBJECTS;
+    {
+        let d = app.session.doc_mut().unwrap();
+        let mut handles = Vec::with_capacity(limit + 1);
+        for i in 0..=limit {
+            let h = d.new_handle();
+            d.model.push(Entity::new(h, EntityKind::Point(Point { p: Vec3::new(i as f64, 0.0, 0.0), angle: 0.0 })));
+            handles.push(h);
+        }
+        app.session.set_selection(handles);
+    }
+    app.run("copyclip", json!({})).unwrap();
+    // Switch to an empty drawing before running the UI harness so 50k points aren't tessellated.
+    app.run("new", json!({})).unwrap();
+    let mut h = harness(app);
+
+    // Mirror on a fresh context to inspect the emitted OS clipboard marker text.
+    let marker = {
+        let ctx = egui::Context::default();
+        cadcraft_ui_egui::framework::install_headless(&ctx);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| cadcraft_ui_egui::clipboard::mirror(h.state_mut(), ui.ctx()));
+        out.textures_delta.clear();
+        out.platform_output.commands.iter().find_map(|c| match c {
+            egui::OutputCommand::CopyText(t) => Some(t.clone()),
+            _ => None,
+        })
+    }
+    .expect("large copy should mirror a marker to the system clipboard");
+    assert!(marker.starts_with("CADCraft clipboard ("), "unexpected marker: {marker}");
+    assert!(
+        h.state().session.log.iter().any(|l| l.contains("system clipboard limit")),
+        "expected system clipboard limit notice in log: {:?}",
+        h.state().session.log
+    );
+
+    // `h` already ran `mirror` on `h.ctx` during `harness(app)`, so `marker_id` is recorded there.
+    h.event(Event::Paste(marker));
+    h.run_steps(3);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"));
+    assert!(
+        h.state().session.log.iter().any(|l| l.contains("Pasting from this window's in-memory clipboard.")),
+        "expected in-memory paste notice in log: {:?}",
+        h.state().session.log
     );
 }
