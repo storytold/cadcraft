@@ -1146,6 +1146,15 @@ fn arrow_block_definitions(
         if key.is_empty() || cx.arrows.contains_key(&key) {
             continue;
         }
+        // A request naming a block renamed for a layout collision points at the
+        // renamed user block under its new name, not at whatever occupies the
+        // canonical variant slot.
+        if let Some(new_name) = cx.block_renames.get(&key)
+            && let Some((_, h, _)) = user_blocks.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(new_name))
+        {
+            cx.arrows.insert(key, h.clone());
+            continue;
+        }
         // A user block under a preserved layout name is not reused for the arrow:
         // the layout's record carries that name, so reusing it would write two.
         if !taken.contains(&key)

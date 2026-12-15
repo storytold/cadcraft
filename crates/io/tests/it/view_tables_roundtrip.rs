@@ -878,6 +878,58 @@ fn arrow_reuse_avoids_a_layouts_preserved_name() {
     );
 }
 
+/// When `_DOT_` is itself already a user block, the reserved `_DOT` renames to
+/// `_DOT__` — and the arrow must point at that renamed block, not at the
+/// pre-existing `_DOT_`.
+#[test]
+fn arrow_target_is_the_renamed_block_when_the_variant_name_is_taken() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut third = cadcraft_doc::Layout::new("Third", 3);
+    third.block_name = Some("_DOT".into());
+    d.layouts.push(third);
+    let user = |name: &str, handle: u64, len: f64| {
+        let mut b = cadcraft_doc::Block::new(name);
+        b.entities.push(cadcraft_doc::Entity::new(
+            cadcraft_doc::Handle(handle),
+            EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(len, 0.0, 0.0) }),
+        ));
+        std::sync::Arc::new(b)
+    };
+    d.blocks.insert("_DOT".into(), user("_DOT", 0x780, 2.0));
+    d.blocks.insert("_DOT_".into(), user("_DOT_", 0x781, 3.0));
+    d.dim_styles.first_mut().unwrap().arrow_block = "_DOT".into();
+    let dim = cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+        defpt: cadcraft_doc::geom::Vec3::new(20.0, 10.0, 0.0),
+        text_mid: cadcraft_doc::geom::Vec3::ZERO,
+        p13: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0),
+        p14: cadcraft_doc::geom::Vec3::new(10.0, 0.0, 0.0),
+        p15: cadcraft_doc::geom::Vec3::ZERO,
+        p16: cadcraft_doc::geom::Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 0.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: None,
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+        insertion_point: cadcraft_doc::geom::Vec3::ZERO,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+    let text = write_dxf(&d);
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let arrow = r.dim_styles.first().map(|s| s.arrow_block.as_str()).unwrap_or("");
+    let target = r.block(arrow).expect("the arrow's target block");
+    assert!(
+        target.entities.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if l.b.x == 2.0)),
+        "arrow {arrow:?} points at the renamed custom block, not the pre-existing _DOT_: {:?}",
+        target.entities.iter().map(|e| &e.kind).collect::<Vec<_>>()
+    );
+}
+
 /// Generated dimension names reserve renamed user-block output names too: a
 /// user `*D1` under a `*D1` layout renames to `*D11`, and the tenth fresh
 /// dimension must not also allocate `*D11`.
