@@ -292,8 +292,7 @@ fn spline_edge(tags: &[Tag], index: &mut usize, vertices: &mut Vec<PolyVertex>, 
     // count read by [`boundary_sources`]: consuming it here would lose the
     // loop's sources (and with them, through the DWG bridge, its associativity).
     let mut fit = Vec::new();
-    let is_fit_count = get(*index).is_some_and(|tag| tag.code == 97)
-        && matches!(get(*index + 1).map(|tag| tag.code), Some(11) | Some(97));
+    let is_fit_count = get(*index).is_some_and(|tag| tag.code == 97) && matches!(get(*index + 1).map(|tag| tag.code), Some(11) | Some(97));
     if is_fit_count {
         let count = get(*index).map(Tag::i64).unwrap_or(0).clamp(0, 100_000) as usize;
         *index += 1;
