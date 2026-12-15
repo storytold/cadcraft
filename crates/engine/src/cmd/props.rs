@@ -28,7 +28,8 @@ pub fn specs() -> Vec<CommandSpec> {
              <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, backwards?, upsideDown?, positionX/Y/Z?, alignmentX/Y?, \
              mtext: style?, justify?, lineSpacing?, lineSpacingDistance?, lineSpacingStyle?: atLeast | exactly, positionX/Y/Z?, \
              dimension: dimStyle?, textOverride?, textRotation?, textPositionX/Y?, prefix?, suffix?, altPrefix?, altSuffix?, dimScale?, precision?, \
-             layout viewport: locked?, scale?: paper units per model unit | \"1:50\" (refused while a selected viewport is locked, unless `locked` is false), \
+             layout viewport: locked?, scale?: paper units per model unit | \"1:50\" (a viewport's only when every object of the call is a viewport, \
+             refused while one of them is locked, unless `locked` is false), \
              <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable], \
              xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]])} \
              → {changed, locked, message?, ignored: keys no selected object took} (the keys are those of `properties.describe` rows): objects on locked layers \

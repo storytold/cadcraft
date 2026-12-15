@@ -425,6 +425,9 @@ fn mtext_groups(c: &Ctx, ents: &[&Entity], mts: &[&MText]) -> Vec<Group> {
 /// A viewport scale (paper units per model unit) as a ratio: `1:50`, `2:1`, `1:37.5`.
 fn scale_text(scale: f64) -> String {
     let n = |x: f64| {
+        // To 15 significant digits first: one ratio set on viewports of different heights
+        // divides back to numbers a rounding apart, which then seldom read as two ratios.
+        let x = format!("{x:.14e}").parse().unwrap_or(x);
         let t = format!("{x:.6}");
         t.trim_end_matches('0').trim_end_matches('.').to_string()
     };
@@ -442,7 +445,16 @@ fn viewport_group(c: &Ctx, vps: &[&Viewport]) -> Group {
     // A viewport without a usable view (a height or view height that isn't positive, or a
     // quotient that vanishes or overflows) has no scale to show.
     let shown = |v: &Viewport| Some(v.scale()).filter(|s| v.height > 0.0 && v.view_height > 0.0 && s.is_normal()).map_or(Value::Null, |s| json!(s));
-    let mut scale = c.row("scale", "Viewport scale", Kind::Scale, vps.iter().map(|v| shown(v)));
+    let values: Vec<Value> = vps.iter().map(|v| shown(v)).collect();
+    let scales: Vec<f64> = values.iter().filter_map(Value::as_f64).collect();
+    let (least, most) = scales.iter().fold((f64::INFINITY, 0.0_f64), |(least, most), s| (least.min(*s), most.max(*s)));
+    // One scale when the least and the most are a rounding apart, whichever viewport is first
+    // and however small they are; a viewport without a scale beside one with one varies.
+    let alike = scales.is_empty() || scales.len() == values.len() && most - least <= 1e-12 * most;
+    let mut scale = c.row("scale", "Viewport scale", Kind::Scale, values.into_iter().take(1));
+    if !alike {
+        (scale.varies, scale.value, scale.display) = (true, Value::Null, VARIES.to_string());
+    }
     if vps.iter().any(|v| v.locked) {
         scale.editable = false;
         scale.note = Some("Viewport is locked".into());

@@ -133,12 +133,15 @@ fn try_layout_viewports(s: &Session) -> Option<Vec<(Handle, Viewport)>> {
     Some(space_viewports(s.try_doc()?, &sp))
 }
 
+/// The height, on the sheet and of the view, above which `mspace` enters a viewport.
+pub(crate) const MIN_VIEW: f64 = 1e-12;
+
 fn space_viewports(d: &cadcraft_doc::Drawing, sp: &Space) -> Vec<(Handle, Viewport)> {
     d.space(sp)
         .map(|st| {
             st.iter()
                 .filter_map(|e| match &e.kind {
-                    EntityKind::Viewport(v) if v.id != 1 && v.on && v.height > 1e-12 && v.view_height > 1e-12 => Some((e.handle, v.clone())),
+                    EntityKind::Viewport(v) if v.id != 1 && v.on && v.height > MIN_VIEW && v.view_height > MIN_VIEW => Some((e.handle, v.clone())),
                     _ => None,
                 })
                 .collect()
@@ -676,7 +679,8 @@ pub(crate) fn parse_scale(v: &Value) -> Option<f64> {
                 Some((a, b)) => {
                     let a: f64 = a.trim().parse().ok()?;
                     let b: f64 = b.trim().parse().ok()?;
-                    Some(a / b)
+                    // Both sides positive: `-1:-50` is no scale.
+                    (a > 0.0 && b > 0.0).then_some(a / b)
                 }
                 None => t.trim_end_matches(['x', 'X']).parse().ok(),
             }

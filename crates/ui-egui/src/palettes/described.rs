@@ -5,7 +5,7 @@
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 
-use cadcraft_engine::doc::{Drawing, Handle};
+use cadcraft_engine::doc::{Drawing, EntityKind, Handle};
 use cadcraft_engine::properties::{Description, Kind, Row, VARIES};
 use cadcraft_engine::units::AngleSettings;
 use egui::{Sense, pos2, vec2};
@@ -16,13 +16,16 @@ use crate::CadApp;
 use crate::theme::Tokens;
 
 /// What the engine says the palette shows for `sel`, worked out again only when the drawing,
-/// its revision or the selection changes (dimension rows draw each dimension to measure it).
+/// its revision, the selection or, for viewports, their layout's objects change (dimension rows
+/// draw each dimension to measure it).
 pub(super) fn described(ui: &egui::Ui, app: &CadApp, sel: &[Handle]) -> Option<Arc<Description>> {
     let st = app.session.state().ok()?;
     let mut hasher = std::hash::DefaultHasher::new();
     // Zooming inside an unlocked viewport changes its scale without a new revision, but not
-    // without a new token for the layout's objects.
-    let objects = st.doc.space(&st.space).map(cadcraft_engine::doc::EntityStore::content_token);
+    // without a new token for the layout's objects. Only a selection of viewports shows a scale
+    // (so its first object is one); any other is not described again for each step of a zoom.
+    let viewport = sel.first().is_some_and(|h| matches!(st.doc.entity(*h).map(|e| &e.kind), Some(EntityKind::Viewport(_))));
+    let objects = st.doc.space(&st.space).filter(|_| viewport).map(cadcraft_engine::doc::EntityStore::content_token);
     (st.uid, st.revision, sel, objects).hash(&mut hasher);
     let key = hasher.finish();
     let id = egui::Id::unique("properties-describe");

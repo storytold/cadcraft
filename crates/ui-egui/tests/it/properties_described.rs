@@ -204,8 +204,8 @@ fn a_viewport_scale_is_typed_as_a_ratio() {
 fn a_viewport_scale_follows_a_zoom_inside_the_viewport() {
     let mut h = palettes(viewport);
     field(&h, "1:50");
-    // Into the viewport, a wheel step in, and back out: no command ran, so the drawing's
-    // revision is the one the row was read at.
+    // Into the viewport, a wheel step in, and back out: no command that edits the drawing ran,
+    // so its revision is the one the row was read at.
     let vp = h.state().session.selection()[0].hex();
     h.state_mut().run("mspace", json!({ "handle": vp })).unwrap();
     let about = h.state().session.state().unwrap().active_viewport().unwrap().1.view_center;

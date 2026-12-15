@@ -9,7 +9,7 @@ use crate::CadApp;
 use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 
-/// Rows the engine describes (text, mtext, dimensions).
+/// Rows the engine describes (text, mtext, dimensions, layout viewports).
 mod described;
 #[cfg(test)]
 mod layer_menu_tests;
