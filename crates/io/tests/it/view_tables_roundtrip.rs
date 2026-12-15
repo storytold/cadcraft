@@ -226,6 +226,37 @@ fn an_unnamed_block_is_kept_under_the_generated_name() {
     assert_eq!(b.xref_path.as_deref(), Some("ref.dxf"), "its xref path resolves under the generated name");
 }
 
+/// A blank INSERT inside the sole unnamed block itself stays blank: remapping it
+/// would make the block reference itself. A blank INSERT in model space still
+/// resolves to that block.
+#[test]
+fn a_blank_insert_inside_the_unnamed_block_itself_stays_blank() {
+    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+0\nSECTION\n2\nTABLES\n\
+0\nBLOCK_RECORD\n5\n5EED\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\n\n340\n0\n\
+0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n\
+0\nBLOCK\n5\n5F01\n330\n5EED\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n\n70\n0\n10\n0\n20\n0\n30\n0\n3\n\n1\n\n\
+0\nINSERT\n5\n5F02\n330\n5EED\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockReference\n66\n0\n2\n\n10\n0\n20\n0\n30\n0\n\
+0\nENDBLK\n5\n5F03\n330\n5EED\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n\
+0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nINSERT\n5\n5F10\n330\n0\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockReference\n66\n0\n2\n\n10\n0\n20\n0\n30\n0\n\
+0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    let model_ins = d.model.iter().find_map(|e| match &e.kind {
+        EntityKind::Insert(i) => Some(i),
+        _ => None,
+    }).expect("the model INSERT");
+    assert_eq!(model_ins.block, "$TD_AUDIT_GENERATED_(5EED)", "top-level blank reference resolves");
+    let inner = d.block("$TD_AUDIT_GENERATED_(5EED)").expect("the unnamed block");
+    let inner_ins = inner.entities.iter().find_map(|e| match &e.kind {
+        EntityKind::Insert(i) => Some(i),
+        _ => None,
+    }).expect("the inner INSERT");
+    assert_eq!(inner_ins.block, "", "self-reference stays blank (no cycle created)");
+}
+
 /// A layout whose record was unnamed (kept under the generated name) still owns its
 /// block: the entities land in the layout on reopen, not in a user block of the same
 /// generated name (which the writer would then emit twice).

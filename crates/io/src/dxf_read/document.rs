@@ -528,18 +528,48 @@ pub(super) fn remap_blank_inserts(
     generated.dedup();
     let [target] = generated.as_slice() else { return };
     let target = target.clone();
-    let fix = |ents: &mut [(Option<String>, bool, Entity)]| {
+    let target_up = target.to_ascii_uppercase();
+    // Reference graph among block definitions (upper-case names), with blank
+    // references counted as edges to the target: remapping a blank INSERT
+    // inside a block the target can already reach would close a cycle
+    // (the block rendering itself, forever), so those stay blank.
+    let mut edges: HashMap<String, Vec<String>> = HashMap::new();
+    for (name, _, _, ents, _, _) in blocks.iter() {
+        let from = name.to_ascii_uppercase();
+        for (_, _, e) in ents {
+            if let EntityKind::Insert(i) = &e.kind {
+                let to = if i.block.is_empty() { target_up.clone() } else { i.block.to_ascii_uppercase() };
+                edges.entry(from.clone()).or_default().push(to);
+            }
+        }
+    }
+    let reaches = |from: &str, to: &str| {
+        let mut seen: HashSet<&str> = HashSet::new();
+        let mut stack = vec![from];
+        while let Some(n) = stack.pop() {
+            if n == to {
+                return true;
+            }
+            if seen.insert(n) {
+                stack.extend(edges.get(n).into_iter().flatten().map(String::as_str));
+            }
+        }
+        false
+    };
+    let fix = |ents: &mut [(Option<String>, bool, Entity)], container: Option<&str>| {
         for (_, _, e) in ents {
             if let EntityKind::Insert(i) = &mut e.kind
                 && i.block.is_empty()
+                && !container.is_some_and(|c| reaches(&target_up, c))
             {
                 i.block = target.clone();
             }
         }
     };
-    fix(entities);
+    fix(entities, None);
     for b in blocks.iter_mut() {
-        fix(&mut b.3);
+        let container = b.0.to_ascii_uppercase();
+        fix(&mut b.3, Some(&container));
     }
 }
 
@@ -602,10 +632,10 @@ pub(super) fn dropped_paper_views(rx: &Rx, paper_block_for: &HashMap<String, Str
             Some(b) if b.starts_with("*PAPER_SPACE") || paper_block_for.contains_key(b) => {
                 Some(paper_block_for.get(b).cloned().unwrap_or_else(|| first_layout.to_string()))
             }
-            Some(_) => owner
-                .as_ref()
-                .and_then(|o| rx.brs.get(&o.trim().to_ascii_uppercase()))
-                .and_then(|n| paper_block_for.get(&n.to_ascii_uppercase()).cloned()),
+            // An ordinary block keeps its viewports (place_blocks does not route
+            // it to a layout), whatever the viewport's owner names: no sheet
+            // attribution, so the layout's viewport IDs still normalize.
+            Some(_) => None,
             None => paper_layout(owner.clone(), *paper, rx, paper_block_for, first_layout),
             }
         })
