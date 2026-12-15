@@ -231,7 +231,7 @@ fn preview_texture(ctx: &egui::Context, png: &[u8]) -> Result<TextureHandle, Str
 #[derive(Clone)]
 struct PublishState {
     doc_uid: u64,
-    selected: std::collections::BTreeSet<String>,
+    excluded: std::collections::BTreeSet<String>,
     single_pdf: bool,
 }
 
@@ -254,67 +254,66 @@ pub fn publish_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         .unwrap_or_else(|| "Drawing".into());
 
     let mut sheets: Vec<PublishSheet> = Vec::new();
-    if let Ok(st) = app.session.state()
-        && !st.doc.model.is_empty()
-    {
-        sheets.push(PublishSheet { name: "Model".into(), paper: "Extents".into(), ctb: "None".into() });
-    }
-    if let Ok(info) = app.session.execute("layout.list", &json!({}))
-        && let Some(arr) = info.as_array().or_else(|| info["layouts"].as_array())
-    {
-        let mut items: Vec<(i32, PublishSheet)> = arr
-            .iter()
-            .filter_map(|v| {
-                let name = v["name"].as_str()?.to_string();
-                let order = v["tabOrder"].as_i64().unwrap_or(0) as i32;
-                let page = &v["page"];
-                let paper_name = page["paper"].as_str().unwrap_or("Default");
-                let orient = if page["landscape"].as_bool() == Some(true) { "Landscape" } else { "Portrait" };
-                let ctb = page["plotStyleTable"].as_str().filter(|s| !s.is_empty()).unwrap_or("None").to_string();
-                Some((order, PublishSheet { name, paper: format!("{paper_name} · {orient}"), ctb }))
-            })
-            .collect();
-        items.sort_by_key(|(order, _)| *order);
-        sheets.extend(items.into_iter().map(|(_, s)| s));
+    if let Ok(st) = app.session.state() {
+        if !st.doc.model.is_empty() {
+            let ctb = st
+                .doc
+                .model_page
+                .as_ref()
+                .filter(|p| !cadcraft_doc::no_plot_style_table(&p.plot_style_table))
+                .map(|p| p.plot_style_table.clone())
+                .unwrap_or_else(|| crate::tl!("None").into());
+            sheets.push(PublishSheet { name: "Model".into(), paper: crate::tl!("Extents").into(), ctb });
+        }
+        let mut layouts: Vec<&cadcraft_doc::Layout> = st.doc.layouts.iter().collect();
+        layouts.sort_by_key(|l| l.tab_order);
+        for l in layouts {
+            let paper_name = if l.page.paper.trim().is_empty() { crate::tl!("Default") } else { l.page.paper.as_str() };
+            let orient = if l.page.landscape { crate::tl!("Landscape") } else { crate::tl!("Portrait") };
+            let ctb =
+                if cadcraft_doc::no_plot_style_table(&l.page.plot_style_table) { crate::tl!("None").into() } else { l.page.plot_style_table.clone() };
+            sheets.push(PublishSheet { name: l.name.clone(), paper: format!("{paper_name} · {orient}"), ctb });
+        }
     }
 
     let id = egui::Id::unique("cc_publish_state");
     let mut state = ctx.data(|d| d.get_temp::<PublishState>(id)).filter(|s| s.doc_uid == doc_uid).unwrap_or_else(|| PublishState {
         doc_uid,
-        selected: sheets.iter().map(|s| s.name.clone()).collect(),
+        excluded: std::collections::BTreeSet::new(),
         single_pdf: true,
     });
     let valid: std::collections::HashSet<&str> = sheets.iter().map(|s| s.name.as_str()).collect();
-    state.selected.retain(|name| valid.contains(name.as_str()));
+    state.excluded.retain(|name| valid.contains(name.as_str()));
+    let selected_count = sheets.iter().filter(|s| !state.excluded.contains(&s.name)).count();
 
     let mut do_publish: Option<(Vec<String>, bool)> = None;
     let mut keep_open = *open;
-    egui::Window::new("Batch Publish").open(&mut keep_open).collapsible(false).resizable(true).default_width(520.0).show(ctx, |ui| {
+    egui::Window::new(crate::tl!("Batch Publish")).open(&mut keep_open).collapsible(false).resizable(true).default_width(520.0).show(ctx, |ui| {
         ui.horizontal(|ui| {
-            if ui.button("Select All").clicked() {
-                state.selected = sheets.iter().map(|s| s.name.clone()).collect();
+            if ui.button(crate::tl!("Select All")).clicked() {
+                state.excluded.clear();
             }
-            if ui.button("Clear All").clicked() {
-                state.selected.clear();
+            if ui.button(crate::tl!("Clear All")).clicked() {
+                state.excluded = sheets.iter().map(|s| s.name.clone()).collect();
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(format!("{}/{} selected", state.selected.len(), sheets.len()));
+                ui.label(crate::tf!("{selected}/{total} selected", selected = selected_count, total = sheets.len()));
             });
         });
         ui.separator();
         egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
             egui::Grid::new("publish_sheets_grid").num_columns(3).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
-                ui.strong("Layout");
-                ui.strong("Page Setup");
-                ui.strong("Plot Style");
+                ui.strong(crate::tl!("Layout"));
+                ui.strong(crate::tl!("Page Setup"));
+                ui.strong(crate::tl!("Plot Style"));
                 ui.end_row();
                 for s in &sheets {
-                    let mut checked = state.selected.contains(&s.name);
+                    let mut checked = !state.excluded.contains(&s.name);
                     if ui.checkbox(&mut checked, &s.name).changed() {
                         if checked {
-                            state.selected.insert(s.name.clone());
+                            state.excluded.remove(&s.name);
                         } else {
-                            state.selected.remove(&s.name);
+                            state.excluded.insert(s.name.clone());
                         }
                     }
                     ui.label(&s.paper);
@@ -324,15 +323,15 @@ pub fn publish_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             });
         });
         ui.separator();
-        ui.checkbox(&mut state.single_pdf, "Publish to single multi-page PDF");
+        ui.checkbox(&mut state.single_pdf, crate::tl!("Publish to single multi-page PDF"));
         ui.add_space(6.0);
         ui.horizontal(|ui| {
-            let can_publish = !state.selected.is_empty();
-            if ui.add_enabled(can_publish, egui::Button::new("Publish...")).clicked() {
-                let chosen: Vec<String> = sheets.iter().filter(|s| state.selected.contains(&s.name)).map(|s| s.name.clone()).collect();
+            let can_publish = selected_count > 0;
+            if ui.add_enabled(can_publish, egui::Button::new(crate::tl!("Publish..."))).clicked() {
+                let chosen: Vec<String> = sheets.iter().filter(|s| !state.excluded.contains(&s.name)).map(|s| s.name.clone()).collect();
                 do_publish = Some((chosen, state.single_pdf));
             }
-            if ui.button("Cancel").clicked() {
+            if ui.button(crate::tl!("Cancel")).clicked() {
                 *open = false;
             }
         });
@@ -345,9 +344,9 @@ pub fn publish_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         *open = false;
         let res = app
             .pick_then(Pick::Save(format!("{stem}.pdf")), move |app, path| {
-                app.run("publish", json!({ "path": path, "layouts": chosen, "single_pdf": single_pdf }))
+                app.run("publish", json!({ "path": path, "layouts": chosen, "singlePdf": single_pdf }))
             })
-            .unwrap_or_else(|| no_picker(app, "PUBLISH", r#"publish {"path": "sheets.pdf", "single_pdf": true}"#));
+            .unwrap_or_else(|| no_picker(app, "PUBLISH", r#"publish {"path": "sheets.pdf", "singlePdf": true}"#));
         if let Err(err) = res {
             app.status = Some((err, crate::now_ms()));
         }
@@ -661,7 +660,19 @@ mod tests {
         });
         out.textures_delta.clear();
         let id = egui::Id::unique("cc_publish_state");
-        let selected = ctx.data(|d| d.get_temp::<crate::exchange::PublishState>(id)).expect("publish state stored").selected;
-        assert!(selected.contains("Layout1") && selected.contains("Layout2"), "expected Paper Space layouts in PublishState, got {selected:?}");
+        let mut state = ctx.data(|d| d.get_temp::<crate::exchange::PublishState>(id)).expect("publish state stored");
+        assert!(state.excluded.is_empty(), "all layouts selected by default, excluded: {:?}", state.excluded);
+
+        state.excluded.insert("Layout1".into());
+        ctx.data_mut(|d| d.insert_temp(id, state));
+        app.run("layout.new", json!({ "name": "Layout3" })).unwrap();
+
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::exchange::publish_dialog(&mut app, ui.ctx(), &mut open);
+        });
+        out2.textures_delta.clear();
+        let state2 = ctx.data(|d| d.get_temp::<crate::exchange::PublishState>(id)).expect("publish state stored");
+        assert!(state2.excluded.contains("Layout1"), "excluded layout stays excluded");
+        assert!(!state2.excluded.contains("Layout3"), "newly added layout is checked by default");
     }
 }

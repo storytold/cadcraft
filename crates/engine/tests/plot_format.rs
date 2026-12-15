@@ -72,13 +72,15 @@ fn a_device_that_disagrees_with_the_extension_is_refused() {
 fn publish_single_pdf_respects_each_layout_page_setup_and_subset() {
     let mut s = session();
     s.execute("layout.new", &json!({"name": "Layout3"})).unwrap();
-    s.execute("pagesetup", &json!({ "layout": "Layout1", "paper": "A3", "landscape": true, "fit": true })).unwrap();
-    s.execute("pagesetup", &json!({ "layout": "Layout2", "paper": "A4", "landscape": false, "fit": false, "scale": 0.5 })).unwrap();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "paper": "A3", "landscape": true, "scaleToFit": true })).unwrap();
+    s.execute("pagesetup", &json!({ "layout": "Layout2", "paper": "A4", "landscape": false, "scaleToFit": false, "scale": 0.5 })).unwrap();
+    assert!(s.doc().unwrap().layout("Layout1").unwrap().page.scale_to_fit);
+    assert!(!s.doc().unwrap().layout("Layout2").unwrap().page.scale_to_fit);
 
     let dir = std::env::temp_dir().join(format!("cadcraft-publish-single-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let out = dir.join("subset.pdf");
-    let r = s.execute("publish", &json!({ "path": out.to_string_lossy(), "layouts": ["Layout1", "Layout2"], "single_pdf": true })).unwrap();
+    let r = s.execute("publish", &json!({ "path": out.to_string_lossy(), "layouts": ["Layout1", "Layout2"], "singlePdf": true })).unwrap();
     assert_eq!(r["pages"].as_u64(), Some(2));
     let raw = String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned();
     let boxes: Vec<(f64, f64)> = raw
