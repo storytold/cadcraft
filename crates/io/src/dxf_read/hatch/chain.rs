@@ -182,6 +182,7 @@ fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], che
     let mut intern = |p: Vec2| -> Option<usize> {
         let cell = frame.cell(p)?;
         let mut matched: Option<usize> = None;
+        let mut exact_match = false;
         for dx in -1..=1 {
             for dy in -1..=1 {
                 if let Some(reps) = cells.get(&(cell.0 + dx, cell.1 + dy)) {
@@ -191,6 +192,9 @@ fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], che
                         }
                         checks -= 1;
                         if rep_pos[rep].near(p, frame.tol) {
+                            if rep_pos[rep] == p {
+                                exact_match = true;
+                            }
                             match matched {
                                 None => matched = Some(rep),
                                 Some(m) => uf_union(&mut uf, m, rep),
@@ -200,16 +204,20 @@ fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], che
                 }
             }
         }
-        Some(match matched {
-            Some(m) => m,
-            None => {
-                let v = uf.len();
-                uf.push(v);
-                rep_pos.push(p);
-                cells.entry(cell).or_default().push(v);
-                v
-            }
-        })
+        // Why: index every distinct matched endpoint position (unioned with its cluster) so
+        // transitive tolerance chains A ~ B ~ C stay in one cluster regardless of insertion
+        // order, while skipping bitwise-identical duplicates to keep high-degree vertices O(1).
+        if let Some(m) = matched
+            && exact_match
+        {
+            return Some(m);
+        }
+        let v = uf.len();
+        let parent = matched.map_or(v, |m| uf_find(&mut uf, m));
+        uf.push(parent);
+        rep_pos.push(p);
+        cells.entry(cell).or_default().push(v);
+        Some(v)
     };
 
     let mut raw_verts: Vec<Option<(usize, usize)>> = Vec::with_capacity(edges.len());

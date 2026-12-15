@@ -445,3 +445,71 @@ fn run_on_lasso_with_multi_segment_spur_is_peeled_cleanly() {
     assert!(filled(&loops, Vec2::new(50.0, 25.0)));
     assert!(!filled(&loops, Vec2::new(50.0, -10.0)));
 }
+
+#[test]
+fn transitive_tolerance_chain_preserves_attached_cycle() {
+    // 1000-wide extent => tol = 1e-3. A ~ B (6e-4 <= tol) and B ~ C (6e-4 <= tol),
+    // while A ~ C is 1.2e-3 > tol. All 7 edges (4-edge rectangle + 3-edge triangle)
+    // must survive 2-core peeling regardless of edge order.
+    let a = [0.0, 0.0];
+    let b = [0.0, 6e-4];
+    let c = [0.0, 1.2e-3];
+
+    let runs_on_edges = vec![
+        line(a, [1000.0, 0.0]),
+        line([1000.0, 0.0], [1000.0, 100.0]),
+        line([1000.0, 100.0], [0.0, 100.0]),
+        line([0.0, 100.0], b),
+        line(b, [200.0, -100.0]),
+        line([200.0, -100.0], [400.0, -100.0]),
+        line([400.0, -100.0], c),
+    ];
+
+    let shuffled_abc = vec![
+        line(a, [1000.0, 0.0]),
+        line([1000.0, 0.0], [1000.0, 100.0]),
+        line([1000.0, 100.0], [0.0, 100.0]),
+        line([0.0, 100.0], b),
+        line([400.0, -100.0], c),
+        line([200.0, -100.0], [400.0, -100.0]),
+        line(b, [200.0, -100.0]),
+    ];
+
+    // C is indexed before B, then B bridges A and C via uf_union.
+    let bridging_acb = vec![
+        line(a, [1000.0, 0.0]),
+        line([1000.0, 0.0], [1000.0, 100.0]),
+        line([1000.0, 100.0], [0.0, 100.0]),
+        line([400.0, -100.0], c),
+        line([200.0, -100.0], [400.0, -100.0]),
+        line([0.0, 100.0], b),
+        line(b, [200.0, -100.0]),
+    ];
+
+    for edges in [runs_on_edges, shuffled_abc, bridging_acb] {
+        let loops = read_loops(&[edges]);
+        assert_eq!(loops.len(), 1);
+        assert!(loops[0].vertices.len() >= 7);
+        assert!(filled(&loops, Vec2::new(500.0, 50.0)));
+        assert!(filled(&loops, Vec2::new(250.0, -80.0)));
+        assert!(!filled(&loops, Vec2::new(500.0, 120.0)));
+    }
+
+    // Same transitive chain with an attached T-junction spur: spur is peeled, both cycles remain.
+    let with_spur = vec![
+        line(a, [1000.0, 0.0]),
+        line([1000.0, 0.0], [1000.0, 100.0]),
+        line([1000.0, 100.0], [500.0, 100.0]),
+        line([500.0, 100.0], [500.0, 140.0]),
+        line([500.0, 100.0], [0.0, 100.0]),
+        line([0.0, 100.0], b),
+        line(b, [200.0, -100.0]),
+        line([200.0, -100.0], [400.0, -100.0]),
+        line([400.0, -100.0], c),
+    ];
+    let loops = read_loops(&[with_spur]);
+    assert_eq!(loops.len(), 1);
+    assert!(loops[0].vertices.iter().all(|v| v.p.y <= 100.0));
+    assert!(filled(&loops, Vec2::new(500.0, 50.0)));
+    assert!(filled(&loops, Vec2::new(250.0, -80.0)));
+}
