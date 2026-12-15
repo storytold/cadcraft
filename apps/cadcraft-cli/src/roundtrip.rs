@@ -35,12 +35,27 @@ pub(crate) enum RoundtripError {
 
 /// `p` made absolute, as the file system reads it: the longest part that exists is resolved first
 /// (links, `..` after a link, case, short names, the `\\?\` prefix), and what is left, which does
-/// not exist yet, is appended, where a `..` only cancels a name that is not there.
+/// not exist yet, is appended, where a `..` only cancels a name that is not there. Once such a
+/// name is cancelled, what follows it is read again (`missing/../link/x` is `x` in what `link`
+/// points to), until the path no longer changes.
 fn resolved(p: &std::path::Path) -> std::path::PathBuf {
-    use std::path::Component;
     // `absolute` is the system's own reading of the text (Windows cuts `..` and trailing dots out
     // of it, which is what the file system will do to the path it creates); on Unix it keeps `..`.
-    let abs = std::path::absolute(p).unwrap_or_else(|_| std::env::current_dir().map_or_else(|_| p.to_path_buf(), |cwd| cwd.join(p)));
+    let mut cur = std::path::absolute(p).unwrap_or_else(|_| std::env::current_dir().map_or_else(|_| p.to_path_buf(), |cwd| cwd.join(p)));
+    // A pass that finds no `..` left gives back what it was given, so this settles; the count is a bound.
+    for _ in 0..cur.components().count() + 2 {
+        let next = resolved_once(&cur);
+        if next == cur {
+            break;
+        }
+        cur = next;
+    }
+    cur
+}
+
+/// One reading of `abs`: its longest existing part resolved, the rest appended.
+fn resolved_once(abs: &std::path::Path) -> std::path::PathBuf {
+    use std::path::Component;
     let parts: Vec<Component> = abs.components().collect();
     for n in (1..=parts.len()).rev() {
         let head: std::path::PathBuf = parts[..n].iter().collect();
@@ -57,7 +72,7 @@ fn resolved(p: &std::path::Path) -> std::path::PathBuf {
             });
         }
     }
-    abs
+    abs.to_path_buf()
 }
 
 /// Whether `path` is `dir` or in it; names differing only in case are the same on Windows and macOS.

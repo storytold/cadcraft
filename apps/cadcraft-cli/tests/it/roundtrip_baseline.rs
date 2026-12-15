@@ -196,6 +196,27 @@ fn a_baseline_reached_through_a_link_and_dot_dot_is_still_inside_the_report_fold
     assert!(exists(&s.path("real/base.json")));
 }
 
+/// A name that is not there, cancelled by `..`, does not hide the link after it: `--out
+/// missing/../link/report` writes into what `link` points to, where the baseline is.
+#[cfg(unix)]
+#[test]
+fn a_link_met_after_a_missing_name_is_cancelled_is_still_resolved() {
+    let s = Scratch::new("missing_link");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::fs::create_dir_all(s.path("real/report")).expect("create");
+    std::os::unix::fs::symlink(s.path("real"), s.path("link")).expect("link");
+    let baseline = s.path("real/report/report.json");
+    std::fs::write(&baseline, "keep").expect("write");
+    let dir = s.path("corpus");
+    let out = s.path("missing/../link/report");
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &baseline]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
+    assert_eq!(std::fs::read_to_string(&baseline).expect("read"), "keep", "the baseline was overwritten");
+    assert!(!Path::new(&s.path("missing")).exists(), "a folder was created before the refusal");
+    assert!(!exists(&s.path("real/report/report.md")), "a report was written before the refusal");
+}
+
 /// A junction (a link that needs no privilege on Windows) in front of the report folder is
 /// resolved too.
 #[cfg(windows)]
@@ -214,4 +235,27 @@ fn a_baseline_reached_through_a_junction_is_still_inside_the_report_folder() {
     let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base, "--update-baseline"]);
     assert_eq!(r.code, 1, "{}", r.stdout);
     assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
+}
+
+/// The same spelling as the Unix test of a link after a cancelled missing name. Windows cuts the
+/// `..` out of the text first, so this is a guard, not a test of the loop in `resolved`.
+#[cfg(windows)]
+#[test]
+fn a_junction_met_after_a_missing_name_is_cancelled_is_still_resolved() {
+    let s = Scratch::new("missing_junction");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::fs::create_dir_all(s.path("real/report")).expect("create");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J", &s.path("link").replace('/', "\\"), &s.path("real").replace('/', "\\")])
+        .output()
+        .expect("run mklink");
+    assert!(made.status.success(), "{}{}", String::from_utf8_lossy(&made.stdout), String::from_utf8_lossy(&made.stderr));
+    let baseline = s.path("real/report/report.json");
+    std::fs::write(&baseline, "keep").expect("write");
+    let dir = s.path("corpus");
+    let out = s.path("missing/../link/report");
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &baseline]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
+    assert_eq!(std::fs::read_to_string(&baseline).expect("read"), "keep");
 }

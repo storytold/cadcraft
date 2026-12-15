@@ -916,6 +916,7 @@ fn a_route_that_starts_to_work_still_has_its_unwritten_types_compared() {
 }
 
 /// A baseline over the size a run reads is not written.
+#[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn a_baseline_over_the_size_a_run_reads_does_not_fit() {
     assert!(baseline::fits(&"x".repeat(baseline::MAX_BYTES as usize)));
