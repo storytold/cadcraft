@@ -165,6 +165,19 @@ fn huge_circle_secants_remain_finite() {
 }
 
 #[test]
+fn spline_tessellation_preserves_adjacent_knot_spans_without_duplicate_samples() {
+    let a = 0.5_f64;
+    let b = f64::from_bits(a.to_bits() + 1);
+    let control = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(2.0, 1.0)];
+    let spline = Spline { degree: 1, knots: vec![0.0, 0.0, a, b, 1.0, 1.0], control: control.clone(), ..Spline::default() };
+    let points = spline.tessellate(0.1);
+    assert!(points.windows(2).all(|pair| pair[0] != pair[1]), "duplicate samples: {points:?}");
+    for boundary in control {
+        assert!(points.contains(&boundary), "missing span boundary {boundary:?}: {points:?}");
+    }
+}
+
+#[test]
 fn spline_interpolates_fit_points() {
     let fit = [Vec2::new(0.0, 0.0), Vec2::new(1.0, 2.0), Vec2::new(3.0, 1.0), Vec2::new(4.0, 4.0), Vec2::new(6.0, 0.0)];
     let s = Spline::from_fit_points(&fit);

@@ -22,12 +22,15 @@ pub(crate) struct Styler {
     /// Per style: `None` keeps the object's linetype; `Some(None)` draws continuous;
     /// `Some(Some(lt))` uses `lt`.
     linetypes: Vec<Option<Option<Linetype>>>,
+    /// Whether some style can make an object draw past its box: line ends or joins, or a
+    /// linetype with text or shapes in place of the object's (see [`Styler::may_draw_past_box`]).
+    may_draw_past_box: bool,
 }
 
 impl Styler {
     pub(crate) fn new(d: &Drawing, table: std::sync::Arc<PlotStyleTable>) -> Styler {
         let mut library: Option<Vec<Linetype>> = None;
-        let linetypes = table
+        let linetypes: Vec<Option<Option<Linetype>>> = table
             .styles
             .iter()
             .map(|s| {
@@ -42,7 +45,15 @@ impl Styler {
                 Some((!found.pattern.is_empty()).then_some(found))
             })
             .collect();
-        Styler { table, linetypes }
+        let may_draw_past_box =
+            table.styles.iter().any(|s| Pen::of(s).shapes_lines()) || linetypes.iter().any(|l| matches!(l, Some(Some(lt)) if crate::decorated(lt)));
+        Styler { table, linetypes, may_draw_past_box }
+    }
+
+    /// Whether some style can make an object draw past its geometric box: line ends or joins
+    /// (a wide line's outline), or a linetype with text or shapes in place of the object's.
+    pub(crate) fn may_draw_past_box(&self) -> bool {
+        self.may_draw_past_box
     }
 
     /// Whether styles are picked by name.

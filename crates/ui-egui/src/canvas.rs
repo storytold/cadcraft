@@ -28,8 +28,10 @@ mod widgets;
 use area_fill::{AreaPreviewCache, area_preview_fill};
 use cursor::{draw_crosshair, draw_snap_marker, draw_tracking, effective_point, override_cursor};
 use cycle::{CycleList, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
+use draw::{
+    CLIP_MARGIN, dashed_path, dashed_polygon, dashed_rect, draw_drag_gpu, draw_highlight_gpu, draw_list_gpu, list_mesh_key, selection_area_fill,
+};
 pub(crate) use draw::{Look, draw_highlight, draw_list};
-use draw::{dashed_polygon, dashed_rect, draw_drag_gpu, draw_highlight_gpu, draw_list_gpu, list_mesh_key, selection_area_fill};
 use dyn_boxes::dynamic_input;
 pub(crate) use dyn_boxes::length_units;
 use grid::draw_grid;
@@ -181,6 +183,9 @@ pub struct CanvasState {
     pub(crate) dyn_hot: Option<(Handle, i32, cadcraft_engine::doc::dynblock::GripPart)>,
     pub(crate) dyn_menu: Option<(Handle, cadcraft_engine::doc::dynblock::DynGrip)>,
     pub(crate) dyn_menu_fresh: bool,
+    /// This pass's Esc closed the selection cycling list or a list grip's choices. Both close
+    /// before the command line reads the key, so it can't see them open (#3830).
+    pub(crate) esc_used: bool,
     /// Zoom to extents once the canvas size is known (after opening a drawing).
     pub zoom_pending: bool,
     pub build_ms: f64,
@@ -229,6 +234,12 @@ impl CanvasState {
     /// times they have been built.
     pub fn viewport_content(&self) -> Option<(Bounds2, u64)> {
         self.vp.key.and(self.vp.paper_bounds()).map(|b| (b, self.vp.builds))
+    }
+
+    /// Open the selection cycling list over `items` at `at`, as a click over them does.
+    #[cfg(test)]
+    pub(crate) fn open_cycle_list(&mut self, at: Pos2, items: Vec<(Handle, String, String)>) {
+        self.cycle = Some(CycleList::new(at, items));
     }
 
     /// The rows of the open selection cycling list (screen rectangle, object), top to bottom.
@@ -677,6 +688,76 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
     // frame kept a vsync swapchain's queue full (every frame waited behind queued ones) and would
     // spin the CPU with the low-latency present mode (`gpu::surface_config`).
 }
+/// The part of the unit circle ([`unit_circle`]) in view, as screen points.
+struct UnitArc {
+    /// A closed ring (the last point is the first) or an arc, within half a point of the circle.
+    pts: Vec<Pos2>,
+    /// How far into a dash pattern `pts[0]` lies: the arc length from the circle's angle 0, so the
+    /// dashes stay where they are on the circle as the view pans (at one zoom and twist).
+    along: f64,
+}
+
+/// The part of the circle of radius `r` about `base` that a scale factor prompt marks a factor of 1
+/// with: all of it when the view reaches its centre, otherwise only the arc the view can show, so
+/// the circle stays drawn however far in the view is zoomed. `None` when it is too small to see, or
+/// misses the view.
+fn unit_circle(xf: &Xf, base: Vec2, r: f64) -> Option<UnitArc> {
+    use std::f64::consts::{PI, TAU};
+    let radius = r * xf.scale;
+    if !radius.is_finite() || radius < UNIT_CIRCLE_MIN_PX {
+        return None;
+    }
+    // The circle's centre in points from the view's centre, y up, in f64: the centre itself may be
+    // millions of points out, where an f32 screen position loses the arc.
+    let o = xf.turn(base - xf.center) * xf.scale;
+    if !o.x.is_finite() || !o.y.is_finite() {
+        return None;
+    }
+    let margin = f64::from(CLIP_MARGIN);
+    let half = Vec2::new(f64::from(xf.rect.width()) / 2.0 + margin, f64::from(xf.rect.height()) / 2.0 + margin);
+    let near = Vec2::new((o.x.abs() - half.x).max(0.0), (o.y.abs() - half.y).max(0.0)).len();
+    let far = Vec2::new(o.x.abs() + half.x, o.y.abs() + half.y).len();
+    if radius < near || radius > far {
+        return None;
+    }
+    let (start, span, closed) = if near == 0.0 {
+        (0.0, TAU, true)
+    } else {
+        // The view lies in a range of directions from the centre, around the one toward its middle.
+        let mid = (-o.y).atan2(-o.x);
+        let (mut lo, mut hi) = (0.0_f64, 0.0_f64);
+        for (sx, sy) in [(-1.0, -1.0), (-1.0, 1.0), (1.0, -1.0), (1.0, 1.0)] {
+            let a = (sy * half.y - o.y).atan2(sx * half.x - o.x) - mid;
+            let a = (a + PI).rem_euclid(TAU) - PI;
+            lo = lo.min(a);
+            hi = hi.max(a);
+        }
+        (mid + lo, hi - lo, false)
+    };
+    // Enough chords that each stays within half a point of the circle: an angle of 2 / sqrt(radius)
+    // each, pi * sqrt(radius) for the whole circle.
+    let n = (span * radius.sqrt() / 2.0).ceil().clamp(if closed { 64.0 } else { 8.0 }, 4096.0) as u32;
+    let c = xf.rect.center();
+    let pts = (0..=n)
+        .map(|i| {
+            let a = start + span * f64::from(i) / f64::from(n);
+            pos2(c.x + (o.x + radius * a.cos()) as f32, c.y - (o.y + radius * a.sin()) as f32)
+        })
+        .collect();
+    // Wrapped into one turn, so the pattern's seam stays at angle 0 wherever the view lies.
+    Some(UnitArc { pts, along: radius * start.rem_euclid(TAU) })
+}
+
+/// The dashed unit circle ([`unit_circle`]) as shapes, its dashes running on unbroken round the
+/// whole of it.
+fn unit_circle_shapes(xf: &Xf, clip: Rect, base: Vec2, r: f64, stroke: Stroke) -> Vec<Shape> {
+    unit_circle(xf, base, r).map_or_else(Vec::new, |arc| dashed_path(clip, &arc.pts, arc.along, stroke, 5.0, 3.0))
+}
+
+/// The unit circle is drawn from this radius on screen (points); a larger one is drawn as far as
+/// the view shows it.
+const UNIT_CIRCLE_MIN_PX: f64 = 2.0;
+
 struct DoubleClickContext<'a> {
     inside: bool,
     double: bool,
@@ -747,7 +828,9 @@ fn update_canvas_cursor(
     hover: Option<Pos2>,
 ) -> (Option<Vec2>, Option<crate::dyninput::Frame>) {
     let raw_world = hover.filter(|_| inside).map(|p| xf.to_world(p));
-    let dyn_frame = crate::cmdline::dyn_frame(app);
+    // A point typed into the Dynamic Input boxes holds the cursor, and a click uses it up; at a
+    // scale factor prompt too, which shows one box but reads a typed point the same way.
+    let dyn_frame = crate::cmdline::entry_frame(app);
     track_cursor(app, raw_world, xf, ui.ctx(), dyn_frame);
 
     (raw_world, dyn_frame)
@@ -780,10 +863,12 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         app.canvas.hover = None;
         app.canvas.hover_at = None;
     }
-    // The open selection cycling list highlights the object of the row under the pointer.
-    if app.canvas.cycle.is_some() && crate::framework::escape_pressed(ui.ctx()) {
+    // An Esc while a shortcut is being recorded is the recorder's.
+    if app.canvas.cycle.is_some() && !crate::keys::recording(ui.ctx()) && crate::framework::escape_pressed(ui.ctx()) {
         app.canvas.cycle = None;
+        app.canvas.esc_used = true;
     }
+    // The open selection cycling list highlights the object of the row under the pointer.
     if let Some(c) = &app.canvas.cycle {
         app.canvas.hover = hover_pos.and_then(|hp| c.row_at(hp));
         app.canvas.hover_at = None;
@@ -1214,7 +1299,9 @@ fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
 fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egui::Modifiers) -> bool {
     let had_window = app.session.pending_window.is_some();
     let raw = xf.to_world(pos);
-    let dyn_frame = crate::cmdline::dyn_frame(app);
+    // A point typed into the Dynamic Input boxes holds the cursor, and a click uses it up; at a
+    // scale factor prompt too, which shows one box but reads a typed point the same way.
+    let dyn_frame = crate::cmdline::entry_frame(app);
     track_cursor(app, Some(raw), xf, ctx, dyn_frame);
     let Some(p) = app.canvas.cursor else { return false };
     if app.session.prompting() {
@@ -1399,6 +1486,13 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             let list = rebuilt_preview(&st.doc, ents.iter(), scale);
             draw_list(painter, &xf, &list, bg, false);
         }
+    }
+    // After the reLative option of SCALE, grip SCALE or MOCORO's Scale, the factor prompt marks the
+    // distance from the base point that gives a factor of 1.
+    if let Some(p) = app.session.current_prompt()
+        && let (Some(base), Some(r)) = (p.base, p.factor_unit)
+    {
+        painter.extend(unit_circle_shapes(&xf, painter.clip_rect(), base, r, Stroke::new(1.0, t.text_faint)));
     }
     // Pending selection window: an implied one, or a typed W, C or BOX after its first corner.
     // Each is drawn to the point its closing click selects with: an implied window to the pointer

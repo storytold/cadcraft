@@ -400,7 +400,7 @@ fn boundary_changes(s: &Session, p: &Value, hs: &[Handle]) -> Result<(Vec<HatchL
         }
         let count = hs
             .first()
-            .and_then(|h| s.doc().ok()?.entity(*h))
+            .and_then(|h| s.try_doc()?.entity(*h))
             .and_then(|e| match &e.kind {
                 EntityKind::Hatch(h) => Some(h.loops.len()),
                 _ => None,
@@ -484,7 +484,7 @@ pub(super) fn run_hatchedit(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Like the prompt: a pattern must be one CADCraft defines, SOLID, or the hatches' own (a
     // pattern read from a file keeps its definition).
-    let local = str_param(p, "pattern").and_then(|n| super::drawing_lines(s.doc().ok()?, n.trim()));
+    let local = str_param(p, "pattern").and_then(|n| super::drawing_lines(s.try_doc()?, n.trim()));
     if let Some(up) = str_param(p, "pattern").map(|v| v.trim().to_ascii_uppercase()).filter(|v| !v.is_empty())
         && local.is_none()
         && !defined_pattern(&up)
@@ -603,13 +603,13 @@ pub(crate) struct HatchEditM {
 impl HatchEditM {
     pub(crate) fn new(s: &Session) -> Self {
         let hatches = s
-            .doc()
+            .try_doc()
             .map(|d| s.selection().into_iter().filter(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(_)))).collect())
             .unwrap_or_default();
         HatchEditM { hatches, ask: Ask::Option, props: serde_json::Map::new() }
     }
     fn first(&self, s: &Session) -> Option<Hatch> {
-        let d = s.doc().ok()?;
+        let d = s.try_doc()?;
         self.hatches.iter().find_map(|h| match &d.entity(*h)?.kind {
             EntityKind::Hatch(x) => Some(x.clone()),
             _ => None,

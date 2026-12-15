@@ -1,20 +1,33 @@
-//! "CADCraft Stroke": a single-stroke drafting font on a small grid (public
-//! domain / CC0 as part of this codebase). Source: the Hershey Simplex vector
-//! font (Dr. A. V. Hershey, Naval Weapons Laboratory, c. 1967; public domain),
-//! taken from the published Hershey tables in the p5-hershey-js project (data
-//! file `p5.hershey.data.js` at commit 3551499e6ee5; MIT-licensed code,
-//! public-domain data), as recommended in the #4054 review. Transform: Hershey
-//! machine coordinates (y down, baseline y=9, cap height 21 units) map to this
-//! grid by (x - xmin)/5 horizontally (a 0.7 horizontal condense, so no advance
-//! exceeds the cap height) and (9 - y) * 6/21 vertically (cap height 6,
-//! x-height 4, deepest descender -2), rounded half-up to integers; advances are
+//! "CADCraft Stroke": a single-stroke drafting font on a small grid, derived
+//! from the Hershey Simplex vector font under the Hershey use notice
+//! (acknowledgements below), taken from the published Hershey tables in the
+//! p5-hershey-js project (data file `p5.hershey.data.js` at commit
+//! 3551499e6ee5; MIT-licensed code), as recommended in the #4054 review.
+//! Acknowledgements, distributed with this data per the Hershey use notice:
+//! "The Hershey Fonts were originally created by Dr. A. V. Hershey while
+//! working at the U. S. National Bureau of Standards." "The format of the
+//! Font data in this distribution was originally created by James Hurt,
+//! Cognition, Inc., 900 Technology Park Drive, Billerica, MA 01821." Terms:
+//! https://fedoraproject.org/wiki/Licensing/HersheyFontLicense — the data may
+//! be converted into any format except the NTIS format; this table is such a
+//! conversion into this codebase's grid encoding. Transform: Hershey machine
+//! coordinates (y down, baseline y=9, cap height 21 units) map to this grid by
+//! (x - xmin)/5 horizontally (a 0.7 horizontal condense, so no advance exceeds
+//! the cap height) and (9 - y) * 6/21 vertically (cap height 6, x-height 4,
+//! deepest descender -2), rounded half-up to integers; advances are
 //! (xmax - xmin)/5 to two decimals; points that rounding collapses onto their
-//! predecessor are dropped. The degree sign and bullet are
-//! scaled Hershey 'o'; ± is Hershey '+' over '-'; Ø/ø/⌀/∅ are Hershey O/o with
-//! Hershey '/' mapped onto the letter's ink box; Latin-1 diacritics are the
-//! Hershey base letter plus a scaled Hershey accent glyph (` ' ^ ~ ", a scaled
-//! 'o' ring, or a flipped ',' cedilla). No Autodesk font files, glyph data or
-//! code are included; the previous measurement-derived table was removed here.
+//! predecessor are dropped, except dot strokes collapsed to a single point,
+//! which are kept as two-point strokes so the dot still draws. The degree sign
+//! and bullet are scaled Hershey 'o'; ± is Hershey '+' over '-'; Ø/ø/⌀/∅ are
+//! Hershey O/o with Hershey '/' mapped onto the letter's ink box; Latin-1
+//! diacritics are the Hershey base letter plus a scaled Hershey accent glyph
+//! (` ' ^ ~ ", a scaled 'o' ring, or a flipped ',' cedilla), the grave/acute
+//! marks stretched horizontally x3 (the acute mirrored) so their opposite
+//! slants survive quantisation. The Latin-1 symbols and ÆÐÞßæðþ carried over
+//! from main's table are likewise composed here from Hershey glyphs (scaled,
+//! flipped or overlaid as their shapes suggest; µ is the Hershey Greek mu).
+//! No Autodesk font files, glyph data or code are included; the previous
+//! measurement-derived table was removed here.
 //!
 //! Each glyph is `(width, strokes)`. A stroke is a run of points; each point is two characters:
 //! an x decimal digit (this table reaches 5) and a y letter where `a` = -2, `c` = 0 (baseline),
@@ -72,8 +85,8 @@ pub(crate) fn glyph(c: char) -> Option<(f64, &'static str)> {
         'f' => (2.4, "2i1i1h1c 0g2g"),
         'g' => (3.8, "3g3b3a2a1a 3f3g2g1g1f1e1d1c2c3c3d"),
         'h' => (3.8, "1i1c 1f1g2g3g3f3c"),
-        'i' => (1.6, "1g1c"),
-        'j' => (2.0, "1g1b1a0a"),
+        'i' => (1.6, "1i1h 1g1c"),
+        'j' => (2.0, "1i1h 1g1b1a0a"),
         'k' => (3.4, "1i1c 3g1d 2e3c"),
         'l' => (1.6, "1i1c"),
         'm' => (6.0, "1g1c 1f1g2g3g3f3c 3f4g5g5f5c"),
@@ -123,64 +136,101 @@ pub(crate) fn glyph(c: char) -> Option<(f64, &'static str)> {
         '}' => (2.8, "1j2j2i2h1h1g1f2f 1j2i1h1g1f2f1e1d1c2b1a 2e1e1d2c2b1a"),
         '~' => (4.8, "1e1f2f3e4e4f 1e1f2f3e4e4f"),
         '°' => (1.71, "0i0h0g1g1h1i0i"),
+        '•' => (1.71, "0f0e0d1d1e1f0f"),
         '±' => (3.9, "2i2e 1g3g 1c3c"),
         'Ø' => (4.4, "2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i 4i1c"),
         'ø' => (3.8, "2g1g1f1e1d1c2c3c3d3e3f3g2g 3g1c"),
         '⌀' => (4.4, "2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i 4i1c"),
         '∅' => (4.4, "2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i 4i1c"),
-        '•' => (1.71, "0f0e0d1d1e1f0f"),
-        '\u{00C0}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2k2j")),
-        '\u{00C1}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2k2j")),
+        '\u{00A1}' => (2.0, "1c1g 1h1i1h"),
+        '\u{00A2}' => (3.6, "3f3g2g1g1f1e1d1c2c3c3d 2h2c"),
+        '\u{00A3}' => (4.0, "2i1h1g2g3g3h2i 1i1c 1c3c 0f4f"),
+        '\u{00A4}' => (3.8, "2g1f1e1d2c2d3d3e3f2f2g 0e3e 2i2a"),
+        '\u{00A5}' => (3.6, "0i2f2c 3i2f 1f3f 1e3e"),
+        '\u{00A6}' => (1.6, "1i1f 1d1b"),
+        '\u{00A7}' => (3.2, "0i0h0g1g1h1i0i 1e1d1c2c2d2e1e"),
+        '\u{00A8}' => (2.32, "1i1h 2i2h"),
+        '\u{00A9}' => (4.14, "2i1i1h1g1f1e1d2d3d3e3f3g3h3i2i 3g2h1g1f1e2e3e"),
+        '\u{00AA}' => (3.0, "3i3g 3h2i1i1h1g2g3g"),
+        '\u{00AB}' => (5.84, "3h0f3d 5h2f5d"),
+        '\u{00AC}' => (5.6, "1f4f 4f4d"),
+        '\u{00AE}' => (4.14, "2i1i1h1g1f1e1d2d3d3e3f3g3h3i2i 1h1e 1h2h2g3g2g2f1f 2f3e"),
+        '\u{00AF}' => (5.2, "1i4i"),
+        '\u{00B2}' => (3.0, "1h1i2i3i3h2g1e3e"),
+        '\u{00B3}' => (3.0, "1i3i2h3g3f2f2e1f"),
+        '\u{00B9}' => (2.4, "1h2h2i2e"),
+        '\u{00B4}' => (2.0, "1i1h"),
+        '\u{00B5}' => (4.2, "1g0a 1f1d1c2c3d3e 3g3e3d3c4d"),
+        '\u{00B6}' => (3.96, "1h1c 1h3h3g3f3e1e 1j1b"),
+        '\u{00B7}' => (1.6, "1e1d"),
+        '\u{00B8}' => (1.4, "1c1d"),
+        '\u{00BA}' => (3.0, "2i1i1h1g2g3g3h2i"),
+        '\u{00BB}' => (5.84, "0h3f0d 2h5f2d"),
+        '\u{00BC}' => (5.2, "1h1i1f 4i2b 4e3c5c 4e4b"),
+        '\u{00BD}' => (5.2, "1h1i1f 4i2b 3e4e5e5d4d3b5b"),
+        '\u{00BE}' => (5.2, "1i2i1h2h2g2f1f0f 4i2b 4e3c5c 4e4b"),
+        '\u{00BF}' => (3.6, "3d3c2c1c1d1e1f2f2g 2h2i2h"),
+        '\u{00C6}' => (5.21, "2i0c 2i3c 1e3e 3i3c 3i5i 3f4f 3c5c"),
+        '\u{00D0}' => (4.2, "1i1c 1i2i3i3h4g4e3d3c2c1c 2i0g"),
+        '\u{00D7}' => (3.0, "1g3c 3g1c"),
+        '\u{00DE}' => (4.2, "1i1c 1h3h3g3f1f"),
+        '\u{00DF}' => (3.15, "1i1c 1i3i3h3g3f 1f3f3e3d3c1c"),
+        '\u{00E6}' => (5.15, "3g3c 3f2f2g1f1e1d2c2d3d 3e5e5f4g3f3e3d4c5d"),
+        '\u{00F0}' => (5.0, "3i3c 3f3g2g1g1f1e1d1c2c3c3d 5i3g"),
+        '\u{00F7}' => (5.2, "1e4e 3g2f3f3g 3d2d3c3d"),
+        '\u{00FE}' => (4.2, "1g1a 1f1g2g3g3f3e3d3c2c1c1d 3j3c"),
+        '\u{00C0}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2k1j2j")),
+        '\u{00C1}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2k1k1j2j")),
         '\u{00C2}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2l2m2l 1l2l 2l2j")),
         '\u{00C3}' => (3.6, concat!("2i0c 2i3c 1e3e", " 1j1k2k2j3j3k 1j1k2k2j3j3k")),
         '\u{00C4}' => (3.6, concat!("2i0c 2i3c 1e3e", " 1k1j 2k2j")),
         '\u{00C5}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2l1l1k1j2j2k2l")),
         '\u{00C7}' => (4.2, concat!("4h3h3i2i1i1h1g1e1d1c2c3c3d4d", " 2c2d")),
-        '\u{00C8}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2k2j")),
-        '\u{00C9}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2k2j")),
+        '\u{00C8}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 3k2k1j2j3j2j")),
+        '\u{00C9}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2k3k2k2j3j")),
         '\u{00CA}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2l2m2l 2l3l 2l2j")),
         '\u{00CB}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2k2j 3k3j")),
-        '\u{00CC}' => (1.6, concat!("1i1c", " 1k1j")),
-        '\u{00CD}' => (1.6, concat!("1i1c", " 1k1j")),
+        '\u{00CC}' => (1.6, concat!("1i1c", " 1k0j1j")),
+        '\u{00CD}' => (1.6, concat!("1i1c", " 1k0k0j1j")),
         '\u{00CE}' => (1.6, concat!("1i1c", " 1l1m1l 0l1l 1l1j")),
         '\u{00CF}' => (1.6, concat!("1i1c", " 0k0j 1k1j")),
         '\u{00D1}' => (4.4, concat!("1i1c 1i4c 4i4c", " 1j1k2k2j3j3k 1j1k2k2j3j3k")),
-        '\u{00D2}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2k2j")),
-        '\u{00D3}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2k2j")),
+        '\u{00D2}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 3k2k2j3j2j")),
+        '\u{00D3}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2k3k2k2j3j")),
         '\u{00D4}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2l2m2l 2l3l 2l2j")),
         '\u{00D5}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 1j1k2k2j3j3k 1j1k2k2j3j3k")),
         '\u{00D6}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2k2j 3k3j")),
-        '\u{00D9}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2k2j")),
-        '\u{00DA}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2k2j")),
+        '\u{00D9}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 3k2k2j3j2j")),
+        '\u{00DA}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2k3k2k2j3j")),
         '\u{00DB}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2l2m2l 2l3l 2l2j")),
         '\u{00DC}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2k2j 3k3j")),
-        '\u{00DD}' => (3.6, concat!("0i2f2c 3i2f", " 2k2j")),
-        '\u{00E0}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 2i2h")),
-        '\u{00E1}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 2i2h")),
+        '\u{00DD}' => (3.6, concat!("0i2f2c 3i2f", " 2k1k1j2j")),
+        '\u{00E0}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 2i1h2h")),
+        '\u{00E1}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 2i1i1h2h")),
         '\u{00E2}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 2j2k2j 1j2j 2j2h")),
         '\u{00E3}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 1h1i2i2h3h3i 1h1i2i2h3h3i")),
         '\u{00E4}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 1i1h 2i2h")),
         '\u{00E5}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 2j1j1i1h2h2i2j")),
         '\u{00E7}' => (3.6, concat!("3f3g2g1g1f1e1d1c2c3c3d", " 2c2d")),
-        '\u{00E8}' => (3.6, concat!("1e3e3f3g2g1g1f1e1d1c2c3c3d", " 2i2h")),
-        '\u{00E9}' => (3.6, concat!("1e3e3f3g2g1g1f1e1d1c2c3c3d", " 2i2h")),
+        '\u{00E8}' => (3.6, concat!("1e3e3f3g2g1g1f1e1d1c2c3c3d", " 2i1h2h")),
+        '\u{00E9}' => (3.6, concat!("1e3e3f3g2g1g1f1e1d1c2c3c3d", " 2i1i1h2h")),
         '\u{00EA}' => (3.6, concat!("1e3e3f3g2g1g1f1e1d1c2c3c3d", " 2j2k2j 1j2j 2j2h")),
         '\u{00EB}' => (3.6, concat!("1e3e3f3g2g1g1f1e1d1c2c3c3d", " 1i1h 2i2h")),
-        '\u{00EC}' => (1.6, concat!("1g1c", " 1k1j1k")),
-        '\u{00ED}' => (1.6, concat!("1g1c", " 1k1j")),
-        '\u{00EE}' => (1.6, concat!("1g1c", " 1l1m1l 0l1m1l 1m1j")),
-        '\u{00EF}' => (1.6, concat!("1g1c", " 0k0j 1k1j")),
+        '\u{00EC}' => (1.6, concat!("1i1h 1g1c", " 1k0k0j1j1k")),
+        '\u{00ED}' => (1.6, concat!("1i1h 1g1c", " 1k0k1j")),
+        '\u{00EE}' => (1.6, concat!("1i1h 1g1c", " 1l1m1l 0l1m1l 1m1j")),
+        '\u{00EF}' => (1.6, concat!("1i1h 1g1c", " 0k0j 1k1j")),
         '\u{00F1}' => (3.8, concat!("1g1c 1f1g2g3g3f3c", " 1h1i2i2h3h3i 1h1i2i2h3h3i")),
-        '\u{00F2}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 2i2h")),
-        '\u{00F3}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 2i2h")),
+        '\u{00F2}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 3i2i1h2h3h2h")),
+        '\u{00F3}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 2i3i2i1i1h2h3h")),
         '\u{00F4}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 2j2k2j 1j2j 2j2h")),
         '\u{00F5}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 1h1i2i2h3h3i 1h1i2i2h3h3i")),
         '\u{00F6}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 2i2h 2i2h")),
-        '\u{00F9}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 2i2h")),
-        '\u{00FA}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 2i2h")),
+        '\u{00F9}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 3i2i1h2h3h2h")),
+        '\u{00FA}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 2i3i2i1i1h2h3h")),
         '\u{00FB}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 2j2k2j 1j2j 2j2h")),
         '\u{00FC}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 2i2h 2i2h")),
-        '\u{00FD}' => (3.2, concat!("0g2c 3g2c1b1a0a", " 2i1i2i2h1h")),
+        '\u{00FD}' => (3.2, concat!("0g2c 3g2c1b1a0a", " 2i1i1h2h")),
         '\u{00FF}' => (3.2, concat!("0g2c 3g2c1b1a0a", " 1i1h 2i2h")),
         '\u{0178}' => (3.6, concat!("0i2f2c 3i2f", " 1k1j 2k2j")),
         _ => return None,
@@ -202,4 +252,60 @@ pub(crate) fn strokes(spec: &str) -> Vec<Vec<(f64, f64)>> {
                 .collect()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn section_sign_has_two_loops_and_reaches_cap_height() {
+        let (_, spec) = glyph('§').unwrap();
+        let paths = strokes(spec);
+        let loops = paths.iter().filter(|path| path.len() >= 4 && path.first() == path.last()).count();
+        assert_eq!(loops, 2, "a section sign must not look like a lowercase s");
+        let top = paths.iter().flatten().map(|&(_, y)| y).fold(f64::NEG_INFINITY, f64::max);
+        assert!((top - CAP).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn capital_thorn_keeps_its_bowl_in_the_upper_half_of_the_stem() {
+        let (_, spec) = glyph('Þ').unwrap();
+        let paths = strokes(spec);
+        let [stem, bowl] = paths.as_slice() else { panic!("expected a stem and a bowl") };
+        let bottom = stem.iter().map(|&(_, y)| y).fold(f64::INFINITY, f64::min);
+        let top = stem.iter().map(|&(_, y)| y).fold(f64::NEG_INFINITY, f64::max);
+        let middle = f64::midpoint(bottom, top);
+        assert!(bowl.iter().all(|&(_, y)| y >= middle && y < top));
+    }
+
+    #[test]
+    fn pound_sign_has_a_closed_upper_loop() {
+        let (_, spec) = glyph('£').unwrap();
+        let paths = strokes(spec);
+        assert!(paths.iter().any(|path| path.len() >= 4 && path.first() == path.last() && path.iter().all(|&(_, y)| y >= CAP / 2.0)));
+    }
+
+    #[test]
+    fn inverted_question_mark_rotates_the_regular_mark_in_the_cap_box() {
+        let (width, normal) = glyph('?').unwrap();
+        let (_, inverted) = glyph('¿').unwrap();
+        // The Hershey '?' advance (3.6) is not an integer, so the rotation is
+        // compared after the same half-up rounding the table itself uses.
+        let rotate = |(x, y)| ((width - x).round(), CAP - y);
+        let rotated: Vec<Vec<_>> = strokes(normal).into_iter().map(|path| path.into_iter().map(rotate).collect()).collect();
+        assert_eq!(strokes(inverted), rotated);
+    }
+
+    #[test]
+    fn division_dots_have_equal_clearance_from_the_bar() {
+        let (_, spec) = glyph('÷').unwrap();
+        let paths = strokes(spec);
+        let [bar, upper, lower] = paths.as_slice() else { panic!("expected a bar and two dots") };
+        let y = bar[0].1;
+        let upper_bottom = upper.iter().map(|&(_, y)| y).fold(f64::INFINITY, f64::min);
+        let lower_top = lower.iter().map(|&(_, y)| y).fold(f64::NEG_INFINITY, f64::max);
+        assert!(upper_bottom > y && lower_top < y);
+        assert!(((upper_bottom - y) - (y - lower_top)).abs() < f64::EPSILON);
+    }
 }

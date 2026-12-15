@@ -77,13 +77,13 @@ pub fn specs() -> Vec<CommandSpec> {
 /// Format a distance with the drawing's `LUNITS` and `LUPREC` (decimal units, four places by
 /// default).
 fn fmt_d(s: &Session, v: f64) -> String {
-    let h = s.doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
+    let h = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
     format_distance(v, h.0, h.1)
 }
 /// Format an angle with the drawing's `AUNITS` and `AUPREC` (decimal degrees, whole degrees by
 /// default).
 fn fmt_a(s: &Session, v: f64) -> String {
-    let h = s.doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
+    let h = s.try_doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
     format_angle(v, h.0, h.1)
 }
 
@@ -494,7 +494,7 @@ fn volume_text(s: &Session, v: f64) -> String {
 /// Format a volume as a number in the drawing's `LUPREC`. Engineering and architectural units
 /// show it as a decimal number, not in feet and inches.
 fn fmt_volume(s: &Session, v: f64) -> String {
-    let (u, p) = s.doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
+    let (u, p) = s.try_doc().map(|d| (d.header.i64("LUNITS", 2), d.header.i64("LUPREC", 4))).unwrap_or((2, 4));
     format_distance(v, if matches!(u, 3 | 4) { 2 } else { u }, p)
 }
 
@@ -751,7 +751,7 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
             EntityKind::Text(t) => push("Text", t.value.clone(), t.insert, t.height, t.rotation, &t.style, None),
             EntityKind::MText(t) => push("MText", cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None),
             EntityKind::Insert(i) => {
-                for a in i.attribs.iter().filter(|a| !a.invisible) {
+                for a in i.attribs.iter().filter(|a| a.shown()) {
                     push("Attribute", a.text.value.clone(), a.text.insert, a.text.height, a.text.rotation, &a.text.style, Some(&a.tag));
                 }
             }
