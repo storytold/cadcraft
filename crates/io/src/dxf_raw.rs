@@ -360,7 +360,8 @@ fn entity_extras(records: &[&ReadRec<'_>], ents: &HashMap<Handle, bool>, kept: &
 }
 
 /// Records [`entity_extras`] reads on one thread at least: fewer cost more to hand out than to read.
-#[cfg(not(target_arch = "wasm32"))]
+/// Tests use it on every target, to size a run that is read on several threads where there are.
+#[cfg(any(test, not(target_arch = "wasm32")))]
 const PARALLEL_RECORDS: usize = 512;
 
 /// The groups of an entity's AcDbEntity subclass (after `100 AcDbEntity`, up to the next `100`).
