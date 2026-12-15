@@ -1030,6 +1030,44 @@ fn arrow_target_is_the_renamed_block_for_a_canonical_request() {
     );
 }
 
+/// Unknown entities of a renamed user block are planned into the renamed
+/// block (its BLOCK_RECORD owner and ENDBLK), not into the layout block that
+/// holds the original name.
+#[test]
+fn renamed_user_blocks_unknown_entities_follow_the_rename() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("B".into());
+    d.layouts.push(second);
+    let mut user = cadcraft_doc::Block::new("B");
+    user.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x788),
+        EntityKind::Unknown(cadcraft_doc::Unknown {
+            dxf_type: "OLE2FRAME".into(),
+            tags: vec![
+                cadcraft_doc::RawTag { code: 5, value: "788".into() },
+                cadcraft_doc::RawTag { code: 330, value: "0".into() },
+                cadcraft_doc::RawTag { code: 100, value: "AcDbEntity".into() },
+                cadcraft_doc::RawTag { code: 8, value: "0".into() },
+                cadcraft_doc::RawTag { code: 100, value: "AcDbOle2Frame".into() },
+            ],
+            graphics: Vec::new(),
+        }),
+    ));
+    d.blocks.insert(user.name.clone(), std::sync::Arc::new(user));
+    let text = write_dxf(&d);
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let renamed = r.block("B1").expect("the renamed user block");
+    assert!(
+        renamed.entities.iter().any(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.dxf_type == "OLE2FRAME")),
+        "the unknown entity lands in the renamed block: {:?}",
+        renamed.entities.iter().map(|e| &e.kind).collect::<Vec<_>>()
+    );
+    let second = r.layouts.iter().find(|l| l.name == "Second").expect("the Second layout");
+    assert!(second.entities.is_empty(), "nothing routed into Second");
+}
+
 /// A multileader whose content block was renamed for a layout collision keeps
 /// its block handle (group 341) pointing at the renamed record, so the
 /// content survives the round trip.
