@@ -198,3 +198,20 @@ fn an_alignment_grip_aligns_with_the_line_at_the_cursor() {
     let Some(cadcraft_engine::doc::EntityKind::Insert(i)) = s.doc().unwrap().entity(h).map(|e| &e.kind) else { panic!("a reference") };
     assert!((i.rotation.to_degrees() - 30.0).abs() < 1e-6 && i.insert.x.abs() < 1e-9 && (i.insert.y + 50.0).abs() < 1e-9);
 }
+
+/// A click on a dynamic grip while the frames work out a value typed at a command's prompt: the
+/// value answers its prompt first, as it has when it was worked out at once, then the drag starts.
+#[test]
+fn a_grip_drag_comes_after_a_pending_expressions_value() {
+    for frames in [false, true] {
+        let (mut s, h) = session();
+        s.lisp_by_frames(frames);
+        s.cmdline("circle 0,0").unwrap();
+        s.cmdline(&super::lisp_answer_by_frames::slow("5")).unwrap();
+        assert_eq!(s.lisp_busy(), frames);
+        s.start_dyn_grip(h, 2, GripPart::End).unwrap();
+        assert_eq!(s.running.as_ref().map(|r| r.id.as_str()), Some("grip"), "frames {frames}");
+        let circles = s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_engine::doc::EntityKind::Circle(_))).count();
+        assert_eq!(circles, 1, "frames {frames}: the radius ended CIRCLE first");
+    }
+}
