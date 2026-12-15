@@ -13,14 +13,18 @@ committed. Font files are not added here: shared fonts live in
 exception is the ArtCraft brand in `docs/brand/`: ArtCraft trademarks, not open source, used under
 `docs/brand/LICENSE-brand.txt`.
 
-Generated-in-code assets are original and have no file to list:
+Generated-in-code assets are listed here with their provenance and have no file to list:
 - the UI icon set (`crates/ui-egui/src/icons.rs`);
 - the "CADCraft Stroke" single-stroke drafting font (`crates/fonts/src/stroke.rs`):
-  original strokes written for CADCraft on its own grid; the shapes and advances
-  were re-derived from measurements of plotted output of AutoCAD's substitute SHX
-  font (apex/crossbar heights, tail ends, loop forms), checked against the
-  original fonts in the original investigation (#4048). No Autodesk font files,
-  glyph data or code are included;
+  strokes written for CADCraft on its own grid; the shapes and advances were
+  re-derived from measurements of plotted output of AutoCAD's substitute SHX
+  font (apex/crossbar heights, tail ends, loop forms, advances). The measurements
+  and the writing were done by the same agent workflow (no separate measurer);
+  the shapes were also checked against the original fonts in the original
+  investigation (#4048) — compared: glyph shape and advance; changed as a
+  result: this re-derivation. No Autodesk font files, glyph data or code are
+  included. Whether the method meets the clean-room standard (AGENTS.md rules
+  23-24) is pending a maintainer decision in #4054;
 - the standard linetype and hatch-pattern libraries (`crates/doc/src/library.rs`; industry-common
   names, our own dash/spacing values);
 - the colour index palette, generated from its structure (`crates/color/src/lib.rs`);

@@ -273,6 +273,8 @@ fn drawn_text(value: &str) -> Drawn {
     let mut note = |ch: char| {
         wide += usize::from(matches!(ch, 'V' | 'W'));
         last_wide = matches!(ch, 'V' | 'W');
+        // Ink past the advance, per glyph; pinned against the stroke table by
+        // `only_the_documented_glyphs_ink_past_their_advance` in cadcraft-fonts.
         last_over = match ch {
             'V' | 'W' => 0.15,
             'Q' | 'a' | '\u{00E0}'..='\u{00E5}' | '&' | '@' => 1.0,
