@@ -916,6 +916,7 @@ mod tests {
         // would wrap onto its own line. At 4.8634 the first line holds
         // "AAA BBB"; the Hershey metrics make the whole string a hair wider
         // than the remaining 45.34, so "CCC" wraps alone to the second line.
+        // (The exact break depends on the stroke table's advances.)
         assert_eq!(l.lines, vec!["AAA BBB", "CCC"]);
     }
 

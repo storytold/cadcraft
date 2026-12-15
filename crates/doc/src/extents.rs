@@ -9,6 +9,12 @@ use crate::{Drawing, Entity, EntityKind, LwPolyline, Prim, TagKey};
 /// Nested block references deeper than this are ignored (cyclic or hostile files).
 pub const MAX_BLOCK_DEPTH: usize = 16;
 
+/// The stroke font table's smallest and largest glyph advances, in stroke units (cap
+/// height 6): the bounds a line of stroke glyphs can be measured between. Pinned
+/// against the table by `stroke_bounds` in cadcraft-fonts' tests.
+pub const STROKE_ADV_MIN: f64 = 1.4;
+pub const STROKE_ADV_MAX: f64 = 6.0;
+
 /// Positions in `tags` of the groups outside application-defined `102 {` .. `102 }` groups, whose
 /// codes are the application's own and not the entity's.
 fn outside_app(tags: &[crate::RawTag]) -> impl Iterator<Item = usize> + '_ {
@@ -250,12 +256,8 @@ struct Drawn {
     /// Whether any of them is underlined, and whether any is overlined.
     underlined: bool,
     overlined: bool,
-    /// How many of the drawn characters are the wide V/W (advance 5.85, ink to 6.0).
-    wide: usize,
-    /// Whether the last drawn character is one of those wide characters.
-    last_wide: bool,
     /// How far past its advance the last drawn character's ink runs, in stroke units
-    /// (0 for most glyphs; V/W 0.15, Q/a/&/@ 1.0, `1` 0.9, `l` 0.8, `f` 0.1).
+    /// (0 for every glyph but '\\', which runs 0.2 past).
     last_over: f64,
 }
 
@@ -269,10 +271,8 @@ fn drawn_text(value: &str) -> Drawn {
     let (mut i, mut drawn) = (0usize, 0usize);
     // The toggles as they stand, and what the characters drawn so far have had.
     let (mut under, mut over) = (false, false);
-    let (mut wide, mut last_wide, mut last_over) = (0usize, false, 0.0f64);
+    let mut last_over = 0.0f64;
     let mut note = |ch: char| {
-        wide += usize::from(matches!(ch, 'V' | 'W'));
-        last_wide = matches!(ch, 'V' | 'W');
         // Ink past the advance, per glyph; pinned against the stroke table by
         // `only_the_documented_glyphs_ink_past_their_advance` in cadcraft-fonts.
         last_over = match ch {
@@ -330,7 +330,7 @@ fn drawn_text(value: &str) -> Drawn {
             (out.underlined, out.overlined) = (out.underlined || under, out.overlined || over);
         }
     }
-    Drawn { chars: drawn, wide, last_wide, last_over, ..out }
+    Drawn { chars: drawn, last_over, ..out }
 }
 
 /// Bounds of a single-line TEXT / ATTDEF / ATTRIB that draws `drawn`, following its
@@ -382,19 +382,20 @@ fn text_box(d: &Drawing, t: &crate::Text, drawn: Drawn) -> Bounds2 {
     // cutoff as theirs, with no margin, since a box scaled for text that is left alone is
     // enormous.
     let no_width = shaped <= 1e-12;
-    // The line's advance in stroke units (cap height 6, 1.6 between characters): at most
-    // 4.0 a character (5.85 for the wide V/W, counted in `drawn`), at least 1.0.
+    // The line's advance in stroke units (cap height 6, 1.6 between characters): between
+    // the stroke table's smallest and largest advances a character ([`STROKE_ADV_MIN`],
+    // [`STROKE_ADV_MAX`], pinned against the table in cadcraft-fonts).
     let len_u = drawn.chars as f64;
-    let adv_hi = 4.0 * (len_u - drawn.wide as f64) + 5.85 * drawn.wide as f64 + 1.6 * (len_u - 1.0).max(0.0);
-    let adv_lo = (len_u - drawn.wide as f64) + 5.85 * drawn.wide as f64 + 1.6 * (len_u - 1.0).max(0.0);
+    let adv_hi = STROKE_ADV_MAX * len_u + 1.6 * (len_u - 1.0).max(0.0);
+    let adv_lo = STROKE_ADV_MIN * len_u + 1.6 * (len_u - 1.0).max(0.0);
     // Aligned text is scaled by span / shaped width, so the narrower the line, the taller it is
-    // drawn. The least and most width the stroke font gives this line (its wide characters
-    // counted at their own 5.85): the heights from those hold whatever the line is made of,
-    // also shrunk into a span shorter than its width.
+    // drawn. The least and most width the stroke font gives this line (the table's extreme
+    // advances): the heights from those hold whatever the line is made of, also shrunk into a
+    // span shorter than its width.
     let narrowest = height * wf * adv_lo / 6.0;
     let widest = height * wf * adv_hi / 6.0;
     // Justification places by the advance; the box must reach the ink, which can run past
-    // it (a V's right stroke ends 0.15 past its advance), so the placement width and the
+    // it (a backslash's stroke ends 0.2 past its advance), so the placement width and the
     // box's right edge are kept apart.
     let ink_hi = adv_hi + drawn.last_over;
     // past the span: the last glyph's ink over its advance, at the span's scale (the least
@@ -405,7 +406,9 @@ fn text_box(d: &Drawing, t: &crate::Text, drawn: Drawn) -> Bounds2 {
     let (w, right, h, low, rotation) = match (span, second) {
         (Some(_), Some(p)) if no_width => (shaped, shaped.max(height * wf * ink_hi / 6.0), height, height, origin.angle_to(p)),
         // Unstretched is the larger outcome: a span this near the cutoff is far shorter than the text.
-        (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => (unstretched, unstretched.max(height * ink_hi / 6.0), height, height, origin.angle_to(p)),
+        (Some(d), Some(p)) if t.halign == HAlign::Fit && !fits(d) => {
+            (unstretched, unstretched.max(height * ink_hi / 6.0), height, height, origin.angle_to(p))
+        }
         (Some(d), Some(p)) if t.halign == HAlign::Fit => (d, past_span(d), height, height, origin.angle_to(p)),
         (Some(d), Some(p)) => (d, past_span(d), height * d / narrowest, height * d / widest, origin.angle_to(p)),
         // Unspanned: placement by the larger of the 0.9-per-character estimate and the
@@ -606,13 +609,13 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     };
     let lines = t.contents.split("\\P").count().max(1);
     let longest = t.contents.split("\\P").map(|l| l.chars().count()).max().unwrap_or(1);
-    // One cap-height per character covers every glyph's ink: in the stroke
-    // grid x runs 0..=6 with cap height 6, advances are at most 5.85 (V/W), and
-    // V/W ink itself reaches x = 6, so a string's rightmost ink stays within
-    // one height per character. Anything less (the old 0.8) cuts V/W (and
-    // Q/a/&/@, which reach 5/6) out of the box, and spatial picking then
+    // The widest glyph's footprint per character — its advance plus the 1.6 gap, in cap
+    // heights ([`STROKE_ADV_MAX`] + 1.6, over the 6.0 cap height) — covers every glyph's
+    // ink: the widest stroke glyph ('m') plus its gap is over one cap-height, so the
+    // per-character estimate takes that footprint from the table's largest advance.
+    // Anything less cuts the widest glyphs out of the box, and spatial picking then
     // rejects points on those strokes before testing glyph geometry.
-    let estimate = t.height * longest as f64;
+    let estimate = t.height * longest as f64 * ((STROKE_ADV_MAX + 1.6) / 6.0);
     // The wrap width only narrows the box: a garbage width must not stretch the drawing extents (#2465).
     let mut w = if t.width > 0.0 { t.width.min(estimate) } else { estimate };
     let mut h = t.height * 1.66 * lines as f64;
@@ -1040,9 +1043,9 @@ mod tests {
     #[test]
     fn a_huge_mtext_wrap_width_does_not_inflate_the_extents() {
         let b = bounds(EntityKind::MText(mtext("AB", 300_000_009_519_104.0)));
-        // "AB" at height 2.5 is 2 chars * 1.0 * 2.5 = 5 wide (the widest ink
-        // any glyph reaches is one cap-height per character: V/W).
-        assert!(b.max.x <= 10.0 + 5.0 + 1e-9, "box ends at x = {}", b.max.x);
+        // "AB" at height 2.5 is 2 chars at the widest glyph's footprint
+        // ((STROKE_ADV_MAX + 1.6) / 6 heights each) wide.
+        assert!(b.max.x <= 10.0 + 2.0 * 2.5 * ((STROKE_ADV_MAX + 1.6) / 6.0) + 1e-9, "box ends at x = {}", b.max.x);
         assert!(b.min.x >= 10.0 - 1e-9);
     }
 
@@ -1775,28 +1778,41 @@ mod tests {
         assert!(close(w, 5.0) && close(h, 6.0) && close(c.x, 4.5) && close(c.y, 6.0), "{w} x {h} at {c:?}");
     }
 
-    /// A wide V (advance 5.85, ink to 6.0) places by its advance and reaches its ink:
+    /// A backslash (advance 2.8, ink to 3) places by its advance and reaches its ink:
     /// right-justified it overhangs past the alignment point, fitted to a span it runs
-    /// past the span's end, and `%%086` is the same V the fonts draw.
+    /// past the span's end, and `%%092` is the same backslash the fonts draw.
     #[test]
     fn wide_glyph_boxes_cover_the_ink_past_the_advance() {
         // In the Hershey Simplex stroke table only '\' inks past its advance
         // (grid ink to 3 against an advance of 2.8); the box must cover it.
         let mut right = text(HAlign::Right, VAlign::Baseline);
         right.value = "\\".into();
-        let rb = text_box(&right, drawn_text(&right.value));
+        let rb = text_box(&Drawing::default(), &right, drawn_text(&right.value));
         assert!(rb.min.x < -0.4 && rb.max.x > 0.0, "right-justified backslash: {rb:?}");
         let mut centre = text(HAlign::Center, VAlign::Baseline);
         centre.value = "\\".into();
-        let b = text_box(&centre, drawn_text(&centre.value));
+        let b = text_box(&Drawing::default(), &centre, drawn_text(&centre.value));
         assert!(b.max.x > 0.26 && b.min.x < -0.23, "centred backslash box covers ink past centre + advance/2: {b:?}");
-        let coded = text_box(&right, drawn_text("%%092"));
+        let coded = text_box(&Drawing::default(), &right, drawn_text("%%092"));
         assert!((coded.min.x - rb.min.x).abs() < 1e-9 && (coded.max.x - rb.max.x).abs() < 1e-9, "%%092 is backslash: {coded:?} vs {rb:?}");
         // Fitted from (0,0) to (10,0): the ink ends past 10 by the 3/2.8 overhang.
         let mut fit = text(HAlign::Fit, VAlign::Baseline);
         fit.value = "\\".into();
         fit.align_pt = Some(Vec3::new(10.0, 0.0, 0.0));
-        let b = text_box(&fit, drawn_text(&fit.value));
+        let b = text_box(&Drawing::default(), &fit, drawn_text(&fit.value));
         assert!(b.max.x > 10.0, "fitted backslash box covers ink past the span (ink ends near 10.7): {b:?}");
+    }
+
+    /// Left-aligned boxes end past the ink of the stroke table's widest glyphs at
+    /// height 1: 'H' inks to 7.67, 'm' (the table maximum) to 9.70, '@' to 9.00.
+    #[test]
+    fn left_aligned_boxes_cover_the_widest_glyphs_ink() {
+        for (value, ink_end) in [("HHHHHHHH", 7.6), ("mmmmmmmm", 9.6), ("@@@@@@@@", 8.9)] {
+            let mut t = text(HAlign::Left, VAlign::Baseline);
+            t.value = value.into();
+            let b = text_box(&Drawing::default(), &t, drawn_text(value));
+            assert!(b.max.x > ink_end, "{value:?}: box ends at {} before ink at {ink_end}", b.max.x);
+            assert!(b.min.x <= 1e-9, "{value:?}: box starts at {}", b.min.x);
+        }
     }
 }

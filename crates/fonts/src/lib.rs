@@ -887,8 +887,9 @@ mod tests {
             let (w, spec) = stroke::glyph(c).unwrap();
             for st in stroke::strokes(spec) {
                 for (x, y) in st {
-                    // Ink may run into the gap after the glyph's own width (tails do, in
-                    // AutoCAD's substitute font as measured), but not past the advance.
+                    // Ink may run into the gap after the glyph's own width (the
+                    // backslash's tail does, in the Hershey table), but not past
+                    // the advance plus the gap.
                     assert!(x >= 0.0 && x <= w + stroke::GAP, "{c:?} x={x} w={w}");
                     // Hershey's tall symbols (parens, brackets, '#', '/') overshoot
                     // the cap height by one grid unit.
