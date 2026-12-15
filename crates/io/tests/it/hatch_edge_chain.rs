@@ -377,3 +377,31 @@ fn a_dwg_edge_path_out_of_order_reads_as_the_outline() {
     assert_eq!(loops.len(), 1);
     assert_same(&loops[0].vertices, &in_order);
 }
+
+#[test]
+fn t_junction_spur_and_open_leader_do_not_create_diagonal_spikes() {
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        line([100.0, 0.0], [100.0, 50.0]),
+        line([100.0, 50.0], [50.0, 50.0]),
+        line([50.0, 50.0], [50.0, 60.0]), // T-junction spur
+        line([50.0, 50.0], [0.0, 50.0]),
+        line([0.0, 50.0], [0.0, 0.0]),
+        line([80.0, 25.0], [80.0, 80.0]), // Disjoint open leader
+        line([80.0, 80.0], [180.0, 80.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    for v in &loops[0].vertices {
+        assert!((0.0..=100.0).contains(&v.p.x) && (0.0..=50.0).contains(&v.p.y), "unexpected spike vertex: {:?}", v.p);
+    }
+}
+
+#[test]
+fn slightly_open_single_loop_still_closes_without_losing_hatch() {
+    let edges =
+        vec![line([0.0, 0.0], [100.0, 0.0]), line([100.0, 0.0], [100.0, 50.0]), line([100.0, 50.0], [0.0, 50.0]), line([0.0, 50.0], [0.0, 0.01])];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    assert!(loops[0].vertices.len() >= 4);
+}

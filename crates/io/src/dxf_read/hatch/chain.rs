@@ -46,9 +46,12 @@ const MEET_SHARE: f64 = 1e-6;
 /// twice, so it fills each loop as a loop of its own.
 pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVertex> {
     let mut out = Vec::with_capacity(points.len().saturating_add(edges.len()));
-    let chained = Frame::of(points)
-        .filter(|frame| !runs_on(points, edges, frame.tol))
-        .and_then(|frame| runs(&frame, points, edges, CHECKS_PER_END).map(|runs| (frame, runs)));
+    let chained = Frame::of(points).filter(|frame| !runs_on(points, edges, frame.tol)).and_then(|frame| {
+        let unpruned = runs(&frame, points, edges, CHECKS_PER_END, None)?;
+        let pruned = prune_spurs(&frame, points, edges);
+        let result = if pruned.is_some() { runs(&frame, points, edges, CHECKS_PER_END, pruned)? } else { unpruned };
+        Some((frame, result))
+    });
     let Some((frame, (order, run_ends))) = chained else {
         for edge in edges {
             append(&mut out, edge_points(points, edge), false);
@@ -61,12 +64,30 @@ pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVe
         Some((first.0, last.1))
     };
     // Each loop as the runs it is made of, ranges of `order`.
+    // Why: when valid closed loops exist, do not stitch disjoint open runs together into one
+    // polygon, as that creates artificial diagonal jumps ("hatch spikes") across the drawing.
+    let has_closed = run_ends
+        .iter()
+        .scan(0, |from, &to| {
+            let run = *from..to;
+            *from = to;
+            Some(span(order.get(run).unwrap_or_default()).is_some_and(|(start, end)| end.near(start, frame.tol)))
+        })
+        .any(|c| c);
     let mut loops: Vec<Vec<Range<usize>>> = Vec::new();
     let (mut open, mut from): (Option<usize>, usize) = (None, 0);
     for &to in &run_ends {
         let run = from..to;
         from = to;
         let closed = span(order.get(run.clone()).unwrap_or_default()).is_some_and(|(start, end)| end.near(start, frame.tol));
+        if has_closed && !closed {
+            let edge_count = run.len();
+            if edge_count < 3 {
+                continue;
+            }
+            loops.push(vec![run]);
+            continue;
+        }
         match open.and_then(|i| loops.get_mut(i)) {
             Some(runs) if !closed => runs.push(run),
             _ => {
@@ -111,12 +132,60 @@ fn runs_on(points: &[PolyVertex], edges: &[Range<usize>], tol: f64) -> bool {
 /// returns to again and again, and visit them at every return.
 const CHECKS_PER_END: usize = 32;
 
+/// Iteratively prunes degree-1 dead-end edges (e.g. open leaders or T-junction spurs) so
+/// remaining closed cycles can be chained cleanly. Returns `None` if all edges are pruned
+/// (no closed cycle exists), preserving the open-loop fallback.
+fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>]) -> Option<Vec<bool>> {
+    let mut pruned = vec![false; edges.len()];
+    let index = EndIndex::new(frame, points, edges, CHECKS_PER_END);
+    loop {
+        let mut changed = false;
+        for (i, edge) in edges.iter().enumerate() {
+            if pruned[i] {
+                continue;
+            }
+            let Some((start, end)) = ends(points, edge) else {
+                pruned[i] = true;
+                changed = true;
+                continue;
+            };
+            if start.near(end, frame.tol) {
+                continue;
+            }
+            let start_has = index.neighbor_count(frame, start, i, &pruned);
+            let end_has = index.neighbor_count(frame, end, i, &pruned);
+            // Why: only peel degree-1 spurs attached to a T-junction (other end has >= 2 neighbors),
+            // so isolated open outlines (e.g. a 3-sided rectangle) are preserved.
+            if (start_has == 0 && end_has >= 2) || (end_has == 0 && start_has >= 2) {
+                pruned[i] = true;
+                changed = true;
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    let has_cycle = edges.iter().enumerate().any(|(i, edge)| {
+        !pruned[i]
+            && ends(points, edge).is_some_and(|(s, e)| {
+                s.near(e, frame.tol) || (index.neighbor_count(frame, s, i, &pruned) >= 1 && index.neighbor_count(frame, e, i, &pruned) >= 1)
+            })
+    });
+    has_cycle.then_some(pruned)
+}
+
 /// The edges in the order they are chained, each with whether it is turned around, and where
 /// each run ends in that list. None when the lookups visit more than `checks_per_end` ends per
 /// end of the loop: the loop is then read in file order.
-fn runs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], checks_per_end: usize) -> Option<(Vec<(usize, bool)>, Vec<usize>)> {
+fn runs(
+    frame: &Frame,
+    points: &[PolyVertex],
+    edges: &[Range<usize>],
+    checks_per_end: usize,
+    pruned: Option<Vec<bool>>,
+) -> Option<(Vec<(usize, bool)>, Vec<usize>)> {
     let mut index = EndIndex::new(frame, points, edges, checks_per_end);
-    let mut used = vec![false; edges.len()];
+    let mut used = pruned.unwrap_or_else(|| vec![false; edges.len()]);
     let (mut order, mut run_ends) = (Vec::with_capacity(edges.len()), Vec::new());
     let mut run = VecDeque::new();
     for first in 0..edges.len() {
@@ -206,6 +275,28 @@ impl EndIndex {
         let next = (0..ends.len()).collect();
         let checks = ends.len().saturating_mul(checks_per_end);
         EndIndex { ends, next, checks, spent: false }
+    }
+
+    /// Number of non-pruned edges other than `self_edge` with an end within `tol` of `p` (capped at 2).
+    fn neighbor_count(&self, frame: &Frame, p: Vec2, self_edge: usize, pruned: &[bool]) -> usize {
+        let Some((x, y)) = frame.cell(p) else { return 0 };
+        let mut count = 0;
+        for cell in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy))) {
+            let first = self.ends.partition_point(|(c, ..)| *c < cell);
+            for &(c, id, q) in self.ends.get(first..).unwrap_or_default() {
+                if c != cell {
+                    break;
+                }
+                let edge = id / 2;
+                if edge != self_edge && !pruned.get(edge).copied().unwrap_or(true) && q.near(p, frame.tol) {
+                    count += 1;
+                    if count >= 2 {
+                        return count;
+                    }
+                }
+            }
+        }
+        count
     }
 
     /// The unused edge listed first with an end within `tol` of `p`, and whether that end is the
