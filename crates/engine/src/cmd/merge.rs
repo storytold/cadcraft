@@ -57,8 +57,23 @@ pub(crate) fn block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>) 
         } else if b.anonymous || name.starts_with('*') || upper.starts_with("$TD_AUDIT_GENERATED_(") || layout_names.contains(&upper) {
             let prefix: String = name.chars().take_while(|c| !c.is_ascii_digit()).collect();
             let cursor = next.entry(prefix.to_ascii_uppercase()).or_insert(1);
+            // The suffix fits the 255-byte block-name limit: the prefix is
+            // truncated on a char boundary to make room for it.
+            let candidate = |i: usize| {
+                let suffix = i.to_string();
+                let room = 255usize.saturating_sub(suffix.len());
+                let mut base = prefix.clone();
+                if base.len() > room {
+                    let mut cut = room;
+                    while cut > 0 && !base.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    base.truncate(cut);
+                }
+                format!("{base}{suffix}")
+            };
             match (*cursor..=1_000_000)
-                .map(|i| (i, format!("{prefix}{i}")))
+                .map(|i| (i, candidate(i)))
                 .find(|(_, n)| !taken.contains(&n.to_ascii_uppercase()) && !src_names.contains(&n.to_ascii_uppercase()))
             {
                 Some((i, n)) => {
@@ -206,6 +221,23 @@ mod tests {
         let renamed = renames.get("$TD_AUDIT_GENERATED_(1F3)").expect("the colliding generated block is renamed");
         assert_ne!(renamed, "$TD_AUDIT_GENERATED_(1F3)");
         assert!(renamed.starts_with("$TD_AUDIT_GENERATED_("), "renamed to {renamed}");
+    }
+
+    /// A generated destination for a name already at the 255-byte block-name
+    /// limit truncates the prefix so the numeric suffix still fits.
+    #[test]
+    fn generated_destinations_fit_the_block_name_limit() {
+        let long = "A".repeat(255);
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert(long.clone(), Arc::new(Block::new(&long)));
+        let mut src = Drawing::new_imperial();
+        let mut b = Block::new(&long);
+        b.anonymous = true;
+        src.blocks.insert(long.clone(), Arc::new(b));
+        let renames = block_renames(&d, &src, None);
+        let to = renames.get(&long).expect("the colliding block is renamed");
+        assert!(to.len() <= 255, "destination fits the limit: {} bytes", to.len());
+        assert_ne!(to, &long);
     }
 
     /// Rename lookups resolve a differently-cased reference to the renamed
