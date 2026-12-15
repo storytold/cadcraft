@@ -389,6 +389,14 @@ fn draw_selected_table(ui: &mut egui::Ui, tbl: &TableSummary, st: &mut State, ac
     });
 }
 
+fn export_table_params(hex: &str, path: &str) -> Value {
+    let is_tsv = std::path::Path::new(path.trim())
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("tsv") || ext.eq_ignore_ascii_case("txt"));
+    if is_tsv { json!({ "handle": hex, "path": path, "separator": "\t" }) } else { json!({ "handle": hex, "path": path }) }
+}
+
 fn handle_action(app: &mut CadApp, tables: &[TableSummary], action: Action) {
     match action {
         Action::None => {}
@@ -412,7 +420,8 @@ fn handle_action(app: &mut CadApp, tables: &[TableSummary], action: Action) {
         Action::WriteBack(hex) => run_update_cmd(app, Some(&hex), "write"),
         Action::ExportTable(hex) => {
             let _ = app.pick_then(crate::Pick::Save("table.xlsx".into()), move |app, path| {
-                app.run("tableexport", json!({ "handle": hex, "path": path })).map(|v| {
+                let params = export_table_params(&hex, &path);
+                app.run("tableexport", params).map(|v| {
                     app.datalink_dlg.status = v["message"].as_str().map(str::to_string);
                     app.datalink_dlg.error = None;
                     v
@@ -428,7 +437,10 @@ fn handle_action(app: &mut CadApp, tables: &[TableSummary], action: Action) {
                 app.datalink_dlg.error = None;
                 app.datalink_dlg.status = Some("Data link removed.".into());
             }
-            Err(e) => app.datalink_dlg.error = Some(e),
+            Err(e) => {
+                app.datalink_dlg.status = None;
+                app.datalink_dlg.error = Some(e);
+            }
         },
         Action::UpdateAll => run_update_cmd(app, None, "read"),
     }
@@ -452,7 +464,10 @@ fn run_link(app: &mut CadApp, hex: &str) {
             app.datalink_dlg.error = None;
             app.datalink_dlg.status = Some(format!("Linked ({rows}×{cols})."));
         }
-        Err(e) => app.datalink_dlg.error = Some(e),
+        Err(e) => {
+            app.datalink_dlg.status = None;
+            app.datalink_dlg.error = Some(e);
+        }
     }
 }
 
@@ -468,10 +483,14 @@ fn run_update_cmd(app: &mut CadApp, hex: Option<&str>, direction: &str) {
                 app.datalink_dlg.error = None;
                 app.datalink_dlg.status = v["message"].as_str().map(str::to_string);
             } else {
+                app.datalink_dlg.status = None;
                 app.datalink_dlg.error = Some(errs.join("\n"));
             }
         }
-        Err(e) => app.datalink_dlg.error = Some(e),
+        Err(e) => {
+            app.datalink_dlg.status = None;
+            app.datalink_dlg.error = Some(e);
+        }
     }
 }
 
@@ -561,5 +580,32 @@ mod tests {
         route(&mut app, "datalink", &Value::Null);
         assert_eq!(app.datalink_dlg.selected_table.as_deref(), Some(hex.as_str()));
         assert_eq!(app.datalink_dlg.start_row, 1);
+    }
+
+    #[test]
+    fn export_params_use_tab_for_tsv_and_errors_clear_stale_status() {
+        assert_eq!(export_table_params("10", "bom.tsv")["separator"], json!("\t"));
+        assert_eq!(export_table_params("10", "bom.TXT")["separator"], json!("\t"));
+        assert!(export_table_params("10", "bom.csv").get("separator").is_none());
+        assert!(export_table_params("10", "bom.xlsx").get("separator").is_none());
+
+        let (mut app, hex) = app_with_table();
+        route(&mut app, "datalink", &Value::Null);
+
+        app.datalink_dlg.status = Some("Old status".into());
+        app.datalink_dlg.path = "missing_file.xlsx".into();
+        run_link(&mut app, &hex);
+        assert!(app.datalink_dlg.error.is_some());
+        assert_eq!(app.datalink_dlg.status, None);
+
+        app.datalink_dlg.status = Some("Old status".into());
+        run_update_cmd(&mut app, Some("not-hex"), "read");
+        assert!(app.datalink_dlg.error.is_some());
+        assert_eq!(app.datalink_dlg.status, None);
+
+        app.datalink_dlg.status = Some("Old status".into());
+        handle_action(&mut app, &[], Action::Unlink("not-hex".into()));
+        assert!(app.datalink_dlg.error.is_some());
+        assert_eq!(app.datalink_dlg.status, None);
     }
 }

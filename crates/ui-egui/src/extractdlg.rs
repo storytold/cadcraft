@@ -125,6 +125,9 @@ pub struct State {
     pub error: Option<String>,
     pub status: Option<String>,
     uid: Option<u64>,
+    instance_id: u64,
+    imported_properties: Option<(String, Vec<String>)>,
+    imported_group_by: Option<(String, Vec<String>)>,
 }
 
 impl Default for State {
@@ -165,13 +168,27 @@ impl Default for State {
             error: None,
             status: None,
             uid: None,
+            instance_id: 0,
+            imported_properties: None,
+            imported_group_by: None,
         }
     }
 }
 
 impl State {
     pub fn reset(&mut self) {
+        let next_id = self.instance_id.wrapping_add(1).max(1);
         *self = Self::default();
+        self.instance_id = next_id;
+    }
+
+    fn set_mode(&mut self, mode: ExtractMode) {
+        if self.mode != mode && mode == ExtractMode::Entities {
+            // Switching manually away from Blocks clears hidden block/tag filters so they don't silently narrow entity queries.
+            self.blocks = "*".into();
+            self.tags = "*".into();
+        }
+        self.mode = mode;
     }
 
     /// Populate wizard fields from a parsed `.dxe` [`DataExtractionSpec`].
@@ -190,9 +207,13 @@ impl State {
         self.nested = spec.nested;
         self.combine = spec.combine.unwrap_or(true);
         self.totals_row = spec.totals_row;
-        self.properties = spec.properties.join(", ");
+        let props_joined = spec.properties.join(", ");
+        self.properties = props_joined.clone();
+        self.imported_properties = (!spec.properties.is_empty()).then(|| (props_joined, spec.properties.clone()));
         self.filters = spec.filters.iter().map(|f| FilterRow { property: f.property.clone(), op: f.op.clone(), value: f.value.clone() }).collect();
-        self.group_by = spec.group_by.join(", ");
+        let group_joined = spec.group_by.join(", ");
+        self.group_by = group_joined.clone();
+        self.imported_group_by = (!spec.group_by.is_empty()).then(|| (group_joined, spec.group_by.clone()));
         self.aggregates = spec
             .aggregates
             .iter()
@@ -246,6 +267,15 @@ fn split_csv_list(s: &str) -> Vec<String> {
     s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect()
 }
 
+fn effective_csv_list(raw: &str, imported: &Option<(String, Vec<String>)>) -> Vec<String> {
+    if let Some((joined, items)) = imported
+        && *joined == raw
+    {
+        return items.clone();
+    }
+    split_csv_list(raw)
+}
+
 fn build_query_params(st: &State) -> Value {
     let mut map = serde_json::Map::new();
     match st.mode {
@@ -282,7 +312,7 @@ fn build_query_params(st: &State) -> Value {
     if st.totals_row {
         map.insert("totalsRow".into(), json!(true));
     }
-    let props = split_csv_list(&st.properties);
+    let props = effective_csv_list(&st.properties, &st.imported_properties);
     if !props.is_empty() {
         map.insert("properties".into(), json!(props));
     }
@@ -295,7 +325,7 @@ fn build_query_params(st: &State) -> Value {
     if !filters.is_empty() {
         map.insert("filters".into(), json!(filters));
     }
-    let group_by = split_csv_list(&st.group_by);
+    let group_by = effective_csv_list(&st.group_by, &st.imported_group_by);
     if !group_by.is_empty() {
         map.insert("groupBy".into(), json!(group_by));
     }
@@ -469,8 +499,12 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 
     handle_action(app, action);
 
-    if cancel || (finish && confirm(app)) {
+    let finish_ok = finish && confirm(app);
+    if cancel || finish_ok {
         *open = false;
+    }
+    if !*open {
+        app.extract_dlg.instance_id = app.extract_dlg.instance_id.wrapping_add(1).max(1);
     }
 }
 
@@ -498,10 +532,12 @@ fn draw_source_step(ui: &mut egui::Ui, st: &mut State, action: &mut Action) {
 
     ui.add_space(8.0);
     ui.heading(crate::tl!("What to Extract"));
+    let mut next_mode = st.mode;
     ui.horizontal(|ui| {
-        ui.radio_value(&mut st.mode, ExtractMode::Blocks, crate::tl!("Block References & Attributes"));
-        ui.radio_value(&mut st.mode, ExtractMode::Entities, crate::tl!("All / Selected Entity Types"));
+        ui.radio_value(&mut next_mode, ExtractMode::Blocks, crate::tl!("Block References & Attributes"));
+        ui.radio_value(&mut next_mode, ExtractMode::Entities, crate::tl!("All / Selected Entity Types"));
     });
+    st.set_mode(next_mode);
     ui.horizontal(|ui| {
         ui.radio_value(&mut st.scope, Scope::EntireDrawing, crate::tl!("Entire drawing"));
         let sel_label = format!("Current selection ({})", st.selected_handles.len());
@@ -548,10 +584,14 @@ fn draw_query_step(ui: &mut egui::Ui, st: &mut State) {
     ui.heading(crate::tl!("Columns, Grouping & Filters"));
     egui::Grid::new("dx_query_top").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
         ui.label(crate::tl!("Properties / Tags"));
-        ui.add(egui::TextEdit::singleline(&mut st.properties).desired_width(340.0).hint_text("Type, Layer, Length, Area"));
+        if ui.add(egui::TextEdit::singleline(&mut st.properties).desired_width(340.0).hint_text("Type, Layer, Length, Area")).changed() {
+            st.imported_properties = None;
+        }
         ui.end_row();
         ui.label(crate::tl!("Group by"));
-        ui.add(egui::TextEdit::singleline(&mut st.group_by).desired_width(340.0).hint_text("Layer, Name"));
+        if ui.add(egui::TextEdit::singleline(&mut st.group_by).desired_width(340.0).hint_text("Layer, Name")).changed() {
+            st.imported_group_by = None;
+        }
         ui.end_row();
         ui.label(crate::tl!("Sort by column"));
         ui.horizontal(|ui| {
@@ -564,7 +604,18 @@ fn draw_query_step(ui: &mut egui::Ui, st: &mut State) {
         ui.label(crate::tl!("Add column:"));
         for col in ["Type", "Layer", "Length", "Area", "Name", "Handle", "Parent", "Depth"] {
             if ui.small_button(col).clicked() {
-                append_token(&mut st.properties, col);
+                if let Some((joined, items)) = &mut st.imported_properties
+                    && *joined == st.properties
+                {
+                    if !items.iter().any(|p| p.trim().eq_ignore_ascii_case(col)) {
+                        items.push(col.to_string());
+                    }
+                    append_token(&mut st.properties, col);
+                    *joined = st.properties.clone();
+                } else {
+                    append_token(&mut st.properties, col);
+                    st.imported_properties = None;
+                }
             }
         }
     });
@@ -664,11 +715,14 @@ fn draw_preview_step(ui: &mut egui::Ui, st: &State, action: &mut Action) {
 fn draw_output_step(ui: &mut egui::Ui, st: &mut State, action: &mut Action) {
     ui.heading(crate::tl!("Output Targets"));
     ui.checkbox(&mut st.insert_table, crate::tl!("Insert drawing TABLE entity"));
-    ui.add_enabled_ui(st.insert_table, |ui| {
-        egui::Grid::new("dx_out_tbl").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
+    ui.add_enabled_ui(st.insert_table || st.save_template, |ui| {
+        ui.horizontal(|ui| {
             ui.label(crate::tl!("Table title"));
             ui.add(egui::TextEdit::singleline(&mut st.table_title).desired_width(260.0).hint_text("BOM / Schedule"));
-            ui.end_row();
+        });
+    });
+    ui.add_enabled_ui(st.insert_table, |ui| {
+        egui::Grid::new("dx_out_tbl").num_columns(2).spacing([8.0, 4.0]).show(ui, |ui| {
             ui.label(crate::tl!("Insertion point (X, Y)"));
             ui.horizontal(|ui| {
                 ui.add(egui::TextEdit::singleline(&mut st.at_x).desired_width(90.0));
@@ -756,7 +810,37 @@ fn append_token(list: &mut String, tok: &str) {
     }
 }
 
+fn is_current_picker(app: &CadApp, expected_id: u64, expected_uid: Option<u64>) -> bool {
+    app.extract_dlg.instance_id == expected_id && (expected_uid.is_none() || app.session.state().ok().map(|s| s.uid) == expected_uid)
+}
+
+fn apply_picked_template_load(app: &mut CadApp, expected_id: u64, expected_uid: Option<u64>, path: String) {
+    if !is_current_picker(app, expected_id, expected_uid) {
+        return;
+    }
+    app.extract_dlg.template_load_path = path.clone();
+    load_dxe_from_disk(app, &path);
+}
+
+fn apply_picked_file_save(app: &mut CadApp, expected_id: u64, expected_uid: Option<u64>, path: String) {
+    if !is_current_picker(app, expected_id, expected_uid) {
+        return;
+    }
+    app.extract_dlg.file_path = path;
+    app.extract_dlg.error = None;
+}
+
+fn apply_picked_template_save(app: &mut CadApp, expected_id: u64, expected_uid: Option<u64>, path: String) {
+    if !is_current_picker(app, expected_id, expected_uid) {
+        return;
+    }
+    app.extract_dlg.template_save_path = path;
+    app.extract_dlg.error = None;
+}
+
 fn handle_action(app: &mut CadApp, action: Action) {
+    let expected_id = app.extract_dlg.instance_id;
+    let expected_uid = app.extract_dlg.uid;
     match action {
         Action::None => {}
         Action::RefreshPreview => {
@@ -767,9 +851,8 @@ fn handle_action(app: &mut CadApp, action: Action) {
             load_dxe_from_disk(app, &p);
         }
         Action::BrowseTemplateLoad => {
-            let _ = app.pick_then(crate::Pick::Open, |app, path| {
-                app.extract_dlg.template_load_path = path.clone();
-                load_dxe_from_disk(app, &path);
+            let _ = app.pick_then(crate::Pick::Open, move |app, path| {
+                apply_picked_template_load(app, expected_id, expected_uid, path);
                 Ok(Value::Null)
             });
         }
@@ -779,9 +862,8 @@ fn handle_action(app: &mut CadApp, action: Action) {
             } else {
                 app.extract_dlg.file_path.trim().to_string()
             };
-            let _ = app.pick_then(crate::Pick::Save(suggested), |app, path| {
-                app.extract_dlg.file_path = path;
-                app.extract_dlg.error = None;
+            let _ = app.pick_then(crate::Pick::Save(suggested), move |app, path| {
+                apply_picked_file_save(app, expected_id, expected_uid, path);
                 Ok(Value::Null)
             });
         }
@@ -791,9 +873,8 @@ fn handle_action(app: &mut CadApp, action: Action) {
             } else {
                 app.extract_dlg.template_save_path.trim().to_string()
             };
-            let _ = app.pick_then(crate::Pick::Save(suggested), |app, path| {
-                app.extract_dlg.template_save_path = path;
-                app.extract_dlg.error = None;
+            let _ = app.pick_then(crate::Pick::Save(suggested), move |app, path| {
+                apply_picked_template_save(app, expected_id, expected_uid, path);
                 Ok(Value::Null)
             });
         }
@@ -824,13 +905,13 @@ pub fn confirm(app: &mut CadApp) -> bool {
             return false;
         }
         map.insert("at".into(), json!([x, y]));
-        if !app.extract_dlg.table_title.trim().is_empty() {
-            map.insert("title".into(), json!(app.extract_dlg.table_title.trim()));
-        }
         let selection_scoped = app.extract_dlg.scope == Scope::Selection && !app.extract_dlg.selected_handles.is_empty();
         if app.extract_dlg.live_link && !selection_scoped {
             map.insert("link".into(), json!(true));
         }
+    }
+    if (app.extract_dlg.insert_table || app.extract_dlg.save_template) && !app.extract_dlg.table_title.trim().is_empty() {
+        map.insert("title".into(), json!(app.extract_dlg.table_title.trim()));
     }
     if app.extract_dlg.export_file {
         let file = app.extract_dlg.file_path.trim();
@@ -955,5 +1036,70 @@ mod tests {
         let params = build_query_params(&st);
         assert_eq!(params["blocks"], json!("VALVE*"));
         assert_eq!(params["sortBy"], json!([{ "column": "Layer", "desc": false }, { "column": "Length", "desc": true }]));
+    }
+
+    #[test]
+    fn apply_spec_preserves_comma_names_until_edited_and_mode_switch_clears_hidden_blocks() {
+        let spec =
+            DataExtractionSpec { properties: vec!["Size, Spec".into(), "Length".into()], group_by: vec!["Dept, Area".into()], ..Default::default() };
+        let mut st = State::default();
+        st.apply_spec(&spec);
+        let p = build_query_params(&st);
+        assert_eq!(p["properties"], json!(["Size, Spec", "Length"]));
+        assert_eq!(p["groupBy"], json!(["Dept, Area"]));
+
+        // User edit clears the preserved raw vector and falls back to CSV splitting.
+        st.properties = "Layer, Area".into();
+        let p2 = build_query_params(&st);
+        assert_eq!(p2["properties"], json!(["Layer", "Area"]));
+        assert_eq!(p2["groupBy"], json!(["Dept, Area"]));
+
+        // Manual switch from Blocks -> Entities resets hidden block/tag filters.
+        let mut app = app_with_sample();
+        route(&mut app, "dataextraction", &Value::Null);
+        app.extract_dlg.set_mode(ExtractMode::Blocks);
+        app.extract_dlg.blocks = "VALVE".into();
+        app.extract_dlg.tags = "PART".into();
+        app.extract_dlg.set_mode(ExtractMode::Entities);
+        assert_eq!(app.extract_dlg.blocks, "*");
+        assert_eq!(app.extract_dlg.tags, "*");
+        let eq = build_query_params(&app.extract_dlg);
+        assert!(eq.get("blocks").is_none());
+        assert!(eq.get("tags").is_none());
+
+        // Stale picker callback from an older wizard instance is ignored after reset().
+        let old_id = app.extract_dlg.instance_id;
+        let old_uid = app.extract_dlg.uid;
+        route(&mut app, "dataextraction", &Value::Null);
+        assert_ne!(app.extract_dlg.instance_id, old_id);
+        apply_picked_file_save(&mut app, old_id, old_uid, "stale.xlsx".into());
+        assert!(app.extract_dlg.file_path.is_empty());
+
+        // Current instance accepts picker callback.
+        let cur_id = app.extract_dlg.instance_id;
+        let cur_uid = app.extract_dlg.uid;
+        apply_picked_file_save(&mut app, cur_id, cur_uid, "bom.xlsx".into());
+        assert_eq!(app.extract_dlg.file_path, "bom.xlsx");
+    }
+
+    #[test]
+    fn confirm_saves_table_title_in_template_even_without_inserting_table() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-dxdlg-title-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tpl = dir.join("sched.dxe");
+
+        let mut app = app_with_sample();
+        route(&mut app, "dataextraction", &Value::Null);
+        app.extract_dlg.insert_table = false;
+        app.extract_dlg.save_template = true;
+        app.extract_dlg.template_save_path = tpl.to_str().unwrap().to_string();
+        app.extract_dlg.table_title = "Valve Schedule".into();
+        assert!(confirm(&mut app), "{:?}", app.extract_dlg.error);
+
+        let raw: Value = serde_json::from_str(&std::fs::read_to_string(&tpl).unwrap()).unwrap();
+        assert_eq!(raw["spec"]["title"], json!("Valve Schedule"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
