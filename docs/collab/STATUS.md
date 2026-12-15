@@ -1471,3 +1471,22 @@
   test, collab, i18n, assets, layers, wasm). Truth `collab/integration` =
   `feat/collab-adapter-cadcraft` на коде + этот docs, запушены в форк; #3937/
   #3935/#4091 `MERGEABLE`; пин `83724dbd`, `Cargo.lock` и `.github` не тронуты.
+
+## 5.54 — 2026-12-15 — дрейф `main` `377ba497` сведён merge-коммитом
+
+- `origin/main` `377ba497` (+17 после `fd367c47`: PR #4103, #4007, #4165
+  release-cadcraft-0.22.1, #3778, ускорение чтения DXF,
+  `EntityStore::modify_each`) сведён в truth `collab/integration`
+  merge-коммитом `40e05229` (родители `fd367c47`, `377ba497`).
+- `git merge-tree --write-tree collab/integration origin/main` → `94a5e7c8`,
+  rc=0; merge-коммит несёт ровно 14 файлов, +291/−66 (`Cargo.lock`/
+  `Cargo.toml` — только версия 0.22.0 → 0.22.1 из релиза; `.github` пуст,
+  пин craft-libs `83724dbd` в `Cargo.toml`/`Cargo.lock` не тронут).
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR`, `CRAFT_I18N_DIR`): `cargo xtask ci`
+  на `40e05229` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers,
+  wasm); nextest 6838 passed, 24 skipped, 0 failed.
+- Truth `collab/integration` и `feat/collab-adapter-cadcraft` на этой голове
+  с docs-коммитом, запушены в форк; #3937/#3935/#4091 `MERGEABLE`,
+  `behind origin/main` — 0; пин `83724dbd`, `Cargo.lock`-пин и `.github` не
+  тронуты.
