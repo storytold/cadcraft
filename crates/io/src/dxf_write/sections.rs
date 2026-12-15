@@ -1630,7 +1630,7 @@ pub(super) fn tags_kept_for(
     crate::dxf_raw::render_settings_versions(&mut w.t, d.foreign.version.as_deref().and_then(Version::for_acadver), read_as);
     crate::dxf_raw::data_store(&mut w.t, d, target >= Version::R2013);
     add_class_instance_counts(&mut w.t, target);
-    mark_xrefs(&mut w.t, d);
+    mark_xrefs(&mut w.t, d, &cx.block_renames);
     plot_settings_compatibility(&mut w.t, target);
     (w.t, kept, linetypes_cut)
 }
@@ -1782,12 +1782,17 @@ fn add_class_instance_counts(tags: &mut Vec<Tag>, target: Version) {
 
 /// Xref blocks (DXF Reference, BLOCK): bit 4 of group 70 and the external drawing's path in
 /// group 1, set on the written BLOCK records of blocks that have an `xref_path`.
-fn mark_xrefs(tags: &mut [Tag], d: &Drawing) {
-    // Overlays add bit 8.
+fn mark_xrefs(tags: &mut [Tag], d: &Drawing, block_renames: &HashMap<String, String>) {
+    // Overlays add bit 8. Keys are the names blocks are written under (after
+    // any layout-collision rename), so the path lands on the renamed record,
+    // not on a layout holding the original name.
     let xrefs: HashMap<String, (&str, i64)> = d
         .blocks
         .values()
-        .filter_map(|b| Some((b.name.to_ascii_uppercase(), (b.xref_path.as_deref()?, if b.xref_overlay { 12 } else { 4 }))))
+        .filter_map(|b| {
+            let out = block_renames.get(&b.name.to_ascii_uppercase()).map(|n| n.to_ascii_uppercase()).unwrap_or_else(|| b.name.to_ascii_uppercase());
+            Some((out, (b.xref_path.as_deref()?, if b.xref_overlay { 12 } else { 4 })))
+        })
         .collect();
     if xrefs.is_empty() {
         return;

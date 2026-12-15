@@ -928,6 +928,38 @@ fn generated_dimension_names_avoid_renamed_user_blocks() {
     assert_eq!(r.model.iter().filter(|e| matches!(e.kind, EntityKind::Dimension(_))).count(), 10, "all ten dimensions kept");
 }
 
+/// An xref block renamed at write time (its name is a layout's) keeps its
+/// external reference path and flags on the renamed record; the layout's own
+/// record stays a plain layout block.
+#[test]
+fn renamed_xref_block_keeps_its_reference() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("B".into());
+    d.layouts.push(second);
+    let mut xref = cadcraft_doc::Block::new("B");
+    xref.xref_path = Some("parts.dxf".into());
+    xref.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x77B),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0), b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(xref.name.clone(), std::sync::Arc::new(xref));
+    d.add(
+        &Space::Model,
+        Common::default(),
+        EntityKind::Insert(cadcraft_doc::Insert { block: "B".into(), insert: cadcraft_doc::geom::Vec3::new(5.0, 5.0, 0.0), ..Default::default() }),
+    )
+    .unwrap();
+    let text = write_dxf(&d);
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let renamed = r.block("B1").expect("the renamed xref block");
+    assert_eq!(renamed.xref_path.as_deref(), Some("parts.dxf"), "the xref path lands on the renamed block");
+    let second = r.layouts.iter().find(|l| l.name == "Second").expect("the Second layout");
+    assert_eq!(second.block_name.as_deref(), Some("B"));
+    assert!(second.entities.is_empty(), "nothing routed into Second");
+}
+
 /// A user block carrying a layout's stored name is renamed at write time (and
 /// its INSERTs with it), so the file holds one definition under the layout
 /// name (the layout's) and the user's geometry under the fresh name.
