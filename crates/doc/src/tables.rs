@@ -558,8 +558,11 @@ impl DimStyle {
     }
 
     /// The DIMLFAC that scales a linear measurement of a dimension in paper space (`paper`) or
-    /// model space. A negative DIMLFAC applies only in paper space, as its absolute value; in
-    /// model space the measurement is not scaled (Autodesk's DXF Reference).
+    /// model space. A negative DIMLFAC applies only in paper space: "negative values are applied to
+    /// paper space only" (Autodesk's public help, DIMLFAC system variable:
+    /// <https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-B6063785-B199-4A9A-8BD7-2108EB0AB7ED.htm>).
+    /// The page doesn't say what is applied there; taking the absolute value is the reading #3540
+    /// already used for group 42.
     pub fn linear_factor_in(&self, paper: bool) -> f64 {
         match self.linear_factor {
             f if f < 0.0 && paper => f.abs(),

@@ -976,7 +976,10 @@ fn fresh_dim_name(d: &Drawing, n: &mut usize) -> String {
 
 type DimDef = (String, String, Vec<Entity>);
 
-/// Whether `e` lies in a layout's paper space (a negative DIMLFAC applies there only).
+/// Whether `e` lies in a layout's paper space (a negative DIMLFAC applies there only). An object
+/// in a block definition is in no space, so it counts as model space: one `*D` block serves every
+/// insert of the definition. The renderer goes by the space of the insert instead, so for a
+/// dimension in a block inserted on a layout the two can differ.
 fn in_paper(d: &Drawing, e: &Entity) -> bool {
     d.space_of(e.handle).is_some_and(|s| s.is_paper())
 }

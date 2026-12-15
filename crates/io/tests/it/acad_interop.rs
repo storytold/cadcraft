@@ -328,7 +328,16 @@ fn negative_dimlfac_follows_the_dimension_space() {
 
 /// The number in the text of the dimension block CADCraft's direct DXF output writes.
 fn block_text_value(d: &Drawing) -> f64 {
-    let t = tags(&write_dxf(d));
+    block_text_value_in(&write_dxf(d))
+}
+
+/// The same number in the DXF read back from `d`'s DWG.
+fn block_text_value_dwg(d: &Drawing) -> f64 {
+    block_text_value_in(&dxf_of_dwg(d))
+}
+
+fn block_text_value_in(dxf: &str) -> f64 {
+    let t = tags(dxf);
     let mtext = t.iter().position(|(c, v)| *c == 0 && v == "MTEXT").expect("the dimension block's text");
     let text = &t[mtext..].iter().find(|(c, _)| *c == 1).expect("its group 1").1;
     let value = text.rsplit(';').next().unwrap_or(text);
@@ -349,6 +358,10 @@ fn negative_dimlfac_text_follows_the_dimension_space() {
     paper.add(&Space::Paper("Layout1".into()), entity.common.clone(), entity.kind.clone()).unwrap();
     let in_paper = block_text_value(&paper);
     assert!((in_paper - 2.0 * raw).abs() < 1e-9, "paper space writes it times the absolute DIMLFAC, not {in_paper}");
+
+    // DWG goes through the same writer.
+    let (in_model, in_paper) = (block_text_value_dwg(&model), block_text_value_dwg(&paper));
+    assert!((in_model - raw).abs() < 1e-9 && (in_paper - 2.0 * raw).abs() < 1e-9, "DWG: model {in_model}, paper {in_paper}, unscaled {raw}");
 }
 
 #[test]
@@ -405,12 +418,16 @@ fn stored_measurement_dxf(d: &Drawing) -> f64 {
     t[dim..].iter().find(|(c, _)| *c == 42).unwrap().1.parse().unwrap()
 }
 
-/// Group 42 of a dimension in the DXF AutoCAD reads from `d`'s DWG.
-fn stored_measurement(d: &Drawing) -> f64 {
+/// The DXF of `d`'s DWG.
+fn dxf_of_dwg(d: &Drawing) -> String {
     cadcraft_io::dwg_worker::allow_in_process();
     let dwg = write_with(d, "case.dwg", &SaveOptions { version: Some(Version::R2018), binary: false }).unwrap();
-    let dxf = String::from_utf8(craft_dwg::dwg_to_dxf(&dwg).unwrap()).unwrap();
-    let t = tags(&dxf);
+    String::from_utf8(craft_dwg::dwg_to_dxf(&dwg).unwrap()).unwrap()
+}
+
+/// Group 42 of a dimension in the DXF AutoCAD reads from `d`'s DWG.
+fn stored_measurement(d: &Drawing) -> f64 {
+    let t = tags(&dxf_of_dwg(d));
     let dim = t.iter().position(|(c, v)| *c == 0 && v == "DIMENSION").unwrap();
     t[dim..].iter().find(|(c, _)| *c == 42).unwrap().1.parse().unwrap()
 }
