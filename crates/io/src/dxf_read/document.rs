@@ -543,24 +543,22 @@ pub(super) fn remap_blank_inserts(
             }
         }
     }
-    let reaches = |from: &str, to: &str| {
-        let mut seen: HashSet<&str> = HashSet::new();
-        let mut stack = vec![from];
+    // Everything the target can reach (itself included), computed once:
+    // a blank INSERT in any of those blocks would close a cycle if remapped.
+    let mut reachable: HashSet<String> = HashSet::new();
+    {
+        let mut stack = vec![target_up.clone()];
         while let Some(n) = stack.pop() {
-            if n == to {
-                return true;
-            }
-            if seen.insert(n) {
-                stack.extend(edges.get(n).into_iter().flatten().map(String::as_str));
+            if reachable.insert(n.clone()) {
+                stack.extend(edges.get(&n).into_iter().flatten().cloned());
             }
         }
-        false
-    };
+    }
     let fix = |ents: &mut [(Option<String>, bool, Entity)], container: Option<&str>| {
         for (_, _, e) in ents {
             if let EntityKind::Insert(i) = &mut e.kind
                 && i.block.is_empty()
-                && !container.is_some_and(|c| reaches(&target_up, c))
+                && !container.is_some_and(|c| reachable.contains(c))
             {
                 i.block = target.clone();
             }
