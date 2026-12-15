@@ -444,7 +444,12 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             let mut changed: Option<String> = None;
-            if let Some(v) = p.get("style") {
+            let styles = match p.get("styles") {
+                None => &[][..],
+                Some(Value::Array(values)) => values.as_slice(),
+                Some(_) => return Err(bad(cmd, "`styles` must be an array")),
+            };
+            for v in p.get("style").into_iter().chain(styles) {
                 let sname = v.get("name").and_then(Value::as_str).map(str::trim).filter(|n| !n.is_empty());
                 let sname = sname.ok_or_else(|| bad(cmd, "`style.name` is required"))?;
                 // The name as it is stored (at most 255 characters, as `sanitized` cuts it, and
@@ -520,6 +525,9 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad(cmd, "the table has no name: pass `name`"));
             }
             t.name = with_ending(cmd, &t, &t.name.clone())?;
+            if p.get("confirmReplace") == Some(&Value::Bool(true)) && in_drawing(s.doc()?, &t.name) {
+                return Ok(json!({"name":t.name,"replacement":t.to_file_text()}));
+            }
             match where_param(cmd, p)?.unwrap_or(Where::Drawing) {
                 Where::Folder => {
                     write_folder(cmd, &t)?;
@@ -531,7 +539,12 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
         }
         "save" => {
             let name = table_name(cmd, p)?;
-            let text = table_at(cmd, s.doc()?, &name, where_param(cmd, p)?)?.to_file_text();
+            let table = if str_param(p, "where") == Some("builtin") {
+                PlotStyleTable::builtin(&name).ok_or_else(|| bad(cmd, format!("no built-in table named {name}")))?
+            } else {
+                table_at(cmd, s.doc()?, &name, where_param(cmd, p)?)?
+            };
+            let text = table.to_file_text();
             match str_param(p, "path") {
                 None => Ok(json!({ "name": name, "text": text })),
                 Some(_path) => {

@@ -21,6 +21,10 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         return None;
     }
     let _ = app.run("stylesmanager", json!({ "action": "reload" }));
+    if app.ui.start_tab || app.opening.busy() || app.session.docs.is_empty() {
+        app.ui.dialog = Some("stylesmanager".into());
+        return Some(Ok(Value::Null));
+    }
     Some(crate::docking::command(app, false, &json!({"operation":"open","panel":"plotStyles"})))
 }
 
@@ -75,7 +79,13 @@ enum Pop {
         folder: bool,
         error: String,
     },
+    Replace {
+        name: String,
+        text: String,
+        drawing: u64,
+    },
     Delete {
+        drawing: u64,
         name: String,
         folder: bool,
     },
@@ -131,7 +141,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         .open(open)
         .default_size(vec2(760., 460.))
         .resizable(true)
-        .show(ctx, |ui| content(app, ctx, ui))
+        .show(ctx, |ui| content(app, ctx, ui, false))
         .and_then(|r| r.inner)
         .flatten();
     finish(app, ctx, name, open, action);
@@ -143,7 +153,7 @@ pub fn panel(app: &mut CadApp, ui: &mut egui::Ui) {
         return;
     }
     let ctx = ui.ctx().clone();
-    let action = egui::ScrollArea::vertical().id_salt("plot_panel").show(ui, |ui| content(app, &ctx, ui)).inner;
+    let action = egui::ScrollArea::vertical().id_salt("plot_panel").show(ui, |ui| content(app, &ctx, ui, true)).inner;
     finish(app, &ctx, "stylesmanager", &mut true, action);
 }
 
@@ -157,8 +167,19 @@ fn finish(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool, mu
             let ctx = ctx.clone();
             if app
                 .pick_then(Pick::PlotStyleOpen, move |app, path| {
-                    let result = app.run("stylesmanager", json!({"action":"load","where":DRAWING,"path":path}))?;
-                    if let Some(name) = result["name"].as_str() {
+                    let result = app.run("stylesmanager", json!({"action":"load","where":DRAWING,"path":path,"confirmReplace":true}))?;
+                    if let (Some(name), Some(text)) = (result["name"].as_str(), result["replacement"].as_str()) {
+                        set_temp(
+                            &ctx,
+                            POP,
+                            Pop::Replace {
+                                name: name.to_owned(),
+                                text: text.to_owned(),
+                                drawing: app.session.state().map_err(|e| e.to_string())?.uid,
+                            },
+                        );
+                    } else if let Some(name) = result["name"].as_str() {
+                        ctx.data_mut(|d| d.remove_temp::<(String, String, String)>(egui::Id::unique("pstyle_desc")));
                         set_temp(&ctx, "pstyle_sel", name.to_owned());
                         set_temp(&ctx, "pstyle_where", DRAWING.to_owned());
                     }
@@ -218,6 +239,14 @@ fn finish(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool, mu
                     }
                     set_temp(ctx, "pstyle_sel", n.to_string());
                     set_temp(ctx, "pstyle_where", if folder { FOLDER } else { DRAWING }.to_string());
+                }
+                set_temp(ctx, POP, Pop::None);
+            }
+            (Pop::Replace { .. }, Ok(v)) => {
+                if let Some(n) = v["name"].as_str() {
+                    set_temp(ctx, "pstyle_sel", n.to_owned());
+                    set_temp(ctx, "pstyle_where", DRAWING.to_owned());
+                    ctx.data_mut(|d| d.remove_temp::<(String, String, String)>(egui::Id::unique("pstyle_desc")));
                 }
                 set_temp(ctx, POP, Pop::None);
             }
@@ -386,7 +415,24 @@ fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
                     }
                 });
             }
-            Pop::Delete { name, folder } => {
+            Pop::Replace { name, text, drawing } => {
+                if app.session.state().ok().map(|state| state.uid) != Some(*drawing) {
+                    close = true;
+                    return;
+                }
+                ui.label(format!("{} {}?", crate::tl!("Replace"), name));
+                if ui.button(crate::tl!("Replace")).clicked() {
+                    action = Some(("stylesmanager", json!({"action":"load","where":DRAWING,"text":text})));
+                }
+                if ui.button(crate::tl!("Cancel")).clicked() {
+                    close = true;
+                }
+            }
+            Pop::Delete { name, folder, drawing } => {
+                if app.session.state().map(|state| state.uid).ok() != Some(*drawing) {
+                    close = true;
+                    return;
+                }
                 ui.label(RichText::new(crate::tf!("Delete {name}?", name = name.as_str())).strong());
                 ui.add_space(4.0);
                 let what = if *folder {
@@ -415,7 +461,7 @@ fn pop_window(app: &mut CadApp, ctx: &egui::Context) -> Action {
 }
 
 /// Plot Style Manager window; returns the command (`stylesmanager` or `pagesetup`) to run after drawing.
-fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui) -> Action {
+fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui, docked: bool) -> Action {
     let t = Tokens::get();
     let Ok(d) = app.session.doc() else {
         ui.label(crate::tl!("Open a drawing first."));
@@ -523,8 +569,8 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui) -> Action {
             if ui.add_enabled(!busy && (in_folder || in_drawing), egui::Button::new(crate::tl!("Rename..."))).clicked() {
                 set_temp(ctx, POP, Pop::Rename { from: sel.clone(), to: sel.clone(), folder: in_folder, error: String::new() });
             }
-            if ui.add_enabled(!busy && (in_folder || in_drawing), egui::Button::new(crate::tl!("Delete..."))).clicked() {
-                set_temp(ctx, POP, Pop::Delete { name: sel.clone(), folder: in_folder });
+            if ui.add_enabled(!busy && (in_folder || in_drawing), egui::Button::new(crate::tl!("Delete..."))).clicked() && let Ok(state) = app.session.state() {
+                    set_temp(ctx, POP, Pop::Delete { drawing: state.uid, name: sel.clone(), folder: in_folder });
             }
         });
         let where_text = if in_folder {
@@ -581,8 +627,7 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui) -> Action {
                 action=Some(("plotstyle.import",Value::Null));
             }
             if ui.add_enabled(!busy && table.is_some(),egui::Button::new(crate::tl!("Export JSON..."))).clicked(){
-                let mut args=json!({"action":"save","name":shown_sel});
-                if shown_place!=BUILTIN {args["where"]=json!(shown_place);}
+                let args = json!({"action":"save","name":shown_sel,"where":shown_place});
                 action=Some(("plotstyle.export",args));
             }
         });
@@ -591,8 +636,90 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui) -> Action {
             return;
         };
         let named = !table.is_color_dependent();
-        if let Ok(doc)=app.session.state(){
-            edits=grid::show(ui,table,&linetypes,d,(doc.uid,doc.revision),shown_place);
+        if docked {
+            if let Ok(doc) = app.session.state() {
+                edits = grid::show(ui, table, &linetypes, d, (doc.uid, doc.revision), shown_place);
+            }
+        } else {
+            egui::ScrollArea::vertical().id_salt("pstyle_rows").max_height(300.0).auto_shrink([false, true]).show(ui, |ui| {
+                egui::Grid::new("pstyle_grid").striped(true).num_columns(if named { 7 } else { 6 }).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
+                    for h in [
+                        crate::tl!("Plot style"),
+                        crate::tl!("Color"),
+                        crate::tl!("Grayscale"),
+                        crate::tl!("Screening"),
+                        crate::tl!("Linetype"),
+                        crate::tl!("Lineweight"),
+                    ] {
+                        ui.label(RichText::new(h).strong());
+                    }
+                    if named {
+                        ui.label("");
+                    }
+                    ui.end_row();
+                    for st in &table.styles {
+                        let style = |k: &str, v: Value| json!({ "name": st.name, k: v });
+                        ui.label(&st.name);
+                        ui.horizontal(|ui| {
+                            let mut object = st.color.is_none();
+                            if ui.checkbox(&mut object, crate::tl!("Object")).changed() {
+                                action = set(&table.name, style("color", if object { Value::Null } else { json!("#000000") }));
+                            }
+                            if let Some(c) = st.color {
+                                let mut rgb = [c.0, c.1, c.2];
+                                if ui.color_edit_button_srgb(&mut rgb).changed() {
+                                    action = set(&table.name, style("color", json!(cadcraft_color::Rgb(rgb[0], rgb[1], rgb[2]).hex())));
+                                }
+                            }
+                        });
+                        // Each cell is named by its column and its style, as a screen reader needs both.
+                        let cell = |column: &str| format!("{column} {}", st.name);
+                        let mut gray = st.grayscale;
+                        if ui.checkbox(&mut gray, "").accessible_name(cell(crate::tl!("Grayscale"))).changed() {
+                            action = set(&table.name, style("grayscale", json!(gray)));
+                        }
+                        let mut screen = st.screening.min(100);
+                        if ui.add(egui::DragValue::new(&mut screen).range(0..=100).suffix(" %")).accessible_name(cell(crate::tl!("Screening"))).changed() {
+                            action = set(&table.name, style("screening", json!(screen)));
+                        }
+                        let lt = st.linetype.clone().unwrap_or_else(|| crate::tl!("Use object linetype").to_string());
+                        let linetype = egui::ComboBox::from_id_salt(("pstyle_lt", &st.name)).selected_text(lt).width(140.0).show_ui(ui, |ui| {
+                            if ui.selectable_label(st.linetype.is_none(), crate::tl!("Use object linetype")).clicked() {
+                                action = set(&table.name, style("linetype", Value::Null));
+                            }
+                            for n in &linetypes {
+                                if ui.selectable_label(st.linetype.as_deref().is_some_and(|x| x.eq_ignore_ascii_case(n)), n).clicked() {
+                                    action = set(&table.name, style("linetype", json!(n)));
+                                }
+                            }
+                        });
+                        linetype.response.accessible_name(cell(crate::tl!("Linetype")));
+                        let lw = st
+                            .lineweight
+                            .map(|w| format!("{:.2} mm", f64::from(w) / 100.0))
+                            .unwrap_or_else(|| crate::tl!("Use object lineweight").to_string());
+                        let lineweight = egui::ComboBox::from_id_salt(("pstyle_lw", &st.name)).selected_text(lw).width(140.0).show_ui(ui, |ui| {
+                            if ui.selectable_label(st.lineweight.is_none(), crate::tl!("Use object lineweight")).clicked() {
+                                action = set(&table.name, style("lineweight", Value::Null));
+                            }
+                            for mm in LINEWEIGHTS {
+                                let hundredths = (mm * 100.0).round() as u16;
+                                if ui.selectable_label(st.lineweight == Some(hundredths), format!("{mm:.2} mm")).clicked() {
+                                    action = set(&table.name, style("lineweight", json!(mm)));
+                                }
+                            }
+                        });
+                        lineweight.response.accessible_name(cell(crate::tl!("Lineweight")));
+                        if named {
+                            let normal = st.name.eq_ignore_ascii_case(cadcraft_doc::NORMAL_STYLE);
+                            if ui.add_enabled(!normal, egui::Button::new(crate::tl!("Remove"))).clicked() {
+                                action = Some(("stylesmanager", json!({ "action": "set", "name": table.name, "removeStyle": st.name })));
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
         }
         if named {
             ui.separator();
@@ -646,13 +773,22 @@ fn content(app: &mut CadApp, ctx: &egui::Context, ui: &mut egui::Ui) -> Action {
     {
         app.set_status(crate::tf!("Can't open the plot styles folder: {why}", why = e.to_string()).to_string());
     }
-    for mut edit in edits {
+    if !edits.is_empty() {
+        let mut batch = json!({"action":"set","name":shown_sel});
+        let mut styles = Vec::new();
+        for edit in edits {
+            if let Some(style) = edit.get("style") {
+                styles.push(style.clone());
+            }
+            if let Some(name) = edit.get("removeStyle") {
+                batch["removeStyle"] = name.clone();
+            }
+        }
+        batch["styles"] = json!(styles);
         if shown_place != BUILTIN {
-            edit["where"] = json!(shown_place);
+            batch["where"] = json!(shown_place);
         }
-        if app.run("stylesmanager", edit).is_err() {
-            break;
-        }
+        let _ = app.run("stylesmanager", batch);
     }
     action
 }

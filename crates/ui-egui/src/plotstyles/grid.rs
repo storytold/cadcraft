@@ -2,7 +2,7 @@ use cadcraft_color::{Color, aci_rgb};
 use cadcraft_doc::{Drawing, Entity, EntityKind};
 use egui::RichText;
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use super::{LINEWEIGHTS, set_temp, temp};
 // Column widths are stored by egui and remain editable independently for CTB and STB.
@@ -56,7 +56,7 @@ fn used_aci_colors(d: &Drawing) -> BTreeSet<u8> {
     struct VisitState {
         used: BTreeSet<u8>,
         stack: Vec<String>,
-        visited: HashSet<(String, String, String)>,
+        visited: HashMap<(String, String, String), usize>,
     }
     fn visit(d: &Drawing, e: &Entity, inherited_layer: Option<&str>, inherited_block: Color, state: &mut VisitState, depth: usize) {
         if depth > 64 {
@@ -67,28 +67,50 @@ fn used_aci_colors(d: &Drawing) -> BTreeSet<u8> {
         match &e.kind {
             EntityKind::Insert(insert) => {
                 // An INSERT is a container; only its instantiated geometry and attributes count.
-                if let Some(block) = d.block(&insert.block)
-                    && !state.stack.iter().any(|name| name.eq_ignore_ascii_case(&insert.block))
-                {
-                    // Repeated instances with the same effective layer and colour have
-                    // identical block-definition colours. Attributes are still checked below.
+                let block = d.block(&insert.block);
+                let attmode = d.header.i64("ATTMODE", 1);
+                let visible = |hidden| attmode != 0 && (!hidden || attmode == 2);
+                let mut defs = HashMap::new();
+                if let Some(block) = block {
                     let context = (insert.block.to_ascii_lowercase(), layer_name.to_ascii_lowercase(), format!("{color:?}"));
-                    if state.visited.insert(context) {
+                    let descend = depth < 64
+                        && !state.stack.iter().any(|name| name.eq_ignore_ascii_case(&insert.block))
+                        && state.visited.get(&context).is_none_or(|previous| depth < *previous);
+                    if descend {
+                        state.visited.insert(context, depth);
                         state.stack.push(insert.block.clone());
-                        for child in block.entities.iter() {
-                            // Layer 0 and ByBlock inherit the insertion context.
+                    }
+                    let mut carried = None;
+                    for child in block.entities.iter() {
+                        if let EntityKind::AttDef(def) = &child.kind {
+                            defs.entry(def.tag.to_ascii_lowercase()).or_insert(&child.common);
+                            if def.constant
+                                && visible(def.invisible)
+                                && !carried.get_or_insert_with(|| insert.attribs_by_tag()).contains_key(&cadcraft_doc::TagKey(&def.tag))
+                                && let Color::Index(index) = resolved(d, child, Some(layer_name), color)
+                                && index > 0
+                            {
+                                state.used.insert(index);
+                            }
+                        } else if descend {
                             visit(d, child, Some(layer_name), color, state, depth + 1);
                         }
+                    }
+                    if descend {
                         state.stack.pop();
                     }
                 }
-                // Attribute instances can override their definition's colour and layer.
                 for attr in &insert.attribs {
-                    if !attr.shown() {
+                    if !visible(attr.invisible) || attr.modes.hidden {
                         continue;
                     }
-                    let attr_layer = attr.props.layer.as_deref().filter(|l| *l != "0").unwrap_or(layer_name);
-                    let attr_color = attr.props.color.unwrap_or(Color::ByBlock);
+                    let def = defs.get(&attr.tag.to_ascii_lowercase());
+                    let attr_layer = match attr.props.layer.as_deref() {
+                        Some("0") => inherited_layer.unwrap_or("0"),
+                        Some(layer) => layer,
+                        None => def.map(|c| c.layer.as_str()).filter(|l| *l != "0").unwrap_or(layer_name),
+                    };
+                    let attr_color = attr.props.color.or_else(|| def.map(|c| c.color)).unwrap_or(Color::ByBlock);
                     let effective = match attr_color {
                         Color::ByLayer => d.layer(attr_layer).map(|l| l.color).unwrap_or(Color::Index(7)),
                         Color::ByBlock => color,
@@ -111,7 +133,7 @@ fn used_aci_colors(d: &Drawing) -> BTreeSet<u8> {
             }
         }
     }
-    let mut state = VisitState { used: BTreeSet::new(), stack: Vec::new(), visited: HashSet::new() };
+    let mut state = VisitState { used: BTreeSet::new(), stack: Vec::new(), visited: HashMap::new() };
     for e in d.model.iter() {
         visit(d, e, None, Color::Index(7), &mut state, 0);
     }
@@ -173,6 +195,7 @@ struct TableUiState {
     // Sorting is a snapshot: editing a value must not move its widget mid-interaction.
     displayed_order: Vec<String>,
     applied_sort: Option<(Sort, Sort)>,
+    sort_dirty: bool,
 }
 
 struct Fitted {
@@ -237,7 +260,11 @@ pub(super) fn show(
     let sort_config = (state.sort, state.secondary);
     let row_names: BTreeSet<_> = rows.iter().map(|st| st.name.as_str()).collect();
     let saved_names: BTreeSet<_> = state.displayed_order.iter().map(String::as_str).collect();
-    if state.applied_sort != Some(sort_config) || row_names != saved_names {
+    let interacting = ui.input(|i| i.pointer.any_down()) || ui.memory(|m| m.focused().is_some());
+    let edited = state.fit.as_ref().is_some_and(|fit| fit.table.styles != table.styles);
+    state.sort_dirty |= edited;
+    if state.applied_sort != Some(sort_config) || row_names != saved_names || (state.sort_dirty && !interacting) {
+        state.sort_dirty = false;
         if let Some((col, descending)) = state.sort {
             rows.sort_by(|a, b| {
                 let mut cmp = sort_key!(a, col).cmp(&sort_key!(b, col));
@@ -513,9 +540,10 @@ pub(super) fn show(
 }
 
 #[test]
-fn bylayer_attribute_on_layer_zero_uses_the_insert_layer() {
+fn bylayer_attribute_explicitly_on_layer_zero_uses_that_layer() {
     use cadcraft_doc::{Attrib, Common, Insert, Space};
     let mut drawing = Drawing::default();
+    drawing.layer_mut("0").unwrap().color = Color::Index(3);
     drawing.ensure_layer("Frame");
     drawing.layer_mut("Frame").unwrap().color = Color::Index(4);
     let mut attr: Attrib = serde_json::from_value(json!({"tag":"ID","text":{"value":"A","height":1,"insert":[0,0,0]}})).unwrap();
@@ -523,5 +551,5 @@ fn bylayer_attribute_on_layer_zero_uses_the_insert_layer() {
     attr.props.color = Some(Color::ByLayer);
     let insert = Insert { block: "Frame".into(), attribs: vec![attr], ..Default::default() };
     drawing.add(&Space::Model, Common { layer: "Frame".into(), ..Default::default() }, EntityKind::Insert(insert)).unwrap();
-    assert_eq!(used_aci_colors(&drawing), BTreeSet::from([4]));
+    assert_eq!(used_aci_colors(&drawing), BTreeSet::from([3]));
 }
