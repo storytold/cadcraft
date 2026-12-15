@@ -256,35 +256,57 @@ impl ZipWriter {
 
     /// Add an entry, deflating it when compression reduces size.
     pub(super) fn add_entry(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
-        if data.len() > MAX_ENTRY_UNCOMPRESSED {
-            return Err(format!("ZIP entry {name} exceeds {MAX_ENTRY_UNCOMPRESSED} bytes"));
-        }
-        if self.total_uncompressed.saturating_add(data.len()) > MAX_TOTAL_UNCOMPRESSED {
-            return Err(format!("ZIP total uncompressed size exceeds {MAX_TOTAL_UNCOMPRESSED} bytes"));
-        }
-        self.add_entry_inner(name, data)
+        self.add_entry_inner(name, data, true)
     }
 
     #[cfg(test)]
     pub(super) fn add_entry_unchecked(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
-        self.add_entry_inner(name, data)
+        self.add_entry_inner(name, data, false)
     }
 
-    fn add_entry_inner(&mut self, name: &str, data: &[u8]) -> Result<(), String> {
+    fn add_entry_inner(&mut self, name: &str, data: &[u8], check_limits: bool) -> Result<(), String> {
+        if check_limits {
+            if data.len() > MAX_ENTRY_UNCOMPRESSED {
+                return Err(format!("ZIP entry {name} exceeds {MAX_ENTRY_UNCOMPRESSED} bytes"));
+            }
+            if self.total_uncompressed.saturating_add(data.len()) > MAX_TOTAL_UNCOMPRESSED {
+                return Err(format!("ZIP total uncompressed size exceeds {MAX_TOTAL_UNCOMPRESSED} bytes"));
+            }
+        }
         let crc = crc32(data);
         let uncomp = u32::try_from(data.len()).map_err(|_| "entry too large for ZIP".to_string())?;
         let deflated = miniz_oxide::deflate::compress_to_vec(data, 6);
         if deflated.len() < data.len() {
-            self.add_raw(name, &deflated, METHOD_DEFLATE, crc, uncomp)
+            self.add_raw_inner(name, &deflated, METHOD_DEFLATE, crc, uncomp, check_limits)
         } else {
-            self.add_raw(name, data, METHOD_STORED, crc, uncomp)
+            self.add_raw_inner(name, data, METHOD_STORED, crc, uncomp, check_limits)
         }
     }
 
     /// Add an already-compressed (or stored) entry verbatim.
     pub(super) fn add_raw(&mut self, name: &str, compressed: &[u8], method: u16, crc: u32, uncompressed_size: u32) -> Result<(), String> {
+        self.add_raw_inner(name, compressed, method, crc, uncompressed_size, true)
+    }
+
+    fn add_raw_inner(
+        &mut self,
+        name: &str,
+        compressed: &[u8],
+        method: u16,
+        crc: u32,
+        uncompressed_size: u32,
+        check_limits: bool,
+    ) -> Result<(), String> {
         if !valid_entry_name(name) {
             return Err(format!("invalid ZIP entry name: {name}"));
+        }
+        if check_limits {
+            if uncompressed_size as usize > MAX_ENTRY_UNCOMPRESSED {
+                return Err(format!("ZIP entry {name} exceeds {MAX_ENTRY_UNCOMPRESSED} bytes"));
+            }
+            if self.total_uncompressed.saturating_add(uncompressed_size as usize) > MAX_TOTAL_UNCOMPRESSED {
+                return Err(format!("ZIP total uncompressed size exceeds {MAX_TOTAL_UNCOMPRESSED} bytes"));
+            }
         }
         let name_bytes = name.as_bytes();
         let name_len = u16::try_from(name_bytes.len()).map_err(|_| "ZIP entry name too long".to_string())?;

@@ -128,7 +128,7 @@ impl DataExtractionSpec {
             if !check_str(trimmed) {
                 return Err(());
             }
-            Ok(Some(s))
+            Ok(Some(trimmed.to_string()))
         };
         self.blocks = check_opt(self.blocks).ok()?;
         self.tags = check_opt(self.tags).ok()?;
@@ -382,5 +382,15 @@ mod tests {
         assert_eq!(p.iter().map(|x| x.rows.iter().filter(|r| **r >= 2).count()).sum::<usize>(), 2998);
         t.breaks = Some(TableBreak { enabled: true, height: f64::INFINITY, ..TableBreak::default() });
         assert_eq!(t.parts().len(), 1);
+    }
+
+    #[test]
+    fn sanitize_rejects_oversized_padding_and_trims_valid_selectors() {
+        let padded = format!("  {}  ", "X".repeat(511));
+        let ok = DataExtractionSpec { blocks: Some(padded), ..DataExtractionSpec::default() }.sanitize().unwrap();
+        assert_eq!(ok.blocks.as_deref(), Some("X".repeat(511).as_str()));
+
+        let too_long_padded = format!("   {}   ", "X".repeat(513));
+        assert!(DataExtractionSpec { blocks: Some(too_long_padded), ..DataExtractionSpec::default() }.sanitize().is_none());
     }
 }

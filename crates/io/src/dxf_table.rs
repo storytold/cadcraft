@@ -225,8 +225,11 @@ pub(crate) fn read_table_xdata(tags: &[Tag], t: &mut Table) {
         b
     });
     t.data_link = x.link.filter(|l| l.path.len() <= 4096 && (!l.path.trim().is_empty() || l.extraction.is_some())).and_then(|mut l| {
+        if l.range.as_ref().is_some_and(|r| r.trim().chars().count() > 255) {
+            return None;
+        }
         l.sheet = l.sheet.map(|s| s.chars().take(255).collect::<String>()).filter(|s| !s.trim().is_empty());
-        l.range = l.range.map(|r| r.chars().take(255).collect::<String>()).filter(|r| !r.trim().is_empty());
+        l.range = l.range.map(|r| r.trim().to_string()).filter(|r| !r.is_empty());
         l.extraction = l.extraction.and_then(DataExtractionSpec::sanitize);
         (!l.path.trim().is_empty() || l.extraction.is_some()).then_some(l)
     });
@@ -251,5 +254,21 @@ mod tests {
 
         let good = DataExtractionSpec { blocks: Some("VALVE".into()), ..Default::default() };
         assert!(good.sanitize().is_some());
+    }
+
+    #[test]
+    fn overlong_datalink_range_is_rejected_without_truncation() {
+        let mut t = Table {
+            col_widths: vec![10.0],
+            row_heights: vec![5.0],
+            cells: vec![vec![cadcraft_doc::TableCell::default()]],
+            data_link: Some(DataLink { path: "bom.xlsx".into(), range: Some("A1:B200".into()), ..Default::default() }),
+            ..Default::default()
+        };
+        let mut extra = TableExtra { v: 1, rows: Vec::new(), cells: Vec::new(), breaks: None, link: t.data_link.clone() };
+        extra.link.as_mut().unwrap().range = Some(format!("A1:{}", "B".repeat(260)));
+        let tags = chunks(&serde_json::to_string(&extra).unwrap()).into_iter().map(|c| Tag::s(1000, c)).collect::<Vec<_>>();
+        read_table_xdata(&[Tag::s(1001, APP), Tag::s(1000, TABLEX)].into_iter().chain(tags).collect::<Vec<_>>(), &mut t);
+        assert!(t.data_link.is_none(), "overlong range must be rejected rather than silently truncated");
     }
 }

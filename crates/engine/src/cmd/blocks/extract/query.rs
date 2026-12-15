@@ -75,7 +75,13 @@ impl Cell {
             Cell::Count(n) => XlsxCell::Number(*n as f64),
             Cell::Num(v) if v.is_finite() => XlsxCell::Number(*v),
             Cell::Num(_) => XlsxCell::Empty,
-            Cell::Text(s) => XlsxCell::from_table_text(s),
+            Cell::Text(s) => {
+                if s.is_empty() {
+                    XlsxCell::Empty
+                } else {
+                    XlsxCell::Text(s.clone())
+                }
+            }
         }
     }
 }
@@ -185,7 +191,7 @@ impl Transform2D {
         Self([1.0, 0.0, 0.0, 0.0, 1.0, 0.0])
     }
 
-    fn from_insert(ins: &Insert, block_base: Vec2) -> Self {
+    fn from_insert_offset(ins: &Insert, grid_offset: Vec2, block_base: Vec2) -> Self {
         let (s, c) = ins.rotation.sin_cos();
         let sx = ins.scale.x;
         let sy = ins.scale.y;
@@ -193,8 +199,8 @@ impl Transform2D {
         let b = -s * sy;
         let c_m = s * sx;
         let d = c * sy;
-        let tx = ins.insert.x - (a * block_base.x + b * block_base.y);
-        let ty = ins.insert.y - (c_m * block_base.x + d * block_base.y);
+        let tx = ins.insert.x + grid_offset.x - (a * block_base.x + b * block_base.y);
+        let ty = ins.insert.y + grid_offset.y - (c_m * block_base.x + d * block_base.y);
         Self([a, b, tx, c_m, d, ty])
     }
 
@@ -207,6 +213,11 @@ impl Transform2D {
     fn apply(self, p: Vec2) -> Vec2 {
         let [a, b, tx, c, d, ty] = self.0;
         Vec2::new(a * p.x + b * p.y + tx, c * p.x + d * p.y + ty)
+    }
+
+    fn apply_vec(self, v: Vec2) -> Vec2 {
+        let [a, b, _, c, d, _] = self.0;
+        Vec2::new(a * v.x + b * v.y, c * v.x + d * v.y)
     }
 
     fn det(self) -> f64 {
@@ -244,6 +255,7 @@ struct Walk<'a> {
     stack: Vec<String>,
     out: Vec<VisitedEntity>,
     truncated: bool,
+    depth_exceeded: bool,
 }
 
 impl<'a> Walk<'a> {
@@ -253,7 +265,7 @@ impl<'a> Walk<'a> {
             return;
         }
         self.out.push(VisitedEntity { entity: Arc::clone(e), tx: parent_tx, parent: parent_path.to_string(), depth });
-        if !self.nested || depth >= MAX_BLOCK_DEPTH {
+        if !self.nested {
             return;
         }
         let EntityKind::Insert(ins) = &e.kind else { return };
@@ -265,28 +277,54 @@ impl<'a> Walk<'a> {
         if self.stack.contains(&key) {
             return;
         }
-        let child_tx = parent_tx.compose(Transform2D::from_insert(ins, block.base.xy()));
+        if block.entities.is_empty() {
+            return;
+        }
+        if depth >= MAX_BLOCK_DEPTH {
+            self.depth_exceeded = true;
+            return;
+        }
         let next_path = if parent_path.is_empty() { block.name.clone() } else { format!("{parent_path} > {}", block.name) };
+        let (sin_r, cos_r) = ins.rotation.sin_cos();
+        let rows = ins.rows.max(1);
+        let cols = ins.cols.max(1);
         self.stack.push(key);
-        for child in block.entities.iter() {
-            if self.out.len() >= MAX_VISITED {
-                self.truncated = true;
-                break;
+        'grid: for r in 0..rows {
+            for c in 0..cols {
+                let dx = f64::from(c) * ins.col_spacing;
+                let dy = f64::from(r) * ins.row_spacing;
+                let off = Vec2::new(cos_r * dx - sin_r * dy, sin_r * dx + cos_r * dy);
+                let child_tx = parent_tx.compose(Transform2D::from_insert_offset(ins, off, block.base.xy()));
+                for child in block.entities.iter() {
+                    if self.out.len() >= MAX_VISITED {
+                        self.truncated = true;
+                        break 'grid;
+                    }
+                    self.visit(child, child_tx, &next_path, depth + 1);
+                    if self.truncated || self.depth_exceeded {
+                        break 'grid;
+                    }
+                }
             }
-            self.visit(child, child_tx, &next_path, depth + 1);
         }
         self.stack.pop();
     }
 }
 
 fn walk_entities(d: &Drawing, roots: &[Arc<Entity>], nested: bool) -> Result<Vec<VisitedEntity>> {
-    let mut walk = Walk { d, nested, stack: Vec::new(), out: Vec::new(), truncated: false };
+    let mut walk = Walk { d, nested, stack: Vec::new(), out: Vec::new(), truncated: false, depth_exceeded: false };
     for e in roots {
         if walk.out.len() >= MAX_VISITED {
             walk.truncated = true;
             break;
         }
         walk.visit(e, Transform2D::identity(), "", 0);
+        if walk.truncated || walk.depth_exceeded {
+            break;
+        }
+    }
+    if walk.depth_exceeded {
+        return Err(bad("dataextraction", format!("nested block depth exceeded {MAX_BLOCK_DEPTH} levels")));
     }
     if walk.truncated {
         return Err(bad("dataextraction", format!("extraction exceeded {MAX_VISITED} visited entities; narrow your selection or filter")));
@@ -396,7 +434,7 @@ fn run_legacy_blocks(d: &Drawing, roots: &[Arc<Entity>], spec: &DataExtractionSp
         }
         let block = d.block(&ins.block).map(|b| b.name.clone()).unwrap_or_else(|| ins.block.clone());
         let world_at = item.tx.apply(ins.insert.xy());
-        let world_rot = item.tx.rotation_deg(ins.rotation);
+        let world_rot = if item.depth == 0 { ins.rotation.to_degrees() } else { item.tx.rotation_deg(ins.rotation) };
         found.push(FoundInsert {
             handle: item.entity.handle.hex(),
             layer: item.entity.common.layer.clone(),
@@ -487,35 +525,166 @@ fn json_to_cell(v: &Value) -> Cell {
     }
 }
 
-fn insert_prop_map(d: &Drawing, item: &VisitedEntity) -> HashMap<String, Cell> {
+struct RowProps {
+    props: HashMap<String, Cell>,
+    attrs: HashMap<String, Cell>,
+}
+
+impl RowProps {
+    fn get(&self, raw_key: &str) -> Option<&Cell> {
+        self.props.get(&norm(raw_key)).or_else(|| self.attrs.get(&raw_key.trim().to_ascii_lowercase()))
+    }
+}
+
+fn insert_prop_map(d: &Drawing, item: &VisitedEntity, tags_pat: Option<&str>, const_cache: &mut HashMap<String, Vec<(String, String)>>) -> RowProps {
     let e = &item.entity;
     let mut map: HashMap<String, Cell> = HashMap::new();
     for (k, v) in qselect::properties(d, e) {
         map.insert(norm(&k), json_to_cell(&v));
     }
-    apply_geometry_metrics(e, item.tx, &mut map);
+    apply_geometry_metrics(e, item.tx, item.depth, &mut map);
     map.insert("parent".into(), Cell::Text(item.parent.clone()));
     map.insert("depth".into(), Cell::Count(item.depth as u64));
+    let mut attrs: HashMap<String, Cell> = HashMap::new();
     if let EntityKind::Insert(ins) = &e.kind {
         let bname = d.block(&ins.block).map(|b| b.name.clone()).unwrap_or_else(|| ins.block.clone());
         let world_at = item.tx.apply(ins.insert.xy());
-        let world_rot = item.tx.rotation_deg(ins.rotation);
+        let world_rot = if item.depth == 0 { ins.rotation.to_degrees() } else { item.tx.rotation_deg(ins.rotation) };
         map.insert("name".into(), Cell::Text(bname.clone()));
         map.insert("block".into(), Cell::Text(bname));
         map.insert("positionx".into(), Cell::Num(world_at.x));
         map.insert("positiony".into(), Cell::Num(world_at.y));
         map.insert("rotation".into(), Cell::Num(world_rot));
-        apply_insert_attrs(d, ins, &mut map);
+        apply_insert_attrs(d, ins, tags_pat, const_cache, &mut attrs);
     }
-    map
+    RowProps { props: map, attrs }
 }
 
-fn apply_geometry_metrics(e: &Entity, tx: Transform2D, map: &mut HashMap<String, Cell>) {
+fn sampled_arc_len(tx: Transform2D, center: Vec2, radius: f64, start: f64, sweep: f64, steps: usize) -> f64 {
+    let mut total = 0.0;
+    let mut prev = tx.apply(center + Vec2::from_angle(start) * radius);
+    for i in 1..=steps {
+        let t = start + sweep * (i as f64 / steps as f64);
+        let cur = tx.apply(center + Vec2::from_angle(t) * radius);
+        total += prev.dist(cur);
+        prev = cur;
+    }
+    total
+}
+
+fn non_uniform_curve_perim(e: &Entity, tx: Transform2D) -> Option<f64> {
+    match &e.kind {
+        EntityKind::Circle(c) => Some(sampled_arc_len(tx, c.center.xy(), c.radius, 0.0, cadcraft_geom::TAU, 256)),
+        EntityKind::Arc(a) => {
+            let sweep = cadcraft_geom::ccw_sweep(a.start, a.end);
+            Some(sampled_arc_len(tx, a.center.xy(), a.radius, a.start, sweep, 128))
+        }
+        EntityKind::Ellipse(el) => {
+            let ge = cadcraft_geom::Ellipse { center: el.center.xy(), major: el.major.xy(), ratio: el.ratio, start: el.start, end: el.end };
+            let sweep = ge.sweep();
+            let steps = 256usize;
+            let mut total = 0.0;
+            let mut prev = tx.apply(ge.at_param(ge.start));
+            for i in 1..=steps {
+                let t = ge.start + sweep * (i as f64 / steps as f64);
+                let cur = tx.apply(ge.at_param(t));
+                total += prev.dist(cur);
+                prev = cur;
+            }
+            Some(total)
+        }
+        EntityKind::LwPolyline(pl) => {
+            if pl.vertices.len() < 2 {
+                return Some(0.0);
+            }
+            let n = pl.vertices.len();
+            let segs = if pl.closed { n } else { n - 1 };
+            let mut total = 0.0;
+            for i in 0..segs {
+                let va = &pl.vertices[i];
+                let vb = &pl.vertices[(i + 1) % n];
+                if let Some((arc, _)) = cadcraft_geom::bulge_to_arc(va.p, vb.p, va.bulge) {
+                    let sweep = cadcraft_geom::ccw_sweep(arc.start, arc.end);
+                    total += sampled_arc_len(tx, arc.center, arc.radius, arc.start, sweep, 64);
+                } else {
+                    total += tx.apply_vec(vb.p - va.p).len();
+                }
+            }
+            Some(total)
+        }
+        _ => None,
+    }
+}
+
+fn apply_geometry_metrics(e: &Entity, tx: Transform2D, depth: usize, map: &mut HashMap<String, Cell>) {
     let [a, b, _, c, d, _] = tx.0;
     let scale_area = tx.det().abs();
-    let scale_len = 0.5 * (a.hypot(c) + b.hypot(d));
+    let sx = a.hypot(c);
+    let sy = b.hypot(d);
+    let dot = a * b + c * d;
+    let scale_max = sx.max(sy).max(1.0);
+    let uniform = (sx - sy).abs() <= 1e-9 * scale_max && dot.abs() <= 1e-9 * scale_max * scale_max;
+
+    if depth > 0 {
+        match &e.kind {
+            EntityKind::Circle(ci) => {
+                let w = tx.apply(ci.center.xy());
+                map.insert("centerx".into(), Cell::Num(w.x));
+                map.insert("centery".into(), Cell::Num(w.y));
+                if uniform {
+                    map.insert("radius".into(), Cell::Num(ci.radius * sx));
+                    map.insert("diameter".into(), Cell::Num(ci.radius * 2.0 * sx));
+                } else {
+                    map.remove("radius");
+                    map.remove("diameter");
+                }
+            }
+            EntityKind::Arc(ar) => {
+                let w = tx.apply(ar.center.xy());
+                map.insert("centerx".into(), Cell::Num(w.x));
+                map.insert("centery".into(), Cell::Num(w.y));
+                if uniform {
+                    map.insert("radius".into(), Cell::Num(ar.radius * sx));
+                } else {
+                    map.remove("radius");
+                }
+            }
+            EntityKind::Ellipse(el) => {
+                let w = tx.apply(el.center.xy());
+                map.insert("centerx".into(), Cell::Num(w.x));
+                map.insert("centery".into(), Cell::Num(w.y));
+            }
+            EntityKind::Line(l) => {
+                let wa = tx.apply(l.a.xy());
+                let wb = tx.apply(l.b.xy());
+                map.insert("ax".into(), Cell::Num(wa.x));
+                map.insert("ay".into(), Cell::Num(wa.y));
+                map.insert("bx".into(), Cell::Num(wb.x));
+                map.insert("by".into(), Cell::Num(wb.y));
+                let delta = tx.apply_vec(l.b.xy() - l.a.xy());
+                map.insert("angle".into(), Cell::Num(delta.y.atan2(delta.x).to_degrees()));
+            }
+            EntityKind::Point(pt) => {
+                let w = tx.apply(pt.p.xy());
+                map.insert("px".into(), Cell::Num(w.x));
+                map.insert("py".into(), Cell::Num(w.y));
+            }
+            EntityKind::Text(t) => {
+                let w = tx.apply(t.insert.xy());
+                map.insert("insertx".into(), Cell::Num(w.x));
+                map.insert("inserty".into(), Cell::Num(w.y));
+            }
+            EntityKind::MText(m) => {
+                let w = tx.apply(m.insert.xy());
+                map.insert("insertx".into(), Cell::Num(w.x));
+                map.insert("inserty".into(), Cell::Num(w.y));
+            }
+            _ => {}
+        }
+    }
+
     if let EntityKind::Line(l) = &e.kind {
-        let len = tx.apply(l.a.xy()).dist(tx.apply(l.b.xy()));
+        let len = tx.apply_vec(l.b.xy() - l.a.xy()).len();
         map.insert("length".into(), Cell::Num(len));
     } else if let EntityKind::LwPolyline(pl) = &e.kind
         && pl.vertices.iter().all(|v| v.bulge == 0.0)
@@ -532,52 +701,89 @@ fn apply_geometry_metrics(e: &Entity, tx: Transform2D, map: &mut HashMap<String,
         map.insert("length".into(), Cell::Num(drawn_len));
         map.insert("perimeter".into(), Cell::Num(drawn_len));
     } else if let Some((area, perim)) = crate::cmd::inquiry::entity_area_perimeter(e) {
-        let scaled_perim = perim * scale_len;
         map.insert("area".into(), Cell::Num(area * scale_area));
-        map.insert("length".into(), Cell::Num(scaled_perim));
-        map.insert("perimeter".into(), Cell::Num(scaled_perim));
-        if map.contains_key("circumference") {
-            map.insert("circumference".into(), Cell::Num(scaled_perim));
+        let world_perim = if uniform { Some(perim * sx) } else { non_uniform_curve_perim(e, tx) };
+        if let Some(wp) = world_perim {
+            map.insert("length".into(), Cell::Num(wp));
+            map.insert("perimeter".into(), Cell::Num(wp));
+            if map.contains_key("circumference") {
+                map.insert("circumference".into(), Cell::Num(wp));
+            }
+        } else {
+            map.remove("length");
+            map.remove("perimeter");
+            map.remove("circumference");
         }
     } else if let Some(v) = map.get("arclength").and_then(Cell::as_f64) {
-        let scaled = v * scale_len;
-        map.insert("arclength".into(), Cell::Num(scaled));
-        map.insert("length".into(), Cell::Num(scaled));
+        let world_arc = if uniform { Some(v * sx) } else { non_uniform_curve_perim(e, tx) };
+        if let Some(wa) = world_arc {
+            map.insert("arclength".into(), Cell::Num(wa));
+            map.insert("length".into(), Cell::Num(wa));
+        } else {
+            map.remove("arclength");
+            map.remove("length");
+        }
     } else if let Some(v) = map.get("circumference").and_then(Cell::as_f64) {
-        let scaled = v * scale_len;
-        map.insert("circumference".into(), Cell::Num(scaled));
-        map.insert("length".into(), Cell::Num(scaled));
-    }
-}
-
-fn apply_insert_attrs(d: &Drawing, ins: &Insert, map: &mut HashMap<String, Cell>) {
-    for a in &ins.attribs {
-        map.entry(norm(&a.tag)).or_insert_with(|| Cell::Text(a.text.value.clone()));
-    }
-    if let Some(block) = d.block(&ins.block) {
-        for child in block.entities.iter() {
-            if let EntityKind::AttDef(a) = &child.kind
-                && a.constant
-            {
-                map.entry(norm(&a.tag)).or_insert_with(|| Cell::Text(a.text.value.clone()));
-            }
+        let world_circ = if uniform { Some(v * sx) } else { non_uniform_curve_perim(e, tx) };
+        if let Some(wc) = world_circ {
+            map.insert("circumference".into(), Cell::Num(wc));
+            map.insert("length".into(), Cell::Num(wc));
+        } else {
+            map.remove("circumference");
+            map.remove("length");
         }
     }
 }
 
-fn eval_filters(map: &HashMap<String, Cell>, filters: &[(String, Op, String)]) -> bool {
-    for (key, op, rhs_str) in filters {
-        let cell = map.get(key);
-        let lhs_str = cell.map(Cell::text).unwrap_or_default();
+fn apply_insert_attrs(
+    d: &Drawing,
+    ins: &Insert,
+    tags_pat: Option<&str>,
+    const_cache: &mut HashMap<String, Vec<(String, String)>>,
+    attrs: &mut HashMap<String, Cell>,
+) {
+    let allow = |tag: &str| tags_pat.is_none_or(|p| matches(p, tag));
+    for a in &ins.attribs {
+        if allow(&a.tag) {
+            attrs.entry(a.tag.trim().to_ascii_lowercase()).or_insert_with(|| Cell::Text(a.text.value.clone()));
+        }
+    }
+    let key = ins.block.to_ascii_uppercase();
+    let consts = const_cache.entry(key).or_insert_with(|| {
+        let mut list = Vec::new();
+        if let Some(block) = d.block(&ins.block) {
+            for child in block.entities.iter() {
+                if let EntityKind::AttDef(a) = &child.kind
+                    && a.constant
+                {
+                    list.push((a.tag.trim().to_ascii_lowercase(), a.text.value.clone()));
+                }
+            }
+        }
+        list
+    });
+    for (tag_lower, val) in consts {
+        if allow(tag_lower) {
+            attrs.entry(tag_lower.clone()).or_insert_with(|| Cell::Text(val.clone()));
+        }
+    }
+}
+
+fn eval_filters(row: &RowProps, filters: &[(String, Op, String)]) -> bool {
+    for (raw_key, op, rhs_str) in filters {
+        let Some(cell) = row.get(raw_key) else {
+            return false;
+        };
+        let lhs_str = cell.text();
         let matched = match op {
             Op::Eq => compare_eq(cell, &lhs_str, rhs_str),
             Op::Ne => !compare_eq(cell, &lhs_str, rhs_str),
             Op::Wild => wildcard(rhs_str, &lhs_str),
-            Op::Gt => match (cell.and_then(Cell::as_f64), rhs_str.trim().parse::<f64>().ok().filter(|v| v.is_finite())) {
+            Op::Gt => match (cell.as_f64(), rhs_str.trim().parse::<f64>().ok().filter(|v| v.is_finite())) {
                 (Some(a), Some(b)) => a > b,
                 _ => false,
             },
-            Op::Lt => match (cell.and_then(Cell::as_f64), rhs_str.trim().parse::<f64>().ok().filter(|v| v.is_finite())) {
+            Op::Lt => match (cell.as_f64(), rhs_str.trim().parse::<f64>().ok().filter(|v| v.is_finite())) {
                 (Some(a), Some(b)) => a < b,
                 _ => false,
             },
@@ -589,8 +795,9 @@ fn eval_filters(map: &HashMap<String, Cell>, filters: &[(String, Op, String)]) -
     true
 }
 
-fn compare_eq(cell: Option<&Cell>, lhs_str: &str, rhs_str: &str) -> bool {
-    if let (Some(a), Ok(b)) = (cell.and_then(Cell::as_f64), rhs_str.trim().parse::<f64>())
+fn compare_eq(cell: &Cell, lhs_str: &str, rhs_str: &str) -> bool {
+    if matches!(cell, Cell::Count(_) | Cell::Num(_))
+        && let (Some(a), Ok(b)) = (cell.as_f64(), rhs_str.trim().parse::<f64>())
         && b.is_finite()
     {
         return (a - b).abs() <= 1e-9;
@@ -602,7 +809,7 @@ fn parse_filters(spec: &DataExtractionSpec) -> Result<Vec<(String, Op, String)>>
     let mut out = Vec::with_capacity(spec.filters.len());
     for f in &spec.filters {
         let op = Op::parse(&f.op).ok_or_else(|| bad("dataextraction", format!("unsupported filter operator {:?} (use =, !=, >, <, *)", f.op)))?;
-        out.push((norm(&f.property), op, f.value.clone()));
+        out.push((f.property.clone(), op, f.value.clone()));
     }
     Ok(out)
 }
@@ -650,21 +857,22 @@ fn parse_aggregates(spec: &[ExtractionAggregate]) -> Result<Vec<(String, AggOp, 
                 format!("{}({})", op.label(), a.column.trim())
             }
         });
-        out.push((norm(&a.column), op, header));
+        out.push((a.column.clone(), op, header));
     }
     Ok(out)
 }
 
-fn aggregate_values(rows: &[&HashMap<String, Cell>], key: &str, op: AggOp) -> Cell {
+fn aggregate_values(rows: &[&RowProps], raw_key: &str, op: AggOp) -> Cell {
+    let trimmed = raw_key.trim();
     if op == AggOp::Count {
-        let n = if key.is_empty() || key == "*" {
+        let n = if trimmed.is_empty() || trimmed == "*" {
             rows.len() as u64
         } else {
-            rows.iter().filter(|m| m.get(key).is_some_and(|c| !c.text().trim().is_empty())).count() as u64
+            rows.iter().filter(|m| m.get(raw_key).is_some_and(|c| !c.text().trim().is_empty())).count() as u64
         };
         return Cell::Count(n);
     }
-    let nums: Vec<f64> = rows.iter().filter_map(|m| m.get(key).and_then(Cell::as_f64)).collect();
+    let nums: Vec<f64> = rows.iter().filter_map(|m| m.get(raw_key).and_then(Cell::as_f64)).collect();
     if nums.is_empty() {
         return Cell::Text(String::new());
     }
@@ -741,12 +949,14 @@ fn run_general(d: &Drawing, roots: &[Arc<Entity>], spec: &DataExtractionSpec) ->
     let types_pat = spec.types.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or(default_types);
     let layers_pat = spec.layers.as_deref().filter(|s| !s.trim().is_empty()).unwrap_or("*");
     let blocks_pat = spec.blocks.as_deref().filter(|s| !s.trim().is_empty());
+    let tags_pat = spec.tags.as_deref().filter(|s| !s.trim().is_empty());
     let filters = parse_filters(spec)?;
     let aggs = parse_aggregates(&spec.aggregates)?;
     let combine = spec.combine.unwrap_or(true);
 
     let visited = walk_entities(d, roots, spec.nested)?;
-    let mut matched: Vec<HashMap<String, Cell>> = Vec::new();
+    let mut matched: Vec<RowProps> = Vec::new();
+    let mut const_cache: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for item in &visited {
         let e = &item.entity;
         if !matches(layers_pat, &e.common.layer) || !entity_type_matches(types_pat, &e.kind) {
@@ -759,16 +969,16 @@ fn run_general(d: &Drawing, roots: &[Arc<Entity>], spec: &DataExtractionSpec) ->
                 continue;
             }
         }
-        let props = insert_prop_map(d, item);
+        let props = insert_prop_map(d, item, tags_pat, &mut const_cache);
         if eval_filters(&props, &filters) {
             matched.push(props);
         }
     }
 
     let (columns, mut rows, numeric_cols) = if !spec.group_by.is_empty() || !aggs.is_empty() {
-        build_grouped_rows(&matched, &spec.group_by, &aggs, combine)
+        build_grouped_rows(&matched, &spec.group_by, &aggs, combine)?
     } else {
-        build_flat_rows(&matched, &spec.properties, combine)
+        build_flat_rows(&matched, &spec.properties, combine)?
     };
 
     sort_rows(&columns, &mut rows, &spec.sort_by);
@@ -780,65 +990,66 @@ fn run_general(d: &Drawing, roots: &[Arc<Entity>], spec: &DataExtractionSpec) ->
 }
 
 fn build_grouped_rows(
-    matched: &[HashMap<String, Cell>],
+    matched: &[RowProps],
     group_by: &[String],
     aggs: &[(String, AggOp, String)],
     include_count: bool,
-) -> (Vec<String>, Vec<Vec<Cell>>, Vec<bool>) {
-    let mut groups: BTreeMap<Vec<GroupKey>, (Vec<Cell>, Vec<&HashMap<String, Cell>>)> = BTreeMap::new();
-    let group_norms: Vec<String> = group_by.iter().take(MAX_GENERAL_COLS).map(|g| norm(g)).collect();
+) -> Result<(Vec<String>, Vec<Vec<Cell>>, Vec<bool>)> {
+    let show_count = include_count && !aggs.iter().any(|(_, _, h)| h.eq_ignore_ascii_case("Count"));
+    let total_cols = group_by.len().saturating_add(usize::from(show_count)).saturating_add(aggs.len());
+    if total_cols > MAX_GENERAL_COLS {
+        return Err(bad("dataextraction", format!("extraction output exceeds {MAX_GENERAL_COLS} columns ({total_cols} requested)")));
+    }
+
+    let mut groups: BTreeMap<Vec<GroupKey>, (Vec<Cell>, Vec<&RowProps>)> = BTreeMap::new();
     for row in matched {
-        let g_cells: Vec<Cell> = group_norms.iter().map(|k| row.get(k).cloned().unwrap_or_else(|| Cell::Text(String::new()))).collect();
+        let g_cells: Vec<Cell> = group_by.iter().map(|k| row.get(k).cloned().unwrap_or_else(|| Cell::Text(String::new()))).collect();
         let g_keys: Vec<GroupKey> = g_cells.iter().map(Cell::group_key).collect();
         let entry = groups.entry(g_keys).or_insert_with(|| (g_cells, Vec::new()));
         entry.1.push(row);
     }
 
-    let show_count = include_count && !aggs.iter().any(|(_, _, h)| h.eq_ignore_ascii_case("Count"));
-    let mut columns: Vec<String> = group_by.iter().take(MAX_GENERAL_COLS).cloned().collect();
+    let mut columns: Vec<String> = group_by.to_vec();
     let mut numeric_cols = vec![false; columns.len()];
-    if show_count && columns.len() < MAX_GENERAL_COLS {
+    if show_count {
         columns.push("Count".into());
         numeric_cols.push(true);
     }
     for (_, _, header) in aggs {
-        if columns.len() >= MAX_GENERAL_COLS {
-            break;
-        }
         columns.push(header.clone());
         numeric_cols.push(true);
     }
 
     let mut out_rows = Vec::with_capacity(groups.len());
     for (_, (mut g_cells, group_items)) in groups {
-        if show_count && g_cells.len() < columns.len() {
+        if show_count {
             g_cells.push(Cell::Count(group_items.len() as u64));
         }
-        for (col_norm, op, _) in aggs {
-            if g_cells.len() >= columns.len() {
-                break;
-            }
-            g_cells.push(aggregate_values(&group_items, col_norm, *op));
+        for (col_key, op, _) in aggs {
+            g_cells.push(aggregate_values(&group_items, col_key, *op));
         }
         out_rows.push(g_cells);
     }
-    (columns, out_rows, numeric_cols)
+    Ok((columns, out_rows, numeric_cols))
 }
 
-fn build_flat_rows(matched: &[HashMap<String, Cell>], requested_props: &[String], combine: bool) -> (Vec<String>, Vec<Vec<Cell>>, Vec<bool>) {
+fn build_flat_rows(matched: &[RowProps], requested_props: &[String], combine: bool) -> Result<(Vec<String>, Vec<Vec<Cell>>, Vec<bool>)> {
     let props: Vec<String> = if !requested_props.is_empty() {
-        requested_props.iter().take(MAX_GENERAL_COLS.saturating_sub(1)).cloned().collect()
+        let total_cols = requested_props.len().saturating_add(usize::from(combine));
+        if total_cols > MAX_GENERAL_COLS {
+            return Err(bad("dataextraction", format!("extraction output exceeds {MAX_GENERAL_COLS} columns ({total_cols} requested)")));
+        }
+        requested_props.to_vec()
     } else if combine {
         vec!["Type".into(), "Layer".into()]
     } else {
         vec!["Type".into(), "Layer".into(), "Handle".into(), "Length".into(), "Area".into()]
     };
-    let prop_norms: Vec<String> = props.iter().map(|p| norm(p)).collect();
 
     if combine {
         let mut counted: BTreeMap<Vec<GroupKey>, (Vec<Cell>, u64)> = BTreeMap::new();
         for m in matched {
-            let cells: Vec<Cell> = prop_norms.iter().map(|k| m.get(k).cloned().unwrap_or_else(|| Cell::Text(String::new()))).collect();
+            let cells: Vec<Cell> = props.iter().map(|k| m.get(k).cloned().unwrap_or_else(|| Cell::Text(String::new()))).collect();
             let key: Vec<GroupKey> = cells.iter().map(Cell::group_key).collect();
             let entry = counted.entry(key).or_insert_with(|| (cells, 0));
             entry.1 = entry.1.saturating_add(1);
@@ -858,12 +1069,12 @@ fn build_flat_rows(matched: &[HashMap<String, Cell>], requested_props: &[String]
             r.extend(cells);
             rows.push(r);
         }
-        (columns, rows, numeric_cols)
+        Ok((columns, rows, numeric_cols))
     } else {
         let mut rows = Vec::with_capacity(matched.len());
         let mut numeric_cols = vec![false; props.len()];
         for m in matched {
-            let r: Vec<Cell> = prop_norms.iter().map(|k| m.get(k).cloned().unwrap_or_else(|| Cell::Text(String::new()))).collect();
+            let r: Vec<Cell> = props.iter().map(|k| m.get(k).cloned().unwrap_or_else(|| Cell::Text(String::new()))).collect();
             for (idx, cell) in r.iter().enumerate() {
                 if matches!(cell, Cell::Count(_) | Cell::Num(_)) {
                     numeric_cols[idx] = true;
@@ -871,7 +1082,7 @@ fn build_flat_rows(matched: &[HashMap<String, Cell>], requested_props: &[String]
             }
             rows.push(r);
         }
-        (props, rows, numeric_cols)
+        Ok((props, rows, numeric_cols))
     }
 }
 

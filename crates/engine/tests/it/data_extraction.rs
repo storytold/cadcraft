@@ -206,7 +206,11 @@ fn nested_blocks_and_cycle_guard_work() {
     let sub_def = std::sync::Arc::make_mut(d.blocks.get_mut("SUB").unwrap());
     sub_def.entities.push(cyc);
     let guarded = s.execute("dataextraction", &json!({"blocks": "*", "nested": true})).unwrap();
-    assert!(guarded["rows"].as_array().unwrap().len() >= 2);
+    let count_idx = guarded["columns"].as_array().unwrap().iter().position(|c| c == "Count").unwrap();
+    let g_rows = guarded["rows"].as_array().unwrap();
+    assert_eq!(g_rows.len(), 3, "expected BOLT(M8), BOLT(M10), SUB: {guarded}");
+    let total_count: u64 = g_rows.iter().map(|r| r[count_idx].as_u64().unwrap()).sum();
+    assert_eq!(total_count, 4, "expected 1 SUB(depth 0) + 1 cyclic SUB(depth 1) + 2 BOLTs: {guarded}");
 }
 
 #[test]
@@ -430,6 +434,198 @@ fn oversized_dxe_template_is_rejected_and_numeric_groupby_is_not_summed_in_total
     assert_eq!(rows.len(), 3, "{grouped}");
     assert_eq!(rows[2][0], json!("Total"));
     assert_eq!(rows[2][1], json!(2));
+
+    // Invalid explicit handle in `datalinkupdate` is rejected, bad CSV preserves existing link, and invalid UTF-8 is rejected.
+    let seed_csv = dir.join("seed.csv");
+    std::fs::write(&seed_csv, "A,B\n1,2\n").unwrap();
+    let bad_utf8 = dir.join("bad_utf8.csv");
+    std::fs::write(&bad_utf8, [0xFFu8, 0xFEu8, b'a', b'\n']).unwrap();
+
+    s.execute("table", &json!({ "at": [0, 30], "rows": 2, "cols": 2 })).unwrap();
+    let tbl_h = s.doc().unwrap().model.last().unwrap().handle.hex();
+    s.execute("datalink", &json!({ "handle": tbl_h, "path": seed_csv.to_str().unwrap(), "startRow": 0 })).unwrap();
+    assert!(s.execute("datalink", &json!({ "handle": tbl_h, "path": bad_utf8.to_str().unwrap(), "startRow": 0 })).is_err());
+    let still_linked = match &s.doc().unwrap().entity(cadcraft_doc::Handle::parse_hex(&tbl_h).unwrap()).unwrap().kind {
+        cadcraft_doc::EntityKind::Table(t) => t.data_link.as_ref().map(|l| l.path.clone()),
+        _ => None,
+    };
+    assert_eq!(still_linked.as_deref(), seed_csv.to_str(), "failed relink must leave existing DataLink intact");
+    assert!(s.execute("datalinkupdate", &json!({ "handles": ["not_a_handle"] })).is_err());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn attout_and_general_extraction_edge_cases() {
+    let mut s = Session::new();
+    let dir = std::env::temp_dir().join(format!("cadcraft-dx-wave2-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    // 1. ATTOUT keeps =A1 literal and writes TSV even with .xlsx extension; ATTIN reads it back cleanly.
+    block(&mut s, "TAGGED", &["PART_NO", "PARTNO"]);
+    s.execute("insert", &json!({"name": "TAGGED", "at": [0, 0], "rotation": 270, "attribs": {"PART_NO": "=A1", "PARTNO": "+42"}})).unwrap();
+    let att_h = s.doc().unwrap().model.last().unwrap().handle.hex();
+    let xlsx_named_tsv = dir.join("attout_as_tsv.xlsx");
+    s.execute("attout", &json!({ "file": xlsx_named_tsv.to_str().unwrap(), "blocks": "TAGGED" })).unwrap();
+    let raw_attout = std::fs::read_to_string(&xlsx_named_tsv).unwrap();
+    assert!(raw_attout.contains('\t'), "ATTOUT must always write TSV regardless of extension: {raw_attout}");
+    assert!(raw_attout.contains("=A1"), "ATTOUT must preserve literal =A1: {raw_attout}");
+    assert!(raw_attout.contains("\t270\t"), "top-level 270-deg rotation preserved: {raw_attout}");
+
+    // 2. Overlapping saveTemplate + file rejected before writing either.
+    let same = dir.join("overlap.dxe");
+    assert!(
+        s.execute("dataextraction", &json!({ "types": "Insert", "saveTemplate": same.to_str().unwrap(), "file": same.to_str().unwrap() })).is_err()
+    );
+    assert!(!same.exists());
+
+    // 3. Over-limit list parameter and non-string aggregate column rejected.
+    let over_props: Vec<String> = (0..201).map(|i| format!("P{i}")).collect();
+    assert!(s.execute("dataextraction", &json!({ "types": "Insert", "properties": over_props, "combine": false })).is_err());
+    assert!(s.execute("dataextraction", &json!({ "types": "Insert", "aggregates": [{ "column": 123, "op": "count" }] })).is_err());
+
+    // 4. 200 explicit properties with combine=false allowed without silent drops; >200 with combine=true rejected.
+    let max_props: Vec<String> = (0..200).map(|i| if i == 0 { "Layer".into() } else { format!("P{i}") }).collect();
+    let ok200 = s.execute("dataextraction", &json!({ "types": "Insert", "properties": max_props.clone(), "combine": false })).unwrap();
+    assert_eq!(ok200["columns"].as_array().unwrap().len(), 200);
+    assert!(s.execute("dataextraction", &json!({ "types": "Insert", "properties": max_props, "combine": true })).is_err());
+
+    // 5. Missing property fails `!=`, exact text equality rejects "001" == "1", PART_NO != PARTNO, and tags filter applies in general mode.
+    s.execute("circle", &json!({ "center": [5, 0], "radius": 6 })).unwrap();
+    let filtered = s
+        .execute(
+            "dataextraction",
+            &json!({
+                "types": "Circle,Insert",
+                "tags": "PART_NO",
+                "filters": [{ "property": "Radius", "op": "!=", "value": "5" }],
+                "properties": ["Type", "Radius"],
+                "combine": false
+            }),
+        )
+        .unwrap();
+    assert_eq!(filtered["rows"], json!([["Circle", 6.0]]));
+
+    let tagged_gen = s
+        .execute(
+            "dataextraction",
+            &json!({
+                "types": "Insert",
+                "tags": "PART_NO",
+                "properties": ["PART_NO", "PARTNO"],
+                "combine": false
+            }),
+        )
+        .unwrap();
+    assert_eq!(tagged_gen["rows"], json!([["=A1", ""]]));
+    // Text attributes must use exact text equality without numeric coercion ("+42" != "42").
+    let txt_filter = s
+        .execute(
+            "dataextraction",
+            &json!({
+                "types": "Insert",
+                "filters": [{ "property": "PARTNO", "op": "=", "value": "42" }],
+                "properties": ["PARTNO"],
+                "combine": false
+            }),
+        )
+        .unwrap();
+    assert_eq!(txt_filter["rows"], json!([]));
+
+    // 6. Exported XLSX keeps Text("+42") as text (not Number(42)).
+    let xlsx_out = dir.join("gen.xlsx");
+    s.execute(
+        "dataextraction",
+        &json!({
+            "types": "Insert",
+            "handles": [att_h],
+            "properties": ["PARTNO"],
+            "combine": false,
+            "file": xlsx_out.to_str().unwrap()
+        }),
+    )
+    .unwrap();
+    let readback = cadcraft_engine::xlsx::read_xlsx(&std::fs::read(&xlsx_out).unwrap(), None, None, 100, 100).unwrap();
+    assert_eq!(readback.rows, vec![vec!["PARTNO"], vec!["+42"]]);
+
+    // 7. Nested circle center uses world coordinates and MINSERT visits all grid copies; title removal updates start_row on refresh.
+    let mut ms = Session::new();
+    ms.execute("circle", &json!({ "center": [1, 2], "radius": 1 })).unwrap();
+    let ch: Vec<String> = ms.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    ms.execute("block", &json!({ "name": "CBLK", "base": [0, 0], "handles": ch, "keep": "delete" })).unwrap();
+    let ih = ms.doc_mut().unwrap().new_handle();
+    ms.doc_mut().unwrap().model.push(cadcraft_doc::Entity::new(
+        ih,
+        EntityKind::Insert(cadcraft_doc::Insert {
+            block: "CBLK".into(),
+            insert: cadcraft_doc::geom::Vec3::new(10.0, 0.0, 0.0),
+            cols: 2,
+            rows: 2,
+            col_spacing: 5.0,
+            row_spacing: 10.0,
+            ..Default::default()
+        }),
+    ));
+    let minsert_res = ms
+        .execute(
+            "dataextraction",
+            &json!({
+                "types": "Circle",
+                "nested": true,
+                "properties": ["Center X", "Center Y"],
+                "combine": false
+            }),
+        )
+        .unwrap();
+    assert_eq!(minsert_res["rows"].as_array().unwrap().len(), 4, "2x2 MINSERT visits all 4 circle copies: {minsert_res}");
+    assert_eq!(minsert_res["rows"][0], json!([11.0, 2.0]));
+    assert_eq!(minsert_res["rows"][3], json!([16.0, 12.0]));
+
+    // 8. Sub-0.0001 sum keeps exact total instead of attaching rounded =Sum formula.
+    ms.execute("line", &json!({ "points": [[0, 0], [1.00004, 0]] })).unwrap();
+    ms.execute("line", &json!({ "points": [[0, 1], [1.00004, 1]] })).unwrap();
+    let tbl_res = ms
+        .execute(
+            "dataextraction",
+            &json!({
+                "types": "Line",
+                "groupBy": ["Layer"],
+                "aggregates": [{ "column": "Length", "op": "sum", "alias": "TotalLen" }],
+                "totalsRow": true,
+                "at": [0, -10]
+            }),
+        )
+        .unwrap();
+    let tbl_h = cadcraft_doc::Handle::parse_hex(tbl_res["table"].as_str().unwrap()).unwrap();
+    let EntityKind::Table(tbl) = &ms.doc().unwrap().entity(tbl_h).unwrap().kind else { panic!("expected table") };
+    assert!(tbl.cells[2][2].formula.is_none(), "rounded cells should not override exact total via =Sum");
+    assert_eq!(tbl.cells[2][2].text, "2.0001");
+
+    // 9. Removing title updates live link start_row and aligns refreshed rows at row 0.
+    ms.execute(
+        "dataextraction",
+        &json!({
+            "types": "Line",
+            "title": "Lines",
+            "at": [0, -30],
+            "link": true
+        }),
+    )
+    .unwrap();
+    let live_h = ms.doc().unwrap().model.last().unwrap().handle;
+    ms.doc_mut()
+        .unwrap()
+        .modify_entity(live_h, |e| {
+            if let EntityKind::Table(t) = &mut e.kind {
+                t.title = false;
+            }
+        })
+        .unwrap();
+    ms.execute("datalinkupdate", &json!({ "handles": [live_h.hex()] })).unwrap();
+    let EntityKind::Table(refreshed) = &ms.doc().unwrap().entity(live_h).unwrap().kind else { panic!("expected table") };
+    assert_eq!(refreshed.data_link.as_ref().unwrap().start_row, 0);
+    assert_eq!(refreshed.cells[0][0].text, "Count");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

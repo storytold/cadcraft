@@ -46,14 +46,20 @@ pub(in crate::cmd::blocks) fn eattext_spec() -> CommandSpec {
     CommandSpec::new("eattext", "Data Extraction...", run).params(PARAMS).interactive(|_| Ok(Box::new(ExtractM::default())))
 }
 
-/// `text` as a CSV field: neutralizes non-numeric literal formula prefixes and quotes when needed.
-fn csv_field(text: &str, sep: char) -> String {
-    crate::cmd::table::csv_safe_field(text, sep, false)
+/// `text` as a CSV field: neutralizes non-numeric literal formula prefixes when `neutralize` is true.
+fn csv_field(text: &str, sep: char, neutralize: bool) -> String {
+    if neutralize {
+        crate::cmd::table::csv_safe_field(text, sep, false)
+    } else if text.contains(sep) || text.contains('"') || text.contains('\n') || text.contains('\r') {
+        format!("\"{}\"", text.replace('"', "\"\""))
+    } else {
+        text.to_string()
+    }
 }
 
 /// The rows as CSV (or tab-separated with `sep` '\t'), header first.
-fn format_csv(columns: &[String], rows: &[Vec<Cell>], sep: char) -> String {
-    let line = |cells: Vec<String>| cells.iter().map(|c| csv_field(c, sep)).collect::<Vec<_>>().join(&sep.to_string());
+fn format_csv(columns: &[String], rows: &[Vec<Cell>], sep: char, neutralize: bool) -> String {
+    let line = |cells: Vec<String>| cells.iter().map(|c| csv_field(c, sep, neutralize)).collect::<Vec<_>>().join(&sep.to_string());
     let mut out = line(columns.to_vec());
     out.push_str("\r\n");
     for r in rows {
@@ -99,7 +105,8 @@ fn build_table(s: &Session, at: Vec2, title: Option<&str>, res: &QueryResult) ->
     t
 }
 
-/// Attach `=Sum(...)` formulas onto numeric columns of the totals row when `res.has_totals_row`.
+/// Attach `=Sum(...)` formulas onto numeric columns of the totals row when `res.has_totals_row`
+/// and displayed 4-decimal cell text preserves exact summation without rounding drift.
 fn apply_totals_formulas(t: &mut Table, res: &QueryResult) {
     if !res.has_totals_row || res.rows.len() < 2 {
         return;
@@ -114,9 +121,14 @@ fn apply_totals_formulas(t: &mut Table, res: &QueryResult) {
             && res.rows[..data_rows].iter().all(|r| r.get(col).is_some_and(|v| v.as_f64().is_some() || v.text().is_empty()))
             && res.rows[..data_rows].iter().any(|r| r.get(col).and_then(Cell::as_f64).is_some());
         if is_num {
-            let start_ref = format_a1_ref(first_data, col);
-            let end_ref = format_a1_ref(last_data, col);
-            cell.formula = Some(format!("=Sum({start_ref}:{end_ref})"));
+            let exact_sum: f64 = res.rows[..data_rows].iter().filter_map(|r| r.get(col).and_then(Cell::as_f64)).sum();
+            let displayed_sum: f64 =
+                res.rows[..data_rows].iter().filter_map(|r| r.get(col).and_then(|c| c.text().parse::<f64>().ok().filter(|v| v.is_finite()))).sum();
+            if (exact_sum - displayed_sum).abs() <= 1e-9 {
+                let start_ref = format_a1_ref(first_data, col);
+                let end_ref = format_a1_ref(last_data, col);
+                cell.formula = Some(format!("=Sum({start_ref}:{end_ref})"));
+            }
         }
     }
 }
@@ -171,7 +183,10 @@ pub(crate) fn refresh_extraction_table(s: &mut Session, h: Handle, link: &DataLi
         .modify_entity(h, |e| {
             if let EntityKind::Table(t) = &mut e.kind {
                 t.header = true;
-                let start = if title { link.start_row.max(1) } else { link.start_row };
+                let start = usize::from(title);
+                if let Some(dl) = &mut t.data_link {
+                    dl.start_row = start;
+                }
                 crate::cmd::table::breaks::fill(t, start, &payload);
                 apply_totals_formulas(t, &res);
                 let text_rows = &payload[1..];
@@ -188,8 +203,11 @@ fn parse_string_list(p: &Value, key: &str, max_items: usize) -> Result<Option<Ve
     let Some(val) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
     match val {
         Value::Array(arr) => {
-            let mut out = Vec::with_capacity(arr.len().min(max_items));
-            for item in arr.iter().take(max_items) {
+            if arr.len() > max_items {
+                return Err(bad("dataextraction", format!("`{key}` exceeds {max_items} items")));
+            }
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
                 let s = item.as_str().ok_or_else(|| bad("dataextraction", format!("`{key}` entries must be strings")))?;
                 if !s.trim().is_empty() {
                     out.push(s.trim().to_string());
@@ -197,7 +215,13 @@ fn parse_string_list(p: &Value, key: &str, max_items: usize) -> Result<Option<Ve
             }
             Ok(Some(out))
         }
-        Value::String(s) => Ok(Some(s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect())),
+        Value::String(s) => {
+            let out: Vec<String> = s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect();
+            if out.len() > max_items {
+                return Err(bad("dataextraction", format!("`{key}` exceeds {max_items} items")));
+            }
+            Ok(Some(out))
+        }
         _ => Err(bad("dataextraction", format!("`{key}` must be an array of strings"))),
     }
 }
@@ -205,8 +229,11 @@ fn parse_string_list(p: &Value, key: &str, max_items: usize) -> Result<Option<Ve
 fn parse_filters_param(p: &Value) -> Result<Option<Vec<ExtractionFilter>>> {
     let Some(val) = p.get("filters").filter(|v| !v.is_null()) else { return Ok(None) };
     let arr = val.as_array().ok_or_else(|| bad("dataextraction", "`filters` must be an array of {property, op, value}"))?;
-    let mut out = Vec::with_capacity(arr.len().min(200));
-    for item in arr.iter().take(200) {
+    if arr.len() > 200 {
+        return Err(bad("dataextraction", "`filters` exceeds 200 entries"));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
         let property = item
             .get("property")
             .and_then(Value::as_str)
@@ -233,15 +260,22 @@ fn parse_filters_param(p: &Value) -> Result<Option<Vec<ExtractionFilter>>> {
 fn parse_aggregates_param(p: &Value) -> Result<Option<Vec<ExtractionAggregate>>> {
     let Some(val) = p.get("aggregates").filter(|v| !v.is_null()) else { return Ok(None) };
     let arr = val.as_array().ok_or_else(|| bad("dataextraction", "`aggregates` must be an array of {column, op, alias?}"))?;
-    let mut out = Vec::with_capacity(arr.len().min(200));
-    for item in arr.iter().take(200) {
+    if arr.len() > 200 {
+        return Err(bad("dataextraction", "`aggregates` exceeds 200 entries"));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
         let op = item
             .get("op")
             .and_then(Value::as_str)
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .ok_or_else(|| bad("dataextraction", "aggregate missing `op`"))?;
-        let column = item.get("column").and_then(Value::as_str).map(str::trim).unwrap_or("*").to_string();
+        let column = match item.get("column") {
+            None | Some(Value::Null) => "*".to_string(),
+            Some(Value::String(s)) => s.trim().to_string(),
+            Some(_) => return Err(bad("dataextraction", "aggregate `column` must be a string")),
+        };
         let alias = item.get("alias").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
         out.push(ExtractionAggregate { column, op: op.to_string(), alias });
     }
@@ -251,8 +285,11 @@ fn parse_aggregates_param(p: &Value) -> Result<Option<Vec<ExtractionAggregate>>>
 fn parse_sort_param(p: &Value) -> Result<Option<Vec<ExtractionSort>>> {
     let Some(val) = p.get("sortBy").filter(|v| !v.is_null()) else { return Ok(None) };
     let arr = val.as_array().ok_or_else(|| bad("dataextraction", "`sortBy` must be an array"))?;
-    let mut out = Vec::with_capacity(arr.len().min(200));
-    for item in arr.iter().take(200) {
+    if arr.len() > 200 {
+        return Err(bad("dataextraction", "`sortBy` exceeds 200 entries"));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
         match item {
             Value::String(col) if !col.trim().is_empty() => out.push(ExtractionSort { column: col.trim().to_string(), desc: false }),
             Value::Object(obj) => {
@@ -339,10 +376,49 @@ struct OutputOpts<'a> {
     tab: bool,
 }
 
+fn normalize_dest_path(raw: &str) -> std::path::PathBuf {
+    let p = std::path::Path::new(raw);
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(p)
+    } else {
+        p.to_path_buf()
+    };
+    let abs = match (abs.parent().and_then(|d| std::fs::canonicalize(d).ok()), abs.file_name()) {
+        (Some(dir), Some(name)) => dir.join(name),
+        _ => abs,
+    };
+    let mut norm = std::path::PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !matches!(norm.components().next_back(), Some(std::path::Component::RootDir | std::path::Component::Prefix(_)) | None) {
+                    norm.pop();
+                }
+            }
+            c => norm.push(c),
+        }
+    }
+    norm
+}
+
+fn same_dest_path(a: &str, b: &str) -> bool {
+    let pa = normalize_dest_path(a);
+    let pb = normalize_dest_path(b);
+    if cfg!(windows) { pa.to_string_lossy().eq_ignore_ascii_case(&pb.to_string_lossy()) } else { pa == pb }
+}
+
 /// Run extraction, write any requested `.dxe`/CSV/`.xlsx` files, and insert a `TABLE` at `at`.
 fn extract(s: &mut Session, p: &Value, spec: &DataExtractionSpec, out: OutputOpts<'_>) -> Result<Value> {
     if out.live_link && out.at.is_none() {
         return Err(bad("dataextraction", "`link: true` requires `at` to insert a table"));
+    }
+    if let (Some(tpl_path), Some(file_path)) = (out.save_tpl, out.file)
+        && same_dest_path(tpl_path, file_path)
+    {
+        return Err(bad("dataextraction", "`saveTemplate` and `file` cannot target the same destination"));
     }
     let handles = if p.get("handles").is_some() || p.get("handle").is_some() { Some(targets(s, p)?) } else { None };
     if out.live_link && handles.is_some() {
@@ -363,7 +439,7 @@ fn extract(s: &mut Session, p: &Value, spec: &DataExtractionSpec, out: OutputOpt
         r["template"] = json!(tpl_path);
     }
     if let Some(path) = out.file {
-        if std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx")) {
+        if !out.tab && std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx")) {
             let mut xlsx_rows = Vec::with_capacity(res.rows.len() + 1);
             xlsx_rows.push(res.columns.iter().map(|c| XlsxCell::Text(c.clone())).collect());
             xlsx_rows.extend(res.rows.iter().map(|row| row.iter().map(Cell::to_xlsx).collect()));
@@ -372,7 +448,7 @@ fn extract(s: &mut Session, p: &Value, spec: &DataExtractionSpec, out: OutputOpt
         } else {
             let tab =
                 out.tab || std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("tsv"));
-            let csv = format_csv(&res.columns, &res.rows, if tab { '\t' } else { ',' });
+            let csv = format_csv(&res.columns, &res.rows, if tab { '\t' } else { ',' }, !out.tab);
             write_output_bytes(path, csv.as_bytes())?;
         }
         r["file"] = json!(path);
@@ -539,15 +615,16 @@ mod tests {
 
     #[test]
     fn csv_quotes_separators_quotes_and_line_breaks() {
-        assert_eq!(csv_field("plain", ','), "plain");
-        assert_eq!(csv_field("a,b", ','), "\"a,b\"");
-        assert_eq!(csv_field("say \"hi\"", ','), "\"say \"\"hi\"\"\"");
-        assert_eq!(csv_field("a,b", '\t'), "a,b");
-        assert_eq!(csv_field("=1+1", ','), "'=1+1");
-        assert_eq!(csv_field("-1+1", ','), "'-1+1");
-        assert_eq!(csv_field("-5.5", ','), "-5.5");
-        assert_eq!(csv_field("\tcmd", ','), "'\tcmd");
-        assert_eq!(csv_field("\tcmd", '\t'), "\"'\tcmd\"");
+        assert_eq!(csv_field("plain", ',', true), "plain");
+        assert_eq!(csv_field("a,b", ',', true), "\"a,b\"");
+        assert_eq!(csv_field("say \"hi\"", ',', true), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field("a,b", '\t', true), "a,b");
+        assert_eq!(csv_field("=1+1", ',', true), "'=1+1");
+        assert_eq!(csv_field("-1+1", ',', true), "'-1+1");
+        assert_eq!(csv_field("-5.5", ',', true), "-5.5");
+        assert_eq!(csv_field("\tcmd", ',', true), "'\tcmd");
+        assert_eq!(csv_field("\tcmd", '\t', true), "\"'\tcmd\"");
+        assert_eq!(csv_field("=A1", '\t', false), "=A1");
         assert_eq!(Cell::Num(-0.00001).text(), "0");
         assert_eq!(Cell::Num(2.5).text(), "2.5");
     }

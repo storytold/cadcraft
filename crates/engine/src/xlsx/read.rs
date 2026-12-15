@@ -1,13 +1,13 @@
 //! Streaming OOXML (`.xlsx`/`.xlsm`) reader built on `quick-xml` and [`super::zip`].
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use quick_xml::Reader;
 use quick_xml::escape::resolve_xml_entity;
 use quick_xml::events::{BytesRef, BytesStart, Event};
 
 use super::zip::ZipArchive;
-use super::{XlsxCell, XlsxSheetData, parse_a1_range, parse_a1_ref};
+use super::{XlsxCell, XlsxSheetData, format_a1_ref, parse_a1_range, parse_a1_ref};
 
 /// Most shared string items accepted in `xl/sharedStrings.xml`.
 const MAX_SHARED_STRINGS: usize = 200_000;
@@ -54,7 +54,11 @@ pub(super) fn resolve_sheet_target(archive: &ZipArchive<'_>, sheet: Option<&str>
     let chosen = pick_sheet(&sheets, sheet)?;
     let rels_xml = archive.read_entry_str("xl/_rels/workbook.xml.rels", budget)?;
     let rels = parse_workbook_rels(&rels_xml)?;
-    let target = rels.get(&chosen.1).ok_or_else(|| format!("invalid .xlsx workbook: missing relationship {} for sheet '{}'", chosen.1, chosen.0))?;
+    let (target, rel_type) =
+        rels.get(&chosen.1).ok_or_else(|| format!("invalid .xlsx workbook: missing relationship {} for sheet '{}'", chosen.1, chosen.0))?;
+    if !rel_type.trim().ends_with("/worksheet") {
+        return Err(format!("sheet '{}' is not a worksheet (relationship type: {rel_type:?})", chosen.0));
+    }
     let entry_path = normalize_rel_target(target)?;
     Ok((chosen.0.clone(), entry_path))
 }
@@ -108,14 +112,15 @@ fn parse_workbook_sheets(xml: &str) -> Result<Vec<(String, String)>, String> {
     Ok(sheets)
 }
 
-fn parse_workbook_rels(xml: &str) -> Result<HashMap<String, String>, String> {
+fn parse_workbook_rels(xml: &str) -> Result<HashMap<String, (String, String)>, String> {
     let mut reader = Reader::from_str(xml);
     let mut rels = HashMap::new();
     loop {
         match reader.read_event() {
             Ok(Event::Start(e) | Event::Empty(e)) if local_name(e.name().as_ref()) == "Relationship" => {
                 if let (Some(id), Some(target)) = (attr_value(&e, "Id"), attr_value(&e, "Target")) {
-                    rels.insert(id, target);
+                    let rel_type = attr_value(&e, "Type").unwrap_or_default();
+                    rels.insert(id, (target, rel_type));
                 }
             }
             Ok(Event::Eof) => break,
@@ -137,6 +142,7 @@ fn parse_shared_strings(archive: &ZipArchive<'_>, budget: &mut usize) -> Result<
     let mut strings = Vec::new();
     let mut in_si = false;
     let mut in_t = false;
+    let mut rph_depth = 0usize;
     let mut cur = String::new();
     loop {
         match reader.read_event() {
@@ -145,8 +151,13 @@ fn parse_shared_strings(archive: &ZipArchive<'_>, budget: &mut usize) -> Result<
                 let tag = local_name(qname.as_ref());
                 if tag == "si" {
                     in_si = true;
+                    in_t = false;
+                    rph_depth = 0;
                     cur.clear();
-                } else if tag == "t" && in_si {
+                } else if tag == "rPh" && in_si {
+                    rph_depth += 1;
+                    in_t = false;
+                } else if tag == "t" && in_si && rph_depth == 0 {
                     in_t = true;
                 }
             }
@@ -156,12 +167,15 @@ fn parse_shared_strings(archive: &ZipArchive<'_>, budget: &mut usize) -> Result<
             Ok(Event::End(e)) => {
                 let qname = e.name();
                 let tag = local_name(qname.as_ref());
-                if tag == "t" {
+                if tag == "rPh" {
+                    rph_depth = rph_depth.saturating_sub(1);
+                } else if tag == "t" {
                     in_t = false;
                 } else if tag == "si" && in_si {
                     push_shared_string(&mut strings, std::mem::take(&mut cur))?;
                     in_si = false;
                     in_t = false;
+                    rph_depth = 0;
                 }
             }
             Ok(Event::Text(e)) if in_t => cur.push_str(e.as_ref()),
@@ -191,6 +205,9 @@ struct CellAccum {
     in_v: bool,
     in_is: bool,
     in_is_t: bool,
+    in_is_rph_depth: usize,
+    has_f: bool,
+    has_v: bool,
     val: String,
     inline: String,
 }
@@ -203,44 +220,70 @@ impl CellAccum {
         self.in_v = false;
         self.in_is = false;
         self.in_is_t = false;
+        self.in_is_rph_depth = 0;
+        self.has_f = false;
+        self.has_v = false;
         self.val.clear();
         self.inline.clear();
     }
 
-    fn finish(&mut self, shared: &[String]) -> Option<((usize, usize), XlsxCell)> {
+    fn finish(&mut self, shared: &[String], text_bytes: &mut usize) -> Result<Option<((usize, usize), XlsxCell, bool)>, String> {
         if !self.active {
-            return None;
+            return Ok(None);
         }
         self.active = false;
         self.in_v = false;
         self.in_is = false;
         self.in_is_t = false;
-        let cell = decode_cell(&self.kind, &self.val, &self.inline, shared);
+        self.in_is_rph_depth = 0;
+        let pending_recalc = self.has_f && !self.has_v;
+        let cell = if pending_recalc { XlsxCell::Empty } else { decode_cell(&self.kind, &self.val, &mut self.inline, shared, text_bytes)? };
         self.val.clear();
         self.inline.clear();
         self.kind.clear();
-        (!matches!(cell, XlsxCell::Empty)).then_some((self.coord, cell))
+        if pending_recalc || !matches!(cell, XlsxCell::Empty) { Ok(Some((self.coord, cell, pending_recalc))) } else { Ok(None) }
     }
 }
 
-fn decode_cell(kind: &str, val: &str, inline: &str, shared: &[String]) -> XlsxCell {
+fn charge_text_budget(text_bytes: &mut usize, add: usize) -> Result<(), String> {
+    *text_bytes = text_bytes.saturating_add(add);
+    if *text_bytes > super::zip::MAX_TOTAL_UNCOMPRESSED {
+        return Err(format!("worksheet text exceeds {} bytes", super::zip::MAX_TOTAL_UNCOMPRESSED));
+    }
+    Ok(())
+}
+
+fn decode_cell(kind: &str, val: &str, inline: &mut String, shared: &[String], text_bytes: &mut usize) -> Result<XlsxCell, String> {
     match kind {
-        "s" => val.trim().parse::<usize>().ok().and_then(|idx| shared.get(idx)).map(|s| XlsxCell::Text(s.clone())).unwrap_or(XlsxCell::Empty),
-        "inlineStr" => XlsxCell::Text(inline.to_string()),
-        "b" => match val.trim() {
-            "1" | "true" | "TRUE" => XlsxCell::Bool(true),
-            "0" | "false" | "FALSE" => XlsxCell::Bool(false),
-            _ => XlsxCell::Empty,
+        "s" => match val.trim().parse::<usize>().ok().and_then(|idx| shared.get(idx)) {
+            Some(s) => {
+                charge_text_budget(text_bytes, s.len())?;
+                Ok(XlsxCell::Text(s.clone()))
+            }
+            None => Ok(XlsxCell::Empty),
         },
-        "str" | "e" => XlsxCell::Text(val.to_string()),
+        "inlineStr" => {
+            charge_text_budget(text_bytes, inline.len())?;
+            Ok(XlsxCell::Text(std::mem::take(inline)))
+        }
+        "b" => match val.trim() {
+            "1" | "true" | "TRUE" => Ok(XlsxCell::Bool(true)),
+            "0" | "false" | "FALSE" => Ok(XlsxCell::Bool(false)),
+            _ => Ok(XlsxCell::Empty),
+        },
+        "str" | "e" => {
+            charge_text_budget(text_bytes, val.len())?;
+            Ok(XlsxCell::Text(val.to_string()))
+        }
         _ => {
             let trimmed = val.trim();
             if trimmed.is_empty() {
-                XlsxCell::Empty
+                Ok(XlsxCell::Empty)
             } else if let Some(n) = super::parse_exact_f64(trimmed) {
-                XlsxCell::Number(n)
+                Ok(XlsxCell::Number(n))
             } else {
-                XlsxCell::Text(val.to_string())
+                charge_text_budget(text_bytes, val.len())?;
+                Ok(XlsxCell::Text(val.to_string()))
             }
         }
     }
@@ -251,54 +294,76 @@ struct SheetState {
     next_col: usize,
     acc: CellAccum,
     grid: BTreeMap<(usize, usize), XlsxCell>,
+    pending_recalc: BTreeSet<(usize, usize)>,
     text_bytes: usize,
 }
 
 impl SheetState {
     fn new() -> Self {
-        Self { cur_row: 0, next_col: 0, acc: CellAccum::default(), grid: BTreeMap::new(), text_bytes: 0 }
+        Self { cur_row: 0, next_col: 0, acc: CellAccum::default(), grid: BTreeMap::new(), pending_recalc: BTreeSet::new(), text_bytes: 0 }
     }
 
-    fn handle_start(&mut self, e: &BytesStart<'_>) {
+    fn start_row(&mut self, e: &BytesStart<'_>) {
+        if let Some(r) = attr_value(e, "r").and_then(|s| s.parse::<usize>().ok()).filter(|&r| r >= 1) {
+            self.cur_row = r - 1;
+        }
+        self.next_col = 0;
+    }
+
+    fn cell_coord(&self, e: &BytesStart<'_>) -> Result<(usize, usize), String> {
+        match attr_value(e, "r") {
+            Some(r) => parse_a1_ref(&r).ok_or_else(|| format!("invalid cell reference {r:?}")),
+            None => Ok((self.cur_row, self.next_col)),
+        }
+    }
+
+    fn handle_start(&mut self, e: &BytesStart<'_>) -> Result<(), String> {
         match local_name(e.name().as_ref()) {
-            "row" => {
-                if let Some(r) = attr_value(e, "r").and_then(|s| s.parse::<usize>().ok()).filter(|&r| r >= 1) {
-                    self.cur_row = r - 1;
-                }
-                self.next_col = 0;
-            }
+            "row" => self.start_row(e),
             "c" => {
-                let coord = attr_value(e, "r").and_then(|r| parse_a1_ref(&r)).unwrap_or((self.cur_row, self.next_col));
+                let coord = self.cell_coord(e)?;
                 self.next_col = coord.1.saturating_add(1);
                 self.acc.start(coord, attr_value(e, "t").unwrap_or_default());
             }
-            "v" if self.acc.active => self.acc.in_v = true,
+            "f" if self.acc.active => self.acc.has_f = true,
+            "v" if self.acc.active => {
+                self.acc.in_v = true;
+                self.acc.has_v = true;
+            }
             "is" if self.acc.active => self.acc.in_is = true,
-            "t" if self.acc.active && self.acc.in_is => self.acc.in_is_t = true,
+            "rPh" if self.acc.active && self.acc.in_is => {
+                self.acc.in_is_rph_depth += 1;
+                self.acc.in_is_t = false;
+            }
+            "t" if self.acc.active && self.acc.in_is && self.acc.in_is_rph_depth == 0 => self.acc.in_is_t = true,
             _ => {}
         }
+        Ok(())
     }
 
     fn handle_end(&mut self, tag: &str, shared: &[String]) -> Result<(), String> {
         match tag {
             "v" => self.acc.in_v = false,
+            "rPh" => self.acc.in_is_rph_depth = self.acc.in_is_rph_depth.saturating_sub(1),
             "t" => self.acc.in_is_t = false,
             "is" => {
                 self.acc.in_is = false;
                 self.acc.in_is_t = false;
+                self.acc.in_is_rph_depth = 0;
             }
             "c" => {
-                if let Some((coord, cell)) = self.acc.finish(shared) {
-                    if self.grid.len() >= MAX_PARSED_CELLS {
-                        return Err(format!("worksheet exceeds {MAX_PARSED_CELLS} cells"));
-                    }
-                    if let XlsxCell::Text(s) = &cell {
-                        self.text_bytes = self.text_bytes.saturating_add(s.len());
-                        if self.text_bytes > super::zip::MAX_TOTAL_UNCOMPRESSED {
-                            return Err(format!("worksheet text exceeds {} bytes", super::zip::MAX_TOTAL_UNCOMPRESSED));
+                if let Some((coord, cell, pending_recalc)) = self.acc.finish(shared, &mut self.text_bytes)? {
+                    if pending_recalc {
+                        if self.grid.len().saturating_add(self.pending_recalc.len()) >= MAX_PARSED_CELLS {
+                            return Err(format!("worksheet exceeds {MAX_PARSED_CELLS} cells"));
                         }
+                        self.pending_recalc.insert(coord);
+                    } else {
+                        if self.grid.len().saturating_add(self.pending_recalc.len()) >= MAX_PARSED_CELLS {
+                            return Err(format!("worksheet exceeds {MAX_PARSED_CELLS} cells"));
+                        }
+                        self.grid.insert(coord, cell);
                     }
-                    self.grid.insert(coord, cell);
                 }
             }
             "row" => self.cur_row = self.cur_row.saturating_add(1),
@@ -316,18 +381,27 @@ impl SheetState {
     }
 }
 
-/// Parse a worksheet XML string into a sparse `(row, col) -> XlsxCell` map (0-based indices).
-fn parse_worksheet_grid(xml: &str, shared: &[String]) -> Result<BTreeMap<(usize, usize), XlsxCell>, String> {
+/// Parse a worksheet XML string into a sparse `(row, col) -> XlsxCell` map plus any formula cells
+/// whose cached `<v>` is absent (pending recalculation).
+fn parse_worksheet_grid(xml: &str, shared: &[String]) -> Result<(BTreeMap<(usize, usize), XlsxCell>, BTreeSet<(usize, usize)>), String> {
     let mut reader = Reader::from_str(xml);
     reader.config_mut().trim_text(false);
     let mut st = SheetState::new();
     loop {
         match reader.read_event() {
-            Ok(Event::Start(e)) => st.handle_start(&e),
-            Ok(Event::Empty(e)) if local_name(e.name().as_ref()) == "c" => {
-                let coord = attr_value(&e, "r").and_then(|r| parse_a1_ref(&r));
-                st.next_col = coord.map_or(st.next_col, |c| c.1).saturating_add(1);
-            }
+            Ok(Event::Start(e)) => st.handle_start(&e)?,
+            Ok(Event::Empty(e)) => match local_name(e.name().as_ref()) {
+                "row" => {
+                    st.start_row(&e);
+                    st.cur_row = st.cur_row.saturating_add(1);
+                }
+                "c" => {
+                    let coord = st.cell_coord(&e)?;
+                    st.next_col = coord.1.saturating_add(1);
+                }
+                "f" if st.acc.active => st.acc.has_f = true,
+                _ => {}
+            },
             Ok(Event::End(e)) => st.handle_end(local_name(e.name().as_ref()), shared)?,
             Ok(Event::Text(e)) if st.acc.active => st.push_text(e.as_ref()),
             Ok(Event::CData(e)) if st.acc.active => st.push_text(e.as_ref()),
@@ -343,7 +417,7 @@ fn parse_worksheet_grid(xml: &str, shared: &[String]) -> Result<BTreeMap<(usize,
             _ => {}
         }
     }
-    Ok(st.grid)
+    Ok((st.grid, st.pending_recalc))
 }
 
 /// Read an `.xlsx` / `.xlsm` workbook from `bytes`, returning string rows for `sheet` and `range`.
@@ -357,16 +431,16 @@ pub fn read_xlsx(bytes: &[u8], sheet: Option<&str>, range: Option<&str>, max_row
     let (sheet_name, target_path) = resolve_sheet_target(&archive, sheet, &mut budget)?;
     let shared = parse_shared_strings(&archive, &mut budget)?;
     let sheet_xml = archive.read_entry_str(&target_path, &mut budget)?;
-    let grid = parse_worksheet_grid(&sheet_xml, &shared)?;
+    let (grid, pending_recalc) = parse_worksheet_grid(&sheet_xml, &shared)?;
 
     let (r0, c0, r1, c1) = match explicit_range {
         Some(rng) => (rng.start_row, rng.start_col, rng.end_row, rng.end_col),
         None => {
-            if grid.is_empty() {
+            if grid.is_empty() && pending_recalc.is_empty() {
                 return Ok(XlsxSheetData { sheet_name, rows: Vec::new(), truncated: false });
             }
-            let max_r = grid.keys().map(|(r, _)| *r).max().unwrap_or(0);
-            let max_c = grid.keys().map(|(_, c)| *c).max().unwrap_or(0);
+            let max_r = grid.keys().chain(pending_recalc.iter()).map(|(r, _)| *r).max().unwrap_or(0);
+            let max_c = grid.keys().chain(pending_recalc.iter()).map(|(_, c)| *c).max().unwrap_or(0);
             (0, 0, max_r, max_c)
         }
     };
@@ -376,13 +450,23 @@ pub fn read_xlsx(bytes: &[u8], sheet: Option<&str>, range: Option<&str>, max_row
     let truncated = span_rows > max_rows || span_cols > max_cols;
     let row_count = span_rows.min(max_rows);
     let col_count = span_cols.min(max_cols);
+    if row_count.checked_mul(col_count).is_none_or(|cells| cells > MAX_PARSED_CELLS) {
+        return Err(format!("worksheet range exceeds {MAX_PARSED_CELLS} cells"));
+    }
     let mut rows = Vec::with_capacity(row_count);
     let mut mat_bytes = 0usize;
     const MAX_MATERIALIZED_BYTES: usize = 32 << 20;
     for dr in 0..row_count {
         let mut row = Vec::with_capacity(col_count);
         for dc in 0..col_count {
-            let text = grid.get(&(r0 + dr, c0 + dc)).map(XlsxCell::display).unwrap_or_default();
+            let coord = (r0 + dr, c0 + dc);
+            if pending_recalc.contains(&coord) {
+                return Err(format!(
+                    "cell {} contains a formula whose cached value requires recalculation in a spreadsheet application",
+                    format_a1_ref(coord.0, coord.1)
+                ));
+            }
+            let text = grid.get(&coord).map(XlsxCell::display).unwrap_or_default();
             mat_bytes = mat_bytes.saturating_add(text.len());
             if mat_bytes > MAX_MATERIALIZED_BYTES {
                 return Err(format!("worksheet materialized output exceeds {MAX_MATERIALIZED_BYTES} bytes"));

@@ -24,28 +24,72 @@ pub enum XlsxCell {
 }
 
 /// Parse `trimmed` as an `f64` only when IEEE-754 float representation preserves exact meaning
-/// (rejecting leading-zero identifier codes and integers outside exact 53-bit integer range).
+/// (rejecting leading-zero identifier codes, underflowed nonzeros, >53-bit integers, and
+/// high-magnitude fractional numbers whose decimal precision is rounded).
 pub(crate) fn parse_exact_f64(trimmed: &str) -> Option<f64> {
+    let unsigned = trimmed.strip_prefix('-').or_else(|| trimmed.strip_prefix('+')).unwrap_or(trimmed);
+    if unsigned.is_empty() {
+        return None;
+    }
     let has_leading_zero_code =
-        (trimmed.len() > 1 && trimmed.starts_with('0') && !trimmed.starts_with("0.") && !trimmed.starts_with("0e") && !trimmed.starts_with("0E"))
-            || (trimmed.len() > 2
-                && trimmed.starts_with("-0")
-                && !trimmed.starts_with("-0.")
-                && !trimmed.starts_with("-0e")
-                && !trimmed.starts_with("-0E"));
+        unsigned.len() > 1 && unsigned.starts_with('0') && !unsigned.starts_with("0.") && !unsigned.starts_with("0e") && !unsigned.starts_with("0E");
     if has_leading_zero_code {
         return None;
     }
-    let unsigned = trimmed.strip_prefix('-').or_else(|| trimmed.strip_prefix('+')).unwrap_or(trimmed);
-    if !unsigned.is_empty() && unsigned.bytes().all(|b| b.is_ascii_digit()) {
-        let n = trimmed.parse::<i128>().ok()?;
-        let v = n as f64;
-        if !v.is_finite() || n.unsigned_abs() > (1u128 << 53) || (v as i128) != n {
-            return None;
+
+    let (sig_part, exp) = match unsigned.find(['e', 'E']) {
+        Some(idx) => {
+            let exp_str = &unsigned[idx + 1..];
+            if exp_str.is_empty() {
+                return None;
+            }
+            let exp = exp_str.parse::<i32>().ok()?;
+            (&unsigned[..idx], exp)
         }
+        None => (unsigned, 0),
+    };
+    let (int_part, frac_part) = match sig_part.split_once('.') {
+        Some((a, b)) => {
+            if b.contains('.') {
+                return None;
+            }
+            (a, b)
+        }
+        None => (sig_part, ""),
+    };
+    if (int_part.is_empty() && frac_part.is_empty())
+        || !int_part.bytes().all(|b| b.is_ascii_digit())
+        || !frac_part.bytes().all(|b| b.is_ascii_digit())
+    {
+        return None;
+    }
+
+    let frac_len = i32::try_from(frac_part.len()).ok()?;
+    let all_digits = format!("{int_part}{frac_part}");
+    let no_leading = all_digits.trim_start_matches('0');
+    let sig_digits = no_leading.trim_end_matches('0');
+
+    let v = trimmed.parse::<f64>().ok().filter(|v| v.is_finite())?;
+    if sig_digits.is_empty() {
         return Some(v);
     }
-    trimmed.parse::<f64>().ok().filter(|v| v.is_finite())
+    if v == 0.0 {
+        return None;
+    }
+
+    let stripped_trailing = i32::try_from(no_leading.len().saturating_sub(sig_digits.len())).ok()?;
+    let eff_exp = exp.checked_sub(frac_len)?.checked_add(stripped_trailing)?;
+    if eff_exp >= 0 {
+        let pow = u32::try_from(eff_exp).ok()?;
+        let sig = sig_digits.parse::<u128>().ok()?;
+        let exact = 10u128.checked_pow(pow).and_then(|p| sig.checked_mul(p))?;
+        if exact > (1u128 << 53) || (v.abs() as u128) != exact {
+            return None;
+        }
+    } else if v.abs() >= (1u64 << 52) as f64 {
+        return None;
+    }
+    Some(v)
 }
 
 impl XlsxCell {
@@ -327,7 +371,16 @@ mod tests {
     #[test]
     fn preserves_leading_zero_and_large_integer_identifiers() {
         assert_eq!(XlsxCell::from_table_text("00123"), XlsxCell::Text("00123".into()));
+        assert_eq!(XlsxCell::from_table_text("-00123"), XlsxCell::Text("-00123".into()));
+        assert_eq!(XlsxCell::from_table_text("+00123"), XlsxCell::Text("+00123".into()));
+        assert_eq!(XlsxCell::from_table_text("+123"), XlsxCell::Number(123.0));
+        assert_eq!(XlsxCell::from_table_text("+0.5"), XlsxCell::Number(0.5));
         assert_eq!(XlsxCell::from_table_text("9007199254740993"), XlsxCell::Text("9007199254740993".into()));
+        assert_eq!(XlsxCell::from_table_text("9007199254740993.0"), XlsxCell::Text("9007199254740993.0".into()));
+        assert_eq!(XlsxCell::from_table_text("9007199254740993e0"), XlsxCell::Text("9007199254740993e0".into()));
+        assert_eq!(XlsxCell::from_table_text("1e-400"), XlsxCell::Text("1e-400".into()));
+        assert_eq!(XlsxCell::from_table_text("12345678901234567890.5"), XlsxCell::Text("12345678901234567890.5".into()));
+        assert_eq!(XlsxCell::from_table_text("1.5e2"), XlsxCell::Number(150.0));
         assert_eq!(XlsxCell::from_table_text("-5.25"), XlsxCell::Number(-5.25));
     }
 
@@ -406,11 +459,106 @@ mod tests {
         assert!(xml.contains(r#"<row r="1" ht="20" customHeight="1">"#), "{xml}");
         assert!(xml.contains(r#"<c r="A1" s="1" t="inlineStr">"#), "{xml}");
         assert!(xml.contains(r#"<c r="B2" s="3"/>"#), "{xml}");
-        assert!(xml.contains(r#"<c r="C1" s="2"><f>SUM(B1:B2)</f><v>30</v></c>"#), "{xml}");
-        assert!(xml.contains(r#"<c r="A4" s="2"><f>A1</f><v>0</v></c>"#), "{xml}");
+        assert!(xml.contains(r#"<c r="C1" s="2"><f>SUM(B1:B2)</f></c>"#), "formula cache must be invalidated: {xml}");
+        assert!(xml.contains(r#"<c r="A4" s="2"><f>A1</f></c>"#), "formula cache in untouched row must be invalidated: {xml}");
 
-        let data = read_xlsx(&updated, Some("Sheet1"), None, 100, 100).unwrap();
-        assert_eq!(data.rows[0], vec!["NewA1", "7", "30"]);
-        assert_eq!(data.rows[1], vec!["8", "", ""]);
+        let data = read_xlsx(&updated, Some("Sheet1"), Some("A1:B2"), 100, 100).unwrap();
+        assert_eq!(data.rows[0], vec!["NewA1", "7"]);
+        assert_eq!(data.rows[1], vec!["8", ""]);
+        assert!(read_xlsx(&updated, Some("Sheet1"), None, 100, 100).is_err(), "reading uncached formula range must report pending recalculation");
+    }
+
+    #[test]
+    fn reader_handles_rph_self_closing_rows_invalid_refs_and_non_worksheets() {
+        let mut zw = ZipWriter::new();
+        zw.add_entry(
+            "[Content_Types].xml",
+            br#"<?xml version="1.0" encoding="UTF-8"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+  <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+  <Default Extension="xml" ContentType="application/xml"/>
+</Types>"#,
+        )
+        .unwrap();
+        zw.add_entry(
+            "xl/workbook.xml",
+            br#"<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <sheets>
+    <sheet name="Main" sheetId="1" r:id="rId1"/>
+    <sheet name="Chart" sheetId="2" r:id="rId2"/>
+  </sheets>
+</workbook>"#,
+        )
+        .unwrap();
+        zw.add_entry(
+            "xl/_rels/workbook.xml.rels",
+            br#"<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>
+  <Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/chartsheet" Target="chartsheets/sheet1.xml"/>
+</Relationships>"#,
+        )
+        .unwrap();
+        zw.add_entry(
+            "xl/sharedStrings.xml",
+            "<sst xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\n  <si><t>漢字</t><rPh sb=\"0\" eb=\"2\"><t>かんじ</t></rPh></si>\n</sst>"
+                .as_bytes(),
+        )
+        .unwrap();
+        zw.add_entry(
+            "xl/worksheets/sheet1.xml",
+            "<x:worksheet xmlns:x=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\n  <x:sheetData>\n    <x:row r=\"1\">\n      <x:c t=\"s\"><x:v>0</x:v></x:c>\n      <x:c t=\"inlineStr\"><x:is><x:t>日本語</x:t><x:rPh sb=\"0\" eb=\"3\"><x:t>にほんご</x:t></x:rPh></x:is></x:c>\n    </x:row>\n    <x:row r=\"4\"/>\n    <x:row><x:c><x:v>7</x:v></x:c></x:row>\n  </x:sheetData>\n</x:worksheet>"
+                .as_bytes(),
+        )
+        .unwrap();
+        zw.add_entry("xl/chartsheets/sheet1.xml", br#"<chartsheet/>"#).unwrap();
+        let bytes = zw.finish().unwrap();
+
+        let data = read_xlsx(&bytes, Some("Main"), None, 100, 100).unwrap();
+        assert_eq!(data.rows[0], vec!["漢字", "日本語"]);
+        assert_eq!(data.rows.len(), 5);
+        assert_eq!(data.rows[4], vec!["7", ""]);
+        assert!(read_xlsx(&bytes, Some("Chart"), None, 100, 100).is_err(), "chartsheet target must be rejected");
+        assert!(
+            read_xlsx(&bytes, Some("Main"), Some("A1:XFD1048576"), MAX_SHEET_ROWS, MAX_SHEET_COLS).is_err(),
+            "oversized range cell count must be rejected"
+        );
+
+        // Invalid explicit cell ref is rejected rather than silently shifted.
+        let mut bad_ref = ZipWriter::new();
+        bad_ref.add_entry("xl/workbook.xml", br#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#).unwrap();
+        bad_ref.add_entry("xl/_rels/workbook.xml.rels", br#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#).unwrap();
+        bad_ref
+            .add_entry("xl/worksheets/sheet1.xml", br#"<worksheet><sheetData><row r="1"><c r="XFE1"><v>5</v></c></row></sheetData></worksheet>"#)
+            .unwrap();
+        let bad_ref_bytes = bad_ref.finish().unwrap();
+        assert!(read_xlsx(&bad_ref_bytes, None, None, 100, 100).is_err());
+
+        // Prefixed write-back + unstyled clear preserves implicit column positions & XML-escapes control chars.
+        let mut impl_zw = ZipWriter::new();
+        impl_zw.add_entry("xl/workbook.xml", br#"<workbook xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="S" sheetId="1" r:id="rId1"/></sheets></workbook>"#).unwrap();
+        impl_zw.add_entry("xl/_rels/workbook.xml.rels", br#"<Relationships><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>"#).unwrap();
+        impl_zw.add_entry("xl/worksheets/sheet1.xml", br#"<x:worksheet xmlns:x="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><x:sheetData><x:row r="1"><x:c t="n"><x:v>1</x:v></x:c><x:c t="n"><x:v>2</x:v></x:c></x:row></x:sheetData></x:worksheet>"#).unwrap();
+        let impl_bytes = impl_zw.finish().unwrap();
+        let patched = write_back_xlsx(Some(&impl_bytes), Some("S"), Some("A1:A1"), &[vec![XlsxCell::Empty]]).unwrap();
+        let arch = ZipArchive::open(&patched).unwrap();
+        let mut b = 0usize;
+        let pxml = arch.read_entry_str("xl/worksheets/sheet1.xml", &mut b).unwrap();
+        assert!(pxml.contains("<x:c t=\"n\" r=\"B1\">"), "implicit following cell must keep B1 position: {pxml}");
+        let back = read_xlsx(&patched, Some("S"), None, 100, 100).unwrap();
+        assert_eq!(back.rows, vec![vec!["", "2"]]);
+
+        let ctrl_xlsx = write_xlsx("Bad\x07Name", &[vec![XlsxCell::Text("A\x00B".into())]], false).unwrap();
+        let ctrl_read = read_xlsx(&ctrl_xlsx, None, None, 10, 10).unwrap();
+        assert_eq!(ctrl_read.rows, vec![vec!["A_x0000_B"]]);
+    }
+
+    #[test]
+    fn zip_add_raw_enforces_aggregate_limit() {
+        let chunk = vec![b'Z'; 10 << 20];
+        let mut zw = ZipWriter::new();
+        for i in 0..2 {
+            zw.add_raw(&format!("e{i}.bin"), &chunk, 8, 0, 11 << 20).unwrap();
+        }
+        assert!(zw.add_raw("overflow.bin", &chunk, 8, 0, 11 << 20).is_err());
     }
 }
