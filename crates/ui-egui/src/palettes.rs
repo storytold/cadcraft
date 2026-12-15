@@ -580,7 +580,7 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
 }
 
 /// Properties row: a right-aligned translated label in a 106-point layout box that exposes a Label node to accessibility and names the control added by `add`.
-fn prop_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn prop_row(ui: &mut egui::Ui, label: &str, add: impl FnOnce(&mut egui::Ui)) {
     data_row(ui, crate::i18n::t(label), add);
 }
 
@@ -1005,7 +1005,7 @@ fn plot_style_table_row(
 pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     properties_header(app, ui);
-    let sel = app.session.selection();
+    let sel = app.show_property_groups(ui);
     let uid = app.session.state().ok().map(|st| st.uid);
     let Ok(d) = app.session.doc() else { return };
     ui.add_space(4.0);

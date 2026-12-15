@@ -1,0 +1,123 @@
+use super::*;
+use crate::{Services, palettes::properties_section};
+use cadcraft_doc::EntityKind;
+use egui_kittest::{
+    Harness,
+    kittest::{NodeT, Queryable},
+};
+use serde_json::json;
+
+struct Electrical;
+
+impl PropertyGroup for Electrical {
+    fn applies(&self, session: &Session, selection: &[Handle]) -> bool {
+        let [handle] = selection else { return false };
+        session.doc().ok().and_then(|d| d.entity(*handle)).is_some_and(|e| matches!(e.kind, EntityKind::Line(_)) && e.common.layer == "E-LIGHTING")
+    }
+
+    fn items(&self, _: &Session, selection: &[Handle]) -> Vec<PropertyItem> {
+        vec![
+            PropertyItem::Field { label: "Circuit type", value: "Lighting".into() },
+            PropertyItem::Action {
+                label: "Move to power layer",
+                command: "properties.set",
+                params: json!({"handles": [selection[0].hex()], "layer": "E-POWER"}),
+            },
+        ]
+    }
+}
+
+fn fixture() -> (CadApp, Handle, Handle) {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("layer.new", json!({"name":"E-POWER"})).unwrap();
+    app.run("layer.new", json!({"name":"E-LIGHTING","current":true})).unwrap();
+    let line = app.run("line", json!({"points":[[0,0],[12,0]]})).unwrap();
+    let circle = app.run("circle", json!({"center":[0,0],"radius":2})).unwrap();
+    let handle = |v: &Value| Handle::parse_hex(v.as_str().unwrap()).unwrap();
+    (app, handle(&line["handles"][0]), handle(&circle["handle"]))
+}
+
+#[test]
+fn groups_follow_selection_collapse_and_undo() {
+    let (mut app, line, circle) = fixture();
+    assert!(app.register_property_group("example.electrical", "Electrical", Electrical));
+    assert!(!app.register_property_group("example.electrical", "Duplicate", Electrical));
+    let shots = std::env::var_os("CRAFT_UI_SUITE_SHOTS").map(std::path::PathBuf::from);
+    let mut builder = Harness::builder().with_size(egui::vec2(360., 660.));
+    if shots.is_some() {
+        builder = builder.wgpu();
+    }
+    let mut h = builder.build_ui_state(
+        |ui, app: &mut CadApp| {
+            crate::theme::apply(ui.ctx(), egui::Theme::Dark, false);
+            app.logic(ui.ctx());
+            properties_section(app, ui);
+        },
+        app,
+    );
+    for selection in [vec![], vec![circle], vec![line, circle]] {
+        h.state_mut().session.set_selection(selection);
+        h.run_steps(4);
+        assert!(h.query_by_label("Electrical").is_none());
+    }
+    h.state_mut().session.set_selection(vec![line]);
+    h.run_steps(5);
+    let capture = |h: &mut Harness<'_, CadApp>, name: &str| {
+        if let Some(dir) = &shots {
+            std::fs::create_dir_all(dir).unwrap();
+            h.render().unwrap().save(dir.join(name)).unwrap();
+        }
+    };
+    h.get_by_label("Move to power layer");
+    h.get_by_label("Circuit type");
+    h.get_by_label("E-LIGHTING");
+    assert_eq!(h.get_by_label("Electrical").accesskit_node().data().is_expanded(), Some(true));
+    capture(&mut h, "electrical-expanded.png");
+    h.get_by_label("Electrical").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(20);
+    assert!(h.query_by_label("Move to power layer").is_none());
+    h.get_by_label("E-LIGHTING");
+    assert_eq!(h.get_by_label("Electrical").accesskit_node().data().is_expanded(), Some(false));
+    capture(&mut h, "electrical-collapsed.png");
+    h.get_by_label("Electrical").click();
+    h.run_steps(20);
+    h.get_by_label("Move to power layer").click();
+    h.run_steps(4);
+    assert!(h.query_by_label("Electrical").is_none());
+    assert_eq!(h.state().session.doc().unwrap().entity(line).unwrap().common.layer, "E-POWER");
+    h.state_mut().run("undo", Value::Null).unwrap();
+    h.state_mut().session.set_selection(vec![line]);
+    h.run_steps(4);
+    h.get_by_label("Move to power layer");
+}
+
+#[test]
+fn a_focused_action_cannot_edit_a_different_selection() {
+    let (mut app, first, _) = fixture();
+    let line = app.run("line", json!({"points":[[5,3],[9,3]]})).unwrap();
+    let second = Handle::parse_hex(line["handles"][0].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![first]);
+    assert!(app.register_property_group("example.electrical", "Electrical", Electrical));
+    let mut h = Harness::builder().with_size(egui::vec2(360., 660.)).build_ui_state(|ui, app: &mut CadApp| properties_section(app, ui), app);
+    h.run_steps(3);
+    h.get_by_label("Move to power layer").focus();
+    h.run_steps(2);
+    assert!(h.get_by_label("Move to power layer").is_focused());
+    h.state_mut().session.set_selection(vec![second]);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session.doc().unwrap().entity(second).unwrap().common.layer, "E-LIGHTING");
+    assert!(!h.get_by_label("Move to power layer").is_focused());
+
+    // Keyboard activation still works once the user focuses the new target.
+    h.get_by_label("Move to power layer").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let doc = h.state().session.doc().unwrap();
+    assert_eq!(doc.entity(second).unwrap().common.layer, "E-POWER");
+    assert_eq!(doc.entity(first).unwrap().common.layer, "E-LIGHTING");
+}
