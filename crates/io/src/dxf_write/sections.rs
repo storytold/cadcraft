@@ -1268,11 +1268,8 @@ pub(super) fn tags_kept_for(
     // Xrefs are saved as references: without their objects and the symbols that came with them.
     let saved_view = crate::dxf_xref::saved_view(d);
     let d = saved_view.as_ref().unwrap_or(d);
-    let ps_brs: Vec<(String, String, &Layout)> = Layout::block_record_names(&paper_layouts)
-        .into_iter()
-        .zip(&paper_layouts)
-        .map(|(name, l)| (name, String::new(), *l))
-        .collect();
+    let ps_brs: Vec<(String, String, &Layout)> =
+        Layout::block_record_names(&paper_layouts).into_iter().zip(&paper_layouts).map(|(name, l)| (name, String::new(), *l)).collect();
     let ps_brs: Vec<(String, String, &Layout)> = ps_brs.into_iter().map(|(n, _, l)| (n, w.h(), l)).collect();
     // Preserved layout block names are reserved for every generated-name
     // allocator (dimensions, arrows, tables): emitting a second definition

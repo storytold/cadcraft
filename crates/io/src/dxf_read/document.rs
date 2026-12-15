@@ -366,11 +366,7 @@ pub(super) fn setup_layouts(d: &mut Drawing, layout_objs: &mut [LayoutDef], rx: 
         if let Some(bname) = rx.brs.get(br) {
             // A blank record name is held under its generated name, indexed by this
             // record's handle, so two blank layouts never share an empty key.
-            let bname = if bname.is_empty() {
-                format!("$TD_AUDIT_GENERATED_({})", br.trim().to_ascii_uppercase())
-            } else {
-                bname.clone()
-            };
+            let bname = if bname.is_empty() { format!("$TD_AUDIT_GENERATED_({})", br.trim().to_ascii_uppercase()) } else { bname.clone() };
             layout.block_name = Some(bname.clone());
             paper_block_for.insert(bname.to_ascii_uppercase(), name.clone());
         }
@@ -575,8 +571,7 @@ pub(super) fn remap_blank_inserts(
 /// `*PAPER_SPACE` block, else `None` for model space.
 fn paper_layout(owner: Option<String>, paper: bool, rx: &Rx, paper_block_for: &HashMap<String, String>, first_layout: &str) -> Option<String> {
     let owner_name = owner.and_then(|o| rx.brs.get(&o.trim().to_ascii_uppercase()).cloned()).map(|n| n.to_ascii_uppercase());
-    let to_paper = paper
-        || owner_name.as_deref().is_some_and(|n| n.starts_with("*PAPER_SPACE") || paper_block_for.contains_key(n));
+    let to_paper = paper || owner_name.as_deref().is_some_and(|n| n.starts_with("*PAPER_SPACE") || paper_block_for.contains_key(n));
     to_paper.then(|| owner_name.and_then(|n| paper_block_for.get(&n).cloned()).unwrap_or_else(|| first_layout.to_string()))
 }
 
@@ -615,26 +610,22 @@ pub(super) fn dropped_paper_views(rx: &Rx, paper_block_for: &HashMap<String, Str
             // block: a marker spelled differently from its layout's record still
             // attributes the sheet to that layout. The viewport's own owner is only
             // a fallback (it may have no 330 at all).
-            if let Some(l) = block_owner
-                .as_ref()
-                .and_then(|o| rx.brs.get(o))
-                .and_then(|n| paper_block_for.get(&n.to_ascii_uppercase()).cloned())
-            {
+            if let Some(l) = block_owner.as_ref().and_then(|o| rx.brs.get(o)).and_then(|n| paper_block_for.get(&n.to_ascii_uppercase()).cloned()) {
                 return Some(l);
             }
             match block {
-            // In a paper-space block the sheet is that block's layout, where `place_blocks` puts
-            // the block's other entities, whatever its owner group says. A generated-name
-            // layout's block is identified by its layout association (by name, or by the
-            // owner record when the marker spells it differently).
-            Some(b) if b.starts_with("*PAPER_SPACE") || paper_block_for.contains_key(b) => {
-                Some(paper_block_for.get(b).cloned().unwrap_or_else(|| first_layout.to_string()))
-            }
-            // An ordinary block keeps its viewports (place_blocks does not route
-            // it to a layout), whatever the viewport's owner names: no sheet
-            // attribution, so the layout's viewport IDs still normalize.
-            Some(_) => None,
-            None => paper_layout(owner.clone(), *paper, rx, paper_block_for, first_layout),
+                // In a paper-space block the sheet is that block's layout, where `place_blocks` puts
+                // the block's other entities, whatever its owner group says. A generated-name
+                // layout's block is identified by its layout association (by name, or by the
+                // owner record when the marker spells it differently).
+                Some(b) if b.starts_with("*PAPER_SPACE") || paper_block_for.contains_key(b) => {
+                    Some(paper_block_for.get(b).cloned().unwrap_or_else(|| first_layout.to_string()))
+                }
+                // An ordinary block keeps its viewports (place_blocks does not route
+                // it to a layout), whatever the viewport's owner names: no sheet
+                // attribution, so the layout's viewport IDs still normalize.
+                Some(_) => None,
+                None => paper_layout(owner.clone(), *paper, rx, paper_block_for, first_layout),
             }
         })
         .collect()

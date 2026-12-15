@@ -208,10 +208,14 @@ fn an_unnamed_block_is_kept_under_the_generated_name() {
     let b = d.block("$TD_AUDIT_GENERATED_(5EED)").expect("unnamed block kept under generated name");
     assert_eq!(b.entities.len(), 1);
     // The one blank-name INSERT in the file resolves to that one unnamed block.
-    let ins = d.model.iter().find_map(|e| match &e.kind {
-        EntityKind::Insert(i) => Some(i),
-        _ => None,
-    }).expect("the blank INSERT");
+    let ins = d
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i),
+            _ => None,
+        })
+        .expect("the blank INSERT");
     assert_eq!(ins.block, "$TD_AUDIT_GENERATED_(5EED)", "blank reference resolved to the sole unnamed block");
     assert_eq!((b.units, b.explodable), (4, false), "its BLOCK_RECORD properties resolve under the generated name");
     let text = write_dxf(&d);
@@ -244,16 +248,24 @@ fn a_blank_insert_inside_the_unnamed_block_itself_stays_blank() {
 0\nINSERT\n5\n5F10\n330\n0\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockReference\n66\n0\n2\n\n10\n0\n20\n0\n30\n0\n\
 0\nENDSEC\n0\nEOF\n";
     let d = read_dxf(dxf.as_bytes()).expect("read");
-    let model_ins = d.model.iter().find_map(|e| match &e.kind {
-        EntityKind::Insert(i) => Some(i),
-        _ => None,
-    }).expect("the model INSERT");
+    let model_ins = d
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i),
+            _ => None,
+        })
+        .expect("the model INSERT");
     assert_eq!(model_ins.block, "$TD_AUDIT_GENERATED_(5EED)", "top-level blank reference resolves");
     let inner = d.block("$TD_AUDIT_GENERATED_(5EED)").expect("the unnamed block");
-    let inner_ins = inner.entities.iter().find_map(|e| match &e.kind {
-        EntityKind::Insert(i) => Some(i),
-        _ => None,
-    }).expect("the inner INSERT");
+    let inner_ins = inner
+        .entities
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i),
+            _ => None,
+        })
+        .expect("the inner INSERT");
     assert_eq!(inner_ins.block, "", "self-reference stays blank (no cycle created)");
 }
 
@@ -295,7 +307,9 @@ fn generated_layout_name_keeps_its_block_in_the_layout() {
 /// layout, and no empty-name key routes one layout's block into the other.
 #[test]
 fn blank_record_layouts_keep_distinct_generated_names() {
-    let record = |handle: &str, name: &str| format!("0\nBLOCK_RECORD\n5\n{handle}\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\n{name}\n340\n0\n");
+    let record = |handle: &str, name: &str| {
+        format!("0\nBLOCK_RECORD\n5\n{handle}\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\n{name}\n340\n0\n")
+    };
     let block = |handle: &str, owner: &str, name: &str, x: i32| {
         format!(
             "0\nBLOCK\n5\n{handle}\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n{name}\n70\n0\n10\n0\n20\n0\n30\n0\n\
@@ -303,7 +317,9 @@ fn blank_record_layouts_keep_distinct_generated_names() {
              0\nENDBLK\n5\n{handle}E\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n"
         )
     };
-    let layout = |handle: &str, name: &str, order: u32, br: &str| format!("0\nLAYOUT\n5\n{handle}\n330\nC0\n100\nAcDbLayout\n1\n{name}\n71\n{order}\n330\n{br}\n");
+    let layout = |handle: &str, name: &str, order: u32, br: &str| {
+        format!("0\nLAYOUT\n5\n{handle}\n330\nC0\n100\nAcDbLayout\n1\n{name}\n71\n{order}\n330\n{br}\n")
+    };
     let dxf = format!(
         "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
          0\nSECTION\n2\nTABLES\n{}\n{}\n{}\n0\nENDTAB\n0\nENDSEC\n\
@@ -395,10 +411,14 @@ fn blank_insert_resolves_before_attrib_layer_normalization() {
 0\nSEQEND\n5\n5F12\n330\n5F10\n100\nAcDbEntity\n8\nREF\n\
 0\nENDSEC\n0\nEOF\n";
     let d = read_dxf(dxf.as_bytes()).expect("read");
-    let ins = d.model.iter().find_map(|e| match &e.kind {
-        EntityKind::Insert(i) => Some(i),
-        _ => None,
-    }).expect("the blank INSERT");
+    let ins = d
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i),
+            _ => None,
+        })
+        .expect("the blank INSERT");
     assert_eq!(ins.block, "$TD_AUDIT_GENERATED_(5EED)");
     assert_eq!(ins.attribs.len(), 1);
     assert_eq!(ins.attribs[0].props.layer.as_deref(), Some("REF"), "explicit layer survives normalization");
@@ -431,10 +451,14 @@ fn blank_insert_resolves_to_the_unnamed_block_not_the_unnamed_layout() {
         block("B3", "5EFE", 4),
     );
     let d = read_dxf(dxf.as_bytes()).expect("read");
-    let ins = d.model.iter().find_map(|e| match &e.kind {
-        EntityKind::Insert(i) => Some(i),
-        _ => None,
-    }).expect("the blank INSERT");
+    let ins = d
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i),
+            _ => None,
+        })
+        .expect("the blank INSERT");
     assert_eq!(ins.block, "$TD_AUDIT_GENERATED_(5EED)", "the ordinary unnamed block is the target");
     let third = d.layouts.iter().find(|l| l.name == "Third").expect("the third layout");
     assert_eq!(third.entities.iter().count(), 1, "the layout block's line stayed in the layout");
@@ -520,6 +544,10 @@ fn numbered_layout_name_survives_a_differently_cased_block_marker() {
     assert_eq!(layout.entities.iter().count(), 1, "the marker-case block's entities landed in Second");
     let again = read_dxf(write_dxf(&r).as_bytes()).expect("reopen again");
     let layout = again.layouts.iter().find(|l| l.name == "Second").expect("the second layout again");
-    assert!(layout.block_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("*PAPER_SPACE229")), "still kept after a save: {:?}", layout.block_name);
+    assert!(
+        layout.block_name.as_deref().is_some_and(|n| n.eq_ignore_ascii_case("*PAPER_SPACE229")),
+        "still kept after a save: {:?}",
+        layout.block_name
+    );
     assert_eq!(layout.entities.iter().count(), 1);
 }
