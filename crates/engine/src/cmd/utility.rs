@@ -55,6 +55,7 @@ pub fn specs() -> Vec<CommandSpec> {
 // ---------------- CAL ----------------
 
 mod calc;
+pub(super) use calc::num_text;
 
 /// What QuickCalc's "get from the drawing" picks put on the command line before the value (the
 /// palette reads it back from there).
@@ -280,7 +281,7 @@ fn run_find(s: &mut Session, p: &Value) -> Result<Value> {
     // The whole current space by default; the Find window narrows it to the objects its result
     // list already holds, so Replace All touches exactly what the user can see.
     let hs: Vec<Handle> = match p.get("handles").and_then(Value::as_array) {
-        Some(a) => a.iter().filter_map(|v| v.as_str().and_then(Handle::parse_hex)).collect(),
+        Some(a) => super::distinct(a.iter().filter_map(|v| v.as_str().and_then(Handle::parse_hex))),
         None => d.space(&space).map(|st| st.handles()).unwrap_or_default(),
     };
     let mut found: Vec<Value> = Vec::new();

@@ -483,6 +483,21 @@ fn copy_and_rotate_drag_as_a_transform_of_the_selection() {
     let EntityKind::Text(t) = &extra[1].kind else { panic!("expected the text") };
     assert!(t.insert.xy().near(Vec2::new(-2.0, 2.0), 1e-9) && t.rotation.abs() < 1e-9, "mirrored, still reading left to right");
 
+    // At "Erase source objects?" the copy stays mirrored in the picked line, wherever the cursor
+    // goes, and the rubber band is gone (#2667).
+    s.cmdline("0,1").unwrap();
+    assert!(s.prompt_text().contains("Erase source objects?"));
+    let (d, extra) = s.drag(Vec2::new(7.0, -3.0)).expect("MIRROR still shows the mirrored copy");
+    assert_eq!(d.handles.len(), 1);
+    assert!(d.matrix.apply(Vec2::new(1.0, 0.0)).near(Vec2::new(-1.0, 0.0), 1e-9), "mirrored in the line from 0,0 to 0,1");
+    assert_eq!(extra.len(), 1, "only the text, no line to the cursor");
+    let preview = s.preview(Vec2::new(7.0, -3.0));
+    assert!(
+        preview.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if l.b.xy().near(Vec2::new(-1.0, 0.0), 1e-9))),
+        "the preview without a GPU shows the mirrored line too"
+    );
+    assert_eq!(preview.len(), 2, "the line and the text, no rubber band");
+
     // PASTECLIP drags the clipboard.
     let mut s = Session::new();
     let l = s.execute("line", &json!({"points": [[0, 0], [1, 0]]})).unwrap();
@@ -530,6 +545,264 @@ fn scale_reference_typed_and_picked() {
     s.cmdline("25").unwrap();
     s.cmdline("50").unwrap();
     assert!(end(&s).near(Vec2::new(50.0, 0.0), 1e-9));
+}
+
+#[test]
+fn scale_reference_points_and_copy() {
+    fn line_ends(s: &Session) -> Vec<Vec2> {
+        s.doc()
+            .unwrap()
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Line(l) => Some(l.b.xy()),
+                _ => None,
+            })
+            .collect()
+    }
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    // Reference 10 via two points, then Points option with two points of length 30 -> (30, 0).
+    for t in ["scale", "all", "", "0,0", "r", "0,0", "10,0"] {
+        s.cmdline(t).unwrap();
+    }
+    let p = s.current_prompt().unwrap();
+    assert_eq!(p.message, "Specify new length");
+    assert!(p.keywords.contains(&"Points".to_string()));
+    assert!(p.keywords.contains(&"Copy".to_string()));
+    s.cmdline("p").unwrap();
+    assert_eq!(s.current_prompt().unwrap().message, "Specify first point");
+    s.cmdline("5,5").unwrap();
+    assert_eq!(s.current_prompt().unwrap().message, "Specify second point");
+    s.cmdline("5,35").unwrap();
+    assert!(s.running.is_none());
+    assert!(line_ends(&s)[0].near(Vec2::new(30.0, 0.0), 1e-9));
+
+    // Coinciding Points are rejected without leaving the second-point prompt; a valid point completes.
+    for t in ["scale", "all", "", "0,0", "r", "30", "p", "5,5", "5,5"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.running.is_some());
+    assert_eq!(s.current_prompt().unwrap().message, "Specify second point");
+    s.cmdline("5,25").unwrap();
+    assert!(s.running.is_none());
+    assert!(line_ends(&s)[0].near(Vec2::new(20.0, 0.0), 1e-9));
+
+    // Copy entered inside Reference mode before reference length keeps the original and adds a scaled copy.
+    for t in ["scale", "all", "", "0,0", "r", "c", "20", "40"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.running.is_none());
+    let ends = line_ends(&s);
+    assert_eq!(ends.len(), 2);
+    assert!(ends.iter().any(|p| p.near(Vec2::new(20.0, 0.0), 1e-9)));
+    assert!(ends.iter().any(|p| p.near(Vec2::new(40.0, 0.0), 1e-9)));
+
+    // Copy entered at "Specify new length" combined with Points scales a copy.
+    for t in ["scale", "l", "", "0,0", "r", "40", "c", "p", "0,0", "10,0"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.running.is_none());
+    let ends = line_ends(&s);
+    assert_eq!(ends.len(), 3);
+    assert!(ends.iter().any(|p| p.near(Vec2::new(10.0, 0.0), 1e-9)));
+}
+
+#[test]
+fn hot_grip_scale_scales_heights_and_thickness() {
+    let mut s = Session::new();
+    let r = s.execute("text", &json!({"at": [10, 0], "height": 2.0, "text": "H"})).unwrap();
+    let h = cadcraft_doc::Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let h2 = s
+        .doc_mut()
+        .unwrap()
+        .add(
+            &cadcraft_doc::Space::Model,
+            cadcraft_doc::Common::default(),
+            EntityKind::Line(cadcraft_doc::Line { a: cadcraft_geom::Vec3::new(10.0, 0.0, 5.0), b: cadcraft_geom::Vec3::new(15.0, 0.0, 8.0) }),
+        )
+        .unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            e.common.thickness = 3.0;
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.insert.z = 5.0;
+            }
+        })
+        .unwrap();
+    s.set_selection(vec![h, h2]);
+    s.start_grip_edit(&[(h, 0)]).unwrap();
+    // STRETCH -> MOVE -> ROTATE -> SCALE
+    for _ in 0..3 {
+        s.input(Input::Enter).unwrap();
+    }
+    assert!(s.current_prompt().unwrap().message.contains("** SCALE **"));
+    s.cmdline("2").unwrap();
+    assert!(s.running.is_none());
+    let e = s.doc().unwrap().entity(h).unwrap();
+    assert_eq!(e.common.thickness, 6.0);
+    let EntityKind::Text(t) = &e.kind else { panic!("expected text") };
+    assert_eq!(t.height, 4.0);
+    // Selected grip is the SCALE base point and must remain stationary in all three coordinates.
+    assert!((t.insert.x - 10.0).abs() < 1e-9);
+    assert!(t.insert.y.abs() < 1e-9);
+    assert!((t.insert.z - 5.0).abs() < 1e-9);
+
+    let EntityKind::Line(l) = &s.doc().unwrap().entity(h2).unwrap().kind else { panic!("expected line") };
+    assert!((l.a.x - 10.0).abs() < 1e-9 && l.a.y.abs() < 1e-9 && (l.a.z - 5.0).abs() < 1e-9);
+    assert!((l.b.x - 20.0).abs() < 1e-9 && l.b.y.abs() < 1e-9 && (l.b.z - 11.0).abs() < 1e-9);
+
+    // JSON `grip.scale` using `index` also keeps the selected grip stationary in 3D.
+    s.execute("grip.scale", &json!({"handles": [h.hex()], "index": 0, "factor": 0.5})).unwrap();
+    let e = s.doc().unwrap().entity(h).unwrap();
+    assert_eq!(e.common.thickness, 3.0);
+    let EntityKind::Text(t) = &e.kind else { panic!("expected text") };
+    assert_eq!(t.height, 2.0);
+    assert!((t.insert.x - 10.0).abs() < 1e-9 && t.insert.y.abs() < 1e-9 && (t.insert.z - 5.0).abs() < 1e-9);
+}
+
+#[test]
+fn scale_reference_preview_and_drag() {
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+
+    // Plain SCALE preview and drag.
+    for t in ["scale", "all", "", "0,0"] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(s.preview(Vec2::new(2.0, 0.0)).len(), 2);
+    let (d, extra) = s.drag(Vec2::new(2.0, 0.0)).unwrap();
+    assert!(d.matrix.apply(Vec2::new(10.0, 0.0)).near(Vec2::new(20.0, 0.0), 1e-9));
+    assert_eq!(extra.len(), 1);
+
+    // Enter accepts default reference length 1.0, then drag/preview at new length, then Points option.
+    for t in ["r", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(s.current_prompt().unwrap().message, "Specify new length");
+    let (d, extra) = s.drag(Vec2::new(3.0, 0.0)).unwrap();
+    assert!(d.matrix.apply(Vec2::new(10.0, 0.0)).near(Vec2::new(30.0, 0.0), 1e-9));
+    assert!(matches!(&extra[0].kind, EntityKind::Line(l) if l.a.xy().near(Vec2::ZERO, 1e-9) && l.b.xy().near(Vec2::new(3.0, 0.0), 1e-9)));
+    assert_eq!(s.preview(Vec2::new(3.0, 0.0)).len(), 2);
+
+    s.cmdline("p").unwrap();
+    assert!(s.drag(Vec2::new(5.0, 0.0)).is_none());
+    assert!(s.preview(Vec2::new(5.0, 0.0)).is_empty());
+    s.cmdline("5,5").unwrap();
+    let (d, extra) = s.drag(Vec2::new(5.0, 7.0)).unwrap();
+    assert!(d.matrix.apply(Vec2::new(10.0, 0.0)).near(Vec2::new(20.0, 0.0), 1e-9));
+    assert!(matches!(&extra[0].kind, EntityKind::Line(l) if l.a.xy().near(Vec2::new(5.0, 5.0), 1e-9) && l.b.xy().near(Vec2::new(5.0, 7.0), 1e-9)));
+    assert_eq!(s.preview(Vec2::new(5.0, 7.0)).len(), 2);
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+}
+
+#[test]
+fn select_then_reference_cancel_and_previews() {
+    fn line_end(s: &Session) -> Vec2 {
+        let e = s.doc().unwrap().model.iter().next().unwrap();
+        let EntityKind::Line(l) = &e.kind else { panic!("expected line") };
+        l.b.xy()
+    }
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+
+    // Reference before length is given: no drag/preview; after first point, only rubber-band preview; Enter cancels.
+    for t in ["scale", "all", "", "0,0", "r"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.drag(Vec2::new(5.0, 0.0)).is_none());
+    assert!(s.preview(Vec2::new(5.0, 0.0)).is_empty());
+    s.cmdline("0,0").unwrap();
+    let pv = s.preview(Vec2::new(5.0, 0.0));
+    assert_eq!(pv.len(), 1);
+    assert!(matches!(&pv[0].kind, EntityKind::Line(l) if l.a.xy().near(Vec2::ZERO, 1e-9) && l.b.xy().near(Vec2::new(5.0, 0.0), 1e-9)));
+    assert!(s.drag(Vec2::new(5.0, 0.0)).is_none());
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+    assert!(line_end(&s).near(Vec2::new(10.0, 0.0), 1e-9));
+
+    // COPY and ROTATE previews also emit transformed geometry plus rubber-band.
+    for cmd in ["copy", "rotate"] {
+        let mut s = Session::new();
+        s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+        for t in [cmd, "all", "", "0,0"] {
+            s.cmdline(t).unwrap();
+        }
+        assert_eq!(s.preview(Vec2::new(4.0, 3.0)).len(), 2);
+        s.input(Input::Cancel).unwrap();
+    }
+}
+
+#[test]
+fn hot_grip_scale_and_reference_point_picks() {
+    let mut s = Session::new();
+    let rl = s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    let l = cadcraft_doc::Handle::parse_hex(rl["handles"][0].as_str().unwrap()).unwrap();
+    let rt = s.execute("text", &json!({"at": [10, 0], "height": 2.0, "text": "H"})).unwrap();
+    let t = cadcraft_doc::Handle::parse_hex(rt["handle"].as_str().unwrap()).unwrap();
+    s.doc_mut().unwrap().modify_entity(t, |e| e.common.thickness = 3.0).unwrap();
+
+    // Hot-grip SCALE: coincident point is rejected; valid point scales line, text height, and thickness.
+    s.set_selection(vec![l, t]);
+    s.start_grip_edit(&[(l, 0)]).unwrap();
+    for _ in 0..3 {
+        s.input(Input::Enter).unwrap();
+    }
+    s.cmdline("0,0").unwrap();
+    assert!(s.running.is_some());
+    s.cmdline("2,0").unwrap();
+    assert!(s.running.is_none());
+    let EntityKind::Line(ln) = &s.doc().unwrap().entity(l).unwrap().kind else { panic!("expected line") };
+    assert!(ln.b.xy().near(Vec2::new(20.0, 0.0), 1e-9));
+    let te = s.doc().unwrap().entity(t).unwrap();
+    assert_eq!(te.common.thickness, 6.0);
+    let EntityKind::Text(tx) = &te.kind else { panic!("expected text") };
+    assert_eq!(tx.height, 4.0);
+
+    // Hot-grip SCALE Reference: zero new length point is rejected; valid point scales back by 0.5.
+    s.set_selection(vec![l, t]);
+    s.start_grip_edit(&[(l, 0)]).unwrap();
+    for _ in 0..3 {
+        s.input(Input::Enter).unwrap();
+    }
+    for cmd in ["r", "20", "0,0"] {
+        s.cmdline(cmd).unwrap();
+    }
+    assert!(s.running.is_some());
+    s.cmdline("10,0").unwrap();
+    assert!(s.running.is_none());
+    let EntityKind::Line(ln) = &s.doc().unwrap().entity(l).unwrap().kind else { panic!("expected line") };
+    assert!(ln.b.xy().near(Vec2::new(10.0, 0.0), 1e-9));
+    let te = s.doc().unwrap().entity(t).unwrap();
+    assert_eq!(te.common.thickness, 3.0);
+    let EntityKind::Text(tx) = &te.kind else { panic!("expected text") };
+    assert_eq!(tx.height, 2.0);
+
+    // Hot-grip ROTATE Reference with picked new-angle point.
+    s.set_selection(vec![l]);
+    s.start_grip_edit(&[(l, 0)]).unwrap();
+    for _ in 0..2 {
+        s.input(Input::Enter).unwrap();
+    }
+    for cmd in ["r", "0", "0,10"] {
+        s.cmdline(cmd).unwrap();
+    }
+    assert!(s.running.is_none());
+    let EntityKind::Line(ln) = &s.doc().unwrap().entity(l).unwrap().kind else { panic!("expected line") };
+    assert!(ln.b.xy().near(Vec2::new(0.0, 10.0), 1e-9));
+
+    // Hot-grip MIRROR with coincident point is rejected; eXit ends cleanly.
+    s.set_selection(vec![l]);
+    s.start_grip_edit(&[(l, 0)]).unwrap();
+    for _ in 0..4 {
+        s.input(Input::Enter).unwrap();
+    }
+    s.cmdline("0,0").unwrap();
+    assert!(s.running.is_some());
+    s.cmdline("x").unwrap();
+    assert!(s.running.is_none());
 }
 
 #[test]
@@ -692,6 +965,33 @@ fn setvar_at_command_line() {
     assert!(s.running.is_none());
 }
 
+/// #3273: GETVAR at the command line asks for a name and echoes its value, without changing it;
+/// it said only that `name` was required.
+#[test]
+fn getvar_at_command_line() {
+    let mut s = Session::new();
+    let dimscale = sysvars::get(&s, "DIMSCALE").unwrap();
+    // One line, as typed in the issue.
+    s.cmdline("GETVAR DIMSCALE").unwrap();
+    assert!(s.running.is_none());
+    assert!(s.log.last().is_some_and(|l| l.starts_with("DIMSCALE = ")), "{:?}", s.log.last());
+    assert_eq!(sysvars::get(&s, "DIMSCALE").unwrap(), dimscale, "reading changes nothing");
+    // Step by step, in any case.
+    s.cmdline("getvar").unwrap();
+    assert!(s.running.is_some());
+    s.cmdline("lunits").unwrap();
+    assert!(s.running.is_none());
+    assert!(s.log.last().is_some_and(|l| l.starts_with("LUNITS = ")), "{:?}", s.log.last());
+    // An unknown name says so, and Enter ends it.
+    s.cmdline("GETVAR NOSUCHVAR").unwrap();
+    assert_eq!(s.log.last().map(String::as_str), Some("Unknown variable NOSUCHVAR. Type SETVAR ? to list variables."));
+    s.cmdline("getvar").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+    // The command an agent runs is unchanged.
+    assert_eq!(s.execute("getvar", &json!({"name": "dimscale"})).unwrap(), json!({"name": "DIMSCALE", "value": dimscale}));
+}
+
 #[test]
 fn setvar_keeps_header_types() {
     let mut s = Session::new();
@@ -744,6 +1044,15 @@ fn script_runs_commands() {
     assert_eq!(kinds(&s), vec!["Line", "Line", "Circle", "Text"]);
     let t = s.doc().unwrap().model.last().unwrap();
     assert!(matches!(&t.kind, EntityKind::Text(t) if t.value == "Hello world"));
+}
+
+#[test]
+fn scripts_allow_one_leading_utf8_bom() {
+    for text in ["\u{feff}LINE 0,0 10,10\n\n", "\u{feff}; first comment\r\nLINE 0,0 10,10\r\n\r\n"] {
+        let mut s = Session::new();
+        s.script(text).unwrap();
+        assert_eq!(kinds(&s), vec!["Line"]);
+    }
 }
 
 #[test]
@@ -1300,6 +1609,62 @@ fn pline_width_answers_taper_the_next_segment() {
     assert_eq!(widths(&p), (0.0, vec![(0.0, 0.0), (0.0, 0.0)]));
 }
 
+/// PLINE against what AutoCAD 2024 stores for the same typed input (black-box: synthetic input
+/// in accoreconsole, read back with `entget` and GETVAR).
+#[test]
+fn pline_undo_mode_and_plinewid_match_autocad() {
+    // Undo after an arc segment returns to line mode, where `_L` is Length (a point gives the
+    // length, along the last segment).
+    let p = typed_pline(
+        "pline -0.702422643378533,-28.46727901968281 -27.912058384977463,-34.74188138168937 -22.546524604415925,32.44142803067136 _U \
+         25.831317263304115,13.510616645626207 _A -33.2372517304228,12.083585785350365 _U _L -22.546524604415925,32.44142803067136",
+    );
+    let want = [
+        (-0.7024226433785329, -28.4672790196828),
+        (-27.91205838497746, -34.74188138168937),
+        (25.83131726330411, 13.5106166456262),
+        (64.48701958199356, 48.21692560701169),
+    ];
+    assert_eq!(p.vertices.len(), want.len(), "{p:?}");
+    for (v, (x, y)) in p.vertices.iter().zip(want) {
+        assert!(v.p.near(Vec2::new(x, y), 1e-9 * x.abs().max(y.abs())) && v.bulge == 0.0, "{p:?}");
+    }
+    // PLINEWID is the width a new polyline starts with…
+    let mut s = Session::new();
+    s.cmdline("(setvar \"PLINEWID\" 0.75)").unwrap();
+    s.cmdline("pline -21.06802233135781,9.943678105070298 -29.261665218975015,-28.460093326613574 7.898763272534772,6.73634194079888").unwrap();
+    s.cmdline("").unwrap();
+    assert!(matches!(&s.doc().unwrap().model.last().unwrap().kind, EntityKind::LwPolyline(p) if p.const_width == 0.75));
+    // …and the ending width of the last Width or Halfwidth answer (half-width 0.5: PLINEWID 1).
+    let mut s = Session::new();
+    s.cmdline("pline -9.151085154682761,12.9438035725412 _W 0.0934460985004879 1.547654372298795").unwrap();
+    assert_eq!(s.doc().unwrap().header.f64("PLINEWID", 0.0), 1.547654372298795);
+    s.cmdline("19.161590651864245,38.23079339857958 26.720225103092986,-9.028145532375504 _H 0.5 0.5 -24.7035288980598,-14.309723714209586").unwrap();
+    s.cmdline("").unwrap();
+    assert_eq!(s.doc().unwrap().header.f64("PLINEWID", 0.0), 1.0);
+    // PLINEWID is an ordinary system variable: 0 until set, typed at the command line or set
+    // with SETVAR, and that width is where the next polyline starts.
+    let mut s = Session::new();
+    let r = s.execute("getvar", &json!({"name": "PLINEWID"})).unwrap();
+    assert_eq!(r["value"].as_f64(), Some(0.0), "{r}");
+    s.cmdline("plinewid 0.5").unwrap();
+    assert_eq!(s.doc().unwrap().header.f64("PLINEWID", 0.0), 0.5);
+    s.cmdline("pline 0,0 10,0").unwrap();
+    s.cmdline("").unwrap();
+    assert!(matches!(&s.doc().unwrap().model.last().unwrap().kind, EntityKind::LwPolyline(p) if p.const_width == 0.5));
+    // The JSON form starts there too, unless it gives a width or its vertices give theirs.
+    let width = |s: &mut Session, p: serde_json::Value| {
+        s.execute("pline", &p).unwrap();
+        match &s.doc().unwrap().model.last().unwrap().kind {
+            EntityKind::LwPolyline(p) => p.const_width,
+            k => panic!("{k:?}"),
+        }
+    };
+    assert_eq!(width(&mut s, json!({"vertices": [[0, 0], [10, 0]]})), 0.5);
+    assert_eq!(width(&mut s, json!({"vertices": [[0, 0], [10, 0]], "width": 0})), 0.0);
+    assert_eq!(width(&mut s, json!({"vertices": [{"p": [0, 0], "startWidth": 1, "endWidth": 2}, [10, 0]]})), 0.0);
+}
+
 #[test]
 fn press_and_drag_selection_window() {
     let mut s = Session::new();
@@ -1553,11 +1918,382 @@ fn setvar_rejects_non_finite_text_for_real_variables() {
 }
 
 #[test]
+fn a_proxy_is_drawn_but_no_selection_takes_it_in() {
+    // A proxy's graphics are drawn and measured, but saving writes its record unchanged: an edit
+    // could not hold. So a window round a line and a proxy, ALL, SELECTALL and a pick on the
+    // proxy's graphics leave the proxy out, and MOVE moves the line alone.
+    use cadcraft_doc::{Common, Entity, Handle, Line, Space, Unknown, entity_bounds};
+    use cadcraft_geom::Vec3;
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    let line = s.doc().unwrap().model.last().unwrap().handle;
+    let drawn = Entity::new(Handle(0), EntityKind::Line(Line { a: Vec3::new(0.0, 5.0, 0.0), b: Vec3::new(10.0, 5.0, 0.0) }));
+    let unknown = Unknown { dxf_type: "ACAD_PROXY_ENTITY".into(), tags: Vec::new(), graphics: vec![drawn] };
+    let proxy = s.doc_mut().unwrap().add(&Space::Model, Common::default(), EntityKind::Unknown(unknown)).unwrap();
+    let bounds = |s: &Session| entity_bounds(s.doc().unwrap(), s.doc().unwrap().entity(proxy).unwrap(), 0);
+    let before = bounds(&s);
+    assert!(!before.is_empty(), "the proxy measures as its graphics");
+
+    s.idle_click(Vec2::new(5.0, 5.0), false).unwrap();
+    assert_eq!(s.selection(), Vec::<Handle>::new(), "a pick on the proxy's graphics");
+    s.idle_click(Vec2::new(-1.0, -1.0), false).unwrap();
+    s.idle_click(Vec2::new(11.0, 6.0), false).unwrap();
+    assert_eq!(s.selection(), vec![line], "a window round both");
+    s.execute("selectall", &json!({})).unwrap();
+    assert_eq!(s.selection(), vec![line], "SELECTALL");
+
+    s.execute("move", &json!({"delta": [0, 20]})).unwrap();
+    let d = s.doc().unwrap();
+    assert!(matches!(&d.entity(line).unwrap().kind, EntityKind::Line(l) if l.a.y == 20.0), "the line moved");
+    assert_eq!(bounds(&s), before, "the proxy stayed where its record puts it");
+
+    // Handles named outright leave the proxy out too.
+    s.execute("select", &json!({"handles": [proxy.hex(), line.hex()]})).unwrap();
+    assert_eq!(s.selection(), vec![line], "SELECT by handles");
+
+    // Last passes over the proxy drawn last: it takes the line.
+    s.set_selection(Vec::new());
+    s.start("erase").unwrap();
+    s.input(Input::Text("L".into())).unwrap();
+    s.input(Input::Enter).unwrap();
+    let d = s.doc().unwrap();
+    assert!(d.entity(line).is_none(), "Last took the line");
+    assert!(d.entity(proxy).is_some(), "the proxy is kept");
+}
+
+#[test]
 fn additional_tools_keeps_compatible_command_ids() {
     assert_eq!(crate::cmd::resolve_alias("-blockreplace"), "blockreplace");
-    for id in ["blockreplace", "burst", "breakline", "mocoro", "txt2mtxt"] {
+    for id in ["blockreplace", "burst", "breakline", "mocoro", "txt2mtxt", "justifytext", "scaletext"] {
         let command = crate::cmd::find_command(id).expect("existing command id");
         assert!(command.menu.contains(&"Additional Tools"), "{id}: {:?}", command.menu);
         assert!(!command.menu.contains(&"Express Tools"));
+    }
+}
+
+/// ZOOM's fits near the limits of an f64 (#3812). The 5% margin, or the view's twist, can overflow
+/// corners of the box being fitted; the corners lost to it used to be dropped, and the view went
+/// to the origin at height 1e-9 (none left) or to a fragment of the box (some left). Finite
+/// corners further apart than a number holds made a span capped at f64::MAX, and the view framed
+/// part of the box. Now such a fit keeps the view and says so. Fits whose boxes and heights a
+/// number holds are unchanged; OPEN's now divides before multiplying, and OPEN and ZOOM Extents
+/// drop a margin that alone would overflow the height.
+mod zoom_fit_overflow {
+    use super::*;
+    use serde_json::Value;
+
+    const TURN: f64 = std::f64::consts::FRAC_PI_4;
+    /// Its box, padded, overflows (x is +-inf), so no corner of the padded box survives a turn.
+    /// Unpadded, its corners are finite, turned or not, but further apart than a number holds.
+    const MAX_SPAN: [(f64, f64); 2] = [(-f64::MAX, 1e300), (f64::MAX, 1e300)];
+    /// Its box, padded or not, is finite; turned by TURN, (1.3e308, 1.3e308) has y = inf.
+    const TURN_OVERFLOW: [(f64, f64); 2] = [(1.2e308, 1.3e308), (1.3e308, 1.3e308)];
+    /// Its corners are finite, padded or not, but 2e308 apart (FredApps' review). Turned by TURN
+    /// they are about 1.41e308 apart, which a number holds.
+    const WIDE: [(f64, f64); 2] = [(-1e308, 0.0), (1e308, 0.0)];
+    const START: View = View { center: Vec2 { x: 50.0, y: 25.0 }, height: 60.0, twist: 0.0 };
+    const ZOOM_REFUSED: &str = "Too large to fit in the view; the view is unchanged.";
+    const ZOOM_TOO_SMALL: &str = "Too small to show in the view; the view is unchanged.";
+    const OPEN_REFUSED: &str = "The drawing is too large to fit in the view.";
+
+    /// A drawing holding the line, its active tile turned by `twist` (OPEN keeps that twist), and
+    /// with `xref` an xref whose file is missing (the xref pass then fits the host's extents).
+    fn drawing(l: [(f64, f64); 2], twist: f64, xref: bool) -> (cadcraft_doc::Drawing, cadcraft_doc::Handle) {
+        let mut d = cadcraft_doc::Drawing::new_imperial();
+        let line = cadcraft_doc::Line { a: cadcraft_geom::Vec3::new(l[0].0, l[0].1, 0.0), b: cadcraft_geom::Vec3::new(l[1].0, l[1].1, 0.0) };
+        let h = d.add(&Space::Model, cadcraft_doc::Common::default(), EntityKind::Line(line)).unwrap();
+        d.vports.retain(|c| !c.is_active());
+        if twist != 0.0 {
+            let tile =
+                cadcraft_doc::VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: START.center, height: START.height, aspect: 1.5, twist };
+            d.vports.insert(0, cadcraft_doc::VportConfig { name: cadcraft_doc::VportConfig::ACTIVE.into(), tiles: vec![tile] });
+        }
+        if xref {
+            let mut x = cadcraft_doc::Block::new("XR");
+            x.xref_path = Some("zoom-fit-overflow-missing-xref.dxf".into());
+            d.blocks.insert("XR".into(), std::sync::Arc::new(x));
+        }
+        (d, h)
+    }
+
+    fn session() -> Session {
+        let mut s = Session::new();
+        s.viewport_px = (1500.0, 1000.0);
+        s
+    }
+
+    /// What a ZOOM did: the view before and after, whether the command line says the fit was
+    /// refused, and the message ZOOM's result returns (none from Dynamic's overview, which the
+    /// prompt starts).
+    struct Zoomed {
+        before: View,
+        after: View,
+        said: bool,
+        replied: Option<String>,
+    }
+
+    /// Run ZOOM `mode` on the line in a view at START turned by `twist`.
+    fn zoom(l: [(f64, f64); 2], twist: f64, mode: &str) -> Zoomed {
+        let mut s = session();
+        let (d, h) = drawing(l, twist, false);
+        s.open_drawing(d, "zoom.dxf", None);
+        s.state_mut().unwrap().set_view_quiet(View { twist, ..START });
+        let before = s.state().unwrap().view();
+        let echoed = s.log.len();
+        let r = match mode {
+            // The overview Dynamic starts with.
+            "dynamic" => {
+                s.start("zoom.dynamic").unwrap();
+                Value::Null
+            }
+            "window" => {
+                let p = |(x, y): (f64, f64)| json!([x, y]);
+                s.execute("zoom", &json!({ "mode": "window", "p1": p(l[0]), "p2": p(l[1]) })).unwrap()
+            }
+            _ => s.execute("zoom", &json!({ "mode": mode, "handles": [h.hex()] })).unwrap(),
+        };
+        let after = s.state().unwrap().view();
+        let said = s.log[echoed..].iter().any(|m| m == ZOOM_REFUSED);
+        Zoomed { before, after, said, replied: r.get("refused").and_then(Value::as_str).map(String::from) }
+    }
+
+    #[test]
+    fn a_fit_whose_turned_box_overflows_keeps_the_view_and_says_so() {
+        let cases: &[([(f64, f64); 2], f64, &[&str])] = &[
+            // Object, All and Dynamic pad the box, and no corner of it survives the turn: the
+            // view went to the origin at height 1e-9. Extents fits the box unpadded: its turned
+            // corners are finite (about +-1.27e308), further apart than a number holds, and the
+            // capped span times 1.05 overflowed, so the view was refused without a word.
+            (MAX_SPAN, TURN, &["object", "all", "dynamic", "extents"]),
+            // Some corners survive: the view showed part of the line, at worst one end point.
+            (TURN_OVERFLOW, TURN, &["object", "all", "dynamic", "extents", "window"]),
+            // Not turned, the padded box is +-inf: the view stayed without a word. Unpadded
+            // (Extents), the span was capped at f64::MAX and the view framed part of the line.
+            (MAX_SPAN, 0.0, &["object", "all", "dynamic", "extents"]),
+            // Finite corners 2e308 apart: the span was capped at f64::MAX, and the view framed
+            // the middle of the line.
+            (WIDE, 0.0, &["object", "all", "dynamic", "extents", "window"]),
+        ];
+        for (l, twist, modes) in cases {
+            for mode in *modes {
+                let z = zoom(*l, *twist, mode);
+                assert_eq!((z.after, z.said), (z.before, true), "{mode} {l:?} twist {twist}");
+                // The result says it too, for automation (Dynamic's overview has none).
+                let replied = if *mode == "dynamic" { None } else { Some(ZOOM_REFUSED.to_string()) };
+                assert_eq!(z.replied, replied, "{mode} {l:?} twist {twist}");
+            }
+        }
+    }
+
+    #[test]
+    fn fits_a_number_holds_still_move_the_view() {
+        // The line whose turn overflows fits whole when the view is not turned.
+        for mode in ["object", "all", "dynamic", "extents", "window"] {
+            let z = zoom(TURN_OVERFLOW, 0.0, mode);
+            assert!(z.after != z.before && !z.said && z.replied.is_none(), "{mode}: {:?}", z.after);
+            let half = z.after.height * 1.5 / 2.0;
+            assert!(z.after.center.x - half <= 1.2e308 + 1e295 && z.after.center.x + half >= 1.3e308 - 1e295, "{mode}: {:?}", z.after);
+        }
+        // The wide line turned: its box on screen is about 1.41e308 across, which fits.
+        let z = zoom(WIDE, TURN, "extents");
+        assert!(z.after != z.before && !z.said && z.replied.is_none(), "{:?}", z.after);
+        // An ordinary drawing in a turned view.
+        let z = zoom([(0.0, 0.0), (100.0, 0.0)], TURN, "object");
+        assert!(z.after != z.before && !z.said && z.after.twist == TURN, "{:?}", z.after);
+        assert!(z.after.center.near(Vec2::new(50.0, 0.0), 1e-9), "{:?}", z.after);
+    }
+
+    /// OPEN of a drawing with no saved view: the view it opens on, and whether the command line
+    /// says the fit was refused.
+    fn open(l: [(f64, f64); 2], twist: f64) -> (View, bool) {
+        let mut s = session();
+        let (d, _) = drawing(l, twist, false);
+        let i = s.open_drawing(d, "open.dxf", None);
+        (s.docs[i].view(), s.log.iter().any(|m| m == OPEN_REFUSED))
+    }
+
+    /// The xref pass after OPEN on its own: the drawing opened, then moved to START (at the
+    /// view's twist) so that the pass's fit shows; the view after the pass, and whether the pass
+    /// says its fit was refused.
+    fn xref_pass(l: [(f64, f64); 2], twist: f64) -> (View, bool) {
+        let mut s = session();
+        let (d, _) = drawing(l, twist, true);
+        let i = s.open_drawing(d, "open.dxf", None);
+        s.state_mut().unwrap().set_view_quiet(View { twist, ..START });
+        let echoed = s.log.len();
+        crate::cmd::blocks::xref::after_open(&mut s, i);
+        (s.docs[i].view(), s.log[echoed..].iter().any(|m| m == OPEN_REFUSED))
+    }
+
+    #[test]
+    fn open_fits_a_drawing_wider_than_max_over_the_canvas_height() {
+        // 1e307 wide: the fit used to multiply by the canvas height (1000 px) first, overflow and
+        // be refused, leaving the new-drawing view (6, 4.5) at height 10 (OPEN) or the view
+        // before (the xref pass). Now the whole line is in the view, which is no more than
+        // twice as wide as the line.
+        for (path, (v, said)) in [("open", open(TURN_OVERFLOW, 0.0)), ("xref", xref_pass(TURN_OVERFLOW, 0.0))] {
+            assert!(!said, "{path}");
+            assert!(v.center.near(Vec2::new(1.25e308, 1.3e308), 1e293), "{path}: {v:?}");
+            let width = v.height * 1.5;
+            assert!((1e307..2e307).contains(&width), "{path}: {v:?}");
+        }
+    }
+
+    #[test]
+    fn open_keeps_the_twist_and_says_so_when_the_fit_is_refused() {
+        // The turned box is wider than a number holds: OPEN's fit is refused, and the drawing
+        // opened with twist 0, losing its tile's. Turned, one corner overflows: the drawing
+        // opened on one end of the line at height 1e-6.
+        for l in [MAX_SPAN, TURN_OVERFLOW] {
+            assert_eq!(open(l, TURN), (View { twist: TURN, ..View::default() }, true), "{l:?}");
+            // The xref pass keeps the view it finds. Its xref is missing, so the extents are the
+            // ones OPEN said were too large: the pass does not say it again.
+            assert_eq!(xref_pass(l, TURN), (View { twist: TURN, ..START }, false), "{l:?}");
+        }
+    }
+
+    /// FredApps' review: every corner finite, the horizontal span not. OPEN used to take the span
+    /// capped at f64::MAX, scale it to the canvas and open on the middle of the line.
+    #[test]
+    fn open_refuses_finite_corners_further_apart_than_a_number_holds() {
+        assert_eq!(open(WIDE, 0.0), (View::default(), true));
+        assert_eq!(xref_pass(WIDE, 0.0), (START, false));
+        // The same across: finite corners, a vertical span a number can't hold.
+        let tall = [(0.0, -1e308), (0.0, 1e308)];
+        assert_eq!(open(tall, 0.0), (View::default(), true));
+        let z = zoom(tall, 0.0, "extents");
+        assert!(z.said && z.after == z.before, "{:?}", z.after);
+        // Turned, the same line's box on screen is a number across, and OPEN fits it whole.
+        let (v, said) = open(WIDE, TURN);
+        assert!(!said && v.twist == TURN && v.center.near(Vec2::ZERO, 1e293), "{v:?}");
+        assert!(v.height >= 1e308 * std::f64::consts::FRAC_1_SQRT_2, "{v:?}");
+    }
+
+    /// A box whose height a number holds, but not with the margin: OPEN (10%) refused it while
+    /// ZOOM Extents (5%) fitted it, and above f64::MAX / 1.05 both refused it. Both now fit it
+    /// with no room to spare, and so refuse the same boxes.
+    #[test]
+    fn open_and_extents_drop_a_margin_that_would_overflow() {
+        // An ordinary box keeps room to spare around it, in OPEN and in ZOOM Extents.
+        let low = [(0.0, 0.0), (0.0, 1000.0)];
+        assert!(open(low, 0.0).0.height > 1000.0);
+        assert!(zoom(low, 0.0, "extents").after.height > 1000.0);
+        let tall = [(0.0, 0.0), (0.0, 1.75e308)];
+        let (v, said) = open(tall, 0.0);
+        assert!(!said && v.height >= 1.75e308 && v.center.near(Vec2::new(0.0, 0.875e308), 1e293), "{v:?}");
+        let z = zoom(tall, 0.0, "extents");
+        assert!(!z.said && z.replied.is_none() && z.after.height >= 1.75e308, "{:?}", z.after);
+    }
+
+    /// The toolbar, the menus and a typed command start ZOOM through `start`, which echoes a
+    /// command's `message`: a refused fit says so once, in the log, not again from its result.
+    #[test]
+    fn a_refused_fit_started_as_a_command_is_said_once() {
+        for name in ["zoom.extents", "zoom.all"] {
+            let mut s = session();
+            let (d, _) = drawing(MAX_SPAN, TURN, false);
+            s.open_drawing(d, "zoom.dxf", None);
+            s.state_mut().unwrap().set_view_quiet(View { twist: TURN, ..START });
+            let echoed = s.log.len();
+            s.start(name).unwrap();
+            let said = s.log[echoed..].iter().filter(|m| *m == ZOOM_REFUSED).count();
+            assert_eq!(said, 1, "{name}: {:?}", &s.log[echoed..]);
+        }
+    }
+
+    /// A locked viewport keeps its scale, so a tiny window asks for a sheet view too small to
+    /// keep: ZOOM said the window was too large.
+    #[test]
+    fn a_locked_viewport_refusing_a_tiny_view_says_it_is_too_small() {
+        let mut s = session();
+        s.execute("line", &json!({ "points": [[0, 0], [100, 50]] })).unwrap();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        let r = s.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+        let h = cadcraft_doc::Handle::parse_hex(r["viewports"][0].as_str().unwrap()).unwrap();
+        // 1e6 drawing units across 100 sheet units: a 1e-9 high model view is 1e-13 on the sheet.
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                if let EntityKind::Viewport(v) = &mut e.kind {
+                    v.view_height = 1e6;
+                    v.locked = true;
+                }
+            })
+            .unwrap();
+        s.execute("mspace", &json!({ "handle": h.hex() })).unwrap();
+        let before = s.state().unwrap().view();
+        let echoed = s.log.len();
+        let r = s.execute("zoom", &json!({ "mode": "window", "p1": [0, 0], "p2": [1e-12, 1e-12] })).unwrap();
+        assert_eq!(s.state().unwrap().view(), before);
+        assert_eq!(r["refused"], ZOOM_TOO_SMALL);
+        // Not `message`: whoever runs the command echoes that, and the fit already did.
+        assert!(r.get("message").is_none(), "{r}");
+        let said = &s.log[echoed..];
+        assert!(said.iter().any(|m| m == ZOOM_TOO_SMALL) && !said.iter().any(|m| m == ZOOM_REFUSED), "{said:?}");
+    }
+
+    /// BEDIT fits the block's objects and then zooms out for room around them. Objects too large
+    /// for a view keep the view the editor starts from, as the command line says, rather than
+    /// being zoomed out from it.
+    #[test]
+    fn bedit_keeps_the_view_when_the_block_is_too_large_for_one() {
+        let mut s = session();
+        let (mut d, _) = drawing([(0.0, 0.0), (1.0, 0.0)], 0.0, false);
+        let mut b = cadcraft_doc::Block::new("B");
+        let line = cadcraft_doc::Line { a: cadcraft_geom::Vec3::new(WIDE[0].0, 0.0, 0.0), b: cadcraft_geom::Vec3::new(WIDE[1].0, 0.0, 0.0) };
+        b.entities.push(cadcraft_doc::Entity::new(d.new_handle(), EntityKind::Line(line)));
+        d.blocks.insert("B".into(), std::sync::Arc::new(b));
+        s.open_drawing(d, "bedit.dxf", None);
+        let echoed = s.log.len();
+        s.execute("bedit", &json!({ "name": "B" })).unwrap();
+        assert!(s.log[echoed..].iter().any(|m| m == ZOOM_REFUSED), "{:?}", s.log);
+        // The editor starts from the default view (it clears the drawing's views).
+        assert_eq!(s.state().unwrap().view(), View::default());
+    }
+
+    /// A block whose fit is taller than `zoom_about` keeps: the fit stays, as the fit made it,
+    /// instead of being cut down to that height. A block whose fit is under it gets its room, up
+    /// to that height (never less than the fit); an ordinary block gets all of it.
+    #[test]
+    fn bedit_keeps_a_fit_that_the_room_around_it_would_cut_down() {
+        let view_after_bedit = |len: f64| {
+            let mut s = session();
+            let (mut d, _) = drawing([(0.0, 0.0), (1.0, 0.0)], 0.0, false);
+            let mut b = cadcraft_doc::Block::new("B");
+            let line = cadcraft_doc::Line { a: cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), b: cadcraft_geom::Vec3::new(0.0, len, 0.0) };
+            b.entities.push(cadcraft_doc::Entity::new(d.new_handle(), EntityKind::Line(line)));
+            d.blocks.insert("B".into(), std::sync::Arc::new(b));
+            s.open_drawing(d, "bedit.dxf", None);
+            let echoed = s.log.len();
+            s.execute("bedit", &json!({ "name": "B" })).unwrap();
+            assert!(!s.log[echoed..].iter().any(|m| m == ZOOM_REFUSED), "{:?}", s.log);
+            let after = s.state().unwrap().view();
+            // The fit alone, in the same editor.
+            s.zoom_extents().unwrap();
+            (after, s.state().unwrap().view())
+        };
+        // Large: fitted, and not cut down to the cap.
+        let (after, fit) = view_after_bedit(1e13);
+        assert!(after.height >= 1e13 && after == fit, "{after:?} {fit:?}");
+        // The fit is under the cap, the fit with all its room is over it: room up to the cap.
+        let (after, fit) = view_after_bedit(8.5e11);
+        assert!(after.height > fit.height && after.height <= 1e12, "{after:?} {fit:?}");
+        // Ordinary: the fit, and room around it (a third more).
+        let (after, fit) = view_after_bedit(100.0);
+        assert!(after.height > fit.height * 1.3 && after.height < fit.height * 1.4, "{after:?} {fit:?}");
+        // About the view's centre: the block stays where the fit put it.
+        assert!(after.center.near(fit.center, 1e-6), "{after:?} {fit:?}");
+    }
+
+    /// VIEW Window in a turned view: a window whose corner overflows once turned is refused, as
+    /// one too large; the box left without that corner was saved as the view (part of the window).
+    #[test]
+    fn view_window_refuses_a_window_that_loses_a_corner_when_turned() {
+        let mut s = session();
+        let (d, _) = drawing([(0.0, 0.0), (1.0, 0.0)], TURN, false);
+        s.open_drawing(d, "view.dxf", None);
+        let r = s.execute("view", &json!({ "option": "window", "name": "FAR", "p1": [1.2e308, 1.2e308], "p2": [1.3e308, 1.3e308] }));
+        assert_eq!(r.unwrap_err().to_string(), "The window is too large for a twisted view.");
+        assert!(s.doc().unwrap().views.is_empty());
     }
 }

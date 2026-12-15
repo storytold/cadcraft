@@ -2,10 +2,10 @@
 //! PASTEBLOCK).
 //!
 //! Like AutoCAD's, it holds the copied objects together with what they refer to in their drawing:
-//! layers, linetypes, text, dimension, multileader and table styles, and the blocks they reference
-//! (nested ones too). Pasting adds the ones the target drawing doesn't have; a name the target
-//! already has keeps the target's definition, and a generated (anonymous `*…`) block whose name is
-//! taken gets a fresh one. Pasted objects get new handles.
+//! layers, linetypes, text, dimension, multileader, table and multiline styles, and the blocks they
+//! reference (nested ones too). Pasting adds the ones the target drawing doesn't have; a name the
+//! target already has keeps the target's definition, and a generated (anonymous `*…`) block whose
+//! name is taken gets a fresh one. Pasted objects get new handles.
 //!
 //! The clipboard can also travel as DXF text ([`system_text`], [`load_system_text`]), so a front
 //! end can put it on the system clipboard and paste it into another CADCraft window.
@@ -82,14 +82,25 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let mut raster_map = HashMap::new();
     let renames = defs.as_deref().map(|x| merge(d, x, &mut raster_map)).unwrap_or_default();
     let mut out = Vec::new();
+    let mut copies = Vec::new();
     for e in &ents {
+        let old_h = e.handle;
         let mut e = adopt(d, defs.as_deref(), e, &renames, &mut raster_map);
         e.kind.transform(m);
+        e.common.transform_moves(m);
         d.ensure_layer(&e.common.layer);
         out.push(e.handle);
+        copies.push((old_h, e.handle));
         if let Some(st) = d.space_mut(&space) {
             st.push(e);
         }
+    }
+    if let Some(c) = &defs
+        && !c.groups.is_empty()
+    {
+        super::groups::replicate_groups_from(d, &c.groups, &copies);
+    } else {
+        super::groups::replicate_groups_for_copies(d, &copies);
     }
     s.set_selection(out.clone());
     Ok(out)
@@ -143,6 +154,11 @@ pub fn system_text(s: &Session) -> Option<String> {
         None => Renames::default(),
     };
     d.header.set("INSBASE", HVal::Point(s.clipboard_base.to3(0.0)));
+    // The text travels as UTF-8 whatever version the source drawing has: written in its own (R12
+    // or 2000, say), the text of its objects is in the header's code page, and one accented
+    // letter ("ÁRVORE") made the bytes invalid UTF-8, so nothing reached the system clipboard
+    // and another window had nothing to paste. 2018 writes UTF-8.
+    d.header.set("ACADVER", HVal::Str("AC1032".into()));
     for e in &s.clipboard {
         let e = adopt(&mut d, defs, e, &renames, &mut raster_map);
         d.ensure_layer(&e.common.layer);
@@ -182,6 +198,7 @@ struct Used {
     dim_styles: HashSet<String>,
     mleader_styles: HashSet<String>,
     table_styles: HashSet<String>,
+    mline_styles: HashSet<String>,
     blocks: HashSet<String>,
     rasters: HashSet<String>,
 }
@@ -231,6 +248,10 @@ impl Used {
             EntityKind::Image(img) if !img.path.is_empty() => {
                 self.rasters.insert(img.path.clone());
             }
+            EntityKind::MLine(m) => {
+                self.mline_styles.insert(up(&m.style));
+                self.linetypes.extend(m.def.elements.iter().map(|el| up(&el.linetype)));
+            }
             _ => {}
         }
         blocks
@@ -260,6 +281,9 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     for l in src.layers.iter().filter(|l| used.layers.contains(&up(&l.name))) {
         used.linetypes.insert(up(&l.linetype));
     }
+    for ms in src.mline_styles.iter().filter(|t| used.mline_styles.contains(&up(&t.name))) {
+        used.linetypes.extend(ms.elements.iter().map(|el| up(&el.linetype)));
+    }
     for t in src.linetypes.iter().filter(|t| used.linetypes.contains(&up(&t.name))) {
         used.text_styles.extend(t.pattern.iter().filter_map(|p| p.style.as_deref()).map(up));
     }
@@ -274,18 +298,21 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     }
     let mut d = Drawing::new_imperial();
     d.header = src.header.clone();
-    d.layers = pick(&src.layers, &used.layers, |l| &l.name);
-    d.linetypes = pick(&src.linetypes, &used.linetypes, |l| &l.name);
-    d.text_styles = pick(&src.text_styles, &used.text_styles, |t| &t.name);
-    d.dim_styles = pick(&src.dim_styles, &used.dim_styles, |t| &t.name);
+    d.layers = pick(&src.layers, &used.layers, |l| &l.name).into();
+    d.linetypes = pick(&src.linetypes, &used.linetypes, |l| &l.name).into();
+    d.text_styles = pick(&src.text_styles, &used.text_styles, |t| &t.name).into();
+    d.dim_styles = pick(&src.dim_styles, &used.dim_styles, |t| &t.name).into();
     d.mleader_styles = pick(&src.mleader_styles, &used.mleader_styles, |t| &t.name);
-    d.table_styles = pick(&src.table_styles, &used.table_styles, |t| &t.name);
+    d.table_styles = pick(&src.table_styles, &used.table_styles, |t| &t.name).into();
+    d.mline_styles = pick(&src.mline_styles, &used.mline_styles, |t| &t.name);
     d.blocks = src.blocks.iter().filter(|(k, _)| used.blocks.contains(&up(k))).map(|(k, b)| (k.clone(), b.clone())).collect();
     for path in &used.rasters {
         if let Some(r) = src.rasters.get(path) {
             d.rasters.insert(path, r.clone());
         }
     }
+    let ent_handles: HashSet<Handle> = ents.iter().map(|e| e.handle).collect();
+    d.groups = src.groups.iter().filter(|g| !g.members.is_empty() && g.members.iter().all(|m| ent_handles.contains(m))).cloned().collect();
     d.layouts.clear();
     d
 }
@@ -306,6 +333,7 @@ fn merge(d: &mut Drawing, defs: &Drawing, raster_map: &mut HashMap<String, Strin
     add(&mut d.dim_styles, &defs.dim_styles, |t| &t.name);
     add(&mut d.mleader_styles, &defs.mleader_styles, |t| &t.name);
     add(&mut d.table_styles, &defs.table_styles, |t| &t.name);
+    add(&mut d.mline_styles, &defs.mline_styles, |t| &t.name);
     let exact = crate::cmd::merge::block_renames(d, defs, None);
     let mut lower = HashMap::new();
     for k in defs.blocks.keys() {
