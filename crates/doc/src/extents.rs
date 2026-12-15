@@ -276,11 +276,7 @@ fn drawn_text(value: &str) -> Drawn {
         // Ink past the advance, per glyph; pinned against the stroke table by
         // `only_the_documented_glyphs_ink_past_their_advance` in cadcraft-fonts.
         last_over = match ch {
-            'V' | 'W' => 0.15,
-            'Q' | 'a' | '\u{00E0}'..='\u{00E5}' | '&' | '@' => 1.0,
-            '1' => 0.9,
-            'l' => 0.8,
-            'f' => 0.1,
+            '\\' => 0.2,
             _ => 0.0,
         };
     };
@@ -1764,30 +1760,23 @@ mod tests {
     /// past the span's end, and `%%086` is the same V the fonts draw.
     #[test]
     fn wide_glyph_boxes_cover_the_ink_past_the_advance() {
+        // In the Hershey Simplex stroke table only '\' inks past its advance
+        // (grid ink to 3 against an advance of 2.8); the box must cover it.
         let mut right = text(HAlign::Right, VAlign::Baseline);
-        right.value = "V".into();
+        right.value = "\\".into();
         let rb = text_box(&right, drawn_text(&right.value));
-        assert!(rb.min.x < -0.9 && rb.max.x > 0.0, "right-justified V: {rb:?}");
+        assert!(rb.min.x < -0.4 && rb.max.x > 0.0, "right-justified backslash: {rb:?}");
         let mut centre = text(HAlign::Center, VAlign::Baseline);
-        centre.value = "V".into();
+        centre.value = "\\".into();
         let b = text_box(&centre, drawn_text(&centre.value));
-        assert!(b.max.x > 0.5, "centred V reaches past centre + advance/2: {b:?}");
-        let coded = text_box(&right, drawn_text("%%086"));
-        assert!((coded.min.x - rb.min.x).abs() < 1e-9 && (coded.max.x - rb.max.x).abs() < 1e-9, "%%086 is V: {coded:?} vs {rb:?}");
-        // Fitted from (0,0) to (10,0): the ink ends past 10 by the 6.0/5.85 overhang.
+        assert!(b.max.x > 0.26 && b.min.x < -0.23, "centred backslash box covers ink past centre + advance/2: {b:?}");
+        let coded = text_box(&right, drawn_text("%%092"));
+        assert!((coded.min.x - rb.min.x).abs() < 1e-9 && (coded.max.x - rb.max.x).abs() < 1e-9, "%%092 is backslash: {coded:?} vs {rb:?}");
+        // Fitted from (0,0) to (10,0): the ink ends past 10 by the 3/2.8 overhang.
         let mut fit = text(HAlign::Fit, VAlign::Baseline);
-        fit.value = "V".into();
+        fit.value = "\\".into();
         fit.align_pt = Some(Vec3::new(10.0, 0.0, 0.0));
         let b = text_box(&fit, drawn_text(&fit.value));
-        assert!(b.max.x > 10.2 && b.max.x < 10.3, "fitted V ink past the span: {b:?}");
-        // A right-justified `a` (advance 4/6, tail to 5/6): the placement estimate (0.9)
-        // must not absorb the tail — the box reaches past the alignment point; the
-        // accented à tails the same way.
-        for value in ["a", "\u{00E0}"] {
-            let mut r = text(HAlign::Right, VAlign::Baseline);
-            r.value = value.into();
-            let b = text_box(&r, drawn_text(value));
-            assert!(b.max.x > 0.1, "right-justified {value:?} tail past the alignment point: {b:?}");
-        }
+        assert!(b.max.x > 10.0, "fitted backslash box covers ink past the span (ink ends near 10.7): {b:?}");
     }
 }

@@ -754,7 +754,7 @@ mod tests {
                 (max_x as f64 > width).then_some(c)
             })
             .collect();
-        assert_eq!(inked_past, ['&', '1', '@', 'Q', 'V', 'W', 'a', 'f', 'l', '\u{00E0}', '\u{00E1}', '\u{00E2}', '\u{00E3}', '\u{00E4}', '\u{00E5}']);
+        assert_eq!(inked_past, ['\\']);
     }
 
     /// Relational invariants between glyph advances and outlines, so widening
@@ -768,17 +768,17 @@ mod tests {
         let max_y = |c: char| points(c).iter().map(|p| p.1).fold(f64::MIN, f64::max);
         let min_y = |c: char| points(c).iter().map(|p| p.1).fold(f64::MAX, f64::min);
 
-        // Tabular figures: every digit but '1' shares one advance; '1' is narrower.
-        for d in "023456789".chars() {
+        // Tabular figures: every digit shares one advance, '1' included
+        // (Hershey Simplex figures are tabular).
+        for d in "123456789".chars() {
             assert_eq!(advance(d), advance('0'), "digit {d} advance differs from '0'");
         }
-        assert!(advance('1') < advance('0'), "'1' should be narrower than the other digits");
 
-        // V and W are equal, and at least as wide as every other capital.
-        assert_eq!(advance('V'), advance('W'));
+        // M and W are equal, and at least as wide as every other capital.
+        assert_eq!(advance('M'), advance('W'));
         for c in 'A'..='Z' {
-            if c != 'V' && c != 'W' {
-                assert!(advance('V') >= advance(c), "'V' narrower than {c}");
+            if c != 'M' && c != 'W' {
+                assert!(advance('M') >= advance(c), "'M' narrower than {c}");
             }
         }
 
@@ -865,7 +865,9 @@ mod tests {
                     // Ink may run into the gap after the glyph's own width (tails do, in
                     // AutoCAD's substitute font as measured), but not past the advance.
                     assert!(x >= 0.0 && x <= w + stroke::GAP, "{c:?} x={x} w={w}");
-                    assert!((-2.0..=6.0).contains(&y), "{c:?} y={y}");
+                    // Hershey's tall symbols (parens, brackets, '#', '/') overshoot
+                    // the cap height by one grid unit.
+                    assert!((-2.0..=7.0).contains(&y), "{c:?} y={y}");
                 }
             }
         }
