@@ -1652,36 +1652,39 @@ mod plot_dialog_tests {
 
     #[test]
     fn pagesetup_window_corner_ids_are_distinct_per_layout() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+
         let mut app = CadApp::new(Session::new(), crate::Services::default());
         app.run("pagesetup", json!({ "layout": "Layout1", "plotArea": "window", "window": [[10.0, 20.0], [110.0, 70.0]] })).unwrap();
         app.run("pagesetup", json!({ "layout": "Layout2", "plotArea": "window", "window": [[50.0, 60.0], [250.0, 160.0]] })).unwrap();
 
-        let ctx = egui::Context::default();
-        let mut open = true;
-        set_temp(&ctx, "pagesetup_sel", "Layout1".to_string());
-        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let _ = page_setup(&mut app, ui.ctx(), &mut open);
-        });
-        out.textures_delta.clear();
+        let mut h = Harness::builder().with_size(egui::vec2(720.0, 560.0)).with_accessibility_check(false).build_ui_state(
+            |ui, (app, open): &mut (CadApp, bool)| {
+                let _ = page_setup(app, ui.ctx(), open);
+            },
+            (app, true),
+        );
+        set_temp(&h.ctx, "pagesetup_sel", "Layout1".to_string());
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "First corner X").click();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "First corner X").type_text("999");
+        h.run_steps(2);
+        let typed =
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, "First corner X").accesskit_node().value().unwrap_or_default().to_string();
+        assert!(typed.contains("999"), "expected uncommitted text in Layout1, got {typed:?}");
 
-        // Simulate an uncommitted edit buffer on Layout1's first corner X widget.
-        let layout1_id = egui::Id::unique(("pagesetup_window", "Layout1", 0usize));
-        ctx.data_mut(|d| d.insert_temp(layout1_id.with("draft"), "999".to_string()));
-        if let Some(mut state) = egui::TextEdit::load_state(&ctx, layout1_id) {
-            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(0))));
-            state.store(&ctx, layout1_id);
-        }
-
-        set_temp(&ctx, "pagesetup_sel", "Layout2".to_string());
-        let mut out2 = ctx.run_ui(egui::RawInput::default(), |ui| {
-            let _ = page_setup(&mut app, ui.ctx(), &mut open);
-        });
-        out2.textures_delta.clear();
-
-        let layout2_id = egui::Id::unique(("pagesetup_window", "Layout2", 0usize));
-        assert_ne!(layout1_id, layout2_id);
-        let l2_draft = ctx.data(|d| d.get_temp::<String>(layout2_id.with("draft")));
-        assert_ne!(l2_draft.as_deref(), Some("999"));
+        // Switch selected layout without blurring or committing the edit: if the corner fields shared
+        // a widget ID across layouts, Layout2 would inherit Layout1's focused draft buffer ("999").
+        set_temp(&h.ctx, "pagesetup_sel", "Layout2".to_string());
+        h.run_steps(3);
+        let switched =
+            h.get_by_role_and_label(egui::accesskit::Role::TextInput, "First corner X").accesskit_node().value().unwrap_or_default().to_string();
+        assert!(!switched.contains("999"), "Layout2 must not inherit Layout1's uncommitted text, got {switched:?}");
+        assert!(switched == "50" || switched == "50.0", "Layout2 should display its own first corner X, got {switched:?}");
     }
 
     #[test]
