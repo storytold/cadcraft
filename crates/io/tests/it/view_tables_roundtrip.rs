@@ -814,6 +814,9 @@ fn dimension_picture_reuse_avoids_a_layouts_preserved_name() {
     let mut picture = cadcraft_doc::Block::new("*D1");
     picture.base = cadcraft_doc::geom::Vec3::new(3.0, 4.0, 0.0);
     picture.description = "pic".into();
+    picture.units = 4;
+    picture.explodable = false;
+    picture.scale_uniformly = true;
     picture.entities.push(cadcraft_doc::Entity::new(
         cadcraft_doc::Handle(0x777),
         EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0), b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
@@ -859,6 +862,14 @@ fn dimension_picture_reuse_avoids_a_layouts_preserved_name() {
     assert_eq!((line.0.x, line.0.y, line.1.x, line.1.y), (0.0, 0.0, 1.0, 0.0), "the picture's own geometry, not regenerated dimension linework");
     assert_eq!((pic.base.x, pic.base.y), (3.0, 4.0), "the picture's base point survives the rename");
     assert_eq!(pic.description, "pic", "the picture's description survives the rename");
+    assert_eq!((pic.units, pic.explodable, pic.scale_uniformly), (4, false, true), "the picture's record properties survive the rename");
+    // And on a second save (ordinary reuse of the renamed picture).
+    let text2 = write_dxf(&r);
+    let r2 = read_dxf(text2.as_bytes()).expect("reopen again");
+    let pic2 = r2.block("*D2").expect("the picture block after the second save");
+    assert_eq!((pic2.base.x, pic2.base.y), (3.0, 4.0), "base point preserved on subsequent saves");
+    assert_eq!(pic2.description, "pic", "description preserved on subsequent saves");
+    assert_eq!((pic2.units, pic2.explodable, pic2.scale_uniformly), (4, false, true), "record properties preserved on subsequent saves");
     let second = r.layouts.iter().find(|l| l.name == "Second").expect("the Second layout");
     assert!(second.entities.is_empty(), "nothing routed into Second");
 }
