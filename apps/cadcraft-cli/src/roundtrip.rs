@@ -192,7 +192,10 @@ fn baseline_step(
         if !cadcraft_io::roundtrip::baseline::fits(&text) {
             return Err(RoundtripError::BaselineTooBig { path: path.clone(), len: text.len() });
         }
-        std::fs::write(path, text).map_err(|source| RoundtripError::BaselineWrite { path: path.clone(), source })?;
+        // Replaced whole (a failed write leaves the old file), at the file a link resolves to, so a
+        // baseline that is a symlink stays one; `resolved` is also what the containment check saw.
+        cadcraft_io::roundtrip::corpus::replace_file(&resolved(path), text.as_bytes())
+            .map_err(|source| RoundtripError::BaselineWrite { path: path.clone(), source })?;
         io.outln(format_args!("baseline: wrote {}", path.display()));
         return Ok(());
     }

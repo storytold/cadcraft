@@ -979,3 +979,16 @@ fn replacing_a_file_does_not_write_through_a_symlink() {
     assert!(!gone.exists(), "a file was made where the link pointed");
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// The temp name does not grow with the destination's: a name near the 255-byte limit works.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn replacing_a_file_with_a_name_near_the_limit_works() {
+    let d = scratch_dir("long");
+    let f = d.join(format!("{}.json", "n".repeat(245)));
+    corpus::replace_file(&f, b"one").unwrap();
+    corpus::replace_file(&f, b"two").unwrap();
+    assert_eq!(std::fs::read(&f).unwrap(), b"two");
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+    let _ = std::fs::remove_dir_all(&d);
+}

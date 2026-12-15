@@ -690,8 +690,8 @@ pub fn replace_file(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     use std::sync::atomic::{AtomicU32, Ordering};
     static N: AtomicU32 = AtomicU32::new(0);
-    let name = path.file_name().map_or_else(|| "out".into(), |n| n.to_string_lossy().into_owned());
-    let temp = path.with_file_name(format!(".{name}.{}.{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+    // A short name of its own, so a destination name near the limit still has room beside it.
+    let temp = path.with_file_name(format!(".rt-{}-{}.tmp", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
     // A temp name that is taken is not ours to remove: only a file this call made is cleaned up.
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&temp)?;
     let done = file.write_all(bytes).and_then(|_| {

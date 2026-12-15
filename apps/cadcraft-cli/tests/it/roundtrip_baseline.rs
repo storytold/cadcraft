@@ -316,8 +316,8 @@ fn a_junction_met_after_a_missing_name_is_cancelled_is_still_resolved() {
 
 /// What each kind of link at an output name must not do: the run replaces the name and leaves
 /// the baseline the link pointed at as it was.
-fn output_linked_to_the_baseline(link: impl Fn(&Path, &Path)) {
-    let s = Scratch::new(if cfg!(unix) { "outlink_u" } else { "outlink_w" });
+fn output_linked_to_the_baseline(tag: &str, link: impl Fn(&Path, &Path)) {
+    let s = Scratch::new(tag);
     s.sample("bracket", "corpus/bracket.dxf");
     let (dir, base) = (s.path("corpus"), s.path("base.json"));
     let r = invoke(&["roundtrip", &dir, "--out", &s.path("first"), "--baseline", &base, "--update-baseline"]);
@@ -338,11 +338,45 @@ fn output_linked_to_the_baseline(link: impl Fn(&Path, &Path)) {
 
 #[test]
 fn a_report_that_is_a_hard_link_to_the_baseline_does_not_write_the_baseline() {
-    output_linked_to_the_baseline(|base, name| std::fs::hard_link(base, name).expect("hard link"));
+    output_linked_to_the_baseline("outlink_hard", |base, name| std::fs::hard_link(base, name).expect("hard link"));
 }
 
 #[cfg(unix)]
 #[test]
 fn a_report_that_is_a_symlink_to_the_baseline_does_not_write_the_baseline() {
-    output_linked_to_the_baseline(|base, name| std::os::unix::fs::symlink(base, name).expect("symlink"));
+    output_linked_to_the_baseline("outlink_sym", |base, name| std::os::unix::fs::symlink(base, name).expect("symlink"));
+}
+
+/// An update replaces the file whole: the new content is complete and no temp file is left.
+#[test]
+fn an_updated_baseline_is_whole_and_leaves_no_temp_file() {
+    let s = Scratch::new("update_whole");
+    s.sample("bracket", "corpus/bracket.dxf");
+    let (dir, base) = (s.path("corpus"), s.path("base.json"));
+    std::fs::write(&base, "old").expect("write");
+    let r = invoke(&["roundtrip", &dir, "--out", &s.path("report"), "--baseline", &base, "--update-baseline"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let text = std::fs::read_to_string(&base).expect("read");
+    assert!(text.starts_with('{') && text.trim_end().ends_with('}'), "not a whole baseline: {text:?}");
+    let r = invoke(&["roundtrip", &dir, "--out", &s.path("report2"), "--baseline", &base]);
+    assert_eq!(r.code, 0, "the written baseline does not read back: {}{}", r.stdout, r.stderr);
+    let left: Vec<_> = std::fs::read_dir(&s.0).expect("dir").map(|e| e.expect("entry").file_name().to_string_lossy().into_owned()).collect();
+    assert!(left.iter().all(|n| !n.ends_with(".tmp")), "{left:?}");
+}
+
+/// A baseline that is a link stays a link: the file it points at is the one replaced.
+#[cfg(unix)]
+#[test]
+fn an_updated_baseline_that_is_a_symlink_is_still_a_symlink() {
+    let s = Scratch::new("update_link");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::fs::create_dir_all(s.path("elsewhere")).expect("create");
+    std::fs::write(s.path("elsewhere/base.json"), "old").expect("write");
+    std::os::unix::fs::symlink(s.path("elsewhere/base.json"), s.path("base.json")).expect("symlink");
+    let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report"), "--baseline", &s.path("base.json"), "--update-baseline"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(std::fs::symlink_metadata(s.path("base.json")).expect("meta").file_type().is_symlink(), "the link was replaced");
+    assert_ne!(std::fs::read_to_string(s.path("elsewhere/base.json")).expect("read"), "old");
+    let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report2"), "--baseline", &s.path("base.json")]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
 }
