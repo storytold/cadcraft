@@ -39,6 +39,8 @@ pub struct AuditViolation {
     pub differences: Vec<AuditDiff>,
     #[serde(default)]
     pub handles: Vec<String>,
+    #[serde(default)]
+    pub zoom_handles: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -57,6 +59,8 @@ pub struct AuditSummary {
 struct CheckResponse {
     #[serde(default)]
     violations: Vec<AuditViolation>,
+    #[serde(default)]
+    warnings: Vec<String>,
     #[serde(default)]
     summary: AuditSummary,
 }
@@ -514,7 +518,8 @@ fn show_violation_details(
             ui.colored_label(t.text_dim, format!("{}: {} -> expected {}", diff.field, diff.actual, diff.expected));
         }
         if !v.handles.is_empty() {
-            ui.colored_label(t.text_dim, format!("Affected entities: {}", v.handles.len()));
+            let suffix = if v.zoom_handles.is_empty() { " (not placed)" } else { "" };
+            ui.colored_label(t.text_dim, format!("Affected entities: {}{suffix}", v.handles.len()));
         }
         ui.horizontal(|ui| {
             if v.fixable && ui.small_button(crate::tl!("Fix")).clicked() {
@@ -523,8 +528,10 @@ fn show_violation_details(
             if ui.small_button(crate::tl!("Ignore")).clicked() {
                 *ignore_id = Some(v.id.clone());
             }
-            if !v.handles.is_empty() && ui.small_button(crate::tl!("Zoom to Offender")).clicked() {
-                *zoom_handles = Some(v.handles.clone());
+            if !v.handles.is_empty()
+                && ui.add_enabled(!v.zoom_handles.is_empty(), egui::Button::new(crate::tl!("Zoom to Offender")).small()).clicked()
+            {
+                *zoom_handles = Some(v.zoom_handles.clone());
             }
         });
     });
@@ -570,10 +577,10 @@ fn run_audit(app: &mut CadApp, fix: bool, fix_ids: Vec<String>) {
         Ok(val) => match serde_json::from_value::<CheckResponse>(val) {
             Ok(parsed) => {
                 app.standardsdlg.notice = (parsed.summary.fixed > 0).then(|| format!("Fixed {} violation(s).", parsed.summary.fixed));
+                app.standardsdlg.error = (!parsed.warnings.is_empty()).then(|| parsed.warnings.join(" "));
                 app.standardsdlg.violations = parsed.violations;
                 app.standardsdlg.summary = Some(parsed.summary);
                 app.standardsdlg.selected_violation = (!app.standardsdlg.violations.is_empty()).then_some(0);
-                app.standardsdlg.error = None;
             }
             Err(e) => app.standardsdlg.error = Some(e.to_string()),
         },
@@ -810,7 +817,7 @@ mod tests {
 
         open_dialog(&mut app, DialogKind::Check);
         assert!(app.standardsdlg.violations.iter().any(|v| v.category == "layers" && v.name == "A-WALL" && v.fixable));
-        let offender = app.standardsdlg.violations.iter().find(|v| v.name == "NONSTD").expect("non-standard violation").handles.clone();
+        let offender = app.standardsdlg.violations.iter().find(|v| v.name == "NONSTD").expect("non-standard violation").zoom_handles.clone();
         assert_eq!(offender.len(), 1);
         zoom_to_handles(&mut app, offender);
         assert!(app.standardsdlg.error.is_none());
@@ -867,6 +874,95 @@ mod tests {
         let mut out = ctx.run_ui(Default::default(), |ctx| dialog(&mut app, ctx, DialogKind::Standards, &mut open));
         out.textures_delta.clear();
         assert!(!open);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn check_response_separates_zoom_handles_and_surfaces_warnings() {
+        let dir = test_dir("zoom-warnings");
+        let mut std_doc = cadcraft_doc::Drawing::default();
+        std_doc.dim_styles.push(cadcraft_doc::DimStyle { name: "CUSTOM_DIM".into(), arrow_block: "HEAD".into(), scale: 2.0, ..Default::default() });
+        let std_path = write_std_file(&dir, "custom.dxf", &std_doc);
+
+        let mut app = test_app();
+        let (placed_def_hex, placed_ins_hex, unplaced_def_hex) = {
+            let doc = app.session.doc_mut().expect("doc");
+            doc.layers.push(Layer { name: "BAD_PLACED".into(), ..Default::default() });
+            doc.layers.push(Layer { name: "BAD_UNPLACED".into(), ..Default::default() });
+            doc.dim_styles.push(cadcraft_doc::DimStyle { name: "CUSTOM_DIM".into(), arrow_block: "HEAD".into(), scale: 1.0, ..Default::default() });
+            doc.blocks.insert("*D1".into(), std::sync::Arc::new(cadcraft_doc::Block::new("*D1")));
+            let dm_h = doc.new_handle();
+            let dm = cadcraft_doc::Dimension {
+                kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+                defpt: cadcraft_doc::geom::Vec3::new(10.0, 5.0, 0.0),
+                text_mid: cadcraft_doc::geom::Vec3::new(5.0, 5.0, 0.0),
+                p13: cadcraft_doc::geom::Vec3::ZERO,
+                p14: cadcraft_doc::geom::Vec3::new(10.0, 0.0, 0.0),
+                p15: cadcraft_doc::geom::Vec3::ZERO,
+                p16: cadcraft_doc::geom::Vec3::ZERO,
+                text: String::new(),
+                style: "CUSTOM_DIM".into(),
+                measurement: 10.0,
+                text_rotation: 0.0,
+                user_text_pos: false,
+                block: Some("*D1".into()),
+                insertion_point: cadcraft_doc::geom::Vec3::ZERO,
+                overrides: Default::default(),
+                assoc: Vec::new(),
+                marks: cadcraft_doc::DimMarks::default(),
+            };
+            doc.model.push(cadcraft_doc::Entity::new(dm_h, cadcraft_doc::EntityKind::Dimension(dm)));
+
+            let mut pblk = cadcraft_doc::Block::new("PLACED_BLK");
+            let pd_h = doc.new_handle();
+            let mut pl = cadcraft_doc::Entity::new(
+                pd_h,
+                cadcraft_doc::EntityKind::Line(cadcraft_doc::Line {
+                    a: cadcraft_doc::geom::Vec3::ZERO,
+                    b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0),
+                }),
+            );
+            pl.common.layer = "BAD_PLACED".into();
+            pblk.entities.push(pl);
+            doc.blocks.insert("PLACED_BLK".into(), std::sync::Arc::new(pblk));
+
+            let mut ublk = cadcraft_doc::Block::new("UNPLACED_BLK");
+            let ud_h = doc.new_handle();
+            let mut ul = cadcraft_doc::Entity::new(
+                ud_h,
+                cadcraft_doc::EntityKind::Line(cadcraft_doc::Line {
+                    a: cadcraft_doc::geom::Vec3::ZERO,
+                    b: cadcraft_doc::geom::Vec3::new(2.0, 0.0, 0.0),
+                }),
+            );
+            ul.common.layer = "BAD_UNPLACED".into();
+            ublk.entities.push(ul);
+            doc.blocks.insert("UNPLACED_BLK".into(), std::sync::Arc::new(ublk));
+
+            let ins_h = doc.new_handle();
+            let mut ins = cadcraft_doc::Entity::new(
+                ins_h,
+                cadcraft_doc::EntityKind::Insert(cadcraft_doc::Insert { block: "PLACED_BLK".into(), ..Default::default() }),
+            );
+            ins.common.layer = "0".into();
+            doc.model.push(ins);
+            (pd_h.hex(), ins_h.hex(), ud_h.hex())
+        };
+
+        open_dialog(&mut app, DialogKind::Standards);
+        add_standard_path(&mut app, &std_path);
+        open_dialog(&mut app, DialogKind::Check);
+
+        let placed = app.standardsdlg.violations.iter().find(|v| v.name == "BAD_PLACED").expect("placed layer violation");
+        assert_eq!(placed.handles, vec![placed_def_hex]);
+        assert_eq!(placed.zoom_handles, vec![placed_ins_hex]);
+
+        let unplaced = app.standardsdlg.violations.iter().find(|v| v.name == "BAD_UNPLACED").expect("unplaced layer violation");
+        assert_eq!(unplaced.handles, vec![unplaced_def_hex]);
+        assert!(unplaced.zoom_handles.is_empty());
+
+        run_audit(&mut app, true, Vec::new());
+        assert!(app.standardsdlg.error.as_deref().is_some_and(|e| e.contains("HEAD")), "warnings must surface in error banner");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
