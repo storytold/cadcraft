@@ -476,6 +476,14 @@ pub(crate) fn clamped_uniform_knots(n: usize, degree: usize) -> Vec<f64> {
 pub(crate) fn find_span(n: usize, p: usize, u: f64, knots: &[f64]) -> usize {
     let kn = knots.get(n + 1).copied().unwrap_or(1.0);
     if u >= kn {
+        // Extra end knots leave empty spans whose basis functions all vanish. Evaluate the
+        // endpoint from the last non-empty span, if the domain has one.
+        if let Some(starts) = knots.get(p..=n)
+            && starts.last() == Some(&kn)
+            && let Some(i) = starts.partition_point(|&k| k < kn).checked_sub(1)
+        {
+            return p + i;
+        }
         return n;
     }
     let mut low = p;

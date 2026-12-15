@@ -144,7 +144,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
         // PDF clips a placed plot to the printable area, and a window plot to the window (#3087):
         // blank the rest of the sheet at the supersampled resolution. The bounds placed are
         // `b` (the window rotated under a twist, else the window itself).
-        let area = pdf::plot_area(&sheet.printable, window.as_ref().map(|_| (&b, from, s, to)));
+        let area = paper::plot_area(&sheet.printable, window.as_ref().map(|_| (&b, from, s, to)));
         raster::blank_outside_printable(&mut pm, &area, k * f64::from(ss));
         // Under a twist the window on the sheet is a parallelogram, not its bounding box:
         // blank past its slanted edges too, in device pixels at the supersampled scale.

@@ -617,7 +617,9 @@ mod tests {
         app.canvas.dyn_menu_fresh = true;
         app_frame(&mut app, &ctx, Vec::new());
         assert!(app.canvas.dyn_menu.is_some(), "the list is open again");
-        let far = egui::pos2(1300.0, 800.0);
+        // The middle of the canvas: a fixed point can land on a panel's text field in another
+        // layout (macOS has no in-window menu bar), and the field would own the next Esc.
+        let far = app.canvas.rect.expect("the canvas was laid out").center();
         let click =
             |pressed| egui::Event::PointerButton { pos: far, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
         app_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(far), click(true), esc_key(true), esc_key(false)]);
