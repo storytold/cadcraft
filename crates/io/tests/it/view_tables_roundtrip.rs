@@ -733,6 +733,38 @@ fn explicit_generated_style_name_is_reserved_from_blank_blocks() {
     assert_eq!(line_x("$TD_AUDIT_GENERATED_(5EED#1)"), Some(2.0), "the blank block takes the next variant");
 }
 
+/// The same collision through the BLOCK_RECORD path: a blank record indexed
+/// under the generated name must not hand that name to its blank block when an
+/// explicit block already carries it.
+#[test]
+fn explicit_generated_name_survives_a_blank_record_with_the_same_handle() {
+    let block = |handle: &str, owner: &str, name: &str, x: i32| {
+        format!(
+            "0\nBLOCK\n5\n{handle}\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n{name}\n70\n0\n10\n0\n20\n0\n30\n0\n\
+             0\nLINE\n5\n{handle}L\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n{x}\n20\n0\n30\n0\n11\n{x}\n21\n1\n31\n0\n\
+             0\nENDBLK\n5\n{handle}E\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n"
+        )
+    };
+    let dxf = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nBLOCK_RECORD\n0\nBLOCK_RECORD\n5\n5EED\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\n\n340\n0\n0\nENDTAB\n0\nENDSEC\n\
+         0\nSECTION\n2\nBLOCKS\n{}{}0\nENDSEC\n0\nEOF\n",
+        block("B1", "9999", "$TD_AUDIT_GENERATED_(5EED)", 1),
+        block("B2", "5EED", "", 2),
+    );
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    let line_x = |n: &str| {
+        d.block(n).and_then(|b| {
+            b.entities.iter().find_map(|e| match &e.kind {
+                EntityKind::Line(l) => Some(l.a.x),
+                _ => None,
+            })
+        })
+    };
+    assert_eq!(line_x("$TD_AUDIT_GENERATED_(5EED)"), Some(1.0), "the explicit block keeps its name and line");
+    assert_eq!(line_x("$TD_AUDIT_GENERATED_(5EED#1)"), Some(2.0), "the blank block takes the next variant");
+}
+
 /// A dimension still linked to its *D1 picture does not reuse that name when a
 /// layout holds it: the picture is allocated fresh (*D2) and *D1 is the layout's.
 #[test]

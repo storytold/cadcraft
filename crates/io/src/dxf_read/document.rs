@@ -271,20 +271,14 @@ pub(super) fn read_blocks(
 ) -> Result<Vec<BlockDef>> {
     let recs = record_slices(tags);
     // Both passes resolve blank names with the same per-suffix counters and the
-    // same reserved set (every explicit BLOCK name in the file), so they agree:
-    // the xref pass resolves every BLOCK marker, not only xref ones.
-    let reserved: std::collections::HashSet<String> = recs
-        .iter()
-        .filter(|(k, _)| k == "BLOCK")
-        .filter_map(|(_, tg)| T(tg).s(2))
-        .filter(|n| !n.is_empty())
-        .map(|n| n.to_ascii_uppercase())
-        .collect();
+    // same reserved set (every explicit BLOCK name in the file, gathered into
+    // `rx` before the tables pass), so they agree: the xref pass resolves every
+    // BLOCK marker, not only xref ones.
     let mut generated_seq: HashMap<String, usize> = HashMap::new();
     for (k, tg) in &recs {
         let t = T(tg);
         if k == "BLOCK" {
-            let name = resolved_block_name(&t, &rx.brs, &mut generated_seq, &reserved);
+            let name = resolved_block_name(&t, &rx.brs, &mut generated_seq, &rx.explicit_block_names);
             if t.i(70).unwrap_or(0) & 4 != 0 {
                 rx.xref_paths.insert(name.to_ascii_uppercase(), t.s(1).unwrap_or_default());
             }
@@ -306,7 +300,7 @@ pub(super) fn read_blocks(
         rx.records_done = rx.records_done.saturating_add(1);
         if k == "BLOCK" {
             let t = T(tg);
-            let name = resolved_block_name(&t, &rx.brs, &mut generated_seq, &reserved);
+            let name = resolved_block_name(&t, &rx.brs, &mut generated_seq, &rx.explicit_block_names);
             let base = t.p(10);
             let description = t.s(4).unwrap_or_default();
             // Block flags: 4 xref, 8 overlay.
@@ -410,9 +404,14 @@ pub(super) fn setup_layouts(d: &mut Drawing, layout_objs: &mut [LayoutDef], rx: 
                 let bname = if bname.is_empty() {
                     let key = br.trim().to_ascii_uppercase();
                     let seq = generated_seq.entry(key.clone()).or_insert(0);
-                    let suffix = if *seq == 0 { key } else { format!("{key}#{}", *seq) };
-                    *seq += 1;
-                    format!("$TD_AUDIT_GENERATED_({suffix})")
+                    loop {
+                        let suffix = if *seq == 0 { key.clone() } else { format!("{key}#{}", *seq) };
+                        *seq += 1;
+                        let cand = format!("$TD_AUDIT_GENERATED_({suffix})");
+                        if !rx.explicit_block_names.contains(&cand.to_ascii_uppercase()) {
+                            break cand;
+                        }
+                    }
                 } else {
                     bname.clone()
                 };

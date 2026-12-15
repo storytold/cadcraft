@@ -55,6 +55,10 @@ struct Rx {
     styles: HashMap<String, String>,
     /// BLOCK_RECORD handle (upper case) → block name.
     brs: HashMap<String, String>,
+    /// Upper-case names BLOCK markers carry explicitly: generated blank-block
+    /// names must avoid them (in the record index, block resolution and layout
+    /// setup alike) or an explicit block is replaced by a blank one's geometry.
+    explicit_block_names: HashSet<String>,
     /// LTYPE record handle (upper case) → linetype name (DIMLTYPE, DIMLTEX1, DIMLTEX2).
     ltypes: HashMap<String, String>,
     /// Upper-case block name → its BLOCK_RECORD's properties: units (70), explodable (280),
@@ -284,6 +288,15 @@ fn read_budgeted(
         ..Rx::default()
     };
     control.report(ReadStage::ReadingRecords, 0, rx.records_total as u64);
+    rx.explicit_block_names = secs
+        .iter()
+        .filter(|s| s.name == "BLOCKS")
+        .flat_map(|s| record_slices(s.tags))
+        .filter(|(k, _)| k == "BLOCK")
+        .filter_map(|(_, tags)| tags.iter().find(|t| t.code == 2).and_then(Tag::str_ref))
+        .filter(|n| !n.is_empty())
+        .map(|n| n.to_ascii_uppercase())
+        .collect();
     let mut blocks: Vec<BlockDef> = Vec::new();
     let mut layout_objs: Vec<LayoutDef> = Vec::new();
     let mut entities = Vec::new();
