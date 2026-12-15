@@ -141,22 +141,29 @@ const SOLVE_LAYOUTS: usize = 32;
 /// layout really gives at that width, `h(k)`, is the layout's own answer (static columns always
 /// have their stored count; dynamic ones as many as the text needs, up to a thousand), so a
 /// width is a solution exactly when `h(k) == k`. Starting at one column, `k` is replaced by
-/// `h(k)` until that holds: the count only grows while the columns narrow, so this reaches the
-/// fewest columns (the widest solution) when narrower columns never need fewer columns.
+/// `h(k)` until that holds. If the counts cycle (formatted line heights can make the count fall
+/// as the width falls) a count not tried yet is taken, the box's current count first, then the
+/// smallest. Counts are tried at most once each.
 ///
 /// What this guarantees: a returned width was checked by laying the text out at it, and gives
 /// exactly `k` columns whose right edge is `to`. What it does not: when no width is found within
 /// [`SOLVE_LAYOUTS`] layouts (the column count does not settle, or the target is too narrow for
-/// the columns it needs) the answer is `None` and the edit is refused, not approximated. The cost
+/// the columns it needs) the answer is `None` and the edit is refused, not approximated. It is not shown that a
+/// solution is found whenever one exists. The cost
 /// is at most [`SOLVE_LAYOUTS`] layouts per grip move, usually two or three.
 fn reversed_width(d: &Drawing, t: &MText, f: &Frame, c: &MTextColumns, to: Vec2) -> Option<f64> {
     let x = (to - f.anchor).rotate(-t.rotation).x;
     let gutter = c.gutter.max(0.0);
     let mut k = 1usize;
+    let mut tried: Vec<usize> = Vec::with_capacity(SOLVE_LAYOUTS);
     for _ in 0..SOLVE_LAYOUTS {
+        tried.push(k);
         let w = (x - (k as f64 - 1.0) * gutter) / k as f64;
         if !(w.is_finite() && w > EPS) {
-            return None;
+            // Too narrow for k columns, and so for every larger count: only a smaller count
+            // not tried yet can still work.
+            k = (1..).find(|c| !tried.contains(c)).filter(|c| *c < k)?;
+            continue;
         }
         let mut n = t.clone();
         n.width = w;
@@ -164,7 +171,14 @@ fn reversed_width(d: &Drawing, t: &MText, f: &Frame, c: &MTextColumns, to: Vec2)
         if got == k {
             return Some(w);
         }
-        k = got;
+        // Formatted line heights can make the count fall as the width falls, so the iteration
+        // may cycle: then try a count not tried yet, the box's current one first.
+        k = if tried.contains(&got) {
+            let unseen = |c: &usize| !tried.contains(c);
+            std::iter::once(f.columns).filter(unseen).chain(1..).find(unseen)?
+        } else {
+            got
+        };
     }
     None
 }

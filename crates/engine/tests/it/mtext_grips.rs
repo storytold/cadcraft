@@ -338,3 +338,28 @@ fn a_reversed_dynamic_width_grip_lands_where_dragged_or_stays() {
     }
     assert!(landed > 100, "only {landed} of 240 targets were reachable");
 }
+
+#[test]
+fn a_reversed_width_grip_finds_a_count_the_first_iteration_skips() {
+    // Formatted lines make the column count fall as the width falls: 7.5 gives two columns and
+    // 3.75 one, so iterating the count alternates 1, 2, 1, 2. Three columns of 2.5 reach the
+    // edge exactly.
+    let (mut s, h) = setup();
+    edit(&mut s, h, |t| {
+        t.attach = 1;
+        t.contents = "{\\H0.5;A} A A {\\H2;A} {\\H2;A}".into();
+        t.width = 1.0;
+        t.columns =
+            Some(MTextColumns { flow_reversed: true, count: 2, gutter: 0.0, height: 5.0, ..columns(MTextColumnType::Dynamic, false, vec![]) });
+    });
+    let anchor_x = {
+        let b = cadcraft_render::layout_mtext_entity(s.doc().unwrap(), &text(&s, h)).bounds;
+        b.min.x
+    };
+    let before = s.grips_of(h).unwrap()[1];
+    let to = Vec2::new(anchor_x + 7.5, before.y);
+    s.grip_edit(h, 1, to, GripMode::Stretch).unwrap();
+    let after = s.grips_of(h).unwrap()[1];
+    assert!(after.near(to, 1e-6), "{to:?} -> {after:?}");
+    assert!((text(&s, h).width - 2.5).abs() < 1e-6, "width {}", text(&s, h).width);
+}
