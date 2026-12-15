@@ -957,7 +957,10 @@ fn write_page(
     if let Some(clip) = rect_path(p.clip_pt.min, p.clip_pt.max) {
         surface.push_clip_path(&clip, &FillRule::NonZero);
         // A twisted window clips further to its rotated polygon (as PNG blanks to it).
-        if let Some(poly) = p.clip_poly.as_deref().and_then(polygon_path) {
+        // A polygon that cannot be built is an error, not a silent fallback to
+        // the rectangle alone.
+        if let Some(points) = p.clip_poly.as_deref() {
+            let poly = polygon_path(points).ok_or_else(|| IoError::Format("the window clip polygon has a non-finite point".into()))?;
             surface.push_clip_path(&poly, &FillRule::NonZero);
             drawn = marks(&mut surface, p, groups, fonts, images);
             surface.pop();
