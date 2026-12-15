@@ -1030,6 +1030,57 @@ fn arrow_target_is_the_renamed_block_for_a_canonical_request() {
     );
 }
 
+/// A 255-byte arrow name of underscores renames by variants of its core, so
+/// the result still parses as the same arrowhead instead of truncating into
+/// a different identity.
+#[test]
+fn long_arrow_names_rename_by_core_variants() {
+    let long = format!("_DOT{}", "_".repeat(251));
+    assert_eq!(long.len(), 255);
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut third = cadcraft_doc::Layout::new("Third", 3);
+    third.block_name = Some(long.clone());
+    d.layouts.push(third);
+    let mut user = cadcraft_doc::Block::new(&long);
+    user.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x784),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(2.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(long.clone(), std::sync::Arc::new(user));
+    d.dim_styles.first_mut().unwrap().arrow_block = long.clone();
+    let dim = cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+        defpt: cadcraft_doc::geom::Vec3::new(20.0, 10.0, 0.0),
+        text_mid: cadcraft_doc::geom::Vec3::ZERO,
+        p13: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0),
+        p14: cadcraft_doc::geom::Vec3::new(10.0, 0.0, 0.0),
+        p15: cadcraft_doc::geom::Vec3::ZERO,
+        p16: cadcraft_doc::geom::Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 0.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: None,
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+        insertion_point: cadcraft_doc::geom::Vec3::ZERO,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+    let text = write_dxf(&d);
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let arrow = r.dim_styles.first().map(|s| s.arrow_block.as_str()).unwrap_or("");
+    assert_eq!(cadcraft_render::Arrowhead::parse(arrow), cadcraft_render::Arrowhead::Dot, "arrow {arrow:?} still reads back as Dot");
+    let target = r.block(arrow).expect("the arrow's target block");
+    assert!(
+        target.entities.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if l.b.x == 2.0)),
+        "the custom geometry survives under {arrow:?}: {:?}",
+        target.entities.iter().map(|e| &e.kind).collect::<Vec<_>>()
+    );
+}
+
 /// Generated dimension names reserve renamed user-block output names too: a
 /// user `*D1` under a `*D1` layout renames to `*D11`, and the tenth fresh
 /// dimension must not also allocate `*D11`.

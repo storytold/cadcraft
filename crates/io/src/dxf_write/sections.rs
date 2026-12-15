@@ -1349,11 +1349,28 @@ pub(super) fn tags_kept_for(
                 format!("{base}{suffix}")
             };
             let new_name = if crate::dxf_ext::arrow_block_name(&b.name).is_some() {
-                let mut cand = fit("_");
-                while taken_all.contains(&cand.to_ascii_uppercase()) {
-                    cand = fit(&"_".repeat(cand.len() - cand.trim_end_matches('_').len() + 1));
+                // Variants hang off the name's underscore-free core, so fitting
+                // one within the length limit can never eat into the arrow
+                // identity itself (a 255-byte `_DOT___…` must not become `_DO…`).
+                let core = b.name.trim_end_matches('_');
+                let mut k = 1usize;
+                loop {
+                    let suffix = "_".repeat(k);
+                    let room = 255usize.saturating_sub(suffix.len());
+                    let mut base = core.to_string();
+                    if base.len() > room {
+                        let mut cut = room;
+                        while cut > 0 && !base.is_char_boundary(cut) {
+                            cut -= 1;
+                        }
+                        base.truncate(cut);
+                    }
+                    let cand = format!("{base}{suffix}");
+                    if !taken_all.contains(&cand.to_ascii_uppercase()) {
+                        break cand;
+                    }
+                    k += 1;
                 }
-                cand
             } else {
                 let mut i = 1u32;
                 while taken_all.contains(&fit(&i.to_string()).to_ascii_uppercase()) {
