@@ -2972,6 +2972,37 @@ fn two_point_dwg_source_preserves_imported_measurements() {
     }
 }
 
+/// A right-justified ATTRIB whose file stores its alignment point as its insertion
+/// point too (group 10 = group 11, as AutoCAD leaves some attributes) keeps that
+/// point on an untouched save; a new string gives it its computed baseline start.
+#[test]
+fn justified_attrib_at_its_alignment_point_keeps_the_file_point_until_edited() {
+    let dxf = "0\nSECTION\n2\nBLOCKS\n\
+0\nBLOCK\n5\n50\n330\n0\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\nBLK\n70\n0\n10\n0\n20\n0\n30\n0\n\
+0\nENDBLK\n5\n51\n330\n0\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nINSERT\n5\n100\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockReference\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n101\n330\n100\n100\nAcDbEntity\n8\n0\n100\nAcDbText\n10\n110\n20\n270\n30\n0\n40\n2.5\n1\nTEST\n7\nStandard\n72\n2\n73\n0\n11\n110\n21\n270\n31\n0\n100\nAcDbAttribute\n2\nTAG\n\
+0\nSEQEND\n0\nENDSEC\n0\nEOF\n";
+    let d = read(dxf.as_bytes(), "justified.dxf").unwrap();
+    let attrib10 = |d: &Drawing| {
+        let p = pairs(&write_dxf(d));
+        let at = p.iter().position(|(_, v)| v == "ATTRIB").expect("the written ATTRIB");
+        let get = |code: &str| p[at..].iter().find(|(c, _)| c == code).map(|(_, v)| v.parse::<f64>().unwrap());
+        (get("10").unwrap(), get("20").unwrap())
+    };
+    assert_eq!(attrib10(&d), (110.0, 270.0), "untouched save keeps the file point");
+    let mut d = d;
+    let handle = d.model.handles()[0];
+    d.model.modify(handle, |e| {
+        if let EntityKind::Insert(i) = &mut e.kind {
+            i.attribs[0].text.value = "LONGERTEST".into();
+        }
+    });
+    let (x, y) = attrib10(&d);
+    assert!(x < 110.0 && (y - 270.0).abs() < 1e-9, "edited string recomputes the baseline start, got {x},{y}");
+}
+
 #[test]
 fn two_point_block_layout_and_empty_default() {
     let mut d = Drawing::new_metric();

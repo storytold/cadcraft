@@ -484,6 +484,8 @@ pub(super) fn text_tags(
                 && original.valign == t.valign
                 && original.oblique == t.oblique
                 && original.width_factor == t.width_factor
+                && original.height == t.height
+                && original.rotation == t.rotation
                 && *style == d.text_style(&t.style).cloned().unwrap_or_default()
         });
     let stored = snap_kept

@@ -401,7 +401,13 @@ fn remember_text_fits(d: &mut Drawing) {
             EntityKind::Insert(i) => i.attribs.iter().map(|a| &a.text).collect(),
             _ => continue,
         };
-        if texts.iter().any(|t| matches!(t.halign, HAlign::Aligned | HAlign::Fit)) {
+        // Two-point (Aligned/Fit) texts, and justified texts held at their alignment
+        // point (group 10 = group 11, as AutoCAD leaves some attributes): the writer
+        // keeps the file's insertion point while its snapshot still matches.
+        if texts.iter().any(|t| {
+            matches!(t.halign, HAlign::Aligned | HAlign::Fit)
+                || t.align_pt.is_some_and(|a| a.xy() == t.insert.xy())
+        }) {
             fits.insert(e.handle, texts.into_iter().map(|t| (t.clone(), d.text_style(&t.style).cloned().unwrap_or_default())).collect());
         }
     }
