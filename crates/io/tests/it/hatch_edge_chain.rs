@@ -405,3 +405,43 @@ fn slightly_open_single_loop_still_closes_without_losing_hatch() {
     assert_eq!(loops.len(), 1);
     assert!(loops[0].vertices.len() >= 4);
 }
+
+#[test]
+fn multi_segment_t_junction_spur_is_peeled_cleanly() {
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        line([100.0, 0.0], [100.0, 50.0]),
+        line([100.0, 50.0], [50.0, 50.0]),
+        line([50.0, 50.0], [50.0, 60.0]), // 2-segment + branching T-junction spur
+        line([50.0, 60.0], [150.0, 60.0]),
+        line([50.0, 60.0], [50.0, 90.0]),
+        line([50.0, 50.0], [0.0, 50.0]),
+        line([0.0, 50.0], [0.0, 0.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    for v in &loops[0].vertices {
+        assert!((0.0..=100.0).contains(&v.p.x) && (0.0..=50.0).contains(&v.p.y), "unexpected spike vertex: {:?}", v.p);
+    }
+    assert!(filled(&loops, Vec2::new(50.0, 25.0)));
+    assert!(!filled(&loops, Vec2::new(80.0, 55.0)));
+}
+
+#[test]
+fn run_on_lasso_with_multi_segment_spur_is_peeled_cleanly() {
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        line([100.0, 0.0], [100.0, 50.0]),
+        line([100.0, 50.0], [0.0, 50.0]),
+        line([0.0, 50.0], [0.0, 0.0]),
+        line([0.0, 0.0], [0.0, -20.0]),
+        line([0.0, -20.0], [100.0, -20.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    for v in &loops[0].vertices {
+        assert!((0.0..=100.0).contains(&v.p.x) && (0.0..=50.0).contains(&v.p.y), "unexpected lasso vertex: {:?}", v.p);
+    }
+    assert!(filled(&loops, Vec2::new(50.0, 25.0)));
+    assert!(!filled(&loops, Vec2::new(50.0, -10.0)));
+}

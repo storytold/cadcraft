@@ -5,7 +5,7 @@
 //! of them end to start. Read in file order, the vertex list of such a path jumps from edge to
 //! edge, and the even-odd fill then fills the polygon those jumps make instead of the outline.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
 
 use super::{PolyVertex, Vec2};
@@ -46,10 +46,24 @@ const MEET_SHARE: f64 = 1e-6;
 /// twice, so it fills each loop as a loop of its own.
 pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVertex> {
     let mut out = Vec::with_capacity(points.len().saturating_add(edges.len()));
-    let chained = Frame::of(points).filter(|frame| !runs_on(points, edges, frame.tol)).and_then(|frame| {
+    let chained = Frame::of(points).and_then(|frame| {
+        if runs_on(points, edges, frame.tol) {
+            let is_closed = edges
+                .first()
+                .and_then(|e| ends(points, e))
+                .zip(edges.last().and_then(|e| ends(points, e)))
+                .is_some_and(|((start, _), (_, end))| end.near(start, frame.tol));
+            if is_closed {
+                return None;
+            }
+            let pruned = prune_spurs(&frame, points, edges, CHECKS_PER_END)?;
+            return runs(&frame, points, edges, CHECKS_PER_END, Some(pruned)).map(|r| (frame, r));
+        }
         let unpruned = runs(&frame, points, edges, CHECKS_PER_END, None)?;
-        let pruned = prune_spurs(&frame, points, edges);
-        let result = if pruned.is_some() { runs(&frame, points, edges, CHECKS_PER_END, pruned)? } else { unpruned };
+        let result = match prune_spurs(&frame, points, edges, CHECKS_PER_END) {
+            Some(pruned) => runs(&frame, points, edges, CHECKS_PER_END, Some(pruned))?,
+            None => unpruned,
+        };
         Some((frame, result))
     });
     let Some((frame, (order, run_ends))) = chained else {
@@ -132,46 +146,153 @@ fn runs_on(points: &[PolyVertex], edges: &[Range<usize>], tol: f64) -> bool {
 /// returns to again and again, and visit them at every return.
 const CHECKS_PER_END: usize = 32;
 
-/// Iteratively prunes degree-1 dead-end edges (e.g. open leaders or T-junction spurs) so
-/// remaining closed cycles can be chained cleanly. Returns `None` if all edges are pruned
-/// (no closed cycle exists), preserving the open-loop fallback.
-fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>]) -> Option<Vec<bool>> {
-    let mut pruned = vec![false; edges.len()];
-    let index = EndIndex::new(frame, points, edges, CHECKS_PER_END);
-    loop {
-        let mut changed = false;
-        for (i, edge) in edges.iter().enumerate() {
-            if pruned[i] {
-                continue;
-            }
-            let Some((start, end)) = ends(points, edge) else {
-                pruned[i] = true;
-                changed = true;
-                continue;
-            };
-            if start.near(end, frame.tol) {
-                continue;
-            }
-            let start_has = index.neighbor_count(frame, start, i, &pruned);
-            let end_has = index.neighbor_count(frame, end, i, &pruned);
-            // Why: only peel degree-1 spurs attached to a T-junction (other end has >= 2 neighbors),
-            // so isolated open outlines (e.g. a 3-sided rectangle) are preserved.
-            if (start_has == 0 && end_has >= 2) || (end_has == 0 && start_has >= 2) {
-                pruned[i] = true;
-                changed = true;
+fn uf_find(uf: &mut [usize], mut x: usize) -> usize {
+    while uf[x] != x {
+        uf[x] = uf[uf[x]];
+        x = uf[x];
+    }
+    x
+}
+
+fn uf_union(uf: &mut [usize], a: usize, b: usize) {
+    let ra = uf_find(uf, a);
+    let rb = uf_find(uf, b);
+    if ra != rb {
+        uf[rb] = ra;
+    }
+}
+
+/// Computes the graph's 2-core in `O(N)` time by peeling degree-1 vertices via a queue.
+///
+/// Why: peeling degree-1 vertices removes arbitrarily long or branching T-junction spurs
+/// attached to closed cycles as well as short stray open leaders (`< 3` edges), while
+/// preserving standalone open outlines (`>= 3` edges disconnected from the 2-core) and
+/// falling back unchanged when no closed cycle exists.
+fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], checks_per_end: usize) -> Option<Vec<bool>> {
+    if edges.is_empty() {
+        return None;
+    }
+    let edge_ends: Vec<Option<(Vec2, Vec2)>> = edges.iter().map(|edge| ends(points, edge).filter(|(s, e)| s.is_finite() && e.is_finite())).collect();
+
+    let mut cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    let mut rep_pos: Vec<Vec2> = Vec::new();
+    let mut uf: Vec<usize> = Vec::new();
+    let mut checks = (2 * edges.len()).saturating_mul(checks_per_end);
+
+    let mut intern = |p: Vec2| -> Option<usize> {
+        let cell = frame.cell(p)?;
+        let mut matched: Option<usize> = None;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if let Some(reps) = cells.get(&(cell.0 + dx, cell.1 + dy)) {
+                    for &rep in reps {
+                        if checks == 0 {
+                            return None;
+                        }
+                        checks -= 1;
+                        if rep_pos[rep].near(p, frame.tol) {
+                            match matched {
+                                None => matched = Some(rep),
+                                Some(m) => uf_union(&mut uf, m, rep),
+                            }
+                        }
+                    }
+                }
             }
         }
-        if !changed {
-            break;
+        Some(match matched {
+            Some(m) => m,
+            None => {
+                let v = uf.len();
+                uf.push(v);
+                rep_pos.push(p);
+                cells.entry(cell).or_default().push(v);
+                v
+            }
+        })
+    };
+
+    let mut raw_verts: Vec<Option<(usize, usize)>> = Vec::with_capacity(edges.len());
+    for end_pair in &edge_ends {
+        match *end_pair {
+            Some((s, e)) => raw_verts.push(Some((intern(s)?, intern(e)?))),
+            None => raw_verts.push(None),
         }
     }
-    let has_cycle = edges.iter().enumerate().any(|(i, edge)| {
-        !pruned[i]
-            && ends(points, edge).is_some_and(|(s, e)| {
-                s.near(e, frame.tol) || (index.neighbor_count(frame, s, i, &pruned) >= 1 && index.neighbor_count(frame, e, i, &pruned) >= 1)
-            })
-    });
-    has_cycle.then_some(pruned)
+
+    let edge_verts: Vec<Option<(usize, usize)>> =
+        raw_verts.into_iter().map(|pair| pair.map(|(u, v)| (uf_find(&mut uf, u), uf_find(&mut uf, v)))).collect();
+
+    let n_verts = uf.len();
+    let mut deg = vec![0usize; n_verts];
+    let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n_verts];
+    for (i, pair) in edge_verts.iter().enumerate() {
+        if let Some((u, v)) = *pair {
+            if u == v {
+                deg[u] += 2;
+            } else {
+                deg[u] += 1;
+                deg[v] += 1;
+                adj[u].push((i, v));
+                adj[v].push((i, u));
+            }
+        }
+    }
+
+    let mut in_core: Vec<bool> = edge_verts.iter().map(Option::is_some).collect();
+    let mut queue: VecDeque<usize> = (0..n_verts).filter(|&v| deg[v] == 1).collect();
+    while let Some(v) = queue.pop_front() {
+        if deg[v] != 1 {
+            continue;
+        }
+        for &(e, other) in &adj[v] {
+            if in_core[e] {
+                in_core[e] = false;
+                deg[v] = deg[v].saturating_sub(1);
+                deg[other] = deg[other].saturating_sub(1);
+                if deg[other] == 1 {
+                    queue.push_back(other);
+                }
+                break;
+            }
+        }
+    }
+
+    if !in_core.iter().any(|&c| c) {
+        return None;
+    }
+
+    let mut comp_uf: Vec<usize> = (0..n_verts).collect();
+    for pair in &edge_verts {
+        if let Some((u, v)) = *pair {
+            uf_union(&mut comp_uf, u, v);
+        }
+    }
+    let mut comp_edges = vec![0usize; n_verts];
+    let mut comp_has_core = vec![false; n_verts];
+    for (i, pair) in edge_verts.iter().enumerate() {
+        if let Some((u, _)) = *pair {
+            let r = uf_find(&mut comp_uf, u);
+            comp_edges[r] += 1;
+            if in_core[i] {
+                comp_has_core[r] = true;
+            }
+        }
+    }
+
+    let mut pruned = vec![false; edges.len()];
+    for (i, pair) in edge_verts.iter().enumerate() {
+        match *pair {
+            None => pruned[i] = true,
+            Some((u, _)) => {
+                let r = uf_find(&mut comp_uf, u);
+                let keep = in_core[i] || (!comp_has_core[r] && comp_edges[r] >= 3);
+                pruned[i] = !keep;
+            }
+        }
+    }
+
+    pruned.iter().any(|&p| p).then_some(pruned)
 }
 
 /// The edges in the order they are chained, each with whether it is turned around, and where
@@ -275,28 +396,6 @@ impl EndIndex {
         let next = (0..ends.len()).collect();
         let checks = ends.len().saturating_mul(checks_per_end);
         EndIndex { ends, next, checks, spent: false }
-    }
-
-    /// Number of non-pruned edges other than `self_edge` with an end within `tol` of `p` (capped at 2).
-    fn neighbor_count(&self, frame: &Frame, p: Vec2, self_edge: usize, pruned: &[bool]) -> usize {
-        let Some((x, y)) = frame.cell(p) else { return 0 };
-        let mut count = 0;
-        for cell in (-1..=1).flat_map(|dx| (-1..=1).map(move |dy| (x + dx, y + dy))) {
-            let first = self.ends.partition_point(|(c, ..)| *c < cell);
-            for &(c, id, q) in self.ends.get(first..).unwrap_or_default() {
-                if c != cell {
-                    break;
-                }
-                let edge = id / 2;
-                if edge != self_edge && !pruned.get(edge).copied().unwrap_or(true) && q.near(p, frame.tol) {
-                    count += 1;
-                    if count >= 2 {
-                        return count;
-                    }
-                }
-            }
-        }
-        count
     }
 
     /// The unused edge listed first with an end within `tol` of `p`, and whether that end is the
