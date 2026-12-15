@@ -832,4 +832,51 @@ fn arrow_reuse_avoids_a_layouts_preserved_name() {
     let r = read_dxf(text.as_bytes()).expect("reopen");
     let arrow = r.dim_styles.first().map(|s| s.arrow_block.as_str()).unwrap_or("");
     assert_eq!(cadcraft_render::Arrowhead::parse(arrow), cadcraft_render::Arrowhead::Dot, "arrow {arrow:?} reads back as Dot");
+    // The user's custom _DOT geometry survives under the variant name instead
+    // of being replaced by the standard Dot arrowhead.
+    let custom = r.block("_DOT_").expect("the renamed user block");
+    assert!(
+        custom.entities.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if l.a.x == 0.0 && l.a.y == 0.0 && l.b.x == 1.0 && l.b.y == 0.0)),
+        "custom arrow line kept: {:?}",
+        custom.entities.iter().map(|e| &e.kind).collect::<Vec<_>>()
+    );
+}
+
+/// A user block carrying a layout's stored name is renamed at write time (and
+/// its INSERTs with it), so the file holds one definition under the layout
+/// name (the layout's) and the user's geometry under the fresh name.
+#[test]
+fn user_block_under_a_layout_name_is_renamed_with_its_references() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("B".into());
+    d.layouts.push(second);
+    let mut user = cadcraft_doc::Block::new("B");
+    user.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x779),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0), b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(user.name.clone(), std::sync::Arc::new(user));
+    d.add(
+        &Space::Model,
+        Common::default(),
+        EntityKind::Insert(cadcraft_doc::Insert { block: "B".into(), insert: cadcraft_doc::geom::Vec3::new(5.0, 5.0, 0.0), ..Default::default() }),
+    )
+    .unwrap();
+    let text = write_dxf(&d);
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let ins = r
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i),
+            _ => None,
+        })
+        .expect("the INSERT");
+    assert_ne!(ins.block, "B", "the reference follows the rename");
+    let renamed = r.block(&ins.block).expect("the renamed user block");
+    assert!(renamed.entities.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if l.b.x == 1.0)), "the user geometry kept");
+    let second = r.layouts.iter().find(|l| l.name == "Second").expect("the Second layout");
+    assert!(second.entities.is_empty(), "nothing routed into Second: {text}");
 }

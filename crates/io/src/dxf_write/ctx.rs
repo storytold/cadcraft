@@ -58,6 +58,9 @@ pub(super) struct Ctx {
     pub(super) mleader_style_names: ByName,
     /// Upper-case block name → BLOCK_RECORD handle (multileader block content).
     pub(super) block_records: HashMap<String, String>,
+    /// Upper-case user block name → the name it is written under because a layout
+    /// holds its own (references are pointed at the new name).
+    pub(super) block_renames: HashMap<String, String>,
     /// Raster images' IMAGEDEF, IMAGEDEF_REACTOR and dictionary handles.
     pub(super) images: crate::dxf_image::Plan,
     /// The version the file ends up in (the DWG version for a DWG save): it decides which

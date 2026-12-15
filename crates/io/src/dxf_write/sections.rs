@@ -1164,7 +1164,7 @@ fn arrow_block_definitions(
                 if let Some((_, h, _)) = arrow_defs.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&alloc)) {
                     break h.clone();
                 }
-                if suffix == 0 && !taken.contains(&alloc.to_ascii_uppercase()) {
+                if !taken.contains(&alloc.to_ascii_uppercase()) {
                     if let Some((_, h, _)) = user_blocks.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&alloc)) {
                         break h.clone();
                     }
@@ -1295,15 +1295,50 @@ pub(super) fn tags_kept_for(
     // reopen.
     let layout_names: HashSet<String> = ps_brs.iter().map(|(n, _, _)| n.to_ascii_uppercase()).collect();
     let dim_plan = dim_block_plan(d);
+    // A user block under a preserved layout name would be written twice (the
+    // layout's record and the block definition, which then routes into the
+    // layout on reopen): rename it for this write and point its references at
+    // the new name. Arrowhead names take trailing-underscore variants (which
+    // still parse as the same arrowhead), other names a number. Dimension
+    // pictures are skipped here: the dimension allocator renames those itself.
+    let mut block_renames: HashMap<String, String> = HashMap::new();
+    {
+        let mut taken_all: HashSet<String> = layout_names.iter().cloned().collect();
+        taken_all.extend(d.blocks.keys().map(|k| k.to_ascii_uppercase()));
+        for b in d.blocks.values() {
+            if b.name.is_empty() || dim_plan.skip.contains(&b.name.to_ascii_uppercase()) || !layout_names.contains(&b.name.to_ascii_uppercase()) {
+                continue;
+            }
+            let new_name = if crate::dxf_ext::arrow_block_name(&b.name).is_some() {
+                let mut cand = format!("{}_", b.name);
+                while taken_all.contains(&cand.to_ascii_uppercase()) {
+                    cand.push('_');
+                }
+                cand
+            } else {
+                let mut i = 1u32;
+                while taken_all.contains(&format!("{}{i}", b.name).to_ascii_uppercase()) {
+                    i += 1;
+                }
+                format!("{}{i}", b.name)
+            };
+            taken_all.insert(new_name.to_ascii_uppercase());
+            block_renames.insert(b.name.to_ascii_uppercase(), new_name);
+        }
+    }
     let mut user_blocks: Vec<(String, String, &Block)> = d
         .blocks
         .values()
         .filter(|b| !dim_plan.skip.contains(&b.name.to_ascii_uppercase()))
-        .map(|b| (b.name.clone(), String::new(), b.as_ref()))
+        .map(|b| {
+            let name = block_renames.get(&b.name.to_ascii_uppercase()).cloned().unwrap_or_else(|| b.name.clone());
+            (name, String::new(), b.as_ref())
+        })
         .collect();
     user_blocks.iter_mut().for_each(|b| b.1 = format!("{:X}", 0));
     let user_blocks: Vec<(String, String, &Block)> = user_blocks.into_iter().map(|(n, _, b)| (n, w.h(), b)).collect();
     let mut cx = Ctx { paper_views: paper_views(d), target, frozen_341, modern_table_values: !bridge && version >= Version::R2007, ..Ctx::default() };
+    cx.block_renames = block_renames;
     cx.block_records = user_blocks.iter().map(|(n, h, _)| (n.to_ascii_uppercase(), h.clone())).collect();
     let all_spaces: Vec<&EntityStore> = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).collect();
     // Annotation scale contexts (from AutoCAD 2008, the 2007 format). Not through the DWG bridge
