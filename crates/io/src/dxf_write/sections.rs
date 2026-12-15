@@ -1311,18 +1311,32 @@ pub(super) fn tags_kept_for(
             if b.name.is_empty() || dim_plan.skip.contains(&b.name.to_ascii_uppercase()) || !layout_names.contains(&b.name.to_ascii_uppercase()) {
                 continue;
             }
+            // The suffix fits within the 255-byte block-name limit: the base is
+            // truncated on a char boundary to make room for it.
+            let fit = |suffix: &str| {
+                let room = 255usize.saturating_sub(suffix.len());
+                let mut base = b.name.clone();
+                if base.len() > room {
+                    let mut cut = room;
+                    while cut > 0 && !base.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    base.truncate(cut);
+                }
+                format!("{base}{suffix}")
+            };
             let new_name = if crate::dxf_ext::arrow_block_name(&b.name).is_some() {
-                let mut cand = format!("{}_", b.name);
+                let mut cand = fit("_");
                 while taken_all.contains(&cand.to_ascii_uppercase()) {
-                    cand.push('_');
+                    cand = fit(&"_".repeat(cand.len() - cand.trim_end_matches('_').len() + 1));
                 }
                 cand
             } else {
                 let mut i = 1u32;
-                while taken_all.contains(&format!("{}{i}", b.name).to_ascii_uppercase()) {
+                while taken_all.contains(&fit(&i.to_string()).to_ascii_uppercase()) {
                     i += 1;
                 }
-                format!("{}{i}", b.name)
+                fit(&i.to_string())
             };
             taken_all.insert(new_name.to_ascii_uppercase());
             block_renames.insert(b.name.to_ascii_uppercase(), new_name);

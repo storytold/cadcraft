@@ -960,6 +960,43 @@ fn renamed_xref_block_keeps_its_reference() {
     assert!(second.entities.is_empty(), "nothing routed into Second");
 }
 
+/// A renamed user block's generated name fits the 255-byte block-name limit
+/// even when the colliding name is already at it.
+#[test]
+fn renamed_user_block_names_fit_the_block_name_limit() {
+    let long = "B".repeat(255);
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some(long.clone());
+    d.layouts.push(second);
+    let mut user = cadcraft_doc::Block::new(&long);
+    user.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x77C),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0), b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(user.name.clone(), std::sync::Arc::new(user));
+    d.add(
+        &Space::Model,
+        Common::default(),
+        EntityKind::Insert(cadcraft_doc::Insert { block: long.clone(), insert: cadcraft_doc::geom::Vec3::new(5.0, 5.0, 0.0), ..Default::default() }),
+    )
+    .unwrap();
+    let text = write_dxf(&d);
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let ins = r
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i),
+            _ => None,
+        })
+        .expect("the INSERT");
+    assert!(ins.block.len() <= 255 && ins.block != long, "renamed within the limit: {} bytes", ins.block.len());
+    assert!(r.block(&ins.block).is_some(), "the renamed block exists");
+    assert!(r.layouts.iter().find(|l| l.name == "Second").unwrap().entities.is_empty());
+}
+
 /// A user block carrying a layout's stored name is renamed at write time (and
 /// its INSERTs with it), so the file holds one definition under the layout
 /// name (the layout's) and the user's geometry under the fresh name.
