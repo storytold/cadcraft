@@ -28,7 +28,8 @@ pub(super) fn plan(s: &Session, cmd: &str, opts: &TransmittalOptions, include_by
     ctx.claim_reserved(REPORT_NAME);
     if let Some(host) = host_path {
         ctx.active_stack.push(normalized_key(host));
-        ctx.visited_xrefs.insert(normalized_key(host), VisitedXref { archive_path: root_name.clone(), depth: 0, entry_idx: None, dep_idx: None });
+        ctx.visited_xrefs
+            .insert(normalized_key(host), VisitedXref { archive_path: root_name.clone(), depth: 0, entry_idx: None, dep_idx: None, prev_bytes: 0 });
     }
 
     if opts.bind_xrefs != BindMode::None {
@@ -43,7 +44,11 @@ pub(super) fn plan(s: &Session, cmd: &str, opts: &TransmittalOptions, include_by
 
     let hooks = super::super::file::io();
     let root_bytes = match hooks {
-        Some(h) => Some(write_drawing_bytes(cmd, &mut root_doc, &root_name, &opts.save_as, h, true)?),
+        Some(h) => {
+            let (bytes, notes) = write_drawing_bytes(cmd, &mut root_doc, &root_name, &opts.save_as, h, true)?;
+            ctx.notes.extend(notes);
+            Some(bytes)
+        }
         None if include_bytes => {
             return Err(bad(cmd, "file formats are not available in this build"));
         }
@@ -76,6 +81,7 @@ struct VisitedXref {
     depth: usize,
     entry_idx: Option<usize>,
     dep_idx: Option<usize>,
+    prev_bytes: usize,
 }
 
 struct CollectCtx<'a> {
@@ -191,7 +197,12 @@ impl<'a> CollectCtx<'a> {
             PathMode::Flat => file_name.to_string(),
             PathMode::Organized => scoped_organized_join(kind, scope_dir, file_name),
             PathMode::Keep => {
-                keep_relative_path(raw_stored, resolved, host, &self.root_folder).unwrap_or_else(|| scoped_organized_join(kind, scope_dir, file_name))
+                if let Some(kept) = keep_relative_path(raw_stored, resolved, host, &self.root_folder) {
+                    let inside_scope = scope_dir.is_empty() || kept.strip_prefix(scope_dir).is_some_and(|rest| rest.starts_with('/'));
+                    if inside_scope { kept } else { scoped_organized_join(kind, scope_dir, file_name) }
+                } else {
+                    scoped_organized_join(kind, scope_dir, file_name)
+                }
             }
         }
     }
@@ -236,10 +247,12 @@ impl<'a> CollectCtx<'a> {
         }
         let next_total = self
             .total_bytes
-            .checked_add(bytes.len())
+            .checked_add(self.pending_raw_bytes)
+            .and_then(|n| n.checked_add(bytes.len()))
             .filter(|t| *t <= MAX_TOTAL_BYTES)
             .ok_or_else(|| bad(self.cmd, format!("transmittal package exceeds {} MiB total size limit", MAX_TOTAL_BYTES >> 20)))?;
-        self.total_bytes = next_total;
+        let _ = next_total;
+        self.total_bytes = self.total_bytes.saturating_add(bytes.len());
         self.entry_count += 1;
         if self.include_bytes {
             let idx = self.entries.len();
@@ -250,31 +263,30 @@ impl<'a> CollectCtx<'a> {
         }
     }
 
-    fn replace_packaged_bytes(&mut self, entry_idx: Option<usize>, archive_path: &str, bytes: Vec<u8>) -> Result<()> {
+    fn replace_packaged_bytes(&mut self, entry_idx: Option<usize>, prev_bytes: usize, archive_path: &str, bytes: Vec<u8>) -> Result<()> {
         if bytes.len() > MAX_ENTRY_BYTES {
             return Err(bad(self.cmd, format!("{archive_path} exceeds {} MiB entry limit", MAX_ENTRY_BYTES >> 20)));
         }
+        let base_total = self.total_bytes.saturating_sub(prev_bytes);
+        let next_total = base_total
+            .checked_add(self.pending_raw_bytes)
+            .and_then(|n| n.checked_add(bytes.len()))
+            .filter(|t| *t <= MAX_TOTAL_BYTES)
+            .ok_or_else(|| bad(self.cmd, format!("transmittal package exceeds {} MiB total size limit", MAX_TOTAL_BYTES >> 20)))?;
+        let _ = next_total;
+        self.total_bytes = base_total.saturating_add(bytes.len());
         if let Some(idx) = entry_idx
             && let Some(slot) = self.entries.get_mut(idx)
         {
-            let prev = slot.bytes.len();
-            let base_total = self.total_bytes.saturating_sub(prev);
-            let next_total = base_total
-                .checked_add(bytes.len())
-                .filter(|t| *t <= MAX_TOTAL_BYTES)
-                .ok_or_else(|| bad(self.cmd, format!("transmittal package exceeds {} MiB total size limit", MAX_TOTAL_BYTES >> 20)))?;
-            self.total_bytes = next_total;
             slot.bytes = bytes;
         }
         Ok(())
     }
 
-    fn record_dep(&mut self, entry: DepEntry) -> usize {
-        let key_path = entry
-            .archive_path
-            .as_ref()
-            .map(|p| format!("arch:{}", p.to_ascii_lowercase()))
-            .unwrap_or_else(|| entry.resolved_path.clone().unwrap_or_else(|| entry.stored_path.clone()));
+    fn record_dep(&mut self, source_drawing: &str, entry: DepEntry) -> usize {
+        let key_path = entry.archive_path.as_ref().map(|p| format!("arch:{}", p.to_ascii_lowercase())).unwrap_or_else(|| {
+            format!("src:{}\0{}", source_drawing.to_ascii_lowercase(), entry.resolved_path.clone().unwrap_or_else(|| entry.stored_path.clone()))
+        });
         if let Some(&idx) = self.seen_dep_keys.get(&(entry.kind, key_path.clone())) {
             return idx;
         }
@@ -327,11 +339,22 @@ fn keep_relative_path(raw_stored: &str, resolved: Option<&Path>, host: Option<&P
     None
 }
 
+fn is_host_block(b: &cadcraft_doc::Block) -> bool {
+    b.xref_path.is_none() && !b.name.contains('|')
+}
+
 fn split_archive_name(path: &str) -> (&str, &str) {
     let file = match path.rfind('/') {
         Some(idx) => &path[idx + 1..],
         None => path,
     };
+    let lower = file.to_ascii_lowercase();
+    for compound in [".ctb.json", ".stb.json"] {
+        if lower.ends_with(compound) && file.len() > compound.len() {
+            let abs_dot = path.len() - compound.len();
+            return (&path[..abs_dot], &path[abs_dot + 1..]);
+        }
+    }
     match file.rfind('.') {
         Some(dot) if dot > 0 => {
             let abs_dot = path.len() - file.len() + dot;
@@ -367,8 +390,8 @@ fn prepare_bound_xref_assets(ctx: &mut CollectCtx<'_>, d: &mut Drawing, host: Op
             if ctx.opts.include_data_links { resolve_store_links(ctx, &blk.entities, Some(&xref_file), root_archive, 0)? } else { HashMap::new() };
         if let Some(blk_mut) = d.blocks.get_mut(&block_name) {
             let store = &mut Arc::make_mut(blk_mut).entities;
-            apply_image_rewrites_in_store(store, &img_rewrites, Some(&mut ctx.handled_handles));
-            apply_link_rewrites_in_store(store, &link_rewrites, Some(&mut ctx.handled_handles));
+            apply_image_rewrites_in_store(store, &img_rewrites, None, Some(&mut ctx.handled_handles));
+            apply_link_rewrites_in_store(store, &link_rewrites, None, Some(&mut ctx.handled_handles));
         }
     }
     Ok(())
@@ -388,10 +411,10 @@ fn collect_drawing(ctx: &mut CollectCtx<'_>, d: &mut Drawing, host: Option<&Path
     collect_xrefs(ctx, d, host, archive_path, depth)?;
     collect_images(ctx, d, host, archive_path)?;
     if ctx.opts.include_fonts {
-        collect_fonts(ctx, d, host)?;
+        collect_fonts(ctx, d, host, archive_path)?;
     }
     if ctx.opts.include_plot_styles {
-        collect_plot_styles(ctx, d)?;
+        collect_plot_styles(ctx, d, archive_path)?;
     }
     if ctx.opts.include_data_links {
         collect_data_links(ctx, d, host, archive_path, depth)?;
@@ -447,13 +470,13 @@ fn collect_one_xref(ctx: &mut CollectCtx<'_>, stored: &str, host: Option<&Path>,
                 ctx.release_pending(raw_len);
                 let final_bytes = res?;
                 let byte_len = final_bytes.len();
-                ctx.replace_packaged_bytes(prev.entry_idx, &prev.archive_path, final_bytes)?;
+                ctx.replace_packaged_bytes(prev.entry_idx, prev.prev_bytes, &prev.archive_path, final_bytes)?;
                 if let Some(dep_idx) = prev.dep_idx
                     && let Some(dep) = ctx.deps.get_mut(dep_idx)
                 {
                     dep.bytes = Some(byte_len);
                 }
-                ctx.visited_xrefs.insert(key, VisitedXref { depth, ..prev.clone() });
+                ctx.visited_xrefs.insert(key, VisitedXref { depth, prev_bytes: byte_len, ..prev.clone() });
                 return Ok(Some(relative_archive_path(drawing_archive, &prev.archive_path)));
             }
 
@@ -466,7 +489,8 @@ fn collect_one_xref(ctx: &mut CollectCtx<'_>, stored: &str, host: Option<&Path>,
             let raw_len = raw_bytes.len();
             ctx.reserve_pending(raw_len)?;
             let target_archive = ctx.allocate_archive_path(DepKind::Xref, stored, Some(&found), host, "")?;
-            ctx.visited_xrefs.insert(key.clone(), VisitedXref { archive_path: target_archive.clone(), depth, entry_idx: None, dep_idx: None });
+            ctx.visited_xrefs
+                .insert(key.clone(), VisitedXref { archive_path: target_archive.clone(), depth, entry_idx: None, dep_idx: None, prev_bytes: 0 });
             ctx.active_stack.push(key.clone());
 
             let res = package_xref_bytes(ctx, &found, &target_archive, raw_bytes, depth);
@@ -476,20 +500,24 @@ fn collect_one_xref(ctx: &mut CollectCtx<'_>, stored: &str, host: Option<&Path>,
 
             let byte_len = final_bytes.len();
             let entry_idx = ctx.push_packaged_bytes(target_archive.clone(), final_bytes)?;
-            let dep_idx = ctx.record_dep(DepEntry {
-                kind: DepKind::Xref,
-                stored_path: stored.to_string(),
-                resolved_path: Some(found.to_string_lossy().into_owned()),
-                archive_path: Some(target_archive.clone()),
-                status: DepStatus::Found,
-                bytes: Some(byte_len),
-                detail: None,
-            });
-            ctx.visited_xrefs.insert(key, VisitedXref { archive_path: target_archive.clone(), depth, entry_idx, dep_idx: Some(dep_idx) });
+            let dep_idx = ctx.record_dep(
+                drawing_archive,
+                DepEntry {
+                    kind: DepKind::Xref,
+                    stored_path: stored.to_string(),
+                    resolved_path: Some(found.to_string_lossy().into_owned()),
+                    archive_path: Some(target_archive.clone()),
+                    status: DepStatus::Found,
+                    bytes: Some(byte_len),
+                    detail: None,
+                },
+            );
+            ctx.visited_xrefs
+                .insert(key, VisitedXref { archive_path: target_archive.clone(), depth, entry_idx, dep_idx: Some(dep_idx), prev_bytes: byte_len });
             Ok(Some(relative_archive_path(drawing_archive, &target_archive)))
         }
         Err(missing) => {
-            ctx.record_dep(missing_dep(DepKind::Xref, stored, missing));
+            ctx.record_dep(drawing_archive, missing_dep(DepKind::Xref, stored, missing));
             Ok(None)
         }
     }
@@ -506,7 +534,10 @@ fn package_xref_bytes(ctx: &mut CollectCtx<'_>, found: &Path, archive_path: &str
     };
     collect_drawing(ctx, &mut child, Some(found), archive_path, depth + 1)?;
     match write_drawing_bytes(ctx.cmd, &mut child, archive_path, &ctx.opts.save_as, hooks, false) {
-        Ok(rewritten) => Ok(rewritten),
+        Ok((rewritten, notes)) => {
+            ctx.notes.extend(notes);
+            Ok(rewritten)
+        }
         Err(err) => {
             ctx.notes.push(format!("could not re-serialize xref `{}` ({err}); packaged verbatim", found.display()));
             Ok(raw_bytes)
@@ -522,17 +553,17 @@ fn collect_images(ctx: &mut CollectCtx<'_>, d: &mut Drawing, host: Option<&Path>
 
     let rewrites = resolve_image_paths(ctx, &paths, host, drawing_archive)?;
     if !rewrites.is_empty() {
-        apply_image_rewrites_in_store(&mut d.model, &rewrites, None);
+        apply_image_rewrites_in_store(&mut d.model, &rewrites, None, None);
         for layout in &mut d.layouts {
-            apply_image_rewrites_in_store(&mut layout.entities, &rewrites, None);
+            apply_image_rewrites_in_store(&mut layout.entities, &rewrites, None, None);
         }
-        let block_keys: Vec<String> = d.blocks.values().filter(|b| b.xref_path.is_none()).map(|b| b.name.clone()).collect();
+        let block_keys: Vec<String> = d.blocks.values().filter(|b| is_host_block(b)).map(|b| b.name.clone()).collect();
         for key in block_keys {
             if let Some(blk) = d.blocks.get(&key)
                 && store_needs_image_rewrite(&blk.entities, &rewrites, Some(&ctx.handled_handles))
                 && let Some(blk_mut) = d.blocks.get_mut(&key)
             {
-                apply_image_rewrites_in_store(&mut Arc::make_mut(blk_mut).entities, &rewrites, Some(&mut ctx.handled_handles));
+                apply_image_rewrites_in_store(&mut Arc::make_mut(blk_mut).entities, &rewrites, Some(&ctx.handled_handles), None);
             }
         }
     }
@@ -563,11 +594,11 @@ fn resolve_image_paths(ctx: &mut CollectCtx<'_>, paths: &[String], host: Option<
         }
         match super::super::blocks::xref::load::find(stored, host, false) {
             Ok(found) => {
-                let archive_path = package_disk_dep(ctx, DepKind::Image, stored, &found, host, "")?;
+                let archive_path = package_disk_dep(ctx, drawing_archive, DepKind::Image, stored, &found, host, "")?;
                 rewrites.insert(stored.clone(), relative_archive_path(drawing_archive, &archive_path));
             }
             Err(missing) => {
-                ctx.record_dep(missing_dep(DepKind::Image, stored, missing));
+                ctx.record_dep(drawing_archive, missing_dep(DepKind::Image, stored, missing));
             }
         }
     }
@@ -586,17 +617,28 @@ fn store_needs_image_rewrite(store: &cadcraft_doc::EntityStore, rewrites: &HashM
 fn apply_image_rewrites_in_store(
     store: &mut cadcraft_doc::EntityStore,
     rewrites: &HashMap<String, String>,
+    skip: Option<&HashSet<Handle>>,
     mut handled: Option<&mut HashSet<Handle>>,
 ) {
-    let targets: Vec<Handle> = store
-        .iter()
-        .filter(|e| matches!(&e.kind, EntityKind::Image(img) if rewrites.get(&img.path).is_some_and(|next| *next != img.path)))
-        .map(|e| e.handle)
-        .collect();
-    for h in targets {
-        if let Some(ref mut set) = handled {
-            set.insert(h);
+    let mut to_mark = Vec::new();
+    let mut targets = Vec::new();
+    for e in store.iter() {
+        if skip.is_some_and(|s| s.contains(&e.handle)) {
+            continue;
         }
+        if let EntityKind::Image(img) = &e.kind
+            && let Some(next) = rewrites.get(&img.path)
+        {
+            to_mark.push(e.handle);
+            if *next != img.path {
+                targets.push(e.handle);
+            }
+        }
+    }
+    if let Some(ref mut set) = handled {
+        set.extend(to_mark);
+    }
+    for h in targets {
         store.modify(h, |e| {
             if let EntityKind::Image(img) = &mut e.kind
                 && let Some(next) = rewrites.get(&img.path)
@@ -607,7 +649,7 @@ fn apply_image_rewrites_in_store(
     }
 }
 
-fn collect_fonts(ctx: &mut CollectCtx<'_>, d: &mut Drawing, host: Option<&Path>) -> Result<()> {
+fn collect_fonts(ctx: &mut CollectCtx<'_>, d: &mut Drawing, host: Option<&Path>, drawing_archive: &str) -> Result<()> {
     let mut names = Vec::new();
     for style in &d.text_styles {
         let trimmed = style.font.trim();
@@ -630,33 +672,40 @@ fn collect_fonts(ctx: &mut CollectCtx<'_>, d: &mut Drawing, host: Option<&Path>)
         }
         match find_shx_font(&raw, host, is_big, !required, &ctx.extra_font_dirs) {
             FontLookup::Found(found) => {
-                let archive_path = package_disk_dep(ctx, DepKind::Font, &raw, &found, host, "")?;
+                let archive_path = package_disk_dep(ctx, drawing_archive, DepKind::Font, &raw, &found, host, "")?;
                 let target_name = stored_file_name(&archive_path);
-                if ctx.opts.path_mode != PathMode::Keep || raw.contains(['/', '\\']) || !required {
+                let orig_base = stored_file_name(&raw);
+                if ctx.opts.path_mode != PathMode::Keep || raw.contains(['/', '\\']) || !required || !target_name.eq_ignore_ascii_case(&orig_base) {
                     rewrites.insert(raw, target_name);
                 }
             }
             FontLookup::Refused(reason) if required => {
-                ctx.record_dep(DepEntry {
-                    kind: DepKind::Font,
-                    stored_path: raw,
-                    resolved_path: None,
-                    archive_path: None,
-                    status: DepStatus::Refused,
-                    bytes: None,
-                    detail: Some(reason),
-                });
+                ctx.record_dep(
+                    drawing_archive,
+                    DepEntry {
+                        kind: DepKind::Font,
+                        stored_path: raw,
+                        resolved_path: None,
+                        archive_path: None,
+                        status: DepStatus::Refused,
+                        bytes: None,
+                        detail: Some(reason),
+                    },
+                );
             }
             FontLookup::Missing if required => {
-                ctx.record_dep(DepEntry {
-                    kind: DepKind::Font,
-                    stored_path: raw,
-                    resolved_path: None,
-                    archive_path: None,
-                    status: DepStatus::Missing,
-                    bytes: None,
-                    detail: Some("SHX font file not found".into()),
-                });
+                ctx.record_dep(
+                    drawing_archive,
+                    DepEntry {
+                        kind: DepKind::Font,
+                        stored_path: raw,
+                        resolved_path: None,
+                        archive_path: None,
+                        status: DepStatus::Missing,
+                        bytes: None,
+                        detail: Some("SHX font file not found".into()),
+                    },
+                );
             }
             FontLookup::Missing | FontLookup::Refused(_) => {}
         }
@@ -675,7 +724,7 @@ fn collect_fonts(ctx: &mut CollectCtx<'_>, d: &mut Drawing, host: Option<&Path>)
     Ok(())
 }
 
-fn collect_plot_styles(ctx: &mut CollectCtx<'_>, d: &mut Drawing) -> Result<()> {
+fn collect_plot_styles(ctx: &mut CollectCtx<'_>, d: &mut Drawing, drawing_archive: &str) -> Result<()> {
     let mut table_names: Vec<String> = Vec::new();
     if let Some(page) = &d.model_page
         && !cadcraft_doc::no_plot_style_table(&page.plot_style_table)
@@ -718,15 +767,18 @@ fn collect_plot_styles(ctx: &mut CollectCtx<'_>, d: &mut Drawing) -> Result<()> 
                     let byte_len = bytes.len();
                     ctx.by_plot_style.insert(dedup_key, archive_path.clone());
                     ctx.push_packaged_bytes(archive_path.clone(), bytes)?;
-                    ctx.record_dep(DepEntry {
-                        kind: DepKind::PlotStyle,
-                        stored_path: target_name,
-                        resolved_path: None,
-                        archive_path: Some(archive_path.clone()),
-                        status: DepStatus::Found,
-                        bytes: Some(byte_len),
-                        detail: None,
-                    });
+                    ctx.record_dep(
+                        drawing_archive,
+                        DepEntry {
+                            kind: DepKind::PlotStyle,
+                            stored_path: target_name,
+                            resolved_path: None,
+                            archive_path: Some(archive_path.clone()),
+                            status: DepStatus::Found,
+                            bytes: Some(byte_len),
+                            detail: None,
+                        },
+                    );
                     archive_path
                 };
                 let target_file = stored_file_name(&archive_path);
@@ -736,15 +788,18 @@ fn collect_plot_styles(ctx: &mut CollectCtx<'_>, d: &mut Drawing) -> Result<()> 
                 }
             }
             None => {
-                ctx.record_dep(DepEntry {
-                    kind: DepKind::PlotStyle,
-                    stored_path: raw,
-                    resolved_path: None,
-                    archive_path: None,
-                    status: DepStatus::Missing,
-                    bytes: None,
-                    detail: Some("plot style table not found".into()),
-                });
+                ctx.record_dep(
+                    drawing_archive,
+                    DepEntry {
+                        kind: DepKind::PlotStyle,
+                        stored_path: raw,
+                        resolved_path: None,
+                        archive_path: None,
+                        status: DepStatus::Missing,
+                        bytes: None,
+                        detail: Some("plot style table not found".into()),
+                    },
+                );
             }
         }
     }
@@ -776,17 +831,17 @@ fn collect_data_links(ctx: &mut CollectCtx<'_>, d: &mut Drawing, host: Option<&P
 
     let rewrites = resolve_link_paths(ctx, &paths, host, drawing_archive, depth)?;
     if !rewrites.is_empty() {
-        apply_link_rewrites_in_store(&mut d.model, &rewrites, None);
+        apply_link_rewrites_in_store(&mut d.model, &rewrites, None, None);
         for layout in &mut d.layouts {
-            apply_link_rewrites_in_store(&mut layout.entities, &rewrites, None);
+            apply_link_rewrites_in_store(&mut layout.entities, &rewrites, None, None);
         }
-        let block_keys: Vec<String> = d.blocks.values().filter(|b| b.xref_path.is_none()).map(|b| b.name.clone()).collect();
+        let block_keys: Vec<String> = d.blocks.values().filter(|b| is_host_block(b)).map(|b| b.name.clone()).collect();
         for key in block_keys {
             if let Some(blk) = d.blocks.get(&key)
                 && store_needs_link_rewrite(&blk.entities, &rewrites, Some(&ctx.handled_handles))
                 && let Some(blk_mut) = d.blocks.get_mut(&key)
             {
-                apply_link_rewrites_in_store(&mut Arc::make_mut(blk_mut).entities, &rewrites, Some(&mut ctx.handled_handles));
+                apply_link_rewrites_in_store(&mut Arc::make_mut(blk_mut).entities, &rewrites, Some(&ctx.handled_handles), None);
             }
         }
     }
@@ -818,7 +873,7 @@ fn resolve_link_paths(
     depth: usize,
 ) -> Result<HashMap<String, String>> {
     let folder = crate::doc_path::drawing_folder(host);
-    let scope_dir = if depth > 0 && ctx.opts.path_mode == PathMode::Organized { drawing_dir_str(drawing_archive) } else { "" };
+    let child_dir = if depth > 0 { drawing_dir_str(drawing_archive) } else { "" };
     let mut rewrites = HashMap::new();
     for stored in paths {
         if rewrites.contains_key(stored) {
@@ -826,30 +881,50 @@ fn resolve_link_paths(
         }
         match resolve_data_link(stored, host, folder.as_deref(), ctx.chosen_links) {
             LinkLookup::Found(found) => {
-                let archive_path = package_disk_dep(ctx, DepKind::DataLink, stored, &found, host, scope_dir)?;
+                let scope_dir = if depth > 0 {
+                    match ctx.opts.path_mode {
+                        PathMode::Organized => child_dir,
+                        PathMode::Keep => {
+                            let kept = keep_relative_path(stored, Some(&found), host, &ctx.root_folder);
+                            let inside_child = child_dir.is_empty()
+                                || kept.as_deref().is_some_and(|rel| rel.strip_prefix(child_dir).is_some_and(|rest| rest.starts_with('/')));
+                            if inside_child { "" } else { child_dir }
+                        }
+                        PathMode::Flat => "",
+                    }
+                } else {
+                    ""
+                };
+                let archive_path = package_disk_dep(ctx, drawing_archive, DepKind::DataLink, stored, &found, host, scope_dir)?;
                 rewrites.insert(stored.clone(), relative_archive_path(drawing_archive, &archive_path));
             }
             LinkLookup::Refused(reason) => {
-                ctx.record_dep(DepEntry {
-                    kind: DepKind::DataLink,
-                    stored_path: stored.clone(),
-                    resolved_path: None,
-                    archive_path: None,
-                    status: DepStatus::Refused,
-                    bytes: None,
-                    detail: Some(reason),
-                });
+                ctx.record_dep(
+                    drawing_archive,
+                    DepEntry {
+                        kind: DepKind::DataLink,
+                        stored_path: stored.clone(),
+                        resolved_path: None,
+                        archive_path: None,
+                        status: DepStatus::Refused,
+                        bytes: None,
+                        detail: Some(reason),
+                    },
+                );
             }
             LinkLookup::Missing(reason) => {
-                ctx.record_dep(DepEntry {
-                    kind: DepKind::DataLink,
-                    stored_path: stored.clone(),
-                    resolved_path: None,
-                    archive_path: None,
-                    status: DepStatus::Missing,
-                    bytes: None,
-                    detail: Some(reason),
-                });
+                ctx.record_dep(
+                    drawing_archive,
+                    DepEntry {
+                        kind: DepKind::DataLink,
+                        stored_path: stored.clone(),
+                        resolved_path: None,
+                        archive_path: None,
+                        status: DepStatus::Missing,
+                        bytes: None,
+                        detail: Some(reason),
+                    },
+                );
             }
         }
     }
@@ -868,17 +943,29 @@ fn store_needs_link_rewrite(store: &cadcraft_doc::EntityStore, rewrites: &HashMa
 fn apply_link_rewrites_in_store(
     store: &mut cadcraft_doc::EntityStore,
     rewrites: &HashMap<String, String>,
+    skip: Option<&HashSet<Handle>>,
     mut handled: Option<&mut HashSet<Handle>>,
 ) {
-    let targets: Vec<Handle> = store
-        .iter()
-        .filter(|e| matches!(&e.kind, EntityKind::Table(t) if t.data_link.as_ref().is_some_and(|dl| rewrites.get(&dl.path).is_some_and(|next| *next != dl.path))))
-        .map(|e| e.handle)
-        .collect();
-    for h in targets {
-        if let Some(ref mut set) = handled {
-            set.insert(h);
+    let mut to_mark = Vec::new();
+    let mut targets = Vec::new();
+    for e in store.iter() {
+        if skip.is_some_and(|s| s.contains(&e.handle)) {
+            continue;
         }
+        if let EntityKind::Table(t) = &e.kind
+            && let Some(dl) = &t.data_link
+            && let Some(next) = rewrites.get(&dl.path)
+        {
+            to_mark.push(e.handle);
+            if *next != dl.path {
+                targets.push(e.handle);
+            }
+        }
+    }
+    if let Some(ref mut set) = handled {
+        set.extend(to_mark);
+    }
+    for h in targets {
         store.modify(h, |e| {
             if let EntityKind::Table(t) = &mut e.kind
                 && let Some(dl) = &mut t.data_link
@@ -890,7 +977,15 @@ fn apply_link_rewrites_in_store(
     }
 }
 
-fn package_disk_dep(ctx: &mut CollectCtx<'_>, kind: DepKind, stored: &str, found: &Path, host: Option<&Path>, scope_dir: &str) -> Result<String> {
+fn package_disk_dep(
+    ctx: &mut CollectCtx<'_>,
+    drawing_archive: &str,
+    kind: DepKind,
+    stored: &str,
+    found: &Path,
+    host: Option<&Path>,
+    scope_dir: &str,
+) -> Result<String> {
     let key = normalized_key(found);
     if let Some(existing) = ctx.by_canonical.get(&(key, scope_dir.to_string())).cloned() {
         return Ok(existing);
@@ -899,15 +994,18 @@ fn package_disk_dep(ctx: &mut CollectCtx<'_>, kind: DepKind, stored: &str, found
     let byte_len = bytes.len();
     let archive_path = ctx.allocate_archive_path(kind, stored, Some(found), host, scope_dir)?;
     ctx.push_packaged_bytes(archive_path.clone(), bytes)?;
-    ctx.record_dep(DepEntry {
-        kind,
-        stored_path: stored.to_string(),
-        resolved_path: Some(found.to_string_lossy().into_owned()),
-        archive_path: Some(archive_path.clone()),
-        status: DepStatus::Found,
-        bytes: Some(byte_len),
-        detail: None,
-    });
+    ctx.record_dep(
+        drawing_archive,
+        DepEntry {
+            kind,
+            stored_path: stored.to_string(),
+            resolved_path: Some(found.to_string_lossy().into_owned()),
+            archive_path: Some(archive_path.clone()),
+            status: DepStatus::Found,
+            bytes: Some(byte_len),
+            detail: None,
+        },
+    );
     Ok(archive_path)
 }
 
@@ -957,7 +1055,7 @@ fn collect_entity_paths(d: &Drawing, skip: &HashSet<Handle>, extract: impl Fn(&E
             }
         }
     }
-    for b in d.blocks.values().filter(|b| b.xref_path.is_none()) {
+    for b in d.blocks.values().filter(|b| is_host_block(b)) {
         for e in b.entities.iter().filter(|e| !skip.contains(&e.handle)) {
             if let Some(p) = extract(&e.kind) {
                 out.push(p);
@@ -998,11 +1096,11 @@ fn find_shx_font(raw: &str, host: Option<&Path>, is_big: bool, add_shx_ext: bool
     let file_name = stored_file_name(&with_ext);
     let mut dirs: Vec<PathBuf> = Vec::new();
     if let Some(parent) = host.and_then(Path::parent).filter(|p| !p.as_os_str().is_empty()) {
-        dirs.push(parent.to_path_buf());
         let fonts_sub = parent.join("Fonts");
         if is_real_dir(&fonts_sub) {
             dirs.push(fonts_sub);
         }
+        dirs.push(parent.to_path_buf());
     }
     dirs.extend(extra_dirs.iter().cloned());
     for entry in cadcraft_fonts::shx::search_path().split(';') {
@@ -1118,7 +1216,14 @@ fn read_file_bytes(cmd: &str, path: &Path) -> Result<Vec<u8>> {
     }
 }
 
-fn write_drawing_bytes(cmd: &str, d: &mut Drawing, archive_name: &str, opts: &SaveAs, hooks: &IoHooks, is_root: bool) -> Result<Vec<u8>> {
+fn write_drawing_bytes(
+    cmd: &str,
+    d: &mut Drawing,
+    archive_name: &str,
+    opts: &SaveAs,
+    hooks: &IoHooks,
+    is_root: bool,
+) -> Result<(Vec<u8>, Vec<String>)> {
     let is_dxf = Format::from_path(archive_name) == Some(Format::Dxf);
     if is_root && opts.binary && !is_dxf {
         return Err(bad(cmd, "binary applies to DXF files only"));
@@ -1127,12 +1232,28 @@ fn write_drawing_bytes(cmd: &str, d: &mut Drawing, archive_name: &str, opts: &Sa
     if eff.portable_fonts {
         d.portable_fonts = true;
     }
+    let version = eff.version.unwrap_or_else(|| super::super::file::own_version(d, archive_name));
+    let lost = super::super::file::lost_writing(d, archive_name, version);
+    let mut notes = Vec::new();
+    if let Some(msg) = super::super::file::lost_message(archive_name, version, &lost) {
+        notes.push(format!("{archive_name}: {msg}"));
+    }
+    if super::super::file::drops_unknown(archive_name) {
+        for note in super::super::file::dwg_notes(d) {
+            notes.push(format!("{archive_name}: {note}"));
+        }
+    }
     if eff.version.is_none() && !eff.binary {
-        super::super::file::write_noted(hooks, d, archive_name).map(|(bytes, _)| bytes).map_err(|e| bad(cmd, e))
+        let (bytes, writer_notes) = super::super::file::write_noted(hooks, d, archive_name).map_err(|e| bad(cmd, e))?;
+        for note in writer_notes {
+            notes.push(format!("{archive_name}: {note}"));
+        }
+        Ok((bytes, notes))
     } else {
         let w =
             super::super::file::write_as().ok_or_else(|| bad(cmd, "saving at a chosen version or as binary DXF is not available in this build"))?;
-        w(d, archive_name, &eff).map_err(|e| bad(cmd, e))
+        let bytes = w(d, archive_name, &eff).map_err(|e| bad(cmd, e))?;
+        Ok((bytes, notes))
     }
 }
 

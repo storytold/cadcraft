@@ -498,13 +498,16 @@ fn duplicate_plot_styles_and_scoped_data_links_record_distinct_manifest_entries(
     super::refedit_xref::hooks();
     let dir = temp_folder("manifest-distinct-archive-paths");
 
-    // 1. Shared CSV data link referenced both from root and XREF in organized mode (same canonical
-    // file packaged under distinct archive paths).
-    std::fs::write(dir.join("bom.csv"), b"Mark,Qty\nA,1\n").unwrap();
+    // 1. Shared CSV data link referenced both from root (`sub/bom.csv`) and XREF (`bom.csv`)
+    // in organized mode (same canonical file packaged under distinct archive paths).
+    std::fs::create_dir_all(dir.join("sub")).unwrap();
+    std::fs::write(dir.join("sub/bom.csv"), b"Mark,Qty\nA,1\n").unwrap();
 
-    // 2. XREF with same-named custom plot style `custom.ctb` whose styles differ from host's `custom.ctb`.
+    // 2. XREF with same-named custom plot style `custom.ctb` whose styles differ from host's `custom.ctb`,
+    // plus identical missing image path in both root and child to verify unresolved rows stay distinct per drawing.
     let mut part = Drawing::new_imperial();
-    add_linked_table(&mut part, "../bom.csv");
+    add_linked_table(&mut part, "bom.csv");
+    add_image_entity(&mut part, "missing_logo", "missing_logo.png");
     let mut part_ctb = PlotStyleTable::builtin(cadcraft_doc::MONOCHROME_CTB).unwrap();
     part_ctb.name = "custom.ctb".into();
     part.plot_style_tables.push(part_ctb);
@@ -515,7 +518,8 @@ fn duplicate_plot_styles_and_scoped_data_links_record_distinct_manifest_entries(
 
     let mut host = Drawing::new_imperial();
     add_xref_block(&mut host, "part", "sub/part.dxf", false);
-    add_linked_table(&mut host, "bom.csv");
+    add_linked_table(&mut host, "sub/bom.csv");
+    add_image_entity(&mut host, "missing_logo", "missing_logo.png");
     let mut host_ctb = PlotStyleTable::builtin(DEFAULT_CTB).unwrap();
     host_ctb.name = "custom.ctb".into();
     host.plot_style_tables.push(host_ctb);
@@ -535,12 +539,17 @@ fn duplicate_plot_styles_and_scoped_data_links_record_distinct_manifest_entries(
     assert_eq!(ctb_entries.len(), 2, "both plot styles must appear in manifest: {res}");
     let link_entries: Vec<_> = files.iter().filter(|f| f["kind"] == "dataLink").collect();
     assert_eq!(link_entries.len(), 2, "both scoped data links must appear in manifest: {res}");
+    assert!(link_entries.iter().all(|f| f["status"] == "found"), "both CSV links must be found: {link_entries:?}");
+    let missing_imgs: Vec<_> = files.iter().filter(|f| f["kind"] == "image" && f["status"] == "missing").collect();
+    assert_eq!(missing_imgs.len(), 2, "identical unresolved paths from different drawings stay distinct: {missing_imgs:?}");
 
     let zip_bytes = std::fs::read(&zip_path).unwrap();
     let mut arch = open_zip(&zip_bytes);
     let names = zip_names(&arch);
     assert!(names.contains(&"PlotStyles/custom.ctb.json".into()));
-    assert!(names.contains(&"PlotStyles/custom.ctb_2.json".into()));
+    assert!(names.contains(&"PlotStyles/custom_2.ctb.json".into()));
+    assert!(names.contains(&"DataLinks/bom.csv".into()));
+    assert!(names.contains(&"Xrefs/DataLinks/bom.csv".into()));
 
     let pkg_part = cadcraft_io::read(&zip_read(&mut arch, "Xrefs/part.dxf"), "part.dxf").unwrap();
     let part_ctb = &pkg_part.layouts.iter().next().unwrap().page.plot_style_table;
@@ -548,6 +557,6 @@ fn duplicate_plot_styles_and_scoped_data_links_record_distinct_manifest_entries(
 
     let pkg_host = cadcraft_io::read(&zip_read(&mut arch, "host.dxf"), "host.dxf").unwrap();
     let host_ctb = &pkg_host.layouts.iter().next().unwrap().page.plot_style_table;
-    assert_eq!(host_ctb, "custom.ctb_2", "colliding host drawing must reference the renamed table");
-    assert!(pkg_host.plot_style_tables.iter().any(|t| t.name == "custom.ctb_2"));
+    assert_eq!(host_ctb, "custom_2.ctb", "colliding host drawing must reference the renamed table");
+    assert!(pkg_host.plot_style_tables.iter().any(|t| t.name == "custom_2.ctb"));
 }
