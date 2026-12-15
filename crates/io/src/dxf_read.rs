@@ -28,7 +28,7 @@ mod text;
 
 use document::{
     HandlePolicy, append, apply_sortents, check_sections, count_skipped, drop_followed_attrib_layers, dropped_paper_views, out_of_memory,
-    outside_sections, parse_entities, place_blocks, place_entities, read_blocks, read_objects, remap_blank_inserts, setup_layouts,
+    parse_entities, place_blocks, place_entities, read_blocks, read_objects, remap_blank_inserts, setup_layouts,
 };
 #[cfg(test)]
 use entities::acad_table;
