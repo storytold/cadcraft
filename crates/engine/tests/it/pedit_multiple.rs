@@ -236,6 +236,28 @@ fn join_with_a_fuzz_meets_two_lines_at_their_corner() {
 }
 
 #[test]
+fn undo_in_the_command_takes_back_a_corner_move() {
+    let before = [[0.0, 0.0, 10.2, 0.0], [10.0, 0.3, 10.0, 5.0]];
+    let mut s = Session::new();
+    lines(&mut s, &before);
+    for t in ["PE", "M", "ALL", "", "Y", "J", "0.5"] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(polylines(&s), vec![(3, false, 0.0)], "joined at the corner");
+    s.cmdline("U").unwrap();
+    s.cmdline("").unwrap();
+    let d = s.doc().unwrap();
+    let ends: Vec<_> = d
+        .model
+        .iter()
+        .filter_map(|e| {
+            if let EntityKind::LwPolyline(p) = &e.kind { Some(p.vertices.iter().flat_map(|v| [v.p.x, v.p.y]).collect::<Vec<_>>()) } else { None }
+        })
+        .collect();
+    assert_eq!(ends, before, "the two segments as they were before the join");
+}
+
+#[test]
 fn join_with_a_fuzz_closes_three_lines_into_a_triangle_at_their_corners() {
     // #3784: three lines along the sides of the triangle P Q R, each end short of or past its
     // corner by 0.2 to 0.3, join with a fuzz of 0.5 into the closed triangle P Q R.

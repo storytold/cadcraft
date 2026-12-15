@@ -232,14 +232,19 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
 /// so every corner at least asin(1/10), about 5.7 degrees, away from parallel meets at its
 /// crossing unless a line is too short to reach it without turning round; lines nearer parallel
 /// meet there only when the crossing is within reach.
+///
+/// A safety bound chosen here, not AutoCAD's: its help states no limit.
 const CORNER_REACH: f64 = 10.0;
 
-/// Two lines in a row whose ends a fuzz distance bridged (#3784) meet where they cross, as the
-/// default join type in AutoCAD's help extends or trims them, so each keeps its direction and its
-/// far end. Only when their ends are within `fuzz` of each other, neither moves further than
-/// [`CORNER_REACH`] times `fuzz` and neither line turns round; any other gap (an arc, parallel or
-/// nearly parallel lines, a line too short) stays as before, the polyline running on to the next
-/// segment's start.
+/// Two lines in a row whose ends a fuzz distance bridged (#3784) meet where they cross, so each
+/// keeps its direction and its far end. Autodesk's help describes the Extend join type as joining
+/// "by extending or trimming the segments to the nearest endpoints" (PEDIT, 2D polyline, Jointype:
+/// <https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-LT/files/GUID-648BDC21-E835-478F-A318-9D201479998D.htm>);
+/// it doesn't say which join type is the default, nor where the corner lands. Meeting at the
+/// crossing is what #3784 asks for (a fillet of radius 0). Only when their ends are within `fuzz`
+/// of each other, neither moves further than [`CORNER_REACH`] times `fuzz` and neither line turns
+/// round; any other gap (an arc, parallel or nearly parallel lines, a line too short) stays as
+/// before, the polyline running on to the next segment's start.
 fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
     let n = chain.segs.len();
     let pairs = if chain.closed { n } else { n.saturating_sub(1) };
