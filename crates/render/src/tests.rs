@@ -4440,3 +4440,9 @@ fn mtext_unknown_escape_preserves_literal_and_transcodes_following_text() {
     let transcoded = crate::transcode_mtext(r"\?tiªu chuÈn", Some(".VnTime"));
     assert_eq!(transcoded, r"\?tiêu chuẩn");
 }
+
+#[test]
+fn mtext_trailing_backslash_does_not_append_space() {
+    let transcoded = crate::transcode_mtext(r"tiªu\", Some(".VnTime"));
+    assert_eq!(transcoded, r"tiêu\");
+}

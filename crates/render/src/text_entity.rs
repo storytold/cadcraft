@@ -244,7 +244,12 @@ pub fn transcode_mtext<'a>(contents: &'a str, hint: Option<&str>) -> std::borrow
         let c = chars[i];
         match c {
             '\\' => {
-                let code = chars.get(i + 1).copied().unwrap_or(' ');
+                let Some(code) = chars.get(i + 1).copied() else {
+                    flush_text(&mut text_run, &mut out, current_hint.as_deref(), &mut changed);
+                    out.push('\\');
+                    i += 1;
+                    continue;
+                };
                 match code {
                     // 1. Argument-less 2-character control codes and toggles (no ';' needed)
                     'P' | 'N' | '~' | '\\' | '{' | '}' | 'L' | 'l' | 'O' | 'o' | 'K' | 'k' | 'X' | 'x' => {
