@@ -380,3 +380,64 @@ fn an_updated_baseline_that_is_a_symlink_is_still_a_symlink() {
     let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report2"), "--baseline", &s.path("base.json")]);
     assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
 }
+
+/// Links that go round (`a -> b -> a`) name no file: the update says so, and the link is not
+/// replaced by a regular file, as it was when the hops ran out.
+#[cfg(unix)]
+#[test]
+fn a_baseline_that_is_a_loop_of_links_is_refused_and_left_a_link() {
+    let s = Scratch::new("loop");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::os::unix::fs::symlink(s.path("b"), s.path("a")).expect("symlink");
+    std::os::unix::fs::symlink(s.path("a"), s.path("b")).expect("symlink");
+    let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report"), "--baseline", &s.path("a"), "--update-baseline"]);
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("loop of links"), "{}", r.stderr);
+    assert!(std::fs::symlink_metadata(s.path("a")).expect("meta").file_type().is_symlink(), "the link was replaced");
+}
+
+/// The same loop in front of the report folder is refused before anything is written.
+#[cfg(unix)]
+#[test]
+fn a_report_folder_that_is_a_loop_of_links_is_refused() {
+    let s = Scratch::new("loop_out");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::os::unix::fs::symlink(s.path("b"), s.path("a")).expect("symlink");
+    std::os::unix::fs::symlink(s.path("a"), s.path("b")).expect("symlink");
+    let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("a/report"), "--baseline", &s.path("base.json"), "--update-baseline"]);
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("loop of links"), "{}", r.stderr);
+    assert!(!exists(&s.path("base.json")));
+}
+
+/// `missing/../base.json` is not found by the next run, so it is not written either: the folder
+/// the name is in must exist as written. A new file name in a folder that exists still works.
+#[cfg(unix)]
+#[test]
+fn a_baseline_in_a_folder_that_is_not_there_as_written_is_not_written() {
+    let s = Scratch::new("missing_parent");
+    s.sample("bracket", "corpus/bracket.dxf");
+    let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report"), "--baseline", &s.path("missing/../base.json"), "--update-baseline"]);
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("can't write the baseline"), "{}", r.stderr);
+    assert!(!exists(&s.path("base.json")), "a baseline was written at the cancelled spelling");
+    assert!(!Path::new(&s.path("missing")).exists());
+    let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report"), "--baseline", &s.path("new.json"), "--update-baseline"]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert!(exists(&s.path("new.json")));
+}
+
+/// The `missing/..` can also be in what a link points at: `s/base.json -> missing/../real.json`
+/// is written where the next run cannot read it, so it is refused too.
+#[cfg(unix)]
+#[test]
+fn a_baseline_link_that_points_through_a_missing_name_is_not_written() {
+    let s = Scratch::new("missing_in_link");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::fs::create_dir_all(s.path("s")).expect("create");
+    std::os::unix::fs::symlink("missing/../real.json", s.path("s/base.json")).expect("symlink");
+    let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report"), "--baseline", &s.path("s/base.json"), "--update-baseline"]);
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("`..` after a name that is not there"), "{}", r.stderr);
+    assert!(!exists(&s.path("s/real.json")), "the baseline was written at the cancelled spelling");
+}

@@ -29,6 +29,8 @@ pub(crate) enum RoundtripError {
     BaselineInReport { baseline: std::path::PathBuf, out: std::path::PathBuf },
     #[error("roundtrip: the folder was not read completely, so it is neither checked against nor written as a baseline:\n{}", .0.join("\n"))]
     BaselineIncomplete(Vec<String>),
+    #[error("roundtrip: {} {why}", .path.display())]
+    Unresolved { path: std::path::PathBuf, why: &'static str },
     #[error("roundtrip: the baseline would be {len} bytes, more than the {} a run reads; {} is left as it was", cadcraft_io::roundtrip::baseline::MAX_BYTES, .path.display())]
     BaselineTooBig { path: std::path::PathBuf, len: usize },
 }
@@ -38,18 +40,25 @@ pub(crate) enum RoundtripError {
 /// `..` after it goes to the parent of what the link points to, as the kernel does; a name that is
 /// not there yet is kept as written, and a `..` after it only cancels it, as `create_dir_all` does.
 /// A link that points nowhere is followed by hand, to where it points. `acc` is a real path
-/// whenever it exists, so `pop` is always the parent the file system finds.
-fn resolved(p: &std::path::Path) -> std::path::PathBuf {
+/// whenever it exists, so `pop` is always the parent the file system finds. `None` when the links
+/// go round in a loop (the budget of hops runs out): such a path names no file, and there is no
+/// folder it could be taken for. With `strict`, a `..` that would cancel a name that is not there
+/// is refused as well: the path is written to by that name and read back by it, and the file
+/// system does not find `missing/..`; the report folder is not strict, it is created.
+fn resolved(p: &std::path::Path, strict: bool) -> Result<std::path::PathBuf, &'static str> {
     let mut hops_left = LINK_HOPS;
-    resolved_through(p, &mut hops_left)
+    resolved_through(p, &mut hops_left, strict)
 }
+
+const LOOP: &str = "goes round in a loop of links, so it names no file";
+const MISSING_DOT_DOT: &str = "has a `..` after a name that is not there, which the file system does not find";
 
 /// Links followed by hand (the ones whose target is not there) in all, before giving up on a loop;
 /// the kernel allows 40 in one lookup too. One budget is shared by the whole resolution, so a link
 /// that meets itself twice cannot multiply the work.
 const LINK_HOPS: u32 = 40;
 
-fn resolved_through(p: &std::path::Path, hops_left: &mut u32) -> std::path::PathBuf {
+fn resolved_through(p: &std::path::Path, hops_left: &mut u32, strict: bool) -> Result<std::path::PathBuf, &'static str> {
     use std::path::Component;
     // `absolute` is the system's own reading of the text (Windows cuts `..` and trailing dots out
     // of it, which is what the file system will do to the path it creates); on Unix it keeps `..`.
@@ -59,6 +68,9 @@ fn resolved_through(p: &std::path::Path, hops_left: &mut u32) -> std::path::Path
         match part {
             Component::CurDir => {}
             Component::ParentDir => {
+                if strict && acc.symlink_metadata().is_err() {
+                    return Err(MISSING_DOT_DOT);
+                }
                 acc.pop();
             }
             // The drive alone (`C:`) would mean the current folder of that drive; the root is
@@ -69,17 +81,18 @@ fn resolved_through(p: &std::path::Path, hops_left: &mut u32) -> std::path::Path
                 if acc.symlink_metadata().is_ok() {
                     if let Ok(real) = acc.canonicalize() {
                         acc = real;
-                    } else if *hops_left > 0
-                        && let Ok(target) = acc.read_link()
-                    {
+                    } else if let Ok(target) = acc.read_link() {
+                        if *hops_left == 0 {
+                            return Err(LOOP);
+                        }
                         *hops_left -= 1;
-                        acc = resolved_through(&acc.parent().map_or(target.clone(), |dir| dir.join(&target)), hops_left);
+                        acc = resolved_through(&acc.parent().map_or(target.clone(), |dir| dir.join(&target)), hops_left, strict)?;
                     }
                 }
             }
         }
     }
-    acc
+    Ok(acc)
 }
 
 /// Whether `path` is `dir` or in it; names differing only in case are the same on Windows and macOS.
@@ -130,7 +143,12 @@ pub(crate) fn roundtrip(a: &RoundtripArgs, io: &mut Streams) -> Result {
     }
     if let Some(b) = &a.baseline {
         // The report folder is rewritten before the baseline is read or written.
-        if inside(&resolved(b), &resolved(&out)) {
+        let unresolved = |path: &std::path::PathBuf| {
+            let path = path.clone();
+            move |why| RoundtripError::Unresolved { path, why }
+        };
+        let (rb, ro) = (resolved(b, false).map_err(unresolved(b))?, resolved(&out, false).map_err(unresolved(&out))?);
+        if inside(&rb, &ro) {
             return Err(RoundtripError::BaselineInReport { baseline: b.clone(), out }.into());
         }
     }
@@ -194,8 +212,16 @@ fn baseline_step(
         }
         // Replaced whole (a failed write leaves the old file), at the file a link resolves to, so a
         // baseline that is a symlink stays one; `resolved` is also what the containment check saw.
-        cadcraft_io::roundtrip::corpus::replace_file(&resolved(path), text.as_bytes())
-            .map_err(|source| RoundtripError::BaselineWrite { path: path.clone(), source })?;
+        // The folder the name is written in must exist as written: `resolved` cancels a missing name
+        // before a `..` (right for `--out`, which is created), but the baseline is read back by the
+        // name as given, and there `missing/../base.json` is not found.
+        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        let write_err = |source| RoundtripError::BaselineWrite { path: path.clone(), source };
+        if !std::fs::metadata(parent).map_err(write_err)?.is_dir() {
+            return Err(write_err(std::io::Error::new(std::io::ErrorKind::NotADirectory, format!("{} is not a folder", parent.display()))));
+        }
+        let target = resolved(path, true).map_err(|why| RoundtripError::Unresolved { path: path.clone(), why })?;
+        cadcraft_io::roundtrip::corpus::replace_file(&target, text.as_bytes()).map_err(write_err)?;
         io.outln(format_args!("baseline: wrote {}", path.display()));
         return Ok(());
     }
@@ -234,8 +260,8 @@ mod tests {
     fn a_root_is_resolved_like_the_names_under_it() {
         let cwd = std::env::current_dir().expect("current folder");
         let root = cwd.ancestors().last().expect("root").to_path_buf();
-        assert_eq!(resolved(&root), root.canonicalize().expect("canonicalize"));
-        assert!(resolved(&cwd).starts_with(resolved(&root)));
+        assert_eq!(resolved(&root, false).expect("resolved"), root.canonicalize().expect("canonicalize"));
+        assert!(resolved(&cwd, false).expect("resolved").starts_with(resolved(&root, false).expect("resolved")));
     }
 
     /// A folder to build on, empty, its own for each use.
@@ -298,7 +324,7 @@ mod tests {
             dir_link(&s.join("elsewhere/sub"), &s.join("real/m2"));
             dir_link(&s.join("real"), &s.join("l1"));
             let p = s.join(spelling);
-            let before = resolved(&p);
+            let before = resolved(&p, false).expect("resolved");
             std::fs::create_dir_all(&p).unwrap_or_else(|e| panic!("{spelling}: {e}"));
             let after = p.canonicalize().expect("canonicalize");
             assert_eq!(before, after, "{spelling}");
