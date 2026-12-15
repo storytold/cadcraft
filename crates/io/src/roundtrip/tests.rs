@@ -893,3 +893,31 @@ fn a_run_that_did_not_get_so_far_is_not_judged_by_what_it_did_not_reach() {
     assert_eq!(reg, ["a.dxf: CADCraft panicked (comparing what was read with the file: CRASH (panic): x)"]);
     assert!(imp.is_empty(), "{imp:?}");
 }
+
+/// A route that starts to work is an improvement, and the types the writer cannot write are still
+/// compared with what the baseline lists.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_route_that_starts_to_work_still_has_its_unwritten_types_compared() {
+    use baseline::Baseline;
+    let mut r = baseline_report();
+    r.files[0].routes[1].reopen_error = Some("the saved file is damaged".into());
+    let base = Baseline::from_report(&r);
+    let mut better = r.clone();
+    better.files[0].routes[1].reopen_error = None;
+    let (reg, imp) = verdict(&base, &better);
+    assert!(reg.is_empty(), "{reg:?}");
+    assert_eq!(imp, ["a.dxf (dxf → dwg): now saves and reopens"]);
+    *better.files[0].routes[1].not_written.get_mut("ACME_WIDGET").unwrap() += 1;
+    let before = r.files[0].routes[1].not_written["ACME_WIDGET"];
+    let (reg, imp) = verdict(&base, &better);
+    assert_eq!(reg, [format!("a.dxf (dxf → dwg): not written: ACME_WIDGET {before} → {}", before + 1)]);
+    assert_eq!(imp, ["a.dxf (dxf → dwg): now saves and reopens"]);
+}
+
+/// A baseline over the size a run reads is not written.
+#[test]
+fn a_baseline_over_the_size_a_run_reads_does_not_fit() {
+    assert!(baseline::fits(&"x".repeat(baseline::MAX_BYTES as usize)));
+    assert!(!baseline::fits(&"x".repeat(baseline::MAX_BYTES as usize + 1)));
+}

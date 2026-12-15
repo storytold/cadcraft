@@ -173,3 +173,45 @@ fn a_baseline_inside_the_report_folder_is_refused_before_anything_is_written() {
         assert_eq!(r.code, 1, "{}", r.stdout);
     }
 }
+
+/// `..` after a link is read the way the file system reads it, which is not the text of the path:
+/// `link/../report` is a folder next to `real/sub`, not next to `link`. Windows cuts `..` out of
+/// the text before the file system sees it, so this case is Unix only.
+#[cfg(unix)]
+#[test]
+fn a_baseline_reached_through_a_link_and_dot_dot_is_still_inside_the_report_folder() {
+    let s = Scratch::new("link");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::fs::create_dir_all(s.path("real/sub")).expect("create");
+    std::os::unix::fs::symlink(s.path("real/sub"), s.path("link")).expect("link");
+    let dir = s.path("corpus");
+    let (out, base) = (s.path("real/report"), s.path("link/../report/report.json"));
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base, "--update-baseline"]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
+    assert!(!exists(&s.path("real/report/report.json")), "the report was written before the refusal");
+    // A baseline next to the link, outside the report folder, is fine.
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &s.path("link/../base.json"), "--update-baseline"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(exists(&s.path("real/base.json")));
+}
+
+/// A junction (a link that needs no privilege on Windows) in front of the report folder is
+/// resolved too.
+#[cfg(windows)]
+#[test]
+fn a_baseline_reached_through_a_junction_is_still_inside_the_report_folder() {
+    let s = Scratch::new("junction");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::fs::create_dir_all(s.path("real")).expect("create");
+    let made = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J", &s.path("link").replace('/', "\\"), &s.path("real").replace('/', "\\")])
+        .output()
+        .expect("run mklink");
+    assert!(made.status.success(), "{}{}", String::from_utf8_lossy(&made.stdout), String::from_utf8_lossy(&made.stderr));
+    let dir = s.path("corpus");
+    let (out, base) = (s.path("real/report"), s.path("link/report/report.json"));
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base, "--update-baseline"]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
+}

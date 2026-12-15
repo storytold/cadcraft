@@ -83,6 +83,11 @@ pub struct Verdict {
 /// process that ran them died, that its worker stopped).
 const PANIC_MARKS: [&str; 3] = ["CRASH (panic)", "failed on this file", "DWG worker stopped"];
 
+/// Whether a baseline's text is one a run reads back (not over [`MAX_BYTES`]).
+pub fn fits(text: &str) -> bool {
+    text.len() as u64 <= MAX_BYTES
+}
+
 fn is_crash(e: &Option<String>) -> bool {
     e.as_deref().is_some_and(|e| PANIC_MARKS.iter().any(|m| e.contains(m)))
 }
@@ -217,6 +222,9 @@ fn check_route(scope: &str, base: &RouteBaseline, r: &RouteReport, v: &mut Verdi
         }
         (false, true) => {
             v.improvements.push(format!("{scope}: now saves and reopens"));
+            // The counts of a route that did not work are not held to anything, but a type the
+            // writer cannot write is not an improvement: the baseline lists it, or it is new.
+            not_written(scope, base, r, v);
             return;
         }
         (false, false) => {
