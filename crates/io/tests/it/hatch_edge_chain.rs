@@ -543,3 +543,47 @@ fn collapsed_sub_tolerance_segment_does_not_seed_self_loop_core() {
         assert!((40.0..=60.0).contains(&v.p.x) && (15.0..=35.0).contains(&v.p.y), "unexpected spur vertex: {:?}", v.p);
     }
 }
+
+#[test]
+fn collapsed_corner_bridges_on_surviving_core_are_kept() {
+    let a0 = [0.0, 0.0];
+    let b0 = [100.0, 0.0];
+    let c0 = [0.0, 100.0];
+    let a1 = [0.0, -0.00018];
+    let b1 = [100.00018, 0.0];
+    let c1 = [0.0, 100.00018];
+    let ma = [0.0, -0.00009];
+    let mb = [100.00009, 0.0];
+    let mc = [0.0, 100.00009];
+
+    // Case A: 9-edge shuffled triangle where 6 collapsed corner bridges connect the 3 long edges
+    // across transitive tolerance gaps (`|a1 - a0| = 1.8e-4 > tol = 1e-4`).
+    let tri_9 = vec![line(a0, b0), line(c1, a1), line(b1, c0), line(b0, mb), line(mb, b1), line(c0, mc), line(mc, c1), line(a1, ma), line(ma, a0)];
+    let loops = read_loops(&[tri_9]);
+    assert_eq!(loops.len(), 1);
+    assert!(loops[0].vertices.len() >= 9);
+    assert!(filled(&loops, Vec2::new(25.0, 25.0)));
+    assert!(!filled(&loops, Vec2::new(60.0, 60.0)));
+
+    // Case B: same triangle with an attached T-junction spur and a collapsed micro-edge at the
+    // spur tip; both the spur and its tip micro-edge are peeled, while the 6 corner bridges stay.
+    let tri_with_spur = vec![
+        line(a0, [50.0, 0.0]),
+        line([50.0, 0.0], [50.0, -30.0]),
+        line([50.0, -30.0], [50.0, -30.00005]),
+        line([50.0, 0.0], b0),
+        line(c1, a1),
+        line(b1, c0),
+        line(b0, mb),
+        line(mb, b1),
+        line(c0, mc),
+        line(mc, c1),
+        line(a1, ma),
+        line(ma, a0),
+    ];
+    let loops_spur = read_loops(&[tri_with_spur]);
+    assert_eq!(loops_spur.len(), 1);
+    assert!(filled(&loops_spur, Vec2::new(25.0, 25.0)));
+    assert!(!filled(&loops_spur, Vec2::new(60.0, 60.0)));
+    assert!(loops_spur[0].vertices.iter().all(|v| v.p.y >= -0.01));
+}

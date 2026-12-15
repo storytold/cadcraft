@@ -235,6 +235,7 @@ fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], che
     let mut deg = vec![0usize; n_verts];
     let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n_verts];
     let mut in_core: Vec<bool> = vec![false; edges.len()];
+    let mut collapsed: Vec<(usize, usize)> = Vec::new();
     for (i, pair) in edge_verts.iter().enumerate() {
         if let Some((u, v)) = *pair {
             if u == v {
@@ -246,6 +247,8 @@ fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], che
                 if spans_beyond_tol {
                     deg[u] += 2;
                     in_core[i] = true;
+                } else {
+                    collapsed.push((i, u));
                 }
             } else {
                 deg[u] += 1;
@@ -277,6 +280,15 @@ fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], che
 
     if !in_core.iter().any(|&c| c) {
         return None;
+    }
+
+    // Why: collapsed sub-tolerance edges must not seed the 2-core (or an open outline becomes a
+    // synthetic cycle), but once a real 2-core survives, any collapsed edge at a surviving core
+    // vertex may bridge a transitive tolerance gap between incident core edges and must stay.
+    for (i, u) in collapsed {
+        if deg[u] >= 2 {
+            in_core[i] = true;
+        }
     }
 
     let mut comp_uf: Vec<usize> = (0..n_verts).collect();
