@@ -237,6 +237,47 @@ fn a_baseline_reached_through_a_junction_is_still_inside_the_report_folder() {
     assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
 }
 
+/// A link met after the first cancelled name is followed too: in `missing/../l1/m2/../l2/report`
+/// `l1` points to `real` and `real/m2` to a folder elsewhere, so `m2/..` is that folder's parent
+/// and the report goes there, where the baseline is.
+#[cfg(unix)]
+#[test]
+fn a_link_met_after_two_cancelled_names_is_still_resolved() {
+    let s = Scratch::new("two_cancels");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::fs::create_dir_all(s.path("real")).expect("create");
+    std::fs::create_dir_all(s.path("elsewhere/sub")).expect("create");
+    std::fs::create_dir_all(s.path("elsewhere/l2/report")).expect("create");
+    std::os::unix::fs::symlink(s.path("real"), s.path("l1")).expect("link");
+    std::os::unix::fs::symlink(s.path("elsewhere/sub"), s.path("real/m2")).expect("link");
+    let baseline = s.path("elsewhere/l2/report/report.json");
+    std::fs::write(&baseline, "keep").expect("write");
+    let dir = s.path("corpus");
+    let out = s.path("missing/../l1/m2/../l2/report");
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &baseline]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
+    assert_eq!(std::fs::read_to_string(&baseline).expect("read"), "keep", "the baseline was overwritten");
+    assert!(!Path::new(&s.path("missing")).exists(), "a folder was created before the refusal");
+    assert!(!exists(&s.path("elsewhere/l2/report/report.md")), "a report was written before the refusal");
+}
+
+/// A link that points nowhere (yet) is followed to where it points: the report folder is created
+/// there, so a baseline reached through the link is inside it.
+#[cfg(unix)]
+#[test]
+fn a_link_that_points_nowhere_is_followed_to_where_it_points() {
+    let s = Scratch::new("dangling");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::fs::create_dir_all(s.path("real")).expect("create");
+    std::os::unix::fs::symlink(s.path("real/report"), s.path("bl")).expect("link");
+    let dir = s.path("corpus");
+    let r = invoke(&["roundtrip", &dir, "--out", &s.path("real/report"), "--baseline", &s.path("bl/report.json"), "--update-baseline"]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
+    assert!(!Path::new(&s.path("real/report")).exists(), "the report folder was created before the refusal");
+}
+
 /// The same spelling as the Unix test of a link after a cancelled missing name. Windows cuts the
 /// `..` out of the text first, so this is a guard, not a test of the loop in `resolved`.
 #[cfg(windows)]

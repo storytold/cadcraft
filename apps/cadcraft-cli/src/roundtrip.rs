@@ -33,46 +33,53 @@ pub(crate) enum RoundtripError {
     BaselineTooBig { path: std::path::PathBuf, len: usize },
 }
 
-/// `p` made absolute, as the file system reads it: the longest part that exists is resolved first
-/// (links, `..` after a link, case, short names, the `\\?\` prefix), and what is left, which does
-/// not exist yet, is appended, where a `..` only cancels a name that is not there. Once such a
-/// name is cancelled, what follows it is read again (`missing/../link/x` is `x` in what `link`
-/// points to), until the path no longer changes.
+/// `p` made absolute, as the file system reads it. The components are taken one at a time: a name
+/// that exists (links, case, short names, the `\\?\` prefix) is replaced by what it really is, so a
+/// `..` after it goes to the parent of what the link points to, as the kernel does; a name that is
+/// not there yet is kept as written, and a `..` after it only cancels it, as `create_dir_all` does.
+/// A link that points nowhere is followed by hand, to where it points. `acc` is a real path
+/// whenever it exists, so `pop` is always the parent the file system finds.
 fn resolved(p: &std::path::Path) -> std::path::PathBuf {
-    // `absolute` is the system's own reading of the text (Windows cuts `..` and trailing dots out
-    // of it, which is what the file system will do to the path it creates); on Unix it keeps `..`.
-    let mut cur = std::path::absolute(p).unwrap_or_else(|_| std::env::current_dir().map_or_else(|_| p.to_path_buf(), |cwd| cwd.join(p)));
-    // A pass that finds no `..` left gives back what it was given, so this settles; the count is a bound.
-    for _ in 0..cur.components().count() + 2 {
-        let next = resolved_once(&cur);
-        if next == cur {
-            break;
-        }
-        cur = next;
-    }
-    cur
+    let mut hops_left = LINK_HOPS;
+    resolved_through(p, &mut hops_left)
 }
 
-/// One reading of `abs`: its longest existing part resolved, the rest appended.
-fn resolved_once(abs: &std::path::Path) -> std::path::PathBuf {
+/// Links followed by hand (the ones whose target is not there) in all, before giving up on a loop;
+/// the kernel allows 40 in one lookup too. One budget is shared by the whole resolution, so a link
+/// that meets itself twice cannot multiply the work.
+const LINK_HOPS: u32 = 40;
+
+fn resolved_through(p: &std::path::Path, hops_left: &mut u32) -> std::path::PathBuf {
     use std::path::Component;
-    let parts: Vec<Component> = abs.components().collect();
-    for n in (1..=parts.len()).rev() {
-        let head: std::path::PathBuf = parts[..n].iter().collect();
-        if let Ok(real) = head.canonicalize() {
-            return parts[n..].iter().fold(real, |mut acc, part| {
-                match part {
-                    Component::ParentDir => {
-                        acc.pop();
+    // `absolute` is the system's own reading of the text (Windows cuts `..` and trailing dots out
+    // of it, which is what the file system will do to the path it creates); on Unix it keeps `..`.
+    let abs = std::path::absolute(p).unwrap_or_else(|_| std::env::current_dir().map_or_else(|_| p.to_path_buf(), |cwd| cwd.join(p)));
+    let mut acc = std::path::PathBuf::new();
+    for part in abs.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                acc.pop();
+            }
+            // The drive alone (`C:`) would mean the current folder of that drive; the root is
+            // resolved, so it reads the same as the names under it.
+            Component::Prefix(_) => acc.push(part),
+            part => {
+                acc.push(part);
+                if acc.symlink_metadata().is_ok() {
+                    if let Ok(real) = acc.canonicalize() {
+                        acc = real;
+                    } else if *hops_left > 0
+                        && let Ok(target) = acc.read_link()
+                    {
+                        *hops_left -= 1;
+                        acc = resolved_through(&acc.parent().map_or(target.clone(), |dir| dir.join(&target)), hops_left);
                     }
-                    Component::CurDir => {}
-                    part => acc.push(part),
                 }
-                acc
-            });
+            }
         }
     }
-    abs.to_path_buf()
+    acc
 }
 
 /// Whether `path` is `dir` or in it; names differing only in case are the same on Windows and macOS.
@@ -211,5 +218,83 @@ fn baseline_step(
         Ok(())
     } else {
         Err(RoundtripError::Baseline(failed))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolved;
+
+    /// The root of a drive reads as `canonicalize` gives it (`\\?\D:\` on Windows), the same as the names
+    /// under it, so a baseline there is found to be inside a report folder that is the root itself.
+    #[test]
+    fn a_root_is_resolved_like_the_names_under_it() {
+        let cwd = std::env::current_dir().expect("current folder");
+        let root = cwd.ancestors().last().expect("root").to_path_buf();
+        assert_eq!(resolved(&root), root.canonicalize().expect("canonicalize"));
+        assert!(resolved(&cwd).starts_with(resolved(&root)));
+    }
+
+    /// A folder to build on, empty, its own for each use.
+    #[cfg(any(unix, windows))]
+    fn scratch() -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static N: AtomicU32 = AtomicU32::new(0);
+        let d = std::env::temp_dir().join(format!("cadcraft-resolved-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).expect("create");
+        d
+    }
+
+    /// A link to a folder: a symlink, or a junction on Windows (which needs no privilege).
+    #[cfg(any(unix, windows))]
+    fn dir_link(target: &std::path::Path, link: &std::path::Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(target, link).expect("link");
+        #[cfg(windows)]
+        {
+            // `cmd` takes a `/` for a switch, so the paths are spelt with `\`.
+            let spelt = |p: &std::path::Path| p.to_string_lossy().replace('/', "\\");
+            let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J", &spelt(link), &spelt(target)]).output().expect("run mklink");
+            assert!(made.status.success(), "{}{}", String::from_utf8_lossy(&made.stdout), String::from_utf8_lossy(&made.stderr));
+        }
+    }
+
+    /// The file system is the judge: for each spelling, what `resolved` says before the folder is
+    /// made is what `canonicalize` says after `create_dir_all` made it. The layout has a link to a
+    /// folder (`l1`), a link inside it to a folder elsewhere (`real/m2`), and names that are not there.
+    /// Windows takes `..` out of the text first, so there it holds the same answers to the same
+    /// spellings without being the test of the links met after a `..`.
+    #[cfg(any(unix, windows))]
+    #[test]
+    fn what_resolved_says_is_where_create_dir_all_ends_up() {
+        let spellings = [
+            "report",
+            "missing/../report",
+            "l1/report",
+            "missing/../l1/report",
+            "l1/m2/report",
+            "l1/m2/../report",
+            "missing/../l1/m2/../l2/report",
+            "real/m2/../x/y",
+            "l1/../report",
+            "a/b/../../l1/report",
+            "l1/./report",
+            "l1/missing/../m2/x",
+            "l1/m2/missing/../../y/z",
+        ];
+        for spelling in spellings {
+            let s = scratch();
+            std::fs::create_dir_all(s.join("real")).expect("create");
+            std::fs::create_dir_all(s.join("elsewhere/sub")).expect("create");
+            dir_link(&s.join("elsewhere/sub"), &s.join("real/m2"));
+            dir_link(&s.join("real"), &s.join("l1"));
+            let p = s.join(spelling);
+            let before = resolved(&p);
+            std::fs::create_dir_all(&p).unwrap_or_else(|e| panic!("{spelling}: {e}"));
+            let after = p.canonicalize().expect("canonicalize");
+            assert_eq!(before, after, "{spelling}");
+            let _ = std::fs::remove_dir_all(&s);
+        }
     }
 }
