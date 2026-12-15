@@ -78,13 +78,18 @@ const BLOCK_ROLES: [&str; 3] = ["BLOCK_RECORD", "BLOCK", "ENDBLK"];
 ///
 /// Every handle in them ([`cadcraft_doc::foreign::is_handle_group`]) is pointed at this drawing's
 /// counterpart or cleared: an object of any block in `copied`, or of the dictionary of any of
-/// them, at that object's copy; a record (a copied block's, a layer, a style) at the record of the
+/// them, or one of `others` (objects of the source's model space that were copied too, with their
+/// copies' handles), at that object's copy; a record (a copied block's, a layer, a style) at the record of the
 /// same role and name here, by [`role_handle`]'s allow-list: a copied block (under its new name),
 /// or a named block, layer, linetype, text style or dimension style this drawing has. Anything
 /// else is cleared, so nothing keeps a handle of `src`, which would name whatever has that number
 /// here. An object two dictionaries own is copied once, and both name that copy.
-/// Returns how many references were cleared. A block whose record has no dictionary gets none.
-pub(crate) fn adopt_record_xdicts(d: &mut Drawing, src: &Drawing, copied: &[CopiedBlock]) -> usize {
+/// Returns how many references were cleared. A block whose record has no dictionary gets none, and
+/// loses one kept here under its name for a block that is gone ([`forget_record_xdict`]).
+pub(crate) fn adopt_record_xdicts(d: &mut Drawing, src: &Drawing, copied: &[CopiedBlock], others: &BTreeMap<Handle, Handle>) -> usize {
+    for b in copied {
+        forget_record_xdict(d, &b.to);
+    }
     let xdict = |b: &CopiedBlock| src.foreign.records.get(&(BLOCK_ROLES[0].to_string(), b.from.to_ascii_uppercase())).and_then(|x| x.xdict);
     if !copied.iter().any(|b| xdict(b).is_some()) {
         return 0;
@@ -94,52 +99,99 @@ pub(crate) fn adopt_record_xdicts(d: &mut Drawing, src: &Drawing, copied: &[Copi
     let index = src.foreign.object_index();
     let renamed: HashMap<String, String> = copied.iter().map(|b| (b.from.to_ascii_uppercase(), b.to.to_ascii_uppercase())).collect();
     let mut ours: HashMap<ForeignKey, Handle> = d.foreign.targets.iter().map(|(h, k)| (k.clone(), *h)).collect();
+    let names = OwnNames::of(d);
     // Every copied object's new handle, the trees' included, before any tree is copied: a link
     // from one block's dictionary to another copied block's object follows it whichever block
     // comes first. An object two trees share keeps the handle of its first copy here.
-    let mut links: BTreeMap<Handle, Handle> = copied.iter().flat_map(|b| b.objects.iter().map(|(k, v)| (*k, *v))).collect();
-    let mut trees = Vec::new();
+    let mut links: BTreeMap<Handle, Handle> = others.iter().map(|(k, v)| (*k, *v)).collect();
+    links.extend(copied.iter().flat_map(|b| b.objects.iter().map(|(k, v)| (*k, *v))));
+    // Each record's root first, so that a tree that reaches another block's root (an unusual file)
+    // names the copy that block's record gets instead of making one of its own.
+    let mut roots = Vec::new();
     for b in copied {
         let Some(root) = xdict(b).filter(|r| index.contains_key(r)) else { continue };
         let own = (BLOCK_ROLES[0].to_string(), b.to.to_ascii_uppercase());
-        let Some(owner) = role_handle(d, &mut ours, own.clone(), true) else { continue };
+        let Some(owner) = role_handle(d, &names, &mut ours, own.clone(), true) else { continue };
+        // Two records that name one dictionary share its copy.
+        let shared = links.contains_key(&root);
+        let copy = *links.entry(root).or_insert_with(|| d.new_handle());
+        Arc::make_mut(&mut d.foreign).records.entry(own).or_default().xdict = Some(copy);
+        if !shared {
+            roots.push((root, copy, owner));
+        }
+    }
+    let mut trees = Vec::new();
+    for (root, copy, owner) in roots {
         // The root, then what no earlier tree took: an object two dictionaries own (the format
         // allows one owner) is copied once, and the later dictionary's entry follows `links` to it.
-        let mut first = true;
         let mut tree = Foreign::tree_in(&index, root);
-        tree.retain(|h| std::mem::take(&mut first) || !links.contains_key(h));
-        let fresh: Vec<Handle> = (0..tree.len() + 2).map(|_| d.new_handle()).collect();
+        tree.retain(|h| *h == root || !links.contains_key(h));
+        let fresh: Vec<Handle> = std::iter::once(copy).chain((1..tree.len() + 2).map(|_| d.new_handle())).collect();
         for (h, f) in tree.iter().zip(&fresh) {
             links.entry(*h).or_insert(*f);
         }
-        trees.push((own, owner, tree, fresh));
+        trees.push((owner, tree, fresh));
     }
-    let roles = trees
+    // Each linked record once, however many links name it.
+    let roles: BTreeMap<Handle, ForeignKey> = trees
         .iter()
-        .flat_map(|(_, _, tree, _)| tree.iter())
+        .flat_map(|(_, tree, _)| tree.iter())
         .filter_map(|h| index.get(h))
         .flat_map(|o| o.tags.iter())
         .filter(|t| is_handle_group(t.code))
         .filter_map(|t| Handle::parse_hex(t.value.trim()))
         .filter(|h| !links.contains_key(h))
         .filter_map(|h| Some((h, src.foreign.targets.get(&h)?.clone())))
-        .collect::<Vec<_>>();
+        .collect();
     for (h, (kind, name)) in roles {
         let (name, copy) = match renamed.get(&name) {
             Some(to) if BLOCK_ROLES.contains(&kind.as_str()) => (to.clone(), true),
             _ => (name, false),
         };
-        if let Some(here) = role_handle(d, &mut ours, (kind, name), copy) {
+        if let Some(here) = role_handle(d, &names, &mut ours, (kind, name), copy) {
             links.insert(h, here);
         }
     }
     let mut cleared = 0;
-    for (own, owner, tree, fresh) in trees {
-        let foreign = Arc::make_mut(&mut d.foreign);
-        cleared += foreign.adopt_linked_tree(&src.foreign, &index, &tree, &fresh, owner, &links);
-        foreign.records.entry(own).or_default().xdict = fresh.first().copied();
+    for (owner, tree, fresh) in trees {
+        cleared += Arc::make_mut(&mut d.foreign).adopt_linked_tree(&src.foreign, &index, &tree, &fresh, owner, &links);
     }
     cleared
+}
+
+/// Take the extension dictionary from the kept record of block `name`, whose definition is new.
+/// PURGE removes a block and leaves its kept record, so without this a later block of that name
+/// would take over the old block's dictionary.
+pub(crate) fn forget_record_xdict(d: &mut Drawing, name: &str) {
+    let key = (BLOCK_ROLES[0].to_string(), name.to_ascii_uppercase());
+    if d.foreign.records.get(&key).is_some_and(|x| x.xdict.is_some())
+        && let Some(x) = Arc::make_mut(&mut d.foreign).records.get_mut(&key)
+    {
+        x.xdict = None;
+    }
+}
+
+/// The names (upper case) [`role_handle`] looks links up in, gathered once so that each link costs
+/// a lookup and not a walk of the table (CWE-407).
+struct OwnNames {
+    blocks: HashSet<String>,
+    layers: HashSet<String>,
+    linetypes: HashSet<String>,
+    text_styles: HashSet<String>,
+    dim_styles: HashSet<String>,
+}
+
+impl OwnNames {
+    fn of(d: &Drawing) -> Self {
+        let upper = |it: &mut dyn Iterator<Item = &String>| it.map(|n| n.to_ascii_uppercase()).collect::<HashSet<String>>();
+        OwnNames {
+            blocks: upper(&mut d.blocks.keys()),
+            layers: upper(&mut d.layers.iter().map(|l| &l.name)),
+            linetypes: upper(&mut d.linetypes.iter().map(|l| &l.name)),
+            text_styles: upper(&mut d.text_styles.iter().map(|t| &t.name)),
+            dim_styles: upper(&mut d.dim_styles.iter().map(|t| &t.name)),
+        }
+    }
 }
 
 /// The handle this drawing's kept data names the record `role` by (the one it has, else a new
@@ -153,15 +205,14 @@ pub(crate) fn adopt_record_xdicts(d: &mut Drawing, src: &Drawing, copied: &[Copi
 ///
 /// Everything else is not: a key that holds a handle of the source (an attribute), a group, a
 /// layout, the named-object dictionary's entries, and any kind not listed here.
-fn role_handle(d: &mut Drawing, ours: &mut HashMap<ForeignKey, Handle>, role: ForeignKey, copy: bool) -> Option<Handle> {
-    let (kind, name) = (role.0.as_str(), role.1.as_str());
-    let named = |n: &String| n.eq_ignore_ascii_case(name);
-    let allowed = match kind {
-        k if BLOCK_ROLES.contains(&k) => (copy || !name.starts_with('*')) && d.block(name).is_some(),
-        "LAYER" => d.layers.iter().any(|l| named(&l.name)),
-        "LTYPE" => d.linetypes.iter().any(|l| named(&l.name)),
-        "STYLE" => d.text_styles.iter().any(|t| named(&t.name)),
-        "DIMSTYLE" => d.dim_styles.iter().any(|t| named(&t.name)),
+fn role_handle(d: &mut Drawing, names: &OwnNames, ours: &mut HashMap<ForeignKey, Handle>, role: ForeignKey, copy: bool) -> Option<Handle> {
+    let upper = role.1.to_ascii_uppercase();
+    let allowed = match role.0.as_str() {
+        k if BLOCK_ROLES.contains(&k) => (copy || !upper.starts_with('*')) && names.blocks.contains(&upper),
+        "LAYER" => names.layers.contains(&upper),
+        "LTYPE" => names.linetypes.contains(&upper),
+        "STYLE" => names.text_styles.contains(&upper),
+        "DIMSTYLE" => names.dim_styles.contains(&upper),
         _ => false,
     };
     if !allowed {
@@ -241,7 +292,7 @@ mod tests {
             CopiedBlock { from: "A".into(), to: "A".into(), objects: BTreeMap::from([(Handle(0x100), Handle(0x9100))]) },
             CopiedBlock { from: "B".into(), to: "B".into(), objects: BTreeMap::from([(Handle(0x200), Handle(0x9200))]) },
         ];
-        assert_eq!(adopt_record_xdicts(&mut d, &src, &copied), 0, "nothing is cleared: everything named was copied");
+        assert_eq!(adopt_record_xdicts(&mut d, &src, &copied, &BTreeMap::new()), 0, "nothing is cleared: everything named was copied");
         let root = |name: &str| d.foreign.records.get(&("BLOCK_RECORD".to_string(), name.to_string())).and_then(|x| x.xdict);
         let (Some(a), Some(_)) = (root("A"), root("B")) else { panic!("both records get a dictionary") };
         // The values of group `code` in the record under the copied dictionary entry `entry`.
@@ -281,7 +332,7 @@ mod tests {
             CopiedBlock { from: "A".into(), to: "A".into(), objects: BTreeMap::new() },
             CopiedBlock { from: "B".into(), to: "B".into(), objects: BTreeMap::new() },
         ];
-        assert_eq!(adopt_record_xdicts(&mut d, &src, &copied), 0);
+        assert_eq!(adopt_record_xdicts(&mut d, &src, &copied, &BTreeMap::new()), 0);
         let shared: Vec<&ForeignObject> = d.foreign.objects.iter().filter(|o| o.kind == "XRECORD").collect();
         assert_eq!(shared.len(), 1, "one copy");
         let copy = shared[0].handle.hex();
@@ -294,6 +345,39 @@ mod tests {
         assert_eq!(entry(root("B")), Some(copy), "and so does B's");
         let owner = shared[0].tags.iter().find(|t| t.code == 330).map(|t| t.value.clone());
         assert_eq!(owner, root("A").map(Handle::hex), "owned by A's dictionary, as in the source");
+    }
+
+    /// A block's dictionary that another block's dictionary also owns is copied once, whichever
+    /// block comes first: the record and the other dictionary's entry name the same copy.
+    #[test]
+    fn a_dictionary_root_another_dictionary_owns_is_copied_once() {
+        use cadcraft_doc::RawTag;
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
+        let obj = |h: u64, kind: &str, tags: Vec<RawTag>| ForeignObject { handle: Handle(h), kind: kind.into(), tags };
+        for order in [["A", "B"], ["B", "A"]] {
+            let mut src = Drawing::new_metric();
+            let mut d = Drawing::new_metric();
+            let f = Arc::make_mut(&mut src.foreign);
+            for (name, root) in [("A", 0x60), ("B", 0x70)] {
+                f.records.insert(("BLOCK_RECORD".into(), name.into()), ForeignExtra { xdict: Some(Handle(root)), ..ForeignExtra::default() });
+                d.blocks.insert(name.into(), Arc::new(Block::new(name)));
+            }
+            f.objects.push(obj(0x60, "DICTIONARY", vec![tag(5, "60"), tag(3, "X"), tag(360, "70")]));
+            f.objects.push(obj(0x70, "DICTIONARY", vec![tag(5, "70"), tag(3, "Y"), tag(360, "71")]));
+            f.objects.push(obj(0x71, "XRECORD", vec![tag(5, "71"), tag(330, "70"), tag(1, "data")]));
+            let copied = order.map(|n| CopiedBlock { from: n.into(), to: n.into(), objects: BTreeMap::new() });
+            assert_eq!(adopt_record_xdicts(&mut d, &src, &copied, &BTreeMap::new()), 0);
+            assert_eq!(d.foreign.objects.len(), 3, "{order:?}: each object once");
+            let root = |name: &str| d.foreign.records.get(&("BLOCK_RECORD".to_string(), name.to_string())).and_then(|x| x.xdict);
+            let value = |h: Option<Handle>, code: i32| {
+                let o = d.foreign.objects.iter().find(|o| Some(o.handle) == h);
+                o.and_then(|o| o.tags.iter().find(|t| t.code == code)).and_then(|t| Handle::parse_hex(&t.value))
+            };
+            let b = root("B");
+            assert!(b.is_some() && value(root("A"), 360) == b, "{order:?}: A's entry and B's record name one copy");
+            assert_eq!(value(value(b, 360), 330), b, "{order:?}: and it owns B's data");
+        }
     }
 
     /// What a copied dictionary's link to the source record (`kind`, `name`) becomes here, where
@@ -312,7 +396,7 @@ mod tests {
         f.targets.insert(Handle(0x50), (kind.into(), name.into()));
         Arc::make_mut(&mut d.foreign).targets.insert(Handle(0x900), (kind.into(), name.into()));
         let copied = [CopiedBlock { from: "A".into(), to: "A".into(), objects: BTreeMap::new() }];
-        let cleared = adopt_record_xdicts(d, &src, &copied);
+        let cleared = adopt_record_xdicts(d, &src, &copied, &BTreeMap::new());
         let link = d.foreign.objects.iter().find(|o| o.kind == "XRECORD").and_then(|o| o.tags.iter().find(|t| t.code == 340));
         (link.map(|t| t.value.clone()).unwrap_or_default(), cleared)
     }

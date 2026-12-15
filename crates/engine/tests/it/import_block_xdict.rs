@@ -44,8 +44,8 @@ fn reference(handle: u64, block: &str) -> Entity {
 /// A library drawing: block SYM (a line and a circle) is a dynamic block whose record's extension
 /// dictionary holds an XRECORD "kept?" and a visibility parameter that shows the line in one state
 /// and nothing in the other. The XRECORD also names `*U1`'s record and layer WALLS (340), SYM's
-/// circle (480), SYM's line (xdata 1005) and the model-space reference to SYM (340, an object that
-/// is not copied with the block). Anonymous block `*U1` has a dictionary with an XRECORD "anon";
+/// circle (480), SYM's line (xdata 1005), the model-space reference to SYM (340) and the paper
+/// space's record (340, which is never copied). Anonymous block `*U1` has a dictionary with an XRECORD "anon";
 /// block PLAIN has none. Model space refers to all three. The library also has a field list.
 /// Handles stand for the file's own.
 fn library() -> Drawing {
@@ -73,6 +73,7 @@ fn library() -> Drawing {
     f.objects.push(obj(0x7F20, "FIELDLIST", &[(5, "7F20"), (330, "7E20"), (100, "AcDbIdSet"), (90, "0"), (100, "AcDbFieldList")]));
     f.targets.insert(Handle(0x7E00), ("BLOCK_RECORD".into(), "SYM".into()));
     f.targets.insert(Handle(0x7E01), ("BLOCK_RECORD".into(), "*U1".into()));
+    f.targets.insert(Handle(0x7E30), ("BLOCK_RECORD".into(), "*PAPER_SPACE".into()));
     f.records.insert(("BLOCK_RECORD".into(), "SYM".into()), ForeignExtra { xdict: Some(Handle(0x7F00)), ..Default::default() });
     f.records.insert(("BLOCK_RECORD".into(), "*U1".into()), ForeignExtra { xdict: Some(Handle(0x7F10)), ..Default::default() });
     f.objects.push(obj(
@@ -91,6 +92,7 @@ fn library() -> Drawing {
             (340, "7E01"),
             (340, "7E10"),
             (340, "7101"),
+            (340, "7E30"),
             (480, "7002"),
             (1001, "ACAD"),
             (1005, "7001"),
@@ -143,7 +145,7 @@ fn library_file(dir: &TempDir) -> (String, Drawing) {
     assert!(xdict(&src, "SYM").is_some() && xdict(&src, "*U1").is_some(), "the written library keeps the dictionaries");
     assert!(src.foreign.objects.iter().any(|o| o.kind == "FIELDLIST"), "the written library keeps its field list");
     let links = handles_of(&src, "SYM", "kept?");
-    assert_eq!(links.iter().filter(|(_, v)| v != "0").count(), 5, "the written library keeps the XRECORD's handles: {links:?}");
+    assert_eq!(links.iter().filter(|(_, v)| v != "0").count(), 6, "the written library keeps the XRECORD's handles: {links:?}");
     (path, src)
 }
 
@@ -163,7 +165,8 @@ fn of_block<'a>(d: &'a Drawing, block: &str, v: &str) -> Option<&'a EntityKind> 
 }
 
 /// SYM's XRECORD names the copies of SYM's line (1005) and circle (480), the record of the block
-/// `anon` became and layer WALLS here, and nothing for the model-space reference.
+/// `anon` became, layer WALLS here and the copy of the model-space reference to SYM (in model space
+/// after IMPORT, in the new block after INSERT), and nothing for the paper space's record.
 fn assert_links(d: &Drawing, anon: &str) {
     let links = handles_of(d, "SYM", "kept?");
     let role = |v: &str| Handle::parse_hex(v).and_then(|h| d.foreign.targets.get(&h)).cloned();
@@ -175,11 +178,15 @@ fn assert_links(d: &Drawing, anon: &str) {
     let soft: Vec<Option<(String, String)>> = value(340).iter().map(|v| role(v)).collect();
     assert_eq!(
         soft,
-        [Some(("BLOCK_RECORD".to_string(), anon.to_ascii_uppercase())), Some(("LAYER".to_string(), "WALLS".to_string())), None],
+        [Some(("BLOCK_RECORD".to_string(), anon.to_ascii_uppercase())), Some(("LAYER".to_string(), "WALLS".to_string())), None, None],
         "340s: {links:?}"
     );
-    assert_eq!(value(340).last().map(String::as_str), Some("0"), "the reference to an object left behind is cleared");
+    let reference = value(340).get(2).and_then(|v| Handle::parse_hex(v));
+    let named = d.model.iter().chain(d.blocks.values().flat_map(|b| b.entities.iter())).find(|e| Some(e.handle) == reference);
+    assert!(named.is_some_and(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block == "SYM")), "the copy of the reference to SYM: {links:?}");
+    assert_eq!(value(340).last().map(String::as_str), Some("0"), "the link to a record left behind is cleared");
 }
+
 fn xdict(d: &Drawing, block: &str) -> Option<Handle> {
     d.foreign.records.get(&("BLOCK_RECORD".to_string(), block.to_ascii_uppercase()))?.xdict
 }
@@ -190,7 +197,8 @@ fn object(d: &Drawing, h: Handle) -> Option<&ForeignObject> {
 
 /// Block `block` of `d`, copied from `src`'s `from`, has an extension dictionary whose tree holds
 /// an XRECORD with `text`, under handles that are not the source's, and every handle in the tree
-/// names an object of the tree, an object of `block`, a record of this drawing, or nothing.
+/// names an object of the tree, an object of `block`, the copy of a block reference, a record of
+/// this drawing, or nothing.
 fn assert_kept(d: &Drawing, src: &Drawing, block: &str, from: &str, text: &str) {
     let root = xdict(d, block).unwrap_or_else(|| panic!("{block} has an extension dictionary"));
     let tree = d.foreign.tree(root);
@@ -202,6 +210,8 @@ fn assert_kept(d: &Drawing, src: &Drawing, block: &str, from: &str, text: &str) 
         "{block}: the XRECORD comes along"
     );
     let own: BTreeSet<String> = d.block(block).unwrap().entities.iter().map(|e| e.handle.hex()).collect();
+    let everything = d.model.iter().chain(d.blocks.values().flat_map(|b| b.entities.iter()));
+    let references: BTreeSet<String> = everything.filter(|e| matches!(e.kind, EntityKind::Insert(_))).map(|e| e.handle.hex()).collect();
     let in_tree: BTreeSet<String> = tree.iter().map(|h| h.hex()).collect();
     let role = |v: &str| Handle::parse_hex(v).and_then(|h| d.foreign.targets.get(&h));
     let record = |v: &str| role(v).is_some_and(|k| k.0 == "BLOCK_RECORD" && k.1 == block.to_ascii_uppercase());
@@ -209,7 +219,7 @@ fn assert_kept(d: &Drawing, src: &Drawing, block: &str, from: &str, text: &str) 
         for t in o.tags.iter().filter(|t| is_handle_group(t.code)) {
             let v = t.value.trim().to_ascii_uppercase();
             assert!(
-                v == "0" || in_tree.contains(&v) || own.contains(&v) || role(&v).is_some(),
+                v == "0" || in_tree.contains(&v) || own.contains(&v) || references.contains(&v) || role(&v).is_some(),
                 "{block}: {} {} {v} names nothing of the copy",
                 o.kind,
                 t.code
@@ -309,7 +319,7 @@ fn import_keeps_the_block_records_extension_dictionaries() {
     let (path, src) = library_file(&dir);
     let mut s = target();
     let r = s.execute("import", &json!({ "path": path })).unwrap();
-    assert_eq!(r["clearedReferences"], 1, "the reference to the model-space object is cleared and counted: {r}");
+    assert_eq!(r["clearedReferences"], 1, "only the link to the paper space's record is cleared, and counted: {r}");
     check(&mut s, &src, &dir, "imported.dxf");
 }
 
@@ -320,13 +330,13 @@ fn insert_of_a_file_keeps_the_block_records_extension_dictionaries() {
     let mut s = target();
     let r = s.execute("insert", &json!({ "name": "LIB", "file": path, "at": [0, 0] })).unwrap();
     // In the result, which is all an agent or script sees, as well as on the command line.
-    assert_eq!(r["clearedReferences"], 1, "the reference to the model-space object is cleared and counted: {r}");
+    assert_eq!(r["clearedReferences"], 1, "only the link to the paper space's record is cleared, and counted: {r}");
     assert!(s.log.iter().any(|l| l.contains("1 link ")), "the removed link is told: {:?}", s.log);
     check(&mut s, &src, &dir, "inserted.dxf");
 }
 
 /// A block picked from a library drawing keeps its own record's dictionary. What the library
-/// leaves behind is cleared and counted: the model-space reference, layer WALLS (only the
+/// leaves behind is cleared and counted: the model-space reference, the paper space's record, layer WALLS (only the
 /// dictionary names it, so the library drops it) and the library's `*U1`, which is not copied and
 /// is not the target's own `*U1`.
 #[test]
@@ -344,8 +354,45 @@ fn a_block_picked_from_a_library_keeps_its_extension_dictionary() {
         matches!(value(480).as_slice(), [v] if matches!(of_block(&d, "SYM", v), Some(EntityKind::Circle(_)))),
         "480 names SYM's circle: {links:?}"
     );
-    assert_eq!(value(340), ["0", "0", "0"], "nothing left behind is named, the target's own *U1 included");
-    assert_eq!(r["clearedReferences"], 3, "the three are counted: {r}");
+    assert_eq!(value(340), ["0", "0", "0", "0"], "nothing left behind is named, the target's own *U1 included");
+    assert_eq!(r["clearedReferences"], 4, "the four are counted: {r}");
     assert!(xdict(&d, "*U1").is_none(), "the drawing's own *U1 gets nothing");
     assert_dynamic(&mut s, "SYM");
+}
+
+/// PURGE removes a block and leaves its kept record. A block that comes in under that name later
+/// doesn't take over the old one's extension dictionary, whichever way it comes.
+#[test]
+fn a_block_imported_under_a_purged_blocks_name_gets_no_dictionary_of_it() {
+    let dir = TempDir::new("purged-block-xdict");
+    let file = |name: &str, d: &Drawing| {
+        let path = dir.file(name, "");
+        std::fs::write(&path, cadcraft_io::write(d, name).unwrap()).unwrap();
+        path
+    };
+    let mut part = Drawing::new_metric();
+    part.model.push(line(0x50, 7.0));
+    let mut holds_sym = Drawing::new_metric();
+    let mut sym = Block::new("SYM");
+    sym.entities.push(line(0x50, 7.0));
+    holds_sym.blocks.insert("SYM".into(), Arc::new(sym));
+    holds_sym.model.push(reference(0x51, "SYM"));
+    let (part, holds_sym) = (file("part.dxf", &part), file("holds-sym.dxf", &holds_sym));
+    for (command, params) in [
+        ("import", json!({ "path": holds_sym })),
+        ("insert", json!({ "name": "PART", "file": holds_sym, "at": [0, 0] })),
+        ("insert", json!({ "name": "SYM", "file": part, "at": [0, 0] })),
+    ] {
+        let mut s = session();
+        let mut d = library();
+        d.model = Default::default();
+        s.open_drawing(d, "target", None);
+        assert!(xdict(s.doc().unwrap(), "SYM").is_some());
+        s.execute("purge", &json!({})).unwrap();
+        assert!(s.doc().unwrap().block("SYM").is_none(), "SYM is purged");
+        s.execute(command, &params).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.block("SYM").is_some(), "{command} {params} brings a SYM");
+        assert!(xdict(d, "SYM").is_none(), "{command} {params}: the purged block's dictionary");
+    }
 }

@@ -460,17 +460,25 @@ impl Foreign {
         let map: BTreeMap<Handle, Handle> = tree.iter().copied().zip(fresh.iter().copied()).collect();
         let mut kinds = Vec::new();
         let mut cleared = 0;
+        // What owns the root in the source: its group 330 outside the `102 {NAME` … `102 }` groups.
+        // A reactor in such a group is another object's handle, and takes `owner` only when it
+        // names that same owner.
+        let root_owner = tree.first().and_then(|r| by_handle.get(r)).and_then(|o| owner_of(&o.tags));
         for (n, h) in tree.iter().enumerate() {
             let Some(o) = by_handle.get(h) else { continue };
             let mut c = (*o).clone();
             let Some(&new) = fresh.get(n) else { continue };
             c.handle = new;
+            let mut in_group = false;
             for t in &mut c.tags {
-                if t.code == 5 {
+                if t.code == 102 {
+                    in_group = t.value.trim().starts_with('{');
+                } else if t.code == 5 {
                     t.value = new.hex();
                 } else if is_handle_group(t.code) {
                     let old = Handle::parse_hex(t.value.trim()).filter(|h| h.0 != 0);
-                    let to = old.and_then(|h| map.get(&h).or_else(|| links.get(&h)).copied()).or((n == 0 && t.code == 330).then_some(owner));
+                    let owns = n == 0 && t.code == 330 && (!in_group || (old.is_some() && old == root_owner));
+                    let to = old.and_then(|h| map.get(&h).or_else(|| links.get(&h)).copied()).or(owns.then_some(owner));
                     if to.is_none() && old.is_some() {
                         cleared += 1;
                     }
@@ -512,6 +520,20 @@ impl Foreign {
         }
         cleared
     }
+}
+
+/// The handle of the object that owns the one with these `tags`: its first group 330 outside the
+/// `102 {NAME` … `102 }` groups, which hold its reactors.
+fn owner_of(tags: &[RawTag]) -> Option<Handle> {
+    let mut in_group = false;
+    for t in tags {
+        match t.code {
+            102 => in_group = t.value.trim().starts_with('{'),
+            330 if !in_group => return Handle::parse_hex(t.value.trim()).filter(|h| h.0 != 0),
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Where a proxy's class number is: its first group 91 outside the `102 {NAME` … `102 }` groups
@@ -586,6 +608,40 @@ mod tests {
         let got: Vec<(i32, &str)> =
             copy.tags.iter().filter(|t| is_handle_group(t.code) && t.code != 330).map(|t| (t.code, t.value.as_str())).collect();
         assert_eq!(got, [(340, "90"), (340, "0"), (480, "90"), (481, "0"), (1005, "90"), (1005, "0")]);
+    }
+
+    /// A root's reactor is another object's handle: one that names nothing copied is cleared and
+    /// counted, and only one that names the root's own owner becomes the copy's owner.
+    #[test]
+    fn a_copied_roots_reactors_do_not_become_its_owner() {
+        let mut src = Foreign::default();
+        let reactors = [(102, "{ACAD_REACTORS"), (330, "10"), (330, "77"), (102, "}")];
+        src.objects.push(kept(0x40, "DICTIONARY", &[&[(5, "40")][..], &reactors[..], &[(330, "10"), (3, "A")][..]].concat()));
+        let mut ours = Foreign::default();
+        let fresh = [Handle(0x90), Handle(0x91), Handle(0x92)];
+        let cleared = ours.adopt_linked_tree(&src, &src.object_index(), &[Handle(0x40)], &fresh, Handle(0x20), &BTreeMap::new());
+        let got: Vec<&str> = ours.objects.iter().flat_map(|o| &o.tags).filter(|t| t.code == 330).map(|t| t.value.as_str()).collect();
+        assert_eq!((got, cleared), (vec!["20", "0", "20"], 1));
+    }
+
+    /// A tree past the cap on its size is cut short, and each link to a part left out is cleared
+    /// and counted, so the loss shows in the count.
+    #[test]
+    fn a_tree_over_the_cap_counts_what_it_leaves_out() {
+        let children: Vec<String> = (0..5000u64).map(|i| format!("{:X}", 0x1000 + i)).collect();
+        let mut root = vec![(5, "40"), (330, "10")];
+        root.extend(children.iter().map(|h| (360, h.as_str())));
+        let mut src = Foreign::default();
+        src.objects.push(kept(0x40, "DICTIONARY", &root));
+        for (h, hex) in (0x1000u64..).zip(&children) {
+            src.objects.push(kept(h, "XRECORD", &[(5, hex), (330, "40")]));
+        }
+        let tree = src.tree(Handle(0x40));
+        assert_eq!(tree.len(), 4096);
+        let fresh: Vec<Handle> = (0..tree.len() as u64 + 2).map(|i| Handle(0x9000 + i)).collect();
+        let mut ours = Foreign::default();
+        let cleared = ours.adopt_linked_tree(&src, &src.object_index(), &tree, &fresh, Handle(0x20), &BTreeMap::new());
+        assert_eq!((ours.objects.len(), cleared), (4096, 5001 - 4096));
     }
 
     /// The source's field list comes along with a tree that holds a field, and not with one that

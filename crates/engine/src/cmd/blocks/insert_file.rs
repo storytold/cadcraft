@@ -167,8 +167,15 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     }
     // After the unused blocks are gone, so a dropped block leaves no copied dictionary behind.
     copied.retain(|b| d.block(&b.to).is_some());
-    copied.extend(picked.map(|from| crate::cmd::merge::CopiedBlock { from: from.to_string(), to: name.clone(), objects }));
-    let cleared = crate::cmd::merge::adopt_record_xdicts(&mut d, src, &copied);
+    // The file's model space became this block: a dictionary's link to one of its objects follows it.
+    let mut others = BTreeMap::new();
+    if let Some(from) = picked {
+        copied.push(crate::cmd::merge::CopiedBlock { from: from.to_string(), to: name.clone(), objects });
+    } else {
+        crate::cmd::merge::forget_record_xdict(&mut d, &name);
+        others = objects;
+    }
+    let cleared = crate::cmd::merge::adopt_record_xdicts(&mut d, src, &copied, &others);
     *s.doc_mut()? = d;
     if cleared > 0 {
         s.echo(format!("Block \"{name}\" defined{}.", crate::cmd::exchange::cleared_note(cleared)));
@@ -597,6 +604,35 @@ mod tests {
         define_from(&mut s, &src, "Part", false, None).unwrap();
         let d = s.doc().unwrap();
         assert!(d.foreign.records.get(&("BLOCK_RECORD".to_string(), "ARROW".to_string())).and_then(|x| x.xdict).is_some());
+    }
+
+    /// A kept block's dictionary that names an object of a dropped block: the link is cleared and
+    /// counted, not left on a copy that is gone.
+    #[test]
+    fn the_block_library_clears_a_link_to_a_dropped_blocks_object() {
+        use cadcraft_doc::foreign::{ForeignExtra, ForeignObject};
+        let mut src = Drawing::new_metric();
+        let line: cadcraft_doc::Line = serde_json::from_value(json!({ "a": [0, 0, 0], "b": [1, 0, 0] })).unwrap();
+        let mut arrow = Block::new("Arrow");
+        arrow.entities.push(Entity::new(Handle(0x51), EntityKind::Line(line)));
+        src.blocks.insert("Arrow".into(), Arc::new(arrow));
+        src.blocks.insert("Kept".into(), Arc::new(Block::new("Kept")));
+        src.dim_styles.push(cadcraft_doc::DimStyle { name: "Lonely".into(), arrow_block: "Arrow".into(), ..Default::default() });
+        src.model.push(reference(0x50, "Kept"));
+        let f = Arc::make_mut(&mut src.foreign);
+        f.records.insert(("BLOCK_RECORD".into(), "KEPT".into()), ForeignExtra { xdict: Some(Handle(0x60)), ..Default::default() });
+        let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+        f.objects.push(ForeignObject { handle: Handle(0x60), kind: "DICTIONARY".into(), tags: vec![tag(5, "60"), tag(3, "X"), tag(360, "61")] });
+        f.objects.push(ForeignObject { handle: Handle(0x61), kind: "XRECORD".into(), tags: vec![tag(5, "61"), tag(330, "60"), tag(340, "51")] });
+        for (only_needed, cleared) in [(true, 1), (false, 0)] {
+            let mut s = Session::new();
+            assert_eq!(define_from(&mut s, &src, "Part", only_needed, None).unwrap().1, cleared, "only what is needed: {only_needed}");
+            let d = s.doc().unwrap();
+            assert_eq!(d.block("Arrow").is_none(), only_needed);
+            let link = d.foreign.objects.iter().flat_map(|o| &o.tags).find(|t| t.code == 340).map(|t| t.value.clone());
+            let copy = d.block("Arrow").and_then(|b| b.entities.iter().next().map(|e| e.handle.hex()));
+            assert_eq!(link, Some(copy.unwrap_or_else(|| "0".into())));
+        }
     }
 
     /// Block names are case-insensitive, so `*u1` is the file's `*U1` and takes its new name.

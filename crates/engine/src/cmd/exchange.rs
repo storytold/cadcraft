@@ -338,10 +338,12 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         d.blocks.insert(to.clone(), Arc::new(nb));
         copied.push(crate::cmd::merge::CopiedBlock { from: from.clone(), to: to.clone(), objects });
     }
-    let cleared = crate::cmd::merge::adopt_record_xdicts(d, src, &copied);
     let mut handles = Vec::new();
+    let mut placed = BTreeMap::new();
     for e in src.model.iter() {
+        let old = e.handle;
         let mut e = adopt(d, e, &renames);
+        placed.insert(old, e.handle);
         if moved {
             e.kind.transform(&m);
         }
@@ -351,6 +353,8 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
             st.push(e);
         }
     }
+    // After the model space's objects: a dictionary's link to one of them follows it to its copy.
+    let cleared = crate::cmd::merge::adopt_record_xdicts(d, src, &copied, &placed);
     s.set_selection(handles.clone());
     // The objects as ZOOM Extents counts them: none on a frozen layer.
     let d = s.doc()?;
