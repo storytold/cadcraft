@@ -126,6 +126,22 @@ pub(crate) fn rename_style_arrows(d: &mut Drawing, own: &BTreeSet<String>, renam
     }
 }
 
+/// Point a copied block's array parameters at the renamed blocks: the source
+/// (needed for ARRAYEDIT reset even when every item is a replacement, where no
+/// surviving item names it) and any replaced items' blocks.
+pub(crate) fn remap_array_refs(b: &mut cadcraft_doc::Block, renames: &Renames) {
+    if let Some(array) = &mut b.array {
+        if let Some(n) = renames.get(&array.source) {
+            array.source = n.clone();
+        }
+        for item in &mut array.replaced {
+            if let Some(n) = renames.get(&item.block) {
+                item.block = n.clone();
+            }
+        }
+    }
+}
+
 /// Point the arrowhead blocks a dimension's or a leader's `overrides` name at their renamed
 /// blocks. Only a block that was renamed changes the value: a number naming a block that kept
 /// its name stays as it was given.

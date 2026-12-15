@@ -171,6 +171,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         let Some(b) = src.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
+        crate::cmd::merge::remap_array_refs(&mut nb, &renames);
         nb.entities = Default::default();
         for e in b.entities.iter() {
             let e = adopt(&mut d, src, e, &renames);

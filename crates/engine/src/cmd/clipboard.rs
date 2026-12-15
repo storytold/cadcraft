@@ -322,6 +322,7 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> crate::cmd::merge::Renames {
         let Some(b) = defs.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
+        crate::cmd::merge::remap_array_refs(&mut nb, &renames);
         nb.entities = Default::default();
         for e in b.entities.iter() {
             let e = adopt(d, e, &renames);
