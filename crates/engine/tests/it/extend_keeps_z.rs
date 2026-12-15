@@ -1,6 +1,9 @@
 //! EXTEND keeps an object's Z, as TRIM and BREAK do (`trim_keeps_z_and_width`, `break_keeps_z`):
 //! a line's Z, an arc's and an elliptical arc's centre Z, and a ray's base Z. TRIM and LENGTHEN of
 //! an elliptical arc keep its centre Z too.
+//!
+//! The JSON form, the command line, EXTEND's preview and several picks in one command all take the
+//! extended shape from `extend_kind`, so most tests here use the JSON form only.
 
 use std::f64::consts::{FRAC_PI_2, PI};
 
@@ -115,6 +118,34 @@ fn extend_carries_a_sloped_lines_z_on_along_it() {
     let EntityKind::Line(l) = kind(&s, &h) else { panic!("not a line") };
     assert!((l.b.x - 20.0).abs() < 1e-9, "not extended: {l:?}");
     assert!((l.b.z - 2.0).abs() < 1e-9 && l.a.z == 0.0, "{l:?}");
+}
+
+#[test]
+fn extend_at_the_command_line_keeps_z_for_several_picks() {
+    let mut s = Session::new();
+    edge(&mut s, [20.0, -10.0], [20.0, 20.0]);
+    let level = add(&mut s, EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 5.0), b: Vec3::new(10.0, 0.0, 5.0) }));
+    let sloped = add(&mut s, EntityKind::Line(Line { a: Vec3::new(0.0, 10.0, 0.0), b: Vec3::new(10.0, 10.0, 1.0) }));
+    for t in ["EXTEND", "9,0", "9,10", ""] {
+        s.cmdline(t).unwrap();
+    }
+    for (h, za, zb) in [(level, 5.0, 5.0), (sloped, 0.0, 2.0)] {
+        let EntityKind::Line(l) = kind(&s, &h) else { panic!("not a line") };
+        assert!((l.b.x - 20.0).abs() < 1e-9, "not extended: {l:?}");
+        assert!((l.a.z - za).abs() < 1e-9 && (l.b.z - zb).abs() < 1e-9, "{l:?}");
+    }
+}
+
+#[test]
+fn extend_leaves_a_line_that_is_vertical_in_plan_as_it_is() {
+    // Such a line is a point in plan: it has no direction to extend along, so EXTEND refuses it
+    // and its Z values stay.
+    let mut s = Session::new();
+    let e = edge(&mut s, [20.0, -10.0], [20.0, 10.0]);
+    let line = EntityKind::Line(Line { a: Vec3::new(10.0, 0.0, 1.0), b: Vec3::new(10.0, 0.0, 7.0) });
+    let h = add(&mut s, line.clone());
+    assert!(s.execute("extend", &json!({ "handle": h, "pick": [10.0, 0.0], "edges": [e] })).is_err());
+    assert_eq!(kind(&s, &h), line);
 }
 
 #[test]

@@ -382,10 +382,14 @@ pub(super) fn replace_with_pieces(s: &mut Session, h: Handle, pieces: Vec<Entity
     Ok(out)
 }
 
-/// `piece`, cut from `source` (or extended or lengthened from it), with what it keeps of it as
-/// AutoCAD 2024's BREAK and TRIM leave pieces: a line's Z along it, an arc's (or a circle's) and
-/// an elliptical arc's centre Z, a ray's base Z (and the line a ray or xline cut at both ends leaves), and a polyline's elevation, constant width and
-/// linetype generation.
+/// `piece`, cut from `source` (or extended or lengthened from it), with what it keeps of it: a
+/// line's Z along it, an arc's (or a circle's) centre Z, and a polyline's elevation, constant width
+/// and linetype generation. That is how AutoCAD 2024's BREAK and TRIM were observed to leave pieces
+/// (measured by 2ez4gcx for #2548; not from a published source).
+///
+/// The rest follows the same rule without having been compared with AutoCAD: an elliptical arc's
+/// centre Z, a ray's base Z (and that of the line a ray or xline cut at both ends leaves), and
+/// every EXTEND and LENGTHEN, a sloped line's included.
 pub(crate) fn inherit(source: &EntityKind, mut piece: EntityKind) -> EntityKind {
     match (source, &mut piece) {
         (EntityKind::Line(s), EntityKind::Line(p)) => {
