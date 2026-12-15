@@ -772,6 +772,22 @@ fn dimension_picture_reuse_avoids_a_layouts_preserved_name() {
     let named = |n: &str| text.lines().filter(|l| l.trim() == n).count();
     assert_eq!(named("*D1"), 3, "only the layout's *D1 record, marker and end: {text}");
     assert!(text.lines().any(|l| l.trim() == "*D2"), "the dimension picture took a fresh name");
+    // The picture keeps its original contents under the fresh name (renamed, not
+    // regenerated): the single line it was read with.
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let pic = r.block("*D2").expect("the renamed picture block");
+    assert_eq!(pic.entities.iter().count(), 1, "the picture keeps its one line");
+    let line = pic
+        .entities
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some((l.a, l.b)),
+            _ => None,
+        })
+        .expect("the picture's line");
+    assert_eq!((line.0.x, line.0.y, line.1.x, line.1.y), (0.0, 0.0, 1.0, 0.0), "the picture's own geometry, not regenerated dimension linework");
+    let second = r.layouts.iter().find(|l| l.name == "Second").expect("the Second layout");
+    assert!(second.entities.is_empty(), "nothing routed into Second");
 }
 
 /// An arrow request naming a user block that a layout also holds does not reuse

@@ -1085,6 +1085,19 @@ fn dimension_block_definitions(
                         cx.dim_blocks_as_read.insert(e.handle);
                     }
                     b.name.clone()
+                } else if let Some(b) = reused {
+                    // The linked picture's name is held by a layout: keep its
+                    // contents (and as-read handling), only the name changes.
+                    if b.entities.is_empty() {
+                        let mut fresh = dim_block_entities(d, dm, &e.common.layer);
+                        reuse_handles(&mut fresh, b, &mut reused_handles);
+                        ents = fresh;
+                    } else {
+                        ents = b.entities.iter().map(|x| x.as_ref().clone()).collect();
+                        reused_handles.extend(ents.iter().map(|x| x.handle).filter(|h| h.0 != 0));
+                        cx.dim_blocks_as_read.insert(e.handle);
+                    }
+                    fresh_dim_name(d, &mut n, taken)
                 } else {
                     ents = dim_block_entities(d, dm, &e.common.layer);
                     fresh_dim_name(d, &mut n, taken)
