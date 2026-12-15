@@ -234,20 +234,29 @@ fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], che
     let n_verts = uf.len();
     let mut deg = vec![0usize; n_verts];
     let mut adj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n_verts];
+    let mut in_core: Vec<bool> = vec![false; edges.len()];
     for (i, pair) in edge_verts.iter().enumerate() {
         if let Some((u, v)) = *pair {
             if u == v {
-                deg[u] += 2;
+                // Why: only seed self-loops that actually extend beyond `frame.tol` (e.g. a full
+                // circle/closed curve); a short straight edge whose ends collapse into one
+                // cluster must not create a synthetic 2-core that strips an open outline.
+                let pts = edge_points(points, &edges[i]);
+                let spans_beyond_tol = pts.first().is_some_and(|first| pts.iter().any(|pt| !pt.p.near(first.p, frame.tol) || pt.bulge != 0.0));
+                if spans_beyond_tol {
+                    deg[u] += 2;
+                    in_core[i] = true;
+                }
             } else {
                 deg[u] += 1;
                 deg[v] += 1;
                 adj[u].push((i, v));
                 adj[v].push((i, u));
+                in_core[i] = true;
             }
         }
     }
 
-    let mut in_core: Vec<bool> = edge_verts.iter().map(Option::is_some).collect();
     let mut queue: VecDeque<usize> = (0..n_verts).filter(|&v| deg[v] == 1).collect();
     while let Some(v) = queue.pop_front() {
         if deg[v] != 1 {

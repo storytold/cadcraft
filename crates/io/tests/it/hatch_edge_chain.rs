@@ -513,3 +513,33 @@ fn transitive_tolerance_chain_preserves_attached_cycle() {
     assert!(filled(&loops, Vec2::new(500.0, 50.0)));
     assert!(filled(&loops, Vec2::new(250.0, -80.0)));
 }
+
+#[test]
+fn collapsed_sub_tolerance_segment_does_not_seed_self_loop_core() {
+    // Extent = 100 => tol = 1e-4. B -> C has length 6e-5 <= tol so its endpoints collapse
+    // into one cluster, but it is not a closed curve and must not strip the open outline.
+    let a = [50.0, 0.0];
+    let b = [50.00006, 0.0];
+    let c = [50.00012, 0.0];
+    let edges = vec![
+        line([0.0, 0.0], a),
+        line(a, b),
+        line(b, c),
+        line(c, [100.0, 0.0]),
+        line([100.0, 0.0], [100.0, 100.0]),
+        line([100.0, 100.0], [0.0, 100.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    assert!(loops[0].vertices.len() >= 4);
+    assert!(filled(&loops, Vec2::new(50.0, 50.0)));
+
+    // A full circle (endpoints coincide, but spans beyond tol) still seeds the 2-core,
+    // while a disjoint stray leader is peeled cleanly.
+    let circle_with_spur = vec![Edge::Arc([50.0, 25.0], 10.0, 0.0, 360.0, true), line([80.0, 25.0], [100.0, 25.0])];
+    let circle_loops = read_loops(&[circle_with_spur]);
+    assert_eq!(circle_loops.len(), 1);
+    for v in &circle_loops[0].vertices {
+        assert!((40.0..=60.0).contains(&v.p.x) && (15.0..=35.0).contains(&v.p.y), "unexpected spur vertex: {:?}", v.p);
+    }
+}
