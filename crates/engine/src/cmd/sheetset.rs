@@ -55,14 +55,30 @@ fn run_sheetset(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 pub(super) fn req_str(cmd: &str, p: &Value, key: &str) -> Result<String> {
+    req_bounded_str(cmd, p, key, model::MAX_TEXT_LEN)
+}
+
+pub(super) fn opt_str(cmd: &str, p: &Value, key: &str) -> Result<Option<String>> {
+    opt_bounded_str(cmd, p, key, model::MAX_TEXT_LEN)
+}
+
+pub(super) fn req_path_str(cmd: &str, p: &Value, key: &str) -> Result<String> {
+    req_bounded_str(cmd, p, key, model::MAX_PATH_LEN)
+}
+
+pub(super) fn opt_path_str(cmd: &str, p: &Value, key: &str) -> Result<Option<String>> {
+    opt_bounded_str(cmd, p, key, model::MAX_PATH_LEN)
+}
+
+fn req_bounded_str(cmd: &str, p: &Value, key: &str, max_len: usize) -> Result<String> {
     match p.get(key) {
         Some(Value::String(s)) => {
             let trimmed = s.trim();
             if trimmed.is_empty() {
                 return Err(bad(cmd, format!("`{key}` cannot be empty")));
             }
-            if trimmed.len() > model::MAX_TEXT_LEN {
-                return Err(bad(cmd, format!("`{key}` exceeds {} bytes", model::MAX_TEXT_LEN)));
+            if trimmed.len() > max_len {
+                return Err(bad(cmd, format!("`{key}` exceeds {max_len} bytes")));
             }
             Ok(trimmed.to_string())
         }
@@ -70,13 +86,13 @@ pub(super) fn req_str(cmd: &str, p: &Value, key: &str) -> Result<String> {
     }
 }
 
-pub(super) fn opt_str(cmd: &str, p: &Value, key: &str) -> Result<Option<String>> {
+fn opt_bounded_str(cmd: &str, p: &Value, key: &str, max_len: usize) -> Result<Option<String>> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(s)) => {
             let trimmed = s.trim();
-            if trimmed.len() > model::MAX_TEXT_LEN {
-                return Err(bad(cmd, format!("`{key}` exceeds {} bytes", model::MAX_TEXT_LEN)));
+            if trimmed.len() > max_len {
+                return Err(bad(cmd, format!("`{key}` exceeds {max_len} bytes")));
             }
             Ok((!trimmed.is_empty()).then(|| trimmed.to_string()))
         }

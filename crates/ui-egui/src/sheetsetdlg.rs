@@ -22,12 +22,13 @@ pub struct State {
     pub prop_value: String,
     pub notice: Option<String>,
     pub error: Option<String>,
-    pub(crate) pending_discard: Option<PendingDiscard>,
+    pub(crate) pending_discard: Option<(u64, PendingDiscard)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PendingDiscard {
     OpenCset,
+    OpenCsetPath(String),
     CloseSet,
     NewSet(String),
 }
@@ -80,13 +81,13 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let mut close_clicked = false;
     let mut cmd_to_run: Option<(&'static str, Value, &'static str)> = None;
     let mut discard_req: Option<PendingDiscard> = None;
-    let mut resolve_discard: Option<(bool, PendingDiscard)> = None;
+    let mut resolve_discard: Option<(bool, u64, PendingDiscard)> = None;
 
     egui::Window::new(crate::tl!("Sheet Set Manager")).id(egui::Id::unique("sheetset")).open(open).resizable(true).min_width(680.0).show(ctx, |ui| {
         ui.set_min_width(680.0);
         show_toolbar(app, ui, &mut action, &mut cmd_to_run, &mut discard_req);
-        if let Some(pending) = app.sheetsetdlg.pending_discard.clone() {
-            show_discard_prompt(app, ui, pending, &mut resolve_discard);
+        if let Some((expected_rev, pending)) = app.sheetsetdlg.pending_discard.clone() {
+            show_discard_prompt(app, ui, expected_rev, pending, &mut resolve_discard);
         }
         ui.separator();
         if app.session.sheet_set.is_some() {
@@ -114,8 +115,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     if let Some(req) = discard_req {
         request_destructive(app, req);
     }
-    if let Some((save_first, pending)) = resolve_discard {
-        finish_discard_prompt(app, save_first, pending);
+    if let Some((save_first, expected_rev, pending)) = resolve_discard {
+        finish_discard_prompt(app, save_first, expected_rev, pending);
     }
     if let Some(act) = action {
         handle_post_action(app, act);
@@ -147,7 +148,13 @@ fn show_toolbar(
     });
 }
 
-fn show_discard_prompt(app: &mut CadApp, ui: &mut egui::Ui, pending: PendingDiscard, resolve: &mut Option<(bool, PendingDiscard)>) {
+fn show_discard_prompt(
+    app: &mut CadApp,
+    ui: &mut egui::Ui,
+    expected_rev: u64,
+    pending: PendingDiscard,
+    resolve: &mut Option<(bool, u64, PendingDiscard)>,
+) {
     let t = Tokens::get();
     let has_path = app.session.sheet_set.as_ref().is_some_and(|s| s.file_path.is_some());
     ui.add_space(4.0);
@@ -155,10 +162,10 @@ fn show_discard_prompt(app: &mut CadApp, ui: &mut egui::Ui, pending: PendingDisc
         ui.horizontal_wrapped(|ui| {
             ui.colored_label(t.warn, crate::tl!("The open sheet set has unsaved changes. Discard them?"));
             if ui.add_enabled(has_path, egui::Button::new(crate::tl!("Save & Continue"))).clicked() {
-                *resolve = Some((true, pending.clone()));
+                *resolve = Some((true, expected_rev, pending.clone()));
             }
             if ui.button(crate::tl!("Discard")).clicked() {
-                *resolve = Some((false, pending));
+                *resolve = Some((false, expected_rev, pending));
             }
             if ui.button(crate::tl!("Cancel")).clicked() {
                 app.sheetsetdlg.pending_discard = None;
@@ -172,8 +179,8 @@ fn show_empty_state(app: &mut CadApp, ui: &mut egui::Ui, discard_req: &mut Optio
     ui.colored_label(t.text_dim, crate::tl!("No sheet set is open. Create a new sheet set or open an existing .cset file."));
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.label(crate::tl!("Name:"));
-        ui.add(egui::TextEdit::singleline(&mut app.sheetsetdlg.new_name).desired_width(240.0));
+        let name_lbl = ui.label(crate::tl!("Name:"));
+        ui.add(egui::TextEdit::singleline(&mut app.sheetsetdlg.new_name).desired_width(240.0)).labelled_by(name_lbl.id);
         if ui.button(crate::tl!("New Sheet Set")).clicked() {
             let name = app.sheetsetdlg.new_name.trim().to_string();
             *discard_req = Some(PendingDiscard::NewSet(name));
@@ -191,37 +198,40 @@ fn show_active_set(
     cmd_to_run: &mut Option<(&'static str, Value, &'static str)>,
 ) {
     let t = Tokens::get();
-    let Some(st) = app.session.sheet_set.as_ref().cloned() else { return };
+    let Some(st) = app.session.sheet_set.as_ref() else { return };
+    let data = &st.data;
+    let dlg = &mut app.sheetsetdlg;
     let dirty_mark = if st.dirty { " *" } else { "" };
     let path_str = st.file_path.as_deref().unwrap_or("(unsaved)");
-    ui.heading(format!("{}{dirty_mark}", st.data.name));
-    ui.colored_label(t.text_dim, format!("File: {path_str} | Subsets: {} | Sheets: {}", st.data.subsets.len(), st.data.sheets.len()));
+    ui.heading(format!("{}{dirty_mark}", data.name));
+    ui.colored_label(t.text_dim, format!("File: {path_str} | Subsets: {} | Sheets: {}", data.subsets.len(), data.sheets.len()));
     ui.add_space(4.0);
 
     ui.columns(2, |cols| {
-        show_subset_column(&st.data, &mut cols[0], &mut app.sheetsetdlg, cmd_to_run);
-        show_sheet_column(&st.data, &mut cols[1], &mut app.sheetsetdlg, action, cmd_to_run);
+        show_subset_column(data, &mut cols[0], dlg, cmd_to_run);
+        show_sheet_column(data, &mut cols[1], dlg, action, cmd_to_run);
     });
 
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.label(crate::tl!("Custom property:"));
-        ui.add(egui::TextEdit::singleline(&mut app.sheetsetdlg.prop_name).desired_width(130.0));
-        ui.label("=");
-        ui.add(egui::TextEdit::singleline(&mut app.sheetsetdlg.prop_value).desired_width(140.0));
+        let prop_name_lbl = ui.label(crate::tl!("Property name:"));
+        ui.add(egui::TextEdit::singleline(&mut dlg.prop_name).desired_width(120.0)).labelled_by(prop_name_lbl.id);
+        let prop_val_lbl = ui.label(crate::tl!("Property value:"));
+        ui.add(egui::TextEdit::singleline(&mut dlg.prop_value).desired_width(130.0)).labelled_by(prop_val_lbl.id);
         if ui.button(crate::tl!("Set Property")).clicked() {
-            let name = app.sheetsetdlg.prop_name.trim().to_string();
-            let val = app.sheetsetdlg.prop_value.trim().to_string();
+            let name = dlg.prop_name.trim().to_string();
+            let val = dlg.prop_value.trim().to_string();
             *cmd_to_run = Some(("setProperty", json!({ "action": "setProperty", "name": name, "value": val }), "Updated sheet set property."));
         }
     });
-    if !st.data.properties.is_empty() {
-        let pairs: Vec<String> = st.data.properties.iter().map(|(k, v)| format!("{k}={v}")).collect();
+    if !data.properties.is_empty() {
+        let pairs: Vec<String> = data.properties.iter().map(|(k, v)| format!("{k}={v}")).collect();
         ui.colored_label(t.text_dim, format!("Properties: {}", pairs.join(", ")));
     }
 
     ui.add_space(4.0);
-    let has_sheets = !st.data.sheets.is_empty();
+    let has_sheets = !data.sheets.is_empty();
     ui.horizontal(|ui| {
         if ui.add_enabled(has_sheets, egui::Button::new(crate::tl!("Sync Attributes"))).clicked() {
             *cmd_to_run = Some(("syncAttributes", json!({ "action": "syncAttributes" }), "Synchronized title-block attributes."));
@@ -257,7 +267,8 @@ fn show_subset_column(
         });
     });
     ui.horizontal(|ui| {
-        ui.add(egui::TextEdit::singleline(&mut dlg.subset_name).desired_width(130.0));
+        let sub_lbl = ui.label(crate::tl!("Subset name:"));
+        ui.add(egui::TextEdit::singleline(&mut dlg.subset_name).desired_width(110.0)).labelled_by(sub_lbl.id);
         if ui.button(crate::tl!("Add Subset")).clicked() {
             *cmd_to_run = Some(("addSubset", json!({ "action": "addSubset", "name": dlg.subset_name.trim() }), "Added subset."));
         }
@@ -296,26 +307,32 @@ fn show_sheet_column(
         });
     });
 
-    let sel_idx = dlg.selected_sheet.as_deref().and_then(|id| {
-        set.sheets.iter().position(|s| s.id == id && dlg.selected_subset.as_ref().is_none_or(|sid| s.subset_id.as_ref() == Some(sid)))
-    });
+    let visible: Vec<usize> = set
+        .sheets
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| dlg.selected_subset.as_ref().is_none_or(|sid| s.subset_id.as_ref() == Some(sid)))
+        .map(|(idx, _)| idx)
+        .collect();
+    let vis_pos = dlg.selected_sheet.as_deref().and_then(|id| visible.iter().position(|&idx| set.sheets.get(idx).is_some_and(|s| s.id == id)));
     ui.horizontal_wrapped(|ui| {
         if ui.button(crate::tl!("Add Sheet...")).clicked() {
             *action = Some(PostAction::AddSheet);
         }
-        if let Some(i) = sel_idx {
+        if let Some(vp) = vis_pos {
+            let i = visible[vp];
             let sh = &set.sheets[i];
             if ui.button(crate::tl!("Open Drawing")).clicked() {
                 *action = Some(PostAction::OpenSheetDrawing(sh.drawing_path.clone()));
             }
-            if i > 0 && ui.button(crate::tl!("Up")).clicked() {
+            if ui.add_enabled(vp > 0, egui::Button::new(crate::tl!("Up"))).clicked() && vp > 0 {
                 let mut ids: Vec<String> = set.sheets.iter().map(|s| s.id.clone()).collect();
-                ids.swap(i, i - 1);
+                ids.swap(i, visible[vp - 1]);
                 *cmd_to_run = Some(("reorderSheets", json!({ "action": "reorderSheets", "ids": ids }), "Moved sheet up."));
             }
-            if i + 1 < set.sheets.len() && ui.button(crate::tl!("Down")).clicked() {
+            if ui.add_enabled(vp + 1 < visible.len(), egui::Button::new(crate::tl!("Down"))).clicked() && vp + 1 < visible.len() {
                 let mut ids: Vec<String> = set.sheets.iter().map(|s| s.id.clone()).collect();
-                ids.swap(i, i + 1);
+                ids.swap(i, visible[vp + 1]);
                 *cmd_to_run = Some(("reorderSheets", json!({ "action": "reorderSheets", "ids": ids }), "Moved sheet down."));
             }
             if ui.button(crate::tl!("Remove")).clicked() {
@@ -327,19 +344,30 @@ fn show_sheet_column(
     });
 
     ui.horizontal(|ui| {
-        ui.label(crate::tl!("Prefix:"));
-        ui.add(egui::TextEdit::singleline(&mut dlg.renum_prefix).desired_width(50.0));
-        ui.label(crate::tl!("Start:"));
-        ui.add(egui::TextEdit::singleline(&mut dlg.renum_start).desired_width(50.0));
+        let prefix_lbl = ui.label(crate::tl!("Prefix:"));
+        ui.add(egui::TextEdit::singleline(&mut dlg.renum_prefix).desired_width(50.0)).labelled_by(prefix_lbl.id);
+        let start_lbl = ui.label(crate::tl!("Start:"));
+        ui.add(egui::TextEdit::singleline(&mut dlg.renum_start).desired_width(50.0)).labelled_by(start_lbl.id);
         if ui.button(crate::tl!("Renumber")).clicked() {
-            let start = dlg.renum_start.trim().parse::<u64>().unwrap_or(1);
-            *cmd_to_run = Some((
-                "renumber",
-                json!({ "action": "renumber", "subsetId": dlg.selected_subset, "prefix": dlg.renum_prefix.trim(), "start": start }),
-                "Renumbered sheets.",
-            ));
+            match dlg.renum_start.trim().parse::<u64>() {
+                Ok(start) => {
+                    *cmd_to_run = Some((
+                        "renumber",
+                        json!({ "action": "renumber", "subsetId": dlg.selected_subset, "prefix": dlg.renum_prefix.trim(), "start": start }),
+                        "Renumbered sheets.",
+                    ));
+                }
+                Err(_) => {
+                    dlg.error = Some("Start number must be a non-negative integer.".into());
+                    dlg.notice = None;
+                }
+            }
         }
     });
+}
+
+fn sheet_set_rev(app: &CadApp) -> u64 {
+    app.session.sheet_set.as_ref().map_or(0, |s| s.revision)
 }
 
 fn run_pick_open(app: &mut CadApp, pick: Pick, then: impl FnOnce(&mut CadApp, String) -> Result<Value, String> + 'static) {
@@ -351,10 +379,18 @@ fn run_pick_open(app: &mut CadApp, pick: Pick, then: impl FnOnce(&mut CadApp, St
 
 fn handle_post_action(app: &mut CadApp, act: PostAction) {
     match act {
-        PostAction::OpenCset => run_pick_open(app, Pick::Open, |app, path| {
-            exec_sheetset(app, json!({ "action": "open", "path": path }), "Opened sheet set.");
-            Ok(Value::Null)
-        }),
+        PostAction::OpenCset => {
+            let start_rev = sheet_set_rev(app);
+            run_pick_open(app, Pick::Open, move |app, path| {
+                if app.session.sheet_set.as_ref().is_some_and(|s| s.dirty) && sheet_set_rev(app) != start_rev {
+                    app.sheetsetdlg.pending_discard = Some((sheet_set_rev(app), PendingDiscard::OpenCsetPath(path)));
+                    app.sheetsetdlg.notice = Some("Sheet set changed while file picker was open; confirm before opening.".into());
+                    return Ok(Value::Null);
+                }
+                exec_sheetset(app, json!({ "action": "open", "path": path }), "Opened sheet set.");
+                Ok(Value::Null)
+            });
+        }
         PostAction::SaveCsetAs => {
             let suggested = app.session.sheet_set.as_ref().map(|s| format!("{}.cset", s.data.name)).unwrap_or_else(|| "project.cset".into());
             run_pick_open(app, Pick::Save(suggested), |app, path| {
@@ -413,14 +449,19 @@ fn resolve_sheet_ui_path(app: &CadApp, raw: &str) -> String {
 
 fn request_destructive(app: &mut CadApp, req: PendingDiscard) {
     if app.session.sheet_set.as_ref().is_some_and(|s| s.dirty) {
-        app.sheetsetdlg.pending_discard = Some(req);
+        app.sheetsetdlg.pending_discard = Some((sheet_set_rev(app), req));
     } else {
         app.sheetsetdlg.pending_discard = None;
         run_discard(app, req);
     }
 }
 
-fn finish_discard_prompt(app: &mut CadApp, save_first: bool, req: PendingDiscard) {
+fn finish_discard_prompt(app: &mut CadApp, save_first: bool, expected_rev: u64, req: PendingDiscard) {
+    if app.session.sheet_set.as_ref().is_some_and(|s| s.dirty) && sheet_set_rev(app) != expected_rev {
+        app.sheetsetdlg.pending_discard = Some((sheet_set_rev(app), req));
+        app.sheetsetdlg.notice = Some("Sheet set changed while awaiting confirmation; please confirm again.".into());
+        return;
+    }
     if save_first {
         exec_sheetset(app, json!({ "action": "save" }), "Saved sheet set.");
         if app.sheetsetdlg.error.is_some() {
@@ -434,6 +475,7 @@ fn finish_discard_prompt(app: &mut CadApp, save_first: bool, req: PendingDiscard
 fn run_discard(app: &mut CadApp, req: PendingDiscard) {
     match req {
         PendingDiscard::OpenCset => handle_post_action(app, PostAction::OpenCset),
+        PendingDiscard::OpenCsetPath(path) => exec_sheetset(app, json!({ "action": "open", "path": path }), "Opened sheet set."),
         PendingDiscard::CloseSet => exec_sheetset(app, json!({ "action": "close" }), "Closed sheet set."),
         PendingDiscard::NewSet(name) => exec_sheetset(app, json!({ "action": "new", "name": name }), "Created sheet set."),
     }
@@ -495,11 +537,26 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn test_dir(tag: &str) -> PathBuf {
+    struct TempDir(PathBuf);
+
+    impl std::ops::Deref for TempDir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_dir(tag: &str) -> TempDir {
         static N: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("cadcraft-ssmdlg-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&dir).expect("mkdir");
-        dir
+        TempDir(dir)
     }
 
     fn test_app() -> CadApp {
@@ -553,10 +610,10 @@ mod tests {
         assert!(app.session.sheet_set.as_ref().is_some_and(|s| s.dirty));
         request_destructive(&mut app, PendingDiscard::CloseSet);
         assert!(app.session.sheet_set.is_some(), "dirty set must not close without confirmation");
-        assert_eq!(app.sheetsetdlg.pending_discard, Some(PendingDiscard::CloseSet));
-        finish_discard_prompt(&mut app, false, PendingDiscard::CloseSet);
+        assert!(matches!(app.sheetsetdlg.pending_discard, Some((_, PendingDiscard::CloseSet))));
+        let rev = sheet_set_rev(&app);
+        finish_discard_prompt(&mut app, false, rev, PendingDiscard::CloseSet);
         assert!(app.session.sheet_set.is_none());
         assert_eq!(app.sheetsetdlg.pending_discard, None);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

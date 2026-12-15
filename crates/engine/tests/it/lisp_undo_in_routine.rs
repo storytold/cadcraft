@@ -170,7 +170,7 @@ fn saving_in_a_routine_after_restoring_the_layer_keeps_the_drawing_clean() {
     set_io(IoHooks {
         read: |b, n| cadcraft_io::read(b, n).map_err(|e| e.to_string()),
         write: |d, n| cadcraft_io::write(d, n).map_err(|e| e.to_string()),
-        plot: None,
+        plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
     });
     let temp = crate::temp_dir::TempDir::new("lisp-save");
     let path = temp.path_str("drawing.dxf");

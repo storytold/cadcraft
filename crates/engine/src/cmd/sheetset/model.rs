@@ -98,7 +98,15 @@ impl Default for SheetSet {
 pub struct SheetSetState {
     pub file_path: Option<String>,
     pub dirty: bool,
+    pub revision: u64,
     pub data: SheetSet,
+}
+
+impl SheetSetState {
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+        self.revision = self.revision.wrapping_add(1);
+    }
 }
 
 impl SheetSet {
@@ -119,6 +127,12 @@ impl SheetSet {
     pub fn validate(&self, cmd: &str) -> Result<()> {
         if self.name.trim().is_empty() || self.name.len() > MAX_TEXT_LEN {
             return Err(bad(cmd, "sheet set `name` must be non-empty and bounded"));
+        }
+        if self.description.len() > MAX_TEXT_LEN {
+            return Err(bad(cmd, format!("sheet set `description` exceeds {MAX_TEXT_LEN} bytes")));
+        }
+        if self.page_setup_override.as_ref().is_some_and(|ps| ps.len() > MAX_TEXT_LEN) {
+            return Err(bad(cmd, format!("sheet set `pageSetupOverride` exceeds {MAX_TEXT_LEN} bytes")));
         }
         if self.subsets.len() > MAX_SUBSETS {
             return Err(bad(cmd, format!("at most {MAX_SUBSETS} subsets allowed")));

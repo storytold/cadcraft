@@ -51,6 +51,7 @@ struct InspectResponse {
 /// Persistent UI state for the eTransmit dialog.
 pub struct State {
     pub uid: Option<u64>,
+    pub instance_id: u64,
     pub drawing: String,
     pub format: String,
     pub path_mode: String,
@@ -67,12 +68,14 @@ pub struct State {
     pub report: String,
     pub notice: Option<String>,
     pub error: Option<String>,
+    missing_dest_error: bool,
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
             uid: None,
+            instance_id: 0,
             drawing: String::new(),
             format: "zip".into(),
             path_mode: "organized".into(),
@@ -89,6 +92,7 @@ impl Default for State {
             report: String::new(),
             notice: None,
             error: None,
+            missing_dest_error: false,
         }
     }
 }
@@ -105,7 +109,8 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
 fn open_dialog(app: &mut CadApp) {
     let uid = app.session.state().ok().map(|s| s.uid);
     let suggested = default_archive_name(app);
-    app.etransmitdlg = State { uid, out_path: suggested, ..Default::default() };
+    let next_inst = app.etransmitdlg.instance_id.wrapping_add(1);
+    app.etransmitdlg = State { uid, instance_id: next_inst, out_path: suggested, ..Default::default() };
     refresh_inspect(app);
     app.ui.dialog = Some("etransmit".into());
 }
@@ -145,10 +150,17 @@ fn refresh_inspect(app: &mut CadApp) {
                 app.etransmitdlg.summary = Some(parsed.summary);
                 app.etransmitdlg.report = parsed.report;
                 app.etransmitdlg.error = None;
+                app.etransmitdlg.missing_dest_error = false;
             }
-            Err(e) => app.etransmitdlg.error = Some(e.to_string()),
+            Err(e) => {
+                app.etransmitdlg.error = Some(e.to_string());
+                app.etransmitdlg.missing_dest_error = false;
+            }
         },
-        Err(e) => app.etransmitdlg.error = Some(e),
+        Err(e) => {
+            app.etransmitdlg.error = Some(e);
+            app.etransmitdlg.missing_dest_error = false;
+        }
     }
 }
 
@@ -157,8 +169,10 @@ fn run_package(app: &mut CadApp) {
     let out = app.etransmitdlg.out_path.trim().to_string();
     if out.is_empty() && cadcraft_engine::cmd::file::deliver().is_none() {
         app.etransmitdlg.error = Some("Choose an output file path or folder for the transmittal package.".into());
+        app.etransmitdlg.missing_dest_error = true;
         return;
     }
+    app.etransmitdlg.missing_dest_error = false;
     let payload = json!({
         "path": (!out.is_empty()).then_some(out.as_str()),
         "format": app.etransmitdlg.format,
@@ -188,7 +202,8 @@ fn run_package(app: &mut CadApp) {
 pub(crate) fn sync_out_path_for_format(out_path: &mut String, format: &str) {
     let trimmed = out_path.trim_end();
     if format == "folder" {
-        if trimmed.len() >= 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".zip") {
+        let b = trimmed.as_bytes();
+        if b.len() >= 4 && b[b.len() - 4..].eq_ignore_ascii_case(b".zip") {
             let keep = trimmed.len() - 4;
             *out_path = trimmed[..keep].to_string();
         }
@@ -231,12 +246,12 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             ui.add_space(4.0);
             show_file_tree(ui, &app.etransmitdlg);
             ui.add_space(6.0);
-            ui.label(crate::tl!("Transmittal notes:"));
-            ui.add(egui::TextEdit::multiline(&mut app.etransmitdlg.notes).desired_rows(2).desired_width(590.0));
+            let notes_lbl = ui.label(crate::tl!("Transmittal notes:"));
+            ui.add(egui::TextEdit::multiline(&mut app.etransmitdlg.notes).desired_rows(2).desired_width(590.0)).labelled_by(notes_lbl.id);
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label(crate::tl!("Output path:"));
-                ui.add(egui::TextEdit::singleline(&mut app.etransmitdlg.out_path).desired_width(360.0));
+                let path_lbl = ui.label(crate::tl!("Output path:"));
+                ui.add(egui::TextEdit::singleline(&mut app.etransmitdlg.out_path).desired_width(360.0)).labelled_by(path_lbl.id);
                 if ui.button(crate::tl!("Browse...")).clicked() {
                     pick_dest = true;
                 }
@@ -268,7 +283,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         run_package(app);
     }
     if pick_dest {
-        let is_folder = app.etransmitdlg.format == "folder";
+        let req_inst = app.etransmitdlg.instance_id;
+        let req_format = app.etransmitdlg.format.clone();
+        let is_folder = req_format == "folder";
         let pick = if is_folder {
             Pick::Folder(folder_seed(&app.etransmitdlg.out_path))
         } else {
@@ -276,8 +293,15 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             Pick::Save(suggested)
         };
         if app
-            .pick_then(pick, |app, path| {
-                app.etransmitdlg.out_path = path;
+            .pick_then(pick, move |app, path| {
+                if app.ui.dialog.as_deref() == Some("etransmit") && app.etransmitdlg.instance_id == req_inst && app.etransmitdlg.format == req_format
+                {
+                    app.etransmitdlg.out_path = path;
+                    if app.etransmitdlg.missing_dest_error {
+                        app.etransmitdlg.error = None;
+                        app.etransmitdlg.missing_dest_error = false;
+                    }
+                }
                 Ok(Value::Null)
             })
             .is_none()
@@ -286,6 +310,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                 if is_folder { "Folder picker is not available in this environment." } else { "File picker is not available in this environment." }
                     .into(),
             );
+            app.etransmitdlg.missing_dest_error = false;
             app.etransmitdlg.notice = None;
         }
     }
@@ -384,11 +409,26 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn test_dir(tag: &str) -> PathBuf {
+    struct TempDir(PathBuf);
+
+    impl std::ops::Deref for TempDir {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn test_dir(tag: &str) -> TempDir {
         static N: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!("cadcraft-etxdlg-{tag}-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         std::fs::create_dir_all(&dir).expect("mkdir");
-        dir
+        TempDir(dir)
     }
 
     fn test_app() -> CadApp {
@@ -442,6 +482,5 @@ mod tests {
         assert_eq!(p, "plan-etransmit");
         sync_out_path_for_format(&mut p, "zip");
         assert_eq!(p, "plan-etransmit.zip");
-        let _ = std::fs::remove_dir_all(&dir);
     }
 }

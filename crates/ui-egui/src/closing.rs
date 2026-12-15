@@ -34,6 +34,8 @@ pub struct Closing {
     queue: VecDeque<u64>,
     /// The drawing the prompt is asking about (always the front of `queue`).
     asking: Option<u64>,
+    /// Asking to save/discard the open dirty sheet set before quitting.
+    asking_sheet_set: bool,
     /// Quit the app once the queue is done (the window was closed).
     quit: bool,
 }
@@ -72,25 +74,77 @@ impl CadApp {
             self.set_status("Finish or cancel the pending file provider operation before quitting");
             return true;
         }
-        if self.quit_confirmed || !self.session.docs.iter().any(|d| d.is_dirty()) {
+        let any_dirty_doc = self.session.docs.iter().any(|d| d.is_dirty());
+        let dirty_sheet_set = self.session.sheet_set.as_ref().is_some_and(|s| s.dirty);
+        if self.quit_confirmed || (!any_dirty_doc && !dirty_sheet_set) {
             return false;
         }
         if self.closing.is_none() {
             let uids = self.session.docs.iter().map(|d| d.uid).collect();
-            self.closing = Some(Closing { queue: uids, asking: None, quit: true });
+            self.closing = Some(Closing { queue: uids, asking: None, asking_sheet_set: false, quit: true });
             self.advance_close();
         }
         true
     }
 
-    /// Title of the drawing the close prompt is asking about, if a prompt is open.
+    /// Title of the drawing or sheet set the close prompt is asking about, if a prompt is open.
     pub fn close_prompt(&self) -> Option<&str> {
-        let uid = self.closing.as_ref()?.asking?;
+        let c = self.closing.as_ref()?;
+        if c.asking_sheet_set {
+            return self.session.sheet_set.as_ref().map(|s| s.data.name.as_str());
+        }
+        let uid = c.asking?;
         self.session.docs.iter().find(|d| d.uid == uid).map(|d| d.title.as_str())
     }
 
     /// Answer the open close prompt (no-op without one).
     pub fn answer_close(&mut self, choice: Choice) {
+        if self.closing.as_ref().is_some_and(|c| c.asking_sheet_set) {
+            if choice != Choice::Cancel && self.pending_pick.as_ref().is_some_and(|p| p.for_close) {
+                self.set_status("Answer the Save dialog first.");
+                return;
+            }
+            match choice {
+                Choice::Cancel => {
+                    self.closing = None;
+                }
+                Choice::Discard => {
+                    if let Some(c) = &mut self.closing {
+                        c.asking_sheet_set = false;
+                    }
+                    self.session.sheet_set = None;
+                    self.advance_close();
+                }
+                Choice::Save => {
+                    let has_path = self.session.sheet_set.as_ref().is_some_and(|s| s.file_path.is_some());
+                    if has_path {
+                        let r = self.run("sheetset", json!({ "action": "save" }));
+                        self.close_sheet_set_after_save(r);
+                    } else {
+                        let suggested =
+                            self.session.sheet_set.as_ref().map(|s| format!("{}.cset", s.data.name)).unwrap_or_else(|| "project.cset".into());
+                        let picked = self.pick_then_open(crate::Pick::Save(suggested), |app, path| {
+                            let r = app.run("sheetset", json!({ "action": "save", "path": path, "overwrite": true }));
+                            if app.closing.as_ref().is_some_and(|c| c.asking_sheet_set) {
+                                app.close_sheet_set_after_save(r);
+                                return Ok(Value::Null);
+                            }
+                            r
+                        });
+                        if let Some(mut pending) = self.pending_pick.take() {
+                            pending.for_close = true;
+                            self.pending_pick = Some(pending);
+                            return;
+                        }
+                        match picked {
+                            Some(res) => self.close_sheet_set_after_save(res),
+                            None => self.close_sheet_set_after_save(Err("save dialog is not available for the unsaved sheet set".into())),
+                        }
+                    }
+                }
+            }
+            return;
+        }
         let Some(uid) = self.closing.as_ref().and_then(|c| c.asking) else { return };
         // Its Save dialog is open (macOS): Save again or Don't Save would race it.
         if choice != Choice::Cancel && self.pending_pick.as_ref().is_some_and(|p| p.for_close) {
@@ -174,6 +228,25 @@ impl CadApp {
         }
     }
 
+    fn close_sheet_set_after_save(&mut self, r: Result<Value, String>) {
+        let saved = r.is_ok() && !self.session.sheet_set.as_ref().is_some_and(|s| s.dirty);
+        if saved {
+            if let Some(c) = &mut self.closing {
+                c.asking_sheet_set = false;
+            }
+            self.advance_close();
+        } else {
+            let name = self.session.sheet_set.as_ref().map(|s| s.data.name.clone()).unwrap_or_else(|| "Sheet Set".into());
+            self.closing = None;
+            let msg = match r {
+                Err(e) => format!("{name} was not saved ({e}); keeping app open."),
+                Ok(_) => format!("{name} was not saved; keeping app open."),
+            };
+            self.session.echo(msg.clone());
+            self.set_status(msg);
+        }
+    }
+
     fn begin_close(&mut self, uids: Vec<u64>) {
         if self.file_providers.busy() {
             self.set_status("Finish or cancel the pending file provider operation before closing");
@@ -183,7 +256,7 @@ impl CadApp {
             // A prompt is already open; it has to be answered first.
             return;
         }
-        self.closing = Some(Closing { queue: uids.into(), asking: None, quit: false });
+        self.closing = Some(Closing { queue: uids.into(), asking: None, asking_sheet_set: false, quit: false });
         self.advance_close();
     }
 
@@ -204,8 +277,15 @@ impl CadApp {
     fn advance_close(&mut self) {
         loop {
             let Some(uid) = self.closing.as_ref().and_then(|c| c.queue.front().copied()) else {
+                if self.closing.as_ref().is_some_and(|c| c.quit) && self.session.sheet_set.as_ref().is_some_and(|s| s.dirty) {
+                    if let Some(c) = &mut self.closing {
+                        c.asking = None;
+                        c.asking_sheet_set = true;
+                    }
+                    return;
+                }
                 if self.closing.take().is_some_and(|c| c.quit) {
-                    // Every drawing was saved or discarded: now the app may close.
+                    // Every drawing (and any dirty sheet set) was saved or discarded: now the app may close.
                     self.quit_confirmed = true;
                     self.quit_requested = true;
                 }
@@ -523,5 +603,23 @@ mod tests {
         assert!(app.closing.is_none());
         assert_eq!(titles(&app), ["A", "B"]);
         assert!(app.session.docs[1].is_dirty());
+    }
+
+    #[test]
+    fn quit_prompts_for_dirty_sheet_set_and_respects_cancel_and_discard() {
+        let mut app = app_with(&["A"]);
+        app.run("sheetset", json!({ "action": "new", "name": "DirtyProject" })).unwrap();
+        app.run("sheetset", json!({ "action": "addSubset", "name": "Arch" })).unwrap();
+        assert!(app.request_quit(), "dirty sheet set must stall quit and ask");
+        assert_eq!(app.close_prompt(), Some("DirtyProject"));
+        app.answer_close(Choice::Cancel);
+        assert!(app.closing.is_none());
+        assert!(!app.quit_requested && !app.quit_confirmed);
+        assert!(app.session.sheet_set.is_some());
+
+        assert!(app.request_quit());
+        app.answer_close(Choice::Discard);
+        assert!(app.quit_requested && app.quit_confirmed);
+        assert!(app.session.sheet_set.is_none());
     }
 }

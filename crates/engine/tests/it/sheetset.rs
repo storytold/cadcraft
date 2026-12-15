@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use cadcraft_doc::EntityKind;
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{IoHooks, base64_decode, io, set_io};
+use cadcraft_engine::cmd::file::{IoHooks, base64_decode, set_io};
 use cadcraft_engine::file_access::{AutomationRoots, confine};
 use serde_json::json;
 
@@ -179,17 +179,18 @@ fn sheetset_syncs_attributes_publishes_pdfs_and_packages_etransmit() {
     assert_eq!(ins.attribs[1].text.value, "Ground Plan");
     assert_eq!(ins.attribs[2].text.value, "PRJ-77");
 
-    // Batch publish outputs per-sheet PDFs when the process OnceLock has a plotter hook installed.
+    // Batch publish outputs per-sheet PDFs unconditionally and refuses accidental overwrites by default.
     let pdf_base = dir.join("out").join("Permit");
-    let pub_res = s.execute("sheetset", &json!({ "action": "publish", "path": pdf_base.to_string_lossy() }));
-    if io().and_then(|h| h.plot).is_some() {
-        let ok = pub_res.unwrap();
-        assert_eq!(ok["sheets"].as_array().unwrap().len(), 2);
-        assert!(dir.join("out").join("Permit-A-101-Ground_Plan.pdf").is_file());
-        assert!(dir.join("out").join("Permit-A-102-Roof_Plan.pdf").is_file());
-    } else {
-        assert!(pub_res.unwrap_err().to_string().contains("plotting is not available"));
-    }
+    let ok = s.execute("sheetset", &json!({ "action": "publish", "path": pdf_base.to_string_lossy() })).unwrap();
+    assert_eq!(ok["sheets"].as_array().unwrap().len(), 2);
+    assert!(dir.join("out").join("Permit-A-101-Ground_Plan.pdf").is_file());
+    assert!(dir.join("out").join("Permit-A-102-Roof_Plan.pdf").is_file());
+    assert!(
+        s.execute("sheetset", &json!({ "action": "publish", "path": pdf_base.to_string_lossy() })).is_err(),
+        "existing PDFs must refuse overwrite by default"
+    );
+    let ok2 = s.execute("sheetset", &json!({ "action": "publish", "path": pdf_base.to_string_lossy(), "overwrite": true })).unwrap();
+    assert_eq!(ok2["sheets"].as_array().unwrap().len(), 2);
 
     // Multi-drawing eTransmit packages both sheets, .cset manifest, and report into a valid ZIP.
     let zip_out = dir.join("PermitSet.zip");
@@ -286,10 +287,12 @@ fn sheetset_review_guards_validation_bounds_default_numbers_and_filtered_manifes
     assert_eq!(pkg_cset["subsets"].as_array().unwrap().len(), 1);
     assert_eq!(pkg_cset["subsets"][0]["name"], json!("KeepSub"));
 
-    // 3. `.cset` validation rejects oversized sheet text fields, paths, and custom properties.
+    // 3. `.cset` validation rejects oversized text fields, paths, and unsupported pageSetupOverride.
     let too_long_text = "x".repeat(600);
     let too_long_path = "a".repeat(5000);
     for bad_cset in [
+        json!({ "cadcraftSheetSet": 1, "name": "Bad", "description": too_long_text, "sheets": [] }),
+        json!({ "cadcraftSheetSet": 1, "name": "Bad", "pageSetupOverride": too_long_text, "sheets": [] }),
         json!({ "cadcraftSheetSet": 1, "name": "Bad", "sheets": [{ "id": "sh-1", "title": too_long_text, "drawingPath": "a.dxf" }] }),
         json!({ "cadcraftSheetSet": 1, "name": "Bad", "sheets": [{ "id": "sh-1", "title": "A", "drawingPath": too_long_path }] }),
         json!({ "cadcraftSheetSet": 1, "name": "Bad", "sheets": [{ "id": "sh-1", "title": "A", "drawingPath": "a.dxf", "properties": { "K": too_long_text } }] }),
@@ -298,6 +301,19 @@ fn sheetset_review_guards_validation_bounds_default_numbers_and_filtered_manifes
         std::fs::write(&bad_path, bad_cset.to_string()).unwrap();
         assert!(s.execute("sheetset", &json!({ "action": "open", "path": bad_path.to_string_lossy() })).is_err());
     }
+
+    // 4. Save As to another folder rebases relative `drawingPath`, renumber validates atomically, and pageSetupOverride is rejected.
+    let cset_a = dir.join("proj/a.cset");
+    s.execute("sheetset", &json!({ "action": "new", "name": "RelBase", "path": cset_a.to_string_lossy() })).unwrap();
+    s.execute("sheetset", &json!({ "action": "addSheet", "drawingPath": "../sub/a1.dxf", "number": "01" })).unwrap();
+    let cset_b = dir.join("other/sub2/b.cset");
+    let saved_b = s.execute("sheetset", &json!({ "action": "save", "path": cset_b.to_string_lossy() })).unwrap();
+    assert_eq!(saved_b["sheetSet"]["sheets"][0]["drawingPath"], json!("../../sub/a1.dxf"));
+    assert!(s.execute("sheetset", &json!({ "action": "updateMeta", "pageSetupOverride": "A1-PDF" })).is_err());
+    assert!(s.execute("sheetset", &json!({ "action": "renumber", "start": u64::MAX })).is_ok());
+    s.execute("sheetset", &json!({ "action": "addSheet", "drawingPath": "../../sub/a1.dxf", "number": "02" })).unwrap();
+    assert!(s.execute("sheetset", &json!({ "action": "renumber", "start": u64::MAX })).is_err());
+    assert!(s.execute("sheetset", &json!({ "action": "renumber", "prefix": "P".repeat(511), "start": 1 })).is_err());
 }
 
 trait SessionTestExt {

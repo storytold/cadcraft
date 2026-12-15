@@ -2,7 +2,8 @@
 //! batch PDF publishing, and multi-sheet eTransmit packaging.
 
 use std::collections::{HashMap, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use cadcraft_doc::{Drawing, EntityKind, EntityStore};
 use serde_json::{Value, json};
@@ -12,8 +13,10 @@ use super::super::blocks::attedit::set_value as set_attrib_value;
 use super::super::etransmit::{
     self, DepEntry, DepKind, DepStatus, MAX_PACKAGE_FILES, MAX_TOTAL_BYTES, PackageFormat, PackagedFile, PlanSummary, REPORT_NAME, TransmittalPlan,
 };
-use super::model::{CSET_VERSION, MAX_CSET_FILE_BYTES, MAX_CUSTOM_PROPS, MAX_SHEETS, MAX_SUBSETS, Sheet, SheetSet, SheetSetState, Subset};
-use super::{map_engine_err, opt_str, req_str, strict_bool};
+use super::model::{
+    CSET_VERSION, MAX_CSET_FILE_BYTES, MAX_CUSTOM_PROPS, MAX_SHEETS, MAX_SUBSETS, MAX_TEXT_LEN, Sheet, SheetSet, SheetSetState, Subset,
+};
+use super::{map_engine_err, opt_path_str, opt_str, req_path_str, req_str, strict_bool};
 use crate::{Result, Session};
 
 pub(super) fn info_json(s: &Session) -> Value {
@@ -38,8 +41,8 @@ fn require_state_mut<'a>(s: &'a mut Session, cmd: &str) -> Result<&'a mut SheetS
 pub(super) fn run_new(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
     let name = opt_str(cmd, p, "name")?.unwrap_or_else(|| "New Sheet Set".into());
     let description = opt_str(cmd, p, "description")?.unwrap_or_default();
-    let root_folder = opt_str(cmd, p, "rootFolder")?;
-    let save_path = opt_str(cmd, p, "path")?;
+    let root_folder = opt_path_str(cmd, p, "rootFolder")?;
+    let save_path = opt_path_str(cmd, p, "path")?;
     let overwrite = strict_bool(cmd, p, "overwrite", true)?;
 
     let data = SheetSet { version: CSET_VERSION, name, description, root_folder, ..SheetSet::default() };
@@ -54,23 +57,23 @@ pub(super) fn run_new(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
         None
     };
 
-    s.sheet_set = Some(SheetSetState { file_path, dirty: false, data });
+    s.sheet_set = Some(SheetSetState { file_path, dirty: false, revision: 0, data });
     Ok(info_json(s))
 }
 
 pub(super) fn run_open(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
-    let raw_path = req_str(cmd, p, "path")?;
+    let raw_path = req_path_str(cmd, p, "path")?;
     let base_hint = s.try_state().and_then(|st| st.file_path_str()).or_else(|| s.try_state().and_then(|st| st.path.as_deref()));
     let path = resolve_existing_path(cmd, base_hint, &raw_path)?;
     let bytes = read_capped_bytes(cmd, &path, MAX_CSET_FILE_BYTES)?;
     let data = SheetSet::from_bytes(cmd, &bytes)?;
-    s.sheet_set = Some(SheetSetState { file_path: Some(path.to_string_lossy().into_owned()), dirty: false, data });
+    s.sheet_set = Some(SheetSetState { file_path: Some(path.to_string_lossy().into_owned()), dirty: false, revision: 0, data });
     Ok(info_json(s))
 }
 
 pub(super) fn run_save(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
     let overwrite = strict_bool(cmd, p, "overwrite", true)?;
-    let target = match opt_str(cmd, p, "path")? {
+    let target = match opt_path_str(cmd, p, "path")? {
         Some(raw) => raw,
         None => require_state_mut(s, cmd)?.file_path.clone().ok_or_else(|| bad(cmd, "pass `path` when saving a new sheet set"))?,
     };
@@ -90,14 +93,41 @@ fn serialize_cset_bounded(cmd: &str, data: &SheetSet) -> Result<Vec<u8>> {
 fn save_to_path(s: &mut Session, cmd: &str, raw_path: &str, overwrite: bool) -> Result<()> {
     let host = s.try_state().and_then(|st| st.path.clone());
     let resolved = resolve_output_path(cmd, host.as_deref(), raw_path)?;
-    let bytes = {
+    let new_base = resolved.parent().filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf);
+    let mut rebased = {
         let st = s.sheet_set.as_ref().ok_or_else(|| bad(cmd, "no sheet set is open"))?;
-        serialize_cset_bounded(cmd, &st.data)?
+        st.data.clone()
     };
+    let old_base = s
+        .sheet_set
+        .as_ref()
+        .and_then(|st| st.file_path.as_deref())
+        .and_then(|p| Path::new(p).parent())
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .or_else(|| host.as_deref().and_then(|p| Path::new(p).parent()).filter(|p| !p.as_os_str().is_empty()).map(Path::to_path_buf));
+    if let (Some(ob), Some(nb)) = (old_base.as_deref(), new_base.as_deref())
+        && normalized_cmp_path(&ob.to_string_lossy()) != normalized_cmp_path(&nb.to_string_lossy())
+    {
+        if let Some(ref mut rf) = rebased.root_folder {
+            if Path::new(rf).is_relative() {
+                *rf = rebase_rel_path(ob, nb, rf);
+            }
+        } else {
+            for sh in &mut rebased.sheets {
+                if Path::new(&sh.drawing_path).is_relative() {
+                    sh.drawing_path = rebase_rel_path(ob, nb, &sh.drawing_path);
+                }
+            }
+        }
+    }
+    let bytes = serialize_cset_bounded(cmd, &rebased)?;
     write_bytes_to_disk(cmd, &resolved, &bytes, overwrite)?;
     if let Some(st) = s.sheet_set.as_mut() {
+        st.data = rebased;
         st.file_path = Some(resolved.to_string_lossy().into_owned());
         st.dirty = false;
+        st.revision = st.revision.wrapping_add(1);
     }
     Ok(())
 }
@@ -105,24 +135,29 @@ fn save_to_path(s: &mut Session, cmd: &str, raw_path: &str, overwrite: bool) -> 
 pub(super) fn run_update_meta(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
     let name = opt_str(cmd, p, "name")?;
     let desc = p.get("description").map(|_| opt_str(cmd, p, "description")).transpose()?;
-    let root = p.get("rootFolder").map(|_| opt_str(cmd, p, "rootFolder")).transpose()?;
+    let root = p.get("rootFolder").map(|_| opt_path_str(cmd, p, "rootFolder")).transpose()?;
     let ps = p.get("pageSetupOverride").map(|_| opt_str(cmd, p, "pageSetupOverride")).transpose()?;
+    if ps.as_ref().is_some_and(Option::is_some) {
+        return Err(bad(cmd, "page setup overrides are not supported during batch plot in this build"));
+    }
 
     let st = require_state_mut(s, cmd)?;
+    let mut candidate = st.data.clone();
     if let Some(n) = name {
-        st.data.name = n;
+        candidate.name = n;
     }
     if let Some(d) = desc {
-        st.data.description = d.unwrap_or_default();
+        candidate.description = d.unwrap_or_default();
     }
     if let Some(r) = root {
-        st.data.root_folder = r;
+        candidate.root_folder = r;
     }
     if let Some(o) = ps {
-        st.data.page_setup_override = o;
+        candidate.page_setup_override = o;
     }
-    st.data.validate(cmd)?;
-    st.dirty = true;
+    candidate.validate(cmd)?;
+    st.data = candidate;
+    st.mark_dirty();
     Ok(info_json(s))
 }
 
@@ -146,7 +181,7 @@ pub(super) fn run_add_subset(s: &mut Session, cmd: &str, p: &Value) -> Result<Va
     }
     let subset = Subset { id, name, parent_id };
     st.data.subsets.push(subset.clone());
-    st.dirty = true;
+    st.mark_dirty();
     let mut out = info_json(s);
     if let Some(obj) = out.as_object_mut() {
         obj.insert("subset".into(), json!(subset));
@@ -184,12 +219,12 @@ pub(super) fn run_remove_subset(s: &mut Session, cmd: &str, p: &Value) -> Result
             sh.subset_id = parent_fallback.clone();
         }
     }
-    st.dirty = true;
+    st.mark_dirty();
     Ok(info_json(s))
 }
 
 pub(super) fn run_add_sheet(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
-    let drawing_path = req_str(cmd, p, "drawingPath")?;
+    let drawing_path = req_path_str(cmd, p, "drawingPath")?;
     let subset_id = opt_str(cmd, p, "subsetId")?;
     let layout = opt_str(cmd, p, "layout")?;
     let description = opt_str(cmd, p, "description")?.unwrap_or_default();
@@ -216,7 +251,7 @@ pub(super) fn run_add_sheet(s: &mut Session, cmd: &str, p: &Value) -> Result<Val
         .unwrap_or_else(|| Path::new(&drawing_path).file_stem().and_then(|v| v.to_str()).filter(|v| !v.is_empty()).unwrap_or("Sheet").to_string());
     let sheet = Sheet { id, subset_id, number, title, description, drawing_path, layout, revision, properties: Default::default() };
     st.data.sheets.push(sheet.clone());
-    st.dirty = true;
+    st.mark_dirty();
     let mut out = info_json(s);
     if let Some(obj) = out.as_object_mut() {
         obj.insert("sheet".into(), json!(sheet));
@@ -228,7 +263,7 @@ pub(super) fn run_update_sheet(s: &mut Session, cmd: &str, p: &Value) -> Result<
     let id = req_str(cmd, p, "id")?;
     let title = opt_str(cmd, p, "title")?;
     let number = p.get("number").map(|_| opt_str(cmd, p, "number")).transpose()?;
-    let drawing_path = opt_str(cmd, p, "drawingPath")?;
+    let drawing_path = opt_path_str(cmd, p, "drawingPath")?;
     let layout = p.get("layout").map(|_| opt_str(cmd, p, "layout")).transpose()?;
     let subset_id = p.get("subsetId").map(|_| opt_str(cmd, p, "subsetId")).transpose()?;
     let description = p.get("description").map(|_| opt_str(cmd, p, "description")).transpose()?;
@@ -265,7 +300,7 @@ pub(super) fn run_update_sheet(s: &mut Session, cmd: &str, p: &Value) -> Result<
         sh.revision = v.unwrap_or_default();
     }
     let updated = sh.clone();
-    st.dirty = true;
+    st.mark_dirty();
     let mut out = info_json(s);
     if let Some(obj) = out.as_object_mut() {
         obj.insert("sheet".into(), json!(updated));
@@ -281,7 +316,7 @@ pub(super) fn run_remove_sheet(s: &mut Session, cmd: &str, p: &Value) -> Result<
     if st.data.sheets.len() == before {
         return Err(bad(cmd, format!("unknown sheet `{id}`")));
     }
-    st.dirty = true;
+    st.mark_dirty();
     let mut out = info_json(s);
     if let Some(obj) = out.as_object_mut() {
         obj.insert("removed".into(), json!(id));
@@ -315,7 +350,7 @@ pub(super) fn run_reorder_sheets(s: &mut Session, cmd: &str, p: &Value) -> Resul
         }
     }
     st.data.sheets = next;
-    st.dirty = true;
+    st.mark_dirty();
     Ok(info_json(s))
 }
 
@@ -342,17 +377,38 @@ pub(super) fn run_renumber(s: &mut Session, cmd: &str, p: &Value) -> Result<Valu
     {
         return Err(bad(cmd, format!("unknown subset `{sid}`")));
     }
-    let mut n = start;
-    let mut updated = 0usize;
-    for sh in &mut st.data.sheets {
-        if subset_id.as_ref().is_none_or(|sid| sh.subset_id.as_ref() == Some(sid)) {
-            sh.number = format!("{prefix}{n:0width$}", width = pad);
+    let indices: Vec<usize> = st
+        .data
+        .sheets
+        .iter()
+        .enumerate()
+        .filter(|(_, sh)| subset_id.as_ref().is_none_or(|sid| sh.subset_id.as_ref() == Some(sid)))
+        .map(|(i, _)| i)
+        .collect();
+    let mut planned = Vec::with_capacity(indices.len());
+    if !indices.is_empty() {
+        let span = u64::try_from(indices.len() - 1).map_err(|_| bad(cmd, "renumber range overflows `u64`"))?;
+        if start.checked_add(span).is_none() {
+            return Err(bad(cmd, "renumber range exceeds `u64::MAX`"));
+        }
+        let mut n = start;
+        for _ in &indices {
+            let formatted = format!("{prefix}{n:0width$}", width = pad);
+            if formatted.len() > MAX_TEXT_LEN {
+                return Err(bad(cmd, format!("formatted sheet number exceeds {MAX_TEXT_LEN} bytes")));
+            }
+            planned.push(formatted);
             n = n.saturating_add(1);
-            updated += 1;
+        }
+    }
+    let updated = indices.len();
+    for (idx, num) in indices.into_iter().zip(planned) {
+        if let Some(sh) = st.data.sheets.get_mut(idx) {
+            sh.number = num;
         }
     }
     if updated > 0 {
-        st.dirty = true;
+        st.mark_dirty();
     }
     let mut out = info_json(s);
     if let Some(obj) = out.as_object_mut() {
@@ -385,7 +441,7 @@ pub(super) fn run_set_property(s: &mut Session, cmd: &str, p: &Value) -> Result<
             target_map.remove(&name);
         }
     }
-    st.dirty = true;
+    st.mark_dirty();
     Ok(info_json(s))
 }
 
@@ -402,14 +458,34 @@ pub(super) fn run_sync_attributes(s: &mut Session, cmd: &str, p: &Value) -> Resu
     let mut updated_attrs = 0usize;
     let mut skipped = Vec::new();
 
-    let open_doc_canon = s.try_state().and_then(|st| st.path.as_deref()).map(normalized_cmp_path);
-
     for sheet in targets {
         let Ok(resolved) = resolve_sheet_drawing_path(cmd, file_path.as_deref(), data.root_folder.as_deref(), &sheet.drawing_path) else {
             skipped.push(sheet.id.clone());
             continue;
         };
         let bytes = read_capped_bytes(cmd, &resolved, MAX_CSET_FILE_BYTES * 8)?;
+        let disk_stamp = crate::disk_stamp::DiskStamp::of(&bytes);
+        let resolved_canon = normalized_cmp_path(&resolved.to_string_lossy());
+        let matching_docs: Vec<usize> = s
+            .docs
+            .iter()
+            .enumerate()
+            .filter(|(_, d)| d.path.as_deref().is_some_and(|dp| normalized_cmp_path(dp) == resolved_canon))
+            .map(|(i, _)| i)
+            .collect();
+        for &idx in &matching_docs {
+            if let Some(d) = s.docs.get(idx) {
+                if d.block_edit.is_some() {
+                    return Err(bad(cmd, format!("drawing `{}` has a block editor session open; close it before syncing", resolved.display())));
+                }
+                if d.disk.is_some_and(|st| st != disk_stamp) {
+                    return Err(bad(
+                        cmd,
+                        format!("drawing `{}` changed on disk after it was opened; reconcile it before syncing", resolved.display()),
+                    ));
+                }
+            }
+        }
         let fname = resolved.file_name().and_then(|v| v.to_str()).unwrap_or("sheet.dxf");
         let mut doc = (hooks.read)(&bytes, fname).map_err(|e| bad(cmd, format!("{}: {e}", resolved.display())))?;
         let replacements = build_tag_map(&data, sheet);
@@ -419,12 +495,22 @@ pub(super) fn run_sync_attributes(s: &mut Session, cmd: &str, p: &Value) -> Resu
             crate::file_access::check_write(&resolved).map_err(|e| bad(cmd, e))?;
             let out_bytes = (hooks.write)(&doc, fname).map_err(|e| bad(cmd, format!("{}: {e}", resolved.display())))?;
             write_bytes_to_disk(cmd, &resolved, &out_bytes, true)?;
+            let new_stamp = crate::disk_stamp::DiskStamp::of(&out_bytes);
             updated_attrs += changed;
-        }
-        if open_doc_canon.as_ref().is_some_and(|p| p == &normalized_cmp_path(&resolved.to_string_lossy()))
-            && let Ok(live) = s.doc_mut()
-        {
-            apply_sheet_tags_to_drawing(live, sheet.layout.as_deref(), &replacements);
+            for idx in matching_docs {
+                if let Some(d) = s.docs.get_mut(idx) {
+                    if d.is_dirty() {
+                        apply_sheet_tags_to_drawing(Arc::make_mut(&mut d.saved), sheet.layout.as_deref(), &replacements);
+                        apply_sheet_tags_to_drawing(Arc::make_mut(&mut d.doc), sheet.layout.as_deref(), &replacements);
+                    } else {
+                        d.doc = Arc::new(doc.clone());
+                        d.saved = d.doc.clone();
+                    }
+                    d.disk = Some(new_stamp);
+                    d.revision = d.revision.saturating_add(1);
+                    d.expire_names();
+                }
+            }
         }
     }
 
@@ -514,11 +600,15 @@ fn apply_tags_to_store(store: &mut EntityStore, replacements: &HashMap<String, S
 
 pub(super) fn run_publish_sheetset(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
     let filter_ids = sheet_id_filter(cmd, p)?;
-    let out_base = opt_str(cmd, p, "path")?;
+    let out_base = opt_path_str(cmd, p, "path")?;
+    let overwrite = strict_bool(cmd, p, "overwrite", false)?;
     let (file_path, data) = {
         let st = s.sheet_set.as_ref().ok_or_else(|| bad(cmd, "no sheet set is open"))?;
         (st.file_path.clone(), st.data.clone())
     };
+    if data.page_setup_override.as_ref().is_some_and(|ps| !ps.trim().is_empty()) {
+        return Err(bad(cmd, "page setup overrides are not supported during batch plot in this build"));
+    }
     let targets = select_sheets(cmd, &data, filter_ids.as_ref())?;
     if targets.is_empty() {
         return Err(bad(cmd, "there are no sheets to publish"));
@@ -545,6 +635,14 @@ pub(super) fn run_publish_sheetset(s: &mut Session, cmd: &str, p: &Value) -> Res
             let unique = claim_unique_ci(&mut used_pdf_names, &base);
             dir.join(unique).to_string_lossy().into_owned()
         });
+        if let Some(ref dest) = planned {
+            let dest_p = Path::new(dest);
+            crate::file_access::check_write(dest_p).map_err(|e| bad(cmd, e))?;
+            #[cfg(not(target_arch = "wasm32"))]
+            if !overwrite && dest_p.exists() {
+                return Err(bad(cmd, format!("destination file already exists: `{dest}` (pass `overwrite: true` to replace)")));
+            }
+        }
         planned_pdfs.push(planned);
     }
 
@@ -688,6 +786,14 @@ impl MergeState {
     }
 }
 
+fn conflicts_with_claimed(claimed_lower: &HashSet<String>, candidate_lower: &str) -> bool {
+    claimed_lower.iter().any(|existing| {
+        existing == candidate_lower
+            || existing.strip_prefix(candidate_lower).is_some_and(|rest| rest.starts_with('/'))
+            || candidate_lower.strip_prefix(existing.as_str()).is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
 fn merge_sheet_plan(cmd: &str, state: &mut MergeState, plan: TransmittalPlan) -> Result<Option<String>> {
     let mut payload_by_path: HashMap<String, Vec<u8>> = plan.entries.into_iter().map(|e| (e.archive_path, e.bytes)).collect();
     let mut root_archive: Option<String> = None;
@@ -708,6 +814,9 @@ fn merge_sheet_plan(cmd: &str, state: &mut MergeState, plan: TransmittalPlan) ->
                 }
                 continue;
             }
+            if conflicts_with_claimed(&state.claimed_paths_lower, &lower) {
+                return Err(bad(cmd, format!("archive path `{orig_archive}` conflicts with another packaged file or directory")));
+            }
             state.claimed_paths_lower.insert(lower);
             if dep.kind == DepKind::Drawing && root_archive.is_none() {
                 root_archive = Some(orig_archive.clone());
@@ -723,7 +832,9 @@ fn merge_sheet_plan(cmd: &str, state: &mut MergeState, plan: TransmittalPlan) ->
 }
 
 fn claim_unique_ci(claimed_lower: &mut HashSet<String>, desired: &str) -> String {
-    if claimed_lower.insert(desired.to_ascii_lowercase()) {
+    let desired_lower = desired.to_ascii_lowercase();
+    if !conflicts_with_claimed(claimed_lower, &desired_lower) {
+        claimed_lower.insert(desired_lower);
         return desired.to_string();
     }
     let p = Path::new(desired);
@@ -737,7 +848,9 @@ fn claim_unique_ci(claimed_lower: &mut HashSet<String>, desired: &str) -> String
             None => format!("{stem}-{i}"),
         };
         let candidate = if parent.is_empty() { name } else { format!("{parent}/{name}") };
-        if claimed_lower.insert(candidate.to_ascii_lowercase()) {
+        let cand_lower = candidate.to_ascii_lowercase();
+        if !conflicts_with_claimed(claimed_lower, &cand_lower) {
+            claimed_lower.insert(cand_lower);
             return candidate;
         }
         i += 1;
@@ -901,13 +1014,60 @@ fn write_bytes_to_disk(cmd: &str, path: &Path, bytes: &[u8], overwrite: bool) ->
 }
 
 fn next_sheet_number(sheets: &[Sheet]) -> String {
-    let start = sheets.iter().filter_map(|s| s.number.trim().parse::<usize>().ok()).max().unwrap_or(sheets.len()).saturating_add(1);
-    let mut n = start;
-    loop {
-        let candidate = format!("{n:02}");
+    if let Some(start) = sheets.iter().filter_map(|s| s.number.trim().parse::<usize>().ok()).max().unwrap_or(sheets.len()).checked_add(1) {
+        let mut n = Some(start);
+        while let Some(v) = n {
+            let candidate = format!("{v:02}");
+            if !sheets.iter().any(|s| s.number.eq_ignore_ascii_case(&candidate)) {
+                return candidate;
+            }
+            n = v.checked_add(1);
+        }
+    }
+    for v in 1..=sheets.len().saturating_add(1) {
+        let candidate = format!("{v:02}");
         if !sheets.iter().any(|s| s.number.eq_ignore_ascii_case(&candidate)) {
             return candidate;
         }
-        n = n.saturating_add(1);
     }
+    format!("{}", sheets.len().saturating_add(1))
+}
+
+fn rebase_rel_path(old_base: &Path, new_base: &Path, raw: &str) -> String {
+    let target = normalize_lexical(&old_base.join(raw));
+    let base = normalize_lexical(new_base);
+    let t_comps: Vec<Component<'_>> = target.components().collect();
+    let b_comps: Vec<Component<'_>> = base.components().collect();
+    let common = t_comps.iter().zip(b_comps.iter()).take_while(|(a, b)| a == b).count();
+    if common == 0 && (t_comps.first() != b_comps.first()) {
+        return target.to_string_lossy().into_owned();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    for comp in &b_comps[common..] {
+        if matches!(comp, Component::Normal(_)) {
+            parts.push("..".to_string());
+        }
+    }
+    for comp in &t_comps[common..] {
+        if let Component::Normal(s) = comp {
+            parts.push(s.to_string_lossy().into_owned());
+        }
+    }
+    if parts.is_empty() { ".".to_string() } else { parts.join("/") }
+}
+
+fn normalize_lexical(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push(comp);
+                }
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
