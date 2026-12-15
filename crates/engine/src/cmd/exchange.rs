@@ -521,14 +521,9 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
             let (x, y) = view.to_screen((q - to) / k + from);
             (f64::from(x), f64::from(y))
         };
-        // A saved window shows only what lies inside it (#3087): cut the printable area to the
-        // window on paper (drawing point w lands on paper point (w - from) * k + to).
-        let (mut min, mut max) = (sheet.printable.min, sheet.printable.max);
-        if let Some(w) = saved.window {
-            let (p, q) = ((w.min - from) * k + to, (w.max - from) * k + to);
-            min = p.min(q).max(min);
-            max = p.max(q).min(max).max(min);
-        }
+        // A saved window shows only what lies inside it (#3087): the printable area cut to the
+        // window on paper, the same area the PDF and PNG plots clip to.
+        let Bounds2 { min, max } = paper::plot_area(&sheet.printable, saved.window.as_ref().map(|w| (w, from, k, to)));
         let (a, b) = (screen(Vec2::new(min.x, max.y)), screen(Vec2::new(max.x, min.y)));
         cadcraft_render::raster::blank_outside_pixels(&mut pm, a, b);
     }

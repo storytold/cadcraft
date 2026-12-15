@@ -624,7 +624,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let clip_pt = match window {
         // A window plot shows only what lies inside the window (#3087), not the rest of the sheet.
         Some(w) => {
-            let c = plot_area(&sheet.printable, Some((&w, map.from, map.s, map.to)));
+            let c = paper::plot_area(&sheet.printable, Some((&w, map.from, map.s, map.to)));
             Bounds2::new(c.min * k, c.max * k)
         }
         None if placed => Bounds2::new(sheet.printable.min * k, sheet.printable.max * k),
@@ -642,22 +642,6 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     }
     let links = links(&list, &map, &clip_pt, links_to);
     Ok(SheetPage { media, list, map, clip_pt, layers, links, label: sheet_name(space) })
-}
-
-/// The area a placed plot shows, in paper units: the printable area, cut to the plot window when
-/// there is one (`window`, then the mapping `p' = (p - from) * s + to`). A window plot is clipped
-/// to the window, so what lies outside it never reaches the sheet even when the window's shape
-/// leaves paper to spare (#3087). A window placed off the printable area gives an empty area.
-pub(crate) fn plot_area(printable: &Bounds2, window: Option<(&Bounds2, Vec2, f64, Vec2)>) -> Bounds2 {
-    let Some((w, from, s, to)) = window else { return *printable };
-    let (a, b) = ((w.min - from) * s + to, (w.max - from) * s + to);
-    let min = a.min(b).max(printable.min);
-    let max = a.max(b).min(printable.max);
-    // Not finite, or no overlap: an empty area at the printable corner (draws nothing).
-    if !(min.is_finite() && max.is_finite()) {
-        return Bounds2 { min: printable.min, max: printable.min };
-    }
-    Bounds2 { min, max: max.max(min) }
 }
 
 /// Source and destination origins for the shared model-space PDF/PNG placement behavior.
