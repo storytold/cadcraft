@@ -1165,13 +1165,12 @@ fn arrow_block_definitions(
         }
         let Some((bname, kind)) = dxf_ext::arrow_block_name(&name) else { continue };
         // The canonical spelling of a renamed block's name misses the rename map
-        // above (keyed by the original): resolve by arrowhead kind so `Dot`
-        // finds the block `_DOT` was renamed to, not the variant occupant.
-        if let Some((_, h, _)) = cx.block_renames.iter().find_map(|(orig, new_name)| {
-            crate::dxf_ext::arrow_block_name(orig)
-                .filter(|(_, k)| *k == kind)
-                .and_then(|_| user_blocks.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(new_name)))
-        }) {
+        // above (keyed by the original): look the canonical name up directly,
+        // so `Dot` finds the block `_DOT` was renamed to — and nothing else.
+        // No mapping means the canonical block (if any) is used as-is below.
+        if let Some(new_name) = cx.block_renames.get(&bname.to_ascii_uppercase())
+            && let Some((_, h, _)) = user_blocks.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(new_name))
+        {
             cx.arrows.insert(key, h.clone());
             continue;
         }
