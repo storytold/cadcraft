@@ -6,7 +6,7 @@
 //! (names this drawing already has keep this drawing's definitions). The file is read through the
 //! host's io hooks like OPEN, so the engine stays I/O-agnostic.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
@@ -14,8 +14,9 @@ use serde_json::{Value, json};
 
 use super::super::file::io;
 use super::super::modify::explode_kind;
-use super::purge::{Kind, candidates, is_arrow_override, leader_override_arrows, override_arrows, override_name, scan_reads_everything};
+use super::purge::{Kind, candidates, leader_override_arrows, override_arrows, scan_reads_everything};
 use super::{referenced_block, references_block, valid_block_name};
+use crate::cmd::merge::{Renames, rename_override_arrows, rename_style_arrows};
 use crate::cmd::{bad, str_param};
 use crate::{EngineError, Result, Session};
 
@@ -288,53 +289,6 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) {
     merge(&mut d.mleader_styles, &src.mleader_styles, |t| &t.name);
     merge(&mut d.table_styles, &src.table_styles, |t| &t.name);
     merge(&mut d.mline_styles, &src.mline_styles, |t| &t.name);
-}
-
-/// The names the copied source blocks take, found as `Drawing::block` finds a block: a reference
-/// may spell a name differently from its definition.
-struct Renames {
-    exact: BTreeMap<String, String>,
-    upper: BTreeMap<String, String>,
-}
-
-impl Renames {
-    fn new(exact: BTreeMap<String, String>) -> Self {
-        let mut upper = BTreeMap::new();
-        for (from, to) in &exact {
-            upper.entry(from.to_ascii_uppercase()).or_insert_with(|| to.clone());
-        }
-        Renames { exact, upper }
-    }
-
-    fn get(&self, name: &str) -> Option<&String> {
-        self.exact.get(name).or_else(|| self.upper.get(&name.to_ascii_uppercase()))
-    }
-}
-
-/// Point the dimension styles the source brought at their renamed arrowhead blocks. The styles
-/// this drawing already had (`own`) name this drawing's blocks.
-fn rename_style_arrows(d: &mut Drawing, own: &BTreeSet<String>, renames: &Renames) {
-    for st in d.dim_styles.iter_mut().filter(|t| !own.contains(&t.name.to_ascii_lowercase())) {
-        for arrow in [&mut st.arrow_block, &mut st.arrow_block1, &mut st.arrow_block2, &mut st.leader_arrow_block] {
-            if let Some(n) = renames.get(arrow.trim()) {
-                arrow.clone_from(n);
-            }
-        }
-    }
-}
-
-/// Point the arrowhead blocks a dimension's or a leader's `overrides` name at their renamed
-/// blocks. Only a block that was renamed changes the value: a number naming a block that kept
-/// its name stays as it was given.
-fn rename_override_arrows(overrides: &mut serde_json::Map<String, Value>, renames: &Renames) {
-    for (key, value) in overrides.iter_mut() {
-        if is_arrow_override(key)
-            && let Some(b) = override_name(value)
-            && let Some(n) = renames.get(&b).filter(|n| **n != b)
-        {
-            *value = json!(n);
-        }
-    }
 }
 
 /// A copy of a source entity for this drawing: a fresh handle, block references renamed, and

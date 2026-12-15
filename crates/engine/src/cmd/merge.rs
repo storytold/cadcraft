@@ -76,6 +76,55 @@ pub(crate) fn block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>) 
     out
 }
 
+/// The names the copied source blocks take, found as `Drawing::block` finds a block: a reference
+/// may spell a name differently from its definition. Shared by every import path (insert-file,
+/// exchange, paste) so their references remap identically.
+#[derive(Default)]
+pub(crate) struct Renames {
+    pub(crate) exact: BTreeMap<String, String>,
+    upper: BTreeMap<String, String>,
+}
+
+impl Renames {
+    pub(crate) fn new(exact: BTreeMap<String, String>) -> Self {
+        let mut upper = BTreeMap::new();
+        for (from, to) in &exact {
+            upper.entry(from.to_ascii_uppercase()).or_insert_with(|| to.clone());
+        }
+        Renames { exact, upper }
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&String> {
+        self.exact.get(name).or_else(|| self.upper.get(&name.to_ascii_uppercase()))
+    }
+}
+
+/// Point the dimension styles the source brought at their renamed arrowhead blocks. The styles
+/// this drawing already had (`own`, lower-case names) name this drawing's blocks.
+pub(crate) fn rename_style_arrows(d: &mut Drawing, own: &BTreeSet<String>, renames: &Renames) {
+    for st in d.dim_styles.iter_mut().filter(|t| !own.contains(&t.name.to_ascii_lowercase())) {
+        for arrow in [&mut st.arrow_block, &mut st.arrow_block1, &mut st.arrow_block2, &mut st.leader_arrow_block] {
+            if let Some(n) = renames.get(arrow.trim()) {
+                arrow.clone_from(n);
+            }
+        }
+    }
+}
+
+/// Point the arrowhead blocks a dimension's or a leader's `overrides` name at their renamed
+/// blocks. Only a block that was renamed changes the value: a number naming a block that kept
+/// its name stays as it was given.
+pub(crate) fn rename_override_arrows(overrides: &mut serde_json::Map<String, serde_json::Value>, renames: &Renames) {
+    for (key, value) in overrides.iter_mut() {
+        if crate::cmd::blocks::purge::is_arrow_override(key)
+            && let Some(b) = crate::cmd::blocks::purge::override_name(value)
+            && let Some(n) = renames.get(&b).filter(|n| **n != b)
+        {
+            *value = serde_json::json!(n);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -157,5 +206,56 @@ mod tests {
         let renamed = renames.get("$TD_AUDIT_GENERATED_(1F3)").expect("the colliding generated block is renamed");
         assert_ne!(renamed, "$TD_AUDIT_GENERATED_(1F3)");
         assert!(renamed.starts_with("$TD_AUDIT_GENERATED_("), "renamed to {renamed}");
+    }
+
+    /// Rename lookups resolve a differently-cased reference to the renamed
+    /// definition (DXF names are case-insensitive; spellings survive reading).
+    #[test]
+    fn renames_resolve_case_insensitively() {
+        let mut m = BTreeMap::new();
+        m.insert("B".to_string(), "B1".to_string());
+        let r = Renames::new(m);
+        assert_eq!(r.get("B").map(String::as_str), Some("B1"));
+        assert_eq!(r.get("b").map(String::as_str), Some("B1"));
+        assert_eq!(r.get("C"), None);
+    }
+
+    /// Copied dimension styles follow block renames in their arrow fields;
+    /// styles the destination already had keep naming its own blocks.
+    #[test]
+    fn style_arrows_follow_renames_except_own_styles() {
+        let mut d = Drawing::new_imperial();
+        d.dim_styles.first_mut().unwrap().arrow_block = "B".into();
+        let mut copied = d.dim_styles.first().unwrap().clone();
+        copied.name = "Copied".into();
+        copied.arrow_block = "B".into();
+        copied.arrow_block1 = "b".into();
+        d.dim_styles.push(copied);
+        let own: BTreeSet<String> = d.dim_styles.iter().take(1).map(|s| s.name.to_ascii_lowercase()).collect();
+        let mut m = BTreeMap::new();
+        m.insert("B".to_string(), "B1".to_string());
+        let r = Renames::new(m);
+        rename_style_arrows(&mut d, &own, &r);
+        assert_eq!(d.dim_styles.len(), 2);
+        assert_eq!(d.dim_styles[0].arrow_block, "B", "own style untouched");
+        assert_eq!(d.dim_styles[1].arrow_block, "B1", "copied style follows the rename");
+        assert_eq!(d.dim_styles[1].arrow_block1, "B1", "differently-cased reference follows too");
+    }
+
+    /// Only arrow overrides naming renamed blocks change; other values stay.
+    #[test]
+    fn override_arrows_follow_renames() {
+        use serde_json::json;
+        let mut m = BTreeMap::new();
+        m.insert("B".to_string(), "B1".to_string());
+        let r = Renames::new(m);
+        let mut o = serde_json::Map::new();
+        o.insert("arrowBlock1".to_string(), json!("B"));
+        o.insert("arrowBlock2".to_string(), json!("b"));
+        o.insert("dimtxsty".to_string(), json!("Standard"));
+        rename_override_arrows(&mut o, &r);
+        assert_eq!(o["arrowBlock1"], json!("B1"));
+        assert_eq!(o["arrowBlock2"], json!("B1"));
+        assert_eq!(o["dimtxsty"], json!("Standard"));
     }
 }
