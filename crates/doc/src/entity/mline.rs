@@ -395,9 +395,23 @@ impl MLine {
             }
         }
         if self.def.fill.is_some() {
-            let cut = self.vertices.iter().any(|v| !v.cuts.is_empty());
-            if !cut {
-                // No breaks: the whole band is filled, as one loop per side (closed) or one loop
+            let mut seg_results = Vec::with_capacity(nseg);
+            let mut any_cut = false;
+            for k in 0..nseg {
+                let seg_origin = pts.get(k % n).copied().unwrap_or_default();
+                let seg_end = pts.get((k + 1) % n).copied().unwrap_or_default();
+                let cuts = self.vertices.get(k).map(|v| v.cuts.as_slice()).unwrap_or(&[]);
+                let top_seg = (top, at(k, off(top)), at(k + 1, off(top)));
+                let bot_seg = (bottom, at(k, off(bottom)), at(k + 1, off(bottom)));
+                if let Some(slabs) = cut_fill_segment(cuts, top_seg, bot_seg, (seg_origin, seg_end)) {
+                    any_cut = true;
+                    seg_results.push(SegFill::Cut(slabs));
+                } else {
+                    seg_results.push(SegFill::Uncut { ta: top_seg.1, tb: top_seg.2, ba: bot_seg.1, bb: bot_seg.2 });
+                }
+            }
+            if !any_cut {
+                // No effective outer-element breaks: keep one loop per side (closed) or one loop
                 // around it (open).
                 let side = |e: usize| (0..n).map(|k| at(k, off(e))).collect::<Vec<Vec2>>();
                 if self.closed {
@@ -408,21 +422,33 @@ impl MLine {
                     g.fill = vec![poly];
                 }
             } else {
-                // A break takes the fill out with it: project each outer element's cuts onto the
-                // segment axis and clip the band polygon to the intervals that remain.
                 let mut fill = Vec::new();
-                for k in 0..nseg {
-                    let seg_origin = pts.get(k % n).copied().unwrap_or_default();
-                    let seg_end = pts.get((k + 1) % n).copied().unwrap_or_default();
-                    let cuts = self.vertices.get(k).map(|v| v.cuts.as_slice()).unwrap_or(&[]);
-                    cut_fill_segment(
-                        cuts,
-                        (top, at(k, off(top)), at(k + 1, off(top))),
-                        (bottom, at(k, off(bottom)), at(k + 1, off(bottom))),
-                        (seg_origin, seg_end),
-                        &mut fill,
-                    );
+                let mut run_top = Vec::new();
+                let mut run_bot = Vec::new();
+                let start_offset =
+                    if self.closed { seg_results.iter().position(|r| matches!(r, SegFill::Cut(_))).map_or(0, |idx| (idx + 1) % nseg) } else { 0 };
+                for step in 0..nseg {
+                    let idx = (start_offset + step) % nseg;
+                    match seg_results.get(idx) {
+                        Some(SegFill::Uncut { ta, tb, ba, bb }) => {
+                            if ta.dist(*tb) <= 1e-12 && ba.dist(*bb) <= 1e-12 {
+                                continue;
+                            }
+                            if run_top.is_empty() {
+                                run_top.push(*ta);
+                                run_bot.push(*ba);
+                            }
+                            run_top.push(*tb);
+                            run_bot.push(*bb);
+                        }
+                        Some(SegFill::Cut(slabs)) => {
+                            push_uncut_run(&mut run_top, &mut run_bot, &mut fill);
+                            fill.extend(slabs.iter().cloned());
+                        }
+                        None => {}
+                    }
                 }
+                push_uncut_run(&mut run_top, &mut run_bot, &mut fill);
                 g.fill = fill;
             }
         }
@@ -455,12 +481,45 @@ fn pieces(len: f64, gaps: impl Iterator<Item = (f64, f64)>) -> Vec<(f64, f64)> {
     out
 }
 
+enum SegFill {
+    Uncut { ta: Vec2, tb: Vec2, ba: Vec2, bb: Vec2 },
+    Cut(Vec<Vec<Vec2>>),
+}
+
+fn push_uncut_run(run_top: &mut Vec<Vec2>, run_bot: &mut Vec<Vec2>, out: &mut Vec<Vec<Vec2>>) {
+    if run_top.is_empty() && run_bot.is_empty() {
+        return;
+    }
+    let mut poly = Vec::with_capacity(run_top.len() + run_bot.len());
+    let mut push_pt = |p: Vec2| {
+        if poly.last().is_none_or(|prev: &Vec2| prev.dist(p) > 1e-12) {
+            poly.push(p);
+        }
+    };
+    for &p in run_top.iter() {
+        push_pt(p);
+    }
+    for &p in run_bot.iter().rev() {
+        push_pt(p);
+    }
+    if poly.len() > 1 && poly.first().zip(poly.last()).is_some_and(|(a, b)| a.dist(*b) <= 1e-12) {
+        poly.pop();
+    }
+    if poly.len() >= 3 {
+        out.push(poly);
+    }
+    run_top.clear();
+    run_bot.clear();
+}
+
 /// Clips one multiline segment's fill polygon against cuts projected onto its segment axis.
-fn cut_fill_segment(cuts: &[MLineCut], top: (usize, Vec2, Vec2), bottom: (usize, Vec2, Vec2), seg_pts: (Vec2, Vec2), out: &mut Vec<Vec<Vec2>>) {
+/// Returns `Some(slabs)` when at least one outer-element cut removes fill on this segment,
+/// or `None` when the segment is completely uncut.
+fn cut_fill_segment(cuts: &[MLineCut], top: (usize, Vec2, Vec2), bottom: (usize, Vec2, Vec2), seg_pts: (Vec2, Vec2)) -> Option<Vec<Vec<Vec2>>> {
     let ((top_e, ta, tb), (bot_e, ba, bb)) = (top, bottom);
     let (lt, lb) = (ta.dist(tb), ba.dist(bb));
     if lt <= 1e-12 && lb <= 1e-12 {
-        return;
+        return None;
     }
     let quad = if lt <= 1e-12 {
         vec![ta, bb, ba]
@@ -477,7 +536,7 @@ fn cut_fill_segment(cuts: &[MLineCut], top: (usize, Vec2, Vec2), bottom: (usize,
         seg_dir = (bb - ba).normalized();
     }
     if seg_dir == Vec2::ZERO {
-        return;
+        return None;
     }
     let proj = |q: Vec2| (q - seg_pts.0).dot(seg_dir);
     let (mut x_min, mut x_max) = (f64::INFINITY, f64::NEG_INFINITY);
@@ -487,7 +546,7 @@ fn cut_fill_segment(cuts: &[MLineCut], top: (usize, Vec2, Vec2), bottom: (usize,
         x_max = x_max.max(x);
     }
     if x_max <= x_min + 1e-12 {
-        return;
+        return None;
     }
     let mut gaps = Vec::new();
     for (e, a, b, len) in [(top_e, ta, tb, lt), (bot_e, ba, bb, lb)] {
@@ -508,10 +567,10 @@ fn cut_fill_segment(cuts: &[MLineCut], top: (usize, Vec2, Vec2), bottom: (usize,
         }
     }
     if gaps.is_empty() {
-        out.push(quad);
-        return;
+        return None;
     }
     gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut out = Vec::new();
     let mut push_slab = |u0: f64, u1: f64| {
         let p = clip_half_plane(&quad, |q| proj(q) - u0);
         let p = clip_half_plane(&p, |q| u1 - proj(q));
@@ -529,6 +588,7 @@ fn cut_fill_segment(cuts: &[MLineCut], top: (usize, Vec2, Vec2), bottom: (usize,
     if x_max > from + 1e-12 {
         push_slab(from, x_max);
     }
+    Some(out)
 }
 
 /// Clips a polygon to the half-plane `keep(p) >= 0.0`.
@@ -716,5 +776,40 @@ mod tests {
         assert!(covers(&cg.fill, Vec2::new(3.8, 0.0)));
         assert!(!covers(&cg.fill, Vec2::new(5.0, 0.0)));
         assert!(covers(&cg.fill, Vec2::new(6.2, 0.0)));
+    }
+
+    #[test]
+    fn contiguous_uncut_segments_merge_into_one_fill_loop() {
+        let style = MLineStyle {
+            fill: Some(Color::Index(7)),
+            elements: vec![MLineElement { offset: 1.0, ..Default::default() }, MLineElement { offset: -1.0, ..Default::default() }],
+            ..Default::default()
+        };
+        // 10-segment open staircase with 1 cut in segment 5 -> 4 fill polys max (2 runs + 2 slabs).
+        let open_pts: Vec<Vec2> = (0..=10).map(|i| Vec2::new(i as f64 * 10.0, if i % 2 == 0 { 0.0 } else { 4.0 })).collect();
+        let mut open = MLine::new(&style, &open_pts, false, MLineJust::Zero, 1.0);
+        open.vertices[5].cuts.push(MLineCut { element: 0, start: 2.0, end: 4.0 });
+        let og = open.geometry();
+        assert!(og.fill.len() <= 4, "expected merged uncut runs, got {} loops", og.fill.len());
+        assert!(covers(&og.fill, Vec2::new(25.0, 2.0)));
+        assert!(!covers(&og.fill, Vec2::new(52.8, 2.8)));
+        assert!(covers(&og.fill, Vec2::new(85.0, 2.0)));
+
+        // 10-segment closed decagon with 1 cut in segment 5 -> 3 fill polys max (1 merged run + 2 slabs).
+        let closed_pts: Vec<Vec2> = (0..10)
+            .map(|i| {
+                let a = std::f64::consts::TAU * (i as f64) / 10.0;
+                Vec2::new(20.0 * a.cos(), 20.0 * a.sin())
+            })
+            .collect();
+        let mut closed = MLine::new(&style, &closed_pts, true, MLineJust::Zero, 1.0);
+        let seg5_mid = closed_pts[5].mid(closed_pts[6]);
+        let seg5_len = closed_pts[5].dist(closed_pts[6]);
+        let half_len = seg5_len * 0.5;
+        closed.vertices[5].cuts.push(MLineCut { element: 0, start: half_len - 1.5, end: half_len + 1.5 });
+        let cg = closed.geometry();
+        assert!(cg.fill.len() <= 3, "expected 1 wrapped uncut run + slabs, got {} loops", cg.fill.len());
+        assert!(!covers(&cg.fill, seg5_mid), "cut opening removes fill at seg5 midpoint");
+        assert!(covers(&cg.fill, closed_pts[0].mid(closed_pts[1])), "uncut wrap across vertex 0 remains filled");
     }
 }
