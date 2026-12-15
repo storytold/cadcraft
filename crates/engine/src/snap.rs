@@ -2,6 +2,8 @@
 
 mod curves;
 pub mod iso;
+#[cfg(test)]
+mod spline_snap;
 pub mod tracking;
 mod viewport;
 
@@ -1124,6 +1126,17 @@ impl Sink<'_> {
                 }
             }
             Prim::Spline(s) => {
+                if osmode & (mode::END | mode::QUA) != 0 {
+                    s.landmarks(self.probe, osmode & mode::QUA != 0, |landmark, point| {
+                        let bit = match landmark {
+                            cadcraft_geom::SplineLandmark::Corner => mode::END,
+                            cadcraft_geom::SplineLandmark::Extremum => mode::QUA,
+                        };
+                        if osmode & bit != 0 {
+                            cands.push((bit, point));
+                        }
+                    });
+                }
                 if osmode & mode::END != 0 && !s.closed {
                     let (lo, hi) = s.domain();
                     cands.push((mode::END, s.eval(lo)));

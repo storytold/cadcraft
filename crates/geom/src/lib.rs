@@ -16,6 +16,7 @@ mod nurbs;
 pub mod region;
 mod spline;
 mod spline_fit;
+mod spline_landmarks;
 mod vec;
 
 pub use bounds::Bounds2;
@@ -28,6 +29,7 @@ pub use intersect::{circle_circle, intersect_ext, intersect_segments, line_circl
 pub use mat::{Mat3, Mat4};
 pub use spline::{MAX_DEGREE as MAX_SPLINE_DEGREE, Spline};
 pub use spline_fit::{FitOptions, KnotParam};
+pub use spline_landmarks::SplineLandmark;
 pub use vec::{Vec2, Vec3};
 
 /// Geometric tolerance for coincidence tests in drawing units.
