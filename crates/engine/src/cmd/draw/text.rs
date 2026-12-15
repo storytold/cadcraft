@@ -25,8 +25,21 @@ pub(crate) fn justify(j: &str) -> Option<(HAlign, VAlign)> {
     })
 }
 
+/// The justification options TEXT offers, in prompt order.
+const JUSTIFY_OPTIONS: [&str; 15] = ["Left", "Center", "Right", "Align", "Middle", "Fit", "TL", "TC", "TR", "ML", "MC", "MR", "BL", "BC", "BR"];
+
+/// The prompt for a justification option. Align and Fit run between two baseline points, so a
+/// command that takes one point (`-ATTDEF`) passes `two_points: false` and doesn't list them.
+pub(crate) fn justify_prompt(two_points: bool) -> Prompt {
+    let options: Vec<&str> = JUSTIFY_OPTIONS.into_iter().filter(|o| two_points || !matches!(*o, "Align" | "Fit")).collect();
+    Prompt::new("Enter an option", Accept::TEXT).kw(&options)
+}
+
 pub(crate) fn make_text(s: &Session, at: Vec2, value: &str, height: f64, rotation: f64, j: (HAlign, VAlign)) -> EntityKind {
     let style = s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into());
+    // New text takes Backwards and Upside down from its style, as AutoCAD's does; later style
+    // changes don't change them.
+    let (backwards, upside_down) = s.doc().ok().and_then(|d| d.text_style(&style)).map_or((false, false), |t| (t.backwards, t.upside_down));
     let (h, v) = j;
     let left = h == HAlign::Left && v == VAlign::Baseline;
     EntityKind::Text(Text {
@@ -40,6 +53,8 @@ pub(crate) fn make_text(s: &Session, at: Vec2, value: &str, height: f64, rotatio
         style,
         halign: h,
         valign: v,
+        backwards,
+        upside_down,
     })
 }
 
@@ -82,6 +97,7 @@ pub(super) fn run_mtext(s: &mut Session, p: &Value) -> Result<Value> {
         line_spacing: f64_or(p, "lineSpacing", 1.0),
         line_spacing_exact: bool_or(p, "lineSpacingExact", false),
         columns: crate::cmd::mtext_opts::json_columns(p, height, width)?,
+        background: None,
     });
     added(s.add_entity(k)?)
 }
@@ -119,8 +135,7 @@ impl Interactive for TextM {
     fn prompt(&self, s: &Session) -> Prompt {
         let th = s.doc().map(|d| d.header.f64("TEXTSIZE", 0.2)).unwrap_or(0.2);
         if self.asking_justify {
-            return Prompt::new("Enter an option", Accept::TEXT)
-                .kw(&["Left", "Center", "Right", "Align", "Middle", "Fit", "TL", "TC", "TR", "ML", "MC", "MR", "BL", "BC", "BR"]);
+            return justify_prompt(true);
         }
         match (self.at, self.height, self.rotation) {
             (None, _, _) => Prompt::new("Specify start point of text", Accept::POINT).kw(&["Justify", "Style"]),
@@ -223,7 +238,7 @@ impl Interactive for MTextM {
             None => Prompt::new("Specify first corner", Accept::POINT),
             Some(a) if !self.boxed() => Prompt::new("Specify opposite corner", Accept::POINT)
                 .kw(&["Height", "Justify", "Line spacing", "Rotation", "Style", "Width", "Columns"])
-                .base(a),
+                .corner(a),
             _ if self.lines.is_empty() => Prompt::new("Enter text (use \\P for new paragraphs)", Accept::TEXT),
             _ => Prompt::new("Enter next line of text (empty line to finish)", Accept::TEXT),
         }

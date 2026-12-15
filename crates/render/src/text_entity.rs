@@ -8,51 +8,60 @@ pub(crate) fn text_style(d: &Drawing, name: &str) -> cadcraft_doc::TextStyle {
 /// The font a text style draws with: its font file (TrueType, or an SHX font found by name),
 /// its big font and its vertical flag.
 pub fn style_font(ts: &cadcraft_doc::TextStyle) -> cadcraft_fonts::TextFont {
-    style_font_with_hint(ts, None)
+    cadcraft_fonts::TextFont::resolve_style(&ts.font, &ts.big_font, ts.vertical)
 }
 
-/// Like [`style_font`], with an optional legacy font hint.
-pub fn style_font_with_hint(ts: &cadcraft_doc::TextStyle, hint: Option<&str>) -> cadcraft_fonts::TextFont {
-    cadcraft_fonts::TextFont::resolve_style(hint.unwrap_or(&ts.font), &ts.big_font, ts.vertical)
-}
-
-/// Shape a TEXT / ATTRIB / ATTDEF with its style's font and generation flags.
+/// Shape a TEXT / ATTRIB / ATTDEF with its style's font and generation flags, at the height it is
+/// drawn at ([`Drawing::text_height`]: a text stored without a height takes its style's or the
+/// drawing's text size).
 pub fn place_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> (cadcraft_fonts::Shaped, Bounds2) {
     let ts = text_style(d, &t.style);
-    let hint = cadcraft_fonts::legacy_encoding::font_hint(&[&ts.font, &t.style]);
+    let (font, mut params) = text_params_for(&ts, t);
+    params.height = d.text_height(t);
+    let hint = cadcraft_fonts::legacy_encoding::font_hint(&[&ts.font]);
     let transcoded = cadcraft_fonts::legacy_encoding::transcode(value, hint);
-    let font = style_font_with_hint(&ts, hint);
+    cadcraft_fonts::place(&font, &transcoded, &params)
+}
+
+/// The dimensions used to display a two-point TEXT, ATTRIB or ATTDEF, for file writers.
+pub fn fitted_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> cadcraft_doc::Text {
+    let ts = text_style(d, &t.style);
+    let (font, params) = text_params_for(&ts, t);
+    let fitted = cadcraft_fonts::fit_params(&font, value, &params);
+    cadcraft_doc::Text { height: fitted.height, rotation: fitted.rotation, width_factor: fitted.width_factor, ..t.clone() }
+}
+
+fn text_params_for(ts: &cadcraft_doc::TextStyle, t: &cadcraft_doc::Text) -> (cadcraft_fonts::TextFont, cadcraft_fonts::TextParams) {
+    let font = style_font(ts);
     let (h, v) = align(t.halign, t.valign);
-    let twf = if t.width_factor.is_finite() && t.width_factor > 0.0 { t.width_factor } else { 1.0 };
-    let swf = if ts.width_factor.is_finite() && ts.width_factor > 0.0 { ts.width_factor } else { 1.0 };
     let p = cadcraft_fonts::TextParams {
         insert: t.insert.xy(),
         align_pt: t.align_pt.map(|p| p.xy()),
         height: t.height,
         rotation: t.rotation,
-        width_factor: twf * swf,
-        oblique: t.oblique + ts.oblique,
+        width_factor: t.width_factor,
+        oblique: t.oblique,
         h,
         v,
-        backwards: ts.backwards,
-        upside_down: ts.upside_down,
+        backwards: t.backwards,
+        upside_down: t.upside_down,
     };
-    cadcraft_fonts::place(&font, &transcoded, &p)
+    (font, p)
 }
 
-/// Lay out an MTEXT with its style's font.
+/// Lay out an MTEXT with its style's font, at the height it is laid out at
+/// ([`Drawing::mtext_height`]).
 pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextLayout {
     let ts = text_style(d, &t.style);
-    let hint = cadcraft_fonts::legacy_encoding::font_hint(&[&ts.font, &t.style]);
     let params = cadcraft_fonts::MTextParams {
         insert: t.insert.xy(),
-        height: t.height,
+        height: d.mtext_height(t),
         width: t.width,
         attach: t.attach,
         rotation: t.rotation,
         line_spacing: t.line_spacing,
         line_spacing_exact: t.line_spacing_exact,
-        font: style_font_with_hint(&ts, hint),
+        font: style_font(&ts),
         width_factor: ts.width_factor,
         oblique: ts.oblique,
         columns: t.columns.as_ref().map(|c| cadcraft_fonts::MTextColumnSpec {
@@ -64,6 +73,7 @@ pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fon
             reversed: c.flow_reversed,
         }),
     };
+    let hint = cadcraft_fonts::legacy_encoding::font_hint(&[&ts.font]);
     let transcoded = transcode_mtext(&t.contents, hint);
     cadcraft_fonts::layout_mtext_with(&transcoded, &params)
 }
@@ -80,11 +90,96 @@ fn mtext_color(c: Option<cadcraft_fonts::MTextColor>, rgb: Ink) -> Ink {
     }
 }
 
-pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, t: &cadcraft_doc::MText, rgb: Ink, lw: f32) {
+pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::MText, rgb: Ink, lw: f32) {
     let l = layout_mtext_entity(ctx.d, t);
+    let layer_name = if layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { layer };
+    let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
+    if b.opts.fill
+        && let Some(bg) = &t.background
+        && (bg.mask & 0x03) != 0
+        && let tris = mtext_bg_tris(ctx.d, t, &l, bg.scale)
+        && !tris.is_empty()
+    {
+        let n = b.list.prims.len();
+        let use_mask = (bg.mask & 2) != 0 || bg.color.is_none();
+        let fill_ink = match bg.color {
+            Some(c) if !use_mask => ink(c, layer_color, ctx.block_color),
+            _ => Ink { rgb: Rgb(255, 255, 255), aci7: false, aci: 0 },
+        };
+        b.tris(ctx, fill_ink, &tris);
+        if use_mask && let Some(p) = b.list.prims.get_mut(n) {
+            p.kind = super::Kind::Mask;
+        }
+    }
     for p in &l.pieces {
         b.shaped(ctx, mtext_color(p.color, rgb), lw, &p.shaped);
     }
+}
+
+/// The background's triangles: two per column, each column's box grown by its own text and the
+/// border offset, so the gutters between columns stay unmasked.
+fn mtext_bg_tris(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MTextLayout, scale: f64) -> Vec<cadcraft_geom::Vec2> {
+    let rot = if t.rotation.is_finite() { t.rotation } else { 0.0 };
+    let u_owned;
+    let u = if rot == 0.0 {
+        l
+    } else {
+        u_owned = layout_mtext_entity(d, &cadcraft_doc::MText { rotation: 0.0, background: None, ..t.clone() });
+        &u_owned
+    };
+    let mut boxes = u.column_bounds.clone();
+    // Each point grows the column nearest to it across: the last one starting at or left of it,
+    // or the next one when that is closer.
+    let mut starts: Vec<(f64, usize)> = boxes.iter().map(|c| c.min.x).zip(0..).collect();
+    starts.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for stroke in &u.strokes {
+        // The column of the stroke's point before this one. A stroke that goes on into another
+        // column (text too wide for its own) crosses the gutter: the column it comes from grows
+        // to its far end too, so the whole of it is behind that column's quad.
+        let mut from: Option<usize> = None;
+        for q in stroke {
+            if !q.is_finite() {
+                from = None;
+                continue;
+            }
+            let k = starts.partition_point(|(x, _)| *x <= q.x);
+            let next = starts.get(k).map(|&(x, i)| (x - q.x, i));
+            let prev = k.checked_sub(1).and_then(|k| starts.get(k)).map(|&(_, i)| (boxes.get(i).map_or(0.0, |c| q.x - c.max.x), i));
+            let nearest = match (prev, next) {
+                (Some((past, i)), Some((short, j))) => {
+                    if short < past {
+                        j
+                    } else {
+                        i
+                    }
+                }
+                (Some((_, i)), None) | (None, Some((_, i))) => i,
+                (None, None) => break,
+            };
+            for column in [Some(nearest), from.filter(|i| *i != nearest)].into_iter().flatten() {
+                if let Some(c) = boxes.get_mut(column) {
+                    c.add(*q);
+                }
+            }
+            from = Some(nearest);
+        }
+    }
+    // The border is a factor of the height the text is laid out at, not of the stored one (a text
+    // stored without a height is laid out at its style's or the drawing's text size).
+    let gap = (scale - 1.0).clamp(0.0, 4.0) * d.mtext_height(t);
+    let at = t.insert.xy();
+    let (x, y) = (cadcraft_geom::Vec2::from_angle(rot), cadcraft_geom::Vec2::from_angle(rot).perp());
+    let turn = |p: cadcraft_geom::Vec2| at + x * (p.x - at.x) + y * (p.y - at.y);
+    let mut tris = Vec::with_capacity(boxes.len() * 6);
+    for bounds in boxes {
+        if !(bounds.width().is_finite() && bounds.height().is_finite()) || bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+            continue;
+        }
+        let (lo, hi) = (bounds.min - cadcraft_geom::Vec2::new(gap, gap), bounds.max + cadcraft_geom::Vec2::new(gap, gap));
+        let [p0, p1, p2, p3] = [lo, cadcraft_geom::Vec2::new(hi.x, lo.y), hi, cadcraft_geom::Vec2::new(lo.x, hi.y)].map(turn);
+        tris.extend([p0, p1, p2, p0, p2, p3]);
+    }
+    tris
 }
 
 /// A TEXT's justification as the fonts' alignment (used where text is placed outside a build).
@@ -113,21 +208,34 @@ fn align(h: cadcraft_doc::HAlign, v: cadcraft_doc::VAlign) -> (cadcraft_fonts::A
 
 /// Transcode an MTEXT string preserving formatting and control codes (e.g. `\c16711680;`, `\C1;`,
 /// `\H2.5;`, `\P`, `\L`, `\l`, `\S...;`). Only text runs between markup codes are transcoded.
-pub fn transcode_mtext(contents: &str, hint: Option<&str>) -> String {
+pub fn transcode_mtext<'a>(contents: &'a str, hint: Option<&str>) -> std::borrow::Cow<'a, str> {
+    use std::borrow::Cow;
+    if contents.is_empty() || cadcraft_fonts::legacy_encoding::is_legacy_font_hint_disabled() {
+        return Cow::Borrowed(contents);
+    }
     if !contents.contains('\\') && !contents.contains('{') && !contents.contains('}') {
-        return cadcraft_fonts::legacy_encoding::transcode(contents, hint).into_owned();
+        return cadcraft_fonts::legacy_encoding::transcode(contents, hint);
+    }
+    let base_hint = hint.and_then(|h| cadcraft_fonts::legacy_encoding::font_hint(&[h]));
+    if base_hint.is_none() && !contents.contains("\\f") && !contents.contains("\\F") {
+        return Cow::Borrowed(contents);
     }
 
     let mut out = String::with_capacity(contents.len());
     let chars: Vec<char> = contents.chars().collect();
     let mut i = 0;
     let mut text_run = String::new();
-    let mut current_hint: Option<String> = hint.map(|s| s.to_string());
+    let mut current_hint: Option<String> = base_hint.map(str::to_string);
     let mut hint_stack: Vec<Option<String>> = Vec::new();
+    let mut changed = false;
 
-    let flush_text = |run: &mut String, out: &mut String, h: Option<&str>| {
+    let flush_text = |run: &mut String, out: &mut String, h: Option<&str>, changed: &mut bool| {
         if !run.is_empty() {
-            out.push_str(&cadcraft_fonts::legacy_encoding::transcode(run, h));
+            let transcoded = cadcraft_fonts::legacy_encoding::transcode(run, h);
+            if matches!(transcoded, Cow::Owned(_)) {
+                *changed = true;
+            }
+            out.push_str(&transcoded);
             run.clear();
         }
     };
@@ -140,21 +248,23 @@ pub fn transcode_mtext(contents: &str, hint: Option<&str>) -> String {
                 match code {
                     // 1. Argument-less 2-character control codes and toggles (no ';' needed)
                     'P' | 'N' | '~' | '\\' | '{' | '}' | 'L' | 'l' | 'O' | 'o' | 'K' | 'k' | 'X' | 'x' => {
-                        flush_text(&mut text_run, &mut out, current_hint.as_deref());
+                        flush_text(&mut text_run, &mut out, current_hint.as_deref(), &mut changed);
                         out.push('\\');
                         out.push(code);
                         i += 2;
                     }
                     // Stacked fraction: \S <top> <sep> <bottom> ;
                     'S' => {
-                        flush_text(&mut text_run, &mut out, current_hint.as_deref());
+                        flush_text(&mut text_run, &mut out, current_hint.as_deref(), &mut changed);
                         out.push('\\');
                         out.push('S');
                         let mut j = i + 2;
                         let mut stack_content = String::new();
+                        let mut has_semi = false;
                         while let Some(&ch) = chars.get(j) {
                             j += 1;
                             if ch == ';' {
+                                has_semi = true;
                                 break;
                             }
                             stack_content.push(ch);
@@ -165,18 +275,27 @@ pub fn transcode_mtext(contents: &str, hint: Option<&str>) -> String {
                             let bottom = &stack_content[sep_idx + 1..];
                             let t_top = cadcraft_fonts::legacy_encoding::transcode(top, current_hint.as_deref());
                             let t_bottom = cadcraft_fonts::legacy_encoding::transcode(bottom, current_hint.as_deref());
+                            if matches!(t_top, Cow::Owned(_)) || matches!(t_bottom, Cow::Owned(_)) {
+                                changed = true;
+                            }
                             out.push_str(&t_top);
                             out.push_str(sep);
                             out.push_str(&t_bottom);
                         } else {
-                            out.push_str(&cadcraft_fonts::legacy_encoding::transcode(&stack_content, current_hint.as_deref()));
+                            let t_stack = cadcraft_fonts::legacy_encoding::transcode(&stack_content, current_hint.as_deref());
+                            if matches!(t_stack, Cow::Owned(_)) {
+                                changed = true;
+                            }
+                            out.push_str(&t_stack);
                         }
-                        out.push(';');
+                        if has_semi {
+                            out.push(';');
+                        }
                         i = j;
                     }
                     // Unterminated escapes: \U+XXXX (4 hex digits) and \M+NXXXX (5 hex digits)
                     'U' | 'M' if chars.get(i + 2) == Some(&'+') => {
-                        flush_text(&mut text_run, &mut out, current_hint.as_deref());
+                        flush_text(&mut text_run, &mut out, current_hint.as_deref(), &mut changed);
                         let digits = if code == 'U' { 4 } else { 5 };
                         let mut j = i + 3;
                         while j < i + 3 + digits && chars.get(j).is_some_and(|c| c.is_ascii_hexdigit()) {
@@ -189,7 +308,7 @@ pub fn transcode_mtext(contents: &str, hint: Option<&str>) -> String {
                     }
                     // Codes with arguments terminated by ';' (\c, \C, \H, \W, \Q, \A, \f, \F, \T, \p, etc.)
                     _ => {
-                        flush_text(&mut text_run, &mut out, current_hint.as_deref());
+                        flush_text(&mut text_run, &mut out, current_hint.as_deref(), &mut changed);
                         let start = i;
                         let mut j = i + 2;
                         while let Some(&ch) = chars.get(j) {
@@ -218,7 +337,7 @@ pub fn transcode_mtext(contents: &str, hint: Option<&str>) -> String {
                 }
             }
             '{' => {
-                flush_text(&mut text_run, &mut out, current_hint.as_deref());
+                flush_text(&mut text_run, &mut out, current_hint.as_deref(), &mut changed);
                 if hint_stack.len() < 256 {
                     hint_stack.push(current_hint.clone());
                 }
@@ -226,7 +345,7 @@ pub fn transcode_mtext(contents: &str, hint: Option<&str>) -> String {
                 i += 1;
             }
             '}' => {
-                flush_text(&mut text_run, &mut out, current_hint.as_deref());
+                flush_text(&mut text_run, &mut out, current_hint.as_deref(), &mut changed);
                 if let Some(h) = hint_stack.pop() {
                     current_hint = h;
                 }
@@ -239,6 +358,6 @@ pub fn transcode_mtext(contents: &str, hint: Option<&str>) -> String {
             }
         }
     }
-    flush_text(&mut text_run, &mut out, current_hint.as_deref());
-    out
+    flush_text(&mut text_run, &mut out, current_hint.as_deref(), &mut changed);
+    if changed { Cow::Owned(out) } else { Cow::Borrowed(contents) }
 }

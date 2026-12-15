@@ -36,9 +36,6 @@ pub trait LegacyProfile: Sync {
     /// legacy profile.
     fn match_font(&self, font: &str) -> Option<ProfileHit>;
 
-    /// Conservatively inspect text `s` when no recognized legacy font name was provided.
-    fn detect(&self, s: &str) -> Option<ProfileHit>;
-
     /// Transcode legacy-encoded text `s` into Unicode NFC according to `hit`.
     fn decode<'a>(&self, s: &'a str, hit: ProfileHit) -> Cow<'a, str>;
 
@@ -89,15 +86,14 @@ pub fn font_hint_with<'a>(profiles: &[&dyn LegacyProfile], candidates: &[&'a str
 
 /// Transcode legacy 8-bit CAD text to Unicode NFC using registered encoding profiles.
 ///
-/// If `hint` matches a registered profile's font naming rules, that profile decodes the text;
-/// otherwise each profile's conservative [`LegacyProfile::detect`] heuristic is tried in order.
-/// Returns `Cow::Borrowed(s)` with zero allocation when no legacy encoding applies.
-///
-/// If legacy font hint detection has been disabled via [`set_legacy_font_hint_disabled`],
-/// `hint` is ignored.
+/// Transcoding ONLY runs when `hint` matches a registered profile's font naming rules.
+/// Returns `Cow::Borrowed(s)` with zero allocation when no legacy encoding applies or when
+/// legacy font hint detection has been disabled via [`set_legacy_font_hint_disabled`].
 pub fn transcode<'a>(s: &'a str, hint: Option<&str>) -> Cow<'a, str> {
-    let effective_hint = if is_legacy_font_hint_disabled() { None } else { hint };
-    transcode_with(PROFILES, s, effective_hint)
+    if is_legacy_font_hint_disabled() {
+        return Cow::Borrowed(s);
+    }
+    transcode_with(PROFILES, s, hint)
 }
 
 /// Like [`transcode`], using an explicit slice of profiles.
@@ -110,11 +106,6 @@ pub fn transcode_with<'a>(profiles: &[&dyn LegacyProfile], s: &'a str, hint: Opt
             if let Some(hit) = p.match_font(h) {
                 return p.decode(s, hit);
             }
-        }
-    }
-    for p in profiles {
-        if let Some(hit) = p.detect(s) {
-            return p.decode(s, hit);
         }
     }
     Cow::Borrowed(s)
@@ -146,24 +137,6 @@ pub fn substitute_face_with(profiles: &[&dyn LegacyProfile], font: &str) -> Opti
     None
 }
 
-/// Return true if `text` contains legacy-encoded characters that would be
-/// transcoded under `hint`.
-///
-/// UI and engine layers can query this to detect whether a text entity requires
-/// transcoding before or after rendering.
-pub fn is_legacy_text(text: &str, hint: Option<&str>) -> bool {
-    transcode(text, hint) != text
-}
-
-/// Return a human-readable summary of the matched legacy encoding family.
-pub fn transcode_summary(hint: Option<&str>) -> &'static str {
-    match hint.and_then(vietnamese::is_vietnamese_font) {
-        Some(vietnamese::VietnameseEncoding::Vni) => "VNI Windows",
-        Some(vietnamese::VietnameseEncoding::Tcvn3) | Some(vietnamese::VietnameseEncoding::Tcvn3H) => "TCVN3",
-        None => "legacy 8-bit",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,10 +152,6 @@ mod tests {
             if font.trim().eq_ignore_ascii_case("dummy-serif.ttf") { Some(ProfileHit { profile: "dummy", variant: 1 }) } else { None }
         }
 
-        fn detect(&self, s: &str) -> Option<ProfileHit> {
-            if s.contains("\u{00BF}\u{00BF}") { Some(ProfileHit { profile: "dummy", variant: 1 }) } else { None }
-        }
-
         fn decode<'a>(&self, s: &'a str, _hit: ProfileHit) -> Cow<'a, str> {
             if s.contains('\u{00BF}') { Cow::Owned(s.replace('\u{00BF}', "Ω")) } else { Cow::Borrowed(s) }
         }
@@ -194,9 +163,10 @@ mod tests {
 
     #[test]
     fn european_text_under_standard_and_arial_stays_borrowed() {
-        let samples = ["Piñón", "Façade", "Übergang", "Straße", "Piñón, Façade, Übergang, Straße", "Größe, Österreich, Niño, Señora, Garçon"];
+        let samples =
+            ["João", "Più", "Piñón", "Façade", "Übergang", "Straße", "Piñón, Façade, Übergang, Straße", "Größe, Österreich, Niño, Señora, Garçon"];
         for sample in samples {
-            for hint in [None, Some("Standard"), Some("Arial"), Some("arial.ttf")] {
+            for hint in [None, Some("Standard"), Some("Arial"), Some("romans.shx"), Some("txt"), Some("arial.ttf")] {
                 let res = transcode(sample, hint);
                 assert!(matches!(res, Cow::Borrowed(_)), "Expected Cow::Borrowed for {sample:?} with hint {hint:?}, got Owned({res:?})");
                 assert_eq!(res, sample);
@@ -214,8 +184,9 @@ mod tests {
         assert_eq!(substitute_face_with(profiles, hint.unwrap_or("")), Some(FontClass::Serif));
         assert_eq!(transcode_with(profiles, "R=10\u{00BF}", hint), "R=10Ω");
 
-        // Dummy profile matched via unhinted detect
-        assert_eq!(transcode_with(profiles, "VAL \u{00BF}\u{00BF}", Some("Standard")), "VAL ΩΩ");
+        // Non-legacy font hint must never trigger blind content-based decoding
+        let unhinted = transcode_with(profiles, "VAL \u{00BF}\u{00BF}", Some("Standard"));
+        assert!(matches!(unhinted, Cow::Borrowed("VAL \u{00BF}\u{00BF}")));
 
         // Vietnamese profile continues to work alongside DummyProfile
         let vn_hint = font_hint_with(profiles, &[".VnTime", "Standard"]);
@@ -231,26 +202,5 @@ mod tests {
         assert_eq!(font_hint(&[".VnArialH", "Standard"]), Some(".VnArialH"));
         assert_eq!(font_hint(&["arial.ttf", "Standard"]), None);
         assert_eq!(font_hint(&["", ""]), None);
-    }
-
-    #[test]
-    fn legacy_font_hint_is_enabled_by_default() {
-        assert!(!is_legacy_font_hint_disabled());
-    }
-
-    #[test]
-    fn is_legacy_text_and_transcode_summary_surface_status() {
-        assert!(is_legacy_text("B¶n vÏ", Some(".VnTime")));
-        assert!(!is_legacy_text("Bản vẽ", Some(".VnTime")));
-        assert!(!is_legacy_text("Hello", None));
-
-        assert_eq!(transcode_summary(Some(".VnTime")), "TCVN3");
-        assert_eq!(transcode_summary(Some(".VnTimeH")), "TCVN3");
-        assert_eq!(transcode_summary(Some("VnArial")), "TCVN3");
-        assert_eq!(transcode_summary(Some("vnsimli.shx")), "TCVN3");
-        assert_eq!(transcode_summary(Some("VNI-Helve")), "VNI Windows");
-        assert_eq!(transcode_summary(Some("VHELVCN.TTF")), "VNI Windows");
-        assert_eq!(transcode_summary(Some("Standard")), "legacy 8-bit");
-        assert_eq!(transcode_summary(None), "legacy 8-bit");
     }
 }

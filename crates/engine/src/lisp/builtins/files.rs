@@ -10,9 +10,35 @@ pub struct LispFile {
     pub writing: bool,
     pub append: bool,
     pub lines: std::collections::VecDeque<String>,
+    /// How far (bytes) `read-char` has read into the first of `lines`.
+    pub pos: usize,
+    /// The last of `lines` had no terminator in the file, so `read-char` gives no 10 after it.
+    pub unterminated: bool,
     pub text: String,
 }
 
+/// The lines of a file's text, ended by LF or CRLF (a lone CR is data), and whether the last of
+/// them had a terminator. `count` is the number of lines (as `str::lines` counts them), so the
+/// queue is allocated exactly once.
+fn split_lines(t: &str, count: usize) -> (std::collections::VecDeque<String>, bool) {
+    // Exact capacity: collecting would grow by doubling and hold unbilled slack.
+    let mut lines = std::collections::VecDeque::with_capacity(count);
+    lines.extend(t.split_inclusive('\n').map(|l| match l.strip_suffix('\n') {
+        Some(l) => l.strip_suffix('\r').unwrap_or(l).to_string(),
+        None => l.to_string(),
+    }));
+    (lines, !t.is_empty() && !t.ends_with('\n'))
+}
+
+impl LispFile {
+    /// Whether the line at the front is the last and has no terminator in the file, so it is
+    /// followed by the end of the file rather than by a line end.
+    pub fn at_unterminated_last(&self) -> bool {
+        self.unterminated && self.lines.len() == 1
+    }
+}
+
+/// LISP `open`: a file handle, or nil when the file can't be opened or the automation roots refuse it.
 pub(super) fn open(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 2, 3)?;
     let path = string(&a[0])?.to_string();
@@ -21,18 +47,24 @@ pub(super) fn open(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> 
         "r" => (false, false),
         "w" => (true, false),
         "a" => (true, true),
-        _ => return Err(LispError::new(format!("bad argument value: file mode {mode}"))),
+        _ => {
+            return Err(LispError::new(format!("bad argument value: file mode {mode}")));
+        }
     };
-    let mut f = LispFile { path: path.clone(), writing, append, lines: Default::default(), text: String::new() };
+    let mut f = LispFile { path: path.clone(), writing, append, lines: Default::default(), pos: 0, unterminated: false, text: String::new() };
     if !writing {
         match read_text_file(&path) {
             Some(t) => {
-                charge_bytes(t.len())?;
-                f.lines = t.lines().map(str::to_string).collect();
+                // Each line has a String header and a separately allocated buffer. Charge a
+                // conservative 64 bytes per line for both, including the allocator's minimum
+                // allocation size, before collecting so many short lines cannot evade the budget.
+                let count = t.lines().count();
+                charge_bytes(t.len().saturating_add(count.saturating_mul(64)))?;
+                (f.lines, f.unterminated) = split_lines(&t, count);
             }
             None => return Ok(Flow::Value(Value::Nil)),
         }
-    } else if !can_write(&path) {
+    } else if crate::file_access::check_write(&path).is_err() || !can_write(&path) {
         return Ok(Flow::Value(Value::Nil));
     }
     let id = ctx.env.next_file;
@@ -43,8 +75,12 @@ pub(super) fn open(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> 
 
 pub(super) fn close(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 1, 1)?;
-    let Value::File(id) = a[0] else { return Err(LispError::bad_arg("streamp", &a[0])) };
-    let Some(f) = ctx.env.files.remove(&id) else { return Err(LispError::bad_arg("streamp", &a[0])) };
+    let Value::File(id) = a[0] else {
+        return Err(LispError::bad_arg("streamp", &a[0]));
+    };
+    let Some(f) = ctx.env.files.remove(&id) else {
+        return Err(LispError::bad_arg("streamp", &a[0]));
+    };
     if f.writing {
         write_text_file(&f.path, &f.text, f.append);
     }
@@ -53,8 +89,20 @@ pub(super) fn close(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError>
 
 pub(super) fn read_line(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     arity(&a, 0, 1)?;
-    let Some(Value::File(id)) = a.first() else { return Ok(Flow::Value(Value::Nil)) };
-    let line = ctx.env.files.get_mut(id).filter(|f| !f.writing).and_then(|f| f.lines.pop_front());
+    let Some(Value::File(id)) = a.first() else {
+        return Ok(Flow::Value(Value::Nil));
+    };
+    // The rest of the line: what `read-char` hasn't read of it yet. Nothing left of an
+    // unterminated last line is the end of the file.
+    let line = ctx.env.files.get_mut(id).filter(|f| !f.writing).and_then(|f| {
+        let last_unterminated = f.at_unterminated_last();
+        let l = f.lines.pop_front()?;
+        let rest = l.get(std::mem::take(&mut f.pos)..).unwrap_or("").to_string();
+        if last_unterminated && rest.is_empty() {
+            return None;
+        }
+        Some(rest)
+    });
     Ok(Flow::Value(line.map(|l| Value::str(&l)).unwrap_or_default()))
 }
 
@@ -77,6 +125,7 @@ pub fn read_text_file(path: impl AsRef<std::path::Path>) -> Option<String> {
     // Read through a byte-limited, regular-file-only reader so a path naming an endless device
     // cannot exhaust memory before the 64 MiB cap is enforced (CWE-400).
     const MAX: usize = 64 * 1024 * 1024;
+    crate::file_access::check_read(path.as_ref()).ok()?;
     let bytes = crate::capped_read::read_capped(path.as_ref(), MAX).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
 }
@@ -97,11 +146,26 @@ fn can_write(_path: &str) -> bool {
     false
 }
 
+/// Write or append `text`, doing nothing when the automation roots refuse the path.
 #[cfg(not(target_arch = "wasm32"))]
 fn write_text_file(path: &str, text: &str, append: bool) {
     use std::io::Write;
-    let f = std::fs::OpenOptions::new().create(true).write(true).append(append).truncate(!append).open(path);
-    if let Ok(mut f) = f {
+    if crate::file_access::check_write(path).is_err() {
+        return;
+    }
+    // Opened without blocking and without truncating, so a FIFO with no reader fails at once
+    // instead of stalling the interpreter; only a regular file is then truncated and written.
+    let mut o = std::fs::OpenOptions::new();
+    o.create(true).write(true).append(append);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        o.custom_flags(libc::O_NONBLOCK);
+    }
+    if let Ok(mut f) = o.open(path)
+        && f.metadata().is_ok_and(|m| m.is_file())
+        && (append || f.set_len(0).is_ok())
+    {
         let _ = f.write_all(text.as_bytes());
     }
 }
@@ -109,12 +173,41 @@ fn write_text_file(path: &str, text: &str, append: bool) {
 #[cfg(target_arch = "wasm32")]
 fn write_text_file(_path: &str, _text: &str, _append: bool) {}
 
+/// A file or a folder: routines test whether a module is installed with `(findfile "module/.")`.
+/// Outside the automation roots the answer is no.
 #[cfg(not(target_arch = "wasm32"))]
-fn file_exists(path: &str) -> bool {
-    std::path::Path::new(path).is_file()
+pub fn file_exists(path: &str) -> bool {
+    let p = std::path::Path::new(path);
+    crate::file_access::check_read(p).is_ok() && (p.is_file() || p.is_dir())
 }
 
 #[cfg(target_arch = "wasm32")]
-fn file_exists(_path: &str) -> bool {
+pub fn file_exists(_path: &str) -> bool {
     false
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// Writing to a FIFO with no reader returns at once, and a regular file is still replaced.
+    #[test]
+    fn write_to_a_fifo_without_a_reader_does_not_block() {
+        // A fresh directory: `create_dir` fails if the name exists, so no stale pipe or planted symlink is reused.
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("cadcraft-lispfifo-{}-{nanos}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let fifo = dir.join("pipe");
+        assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
+        let started = std::time::Instant::now();
+        write_text_file(fifo.to_str().unwrap(), "x", false);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        let f = dir.join("f.txt");
+        std::fs::write(&f, "long old text").unwrap();
+        write_text_file(f.to_str().unwrap(), "new", false);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
+        write_text_file(f.to_str().unwrap(), "+", true);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "new+");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

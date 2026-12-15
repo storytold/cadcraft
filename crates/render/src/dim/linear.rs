@@ -18,7 +18,6 @@ struct LinearDimState {
     text_outside: bool,
     just: u8,
     centred: bool,
-    has_x: bool,
     moved: bool,
     outside_arrows: bool,
     angle: f64,
@@ -28,22 +27,6 @@ struct LinearDimState {
     text_axis: Vec2,
     offset: Vec2,
     text_mid: Vec2,
-}
-
-fn has_dimension_split(s: &str) -> bool {
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' {
-            match chars.peek() {
-                Some('\\') => {
-                    chars.next();
-                }
-                Some('X' | 'x') => return true,
-                _ => {}
-            }
-        }
-    }
-    false
 }
 
 pub(super) fn draw_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_angle_out: &mut f64, text_mid_out: &mut Vec2) {
@@ -94,10 +77,9 @@ fn prepare_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_mid: Vec2) -
         let axis = Vec2::from_angle(angle);
         (text_width * axis.dot(u).abs() + text_height * axis.perp().dot(u).abs()) / 2.0
     };
-    let inside_angle = if st.text_inside_horizontal { 0.0 } else { along_angle };
+    let inside_angle = text_angle(config, st.text_inside_horizontal, along_angle);
     let tvp = if st.text_above == 0 && st.text_vertical_pos.is_finite() { st.text_vertical_pos } else { 0.0 };
-    let has_x = has_dimension_split(&g.mtext);
-    let centred = st.text_above == 0 && tvp.abs() < 0.7 && !has_x;
+    let centred = st.text_above == 0 && tvp.abs() < 0.7;
     let text_need = if centred { 2.0 * (extent(inside_angle) + config.gap) } else { 2.0 * extent(inside_angle) };
     let fits = !has_text || measurement >= text_need + 2.0 * arrow_width;
     let text_fits = !has_text || measurement >= text_need;
@@ -135,7 +117,6 @@ fn prepare_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_mid: Vec2) -
         text_outside,
         just,
         centred,
-        has_x,
         moved: text_outside && st.text_move != 0,
         outside_arrows: !arrows_inside && !st.suppress_outside_arrows,
         angle: 0.0,
@@ -148,6 +129,20 @@ fn prepare_linear(config: &DimConfig<'_>, g: &mut DimGeometry, text_mid: Vec2) -
     }
 }
 
+/// The text's angle: an explicit text rotation (DIMTEDIT Angle, the Properties palette's Text
+/// rotation) turns it, so the dimension line leaves room for the text as turned; otherwise
+/// horizontal (DIMTIH inside, DIMTOH outside) or `along` the line.
+fn text_angle(config: &DimConfig<'_>, horizontal: bool, along: f64) -> f64 {
+    let rotation = config.dimension.text_rotation;
+    if rotation != 0.0 && rotation.is_finite() {
+        rotation
+    } else if horizontal {
+        0.0
+    } else {
+        along
+    }
+}
+
 fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) {
     let st = config.style;
     let along_angle = readable(state.u.angle());
@@ -155,8 +150,8 @@ fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) {
         let axis = Vec2::from_angle(angle);
         (state.text_width * axis.dot(state.u).abs() + state.text_height * axis.perp().dot(state.u).abs()) / 2.0
     };
-    let inside_angle = if st.text_inside_horizontal { 0.0 } else { along_angle };
-    state.angle = if state.text_outside { if st.text_outside_horizontal { 0.0 } else { along_angle } } else { inside_angle };
+    let inside_angle = text_angle(config, st.text_inside_horizontal, along_angle);
+    state.angle = if state.text_outside { text_angle(config, st.text_outside_horizontal, along_angle) } else { inside_angle };
     state.half_extent = extent(state.angle);
     state.along_center = if state.text_outside {
         state.f2 + state.u * (2.0 * config.arrow_size.max(config.tick_size) + config.gap + state.half_extent)
@@ -183,15 +178,11 @@ fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) {
     } else {
         -state.n
     };
-    state.offset = if state.has_x {
-        Vec2::ZERO
-    } else {
-        match st.text_above {
-            0 => above * (if st.text_vertical_pos.is_finite() { st.text_vertical_pos } else { 0.0 } * config.text_height),
-            2 => state.side_out * off_along(state.side_out),
-            4 => -above * off_along(-above),
-            _ => above * off_along(above),
-        }
+    state.offset = match st.text_above {
+        0 => above * (if st.text_vertical_pos.is_finite() { st.text_vertical_pos } else { 0.0 } * config.text_height),
+        2 => state.side_out * off_along(state.side_out),
+        4 => -above * off_along(-above),
+        _ => above * off_along(above),
     };
     if state.just >= 3 && !config.dimension.user_text_pos && state.has_text {
         let (point, foot) = if state.just == 3 { (state.p1, state.f1) } else { (state.p2, state.f2) };
@@ -221,6 +212,7 @@ fn draw_linear_lines(config: &DimConfig<'_>, g: &mut DimGeometry, state: &Linear
     let dle = if state.tick_like { st.dim_line_extend * config.scale } else { 0.0 };
     let lo = if st.suppress_dim1 { state.measurement / 2.0 } else { f64::NEG_INFINITY };
     let hi = if st.suppress_dim2 { state.measurement / 2.0 } else { f64::INFINITY };
+    g.dim_axis = Some((state.f1, state.f2));
     let seg = |geometry: &mut DimGeometry, a: Vec2, b: Vec2| {
         let (ta, tb) = ((a - state.f1).dot(u), (b - state.f1).dot(u));
         let (t0, t1) = (ta.min(tb).max(lo), ta.max(tb).min(hi));
@@ -275,7 +267,9 @@ fn draw_linear_lines(config: &DimConfig<'_>, g: &mut DimGeometry, state: &Linear
         let offset = (state.text_mid - base).dot(n).abs();
         if offset > state.text_height / 2.0 + config.gap + 1e-9 {
             let side = if (base - state.text_mid).dot(state.text_axis) >= 0.0 { state.text_axis } else { -state.text_axis };
-            g.dim(vec![base, state.text_mid + side * (state.text_width / 2.0 + config.gap)]);
+            let end = state.text_mid + side * (state.text_width / 2.0 + config.gap);
+            g.text_leader = Some((base, end));
+            g.dim(vec![base, end]);
         }
     }
     if let Some(jog) = d.marks.jog_line {

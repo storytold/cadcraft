@@ -70,10 +70,6 @@ impl LegacyProfile for Vietnamese {
         is_vietnamese_font(font).map(VietnameseEncoding::to_hit)
     }
 
-    fn detect(&self, s: &str) -> Option<ProfileHit> {
-        detect_vietnamese_encoding(s).map(VietnameseEncoding::to_hit)
-    }
-
     fn decode<'a>(&self, s: &'a str, hit: ProfileHit) -> Cow<'a, str> {
         let Some(enc) = VietnameseEncoding::from_hit(hit) else {
             return Cow::Borrowed(s);
@@ -270,113 +266,6 @@ pub fn is_already_unicode_vietnamese(s: &str) -> bool {
     false
 }
 
-/// Detect if a text string has unambiguous characteristic byte signatures of VNI or TCVN3.
-pub fn detect_vietnamese_encoding(s: &str) -> Option<VietnameseEncoding> {
-    if s.is_ascii() || is_already_unicode_vietnamese(s) {
-        return None;
-    }
-
-    let mut vni_score = 0;
-    let mut tcvn_score = 0;
-    let mut vni_composite_found = false;
-    let mut tcvn_composite_found = false;
-    let mut tcvn_inversion_found = false;
-
-    let mut prev: Option<char> = None;
-    let mut chars = s.chars().peekable();
-    while let Some(c) = chars.next() {
-        if let Some(&next_c) = chars.peek() {
-            let mut matched_composite = false;
-            let is_diameter = c.eq_ignore_ascii_case(&'O') && next_c == 'Ø';
-            let is_ambiguous_western_pair = matches!(
-                (c, next_c),
-                ('A', 'É')
-                    | ('a', 'é')
-                    | ('O', 'Ù')
-                    | ('o', 'ù')
-                    | ('A', 'Ï')
-                    | ('a', 'ï')
-                    | ('O', 'Ï')
-                    | ('o', 'ï')
-                    | ('U', 'ñ')
-                    | ('u', 'ñ')
-                    | ('E', 'Ñ')
-                    | ('e', 'ñ')
-            );
-            if !is_diameter && !is_ambiguous_western_pair && match_vni_composite(c, next_c).is_some() {
-                vni_score += 2;
-                vni_composite_found = true;
-                matched_composite = true;
-            }
-            if !is_ambiguous_western_pair && match_tcvn3_composite(c, next_c).is_some() {
-                tcvn_score += 2;
-                tcvn_composite_found = true;
-                matched_composite = true;
-            }
-            if matched_composite {
-                prev = Some(next_c);
-                chars.next();
-                continue;
-            }
-        }
-
-        // Unhinted VNI single-byte characters:
-        // Standalone Latin-1 letters (like 'Ñ' in NIÑO or 'ö' in Größe) must never trigger VNI
-        // transcoding unless at least one genuine VNI composite has been identified in the string.
-        if vni_composite_found && match_vni_single(c).is_some() && !matches!(c, 'Ô' | 'ô' | 'Ò' | 'ò' | 'Ó' | 'ó') {
-            vni_score += 1;
-        }
-
-        // Unhinted TCVN3 single-byte characters:
-        // Exclude CAD symbols, punctuation, and currency marks:
-        // ©, ®, §, ¶, ·, µ, ¼, ½, ¾, °, ±, ², ³, ¿, ¡, ¢, £, ¤, ¥
-        // In unhinted text, standalone symbols like "© 2026 ACME ®" or "1½ x ¾" must NEVER
-        // trigger TCVN3 transcoding.
-        // For uppercase Latin-1 characters (0x00C0..=0x00DE) representing lowercase TCVN3 vowels,
-        // require a mid-word case inversion (preceded by ASCII lowercase, e.g. 'vÏ', 'tiÕt', 'kÕt',
-        // 'cÊu', 'thÐp').
-        // This ensures unhinted European words ("NIÑO", "ÉCOLE", "Übergang") are never falsely detected.
-        let is_excluded_symbol =
-            matches!(c, '©' | '®' | '§' | '¶' | '·' | 'µ' | '¼' | '½' | '¾' | '°' | '±' | '²' | '³' | '¿' | '¡' | '¢' | '£' | '¤' | '¥');
-
-        if !is_excluded_symbol
-            && match_tcvn3_single(c).is_some()
-            && !matches!(c, 'á' | 'â' | 'ã' | 'è' | 'é' | 'ê' | 'ì' | 'í' | 'ò' | 'ó' | 'ô' | 'õ' | 'ù' | 'ú' | 'ý')
-        {
-            let code = c as u32;
-            let is_midword_inversion = prev.is_some_and(|p| p.is_ascii_lowercase()) && (0x00C0..=0x00DE).contains(&code);
-            if is_midword_inversion {
-                tcvn_inversion_found = true;
-                tcvn_score += 2;
-            } else if tcvn_composite_found {
-                tcvn_score += 1;
-            }
-        }
-
-        prev = Some(c);
-    }
-
-    let vni_threshold = if vni_composite_found { 2 } else { usize::MAX };
-    let tcvn_threshold = if tcvn_composite_found {
-        2
-    } else if tcvn_inversion_found {
-        4
-    } else {
-        usize::MAX
-    };
-
-    let vni_valid = vni_score >= vni_threshold;
-    let tcvn_valid = tcvn_score >= tcvn_threshold;
-
-    if vni_valid && vni_score > tcvn_score {
-        Some(VietnameseEncoding::Vni)
-    } else if tcvn_valid && tcvn_score > vni_score {
-        Some(VietnameseEncoding::Tcvn3)
-    } else {
-        None
-    }
-}
-
 /// Transcode a VNI Windows string to Unicode NFC.
 pub fn transcode_vni(s: &str) -> Cow<'_, str> {
     if s.is_ascii() || is_already_unicode_vietnamese(s) {
@@ -495,8 +384,10 @@ pub fn transcode_tcvn3_h(s: &str) -> Cow<'_, str> {
 /// Thin wrapper delegating to [`super::transcode`]. If legacy font hint detection has been
 /// disabled via [`super::set_legacy_font_hint_disabled`], `font_hint` is ignored.
 pub fn transcode_vietnamese<'a>(s: &'a str, font_hint: Option<&str>) -> Cow<'a, str> {
-    let effective_hint = if super::is_legacy_font_hint_disabled() { None } else { font_hint };
-    super::transcode_with(&[&Vietnamese], s, effective_hint)
+    if super::is_legacy_font_hint_disabled() {
+        return Cow::Borrowed(s);
+    }
+    super::transcode_with(&[&Vietnamese], s, font_hint)
 }
 
 // ---------------------------------------------------------------------------
@@ -902,7 +793,6 @@ mod tests {
     #[test]
     fn test_false_positives_never_transcoded() {
         for word in ["Hòa Bình", "Chúng tôi", "Báo cáo công tác quý II", "Bê tông mác 200, cát vàng", "Piñón", "Café"] {
-            assert_eq!(detect_vietnamese_encoding(word), None, "false positive on {word}");
             assert_eq!(transcode_vietnamese(word, None), word);
             assert_eq!(transcode_vietnamese(word, Some("Standard")), word);
         }
@@ -911,7 +801,6 @@ mod tests {
     #[test]
     fn test_diameter_symbols_never_transcoded() {
         for sym in ["Ø20", "OØ20", "oØ20", "2OØ25"] {
-            assert_eq!(detect_vietnamese_encoding(sym), None, "diameter false positive on {sym}");
             assert_eq!(transcode_vietnamese(sym, None), sym);
             assert_eq!(transcode_vietnamese(sym, Some("Standard")), sym);
         }
@@ -921,7 +810,6 @@ mod tests {
     fn test_cad_symbols_and_uppercase_european_never_transcoded() {
         let cases = ["© 2026 ACME ®", "1½ x ¾", "§ 5 ¶ 2", "NIÑO", "ÉCOLE", "100° ± 0.5°", "AREA: 50 m² ± 2 m²"];
         for s in cases {
-            assert_eq!(detect_vietnamese_encoding(s), None, "failed detection on {s}");
             assert_eq!(transcode_vietnamese(s, None), s, "failed unhinted transcoding on {s}");
             assert_eq!(transcode_vietnamese(s, Some("Standard")), s, "failed Standard font transcoding on {s}");
         }
@@ -949,11 +837,16 @@ mod tests {
     }
 
     #[test]
-    fn test_generic_font_transcodes_when_vietnamese_detected() {
-        assert_eq!(transcode_vietnamese("THOÂNG SOÁ", Some("Standard")), "THÔNG SỐ");
-        assert_eq!(transcode_vietnamese("NHOÂM 3003 DAØY 2MM", Some("simplex.shx")), "NHÔM 3003 DÀY 2MM");
-        assert_eq!(transcode_vietnamese("TOÅNG KHOÁI LÖÔÏNG", Some("Arial")), "TỔNG KHỐI LƯỢNG");
-        assert_eq!(transcode_vietnamese("QUY CAÙCH", None), "QUY CÁCH");
+    fn test_non_legacy_fonts_never_transcode_by_content() {
+        let inputs = ["João", "Più", "Façade", "Niño", "Straße", "THOÂNG SOÁ", "NHOÂM 3003 DAØY 2MM", "B¶n vÏ chi tiÕt"];
+        let hints = [None, Some("Standard"), Some("Arial"), Some("romans.shx"), Some("txt")];
+        for input in inputs {
+            for hint in hints {
+                let res = transcode_vietnamese(input, hint);
+                assert!(matches!(res, Cow::Borrowed(_)), "Expected Cow::Borrowed for {input:?} with hint {hint:?}, got {res:?}");
+                assert_eq!(res, input);
+            }
+        }
     }
 
     #[test]
@@ -1032,7 +925,7 @@ mod adversarial_tests {
         ];
         for (input, expected) in tests {
             assert_eq!(transcode_vietnamese(input, Some("VNI-Helve")), expected, "Failed on {input}");
-            assert_eq!(transcode_vietnamese(input, None), expected, "Failed on {input}");
+            assert!(matches!(transcode_vietnamese(input, None), Cow::Borrowed(b) if b == input), "Expected unhinted {input:?} to stay borrowed");
         }
     }
 
@@ -1041,7 +934,6 @@ mod adversarial_tests {
         let safe = ["Ø20", "OØ20", "Café", "Piñón", "Château", "%%c25"];
         for w in safe {
             assert_eq!(transcode_vietnamese(w, None), w, "Failed on {w}");
-            assert_eq!(detect_vietnamese_encoding(w), None, "Failed on {w}");
         }
     }
 
@@ -1049,7 +941,6 @@ mod adversarial_tests {
     fn test_western_european_ambiguous_pairs_never_transcoded() {
         let words = ["AÉROPORT", "aéré", "où", "d'où", "maïs", "naïf", "coïncidence", "Uña", "uña", "SEÑOR", "señor"];
         for w in words {
-            assert_eq!(detect_vietnamese_encoding(w), None, "Failed detection on {w}");
             assert_eq!(transcode_vietnamese(w, None), w, "Failed unhinted transcoding on {w}");
             assert_eq!(transcode_vietnamese(w, Some("Standard")), w, "Failed Standard font transcoding on {w}");
         }
@@ -1063,8 +954,8 @@ mod adversarial_tests {
         let spanish = ["CIMENTACIÓN", "AÑO", "DISEÑO", "Uña", "señal", "niño", "SEÑOR", "plano"];
         // German
         let german = ["GRÖSSE", "ÜBERGANG", "MÜLLER", "Straße", "Fläche", "Höhe"];
-        // Portuguese
-        let portuguese = ["SÃO", "CONEXÃO", "CÔNCAVO", "ORÇAMENTO", "seção", "construção"];
+        // Portuguese & Italian
+        let portuguese = ["João", "Più", "SÃO", "CONEXÃO", "CÔNCAVO", "ORÇAMENTO", "seção", "construção"];
         // Romanian, Polish, Czech, Hungarian, Turkish, Scandinavian
         let other_european = [
             "ăsta", "România", "clădire", "mój", "błąd", "część", "rysunek", "výkres", "čára", "půdorys", "méret", "terv", "épület", "kâğıt",
@@ -1074,7 +965,6 @@ mod adversarial_tests {
         let all_cases = french.iter().chain(spanish.iter()).chain(german.iter()).chain(portuguese.iter()).chain(other_european.iter());
 
         for &text in all_cases {
-            assert_eq!(detect_vietnamese_encoding(text), None, "False positive detection on European text: {text}");
             assert_eq!(transcode_vietnamese(text, None), text, "Failed to preserve unhinted European text: {text}");
             assert_eq!(transcode_vietnamese(text, Some("Standard")), text, "Failed to preserve Standard font text: {text}");
             assert_eq!(transcode_vietnamese(text, Some("Arial")), text, "Failed to preserve Arial font text: {text}");
@@ -1096,7 +986,6 @@ mod adversarial_tests {
         ];
 
         for &text in &cad_terms {
-            assert_eq!(detect_vietnamese_encoding(text), None, "CAD/Sci text false positive: {text}");
             assert_eq!(transcode_vietnamese(text, None), text, "CAD/Sci text corrupted: {text}");
             assert_eq!(transcode_vietnamese(text, Some("Standard")), text, "Standard font corrupted: {text}");
         }
@@ -1107,7 +996,6 @@ mod adversarial_tests {
         let punctuated = ["(TÒA NHÀ)", "\"où\"", "« attention »", "TÒA, TÔI, CÔ", "FAÇADE, BÉTON", "où est la gare?", "O Ù", "A É"];
 
         for &text in &punctuated {
-            assert_eq!(detect_vietnamese_encoding(text), None, "Punctuated text false positive: {text}");
             assert_eq!(transcode_vietnamese(text, None), text, "Punctuated text corrupted: {text}");
         }
 

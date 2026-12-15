@@ -46,55 +46,129 @@ fn left_justified_text_is_placed_by_its_alignment_point() {
 }
 
 #[test]
-fn dxf_export_baseline_respects_fontalt() {
-    // Skip if Arial is not installed on the host system (e.g. headless Linux container / CI)
-    if cadcraft_fonts::ttf::find("Arial").is_none() {
-        eprintln!("Skipping dxf_export_baseline_respects_fontalt: Arial not found on host.");
-        return;
-    }
-
-    use cadcraft_doc::{Drawing, Entity, HAlign, Handle, Text, TextStyle, VAlign};
-    use cadcraft_geom::Vec3;
-
-    struct AltGuard(String);
-    impl Drop for AltGuard {
-        fn drop(&mut self) {
-            cadcraft_fonts::ttf::set_font_alt(&self.0);
-        }
-    }
-    let _guard = AltGuard(cadcraft_fonts::ttf::font_alt());
+fn dxf_export_baseline_uses_raw_font_for_legacy_style() {
+    use cadcraft_doc::{Drawing, Entity, EntityKind, HAlign, Handle, Text, TextStyle, VAlign};
+    use cadcraft_geom::{Vec2, Vec3};
 
     let mut d = Drawing::new_metric();
-    d.text_styles.push(TextStyle { name: "MissingFont".into(), font: "non_existent_font_xyz.ttf".into(), ..TextStyle::default() });
+    d.text_styles.push(TextStyle { name: "LegacySans".into(), font: ".vnarial".into(), ..TextStyle::default() });
 
-    let make_text = || {
-        let t = Text {
-            insert: Vec3::new(-999.0, -999.0, 0.0),
-            align_pt: Some(Vec3::new(100.0, 20.0, 0.0)),
+    let t = Text {
+        insert: Vec3::new(-999.0, -999.0, 0.0),
+        align_pt: Some(Vec3::new(100.0, 20.0, 0.0)),
+        height: 2.5,
+        value: "Sample Text".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "LegacySans".into(),
+        halign: HAlign::Right,
+        valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    };
+    let entity = Entity { handle: Handle(10), common: Default::default(), kind: EntityKind::Text(t.clone()) };
+    let (_, tags) = cadcraft_io::entity_groups(&d, &entity);
+    let x10 = tags.iter().find(|tag| tag.code == 10).map(|tag| tag.value.as_f64()).unwrap();
+
+    let (h, v) = cadcraft_render::text_align(t.halign, t.valign);
+    let p = cadcraft_fonts::TextParams {
+        insert: t.insert.xy(),
+        align_pt: Some(Vec2::new(100.0, 20.0)),
+        height: t.height,
+        rotation: t.rotation,
+        width_factor: t.width_factor,
+        oblique: t.oblique,
+        h,
+        v,
+        backwards: t.backwards,
+        upside_down: t.upside_down,
+    };
+    let x_raw = cadcraft_fonts::baseline_start(&cadcraft_fonts::TextFont::resolve_raw(".vnarial"), &t.value, &p).x;
+    assert!((x10 - x_raw).abs() < 1e-9, "exported baseline x ({x10}) should match resolve_raw ({x_raw})");
+
+    let resolved_font = cadcraft_fonts::TextFont::resolve(".vnarial");
+    if resolved_font.is_outline() {
+        let x_resolved = cadcraft_fonts::baseline_start(&resolved_font, &t.value, &p).x;
+        assert!((x10 - x_resolved).abs() > 1e-3, "resolve_raw baseline ({x10}) should differ from substituted outline resolve ({x_resolved})");
+    }
+}
+
+#[test]
+fn legacy_vietnamese_dxf_roundtrip_preserves_raw_text_and_transcodes_display() {
+    use cadcraft_doc::{Drawing, EntityKind, MText, Space, Text, TextStyle};
+    use cadcraft_geom::Vec3;
+
+    let mut d = Drawing::new_metric();
+    d.text_styles.push(TextStyle { name: ".VnTime".into(), font: ".VnTime".into(), ..TextStyle::default() });
+    d.text_styles.push(TextStyle { name: "VNI-Helve".into(), font: "VNI-Helve".into(), ..TextStyle::default() });
+
+    d.add(
+        &Space::Model,
+        Default::default(),
+        EntityKind::Text(Text {
+            insert: Vec3::ZERO,
+            align_pt: None,
             height: 2.5,
-            value: "Sample Text".into(),
             rotation: 0.0,
             width_factor: 1.0,
             oblique: 0.0,
-            style: "MissingFont".into(),
-            halign: HAlign::Right,
-            valign: VAlign::Baseline,
-        };
-        Entity { handle: Handle(10), common: Default::default(), kind: EntityKind::Text(t) }
-    };
+            value: "B¶n vÏ chi tiÕt".into(),
+            style: ".VnTime".into(),
+            halign: Default::default(),
+            valign: Default::default(),
+            backwards: false,
+            upside_down: false,
+        }),
+    )
+    .unwrap();
 
-    // Case 1: Without FONTALT, missing font falls back to stroke font
-    cadcraft_fonts::ttf::set_font_alt("");
-    let (_, tags_stroke) = cadcraft_io::entity_groups(&d, &make_text());
-    let x_stroke = tags_stroke.iter().find(|t| t.code == 10).map(|t| t.value.as_f64()).unwrap();
+    d.add(
+        &Space::Model,
+        Default::default(),
+        EntityKind::MText(MText {
+            insert: Vec3::new(0.0, 10.0, 0.0),
+            height: 2.5,
+            width: 100.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "VNI-Helve".into(),
+            contents: "NHOÂM 3003 DAØY 2MM".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        }),
+    )
+    .unwrap();
 
-    // Case 2: With FONTALT set to an installed TrueType font (Arial)
-    cadcraft_fonts::ttf::set_font_alt("Arial");
-    let (_, tags_fontalt) = cadcraft_io::entity_groups(&d, &make_text());
-    let x_fontalt = tags_fontalt.iter().find(|t| t.code == 10).map(|t| t.value.as_f64()).unwrap();
+    let bytes = cadcraft_io::write(&d, "legacy.dxf").unwrap();
+    let reopened = cadcraft_io::read(&bytes, "legacy.dxf").unwrap();
 
-    assert!(
-        (x_stroke - x_fontalt).abs() > 0.01,
-        "Stroke font and Arial FONTALT should produce distinct baseline x for right alignment (stroke={x_stroke}, fontalt={x_fontalt})"
-    );
+    assert_eq!(reopened.text_style(".VnTime").map(|s| s.font.as_str()), Some(".VnTime"));
+    assert_eq!(reopened.text_style("VNI-Helve").map(|s| s.font.as_str()), Some("VNI-Helve"));
+
+    let text_ent = reopened.model.iter().find_map(|e| match &e.kind {
+        EntityKind::Text(t) => Some(t),
+        _ => None,
+    });
+    let text_ent = text_ent.expect("TEXT entity preserved");
+    assert_eq!(text_ent.value, "B¶n vÏ chi tiÕt");
+
+    let mtext_ent = reopened.model.iter().find_map(|e| match &e.kind {
+        EntityKind::MText(m) => Some(m),
+        _ => None,
+    });
+    let mtext_ent = mtext_ent.expect("MTEXT entity preserved");
+    assert_eq!(mtext_ent.contents, "NHOÂM 3003 DAØY 2MM");
+
+    let layout = cadcraft_render::layout_mtext_entity(&reopened, mtext_ent);
+    assert_eq!(layout.lines[0], "NHÔM 3003 DÀY 2MM");
+
+    let (shaped, bounds) = cadcraft_render::place_text_entity(&reopened, text_ent, &text_ent.value);
+    assert!(bounds.width() > 0.0);
+    if !shaped.text.is_empty() {
+        let chars: String = shaped.text.iter().map(|g| g.ch).collect();
+        assert_eq!(chars, "Bảnvẽchitiết");
+    }
 }

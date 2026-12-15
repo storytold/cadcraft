@@ -1,4 +1,4 @@
-use super::{DimStyle, Dimension, NumFormat, TextFont, format_decimal, format_linear};
+use super::{DimKind, DimStyle, Dimension, NumFormat, TextFont, format_decimal, format_linear};
 use crate::transcode_mtext;
 
 /// Format a linear measurement per the style (plain text).
@@ -18,6 +18,11 @@ pub(super) fn linear_text(meas: f64, d: &Dimension, st: &DimStyle, prefix: &str,
         let lo = format_linear(v - st.tol_minus, &nf).1;
         format!("{{\\H{};\\S{up}^{lo};}}", tol_height_code(st))
     } else {
+        // An authored DIMPOST prefix replaces the default radius or diameter symbol.
+        let prefix = match d.kind {
+            DimKind::Radius | DimKind::Diameter if st.post.find("<>").is_some_and(|marker| marker > 0) => "",
+            _ => prefix,
+        };
         format!("{prefix}{}", format_linear(v, &nf).1)
     };
     let mut s = post(&st.post, &main, hint);
@@ -51,7 +56,7 @@ pub(super) fn linear_text(meas: f64, d: &Dimension, st: &DimStyle, prefix: &str,
         let alt = format_linear(v * st.alt_factor, &af).1;
         s += &format!(" [{}]", post(&st.alt_post, &alt, hint));
     }
-    inspected(apply_override(&s, d, st, hint), d, hint)
+    inspected(apply_override(&s, d, hint), d, hint)
 }
 
 /// DIMINSPECT: the label and the rate either side of the value, two spaces apart.
@@ -73,7 +78,7 @@ fn tol_height_code(st: &DimStyle) -> String {
 }
 
 /// Apply measurement placeholders or append a dimension suffix, bounding the resulting UTF-8 text.
-fn post(template: &str, meas: &str, hint: Option<&str>) -> String {
+pub(super) fn post(template: &str, meas: &str, hint: Option<&str>) -> String {
     let t = transcode_mtext(template, hint);
     if t.contains("<>") {
         bounded_replace(&t, meas)
@@ -86,13 +91,12 @@ fn post(template: &str, meas: &str, hint: Option<&str>) -> String {
 }
 
 /// Apply dimension text overrides: empty uses the base, whitespace suppresses text, and other text substitutes it.
-pub(super) fn apply_override(base: &str, d: &Dimension, st: &DimStyle, hint: Option<&str>) -> String {
+pub(super) fn apply_override(base: &str, d: &Dimension, hint: Option<&str>) -> String {
     if d.text.is_empty() {
         base.to_string()
     } else if d.text.trim().is_empty() {
         String::new()
     } else {
-        let hint = hint.or_else(|| cadcraft_fonts::legacy_encoding::font_hint(&[&st.text_style]));
         let text = transcode_mtext(&d.text, hint);
         bounded_replace(&text, base)
     }
