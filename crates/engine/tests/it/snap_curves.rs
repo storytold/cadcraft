@@ -192,4 +192,14 @@ fn spline_exact_nearest_and_intersection_snaps() {
     let hit_big = snap::osnap(d2, &Space::Model, Vec2::new(big_x, 0.1), 1.0, mode::INT, None, false).expect("XLINE at 2e16 INT");
     assert_eq!(hit_big.mode, mode::INT);
     assert!(hit_big.point.near(Vec2::new(big_x, 0.0), 1e-6), "{hit_big:?}");
+
+    // INT must respect segment bounds while APP finds the apparent extension intersection.
+    let mut s3 = Session::new();
+    s3.execute("spline", &serde_json::json!({"control": [[0.0, -1.0], [0.0, 1.0]], "degree": 1})).unwrap();
+    s3.execute("line", &serde_json::json!({"points": [[0.15, 0.0], [0.25, 0.0]]})).unwrap();
+    let d3 = s3.doc().unwrap();
+    assert!(snap::osnap(d3, &Space::Model, Vec2::ZERO, 0.1, mode::INT, None, false).is_none());
+    let app_hit = snap::osnap(d3, &Space::Model, Vec2::ZERO, 0.1, mode::APP, None, false).expect("APP extension");
+    assert_eq!(app_hit.mode, mode::APP);
+    assert!(app_hit.point.near(Vec2::ZERO, 1e-9), "{app_hit:?}");
 }

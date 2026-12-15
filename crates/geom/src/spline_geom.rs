@@ -292,8 +292,10 @@ impl PreparedSpline {
             b_prefix_max_x.push(cur_max);
         }
 
+        const MAX_INITIAL_PAIR_OPS: usize = MAX_SUBDIV_NODES * 2;
         let mut stack: Vec<(RatBezier, RatBezier, usize)> = Vec::new();
-        for sa in &a_active {
+        let mut pair_ops = 0usize;
+        'init_pairs: for sa in &a_active {
             let max_x = sa.bb.max.x + tol;
             let min_x = sa.bb.min.x - tol;
             let hi_idx = b_active.partition_point(|sb| sb.bb.min.x <= max_x);
@@ -301,19 +303,20 @@ impl PreparedSpline {
                 if b_prefix_max_x.get(pos).is_some_and(|&mx| mx < min_x) {
                     break;
                 }
+                if stack.len() >= MAX_SUBDIV_NODES || pair_ops >= MAX_INITIAL_PAIR_OPS {
+                    break 'init_pairs;
+                }
                 let Some(sb) = b_active.get(pos) else { continue };
-                if sa.bb.expand(tol).intersects(&sb.bb)
-                    && !sub_spans_coincident(&self.spline, (self.lo, self.hi), sa, &other.spline, (other.lo, other.hi), sb, overlap_tol)
-                    && stack.len() < MAX_SUBDIV_NODES
-                {
-                    stack.push((sa.clone(), sb.clone(), 0));
+                if sa.bb.expand(tol).intersects(&sb.bb) {
+                    pair_ops += 1;
+                    if !sub_spans_coincident(&self.spline, (self.lo, self.hi), sa, &other.spline, (other.lo, other.hi), sb, overlap_tol) {
+                        stack.push((sa.clone(), sb.clone(), 0));
+                    }
                 }
             }
         }
 
         let mut hits: Vec<(f64, f64, Vec2)> = Vec::new();
-        let eps_u = 1e-6 * (self.hi - self.lo).max(1e-30);
-        let eps_v = 1e-6 * (other.hi - other.lo).max(1e-30);
         let mut popped = 0usize;
 
         while let Some((ba, bb_s, depth)) = stack.pop() {
@@ -326,14 +329,31 @@ impl PreparedSpline {
             }
             let d1 = ba.bb.min.dist(ba.bb.max);
             let d2 = bb_s.bb.min.dist(bb_s.bb.max);
-            if d1.max(d2) <= scale * 0.05 || depth >= 14 {
-                if let Some(hit) = solve_spline_pair_leaf(&self.spline, &other.spline, (ba.u0, ba.u1), (bb_s.u0, bb_s.u1), scale, tol)
-                    && clip.is_none_or(|b| b.contains(hit.2))
-                {
-                    let duplicate =
-                        hits.iter().any(|h| ((h.0 - hit.0).abs() <= eps_u && (h.1 - hit.1).abs() <= eps_v) || h.2.dist(hit.2) <= tol * 10.0);
-                    if !duplicate && !hit_lies_on_overlap(&self.spline, &other.spline, hit.0, hit.1, scale, overlap_tol) {
-                        hits.push(hit);
+            let flat_tol = tol * 100.0;
+            let is_flat = bezier_flatness(&ba) <= flat_tol && bezier_flatness(&bb_s) <= flat_tol;
+            if depth >= 14 || (d1.max(d2) <= scale * 0.01 && is_flat) {
+                let mut try_leaf = |u_lo: f64, u_hi: f64, v_lo: f64, v_hi: f64| {
+                    if hits.len() >= MAX_INTERSECTIONS {
+                        return;
+                    }
+                    if let Some(hit) = solve_spline_pair_leaf(&self.spline, &other.spline, (u_lo, u_hi), (v_lo, v_hi), scale, tol)
+                        && clip.is_none_or(|b| b.contains(hit.2))
+                    {
+                        let duplicate = hits.iter().any(|h| h.2.dist(hit.2) <= tol * 10.0);
+                        if !duplicate && !hit_lies_on_overlap(&self.spline, &other.spline, hit.0, hit.1, scale, overlap_tol) {
+                            hits.push(hit);
+                        }
+                    }
+                };
+                if is_flat {
+                    try_leaf(ba.u0, ba.u1, bb_s.u0, bb_s.u1);
+                } else {
+                    let um = 0.5 * (ba.u0 + ba.u1);
+                    let vm = 0.5 * (bb_s.u0 + bb_s.u1);
+                    for &(ua, ub) in &[(ba.u0, um), (um, ba.u1)] {
+                        for &(va, vb) in &[(bb_s.u0, vm), (vm, bb_s.u1)] {
+                            try_leaf(ua, ub, va, vb);
+                        }
                     }
                 }
                 continue;
@@ -360,9 +380,9 @@ impl PreparedSpline {
     }
 
     fn intersect_line_impl(&self, base: Vec2, dir_u: Vec2, clip: Option<Bounds2>, accept: &impl Fn(f64, Vec2) -> bool) -> Vec<(f64, Vec2)> {
-        let st = ScalarTol::new(self.scale, self.hi - self.lo);
+        let st = ScalarTol::new(self.scale);
         let f = |t: f64| (self.spline.eval_valid(t, self.lo, self.hi) - base).cross(dir_u);
-        let df = |t: f64| self.spline.derivative(t).cross(dir_u);
+        let df = |t: f64| self.spline.derivative_unchecked(t).cross(dir_u);
 
         let mut stack: Vec<(RatBezier, usize)> = Vec::new();
         for s in self.spans.iter().rev() {
@@ -406,7 +426,7 @@ impl PreparedSpline {
                     }
                 }
                 let span_chord = bez.ctrl.first().zip(bez.ctrl.last()).map_or(0.0, |(a, b)| a.dist(*b));
-                if d_min > st.tol || d_max < -st.tol || (span_chord >= self.scale * 2e-3 && d_abs_max <= st.overlap) {
+                if d_min > st.tol || d_max < -st.tol || (sign_changes == 0 && span_chord >= self.scale * 2e-3 && d_abs_max <= st.overlap) {
                     continue;
                 }
                 let diag = bez.bb.min.dist(bez.bb.max);
@@ -435,11 +455,11 @@ impl PreparedSpline {
     }
 
     fn intersect_circle_impl(&self, circle: &Circle, clip: Option<Bounds2>, accept: &impl Fn(f64, Vec2) -> bool) -> Vec<(f64, Vec2)> {
-        let st = ScalarTol::new(self.scale.max(circle.radius), self.hi - self.lo);
+        let st = ScalarTol::new(self.scale.max(circle.radius));
         let r = circle.radius;
         let r2 = r * r;
         let f = |t: f64| ((self.spline.eval_valid(t, self.lo, self.hi) - circle.center).len2() - r2) / (2.0 * r);
-        let df = |t: f64| (self.spline.eval_valid(t, self.lo, self.hi) - circle.center).dot(self.spline.derivative(t)) / r;
+        let df = |t: f64| (self.spline.eval_valid(t, self.lo, self.hi) - circle.center).dot(self.spline.derivative_unchecked(t)) / r;
 
         let mut stack: Vec<(RatBezier, usize)> = Vec::new();
         for s in self.spans.iter().rev() {
@@ -534,7 +554,7 @@ impl PreparedSpline {
         if !pt.is_finite() || !accept(t, pt) {
             return;
         }
-        let dup = hits.iter().any(|&(ht, hp)| (ht - t).abs() <= st.param_eps || hp.dist(pt) <= st.tol * 10.0);
+        let dup = hits.iter().any(|&(_, hp)| hp.dist(pt) <= st.tol * 10.0);
         if !dup {
             hits.push((t, pt));
         }
@@ -580,6 +600,26 @@ fn interval_is_scalar_coincident(a: f64, b: f64, overlap_tol: f64, f: &impl Fn(f
     })
 }
 
+fn bezier_flatness(b: &RatBezier) -> f64 {
+    if !b.positive_w || b.ctrl.len() < 2 {
+        return f64::INFINITY;
+    }
+    if b.ctrl.len() == 2 {
+        return 0.0;
+    }
+    let (Some(&a), Some(&c)) = (b.ctrl.first(), b.ctrl.last()) else {
+        return f64::INFINITY;
+    };
+    let ab = c - a;
+    let len = ab.len();
+    let mut max_d = 0.0_f64;
+    for p in b.ctrl.iter().skip(1).take(b.ctrl.len().saturating_sub(2)) {
+        let d = if len > 1e-18 { (*p - a).cross(ab).abs() / len } else { p.dist(a) };
+        max_d = max_d.max(d);
+    }
+    max_d
+}
+
 #[derive(Clone, Copy)]
 struct ScalarTol {
     scale: f64,
@@ -588,11 +628,10 @@ struct ScalarTol {
     accept: f64,
     tan: f64,
     overlap: f64,
-    param_eps: f64,
 }
 
 impl ScalarTol {
-    fn new(scale: f64, dom_width: f64) -> Self {
+    fn new(scale: f64) -> Self {
         Self {
             scale,
             tol: (scale * 1e-8).max(1e-12),
@@ -600,7 +639,6 @@ impl ScalarTol {
             accept: (scale * 1e-8).max(1e-12),
             tan: (scale * 1e-8).max(1e-12),
             overlap: (scale * 1e-7).max(1e-11),
-            param_eps: 1e-8 * dom_width.max(1e-30),
         }
     }
 }
@@ -632,8 +670,8 @@ fn sub_spans_coincident(s1: &Spline, dom1: (f64, f64), b1: &RatBezier, s2: &Spli
             all_close = false;
             break;
         }
-        let d1 = s1.derivative(u);
-        let d2v = s2.derivative(v);
+        let d1 = s1.derivative_unchecked(u);
+        let d2v = s2.derivative_unchecked(v);
         let n1 = d1.len();
         let n2 = d2v.len();
         if n1 > 1e-18 && n2 > 1e-18 && d1.cross(d2v).abs() > 1e-3 * n1 * n2 {
@@ -646,8 +684,8 @@ fn sub_spans_coincident(s1: &Spline, dom1: (f64, f64), b1: &RatBezier, s2: &Spli
 
 fn hit_lies_on_overlap(s1: &Spline, s2: &Spline, u: f64, v: f64, scale: f64, overlap_tol: f64) -> bool {
     let (lo1, hi1) = s1.domain();
-    let d1 = s1.derivative(u);
-    let d2 = s2.derivative(v);
+    let d1 = s1.derivative_unchecked(u);
+    let d2 = s2.derivative_unchecked(v);
     let (n1, n2) = (d1.len(), d2.len());
     if n1 > 1e-18 && n2 > 1e-18 && d1.cross(d2).abs() > 1e-3 * n1 * n2 {
         return false;
@@ -672,8 +710,8 @@ fn hit_lies_on_overlap(s1: &Spline, s2: &Spline, u: f64, v: f64, scale: f64, ove
                 if qk.dist(pk) > overlap_tol {
                     return false;
                 }
-                let t1 = s1.derivative(uk);
-                let t2 = s2.derivative(vk);
+                let t1 = s1.derivative_unchecked(uk);
+                let t2 = s2.derivative_unchecked(vk);
                 let (m1, m2) = (t1.len(), t2.len());
                 m1 <= 1e-18 || m2 <= 1e-18 || t1.cross(t2).abs() <= 5e-3 * m1 * m2
             })
@@ -690,7 +728,7 @@ fn second_derivative(sp: &Spline, t: f64, lo: f64, hi: f64) -> Vec2 {
     if dt <= 0.0 {
         return Vec2::ZERO;
     }
-    let d2 = (sp.derivative(tb) - sp.derivative(ta)) / dt;
+    let d2 = (sp.derivative_unchecked(tb) - sp.derivative_unchecked(ta)) / dt;
     if d2.is_finite() { d2 } else { Vec2::ZERO }
 }
 
@@ -724,16 +762,22 @@ fn refine_closest_candidate(sp: &Spline, p: Vec2, dom: (f64, f64), scale: f64, b
     let (b_lo, b_hi) = bracket;
     let g_fn = |u: f64| {
         let pt = sp.eval_valid(u, lo, hi);
-        let d1 = sp.derivative(u);
+        let d1 = sp.derivative_unchecked(u);
         (pt - p).dot(d1)
     };
     let dg_fn = |u: f64| {
         let pt = sp.eval_valid(u, lo, hi);
-        let d1 = sp.derivative(u);
+        let d1 = sp.derivative_unchecked(u);
         let d2 = second_derivative(sp, u, lo, hi);
         d1.len2() + (pt - p).dot(d2)
     };
-    let d1_ref = sp.derivative(b_lo).len().max(sp.derivative(b_hi).len()).max(sp.derivative(t).len()).max(scale / (hi - lo).max(1e-30)).max(1e-30);
+    let d1_ref = sp
+        .derivative_unchecked(b_lo)
+        .len()
+        .max(sp.derivative_unchecked(b_hi).len())
+        .max(sp.derivative_unchecked(t).len())
+        .max(scale / (hi - lo).max(1e-30))
+        .max(1e-30);
     let g_tol = 1e-13 * scale * d1_ref;
     let g_accept = 1e-6 * scale * d1_ref;
     let ga = g_fn(b_lo);
@@ -753,7 +797,7 @@ fn refine_closest_candidate(sp: &Spline, p: Vec2, dom: (f64, f64), scale: f64, b
     let domain_tol = 1e-13 * (hi - lo);
 
     for _ in 0..24 {
-        let d1 = sp.derivative(t);
+        let d1 = sp.derivative_unchecked(t);
         let d2 = second_derivative(sp, t, lo, hi);
         let diff = best_pt - p;
         let g = diff.dot(d1);
@@ -873,8 +917,8 @@ fn solve_spline_pair_leaf(s1: &Spline, s2: &Spline, u_rng: (f64, f64), v_rng: (f
         if res2 <= tight_tol * tight_tol {
             return Some((u, v, p1.mid(p2)));
         }
-        let d1 = s1.derivative(u);
-        let d2 = s2.derivative(v);
+        let d1 = s1.derivative_unchecked(u);
+        let d2 = s2.derivative_unchecked(v);
         let det = d1.cross(d2);
         if det.abs() <= 1e-10 * d1.len() * d2.len() {
             break;
@@ -944,6 +988,25 @@ impl Spline {
             return Some((lo, pt));
         }
 
+        if self.degree == 1 && self.weights.is_empty() {
+            let mut best: Option<(f64, Vec2, f64)> = None;
+            for (j, a, b) in spans {
+                let (Some(&p0), Some(&p1)) = (self.control.get(j), self.control.get(j + 1)) else {
+                    continue;
+                };
+                let d = p1 - p0;
+                let d2_seg = d.len2();
+                let frac = if d2_seg > 0.0 { ((p - p0).dot(d) / d2_seg).clamp(0.0, 1.0) } else { 0.0 };
+                let t = a + (b - a) * frac;
+                let pt = p0 + d * frac;
+                let dist2 = (pt - p).len2();
+                if dist2.is_finite() && best.is_none_or(|(_, _, bd2)| dist2 < bd2) {
+                    best = Some((t, pt, dist2));
+                }
+            }
+            return best.map(|(t, pt, _)| (t, pt));
+        }
+
         // Evaluate every span endpoint first so we have a safe upper bound across the full domain
         // before convex-hull pruning (no span is ever dropped past a count cap).
         let mut best: Option<(f64, Vec2, f64)> = None;
@@ -958,23 +1021,28 @@ impl Spline {
 
         let positive_global = self.weights.iter().all(|w| *w > 0.0);
         let p_deg = self.degree;
-        let candidates: Vec<(usize, f64, f64)> = spans
+        let mut candidates: Vec<(f64, f64, f64)> = spans
             .into_iter()
-            .filter(|&(j, _, _)| {
-                if !positive_global {
-                    return true;
-                }
-                let slice = self.control.get(j..=j + p_deg).unwrap_or(&[]);
-                let hull = Bounds2::from_points(slice.iter().copied());
-                bounds_dist2(&hull, p) <= upper_d2 * 1.0001 + 1e-18
+            .filter_map(|(j, a, b)| {
+                let hull_d2 = if positive_global {
+                    let slice = self.control.get(j..=j + p_deg).unwrap_or(&[]);
+                    let hull = Bounds2::from_points(slice.iter().copied());
+                    bounds_dist2(&hull, p)
+                } else {
+                    0.0
+                };
+                (hull_d2 <= upper_d2 * 1.0001 + 1e-18).then_some((hull_d2, a, b))
             })
             .collect();
+        candidates.sort_by(|x, y| x.0.total_cmp(&y.0));
 
-        let steps = (MAX_CLOSEST_SAMPLES / candidates.len().max(1)).clamp(2, 8);
-        let steps_f = f64::from(u32::try_from(steps).unwrap_or(2));
-        let mut brackets: Vec<(f64, f64, f64, f64)> = Vec::new();
+        let steps = (MAX_CLOSEST_SAMPLES / candidates.len().max(1)).clamp(4, 8);
+        let steps_f = f64::from(u32::try_from(steps).unwrap_or(4));
 
-        for (j, a, b) in candidates {
+        for (hull_d2, a, b) in candidates {
+            if hull_d2 > upper_d2 * 1.0001 + 1e-18 {
+                continue;
+            }
             let mut ts = Vec::with_capacity(steps + 1);
             let mut ds = Vec::with_capacity(steps + 1);
             for i in 0..=steps {
@@ -994,19 +1062,12 @@ impl Spline {
                 if d <= prev_d && d <= next_d {
                     let b_lo = i.checked_sub(1).and_then(|k| ts.get(k)).copied().unwrap_or(a);
                     let b_hi = ts.get(i + 1).copied().unwrap_or(b);
-                    brackets.push((d, t, b_lo, b_hi));
+                    let cand = refine_closest_candidate(self, p, (lo, hi), scale, (b_lo, b_hi), t);
+                    if best.is_none_or(|(_, _, bd2)| cand.2 < bd2) {
+                        best = Some(cand);
+                        upper_d2 = cand.2.min(upper_d2);
+                    }
                 }
-            }
-            let _ = j;
-        }
-
-        brackets.sort_by(|x, y| x.0.total_cmp(&y.0));
-        brackets.truncate(32);
-
-        for &(_, t, b_lo, b_hi) in &brackets {
-            let cand = refine_closest_candidate(self, p, (lo, hi), scale, (b_lo, b_hi), t);
-            if best.is_none_or(|(_, _, bd2)| cand.2 < bd2) {
-                best = Some(cand);
             }
         }
         best.map(|(t, pt, _)| (t, pt))
@@ -1313,5 +1374,21 @@ mod tests {
         let t2 = Spline::from_control(t2_pts, 1);
         let thits = t1.intersect_spline(&t2);
         assert!(thits.iter().any(|(_, _, pt)| pt.near(Vec2::new(-1.0, 0.0), 1e-9)), "{thits:?}");
+
+        // 10. Two crossings inside a small sub-0.05*scale box must both be returned.
+        let flat_long = Spline::from_control(vec![Vec2::new(0.0, 0.0), Vec2::new(50.5, 0.0), Vec2::new(100.0, 0.0)], 2);
+        let dip_long = Spline::from_control(vec![Vec2::new(0.0, 1.0), Vec2::new(50.5, -1.0), Vec2::new(100.0, 1.0)], 2);
+        let double_box_hits = flat_long.intersect_spline(&dip_long);
+        assert_eq!(double_box_hits.len(), 2, "missed double crossing inside small box: {double_box_hits:?}");
+
+        // 11. >40 local minima on degree-1 spline still finds the true global minimum (no truncate(32)).
+        let mut zig50 = Vec::with_capacity(101);
+        for i in 0..=100 {
+            let y = if i % 2 == 0 { if i == 96 { 0.1 } else { 1.0 } } else { 2.0 };
+            zig50.push(Vec2::new(i as f64, y));
+        }
+        let multi_min = Spline::from_control(zig50, 1);
+        let cp50 = multi_min.closest(Vec2::new(96.0, 0.0)).unwrap();
+        assert!(cp50.near(Vec2::new(96.0, 0.1), 1e-9), "missed 48th local min: {cp50:?}");
     }
 }
