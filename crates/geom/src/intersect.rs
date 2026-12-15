@@ -76,17 +76,21 @@ pub fn circle_circle(c1: &Circle, c2: &Circle) -> Vec<Vec2> {
     // Take the radius difference from the radii themselves: normalising each one first rounds
     // them, and dividing by a small `ds` below magnifies that (nearly concentric tangent pairs).
     let diff = (if swapped { r2 - r1 } else { r1 - r2 }) / scale;
+    // Rounding in `ds`, at unit scale: a few ulps of the circles' own size, plus one ulp of the
+    // world coordinates the centre distance was taken from (far from the origin that dominates).
+    let coord = c1.center.x.abs().max(c1.center.y.abs()).max(c2.center.x.abs()).max(c2.center.y.abs());
+    let eps = f64::EPSILON * (1.0 + coord / scale);
     // A gap wider than rounding is a miss, however small next to the chord tolerance below
     // (two circles of radius 1e5 a twentieth of a micron apart must not touch).
-    let margin = 16.0 * f64::EPSILON;
+    let margin = 16.0 * eps;
     if ds - (rs + ro) > margin || diff.abs() - ds > margin {
         return Vec::new();
     }
-    let a =(diff * (rs + ro) + ds * ds) / (2.0 * ds);
+    let a = (diff * (rs + ro) + ds * ds) / (2.0 * ds);
     let h2 = (rs - a) * (rs + a);
     // Tangency is judged against the smaller circle, which sets the size of the chord, with
     // room for the rounding in `a` (a few ulps of the unit scale over ds, times 2a in h2).
-    let tol = (1e-12 * rs * rs).max(8.0 * f64::EPSILON * rs / ds);
+    let tol = (1e-12 * rs * rs).max(8.0 * eps * rs / ds);
     if h2 < -tol {
         return Vec::new();
     }
@@ -99,7 +103,10 @@ pub fn circle_circle(c1: &Circle, c2: &Circle) -> Vec<Vec2> {
         // pass it with no common point: keep the tangent point only if it lies on both circles.
         // Measure along the centre line at unit scale (the point is `a` from the base centre and
         // `a - ds` from the other), so rounding in large world coordinates does not count.
-        if (a.abs() - rs).abs() <= 1e-9 && ((a - ds).abs() - ro).abs() <= 1e-9 {
+        // 1e-9 of the unit scale is the same relative tolerance the callers use for points on a
+        // segment; it only widens when the coordinates themselves cannot resolve that finely.
+        let on = 1e-9_f64.max(64.0 * eps);
+        if (a.abs() - rs).abs() <= on && ((a - ds).abs() - ro).abs() <= on {
             return vec![p];
         }
         // Not a tangency: a pair that meets (h2 > 0) still has its two points, however close.

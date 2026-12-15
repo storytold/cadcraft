@@ -120,6 +120,34 @@ fn circle_circle_hits() {
 }
 
 #[test]
+fn tangent_circles_far_from_the_origin_touch_once() {
+    // Far from the origin at non-binary centres, drawn the way a user would (centre + dir * d):
+    // the centre distance carries one ulp of the coordinates, far more than an ulp of the radii.
+    for (base, r1, r2) in [
+        (Vec2::new(5000.1, 3000.3), 13.75, 6.25),
+        (Vec2::new(350_000.123, 4_500_000.456), 25.0, 10.0),
+        (Vec2::new(10_000_000.37, -29_999_999.89), 0.5, 0.125),
+    ] {
+        let first = Circle::new(base, r1);
+        for k in 0..360 {
+            let a = (k as f64).to_radians();
+            let dir = Vec2::new(a.cos(), a.sin());
+            for d in [r1 + r2, r1 - r2] {
+                let second = Circle::new(base + dir * d, r2);
+                for hits in [circle_circle(&first, &second), circle_circle(&second, &first)] {
+                    assert_eq!(hits.len(), 1, "{base:?} angle {k}°, d {d}: {hits:?}");
+                    assert!(hits[0].dist(base + dir * r1) < 1e-6, "{base:?} angle {k}°, d {d}: {hits:?}");
+                }
+            }
+            // A real gap of a micron is still a miss there.
+            let apart = Circle::new(base + dir * (r1 + r2 + 1e-6), r2);
+            assert!(circle_circle(&first, &apart).is_empty(), "{base:?} angle {k}°: gap");
+            assert!(circle_circle(&apart, &first).is_empty(), "{base:?} angle {k}°: gap");
+        }
+    }
+}
+
+#[test]
 fn tangent_circles_off_the_axes_touch_once() {
     // A fillet circle drawn tangent to a boss: its centre distance rounds to 1 ulp past r1 + r2.
     let boss = Circle::new(Vec2::new(-0.75, 1.875), 0.8125);
@@ -166,10 +194,7 @@ fn tangent_circles_off_the_axes_touch_once() {
         }
     }
     // Nearly concentric and crossing just short of tangency: the two close points are real.
-    let (inner, outer) = (
-        Circle::new(Vec2::ZERO, 1.0),
-        Circle::new(Vec2::new(2f64.powi(-24), 0.0), 1.0 + 2f64.powi(-24) - 2f64.powi(-52)),
-    );
+    let (inner, outer) = (Circle::new(Vec2::ZERO, 1.0), Circle::new(Vec2::new(2f64.powi(-24), 0.0), 1.0 + 2f64.powi(-24) - 2f64.powi(-52)));
     for hits in [circle_circle(&inner, &outer), circle_circle(&outer, &inner)] {
         assert_eq!(hits.len(), 2, "crossing near tangency: {hits:?}");
         for p in &hits {
@@ -177,12 +202,9 @@ fn tangent_circles_off_the_axes_touch_once() {
             assert!((p.dist(outer.center) - outer.radius).abs() < 1e-9, "{p:?} is off the outer circle");
         }
     }
-    // A real gap far wider than rounding is a miss, outside and inside, in both orders.
+    // A real gap far wider than rounding is a miss, outside and inside (a tenth of a micron), in both orders.
     let left = Circle::new(Vec2::ZERO, 100_000.0);
-    for other in [
-        Circle::new(Vec2::new(200_000.00000005, 0.0), 100_000.0),
-        Circle::new(Vec2::new(0.00000005, 0.0), 200_000.0),
-    ] {
+    for other in [Circle::new(Vec2::new(200_000.00000005, 0.0), 100_000.0), Circle::new(Vec2::new(0.00000005, 0.0), 100_000.00000015)] {
         assert!(circle_circle(&left, &other).is_empty(), "{other:?}");
         assert!(circle_circle(&other, &left).is_empty(), "{other:?}");
     }
