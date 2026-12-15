@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use cadcraft_color::Color;
-use cadcraft_doc::geom::Vec3;
+use cadcraft_doc::geom::{PolyVertex, Vec2, Vec3};
 use cadcraft_doc::{
-    Attrib, AttribModes, AttribProps, Block, DashElement, DimStyle, Drawing, Entity, EntityKind, HAlign, Insert, Layer, Line, Linetype, Lineweight,
-    Text, TextStyle, VAlign, Viewport,
+    Attrib, AttribModes, AttribProps, Block, DashElement, DimKind, DimMarks, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Hatch,
+    HatchLoop, Insert, Layer, Line, Linetype, Lineweight, Text, TextStyle, VAlign, Viewport,
 };
 use cadcraft_engine::Session;
 use cadcraft_engine::file_access::{AutomationRoots, confine};
@@ -524,4 +524,408 @@ fn checkstandards_audits_and_fixes_insert_attrib_overrides_and_layer_handles() {
     let after = s.execute("checkstandards", &json!({ "standards": [dws_path.to_str().unwrap()], "checkByLayer": true, "fix": false })).unwrap();
     let overrides_left = after["violations"].as_array().unwrap().iter().filter(|v| v["kind"] == "entityOverride").count();
     assert_eq!(overrides_left, 0, "all attrib overrides must be cleared: {after}");
+
+    let ih = cadcraft_doc::Handle::parse_hex(&ins_hex).unwrap();
+    let ins_after = s.doc().unwrap().entity(ih).expect("insert remains in drawing");
+    let EntityKind::Insert(ins) = &ins_after.kind else { panic!("expected Insert") };
+    assert_eq!(ins.attribs[0].props.color, Some(Color::ByLayer));
+    assert_eq!(ins.attribs[0].props.linetype.as_deref(), Some("ByLayer"));
+    assert_eq!(ins.attribs[0].props.lineweight, Some(Lineweight::ByLayer));
+}
+
+#[test]
+fn checkstandards_reports_placed_zoom_handles_separately_from_block_definition_handles() {
+    init_io();
+    let dir = temp_folder("zoom-handles");
+    let dws_path = dir.join("std.dws");
+    write_drawing(&dws_path, &Drawing::new_metric());
+
+    let mut s = Session::new();
+    let (placed_def_hex, placed_ins_hex, override_def_hex, unplaced_def_hex) = {
+        let d = s.doc_mut().unwrap();
+        d.layers.push(Layer::new("BAD_PLACED"));
+        d.layers.push(Layer::new("BAD_UNPLACED"));
+
+        let mut placed_blk = Block::new("PLACED_BLK");
+        let placed_def_h = d.new_handle();
+        let mut line = Entity::new(placed_def_h, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(2.0, 0.0, 0.0) }));
+        line.common.layer = "BAD_PLACED".into();
+        line.common.color = Color::Index(3);
+        placed_blk.entities.push(line);
+        d.blocks.insert("PLACED_BLK".into(), Arc::new(placed_blk));
+
+        let mut unplaced_blk = Block::new("UNPLACED_BLK");
+        let unplaced_def_h = d.new_handle();
+        let mut uline = Entity::new(unplaced_def_h, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(3.0, 0.0, 0.0) }));
+        uline.common.layer = "BAD_UNPLACED".into();
+        uline.common.color = Color::Index(5);
+        unplaced_blk.entities.push(uline);
+        d.blocks.insert("UNPLACED_BLK".into(), Arc::new(unplaced_blk));
+
+        let ins_h = d.new_handle();
+        let mut ins = Entity::new(ins_h, EntityKind::Insert(Insert { block: "PLACED_BLK".into(), ..Insert::default() }));
+        ins.common.layer = "0".into();
+        d.model.push(ins);
+
+        (placed_def_h.hex(), ins_h.hex(), placed_def_h.hex(), unplaced_def_h.hex())
+    };
+
+    let report = s.execute("checkstandards", &json!({ "standards": [dws_path.to_str().unwrap()], "checkByLayer": true })).unwrap();
+    let violations = report["violations"].as_array().unwrap();
+
+    let bad_placed = violations.iter().find(|v| v["kind"] == "nonStandardName" && v["name"] == "BAD_PLACED").unwrap();
+    assert_eq!(bad_placed["handles"], json!([placed_def_hex]));
+    assert_eq!(bad_placed["zoomHandles"], json!([placed_ins_hex]));
+
+    let bad_unplaced = violations.iter().find(|v| v["kind"] == "nonStandardName" && v["name"] == "BAD_UNPLACED").unwrap();
+    assert_eq!(bad_unplaced["handles"], json!([unplaced_def_hex]));
+    assert!(bad_unplaced.get("zoomHandles").is_none(), "unplaced block has no zoomHandles: {bad_unplaced}");
+
+    let override_placed = violations.iter().find(|v| v["id"] == format!("override:{override_def_hex}")).unwrap();
+    assert_eq!(override_placed["handles"], json!([override_def_hex]));
+    assert_eq!(override_placed["zoomHandles"], json!([placed_ins_hex]));
+
+    let override_unplaced = violations.iter().find(|v| v["id"] == format!("override:{unplaced_def_hex}")).unwrap();
+    assert_eq!(override_unplaced["handles"], json!([unplaced_def_hex]));
+    assert!(override_unplaced.get("zoomHandles").is_none());
+}
+
+#[test]
+fn checkstandards_preserves_custom_arrow_dim_blocks_and_reports_warning() {
+    init_io();
+    let dir = temp_folder("custom-arrow");
+    let mut std_doc = Drawing::new_metric();
+    std_doc.dim_styles.push(DimStyle { name: "CUSTOM_DIM".into(), arrow_block: "HEAD".into(), scale: 2.0, ..DimStyle::default() });
+    let dws_path = dir.join("custom.dws");
+    write_drawing(&dws_path, &std_doc);
+
+    let mut s = Session::new();
+    let dim_h = {
+        let d = s.doc_mut().unwrap();
+        d.dim_styles.push(DimStyle { name: "CUSTOM_DIM".into(), arrow_block: "HEAD".into(), scale: 1.0, ..DimStyle::default() });
+        d.blocks.insert("*D1".into(), Arc::new(Block::new("*D1")));
+        let h = d.new_handle();
+        let dm = Dimension {
+            kind: DimKind::Linear { rotation: 0.0 },
+            defpt: Vec3::new(10.0, 5.0, 0.0),
+            text_mid: Vec3::new(5.0, 5.0, 0.0),
+            p13: Vec3::ZERO,
+            p14: Vec3::new(10.0, 0.0, 0.0),
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: String::new(),
+            style: "CUSTOM_DIM".into(),
+            measurement: 10.0,
+            text_rotation: 0.0,
+            user_text_pos: false,
+            block: Some("*D1".into()),
+            insertion_point: Vec3::ZERO,
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: DimMarks::default(),
+        };
+        d.model.push(Entity::new(h, EntityKind::Dimension(dm)));
+        h
+    };
+
+    let fixed = s.execute("checkstandards", &json!({ "standards": [dws_path.to_str().unwrap()], "fix": true })).unwrap();
+    assert!(
+        fixed["warnings"].as_array().unwrap().iter().any(|w| w.as_str().is_some_and(|m| m.contains("HEAD"))),
+        "must warn when custom arrow prevents safe regen: {fixed}"
+    );
+    let d = s.doc().unwrap();
+    let EntityKind::Dimension(dm) = &d.entity(dim_h).unwrap().kind else { panic!("expected Dimension") };
+    assert_eq!(dm.block.as_deref(), Some("*D1"), "saved custom-arrow dimension block must be preserved");
+    assert_eq!(d.dim_style("CUSTOM_DIM").unwrap().scale, 1.0, "style must not be mutated without safe regen");
+}
+
+#[test]
+fn checkstandards_import_arrow_block_remaps_handles_and_preserves_byblock() {
+    init_io();
+    let dir = temp_folder("arrow-handles");
+    let mut std_doc = Drawing::new_metric();
+
+    let mut arrow = Block::new("CUSTOM_ARROW");
+    let line_h = cadcraft_doc::Handle(10);
+    let mut line = Entity::new(line_h, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.5, 0.0) }));
+    line.common.color = Color::ByBlock;
+    arrow.entities.push(line);
+
+    let hatch_h = cadcraft_doc::Handle(11);
+    let mut hatch = Entity::new(
+        hatch_h,
+        EntityKind::Hatch(Hatch {
+            pattern: "SOLID".into(),
+            solid: true,
+            scale: 1.0,
+            angle: 0.0,
+            loops: vec![HatchLoop {
+                vertices: vec![PolyVertex::new(Vec2::ZERO), PolyVertex::new(Vec2::new(1.0, 0.0)), PolyVertex::new(Vec2::new(1.0, 0.5))],
+                outer: true,
+                boundary_flags: None,
+                sources: vec![line_h],
+            }],
+            associative: true,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            origin: Default::default(),
+            background: None,
+            pattern_lines: Vec::new(),
+            pixel_size: None,
+        }),
+    );
+    hatch.common.color = Color::ByBlock;
+    arrow.entities.push(hatch);
+    std_doc.blocks.insert("CUSTOM_ARROW".into(), Arc::new(arrow));
+    std_doc.dim_styles.push(DimStyle { name: "ARROW_STD".into(), arrow_block: "CUSTOM_ARROW".into(), scale: 2.0, ..DimStyle::default() });
+    let dws_path = dir.join("arrow.dws");
+    write_drawing(&dws_path, &std_doc);
+    let on_disk = cadcraft_io::read(&std::fs::read(&dws_path).unwrap(), &dws_path).unwrap();
+    let std_ents: Vec<&Arc<Entity>> = on_disk.block("CUSTOM_ARROW").unwrap().entities.iter().collect();
+    let std_line_h = std_ents.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap().handle;
+    let std_hatch_h = std_ents.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap().handle;
+
+    let mut s = Session::new();
+    {
+        let d = s.doc_mut().unwrap();
+        // Advance host handle seed past the serialized standard handles and place entities on them.
+        let mut h = d.new_handle();
+        let target = std_line_h.0.max(std_hatch_h.0);
+        while h.0 <= target {
+            if h == std_line_h || h == std_hatch_h {
+                d.model.push(Entity::new(h, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(5.0, 0.0, 0.0) })));
+            }
+            h = d.new_handle();
+        }
+        d.dim_styles.push(DimStyle { name: "ARROW_STD".into(), scale: 1.0, ..DimStyle::default() });
+    }
+
+    s.execute("checkstandards", &json!({ "standards": [dws_path.to_str().unwrap()], "fix": true })).unwrap();
+    let d = s.doc().unwrap();
+    let imported = d.block("CUSTOM_ARROW").expect("arrow block imported");
+    let ents: Vec<&Arc<Entity>> = imported.entities.iter().collect();
+    assert_eq!(ents.len(), 2);
+    let imp_line = ents.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap();
+    let imp_hatch = ents.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap();
+    assert_ne!(imp_line.handle, std_line_h, "imported line handle must be freshly allocated");
+    assert_ne!(imp_hatch.handle, std_hatch_h, "imported hatch handle must be freshly allocated");
+    assert!(d.model.get(imp_line.handle).is_none(), "imported line handle must not collide with host entities");
+    assert!(d.model.get(imp_hatch.handle).is_none(), "imported hatch handle must not collide with host entities");
+    assert_eq!(imp_line.common.color, Color::ByBlock);
+    assert_eq!(imp_hatch.common.color, Color::ByBlock);
+    let EntityKind::Hatch(h) = &imp_hatch.kind else { panic!("expected Hatch") };
+    assert_eq!(h.loops[0].sources, vec![imp_line.handle], "internal source handle must remap to imported line handle");
+}
+
+#[test]
+fn checkstandards_linetype_diff_reports_same_length_element_and_resolves_named_shx_style() {
+    init_io();
+    let dir = temp_folder("linetype-details");
+    let mut std_doc = Drawing::new_metric();
+    std_doc.text_styles.push(TextStyle { name: "Notes.shx".into(), font: "simplex.shx".into(), height: 2.5, ..TextStyle::default() });
+    std_doc.linetypes.push(Linetype {
+        name: "NOTES_LINE".into(),
+        description: "Notes line".into(),
+        pattern: vec![
+            DashElement::dash(0.5),
+            DashElement { length: -0.2, text: Some("N".into()), style: Some("Notes.shx".into()), ..DashElement::dash(-0.2) },
+        ],
+    });
+    let dws_path = dir.join("lt.dws");
+    write_drawing(&dws_path, &std_doc);
+
+    let mut s = Session::new();
+    {
+        let d = s.doc_mut().unwrap();
+        d.linetypes.push(Linetype {
+            name: "NOTES_LINE".into(),
+            description: "Notes line".into(),
+            pattern: vec![DashElement::dash(1.0), DashElement::dash(-0.2)],
+        });
+    }
+
+    let report = s.execute("checkstandards", &json!({ "standards": [dws_path.to_str().unwrap()] })).unwrap();
+    let lt_v = report["violations"].as_array().unwrap().iter().find(|v| v["id"] == "linetype:mismatch:NOTES_LINE").unwrap();
+    let p_diff = lt_v["differences"].as_array().unwrap().iter().find(|d| d["field"] == "pattern").unwrap();
+    assert!(p_diff["actual"].as_str().unwrap().contains("dash #1 length"), "expected dash element detail: {p_diff}");
+    assert!(p_diff["expected"].as_str().unwrap().contains("dash #1 length"), "expected dash element detail: {p_diff}");
+
+    s.execute("checkstandards", &json!({ "standards": [dws_path.to_str().unwrap()], "fix": true })).unwrap();
+    assert!(s.doc().unwrap().text_style("Notes.shx").is_some(), "named style matching .shx suffix must be copied");
+}
+
+#[test]
+fn laytrans_resolves_attrib_layer_from_attdef_before_insert_fallback() {
+    init_io();
+    let dir = temp_folder("laytrans-attdef");
+    let mut std_doc = Drawing::new_metric();
+    std_doc.layers.push(Layer::new("STD-ATTR"));
+    let dws_path = dir.join("std.dws");
+    write_drawing(&dws_path, &std_doc);
+
+    let mut s = Session::new();
+    let (h_non_zero_def, h_zero_def, h_keep_def) = {
+        let d = s.doc_mut().unwrap();
+        d.layers.push(Layer::new("OLD-ATTR"));
+        d.layers.push(Layer::new("HOST-ONLY"));
+        d.layers.push(Layer::new("KEEP-LAYER"));
+
+        let mut blk_non_zero = Block::new("BLK_NON_ZERO");
+        let def_h = d.new_handle();
+        let mut attdef = Entity::new(
+            def_h,
+            EntityKind::AttDef(Attrib {
+                tag: "TAG1".into(),
+                text: Text {
+                    insert: Vec3::ZERO,
+                    align_pt: None,
+                    height: 2.5,
+                    value: "".into(),
+                    rotation: 0.0,
+                    width_factor: 1.0,
+                    oblique: 0.0,
+                    style: "Standard".into(),
+                    halign: HAlign::Left,
+                    valign: VAlign::Baseline,
+                    backwards: false,
+                    upside_down: false,
+                },
+                invisible: false,
+                constant: false,
+                prompt: String::new(),
+                props: AttribProps::default(),
+                multiline: None,
+                modes: AttribModes::default(),
+            }),
+        );
+        attdef.common.layer = "OLD-ATTR".into();
+        blk_non_zero.entities.push(attdef);
+        d.blocks.insert("BLK_NON_ZERO".into(), Arc::new(blk_non_zero));
+
+        let mut blk_zero = Block::new("BLK_ZERO");
+        let zdef_h = d.new_handle();
+        let mut zdef = Entity::new(
+            zdef_h,
+            EntityKind::AttDef(Attrib {
+                tag: "TAG0".into(),
+                text: Text {
+                    insert: Vec3::ZERO,
+                    align_pt: None,
+                    height: 2.5,
+                    value: "".into(),
+                    rotation: 0.0,
+                    width_factor: 1.0,
+                    oblique: 0.0,
+                    style: "Standard".into(),
+                    halign: HAlign::Left,
+                    valign: VAlign::Baseline,
+                    backwards: false,
+                    upside_down: false,
+                },
+                invisible: false,
+                constant: false,
+                prompt: String::new(),
+                props: AttribProps::default(),
+                multiline: None,
+                modes: AttribModes::default(),
+            }),
+        );
+        zdef.common.layer = "0".into();
+        blk_zero.entities.push(zdef);
+        d.blocks.insert("BLK_ZERO".into(), Arc::new(blk_zero));
+
+        let mut blk_keep = Block::new("BLK_KEEP");
+        let kdef_h = d.new_handle();
+        let mut kdef = Entity::new(
+            kdef_h,
+            EntityKind::AttDef(Attrib {
+                tag: "TAGK".into(),
+                text: Text {
+                    insert: Vec3::ZERO,
+                    align_pt: None,
+                    height: 2.5,
+                    value: "".into(),
+                    rotation: 0.0,
+                    width_factor: 1.0,
+                    oblique: 0.0,
+                    style: "Standard".into(),
+                    halign: HAlign::Left,
+                    valign: VAlign::Baseline,
+                    backwards: false,
+                    upside_down: false,
+                },
+                invisible: false,
+                constant: false,
+                prompt: String::new(),
+                props: AttribProps::default(),
+                multiline: None,
+                modes: AttribModes::default(),
+            }),
+        );
+        kdef.common.layer = "KEEP-LAYER".into();
+        blk_keep.entities.push(kdef);
+        d.blocks.insert("BLK_KEEP".into(), Arc::new(blk_keep));
+
+        let make_attr = |tag: &str| Attrib {
+            tag: tag.into(),
+            text: Text {
+                insert: Vec3::ZERO,
+                align_pt: None,
+                height: 2.5,
+                value: "V".into(),
+                rotation: 0.0,
+                width_factor: 1.0,
+                oblique: 0.0,
+                style: "Standard".into(),
+                halign: HAlign::Left,
+                valign: VAlign::Baseline,
+                backwards: false,
+                upside_down: false,
+            },
+            invisible: false,
+            constant: false,
+            prompt: String::new(),
+            props: AttribProps { layer: None, color: Some(Color::Index(2)), linetype: None, lineweight: None },
+            multiline: None,
+            modes: AttribModes::default(),
+        };
+
+        let h1 = d.new_handle();
+        let mut i1 =
+            Entity::new(h1, EntityKind::Insert(Insert { block: "BLK_NON_ZERO".into(), attribs: vec![make_attr("TAG1")], ..Insert::default() }));
+        i1.common.layer = "HOST-ONLY".into();
+        d.model.push(i1);
+
+        let h2 = d.new_handle();
+        let mut i2 = Entity::new(h2, EntityKind::Insert(Insert { block: "BLK_ZERO".into(), attribs: vec![make_attr("TAG0")], ..Insert::default() }));
+        i2.common.layer = "OLD-ATTR".into();
+        d.model.push(i2);
+
+        let h3 = d.new_handle();
+        let mut i3 = Entity::new(h3, EntityKind::Insert(Insert { block: "BLK_KEEP".into(), attribs: vec![make_attr("TAGK")], ..Insert::default() }));
+        i3.common.layer = "OLD-ATTR".into();
+        d.model.push(i3);
+        (h1, h2, h3)
+    };
+
+    s.execute(
+        "laytrans",
+        &json!({
+            "standards": [dws_path.to_str().unwrap()],
+            "map": { "OLD-ATTR": "STD-ATTR" },
+            "forceByLayer": true,
+            "translateBlocks": false,
+            "purge": false
+        }),
+    )
+    .unwrap();
+
+    let d = s.doc().unwrap();
+    let EntityKind::Insert(i1) = &d.entity(h_non_zero_def).unwrap().kind else { panic!("expected Insert") };
+    assert_eq!(i1.attribs[0].props.color, Some(Color::ByLayer), "non-0 ATTDEF layer OLD-ATTR maps to STD-ATTR even when INSERT is unmapped");
+    let EntityKind::Insert(i2) = &d.entity(h_zero_def).unwrap().kind else { panic!("expected Insert") };
+    assert_eq!(i2.attribs[0].props.color, Some(Color::ByLayer), "layer-0 ATTDEF inherits mapped INSERT layer OLD-ATTR");
+    let EntityKind::Insert(i3) = &d.entity(h_keep_def).unwrap().kind else { panic!("expected Insert") };
+    assert_eq!(i3.attribs[0].props.color, Some(Color::Index(2)), "unmapped non-0 ATTDEF KEEP-LAYER must not inherit mapped INSERT layer");
 }

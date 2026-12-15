@@ -4,7 +4,10 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use cadcraft_color::Color;
-use cadcraft_doc::{Block, DimStyle, Drawing, Entity, EntityKind, EntityStore, Layer, Linetype, Lineweight, TextStyle, Transparency};
+use cadcraft_doc::{
+    AssocSnap, Block, DashElement, DimStyle, Drawing, Entity, EntityKind, EntityStore, Handle, Layer, Linetype, Lineweight, TextStyle, Transparency,
+};
+use cadcraft_render::Arrowhead;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -79,6 +82,8 @@ pub(super) struct Violation {
     pub differences: Vec<FieldDiff>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub handles: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub zoom_handles: Vec<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -178,6 +183,7 @@ pub(super) fn run_checkstandards(s: &mut Session, p: &Value) -> Result<Value> {
 
     let (active, ignored) = split_ignored(initial, &opts.ignore_ids);
     let mut fixed_ids = Vec::new();
+    let mut warnings = Vec::new();
     let wants_fix = opts.fix || !opts.fix_ids.is_empty();
 
     let remaining = if wants_fix {
@@ -187,7 +193,7 @@ pub(super) fn run_checkstandards(s: &mut Session, p: &Value) -> Result<Value> {
             active
         } else {
             let d = s.doc_mut()?;
-            fixed_ids = apply_fixes(d, &tables, &selected)?;
+            (fixed_ids, warnings) = apply_fixes(d, &tables, &selected)?;
             let after = collect_violations(d, &tables, &opts);
             split_ignored(after, &opts.ignore_ids).0
         }
@@ -202,6 +208,7 @@ pub(super) fn run_checkstandards(s: &mut Session, p: &Value) -> Result<Value> {
         "violations": remaining,
         "ignored": ignored,
         "fixed": fixed_ids,
+        "warnings": warnings,
         "summary": summary,
     }))
 }
@@ -275,10 +282,13 @@ fn audit_layers(d: &Drawing, tables: &StandardTables, check_non_standard: bool, 
                     fixable: true,
                     differences: diffs,
                     handles: Vec::new(),
+                    zoom_handles: Vec::new(),
                 });
             }
         } else if check_non_standard && layer.name != "0" && !layer.name.eq_ignore_ascii_case("Defpoints") {
-            let handles = layer_handles.as_ref().and_then(|m| m.get(&layer.name.to_ascii_lowercase())).cloned().unwrap_or_default();
+            let key = layer.name.to_ascii_lowercase();
+            let handles = layer_handles.as_ref().and_then(|(h, _)| h.get(&key)).cloned().unwrap_or_default();
+            let zoom_handles = layer_handles.as_ref().and_then(|(_, z)| z.get(&key)).cloned().unwrap_or_default();
             out.push(Violation {
                 id: format!("layer:nonstandard:{}", layer.name),
                 kind: ViolationKind::NonStandardName,
@@ -287,40 +297,132 @@ fn audit_layers(d: &Drawing, tables: &StandardTables, check_non_standard: bool, 
                 fixable: false,
                 differences: Vec::new(),
                 handles,
+                zoom_handles,
             });
         }
     }
 }
 
-fn index_handles_by_layer(d: &Drawing) -> HashMap<String, Vec<String>> {
-    let mut map: HashMap<String, Vec<String>> = HashMap::new();
-    let mut record = |layer_lower: String, hex: &str| {
-        let entry = map.entry(layer_lower).or_default();
-        if entry.len() < MAX_OFFENDER_HANDLES && !entry.iter().any(|h| h == hex) {
-            entry.push(hex.to_string());
+fn push_bounded_handle(map: &mut HashMap<String, Vec<String>>, key: String, hex: &str) {
+    let entry = map.entry(key).or_default();
+    if entry.len() < MAX_OFFENDER_HANDLES && !entry.iter().any(|h| h == hex) {
+        entry.push(hex.to_string());
+    }
+}
+
+fn placed_inserts_by_block(d: &Drawing) -> HashMap<String, Vec<String>> {
+    let mut direct: HashMap<String, Vec<String>> = HashMap::new();
+    let mut scan_placed = |store: &EntityStore| {
+        for e in store.iter() {
+            if let EntityKind::Insert(ins) = &e.kind {
+                let hex = e.handle.hex();
+                push_bounded_handle(&mut direct, ins.block.to_ascii_lowercase(), &hex);
+            }
         }
     };
-    let mut scan = |store: &EntityStore| {
+    scan_placed(&d.model);
+    for layout in &d.layouts {
+        scan_placed(&layout.entities);
+    }
+
+    let mut parents: HashMap<String, Vec<String>> = HashMap::new();
+    let mut non_xref_blocks = Vec::new();
+    for blk in d.blocks.values().filter(|b| b.xref_path.is_none()) {
+        let parent_lower = blk.name.to_ascii_lowercase();
+        non_xref_blocks.push(parent_lower.clone());
+        for e in blk.entities.iter() {
+            if let EntityKind::Insert(ins) = &e.kind {
+                let child_lower = ins.block.to_ascii_lowercase();
+                let list = parents.entry(child_lower).or_default();
+                if !list.contains(&parent_lower) {
+                    list.push(parent_lower.clone());
+                }
+            }
+        }
+    }
+
+    let mut resolved = HashMap::new();
+    for blk_lower in non_xref_blocks {
+        let mut queue = std::collections::VecDeque::from([blk_lower.clone()]);
+        let mut seen = HashSet::from([blk_lower.clone()]);
+        let mut placed_handles = Vec::new();
+        while let Some(cur) = queue.pop_front() {
+            if let Some(hs) = direct.get(&cur) {
+                for h in hs {
+                    if placed_handles.len() >= MAX_OFFENDER_HANDLES {
+                        break;
+                    }
+                    if !placed_handles.contains(h) {
+                        placed_handles.push(h.clone());
+                    }
+                }
+            }
+            if placed_handles.len() >= MAX_OFFENDER_HANDLES {
+                break;
+            }
+            if let Some(ps) = parents.get(&cur) {
+                for p in ps {
+                    if seen.insert(p.clone()) {
+                        queue.push_back(p.clone());
+                    }
+                }
+            }
+        }
+        if !placed_handles.is_empty() {
+            resolved.insert(blk_lower, placed_handles);
+        }
+    }
+    resolved
+}
+
+fn index_handles_by_layer(d: &Drawing) -> (HashMap<String, Vec<String>>, HashMap<String, Vec<String>>) {
+    let mut handles: HashMap<String, Vec<String>> = HashMap::new();
+    let mut zoom_handles: HashMap<String, Vec<String>> = HashMap::new();
+    let mut scan_placed = |store: &EntityStore| {
         for e in store.iter() {
             let hex = e.handle.hex();
-            record(e.common.layer.to_ascii_lowercase(), &hex);
+            let layer_lower = e.common.layer.to_ascii_lowercase();
+            push_bounded_handle(&mut handles, layer_lower.clone(), &hex);
+            push_bounded_handle(&mut zoom_handles, layer_lower, &hex);
             if let EntityKind::Insert(ins) = &e.kind {
                 for attr in &ins.attribs {
                     if let Some(ref l) = attr.props.layer {
-                        record(l.to_ascii_lowercase(), &hex);
+                        let attr_lower = l.to_ascii_lowercase();
+                        push_bounded_handle(&mut handles, attr_lower.clone(), &hex);
+                        push_bounded_handle(&mut zoom_handles, attr_lower, &hex);
                     }
                 }
             }
         }
     };
-    scan(&d.model);
+    scan_placed(&d.model);
     for layout in &d.layouts {
-        scan(&layout.entities);
+        scan_placed(&layout.entities);
     }
+    let placed = placed_inserts_by_block(d);
     for block in d.blocks.values().filter(|b| b.xref_path.is_none()) {
-        scan(&block.entities);
+        let block_placed = placed.get(&block.name.to_ascii_lowercase());
+        let mut record_block_layer = |layer_lower: String, def_hex: &str| {
+            push_bounded_handle(&mut handles, layer_lower.clone(), def_hex);
+            if let Some(targets) = block_placed {
+                for th in targets {
+                    push_bounded_handle(&mut zoom_handles, layer_lower.clone(), th);
+                }
+            }
+        };
+        for e in block.entities.iter() {
+            let hex = e.handle.hex();
+            record_block_layer(e.common.layer.to_ascii_lowercase(), &hex);
+            if let EntityKind::Insert(ins) = &e.kind {
+                for attr in &ins.attribs {
+                    if let Some(ref l) = attr.props.layer {
+                        record_block_layer(l.to_ascii_lowercase(), &hex);
+                    }
+                }
+            }
+        }
     }
-    map
+    (handles, zoom_handles)
 }
 
 pub(super) fn diff_layer(actual: &Layer, expected: &Layer) -> Vec<FieldDiff> {
@@ -362,6 +464,7 @@ fn audit_text_styles(d: &Drawing, tables: &StandardTables, check_non_standard: b
                     fixable: true,
                     differences: diffs,
                     handles: Vec::new(),
+                    zoom_handles: Vec::new(),
                 });
             }
         } else if check_non_standard && !ts.name.eq_ignore_ascii_case("Standard") {
@@ -373,6 +476,7 @@ fn audit_text_styles(d: &Drawing, tables: &StandardTables, check_non_standard: b
                 fixable: false,
                 differences: Vec::new(),
                 handles: Vec::new(),
+                zoom_handles: Vec::new(),
             });
         }
     }
@@ -426,6 +530,7 @@ fn audit_dim_styles(d: &Drawing, tables: &StandardTables, check_non_standard: bo
                     fixable: true,
                     differences: diffs,
                     handles: Vec::new(),
+                    zoom_handles: Vec::new(),
                 });
             }
         } else if check_non_standard && !ds.name.eq_ignore_ascii_case("Standard") {
@@ -437,6 +542,7 @@ fn audit_dim_styles(d: &Drawing, tables: &StandardTables, check_non_standard: bo
                 fixable: false,
                 differences: Vec::new(),
                 handles: Vec::new(),
+                zoom_handles: Vec::new(),
             });
         }
     }
@@ -497,6 +603,7 @@ fn audit_linetypes(d: &Drawing, tables: &StandardTables, check_non_standard: boo
                     fixable: true,
                     differences: diffs,
                     handles: Vec::new(),
+                    zoom_handles: Vec::new(),
                 });
             }
         } else if check_non_standard {
@@ -508,6 +615,7 @@ fn audit_linetypes(d: &Drawing, tables: &StandardTables, check_non_standard: boo
                 fixable: false,
                 differences: Vec::new(),
                 handles: Vec::new(),
+                zoom_handles: Vec::new(),
             });
         }
     }
@@ -518,29 +626,61 @@ pub(super) fn diff_linetype(actual: &Linetype, expected: &Linetype) -> Vec<Field
     if actual.description != expected.description {
         diffs.push(FieldDiff { field: "description".into(), actual: actual.description.clone(), expected: expected.description.clone() });
     }
-    if !patterns_match(&actual.pattern, &expected.pattern) {
-        diffs.push(FieldDiff {
-            field: "pattern".into(),
-            actual: format!("{} dash(es)", actual.pattern.len()),
-            expected: format!("{} dash(es)", expected.pattern.len()),
-        });
+    if let Some((act_desc, exp_desc)) = first_pattern_diff(&actual.pattern, &expected.pattern) {
+        diffs.push(FieldDiff { field: "pattern".into(), actual: act_desc, expected: exp_desc });
     }
     diffs
 }
 
-fn patterns_match(a: &[cadcraft_doc::DashElement], b: &[cadcraft_doc::DashElement]) -> bool {
-    a.len() == b.len()
-        && a.iter().zip(b.iter()).all(|(x, y)| {
-            approx_eq(x.length, y.length)
-                && x.text == y.text
-                && x.shape == y.shape
-                && opt_ci_eq(&x.style, &y.style)
-                && approx_eq(x.scale, y.scale)
-                && approx_eq(x.rotation, y.rotation)
-                && approx_eq(x.offset.x, y.offset.x)
-                && approx_eq(x.offset.y, y.offset.y)
-                && x.absolute == y.absolute
-        })
+fn first_pattern_diff(a: &[DashElement], b: &[DashElement]) -> Option<(String, String)> {
+    if a.len() != b.len() {
+        return Some((format!("{} dash(es)", a.len()), format!("{} dash(es)", b.len())));
+    }
+    for (i, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+        let n = i + 1;
+        if !approx_eq(x.length, y.length) {
+            return Some((format!("dash #{n} length={}", x.length), format!("dash #{n} length={}", y.length)));
+        }
+        if x.text != y.text {
+            return Some((format!("dash #{n} text={}", opt_str(&x.text)), format!("dash #{n} text={}", opt_str(&y.text))));
+        }
+        if x.shape != y.shape {
+            return Some((format!("dash #{n} shape={}", opt_u16(x.shape)), format!("dash #{n} shape={}", opt_u16(y.shape))));
+        }
+        if !opt_ci_eq(&x.style, &y.style) {
+            return Some((format!("dash #{n} style={}", opt_str(&x.style)), format!("dash #{n} style={}", opt_str(&y.style))));
+        }
+        if !approx_eq(x.scale, y.scale) {
+            return Some((format!("dash #{n} scale={}", x.scale), format!("dash #{n} scale={}", y.scale)));
+        }
+        if !approx_eq(x.rotation, y.rotation) {
+            return Some((format!("dash #{n} rotation={}", x.rotation), format!("dash #{n} rotation={}", y.rotation)));
+        }
+        if !approx_eq(x.offset.x, y.offset.x) || !approx_eq(x.offset.y, y.offset.y) {
+            return Some((
+                format!("dash #{n} offset=({}, {})", x.offset.x, x.offset.y),
+                format!("dash #{n} offset=({}, {})", y.offset.x, y.offset.y),
+            ));
+        }
+        if x.absolute != y.absolute {
+            return Some((format!("dash #{n} absolute={}", x.absolute), format!("dash #{n} absolute={}", y.absolute)));
+        }
+    }
+    None
+}
+
+fn opt_str(v: &Option<String>) -> String {
+    match v {
+        Some(s) => format!("\"{s}\""),
+        None => "none".into(),
+    }
+}
+
+fn opt_u16(v: Option<u16>) -> String {
+    match v {
+        Some(n) => n.to_string(),
+        None => "none".into(),
+    }
 }
 
 fn opt_ci_eq(a: &Option<String>, b: &Option<String>) -> bool {
@@ -552,7 +692,7 @@ fn opt_ci_eq(a: &Option<String>, b: &Option<String>) -> bool {
 }
 
 fn audit_bylayer_overrides(d: &Drawing, out: &mut Vec<Violation>) {
-    let scan_store = |store: &EntityStore, out: &mut Vec<Violation>| {
+    let scan_placed = |store: &EntityStore, out: &mut Vec<Violation>| {
         for e in store.iter() {
             let diffs = entity_override_diffs(e);
             if !diffs.is_empty() {
@@ -564,17 +704,35 @@ fn audit_bylayer_overrides(d: &Drawing, out: &mut Vec<Violation>) {
                     name: e.common.layer.clone(),
                     fixable: true,
                     differences: diffs,
-                    handles: vec![hex],
+                    handles: vec![hex.clone()],
+                    zoom_handles: vec![hex],
                 });
             }
         }
     };
-    scan_store(&d.model, out);
+    scan_placed(&d.model, out);
     for layout in &d.layouts {
-        scan_store(&layout.entities, out);
+        scan_placed(&layout.entities, out);
     }
+    let placed = placed_inserts_by_block(d);
     for block in d.blocks.values().filter(|b| b.xref_path.is_none()) {
-        scan_store(&block.entities, out);
+        let zoom_handles = placed.get(&block.name.to_ascii_lowercase()).cloned().unwrap_or_default();
+        for e in block.entities.iter() {
+            let diffs = entity_override_diffs(e);
+            if !diffs.is_empty() {
+                let hex = e.handle.hex();
+                out.push(Violation {
+                    id: format!("override:{hex}"),
+                    kind: ViolationKind::EntityOverride,
+                    category: "entities".into(),
+                    name: e.common.layer.clone(),
+                    fixable: true,
+                    differences: diffs,
+                    handles: vec![hex],
+                    zoom_handles: zoom_handles.clone(),
+                });
+            }
+        }
     }
 }
 
@@ -617,15 +775,16 @@ fn entity_override_diffs(e: &Entity) -> Vec<FieldDiff> {
     diffs
 }
 
-fn apply_fixes(d: &mut Drawing, tables: &StandardTables, selected: &[Violation]) -> Result<Vec<String>> {
+fn apply_fixes(d: &mut Drawing, tables: &StandardTables, selected: &[Violation]) -> Result<(Vec<String>, Vec<String>)> {
     let mut fixed = Vec::new();
+    let mut warnings = Vec::new();
     let mut override_ids = HashSet::new();
 
     for v in selected {
         match (v.kind, v.category.as_str()) {
             (ViolationKind::PropertyMismatch, "layers") if fix_layer(d, tables, &v.name) => fixed.push(v.id.clone()),
-            (ViolationKind::PropertyMismatch, "textStyles") if fix_text_style(d, tables, &v.name)? => fixed.push(v.id.clone()),
-            (ViolationKind::PropertyMismatch, "dimStyles") if fix_dim_style(d, tables, &v.name)? => fixed.push(v.id.clone()),
+            (ViolationKind::PropertyMismatch, "textStyles") if fix_text_style(d, tables, &v.name, &mut warnings)? => fixed.push(v.id.clone()),
+            (ViolationKind::PropertyMismatch, "dimStyles") if fix_dim_style(d, tables, &v.name, &mut warnings)? => fixed.push(v.id.clone()),
             (ViolationKind::PropertyMismatch, "linetypes") if fix_linetype(d, tables, &v.name) => fixed.push(v.id.clone()),
             (ViolationKind::EntityOverride, _) => {
                 override_ids.insert(v.id.clone());
@@ -637,7 +796,7 @@ fn apply_fixes(d: &mut Drawing, tables: &StandardTables, selected: &[Violation])
     if !override_ids.is_empty() {
         fixed.extend(reset_entity_overrides(d, &override_ids));
     }
-    Ok(fixed)
+    Ok((fixed, warnings))
 }
 
 fn fix_layer(d: &mut Drawing, tables: &StandardTables, name: &str) -> bool {
@@ -653,40 +812,129 @@ fn fix_layer(d: &mut Drawing, tables: &StandardTables, name: &str) -> bool {
     true
 }
 
-fn fix_text_style(d: &mut Drawing, tables: &StandardTables, name: &str) -> Result<bool> {
+fn is_builtin_arrow_name(name: &str) -> bool {
+    let norm: String = name.trim().trim_start_matches('_').chars().filter(char::is_ascii_alphanumeric).collect::<String>().to_ascii_lowercase();
+    norm.is_empty() || matches!(norm.as_str(), "closedfilled" | "filled") || !matches!(Arrowhead::parse(name), Arrowhead::ClosedFilled)
+}
+
+fn style_arrow_blocks(ds: &DimStyle, dm: &cadcraft_doc::Dimension) -> (String, String, String) {
+    let mut main = ds.arrow_block.as_str();
+    let mut b1 = ds.arrow_block1.as_str();
+    let mut b2 = ds.arrow_block2.as_str();
+    for (k, v) in &dm.overrides {
+        let Some(s) = v.as_str() else { continue };
+        match DimStyle::field_name(k) {
+            Some("arrowBlock") => main = s,
+            Some("arrowBlock1") => b1 = s,
+            Some("arrowBlock2") => b2 = s,
+            _ => {}
+        }
+    }
+    (main.trim().to_string(), b1.trim().to_string(), b2.trim().to_string())
+}
+
+fn dim_custom_arrow_block(d: &Drawing, dm: &cadcraft_doc::Dimension, override_style: Option<&DimStyle>) -> Option<String> {
+    let base_owned;
+    let base = match d.dim_style(&dm.style) {
+        Some(ds) => ds,
+        None => {
+            base_owned = DimStyle::default();
+            &base_owned
+        }
+    };
+    for style in std::iter::once(base).chain(override_style) {
+        let (main, b1, b2) = style_arrow_blocks(style, dm);
+        let first = if b1.is_empty() { main.as_str() } else { b1.as_str() };
+        let second = if b2.is_empty() { main.as_str() } else { b2.as_str() };
+        for candidate in [first, second] {
+            if !is_builtin_arrow_name(candidate) {
+                return Some(candidate.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn first_unregenerable_custom_arrow(
+    d: &Drawing,
+    uses: impl Fn(&cadcraft_doc::Dimension) -> bool,
+    override_style: Option<&DimStyle>,
+) -> Option<String> {
+    let check_store = |store: &EntityStore| -> Option<String> {
+        for e in store.iter() {
+            if let EntityKind::Dimension(dm) = &e.kind
+                && dm.block.is_some()
+                && uses(dm)
+                && let Some(arrow) = dim_custom_arrow_block(d, dm, override_style)
+            {
+                return Some(arrow);
+            }
+        }
+        None
+    };
+    if let Some(arrow) = check_store(&d.model) {
+        return Some(arrow);
+    }
+    for layout in &d.layouts {
+        if let Some(arrow) = check_store(&layout.entities) {
+            return Some(arrow);
+        }
+    }
+    for blk in d.blocks.values().filter(|b| b.xref_path.is_none()) {
+        if let Some(arrow) = check_store(&blk.entities) {
+            return Some(arrow);
+        }
+    }
+    None
+}
+
+fn fix_text_style(d: &mut Drawing, tables: &StandardTables, name: &str, warnings: &mut Vec<String>) -> Result<bool> {
     let Some(std_ts) = tables.text_styles.get(&name.to_ascii_lowercase()) else { return Ok(false) };
-    let Some(ts) = d.text_styles.by_name_mut(name) else { return Ok(false) };
-    let before = ts.clone();
-    ts.font = std_ts.font.clone();
-    ts.big_font = std_ts.big_font.clone();
-    ts.height = std_ts.height;
-    ts.width_factor = std_ts.width_factor;
-    ts.oblique = std_ts.oblique;
-    ts.backwards = std_ts.backwards;
-    ts.upside_down = std_ts.upside_down;
-    ts.vertical = std_ts.vertical;
-    ts.annotative = std_ts.annotative;
-    let changed = *ts != before;
+    let Some(current) = d.text_styles.by_name(name) else { return Ok(false) };
+    let mut updated = current.clone();
+    updated.font = std_ts.font.clone();
+    updated.big_font = std_ts.big_font.clone();
+    updated.height = std_ts.height;
+    updated.width_factor = std_ts.width_factor;
+    updated.oblique = std_ts.oblique;
+    updated.backwards = std_ts.backwards;
+    updated.upside_down = std_ts.upside_down;
+    updated.vertical = std_ts.vertical;
+    updated.annotative = std_ts.annotative;
+    let changed = &updated != current;
     if changed {
         let text_style_of: HashMap<String, String> = d.dim_styles.iter().map(|st| (st.name.to_ascii_lowercase(), st.text_style.clone())).collect();
+        if let Some(arrow) = first_unregenerable_custom_arrow(d, |dm| dim_text_style(dm, &text_style_of).eq_ignore_ascii_case(name), None) {
+            warnings.push(format!("Cannot safely regenerate dimension(s) using custom arrow block `{arrow}` when fixing textStyle `{name}`."));
+            return Ok(false);
+        }
+        if let Some(ts) = d.text_styles.by_name_mut(name) {
+            *ts = updated;
+        }
         regen_dims(d, |dm| dim_text_style(dm, &text_style_of).eq_ignore_ascii_case(name))?;
     }
     Ok(true)
 }
 
-fn fix_dim_style(d: &mut Drawing, tables: &StandardTables, name: &str) -> Result<bool> {
+fn fix_dim_style(d: &mut Drawing, tables: &StandardTables, name: &str, warnings: &mut Vec<String>) -> Result<bool> {
     let Some(std_ds) = tables.dim_styles.get(&name.to_ascii_lowercase()) else { return Ok(false) };
+    let Some(current) = d.dim_styles.by_name(name) else { return Ok(false) };
+    let updated = DimStyle { name: current.name.clone(), ..std_ds.clone() };
+    let changed = &updated != current;
+    if changed && let Some(arrow) = first_unregenerable_custom_arrow(d, |dm| dm.style.eq_ignore_ascii_case(name), Some(&updated)) {
+        warnings.push(format!("Cannot safely regenerate dimension(s) using custom arrow block `{arrow}` when fixing dimStyle `{name}`."));
+        return Ok(false);
+    }
+
     ensure_text_style(d, tables, &std_ds.text_style);
     ensure_arrow_blocks(d, tables, std_ds);
     ensure_linetype(d, tables, &std_ds.dim_linetype);
     ensure_linetype(d, tables, &std_ds.ext_linetype1);
     ensure_linetype(d, tables, &std_ds.ext_linetype2);
 
-    let Some(ds) = d.dim_styles.by_name_mut(name) else { return Ok(false) };
-    let before = ds.clone();
-    let keep_name = ds.name.clone();
-    *ds = DimStyle { name: keep_name, ..std_ds.clone() };
-    let changed = *ds != before;
+    if let Some(ds) = d.dim_styles.by_name_mut(name) {
+        *ds = updated;
+    }
     if changed {
         regen_dims(d, |dm| dm.style.eq_ignore_ascii_case(name))?;
     }
@@ -697,14 +945,73 @@ fn fix_dim_style(d: &mut Drawing, tables: &StandardTables, name: &str) -> Result
 }
 
 fn ensure_arrow_blocks(d: &mut Drawing, tables: &StandardTables, ds: &DimStyle) {
+    let mut seen = HashSet::new();
     for raw in [&ds.arrow_block, &ds.arrow_block1, &ds.arrow_block2, &ds.leader_arrow_block] {
-        let name = raw.trim();
-        if name.is_empty() || d.block(name).is_some() {
-            continue;
+        import_standard_block(d, tables, raw.trim(), &mut seen);
+    }
+}
+
+fn import_standard_block(d: &mut Drawing, tables: &StandardTables, name: &str, seen: &mut HashSet<String>) {
+    if name.is_empty() || d.block(name).is_some() || !seen.insert(name.to_ascii_lowercase()) {
+        return;
+    }
+    let Some(std_blk) = tables.blocks.get(&name.to_ascii_lowercase()) else { return };
+    let mut handle_map: HashMap<Handle, Handle> = HashMap::with_capacity(std_blk.entities.len());
+    for e in std_blk.entities.iter() {
+        handle_map.entry(e.handle).or_insert_with(|| d.new_handle());
+    }
+    let mut new_entities = EntityStore::new();
+    let mut nested_blocks = Vec::new();
+    for e in std_blk.entities.iter() {
+        let mut copy = (**e).clone();
+        if let Some(&fresh) = handle_map.get(&e.handle) {
+            copy.handle = fresh;
         }
-        if let Some(std_blk) = tables.blocks.get(&name.to_ascii_lowercase()) {
-            d.blocks.insert(std_blk.name.clone(), std_blk.clone());
+        remap_entity_handles(&mut copy, &handle_map, &mut nested_blocks);
+        new_entities.push(copy);
+    }
+    let imported = Block { entities: new_entities, ..(**std_blk).clone() };
+    d.blocks.insert(imported.name.clone(), Arc::new(imported));
+    for nested in nested_blocks {
+        import_standard_block(d, tables, &nested, seen);
+    }
+}
+
+fn remap_entity_handles(e: &mut Entity, handle_map: &HashMap<Handle, Handle>, nested_blocks: &mut Vec<String>) {
+    match &mut e.kind {
+        EntityKind::Insert(ins) => nested_blocks.push(ins.block.clone()),
+        EntityKind::Hatch(h) => {
+            for loop_ in &mut h.loops {
+                loop_.sources = loop_.sources.iter().filter_map(|old| handle_map.get(old).copied()).collect();
+            }
         }
+        EntityKind::Dimension(dm) => {
+            let mut remapped = Vec::with_capacity(dm.assoc.len());
+            for mut a in dm.assoc.drain(..) {
+                let Some(&new_h) = handle_map.get(&a.handle) else { continue };
+                a.handle = new_h;
+                if let AssocSnap::Intersection { other } = &mut a.snap {
+                    let Some(&new_other) = handle_map.get(other) else { continue };
+                    *other = new_other;
+                }
+                remapped.push(a);
+            }
+            dm.assoc = remapped;
+            for (k, v) in &dm.overrides {
+                if matches!(DimStyle::field_name(k), Some("arrowBlock" | "arrowBlock1" | "arrowBlock2" | "leaderArrowBlock"))
+                    && let Some(s) = v.as_str()
+                {
+                    let trimmed = s.trim();
+                    if !trimmed.is_empty() {
+                        nested_blocks.push(trimmed.to_string());
+                    }
+                }
+            }
+        }
+        EntityKind::Viewport(vp) => {
+            vp.clip = vp.clip.and_then(|old| handle_map.get(&old).copied());
+        }
+        _ => {}
     }
 }
 
@@ -769,7 +1076,14 @@ fn ensure_linetype_styles(d: &mut Drawing, tables: &StandardTables, lt: &Linetyp
     for dash in &lt.pattern {
         let Some(ref style_name) = dash.style else { continue };
         let t = style_name.trim();
-        if t.is_empty() || t.to_ascii_lowercase().ends_with(".shx") {
+        if t.is_empty() {
+            continue;
+        }
+        if tables.text_styles.contains_key(&t.to_ascii_lowercase()) {
+            ensure_text_style(d, tables, t);
+            continue;
+        }
+        if t.to_ascii_lowercase().ends_with(".shx") {
             continue;
         }
         ensure_text_style(d, tables, t);

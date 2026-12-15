@@ -1,7 +1,7 @@
 //! Layer Translator (`LAYTRANS`): map and convert drawing layers to company standard layers
 //! with optional entity `ByLayer` normalization, source layer purging, and JSON mapping presets.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -208,6 +208,33 @@ struct TranslateStats {
     by_layer_reset: usize,
 }
 
+fn collect_attdef_layers(d: &Drawing) -> HashMap<String, HashMap<String, String>> {
+    let mut map = HashMap::new();
+    for blk in d.blocks.values().filter(|b| b.xref_path.is_none()) {
+        let mut tags = HashMap::new();
+        for e in blk.entities.iter() {
+            if let EntityKind::AttDef(def) = &e.kind {
+                tags.insert(def.tag.to_ascii_lowercase(), e.common.layer.clone());
+            }
+        }
+        if !tags.is_empty() {
+            map.insert(blk.name.to_ascii_lowercase(), tags);
+        }
+    }
+    map
+}
+
+fn effective_attrib_layer<'a>(
+    attdef_layers: &'a HashMap<String, HashMap<String, String>>,
+    block_name: &str,
+    tag: &str,
+    insert_layer: &'a str,
+) -> &'a str {
+    let def_layer =
+        attdef_layers.get(&block_name.to_ascii_lowercase()).and_then(|tags| tags.get(&tag.to_ascii_lowercase())).map(String::as_str).unwrap_or("0");
+    if def_layer == "0" { insert_layer } else { def_layer }
+}
+
 fn apply_translation(
     d: &mut Drawing,
     std_tables: &StandardTables,
@@ -218,24 +245,25 @@ fn apply_translation(
 ) -> TranslateStats {
     let mut stats = TranslateStats::default();
     let resolved_targets = ensure_target_layers(d, std_tables, lower_map, &mut stats.layers_created);
+    let attdef_layers = collect_attdef_layers(d);
 
     let canonical_map: BTreeMap<String, String> = lower_map
         .iter()
         .map(|(src, dst)| (src.clone(), resolved_targets.get(&dst.to_ascii_lowercase()).cloned().unwrap_or_else(|| dst.clone())))
         .collect();
 
-    translate_store(&mut d.model, &canonical_map, force_by_layer, &mut stats);
+    translate_store(&mut d.model, &canonical_map, &attdef_layers, force_by_layer, &mut stats);
     for layout in &mut d.layouts {
-        translate_store(&mut layout.entities, &canonical_map, force_by_layer, &mut stats);
+        translate_store(&mut layout.entities, &canonical_map, &attdef_layers, force_by_layer, &mut stats);
     }
     if translate_blocks {
         let block_names: Vec<String> = d.blocks.values().filter(|b| b.xref_path.is_none()).map(|b| b.name.clone()).collect();
         for key in block_names {
             if let Some(blk) = d.blocks.get_mut(&key)
-                && store_needs_update(&blk.entities, &canonical_map, force_by_layer)
+                && store_needs_update(&blk.entities, &canonical_map, &attdef_layers, force_by_layer)
             {
                 let mut inner = TranslateStats::default();
-                translate_store(&mut Arc::make_mut(blk).entities, &canonical_map, force_by_layer, &mut inner);
+                translate_store(&mut Arc::make_mut(blk).entities, &canonical_map, &attdef_layers, force_by_layer, &mut inner);
                 stats.objects_moved += inner.objects_moved;
                 stats.by_layer_reset += inner.by_layer_reset;
                 if inner.objects_moved > 0 || inner.by_layer_reset > 0 {
@@ -341,6 +369,7 @@ fn entity_needs_update(
     e: &cadcraft_doc::Entity,
     canonical_map: &BTreeMap<String, String>,
     target_set: &HashSet<String>,
+    attdef_layers: &HashMap<String, HashMap<String, String>>,
     force_by_layer: bool,
 ) -> bool {
     let layer_lower = e.common.layer.to_ascii_lowercase();
@@ -349,25 +378,43 @@ fn entity_needs_update(
     }
     if let EntityKind::Insert(ins) = &e.kind {
         return ins.attribs.iter().any(|attr| {
-            let eff = attr.props.layer.as_deref().unwrap_or(&e.common.layer).to_ascii_lowercase();
+            let eff = attr
+                .props
+                .layer
+                .as_deref()
+                .unwrap_or_else(|| effective_attrib_layer(attdef_layers, &ins.block, &attr.tag, &e.common.layer))
+                .to_ascii_lowercase();
             canonical_map.contains_key(&eff) || (force_by_layer && target_set.contains(&eff))
         });
     }
     false
 }
 
-fn store_needs_update(store: &EntityStore, canonical_map: &BTreeMap<String, String>, force_by_layer: bool) -> bool {
+fn store_needs_update(
+    store: &EntityStore,
+    canonical_map: &BTreeMap<String, String>,
+    attdef_layers: &HashMap<String, HashMap<String, String>>,
+    force_by_layer: bool,
+) -> bool {
     let target_set: HashSet<String> = canonical_map.values().map(|s| s.to_ascii_lowercase()).collect();
-    store.iter().any(|e| entity_needs_update(e, canonical_map, &target_set, force_by_layer))
+    store.iter().any(|e| entity_needs_update(e, canonical_map, &target_set, attdef_layers, force_by_layer))
 }
 
-fn translate_store(store: &mut EntityStore, canonical_map: &BTreeMap<String, String>, force_by_layer: bool, stats: &mut TranslateStats) {
+fn translate_store(
+    store: &mut EntityStore,
+    canonical_map: &BTreeMap<String, String>,
+    attdef_layers: &HashMap<String, HashMap<String, String>>,
+    force_by_layer: bool,
+    stats: &mut TranslateStats,
+) {
     let target_set: HashSet<String> = canonical_map.values().map(|s| s.to_ascii_lowercase()).collect();
-    let handles: Vec<_> = store.iter().filter(|e| entity_needs_update(e, canonical_map, &target_set, force_by_layer)).map(|e| e.handle).collect();
+    let handles: Vec<_> =
+        store.iter().filter(|e| entity_needs_update(e, canonical_map, &target_set, attdef_layers, force_by_layer)).map(|e| e.handle).collect();
 
     for h in handles {
         store.modify(h, |e| {
-            let cur_lower = e.common.layer.to_ascii_lowercase();
+            let orig_layer = e.common.layer.clone();
+            let cur_lower = orig_layer.to_ascii_lowercase();
             let mut affected = false;
             if let Some(dst) = canonical_map.get(&cur_lower) {
                 affected = true;
@@ -396,8 +443,11 @@ fn translate_store(store: &mut EntityStore, canonical_map: &BTreeMap<String, Str
                         } else if target_set.contains(&own_lower) {
                             attr_affected = true;
                         }
-                    } else if affected {
-                        attr_affected = true;
+                    } else {
+                        let eff_lower = effective_attrib_layer(attdef_layers, &ins.block, &attr.tag, &orig_layer).to_ascii_lowercase();
+                        if canonical_map.contains_key(&eff_lower) || target_set.contains(&eff_lower) {
+                            attr_affected = true;
+                        }
                     }
                     if force_by_layer && attr_affected && clear_attrib_overrides(&mut attr.props) {
                         stats.by_layer_reset += 1;
