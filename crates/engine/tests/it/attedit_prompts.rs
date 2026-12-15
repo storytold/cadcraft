@@ -131,6 +131,52 @@ fn attedit_takes_a_selected_block_reference_at_once() {
 }
 
 #[test]
+fn attedit_ignores_a_preselected_line_but_reports_a_locked_pick() {
+    let mut s = with_block();
+    let h = handle(&insert(&mut s, 100.0, json!({})));
+    s.execute("line", &json!({"points": [[0, 50], [10, 50]]})).unwrap();
+    s.execute("layer.set", &json!({"name": "0", "locked": true})).unwrap();
+    assert_eq!(s.execute("select", &json!({"at": [5, 50]})).unwrap()["selected"], 1);
+    s.log.clear();
+    s.cmdline("attedit").unwrap();
+    assert!(s.prompt_text().contains("Select block reference"), "{}", s.prompt_text());
+    assert!(s.log.iter().all(|l| l.starts_with("Command:")), "{:?}", s.log);
+
+    s.cmdline("105,0").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("the reference is on a locked layer")), "{:?}", s.log);
+    assert!(s.prompt_text().contains("Select block reference"), "{}", s.prompt_text());
+    assert_eq!((value(&s, h, "T"), value(&s, h, "U")), ("one".into(), "u".into()));
+}
+
+#[test]
+fn eattedit_reports_a_locked_preselection_before_asking_for_values() {
+    let mut s = with_block();
+    let h = handle(&insert(&mut s, 100.0, json!({})));
+    s.execute("layer.set", &json!({"name": "0", "locked": true})).unwrap();
+    s.set_selection(vec![h]);
+    s.cmdline("eattedit").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("the reference is on a locked layer")), "{:?}", s.log);
+    assert!(s.prompt_text().contains("Select block reference"), "{}", s.prompt_text());
+}
+
+#[test]
+fn attedit_rechecks_the_lock_before_applying_any_answers() {
+    let mut s = with_block();
+    let h = handle(&insert(&mut s, 100.0, json!({})));
+    type_lines(&mut s, &["attedit", "105,0", "first"]);
+    s.execute("layer.set", &json!({"name": "0", "locked": true})).unwrap();
+    s.cmdline("refused").unwrap();
+    assert_eq!((value(&s, h, "T"), value(&s, h, "U")), ("one".into(), "u".into()));
+    assert!(s.log.iter().any(|l| l.contains("the reference is on a locked layer")), "{:?}", s.log);
+    assert!(s.prompt_text().contains("Enter value for U"), "{}", s.prompt_text());
+
+    s.execute("layer.set", &json!({"name": "0", "locked": false})).unwrap();
+    s.cmdline("retry").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!((value(&s, h, "T"), value(&s, h, "U")), ("first".into(), "retry".into()));
+}
+
+#[test]
 fn attedit_leaves_constant_attributes_and_locked_references_alone() {
     let mut s = with_block();
     let h = handle(&insert(&mut s, 100.0, json!({})));
