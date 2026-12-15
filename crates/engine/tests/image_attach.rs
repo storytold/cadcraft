@@ -426,3 +426,27 @@ fn many_files_are_loaded_together_and_reported_in_order() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_path_option_points_images_at_another_file() {
+    hooks();
+    let dir = folder("repath");
+    std::fs::create_dir_all(dir.join("new")).unwrap();
+    std::fs::write(dir.join("new").join("site.png"), png()).unwrap();
+    let mut s = Session::new();
+    s.execute("imageattach", &json!({ "path": "old/site.png", "data": base64_encode(&png()) })).unwrap();
+    s.execute("imageattach", &json!({ "path": "old/site.png", "data": base64_encode(&png()), "at": [5, 0] })).unwrap();
+    s.execute("saveas", &json!({ "path": dir.join("a.dxf").to_string_lossy() })).unwrap();
+
+    let r = s.execute("image", &json!({ "option": "path", "names": "SITE", "path": "new/site.png" })).unwrap();
+    assert_eq!((r["images"].clone(), r["references"].as_u64(), r["status"].as_str()), (json!(["site"]), Some(2), Some("Loaded")));
+    assert!(images(&s).iter().all(|i| i.path == "new/site.png"));
+    assert!(s.doc().unwrap().rasters.get("old/site.png").is_none());
+
+    // Undone with the drawing; unknown names and a missing path are refused.
+    assert!(s.execute("image", &json!({ "option": "path", "names": "nope", "path": "x.png" })).is_err());
+    assert!(s.execute("image", &json!({ "option": "path", "names": "site" })).is_err());
+    s.execute("undo", &json!({})).unwrap();
+    assert!(images(&s).iter().all(|i| i.path == "old/site.png"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

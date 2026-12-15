@@ -43,10 +43,12 @@ pub fn specs() -> Vec<CommandSpec> {
              wide), width?: width in drawing units (instead of `scale`), rotation? (degrees), name? (default: the file name)} → {name, handle, \
              path, pixels: [w, h], size: [w, h]}",
         ),
-        CommandSpec::new("image", "Raster Images", run_image)
-            .alias(&["im"])
-            .params("{} → {images: [{name, path, foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h]}]}")
-            .noundo(),
+        CommandSpec::new("image", "Raster Images", run_image).alias(&["im"]).params(
+            "{option?: list (default) | path, names?: image names, comma-separated wildcards (for path), path?: new file for those \
+                 images (for path; saved as given, a relative path is relative to this drawing's folder)} → list: {images: [{name, path, \
+                 foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h]}]}; path: {images: [names], path, foundAt, \
+                 status, references, pixels?}",
+        ),
     ]
 }
 
@@ -445,7 +447,66 @@ fn pixels(s: &Session, p: &Value, path: &str) -> Result<Arc<Raster>> {
     Ok(Arc::new(decode(&bytes).map_err(|e| bad(ID, format!("{path}: {e}")))?))
 }
 
-fn run_image(s: &mut Session, _p: &Value) -> Result<Value> {
+fn run_image(s: &mut Session, p: &Value) -> Result<Value> {
+    match str_param(p, "option").map(str::trim).unwrap_or("list").to_ascii_lowercase().as_str() {
+        "" | "?" | "list" => list_images(s),
+        "path" | "p" => repath(s, p),
+        other => Err(bad("image", format!("unknown option `{other}`: use list or path"))),
+    }
+}
+
+/// IMAGE path: the images whose definition names match `names` show the file `path` from now on
+/// (like XREF's Path option): every reference is changed, and the new file is loaded.
+fn repath(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "image";
+    let path = str_param(p, "path").map(str::trim).filter(|x| !x.is_empty()).ok_or_else(|| bad(CMD, "`path` is required"))?.to_string();
+    if path.len() > MAX_PATH {
+        return Err(bad(CMD, format!("`path` is longer than {MAX_PATH} bytes")));
+    }
+    let pattern = str_param(p, "names").map(str::trim).filter(|x| !x.is_empty()).ok_or_else(|| bad(CMD, "`names` is required"))?;
+    let pats: Vec<&str> = pattern.split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
+    let hit = |i: &Image| pats.iter().any(|p| super::qselect::wildcard(p, &i.name));
+    let names: Vec<String> = images(s.doc()?).filter(|i| hit(i)).map(|i| i.name.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+    let old: BTreeSet<String> = images(s.doc()?).filter(|i| hit(i)).map(|i| i.path.clone()).collect();
+    if names.is_empty() {
+        return Err(bad(CMD, format!("no image named `{pattern}`")));
+    }
+    let host = s.state()?.path.clone();
+    let d = s.doc_mut()?;
+    let take = |e: &cadcraft_doc::Entity| matches!(&e.kind, EntityKind::Image(i) if hit(i)).then_some(());
+    let put = |e: &mut cadcraft_doc::Entity, ()| {
+        if let EntityKind::Image(i) = &mut e.kind {
+            i.path.clone_from(&path);
+        }
+    };
+    let mut references = d.model.modify_each(take, put);
+    for l in d.layouts.iter_mut() {
+        references += l.entities.modify_each(take, put);
+    }
+    for b in d.blocks.values_mut() {
+        if b.entities.iter().any(|e| take(e).is_some()) {
+            references += Arc::make_mut(b).entities.modify_each(take, put);
+        }
+    }
+    // Pixels of files no image shows any more are dropped; the new file is read again.
+    let used = paths(d);
+    let mut rasters = d.rasters.clone();
+    for k in old.iter().filter(|k| !used.contains(k)) {
+        rasters.remove(k);
+    }
+    rasters.remove(&path);
+    let notes = load_missing(std::slice::from_ref(&path), host.as_deref(), &mut rasters);
+    d.rasters = rasters;
+    let mut out = describe(d, &path, host.as_deref());
+    for n in notes {
+        s.echo(n);
+    }
+    out["images"] = json!(names);
+    out["references"] = json!(references);
+    Ok(out)
+}
+
+fn list_images(s: &mut Session) -> Result<Value> {
     let host = s.state()?.path.clone();
     let d = s.doc()?;
     // Per file: its definition name and how many images show it.
