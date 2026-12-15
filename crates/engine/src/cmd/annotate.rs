@@ -66,7 +66,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimordinate", "Ordinate", run_ordinate)
             .menu(&["Dimension", "Ordinate"])
             .alias(&["dor", "dimord"])
-            .params("{feature, leader, xtype?: bool}")
+            .params("{feature, leader, xtype?: bool, origin?: [x, y]} (measures from `origin`, by default the UCS origin)")
             .interactive(|_| Ok(Box::new(OrdinateM::default()))),
         CommandSpec::new("dimcontinue", "Continue", run_continue)
             .menu(&["Dimension", "Continue"])
