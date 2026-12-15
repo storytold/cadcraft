@@ -100,7 +100,12 @@ impl Ctx {
             style: self.mleader_style(&m.style),
             style_def: self.mleader_style_def(d, &m.style),
             text_style: m.text.as_ref().and_then(|t| self.style(&t.style)),
-            block: m.block.as_ref().and_then(|b| self.block_records.get(&b.block.to_ascii_uppercase()).cloned()),
+            block: m.block.as_ref().and_then(|b| {
+                // Renamed for a layout collision: look the record up by its written name.
+                let up = b.block.to_ascii_uppercase();
+                let key = self.block_renames.get(&up).map(|n| n.to_ascii_uppercase()).unwrap_or(up);
+                self.block_records.get(&key).cloned()
+            }),
         };
         crate::dxf_mleader::entity_tags(d, m, &refs)
     }

@@ -1030,6 +1030,62 @@ fn arrow_target_is_the_renamed_block_for_a_canonical_request() {
     );
 }
 
+/// A multileader whose content block was renamed for a layout collision keeps
+/// its block handle (group 341) pointing at the renamed record, so the
+/// content survives the round trip.
+#[test]
+fn renamed_mleader_block_keeps_its_handle() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("B".into());
+    d.layouts.push(second);
+    let mut user = cadcraft_doc::Block::new("B");
+    user.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x787),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(user.name.clone(), std::sync::Arc::new(user));
+    let m = cadcraft_doc::MLeader {
+        leaders: vec![vec![cadcraft_doc::geom::Vec3::ZERO, cadcraft_doc::geom::Vec3::new(5.0, 5.0, 0.0)]],
+        landing: cadcraft_doc::geom::Vec3::new(10.0, 0.0, 0.0),
+        dogleg: 1.0,
+        text: None,
+        style: "Standard".into(),
+        arrow_size: 1.0,
+        spline: false,
+        block: Some(cadcraft_doc::Insert {
+            block: "B".into(),
+            insert: cadcraft_doc::geom::Vec3::new(11.0, 0.0, 0.0),
+            scale: cadcraft_doc::geom::Vec3::new(1.0, 1.0, 1.0),
+            rotation: 0.0,
+            attribs: Vec::new(),
+            cols: 1,
+            rows: 1,
+            col_spacing: 0.0,
+            row_spacing: 0.0,
+            clip: None,
+        }),
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
+    let bytes = cadcraft_io::write(&d, "a.dxf").unwrap();
+    let r = cadcraft_io::read(&bytes, "a.dxf").unwrap();
+    let ml = r
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::MLeader(m) => Some(m),
+            _ => None,
+        })
+        .expect("the multileader");
+    let content = ml.block.as_ref().expect("the multileader keeps its block content");
+    assert_eq!(content.block, "B1", "content points at the renamed block");
+    assert!(
+        r.block("B1").is_some_and(|b| b.entities.iter().any(|e| matches!(&e.kind, EntityKind::Line(l) if l.b.x == 1.0))),
+        "the content block's geometry kept"
+    );
+}
+
 /// A 255-byte arrow name of underscores renames by variants of its core, so
 /// the result still parses as the same arrowhead instead of truncating into
 /// a different identity.
