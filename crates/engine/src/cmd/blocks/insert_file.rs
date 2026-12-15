@@ -114,7 +114,29 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     let mut d = s.doc()?.clone();
     let before = TableNames::of(&d);
     // Redefining keeps the existing definition's name (block names are case-insensitive).
-    let name = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.to_string());
+    // A fresh name a layout holds would be written twice (the layout's record and
+    // this definition, which then routes into the layout on reopen): allocate
+    // the next free name instead and return it to the caller.
+    let name = match d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned() {
+        Some(existing) => existing,
+        None => {
+            let layouts = d.paper_space_layouts();
+            let layout_names: std::collections::HashSet<String> =
+                cadcraft_doc::Layout::block_record_names(&layouts).iter().map(|n| n.to_ascii_uppercase()).collect();
+            if layout_names.contains(&name.to_ascii_uppercase()) {
+                let mut i = 1u32;
+                loop {
+                    let cand = format!("{name}{i}");
+                    if d.block(&cand).is_none() && !layout_names.contains(&cand.to_ascii_uppercase()) {
+                        break cand;
+                    }
+                    i += 1;
+                }
+            } else {
+                name.to_string()
+            }
+        }
+    };
     let own_dim_styles = names_of(&d, Kind::Dimstyles);
     merge_tables(&mut d, src);
     let mut renames = crate::cmd::merge::block_renames(&d, src, Some(&name));
@@ -470,6 +492,27 @@ mod tests {
         let before = d.mline_styles.len();
         merge_tables(&mut d, &src);
         assert_eq!(d.mline_styles.len(), before);
+    }
+
+    /// Defining a block under a name a layout holds would write two definitions
+    /// under it: the outer block takes a free name instead (and returns it).
+    #[test]
+    fn defining_under_a_layout_name_allocates_a_free_name() {
+        let mut src = Drawing::new_metric();
+        src.model.push(Entity::new(
+            Handle(0x900),
+            EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+        ));
+        let mut s = Session::new();
+        let mut second = cadcraft_doc::Layout::new("Second", 2);
+        second.block_name = Some("B".into());
+        s.doc_mut().unwrap().layouts.push(second);
+        let defined = define_from(&mut s, &src, "B", false).unwrap();
+        assert_ne!(defined, "B", "the outer block does not take the layout's name");
+        let d = s.doc().unwrap();
+        assert!(d.block(&defined).is_some(), "the block is defined under {defined}");
+        assert!(d.block("B").is_none(), "no user block under the layout's name");
+        assert_eq!(d.layouts.iter().find(|l| l.name == "Second").unwrap().block_name.as_deref(), Some("B"));
     }
 
     /// A block reference, for the fixtures below.
