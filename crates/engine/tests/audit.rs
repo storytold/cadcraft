@@ -68,6 +68,8 @@ fn corrupt(d: &mut Drawing) -> (Handle, Handle) {
             style: "Vanished".into(),
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         }),
     );
     raw(d, &Space::Model, on("0"), insert("Nowhere"));
@@ -224,6 +226,54 @@ fn audit_at_the_command_line_asks_before_fixing() {
     assert_eq!(s.execute("audit", &json!({})).unwrap()["errors"], 0);
 }
 
+/// Many multileaders and tables naming styles the drawing lacks, among many styles, are audited in
+/// linear time (#1924). As before, each is set to Standard, and one naming a style in other case is
+/// left as it is. The names share their first 200 bytes, so comparing two costs about that.
+#[test]
+fn many_objects_naming_missing_styles_audit_quickly() {
+    use cadcraft_engine::doc::{MLeader, MLeaderStyle, Table, TableStyle};
+    const N: usize = 10_000;
+    let name = |kind: char, i: usize| format!("{kind}{}{i:06}", "x".repeat(199));
+    let missing = |kind: char| format!("{kind}{}z{:05}", "x".repeat(199), 0);
+    let mleader = |style: String| {
+        EntityKind::MLeader(MLeader {
+            leaders: vec![vec![Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0)]],
+            landing: Vec3::new(2.0, 1.0, 0.0),
+            dogleg: 0.5,
+            text: None,
+            style,
+            arrow_size: 1.0,
+            spline: false,
+            block: None,
+        })
+    };
+    let table = |style: String| EntityKind::Table(Table { style, ..Table::default() });
+    let mut d = Drawing::new_imperial();
+    d.mleader_styles.extend((0..N).map(|i| MLeaderStyle { name: name('M', i), ..MLeaderStyle::default() }));
+    d.table_styles.extend((0..N).map(|i| TableStyle { name: name('T', i), ..TableStyle::default() }));
+    for _ in 0..N {
+        raw(&mut d, &Space::Model, Common::default(), mleader(missing('M')));
+        raw(&mut d, &Space::Model, Common::default(), table(missing('T')));
+    }
+    raw(&mut d, &Space::Model, Common::default(), mleader(name('M', N - 1).to_ascii_uppercase()));
+    raw(&mut d, &Space::Model, Common::default(), table(name('T', N - 1).to_ascii_uppercase()));
+    let started = std::time::Instant::now();
+    cadcraft_engine::audit::repair(&mut d);
+    assert!(started.elapsed() < std::time::Duration::from_secs(10), "took {:?}", started.elapsed());
+    let styles: Vec<&str> = d
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::MLeader(m) => Some(m.style.as_str()),
+            EntityKind::Table(t) => Some(t.style.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(styles.len(), 2 * N + 2);
+    assert!(styles[..2 * N].iter().all(|s| *s == "Standard"), "a missing style is set to Standard");
+    assert_eq!(styles[2 * N..], [name('M', N - 1).to_ascii_uppercase(), name('T', N - 1).to_ascii_uppercase()]);
+}
+
 #[test]
 fn missing_standard_entries_and_layer_zero_are_recreated() {
     let mut s = Session::new();
@@ -262,9 +312,67 @@ fn read_corrupt(_: &[u8], name: &str) -> Result<Drawing, String> {
         return Err("not a drawing".into());
     }
     let mut d = Drawing::new_imperial();
+    if name.starts_with("emptied") {
+        // Only zero-length lines far away: AUDIT removes them all.
+        raw(&mut d, &Space::Model, on("0"), line((-1e308, 0.0), (-1e308, 0.0)));
+        raw(&mut d, &Space::Model, on("0"), line((1e308, 0.0), (1e308, 0.0)));
+        d.vports.retain(|c| !c.is_active());
+        return Ok(d);
+    }
+    if name.starts_with("junk") {
+        // A small drawing, and zero-length lines far away that AUDIT removes.
+        raw(&mut d, &Space::Model, on("0"), line((0.0, 0.0), (10.0, 5.0)));
+        raw(&mut d, &Space::Model, on("0"), line((-1e308, 0.0), (-1e308, 0.0)));
+        raw(&mut d, &Space::Model, on("0"), line((1e308, 0.0), (1e308, 0.0)));
+        d.vports.retain(|c| !c.is_active());
+        return Ok(d);
+    }
+    if name.starts_with("wide") {
+        // Corners a number holds, a span it does not; no saved view, so OPEN fits the extents.
+        raw(&mut d, &Space::Model, on("0"), line((-1e308, 0.0), (1e308, 0.0)));
+        d.vports.retain(|c| !c.is_active());
+        return Ok(d);
+    }
     raw(&mut d, &Space::Model, on("Ghost"), line((0.0, 0.0), (1.0, 0.0)));
     raw(&mut d, &Space::Model, on("0"), EntityKind::Circle(Circle { center: Vec3::ZERO, radius: -1.0 }));
     Ok(d)
+}
+
+/// Corners a number holds, a span it does not: no view fits the drawing, and the reply says so
+/// (a viewer must not fit it again, #3812).
+#[test]
+fn recover_says_when_the_drawing_is_too_large_for_a_view() {
+    set_io(IoHooks { read: read_corrupt, write: |_, _| Ok(Vec::new()), plot: None });
+    let mut s = Session::new();
+    let r = s.execute("recover", &json!({"data": base64_encode(b"0\nEOF\n"), "name": "wide.dxf"})).unwrap();
+    assert_eq!(r["view_refused"], true, "{r:#}");
+    assert_eq!(s.log.iter().filter(|l| l.contains("too large")).count(), 1, "{:?}", s.log);
+}
+
+/// OPEN fits the drawing as read, so far-off junk makes it "too large"; once AUDIT has removed
+/// the junk the drawing fits, and the view and the reply say so.
+#[test]
+fn recover_fits_the_drawing_again_when_the_repair_makes_it_fit() {
+    set_io(IoHooks { read: read_corrupt, write: |_, _| Ok(Vec::new()), plot: None });
+    let mut s = Session::new();
+    let r = s.execute("recover", &json!({"data": base64_encode(b"0\nEOF\n"), "name": "junk.dxf"})).unwrap();
+    assert!(r["fixed"].as_u64().unwrap() >= 1, "{r:#}");
+    assert_eq!(r["view_refused"], false, "{r:#}");
+    // The line OPEN says of a drawing too large is not said of the repaired one.
+    assert!(!s.log.iter().any(|l| l.contains("too large")), "{:?}", s.log);
+    let v = s.state().unwrap().view();
+    assert!(v.center.x > 0.0 && v.center.x < 10.0 && v.height < 1e3, "{v:?}");
+}
+
+/// A drawing AUDIT empties has nothing left to be too large.
+#[test]
+fn recover_does_not_call_a_drawing_the_repair_emptied_too_large() {
+    set_io(IoHooks { read: read_corrupt, write: |_, _| Ok(Vec::new()), plot: None });
+    let mut s = Session::new();
+    let r = s.execute("recover", &json!({"data": base64_encode(b"0\nEOF\n"), "name": "emptied.dxf"})).unwrap();
+    assert!(r["fixed"].as_u64().unwrap() >= 1, "{r:#}");
+    assert_eq!(r["view_refused"], false, "{r:#}");
+    assert!(!s.log.iter().any(|l| l.contains("too large")), "{:?}", s.log);
 }
 
 #[test]
@@ -275,6 +383,7 @@ fn recover_opens_the_file_with_the_fixes_applied() {
     assert_eq!(r["errors"], 2, "{r:#}");
     assert_eq!(r["fixed"], 2);
     assert_eq!(r["index"], 1);
+    assert_eq!(r["view_refused"], false, "a drawing a view can hold: {r:#}");
     let st = s.state().unwrap();
     assert_eq!(st.title, "plan.dxf");
     assert!(st.is_dirty(), "the fixes are unsaved changes");
@@ -328,4 +437,40 @@ fn auditctl_generates_adt_report_file() {
     assert!(content.contains("Audit: 0 errors found"), "{content}");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_handle_in_the_reserved_band_is_not_repaired_on_every_audit() {
+    // A file object above HANDLE_LIMIT keeps its handle, and the seed deliberately does not move
+    // past it (#913). AUDIT must not report that policy as an error its own repair never fixes.
+    let band = Handle(cadcraft_engine::doc::HANDLE_LIMIT);
+    let mut d = Drawing::new_imperial();
+    d.space_mut(&Space::Model).unwrap().push(Entity { handle: band, common: Common::default(), kind: line((0.0, 0.0), (1.0, 0.0)) });
+    d.handseed = band.0;
+    for _ in 0..3 {
+        let r = cadcraft_engine::audit::check(&d);
+        assert!(r.issues.iter().all(|i| i.kind != "handseed"), "{}", r.message());
+    }
+    let mut repaired = d.clone();
+    let r = cadcraft_engine::audit::repair(&mut repaired);
+    assert!(r.iter().all(|i| i.kind != "handseed"), "{r:?}");
+    assert_eq!(repaired.handseed, band.0, "the seed moved past the file's own handle");
+}
+
+#[test]
+fn an_ordinary_handle_behind_a_reserved_band_one_is_still_repaired() {
+    // The largest handle is in the reserved band, which the seed deliberately does not follow.
+    // An ordinary handle above the seed must still be found behind it: it is the one the seed
+    // has to move past, and skipping the check would leave AUDIT reporting a clean drawing.
+    let band = Handle(cadcraft_engine::doc::HANDLE_LIMIT);
+    let mut d = Drawing::new_imperial();
+    let store = d.space_mut(&Space::Model).unwrap();
+    store.push(Entity { handle: Handle(20), common: Common::default(), kind: line((0.0, 0.0), (1.0, 0.0)) });
+    store.push(Entity { handle: band, common: Common::default(), kind: line((2.0, 0.0), (3.0, 0.0)) });
+    d.handseed = 10;
+    let r = cadcraft_engine::audit::repair(&mut d);
+    assert!(r.iter().any(|i| i.kind == "handseed" && i.message.contains("(14)")), "the ordinary handle was hidden: {r:?}");
+    assert_eq!(d.handseed, 21, "the seed was not moved past the ordinary handle");
+    let r = cadcraft_engine::audit::repair(&mut d.clone());
+    assert!(r.iter().all(|i| i.kind != "handseed"), "the repair does not stick: {r:?}");
 }

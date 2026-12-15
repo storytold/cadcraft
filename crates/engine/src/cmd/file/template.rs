@@ -5,44 +5,35 @@
 //! as an untitled drawing: saving asks for a name, so the template file is never overwritten by
 //! accident. CADCraft ships no template; templates are the user's files.
 
-use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
-
 use cadcraft_doc::Drawing;
 use serde_json::{Value, json};
 
 use super::{Result, Session, bad, io};
 
-/// The default template (profile setting, process-wide like FONTALT): empty = none.
-fn default_template() -> MutexGuard<'static, String> {
-    static QNEW: OnceLock<Mutex<String>> = OnceLock::new();
-    QNEW.get_or_init(|| Mutex::new(String::new())).lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// QNEWTEMPLATE: the template NEW/QNEW start from when no template is named ("" = none).
-pub fn qnew_template() -> String {
-    default_template().clone()
-}
-
-/// Set QNEWTEMPLATE; "" or "." clears it. The file is read when a drawing is made from it.
-pub fn set_qnew_template(path: &str) {
+/// A QNEWTEMPLATE value as the setting keeps it: "" or "." clears it. The file is read when a
+/// drawing is made from it.
+pub fn clean_template(path: &str) -> String {
     let p = path.trim();
-    *default_template() = if p == "." { String::new() } else { p.to_string() };
+    if p == "." { String::new() } else { p.to_string() }
 }
 
-/// The template a NEW call starts from: `template` ("" or "." for none), else the default
-/// template unless `metric` asks for a blank drawing in given units.
-fn template_for(p: &Value) -> Result<Option<String>> {
+/// The template a NEW call starts from: `template` ("" or "." for none), else the QNEWTEMPLATE
+/// setting unless `metric` asks for a blank drawing in given units.
+fn template_for(s: &Session, p: &Value) -> Result<Option<String>> {
     match p.get("template") {
         Some(Value::String(t)) => Ok(Some(t.trim().to_string()).filter(|t| !t.is_empty() && t != ".")),
         Some(Value::Null) | None if p.get("metric").is_some_and(|m| !m.is_null()) => Ok(None),
-        Some(Value::Null) | None => Ok(Some(qnew_template()).filter(|t| !t.is_empty())),
+        // The web build cannot read a path, and its saved profile may name one (a profile made on
+        // the desktop, or QNEWTEMPLATE set there): a bare NEW stays a blank drawing there.
+        Some(Value::Null) | None if cfg!(target_arch = "wasm32") => Ok(None),
+        Some(Value::Null) | None => Ok(Some(s.settings.qnewtemplate.clone()).filter(|t| !t.is_empty())),
         Some(_) => Err(bad("new", "`template` must be a file path")),
     }
 }
 
 /// NEW from a template, or `None` when the call names none (a blank drawing then).
 pub(super) fn run_new(s: &mut Session, p: &Value) -> Result<Option<Value>> {
-    let Some(path) = template_for(p)? else { return Ok(None) };
+    let Some(path) = template_for(s, p)? else { return Ok(None) };
     let d = read_template(&path)?;
     s.untitled_counter = s.untitled_counter.saturating_add(1);
     let title = format!("Drawing{}", s.untitled_counter);
@@ -73,10 +64,13 @@ fn read_template(path: &str) -> Result<Drawing> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
+/// The bytes of the template at `path`, once the automation roots allow reading it.
 fn read_bytes(path: &str) -> Result<Vec<u8>> {
+    crate::file_access::check_read(path).map_err(|e| bad("new", e))?;
     crate::capped_read::read_capped(std::path::Path::new(path), super::MAX_DRAWING_BYTES).map_err(|e| bad("new", format!("template {path}: {e}")))
 }
 
+/// The bytes of the template at `path`, held to the automation roots.
 #[cfg(target_arch = "wasm32")]
 fn read_bytes(path: &str) -> Result<Vec<u8>> {
     Err(bad("new", format!("template {path}: paths are not available on the web")))

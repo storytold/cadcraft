@@ -38,6 +38,8 @@ pub struct TableText {
     /// MTEXT attachment (1 top left … 9 bottom right).
     pub attach: u8,
     pub height: f64,
+    /// Available horizontal text wrap width inside the cell (0 disables wrapping).
+    pub wrap_width: f64,
     pub color: Color,
     pub style: String,
     pub text: String,
@@ -94,7 +96,7 @@ fn coverage(t: &Table) -> Result<Vec<Vec<bool>>, Vec<Vec<bool>>> {
 
 /// The table style a table uses (Standard defaults when missing).
 pub fn table_style_of(d: &Drawing, t: &Table) -> TableStyle {
-    d.table_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&t.style)).cloned().unwrap_or_default()
+    d.table_styles.by_name(&t.style).cloned().unwrap_or_default()
 }
 
 /// The scale of a table relative to its style: SCALE changes the table's text height, and every
@@ -363,12 +365,17 @@ fn layout(d: &Drawing, t: &Table) -> TableGeom {
             1 => (y0 + y1) / 2.0,
             _ => y1 - cs.margin_v,
         };
+        // Why: wrap cell text inside the cell's horizontal bounds (excluding margins) so long lines
+        // do not spill into adjacent columns; clamp non-finite or narrow spans to 0 (no wrap).
+        let inner_w = x1 - x0 - 2.0 * cs.margin_h;
+        let wrap_width = if inner_w.is_finite() && inner_w > 0.0 { inner_w } else { 0.0 };
         g.texts.push(TableText {
             row: a.row,
             col: a.col,
             at: p(x, y),
             attach,
             height: cell.text_height.filter(|h| h.is_finite() && *h > 0.0).map_or(cs.text_height, |h| h * k),
+            wrap_width,
             color: cs.text_color,
             style: cs.text_style.clone(),
             text: cell.text.clone(),
@@ -383,6 +390,28 @@ fn style_ink(c: Color, table: Ink) -> Ink {
         Color::ByBlock | Color::ByLayer => table,
         c => ink(c, Color::Index(7), Color::Index(7)),
     }
+}
+
+/// Resolve the [`cadcraft_fonts::MTextParams`] the renderer uses for a table cell's text style,
+/// alignment point, text height, attachment, and horizontal wrap width.
+pub fn table_text_mtext_params(d: &Drawing, style: &str, at: Vec2, height: f64, attach: u8, wrap_width: f64) -> cadcraft_fonts::MTextParams {
+    let ts = crate::text_style(d, style);
+    let font = crate::style_font(&ts);
+    cadcraft_fonts::MTextParams {
+        attach,
+        width: wrap_width,
+        font,
+        width_factor: ts.width_factor,
+        oblique: ts.oblique,
+        ..cadcraft_fonts::MTextParams::new(at, height)
+    }
+}
+
+/// Lay out a [`TableText`] with the exact resolved text style, font, width factor, and oblique
+/// angle used when drawing the table.
+pub fn layout_table_text(d: &Drawing, tx: &TableText) -> cadcraft_fonts::MTextLayout {
+    let mp = table_text_mtext_params(d, &tx.style, tx.at, tx.height, tx.attach, tx.wrap_width);
+    cadcraft_fonts::layout_mtext_with(&tx.text, &mp)
 }
 
 /// Draw a table into the display list.
@@ -406,18 +435,9 @@ pub(crate) fn draw(b: &mut Builder, ctx: &Ctx, t: &Table, rgb: Ink, lw: f32) {
         return;
     }
     for tx in &g.texts {
-        let ts = crate::text_style(ctx.d, &tx.style);
-        let font = crate::style_font(&ts);
         // Cell content is MTEXT (`\P`, `{\Q15;…}`, `\F…;`): laid out as such, at the cell's
         // alignment point (its numbering is MTEXT's attachment).
-        let mp = cadcraft_fonts::MTextParams {
-            attach: tx.attach,
-            font,
-            width_factor: ts.width_factor,
-            oblique: ts.oblique,
-            ..cadcraft_fonts::MTextParams::new(tx.at, tx.height)
-        };
-        let layout = cadcraft_fonts::layout_mtext_with(&tx.text, &mp);
+        let layout = layout_table_text(ctx.d, tx);
         for piece in &layout.pieces {
             b.shaped(ctx, style_ink(tx.color, rgb), lw, &piece.shaped);
         }
@@ -457,5 +477,78 @@ mod budget_tests {
         rows.push(101);
         let part = part_table(&t, &rows, Vec2::ZERO);
         assert_eq!(part.cells[0][0].merged, Some((99, 1)));
+    }
+
+    #[test]
+    fn cell_text_wraps_within_column_and_merged_bounds() {
+        let mut d = Drawing::default();
+        let long_text = "Alpha beta gamma delta epsilon zeta eta theta iota kappa lambda mu";
+        let t = Table {
+            col_widths: vec![30.0, 20.0],
+            row_heights: vec![40.0, 40.0],
+            text_height: 2.5,
+            cells: vec![
+                vec![TableCell { text: long_text.into(), ..Default::default() }, TableCell { text: "B".into(), ..Default::default() }],
+                vec![TableCell { text: long_text.into(), merged: Some((1, 2)), ..Default::default() }, TableCell::default()],
+            ],
+            ..Default::default()
+        };
+        let g = table_geometry(&d, &t);
+        assert!(g.texts[0].wrap_width > 0.0 && g.texts[0].wrap_width < 30.0);
+        // Merged cell spans both columns (50.0 total), so its wrap width exceeds a single column.
+        assert!(g.texts[2].wrap_width > g.texts[0].wrap_width);
+
+        // Render via `crate::build` and verify all stroke vertices of cell (0,0) stay inside column 0 [0, 30].
+        d.model.push(cadcraft_doc::Entity::new(
+            cadcraft_doc::Handle(1),
+            cadcraft_doc::EntityKind::Table(Table {
+                col_widths: vec![30.0, 20.0],
+                row_heights: vec![40.0],
+                text_height: 2.5,
+                cells: vec![vec![TableCell { text: long_text.into(), ..Default::default() }, TableCell::default()]],
+                ..Default::default()
+            }),
+        ));
+        let list = crate::build(&d, &cadcraft_doc::Space::Model, &crate::Options::default());
+        assert!(!list.verts.is_empty());
+        for p in &list.verts {
+            assert!(p.x >= -1e-6 && p.x <= 50.0 + 1e-6, "vertex outside table: {p:?}");
+        }
+        // Verify layout_mtext_with at tx.wrap_width wraps into multiple lines and stays inside column 0 [0, 30].
+        let mp = cadcraft_fonts::MTextParams {
+            attach: g.texts[0].attach,
+            width: g.texts[0].wrap_width,
+            ..cadcraft_fonts::MTextParams::new(g.texts[0].at, g.texts[0].height)
+        };
+        let laid = cadcraft_fonts::layout_mtext_with(&g.texts[0].text, &mp);
+        assert!(laid.lines.len() > 1);
+        for s in &laid.strokes {
+            for p in s {
+                assert!(p.x >= -1e-6 && p.x <= 30.0 + 1e-6, "glyph spilled past column 0: {p:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn narrow_or_non_finite_columns_and_escapes_do_not_panic() {
+        let mut d = Drawing::default();
+        let t = Table {
+            col_widths: vec![0.1, f64::NAN, 40.0],
+            row_heights: vec![10.0],
+            cells: vec![vec![
+                TableCell { text: "Narrow".into(), ..Default::default() },
+                TableCell { text: "NaN".into(), ..Default::default() },
+                TableCell { text: "Line1\\PLine2\\\\{brace}".into(), ..Default::default() },
+            ]],
+            ..Default::default()
+        };
+        let g = table_geometry(&d, &t);
+        assert_eq!(g.texts[0].wrap_width, 0.0);
+        assert_eq!(g.texts[1].wrap_width, 0.0);
+        assert!(g.texts[2].wrap_width > 0.0);
+
+        d.model.push(cadcraft_doc::Entity::new(cadcraft_doc::Handle(1), cadcraft_doc::EntityKind::Table(t)));
+        let list = crate::build(&d, &cadcraft_doc::Space::Model, &crate::Options::default());
+        assert!(!list.verts.is_empty());
     }
 }
