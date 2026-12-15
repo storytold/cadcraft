@@ -438,6 +438,82 @@ fn a_baseline_link_that_points_through_a_missing_name_is_not_written() {
     std::os::unix::fs::symlink("missing/../real.json", s.path("s/base.json")).expect("symlink");
     let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report"), "--baseline", &s.path("s/base.json"), "--update-baseline"]);
     assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
-    assert!(r.stderr.contains("`..` after a name that is not there"), "{}", r.stderr);
+    assert!(r.stderr.contains("can't write the baseline"), "{}", r.stderr);
     assert!(!exists(&s.path("s/real.json")), "the baseline was written at the cancelled spelling");
+}
+
+/// `..` after something that is not a folder is not cancelled either: `base.json -> blocker/../real.json`
+/// with `blocker` a file is read as `blocker/..`, which the file system refuses (NotADirectory).
+#[cfg(unix)]
+#[test]
+fn a_baseline_link_that_goes_dot_dot_after_a_file_is_not_written() {
+    let s = Scratch::new("dot_dot_file");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::fs::write(s.path("blocker"), "file").expect("write");
+    std::os::unix::fs::symlink("blocker/../real.json", s.path("base.json")).expect("symlink");
+    let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report"), "--baseline", &s.path("base.json"), "--update-baseline"]);
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("can't write the baseline"), "{}", r.stderr);
+    assert!(!exists(&s.path("real.json")), "the baseline was written at the cancelled spelling");
+    assert_eq!(std::fs::read_to_string(s.path("blocker")).expect("read"), "file");
+    // The same typed, not as a link.
+    let r =
+        invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report"), "--baseline", &s.path("blocker/../typed.json"), "--update-baseline"]);
+    assert_eq!(r.code, 1, "{}{}", r.stdout, r.stderr);
+    assert!(!exists(&s.path("typed.json")));
+}
+
+/// A name that ends in `.`, `..` or a separator names a folder, which `components` hides (`blocker/.`
+/// reads as `blocker`): typed or in a link, it is refused and nothing is replaced.
+#[cfg(unix)]
+#[test]
+fn a_baseline_that_names_a_folder_by_its_last_part_is_not_written() {
+    let s = Scratch::new("folder_names");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::fs::write(s.path("blocker"), "file").expect("write");
+    std::fs::create_dir_all(s.path("dir")).expect("create");
+    // (name, what follows it): the same text is typed, and is the target of a link.
+    let ends =
+        [("blocker", "/."), ("blocker", "/"), ("dir", "/."), ("dir", "/"), ("dir", "/.."), ("missing", "/"), ("missing", "/."), ("dir", "/../dir/.")];
+    for (name, tail) in ends {
+        let typed = s.path(name) + tail;
+        let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report"), "--baseline", &typed, "--update-baseline"]);
+        assert_eq!(r.code, 1, "{typed}: {}{}", r.stdout, r.stderr);
+        assert!(r.stderr.contains("can't write the baseline"), "{typed}: {}", r.stderr);
+        let link = s.path("link");
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink(&typed, &link).expect("symlink");
+        let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report"), "--baseline", &link, "--update-baseline"]);
+        assert_eq!(r.code, 1, "link to {typed}: {}{}", r.stdout, r.stderr);
+        assert!(r.stderr.contains("can't write the baseline"), "link to {typed}: {}", r.stderr);
+        assert!(std::fs::symlink_metadata(&link).expect("meta").file_type().is_symlink(), "link to {typed}: the link was replaced");
+        assert_eq!(std::fs::read_to_string(s.path("blocker")).expect("read"), "file", "{typed}: the file was replaced");
+        assert!(Path::new(&s.path("dir")).is_dir(), "{typed}: the folder was replaced");
+        assert!(!Path::new(&s.path("missing")).exists(), "{typed}: something was made at the name");
+    }
+}
+
+/// A folder where the file is, typed (with a separator, or `.`, after it or not) or through a link,
+/// is refused, not renamed over; a name with a trailing separator that is not there makes nothing.
+#[test]
+fn a_baseline_that_is_a_folder_or_a_link_to_one_is_not_written() {
+    let s = Scratch::new("folder_baseline");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::fs::create_dir_all(s.path("dir")).expect("create");
+    #[cfg_attr(not(unix), allow(unused_mut))]
+    let mut names = vec![s.path("dir"), s.path("dir/"), s.path("dir/."), s.path("dir/../dir"), s.path("missing/")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(s.path("dir"), s.path("link")).expect("symlink");
+        names.push(s.path("link"));
+    }
+    for name in names {
+        let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report"), "--baseline", &name, "--update-baseline"]);
+        assert_eq!(r.code, 1, "{name}: {}{}", r.stdout, r.stderr);
+        assert!(r.stderr.contains("can't write the baseline"), "{name}: {}", r.stderr);
+        assert!(Path::new(&s.path("dir")).is_dir(), "{name}: the folder was replaced");
+        assert!(!Path::new(&s.path("missing")).exists(), "{name}: something was made at the name");
+    }
+    #[cfg(unix)]
+    assert!(std::fs::symlink_metadata(s.path("link")).expect("meta").file_type().is_symlink());
 }

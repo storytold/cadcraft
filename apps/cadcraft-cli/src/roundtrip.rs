@@ -42,23 +42,22 @@ pub(crate) enum RoundtripError {
 /// A link that points nowhere is followed by hand, to where it points. `acc` is a real path
 /// whenever it exists, so `pop` is always the parent the file system finds. `None` when the links
 /// go round in a loop (the budget of hops runs out): such a path names no file, and there is no
-/// folder it could be taken for. With `strict`, a `..` that would cancel a name that is not there
-/// is refused as well: the path is written to by that name and read back by it, and the file
-/// system does not find `missing/..`; the report folder is not strict, it is created.
-fn resolved(p: &std::path::Path, strict: bool) -> Result<std::path::PathBuf, &'static str> {
+/// folder it could be taken for. This is for a folder that is created (`--out`), and for the
+/// containment check; the file a baseline is written to is `write_target`, which the file system
+/// itself resolves.
+fn resolved(p: &std::path::Path) -> Result<std::path::PathBuf, &'static str> {
     let mut hops_left = LINK_HOPS;
-    resolved_through(p, &mut hops_left, strict)
+    resolved_through(p, &mut hops_left)
 }
 
 const LOOP: &str = "goes round in a loop of links, so it names no file";
-const MISSING_DOT_DOT: &str = "has a `..` after a name that is not there, which the file system does not find";
 
 /// Links followed by hand (the ones whose target is not there) in all, before giving up on a loop;
 /// the kernel allows 40 in one lookup too. One budget is shared by the whole resolution, so a link
 /// that meets itself twice cannot multiply the work.
 const LINK_HOPS: u32 = 40;
 
-fn resolved_through(p: &std::path::Path, hops_left: &mut u32, strict: bool) -> Result<std::path::PathBuf, &'static str> {
+fn resolved_through(p: &std::path::Path, hops_left: &mut u32) -> Result<std::path::PathBuf, &'static str> {
     use std::path::Component;
     // `absolute` is the system's own reading of the text (Windows cuts `..` and trailing dots out
     // of it, which is what the file system will do to the path it creates); on Unix it keeps `..`.
@@ -68,9 +67,6 @@ fn resolved_through(p: &std::path::Path, hops_left: &mut u32, strict: bool) -> R
         match part {
             Component::CurDir => {}
             Component::ParentDir => {
-                if strict && acc.symlink_metadata().is_err() {
-                    return Err(MISSING_DOT_DOT);
-                }
                 acc.pop();
             }
             // The drive alone (`C:`) would mean the current folder of that drive; the root is
@@ -86,13 +82,85 @@ fn resolved_through(p: &std::path::Path, hops_left: &mut u32, strict: bool) -> R
                             return Err(LOOP);
                         }
                         *hops_left -= 1;
-                        acc = resolved_through(&acc.parent().map_or(target.clone(), |dir| dir.join(&target)), hops_left, strict)?;
+                        acc = resolved_through(&acc.parent().map_or(target.clone(), |dir| dir.join(&target)), hops_left)?;
                     }
                 }
             }
         }
     }
     Ok(acc)
+}
+
+/// The file `--update-baseline` replaces for the name `path`: the one the file system opens for that
+/// text, so the next run reads back what was written. Nothing of the text is read by hand but its
+/// last name: everything before it (`..` after a link, after a name that is not there or after a
+/// file, a link that goes nowhere, a name that is a file where a folder is needed) is `canonicalize`
+/// of the folder as written, which is the file system's own answer and an error where it has none.
+/// The last name must be a plain name: an empty one (a trailing separator), `.` and `..` (which
+/// `components` drops, so `blocker/.` would read as `blocker`) mean a folder, and on Windows so do
+/// the names Win32 changes before it looks (trailing dots or spaces, device names such as `NUL`,
+/// a `:` that starts a stream). A link as the last name is followed by hand (its target may be
+/// missing), and its target text goes through the same rules, in the folder of the link.
+fn write_target(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    let mut hops_left = LINK_HOPS;
+    write_target_through(path, &mut hops_left)
+}
+
+fn write_target_through(path: &std::path::Path, hops_left: &mut u32) -> std::io::Result<std::path::PathBuf> {
+    use std::io::{Error, ErrorKind};
+    let text = path.as_os_str().to_string_lossy();
+    let last = text.rsplit(std::path::is_separator).next().unwrap_or("");
+    let bare = if cfg!(windows) { last.trim_end_matches(['.', ' ']) } else { last };
+    let device = cfg!(windows) && {
+        let stem = bare.split('.').next().unwrap_or("").to_ascii_uppercase();
+        matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+            || ["COM", "LPT"].iter().any(|p| stem.strip_prefix(p).is_some_and(|n| matches!(n.as_bytes(), [b'1'..=b'9'])))
+    };
+    // Win32 trims a trailing dot or space from the last part of the string it is given, so the folder
+    // part (`canonicalize`d alone) and the whole name would read a part like `b ` or `b..` differently:
+    // on Windows no part may end in a space or a dot, other than `.` and `..` themselves.
+    let trimmed =
+        cfg!(windows) && path.components().any(|c| matches!(c, std::path::Component::Normal(n) if n.to_string_lossy().ends_with(['.', ' '])));
+    let name = path.file_name().filter(|n| {
+        !trimmed
+            && !bare.is_empty()
+            && bare != "."
+            && bare != ".."
+            && n.to_string_lossy() == last
+            && !device
+            && !(cfg!(windows) && n.to_string_lossy().contains(':'))
+    });
+    let Some(name) = name else {
+        return Err(Error::new(
+            ErrorKind::InvalidInput,
+            format!("{} does not end in a plain file name: a trailing separator, `.` or `..` names a folder", path.display()),
+        ));
+    };
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new(".")).canonicalize()?;
+    if !dir.is_dir() {
+        return Err(Error::new(ErrorKind::NotADirectory, format!("{} is not a folder", dir.display())));
+    }
+    let at = dir.join(name);
+    match at.symlink_metadata() {
+        Ok(m) if m.file_type().is_symlink() => match at.canonicalize() {
+            Ok(real) if real.is_dir() => {
+                Err(Error::new(ErrorKind::IsADirectory, format!("{} is a link to the folder {}", at.display(), real.display())))
+            }
+            Ok(real) => Ok(real),
+            Err(_) => {
+                // Dangling, or a loop: the target text is followed by hand, in the folder of the link.
+                let target = at.read_link()?;
+                if *hops_left == 0 {
+                    return Err(Error::new(ErrorKind::InvalidInput, format!("{} {LOOP}", path.display())));
+                }
+                *hops_left -= 1;
+                write_target_through(&dir.join(&target), hops_left)
+                    .map_err(|e| Error::new(e.kind(), format!("through the link {} to {}: {e}", at.display(), target.display())))
+            }
+        },
+        Ok(m) if m.is_dir() => Err(Error::new(ErrorKind::IsADirectory, format!("{} is a folder", at.display()))),
+        _ => Ok(at),
+    }
 }
 
 /// Whether `path` is `dir` or in it; names differing only in case are the same on Windows and macOS.
@@ -147,7 +215,7 @@ pub(crate) fn roundtrip(a: &RoundtripArgs, io: &mut Streams) -> Result {
             let path = path.clone();
             move |why| RoundtripError::Unresolved { path, why }
         };
-        let (rb, ro) = (resolved(b, false).map_err(unresolved(b))?, resolved(&out, false).map_err(unresolved(&out))?);
+        let (rb, ro) = (resolved(b).map_err(unresolved(b))?, resolved(&out).map_err(unresolved(&out))?);
         if inside(&rb, &ro) {
             return Err(RoundtripError::BaselineInReport { baseline: b.clone(), out }.into());
         }
@@ -183,7 +251,7 @@ pub(crate) fn roundtrip(a: &RoundtripArgs, io: &mut Streams) -> Result {
         // A folder the walk could not read in full is not the corpus the baseline lists.
         return Err(RoundtripError::BaselineIncomplete(missed).into());
     }
-    baseline_step(a, &report, io)?;
+    baseline_step(a, &report, &out, io)?;
     // CADCRAFT_CORPUS_STRICT=1: a file that doesn't open, save or reopen, or records a writer
     // leaves out, fail the run (the report is written first).
     if std::env::var("CADCRAFT_CORPUS_STRICT").is_ok_and(|v| v == "1") {
@@ -201,6 +269,7 @@ pub(crate) fn roundtrip(a: &RoundtripArgs, io: &mut Streams) -> Result {
 fn baseline_step(
     a: &RoundtripArgs,
     report: &cadcraft_io::roundtrip::corpus::CorpusReport,
+    out: &std::path::Path,
     io: &mut Streams,
 ) -> std::result::Result<(), RoundtripError> {
     use cadcraft_io::roundtrip::baseline::{Baseline, MAX_BYTES};
@@ -210,18 +279,24 @@ fn baseline_step(
         if !cadcraft_io::roundtrip::baseline::fits(&text) {
             return Err(RoundtripError::BaselineTooBig { path: path.clone(), len: text.len() });
         }
-        // Replaced whole (a failed write leaves the old file), at the file a link resolves to, so a
-        // baseline that is a symlink stays one; `resolved` is also what the containment check saw.
-        // The folder the name is written in must exist as written: `resolved` cancels a missing name
-        // before a `..` (right for `--out`, which is created), but the baseline is read back by the
-        // name as given, and there `missing/../base.json` is not found.
-        let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+        // Replaced whole (a failed write leaves the old file), at the file the name opens (a baseline
+        // that is a symlink stays one), and read back through the name as given.
         let write_err = |source| RoundtripError::BaselineWrite { path: path.clone(), source };
-        if !std::fs::metadata(parent).map_err(write_err)?.is_dir() {
-            return Err(write_err(std::io::Error::new(std::io::ErrorKind::NotADirectory, format!("{} is not a folder", parent.display()))));
+        let target = write_target(path).map_err(write_err)?;
+        // The containment check ran on `resolved`, before the report was written; the file the system
+        // opens must not be in the report folder either (the report folder exists now).
+        if resolved(out).is_ok_and(|ro| inside(&target, &ro)) {
+            return Err(RoundtripError::BaselineInReport { baseline: path.clone(), out: out.to_path_buf() });
         }
-        let target = resolved(path, true).map_err(|why| RoundtripError::Unresolved { path: path.clone(), why })?;
         cadcraft_io::roundtrip::corpus::replace_file(&target, text.as_bytes()).map_err(write_err)?;
+        // After the write, so it cannot stop it: a name the checks above did not foresee (a short name, a
+        // stream) that leads somewhere else is said, not reported as written.
+        if std::fs::read(path).ok().as_deref() != Some(text.as_bytes()) {
+            return Err(write_err(std::io::Error::other(format!(
+                "wrote {}, but reading the name as given does not give what was written",
+                target.display()
+            ))));
+        }
         io.outln(format_args!("baseline: wrote {}", path.display()));
         return Ok(());
     }
@@ -260,8 +335,8 @@ mod tests {
     fn a_root_is_resolved_like_the_names_under_it() {
         let cwd = std::env::current_dir().expect("current folder");
         let root = cwd.ancestors().last().expect("root").to_path_buf();
-        assert_eq!(resolved(&root, false).expect("resolved"), root.canonicalize().expect("canonicalize"));
-        assert!(resolved(&cwd, false).expect("resolved").starts_with(resolved(&root, false).expect("resolved")));
+        assert_eq!(resolved(&root).expect("resolved"), root.canonicalize().expect("canonicalize"));
+        assert!(resolved(&cwd).expect("resolved").starts_with(resolved(&root).expect("resolved")));
     }
 
     /// A folder to build on, empty, its own for each use.
@@ -324,11 +399,63 @@ mod tests {
             dir_link(&s.join("elsewhere/sub"), &s.join("real/m2"));
             dir_link(&s.join("real"), &s.join("l1"));
             let p = s.join(spelling);
-            let before = resolved(&p, false).expect("resolved");
+            let before = resolved(&p).expect("resolved");
             std::fs::create_dir_all(&p).unwrap_or_else(|e| panic!("{spelling}: {e}"));
             let after = p.canonicalize().expect("canonicalize");
             assert_eq!(before, after, "{spelling}");
             let _ = std::fs::remove_dir_all(&s);
         }
+    }
+
+    /// The text before the last name is the file system's to read; the last name is checked here.
+    #[test]
+    fn write_target_takes_a_plain_name_and_refuses_a_name_that_means_a_folder() {
+        let s = scratch();
+        std::fs::write(s.join("file"), "x").expect("write");
+        let ok = |p: std::path::PathBuf| super::write_target(&p).unwrap_or_else(|e| panic!("{}: {e}", p.display()));
+        let (dir, file) = (s.canonicalize().expect("canonicalize"), s.canonicalize().expect("canonicalize").join("file"));
+        assert_eq!(ok(s.join("file")), file);
+        assert_eq!(ok(s.join("new.json")), dir.join("new.json"));
+        assert_eq!(ok(s.join("./new.json")), dir.join("new.json"));
+        let refused = ["file/", "file/.", "file/..", ".", "..", "", "new/", "new/."];
+        for tail in refused {
+            let p = if tail.is_empty() { std::path::PathBuf::new() } else { s.join(tail) };
+            assert!(super::write_target(&p).is_err(), "{} was taken", p.display());
+        }
+        // A file where a folder is needed, and a folder that is not there, are the file system's errors.
+        assert!(super::write_target(&s.join("file/x.json")).is_err());
+        assert!(super::write_target(&s.join("missing/x.json")).is_err());
+        let _ = std::fs::remove_dir_all(&s);
+    }
+
+    /// Names Win32 changes before it looks are refused, since the verbatim path the write goes to
+    /// would make a different file from the one the name reads.
+    #[cfg(windows)]
+    #[test]
+    fn write_target_refuses_names_win32_changes() {
+        let s = scratch();
+        for name in ["base.json.", "base.json ", "NUL", "nul.json", "Com1", "lpt9.txt", "AUX.x", "ab:stream", "base.json:s", "..."] {
+            assert!(super::write_target(&s.join(name)).is_err(), "{name} was taken");
+        }
+        // A folder part Win32 would trim, in front of a plain name.
+        for dir in ["b ", "b..", "..."] {
+            assert!(super::write_target(&s.join(dir).join("base.json")).is_err(), "{dir} was taken");
+        }
+        for name in ["com0", "COM10", "console", "nullx", "base.json"] {
+            assert!(super::write_target(&s.join(name)).is_ok(), "{name} was refused");
+        }
+        let _ = std::fs::remove_dir_all(&s);
+    }
+
+    /// Links that go round are refused by `write_target` itself (the hops run out), not made a file.
+    #[cfg(unix)]
+    #[test]
+    fn write_target_refuses_a_loop_of_links() {
+        let s = scratch();
+        std::os::unix::fs::symlink(s.join("b"), s.join("a")).expect("link");
+        std::os::unix::fs::symlink(s.join("a"), s.join("b")).expect("link");
+        let e = super::write_target(&s.join("a")).expect_err("a loop names no file");
+        assert!(e.to_string().contains("loop of links"), "{e}");
+        let _ = std::fs::remove_dir_all(&s);
     }
 }
