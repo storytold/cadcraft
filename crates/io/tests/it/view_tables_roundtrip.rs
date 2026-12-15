@@ -518,6 +518,47 @@ fn generated_dim_and_arrow_blocks_avoid_preserved_layout_names() {
     }
 }
 
+/// Two arrow requests that canonicalize to the same block (`_DOT` and `Dot`)
+/// share one definition even when the canonical name is taken by a preserved
+/// layout name: the variant is defined once, not once per spelling.
+#[test]
+fn differently_cased_arrow_requests_share_one_variant_definition() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut third = cadcraft_doc::Layout::new("Third", 3);
+    third.block_name = Some("_DOT".into());
+    d.layouts.push(third);
+    d.dim_styles.first_mut().unwrap().arrow_block = "_DOT".into();
+    let mut second = d.dim_styles.first().unwrap().clone();
+    second.name = "Second".into();
+    second.arrow_block = "Dot".into();
+    d.dim_styles.push(second);
+    let dim = cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+        defpt: cadcraft_doc::geom::Vec3::new(20.0, 10.0, 0.0),
+        text_mid: cadcraft_doc::geom::Vec3::ZERO,
+        p13: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0),
+        p14: cadcraft_doc::geom::Vec3::new(10.0, 0.0, 0.0),
+        p15: cadcraft_doc::geom::Vec3::ZERO,
+        p16: cadcraft_doc::geom::Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 0.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: None,
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+        insertion_point: cadcraft_doc::geom::Vec3::ZERO,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+    let text = write_dxf(&d);
+    let named = |n: &str| text.lines().filter(|l| l.trim() == n).count();
+    assert_eq!(named("_DOT_"), 3, "one variant definition (record, marker, end)");
+    assert_eq!(named("_DOT__"), 0, "no second definition under the next variant");
+}
+
 /// A numbered paper-space layout keeps its record name when the BLOCK marker spells it
 /// in different case: the block's entities still land in that layout, and a save writes
 /// the record name back.
@@ -550,4 +591,113 @@ fn numbered_layout_name_survives_a_differently_cased_block_marker() {
         layout.block_name
     );
     assert_eq!(layout.entities.iter().count(), 1);
+}
+
+/// A DXF with no block handles at all (no 330 on the BLOCK markers, no
+/// BLOCK_RECORD table): two blank blocks must not collapse onto one generated
+/// name, and the blank INSERT between them stays blank rather than guessing.
+#[test]
+fn two_blank_blocks_without_handles_both_survive() {
+    let block = |handle: &str, lines: &[i32]| {
+        let mut s = format!(
+            "0\nBLOCK\n5\n{handle}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n\n70\n0\n10\n0\n20\n0\n30\n0\n"
+        );
+        for (i, x) in lines.iter().enumerate() {
+            s += &format!(
+                "0\nLINE\n5\n{handle}L{i}\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n{x}\n20\n0\n30\n0\n11\n{x}\n21\n1\n31\n0\n"
+            );
+        }
+        s += &format!("0\nENDBLK\n5\n{handle}E\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n");
+        s
+    };
+    let dxf = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nBLOCKS\n{}{}0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nINSERT\n5\n200\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockReference\n66\n1\n2\n\n10\n0\n20\n0\n30\n0\n\
+         0\nSEQEND\n0\nENDSEC\n0\nEOF\n",
+        block("B1", &[0]),
+        block("B2", &[5, 6]),
+    );
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    let first = d.block("$TD_AUDIT_GENERATED_()").expect("the first blank block");
+    assert_eq!(first.entities.iter().count(), 1, "the first blank block keeps its line");
+    let second = d.block("$TD_AUDIT_GENERATED_(#1)").expect("the second blank block");
+    assert_eq!(second.entities.iter().count(), 2, "the second blank block keeps its lines");
+    let insert = d.model.iter().find_map(|e| match &e.kind {
+        EntityKind::Insert(i) => Some(i),
+        _ => None,
+    }).expect("the blank INSERT");
+    assert_eq!(insert.block, "", "with two candidates the blank reference is not guessed");
+}
+
+/// A LAYOUT whose 330 points at the *Model_Space block record is malformed: the
+/// layout takes no block name from it, and model-space entities stay in model space.
+#[test]
+fn a_layout_pointing_at_the_model_space_record_takes_no_block_name() {
+    let record = |handle: &str, name: &str| {
+        format!("0\nBLOCK_RECORD\n5\n{handle}\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\n{name}\n340\n0\n")
+    };
+    let layout = |handle: &str, name: &str, order: u32, br: &str| {
+        format!("0\nLAYOUT\n5\n{handle}\n330\nC0\n100\nAcDbLayout\n1\n{name}\n71\n{order}\n330\n{br}\n")
+    };
+    let dxf = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nTABLES\n{}{}0\nENDTAB\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n\
+         0\nLINE\n5\n300\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n0\n20\n0\n30\n0\n11\n9\n21\n9\n31\n0\n\
+         0\nENDSEC\n\
+         0\nSECTION\n2\nOBJECTS\n{}{}0\nENDSEC\n0\nEOF\n",
+        record("MS", "*Model_Space"),
+        record("PS", "*Paper_Space"),
+        layout("L1", "Layout1", 1, "PS"),
+        layout("L2", "Odd", 2, "MS"),
+    );
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    assert_eq!(d.model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count(), 1, "model entities stay in model space");
+    let odd = d.layouts.iter().find(|l| l.name == "Odd").expect("the Odd layout");
+    assert_eq!(odd.block_name, None, "the *Model_Space record is not a layout block name");
+    assert_eq!(odd.entities.iter().count(), 0);
+}
+
+/// Stored numbered names from the file (not positional assignment): the second
+/// layout's *Paper_Space0 block lands in the second layout, with its own line.
+#[test]
+fn stored_numbered_layout_names_route_blocks_as_stored() {
+    let record = |handle: &str, name: &str| {
+        format!("0\nBLOCK_RECORD\n5\n{handle}\n330\n1\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\n{name}\n340\n0\n")
+    };
+    let block = |handle: &str, owner: &str, name: &str, x: i32| {
+        format!(
+            "0\nBLOCK\n5\n{handle}\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n{name}\n70\n0\n10\n0\n20\n0\n30\n0\n\
+             0\nLINE\n5\n{handle}L\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n{x}\n20\n0\n30\n0\n11\n{x}\n21\n1\n31\n0\n\
+             0\nENDBLK\n5\n{handle}E\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n"
+        )
+    };
+    let layout = |handle: &str, name: &str, order: u32, br: &str| {
+        format!("0\nLAYOUT\n5\n{handle}\n330\nC0\n100\nAcDbLayout\n1\n{name}\n71\n{order}\n330\n{br}\n")
+    };
+    let dxf = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nTABLES\n{}{}0\nENDTAB\n0\nENDSEC\n\
+         0\nSECTION\n2\nBLOCKS\n{}{}0\nENDSEC\n\
+         0\nSECTION\n2\nOBJECTS\n{}{}0\nENDSEC\n0\nEOF\n",
+        record("A1", "*Paper_Space"),
+        record("A2", "*Paper_Space0"),
+        block("B1", "A1", "*Paper_Space", 0),
+        block("B2", "A2", "*Paper_Space0", 7),
+        layout("L1", "Layout1", 1, "A1"),
+        layout("L2", "Second", 2, "A2"),
+    );
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    let named = |n: &str| d.layouts.iter().find(|l| l.name == n).unwrap_or_else(|| panic!("layout {n}"));
+    assert_eq!(named("Second").block_name.as_deref(), Some("*Paper_Space0"));
+    let line_x = |n: &str| {
+        named(n).entities.iter().find_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.a.x),
+            _ => None,
+        })
+    };
+    assert_eq!(line_x("Layout1"), Some(0.0));
+    assert_eq!(line_x("Second"), Some(7.0), "the numbered block's line lands in its own layout");
 }

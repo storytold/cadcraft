@@ -1136,28 +1136,30 @@ fn arrow_block_definitions(
             continue;
         }
         let Some((bname, kind)) = dxf_ext::arrow_block_name(&name) else { continue };
-        let existing = arrow_defs.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&bname)).map(|(_, h, _)| h.clone());
-        let existing = existing.or_else(|| user_blocks.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&bname)).map(|(_, h, _)| h.clone()));
-        let h = match existing {
-            Some(h) => h,
-            None => {
-                // A preserved layout name (_DOT and the like) is taken too:
-                // allocate the next unused variant and map the style's arrow
-                // request to its handle. The variant is trailing underscores,
-                // which arrowhead parsing filters out — _DOT_ still reads back
-                // as Dot, where _DOT1 would read as ClosedFilled.
-                let mut alloc = bname.clone();
-                let mut suffix = 0;
-                while taken.contains(&alloc.to_ascii_uppercase())
-                    || user_blocks.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(&alloc))
-                    || arrow_defs.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(&alloc))
-                {
-                    suffix += 1;
-                    alloc = format!("{bname}{}", "_".repeat(suffix));
+        // A preserved layout name (_DOT and the like) is taken too: walk the
+        // trailing-underscore variants (which arrowhead parsing filters out —
+        // _DOT_ still reads back as Dot, where _DOT1 would read as
+        // ClosedFilled), reusing a variant an earlier request already defined
+        // instead of defining the same arrowhead twice under _DOT_ and _DOT__.
+        let h = {
+            let mut alloc = bname.clone();
+            let mut suffix = 0;
+            loop {
+                if let Some((_, h, _)) = arrow_defs.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&alloc)) {
+                    break h.clone();
                 }
-                let h = w.h();
-                arrow_defs.push((alloc, h.clone(), arrow_block_entities(kind)));
-                h
+                if suffix == 0 {
+                    if let Some((_, h, _)) = user_blocks.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&alloc)) {
+                        break h.clone();
+                    }
+                }
+                if !taken.contains(&alloc.to_ascii_uppercase()) && !user_blocks.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(&alloc)) {
+                    let h = w.h();
+                    arrow_defs.push((alloc, h.clone(), arrow_block_entities(kind)));
+                    break h;
+                }
+                suffix += 1;
+                alloc = format!("{bname}{}", "_".repeat(suffix));
             }
         };
         cx.arrows.insert(key, h);

@@ -223,13 +223,22 @@ pub(super) fn parse_entities(
 /// A BLOCK marker's name, resolved: an unnamed block (blank marker, blank BLOCK_RECORD)
 /// takes the generated name indexed for its owner record, so the xref-path pass and the
 /// block pass agree on the name the block is kept under.
-fn resolved_block_name(t: &T, brs: &HashMap<String, String>) -> String {
+fn resolved_block_name(t: &T, brs: &HashMap<String, String>, generated_seq: &mut HashMap<String, usize>) -> String {
     let name = t.s(2).unwrap_or_default();
     if !name.is_empty() {
         return name;
     }
     let owner = block_owner(t);
-    brs.get(&owner).cloned().filter(|n| !n.is_empty()).unwrap_or_else(|| format!("$TD_AUDIT_GENERATED_({owner})"))
+    if let Some(n) = brs.get(&owner).cloned().filter(|n| !n.is_empty()) {
+        return n;
+    }
+    // Indexed by the owner handle, with a per-suffix counter fallback: a file with
+    // no block handles (no 330, no BLOCK_RECORD) would otherwise give every blank
+    // block the name `$TD_AUDIT_GENERATED_()` and all but the last would be lost.
+    let seq = generated_seq.entry(owner.clone()).or_insert(0);
+    let suffix = if *seq == 0 { owner.clone() } else { format!("{owner}#{}", *seq) };
+    *seq += 1;
+    format!("$TD_AUDIT_GENERATED_({suffix})")
 }
 
 /// A BLOCK marker's owner handle (its BLOCK_RECORD), normalized for lookup: the first
@@ -249,13 +258,19 @@ pub(super) fn read_blocks(
     reserved_handles: &HashSet<Handle>,
 ) -> Result<Vec<BlockDef>> {
     let recs = record_slices(tags);
+    // Both passes resolve blank names with the same per-suffix counters, so they
+    // agree: the xref pass resolves every BLOCK marker, not only xref ones.
+    let mut generated_seq: HashMap<String, usize> = HashMap::new();
     for (k, tg) in &recs {
         let t = T(tg);
-        if k == "BLOCK" && t.i(70).unwrap_or(0) & 4 != 0 {
-            let name = resolved_block_name(&t, &rx.brs);
-            rx.xref_paths.insert(name.to_ascii_uppercase(), t.s(1).unwrap_or_default());
+        if k == "BLOCK" {
+            let name = resolved_block_name(&t, &rx.brs, &mut generated_seq);
+            if t.i(70).unwrap_or(0) & 4 != 0 {
+                rx.xref_paths.insert(name.to_ascii_uppercase(), t.s(1).unwrap_or_default());
+            }
         }
     }
+    generated_seq.clear();
     let mut blocks = Vec::new();
     let mut n = 0;
     let mut i = 0;
@@ -271,7 +286,7 @@ pub(super) fn read_blocks(
         rx.records_done = rx.records_done.saturating_add(1);
         if k == "BLOCK" {
             let t = T(tg);
-            let name = resolved_block_name(&t, &rx.brs);
+            let name = resolved_block_name(&t, &rx.brs, &mut generated_seq);
             let base = t.p(10);
             let description = t.s(4).unwrap_or_default();
             // Block flags: 4 xref, 8 overlay.
@@ -355,6 +370,7 @@ fn limits(t: &T) -> Option<(Vec2, Vec2)> {
 /// layout that takes paper-space entities without an owner.
 pub(super) fn setup_layouts(d: &mut Drawing, layout_objs: &mut [LayoutDef], rx: &Rx) -> (HashMap<String, String>, String) {
     let mut paper_block_for: HashMap<String, String> = HashMap::new();
+    let mut generated_seq: HashMap<String, usize> = HashMap::new();
     layout_objs.sort_by_key(|l| l.1);
     for (name, order, br, page, limits, flags) in layout_objs.iter() {
         if name.eq_ignore_ascii_case("Model") {
@@ -364,11 +380,25 @@ pub(super) fn setup_layouts(d: &mut Drawing, layout_objs: &mut [LayoutDef], rx: 
         }
         let mut layout = Layout { page: page.clone(), limits: *limits, flags: *flags, ..Layout::new(name, *order) };
         if let Some(bname) = rx.brs.get(br) {
-            // A blank record name is held under its generated name, indexed by this
-            // record's handle, so two blank layouts never share an empty key.
-            let bname = if bname.is_empty() { format!("$TD_AUDIT_GENERATED_({})", br.trim().to_ascii_uppercase()) } else { bname.clone() };
-            layout.block_name = Some(bname.clone());
-            paper_block_for.insert(bname.to_ascii_uppercase(), name.clone());
+            // A LAYOUT whose 330 points at the *Model_Space record is malformed:
+            // model space is not a layout's block, so the layout takes no block
+            // name and model entities stay in model space. A blank record name is
+            // held under its generated name, indexed by this record's handle (with
+            // a per-handle counter when the handle itself is blank), so two blank
+            // layouts never share an empty key.
+            if !bname.eq_ignore_ascii_case("*Model_Space") {
+                let bname = if bname.is_empty() {
+                    let key = br.trim().to_ascii_uppercase();
+                    let seq = generated_seq.entry(key.clone()).or_insert(0);
+                    let suffix = if *seq == 0 { key } else { format!("{key}#{}", *seq) };
+                    *seq += 1;
+                    format!("$TD_AUDIT_GENERATED_({suffix})")
+                } else {
+                    bname.clone()
+                };
+                layout.block_name = Some(bname.clone());
+                paper_block_for.insert(bname.to_ascii_uppercase(), name.clone());
+            }
         }
         d.layouts.push(layout);
     }

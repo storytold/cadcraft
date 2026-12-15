@@ -40,7 +40,7 @@ pub(crate) fn block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>) 
         }
         let to = if !taken.contains(&upper) {
             name.clone()
-        } else if b.anonymous || name.starts_with('*') {
+        } else if b.anonymous || name.starts_with('*') || upper.starts_with("$TD_AUDIT_GENERATED_(") {
             let prefix: String = name.chars().take_while(|c| !c.is_ascii_digit()).collect();
             let cursor = next.entry(prefix.to_ascii_uppercase()).or_insert(1);
             match (*cursor..=1_000_000).map(|i| (i, format!("{prefix}{i}"))).find(|(_, n)| !taken.contains(&n.to_ascii_uppercase())) {
@@ -95,5 +95,19 @@ mod tests {
         assert_eq!(distinct.len(), 5000);
         // Every new name is the next free number: nothing below 5001 is free, nothing above 10000 is needed.
         assert!(renames.values().all(|n| n.strip_prefix("*U").and_then(|i| i.parse::<u32>().ok()).is_some_and(|i| (5001..=10000).contains(&i))));
+    }
+
+    /// A generated-name block from the other file colliding with ours is renamed
+    /// like an anonymous block, not silently dropped onto our definition.
+    #[test]
+    fn generated_name_collisions_are_renamed_like_anonymous_blocks() {
+        let mut d = Drawing::new_imperial();
+        let mut src = Drawing::new_imperial();
+        d.blocks.insert("$TD_AUDIT_GENERATED_(1F3)".into(), Arc::new(Block::new("$TD_AUDIT_GENERATED_(1F3)")));
+        src.blocks.insert("$TD_AUDIT_GENERATED_(1F3)".into(), Arc::new(Block::new("$TD_AUDIT_GENERATED_(1F3)")));
+        let renames = block_renames(&d, &src, None);
+        let renamed = renames.get("$TD_AUDIT_GENERATED_(1F3)").expect("the colliding generated block is renamed");
+        assert_ne!(renamed, "$TD_AUDIT_GENERATED_(1F3)");
+        assert!(renamed.starts_with("$TD_AUDIT_GENERATED_("), "renamed to {renamed}");
     }
 }
