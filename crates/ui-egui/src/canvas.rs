@@ -1301,7 +1301,9 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: 
         app.session.input(Input::Keyword("Toggle".into()))?;
         return app.session.input(Input::Point(vertex));
     }
-    if app.session.point_mods.is_empty() && app.session.running.as_ref().is_some_and(|r| r.machine.picks_raw_vertex()) {
+    if app.session.running.as_ref().is_some_and(|r| r.machine.picks_raw_vertex())
+        && app.session.point_mods.iter().all(|m| matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }))
+    {
         return app.session.input(Input::Point(vertex));
     }
     match app.canvas.snap {
