@@ -922,3 +922,73 @@ fn a_baseline_over_the_size_a_run_reads_does_not_fit() {
     assert!(baseline::fits(&"x".repeat(baseline::MAX_BYTES as usize)));
     assert!(!baseline::fits(&"x".repeat(baseline::MAX_BYTES as usize + 1)));
 }
+
+/// A scratch folder of its own.
+#[cfg(not(target_arch = "wasm32"))]
+fn scratch_dir(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("cc-io-replace-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn replacing_a_file_makes_it_new_and_leaves_no_temp_behind() {
+    let d = scratch_dir("plain");
+    let f = d.join("report.json");
+    corpus::replace_file(&f, b"one").unwrap();
+    corpus::replace_file(&f, b"two").unwrap();
+    assert_eq!(std::fs::read(&f).unwrap(), b"two");
+    let left: Vec<_> = std::fs::read_dir(&d).unwrap().map(|e| e.unwrap().file_name()).collect();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(corpus::replace_file(&d.join("nope").join("x"), b"x").is_err());
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// A hard link cannot be seen from the path; writing to it would change the other name too.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn replacing_a_file_does_not_write_through_a_hard_link() {
+    let d = scratch_dir("hard");
+    let (other, f) = (d.join("baseline.json"), d.join("report.json"));
+    std::fs::write(&other, "keep").unwrap();
+    std::fs::hard_link(&other, &f).unwrap();
+    corpus::replace_file(&f, b"new").unwrap();
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
+#[test]
+fn replacing_a_file_does_not_write_through_a_symlink() {
+    let d = scratch_dir("sym");
+    let (other, f) = (d.join("baseline.json"), d.join("report.json"));
+    std::fs::write(&other, "keep").unwrap();
+    std::os::unix::fs::symlink(&other, &f).unwrap();
+    corpus::replace_file(&f, b"new").unwrap();
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "keep");
+    assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
+    assert!(!std::fs::symlink_metadata(&f).unwrap().file_type().is_symlink());
+    // A link to nowhere is replaced as well.
+    let gone = d.join("gone.json");
+    let dangling = d.join("dangling.json");
+    std::os::unix::fs::symlink(&gone, &dangling).unwrap();
+    corpus::replace_file(&dangling, b"new").unwrap();
+    assert!(!gone.exists(), "a file was made where the link pointed");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+/// The temp name does not grow with the destination's: a name near the 255-byte limit works.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn replacing_a_file_with_a_name_near_the_limit_works() {
+    let d = scratch_dir("long");
+    let f = d.join(format!("{}.json", "n".repeat(245)));
+    corpus::replace_file(&f, b"one").unwrap();
+    corpus::replace_file(&f, b"two").unwrap();
+    assert_eq!(std::fs::read(&f).unwrap(), b"two");
+    assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
+    let _ = std::fs::remove_dir_all(&d);
+}

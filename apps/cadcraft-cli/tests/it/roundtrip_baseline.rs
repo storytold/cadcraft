@@ -44,6 +44,23 @@ fn exists(p: &str) -> bool {
     Path::new(p).is_file()
 }
 
+/// A junction (a link to a folder that needs no privilege) made with `mklink`. `cmd` reads `&`,
+/// `^`, `|`, `<` and `>` in a name unless the paths are quoted, which is done here on the raw
+/// command line; it expands `%name%` even inside quotes, so a path holding a `%` is not made
+/// (`false`) and the test says so and stops.
+#[cfg(windows)]
+fn junction(link: &str, target: &str) -> bool {
+    use std::os::windows::process::CommandExt;
+    let (link, target) = (link.replace('/', "\\"), target.replace('/', "\\"));
+    if link.contains('%') || target.contains('%') {
+        eprintln!("skipped: the temp folder's name has a `%`, which `cmd` would expand in `mklink`");
+        return false;
+    }
+    let made = std::process::Command::new("cmd").raw_arg(format!("/S /C \"mklink /J \"{link}\" \"{target}\"\"")).output().expect("run mklink");
+    assert!(made.status.success(), "{}{}", String::from_utf8_lossy(&made.stdout), String::from_utf8_lossy(&made.stderr));
+    true
+}
+
 #[test]
 fn a_baseline_is_written_then_checked_and_a_regression_fails() {
     let s = Scratch::new("flow");
@@ -225,16 +242,55 @@ fn a_baseline_reached_through_a_junction_is_still_inside_the_report_folder() {
     let s = Scratch::new("junction");
     s.sample("bracket", "corpus/bracket.dxf");
     std::fs::create_dir_all(s.path("real")).expect("create");
-    let made = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J", &s.path("link").replace('/', "\\"), &s.path("real").replace('/', "\\")])
-        .output()
-        .expect("run mklink");
-    assert!(made.status.success(), "{}{}", String::from_utf8_lossy(&made.stdout), String::from_utf8_lossy(&made.stderr));
+    if !junction(&s.path("link"), &s.path("real")) {
+        return;
+    }
     let dir = s.path("corpus");
     let (out, base) = (s.path("real/report"), s.path("link/report/report.json"));
     let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base, "--update-baseline"]);
     assert_eq!(r.code, 1, "{}", r.stdout);
     assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
+}
+
+/// A link met after the first cancelled name is followed too: in `missing/../l1/m2/../l2/report`
+/// `l1` points to `real` and `real/m2` to a folder elsewhere, so `m2/..` is that folder's parent
+/// and the report goes there, where the baseline is.
+#[cfg(unix)]
+#[test]
+fn a_link_met_after_two_cancelled_names_is_still_resolved() {
+    let s = Scratch::new("two_cancels");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::fs::create_dir_all(s.path("real")).expect("create");
+    std::fs::create_dir_all(s.path("elsewhere/sub")).expect("create");
+    std::fs::create_dir_all(s.path("elsewhere/l2/report")).expect("create");
+    std::os::unix::fs::symlink(s.path("real"), s.path("l1")).expect("link");
+    std::os::unix::fs::symlink(s.path("elsewhere/sub"), s.path("real/m2")).expect("link");
+    let baseline = s.path("elsewhere/l2/report/report.json");
+    std::fs::write(&baseline, "keep").expect("write");
+    let dir = s.path("corpus");
+    let out = s.path("missing/../l1/m2/../l2/report");
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &baseline]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
+    assert_eq!(std::fs::read_to_string(&baseline).expect("read"), "keep", "the baseline was overwritten");
+    assert!(!Path::new(&s.path("missing")).exists(), "a folder was created before the refusal");
+    assert!(!exists(&s.path("elsewhere/l2/report/report.md")), "a report was written before the refusal");
+}
+
+/// A link that points nowhere (yet) is followed to where it points: the report folder is created
+/// there, so a baseline reached through the link is inside it.
+#[cfg(unix)]
+#[test]
+fn a_link_that_points_nowhere_is_followed_to_where_it_points() {
+    let s = Scratch::new("dangling");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::fs::create_dir_all(s.path("real")).expect("create");
+    std::os::unix::fs::symlink(s.path("real/report"), s.path("bl")).expect("link");
+    let dir = s.path("corpus");
+    let r = invoke(&["roundtrip", &dir, "--out", &s.path("real/report"), "--baseline", &s.path("bl/report.json"), "--update-baseline"]);
+    assert_eq!(r.code, 1, "{}", r.stdout);
+    assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
+    assert!(!Path::new(&s.path("real/report")).exists(), "the report folder was created before the refusal");
 }
 
 /// The same spelling as the Unix test of a link after a cancelled missing name. Windows cuts the
@@ -245,11 +301,9 @@ fn a_junction_met_after_a_missing_name_is_cancelled_is_still_resolved() {
     let s = Scratch::new("missing_junction");
     s.sample("bracket", "corpus/bracket.dxf");
     std::fs::create_dir_all(s.path("real/report")).expect("create");
-    let made = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J", &s.path("link").replace('/', "\\"), &s.path("real").replace('/', "\\")])
-        .output()
-        .expect("run mklink");
-    assert!(made.status.success(), "{}{}", String::from_utf8_lossy(&made.stdout), String::from_utf8_lossy(&made.stderr));
+    if !junction(&s.path("link"), &s.path("real")) {
+        return;
+    }
     let baseline = s.path("real/report/report.json");
     std::fs::write(&baseline, "keep").expect("write");
     let dir = s.path("corpus");
@@ -258,4 +312,71 @@ fn a_junction_met_after_a_missing_name_is_cancelled_is_still_resolved() {
     assert_eq!(r.code, 1, "{}", r.stdout);
     assert!(r.stderr.contains("inside the report folder"), "{}", r.stderr);
     assert_eq!(std::fs::read_to_string(&baseline).expect("read"), "keep");
+}
+
+/// What each kind of link at an output name must not do: the run replaces the name and leaves
+/// the baseline the link pointed at as it was.
+fn output_linked_to_the_baseline(tag: &str, link: impl Fn(&Path, &Path)) {
+    let s = Scratch::new(tag);
+    s.sample("bracket", "corpus/bracket.dxf");
+    let (dir, base) = (s.path("corpus"), s.path("base.json"));
+    let r = invoke(&["roundtrip", &dir, "--out", &s.path("first"), "--baseline", &base, "--update-baseline"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let before = std::fs::read(&base).expect("read");
+    let out = s.path("report");
+    std::fs::create_dir_all(&out).expect("create");
+    for name in ["report.json", "report.md"] {
+        link(Path::new(&base), &Path::new(&out).join(name));
+    }
+    let r = invoke(&["roundtrip", &dir, "--out", &out, "--baseline", &base]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
+    assert_eq!(std::fs::read(&base).expect("read"), before, "the baseline was written through a link");
+    let report = std::fs::read_to_string(Path::new(&out).join("report.json")).expect("read");
+    assert_ne!(report.as_bytes(), &before[..], "the report was not written");
+    assert!(std::fs::read_to_string(Path::new(&out).join("report.md")).expect("read").starts_with('#'));
+}
+
+#[test]
+fn a_report_that_is_a_hard_link_to_the_baseline_does_not_write_the_baseline() {
+    output_linked_to_the_baseline("outlink_hard", |base, name| std::fs::hard_link(base, name).expect("hard link"));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_report_that_is_a_symlink_to_the_baseline_does_not_write_the_baseline() {
+    output_linked_to_the_baseline("outlink_sym", |base, name| std::os::unix::fs::symlink(base, name).expect("symlink"));
+}
+
+/// An update replaces the file whole: the new content is complete and no temp file is left.
+#[test]
+fn an_updated_baseline_is_whole_and_leaves_no_temp_file() {
+    let s = Scratch::new("update_whole");
+    s.sample("bracket", "corpus/bracket.dxf");
+    let (dir, base) = (s.path("corpus"), s.path("base.json"));
+    std::fs::write(&base, "old").expect("write");
+    let r = invoke(&["roundtrip", &dir, "--out", &s.path("report"), "--baseline", &base, "--update-baseline"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    let text = std::fs::read_to_string(&base).expect("read");
+    assert!(text.starts_with('{') && text.trim_end().ends_with('}'), "not a whole baseline: {text:?}");
+    let r = invoke(&["roundtrip", &dir, "--out", &s.path("report2"), "--baseline", &base]);
+    assert_eq!(r.code, 0, "the written baseline does not read back: {}{}", r.stdout, r.stderr);
+    let left: Vec<_> = std::fs::read_dir(&s.0).expect("dir").map(|e| e.expect("entry").file_name().to_string_lossy().into_owned()).collect();
+    assert!(left.iter().all(|n| !n.ends_with(".tmp")), "{left:?}");
+}
+
+/// A baseline that is a link stays a link: the file it points at is the one replaced.
+#[cfg(unix)]
+#[test]
+fn an_updated_baseline_that_is_a_symlink_is_still_a_symlink() {
+    let s = Scratch::new("update_link");
+    s.sample("bracket", "corpus/bracket.dxf");
+    std::fs::create_dir_all(s.path("elsewhere")).expect("create");
+    std::fs::write(s.path("elsewhere/base.json"), "old").expect("write");
+    std::os::unix::fs::symlink(s.path("elsewhere/base.json"), s.path("base.json")).expect("symlink");
+    let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report"), "--baseline", &s.path("base.json"), "--update-baseline"]);
+    assert_eq!(r.code, 0, "{}", r.stderr);
+    assert!(std::fs::symlink_metadata(s.path("base.json")).expect("meta").file_type().is_symlink(), "the link was replaced");
+    assert_ne!(std::fs::read_to_string(s.path("elsewhere/base.json")).expect("read"), "old");
+    let r = invoke(&["roundtrip", &s.path("corpus"), "--out", &s.path("report2"), "--baseline", &s.path("base.json")]);
+    assert_eq!(r.code, 0, "{}{}", r.stdout, r.stderr);
 }
