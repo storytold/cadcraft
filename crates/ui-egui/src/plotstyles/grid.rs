@@ -69,7 +69,7 @@ fn used_aci_colors(d: &Drawing) -> BTreeSet<u8> {
                 // An INSERT is a container; only its instantiated geometry and attributes count.
                 let block = d.block(&insert.block);
                 let attmode = d.header.i64("ATTMODE", 1);
-                let visible = |hidden| attmode != 0 && (!hidden || attmode == 2);
+                let visible = |hidden: bool| attmode != 0 && (!hidden || attmode == 2);
                 let mut defs = HashMap::new();
                 if let Some(block) = block {
                     let context = (insert.block.to_ascii_lowercase(), layer_name.to_ascii_lowercase(), format!("{color:?}"));
