@@ -1164,6 +1164,17 @@ fn arrow_block_definitions(
             continue;
         }
         let Some((bname, kind)) = dxf_ext::arrow_block_name(&name) else { continue };
+        // The canonical spelling of a renamed block's name misses the rename map
+        // above (keyed by the original): resolve by arrowhead kind so `Dot`
+        // finds the block `_DOT` was renamed to, not the variant occupant.
+        if let Some((_, h, _)) = cx.block_renames.iter().find_map(|(orig, new_name)| {
+            crate::dxf_ext::arrow_block_name(orig)
+                .filter(|(_, k)| *k == kind)
+                .and_then(|_| user_blocks.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(new_name)))
+        }) {
+            cx.arrows.insert(key, h.clone());
+            continue;
+        }
         // A preserved layout name (_DOT and the like) is taken too: walk the
         // trailing-underscore variants (which arrowhead parsing filters out —
         // _DOT_ still reads back as Dot, where _DOT1 would read as
