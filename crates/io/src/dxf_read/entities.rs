@@ -1,17 +1,161 @@
-use super::common::{T, common, ocs, plan_of_tilted, run_points, tilted};
+use super::common::{T, common, ocs, off_axis, plan_frame, plan_of_tilted, run_points, tilted};
 use super::hatch::{CurvePoints, hatch};
 use super::mtext_dxf;
 use super::text::{attdef, attrib_modes, attrib_props, flatten_tilted, mtext_from, multiline_attrib, split_embedded, text_from};
 use super::{
-    Arc, Attrib, Circle, Common, DimKind, Dimension, Ellipse, EntityKind, Face3d, Handle, HashMap, Helix, HelixConstrain, Insert, Leader, Line,
-    LwPolyline, MAX_FRAME_CHARS, Point, PolyVertex, Polyline3d, RawTag, RayLine, Rx, Solid, Spline, Table, TableCell, Tag, Tolerance, Unknown, Vec2,
-    Vec3, Viewport, Wipeout, record_slices,
+    Arc, Attrib, AttribModes, Circle, Common, DimKind, Dimension, Ellipse, EntityKind, Face3d, Handle, HashMap, Helix, HelixConstrain, Insert,
+    Leader, Line, LwPolyline, MAX_FRAME_CHARS, Point, PolyVertex, Polyline3d, RawTag, RayLine, Rx, Solid, Spline, Table, TableCell, Tag, Tolerance,
+    Unknown, Vec2, Vec3, Viewport, ViewportUcs, Wipeout, record_slices,
 };
 use cadcraft_doc::PolyfaceMesh;
 
+/// VIEWPORT groups that are not kept raw in [`Viewport::extra`]: those read into the model, and
+/// the view twist, direction and target (51, 16, 17), which say where the view centre is measured
+/// from: carried along while the centre is written in drawing coordinates, they would move the
+/// view on the next read.
+const VIEWPORT_NOT_EXTRA: &[i32] = &[
+    10, 20, 30, 40, 41, 68, 69, 12, 22, 45, 90, 340, 341, 331, 71, 110, 120, 130, 111, 121, 131, 112, 122, 132, 79, 146, 345, 346, 51, 16, 26, 36,
+    17, 27, 37,
+];
+
+/// The values a viewport nobody set anything on has for the groups below: what the DWG writer
+/// (the bridge's) puts in every viewport, and the DXF Reference's defaults. A group at its default
+/// is not "extra" data: a default viewport reads back with no extras, a changed one keeps its
+/// group. Each entry is a group code with its default; `(x, y)` pairs (13/23 snap base,
+/// 14/24 snap spacing, 15/25 grid spacing) are default only together.
+const VIEWPORT_DEFAULTS: &[(i32, f64)] = &[
+    (13, 0.0),
+    (23, 0.0),
+    (14, 10.0),
+    (24, 10.0),
+    (15, 10.0),
+    (25, 10.0),
+    // Lens length, front and back clip planes, snap angle, circle sides, render mode, major grid.
+    (42, 50.0),
+    (43, 0.0),
+    (44, 0.0),
+    (50, 0.0),
+    (72, 1000.0),
+    (281, 0.0),
+    (61, 5.0),
+    // Shade plot mode.
+    (170, 0.0),
+];
+
+/// The group that goes with `code` in a coordinate pair (13/23, 14/24, 15/25).
+fn pair_of(code: i32) -> Option<i32> {
+    match code {
+        13..=15 => Some(code + 10),
+        23..=25 => Some(code - 10),
+        _ => None,
+    }
+}
+
+/// Is the group `code` of `groups` at its default (see [`VIEWPORT_DEFAULTS`])? A value that
+/// doesn't read as a number is not.
+fn at_default(groups: &[RawTag], code: i32, value: &str) -> bool {
+    let is = |c: i32, v: &str| {
+        VIEWPORT_DEFAULTS.iter().find(|(k, _)| *k == c).is_some_and(|(_, d)| v.trim().parse::<f64>().is_ok_and(|x| (x - d).abs() < 1e-9))
+    };
+    is(code, value)
+        && match pair_of(code) {
+            Some(other) => groups.iter().find(|t| t.code == other).is_some_and(|t| is(other, &t.value)),
+            None => true,
+        }
+}
+
+/// Most groups kept raw on one viewport (a VIEWPORT record has about forty).
+const MAX_VIEWPORT_EXTRA: usize = 512;
+
+/// The groups of a VIEWPORT's own subclass (after `100 AcDbViewport`, before any xdata).
+fn viewport_groups(tags: &[Tag]) -> &[Tag] {
+    let Some(start) = tags.iter().position(|t| t.code == 100 && t.str().trim() == "AcDbViewport") else { return &[] };
+    let rest = tags.get(start + 1..).unwrap_or(&[]);
+    rest.get(..rest.iter().position(|t| t.code == 100 || t.code >= 1000).unwrap_or(rest.len())).unwrap_or(&[])
+}
+
+/// A VIEWPORT's own UCS (groups 110–112, 79, 146), if it has one. The named and base UCS (345,
+/// 346) are table handles, resolved once the UCS table is known ([`entity_extras`]).
+fn viewport_ucs(tags: &[Tag]) -> Option<ViewportUcs> {
+    let g = viewport_groups(tags);
+    // Any UCS group, the base UCS handle (346) alone too: a viewport that only names its base
+    // UCS keeps it.
+    if !g.iter().any(|t| matches!(t.code, 110 | 111 | 112 | 345 | 346)) {
+        return None;
+    }
+    let t = T(g);
+    let has = |c: i32| g.iter().any(|t| t.code == c);
+    let (origin, x_axis, y_axis) =
+        (t.p(110), if has(111) { t.p(111) } else { Vec3::new(1.0, 0.0, 0.0) }, if has(112) { t.p(112) } else { Vec3::new(0.0, 1.0, 0.0) });
+    // Unreadable numbers come through as 0, so a broken axis is one with no length.
+    let finite = [origin, x_axis, y_axis].iter().all(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite());
+    if !finite || x_axis.len() <= 1e-12 || y_axis.len() <= 1e-12 {
+        return None;
+    }
+    // The World UCS of a viewport that names no UCS and keeps none of its own (UCSVP 0) is what a
+    // viewport nobody gave a UCS reads as (a DWG writes one for every viewport): no UCS.
+    let ortho = t.i(79).unwrap_or(0);
+    let nothing_named = !g.iter().any(|t| matches!(t.code, 345 | 346)) && crate::dxf_ext::read_ucs_names(tags) == (None, None);
+    let identity = origin.len() <= 1e-12
+        && (x_axis - Vec3::new(1.0, 0.0, 0.0)).len() <= 1e-12
+        && (y_axis - Vec3::new(0.0, 1.0, 0.0)).len() <= 1e-12
+        && t.f(146).unwrap_or(0.0) == 0.0
+        && ortho == 0;
+    if identity && nothing_named && t.i(71) != Some(1) {
+        return None;
+    }
+    Some(ViewportUcs {
+        origin,
+        x_axis,
+        y_axis,
+        elevation: t.f(146).filter(|e| e.is_finite()).unwrap_or(0.0),
+        ortho: t.i(79).and_then(|o| u8::try_from(o).ok()).filter(|o| *o <= 6).unwrap_or(0),
+        named: None,
+        base: None,
+    })
+}
+
+/// A VIEWPORT's groups CADCraft doesn't model, as read ([`VIEWPORT_NOT_EXTRA`]), plus those of
+/// CADCraft's xdata copy that the record lacks (a DWG drops some).
+fn viewport_extra(tags: &[Tag], from_dwg: bool) -> Vec<RawTag> {
+    // Only groups that can stand inside the AcDbViewport subclass: no record start (0), handle (5,
+    // 105), subclass (100), group brace (102) or xdata (1000 on), which written back would break
+    // the record or give it a second handle.
+    let own_group = |code: i32| (1..1000).contains(&code) && !matches!(code, 5 | 100 | 102 | 105);
+    // The record's own pointer groups stay: they are remapped with the record.
+    let mut out: Vec<RawTag> = viewport_groups(tags)
+        .iter()
+        .filter(|t| own_group(t.code) && !VIEWPORT_NOT_EXTRA.contains(&t.code))
+        .take(MAX_VIEWPORT_EXTRA)
+        .map(|t| RawTag { code: t.code, value: t.str() })
+        .collect();
+    for (code, value) in crate::dxf_ext::read_extra(tags) {
+        if out.len() >= MAX_VIEWPORT_EXTRA {
+            break;
+        }
+        if own_group(code) && !VIEWPORT_NOT_EXTRA.contains(&code) && !crate::dxf_raw::is_pointer(code) && !out.iter().any(|t| t.code == code) {
+            out.push(RawTag { code, value });
+        }
+    }
+    // The DWG bridge writes an empty style sheet and UCS-at-origin 0 even for a viewport
+    // without its own UCS. Keep nonempty styles and nondefault UCS-icon settings.
+    let no_ucs = viewport_ucs(tags).is_none();
+    let keep: Vec<bool> = out
+        .iter()
+        .map(|t| {
+            !at_default(&out, t.code, &t.value)
+                && !(from_dwg && t.code == 1 && t.value.is_empty())
+                && !(from_dwg && no_ucs && t.code == 74 && t.value.trim().parse::<i32>().ok() == Some(0))
+        })
+        .collect();
+    let mut keep = keep.into_iter();
+    out.retain(|_| keep.next().unwrap_or(true));
+    out
+}
+
 /// Parse one entity record. POLYLINE/INSERT followers are handled by the caller.
 pub(super) fn entity(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKind)> {
-    entity_with_table_budget(kind, tags, &mut 4_000_000, &mut CurvePoints::default())
+    entity_with_table_budget(kind, tags, &mut 4_000_000, &mut CurvePoints::default(), false)
 }
 
 /// Parse one entity while charging materialized table cells to the caller's shared import budget.
@@ -152,6 +296,7 @@ pub(super) fn entity_with_table_budget(
     tags: &[Tag],
     table_cells_left: &mut usize,
     curves: &mut CurvePoints,
+    from_dwg: bool,
 ) -> Option<(Common, EntityKind)> {
     // The paper-space viewport our writer adds (dxf_write::paper_view) stays implicit.
     if kind == "VIEWPORT" && crate::dxf_ext::is_paper_view(tags) {
@@ -170,7 +315,32 @@ pub(super) fn entity_with_table_budget(
         "HELIX" => EntityKind::Helix(helix(tags)),
         "RAY" => EntityKind::Ray(RayLine { base: t.p(10), dir: t.p(11) }),
         "XLINE" => EntityKind::XLine(RayLine { base: t.p(10), dir: t.p(11) }),
-        "TEXT" => EntityKind::Text(text_from(&t)),
+        "TEXT" => {
+            let mut tx = text_from(&t);
+            let n = c.extrusion;
+            // A text in a tilted plane: its insertion point, alignment point and rotation are in that
+            // plane's OCS, so reading them as WCS ones puts the text millions of units away in a
+            // drawing near UTM coordinates, and it runs the wrong way as well. Text cannot hold a
+            // tilted plane, so place it where the drawing has it as seen from above and turn it by
+            // the plane's x axis, as a tilted LWPOLYLINE is read (#1886, #2584).
+            //
+            // Only the Z-up plane is done here. A mirrored one (z < 0) is already taken apart by
+            // `text_from`'s `mirror_text`, which maps the anchors through the same frame and swaps
+            // the justification to keep the readable footprint; projecting them a second time would
+            // move them twice, and its swapped footprint needs the turn derived from the original
+            // OCS angle, which is a separate change.
+            if n.z >= 0.0 && off_axis(n) {
+                let (m, angle) = plan_frame(n, tx.rotation);
+                tx.insert = m.apply(tx.insert);
+                if let Some(a) = tx.align_pt.as_mut() {
+                    *a = m.apply(*a);
+                }
+                tx.rotation = angle;
+                // Its points are plan coordinates now, so the plane it was drawn in is spent.
+                c.extrusion = Vec3::Z;
+            }
+            EntityKind::Text(tx)
+        }
         "MTEXT" => EntityKind::MText(mtext_from(tags, &c)),
         "ATTDEF" => EntityKind::AttDef(attdef(tags, &mut c)),
         "INSERT" => {
@@ -255,6 +425,8 @@ pub(super) fn entity_with_table_budget(
             arrow: t.i(71).unwrap_or(1) != 0,
             spline: t.i(72).unwrap_or(0) != 0,
             style: t.s(3).unwrap_or_else(|| "Standard".into()),
+            // Its DSTYLE overrides need the file's handle maps: they follow in `entity_extras`.
+            overrides: Default::default(),
         }),
         // Names behind handles follow in `entity_extras` and `Objects::apply`.
         "MULTILEADER" | "MLEADER" => EntityKind::MLeader(crate::dxf_mleader::read(tags)),
@@ -303,7 +475,9 @@ pub(super) fn entity_with_table_budget(
                     v.p.x = -v.p.x;
                     v.bulge = -v.bulge;
                 }
+                let ocs_angle = h.angle;
                 h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
+                super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
             }
             k
         }
@@ -328,6 +502,9 @@ pub(super) fn entity_with_table_budget(
                 clip: t.s(340).and_then(|h| Handle::parse_hex(&h)).filter(|h| h.0 != 0 && t.i(90).unwrap_or(0) & 65536 != 0),
                 on: t.i(90).unwrap_or(0) & 131072 == 0,
                 twist,
+                ucs: viewport_ucs(tags),
+                ucs_per_viewport: t.i(71) == Some(1),
+                extra: viewport_extra(tags, from_dwg),
             }
         }),
         "WIPEOUT" => {
@@ -335,7 +512,17 @@ pub(super) fn entity_with_table_budget(
             let u = t.p(11);
             let v = t.p(12);
             // Clip vertices are in pixel space: origin at the image's top-left corner, y pointing down.
-            let pts: Vec<Vec2> = t.pts(14).into_iter().map(|q| o.xy() + u.xy() * (q.x + 0.5) + v.xy() * (0.5 - q.y)).collect();
+            let mut clip = t.pts(14);
+            // A rectangular boundary (type 1) is stored as two opposite corners: the rectangle
+            // between them, in pixel space, so that it turns with the image's vectors.
+            // The boundary type outside application groups, whose codes are the application's.
+            let kind = super::common::outside_app(t.0).find(|(_, g)| g.code == 71).map(|(_, g)| g.i64());
+            if kind == Some(1)
+                && let [a, c] = clip[..]
+            {
+                clip = vec![a, Vec2::new(c.x, a.y), c, Vec2::new(a.x, c.y)];
+            }
+            let pts: Vec<Vec2> = clip.into_iter().map(|q| o.xy() + u.xy() * (q.x + 0.5) + v.xy() * (0.5 - q.y)).collect();
             EntityKind::Wipeout(Wipeout { boundary: pts })
         }
         // The file path comes from the IMAGEDEF object (`dxf_image::resolve`).
@@ -514,7 +701,7 @@ pub(super) fn entity_plot_style(tags: &[Tag], rx: &Rx) -> Option<String> {
     by_block.then(|| "ByBlock".to_string())
 }
 
-/// Dimension overrides and associativity, table references: data of an entity record that
+/// Dimension and leader overrides, associativity, table references: data of an entity record that
 /// needs the file's handle maps.
 pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityKind, rx: &mut Rx) {
     match (kind, k) {
@@ -540,6 +727,10 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
             if let (Some(base), Some(o)) = (base, T(tags).f(52).filter(|o| o.is_finite() && o.rem_euclid(180.0) != 0.0)) {
                 dm.marks.oblique = Some(cadcraft_geom::norm_angle(base + o.to_radians()));
             }
+        }
+        // A leader carries the same `ACAD` DSTYLE overrides as a dimension (#3721).
+        ("LEADER", EntityKind::Leader(l)) => {
+            l.overrides = crate::dxf_ext::read_dstyle(tags, &rx.styles, &rx.brs, &rx.ltypes);
         }
         ("ACAD_TABLE", EntityKind::Table(_)) => {
             let t = T(tags);
@@ -582,6 +773,16 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
             let named = handles.filter_map(|t| rx.layers.get(&t.str().trim().to_ascii_uppercase()));
             let mut seen = std::collections::HashSet::new();
             v.frozen_layers = named.chain(&v.frozen_layers).filter(|n| seen.insert(n.to_ascii_uppercase())).cloned().collect();
+            // The named and base UCS, by name: groups 345 and 346, else CADCraft's xdata (which a
+            // DWG keeps when they are dropped). A name that isn't in the UCS table: none.
+            if let Some(u) = &mut v.ucs {
+                let t = T(viewport_groups(tags));
+                let by_handle = |code: i32| t.s(code).and_then(|h| rx.ucss.get(&h.trim().to_ascii_uppercase()).cloned());
+                let (xn, xb) = crate::dxf_ext::read_ucs_names(tags);
+                let known = |n: Option<String>| n.and_then(|n| rx.ucs_names.get(&n.to_ascii_uppercase()).cloned());
+                u.named = by_handle(345).or_else(|| known(xn));
+                u.base = by_handle(346).or_else(|| known(xb));
+            }
         }
         _ => {}
     }
@@ -591,12 +792,26 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
 /// can't be placed are counted in `skipped`.
 /// The entity of a POLYLINE, with its mesh faces (advancing `i` past its VERTEX records). `None`
 /// for a mesh without faces.
-pub(super) fn polyline_entity(recs: &[(String, &[Tag])], i: &mut usize, t: &T) -> Option<(Common, EntityKind, Vec<EntityKind>)> {
+/// `keep_going(i)` is asked every [`super::Rx::RECORDS_PER_CHECK`] records whether to read on: a
+/// cancelled read answers no, and the record left at `i` stops the caller's next check.
+pub(super) fn polyline_entity(
+    recs: &[(String, &[Tag])],
+    i: &mut usize,
+    t: &T,
+    keep_going: &dyn Fn(usize) -> bool,
+) -> Option<(Common, EntityKind, Vec<EntityKind>)> {
     let flags = t.i(70).unwrap_or(0);
     let mut pts: Vec<(Vec3, f64, f64, f64)> = Vec::new();
     // Polyface face records (VERTEX 70 bit 128 without 64): vertex indices 71–74.
     let mut faces: Vec<[i64; 4]> = Vec::new();
+    let mut next_check = *i + super::Rx::RECORDS_PER_CHECK;
     while let Some((k2, t2)) = recs.get(*i) {
+        if *i >= next_check {
+            if !keep_going(*i) {
+                break;
+            }
+            next_check = *i + super::Rx::RECORDS_PER_CHECK;
+        }
         if k2 == "VERTEX" {
             let tt = T(t2);
             let vflags = tt.i(70).unwrap_or(0);
@@ -680,9 +895,17 @@ pub(super) fn reference_left_tilted(n: Vec3) -> bool {
 /// The ATTRIB records after an INSERT, advancing `i` past them and their SEQEND. Those of a
 /// reference read as is in its tilted plane (`left_tilted`, [`reference_left_tilted`]) stay as
 /// read with it.
-pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, ins_layer: &str, left_tilted: bool) -> Vec<Attrib> {
+/// `keep_going` as for [`polyline_entity`].
+pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilted: bool, keep_going: &dyn Fn(usize) -> bool) -> Vec<Attrib> {
     let mut attribs = Vec::new();
+    let mut next_check = *i + super::Rx::RECORDS_PER_CHECK;
     while let Some((k2, t2)) = recs.get(*i) {
+        if *i >= next_check {
+            if !keep_going(*i) {
+                break;
+            }
+            next_check = *i + super::Rx::RECORDS_PER_CHECK;
+        }
         if k2 == "ATTRIB" {
             let tt = T(t2);
             // A multiline attribute has its text as embedded MTEXT after its own groups.
@@ -704,9 +927,10 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, ins_layer
                 invisible: own.i(70).unwrap_or(0) & 1 != 0,
                 constant: own.i(70).unwrap_or(0) & 2 != 0,
                 prompt: String::new(),
-                props: attrib_props(&tt, ins_layer),
+                props: attrib_props(&tt),
                 multiline,
-                modes: attrib_modes(own.0),
+                // Hidden (group 60) with its definition by a visibility state.
+                modes: AttribModes { hidden: own.i(60).unwrap_or(0) & 1 != 0, ..attrib_modes(own.0) },
             });
             *i += 1;
         } else {

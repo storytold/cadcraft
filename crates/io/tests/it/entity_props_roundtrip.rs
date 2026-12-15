@@ -83,6 +83,8 @@ fn thickness_roundtrips_on_every_entity_that_has_one() {
         style: "Standard".into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     };
     let kinds = vec![
         EntityKind::Line(Line { a: p(0.0, 0.0), b: p(10.0, 0.0) }),
@@ -128,6 +130,7 @@ fn hatch(pattern: &str, gradient: Option<Gradient>) -> Hatch {
         origin: Vec2::new(1.0, 2.0),
         background: Some(Color::Index(2)),
         pattern_lines: Vec::new(),
+        pixel_size: None,
     }
 }
 

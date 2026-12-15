@@ -3,14 +3,26 @@
 use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Session};
+use cadcraft_doc::HVal;
+use cadcraft_doc::library::{MIN_HATCH_PATTERN_SCALE, is_supported_hatch_pattern_scale};
 
 mod table;
 
+/// ACADVER: the program's release, as a text AutoCAD documents it and `atof` reads back as a
+/// number. A drawing's `$ACADVER` header is its file version, which is what a save writes, so the
+/// two are separate values: `get` gives this text, `list` too, and the header stays as read.
+pub const ACADVER_TEXT: &str = "24.3s (CADCraft)";
+
 const SESSION_VARS: &[&str] = &[
+    // The release text, with or without a drawing (the header's `$ACADVER` is the file version).
+    "ACADVER",
     "AUDITCTL",
     "ATTREQ",
     "OSMODE",
     "OSNAPHATCH",
+    "OSNAPZ",
+    "HPSPACE",
+    "HPDOUBLE",
     "ANNOAUTOSCALE",
     "ORTHOMODE",
     "POLARMODE",
@@ -44,6 +56,7 @@ const SESSION_VARS: &[&str] = &[
     "HIGHLIGHT",
     "SELECTIONEFFECT",
     "SELECTIONPREVIEW",
+    "SELECTIONANNODISPLAY",
     "PREVIEWEFFECT",
     "PREVIEWFILTER",
     "GRIPS",
@@ -77,14 +90,61 @@ const SESSION_VARS: &[&str] = &[
     "SAVETIME",
     "SAVEFILEPATH",
     "ISAVEBAK",
+    "DIMASO",
+    "TEXTEVAL",
+    "POPUPS",
 ];
 
-pub fn get(s: &Session, name: &str) -> Option<Value> {
+/// The DIMASSOC mode DIMASO turned off, kept in the drawing's header so undo restores it.
+/// `CADCRAFT_` names are not listed by SYSVARS and no file writes this one.
+const DIMASO_MODE: &str = "CADCRAFT_DIMASO_MODE";
+
+/// The header key above, under any number of `$`: no variable of that name exists.
+fn is_internal(n: &str) -> bool {
+    n.trim_start_matches('$') == DIMASO_MODE
+}
+
+/// The names this session also answers with DXF's `$` in front: the header writes them that way
+/// (`$DIMASO`, `$TEXTEVAL`, `$REGENMODE`, `$POPUPS`), so a routine may type either form.
+const DOLLAR_VARS: &[&str] = &["DIMASO", "TEXTEVAL", "REGENMODE", "POPUPS"];
+
+/// [`set`] takes only a number for these: a program's or a routine's text is refused. A value
+/// typed at the command line arrives as text and goes through [`typed_value`] first.
+const NUMBER_ONLY: &[&str] = &["DIMASO", "TEXTEVAL", "REGENMODE"];
+
+/// The value of `text` typed at a SETVAR prompt for `name`: typed digits are a number for the
+/// [`NUMBER_ONLY`] variables. Anything else stays text.
+pub(crate) fn typed_value(name: &str, text: String) -> Value {
+    if NUMBER_ONLY.contains(&bare_name(name).as_str())
+        && let Ok(number) = text.trim().parse::<i64>()
+    {
+        return json!(number);
+    }
+    Value::String(text)
+}
+
+/// `name` trimmed and upper case, without the `$` those names take. Every other name keeps the
+/// `$` it was typed with: `$ANGBASE` stays a name of its own (LISP converts radians only for the
+/// plain name) and `$OSMODE` is not the session's OSMODE.
+fn bare_name(name: &str) -> String {
     let n = name.trim().to_ascii_uppercase();
+    // Every leading `$`, as the header drops them all when it stores a value.
+    let rest = n.trim_start_matches('$');
+    if rest.len() < n.len() && DOLLAR_VARS.contains(&rest) { rest.to_string() } else { n }
+}
+
+pub fn get(s: &Session, name: &str) -> Option<Value> {
+    let n = bare_name(name);
+    if is_internal(&n) {
+        return None;
+    }
     let st = &s.settings;
     let v = match n.as_str() {
         "OSMODE" => json!(st.osmode),
         "OSNAPHATCH" => json!(i32::from(st.osnaphatch)),
+        "OSNAPZ" => json!(i32::from(st.osnapz)),
+        "HPSPACE" => json!(s.last_used.hatch_spacing),
+        "HPDOUBLE" => json!(i32::from(s.last_used.hatch_double)),
         // AutoCAD's values: positive on, negative off (4 = every annotative object).
         "ANNOAUTOSCALE" => json!(if st.annoautoscale { 4 } else { -4 }),
         // Paper units per drawing unit of the current annotation scale (1:50 → 0.02).
@@ -127,6 +187,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "HIGHLIGHT" => json!(i32::from(st.highlight)),
         "SELECTIONEFFECT" => json!(st.selectioneffect),
         "SELECTIONPREVIEW" => json!(st.selectionpreview),
+        "SELECTIONANNODISPLAY" => json!(i32::from(st.selectionannodisplay)),
         "PREVIEWEFFECT" => json!(st.previeweffect),
         "PREVIEWFILTER" => json!(st.previewfilter),
         "GRIPS" => json!(st.grips),
@@ -151,7 +212,10 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "MAXARRAY" => json!(st.maxarray),
         "ZOOMFACTOR" => json!(st.zoomfactor),
         "MEASUREINIT" => json!(i32::from(st.measureinit)),
-        "LASTPOINT" => json!([s.last_point.x, s.last_point.y, 0.0]),
+        "LASTPOINT" => {
+            let p = s.last_point3();
+            json!([p.x, p.y, p.z])
+        }
         "AREA" => json!(s.area),
         "PERIMETER" => json!(s.perimeter),
         "DISTANCE" => json!(s.distance),
@@ -167,7 +231,16 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "SAVETIME" => json!(crate::autosave::savetime()),
         "SAVEFILEPATH" => json!(crate::autosave::savefilepath()),
         "ISAVEBAK" => json!(i32::from(crate::autosave::isavebak())),
-        "CMDNAMES" => json!(s.running.as_ref().map(|r| r.id.to_ascii_uppercase()).unwrap_or_default()),
+        // DIMASO is obsolete in AutoCAD and has no value of its own: it reports DIMASSOC.
+        "DIMASO" => json!(i32::from(matches!(dimassoc(s)?, 1 | 2))),
+        // Whether a prompt reads typed text as LISP (routines switch it around their prompts).
+        "TEXTEVAL" => json!(i32::from(st.texteval)),
+        // Dialogs are available (read-only; a batch session is still told 1, as AutoCAD does).
+        "POPUPS" => json!(1),
+        // The command a transparent one runs inside comes first, as AutoCAD gives it ("LINE'ZOOM").
+        // While a transparent command reads its input it isn't `running`, but the outer command
+        // is still suspended, and still active.
+        "CMDNAMES" => json!([&s.suspended, &s.running].into_iter().flatten().map(|r| r.id.to_ascii_uppercase()).collect::<Vec<_>>().join("'")),
         "DWGNAME" => json!(s.state().map(|d| d.title.clone()).unwrap_or_default()),
         "DBMOD" => json!(s.state().map(|d| i32::from(d.is_dirty())).unwrap_or(0)),
         // The next handle the drawing gives out, in hex as `$HANDSEED` (the header keeps the
@@ -177,12 +250,16 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         // The drawing's folder with a trailing separator ("" while it has no file); DWGTITLED is 1 once it has one.
         "DWGPREFIX" => json!(s.state().ok().and_then(|d| d.path.as_deref()).map(dwg_prefix).unwrap_or_default()),
         "DWGTITLED" => json!(s.state().map(|d| i32::from(d.path.is_some())).unwrap_or(0)),
-        "CMDACTIVE" => json!(i32::from(s.running.is_some())),
+        // 1: a command is active; 2: a transparent one, inside it.
+        "CMDACTIVE" => json!(i32::from(s.running.is_some() || s.suspended.is_some()) + 2 * i32::from(s.suspended.is_some())),
         "TILEMODE" => json!(i32::from(s.state().is_ok_and(|d| d.space.layout().is_none()))),
+        // The release number as AutoCAD reports it, so `(atof (getvar "ACADVER"))` is 24.3; the
+        // drawing's own `$ACADVER` (its file version) is left alone for the save version.
+        "ACADVER" => json!(ACADVER_TEXT),
         "PLATFORM" => json!(std::env::consts::OS),
         "BLOCKEDITOR" => json!(i32::from(s.state().is_ok_and(|d| d.block_edit.is_some()))),
         // The template NEW/QNEW start from (a profile setting, like FONTALT; "" = none).
-        "QNEWTEMPLATE" => json!(crate::cmd::file::qnew_template()),
+        "QNEWTEMPLATE" => json!(s.settings.qnewtemplate),
         "CTAB" => json!(s.state().map(|d| d.space.tab_name().to_string()).unwrap_or_default()),
         // UNDO state of the drawing: Control/Auto/group bits and the number of marks.
         "UNDOCTL" => json!(s.state().ok()?.undo_ctl.bits()),
@@ -247,6 +324,11 @@ fn dwg_prefix(path: &str) -> String {
     }
 }
 
+/// DIMASSOC's value (0 off, 1 or 2 associative), read where DIMASO reports it from.
+fn dimassoc(s: &Session) -> Option<i64> {
+    table::get(s, "DIMASSOC")?.as_i64()
+}
+
 fn as_bool(v: &Value) -> Option<bool> {
     v.as_bool().or_else(|| v.as_i64().map(|i| i != 0)).or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()).map(|i| i != 0))
 }
@@ -267,6 +349,7 @@ fn as_pt(v: &Value) -> Option<cadcraft_geom::Vec2> {
 
 /// Variables `get` reports from session or drawing state that `set` can't change.
 const READ_ONLY: &[&str] = &[
+    "ACADVER",
     "CMDNAMES",
     "DWGNAME",
     "DWGPREFIX",
@@ -294,10 +377,15 @@ const READ_ONLY: &[&str] = &[
     "UCSXDIR",
     "UCSYDIR",
     "WORLDUCS",
+    // Dialogs: a session always has them, so the variable is fixed (not saved).
+    "POPUPS",
 ];
 
 pub fn is_read_only(name: &str) -> bool {
-    READ_ONLY.iter().any(|r| r.eq_ignore_ascii_case(name.trim())) || table::is_read_only(&name.trim().to_ascii_uppercase())
+    // A header name's `$` is ignored: the header drops it when it stores a value, so `$ACADVER`
+    // would otherwise change ACADVER, and with it the version a save writes.
+    let n = name.trim().trim_start_matches('$').trim();
+    READ_ONLY.iter().any(|r| r.eq_ignore_ascii_case(n)) || table::is_read_only(&n.to_ascii_uppercase())
 }
 
 /// POLARADDANG as typed: up to ten angles in degrees separated by `;` (radians out); `None` when
@@ -315,11 +403,17 @@ pub fn format_angle_list(angles: &[f64]) -> String {
 
 /// Set a system variable, refusing values out of its range and folders the automation roots can't hold.
 pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
-    let n = name.trim().to_ascii_uppercase();
+    let n = bare_name(name);
+    if is_internal(&n) {
+        return Err(EngineError::BadParams { cmd: "setvar".into(), msg: format!("unknown variable `{n}`") });
+    }
     if is_read_only(&n) {
         return Err(EngineError::BadParams { cmd: "setvar".into(), msg: format!("{n} is read-only") });
     }
     let bad = || EngineError::BadParams { cmd: "setvar".into(), msg: format!("invalid value for {n}") };
+    if NUMBER_ONLY.contains(&n.as_str()) && !v.is_number() {
+        return Err(bad());
+    }
     let st = &mut s.settings;
     match n.as_str() {
         "OSMODE" => {
@@ -328,6 +422,14 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         // The `color` command's input: ByLayer, ByBlock, a name, an index or a true colour.
         "CECOLOR" => crate::cmd::set_current_color_value(s, v).ok_or_else(bad)?,
         "OSNAPHATCH" => st.osnaphatch = as_bool(v).ok_or_else(bad)?,
+        "OSNAPZ" => st.osnapz = as_bool(v).ok_or_else(bad)?,
+        "HPSPACE" => {
+            s.last_used.hatch_spacing = as_f64(v).filter(|f| is_supported_hatch_pattern_scale(*f)).ok_or_else(|| EngineError::BadParams {
+                cmd: "setvar".into(),
+                msg: format!("HPSPACE must be greater than {MIN_HATCH_PATTERN_SCALE:e} drawing units"),
+            })?;
+        }
+        "HPDOUBLE" => s.last_used.hatch_double = table::int_value(v).filter(|i| (0..=1).contains(i)).ok_or_else(bad)? == 1,
         "ANNOAUTOSCALE" => st.annoautoscale = as_i(v).filter(|i| (-4..=4).contains(i)).ok_or_else(bad)? > 0,
         // A scale of the drawing's list; ANNOAUTOSCALE adds it to the annotative objects.
         "CANNOSCALE" => crate::cmd::annoscale::set_current(s, v.as_str().ok_or_else(bad)?)?,
@@ -345,7 +447,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
             st.polarmode = bits & 8 != 0;
             st.otrack = bits & 16 != 0;
         }
-        "QNEWTEMPLATE" => crate::cmd::file::set_qnew_template(v.as_str().ok_or_else(bad)?),
+        "QNEWTEMPLATE" => st.qnewtemplate = crate::cmd::file::clean_template(v.as_str().ok_or_else(bad)?),
         "POLARANG" => st.polarang = as_f64(v).filter(|a| *a > 0.0).ok_or_else(bad)?.to_radians(),
         "GRIDMODE" => st.gridmode = as_bool(v).ok_or_else(bad)?,
         "SNAPMODE" => st.snapmode = as_bool(v).ok_or_else(bad)?,
@@ -355,7 +457,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
             let unit = as_pt(v)
                 .filter(|p| p.is_finite() && if n == "GRIDUNIT" { p.x >= 0.0 && p.y >= 0.0 } else { p.x > 0.0 && p.y > 0.0 })
                 .ok_or_else(bad)?;
-            s.doc_mut()?.header.set(&n, cadcraft_doc::HVal::Point(unit.to3(0.0)));
+            set_header_if_changed(s, &n, HVal::Point(unit.to3(0.0)))?;
         }
         "GRIDMAJOR" => st.gridmajor = as_f64(v).ok_or_else(bad)?.clamp(1.0, 100.0) as u32,
         "DYNDIGRIP" => st.dyndigrip = as_i(v).filter(|i| (0..=31).contains(i)).and_then(|i| u32::try_from(i).ok()).ok_or_else(bad)?,
@@ -383,6 +485,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         "HIGHLIGHT" => st.highlight = as_bool(v).ok_or_else(bad)?,
         "SELECTIONEFFECT" => st.selectioneffect = small(v, 1).ok_or_else(bad)?,
         "SELECTIONPREVIEW" => st.selectionpreview = small(v, 3).ok_or_else(bad)?,
+        "SELECTIONANNODISPLAY" => st.selectionannodisplay = small(v, 1).ok_or_else(bad)? != 0,
         "PREVIEWEFFECT" => st.previeweffect = small(v, 2).ok_or_else(bad)?,
         "PREVIEWFILTER" => st.previewfilter = small(v, 63).ok_or_else(bad)?,
         "GRIPS" => st.grips = small(v, 2).ok_or_else(bad)?,
@@ -418,6 +521,35 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         }
         "SAVEFILEPATH" => crate::autosave::set_savefilepath(v.as_str().ok_or_else(bad)?),
         "ISAVEBAK" => crate::autosave::set_isavebak(as_bool(v).ok_or_else(bad)?),
+        // DIMASO has no value of its own: 0 turns DIMASSOC off (remembering the mode it had),
+        // 1 restores that mode (2 when none was seen), and 1 while it is on changes nothing. The
+        // mode it remembers is in the drawing's header ([`DIMASO_MODE`]), so each open drawing
+        // keeps its own and undo restores it with DIMASSOC; no file writes it.
+        "DIMASO" => {
+            let on = as_i(v).filter(|i| matches!(i, 0 | 1)).ok_or_else(bad)? == 1;
+            let mode = dimassoc(s).ok_or_else(bad)?;
+            // The drawing is touched only when DIMASSOC changes, so it is not marked modified
+            // and no undo step is left for a value it already has.
+            match (on, mode) {
+                (true, 1 | 2) | (false, 0) => {}
+                // Turned back on, from off or from a file's unknown mode: the mode it had.
+                (true, _) => {
+                    let h = &mut s.doc_mut()?.header;
+                    // Only a mode DIMASSOC takes: a file's value of anything else restores 2.
+                    let restore = h.i64(DIMASO_MODE, 2);
+                    h.set_i64("DIMASSOC", if matches!(restore, 1 | 2) { restore } else { 2 });
+                }
+                (false, _) => {
+                    let h = &mut s.doc_mut()?.header;
+                    if matches!(mode, 1 | 2) {
+                        h.set_i64(DIMASO_MODE, mode);
+                    }
+                    h.set_i64("DIMASSOC", 0);
+                }
+            }
+        }
+        // Stored for routines that switch it around their prompts; no prompt reads it yet.
+        "TEXTEVAL" => st.texteval = small(v, 1).ok_or_else(bad)? == 1,
         // A number is in degrees; text is an angle typed in AUNITS (SETVAR at the command line).
         "ANGBASE" => {
             let a = match v {
@@ -425,7 +557,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
                 _ => as_f64(v).map(f64::to_radians),
             };
             let a = a.filter(|a| a.is_finite()).ok_or_else(bad)?;
-            s.doc_mut()?.header.set_f64("ANGBASE", cadcraft_geom::norm_angle(a));
+            set_header_if_changed(s, &n, HVal::Real(cadcraft_geom::norm_angle(a)))?;
         }
         // Whole numbers inside the range UNITS clamps to.
         "LUNITS" | "LUPREC" | "AUNITS" | "AUPREC" => {
@@ -434,14 +566,14 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
                 .or_else(|| as_f64(v).filter(|f| f.fract() == 0.0 && f.abs() < 1e15).map(|f| f as i64))
                 .filter(|i| (lo..=hi).contains(i))
                 .ok_or_else(bad)?;
-            s.doc_mut()?.header.set_i64(&n, i);
+            set_header_if_changed(s, &n, HVal::Int(i))?;
         }
         "CONSTRAINTINFER" => s.doc_mut()?.parametric.settings.infer = as_bool(v).ok_or_else(bad)?,
         _ => {
             if let Some(r) = table::set(s, &n, v) {
                 return r;
             }
-            let d = s.doc_mut()?;
+            let d = s.doc()?;
             // A dimension variable takes only the values its style field takes, as in DIMSTYLE and DIMOVERRIDE.
             if let Some((_, field)) = cadcraft_doc::DIMVARS.iter().find(|(var, _)| *var == n) {
                 let mut st = d.dim_style(&d.header.str("DIMSTYLE", "Standard")).cloned().unwrap_or_default();
@@ -452,58 +584,51 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
                 // whole number first, so a later fraction still fits. It takes the value the style
                 // took.
                 if let Some(f) = serde_json::to_value(&st).ok().and_then(|j| j.get(*field).filter(|f| f.is_f64()).and_then(|f| f.as_f64())) {
-                    d.header.set_f64(&n, f);
-                    return Ok(());
+                    return set_header_if_changed(s, &n, HVal::Real(f));
                 }
             }
             let val = match v {
-                Value::Number(x) if x.is_i64() => cadcraft_doc::HVal::Int(x.as_i64().unwrap_or(0)),
-                Value::Number(x) => cadcraft_doc::HVal::Real(x.as_f64().filter(|f| f.is_finite()).ok_or_else(bad)?),
+                Value::Number(x) if x.is_i64() => HVal::Int(x.as_i64().unwrap_or(0)),
+                Value::Number(x) => HVal::Real(x.as_f64().filter(|f| f.is_finite()).ok_or_else(bad)?),
                 Value::String(t) => match t.trim().parse::<i64>() {
-                    Ok(i) => cadcraft_doc::HVal::Int(i),
+                    Ok(i) => HVal::Int(i),
                     Err(_) => match t.trim().parse::<f64>() {
-                        Ok(f) if f.is_finite() => cadcraft_doc::HVal::Real(f),
-                        _ => cadcraft_doc::HVal::Str(t.clone()),
+                        Ok(f) if f.is_finite() => HVal::Real(f),
+                        _ => HVal::Str(t.clone()),
                     },
                 },
-                Value::Bool(b) => cadcraft_doc::HVal::Int(i64::from(*b)),
-                Value::Array(_) | Value::Object(_) => cadcraft_doc::HVal::Point(as_pt(v).ok_or_else(bad)?.to3(0.0)),
+                Value::Bool(b) => HVal::Int(i64::from(*b)),
+                Value::Array(_) | Value::Object(_) => HVal::Point(as_pt(v).ok_or_else(bad)?.to3(0.0)),
                 _ => return Err(bad()),
             };
-            // Keep the header type stable for known numeric vars.
-            match d.header.get(&n) {
-                Some(cadcraft_doc::HVal::Real(_)) => {
-                    d.header.set_f64(&n, val.as_f64().filter(|f| f.is_finite()).ok_or_else(bad)?);
-                    return Ok(());
-                }
-                Some(cadcraft_doc::HVal::Int(_)) => {
-                    let i = match val {
-                        cadcraft_doc::HVal::Int(i) => i,
-                        cadcraft_doc::HVal::Real(f) if f.fract() == 0.0 && f.abs() < 1e15 => f as i64,
-                        _ => return Err(bad()),
-                    };
-                    d.header.set_i64(&n, i);
-                    return Ok(());
-                }
+            // Normalize the input to the existing header type before checking for a change.
+            let value = match d.header.get(&n) {
+                Some(HVal::Real(_)) => HVal::Real(val.as_f64().filter(|f| f.is_finite()).ok_or_else(bad)?),
+                Some(HVal::Int(_)) => HVal::Int(match val {
+                    HVal::Int(i) => i,
+                    HVal::Real(f) if f.fract() == 0.0 && f.abs() < 1e15 => f as i64,
+                    _ => return Err(bad()),
+                }),
                 // A text variable (CLAYER...) keeps what was typed, so a layer named `10` stays a string.
-                Some(cadcraft_doc::HVal::Str(_)) => {
-                    let text = match v {
-                        Value::String(t) => t.clone(),
-                        Value::Number(x) => x.to_string(),
-                        _ => return Err(bad()),
-                    };
-                    d.header.set(&n, cadcraft_doc::HVal::Str(text));
-                    return Ok(());
-                }
+                Some(HVal::Str(_)) => HVal::Str(match v {
+                    Value::String(t) => t.clone(),
+                    Value::Number(x) => x.to_string(),
+                    _ => return Err(bad()),
+                }),
                 // A point variable takes `x,y` typed at the command line too.
-                Some(cadcraft_doc::HVal::Point(_)) => {
-                    d.header.set(&n, cadcraft_doc::HVal::Point(as_pt(v).ok_or_else(bad)?.to3(0.0)));
-                    return Ok(());
-                }
-                _ => {}
-            }
-            d.header.set(&n, val);
+                Some(HVal::Point(_)) => HVal::Point(as_pt(v).ok_or_else(bad)?.to3(0.0)),
+                None => val,
+            };
+            set_header_if_changed(s, &n, value)?;
         }
+    }
+    Ok(())
+}
+
+fn set_header_if_changed(s: &mut Session, name: &str, value: HVal) -> Result<()> {
+    // Taking mutable access already counts as a drawing change for Undo.
+    if s.doc()?.header.get(name) != Some(&value) {
+        s.doc_mut()?.header.set(name, value);
     }
     Ok(())
 }

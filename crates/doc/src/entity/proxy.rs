@@ -843,6 +843,7 @@ impl Decoder<'_> {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         }));
     }
 
@@ -879,6 +880,8 @@ impl Decoder<'_> {
             style,
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         }));
     }
 }

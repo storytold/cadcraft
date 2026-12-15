@@ -174,10 +174,40 @@ fn rational_splines() {
 fn fit_splines() {
     check(geometry::spline_fit(false));
 }
+// A DWG fit-point SPLINE record holds fit points, end tangents and a fit tolerance, no knots or control
+// points, and before R2013 no closed bit (ODA DWG specification 5.4.1, 20.4.40). Our DXF bridge and acadrust
+// end a closed list of three fit points or more with its first point (two fit points get no repeat), which
+// carries closure at every version here; the decoder interpolates knots and controls from the fit data.
+// `compare::model` allows 8 EPSILON absolute below magnitude 1, so the interpolated control points are also
+// held to 8 ulp of each expected coordinate.
 #[test]
-#[ignore = "Confirmed DWG loss: periodic closed fit spline reopens as an open spline"]
 fn closed_fit_splines() {
-    check(geometry::spline_fit(true));
+    // Doubles in an order where adjacent values differ by one; +0.0 and -0.0 are both 0.
+    fn ordered(x: f64) -> i64 {
+        let bits = x.to_bits() as i64;
+        if bits < 0 { -(bits & i64::MAX) } else { bits }
+    }
+    let controls = |d: &cadcraft_doc::Drawing| -> Vec<cadcraft_geom::Vec2> {
+        let splines = d.model.iter().filter_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Spline(s) => Some(s.control.clone()),
+            _ => None,
+        });
+        splines.flatten().collect()
+    };
+    for case in geometry::spline_fit(true) {
+        assert!(!controls(&case.drawing).is_empty(), "{}: no control points to compare", case.name);
+        for version in Version::ALL {
+            super::check_version_with(&case.name, &case.drawing, &case.drawing, version, |expected, actual, context| {
+                let (expected, actual) = (controls(expected), controls(actual));
+                assert_eq!(expected.len(), actual.len(), "{context}: control point count");
+                for (p, q) in expected.iter().zip(&actual) {
+                    for (e, a) in [(p.x, q.x), (p.y, q.y)] {
+                        assert!(ordered(e).abs_diff(ordered(a)) <= 8, "{context}: control coordinate {e:?} read back as {a:?}, more than 8 ulp");
+                    }
+                }
+            });
+        }
+    }
 }
 #[test]
 fn points_and_rays() {
@@ -375,7 +405,27 @@ fn layer_states() {
 }
 #[test]
 fn layouts_and_paperspace() {
-    collection(collections::layouts(), collections::assert_layouts);
+    let case = collections::layouts();
+    for version in Version::ALL {
+        let mut expected = case.drawing.clone();
+        if version >= Version::R2007 {
+            // DWG stores effective viewport lighting from R2007 onward. Preserve it for DXF export.
+            for layout in expected.layouts.iter_mut() {
+                let handles: Vec<_> = layout.entities.iter().map(|e| e.handle).collect();
+                for handle in handles {
+                    layout.entities.modify(handle, |e| {
+                        if let cadcraft_doc::EntityKind::Viewport(v) = &mut e.kind {
+                            v.extra = [(292, "1"), (282, "1"), (141, "0.0"), (142, "0.0")]
+                                .into_iter()
+                                .map(|(code, value)| cadcraft_doc::RawTag { code, value: value.into() })
+                                .collect();
+                        }
+                    });
+                }
+            }
+        }
+        super::check_version_with(&case.name, &case.drawing, &expected, version, collections::assert_layouts);
+    }
 }
 
 fn with_dimension_styles(cases: Vec<Case>) {

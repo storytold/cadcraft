@@ -281,9 +281,43 @@ fn assert_primary_locale_aliases() {
 }
 
 fn assert_portuguese_and_spanish_aliases() {
-    for tag in ["pt", "pt-BR", "pt_BR.UTF-8", "PT-br", "pt-PT"] {
+    // Plain `pt` and tags with no region (including private-use/extension subtags like `pt-x-pt`)
+    // keep the existing `pt-BR` fallback per RFC 5646 §2.1.
+    for tag in [
+        "pt",
+        "pt-BR",
+        "pt_BR.UTF-8",
+        "PT-br",
+        "pt-x-pt",
+        "pt-Latn-x-pt",
+        "pt-u-ca-pt",
+        "pt-t-pt",
+        "pt-BR-x-pt",
+        "pt-ao1990-pt",
+        "pt-419",
+        "pt--PT",
+        "pt@PT",
+        "pt-1996-PT",
+        "pt-é-PT",
+        "pt-Latn-abc-PT",
+    ] {
         assert_eq!(locale_language(tag), Some("pt-BR"), "{tag}");
     }
+    for tag in ["pt-PT", "pt_PT.UTF-8", "PT-pt", "pt-Latn-PT", "pt-abc-PT", "pt-PT-x-br", "pt-PT-u-ca-gregory"] {
+        assert_eq!(locale_language(tag), Some("pt-PT"), "{tag}");
+    }
+    assert_eq!(Preference::Auto.resolve(&["pt-x-pt".into()]), "pt-BR");
+    // Before `pt-PT`'s catalog is embedded, Auto keeps the existing `pt-BR` translated fallback.
+    assert_eq!(Preference::Auto.resolve(&["pt-PT".into()]), "pt-BR");
+    assert_eq!(Preference::Auto.resolve(&["pt-Latn-PT".into()]), "pt-BR");
+    assert_eq!(Preference::Auto.resolve(&["pt-PT".into(), "de-DE".into()]), "pt-BR");
+    // Before `nl`'s catalog is embedded, a Dutch-first locale list falls through to the next translated choice.
+    assert_eq!(Preference::Auto.resolve(&["nl-NL".into(), "de-DE".into()]), "de");
+    assert_eq!(Preference::Auto.resolve(&["nl-BE".into(), "fr-FR".into()]), "fr");
+    assert_eq!(Preference::Auto.resolve(&["nl-NL".into()]), "en");
+    // Registered languages whose catalogs live in storytold/craft-i18n fall back cleanly to English.
+    assert_eq!(tr("nl", "Open"), "Open");
+    assert_eq!(tr("pt-PT", "Open"), "Open");
 
     for tag in ["es", "es-ES", "es_MX.UTF-8", "ES-ar"] {
         assert_eq!(locale_language(tag), Some("es"), "{tag}");
@@ -301,8 +335,10 @@ fn assert_additional_locale_aliases() {
         ("bs", &["bs", "bs-BA", "bs_BA.UTF-8", "BS-ba", " bs-BA ", "bs-Latn-BA"]),
         ("vi", &["vi", "vi-VN", "vi_VN.UTF-8", "VI-vn", " vi-VN "]),
         ("el", &["el", "el-GR", "el_GR.UTF-8", "EL-cy"]),
+        ("he", &["he", "he-IL", "he_IL.UTF-8", "HE-il", " he-IL ", "iw", "iw-IL"]),
         ("ka", &["ka", "ka-GE", "ka_GE.UTF-8", "KA-ge", " ka-GE "]),
         ("ta", &["ta", "ta-IN", "ta_IN.UTF-8", "TA-in", " ta-LK ", "ta-SG", "ta_MY.UTF-8"]),
+        ("nl", &["nl", "nl-NL", "nl_NL.UTF-8", "NL-nl", " nl-BE ", "nl_BE.UTF-8"]),
         ("zh", &["zh", "zh-CN"]),
     ] {
         for tag in tags {
@@ -313,7 +349,7 @@ fn assert_additional_locale_aliases() {
 
 fn assert_unrecognized_locale_tags() {
     // Look-alike codes, three-letter codes and endonyms pick nothing: `se` is Northern Sami.
-    let look_alikes = ["ua", "ukulele", "nl-NL", "", "garbage", "💙", "ptolemy", "cz", "csharp", "csomething", "italic"];
+    let look_alikes = ["ua", "ukulele", "", "garbage", "💙", "ptolemy", "cz", "csharp", "csomething", "italic"];
     let others = ["kr", "korean", "kotlin", "se", "swe", "svenska", "hun", "magyar", "tur", "türkçe", "elvish", "kat", "geo", "kab", "kartuli"];
     let tamil = ["tam", "tamil", "தமிழ்"];
     for tag in look_alikes.into_iter().chain(others).chain(tamil) {
@@ -322,11 +358,11 @@ fn assert_unrecognized_locale_tags() {
 }
 
 fn assert_auto_locale_precedence() {
-    assert_eq!(Preference::Auto.resolve(&["nl-NL".into(), "pt-BR".into()]), "pt-BR");
+    assert_eq!(Preference::Auto.resolve(&["ja-JP".into(), "pt-BR".into()]), "pt-BR");
     assert_eq!(Preference::Auto.resolve(&["pl-PL".into(), "pt-BR".into()]), "pl");
     assert_eq!(Preference::Auto.resolve(&["fr-FR".into(), "pt-BR".into()]), "fr");
     assert_eq!(Preference::Auto.resolve(&["es-ES".into(), "pt-BR".into()]), "es");
-    let locales = vec!["nl-NL".into(), "uk-UA".into(), "en-US".into()];
+    let locales = vec!["ja-JP".into(), "uk-UA".into(), "en-US".into()];
     assert_eq!(Preference::Auto.resolve(&locales), "uk");
     assert_eq!(Preference::English.resolve(&locales), "en");
     assert_eq!(Preference::Auto.resolve(&["en-US".into(), "uk-UA".into()]), "en");
@@ -348,8 +384,8 @@ fn assert_preference_resolution(preference: Preference) {
     assert_eq!(Preference::parse(preference.code()), Some(preference));
     // A chosen language wins over the system's; Auto takes the first system language there is.
     assert_eq!(preference.resolve(&["uk-UA".into()]), preference.code());
-    if preference != Preference::English {
-        assert_eq!(Preference::Auto.resolve(&["nl-NL".into(), preference.code().into(), "en-US".into()]), preference.code());
+    if preference != Preference::English && LANGUAGES.iter().any(|l| l.code == preference.code() && !l.source.is_empty()) {
+        assert_eq!(Preference::Auto.resolve(&["ja-JP".into(), preference.code().into(), "en-US".into()]), preference.code());
     }
 }
 
@@ -589,7 +625,7 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
 #[test]
 fn interface_fonts_cover_every_letter_in_each_catalog() {
     for language in translated() {
-        let extra_font = ["ko", "zh", "ar", "vi", "ka", "ta"].contains(&language.code);
+        let extra_font = ["ko", "zh", "ar", "he", "vi", "ka", "ta"].contains(&language.code);
         if extra_font && !crate::theme::can_show(language.code) {
             continue;
         }
@@ -802,6 +838,71 @@ fn polish_plural_forms() {
     }
 }
 
+#[test]
+fn hebrew_counts_locale_and_lookup() {
+    assert_eq!(Preference::parse("he"), Some(Preference::Hebrew));
+    assert_eq!(locale_language("he-IL"), Some("he"));
+    assert_eq!(locale_language("iw-IL"), Some("he"));
+    assert_eq!(Preference::Hebrew.native_name(), "עברית");
+    assert_eq!(Preference::hebrew_picker_name(true), "עברית");
+    assert_eq!(Preference::hebrew_picker_name(false), "Hebrew");
+    let he = LANGUAGES.iter().find(|l| l.code == "he").unwrap();
+    assert_eq!(he.plural_forms, 3);
+    for (n, expected) in [(0, 2), (1, 0), (2, 1), (3, 2), (10, 2), (20, 2), (u64::MAX, 2)] {
+        assert_eq!(plural_he(n), expected, "n={n}");
+    }
+    with_language("he", || {
+        assert_eq!(menu("Dimension"), "מידות");
+        assert_eq!(t("Dimension"), "מידה");
+        assert_eq!(count(1, "{n} contributor", "{n} contributors"), "1 תורם");
+        assert_eq!(count(2, "{n} contributor", "{n} contributors"), "2 תורמים");
+        assert_eq!(count(5, "{n} contributor", "{n} contributors"), "5 תורמים");
+    });
+    assert_eq!(tr("he", "Properties"), "מאפיינים");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let r = app.run("ui.language", json!({"lang": "he"})).unwrap();
+    let shown = crate::theme::can_show("he");
+    assert_eq!(r["interfaceLanguage"], "he");
+    assert_eq!(r["shown"], if shown { "he" } else { "en" });
+    assert_eq!(app.ui.interface_language, Preference::Hebrew);
+    assert_eq!(with_language("he", || Preference::Hebrew.name()), Preference::hebrew_picker_name(shown));
+    if !shown {
+        assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("No Hebrew font")));
+    }
+}
+
+#[test]
+fn hebrew_renders_mixed_hebrew_numerals_and_latin_in_bidi_order() {
+    if !crate::theme::can_show("he") {
+        return;
+    }
+    let mixed = tr("he", "3D mouse busy, possibly 3DxWare or missing device permissions");
+    assert!(mixed.contains("עכבר") && mixed.contains("3DxWare") && mixed.contains("חסרות"), "{mixed}");
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    crate::theme::install_fonts(&ctx, "he");
+    let mut output = ctx.run_ui(Default::default(), |_| {});
+    output.textures_delta.clear();
+    let galley = ctx.fonts_mut(|f| f.layout_no_wrap(mixed.to_string(), egui::FontId::proportional(14.0), egui::Color32::WHITE));
+    assert!(!galley.rows.is_empty());
+    let mut xs_by_char: Vec<(char, f32)> = Vec::new();
+    for row in &galley.rows {
+        for glyph in &row.glyphs {
+            xs_by_char.push((glyph.chr, glyph.pos.x));
+        }
+    }
+    assert!(!xs_by_char.is_empty());
+    // In RTL reading order, the opening Hebrew word (`ע`) sits to the right of the embedded
+    // `3DxWare` run, which in turn sits to the right of the trailing Hebrew word (`ת` at end).
+    let first_hebrew_x = xs_by_char.iter().filter(|(c, _)| *c == 'ע').map(|(_, x)| *x).fold(f32::NEG_INFINITY, f32::max);
+    let latin_digit_x = xs_by_char.iter().find(|(c, _)| *c == '3').map(|(_, x)| *x).unwrap();
+    let last_hebrew_x = xs_by_char.iter().filter(|(c, _)| *c == 'ת').map(|(_, x)| *x).fold(f32::INFINITY, f32::min);
+    assert!(
+        first_hebrew_x > latin_digit_x && latin_digit_x > last_hebrew_x,
+        "expected RTL visual order (ע > 3DxWare > ת): first_he={first_hebrew_x}, latin={latin_digit_x}, last_he={last_hebrew_x}, glyphs={xs_by_char:?}"
+    );
+}
+
 /// Arabic gives Stretch, Trim and Point words of their own: Stretch read «تمديد» like Extend,
 /// Trim's prompts said «قص» like Cut, and Point read «تأشير», the catalog's word for dimensioning.
 #[test]
@@ -821,4 +922,130 @@ fn arabic_tells_stretch_trim_and_point_from_their_neighbours() {
     ] {
         assert!(tr("ar", prompt).contains(verb), "{prompt}");
     }
+}
+
+#[test]
+fn dutch_and_european_portuguese_registration_and_plurals() {
+    assert_eq!(Preference::parse("nl"), Some(Preference::Dutch));
+    assert_eq!(Preference::parse("pt-PT"), Some(Preference::Portuguese));
+    assert_eq!(Preference::Dutch.native_name(), "Nederlands");
+    assert_eq!(Preference::Portuguese.native_name(), "Português (Portugal)");
+    // Verify LANGUAGES plural wiring: nl and pt-PT treat 0 as plural (1), while pt-BR treats 0 as singular (0).
+    let nl = LANGUAGES.iter().find(|l| l.code == "nl").expect("nl registered");
+    let pt_pt = LANGUAGES.iter().find(|l| l.code == "pt-PT").expect("pt-PT registered");
+    let pt_br = LANGUAGES.iter().find(|l| l.code == "pt-BR").expect("pt-BR registered");
+    assert_eq!(((nl.plural)(0), (nl.plural)(1), (nl.plural)(2)), (1, 0, 1));
+    assert_eq!(((pt_pt.plural)(0), (pt_pt.plural)(1), (pt_pt.plural)(2)), (1, 0, 1));
+    assert_eq!(((pt_br.plural)(0), (pt_br.plural)(1), (pt_br.plural)(2)), (0, 0, 1));
+}
+
+#[test]
+fn finnish_locales_preferences_and_plural_forms() {
+    for tag in ["fi", "fi-FI", "fi_FI.UTF-8", "FI-fi", " fi-FI "] {
+        assert_eq!(locale_language(tag), Some("fi"), "{tag}");
+    }
+    // `fil` is Filipino and `fin` the three-letter code; neither picks Finnish. `sv-FI` stays Swedish.
+    for tag in ["fil", "fin", "suomi"] {
+        assert_eq!(locale_language(tag), None, "{tag}");
+    }
+    assert_eq!(locale_language("sv-FI"), Some("sv"));
+    assert_eq!(Preference::parse("fi"), Some(Preference::Finnish));
+    assert_eq!(Preference::Finnish.name(), "Suomi");
+    assert_eq!(Preference::Finnish.resolve(&["en-US".into()]), "fi");
+    assert_eq!(Preference::Auto.resolve(&["ja-JP".into(), "fi-FI".into(), "en-US".into()]), "fi");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.interface_language = Preference::Finnish;
+    let mut restored = CadApp::new(Session::new(), Services::default());
+    restored.load_prefs(&app.prefs_json());
+    assert_eq!(restored.ui.interface_language, Preference::Finnish);
+    with_language("fi", || {
+        for n in [0, 1, 2, 5, 21, u64::MAX] {
+            // Other numbers than 1 take the partitive singular: 1 osallistuja, 2 osallistujaa.
+            let (contributor, commit) = if n == 1 { ("osallistuja", "kommitti") } else { ("osallistujaa", "kommittia") };
+            assert_eq!(count(n, "{n} contributor", "{n} contributors"), format!("{n} {contributor}"));
+            assert_eq!(count(n, "{n} commit", "{n} commits"), format!("{n} {commit}"));
+        }
+        assert_eq!(format("Current: {color}", &[("color", "{n} Open".into())]), "Nykyinen: {n} Open");
+    });
+}
+
+#[test]
+fn finnish_menu_headings_keep_object_labels() {
+    with_language("fi", || {
+        assert_eq!(menu("Dimension"), "Mitoitus");
+        assert_eq!(t("Dimension"), "Mitta");
+        assert_eq!(menu("View"), "Näytä");
+        assert_eq!(menu("Draw"), "Piirrä");
+        assert_eq!(menu("Edit"), "Muokkaa");
+        assert_eq!(menu("Modify"), "Muuta");
+        assert_eq!(menu("File"), "Tiedosto");
+        // Every menu bar heading reads differently.
+        let headings: BTreeSet<_> = crate::menus::MENUS.iter().map(|m| menu(m)).collect();
+        assert_eq!(headings.len(), crate::menus::MENUS.len());
+    });
+}
+
+#[test]
+fn live_finnish_switch_preserves_drawing_command_and_saved_choice() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.in_window_menu = true;
+    app.session.state_mut().unwrap().title = "Open".into();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    app.logic(&ctx);
+    assert!(render(&mut app, &ctx).contains("Properties"));
+    app.start("line");
+    let prompt = crate::control::cmdline_state(&app);
+    let commands = crate::control::all_commands(&app);
+    app.run("ui.language", json!({"lang":"fi"})).unwrap();
+    let text = render(&mut app, &ctx);
+    for label in ["Ominaisuudet", "Tiedosto", "Näytä", "Piirrä", "Mitoitus", "Määritä ensimmäinen piste"] {
+        assert!(text.contains(label), "missing {label}: {text}");
+    }
+    assert_eq!(app.language(), "fi");
+    assert_eq!(app.session.state().unwrap().title, "Open");
+    assert_eq!(crate::control::cmdline_state(&app), prompt);
+    assert_eq!(crate::control::all_commands(&app), commands);
+    app.run("ui.language", json!({"lang":"en"})).unwrap();
+    assert!(render(&mut app, &ctx).contains("Properties"));
+}
+
+#[test]
+fn finnish_dialogs_render_with_stable_ids() {
+    for (dialog, heading) in [
+        ("dsettings", "Piirtoasetukset"),
+        ("about", "Tietoja CADCraftista"),
+        ("commands", "Komentojen viiteopas"),
+        ("layers", "Tasojen ominaisuuksien hallinta"),
+        ("qselect", "Pikavalinta"),
+        ("parameters", "Parametrien hallinta"),
+        ("language", "Suomi"),
+        ("options:preferences", "Käyttäjän asetukset"),
+    ] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.ui.interface_language = Preference::Finnish;
+        app.ui.dialog = Some(dialog.into());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        app.logic(&ctx);
+        let text = render(&mut app, &ctx);
+        assert!(text.contains(heading), "{dialog}: {text}");
+        assert_eq!(app.ui.dialog.as_deref(), Some(dialog));
+    }
+}
+
+#[test]
+fn default_fonts_cover_finnish_letters_and_quotes() {
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(Default::default(), |_| {});
+    output.textures_delta.clear();
+    let letters: BTreeSet<_> = "ÄÖÅäöåŠšŽž”–".chars().collect();
+    ctx.fonts_mut(|view| {
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            let chars = view.characters(&family);
+            for c in &letters {
+                assert!(chars.contains_key(c), "missing {c} in {family:?}");
+            }
+        }
+    });
 }

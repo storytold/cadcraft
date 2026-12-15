@@ -18,6 +18,8 @@ pub struct CmdLine {
     typed_since_selection: bool,
     pub history: Vec<String>,
     pub history_pos: Option<usize>,
+    /// Explicit keyboard choice and the command prefix it belongs to.
+    suggestion: Option<(String, usize)>,
     /// What was typed at command prompts (not command names), oldest first: the in-command
     /// shortcut menu's Recent Input.
     pub recent_input: Vec<String>,
@@ -53,15 +55,36 @@ pub const MAX_LINES: usize = 12;
 const LINE_H: f32 = 16.0;
 
 /// The Dynamic Input frame for the prompt on screen, or `None` when the value boxes are not live
-/// (Dynamic Input off, no point prompt or a pending selection window).
+/// (Dynamic Input off, no point prompt, a prompt asking for a scale factor, which shows its own
+/// box instead, or a pending selection window).
 pub fn dyn_frame(app: &CadApp) -> Option<crate::dyninput::Frame> {
+    entry_frame(app).filter(|_| !app.session.current_prompt().is_some_and(|p| p.factor))
+}
+
+/// The frame a typed point is read in at the prompt on screen with Dynamic Input on: as
+/// [`dyn_frame`], and also at a scale factor prompt, where a point typed instead of a factor
+/// (`40<90`, `3,4`) is still measured from the base point, holds the cursor and is used up by a
+/// click, as with the pointer boxes.
+pub fn entry_frame(app: &CadApp) -> Option<crate::dyninput::Frame> {
     let st = &app.session.settings;
     if !st.dynmode || app.session.pending_window.is_some() {
         return None;
     }
     let p = app.session.current_prompt().filter(cadcraft_engine::pointmod::accepts)?;
     let ucs = app.session.input_ucs();
-    Some(crate::dyninput::Frame { base: p.base, cartesian: st.dynpi_cartesian, absolute: st.dynpi_absolute, ucs })
+    Some(crate::dyninput::Frame { base: p.base, cartesian: st.dynpi_cartesian || p.xy, absolute: st.dynpi_absolute, ucs })
+}
+
+/// Whether the prompt on screen shows Dynamic Input's scale factor box
+/// ([`cadcraft_engine::Prompt::factor`]): Dynamic Input on, no pending selection window.
+pub fn factor_box(app: &CadApp) -> bool {
+    app.session.settings.dynmode && app.session.pending_window.is_none() && app.session.current_prompt().is_some_and(|p| p.factor)
+}
+
+/// The factor typed in the scale factor box: the command line's `text` read as SCALE reads a
+/// typed factor, when it is one SCALE applies ([`cadcraft_engine::cmd::applied_scale_factor`]).
+pub fn typed_factor(text: &str) -> Option<f64> {
+    cadcraft_engine::units::parse_distance(text.trim()).and_then(cadcraft_engine::cmd::applied_scale_factor)
 }
 
 /// Whether Tab on the command line has something to act on: a running command or LISP prompt, typed
@@ -79,6 +102,11 @@ fn tab(app: &mut CadApp) {
     }
     // Grip dimensional input: Tab locks the typed value and moves to the next field.
     if crate::grip_dyn::tab(app) {
+        return;
+    }
+    // The scale factor box is the only box: Tab types no separator and completes no command name
+    // (a factor such as 3 would become 3DPOLY); it still cycles the snaps under the cursor.
+    if factor_box(app) && !(app.cmd.buffer.is_empty() && app.canvas.snap.is_some()) {
         return;
     }
     // Over a snap marker with nothing typed, Tab cycles the candidate snaps.
@@ -102,7 +130,7 @@ fn tab(app: &mut CadApp) {
             }
             app.cmd.first_active = Some(app.cmd.buffer.clone());
         }
-    } else if let Some(s) = suggestions_in(&app.session, &app.cmd.buffer).first() {
+    } else if let Some(s) = suggestions_in(&app.session, &app.cmd.buffer).get(app.cmd.suggestion_index().unwrap_or(0)) {
         app.cmd.buffer = s.id.clone();
     }
 }
@@ -189,6 +217,10 @@ fn suggestions(prefix: &str, is_own_command: &dyn Fn(&str) -> bool) -> Vec<Sugge
 }
 
 impl CmdLine {
+    fn suggestion_index(&self) -> Option<usize> {
+        self.suggestion.as_ref().filter(|(prefix, _)| prefix == &self.buffer).map(|(_, index)| *index)
+    }
+
     /// Track the selection: a new selection starts with nothing typed since.
     pub fn watch_selection(&mut self, sel: &[cadcraft_doc::Handle]) {
         if self.seen_selection != sel {
@@ -247,6 +279,7 @@ impl CmdLine {
     /// again later does not lock anything without Tab.
     pub fn clear_entry(&mut self) {
         self.buffer.clear();
+        self.suggestion = None;
         self.first_active = None;
         self.locked_second = None;
     }
@@ -354,8 +387,9 @@ fn enable_ime(app: &mut CadApp, ctx: &egui::Context) {
 }
 
 /// Handle keyboard input destined for the command line (with nothing or the drawing focused).
+/// While Tools ▸ Shortcuts records a key, every key is the recorder's, drawn later in the pass.
 pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
-    if crate::framework::widget_has_keyboard(ctx) {
+    if crate::framework::widget_has_keyboard(ctx) || crate::keys::recording(ctx) {
         app.cmd.preedit.clear();
         app.cmd.ime_on = false;
         return;
@@ -379,9 +413,10 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     options_still_fit(app);
     for ev in events {
         app.cmd.forget_stale_first(dyn_frame(app).is_some());
+        let space_is_text = app.session.space_is_text(&app.cmd.buffer);
         // The options menu takes the arrows, Enter and Escape; typing closes it.
         if app.cmd.options.is_some() {
-            let space = matches!(&ev, egui::Event::Text(t) if t == " ") && !text_prompt;
+            let space = matches!(&ev, egui::Event::Text(t) if t == " ") && !space_is_text;
             match &ev {
                 _ if space => {
                     if let Some(k) = app.cmd.options.as_ref().and_then(|m| m.current()).map(str::to_owned) {
@@ -412,7 +447,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
         }
         match ev {
             egui::Event::Text(t) => {
-                if t == " " && !text_prompt {
+                if t == " " && !space_is_text {
                     submit(app);
                 } else {
                     app.cmd.preedit.clear();
@@ -434,7 +469,12 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
             egui::Event::Ime(_) => {}
             egui::Event::Key { key, pressed: true, repeat, modifiers, .. } => match key {
                 Key::Enter => submit(app),
-                Key::Escape => escape(app),
+                // A held Esc's repeats reach no one: the window's cancel comes once per press.
+                // Asked at the key: an Enter before it in the same pass can open a dialog that reads Esc.
+                Key::Escape => {
+                    let reaches = esc_reaches_open(app, ctx);
+                    escape_with(app, reaches);
+                }
                 Key::Backspace => {
                     let press = KeyPress { repeat, plain: !(modifiers.alt || modifiers.ctrl || modifiers.command) };
                     let erase = backspace_erases(
@@ -449,6 +489,14 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                         let _ = app.run("erase.selection", serde_json::json!({}));
                     } else {
                         app.cmd.backspace();
+                    }
+                }
+                Key::ArrowUp | Key::ArrowDown if modifiers == egui::Modifiers::SHIFT && !app.session.prompting() => {
+                    let count = suggestions_in(&app.session, &app.cmd.buffer).len();
+                    if count > 0 {
+                        let index = app.cmd.suggestion_index().unwrap_or(0);
+                        let step = if key == Key::ArrowDown { 1 } else { count - 1 };
+                        app.cmd.suggestion = Some((app.cmd.buffer.clone(), (index + step) % count));
                     }
                 }
                 Key::ArrowUp if !modifiers.any() && !app.cmd.history.is_empty() => {
@@ -481,14 +529,75 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
             },
             _ => {}
         }
+        if app.cmd.suggestion_index().is_none() {
+            app.cmd.suggestion = None;
+        }
         app.cmd.note_typing();
     }
     app.cmd.forget_stale_first(dyn_frame(app).is_some());
 }
 
 /// What Escape does, and the right-click or menu "Cancel" that stand for it: what was typed so far
-/// goes, and so does the running command.
+/// goes, and so does the running command. When nothing else would take it (no command, LISP
+/// routine or held paste, nothing typed or being composed, no selection or half-drawn selection
+/// window), it cancels the drawings being opened in the background instead (#3830), so an Esc
+/// meant for something else never throws an open away.
 pub fn escape(app: &mut CadApp) {
+    escape_with(app, true);
+}
+
+/// The app's dialogs that close (or cancel what they show) on Esc, each through
+/// `framework::escape_pressed`. The others (Find, Layers, ...) leave Esc to the drawing.
+const DIALOGS_TAKING_ESC: [&str; 5] = ["hatch", "wblock", "preview", "pdfimport", "stylesmanager"];
+
+/// Whether something other than the command line reads an Esc as things are now: a modal, menu
+/// or popup, a widget other than the drawing that has the keyboard, the shortcut editor while it
+/// records a key, or a dialog that closes on Esc.
+pub(crate) fn esc_owned(app: &CadApp, ctx: &egui::Context) -> bool {
+    crate::framework::overlay_open(app, ctx)
+        || crate::framework::widget_has_keyboard(ctx)
+        || crate::keys::recording(ctx)
+        || app.ui.dialog.as_deref().is_some_and(|d| DIALOGS_TAKING_ESC.contains(&d))
+}
+
+/// Whether an Esc may reach the drawings being opened in the background (#3830): not one that
+/// something else reads. That is decided from what was up before the frame's menus, popups and
+/// focused widgets took this Esc and closed ([`CadApp::esc_owned`]), and from what is up now (a
+/// dialog an Enter earlier in this pass opened); the selection cycling list and a list grip's
+/// choices mark the Esc they close on as used.
+fn esc_reaches_open(app: &CadApp, ctx: &egui::Context) -> bool {
+    !app.esc_owned && !esc_owned(app, ctx) && !app.canvas.esc_used
+}
+
+/// Whether nothing but the opens would take an Esc: no command, LISP routine or held paste,
+/// nothing typed or being composed, no selection or half-drawn selection window.
+fn nothing_else(app: &CadApp) -> bool {
+    !app.session.prompting()
+        && !app.session.lisp_running()
+        && !app.paste.holding()
+        && app.cmd.buffer.trim().is_empty()
+        && app.cmd.preedit.is_empty()
+        && app.session.pending_window.is_none()
+        && !app.session.state().is_ok_and(|s| !s.selection.is_empty())
+}
+
+/// The Start page has no drawing area, so [`keyboard`] doesn't run there and an Esc never reaches
+/// the drawing behind the Start tab: one that nothing else reads cancels the drawings being
+/// opened, whatever that drawing has running, selected or typed, and leaves it as it is. With
+/// nothing focused, Esc is the window's cancel, given once per press (never for key repeats).
+pub(crate) fn start_page_escape(app: &mut CadApp, ctx: &egui::Context) {
+    if crate::framework::window_cancel_pending(ctx) && esc_reaches_open(app, ctx) {
+        app.cancel_opening();
+    }
+}
+
+/// [`escape`]; with `may_cancel_open` false (an Esc a dialog, menu or popup also reads) it leaves
+/// the drawings being opened alone.
+fn escape_with(app: &mut CadApp, may_cancel_open: bool) {
+    let only_the_opens = may_cancel_open && nothing_else(app);
+    if only_the_opens && app.cancel_opening() {
+        return;
+    }
     app.paste.cancel();
     app.cmd.clear_entry();
     app.cmd.preedit.clear();
@@ -503,7 +612,7 @@ pub fn submit(app: &mut CadApp) {
     }
     // Dynamic Input: a split entry (`40,30`, `40<90`, `40,`) is completed from the cursor and
     // measured from the last point.
-    if let Some(f) = dyn_frame(app) {
+    if let Some(f) = entry_frame(app) {
         let cursor = app.canvas.cursor.unwrap_or(app.session.cursor);
         let last = app.session.last_point;
         let done = crate::dyninput::parse(&app.cmd.buffer, &f).and_then(|e| crate::dyninput::complete(&e, &f, cursor, last));
@@ -511,7 +620,21 @@ pub fn submit(app: &mut CadApp) {
             app.cmd.buffer = text;
         }
     }
-    let text = std::mem::take(&mut app.cmd.buffer);
+    let selected = app.cmd.suggestion_index();
+    app.cmd.suggestion = None;
+    let mut text = std::mem::take(&mut app.cmd.buffer);
+    // Keep the normal alias and unknown-command fallback until the user explicitly chooses a row.
+    let mut completion = None;
+    if !app.session.prompting()
+        && !text.trim().is_empty()
+        && let Some(choice) = suggestions_in(&app.session, text.trim()).into_iter().nth(selected.unwrap_or(0))
+    {
+        if selected.is_some() {
+            text = choice.id;
+        } else {
+            completion = Some(choice.id.to_ascii_lowercase());
+        }
+    }
     app.cmd.locked_second = None;
     app.cmd.first_active = None;
     app.cmd.history_pos = None;
@@ -523,18 +646,14 @@ pub fn submit(app: &mut CadApp) {
     }
     crate::context_menu::note_input(app, &text);
     if text.is_empty() {
-        if let Err(e) = app.session.input(Input::Enter) {
-            app.session.echo(e.to_string());
-        }
+        app.cmdline("");
         return;
     }
     // OPEN with a file name reads it in the background, as File ▸ Open does (no frozen window).
     if !app.session.prompting() && app.open_typed(&text) {
         return;
     }
-    // A partly typed command name runs the highlighted (first) AutoComplete suggestion.
-    let completion = if app.session.prompting() { None } else { suggestions_in(&app.session, text.trim()).into_iter().next() };
-    app.cmdline_or(&text, completion.map(|s| s.id.to_ascii_lowercase()).as_deref());
+    app.cmdline_or(&text, completion.as_deref());
 }
 
 fn visible_lines(app: &CadApp, canvas: Rect, bar: Rect) -> usize {
@@ -689,7 +808,9 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
             for (i, s) in sug.iter().enumerate() {
                 let r = Rect::from_min_size(pos2(lr.left(), lr.top() + rh * i as f32), vec2(lr.width(), rh));
                 let resp = ui.interact(r, ui.scope_id().with(("sug", i)), Sense::click());
-                if resp.hovered() || i == 0 {
+                let selected = i == app.cmd.suggestion_index().unwrap_or(0);
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, resp.enabled(), selected, &s.display));
+                if resp.hovered() || selected {
                     p.rect_filled(r.shrink(1.0), 2.0, if resp.hovered() { t.cmd_keyword_hover } else { t.list_row });
                 }
                 p.text(Pos2::new(r.left() + 8.0, r.center().y), egui::Align2::LEFT_CENTER, &s.display, crate::theme::body(), t.text);
@@ -832,7 +953,7 @@ mod tests {
         assert_eq!(app.ui.history_lines, 12);
     }
 
-    fn frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<Event>) -> egui::FullOutput {
+    pub(super) fn frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<Event>) -> egui::FullOutput {
         let raw = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1400.0, 900.0))), events, ..Default::default() };
         let mut out = ctx.run_ui(raw, |ui| {
             app.logic(ui.ctx());
@@ -1030,6 +1151,7 @@ mod delete_key_tests {
 
 #[cfg(test)]
 mod autocomplete_tests {
+    use super::tests::frame;
     use super::*;
 
     #[test]
@@ -1074,6 +1196,63 @@ mod autocomplete_tests {
         app.cmd.buffer = "rec".to_string();
         tab(&mut app);
         assert_eq!(app.cmd.buffer, "RECTANG");
+    }
+
+    fn key(key: Key, modifiers: egui::Modifiers) -> egui::Event {
+        egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers }
+    }
+
+    fn keyboard_context(app: &mut CadApp) -> egui::Context {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        frame(app, &ctx, Vec::new());
+        ctx
+    }
+
+    #[test]
+    fn arrows_browse_history_and_shift_arrows_cycle_before_tab() {
+        use egui::Modifiers as M;
+        let mut app = app();
+        let ctx = keyboard_context(&mut app);
+        app.cmd.history = vec!["line".into(), "rec".into()];
+        frame(&mut app, &ctx, vec![key(Key::ArrowUp, M::NONE), key(Key::ArrowUp, M::NONE)]);
+        assert_eq!(app.cmd.buffer, "line");
+        frame(&mut app, &ctx, vec![key(Key::ArrowDown, M::NONE)]);
+        assert_eq!(app.cmd.buffer, "rec");
+        let count = suggestions_in(&app.session, "rec").len();
+        frame(&mut app, &ctx, vec![key(Key::ArrowUp, M::SHIFT)]);
+        assert_eq!(app.cmd.suggestion_index(), Some(count - 1));
+        frame(&mut app, &ctx, vec![key(Key::ArrowDown, M::SHIFT), key(Key::ArrowDown, M::SHIFT), key(Key::Tab, M::NONE)]);
+        assert_eq!(app.cmd.buffer, "RECOVER");
+        assert_eq!(app.cmd.history_pos, Some(1));
+    }
+
+    #[test]
+    fn enter_and_space_start_the_chosen_command_even_for_an_exact_alias() {
+        use egui::Modifiers as M;
+        for accept in [vec![key(Key::Enter, M::NONE)], vec![key(Key::Space, M::NONE), egui::Event::Text(" ".into())]] {
+            let mut app = app();
+            let ctx = keyboard_context(&mut app);
+            app.cmd.buffer = "c".into();
+            let choices = suggestions_in(&app.session, "c");
+            let index = choices.iter().position(|s| s.id == "COPY").unwrap();
+            assert!(index > 0);
+            frame(&mut app, &ctx, vec![key(Key::ArrowDown, M::SHIFT); index]);
+            frame(&mut app, &ctx, accept);
+            assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("copy"));
+            assert_eq!(app.cmd.history.last().map(String::as_str), Some("COPY"));
+        }
+    }
+
+    #[test]
+    fn editing_the_prefix_discards_the_selection() {
+        use egui::Modifiers as M;
+        let mut app = app();
+        let ctx = keyboard_context(&mut app);
+        app.cmd.buffer = "rec".into();
+        frame(&mut app, &ctx, vec![key(Key::ArrowDown, M::SHIFT), egui::Event::Text("t".into()), key(Key::Backspace, M::NONE)]);
+        assert_eq!(app.cmd.buffer, "rec");
+        assert_eq!(app.cmd.suggestion_index(), None);
     }
 
     fn app() -> CadApp {
@@ -1307,6 +1486,135 @@ mod dyn_tab_tests {
         assert_eq!(app.cmd.buffer, "405<0");
     }
 
+    /// A 10-long line from the origin, SCALE of it at "Specify scale factor" with the base point
+    /// at the origin, Dynamic Input on and the pointer over the canvas.
+    fn scale_at_factor() -> (CadApp, egui::Context, egui::Pos2) {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.settings.dynmode = true;
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        run_frame(&mut app, &ctx, Vec::new());
+        let center = app.canvas.rect.map_or(egui::pos2(700.0, 450.0), |r| r.center());
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(center)]);
+        app.cmdline("line 0,0 10,0");
+        app.cmdline("");
+        app.cmdline("scale");
+        app.cmdline("all");
+        app.cmdline("");
+        app.cmdline("0,0");
+        run_frame(&mut app, &ctx, Vec::new());
+        (app, ctx, center)
+    }
+
+    fn line_length(app: &CadApp) -> Option<f64> {
+        app.session.doc().ok()?.model.iter().find_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(l.a.xy().dist(l.b.xy())),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn the_scale_factor_prompt_shows_one_number_box() {
+        // #3788: no distance-and-angle pointer boxes at the factor prompt, so Tab types no `<`
+        // and Enter sends the typed factor.
+        let (mut app, ctx, _) = scale_at_factor();
+        assert!(factor_box(&app));
+        assert!(dyn_frame(&app).is_none(), "pointer boxes at the factor prompt");
+        // 3, as some command names start with it (3DPOLY).
+        run_frame(&mut app, &ctx, typed("3	"));
+        assert_eq!(app.cmd.buffer, "3");
+        assert_eq!(typed_factor(&app.cmd.buffer), Some(3.0));
+        submit(&mut app);
+        assert!(app.session.running.is_none(), "{:?}", app.session.log);
+        assert_eq!(line_length(&app), Some(30.0));
+    }
+
+    #[test]
+    fn a_point_typed_at_the_scale_factor_prompt_is_measured_from_the_base_point() {
+        // As the pointer boxes read it: `4<90` is 4 from the base point (here at 100,0), not the
+        // absolute point 4<90. So the factor is 4, or with reLative 4 over the 10-long line, 0.4.
+        for (relative, factor) in [(false, 4.0), (true, 0.4)] {
+            let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+            app.session.settings.dynmode = true;
+            app.cmdline("line 100,0 110,0");
+            app.cmdline("");
+            app.cmdline("scale");
+            app.cmdline("all");
+            app.cmdline("");
+            app.cmdline("100,0");
+            if relative {
+                app.cmdline("L");
+            }
+            assert!(factor_box(&app));
+            app.cmd.buffer = "4<90".into();
+            submit(&mut app);
+            assert!(app.session.running.is_none(), "{:?}", app.session.log);
+            let len = line_length(&app).unwrap();
+            assert!((len - 10.0 * factor).abs() < 1e-9, "relative {relative}: {len}");
+        }
+    }
+
+    #[test]
+    fn a_click_at_the_scale_factor_prompt_uses_up_a_typed_factor() {
+        // As a click does with the pointer boxes: the point is placed, the typed text goes.
+        let (mut app, ctx, center) = scale_at_factor();
+        run_frame(&mut app, &ctx, typed("2"));
+        let at = center + egui::vec2(40.0, 0.0);
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        let c = app.canvas.cursor.expect("cursor over the canvas");
+        let f = app.session.live_factor(c).expect("a factor at the cursor");
+        let m = egui::Modifiers::NONE;
+        let click = |pressed| egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: m };
+        run_frame(&mut app, &ctx, vec![click(true)]);
+        run_frame(&mut app, &ctx, vec![click(false)]);
+        assert!(app.session.running.is_none(), "{:?}", app.session.log);
+        assert_eq!(app.cmd.buffer, "");
+        let len = line_length(&app).unwrap();
+        assert!((len - 10.0 * f).abs() < 1e-6, "{len} for the factor {f} at {c:?}");
+
+        // A point typed into the box holds the cursor as with the pointer boxes (`3,` holds X at 3
+        // from the base point): the click places it there, and the text goes.
+        let (mut app, ctx, _) = scale_at_factor();
+        run_frame(&mut app, &ctx, typed("3,"));
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        let c = app.canvas.cursor.expect("cursor over the canvas");
+        assert!((c.x - 3.0).abs() < 1e-9, "{c:?}");
+        let f = app.session.live_factor(c).expect("a factor at the cursor");
+        run_frame(&mut app, &ctx, vec![click(true)]);
+        run_frame(&mut app, &ctx, vec![click(false)]);
+        assert!(app.session.running.is_none(), "{:?}", app.session.log);
+        assert_eq!(app.cmd.buffer, "");
+        let len = line_length(&app).unwrap();
+        assert!((len - 10.0 * f).abs() < 1e-6, "{len} for the factor {f} at {c:?}");
+    }
+
+    #[test]
+    fn other_point_prompts_keep_the_pointer_boxes() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.settings.dynmode = true;
+        app.cmdline("line 0,0 10,0");
+        app.cmdline("");
+        app.cmdline("rotate");
+        app.cmdline("all");
+        app.cmdline("");
+        app.cmdline("0,0");
+        assert!(!factor_box(&app));
+        assert!(dyn_frame(&app).is_some_and(|f| f.base.is_some()));
+        app.session.cancel();
+        app.session.set_selection(Vec::new());
+        // SCALE's base point prompt is a point prompt.
+        app.cmdline("scale");
+        app.cmdline("all");
+        app.cmdline("");
+        assert!(!factor_box(&app));
+        assert!(dyn_frame(&app).is_some());
+        // Dynamic Input off: no box at all.
+        app.cmdline("0,0");
+        assert!(factor_box(&app));
+        app.session.settings.dynmode = false;
+        assert!(!factor_box(&app));
+    }
+
     #[test]
     fn escape_and_a_click_drop_the_second_value_lock() {
         // #3231 review: after Escape or a click, retyping `40<90` must not be locked without Tab.
@@ -1354,5 +1662,87 @@ mod dyn_tab_tests {
         run_frame(&mut app, &ctx, typed("40<90"));
         assert!(!app.cmd.second_locked());
         assert!(!app.cmd.first_active());
+    }
+}
+
+#[cfg(test)]
+mod lisp_space_tests {
+    use super::*;
+    use cadcraft_doc::EntityKind;
+    use cadcraft_geom::Vec2;
+
+    fn run_frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>) {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1400.0, 900.0))),
+            events,
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+    }
+
+    #[test]
+    fn space_types_inside_an_open_lisp_expression_and_submits_once_closed() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.settings.dynmode = true;
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        run_frame(&mut app, &ctx, Vec::new());
+
+        let send = |app: &mut CadApp, text: &str| {
+            let mut events = Vec::new();
+            for c in text.chars() {
+                if c == ' ' {
+                    events.push(egui::Event::Key {
+                        key: egui::Key::Space,
+                        physical_key: None,
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                }
+                events.push(egui::Event::Text(c.to_string()));
+            }
+            run_frame(app, &ctx, events);
+        };
+
+        // Nested forms, an escaped quote, a `)` inside a string and a `;| ... |;` block comment
+        // stay open across spaces; once the outer `)` closes the form, Space evaluates it.
+        send(&mut app, "(defun c:greet () (princ \"hi \\\" ) there\") ;| ) |; (princ))");
+        assert_eq!(app.cmd.buffer, "(defun c:greet () (princ \"hi \\\" ) there\") ;| ) |; (princ))");
+        send(&mut app, " ");
+        assert!(app.cmd.buffer.is_empty());
+        send(&mut app, "greet ");
+        assert_eq!(app.session.log.last().map(String::as_str), Some("hi \" ) there"));
+
+        // At point and number prompts (including with the Dynamic Input options menu open),
+        // spaces stay inside `(...)` and Space after `)` answers the prompt.
+        send(&mut app, "(setq r 5) ");
+        send(&mut app, "circle ");
+        run_frame(
+            &mut app,
+            &ctx,
+            vec![egui::Event::Key { key: egui::Key::ArrowDown, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }],
+        );
+        assert!(app.cmd.options.is_some());
+        send(&mut app, "(list 3 4) (* 2 r) ");
+        assert!(app.session.running.is_none());
+        let circle = app.session.doc().unwrap().model.iter().find_map(|e| match &e.kind {
+            EntityKind::Circle(c) => Some((c.center.xy(), c.radius)),
+            _ => None,
+        });
+        assert_eq!(circle, Some((Vec2::new(3.0, 4.0), 10.0)));
+
+        // A `)` inside a `;` line comment does not close the form, so Space keeps typing text.
+        send(&mut app, "(+ 1 ; ) ");
+        assert_eq!(app.cmd.buffer, "(+ 1 ; ) ");
+        escape(&mut app);
+
+        // A free-text prompt still keeps spaces after a closing parenthesis as text.
+        send(&mut app, "-text 0,0 2.5 0 (3+4) 5");
+        assert_eq!(app.cmd.buffer, "(3+4) 5");
     }
 }

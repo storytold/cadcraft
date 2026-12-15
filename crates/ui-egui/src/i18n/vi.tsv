@@ -1492,6 +1492,8 @@ menu	Modify	Hiệu chỉnh
 	Ctrl+Enter to apply	Ctrl+Enter để áp dụng
 	Edit Text	Sửa chữ
 	The drawing changed. Close the window and open it again.	Bản vẽ đã thay đổi. Đóng cửa sổ và mở lại.
+	Use system title bar	Dùng thanh tiêu đề của hệ thống
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Hiện một thanh tiêu đề đơn giản cho các nút cửa sổ phía trên thanh của CADCraft. GNOME không vẽ thanh tiêu đề cho ứng dụng, nên thanh này không theo chủ đề của nó.
 # Phase 1 of craft-i18n#401: the strings the translation_gaps report listed as missing for vi.
 # Dimension Style Manager (DIMSTYLE)
 	<style overrides>	<ghi đè kiểu>

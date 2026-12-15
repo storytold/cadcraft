@@ -8,9 +8,9 @@
 //! line (as linetypes already are), and nothing is generated outside the view. Plots, exports and
 //! picks pass `min_dash = 0` and `view = None` and get every line.
 
-use super::{Builder, Ctx, Ink, fill, ink, max_scale};
+use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};
-use cadcraft_doc::library::{PatternLine, pattern_for};
+use cadcraft_doc::library::{PatternLine, effective_hatch_pattern_scale, pattern_for};
 use cadcraft_doc::{Drawing, Entity, Gradient, Hatch};
 use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Vec2, point_in_polygon};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,7 +33,7 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     let dense = b.opts.fill && reads_solid(ctx.d, h, px);
     if h.solid || h.pattern.eq_ignore_ascii_case("SOLID") || h.gradient.is_some() || dense {
         if b.opts.fill {
-            let tris = fill::triangulate_evenodd(&loops);
+            let tris = b.region_tris(&loops);
             match &h.gradient {
                 Some(g) => gradient(b, ctx, g, layer_color, &tris),
                 None => b.tris(ctx, rgb, &tris),
@@ -44,7 +44,8 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
     if let Some(bg) = h.background
         && b.opts.fill
     {
-        b.tris(ctx, ink(bg, layer_color, ctx.block_color), &fill::triangulate_evenodd(&loops));
+        let tris = b.region_tris(&loops);
+        b.tris(ctx, ink(bg, layer_color, ctx.block_color), &tris);
     }
     // The area being looked at, in the hatch's units.
     let view = b.opts.view.and_then(|v| {
@@ -439,11 +440,6 @@ fn lines_of(d: &Drawing, h: &Hatch) -> Vec<PatternLine> {
     }
 }
 
-/// The hatch's pattern scale (1 when unusable).
-fn scale_of(h: &Hatch) -> f64 {
-    if h.scale.is_finite() && h.scale > 1e-9 { h.scale } else { 1.0 }
-}
-
 /// True when, at `px` hatch units per pixel, the pattern covers its area on screen, so drawing
 /// it line by line would fill (nearly) every pixel anyway. Each line, dash or dot is drawn at
 /// least a pixel wide, so that is the case when
@@ -457,7 +453,7 @@ pub fn reads_solid(d: &Drawing, h: &Hatch, px: f64) -> bool {
     if !(px.is_finite() && px > 0.0) {
         return false;
     }
-    let scale = scale_of(h);
+    let scale = effective_hatch_pattern_scale(h.scale);
     let mut coverage = 0.0;
     for f in lines_of(d, h) {
         let spacing = (f.delta.1 * scale).abs();
@@ -519,7 +515,7 @@ fn pattern_lines_within(
     work_limit: u64,
 ) -> Vec<Vec<Vec2>> {
     let lines = lines_of(d, h);
-    let scale = scale_of(h);
+    let scale = effective_hatch_pattern_scale(h.scale);
     let px = if px.is_finite() && px > 0.0 { px } else { 0.0 };
     let mut out = Vec::new();
     // Shared work budget across all families and spans, counting dash-processing steps even when
@@ -557,15 +553,29 @@ const MAX_SWATCH_WORK: u64 = 2_000_000;
 
 /// A preview of a pattern for a pattern picker: the runs of its line families `lines` inside the
 /// `side` × `side` square with a corner at the origin, at a scale that shows a few repeats of the
-/// pattern (each family's line spacing or dash repeat, whichever is longer). Empty for a pattern
+/// pattern. For sparse, staggered tile edges the area per mark sets the preview scale. Empty for a pattern
 /// with no lines (SOLID).
 pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
-    let repeat =
-        lines.iter().map(|l| l.delta.1.abs().max(l.dashes.iter().map(|d| d.abs()).sum::<f64>())).filter(|r| r.is_finite()).fold(0.0, f64::max);
+    let estimate = |sparse: bool| {
+        lines
+            .iter()
+            .map(|l| {
+                let spacing = l.delta.1.abs();
+                let period = l.dashes.iter().map(|d| d.abs()).sum::<f64>();
+                if sparse && l.delta.0 != 0. && matches!(l.dashes.as_slice(), [ink, gap] if *ink > 0. && -*gap > 32. * spacing) {
+                    (period * spacing).sqrt()
+                } else {
+                    spacing.max(period)
+                }
+            })
+            .filter(|r| r.is_finite())
+            .fold(0.0, f64::max)
+    };
+    let repeat = estimate(true);
     if !side.is_finite() || side <= 0.0 || repeat < 1e-9 {
         return Vec::new();
     }
-    let h = Hatch {
+    let mut h = Hatch {
         pattern: String::new(),
         solid: false,
         loops: Vec::new(),
@@ -578,11 +588,21 @@ pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
         origin: Vec2::ZERO,
         background: None,
         pattern_lines: lines.to_vec(),
+        pixel_size: None,
     };
     let square = vec![Vec2::new(0.0, 0.0), Vec2::new(side, 0.0), Vec2::new(side, side), Vec2::new(0.0, side)];
     // The generator stops at the swatch's own limits, so a compact pattern is never made in full
     // (about a million runs) to keep a few thousand.
-    let mut runs = pattern_lines_within(&Drawing::default(), &h, &[square], 0.0, None, None, MAX_SWATCH_RUNS, MAX_SWATCH_WORK);
+    let loops = [square];
+    let render = |h: &Hatch| pattern_lines_within(&Drawing::default(), h, &loops, 0.0, None, None, MAX_SWATCH_RUNS, MAX_SWATCH_WORK);
+    let mut runs = render(&h);
+    if runs.is_empty() {
+        let full = estimate(false);
+        if full > repeat {
+            h.scale = side / (SWATCH_REPEATS * full);
+            runs = render(&h);
+        }
+    }
     runs.truncate(MAX_SWATCH_RUNS);
     runs.shrink_to_fit();
     runs
@@ -648,14 +668,18 @@ impl Family<'_> {
         let k0 = (lo.y / self.spacing).floor() as i64;
         let k1 = (hi.y / self.spacing).ceil() as i64;
         let max_lines = if view.is_some() { MAX_VIEW_FAMILY_LINES } else { MAX_FAMILY_LINES };
-        if k1.saturating_sub(k0) > max_lines {
-            return;
-        }
+        let many_rows = k1.saturating_sub(k0) > max_lines;
         let pat_len: f64 = self.dashes.iter().map(|d| d.abs()).sum();
         // Level of detail: a whole repeat under two pixels reads as a continuous line (when the
         // family draws anything at all).
         let draws = self.dashes.iter().any(|d| *d >= 0.0);
         let solid_line = self.dashes.is_empty() || pat_len < 1e-12 || (px > 0.0 && pat_len < 2.0 * px && draws);
+        // Captured tile edges can have many tightly spaced rows, each with a long empty gap.
+        // Reject empty rows by dash phase before walking or sorting any boundary edges.
+        let sparse = matches!(self.dashes, [ink, gap] if *ink >= 0. && -*gap > hi.x - lo.x) && !solid_line;
+        if many_rows && (!sparse || k1.abs_diff(k0) >= *work) {
+            return;
+        }
         // Each scanline visits every boundary edge and sorts the intersections. Charge both the
         // traversal and an n*ceil(log2(n)) upper bound for sorting, scaled to one unit per eight
         // operations, whether or not any dash is made.
@@ -666,10 +690,20 @@ impl Family<'_> {
             if out.len() >= self.max_runs || crossings_charge > *work || is_set(cancel) {
                 return;
             }
+            let offset = shift_per_line * k as f64;
+            if many_rows {
+                *work -= 1;
+                let phase = (lo.x - offset).rem_euclid(pat_len);
+                if phase > self.dashes[0] && pat_len - phase > hi.x - lo.x {
+                    continue;
+                }
+                if crossings_charge > *work {
+                    return;
+                }
+            }
             *work -= crossings_charge;
             let y = k as f64 * self.spacing;
             let xs = crossings(&local, y);
-            let offset = shift_per_line * k as f64;
             for span in xs.chunks(2) {
                 let [x0, x1] = span else { continue };
                 let (x0, x1) = match span_cut {
@@ -768,10 +802,11 @@ mod tests {
             gradient: None,
             background: None,
             pattern_lines: vec![],
+            pixel_size: None,
         };
         let loops = fill_loops(&hatch, 1e-4);
         assert_eq!(loops.len(), 1, "fill_loops must deduplicate duplicate loops");
-        let tris = fill::triangulate_evenodd(&loops);
+        let tris = crate::fill::triangulate_evenodd(&loops);
         let area: f64 = tris.chunks(3).map(|t| ((t[1] - t[0]).cross(t[2] - t[0]) / 2.0).abs()).sum();
         assert!((area - 100.0).abs() < 1e-6, "triangulated area must be 100.0, not zero");
     }
@@ -809,6 +844,7 @@ mod role_dedup_tests {
             gradient: None,
             background: None,
             pattern_lines: vec![],
+            pixel_size: None,
         };
         let inner = |o: bool| square(40.0, 60.0, o);
         for order in [vec![true, false, true], vec![true, true, false], vec![false, true, true]] {

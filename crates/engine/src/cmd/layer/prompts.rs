@@ -122,7 +122,7 @@ pub struct LayerM {
 }
 
 fn current_layer(s: &Session) -> String {
-    s.doc().map(|d| d.header.str("CLAYER", "0")).unwrap_or_else(|_| "0".into())
+    s.try_doc().map(|d| d.header.str("CLAYER", "0")).unwrap_or_else(|| "0".into())
 }
 
 /// Run a layer command's body directly: the running command records the single undo step.
@@ -203,7 +203,7 @@ impl LayerM {
 
     fn list(&mut self, s: &mut Session, pat: &str) {
         let names = matching(s, if pat.trim().is_empty() { "*" } else { pat });
-        let Ok(d) = s.doc() else { return };
+        let Some(d) = s.try_doc() else { return };
         let cur = d.header.str("CLAYER", "0");
         let mut lines = vec![format!("{:<24} {:<26} {:<10} {:<14} {}", "Layer name", "State", "Color", "Linetype", "Lineweight")];
         for l in names.iter().filter_map(|n| d.layer(n)) {
