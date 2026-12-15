@@ -610,9 +610,10 @@ fn dimtmove_2_text_clearance_matches_autocad() {
 
 #[test]
 fn dimtmove_2_text_distance_follows_dimexe_dimgap_and_dimtsz() {
-    // #2513: the 0.10 dimension of #1998 in the #2004 1:50 style with ticks. AutoCAD 2026 puts
-    // the moved text DIMEXE + 1.5 DIMGAP + half the text box (plus the whole box when the text's
-    // top faces the dimension line) from the line, and at least 2 DIMTSZ; DIMASZ does not count.
+    // #2513: the 0.10 dimension of #1998 in the #2004 1:50 style with ticks. The distances are the
+    // ones the issue's reporter observed on dimensions AutoCAD 2026 drew, not from a published
+    // source: DIMEXE + 1.5 DIMGAP + half the text box (plus the whole box when the text's top faces
+    // the dimension line) from the line, and at least 2 DIMTSZ; DIMASZ does not count.
     let style = |f: &dyn Fn(&mut DimStyle)| {
         st_with(|s| {
             s.scale = 50.0;
@@ -639,7 +640,11 @@ fn dimtmove_2_text_distance_follows_dimexe_dimgap_and_dimtsz() {
         assert!((above.text_pos.x - 0.05).abs() < 1e-9, "over the middle of the line");
         (right.text_pos.x - 0.30, -0.30 - left.text_pos.x, above.text_pos.y - 0.30)
     };
-    let close = |got: f64, autocad: f64, case: &str| assert!((got - autocad).abs() < 0.005, "{case}: {got}, AutoCAD {autocad}");
+    // Six places as reported. CADCraft takes the one-line text box as 1.2 text heights where the
+    // reported one is 25/21, so the cases with the box in them differ by up to 0.0018; the cases
+    // DIMTSZ decides are exact.
+    let close = |got: f64, observed: f64, case: &str| assert!((got - observed).abs() < 0.002, "{case}: {got}, observed {observed}");
+    let exact = |got: f64, observed: f64, case: &str| assert!((got - observed).abs() < 1e-9, "{case}: {got}, observed {observed}");
 
     let (facing, away, above) = distances(&style(&|_| {}));
     close(facing, 0.358214, "top facing the line");
@@ -657,10 +662,10 @@ fn dimtmove_2_text_distance_follows_dimexe_dimgap_and_dimtsz() {
 
     let (facing2, away2, _) = distances(&style(&|s| s.tick_size = 0.003));
     close(facing2, 0.358214, "DIMTSZ 0.003, top facing the line");
-    close(away2, 0.300000, "DIMTSZ 0.003, top facing away");
+    exact(away2, 0.300000, "DIMTSZ 0.003, top facing away");
     let (facing2, away2, _) = distances(&style(&|s| s.tick_size = 0.006));
-    close(facing2, 0.600000, "DIMTSZ 0.006, top facing the line");
-    close(away2, 0.600000, "DIMTSZ 0.006, top facing away");
+    exact(facing2, 0.600000, "DIMTSZ 0.006, top facing the line");
+    exact(away2, 0.600000, "DIMTSZ 0.006, top facing away");
 }
 
 #[test]

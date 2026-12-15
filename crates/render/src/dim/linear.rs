@@ -213,9 +213,16 @@ fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) -> b
 /// How far DIMTMOVE 2 puts the text's centre from the dimension line (#2513): DIMEXE, one and a
 /// half DIMGAP and half the text box across the line, plus the box height again when the text's
 /// top faces the line; at least twice DIMTSZ. DIMASZ does not count.
+///
+/// Observed by the reporter of #2513 on dimensions AutoCAD 2026 drew; not from a published source.
+/// Measured only for linear dimensions with DIMTAD 1, DIMSCALE 50, one or two lines of text along
+/// the dimension line and DIMTSZ up to 0.006. Not measured, so not known to follow this: other
+/// DIMTAD values, DIMTIH and DIMTOH on, `\X` text turned away from the line, three or more lines of
+/// text and fonts other than simplex and Arial.
 fn moved_text_distance(config: &DimConfig<'_>, state: &LinearDimState) -> f64 {
     // The box is at least one line with room below the baseline: about 1.2 text heights
-    // (25/21 with SHX fonts, a little more with TrueType; the same allowance as DIMTAD 1, #2004).
+    // (observed, not published: 25/21 with SHX fonts, a little more with TrueType; the same
+    // allowance as DIMTAD 1, #2004).
     let box_height = state.text_height.max(1.2 * config.text_height);
     let top = state.text_axis.perp();
     let half_across = (state.text_width * state.text_axis.dot(state.side_out).abs() + box_height * top.dot(state.side_out).abs()) / 2.0;
