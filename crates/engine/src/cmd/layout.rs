@@ -988,13 +988,13 @@ fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
 const MAX_PLOT_SHEETS: usize = 256;
 
 /// The sheets of a multi-sheet plot, as canonical names: the `layouts` list (`"Model"` or layout
-/// names, any case) or `"all"` (Model if it has objects, then every layout in tab order).
-fn plot_sheets(cmd: &str, d: &cadcraft_doc::Drawing, v: &Value) -> Result<Vec<String>> {
+/// names, any case) or `"all"` (Model if it has objects and `include_model_in_all`, then every layout in tab order).
+fn plot_sheets(cmd: &str, d: &cadcraft_doc::Drawing, v: &Value, include_model_in_all: bool) -> Result<Vec<String>> {
     let names: Vec<String> = match v {
         Value::String(a) if a.eq_ignore_ascii_case("all") => {
             let mut layouts: Vec<_> = d.layouts.iter().collect();
             layouts.sort_by_key(|l| l.tab_order);
-            let model = (!d.model.is_empty()).then(|| "Model".to_string());
+            let model = (include_model_in_all && !d.model.is_empty()).then(|| "Model".to_string());
             model.into_iter().chain(layouts.iter().map(|l| l.name.clone())).collect()
         }
         Value::Array(a) => a
@@ -1022,8 +1022,13 @@ fn plot_sheets(cmd: &str, d: &cadcraft_doc::Drawing, v: &Value) -> Result<Vec<St
 /// are off on hidden PDF layers), `links?: [{handle, url}]` (hyperlinks) and `title?`.
 fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let hook = io().and_then(|h| h.plot).ok_or_else(|| bad(cmd, "plotting is not available in this build"))?;
+    let asked_layout_area =
+        str_param(p, "plotArea").and_then(cadcraft_render::paper::PlotArea::parse) == Some(cadcraft_render::paper::PlotArea::Layout);
     // Checked here for a clear error; the plotter resolves the names the same way.
-    let sheets = p.get("layouts").map(|v| plot_sheets(cmd, s.doc()?, v)).transpose()?;
+    let sheets = p.get("layouts").map(|v| plot_sheets(cmd, s.doc()?, v, !asked_layout_area)).transpose()?;
+    if asked_layout_area && sheets.as_deref().is_some_and(|names| names.iter().any(|n| n.eq_ignore_ascii_case("model"))) {
+        return Err(bad(cmd, "a model-space plot has no layout sheet; use extents, display, limits or window"));
+    }
 
     // `layout` and `layouts` must name the same sheet(s), or the reply would name one sheet and the render another.
     if let (Some(n), Some(names)) = (str_param(p, "layout"), sheets.as_deref())
@@ -1221,7 +1226,7 @@ fn plot_area(s: &Session, p: &Value, cmd: &str, space: &Space, live_display: boo
         // An explicit rectangle is a window plot when the caller names no area.
         None if window.is_some() => PlotArea::Window,
         None if model => PlotArea::Extents,
-        None => PlotArea::parse(&page.plot_area).unwrap_or(PlotArea::Layout),
+        None => PlotArea::for_layout(&page.plot_area),
     };
     // Why: a sheet list is resolved per sheet by the renderer, so the tab that happens to be
     // showing must not decide its area (a Model tab has no layout sheet). Limits stays

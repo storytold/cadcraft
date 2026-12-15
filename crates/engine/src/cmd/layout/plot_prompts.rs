@@ -463,7 +463,7 @@ impl PlotM {
         match self.page(s).map(|p| p.plot_area.to_ascii_lowercase()).as_deref() {
             Some("window") => "Window",
             Some("extents") => "Extents",
-            Some("display" | "view") => "Display",
+            Some("display") => "Display",
             _ => "Layout",
         }
     }
@@ -474,8 +474,8 @@ impl PlotM {
     }
 
     /// The area the area prompt shows as its default: -PLOT shows what the plot covers;
-    /// -PAGESETUP what the page setup stores (a legacy "view" is Display, and a layout has no
-    /// Limits, so that falls back to its sheet).
+    /// -PAGESETUP what the page setup stores (a layout has no Limits or named View here, so those
+    /// fall back to its sheet).
     fn shown_area(&self, s: &Session) -> &'static str {
         if !self.on_layout(s) {
             return "Display";
@@ -489,7 +489,7 @@ impl PlotM {
             Form::PageSetup => match self.stored_area(s).as_str() {
                 "window" => "Window",
                 "extents" => "Extents",
-                "display" | "view" => "Display",
+                "display" => "Display",
                 _ => "Layout",
             },
         }

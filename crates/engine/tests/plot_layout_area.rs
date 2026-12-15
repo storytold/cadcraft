@@ -196,3 +196,36 @@ fn a_single_sheet_layouts_plot_resolves_the_display_view() {
     let direct = plot_bytes(&mut s, &dir, "direct", json!({"layout": "Sheet", "plotArea": "display"}));
     assert_eq!(listed, direct, "the same sheet and live view");
 }
+
+#[test]
+fn exportpdf_all_with_layout_area_skips_non_empty_model_and_explicit_model_is_refused() {
+    let mut s = session();
+    let dir = TempDir::new("exportpdf-all-layout-area");
+    let expected_pages = s.doc().unwrap().layouts.len() as u64;
+    let first_tab = {
+        let mut ls: Vec<_> = s.doc().unwrap().layouts.iter().collect();
+        ls.sort_by_key(|l| l.tab_order);
+        ls[0].name.clone()
+    };
+
+    let out = dir.join("all-layouts.pdf");
+    let r = s.execute("exportpdf", &json!({"path": out.to_string_lossy(), "layouts": "all", "plotArea": "layout"})).unwrap();
+    assert_eq!(r["pages"].as_u64(), Some(expected_pages), "{r}");
+    assert_eq!(r["layout"].as_str(), Some(first_tab.as_str()), "{r}");
+    assert!(std::fs::read(&out).unwrap().starts_with(b"%PDF"));
+    let _ = std::fs::remove_file(&out);
+
+    let err = s.execute("exportpdf", &json!({"layouts": ["Model", "Sheet"], "plotArea": "layout"})).unwrap_err().to_string();
+    assert!(err.contains("model-space") || err.contains("layout sheet"), "{err}");
+}
+
+#[test]
+fn stored_view_area_on_layout_plots_sheet_without_overwriting_to_display() {
+    let mut s = session();
+    let dir = TempDir::new("plot-layout-stored-view");
+    s.doc_mut().unwrap().layouts.by_name_mut("Sheet").unwrap().page.plot_area = "view".into();
+    let by_view = plot_bytes(&mut s, &dir, "stored-view", json!({"layout": "Sheet"}));
+    let by_layout = plot_bytes(&mut s, &dir, "explicit-layout", json!({"layout": "Sheet", "plotArea": "layout"}));
+    assert_eq!(by_view, by_layout);
+    assert_eq!(s.doc().unwrap().layout("Sheet").unwrap().page.plot_area, "view");
+}

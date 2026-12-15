@@ -468,15 +468,24 @@ pub enum PlotArea {
 }
 
 impl PlotArea {
-    /// Parse a `plotArea` value (case-insensitive). `"view"` is the DXF name for a display view.
+    /// Parse a `plotArea` value (case-insensitive).
     pub fn parse(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "layout" => Some(Self::Layout),
             "extents" => Some(Self::Extents),
             "window" => Some(Self::Window),
-            "display" | "view" => Some(Self::Display),
+            "display" => Some(Self::Display),
             "limits" => Some(Self::Limits),
             _ => None,
+        }
+    }
+
+    /// The plot area a layout's stored `plot_area` resolves to: unsupported stored values
+    /// (such as `"limits"` or DXF named `"view"`, group 74 = 3) fall back to the whole sheet.
+    pub fn for_layout(s: &str) -> Self {
+        match Self::parse(s) {
+            Some(Self::Limits) | None => Self::Layout,
+            Some(a) => a,
         }
     }
 
@@ -559,9 +568,9 @@ pub fn resolve_plot_frame(
         // --window, write_framed), as it was before areas were resolved here.
         None if window.is_some() => PlotArea::Window,
         None if model => PlotArea::Extents,
-        // Why: a legacy or cloned paper setup may store "limits"; it plots the whole sheet as
-        // it always did, while an explicit limits request on paper space is still refused below.
-        None => PlotArea::parse(&page.plot_area).map(|a| if a == PlotArea::Limits { PlotArea::Layout } else { a }).unwrap_or(PlotArea::Layout),
+        // Why: a legacy or cloned paper setup may store "limits" or DXF named "view" (group 74 = 3);
+        // it plots the whole sheet, while an explicit limits request on paper space is still refused below.
+        None => PlotArea::for_layout(&page.plot_area),
     };
     let framed = matches!(area, PlotArea::Extents | PlotArea::Window | PlotArea::Display);
     // Why: model space has no stored page setup; its placement is the caller's (fit on, centred),
@@ -712,5 +721,23 @@ mod plot_frame_tests {
         let frame = resolve_plot_frame(&d, &Space::Model, &model_page(&d), Some(PlotArea::Limits), None, None).unwrap();
         assert_eq!(frame.window.unwrap().min, Vec2::new(-1.0, -2.0));
         assert!(resolve_plot_frame(&d, &paper(&d), &d.layouts[0].page, Some(PlotArea::Limits), None, None).is_err());
+    }
+
+    #[test]
+    fn stored_view_is_distinct_from_display_and_falls_back_to_layout_sheet() {
+        assert_eq!(PlotArea::parse("view"), None);
+        assert_eq!(PlotArea::parse("display"), Some(PlotArea::Display));
+
+        let d = Drawing::new_metric();
+        let mut page = d.layouts[0].page.clone();
+        let live_view = Bounds2::new(Vec2::new(10.0, 20.0), Vec2::new(30.0, 60.0));
+
+        page.plot_area = "view".into();
+        let frame = resolve_plot_frame(&d, &paper(&d), &page, None, None, Some(live_view)).unwrap();
+        assert_eq!((frame.area, frame.window), (PlotArea::Layout, None));
+
+        page.plot_area = "display".into();
+        let frame = resolve_plot_frame(&d, &paper(&d), &page, None, None, Some(live_view)).unwrap();
+        assert_eq!((frame.area, frame.window), (PlotArea::Display, Some(live_view)));
     }
 }

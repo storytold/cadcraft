@@ -603,6 +603,7 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                 if page.plot_area == "window" {
                     let mut win = page.plot_window;
                     let mut changed = false;
+                    let layout_name = name.as_str();
                     for i in [0, 2] {
                         let (corner_label, axis_names) = if i == 0 {
                             (crate::tl!("First corner"), [crate::tl!("First corner X"), crate::tl!("First corner Y")])
@@ -611,10 +612,10 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                         };
                         ui.label(corner_label);
                         ui.horizontal(|ui| {
-                            for (j, name) in axis_names.into_iter().enumerate() {
-                                let axis_label = ui.label(name);
+                            for (j, axis_label_text) in axis_names.into_iter().enumerate() {
+                                let axis_label = ui.label(axis_label_text);
                                 let k = i + j;
-                                if let Some(v) = num_field(ui, ("pagesetup_window", name, k), win[k], Some(axis_label.id)) {
+                                if let Some(v) = num_field(ui, ("pagesetup_window", layout_name, k), win[k], Some(axis_label.id)) {
                                     win[k] = v;
                                     changed = true;
                                 }
@@ -627,7 +628,7 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                     }
                     if cadcraft_render::paper::window_from_array(page.plot_window).is_err() {
                         ui.label("");
-                        ui.colored_label(t.warn, "The window needs a width and a height greater than 1e-9.");
+                        ui.colored_label(t.warn, crate::tl!("The window needs a width and a height greater than 1e-9."));
                         ui.end_row();
                     }
                 }
@@ -705,14 +706,9 @@ impl PageRows {
             return self.areas.to_vec();
         }
         let mut areas = vec!["layout"];
-        // The stored spelling, as the area row names it ("view" is Display; anything else is not
-        // a layout area and is shown as the sheet it falls back to).
-        let stored = match page.plot_area.to_ascii_lowercase().as_str() {
-            "extents" => "extents",
-            "display" | "view" => "display",
-            "window" => "window",
-            _ => "layout",
-        };
+        // Unsupported stored values (such as "limits" or DXF named "view", group 74 = 3)
+        // fall back to the sheet ("layout").
+        let stored = cadcraft_render::paper::PlotArea::for_layout(&page.plot_area).as_str();
         if stored != "layout" {
             areas.push(stored);
         }
@@ -775,6 +771,7 @@ fn area_label(a: &str) -> &str {
         "extents" => "Extents",
         "display" => "Display",
         "limits" => "Limits",
+        "view" => "View",
         "window" => "Window",
         other => other,
     }
@@ -883,17 +880,17 @@ fn page_rows(
             })
             .response
             .on_hover_text(if rows.svg {
-                "CADCraft SVG plots a layout's whole sheet; choose Window, Extents or Display with PDF or PNG"
+                crate::tl!("CADCraft SVG plots a layout's whole sheet; choose Window, Extents or Display with PDF or PNG")
             } else {
-                "Which part of the sheet this plot covers"
+                crate::tl!("Which part of the sheet this plot covers")
             });
     });
     ui.end_row();
-    if rows.svg && page.plot_area != "layout" {
+    if rows.svg && cadcraft_render::paper::PlotArea::for_layout(&page.plot_area) != cadcraft_render::paper::PlotArea::Layout {
         ui.label("");
         ui.colored_label(
             Tokens::get().warn,
-            "CADCraft SVG plots a layout's whole sheet: the chosen area is not exported. Plot with PDF or PNG, or choose Layout.",
+            crate::tl!("CADCraft SVG plots a layout's whole sheet: the chosen area is not exported. Plot with PDF or PNG, or choose Layout."),
         );
         ui.end_row();
     }
@@ -1082,11 +1079,9 @@ struct PlotState {
 fn plot_page(d: &cadcraft_doc::Drawing, target: &str) -> cadcraft_doc::PageSetup {
     if let Some(l) = d.layouts.iter().find(|l| l.name == target) {
         let mut page = l.page.clone();
-        // A file may save "view"; the dialog and the plotter call it "display". A layout has no
-        // limits plot area, so such a stored value falls back to its sheet.
-        if !LAYOUT_AREAS.contains(&page.plot_area.as_str()) {
-            page.plot_area = if page.plot_area.eq_ignore_ascii_case("view") { "display".into() } else { "layout".into() };
-        }
+        // Unsupported stored layout areas (such as "limits" or a DXF named "view", group 74 = 3)
+        // fall back to plotting the whole sheet rather than rewriting them into "display".
+        page.plot_area = cadcraft_render::paper::PlotArea::for_layout(&page.plot_area).as_str().into();
         return page;
     }
     // Model remembers only its plot style table.
@@ -1257,8 +1252,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                         };
                         ui.label(corner_label);
                         ui.horizontal(|ui| {
-                            for (j, name) in axis_names.into_iter().enumerate() {
-                                let axis_label = ui.label(name);
+                            for (j, axis_label_text) in axis_names.into_iter().enumerate() {
+                                let axis_label = ui.label(axis_label_text);
                                 let k = i + j;
                                 if let Some(slot) = st.window.get_mut(k)
                                     && let Some(v) = num_field(ui, ("plot_window", st.target.as_str(), k), *slot, Some(axis_label.id))
@@ -1279,9 +1274,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         let svg_area_ok = model || !page_is_svg(&st.page, &choices) || st.page.plot_area == "layout";
         let window_ok = svg_area_ok && (st.page.plot_area != "window" || cadcraft_render::paper::window_from_array(st.window).is_ok());
         let disabled_why = if !svg_area_ok {
-            "CADCraft SVG plots a layout's whole sheet: choose Layout, or plot with PDF or PNG."
+            crate::tl!("CADCraft SVG plots a layout's whole sheet: choose Layout, or plot with PDF or PNG.")
         } else {
-            "The window needs a width and a height greater than 1e-9."
+            crate::tl!("The window needs a width and a height greater than 1e-9.")
         };
         if !window_ok {
             ui.colored_label(t.warn, disabled_why);
@@ -1638,10 +1633,55 @@ mod plot_dialog_tests {
         // The stored area stays listed so it can be changed back, but nothing else is offered.
         assert_eq!(rows(true).area_choices(&page), vec!["layout", "window"]);
         page.plot_area = "view".into();
-        assert_eq!(rows(true).area_choices(&page), vec!["layout", "display"], "the DXF view name is Display");
+        assert_eq!(rows(true).area_choices(&page), vec!["layout"], "DXF named view falls back to the sheet");
+        page.plot_area = "display".into();
+        assert_eq!(rows(true).area_choices(&page), vec!["layout", "display"]);
         page.plot_area = "layout".into();
         assert_eq!(rows(true).area_choices(&page), vec!["layout"]);
         assert_eq!(rows(false).area_choices(&page), LAYOUT_AREAS.to_vec());
+    }
+
+    #[test]
+    fn plot_page_keeps_view_separate_from_display() {
+        let mut d = cadcraft_doc::Drawing::new_metric();
+        d.layouts.by_name_mut("Layout1").unwrap().page.plot_area = "view".into();
+        assert_eq!(plot_page(&d, "Layout1").plot_area, "layout");
+        d.layouts.by_name_mut("Layout1").unwrap().page.plot_area = "display".into();
+        assert_eq!(plot_page(&d, "Layout1").plot_area, "display");
+    }
+
+    #[test]
+    fn pagesetup_window_corner_ids_are_distinct_per_layout() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.run("pagesetup", json!({ "layout": "Layout1", "plotArea": "window", "window": [[10.0, 20.0], [110.0, 70.0]] })).unwrap();
+        app.run("pagesetup", json!({ "layout": "Layout2", "plotArea": "window", "window": [[50.0, 60.0], [250.0, 160.0]] })).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut open = true;
+        set_temp(&ctx, "pagesetup_sel", "Layout1".to_string());
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = page_setup(&mut app, ui.ctx(), &mut open);
+        });
+        out.textures_delta.clear();
+
+        // Simulate an uncommitted edit buffer on Layout1's first corner X widget.
+        let layout1_id = egui::Id::unique(("pagesetup_window", "Layout1", 0usize));
+        ctx.data_mut(|d| d.insert_temp(layout1_id.with("draft"), "999".to_string()));
+        if let Some(mut state) = egui::TextEdit::load_state(&ctx, layout1_id) {
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(0))));
+            state.store(&ctx, layout1_id);
+        }
+
+        set_temp(&ctx, "pagesetup_sel", "Layout2".to_string());
+        let mut out2 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let _ = page_setup(&mut app, ui.ctx(), &mut open);
+        });
+        out2.textures_delta.clear();
+
+        let layout2_id = egui::Id::unique(("pagesetup_window", "Layout2", 0usize));
+        assert_ne!(layout1_id, layout2_id);
+        let l2_draft = ctx.data(|d| d.get_temp::<String>(layout2_id.with("draft")));
+        assert_ne!(l2_draft.as_deref(), Some("999"));
     }
 
     #[test]

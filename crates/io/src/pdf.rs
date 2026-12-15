@@ -266,7 +266,7 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
         Some(Value::String(a)) if a.eq_ignore_ascii_case("all") => {
             let mut layouts: Vec<_> = d.layouts.iter().collect();
             layouts.sort_by_key(|l| l.tab_order);
-            let model = (!d.model.is_empty()).then_some(Space::Model);
+            let model = (!d.model.is_empty() && o.plot_area != Some(paper::PlotArea::Layout)).then_some(Space::Model);
             let spaces: Vec<Space> = model.into_iter().chain(layouts.iter().map(|l| Space::Paper(l.name.clone()))).collect();
             pdf_items_noted(d, &sheet_items(&spaces, &o), &o)
         }
