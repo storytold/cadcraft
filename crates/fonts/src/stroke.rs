@@ -181,28 +181,28 @@ pub(crate) fn glyph(c: char) -> Option<(f64, &'static str)> {
         '\u{00FE}' => (4.2, "1g1a 1f1g2g3g3f3e3d3c2c1c1d 3j3c"),
         '\u{00C0}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2k1j2j")),
         '\u{00C1}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2k1k1j2j")),
-        '\u{00C2}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2l2m2l 1l2l 2l2j")),
+        '\u{00C2}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2l2k 1k2l2k 2l2j")),
         '\u{00C3}' => (3.6, concat!("2i0c 2i3c 1e3e", " 1j1k2k2j3j3k 1j1k2k2j3j3k")),
         '\u{00C4}' => (3.6, concat!("2i0c 2i3c 1e3e", " 1k1j 2k2j")),
         '\u{00C5}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2l1l1k1j2j2k2l")),
         '\u{00C7}' => (4.2, concat!("4h3h3i2i1i1h1g1e1d1c2c3c3d4d", " 2c2d")),
         '\u{00C8}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 3k2k1j2j3j2j")),
         '\u{00C9}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2k3k2k2j3j")),
-        '\u{00CA}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2l2m2l 2l3l 2l2j")),
+        '\u{00CA}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2l2k 2k2l3k 2l2j")),
         '\u{00CB}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2k2j 3k3j")),
         '\u{00CC}' => (1.6, concat!("1i1c", " 1k0j1j")),
         '\u{00CD}' => (1.6, concat!("1i1c", " 1k0k0j1j")),
-        '\u{00CE}' => (1.6, concat!("1i1c", " 1l1m1l 0l1l 1l1j")),
+        '\u{00CE}' => (1.6, concat!("1i1c", " 1l1k 0k1l1k 1l1j")),
         '\u{00CF}' => (1.6, concat!("1i1c", " 0k0j 1k1j")),
         '\u{00D1}' => (4.4, concat!("1i1c 1i4c 4i4c", " 1j1k2k2j3j3k 1j1k2k2j3j3k")),
         '\u{00D2}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 3k2k2j3j2j")),
         '\u{00D3}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2k3k2k2j3j")),
-        '\u{00D4}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2l2m2l 2l3l 2l2j")),
+        '\u{00D4}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2l2k 2k2l3k 2l2j")),
         '\u{00D5}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 1j1k2k2j3j3k 1j1k2k2j3j3k")),
         '\u{00D6}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2k2j 3k3j")),
         '\u{00D9}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 3k2k2j3j2j")),
         '\u{00DA}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2k3k2k2j3j")),
-        '\u{00DB}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2l2m2l 2l3l 2l2j")),
+        '\u{00DB}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2l2k 2k2l3k 2l2j")),
         '\u{00DC}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2k2j 3k3j")),
         '\u{00DD}' => (3.6, concat!("0i2f2c 3i2f", " 2k1k1j2j")),
         '\u{00E0}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 2i1h2h")),
@@ -218,7 +218,7 @@ pub(crate) fn glyph(c: char) -> Option<(f64, &'static str)> {
         '\u{00EB}' => (3.6, concat!("1e3e3f3g2g1g1f1e1d1c2c3c3d", " 1i1h 2i2h")),
         '\u{00EC}' => (1.6, concat!("1i1h 1g1c", " 1k0k0j1j1k")),
         '\u{00ED}' => (1.6, concat!("1i1h 1g1c", " 1k0k1j")),
-        '\u{00EE}' => (1.6, concat!("1i1h 1g1c", " 1l1m1l 0l1m1l 1m1j")),
+        '\u{00EE}' => (1.6, concat!("1i1h 1g1c", " 1l1k 0k1l1k 1l1j")),
         '\u{00EF}' => (1.6, concat!("1i1h 1g1c", " 0k0j 1k1j")),
         '\u{00F1}' => (3.8, concat!("1g1c 1f1g2g3g3f3c", " 1h1i2i2h3h3i 1h1i2i2h3h3i")),
         '\u{00F2}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 3i2i1h2h3h2h")),
@@ -292,7 +292,7 @@ mod tests {
         let (_, inverted) = glyph('¿').unwrap();
         // The Hershey '?' advance (3.6) is not an integer, so the rotation is
         // compared after the same half-up rounding the table itself uses.
-        let rotate = |(x, y)| ((width - x).round(), CAP - y);
+        let rotate = |(x, y): (f64, f64)| ((width - x).round(), CAP - y);
         let rotated: Vec<Vec<_>> = strokes(normal).into_iter().map(|path| path.into_iter().map(rotate).collect()).collect();
         assert_eq!(strokes(inverted), rotated);
     }
