@@ -25,6 +25,7 @@ pub(crate) mod inquiry;
 pub mod interface;
 mod layer;
 mod layout;
+pub(crate) use layout::parse_scale;
 mod lisp;
 mod merge;
 mod mleader_content;

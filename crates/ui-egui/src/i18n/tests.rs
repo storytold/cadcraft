@@ -101,8 +101,8 @@ fn translation_gaps() {
 }
 
 /// The labels the engine gives the Properties palette (`properties.describe`) for text, fit
-/// text, mtext and dimensions: group names, row labels and the labels of choices. Part of the
-/// report above.
+/// text, mtext, dimensions and layout viewports: group names, row labels and the labels of
+/// choices. Part of the report above.
 fn missing_property_labels(language: &str) -> Vec<String> {
     use cadcraft_engine::properties::{Kind, describe};
     let catalog = catalog(language).unwrap();
@@ -115,10 +115,14 @@ fn missing_property_labels(language: &str) -> Vec<String> {
     ] {
         s.execute(cmd, &p).unwrap();
     }
+    // A layout viewport is in its layout, not in model space.
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let viewport = s.execute("mview", &json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+    let viewport = viewport["viewports"][0].as_str().and_then(cadcraft_engine::doc::Handle::parse_hex);
     let d = s.doc().unwrap();
     let mut labels = BTreeSet::new();
-    for e in d.model.iter() {
-        for g in describe(d, &[e.handle], None).groups {
+    for handle in d.model.iter().map(|e| e.handle).chain(viewport) {
+        for g in describe(d, &[handle], None).groups {
             labels.insert(g.name.to_string());
             for r in g.rows {
                 labels.insert(r.label.to_string());

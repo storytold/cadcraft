@@ -667,7 +667,7 @@ fn run_mview_n(s: &mut Session, p: &Value, n: usize) -> Result<Value> {
 }
 
 /// A plot scale: a number (paper units per model unit) or `"a:b"` / `"a/b"`.
-fn parse_scale(v: &Value) -> Option<f64> {
+pub(crate) fn parse_scale(v: &Value) -> Option<f64> {
     let s = match v {
         Value::Number(n) => n.as_f64(),
         Value::String(t) => {
@@ -684,6 +684,12 @@ fn parse_scale(v: &Value) -> Option<f64> {
         _ => None,
     }?;
     (s.is_finite() && s > 0.0).then_some(s)
+}
+
+/// The view height that shows the model in `v` at `scale` paper units per model unit; `None`
+/// when the viewport's height gives no usable view at that scale.
+pub(crate) fn view_height_at(v: &Viewport, scale: f64) -> Option<f64> {
+    Some(v.height / scale).filter(|vh| vh.is_finite() && *vh > 0.0)
 }
 
 fn layer_list(p: &Value, key: &str) -> Vec<String> {
@@ -777,11 +783,8 @@ fn run_viewport_set(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(cmd, format!("viewport {} is locked", h.hex())));
         }
         let mut v = cur;
-        if let Some(sc) = scale {
-            let vh = v.height / sc;
-            if vh.is_finite() && vh > 0.0 {
-                v.view_height = vh;
-            }
+        if let Some(vh) = scale.and_then(|sc| view_height_at(&v, sc)) {
+            v.view_height = vh;
         }
         if let Some(vh) = view_height {
             v.view_height = vh;

@@ -6,12 +6,13 @@ use std::collections::{BTreeSet, HashMap};
 use cadcraft_color::Color;
 use cadcraft_doc::{
     AnnoScale, Arc, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText, Text,
-    Transparency, VAlign,
+    Transparency, VAlign, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::{parse_color, parse_transparency};
+use crate::cmd::layout::{parse_scale, view_height_at};
 use crate::cmd::{bad, point_value, str_param, targets};
 use crate::properties::{LINE_PITCH, is_dim_linetype, join_post, split_post};
 use crate::{Result, Session};
@@ -49,8 +50,10 @@ const SET_KEYS: &[&str] = &[
     "altPrefix",
     "altSuffix",
     "xdata",
-    // An insert's or hatch's scale; a dimension's overall scale is `dimScale` (or DIMSCALE).
+    // An insert's, hatch's or layout viewport's scale; a dimension's overall scale is `dimScale`
+    // (or DIMSCALE).
     "scale",
+    "locked",
 ];
 
 /// The dimension style variables of a call, checked once: canonical field names with their
@@ -366,6 +369,24 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    // A viewport scale goes to every selected viewport or to none: a locked one keeps its scale,
+    // as `viewport.set` has it, unless the call unlocks it, and one whose height gives no view
+    // at that scale can't take it.
+    if let Some(scale) = p.get("scale").and_then(parse_scale) {
+        let unlocks = p.get("locked").and_then(Value::as_bool) == Some(false);
+        for h in &hs {
+            let Some(EntityKind::Viewport(v)) = d.entity(*h).map(|e| &e.kind) else { continue };
+            if v.is_sheet() {
+                continue;
+            }
+            if v.locked && !unlocks {
+                return Err(bad("properties.set", format!("viewport {} is locked", h.hex())));
+            }
+            if view_height_at(v, scale).is_none() {
+                return Err(bad("properties.set", format!("viewport {} can't show the model at that scale", h.hex())));
+            }
+        }
+    }
     let hatch_lines = str_param(p, "pattern").and_then(|n| crate::cmd::hatch::drawing_lines(d, n.trim()));
     // A pattern must be one each hatch can take, as HATCHEDIT refuses others.
     if let Some(v) = str_param(p, "pattern").filter(|v| !v.trim().is_empty())
@@ -415,6 +436,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 EntityKind::Insert(i) => insert(i, &c, &mut used),
                 EntityKind::Dimension(dm) => dimension(dm, &c, h, &mut used),
                 EntityKind::Hatch(ha) => hatch(ha, &c, &mut used),
+                EntityKind::Viewport(v) => viewport(v, &c, &mut used),
                 _ => {}
             }
             if let Some(changes) = &xd {
@@ -428,6 +450,22 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "handles" | "handle") && !used.contains(k)).collect())
         .unwrap_or_default();
     Ok(left_out.result(hs.len(), &ignored))
+}
+
+/// A layout viewport's lock and scale (paper units per model unit, or a ratio such as "1:50").
+/// The sheet's own viewport has neither.
+fn viewport(v: &mut Viewport, c: &Call<'_>, used: &mut Used<'_>) {
+    if v.is_sheet() {
+        return;
+    }
+    if let Some(locked) = c.p.get("locked").and_then(Value::as_bool) {
+        v.locked = locked;
+        used.insert("locked");
+    }
+    if let Some(vh) = c.p.get("scale").and_then(parse_scale).and_then(|scale| view_height_at(v, scale)) {
+        v.view_height = vh;
+        used.insert("scale");
+    }
 }
 
 /// A multileader's text: its contents (#1081) and height.

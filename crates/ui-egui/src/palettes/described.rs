@@ -1,5 +1,5 @@
-//! The Properties palette rows the engine describes (`properties.describe`): text, mtext and
-//! dimensions, for one object or many of the same type, with *VARIES*, values in the drawing's
+//! The Properties palette rows the engine describes (`properties.describe`): text, mtext,
+//! dimensions and layout viewports, for one object or many of the same type, with *VARIES*, values in the drawing's
 //! units, and dimension variables the dimension overrides.
 
 use std::hash::{Hash, Hasher};
@@ -20,7 +20,10 @@ use crate::theme::Tokens;
 pub(super) fn described(ui: &egui::Ui, app: &CadApp, sel: &[Handle]) -> Option<Arc<Description>> {
     let st = app.session.state().ok()?;
     let mut hasher = std::hash::DefaultHasher::new();
-    (st.uid, st.revision, sel).hash(&mut hasher);
+    // Zooming inside an unlocked viewport changes its scale without a new revision, but not
+    // without a new token for the layout's objects.
+    let objects = st.doc.space(&st.space).map(cadcraft_engine::doc::EntityStore::content_token);
+    (st.uid, st.revision, sel, objects).hash(&mut hasher);
     let key = hasher.finish();
     let id = egui::Id::unique("properties-describe");
     if let Some((k, d)) = ui.data(|m| m.get_temp::<(u64, Arc<Description>)>(id))
@@ -137,6 +140,15 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
         let id = ui.scope_id().with(("described", key, ids));
         match row.kind {
             Kind::Text | Kind::Contents => picked = edit_field(ui, id, shown).map(Value::String),
+            // A scale is typed as a ratio (`1:50`) or a number; text that is neither is reported.
+            Kind::Scale => {
+                if let Some(typed) = edit_field(ui, id, shown) {
+                    match cadcraft_engine::properties::parse_scale(&typed) {
+                        Some(v) => picked = Some(json!(v)),
+                        None => *bad = Some(typed),
+                    }
+                }
+            }
             Kind::Number | Kind::Distance => picked = number(edit_field(ui, id, shown), bad).map(|v| json!(v)),
             Kind::Angle | Kind::Direction => {
                 if let Some(typed) = edit_field(ui, id, shown) {
