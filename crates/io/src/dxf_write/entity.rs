@@ -488,7 +488,11 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
             _ => dm,
         };
         let g = cadcraft_render::dimension_geometry(at, &style, d.header.f64("DIMSCALE", 1.0));
-        w.p(11, if dm.user_text_pos { dm.text_mid } else { g.text_pos.to3(0.0) });
+        // The text midpoint: where the user put it, or, for a dimension unchanged since it was
+        // read (its block written as read), where the file had it, which is where that block
+        // draws the text; otherwise where the regenerated block puts it.
+        let as_read = cx.dim_blocks_as_read.contains(&e.handle) && dm.text_mid.is_finite();
+        w.p(11, if dm.user_text_pos || as_read { dm.text_mid } else { g.text_pos.to3(0.0) });
         // Group 12: a block read from a file keeps the dimension's moved-by offset (AutoCAD
         // draws the block translated by it); regenerated geometry already sits where the
         // definition points place it, so it writes no offset.
@@ -509,7 +513,9 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         w.i(70, ty | 32 | if dm.user_text_pos { 128 } else { 0 });
         // The actual measurement (read-only in DXF): AutoLISP's entget shows it. Linear
         // measurements carry DIMLFAC; angles are radians. A negative factor means 1.0 in model
-        // space and its absolute value in paper space (Autodesk's model/paper-space rule).
+        // space and its absolute value in paper space (Autodesk's model/paper-space rule). A
+        // dimension unchanged since it was read keeps the file's value (what its block shows); a
+        // file that left it at 0 gets it computed.
         let measurement = match dm.kind {
             DimKind::Angular | DimKind::Angular3P => g.measurement,
             _ => {
@@ -518,7 +524,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
                 g.measurement * factor
             }
         };
-        w.f(42, measurement);
+        w.f(42, if as_read && dm.measurement != 0.0 && dm.measurement.is_finite() { dm.measurement } else { measurement });
         if !dm.text.is_empty() {
             w.s(1, crate::dxf_read::mtext_dxf::encode_line(&dm.text));
         }

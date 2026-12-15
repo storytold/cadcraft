@@ -27,8 +27,8 @@ mod tables;
 mod text;
 
 use document::{
-    HandlePolicy, append, apply_sortents, count_skipped, drop_followed_attrib_layers, dropped_paper_views, out_of_memory, outside_sections,
-    parse_entities, place_blocks, place_entities, read_blocks, read_objects, remap_blank_inserts, setup_layouts,
+    HandlePolicy, append, apply_sortents, check_sections, count_skipped, drop_followed_attrib_layers, dropped_paper_views, out_of_memory,
+    outside_sections, parse_entities, place_blocks, place_entities, read_blocks, read_objects, remap_blank_inserts, setup_layouts,
 };
 #[cfg(test)]
 use entities::acad_table;
@@ -337,7 +337,7 @@ fn read_budgeted(
         }
     }
     let mut skipped = std::collections::BTreeMap::new();
-    count_skipped(&mut skipped, "(no section)", outside_sections(&tags));
+    check_sections(&tags, &mut skipped, &mut d.read_notes);
     for s in &secs {
         rx.check()?;
         match s.name {
