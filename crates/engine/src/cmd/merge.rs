@@ -35,10 +35,16 @@ pub(crate) fn block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>) 
     // them would be written twice (the layout's record and the block definition)
     // and both definitions would route into the layout on reopen.
     let layout_names: std::collections::HashSet<String> = {
-        let layouts: Vec<&cadcraft_doc::Layout> = d.layouts.iter().collect();
+        // In the writer's layout order, so the reserved set is the one the
+        // writer emits (active layout first, then tab order).
+        let layouts = d.paper_space_layouts();
         cadcraft_doc::Layout::block_record_names(&layouts).iter().map(|n| n.to_ascii_uppercase()).collect()
     };
     taken.extend(layout_names.iter().cloned());
+    // Generated destinations also stay clear of every source name, processed or
+    // not: renaming `B` onto a later source block's own `B1` would then shadow
+    // that block (its INSERTs would draw `B`'s geometry instead of its own).
+    let src_names: std::collections::HashSet<String> = src.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
     // The next number to try per generated prefix: numbers below it are taken.
     let mut next: HashMap<String, usize> = HashMap::new();
     for (name, b) in &src.blocks {
@@ -51,7 +57,10 @@ pub(crate) fn block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>) 
         } else if b.anonymous || name.starts_with('*') || upper.starts_with("$TD_AUDIT_GENERATED_(") || layout_names.contains(&upper) {
             let prefix: String = name.chars().take_while(|c| !c.is_ascii_digit()).collect();
             let cursor = next.entry(prefix.to_ascii_uppercase()).or_insert(1);
-            match (*cursor..=1_000_000).map(|i| (i, format!("{prefix}{i}"))).find(|(_, n)| !taken.contains(&n.to_ascii_uppercase())) {
+            match (*cursor..=1_000_000)
+                .map(|i| (i, format!("{prefix}{i}")))
+                .find(|(_, n)| !taken.contains(&n.to_ascii_uppercase()) && !src_names.contains(&n.to_ascii_uppercase()))
+            {
                 Some((i, n)) => {
                     *cursor = i + 1;
                     n
@@ -117,6 +126,23 @@ mod tests {
         src.blocks.insert("*D1".into(), Arc::new(Block::new("*D1")));
         let renames = block_renames(&d, &src, None);
         assert_eq!(renames.get("*D1").map(String::as_str), Some("*D2"));
+    }
+
+    /// A renamed ordinary block's destination must not swallow a later source
+    /// block's own name: with `B` layout-held and source blocks `B` and `B1`,
+    /// `B` renames clear of `B1` and the original `B1` keeps its name.
+    #[test]
+    fn generated_destinations_avoid_unprocessed_source_names() {
+        let mut d = Drawing::new_imperial();
+        let mut second = cadcraft_doc::Layout::new("Second", 2);
+        second.block_name = Some("B".into());
+        d.layouts.push(second);
+        let mut src = Drawing::new_imperial();
+        src.blocks.insert("B".into(), Arc::new(Block::new("B")));
+        src.blocks.insert("B1".into(), Arc::new(Block::new("B1")));
+        let renames = block_renames(&d, &src, None);
+        assert_eq!(renames.get("B").map(String::as_str), Some("B2"), "B renames clear of the source's own B1");
+        assert_eq!(renames.get("B1").map(String::as_str), Some("B1"), "the original B1 keeps its name");
     }
 
     /// A generated-name block from the other file colliding with ours is renamed
