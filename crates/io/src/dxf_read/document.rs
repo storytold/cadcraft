@@ -223,7 +223,12 @@ pub(super) fn parse_entities(
 /// A BLOCK marker's name, resolved: an unnamed block (blank marker, blank BLOCK_RECORD)
 /// takes the generated name indexed for its owner record, so the xref-path pass and the
 /// block pass agree on the name the block is kept under.
-fn resolved_block_name(t: &T, brs: &HashMap<String, String>, generated_seq: &mut HashMap<String, usize>) -> String {
+fn resolved_block_name(
+    t: &T,
+    brs: &HashMap<String, String>,
+    generated_seq: &mut HashMap<String, usize>,
+    reserved: &std::collections::HashSet<String>,
+) -> String {
     let name = t.s(2).unwrap_or_default();
     if !name.is_empty() {
         return name;
@@ -235,10 +240,17 @@ fn resolved_block_name(t: &T, brs: &HashMap<String, String>, generated_seq: &mut
     // Indexed by the owner handle, with a per-suffix counter fallback: a file with
     // no block handles (no 330, no BLOCK_RECORD) would otherwise give every blank
     // block the name `$TD_AUDIT_GENERATED_()` and all but the last would be lost.
+    // A generated candidate that an explicit BLOCK marker in the file already
+    // carries is skipped the same way, so the two never share a name.
     let seq = generated_seq.entry(owner.clone()).or_insert(0);
-    let suffix = if *seq == 0 { owner.clone() } else { format!("{owner}#{}", *seq) };
-    *seq += 1;
-    format!("$TD_AUDIT_GENERATED_({suffix})")
+    loop {
+        let suffix = if *seq == 0 { owner.clone() } else { format!("{owner}#{}", *seq) };
+        *seq += 1;
+        let candidate = format!("$TD_AUDIT_GENERATED_({suffix})");
+        if !reserved.contains(&candidate.to_ascii_uppercase()) {
+            return candidate;
+        }
+    }
 }
 
 /// A BLOCK marker's owner handle (its BLOCK_RECORD), normalized for lookup: the first
@@ -258,13 +270,21 @@ pub(super) fn read_blocks(
     reserved_handles: &HashSet<Handle>,
 ) -> Result<Vec<BlockDef>> {
     let recs = record_slices(tags);
-    // Both passes resolve blank names with the same per-suffix counters, so they
-    // agree: the xref pass resolves every BLOCK marker, not only xref ones.
+    // Both passes resolve blank names with the same per-suffix counters and the
+    // same reserved set (every explicit BLOCK name in the file), so they agree:
+    // the xref pass resolves every BLOCK marker, not only xref ones.
+    let reserved: std::collections::HashSet<String> = recs
+        .iter()
+        .filter(|(k, _)| k == "BLOCK")
+        .filter_map(|(_, tg)| T(tg).s(2))
+        .filter(|n| !n.is_empty())
+        .map(|n| n.to_ascii_uppercase())
+        .collect();
     let mut generated_seq: HashMap<String, usize> = HashMap::new();
     for (k, tg) in &recs {
         let t = T(tg);
         if k == "BLOCK" {
-            let name = resolved_block_name(&t, &rx.brs, &mut generated_seq);
+            let name = resolved_block_name(&t, &rx.brs, &mut generated_seq, &reserved);
             if t.i(70).unwrap_or(0) & 4 != 0 {
                 rx.xref_paths.insert(name.to_ascii_uppercase(), t.s(1).unwrap_or_default());
             }
@@ -286,7 +306,7 @@ pub(super) fn read_blocks(
         rx.records_done = rx.records_done.saturating_add(1);
         if k == "BLOCK" {
             let t = T(tg);
-            let name = resolved_block_name(&t, &rx.brs, &mut generated_seq);
+            let name = resolved_block_name(&t, &rx.brs, &mut generated_seq, &reserved);
             let base = t.p(10);
             let description = t.s(4).unwrap_or_default();
             // Block flags: 4 xref, 8 overlay.

@@ -701,3 +701,119 @@ fn stored_numbered_layout_names_route_blocks_as_stored() {
     assert_eq!(line_x("Layout1"), Some(0.0));
     assert_eq!(line_x("Second"), Some(7.0), "the numbered block's line lands in its own layout");
 }
+
+/// An explicit BLOCK carrying a generated-style name keeps it, and a blank block
+/// owned by the same handle takes the next generated variant instead of
+/// replacing the explicit block's definition.
+#[test]
+fn explicit_generated_style_name_is_reserved_from_blank_blocks() {
+    let block = |handle: &str, owner: &str, name: &str, x: i32| {
+        format!(
+            "0\nBLOCK\n5\n{handle}\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\n{name}\n70\n0\n10\n0\n20\n0\n30\n0\n\
+             0\nLINE\n5\n{handle}L\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n{x}\n20\n0\n30\n0\n11\n{x}\n21\n1\n31\n0\n\
+             0\nENDBLK\n5\n{handle}E\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n"
+        )
+    };
+    let dxf = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nBLOCKS\n{}{}0\nENDSEC\n0\nEOF\n",
+        block("B1", "5EED", "$TD_AUDIT_GENERATED_(5EED)", 1),
+        block("B2", "5EED", "", 2),
+    );
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    let line_x = |n: &str| {
+        d.block(n).and_then(|b| {
+            b.entities.iter().find_map(|e| match &e.kind {
+                EntityKind::Line(l) => Some(l.a.x),
+                _ => None,
+            })
+        })
+    };
+    assert_eq!(line_x("$TD_AUDIT_GENERATED_(5EED)"), Some(1.0), "the explicit block keeps its name and line");
+    assert_eq!(line_x("$TD_AUDIT_GENERATED_(5EED#1)"), Some(2.0), "the blank block takes the next variant");
+}
+
+/// A dimension still linked to its *D1 picture does not reuse that name when a
+/// layout holds it: the picture is allocated fresh (*D2) and *D1 is the layout's.
+#[test]
+fn dimension_picture_reuse_avoids_a_layouts_preserved_name() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("*D1".into());
+    d.layouts.push(second);
+    let mut picture = cadcraft_doc::Block::new("*D1");
+    picture.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x777),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0), b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(picture.name.clone(), std::sync::Arc::new(picture));
+    let dim = cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+        defpt: cadcraft_doc::geom::Vec3::new(20.0, 10.0, 0.0),
+        text_mid: cadcraft_doc::geom::Vec3::ZERO,
+        p13: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0),
+        p14: cadcraft_doc::geom::Vec3::new(10.0, 0.0, 0.0),
+        p15: cadcraft_doc::geom::Vec3::ZERO,
+        p16: cadcraft_doc::geom::Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 0.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: Some("*D1".into()),
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+        insertion_point: cadcraft_doc::geom::Vec3::ZERO,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+    let text = write_dxf(&d);
+    let named = |n: &str| text.lines().filter(|l| l.trim() == n).count();
+    assert_eq!(named("*D1"), 3, "only the layout's *D1 record, marker and end: {text}");
+    assert!(text.lines().any(|l| l.trim() == "*D2"), "the dimension picture took a fresh name");
+}
+
+/// An arrow request naming a user block that a layout also holds does not reuse
+/// the user block under the layout's name: the arrow takes the variant (_DOT_).
+#[test]
+fn arrow_reuse_avoids_a_layouts_preserved_name() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut third = cadcraft_doc::Layout::new("Third", 3);
+    third.block_name = Some("_DOT".into());
+    d.layouts.push(third);
+    let mut user = cadcraft_doc::Block::new("_DOT");
+    user.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x778),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0), b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(user.name.clone(), std::sync::Arc::new(user));
+    d.dim_styles.first_mut().unwrap().arrow_block = "_DOT".into();
+    let dim = cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+        defpt: cadcraft_doc::geom::Vec3::new(20.0, 10.0, 0.0),
+        text_mid: cadcraft_doc::geom::Vec3::ZERO,
+        p13: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0),
+        p14: cadcraft_doc::geom::Vec3::new(10.0, 0.0, 0.0),
+        p15: cadcraft_doc::geom::Vec3::ZERO,
+        p16: cadcraft_doc::geom::Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 0.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: None,
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+        insertion_point: cadcraft_doc::geom::Vec3::ZERO,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+    let text = write_dxf(&d);
+    let named = |n: &str| text.lines().filter(|l| l.trim() == n).count();
+    assert_eq!(named("_DOT_"), 3, "one arrow variant definition (record, marker, end)");
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let arrow = r.dim_styles.first().map(|s| s.arrow_block.as_str()).unwrap_or("");
+    assert_eq!(cadcraft_render::Arrowhead::parse(arrow), cadcraft_render::Arrowhead::Dot, "arrow {arrow:?} reads back as Dot");
+}

@@ -31,6 +31,14 @@ pub(crate) fn block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>) 
     let mut out = BTreeMap::new();
     let mut taken: BTreeSet<String> = d.blocks.keys().map(|k| k.to_ascii_uppercase()).collect();
     taken.extend(defining.map(str::to_ascii_uppercase));
+    // Preserved layout block names are taken too: an incoming block under one of
+    // them would be written twice (the layout's record and the block definition)
+    // and both definitions would route into the layout on reopen.
+    let layout_names: std::collections::HashSet<String> = {
+        let layouts: Vec<&cadcraft_doc::Layout> = d.layouts.iter().collect();
+        cadcraft_doc::Layout::block_record_names(&layouts).iter().map(|n| n.to_ascii_uppercase()).collect()
+    };
+    taken.extend(layout_names.iter().cloned());
     // The next number to try per generated prefix: numbers below it are taken.
     let mut next: HashMap<String, usize> = HashMap::new();
     for (name, b) in &src.blocks {
@@ -40,7 +48,7 @@ pub(crate) fn block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>) 
         }
         let to = if !taken.contains(&upper) {
             name.clone()
-        } else if b.anonymous || name.starts_with('*') || upper.starts_with("$TD_AUDIT_GENERATED_(") {
+        } else if b.anonymous || name.starts_with('*') || upper.starts_with("$TD_AUDIT_GENERATED_(") || layout_names.contains(&upper) {
             let prefix: String = name.chars().take_while(|c| !c.is_ascii_digit()).collect();
             let cursor = next.entry(prefix.to_ascii_uppercase()).or_insert(1);
             match (*cursor..=1_000_000).map(|i| (i, format!("{prefix}{i}"))).find(|(_, n)| !taken.contains(&n.to_ascii_uppercase())) {
@@ -95,6 +103,20 @@ mod tests {
         assert_eq!(distinct.len(), 5000);
         // Every new name is the next free number: nothing below 5001 is free, nothing above 10000 is needed.
         assert!(renames.values().all(|n| n.strip_prefix("*U").and_then(|i| i.parse::<u32>().ok()).is_some_and(|i| (5001..=10000).contains(&i))));
+    }
+
+    /// An ordinary incoming block whose name a destination layout holds is
+    /// renamed like an anonymous one, not kept under the layout's name.
+    #[test]
+    fn blocks_colliding_with_layout_names_are_renamed() {
+        let mut d = Drawing::new_imperial();
+        let mut second = cadcraft_doc::Layout::new("Second", 2);
+        second.block_name = Some("*D1".into());
+        d.layouts.push(second);
+        let mut src = Drawing::new_imperial();
+        src.blocks.insert("*D1".into(), Arc::new(Block::new("*D1")));
+        let renames = block_renames(&d, &src, None);
+        assert_eq!(renames.get("*D1").map(String::as_str), Some("*D2"));
     }
 
     /// A generated-name block from the other file colliding with ours is renamed

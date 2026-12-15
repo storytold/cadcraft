@@ -1069,26 +1069,25 @@ fn dimension_block_definitions(
             if let EntityKind::Dimension(dm) = &e.kind {
                 let reused = dim_plan.reuse.get(&e.handle);
                 let ents: Vec<Entity>;
-                let name = match reused {
-                    // A dimension still linked to the block it was read with hasn't changed since
-                    // (edits drop the link, and the screen draws that block): the block is written
-                    // as read, so other programs show it as they drew it.
-                    Some(b) if !b.entities.is_empty() => {
-                        ents = b.entities.iter().map(|x| x.as_ref().clone()).collect();
-                        reused_handles.extend(ents.iter().map(|x| x.handle).filter(|h| h.0 != 0));
-                        cx.dim_blocks_as_read.insert(e.handle);
-                        b.name.clone()
-                    }
-                    Some(b) => {
+                // A dimension still linked to the block it was read with hasn't changed since
+                // (edits drop the link, and the screen draws that block): the block is written
+                // as read, so other programs show it as they drew it. A linked block whose
+                // name a layout holds is not reused under it (two definitions would clash):
+                // the dimension takes a fresh generated name instead.
+                let name = if let Some(b) = reused.filter(|b| !taken.contains(&b.name.to_ascii_uppercase())) {
+                    if b.entities.is_empty() {
                         let mut fresh = dim_block_entities(d, dm, &e.common.layer);
                         reuse_handles(&mut fresh, b, &mut reused_handles);
                         ents = fresh;
-                        b.name.clone()
+                    } else {
+                        ents = b.entities.iter().map(|x| x.as_ref().clone()).collect();
+                        reused_handles.extend(ents.iter().map(|x| x.handle).filter(|h| h.0 != 0));
+                        cx.dim_blocks_as_read.insert(e.handle);
                     }
-                    None => {
-                        ents = dim_block_entities(d, dm, &e.common.layer);
-                        fresh_dim_name(d, &mut n, taken)
-                    }
+                    b.name.clone()
+                } else {
+                    ents = dim_block_entities(d, dm, &e.common.layer);
+                    fresh_dim_name(d, &mut n, taken)
                 };
                 let brh = w.h();
                 cx.dim_blocks.insert(e.handle, name.clone());
@@ -1131,7 +1130,11 @@ fn arrow_block_definitions(
         if key.is_empty() || cx.arrows.contains_key(&key) {
             continue;
         }
-        if let Some((_, h, _)) = user_blocks.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(name.trim())) {
+        // A user block under a preserved layout name is not reused for the arrow:
+        // the layout's record carries that name, so reusing it would write two.
+        if !taken.contains(&key)
+            && let Some((_, h, _)) = user_blocks.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(name.trim()))
+        {
             cx.arrows.insert(key, h.clone());
             continue;
         }
@@ -1148,7 +1151,7 @@ fn arrow_block_definitions(
                 if let Some((_, h, _)) = arrow_defs.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&alloc)) {
                     break h.clone();
                 }
-                if suffix == 0 {
+                if suffix == 0 && !taken.contains(&alloc.to_ascii_uppercase()) {
                     if let Some((_, h, _)) = user_blocks.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&alloc)) {
                         break h.clone();
                     }
