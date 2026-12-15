@@ -10,7 +10,7 @@ use cadcraft_engine::cmd::plotstyle_folder::{self, PlotStyleStore, set_plot_styl
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::vec2;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use serde_json::json;
 
 fn harness(app: CadApp) -> Harness<'static, CadApp> {
