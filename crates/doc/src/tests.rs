@@ -950,8 +950,8 @@ fn new_handles_in_the_reserved_band_skip_every_held_handle_and_wrap() {
     assert_eq!(d.next_handle(), Handle(HANDLE_LIMIT + 1), "a held handle was offered");
     assert_eq!(d.new_handle(), Handle(HANDLE_LIMIT + 1));
     assert_eq!(d.handseed, HANDLE_LIMIT + 2);
-    // The wrap leaves the handle floor behind it: the next handle follows the seed, and it counts
-    // as given out.
+    // The wrap starts the next pass: the next handle follows the seed, and it counts as given
+    // out.
     let next = d.new_handle();
     assert_eq!(next, Handle(HANDLE_LIMIT + 2));
     assert!(d.passed_over.is_empty() && d.gave_out(next), "{:?}", d.passed_over);
@@ -962,14 +962,35 @@ fn new_handles_in_the_reserved_band_skip_every_held_handle_and_wrap() {
     assert_eq!(d.new_handle(), Handle(1));
 }
 
-/// The top handle is given out once: the seed after it wraps back to the band's start, and so
-/// does the floor, so the next handle is not the top one again.
+/// The top handle is given out once: the seed after it goes on at the band's start in the next
+/// pass, so the next handle is not the top one again.
 #[test]
 fn the_top_handle_is_given_out_once() {
     let mut d = Drawing::new_metric();
     d.handseed = u64::MAX - 1;
     let hs = [d.new_handle(), d.new_handle(), d.new_handle()];
     assert_eq!(hs, [Handle(u64::MAX - 1), Handle(u64::MAX), Handle(HANDLE_LIMIT)]);
+}
+
+/// An undo step from before the wrap (#4010): the copy with the seed at the top does not give the
+/// top handle out again once a later copy took it and went on at the band's start.
+#[test]
+fn an_older_copy_at_the_top_gives_out_no_handle_a_later_one_did_past_the_wrap() {
+    let mut d = Drawing::new_metric();
+    d.handseed = u64::MAX;
+    let before = d.clone();
+    let top = d.new_handle();
+    assert_eq!(top, Handle(u64::MAX));
+    d.model.push(Entity::new(top, line((0.0, 0.0), (1.0, 0.0))));
+    let band = d.new_handle();
+    assert_eq!(band, Handle(HANDLE_LIMIT));
+    let mut older = before.clone();
+    assert_eq!(older.next_handle(), Handle(HANDLE_LIMIT + 1), "HANDSEED offers a handle given out");
+    let next = older.new_handle();
+    assert_eq!(next, Handle(HANDLE_LIMIT + 1));
+    assert!(older.gave_out(next) && !older.gave_out(top) && !older.gave_out(band), "{:?}", older.passed_over);
+    // Another copy from before the wrap goes on after that one.
+    assert_eq!(before.clone().new_handle(), Handle(HANDLE_LIMIT + 2));
 }
 
 /// The same inside the reserved band: a file whose `$HANDSEED` is [`HANDLE_LIMIT`], a line, an

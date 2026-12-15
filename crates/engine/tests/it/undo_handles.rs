@@ -74,3 +74,22 @@ fn a_drawing_saved_after_an_undo_keeps_its_seed_above_every_handle() {
     assert!(back.handseed > highest, "seed {:X} at or below {highest:X}", back.handseed);
     assert!(back.entity(back.next_handle()).is_none());
 }
+
+#[test]
+fn an_undo_at_the_top_of_the_handle_range_gives_the_top_handle_out_once() {
+    // The seed one handle from the end: the line takes the top handle, and the seed goes on at
+    // the bottom of the reserved band. The undo brings back the seed at the top; the next line
+    // must not take the undone line's handle again.
+    let mut s = Session::new();
+    s.doc_mut().unwrap().handseed = u64::MAX;
+    let top = line(&mut s, 0.0);
+    assert_eq!(top, Handle(u64::MAX));
+    s.execute("u", &json!({})).unwrap();
+    assert!(handles(&s).is_empty());
+    let again = line(&mut s, 1.0);
+    assert_ne!(again, top);
+    // And once more past an undo of the line after the wrap.
+    s.execute("u", &json!({})).unwrap();
+    let third = line(&mut s, 2.0);
+    assert!(third != top && third != again, "{third:?} reuses {top:?} or {again:?}");
+}

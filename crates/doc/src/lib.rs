@@ -51,27 +51,39 @@ pub use xclip::{ClipBoundary, MAX_CLIP_VERTICES};
 /// growth. A file's handles keep their identity, however high they are (#913, #939).
 pub const HANDLE_LIMIT: u64 = u64::MAX - 0xFFFF_FFFF;
 
-/// The highest handle seed a drawing and its copies have reached ([`Drawing::handle_floor`]); it
-/// comes back down only when a seed wraps past the top of the reserved band.
-/// Cloning shares it: the copies an undo keeps are the same drawing at other times.
+/// The furthest handle seed a drawing and its copies have reached ([`Drawing::handle_floor`]),
+/// counted in passes through the handle range: off the top the seed goes on at the bottom of the
+/// reserved band in the next pass. A copy left in an earlier pass (an undo step from before the
+/// wrap) starts where the latest pass stands, not at its own seed near the top, which a later copy
+/// already gave out.
+/// Cloning shares the furthest point and copies the drawing's own pass: the copies an undo keeps
+/// are the same drawing at other times.
 #[derive(Clone, Debug, Default)]
-pub struct HandleFloor(std::sync::Arc<std::sync::atomic::AtomicU64>);
+pub struct HandleFloor {
+    /// The furthest (pass, seed) reached by any copy.
+    reached: std::sync::Arc<std::sync::Mutex<(u64, u64)>>,
+    /// The pass this drawing's `handseed` is in.
+    pass: u64,
+}
 
 impl HandleFloor {
-    fn starting_at(seed: u64) -> Self {
-        HandleFloor(std::sync::Arc::new(std::sync::atomic::AtomicU64::new(seed)))
+    fn reached(&self) -> (u64, u64) {
+        *self.reached.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
     }
-    /// The highest seed reached.
-    pub fn get(&self) -> u64 {
-        self.0.load(std::sync::atomic::Ordering::Relaxed)
+    /// The pass a new handle is taken in and the seed it starts from: this drawing's own seed,
+    /// or the furthest one reached in that pass if higher; the latest pass's seed if a copy went
+    /// on past the top meanwhile.
+    fn start(&self, seed: u64) -> (u64, u64) {
+        let (pass, reached) = self.reached();
+        match pass.cmp(&self.pass) {
+            std::cmp::Ordering::Greater => (pass, reached),
+            std::cmp::Ordering::Equal => (pass, seed.max(reached)),
+            std::cmp::Ordering::Less => (self.pass, seed),
+        }
     }
-    fn raise(&self, seed: u64) {
-        self.0.fetch_max(seed, std::sync::atomic::Ordering::Relaxed);
-    }
-    /// Puts the floor at `seed`, lower if need be: for a seed that wrapped back past the top of
-    /// the reserved band, where a floor left above it would hold every new handle there.
-    fn wrap_to(&self, seed: u64) {
-        self.0.store(seed, std::sync::atomic::Ordering::Relaxed);
+    fn raise(&self, pass: u64, seed: u64) {
+        let mut reached = self.reached.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        *reached = (*reached).max((pass, seed));
     }
 }
 
@@ -180,12 +192,12 @@ pub struct Drawing {
     pub scales: Vec<AnnoScale>,
     /// Next free handle.
     pub handseed: u64,
-    /// The highest seed this drawing and its copies (the undo steps) have reached: an undo
+    /// The furthest seed this drawing and its copies (the undo steps) have reached: an undo
     /// brings an older `handseed` back, and new handles still start above every handle given
     /// out meanwhile, so an old name of an undone object never reaches a new one (#4010).
     pub handle_floor: HandleFloor,
-    /// The handles below `handseed` this drawing passed over to stay above `handle_floor`: a
-    /// copy of it that was later undone gave them out, this drawing did not
+    /// The handles below `handseed` this drawing passed over to start where `handle_floor`
+    /// stands: a copy of it that was later undone gave them out, this drawing did not
     /// ([`Drawing::gave_out`]).
     pub passed_over: Vec<std::ops::Range<u64>>,
     /// Handles a file's records hold in the reserved band, recorded while reading before the
@@ -298,20 +310,25 @@ impl Drawing {
     /// Allocate a fresh handle: [`Drawing::next_handle`], with the seed moved past it. Past the
     /// top of the range the drawing goes on growing in the reserved band (#913).
     pub fn new_handle(&mut self) -> Handle {
-        let floor = self.handle_floor.get();
-        if floor > self.handseed {
-            self.passed_over.push(self.handseed..floor);
+        let (pass, start) = self.handle_floor.start(self.handseed);
+        if pass > self.handle_floor.pass {
+            // A later copy went on past the top of the range: this one goes on in that pass, from
+            // where it stands, and gave out none of the band below it.
+            self.handle_floor.pass = pass;
+            if start > HANDLE_LIMIT {
+                self.passed_over.push(HANDLE_LIMIT..start);
+            }
+        } else if start > self.handseed {
+            self.passed_over.push(self.handseed..start);
         }
-        let start = self.handseed.max(floor);
+        self.handseed = start;
         let h = self.next_handle();
         self.handseed = h.0.checked_add(1).unwrap_or(HANDLE_LIMIT);
         if h.0 < start || h.0 == u64::MAX {
-            // The search wrapped past the top of the reserved band: the floor follows the seed
-            // back down, or every later handle would start at the top again.
-            self.handle_floor.wrap_to(self.handseed);
-        } else {
-            self.handle_floor.raise(self.handseed);
+            // The search went past the top of the range: the seed is in the next pass.
+            self.handle_floor.pass += 1;
         }
+        self.handle_floor.raise(self.handle_floor.pass, self.handseed);
         h
     }
     /// Whether this drawing gave `h` out: it is below the seed and not one the drawing passed over
@@ -323,11 +340,12 @@ impl Drawing {
     /// separate drawing (another document, a file written from it), so new handles in one do not
     /// move the other's.
     pub fn detach_floor(&mut self) {
-        self.handle_floor = HandleFloor::starting_at(self.handle_floor.get());
+        let reached = self.handle_floor.reached();
+        self.handle_floor = HandleFloor { reached: std::sync::Arc::new(std::sync::Mutex::new(reached)), pass: self.handle_floor.pass };
     }
     /// The handle [`Drawing::new_handle`] gives out next (AutoCAD's `HANDSEED`), without taking it:
-    /// the first one at or above the seed and the floor ([`Drawing::handle_floor`]) that nothing
-    /// holds. It skips
+    /// the first one nothing holds, at or above the seed and the floor ([`Drawing::handle_floor`]);
+    /// for a copy still in a pass before a wrap, at or above the latest pass's seed instead. It skips
     /// - the handles the drawing's file gave the objects CADCraft writes itself
     ///   ([`foreign::Foreign::handles`]): AutoLISP names those objects by them, and a file
     ///   CADCraft wrote numbers them above its `$HANDSEED` (#495);
@@ -351,7 +369,7 @@ impl Drawing {
                 || self.foreign.handles.contains_key(&Handle(h))
                 || (h >= HANDLE_LIMIT && (self.reserved_handles.contains(&h) || self.handle_in_use(Handle(h))))
         };
-        let mut h = self.handseed.max(self.handle_floor.get());
+        let mut h = self.handle_floor.start(self.handseed).1;
         // Counted only once a handle is skipped, so the usual first-try answer costs nothing.
         let mut steps_left: Option<usize> = None;
         while held(h) {
@@ -396,7 +414,7 @@ impl Drawing {
     pub fn bump_handseed(&mut self, h: Handle) {
         if h.0 >= self.handseed && h.0 < HANDLE_LIMIT {
             self.handseed = h.0 + 1;
-            self.handle_floor.raise(self.handseed);
+            self.handle_floor.raise(self.handle_floor.pass, self.handseed);
         }
     }
 
