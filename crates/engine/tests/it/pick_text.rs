@@ -417,3 +417,25 @@ fn a_crossing_polygon_inside_a_block_wipeout_selects_the_reference() {
     let poly = [Vec2::new(124.0, 104.0), Vec2::new(126.0, 104.0), Vec2::new(125.0, 106.0)];
     assert_eq!(select_polygon(d, &Space::Model, &poly, true), [h], "a crossing polygon");
 }
+
+/// Text in a block reference nested in another block (the copy drawn through each level's
+/// placement) picks the outer reference inside its box, as text one level up does.
+#[test]
+fn text_of_a_nested_block_reference_is_picked_inside_its_box() {
+    let mut s = Session::new();
+    let t = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Word", "base": [0, 0], "handles": [t]})).unwrap();
+    let l = s.execute("line", &json!({"points": [[0, 0], [10, 10]]})).unwrap()["handles"][0].clone();
+    let inner = s.execute("insert", &json!({"name": "Word", "at": [20, 0], "rotation": 90})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Holder", "base": [0, 0], "handles": [l, inner]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Holder", "at": [100, 100]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    // The word's box, turned a quarter with the inner reference and moved with both.
+    let mut text = text_def(d, "Word");
+    text.rotation += std::f64::consts::FRAC_PI_2;
+    text.insert = (text.insert.xy().rotate(std::f64::consts::FRAC_PI_2) + Vec2::new(120.0, 100.0)).to3(0.0);
+    let (gap, corners) = turned_box(d, &text);
+    assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "between the letters of the nested text");
+    assert_eq!(pick(d, &Space::Model, gap + (corners[2] - corners[0]) * 2.0, 0.01), None, "well past the nested text");
+}

@@ -298,18 +298,52 @@ fn text_outlines(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>) -> Vec<Vec<
     }
 }
 
-/// The most text boxes the copies of a block reference (MINSERT rows and columns) give one
-/// selection test, so a huge array costs a bounded number of box tests per pick.
-const MAX_COPY_TEXT_OUTLINES: usize = 100_000;
+/// The most work the text boxes of one block reference take per selection test: each attribute
+/// and block object looked at (at every level of nesting) and each box placed (in every copy of a
+/// block array) counts one. A huge array, or nested and arrayed references in a hostile file,
+/// then cost a bounded number of box tests per pick; text past it is picked on its strokes only.
+const MAX_BLOCK_TEXT_WORK: usize = 100_000;
+
+/// What the text boxes of one block reference have used: the work left, and the box of each
+/// block object's text in block coordinates, laid out once however many references draw it.
+struct BlockTextWork {
+    left: usize,
+    boxes: std::collections::HashMap<*const Entity, Option<Vec<Vec2>>>,
+}
+
+impl BlockTextWork {
+    /// Take one unit of work; `false` once there is none left.
+    fn take(&mut self) -> bool {
+        self.left = self.left.saturating_sub(1);
+        self.left > 0
+    }
+}
 
 /// [`text_outlines`] of the block reference `e` (`ins`): the attributes ATTDISP shows, and in
 /// every copy of its block (MINSERT rows and columns, placed as the renderer places them) the
-/// block's own shown text and the values of its constant attribute definitions. The text of
-/// nested blocks is not included.
+/// block's own shown text, the values of its constant attribute definitions and, the same way,
+/// the text of the block references nested in it, down to `MAX_BLOCK_DEPTH`.
 fn insert_text_outlines(d: &Drawing, e: &Entity, ins: &cadcraft_doc::Insert, view: &ViewportBounds<'_>) -> Vec<Vec<Vec2>> {
+    let mut work = BlockTextWork { left: MAX_BLOCK_TEXT_WORK, boxes: std::collections::HashMap::new() };
+    reference_text_outlines(d, ins, &e.common.layer, "0", 0, view, &mut work)
+}
+
+/// The text boxes of the block reference `ins`, drawn `depth` blocks down, in the coordinates it
+/// is placed in. `layer` is the layer it draws on (layer 0 already resolved), the layer its
+/// block's layer-0 objects take; `outer` is what layer 0 means where the reference itself is (the
+/// enclosing reference's layer, "0" at the top).
+fn reference_text_outlines(
+    d: &Drawing,
+    ins: &cadcraft_doc::Insert,
+    layer: &str,
+    outer: &str,
+    depth: usize,
+    view: &ViewportBounds<'_>,
+    work: &mut BlockTextWork,
+) -> Vec<Vec<Vec2>> {
     // The renderer's hit geometry already clips these glyphs. An unclipped synthetic box would
-    // bring back text that the clip hides.
-    if ins.clip.as_ref().is_some_and(cadcraft_doc::ClipBoundary::active) {
+    // bring back text that the clip hides. Past the deepest level the renderer draws nothing.
+    if ins.clip.as_ref().is_some_and(cadcraft_doc::ClipBoundary::active) || depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
         return Vec::new();
     }
     // The attributes ATTDISP shows, as the renderer draws them.
@@ -321,49 +355,62 @@ fn insert_text_outlines(d: &Drawing, e: &Entity, ins: &cadcraft_doc::Insert, vie
             definitions.entry(cadcraft_doc::TagKey(&definition.tag)).or_insert(&part.common);
         }
     }
-    let mut out: Vec<Vec<Vec2>> = ins
-        .attribs
-        .iter()
-        .filter(|a| {
-            let definition = definitions.get(&cadcraft_doc::TagKey(&a.tag));
-            // Definition layer 0 inherits the reference's layer. An explicit layer 0 on a
-            // top-level attribute stays on layer 0.
-            let layer = a
-                .props
-                .layer
-                .as_deref()
-                .or_else(|| definition.map(|common| common.layer.as_str()).filter(|layer| *layer != "0"))
-                .unwrap_or(&e.common.layer);
-            // As the renderer draws it: an attribute a dynamic block's visibility state hides with
-            // its definition is not drawn, so it is not picked either.
-            cadcraft_render::attribute_shown(a.invisible, attmode)
-                && !a.modes.hidden
-                && definition.is_none_or(|common| common.visible)
-                && d.layer(layer).is_none_or(cadcraft_doc::Layer::visible)
-                && !view.frozen().iter().any(|name| name.eq_ignore_ascii_case(layer))
-        })
-        .filter_map(|a| attribute_box(d, a))
-        .collect();
+    let mut out: Vec<Vec<Vec2>> = Vec::new();
+    for a in &ins.attribs {
+        if !work.take() {
+            return out;
+        }
+        let definition = definitions.get(&cadcraft_doc::TagKey(&a.tag));
+        // Definition layer 0 inherits the reference's layer. An explicit layer 0 on the
+        // attribute stays on layer 0 where the reference is.
+        let layer = match a.props.layer.as_deref() {
+            Some("0") => outer,
+            Some(own) => own,
+            None => definition.map(|common| common.layer.as_str()).filter(|l| *l != "0").unwrap_or(layer),
+        };
+        // As the renderer draws it: an attribute a dynamic block's visibility state hides with
+        // its definition is not drawn, so it is not picked either.
+        let shown = cadcraft_render::attribute_shown(a.invisible, attmode)
+            && !a.modes.hidden
+            && definition.is_none_or(|common| common.visible)
+            && d.layer(layer).is_none_or(cadcraft_doc::Layer::visible)
+            && !view.frozen().iter().any(|name| name.eq_ignore_ascii_case(layer));
+        if let Some(o) = shown.then(|| attribute_box(d, a)).flatten() {
+            out.push(o);
+        }
+    }
     let Some(blk) = block else { return out };
-    // The shown text of the block, in block coordinates: its own TEXT and MTEXT, and a constant
+    // The shown text of the block, in block coordinates: its own TEXT and MTEXT, a constant
     // attribute definition's value unless the reference carries an attribute of that tag (then
-    // that attribute is drawn instead, as the renderer does).
+    // that attribute is drawn instead, as the renderer does), and the text of nested references.
     let carried = ins.attribs_by_tag();
-    let local: Vec<Vec<Vec2>> = blk
-        .entities
-        .iter()
-        .filter(|be| !view.leaves_out(be) && block_object_drawn(d, e, be))
-        .filter_map(|be| match &be.kind {
+    let mut local: Vec<Vec<Vec2>> = Vec::new();
+    for be in blk.entities.iter() {
+        if !work.take() {
+            break;
+        }
+        if view.leaves_out(be) || !part_drawn(d, layer, be) {
+            continue;
+        }
+        match &be.kind {
+            EntityKind::MText(_) | EntityKind::Text(_) => {}
+            EntityKind::AttDef(a)
+                if a.constant && cadcraft_render::attribute_shown(a.invisible, attmode) && !carried.contains_key(&cadcraft_doc::TagKey(&a.tag)) => {}
+            EntityKind::Insert(nested) => {
+                let inner = if be.common.layer == "0" { layer } else { be.common.layer.as_str() };
+                local.extend(reference_text_outlines(d, nested, inner, layer, depth + 1, view, work));
+                continue;
+            }
+            _ => continue,
+        }
+        let o = work.boxes.entry(std::ptr::from_ref::<Entity>(be)).or_insert_with(|| match &be.kind {
             EntityKind::MText(t) => mtext_box(d, t),
             EntityKind::Text(t) => plain_text_box(d, t),
-            EntityKind::AttDef(a)
-                if a.constant && cadcraft_render::attribute_shown(a.invisible, attmode) && !carried.contains_key(&cadcraft_doc::TagKey(&a.tag)) =>
-            {
-                attribute_box(d, a)
-            }
+            EntityKind::AttDef(a) => attribute_box(d, a),
             _ => None,
-        })
-        .collect();
+        });
+        local.extend(o.iter().cloned());
+    }
     if local.is_empty() {
         return out;
     }
@@ -374,7 +421,7 @@ fn insert_text_outlines(d: &Drawing, e: &Entity, ins: &cadcraft_doc::Insert, vie
             let off = Vec2::new(ins.col_spacing * f64::from(c), ins.row_spacing * f64::from(r)).rotate(ins.rotation);
             let m = cadcraft_geom::Mat3::translate(off).then_before(place);
             for o in &local {
-                if out.len() >= MAX_COPY_TEXT_OUTLINES {
+                if !work.take() {
                     break 'copies;
                 }
                 out.push(o.iter().map(|q| m.apply(*q)).collect());
@@ -456,10 +503,15 @@ fn wholly_inside(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, tol: f64, p
 /// them (`crates/render/src/props.rs`). A layer frozen for the whole drawing, or turned off, draws
 /// nothing there, so nothing there is picked.
 fn block_object_drawn(d: &Drawing, e: &Entity, be: &Entity) -> bool {
+    part_drawn(d, &e.common.layer, be)
+}
+
+/// [`block_object_drawn`] for a block drawn on `layer` (layer 0 inside it takes that layer).
+fn part_drawn(d: &Drawing, layer: &str, be: &Entity) -> bool {
     if !be.common.visible {
         return false;
     }
-    let layer = if be.common.layer == "0" { e.common.layer.as_str() } else { be.common.layer.as_str() };
+    let layer = if be.common.layer == "0" { layer } else { be.common.layer.as_str() };
     d.layer(layer).is_none_or(cadcraft_doc::Layer::visible)
 }
 
