@@ -1230,8 +1230,11 @@ impl OutlinePen for Pen {
 pub fn descent_ratio(face: &Face) -> Option<f64> {
     let f = face.font()?;
     let descent = -f64::from(f.metrics(Size::new(UPEM), LocationRef::default()).descent);
-    let r = descent / cap_height(&f);
-    (r.is_finite() && r > 0.0 && r < 2.0).then_some(r)
+    let r = descent / cached_cap_height(face, &f);
+    // The bound is on the descent itself (two ems is nonsense), not on its ratio to the cap
+    // height: a short "A" makes a sound descent a large ratio, and the glyphs are scaled by that
+    // same cap height.
+    (r.is_finite() && r > 0.0 && descent < 2.0 * f64::from(UPEM)).then_some(r)
 }
 
 /// Cap heights the installation pins for metric-compatible substitutes, from `CADCRAFT_CAP_HEIGHT`
@@ -1239,7 +1242,7 @@ pub fn descent_ratio(face: &Face) -> Option<f64> {
 /// the font it stands in for but not its cap height, so scaling by the substitute's own OS/2
 /// value draws text the size of the substitute, not of the requested font. Each entry names a
 /// substitute's PostScript name and the cap height to give it, in font units at 1000 per em: the
-/// cap height of the font it replaces, not its own.
+/// height of the "A" of the font it replaces, not of its own.
 fn cap_height_overrides() -> &'static HashMap<String, f64> {
     static OVERRIDES: OnceLock<HashMap<String, f64>> = OnceLock::new();
     OVERRIDES.get_or_init(|| parse_cap_height_overrides(&std::env::var("CADCRAFT_CAP_HEIGHT").unwrap_or_default()))
@@ -1258,13 +1261,48 @@ fn parse_cap_height_overrides(spec: &str) -> HashMap<String, f64> {
         .collect()
 }
 
-/// Cap height of a font in font units at 1000 units per em: the value `CADCRAFT_CAP_HEIGHT`
-/// pins for this font's PostScript name, else the OS/2 value, else the height of its "H",
-/// else an estimate from the ascent.
+/// A contour that encloses less area than this (font units squared, at 1000 units per em) is not
+/// part of a glyph's drawn shape: a hairline or a degenerate path (collinear points) encloses
+/// none. One unit squared is a sliver a thousandth of an em wide and an em long at most; the
+/// `f32` outline coordinates cannot add more error than a fraction of that to a real zero.
+const MIN_CONTOUR_AREA: f64 = 1.0;
+
+/// The signed area of a closed contour (shoelace formula), which is zero for a contour that
+/// encloses nothing.
+fn contour_area(c: &[Vec2]) -> f64 {
+    let Some(&last) = c.last() else { return 0.0 };
+    let (sum, _) = c.iter().fold((0.0, last), |(sum, prev), &p| (sum + prev.x * p.y - p.x * prev.y, p));
+    sum / 2.0
+}
+
+/// How high the outline of "A" reaches above the baseline, in font units at 1000 units per em:
+/// the top of the contours that enclose an area, so a stray zero-area contour above the letter
+/// does not count (that is not the `glyf` `yMax`). `None` when the face has no "A", it draws
+/// nothing, or the outline is too big to keep. Curves are flattened like every outline here, so
+/// an apex that is not an on-curve point is read a little below its true top by the flattening
+/// error, and the text is drawn from the same flattened outline, so its "A" still comes out exactly
+/// the text height. A contour that crosses itself and nets out to no area (a figure eight) counts
+/// as having none.
+fn a_outline_top(f: &FontRef) -> Option<f64> {
+    let gid = f.charmap().map('A')?;
+    let mut pen = Pen::default();
+    f.outline_glyphs().get(gid)?.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen).ok()?;
+    pen.flush();
+    let top = pen.contours.iter().filter(|c| contour_area(c).abs() >= MIN_CONTOUR_AREA).flatten().map(|p| p.y).reduce(f64::max)?;
+    (top.is_finite() && top > 0.0).then_some(top)
+}
+
+/// Cap height of a font in font units at 1000 units per em, which is what a text's height is:
+/// the value `CADCRAFT_CAP_HEIGHT` pins for this font's PostScript name, else the top of the
+/// outline of its "A" (#4123), else the OS/2 value, else the
+/// height of its "H", else an estimate from the ascent.
 fn cap_height(f: &FontRef) -> f64 {
     let named = f.localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME).next().map(|s| norm(&s.to_string()));
     if let Some(height) = named.as_deref().and_then(|n| cap_height_overrides().get(n)) {
         return *height;
+    }
+    if let Some(top) = a_outline_top(f) {
+        return top.max(1.0);
     }
     let metrics = f.metrics(Size::new(UPEM), LocationRef::default());
     let measured = || {
@@ -1274,6 +1312,28 @@ fn cap_height(f: &FontRef) -> f64 {
     };
     let cap = metrics.cap_height.filter(|c| c.is_finite() && *c > 0.0).or_else(measured).unwrap_or(metrics.ascent * 0.72);
     f64::from(cap).max(1.0)
+}
+
+/// `cap_height` of `face`, computed once per face: it draws the outline of "A", which every
+/// glyph of the face would otherwise repeat. Keyed like the glyph cache; each entry holds the font
+/// bytes, so their address cannot be reused by another font while the entry stands. The few
+/// faces a drawing uses stay far below the bound.
+fn cached_cap_height(face: &Face, f: &FontRef) -> f64 {
+    const MAX_FACES: usize = 4096;
+    type Caps = HashMap<(usize, usize, u32), (Arc<Vec<u8>>, f64)>;
+    static CAPS: OnceLock<RwLock<Caps>> = OnceLock::new();
+    let caps = CAPS.get_or_init(Default::default);
+    let key = (face.bytes.as_ptr() as usize, face.bytes.len(), face.index);
+    if let Some((_, cap)) = caps.read().unwrap_or_else(PoisonError::into_inner).get(&key) {
+        return *cap;
+    }
+    let cap = cap_height(f);
+    let mut caps = caps.write().unwrap_or_else(PoisonError::into_inner);
+    if caps.len() >= MAX_FACES {
+        caps.clear();
+    }
+    caps.insert(key, (face.bytes.clone(), cap));
+    cap
 }
 
 /// The outline of `c` in `face` (its missing-glyph shape when unmapped; empty when the face
@@ -1348,7 +1408,7 @@ fn outline_shared(face: &Face, key: GlyphCacheKey) -> Arc<GlyphOutline> {
         pen.flush();
     }
     let advance = f64::from(f.glyph_metrics(Size::new(UPEM), LocationRef::default()).advance_width(gid).unwrap_or(UPEM * 0.5));
-    let (cap, mapped, gid) = (cap_height(&f), mapped.is_some(), gid.to_u32());
+    let (cap, mapped, gid) = (cached_cap_height(face, &f), mapped.is_some(), gid.to_u32());
     let points = pen.contours.iter().map(Vec::len).sum();
     let bounds = Bounds2::from_points(pen.contours.iter().flatten().copied());
     let g = Arc::new(GlyphOutline { points, bounds, contours: pen.contours.into(), advance, cap, mapped, gid, face: Some(face.clone()) });
@@ -1776,8 +1836,10 @@ mod cap_height_override_tests {
         assert_eq!(m.get(&norm("LiberationSans-Bold")), None);
     }
 
-    /// With no override for the face, `cap_height` walks its chain: the OS/2 value when the face
-    /// has one, else the height of its "H", else an estimate from the ascent. Uses the first of
+    /// With no override for the face, `cap_height` walks its chain: the top of the outline of the
+    /// face's "A", else the OS/2 value when the face has one, else the height of its "H", else an
+    /// estimate from the ascent (the synthetic faces in `tests/ttf_cap_height.rs` pin each step
+    /// and what differs between them; this reads a real face when one is installed). Uses the first of
     /// these common fonts that is installed (Windows, macOS and Linux each have one); skips
     /// without any. No override is in play: `CADCRAFT_CAP_HEIGHT` names other faces, and the
     /// test binary's env is read once — a face this test does not name stays unoverridden.
@@ -1796,6 +1858,8 @@ mod cap_height_override_tests {
         let got = cap_height(&f);
         let want = if cap_height_overrides().contains_key(&named) {
             return; // this installation pins the face: the override leg is covered by the parser tests
+        } else if let Some(top) = a_outline_top(&f) {
+            top
         } else if let Some(cap) = m.cap_height.filter(|c| c.is_finite() && *c > 0.0) {
             f64::from(cap)
         } else if let Some(h) = h_height() {
