@@ -1068,6 +1068,40 @@ fn renamed_user_blocks_unknown_entities_follow_the_rename() {
     assert!(second.entities.is_empty(), "nothing routed into Second");
 }
 
+/// A renamed user block keeps its foreign BLOCK extras (looked up by source
+/// name), and the layout record keeping the original name does not inherit them.
+#[test]
+fn renamed_user_block_keeps_its_foreign_block_extras() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("B".into());
+    d.layouts.push(second);
+    let mut user = cadcraft_doc::Block::new("B");
+    user.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x789),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(user.name.clone(), std::sync::Arc::new(user));
+    std::sync::Arc::make_mut(&mut d.foreign).records.insert(
+        ("BLOCK".into(), "B".into()),
+        cadcraft_doc::foreign::ForeignExtra { props: vec![RawTag { code: 300, value: "PAYLOAD".into() }], ..Default::default() },
+    );
+    let text = write_dxf(&d);
+    // The props land on the renamed block's BLOCK marker, not the layout's.
+    let record_segment = |name: &str| {
+        let lines: Vec<&str> = text.lines().collect();
+        let start = (0..lines.len()).find(|&i| {
+            lines[i].trim() == "BLOCK" && lines.get(i + 1..i + 14).is_some_and(|w| w.windows(2).any(|p| p[0].trim() == "2" && p[1].trim() == name))
+        })?;
+        let end = (start + 1..lines.len()).find(|&i| lines[i].trim() == "ENDBLK").map(|i| i + 2).unwrap_or(lines.len());
+        Some(lines[start..end].join("\n"))
+    };
+    let renamed_segment = record_segment("B1").expect("the renamed BLOCK");
+    assert!(renamed_segment.contains("PAYLOAD"), "the renamed block keeps its foreign extras:\n{renamed_segment}");
+    assert!(!record_segment("B").is_some_and(|s| s.contains("PAYLOAD")), "the layout block does not inherit them");
+}
+
 /// A multileader whose content block was renamed for a layout collision keeps
 /// its block handle (group 341) pointing at the renamed record, so the
 /// content survives the round trip.

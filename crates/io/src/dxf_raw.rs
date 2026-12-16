@@ -1911,6 +1911,20 @@ impl Map<'_> {
 }
 
 /// The extras of a written record, if the drawing keeps any for it.
+/// The foreign-record key for a written BLOCK name: a renamed user block's
+/// extras live under its source name; a record keeping a renamed block's
+/// original name (a layout's) gets none of them.
+fn source_block_key(written: &str, renamed_out: &HashMap<String, String>, renamed_src: &HashSet<String>) -> Option<String> {
+    let w = up(written);
+    if let Some(s) = renamed_out.get(&w) {
+        return Some(s.clone());
+    }
+    if renamed_src.contains(&w) {
+        return None;
+    }
+    Some(w)
+}
+
 fn extra_for<'a>(
     f: &'a Foreign,
     xd: &XdataOf,
@@ -2024,6 +2038,21 @@ pub(crate) fn finish(
     if f.is_empty() && unknown.is_empty() && xd.is_empty() {
         return HashSet::new();
     }
+    // Written (output) name → source name for renamed user blocks, and the
+    // renamed source names themselves: foreign BLOCK extras are keyed by
+    // source name, so a renamed block looks its extras up there, while a
+    // record keeping the original name (a layout's) inherits none of them.
+    let (renamed_out, renamed_src): (HashMap<String, String>, HashSet<String>) = {
+        let mut inv: HashMap<String, String> = HashMap::new();
+        let mut srcs: HashSet<String> = HashSet::new();
+        for b in d.blocks.values() {
+            if let Some(out) = block_renames.get(&up(&b.name)) {
+                inv.insert(up(out), up(&b.name));
+                srcs.insert(up(&b.name));
+            }
+        }
+        (inv, srcs)
+    };
     let recs = written_records(tags);
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let by_sec = |name: &str| -> Recs {
@@ -2073,7 +2102,7 @@ pub(crate) fn finish(
     let root_keys: HashSet<String> =
         objects.iter().find(|(_, s, _)| Some(*s) == root).map(|(_, _, t)| entries(t).into_iter().map(|(k, _)| up(&k)).collect()).unwrap_or_default();
     let attribs = written_attribs(&recs, tags);
-    let (mut attached, merged) = kept_dictionaries(f, &xd, &attribs, &recs, tags);
+    let (mut attached, merged) = kept_dictionaries(f, &xd, &attribs, &recs, tags, &renamed_out, &renamed_src);
     for (_, t) in planned.values().flatten() {
         let x = head(t.get(1..).unwrap_or(&[])).handle.and_then(|h| handle(&h)).and_then(|h| entity_extra(f, &xd, h));
         attached.extend(x.and_then(|x| x.xdict).map(Handle::hex));
@@ -2202,7 +2231,7 @@ pub(crate) fn finish(
             record(&map, &ur, ub, x.as_deref(), Some(extra), false, &mut out);
         }
         out.extend(tags.get(r.start).cloned());
-        let x = extra_for(f, &xd, &attribs, r, b, &block);
+        let x = source_block_key(&block, &renamed_out, &renamed_src).and_then(|k| extra_for(f, &xd, &attribs, r, b, &k));
         let joined = joined_into(&merged_into, b);
         if x.is_none() && Some(r.start) != root && joined.is_none() {
             out.extend(b.iter().map(|tag| {
@@ -2235,6 +2264,8 @@ fn kept_dictionaries(
     attribs: &HashMap<usize, String>,
     recs: &[Rec],
     tags: &[Tag],
+    renamed_out: &HashMap<String, String>,
+    renamed_src: &HashSet<String>,
 ) -> (HashSet<String>, HashMap<String, String>) {
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let mut block = String::new();
@@ -2244,7 +2275,11 @@ fn kept_dictionaries(
         if r.kind == "BLOCK" {
             block = up(&val(body(r), 2).unwrap_or_default());
         }
-        let Some(kept) = extra_for(f, xd, attribs, r, body(r), &block).and_then(|x| x.xdict) else { continue };
+        let Some(kept) =
+            source_block_key(&block, renamed_out, renamed_src).and_then(|k| extra_for(f, xd, attribs, r, body(r), &k)).and_then(|x| x.xdict)
+        else {
+            continue;
+        };
         match head(body(r)).xdict {
             None => {
                 attached.insert(kept.hex());
