@@ -367,7 +367,6 @@ fn language_fonts(language: &str) -> egui::FontDefinitions {
         if !chinese {
             paths.extend(japanese_font());
         }
-        paths.extend(cjk_font_for(language));
         paths.dedup();
         added.extend(
             paths
@@ -376,6 +375,14 @@ fn language_fonts(language: &str) -> egui::FontDefinitions {
                 .enumerate()
                 .map(|(i, bytes)| (format!("system-cjk-{i}"), std::sync::Arc::new(egui::FontData::from_owned(bytes)))),
         );
+        // The CJK face carries its index inside a collection (NotoSansCJK-Regular.ttc holds
+        // JP/KR/SC/TC/HK faces; index 0 is JP), so the interface script's regional face is
+        // the one egui loads, not always the first.
+        if let Some(face) = cjk_face_for(language) {
+            let mut data = egui::FontData::from_owned(face.bytes.as_ref().clone());
+            data.index = face.index;
+            added.push((format!("system-cjk-{}", added.len()), std::sync::Arc::new(data)));
+        }
         // العربية: an installed Arabic face after the Latin ones (egui's bundled faces carry no
         // Arabic glyphs), for the Arabic interface.
         if language == "ar"
@@ -906,8 +913,9 @@ fn installed<'a>(candidates: &'a [&'a str]) -> impl Iterator<Item = std::path::P
 
 /// Installed-font candidates with Chinese characters, in preference order for the interface's
 /// script: a Traditional Chinese interface takes the Traditional faces first (JhengHei before
-/// YaHei, the TC OTF before the SC one), every other interface the Simplified order. The other
-/// script's faces stay in the list as fallbacks, so a system with only one still shows Chinese.
+/// YaHei, the TC OTF before the SC one), with the Simplified faces after them as fallbacks, so
+/// a system with only one script still shows Chinese. Every other interface keeps the original
+/// Simplified list unchanged.
 #[cfg(not(target_arch = "wasm32"))]
 fn cjk_candidates(traditional: bool) -> &'static [&'static str] {
     if cfg!(target_os = "macos") {
@@ -919,12 +927,7 @@ fn cjk_candidates(traditional: bool) -> &'static [&'static str] {
                 "/System/Library/Fonts/Hiragino Sans GB.ttc",
             ]
         } else {
-            &[
-                "/System/Library/Fonts/PingFang.ttc",
-                "/System/Library/Fonts/STHeiti Light.ttc",
-                "/System/Library/Fonts/Hiragino Sans GB.ttc",
-                "/System/Library/Fonts/Hiragino Sans CNS.ttc",
-            ]
+            &["/System/Library/Fonts/PingFang.ttc", "/System/Library/Fonts/STHeiti Light.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc"]
         }
     } else if cfg!(windows) {
         if traditional {
@@ -939,14 +942,7 @@ fn cjk_candidates(traditional: bool) -> &'static [&'static str] {
                 "C:\\Windows\\Fonts\\simsun.ttc",
             ]
         } else {
-            &[
-                "C:\\Windows\\Fonts\\msyh.ttc",
-                "C:\\Windows\\Fonts\\msyh.ttf",
-                "C:\\Windows\\Fonts\\simsun.ttc",
-                "C:\\Windows\\Fonts\\msjh.ttc",
-                "C:\\Windows\\Fonts\\msjh.ttf",
-                "C:\\Windows\\Fonts\\mingliu.ttc",
-            ]
+            &["C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\msyh.ttf", "C:\\Windows\\Fonts\\simsun.ttc"]
         }
     } else if traditional {
         &[
@@ -967,7 +963,6 @@ fn cjk_candidates(traditional: bool) -> &'static [&'static str] {
             "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/google-noto-cjk/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/opentype/noto/NotoSansCJKsc-Regular.otf",
-            "/usr/share/fonts/opentype/noto/NotoSansCJKtc-Regular.otf",
             "/usr/local/share/fonts/noto/NotoSansCJK-Regular.ttc",
             "/usr/share/fonts/truetype/wqy/wqy-microhei.ttc",
             "/usr/share/fonts/wqy-microhei/wqy-microhei.ttc",
@@ -977,23 +972,45 @@ fn cjk_candidates(traditional: bool) -> &'static [&'static str] {
     }
 }
 
-/// An installed font with Chinese characters, for the Chinese interface; fonts are never bundled
-/// (only looked for where the OS or common packages put them). Checked once.
-pub fn cjk_font() -> Option<&'static std::path::Path> {
-    cjk_font_for("zh")
+/// Which face of a CJK collection serves the interface script, by family name: a collection
+/// such as NotoSansCJK-Regular.ttc holds JP/KR/SC/TC/HK faces and PingFang.ttc SC/TC/HK, so
+/// index 0 is another region's glyph shapes. `None` when no face names the script (a plain
+/// font file, or a collection of one script), leaving the first face.
+fn cjk_face_index(names: &[Option<String>], traditional: bool) -> Option<usize> {
+    let markers: &[&str] = if traditional {
+        &["cjk tc", "sans tc", "cns", "jhenghei", "mingliu", "pingfang tc", "heiti tc"]
+    } else {
+        &["cjk sc", "sans sc", "sans gb", "yahei", "simsun", "pingfang sc", "heiti sc"]
+    };
+    names.iter().position(|name| name.as_ref().is_some_and(|n| markers.iter().any(|m| n.to_lowercase().contains(m))))
 }
 
-/// [`cjk_font`] for `language`: the Traditional Chinese interface prefers Traditional faces
-/// ([`cjk_candidates`]), so its glyphs take the installed face ahead of the embedded Hant ones
-/// in [`language_fonts`]. Each script's answer is checked once.
-pub fn cjk_font_for(language: &str) -> Option<&'static std::path::Path> {
+/// The face of a CJK font file for the interface script ([`cjk_face_index`]), else its first.
+fn cjk_face(bytes: std::sync::Arc<Vec<u8>>, traditional: bool) -> Option<cadcraft_fonts::ttf::Face> {
+    let faces = cadcraft_fonts::ttf::faces(&bytes);
+    let names: Vec<Option<String>> = faces.iter().map(|f| f.family_name()).collect();
+    let index = cjk_face_index(&names, traditional).unwrap_or(0);
+    faces.into_iter().nth(index)
+}
+
+/// An installed face with Chinese characters for `language`'s script: the Traditional Chinese
+/// interface prefers Traditional faces ([`cjk_candidates`]) and, inside a collection, the
+/// Traditional regional face, so its glyphs take the installed face ahead of the embedded Hant
+/// ones in [`language_fonts`]. Fonts are never bundled. Each script's answer is checked once
+/// and cached, so capability checks and `install_fonts` observe the same face.
+pub fn cjk_face_for(language: &str) -> Option<&'static cadcraft_fonts::ttf::Face> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        static SIMPLIFIED: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
-        static TRADITIONAL: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+        static SIMPLIFIED: std::sync::OnceLock<Option<cadcraft_fonts::ttf::Face>> = std::sync::OnceLock::new();
+        static TRADITIONAL: std::sync::OnceLock<Option<cadcraft_fonts::ttf::Face>> = std::sync::OnceLock::new();
         let traditional = language == "zh-TW";
         let found = if traditional { &TRADITIONAL } else { &SIMPLIFIED };
-        found.get_or_init(|| first_font(cjk_candidates(traditional))).as_deref()
+        found
+            .get_or_init(|| {
+                installed(cjk_candidates(traditional))
+                    .find_map(|p| read_capped(&p, MAX_UI_FONT_BYTES).and_then(|bytes| cjk_face(std::sync::Arc::new(bytes), traditional)))
+            })
+            .as_ref()
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -1259,13 +1276,8 @@ pub fn cjk_covers_hangul() -> bool {
     *COVERS.get_or_init(|| {
         #[cfg(not(target_arch = "wasm32"))]
         {
-            // egui uses a collection's first face, and each letter from the first font with it.
-            let first_covers = |p: &std::path::Path| {
-                read_capped(p, MAX_UI_FONT_BYTES)
-                    .and_then(|bytes| cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).into_iter().next())
-                    .is_some_and(|face| covers_hangul(&face))
-            };
-            if cjk_font().is_some_and(first_covers) {
+            // The face egui loads for Chinese, and each letter from the first font with it.
+            if cjk_face_for("zh").is_some_and(covers_hangul) {
                 return true;
             }
         }
@@ -1347,8 +1359,8 @@ pub fn can_show(language: &str) -> bool {
         "ta" => tamil_font().is_some() || embedded_script("Taml"),
         // Traditional Chinese needs a Hant face (or an installed CJK font, which covers
         // both scripts); a Hans-only embedded face lacks Traditional-only glyphs.
-        "zh-TW" => cjk_font_for("zh-TW").is_some() || embedded_script("Hant"),
-        l if l.starts_with("zh") => cjk_font_for(l).is_some() || embedded_script("Hans") || embedded_script("Hant"),
+        "zh-TW" => cjk_face_for("zh-TW").is_some() || embedded_script("Hant"),
+        l if l.starts_with("zh") => cjk_face_for(l).is_some() || embedded_script("Hans") || embedded_script("Hant"),
         _ => true,
     }
 }
@@ -1690,28 +1702,41 @@ mod tests {
         });
     }
 
-    /// The installed CJK candidates lead with the interface script's faces and keep the other
-    /// script's as fallbacks: Traditional prefers JhengHei / the TC OTF, Simplified YaHei / SC.
+    /// The installed CJK candidates lead with the interface script's faces: Traditional prefers
+    /// JhengHei / the TC OTF and keeps the Simplified faces as fallbacks, while the Simplified
+    /// list is the original one, with no Traditional-only files added.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn cjk_candidates_prefer_the_interface_script() {
         let position = |candidates: &[&str], needle: &str| candidates.iter().position(|c| c.contains(needle));
         let (traditional, simplified) = (super::cjk_candidates(true), super::cjk_candidates(false));
-        // Both lists name the same files; only the order differs.
-        let (mut a, mut b) = (traditional.to_vec(), simplified.to_vec());
-        a.sort_unstable();
-        b.sort_unstable();
-        assert_eq!(a, b);
         if cfg!(windows) {
             assert!(position(traditional, "msjh") < position(traditional, "msyh"));
-            assert!(position(simplified, "msyh") < position(simplified, "msjh"));
+            assert!(position(simplified, "msyh").is_some() && position(simplified, "msjh").is_none());
         } else if cfg!(target_os = "macos") {
             assert!(position(traditional, "CNS") < position(traditional, "GB"));
-            assert!(position(simplified, "GB") < position(simplified, "CNS"));
+            assert!(position(simplified, "GB").is_some() && position(simplified, "CNS").is_none());
         } else {
             assert!(position(traditional, "CJKtc") < position(traditional, "CJKsc"));
-            assert!(position(simplified, "CJKsc") < position(simplified, "CJKtc"));
+            assert!(position(simplified, "CJKsc").is_some() && position(simplified, "CJKtc").is_none());
         }
+    }
+
+    /// Inside a CJK collection the interface script's regional face is picked by family name,
+    /// not index 0 (JP in NotoSansCJK-Regular.ttc); a file naming no region keeps its first face.
+    #[test]
+    fn cjk_face_index_picks_the_regional_face() {
+        let names: Vec<Option<String>> = ["Noto Sans CJK JP", "Noto Sans CJK KR", "Noto Sans CJK SC", "Noto Sans CJK TC", "Noto Sans CJK HK"]
+            .iter()
+            .map(|n| Some(n.to_string()))
+            .collect();
+        assert_eq!(super::cjk_face_index(&names, true), Some(3));
+        assert_eq!(super::cjk_face_index(&names, false), Some(2));
+        let pingfang: Vec<Option<String>> = ["PingFang SC", "PingFang TC", "PingFang HK"].iter().map(|n| Some(n.to_string())).collect();
+        assert_eq!(super::cjk_face_index(&pingfang, true), Some(1));
+        assert_eq!(super::cjk_face_index(&pingfang, false), Some(0));
+        assert_eq!(super::cjk_face_index(&[Some("WenQuanYi Micro Hei".into())], true), None);
+        assert_eq!(super::cjk_face_index(&[None], false), None);
     }
 
     /// What the gate asks of the table: an embedded face of the script stands in for an installed

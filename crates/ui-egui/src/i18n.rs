@@ -312,7 +312,7 @@ pub static LANGUAGES: [Language; 26] = [
     // French integer plurals (CLDR `fr`): one (0, 1), other, the Portuguese rule.
     Language { code: "fr", name: "Français", source: include_str!("i18n/fr.tsv"), plural: plural_pt, plural_forms: 2, catalog: OnceLock::new() },
     // Chinese has no grammatical plural: both `@plural` forms read the same. Its glyphs come from
-    // an installed CJK font (`theme::cjk_font`); without one the interface stays English.
+    // an installed CJK font (`theme::cjk_face_for`); without one the interface stays English.
     Language { code: "zh", name: "简体中文", source: include_str!("i18n/zh.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     // Traditional Chinese (Taiwan) has the same plural rule and CJK-font need as Simplified
     // Chinese above; its catalog carries the Construction Geometry row itself, so the
