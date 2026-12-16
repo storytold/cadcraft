@@ -261,25 +261,28 @@ fn spline(t: &T, from_dwg: bool) -> Spline {
     // AutoCAD writes no fit tolerance as 1e-10; read as a tolerance, an approximation could meet it.
     let tolerance = t.fd(44, 0.0);
     let tolerance = if tolerance <= 1e-10 { 0.0 } else { tolerance };
-    // AutoCAD takes a 12/13 tangent with its length (for a closed spline, its tangent where it
-    // closes), keeps it through fit-point edits and writes it back as it read it.
-    let fit_opts = cadcraft_geom::FitOptions { knots: Default::default(), start_tangent: tangent(12), end_tangent: tangent(13), tolerance }
-        .sanitized_keeping_length();
     // A DWG fit-point record keeps fit data and its knot spacing, not knots: the converter's knots
     // are its own clamped interpolation, so a square-root or uniform one is rebuilt as ours.
     let spacing = match flags & 0x1e0 {
-        64 => Some(cadcraft_geom::KnotParam::SqrtChord),
-        128 => Some(cadcraft_geom::KnotParam::Uniform),
+        64 if from_dwg => Some(cadcraft_geom::KnotParam::SqrtChord),
+        128 if from_dwg => Some(cadcraft_geom::KnotParam::Uniform),
         _ => None,
     };
+    // AutoCAD takes a 12/13 tangent with its length (for a closed spline, its tangent where it
+    // closes), keeps it through fit-point edits and writes it back as it read it.
+    let fit_opts = cadcraft_geom::FitOptions { knots: spacing.unwrap_or_default(), start_tangent: tangent(12), end_tangent: tangent(13), tolerance }
+        .sanitized_keeping_length();
     let mut sp = Spline { degree, knots, control, weights, fit: fit.clone(), closed, fit_opts };
-    if let Some(knots) = spacing.filter(|_| from_dwg && fit.len() >= 2) {
-        sp = Spline::fit_with_end_derivatives(&fit, sp.closed, cadcraft_geom::FitOptions { knots, ..fit_opts });
-    } else if !sp.is_valid() && fit.len() >= 2 {
+    // Rebuilt only while the fitter passes through the points (a closed fit falls back on one more
+    // point than it has): above that it makes them control points, so the converter's curve, which
+    // passes through them, is kept with the spacing for later refits. The cap also bounds the work
+    // the rebuild adds to reading the converter's output.
+    let rebuilt = (2..cadcraft_geom::MAX_INTERP_POINTS).contains(&fit.len());
+    if spacing.is_some() && rebuilt || !sp.is_valid() && fit.len() >= 2 {
         sp = Spline::fit_with_end_derivatives(&fit, sp.closed, fit_opts);
     } else if !sp.is_valid() && sp.control.len() >= 2 {
         sp = Spline::from_control(sp.control.clone(), degree);
-    } else if fit.len() >= 3 {
+    } else if spacing.is_none() && fit.len() >= 3 {
         // DXF keeps the knots, not how they were spaced: recover it for later refits.
         sp.fit_opts.knots = sp.infer_knot_param();
     }

@@ -972,3 +972,43 @@ mod entity_list_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod dwg_spline_tests {
+    use super::*;
+
+    /// A DWG fit spline with uniform spacing and more fit points than the fitter interpolates keeps
+    /// the converter's curve, which passes through them, rather than one that makes them its
+    /// control points, and keeps the spacing for later refits.
+    #[test]
+    #[expect(clippy::cast_precision_loss, reason = "The fit point count is bounded by MAX_INTERP_POINTS + 1, so it is exact as f64.")]
+    fn a_dwg_spline_with_more_fit_points_than_are_interpolated_keeps_the_converted_curve() {
+        let n = cadcraft_geom::MAX_INTERP_POINTS + 1;
+        let fit: Vec<Vec2> = (0..n).map(|i| Vec2::new(i as f64, (i % 3) as f64)).collect();
+        let converted = cadcraft_geom::Spline::from_control(fit.iter().map(|p| *p + Vec2::new(0.0, 1.0)).collect(), 3);
+        for closed in [false, true] {
+            let mut s = format!(
+                "0\nSECTION\n2\nENTITIES\n0\nSPLINE\n8\n0\n70\n{}\n71\n3\n72\n{}\n73\n{}\n74\n{}\n",
+                8 | 128 | u8::from(closed),
+                converted.knots.len(),
+                converted.control.len(),
+                fit.len()
+            );
+            for k in &converted.knots {
+                s.push_str(&format!("40\n{k}\n"));
+            }
+            for c in &converted.control {
+                s.push_str(&format!("10\n{}\n20\n{}\n30\n0\n", c.x, c.y));
+            }
+            for p in &fit {
+                s.push_str(&format!("11\n{}\n21\n{}\n31\n0\n", p.x, p.y));
+            }
+            s.push_str("0\nENDSEC\n0\nEOF\n");
+            let d = read_with_origin(s.as_bytes(), true, &ReadControl::default()).unwrap();
+            let Some(EntityKind::Spline(sp)) = d.model.iter().next().map(|e| &e.kind) else { panic!("no spline") };
+            assert_eq!(sp.control, converted.control, "closed={closed}");
+            assert_eq!(sp.knots, converted.knots, "closed={closed}");
+            assert_eq!(sp.fit_opts.knots, cadcraft_geom::KnotParam::Uniform, "closed={closed}");
+        }
+    }
+}
