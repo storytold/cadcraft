@@ -1278,6 +1278,7 @@ pub(super) fn tags_for(d: &Drawing, version: Version, target: Version, frozen_34
 /// Renames for user blocks colliding with preserved layout names (see the
 /// call site): upper-case original name -> written name.
 fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &super::blocks::DimBlockPlan) -> HashMap<String, String> {
+    let mut block_renames: HashMap<String, String> = HashMap::new();
     let mut taken_all: HashSet<String> = layout_names.iter().cloned().collect();
     taken_all.extend(d.blocks.keys().map(|k| k.to_ascii_uppercase()));
     for b in d.blocks.values() {

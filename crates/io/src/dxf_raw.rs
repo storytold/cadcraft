@@ -2041,7 +2041,6 @@ pub(crate) struct FinishOpts<'a> {
 /// objects written, by their handles in the drawing (the file gives them new ones).
 pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle, Vec<String>>, opts: FinishOpts) -> HashSet<Handle> {
     let FinishOpts { modern, target_modern, strings, bridge, renames } = opts;
-    let (block_renames, dim_block_renames) = (renames.user, renames.dim);
     let f = d.foreign.as_ref();
     let unknown = unknown_handles(d);
     let xd = own_data(d);
@@ -2056,7 +2055,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
         let mut inv: HashMap<String, String> = HashMap::new();
         let mut srcs: HashSet<String> = HashSet::new();
         for b in d.blocks.values() {
-            if let Some(out) = block_renames.get(&up(&b.name)) {
+            if let Some(out) = renames.user.get(&up(&b.name)) {
                 inv.insert(up(out), up(&b.name));
                 srcs.insert(up(&b.name));
             }
