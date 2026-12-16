@@ -394,6 +394,22 @@ fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
             }
         }
     }
+    // craft-ui draws titles, headings and strong text in its semibold family when the stack has
+    // one. Give that family the finished Proportional chain, so those roles keep the interface
+    // face and the system fallbacks added above.
+    let semibold = craft_ui::fonts::FontRef::named(craft_ui::fonts::SEMIBOLD);
+    let chain = stack.chain(&proportional).to_vec();
+    for name in stack.chain(&semibold).to_vec() {
+        if !chain.contains(&name) {
+            stack.remove(&name);
+        }
+    }
+    let faces = stack.flat_definitions();
+    for (index, name) in chain.iter().enumerate() {
+        if let Some(data) = faces.font_data.get(name) {
+            stack.insert(&semibold, index, name, (**data).clone());
+        }
+    }
     stack
 }
 
@@ -1209,6 +1225,8 @@ mod tests {
             assert_eq!(prop_chain.first().map(String::as_str), Some(primary_prop), "{language}: {prop_chain:?}");
             assert_eq!(mono_chain.first().map(String::as_str), Some("Hack"), "{language}: {mono_chain:?}");
             assert_eq!(mono_chain.iter().position(|name| name == "system-ui"), has_system_face.then_some(1), "{language}: {mono_chain:?}");
+            // craft-ui's semibold roles draw in the same faces, system fallbacks included.
+            assert_eq!(stack.chain(&FontRef::named(craft_ui::fonts::SEMIBOLD)), prop_chain, "{language}");
             if language == "vi" && has_system_face {
                 assert!(super::can_show("vi"));
                 assert!(super::shows_vietnamese("vi"));
