@@ -36,13 +36,13 @@ pub fn drawing_folder(document: Option<&Path>) -> Option<PathBuf> {
     match std::fs::canonicalize(&folder) {
         Ok(p) => Some(p),
         Err(e) => {
-            log::trace!("{}", unresolved_message(&e));
+            log::debug!("{}", unresolved_message(&e));
             None
         }
     }
 }
 
-/// The trace text for a drawing folder that can't be resolved: the OS error only, never the
+/// The debug log text for a drawing folder that can't be resolved: the OS error only, never the
 /// folder, which can carry a person's or client's name.
 fn unresolved_message(e: &std::io::Error) -> String {
     format!("drawing folder can't be resolved: {e}")
