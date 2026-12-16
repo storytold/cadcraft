@@ -2,7 +2,7 @@
 //! Volume, typed as at the command line.
 
 use cadcraft_engine::Session;
-use serde_json::json;
+use serde_json::{Value, json};
 
 fn run(lines: &[&str]) -> (Session, Vec<String>) {
     let mut s = Session::new();
@@ -472,4 +472,14 @@ fn check_parallel_json_takes_handles_or_points() {
     let end = r["distanceEnd"].as_f64().expect("distanceEnd is a number");
     assert!(end > start, "{r}");
     assert!(s.execute("parallel.check", &json!({"a": [[0, 0], [0, 0]], "b": [[0, 3], [10, 4]]})).is_err());
+    // A tolerance that is not a number is refused, not replaced by the default; null is the default.
+    let lean = json!({"a": [[0, 0], [1, 0]], "b": [[0, 0], [1, 5e-13]]});
+    let with = |t: Value| {
+        let mut p = lean.clone();
+        p["tolerance"] = t;
+        p
+    };
+    assert!(s.execute("parallel.check", &with(json!("0"))).is_err());
+    assert_eq!(s.execute("parallel.check", &with(json!(0))).unwrap()["parallel"], false);
+    assert_eq!(s.execute("parallel.check", &with(Value::Null)).unwrap()["parallel"], true);
 }

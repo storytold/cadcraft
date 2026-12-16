@@ -106,6 +106,24 @@ fn sideways(u: Vec2, w: Vec2, lu: f64) -> f64 {
     (u / lu).cross(w / sw).abs() * sw
 }
 
+/// The angle between `u` and `w` in degrees, 0 to 90, from both directions scaled to their
+/// largest component, so neither line's length (however tiny or huge) rounds it away; exactly 0
+/// when `offset` is exactly 0.
+fn angle(u: Vec2, w: Vec2, offset: f64) -> f64 {
+    if offset == 0.0 {
+        return 0.0;
+    }
+    let unit = |v: Vec2| v / v.x.abs().max(v.y.abs());
+    let (du, dw) = (unit(u), unit(w));
+    du.cross(dw).abs().atan2(du.dot(dw).abs()).to_degrees()
+}
+
+/// `k` × `num` / `den`, in whichever order keeps every step in f64's range, so it is infinite
+/// only when the result itself is.
+fn scaled(k: f64, num: f64, den: f64) -> f64 {
+    [k * (num / den), k / den * num, k * num / den].into_iter().find(|v| v.is_finite()).unwrap_or(f64::INFINITY)
+}
+
 /// Compare segment `b` with segment `a`; `None` when either has no length, or a line, the gap
 /// between them, a distance or the default tolerance is too large to hold.
 fn compare((a1, a2): (Vec2, Vec2), (b1, b2): (Vec2, Vec2), tolerance: Option<f64>) -> Option<Report> {
@@ -119,18 +137,15 @@ fn compare((a1, a2): (Vec2, Vec2), (b1, b2): (Vec2, Vec2), tolerance: Option<f64
         return None;
     }
     let offset = sideways(u, v, l1);
-    // How far the second line runs along the first; with the offset it gives the angle, so an
-    // offset of exactly 0 is an angle of exactly 0.
-    let along = (u / l1).dot(v / l2).abs() * l2;
     // The rounding of the coordinates themselves: two lines drawn parallel far from the origin
     // differ by this much without anyone having moved them. The first line's direction is only as
     // exact as its ends, and that error grows over the second line's length; the second line's
-    // ends add their own. The small factor goes first, so the product overflows only when the
-    // result itself would.
+    // ends add their own. The small factor goes first, and the length ratio is taken in an order
+    // that overflows only when the result itself would.
     let size = |p: Vec2, q: Vec2| [p.x.abs(), p.y.abs(), q.x.abs(), q.y.abs()].into_iter().fold(1.0, f64::max);
-    let noise = (1e-12 * size(a1, a2) / l1 * l2).max(1e-12 * size(b1, b2));
+    let noise = scaled(1e-12 * size(a1, a2), l2, l1).max(1e-12 * size(b1, b2));
     let r = Report {
-        angle: offset.atan2(along).to_degrees(),
+        angle: angle(u, v, offset),
         offset,
         length: l2,
         start: sideways(u, ds, l1),
@@ -176,10 +191,12 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
             (seg("h1", "p1")?, seg("h2", "p2")?)
         }
     };
-    let tolerance = p.get("tolerance").and_then(Value::as_f64);
-    if tolerance.is_some_and(|t| !(t.is_finite() && t >= 0.0)) {
-        return Err(bad(CMD, "`tolerance` must be 0 or more"));
-    }
+    // Missing or null is the default; anything else must be a number, so a typo such as "0" is
+    // refused rather than quietly measured against the default.
+    let tolerance = match p.get("tolerance") {
+        None | Some(Value::Null) => None,
+        Some(t) => Some(t.as_f64().filter(|t| t.is_finite() && *t >= 0.0).ok_or_else(|| bad(CMD, "`tolerance` must be a number, 0 or more"))?),
+    };
     Ok(compare(a, b, tolerance).ok_or_else(|| bad(CMD, "a line has no length, or the lines are too large to measure"))?.json())
 }
 
@@ -315,6 +332,17 @@ mod tests {
         assert!(r.tolerance < r.offset / 100.0, "tolerance {} near offset {}", r.tolerance, r.offset);
         // The same answer as a tolerance given in drawing units.
         assert_eq!(compare(short, long, Some(1e-8)).unwrap().parallel(), r.parallel());
+    }
+
+    #[test]
+    fn the_shortest_lines_f64_holds_keep_their_angle_and_default_tolerance() {
+        // A second line one subnormal step long: its length must not round the angle to 90°.
+        let r = compare(seg((0.0, 0.0), (1.0, 2.0)), seg((0.0, 0.0), (5e-324, 0.0)), Some(0.0)).unwrap();
+        assert!((r.angle - 2f64.atan().to_degrees()).abs() < 1e-9, "angle {}", r.angle);
+        // Two identical such lines: the default tolerance is finite, so they are measured, exactly parallel.
+        let tiny = seg((0.0, 0.0), (5e-324, 0.0));
+        let r = compare(tiny, tiny, None).unwrap();
+        assert!(r.parallel() && r.offset == 0.0 && r.tolerance.is_finite(), "offset {} tolerance {}", r.offset, r.tolerance);
     }
 
     #[test]
