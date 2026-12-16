@@ -1102,6 +1102,78 @@ fn renamed_user_block_keeps_its_foreign_block_extras() {
     assert!(!record_segment("B").is_some_and(|s| s.contains("PAYLOAD")), "the layout block does not inherit them");
 }
 
+/// Unknown entities of a dimension picture renamed for a layout collision
+/// land in the emitted picture block, not in the layout block holding the
+/// picture's read name.
+#[test]
+fn renamed_dimension_picture_keeps_its_unknown_entities() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("B".into());
+    d.layouts.push(second);
+    let mut picture = cadcraft_doc::Block::new("B");
+    picture.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x78A),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    picture.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x78B),
+        EntityKind::Unknown(cadcraft_doc::Unknown {
+            dxf_type: "OLE2FRAME".into(),
+            tags: vec![
+                cadcraft_doc::RawTag { code: 5, value: "78B".into() },
+                cadcraft_doc::RawTag { code: 330, value: "0".into() },
+                cadcraft_doc::RawTag { code: 100, value: "AcDbEntity".into() },
+                cadcraft_doc::RawTag { code: 8, value: "0".into() },
+                cadcraft_doc::RawTag { code: 100, value: "AcDbOle2Frame".into() },
+            ],
+            graphics: Vec::new(),
+        }),
+    ));
+    d.blocks.insert(picture.name.clone(), std::sync::Arc::new(picture));
+    let dim = cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+        defpt: cadcraft_doc::geom::Vec3::new(20.0, 10.0, 0.0),
+        text_mid: cadcraft_doc::geom::Vec3::ZERO,
+        p13: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0),
+        p14: cadcraft_doc::geom::Vec3::new(10.0, 0.0, 0.0),
+        p15: cadcraft_doc::geom::Vec3::ZERO,
+        p16: cadcraft_doc::geom::Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 0.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: Some("B".into()),
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+        insertion_point: cadcraft_doc::geom::Vec3::ZERO,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+    let text = write_dxf(&d);
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let dm = r
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Dimension(dm) => Some(dm),
+            _ => None,
+        })
+        .expect("the dimension");
+    let pic_name = dm.block.clone().expect("the picture name");
+    assert_ne!(pic_name, "B", "the picture was renamed");
+    let pic = r.block(&pic_name).expect("the emitted picture block");
+    assert!(
+        pic.entities.iter().any(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.dxf_type == "OLE2FRAME")),
+        "the unknown entity is in the emitted picture {pic_name:?}: {:?}",
+        pic.entities.iter().map(|e| &e.kind).collect::<Vec<_>>()
+    );
+    let second = r.layouts.iter().find(|l| l.name == "Second").expect("the Second layout");
+    assert!(second.entities.is_empty(), "nothing routed into Second");
+}
+
 /// A multileader whose content block was renamed for a layout collision keeps
 /// its block handle (group 341) pointing at the renamed record, so the
 /// content survives the round trip.

@@ -66,6 +66,9 @@ pub(super) struct Ctx {
     /// even when the picture was renamed (or its `*D` name is one
     /// `kept_named_dim_block` rejects).
     pub(super) dim_block_props: HashMap<String, std::sync::Arc<cadcraft_doc::Block>>,
+    /// Upper-case read picture name → the fresh `*D` name it was emitted under
+    /// (raw-entity planning follows it there).
+    pub(super) dim_block_renames: HashMap<String, String>,
     /// Raster images' IMAGEDEF, IMAGEDEF_REACTOR and dictionary handles.
     pub(super) images: crate::dxf_image::Plan,
     /// The version the file ends up in (the DWG version for a DWG save): it decides which

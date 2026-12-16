@@ -2031,6 +2031,7 @@ pub(crate) fn finish(
     strings: bool,
     bridge: bool,
     block_renames: &HashMap<String, String>,
+    dim_block_renames: &HashMap<String, String>,
 ) -> HashSet<Handle> {
     let f = d.foreign.as_ref();
     let unknown = unknown_handles(d);
@@ -2077,7 +2078,7 @@ pub(crate) fn finish(
     // A proxy is dropped when its class isn't written, or when its strings have no place here.
     let no_room = |t: &[(i32, &str)]| !strings && proxy_has_string_stream(t.iter().copied());
     // Entities of types CADCraft doesn't model, placed among the written ones.
-    let mut planned = plan_unknown(d, &recs, tags, &roles, modern, target_modern, block_renames);
+    let mut planned = plan_unknown(d, &recs, tags, &roles, modern, target_modern, block_renames, dim_block_renames);
     for list in planned.values_mut() {
         list.retain_mut(|(_, t)| {
             if !t.first().is_some_and(|z| is_proxy(&z.str())) {
@@ -2348,6 +2349,7 @@ fn plan_unknown(
     modern: bool,
     target_modern: bool,
     block_renames: &HashMap<String, String>,
+    dim_block_renames: &HashMap<String, String>,
 ) -> HashMap<usize, Vec<(String, Vec<Tag>)>> {
     let stored = d.foreign.data_store_entities();
     let mut out: HashMap<usize, Vec<(String, Vec<Tag>)>> = HashMap::new();
@@ -2391,8 +2393,10 @@ fn plan_unknown(
     }
     for b in d.blocks.values() {
         // A block renamed for a layout collision is written under its new name:
-        // its raw entities follow it there, not into the layout's block.
-        let out_name = block_renames.get(&up(&b.name)).map(|s| s.as_str()).unwrap_or(&b.name);
+        // its raw entities follow it there, not into the layout's block. User
+        // blocks rename through `block_renames`; dimension pictures (skipped
+        // there) through the allocator's own map.
+        let out_name = block_renames.get(&up(&b.name)).or_else(|| dim_block_renames.get(&up(&b.name))).map(|s| s.as_str()).unwrap_or(&b.name);
         stores.push((&b.entities, br(out_name), false, endblk(out_name), "BLOCKS"));
     }
     for (store, owner, paper, end, sec) in stores {
