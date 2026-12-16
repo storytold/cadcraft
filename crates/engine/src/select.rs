@@ -1039,16 +1039,10 @@ fn segments_share_length(a: &Line, b: &Line) -> bool {
 /// object's frame draw through the renderer; there a selection-only build leaves curves and text
 /// out, so every polyline it returns is a run of drawn straight pieces, a closed block polyline's
 /// sides included. A pattern hatch's drawn strokes count too, its boundary sides staying with
-/// prims. A ray or xline draws from its base point out, so only that part is an edge. A SOLID or
-/// TRACE draws the sides of its outline.
+/// prims. A ray counts only ahead of its base, and an xline counts on both sides. A SOLID or TRACE
+/// draws the sides of its outline.
 fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fence: &[Line]) -> bool {
     let overlaps = |edge: Line| fence.iter().any(|f| segments_share_length(f, &edge));
-    let polylines = |list: &cadcraft_render::DisplayList| {
-        list.prims
-            .iter()
-            .filter(|p| p.kind == cadcraft_render::Kind::Polyline)
-            .any(|p| list.points(p).windows(2).any(|w| overlaps(Line::new(w[0], w[1]))))
-    };
     let renderer = matches!(
         &e.kind,
         EntityKind::Insert(_)
@@ -1067,7 +1061,14 @@ fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fe
             &cadcraft_render::Options { tolerance: tol, fill: false, ..Default::default() },
             frozen,
         );
-        let drawn = polylines(&list);
+        let drawn = list.prims.iter().any(|p| match p.kind {
+            cadcraft_render::Kind::Polyline => list.points(p).windows(2).any(|w| overlaps(Line::new(w[0], w[1]))),
+            cadcraft_render::Kind::Infinite { ray } => match list.points(p) {
+                [base, dir] => infinite_straight_overlap(*base, *dir, ray, fence),
+                _ => false,
+            },
+            _ => false,
+        });
         if renderer {
             // What these types draw comes from the renderer, so a miss there is a miss: prims()
             // could add a spline multileader's chords.
@@ -1443,6 +1444,25 @@ mod tests {
         let insert = insert_of("rectangle", (30.0, 40.0), 2.0, std::f64::consts::FRAC_PI_2);
         assert_eq!(block_fence_hits(&block, &insert, [(30.0, 45.0), (30.0, 55.0)], &[]), 1, "along the drawn side");
         assert_eq!(block_fence_hits(&block, &insert, [(29.0, 45.0), (29.0, 55.0)], &[]), 0, "beside it");
+    }
+
+    #[test]
+    fn a_fence_along_a_blocks_ray_or_xline_selects_only_the_drawn_part() {
+        let axis = RayLine { base: Vec3::ZERO, dir: Vec3::new(1.0, 0.0, 0.0) };
+        for (entity, behind) in [(EntityKind::Ray(axis.clone()), false), (EntityKind::XLine(axis), true)] {
+            // Give the block finite bounds on both sides of the base without crossing the fence.
+            let block = block_of("axis", vec![entity, line((-10.0, -1.0), (10.0, -1.0)), line((-10.0, 1.0), (10.0, 1.0))]);
+            let mut d = Drawing::new_metric();
+            d.blocks.insert(block.name.clone(), std::sync::Arc::new(block));
+            let insert = insert_of("axis", (30.0, 40.0), 2.0, std::f64::consts::FRAC_PI_2);
+            let handle = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+            let ahead = [Vec2::new(30.0, 42.0), Vec2::new(30.0, 48.0)];
+            let back = [Vec2::new(30.0, 32.0), Vec2::new(30.0, 38.0)];
+            assert!(select_fence_crossings_in(&d, &Space::Model, &[], &ahead).is_empty());
+            assert_eq!(select_fence(&d, &Space::Model, &ahead), vec![handle]);
+            assert_eq!(select_fence(&d, &Space::Model, &back).contains(&handle), behind);
+            assert_eq!(fence_hits_in(&d, [(30.001, 42.0), (30.001, 48.0)], &[]), 0, "a parallel miss");
+        }
     }
 
     #[test]
