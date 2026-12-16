@@ -65,6 +65,22 @@ fn page_setup_takes_a_typed_strip_and_refuses_no_size() {
     type_in(&mut h, "Width (mm)", "5000");
     assert!(h.query_by_label_contains("Type a size from 1 to").is_none());
     assert_eq!((page(&h).width_mm, page(&h).height_mm, page(&h).landscape), (594.0, 5000.0, true));
+    // Text left with an error does not come back when the manager opens again.
+    type_in(&mut h, "Width (mm)", "0");
+    assert!(h.query_by_label_contains("Type a size from 1 to").is_some());
+    h.state_mut().start("pagesetup");
+    h.run_steps(5);
+    assert!(h.query_by_label_contains("Type a size from 1 to").is_none());
+    assert_eq!(h.get_by_label("Width (mm)").value().as_deref(), Some("5000"));
+    // A size typed and left by clicking another control is kept, not lost to the click.
+    h.get_by_label("Width (mm)").focus();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("4000".into()));
+    h.run();
+    h.get_by_label("Portrait").click();
+    h.run_steps(5);
+    assert_eq!((page(&h).width_mm, page(&h).height_mm, page(&h).landscape), (594.0, 4000.0, true));
 }
 
 #[test]
@@ -76,7 +92,15 @@ fn an_inch_layout_types_its_sheet_in_inches() {
     app.start("pagesetup");
     let mut h = harness(app);
     assert!(h.query_by_label("Width (mm)").is_none());
+    // Shown rounded (11.811 in); moving through it without typing leaves the 300 mm as it is.
+    assert_eq!(h.get_by_label("Width (in)").value().as_deref(), Some("11.811"));
+    h.get_by_label("Width (in)").focus();
+    h.run();
+    h.key_press(egui::Key::Tab);
+    h.run_steps(5);
+    assert_eq!(page(&h).width_mm, 300.0);
     type_in(&mut h, "Height (in)", "100");
     let p = page(&h);
-    assert!((p.height_mm - 2540.0).abs() < 1e-9 && (p.width_mm - 300.0).abs() < 1e-9, "{} x {}", p.width_mm, p.height_mm);
+    assert_eq!(p.width_mm, 300.0);
+    assert!((p.height_mm - 2540.0).abs() < 1e-9, "{}", p.height_mm);
 }

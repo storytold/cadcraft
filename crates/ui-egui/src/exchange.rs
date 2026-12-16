@@ -230,7 +230,7 @@ fn preview_texture(ctx: &egui::Context, png: &[u8]) -> Result<TextureHandle, Str
     }
     let k = f64::from(side) / f64::from(w.max(h));
     let fit = |v: u32| ((f64::from(v) * k).round() as u32).clamp(1, side);
-    let full = image::RgbaImage::from_raw(w, h, img.rgba().to_vec()).ok_or("the preview is not an image")?;
+    let full = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(w, h, img.rgba()).ok_or("the preview is not an image")?;
     let small = image::imageops::resize(&full, fit(w), fit(h), image::imageops::FilterType::Triangle);
     let size = [small.width() as usize, small.height() as usize];
     Ok(ctx.load_texture("plot-preview", egui::ColorImage::from_rgba_unmultiplied(size, small.as_raw()), egui::TextureOptions::LINEAR))

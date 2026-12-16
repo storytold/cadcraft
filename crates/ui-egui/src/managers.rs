@@ -36,7 +36,10 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         "dimstyle" | "dimstyle.dimension" | "d" | "dst" | "ddim" => "dimstyle",
         "tablestyle" | "ts" => "tablestyle",
         "mleaderstyle" | "mls" => "mleaderstyle",
-        "pagesetup" => "pagesetup",
+        "pagesetup" => {
+            PAGESETUP_GEN.fetch_add(1, Ordering::Relaxed);
+            "pagesetup"
+        }
         "constraintsettings" | "csettings" => "csettings",
         "vports.named" => "namedvports",
         "plot" | "print" => {
@@ -588,18 +591,21 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
             let unit_mm = cadcraft_render::paper::page_unit_mm(d, page);
             let rows = PageRows { areas: &["layout"], scale: true, center: true, paper_mm: Some(unit_mm == 1.0), unit_mm };
             egui::Grid::new("pagesetup_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(right, |ui| {
-                if let Some((k, v)) = page_rows(ui, egui::Id::unique(("pagesetup", name)), page, &rows, &choices, None) {
+                if let Some((k, v)) =
+                    page_rows(ui, egui::Id::unique(("pagesetup", name, PAGESETUP_GEN.load(Ordering::Relaxed))), page, &rows, &choices, None)
+                {
                     if k == NEW_TABLE || k == EDIT_TABLE {
                         menu = Some(((k, v), name.clone()));
                     } else {
                         let mut params = json!({ "layout": name });
-                        match (params.as_object_mut(), v) {
-                            // A custom size: `width`, `height` and `landscape` together.
-                            (Some(o), Value::Object(size)) => o.extend(size),
-                            (Some(o), v) => {
-                                o.insert(k.into(), v);
+                        if let Some(o) = params.as_object_mut() {
+                            match (k, v) {
+                                // A custom size: `width`, `height` and `landscape` together.
+                                ("size", Value::Object(size)) => o.extend(size),
+                                (k, v) => {
+                                    o.insert(k.into(), v);
+                                }
                             }
-                            _ => {}
                         }
                         action = Some(("pagesetup", params));
                     }
@@ -670,11 +676,10 @@ struct PageRows {
     unit_mm: f64,
 }
 
-/// The temp ids of a custom sheet's width and height fields: the text typed while it is no size.
-/// They follow the units, so a text typed in the other units does not come back.
-fn size_ids(salt: egui::Id, unit_mm: f64) -> [egui::Id; 2] {
-    let at = salt.with(("size", unit_mm.to_bits()));
-    [at.with("width"), at.with("height")]
+/// The temp ids of a custom sheet's width and height fields: the text being typed, or typed and
+/// no size. [`page_rows`] drops it when the units or the device change.
+fn size_ids(salt: egui::Id) -> [egui::Id; 2] {
+    [salt.with("size_width"), salt.with("size_height")]
 }
 
 /// A size typed in `unit_mm` units, in millimetres, if it is one from 1 to 5080 mm.
@@ -684,7 +689,7 @@ fn size_mm(text: &str, unit_mm: f64) -> Option<f64> {
 
 /// Whether a custom sheet's width or height field holds text that is no size.
 fn size_invalid(ctx: &egui::Context, salt: egui::Id, unit_mm: f64) -> bool {
-    ctx.data_mut(|d| size_ids(salt, unit_mm).iter().any(|id| d.get_temp::<String>(*id).is_some_and(|t| size_mm(&t, unit_mm).is_none())))
+    ctx.data_mut(|d| size_ids(salt).iter().any(|id| d.get_temp::<String>(*id).is_some_and(|t| size_mm(&t, unit_mm).is_none())))
 }
 
 /// Width and height rows of a custom sheet, as it lies on the page, in `unit_mm` units. Returns
@@ -697,6 +702,7 @@ fn size_rows(ui: &mut egui::Ui, page: &cadcraft_doc::PageSetup, unit_mm: f64, id
     let sheet = if page.landscape { [page.height_mm, page.width_mm] } else { [page.width_mm, page.height_mm] };
     let labels = if inches { [crate::tl!("Width (in)"), crate::tl!("Height (in)")] } else { [crate::tl!("Width (mm)"), crate::tl!("Height (mm)")] };
     let mut out = None;
+    let mut wrong = false;
     for (i, label) in labels.into_iter().enumerate() {
         let label = ui.label(label);
         let id = ids[i];
@@ -704,7 +710,10 @@ fn size_rows(ui: &mut egui::Ui, page: &cadcraft_doc::PageSetup, unit_mm: f64, id
         let mut buf = held.clone().unwrap_or_else(|| fmt_num(sheet[i] / unit_mm));
         let edit = ui.add(egui::TextEdit::singleline(&mut buf).id(id.with("te")).desired_width(150.0)).labelled_by(label.id);
         let focused = ui.memory(|m| m.has_focus(id.with("te")));
-        if edit.lost_focus() {
+        if edit.lost_focus() && buf.trim() == fmt_num(sheet[i] / unit_mm) {
+            // Left as shown: the size stays exactly as it is, not as rounded for display.
+            ui.data_mut(|d| d.remove::<String>(id));
+        } else if edit.lost_focus() {
             match size_mm(&buf, unit_mm) {
                 Some(v) => {
                     ui.data_mut(|d| d.remove::<String>(id));
@@ -722,9 +731,12 @@ fn size_rows(ui: &mut egui::Ui, page: &cadcraft_doc::PageSetup, unit_mm: f64, id
         } else if focused || held.is_some() {
             ui.data_mut(|d| d.insert_temp(id, buf));
         }
+        // The error shows once the field is left, not while a size is being typed.
+        wrong |=
+            !ui.memory(|m| m.has_focus(id.with("te"))) && ui.data_mut(|d| d.get_temp::<String>(id)).is_some_and(|t| size_mm(&t, unit_mm).is_none());
         ui.end_row();
     }
-    if ui.data_mut(|d| ids.iter().any(|id| d.get_temp::<String>(*id).is_some_and(|t| size_mm(&t, unit_mm).is_none()))) {
+    if wrong {
         ui.label("");
         let text = if inches {
             crate::tf!("Type a size from {min} to {max} in", min = fmt_num(1.0 / 25.4), max = fmt_num(max / 25.4))
@@ -853,7 +865,8 @@ fn page_rows(
     // A sheet of the user's own size (#4080), then the device's papers, else the standard sizes;
     // a printer gets no custom size: it prints only its own papers.
     let device = choices.devices.iter().find(|dv| dv.name.eq_ignore_ascii_case(&page.device));
-    let custom = cadcraft_engine::cmd::plotters::custom_paper(device, page);
+    let sizable = device.is_none_or(|dev| !dev.system);
+    let custom = sizable && cadcraft_engine::cmd::plotters::custom_paper(device, page);
     let paper_label = ui.label("Paper size");
     let menu = egui::ComboBox::from_id_salt(salt.with("paper")).selected_text(page.paper.as_str()).width(190.0).show_ui(ui, |ui| {
         let names: Vec<&str> = match device {
@@ -861,7 +874,7 @@ fn page_rows(
             None => cadcraft_render::PAPER_SIZES.iter().map(|p| p.name).collect(),
         };
         // First, so it is found without scrolling a long list.
-        if device.is_none_or(|dev| !dev.system) {
+        if sizable {
             if ui.selectable_label(custom, crate::tl!("Custom size")).on_hover_text(crate::tl!("A sheet of the width and height you type")).clicked()
                 && !custom
             {
@@ -878,14 +891,16 @@ fn page_rows(
     });
     menu.response.labelled_by(paper_label.id);
     ui.end_row();
-    let ids = size_ids(salt, rows.unit_mm);
-    if custom {
-        if let Some(v) = size_rows(ui, page, rows.unit_mm, ids) {
-            change = Some(("size", v));
-        }
-    } else {
+    let ids = size_ids(salt);
+    // Text typed in other units, or for another device, does not come back.
+    let typed_for = (rows.unit_mm.to_bits(), page.device.to_ascii_lowercase());
+    let stale = ui.data_mut(|d| d.get_temp::<(u64, String)>(salt.with("size_for")).is_some_and(|f| f != typed_for));
+    if !custom || stale {
         ui.data_mut(|d| ids.iter().for_each(|id| d.remove::<String>(*id)));
     }
+    ui.data_mut(|d| d.insert_temp(salt.with("size_for"), typed_for));
+    // A size typed and left by clicking another control wins this frame: the typing is not lost.
+    let typed = if custom { size_rows(ui, page, rows.unit_mm, ids) } else { None };
     ui.label("Orientation");
     ui.horizontal(|ui| {
         if ui.radio(!page.landscape, "Portrait").clicked() && page.landscape {
@@ -1016,7 +1031,7 @@ fn page_rows(
         }
     });
     ui.end_row();
-    change
+    typed.map(|v| ("size", v)).or(change)
 }
 
 /// Apply a [`page_rows`] change to a page setup held by a dialog.
@@ -1078,6 +1093,8 @@ fn turn(page: &mut cadcraft_doc::PageSetup, landscape: bool) {
 
 /// Bumped each time PLOT opens its dialog, so it starts again from the page setup.
 static PLOT_GEN: AtomicU32 = AtomicU32::new(0);
+/// Bumped each time PAGESETUP opens its manager, so its size fields start without old text.
+static PAGESETUP_GEN: AtomicU32 = AtomicU32::new(0);
 
 /// Set while PLOTWINDOW picks the Plot dialog's window ("Window <").
 const PICKING_WINDOW: &str = "plot_picking_window";
@@ -1202,6 +1219,35 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
         }
     }
     p
+}
+
+/// The `pagesetup` parameters of the Plot dialog's Apply to Layout: Model remembers only its
+/// plot style table; a layout keeps the sheet as the dialog plots it.
+fn apply_params(st: &PlotState) -> Value {
+    let page = &st.page;
+    if st.target == "Model" {
+        return json!({ "layout": "Model", "plotStyleTable": style_label(page) });
+    }
+    let mut params = json!({
+        "layout": st.target,
+        "landscape": page.landscape,
+        "scaleToFit": page.scale_to_fit,
+        "lineweights": page.lineweights,
+        "plotTransparency": page.plot_transparency,
+        "plotStyleTable": style_label(page),
+    });
+    if let Some(o) = params.as_object_mut() {
+        if custom_sheet(page) {
+            // Its device, size and margins: no paper has its name.
+            o.insert("device".into(), json!(device_label(page)));
+            o.insert("width".into(), json!(page.width_mm));
+            o.insert("height".into(), json!(page.height_mm));
+            o.insert("margins".into(), json!(page.margins_mm));
+        } else {
+            o.insert("paper".into(), json!(page.paper));
+        }
+    }
+    params
 }
 
 /// Whether the dialog's page is a sheet of the user's own size: no paper of its device (no
@@ -1332,42 +1378,16 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         });
         ui.separator();
         ui.horizontal(|ui| {
-            if model {
-                if ui.button("Apply to Layout").on_hover_text("Remember this plot style table for Model").clicked() {
-                    action = Some(("pagesetup", json!({ "layout": "Model", "plotStyleTable": style_label(&st.page) })));
-                }
-            } else if ui
-                .add_enabled(sized, egui::Button::new("Apply to Layout"))
-                .on_hover_text("Save these settings in the layout's page setup")
-                .clicked()
-            {
-                let page = &st.page;
-                let mut params = json!({
-                    "layout": st.target,
-                    "landscape": page.landscape,
-                    "scaleToFit": page.scale_to_fit,
-                    "lineweights": page.lineweights,
-                    "plotTransparency": page.plot_transparency,
-                    "plotStyleTable": style_label(page),
-                });
-                if let Some(o) = params.as_object_mut() {
-                    if custom_sheet(page) {
-                        // The sheet as the dialog plots it: its device, size and margins.
-                        o.insert("device".into(), json!(device_label(page)));
-                        o.insert("width".into(), json!(page.width_mm));
-                        o.insert("height".into(), json!(page.height_mm));
-                        o.insert("margins".into(), json!(page.margins_mm));
-                    } else {
-                        o.insert("paper".into(), json!(page.paper));
-                    }
-                }
-                action = Some(("pagesetup", params));
+            let hover = if model { "Remember this plot style table for Model" } else { "Save these settings in the layout's page setup" };
+            if ui.add_enabled(sized, egui::Button::new("Apply to Layout")).on_hover_text(hover).clicked() {
+                action = Some(("pagesetup", apply_params(&st)));
             }
             preview = ui.add_enabled(sized, egui::Button::new("Preview")).on_hover_text("The sheet as these settings plot it").clicked();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 cancel = ui.button("Cancel").clicked();
                 let plot = ui.add_enabled(!unresolved && sized, egui::Button::new("OK"));
-                ok |= plot.on_disabled_hover_text(crate::tl!("Looking for the system printers")).clicked();
+                let why = if unresolved { crate::tl!("Looking for the system printers") } else { crate::tl!("Type a paper size first") };
+                ok |= plot.on_disabled_hover_text(why).clicked();
             });
         });
         if unresolved {
@@ -1724,9 +1744,9 @@ mod plot_dialog_tests {
         assert_eq!((p["width"].as_f64(), p["height"].as_f64()), (Some(594.0), Some(5000.0)));
         assert_eq!(p["margins"], json!(page.margins_mm));
         let mut s = Session::new();
-        // What Apply to Layout sends for it.
-        let apply =
-            json!({ "layout": "Layout1", "device": "CADCraft PDF", "width": 594.0, "height": 5000.0, "margins": page.margins_mm, "landscape": true });
+        // Apply to Layout keeps it in the layout's page setup.
+        let apply = apply_params(&st);
+        assert!(apply.get("paper").is_none(), "{apply}");
         s.execute("pagesetup", &apply).unwrap();
         let kept = plot_page(s.doc().unwrap(), "Layout1");
         assert_eq!((kept.width_mm, kept.height_mm, kept.landscape, kept.margins_mm), (594.0, 5000.0, true, page.margins_mm));

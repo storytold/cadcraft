@@ -329,10 +329,11 @@ impl PlotM {
     }
 
     /// Whether the layout keeps a sheet of the user's own size on the device answered (#4080): a
-    /// device that writes a file keeps it, as a page setup does when it changes device.
+    /// device that writes a file keeps it unless a paper is named, as a page setup does when it
+    /// changes device.
     fn keeps_custom(&self, s: &Session) -> bool {
         match (self.page(s), self.device(s)) {
-            (Some(p), Some(d)) => !d.system && custom_paper(find_device(&p.device).as_ref(), &p),
+            (Some(p), Some(d)) => self.a.paper.is_none() && !d.system && custom_paper(find_device(&p.device).as_ref(), &p),
             _ => false,
         }
     }

@@ -687,10 +687,26 @@ fn enter_keeps_a_custom_sheet_on_the_layouts_device() {
     // A file can name a paper the devices have for a sheet of another size: the size decides,
     // also when the plot answers another device that has that paper.
     s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page.paper = "ISO A4 (210.00 x 297.00 MM)".into();
-    s.execute("plottermanager", &json!({ "action": "new", "name": "Strip PDF 4080", "from": "CADCraft PDF", "output": "pdf" })).unwrap();
+    s.execute(
+        "plottermanager",
+        &json!({ "action": "new", "name": "Strip PDF 4080", "from": "CADCraft PDF", "output": "pdf", "orientation": "portrait" }),
+    )
+    .unwrap();
     let named = out(&dir, "named.pdf");
-    s.script(&format!("-PLOT Y\nLayout1\nStrip PDF 4080\n\nM L N L F 0,0 Y\n.\nY N N N\n{named}\nY Y\n")).unwrap();
+    // Enter at the orientation question too: the sheet keeps its own.
+    s.script(&format!("-PLOT Y\nLayout1\nStrip PDF 4080\n\nM\n\nN L F 0,0 Y\n.\nY N N N\n{named}\nY Y\n")).unwrap();
     assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
     assert!(is_sheet(media(&named), strip_pt, true), "{:?}", media(&named));
     assert_eq!(page(&mut s, "Layout1")["heightMm"], before["heightMm"]);
+    // On another device, a paper named at the question replaces the sheet, in the device's own
+    // orientation.
+    s.execute(
+        "plottermanager",
+        &json!({ "action": "new", "name": "Portrait PDF 4080", "from": "CADCraft PDF", "output": "pdf", "orientation": "portrait" }),
+    )
+    .unwrap();
+    let a4 = out(&dir, "a4.pdf");
+    s.script(&format!("-PLOT Y\nLayout1\nPortrait PDF 4080\nA4\nM\n\nN L F 0,0 Y\n.\nY N N N\n{a4}\nY Y\n")).unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    assert!(is_sheet(media(&a4), (210.0 / 25.4 * 72.0, 297.0 / 25.4 * 72.0), false), "{:?}", media(&a4));
 }
