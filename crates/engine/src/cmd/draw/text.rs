@@ -180,18 +180,23 @@ impl TextM {
         let Ok(d) = s.doc() else { return false };
         let last = d.space(&s.space()).and_then(|st| st.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t) } else { None }).last());
         let Some(t) = last else { return false };
-        let usable = |h: f64| h.is_finite() && h > 0.0;
-        let h = if usable(t.height) {
-            t.height
-        } else {
-            let size = d.header.f64("TEXTSIZE", 0.2);
-            // Neither the last text's height nor TEXTSIZE can space the next line: nothing to continue.
-            if !usable(size) {
-                return false;
-            }
-            size
+        // A DXF height of 0 is read as 1e-9, which draws at the style's height or TEXTSIZE: space by that
+        let usable = |h: f64| h.is_finite() && h > 1e-9;
+        let fixed = fixed_height(d, &t.style).unwrap_or(0.0);
+        // Neither the last text's height, its style's nor TEXTSIZE can space the next line: nothing to continue
+        let Some(h) = [t.height, fixed, d.header.f64("TEXTSIZE", 0.2)].into_iter().find(|h| usable(*h)) else {
+            return false;
         };
-        let r = if t.rotation.is_finite() { t.rotation } else { 0.0 };
+        // Aligned and fit text are drawn along their two points, whatever rotation the file stored
+        let two_points = match t.halign {
+            HAlign::Aligned | HAlign::Fit => t.align_pt.map(|p| p.xy()).filter(|p| {
+                let gap = t.insert.xy().dist(*p);
+                gap.is_finite() && gap > 1e-12
+            }),
+            _ => None,
+        };
+        let stored = if t.rotation.is_finite() { t.rotation } else { 0.0 };
+        let r = two_points.map(|p| t.insert.xy().angle_to(p)).filter(|r| r.is_finite()).unwrap_or(stored);
         // Aligned and fit text need two points: the next line is left-justified at the start point.
         let (j, from) = match t.halign {
             HAlign::Aligned | HAlign::Fit => ((HAlign::Left, VAlign::Baseline), t.insert.xy()),

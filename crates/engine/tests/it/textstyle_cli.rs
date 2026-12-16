@@ -85,7 +85,9 @@ fn annotative_styles_ask_for_the_paper_height() {
     let mut s = Session::new();
     lines(&mut s, &["-STYLE", "Anno", "", "A", "Y"]);
     assert!(s.prompt_text().contains("Match text orientation to layout?"), "{}", s.prompt_text());
+    let mark = s.log_mark();
     s.cmdline("N").unwrap();
+    assert!(!s.log_since(mark).iter().any(|l| l.contains("not supported")), "{:?}", s.log_since(mark));
     assert!(s.prompt_text().contains("Specify paper text height"), "{}", s.prompt_text());
     lines(&mut s, &["0.125", "", "", "", ""]);
     assert!(s.running.is_none(), "{}", s.prompt_text());
@@ -222,4 +224,15 @@ fn hostile_input_never_panics() {
         let r = s.execute("-style", &p);
         assert!(!matches!(r, Err(cadcraft_engine::EngineError::Internal(..))), "{p}: {:?}", r.as_ref().err());
     }
+}
+
+#[test]
+fn matching_the_layout_orientation_is_reported_as_not_applied() {
+    let mut s = Session::new();
+    lines(&mut s, &["-STYLE", "Anno", "", "A", "Y"]);
+    let mark = s.log_mark();
+    s.cmdline("Y").unwrap();
+    assert!(s.log_since(mark).iter().any(|l| l.contains("not supported")), "{:?}", s.log_since(mark));
+    // The command goes on as after No
+    assert!(s.prompt_text().contains("Specify paper text height"), "{}", s.prompt_text());
 }

@@ -84,6 +84,16 @@ struct State {
     /// Edits sent this pass (Apply, or Yes to the question), kept until the style command takes
     /// them: a refusal puts them back.
     sent: Option<Sent>,
+    /// A rename sent this pass, until the style command takes it.
+    renamed: Option<Renamed>,
+}
+
+/// A rename on its way to the style command: the action's place in the pass's list, and the names.
+#[derive(Clone)]
+struct Renamed {
+    at: usize,
+    from: String,
+    to: String,
 }
 
 /// Edits on their way to the style command: the action's place in the pass's list, the style,
@@ -183,11 +193,40 @@ fn over(into: &TextStyle, from: &TextStyle, unless: &TextStyle) -> TextStyle {
     out
 }
 
+/// A draft's fields left as they were when the edit began follow the style as it is now, and
+/// their baseline with them: each field is measured from the value it had when it was first
+/// edited, so a change made by another route before then is not taken for no edit.
+fn follow_untouched(saved: &TextStyle, edit: &mut TextStyle, base: &mut TextStyle) {
+    macro_rules! follow {
+        ($($field:ident),*) => {$(
+            if edit.$field == base.$field {
+                edit.$field = saved.$field.clone();
+                base.$field = saved.$field.clone();
+            }
+        )*};
+    }
+    follow!(font, big_font, height, width_factor, oblique, backwards, upside_down, vertical, annotative);
+}
+
 /// Sends the draft `e` of the chosen style (`saved`) to the style command, remembering it in
 /// case the command refuses it.
 fn send(st: &mut State, saved: &TextStyle, e: TextStyle, actions: &mut Vec<(&'static str, Value)>) {
     actions.push(("style", changed_params(&saved.name, &st.base, &e)));
     st.sent = Some(Sent { at: actions.len() - 1, selected: st.selected.clone(), edit: e, base: st.base.clone() });
+}
+
+/// The style command took a rename: the selection and the edits waiting for Apply belong to the
+/// style under its new name.
+fn follow_rename(ctx: &egui::Context, r: &Renamed) {
+    let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
+    if st.selected == r.from {
+        if let Some(e) = &mut st.edit {
+            e.name.clone_from(&r.to);
+            st.base.name.clone_from(&r.to);
+        }
+        st.selected.clone_from(&r.to);
+    }
+    super::set_temp(ctx, STATE, st);
 }
 
 /// The style command refused the edits sent: they wait again on their style, the dialog stays
@@ -219,11 +258,11 @@ fn deletable(name: &str, current: &str, used: &Used) -> bool {
     !name.eq_ignore_ascii_case("Standard") && !name.eq_ignore_ascii_case(current) && !is_used(used, name)
 }
 
-/// The text styles in use, by lower-case name.
+/// The text styles in use, by ASCII lower-case name, as the engine matches style names.
 type Used = HashSet<String>;
 
 fn is_used(used: &Used, name: &str) -> bool {
-    used.contains(&name.to_lowercase())
+    used.contains(&name.to_ascii_lowercase())
 }
 
 /// The text styles in use, worked out again only when the drawing changes.
@@ -236,7 +275,7 @@ fn in_use(ctx: &egui::Context, app: &CadApp) -> Arc<Used> {
     {
         return v;
     }
-    let v: Arc<Used> = Arc::new(cadcraft_engine::cmd::text_styles_in_use(&st.doc).iter().map(|n| n.to_lowercase()).collect());
+    let v: Arc<Used> = Arc::new(cadcraft_engine::cmd::text_styles_in_use(&st.doc).iter().map(|n| n.to_ascii_lowercase()).collect());
     ctx.data_mut(|m| m.insert_temp(id, (key, v.clone())));
     v
 }
@@ -269,7 +308,11 @@ fn face_of<'a>(font: &str, fonts: &'a [FontEntry]) -> Option<&'a FontEntry> {
         return None;
     }
     // Any case: font files are often named in capitals (ARIALN.TTF), and the renderer finds them so.
-    let stem = |s: &str| s.rsplit_once('.').map_or(s, |(a, _)| a).to_ascii_lowercase();
+    // Only a known outline extension is a file's: "Acme.Display" keeps its dot, as the renderer reads it
+    let stem = |s: &str| {
+        let s = s.to_ascii_lowercase();
+        [".ttf", ".otf", ".ttc", ".otc"].iter().find_map(|ext| s.strip_suffix(ext).map(str::to_string)).unwrap_or(s)
+    };
     fonts
         .iter()
         .find(|e| e.file.eq_ignore_ascii_case(&f) || stem(&e.file) == stem(&f))
@@ -419,15 +462,29 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
         st.last_focus = Some(id);
     }
     let sent = st.sent.take();
+    let renamed = st.renamed.take();
     super::set_temp(ctx, STATE, st);
     // Errors are echoed on the command line by `run`; a failed step stops the rest, and edits it
     // refused are kept.
     for (i, (cmd, p)) in actions.into_iter().enumerate() {
-        if let Err(e) = app.run(cmd, p) {
-            if let Some(sent) = sent.filter(|sent| sent.at == i) {
-                keep_draft(ctx, sent, &e.to_string(), open);
+        let rename = renamed.as_ref().filter(|r| r.at == i);
+        match app.run(cmd, p) {
+            Ok(_) => {
+                if let Some(r) = rename {
+                    follow_rename(ctx, r);
+                }
             }
-            break;
+            Err(e) => {
+                if let Some(sent) = sent.filter(|sent| sent.at == i) {
+                    keep_draft(ctx, sent, &e.to_string(), open);
+                }
+                if rename.is_some() {
+                    let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
+                    st.bad_input = Some(crate::tf!("The style was not renamed: {reason}", reason = e.to_string()));
+                    super::set_temp(ctx, STATE, st);
+                }
+                break;
+            }
         }
     }
     None
@@ -557,6 +614,9 @@ fn main_page(
     ui.label(RichText::new(crate::tf!("Current text style: {style}", style = current)).color(t.text_dim));
     ui.add_space(4.0);
     // The draft's changes over the style as it is now: a field it did not touch shows its current value.
+    if let Some(e) = &mut st.edit {
+        follow_untouched(saved, e, &mut st.base);
+    }
     let shown = st.edit.as_ref().map_or_else(|| saved.clone(), |e| over(saved, e, &st.base));
     let mut v = shown.clone();
     let before = st.selected.clone();
@@ -689,6 +749,10 @@ fn style_list(
                     let resp = ui.selectable_label(st.selected == s.name, label);
                     // The painted mark is also in the name, which starts with the visible style name.
                     let resp = if s.annotative { resp.accessible_name(crate::tf!("{style} (annotative)", style = s.name)) } else { resp };
+                    // The bold current style is told apart from the other unselected rows by its description
+                    if is_current {
+                        ui.ctx().accesskit_node_builder(resp.id, |node| node.set_description(crate::tl!("Current text style")));
+                    }
                     if st.selected == s.name {
                         chosen = Some(resp.clone());
                     }
@@ -734,15 +798,10 @@ fn style_list(
             let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             if ui.add_enabled(usable, egui::Button::new(crate::tl!("OK"))).clicked() || enter && usable {
                 if name != from {
+                    // The selection and the edits waiting for Apply follow the new name only once
+                    // the rename is taken (`follow_rename`); a refused one leaves them as they are
                     actions.push(("style.rename", json!({ "from": from, "to": name })));
-                    if st.selected == from {
-                        // Edits waiting for Apply belong to the style under its new name.
-                        if let Some(e) = &mut st.edit {
-                            e.name.clone_from(&name);
-                            st.base.name.clone_from(&name);
-                        }
-                        st.selected = name;
-                    }
+                    st.renamed = Some(Renamed { at: actions.len() - 1, from: from.clone(), to: name });
                 }
                 done = true;
             }
@@ -935,6 +994,8 @@ fn preview(ui: &mut egui::Ui, d: &Drawing, style: &TextStyle, size: egui::Vec2) 
     // The drawing area's color, as the theme and the user's model background give it.
     let bg = Tokens::get().canvas;
     (w, h, bg.to_array()).hash(&mut hasher);
+    // A rescan or font folder change can find the font the style names, as the canvas redraws for it
+    (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation()).hash(&mut hasher);
     let key = hasher.finish();
     let id = egui::Id::unique(("textstyle_preview", w, h));
     let cached = ui.data(|m| m.get_temp::<(u64, egui::TextureHandle)>(id)).filter(|(k, _)| *k == key).map(|(_, t)| t);

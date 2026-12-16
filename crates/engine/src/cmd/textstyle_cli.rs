@@ -276,10 +276,12 @@ impl Interactive for DashStyle {
                 // No asks for the height again, as it measures in the drawing.
                 self.ask = if self.style.annotative { Ask::Orientation } else { Ask::Height };
             }
-            // CADCraft doesn't model the layout orientation; the answer is taken and not kept.
+            // CADCraft doesn't model the layout orientation: Yes is reported as not applied, not kept
             Ask::Orientation => {
                 self.ask = Ask::Orientation;
-                yes(t, false)?;
+                if yes(t, false)? {
+                    s.echo("Matching text orientation to layout is not supported; the style keeps its own orientation.".to_string());
+                }
                 self.ask = Ask::PaperHeight;
             }
             Ask::PaperHeight => match t.map(number) {

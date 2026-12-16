@@ -38,10 +38,14 @@ pub fn installed_fonts() -> Vec<FontEntry> {
     /// The installed files' faces, with the font set's change count they were listed at.
     static INSTALLED: Mutex<Option<(u64, Arc<Vec<FontEntry>>)>> = Mutex::new(None);
     // Registered fonts (web builds, tests) have no file; installed files loaded so far are
-    // listed from their paths.
-    let registered: Vec<(String, Arc<Vec<u8>>)> = {
+    // listed from their paths. A font registered under an installed file's name overrides that
+    // file, so the registered face is listed in its place.
+    let (registered, overrides): (Vec<(String, Arc<Vec<u8>>)>, std::collections::HashSet<String>) = {
         let g = lock();
-        g.files.iter().filter(|(k, _)| !g.paths.contains_key(*k)).map(|(k, b)| (k.clone(), b.clone())).collect()
+        let live: Vec<(String, Arc<Vec<u8>>)> =
+            g.files.iter().filter(|(k, _)| g.registered.contains(*k) || !g.paths.contains_key(*k)).map(|(k, b)| (k.clone(), b.clone())).collect();
+        let overrides = live.iter().map(|(k, _)| k).filter(|k| g.paths.contains_key(*k)).cloned().collect();
+        (live, overrides)
     };
     let generation = super::generation();
     let cached = INSTALLED.lock().unwrap_or_else(PoisonError::into_inner).as_ref().filter(|(g, _)| *g == generation).map(|(_, v)| v.clone());
@@ -65,7 +69,7 @@ pub fn installed_fonts() -> Vec<FontEntry> {
         *INSTALLED.lock().unwrap_or_else(PoisonError::into_inner) = Some((generation, out.clone()));
         out
     });
-    let mut all = (*installed).clone();
+    let mut all: Vec<FontEntry> = installed.iter().filter(|e| !overrides.contains(&super::key(&e.file))).cloned().collect();
     for (stem, bytes) in registered {
         if let Some((family, style)) = memory_names(&bytes) {
             all.push(FontEntry { family, style, file: format!("{stem}.ttf") });

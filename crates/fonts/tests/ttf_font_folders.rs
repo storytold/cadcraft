@@ -53,6 +53,11 @@ fn a_font_in_a_user_folder_is_found_listed_and_dropped_with_the_folder() {
         assert!(!picker_lists("CADCraft Picker Face"));
         ttf::set_font_dirs(&[picked.to_string_lossy().to_string()]);
         assert!(picker_lists("CADCraft Picker Face"), "listed after the folder is added");
+        // A font registered under the file's name overrides it: the picker lists the registered
+        // face, not the shadowed file's
+        ttf::register("cadcraft-picker-face.ttf", names::font_with_names("CADCraft Override Face", "Regular"));
+        assert!(picker_lists("CADCraft Override Face"), "the registered override is listed");
+        assert!(!picker_lists("CADCraft Picker Face"), "the shadowed file is not listed");
         ttf::set_font_dirs::<&str>(&[]);
         assert!(!picker_lists("CADCraft Picker Face"), "gone with the folder");
         let _ = std::fs::remove_dir_all(&picked);

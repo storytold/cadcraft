@@ -70,11 +70,27 @@ fn click(h: &mut Harness<'static, CadApp>, label: &str) {
 /// Clicks the entry `label` of the context menu that is open. The dialog has a button of the same
 /// name (Rename), and the menu's entry comes after it: with only one match the menu is not open,
 /// and that button is not clicked in its place.
-fn click_menu_item(h: &mut Harness<'static, CadApp>, label: &str) {
-    let found: Vec<_> = h.get_all(by().label(label).role(Role::Button)).collect();
-    assert!(found.len() >= 2, "the context menu is open and has {label}");
-    found.last().expect("the menu's entry").click();
+fn click_menu_item(h: &mut Harness<'static, CadApp>, row: &str, label: &str) {
+    let entry = open_menu(h, row, label);
+    menu_entry(h, label, entry).click();
     h.run_steps(3);
+}
+
+/// Opens row `row`'s context menu and returns where its entry `label` is: the button that came
+/// with the menu, never the dialog's own button of the same name (the tree's order between the
+/// two is not fixed, and the dialog's may be the enabled one)
+fn open_menu(h: &mut Harness<'static, CadApp>, row: &str, label: &str) -> egui::Rect {
+    let before: Vec<egui::Rect> = h.get_all(by().label(label).role(Role::Button)).map(|n| n.rect()).collect();
+    h.get(by().label(row).role(Role::Button)).click_secondary();
+    h.run_steps(3);
+    let after: Vec<egui::Rect> = h.get_all(by().label(label).role(Role::Button)).map(|n| n.rect()).collect();
+    assert_eq!(after.len(), before.len() + 1, "the context menu is open and has {label}");
+    after.into_iter().find(|r| !before.contains(r)).expect("the menu's entry")
+}
+
+/// The context menu's entry `label` at `rect` (see [`open_menu`]).
+fn menu_entry<'h>(h: &'h Harness<'static, CadApp>, label: &'h str, rect: egui::Rect) -> egui_kittest::Node<'h> {
+    h.get_all(by().label(label).role(Role::Button)).find(|n| n.rect() == rect).expect("the menu's entry is still there")
 }
 
 /// Ticks or clears the checkbox `label`.
@@ -219,15 +235,26 @@ fn fields_the_draft_did_not_touch_show_changes_made_elsewhere() {
 }
 
 #[test]
+fn a_field_changed_elsewhere_and_then_put_back_in_the_dialog_is_sent() {
+    let mut h = dialog(|_| {});
+    type_into(&mut h, "1", "0.8");
+    // Backwards goes on by another route after the draft began; clearing it here is an edit
+    change_elsewhere(&mut h, json!({ "name": "Standard", "backwards": true, "current": false }));
+    check(&mut h, "Backwards");
+    click(&mut h, "Apply");
+    let st = style(&h, "Standard");
+    assert!(!st.backwards, "the cleared Backwards was sent");
+    assert_eq!(st.width_factor, 0.8);
+}
+
+#[test]
 fn set_current_from_the_context_menu_asks_about_edits_first() {
     let mut h = dialog(|app| {
         app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
     });
     type_into(&mut h, "1", "0.8");
     // The menu of another row than the chosen one.
-    h.get(by().label("Notes").role(Role::Button)).click_secondary();
-    h.run_steps(3);
-    click_menu_item(&mut h, "Set Current");
+    click_menu_item(&mut h, "Notes", "Set Current");
     assert!(h.query_by_label_contains("has been modified").is_some(), "asked before the style changes");
     assert_eq!(h.state().session.doc().unwrap().header.str("TEXTSTYLE", ""), "Standard");
     click(&mut h, "Yes");
@@ -240,9 +267,7 @@ fn rename_from_the_context_menu_takes_the_focus() {
     let mut h = dialog(|app| {
         app.run("style", json!({ "name": "Spare", "current": false })).unwrap();
     });
-    h.get(by().label("Spare").role(Role::Button)).click_secondary();
-    h.run_steps(3);
-    click_menu_item(&mut h, "Rename");
+    click_menu_item(&mut h, "Spare", "Rename");
     assert!(field(&h, "Spare").is_focused(), "the rename field has the focus");
 }
 
@@ -313,10 +338,15 @@ fn switching_drawings_discards_pending_edits() {
     h.run_steps(1);
     field(&h, "0.0000").type_text("7");
     h.run_steps(2);
+    let uid = h.state().session.state().unwrap().uid;
     h.state_mut().run("document.switch", json!({ "index": 0 })).unwrap();
     h.run_steps(4);
+    assert_ne!(h.state().session.state().unwrap().uid, uid, "another drawing is active");
     assert!(!enabled(&h, "Apply"));
     assert_eq!(style(&h, "Standard").height, 0.0);
+    // The new drawing's field shows its own height, not the 7 typed in the other drawing
+    field(&h, "0.0000");
+    assert!(h.query(by().value("7").role(Role::TextInput)).is_none(), "the typed 7 did not cross the switch");
     click(&mut h, "Close");
     assert!(h.state().ui.dialog.is_none());
 }
@@ -396,9 +426,7 @@ fn a_rename_keeps_the_edits_waiting_for_apply() {
     });
     click(&mut h, "Spare");
     check(&mut h, "Backwards");
-    h.get(by().label("Spare").role(Role::Button)).click_secondary();
-    h.run_steps(3);
-    click_menu_item(&mut h, "Rename");
+    click_menu_item(&mut h, "Spare", "Rename");
     type_into(&mut h, "Spare", "Extra");
     // The edit stays with the style under its new name; undone, nothing waits for Apply.
     assert!(enabled(&h, "Apply"));
@@ -429,15 +457,11 @@ fn set_current_rename_and_delete() {
     h.state_mut().run("style.current", json!({ "name": "Standard" })).unwrap();
     h.run_steps(3);
     click(&mut h, "Spare");
-    h.get(by().label("Spare").role(Role::Button)).click_secondary();
-    h.run_steps(3);
-    click_menu_item(&mut h, "Rename");
+    click_menu_item(&mut h, "Spare", "Rename");
     type_into(&mut h, "Spare", "Extra");
     assert!(h.state().session.doc().unwrap().text_style("Extra").is_some());
     // A name in use isn't offered: Extra keeps its name and stays chosen.
-    h.get(by().label("Extra").role(Role::Button)).click_secondary();
-    h.run_steps(3);
-    click_menu_item(&mut h, "Rename");
+    click_menu_item(&mut h, "Extra", "Rename");
     type_into(&mut h, "Extra", "Used");
     assert!(!enabled(&h, "OK"));
     assert!(h.state().session.doc().unwrap().text_style("Extra").is_some());
@@ -724,9 +748,9 @@ fn delete_from_the_context_menu_by_the_keyboard_keeps_the_focus_in_the_dialog() 
     tab_to(&mut h, "Spare");
     press(&mut h, Key::Enter);
     // The menu opens with the pointer; its Delete entry takes the focus and Enter chooses it.
-    h.get(by().label("Spare").role(Role::Button)).click_secondary();
-    h.run_steps(3);
-    h.get_all(by().label("Delete").role(Role::Button)).last().expect("the menu has the entry").focus();
+    // The menu's own entry, beside the dialog's Delete button: never the button standing in for it
+    let entry = open_menu(&mut h, "Spare", "Delete");
+    menu_entry(&h, "Delete", entry).focus();
     h.run_steps(2);
     press(&mut h, Key::Enter);
     assert!(h.state().session.doc().unwrap().text_style("Spare").is_none(), "Spare is deleted");
@@ -742,9 +766,8 @@ fn a_menu_choice_that_turns_off_the_control_last_focused_leaves_the_focus_in_the
     press(&mut h, Key::Enter);
     // The main Set Current button has the focus; the menu's Set Current turns that button off.
     tab_to(&mut h, "Set Current");
-    h.get(by().label("Spare").role(Role::Button)).click_secondary();
-    h.run_steps(3);
-    h.get_all(by().label("Set Current").role(Role::Button)).last().expect("the menu has the entry").focus();
+    let entry = open_menu(&mut h, "Spare", "Set Current");
+    menu_entry(&h, "Set Current", entry).focus();
     h.run_steps(2);
     press(&mut h, Key::Enter);
     h.run_steps(4);

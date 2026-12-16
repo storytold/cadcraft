@@ -5,6 +5,7 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{EntityKind, HAlign, MText, Text, VAlign};
+use cadcraft_engine::geom::Vec3;
 use serde_json::json;
 
 fn lines(s: &mut Session, input: &[&str]) {
@@ -160,6 +161,51 @@ fn enter_at_the_start_point_does_not_continue_with_an_unusable_height() {
     lines(&mut s, &["TEXT", ""]);
     assert!(s.running.is_none(), "Enter ends the command: {}", s.prompt_text());
     assert_eq!(texts(&s).len(), 1, "no text of height 0 was made");
+}
+
+/// Edits the drawing's only TEXT in place.
+fn edit_first_text(s: &mut Session, edit: impl FnOnce(&mut Text)) {
+    let d = s.doc_mut().unwrap();
+    let handle = d.model.iter().next().expect("the first text").handle;
+    d.model.modify(handle, |e| {
+        if let EntityKind::Text(t) = &mut e.kind {
+            edit(t);
+        }
+    });
+}
+
+#[test]
+fn continuing_below_an_imported_zero_height_text_spaces_by_the_height_it_is_drawn_at() {
+    let mut s = Session::new();
+    lines(&mut s, &["TEXT", "10,10", "2", "0", "First", ""]);
+    // A DXF height of 0 is read as 1e-9: the text draws at TEXTSIZE, so the lines are spaced by it
+    s.doc_mut().unwrap().header.set_f64("TEXTSIZE", 3.0);
+    edit_first_text(&mut s, |t| t.height = 1e-9);
+    lines(&mut s, &["TEXT", "", "Second", ""]);
+    let t = texts(&s);
+    assert_eq!(t.len(), 2);
+    let p = t[1].justify_point();
+    assert!(close(t[1].height, 3.0), "{}", t[1].height);
+    assert!(close(p.x, 10.0) && close(p.y, 10.0 - 3.0 * 5.0 / 3.0), "{p:?}");
+}
+
+#[test]
+fn continuing_below_a_fit_text_follows_its_two_points() {
+    let mut s = Session::new();
+    lines(&mut s, &["TEXT", "0,0", "2", "0", "First", ""]);
+    // Fit along +Y with a stored rotation of 0: the text is drawn at 90°, so the next line goes to +X
+    edit_first_text(&mut s, |t| {
+        t.halign = HAlign::Fit;
+        t.align_pt = Some(Vec3::new(0.0, 10.0, 0.0));
+        t.rotation = 0.0;
+    });
+    lines(&mut s, &["TEXT", "", "Second", ""]);
+    let t = texts(&s);
+    assert_eq!(t.len(), 2);
+    assert!(close(t[1].rotation.to_degrees(), 90.0), "{}", t[1].rotation.to_degrees());
+    assert_eq!((t[1].halign, t[1].valign), (HAlign::Left, VAlign::Baseline));
+    let p = t[1].justify_point();
+    assert!(close(p.x, 2.0 * 5.0 / 3.0) && close(p.y, 0.0), "{p:?}");
 }
 
 #[test]
