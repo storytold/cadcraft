@@ -1824,7 +1824,7 @@ dependencies = [
 [[package]]
 name = "craft-shx"
 version = "0.1.0"
-source = "git+https://github.com/whaslbeck/craft-libs?rev=ed8a868c206ab376df2dd76e91ff5e30661bbb76#ed8a868c206ab376df2dd76e91ff5e30661bbb76"
+source = "git+https://github.com/storytold/craft-libs?rev=b675e87a1ef430f15dada340bbf3441b63b51383#b675e87a1ef430f15dada340bbf3441b63b51383"
 
 [[package]]
 name = "craft-svg"
