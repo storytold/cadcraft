@@ -368,9 +368,14 @@ Portage refuses the file unless it matches the overlay's `Manifest`. To check th
 release's own file, run `sha256sum` on it in your `DISTDIR` and compare with the release's
 `SHA256SUMS.txt`.
 
+Run these as root. They assume that `/etc/portage/package.accept_keywords` is a directory; if it is
+a file on your system, add the `~amd64` line to that file instead.
+
 ```sh
+emerge --ask --noreplace app-eselect/eselect-repository
 eselect repository add snakebyte git https://github.com/switch87/snakebyte-overlay.git
 emaint sync -r snakebyte
+mkdir -p /etc/portage/package.accept_keywords
 echo 'media-gfx/cadcraft-bin ~amd64' >> /etc/portage/package.accept_keywords/cadcraft
 emerge --ask media-gfx/cadcraft-bin
 ```
