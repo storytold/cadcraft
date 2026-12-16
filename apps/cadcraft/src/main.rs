@@ -629,9 +629,11 @@ fn main() -> eframe::Result {
             }
         }
     }
-    // A launch that only names files hands them to the CADCraft already running and exits.
+    // A launch that only names files hands them to the CADCraft already running and exits. One with
+    // `--defaults` opens them in a window of its own: the running one would take the files but never
+    // read the defaults file, and the launch would exit without checking it.
     let handed = single_instance::absolute(&files);
-    let may_hand_off = handed.is_some() && !launch.new_window && !files.is_empty() && control_port.is_none() && !sample;
+    let may_hand_off = handed.is_some() && !launch.new_window && !files.is_empty() && control_port.is_none() && !sample && defaults.is_none();
     let instance = match single_instance::claim(handed.as_deref().unwrap_or_default(), may_hand_off, launch_profile::current().root()) {
         single_instance::Claim::HandedOff => return Ok(()),
         single_instance::Claim::Primary(server) => Some(server),
