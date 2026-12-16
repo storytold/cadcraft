@@ -318,11 +318,7 @@ impl DocState {
         // one, else the writer's own fallback (1.6) — never a 1.0 placeholder:
         // the writer fits the saved view through the aspect it writes
         // (group 41), so a placeholder would fit twisted views wrong.
-        let aspect = active
-            .and_then(|c| c.tiles.first())
-            .filter(|t| t.aspect.is_finite() && t.aspect > 0.0)
-            .map(|t| t.aspect)
-            .unwrap_or(1.6);
+        let aspect = active.and_then(|c| c.tiles.first()).filter(|t| t.aspect.is_finite() && t.aspect > 0.0).map(|t| t.aspect).unwrap_or(1.6);
         let d = Arc::make_mut(&mut self.doc);
         d.vports.retain(|c| !c.is_active());
         if twist != 0.0 {

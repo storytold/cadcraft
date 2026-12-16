@@ -121,14 +121,7 @@ fn a_single_untiled_view_keeps_its_twist_through_a_dxf_round_trip() {
 #[test]
 fn twisting_keeps_the_previous_tiles_aspect() {
     let mut s = session();
-    let tile = cadcraft_doc::VportTile {
-        min: Vec2::ZERO,
-        max: Vec2::new(1.0, 1.0),
-        center: Vec2::ZERO,
-        height: 20.0,
-        aspect: 0.75,
-        twist: 0.0,
-    };
+    let tile = cadcraft_doc::VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: Vec2::ZERO, height: 20.0, aspect: 0.75, twist: 0.0 };
     s.doc_mut().unwrap().vports = vec![cadcraft_doc::VportConfig { name: cadcraft_doc::VportConfig::ACTIVE.into(), tiles: vec![tile] }];
     s.execute("dview", &json!({ "twist": 30 })).unwrap();
     let dxf = cadcraft_io::write_dxf(s.doc().unwrap());
