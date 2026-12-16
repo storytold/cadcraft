@@ -268,9 +268,9 @@ fn is_impossible_unicode_vni_pair(prev: char, c: char) -> bool {
         return false;
     }
     (matches!(prev, 'A' | 'a')
-        && matches!(c, 'Ù' | 'ù' | 'Á' | 'á' | 'À' | 'à' | 'Ã' | 'ã' | 'Â' | 'â' | 'Ê' | 'ê' | 'É' | 'é' | 'È' | 'è' | 'Ú' | 'ú'))
-        || (matches!(prev, 'E' | 'e') && matches!(c, 'Ù' | 'ù' | 'Á' | 'á' | 'À' | 'à' | 'Ã' | 'ã' | 'Â' | 'â'))
-        || (matches!(prev, 'I' | 'i' | 'U' | 'u') && matches!(c, 'Ù' | 'ù' | 'Õ' | 'õ'))
+        && matches!(c, 'Ù' | 'ù' | 'Á' | 'á' | 'À' | 'à' | 'Ã' | 'ã' | 'Â' | 'â' | 'Ê' | 'ê' | 'É' | 'é' | 'È' | 'è' | 'Ú' | 'ú' | 'Õ' | 'õ'))
+        || (matches!(prev, 'E' | 'e') && matches!(c, 'Ù' | 'ù' | 'Á' | 'á' | 'À' | 'à' | 'Ã' | 'ã' | 'Â' | 'â' | 'Õ' | 'õ'))
+        || (matches!(prev, 'I' | 'i' | 'U' | 'u' | 'Y' | 'y' | 'Ô' | 'ô') && matches!(c, 'Ù' | 'ù' | 'Õ' | 'õ'))
         || (matches!(prev, 'O' | 'o') && matches!(c, 'Ù' | 'ù' | 'Â' | 'â' | 'Õ' | 'õ'))
 }
 
@@ -1699,5 +1699,122 @@ mod adversarial_tests {
         assert_eq!(transcode_vietnamese("kÌm", Some(".VnTimeH")), "KÈM");
         // Irreducible Tier-3 homoglyph boundary: standalone ALL-CAPS "KÌM" is also valid Unicode ("KÌM").
         assert_eq!(transcode_vietnamese("KÌM", Some(".VnTime")), "KÌM");
+    }
+
+    #[test]
+    fn test_all_vni_composites_and_singles_are_reachable_through_transcode() {
+        // Why: Sweeps the full domain of `match_vni_composite` (128 entries) and `match_vni_single`
+        // (14 entries) directly against `transcode_vietnamese(..., Some("VNI-Times"))` so no entry
+        // can be silently shadowed by the Unicode guard.
+        let mut composite_count = 0usize;
+        for b1 in 0x41u8..=0xFFu8 {
+            let c1 = b1 as char;
+            for b2 in 0x80u8..=0xFFu8 {
+                let c2 = b2 as char;
+                if let Some(expected) = match_vni_composite(c1, c2) {
+                    composite_count += 1;
+                    let raw = format!("{c1}{c2}");
+                    assert_eq!(transcode_vietnamese(&raw, Some("VNI-Times")), expected, "VNI standalone composite failed: {raw:?}");
+                    if c1.is_uppercase() && !matches!((c1, c2), ('O', 'Á') | ('O', 'À') | ('O', 'Ã')) {
+                        let phrase_raw = format!("{raw} TOÀN");
+                        let phrase_expected = format!("{expected} TỒN");
+                        assert_eq!(
+                            transcode_vietnamese(&phrase_raw, Some("VNI-Times")),
+                            phrase_expected,
+                            "VNI Tier-2 composite phrase failed: {phrase_raw:?}"
+                        );
+                    }
+                }
+            }
+        }
+        assert_eq!(composite_count, 128);
+
+        for (raw, expected) in [("BAÕO TOÀN", "BÃO TỒN"), ("VEÕ TOÀN", "VẼ TỒN"), ("YÙ TOÀN", "Ý TỒN"), ("LÔÙN TOÀN", "LỚN TỒN")]
+        {
+            assert_eq!(transcode_vietnamese(raw, Some("VNI-Times")), expected, "VNI Tier-2 phrase failed: {raw:?}");
+        }
+
+        let mut single_count = 0usize;
+        for b in 0x80u8..=0xFFu8 {
+            let c = b as char;
+            if let Some(expected) = match_vni_single(c) {
+                single_count += 1;
+                let raw = c.to_string();
+                let exp = expected.to_string();
+                assert_eq!(transcode_vietnamese(&raw, Some("VNI-Times")), exp, "VNI standalone single failed: {raw:?}");
+            }
+        }
+        assert_eq!(single_count, 14);
+    }
+
+    #[test]
+    fn test_all_tcvn3_singles_are_reachable_through_transcode() {
+        // Why: Sweeps every entry of `match_tcvn3_single` over 0x80..=0xFF standalone against
+        // `.VnTime` and `.VnTimeH`, documenting the only two irreducible standalone ALL-CAPS
+        // homoglyphs (`'Ì'` and `'Ý'`).
+        let mut single_count = 0usize;
+        for b in 0x80u8..=0xFFu8 {
+            let c = b as char;
+            if let Some(expected) = match_tcvn3_single(c) {
+                single_count += 1;
+                let raw = c.to_string();
+                if matches!(c, 'Ì' | 'Ý') {
+                    assert_eq!(transcode_vietnamese(&raw, Some(".VnTime")), raw, "TCVN3 homoglyph should stay literal: {raw:?}");
+                    assert_eq!(transcode_vietnamese(&raw, Some(".VnTimeH")), raw, "TCVN3H homoglyph should stay literal: {raw:?}");
+                    let mixed = format!("k{c}m");
+                    let exp_lower = format!("k{expected}m");
+                    let exp_upper = format!("K{}M", expected.to_uppercase());
+                    assert_eq!(transcode_vietnamese(&mixed, Some(".VnTime")), exp_lower, "TCVN3 mixed-case failed: {mixed:?}");
+                    assert_eq!(transcode_vietnamese(&mixed, Some(".VnTimeH")), exp_upper, "TCVN3H mixed-case failed: {mixed:?}");
+                } else {
+                    let exp_lower = expected.to_string();
+                    let exp_upper = expected.to_uppercase().to_string();
+                    assert_eq!(transcode_vietnamese(&raw, Some(".VnTime")), exp_lower, "TCVN3 standalone single failed: {raw:?}");
+                    assert_eq!(transcode_vietnamese(&raw, Some(".VnTimeH")), exp_upper, "TCVN3H standalone single failed: {raw:?}");
+                }
+            }
+        }
+        assert_eq!(single_count, 74);
+    }
+
+    #[test]
+    fn test_font_hint_variants_and_negative_guards() {
+        // Why: Verifies all legacy Vietnamese font stem families (TCVN3, TCVN3H, VNI) and
+        // ensures non-legacy fonts and empty/short stems return None, while `VNIcons` keeps its
+        // pinned Unicode/ASCII protection.
+        for font in [
+            ".VnTime",
+            ".VnArial.ttf",
+            ".VnTech",
+            ".VnMath",
+            ".VnGraph",
+            ".VnFlash",
+            ".VnBrush",
+            "vnsimli.shx",
+            "vntime.ttf",
+            "vnroman.shx",
+            "tcvn.ttf",
+            "vn",
+        ] {
+            assert_eq!(is_vietnamese_font(font), Some(VietnameseEncoding::Tcvn3), "Expected Tcvn3 for {font:?}");
+        }
+
+        for font in [".VnTimeH", ".VnArialH", "vntimeh.ttf", "vnarialh.shx"] {
+            assert_eq!(is_vietnamese_font(font), Some(VietnameseEncoding::Tcvn3H), "Expected Tcvn3H for {font:?}");
+        }
+
+        for font in ["VNI-Helve", "VNI-Times.ttf", "VNI-Aptima", "VHELVCN.TTF", "VTIMESN.TTF", "VAVON.TTF", "vcour.ttf"] {
+            assert_eq!(is_vietnamese_font(font), Some(VietnameseEncoding::Vni), "Expected Vni for {font:?}");
+        }
+
+        for font in ["", "   ", ".vn", "arial.ttf", "Standard", "romans.shx", "txt", "vnext.ttf", "vnorth", "Times New Roman"] {
+            assert_eq!(is_vietnamese_font(font), None, "Expected None for {font:?}");
+        }
+
+        assert_eq!(is_vietnamese_font("VNIcons"), Some(VietnameseEncoding::Vni));
+        let u = transcode_vietnamese("TÒA NHÀ", Some("VNIcons"));
+        assert!(matches!(u, Cow::Borrowed(_)) && u == "TÒA NHÀ");
+        let a = transcode_vietnamese("Home Search Settings", Some("VNIcons"));
+        assert!(matches!(a, Cow::Borrowed(_)) && a == "Home Search Settings");
     }
 }
