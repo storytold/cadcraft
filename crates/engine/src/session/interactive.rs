@@ -427,7 +427,7 @@ impl Session {
         // A routine that gave the interface a frame in the middle of `command` (a slow argument)
         // has the command it started running, and feeds it itself: a click or a typed token made
         // meanwhile is not one of its inputs. Esc is, and stops the routine.
-        if self.lisp_busy() && self.running.is_some() && input != Input::Cancel {
+        if self.lisp_busy() && self.running.is_some() && self.command_started_by_routine() && input != Input::Cancel {
             return Ok(());
         }
         let r = self.input_to_command(input);
