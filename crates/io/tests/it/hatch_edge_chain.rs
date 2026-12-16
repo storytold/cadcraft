@@ -404,6 +404,8 @@ fn slightly_open_single_loop_still_closes_without_losing_hatch() {
     let loops = read_loops(&[edges]);
     assert_eq!(loops.len(), 1);
     assert!(loops[0].vertices.len() >= 4);
+    assert!(filled(&loops, Vec2::new(50.0, 25.0)));
+    assert!(!filled(&loops, Vec2::new(50.0, 60.0)));
 }
 
 #[test]
@@ -586,4 +588,111 @@ fn collapsed_corner_bridges_on_surviving_core_are_kept() {
     assert!(filled(&loops_spur, Vec2::new(25.0, 25.0)));
     assert!(!filled(&loops_spur, Vec2::new(60.0, 60.0)));
     assert!(loops_spur[0].vertices.iter().all(|v| v.p.y >= -0.01));
+}
+
+#[test]
+fn duplicate_straight_edge_on_open_u_does_not_seed_fake_two_cycle() {
+    let corners = [Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 50.0), Vec2::new(0.0, 50.0)];
+    let forward_dup =
+        vec![line([0.0, 0.0], [100.0, 0.0]), line([100.0, 0.0], [100.0, 50.0]), line([100.0, 50.0], [0.0, 50.0]), line([100.0, 50.0], [0.0, 50.0])];
+    let reversed_dup =
+        vec![line([0.0, 0.0], [100.0, 0.0]), line([100.0, 0.0], [100.0, 50.0]), line([100.0, 50.0], [0.0, 50.0]), line([0.0, 50.0], [100.0, 50.0])];
+    for edges in [forward_dup, reversed_dup] {
+        let loops = read_loops(&[edges]);
+        assert_eq!(loops.len(), 1);
+        for c in corners {
+            assert!(loops[0].vertices.iter().any(|v| v.p.near(c, 1e-9)), "missing corner {c:?}");
+        }
+        assert!(filled(&loops, Vec2::new(75.0, 25.0)));
+    }
+
+    // Two curved semicircles forming a genuine 2-edge closed loop still seed the 2-core and peel
+    // an attached/disjoint stray leader.
+    let two_arcs_with_leader =
+        vec![Edge::Arc([50.0, 25.0], 10.0, 0.0, 180.0, true), Edge::Arc([50.0, 25.0], 10.0, 180.0, 360.0, true), line([80.0, 25.0], [100.0, 25.0])];
+    let arc_loops = read_loops(&[two_arcs_with_leader]);
+    assert_eq!(arc_loops.len(), 1);
+    for v in &arc_loops[0].vertices {
+        assert!((40.0..=60.0).contains(&v.p.x) && (15.0..=35.0).contains(&v.p.y), "unexpected leader vertex: {:?}", v.p);
+    }
+}
+
+#[test]
+fn degenerate_zero_length_edge_does_not_drop_open_run() {
+    let corners = [Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 50.0)];
+    let edges = vec![line([0.0, 0.0], [100.0, 0.0]), line([50.0, 25.0], [50.0, 25.0]), line([100.0, 0.0], [100.0, 50.0])];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    for c in corners {
+        assert!(loops[0].vertices.iter().any(|v| v.p.near(c, 1e-9)), "missing corner {c:?}");
+    }
+    assert!(filled(&loops, Vec2::new(75.0, 10.0)));
+    assert!(!filled(&loops, Vec2::new(25.0, 40.0)));
+}
+
+#[test]
+fn short_edge_closed_only_through_bridge_point_does_not_strip_open_u() {
+    let corners = [Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 50.0), Vec2::new(0.0, 50.0)];
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        line([100.0, 0.0], [100.0, 50.0]),
+        line([100.0, 50.0], [0.0, 50.0]),
+        line([0.0, 50.0], [0.0, 50.00012]),
+        line([0.0, 50.00006], [0.0, 50.00006]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    for c in corners {
+        assert!(loops[0].vertices.iter().any(|v| v.p.near(c, 1e-9)), "missing corner {c:?}");
+    }
+    assert!(filled(&loops, Vec2::new(50.0, 25.0)));
+}
+
+#[test]
+fn tiny_sub_tolerance_arc_does_not_strip_open_u() {
+    let corners = [Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 50.0), Vec2::new(0.0, 50.0)];
+    // Tiny arc between (0.0, 50.00004) and (0.00001, 50.00004) with bulge = 0.5 (sagitta 2.5e-6 << tol 1e-4).
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        line([100.0, 0.0], [100.0, 50.0]),
+        line([100.0, 50.0], [0.0, 50.0]),
+        Edge::Arc([0.000005, 50.00004375], 6.25e-6, 216.86989764584402, 323.130102354156, true),
+    ];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    for c in corners {
+        assert!(loops[0].vertices.iter().any(|v| v.p.near(c, 1e-9)), "missing corner {c:?}");
+    }
+    let straight: Vec<HatchLoop> = loops
+        .iter()
+        .map(|l| HatchLoop {
+            vertices: l.vertices.iter().map(|v| PolyVertex::new(v.p)).collect(),
+            outer: l.outer,
+            boundary_flags: l.boundary_flags,
+            sources: l.sources.clone(),
+        })
+        .collect();
+    assert!(filled(&straight, Vec2::new(50.0, 25.0)));
+}
+
+#[test]
+fn sub_tolerance_micro_step_spur_is_peeled_cleanly() {
+    let mut edges =
+        vec![line([0.0, 0.0], [100.0, 0.0]), line([100.0, 0.0], [100.0, 100.0]), line([100.0, 100.0], [0.0, 100.0]), line([0.0, 100.0], [0.0, 0.0])];
+    for i in 0..1000 {
+        let x0 = -(i as f64) * 0.00009;
+        let x1 = -((i + 1) as f64) * 0.00009;
+        edges.push(line([x0, 0.0], [x1, 0.0]));
+    }
+    let end_x = -1000.0 * 0.00009;
+    for i in 0..1000 {
+        let y0 = -(i as f64) * 0.00009;
+        let y1 = -((i + 1) as f64) * 0.00009;
+        edges.push(line([end_x, y0], [end_x, y1]));
+    }
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    assert!(loops[0].vertices.iter().all(|v| v.p.x >= -1e-9 && v.p.y >= -1e-9));
+    assert!(!filled(&loops, Vec2::new(-0.06, -0.03)));
+    assert!(filled(&loops, Vec2::new(50.0, 50.0)));
 }
