@@ -637,3 +637,73 @@ fn a_picture_that_answers_a_held_paste_is_not_pasted_over_when_the_wait_runs_out
     frame(&mut app, vec![], 5.0);
     assert_eq!(running(&app).as_deref(), Some("pasteimage"), "the picture's prompt is still there");
 }
+
+/// A picture that answers Paste as Block or Paste to Original Coordinates does not turn it into a picture paste: the
+/// command that was asked for runs, as it does when the answer is text.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_picture_that_answers_another_paste_command_runs_that_command() {
+    cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
+    let ctx = egui::Context::default();
+    let mut now = 0.0;
+    let mut frame = |app: &mut CadApp, events: Vec<egui::Event>| {
+        now += 0.01;
+        ctx.begin_pass(egui::RawInput { events, time: Some(now), ..Default::default() });
+        cadcraft_ui_egui::menus::shortcuts(app, &ctx);
+        ctx.end_pass().textures_delta.clear();
+    };
+    let running = |app: &CadApp| app.session.running.as_ref().map(|r| r.id.clone());
+    let picture = || vec![egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([4, 2], egui::Color32::RED)))];
+
+    let text = || vec![egui::Event::Paste("text from another program".into())];
+    // What running the held command leaves, when the clipboard answers with `answer`.
+    let mut outcome = |id: &'static str, answer: Vec<egui::Event>| {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let h = app.session.doc().unwrap().model.handles();
+        app.session.set_selection(h);
+        app.run("copyclip", json!({})).unwrap();
+        app.start(id);
+        frame(&mut app, vec![]);
+        frame(&mut app, answer);
+        (running(&app), app.session.doc().unwrap().model.handles().len())
+    };
+    for id in ["pasteblock", "pasteorig"] {
+        let by_text = outcome(id, text());
+        let by_picture = outcome(id, picture());
+        assert_ne!(by_picture.0.as_deref(), Some("pasteimage"), "{id}: the picture does not turn it into a picture paste");
+        assert_eq!(by_picture, by_text, "{id} runs as asked, as it does when the answer is text");
+    }
+    assert_eq!(outcome("pasteblock", picture()).0.as_deref(), Some("pasteblock"), "Paste as Block asks for its point");
+}
+
+/// A picture that arrives late, after the paste that asked for the clipboard was escaped and another command started,
+/// answers nothing: it does not cancel the command that is running.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_late_picture_does_not_cancel_a_command_started_after_the_paste_was_given_up() {
+    cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let h = app.session.doc().unwrap().model.handles();
+    app.session.set_selection(h);
+    app.run("copyclip", json!({})).unwrap();
+    let ctx = egui::Context::default();
+    let mut now = 0.0;
+    let mut frame = |app: &mut CadApp, events: Vec<egui::Event>, dt: f64| {
+        now += dt;
+        ctx.begin_pass(egui::RawInput { events, time: Some(now), ..Default::default() });
+        cadcraft_ui_egui::menus::shortcuts(app, &ctx);
+        ctx.end_pass().textures_delta.clear();
+    };
+    let running = |app: &CadApp| app.session.running.as_ref().map(|r| r.id.clone());
+
+    app.start("pasteclip");
+    frame(&mut app, vec![], 0.01);
+    cadcraft_ui_egui::cmdline::escape(&mut app);
+    app.start("line");
+    assert_eq!(running(&app).as_deref(), Some("line"));
+    let picture = egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([4, 2], egui::Color32::RED)));
+    frame(&mut app, vec![picture], 0.01);
+    assert_eq!(running(&app).as_deref(), Some("line"), "the late picture answers a paste that was given up");
+}

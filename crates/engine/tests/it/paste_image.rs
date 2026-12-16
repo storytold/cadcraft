@@ -219,3 +219,18 @@ fn a_one_pixel_high_picture_too_large_for_the_tables_is_stored_smaller_and_a_col
     assert!(e.to_string().contains("too small or too large"), "{e}");
     assert_eq!(frames(&s).len(), 1);
 }
+
+#[test]
+fn a_picture_whose_bitmap_the_reader_would_refuse_is_stored_smaller_and_shown() {
+    hooks();
+    let mut s = Session::new();
+    // 6700 x 6700 pixels at three bytes each is over the 128 MB a stored bitmap may take.
+    let (w, h) = (6700, 6700);
+    let big = Raster::new(w, h, [200u8, 100, 50, 255].repeat(w as usize * h as usize)).unwrap();
+    let png = cadcraft_io::raster::encode_png(&big).unwrap();
+    drop(big);
+    s.execute("pasteimage", &json!({ "data": base64_encode(&png), "at": [0, 0], "width": 10 })).unwrap();
+    let shown = s.doc().unwrap().rasters.get_ole(key(&s)).expect("the picture is shown");
+    assert!(shown.width() < w && shown.height() < h, "stored smaller: {} x {}", shown.width(), shown.height());
+    assert_eq!(shown.pixel(0, 0), Some([200, 100, 50, 255]), "the same picture, smaller");
+}

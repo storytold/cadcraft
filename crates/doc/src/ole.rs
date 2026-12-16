@@ -137,7 +137,13 @@ pub fn compound_file(contents: &[u8]) -> Option<Vec<u8>> {
 
 /// The data of an OLE2FRAME holding `picture`, a bitmap as a DIB, in the frame whose corners are `ul`,
 /// `ur`, `lr` and `ll`: the frame header the corners are kept in, then the compound file with its size.
+///
+/// `None` when the picture cannot be written, or could not be read back: a bitmap of [`MAX_STREAM`] bytes or more would be
+/// stored but never shown, so the caller makes the picture smaller.
 pub fn frame_data(corners: [(f64, f64); 4], dib: &[u8]) -> Option<Vec<u8>> {
+    if u64::try_from(dib.len()).ok()? >= MAX_STREAM {
+        return None;
+    }
     let object = compound_file(dib)?;
     let mut data = 0x5580u16.to_le_bytes().to_vec();
     for (x, y) in corners {
@@ -367,5 +373,12 @@ mod tests {
         assert_eq!(stream(&file, "CONTENTS"), Some(d.clone()));
         let data = frame_data([(0.0, 1.0), (2.0, 1.0), (2.0, 0.0), (0.0, 0.0)], &d).expect("frame data");
         assert!(bitmap_file(&data).is_some(), "the picture is found in the frame's data");
+    }
+
+    #[test]
+    fn a_bitmap_the_reader_would_refuse_is_not_made_into_a_frame() {
+        // The reader takes no stream of this size, so a frame holding it would be stored and never shown.
+        let over = vec![0u8; usize::try_from(MAX_STREAM).unwrap()];
+        assert_eq!(frame_data([(0.0, 1.0), (2.0, 1.0), (2.0, 0.0), (0.0, 0.0)], &over), None);
     }
 }

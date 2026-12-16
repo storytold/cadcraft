@@ -119,7 +119,24 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 // Ctrl+V with a picture on the clipboard: not text, so no `Paste` comes with it. It can also answer a held
                 // paste (a menu Paste asked the window for the clipboard): that request is done, so its timeout does not
                 // run `pasteclip` over the picture's prompt.
-                take_answer(app);
+                let (answered, held) = take_answer(app);
+                // An answer to a paste that was given up (escaped, or another command started) pastes nothing.
+                if held.is_none() && answered.is_some() {
+                    continue;
+                }
+                // A paste other than the plain one asked for (Paste as Block, Paste to Original Coordinates, or one typed)
+                // runs as asked, as it does for text; the picture is the plain paste's.
+                match held {
+                    Some(p) if p.id != "pasteclip" && p.line.is_some() => {
+                        run_now(app, p);
+                        continue;
+                    }
+                    Some(p) if p.id != "pasteclip" => {
+                        out.push(ShortcutAction::Command(p.id));
+                        continue;
+                    }
+                    _ => {}
+                }
                 match png_of(&image) {
                     Some(png) => out.push(ShortcutAction::PasteImage(png)),
                     None => app.session.echo("The picture on the clipboard can't be pasted.".to_string()),
