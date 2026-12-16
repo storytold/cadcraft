@@ -337,16 +337,28 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
     out
 }
 
+/// What [`entity_extras`] keeps of one entity record: its xdata, which belongs to the entity
+/// itself (it follows the entity's copies), and the rest of its extra, boxed and only when there
+/// is any (most records have none, and every one is held until they are all read).
+struct EntityExtra {
+    handle: Handle,
+    xdata: Vec<RawTag>,
+    rest: Option<Box<ForeignExtra>>,
+}
+
 /// The extras ([`extra`]) of the entity records `records` whose handle is an entity of the
-/// drawing (`ents`), with that handle, in the order of the records. Each takes a copy of its
-/// record's other applications' xdata, and a drawing exported from Revit tags nearly every one of
-/// its hundreds of thousands of objects: on native builds the records are read on all cores, and
-/// the result is the same as one after the other.
-fn entity_extras(records: &[&ReadRec<'_>], ents: &HashMap<Handle, bool>, kept: &HashSet<String>) -> Vec<(Handle, ForeignExtra)> {
+/// drawing (`ents`), in the order of the records, leaving out those with none. Each takes a copy
+/// of its record's other applications' xdata, and a drawing exported from Revit tags nearly every
+/// one of its hundreds of thousands of objects: on native builds the records are read on all
+/// cores, and the result is the same as one after the other.
+fn entity_extras(records: &[&ReadRec<'_>], ents: &HashMap<Handle, bool>, kept: &HashSet<String>) -> Vec<EntityExtra> {
     let one = |(kind, _, t): &&ReadRec<'_>| {
-        let hh = record_handle(t)?;
-        let &unknown = ents.get(&hh)?;
-        Some((hh, extra(kind, t, true, unknown, kept)))
+        let handle = record_handle(t)?;
+        let &unknown = ents.get(&handle)?;
+        let mut x = extra(kind, t, true, unknown, kept);
+        let xdata = std::mem::take(&mut x.xdata);
+        let rest = (!x.is_empty()).then(|| Box::new(x));
+        (!xdata.is_empty() || rest.is_some()).then_some(EntityExtra { handle, xdata, rest })
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -526,14 +538,13 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     // Extras of entities, tables, table records and blocks.
     let mut xdata_of: HashMap<Handle, Vec<RawTag>> = HashMap::new();
     let records: Vec<&ReadRec<'_>> = blocks.iter().chain(&entities).filter(|(kind, _, _)| !matches!(*kind, "BLOCK" | "ENDBLK")).collect();
-    for (hh, mut x) in entity_extras(&records, &ents, &kept) {
+    for EntityExtra { handle: hh, xdata: xd, rest } in entity_extras(&records, &ents, &kept) {
         // Xdata belongs to the entity itself (it follows the entity's copies).
-        let xd = std::mem::take(&mut x.xdata);
         if !xd.is_empty() {
             xdata_of.entry(hh).or_insert(xd);
         }
-        if !x.is_empty() {
-            f.entities.entry(hh).or_insert(x);
+        if let Some(x) = rest {
+            f.entities.entry(hh).or_insert(*x);
         }
     }
     put_xdata(d, xdata_of);
@@ -2794,8 +2805,8 @@ mod entity_extras_tests {
         let extras = entity_extras(&records, &ents, &HashSet::new());
         let expected: Vec<usize> = (1..=count).filter(|i| i % 3 != 0).collect();
         assert_eq!(extras.len(), expected.len());
-        for ((h, x), i) in extras.iter().zip(expected) {
-            assert_eq!(*h, Handle(i as u64));
+        for (x, i) in extras.iter().zip(expected) {
+            assert_eq!(x.handle, Handle(i as u64));
             assert_eq!(x.xdata.last().map(|r| r.value.as_str()), Some(format!("v{i}").as_str()));
         }
     }
