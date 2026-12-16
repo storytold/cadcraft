@@ -286,6 +286,12 @@ impl Session {
         if self.lisp_input(input.clone()) {
             return Ok(());
         }
+        // A routine that gave the interface a frame in the middle of `command` (a slow argument)
+        // has the command it started running, and feeds it itself: a click or a typed token made
+        // meanwhile is not one of its inputs. Esc is, and stops the routine.
+        if self.lisp_busy() && self.running.is_some() && input != Input::Cancel {
+            return Ok(());
+        }
         let r = self.input_to_command(input);
         self.lisp_after_command_input();
         r
@@ -810,6 +816,12 @@ impl Session {
     /// [`Interactive::live_value`]).
     pub fn live_value(&self, cursor: Vec2) -> Option<String> {
         self.running.as_ref()?.machine.live_value(self, cursor)
+    }
+
+    /// The scale factor the cursor would give at the active command's prompt (see
+    /// [`Interactive::live_factor`]).
+    pub fn live_factor(&self, cursor: Vec2) -> Option<f64> {
+        self.running.as_ref()?.machine.live_factor(self, cursor)
     }
 
     /// What the rollover highlight shows of the object `h` under the cursor, with its properties,
