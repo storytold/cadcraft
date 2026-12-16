@@ -34,7 +34,7 @@ fn text_typed_in_one_drawing_never_reaches_another() {
     // does not cover.
     let mut h = Harness::builder().with_size(vec2(1200.0, 900.0)).with_accessibility_check(false).build_ui_state(
         |ui, app: &mut CadApp| {
-            app.logic(&ui.ctx().clone());
+            app.logic(ui.ctx());
             cadcraft_ui_egui::quick::quick_properties(app, ui.ctx());
         },
         app,
