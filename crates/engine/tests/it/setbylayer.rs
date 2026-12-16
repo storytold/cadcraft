@@ -1,0 +1,275 @@
+//! SETBYLAYER: the JSON form, the typed form with its options, locked layers, block definitions
+//! and Undo.
+
+use cadcraft_doc::{Common, EntityKind, Handle, Lineweight, Transparency};
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::color::Color;
+use serde_json::{Value, json};
+
+/// Give `h` an explicit colour, linetype, lineweight, transparency and plot style.
+fn override_all(s: &mut Session, h: Handle) {
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            e.common.color = Color::Index(1);
+            e.common.linetype = "Dashed".into();
+            e.common.lineweight = Lineweight::Mm100(50);
+            e.common.transparency = Transparency::Percent(30);
+            e.common.plot_style = "Normal".into();
+        })
+        .unwrap();
+}
+
+fn common(s: &Session, h: Handle) -> Common {
+    s.doc().unwrap().entity(h).unwrap().common.clone()
+}
+
+fn is_by_layer(c: &Common) -> bool {
+    c.color == Color::ByLayer
+        && c.linetype.eq_ignore_ascii_case("ByLayer")
+        && c.lineweight == Lineweight::ByLayer
+        && c.transparency == Transparency::ByLayer
+        && c.plot_style.eq_ignore_ascii_case("ByLayer")
+}
+
+fn line(s: &mut Session, y: i32) -> Handle {
+    let r = s.execute("line", &json!({ "points": [[0, y], [10, y]] })).unwrap();
+    s.set_selection(Vec::new());
+    h(&r["handles"][0])
+}
+
+fn h(v: &Value) -> Handle {
+    Handle::parse_hex(v.as_str().unwrap()).unwrap()
+}
+
+fn hex(hs: &[Handle]) -> Vec<String> {
+    hs.iter().map(|h| h.hex()).collect()
+}
+
+#[test]
+fn json_form_sets_every_property_by_layer_and_undoes_in_one_step() {
+    let mut s = Session::new();
+    let (a, b) = (line(&mut s, 0), line(&mut s, 5));
+    override_all(&mut s, a);
+    override_all(&mut s, b);
+    let undo = s.state().unwrap().undo.len();
+    let r = s.execute("setbylayer", &json!({ "handles": hex(&[a]) })).unwrap();
+    assert_eq!(r["changed"], 1);
+    assert!(is_by_layer(&common(&s, a)));
+    assert!(!is_by_layer(&common(&s, b)), "only the given objects change");
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1);
+    s.undo().unwrap();
+    assert_eq!(common(&s, a).color, Color::Index(1));
+    assert_eq!(common(&s, a).lineweight, Lineweight::Mm100(50));
+}
+
+#[test]
+fn json_form_takes_the_selection_and_a_property_list() {
+    let mut s = Session::new();
+    let a = line(&mut s, 0);
+    override_all(&mut s, a);
+    s.set_selection(vec![a]);
+    s.execute("setbylayer", &json!({ "properties": ["color", "lineweight"] })).unwrap();
+    let c = common(&s, a);
+    assert_eq!(c.color, Color::ByLayer);
+    assert_eq!(c.lineweight, Lineweight::ByLayer);
+    assert!(c.linetype.eq_ignore_ascii_case("Dashed"), "a property left out keeps its value");
+    assert_eq!(c.transparency, Transparency::Percent(30));
+    for properties in [json!([]), json!(["material"]), json!(["nosuch"]), json!("color")] {
+        let before = s.state().unwrap().undo.len();
+        let p = json!({ "handles": hex(&[a]), "properties": properties });
+        assert!(s.execute("setbylayer", &p).is_err(), "{p}");
+        assert_eq!(s.state().unwrap().undo.len(), before);
+    }
+    s.set_selection(Vec::new());
+    assert!(s.execute("setbylayer", &json!({})).is_err(), "nothing selected");
+    assert!(s.execute("setbylayer", &json!({ "handles": ["FFFF"] })).is_err(), "a handle that names nothing");
+}
+
+#[test]
+fn by_block_values_change_only_when_asked() {
+    let mut s = Session::new();
+    let a = line(&mut s, 0);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(a, |e| {
+            e.common.color = Color::ByBlock;
+            e.common.lineweight = Lineweight::Mm100(25);
+        })
+        .unwrap();
+    s.execute("setbylayer", &json!({ "handles": hex(&[a]), "byBlock": false })).unwrap();
+    assert_eq!(common(&s, a).color, Color::ByBlock, "ByBlock stays");
+    assert_eq!(common(&s, a).lineweight, Lineweight::ByLayer, "an explicit value still goes");
+    s.execute("setbylayer", &json!({ "handles": hex(&[a]), "byBlock": true })).unwrap();
+    assert_eq!(common(&s, a).color, Color::ByLayer);
+}
+
+#[test]
+fn a_locked_layer_is_left_alone() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "L" })).unwrap();
+    let (a, b) = (line(&mut s, 0), line(&mut s, 5));
+    override_all(&mut s, a);
+    override_all(&mut s, b);
+    s.doc_mut().unwrap().modify_entity(b, |e| e.common.layer = "L".into()).unwrap();
+    s.execute("layer.set", &json!({ "name": "L", "locked": true })).unwrap();
+    let r = s.execute("setbylayer", &json!({ "handles": hex(&[a, b]) })).unwrap();
+    assert_eq!(r["changed"], 1);
+    assert_eq!(r["locked"], json!(hex(&[b])));
+    assert!(is_by_layer(&common(&s, a)));
+    assert_eq!(common(&s, b).color, Color::Index(1));
+}
+
+/// A block with one overridden line and a nested block with another; one reference in the model.
+fn block_scene(s: &mut Session) -> (Handle, Handle, Handle) {
+    let inner = line(s, 0);
+    override_all(s, inner);
+    s.execute("block", &json!({ "name": "INNER", "base": [0, 0], "handles": hex(&[inner]), "keep": "delete" })).unwrap();
+    let ins_inner = h(&s.execute("insert", &json!({ "name": "INNER", "at": [0, 0] })).unwrap()["handle"]);
+    let outer = line(s, 3);
+    override_all(s, outer);
+    s.execute("block", &json!({ "name": "OUTER", "base": [0, 0], "handles": hex(&[ins_inner, outer]), "keep": "delete" })).unwrap();
+    let ins = h(&s.execute("insert", &json!({ "name": "OUTER", "at": [20, 0] })).unwrap()["handle"]);
+    s.execute("properties.set", &json!({ "handles": [ins.hex()], "color": 3 })).unwrap();
+    s.set_selection(Vec::new());
+    (ins, inner, outer)
+}
+
+fn definition_lines(s: &Session, block: &str) -> Vec<Common> {
+    let b = s.doc().unwrap().block(block).unwrap();
+    b.entities.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).map(|e| e.common.clone()).collect()
+}
+
+#[test]
+fn include_blocks_reaches_the_definitions_of_selected_references() {
+    let mut s = Session::new();
+    let (ins, ..) = block_scene(&mut s);
+    // Without it only the reference itself changes.
+    s.execute("setbylayer", &json!({ "handles": hex(&[ins]), "includeBlocks": false })).unwrap();
+    assert_eq!(common(&s, ins).color, Color::ByLayer);
+    assert!(definition_lines(&s, "OUTER").iter().all(|c| c.color == Color::Index(1)));
+    // With it the definition and the block nested in it change as well, and one Undo takes all back.
+    let undo = s.state().unwrap().undo.len();
+    let r = s.execute("setbylayer", &json!({ "handles": hex(&[ins]), "includeBlocks": true })).unwrap();
+    assert_eq!(r["changedInBlocks"], 2);
+    assert!(definition_lines(&s, "OUTER").iter().all(is_by_layer));
+    assert!(definition_lines(&s, "INNER").iter().all(is_by_layer));
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1);
+    s.undo().unwrap();
+    assert!(definition_lines(&s, "OUTER").iter().all(|c| c.color == Color::Index(1)));
+    assert!(definition_lines(&s, "INNER").iter().all(|c| c.color == Color::Index(1)));
+}
+
+#[test]
+fn a_reference_on_a_locked_layer_keeps_its_block_as_it_is() {
+    let mut s = Session::new();
+    let (ins, ..) = block_scene(&mut s);
+    s.execute("layer.new", &json!({ "name": "L" })).unwrap();
+    s.doc_mut().unwrap().modify_entity(ins, |e| e.common.layer = "L".into()).unwrap();
+    s.execute("layer.set", &json!({ "name": "L", "locked": true })).unwrap();
+    s.execute("setbylayer", &json!({ "handles": hex(&[ins]) })).unwrap();
+    assert!(definition_lines(&s, "OUTER").iter().all(|c| c.color == Color::Index(1)));
+}
+
+#[test]
+fn typed_form_asks_for_the_two_options_and_applies_them() {
+    let mut s = Session::new();
+    let (ins, ..) = block_scene(&mut s);
+    s.doc_mut().unwrap().modify_entity(ins, |e| e.common.lineweight = Lineweight::ByBlock).unwrap();
+    let undo = s.state().unwrap().undo.len();
+    s.start("setbylayer").unwrap();
+    assert!(s.picking_objects(), "{}", s.prompt_text());
+    s.input(cadcraft_engine::Input::Pick(vec![ins])).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.prompt_text().contains("Change ByBlock to ByLayer?"), "{}", s.prompt_text());
+    s.cmdline("n").unwrap();
+    assert!(s.prompt_text().contains("Include blocks?"), "{}", s.prompt_text());
+    s.cmdline("y").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(common(&s, ins).color, Color::ByLayer);
+    assert_eq!(common(&s, ins).lineweight, Lineweight::ByBlock, "No kept the ByBlock value");
+    assert!(definition_lines(&s, "OUTER").iter().all(is_by_layer));
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1);
+    assert!(s.selection().is_empty());
+    s.undo().unwrap();
+    assert_eq!(common(&s, ins).color, Color::Index(3));
+}
+
+#[test]
+fn typed_form_settings_choose_the_properties_and_enter_takes_the_defaults() {
+    let mut s = Session::new();
+    let a = line(&mut s, 0);
+    override_all(&mut s, a);
+    s.start("setbylayer").unwrap();
+    s.cmdline("s").unwrap();
+    s.cmdline("li").unwrap();
+    s.cmdline("c").unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.picking_objects(), "back to the objects: {}", s.prompt_text());
+    s.input(cadcraft_engine::Input::Pick(vec![a])).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let c = common(&s, a);
+    assert_eq!(c.color, Color::Index(1), "Color was switched off");
+    assert!(c.linetype.eq_ignore_ascii_case("Dashed"), "Linetype was switched off");
+    assert_eq!(c.lineweight, Lineweight::ByLayer);
+    assert_eq!(c.transparency, Transparency::ByLayer);
+}
+
+#[test]
+fn the_own_properties_of_an_attribute_go_back_to_its_layer_too() {
+    let mut s = Session::new();
+    s.execute("attdef", &json!({ "tag": "T", "default": "x", "at": [0, 0], "height": 1 })).unwrap();
+    let hs: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": hs, "keep": "delete" })).unwrap();
+    let ins = h(&s.execute("insert", &json!({ "name": "B", "at": [0, 0], "attribs": { "T": "v" } })).unwrap()["handle"]);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(ins, |e| {
+            let EntityKind::Insert(i) = &mut e.kind else { panic!("not an insert") };
+            i.attribs[0].props.color = Some(Color::Index(1));
+            i.attribs[0].props.linetype = Some("Dashed".into());
+            i.attribs[0].props.lineweight = Some(Lineweight::Mm100(50));
+        })
+        .unwrap();
+    let attrib = |s: &Session| {
+        let EntityKind::Insert(i) = &s.doc().unwrap().entity(ins).unwrap().kind else { panic!("not an insert") };
+        i.attribs[0].props.clone()
+    };
+    s.execute("setbylayer", &json!({ "handles": [ins.hex()], "properties": ["lineweight"] })).unwrap();
+    let p = attrib(&s);
+    assert_eq!(p.lineweight, Some(Lineweight::ByLayer));
+    assert_eq!(p.color, Some(Color::Index(1)), "only the chosen properties change");
+    s.execute("setbylayer", &json!({ "handles": [ins.hex()] })).unwrap();
+    let p = attrib(&s);
+    assert_eq!(p.color, Some(Color::ByLayer));
+    assert!(p.linetype.as_deref().is_some_and(|t| t.eq_ignore_ascii_case("ByLayer")));
+}
+
+#[test]
+fn a_reference_that_spells_the_block_name_in_another_case_still_reaches_the_definition() {
+    let mut s = Session::new();
+    let (ins, ..) = block_scene(&mut s);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(ins, |e| {
+            let EntityKind::Insert(i) = &mut e.kind else { panic!("not an insert") };
+            i.block = i.block.to_ascii_lowercase();
+        })
+        .unwrap();
+    let r = s.execute("setbylayer", &json!({ "handles": hex(&[ins]) })).unwrap();
+    assert!(r["changedInBlocks"].as_u64().unwrap() > 0);
+    assert!(definition_lines(&s, "OUTER").iter().all(is_by_layer));
+}
+
+#[test]
+fn objects_that_are_already_by_layer_leave_no_undo_step() {
+    let mut s = Session::new();
+    let a = line(&mut s, 0);
+    let undo = s.state().unwrap().undo.len();
+    let r = s.execute("setbylayer", &json!({ "handles": hex(&[a]) })).unwrap();
+    assert_eq!(r["changed"], 0);
+    assert_eq!(s.state().unwrap().undo.len(), undo);
+}

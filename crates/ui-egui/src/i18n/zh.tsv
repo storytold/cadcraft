@@ -100,6 +100,7 @@
 	Center, Start, Length	中心点、起点、长度
 	Chamfer	倒角
 	Change Space	修改空间
+	Change to ByLayer	改为随层
 	Change to Current Layer	改至当前图层
 	Circle	圆
 	Circumference	圆周
