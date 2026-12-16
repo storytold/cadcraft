@@ -780,9 +780,11 @@ impl CadApp {
             };
             if !first.is_empty() && !json_form && menus::run_ui_command(self, &name, &Value::Null).is_some() {
                 // With no file system (the web) a typed `OPEN plan.dxf` can only show the picker:
-                // say the name was not used rather than drop it unseen.
+                // say the name was not used rather than drop it unseen. `name` is the command as it
+                // dispatched, so `ΟΠΕΝ plan.dxf` (the Greek layout) is reported too.
                 if self.services.no_file_system
-                    && let Some(file) = open_line_path(text)
+                    && name.trim_start_matches(['_', '.']) == "open"
+                    && let Some(file) = text.trim_start().get(first.len()..).and_then(open_arg)
                 {
                     self.session.echo(crate::tf!("There is no file system here to open {file} from; choose the file instead.", file = file));
                 }
@@ -1539,6 +1541,11 @@ fn open_line_path(line: &str) -> Option<String> {
     if !name.trim_start_matches(['_', '.']).eq_ignore_ascii_case("open") {
         return None;
     }
+    open_arg(rest)
+}
+
+/// The file the rest of an OPEN line (`<path>` or `{"path": "…"}`) names.
+fn open_arg(rest: &str) -> Option<String> {
     let rest = rest.trim();
     let path = if rest.starts_with('{') {
         let v: Value = serde_json::from_str(rest).ok()?;

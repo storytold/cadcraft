@@ -73,15 +73,21 @@ fn json_file_commands_never_open_pickers() {
 fn without_a_file_system_a_typed_open_name_is_reported_not_dropped() {
     let (mut app, picks) = app();
     app.services.no_file_system = true;
+    let reported = |app: &CadApp, before: usize| app.session.log[before..].iter().any(|l| l.contains("plan.dxf") && l.contains("no file system"));
     let before = app.session.log.len();
     app.cmdline("OPEN plan.dxf");
     assert_eq!(picks.get(), 1, "the picker is shown as before");
-    assert!(app.session.log[before..].iter().any(|l| l.contains("plan.dxf")), "{:?}", app.session.log);
+    assert!(reported(&app, before), "{:?}", app.session.log);
+    // Typed with the Greek keyboard layout active, it is the same OPEN.
+    let before = app.session.log.len();
+    app.cmdline("ΟΠΕΝ plan.dxf");
+    assert_eq!(picks.get(), 2, "the picker is shown");
+    assert!(reported(&app, before), "{:?}", app.session.log);
     // A bare OPEN names no file, so there is nothing to report.
     let before = app.session.log.len();
     app.cmdline("OPEN");
-    assert_eq!(picks.get(), 2);
-    assert!(!app.session.log[before..].iter().any(|l| l.contains("typed file name")), "{:?}", app.session.log);
+    assert_eq!(picks.get(), 3);
+    assert!(!app.session.log[before..].iter().any(|l| l.contains("no file system")), "{:?}", app.session.log);
 }
 
 /// A command typed with the Greek keyboard layout active is the Latin name's keys for the
