@@ -463,5 +463,10 @@ fn the_path_option_points_images_at_another_file() {
     assert!(s.execute("image", &json!({ "option": "path", "names": "site" })).is_err());
     s.execute("undo", &json!({})).unwrap();
     assert!(images(&s).iter().all(|i| i.path == "old/site.png"));
+    // An image on a locked layer is refused and left as it was.
+    s.execute("layer.set", &json!({ "name": "0", "locked": true })).unwrap();
+    assert!(s.execute("image", &json!({ "option": "path", "names": "site", "path": "x.png" })).is_err());
+    assert!(images(&s).iter().all(|i| i.path == "old/site.png"));
+    s.execute("layer.set", &json!({ "name": "0", "locked": false })).unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -483,6 +483,15 @@ fn repath(s: &mut Session, p: &Value) -> Result<Value> {
     if s.doc()?.refedit.is_some() {
         return Err(bad(CMD, "not while a block reference is being edited (REFEDIT): close it first"));
     }
+    // Like any other edit, images on locked layers are left alone: refused before anything changes.
+    let d = s.doc()?;
+    let on_locked =
+        |e: &cadcraft_doc::Entity| matches!(&e.kind, EntityKind::Image(i) if hit(i)) && d.layer(&e.common.layer).is_some_and(|l| l.locked);
+    let locked =
+        d.model.iter().filter(|e| on_locked(e)).count() + d.layouts.iter().map(|l| l.entities.iter().filter(|e| on_locked(e)).count()).sum::<usize>();
+    if locked > 0 {
+        return Err(bad(CMD, format!("{locked} matching image(s) are on locked layers: unlock them first")));
+    }
     let host = s.state()?.path.clone();
     let d = s.doc_mut()?;
     let take = |e: &cadcraft_doc::Entity| matches!(&e.kind, EntityKind::Image(i) if hit(i)).then_some(());
