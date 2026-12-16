@@ -304,11 +304,13 @@ fn text_outlines(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>) -> Vec<Vec<
 /// then cost a bounded number of box tests per pick; text past it is picked on its strokes only.
 const MAX_BLOCK_TEXT_WORK: usize = 100_000;
 
-/// What the text boxes of one block reference have used: the work left, and the box of each
-/// block object's text in block coordinates, laid out once however many references draw it.
+/// What the text boxes of one block reference have used: the work left, the box of each block
+/// object's text in block coordinates (laid out once however many references draw it), and the
+/// boxes placed so far, in drawing coordinates.
 struct BlockTextWork {
     left: usize,
     boxes: std::collections::HashMap<*const Entity, Option<Vec<Vec2>>>,
+    out: Vec<Vec<Vec2>>,
 }
 
 impl BlockTextWork {
@@ -319,32 +321,42 @@ impl BlockTextWork {
     }
 }
 
+/// What a block draws that has text: the box of its own text (in block coordinates), or a block
+/// reference nested in it, with the layer that reference draws on.
+enum TextPart<'a> {
+    Box(Vec<Vec2>),
+    Nested(&'a cadcraft_doc::Insert, &'a str),
+}
+
 /// [`text_outlines`] of the block reference `e` (`ins`): the attributes ATTDISP shows, and in
 /// every copy of its block (MINSERT rows and columns, placed as the renderer places them) the
 /// block's own shown text, the values of its constant attribute definitions and, the same way,
 /// the text of the block references nested in it, down to `MAX_BLOCK_DEPTH`.
 fn insert_text_outlines(d: &Drawing, e: &Entity, ins: &cadcraft_doc::Insert, view: &ViewportBounds<'_>) -> Vec<Vec<Vec2>> {
-    let mut work = BlockTextWork { left: MAX_BLOCK_TEXT_WORK, boxes: std::collections::HashMap::new() };
-    reference_text_outlines(d, ins, &e.common.layer, "0", 0, view, &mut work)
+    let mut work = BlockTextWork { left: MAX_BLOCK_TEXT_WORK, boxes: std::collections::HashMap::new(), out: Vec::new() };
+    reference_text_outlines(d, ins, cadcraft_geom::Mat3::IDENTITY, (&e.common.layer, "0"), 0, view, &mut work);
+    work.out
 }
 
-/// The text boxes of the block reference `ins`, drawn `depth` blocks down, in the coordinates it
-/// is placed in. `layer` is the layer it draws on (layer 0 already resolved), the layer its
-/// block's layer-0 objects take; `outer` is what layer 0 means where the reference itself is (the
-/// enclosing reference's layer, "0" at the top).
-fn reference_text_outlines(
-    d: &Drawing,
-    ins: &cadcraft_doc::Insert,
-    layer: &str,
-    outer: &str,
+/// Adds to `work.out` the text boxes of the block reference `ins`, drawn `depth` blocks down,
+/// placed in drawing coordinates by `to` (the placement of the references it is nested in). Each
+/// box is placed once, straight into drawing coordinates, so running out of work later never
+/// takes back a box already placed. `layers` is the layer the reference draws on (layer 0
+/// already resolved), the layer its block's layer-0 objects take, and what layer 0 means where
+/// the reference itself is (the enclosing reference's layer, "0" at the top).
+fn reference_text_outlines<'a>(
+    d: &'a Drawing,
+    ins: &'a cadcraft_doc::Insert,
+    to: cadcraft_geom::Mat3,
+    (layer, outer): (&'a str, &'a str),
     depth: usize,
     view: &ViewportBounds<'_>,
     work: &mut BlockTextWork,
-) -> Vec<Vec<Vec2>> {
+) {
     // The renderer's hit geometry already clips these glyphs. An unclipped synthetic box would
     // bring back text that the clip hides. Past the deepest level the renderer draws nothing.
     if ins.clip.as_ref().is_some_and(cadcraft_doc::ClipBoundary::active) || depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
-        return Vec::new();
+        return;
     }
     // The attributes ATTDISP shows, as the renderer draws them.
     let attmode = d.header.i64("ATTMODE", 1);
@@ -355,10 +367,9 @@ fn reference_text_outlines(
             definitions.entry(cadcraft_doc::TagKey(&definition.tag)).or_insert(&part.common);
         }
     }
-    let mut out: Vec<Vec<Vec2>> = Vec::new();
     for a in &ins.attribs {
         if !work.take() {
-            return out;
+            return;
         }
         let definition = definitions.get(&cadcraft_doc::TagKey(&a.tag));
         // Definition layer 0 inherits the reference's layer. An explicit layer 0 on the
@@ -376,15 +387,15 @@ fn reference_text_outlines(
             && d.layer(layer).is_none_or(cadcraft_doc::Layer::visible)
             && !view.frozen().iter().any(|name| name.eq_ignore_ascii_case(layer));
         if let Some(o) = shown.then(|| attribute_box(d, a)).flatten() {
-            out.push(o);
+            work.out.push(o.into_iter().map(|q| to.apply(q)).collect());
         }
     }
-    let Some(blk) = block else { return out };
+    let Some(blk) = block else { return };
     // The shown text of the block, in block coordinates: its own TEXT and MTEXT, a constant
     // attribute definition's value unless the reference carries an attribute of that tag (then
-    // that attribute is drawn instead, as the renderer does), and the text of nested references.
+    // that attribute is drawn instead, as the renderer does), and the nested references.
     let carried = ins.attribs_by_tag();
-    let mut local: Vec<Vec<Vec2>> = Vec::new();
+    let mut parts: Vec<TextPart<'a>> = Vec::new();
     for be in blk.entities.iter() {
         if !work.take() {
             break;
@@ -397,38 +408,44 @@ fn reference_text_outlines(
             EntityKind::AttDef(a)
                 if a.constant && cadcraft_render::attribute_shown(a.invisible, attmode) && !carried.contains_key(&cadcraft_doc::TagKey(&a.tag)) => {}
             EntityKind::Insert(nested) => {
-                let inner = if be.common.layer == "0" { layer } else { be.common.layer.as_str() };
-                local.extend(reference_text_outlines(d, nested, inner, layer, depth + 1, view, work));
+                parts.push(TextPart::Nested(nested, if be.common.layer == "0" { layer } else { be.common.layer.as_str() }));
                 continue;
             }
             _ => continue,
         }
+        // Text set to match the layout's orientation is drawn upright, its stored rotation ignored.
+        let upright = be.common.matches_layout_orientation();
         let o = work.boxes.entry(std::ptr::from_ref::<Entity>(be)).or_insert_with(|| match &be.kind {
+            EntityKind::MText(t) if upright && t.rotation != 0.0 => mtext_box(d, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() }),
+            EntityKind::Text(t) if upright && t.rotation != 0.0 => plain_text_box(d, &cadcraft_doc::Text { rotation: 0.0, ..t.clone() }),
             EntityKind::MText(t) => mtext_box(d, t),
             EntityKind::Text(t) => plain_text_box(d, t),
             EntityKind::AttDef(a) => attribute_box(d, a),
             _ => None,
         });
-        local.extend(o.iter().cloned());
+        parts.extend(o.clone().map(TextPart::Box));
     }
-    if local.is_empty() {
-        return out;
+    if parts.is_empty() {
+        return;
     }
     let place = ins.transform(blk.base.xy());
     let (cols, rows) = (ins.cols.clamp(1, 10_000), ins.rows.clamp(1, 10_000));
-    'copies: for r in 0..rows {
+    for r in 0..rows {
         for c in 0..cols {
             let off = Vec2::new(ins.col_spacing * f64::from(c), ins.row_spacing * f64::from(r)).rotate(ins.rotation);
-            let m = cadcraft_geom::Mat3::translate(off).then_before(place);
-            for o in &local {
+            let m = to.then_before(cadcraft_geom::Mat3::translate(off).then_before(place));
+            for part in &parts {
+                // Each box placed and each nested reference entered is one unit of work.
                 if !work.take() {
-                    break 'copies;
+                    return;
                 }
-                out.push(o.iter().map(|q| m.apply(*q)).collect());
+                match part {
+                    TextPart::Box(o) => work.out.push(o.iter().map(|q| m.apply(*q)).collect()),
+                    TextPart::Nested(nested, inner) => reference_text_outlines(d, nested, m, (inner, layer), depth + 1, view, work),
+                }
             }
         }
     }
-    out
 }
 
 /// The turned box around an attribute's (or attribute definition's) text, multiline or not.
