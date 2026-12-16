@@ -1932,6 +1932,8 @@ fn extra_for<'a>(
     rec: &Rec,
     body: &[Tag],
     block: &str,
+    renamed_out: &HashMap<String, String>,
+    renamed_src: &HashSet<String>,
 ) -> Option<Cow<'a, ForeignExtra>> {
     match (rec.sec.as_str(), rec.kind.as_str()) {
         ("BLOCKS", "BLOCK") => f.records.get(&("BLOCK".to_string(), block.to_string())).map(Cow::Borrowed),
@@ -1941,7 +1943,12 @@ fn extra_for<'a>(
         ("ENTITIES" | "BLOCKS", _) => entity_extra(f, xd, handle(&head(body).handle?)?),
         ("TABLES", kind) => {
             let name = up(&val(body, 2).unwrap_or_default());
-            f.records.get(&(kind.to_string(), name)).map(Cow::Borrowed)
+            // A BLOCK_RECORD's extras are keyed by the source block name, like
+            // the BLOCK record's: resolve through the rename plan (user blocks
+            // and dimension pictures alike); the layout record that kept the
+            // original name inherits none of them.
+            let key = if kind == "BLOCK_RECORD" { source_block_key(&name, renamed_out, renamed_src)? } else { name };
+            f.records.get(&(kind.to_string(), key)).map(Cow::Borrowed)
         }
         _ => None,
     }
@@ -2258,9 +2265,9 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
         // keyed by block name): entity records inside a renamed-away layout
         // block keep their own handle-keyed extras.
         let x = if r.kind == "BLOCK" {
-            source_block_key(&block, &renamed_out, &renamed_src).and_then(|k| extra_for(f, &xd, &attribs, r, b, &k))
+            source_block_key(&block, &renamed_out, &renamed_src).and_then(|k| extra_for(f, &xd, &attribs, r, b, &k, &renamed_out, &renamed_src))
         } else {
-            extra_for(f, &xd, &attribs, r, b, &block)
+            extra_for(f, &xd, &attribs, r, b, &block, &renamed_out, &renamed_src)
         };
         let joined = joined_into(&merged_into, b);
         if x.is_none() && Some(r.start) != root && joined.is_none() {
@@ -2306,9 +2313,9 @@ fn kept_dictionaries(
             block = up(&val(body(r), 2).unwrap_or_default());
         }
         let kept = if r.kind == "BLOCK" {
-            source_block_key(&block, renamed_out, renamed_src).and_then(|k| extra_for(f, xd, attribs, r, body(r), &k))
+            source_block_key(&block, renamed_out, renamed_src).and_then(|k| extra_for(f, xd, attribs, r, body(r), &k, renamed_out, renamed_src))
         } else {
-            extra_for(f, xd, attribs, r, body(r), &block)
+            extra_for(f, xd, attribs, r, body(r), &block, renamed_out, renamed_src)
         };
         let Some(kept) = kept.and_then(|x| x.xdict) else { continue };
         match head(body(r)).xdict {

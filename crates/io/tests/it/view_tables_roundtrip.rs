@@ -1320,6 +1320,45 @@ fn renamed_array_source_is_remapped_in_array_xdata() {
     assert_eq!(array.replaced.first().map(|i| i.block.as_str()), Some("B1"), "replaced items follow too");
 }
 
+/// A renamed user block's BLOCK_RECORD foreign extras (xdata/props keyed by
+/// the source name) land on the emitted record, not on the layout record
+/// that kept the original name.
+#[test]
+fn renamed_block_record_keeps_its_foreign_extras() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("B".into());
+    d.layouts.push(second);
+    let mut user = cadcraft_doc::Block::new("B");
+    user.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x792),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(user.name.clone(), std::sync::Arc::new(user));
+    std::sync::Arc::make_mut(&mut d.foreign).records.insert(
+        ("BLOCK_RECORD".into(), "B".into()),
+        cadcraft_doc::foreign::ForeignExtra { props: vec![RawTag { code: 300, value: "PAYLOAD".into() }], ..Default::default() },
+    );
+    let text = write_dxf(&d);
+    // The written BLOCK_RECORD segments, by their group-2 name.
+    let lines: Vec<&str> = text.lines().collect();
+    let segment = |name: &str| {
+        let at = (0..lines.len())
+            .find(|&i| {
+                lines[i].trim() == "BLOCK_RECORD"
+                    && lines.get(i + 1..i + 20).is_some_and(|w| w.windows(2).any(|p| p[0].trim() == "2" && p[1].trim() == name))
+            })
+            .unwrap_or_else(|| panic!("no BLOCK_RECORD {name}"));
+        let end = (at + 2..lines.len())
+            .find(|&j| lines[j].trim() == "0" && lines.get(j + 1).is_some_and(|v| !v.trim().is_empty() && v.trim().parse::<f64>().is_err()))
+            .unwrap_or(lines.len());
+        lines[at..end].join("\n")
+    };
+    assert!(segment("B1").contains("PAYLOAD"), "the renamed B1 record keeps its extras:\n{}", segment("B1"));
+    assert!(!segment("B").contains("PAYLOAD"), "the layout's B record does not inherit them:\n{}", segment("B"));
+}
+
 /// A paper layout whose stored block name is `*Model_Space` (caller-set
 /// through the public API) must not duplicate the model space record: the
 /// allocator reserves that name and numbers the layout instead.
