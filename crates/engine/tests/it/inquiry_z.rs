@@ -134,12 +134,7 @@ fn list_and_texts_report_the_baseline_of_an_edited_centred_text() {
     s.execute("properties.set", &json!({"handles": [h.hex()], "text": "AA"})).unwrap();
     let msg = s.execute("list", &json!({ "handles": [h.hex()] })).unwrap()["message"].as_str().unwrap_or_default().to_string();
     let msg = if msg.is_empty() { s.log.join("\n") } else { msg };
-    let x: f64 = msg
-        .split("start point, X=")
-        .nth(1)
-        .and_then(|rest| rest.split_whitespace().next())
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(0.0);
+    let x: f64 = msg.split("start point, X=").nth(1).and_then(|rest| rest.split_whitespace().next()).and_then(|v| v.parse().ok()).unwrap_or(0.0);
     assert!(x < -0.5, "LIST start point is the recomputed baseline, left of the alignment point: {msg}");
     let texts = s.execute("texts", &json!({ "window": [[-0.5, -1], [0.5, 1]] })).unwrap();
     assert_eq!(texts["count"], 0, "the alignment-point window no longer holds it: {texts}");

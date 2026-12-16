@@ -291,11 +291,7 @@ fn ucs_object_follows_each_kind_of_object() {
         let dxf = cadcraft_io::write_dxf(s.doc().unwrap());
         let lines: Vec<&str> = dxf.lines().map(str::trim).collect();
         let at = lines.iter().rposition(|l| *l == "ATTDEF").expect("ATTDEF record");
-        let gx: f64 = lines[at..]
-            .windows(2)
-            .find(|w| w[0] == "10")
-            .and_then(|w| w[1].parse().ok())
-            .expect("group 10");
+        let gx: f64 = lines[at..].windows(2).find(|w| w[0] == "10").and_then(|w| w[1].parse().ok()).expect("group 10");
         assert!((gx - u.origin.x).abs() < 0.01, "written group 10 {gx} matches UCS origin {} (value {value:?})", u.origin.x);
     }
     // A height edit via properties spends the baseline too: a centred text read
