@@ -26,6 +26,8 @@ fn def(tag: &str, prompt: &str, default: &str, y: f64, constant: bool, modes: At
             style: "Standard".into(),
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         },
         invisible: false,
         constant,
