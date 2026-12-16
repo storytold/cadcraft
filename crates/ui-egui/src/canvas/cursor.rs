@@ -168,6 +168,15 @@ pub(super) fn crosshair_at(app: &CadApp, xf: &Xf, hover: Pos2) -> Pos2 {
     app.canvas.grid.map(|g| xf.to_screen(g)).filter(|p| p.is_finite()).unwrap_or(hover)
 }
 
+/// Where the crosshair is drawn ([`crosshair_at`]) and its ink, taken from the surface under
+/// that centre: the painted sheet `paper` or the `surround`, or the theme's crosshair colour
+/// with no sheet.
+pub(super) fn crosshair_spot(app: &CadApp, xf: &Xf, hover: Pos2, paper: Option<Rect>, t: &Tokens, surround: Color32) -> (Pos2, Color32) {
+    let at = crosshair_at(app, xf, hover);
+    let ink = paper.map_or(t.crosshair, |paper| crate::theme::crosshair_color(if paper.contains(at) { t.paper } else { surround }));
+    (at, ink)
+}
+
 fn tooltip(p: &egui::Painter, at: Pos2, text: &str) {
     let galley = p.layout_no_wrap(text.to_string(), crate::theme::small(), Color32::from_rgb(0x20, 0x20, 0x20));
     let r = Rect::from_min_size(at, galley.size() + vec2(8.0, 4.0));

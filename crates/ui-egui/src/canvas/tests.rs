@@ -1,4 +1,4 @@
-use super::cursor::tooltip_angle;
+use super::cursor::{crosshair_at, tooltip_angle};
 use super::*;
 use cadcraft_render::DPrim;
 
@@ -788,4 +788,33 @@ fn grid_snap_holds_the_crosshair_on_the_grid_at_a_point_prompt() {
     app.session.settings.snapmode = false;
     track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None);
     assert_eq!(crosshair_at(&app, &xf, hover), hover, "with snap off the crosshair follows the pointer");
+}
+
+/// The crosshair takes its ink from the surface under where it is drawn: held on a grid point on
+/// the sheet while the pointer is just off it, it is dark on the white paper, not the light ink
+/// of the dark surround.
+#[test]
+fn a_grid_held_crosshair_takes_its_ink_from_the_paper_it_sits_on() {
+    let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
+    let xf = Xf { rect, center: Vec2::ZERO, scale: 20.0, twist: 0.0 };
+    let ctx = egui::Context::default();
+    let unit = app.session.doc().unwrap().header.snap_unit();
+    let grid_pt = Vec2::new(3.0 * unit.x, -2.0 * unit.y);
+    let hover = xf.to_screen(grid_pt + unit * 0.3);
+    app.start("rectang");
+    app.session.settings.snapmode = true;
+    track_cursor(&mut app, Some(xf.to_world(hover)), &xf, &ctx, None);
+    let at = crosshair_at(&app, &xf, hover);
+    // The sheet's edge runs between the grid point and the pointer.
+    let edge = (at.x + hover.x) / 2.0;
+    let paper =
+        if at.x < hover.x { Rect::from_min_max(pos2(0.0, 0.0), pos2(edge, 600.0)) } else { Rect::from_min_max(pos2(edge, 0.0), pos2(800.0, 600.0)) };
+    assert!(paper.contains(at) && !paper.contains(hover), "{paper:?} {at:?} {hover:?}");
+    let t = Tokens::get();
+    let surround = Color32::from_gray(0x30);
+    let (drawn, ink) = crosshair_spot(&app, &xf, hover, Some(paper), &t, surround);
+    assert_eq!(drawn, at);
+    assert_eq!(ink, crate::theme::crosshair_color(t.paper), "the ink of the paper under the crosshair");
+    assert_ne!(ink, crate::theme::crosshair_color(surround));
 }
