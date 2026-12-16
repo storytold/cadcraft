@@ -387,11 +387,6 @@ fn rename_for<'a>(renames: &'a Renames, name: &str) -> Option<&'a str> {
     renames.exact.get(name).map(String::as_str).or_else(|| renames.lower.get(&name.to_ascii_lowercase()).and_then(|v| v.as_deref()))
 }
 
-fn is_full_path(path: &str) -> bool {
-    let b = path.trim().as_bytes();
-    Path::new(path.trim()).is_absolute() || b.starts_with(b"\\\\") || matches!(b, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic())
-}
-
 fn folder_of(path: Option<&str>) -> Option<PathBuf> {
     let parent = Path::new(path?).parent()?;
     let parent = if parent.as_os_str().is_empty() { Path::new(".") } else { parent };
@@ -432,7 +427,7 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames, ctx: &mut AdoptCtx<'_>)
             let orig_path = img.path.clone();
             let src_raster = ctx.defs.and_then(|s| s.rasters.get(&orig_path)).cloned();
             if !orig_path.trim().is_empty()
-                && !is_full_path(&orig_path)
+                && !super::image::full_path(&orig_path)
                 && let Some(src_dir) = ctx.src_folder
                 && ctx.dst_folder != Some(src_dir)
             {
