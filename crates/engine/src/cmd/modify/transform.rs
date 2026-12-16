@@ -25,13 +25,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
 /// [`transform_entities_quiet`] reusing pairs a caller computed once for a whole
 /// command: discovering partners scans every entity, so a copy loop must not
 /// pay it per copy.
-pub(crate) fn transform_entities_paired(
-    s: &mut Session,
-    hs: &[Handle],
-    m: &Mat3,
-    copy: bool,
-    pairs: &[(Handle, Handle)],
-) -> Result<Vec<Handle>> {
+pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool, pairs: &[(Handle, Handle)]) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
     edit_entities(s, hs, copy, pairs, |e| {
         e.kind.transform(m);
@@ -84,12 +78,7 @@ pub(crate) fn coupled_count(s: &Session, hs: &[Handle]) -> usize {
     let Ok(d) = s.doc() else { return hs.len() };
     let wanted: std::collections::HashSet<Handle> = hs.iter().copied().filter(|h| d.entity(*h).is_some()).collect();
     let mut seen = wanted.clone();
-    for e in d
-        .model
-        .iter()
-        .chain(d.layouts.iter().flat_map(|l| l.entities.iter()))
-        .chain(d.blocks.values().flat_map(|b| b.entities.iter()))
-    {
+    for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter())) {
         if let EntityKind::Viewport(v) = &e.kind
             && let Some(clip) = v.clip
             && (wanted.contains(&e.handle) || wanted.contains(&clip))
@@ -203,13 +192,7 @@ pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
 
 /// Apply `edit` to each of `hs` still in the drawing, or to a copy of each when `copy`; an object
 /// on a locked layer is left alone unless it is copied. The handles edited or made.
-fn edit_entities(
-    s: &mut Session,
-    hs: &[Handle],
-    copy: bool,
-    pairs: &[(Handle, Handle)],
-    edit: impl Fn(&mut Entity),
-) -> Result<Vec<Handle>> {
+fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, pairs: &[(Handle, Handle)], edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
     // Each handle once: a repeated target would be edited (or copied) twice, and on a copy
     // the source-to-copy map could keep only one destination, leaving the other copy
     // pointing at the original.
@@ -224,22 +207,12 @@ fn edit_entities(
     {
         // A partner on a locked layer is not added: an explicit edit of the
         // unlocked side must not drag a locked partner along.
-        let partner_locked = |p: Handle| -> bool {
-            !copy
-                && s.doc()
-                    .ok()
-                    .and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer)))
-                    .is_some_and(|l| l.locked)
-        };
+        let partner_locked =
+            |p: Handle| -> bool { !copy && s.doc().ok().and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer))).is_some_and(|l| l.locked) };
         // A seed on a locked layer is skipped below, so its pair is dropped too:
         // moving only the unlocked partner would misalign the two.
-        let seed_locked = |p: Handle| -> bool {
-            !copy
-                && s.doc()
-                    .ok()
-                    .and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer)))
-                    .is_some_and(|l| l.locked)
-        };
+        let seed_locked =
+            |p: Handle| -> bool { !copy && s.doc().ok().and_then(|d| d.entity(p).and_then(|e| d.layer(&e.common.layer))).is_some_and(|l| l.locked) };
         let mut seen: std::collections::HashSet<Handle> = expanded.iter().copied().collect();
         for h in hs {
             if seed_locked(*h) {
