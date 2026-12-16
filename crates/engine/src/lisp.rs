@@ -229,6 +229,8 @@ struct Run {
     /// Cons cells alive when the run started: cells the drawing's variables already hold don't
     /// stop a run (it can still set them to nil) unless it adds more.
     cells_at_start: usize,
+    /// The script line that started it, when [`Session::script_report`] runs.
+    line: Option<usize>,
 }
 
 /// Steps per slice before the interface gets a frame.
@@ -285,6 +287,11 @@ impl Session {
     /// A routine is stopped, waiting for input or for a frame.
     pub(crate) fn lisp_waiting(&self) -> bool {
         self.lisp.run.is_some()
+    }
+
+    /// The line of [`Session::script_report`] that started the routine waiting for input.
+    pub(crate) fn lisp_waiting_line(&self) -> Option<usize> {
+        self.lisp.run.as_ref()?.line
     }
 
     /// The value of a LISP variable in the active drawing (nil when unbound).
@@ -359,6 +366,7 @@ impl Session {
             stopped: None,
             string_bytes: 0,
             cells_at_start: value::live_cells(),
+            line: self.report_line,
         }));
         self.lisp_drive();
         if blocking {
@@ -778,7 +786,7 @@ impl Session {
                 self.lisp_drive();
             }
             // Not an answer this prompt takes: say why and ask again.
-            input::Answer::Again(msg) => self.echo(msg),
+            input::Answer::Again(msg) => self.refuse(msg),
             // The first of two points: the prompt asks for the second.
             input::Answer::Second(p) => {
                 if let Some(r) = self.lisp.run.as_mut() {

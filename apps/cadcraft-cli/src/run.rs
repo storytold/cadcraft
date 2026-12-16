@@ -19,6 +19,8 @@ pub(crate) enum RunError {
     ReadScript { path: std::path::PathBuf, source: std::io::Error },
     #[error("--cmd {id}: {source}")]
     CmdLast { id: String, source: NoLastHandle },
+    #[error("script: {0} line(s) failed; everything else ran")]
+    ScriptLines(usize),
 }
 
 /// A `{last}` placeholder with no handle to fill in.
@@ -181,6 +183,7 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
     }
     let before = model_views(&s);
     let mut last_handle: Option<Handle> = None;
+    let mut failed_lines = 0usize;
     for step in steps {
         // A handle belongs to the drawing that returned it: if this step makes another drawing
         // current (`new`, `open`, `document.switch`, `close`, or a script running one of them),
@@ -189,7 +192,10 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
         let drawing = active_drawing(&s);
         match step {
             Ready::Script(body) => {
-                s.script(&body)?;
+                for (line, e) in s.script_report(&body) {
+                    io.errln(format_args!("script line {line}: {e}"));
+                    failed_lines += 1;
+                }
                 if active_drawing(&s) != drawing {
                     last_handle = None;
                 }
@@ -226,6 +232,11 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
             None
         };
         export_framed(&s, p, window, io)?;
+    }
+    // The drawing is written first: a bad line costs that line, not the output. The exit status
+    // still says so, for the scripts and agents that check it (#1522).
+    if failed_lines > 0 {
+        return Err(RunError::ScriptLines(failed_lines).into());
     }
     Ok(())
 }

@@ -59,7 +59,7 @@ impl Interactive for TEditM {
                     match dims_of(s, &hs).first() {
                         Some(h) => self.dim = Some(*h),
                         None if hs.is_empty() => {}
-                        None => s.echo("Object selected is not a dimension."),
+                        None => s.refuse("Object selected is not a dimension."),
                     }
                     Step::Continue
                 }

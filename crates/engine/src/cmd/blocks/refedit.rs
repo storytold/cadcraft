@@ -1122,7 +1122,7 @@ impl RefeditM {
     fn picked(&mut self, s: &mut Session, hs: &[Handle]) -> Result<Step> {
         let d = s.doc()?;
         let Some(h) = hs.iter().copied().find(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Insert(_)))) else {
-            s.echo("Select a block or xref reference.");
+            s.refuse("Select a block or xref reference.");
             self.sel = SelectPhase::single();
             return Ok(Step::Continue);
         };

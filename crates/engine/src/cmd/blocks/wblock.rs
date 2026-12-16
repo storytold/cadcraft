@@ -313,7 +313,7 @@ impl Interactive for DashWblockM {
             Ask::Base => {
                 match i {
                     Input::Keyword(_) => self.ask = Ask::Mode,
-                    Input::Enter | Input::Text(_) => s.echo("Point or option keyword required."),
+                    Input::Enter | Input::Text(_) => s.refuse("Point or option keyword required."),
                     Input::Point(p) => {
                         self.base = p;
                         self.sel = SelectPhase::begin(s);

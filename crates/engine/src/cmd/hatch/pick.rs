@@ -178,7 +178,7 @@ impl Interactive for HatchPickM {
                         s.echo(format!("Analyzing the selected data... {} loop(s)", l.len()));
                         self.picks.push(Pick::Point(q, l));
                     }
-                    Err(e) => s.echo(e.to_string()),
+                    Err(e) => s.refuse(e.to_string()),
                 }
                 Ok(Step::Continue)
             }
@@ -217,7 +217,7 @@ impl Interactive for HatchPickM {
                     hs.into_iter().filter(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Hatch(_)))).take(MAX_PICKS).collect()
                 };
                 if hatches.is_empty() {
-                    s.echo("No hatch selected.");
+                    s.refuse("No hatch selected.");
                     return Ok(Step::Continue);
                 }
                 s.hatch_picks = Some(HatchPicks { mode, handles: hatches, ..HatchPicks::default() });

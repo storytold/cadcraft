@@ -368,7 +368,7 @@ impl Interactive for DimSpaceM {
                             self.sel = SelectPhase::default();
                         }
                         None => {
-                            s.echo("Select a dimension.");
+                            s.refuse("Select a dimension.");
                             self.sel = SelectPhase::single();
                         }
                     }

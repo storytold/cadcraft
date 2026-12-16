@@ -6,6 +6,8 @@ pub struct Running {
     pub machine: Box<dyn Interactive>,
     pub before: Arc<Drawing>,
     pub selection_before: Vec<Handle>,
+    /// The script line that started it, when [`Session::script_report`](crate::Session::script_report) runs.
+    pub line: Option<usize>,
 }
 
 /// A pending window/crossing selection started by a click on empty space.

@@ -547,7 +547,7 @@ fn pick_to_break(s: &mut Session, p: Vec2) -> Result<Option<Handle>> {
     let space = s.space();
     match s.pick_object(&space, p, ap)? {
         Some(h) if crate::cmd::curves::is_locked(s, h) => {
-            s.echo("The object is on a locked layer.");
+            s.refuse("The object is on a locked layer.");
             Ok(None)
         }
         Some(h) => {
@@ -555,7 +555,7 @@ fn pick_to_break(s: &mut Session, p: Vec2) -> Result<Option<Handle>> {
             Ok(Some(h))
         }
         None => {
-            s.echo("*Invalid selection*");
+            s.refuse("*Invalid selection*");
             Ok(None)
         }
     }

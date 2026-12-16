@@ -908,7 +908,7 @@ impl Interactive for HatchM {
                         s.echo(format!("Analyzing the selected data... {} loop(s)", l.len()));
                         self.loops.push(l);
                     }
-                    Err(e) => s.echo(e.to_string()),
+                    Err(e) => s.refuse(e.to_string()),
                 }
                 Ok(Step::Continue)
             }
@@ -922,7 +922,7 @@ impl Interactive for HatchM {
                             self.loops.push(l);
                         }
                     }
-                    Err(e) => s.echo(e.to_string()),
+                    Err(e) => s.refuse(e.to_string()),
                 }
                 Ok(Step::Continue)
             }
@@ -984,7 +984,7 @@ impl Interactive for BoundaryM {
             Input::Point(p) => {
                 match boundary_at(s, p) {
                     Ok(hs) => s.echo(format!("BOUNDARY created {} polyline(s)", hs.len())),
-                    Err(e) => s.echo(e.to_string()),
+                    Err(e) => s.refuse(e.to_string()),
                 }
                 Ok(Step::Continue)
             }
