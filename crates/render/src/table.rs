@@ -410,10 +410,8 @@ pub fn table_text_mtext_params(d: &Drawing, style: &str, at: Vec2, height: f64, 
 /// Lay out a [`TableText`] with the exact resolved text style, font, width factor, and oblique
 /// angle used when drawing the table.
 pub fn layout_table_text(d: &Drawing, tx: &TableText) -> cadcraft_fonts::MTextLayout {
-    let ts = crate::text_style(d, &tx.style);
-    let hint = cadcraft_fonts::legacy_encoding::font_hint(&[&ts.font]);
     let mp = table_text_mtext_params(d, &tx.style, tx.at, tx.height, tx.attach, tx.wrap_width);
-    let transcoded = crate::transcode_mtext(&tx.text, hint);
+    let transcoded = crate::display_mtext(d, &tx.style, &tx.text);
     cadcraft_fonts::layout_mtext_with(&transcoded, &mp)
 }
 

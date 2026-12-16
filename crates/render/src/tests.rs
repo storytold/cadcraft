@@ -4446,3 +4446,50 @@ fn mtext_trailing_backslash_does_not_append_space() {
     let transcoded = crate::transcode_mtext(r"tiªu\", Some(".VnTime"));
     assert_eq!(transcoded, r"tiêu\");
 }
+
+#[test]
+fn mtext_tcvn3_soft_hyphen_decodes_to_u_horn() {
+    // Why: TCVN3 encodes 'ư' as 0xAD (U+00AD); MTEXT transcoding and layout must turn it into 'ư' before glyph lookup.
+    let mut d = Drawing::new_metric();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: ".VnTime".into(), font: ".VnTime".into(), ..Default::default() });
+    let m = cadcraft_doc::MText {
+        insert: Vec3::ZERO,
+        height: 2.5,
+        width: 100.0,
+        attach: 1,
+        rotation: 0.0,
+        style: ".VnTime".into(),
+        contents: "t\u{00AD}êng n\u{00AD}íc".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    let layout = crate::layout_mtext_entity(&d, &m);
+    assert_eq!(layout.lines, vec!["tường nước"]);
+}
+
+#[test]
+fn fitted_text_entity_measures_transcoded_vni_text() {
+    // Why: 2-byte VNI "Baûn veõ" (8 chars) renders as "Bản vẽ" (6 chars); fitted_text_entity must fit using the transcoded string.
+    let mut d = Drawing::new_metric();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: "Vni".into(), font: "VNI-Times".into(), ..Default::default() });
+    let t = cadcraft_doc::Text {
+        insert: Vec3::ZERO,
+        align_pt: Some(Vec3::new(15.0, 0.0, 0.0)),
+        height: 2.5,
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        value: "Baûn veõ".into(),
+        style: "Vni".into(),
+        halign: cadcraft_doc::HAlign::Fit,
+        valign: cadcraft_doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    };
+    let fitted_vni = crate::fitted_text_entity(&d, &t, &t.value);
+    let unicode_t = cadcraft_doc::Text { value: "Bản vẽ".into(), ..t.clone() };
+    let fitted_uni = crate::fitted_text_entity(&d, &unicode_t, &unicode_t.value);
+    assert!((fitted_vni.width_factor - fitted_uni.width_factor).abs() < 1e-9);
+}

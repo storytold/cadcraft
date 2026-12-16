@@ -172,3 +172,106 @@ fn legacy_vietnamese_dxf_roundtrip_preserves_raw_text_and_transcodes_display() {
         assert_eq!(chars, "Bảnvẽchitiết");
     }
 }
+
+#[test]
+fn legacy_vietnamese_table_and_attrib_dxf_roundtrip_preserves_multiline_raw_text() {
+    // Why: DXF Save -> Reopen must preserve raw multiline \P legacy bytes in TABLE cells and block ATTRIBs while rendering transcoded Unicode.
+    use cadcraft_doc::{
+        Attrib, Block, CellStyle, Common, Drawing, Entity, EntityKind, HAlign, Insert, Space, Table, TableCell, Text, TextStyle, VAlign,
+    };
+    use cadcraft_geom::Vec3;
+    use std::sync::Arc;
+
+    let mut d = Drawing::new_metric();
+    d.text_styles.push(TextStyle { name: ".VnTime".into(), font: ".VnTime".into(), ..TextStyle::default() });
+    d.table_styles[0].set_cell_style(CellStyle { name: CellStyle::DATA.into(), text_style: ".VnTime".into(), ..CellStyle::default() });
+
+    let tbl = Table {
+        col_widths: vec![40.0],
+        row_heights: vec![20.0],
+        cells: vec![vec![TableCell { text: "B¶n vÏ\\Pchi tiÕt".into(), ..TableCell::default() }]],
+        ..Table::default()
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Table(tbl)).unwrap();
+
+    let mut blk = Block::new("TitleBlk");
+    let h = d.new_handle();
+    blk.entities.push(Entity::new(
+        h,
+        EntityKind::Text(Text {
+            insert: Vec3::ZERO,
+            align_pt: None,
+            height: 2.5,
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            value: "A".into(),
+            style: ".VnTime".into(),
+            halign: HAlign::Left,
+            valign: VAlign::Baseline,
+            backwards: false,
+            upside_down: false,
+        }),
+    ));
+    d.blocks.insert("TitleBlk".into(), Arc::new(blk));
+    d.add(
+        &Space::Model,
+        Common::default(),
+        EntityKind::Insert(Insert {
+            block: "TitleBlk".into(),
+            insert: Vec3::new(0.0, 50.0, 0.0),
+            attribs: vec![Attrib {
+                tag: "TITLE".into(),
+                text: Text {
+                    insert: Vec3::new(0.0, 50.0, 0.0),
+                    align_pt: None,
+                    height: 2.5,
+                    rotation: 0.0,
+                    width_factor: 1.0,
+                    oblique: 0.0,
+                    value: "MÆt b»ng\\PkÕt cÊu".into(),
+                    style: ".VnTime".into(),
+                    halign: HAlign::Left,
+                    valign: VAlign::Baseline,
+                    backwards: false,
+                    upside_down: false,
+                },
+                invisible: false,
+                constant: false,
+                prompt: String::new(),
+                props: Default::default(),
+                multiline: None,
+                modes: Default::default(),
+            }],
+            ..Insert::default()
+        }),
+    )
+    .unwrap();
+
+    let bytes = cadcraft_io::write(&d, "office_tbl_attr.dxf").unwrap();
+    let reopened = cadcraft_io::read(&bytes, "office_tbl_attr.dxf").unwrap();
+
+    let tbl_back = reopened
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Table(t) => Some(t),
+            _ => None,
+        })
+        .expect("TABLE preserved");
+    assert_eq!(tbl_back.cells[0][0].text, "B¶n vÏ\\Pchi tiÕt");
+    let tbl_geom = cadcraft_render::table_geometry(&reopened, tbl_back);
+    let tbl_layout = cadcraft_render::layout_table_text(&reopened, &tbl_geom.texts[0]);
+    assert_eq!(tbl_layout.lines, vec!["Bản vẽ", "chi tiết"]);
+
+    let ins_back = reopened
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Insert(i) => Some(i),
+            _ => None,
+        })
+        .expect("INSERT preserved");
+    assert_eq!(ins_back.attribs[0].text.value, "MÆt b»ng\\PkÕt cÊu");
+    assert_eq!(cadcraft_render::display_text(reopened.text_style(".VnTime").unwrap(), &ins_back.attribs[0].text.value), "Mặt bằng\\Pkết cấu");
+}

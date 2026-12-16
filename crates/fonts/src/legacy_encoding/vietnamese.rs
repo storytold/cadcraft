@@ -74,7 +74,7 @@ impl LegacyProfile for Vietnamese {
         let Some(enc) = VietnameseEncoding::from_hit(hit) else {
             return Cow::Borrowed(s);
         };
-        if (s.is_ascii() && enc != VietnameseEncoding::Tcvn3H) || is_already_unicode_vietnamese(s) {
+        if (s.is_ascii() && enc != VietnameseEncoding::Tcvn3H) || is_already_unicode_vietnamese(s, enc) {
             return Cow::Borrowed(s);
         }
         match enc {
@@ -210,78 +210,219 @@ fn is_latin1_vietnamese_vowel(c: char) -> bool {
     )
 }
 
-/// Check if a string already contains genuine Unicode Vietnamese diacritic characters
-/// that exist outside the single-byte 0x00..=0xFF Windows-1252 range (U+0100..=U+024F, U+1E00..=U+1EFF),
-/// or precomposed Latin-1 Vietnamese vowels in positions that cannot be VNI or TCVN3 encodings.
-/// If true, the text MUST NOT be transcoded, preserving existing modern Unicode text.
-pub fn is_already_unicode_vietnamese(s: &str) -> bool {
-    let mut prev: Option<char> = None;
-    let mut chars = s.chars().peekable();
+#[inline]
+fn is_numeric_diameter(chars: &[char], idx: usize) -> bool {
+    if chars.get(idx) != Some(&'Ø') {
+        return false;
+    }
+    if idx > 0 && chars[idx - 1].is_ascii_digit() {
+        return true;
+    }
+    if chars.get(idx + 1).is_some_and(char::is_ascii_digit) {
+        return true;
+    }
+    (idx == 0 || !chars[idx - 1].is_alphanumeric())
+        && chars.get(idx + 1).is_some_and(|c| c.is_whitespace())
+        && chars[idx + 1..].iter().find(|c| !c.is_whitespace()).is_some_and(char::is_ascii_digit)
+}
 
-    while let Some(c) = chars.next() {
-        let code = c as u32;
-        if (0x0100..=0x024F).contains(&code) || (0x1E00..=0x1EFF).contains(&code) || matches!(c, 'Đ' | 'đ' | 'Ă' | 'ă' | 'Ơ' | 'ơ' | 'Ư' | 'ư')
-        {
-            return true;
+#[inline]
+fn is_numeric_multiply(chars: &[char], idx: usize) -> bool {
+    if chars.get(idx) != Some(&'×') {
+        return false;
+    }
+    let left_digit = chars[..idx].iter().rev().find(|c| !c.is_whitespace()).is_some_and(char::is_ascii_digit);
+    let right_digit = chars[idx + 1..].iter().find(|c| !c.is_whitespace()).is_some_and(char::is_ascii_digit);
+    left_digit && right_digit
+}
+
+fn has_invalid_mixed_case_word(chars: &[char]) -> bool {
+    let mut start = 0usize;
+    while start < chars.len() {
+        while start < chars.len() && !(chars[start].is_alphanumeric() || chars[start] == '\u{00AD}') {
+            start += 1;
         }
-
-        if is_latin1_vietnamese_vowel(c) {
-            let next_c = chars.peek().copied();
-
-            // Case A: Unicode "TÒA", "TÒA ÁN" ('Ò' before 'A')
-            if matches!(c, 'Ò' | 'ò') && matches!(next_c, Some('A' | 'a')) {
+        if start >= chars.len() {
+            break;
+        }
+        let mut end = start;
+        while end < chars.len() && (chars[end].is_alphanumeric() || chars[end] == '\u{00AD}') {
+            end += 1;
+        }
+        let word = &chars[start..end];
+        let has_non_ascii = word.iter().any(|c| !c.is_ascii());
+        if has_non_ascii {
+            let has_lower = word.iter().any(|c| c.is_lowercase());
+            let has_non_initial_upper = word.iter().skip(1).any(|c| c.is_uppercase());
+            if has_lower && has_non_initial_upper {
                 return true;
             }
+        }
+        start = end;
+    }
+    false
+}
 
-            // Case B: Unicode diphthong OÁ, OÀ, OÃ followed by a final ASCII consonant (TOÁN, HOÀN, KHOÁC, HOÃN)
-            if matches!(prev, Some('O' | 'o'))
-                && matches!(c, 'Á' | 'á' | 'À' | 'à' | 'Ã' | 'ã')
-                && next_c.is_some_and(|post| post.is_ascii_alphabetic() && !matches!(post.to_ascii_uppercase(), 'A' | 'E' | 'I' | 'O' | 'U' | 'Y'))
-            {
-                return true;
-            }
+fn is_impossible_unicode_vni_pair(prev: char, c: char) -> bool {
+    if match_vni_composite(prev, c).is_none() {
+        return false;
+    }
+    (matches!(prev, 'A' | 'a')
+        && matches!(c, 'Ù' | 'ù' | 'Á' | 'á' | 'À' | 'à' | 'Ã' | 'ã' | 'Â' | 'â' | 'Ê' | 'ê' | 'É' | 'é' | 'È' | 'è' | 'Ú' | 'ú'))
+        || (matches!(prev, 'E' | 'e') && matches!(c, 'Ù' | 'ù' | 'Á' | 'á' | 'À' | 'à' | 'Ã' | 'ã' | 'Â' | 'â'))
+        || (matches!(prev, 'I' | 'i' | 'U' | 'u') && matches!(c, 'Ù' | 'ù' | 'Õ' | 'õ'))
+        || (matches!(prev, 'O' | 'o') && matches!(c, 'Ù' | 'ù' | 'Â' | 'â' | 'Õ' | 'õ'))
+}
 
-            // Case C: Standalone Latin-1 vowel not forming a VNI composite with `prev` or `next_c`
-            let is_vni_prev = prev.is_some_and(|p| match_vni_composite(p, c).is_some());
-            let is_vni_next = next_c.is_some_and(|n| match_vni_composite(c, n).is_some());
-
-            if !is_vni_prev && !is_vni_next {
-                if matches!(c, 'Ô' | 'ô' | 'Ò' | 'ò' | 'Ó' | 'ó') {
-                    // Protect Unicode words like "TÔI", "CÔNG", "CÔ" when preceded by uppercase or followed by vowel/NG
-                    if next_c.is_some_and(|post| matches!(post, 'A' | 'a' | 'I' | 'i' | 'N' | 'n'))
-                        || (c.is_uppercase() && prev.is_some_and(|p| p.is_ascii_uppercase()) && next_c.is_none_or(|n| !n.is_alphanumeric()))
-                    {
-                        return true;
-                    }
-                } else if matches!(c, 'À' | 'Á' | 'Ã' | 'Ì' | 'Í' | 'Ù' | 'Ú' | 'Ý' | 'à')
-                    && prev.is_none_or(|p| !p.is_ascii_lowercase() || c.is_lowercase())
+fn has_legacy_evidence(chars: &[char], enc: VietnameseEncoding) -> bool {
+    match enc {
+        VietnameseEncoding::Tcvn3 | VietnameseEncoding::Tcvn3H => {
+            for (idx, &c) in chars.iter().enumerate() {
+                if match_tcvn3_single(c).is_some()
+                    && !is_latin1_vietnamese_vowel(c)
+                    && !is_numeric_diameter(chars, idx)
+                    && !is_numeric_multiply(chars, idx)
+                {
+                    return true;
+                }
+                if let Some(&next) = chars.get(idx + 1)
+                    && matches!(c, 'I' | 'i')
+                    && matches!(next, 'Ò' | 'Ô' | 'Ó' | 'Õ' | 'Ì')
                 {
                     return true;
                 }
             }
+            has_invalid_mixed_case_word(chars)
         }
-
-        prev = Some(c);
+        VietnameseEncoding::Vni => {
+            for (idx, &c) in chars.iter().enumerate() {
+                if match_vni_single(c).is_some() && !is_latin1_vietnamese_vowel(c) {
+                    return true;
+                }
+                if idx > 0 {
+                    let prev = chars[idx - 1];
+                    if match_vni_composite(prev, c).is_some()
+                        && ((!is_latin1_vietnamese_vowel(c) && !is_numeric_diameter(chars, idx)) || is_impossible_unicode_vni_pair(prev, c))
+                    {
+                        return true;
+                    }
+                    if idx >= 2 && matches!(chars[idx - 2], 'U' | 'u') && matches!(prev, 'O' | 'o') && matches!(c, 'Á' | 'á' | 'À' | 'à' | 'Ã' | 'ã')
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        }
     }
+}
+
+/// Check if a string already contains genuine Unicode Vietnamese diacritic characters
+/// using a 3-tier encoding-aware decision:
+/// 1. **Tier 1 (Certain Unicode):** Any char in `U+0100..=U+024F` or `U+1E00..=U+1EFF`
+///    (e.g. `Đ`, `đ`, `Ă`, `Ơ`, `Ư`, `ệ`, `ộ`, `ả`) cannot come from 8-bit TCVN3/VNI tables,
+///    so modern Unicode strings are always preserved.
+/// 2. **Tier 2 (Certain Legacy Evidence for `enc`):** Unambiguous 8-bit bytes or
+///    Unicode-impossible sequences (such as intra-word mixed case in TCVN3 or `OÁ`/`UOÀ`
+///    VNI pairs) prove the string is legacy-encoded and bypass Tier 3 heuristics.
+/// 3. **Tier 3 (Ambiguous pure-Latin-1 region):** Applied only to ALL-CAPS words (without
+///    ASCII lowercase letters) when neither Tier 1 nor Tier 2 fired, protecting uppercase
+///    Unicode phrases like `"TÒA NHÀ"`, `"CHÚNG TÔI"`, `"HÌNH DÁNG"`, `"CÔ)"`.
+///    Trade-off: standalone mixed-case Latin-1-only Unicode words without `> U+00FF` chars
+///    (e.g. `"Công"`) under an explicit legacy font hint are treated as legacy.
+pub fn is_already_unicode_vietnamese(s: &str, enc: VietnameseEncoding) -> bool {
+    let chars: Vec<char> = s.chars().collect();
+
+    // Tier 1: Certain Unicode Vietnamese (> U+00FF)
+    for &c in &chars {
+        let code = c as u32;
+        if (0x0100..=0x024F).contains(&code) || (0x1E00..=0x1EFF).contains(&code) {
+            return true;
+        }
+    }
+
+    // Tier 2: Certain Legacy Evidence for `enc`
+    if has_legacy_evidence(&chars, enc) {
+        return false;
+    }
+
+    // Tier 3: Ambiguous pure-Latin-1 region (ALL-CAPS words only)
+    let mut start = 0usize;
+    while start < chars.len() {
+        while start < chars.len() && !chars[start].is_alphanumeric() {
+            start += 1;
+        }
+        if start >= chars.len() {
+            break;
+        }
+        let mut end = start;
+        while end < chars.len() && chars[end].is_alphanumeric() {
+            end += 1;
+        }
+        let word = &chars[start..end];
+        if !word.iter().any(|c| c.is_ascii_lowercase()) {
+            for (i, &c) in word.iter().enumerate() {
+                if !is_latin1_vietnamese_vowel(c) {
+                    continue;
+                }
+                let prev = i.checked_sub(1).map(|p| word[p]);
+                let next_c = word.get(i + 1).copied();
+
+                // Case A: Unicode "TÒA" ('Ò' before 'A')
+                if c == 'Ò' && next_c == Some('A') {
+                    return true;
+                }
+
+                // Case B: Unicode diphthong OÁ, OÀ, OÃ followed by a final ASCII consonant (TOÁN, HOÀN, KHOÁC, HOÃN)
+                if prev == Some('O')
+                    && matches!(c, 'Á' | 'À' | 'Ã')
+                    && next_c.is_some_and(|post| post.is_ascii_alphabetic() && !matches!(post, 'A' | 'E' | 'I' | 'O' | 'U' | 'Y'))
+                {
+                    return true;
+                }
+
+                // Case C: Standalone uppercase Latin-1 vowel not forming a VNI composite with neighbor
+                let is_vni_prev = prev.is_some_and(|p| match_vni_composite(p, c).is_some());
+                let is_vni_next = next_c.is_some_and(|n| match_vni_composite(c, n).is_some());
+                if !is_vni_prev && !is_vni_next {
+                    if c == 'Ô' {
+                        if next_c == Some('I')
+                            || (next_c == Some('N') && word.get(i + 2).copied() == Some('G'))
+                            || (prev.is_some_and(|p| p.is_ascii_uppercase()) && next_c.is_none())
+                        {
+                            return true;
+                        }
+                    } else if matches!(c, 'À' | 'Á' | 'Ã' | 'Ì' | 'Í' | 'Ù' | 'Ú' | 'Ý') {
+                        return true;
+                    }
+                }
+            }
+        }
+        start = end;
+    }
+
     false
 }
 
 /// Transcode a VNI Windows string to Unicode NFC.
 pub fn transcode_vni(s: &str) -> Cow<'_, str> {
-    if s.is_ascii() || is_already_unicode_vietnamese(s) {
+    if s.is_ascii() || is_already_unicode_vietnamese(s, VietnameseEncoding::Vni) {
         return Cow::Borrowed(s);
     }
 
+    let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     let mut changed = false;
-    let mut chars = s.chars().peekable();
+    let mut i = 0usize;
 
-    while let Some(c) = chars.next() {
-        if let Some(&next) = chars.peek()
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(&next) = chars.get(i + 1)
+            && !(next == 'Ø' && is_numeric_diameter(&chars, i + 1))
             && let Some(comp) = match_vni_composite(c, next)
         {
             out.push_str(comp);
-            chars.next();
+            i += 2;
             changed = true;
             continue;
         }
@@ -291,6 +432,7 @@ pub fn transcode_vni(s: &str) -> Cow<'_, str> {
         } else {
             out.push(c);
         }
+        i += 1;
     }
 
     if changed { Cow::Owned(out) } else { Cow::Borrowed(s) }
@@ -334,25 +476,32 @@ fn is_tcvn3_all_caps(s: &str) -> bool {
 
 /// Transcode a TCVN3 (ABC) standard string to Unicode NFC.
 pub fn transcode_tcvn3(s: &str) -> Cow<'_, str> {
-    if s.is_ascii() || is_already_unicode_vietnamese(s) {
+    if s.is_ascii() || is_already_unicode_vietnamese(s, VietnameseEncoding::Tcvn3) {
         return Cow::Borrowed(s);
     }
 
     let all_caps = is_tcvn3_all_caps(s);
+    let chars: Vec<char> = s.chars().collect();
     let mut out = String::with_capacity(s.len());
     let mut changed = false;
-    let mut chars = s.chars().peekable();
+    let mut i = 0usize;
 
-    while let Some(c) = chars.next() {
-        if let Some(&next) = chars.peek()
+    while i < chars.len() {
+        let c = chars[i];
+        if let Some(&next) = chars.get(i + 1)
+            && !(next == 'Ø' && is_numeric_diameter(&chars, i + 1))
+            && !(next == '×' && is_numeric_multiply(&chars, i + 1))
             && let Some(comp) = match_tcvn3_composite(c, next)
         {
             out.push_str(comp);
-            chars.next();
+            i += 2;
             changed = true;
             continue;
         }
-        if let Some(single) = match_tcvn3_single(c) {
+        if !is_numeric_diameter(&chars, i)
+            && !is_numeric_multiply(&chars, i)
+            && let Some(single) = match_tcvn3_single(c)
+        {
             if all_caps {
                 out.extend(single.to_uppercase());
             } else {
@@ -362,6 +511,7 @@ pub fn transcode_tcvn3(s: &str) -> Cow<'_, str> {
         } else {
             out.push(c);
         }
+        i += 1;
     }
 
     if changed { Cow::Owned(out) } else { Cow::Borrowed(s) }
@@ -783,7 +933,8 @@ mod tests {
     #[test]
     fn test_already_unicode_never_transcoded() {
         for unicode in ["HÌNH CHIẾU ĐỨNG", "HÌNH DÁNG", "TÒA NHÀ", "CHÚNG TÔI", "BÁO CÁO"] {
-            assert!(is_already_unicode_vietnamese(unicode), "failed on {unicode}");
+            assert!(is_already_unicode_vietnamese(unicode, VietnameseEncoding::Vni), "failed on {unicode} (VNI)");
+            assert!(is_already_unicode_vietnamese(unicode, VietnameseEncoding::Tcvn3), "failed on {unicode} (TCVN3)");
             assert_eq!(transcode_vietnamese(unicode, Some("VNI-Helve")), unicode);
             assert_eq!(transcode_vietnamese(unicode, Some(".VnTime")), unicode);
             assert_eq!(transcode_vietnamese(unicode, None), unicode);
@@ -1002,5 +1153,441 @@ mod adversarial_tests {
         // Bracketed genuine legacy text still transcodes as expected
         assert_eq!(transcode_vietnamese("[NHOÂM]", Some("VNI-Helve")), "[NHÔM]");
         assert_eq!(transcode_vietnamese("[B¶n vÏ]", Some(".VnTime")), "[Bản vẽ]");
+    }
+
+    #[test]
+    fn test_office_group1_tcvn3_soft_hyphen_u_horn() {
+        // Why: TCVN3 encodes 'ư' at 0xAD (U+00AD); transcode must decode it to 'ư'/'Ư' rather than dropping it as a soft hyphen.
+        for (raw, expected) in [("n\u{00AD}íc", "nước"), ("t\u{00AD}êng", "tường"), ("®\u{00AD}êng", "đường"), ("ph\u{00AD}¬ng", "phương")]
+        {
+            assert_eq!(transcode_vietnamese(raw, Some(".VnTime")), expected, "TCVN3 0xAD failed for {raw:?}");
+        }
+        assert_eq!(transcode_vietnamese("t\u{00AD}êng", Some(".VnTimeH")), "TƯỜNG");
+    }
+
+    #[test]
+    fn test_office_group2_steel_and_technical_symbols_under_legacy_fonts() {
+        // Why: 'Ø' and '×' in numeric steel/dimension contexts must stay literal under .VnTime and VNI-Times instead of turning into 'ỉ'/'ì' or VNI grave accents.
+        let tcvn_cases = [
+            ("2Ø20 a150", "2Ø20 a150"),
+            ("ThÐp L50×50×5", "Thép L50×50×5"),
+            ("Cèt ±0.000", "Cốt ±0.000"),
+            ("Gãc 45°", "Góc 45°"),
+            ("DiÖn tÝch 120.5 m²", "Diện tích 120.5 m²"),
+        ];
+        for (raw, expected) in tcvn_cases {
+            assert_eq!(transcode_vietnamese(raw, Some(".VnTime")), expected, "TCVN3 symbol failed on {raw:?}");
+        }
+
+        let vni_cases =
+            [("2Ø20 a150", "2Ø20 a150"), ("2OØ25", "2OØ25"), ("AØ10", "AØ10"), ("Coát ±0.000", "Cốt ±0.000"), ("Theùp L50×50×5", "Thép L50×50×5")];
+        for (raw, expected) in vni_cases {
+            assert_eq!(transcode_vietnamese(raw, Some("VNI-Times")), expected, "VNI symbol failed on {raw:?}");
+        }
+    }
+
+    #[test]
+    fn test_office_group3_common_words_from_review_and_drawings() {
+        // Why: Everyday TCVN3/VNI words containing ô/ò/Ô/Ò/Ý/í must not be vetoed by the Unicode guard when a legacy font is active.
+        let tcvn_cases = [
+            ("sö dông", "sử dụng"),
+            ("còng", "cũng"),
+            ("nÒn", "nền"),
+            ("diÔn", "diễn"),
+            ("lîi Ých", "lợi ích"),
+            ("B¶n vÏ", "Bản vẽ"),
+            ("tû lÖ", "tỷ lệ"),
+            ("kÕt cÊu", "kết cấu"),
+            ("thiÕt kÕ", "thiết kế"),
+            ("kiÓm tra", "kiểm tra"),
+            ("nghiÖm thu", "nghiệm thu"),
+        ];
+        for (raw, expected) in tcvn_cases {
+            assert_eq!(transcode_vietnamese(raw, Some(".VnTime")), expected, "TCVN3 common word failed on {raw:?}");
+        }
+
+        let vni_cases = [("Ñôn vò", "Đơn vị"), ("caûm ôn", "cảm ơn"), ("Baûn veõ", "Bản vẽ")];
+        for (raw, expected) in vni_cases {
+            assert_eq!(transcode_vietnamese(raw, Some("VNI-Times")), expected, "VNI common word failed on {raw:?}");
+        }
+    }
+
+    #[test]
+    fn test_office_group4_all_caps_legacy_vs_all_caps_unicode() {
+        // Why: ALL-CAPS TCVN3/TCVN3H/VNI words with Tier-2 legacy evidence must still transcode while ALL-CAPS Unicode title-block words remain intact.
+        for (raw, font, expected) in [
+            ("Sö DôNG", ".VnTime", "SỬ DỤNG"),
+            ("CòNG", ".VnTime", "CŨNG"),
+            ("NÒN", ".VnTime", "NỀN"),
+            ("DIÔN", ".VnTime", "DIỄN"),
+            ("LîI ÝCH", ".VnTime", "LỢI ÍCH"),
+            ("§ÌN", ".VnTimeH", "ĐÈN"),
+            ("ÑÔN VÒ", "VNI-Times", "ĐƠN VỊ"),
+            ("CAÛM ÔN", "VNI-Times", "CẢM ƠN"),
+        ] {
+            assert_eq!(transcode_vietnamese(raw, Some(font)), expected, "ALL-CAPS legacy failed for {raw:?} ({font})");
+        }
+
+        for unicode in ["TÒA NHÀ", "CHÚNG TÔI", "HÌNH DÁNG", "CÔ)"] {
+            assert_eq!(transcode_vietnamese(unicode, Some(".VnTime")), unicode, "ALL-CAPS Unicode corrupted under .VnTime: {unicode:?}");
+            assert_eq!(transcode_vietnamese(unicode, Some("VNI-Times")), unicode, "ALL-CAPS Unicode corrupted under VNI-Times: {unicode:?}");
+        }
+    }
+
+    #[test]
+    fn test_office_group5_vni_complex_syllables_and_engineering_acronyms() {
+        // Why: VNI vowel+tone pairs (OÁ/UOÀ/EÁ/ÒA) and adjacent uppercase English acronyms must decode cleanly without distorting PCCC/MEP/HVAC/VNIcons.
+        for (raw, expected) in [
+            ("COÁT THEÙP", "CỐT THÉP"),
+            ("NGUOÀN", "NGUỒN"),
+            ("THIEÁT KEÁ", "THIẾT KẾ"),
+            ("ñòa chæ", "địa chỉ"),
+            ("ÑÒA CHAÁT", "ĐỊA CHẤT"),
+            ("HEÄ THOÁNG PCCC", "HỆ THỐNG PCCC"),
+            ("QA/QC MEP HVAC", "QA/QC MEP HVAC"),
+        ] {
+            assert_eq!(transcode_vietnamese(raw, Some("VNI-Times")), expected, "VNI complex syllable failed on {raw:?}");
+        }
+        assert_eq!(transcode_vietnamese("Home Search Settings", Some("VNIcons")), "Home Search Settings");
+    }
+
+    #[test]
+    fn test_office_group9_mixed_case_unicode_above_ff_under_legacy_fonts() {
+        // Why: Tier 1 (> U+00FF) protects mixed-case Unicode notes typed into drawings whose style still names a legacy Vietnamese font.
+        for unicode in ["Phòng ngủ 1", "Cộng hòa", "Đồ án"] {
+            assert_eq!(transcode_vietnamese(unicode, Some(".VnTime")), unicode, "Tier-1 failed under .VnTime for {unicode:?}");
+            assert_eq!(transcode_vietnamese(unicode, Some("VNI-Times")), unicode, "Tier-1 failed under VNI-Times for {unicode:?}");
+        }
+    }
+
+    fn encode_tcvn3_char(c: char) -> char {
+        match c {
+            'Đ' => '§',
+            'đ' => '®',
+            'à' => 'µ',
+            'á' => '¸',
+            'ả' => '¶',
+            'ã' => '·',
+            'ạ' => '¹',
+            'ă' => '¨',
+            'ằ' => '»',
+            'ắ' => '¾',
+            'ẳ' => '¼',
+            'ẵ' => '½',
+            'ặ' => 'Æ',
+            'â' => '©',
+            'ầ' => 'Ç',
+            'ấ' => 'Ê',
+            'ẩ' => 'È',
+            'ẫ' => 'É',
+            'ậ' => 'Ë',
+            'è' => 'Ì',
+            'é' => 'Ð',
+            'ẻ' => 'Î',
+            'ẽ' => 'Ï',
+            'ẹ' => 'Ñ',
+            'ê' => 'ª',
+            'ề' => 'Ò',
+            'ế' => 'Õ',
+            'ể' => 'Ó',
+            'ễ' => 'Ô',
+            'ệ' => 'Ö',
+            'ì' => '×',
+            'í' => 'Ý',
+            'ỉ' => 'Ø',
+            'ĩ' => 'Ü',
+            'ị' => 'Þ',
+            'ò' => 'ß',
+            'ó' => 'ã',
+            'ỏ' => 'á',
+            'õ' => 'â',
+            'ọ' => 'ä',
+            'ô' => '«',
+            'ồ' => 'å',
+            'ố' => 'è',
+            'ổ' => 'æ',
+            'ỗ' => 'ç',
+            'ộ' => 'é',
+            'ơ' => '¬',
+            'ờ' => 'ê',
+            'ớ' => 'í',
+            'ở' => 'ë',
+            'ỡ' => 'ì',
+            'ợ' => 'î',
+            'ù' => 'ï',
+            'ú' => 'ó',
+            'ủ' => 'ñ',
+            'ũ' => 'ò',
+            'ụ' => 'ô',
+            'ư' => '\u{00AD}',
+            'ừ' => 'õ',
+            'ứ' => 'ø',
+            'ử' => 'ö',
+            'ữ' => '÷',
+            'ự' => 'ù',
+            'ỳ' => 'ú',
+            'ý' => 'ý',
+            'ỷ' => 'û',
+            'ỹ' => 'ü',
+            'ỵ' => 'þ',
+            other => other,
+        }
+    }
+
+    fn encode_tcvn3_lower(s: &str, out: &mut String) {
+        out.clear();
+        for c in s.chars() {
+            out.push(encode_tcvn3_char(c));
+        }
+    }
+
+    fn encode_tcvn3_upper_slots(s: &str, out: &mut String) {
+        out.clear();
+        for c in s.chars() {
+            if c.is_ascii() {
+                out.push(c.to_ascii_uppercase());
+            } else if c == 'Đ' || c == 'đ' {
+                out.push('§');
+            } else {
+                for lc in c.to_lowercase() {
+                    out.push(encode_tcvn3_char(lc));
+                }
+            }
+        }
+    }
+
+    fn encode_vni_into(s: &str, out: &mut String) {
+        out.clear();
+        for c in s.chars() {
+            match c {
+                'Đ' => out.push('Ñ'),
+                'đ' => out.push('ñ'),
+                'Ơ' => out.push('Ô'),
+                'ơ' => out.push('ô'),
+                'Ư' => out.push('Ö'),
+                'ư' => out.push('ö'),
+                'Ỉ' => out.push('Æ'),
+                'ỉ' => out.push('æ'),
+                'Ị' => out.push('Ò'),
+                'ị' => out.push('ò'),
+                'Ĩ' => out.push('Ó'),
+                'ĩ' => out.push('ó'),
+                'Ỵ' => out.push('Î'),
+                'ỵ' => out.push('î'),
+                'À' => out.push_str("AØ"),
+                'Á' => out.push_str("AÙ"),
+                'Â' => out.push_str("AÂ"),
+                'Ã' => out.push_str("AÕ"),
+                'Ạ' => out.push_str("AÏ"),
+                'Ả' => out.push_str("AÛ"),
+                'Ấ' => out.push_str("AÁ"),
+                'Ầ' => out.push_str("AÀ"),
+                'Ẩ' => out.push_str("AÅ"),
+                'Ẫ' => out.push_str("AÃ"),
+                'Ậ' => out.push_str("AÄ"),
+                'Ă' => out.push_str("AÊ"),
+                'Ắ' => out.push_str("AÉ"),
+                'Ằ' => out.push_str("AÈ"),
+                'Ẳ' => out.push_str("AÚ"),
+                'Ẵ' => out.push_str("AÜ"),
+                'Ặ' => out.push_str("AË"),
+                'È' => out.push_str("EØ"),
+                'É' => out.push_str("EÙ"),
+                'Ê' => out.push_str("EÂ"),
+                'Ẽ' => out.push_str("EÕ"),
+                'Ẹ' => out.push_str("EÏ"),
+                'Ẻ' => out.push_str("EÛ"),
+                'Ế' => out.push_str("EÁ"),
+                'Ề' => out.push_str("EÀ"),
+                'Ể' => out.push_str("EÅ"),
+                'Ễ' => out.push_str("EÃ"),
+                'Ệ' => out.push_str("EÄ"),
+                'Ì' => out.push_str("IØ"),
+                'Í' => out.push_str("IÙ"),
+                'Ò' => out.push_str("OØ"),
+                'Ó' => out.push_str("OÙ"),
+                'Ô' => out.push_str("OÂ"),
+                'Õ' => out.push_str("OÕ"),
+                'Ọ' => out.push_str("OÏ"),
+                'Ỏ' => out.push_str("OÛ"),
+                'Ố' => out.push_str("OÁ"),
+                'Ồ' => out.push_str("OÀ"),
+                'Ổ' => out.push_str("OÅ"),
+                'Ỗ' => out.push_str("OÃ"),
+                'Ộ' => out.push_str("OÄ"),
+                'Ớ' => out.push_str("ÔÙ"),
+                'Ờ' => out.push_str("ÔØ"),
+                'Ở' => out.push_str("ÔÛ"),
+                'Ỡ' => out.push_str("ÔÕ"),
+                'Ợ' => out.push_str("ÔÏ"),
+                'Ù' => out.push_str("UØ"),
+                'Ú' => out.push_str("UÙ"),
+                'Ũ' => out.push_str("UÕ"),
+                'Ụ' => out.push_str("UÏ"),
+                'Ủ' => out.push_str("UÛ"),
+                'Ứ' => out.push_str("ÖÙ"),
+                'Ừ' => out.push_str("ÖØ"),
+                'Ử' => out.push_str("ÖÛ"),
+                'Ữ' => out.push_str("ÖÕ"),
+                'Ự' => out.push_str("ÖÏ"),
+                'Ỳ' => out.push_str("YØ"),
+                'Ý' => out.push_str("YÙ"),
+                'Ỹ' => out.push_str("YÕ"),
+                'Ỷ' => out.push_str("YÛ"),
+                'à' => out.push_str("aø"),
+                'á' => out.push_str("aù"),
+                'â' => out.push_str("aâ"),
+                'ã' => out.push_str("aõ"),
+                'ạ' => out.push_str("aï"),
+                'ả' => out.push_str("aû"),
+                'ấ' => out.push_str("aá"),
+                'ầ' => out.push_str("aà"),
+                'ẩ' => out.push_str("aå"),
+                'ẫ' => out.push_str("aã"),
+                'ậ' => out.push_str("aä"),
+                'ă' => out.push_str("aê"),
+                'ắ' => out.push_str("aé"),
+                'ằ' => out.push_str("aè"),
+                'ẳ' => out.push_str("aú"),
+                'ẵ' => out.push_str("aü"),
+                'ặ' => out.push_str("aë"),
+                'è' => out.push_str("eø"),
+                'é' => out.push_str("eù"),
+                'ê' => out.push_str("eâ"),
+                'ẽ' => out.push_str("eõ"),
+                'ẹ' => out.push_str("eï"),
+                'ẻ' => out.push_str("eû"),
+                'ế' => out.push_str("eá"),
+                'ề' => out.push_str("eà"),
+                'ể' => out.push_str("eå"),
+                'ễ' => out.push_str("eã"),
+                'ệ' => out.push_str("eä"),
+                'ì' => out.push_str("iø"),
+                'í' => out.push_str("iù"),
+                'ò' => out.push_str("oø"),
+                'ó' => out.push_str("où"),
+                'ô' => out.push_str("oâ"),
+                'õ' => out.push_str("oõ"),
+                'ọ' => out.push_str("oï"),
+                'ỏ' => out.push_str("oû"),
+                'ố' => out.push_str("oá"),
+                'ồ' => out.push_str("oà"),
+                'ổ' => out.push_str("oå"),
+                'ỗ' => out.push_str("oã"),
+                'ộ' => out.push_str("oä"),
+                'ớ' => out.push_str("ôù"),
+                'ờ' => out.push_str("ôø"),
+                'ở' => out.push_str("ôû"),
+                'ỡ' => out.push_str("ôõ"),
+                'ợ' => out.push_str("ôï"),
+                'ù' => out.push_str("uø"),
+                'ú' => out.push_str("uù"),
+                'ũ' => out.push_str("uõ"),
+                'ụ' => out.push_str("uï"),
+                'ủ' => out.push_str("uû"),
+                'ứ' => out.push_str("öù"),
+                'ừ' => out.push_str("öø"),
+                'ử' => out.push_str("öû"),
+                'ữ' => out.push_str("öõ"),
+                'ự' => out.push_str("öï"),
+                'ỳ' => out.push_str("yø"),
+                'ý' => out.push_str("yù"),
+                'ỹ' => out.push_str("yõ"),
+                'ỷ' => out.push_str("yû"),
+                other => out.push(other),
+            }
+        }
+    }
+
+    #[test]
+    fn exhaustive_vietnamese_syllable_roundtrip_sweep() {
+        // Why: Exhaustively sweeps 7,128 generated Vietnamese syllables (18 onsets x 66 vowels x 6 codas)
+        // across lowercase, Title Case, and ALL CAPS in TCVN3/TCVN3H/VNI (plus > U+00FF Unicode protection)
+        // so no individual syllable pattern can slip past the 3-tier Unicode guard.
+        const ONSETS: [&str; 18] = ["b", "c", "ch", "d", "đ", "g", "h", "k", "l", "m", "n", "ng", "nh", "ph", "t", "th", "tr", "v"];
+        const VOWELS: [char; 66] = [
+            'à', 'á', 'ả', 'ã', 'ạ', 'ă', 'ằ', 'ắ', 'ẳ', 'ẵ', 'ặ', 'â', 'ầ', 'ấ', 'ẩ', 'ẫ', 'ậ', 'è', 'é', 'ẻ', 'ẽ', 'ẹ', 'ê', 'ề', 'ế', 'ể', 'ễ',
+            'ệ', 'ì', 'í', 'ỉ', 'ĩ', 'ị', 'ò', 'ó', 'ỏ', 'õ', 'ọ', 'ô', 'ồ', 'ố', 'ổ', 'ỗ', 'ộ', 'ơ', 'ờ', 'ớ', 'ở', 'ỡ', 'ợ', 'ù', 'ú', 'ủ', 'ũ',
+            'ụ', 'ư', 'ừ', 'ứ', 'ử', 'ữ', 'ự', 'ỳ', 'ý', 'ỷ', 'ỹ', 'ỵ',
+        ];
+        const CODAS: [&str; 6] = ["", "c", "m", "n", "ng", "t"];
+
+        let mut syl = String::with_capacity(16);
+        let mut title = String::with_capacity(16);
+        let mut upper = String::with_capacity(16);
+        let mut phrase_lower = String::with_capacity(32);
+        let mut phrase_title = String::with_capacity(32);
+        let mut phrase_upper = String::with_capacity(32);
+        let mut encoded = String::with_capacity(48);
+
+        for &onset in &ONSETS {
+            for &vowel in &VOWELS {
+                for &coda in &CODAS {
+                    syl.clear();
+                    syl.push_str(onset);
+                    syl.push(vowel);
+                    syl.push_str(coda);
+
+                    title.clear();
+                    let mut sc = syl.chars();
+                    if let Some(first) = sc.next() {
+                        for uc in first.to_uppercase() {
+                            title.push(uc);
+                        }
+                        title.push_str(sc.as_str());
+                    }
+
+                    upper.clear();
+                    for uc in syl.to_uppercase().chars() {
+                        upper.push(uc);
+                    }
+
+                    // 1. Standalone syllable decode sweep
+                    encode_tcvn3_lower(&syl, &mut encoded);
+                    assert_eq!(transcode_vietnamese(&encoded, Some(".VnTime")), syl, "TCVN3 standalone failed: {syl}");
+                    assert_eq!(transcode_vietnamese(&encoded, Some(".VnTimeH")), upper, "TCVN3H standalone failed: {syl}");
+
+                    encode_vni_into(&syl, &mut encoded);
+                    assert_eq!(transcode_vietnamese(&encoded, Some("VNI-Times")), syl, "VNI standalone failed: {syl}");
+
+                    // 2. 2-word phrase sweep (lowercase, Title Case, ALL CAPS)
+                    phrase_lower.clear();
+                    phrase_lower.push_str("bản vẽ ");
+                    phrase_lower.push_str(&syl);
+                    encode_tcvn3_lower(&phrase_lower, &mut encoded);
+                    assert_eq!(transcode_vietnamese(&encoded, Some(".VnTime")), phrase_lower, "TCVN3 phrase lower failed: {phrase_lower}");
+                    encode_vni_into(&phrase_lower, &mut encoded);
+                    assert_eq!(transcode_vietnamese(&encoded, Some("VNI-Times")), phrase_lower, "VNI phrase lower failed: {phrase_lower}");
+
+                    phrase_title.clear();
+                    phrase_title.push_str("Bản vẽ ");
+                    phrase_title.push_str(&title);
+                    encode_tcvn3_lower(&phrase_title, &mut encoded);
+                    assert_eq!(transcode_vietnamese(&encoded, Some(".VnTime")), phrase_title, "TCVN3 phrase title failed: {phrase_title}");
+                    encode_vni_into(&phrase_title, &mut encoded);
+                    assert_eq!(transcode_vietnamese(&encoded, Some("VNI-Times")), phrase_title, "VNI phrase title failed: {phrase_title}");
+
+                    phrase_upper.clear();
+                    phrase_upper.push_str("BẢN VẼ ");
+                    phrase_upper.push_str(&upper);
+                    encode_tcvn3_upper_slots(&phrase_upper, &mut encoded);
+                    assert_eq!(transcode_vietnamese(&encoded, Some(".VnTime")), phrase_upper, "TCVN3 phrase upper failed: {phrase_upper}");
+                    encode_tcvn3_lower(&phrase_lower, &mut encoded);
+                    assert_eq!(transcode_vietnamese(&encoded, Some(".VnTimeH")), phrase_upper, "TCVN3H phrase upper failed: {phrase_upper}");
+                    encode_vni_into(&phrase_upper, &mut encoded);
+                    assert_eq!(transcode_vietnamese(&encoded, Some("VNI-Times")), phrase_upper, "VNI phrase upper failed: {phrase_upper}");
+
+                    // 3. Unicode > U+00FF protection sweep
+                    for u in [&syl, &title, &upper] {
+                        if u.chars().any(|c| c as u32 > 0x00FF) {
+                            let r_tcvn = transcode_vietnamese(u, Some(".VnTime"));
+                            assert!(matches!(r_tcvn, Cow::Borrowed(_)) && r_tcvn == u.as_str(), "TCVN3 corrupted >U+00FF Unicode {u}");
+                            let r_vni = transcode_vietnamese(u, Some("VNI-Times"));
+                            assert!(matches!(r_vni, Cow::Borrowed(_)) && r_vni == u.as_str(), "VNI corrupted >U+00FF Unicode {u}");
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -11,6 +11,19 @@ pub fn style_font(ts: &cadcraft_doc::TextStyle) -> cadcraft_fonts::TextFont {
     cadcraft_fonts::TextFont::resolve_style(&ts.font, &ts.big_font, ts.vertical)
 }
 
+/// Transcode a single-line TEXT / ATTRIB / ATTDEF value for display under `ts`.
+pub fn display_text<'a>(ts: &cadcraft_doc::TextStyle, value: &'a str) -> std::borrow::Cow<'a, str> {
+    let hint = cadcraft_fonts::legacy_encoding::font_hint(&[&ts.font]);
+    cadcraft_fonts::legacy_encoding::transcode(value, hint)
+}
+
+/// Transcode an MTEXT / TABLE cell markup string for display under `style` in `d`.
+pub fn display_mtext<'a>(d: &Drawing, style: &str, contents: &'a str) -> std::borrow::Cow<'a, str> {
+    let ts = text_style(d, style);
+    let hint = cadcraft_fonts::legacy_encoding::font_hint(&[&ts.font]);
+    transcode_mtext(contents, hint)
+}
+
 /// Shape a TEXT / ATTRIB / ATTDEF with its style's font and generation flags, at the height it is
 /// drawn at ([`Drawing::text_height`]: a text stored without a height takes its style's or the
 /// drawing's text size).
@@ -18,8 +31,7 @@ pub fn place_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> (c
     let ts = text_style(d, &t.style);
     let (font, mut params) = text_params_for(&ts, t);
     params.height = d.text_height(t);
-    let hint = cadcraft_fonts::legacy_encoding::font_hint(&[&ts.font]);
-    let transcoded = cadcraft_fonts::legacy_encoding::transcode(value, hint);
+    let transcoded = display_text(&ts, value);
     cadcraft_fonts::place(&font, &transcoded, &params)
 }
 
@@ -27,7 +39,8 @@ pub fn place_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> (c
 pub fn fitted_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> cadcraft_doc::Text {
     let ts = text_style(d, &t.style);
     let (font, params) = text_params_for(&ts, t);
-    let fitted = cadcraft_fonts::fit_params(&font, value, &params);
+    let transcoded = display_text(&ts, value);
+    let fitted = cadcraft_fonts::fit_params(&font, &transcoded, &params);
     cadcraft_doc::Text { height: fitted.height, rotation: fitted.rotation, width_factor: fitted.width_factor, ..t.clone() }
 }
 
@@ -73,8 +86,7 @@ pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fon
             reversed: c.flow_reversed,
         }),
     };
-    let hint = cadcraft_fonts::legacy_encoding::font_hint(&[&ts.font]);
-    let transcoded = transcode_mtext(&t.contents, hint);
+    let transcoded = display_mtext(d, &t.style, &t.contents);
     cadcraft_fonts::layout_mtext_with(&transcoded, &params)
 }
 
