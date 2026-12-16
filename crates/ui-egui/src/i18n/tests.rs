@@ -792,7 +792,7 @@ fn production_font_chain_covers_latin_and_shortcut_symbols() {
             }
         }
         // Proportional shortcut labels (`Button::shortcut_text` and the translated menus) use
-        // these symbols: ⌘ from the monochrome icon face, ⇧ from Hack as a bounded fallback.
+        // these symbols: ⌘ from `emoji-icon-font`, ↩ from Noto Emoji, ⇧ from Hack as a bounded fallback.
         for c in ['\u{2318}', '\u{21e7}', '\u{21a9}', '\u{2026}', '\u{2212}'] {
             assert!(view.has_glyph(&egui::FontId::proportional(12.0), c), "U+{:04X} missing in Proportional", c as u32);
         }

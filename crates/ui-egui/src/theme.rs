@@ -319,21 +319,14 @@ pub fn mono() -> FontId {
 }
 
 /// Builds the interface font configuration using [`craft_ui::fonts::UiFonts`]: embeds any faces
-/// from `cadcraft_fonts::CRAFT_FONTS` and, on native, resolves any remaining script (CJK, Arabic,
-/// Hebrew, Thai, Hangul, and all Indic scripts: `Deva`, `Beng`, `Guru`, `Gujr`, `Orya`, `Taml`,
-/// `Telu`, `Knda`, `Mlym`, `Sinh`) on demand from installed system fonts via
-/// [`SystemCandidates`](craft_ui::fonts::SystemCandidates).
+/// from `cadcraft_fonts::CRAFT_FONTS`. Scripts no installed face covers (CJK, Arabic, Hebrew, Thai,
+/// Hangul, and all Indic scripts: `Deva`, `Beng`, `Guru`, `Gujr`, `Orya`, `Taml`, `Telu`, `Knda`,
+/// `Mlym`, `Sinh`) are resolved on demand from installed system fonts by [`install_fonts`], which
+/// installs the [`OnDemandFonts`](craft_ui::fonts::OnDemandFonts) loader itself because it
+/// builds the stack by hand ([`build_font_stack`]).
 pub fn ui_fonts() -> craft_ui::fonts::UiFonts<'static> {
     static I18N_SCRIPTS: craft_ui::fonts::I18nScripts = craft_ui::fonts::I18nScripts;
-    let fonts = craft_ui::fonts::UiFonts::new(&I18N_SCRIPTS).craft_faces(craft_embedded_faces());
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        fonts.on_demand(std::sync::Arc::new(craft_ui::fonts::SystemCandidates))
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        fonts.on_demand(std::sync::Arc::new(craft_ui::fonts::NoCandidates))
-    }
+    craft_ui::fonts::UiFonts::new(&I18N_SCRIPTS).craft_faces(craft_embedded_faces())
 }
 
 fn craft_embedded_faces() -> &'static [craft_ui::fonts::EmbeddedFace] {
@@ -376,9 +369,8 @@ fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
         }
         // Use the same Arabic face as the language picker, including faces SystemCandidates misses.
         if language == "ar"
-            && let Some(bytes) = arabic_font().and_then(|p| read_capped(p, MAX_UI_FONT_BYTES))
+            && let Some(data) = arabic_font().and_then(cached_font_data)
         {
-            let data = egui::FontData::from_owned(bytes);
             for family in [&proportional, &monospace] {
                 stack.insert(family, usize::MAX, "system-arabic", data.clone());
             }
@@ -387,9 +379,8 @@ fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
         // agree even when the only installed Tamil font (e.g. Samyak-Tamil) is not in
         // `SystemCandidates`.
         if language == "ta"
-            && let Some(bytes) = tamil_font().and_then(|p| read_capped(p, MAX_UI_FONT_BYTES))
+            && let Some(data) = tamil_font().and_then(cached_font_data)
         {
-            let data = egui::FontData::from_owned(bytes);
             for family in [&proportional, &monospace] {
                 stack.insert(family, usize::MAX, "system-tamil", data.clone());
             }
@@ -423,12 +414,26 @@ pub fn install_fonts(ctx: &egui::Context, language: &str) {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn system_ui_font(language: &str) -> Option<egui::FontData> {
-    let bytes = if language == "vi" {
-        vietnamese_font().and_then(|path| read_capped(path, MAX_UI_FONT_BYTES))
+    if language == "vi" {
+        vietnamese_font().and_then(cached_font_data)
     } else {
-        installed(system_ui_candidates()).find_map(|path| read_capped(&path, MAX_UI_FONT_BYTES))
-    };
-    bytes.map(egui::FontData::from_owned)
+        installed(system_ui_candidates()).find_map(|path| cached_font_data(&path))
+    }
+}
+
+/// The face data of the font file at `path`, read once: [`install_fonts`] runs on the UI thread at
+/// every language or font-table change, and must not read the same font files again each time.
+#[cfg(not(target_arch = "wasm32"))]
+fn cached_font_data(path: &std::path::Path) -> Option<egui::FontData> {
+    type Cache = std::collections::HashMap<std::path::PathBuf, Option<std::sync::Arc<Vec<u8>>>>;
+    static READ: std::sync::Mutex<Option<Cache>> = std::sync::Mutex::new(None);
+    let mut read = READ.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let bytes = read
+        .get_or_insert_with(Cache::new)
+        .entry(path.to_path_buf())
+        .or_insert_with(|| read_capped(path, MAX_UI_FONT_BYTES).map(std::sync::Arc::new))
+        .clone()?;
+    Some(egui::FontData::from_blob(bytes, 0))
 }
 
 /// The system interface fonts [`install_fonts`] looks for, in order; it loads the first installed
@@ -815,9 +820,9 @@ fn korean_face(bytes: std::sync::Arc<Vec<u8>>) -> Option<cadcraft_fonts::ttf::Fa
     cadcraft_fonts::ttf::faces(&bytes).into_iter().find(covers_hangul)
 }
 
-/// Whether the CJK fonts [`install_fonts`] loads in every language already show Hangul (Noto Sans
-/// CJK, Microsoft YaHei, PingFang do). Only asked about Korean, so other interfaces never read the
-/// font twice. Checked once.
+/// Whether the installed CJK font ([`cjk_font`]) or an embedded CJK face already shows Hangul (Noto
+/// Sans CJK, Microsoft YaHei, PingFang do). Only asked about Korean, so other interfaces never read
+/// the font. Checked once.
 pub fn cjk_covers_hangul() -> bool {
     static COVERS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *COVERS.get_or_init(|| {
@@ -1034,59 +1039,53 @@ mod tests {
         ("Sinh", "සිංහල"),
     ];
 
-    /// Without `CRAFT_FONTS_DIR` (and without system fonts), none of the 10 Indic scripts are
-    /// covered by the bundled UI stack; with `SystemCandidates`, `UiFonts` loads a covering
-    /// system font on demand for any Indic script installed on the host.
+    /// The stack the app installs covers an Indic script exactly when a face this build embedded
+    /// from craft-fonts (`CRAFT_FONTS_DIR`) carries it; without one, the script is missing from
+    /// the stack itself and only the on-demand loader can supply it. Asserts for each of the 10
+    /// scripts in either build, whatever fonts the host has.
     #[test]
-    fn indic_scripts_fall_back_uniformly_without_craft_fonts() {
-        use craft_ui::fonts::{FontCandidates as _, FontRef, Sample, SystemCandidates, UiFonts, missing_glyphs};
+    fn indic_scripts_covered_when_embedded_in_craft_fonts() {
+        use craft_ui::fonts::{FontRef, Sample, missing_glyphs};
 
-        let bare = UiFonts::new(&I18N_SCRIPTS_TEST).stack();
+        let stack = super::build_font_stack("en");
         let family = FontRef::proportional();
         for (script, sample) in INDIC_SCRIPTS {
-            if !super::embedded_script(script) {
-                let missing = missing_glyphs(&bare, &family, [Sample::new("en", script, sample)], false);
-                assert!(!missing.is_empty(), "bare stack without craft-fonts or system fonts should miss {script}");
-            }
+            let missing = missing_glyphs(&stack, &family, [Sample::new("en", script, sample)], false);
+            assert_eq!(missing.is_empty(), super::embedded_script(script), "{script}: missing {missing:?}");
+        }
+    }
 
+    /// With a font for an Indic script installed on the host, drawing text in that script after
+    /// [`super::install_fonts`] loads it on demand (`SystemCandidates`). Scripts the host has no
+    /// font for are skipped: the test above covers the stack without one.
+    #[test]
+    fn indic_scripts_fall_back_uniformly_without_craft_fonts() {
+        use craft_ui::fonts::{FontCandidates as _, SystemCandidates};
+
+        for (script, sample) in INDIC_SCRIPTS {
             let has_installed = SystemCandidates.files(script, None).into_iter().filter_map(|p| std::fs::read(p).ok()).any(|bytes| {
                 let mut chars = sample.chars();
                 let Some(first) = chars.next() else { return false };
                 let Some(face_idx) = SystemCandidates.covers(&bytes, first) else { return false };
                 chars.all(|c| SystemCandidates.covers(&bytes, c) == Some(face_idx))
             });
-            if has_installed {
-                let ctx = egui::Context::default();
-                crate::framework::install_headless(&ctx);
-                super::install_fonts(&ctx, "en");
-                for _ in 0..3 {
-                    let mut out = ctx.run_ui(Default::default(), |ui| {
-                        ui.label(sample);
-                    });
-                    out.textures_delta.clear();
-                }
-                ctx.fonts_mut(|view| {
-                    for c in sample.chars() {
-                        assert!(view.has_glyph(&egui::FontId::proportional(12.0), c), "missing {script} glyph {c} after on-demand load");
-                    }
+            if !has_installed {
+                continue;
+            }
+            let ctx = egui::Context::default();
+            crate::framework::install_headless(&ctx);
+            super::install_fonts(&ctx, "en");
+            for _ in 0..3 {
+                let mut out = ctx.run_ui(Default::default(), |ui| {
+                    ui.label(sample);
                 });
+                out.textures_delta.clear();
             }
-        }
-    }
-
-    static I18N_SCRIPTS_TEST: craft_ui::fonts::I18nScripts = craft_ui::fonts::I18nScripts;
-
-    /// When `CRAFT_FONTS_DIR` embeds a Regular face for an Indic script, `ui_fonts().stack()`
-    /// covers that script without needing installed system fonts.
-    #[test]
-    fn indic_scripts_covered_when_embedded_in_craft_fonts() {
-        use craft_ui::fonts::{Sample, assert_covers};
-
-        let stack = super::ui_fonts().stack();
-        for (script, sample) in INDIC_SCRIPTS {
-            if super::embedded_script(script) {
-                assert_covers(&stack, [Sample::new("en", script, sample)]);
-            }
+            ctx.fonts_mut(|view| {
+                for c in sample.chars() {
+                    assert!(view.has_glyph(&egui::FontId::proportional(12.0), c), "missing {script} glyph {c} after on-demand load");
+                }
+            });
         }
     }
 
@@ -1241,6 +1240,34 @@ mod tests {
                 }
             });
         }
+    }
+
+    /// The Vietnamese interface puts its system face first in Proportional and right after Hack in
+    /// Monospace (Monospace text stays monospaced), and both families show the tone-marked letters.
+    #[test]
+    fn the_vietnamese_system_face_leads_proportional_and_follows_hack_in_monospace() {
+        use craft_ui::fonts::FontRef;
+
+        if super::vietnamese_font().is_none() {
+            return;
+        }
+        let stack = super::build_font_stack("vi");
+        let prop = stack.chain(&FontRef::proportional());
+        let mono = stack.chain(&FontRef::monospace());
+        assert_eq!(prop.first().map(String::as_str), Some("system-ui"), "{prop:?}");
+        assert_eq!(mono.iter().take(2).map(String::as_str).collect::<Vec<_>>(), ["Hack", "system-ui"], "{mono:?}");
+
+        let ctx = egui::Context::default();
+        super::install_fonts(&ctx, "vi");
+        let mut output = ctx.run_ui(Default::default(), |_| {});
+        output.textures_delta.clear();
+        ctx.fonts_mut(|view| {
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                for c in "Tiếng Việt ệ ơ ư".chars() {
+                    assert!(view.has_glyph(&egui::FontId::new(12.0, family.clone()), c), "missing {c} in {family:?}");
+                }
+            }
+        });
     }
 
     /// With the craft-fonts Georgian face (release and web builds), every Mkhedruli letter and the

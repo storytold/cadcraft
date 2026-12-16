@@ -1455,8 +1455,8 @@ mod tests {
         out.textures_delta.clear();
     }
 
-    /// Frames until the interface fonts have every glyph of `text` (faces for names load off the
-    /// UI thread), at most about five seconds.
+    /// Frames until the interface fonts have every glyph of `text` (the on-demand loader adds the
+    /// face for a script after the frame that draws it), at most about five seconds.
     fn fonts_show(a: &mut CadApp, ctx: &egui::Context, text: &str) -> bool {
         for _ in 0..500 {
             frame(a, ctx, None);
@@ -1468,9 +1468,9 @@ mod tests {
         false
     }
 
-    /// A Latin-named drawing in an English interface with a non-Latin layer name: `UiFonts`
-    /// with `SystemCandidates` loads a covering font on demand once drawn, without reinstalling
-    /// the language font stack.
+    /// A Latin-named drawing in an English interface with a Hangul layer name: the app's own
+    /// frames draw the name and the on-demand loader (`SystemCandidates`) registers a covering
+    /// font, when one is installed on this machine, without the font stack being installed again.
     #[test]
     fn a_layer_name_brings_the_font_its_script_needs() {
         let mut a = app();
@@ -1480,6 +1480,7 @@ mod tests {
         frame(&mut a, &ctx, None);
         assert_eq!(a.fonts_language, Some("en"));
         assert!(craft_ui::fonts::on_demand_registered(&ctx).is_empty(), "no on-demand font before drawing non-Latin text");
+        let installed_generation = a.fonts_generation;
         if let Some(d) = a.session.docs.first_mut() {
             let mut doc = (*d.doc).clone();
             if let Some(l) = doc.layers.first_mut() {
@@ -1487,35 +1488,15 @@ mod tests {
             }
             d.doc = std::sync::Arc::new(doc);
         }
-        frame(&mut a, &ctx, None);
-        if cadcraft_fonts::ttf::fallback_for('한').is_some() {
-            assert!(fonts_show(&mut a, &ctx, "도면 레이어"), "the layer name shows its characters, not boxes");
-        }
-        // Verify OnDemandFonts + SystemCandidates independently registers a font when a non-Latin
-        // layer name is drawn without the drawing-text fallback provider.
-        let ui_ctx = egui::Context::default();
-        crate::framework::install_headless(&ui_ctx);
-        theme::install_fonts(&ui_ctx, "en");
-        assert!(craft_ui::fonts::on_demand_registered(&ui_ctx).is_empty(), "no on-demand font before drawing non-Latin text");
+        let name = "도면 레이어";
+        let needs_on_demand = ctx.fonts_mut(|f| !f.has_glyphs(&theme::body(), name));
         let has_hangul = craft_ui::fonts::FontCandidates::files(&craft_ui::fonts::SystemCandidates, "Hang", None).into_iter().any(|p| p.is_file());
         if has_hangul {
-            let mut init = ui_ctx.run_ui(egui::RawInput::default(), |_| {});
-            init.textures_delta.clear();
-            let needs_on_demand = ui_ctx.fonts_mut(|view| "도면레이어".chars().any(|c| !view.has_glyph(&egui::FontId::proportional(12.0), c)));
-            for _ in 0..3 {
-                let mut out = ui_ctx.run_ui(egui::RawInput::default(), |ui| {
-                    ui.label("도면 레이어");
-                });
-                out.textures_delta.clear();
-            }
+            assert!(fonts_show(&mut a, &ctx, name), "the layer name shows its characters, not boxes");
             if needs_on_demand {
-                assert!(!craft_ui::fonts::on_demand_registered(&ui_ctx).is_empty(), "drawing the Hangul layer name registers an on-demand font");
+                assert!(!craft_ui::fonts::on_demand_registered(&ctx).is_empty(), "drawing the Hangul layer name registers an on-demand font");
             }
-            ui_ctx.fonts_mut(|view| {
-                for c in "도면레이어".chars() {
-                    assert!(view.has_glyph(&egui::FontId::proportional(12.0), c), "missing Hangul glyph {c}");
-                }
-            });
+            assert_eq!(a.fonts_generation, installed_generation, "the font stack is not installed again for a name");
         }
     }
 
