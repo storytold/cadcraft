@@ -53,13 +53,8 @@ pub(crate) fn saved_view(d: &Drawing) -> Option<Drawing> {
     v.linetypes.retain(|t| !dependent(&t.name) || used_linetypes.contains(&t.name.to_ascii_uppercase()));
     // Text styles the kept linetypes' embedded text/shape elements reference
     // stay too, for the same reason (corpus aruba: `...|Standard` shape styles).
-    let used_styles: std::collections::HashSet<String> = v
-        .linetypes
-        .iter()
-        .flat_map(|l| l.pattern.iter())
-        .filter_map(|e| e.style.as_deref())
-        .map(|s| s.trim().to_ascii_uppercase())
-        .collect();
+    let used_styles: std::collections::HashSet<String> =
+        v.linetypes.iter().flat_map(|l| l.pattern.iter()).filter_map(|e| e.style.as_deref()).map(|s| s.trim().to_ascii_uppercase()).collect();
     v.text_styles.retain(|t| !dependent(&t.name) || used_styles.contains(&t.name.to_ascii_uppercase()));
     v.dim_styles.retain(|t| !dependent(&t.name));
     v.mleader_styles.retain(|t| !dependent(&t.name));

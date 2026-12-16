@@ -91,7 +91,11 @@ fn an_xref_linetype_an_entity_references_is_saved() {
     let used = Common { linetype: "SITE|Dashed".into(), ..Common::default() };
     d.add(&Space::Model, used, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(2.0, 0.0, 0.0) })).expect("add");
     let r = roundtrip(&d);
-    assert!(r.linetypes.iter().any(|l| l.name == "SITE|Dashed"), "the referenced linetype is saved: {:?}", r.linetypes.iter().map(|l| &l.name).collect::<Vec<_>>());
+    assert!(
+        r.linetypes.iter().any(|l| l.name == "SITE|Dashed"),
+        "the referenced linetype is saved: {:?}",
+        r.linetypes.iter().map(|l| &l.name).collect::<Vec<_>>()
+    );
     let e = r.model.iter().find(|e| e.common.linetype == "SITE|Dashed").expect("entity keeps its linetype");
     assert_eq!(e.common.layer, "0");
     let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
@@ -115,7 +119,11 @@ fn an_xref_style_a_linetype_element_references_is_saved() {
     lt.pattern = vec![el];
     let check = |d: &Drawing, what: &str| {
         assert!(d.linetypes.iter().any(|l| l.name == "SITE|Dashed"), "{what}: linetype kept");
-        assert!(d.text_styles.iter().any(|t| t.name == "SITE|Notes"), "{what}: element style kept: {:?}", d.text_styles.iter().map(|t| &t.name).collect::<Vec<_>>());
+        assert!(
+            d.text_styles.iter().any(|t| t.name == "SITE|Notes"),
+            "{what}: element style kept: {:?}",
+            d.text_styles.iter().map(|t| &t.name).collect::<Vec<_>>()
+        );
         let lt = d.linetypes.iter().find(|l| l.name == "SITE|Dashed").unwrap();
         assert_eq!(lt.pattern.first().and_then(|e| e.style.as_deref()), Some("SITE|Notes"), "{what}");
     };
