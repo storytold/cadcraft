@@ -2278,8 +2278,9 @@ mod hit_geom_cache_tests {
         }
     }
 
-    /// A window, crossing, fence or polygon selection over many block references compares the
-    /// cache's context with the drawing once, not once per reference.
+    /// A crossing, fence or crossing polygon selection that cuts through many block references
+    /// (so each is tested on its geometry, not just its box) compares the cache's context with the
+    /// drawing once, not once per reference.
     #[test]
     fn a_selection_compares_the_context_once() {
         let mut d = Drawing::new_metric();
@@ -2287,11 +2288,11 @@ mod hit_geom_cache_tests {
         for _ in 0..50 {
             reference_to(&mut d, "ROOM", &Space::Model);
         }
-        let all = Bounds2::new(Vec2::new(-5.0, -5.0), Vec2::new(15.0, 5.0));
-        let poly = [Vec2::new(-5.0, -5.0), Vec2::new(15.0, -5.0), Vec2::new(15.0, 5.0), Vec2::new(-5.0, 5.0)];
-        let selections: [(&str, &dyn Fn(&Drawing) -> usize); 4] = [
-            ("crossing", &|d| select_window_in(d, &Space::Model, &[], all, true).len()),
-            ("window", &|d| select_window_in(d, &Space::Model, &[], all, false).len()),
+        // Across the middle of every reference's line (0,0)-(10,0), holding none of them whole.
+        let across = Bounds2::new(Vec2::new(4.0, -1.0), Vec2::new(6.0, 1.0));
+        let poly = [Vec2::new(4.0, -1.0), Vec2::new(6.0, -1.0), Vec2::new(6.0, 1.0), Vec2::new(4.0, 1.0)];
+        let selections: [(&str, &dyn Fn(&Drawing) -> usize); 3] = [
+            ("crossing", &|d| select_window_in(d, &Space::Model, &[], across, true).len()),
             ("fence", &|d| select_fence_in(d, &Space::Model, &[], &[Vec2::new(5.0, -5.0), Vec2::new(5.0, 5.0)]).len()),
             ("crossing polygon", &|d| select_polygon_in(d, &Space::Model, &[], &poly, true).len()),
         ];
