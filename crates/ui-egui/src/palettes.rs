@@ -1007,6 +1007,8 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     properties_header(app, ui);
     let sel = app.show_property_groups(ui);
     let uid = app.session.state().ok().map(|st| st.uid);
+    // Handles are local to a drawing. A command above can switch drawings before focus loss commits a draft.
+    let fields = ui.scope_id().with(uid);
     let Ok(d) = app.session.doc() else { return };
     ui.add_space(4.0);
     let h = &d.header;
@@ -1036,7 +1038,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
                 value_box(ui, &name, false, false).on_hover_text(crate::tl!("Read-only"));
             });
             prop_row(ui, "Description", |ui| {
-                if let Some(text) = edit_field(ui, ui.scope_id().with("block_description"), description) {
+                if let Some(text) = edit_field(ui, fields.with("block_description"), description) {
                     act("blocks.description", json!({ "description": text }));
                 }
             });
@@ -1076,7 +1078,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         });
         prop_row(ui, "Linetype scale", |ui| {
-            if let Some(f) = number(edit_field(ui, ui.scope_id().with("cur_celtscale"), format!("{:.4}", h.f64("CELTSCALE", 1.0))), &mut bad) {
+            if let Some(f) = number(edit_field(ui, fields.with("cur_celtscale"), format!("{:.4}", h.f64("CELTSCALE", 1.0))), &mut bad) {
                 act("setvar", json!({ "name": "CELTSCALE", "value": f }));
             }
         });
@@ -1098,7 +1100,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
         prop_row(ui, "Transparency", |ui| unavailable(ui, "ByLayer"));
         prop_row(ui, "Thickness", |ui| {
-            if let Some(f) = number(edit_field(ui, ui.scope_id().with("cur_thickness"), len(h.f64("THICKNESS", 0.0))), &mut bad) {
+            if let Some(f) = number(edit_field(ui, fields.with("cur_thickness"), len(h.f64("THICKNESS", 0.0))), &mut bad) {
                 act("setvar", json!({ "name": "THICKNESS", "value": f }));
             }
         });
@@ -1124,7 +1126,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
         prop_row(ui, "Annotation scale", |ui| unavailable(ui, "1:1"));
         prop_row(ui, "Text height", |ui| {
-            if let Some(f) = number(edit_field(ui, ui.scope_id().with("cur_textsize"), len(h.f64("TEXTSIZE", 0.2))), &mut bad) {
+            if let Some(f) = number(edit_field(ui, fields.with("cur_textsize"), len(h.f64("TEXTSIZE", 0.2))), &mut bad) {
                 act("setvar", json!({ "name": "TEXTSIZE", "value": f }));
             }
         });
@@ -1215,7 +1217,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         let width = (ui.available_width() - 10.0).max(0.0);
         if let Some(c) = crate::layers::color_button_resolved(
             ui,
-            egui::Id::unique(("properties_color", ids)),
+            fields.with(("properties_color", ids)),
             selected_color.unwrap_or(Color::ByLayer),
             resolved_color,
             &color,
@@ -1251,7 +1253,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
     });
     prop_row(ui, "Linetype scale", |ui| {
-        if let Some(f) = number(edit_field(ui, ui.scope_id().with(("lts", ids)), lts.clone()), &mut bad) {
+        if let Some(f) = number(edit_field(ui, fields.with(("lts", ids)), lts.clone()), &mut bad) {
             set = Some(json!({ "handles": ids, "ltscale": f }));
         }
     });
@@ -1284,7 +1286,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             }
             ui.separator();
             // A fixed percentage, committed when the drag or edit ends.
-            let tid = egui::Id::unique(("prop_tr", ids));
+            let tid = fields.with(("prop_tr", ids));
             let cur = tr.parse::<u8>().ok();
             let mut pct = ui.data_mut(|d| d.get_temp::<u8>(tid)).or(cur).unwrap_or(0);
             ui.horizontal(|ui| {
@@ -1309,7 +1311,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let angles = app.session.angle_settings();
     let num = |ui: &mut egui::Ui, label: &str, key: &str, shown: String, set: &mut Option<Value>, bad: &mut Option<String>, ids: &Vec<String>| {
         prop_row(ui, label, |ui| {
-            if let Some(f) = number(edit_field(ui, ui.scope_id().with((key, ids)), shown), bad) {
+            if let Some(f) = number(edit_field(ui, fields.with((key, ids)), shown), bad) {
                 *set = Some(json!({ "handles": ids, key: f }));
             }
         });
@@ -1323,22 +1325,22 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         match &e.kind {
             EntityKind::Line(l) => {
                 prop_row(ui, "Start X", |ui| {
-                    if let Some(f) = number(edit_field(ui, ui.scope_id().with(("sx", ids)), len(l.a.x)), &mut bad) {
+                    if let Some(f) = number(edit_field(ui, fields.with(("sx", ids)), len(l.a.x)), &mut bad) {
                         set = Some(json!({ "handles": ids, "start": [f, l.a.y] }));
                     }
                 });
                 prop_row(ui, "Start Y", |ui| {
-                    if let Some(f) = number(edit_field(ui, ui.scope_id().with(("sy", ids)), len(l.a.y)), &mut bad) {
+                    if let Some(f) = number(edit_field(ui, fields.with(("sy", ids)), len(l.a.y)), &mut bad) {
                         set = Some(json!({ "handles": ids, "start": [l.a.x, f] }));
                     }
                 });
                 prop_row(ui, "End X", |ui| {
-                    if let Some(f) = number(edit_field(ui, ui.scope_id().with(("ex", ids)), len(l.b.x)), &mut bad) {
+                    if let Some(f) = number(edit_field(ui, fields.with(("ex", ids)), len(l.b.x)), &mut bad) {
                         set = Some(json!({ "handles": ids, "end": [f, l.b.y] }));
                     }
                 });
                 prop_row(ui, "End Y", |ui| {
-                    if let Some(f) = number(edit_field(ui, ui.scope_id().with(("ey", ids)), len(l.b.y)), &mut bad) {
+                    if let Some(f) = number(edit_field(ui, fields.with(("ey", ids)), len(l.b.y)), &mut bad) {
                         set = Some(json!({ "handles": ids, "end": [l.b.x, f] }));
                     }
                 });
@@ -1376,7 +1378,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             EntityKind::MLeader(ml) => {
                 if let Some(tx) = &ml.text {
                     prop_row(ui, "Contents", |ui| {
-                        if let Some(s) = edit_field(ui, ui.scope_id().with(("mltxt", &ids)), tx.contents.clone()) {
+                        if let Some(s) = edit_field(ui, fields.with(("mltxt", &ids)), tx.contents.clone()) {
                             set = Some(json!({ "handles": ids, "text": s }));
                         }
                     });
@@ -1427,7 +1429,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
                         prop_row(ui, &p.name, |ui| {
                             let picked = match (p.editable, p.choices.is_empty()) {
                                 (true, false) => pick_menu(ui, &p.value, p.choices.iter().cloned()),
-                                (true, true) => edit_field(ui, ui.scope_id().with(("dynprop", e.handle, &p.name)), p.value.clone()),
+                                (true, true) => edit_field(ui, fields.with(("dynprop", e.handle, &p.name)), p.value.clone()),
                                 (false, _) => {
                                     read_only(ui, &p.value);
                                     None
@@ -1500,7 +1502,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         };
         let text = shared("dim.text", &|dm, _| dm.text.clone());
         prop_row(ui, "Text override", |ui| {
-            if let Some(s) = edit_field(ui, ui.scope_id().with(("dimtxt", ids)), text.clone()) {
+            if let Some(s) = edit_field(ui, fields.with(("dimtxt", ids)), text.clone()) {
                 set = Some(json!({ "handles": ids, "textOverride": s }));
             }
         });
@@ -1517,7 +1519,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         ];
         for (label, key, shown) in numbers {
             prop_row(ui, label, |ui| {
-                if let Some(f) = number(edit_field(ui, ui.scope_id().with((key, ids)), shown), &mut bad) {
+                if let Some(f) = number(edit_field(ui, fields.with((key, ids)), shown), &mut bad) {
                     set = Some(json!({ "handles": ids, key: f }));
                 }
             });
@@ -1602,7 +1604,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             EntityKind::Text(_) => {
                 let contents = shared("text.value", &|k| if let EntityKind::Text(t) = k { Some(t.value.clone()) } else { None });
                 prop_row(ui, "Contents", |ui| {
-                    if let Some(s) = edit_field(ui, ui.scope_id().with(("txt", ids)), contents.clone()) {
+                    if let Some(s) = edit_field(ui, fields.with(("txt", ids)), contents.clone()) {
                         set = Some(json!({ "handles": ids, "text": s }));
                     }
                 });
@@ -1616,7 +1618,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             EntityKind::MText(_) => {
                 let contents = shared("mtext.contents", &|k| if let EntityKind::MText(t) = k { Some(t.contents.clone()) } else { None });
                 prop_row(ui, "Contents", |ui| {
-                    if let Some(s) = edit_field(ui, ui.scope_id().with(("mtxt", ids)), contents.clone()) {
+                    if let Some(s) = edit_field(ui, fields.with(("mtxt", ids)), contents.clone()) {
                         set = Some(json!({ "handles": ids, "text": s }));
                     }
                 });

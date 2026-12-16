@@ -121,3 +121,46 @@ fn a_focused_action_cannot_edit_a_different_selection() {
     assert_eq!(doc.entity(second).unwrap().common.layer, "E-POWER");
     assert_eq!(doc.entity(first).unwrap().common.layer, "E-LIGHTING");
 }
+
+#[test]
+fn switching_drawings_does_not_commit_another_drawings_draft() {
+    struct Switch;
+    impl PropertyGroup for Switch {
+        fn applies(&self, _: &Session, _: &[Handle]) -> bool {
+            true
+        }
+        fn items(&self, _: &Session, _: &[Handle]) -> Vec<PropertyItem> {
+            vec![PropertyItem::Action { label: "Switch drawing", command: "document.switch", params: json!({"index": 0}) }]
+        }
+    }
+
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let add_line = |app: &mut CadApp| {
+        let line = app.run("line", json!({"points":[[0,0],[12,0]]})).unwrap();
+        let handle = Handle::parse_hex(line["handles"][0].as_str().unwrap()).unwrap();
+        app.session.set_selection(vec![handle]);
+        handle
+    };
+    let line = add_line(&mut app);
+    app.run("properties.set", json!({"handles":[line.hex()], "ltscale":3.0})).unwrap();
+    let target = app.session.state().unwrap().uid;
+    // Creating a drawing preserves the first drawing's selection. Switching away would clear it.
+    app.run("new", json!({})).unwrap();
+    assert_eq!(add_line(&mut app), line);
+    assert!(app.register_property_group("example.switch", "Drawing", Switch));
+    let mut h = Harness::builder().with_size(egui::vec2(400., 900.)).build_ui_state(|ui, app: &mut CadApp| properties_section(app, ui), app);
+    h.run_steps(3);
+    h.get_all_by_value("1.0000").next().unwrap().focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(2);
+    h.get_all_by_value("1.0000").next().unwrap().type_text("2");
+    h.run_steps(2);
+    assert!(h.get_all_by_value("2").any(|field| field.is_focused()));
+    h.get_by_label("Switch drawing").click();
+    h.run_steps(3);
+    let session = &h.state().session;
+    assert_eq!(session.state().unwrap().uid, target);
+    assert_eq!(session.selection(), vec![line]);
+    assert_eq!(session.doc().unwrap().entity(line).unwrap().common.ltscale, 3.0);
+}
