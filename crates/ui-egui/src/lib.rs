@@ -73,6 +73,7 @@ pub mod palettes;
 pub mod parametric;
 pub mod plotstyles;
 pub mod quick;
+pub mod save_changed;
 pub mod save_loss;
 pub mod shortcut_menus;
 pub mod theme;
@@ -329,6 +330,9 @@ pub struct CadApp {
     pub(crate) quickcalc: palettes::quickcalc::State,
     pub cmd: cmdline::CmdLine,
     pub status: Option<(String, f64)>,
+    /// Why the last drawing could not be opened, until [`CadApp::take_open_error`] reads it or a
+    /// later drawing opens.
+    open_error: Option<String>,
     /// Drawings being read on worker threads ([`opening`]).
     pub opening: opening::Opening,
     pub integrated_titlebar: bool,
@@ -354,6 +358,13 @@ pub struct CadApp {
     /// modifiers held there, for the main window's next input ([`Self::forward_native_input`]).
     forwarded: Vec<egui::Event>,
     forwarded_modifiers: Option<egui::Modifiers>,
+    /// Whether something other than the command line owns this frame's Esc ([`cmdline::esc_owned`]),
+    /// as things stood before the frame's menus, popups and focused widgets took the key and closed
+    /// (#3830). Set at the top of each frame's first pass.
+    pub(crate) esc_owned: bool,
+    /// Whether a widget other than the drawing had the keyboard as the last pass ended: egui takes
+    /// the focus away at the start of the pass an Esc arrives in.
+    had_keyboard: bool,
     /// The Copy, Cut and Paste a floating panel's window fired as framework commands, as the clipboard events the
     /// shortcuts read ([`Self::queue_fired_edits`]).
     fired_edits: Vec<egui::Event>,
@@ -403,6 +414,8 @@ pub struct CadApp {
     pub save_loss: Option<save_loss::Pending>,
     /// The loss the user last agreed to, so saving again doesn't ask again ([`save_loss`]).
     pub save_loss_accepted: Option<save_loss::Accepted>,
+    /// A save waiting for an answer about a file another program changed ([`save_changed`]).
+    pub save_changed: Option<save_changed::Pending>,
     /// Autosave (desktop; `None` until [`Self::enable_autosave`]).
     pub autosave: Option<cadcraft_engine::autosave::Autosaver>,
     /// Drawing Recovery: autosave files a crashed app left behind.
@@ -455,6 +468,7 @@ impl CadApp {
             quickcalc: palettes::quickcalc::State::default(),
             cmd: cmdline::CmdLine::default(),
             status: None,
+            open_error: None,
             opening: opening::Opening::default(),
             integrated_titlebar: false,
             title_bar: None,
@@ -469,6 +483,8 @@ impl CadApp {
             paste: clipboard::Paste::default(),
             forwarded: Vec::new(),
             forwarded_modifiers: None,
+            esc_owned: false,
+            had_keyboard: false,
             fired_edits: Vec::new(),
             restore_modifiers: None,
             dock: docking::LiveDock::default(),
@@ -492,6 +508,7 @@ impl CadApp {
             closing: None,
             save_loss: None,
             save_loss_accepted: None,
+            save_changed: None,
             autosave: None,
             recovery: autosave::Recovery::default(),
             gpu_faults: std::sync::Arc::default(),
@@ -725,6 +742,17 @@ impl CadApp {
     /// the highlighted AutoComplete suggestion.
     pub fn cmdline_or(&mut self, text: &str, fallback: Option<&str>) -> Option<String> {
         self.sync_bars();
+        // Repeating the last command (empty line + Enter, or Space, which trims to empty) opens the
+        // window of a command that has one (ARRAYRECT, ARRAYPOLAR); every other empty submit keeps
+        // the engine's Enter repeat, so the Paste Table payload restore is untouched.
+        if text.trim().is_empty()
+            && !self.session.prompting()
+            && let Some(name) = self.session.last_command.clone()
+            && arraydlg::owns_repeat(&name)
+        {
+            self.start(&name);
+            return None;
+        }
         if !self.session.prompting() {
             let first = text.split_whitespace().next().unwrap_or("");
             // `cmd {json}` is a programmatic call: the engine runs it with those parameters.
@@ -974,6 +1002,25 @@ impl CadApp {
         }
     }
 
+    /// Cancel the drawings being read in the background (the Opening card's Cancel, or Esc with
+    /// nothing else to cancel): nothing they read is added, the recent files stay as they are, and
+    /// the command line and status bar say which open was cancelled. False when none was being read.
+    pub fn cancel_opening(&mut self) -> bool {
+        let cancelled = self.opening.cancel_all();
+        let Some(first) = cancelled.first() else { return false };
+        let name = |p: &Path| p.file_name().unwrap_or(p.as_os_str()).to_string_lossy().to_string();
+        for p in &cancelled {
+            self.session.echo(crate::tf!("Open cancelled: {file}", file = name(p)));
+        }
+        let status = match cancelled.len() {
+            1 => crate::tf!("Open cancelled: {file}", file = name(first)),
+            n => crate::tf!("Open cancelled: {file} and {count} more", file = name(first), count = n - 1),
+        };
+        self.opening.note_cancelled(status.clone());
+        self.set_status(status);
+        true
+    }
+
     /// Reuse the existing document through the normal tab-switch command, including symlink paths.
     fn select_open_drawing(&mut self, path: &Path) -> bool {
         let existing = self.session.docs.iter().position(|d| d.path.as_deref().is_some_and(|p| opening::same_path(Path::new(p), path)));
@@ -1033,17 +1080,34 @@ impl CadApp {
     /// OPEN is reported: on the command line and in the status bar.
     pub fn open_failed(&mut self, e: impl Into<String>) {
         let e = e.into();
+        self.open_error = Some(e.clone());
         self.session.echo(e.clone());
         self.set_status(e);
     }
 
+    /// Why the last drawing could not be opened, once. A shell that is driven from outside -- the
+    /// web build in a page that sent the drawing (#1603) -- reports it to whoever sent it; the
+    /// status bar and command line are no use to them. A drawing that opens afterwards clears it,
+    /// so a shell that reads it only after a later open succeeds isn't told that open failed; a
+    /// shell that wants every failure reads it after each open.
+    pub fn take_open_error(&mut self) -> Option<String> {
+        self.open_error.take()
+    }
+
     fn opened(&mut self, r: Result<Value, String>) {
         match r {
-            Err(e) => self.set_status(e),
+            Err(e) => {
+                self.open_error = Some(e.clone());
+                self.set_status(e);
+            }
             Ok(v) => {
+                // The latest open succeeded: an earlier failure nobody read yet is not its result.
+                self.open_error = None;
                 self.ui.start_tab = false;
-                // A drawing that opened on the view it was saved at keeps it (#1626).
-                self.canvas.zoom_pending = !v.get("saved_view").and_then(Value::as_bool).unwrap_or(false);
+                // A drawing that opened on the view it was saved at keeps it (#1626); one too large
+                // for a view keeps the view OPEN left, which already said so (#3812).
+                let flag = |k: &str| v.get(k).and_then(Value::as_bool).unwrap_or(false);
+                self.canvas.zoom_pending = !flag("saved_view") && !flag("view_refused");
                 let doc = v.get("index").and_then(Value::as_u64).and_then(|i| self.session.docs.get(usize::try_from(i).ok()?));
                 if let Some(path) = doc.and_then(|d| d.path.clone()) {
                     self.remember_recent(path);
@@ -1164,11 +1228,11 @@ impl CadApp {
         ctx.request_repaint_of(egui::ViewportId::ROOT);
     }
 
-    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning or Drawing Recovery. The
+    /// Whether a modal dialog is up: the "Save changes?" prompt, the lossy-save warning, the changed-file question or Drawing Recovery. The
     /// floating panels' own OS windows take no input meanwhile (egui's `Modal` blocks only the
     /// main window). The app's other dialogs are ordinary windows that leave the drawing usable.
     pub fn shows_modal(&self) -> bool {
-        self.close_prompt().is_some() || self.save_loss.is_some() || !self.recovery.items.is_empty()
+        self.close_prompt().is_some() || self.save_loss.is_some() || self.save_changed.is_some() || !self.recovery.items.is_empty()
     }
 
     /// Input hook: refresh the raw surface snapshot, put in keys forwarded from floating panels'
@@ -1318,6 +1382,9 @@ impl CadApp {
     /// Draw one UI pass: title/toolbar, optional menu/status bar/file tabs, the standalone tool-set strip when a drawing is shown but Tool Sets is not docked, docking or the start page, and the floating overlays; record `frame_ms`. Runs on every pass, including one egui later discards.
     fn draw(&mut self, ui: &mut egui::Ui) {
         let t0 = now_ms();
+        if ui.ctx().current_pass_index() == 0 {
+            self.esc_owned = self.had_keyboard || cmdline::esc_owned(self, ui.ctx());
+        }
         self.sync_bars();
         control::begin_frame(ui.ctx());
         let t = theme::Tokens::get();
@@ -1336,6 +1403,7 @@ impl CadApp {
         if has_doc && !self.ui.show_toolsets {
             palettes::toolsets_strip(self, ui);
         }
+        self.canvas.esc_used = false;
         egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
             if has_doc {
                 docking::show(self, ui);
@@ -1344,19 +1412,30 @@ impl CadApp {
                 chrome::start_page(self, ui);
             }
         });
-        self.opening.show(ui.ctx());
+        if !has_doc {
+            cmdline::start_page_escape(self, ui.ctx());
+        }
+        if let Some(had_keyboard) = self.opening.show(ui.ctx()) {
+            self.cancel_opening();
+            // The Cancel button goes with the card: the keyboard goes back to the drawing.
+            if had_keyboard && has_doc {
+                ui.ctx().memory_mut(|m| m.request_focus(framework::drawing_id()));
+            }
+        }
         #[cfg(not(target_arch = "wasm32"))]
         updates_ui::show(self, ui.ctx());
         dialogs::show(self, ui.ctx());
         palettes::patterns::prompt_picker(self, ui.ctx());
         closing::prompt(self, ui.ctx());
         save_loss::prompt(self, ui.ctx());
+        save_changed::prompt(self, ui.ctx());
         autosave::show(self, ui.ctx());
         autosave::gpu_notice(self, ui.ctx());
         autosave::failure_notice(self, ui.ctx());
         self.run_framework_dialogs(ui);
         // Last, so the edges' resize cursors win over the drawing area's.
         window_edges::show(ui.ctx());
+        self.had_keyboard = framework::widget_has_keyboard(ui.ctx());
         self.frame_ms = now_ms() - t0;
     }
 

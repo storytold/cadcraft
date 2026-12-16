@@ -1,7 +1,8 @@
+use cadcraft_doc::Drawing;
 use cadcraft_geom::Bounds2;
 
 use super::{
-    Arc, EngineError, Entity, EntityKind, Handle, Line, PolyVertex, Polyline, Prim, Result, Segment, Session, TAU, Vec2, angle_in_sweep, arc,
+    Arc, EngineError, Entity, EntityKind, Handle, Line, Mat3, PolyVertex, Polyline, Prim, Result, Segment, Session, TAU, Vec2, angle_in_sweep, arc,
     ccw_sweep, intersect_ext, line, lwpoly, norm_angle,
 };
 
@@ -34,15 +35,17 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
     let space = s.space();
     let store = d.space(&space).ok_or(EngineError::NoDocument)?;
     let mut out = Vec::new();
+    // One bound for the objects visited inside all the references together: Quick mode looks at
+    // every reference of the space on every preview, so a bound for each reference alone would
+    // leave the whole look unbounded. References past the bound give no edges inside them.
+    let mut budget = crate::snap::MAX_BLOCK_LEAVES;
     let mut add = |kind: &EntityKind| {
-        if edges.implied
-            && let Some(segs) = implied_edge(kind)
-        {
-            out.extend(segs);
-            return;
-        }
-        for p in kind.prims() {
-            out.extend(prim_to_segments(&p));
+        push_edge(&mut out, d, kind, edges.implied, None);
+        // A block reference is an edge by what it draws: the objects inside it that are drawn,
+        // nested references expanded, each placed by the reference and giving the edges the same
+        // object gives outside a block. The reference's own attributes are not among them.
+        if let EntityKind::Insert(ins) = kind {
+            crate::snap::reference_leaves(d, ins, &mut budget, &mut |part, place| push_edge(&mut out, d, part, edges.implied, Some(place)));
         }
     };
     // An object is an edge when it is one of `edges.only` (all of them: `None`). A trim leaves
@@ -84,15 +87,56 @@ pub(crate) fn edge_segments_over(s: &Session, edges: Edges, exclude: Handle, ove
     Ok(out)
 }
 
-/// `k` as an implied edge (EDGEMODE 1), for lines, arcs and open polylines.
-fn implied_edge(k: &EntityKind) -> Option<Vec<Segment>> {
+/// Adds to `out` the segments `kind` gives as a cutting or boundary edge (`implied`: EDGEMODE 1,
+/// [`implied_edge`]). `place`: the transform of the block reference that draws `kind`, for an
+/// object inside one; a circle or an arc under a non-uniform scale is then the ellipse it is
+/// drawn as. A proxy gives the graphics drawing `d` draws of it ([`drawn_prims`]).
+fn push_edge(out: &mut Vec<Segment>, d: &Drawing, kind: &EntityKind, implied: bool, place: Option<&Mat3>) {
+    let prims = match implied.then(|| implied_edge(kind, place)).flatten() {
+        Some(prims) => prims,
+        None => drawn_prims(d, kind).iter().map(|p| placed(p, place)).collect(),
+    };
+    for p in &prims {
+        out.extend(prim_to_segments(p));
+    }
+}
+
+/// The primitives `kind` gives as an edge. A proxy (a record kept as read) gives those of the
+/// graphics it draws in drawing `d`: a graphic that is hidden or on a layer that is off or frozen
+/// is not drawn and is no edge, in a block reference and in the drawing itself.
+fn drawn_prims(d: &Drawing, kind: &EntityKind) -> Vec<Prim> {
+    match kind {
+        EntityKind::Unknown(u) => crate::snap::drawn_graphics(d, u, &[]).flat_map(|g| g.kind.prims()).collect(),
+        k => k.prims(),
+    }
+}
+
+/// `p` where the block reference with transform `place` draws it (`None`: as it is).
+fn placed(p: &Prim, place: Option<&Mat3>) -> Prim {
+    match place {
+        Some(m) => crate::snap::xform_prim(p, m),
+        None => p.clone(),
+    }
+}
+
+/// `k` as an implied edge (EDGEMODE 1), for lines, arcs and open polylines. `place`: the transform
+/// of the block reference that draws `k`, for an object inside one. A line is placed first and
+/// run on after, so it runs on as far in drawing units as outside a block whatever the scale of
+/// the references above it; an arc is made whole and then placed.
+fn implied_edge(k: &EntityKind, place: Option<&Mat3>) -> Option<Vec<Prim>> {
     const FAR: f64 = 1e8;
-    let whole = |a: &Arc| Segment::Arc { arc: Arc { start: 0.0, end: TAU - 1e-12, ..*a }, ccw: true };
+    let whole = |a: &Arc| placed(&Prim::Seg(Segment::Arc { arc: Arc { start: 0.0, end: TAU - 1e-12, ..*a }, ccw: true }), place);
     // Run a segment on past its start and/or its end.
     let run_on = |sg: Segment, back: bool, fwd: bool| match sg {
         Segment::Line(l) => {
-            let d = (l.b - l.a).normalized();
-            Segment::Line(Line::new(if back { l.a - d * FAR } else { l.a }, if fwd { l.b + d * FAR } else { l.b }))
+            let (a, b, d) = match place {
+                // The direction is taken once the line is placed, and only a line with no length
+                // at all has none: a line very short in its block or drawn very short by a small
+                // scale still runs on along itself.
+                Some(m) => (m.apply(l.a), m.apply(l.b), crate::snap::placed_dir(l.b - l.a, m)),
+                None => (l.a, l.b, (l.b - l.a).normalized()),
+            };
+            Prim::Seg(Segment::Line(Line::new(if back { a - d * FAR } else { a }, if fwd { b + d * FAR } else { b })))
         }
         Segment::Arc { arc, .. } => whole(&arc),
     };
@@ -100,14 +144,14 @@ fn implied_edge(k: &EntityKind) -> Option<Vec<Segment>> {
         EntityKind::Line(l) => Some(vec![run_on(Segment::Line(Line::new(l.a.xy(), l.b.xy())), true, true)]),
         EntityKind::Arc(a) => Some(vec![whole(&Arc::new(a.center.xy(), a.radius, a.start, a.end))]),
         EntityKind::LwPolyline(p) if !p.closed => {
-            let mut segs = Polyline { vertices: p.vertices.clone(), closed: false }.segments();
+            let segs = Polyline { vertices: p.vertices.clone(), closed: false }.segments();
             let last = segs.len().checked_sub(1)?;
-            for (i, sg) in segs.iter_mut().enumerate() {
-                if i == 0 || i == last {
-                    *sg = run_on(*sg, i == 0, i == last);
-                }
-            }
-            Some(segs)
+            Some(
+                segs.iter()
+                    .enumerate()
+                    .map(|(i, sg)| if i == 0 || i == last { run_on(*sg, i == 0, i == last) } else { placed(&Prim::Seg(*sg), place) })
+                    .collect(),
+            )
         }
         _ => None,
     }

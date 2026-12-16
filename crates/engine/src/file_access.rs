@@ -43,11 +43,13 @@ pub enum Access {
     Write,
 }
 
-/// The folders automation may read and write; a root left out grants no access of its kind.
+/// The folders automation may read and write; a kind with no root grants no access of its kind.
+/// Each kind may have several roots, in the order they were given; an access is allowed when any
+/// root of its kind allows it.
 #[derive(Debug)]
 pub struct AutomationRoots {
-    read: Option<PathBuf>,
-    write: Option<PathBuf>,
+    read: Vec<PathBuf>,
+    write: Vec<PathBuf>,
 }
 
 /// The folder at `path`, which must exist, made absolute with its links followed: what paths are
@@ -66,28 +68,35 @@ impl AutomationRoots {
     /// The roots `read` and `write`, which must be existing folders; `None` when neither is given
     /// (nothing is confined then).
     pub fn new(read: Option<&Path>, write: Option<&Path>) -> Result<Option<Arc<Self>>, String> {
-        if read.is_none() && write.is_none() {
+        Self::with_roots(read.as_slice(), write.as_slice())
+    }
+
+    /// The read roots and write roots, each an existing folder, in the order given (a folder may
+    /// be given twice); `None` when there are none of either (nothing is confined then). Every
+    /// root goes through the same checks as a single one.
+    pub fn with_roots<R: AsRef<Path>, W: AsRef<Path>>(read: &[R], write: &[W]) -> Result<Option<Arc<Self>>, String> {
+        if read.is_empty() && write.is_empty() {
             return Ok(None);
         }
-        let read = read.map(|p| open_root(p, Access::Read)).transpose()?;
-        let write = write.map(|p| open_root(p, Access::Write)).transpose()?;
+        let read = read.iter().map(|p| open_root(p.as_ref(), Access::Read)).collect::<Result<Vec<_>, _>>()?;
+        let write = write.iter().map(|p| open_root(p.as_ref(), Access::Write)).collect::<Result<Vec<_>, _>>()?;
         Ok(Some(Arc::new(Self { read, write })))
     }
 
     /// Roots that grant nothing: every read and write is refused. For agents whose folders can't
     /// be used, where leaving the roots out would confine nothing.
     pub fn none() -> Arc<Self> {
-        Arc::new(Self { read: None, write: None })
+        Arc::new(Self { read: Vec::new(), write: Vec::new() })
     }
 
-    /// The read root, absolute with its links followed.
-    pub fn read_root(&self) -> Option<&Path> {
-        self.read.as_deref()
+    /// The read roots, absolute with their links followed, in the order given.
+    pub fn read_roots(&self) -> &[PathBuf] {
+        &self.read
     }
 
-    /// The write root, absolute with its links followed.
-    pub fn write_root(&self) -> Option<&Path> {
-        self.write.as_deref()
+    /// The write roots, absolute with their links followed, in the order given.
+    pub fn write_roots(&self) -> &[PathBuf] {
+        &self.write
     }
 
     /// May the file or folder at `path` be read (or written)? `Err` says why not.
@@ -105,29 +114,36 @@ impl AutomationRoots {
         let target = resolve(given, self)?;
         let path = given.display();
         if access == Access::Read {
-            let roots = [self.read.as_ref(), self.write.as_ref()];
-            if roots.iter().flatten().any(|r| inside(&target, r)) {
+            if self.read.iter().chain(&self.write).any(|r| inside(&target, r)) {
                 return Ok(());
             }
-            if roots.iter().all(|r| r.is_none()) {
+            if self.read.is_empty() && self.write.is_empty() {
                 return Err(format!("automation filesystem access is not granted: read authority is absent: {path}"));
             }
             return Err(format!("automation path rejected: outside the read root (or the write root): {path}"));
         }
-        let Some(folder) = self.write.as_ref() else {
+        if self.write.is_empty() {
             return Err(format!("automation filesystem access is not granted: write authority is absent: {path}"));
-        };
-        if !inside(&target, folder) {
-            return Err(format!("automation path rejected: outside the write root {}: {path}", folder.display()));
         }
-        // A write to the root itself would put its temporary file beside the root, outside it.
-        if same(&target, folder) {
-            return Err(format!("automation path rejected: the write root itself cannot be written: {path}"));
+        // Allowed when one write root allows it; otherwise the refusal of the first root the path
+        // is inside, else one naming every write root.
+        let mut refusal = None;
+        for folder in self.write.iter().filter(|f| inside(&target, f)) {
+            // A write to the root itself would put its temporary file beside the root, outside it.
+            if same(&target, folder) {
+                refusal.get_or_insert_with(|| format!("automation path rejected: the write root itself cannot be written: {path}"));
+                continue;
+            }
+            let parent = given.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            if inside(&resolve(parent, self)?, folder) {
+                return Ok(());
+            }
+            refusal.get_or_insert_with(|| format!("automation path rejected: stands outside the write root {}: {path}", folder.display()));
         }
-        if !inside(&resolve(given.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(Path::new(".")), self)?, folder) {
-            return Err(format!("automation path rejected: stands outside the write root {}: {path}", folder.display()));
-        }
-        Ok(())
+        Err(refusal.unwrap_or_else(|| {
+            let roots = self.write.iter().map(|f| f.display().to_string()).collect::<Vec<_>>().join(", ");
+            format!("automation path rejected: outside the write root {roots}: {path}")
+        }))
     }
 }
 
@@ -242,10 +258,7 @@ fn refused_prefix(path: &Path, roots: &AutomationRoots) -> Option<&'static str> 
     #[cfg(windows)]
     {
         let key = windows_prefix(path)?;
-        let allowed = [roots.read.as_ref(), roots.write.as_ref()]
-            .into_iter()
-            .flatten()
-            .any(|root| windows_prefix(root).is_some_and(|root_key| prefixes_match(&root_key, &key)));
+        let allowed = roots.read.iter().chain(&roots.write).any(|root| windows_prefix(root).is_some_and(|root_key| prefixes_match(&root_key, &key)));
         if allowed { None } else { Some(key.refusal()) }
     }
     #[cfg(not(windows))]
@@ -783,5 +796,29 @@ mod tests {
         for f in ["console", "com10", "lpt", "a.svg", "nul-x"] {
             assert!(!is_device_name(f), "{f}");
         }
+    }
+
+    /// Several roots of a kind: an access is allowed under any of them, never between them, and
+    /// a bad root among them stops the whole set.
+    #[test]
+    fn several_roots_of_a_kind_each_grant_their_own_folder() {
+        let (base, _) = folders("several");
+        std::fs::create_dir(base.join("out2")).unwrap();
+        let (a, b) = (base.join("in"), base.join("in2"));
+        let roots = AutomationRoots::with_roots(&[&a, &b, &a], &[base.join("out"), base.join("out2")]).unwrap().unwrap();
+        assert_eq!(roots.read_roots().len(), 3, "a duplicate is kept");
+        assert_eq!(roots.check(s(base.join("in/a.dxf")), Access::Read), Ok(()));
+        assert_eq!(roots.check(s(base.join("in2/b.dxf")), Access::Read), Ok(()), "the second read root");
+        assert_eq!(roots.check(s(base.join("out2/x.dxf")), Access::Read), Ok(()), "a write root also reads");
+        assert!(roots.check(s(base.join("outside/secret.dxf")), Access::Read).is_err());
+        assert!(roots.check(format!("{}/../outside/secret.dxf", s(base.join("in2"))), Access::Read).is_err());
+        assert_eq!(roots.check(s(base.join("out/x.dxf")), Access::Write), Ok(()));
+        assert_eq!(roots.check(s(base.join("out2/x.dxf")), Access::Write), Ok(()), "the second write root");
+        assert!(roots.check(s(base.join("in2/x.dxf")), Access::Write).is_err(), "a read root grants no write");
+        assert!(roots.check(s(base.join("outside/x.dxf")), Access::Write).is_err());
+        assert!(roots.check(s(base.join("out2")), Access::Write).unwrap_err().contains("the write root itself"));
+        let e = AutomationRoots::with_roots(&[&a, &base.join("nope")], &[base.join("out")]).unwrap_err();
+        assert!(e.starts_with("cannot open the automation read root"), "{e}");
+        assert!(AutomationRoots::with_roots::<&Path, &Path>(&[], &[]).unwrap().is_none());
     }
 }

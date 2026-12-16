@@ -3,9 +3,9 @@ use super::hatch::{CurvePoints, hatch};
 use super::mtext_dxf;
 use super::text::{attdef, attrib_modes, attrib_props, flatten_tilted, mtext_from, multiline_attrib, split_embedded, text_from};
 use super::{
-    Arc, Attrib, Circle, Common, DimKind, Dimension, Ellipse, EntityKind, Face3d, Handle, HashMap, Helix, HelixConstrain, Insert, Leader, Line,
-    LwPolyline, MAX_FRAME_CHARS, Point, PolyVertex, Polyline3d, RawTag, RayLine, Rx, Solid, Spline, Table, TableCell, Tag, Tolerance, Unknown, Vec2,
-    Vec3, Viewport, ViewportUcs, Wipeout, record_slices,
+    Arc, Attrib, AttribModes, Circle, Common, DimKind, Dimension, Ellipse, EntityKind, Face3d, Handle, HashMap, Helix, HelixConstrain, Insert,
+    Leader, Line, LwPolyline, MAX_FRAME_CHARS, Point, PolyVertex, Polyline3d, RawTag, RayLine, Rx, Solid, Spline, Table, TableCell, Tag, Tolerance,
+    Unknown, Vec2, Vec3, Viewport, ViewportUcs, Wipeout, record_slices,
 };
 use cadcraft_doc::PolyfaceMesh;
 
@@ -117,7 +117,7 @@ fn viewport_ucs(tags: &[Tag]) -> Option<ViewportUcs> {
 
 /// A VIEWPORT's groups CADCraft doesn't model, as read ([`VIEWPORT_NOT_EXTRA`]), plus those of
 /// CADCraft's xdata copy that the record lacks (a DWG drops some).
-fn viewport_extra(tags: &[Tag]) -> Vec<RawTag> {
+fn viewport_extra(tags: &[Tag], from_dwg: bool) -> Vec<RawTag> {
     // Only groups that can stand inside the AcDbViewport subclass: no record start (0), handle (5,
     // 105), subclass (100), group brace (102) or xdata (1000 on), which written back would break
     // the record or give it a second handle.
@@ -137,7 +137,17 @@ fn viewport_extra(tags: &[Tag]) -> Vec<RawTag> {
             out.push(RawTag { code, value });
         }
     }
-    let keep: Vec<bool> = out.iter().map(|t| !at_default(&out, t.code, &t.value)).collect();
+    // The DWG bridge writes an empty style sheet and UCS-at-origin 0 even for a viewport
+    // without its own UCS. Keep nonempty styles and nondefault UCS-icon settings.
+    let no_ucs = viewport_ucs(tags).is_none();
+    let keep: Vec<bool> = out
+        .iter()
+        .map(|t| {
+            !at_default(&out, t.code, &t.value)
+                && !(from_dwg && t.code == 1 && t.value.is_empty())
+                && !(from_dwg && no_ucs && t.code == 74 && t.value.trim().parse::<i32>().ok() == Some(0))
+        })
+        .collect();
     let mut keep = keep.into_iter();
     out.retain(|_| keep.next().unwrap_or(true));
     out
@@ -145,7 +155,7 @@ fn viewport_extra(tags: &[Tag]) -> Vec<RawTag> {
 
 /// Parse one entity record. POLYLINE/INSERT followers are handled by the caller.
 pub(super) fn entity(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKind)> {
-    entity_with_table_budget(kind, tags, &mut 4_000_000, &mut CurvePoints::default())
+    entity_with_table_budget(kind, tags, &mut 4_000_000, &mut CurvePoints::default(), false)
 }
 
 /// Parse one entity while charging materialized table cells to the caller's shared import budget.
@@ -286,6 +296,7 @@ pub(super) fn entity_with_table_budget(
     tags: &[Tag],
     table_cells_left: &mut usize,
     curves: &mut CurvePoints,
+    from_dwg: bool,
 ) -> Option<(Common, EntityKind)> {
     // The paper-space viewport our writer adds (dxf_write::paper_view) stays implicit.
     if kind == "VIEWPORT" && crate::dxf_ext::is_paper_view(tags) {
@@ -493,7 +504,7 @@ pub(super) fn entity_with_table_budget(
                 twist,
                 ucs: viewport_ucs(tags),
                 ucs_per_viewport: t.i(71) == Some(1),
-                extra: viewport_extra(tags),
+                extra: viewport_extra(tags, from_dwg),
             }
         }),
         "WIPEOUT" => {
@@ -501,7 +512,17 @@ pub(super) fn entity_with_table_budget(
             let u = t.p(11);
             let v = t.p(12);
             // Clip vertices are in pixel space: origin at the image's top-left corner, y pointing down.
-            let pts: Vec<Vec2> = t.pts(14).into_iter().map(|q| o.xy() + u.xy() * (q.x + 0.5) + v.xy() * (0.5 - q.y)).collect();
+            let mut clip = t.pts(14);
+            // A rectangular boundary (type 1) is stored as two opposite corners: the rectangle
+            // between them, in pixel space, so that it turns with the image's vectors.
+            // The boundary type outside application groups, whose codes are the application's.
+            let kind = super::common::outside_app(t.0).find(|(_, g)| g.code == 71).map(|(_, g)| g.i64());
+            if kind == Some(1)
+                && let [a, c] = clip[..]
+            {
+                clip = vec![a, Vec2::new(c.x, a.y), c, Vec2::new(a.x, c.y)];
+            }
+            let pts: Vec<Vec2> = clip.into_iter().map(|q| o.xy() + u.xy() * (q.x + 0.5) + v.xy() * (0.5 - q.y)).collect();
             EntityKind::Wipeout(Wipeout { boundary: pts })
         }
         // The file path comes from the IMAGEDEF object (`dxf_image::resolve`).
@@ -771,12 +792,26 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
 /// can't be placed are counted in `skipped`.
 /// The entity of a POLYLINE, with its mesh faces (advancing `i` past its VERTEX records). `None`
 /// for a mesh without faces.
-pub(super) fn polyline_entity(recs: &[(String, &[Tag])], i: &mut usize, t: &T) -> Option<(Common, EntityKind, Vec<EntityKind>)> {
+/// `keep_going(i)` is asked every [`super::Rx::RECORDS_PER_CHECK`] records whether to read on: a
+/// cancelled read answers no, and the record left at `i` stops the caller's next check.
+pub(super) fn polyline_entity(
+    recs: &[(String, &[Tag])],
+    i: &mut usize,
+    t: &T,
+    keep_going: &dyn Fn(usize) -> bool,
+) -> Option<(Common, EntityKind, Vec<EntityKind>)> {
     let flags = t.i(70).unwrap_or(0);
     let mut pts: Vec<(Vec3, f64, f64, f64)> = Vec::new();
     // Polyface face records (VERTEX 70 bit 128 without 64): vertex indices 71–74.
     let mut faces: Vec<[i64; 4]> = Vec::new();
+    let mut next_check = *i + super::Rx::RECORDS_PER_CHECK;
     while let Some((k2, t2)) = recs.get(*i) {
+        if *i >= next_check {
+            if !keep_going(*i) {
+                break;
+            }
+            next_check = *i + super::Rx::RECORDS_PER_CHECK;
+        }
         if k2 == "VERTEX" {
             let tt = T(t2);
             let vflags = tt.i(70).unwrap_or(0);
@@ -860,9 +895,17 @@ pub(super) fn reference_left_tilted(n: Vec3) -> bool {
 /// The ATTRIB records after an INSERT, advancing `i` past them and their SEQEND. Those of a
 /// reference read as is in its tilted plane (`left_tilted`, [`reference_left_tilted`]) stay as
 /// read with it.
-pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilted: bool) -> Vec<Attrib> {
+/// `keep_going` as for [`polyline_entity`].
+pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilted: bool, keep_going: &dyn Fn(usize) -> bool) -> Vec<Attrib> {
     let mut attribs = Vec::new();
+    let mut next_check = *i + super::Rx::RECORDS_PER_CHECK;
     while let Some((k2, t2)) = recs.get(*i) {
+        if *i >= next_check {
+            if !keep_going(*i) {
+                break;
+            }
+            next_check = *i + super::Rx::RECORDS_PER_CHECK;
+        }
         if k2 == "ATTRIB" {
             let tt = T(t2);
             // A multiline attribute has its text as embedded MTEXT after its own groups.
@@ -886,7 +929,8 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilt
                 prompt: String::new(),
                 props: attrib_props(&tt),
                 multiline,
-                modes: attrib_modes(own.0),
+                // Hidden (group 60) with its definition by a visibility state.
+                modes: AttribModes { hidden: own.i(60).unwrap_or(0) & 1 != 0, ..attrib_modes(own.0) },
             });
             *i += 1;
         } else {

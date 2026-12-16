@@ -126,19 +126,21 @@ fn many_attributes_are_written_without_comparing_every_pair_with_the_definitions
         blk.entities.push(Entity::new(Handle(h), EntityKind::AttDef(attrib(&tag('D', i), 0.0, AttribProps::default()))));
     }
     d.blocks.insert(blk.name.clone(), Arc::new(blk));
+    // The attributes carry a layer of their own, so the extents the writer takes need no lookup of
+    // a definition's layer: each count below is the writer's own matching.
+    let own_layer = AttribProps { layer: Some("0".into()), ..Default::default() };
     let ins = Insert {
         block: "TAGS".into(),
         insert: Vec3::ZERO,
         scale: Vec3::new(1.0, 1.0, 1.0),
         rotation: 0.0,
-        attribs: (0..N).map(|i| attrib(&tag('A', i), 0.0, AttribProps::default())).collect(),
+        attribs: (0..N).map(|i| attrib(&tag('A', i), 0.0, own_layer.clone())).collect(),
         cols: 1,
         rows: 1,
         col_spacing: 0.0,
         row_spacing: 0.0,
         clip: None,
     };
-    d.add(&Space::Model, Common::default(), EntityKind::Insert(ins.clone())).expect("add");
     let m = MLeader {
         leaders: vec![vec![Vec3::ZERO]],
         landing: Vec3::new(10.0, 0.0, 0.0),
@@ -147,15 +149,27 @@ fn many_attributes_are_written_without_comparing_every_pair_with_the_definitions
         style: "Standard".into(),
         arrow_size: 1.0,
         spline: false,
-        block: Some(ins),
+        block: Some(ins.clone()),
     };
-    d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).expect("add");
     // A version with native multileaders: R2000 writes one as a leader and a block reference.
     let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2007), binary: false };
-    let t = std::time::Instant::now();
-    let dxf = String::from_utf8(cadcraft_io::write_with(&d, "x.dxf", &opts).expect("write")).expect("text");
-    assert!(t.elapsed() < std::time::Duration::from_secs(5), "{:?}", t.elapsed());
-    assert!(dxf.contains("MULTILEADER") && dxf.contains("ATTRIB"));
+    // The reference and the multileader each look for the attributes' definitions in code of their
+    // own, so each is written alone and counted alone: a scan in one would hide behind the other's
+    // indexed lookups in a combined count.
+    for (name, kind, written) in [("reference", EntityKind::Insert(ins), "ATTRIB"), ("multileader", EntityKind::MLeader(m), "MULTILEADER")] {
+        let mut d = d.clone();
+        d.add(&Space::Model, Common::default(), kind).expect("add");
+        // Count the tag comparisons between the two sets rather than timing the write: a scan
+        // compares every pair (N x N), the ordered lookup about log N per attribute, and none
+        // means the matching was bypassed.
+        let (dxf, cross_probes) = cadcraft_doc::TagKey::with_cross_probes(150, || cadcraft_io::write_with(&d, "x.dxf", &opts).expect("write"));
+        let probes = cross_probes[0] + cross_probes[1];
+        assert!((N..N * N / 8).contains(&probes), "{name}: expected indexed cross-set work, got {cross_probes:?}");
+        // Building the index once costs about N log N comparisons within a set; rebuilding it for
+        // each item costs N times that.
+        assert!(cross_probes[2] < N * N / 8, "{name}: expected the index to be built once, got {cross_probes:?}");
+        assert!(String::from_utf8(dxf).expect("text").contains(written), "{name}: {written} written");
+    }
 }
 
 #[test]
@@ -260,4 +274,69 @@ fn attribute_is_compared_with_the_block_definition_that_is_kept() {
     let kept: Vec<&str> = d.blocks.get("BLK").expect("block").entities.iter().map(|e| e.common.layer.as_str()).collect();
     assert_eq!(kept, ["0"], "the last record is the block");
     assert_eq!(attrib_layer_names(&d), [None], "follows its reference, as its definition is on layer 0");
+}
+
+/// A drawing whose table lists layer 0 only, with `blocks` as the BLOCKS section's records.
+fn blocks_dxf(blocks: &str) -> String {
+    format!(
+        "0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLAYER\n70\n1\n0\nLAYER\n2\n0\n70\n0\n62\n7\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n{blocks}0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n"
+    )
+}
+
+const LINE_ON_ONLYHERE: &str = "0\nLINE\n8\nONLYHERE\n10\n0\n20\n0\n30\n0\n11\n5\n21\n0\n31\n0\n";
+const INSERT_WITH_ATTRIB_ON_ONLYHERE: &str = "0\nINSERT\n8\n0\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n8\nONLYHERE\n10\n0\n20\n1\n30\n0\n40\n1\n1\nv\n2\nT1\n70\n0\n0\nSEQEND\n8\n0\n";
+
+/// An ordinary block `name` holding `body`; its BLOCK and ENDBLK are on layer 0.
+fn block_with(name: &str, body: &str) -> String {
+    format!("0\nBLOCK\n8\n0\n2\n{name}\n70\n2\n10\n0\n20\n0\n30\n0\n3\n{name}\n{body}0\nENDBLK\n8\n0\n")
+}
+
+/// Entities of every block and every layout, as (layer, attribute layers).
+fn block_and_paper_layers(d: &Drawing) -> Vec<(String, Vec<Option<String>>)> {
+    let ents = d.blocks.values().flat_map(|b| b.entities.iter()).chain(d.layouts.iter().flat_map(|l| l.entities.iter()));
+    ents.map(|e| {
+        let attribs = match &e.kind {
+            EntityKind::Insert(i) => i.attribs.iter().map(|a| a.props.layer.clone()).collect(),
+            _ => Vec::new(),
+        };
+        (e.common.layer.clone(), attribs)
+    })
+    .collect()
+}
+
+fn check_layer_kept(dxf: &str, want_entity_layer: &str, want_attrib: Option<&str>) {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let d = cadcraft_io::read(dxf.as_bytes(), "t.dxf").expect("read");
+    assert!(d.layer("ONLYHERE").is_some(), "layer missing from the table after reading");
+    for name in ["t.dxf", "t.dwg"] {
+        let back = cadcraft_io::read(&cadcraft_io::write(&d, name).expect("write"), name).expect("reopen");
+        assert!(back.layer("ONLYHERE").is_some(), "{name}: layer lost");
+        let found = block_and_paper_layers(&back);
+        let hit = found.iter().any(|(l, a)| l == want_entity_layer && want_attrib.is_none_or(|w| a.iter().any(|x| x.as_deref() == Some(w))));
+        assert!(hit, "{name}: entity not on its layer: {found:?}");
+    }
+}
+
+#[test]
+fn layer_only_a_block_definition_entity_names_is_added() {
+    check_layer_kept(&blocks_dxf(&block_with("BLK", LINE_ON_ONLYHERE)), "ONLYHERE", None);
+}
+
+#[test]
+fn layer_only_an_attribute_in_a_block_definition_names_is_added() {
+    let blocks = block_with("INNER", "") + &block_with("BLK", INSERT_WITH_ATTRIB_ON_ONLYHERE.replace("BLK", "INNER").as_str());
+    check_layer_kept(&blocks_dxf(&blocks), "0", Some("ONLYHERE"));
+}
+
+#[test]
+fn layer_only_a_paper_space_block_entity_names_is_added() {
+    check_layer_kept(&blocks_dxf(&block_with("*Paper_Space", LINE_ON_ONLYHERE)), "ONLYHERE", None);
+}
+
+#[test]
+fn layer_only_an_attribute_in_a_paper_space_block_names_is_added() {
+    let blocks = block_with("BLK", "") + &block_with("*Paper_Space", INSERT_WITH_ATTRIB_ON_ONLYHERE);
+    check_layer_kept(&blocks_dxf(&blocks), "0", Some("ONLYHERE"));
 }

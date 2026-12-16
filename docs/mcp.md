@@ -47,7 +47,7 @@ access through it (with neither usable, every file is refused, never none); a us
 still allows reads inside it. What an agent's queued input (`ui.click`, `ui.key`, `ui.text`) or a
 LISP routine it started does in later frames is held to the same folders. A headless session made because CADCraft is closed uses the
 same folders unless `--automation-read-root` / `--automation-write-root` name others. The
-`agent_folders` tool tells the agent which folders it has (`read_folder`, `write_folder`) and whether
+`agent_folders` tool tells the agent which folders it has (`read_folder`, `write_folder`; with several roots of a kind, `read_folders` or `write_folders` lists them all) and whether
 files outside them are refused (`confined`).
 
 Only you change these settings, in the Options dialog: the `options` command has no such keys, and
@@ -72,15 +72,15 @@ to no folders (#1585).
 cadcraft-cli mcp --automation-read-root /work/project --automation-write-root /work/project/out
 ```
 
-The two flags (PhotoCraft, VectorCraft and the other Craft apps take the same ones, so one client
+The two flags, each of which may be repeated to give more folders (PhotoCraft, VectorCraft and the other Craft apps take the same ones, so one client
 configuration works across the suite) keep the agent to the folders you give it:
 
-- Every file a command **reads** must lie inside the **read root or the write root**: `open`,
+- Every file a command **reads** must lie inside **a read root or a write root**: `open`,
   `recover`, `compare`, `script`, `import`, `insert`, `xattach` and every xref it loads, `new`
   templates, `appload` and LISP `load`/`open`, support files (`linetype`, `hatch.patterns`,
   `aliasedit`, `reinit`), data links, plot style and plotter configuration files named by a path,
   and the shared plotter settings folder.
-- Every file a command **writes** must lie inside the **write root**: `save`/`qsave`/`saveas`
+- Every file a command **writes** must lie inside **a write root**: `save`/`qsave`/`saveas`
   (including the temporary file and `.bak` written beside the destination), `export`, `plot`, `publish`,
   `pdfbook`, `wblock`, data extraction, table export, plot style and plotter saves, the shared
   plotter settings folder, and `render {path}`. The write root itself is refused: a save's
@@ -126,8 +126,8 @@ configuration works across the suite) keep the agent to the folders you give it:
 - The server itself still reads the system's fonts, from the system font folders and
   `CADCRAFT_SHXPATH`. Their paths come from the server's setup, never from the agent, but a font file
   named by a drawing can decide which of them is read.
-- The roots must be existing folders; a missing one stops the server with an error. Each flag is
-  given once (`--flag <dir>` or `--flag=<dir>`).
+- The roots must be existing folders; a missing one stops the server with an error. Each flag
+  takes one folder (`--flag <dir>` or `--flag=<dir>`) and may be given again for another.
 
 The flags confine the headless server. `--connect` with them is an error, since the server would
 otherwise talk to an app that isn't confined; the app's `--control` channel does not take them yet
@@ -156,7 +156,7 @@ sandbox as well if other programs can change these folders.
 | `render {width?, height?, fit?, window?, background?, plot_style?}` | A PNG image of the drawing, or of just the area `window` `[[x0,y0],[x1,y1]]` (one sheet or room of a large drawing; 1600 px wide with the window's shape unless sized). `background`: `"dark"` (the canvas; the default without a plot style), `"white"` (the default with one, as a plot prints on paper), `"paper"` or `"#rrggbb"`; colour 7 is drawn white on a dark background and black on a light one, as on a plot. `plot_style`: a plot style table, e.g. `monochrome.ctb` (every colour black) or `grayscale.ctb`; `"none"` (or `""`) draws every object with its own properties, also in a layout that shows its own plot styles (without `plot_style` such a layout draws with its table, as on screen). An unknown value is refused. The result is an image content block (`content[0].type` is `"image"`), not text. |
 | `find_text {contains?, query?, layer?, window?, limit?, offset?}` | The readable texts — TEXT, MTEXT without formatting codes, block attributes, multileaders — with text, insertion point, height, rotation, style, layer and handle; filtered by content (`contains`, or `query` as an alias; any case), layer and a window around the insertion points. Read-only (the `texts` command). |
 | `new_drawing {metric?}`, `open {path}`, `save {path?}`, `cancel` | Files and Escape. `save` to a `.svg`, `.png` or `.pdf` path exports: the drawing keeps its name and unsaved changes. |
-| `agent_folders` | The folders this session may open from (`read_folder`) and save to (`write_folder`), and whether files outside them are refused (`confined`). |
+| `agent_folders` | The folders this session may open from (`read_folder`) and save to (`write_folder`), and whether files outside them are refused (`confined`). A headless session given several roots of a kind names the first there and lists them all in `read_folders` or `write_folders`. |
 | `screenshot`, `ui_inspect`, `ui_click {x, y}` | Only when connected to the app. |
 
 Resources: `cadcraft://drawing` (inspect JSON) and `cadcraft://commands` (catalog).
