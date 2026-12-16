@@ -34,6 +34,9 @@ const MAX_DECODED_BYTES: u64 = 512_000_000;
 const MAX_LOADERS: usize = 4;
 /// Longest image path taken from a caller.
 const MAX_PATH: usize = 4096;
+/// Longest name pattern and image name `path` compares: what `qselect::wildcard` reads in full.
+const MAX_PATTERN: usize = 1024;
+const MAX_NAME: usize = 4096;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -45,7 +48,7 @@ pub fn specs() -> Vec<CommandSpec> {
         ),
         CommandSpec::new("image", "Raster Images", run_image).alias(&["im"]).params(
             "{option?: list (default) | path, names?: image names, comma-separated wildcards (for path), path?: new file for those \
-                 images (for path; saved as given, a relative path is relative to this drawing's folder)} → list: {images: [{name, path, \
+                 images (for path; saved as given, a relative path is relative to this drawing's folder)} → list: {images: [{name, names, path, \
                  foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h]}]}; path: {images: [names], path, foundAt, \
                  status, references, pixels?}",
         ),
@@ -465,7 +468,12 @@ fn repath(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let pattern = str_param(p, "names").map(str::trim).filter(|x| !x.is_empty()).ok_or_else(|| bad(CMD, "`names` is required"))?;
     let pats: Vec<&str> = pattern.split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
-    let hit = |i: &Image| pats.iter().any(|p| super::qselect::wildcard(p, &i.name));
+    // The wildcard matcher reads only so many characters: longer patterns are refused and longer
+    // names never match, rather than being compared cut short.
+    if pats.iter().any(|p| p.chars().count() > MAX_PATTERN) {
+        return Err(bad(CMD, format!("a name pattern is longer than {MAX_PATTERN} characters")));
+    }
+    let hit = |i: &Image| i.name.chars().count() <= MAX_NAME && pats.iter().any(|p| super::qselect::wildcard(p, &i.name));
     let names: Vec<String> = images(s.doc()?).filter(|i| hit(i)).map(|i| i.name.clone()).collect::<BTreeSet<_>>().into_iter().collect();
     let old: BTreeSet<String> = images(s.doc()?).filter(|i| hit(i)).map(|i| i.path.clone()).collect();
     if names.is_empty() {
@@ -510,16 +518,23 @@ fn list_images(s: &mut Session) -> Result<Value> {
     let host = s.state()?.path.clone();
     let d = s.doc()?;
     // Per file: its definition name and how many images show it.
-    let mut uses: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
+    // Per file: its definition names (several once `path` points them at one file) and how
+    // many images show it.
+    let mut uses: BTreeMap<&str, (Vec<&str>, usize)> = BTreeMap::new();
     for i in images(d) {
-        uses.entry(i.path.as_str()).or_insert((i.name.as_str(), 0)).1 += 1;
+        let u = uses.entry(i.path.as_str()).or_default();
+        if !u.0.contains(&i.name.as_str()) {
+            u.0.push(i.name.as_str());
+        }
+        u.1 += 1;
     }
     let rows: Vec<Value> = paths(d)
         .iter()
         .map(|path| {
-            let (name, references) = uses.get(path.as_str()).copied().unwrap_or_default();
+            let (names, references) = uses.get(path.as_str()).cloned().unwrap_or_default();
             let mut row = describe(d, path, host.as_deref());
-            row["name"] = json!(name);
+            row["name"] = json!(names.first().copied().unwrap_or_default());
+            row["names"] = json!(names);
             row["references"] = json!(references);
             row
         })

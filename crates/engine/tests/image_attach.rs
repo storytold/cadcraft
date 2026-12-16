@@ -443,6 +443,17 @@ fn the_path_option_points_images_at_another_file() {
     assert!(images(&s).iter().all(|i| i.path == "new/site.png"));
     assert!(s.doc().unwrap().rasters.get("old/site.png").is_none());
 
+    // Two definitions pointed at one file both stay listed.
+    s.execute("imageattach", &json!({ "path": "other.png", "data": base64_encode(&png()), "name": "plan" })).unwrap();
+    s.execute("image", &json!({ "option": "path", "names": "plan", "path": "new/site.png" })).unwrap();
+    assert_eq!(listed(&mut s)[0]["names"], json!(["site", "plan"]));
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+
+    // Patterns past what the matcher reads are refused, not cut short.
+    let long = format!("{}Z", "a".repeat(1024));
+    assert!(s.execute("image", &json!({ "option": "path", "names": long, "path": "x.png" })).is_err());
+
     // Undone with the drawing; unknown names and a missing path are refused.
     assert!(s.execute("image", &json!({ "option": "path", "names": "nope", "path": "x.png" })).is_err());
     assert!(s.execute("image", &json!({ "option": "path", "names": "site" })).is_err());
