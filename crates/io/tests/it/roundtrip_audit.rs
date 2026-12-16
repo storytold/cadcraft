@@ -767,6 +767,48 @@ fn foreign_xdata_on_entities_tables_and_blocks_is_kept() {
     }
 }
 
+/// An xdata handle (1005) to an object the file no longer has (erased since) is data to the
+/// application that wrote it: it is saved as read, like one to an object that is there and the
+/// null handle (#4177).
+#[test]
+fn an_xdata_handle_to_no_object_is_saved_as_read() {
+    let src = dxf("
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1018
+        9 $HANDSEED
+        5 80000
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        1005 7FFF0
+        1005 2A
+        1005 0
+        0 ENDSEC
+        0 EOF
+    ");
+    let d = read_dxf(src.as_bytes()).expect("read");
+    let read: Vec<(i32, String)> = ["7FFF0", "2A", "0"].iter().map(|h| (1005, h.to_string())).collect();
+    for version in [Version::R2004, Version::R2013, Version::R2018] {
+        let bytes = write_with(&d, "x.dxf", &SaveOptions { version: Some(version), binary: false }).expect("save");
+        let o = Out::new(std::str::from_utf8(&bytes).expect("UTF-8"));
+        assert_eq!(xdata(o.handle("2A").expect("line").1, "APP"), read, "{version:?}");
+    }
+}
+
 #[test]
 fn extension_dictionaries_on_entities_and_table_records_are_kept() {
     let (_, a, b) = saves(&fixture());
