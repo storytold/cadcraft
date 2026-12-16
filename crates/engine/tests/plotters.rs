@@ -390,7 +390,15 @@ fn a_plot_window_in_a_turned_view_is_square_to_the_screen() {
     s.input(Input::Point(b)).unwrap();
     let ([p, q], twist) = s.plot_window.expect("the picked window");
     assert!((twist - t).abs() < 1e-12, "the pick keeps its view's twist");
-    let r = s.execute("plot", &json!({"layout": "Model", "plotArea": "window", "window": [[p.x, p.y], [q.x, q.y]]})).unwrap();
+    // A caller that sends no `twist` (a script, an MCP client) gets its corners as given, as on
+    // main: the view's twist is not read in.
+    let o = plotted(s.execute("plot", &json!({"layout": "Model", "plotArea": "window", "window": [[10, 5], [40, 20]]})).unwrap());
+    assert!(o.get("twist").is_none(), "{o}");
+    assert_eq!(o["window"], json!([[10.0, 5.0], [40.0, 20.0]]));
+    // The pick's twist, as the Plot dialog and -PLOT send it.
+    let r = s
+        .execute("plot", &json!({"layout": "Model", "plotArea": "window", "window": [[p.x, p.y], [q.x, q.y]], "twist": twist.to_degrees()}))
+        .unwrap();
     let o = plotted(r);
     assert!((o["twist"].as_f64().unwrap() - 30.0).abs() < 1e-9, "{o}");
     let w: Vec<f64> = o["window"].as_array().unwrap().iter().flat_map(|c| c.as_array().unwrap().iter().map(|v| v.as_f64().unwrap())).collect();
@@ -443,11 +451,26 @@ fn a_plot_window_picked_in_a_turned_viewport_keeps_its_twist() {
     assert!((r["twist"].as_f64().unwrap() - 30.0).abs() < 1e-9, "{r}");
     let (_, twist) = s.plot_window.expect("the picked window");
     assert!((twist.to_degrees() - 30.0).abs() < 1e-9);
-    // On the layout's sheet, outside the viewport, a model window takes the Model tab's twist.
+    // On the layout's sheet, outside the viewport, the Plot dialog's default extents window takes
+    // the Model tab's twist.
     s.execute("pspace", &json!({})).unwrap();
     assert_eq!(cadcraft_engine::cmd::plotters::view_twist(&s), 0.0);
     s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
     s.execute("view.set", &json!({"center": [0, 0], "height": 100, "twist": 20})).unwrap();
     s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
     assert!((cadcraft_engine::cmd::plotters::view_twist(&s).to_degrees() - 20.0).abs() < 1e-9);
+    // A window picked on the sheet itself is square to the sheet on screen, not to the turned
+    // Model tab: an upright pick there keeps its area and takes no twist.
+    let r = s.execute("plotwindow", &json!({"p1": [0, 0], "p2": [10, 10]})).unwrap();
+    assert!(r["twist"].as_f64().is_some_and(|t| t.abs() < 1e-9), "{r}");
+    s.cmdline("plotwindow").unwrap();
+    s.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+    let band = s.preview(Vec2::new(10.0, 10.0));
+    assert_eq!(band.len(), 4, "the rubber-band rectangle");
+    for e in &band {
+        let cadcraft_doc::EntityKind::Line(l) = &e.kind else { panic!("{:?}", e.kind) };
+        let side = l.b.xy() - l.a.xy();
+        assert!(side.x.abs() < 1e-9 || side.y.abs() < 1e-9, "a side square to the sheet: {side:?}");
+    }
+    s.input(Input::Cancel).unwrap();
 }

@@ -93,7 +93,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["File", "Print..."])
             .key("Cmd+P")
             .alias(&["print"])
-            .params("{path? (else returns base64 `data`), layout?: current|\"Model\", device?: \"CADCraft PDF\"|\"CADCraft PNG\"|\"CADCraft SVG\" | a plotter from PLOTTERMANAGER | a system printer (named here and with no `path`: then printed, `copies`?: 1..999, one sheet, and the reply is the `job`; a layout's printer, or a `path`, writes the PDF) | \"None\" (default: a layout's page setup device; Model, or \"None\": no device, PDF; a device sets the output format and the papers), paper?: the device's paper (default: a layout keeps its page setup's; Model takes the device's default), landscape?, fit?: bool, scale?: number | \"1:50\", center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?: bool, plotTransparency?: bool (default: the page setup's; PLOTTRANSPARENCYOVERRIDE 0/2 overrides it), plotArea?: extents|display|limits|window (Model) | layout, window?: [[x1,y1],[x2,y2]] (in a turned view: square to the screen, and the plot is turned with the view), twist?: degrees (window: the view twist the window was taken in; default the screen view's)} (typed or from the menu: the Plot dialog)"),
+            .params("{path? (else returns base64 `data`), layout?: current|\"Model\", device?: \"CADCraft PDF\"|\"CADCraft PNG\"|\"CADCraft SVG\" | a plotter from PLOTTERMANAGER | a system printer (named here and with no `path`: then printed, `copies`?: 1..999, one sheet, and the reply is the `job`; a layout's printer, or a `path`, writes the PDF) | \"None\" (default: a layout's page setup device; Model, or \"None\": no device, PDF; a device sets the output format and the papers), paper?: the device's paper (default: a layout keeps its page setup's; Model takes the device's default), landscape?, fit?: bool, scale?: number | \"1:50\", center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?: bool, plotTransparency?: bool (default: the page setup's; PLOTTRANSPARENCYOVERRIDE 0/2 overrides it), plotArea?: extents|display|limits|window (Model) | layout, window?: [[x1,y1],[x2,y2]], twist?: degrees (window: the twist of the view the window was picked in; the window is square to that view and the plot is turned with it; default 0: the corners as given)} (typed or from the menu: the Plot dialog)"),
         CommandSpec::new("-pagesetup", "Page Setup Manager...", run_pagesetup)
             .params("as PAGESETUP (typed: asks the layout, then each page setup option in turn, and stores the answers)")
             .interactive(|_| Ok(Box::new(plot_prompts::PlotM::page_setup()))),
@@ -102,7 +102,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(plot_prompts::PlotM::plot()))),
         CommandSpec::new("exportpdf", "Export to PDF...", |s, p| run_plot(s, &super::plotters::plot_options(s, p, "exportpdf")?, "exportpdf"))
             .menu(&["File", "Export to PDF..."])
-            .params("{path? (else returns base64 `data`), layout?, device? (its papers; the output stays PDF), paper?, landscape?, fit?, scale?, center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?, plotTransparency?, plotArea?, window?} (as PLOT)"),
+            .params("{path? (else returns base64 `data`), layout?, device? (its papers; the output stays PDF), paper?, landscape?, fit?, scale?, center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?, plotTransparency?, plotArea?, window?, twist?} (as PLOT)"),
         CommandSpec::new("mspace", "Model Space (in viewport)", run_mspace)
             .alias(&["ms"])
             .params("{handle?: viewport, at?: [x,y] paper point inside a viewport} (default: the last active or first viewport)")
@@ -1208,18 +1208,17 @@ fn plot_window(s: &Session, p: &Value, cmd: &str, space: &Space) -> Result<Optio
             let (Some(a), Some(b)) = (a, b) else {
                 return Err(bad(cmd, "`plotArea` window needs `window`: [[x1, y1], [x2, y2]]"));
             };
-            // In a turned view the window is square to the screen, and the plot shows the
-            // drawing turned with it (#3401): `twist` is the view twist the window was taken in,
-            // else the screen view's.
-            twist = match p.get("twist") {
-                None => super::plotters::view_twist(s),
-                Some(t) => t
+            // A window picked in a turned view comes with that view's `twist`: it is square to
+            // that view, and the plot shows the drawing turned with it (#3401). Without one the
+            // corners are taken as given, so scripts plot as they always did.
+            if let Some(t) = p.get("twist") {
+                twist = t
                     .as_f64()
                     .filter(|t| t.is_finite())
                     .ok_or_else(|| bad(cmd, "`twist` must be a number of degrees"))?
                     .rem_euclid(360.0)
-                    .to_radians(),
-            };
+                    .to_radians();
+            }
             Bounds2::new(a.rotate(twist), b.rotate(twist))
         }
         (Space::Model, Some(_)) => return Err(bad(cmd, "`plotArea` must be extents, display, limits or window (layouts: layout)")),

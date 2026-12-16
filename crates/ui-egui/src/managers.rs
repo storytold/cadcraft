@@ -1124,7 +1124,16 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         let t = cadcraft_engine::cmd::plotters::view_twist(&app.session);
         let seen = cadcraft_geom::Bounds2::from_points(ext.corners().map(|p| p.rotate(t)));
         let (lo, hi) = (seen.min.rotate(-t), seen.max.rotate(-t));
-        PlotState { generation, page: plot_page(d, &target), target, window: [lo.x, lo.y, hi.x, hi.y], twist: t, copies: 1, center: true, offset_mm: [0.0, 0.0] }
+        PlotState {
+            generation,
+            page: plot_page(d, &target),
+            target,
+            window: [lo.x, lo.y, hi.x, hi.y],
+            twist: t,
+            copies: 1,
+            center: true,
+            offset_mm: [0.0, 0.0],
+        }
     });
     let model = st.target == "Model";
     let choices = PageChoices::new(ctx, d);

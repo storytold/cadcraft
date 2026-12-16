@@ -86,7 +86,8 @@ pub struct PdfOptions {
     /// instead of the extents. Ignored for layouts.
     pub window: Option<Bounds2>,
     /// Model space: the view twist (radians, as VIEWTWIST) the plot shows the drawing turned by;
-    /// `window` is then in the turned view's frame (#3401). 0: plotted as drawn.
+    /// `window` is then in the turned view's frame (#3401). 0: plotted as drawn. Any value is
+    /// applied: send it only with `window` (PLOT drops it for other plot areas).
     pub twist: f64,
     /// Drawing layers become PDF layers (optional content groups). Default on.
     pub layers: bool,

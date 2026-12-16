@@ -967,7 +967,7 @@ impl Interactive for PlotM {
             Ask::WindowSecond(a) => {
                 // The picked corners and the twist of the view they were picked in, kept as they
                 // are: the window is square to that view, and `plot` rules on its area (#3401).
-                let (b, twist) = (point(&i)?, crate::cmd::plotters::view_twist(s).to_degrees());
+                let (b, twist) = (point(&i)?, crate::cmd::plotters::screen_twist(s).to_degrees());
                 let window = json!({ "plotArea": "window", "window": [[a.x, a.y], [b.x, b.y]], "twist": twist });
                 super::plot_window(s, &window, "plot", &Space::Model).map_err(|_| refuse("The window needs a width and a height."))?;
                 self.a.area = Some(Area::Window(a, b, twist));

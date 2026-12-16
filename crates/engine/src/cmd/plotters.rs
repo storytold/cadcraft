@@ -649,14 +649,23 @@ fn run_plotwindow(s: &mut Session, p: &Value) -> Result<Value> {
     set_plot_window(s, a, b)
 }
 
-/// The twist (radians, VIEWTWIST) of the view a model plot window is square to (#3401): the
-/// active MSPACE viewport's inside one, else the Model tab's (also from a layout's sheet).
+/// The twist (radians, VIEWTWIST) of the model view a plot of Model shows (#3401): the active
+/// MSPACE viewport's inside one, else the Model tab's (also from a layout's sheet). The Plot
+/// dialog squares its default window to it.
 pub fn view_twist(s: &Session) -> f64 {
     let Ok(st) = s.state() else { return 0.0 };
     let t = match st.active_viewport() {
         Some(_) => st.view().twist,
         None => st.views.iter().find(|(sp, _)| *sp == cadcraft_doc::Space::Model).map_or(0.0, |(_, v)| v.twist),
     };
+    if t.is_finite() { t } else { 0.0 }
+}
+
+/// The twist (radians) of the view on screen, which a picked plot window is square to (#3401):
+/// the active MSPACE viewport's, else the shown tab's. On a layout's sheet that is the sheet's,
+/// whatever twist the Model tab has.
+pub(crate) fn screen_twist(s: &Session) -> f64 {
+    let t = s.state().map_or(0.0, |st| st.view().twist);
     if t.is_finite() { t } else { 0.0 }
 }
 
@@ -671,7 +680,7 @@ pub(crate) fn has_area(w: &Bounds2, twist: f64) -> bool {
 
 fn set_plot_window(s: &mut Session, a: Vec2, b: Vec2) -> Result<Value> {
     // The window as the view shows it; kept as its lower-left and upper-right corners.
-    let t = view_twist(s);
+    let t = screen_twist(s);
     let w = Bounds2::new(a.rotate(t), b.rotate(t));
     let (lo, hi) = (w.min.rotate(-t), w.max.rotate(-t));
     // The window must have an area on screen, and also in the window the plot rebuilds from these
@@ -720,7 +729,7 @@ impl Interactive for PlotWindowM {
     fn preview(&self, s: &Session, c: Vec2) -> Vec<cadcraft_doc::EntityKind> {
         let Some(a) = self.first else { return Vec::new() };
         // The rectangle as the view shows it: square to the screen in a turned view.
-        let t = view_twist(s);
+        let t = screen_twist(s);
         let (p, q) = (a.rotate(t), c.rotate(t));
         let corners = [p, Vec2::new(q.x, p.y), q, Vec2::new(p.x, q.y), p].map(|v| v.rotate(-t));
         corners
