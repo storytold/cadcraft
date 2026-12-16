@@ -1,5 +1,5 @@
 use super::blocks::table_size;
-use super::common::{attrib_common, common, common_x, dim_xdata, layer_and_props, multiline_tags, oblique_52, text_tags};
+use super::common::{attrib_common, common, common_x, dim_xdata, dstyle_xdata, layer_and_props, multiline_tags, oblique_52, text_tags};
 use super::ctx::Ctx;
 use super::layout::paper_view;
 use super::{
@@ -169,7 +169,11 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                 w.f(38, elevation);
             }
             thickness(w, e);
-            for v in &p.vertices {
+            // The vertex identifiers the file gave the polyline (DXF 2010 and later), while its
+            // vertices are where they were read: geometric constraints name its segments by them.
+            let kept = d.foreign.entities.get(&e.handle).map(|x| x.vertex_ids.as_slice()).filter(|_| cx.target >= Version::R2010);
+            let ids = kept.and_then(|kept| cadcraft_doc::foreign::vertex_ids_for(kept, p.vertices.iter().map(|v| (v.p.x, v.p.y))));
+            for (i, v) in p.vertices.iter().enumerate() {
                 w.p2(10, v.p);
                 if v.start_width != 0.0 || v.end_width != 0.0 {
                     w.f(40, v.start_width);
@@ -177,6 +181,9 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                 }
                 if v.bulge != 0.0 {
                     w.f(42, v.bulge);
+                }
+                if let Some(id) = ids.as_ref().and_then(|ids| ids.get(i)).filter(|id| **id != 0) {
+                    w.i(91, i64::from(*id));
                 }
             }
         }
@@ -444,8 +451,9 @@ pub(super) fn attrib_record(w: &mut W, d: &Drawing, e: &Entity, index: usize, a:
     w.s(100, "AcDbEntity");
     let (c, base) = attrib_common(e, a, base);
     layer_and_props(w, &c, Some(&base));
-    // Hidden with its definition (a dynamic block's visibility state hides it).
-    if !base.visible {
+    // Hidden with its definition (a dynamic block's visibility state hides it), or by its own
+    // hidden mode (group 60).
+    if !base.visible || a.modes.hidden {
         w.i(60, 1);
     }
     w.s(100, "AcDbText");
@@ -480,7 +488,11 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
             _ => dm,
         };
         let g = cadcraft_render::dimension_geometry(at, &style, d.header.f64("DIMSCALE", 1.0));
-        w.p(11, if dm.user_text_pos { dm.text_mid } else { g.text_pos.to3(0.0) });
+        // The text midpoint: where the user put it, or, for a dimension unchanged since it was
+        // read (its block written as read), where the file had it, which is where that block
+        // draws the text; otherwise where the regenerated block puts it.
+        let as_read = cx.dim_blocks_as_read.contains(&e.handle) && dm.text_mid.is_finite();
+        w.p(11, if dm.user_text_pos || as_read { dm.text_mid } else { g.text_pos.to3(0.0) });
         // Group 12: a block read from a file keeps the dimension's moved-by offset (AutoCAD
         // draws the block translated by it); regenerated geometry already sits where the
         // definition points place it, so it writes no offset.
@@ -501,7 +513,9 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         w.i(70, ty | 32 | if dm.user_text_pos { 128 } else { 0 });
         // The actual measurement (read-only in DXF): AutoLISP's entget shows it. Linear
         // measurements carry DIMLFAC; angles are radians. A negative factor means 1.0 in model
-        // space and its absolute value in paper space (Autodesk's model/paper-space rule).
+        // space and its absolute value in paper space (Autodesk's model/paper-space rule). A
+        // dimension unchanged since it was read keeps the file's value (what its block shows); a
+        // file that left it at 0 gets it computed.
         let measurement = match dm.kind {
             DimKind::Angular | DimKind::Angular3P => g.measurement,
             _ => {
@@ -510,7 +524,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
                 g.measurement * factor
             }
         };
-        w.f(42, measurement);
+        w.f(42, if as_read && dm.measurement != 0.0 && dm.measurement.is_finite() { dm.measurement } else { measurement });
         if !dm.text.is_empty() {
             w.s(1, crate::dxf_read::mtext_dxf::encode_line(&dm.text));
         }
@@ -671,6 +685,7 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             let mut tags = cx.mleader_tags(d, m);
             if let Some(o) = cx.anno.objs.get(&e.handle) {
                 crate::dxf_anno::mleader_at(&mut tags, crate::dxf_anno::default_factor(o));
+                crate::dxf_anno::mleader_annotative(&mut tags);
             }
             w.t.extend(tags);
             cx.anno_xdata(w, e);
@@ -685,6 +700,9 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             for v in &l.vertices {
                 w.p(10, *v);
             }
+            // Its overrides, as a dimension's. Other `ACAD` data kept for the leader joins this
+            // run when the file is finished (`dxf_raw`).
+            dstyle_xdata(w, &l.overrides, cx);
         }
         EntityKind::Image(i) => {
             // Every image has its IMAGEDEF (planned in `write`); the fallback never happens.
@@ -731,12 +749,15 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         w.i(70, i64::from(h.solid));
         w.i(71, i64::from(h.associative));
         w.i(91, h.loops.len() as i64);
+        // Derived (4) is written only with the pixel size the file gave this hatch. AutoCAD
+        // refuses the bit with no group 47, and a stand-in size draws a pattern fill solid
+        // (#3664). A size that was read is written back with the bit (#3972).
+        let pixel_size = h.pixel_size.filter(|size| size.is_finite() && *size > 0.0);
+        let keep_derived = pixel_size.is_some() && h.loops.iter().any(|l| l.boundary_flags.unwrap_or(0) & 4 != 0);
         for l in &h.loops {
             // Polyline (2), External (1) from `outer`, and Textbox (8) and Outermost (16) as read.
-            // Not Derived (4): a derived path needs the hatch's pixel size (group 47) before its
-            // seed points, and a hatch does not keep one. As reported in #3664, AutoCAD refuses a
-            // file with the bit and no size, and draws pattern fills solid with a stand-in size.
-            w.i(92, 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)));
+            let derived = if keep_derived { l.boundary_flags.unwrap_or(0) & 4 } else { 0 };
+            w.i(92, 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)) | derived);
             let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);
             w.i(72, i64::from(has_bulge));
             w.i(73, 1);
@@ -798,6 +819,11 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
                     w.f(49, dsh * k);
                 }
             }
+        }
+        // Group 47 immediately before the seed-point count. Only when a derived path is written:
+        // a size with no derived path is not part of this hatch's boundary.
+        if let Some(size) = pixel_size.filter(|_| keep_derived) {
+            w.f(47, size);
         }
         w.i(98, 0);
         if let Some(g) = &h.gradient {
@@ -940,7 +966,7 @@ fn mleader_fallback(w: &mut W, d: &Drawing, e: &Entity, m: &MLeader, owner: &str
     for arm in m.leaders.iter().take(64) {
         let mut vertices = arm.clone();
         vertices.push(m.landing);
-        let le = part(w, EntityKind::Leader(Leader { vertices, arrow: true, spline: m.spline, style: style.clone() }));
+        let le = part(w, EntityKind::Leader(Leader { vertices, arrow: true, spline: m.spline, style: style.clone(), overrides: Default::default() }));
         entity(w, d, &le, owner, paper, cx);
     }
     if let Some(t) = &m.text {

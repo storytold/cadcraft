@@ -211,6 +211,7 @@ pub(crate) fn leaders(elevated: bool) -> Vec<Case> {
                         arrow,
                         spline,
                         style: "ISO-25".into(),
+                        overrides: Default::default(),
                     }),
                 )
             })
@@ -237,6 +238,7 @@ pub(crate) fn hatches() -> Vec<Case> {
                     origin: Vec2::ZERO,
                     background: None,
                     pattern_lines: Vec::new(),
+                    pixel_size: None,
                 }),
             )
         })

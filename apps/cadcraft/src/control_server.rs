@@ -137,10 +137,12 @@ fn accept_loop(listener: TcpListener, tx: SyncSender<ControlRequest>, ctx: egui:
         let ctx = ctx.clone();
         let token = Arc::clone(&token);
         let budget = budget.clone();
-        let _ = std::thread::Builder::new().spawn(move || {
+        if let Err(e) = std::thread::Builder::new().spawn(move || {
             let _slot = slot;
             serve(stream, &tx, &ctx, limits, &token, budget);
-        });
+        }) {
+            log::warn!("control server: could not start a connection thread: {e}");
+        }
     }
 }
 
@@ -393,7 +395,13 @@ fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context
     if stream.set_read_timeout(Some(limits.idle_timeout)).is_err() || stream.set_write_timeout(Some(limits.write_timeout)).is_err() {
         return;
     }
-    let Ok(read) = stream.try_clone() else { return };
+    let read = match stream.try_clone() {
+        Ok(read) => read,
+        Err(e) => {
+            log::warn!("control server: could not clone the connection: {e}");
+            return;
+        }
+    };
     let mut out = stream;
     let until = Instant::now().checked_add(limits.preauth_time);
     let mut reader = BufReader::new(Timed { stream: read, idle: limits.idle_timeout, until });

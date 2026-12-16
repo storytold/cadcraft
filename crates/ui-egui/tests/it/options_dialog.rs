@@ -313,3 +313,24 @@ fn reset_brings_back_hidden_menu_bar_toolbar_and_status_bar() {
     assert_eq!(a.ui.show_command_line, d.show_command_line);
     assert_eq!(a.ui.show_palettes, d.show_palettes);
 }
+
+/// With the suite's `AI-MCP` flag the AI Agents tab is the shared Agents page (folders and the
+/// closed-app choice, no switch of its own); without it, one line pointing to the launcher.
+#[test]
+fn the_ai_agents_tab_shows_the_launchers_switch() {
+    use cadcraft_ui_egui::agents::Agents;
+    use craft_automation::agents::{AgentLink, AgentSwitch};
+    let ctx = egui::Context::default();
+    cadcraft_ui_egui::framework::install_headless(&ctx);
+    let mut a = app();
+    a.ui.dialog = Some("options:agents".into());
+    a.agents = Agents::new(AgentLink::new(None, "CADCraft test"), AgentSwitch::fixed(false, true), None);
+    let text = render(&mut a, &ctx);
+    assert!(text.contains("ArtCraft Launcher") && !text.contains("Folder agents can save to"), "{text}");
+    a.agents = Agents::new(AgentLink::new(None, "CADCraft test"), AgentSwitch::fixed(true, false), None);
+    let text = render(&mut a, &ctx);
+    for shown in ["Control Port", "Folder agents can open from", "Folder agents can save to", "is closed"] {
+        assert!(text.contains(shown), "{shown}: {text}");
+    }
+    assert!(!text.contains("Allow Agent Control"), "the launcher's switch decides: {text}");
+}

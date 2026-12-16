@@ -9,12 +9,14 @@
 pub type BlockSlots = HashMap<Handle, (Arc<cadcraft_doc::Entity>, Option<Handle>)>;
 
 pub mod builtins;
+mod curve;
 mod drawing;
 pub mod eval;
 pub mod input;
 mod objects;
 pub mod read;
 mod startup;
+mod system;
 pub mod value;
 
 use std::collections::HashMap;
@@ -146,16 +148,8 @@ pub struct LispState {
     acad_loaded: bool,
     /// Memory caps (lowered by tests).
     pub(crate) limits: Limits,
-    /// Interpreter steps all synchronous callbacks have run, nested ones included. A callback's
-    /// allowance counts what ran since it started, so the callbacks it calls spend its steps.
-    pub(crate) callback_used: u64,
-    /// Work synchronous callbacks did inside the running step, already counted in `callback_used`:
-    /// the step is charged it without charging the enclosing callback a second time.
-    pub(crate) callback_work: u64,
-    /// The `callback_used` value the callback running now (and so every one it calls) must not
-    /// pass: the lowest of its own and its callers' allowances, and of what is left to an
-    /// expression typed at a prompt.
-    pub(crate) callback_ceiling: Option<u64>,
+    /// The host draws frames and calls [`Session::lisp_tick`] in each ([`Session::lisp_by_frames`]).
+    frames: bool,
 }
 
 /// What U and REDO inside the running routine take back: the commands it ran, each as the drawing
@@ -169,6 +163,10 @@ struct RoutineSteps {
     /// Where the routine's undo step starts, when U or REDO inside it went on to the drawing's
     /// own steps; else where the routine started.
     base: Option<(Arc<Drawing>, Vec<Handle>)>,
+    /// The commands the routine was started in that still run: the one an expression was typed
+    /// at the prompt of, and the one that command interrupted when it is transparent. What they
+    /// did is their own undo step, not the routine's ([`Session::lisp_host_ends`]).
+    hosts: u8,
 }
 
 /// What a run may use (see [`value`]'s memory notes).
@@ -178,16 +176,14 @@ pub(crate) struct Limits {
     pub cells: usize,
     /// Bytes of strings, printed text and files read per run.
     pub string_bytes: u64,
-    /// Maximum interpreter steps per synchronous callback.
-    pub callback_steps: u64,
     /// Steps a routine run on without frames ([`Session::lisp_run_until_input`]) may take in all.
     pub frameless_steps: u64,
 }
 
 impl Default for Limits {
-    /// Provide finite cons-cell, string-byte, synchronous-callback and step limits for a LISP run.
+    /// Provide finite cons-cell, string-byte and step limits for a LISP run.
     fn default() -> Self {
-        Limits { cells: value::MAX_CELLS, string_bytes: value::STRING_BUDGET, callback_steps: 500_000_000, frameless_steps: BLOCKING_CAP }
+        Limits { cells: value::MAX_CELLS, string_bytes: value::STRING_BUDGET, frameless_steps: BLOCKING_CAP }
     }
 }
 
@@ -216,10 +212,18 @@ struct Run {
     /// An expression typed at a command's prompt ([`Session::lisp_eval_answer`]): blocking, with
     /// [`ANSWER_CAP`] steps instead of [`BLOCKING_CAP`].
     answer: bool,
+    /// An answer the frames carry on ([`Session::lisp_by_frames`]): its value goes to the prompt
+    /// when it ends, since the call that started it has returned.
+    deferred: bool,
     /// Steps taken, for the caps on blocking runs and on routines run on without frames.
     steps: u64,
     /// The `*error*` handler is the one running.
     handler: bool,
+    /// The machine the handler replaced, stopped (Esc, a step cap) with its calls' bindings in
+    /// place: `*error*` runs in their scope, and they are given back when the run ends
+    /// ([`Session::lisp_end`]). An error raised inside the machine has none left to give back:
+    /// the machine unwound them before `lisp_error` ran.
+    stopped: Option<Machine>,
     /// Bytes of strings and printed text the run has made ([`value::charge_bytes`]).
     string_bytes: u64,
     /// Cons cells alive when the run started: cells the drawing's variables already hold don't
@@ -231,9 +235,11 @@ struct Run {
 const SLICE: u64 = 400_000;
 /// Steps a blocking run (a programmatic call) may take before it is stopped.
 const BLOCKING_CAP: u64 = 500_000_000;
-/// Steps an expression typed at a command's prompt may take, the callbacks it runs included. It
-/// runs blocking, since its value is the prompt's answer, so the interface draws no frame and
-/// Esc doesn't reach it until it ends; a routine at `Command:` runs a slice per frame instead.
+/// Steps an expression typed at a command's prompt may take, the callbacks it runs included. Its
+/// value is the prompt's answer, so every input but Esc waits for it. Without frames it runs
+/// blocking; with them ([`Session::lisp_by_frames`]) it runs a slice per frame, as a routine at
+/// `Command:` does, so Esc stops it. A function that `vl-sort` or a like built-in calls runs as
+/// steps of the expression too, so Esc reaches it there as well.
 const ANSWER_CAP: u64 = 20_000_000;
 
 impl Session {
@@ -303,7 +309,9 @@ impl Session {
     }
 
     /// Evaluate an expression typed at a command's prompt, whose value is the answer: it runs to
-    /// the end as a programmatic call does, within [`ANSWER_CAP`] steps.
+    /// the end as a programmatic call does, within [`ANSWER_CAP`] steps. Where the host draws
+    /// frames ([`Session::lisp_by_frames`]) and the first slice doesn't end it, this returns
+    /// `None` and the frames carry it on; its value then answers the prompt by itself.
     pub(crate) fn lisp_eval_answer(&mut self, src: &str) -> crate::Result<Option<std::result::Result<Value, String>>> {
         let forms = read::read_all(src).map_err(|e| crate::EngineError::Other(format!("; error: {}", e.msg)))?;
         self.lisp_start(Machine::forms(forms), false, true, Vec::new(), "LISP".into(), true)
@@ -330,7 +338,11 @@ impl Session {
         let st = self.state()?;
         let before = Some((st.doc.clone(), st.selection.clone()));
         let uid = st.uid;
-        self.lisp.steps = RoutineSteps { uid, ..RoutineSteps::default() };
+        let hosts = u8::from(self.running.is_some()) + u8::from(self.suspended.is_some());
+        self.lisp.steps = RoutineSteps { uid, hosts, ..RoutineSteps::default() };
+        // What an earlier routine left when it ended in a later frame or at a later input, where
+        // no call was waiting for it, is not this one's.
+        self.lisp_last = None;
         self.lisp.run = Some(Box::new(Run {
             machine,
             uid,
@@ -341,15 +353,18 @@ impl Session {
             inputs: inputs.into(),
             blocking,
             answer,
+            deferred: false,
             steps: 0,
             handler: false,
+            stopped: None,
             string_bytes: 0,
             cells_at_start: value::live_cells(),
         }));
         self.lisp_drive();
         if blocking {
             // A blocking run that waits for a command's input (`pause`) can't get it: cancel.
-            if self.lisp.run.is_some() {
+            // An answer the frames carry on is not waiting for input.
+            if self.lisp.run.as_ref().is_some_and(|r| !r.deferred) {
                 self.lisp_abort("Function cancelled");
             }
         }
@@ -374,6 +389,24 @@ impl Session {
                 r.waiting = None;
             }
             self.lisp_drive();
+        }
+    }
+
+    /// Say whether the host draws frames and calls [`Session::lisp_tick`] in each. Where it does,
+    /// an expression typed at a command's prompt runs a slice per frame, so Esc
+    /// ([`Session::cancel`]) stops it; elsewhere it runs to its end before the call returns.
+    pub fn lisp_by_frames(&mut self, on: bool) {
+        self.lisp.frames = on;
+    }
+
+    /// An input other than Esc comes after the answer the frames are working out, as it did when
+    /// the answer ran blocking: run the expression to its end first, within its allowance. The
+    /// input entry points call this themselves; a host calls it before it reads the command's
+    /// state ([`Session::prompting`]) to choose where an input goes, so the choice is the one it
+    /// would make with the answer in.
+    pub fn lisp_settle_answer(&mut self) {
+        if self.lisp.run.as_ref().is_some_and(|r| r.deferred && matches!(r.waiting, Some(Need::Yield))) {
+            self.lisp_run_until_input();
         }
     }
 
@@ -426,13 +459,9 @@ impl Session {
             // [`Session::typed`] first, never opens a dialog. Restored after the slice, a panic
             // in it included, so a person's later command keeps its own origin.
             let program_input = std::mem::replace(&mut self.program_input, true);
-            // Set for every slice (callbacks run only inside one). An answer's callbacks
-            // (`vl-sort`'s comparator…) run inside one of its steps: they share what is left of
-            // its allowance instead of each taking a callback's own.
-            self.lisp.callback_ceiling = run.answer.then(|| self.lisp.callback_used.saturating_add(ANSWER_CAP.saturating_sub(run.steps)));
             let outcome = {
                 let machine = &mut run.machine;
-                let mut ctx = Ctx { s: self, env: &mut env, depth: 0 };
+                let mut ctx = Ctx { s: self, env: &mut env };
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| machine.run(&mut ctx, SLICE)))
             };
             self.program_input = program_input;
@@ -457,13 +486,8 @@ impl Session {
             // The work the slice did, which one step can take far past the slice. After a panic
             // `used` is still the previous slice's; the run ends with the error anyway.
             run.steps = run.steps.saturating_add(run.machine.used);
-            // An answer that failed past its cap was stopped by the cap too: a callback that ran
-            // out of what was left ends here past the cap, since the step that called it counts.
-            let past_cap = if run.answer {
-                run.steps > ANSWER_CAP && matches!(outcome, Outcome::Wait(_) | Outcome::Error(_))
-            } else {
-                run.steps > BLOCKING_CAP && matches!(outcome, Outcome::Wait(_))
-            };
+            let cap = if run.answer { ANSWER_CAP } else { BLOCKING_CAP };
+            let past_cap = run.steps > cap && matches!(outcome, Outcome::Wait(_));
             if run.blocking && past_cap {
                 let msg = if run.answer {
                     format!("expression at a prompt stopped after {ANSWER_CAP} steps; run long routines at Command:, where Esc stops them")
@@ -486,10 +510,14 @@ impl Session {
                     return;
                 }
                 Outcome::Wait(Need::Yield) => {
-                    if run.blocking {
+                    // An answer gives the interface a frame where there is one, so Esc reaches
+                    // it. A script's line is answered before its next one, so it runs on.
+                    let by_frames = run.answer && self.lisp.frames && !self.in_script;
+                    if run.blocking && !by_frames {
                         self.lisp.run = Some(run);
                         continue;
                     }
+                    run.deferred |= by_frames;
                     run.waiting = Some(Need::Yield);
                     self.lisp.run = Some(run);
                     return;
@@ -510,7 +538,8 @@ impl Session {
                     return;
                 }
                 Outcome::Wait(Need::Get(req)) => {
-                    if let Some(v) = run.inputs.pop_front() {
+                    let (req, given) = self.lisp_supplied(&mut run.inputs, req);
+                    if let Some(v) = given {
                         run.machine.resume(v);
                         self.lisp.run = Some(run);
                         continue;
@@ -526,6 +555,26 @@ impl Session {
                 }
             }
         }
+    }
+
+    /// The value a `get…` call takes from the inputs given up front, `None` when they ran out, and
+    /// the request as it then stands. `getangle` and `getorient` read each input as the prompt
+    /// would ([`input::GetRequest::supplied`]): one the prompt refuses is echoed with the reason
+    /// and the next one is taken, and the first of two points makes the request ask for the
+    /// second. The other calls take the input as their value.
+    fn lisp_supplied(&mut self, inputs: &mut std::collections::VecDeque<Value>, mut req: input::GetRequest) -> (input::GetRequest, Option<Value>) {
+        if !req.reads_supplied() {
+            return (req, inputs.pop_front());
+        }
+        while let Some(v) = inputs.pop_front() {
+            match req.supplied(self, &v) {
+                input::Answer::Value(v) => return (req, Some(v)),
+                input::Answer::Again(msg) => self.echo(msg),
+                input::Answer::Second(p) => req = input::with_first(&req, p),
+                input::Answer::Ask(next) => req = *next,
+            }
+        }
+        (req, None)
     }
 
     /// Move printed text to the command history: complete lines, and with `all` the rest too.
@@ -555,26 +604,61 @@ impl Session {
 
     /// The routine finished: print its value (command-line expressions), record its undo step.
     fn lisp_end(&mut self, result: std::result::Result<Value, String>) {
-        let Some(run) = self.lisp.run.take() else { return };
+        let Some(mut run) = self.lisp.run.take() else { return };
+        let (deferred, handler) = (run.deferred, run.handler);
         self.lisp.active = false;
         let steps = std::mem::take(&mut self.lisp.steps);
         let mut env = self.lisp.envs.remove(&run.uid).unwrap_or_default();
+        // A routine stopped from outside (Esc, a step cap, a panic) leaves its calls on the machine's
+        // stack: they give back the values they hid, the handler's calls first, and the stopped
+        // routine's after. A routine that finished, or failed inside the machine, has none left.
+        run.machine.unbind_all(&mut env);
+        if let Some(mut stopped) = run.stopped.take() {
+            stopped.unbind_all(&mut env);
+        }
         self.lisp_flush(&mut env, true);
-        self.lisp_env_put(run.uid, env);
         if let (Ok(v), true) = (&result, run.print) {
             let text = value::to_text(v, true);
             if !builtins::is_null_symbol(v) {
                 self.echo(text);
             }
         }
+        let mut hatch_messages = Vec::new();
         if let Some((doc, sel)) = steps.base.or(run.before)
             && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid)
             && !Arc::ptr_eq(&doc, &st.doc)
         {
-            st.push_undo(crate::Snapshot { label: run.label.clone(), doc, selection: sel });
-            st.revision += 1;
+            // Direct erasures do not run the command's association pass. Keep their hatch edits
+            // together with the routine's other changes in the same Undo step.
+            if !env.deleted.is_empty() {
+                hatch_messages = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, &doc, |handle| env.deleted.contains_key(&handle));
+            }
+            // Restoring drawing settings can change the Arc without leaving an edit to undo.
+            if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
+                // Keep the saved Arc if the routine saved this drawing after restoring its settings.
+                if !Arc::ptr_eq(&st.doc, &st.saved) {
+                    st.doc = doc;
+                }
+            } else {
+                st.push_undo(crate::Snapshot { label: run.label.clone(), doc, selection: sel });
+                st.revision += 1;
+            }
+        }
+        self.lisp_env_put(run.uid, env);
+        for message in hatch_messages {
+            self.echo(message);
         }
         self.lisp_last = Some(result);
+        // The call that started an answer the frames carried on has returned: nothing reads how
+        // it ended, and its value answers the prompt here. A failed answer's `*error*` handler
+        // returns no answer.
+        if deferred
+            && let Some(Ok(v)) = self.lisp_last.take()
+            && !handler
+            && let Err(e) = self.lisp_answer(v)
+        {
+            self.echo(e.to_string());
+        }
     }
 
     /// A LISP error: run `*error*` when the routine defined one, else print it.
@@ -595,7 +679,9 @@ impl Session {
             run.handler = true;
             run.waiting = None;
             run.print = false;
-            run.machine = Machine::calling(handler, vec![Value::str(&e.msg)]);
+            let mut stopped = std::mem::replace(&mut run.machine, Machine::calling(handler, vec![Value::str(&e.msg)]));
+            stopped.keep_bindings();
+            run.stopped = Some(stopped);
             self.lisp.run = Some(run);
             self.lisp_drive();
             // The routine failed whatever its handler returned.
@@ -699,6 +785,12 @@ impl Session {
                     r.waiting = Some(Need::Get(input::with_first(&req, p)));
                 }
             }
+            // The prompt goes on as another request (`getfiled`: replace the file, or a name again).
+            input::Answer::Ask(next) => {
+                if let Some(r) = self.lisp.run.as_mut() {
+                    r.waiting = Some(Need::Get(*next));
+                }
+            }
         }
         true
     }
@@ -717,6 +809,19 @@ impl Session {
     /// Whether commands' undo steps go into a running routine's (one step per routine).
     pub(crate) fn lisp_groups_undo(&self) -> bool {
         self.lisp.active
+    }
+
+    /// A command ends, `nested` when it ran inside another. Whether the running routine was
+    /// started in it (an expression typed at its prompt, or at the prompt of a transparent command
+    /// inside it) rather than having started it: such a command began before the routine, so its
+    /// undo step is its own.
+    pub(crate) fn lisp_host_ends(&mut self, nested: bool) -> bool {
+        let depth = 1 + u8::from(nested);
+        if !self.lisp.active || depth > self.lisp.steps.hosts {
+            return false;
+        }
+        self.lisp.steps.hosts = depth - 1;
+        true
     }
 
     /// A command the running routine ran changed the drawing (`snap` holds it as it was): U inside
@@ -848,6 +953,10 @@ fn file_key(name: &str) -> String {
     base.strip_suffix(".lsp").map(str::to_string).unwrap_or(base)
 }
 
+#[cfg(test)]
+mod curve_props;
+#[cfg(test)]
+mod curve_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]

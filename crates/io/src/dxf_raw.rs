@@ -13,10 +13,12 @@
 //! owner is gone go with it.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
-use cadcraft_doc::foreign::{Foreign, ForeignExtra, ForeignKey, ForeignObject, class_group, class_index, class_number, proxy_has_string_stream};
+use cadcraft_doc::foreign::{
+    Foreign, ForeignExtra, ForeignKey, ForeignObject, VertexId, class_group, class_index, class_number, proxy_has_string_stream,
+};
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, RawTag, Unknown};
 use craft_dxf::{SectionRef, Tag, Version};
 
@@ -68,11 +70,23 @@ fn modelled_xdict_key(key: &str, of_insert: bool) -> bool {
 
 /// Applications whose xdata CADCraft reads and writes itself
 /// ([`cadcraft_doc::RESERVED_XDATA_APPS`]). `ACAD` holds dimension overrides (DSTYLE) on
-/// dimensions and dimension styles; elsewhere it is kept.
+/// dimensions and dimension styles; elsewhere it is kept. On a leader only its DSTYLE list is
+/// CADCraft's own (the leader's overrides, see [`leader_acad_rest`]); the rest of the run is kept.
 const OWN_APPS: &[&str] = cadcraft_doc::RESERVED_XDATA_APPS;
+
+/// A LEADER's `ACAD` run (`chunk`, from its `1001` group on) without its DSTYLE lists, which
+/// are read into the leader's overrides and written from them. Empty when nothing else is in
+/// the run: then there is nothing to keep.
+fn leader_acad_rest(chunk: &[Tag]) -> Vec<Tag> {
+    let mut rest = chunk.to_vec();
+    crate::dxf_ext::remove_xdata_lists(&mut rest, crate::dxf_ext::DSTYLE_LIST);
+    if rest.len() < chunk.len() && rest.len() <= 1 { Vec::new() } else { rest }
+}
 
 /// Most objects kept from one file.
 const MAX_OBJECTS: usize = 1_000_000;
+/// Most vertices of one polyline whose identifiers are kept.
+const MAX_VERTEX_IDS: usize = 1_000_000;
 /// Most xdata groups kept per record (AutoCAD allows 16 KB of xdata per object).
 const MAX_XDATA_GROUPS: usize = cadcraft_doc::MAX_XDATA_GROUPS;
 /// Longest ownership chain followed.
@@ -138,7 +152,8 @@ fn split(tags: &[Tag]) -> Recs<'_> {
     out
 }
 
-type Recs<'a> = Vec<(&'a str, usize, &'a [Tag])>;
+type ReadRec<'a> = (&'a str, usize, &'a [Tag]);
+type Recs<'a> = Vec<ReadRec<'a>>;
 
 /// A record's handle, owner, reactors and extension dictionary (groups before its xdata).
 #[derive(Default)]
@@ -170,6 +185,25 @@ fn head(tags: &[Tag]) -> Head {
         }
     }
     h
+}
+
+/// [`head`]'s handle, read as a handle ([`handle`]), without the rest of the head: the loops of
+/// reading that take only the handle run over every record of the file, and building each head
+/// (its texts, reactors and extension dictionary) was most of their time.
+fn record_handle(tags: &[Tag]) -> Option<Handle> {
+    let mut in_group = false;
+    for t in tags.iter().take_while(|t| t.code < 1000) {
+        match t.code {
+            102 => in_group = t.str_ref().and_then(|v| v.trim().strip_prefix('{')).is_some(),
+            5 | 105 if !in_group => {
+                if let Some(v) = t.str_ref() {
+                    return handle(v);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Whether a record has any `102` group (reactors, an extension dictionary or an application's
@@ -277,7 +311,10 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
         i += 1 + len;
         let app = first.str_ref().map(up).unwrap_or_default();
         let own = OWN_APPS.contains(&app.as_str()) || (app == "ACAD" && matches!(kind, "DIMENSION" | "DIMSTYLE"));
-        if app.is_empty() || own || out.len() + chunk.len() > MAX_XDATA_GROUPS {
+        // A leader's DSTYLE list is modelled (its overrides); the rest of its `ACAD` run is kept.
+        let split = (app == "ACAD" && kind == "LEADER").then(|| leader_acad_rest(chunk));
+        let chunk = split.as_deref().unwrap_or(chunk);
+        if app.is_empty() || own || chunk.is_empty() || out.len() + chunk.len() > MAX_XDATA_GROUPS {
             continue;
         }
         let mut depth = 0i32;
@@ -299,6 +336,45 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
     }
     out
 }
+
+/// What [`entity_extras`] keeps of one entity record: its xdata, which belongs to the entity
+/// itself (it follows the entity's copies), and the rest of its extra, boxed and only when there
+/// is any (most records have none, and every one is held until they are all read).
+struct EntityExtra {
+    handle: Handle,
+    xdata: Vec<RawTag>,
+    rest: Option<Box<ForeignExtra>>,
+}
+
+/// The extras ([`extra`]) of the entity records `records` whose handle is an entity of the
+/// drawing (`ents`), in the order of the records, leaving out those with none. Each takes a copy
+/// of its record's other applications' xdata, and a drawing exported from Revit tags nearly every
+/// one of its hundreds of thousands of objects: on native builds the records are read on all
+/// cores, and the result is the same as one after the other.
+fn entity_extras(records: &[&ReadRec<'_>], ents: &HashMap<Handle, bool>, kept: &HashSet<String>) -> Vec<EntityExtra> {
+    let one = |(kind, _, t): &&ReadRec<'_>| {
+        let handle = record_handle(t)?;
+        let &unknown = ents.get(&handle)?;
+        let mut x = extra(kind, t, true, unknown, kept);
+        let xdata = std::mem::take(&mut x.xdata);
+        let rest = (!x.is_empty()).then(|| Box::new(x));
+        (!xdata.is_empty() || rest.is_some()).then_some(EntityExtra { handle, xdata, rest })
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        records.par_iter().with_min_len(PARALLEL_RECORDS).filter_map(one).collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        records.iter().filter_map(one).collect()
+    }
+}
+
+/// Records [`entity_extras`] reads on one thread at least: fewer cost more to hand out than to read.
+/// Tests use it on every target, to size a run that is read on several threads where there are.
+#[cfg(any(test, not(target_arch = "wasm32")))]
+const PARALLEL_RECORDS: usize = 512;
 
 /// The groups of an entity's AcDbEntity subclass (after `100 AcDbEntity`, up to the next `100`).
 fn entity_groups(tags: &[Tag]) -> &[Tag] {
@@ -332,7 +408,55 @@ fn extra(kind: &str, tags: &[Tag], entity: bool, unknown: bool, kept: &HashSet<S
         }
         x.props = props.iter().filter(|t| matches!(t.code, 347 | 284)).map(raw).collect();
     }
+    if entity && !unknown && kind == "LWPOLYLINE" {
+        x.vertex_ids = vertex_ids(tags);
+    }
     x
+}
+
+/// A LWPOLYLINE record's vertices with their identifiers (group 91 after a vertex's point): one
+/// per vertex, identifier 0 for a vertex without one; empty when no vertex has one
+/// ([`ForeignExtra::vertex_ids`]). The points are as the reader gives them: mirrored in x when
+/// the normal points down. Groups inside an application's `102 {` … `102 }` are not the
+/// polyline's.
+fn vertex_ids(tags: &[Tag]) -> Vec<VertexId> {
+    let mut in_app = false;
+    let own_tags: Vec<&Tag> = tags
+        .iter()
+        .take_while(|t| t.code < 1000)
+        .filter(|t| {
+            if t.code == 102 {
+                in_app = t.str().trim_start().starts_with('{');
+                return false;
+            }
+            !in_app
+        })
+        .collect();
+    let own = || own_tags.iter().copied();
+    let down = own().any(|t| t.code == 230 && t.f64() < 0.0);
+    if !own().any(|t| t.code == 91 && t.i64() != 0) {
+        return Vec::new();
+    }
+    let mut ids: Vec<VertexId> = Vec::new();
+    for t in own() {
+        match t.code {
+            // A polyline past the cap keeps none: identifiers for some of its vertices would be wrong.
+            10 if ids.len() >= MAX_VERTEX_IDS => return Vec::new(),
+            10 => ids.push(VertexId { id: 0, x: if down { -t.f64() } else { t.f64() }, y: 0.0 }),
+            20 => {
+                if let Some(last) = ids.last_mut() {
+                    last.y = t.f64();
+                }
+            }
+            91 => {
+                if let Some(last) = ids.last_mut() {
+                    last.id = i32::try_from(t.i64()).unwrap_or(0);
+                }
+            }
+            _ => {}
+        }
+    }
+    ids
 }
 
 /// Every entity of the drawing (model space, layouts, blocks).
@@ -348,13 +472,9 @@ fn put_xdata(d: &mut Drawing, mut xdata: HashMap<Handle, Vec<RawTag>>) {
     if xdata.is_empty() {
         return;
     }
+    // One pass per store: nearly every entity of a file from some applications has their xdata.
     let mut give = |store: &mut cadcraft_doc::EntityStore| {
-        let hs: Vec<Handle> = store.iter().map(|e| e.handle).filter(|h| xdata.contains_key(h)).collect();
-        for h in hs {
-            if let Some(xd) = xdata.remove(&h) {
-                store.modify(h, |e| e.common.xdata = xd);
-            }
-        }
+        store.modify_each(|e| xdata.remove(&e.handle), |e, xd| e.common.xdata = xd);
     };
     give(&mut d.model);
     for l in &mut d.layouts {
@@ -417,20 +537,14 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     }
     // Extras of entities, tables, table records and blocks.
     let mut xdata_of: HashMap<Handle, Vec<RawTag>> = HashMap::new();
-    for (kind, _, t) in blocks.iter().chain(&entities) {
-        if matches!(*kind, "BLOCK" | "ENDBLK") {
-            continue;
-        }
-        let Some(hh) = head(t).handle.as_deref().and_then(handle) else { continue };
-        let Some(&unknown) = ents.get(&hh) else { continue };
-        let mut x = extra(kind, t, true, unknown, &kept);
+    let records: Vec<&ReadRec<'_>> = blocks.iter().chain(&entities).filter(|(kind, _, _)| !matches!(*kind, "BLOCK" | "ENDBLK")).collect();
+    for EntityExtra { handle: hh, xdata: xd, rest } in entity_extras(&records, &ents, &kept) {
         // Xdata belongs to the entity itself (it follows the entity's copies).
-        let xd = std::mem::take(&mut x.xdata);
         if !xd.is_empty() {
             xdata_of.entry(hh).or_insert(xd);
         }
-        if !x.is_empty() {
-            f.entities.entry(hh).or_insert(x);
+        if let Some(x) = rest {
+            f.entities.entry(hh).or_insert(*x);
         }
     }
     put_xdata(d, xdata_of);
@@ -1609,6 +1723,123 @@ fn is_unknown_assoc_action(tags: &[RawTag]) -> bool {
     assoc_action_marker(tags).is_some() && assoc_action_list(tags).is_none()
 }
 
+/// How a kept object depends on another in the dependency prune of [`finish`].
+#[derive(Clone, Copy)]
+enum Link {
+    /// The other is its `dependentOnObject`.
+    Target,
+    /// The other is its owner (group 330).
+    Owner,
+    /// Its owner is null and the other holds it by group 360.
+    Holder,
+    /// The other is an action of unknown form that names it.
+    Named,
+}
+
+/// Mark dropped in `alive_memo` the kept dependencies whose `dependentOnObject` is not written, and
+/// the kept objects whose owner, as [`owner_of`] finds it, is dropped, until nothing more goes.
+/// `objs`: the kept objects by handle; `own`: their group 330 owners; `hard`: their hard owners;
+/// `roles` and `entities`: the written roles and entities a target may name.
+fn prune_dependencies(
+    f: &Foreign,
+    objs: &HashMap<String, &ForeignObject>,
+    own: &HashMap<String, Option<String>>,
+    hard: &HashMap<String, Vec<String>>,
+    roles: &HashMap<ForeignKey, String>,
+    entities: &HashSet<String>,
+    alive_memo: &mut HashMap<String, bool>,
+) {
+    // A dependency stays while a written action of unknown form names it by group 330 or 360, or is
+    // its owner. That action's list and count stay as read, and only the dangling target becomes
+    // null. Each kept action is classified once, here.
+    let unknown_actions: HashSet<String> = f.objects.iter().filter(|o| is_unknown_assoc_action(&o.tags)).map(|o| o.handle.hex()).collect();
+    // What an object's fate depends on, by the object it names: when that one is dropped, the object
+    // is looked at again. Built once, so the prune takes time linear in the objects and their links
+    // whatever order a chain of them has in the file.
+    let mut watchers: HashMap<String, Vec<(String, Link)>> = HashMap::new();
+    // For each dependency: how many written actions of unknown form name it.
+    let mut named_by: HashMap<String, usize> = HashMap::new();
+    // For each object with a null owner and hard owners: how many of them are written.
+    let mut holders: HashMap<String, usize> = HashMap::new();
+    // Each dependency's target, read once.
+    let mut targets: HashMap<String, String> = HashMap::new();
+    let live = |m: &HashMap<String, bool>, h: &str| m.get(h) == Some(&true);
+    for o in f.objects.iter().filter(|o| live(alive_memo, &o.handle.hex())) {
+        let h = o.handle.hex();
+        if unknown_actions.contains(&h) {
+            let named: HashSet<String> =
+                o.tags.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 330 | 360)).map(|t| norm(&t.value)).collect();
+            for n in named {
+                *named_by.entry(n.clone()).or_default() += 1;
+                watchers.entry(h.clone()).or_default().push((n, Link::Named));
+            }
+        }
+        if let Some(t) = assoc_dependency_target(o) {
+            if objs.contains_key(&t) {
+                watchers.entry(t.clone()).or_default().push((h.clone(), Link::Target));
+            }
+            targets.insert(h.clone(), t);
+        }
+        match own.get(&h).cloned().flatten().filter(|o| o != "0") {
+            Some(owner) => watchers.entry(owner).or_default().push((h.clone(), Link::Owner)),
+            None => {
+                let owners = hard.get(&h).map(Vec::as_slice).unwrap_or_default();
+                if !owners.is_empty() {
+                    holders.insert(h.clone(), owners.iter().filter(|x| live(alive_memo, x)).count());
+                }
+                for x in owners {
+                    watchers.entry(x.clone()).or_default().push((h.clone(), Link::Holder));
+                }
+            }
+        }
+    }
+    // Every written object is looked at once, and again when its target or owner is dropped or when
+    // the last of its hard owners or naming actions is: at most four times, whatever the file holds.
+    let mut queue: VecDeque<String> = f.objects.iter().map(|o| o.handle.hex()).filter(|h| live(alive_memo, h)).collect();
+    while let Some(h) = queue.pop_front() {
+        if !live(alive_memo, &h) {
+            continue;
+        }
+        // The owner is found as for the first liveness pass ([`owner_of`]). A null-owner child goes
+        // with its hard owner, and a child with another live hard owner stays.
+        let owner_dropped = match own.get(&h).cloned().flatten().filter(|o| o != "0") {
+            Some(owner) => objs.contains_key(&owner) && !live(alive_memo, &owner),
+            None => holders.get(&h) == Some(&0),
+        };
+        let kept_by_unknown = named_by.get(&h).is_some_and(|&n| n > 0)
+            || own.get(&h).and_then(Option::as_deref).is_some_and(|owner| unknown_actions.contains(owner) && live(alive_memo, owner));
+        let dead_target = !kept_by_unknown
+            && targets.get(&h).is_some_and(|t| {
+                if objs.contains_key(t) {
+                    !live(alive_memo, t)
+                } else if let Some(role) = handle(t).and_then(|th| f.targets.get(&th)) {
+                    !roles.contains_key(role)
+                } else {
+                    !entities.contains(t)
+                }
+            });
+        if !(owner_dropped || dead_target) {
+            continue;
+        }
+        alive_memo.insert(h.clone(), false);
+        for (w, link) in watchers.get(&h).map(Vec::as_slice).unwrap_or_default() {
+            // A count matters only once it reaches zero.
+            let count = match link {
+                Link::Named => named_by.get_mut(w),
+                Link::Holder => holders.get_mut(w),
+                Link::Target | Link::Owner => None,
+            };
+            if let Some(n) = count {
+                *n = n.saturating_sub(1);
+                if *n > 0 {
+                    continue;
+                }
+            }
+            queue.push_back(w.clone());
+        }
+    }
+}
+
 /// Remaps the kept data's handles onto a written file.
 struct Map<'a> {
     f: &'a Foreign,
@@ -1796,37 +2027,25 @@ fn unknown_handles(d: &Drawing) -> HashSet<String> {
     all_entities(d).filter(|e| matches!(e.kind, EntityKind::Unknown(_))).map(|e| e.handle.hex()).collect()
 }
 
-/// Render settings (`RENDERSETTINGS`, `MENTALRAYRENDERSETTINGS`, `RAPIDRTRENDERSETTINGS`) store
-/// their `AcDbRenderSettings` class version (the first group 90 after that marker) in the form of
-/// the file's version: a 2013+ file stores it one higher, and a 2013 file stores a rapid RT one
-/// one lower, as acadrust reads and writes them (`write_render_settings_dxf` in acadrust 0.6.6's
-/// `io/dxf/writer/section_writer.rs`, and its DWG class-object reader and writer; the test
-/// `render_settings_class_version_matches_what_acadrust_writes` fails if the two drift apart). A
-/// kept object carries the form of the file it was read from ([`Foreign::version`], not the
-/// drawing's `$ACADVER`, which SAVEAS changes); written into a file read as another version, it
-/// takes that version's form. The DWG bridge's R2000 text is read as the version the kept objects
-/// came from (craft-dwg's `encode_kept_noted`), so there they stay as read (#907, #2471).
-///
-/// Only that first group 90 is converted, on purpose: the group 90 that starts a kind's own
-/// subclass (`AcDbMentalRayRenderSettings`, `AcDbRapidRTRenderSettings`) is that kind's version,
-/// stored the same in every file version, and is left as read.
+/// Plain RENDERSETTINGS stores its base class version one higher in 2013+ files.
+/// Mental ray and rapid RT settings store their base version verbatim in every file version.
+/// Use the source of the retained objects, since SAVEAS can change the drawing's header.
 pub(crate) fn render_settings_versions(tags: &mut [Tag], source: Option<Version>, declared: Version) {
-    let Some(source) = source.filter(|s| *s != declared) else { return };
-    let shift = |rapid: bool, v: Version| if rapid { -i64::from(v == Version::R2013) } else { i64::from(v >= Version::R2013) };
-    let (mut kind, mut in_base) = (String::new(), false);
+    let Some(source) = source else { return };
+    let delta = i64::from(declared >= Version::R2013) - i64::from(source >= Version::R2013);
+    if delta == 0 {
+        return;
+    }
+    let (mut plain, mut in_base) = (false, false);
     for t in tags.iter_mut() {
         match t.code {
             0 => {
-                kind = up(&t.str());
+                plain = t.str().trim().eq_ignore_ascii_case("RENDERSETTINGS");
                 in_base = false;
             }
-            100 if matches!(kind.as_str(), "RENDERSETTINGS" | "MENTALRAYRENDERSETTINGS" | "RAPIDRTRENDERSETTINGS") => {
-                in_base = t.str().trim().eq_ignore_ascii_case("AcDbRenderSettings");
-            }
+            100 if plain => in_base = t.str().trim().eq_ignore_ascii_case("AcDbRenderSettings"),
             90 if in_base => {
-                let rapid = kind == "RAPIDRTRENDERSETTINGS";
-                let logical = t.i64().saturating_sub(shift(rapid, source));
-                *t = Tag::i(90, logical.saturating_add(shift(rapid, declared)));
+                *t = Tag::i(90, t.i64().saturating_add(delta));
                 in_base = false;
             }
             _ => {}
@@ -1977,60 +2196,7 @@ pub(crate) fn finish(
     // the kept objects whose owner, as [`owner_of`] finds it, is a dropped dependency. Leaving an
     // active dependency with its group 330 remapped to "0" breaks the associative reactor invariant.
     let entities: HashSet<String> = all_entities(d).map(|e| e.handle.hex()).filter(|h| written.contains(h)).collect();
-    // A dependency stays when an action of unknown form names it by group 330 or 360, or is its
-    // owner. That action's list and count stay as read, and only the dangling target becomes null.
-    // Each kept action is classified once, here.
-    let unknown_actions: Vec<&ForeignObject> = f.objects.iter().filter(|o| is_unknown_assoc_action(&o.tags)).collect();
-    let unknown_handles: HashSet<String> = unknown_actions.iter().map(|o| o.handle.hex()).collect();
-    let unknown_refs: HashSet<String> = unknown_actions
-        .iter()
-        .flat_map(|o| o.tags.iter().take_while(|t| t.code < 1000).filter(|t| matches!(t.code, 330 | 360)).map(|t| norm(&t.value)))
-        .collect();
-    let in_unknown_action =
-        |h: &str| unknown_refs.contains(h) || own.get(h).and_then(Option::as_deref).is_some_and(|owner| unknown_handles.contains(owner));
-    // Each pass that changes something drops at least one live object, so the loop ends.
-    loop {
-        let mut changed = false;
-        for o in &f.objects {
-            let h = o.handle.hex();
-            if alive_memo.get(&h) != Some(&true) || in_unknown_action(&h) {
-                continue;
-            }
-            let dead_target = assoc_dependency_target(o).is_some_and(|t| {
-                if objs.contains_key(&t) {
-                    alive_memo.get(&t) != Some(&true)
-                } else if let Some(role) = handle(&t).and_then(|th| f.targets.get(&th)) {
-                    !roles.contains_key(role)
-                } else {
-                    !entities.contains(&t)
-                }
-            });
-            if dead_target {
-                alive_memo.insert(h, false);
-                changed = true;
-            }
-        }
-        if !changed {
-            break;
-        }
-        // The owner is found as for the first liveness pass ([`owner_of`]). A null-owner child goes
-        // with its hard owner, and a child with another live hard owner stays.
-        let mut cascade = true;
-        while cascade {
-            cascade = false;
-            for o in &f.objects {
-                let h = o.handle.hex();
-                if alive_memo.get(&h) != Some(&true) {
-                    continue;
-                }
-                let owner = owner_of(own.get(&h).cloned().flatten(), &h, &hard, |x| alive_memo.get(x) == Some(&true));
-                if owner.is_some_and(|owner| objs.contains_key(&owner) && alive_memo.get(&owner) != Some(&true)) {
-                    alive_memo.insert(h, false);
-                    cascade = true;
-                }
-            }
-        }
-    }
+    prune_dependencies(f, &objs, &own, &hard, &roles, &entities, &mut alive_memo);
     // New handles for the written kept objects, above every written handle and the seed.
     let mut fresh = Fresh::new(tags);
     // The entities of unmodeled types join the records only below, so their handles are not in
@@ -2307,8 +2473,14 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
         rest.iter().position(|t| t.code == 102 && t.str().trim() == "}").map(|e| s + 1 + e)
     });
     let xdict_at = if h.has_reactors { reactors_end.or(handle_at) } else { handle_at };
+    // A leader's kept `ACAD` groups go at the end of the `ACAD` run written for its overrides.
+    let joined = x.filter(|_| r.kind == "LEADER" && own_apps.contains("ACAD")).map(|x| kept_acad_rest(map, x)).filter(|g| !g.is_empty());
+    let join_at = joined.as_ref().map(|_| acad_run_end(b));
     let mut seen_owner = false;
     for (i, t) in b.iter().enumerate() {
+        if Some(i) == join_at {
+            out.extend(joined.iter().flatten().cloned());
+        }
         if i == props_at
             && let Some(x) = x
         {
@@ -2357,6 +2529,9 @@ fn record(map: &Map, r: &Rec, b: &[Tag], x: Option<&ForeignExtra>, unknown: Opti
         {
             map.handle_group(out, "ACAD_XDICTIONARY", 360, &[xd.hex()]);
         }
+    }
+    if join_at == Some(b.len()) {
+        out.extend(joined.into_iter().flatten());
     }
     if let Some(x) = x {
         if props_at == b.len() {
@@ -2425,6 +2600,32 @@ fn join_entries(map: &Map, b: &[Tag], kept: &ForeignObject, out: &mut Vec<Tag>) 
             out.push(map.group(r));
         }
     }
+}
+
+/// The index after the last group of written record `b`'s `ACAD` xdata run (the end of the
+/// record when it has none).
+fn acad_run_end(b: &[Tag]) -> usize {
+    let Some(start) = b.iter().position(|t| t.code == 1001 && up(&t.str()) == "ACAD") else { return b.len() };
+    b.iter().skip(start + 1).position(|t| t.code == 1001).map_or(b.len(), |n| start + 1 + n)
+}
+
+/// The groups kept for a leader under `ACAD` (without the `1001` groups), handles remapped, for
+/// the `ACAD` run the writer made from the leader's overrides: an application's data is one run
+/// on a record, so [`xdata`] leaves these out there. A DSTYLE list among them is left out: the
+/// run already holds the one the overrides give. (The reader keeps none, and `entmod`, `entmake`
+/// and `properties.set` refuse one; this guards kept data that reached the leader another way.)
+fn kept_acad_rest(map: &Map, x: &ForeignExtra) -> Vec<Tag> {
+    let mut out = Vec::new();
+    let mut inside = false;
+    for r in &x.xdata {
+        if r.code == 1001 {
+            inside = up(&r.value) == "ACAD";
+        } else if inside {
+            out.push(map.group(r));
+        }
+    }
+    crate::dxf_ext::remove_xdata_lists(&mut out, crate::dxf_ext::DSTYLE_LIST);
+    out
 }
 
 /// Kept xdata of applications the record doesn't already carry, handles remapped.
@@ -2534,6 +2735,34 @@ fn max_handle(tags: &[Tag]) -> u64 {
 }
 
 #[cfg(test)]
+mod record_handle_tests {
+    use super::*;
+
+    /// `record_handle` reads the handle `head` does: the first `5` or `105` outside `102` groups,
+    /// trimmed, in any case, with `0` and text that is no handle read as none.
+    #[test]
+    fn record_handle_is_heads_handle() {
+        let s = |c: i32, v: &str| Tag::s(c, v);
+        let records: Vec<Vec<Tag>> = vec![
+            vec![s(5, "2A"), s(330, "1F")],
+            vec![s(5, " 002a "), s(330, "1F")],
+            vec![s(105, "ff")],
+            vec![s(5, "0")],
+            vec![s(5, "zz"), s(5, "2B")],
+            vec![s(102, "{ACAD_REACTORS"), s(5, "99"), s(330, "1"), s(102, "}"), s(5, "3C")],
+            vec![s(102, "{ACAD_XDICTIONARY"), s(360, "7"), s(102, "}")],
+            vec![s(102, "{APP"), s(5, "77"), s(102, "{NESTED"), s(102, "}"), s(5, "4D")],
+            vec![s(8, "0"), Tag::i(62, 1), s(5, "5E")],
+            vec![s(1001, "APP"), s(5, "6F")],
+            vec![],
+        ];
+        for r in &records {
+            assert_eq!(record_handle(r), head(r).handle.and_then(|h| handle(&h)), "{r:?}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod hard_owner_tests {
     use super::hard_owners;
 
@@ -2554,6 +2783,31 @@ mod hard_owner_tests {
         assert_eq!(holders.len(), count);
         for (i, holder) in holders.iter().enumerate() {
             assert_eq!(holder, &format!("{i:X}"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod entity_extras_tests {
+    use super::*;
+
+    /// Enough records to be read on several threads: each extra comes back with its own record's
+    /// handle and xdata, in the records' order, and a record of no entity of the drawing gives none.
+    #[test]
+    fn extras_keep_their_records_and_order() {
+        let count = 20 * PARALLEL_RECORDS;
+        let tags: Vec<Vec<Tag>> =
+            (1..=count).map(|i| vec![Tag::s(5, format!("{i:X}")), Tag::s(8, "0"), Tag::s(1001, "APP"), Tag::s(1000, format!("v{i}"))]).collect();
+        let recs: Vec<ReadRec<'_>> = tags.iter().map(|t| ("LINE", 0, t.as_slice())).collect();
+        let records: Vec<&ReadRec<'_>> = recs.iter().collect();
+        // Every third record is no entity of the drawing.
+        let ents: HashMap<Handle, bool> = (1..=count).filter(|i| i % 3 != 0).map(|i| (Handle(i as u64), false)).collect();
+        let extras = entity_extras(&records, &ents, &HashSet::new());
+        let expected: Vec<usize> = (1..=count).filter(|i| i % 3 != 0).collect();
+        assert_eq!(extras.len(), expected.len());
+        for (x, i) in extras.iter().zip(expected) {
+            assert_eq!(x.handle, Handle(i as u64));
+            assert_eq!(x.xdata.last().map(|r| r.value.as_str()), Some(format!("v{i}").as_str()));
         }
     }
 }

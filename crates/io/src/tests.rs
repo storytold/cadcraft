@@ -126,6 +126,7 @@ fn sample() -> Drawing {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         }),
     )
     .unwrap();
@@ -342,6 +343,35 @@ fn entity_transparency_roundtrips_as_group_440() {
     let text = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n440\n-1\n10\n0\n20\n0\n11\n1\n21\n1\n0\nLINE\n8\n0\n440\n33554432\n10\n0\n20\n0\n11\n1\n21\n1\n0\nENDSEC\n0\nEOF\n";
     let d = read(text.as_bytes(), "a.dxf").unwrap();
     assert_eq!(d.model.iter().map(|e| e.common.transparency).collect::<Vec<_>>(), [Transparency::ByLayer, Transparency::Percent(90)]);
+}
+
+/// #2856: some writers put an entity's layer, colour, lineweight and linetype right after the
+/// entity's own subclass marker, leaving the AcDbEntity subclass empty. They are the entity's,
+/// not layer 0 and ByLayer. The entity's own groups that reuse an AcDbEntity code (an MTEXT's
+/// column width is 48, also the linetype scale) are not taken for them, and an ARC in the
+/// usual order reads as before.
+#[test]
+fn entity_groups_after_the_entitys_own_subclass_marker_are_read() {
+    let misplaced = "8\nDzialki\n62\n3\n370\n50\n6\nDASHED\n";
+    let entity = |kind: &str, marker: &str, own: &str| format!("0\n{kind}\n100\nAcDbEntity\n100\n{marker}\n{misplaced}{own}");
+    let records = [
+        entity("LINE", "AcDbLine", "10\n0\n20\n0\n30\n0\n11\n1\n21\n1\n31\n0\n"),
+        entity("CIRCLE", "AcDbCircle", "10\n0\n20\n0\n30\n0\n40\n1\n"),
+        entity("TEXT", "AcDbText", "10\n0\n20\n0\n30\n0\n40\n1\n1\nA\n100\nAcDbText\n"),
+        entity("INSERT", "AcDbBlockReference", "2\nB\n10\n0\n20\n0\n30\n0\n"),
+        entity("POINT", "AcDbPoint", "10\n0\n20\n0\n30\n0\n"),
+        entity("MTEXT", "AcDbMText", "10\n0\n20\n0\n30\n0\n40\n1\n1\nA\n75\n1\n76\n1\n48\n5\n49\n1\n"),
+        format!("0\nARC\n100\nAcDbEntity\n{misplaced}100\nAcDbCircle\n10\n0\n20\n0\n30\n0\n40\n1\n100\nAcDbArc\n50\n0\n51\n90\n"),
+    ];
+    let blocks = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n";
+    let text = format!("{blocks}0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n", records.concat());
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    assert_eq!(d.model.iter().count(), records.len());
+    for e in d.model.iter() {
+        let c = &e.common;
+        let read = (c.layer.as_str(), c.color, c.lineweight, c.linetype.as_str(), c.ltscale);
+        assert_eq!(read, ("Dzialki", Color::from_aci(3), Lineweight::from_dxf(50), "DASHED", 1.0), "{}", e.kind.type_name());
+    }
 }
 
 /// Several SORTENTSTABLEs for one space sort it once, in the last table's order.
@@ -3474,6 +3504,7 @@ fn gradient_sample() -> (Drawing, Vec<Option<Gradient>>) {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         };
         d.add(&Space::Model, Common::default(), EntityKind::Hatch(h)).unwrap();
     }
@@ -3841,6 +3872,84 @@ fn mirrored_hatch_mirrors_its_pattern_lines() {
     assert!(offset.near(Vec2::new(0.2, 0.3), 1e-9), "offset {offset:?}");
     let dashes: Vec<f64> = l.dashes.iter().map(|d| d * h.scale).collect();
     assert_eq!(dashes, vec![0.5, -0.25]);
+}
+
+/// A TEXT in a tilted Z-up plane keeps its insertion point, alignment point and rotation in that
+/// plane's OCS, so read as WCS ones it lands millions of units away in a drawing near UTM
+/// coordinates and runs the wrong way — the read-side counterpart of #1886, which #2584 fixed for
+/// HATCH and LWPOLYLINE and left TEXT for a follow-up.
+#[test]
+fn tilted_text_is_placed_as_seen_from_above() {
+    // Extrusion (0.6,0,0.8): the OCS axes are x = (0,1,0) and y = (-0.8,0,0.6), so group 10
+    // (2000,-800,600) is WCS (1000,2000,0), and a text with group 50 = 0 is drawn turned 90°.
+    let text = "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n2000\n20\n-800\n30\n600\n40\n2.5\n\
+                1\nSURVEY\n210\n0.6\n220\n0\n230\n0.8\n0\nENDSEC\n0\nEOF\n";
+    let d = read(text.as_bytes(), "t.dxf").unwrap();
+    let tx = first(&d, |k| if let EntityKind::Text(t) = k { Some(t.clone()) } else { None });
+    for (got, want) in [(tx.insert.x, 1000.0), (tx.insert.y, 2000.0), (tx.insert.z, 0.0)] {
+        assert!((got - want).abs() < 1e-9, "insert {:?}", tx.insert);
+    }
+    assert!((tx.rotation - std::f64::consts::FRAC_PI_2).abs() < 1e-12, "{}", tx.rotation);
+    // Its points are plan coordinates now, so the plane is spent rather than kept on the entity.
+    assert_eq!(d.model.iter().next().unwrap().common.extrusion, Vec3::Z);
+    // The text takes up its place in the drawing instead of an area millions of units across.
+    let b = d.extents(&Space::Model);
+    for (got, want) in [(b.min.x, 1000.0), (b.min.y, 2000.0)] {
+        assert!((got - want).abs() < 10.0, "extents {b:?}");
+    }
+    // Saved flat in the WCS (no extrusion), it reads back in the same place.
+    let b2 = roundtrip(&d).extents(&Space::Model);
+    assert!((b2.min - b.min).len() < 1e-6 && (b2.max - b.max).len() < 1e-6, "{b2:?} vs {b:?}");
+
+    // A plain text and one whose extrusion only carries noise are untouched.
+    for ext in ["", "210\n0.0001\n220\n0\n230\n1\n"] {
+        let plain = format!("0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n5\n20\n7\n40\n2.5\n1\nOK\n{ext}0\nENDSEC\n0\nEOF\n");
+        let p = first(&read(plain.as_bytes(), "p.dxf").unwrap(), |k| if let EntityKind::Text(t) = k { Some(t.clone()) } else { None });
+        assert_eq!((p.insert.x, p.insert.y, p.insert.z), (5.0, 7.0, 0.0), "{ext:?}");
+        assert_eq!(p.rotation, 0.0, "{ext:?}");
+    }
+}
+
+/// The two operations the plain fixture cannot reach: a nonzero turn (group 50) puts weight on the
+/// plane's y axis in `plan_frame`, and a justified text carries an alignment point (group 11) that
+/// has to be mapped with the insertion point. Numbers worked out by hand from the arbitrary axis
+/// algorithm: extrusion (0.6,0,0.8) gives x = (0,1,0) and y = (-0.8,0,0.6), so a turn of 45° runs
+/// along (−0.8,1)/√2 in plan, which is (−0.624695, 0.780869) normalized.
+#[test]
+fn tilted_text_turns_by_the_plane_axes_and_maps_its_alignment_point() {
+    let text = "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n2000\n20\n-800\n30\n600\n11\n2100\n21\n-800\n31\n600\n\
+                40\n2.5\n50\n45\n72\n2\n73\n0\n1\nRIGHT\n210\n0.6\n220\n0\n230\n0.8\n0\nENDSEC\n0\nEOF\n";
+    let d = read(text.as_bytes(), "r.dxf").unwrap();
+    let tx = first(&d, |k| if let EntityKind::Text(t) = k { Some(t.clone()) } else { None });
+    // Both anchors go through the same frame: (2000,-800,600) → (1000,2000,0) and
+    // (2100,-800,600) → (1000,2100,0).
+    for (got, want) in [(tx.insert.x, 1000.0), (tx.insert.y, 2000.0), (tx.insert.z, 0.0)] {
+        assert!((got - want).abs() < 1e-9, "insert {:?}", tx.insert);
+    }
+    let align = tx.align_pt.expect("a right-justified text keeps its alignment point");
+    for (got, want) in [(align.x, 1000.0), (align.y, 2100.0), (align.z, 0.0)] {
+        assert!((got - want).abs() < 1e-9, "align_pt {:?}", tx.align_pt);
+    }
+    // The direction is the plane's x axis turned by 45° in the plane, seen from above.
+    let (want_x, want_y) = (-0.624695, 0.780869);
+    assert!((tx.rotation.cos() - want_x).abs() < 1e-6, "cos {} (rotation {})", tx.rotation.cos(), tx.rotation);
+    assert!((tx.rotation.sin() - want_y).abs() < 1e-6, "sin {} (rotation {})", tx.rotation.sin(), tx.rotation);
+}
+
+/// A mirrored plane (z < 0) maps its anchors once, in `text_from`'s mirror path. The tilted branch
+/// must leave those points alone: mapping them again would move the text twice. The mirrored
+/// tilted plane's footprint is otherwise unchanged from main and is a separate change.
+#[test]
+fn mirrored_tilted_text_anchors_are_mapped_once() {
+    let raw = Vec3::new(2000.0, -800.0, 600.0);
+    let n = Vec3::new(0.6, 0.0, -0.8);
+    let text = "0\nSECTION\n2\nENTITIES\n0\nTEXT\n8\n0\n10\n2000\n20\n-800\n30\n600\n40\n2.5\n\
+                1\nMIRROR\n210\n0.6\n220\n0\n230\n-0.8\n0\nENDSEC\n0\nEOF\n";
+    let d = read(text.as_bytes(), "m.dxf").unwrap();
+    let tx = first(&d, |k| if let EntityKind::Text(t) = k { Some(t.clone()) } else { None });
+    let once = cadcraft_geom::Mat4::ocs(n).apply(raw);
+    let twice = cadcraft_geom::Mat4::ocs(n).apply(once);
+    assert!((tx.insert - once).len() < 1e-9, "insert {:?}: wanted {once:?} (mapped once), not {twice:?} (twice)", tx.insert);
 }
 
 /// Issue #1886: a HATCH in a tilted plane (a terrain face) is drawn as seen from above, not turned
@@ -5195,8 +5304,8 @@ fn proxies_take_the_layout_of_the_version_written() {
     // R2000: no 161/162 (ODA and BricsCAD refused the file), the data size is 93.
     assert_eq!(own(Version::R2000), "90 91 95 70 93 310 94");
     assert_eq!(own(Version::R2007), "90 91 95 70 96 93 310 94");
-    assert_eq!(own(Version::R2010), "90 91 95 70 162 161 310 94");
-    assert_eq!(own(Version::R2018), "90 91 71 97 70 162 161 310 94");
+    assert_eq!(own(Version::R2010), "90 91 95 70 162 160 161 310 94");
+    assert_eq!(own(Version::R2018), "90 91 71 97 70 162 160 161 310 94");
 }
 
 #[test]
@@ -5807,4 +5916,44 @@ fn a_definition_past_the_index_budget_matches_its_last_tag() {
     let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).expect("add");
     assert_eq!(read_attrib_layer(&d, h).as_deref(), Some("LAST"), "entget reads the matching definition");
     assert_eq!(written_attrib_layer(&d).as_deref(), Some("LAST"), "the written ATTRIB keeps the definition's layer");
+}
+
+/// When two records name the same handle, the entity of that handle keeps the first non-empty
+/// xdata among them, as one record after the other gave it: with the records read on several
+/// threads (thousands of them), a duplicate after an entity with xdata leaves it alone, and one
+/// after an entity without gives it its own.
+#[test]
+fn duplicate_handles_keep_the_first_non_empty_xdata() {
+    let count = 3000;
+    // Every seventh record repeats the handle of the one before it, with its own xdata. Of the
+    // records before a repeat, every other one has xdata of its own and every other one none.
+    let handle = |i: usize| if i.is_multiple_of(7) { i - 1 } else { i };
+    let xdata = |i: usize| match (i % 7, (i + 1) % 14) {
+        (0, _) => Some(format!("DUP{i}")),
+        (6, 7) => None,
+        _ => Some(format!("ORIG{i}")),
+    };
+    let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
+    for i in 1..=count {
+        text += &format!("0\nLINE\n5\n{:X}\n8\n0\n10\n{i}\n20\n0\n11\n{i}\n21\n1\n", handle(i) + 0x100);
+        if let Some(v) = xdata(i) {
+            text += &format!("1001\nAPP\n1000\n{v}\n");
+        }
+    }
+    text += "0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let kept = |h: usize| -> Option<String> {
+        let e = d.model.get(cadcraft_doc::Handle(h as u64 + 0x100))?;
+        e.common.xdata.iter().find(|t| t.code == 1000).map(|t| t.value.clone())
+    };
+    let (mut own, mut given) = (0, 0);
+    for i in (1..=count).filter(|i| i % 7 != 0) {
+        let expected = xdata(i).or_else(|| xdata(i + 1));
+        assert_eq!(kept(i), expected, "handle of record {i}");
+        if i % 7 == 6 {
+            if xdata(i).is_some() { own += 1 } else { given += 1 }
+        }
+    }
+    // Both cases come up, many times over.
+    assert!(own > 100 && given > 100, "{own} {given}");
 }
