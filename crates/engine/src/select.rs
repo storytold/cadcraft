@@ -304,14 +304,29 @@ const MAX_COPY_TEXT_OUTLINES: usize = 100_000;
 
 /// [`text_outlines`] of the block reference `e` (`ins`): the attributes ATTDISP shows, and in
 /// every copy of its block (MINSERT rows and columns, placed as the renderer places them) the
-/// block's own shown text and the values of its constant attribute definitions. The text of
-/// nested blocks is not included.
+/// block's own shown text and the values of its constant attribute definitions, at the size an
+/// annotative reference draws at the current annotation scale. The text of nested blocks is not
+/// included.
 fn insert_text_outlines(d: &Drawing, e: &Entity, ins: &cadcraft_doc::Insert, view: &ViewportBounds<'_>) -> Vec<Vec<Vec2>> {
     // The renderer's hit geometry already clips these glyphs. An unclipped synthetic box would
     // bring back text that the clip hides.
     if ins.clip.as_ref().is_some_and(cadcraft_doc::ClipBoundary::active) {
         return Vec::new();
     }
+    // An annotative reference as it draws at the current annotation scale (its block and its
+    // attributes scaled and moved there), and nothing at a scale that hides it.
+    let scaled;
+    let (e, ins) = match d.anno_draw(e) {
+        cadcraft_doc::AnnoDraw::Plain => (e, ins),
+        cadcraft_doc::AnnoDraw::Hidden => return Vec::new(),
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
+            scaled = d.anno_placed(e, factor, by);
+            match &scaled.kind {
+                EntityKind::Insert(placed) => (&scaled, placed),
+                _ => return Vec::new(),
+            }
+        }
+    };
     // The attributes ATTDISP shows, as the renderer draws them.
     let attmode = d.header.i64("ATTMODE", 1);
     let block = d.block(&ins.block);
