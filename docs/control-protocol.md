@@ -35,9 +35,10 @@ prove it is the app, before it sends anything else on the connection:
 session token, over the bytes `cadcraft control server proof v1` and a newline followed by the
 nonce, in lowercase hexadecimal. A client that computes the same value from the token file knows the
 server holds the token; use a fresh random nonce each time. A `hello` without a valid nonce gets an
-error and the connection is closed. The MCP bridge sends a `hello` on every new connection and
-sends nothing more to a server that can't prove it holds the token, or when it can't read a token
-for the port.
+error and the connection is closed. On the `--control` server the MCP bridge sends a `hello` on every
+new connection and sends nothing more to a server that can't prove it holds the token, or when it
+can't read a token for the port. The window's agent server (below) doesn't answer `hello`: it signs
+in with its own challenge handshake.
 
 Errors come back as `{"id": …, "ok": false, "error": "message"}`. An unknown method's error points
 to `control.methods`, which lists the methods the server answers.
@@ -48,8 +49,8 @@ after it runs. Blank lines are skipped.
 
 The server bounds what a client can hold: 16 connections at once (more get an error line and are
 closed), 256 MiB per request line (64 KiB until the connection has shown the token; longer closes
-the connection), 10 seconds from connecting to the first request with the token (then the
-connection is closed, whatever it has sent), 64 queued requests (more are
+the connection), on the `--control` server 10 seconds from connecting to the first request with the
+token (then the connection is closed, whatever it has sent), 64 queued requests (more are
 answered `{"ok": false, "error": "busy: …", "state": "not-run"}`), and 10 minutes idle or 30 seconds
 per blocked reply write before the socket is closed.
 
