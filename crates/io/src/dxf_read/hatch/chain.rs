@@ -5,7 +5,7 @@
 //! of them end to start. Read in file order, the vertex list of such a path jumps from edge to
 //! edge, and the even-odd fill then fills the polygon those jumps make instead of the outline.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ops::Range;
 
 use super::{PolyVertex, Vec2};
@@ -420,17 +420,16 @@ fn retain_collapsed_bridges(ctx: &CollapsedBridgeContext<'_>, collapsed_active: 
     }
 
     let mut core_pts: HashMap<usize, Vec<Vec2>> = HashMap::new();
+    let mut seen: HashSet<(usize, u64, u64)> = HashSet::new();
+    let bits = |v: f64| (v + 0.0).to_bits();
     for (i, &core) in in_core.iter().enumerate() {
         if !core {
             continue;
         }
         let (Some((u, v)), Some((s, e))) = (ctx.edge_verts[i], ctx.edge_ends[i]) else { continue };
         for (cluster, p) in [(u, s), (v, e)] {
-            if by_cluster.contains_key(&cluster) {
-                let pts = core_pts.entry(cluster).or_default();
-                if !pts.contains(&p) {
-                    pts.push(p);
-                }
+            if by_cluster.contains_key(&cluster) && seen.insert((cluster, bits(p.x), bits(p.y))) {
+                core_pts.entry(cluster).or_default().push(p);
             }
         }
     }
@@ -484,22 +483,43 @@ fn bridge_cluster(
         }
     }
 
-    let mut searched = vec![false; k];
-    while let Some(start_idx) = (0..k).find(|&i| {
+    let mut is_root = vec![false; k];
+    let mut components = 0usize;
+    for i in 0..k {
         let r = uf_find(&mut core_uf, i);
-        !searched[r] && (0..k).any(|t| uf_find(&mut core_uf, t) != r)
-    }) {
-        let start_root = uf_find(&mut core_uf, start_idx);
-        let merged = bfs_bridge_from(frame, core_pts, col_edges, edge_ends, &grid, &mut core_uf, start_root, checks, in_core)?;
-        if !merged {
-            searched[uf_find(&mut core_uf, start_idx)] = true;
+        if !is_root[r] {
+            is_root[r] = true;
+            components += 1;
+        }
+    }
+
+    let mut scratch = BfsScratch { visited: vec![false; 2 * col_edges.len()], parent: vec![None; 2 * col_edges.len()], touched: Vec::new() };
+    let mut searched = vec![false; k];
+    let mut i = 0;
+    while i < k && components > 1 {
+        let r = uf_find(&mut core_uf, i);
+        if searched[r] {
+            i += 1;
+            continue;
+        }
+        if bfs_bridge_from(frame, core_pts, col_edges, edge_ends, &grid, &mut core_uf, r, checks, &mut scratch, in_core)? {
+            components -= 1;
+        } else {
+            searched[uf_find(&mut core_uf, i)] = true;
+            i += 1;
         }
     }
     Some(())
 }
 
+struct BfsScratch {
+    visited: Vec<bool>,
+    parent: Vec<Option<usize>>,
+    touched: Vec<usize>,
+}
+
 /// Runs one BFS from all core points in `start_root` across `col_edges` at `frame.tol`; returns
-/// `Ok(Some(true))` when it merges `start_root` with another component and marks bridge edges.
+/// `Some(true)` when it merges `start_root` with another component and marks bridge edges.
 #[allow(clippy::too_many_arguments)]
 fn bfs_bridge_from(
     frame: &Frame,
@@ -510,17 +530,19 @@ fn bfs_bridge_from(
     core_uf: &mut [usize],
     start_root: usize,
     checks: &mut usize,
+    scratch: &mut BfsScratch,
     in_core: &mut [bool],
 ) -> Option<bool> {
-    let m = col_edges.len();
+    for h in scratch.touched.drain(..) {
+        scratch.visited[h] = false;
+        scratch.parent[h] = None;
+    }
     let mut queue: VecDeque<(Vec2, Option<usize>)> = VecDeque::new();
     for (i, &p) in core_pts.iter().enumerate() {
         if uf_find(core_uf, i) == start_root {
             queue.push_back((p, None));
         }
     }
-    let mut visited_half = vec![false; 2 * m];
-    let mut parent_half: Vec<Option<usize>> = vec![None; 2 * m];
 
     while let Some((pt, prev_half)) = queue.pop_front() {
         for (t, &target) in core_pts.iter().enumerate() {
@@ -535,7 +557,7 @@ fn bfs_bridge_from(
                 let mut cur = prev_half;
                 while let Some(h) = cur {
                     in_core[col_edges[h / 2]] = true;
-                    cur = parent_half[h];
+                    cur = scratch.parent[h];
                 }
                 uf_union(core_uf, start_root, t);
                 return Some(true);
@@ -547,7 +569,7 @@ fn bfs_bridge_from(
                 let Some(entries) = grid.get(&(cell.0 + dx, cell.1 + dy)) else { continue };
                 for &(j, is_end) in entries {
                     let half = j * 2 + usize::from(is_end);
-                    if visited_half[half] {
+                    if scratch.visited[half] {
                         continue;
                     }
                     if *checks == 0 {
@@ -557,8 +579,9 @@ fn bfs_bridge_from(
                     let Some((s_j, e_j)) = edge_ends[col_edges[j]] else { continue };
                     let (entry, exit) = if is_end { (e_j, s_j) } else { (s_j, e_j) };
                     if pt.near(entry, frame.tol) {
-                        visited_half[half] = true;
-                        parent_half[half] = prev_half;
+                        scratch.visited[half] = true;
+                        scratch.parent[half] = prev_half;
+                        scratch.touched.push(half);
                         queue.push_back((exit, Some(half)));
                     }
                 }
