@@ -96,6 +96,9 @@ pub struct SpatialIndex {
     anno: (u64, bool),
     /// Layers turned off or frozen: block contents on them take no room in their inserts.
     hidden_layers: Vec<String>,
+    /// TEXTSIZE and the text styles' fixed heights: a text stored without a height measures at
+    /// them ([`Drawing::text_height`]).
+    text_heights: Vec<u64>,
     /// (draw index of the chunk's first entity, chunk), in draw order.
     chunks: Vec<(u32, Arc<ChunkIx>)>,
     /// Chunk serial → draw offset.
@@ -104,6 +107,12 @@ pub struct SpatialIndex {
     /// Draw indices of xlines and rays.
     infinite: Vec<u32>,
     len: usize,
+}
+
+/// What the bounds of text stored without a height depend on: TEXTSIZE and each text style's
+/// fixed height.
+fn text_heights(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
+    std::iter::once(d.header.f64("TEXTSIZE", 2.5).to_bits()).chain(d.text_styles.iter().map(|s| s.height.to_bits()))
 }
 
 /// What annotative objects' bounds depend on besides the objects themselves.
@@ -144,7 +153,7 @@ impl SpatialIndex {
     }
 
     /// Build, reusing `prev` for chunks the two stores share (only when the bounds context —
-    /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers — is the same).
+    /// blocks, dimension styles, DIMSCALE, ATTMODE, hidden layers, text heights — is the same).
     fn build_from(d: &Drawing, store: &EntityStore, prev: Option<&SpatialIndex>) -> SpatialIndex {
         let prev = prev.filter(|p| p.same_context(d));
         let old: std::collections::HashMap<usize, Arc<ChunkIx>> =
@@ -185,6 +194,7 @@ impl SpatialIndex {
             attmode: d.header.i64("ATTMODE", 1),
             anno: anno_key(d),
             hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
+            text_heights: text_heights(d).collect(),
             chunks,
             offsets,
             tree,
@@ -201,6 +211,7 @@ impl SpatialIndex {
             && self.dim_styles == *d.dim_styles
             && self.anno == anno_key(d)
             && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
+            && self.text_heights.iter().copied().eq(text_heights(d))
     }
 
     fn matches(&self, d: &Drawing, store: &EntityStore) -> bool {
@@ -774,6 +785,42 @@ mod tests {
         let last = u32::try_from(MIN_INDEXED).unwrap();
         assert_eq!(reused.bounds(last), fresh.bounds(last));
         assert_eq!(select::select_window(&d, &Space::Model, small, false), vec![h]);
+    }
+
+    /// A text stored without a height measures at TEXTSIZE (or its style's fixed height), so a
+    /// change of either, which touches neither the space nor the block table, must not reuse the
+    /// index.
+    #[test]
+    fn index_follows_textsize_for_text_stored_without_a_height() {
+        let mut d = Drawing::new_imperial();
+        for i in 0..MIN_INDEXED {
+            let x = 1000.0 + i as f64;
+            d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: v3(x, 0.0), b: v3(x, 1.0) })).unwrap();
+        }
+        let text = cadcraft_doc::Text {
+            insert: v3(0.0, 0.0),
+            align_pt: None,
+            height: 0.0,
+            value: "ABC".into(),
+            rotation: 0.0,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Standard".into(),
+            halign: Default::default(),
+            valign: Default::default(),
+            backwards: false,
+            upside_down: false,
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::Text(text)).unwrap();
+        d.header.set_f64("TEXTSIZE", 1.0);
+        let small = SpatialIndex::build(&d, &d.model);
+        d.header.set_f64("TEXTSIZE", 10.0);
+        assert!(!small.matches(&d, &d.model));
+        let reused = SpatialIndex::build_from(&d, &d.model, Some(&small));
+        let fresh = SpatialIndex::build(&d, &d.model);
+        let last = u32::try_from(MIN_INDEXED).unwrap();
+        assert_eq!(reused.bounds(last), fresh.bounds(last));
+        assert!(fresh.bounds(last).height() > small.bounds(last).height() * 5.0, "the text grows with TEXTSIZE");
     }
 
     /// ATTMODE decides whether a reference shows its block's constant attribute values, and so

@@ -101,6 +101,15 @@ impl Interactive for Guarded {
             None
         })
     }
+    fn live_factor(&self, s: &Session, cursor: Vec2) -> Option<f64> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.live_factor(s, cursor))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in preview"));
+            None
+        })
+    }
     fn highlight(&self, s: &Session, h: cadcraft_doc::Handle, cursor: Vec2) -> Option<Vec<EntityKind>> {
         if self.broken.get().is_some() {
             return None;

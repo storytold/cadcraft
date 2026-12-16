@@ -41,7 +41,7 @@ impl Pen {
         *self == Pen::default()
     }
     /// End or join styles that change how a wide line is drawn.
-    fn shapes_lines(&self) -> bool {
+    pub(crate) fn shapes_lines(&self) -> bool {
         self.end != EndStyle::Object || self.join != JoinStyle::Object
     }
     /// A fill pattern that replaces a solid fill.
