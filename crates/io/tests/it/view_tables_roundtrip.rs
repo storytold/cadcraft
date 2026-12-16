@@ -1275,6 +1275,51 @@ fn renamed_dimension_picture_keeps_its_foreign_block_extras() {
     assert!(!block_segment("B").is_some_and(|s| s.contains("PAYLOAD")), "the layout block does not inherit them");
 }
 
+/// An array whose source block was renamed for a layout collision serializes
+/// the renamed source (and replaced-item blocks) in its array parameters, so
+/// ARRAYEDIT reset still finds the source after reopen.
+#[test]
+fn renamed_array_source_is_remapped_in_array_xdata() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("B".into());
+    d.layouts.push(second);
+    let mut user = cadcraft_doc::Block::new("B");
+    user.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x78C),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(user.name.clone(), std::sync::Arc::new(user));
+    let mut array_block = cadcraft_doc::Block::new("*U1");
+    array_block.array = Some(cadcraft_doc::ArrayParams {
+        source: "B".into(),
+        kind: cadcraft_doc::ArrayKind::Rect(cadcraft_doc::RectArray {
+            cols: 1,
+            rows: 1,
+            col_spacing: 5.0,
+            row_spacing: 5.0,
+            axis_angle: 0.0,
+            row_elevation: 0.0,
+        }),
+        levels: 1,
+        level_spacing: 0.0,
+        replaced: vec![cadcraft_doc::ReplacedItem { i: 0, j: 0, level: 0, block: "B".into() }],
+        editing: None,
+    });
+    array_block.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x78D),
+        EntityKind::Insert(cadcraft_doc::Insert { block: "B".into(), ..Default::default() }),
+    ));
+    d.blocks.insert(array_block.name.clone(), std::sync::Arc::new(array_block));
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(cadcraft_doc::Insert { block: "*U1".into(), ..Default::default() })).unwrap();
+    let text = write_dxf(&d);
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let array = r.block("*U1").expect("the array block").array.clone().expect("array parameters survive");
+    assert_eq!(array.source, "B1", "the stored source follows the rename");
+    assert_eq!(array.replaced.first().map(|i| i.block.as_str()), Some("B1"), "replaced items follow too");
+}
+
 /// A multileader whose content block was renamed for a layout collision keeps
 /// its block handle (group 341) pointing at the renamed record, so the
 /// content survives the round trip.

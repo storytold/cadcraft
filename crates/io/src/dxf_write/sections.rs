@@ -1540,7 +1540,19 @@ pub(super) fn tags_kept_for(
             }
             if let Some(a) = &b.array {
                 w.s(1001, dxf_ext::APP);
-                w.xdata(dxf_ext::array_xdata(a));
+                // The stored source/replaced names follow the write-time renames
+                // (user blocks and dimension pictures alike), independently of
+                // the visible items, so ARRAYEDIT reset finds its source.
+                let mut a2 = a.clone();
+                let remap = |name: &str| {
+                    let up = name.to_ascii_uppercase();
+                    cx.block_renames.get(&up).or_else(|| cx.dim_block_renames.get(&up)).cloned().unwrap_or_else(|| name.to_string())
+                };
+                a2.source = remap(&a.source);
+                for item in &mut a2.replaced {
+                    item.block = remap(&item.block);
+                }
+                w.xdata(dxf_ext::array_xdata(&a2));
             }
         }
     };
