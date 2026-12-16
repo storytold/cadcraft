@@ -5957,3 +5957,27 @@ fn duplicate_handles_keep_the_first_non_empty_xdata() {
     // Both cases come up, many times over.
     assert!(own > 100 && given > 100, "{own} {given}");
 }
+
+/// #4175: other applications' xdata on an ATTRIB is written back with the attribute: its
+/// application, strings, integers and reals, and a handle group, in the file's order.
+#[test]
+fn attribute_keeps_its_xdata_on_save() {
+    let xdata = "1001\nAPP\n1000\npin 3\n1070\n7\n1040\n2.5\n1005\n7FFF1\n";
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B0\n330\n40\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT\n70\n0\n{xdata}0\nSEQEND\n5\n2B1\n330\n40\n8\n0\n0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let saved = String::from_utf8(crate::write_with(&d, "x.dxf", &crate::SaveOptions::default()).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let at = pairs.iter().position(|p| *p == ("0", "ATTRIB")).expect("ATTRIB written");
+    let record: Vec<(&str, &str)> = pairs[at + 1..].iter().take_while(|(c, _)| *c != "0").copied().collect();
+    let app = record.iter().position(|p| *p == ("1001", "APP")).expect("the attribute's xdata");
+    let kept: Vec<&str> = record[app..].iter().map(|(c, _)| *c).collect();
+    let read: Vec<&str> = xdata.lines().step_by(2).collect();
+    assert_eq!(kept, read, "its groups: {:?}", &record[app..]);
+    assert!(record[app..].contains(&("1000", "pin 3")) && record[app..].contains(&("1070", "7")), "{record:?}");
+}
