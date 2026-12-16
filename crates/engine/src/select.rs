@@ -226,22 +226,25 @@ fn insert_polylines(list: &cadcraft_render::DisplayList) -> hit_geom_cache::Poly
 /// every cursor move, and a structural plan has a thousand running dimensions whose boxes cover
 /// most of it.
 ///
-/// An entry is reused only while the object itself (compared by value), the tolerance and the
-/// context it is drawn in are unchanged: the frozen layers, every block definition (by identity,
-/// as [`crate::spatial`] keys its index), the loaded images (by identity), the hidden objects, the
-/// header, the drawing tables the renderer reads and the fonts installed and substituted. A stale
-/// entry can therefore never be returned, whatever made the change (a command, a prompt, undo, a
-/// script, a font setting). The context is compared once per [`scope`] (one pick) rather than once
-/// per object; outside a scope it is compared on every call.
+/// An entry is reused only while the object itself (compared by value), how it draws where it
+/// is (an annotative object draws 1:1 in a layout and at the annotation scale in model space,
+/// [`Drawing::anno_draw`]), the tolerance and the context it is drawn in are unchanged: the frozen
+/// layers, every block definition (by identity, as [`crate::spatial`] keys its index), the loaded
+/// images (by identity), the hidden objects, the header, the drawing tables the renderer reads and
+/// the fonts installed and substituted. A stale entry can therefore never be returned, whatever
+/// made the change (a command, a prompt, undo, a script, a font setting). The context is compared
+/// once per [`scope`] (one pick or selection) rather than once per object; outside a scope it is
+/// compared on every call. It refers to the block definitions and images without keeping them
+/// alive, so a closed drawing's are freed.
 mod hit_geom_cache {
     use std::cell::Cell;
     use std::collections::{BTreeSet, HashMap};
     use std::marker::PhantomData;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::sync::{Arc, Mutex, PoisonError};
+    use std::sync::{Arc, Mutex, PoisonError, Weak};
 
     use cadcraft_doc::{
-        AnnoScale, Block, DimStyle, Drawing, Entity, Handle, Header, Layer, Linetype, MLeaderStyle, MLineStyle, NamedList, NamedMap, Rasters,
+        AnnoDraw, AnnoScale, Block, DimStyle, Drawing, Entity, Handle, Header, Layer, Linetype, MLeaderStyle, MLineStyle, NamedList, RastersRef,
         TableStyle, TextStyle,
     };
     use cadcraft_geom::{Bounds2, Vec2};
@@ -344,7 +347,9 @@ mod hit_geom_cache {
     /// What an object's geometry depends on besides the object.
     struct Context {
         frozen: Vec<String>,
-        blocks: NamedMap<Arc<Block>>,
+        /// Every block definition by name and identity: an allocation outlives its block while a
+        /// `Weak` to it lives, so no other block can take its address.
+        blocks: Vec<(String, Weak<Block>)>,
         header: Header,
         layers: NamedList<Layer>,
         linetypes: NamedList<Linetype>,
@@ -355,7 +360,7 @@ mod hit_geom_cache {
         mline_styles: Vec<MLineStyle>,
         scales: Vec<AnnoScale>,
         /// The loaded images: an image without pixels is drawn crossed out.
-        rasters: Rasters,
+        rasters: RastersRef,
         /// Objects hidden by HIDEOBJECTS draw nothing.
         hidden_objects: BTreeSet<Handle>,
         /// The fonts text is drawn with ([`cadcraft_fonts::ttf::revision`]): installed fonts and
@@ -367,7 +372,7 @@ mod hit_geom_cache {
         fn new(d: &Drawing, frozen: &[String]) -> Context {
             Context {
                 frozen: frozen.to_vec(),
-                blocks: d.blocks.clone(),
+                blocks: d.blocks.iter().map(|(name, b)| (name.clone(), Arc::downgrade(b))).collect(),
                 header: d.header.clone(),
                 layers: d.layers.clone(),
                 linetypes: d.linetypes.clone(),
@@ -377,16 +382,18 @@ mod hit_geom_cache {
                 table_styles: d.table_styles.clone(),
                 mline_styles: d.mline_styles.clone(),
                 scales: d.scales.clone(),
-                rasters: d.rasters.clone(),
+                rasters: d.rasters.downgrade(),
                 hidden_objects: d.hidden_objects.clone(),
                 fonts: cadcraft_fonts::ttf::revision(),
             }
         }
 
         fn matches(&self, d: &Drawing, frozen: &[String]) -> bool {
+            #[cfg(test)]
+            COMPARISONS.set(COMPARISONS.get() + 1);
             self.frozen == frozen
                 && self.blocks.len() == d.blocks.len()
-                && self.blocks.iter().zip(d.blocks.iter()).all(|((ka, a), (kb, b))| ka == kb && Arc::ptr_eq(a, b))
+                && self.blocks.iter().zip(d.blocks.iter()).all(|((ka, a), (kb, b))| ka == kb && Weak::as_ptr(a) == Arc::as_ptr(b))
                 && self.layers == d.layers
                 && self.header == d.header
                 && self.text_styles == d.text_styles
@@ -396,7 +403,7 @@ mod hit_geom_cache {
                 && self.table_styles == d.table_styles
                 && self.mline_styles == d.mline_styles
                 && self.scales == d.scales
-                && self.rasters.same_as(&d.rasters)
+                && self.rasters.is(&d.rasters)
                 && self.hidden_objects == d.hidden_objects
                 && self.fonts == cadcraft_fonts::ttf::revision()
         }
@@ -405,7 +412,7 @@ mod hit_geom_cache {
     struct Cache {
         context: Context,
         generation: u64,
-        entries: HashMap<(Handle, u64), (Entity, Arc<Hit>, usize)>,
+        entries: HashMap<(Handle, u64), (Entity, AnnoDraw, Arc<Hit>, usize)>,
         bytes: usize,
     }
 
@@ -416,6 +423,12 @@ mod hit_geom_cache {
         /// The drawing (address), frozen layers (address, length) of the open [`scope`], and the
         /// generation once a lookup in it has checked the context.
         static CURRENT: Cell<Option<(usize, usize, usize, Option<u64>)>> = const { Cell::new(None) };
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// How many times this thread compared a cache's context with a drawing.
+        pub(super) static COMPARISONS: Cell<usize> = const { Cell::new(0) };
     }
 
     fn lock() -> std::sync::MutexGuard<'static, Option<Cache>> {
@@ -443,11 +456,13 @@ mod hit_geom_cache {
     pub(super) struct Scope<'a> {
         previous: Option<(usize, usize, usize, Option<u64>)>,
         _drawing: PhantomData<&'a Drawing>,
+        /// It restores its thread's scope when dropped, so it stays on that thread.
+        _thread: PhantomData<*const ()>,
     }
 
     pub(super) fn scope<'a>(d: &'a Drawing, frozen: &'a [String]) -> Scope<'a> {
         let current = (std::ptr::from_ref(d) as usize, frozen.as_ptr() as usize, frozen.len(), None);
-        Scope { previous: CURRENT.replace(Some(current)), _drawing: PhantomData }
+        Scope { previous: CURRENT.replace(Some(current)), _drawing: PhantomData, _thread: PhantomData }
     }
 
     impl Drop for Scope<'_> {
@@ -469,9 +484,11 @@ mod hit_geom_cache {
             _ => generation_for(d, frozen),
         };
         let key = (e.handle, tol.to_bits());
+        let anno = d.anno_draw(e);
         if let Some(c) = lock().as_ref()
             && c.generation == generation
-            && let Some((cached, list, _)) = c.entries.get(&key)
+            && let Some((cached, cached_anno, list, _)) = c.entries.get(&key)
+            && *cached_anno == anno
             && cached == e
         {
             return list.clone();
@@ -489,7 +506,7 @@ mod hit_geom_cache {
                 c.entries.clear();
                 c.bytes = 0;
             }
-            if let Some((_, _, old)) = c.entries.insert(key, (e.clone(), list.clone(), size)) {
+            if let Some((_, _, _, old)) = c.entries.insert(key, (e.clone(), anno, list.clone(), size)) {
                 c.bytes -= old;
             }
             c.bytes += size;
@@ -1206,6 +1223,7 @@ pub(crate) fn select_window_with(
 ) -> Vec<Handle> {
     let Some(cands) = candidates(d, space, ix, &bx, crossing, false) else { return Vec::new() };
     let tol = window_tol(&bx);
+    let _cache = hit_geom_cache::scope(d, frozen);
     let mut view = ViewportBounds::new(frozen);
     cands.filter(|(e, known)| selectable(d, e, frozen) && in_window_in(d, e, *known, &mut view, &bx, crossing, tol)).map(|(e, _)| e.handle).collect()
 }
@@ -1303,6 +1321,7 @@ pub(crate) fn select_fence_with(
     let tol = (fb.width() + fb.height()).max(1e-9) / 2000.0;
     let probe = fb.expand(tol);
     let Some(cands) = candidates(d, space, ix, &probe, true, false) else { return Vec::new() };
+    let _cache = hit_geom_cache::scope(d, frozen);
     let mut view = ViewportBounds::new(frozen);
     let mut out = Vec::new();
     for (e, known) in cands {
@@ -1341,6 +1360,7 @@ pub fn select_polygon_in(d: &Drawing, space: &Space, frozen: &[String], poly: &[
     let Some(cands) = candidates(d, space, &ix, &pb, crossing, false) else { return Vec::new() };
     let edges: Vec<Line> =
         poly.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?))).chain(poly.last().map(|l| Line::new(*l, *first))).collect();
+    let _cache = hit_geom_cache::scope(d, frozen);
     let mut view = ViewportBounds::new(frozen);
     let mut out = Vec::new();
     for (e, known) in cands {
@@ -2207,6 +2227,95 @@ mod hit_geom_cache_tests {
         let line = EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) });
         blk.entities.push(Entity { handle: Handle(1_000_001), common, kind: line });
         Arc::new(blk)
+    }
+
+    fn reference_to(d: &mut Drawing, block: &str, space: &Space) -> Handle {
+        let insert = Insert {
+            block: block.into(),
+            insert: Vec3::ZERO,
+            scale: Vec3::new(1.0, 1.0, 1.0),
+            rotation: 0.0,
+            attribs: Vec::new(),
+            cols: 1,
+            rows: 1,
+            col_spacing: 0.0,
+            row_spacing: 0.0,
+            clip: None,
+        };
+        d.add(space, Common::default(), EntityKind::Insert(insert)).unwrap()
+    }
+
+    /// An annotative block reference draws at the annotation scale in model space and 1:1 in a
+    /// layout: moved from one to the other unchanged (as CHSPACE moves it with no viewport), it is
+    /// picked where it now draws, not where its model-space geometry was cached.
+    #[test]
+    fn annotative_reference_moved_to_a_layout_is_picked_where_it_draws() {
+        let mut d = Drawing::new_metric();
+        let mut blk = Block::new("TAG");
+        for (a, b) in [(Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)), (Vec3::new(10.0, 0.0, 0.0), Vec3::new(10.0, 10.0, 0.0))] {
+            let handle = Handle(1_000_100 + blk.entities.len() as u64);
+            blk.entities.push(Entity { handle, common: Common::default(), kind: EntityKind::Line(Line { a, b }) });
+        }
+        d.blocks.insert("TAG".into(), Arc::new(blk));
+        let scale = d.scales.iter().find(|s| (s.factor() - 50.0).abs() < 1e-9).expect("a 1:50 scale").clone();
+        d.header.set_str("CANNOSCALE", &scale.name);
+        let h = reference_to(&mut d, "TAG", &Space::Model);
+        assert!(d.model.modify(h, |e| cadcraft_doc::set_annotative(e, true, &scale)));
+        let name = d.layouts.first().expect("a layout").name.clone();
+        let layout = Space::Paper(name.clone());
+        // Drawn x50 in model space: its vertical leg at x = 500.
+        // Every pick the same size, so the layout's picks look up what the model's cached.
+        let aperture = 0.5;
+        for _ in 0..2 {
+            assert_eq!(pick(&d, &Space::Model, Vec2::new(500.0, 250.0), aperture), Some(h));
+        }
+        let e = d.model.remove(h).expect("in model space");
+        d.layouts.iter_mut().find(|l| l.name == name).expect("the layout").entities.push((*e).clone());
+        // 1:1 in the layout: its vertical leg at x = 10.
+        for _ in 0..2 {
+            assert_eq!(pick(&d, &layout, Vec2::new(10.0, 5.0), aperture), Some(h));
+            assert_eq!(pick(&d, &layout, Vec2::new(500.0, 250.0), aperture), None);
+        }
+    }
+
+    /// A window, crossing, fence or polygon selection over many block references compares the
+    /// cache's context with the drawing once, not once per reference.
+    #[test]
+    fn a_selection_compares_the_context_once() {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("ROOM".into(), block_with_line(0.0, "0"));
+        for _ in 0..50 {
+            reference_to(&mut d, "ROOM", &Space::Model);
+        }
+        let all = Bounds2::new(Vec2::new(-5.0, -5.0), Vec2::new(15.0, 5.0));
+        let poly = [Vec2::new(-5.0, -5.0), Vec2::new(15.0, -5.0), Vec2::new(15.0, 5.0), Vec2::new(-5.0, 5.0)];
+        let selections: [(&str, &dyn Fn(&Drawing) -> usize); 4] = [
+            ("crossing", &|d| select_window_in(d, &Space::Model, &[], all, true).len()),
+            ("window", &|d| select_window_in(d, &Space::Model, &[], all, false).len()),
+            ("fence", &|d| select_fence_in(d, &Space::Model, &[], &[Vec2::new(5.0, -5.0), Vec2::new(5.0, 5.0)]).len()),
+            ("crossing polygon", &|d| select_polygon_in(d, &Space::Model, &[], &poly, true).len()),
+        ];
+        for (name, select) in selections {
+            // Once to fill the cache with this drawing's context.
+            assert_eq!(select(&d), 50, "{name}");
+            hit_geom_cache::COMPARISONS.set(0);
+            assert_eq!(select(&d), 50, "{name}");
+            assert!(hit_geom_cache::COMPARISONS.get() <= 1, "{name}: {} comparisons", hit_geom_cache::COMPARISONS.get());
+        }
+    }
+
+    /// The cache refers to a drawing's block definitions without keeping them: once the drawing
+    /// is closed they are freed, though its geometry was cached.
+    #[test]
+    fn a_closed_drawing_is_freed() {
+        let mut d = Drawing::new_metric();
+        let blk = block_with_line(0.0, "0");
+        let weak = Arc::downgrade(&blk);
+        d.blocks.insert("ROOM".into(), blk);
+        let h = reference_to(&mut d, "ROOM", &Space::Model);
+        assert_eq!(pick(&d, &Space::Model, Vec2::new(5.0, 0.0), 0.25), Some(h));
+        drop(d);
+        assert!(weak.upgrade().is_none());
     }
 
     /// The cursor picks a block reference from cached geometry: whatever changes what the
