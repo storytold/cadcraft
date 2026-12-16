@@ -279,36 +279,58 @@ fn a_hot_picture_that_refuses_the_drag_stops_it_for_the_connected_line_too() {
 
 #[test]
 fn a_connected_picture_that_has_no_result_stays_and_the_line_moves() {
+    // Each form of the command runs on a fresh drawing, so each one has a connected picture to leave alone.
+    for single_grip in [false, true] {
+        let mut d = Drawing::new_imperial();
+        // An image from (18, 24) to (22, 32); a line ends on its lower left corner.
+        let pic = d
+            .add(
+                &Space::Model,
+                Common::default(),
+                EntityKind::Image(Image {
+                    insert: Vec3::new(18.0, 24.0, 0.0),
+                    u: Vec3::new(2.0, 0.0, 0.0),
+                    v: Vec3::new(0.0, 2.0, 0.0),
+                    size: Vec2::new(2.0, 4.0),
+                    path: "b.png".into(),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let line = line_ending_at(&mut d, Vec2::new(18.0, 24.0));
+        let mut s = Session::empty();
+        s.open_drawing(d, "p.dxf", None);
+        let both = [line.hex(), pic.hex()];
+        let picture_before = corners(&s.doc().unwrap().entity(pic).unwrap().kind);
+        // The corner dragged past the opposite one: the picture has no result, so it stays and the line end moves.
+        let params = if single_grip {
+            json!({ "handle": line.hex(), "index": 2, "to": [26, 40], "handles": both })
+        } else {
+            json!({ "grips": [[line.hex(), 2]], "delta": [8, 16], "handles": both })
+        };
+        s.execute("grip.stretch", &params).unwrap();
+        let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!("a line") };
+        assert_eq!(l.b.xy(), Vec2::new(26.0, 40.0), "the line end moved (single grip: {single_grip})");
+        assert_eq!(picture_before, corners(&s.doc().unwrap().entity(pic).unwrap().kind), "the picture stayed (single grip: {single_grip})");
+    }
+}
+
+#[test]
+fn a_corner_and_a_connected_centre_of_one_picture_leave_the_line_on_the_corner_the_picture_has() {
+    // The picture's lower left corner is dragged while a line end sits on that corner and another line end, also
+    // dragged, sits on its centre: the centre edit must not carry the corner away from the line.
     let mut d = Drawing::new_imperial();
-    // An image from (18, 24) to (22, 32); a line ends on its lower left corner.
-    let pic = d
-        .add(
-            &Space::Model,
-            Common::default(),
-            EntityKind::Image(Image {
-                insert: Vec3::new(18.0, 24.0, 0.0),
-                u: Vec3::new(2.0, 0.0, 0.0),
-                v: Vec3::new(0.0, 2.0, 0.0),
-                size: Vec2::new(2.0, 4.0),
-                path: "b.png".into(),
-                ..Default::default()
-            }),
-        )
-        .unwrap();
-    let line = line_ending_at(&mut d, Vec2::new(18.0, 24.0));
+    let pic = d.add(&Space::Model, Common::default(), image()).unwrap();
+    let on_corner = line_ending_at(&mut d, Vec2::new(10.0, 20.0));
+    let on_centre = line_ending_at(&mut d, Vec2::new(14.0, 22.0));
     let mut s = Session::empty();
     s.open_drawing(d, "p.dxf", None);
-    let both = [line.hex(), pic.hex()];
-    // The corner dragged past the opposite one: the picture has no result, so it stays and the line end moves.
-    let picture_before = corners(&s.doc().unwrap().entity(pic).unwrap().kind);
-    s.execute("grip.stretch", &json!({ "grips": [[line.hex(), 2]], "delta": [8, 16], "handles": both })).unwrap();
-    let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!("a line") };
-    assert_eq!(l.b.xy(), Vec2::new(26.0, 40.0), "the line end moved");
-    assert_eq!(picture_before, corners(&s.doc().unwrap().entity(pic).unwrap().kind), "the picture stayed");
-    // The single-grip form does the same.
-    s.execute("grip.stretch", &json!({ "handle": line.hex(), "index": 2, "to": [30, 44], "handles": both })).unwrap();
-    let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!("a line") };
-    assert_eq!(l.b.xy(), Vec2::new(30.0, 44.0));
+    let all = [pic.hex(), on_corner.hex(), on_centre.hex()];
+    s.execute("grip.stretch", &json!({ "grips": [[pic.hex(), 0], [on_centre.hex(), 2]], "delta": [2, 2], "handles": all })).unwrap();
+    let doc = s.doc().unwrap();
+    let corner = corners(&doc.entity(pic).unwrap().kind)[0];
+    let EntityKind::Line(l) = &doc.entity(on_corner).unwrap().kind else { panic!("a line") };
+    assert!((l.b.xy() - corner).len() < 1e-9, "the line still ends on the corner the picture has: {:?} / {corner:?}", l.b);
 }
 
 #[test]

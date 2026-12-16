@@ -368,6 +368,11 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         }
         let pos = out.iter().position(|(x, _)| *x == o);
         let Some(cur) = pos.map(|p| out[p].1.clone()).or_else(|| d.entity(o).map(|e| (**e).clone())) else { continue };
+        // A picture dragged by its own grips is not pulled again by a hot object at another of its grips: a second
+        // edit would carry the corner the connected objects were sent to away from them.
+        if cur.kind.is_picture() && hot.iter().any(|(h, _)| *h == o) {
+            continue;
+        }
         let Some(n) = stretch_shown(d, &cur, j, to, view) else { continue };
         // A connected picture that cannot land on its corner stays where it is.
         if !lands_on(d, &cur, &n, j, to, view) {
