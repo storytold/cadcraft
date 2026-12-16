@@ -2240,7 +2240,14 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
             record(&map, &ur, ub, x.as_deref(), Some(extra), false, &mut out);
         }
         out.extend(tags.get(r.start).cloned());
-        let x = source_block_key(&block, &renamed_out, &renamed_src).and_then(|k| extra_for(f, &xd, &attribs, r, b, &k));
+        // The rename resolution applies only to BLOCK records (whose extras are
+        // keyed by block name): entity records inside a renamed-away layout
+        // block keep their own handle-keyed extras.
+        let x = if r.kind == "BLOCK" {
+            source_block_key(&block, &renamed_out, &renamed_src).and_then(|k| extra_for(f, &xd, &attribs, r, b, &k))
+        } else {
+            extra_for(f, &xd, &attribs, r, b, &block)
+        };
         let joined = joined_into(&merged_into, b);
         if x.is_none() && Some(r.start) != root && joined.is_none() {
             out.extend(b.iter().map(|tag| {
@@ -2284,11 +2291,12 @@ fn kept_dictionaries(
         if r.kind == "BLOCK" {
             block = up(&val(body(r), 2).unwrap_or_default());
         }
-        let Some(kept) =
-            source_block_key(&block, renamed_out, renamed_src).and_then(|k| extra_for(f, xd, attribs, r, body(r), &k)).and_then(|x| x.xdict)
-        else {
-            continue;
+        let kept = if r.kind == "BLOCK" {
+            source_block_key(&block, renamed_out, renamed_src).and_then(|k| extra_for(f, xd, attribs, r, body(r), &k))
+        } else {
+            extra_for(f, xd, attribs, r, body(r), &block)
         };
+        let Some(kept) = kept.and_then(|x| x.xdict) else { continue };
         match head(body(r)).xdict {
             None => {
                 attached.insert(kept.hex());

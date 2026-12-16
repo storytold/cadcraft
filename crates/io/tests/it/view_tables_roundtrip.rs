@@ -1174,6 +1174,44 @@ fn renamed_dimension_picture_keeps_its_unknown_entities() {
     assert!(second.entities.is_empty(), "nothing routed into Second");
 }
 
+/// The rename guard on BLOCK extras must not suppress independent entity
+/// extras inside the layout block that kept the original name.
+#[test]
+fn layout_block_entities_keep_their_foreign_extras_when_a_user_block_renames() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("B".into());
+    d.layouts.push(second);
+    d.add(
+        &Space::Paper("Second".into()),
+        Common::default(),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    )
+    .unwrap();
+    let mut user = cadcraft_doc::Block::new("B");
+    user.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x789),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(user.name.clone(), std::sync::Arc::new(user));
+    {
+        let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+        foreign.records.insert(
+            ("BLOCK".into(), "B".into()),
+            cadcraft_doc::foreign::ForeignExtra { props: vec![RawTag { code: 300, value: "PAYLOAD".into() }], ..Default::default() },
+        );
+        let line_handle = d.layouts.iter().find(|l| l.name == "Second").unwrap().entities.handles()[0];
+        foreign.entities.insert(
+            line_handle,
+            cadcraft_doc::foreign::ForeignExtra { props: vec![RawTag { code: 300, value: "LAYOUTPAYLOAD".into() }], ..Default::default() },
+        );
+    }
+    let text = write_dxf(&d);
+    assert!(text.contains("PAYLOAD"), "the renamed block keeps its BLOCK extras");
+    assert!(text.contains("LAYOUTPAYLOAD"), "the layout entity keeps its own extras");
+}
+
 /// A multileader whose content block was renamed for a layout collision keeps
 /// its block handle (group 341) pointing at the renamed record, so the
 /// content survives the round trip.
