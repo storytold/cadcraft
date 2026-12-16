@@ -200,8 +200,9 @@ pub fn qselect_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                             if !st.property.is_empty() && (!st.value.trim().is_empty() || st.operator == "*") {
                                 o.insert("property".into(), json!(st.property));
                                 o.insert("operator".into(), json!(st.operator));
-                                let v = st.value.trim();
-                                o.insert("value".into(), v.parse::<f64>().map(|f| json!(f)).unwrap_or_else(|_| json!(v)));
+                                // As typed: the engine reads a number from it for numeric properties,
+                                // and a name made of digits (layer "0") stays that name.
+                                o.insert("value".into(), json!(st.value.trim()));
                             }
                         }
                         run = Some(p);
