@@ -68,6 +68,8 @@ fn page_setup_takes_a_typed_strip_and_refuses_no_size() {
     // Text left with an error does not come back when the manager opens again.
     type_in(&mut h, "Width (mm)", "0");
     assert!(h.query_by_label_contains("Type a size from 1 to").is_some());
+    h.get_by_label("Close window").click();
+    h.run_steps(3);
     h.state_mut().start("pagesetup");
     h.run_steps(5);
     assert!(h.query_by_label_contains("Type a size from 1 to").is_none());
@@ -81,6 +83,15 @@ fn page_setup_takes_a_typed_strip_and_refuses_no_size() {
     h.get_by_label("Portrait").click();
     h.run_steps(5);
     assert_eq!((page(&h).width_mm, page(&h).height_mm, page(&h).landscape), (594.0, 4000.0, true));
+    // So is one left by picking another layout in the list.
+    h.get_by_label("Width (mm)").focus();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("3000".into()));
+    h.run();
+    h.get_all_by_label("Layout2").find(|n| n.accesskit_node().role() != egui::accesskit::Role::Tab).expect("Layout2 in the list").click();
+    h.run_steps(5);
+    assert_eq!(page(&h).height_mm, 3000.0, "Layout1 kept the width typed before Layout2 was picked");
 }
 
 #[test]

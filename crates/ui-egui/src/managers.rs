@@ -36,10 +36,7 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
         "dimstyle" | "dimstyle.dimension" | "d" | "dst" | "ddim" => "dimstyle",
         "tablestyle" | "ts" => "tablestyle",
         "mleaderstyle" | "mls" => "mleaderstyle",
-        "pagesetup" => {
-            PAGESETUP_GEN.fetch_add(1, Ordering::Relaxed);
-            "pagesetup"
-        }
+        "pagesetup" => "pagesetup",
         "constraintsettings" | "csettings" => "csettings",
         "vports.named" => "namedvports",
         "plot" | "print" => {
@@ -570,6 +567,15 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
     let mut action = None;
     let mut menu = None;
     let choices = PageChoices::new(ctx, d);
+    // A manager opened afresh (not drawn the pass before) starts without the text its size fields
+    // held: their ids carry the pass it opened in.
+    let pass = ctx.cumulative_pass_nr();
+    let mut opened = temp::<u64>(ctx, "pagesetup_opened").unwrap_or_default();
+    if temp::<u64>(ctx, "pagesetup_pass").is_none_or(|p| p + 1 < pass) {
+        opened = pass;
+        set_temp(ctx, "pagesetup_opened", pass);
+    }
+    set_temp(ctx, "pagesetup_pass", pass);
     egui::Window::new("Page Setup Manager").open(open).default_size(vec2(560.0, 300.0)).resizable(true).show(ctx, |ui| {
         if layouts.is_empty() {
             ui.label("This drawing has no layouts.");
@@ -578,10 +584,13 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
         ui.columns(2, |cols| {
             let [left, right] = cols else { return };
             left.label(RichText::new("Layouts").strong());
+            // Another layout is shown from the next pass: this one's fields first keep what was
+            // typed in them when the click took their focus.
+            let mut picked = None;
             egui::ScrollArea::vertical().id_salt("pagesetup_list").max_height(200.0).auto_shrink([false, true]).show(left, |ui| {
                 for (_, name, _) in &layouts {
                     if ui.selectable_label(*name == sel, name).clicked() {
-                        sel = name.clone();
+                        picked = Some(name.clone());
                     }
                 }
             });
@@ -591,9 +600,7 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
             let unit_mm = cadcraft_render::paper::page_unit_mm(d, page);
             let rows = PageRows { areas: &["layout"], scale: true, center: true, paper_mm: Some(unit_mm == 1.0), unit_mm };
             egui::Grid::new("pagesetup_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(right, |ui| {
-                if let Some((k, v)) =
-                    page_rows(ui, egui::Id::unique(("pagesetup", name, PAGESETUP_GEN.load(Ordering::Relaxed))), page, &rows, &choices, None)
-                {
+                if let Some((k, v)) = page_rows(ui, egui::Id::unique(("pagesetup", name, opened)), page, &rows, &choices, None) {
                     if k == NEW_TABLE || k == EDIT_TABLE {
                         menu = Some(((k, v), name.clone()));
                     } else {
@@ -613,6 +620,9 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
             });
             let (w, h) = if page.landscape { (page.height_mm, page.width_mm) } else { (page.width_mm, page.height_mm) };
             right.label(RichText::new(format!("{w:.1} × {h:.1} mm")).color(t.text_dim));
+            if let Some(p) = picked {
+                sel = p;
+            }
         });
     });
     set_temp(ctx, "pagesetup_sel", sel);
@@ -1093,8 +1103,6 @@ fn turn(page: &mut cadcraft_doc::PageSetup, landscape: bool) {
 
 /// Bumped each time PLOT opens its dialog, so it starts again from the page setup.
 static PLOT_GEN: AtomicU32 = AtomicU32::new(0);
-/// Bumped each time PAGESETUP opens its manager, so its size fields start without old text.
-static PAGESETUP_GEN: AtomicU32 = AtomicU32::new(0);
 
 /// Set while PLOTWINDOW picks the Plot dialog's window ("Window <").
 const PICKING_WINDOW: &str = "plot_picking_window";
@@ -1297,7 +1305,6 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     // A new dialog starts without the text a size field held in the last one.
     let salt = egui::Id::unique(("plot", st.target.as_str(), st.generation));
     let unit_mm = if model { 1.0 } else { cadcraft_render::paper::page_unit_mm(d, &st.page) };
-    let sized = !size_invalid(ctx, salt, unit_mm);
     let offset_supported =
         choices.devices.iter().find(|dev| dev.name.eq_ignore_ascii_case(&st.page.device)).is_none_or(|dev| dev.output.as_str() != "svg");
     // A system printer prints the plot; other devices write a file.
@@ -1377,6 +1384,8 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             sheet_sketch(ui, &st.page, &t);
         });
         ui.separator();
+        // After the size rows, so text they dropped this pass no longer holds the buttons.
+        let sized = !size_invalid(ctx, salt, unit_mm);
         ui.horizontal(|ui| {
             let hover = if model { "Remember this plot style table for Model" } else { "Save these settings in the layout's page setup" };
             if ui.add_enabled(sized, egui::Button::new("Apply to Layout")).on_hover_text(hover).clicked() {
@@ -1747,6 +1756,7 @@ mod plot_dialog_tests {
         // Apply to Layout keeps it in the layout's page setup.
         let apply = apply_params(&st);
         assert!(apply.get("paper").is_none(), "{apply}");
+        assert_eq!(apply["device"], json!("CADCraft PDF"));
         s.execute("pagesetup", &apply).unwrap();
         let kept = plot_page(s.doc().unwrap(), "Layout1");
         assert_eq!((kept.width_mm, kept.height_mm, kept.landscape, kept.margins_mm), (594.0, 5000.0, true, page.margins_mm));
