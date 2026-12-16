@@ -1051,11 +1051,15 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
 /// Keyboard shortcuts and function keys: the user's ([`crate::keys`]) and CADCraft's own.
 pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     use egui::{Key, KeyboardShortcut, Modifiers};
-    // A recording ends with the dialog it was started in; while it lasts the keys are its own.
+    // A recording ends with the dialog it was started in; while it lasts the keys are its own, and so
+    // is the key that ended it until it is released or the user moves on, even once the dialog has closed.
+    // A Copy, Cut or Paste a floating panel's window ran ends that wait, as the same chord here does;
+    // a recording in progress (no key pressed yet) drops it.
+    let float_edits = std::mem::take(&mut app.fired_edits);
+    crate::keys::settle_recording(ctx, !float_edits.is_empty());
     if app.ui.dialog.as_deref() != Some(crate::keys::DIALOG) {
         crate::keys::stop_recording(ctx);
     }
-    let float_edits = std::mem::take(&mut app.fired_edits);
     if crate::keys::recording(ctx) {
         return;
     }
