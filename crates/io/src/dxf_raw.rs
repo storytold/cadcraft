@@ -1857,7 +1857,8 @@ struct Map<'a> {
     taken: HashSet<String>,
     /// The first handle a new object can get, in this drawing or the file reopened: the drawing's
     /// own seed, which the file carries and reopening starts from (#495), not the written header's,
-    /// which is above the records numbered here.
+    /// which is above the records numbered here. Never in the band reserved from
+    /// [`cadcraft_doc::HANDLE_LIMIT`] up, whose seeds reading does not restore.
     seed: u64,
 }
 
@@ -2232,7 +2233,16 @@ pub(crate) fn finish(
     }
     let merged_into: HashMap<String, &ForeignObject> = merged.iter().filter_map(|(kept, own)| Some((own.clone(), *objs.get(kept)?))).collect();
     let taken = written.iter().chain(alive.values()).cloned().collect();
-    let map = Map { f, alive, raw: objs.keys().cloned().collect(), roles, entities, scales: &rec.scales, taken, seed: seed(tags).min(d.handseed) };
+    let map = Map {
+        f,
+        alive,
+        raw: objs.keys().cloned().collect(),
+        roles,
+        entities,
+        scales: &rec.scales,
+        taken,
+        seed: seed(tags).min(d.handseed).min(cadcraft_doc::HANDLE_LIMIT),
+    };
     let mut out: Vec<Tag> = Vec::with_capacity(tags.len() + f.objects.iter().map(|o| o.tags.len() + 1).sum::<usize>());
     let mut block = String::new();
     for r in &recs {
