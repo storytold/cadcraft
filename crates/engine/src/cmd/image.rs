@@ -140,7 +140,7 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
         return;
     }
     let mut rasters = st.doc.rasters.clone();
-    let notes = load_missing(&paths, st.path.as_deref(), &mut rasters);
+    let notes = load_missing(&paths, st.path.as_deref(), &mut rasters, 0);
     if !rasters.is_empty() {
         // Loading pixels is not a change to the drawing. A drawing counts as unchanged while
         // it is the very one that was saved, so the saved one follows.
@@ -157,7 +157,8 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
 
 /// Read and decode into `rasters` the files of `paths` that are not in it yet, for a drawing at
 /// `host`. Returns one message per file that could not be loaded.
-fn load_missing(paths: &[String], host: Option<&str>, rasters: &mut cadcraft_doc::Rasters) -> Vec<String> {
+/// `kept` is the pixel bytes already held for the drawing, counted against the limit.
+fn load_missing(paths: &[String], host: Option<&str>, rasters: &mut cadcraft_doc::Rasters, kept: u64) -> Vec<String> {
     let mut notes = Vec::new();
     let mut missing: Vec<&str> = paths.iter().map(String::as_str).filter(|p| rasters.get(p).is_none()).collect();
     if missing.len() > MAX_IMAGE_FILES {
@@ -166,7 +167,7 @@ fn load_missing(paths: &[String], host: Option<&str>, rasters: &mut cadcraft_doc
     }
     let decoded = decode_files(&missing, host);
     // Kept in the order the drawing uses them, up to the memory limit.
-    let mut kept_bytes = 0u64;
+    let mut kept_bytes = kept;
     for (path, result) in missing.iter().zip(decoded) {
         match result {
             Ok(r) => {
@@ -479,6 +480,9 @@ fn repath(s: &mut Session, p: &Value) -> Result<Value> {
     if names.is_empty() {
         return Err(bad(CMD, format!("no image named `{pattern}`")));
     }
+    if s.doc()?.refedit.is_some() {
+        return Err(bad(CMD, "not while a block reference is being edited (REFEDIT): close it first"));
+    }
     let host = s.state()?.path.clone();
     let d = s.doc_mut()?;
     let take = |e: &cadcraft_doc::Entity| matches!(&e.kind, EntityKind::Image(i) if hit(i)).then_some(());
@@ -502,8 +506,10 @@ fn repath(s: &mut Session, p: &Value) -> Result<Value> {
     for k in old.iter().filter(|k| !used.contains(k)) {
         rasters.remove(k);
     }
-    rasters.remove(&path);
-    let notes = load_missing(std::slice::from_ref(&path), host.as_deref(), &mut rasters);
+    // Pixels already loaded for `path` (other images may show it) are kept; otherwise the file
+    // is read, counting what the drawing already holds against the memory limit.
+    let kept = used.iter().filter(|u| **u != path).filter_map(|u| rasters.get(u)).map(|r| bytes_of(r)).fold(0u64, u64::saturating_add);
+    let notes = load_missing(std::slice::from_ref(&path), host.as_deref(), &mut rasters, kept);
     d.rasters = rasters;
     let mut out = describe(d, &path, host.as_deref());
     for n in notes {

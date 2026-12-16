@@ -451,8 +451,12 @@ fn the_path_option_points_images_at_another_file() {
     s.execute("undo", &json!({})).unwrap();
 
     // Patterns past what the matcher reads are refused, not cut short.
-    let long = format!("{}Z", "a".repeat(1024));
+    let short = "a".repeat(1024);
+    s.execute("imageattach", &json!({ "path": "a.png", "data": base64_encode(&png()), "name": short })).unwrap();
+    let long = format!("{short}Z");
     assert!(s.execute("image", &json!({ "option": "path", "names": long, "path": "x.png" })).is_err());
+    assert!(images(&s).iter().any(|i| i.name == short && i.path == "a.png"));
+    s.execute("undo", &json!({})).unwrap();
 
     // Undone with the drawing; unknown names and a missing path are refused.
     assert!(s.execute("image", &json!({ "option": "path", "names": "nope", "path": "x.png" })).is_err());
