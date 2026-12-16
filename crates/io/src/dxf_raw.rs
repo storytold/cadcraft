@@ -1855,7 +1855,9 @@ struct Map<'a> {
     scales: &'a HashMap<String, ForeignKey>,
     /// Handles records of the written file hold, kept objects' new handles included.
     taken: HashSet<String>,
-    /// The written header's next free handle: new objects get handles from here up.
+    /// The first handle a new object can get, in this drawing or the file reopened: the drawing's
+    /// own seed, which the file carries and reopening starts from (#495), not the written header's,
+    /// which is above the records numbered here.
     seed: u64,
 }
 
@@ -1883,7 +1885,7 @@ impl Map<'_> {
     /// A kept group with its handle remapped (a dangling one becomes null). An xdata handle (1005)
     /// to no object of the file is data to its application, as AutoCAD keeps it: it stays as read
     /// unless it was a kept object's (renumbered here), a written record holds it now, or it is not
-    /// below the seed, where a new object could take it.
+    /// below the seed, where a new object could take it, now or once the file is reopened.
     fn group(&self, r: &RawTag) -> Tag {
         if !is_pointer(r.code) {
             return tag(r);
@@ -2230,7 +2232,7 @@ pub(crate) fn finish(
     }
     let merged_into: HashMap<String, &ForeignObject> = merged.iter().filter_map(|(kept, own)| Some((own.clone(), *objs.get(kept)?))).collect();
     let taken = written.iter().chain(alive.values()).cloned().collect();
-    let map = Map { f, alive, raw: objs.keys().cloned().collect(), roles, entities, scales: &rec.scales, taken, seed: seed(tags) };
+    let map = Map { f, alive, raw: objs.keys().cloned().collect(), roles, entities, scales: &rec.scales, taken, seed: seed(tags).min(d.handseed) };
     let mut out: Vec<Tag> = Vec::with_capacity(tags.len() + f.objects.iter().map(|o| o.tags.len() + 1).sum::<usize>());
     let mut block = String::new();
     for r in &recs {

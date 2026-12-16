@@ -809,6 +809,58 @@ fn an_xdata_handle_to_no_object_is_saved_as_read() {
     }
 }
 
+/// An xdata handle saved as read is one the reopened drawing never gives out: reopening a file
+/// CADCraft wrote starts numbering at its own seed, below the records it numbered above it, so a
+/// handle kept between the two would go to the next new object (#4177).
+#[test]
+fn an_xdata_handle_saved_as_read_is_not_given_to_a_new_object_after_reopening() {
+    use cadcraft_doc::{Common, Space};
+    use cadcraft_geom::Vec3;
+    // Every handle from the source's seed up past the records the save numbers above it.
+    let held: Vec<u64> = (0x100..0x600).collect();
+    let xd: String = held.iter().map(|h| format!("1005 {h:X}\n")).collect();
+    let src = dxf(&format!(
+        "
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1018
+        9 $HANDSEED
+        5 100
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        {xd}
+        0 ENDSEC
+        0 EOF
+    "
+    ));
+    let d = read_dxf(src.as_bytes()).expect("read");
+    let saved = write_dxf(&d);
+    let o = Out::new(&saved);
+    let kept: std::collections::HashSet<u64> =
+        xdata(o.handle("2A").expect("line").1, "APP").into_iter().filter_map(|(_, v)| u64::from_str_radix(&v, 16).ok()).filter(|&h| h != 0).collect();
+    let top = held.iter().copied().max().unwrap_or(0);
+    let mut d = read_dxf(saved.as_bytes()).expect("reopen");
+    let line = || EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) });
+    while d.next_handle().0 <= top {
+        let h = d.add(&Space::Model, Common::default(), line()).expect("add");
+        assert!(!kept.contains(&h.0), "{:X} is saved as an xdata handle and given to a new line", h.0);
+    }
+}
+
 #[test]
 fn extension_dictionaries_on_entities_and_table_records_are_kept() {
     let (_, a, b) = saves(&fixture());
