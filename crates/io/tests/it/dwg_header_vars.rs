@@ -84,9 +84,7 @@ fn plot_style_mode_round_trips() {
 fn bridge_summary_variable_is_written_back() {
     cadcraft_io::dwg_worker::allow_in_process();
     let payload = "Base%20Sheet|||||||template=A-Base-Sheet.dwt%20-%20v1.5";
-    let dxf = format!(
-        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$CADCRAFT_SUMMARY\n1\n{payload}\n0\nENDSEC\n0\nEOF\n"
-    );
+    let dxf = format!("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$CADCRAFT_SUMMARY\n1\n{payload}\n0\nENDSEC\n0\nEOF\n");
     let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
     assert!(cadcraft_io::write_dxf(&d).contains("$CADCRAFT_SUMMARY"), "DXF keeps it");
     let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
@@ -306,7 +304,8 @@ fn an_empty_entity_xdictionary_is_kept() {
 0\nCLASS\n1\nCLS0\n2\nCls0\n3\nTest\n90\n0\n91\n0\n280\n0\n281\n1\n\
 0\nCLASS\n1\nCLS1\n2\nCls1\n3\nTest\n90\n0\n91\n0\n280\n0\n281\n1\n\
 0\nENDSEC\n";
-    let dxf = format!("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\nFFFF\n0\nENDSEC\n{classes}\
+    let dxf = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\nFFFF\n0\nENDSEC\n{classes}\
 0\nSECTION\n2\nTABLES\n\
 0\nTABLE\n2\nBLOCK_RECORD\n5\nA0\n330\n0\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n70\n1\n\
 0\nBLOCK_RECORD\n5\nA1\n330\nA0\n100\nAcDbSymbolTableRecord\n100\nAcDbBlockTableRecord\n2\nTESTBLK\n70\n0\n280\n1\n\
@@ -319,11 +318,15 @@ fn an_empty_entity_xdictionary_is_kept() {
 0\nSECTION\n2\nOBJECTS\n\
 0\nDICTIONARY\n5\nC\n330\n0\n100\nAcDbDictionary\n281\n1\n\
 0\nDICTIONARY\n5\n2B\n330\n2A\n100\nAcDbDictionary\n280\n1\n281\n1\n\
-0\nENDSEC\n0\nEOF\n");
+0\nENDSEC\n0\nEOF\n"
+    );
     let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
     let text = cadcraft_io::write_dxf(&d);
     let pairs: Vec<(&str, &str)> = text.lines().collect::<Vec<_>>().chunks(2).filter_map(|c| c.get(1).map(|v| (c[0].trim(), *v))).collect();
-    let kept = pairs.iter().enumerate().any(|(i, p)| *p == ("100", "AcDbProxyEntity") && pairs[i.saturating_sub(8)..i].iter().any(|q| *q == ("102", "{ACAD_XDICTIONARY")));
+    let kept = pairs
+        .iter()
+        .enumerate()
+        .any(|(i, p)| *p == ("100", "AcDbProxyEntity") && pairs[i.saturating_sub(8)..i].iter().any(|q| *q == ("102", "{ACAD_XDICTIONARY")));
     assert!(kept, "the empty xdictionary link survives a DXF save");
 }
 
@@ -358,7 +361,10 @@ fn numbered_paper_space_block_record_keeps_its_xdictionary() {
 0\nENDSEC\n0\nEOF\n";
     let has_xdict_on = |text: &str| -> bool {
         let pairs: Vec<(&str, &str)> = text.lines().collect::<Vec<_>>().chunks(2).filter_map(|c| c.get(1).map(|v| (c[0].trim(), *v))).collect();
-        pairs.iter().enumerate().any(|(i, p)| *p == ("2", "*PAPER_SPACE7") && pairs[i.saturating_sub(6)..i].iter().any(|q| *q == ("102", "{ACAD_XDICTIONARY")))
+        pairs
+            .iter()
+            .enumerate()
+            .any(|(i, p)| *p == ("2", "*PAPER_SPACE7") && pairs[i.saturating_sub(6)..i].iter().any(|q| *q == ("102", "{ACAD_XDICTIONARY")))
     };
     let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
     assert!(has_xdict_on(&cadcraft_io::write_dxf(&d)), "DXF: *PAPER_SPACE7 keeps its name and xdictionary");
@@ -404,12 +410,8 @@ fn snapang_uses_code_50_and_cannoscale_is_not_a_header_variable() {
 fn a_class_without_instances_is_kept_and_reaches_the_dwg() {
     cadcraft_io::dwg_worker::allow_in_process();
     let base = cadcraft_io::write_dxf(&Drawing::new_metric());
-    let pairs: Vec<(String, String)> = base
-        .lines()
-        .collect::<Vec<_>>()
-        .chunks(2)
-        .filter_map(|c| c.get(1).map(|v| (c[0].trim().to_string(), v.to_string())))
-        .collect();
+    let pairs: Vec<(String, String)> =
+        base.lines().collect::<Vec<_>>().chunks(2).filter_map(|c| c.get(1).map(|v| (c[0].trim().to_string(), v.to_string()))).collect();
     let p = |c: &str, v: &str| (c.to_string(), v.to_string());
     let classes_at = pairs.iter().position(|q| q.0 == "2" && q.1 == "CLASSES").unwrap() + 1;
     let mut pairs = pairs;
@@ -432,12 +434,8 @@ fn a_class_without_instances_is_kept_and_reaches_the_dwg() {
     assert!(written.contains("AEC_WIDGET"), "the class record survives a DXF save");
     let dwg = cadcraft_io::write(&d, "x.dwg").unwrap();
     let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
-    let names: Vec<String> = back
-        .foreign
-        .classes
-        .iter()
-        .filter_map(|c| c.iter().find(|t| t.code == 1).map(|t| t.value.trim().to_ascii_uppercase()))
-        .collect();
+    let names: Vec<String> =
+        back.foreign.classes.iter().filter_map(|c| c.iter().find(|t| t.code == 1).map(|t| t.value.trim().to_ascii_uppercase())).collect();
     assert!(names.iter().any(|n| n == "AEC_WIDGET"), "the class record reaches the DWG: {names:?}");
 }
 

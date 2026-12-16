@@ -661,11 +661,7 @@ pub(super) fn canonicalize_read_names(d: &mut Drawing) {
     }
     // The seeded Standard text style, spelled as the drawing holds it: a rendition's
     // STANDARD record (skipped for the seed) otherwise flips style references to it.
-    let standard = d
-        .text_styles
-        .iter()
-        .find(|s| s.name.eq_ignore_ascii_case("standard"))
-        .map_or_else(|| "Standard".to_string(), |s| s.name.clone());
+    let standard = d.text_styles.iter().find(|s| s.name.eq_ignore_ascii_case("standard")).map_or_else(|| "Standard".to_string(), |s| s.name.clone());
     let canon_style = |s: &str| if s.eq_ignore_ascii_case("standard") { standard.clone() } else { s.to_string() };
     for s in &mut d.dim_styles {
         s.text_style = canon_style(&s.text_style);
@@ -673,8 +669,7 @@ pub(super) fn canonicalize_read_names(d: &mut Drawing) {
     for s in &mut d.mleader_styles {
         s.text_style = canon_style(&s.text_style);
     }
-    let styles: HashMap<String, cadcraft_doc::TextStyle> =
-        d.text_styles.iter().map(|s| (s.name.to_ascii_lowercase(), s.clone())).collect();
+    let styles: HashMap<String, cadcraft_doc::TextStyle> = d.text_styles.iter().map(|s| (s.name.to_ascii_lowercase(), s.clone())).collect();
     let spend = |styles: &HashMap<String, cadcraft_doc::TextStyle>, t: &mut cadcraft_doc::Text| {
         if t.align_pt == Some(t.insert) {
             let ts = styles.get(&t.style.to_ascii_lowercase()).cloned().unwrap_or_default();
