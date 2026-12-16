@@ -427,7 +427,7 @@ fn scale_text(scale: f64) -> String {
     let n = |x: f64| {
         // To 15 significant digits first: one ratio set on viewports of different heights
         // divides back to numbers a rounding apart, which then seldom read as two ratios.
-        let x = format!("{x:.14e}").parse().unwrap_or(x);
+        let x = format!("{x:.14e}").parse().ok().filter(|r: &f64| r.is_finite()).unwrap_or(x);
         let t = format!("{x:.6}");
         t.trim_end_matches('0').trim_end_matches('.').to_string()
     };
