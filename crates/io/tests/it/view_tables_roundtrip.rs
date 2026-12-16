@@ -1320,6 +1320,61 @@ fn renamed_array_source_is_remapped_in_array_xdata() {
     assert_eq!(array.replaced.first().map(|i| i.block.as_str()), Some("B1"), "replaced items follow too");
 }
 
+/// A retained pointer to a renamed user block's record keeps pointing at that
+/// block (under its new name), not at the layout's record that took the
+/// original name: the pointer rides in a kept entity extra on an entity
+/// inside the renamed block.
+#[test]
+fn retained_references_follow_a_renamed_block_record() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("B".into());
+    d.layouts.push(second);
+    let mut user = cadcraft_doc::Block::new("B");
+    user.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x791),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(user.name.clone(), std::sync::Arc::new(user));
+    {
+        let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+        // The source file's BLOCK_RECORD handle for the user block, and a kept
+        // extra on the block's line that points at it (330, as read).
+        foreign.targets.insert(cadcraft_doc::Handle(0x12), ("BLOCK_RECORD".into(), "B".into()));
+        foreign.entities.insert(
+            cadcraft_doc::Handle(0x791),
+            cadcraft_doc::foreign::ForeignExtra { props: vec![RawTag { code: 330, value: "12".into() }], ..Default::default() },
+        );
+    }
+    let text = write_dxf(&d);
+    let lines: Vec<&str> = text.lines().collect();
+    let record_handle = |name: &str| {
+        let at = (0..lines.len())
+            .find(|&i| {
+                lines[i].trim() == "BLOCK_RECORD"
+                    && lines.get(i + 1..i + 12).is_some_and(|w| w.windows(2).any(|p| p[0].trim() == "2" && p[1].trim() == name))
+            })
+            .unwrap_or_else(|| panic!("no BLOCK_RECORD {name}"));
+        (at + 1..at + 12).find(|&j| lines[j].trim() == "5").map(|j| lines[j + 1].trim().to_string()).expect("record handle")
+    };
+    // The kept extra's remapped pointer: the 330 group written into the LINE's
+    // AcDbEntity groups inside the renamed B1 block.
+    let block_at = (0..lines.len())
+        .find(|&i| {
+            lines[i].trim() == "BLOCK" && lines.get(i + 1..i + 14).is_some_and(|w| w.windows(2).any(|p| p[0].trim() == "2" && p[1].trim() == "B1"))
+        })
+        .expect("the renamed B1 BLOCK");
+    let line_at = block_at + lines[block_at..].iter().position(|l| l.trim() == "LINE").expect("the block's LINE");
+    let entity_at = line_at + lines[line_at..].iter().position(|l| l.trim() == "AcDbEntity").expect("the line's AcDbEntity group");
+    let pointer = (entity_at..entity_at + 8)
+        .find(|&j| lines[j].trim() == "330")
+        .map(|j| lines[j + 1].trim().to_string())
+        .expect("the kept extra's pointer group");
+    assert_eq!(pointer, record_handle("B1"), "the retained pointer resolves to the renamed block's record");
+    assert_ne!(pointer, record_handle("B"), "and not to the layout's record");
+}
+
 /// A multileader whose content block was renamed for a layout collision keeps
 /// its block handle (group 341) pointing at the renamed record, so the
 /// content survives the round trip.
