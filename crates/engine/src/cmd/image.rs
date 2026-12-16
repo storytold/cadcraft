@@ -487,8 +487,9 @@ fn repath(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc()?;
     let on_locked =
         |e: &cadcraft_doc::Entity| matches!(&e.kind, EntityKind::Image(i) if hit(i)) && d.layer(&e.common.layer).is_some_and(|l| l.locked);
-    let locked =
-        d.model.iter().filter(|e| on_locked(e)).count() + d.layouts.iter().map(|l| l.entities.iter().filter(|e| on_locked(e)).count()).sum::<usize>();
+    let locked = d.model.iter().filter(|e| on_locked(e)).count()
+        + d.layouts.iter().map(|l| l.entities.iter().filter(|e| on_locked(e)).count()).sum::<usize>()
+        + d.blocks.values().map(|b| b.entities.iter().filter(|e| on_locked(e)).count()).sum::<usize>();
     if locked > 0 {
         return Err(bad(CMD, format!("{locked} matching image(s) are on locked layers: unlock them first")));
     }

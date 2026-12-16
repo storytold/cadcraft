@@ -468,5 +468,16 @@ fn the_path_option_points_images_at_another_file() {
     assert!(s.execute("image", &json!({ "option": "path", "names": "site", "path": "x.png" })).is_err());
     assert!(images(&s).iter().all(|i| i.path == "old/site.png"));
     s.execute("layer.set", &json!({ "name": "0", "locked": false })).unwrap();
+
+    // Also inside a block definition.
+    let h = s.execute("imageattach", &json!({ "path": "b.png", "data": base64_encode(&png()), "name": "inblock" })).unwrap()["handle"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": [h], "keep": "delete" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "0", "locked": true })).unwrap();
+    assert!(s.execute("image", &json!({ "option": "path", "names": "inblock", "path": "x.png" })).is_err());
+    s.execute("layer.set", &json!({ "name": "0", "locked": false })).unwrap();
+    assert!(s.execute("image", &json!({ "option": "path", "names": "inblock", "path": "x.png" })).is_ok());
     let _ = std::fs::remove_dir_all(&dir);
 }
