@@ -4539,7 +4539,7 @@ fn svg_rounded_rect_radius_rules() {
     };
     let bulges = |d: &Drawing| polyline_and_arc_midpoints(d).1.len();
     let vertices = |d: &Drawing| polyline_and_arc_midpoints(d).0.vertices.len();
-    for attrs in ["ry=\"1\"", "rx=\"1\" ry=\"auto\"", "rx=\"-2\" ry=\"1\"", "rx=\"1mm\""] {
+    for attrs in ["ry=\"1\"", "rx=\"1\" ry=\"auto\"", "rx=\"-2\" ry=\"1\"", "rx=\"1px\""] {
         let d = read_rect(attrs);
         assert_eq!((vertices(&d), bulges(&d)), (8, 4), "{attrs}");
     }
@@ -4574,12 +4574,17 @@ fn svg_rounded_rect_percentage_radii() {
     // A bare width and height are the viewport without a viewBox.
     let px_page = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10">"#;
     assert_eq!(outline(&read_rect(px_page, "ry=\"10%\"")), outline(&read_rect(px_page, "rx=\"1\"")));
-    // Millimetre sizes with no viewBox give no user-unit viewport: the percentage is absent.
+    // An absolute root size is a viewport too: 20mm × 10mm is 75.6 × 37.8 user units, so 1% of the
+    // width is 0.756, under both half-side caps.
     let mm_page = r#"<svg xmlns="http://www.w3.org/2000/svg" width="20mm" height="10mm">"#;
-    assert_eq!(outline(&read_rect(mm_page, "rx=\"5%\"")).1, 0);
-    assert_eq!(outline(&read_rect(mm_page, "rx=\"5%\"")).0.len(), 4);
+    assert_eq!(outline(&read_rect(mm_page, "rx=\"1%\"")), outline(&read_rect(mm_page, &format!("rx=\"{}\"", 0.01 * 20.0 * 96.0 / 25.4))));
+    assert_ne!(outline(&read_rect(mm_page, "rx=\"1%\"")), outline(&read_rect(mm_page, "rx=\"0.2\"")));
+    // A root with no size and no viewBox gives no viewport: the percentage is absent.
+    let sizeless_page = r#"<svg xmlns="http://www.w3.org/2000/svg">"#;
+    assert_eq!(outline(&read_rect(sizeless_page, "rx=\"5%\"")).1, 0);
+    assert_eq!(outline(&read_rect(sizeless_page, "rx=\"5%\"")).0.len(), 4);
     // Those square corners are named in a read note.
-    let notes = read_rect(mm_page, "rx=\"5%\"").read_notes;
+    let notes = read_rect(sizeless_page, "rx=\"5%\"").read_notes;
     assert!(notes.iter().any(|n| n.contains("percentage corner radius")), "{notes:?}");
 }
 
