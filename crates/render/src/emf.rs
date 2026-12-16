@@ -23,6 +23,11 @@ const MAX_PIXELS: u64 = 16_000_000;
 const TARGET_SIDE: f64 = 1600.0;
 /// Most work painted, in pixels touched (areas filled and stroked, bitmaps drawn, clip masks made, text boxes).
 const MAX_WORK: u64 = 16 * MAX_PIXELS;
+/// Most dashes one stroked path is cut into; a line that would make more is drawn solid, and the picture is said to be drawn in
+/// part. (The dashes are made along the whole length of the path, also where it lies outside the bitmap.)
+const MAX_DASHES: f64 = 20_000.0;
+/// The work one dash counts for, in pixels touched: cutting a path into dashes is work the bitmap does not show.
+const DASH_WORK: f64 = 1024.0;
 /// A CAD text height is the height of the capitals, about 0.72 of the em the metafile gives.
 const CAP_HEIGHT: f64 = 0.72;
 
@@ -97,6 +102,42 @@ fn stroke_of(width: f64, line: &LineStyle) -> Stroke {
         s.dash = StrokeDash::new(line.dash.clone(), 0.0);
     }
     s
+}
+
+/// How many dashes (and gaps) `dash` cuts `path` into: its length over the length of one pattern, times the entries in it.
+/// The control points of a curve are taken for its length, which is never less than the length of the curve.
+fn dash_count(path: &tiny_skia::Path, dash: &[f32]) -> f64 {
+    let period: f64 = dash.iter().map(|d| f64::from(*d)).sum();
+    if !period.is_finite() || period <= 0.0 {
+        return 0.0;
+    }
+    let mut length = 0.0f64;
+    let mut at = tiny_skia::Point::zero();
+    let mut start = at;
+    let mut to = |from: &mut tiny_skia::Point, p: tiny_skia::Point| {
+        length += f64::from((p.x - from.x).hypot(p.y - from.y));
+        *from = p;
+    };
+    for seg in path.segments() {
+        match seg {
+            tiny_skia::PathSegment::MoveTo(p) => {
+                at = p;
+                start = p;
+            }
+            tiny_skia::PathSegment::LineTo(p) => to(&mut at, p),
+            tiny_skia::PathSegment::QuadTo(a, b) => {
+                to(&mut at, a);
+                to(&mut at, b);
+            }
+            tiny_skia::PathSegment::CubicTo(a, b, c) => {
+                to(&mut at, a);
+                to(&mut at, b);
+                to(&mut at, c);
+            }
+            tiny_skia::PathSegment::Close => to(&mut at, start),
+        }
+    }
+    length / period * dash.len() as f64
 }
 
 impl Painter {
@@ -212,7 +253,19 @@ impl Painter {
             self.pm.fill_path(&p, &color(c), rule, Transform::identity(), mask);
         }
         if let Some((c, w)) = stroke {
-            self.pm.stroke_path(&p, &color(c), &stroke_of(w, line), Transform::identity(), mask);
+            let mut st = stroke_of(w, line);
+            if st.dash.is_some() {
+                // Dashes are cut along the whole path before it is clipped to the bitmap: count them as work, and draw a line
+                // that would be cut into too many solid.
+                let dashes = dash_count(&p, &line.dash);
+                if dashes > MAX_DASHES {
+                    st.dash = None;
+                    self.omitted = true;
+                } else {
+                    self.charge(dashes * DASH_WORK);
+                }
+            }
+            self.pm.stroke_path(&p, &color(c), &st, Transform::identity(), mask);
         }
     }
 
@@ -659,6 +712,40 @@ mod tests {
         assert!(partial);
         let (_, whole) = rasterize_checked(&emf(&[text_record(false)])).unwrap();
         assert!(!whole);
+    }
+
+    /// A straight line of `length` pixels from the left edge, stroked one pixel wide in a pattern of `dash`.
+    fn dashed_line(p: &mut Painter, length: f64, dash: &[f32]) {
+        let mut path = BezPath::new();
+        path.move_to((0.0, 10.0));
+        path.line_to((length, 10.0));
+        let line = LineStyle { dash: dash.to_vec(), ..LineStyle::default() };
+        p.path(&path, None, Some(([0, 0, 0, 255], 1.0)), &line, false, None);
+    }
+
+    #[test]
+    fn a_line_cut_into_far_too_many_dashes_is_drawn_solid_and_the_picture_is_partial() {
+        // Ten million pixels of line in dashes of a pixel: millions of dashes made before the line is cut at the bitmap.
+        let mut p = Painter::new(Pixmap::new(40, 20).unwrap());
+        dashed_line(&mut p, 10_000_000.0, &[1.0, 1.0]);
+        assert!(p.omitted, "the dashes were left out, and that is said");
+        // Solid, it still shows on the bitmap: no gap in the middle of the first pixels.
+        assert!((0..40).all(|x| p.pm.pixel(x, 10).is_some_and(|c| c.alpha() > 0)), "drawn solid");
+    }
+
+    #[test]
+    fn dashes_count_as_work_and_a_dashed_line_that_is_long_enough_is_not_partial() {
+        // 10,000 dashes and gaps: dashed as asked, and the work they made is counted.
+        let mut p = Painter::new(Pixmap::new(40, 20).unwrap());
+        dashed_line(&mut p, 10_000.0, &[1.0, 1.0]);
+        assert!(!p.omitted);
+        assert!(p.work > 40 * 20, "more than the bitmap's own pixels: {}", p.work);
+        // Many such lines use the work allowed up, and the rest are left out and said.
+        for _ in 0..1000 {
+            dashed_line(&mut p, 10_000.0, &[1.0, 1.0]);
+        }
+        assert!(p.spent());
+        assert!(p.omitted);
     }
 
     #[test]
