@@ -1320,6 +1320,26 @@ fn renamed_array_source_is_remapped_in_array_xdata() {
     assert_eq!(array.replaced.first().map(|i| i.block.as_str()), Some("B1"), "replaced items follow too");
 }
 
+/// A paper layout whose stored block name is `*Model_Space` (caller-set
+/// through the public API) must not duplicate the model space record: the
+/// allocator reserves that name and numbers the layout instead.
+#[test]
+fn model_space_name_on_a_paper_layout_is_reserved_for_model_space() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("*Model_Space".into());
+    d.layouts.push(second);
+    let text = write_dxf(&d);
+    let lines: Vec<&str> = text.lines().collect();
+    let record_names: Vec<String> = (0..lines.len())
+        .filter(|&i| lines[i].trim() == "BLOCK_RECORD")
+        .filter_map(|i| lines.get(i + 1..i + 12).and_then(|w| w.windows(2).find(|p| p[0].trim() == "2").map(|p| p[1].trim().to_string())))
+        .collect();
+    assert_eq!(record_names.iter().filter(|n| n.eq_ignore_ascii_case("*Model_Space")).count(), 1, "exactly one model space record: {record_names:?}");
+    assert!(record_names.iter().any(|n| n.eq_ignore_ascii_case("*Paper_Space0")), "the layout takes the numbered fallback: {record_names:?}");
+}
+
 /// A retained pointer to a renamed user block's record keeps pointing at that
 /// block (under its new name), not at the layout's record that took the
 /// original name: the pointer rides in a kept entity extra on an entity

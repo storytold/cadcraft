@@ -942,13 +942,17 @@ impl Layout {
     /// index in [`crate::Drawing::paper_space_layouts`]. The active layout (index 0) always
     /// owns `*Paper_Space` — a reader takes it as the active layout — so a stored name is
     /// only kept for a layout that is not active, and a stored `*Paper_Space` on one that
-    /// is not takes the numbered fallback instead.
+    /// is not takes the numbered fallback instead. `*Model_Space` is reserved for the
+    /// model layout (fixed by the writer, whatever a caller stored here), so a stored
+    /// `*Model_Space` on a paper layout takes the numbered fallback too.
     pub fn block_record_name(&self, index: usize) -> String {
         if index == 0 {
             return "*Paper_Space".to_string();
         }
         match &self.block_name {
-            Some(name) if !name.is_empty() && !name.eq_ignore_ascii_case("*Paper_Space") => name.clone(),
+            Some(name) if !name.is_empty() && !name.eq_ignore_ascii_case("*Paper_Space") && !name.eq_ignore_ascii_case("*Model_Space") => {
+                name.clone()
+            }
             _ => format!("*Paper_Space{}", index - 1),
         }
     }
