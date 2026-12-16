@@ -285,11 +285,23 @@ fn has_legacy_evidence(chars: &[char], enc: VietnameseEncoding) -> bool {
                 {
                     return true;
                 }
-                if let Some(&next) = chars.get(idx + 1)
-                    && matches!(c, 'I' | 'i')
-                    && matches!(next, 'Ò' | 'Ô' | 'Ó' | 'Õ' | 'Ì')
-                {
-                    return true;
+                if let Some(&next) = chars.get(idx + 1) {
+                    if !(next == 'Ø' && is_numeric_diameter(chars, idx + 1))
+                        && !(next == '×' && is_numeric_multiply(chars, idx + 1))
+                        && match_tcvn3_composite(c, next).is_some()
+                    {
+                        return true;
+                    }
+                    if matches!(c, 'I' | 'i') && matches!(next, 'Ò' | 'Ô' | 'Ó' | 'Õ' | 'Ì') {
+                        return true;
+                    }
+                    if c == 'Ý'
+                        && !idx.checked_sub(1).and_then(|p| chars.get(p)).is_some_and(|p| matches!(p, 'U' | 'u'))
+                        && next.is_ascii_alphabetic()
+                        && !matches!(next.to_ascii_uppercase(), 'A' | 'E' | 'I' | 'O' | 'U' | 'Y')
+                    {
+                        return true;
+                    }
                 }
             }
             has_invalid_mixed_case_word(chars)
@@ -329,7 +341,10 @@ fn has_legacy_evidence(chars: &[char], enc: VietnameseEncoding) -> bool {
 ///    ASCII lowercase letters) when neither Tier 1 nor Tier 2 fired, protecting uppercase
 ///    Unicode phrases like `"TÒA NHÀ"`, `"CHÚNG TÔI"`, `"HÌNH DÁNG"`, `"CÔ)"`.
 ///    Trade-off: standalone mixed-case Latin-1-only Unicode words without `> U+00FF` chars
-///    (e.g. `"Công"`) under an explicit legacy font hint are treated as legacy.
+///    (e.g. `"Công"`) under an explicit legacy font hint are treated as legacy, and
+///    standalone ALL-CAPS Latin-1 homoglyphs that are also valid uppercase Unicode words
+///    (e.g. `"KÌM"` or `"HÌNH DÁNG"`) remain preserved unless accompanied by Tier-2 context
+///    (whereas `"kÌm"`, `"KÌm"`, and `"KÌM THEO B¶N VÏ"` decode cleanly).
 pub fn is_already_unicode_vietnamese(s: &str, enc: VietnameseEncoding) -> bool {
     let chars: Vec<char> = s.chars().collect();
 
@@ -1589,5 +1604,100 @@ mod adversarial_tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn test_all_tcvn3_composites_are_reachable_through_transcode() {
+        // Why: Every 2-char TCVN3 uppercase composite (including EÌ -> È and IÝ -> Í) must be
+        // recognized as Tier-2 legacy evidence so no composite table entry is shadowed by Tier 3.
+        let pairs = [
+            ("Aµ", "À"),
+            ("A¸", "Á"),
+            ("A·", "Ã"),
+            ("A¹", "Ạ"),
+            ("A¶", "Ả"),
+            ("EÌ", "È"),
+            ("EÐ", "É"),
+            ("EÑ", "Ẹ"),
+            ("EÎ", "Ẻ"),
+            ("EÏ", "Ẽ"),
+            ("I×", "Ì"),
+            ("IÝ", "Í"),
+            ("IÜ", "Ĩ"),
+            ("IØ", "Ỉ"),
+            ("IÞ", "Ị"),
+            ("Oß", "Ò"),
+            ("Oã", "Ó"),
+            ("Oâ", "Õ"),
+            ("Oä", "Ọ"),
+            ("Oá", "Ỏ"),
+            ("Uï", "Ù"),
+            ("Uó", "Ú"),
+            ("Uò", "Ũ"),
+            ("Uô", "Ụ"),
+            ("Uñ", "Ủ"),
+            ("Yý", "Ý"),
+            ("Yú", "Ỳ"),
+            ("Yþ", "Ỵ"),
+            ("Yû", "Ỷ"),
+            ("Yü", "Ỹ"),
+            ("¢Ê", "Ấ"),
+            ("¢Ç", "Ầ"),
+            ("¢È", "Ẩ"),
+            ("¢É", "Ẫ"),
+            ("¢Ë", "Ậ"),
+            ("¡¾", "Ắ"),
+            ("¡»", "Ằ"),
+            ("¡¼", "Ẳ"),
+            ("¡½", "Ẵ"),
+            ("¡Æ", "Ặ"),
+            ("£Õ", "Ế"),
+            ("£Ò", "Ề"),
+            ("£Ó", "Ể"),
+            ("£Ô", "Ễ"),
+            ("£Ö", "Ệ"),
+            ("¤è", "Ố"),
+            ("¤å", "Ồ"),
+            ("¤æ", "Ổ"),
+            ("¤ç", "Ỗ"),
+            ("¤é", "Ộ"),
+            ("¥í", "Ớ"),
+            ("¥ê", "Ờ"),
+            ("¥ë", "Ở"),
+            ("¥ì", "Ỡ"),
+            ("¥î", "Ợ"),
+            ("¦ø", "Ứ"),
+            ("¦õ", "Ừ"),
+            ("¦ö", "Ử"),
+            ("¦÷", "Ữ"),
+            ("¦ù", "Ự"),
+        ];
+        assert_eq!(pairs.len(), 60);
+        for (raw, expected) in pairs {
+            assert_eq!(transcode_vietnamese(raw, Some(".VnTime")), expected, "TCVN3 composite failed: {raw:?}");
+            assert_eq!(transcode_vietnamese(raw, Some(".VnTimeH")), expected, "TCVN3H composite failed: {raw:?}");
+        }
+    }
+
+    #[test]
+    fn test_tcvn3_all_caps_y_acute_and_kim_homoglyph_boundary() {
+        // Why: In Vietnamese orthography, 'Ý' before a consonant (not after 'U') is impossible in Unicode
+        // and proves TCVN3 'Í', whereas standalone ALL-CAPS "KÌM" is a valid Unicode homoglyph.
+        for (raw, expected) in [("TÝNH", "TÍNH"), ("KÝCH", "KÍCH"), ("CHÝNH", "CHÍNH"), ("ÝCH", "ÍCH"), ("ÝT", "ÍT"), ("KÝN", "KÍN")] {
+            assert_eq!(transcode_vietnamese(raw, Some(".VnTime")), expected, ".VnTime failed for {raw:?}");
+            assert_eq!(transcode_vietnamese(raw, Some(".VnTimeH")), expected, ".VnTimeH failed for {raw:?}");
+        }
+
+        for unicode in ["CHÚ Ý", "LÝ DO", "QUÝT", "TÍNH"] {
+            assert_eq!(transcode_vietnamese(unicode, Some(".VnTime")), unicode, ".VnTime corrupted Unicode {unicode:?}");
+            assert_eq!(transcode_vietnamese(unicode, Some("VNI-Times")), unicode, "VNI-Times corrupted Unicode {unicode:?}");
+        }
+
+        assert_eq!(transcode_vietnamese("kÌm", Some(".VnTime")), "kèm");
+        assert_eq!(transcode_vietnamese("KÌm", Some(".VnTime")), "Kèm");
+        assert_eq!(transcode_vietnamese("KÌM THEO B¶N VÏ", Some(".VnTime")), "KÈM THEO BẢN VẼ");
+        assert_eq!(transcode_vietnamese("kÌm", Some(".VnTimeH")), "KÈM");
+        // Irreducible Tier-3 homoglyph boundary: standalone ALL-CAPS "KÌM" is also valid Unicode ("KÌM").
+        assert_eq!(transcode_vietnamese("KÌM", Some(".VnTime")), "KÌM");
     }
 }
