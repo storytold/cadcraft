@@ -2018,21 +2018,30 @@ pub(crate) fn render_settings_versions(tags: &mut [Tag], source: Option<Version>
     }
 }
 
+/// How the writer renamed blocks for this write: user blocks colliding with a
+/// layout name, and dimension pictures allocated a fresh `*D` name. Raw-entity
+/// planning and foreign-extra lookups follow both maps to the written names.
+pub(crate) struct BlockRenames<'a> {
+    pub user: &'a HashMap<String, String>,
+    pub dim: &'a HashMap<String, String>,
+}
+
+/// `finish`'s switches and rename maps, bundled to keep its signature small.
+pub(crate) struct FinishOpts<'a> {
+    pub modern: bool,
+    pub target_modern: bool,
+    pub strings: bool,
+    pub bridge: bool,
+    pub renames: BlockRenames<'a>,
+}
+
 /// Put the drawing's foreign data back into a written file's tags (see the module comment).
 /// `strings`: whether the file has a form for a proxy's separate string stream (a DXF of 2007 or
 /// later, or the DWG bridge); without one such a proxy is left out (#3229). Returns the foreign
 /// objects written, by their handles in the drawing (the file gives them new ones).
-pub(crate) fn finish(
-    tags: &mut Vec<Tag>,
-    d: &Drawing,
-    reactors: &HashMap<Handle, Vec<String>>,
-    modern: bool,
-    target_modern: bool,
-    strings: bool,
-    bridge: bool,
-    block_renames: &HashMap<String, String>,
-    dim_block_renames: &HashMap<String, String>,
-) -> HashSet<Handle> {
+pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle, Vec<String>>, opts: FinishOpts) -> HashSet<Handle> {
+    let FinishOpts { modern, target_modern, strings, bridge, renames } = opts;
+    let (block_renames, dim_block_renames) = (renames.user, renames.dim);
     let f = d.foreign.as_ref();
     let unknown = unknown_handles(d);
     let xd = own_data(d);
@@ -2078,7 +2087,7 @@ pub(crate) fn finish(
     // A proxy is dropped when its class isn't written, or when its strings have no place here.
     let no_room = |t: &[(i32, &str)]| !strings && proxy_has_string_stream(t.iter().copied());
     // Entities of types CADCraft doesn't model, placed among the written ones.
-    let mut planned = plan_unknown(d, &recs, tags, &roles, modern, target_modern, block_renames, dim_block_renames);
+    let mut planned = plan_unknown(d, &recs, tags, &roles, modern, target_modern, renames);
     for list in planned.values_mut() {
         list.retain_mut(|(_, t)| {
             if !t.first().is_some_and(|z| is_proxy(&z.str())) {
@@ -2348,8 +2357,7 @@ fn plan_unknown(
     roles: &HashMap<ForeignKey, String>,
     modern: bool,
     target_modern: bool,
-    block_renames: &HashMap<String, String>,
-    dim_block_renames: &HashMap<String, String>,
+    renames: BlockRenames,
 ) -> HashMap<usize, Vec<(String, Vec<Tag>)>> {
     let stored = d.foreign.data_store_entities();
     let mut out: HashMap<usize, Vec<(String, Vec<Tag>)>> = HashMap::new();
@@ -2396,7 +2404,7 @@ fn plan_unknown(
         // its raw entities follow it there, not into the layout's block. User
         // blocks rename through `block_renames`; dimension pictures (skipped
         // there) through the allocator's own map.
-        let out_name = block_renames.get(&up(&b.name)).or_else(|| dim_block_renames.get(&up(&b.name))).map(|s| s.as_str()).unwrap_or(&b.name);
+        let out_name = renames.user.get(&up(&b.name)).or_else(|| renames.dim.get(&up(&b.name))).map(|s| s.as_str()).unwrap_or(&b.name);
         stores.push((&b.entities, br(out_name), false, endblk(out_name), "BLOCKS"));
     }
     for (store, owner, paper, end, sec) in stores {

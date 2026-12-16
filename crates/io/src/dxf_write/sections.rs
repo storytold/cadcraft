@@ -1187,10 +1187,10 @@ fn arrow_block_definitions(
                 if let Some((_, h, _)) = arrow_defs.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&alloc)) {
                     break h.clone();
                 }
-                if !taken.contains(&alloc.to_ascii_uppercase()) {
-                    if let Some((_, h, _)) = user_blocks.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&alloc)) {
-                        break h.clone();
-                    }
+                if !taken.contains(&alloc.to_ascii_uppercase())
+                    && let Some((_, h, _)) = user_blocks.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&alloc))
+                {
+                    break h.clone();
                 }
                 if !taken.contains(&alloc.to_ascii_uppercase()) && !user_blocks.iter().any(|(n, _, _)| n.eq_ignore_ascii_case(&alloc)) {
                     let h = w.h();
@@ -1275,6 +1275,65 @@ pub(super) fn tags_for(d: &Drawing, version: Version, target: Version, frozen_34
     tags_kept_for(d, version, target, frozen_341, true).0
 }
 
+/// Renames for user blocks colliding with preserved layout names (see the
+/// call site): upper-case original name -> written name.
+fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &super::blocks::DimBlockPlan) -> HashMap<String, String> {
+    let mut taken_all: HashSet<String> = layout_names.iter().cloned().collect();
+    taken_all.extend(d.blocks.keys().map(|k| k.to_ascii_uppercase()));
+    for b in d.blocks.values() {
+        if b.name.is_empty() || dim_plan.skip.contains(&b.name.to_ascii_uppercase()) || !layout_names.contains(&b.name.to_ascii_uppercase()) {
+            continue;
+        }
+        // The suffix fits within the 255-byte block-name limit: the base is
+        // truncated on a char boundary to make room for it.
+        let fit = |suffix: &str| {
+            let room = 255usize.saturating_sub(suffix.len());
+            let mut base = b.name.clone();
+            if base.len() > room {
+                let mut cut = room;
+                while cut > 0 && !base.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                base.truncate(cut);
+            }
+            format!("{base}{suffix}")
+        };
+        let new_name = if crate::dxf_ext::arrow_block_name(&b.name).is_some() {
+            // Variants hang off the name's underscore-free core, so fitting
+            // one within the length limit can never eat into the arrow
+            // identity itself (a 255-byte `_DOT___…` must not become `_DO…`).
+            let core = b.name.trim_end_matches('_');
+            let mut k = 1usize;
+            loop {
+                let suffix = "_".repeat(k);
+                let room = 255usize.saturating_sub(suffix.len());
+                let mut base = core.to_string();
+                if base.len() > room {
+                    let mut cut = room;
+                    while cut > 0 && !base.is_char_boundary(cut) {
+                        cut -= 1;
+                    }
+                    base.truncate(cut);
+                }
+                let cand = format!("{base}{suffix}");
+                if !taken_all.contains(&cand.to_ascii_uppercase()) {
+                    break cand;
+                }
+                k += 1;
+            }
+        } else {
+            let mut i = 1u32;
+            while taken_all.contains(&fit(&i.to_string()).to_ascii_uppercase()) {
+                i += 1;
+            }
+            fit(&i.to_string())
+        };
+        taken_all.insert(new_name.to_ascii_uppercase());
+        block_renames.insert(b.name.to_ascii_uppercase(), new_name);
+    }
+    block_renames
+}
+
 /// The drawing's DXF tags, declaring `version` in `$ACADVER`, with what `target` (the version the
 /// file ends up in) has, and the foreign objects the file keeps, by their handles in the drawing.
 /// `bridge`: the text is for the DWG bridge, not a DXF file. The versions alone can't say so: an
@@ -1320,68 +1379,7 @@ pub(super) fn tags_kept_for(
     // reopen.
     let layout_names: HashSet<String> = ps_brs.iter().map(|(n, _, _)| n.to_ascii_uppercase()).collect();
     let dim_plan = dim_block_plan(d);
-    // A user block under a preserved layout name would be written twice (the
-    // layout's record and the block definition, which then routes into the
-    // layout on reopen): rename it for this write and point its references at
-    // the new name. Arrowhead names take trailing-underscore variants (which
-    // still parse as the same arrowhead), other names a number. Dimension
-    // pictures are skipped here: the dimension allocator renames those itself.
-    let mut block_renames: HashMap<String, String> = HashMap::new();
-    {
-        let mut taken_all: HashSet<String> = layout_names.iter().cloned().collect();
-        taken_all.extend(d.blocks.keys().map(|k| k.to_ascii_uppercase()));
-        for b in d.blocks.values() {
-            if b.name.is_empty() || dim_plan.skip.contains(&b.name.to_ascii_uppercase()) || !layout_names.contains(&b.name.to_ascii_uppercase()) {
-                continue;
-            }
-            // The suffix fits within the 255-byte block-name limit: the base is
-            // truncated on a char boundary to make room for it.
-            let fit = |suffix: &str| {
-                let room = 255usize.saturating_sub(suffix.len());
-                let mut base = b.name.clone();
-                if base.len() > room {
-                    let mut cut = room;
-                    while cut > 0 && !base.is_char_boundary(cut) {
-                        cut -= 1;
-                    }
-                    base.truncate(cut);
-                }
-                format!("{base}{suffix}")
-            };
-            let new_name = if crate::dxf_ext::arrow_block_name(&b.name).is_some() {
-                // Variants hang off the name's underscore-free core, so fitting
-                // one within the length limit can never eat into the arrow
-                // identity itself (a 255-byte `_DOT___…` must not become `_DO…`).
-                let core = b.name.trim_end_matches('_');
-                let mut k = 1usize;
-                loop {
-                    let suffix = "_".repeat(k);
-                    let room = 255usize.saturating_sub(suffix.len());
-                    let mut base = core.to_string();
-                    if base.len() > room {
-                        let mut cut = room;
-                        while cut > 0 && !base.is_char_boundary(cut) {
-                            cut -= 1;
-                        }
-                        base.truncate(cut);
-                    }
-                    let cand = format!("{base}{suffix}");
-                    if !taken_all.contains(&cand.to_ascii_uppercase()) {
-                        break cand;
-                    }
-                    k += 1;
-                }
-            } else {
-                let mut i = 1u32;
-                while taken_all.contains(&fit(&i.to_string()).to_ascii_uppercase()) {
-                    i += 1;
-                }
-                fit(&i.to_string())
-            };
-            taken_all.insert(new_name.to_ascii_uppercase());
-            block_renames.insert(b.name.to_ascii_uppercase(), new_name);
-        }
-    }
+    let block_renames = renamed_user_blocks(d, &layout_names, &dim_plan);
     let mut user_blocks: Vec<(String, String, &Block)> = d
         .blocks
         .values()
@@ -1678,12 +1676,13 @@ pub(super) fn tags_kept_for(
         &mut w.t,
         d,
         &w.reactors,
-        version >= Version::R2013,
-        target >= Version::R2013,
-        strings,
-        bridge,
-        &cx.block_renames,
-        &cx.dim_block_renames,
+        crate::dxf_raw::FinishOpts {
+            modern: version >= Version::R2013,
+            target_modern: target >= Version::R2013,
+            strings,
+            bridge,
+            renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames },
+        },
     );
     // Kept constraint groups go in the order their reader expects: a DXF's own version. The
     // bridge's R2000 text is read as the version its kept groups came from when that is newer
