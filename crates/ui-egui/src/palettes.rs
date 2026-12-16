@@ -1003,6 +1003,13 @@ fn plot_style_table_row(
 
 /// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
 pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+    // A field keeps unconfirmed text under its id, and handles repeat across drawings: with the
+    // drawing in every id, text typed into one drawing's field never reaches another's.
+    let uid = app.session.state().ok().map(|st| st.uid);
+    ui.push_id(uid, |ui| drawing_properties(app, ui));
+}
+
+fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     properties_header(app, ui);
     let sel = app.session.selection();
