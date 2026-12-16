@@ -1,0 +1,82 @@
+//! File ▸ Page Setup Manager: a sheet of the user's own size (#4080), for a road or railway strip
+//! printed on paper cut to length, typed by keyboard in the layout's paper units.
+
+use cadcraft_engine::Session;
+use cadcraft_ui_egui::{CadApp, Services};
+use egui::vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use serde_json::json;
+
+fn harness(app: CadApp) -> Harness<'static, CadApp> {
+    let mut h = Harness::builder()
+        .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+        .with_size(vec2(1600.0, 1000.0))
+        // The dialog's other combo boxes have no accessible name yet; not this test's subject.
+        .with_accessibility_check(false)
+        .build_ui_state(
+            |ui, app: &mut CadApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+    h.run_steps(5);
+    h
+}
+
+/// Type `text` into the field named `label` and leave it with Tab.
+fn type_in(h: &mut Harness<'static, CadApp>, label: &str, text: &str) {
+    h.get_by_label(label).focus();
+    h.run();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(text.into()));
+    h.run();
+    h.key_press(egui::Key::Tab);
+    h.run_steps(5);
+}
+
+fn page(h: &Harness<'static, CadApp>) -> cadcraft_doc::PageSetup {
+    h.state().session.doc().unwrap().layout("Layout1").unwrap().page.clone()
+}
+
+#[test]
+fn page_setup_takes_a_typed_strip_and_refuses_no_size() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("pagesetup", json!({ "layout": "Layout1", "device": "CADCraft PDF", "paperUnits": "mm" })).unwrap();
+    app.start("pagesetup");
+    let mut h = harness(app);
+    h.get_by_label("Paper size").click();
+    h.run_steps(3);
+    h.get_by_label("Custom size").click();
+    h.run_steps(5);
+    assert!(page(&h).paper.starts_with("User ("), "{}", page(&h).paper);
+    type_in(&mut h, "Width (mm)", "5000");
+    type_in(&mut h, "Height (mm)", "594");
+    let p = page(&h);
+    assert_eq!((p.device.as_str(), p.width_mm, p.height_mm, p.landscape), ("CADCraft PDF", 594.0, 5000.0, true), "{}", p.paper);
+    // No size: the text stays with an error, announced, and the sheet is unchanged.
+    type_in(&mut h, "Width (mm)", "0");
+    let error = h.get_by_label_contains("Type a size from 1 to");
+    assert_eq!(error.accesskit_node().live(), egui::accesskit::Live::Polite);
+    assert_eq!(h.get_by_label("Width (mm)").value().as_deref(), Some("0"));
+    assert_eq!((page(&h).width_mm, page(&h).height_mm), (594.0, 5000.0));
+    // Typing the size it had clears the error.
+    type_in(&mut h, "Width (mm)", "5000");
+    assert!(h.query_by_label_contains("Type a size from 1 to").is_none());
+    assert_eq!((page(&h).width_mm, page(&h).height_mm, page(&h).landscape), (594.0, 5000.0, true));
+}
+
+#[test]
+fn an_inch_layout_types_its_sheet_in_inches() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let custom = json!({ "layout": "Layout1", "device": "CADCraft PDF", "width": 300.0, "height": 600.0, "landscape": false });
+    app.run("pagesetup", custom).unwrap();
+    app.run("pagesetup", json!({ "layout": "Layout1", "paperUnits": "inches" })).unwrap();
+    app.start("pagesetup");
+    let mut h = harness(app);
+    assert!(h.query_by_label("Width (mm)").is_none());
+    type_in(&mut h, "Height (in)", "100");
+    let p = page(&h);
+    assert!((p.height_mm - 2540.0).abs() < 1e-9 && (p.width_mm - 300.0).abs() < 1e-9, "{} x {}", p.width_mm, p.height_mm);
+}
