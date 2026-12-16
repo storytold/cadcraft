@@ -4,8 +4,8 @@ use super::draw::entity;
 use super::pipeline::PARALLEL_CHUNK;
 use super::pipeline::{Options, style_table, top_ctx, with_point_view};
 use super::{
-    Bounds2, Builder, Ctx, Drawing, Entity, EntityKind, Fade, Handle, MAX_BLOCK_EXPANSION, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS,
-    Mat3, Pen, Space, Vec2, clip, paper, pen, plotstyle,
+    Bounds2, Builder, Ctx, Cull, Drawing, Entity, EntityKind, Fade, Handle, MAX_BLOCK_EXPANSION, MAX_DASH_ELEMENTS, MAX_DISPLAY_POINTS,
+    MAX_DISPLAY_PRIMS, Mat3, Pen, Space, Vec2, clip, paper, pen, plotstyle,
 };
 
 /// Upper bound on viewports drawn per layout (hostile files).
@@ -95,7 +95,8 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
 }
 
 /// Model space seen through `vp`, in paper units, appended to `b`'s list clipped to `clip`;
-/// `area` (the clip's bounds on paper) picks the model objects to draw.
+/// `area` (the clip's bounds on paper) picks the model objects to draw, and the objects inside
+/// blocks: those that cannot reach it are not built (#1719).
 fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bounds2, clip: &Clip, unit_mm: f64) {
     if b.list.expanded >= MAX_BLOCK_EXPANSION || !vp.on {
         return;
@@ -121,24 +122,16 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     // approximate (text, dimensions).
     let mbox = Bounds2::from_points(area.corners().map(|p| vp.paper_to_model(p)));
     let win = mbox.expand(mbox.width().max(mbox.height()) * 0.05);
+    // Block contents are culled to the same window, on paper: the model box of a viewport far from
+    // the origin can lose its size to rounding (both x edges of a 1 x 1 area at 1e16 are 1e16), and
+    // the window mapped back then misses what the clip would keep. A window that does not cover
+    // the area when mapped back culls nothing.
+    let cull_win = if Bounds2::from_points(win.corners().map(|c| xf.apply(c))).contains_box(&area) { win } else { Bounds2::EMPTY };
+    // Whether any linetype of the drawing is decorated: the same for every chunk of the build.
+    let decorated = d.linetypes.iter().any(crate::decorated);
     // PSLTSCALE on: model-space dashes are scaled so they measure the same on paper as in
     // paper space, whatever the viewport scale.
     let lt_factor = if d.header.i64("PSLTSCALE", 1) != 0 { 1.0 / s } else { 1.0 };
-    let ctx = || Ctx { lt_factor, ..top_ctx(d, xf, VIEWPORT_CONTENT, &vp.frozen_layers, &vp.layer_colors) };
-    let font_candidates = std::sync::atomic::AtomicBool::new(false);
-    let seen = |me: &Entity| {
-        if !matches!(me.kind, EntityKind::Line(_)) {
-            font_candidates.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
-        if matches!(me.kind, EntityKind::Viewport(_)) {
-            return false;
-        }
-        if matches!(me.kind, EntityKind::Ray(_) | EntityKind::XLine(_)) {
-            return true;
-        }
-        let eb = cadcraft_doc::entity_bounds(d, me, 0);
-        eb.is_empty() || eb.intersects(&win)
-    };
     // One expansion budget for the whole build: seed it with what the enclosing list has already
     // spent so a viewport's contents cannot start over with a fresh allowance and exceed the
     // documented limit (CWE-400). Both the serial sub-builder and the parallel chunks share it.
@@ -194,8 +187,10 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
                         loops,
                         fade,
                     };
-                    let c = ctx();
-                    for me in chunk.iter().filter(|me| seen(me)) {
+                    // Each thread culls to the same window with block bounds of its own.
+                    let cull = Cull::with(d, cull_win, &xf, decorated);
+                    let c = content_ctx(d, vp, xf, lt_factor, &cull);
+                    for me in chunk.iter().filter(|me| seen(&cull, me, &win)) {
                         entity(&mut part, &c, me);
                     }
                     part.list
@@ -204,12 +199,13 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
             sub.join(parts);
         }
     } else {
-        let c = ctx();
-        for me in d.model.iter().filter(|me| seen(me)) {
+        let cull = Cull::with(d, cull_win, &xf, decorated);
+        let c = content_ctx(d, vp, xf, lt_factor, &cull);
+        for me in d.model.iter().filter(|me| seen(&cull, me, &win)) {
             entity(&mut sub, &c, me);
         }
     }
-    sub.list.may_use_fonts |= font_candidates.load(std::sync::atomic::Ordering::Relaxed);
+    sub.list.may_use_fonts |= decorated || d.model.iter().any(|e| !matches!(e.kind, EntityKind::Line(_)));
     // Plotted text glyphs move to the layout's list; their outlines carry the glyph's index there
     // in their handle's high half until clipped (see `take_viewport_layers`).
     for t in std::mem::take(&mut sub.list.texts) {
@@ -234,6 +230,26 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     if !append_clipped(&mut b.list, &sub.list, clip, limits, b.work) {
         b.spend();
     }
+}
+
+/// The context model space is drawn with through `vp`: transform `xf` onto the sheet, the
+/// viewport's layer overrides, linetype factor `lt_factor`, block contents culled by `cull`.
+fn content_ctx<'a>(d: &'a Drawing, vp: &'a cadcraft_doc::Viewport, xf: Mat3, lt_factor: f64, cull: &'a Cull<'a>) -> Ctx<'a> {
+    Ctx { lt_factor, cull: Some(cull), ..top_ctx(d, xf, VIEWPORT_CONTENT, &vp.frozen_layers, &vp.layer_colors) }
+}
+
+/// Whether model-space object `me` may show in model window `win` (`cull` measures it): never
+/// a viewport, always a ray or construction line, otherwise when its box reaches the window or
+/// isn't known.
+fn seen(cull: &Cull, me: &Entity, win: &Bounds2) -> bool {
+    if matches!(me.kind, EntityKind::Viewport(_)) {
+        return false;
+    }
+    if matches!(me.kind, EntityKind::Ray(_) | EntityKind::XLine(_)) {
+        return true;
+    }
+    let eb = cull.bounds(me, 0);
+    eb.is_empty() || eb.intersects(win)
 }
 
 /// The clip region of a clipped viewport: the outline of its clip boundary entity, when that
@@ -559,8 +575,11 @@ fn push_clipped_image(
                 dst.truncated = true;
                 return false;
             }
+            if !push_raw(dst, p, Kind::Image { index }, corners, limits, work) {
+                return false;
+            }
             dst.images.push(img.clone());
-            return push_raw(dst, p, Kind::Image { index }, corners, limits, work);
+            return true;
         }
     };
     let own = Bounds2::from_points(corners.iter().copied());
@@ -576,16 +595,18 @@ fn push_clipped_image(
         dst.truncated = true;
         return false;
     }
+    // The list's bounds take only the part inside the clip, as for the other primitives.
+    let before = dst.bounds;
+    if !push_raw(dst, p, Kind::Image { index }, corners, limits, work) {
+        return false;
+    }
     let mut img = img.clone();
     img.clips.push(outline);
     dst.images.push(img);
-    // The list's bounds take only the part inside the clip, as for the other primitives.
-    let before = dst.bounds;
-    let fits = push_raw(dst, p, Kind::Image { index }, corners, limits, work);
     dst.bounds = before;
     dst.bounds.add(own.min.max(area.min));
     dst.bounds.add(own.max.min(area.max));
-    fits
+    true
 }
 
 /// Append one piece; false when `dst` has no room for it ([`Limits::room`]). A piece too short

@@ -1108,9 +1108,9 @@ impl<'a> Walk<'a> {
             if !self.budget.anno(cadcraft_doc::anno_lookup_work(e)) {
                 return false;
             }
-            match d.anno_draw_in(e, self.anno) {
+            match d.anno_draw_for(e, self.anno) {
                 cadcraft_doc::AnnoDraw::Hidden => return true,
-                cadcraft_doc::AnnoDraw::Scaled(f) => {
+                cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
                     // As `entity_parts`: scale once, then walk the scaled object as plain (its
                     // scale list cleared) so it cannot be scaled twice. The copy's own bytes are
                     // charged first: it clones the object's strings, attributes and application
@@ -1118,7 +1118,7 @@ impl<'a> Walk<'a> {
                     if !self.budget.anno(cadcraft_doc::anno_work(e)) {
                         return false;
                     }
-                    let mut scaled = cadcraft_doc::anno_scaled(e, f);
+                    let mut scaled = d.anno_placed(e, factor, by);
                     scaled.common.anno_scales.clear();
                     let node = Node { e: &scaled, xf, inherited, owner, block, depth };
                     return self.collect(d, node, emit);

@@ -65,7 +65,7 @@ pub(super) fn draw_selection_grips(app: &mut CadApp, painter: &egui::Painter, xf
             // unlocks it, so a grip drag can never move it by accident.
             && !cadcraft_engine::image_lock::is_locked(e)
         {
-            let grips = e.kind.grips();
+            let grips = cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view());
             let count = grips.len();
             for (gi, g) in grips.into_iter().enumerate() {
                 let sp = xf.to_screen(g);
@@ -188,7 +188,7 @@ pub(super) fn grip_at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<(Han
         {
             continue;
         }
-        let grips = e.kind.grips();
+        let grips = cadcraft_engine::grips::shown_grips(&st.doc, e, st.anno_view());
         let count = grips.len();
         for (i, g) in grips.into_iter().enumerate() {
             let sp = xf.to_screen(g);

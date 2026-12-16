@@ -296,6 +296,33 @@ fn first_lock_in_the_block_editor_preserves_a_placement_that_did_not_move() {
 }
 
 #[test]
+fn first_lock_in_refedit_preserves_a_placement_that_did_not_move() {
+    for moved in [false, true] {
+        let (mut s, h, was) = editor_scene(Vec3::ZERO);
+        s.execute("imagepositionlock", &json!({"block":"TITLE", "handle":LEAF.hex(), "locked":false})).unwrap();
+        s.execute("refedit", &json!({"handle":h.hex()})).unwrap();
+        let edit = s.doc().unwrap().refedit.as_ref().unwrap();
+        let copy = edit.items.iter().find(|i| i.source == Some(LEAF)).unwrap().copy;
+        let inv = edit.to_world.inverse().unwrap();
+        if moved {
+            s.execute("move", &json!({"handles":[copy.hex()], "delta":[0.00001,0]})).unwrap();
+        }
+        s.execute("imagepositionlock", &json!({"handle":copy.hex(), "locked":true})).unwrap();
+        let mut expected = s.doc().unwrap().entity(copy).unwrap().kind.clone();
+        expected.transform(&inv);
+        s.execute("refclose", &json!({"save":true})).unwrap();
+        let saved = saved_picture(&s, "TITLE");
+        assert!(saved.common.image_position_locked());
+        if moved {
+            assert_ne!(block_image(&s).insert, was.insert);
+            assert_eq!(saved.kind, expected);
+        } else {
+            assert_placement(&saved, &was);
+        }
+    }
+}
+
+#[test]
 fn the_lock_write_uses_the_same_case_sensitive_definition_as_the_read() {
     let mut s = Session::new();
     let d = s.doc_mut().unwrap();

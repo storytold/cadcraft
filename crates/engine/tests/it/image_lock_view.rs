@@ -61,6 +61,7 @@ fn block() -> Block {
             gradient: None,
             origin: Vec2::ZERO,
             background: None,
+            pixel_size: None,
             pattern_lines: Vec::new(),
         }),
     ));

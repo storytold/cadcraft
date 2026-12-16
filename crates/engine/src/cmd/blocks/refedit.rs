@@ -103,10 +103,11 @@ fn to_block(inv: &Mat3, e: &Entity, h: Handle) -> Entity {
 /// every representable placement change, including one smaller than the roundoff allowance.
 fn saved_object(inv: &Mat3, r: &RefEdit, original: &Entity, edited: &Entity) -> Entity {
     let mut saved = to_block(inv, edited, original.handle);
-    if crate::image_lock::is_locked(original) {
+    let was_locked = crate::image_lock::is_locked(original);
+    if was_locked || crate::image_lock::is_locked(edited) {
         let shown = to_host(&r.to_world, original, edited.handle);
         let unchanged = match (&shown.kind, &edited.kind) {
-            (EntityKind::Image(was), EntityKind::Image(now)) if r.unlocked_images.contains(&original.handle) => {
+            (EntityKind::Image(was), EntityKind::Image(now)) if !was_locked || r.unlocked_images.contains(&original.handle) => {
                 crate::image_lock::same_placement_exactly(was, now)
             }
             _ => crate::image_lock::same_entity_placement_rounded(&shown, edited),
@@ -1120,7 +1121,7 @@ fn replace_file(file: &std::path::Path, real: &std::path::Path, bytes: &[u8]) ->
 /// block's own placement (the inverse of `to_world`) and keep its lock. A deliberate edit
 /// (unlock, move, lock again) is not compared to the reference: it is what the drafter chose.
 fn check_committed_images(blk: &cadcraft_doc::Block, r: &RefEdit, nd: &Drawing, ents: &[Entity]) -> Result<()> {
-    for e in blk.entities.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Image(_)) && e.common.image_position_locked()) {
+    for e in blk.entities.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Image(_))) {
         let Some(item) = r.items.iter().find(|i| i.source == Some(e.handle)) else { continue };
         let Some(copy) = nd.entity(item.copy) else { continue };
         // The working copy is what the block gets: a writer that rebuilt the object would drop
@@ -1156,7 +1157,7 @@ pub(crate) fn after_command(s: &mut Session, before: &Arc<Drawing>, id: &str) ->
         .iter()
         .any(|store| store.iter().any(|e| !owned.contains(&e.handle) && !st.doc.entity(e.handle).is_some_and(|a| Arc::ptr_eq(a, e))));
     if touched {
-        st.doc = before.clone();
+        st.restore_drawing(before.clone());
         return Some("Only the working set can be edited during REFEDIT (REFSET adds objects, REFCLOSE ends the edit).".into());
     }
     let seed = before.handseed;

@@ -5,7 +5,7 @@ use cadcraft_doc::TagKey;
 use super::draw::entity;
 use super::props::{layer_shown, resolve, resolve_common, transparency};
 use super::text_entity::{mtext, mtext_rect, place_text_entity, text_rect};
-use super::{Builder, Clip, Color, Ctx, Drawing, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip};
+use super::{Builder, Clip, Color, Ctx, Drawing, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip, pen};
 use crate::work::WorkBudget;
 use cadcraft_geom::Bounds2;
 
@@ -41,12 +41,16 @@ pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
         // The reference's own linetype scale (group 48) multiplies that of the objects inside,
         // as LTSCALE does for the drawing (tests/block_ltscale.rs).
         lt_factor: ctx.lt_factor * if e.common.ltscale.is_finite() && e.common.ltscale > 0.0 { e.common.ltscale } else { 1.0 },
+        // The window carries into the block: its contents are culled through their own transform.
+        cull: ctx.cull,
         block_pstyle: ctx.block_pstyle,
         // The reference's own, set by the caller (`Builder::transparency` while it draws).
         block_transparency: ctx.block_transparency,
         // Proxy graphics are drawn as part of the block they are in; a block reference or a
         // dimension sets its own block instead.
         block: ctx.block,
+        // A block inside a dimension's block (an arrowhead) is an ordinary block.
+        dim_block: false,
     }
 }
 
@@ -75,13 +79,53 @@ pub(crate) fn proxy(b: &mut Builder, ctx: &Ctx, e: &Entity, u: &cadcraft_doc::Un
     }
 }
 
+/// Whether `e`, drawn in `ctx`, can draw past its box before the viewport clips it, so culling it
+/// by its box would lose what shows: text or shapes of its effective linetype (its own, its
+/// layer's, the block reference's, or a plot style's in its place), or a plot style's line ends
+/// and joins on a line wider than [`pen::WIDE_MM`] (#3898).
+fn draws_past_box(b: &Builder, ctx: &Ctx, e: &Entity) -> bool {
+    // Nothing to resolve (the common case, and the one the cull is for) when no linetype of the
+    // drawing is decorated and no plot style can widen a line or bring its own decorated linetype.
+    if !ctx.cull.is_some_and(|c| c.decorated_linetypes) && !b.styles.is_some_and(|s| s.may_draw_past_box()) {
+        return false;
+    }
+    let (rgb, lw, lt, ..) = resolve(ctx, e, b.plotting);
+    let named = b.styles.and_then(|s| s.named_index(ctx, &e.common));
+    let lt = match b.styles.and_then(|s| s.linetype(rgb, named)) {
+        Some(over) => over,
+        None => lt,
+    };
+    // The draw lays out linetypes and builds their texts and shapes only when the options ask.
+    if lt.as_ref().is_some_and(crate::decorated) && b.opts.linetypes && b.opts.text {
+        return true;
+    }
+    b.styles.is_some_and(|s| {
+        let lw = if b.opts.lineweights { lw } else { 0.0 };
+        s.pen(rgb, named).shapes_lines() && s.apply(rgb, named, lw, b.opts.lineweights).1 > pen::WIDE_MM
+    })
+}
+
 /// `own` is the reference's resolved transparency without its locked-layer fade: what ByBlock
 /// children inherit (a child fades only for its own layer).
 pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, rgb: Ink, own: u8) {
     if ctx.depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
         return;
     }
+    // A cancelled build draws nothing more, not even the reference's attributes (its list is
+    // discarded).
+    if b.opts.cancelled() {
+        return;
+    }
     if let Some(blk) = ctx.d.block(&ins.block) {
+        // An external reference whose file was not found or could not be loaded, and so has no
+        // contents, draws its stored path at the insertion point instead of nothing (its
+        // attributes, if it has any, follow as for any reference).
+        if let Some(path) = blk.xref_path.as_deref()
+            && matches!(blk.xref_status, cadcraft_doc::XrefStatus::NotFound | cadcraft_doc::XrefStatus::Unresolved)
+            && blk.entities.is_empty()
+        {
+            missing_xref(b, ctx, e, ins, path);
+        }
         // ATTMODE (ATTDISP) for the block's constant attributes, as for its other attributes.
         let attmode = ctx.d.header.i64("ATTMODE", 1);
         // The reference's attributes by tag, gathered at the first constant definition that asks
@@ -96,6 +140,11 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
         let rows = ins.rows.clamp(1, MAX_BLOCK_COPIES);
         'copies: for r in 0..rows {
             for c in 0..cols {
+                // Before the copy is set up (its transform, XCLIP region and part): a block with
+                // no objects never reaches the check on its objects below.
+                if b.opts.cancelled() {
+                    return;
+                }
                 if !b.expand() {
                     break 'copies;
                 }
@@ -121,6 +170,12 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                 let target = part.as_mut().unwrap_or(&mut *b);
                 let mut stop = false;
                 for be in blk.entities.iter() {
+                    // A cancelled build ends the reference here, before the cull reads geometry
+                    // (a spline's control points) and without the clip, the frame and the
+                    // attributes below, unlike an expansion-budget stop, which finishes them.
+                    if target.opts.cancelled() {
+                        return;
+                    }
                     // Every visit is charged, drawn or not, so a block of definitions can't make
                     // the copies loop free.
                     if !target.expand() {
@@ -149,7 +204,27 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                         }
                         continue;
                     }
+                    // Model space seen through a viewport builds only what can reach its window,
+                    // not the whole block to clip it away afterwards (#1719). An object that draws
+                    // past its box before the clip (a decorated linetype, a plot style's wide ends)
+                    // is built and clipped as before.
+                    // For a spline the cull may scan its controls and knots on every copy.
+                    // An invisible one pays no geometry cost, as in the normal draw path.
+                    if sub.cull.is_some() && matches!(be.kind, EntityKind::Spline(_)) {
+                        let (_, _, _, _, visible, _, _) = resolve(&sub, be, target.plotting);
+                        if !visible {
+                            continue;
+                        }
+                    }
+                    if sub.cull.is_some_and(|c| !c.reaches(be, &sub.xf, sub.depth)) && !draws_past_box(target, &sub, be) {
+                        continue;
+                    }
                     entity(target, &sub, be);
+                }
+                // A cancel that came during the last object (a nested reference ends at its own
+                // check and returns here) finishes no copy either: no clip, frame or attributes.
+                if target.opts.cancelled() {
+                    return;
                 }
                 if let (Some(part), Some((region, inverted))) = (part, &clip) {
                     b.list.expanded = part.list.expanded;
@@ -258,6 +333,45 @@ fn constant_definition_box<'i>(
     Ok(())
 }
 
+/// The stand-in for a missing external reference: its stored path as a line of text at the
+/// insertion point, along the reference's rotation, TEXTSIZE high at the reference's scale. The
+/// path is shown as stored: `%` and `\` are written as text codes, so a `%%d` or `\U+` in it is
+/// not read as one. Control characters (a line break, a tab, an escape) are left out. A path
+/// longer than 260 characters shows its last 257 after `...`, so the file name stays.
+fn missing_xref(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, path: &str) {
+    const MAX: usize = 260;
+    let shown: Vec<char> = path.chars().filter(|c| !c.is_control()).collect();
+    let (dots, tail) = match shown.len().checked_sub(MAX) {
+        Some(over) if over > 0 => ("...", shown.get(over + 3..).unwrap_or_default()),
+        _ => ("", shown.as_slice()),
+    };
+    let size = ctx.d.header.f64("TEXTSIZE", 2.5);
+    let size = if size.is_finite() && size > 0.0 { size } else { 2.5 };
+    let scale = ins.scale.x.abs().max(ins.scale.y.abs());
+    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let text = cadcraft_doc::Text {
+        insert: ins.insert,
+        align_pt: None,
+        height: size * scale,
+        value: std::iter::once(dots.to_string())
+            .chain(tail.iter().map(|&c| match c {
+                '%' => "%%%".to_string(),
+                '\\' => "%%092".to_string(),
+                c => c.to_string(),
+            }))
+            .collect(),
+        rotation: ins.rotation,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: cadcraft_doc::HAlign::Left,
+        valign: cadcraft_doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    };
+    entity(b, ctx, &Entity { handle: e.handle, common: e.common.clone(), kind: EntityKind::Text(text) });
+}
+
 /// A constant attribute definition `a` (`be`) of reference `ins`'s block as the text it draws:
 /// its value, with the definition's properties. A constant value isn't copied into the reference's
 /// attributes, so it is drawn from the definition. `None` for a variable definition (its attribute
@@ -271,11 +385,7 @@ fn constant_attribute<'i>(
     attmode: i64,
     carried: &mut Option<BTreeMap<TagKey<'i>, &'i cadcraft_doc::Attrib>>,
 ) -> Option<Entity> {
-    if !a.constant
-        || attmode == 0
-        || (a.invisible && attmode != 2)
-        || carried.get_or_insert_with(|| ins.attribs_by_tag()).contains_key(&TagKey(&a.tag))
-    {
+    if !a.constant || !attribute_shown(a.invisible, attmode) || carried.get_or_insert_with(|| ins.attribs_by_tag()).contains_key(&TagKey(&a.tag)) {
         return None;
     }
     let kind = match a.multiline_text() {
@@ -437,6 +547,13 @@ fn xclip_frame(b: &mut Builder, ctx: &Ctx, region: &clip::PolyClip, rgb: Ink) {
     b.polyline(&top, rgb, 0.0, &frame);
 }
 
+/// Whether an attribute (or a constant attribute definition) is drawn under ATTMODE (ATTDISP):
+/// 0 shows no attributes, 1 the visible ones, 2 all of them, the invisible ones included. Picking
+/// follows the same rule, so what can't be seen can't be picked.
+pub fn attribute_shown(invisible: bool, attmode: i64) -> bool {
+    attmode != 0 && (!invisible || attmode == 2)
+}
+
 /// The attributes of block reference `e` (`ins`).
 fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, rgb: Ink, own: u8) {
     if b.opts.text {
@@ -457,8 +574,13 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
             }
             // ATTMODE (ATTDISP): 0 shows no attributes, 1 the visible ones, 2 all of them.
             let def = defs.get(&a.tag.to_ascii_lowercase()).copied();
-            if !attribute_shown(ctx.d, ctx.block_layer.as_deref(), ctx.frozen, e, a, def, b.plotting) {
+            if !attribute_value_shown(ctx.d, ctx.block_layer.as_deref(), ctx.frozen, e, a, def, b.plotting) {
                 continue;
+            }
+            if let Some(def) = def
+                && b.entity_layout_payload(def).is_none()
+            {
+                break;
             }
             // A multiline attribute is drawn as its multiline text.
             if b.work.is_some() && a.multiline.is_some() && !b.spend_work(attrib_work(a)) {
@@ -553,7 +675,7 @@ fn attribute_common(a: &cadcraft_doc::Attrib, def: Option<&Entity>) -> cadcraft_
 /// layers frozen in the view and the definition's own visible flag. Only those two properties
 /// decide visibility, so this borrows them from the value and its definition rather than copying
 /// the properties the build resolves colours from.
-fn attribute_shown(
+fn attribute_value_shown(
     d: &Drawing,
     inherited: Option<&str>,
     frozen: &[String],
@@ -563,7 +685,7 @@ fn attribute_shown(
     plotting: bool,
 ) -> bool {
     let attmode = d.header.i64("ATTMODE", 1);
-    if attmode == 0 || (a.invisible && attmode != 2) {
+    if !attribute_shown(a.invisible, attmode) || a.modes.hidden {
         return false;
     }
     let layer = a.props.layer.as_deref().or(def.map(|d| d.common.layer.as_str())).unwrap_or("0");
@@ -701,13 +823,13 @@ impl AttributeWork {
     /// Charge one visited reference, block entity or row/column cell; false once the cap is spent.
     fn visit(&mut self) -> bool {
         self.visits = self.visits.saturating_add(1);
-        self.visits <= MAX_ATTRIBUTE_VISITS
+        self.visits <= MAX_ATTRIBUTE_VISITS && self.charge(1)
     }
     /// Charge `objects` a block-graph loop search looked at against the same visit budget;
     /// false once the caller's allowance is spent, which stops the scan as an incomplete one.
     fn work(&mut self, objects: usize, cap: usize) -> bool {
         self.visits = self.visits.saturating_add(objects);
-        self.visits <= cap
+        self.visits <= cap && self.charge(objects)
     }
     /// A limit stopped the walk before it covered the reference's values: what it collected is not
     /// proof of completeness.
@@ -1174,10 +1296,10 @@ fn scan_text_boxes(
         return AttributeBoxScan { boxes: Vec::new(), complete: false, work: work.bytes };
     }
     let scaled;
-    let e = match d.anno_draw_in(e, anno) {
+    let e = match d.anno_draw_for(e, anno) {
         cadcraft_doc::AnnoDraw::Hidden => return AttributeBoxScan { boxes: Vec::new(), complete: true, work: work.bytes },
-        cadcraft_doc::AnnoDraw::Scaled(f) => {
-            let mut s = cadcraft_doc::anno_scaled(e, f);
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
+            let mut s = d.anno_placed(e, factor, by);
             s.common.anno_scales.clear();
             scaled = s;
             &scaled
@@ -1434,7 +1556,7 @@ fn collect_container_content_boxes<'a>(
                 work.stopped();
                 return;
             }
-            if !attribute_shown(geo.d, geo.block_layer, geo.frozen, e, a, def, false) {
+            if !attribute_value_shown(geo.d, geo.block_layer, geo.frozen, e, a, def, false) {
                 continue;
             }
             // The drawing-owned style the value draws with is cloned and resolved by the placement

@@ -7291,6 +7291,7 @@ fn a_notched_polygon_window_cannot_select_through_a_solid_hatch() {
             gradient: None,
             origin: Vec2::ZERO,
             background: None,
+            pixel_size: None,
             pattern_lines: Vec::new(),
         }),
     });

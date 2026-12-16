@@ -64,6 +64,13 @@ pub fn open(app: &mut CadApp, kind: ArrayLiveKind) {
     app.ui.dialog = Some("array".into());
 }
 
+/// Whether repeating `id` from an empty command line opens this window again. True for the
+/// commands whose window `open` starts an engine command directly, so they become the session's
+/// `last_command`; a future window+start command is added here.
+pub fn owns_repeat(id: &str) -> bool {
+    matches!(id, "arrayrect" | "arraypolar")
+}
+
 /// OK: finish the running array. True when the window closes.
 pub fn ok(app: &mut CadApp) -> bool {
     if let Some(st) = app.array_dlg.as_mut() {

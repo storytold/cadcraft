@@ -31,8 +31,32 @@ pub fn is_reserved_xdata_app(name: &str) -> bool {
 /// than kept raw: the [`RESERVED_XDATA_APPS`] on any entity, and `ACAD` on a dimension, whose
 /// `ACAD` run (`DSTYLE`) holds its dimension-style overrides. The reader models those too, so
 /// raw groups set under such a name would be dropped on save; they are refused instead.
+/// [`is_model_xdata`] also knows the one list of a leader's `ACAD` run that is modelled.
 pub fn is_model_xdata_app(name: &str, kind: &super::EntityKind) -> bool {
     is_reserved_xdata_app(name) || (name.trim().eq_ignore_ascii_case("ACAD") && matches!(kind, super::EntityKind::Dimension(_)))
+}
+
+/// The list in a dimension's or a leader's `ACAD` xdata that holds its dimension-style overrides.
+const DSTYLE_LIST: &str = "DSTYLE";
+
+/// Whether `groups` (one application's xdata, its `1001` left out) hold a list named `name`
+/// (any case): a `1000 <name>` group followed by `1002 {`. A string that only reads `<name>`
+/// starts no list.
+fn has_xdata_list(groups: &[RawTag], name: &str) -> bool {
+    groups.windows(2).any(
+        |w| matches!(w, [n, open] if n.code == 1000 && n.value.trim().eq_ignore_ascii_case(name) && open.code == 1002 && open.value.trim() == "{"),
+    )
+}
+
+/// Whether `groups`, given as raw xdata of application `name` for an entity of `kind`, hold
+/// what is written from the model: all data of an application [`is_model_xdata_app`] names,
+/// and on a leader an `ACAD` run with a `DSTYLE` list. A leader's `DSTYLE` list is its
+/// dimension-style overrides, read into the leader and written from it; raw groups with one
+/// would be dropped on save or contradict the overrides, so they are refused instead. The rest
+/// of a leader's `ACAD` data is kept raw and may be set.
+pub fn is_model_xdata(name: &str, groups: &[RawTag], kind: &super::EntityKind) -> bool {
+    is_model_xdata_app(name, kind)
+        || (name.trim().eq_ignore_ascii_case("ACAD") && matches!(kind, super::EntityKind::Leader(_)) && has_xdata_list(groups, DSTYLE_LIST))
 }
 
 /// Why an application name or a run of xdata groups was refused.
@@ -212,6 +236,30 @@ mod tests {
 
     fn t(code: i32, value: &str) -> RawTag {
         RawTag { code, value: value.into() }
+    }
+
+    /// `ACAD` xdata is modelled as a DSTYLE list on a leader (a name followed by an opening
+    /// brace, anywhere in the run, any case), and not on another entity or under another name.
+    #[test]
+    fn a_leaders_dstyle_list_is_model_data_and_its_other_acad_data_is_not() {
+        use super::super::{EntityKind, Leader, Line};
+        use cadcraft_geom::Vec3;
+        let leader = EntityKind::Leader(Leader {
+            vertices: vec![Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0)],
+            arrow: true,
+            spline: false,
+            style: "Standard".into(),
+            overrides: serde_json::Map::new(),
+        });
+        let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) });
+        let list = [t(1000, "MINE"), t(1000, " dstyle "), t(1002, "{"), t(1070, "41"), t(1040, "9.0"), t(1002, "}")];
+        let loose = [t(1000, "DSTYLE"), t(1070, "41"), t(1000, "OTHER"), t(1002, "{"), t(1002, "}")];
+        assert!(is_model_xdata("acad", &list, &leader));
+        assert!(!is_model_xdata("ACAD", &loose, &leader), "a string that only reads DSTYLE starts no list");
+        assert!(!is_model_xdata("ACAD", &[], &leader));
+        assert!(!is_model_xdata("ACME", &list, &leader), "another application's list is its own");
+        assert!(!is_model_xdata("ACAD", &list, &line));
+        assert!(is_model_xdata("CADCRAFT", &[], &leader) && is_model_xdata("CADCRAFT", &[], &line));
     }
 
     #[test]
