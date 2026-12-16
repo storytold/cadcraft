@@ -273,11 +273,13 @@ fn spline(t: &T, from_dwg: bool) -> Spline {
     let fit_opts = cadcraft_geom::FitOptions { knots: spacing.unwrap_or_default(), start_tangent: tangent(12), end_tangent: tangent(13), tolerance }
         .sanitized_keeping_length();
     let mut sp = Spline { degree, knots, control, weights, fit: fit.clone(), closed, fit_opts };
-    // Rebuilt only while the fitter passes through the points (a closed fit falls back on one more
-    // point than it has): above that it makes them control points, so the converter's curve, which
-    // passes through them, is kept with the spacing for later refits. The cap also bounds the work
-    // the rebuild adds to reading the converter's output.
-    let rebuilt = (2..cadcraft_geom::MAX_INTERP_POINTS).contains(&fit.len());
+    // Rebuilt only while the fitter passes through the points: an open fit of up to
+    // MAX_INTERP_POINTS, a closed one of one fewer (its fallback adds a point). Above that it makes
+    // them control points, so the converter's curve, which passes through them, is kept with the
+    // spacing for later refits. The cap also bounds the work the rebuild adds to reading the
+    // converter's output.
+    let most = cadcraft_geom::MAX_INTERP_POINTS - usize::from(closed);
+    let rebuilt = (2..=most).contains(&fit.len());
     if spacing.is_some() && rebuilt || !sp.is_valid() && fit.len() >= 2 {
         sp = Spline::fit_with_end_derivatives(&fit, sp.closed, fit_opts);
     } else if !sp.is_valid() && sp.control.len() >= 2 {

@@ -977,38 +977,59 @@ mod entity_list_tests {
 mod dwg_spline_tests {
     use super::*;
 
+    /// A DXF converted from DWG holding one uniform-spacing SPLINE with these fit points, and the
+    /// converter's control points and knots for them.
+    fn dwg_spline(fit: &[Vec2], converted: &cadcraft_geom::Spline, closed: bool) -> cadcraft_geom::Spline {
+        let mut s = format!(
+            "0\nSECTION\n2\nENTITIES\n0\nSPLINE\n8\n0\n70\n{}\n71\n3\n72\n{}\n73\n{}\n74\n{}\n",
+            8 | 128 | u8::from(closed),
+            converted.knots.len(),
+            converted.control.len(),
+            fit.len()
+        );
+        for k in &converted.knots {
+            s.push_str(&format!("40\n{k}\n"));
+        }
+        for c in &converted.control {
+            s.push_str(&format!("10\n{}\n20\n{}\n30\n0\n", c.x, c.y));
+        }
+        for p in fit {
+            s.push_str(&format!("11\n{}\n21\n{}\n31\n0\n", p.x, p.y));
+        }
+        s.push_str("0\nENDSEC\n0\nEOF\n");
+        let d = read_with_origin(s.as_bytes(), true, &ReadControl::default()).unwrap();
+        let Some(EntityKind::Spline(sp)) = d.model.iter().next().map(|e| &e.kind) else { panic!("no spline") };
+        sp.clone()
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "The fit point count is bounded by MAX_INTERP_POINTS + 1, so it is exact as f64.")]
+    fn zigzag(n: usize) -> (Vec<Vec2>, cadcraft_geom::Spline) {
+        let fit: Vec<Vec2> = (0..n).map(|i| Vec2::new(i as f64, (i % 3) as f64)).collect();
+        let converted = cadcraft_geom::Spline::from_control(fit.iter().map(|p| *p + Vec2::new(0.0, 1.0)).collect(), 3);
+        (fit, converted)
+    }
+
     /// A DWG fit spline with uniform spacing and more fit points than the fitter interpolates keeps
     /// the converter's curve, which passes through them, rather than one that makes them its
     /// control points, and keeps the spacing for later refits.
     #[test]
-    #[expect(clippy::cast_precision_loss, reason = "The fit point count is bounded by MAX_INTERP_POINTS + 1, so it is exact as f64.")]
     fn a_dwg_spline_with_more_fit_points_than_are_interpolated_keeps_the_converted_curve() {
-        let n = cadcraft_geom::MAX_INTERP_POINTS + 1;
-        let fit: Vec<Vec2> = (0..n).map(|i| Vec2::new(i as f64, (i % 3) as f64)).collect();
-        let converted = cadcraft_geom::Spline::from_control(fit.iter().map(|p| *p + Vec2::new(0.0, 1.0)).collect(), 3);
+        let (fit, converted) = zigzag(cadcraft_geom::MAX_INTERP_POINTS + 1);
         for closed in [false, true] {
-            let mut s = format!(
-                "0\nSECTION\n2\nENTITIES\n0\nSPLINE\n8\n0\n70\n{}\n71\n3\n72\n{}\n73\n{}\n74\n{}\n",
-                8 | 128 | u8::from(closed),
-                converted.knots.len(),
-                converted.control.len(),
-                fit.len()
-            );
-            for k in &converted.knots {
-                s.push_str(&format!("40\n{k}\n"));
-            }
-            for c in &converted.control {
-                s.push_str(&format!("10\n{}\n20\n{}\n30\n0\n", c.x, c.y));
-            }
-            for p in &fit {
-                s.push_str(&format!("11\n{}\n21\n{}\n31\n0\n", p.x, p.y));
-            }
-            s.push_str("0\nENDSEC\n0\nEOF\n");
-            let d = read_with_origin(s.as_bytes(), true, &ReadControl::default()).unwrap();
-            let Some(EntityKind::Spline(sp)) = d.model.iter().next().map(|e| &e.kind) else { panic!("no spline") };
+            let sp = dwg_spline(&fit, &converted, closed);
             assert_eq!(sp.control, converted.control, "closed={closed}");
             assert_eq!(sp.knots, converted.knots, "closed={closed}");
             assert_eq!(sp.fit_opts.knots, cadcraft_geom::KnotParam::Uniform, "closed={closed}");
         }
+    }
+
+    /// An open fit of exactly as many points as the fitter interpolates is still rebuilt with the
+    /// spacing the file gives, not kept as the converter's curve.
+    #[test]
+    fn an_open_dwg_spline_at_the_fit_point_limit_is_rebuilt_with_its_spacing() {
+        let (fit, converted) = zigzag(cadcraft_geom::MAX_INTERP_POINTS);
+        let sp = dwg_spline(&fit, &converted, false);
+        assert_ne!(sp.control, converted.control, "rebuilt, not the converter's curve");
+        assert_eq!(sp.fit_opts.knots, cadcraft_geom::KnotParam::Uniform);
     }
 }
