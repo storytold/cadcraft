@@ -600,7 +600,7 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
                         action = Some(("pagesetup", json!({ "layout": name, k: v })));
                     }
                 }
-                if page.plot_area == "window" {
+                if page.plot_area.eq_ignore_ascii_case("window") {
                     let mut win = page.plot_window;
                     let mut changed = false;
                     let layout_name = name.as_str();
@@ -790,14 +790,14 @@ fn plot_style_param(page: &cadcraft_doc::PageSetup) -> &str {
 }
 
 fn area_label(a: &str) -> &str {
-    match a {
-        "layout" => "Layout",
+    match a.trim().to_ascii_lowercase().as_str() {
+        "" | "layout" => "Layout",
         "extents" => "Extents",
         "display" => "Display",
         "limits" => "Limits",
         "view" => "View",
         "window" => "Window",
-        other => other,
+        _ => a,
     }
 }
 
@@ -892,12 +892,17 @@ fn page_rows(
     // Why: CADCraft SVG still exports a layout's whole sheet, so it must not offer an area whose
     // preview would differ from the saved file (#3931).
     let areas = rows.area_choices(page);
+    let selected = if rows.svg && cadcraft_render::paper::PlotArea::for_layout(&page.plot_area) == cadcraft_render::paper::PlotArea::Layout {
+        "layout"
+    } else {
+        page.plot_area.as_str()
+    };
     ui.add_enabled_ui(areas.len() > 1, |ui| {
         egui::ComboBox::from_id_salt(salt.with("area"))
-            .selected_text(area_label(&page.plot_area))
+            .selected_text(area_label(selected))
             .show_ui(ui, |ui| {
                 for a in &areas {
-                    if ui.selectable_label(page.plot_area == *a, area_label(a)).clicked() && page.plot_area != *a {
+                    if ui.selectable_label(selected.eq_ignore_ascii_case(a), area_label(a)).clicked() && !selected.eq_ignore_ascii_case(a) {
                         change = Some(("plotArea", json!(a)));
                     }
                 }
@@ -1070,6 +1075,7 @@ pub fn plot_window_resume(app: &mut CadApp, ctx: &egui::Context) {
     if let (Some(w), Some(mut st)) = (app.session.plot_window.take(), temp::<PlotState>(ctx, "plot_state")) {
         st.window = [w.min.x, w.min.y, w.max.x, w.max.y];
         st.page.plot_area = "window".into();
+        st.area_changed = true;
         set_temp(ctx, "plot_state", st);
     }
     app.ui.dialog = Some("plot".into());
@@ -1096,20 +1102,20 @@ struct PlotState {
     window: [f64; 4],
     /// Copies a system printer prints.
     copies: u32,
+    /// Whether the user changed the plot area in the dialog (so untouched stored `"view"` or
+    /// `"limits"` are not overwritten on Apply to Layout).
+    area_changed: bool,
     /// Model-space placement; stays outside PageSetup so layouts keep their existing behavior.
     center: bool,
     offset_mm: [f64; 2],
 }
 
-/// The page setup a plot of `target` starts from: the layout's, or model-space defaults (fitted
-/// extents on A4 in metric drawings, ANSI A otherwise).
+/// The page setup a plot of `target` starts from: the layout's (keeping its stored `plot_area`
+/// intact until changed), or model-space defaults (fitted extents on A4 in metric drawings, ANSI A
+/// otherwise).
 fn plot_page(d: &cadcraft_doc::Drawing, target: &str) -> cadcraft_doc::PageSetup {
     if let Some(l) = d.layouts.iter().find(|l| l.name == target) {
-        let mut page = l.page.clone();
-        // Unsupported stored layout areas (such as "limits" or a DXF named "view", group 74 = 3)
-        // fall back to plotting the whole sheet rather than rewriting them into "display".
-        page.plot_area = cadcraft_render::paper::PlotArea::for_layout(&page.plot_area).as_str().into();
-        return page;
+        return l.page.clone();
     }
     // Model remembers only its plot style table.
     let plot_style_table = d.model_page.as_ref().map(|m| m.plot_style_table.clone()).unwrap_or_default();
@@ -1181,11 +1187,21 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
             o.insert("plotStyleTable".into(), json!(style_label(page)));
         }
         // Every area is passed for a layout too: its Window, Extents or Display choice must reach
-        // the plotter, and Apply to Layout stores the same fields.
-        o.insert("plotArea".into(), json!(page.plot_area));
-        if page.plot_area == "window" {
-            let [x1, y1, x2, y2] = st.window;
-            o.insert("window".into(), json!([[x1, y1], [x2, y2]]));
+        // the plotter, while unsupported stored layout areas (such as "view" or "limits") map to
+        // "layout" without mutating the page setup.
+        if st.target == "Model" {
+            o.insert("plotArea".into(), json!(page.plot_area));
+            if page.plot_area.eq_ignore_ascii_case("window") {
+                let [x1, y1, x2, y2] = st.window;
+                o.insert("window".into(), json!([[x1, y1], [x2, y2]]));
+            }
+        } else {
+            let area = cadcraft_render::paper::PlotArea::for_layout(&page.plot_area).as_str();
+            o.insert("plotArea".into(), json!(area));
+            if area == "window" {
+                let [x1, y1, x2, y2] = st.window;
+                o.insert("window".into(), json!([[x1, y1], [x2, y2]]));
+            }
         }
         if !page.scale_to_fit {
             o.insert("scale".into(), json!(page.scale));
@@ -1200,6 +1216,33 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
         } else {
             o.insert("center".into(), json!(page.center));
         }
+    }
+    p
+}
+
+/// Parameters for `pagesetup` when "Apply to Layout" is clicked on a layout in the Plot dialog:
+/// `plotArea` is omitted unless the user changed it, so stored `"view"` or `"limits"` are kept.
+fn apply_layout_params(st: &PlotState) -> Value {
+    let page = &st.page;
+    let mut p = json!({
+        "layout": st.target,
+        "paper": page.paper,
+        "landscape": page.landscape,
+        "scaleToFit": page.scale_to_fit,
+        "lineweights": page.lineweights,
+        "plotTransparency": page.plot_transparency,
+        "plotStyleTable": plot_style_param(page),
+        "center": page.center,
+    });
+    if st.area_changed {
+        p["plotArea"] = json!(page.plot_area);
+    }
+    if !page.scale_to_fit {
+        p["scale"] = json!(page.scale);
+    }
+    if page.plot_area.eq_ignore_ascii_case("window") {
+        let [x1, y1, x2, y2] = st.window;
+        p["window"] = json!([[x1, y1], [x2, y2]]);
     }
     p
 }
@@ -1233,7 +1276,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         let target = app.session.layout_space().tab_name().to_string();
         let page = plot_page(d, &target);
         let window = plot_window_from(d, &target, &page);
-        PlotState { generation, page, target, window, center: true, offset_mm: [0.0, 0.0], copies: 1 }
+        PlotState { generation, page, target, window, center: true, offset_mm: [0.0, 0.0], copies: 1, area_changed: false }
     });
     let model = st.target == "Model";
     let choices = PageChoices::new(ctx, d);
@@ -1267,6 +1310,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                         st.page = plot_page(d, n);
                         st.window = plot_window_from(d, n, &st.page);
                         st.target = n.clone();
+                        st.area_changed = false;
                     }
                 }
             });
@@ -1285,6 +1329,9 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     if k == NEW_TABLE || k == EDIT_TABLE {
                         menu = Some((k, v));
                     } else {
+                        if k == "plotArea" {
+                            st.area_changed = true;
+                        }
                         apply_page_change(&mut st.page, k, &v);
                     }
                 }
@@ -1293,7 +1340,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     ui.add(egui::DragValue::new(&mut st.copies).range(1..=999)).labelled_by(label.id);
                     ui.end_row();
                 }
-                if st.page.plot_area == "window" {
+                if st.page.plot_area.eq_ignore_ascii_case("window") {
                     for i in [0, 2] {
                         // Each field has its own name for a screen reader: the corner and the axis.
                         let (corner_label, axis_names) = if i == 0 {
@@ -1322,8 +1369,11 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             });
             sheet_sketch(ui, &st.page, &t);
         });
-        let svg_area_ok = model || !page_is_svg(&st.page, &choices) || st.page.plot_area == "layout";
-        let window_ok = svg_area_ok && (st.page.plot_area != "window" || cadcraft_render::paper::window_from_array(st.window).is_ok());
+        let svg_area_ok = model
+            || !page_is_svg(&st.page, &choices)
+            || cadcraft_render::paper::PlotArea::for_layout(&st.page.plot_area) == cadcraft_render::paper::PlotArea::Layout;
+        let valid_window = !st.page.plot_area.eq_ignore_ascii_case("window") || cadcraft_render::paper::window_from_array(st.window).is_ok();
+        let window_ok = svg_area_ok && valid_window;
         let disabled_why = if !svg_area_ok {
             crate::tl!("CADCraft SVG plots a layout's whole sheet: choose Layout, or plot with PDF or PNG.")
         } else {
@@ -1338,27 +1388,13 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                 if ui.button("Apply to Layout").on_hover_text("Remember this plot style table for Model").clicked() {
                     action = Some(("pagesetup", json!({ "layout": "Model", "plotStyleTable": style_label(&st.page) })));
                 }
-            } else if ui.button("Apply to Layout").on_hover_text("Save these settings in the layout's page setup").clicked() {
-                let page = &st.page;
-                let mut p = json!({
-                    "layout": st.target,
-                    "paper": page.paper,
-                    "landscape": page.landscape,
-                    "scaleToFit": page.scale_to_fit,
-                    "lineweights": page.lineweights,
-                    "plotTransparency": page.plot_transparency,
-                    "plotStyleTable": plot_style_param(page),
-                    "plotArea": page.plot_area,
-                    "center": page.center,
-                });
-                if !page.scale_to_fit {
-                    p["scale"] = json!(page.scale);
-                }
-                if page.plot_area == "window" {
-                    let [x1, y1, x2, y2] = st.window;
-                    p["window"] = json!([[x1, y1], [x2, y2]]);
-                }
-                action = Some(("pagesetup", p));
+            } else if ui
+                .add_enabled(valid_window, egui::Button::new("Apply to Layout"))
+                .on_hover_text("Save these settings in the layout's page setup")
+                .on_disabled_hover_text(crate::tl!("The window needs a width and a height greater than 1e-9."))
+                .clicked()
+            {
+                action = Some(("pagesetup", apply_layout_params(&st)));
             }
             preview = ui
                 .add_enabled(window_ok, egui::Button::new("Preview"))
@@ -1574,6 +1610,7 @@ mod plot_dialog_tests {
             center: true,
             offset_mm: [0.0, 0.0],
             copies: 1,
+            area_changed: false,
         }
     }
 
@@ -1755,9 +1792,67 @@ mod plot_dialog_tests {
     fn plot_page_keeps_view_separate_from_display() {
         let mut d = cadcraft_doc::Drawing::new_metric();
         d.layouts.by_name_mut("Layout1").unwrap().page.plot_area = "view".into();
-        assert_eq!(plot_page(&d, "Layout1").plot_area, "layout");
+        assert_eq!(plot_page(&d, "Layout1").plot_area, "view");
         d.layouts.by_name_mut("Layout1").unwrap().page.plot_area = "display".into();
         assert_eq!(plot_page(&d, "Layout1").plot_area, "display");
+    }
+
+    #[test]
+    fn apply_layout_preserves_untouched_stored_view_and_limits_while_plot_params_falls_back() {
+        let mut d = cadcraft_doc::Drawing::new_metric();
+        for stored in ["view", "limits"] {
+            d.layouts.by_name_mut("Layout1").unwrap().page.plot_area = stored.into();
+            let mut st = PlotState {
+                generation: 0,
+                page: plot_page(&d, "Layout1"),
+                target: "Layout1".into(),
+                window: [0.0, 0.0, 10.0, 10.0],
+                copies: 1,
+                area_changed: false,
+                center: false,
+                offset_mm: [0.0, 0.0],
+            };
+            assert!(apply_layout_params(&st).get("plotArea").is_none(), "{stored}: untouched area is not overwritten");
+            assert_eq!(plot_params(&st, None)["plotArea"], json!("layout"), "{stored}: plot_params falls back to layout");
+
+            st.page.plot_area = "extents".into();
+            st.area_changed = true;
+            assert_eq!(apply_layout_params(&st)["plotArea"], json!("extents"));
+            assert_eq!(plot_params(&st, None)["plotArea"], json!("extents"));
+        }
+    }
+
+    #[test]
+    fn area_label_is_case_insensitive_and_defaults_empty_to_layout() {
+        assert_eq!(area_label(""), "Layout");
+        assert_eq!(area_label("VIEW"), "View");
+        assert_eq!(area_label("Limits"), "Limits");
+        assert_eq!(area_label("window"), "Window");
+    }
+
+    #[test]
+    fn plot_dialog_disables_apply_to_layout_when_window_is_degenerate() {
+        use egui_kittest::{
+            Harness,
+            kittest::{NodeT, Queryable},
+        };
+
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.run("layout.set", json!({ "name": "Layout1" })).unwrap();
+        let mut st = state("Layout1");
+        st.page.plot_area = "window".into();
+        st.window = [0.0, 0.0, 0.0, 0.0];
+
+        let mut h = Harness::builder().with_size(egui::vec2(720.0, 620.0)).with_accessibility_check(false).build_ui_state(
+            |ui, (app, open): &mut (CadApp, bool)| {
+                let _ = plot(app, ui.ctx(), open);
+            },
+            (app, true),
+        );
+        set_temp(&h.ctx, "plot_state", st);
+        h.run_steps(3);
+        let apply = h.get_by_role_and_label(egui::accesskit::Role::Button, "Apply to Layout");
+        assert!(apply.accesskit_node().is_disabled(), "Apply to Layout must be disabled when window is degenerate");
     }
 
     #[test]

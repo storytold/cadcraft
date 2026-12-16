@@ -406,18 +406,23 @@ mod tests {
         d
     }
 
-    /// Degenerate windows are a clear error, never a blank page; a saved scale of 0 or not finite
-    /// is ignored, and PDF and PNG still plot.
+    /// Degenerate or non-finite stored windows, a window off the drawing, and a saved scale of 0
+    /// or not finite fall back to the sheet when plotted by default; an explicit `window` plot
+    /// still returns an error.
     #[test]
-    fn degenerate_saved_windows_are_an_error_and_bad_scales_fall_back() {
+    fn hostile_saved_setups_fall_back_and_never_panic() {
         let sp = Space::Paper("L1".into());
         let nan = f64::NAN;
         let inf = f64::INFINITY;
         for window in [[5.0, 5.0, 5.0, 40.0], [5.0, 5.0, 40.0, 5.0], [nan, 0.0, 10.0, 10.0], [0.0, 0.0, inf, 10.0]] {
             let d = saved_drawing(window, 1.0, true);
-            let e = plot(&d, &sp, &json!({})).expect_err("a degenerate window").to_string();
+            let page = d.layout("L1").unwrap().page.clone();
+            let frame = paper::resolve_plot_frame(&d, &sp, &page, None, None, None).unwrap();
+            assert_eq!((frame.area, frame.window), (paper::PlotArea::Layout, None), "{window:?}");
+            assert!(plot(&d, &sp, &json!({})).unwrap().starts_with(b"%PDF"), "{window:?}");
+            assert!(plot(&d, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).is_ok(), "{window:?}");
+            let e = plot(&d, &sp, &json!({ "plotArea": "window" })).expect_err("explicit window").to_string();
             assert!(e.contains("window"), "{window:?}: {e}");
-            assert!(plot(&d, &sp, &serde_json::from_str(LAYOUT_PNG).unwrap()).is_err(), "{window:?}");
         }
         for scale in [0.0, -2.0, nan, inf] {
             let d = saved_drawing([0.0, 0.0, 100.0, 60.0], scale, false);

@@ -1019,7 +1019,9 @@ fn plot_sheets(cmd: &str, d: &cadcraft_doc::Drawing, v: &Value, include_model_in
 /// PLOT / EXPORTPDF. Besides the page setup overrides, the plotter takes `layouts?: [name |
 /// "Model"] | "all"` (several sheets in one PDF, one page each, labelled with the layout names),
 /// `layers?: bool` (drawing layers as PDF layers, default on), `offLayers?: bool` (layers that
-/// are off on hidden PDF layers), `links?: [{handle, url}]` (hyperlinks) and `title?`.
+/// are off on hidden PDF layers), `links?: [{handle, url}]` (hyperlinks) and `title?`. When
+/// `plotArea` is `"layout"`, `layouts: "all"` skips `"Model"` (even when model space is non-empty),
+/// while an explicit `"Model"` entry in `layouts` is refused.
 fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     let hook = io().and_then(|h| h.plot).ok_or_else(|| bad(cmd, "plotting is not available in this build"))?;
     let asked_layout_area =
@@ -1269,8 +1271,8 @@ fn plot_area(s: &Session, p: &Value, cmd: &str, space: &Space, live_display: boo
         }
     }
     let display = (area == PlotArea::Display && live_display).then(|| current_view(s, space)).flatten();
-    let frame = cadcraft_render::paper::resolve_plot_frame(d, space, &page, Some(area), window, display).map_err(|e| bad(cmd, e))?;
-    let (area, window) = match area {
+    let frame = cadcraft_render::paper::resolve_plot_frame(d, space, &page, asked, window, display).map_err(|e| bad(cmd, e))?;
+    let (area, window) = match frame.area {
         PlotArea::Layout => ("layout".to_string(), None),
         PlotArea::Extents => ("extents".to_string(), None),
         PlotArea::Window => ("window".to_string(), frame.window),

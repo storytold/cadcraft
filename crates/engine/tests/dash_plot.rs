@@ -556,10 +556,10 @@ fn a_layout_is_offered_the_plot_area_it_really_plots() {
     let mut s = session();
     s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": false })).unwrap();
 
-    // A stored area that a layout now plots is what -PLOT offers; limits is not a layout area, so
-    // the sheet is offered instead.
+    // A stored area that a layout now plots is what -PLOT offers; limits and degenerate
+    // windows fall back to the sheet, so Layout is offered instead.
     for (area, window, shown) in
-        [("extents", [0.0; 4], "Extents"), ("display", [0.0; 4], "Display"), ("limits", [0.0; 4], "Layout"), ("window", [0.0; 4], "Window")]
+        [("extents", [0.0; 4], "Extents"), ("display", [0.0; 4], "Display"), ("limits", [0.0; 4], "Layout"), ("window", [0.0; 4], "Layout")]
     {
         store_plot_area(&mut s, "Layout1", area, window);
         s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
@@ -583,6 +583,30 @@ fn a_layout_is_offered_the_plot_area_it_really_plots() {
     s.script("1=1 0,0 Y\n.\nY N N N\n").unwrap();
     assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
     assert_eq!(page(&mut s, "Layout1")["plotArea"], "extents");
+}
+
+/// Pressing Enter at -PAGESETUP's plot area prompt preserves stored `"view"` and `"limits"` on a
+/// layout without overwriting them to `"layout"`; an explicit `L` answer switches to `"layout"`.
+#[test]
+fn dash_pagesetup_enter_preserves_stored_view_and_limits() {
+    let mut s = session();
+    s.execute("pagesetup", &json!({ "layout": "Layout1", "device": "CADCraft PDF", "paper": "A4", "landscape": false })).unwrap();
+
+    for (stored, shown) in [("view", "<View>"), ("limits", "<Limits>")] {
+        store_plot_area(&mut s, "Layout1", stored, [0.0; 4]);
+        s.script("-PAGESETUP\nLayout1\n\n\nM P N\n").unwrap();
+        assert!(asked(&s).contains(shown), "stored {stored}: {}", asked(&s));
+        s.cmdline("").unwrap();
+        s.script("1=1 0,0 Y\n.\nY N N N\n").unwrap();
+        assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+        assert_eq!(page(&mut s, "Layout1")["plotArea"], stored);
+    }
+
+    // Explicitly answering Layout overwrites stored `"view"` to `"layout"`.
+    store_plot_area(&mut s, "Layout1", "view", [0.0; 4]);
+    s.script("-PAGESETUP\nLayout1\n\n\nM P N\nL\n1=1 0,0 Y\n.\nY N N N\n").unwrap();
+    assert!(s.current_prompt().is_none(), "the command ended: {:?}", s.current_prompt());
+    assert_eq!(page(&mut s, "Layout1")["plotArea"], "layout");
 }
 
 /// A typed Window answer is a request for new corners, even when the layout already stores one.

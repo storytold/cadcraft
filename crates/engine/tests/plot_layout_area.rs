@@ -229,3 +229,26 @@ fn stored_view_area_on_layout_plots_sheet_without_overwriting_to_display() {
     assert_eq!(by_view, by_layout);
     assert_eq!(s.doc().unwrap().layout("Sheet").unwrap().page.plot_area, "view");
 }
+
+#[test]
+fn stored_degenerate_window_falls_back_to_sheet_for_default_plot_and_exportpdf_all() {
+    let mut s = session();
+    let dir = TempDir::new("plot-layout-degenerate-saved-window");
+    {
+        let page = &mut s.doc_mut().unwrap().layouts.by_name_mut("Sheet").unwrap().page;
+        page.plot_area = "window".into();
+        page.plot_window = [0.0; 4];
+    }
+    let default_bytes = plot_bytes(&mut s, &dir, "default-degenerate", json!({"layout": "Sheet"}));
+    let sheet_bytes = plot_bytes(&mut s, &dir, "explicit-sheet", json!({"layout": "Sheet", "plotArea": "layout"}));
+    assert_eq!(default_bytes, sheet_bytes);
+
+    let all_out = dir.join("all-with-degenerate.pdf");
+    let r = s.execute("exportpdf", &json!({"path": all_out.to_string_lossy(), "layouts": "all"})).unwrap();
+    assert!(r["pages"].as_u64().unwrap_or(0) >= 2, "{r}");
+    assert!(std::fs::read(&all_out).unwrap().starts_with(b"%PDF"));
+    let _ = std::fs::remove_file(&all_out);
+
+    let err = s.execute("plot", &json!({"layout": "Sheet", "plotArea": "window"})).unwrap_err().to_string();
+    assert!(err.contains("window"), "{err}");
+}

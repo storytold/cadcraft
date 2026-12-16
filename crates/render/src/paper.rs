@@ -520,7 +520,9 @@ pub struct PlotFrame {
 }
 
 /// A plot window from two corners, whichever order they were picked in: finite, ordered and
-/// non-empty. `Err` says what is wrong, so a plot never prints a blank page silently.
+/// non-empty. Returns `Err` for degenerate (width or height <= 1e-9) or non-finite boxes; a
+/// valid window with no intersection with the printable area yields `Bounds2::EMPTY` in
+/// [`plot_area`] and plots a blank sheet.
 pub fn window_from_corners(a: Vec2, b: Vec2) -> Result<Bounds2, String> {
     if !a.is_finite() || !b.is_finite() {
         return Err("the plot window needs four finite coordinates".into());
@@ -560,9 +562,10 @@ pub fn resolve_plot_frame(
     display: Option<Bounds2>,
 ) -> Result<PlotFrame, String> {
     let model = matches!(space, Space::Model);
+    let explicit_window = asked == Some(PlotArea::Window) || window.is_some();
     // Why: model space has no stored page setup; its default is the drawn extents, never the
     // layout-only "layout" in the page object the caller passes.
-    let area = match asked {
+    let mut area = match asked {
         Some(a) => a,
         // Why: an explicit rectangle is a window plot even when the caller named no area (EXPORT
         // --window, write_framed), as it was before areas were resolved here.
@@ -572,10 +575,6 @@ pub fn resolve_plot_frame(
         // it plots the whole sheet, while an explicit limits request on paper space is still refused below.
         None => PlotArea::for_layout(&page.plot_area),
     };
-    let framed = matches!(area, PlotArea::Extents | PlotArea::Window | PlotArea::Display);
-    // Why: model space has no stored page setup; its placement is the caller's (fit on, centred),
-    // not the layout defaults in `page`.
-    let (fit, scale, center) = if model { (true, None, true) } else { saved_placement(page, framed) };
     let window = match area {
         PlotArea::Layout => {
             if model {
@@ -586,10 +585,21 @@ pub fn resolve_plot_frame(
         // Why: the extents are measured after the display list is built (off layers and viewport
         // clips change them), so the caller uses its drawn bounds rather than a document box.
         PlotArea::Extents => None,
-        PlotArea::Window => {
-            let w = window.map_or_else(|| page_window(page), Ok)?;
-            Some(window_from_corners(w.min, w.max)?)
-        }
+        PlotArea::Window => match window {
+            Some(w) => Some(window_from_corners(w.min, w.max)?),
+            None => match page_window(page) {
+                Ok(w) => Some(w),
+                Err(e) if explicit_window => return Err(e),
+                // Why: a file-stored setup with plot_area = "window" and a degenerate or
+                // non-finite saved window (e.g. a DXF reader clamping non-finite corners to 0)
+                // falls back to the whole sheet when the caller did not explicitly ask for a
+                // window plot.
+                Err(_) => {
+                    area = PlotArea::Layout;
+                    None
+                }
+            },
+        },
         PlotArea::Display => match display {
             Some(w) => Some(window_from_corners(w.min, w.max)?),
             // Why: a saved "display" page setup has no view in the file; the extents are the stable
@@ -605,6 +615,10 @@ pub fn resolve_plot_frame(
             Some(window_from_corners(lo, hi)?)
         }
     };
+    let framed = matches!(area, PlotArea::Extents | PlotArea::Window | PlotArea::Display);
+    // Why: model space has no stored page setup; its placement is the caller's (fit on, centred),
+    // not the layout defaults in `page`.
+    let (fit, scale, center) = if model { (true, None, true) } else { saved_placement(page, framed) };
     Ok(PlotFrame { area, window, fit, scale, center })
 }
 
@@ -739,11 +753,17 @@ mod plot_frame_tests {
             resolve_plot_frame(&d, &paper(&d), &page, Some(PlotArea::Window), Some(Bounds2::new(Vec2::new(5.0, 7.0), Vec2::new(1.0, 2.0))), None)
                 .unwrap();
         assert_eq!(explicit.window.unwrap().min, Vec2::new(1.0, 2.0));
-        // A degenerate or non-finite window is an error, not a blank page.
+        // A stored degenerate or non-finite window falls back to the whole sheet when the caller
+        // did not ask for a window explicitly; an explicit window request still returns an error.
         page.plot_window = [0.0, 0.0, 0.0, 0.0];
-        assert!(resolve_plot_frame(&d, &paper(&d), &page, None, None, None).is_err());
+        let fallback = resolve_plot_frame(&d, &paper(&d), &page, None, None, None).unwrap();
+        assert_eq!((fallback.area, fallback.window, fallback.fit), (PlotArea::Layout, None, false));
+        assert!(resolve_plot_frame(&d, &paper(&d), &page, Some(PlotArea::Window), None, None).is_err());
         page.plot_window = [0.0, 0.0, f64::NAN, 1.0];
-        assert!(resolve_plot_frame(&d, &paper(&d), &page, None, None, None).is_err());
+        let fallback = resolve_plot_frame(&d, &paper(&d), &page, None, None, None).unwrap();
+        assert_eq!((fallback.area, fallback.window, fallback.fit), (PlotArea::Layout, None, false));
+        assert!(resolve_plot_frame(&d, &paper(&d), &page, Some(PlotArea::Window), None, None).is_err());
+        assert!(resolve_plot_frame(&d, &paper(&d), &page, Some(PlotArea::Window), Some(Bounds2::new(Vec2::ZERO, Vec2::ZERO)), None).is_err());
         assert!(window_from_corners(Vec2::ZERO, Vec2::new(1e-10, 1.0)).is_err());
         // Finite corners whose span overflows to infinity are refused, not fitted as a narrower box.
         assert!(window_from_corners(Vec2::new(-1e308, 0.0), Vec2::new(1e308, 10.0)).is_err());
