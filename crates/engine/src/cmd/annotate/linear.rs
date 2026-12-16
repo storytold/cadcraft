@@ -398,7 +398,11 @@ impl OrdinateM {
             (None, Input::Keyword(k)) => {
                 match k.as_str() {
                     "Origin" => self.ask = OrdinateAsk::Origin,
-                    "Zero" => self.zero = true,
+                    // Zero replaces an origin set before: the next feature becomes the origin.
+                    "Zero" => {
+                        self.zero = true;
+                        self.origin = None;
+                    }
                     "Select" => self.ask = OrdinateAsk::Select,
                     _ => {}
                 }

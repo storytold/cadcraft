@@ -226,6 +226,16 @@ fn dimordinate_zero_makes_the_first_feature_the_origin_and_the_next_ones_measure
 }
 
 #[test]
+fn dimordinate_zero_replaces_an_origin_chosen_before_it() {
+    let mut s = Session::new();
+    s.script("dimordinate o 5,7 z 10,10 10,20\n").unwrap();
+    let first = last_dim(&s);
+    assert_eq!(first.defpt.xy(), first.p13.xy(), "Zero after Origin: the feature is the origin, it reads 0");
+    s.script("14,13 14,25\n").unwrap();
+    assert_eq!(last_dim(&s).defpt.xy(), first.defpt.xy(), "the next one measures from the feature, not from the old origin");
+}
+
+#[test]
 fn dimordinate_next_dimensions_run_the_same_way_as_the_one_that_marks_the_zero() {
     let mut s = Session::new();
     s.script("dimordinate 10,10 10,20\n").unwrap();
