@@ -1,0 +1,232 @@
+//! COPYTOLAYER: the JSON form and the typed form, with a destination picked, named or created, an
+//! optional displacement, and Undo.
+
+use cadcraft_doc::Handle;
+use cadcraft_engine::geom::Vec2;
+use cadcraft_engine::{Input, Session};
+use serde_json::{Value, json};
+
+fn h(v: &Value) -> Handle {
+    Handle::parse_hex(v.as_str().unwrap()).unwrap()
+}
+
+fn hex(hs: &[Handle]) -> Vec<String> {
+    hs.iter().map(|h| h.hex()).collect()
+}
+
+/// A line on layer "0" (current) and one on layer "A", nothing selected.
+fn scene() -> (Session, Handle, Handle) {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "A", "color": 3 })).unwrap();
+    let zero = h(&s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0]);
+    let a = h(&s.execute("line", &json!({ "points": [[0, 5], [10, 5]] })).unwrap()["handles"][0]);
+    s.doc_mut().unwrap().modify_entity(a, |e| e.common.layer = "A".into()).unwrap();
+    s.set_selection(Vec::new());
+    (s, zero, a)
+}
+
+fn layer_of(s: &Session, h: Handle) -> String {
+    s.doc().unwrap().entity(h).unwrap().common.layer.clone()
+}
+
+fn model_len(s: &Session) -> usize {
+    s.doc().unwrap().model.iter().count()
+}
+
+fn y_of(s: &Session, h: Handle) -> f64 {
+    match &s.doc().unwrap().entity(h).unwrap().kind {
+        cadcraft_doc::EntityKind::Line(l) => l.a.y,
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn json_form_copies_to_an_existing_layer_and_leaves_the_originals() {
+    let (mut s, zero, a) = scene();
+    let before = s.doc().unwrap().entity(zero).unwrap().clone();
+    let undo = s.state().unwrap().undo.len();
+    let r = s.execute("copytolayer", &json!({ "handles": hex(&[zero, a]), "layer": "a" })).unwrap();
+    let copies: Vec<Handle> = r["handles"].as_array().unwrap().iter().map(h).collect();
+    assert_eq!(copies.len(), 2);
+    assert_eq!(model_len(&s), 4);
+    assert_eq!(r["created"], false);
+    for c in &copies {
+        assert_eq!(layer_of(&s, *c), "A", "the layer is spelled as the drawing has it");
+        assert!(![zero, a].contains(c), "new handles");
+    }
+    assert_eq!(layer_of(&s, zero), "0", "the original stays on its layer");
+    assert_eq!(*s.doc().unwrap().entity(zero).unwrap(), before, "and is unchanged");
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1);
+    s.undo().unwrap();
+    assert_eq!(model_len(&s), 2);
+}
+
+#[test]
+fn json_form_displaces_the_copies() {
+    let (mut s, zero, _) = scene();
+    let r = s.execute("copytolayer", &json!({ "handles": hex(&[zero]), "layer": "A", "from": [0, 0], "to": [0, 7] })).unwrap();
+    let c = h(&r["handles"][0]);
+    assert_eq!(y_of(&s, c), y_of(&s, zero) + 7.0);
+    assert_eq!(y_of(&s, zero), 0.0);
+    let r = s.execute("copytolayer", &json!({ "handles": hex(&[zero]), "layer": "A", "delta": [0, -2] })).unwrap();
+    assert_eq!(y_of(&s, h(&r["handles"][0])), -2.0);
+}
+
+#[test]
+fn json_form_creates_a_missing_layer_from_the_current_one() {
+    let (mut s, zero, _) = scene();
+    s.execute("layer.set", &json!({ "name": "0", "color": 5, "locked": true })).unwrap();
+    let r = s.execute("copytolayer", &json!({ "handles": hex(&[zero]), "layer": "New" })).unwrap();
+    assert_eq!(r["created"], true);
+    let d = s.doc().unwrap();
+    let new = d.layer("New").expect("made");
+    let cur = d.layer("0").unwrap();
+    assert_eq!((new.color, new.locked, new.on, new.frozen), (cur.color, cur.locked, cur.on, cur.frozen));
+    assert_eq!(layer_of(&s, h(&r["handles"][0])), "New");
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().layer("New").is_none(), "one Undo takes the layer back too");
+    assert_eq!(model_len(&s), 2);
+}
+
+#[test]
+fn json_form_refuses_what_cannot_work_without_touching_the_drawing() {
+    let (mut s, zero, _) = scene();
+    s.doc_mut().unwrap().layers.push(cadcraft_doc::Layer::new("Site|Walls"));
+    let undo = s.state().unwrap().undo.len();
+    for p in [
+        json!({ "handles": hex(&[zero]), "layer": "nosuch", "create": false }),
+        json!({ "handles": hex(&[zero]), "layer": "Site|Walls" }),
+        json!({ "handles": hex(&[zero]), "layer": "bad<name>" }),
+        json!({ "handles": hex(&[zero]), "layer": "  " }),
+        json!({ "handles": hex(&[zero]) }),
+        json!({ "handles": hex(&[zero]), "layer": "A", "from": [0, 0] }),
+        json!({ "handles": [], "layer": "A" }),
+        json!({ "handles": hex(&[zero]), "layer": "A", "delta": "far" }),
+        json!({ "handles": hex(&[zero]), "layer": "A", "delta": [1] }),
+    ] {
+        assert!(s.execute("copytolayer", &p).is_err(), "{p}");
+    }
+    assert_eq!(model_len(&s), 2);
+    assert!(s.doc().unwrap().layer("nosuch").is_none() && s.doc().unwrap().layer("bad<name>").is_none());
+    assert_eq!(s.state().unwrap().undo.len(), undo);
+}
+
+#[test]
+fn copies_go_to_a_locked_layer_from_a_locked_layer() {
+    let (mut s, zero, _) = scene();
+    s.execute("layer.set", &json!({ "name": "0", "locked": true })).unwrap();
+    s.execute("layer.set", &json!({ "name": "A", "locked": true })).unwrap();
+    let r = s.execute("copytolayer", &json!({ "handles": hex(&[zero]), "layer": "A" })).unwrap();
+    assert_eq!(r["handles"].as_array().unwrap().len(), 1, "COPY makes copies of locked objects too");
+    assert_eq!(layer_of(&s, h(&r["handles"][0])), "A");
+}
+
+#[test]
+fn nothing_copyable_is_refused_before_a_layer_is_made() {
+    let mut s = Session::new();
+    let undo = s.state().unwrap().undo.len();
+    // A handle that names no object cannot be copied.
+    assert!(s.execute("copytolayer", &json!({ "handles": ["FFFF"], "layer": "Brand" })).is_err());
+    assert!(s.doc().unwrap().layer("Brand").is_none());
+    assert_eq!(s.state().unwrap().undo.len(), undo);
+}
+
+#[test]
+fn typed_form_takes_the_layer_of_a_picked_object_then_exits_in_place() {
+    let (mut s, zero, a) = scene();
+    let undo = s.state().unwrap().undo.len();
+    s.start("copytolayer").unwrap();
+    assert!(s.picking_objects(), "{}", s.prompt_text());
+    s.input(Input::Pick(vec![zero])).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.prompt_text().contains("destination layer"), "{}", s.prompt_text());
+    s.input(Input::Pick(vec![a])).unwrap();
+    assert!(s.prompt_text().contains("base point"), "{}", s.prompt_text());
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(model_len(&s), 3);
+    let copy = s.doc().unwrap().model.iter().map(|e| e.handle).find(|x| ![zero, a].contains(x)).unwrap();
+    assert_eq!(layer_of(&s, copy), "A");
+    assert_eq!(layer_of(&s, zero), "0");
+    assert!(s.selection().is_empty());
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1);
+    s.undo().unwrap();
+    assert_eq!(model_len(&s), 2);
+}
+
+#[test]
+fn typed_form_asks_before_creating_a_name_and_takes_a_displacement() {
+    let (mut s, zero, _) = scene();
+    s.set_selection(vec![zero]);
+    s.start("copytolayer").unwrap();
+    assert!(s.prompt_text().contains("destination layer"), "pickfirst objects are taken: {}", s.prompt_text());
+    s.cmdline("n").unwrap();
+    s.cmdline("Fresh").unwrap();
+    assert!(s.prompt_text().contains("Create it?"), "{}", s.prompt_text());
+    assert!(s.doc().unwrap().layer("Fresh").is_none(), "nothing is made before the answer");
+    // No: back to the name.
+    s.cmdline("n").unwrap();
+    assert!(s.prompt_text().contains("destination layer name"), "{}", s.prompt_text());
+    s.cmdline("Fresh").unwrap();
+    s.input(Input::Enter).unwrap();
+    // Base point, then a second point: the copy lands that far away.
+    s.input(Input::Point(Vec2::new(1.0, 1.0))).unwrap();
+    assert!(s.prompt_text().contains("second point"), "{}", s.prompt_text());
+    s.input(Input::Point(Vec2::new(1.0, 4.0))).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let copy = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .map(|e| e.handle)
+        .find(|x| ![zero].contains(x) && layer_of(&s, *x) == "Fresh")
+        .expect("a copy on the new layer");
+    assert_eq!(y_of(&s, copy), 3.0);
+    assert_eq!(y_of(&s, zero), 0.0);
+}
+
+#[test]
+fn typed_form_displacement_option_and_a_name_that_exists() {
+    let (mut s, zero, _) = scene();
+    s.start("copytolayer").unwrap();
+    s.input(Input::Pick(vec![zero])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.cmdline("n").unwrap();
+    s.cmdline("a").unwrap();
+    assert!(s.prompt_text().contains("base point"), "an existing name is taken without asking: {}", s.prompt_text());
+    s.cmdline("d").unwrap();
+    s.input(Input::Point(Vec2::new(0.0, 9.0))).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let copy = s.doc().unwrap().model.iter().map(|e| e.handle).find(|x| *x != zero && y_of(&s, *x) == 9.0).expect("displaced copy");
+    assert_eq!(layer_of(&s, copy), "A");
+}
+
+#[test]
+fn typed_form_with_no_destination_changes_nothing() {
+    for esc in [false, true] {
+        let (mut s, zero, _) = scene();
+        let undo = s.state().unwrap().undo.len();
+        s.start("copytolayer").unwrap();
+        s.input(Input::Pick(vec![zero])).unwrap();
+        s.input(Input::Enter).unwrap();
+        if esc {
+            s.cancel();
+        } else {
+            s.input(Input::Enter).unwrap();
+        }
+        assert!(s.running.is_none());
+        assert_eq!(model_len(&s), 2);
+        assert_eq!(s.state().unwrap().undo.len(), undo);
+    }
+}
+
+#[test]
+fn a_frozen_destination_says_the_copies_are_hidden() {
+    let (mut s, zero, _) = scene();
+    let shown = s.execute("copytolayer", &json!({ "handles": hex(&[zero]), "layer": "A" })).unwrap();
+    assert_eq!(shown["hidden"], false);
+    s.execute("layer.set", &json!({ "name": "A", "frozen": true })).unwrap();
+    let hidden = s.execute("copytolayer", &json!({ "handles": hex(&[zero]), "layer": "A" })).unwrap();
+    assert_eq!(hidden["hidden"], true);
+}

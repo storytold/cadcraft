@@ -353,6 +353,7 @@ pub const NO_FILES: &[&str] = &[
     "layer.delete",
     "laymcur",
     "laymch",
+    "copytolayer",
     "laycur",
     "layiso",
     "layuniso",
