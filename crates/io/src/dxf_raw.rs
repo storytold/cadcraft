@@ -2086,7 +2086,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     // that took the original name.
     for b in d.blocks.values() {
         if let Some(out) = renames.user.get(&up(&b.name)).or_else(|| renames.dim.get(&up(&b.name))) {
-            for kind in ["BLOCK", "BLOCK_RECORD"] {
+            for kind in ["BLOCK", "BLOCK_RECORD", "ENDBLK"] {
                 if let Some(h) = roles.get(&(kind.to_string(), up(out))).cloned() {
                     roles.insert((kind.to_string(), up(&b.name)), h);
                 }

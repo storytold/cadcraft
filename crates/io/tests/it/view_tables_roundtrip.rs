@@ -1401,9 +1401,13 @@ fn retained_references_follow_a_renamed_block_record() {
         // The source file's BLOCK_RECORD handle for the user block, and a kept
         // extra on the block's line that points at it (330, as read).
         foreign.targets.insert(cadcraft_doc::Handle(0x12), ("BLOCK_RECORD".into(), "B".into()));
+        foreign.targets.insert(cadcraft_doc::Handle(0x13), ("ENDBLK".into(), "B".into()));
         foreign.entities.insert(
             cadcraft_doc::Handle(0x791),
-            cadcraft_doc::foreign::ForeignExtra { props: vec![RawTag { code: 330, value: "12".into() }], ..Default::default() },
+            cadcraft_doc::foreign::ForeignExtra {
+                props: vec![RawTag { code: 330, value: "12".into() }, RawTag { code: 331, value: "13".into() }],
+                ..Default::default()
+            },
         );
     }
     let text = write_dxf(&d);
@@ -1432,6 +1436,15 @@ fn retained_references_follow_a_renamed_block_record() {
         .expect("the kept extra's pointer group");
     assert_eq!(pointer, record_handle("B1"), "the retained pointer resolves to the renamed block's record");
     assert_ne!(pointer, record_handle("B"), "and not to the layout's record");
+    // The same for a pointer to the source ENDBLK (identity role ("ENDBLK", "B")).
+    let endblk_at = line_at + lines[line_at..].iter().position(|l| l.trim() == "ENDBLK").expect("the block's ENDBLK");
+    let endblk_handle =
+        (endblk_at + 1..endblk_at + 8).find(|&j| lines[j].trim() == "5").map(|j| lines[j + 1].trim().to_string()).expect("the ENDBLK handle");
+    let endblk_pointer = (entity_at..entity_at + 10)
+        .find(|&j| lines[j].trim() == "331")
+        .map(|j| lines[j + 1].trim().to_string())
+        .expect("the kept extra's ENDBLK pointer group");
+    assert_eq!(endblk_pointer, endblk_handle, "the retained ENDBLK pointer resolves to the renamed block's ENDBLK");
 }
 
 /// A multileader whose content block was renamed for a layout collision keeps
