@@ -23,6 +23,8 @@ fn text(style: &str) -> Text {
         style: style.into(),
         halign: HAlign::Left,
         valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
     }
 }
 
@@ -38,6 +40,7 @@ fn mtext(style: &str) -> MText {
         line_spacing: 1.0,
         line_spacing_exact: false,
         columns: None,
+        background: None,
     }
 }
 
