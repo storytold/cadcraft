@@ -1187,7 +1187,12 @@ fn arrow_block_definitions(
                 if let Some((_, h, _)) = arrow_defs.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&alloc)) {
                     break h.clone();
                 }
-                if !taken.contains(&alloc.to_ascii_uppercase())
+                // A user block is reused only at the canonical name: at a
+                // suffixed variant an unrelated user block (its `_DOT_`) must
+                // not become the arrow's geometry — the generated standard
+                // definition takes the next free variant instead.
+                if suffix == 0
+                    && !taken.contains(&alloc.to_ascii_uppercase())
                     && let Some((_, h, _)) = user_blocks.iter().find(|(n, _, _)| n.eq_ignore_ascii_case(&alloc))
                 {
                     break h.clone();
