@@ -6,8 +6,9 @@
 //! Acknowledgements, distributed with this data per the Hershey use notice:
 //! "The Hershey Fonts were originally created by Dr. A. V. Hershey while
 //! working at the U. S. National Bureau of Standards." "The format of the
-//! Font data in this distribution was originally created by James Hurt,
-//! Cognition, Inc., 900 Technology Park Drive, Billerica, MA 01821." Terms:
+//! Font data in this distribution was originally created by James Hurt
+//! Cognition, Inc. 900 Technology Park Drive Billerica, MA 01821
+//! (mit-eddie!ci-dandelion!hurt)." Terms:
 //! https://fedoraproject.org/wiki/Licensing/HersheyFontLicense — the data may
 //! be converted into any format except the NTIS format; this table is such a
 //! conversion into this codebase's grid encoding. Transform: Hershey machine
@@ -22,8 +23,9 @@
 //! Hershey O/o with Hershey '/' mapped onto the letter's ink box; Latin-1
 //! diacritics are the Hershey base letter plus a scaled Hershey accent glyph
 //! (` ' ^ ~ ", a scaled 'o' ring, or a flipped ',' cedilla), the grave/acute
-//! marks stretched horizontally x3 (the acute mirrored) so their opposite
-//! slants survive quantisation. The Latin-1 symbols and ÆÐÞßæðþ carried over
+//! marks being two-point slants at the base letter's centre (grave
+//! down-right, acute down-left), and the i-family composed on a dotless stem
+//! so no dot sits between stem and accent. The Latin-1 symbols and ÆÐÞßæðþ carried over
 //! from main's table are likewise composed here from Hershey glyphs (scaled,
 //! flipped or overlaid as their shapes suggest; µ is the Hershey Greek mu).
 //! No Autodesk font files, glyph data or code are included; the previous
@@ -179,58 +181,58 @@ pub(crate) fn glyph(c: char) -> Option<(f64, &'static str)> {
         '\u{00F0}' => (5.0, "3i3c 3f3g2g1g1f1e1d1c2c3c3d 5i3g"),
         '\u{00F7}' => (5.2, "1e4e 3g2f3f3g 3d2d3c3d"),
         '\u{00FE}' => (4.2, "1g1a 1f1g2g3g3f3e3d3c2c1c1d 3j3c"),
-        '\u{00C0}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2k1j2j")),
-        '\u{00C1}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2k1k1j2j")),
+        '\u{00C0}' => (3.6, concat!("2i0c 2i3c 1e3e", " 1k2j")),
+        '\u{00C1}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2k1j")),
         '\u{00C2}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2l2k 1k2l2k 2l2j")),
         '\u{00C3}' => (3.6, concat!("2i0c 2i3c 1e3e", " 1j1k2k2j3j3k 1j1k2k2j3j3k")),
         '\u{00C4}' => (3.6, concat!("2i0c 2i3c 1e3e", " 1k1j 2k2j")),
         '\u{00C5}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2l1l1k1j2j2k2l")),
         '\u{00C7}' => (4.2, concat!("4h3h3i2i1i1h1g1e1d1c2c3c3d4d", " 2c2d")),
-        '\u{00C8}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 3k2k1j2j3j2j")),
-        '\u{00C9}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2k3k2k2j3j")),
+        '\u{00C8}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 1k2j")),
+        '\u{00C9}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2k1j")),
         '\u{00CA}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2l2k 2k2l3k 2l2j")),
         '\u{00CB}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2k2j 3k3j")),
-        '\u{00CC}' => (1.6, concat!("1i1c", " 1k0j1j")),
-        '\u{00CD}' => (1.6, concat!("1i1c", " 1k0k0j1j")),
+        '\u{00CC}' => (1.6, concat!("1i1c", " 0k1j")),
+        '\u{00CD}' => (1.6, concat!("1i1c", " 1k0j")),
         '\u{00CE}' => (1.6, concat!("1i1c", " 1l1k 0k1l1k 1l1j")),
         '\u{00CF}' => (1.6, concat!("1i1c", " 0k0j 1k1j")),
         '\u{00D1}' => (4.4, concat!("1i1c 1i4c 4i4c", " 1j1k2k2j3j3k 1j1k2k2j3j3k")),
-        '\u{00D2}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 3k2k2j3j2j")),
-        '\u{00D3}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2k3k2k2j3j")),
+        '\u{00D2}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 1k2j")),
+        '\u{00D3}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2k1j")),
         '\u{00D4}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2l2k 2k2l3k 2l2j")),
         '\u{00D5}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 1j1k2k2j3j3k 1j1k2k2j3j3k")),
         '\u{00D6}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2k2j 3k3j")),
-        '\u{00D9}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 3k2k2j3j2j")),
-        '\u{00DA}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2k3k2k2j3j")),
+        '\u{00D9}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 1k2j")),
+        '\u{00DA}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2k1j")),
         '\u{00DB}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2l2k 2k2l3k 2l2j")),
         '\u{00DC}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2k2j 3k3j")),
-        '\u{00DD}' => (3.6, concat!("0i2f2c 3i2f", " 2k1k1j2j")),
-        '\u{00E0}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 2i1h2h")),
-        '\u{00E1}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 2i1i1h2h")),
+        '\u{00DD}' => (3.6, concat!("0i2f2c 3i2f", " 2k1j")),
+        '\u{00E0}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 1i2h")),
+        '\u{00E1}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 2i1h")),
         '\u{00E2}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 2j2k2j 1j2j 2j2h")),
         '\u{00E3}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 1h1i2i2h3h3i 1h1i2i2h3h3i")),
         '\u{00E4}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 1i1h 2i2h")),
         '\u{00E5}' => (3.8, concat!("3g3c 3f3g2g1g1f1e1d1c2c3c3d", " 2j1j1i1h2h2i2j")),
         '\u{00E7}' => (3.6, concat!("3f3g2g1g1f1e1d1c2c3c3d", " 2c2d")),
-        '\u{00E8}' => (3.6, concat!("1e3e3f3g2g1g1f1e1d1c2c3c3d", " 2i1h2h")),
-        '\u{00E9}' => (3.6, concat!("1e3e3f3g2g1g1f1e1d1c2c3c3d", " 2i1i1h2h")),
+        '\u{00E8}' => (3.6, concat!("1e3e3f3g2g1g1f1e1d1c2c3c3d", " 1i2h")),
+        '\u{00E9}' => (3.6, concat!("1e3e3f3g2g1g1f1e1d1c2c3c3d", " 2i1h")),
         '\u{00EA}' => (3.6, concat!("1e3e3f3g2g1g1f1e1d1c2c3c3d", " 2j2k2j 1j2j 2j2h")),
         '\u{00EB}' => (3.6, concat!("1e3e3f3g2g1g1f1e1d1c2c3c3d", " 1i1h 2i2h")),
-        '\u{00EC}' => (1.6, concat!("1i1h 1g1c", " 1k0k0j1j1k")),
-        '\u{00ED}' => (1.6, concat!("1i1h 1g1c", " 1k0k1j")),
-        '\u{00EE}' => (1.6, concat!("1i1h 1g1c", " 1l1k 0k1l1k 1l1j")),
-        '\u{00EF}' => (1.6, concat!("1i1h 1g1c", " 0k0j 1k1j")),
+        '\u{00EC}' => (1.6, concat!("1g1c", " 0i1h")),
+        '\u{00ED}' => (1.6, concat!("1g1c", " 1i0h")),
+        '\u{00EE}' => (1.6, concat!("1g1c", " 1j1k1j 0j1j 1j1h")),
+        '\u{00EF}' => (1.6, concat!("1g1c", " 0i0h 1i1h")),
         '\u{00F1}' => (3.8, concat!("1g1c 1f1g2g3g3f3c", " 1h1i2i2h3h3i 1h1i2i2h3h3i")),
-        '\u{00F2}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 3i2i1h2h3h2h")),
-        '\u{00F3}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 2i3i2i1i1h2h3h")),
+        '\u{00F2}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 1i2h")),
+        '\u{00F3}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 2i1h")),
         '\u{00F4}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 2j2k2j 1j2j 2j2h")),
         '\u{00F5}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 1h1i2i2h3h3i 1h1i2i2h3h3i")),
         '\u{00F6}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 2i2h 2i2h")),
-        '\u{00F9}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 3i2i1h2h3h2h")),
-        '\u{00FA}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 2i3i2i1i1h2h3h")),
+        '\u{00F9}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 1i2h")),
+        '\u{00FA}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 2i1h")),
         '\u{00FB}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 2j2k2j 1j2j 2j2h")),
         '\u{00FC}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 2i2h 2i2h")),
-        '\u{00FD}' => (3.2, concat!("0g2c 3g2c1b1a0a", " 2i1i1h2h")),
+        '\u{00FD}' => (3.2, concat!("0g2c 3g2c1b1a0a", " 2i1h")),
         '\u{00FF}' => (3.2, concat!("0g2c 3g2c1b1a0a", " 1i1h 2i2h")),
         '\u{0178}' => (3.6, concat!("0i2f2c 3i2f", " 1k1j 2k2j")),
         _ => return None,
@@ -307,5 +309,23 @@ mod tests {
         let lower_top = lower.iter().map(|&(_, y)| y).fold(f64::NEG_INFINITY, f64::max);
         assert!(upper_bottom > y && lower_top < y);
         assert!(((upper_bottom - y) - (y - lower_top)).abs() < f64::EPSILON);
+    }
+
+    /// The i-family accents sit on the dotless stem: no dot stroke between the
+    /// stem and the accent (the plain `i` keeps its two-point dot; `ï`'s right
+    /// diaeresis dot is point-identical to it, and is the accent itself).
+    #[test]
+    fn accented_i_letters_have_no_dot_stroke() {
+        let dot = vec![(1.0, 6.0), (1.0, 5.0)];
+        let dots = |spec: &str| strokes(spec).iter().filter(|p| **p == dot).count();
+        let (_, dotted) = glyph('i').unwrap();
+        assert_eq!(dots(dotted), 1, "plain i keeps its dot: {dotted}");
+        for cp in 0x00EC..=0x00EF {
+            let c = char::from_u32(cp).unwrap();
+            let (_, spec) = glyph(c).unwrap();
+            let want = if cp == 0x00EF { 1 } else { 0 };
+            assert_eq!(dots(spec), want, "{c} dot strokes (accent only): {spec}");
+            assert!(spec.contains("1g1c"), "{c} is built on the dotless stem: {spec}");
+        }
     }
 }

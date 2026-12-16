@@ -25,8 +25,8 @@ Generated-in-code assets are listed here with their provenance and have no file 
   Acknowledgements distributed with the data per the Hershey use notice: "The
   Hershey Fonts were originally created by Dr. A. V. Hershey while working at
   the U. S. National Bureau of Standards." "The format of the Font data in
-  this distribution was originally created by James Hurt, Cognition, Inc., 900
-  Technology Park Drive, Billerica, MA 01821." Terms:
+  this distribution was originally created by James Hurt Cognition, Inc. 900
+  Technology Park Drive Billerica, MA 01821 (mit-eddie!ci-dandelion!hurt)." Terms:
   https://fedoraproject.org/wiki/Licensing/HersheyFontLicense (conversion into
   any format except the NTIS format is allowed; this table is such a
   conversion). No Autodesk font files, glyph data or code are included; an

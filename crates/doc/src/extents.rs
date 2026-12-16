@@ -306,10 +306,7 @@ fn drawn_text(value: &str) -> Drawn {
                 digit if digit.is_ascii_digit() => {
                     let digits = chars.iter().skip(i + 2).take(3).take_while(|d| d.is_ascii_digit()).count();
                     // Decimal, as the fonts read the code (`%%086` is `V` there too).
-                    let ch = u32::from_str_radix(&chars[i + 2..i + 2 + digits].iter().collect::<String>(), 10)
-                        .ok()
-                        .and_then(char::from_u32)
-                        .unwrap_or('\0');
+                    let ch = chars[i + 2..i + 2 + digits].iter().collect::<String>().parse::<u32>().ok().and_then(char::from_u32).unwrap_or('\0');
                     note(ch);
                     (drawn, i) = (drawn + 1, i + 2 + digits);
                 }
