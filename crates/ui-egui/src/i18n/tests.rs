@@ -339,7 +339,8 @@ fn assert_additional_locale_aliases() {
         ("ka", &["ka", "ka-GE", "ka_GE.UTF-8", "KA-ge", " ka-GE "]),
         ("ta", &["ta", "ta-IN", "ta_IN.UTF-8", "TA-in", " ta-LK ", "ta-SG", "ta_MY.UTF-8"]),
         ("nl", &["nl", "nl-NL", "nl_NL.UTF-8", "NL-nl", " nl-BE ", "nl_BE.UTF-8"]),
-        ("zh", &["zh", "zh-CN"]),
+        ("zh", &["zh", "zh-CN", "zh-Hans", "zh-Hans-CN", "zh-SG", "zh_CN.UTF-8", "ZH-cn", "zh-Hans-TW"]),
+        ("zh-TW", &["zh-TW", "zh-Hant", "zh-Hant-TW", "zh-HK", "zh-MO", "zh_TW.UTF-8", "ZH-tw", " zh-Hant ", "zh-Hant-HK"]),
     ] {
         for tag in tags {
             assert_eq!(locale_language(tag), Some(code), "{tag}");
@@ -578,7 +579,7 @@ fn live_switch_translates_the_shell_without_mutating_drawing_or_automation() {
         assert_eq!(app.language(), shown);
     }
     // The general ui.set route saves the same preference and installs the same fonts.
-    for code in ["ko", "zh", "en"] {
+    for code in ["ko", "zh", "zh-TW", "en"] {
         let (request, _) = crate::ControlRequest::new("ui.set", json!({ "interfaceLanguage": code }));
         let _ = crate::control::handle(&mut app, &ctx, &request);
         assert_eq!(app.ui.interface_language, Preference::parse(code).unwrap());
@@ -625,7 +626,7 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
 #[test]
 fn interface_fonts_cover_every_letter_in_each_catalog() {
     for language in translated() {
-        let extra_font = ["ko", "zh", "ar", "he", "vi", "ka", "ta"].contains(&language.code);
+        let extra_font = ["ko", "zh", "zh-TW", "ar", "he", "vi", "ka", "ta"].contains(&language.code);
         if extra_font && !crate::theme::can_show(language.code) {
             continue;
         }
@@ -770,6 +771,33 @@ fn production_font_chain_covers_latin_and_shortcut_symbols() {
 #[test]
 fn chinese_menus_and_commands_are_fully_translated() {
     assert_eq!(missing_commands_menus_tools_and_snap_labels("zh"), Vec::<String>::new());
+    assert_eq!(missing_commands_menus_tools_and_snap_labels("zh-TW"), Vec::<String>::new());
+}
+
+/// Traditional Chinese (Taiwan) is its own catalog and preference: `zh-TW`/`zh-Hant`/`zh-HK`
+/// locales pick it, Simplified tags keep picking `zh`, and its wording is Taiwan's
+/// （檔案/圖層/視埠）, not the Simplified catalog's.
+#[test]
+fn traditional_chinese_taiwan_locale_preference_and_wording() {
+    assert_eq!(Preference::parse("zh-TW"), Some(Preference::TraditionalChinese));
+    assert_eq!(Preference::TraditionalChinese.native_name(), "繁體中文");
+    // The picker label falls back to English without a Han-capable font; sorting keeps 繁體中文.
+    assert_eq!(Preference::TraditionalChinese.name(), if crate::theme::can_show("zh-TW") { "繁體中文" } else { "Traditional Chinese" });
+    assert_eq!(Preference::Auto.resolve(&["zh-TW".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-Hant".into(), "zh-CN".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-HK".into()]), "zh-TW");
+    assert_eq!(Preference::Auto.resolve(&["zh-CN".into()]), "zh");
+    assert_eq!(Preference::Auto.resolve(&["zh".into()]), "zh");
+    assert_eq!(tr("zh-TW", "File"), "檔案");
+    assert_eq!(tr("zh-TW", "Layers"), "圖層");
+    assert_eq!(tr("zh-TW", "Construction Geometry"), "建構幾何");
+    assert_eq!(tr("zh-TW", "Construction Line"), "建構線");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let r = app.run("ui.language", json!({"lang": "zh-TW"})).unwrap();
+    assert_eq!(r["interfaceLanguage"], "zh-TW");
+    let shown = crate::theme::can_show("zh-TW");
+    assert_eq!(app.language(), if shown { "zh-TW" } else { "en" });
+    assert_eq!(r["shown"], app.language());
 }
 
 /// Bosnian counts: 1, 21 `one`; 2–4, 22–24 (not 12–14) `few`; everything else `other`.
