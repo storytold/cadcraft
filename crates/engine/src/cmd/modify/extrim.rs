@@ -687,7 +687,7 @@ impl ExtrimM {
                 true
             }
             Err(e) => {
-                s.echo(e.to_string());
+                s.refuse(e.to_string());
                 false
             }
         }
@@ -724,14 +724,14 @@ impl Interactive for ExtrimM {
                     [h] => {
                         self.set_edge(s, *h);
                     }
-                    [] => s.echo("No object found."),
-                    _ => s.echo("Select exactly one cutting edge."),
+                    [] => s.refuse("No object found."),
+                    _ => s.refuse("Select exactly one cutting edge."),
                 }
                 Ok(Step::Continue)
             }
             (Some(edge), Input::Point(p)) => {
                 let Some(side) = edge.side(p) else {
-                    s.echo("Pick the side away from the cutting edge.");
+                    s.refuse("Pick the side away from the cutting edge.");
                     return Ok(Step::Continue);
                 };
                 let edge = edge.clone();

@@ -463,7 +463,7 @@ impl Interactive for XclipM {
                     self.apply(s, json!({ "option": "new", "points": pts, "invert": self.invert }))
                 }
                 Input::Enter => {
-                    s.echo("A polygonal boundary needs at least three points.");
+                    s.refuse("A polygonal boundary needs at least three points.");
                     Ok(Step::Continue)
                 }
                 _ => Ok(Step::Continue),

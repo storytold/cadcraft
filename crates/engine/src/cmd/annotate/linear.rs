@@ -198,7 +198,7 @@ impl Interactive for LinearM {
         if self.selecting {
             if let Input::Point(p) = i {
                 let Some(h) = pick_at(s, p) else {
-                    s.echo("*Invalid selection*");
+                    s.refuse("*Invalid selection*");
                     return Ok(Step::Continue);
                 };
                 // The segment nearest the pick, so a polyline is dimensioned along the segment clicked (#3014).
@@ -223,7 +223,7 @@ impl Interactive for LinearM {
                             self.circle = Some((c, r));
                             self.selecting = false;
                         } else {
-                            s.echo("Object cannot be dimensioned this way.");
+                            s.refuse("Object cannot be dimensioned this way.");
                         }
                     }
                 }

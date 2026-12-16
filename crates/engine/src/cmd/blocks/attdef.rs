@@ -202,7 +202,7 @@ impl Interactive for AttdefM {
                     self.tag = t.trim().to_string();
                     self.ask = if self.flags & CONSTANT != 0 { Ask::Value } else { Ask::Prompt };
                 }
-                Input::Text(_) | Input::Enter => s.echo("Tag cannot be null"),
+                Input::Text(_) | Input::Enter => s.refuse("Tag cannot be null"),
                 _ => {}
             },
             Ask::Prompt | Ask::Value => {
