@@ -288,54 +288,60 @@ pub fn publish_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 
     let mut do_publish: Option<(Vec<String>, bool)> = None;
     let mut keep_open = *open;
-    egui::Window::new(crate::tl!("Batch Publish")).open(&mut keep_open).collapsible(false).resizable(true).default_width(520.0).show(ctx, |ui| {
-        ui.horizontal(|ui| {
-            if ui.button(crate::tl!("Select All")).clicked() {
-                state.excluded.clear();
-            }
-            if ui.button(crate::tl!("Clear All")).clicked() {
-                state.excluded = sheets.iter().map(|s| s.name.clone()).collect();
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(crate::tf!("{selected}/{total} selected", selected = selected_count, total = sheets.len()));
+    egui::Window::new(crate::tl!("Batch Publish"))
+        .id(egui::Id::unique("cc_batch_publish"))
+        .open(&mut keep_open)
+        .collapsible(false)
+        .resizable(true)
+        .default_width(520.0)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                if ui.button(crate::tl!("Select All")).clicked() {
+                    state.excluded.clear();
+                }
+                if ui.button(crate::tl!("Clear All")).clicked() {
+                    state.excluded = sheets.iter().map(|s| s.name.clone()).collect();
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(crate::tf!("{selected}/{total} selected", selected = selected_count, total = sheets.len()));
+                });
             });
-        });
-        ui.separator();
-        egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
-            egui::Grid::new("publish_sheets_grid").num_columns(3).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
-                ui.strong(crate::tl!("Layout"));
-                ui.strong(crate::tl!("Page Setup"));
-                ui.strong(crate::tl!("Plot Style"));
-                ui.end_row();
-                for s in &sheets {
-                    let mut checked = !state.excluded.contains(&s.name);
-                    if ui.checkbox(&mut checked, &s.name).changed() {
-                        if checked {
-                            state.excluded.remove(&s.name);
-                        } else {
-                            state.excluded.insert(s.name.clone());
-                        }
-                    }
-                    ui.label(&s.paper);
-                    ui.label(&s.ctb);
+            ui.separator();
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                egui::Grid::new("publish_sheets_grid").num_columns(3).striped(true).spacing([12.0, 4.0]).show(ui, |ui| {
+                    ui.strong(crate::tl!("Layout"));
+                    ui.strong(crate::tl!("Page Setup"));
+                    ui.strong(crate::tl!("Plot Style"));
                     ui.end_row();
+                    for s in &sheets {
+                        let mut checked = !state.excluded.contains(&s.name);
+                        if ui.checkbox(&mut checked, &s.name).changed() {
+                            if checked {
+                                state.excluded.remove(&s.name);
+                            } else {
+                                state.excluded.insert(s.name.clone());
+                            }
+                        }
+                        ui.label(&s.paper);
+                        ui.label(&s.ctb);
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.separator();
+            ui.checkbox(&mut state.single_pdf, crate::tl!("Publish to single multi-page PDF"));
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let can_publish = selected_count > 0;
+                if ui.add_enabled(can_publish, egui::Button::new(crate::tl!("Publish..."))).clicked() {
+                    let chosen: Vec<String> = sheets.iter().filter(|s| !state.excluded.contains(&s.name)).map(|s| s.name.clone()).collect();
+                    do_publish = Some((chosen, state.single_pdf));
+                }
+                if ui.button(crate::tl!("Cancel")).clicked() {
+                    *open = false;
                 }
             });
         });
-        ui.separator();
-        ui.checkbox(&mut state.single_pdf, crate::tl!("Publish to single multi-page PDF"));
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            let can_publish = selected_count > 0;
-            if ui.add_enabled(can_publish, egui::Button::new(crate::tl!("Publish..."))).clicked() {
-                let chosen: Vec<String> = sheets.iter().filter(|s| !state.excluded.contains(&s.name)).map(|s| s.name.clone()).collect();
-                do_publish = Some((chosen, state.single_pdf));
-            }
-            if ui.button(crate::tl!("Cancel")).clicked() {
-                *open = false;
-            }
-        });
-    });
     if !keep_open {
         *open = false;
     }

@@ -1353,7 +1353,9 @@ mod tests {
             assert!(err.contains("singlePdf"), "{err}");
         }
         let err = s.execute("publish", &json!({ "layouts": ["Layout1"], "singlePdf": true, "path": "" })).unwrap_err().to_string();
-        assert!(!err.contains("exportpdf:"), "should not double-prefix exportpdf error: {err}");
+        assert!(err.starts_with("invalid parameters for `publish`: "), "expected publish BadParams error: {err}");
+        assert!(!err.contains("`exportpdf`"), "should not mention exportpdf in publish error: {err}");
+        assert_eq!(err.matches("invalid parameters for").count(), 1, "should not double-prefix BadParams error: {err}");
     }
 
     #[test]
