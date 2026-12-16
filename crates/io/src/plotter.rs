@@ -272,7 +272,8 @@ mod tests {
         assert!(!inked(&twisted, 60.0, 90.0, 105.0), "twisted 90 degrees: nothing on the centre row left of centre");
         // SVG turns with the saved view too: its viewBox is the turned line's box
         // (tall, not wide).
-        let svg = plot(&d, &Space::Model, &json!({"output": "svg", "width": 210, "height": 297, "landscape": true, "margins": [5, 5, 5, 5]})).unwrap();
+        let svg =
+            plot(&d, &Space::Model, &json!({"output": "svg", "width": 210, "height": 297, "landscape": true, "margins": [5, 5, 5, 5]})).unwrap();
         let svg = String::from_utf8(svg).unwrap();
         let vb: Vec<f64> = svg
             .split("viewBox=\"")
@@ -301,7 +302,12 @@ mod tests {
         assert!(inked(&png, 145.0, 152.0, 105.0), "the window's diagonal is drawn");
         assert!(!inked(&png, 204.0, 213.0, 161.0), "the line past the window's edge is clipped away");
         // SVG clips to the same rotated polygon via a clipPath.
-        let svg = plot(&d, &Space::Model, &json!({"output": "svg", "width": 210, "height": 297, "landscape": true, "margins": [5, 5, 5, 5], "window": [[0, 0], [100, 100]]})).unwrap();
+        let svg = plot(
+            &d,
+            &Space::Model,
+            &json!({"output": "svg", "width": 210, "height": 297, "landscape": true, "margins": [5, 5, 5, 5], "window": [[0, 0], [100, 100]]}),
+        )
+        .unwrap();
         let svg = String::from_utf8(svg).unwrap();
         assert!(svg.contains("clipPath") && svg.contains("url(#twist-window)"), "SVG carries the polygon clip: {svg}");
     }

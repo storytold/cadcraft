@@ -62,7 +62,11 @@ fn unresolved_xref_insert_draws_its_path_as_text() {
         blk.base = Vec3::new(5.0, 5.0, 0.0);
     }
     let l = build(&d, &Space::Model, &Options::default());
-    assert!((l.bounds.min.x - 10.0).abs() < 1.0 && (l.bounds.min.y - 20.0).abs() < 1.0, "label at the insert point with a nonzero base: {:?}", l.bounds);
+    assert!(
+        (l.bounds.min.x - 10.0).abs() < 1.0 && (l.bounds.min.y - 20.0).abs() < 1.0,
+        "label at the insert point with a nonzero base: {:?}",
+        l.bounds
+    );
     // Unloaded: kept, but no label (and nothing else to draw).
     {
         let blk = std::sync::Arc::make_mut(d.blocks.get_mut("MYXREF").unwrap());
