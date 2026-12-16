@@ -823,10 +823,10 @@ fn clip_polygon_rect(poly: Vec<Vec2>, rect: &Bounds2) -> Vec<Vec2> {
         let edge = b - a;
         let inside = |p: Vec2| cross(edge, p - a) >= 0.0;
         let mut input = std::mem::take(&mut out);
-        if input.is_empty() {
+        let Some(&last) = input.last() else {
             break;
-        }
-        let mut prev = *input.last().unwrap();
+        };
+        let mut prev = last;
         let mut prev_in = inside(prev);
         for cur in input.drain(..) {
             let cur_in = inside(cur);
