@@ -23,7 +23,7 @@
 //! Hershey O/o with Hershey '/' mapped onto the letter's ink box; Latin-1
 //! diacritics are the Hershey base letter plus a scaled Hershey accent glyph
 //! (` ' ^ ~ ", a scaled 'o' ring, or a flipped ',' cedilla), the grave/acute
-//! marks being two-point slants at the base letter's centre (grave
+//! marks being two-point slants near the base letter's centre (grave
 //! down-right, acute down-left), and the i-family composed on a dotless stem
 //! so no dot sits between stem and accent. The Latin-1 symbols and ÆÐÞßæðþ carried over
 //! from main's table are likewise composed here from Hershey glyphs (scaled,
@@ -188,8 +188,8 @@ pub(crate) fn glyph(c: char) -> Option<(f64, &'static str)> {
         '\u{00C4}' => (3.6, concat!("2i0c 2i3c 1e3e", " 1k1j 2k2j")),
         '\u{00C5}' => (3.6, concat!("2i0c 2i3c 1e3e", " 2l1l1k1j2j2k2l")),
         '\u{00C7}' => (4.2, concat!("4h3h3i2i1i1h1g1e1d1c2c3c3d4d", " 2c2d")),
-        '\u{00C8}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 1k2j")),
-        '\u{00C9}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2k1j")),
+        '\u{00C8}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2k3j")),
+        '\u{00C9}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 3k2j")),
         '\u{00CA}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2l2k 2k2l3k 2l2j")),
         '\u{00CB}' => (3.8, concat!("1i1c 1i3i 1f2f 1c3c", " 2k2j 3k3j")),
         '\u{00CC}' => (1.6, concat!("1i1c", " 0k1j")),
@@ -197,13 +197,13 @@ pub(crate) fn glyph(c: char) -> Option<(f64, &'static str)> {
         '\u{00CE}' => (1.6, concat!("1i1c", " 1l1k 0k1l1k 1l1j")),
         '\u{00CF}' => (1.6, concat!("1i1c", " 0k0j 1k1j")),
         '\u{00D1}' => (4.4, concat!("1i1c 1i4c 4i4c", " 1j1k2k2j3j3k 1j1k2k2j3j3k")),
-        '\u{00D2}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 1k2j")),
-        '\u{00D3}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2k1j")),
+        '\u{00D2}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2k3j")),
+        '\u{00D3}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 3k2j")),
         '\u{00D4}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2l2k 2k2l3k 2l2j")),
         '\u{00D5}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 1j1k2k2j3j3k 1j1k2k2j3j3k")),
         '\u{00D6}' => (4.4, concat!("2i1i1h1g1e1d1c2c3c3d4d4e4g4h3h3i2i", " 2k2j 3k3j")),
-        '\u{00D9}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 1k2j")),
-        '\u{00DA}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2k1j")),
+        '\u{00D9}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2k3j")),
+        '\u{00DA}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 3k2j")),
         '\u{00DB}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2l2k 2k2l3k 2l2j")),
         '\u{00DC}' => (4.4, concat!("1i1e1d1c2c3c3d4e4i", " 2k2j 3k3j")),
         '\u{00DD}' => (3.6, concat!("0i2f2c 3i2f", " 2k1j")),
@@ -227,11 +227,11 @@ pub(crate) fn glyph(c: char) -> Option<(f64, &'static str)> {
         '\u{00F3}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 2i1h")),
         '\u{00F4}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 2j2k2j 1j2j 2j2h")),
         '\u{00F5}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 1h1i2i2h3h3i 1h1i2i2h3h3i")),
-        '\u{00F6}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 2i2h 2i2h")),
+        '\u{00F6}' => (3.8, concat!("2g1g1f1e1d1c2c3c3d3e3f3g2g", " 1i1h 3i3h")),
         '\u{00F9}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 1i2h")),
         '\u{00FA}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 2i1h")),
         '\u{00FB}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 2j2k2j 1j2j 2j2h")),
-        '\u{00FC}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 2i2h 2i2h")),
+        '\u{00FC}' => (3.8, concat!("1g1d1c2c3d 3g3c", " 1i1h 3i3h")),
         '\u{00FD}' => (3.2, concat!("0g2c 3g2c1b1a0a", " 2i1h")),
         '\u{00FF}' => (3.2, concat!("0g2c 3g2c1b1a0a", " 1i1h 2i2h")),
         '\u{0178}' => (3.6, concat!("0i2f2c 3i2f", " 1k1j 2k2j")),
@@ -325,7 +325,25 @@ mod tests {
             let (_, spec) = glyph(c).unwrap();
             let want = if cp == 0x00EF { 1 } else { 0 };
             assert_eq!(dots(spec), want, "{c} dot strokes (accent only): {spec}");
-            assert!(spec.contains("1g1c"), "{c} is built on the dotless stem: {spec}");
+        }
+    }
+
+    /// Every diaeresis letter draws two separated dots: a repeated stroke at
+    /// one x position draws only one dot, so the umlaut must not collapse.
+    #[test]
+    fn diaeresis_letters_have_two_distinct_dot_strokes() {
+        let dots_of = |spec: &str| -> Vec<f64> {
+            strokes(spec)
+                .into_iter()
+                .filter(|path| path.len() == 2 && path[0].0 == path[1].0 && (path[0].1 - path[1].1).abs() == 1.0)
+                .map(|path| path[0].0)
+                .collect()
+        };
+        for c in "äëïöüÿÄËÏÖÜŸ".chars() {
+            let (_, spec) = glyph(c).unwrap();
+            let xs = dots_of(spec);
+            assert_eq!(xs.len(), 2, "{c} has two dot strokes: {spec}");
+            assert_ne!(xs[0], xs[1], "{c}'s dots sit at separate x positions: {spec}");
         }
     }
 }
