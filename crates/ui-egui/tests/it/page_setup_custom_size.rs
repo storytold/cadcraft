@@ -68,8 +68,9 @@ fn page_setup_takes_a_typed_strip_and_refuses_no_size() {
     // Text left with an error does not come back when the manager opens again.
     type_in(&mut h, "Width (mm)", "0");
     assert!(h.query_by_label_contains("Type a size from 1 to").is_some());
+    // Opened again on the very next pass.
     h.get_by_label("Close window").click();
-    h.run_steps(3);
+    h.step();
     h.state_mut().start("pagesetup");
     h.run_steps(5);
     assert!(h.query_by_label_contains("Type a size from 1 to").is_none());

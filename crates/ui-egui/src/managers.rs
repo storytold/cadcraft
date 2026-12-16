@@ -622,10 +622,15 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
             right.label(RichText::new(format!("{w:.1} × {h:.1} mm")).color(t.text_dim));
             if let Some(p) = picked {
                 sel = p;
+                ctx.request_repaint();
             }
         });
     });
     set_temp(ctx, "pagesetup_sel", sel);
+    if !*open {
+        // Closed: opened again, even on the next pass, it starts afresh.
+        ctx.data_mut(|d| d.remove::<u64>(egui::Id::unique("pagesetup_pass")));
+    }
     if let Some((change, layout)) = menu {
         plot_style_menu(app, ctx, &change, crate::plotstyles::Assign::Page(layout), "pagesetup");
     }
