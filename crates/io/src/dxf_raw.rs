@@ -2055,7 +2055,9 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
         let mut inv: HashMap<String, String> = HashMap::new();
         let mut srcs: HashSet<String> = HashSet::new();
         for b in d.blocks.values() {
-            if let Some(out) = renames.user.get(&up(&b.name)) {
+            // Dimension pictures rename through the allocator's own map (they
+            // are excluded from the user-block renames): their extras follow too.
+            if let Some(out) = renames.user.get(&up(&b.name)).or_else(|| renames.dim.get(&up(&b.name))) {
                 inv.insert(up(out), up(&b.name));
                 srcs.insert(up(&b.name));
             }

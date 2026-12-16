@@ -1212,6 +1212,69 @@ fn layout_block_entities_keep_their_foreign_extras_when_a_user_block_renames() {
     assert!(text.contains("LAYOUTPAYLOAD"), "the layout entity keeps its own extras");
 }
 
+/// A dimension picture renamed for a layout collision keeps its foreign
+/// BLOCK extras on the emitted picture, not on the layout block.
+#[test]
+fn renamed_dimension_picture_keeps_its_foreign_block_extras() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("*Paper_Space".into());
+    let mut second = cadcraft_doc::Layout::new("Second", 2);
+    second.block_name = Some("B".into());
+    d.layouts.push(second);
+    let mut picture = cadcraft_doc::Block::new("B");
+    picture.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x78A),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(picture.name.clone(), std::sync::Arc::new(picture));
+    std::sync::Arc::make_mut(&mut d.foreign).records.insert(
+        ("BLOCK".into(), "B".into()),
+        cadcraft_doc::foreign::ForeignExtra { props: vec![RawTag { code: 300, value: "PAYLOAD".into() }], ..Default::default() },
+    );
+    let dim = cadcraft_doc::Dimension {
+        kind: cadcraft_doc::DimKind::Linear { rotation: 0.0 },
+        defpt: cadcraft_doc::geom::Vec3::new(20.0, 10.0, 0.0),
+        text_mid: cadcraft_doc::geom::Vec3::ZERO,
+        p13: cadcraft_doc::geom::Vec3::new(0.0, 0.0, 0.0),
+        p14: cadcraft_doc::geom::Vec3::new(10.0, 0.0, 0.0),
+        p15: cadcraft_doc::geom::Vec3::ZERO,
+        p16: cadcraft_doc::geom::Vec3::ZERO,
+        text: String::new(),
+        style: "Standard".into(),
+        measurement: 0.0,
+        text_rotation: 0.0,
+        user_text_pos: false,
+        block: Some("B".into()),
+        overrides: Default::default(),
+        assoc: Vec::new(),
+        marks: Default::default(),
+        insertion_point: cadcraft_doc::geom::Vec3::ZERO,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+    let text = write_dxf(&d);
+    let r = read_dxf(text.as_bytes()).expect("reopen");
+    let dm = r
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            EntityKind::Dimension(dm) => Some(dm),
+            _ => None,
+        })
+        .expect("the dimension");
+    let pic_name = dm.block.clone().expect("the picture name");
+    let block_segment = |name: &str| {
+        let lines: Vec<&str> = text.lines().collect();
+        let start = (0..lines.len()).find(|&i| {
+            lines[i].trim() == "BLOCK" && lines.get(i + 1..i + 14).is_some_and(|w| w.windows(2).any(|p| p[0].trim() == "2" && p[1].trim() == name))
+        })?;
+        let end = (start + 1..lines.len()).find(|&i| lines[i].trim() == "ENDBLK").map(|i| i + 2).unwrap_or(lines.len());
+        Some(lines[start..end].join("\n"))
+    };
+    let pic_segment = block_segment(&pic_name).expect("the emitted picture BLOCK");
+    assert!(pic_segment.contains("PAYLOAD"), "the emitted picture {pic_name:?} keeps its foreign extras:\n{pic_segment}");
+    assert!(!block_segment("B").is_some_and(|s| s.contains("PAYLOAD")), "the layout block does not inherit them");
+}
+
 /// A multileader whose content block was renamed for a layout collision keeps
 /// its block handle (group 341) pointing at the renamed record, so the
 /// content survives the round trip.
