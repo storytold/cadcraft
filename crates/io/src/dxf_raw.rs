@@ -1925,6 +1925,14 @@ fn source_block_key(written: &str, renamed_out: &HashMap<String, String>, rename
     Some(w)
 }
 
+/// Written→source block-name resolution for renamed blocks, as [`finish`]
+/// computes it: `out` maps an emitted name to its source name, `src` holds
+/// the source names a layout record may have kept.
+struct RenamedSource<'a> {
+    out: &'a HashMap<String, String>,
+    src: &'a HashSet<String>,
+}
+
 fn extra_for<'a>(
     f: &'a Foreign,
     xd: &XdataOf,
@@ -1932,8 +1940,7 @@ fn extra_for<'a>(
     rec: &Rec,
     body: &[Tag],
     block: &str,
-    renamed_out: &HashMap<String, String>,
-    renamed_src: &HashSet<String>,
+    renamed: RenamedSource,
 ) -> Option<Cow<'a, ForeignExtra>> {
     match (rec.sec.as_str(), rec.kind.as_str()) {
         ("BLOCKS", "BLOCK") => f.records.get(&("BLOCK".to_string(), block.to_string())).map(Cow::Borrowed),
@@ -1947,7 +1954,7 @@ fn extra_for<'a>(
             // the BLOCK record's: resolve through the rename plan (user blocks
             // and dimension pictures alike); the layout record that kept the
             // original name inherits none of them.
-            let key = if kind == "BLOCK_RECORD" { source_block_key(&name, renamed_out, renamed_src)? } else { name };
+            let key = if kind == "BLOCK_RECORD" { source_block_key(&name, renamed.out, renamed.src)? } else { name };
             f.records.get(&(kind.to_string(), key)).map(Cow::Borrowed)
         }
         _ => None,
@@ -2265,9 +2272,10 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
         // keyed by block name): entity records inside a renamed-away layout
         // block keep their own handle-keyed extras.
         let x = if r.kind == "BLOCK" {
-            source_block_key(&block, &renamed_out, &renamed_src).and_then(|k| extra_for(f, &xd, &attribs, r, b, &k, &renamed_out, &renamed_src))
+            source_block_key(&block, &renamed_out, &renamed_src)
+                .and_then(|k| extra_for(f, &xd, &attribs, r, b, &k, RenamedSource { out: &renamed_out, src: &renamed_src }))
         } else {
-            extra_for(f, &xd, &attribs, r, b, &block, &renamed_out, &renamed_src)
+            extra_for(f, &xd, &attribs, r, b, &block, RenamedSource { out: &renamed_out, src: &renamed_src })
         };
         let joined = joined_into(&merged_into, b);
         if x.is_none() && Some(r.start) != root && joined.is_none() {
@@ -2313,9 +2321,10 @@ fn kept_dictionaries(
             block = up(&val(body(r), 2).unwrap_or_default());
         }
         let kept = if r.kind == "BLOCK" {
-            source_block_key(&block, renamed_out, renamed_src).and_then(|k| extra_for(f, xd, attribs, r, body(r), &k, renamed_out, renamed_src))
+            source_block_key(&block, renamed_out, renamed_src)
+                .and_then(|k| extra_for(f, xd, attribs, r, body(r), &k, RenamedSource { out: renamed_out, src: renamed_src }))
         } else {
-            extra_for(f, xd, attribs, r, body(r), &block, renamed_out, renamed_src)
+            extra_for(f, xd, attribs, r, body(r), &block, RenamedSource { out: renamed_out, src: renamed_src })
         };
         let Some(kept) = kept.and_then(|x| x.xdict) else { continue };
         match head(body(r)).xdict {
