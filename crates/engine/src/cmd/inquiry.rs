@@ -410,7 +410,7 @@ fn list_text(s: &Session, h: Handle) -> String {
             // point is spent to the alignment point (the writer's recompute signal), so
             // the start is the recomputed baseline, as UCS Object reports it.
             let rotation = if e.common.matches_layout_orientation() { 0.0 } else { tx.rotation };
-            let start = crate::cmd::ucs::text_origin(&d, tx, rotation);
+            let start = crate::cmd::ucs::text_origin(d, tx, rotation);
             t.push_str(&format!(
                 "\n            Style = \"{}\"\n       start point, X={}  Y={}  Z={}\n          height {}\n           text {}\n        rotation angle {}",
                 tx.style,

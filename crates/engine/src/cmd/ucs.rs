@@ -206,7 +206,7 @@ fn set_by_object(s: &mut Session, h: cadcraft_doc::Handle, at: Option<Vec2>) -> 
     if ext.is_finite() && (ext.x.abs() > 1e-9 || ext.y.abs() > 1e-9 || ext.z < 0.0) {
         return Err(EngineError::Other("That object lies in a tilted plane; a UCS out of the XY plane is not available yet.".into()));
     }
-    let f = object_frame(&d, &e.common, &s.ucs(), &e.kind, at)?;
+    let f = object_frame(d, &e.common, &s.ucs(), &e.kind, at)?;
     s.set_ucs(f, "")
 }
 
