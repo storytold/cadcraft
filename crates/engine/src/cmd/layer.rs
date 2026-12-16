@@ -37,6 +37,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{handles?, layer}")
             .interactive(|_| Ok(Box::new(matching::LayerMatch::default()))),
         CommandSpec::new("copytolayer", "Copy Objects to New Layer", copy_to_layer::run_copytolayer)
+            .alias(&["-copytolayer"])
             .menu(&["Format", "Layer Tools", "Copy Objects to New Layer"])
             .params("{handles?, layer, create?: bool (default true: a layer the drawing lacks is made from the current layer's settings), delta?: [dx,dy] | from?, to?: [x,y]} → {handles, layer, created, hidden (the layer is off or frozen), skipped}")
             .interactive(|_| Ok(Box::new(copy_to_layer::CopyToLayer::default()))),

@@ -230,3 +230,17 @@ fn a_frozen_destination_says_the_copies_are_hidden() {
     let hidden = s.execute("copytolayer", &json!({ "handles": hex(&[zero]), "layer": "A" })).unwrap();
     assert_eq!(hidden["hidden"], true);
 }
+
+#[test]
+fn the_dash_name_starts_the_same_command() {
+    let (mut s, zero, a) = scene();
+    s.cmdline("-copytolayer").unwrap();
+    assert!(s.picking_objects(), "{}", s.prompt_text());
+    s.input(Input::Pick(vec![zero])).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.prompt_text().contains("destination layer"), "{}", s.prompt_text());
+    s.input(Input::Pick(vec![a])).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(model_len(&s), 3);
+}
