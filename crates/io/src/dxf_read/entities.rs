@@ -245,13 +245,14 @@ fn lwpolyline(tags: &[Tag], c: &mut Common, t: &T) -> Option<EntityKind> {
     crate::dxf_region::from_polyline(tags, pl)
 }
 
-fn spline(t: &T) -> Spline {
+fn spline(t: &T, from_dwg: bool) -> Spline {
     let degree = t.i(71).unwrap_or(3).clamp(1, 10) as usize;
     let knots = t.all_f(40);
     let control = t.pts(10);
     let weights = t.all_f(41);
     let mut fit = t.pts(11);
-    let closed = t.i(70).unwrap_or(0) & 1 != 0;
+    let flags = t.i(70).unwrap_or(0);
+    let closed = flags & 1 != 0;
     // AutoCAD ends a closed spline's fit points with the first again; here it is implied.
     if closed && fit.len() > 3 && fit.first().zip(fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12)) {
         fit.pop();
@@ -264,8 +265,17 @@ fn spline(t: &T) -> Spline {
     // closes), keeps it through fit-point edits and writes it back as it read it.
     let fit_opts = cadcraft_geom::FitOptions { knots: Default::default(), start_tangent: tangent(12), end_tangent: tangent(13), tolerance }
         .sanitized_keeping_length();
+    // A DWG fit-point record keeps fit data and its knot spacing, not knots: the converter's knots
+    // are its own clamped interpolation, so a square-root or uniform one is rebuilt as ours.
+    let spacing = match flags & 0x1e0 {
+        64 => Some(cadcraft_geom::KnotParam::SqrtChord),
+        128 => Some(cadcraft_geom::KnotParam::Uniform),
+        _ => None,
+    };
     let mut sp = Spline { degree, knots, control, weights, fit: fit.clone(), closed, fit_opts };
-    if !sp.is_valid() && fit.len() >= 2 {
+    if let Some(knots) = spacing.filter(|_| from_dwg && fit.len() >= 2) {
+        sp = Spline::fit_with_end_derivatives(&fit, sp.closed, cadcraft_geom::FitOptions { knots, ..fit_opts });
+    } else if !sp.is_valid() && fit.len() >= 2 {
         sp = Spline::fit_with_end_derivatives(&fit, sp.closed, fit_opts);
     } else if !sp.is_valid() && sp.control.len() >= 2 {
         sp = Spline::from_control(sp.control.clone(), degree);
@@ -311,7 +321,7 @@ pub(super) fn entity_with_table_budget(
         "ARC" => EntityKind::Arc(arc(&c, &t)),
         "ELLIPSE" => EntityKind::Ellipse(ellipse(&c, &t)),
         "LWPOLYLINE" => lwpolyline(tags, &mut c, &t)?,
-        "SPLINE" => EntityKind::Spline(spline(&t)),
+        "SPLINE" => EntityKind::Spline(spline(&t, from_dwg)),
         "HELIX" => EntityKind::Helix(helix(tags)),
         "RAY" => EntityKind::Ray(RayLine { base: t.p(10), dir: t.p(11) }),
         "XLINE" => EntityKind::XLine(RayLine { base: t.p(10), dir: t.p(11) }),
