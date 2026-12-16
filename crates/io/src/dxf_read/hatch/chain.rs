@@ -132,30 +132,21 @@ pub(super) fn chain(points: &[PolyVertex], edges: &[Range<usize>]) -> Vec<PolyVe
     out
 }
 
-/// Signed area of a circular arc chord+bulge segment, positive when CCW.
-fn arc_segment_area(chord: f64, bulge: f64) -> f64 {
-    if !bulge.is_finite() || bulge == 0.0 || chord <= 0.0 {
-        return 0.0;
-    }
-    if bulge.abs() < 1e-4 {
-        return (chord * chord * bulge) / 3.0;
-    }
-    let ak = bulge.abs();
-    let r = chord * (1.0 + ak * ak) / (4.0 * ak);
-    let theta = 4.0 * ak.atan();
-    bulge.signum() * 0.5 * r * r * (theta - theta.sin())
-}
-
-/// Whether a closed run encloses a non-degenerate area larger than `tol * tol`.
+/// Whether a closed run has non-degenerate geometry (a curved arc with sagitta > `tol`, or
+/// vertices deviating from the chord through the farthest point by > `tol`).
+/// Recognizes self-intersecting loops such as bow-ties whose signed area cancels out, while
+/// rejecting zero-length point runs and collinear back-and-forth segments.
 fn run_has_area(points: &[PolyVertex], edges: &[Range<usize>], placed: &[(usize, bool)], tol: f64) -> bool {
-    let Some((origin, _)) = placed.first().and_then(|&(edge, turned)| placed_ends(points, edges, edge, turned)) else {
-        return false;
-    };
-    let mut area = 0.0_f64;
-    let mut prev: Option<Vec2> = None;
+    let mut pts_out: Vec<Vec2> = Vec::new();
     for &(edge_idx, turned) in placed {
         let pts = edges.get(edge_idx).map_or(&[][..], |e| edge_points(points, e));
         let n_segs = pts.len().saturating_sub(1);
+        if n_segs == 0 {
+            if let Some(p) = pts.first() {
+                pts_out.push(p.p);
+            }
+            continue;
+        }
         for step in 0..n_segs {
             let (a, b, bulge) = if turned {
                 let k = n_segs - 1 - step;
@@ -163,16 +154,24 @@ fn run_has_area(points: &[PolyVertex], edges: &[Range<usize>], placed: &[(usize,
             } else {
                 (pts[step].p, pts[step + 1].p, pts[step].bulge)
             };
-            if let Some(p) = prev
-                && p != a
-            {
-                area += 0.5 * (p - origin).cross(a - origin);
+            if bulge.is_finite() && bulge != 0.0 && 0.5 * a.dist(b) * bulge.abs() > tol {
+                return true;
             }
-            area += 0.5 * (a - origin).cross(b - origin) + arc_segment_area(a.dist(b), bulge);
-            prev = Some(b);
+            pts_out.push(a);
+            if step + 1 == n_segs {
+                pts_out.push(b);
+            }
         }
     }
-    area.is_finite() && area.abs() > tol * tol
+    let Some(&p0) = pts_out.first() else { return false };
+    let Some((p1, len)) = pts_out.iter().map(|&p| (p, p0.dist(p))).max_by(|a, b| a.1.total_cmp(&b.1)) else {
+        return false;
+    };
+    if !len.is_finite() || len <= tol {
+        return false;
+    }
+    let dir = (p1 - p0) / len;
+    pts_out.iter().any(|&p| ((p - p0).cross(dir)).abs() > tol)
 }
 
 /// Whether each edge starts where the one before it ends.
@@ -316,7 +315,7 @@ fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], che
                             return None;
                         }
                         checks -= 1;
-                        if (s.near(s0, frame.tol) && e.near(e0, frame.tol)) || (s.near(e0, frame.tol) && e.near(s0, frame.tol)) {
+                        if (s == s0 && e == e0) || (s == e0 && e == s0) {
                             is_duplicate[i] = true;
                             break;
                         }
@@ -358,12 +357,12 @@ fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], che
     }
 
     // Why: collapsed sub-tolerance edges must not seed the 2-core (or an open outline becomes a
-    // synthetic cycle), but once a real 2-core survives, a fine-scale peel on collapsed edges at
-    // surviving core vertices retains corner bridges while peeling micro-step spurs.
+    // synthetic cycle), but once a real 2-core survives, any collapsed edges bridging disconnected
+    // core endpoints within `frame.tol` are retained while dead-end spurs are dropped.
     let collapsed_active: Vec<(usize, usize)> = collapsed.into_iter().filter(|&(_, u)| deg[u] >= 2).collect();
     if !collapsed_active.is_empty() {
         retain_collapsed_bridges(
-            &CollapsedBridgeContext { frame, points, edges, edge_ends: &edge_ends, edge_verts: &edge_verts, checks_per_end, n_verts },
+            &CollapsedBridgeContext { frame, edge_ends: &edge_ends, edge_verts: &edge_verts, checks_per_end },
             &collapsed_active,
             &mut in_core,
         )?;
@@ -406,239 +405,167 @@ fn prune_spurs(frame: &Frame, points: &[PolyVertex], edges: &[Range<usize>], che
 
 struct CollapsedBridgeContext<'a> {
     frame: &'a Frame,
-    points: &'a [PolyVertex],
-    edges: &'a [Range<usize>],
     edge_ends: &'a [Option<(Vec2, Vec2)>],
     edge_verts: &'a [Option<(usize, usize)>],
     checks_per_end: usize,
-    n_verts: usize,
 }
 
-struct FineGraph {
-    fine_tol: f64,
-    low: Vec2,
-    checks: usize,
-    cells: HashMap<(i64, i64), Vec<usize>>,
-    coarse_to_fine: HashMap<(i64, i64), Vec<usize>>,
-    pos: Vec<Vec2>,
-    cluster: Vec<usize>,
-    uf: Vec<usize>,
-}
-
-impl FineGraph {
-    fn new(frame: &Frame, collapsed_len: usize, total_edges: usize, checks_per_end: usize) -> Self {
-        Self {
-            fine_tol: (frame.tol * 1e-3).max(1e-12),
-            low: frame.low,
-            checks: (2 * collapsed_len + total_edges).saturating_mul(checks_per_end),
-            cells: HashMap::new(),
-            coarse_to_fine: HashMap::new(),
-            pos: Vec::new(),
-            cluster: Vec::new(),
-            uf: Vec::new(),
-        }
-    }
-
-    fn cell(&self, p: Vec2) -> Option<(i64, i64)> {
-        p.is_finite().then(|| (((p.x - self.low.x) / self.fine_tol).floor() as i64, ((p.y - self.low.y) / self.fine_tol).floor() as i64))
-    }
-
-    fn intern(&mut self, frame: &Frame, p: Vec2, cluster: usize) -> Option<usize> {
-        let fcell = self.cell(p)?;
-        let ccell = frame.cell(p)?;
-        let mut matched: Option<usize> = None;
-        let mut exact_match = false;
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                if let Some(reps) = self.cells.get(&(fcell.0 + dx, fcell.1 + dy)) {
-                    for &rep in reps {
-                        if self.checks == 0 {
-                            return None;
-                        }
-                        self.checks -= 1;
-                        if self.cluster[rep] == cluster && self.pos[rep].near(p, self.fine_tol) {
-                            if self.pos[rep] == p {
-                                exact_match = true;
-                            }
-                            match matched {
-                                None => matched = Some(rep),
-                                Some(m) => uf_union(&mut self.uf, m, rep),
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some(m) = matched
-            && exact_match
-        {
-            return Some(m);
-        }
-        let v = self.uf.len();
-        let parent = matched.map_or(v, |m| uf_find(&mut self.uf, m));
-        self.uf.push(parent);
-        self.pos.push(p);
-        self.cluster.push(cluster);
-        self.cells.entry(fcell).or_default().push(v);
-        self.coarse_to_fine.entry(ccell).or_default().push(v);
-        Some(v)
-    }
-
-    fn pin_endpoint(&mut self, frame: &Frame, p: Vec2, cluster: usize, pinned: &mut [bool]) -> Option<()> {
-        let fcell = self.cell(p)?;
-        let mut matched_fine = false;
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                if let Some(reps) = self.cells.get(&(fcell.0 + dx, fcell.1 + dy)) {
-                    for &rep in reps {
-                        if self.checks == 0 {
-                            return None;
-                        }
-                        self.checks -= 1;
-                        if self.cluster[rep] == cluster && self.pos[rep].near(p, self.fine_tol) {
-                            let r = uf_find(&mut self.uf, rep);
-                            pinned[r] = true;
-                            matched_fine = true;
-                        }
-                    }
-                }
-            }
-        }
-        if matched_fine {
-            return Some(());
-        }
-        let ccell = frame.cell(p)?;
-        let mut best: Option<(f64, usize)> = None;
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                if let Some(reps) = self.coarse_to_fine.get(&(ccell.0 + dx, ccell.1 + dy)) {
-                    for &rep in reps {
-                        if self.checks == 0 {
-                            return None;
-                        }
-                        self.checks -= 1;
-                        if self.cluster[rep] == cluster && self.pos[rep].near(p, frame.tol) {
-                            let d = self.pos[rep].dist(p);
-                            if best.is_none_or(|(bd, _)| d < bd) {
-                                best = Some((d, rep));
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        if let Some((_, best_rep)) = best {
-            let r = uf_find(&mut self.uf, best_rep);
-            pinned[r] = true;
-        }
-        Some(())
-    }
-}
-
-/// Runs an `O(|collapsed|)` fine-scale peel on collapsed edges attached to surviving core vertices,
-/// pinning fine vertices touched by surviving core edges so corner bridges stay and micro-spurs peel.
+/// Retains collapsed edges only where they bridge disconnected surviving core endpoints within a
+/// cluster at `frame.tol`; when all core endpoints in a cluster already meet within `frame.tol`,
+/// all collapsed edges there are dropped.
 fn retain_collapsed_bridges(ctx: &CollapsedBridgeContext<'_>, collapsed_active: &[(usize, usize)], in_core: &mut [bool]) -> Option<()> {
-    let mut fg = FineGraph::new(ctx.frame, collapsed_active.len(), ctx.edges.len(), ctx.checks_per_end);
-    let mut has_collapsed = vec![false; ctx.n_verts];
-    for &(_, u) in collapsed_active {
-        has_collapsed[u] = true;
-    }
-
-    let mut raw_fine: Vec<(usize, usize, usize)> = Vec::with_capacity(collapsed_active.len());
+    let mut by_cluster: HashMap<usize, Vec<usize>> = HashMap::new();
     for &(orig_i, cluster) in collapsed_active {
-        let Some((s, e)) = ctx.edge_ends[orig_i] else { continue };
-        let fs = fg.intern(ctx.frame, s, cluster)?;
-        let fe = fg.intern(ctx.frame, e, cluster)?;
-        raw_fine.push((orig_i, fs, fe));
+        by_cluster.entry(cluster).or_default().push(orig_i);
     }
 
-    let n_fine = fg.uf.len();
-    let mut fdeg = vec![0usize; n_fine];
-    let mut fadj: Vec<Vec<(usize, usize)>> = vec![Vec::new(); n_fine];
-    let mut fine_edges: Vec<(usize, usize, usize)> = Vec::new();
-    let mut fine_in_core: Vec<bool> = Vec::new();
-    let mut fine_collapsed: Vec<(usize, usize)> = Vec::new();
-    let mut fine_seen_straight: HashMap<(usize, usize), Vec<(Vec2, Vec2)>> = HashMap::new();
-
-    for (orig_i, raw_u, raw_v) in raw_fine {
-        let fu = uf_find(&mut fg.uf, raw_u);
-        let fv = uf_find(&mut fg.uf, raw_v);
-        if fu == fv {
-            fine_collapsed.push((orig_i, fu));
-            continue;
-        }
-        if is_straight_two_point(edge_points(ctx.points, &ctx.edges[orig_i]))
-            && let Some((s, e)) = ctx.edge_ends[orig_i]
-        {
-            let bucket = fine_seen_straight.entry((fu.min(fv), fu.max(fv))).or_default();
-            let mut dup = false;
-            for &(s0, e0) in bucket.iter() {
-                if fg.checks == 0 {
-                    return None;
-                }
-                fg.checks -= 1;
-                if (s.near(s0, fg.fine_tol) && e.near(e0, fg.fine_tol)) || (s.near(e0, fg.fine_tol) && e.near(s0, fg.fine_tol)) {
-                    dup = true;
-                    break;
-                }
-            }
-            if dup {
-                continue;
-            }
-            bucket.push((s, e));
-        }
-        let fe = fine_edges.len();
-        fdeg[fu] += 1;
-        fdeg[fv] += 1;
-        fadj[fu].push((fe, fv));
-        fadj[fv].push((fe, fu));
-        fine_edges.push((orig_i, fu, fv));
-        fine_in_core.push(true);
-    }
-
-    let mut pinned = vec![false; n_fine];
+    let mut core_pts: HashMap<usize, Vec<Vec2>> = HashMap::new();
     for (i, &core) in in_core.iter().enumerate() {
         if !core {
             continue;
         }
         let (Some((u, v)), Some((s, e))) = (ctx.edge_verts[i], ctx.edge_ends[i]) else { continue };
         for (cluster, p) in [(u, s), (v, e)] {
-            if has_collapsed[cluster] {
-                fg.pin_endpoint(ctx.frame, p, cluster, &mut pinned)?;
-            }
-        }
-    }
-
-    let mut fqueue: VecDeque<usize> = (0..n_fine).filter(|&v| !pinned[v] && fdeg[v] == 1).collect();
-    while let Some(v) = fqueue.pop_front() {
-        if pinned[v] || fdeg[v] != 1 {
-            continue;
-        }
-        for &(fe, other) in &fadj[v] {
-            if fine_in_core[fe] {
-                fine_in_core[fe] = false;
-                fdeg[v] = fdeg[v].saturating_sub(1);
-                fdeg[other] = fdeg[other].saturating_sub(1);
-                if !pinned[other] && fdeg[other] == 1 {
-                    fqueue.push_back(other);
+            if by_cluster.contains_key(&cluster) {
+                let pts = core_pts.entry(cluster).or_default();
+                if !pts.contains(&p) {
+                    pts.push(p);
                 }
-                break;
             }
         }
     }
 
-    for (k, &(orig_i, _, _)) in fine_edges.iter().enumerate() {
-        if fine_in_core[k] {
-            in_core[orig_i] = true;
+    let mut checks = (2 * collapsed_active.len() + ctx.edge_ends.len()).saturating_mul(ctx.checks_per_end);
+    for (cluster, col_edges) in &by_cluster {
+        let Some(pts) = core_pts.get(cluster) else { continue };
+        bridge_cluster(ctx.frame, pts, col_edges, ctx.edge_ends, &mut checks, in_core)?;
+    }
+    Some(())
+}
+
+/// Bridges disconnected core-endpoint components in one cluster via BFS at `frame.tol`.
+fn bridge_cluster(
+    frame: &Frame,
+    core_pts: &[Vec2],
+    col_edges: &[usize],
+    edge_ends: &[Option<(Vec2, Vec2)>],
+    checks: &mut usize,
+    in_core: &mut [bool],
+) -> Option<()> {
+    let k = core_pts.len();
+    if k <= 1 {
+        return Some(());
+    }
+    let mut core_uf: Vec<usize> = (0..k).collect();
+    for a in 0..k {
+        for b in (a + 1)..k {
+            if *checks == 0 {
+                return None;
+            }
+            *checks -= 1;
+            if core_pts[a].near(core_pts[b], frame.tol) {
+                uf_union(&mut core_uf, a, b);
+            }
         }
     }
-    for (orig_i, fu) in fine_collapsed {
-        let r = uf_find(&mut fg.uf, fu);
-        if pinned[r] || fdeg[r] >= 2 {
-            in_core[orig_i] = true;
+    let first_root = uf_find(&mut core_uf, 0);
+    if (1..k).all(|i| uf_find(&mut core_uf, i) == first_root) {
+        return Some(());
+    }
+
+    let mut grid: HashMap<(i64, i64), Vec<(usize, bool)>> = HashMap::new();
+    for (j, &orig_i) in col_edges.iter().enumerate() {
+        let Some((s, e)) = edge_ends[orig_i] else { continue };
+        if let Some(c) = frame.cell(s) {
+            grid.entry(c).or_default().push((j, false));
+        }
+        if let Some(c) = frame.cell(e) {
+            grid.entry(c).or_default().push((j, true));
+        }
+    }
+
+    let mut searched = vec![false; k];
+    while let Some(start_idx) = (0..k).find(|&i| {
+        let r = uf_find(&mut core_uf, i);
+        !searched[r] && (0..k).any(|t| uf_find(&mut core_uf, t) != r)
+    }) {
+        let start_root = uf_find(&mut core_uf, start_idx);
+        let merged = bfs_bridge_from(frame, core_pts, col_edges, edge_ends, &grid, &mut core_uf, start_root, checks, in_core)?;
+        if !merged {
+            searched[uf_find(&mut core_uf, start_idx)] = true;
         }
     }
     Some(())
+}
+
+/// Runs one BFS from all core points in `start_root` across `col_edges` at `frame.tol`; returns
+/// `Ok(Some(true))` when it merges `start_root` with another component and marks bridge edges.
+#[allow(clippy::too_many_arguments)]
+fn bfs_bridge_from(
+    frame: &Frame,
+    core_pts: &[Vec2],
+    col_edges: &[usize],
+    edge_ends: &[Option<(Vec2, Vec2)>],
+    grid: &HashMap<(i64, i64), Vec<(usize, bool)>>,
+    core_uf: &mut [usize],
+    start_root: usize,
+    checks: &mut usize,
+    in_core: &mut [bool],
+) -> Option<bool> {
+    let m = col_edges.len();
+    let mut queue: VecDeque<(Vec2, Option<usize>)> = VecDeque::new();
+    for (i, &p) in core_pts.iter().enumerate() {
+        if uf_find(core_uf, i) == start_root {
+            queue.push_back((p, None));
+        }
+    }
+    let mut visited_half = vec![false; 2 * m];
+    let mut parent_half: Vec<Option<usize>> = vec![None; 2 * m];
+
+    while let Some((pt, prev_half)) = queue.pop_front() {
+        for (t, &target) in core_pts.iter().enumerate() {
+            if uf_find(core_uf, t) == start_root {
+                continue;
+            }
+            if *checks == 0 {
+                return None;
+            }
+            *checks -= 1;
+            if pt.near(target, frame.tol) {
+                let mut cur = prev_half;
+                while let Some(h) = cur {
+                    in_core[col_edges[h / 2]] = true;
+                    cur = parent_half[h];
+                }
+                uf_union(core_uf, start_root, t);
+                return Some(true);
+            }
+        }
+        let Some(cell) = frame.cell(pt) else { continue };
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                let Some(entries) = grid.get(&(cell.0 + dx, cell.1 + dy)) else { continue };
+                for &(j, is_end) in entries {
+                    let half = j * 2 + usize::from(is_end);
+                    if visited_half[half] {
+                        continue;
+                    }
+                    if *checks == 0 {
+                        return None;
+                    }
+                    *checks -= 1;
+                    let Some((s_j, e_j)) = edge_ends[col_edges[j]] else { continue };
+                    let (entry, exit) = if is_end { (e_j, s_j) } else { (s_j, e_j) };
+                    if pt.near(entry, frame.tol) {
+                        visited_half[half] = true;
+                        parent_half[half] = prev_half;
+                        queue.push_back((exit, Some(half)));
+                    }
+                }
+            }
+        }
+    }
+    Some(false)
 }
 
 /// The edges in the order they are chained, each with whether it is turned around, and where

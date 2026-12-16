@@ -612,6 +612,7 @@ fn duplicate_straight_edge_on_open_u_does_not_seed_fake_two_cycle() {
         vec![Edge::Arc([50.0, 25.0], 10.0, 0.0, 180.0, true), Edge::Arc([50.0, 25.0], 10.0, 180.0, 360.0, true), line([80.0, 25.0], [100.0, 25.0])];
     let arc_loops = read_loops(&[two_arcs_with_leader]);
     assert_eq!(arc_loops.len(), 1);
+    assert_eq!(arc_loops[0].vertices.iter().filter(|v| (v.bulge.abs() - 1.0).abs() < 1e-6).count(), 2);
     for v in &arc_loops[0].vertices {
         assert!((40.0..=60.0).contains(&v.p.x) && (15.0..=35.0).contains(&v.p.y), "unexpected leader vertex: {:?}", v.p);
     }
@@ -695,4 +696,113 @@ fn sub_tolerance_micro_step_spur_is_peeled_cleanly() {
     assert!(loops[0].vertices.iter().all(|v| v.p.x >= -1e-9 && v.p.y >= -1e-9));
     assert!(!filled(&loops, Vec2::new(-0.06, -0.03)));
     assert!(filled(&loops, Vec2::new(50.0, 50.0)));
+}
+
+/// Flattens circular arc segments (`bulge != 0.0`) into chords and tests even-odd fill.
+fn filled_curved(loops: &[HatchLoop], p: Vec2) -> bool {
+    let flat: Vec<HatchLoop> = loops
+        .iter()
+        .map(|l| {
+            let mut vertices = Vec::new();
+            let n = l.vertices.len();
+            for i in 0..n {
+                let a = l.vertices[i];
+                let b = l.vertices[(i + 1) % n];
+                vertices.push(PolyVertex::new(a.p));
+                if a.bulge != 0.0 {
+                    let chord = b.p - a.p;
+                    let len = chord.len();
+                    if len > 0.0 {
+                        let theta = 4.0 * a.bulge.atan();
+                        let r = len / (2.0 * (theta * 0.5).sin());
+                        let mid = (a.p + b.p) * 0.5;
+                        let perp = Vec2::new(-chord.y, chord.x) / len;
+                        let h = r * (theta * 0.5).cos();
+                        let center = mid + perp * h;
+                        let start = (a.p - center).y.atan2((a.p - center).x);
+                        let steps = 16;
+                        for s in 1..steps {
+                            let ang = start + theta * (s as f64 / steps as f64);
+                            vertices.push(PolyVertex::new(center + Vec2::new(ang.cos(), ang.sin()) * r.abs()));
+                        }
+                    }
+                }
+            }
+            HatchLoop { vertices, outer: l.outer, boundary_flags: l.boundary_flags, sources: l.sources.clone() }
+        })
+        .collect();
+    filled(&flat, p)
+}
+
+// Why: two distinct sides of a skinny triangle within `frame.tol` must not be dropped as duplicate straight edges.
+#[test]
+fn skinny_triangle_beside_square_is_not_dropped_as_duplicate() {
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        line([100.0, 0.0], [100.0, 100.0]),
+        line([100.0, 100.0], [0.0, 100.0]),
+        line([0.0, 100.0], [0.0, 0.0]),
+        line([200.0, 0.0], [300.0, 0.0]),
+        line([300.0, 0.0], [300.0, 0.0001]),
+        line([300.0, 0.0001], [200.0, 0.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    assert!(filled(&loops, Vec2::new(50.0, 50.0)));
+    assert!(loops[0].vertices.iter().any(|v| v.p.near(Vec2::new(200.0, 0.0), 1e-9)));
+    assert!(loops[0].vertices.iter().any(|v| v.p.near(Vec2::new(300.0, 0.0001), 1e-9)));
+}
+
+// Why: a self-intersecting bow-tie has zero signed area, so `has_closed` must detect non-degenerate closed geometry rather than signed area.
+#[test]
+fn bowtie_closed_loop_prevents_stitching_disjoint_open_runs() {
+    let edges = vec![
+        line([0.0, 0.0], [10.0, 10.0]),
+        line([10.0, 10.0], [0.0, 10.0]),
+        line([0.0, 10.0], [10.0, 0.0]),
+        line([10.0, 0.0], [0.0, 0.0]),
+        line([20.0, 0.0], [30.0, 0.0]),
+        line([20.0, 10.0], [30.0, 10.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert!(!filled(&loops, Vec2::new(25.0, 5.0)));
+    assert!(filled(&loops, Vec2::new(5.0, 2.0)));
+}
+
+// Why: collapsed bridge edges connecting two core endpoints > `frame.tol` apart in one cluster must stay, while an attached dead-end spur is peeled.
+#[test]
+fn semicircle_with_bridge_and_spur_keeps_bridge_and_peels_spur() {
+    let start_deg = 180.0 + (0.00018_f64 / 50.0).asin().to_degrees();
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        Edge::Arc([50.0, 0.0], 50.0, start_deg, 360.0, true),
+        line([0.0, -0.00018], [0.0, -0.000095]),
+        line([0.0, -0.000095], [0.0, -0.00001]),
+        line([0.0, 0.0], [-0.00006, 0.0]),
+        line([10.0, 10.0], [20.0, 10.0]),
+        line([20.0, 10.0], [20.0, 20.0]),
+        line([20.0, 20.0], [10.0, 20.0]),
+        line([10.0, 20.0], [10.0, 10.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert!(filled_curved(&loops, Vec2::new(50.0, -25.0)));
+    assert!(loops.iter().flat_map(|l| &l.vertices).all(|v| v.p.x >= -1e-5));
+}
+
+// Why: a collapsed bridge whose internal gap is <= `frame.tol` must still bridge disconnected core endpoints using the single `frame.tol` tolerance.
+#[test]
+fn semicircle_bridge_with_sub_tolerance_micro_gap_is_retained() {
+    let start_deg = 180.0 + (0.00018_f64 / 50.0).asin().to_degrees();
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        Edge::Arc([50.0, 0.0], 50.0, start_deg, 360.0, true),
+        line([0.0, -0.00018], [0.0, -0.000095]),
+        line([0.0, -0.000094], [0.0, 0.0]),
+        line([10.0, 10.0], [20.0, 10.0]),
+        line([20.0, 10.0], [20.0, 20.0]),
+        line([20.0, 20.0], [10.0, 20.0]),
+        line([10.0, 20.0], [10.0, 10.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert!(filled_curved(&loops, Vec2::new(50.0, -25.0)));
 }
