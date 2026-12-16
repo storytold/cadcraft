@@ -384,7 +384,18 @@ fn container_hit(
     for p in prims {
         match p.kind {
             cadcraft_render::Kind::Tris | cadcraft_render::Kind::Mask => {
-                v.extend(list.points(p).as_chunks::<3>().0.iter().map(|t| vec![t[0], t[1], t[2], t[0]]));
+                // Use the same fill boundary as ordinary selection. The outline sorts its edges,
+                // so charge for that work before extracting them from the bounded display list.
+                let count = list.points(p).len();
+                let cost = count.saturating_mul(1 + count.max(1).ilog2() as usize);
+                let outlines = work.with_remaining(|left| {
+                    *left = left.checked_sub(cost)?;
+                    Some(list.fill_outlines(p))
+                });
+                match outlines {
+                    Some(outlines) => v.extend(outlines),
+                    None => complete = false,
+                }
             }
             cadcraft_render::Kind::Infinite { ray } => {
                 if let [base, dir] = list.points(p) {
