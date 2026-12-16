@@ -677,69 +677,83 @@ fn mtext_line_bounds(d: &Drawing, t: &cadcraft_doc::MText) -> Vec<Bounds2> {
     lines.into_iter().map(|(_, b)| b).collect()
 }
 
-/// Fast zero-allocation conservative line-count and max-width upper bound for plain MTEXT without
-/// columns, vertical text, tabs, or layout-changing inline escapes.
-fn mtext_fast_extent(contents: &str, h: f64, wf: f64, wrap_w: f64, is_builtin_stroke: bool) -> Option<(usize, f64)> {
-    let ascii_char_w = h * wf * if is_builtin_stroke { 1.35 } else { 2.0 };
-    let non_ascii_char_w = h * wf * 2.0;
-    let space_w = h * wf * 1.0;
+/// Fast zero-allocation conservative line-count, max wrapped width, and max unwrapped paragraph
+/// width upper bounds for plain MTEXT without columns, vertical text, tabs, or layout-changing
+/// inline escapes.
+fn mtext_fast_extent(contents: &str, h: f64, wf: f64, wrap_w: f64, is_builtin_stroke: bool) -> Option<(usize, f64, f64)> {
+    struct FastState {
+        lines: usize,
+        extra_wrap_lines: usize,
+        line_w: f64,
+        max_line_w: f64,
+        para_w: f64,
+        max_para_w: f64,
+        word_w: f64,
+        pending_space: bool,
+    }
 
-    let mut lines: usize = 1;
-    let mut extra_wrap_lines: usize = 0;
-    let mut line_w: f64 = 0.0;
-    let mut max_line_w: f64 = 0.0;
-    let mut word_w: f64 = 0.0;
-    let mut pending_space = false;
-
-    let flush_word =
-        |word_w: &mut f64, line_w: &mut f64, max_line_w: &mut f64, lines: &mut usize, extra_wrap_lines: &mut usize, pending_space: &mut bool| {
-            if *word_w <= 0.0 {
+    impl FastState {
+        fn flush_word(&mut self, space_w: f64, wrap_w: f64) {
+            if self.word_w <= 0.0 {
                 return;
             }
-            if wrap_w > 0.0 && *line_w > 0.0 && *line_w + space_w + *word_w > wrap_w {
-                *lines += 1;
-                *line_w = *word_w;
+            if self.para_w > 0.0 && self.pending_space {
+                self.para_w += space_w;
+            }
+            self.para_w += self.word_w;
+            if self.para_w > self.max_para_w {
+                self.max_para_w = self.para_w;
+            }
+            if wrap_w > 0.0 && self.line_w > 0.0 && self.line_w + space_w + self.word_w > wrap_w {
+                self.lines += 1;
+                self.line_w = self.word_w;
             } else {
-                if *line_w > 0.0 && *pending_space {
-                    *line_w += space_w;
+                if self.line_w > 0.0 && self.pending_space {
+                    self.line_w += space_w;
                 }
-                *line_w += *word_w;
+                self.line_w += self.word_w;
             }
-            if *line_w > *max_line_w {
-                *max_line_w = *line_w;
+            if self.line_w > self.max_line_w {
+                self.max_line_w = self.line_w;
             }
-            if wrap_w > 0.0 && *word_w > wrap_w {
-                *extra_wrap_lines += ((*word_w / wrap_w).ceil().min(10_000.0) as usize).saturating_sub(1);
+            if wrap_w > 0.0 && self.word_w > wrap_w {
+                self.extra_wrap_lines += ((self.word_w / wrap_w).ceil().min(10_000.0) as usize).saturating_sub(1);
             }
-            *word_w = 0.0;
-            *pending_space = false;
-        };
+            self.word_w = 0.0;
+            self.pending_space = false;
+        }
+
+        fn newline(&mut self, space_w: f64, wrap_w: f64) {
+            self.flush_word(space_w, wrap_w);
+            self.lines += 1;
+            self.line_w = 0.0;
+            self.para_w = 0.0;
+            self.pending_space = false;
+        }
+    }
+
+    let ascii_char_w = h * wf * if is_builtin_stroke { 1.35 } else { 2.0 };
+    let non_ascii_char_w = h * wf * 2.0;
+    let space_w = h * wf * if is_builtin_stroke { 1.0 } else { 1.5 };
+
+    let mut st =
+        FastState { lines: 1, extra_wrap_lines: 0, line_w: 0.0, max_line_w: 0.0, para_w: 0.0, max_para_w: 0.0, word_w: 0.0, pending_space: false };
 
     let mut chars = contents.chars().peekable();
     while let Some(c) = chars.next() {
         match c {
             '\r' | '{' | '}' => {}
-            '\n' => {
-                flush_word(&mut word_w, &mut line_w, &mut max_line_w, &mut lines, &mut extra_wrap_lines, &mut pending_space);
-                lines += 1;
-                line_w = 0.0;
-                pending_space = false;
-            }
+            '\n' => st.newline(space_w, wrap_w),
             ' ' => {
-                flush_word(&mut word_w, &mut line_w, &mut max_line_w, &mut lines, &mut extra_wrap_lines, &mut pending_space);
-                if line_w > 0.0 {
-                    pending_space = true;
+                st.flush_word(space_w, wrap_w);
+                if st.line_w > 0.0 {
+                    st.pending_space = true;
                 }
             }
             '\\' => match chars.next() {
-                Some('P' | 'N') => {
-                    flush_word(&mut word_w, &mut line_w, &mut max_line_w, &mut lines, &mut extra_wrap_lines, &mut pending_space);
-                    lines += 1;
-                    line_w = 0.0;
-                    pending_space = false;
-                }
+                Some('P' | 'N') => st.newline(space_w, wrap_w),
                 Some('~' | '\\' | '{' | '}') => {
-                    word_w += ascii_char_w;
+                    st.word_w += ascii_char_w;
                 }
                 Some('L' | 'l' | 'O' | 'o' | 'K' | 'k') => {}
                 Some('C' | 'c' | 'A') => {
@@ -752,12 +766,15 @@ fn mtext_fast_extent(contents: &str, h: f64, wf: f64, wrap_w: f64, is_builtin_st
                 Some(_) | None => return None,
             },
             _ => {
-                word_w += if c.is_ascii() { ascii_char_w } else { non_ascii_char_w };
+                if ('\u{0E00}'..='\u{0E7F}').contains(&c) {
+                    return None;
+                }
+                st.word_w += if c.is_ascii() { ascii_char_w } else { non_ascii_char_w };
             }
         }
     }
-    flush_word(&mut word_w, &mut line_w, &mut max_line_w, &mut lines, &mut extra_wrap_lines, &mut pending_space);
-    Some(((lines + extra_wrap_lines).max(1), max_line_w))
+    st.flush_word(space_w, wrap_w);
+    Some(((st.lines + st.extra_wrap_lines).max(1), st.max_line_w, st.max_para_w))
 }
 
 /// Conservative broadphase bounds for a non-blank MTEXT `e` (covering all laid-out strokes and
@@ -777,6 +794,7 @@ fn mtext_broad_bounds(d: &Drawing, e: &Entity, drawn: Bounds2) -> Bounds2 {
     let wf = ts.map(|s| s.width_factor).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
     let oblique = ts.map(|s| s.oblique).filter(|v| v.is_finite()).unwrap_or(0.0);
     let vertical = ts.is_some_and(|s| s.vertical);
+    let wf_tiny = ts.is_some_and(|s| s.width_factor.is_finite() && s.width_factor > 0.0 && s.width_factor <= 1e-6);
     let is_builtin_stroke = ts.is_none_or(|s| {
         let n = s.font.trim();
         (n.is_empty() || n.eq_ignore_ascii_case("CADCraft Stroke")) && s.big_font.trim().is_empty()
@@ -784,19 +802,26 @@ fn mtext_broad_bounds(d: &Drawing, e: &Entity, drawn: Bounds2) -> Bounds2 {
 
     if t.columns.is_none()
         && !vertical
+        && !wf_tiny
         && !t.contents.contains('\t')
-        && let Some((total_lines, max_line_w)) = mtext_fast_extent(&t.contents, h, wf, wrap_w, is_builtin_stroke)
+        && let Some((total_lines, max_line_w, max_para_w)) = mtext_fast_extent(&t.contents, h, wf, wrap_w, is_builtin_stroke)
     {
         if max_line_w == 0.0 {
             let mut b = drawn;
             b.add(insert);
             return b;
         }
-        let block_w = max_line_w;
+        // When wrapping is active, over-estimated character widths can break a line earlier than the
+        // real font does, making `max_line_w` smaller than a real wrapped line (which can reach
+        // `wrap_w`). Cap `wrap_w` by `max_para_w` so an enormous DXF wrap width on short text does not
+        // bloat the spatial index, while any paragraph that can wrap uses at least `wrap_w`.
+        let block_w = if wrap_w > 0.0 { max_line_w.max(wrap_w.min(max_para_w)) } else { max_line_w };
         let block_h = h + (total_lines - 1) as f64 * (h * 5.0 / 3.0 * ls);
-        let shear = oblique.abs().min(85f64.to_radians()).tan() * h;
-        let pad_x = 0.25 * h * wf + shear;
-        let pad_y = 0.5 * h;
+        let simple_ascii = is_builtin_stroke && t.contents.is_ascii() && !t.contents.contains("%%");
+        let y_over = if simple_ascii { 0.5 } else { 1.0 };
+        let shear_slope = oblique.tan().clamp(-10.0, 10.0).abs();
+        let pad_x = 0.25 * h * wf.max(1.0) + shear_slope * (1.0 + y_over) * h;
+        let pad_y = y_over * h;
         let acol = (t.attach.clamp(1, 9) - 1) % 3;
         let arow = (t.attach.clamp(1, 9) - 1) / 3;
         let x0 = match acol {

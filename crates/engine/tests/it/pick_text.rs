@@ -634,6 +634,177 @@ fn mtext_broad_bounds_cover_wrapped_rotated_styled_and_formatted_text_in_spatial
     assert_eq!(select_window(d, &Space::Model, cross, true), vec![h], "indexed crossing must find last stroke");
 }
 
+/// Matrix sweep over plain wrapped/unwrapped MText across all 9 attachments, wrap widths,
+/// rotations, line spacings, width factors, oblique angles, and edge cases, verifying that
+/// `SpatialIndex` broadphase bounds (`mtext_broad_bounds`) always enclose 100% of laid-out strokes
+/// and the insertion point without bloating on huge wrap widths.
+#[test]
+fn mtext_broad_bounds_matrix_covers_all_plain_wrapped_strokes() {
+    use cadcraft_doc::{Drawing, Entity, MText, TextStyle};
+    use cadcraft_engine::geom::Vec3;
+    use cadcraft_engine::spatial::SpatialIndex;
+
+    let mut d = Drawing::new_metric();
+    let styles = [
+        ("WF05", 0.5, 0.0_f64),
+        ("WF10", 1.0, 0.0),
+        ("WF25", 2.5, 0.0),
+        ("OB_NEG30", 1.0, -30.0_f64.to_radians()),
+        ("OB_POS15", 1.0, 15.0_f64.to_radians()),
+        ("OB_POS45", 1.0, 45.0_f64.to_radians()),
+        ("WF_SMALL", 0.05, 0.0),
+        ("WF_TINY", 1e-7, 0.0),
+    ];
+    for (name, wf, oblique) in styles {
+        d.text_styles.push(TextStyle { name: name.to_string(), width_factor: wf, oblique, ..TextStyle::default() });
+    }
+
+    let mut add_mtext = |contents: &str, h: f64, width: f64, attach: u8, rot_deg: f64, ls: f64, style: &str| {
+        let handle = d.new_handle();
+        let mt = MText {
+            insert: Vec3::new(10.0, 5.0, 0.0),
+            height: h,
+            width,
+            attach,
+            rotation: rot_deg.to_radians(),
+            style: style.to_string(),
+            contents: contents.to_string(),
+            line_spacing: ls,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        };
+        d.model.push(Entity::new(handle, EntityKind::MText(mt)));
+    };
+
+    // 1. Full sweep: 9 attachments x 4 wrap widths x 3 width factors x 4 rotations
+    for attach in 1..=9 {
+        for wrap_w in [0.0, 20.0, 60.0, 120.0] {
+            for style in ["WF05", "WF10", "WF25"] {
+                for rot in [0.0, 35.0, 90.0, 210.0] {
+                    add_mtext("NOTE 1: ALL DIMENSIONS IN MM UNLESS NOTED", 2.5, wrap_w, attach, rot, 1.0, style);
+                }
+            }
+        }
+    }
+
+    // 2. Oblique angle sweep across all 9 attachments (unwrapped and wrapped)
+    for attach in 1..=9 {
+        for wrap_w in [0.0, 60.0] {
+            for style in ["OB_NEG30", "OB_POS15", "OB_POS45"] {
+                add_mtext("NOTE 1: ALL DIMENSIONS IN MM UNLESS NOTED", 2.5, wrap_w, attach, 15.0, 1.0, style);
+            }
+        }
+    }
+
+    // 3. Line spacing sweep across all 9 attachments
+    for attach in 1..=9 {
+        for wrap_w in [0.0, 60.0] {
+            for ls in [0.5, 1.0, 2.0] {
+                add_mtext("LINE ONE\\PLINE TWO\\PLINE THREE", 2.5, wrap_w, attach, 0.0, ls, "WF10");
+            }
+        }
+    }
+
+    // 4. Multi-paragraph, unbreakable long word, and Latin-1 diacritics across all 9 attachments
+    let texts = [
+        "NOTE 1: ALL DIMENSIONS IN MM UNLESS NOTED",
+        "SHORT\\PA MUCH LONGER SECOND LINE OF TEXT\\PEND",
+        "SUPERLONGUNBREAKABLEWORD TAIL",
+        "ÅNGSTRÖM ÖVERALLT",
+    ];
+    for attach in 1..=9 {
+        for wrap_w in [20.0, 60.0] {
+            for text in texts {
+                add_mtext(text, 2.5, wrap_w, attach, 0.0, 1.0, "WF10");
+            }
+        }
+    }
+
+    // 5. Small & tiny width_factor edge styles across all 9 attachments
+    for attach in 1..=9 {
+        for wrap_w in [0.0, 60.0] {
+            for style in ["WF_SMALL", "WF_TINY"] {
+                add_mtext("NOTE 1: ALL DIMENSIONS IN MM UNLESS NOTED", 2.5, wrap_w, attach, 0.0, 1.0, style);
+            }
+        }
+    }
+
+    // 6. Hostile huge wrap_w on short text must not inflate broadphase bounds
+    add_mtext("HI", 2.5, 1e12, 1, 0.0, 1.0, "WF10");
+    let huge_idx = (d.model.len() - 1) as u32;
+
+    let ix = SpatialIndex::build(&d, &d.model);
+    assert!(ix.bounds(huge_idx).width() < 100.0, "huge wrap_w must not bloat broadphase: {:?}", ix.bounds(huge_idx));
+
+    for (idx, e) in d.model.iter().enumerate() {
+        let EntityKind::MText(t) = &e.kind else { continue };
+        let fast_box = ix.bounds(idx as u32);
+        let layout = render::layout_mtext_entity(&d, t);
+        let real_box = Bounds2::from_points(layout.strokes.iter().flatten().copied().filter(|p| p.is_finite()));
+        assert!(!real_box.is_empty(), "empty strokes for {:?}", t.contents);
+        assert!(
+            fast_box.contains_box(&real_box),
+            "fast_box {:?} missed real_box {:?} (attach={}, wrap_w={}, rot_deg={}, ls={}, style={}, text={:?})",
+            fast_box,
+            real_box,
+            t.attach,
+            t.width,
+            t.rotation.to_degrees(),
+            t.line_spacing,
+            t.style,
+            t.contents,
+        );
+        assert!(fast_box.contains(t.insert.xy()), "fast_box {:?} missed insert {:?}", fast_box, t.insert.xy());
+    }
+}
+
+/// Exact reproducer from @2ez4gcx: when character-width over-estimation would wrap earlier than
+/// the real font, the trailing end of the first wrapped line must still be pickable both with and
+/// without `SpatialIndex`.
+#[test]
+fn mtext_wrapped_line_end_is_picked_with_and_without_spatial_index() {
+    let mut s = Session::new();
+    s.execute(
+        "mtext",
+        &json!({
+            "at": [10.0, 5.0],
+            "text": "NOTE 1: ALL DIMENSIONS IN MM UNLESS NOTED",
+            "height": 2.5,
+            "width": 60.0,
+            "attach": 1,
+        }),
+    )
+    .unwrap();
+
+    let d = s.doc().unwrap();
+    let h = d.model.last().unwrap().handle;
+    let EntityKind::MText(t) = &d.entity(h).unwrap().kind else { panic!("mtext") };
+    let layout = render::layout_mtext_entity(d, t);
+    let real_box = Bounds2::from_points(layout.strokes.iter().flatten().copied().filter(|p| p.is_finite()));
+
+    // Find the rightmost stroke point on the first wrapped line (y in [5.0 - 3.5, 5.0 + 1.0]).
+    let rightmost =
+        layout.strokes.iter().flatten().copied().filter(|p| p.is_finite() && p.y >= 5.0 - 3.5).max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    assert!(rightmost.x > 10.0 + 53.0, "expected real first line past 53 units from insert, got {rightmost:?}");
+
+    // 1. Without SpatialIndex (< 256 entities)
+    assert!(cadcraft_engine::spatial::index(d, &Space::Model).is_none());
+    assert_eq!(pick(d, &Space::Model, rightmost, 0.05), Some(h), "unindexed pick at wrapped line end");
+    let cross = Bounds2::new(rightmost - Vec2::new(0.05, 0.05), rightmost + Vec2::new(0.05, 0.05));
+    assert_eq!(select_window(d, &Space::Model, cross, true), vec![h], "unindexed crossing at wrapped line end");
+
+    // 2. With SpatialIndex (>= 256 entities)
+    for i in 0..260 {
+        s.execute("point", &json!({ "at": [i * 10, 5000] })).unwrap();
+    }
+    let d = s.doc().unwrap();
+    let ix = cadcraft_engine::spatial::index(d, &Space::Model).expect("SpatialIndex active");
+    assert!(ix.bounds(0).contains_box(&real_box), "indexed broadphase {:?} must contain real_box {:?}", ix.bounds(0), real_box);
+    assert_eq!(pick(d, &Space::Model, rightmost, 0.05), Some(h), "indexed pick at wrapped line end");
+    assert_eq!(select_window(d, &Space::Model, cross, true), vec![h], "indexed crossing at wrapped line end");
+}
+
 /// Dimensions and block references are picked on what they draw (and their text inside its box),
 /// not along the edges of their bounding box, which run through empty space: a dimension's box
 /// reaches out to its definition points, so its bottom edge lay on the line between them.
