@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use cadcraft_engine::Input;
+use egui::text::CCursor;
 use egui::{Key, Pos2, Rect, Sense, Stroke, pos2, vec2};
 
 use crate::CadApp;
@@ -20,6 +21,10 @@ pub struct CmdLine {
     pub history_pos: Option<usize>,
     /// Explicit keyboard choice and the command prefix it belongs to.
     suggestion: Option<(String, usize)>,
+    /// Where Left, Right or Home put the caret (a byte index into the buffer) and the text it was
+    /// put in: it holds while the command line holds that text, so a buffer that history,
+    /// AutoComplete or a submit replaced has its caret at the end again.
+    caret: Option<(String, usize)>,
     /// What was typed at command prompts (not command names), oldest first: the in-command
     /// shortcut menu's Recent Input.
     pub recent_input: Vec<String>,
@@ -257,10 +262,47 @@ impl CmdLine {
         }
     }
 
-    /// Type `text` at the command line: at the end, or into the first Dynamic Input box when Tab
+    /// The caret's byte index in the buffer: at the end unless Left, Right or Home moved it.
+    pub fn caret(&self) -> usize {
+        self.caret.as_ref().filter(|(text, at)| *text == self.buffer && self.buffer.is_char_boundary(*at)).map_or(self.buffer.len(), |(_, at)| *at)
+    }
+
+    /// Put the caret at byte `at` of the buffer, a character boundary; the end needs no record.
+    fn set_caret(&mut self, at: usize) {
+        self.caret = (at < self.buffer.len()).then(|| (self.buffer.clone(), at));
+    }
+
+    /// Left and Right move the caret one character, Home and End to either end of the text.
+    fn move_caret(&mut self, key: Key) {
+        let at = self.caret();
+        let to = match key {
+            Key::ArrowLeft => self.buffer[..at].char_indices().next_back().map_or(0, |(i, _)| i),
+            Key::ArrowRight => self.buffer[at..].chars().next().map_or(at, |c| at + c.len_utf8()),
+            Key::Home => 0,
+            _ => self.buffer.len(),
+        };
+        self.set_caret(to);
+    }
+
+    /// Delete: erase the character after the caret, if there is one.
+    fn delete_forward(&mut self) {
+        let at = self.caret();
+        if let Some(c) = self.buffer[at..].chars().next() {
+            self.buffer.replace_range(at..at + c.len_utf8(), "");
+            self.set_caret(at);
+        }
+    }
+
+    /// Type `text` at the command line: at the caret, or into the first Dynamic Input box when Tab
     /// wrapped around to it (the second value, and its lock, are kept). `frame` is the Dynamic
     /// Input frame on screen (`dyn_frame`), which decides whether a separator may switch formats.
     fn type_text(&mut self, text: &str, frame: Option<crate::dyninput::Frame>) {
+        let at = self.caret();
+        if at < self.buffer.len() {
+            self.buffer.insert_str(at, text);
+            self.set_caret(at + text.len());
+            return;
+        }
         if self.first_active()
             && let Some(f) = frame
             && let Some(edit) = crate::dyninput::type_in_first(&self.buffer, text, &f)
@@ -284,9 +326,17 @@ impl CmdLine {
         self.locked_second = None;
     }
 
-    /// Backspace at the command line: erase the last character, or the first Dynamic Input
-    /// value's last character while its box is active (the separator and second value stay).
+    /// Backspace at the command line: erase the character before the caret, or the first Dynamic
+    /// Input value's last character while its box is active (the separator and second value stay).
     fn backspace(&mut self) {
+        let at = self.caret();
+        if at < self.buffer.len() {
+            if let Some((i, _)) = self.buffer[..at].char_indices().next_back() {
+                self.buffer.replace_range(i..at, "");
+                self.set_caret(i);
+            }
+            return;
+        }
         if self.first_active()
             && let Some(text) = crate::dyninput::backspace_in_first(&self.buffer)
         {
@@ -521,7 +571,9 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                         }
                     }
                 }
+                Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End if !modifiers.any() => app.cmd.move_caret(key),
                 Key::Tab => tab(app),
+                Key::Delete if app.cmd.caret() < app.cmd.buffer.len() => app.cmd.delete_forward(),
                 Key::Delete if app.cmd.buffer.is_empty() && !app.session.prompting() => {
                     let _ = app.run("erase.selection", serde_json::json!({}));
                 }
@@ -764,17 +816,16 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
             }
         }
     }
-    let g = p.layout_no_wrap(app.cmd.buffer.clone(), font.clone(), t.text);
-    let gw = g.size().x;
+    // The IME's composition text sits at the caret (underlined) until it is committed.
+    let at = app.cmd.caret();
+    let preedit = app.cmd.preedit.as_str();
+    let g = p.layout_no_wrap(format!("{}{preedit}{}", &app.cmd.buffer[..at], &app.cmd.buffer[at..]), font, t.text);
+    let start = app.cmd.buffer[..at].chars().count();
+    let x_at = |chars: usize| x + g.pos_from_cursor(CCursor::new(chars)).min.x;
+    let (composed_from, caret_x) = (x_at(start), x_at(start + preedit.chars().count()));
     p.galley(pos2(x, bar.center().y - g.size().y / 2.0), g, t.text);
-    let mut caret_x = x + gw;
-    // The IME's composition text sits after the buffer (underlined) until it is committed.
-    if !app.cmd.preedit.is_empty() {
-        let pg = p.layout_no_wrap(app.cmd.preedit.clone(), font, t.text);
-        let pw = pg.size().x;
-        p.galley(pos2(caret_x, bar.center().y - pg.size().y / 2.0), pg, t.text);
-        p.line_segment([pos2(caret_x, bar.bottom() - 7.0), pos2(caret_x + pw, bar.bottom() - 7.0)], Stroke::new(1.0, t.accent));
-        caret_x += pw;
+    if !preedit.is_empty() {
+        p.line_segment([pos2(composed_from, bar.bottom() - 7.0), pos2(caret_x, bar.bottom() - 7.0)], Stroke::new(1.0, t.accent));
     }
     // Caret.
     let blink = (ui.input(|i| i.time) * 2.0).floor() as i64 % 2 == 0;
@@ -1225,6 +1276,29 @@ mod autocomplete_tests {
         frame(&mut app, &ctx, vec![key(Key::ArrowDown, M::SHIFT), key(Key::ArrowDown, M::SHIFT), key(Key::Tab, M::NONE)]);
         assert_eq!(app.cmd.buffer, "RECOVER");
         assert_eq!(app.cmd.history_pos, Some(1));
+    }
+
+    /// Left and Right move the caret, Home and End go to either end, and typing, Backspace and
+    /// Delete edit where the caret is (#4042); a line recalled from history has its caret at the
+    /// end again.
+    #[test]
+    fn arrows_home_and_end_move_the_caret_where_typing_and_erasing_edit() {
+        use egui::Event::Text;
+        use egui::Modifiers as M;
+        let mut app = app();
+        let ctx = keyboard_context(&mut app);
+        frame(&mut app, &ctx, vec![Text("lne".into()), key(Key::ArrowLeft, M::NONE), key(Key::ArrowLeft, M::NONE), Text("i".into())]);
+        assert_eq!(app.cmd.buffer, "line");
+        frame(&mut app, &ctx, vec![key(Key::Home, M::NONE), key(Key::Delete, M::NONE), Text("p".into())]);
+        assert_eq!(app.cmd.buffer, "pine");
+        frame(&mut app, &ctx, vec![key(Key::ArrowRight, M::NONE), key(Key::Backspace, M::NONE)]);
+        assert_eq!(app.cmd.buffer, "pne");
+        frame(&mut app, &ctx, vec![key(Key::End, M::NONE), Text("s".into())]);
+        assert_eq!(app.cmd.buffer, "pnes");
+
+        app.cmd.history = vec!["circle".into()];
+        frame(&mut app, &ctx, vec![key(Key::Home, M::NONE), key(Key::ArrowUp, M::NONE), Text("x".into())]);
+        assert_eq!(app.cmd.buffer, "circlex");
     }
 
     #[test]
