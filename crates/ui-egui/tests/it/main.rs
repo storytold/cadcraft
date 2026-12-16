@@ -62,6 +62,7 @@ mod save_changed_on_disk;
 mod selection_cycling;
 mod shared_controls;
 mod shortcut_menus;
+mod shortcut_recorder_esc;
 mod shortcuts_checked;
 mod slow_clicks;
 mod snap_tab_cycling;
