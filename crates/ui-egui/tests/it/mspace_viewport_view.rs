@@ -324,6 +324,21 @@ fn undoing_an_interactive_move_restores_the_rendered_drawing() {
 }
 
 #[test]
+fn dview_preview_cancels_a_pending_viewport_rebuild() {
+    let mut h = harness(false);
+    zoom(&mut h, std::f64::consts::SQRT_2);
+    h.run_steps(1);
+    zoom(&mut h, std::f64::consts::SQRT_2);
+    h.run_steps(1);
+    assert!(h.state().canvas.building(), "the viewport rebuild is running in the background");
+    h.state_mut().session.cmdline("dview").unwrap();
+    h.state_mut().session.cmdline("").unwrap();
+    assert!(h.state().session.display_only().is_some(), "DVIEW is previewing the sample set");
+    h.run_steps(1);
+    assert!(!h.state().canvas.building(), "the preview cancels the viewport rebuild it does not draw");
+}
+
+#[test]
 fn leaving_the_viewport_puts_its_contents_back_in_the_layout() {
     let mut h = harness(false);
     pan(&mut h, 4.0);
@@ -358,6 +373,31 @@ fn without_a_stencil_buffer_a_clipped_viewport_follows_realtime_navigation_in_th
     });
     let b = in_layout_list(&h);
     assert!(spans(b, 4.1, 7.1), "{b:?}");
+}
+
+#[test]
+fn without_a_stencil_buffer_twist_change_rebuilds_the_clipped_viewport_list() {
+    let mut h = harness(true);
+    assert!(h.state().canvas.viewport_content().is_none());
+    let rev = revision(&h);
+    {
+        let st = h.state_mut().session.state_mut().unwrap();
+        let v = st.view();
+        st.set_view_quiet(cadcraft_engine::View { twist: std::f64::consts::FRAC_PI_2, ..v });
+    }
+    h.run_steps(1);
+    assert_eq!(revision(&h), rev, "a realtime view twist makes no new revision");
+    assert!(h.state().canvas.building(), "the twisted clipped viewport rebuilds in the background");
+    wait_for(&mut h, |app| {
+        let list = app.canvas.list.as_ref().expect("a display list");
+        let b = list
+            .prims
+            .iter()
+            .filter(|p| p.handle == VIEWPORT_CONTENT)
+            .fold(Bounds2::EMPTY, |b, p| b.union(&Bounds2::from_points(list.points(p).iter().copied())));
+        (b.min.x - 5.0).abs() < 1e-9 && (b.max.x - 5.0).abs() < 1e-9 && (b.min.y - 2.5).abs() < 1e-9 && (b.max.y - 5.5).abs() < 1e-9
+    });
+    assert_eq!(revision(&h), rev);
 }
 
 #[test]

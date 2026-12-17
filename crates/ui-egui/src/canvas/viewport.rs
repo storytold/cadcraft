@@ -112,6 +112,11 @@ impl VpContent {
         self.job = None;
     }
 
+    /// Cancel any background rebuild while another view (a display-only preview) draws the frame.
+    pub(super) fn cancel_build(&mut self) {
+        self.job = None;
+    }
+
     /// Install a finished viewport content build, keeping its GPU vertex data when it has some;
     /// returns how long its list build took. The mesh key records the background the worker
     /// actually coloured it for, so a background change makes the draw path rebuild it.

@@ -491,6 +491,10 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
     // `masked`: its outline is in the stencil buffer this frame.
     let mut masked = false;
     if let Some(only) = app.session.display_only() {
+        // The preview replaces the viewport and layout lists for this frame, so a pending
+        // viewport rebuild is not needed while it runs; cancel it instead of leaving capture
+        // waiting on work the preview does not use.
+        app.canvas.vp.cancel_build();
         // A command that shows only some objects while it runs (DVIEW's preview set): those,
         // in the view being changed (inside the active viewport, clipped to it).
         let clip = active_vp.as_ref().map_or(rect, |vp| {
