@@ -22,8 +22,8 @@ pub struct CmdLine {
     /// Explicit keyboard choice and the command prefix it belongs to.
     suggestion: Option<(String, usize)>,
     /// Where Left, Right or Home put the caret (a byte index into the buffer) and the text it was
-    /// put in: it holds while the command line holds that text, so a buffer that history,
-    /// AutoComplete or a submit replaced has its caret at the end again.
+    /// put in: it holds while the command line holds that text. Whatever ends the entry or puts
+    /// another in its place forgets it, so the same text coming back has its caret at the end.
     caret: Option<(String, usize)>,
     /// What was typed at command prompts (not command names), oldest first: the in-command
     /// shortcut menu's Recent Input.
@@ -137,6 +137,7 @@ fn tab(app: &mut CadApp) {
         }
     } else if let Some(s) = suggestions_in(&app.session, &app.cmd.buffer).get(app.cmd.suggestion_index().unwrap_or(0)) {
         app.cmd.buffer = s.id.clone();
+        app.cmd.caret = None;
     }
 }
 
@@ -262,6 +263,14 @@ impl CmdLine {
         }
     }
 
+    /// Forget the caret once the command line no longer holds the text it was put in, so the same
+    /// text coming back later has its caret at the end.
+    fn forget_stale_caret(&mut self) {
+        if self.caret.as_ref().is_some_and(|(text, _)| *text != self.buffer) {
+            self.caret = None;
+        }
+    }
+
     /// The caret's byte index in the buffer: at the end unless Left, Right or Home moved it.
     pub fn caret(&self) -> usize {
         self.caret.as_ref().filter(|(text, at)| *text == self.buffer && self.buffer.is_char_boundary(*at)).map_or(self.buffer.len(), |(_, at)| *at)
@@ -317,11 +326,12 @@ impl CmdLine {
     }
 
     /// The typed entry is used up or thrown away (a click placed the point, or Escape): the text
-    /// goes, and so do the first-box record and the second value's lock, so typing the same text
-    /// again later does not lock anything without Tab.
+    /// goes, and so do the caret, the first-box record and the second value's lock, so typing the
+    /// same text again later has its caret at the end and locks nothing without Tab.
     pub fn clear_entry(&mut self) {
         self.buffer.clear();
         self.suggestion = None;
+        self.caret = None;
         self.first_active = None;
         self.locked_second = None;
     }
@@ -462,6 +472,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     }
     options_still_fit(app);
     for ev in events {
+        app.cmd.forget_stale_caret();
         app.cmd.forget_stale_first(dyn_frame(app).is_some());
         let space_is_text = app.session.space_is_text(&app.cmd.buffer);
         // The options menu takes the arrows, Enter and Escape; typing closes it.
@@ -554,6 +565,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                     let pos = app.cmd.history_pos.map(|p| p.saturating_sub(1)).unwrap_or(n - 1);
                     app.cmd.history_pos = Some(pos);
                     app.cmd.buffer = app.cmd.history.get(pos).cloned().unwrap_or_default();
+                    app.cmd.caret = None;
                     app.cmd.first_active = None;
                 }
                 Key::ArrowDown if !modifiers.any() => {
@@ -567,13 +579,14 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                         } else {
                             app.cmd.history_pos = Some(np);
                             app.cmd.buffer = app.cmd.history.get(np).cloned().unwrap_or_default();
+                            app.cmd.caret = None;
                             app.cmd.first_active = None;
                         }
                     }
                 }
                 Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End if !modifiers.any() => app.cmd.move_caret(key),
                 Key::Tab => tab(app),
-                Key::Delete if app.cmd.caret() < app.cmd.buffer.len() => app.cmd.delete_forward(),
+                Key::Delete if !modifiers.any() && app.cmd.caret() < app.cmd.buffer.len() => app.cmd.delete_forward(),
                 Key::Delete if app.cmd.buffer.is_empty() && !app.session.prompting() => {
                     let _ = app.run("erase.selection", serde_json::json!({}));
                 }
@@ -687,6 +700,7 @@ pub fn submit(app: &mut CadApp) {
             completion = Some(choice.id.to_ascii_lowercase());
         }
     }
+    app.cmd.caret = None;
     app.cmd.locked_second = None;
     app.cmd.first_active = None;
     app.cmd.history_pos = None;
@@ -1299,6 +1313,30 @@ mod autocomplete_tests {
         app.cmd.history = vec!["circle".into()];
         frame(&mut app, &ctx, vec![key(Key::Home, M::NONE), key(Key::ArrowUp, M::NONE), Text("x".into())]);
         assert_eq!(app.cmd.buffer, "circlex");
+    }
+
+    /// The caret belongs to one entry: when the same text comes back after Escape, Enter, a recall
+    /// from history or AutoComplete, its caret is at the end, not where the entry before left it.
+    #[test]
+    fn the_same_text_entered_again_has_its_caret_at_the_end() {
+        use egui::Event::Text;
+        use egui::Modifiers as M;
+        for (how, back) in [
+            ("typed after Escape", vec![key(Key::Escape, M::NONE), Text("LINE".into())]),
+            ("typed after Enter", vec![key(Key::Enter, M::NONE), Text("LINE".into())]),
+            ("recalled after Escape", vec![key(Key::Escape, M::NONE), key(Key::ArrowUp, M::NONE)]),
+            ("recalled over itself", vec![key(Key::ArrowUp, M::NONE)]),
+            ("completed to itself", vec![key(Key::Tab, M::NONE)]),
+        ] {
+            let mut app = app();
+            let ctx = keyboard_context(&mut app);
+            app.cmd.history = vec!["LINE".into()];
+            frame(&mut app, &ctx, vec![Text("LINE".into()), key(Key::ArrowLeft, M::NONE), key(Key::ArrowLeft, M::NONE)]);
+            assert!(app.cmd.caret() < app.cmd.buffer.len(), "{how}: the caret is inside the text");
+            frame(&mut app, &ctx, back);
+            frame(&mut app, &ctx, vec![Text("x".into())]);
+            assert_eq!(app.cmd.buffer, "LINEx", "{how}");
+        }
     }
 
     #[test]
