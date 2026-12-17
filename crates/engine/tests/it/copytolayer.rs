@@ -244,3 +244,50 @@ fn the_dash_name_starts_the_same_command() {
     assert!(s.running.is_none(), "{}", s.prompt_text());
     assert_eq!(model_len(&s), 3);
 }
+
+fn layer_names(s: &Session) -> Vec<String> {
+    s.doc().unwrap().layers.iter().map(|l| l.name.clone()).collect()
+}
+
+/// A layer is named as the drawing stores it: ` A ` and `A` are two layers, and picking an object
+/// on the first sends the copies there, in the typed and the JSON form alike.
+#[test]
+fn a_layer_name_with_surrounding_spaces_is_kept() {
+    let (mut s, zero, a) = scene();
+    s.doc_mut().unwrap().layers.push(cadcraft_doc::Layer::new(" A "));
+    s.doc_mut().unwrap().modify_entity(a, |e| e.common.layer = " A ".into()).unwrap();
+    let r = s.execute("copytolayer", &json!({ "handles": hex(&[zero]), "layer": " A " })).unwrap();
+    assert_eq!(layer_of(&s, h(&r["handles"][0])), " A ");
+    assert_eq!(r["created"], false);
+    let r = s.execute("copytolayer", &json!({ "handles": hex(&[zero]), "layer": "A" })).unwrap();
+    assert_eq!(layer_of(&s, h(&r["handles"][0])), "A", "the plain name is the other layer");
+
+    s.start("copytolayer").unwrap();
+    s.input(Input::Pick(vec![zero])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Pick(vec![a])).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let copy = s.doc().unwrap().model.iter().map(|e| e.handle).max_by_key(|h| h.0).unwrap();
+    assert_eq!(layer_of(&s, copy), " A ");
+    assert!(layer_names(&s).iter().filter(|n| n.trim() == "A").count() == 2, "no layer was made: {:?}", layer_names(&s));
+}
+
+/// The layer chosen at the prompt is gone (renamed) when the copy is made: nothing is made under the
+/// old name and the drawing is left as it is, with a message.
+#[test]
+fn a_destination_renamed_while_the_prompt_waits_is_not_made_again() {
+    let (mut s, zero, a) = scene();
+    s.start("copytolayer").unwrap();
+    s.input(Input::Pick(vec![zero])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Pick(vec![a])).unwrap();
+    assert!(s.prompt_text().contains("base point"), "{}", s.prompt_text());
+    s.execute("rename", &json!({ "table": "layer", "from": "A", "to": "A2" })).unwrap();
+    s.log.clear();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(s.doc().unwrap().layer("A").is_none(), "{:?}", layer_names(&s));
+    assert_eq!(model_len(&s), 2);
+    assert!(s.log.iter().any(|l| l.contains("no layer")), "{:?}", s.log);
+}

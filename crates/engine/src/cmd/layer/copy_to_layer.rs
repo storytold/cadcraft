@@ -20,7 +20,7 @@ use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 pub(super) fn run_copytolayer(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let name = str_param(p, "layer").map(str::trim).filter(|n| !n.is_empty()).ok_or_else(|| bad("copytolayer", "`layer` is required"))?;
+    let given_name = str_param(p, "layer").filter(|n| !n.trim().is_empty()).ok_or_else(|| bad("copytolayer", "`layer` is required"))?;
     let create = bool_or(p, "create", true);
     // No displacement at all copies in place; one that is given but unreadable is an error, not zero.
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
@@ -35,6 +35,9 @@ pub(super) fn run_copytolayer(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("copytolayer", "select objects"));
     }
     let d = s.doc()?;
+    // A layer is named as the drawing stores it, spaces included: only a name the drawing lacks
+    // is trimmed, as the one to make.
+    let name = if d.layer(given_name).is_some() { given_name } else { given_name.trim() };
     let layer = match d.layer(name) {
         Some(l) if xref_layer(&l.name) => return Err(bad("copytolayer", format!("cannot copy objects to xref-dependent layer `{}`", l.name))),
         Some(l) => l.name.clone(),
@@ -87,11 +90,14 @@ pub(super) struct CopyToLayer {
     stage: Stage,
     sel: SelectPhase,
     layer: String,
+    /// Whether the user agreed to make `layer`: a layer that was there when it was chosen and is gone
+    /// when the copy is made is not made again.
+    may_create: bool,
 }
 
 impl Default for CopyToLayer {
     fn default() -> Self {
-        CopyToLayer { stage: Stage::Objects, sel: SelectPhase::default(), layer: String::new() }
+        CopyToLayer { stage: Stage::Objects, sel: SelectPhase::default(), layer: String::new(), may_create: false }
     }
 }
 
@@ -99,7 +105,7 @@ impl CopyToLayer {
     /// Copy with `delta` and end.
     fn finish(&self, s: &mut Session, delta: Vec2) -> Result<Step> {
         let handles: Vec<String> = self.sel.picked.iter().map(|h| h.hex()).collect();
-        let r = run_copytolayer(s, &json!({ "handles": handles, "layer": self.layer, "delta": [delta.x, delta.y] }));
+        let r = run_copytolayer(s, &json!({ "handles": handles, "layer": self.layer, "create": self.may_create, "delta": [delta.x, delta.y] }));
         s.set_selection(Vec::new());
         match r {
             Ok(r) => {
@@ -124,6 +130,7 @@ impl CopyToLayer {
             }
             Some(l) => {
                 self.layer = l;
+                self.may_create = false;
                 self.stage = Stage::Base;
             }
             None if !valid_name(name) || xref_layer(name) => {
@@ -208,6 +215,7 @@ impl Interactive for CopyToLayer {
             (Stage::Create(name), i) => match yes_no(&self.prompt(s), &i) {
                 Some(true) => {
                     self.layer = name;
+                    self.may_create = true;
                     self.stage = Stage::Base;
                 }
                 Some(false) => self.stage = Stage::TargetName,
