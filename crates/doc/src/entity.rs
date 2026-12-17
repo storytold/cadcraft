@@ -521,6 +521,12 @@ impl EntityKind {
         }
     }
 
+    /// Whether [`EntityKind::transform`] moves this object. A proxy or other object kept only as
+    /// its file tags (`Unknown`) is left as it is, except an OLE frame.
+    pub fn transforms(&self) -> bool {
+        !matches!(self, EntityKind::Unknown(u) if !u.is_ole_frame())
+    }
+
     /// Scale every height of the object by `f` about the height `base_z`: the Z of its points,
     /// its elevation. With [`EntityKind::transform`] scaling about the base point's XY this is a
     /// uniform 3D scale about the base point, as AutoCAD 2024's SCALE makes it. Sizes `transform`

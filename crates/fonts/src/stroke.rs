@@ -164,6 +164,45 @@ pub(crate) fn glyph(c: char) -> Option<(f64, &'static str)> {
         '\u{00FC}' => (4.0, concat!("0g0d1c3c4d 4g4c", " 1h1i 3h3i")),
         '\u{00FD}' => (4.0, concat!("0g2c 4g1a0a", " 1h3i")),
         '\u{00FF}' => (4.0, concat!("0g2c 4g1a0a", " 1h1i 3h3i")),
+        // The other Latin-1 letters, composed likewise: German ß and the Nordic Æ, Ð, Þ, æ, ð, þ.
+        '\u{00C6}' => (6.0, "0c3i3c 1f3f 3i6i 3f5f 3c6c"),
+        '\u{00D0}' => (5.0, "1c1i4i5h5d4c1c 0f3f"),
+        '\u{00DE}' => (4.0, "0i0c 0h3h4g3f0f"),
+        '\u{00DF}' => (4.0, "0c0i 0i1i2h2g 0g3g4f4d3c0c"),
+        '\u{00E6}' => (6.0, "3g3c 3f2g1g0f0d1c2c3d 3e6e6f5g4g3f3d4c5c6d"),
+        '\u{00F0}' => (4.0, "3i3c 3d2c1c0d0f1g2g3f 1g4h"),
+        '\u{00FE}' => (4.0, "0i0a 0d1c3c4d4f3g1g0f"),
+        // The Latin-1 symbols, in the same grid (the soft hyphen is a format control, not drawn here).
+        '\u{00A1}' => (1.0, "0g0b 0h0i"),
+        '\u{00A2}' => (4.0, "4f3g1g0f0d1c3c4d 2h2b"),
+        '\u{00A3}' => (4.0, "1f1h2i3i4h4g3f1f 0f1f 1f1d0c4c"),
+        '\u{00A4}' => (6.0, "2c1d1h2i4i5h5d4c2c 1h0i 5h6i 1d0c 5d6c"),
+        '\u{00A5}' => (4.0, "0i2f4i 2f2c 0e4e 0d4d"),
+        '\u{00A6}' => (1.0, "0i0e 0c0a"),
+        '\u{00A7}' => (4.0, "4h3i1i0h 0h2h3g2f0h 2f3f4e4d2d1e2f 4d3c1c0d"),
+        '\u{00A8}' => (2.0, "0i0h 2i2h"),
+        '\u{00A9}' => (4.0, "1c0d0h1i3i4h4d3c1c 3g1h1f1d3e"),
+        '\u{00AA}' => (2.0, "2e2i 2g1h0h0f1e2e 0d2d"),
+        '\u{00AB}' => (4.0, "4h2f4d 2h0f2d"),
+        '\u{00AC}' => (4.0, "0f4f 4f4d"),
+        '\u{00AE}' => (4.0, "1c0d0h1i3i4h4d3c1c 1d1h 1h2h3g2f1f 2f3d"),
+        '\u{00AF}' => (4.0, "0i4i"),
+        '\u{00B2}' => (3.0, "0h1i2i3h0f 0f3f"),
+        '\u{00B3}' => (3.0, "0h1i2i3h2g3f1f0g"),
+        '\u{00B4}' => (2.0, "0g2i"),
+        '\u{00B5}' => (4.0, "0g0d1c3c4d 4g4c 0d0a"),
+        '\u{00B6}' => (4.0, "3c3i 4i1i0h0g1f3f 4c4i"),
+        '\u{00B7}' => (1.0, "0e0f"),
+        '\u{00B8}' => (2.0, "1c2b1a0a"),
+        '\u{00B9}' => (2.0, "0h1i1f 0f2f"),
+        '\u{00BA}' => (3.0, "1e0f0g1h2h3g3f2f1e 0d3d"),
+        '\u{00BB}' => (4.0, "0h2f0d 2h4f2d"),
+        '\u{00BC}' => (6.0, "1c5i 0h1i1f 4c4f3d5d"),
+        '\u{00BD}' => (6.0, "1c5i 0h1i1f 3e4f5e3c5c"),
+        '\u{00BE}' => (6.0, "1c5i 0h1i2i3h2g2f1f0g 4c4f3d5d"),
+        '\u{00BF}' => (4.0, "4d3c1c0d0e2f2g 2h2i"),
+        '\u{00D7}' => (4.0, "0d4g 0g4d"),
+        '\u{00F7}' => (4.0, "0f4f 2g2h 2d2e"),
         '\u{0178}' => (4.0, concat!("0i2f4i 2f2c", " 1j1k 3j3k")),
         _ => return None,
     })
@@ -184,4 +223,58 @@ pub(crate) fn strokes(spec: &str) -> Vec<Vec<(f64, f64)>> {
                 .collect()
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn section_sign_has_two_loops_and_reaches_cap_height() {
+        let (_, spec) = glyph('§').unwrap();
+        let paths = strokes(spec);
+        let loops = paths.iter().filter(|path| path.len() >= 4 && path.first() == path.last()).count();
+        assert_eq!(loops, 2, "a section sign must not look like a lowercase s");
+        let top = paths.iter().flatten().map(|&(_, y)| y).fold(f64::NEG_INFINITY, f64::max);
+        assert!((top - CAP).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn capital_thorn_keeps_its_bowl_in_the_upper_half_of_the_stem() {
+        let (_, spec) = glyph('Þ').unwrap();
+        let paths = strokes(spec);
+        let [stem, bowl] = paths.as_slice() else { panic!("expected a stem and a bowl") };
+        let bottom = stem.iter().map(|&(_, y)| y).fold(f64::INFINITY, f64::min);
+        let top = stem.iter().map(|&(_, y)| y).fold(f64::NEG_INFINITY, f64::max);
+        let middle = f64::midpoint(bottom, top);
+        assert!(bowl.iter().all(|&(_, y)| y >= middle && y < top));
+    }
+
+    #[test]
+    fn pound_sign_has_a_closed_upper_loop() {
+        let (_, spec) = glyph('£').unwrap();
+        let paths = strokes(spec);
+        assert!(paths.iter().any(|path| path.len() >= 4 && path.first() == path.last() && path.iter().all(|&(_, y)| y >= CAP / 2.0)));
+    }
+
+    #[test]
+    fn inverted_question_mark_rotates_the_regular_mark_in_the_cap_box() {
+        let (width, normal) = glyph('?').unwrap();
+        let (_, inverted) = glyph('¿').unwrap();
+        let rotate = |(x, y)| (width - x, CAP - y);
+        let rotated: Vec<Vec<_>> = strokes(normal).into_iter().map(|path| path.into_iter().map(rotate).collect()).collect();
+        assert_eq!(strokes(inverted), rotated);
+    }
+
+    #[test]
+    fn division_dots_have_equal_clearance_from_the_bar() {
+        let (_, spec) = glyph('÷').unwrap();
+        let paths = strokes(spec);
+        let [bar, upper, lower] = paths.as_slice() else { panic!("expected a bar and two dots") };
+        let y = bar[0].1;
+        let upper_bottom = upper.iter().map(|&(_, y)| y).fold(f64::INFINITY, f64::min);
+        let lower_top = lower.iter().map(|&(_, y)| y).fold(f64::NEG_INFINITY, f64::max);
+        assert!(upper_bottom > y && lower_top < y);
+        assert!(((upper_bottom - y) - (y - lower_top)).abs() < f64::EPSILON);
+    }
 }

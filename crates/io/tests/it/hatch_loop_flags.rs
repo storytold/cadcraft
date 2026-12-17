@@ -58,10 +58,15 @@ fn flags_written(drawing: &Drawing) -> Vec<i64> {
         .collect()
 }
 
-/// The group 92 of a path read with `flags`, as saved: Polyline set, and Derived cleared because
-/// the pixel size it needs is not kept (#3664).
+/// The group 92 of a path read with `flags`, as saved when the hatch has no pixel size: Polyline
+/// set, and Derived cleared (#3664).
 fn saved(flags: i64) -> i64 {
     (flags | 2) & !4
+}
+
+/// The same path when the hatch's pixel size is kept: Derived stays (#3972).
+fn saved_with_size(flags: i64) -> i64 {
+    flags | 2
 }
 
 #[test]
@@ -216,24 +221,24 @@ fn path_values(record: &[(i32, String)], code: i32) -> Vec<String> {
     record.iter().skip_while(|(group, _)| *group != 91).filter(|(group, _)| *group == code).map(|(_, value)| value.clone()).collect()
 }
 
-/// A derived path (92 bit 4) needs the hatch's pixel size (47), which is not kept (#3664). The
-/// path is saved without the bit and no stand-in size is written; the hatch keeps its other path
-/// bits, its pattern and its link to the lines, through a second save too.
+/// A derived path (92 bit 4) is saved with the pixel size the file gave it (group 47), and the
+/// bit stays, through a second save (#3972). The hatch keeps its pattern and its link to the lines.
 #[test]
-fn derived_paths_are_saved_without_the_bit_or_a_stand_in_pixel_size() {
+fn derived_paths_keep_the_pixel_size_they_were_read_with() {
     let drawing = read_dxf(derived_hatches().as_bytes()).unwrap();
     let first = write_dxf(&drawing);
     let again = write_dxf(&read_dxf(first.as_bytes()).unwrap());
     for text in [first, again] {
         let hatches = hatch_records(&text);
         assert_eq!(hatches.len(), 2);
+        assert_eq!(path_values(&hatches[0], 92), [saved_with_size(7), saved_with_size(20)].map(|flags| flags.to_string()));
+        assert_eq!(path_values(&hatches[1], 92), [saved_with_size(5).to_string()]);
         for hatch in &hatches {
-            let derived = path_values(hatch, 92).iter().any(|flags| flags.parse::<i64>().unwrap() & 4 != 0);
-            assert!(!derived, "{hatch:?}");
-            assert!(!hatch.iter().any(|(code, _)| *code == 47), "{hatch:?}");
+            let size = hatch.iter().position(|(code, _)| *code == 47).expect("group 47");
+            let seeds = hatch.iter().position(|(code, _)| *code == 98).expect("group 98");
+            assert_eq!(size + 1, seeds, "47 immediately before 98: {hatch:?}");
+            assert!((hatch[size].1.parse::<f64>().unwrap() - 1.5).abs() < 1e-9, "{hatch:?}");
         }
-        assert_eq!(path_values(&hatches[0], 92), [saved(7), saved(20)].map(|flags| flags.to_string()));
-        assert_eq!(path_values(&hatches[1], 92), [saved(5).to_string()]);
         // Still a NET pattern fill with its two lines, and still linked to the lines it was made from.
         assert!(hatches[0].contains(&(2, "NET".to_string())) && hatches[0].contains(&(70, "0".to_string())), "{:?}", hatches[0]);
         assert_eq!(path_values(&hatches[0], 78), ["2"]);
@@ -242,4 +247,19 @@ fn derived_paths_are_saved_without_the_bit_or_a_stand_in_pixel_size() {
         let lines: Vec<String> = (0..4).map(|index| format!("{:X}", LINES + index)).collect();
         assert_eq!(path_values(&hatches[0], 330), lines);
     }
+}
+
+/// The same derived paths with no pixel size are saved without the bit, and no stand-in size is
+/// invented (#3664).
+#[test]
+fn derived_paths_without_a_pixel_size_drop_the_bit() {
+    let drawing = read_dxf(derived_hatches().replace("47\n1.5\n", "").as_bytes()).unwrap();
+    let text = write_dxf(&drawing);
+    let hatches = hatch_records(&text);
+    assert_eq!(hatches.len(), 2);
+    for hatch in &hatches {
+        assert!(!hatch.iter().any(|(code, _)| *code == 47), "{hatch:?}");
+    }
+    assert_eq!(path_values(&hatches[0], 92), [saved(7), saved(20)].map(|flags| flags.to_string()));
+    assert_eq!(path_values(&hatches[1], 92), [saved(5).to_string()]);
 }
