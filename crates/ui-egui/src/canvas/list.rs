@@ -1,6 +1,6 @@
 use super::draw::{Look, draw_highlight};
 use super::viewport::{split_viewport, stencil_clip, viewport_highlight_tolerance};
-use super::{Bounds2, CadApp, DisplayList, Handle, ListKey, Rgb, Tokens, Vec2, Xf, rebuild, same_content};
+use super::{Bounds2, CadApp, DisplayList, Handle, ListKey, Rgb, Tokens, Vec2, Xf, rebuild, same_content, same_drawing};
 
 /// Primitives of `list` sorted by entity handle, built on the first highlight after each list
 /// rebuild. Highlighting the hovered entity used to scan every primitive on every frame: ~2.5 ms
@@ -78,8 +78,9 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         app.canvas.font_generation = fonts;
         app.canvas.list = None;
         app.canvas.job = None;
-        // The model space seen through a layout's active viewport is drawn apart: rebuilt too.
-        app.canvas.vp.key = None;
+        // The model space seen through a layout's active viewport is drawn apart: rebuilt too,
+        // cancelling any background build that used the old font set.
+        app.canvas.vp.invalidate();
     }
     let Ok(st) = app.session.state() else { return };
     // Rebuild when the drawing changes, the zoom moves by more than 2x (tessellation band) or a
@@ -104,7 +105,17 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         s.finish()
     };
     let (lwdisplay, transparency_display) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
-    let key: ListKey = (st.uid, st.revision, band(px), lod_band, lwdisplay, transparency_display, std::sync::Arc::as_ptr(&st.doc) as usize, vp_view);
+    let key: ListKey = (
+        st.uid,
+        st.revision,
+        band(px),
+        lod_band,
+        lwdisplay,
+        transparency_display,
+        std::sync::Arc::as_ptr(&st.doc) as usize,
+        vp_view,
+        split.is_some(),
+    );
     // A background build that finished: use it unless the drawing has changed since it started
     // (or the list was dropped to force a rebuild).
     if let Some(job) = &app.canvas.job {
@@ -130,7 +141,10 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         return;
     }
     // Only the view moved: keep drawing the current list and build the new one in the background.
-    let view_only = app.canvas.list.is_some() && same_content(&app.canvas.key, &key);
+    // A clipped viewport without a stencil buffer keeps its contents in this list, so its view is
+    // baked into the list: changing that view is also view-only for the worker.
+    let view_only = app.canvas.list.is_some()
+        && (same_content(&app.canvas.key, &key) || (split.is_none() && !app.canvas.key.8 && same_drawing(&app.canvas.key, &key)));
     if view_only && app.canvas.job.as_ref().is_some_and(|j| j.serves(&key, &visible)) {
         return;
     }
@@ -166,7 +180,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
             device: app.canvas.gpu_device.clone(),
         });
         let window = opts.view;
-        let req = rebuild::Request { doc: st.doc.clone(), space: st.space.clone(), opts: opts.clone(), mesh };
+        let req = rebuild::Request { doc: st.doc.clone(), space: st.space.clone(), target: rebuild::BuildTarget::Space, opts: opts.clone(), mesh };
         if let Some(job) = rebuild::spawn(req, key, window, ctx) {
             app.canvas.job = Some(job);
             return;

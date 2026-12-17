@@ -106,6 +106,16 @@ fn spans(b: Bounds2, min_x: f64, max_x: f64) -> bool {
     (b.min.x - min_x).abs() < 1e-9 && (b.max.x - max_x).abs() < 1e-9 && (b.min.y - 4.0).abs() < 1e-9
 }
 
+/// Drive frames until `ready` sees the finished background build, with a safety deadline.
+fn wait_for(h: &mut Harness<'static, CadApp>, mut ready: impl FnMut(&CadApp) -> bool) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !ready(h.state()) {
+        assert!(std::time::Instant::now() < deadline, "timed out waiting for the background build");
+        h.run_steps(1);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+}
+
 #[test]
 fn panning_inside_the_active_viewport_moves_its_contents_without_rebuilding() {
     let mut h = harness(false);
@@ -126,7 +136,8 @@ fn panning_inside_the_active_viewport_moves_its_contents_without_rebuilding() {
     // Panning past the area built around the viewport (half its larger side, 4 paper units =
     // 26.7 model units) builds it again around the new view.
     pan(&mut h, 30.0);
-    h.run_steps(2);
+    h.run_steps(1);
+    wait_for(&mut h, |app| app.canvas.viewport_content().is_some_and(|(_, n)| n > builds));
     let (far, far_builds) = content(&h);
     assert!(far_builds > builds);
     assert!(spans(far, 8.6, 11.6), "{far:?}");
@@ -147,7 +158,8 @@ fn zooming_inside_the_active_viewport_rebuilds_per_2x_and_once_it_settles() {
     // At rest it is built again at the exact view (dash lengths and curve detail follow the
     // viewport's scale); the geometry stays where it is.
     std::thread::sleep(std::time::Duration::from_millis(200));
-    h.run_steps(2);
+    h.run_steps(1);
+    wait_for(&mut h, |app| app.canvas.viewport_content().is_some_and(|(_, n)| n == builds + 1));
     let (b, n) = content(&h);
     assert_eq!(n, builds + 1);
     assert!(spans(b, 5.0 - half, 5.0 + half), "{b:?}");
@@ -157,10 +169,66 @@ fn zooming_inside_the_active_viewport_rebuilds_per_2x_and_once_it_settles() {
     h.run_steps(1);
     zoom(&mut h, std::f64::consts::SQRT_2);
     h.run_steps(1);
+    wait_for(&mut h, |app| app.canvas.viewport_content().is_some_and(|(_, n2)| n2 == n + 1));
     let (b, n2) = content(&h);
     assert_eq!(n2, n + 1);
     assert!(spans(b, 5.0 - 2.0 * half, 5.0 + 2.0 * half), "{b:?}");
     assert_eq!(revision(&h), rev);
+}
+
+#[test]
+fn a_settled_zoom_rebuilds_the_viewport_contents_in_the_background() {
+    let mut h = harness(false);
+    let (_, builds) = content(&h);
+    // One wheel step stays inside the 2x band; once the view has been still for the settle time,
+    // the exact view is built again.
+    zoom(&mut h, std::f64::consts::SQRT_2);
+    h.run_steps(1);
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    h.run_steps(1);
+    assert_eq!(content(&h).1, builds, "the old viewport list stays drawn until the background build lands");
+    assert!(h.state().canvas.building(), "the viewport rebuild runs in the background");
+    wait_for(&mut h, |app| app.canvas.viewport_content().is_some_and(|(_, n)| n > builds));
+    assert!(!h.state().canvas.building(), "the background build finished");
+}
+
+#[test]
+fn rapid_view_changes_replace_the_background_build_without_installing_a_stale_one() {
+    let mut h = harness(false);
+    let (_, builds) = content(&h);
+    // Cross the 2x band to start a background rebuild, then change the view again before it
+    // lands: its result must not be installed for the newer view.
+    zoom(&mut h, std::f64::consts::SQRT_2);
+    h.run_steps(1);
+    zoom(&mut h, std::f64::consts::SQRT_2);
+    h.run_steps(1);
+    assert!(h.state().canvas.building(), "the first view change started a background build");
+    zoom(&mut h, std::f64::consts::SQRT_2);
+    h.run_steps(1);
+    assert_eq!(content(&h).1, builds, "the stale background result was discarded");
+    wait_for(&mut h, |app| app.canvas.viewport_content().is_some_and(|(_, n)| n == builds + 1));
+    let (b, n) = content(&h);
+    assert_eq!(n, builds + 1, "only the latest view build is installed");
+    let half = 1.5 * std::f64::consts::SQRT_2;
+    assert!(spans(b, 5.0 - 2.0 * half, 5.0 + 2.0 * half), "{b:?}");
+}
+
+#[test]
+fn leaving_the_viewport_cancels_a_background_rebuild() {
+    let mut h = harness(false);
+    zoom(&mut h, std::f64::consts::SQRT_2);
+    h.run_steps(1);
+    zoom(&mut h, std::f64::consts::SQRT_2);
+    h.run_steps(1);
+    assert!(h.state().canvas.building(), "the viewport rebuild is running in the background");
+    h.state_mut().session.execute("pspace", &json!({})).unwrap();
+    h.run_steps(2);
+    assert!(h.state().canvas.viewport_content().is_none());
+    assert!(!h.state().canvas.building(), "leaving the viewport cancels the background build");
+    // A late result from the cancelled build must not bring the viewport content back.
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    h.run_steps(2);
+    assert!(h.state().canvas.viewport_content().is_none());
 }
 
 #[test]
@@ -185,8 +253,38 @@ fn without_a_stencil_buffer_a_clipped_viewport_follows_realtime_navigation_in_th
     // Realtime navigation makes no new revision; the list follows the viewport's view anyway.
     for _ in 0..2 {
         pan(&mut h, 2.0);
-        h.run_steps(2);
+        h.run_steps(1);
     }
+    wait_for(&mut h, |app| {
+        let list = app.canvas.list.as_ref().expect("a display list");
+        let b = list
+            .prims
+            .iter()
+            .filter(|p| p.handle == VIEWPORT_CONTENT)
+            .fold(Bounds2::EMPTY, |b, p| b.union(&Bounds2::from_points(list.points(p).iter().copied())));
+        !app.canvas.building() && spans(b, 4.1, 7.1)
+    });
     let b = in_layout_list(&h);
     assert!(spans(b, 4.1, 7.1), "{b:?}");
+}
+
+#[test]
+fn without_a_stencil_buffer_a_clipped_viewport_view_change_rebuilds_in_the_background() {
+    let mut h = harness(true);
+    assert!(h.state().canvas.viewport_content().is_none());
+    let rev = revision(&h);
+    pan(&mut h, 2.0);
+    h.run_steps(1);
+    assert!(h.state().canvas.building(), "the clipped viewport's layout rebuild runs in the background");
+    wait_for(&mut h, |app| {
+        let list = app.canvas.list.as_ref().expect("a display list");
+        let b = list
+            .prims
+            .iter()
+            .filter(|p| p.handle == VIEWPORT_CONTENT)
+            .fold(Bounds2::EMPTY, |b, p| b.union(&Bounds2::from_points(list.points(p).iter().copied())));
+        spans(b, 3.8, 6.8)
+    });
+    assert_eq!(revision(&h), rev, "realtime navigation makes no new revision");
+    assert!(!h.state().canvas.building(), "the background build finished");
 }
