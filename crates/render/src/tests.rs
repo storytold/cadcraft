@@ -2646,6 +2646,26 @@ fn wide_polyline_centre_line_is_drawn_on_screen_only() {
     }
 }
 
+/// #4280: a segment of width 0 after a wide one has no band; plots and exports still draw it as the
+/// centre line of a polyline without width (it was dropped in v0.22.1).
+#[test]
+fn wide_polyline_zero_width_segment_is_plotted() {
+    let mut d = Drawing::new_imperial();
+    let mut wide = PolyVertex::new(Vec2::new(0.0, 0.0));
+    wide.start_width = 0.5;
+    wide.end_width = 0.5;
+    let vertices = vec![wide, PolyVertex::new(Vec2::new(3.0, 0.0)), PolyVertex::new(Vec2::new(3.0, 3.0))];
+    let p = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: false };
+    d.add(&Space::Model, Common::default(), EntityKind::LwPolyline(p)).unwrap();
+    let opts = Options { lineweights: true, ..screen(0.01, None) };
+    for l in [build_plot(&d, &Space::Model, &opts), build(&d, &Space::Model, &Options { min_dash: 0.0, ..opts.clone() })] {
+        assert!(l.prims.iter().any(|p| p.kind == Kind::Tris), "the band of the wide segment");
+        let lines: Vec<&DPrim> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).collect();
+        assert_eq!(lines.len(), 1, "one centre line, for the segment without width");
+        assert!(l.points(lines[0]).iter().all(|q| (q.x - 3.0).abs() < 1e-9), "along the segment from (3, 0) to (3, 3)");
+    }
+}
+
 /// Each primitive stroked or filled on its own, as `render` did before it batched hairlines.
 fn render_one_by_one(list: &DisplayList, view: &View, o: &RasterOptions) -> tiny_skia::Pixmap {
     use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
