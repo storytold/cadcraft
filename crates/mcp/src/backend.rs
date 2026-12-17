@@ -263,6 +263,11 @@ impl Remote {
         let nonce = crate::control_token::new_nonce()?;
         let hello = json!({"method": "hello", "params": {"nonce": nonce}}).to_string();
         let until = Instant::now().checked_add(self.hello_wait).ok_or_else(|| std::io::Error::other("the hello wait is too long"))?;
+        // The app closes an unauthenticated connection MAX_UNAUTHENTICATED_TIME after it opened. The
+        // proof must come back with PREAUTH_MARGIN of that to spare, so a request is never written to
+        // a connection about to close; a reply that comes later is not waited for.
+        let budget = self.opened.and_then(|t| t.checked_add(crate::control_token::MAX_UNAUTHENTICATED_TIME - PREAUTH_MARGIN)).unwrap_or(until);
+        let until = until.min(budget);
         let reply = self.roundtrip_within(&hello, MAX_HELLO_REPLY, Some(until)).map_err(|(e, _)| e)?;
         let reply = serde_json::from_str::<Value>(&reply).unwrap_or_default();
         let Some(proof) = reply.pointer("/result/proof").and_then(Value::as_str) else {
@@ -836,6 +841,35 @@ mod tests {
         let err = remote.reconnect().unwrap_err();
         assert!(t.elapsed() < Duration::from_secs(3), "the hello ran for {:?}: {err}", t.elapsed());
         assert!(remote.conn.is_none());
+        server.join().unwrap();
+        crate::control_token::revoke(port);
+    }
+
+    /// A valid `hello` proof that comes back after the connection's pre-authentication budget (the
+    /// app's limit less `PREAUTH_MARGIN`) is not accepted: the app would close the connection before
+    /// the first request could go on it (#1925).
+    #[test]
+    fn a_hello_proof_after_the_preauth_budget_is_not_accepted() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let addr = listener.local_addr().unwrap().to_string();
+        crate::control_token::issue(port).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(conn.try_clone().unwrap()).read_line(&mut line).unwrap();
+            // A correct proof, but only after a second: longer than the budget left below.
+            std::thread::sleep(Duration::from_secs(1));
+            let reply = hello_reply(&serde_json::from_str(&line).unwrap(), port).expect("a hello first");
+            let _ = writeln!(conn, "{reply}");
+        });
+        let mut remote = Remote::lazy(&addr, false);
+        let stream = TcpStream::connect(&addr).unwrap();
+        remote.conn = Some((BufReader::new(stream.try_clone().unwrap()), stream));
+        // Leave about 100 ms of the budget: the connection opened just short of its limit.
+        remote.opened = Some(Instant::now() - (crate::control_token::MAX_UNAUTHENTICATED_TIME - PREAUTH_MARGIN - Duration::from_millis(100)));
+        let got = remote.prove_server();
+        assert!(got.is_err(), "a proof after the budget was accepted");
         server.join().unwrap();
         crate::control_token::revoke(port);
     }
