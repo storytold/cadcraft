@@ -1490,3 +1490,26 @@
   с docs-коммитом, запушены в форк; #3937/#3935/#4091 `MERGEABLE`,
   `behind origin/main` — 0; пин `83724dbd`, `Cargo.lock`-пин и `.github` не
   тронуты.
+
+## 5.55 — 2026-12-17 — дрейф `main` `4a6cf5f5` сведён merge-коммитом
+
+- `origin/main` `4a6cf5f5` (+81 к `feat/collab-adapter-cadcraft` `d76ba009`;
+  merge #4054 SHX-глифы и др.) сведён в `feat/collab-adapter-cadcraft`
+  merge-коммитом `fa2c36de` (родители `d76ba009`, `4a6cf5f5`).
+- `git merge-tree --write-tree d76ba009 origin/main` → `d37da9b8`, rc=0;
+  конфликт `crates/engine/src/doc_state.rs`, который давал merge-tree truth
+  `collab/integration` `27cc448ed` vs `origin/main` (rc=1), не воспроизвёлся:
+  `feat` уже нёс прежний свод `main`. Truth — предок `fa2c36de`, переведён
+  fast-forward.
+- Merge-коммит несёт 74 файла, +9551/−1168 относительно первого родителя
+  (`Cargo.lock`/`Cargo.toml` — только изменения `main`, пин craft-libs
+  `83724dbd` в `Cargo.toml`/`Cargo.lock` не тронут; `.github` — 0 файлов;
+  diff против `origin/main` — 110 файлов, +28142/−316, только код адаптера и
+  docs/collab).
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR`, `CRAFT_I18N_DIR`): `cargo xtask ci`
+  на `fa2c36de` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+- Truth `collab/integration` = `feat/collab-adapter-cadcraft` на коде + этот
+  docs, обе ветки запушены в форк `copoka/cadcraft` (не `storytold`);
+  `behind origin/main` — 0. `#3937` `MERGEABLE` (`workflow`-файлы — артефакт
+  базы, пункт `fork-workflow-scope-cadcraft`), `#3935`/`#4091` `MERGEABLE`.
