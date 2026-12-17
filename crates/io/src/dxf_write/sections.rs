@@ -1384,6 +1384,20 @@ pub(super) fn tags_kept_for(
     // under one of these names would route its geometry into the layout on
     // reopen.
     let layout_names: HashSet<String> = ps_brs.iter().map(|(n, _, _)| n.to_ascii_uppercase()).collect();
+    // Layouts the writer emits under a different name than the one they
+    // stored (the active layout takes `*Paper_Space`, a collision gets a
+    // numbered fallback) map the written name back to their source name for
+    // foreign BLOCK/BLOCK_RECORD extras and retained-pointer roles. A source
+    // name another layout writes under, or the reserved `*Model_Space`, is
+    // not remapped.
+    let layout_sources: HashMap<String, String> = ps_brs
+        .iter()
+        .filter_map(|(written, _, l)| {
+            let source = l.block_name.as_deref().filter(|s| !s.is_empty())?;
+            let (written_up, source_up) = (written.to_ascii_uppercase(), source.to_ascii_uppercase());
+            (written_up != source_up && source_up != "*MODEL_SPACE" && !layout_names.contains(&source_up)).then_some((written_up, source_up))
+        })
+        .collect();
     let dim_plan = dim_block_plan(d);
     let block_renames = renamed_user_blocks(d, &layout_names, &dim_plan);
     let mut user_blocks: Vec<(String, String, &Block)> = d
@@ -1699,7 +1713,7 @@ pub(super) fn tags_kept_for(
             target_modern: target >= Version::R2013,
             strings,
             bridge,
-            renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames },
+            renames: crate::dxf_raw::BlockRenames { user: &cx.block_renames, dim: &cx.dim_block_renames, layout: &layout_sources },
         },
     );
     // Kept constraint groups go in the order their reader expects: a DXF's own version. The

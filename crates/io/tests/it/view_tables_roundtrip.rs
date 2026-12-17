@@ -1411,6 +1411,145 @@ fn renamed_block_record_keeps_its_foreign_extras() {
     assert!(!segment("B").contains("PAYLOAD"), "the layout's B record does not inherit them:\n{}", segment("B"));
 }
 
+/// An active layout whose stored block-record name is not `*Paper_Space` is
+/// written under `*Paper_Space`; its own foreign BLOCK and BLOCK_RECORD extras
+/// follow the layout to that written name.
+#[test]
+fn active_layout_with_stored_source_name_keeps_its_source_extras() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("SheetSource".into());
+    {
+        let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+        foreign.records.insert(
+            ("BLOCK_RECORD".into(), "SHEETSOURCE".into()),
+            cadcraft_doc::foreign::ForeignExtra { props: vec![RawTag { code: 300, value: "RECORDPAYLOAD".into() }], ..Default::default() },
+        );
+        foreign.records.insert(
+            ("BLOCK".into(), "SHEETSOURCE".into()),
+            cadcraft_doc::foreign::ForeignExtra { props: vec![RawTag { code: 300, value: "BLOCKPAYLOAD".into() }], ..Default::default() },
+        );
+    }
+    let text = write_dxf(&d);
+    let lines: Vec<&str> = text.lines().collect();
+    let record_at = lines
+        .windows(2)
+        .position(|w| w[0].trim() == "0" && w[1].trim() == "BLOCK_RECORD")
+        .and_then(|at| {
+            (at..lines.len()).find(|&i| {
+                lines[i].trim() == "BLOCK_RECORD"
+                    && lines.get(i + 1..i + 20).is_some_and(|w| w.windows(2).any(|p| p[0].trim() == "2" && p[1].trim() == "*Paper_Space"))
+            })
+        })
+        .expect("the BLOCK_RECORD *Paper_Space");
+    let record = lines[record_at..(record_at + 40).min(lines.len())].join("\n");
+    assert!(record.contains("RECORDPAYLOAD"), "the layout BLOCK_RECORD keeps its source extras:\n{record}");
+    let block_at = (0..lines.len())
+        .find(|&i| {
+            lines[i].trim() == "BLOCK"
+                && lines.get(i + 1..i + 24).is_some_and(|w| w.windows(2).any(|p| p[0].trim() == "2" && p[1].trim() == "*Paper_Space"))
+        })
+        .expect("the BLOCK *Paper_Space");
+    let block = lines[block_at..(block_at + 40).min(lines.len())].join("\n");
+    assert!(block.contains("BLOCKPAYLOAD"), "the layout BLOCK keeps its source extras:\n{block}");
+}
+
+/// When a layout takes the name of a user block (the user block is renamed
+/// away), each record keeps its own foreign extras: the layout its source-name
+/// extras, the renamed user block its own.
+#[test]
+fn layout_keeping_a_user_blocks_name_keeps_its_own_source_extras() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("LayoutSource".into());
+    let mut user = cadcraft_doc::Block::new("*Paper_Space");
+    user.entities.push(cadcraft_doc::Entity::new(
+        cadcraft_doc::Handle(0x795),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    ));
+    d.blocks.insert(user.name.clone(), std::sync::Arc::new(user));
+    {
+        let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+        foreign.records.insert(
+            ("BLOCK_RECORD".into(), "LAYOUTSOURCE".into()),
+            cadcraft_doc::foreign::ForeignExtra { props: vec![RawTag { code: 300, value: "LAYOUTRECORD".into() }], ..Default::default() },
+        );
+        foreign.records.insert(
+            ("BLOCK".into(), "LAYOUTSOURCE".into()),
+            cadcraft_doc::foreign::ForeignExtra { props: vec![RawTag { code: 300, value: "LAYOUTBLOCK".into() }], ..Default::default() },
+        );
+        foreign.records.insert(
+            ("BLOCK_RECORD".into(), "*PAPER_SPACE".into()),
+            cadcraft_doc::foreign::ForeignExtra { props: vec![RawTag { code: 300, value: "USERRECORD".into() }], ..Default::default() },
+        );
+        foreign.records.insert(
+            ("BLOCK".into(), "*PAPER_SPACE".into()),
+            cadcraft_doc::foreign::ForeignExtra { props: vec![RawTag { code: 300, value: "USERBLOCK".into() }], ..Default::default() },
+        );
+    }
+    let text = write_dxf(&d);
+    let lines: Vec<&str> = text.lines().collect();
+    let segment = |kind: &str, name: &str| -> String {
+        let at = (0..lines.len())
+            .find(|&i| {
+                lines[i].trim() == kind && lines.get(i + 1..i + 24).is_some_and(|w| w.windows(2).any(|p| p[0].trim() == "2" && p[1].trim() == name))
+            })
+            .unwrap_or_else(|| panic!("no {kind} {name}"));
+        let end = (at + 2..lines.len())
+            .find(|&j| lines[j].trim() == "0" && lines.get(j + 1).is_some_and(|v| !v.trim().is_empty() && v.trim().parse::<f64>().is_err()))
+            .map(|j| lines.len().min(j))
+            .unwrap_or(lines.len());
+        lines[at..end.min(at + 60)].join("\n")
+    };
+    assert!(segment("BLOCK_RECORD", "*Paper_Space").contains("LAYOUTRECORD"), "layout record keeps its source extras");
+    assert!(!segment("BLOCK_RECORD", "*Paper_Space").contains("USERRECORD"), "layout record does not inherit the user block's extras");
+    assert!(segment("BLOCK_RECORD", "*Paper_Space1").contains("USERRECORD"), "renamed user record keeps its extras");
+    assert!(!segment("BLOCK_RECORD", "*Paper_Space1").contains("LAYOUTRECORD"), "renamed user record does not inherit the layout's extras");
+    assert!(segment("BLOCK", "*Paper_Space").contains("LAYOUTBLOCK"), "layout BLOCK keeps its source extras");
+    assert!(!segment("BLOCK", "*Paper_Space").contains("USERBLOCK"), "layout BLOCK does not inherit the user block's extras");
+    assert!(segment("BLOCK", "*Paper_Space1").contains("USERBLOCK"), "renamed user BLOCK keeps its extras");
+    assert!(!segment("BLOCK", "*Paper_Space1").contains("LAYOUTBLOCK"), "renamed user BLOCK does not inherit the layout's extras");
+}
+
+/// A retained pointer to a renamed layout's source BLOCK_RECORD role resolves
+/// to the written layout record.
+#[test]
+fn retained_references_follow_a_renamed_layout_record() {
+    let mut d = Drawing::new_metric();
+    d.layouts.first_mut().unwrap().block_name = Some("SheetSource".into());
+    let layout_name = d.layouts[0].name.clone();
+    d.add(
+        &Space::Paper(layout_name),
+        Common::default(),
+        EntityKind::Line(cadcraft_doc::Line { a: cadcraft_doc::geom::Vec3::ZERO, b: cadcraft_doc::geom::Vec3::new(1.0, 0.0, 0.0) }),
+    )
+    .unwrap();
+    let line_handle = d.layouts[0].entities.handles()[0];
+    {
+        let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+        foreign.targets.insert(cadcraft_doc::Handle(0x14), ("BLOCK_RECORD".into(), "SHEETSOURCE".into()));
+        foreign
+            .entities
+            .insert(line_handle, cadcraft_doc::foreign::ForeignExtra { props: vec![RawTag { code: 330, value: "14".into() }], ..Default::default() });
+    }
+    let text = write_dxf(&d);
+    let lines: Vec<&str> = text.lines().collect();
+    let record_handle = {
+        let at = (0..lines.len())
+            .find(|&i| {
+                lines[i].trim() == "BLOCK_RECORD"
+                    && lines.get(i + 1..i + 20).is_some_and(|w| w.windows(2).any(|p| p[0].trim() == "2" && p[1].trim() == "*Paper_Space"))
+            })
+            .expect("the BLOCK_RECORD *Paper_Space");
+        (at + 1..at + 12).find(|&j| lines[j].trim() == "5").map(|j| lines[j + 1].trim().to_string()).expect("record handle")
+    };
+    let line_at = (0..lines.len()).find(|&i| lines[i].trim() == "LINE").expect("the layout line");
+    let entity_at = line_at + lines[line_at..].iter().position(|l| l.trim() == "AcDbEntity").expect("AcDbEntity");
+    let pointer = (entity_at..entity_at + 8)
+        .find(|&j| lines[j].trim() == "330")
+        .map(|j| lines[j + 1].trim().to_string())
+        .expect("the kept extra's pointer group");
+    assert_eq!(pointer, record_handle, "the retained pointer resolves to the written layout record");
+}
+
 /// A paper layout whose stored block name is `*Model_Space` (caller-set
 /// through the public API) must not duplicate the model space record: the
 /// allocator reserves that name and numbers the layout instead.

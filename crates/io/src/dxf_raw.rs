@@ -1914,8 +1914,19 @@ impl Map<'_> {
 /// The foreign-record key for a written BLOCK name: a renamed user block's
 /// extras live under its source name; a record keeping a renamed block's
 /// original name (a layout's) gets none of them.
-fn source_block_key(written: &str, renamed_out: &HashMap<String, String>, renamed_src: &HashSet<String>) -> Option<String> {
+fn source_block_key(
+    written: &str,
+    renamed_out: &HashMap<String, String>,
+    renamed_src: &HashSet<String>,
+    layout_src: &HashMap<String, String>,
+) -> Option<String> {
     let w = up(written);
+    // A layout record whose written name was allocated differently from its
+    // stored source name keeps its own source key (even when the written name
+    // was a renamed user block's source name).
+    if let Some(s) = layout_src.get(&w) {
+        return Some(s.clone());
+    }
     if let Some(s) = renamed_out.get(&w) {
         return Some(s.clone());
     }
@@ -1927,10 +1938,14 @@ fn source_block_key(written: &str, renamed_out: &HashMap<String, String>, rename
 
 /// Written→source block-name resolution for renamed blocks, as [`finish`]
 /// computes it: `out` maps an emitted name to its source name, `src` holds
-/// the source names a layout record may have kept.
+/// the source names a layout record may have kept, and `layout` maps a
+/// layout's written block name to its stored source name when the writer
+/// allocated it a different name.
+#[derive(Clone, Copy)]
 struct RenamedSource<'a> {
     out: &'a HashMap<String, String>,
     src: &'a HashSet<String>,
+    layout: &'a HashMap<String, String>,
 }
 
 fn extra_for<'a>(
@@ -1951,10 +1966,9 @@ fn extra_for<'a>(
         ("TABLES", kind) => {
             let name = up(&val(body, 2).unwrap_or_default());
             // A BLOCK_RECORD's extras are keyed by the source block name, like
-            // the BLOCK record's: resolve through the rename plan (user blocks
-            // and dimension pictures alike); the layout record that kept the
-            // original name inherits none of them.
-            let key = if kind == "BLOCK_RECORD" { source_block_key(&name, renamed.out, renamed.src)? } else { name };
+            // the BLOCK record's: resolve through the rename plan (user blocks,
+            // dimension pictures and allocated layout names).
+            let key = if kind == "BLOCK_RECORD" { source_block_key(&name, renamed.out, renamed.src, renamed.layout)? } else { name };
             f.records.get(&(kind.to_string(), key)).map(Cow::Borrowed)
         }
         _ => None,
@@ -2038,6 +2052,10 @@ pub(crate) fn render_settings_versions(tags: &mut [Tag], source: Option<Version>
 pub(crate) struct BlockRenames<'a> {
     pub user: &'a HashMap<String, String>,
     pub dim: &'a HashMap<String, String>,
+    /// Layout written block name → stored source block name, for layouts the
+    /// writer emitted under a different name (active `*Paper_Space` ownership,
+    /// collision renumbering).
+    pub layout: &'a HashMap<String, String>,
 }
 
 /// `finish`'s switches and rename maps, bundled to keep its signature small.
@@ -2055,6 +2073,7 @@ pub(crate) struct FinishOpts<'a> {
 /// objects written, by their handles in the drawing (the file gives them new ones).
 pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle, Vec<String>>, opts: FinishOpts) -> HashSet<Handle> {
     let FinishOpts { modern, target_modern, strings, bridge, renames } = opts;
+    let layout_src = renames.layout;
     let f = d.foreign.as_ref();
     let unknown = unknown_handles(d);
     let xd = own_data(d);
@@ -2064,7 +2083,8 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     // Written (output) name → source name for renamed user blocks, and the
     // renamed source names themselves: foreign BLOCK extras are keyed by
     // source name, so a renamed block looks its extras up there, while a
-    // record keeping the original name (a layout's) inherits none of them.
+    // layout record whose written name took a renamed block's source name
+    // resolves through its own layout source-name map instead.
     let (renamed_out, renamed_src): (HashMap<String, String>, HashSet<String>) = {
         let mut inv: HashMap<String, String> = HashMap::new();
         let mut srcs: HashSet<String> = HashSet::new();
@@ -2078,6 +2098,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
         }
         (inv, srcs)
     };
+    let renamed = RenamedSource { out: &renamed_out, src: &renamed_src, layout: layout_src };
     let recs = written_records(tags);
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let by_sec = |name: &str| -> Recs {
@@ -2088,18 +2109,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     for (h, k) in identities(&tables, &blocks, &entities, &objects) {
         roles.entry(k).or_insert(h);
     }
-    // Renamed blocks keep their source roles: a retained pointer to the source
-    // block's role resolves to the renamed record, not to the layout record
-    // that took the original name.
-    for b in d.blocks.values() {
-        if let Some(out) = renames.user.get(&up(&b.name)).or_else(|| renames.dim.get(&up(&b.name))) {
-            for kind in ["BLOCK", "BLOCK_RECORD", "ENDBLK"] {
-                if let Some(h) = roles.get(&(kind.to_string(), up(out))).cloned() {
-                    roles.insert((kind.to_string(), up(&b.name)), h);
-                }
-            }
-        }
-    }
+    add_source_roles(&mut roles, d, &renames, layout_src);
     let mut written: HashSet<String> = recs.iter().filter_map(|r| head(body(r)).handle).collect();
     // The written CLASSES as numbered (500 for the first): the writer's own, then the kept ones it
     // doesn't write (appended below, in this order). A kept proxy's group 91 is renumbered to its
@@ -2139,7 +2149,7 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     let root_keys: HashSet<String> =
         objects.iter().find(|(_, s, _)| Some(*s) == root).map(|(_, _, t)| entries(t).into_iter().map(|(k, _)| up(&k)).collect()).unwrap_or_default();
     let attribs = written_attribs(&recs, tags);
-    let (mut attached, merged) = kept_dictionaries(f, &xd, &attribs, &recs, tags, &renamed_out, &renamed_src);
+    let (mut attached, merged) = kept_dictionaries(f, &xd, &attribs, &recs, tags, renamed);
     for (_, t) in planned.values().flatten() {
         let x = head(t.get(1..).unwrap_or(&[])).handle.and_then(|h| handle(&h)).and_then(|h| entity_extra(f, &xd, h));
         attached.extend(x.and_then(|x| x.xdict).map(Handle::hex));
@@ -2272,10 +2282,9 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
         // keyed by block name): entity records inside a renamed-away layout
         // block keep their own handle-keyed extras.
         let x = if r.kind == "BLOCK" {
-            source_block_key(&block, &renamed_out, &renamed_src)
-                .and_then(|k| extra_for(f, &xd, &attribs, r, b, &k, RenamedSource { out: &renamed_out, src: &renamed_src }))
+            source_block_key(&block, renamed.out, renamed.src, renamed.layout).and_then(|k| extra_for(f, &xd, &attribs, r, b, &k, renamed))
         } else {
-            extra_for(f, &xd, &attribs, r, b, &block, RenamedSource { out: &renamed_out, src: &renamed_src })
+            extra_for(f, &xd, &attribs, r, b, &block, renamed)
         };
         let joined = joined_into(&merged_into, b);
         if x.is_none() && Some(r.start) != root && joined.is_none() {
@@ -2300,6 +2309,27 @@ pub(crate) fn finish(tags: &mut Vec<Tag>, d: &Drawing, reactors: &HashMap<Handle
     map.alive.keys().filter_map(|h| handle(h)).collect()
 }
 
+/// Renamed layout records and user blocks keep their source roles: a retained
+/// pointer to a source record resolves to the written record.
+fn add_source_roles(roles: &mut HashMap<ForeignKey, String>, d: &Drawing, renames: &BlockRenames<'_>, layout_src: &HashMap<String, String>) {
+    for (written, source) in layout_src {
+        for kind in ["BLOCK", "BLOCK_RECORD", "ENDBLK"] {
+            if let Some(h) = roles.get(&(kind.to_string(), up(written))).cloned() {
+                roles.insert((kind.to_string(), source.clone()), h);
+            }
+        }
+    }
+    for b in d.blocks.values() {
+        if let Some(out) = renames.user.get(&up(&b.name)).or_else(|| renames.dim.get(&up(&b.name))) {
+            for kind in ["BLOCK", "BLOCK_RECORD", "ENDBLK"] {
+                if let Some(h) = roles.get(&(kind.to_string(), up(out))).cloned() {
+                    roles.insert((kind.to_string(), up(&b.name)), h);
+                }
+            }
+        }
+    }
+}
+
 /// Kept extension dictionaries of written records: those that go on a record without its own,
 /// and those whose entries join the one the writer gave a table (the LAYER table's, holding the
 /// layer states) as kept dictionary → the written one.
@@ -2309,8 +2339,7 @@ fn kept_dictionaries(
     attribs: &HashMap<usize, String>,
     recs: &[Rec],
     tags: &[Tag],
-    renamed_out: &HashMap<String, String>,
-    renamed_src: &HashSet<String>,
+    renamed: RenamedSource<'_>,
 ) -> (HashSet<String>, HashMap<String, String>) {
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
     let mut block = String::new();
@@ -2321,10 +2350,9 @@ fn kept_dictionaries(
             block = up(&val(body(r), 2).unwrap_or_default());
         }
         let kept = if r.kind == "BLOCK" {
-            source_block_key(&block, renamed_out, renamed_src)
-                .and_then(|k| extra_for(f, xd, attribs, r, body(r), &k, RenamedSource { out: renamed_out, src: renamed_src }))
+            source_block_key(&block, renamed.out, renamed.src, renamed.layout).and_then(|k| extra_for(f, xd, attribs, r, body(r), &k, renamed))
         } else {
-            extra_for(f, xd, attribs, r, body(r), &block, RenamedSource { out: renamed_out, src: renamed_src })
+            extra_for(f, xd, attribs, r, body(r), &block, renamed)
         };
         let Some(kept) = kept.and_then(|x| x.xdict) else { continue };
         match head(body(r)).xdict {
