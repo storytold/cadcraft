@@ -14,6 +14,7 @@
 	+  |  Top  |  2D Wireframe	+  |  俯視  |  2D 線架
 	+Bin	+二進位資產
 	+LOC	+程式碼行數
+	0 asks for the height each time text is placed; a fixed height is used for all text in the style.	0 表示每次放置文字時詢問高度；固定高度則套用到樣式中的所有文字。
 	1 Viewport	1 個視埠
 	2 Points	兩點
 	2 Viewports	2 個視埠
@@ -47,6 +48,7 @@
 	A drawing opened from a file keeps that file's format.	從檔案開啟的圖面會保留該檔案的格式。
 	A segment is too small for the tile capture precision.	線段太小，低於圖磚擷取精度。
 	A shortcut you give wins over CADCraft's own. Changes apply at once and are kept for next time.	您設定的快速鍵優先於 CADCraft 內建的快速鍵。變更會立即生效，並保留至下次使用。
+	A text style with this name already exists.	已有同名的文字樣式。
 	A variable name starts with a letter and has only letters, digits and _	變數名稱須以字母開頭，且僅能包含字母、數字與 _
 	ACIS File...	ACIS 檔案...
 	AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window.	AI 應用程式可在 ArtCraft Launcher ›「設定」›「AI 代理程式」於此電腦上提供後，存取開啟的 CADCraft 視窗。在此之前，它們可在沒有視窗的情況下使用 CADCraft。
@@ -175,6 +177,7 @@
 	Before text	文字前
 	Below	下方
 	Best fit	最佳配合
+	Big Font	大字型
 	Binary assets added	新增的二進位資產
 	Binary assets removed	移除的二進位資產
 	Bind	合併參考
@@ -380,6 +383,8 @@
 	Current dimension style: {style}	目前標註樣式：{style}
 	Current layer	目前圖層
 	Current selection	目前選取項目
+	Current text style	目前文字樣式
+	Current text style: {style}	目前文字樣式：{style}
 	Current:	目前：
 	Current: {color}	目前：{color}
 	Curved	曲線
@@ -542,6 +547,7 @@
 	Edit this plot style table in the Plot Style Manager	在出圖型式管理員中編輯此出圖型式表
 	Edit...	編輯...
 	Edit…	編輯…
+	Effects	效果
 	Elevation	高程
 	Ellipse	橢圓
 	Elliptical Arc	橢圓弧
@@ -799,6 +805,7 @@
 	Explode Attributes to Text	將屬性分解為文字
 	Explode Block	分解圖塊
 	Export	匯出
+	Export Attribute Values...	匯出屬性值...
 	Export Comparison	匯出比較
 	Export Layout to Model...	將配置匯出至模型...
 	Export Table	匯出表格
@@ -848,6 +855,8 @@
 	Flatten Objects	平面化物件
 	Folder or file	資料夾或檔案
 	Font	字型
+	Font Name	字型名稱
+	Font Style	字型樣式
 	Format	格式
 	Fraction format	分數格式
 	Fractional	分數
@@ -948,6 +957,7 @@
 	Imperial (inches)	英制（英吋）
 	Implied Loops	辨識封閉輪廓
 	Import	匯入
+	Import Attribute Values...	匯入屬性值...
 	Import Library Block	匯入圖庫圖塊
 	Import PDF...	匯入 PDF...
 	Import and replace	匯入並取代
@@ -1099,6 +1109,7 @@
 	List	列示
 	List Blocks	列出圖塊
 	List Dimension Styles	列出標註樣式
+	List Fonts	列出字型
 	List Groups	列出群組
 	List Layer States	列出圖層狀態
 	List Layouts	列出配置
@@ -1133,6 +1144,7 @@
 	Match Layer	比對圖層
 	Match Properties	複製性質
 	Match case	區分大小寫
+	Match text orientation to layout	文字方向配合配置
 	Materials Browser	材質瀏覽器
 	Measure	定距等分
 	Measure Distance	測量距離
@@ -1217,6 +1229,7 @@
 	New STB	新增 STB
 	New Sheet Set...	新增圖紙集...
 	New Spotlight	新增聚光燈
+	New Text Style	新增文字樣式
 	New UCS	新增 UCS
 	New VP Freeze	新視埠凍結
 	New Viewports...	新增視埠...
@@ -1254,6 +1267,7 @@
 	Not a number or distance: {text}	不是數字或距離：{text}
 	Not available	無法使用
 	Not available yet	尚未提供
+	Not available yet: CADCraft doesn't keep this setting.	尚未提供：CADCraft 不保留此設定。
 	Not loaded	未載入
 	Not stacked	不堆疊
 	Nothing found	未找到
@@ -1280,6 +1294,7 @@
 	Objects on locked layers	鎖定圖層上的物件
 	Objects selected and no command running:	已選取物件且未執行指令：
 	Oblique	傾斜
+	Oblique Angle	傾斜角度
 	Obliquing	傾斜
 	Off	關閉
 	Offset	偏移
@@ -1348,6 +1363,7 @@
 	Pan Up	向上平移
 	Pan sensitivity	平移靈敏度
 	Paper Space	圖紙空間
+	Paper Text Height	圖紙文字高度
 	Paper size	圖紙尺寸
 	Parallel	平行
 	Parameters Manager	參數管理員
@@ -1494,6 +1510,7 @@
 	Regen All	全部重新產生
 	Region	面域
 	Region/Mass Properties	面域／質量性質
+	Regular	一般
 	Reinitialize	重新初始化
 	Relative	相對
 	Relative to last segment	相對於上一段
@@ -1593,6 +1610,7 @@
 	Scientific	科學
 	Screen magnifiers, screen readers and recorders follow the system cursor.	螢幕放大工具、螢幕閱讀器與錄影工具會追蹤系統游標。
 	Screening	篩選強度
+	Search fonts	搜尋字型
 	Search for layer	搜尋圖層
 	Search for parameter	搜尋參數
 	Search for pattern	搜尋樣式
@@ -1782,6 +1800,7 @@
 	Single Line Text	單行文字
 	Single Point	單點
 	Single...	單行...
+	Size	大小
 	Sketchy	手繪
 	Small	小
 	Small Icons	小圖示
@@ -2063,6 +2082,7 @@
 	Stretch	拉伸
 	Stretch Vertex	拉伸頂點
 	Style	樣式
+	Style Name	樣式名稱
 	Style: Standard	樣式：Standard
 	Styles	樣式
 	Styles in use	使用中的樣式
@@ -2120,9 +2140,15 @@
 	Thaw Layer	解凍圖層
 	The aperture is how near the cursor must come to a point for an object snap to find it.	靶框決定游標須多靠近某個點，物件鎖點才會找到該點。
 	The attributes changed: the value was not applied.	屬性已變更：未套用該值。
+	The changes were not applied: {reason}	變更未套用：{reason}
 	The current file doesn't look whole, so {name} stays as it is and the current file will be replaced.	目前檔案看起來不完整，因此 {name} 將維持不變，而目前檔案將會被取代。
 	The current file is kept as {name} until the next save.	目前檔案將以 {name} 保留，直到下次儲存。
 	The drawing changed. Close the window and open it again.	圖紙已切換。請關閉視窗後重新開啟。
+	The height must be a number, 0 or more.	高度必須是 0 或更大的數字。
+	The oblique angle must be between -85 and 85 degrees.	傾斜角度必須介於 -85 到 85 度之間。
+	The style was not renamed: {reason}	樣式未重新命名：{reason}
+	The style {style} has been modified. Do you want to save your changes?	樣式 {style} 已修改。要儲存變更嗎？
+	The width factor must be above 0 and at most 100.	寬度係數必須大於 0 且不超過 100。
 	There is nothing here yet.	這裡尚無內容。
 	Thicken	加厚
 	Thickness	厚度
@@ -2210,6 +2236,7 @@
 	Update Fields	更新圖元
 	Upper tolerance	上公差
 	Upside down	上下顛倒
+	Use Big Font	使用大字型
 	Use System Setting	使用系統設定
 	Use current origin	使用目前原點
 	Use for this layout	用於此配置
@@ -2240,6 +2267,7 @@
 	Version 2018	版本 2018
 	Version {version}	版本 {version}
 	Vertical	垂直
+	Vertical text isn't available yet.	直排文字尚未提供。
 	VerticalDistance	垂直距離
 	View	檢視
 	ViewCube	視角方塊
@@ -2266,6 +2294,7 @@
 	Who Has	誰開啟了圖紙
 	Whole words	全字相符
 	Width	寬度
+	Width Factor	寬度係數
 	Width factor	寬度係數
 	Window	視窗
 	Window <	視窗 <
@@ -2325,6 +2354,7 @@
 	{contributors} · {commits}	{contributors} · {commits}
 	{count} differences	{count} 處差異
 	{count} more types	另外 {count} 種類型
+	{font} (not installed)	{font}（未安裝）
 	{kind} (constraint {id})	{kind}（約束 {id}）
 	{kind} constraint {name} = {expression}  (double-click to edit)	{kind} 約束 {name} = {expression}  （按兩下編輯）
 	{name}: {distance} < {angle}°	{name}：{distance} < {angle}°
@@ -2333,6 +2363,7 @@
 	{n} in the working set	工作集中有 {n} 個
 	{n} more warnings; see the command line.	另外 {n} 個警告；請參閱指令行。
 	{property}: that value can't be used here.	{property}：該值無法在此使用。
+	{style} (annotative)	{style}（註解性）
 	ƒx  New User Parameter	ƒx  新增使用者參數
 	ΔLOC	Δ程式碼行數
 	−Bin	−二進位資產
