@@ -693,11 +693,14 @@ impl Line {
                 self.items.push(it);
             }
         }
-        if self.ext.is_some() {
-            self.ext = self.items.iter().fold(None, |ext, it| {
+        // Reordering moves pieces sideways only: the height measured in logical order stays (also
+        // when the measuring budget has run out since, and a piece would count by its advance).
+        if let Some(logical) = self.ext {
+            let display = self.items.iter().fold(None, |ext, it| {
                 let drawn = it.seg.as_ref().and_then(|seg| seg_extent(seg, fmt(it.fmt), measure));
                 union(ext, drawn.map(|b| shifted(b, it.x)))
             });
+            self.ext = Some(display.map_or(logical, |d| Bounds2::new(Vec2::new(d.min.x, logical.min.y), Vec2::new(d.max.x, logical.max.y))));
         }
     }
 }
@@ -948,6 +951,22 @@ mod tests {
         measure.0.set(0);
         let advance = seg_extent(&word, &f, &measure).expect("a box");
         assert_eq!((advance.min, advance.max), (Vec2::ZERO, Vec2::new(seg_width(&word, &f), 10.0)));
+    }
+
+    /// A right-to-left line keeps the height measured in logical order when it is reordered,
+    /// also once the measuring budget has run out.
+    #[test]
+    fn bidi_reordering_keeps_the_measured_height_past_the_budget() {
+        let base = Fmt { font: TextFont::Stroke, height: 10.0, color: None, under: false, over: false, wf: 1.0, oblique: 0.0, valign: 1 };
+        let (atoms, fmts) = parse("g\u{5d0}", base.clone());
+        let measure = Measure::new();
+        let mut lines = plain_lines(&atoms, &fmts, &base, 0.0, &measure);
+        let logical = lines[0].ext.expect("the line draws");
+        assert!(logical.min.y < 0.0, "the g descends");
+        measure.0.set(0);
+        lines[0].reorder_bidi(Some(true), |i| fmts.get(i).unwrap_or(&base), &measure);
+        let display = lines[0].ext.expect("still measured");
+        assert_eq!((display.min.y, display.max.y), (logical.min.y, logical.max.y));
     }
 
     /// The points of all the segments of one layout are charged against one allowance.
