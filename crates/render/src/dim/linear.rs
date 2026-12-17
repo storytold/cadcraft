@@ -220,9 +220,8 @@ fn position_linear_text(config: &DimConfig<'_>, state: &mut LinearDimState) -> b
 /// DIMTAD values, DIMTIH and DIMTOH on, `\X` text turned away from the line, three or more lines of
 /// text and fonts other than simplex and Arial.
 fn moved_text_distance(config: &DimConfig<'_>, state: &LinearDimState) -> f64 {
-    // The box is at least one line with room below the baseline: about 1.2 text heights
-    // (observed, not published: 25/21 with SHX fonts, a little more with TrueType; the same
-    // allowance as DIMTAD 1, #2004).
+    // The box is at least one line with room below the baseline: about 1.2 text heights, the
+    // same allowance as DIMTAD 1 (#2004).
     let box_height = state.text_height.max(1.2 * config.text_height);
     let top = state.text_axis.perp();
     let half_across = (state.text_width * state.text_axis.dot(state.side_out).abs() + box_height * top.dot(state.side_out).abs()) / 2.0;

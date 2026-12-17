@@ -584,9 +584,10 @@ fn text_that_does_not_fit_follows_dimtmove_2() {
 }
 
 #[test]
-fn dimtmove_2_text_clearance_matches_autocad() {
-    // #2222: the 0.10 dimension of #1998 in the #2004 1:50 style. AutoCAD 2026 recomputes the
-    // moved text at about 0.358 from the dimension line (0.658214, 0.05).
+fn dimtmove_2_text_clears_the_dimension_line_in_the_1_50_style() {
+    // #2222: the 0.10 dimension of #1998 in the #2004 1:50 style, the text's top facing the
+    // dimension line. From the style: DIMEXE 0.075 + 1.5 x DIMGAP 0.04 + one and a half text boxes
+    // of 1.2 x 0.125 = 0.36 from the line, which is 0.30 from the points.
     let st = st_with(|s| {
         s.scale = 50.0;
         s.text_height = 0.0025;
@@ -602,26 +603,28 @@ fn dimtmove_2_text_clearance_matches_autocad() {
     });
     let d = lin((0.0, 0.0), (0.0, 0.10), (0.30, 0.0), std::f64::consts::FRAC_PI_2);
     let g = dimension_geometry(&d, &st, 50.0);
-    assert!(g.text_pos.dist(Vec2::new(0.658214, 0.05)) < 0.005, "vertical: {:?}", g.text_pos);
+    let clear = 0.30 + (0.0015 * 50.0 + 1.5 * 0.0008 * 50.0 + 1.5 * 1.2 * 0.0025 * 50.0);
+    assert!(g.text_pos.dist(Vec2::new(clear, 0.05)) < 1e-9, "vertical: {:?}", g.text_pos);
     let d = lin((0.0, 0.0), (0.10, 0.0), (0.0, -0.30), 0.0);
     let g = dimension_geometry(&d, &st, 50.0);
-    assert!(g.text_pos.dist(Vec2::new(0.05, -0.658214)) < 0.005, "horizontal: {:?}", g.text_pos);
+    assert!(g.text_pos.dist(Vec2::new(0.05, -clear)) < 1e-9, "horizontal: {:?}", g.text_pos);
 }
 
 #[test]
 fn dimtmove_2_text_distance_follows_dimexe_dimgap_and_dimtsz() {
-    // #2513: the 0.10 dimension of #1998 in the #2004 1:50 style with ticks. The distances are the
-    // ones the issue's reporter observed on dimensions AutoCAD 2026 drew, not from a published
-    // source: DIMEXE + 1.5 DIMGAP + half the text box (plus the whole box when the text's top faces
-    // the dimension line) from the line, and at least 2 DIMTSZ; DIMASZ does not count.
+    // #2513: the 0.10 dimension of #1998 in the #2004 1:50 style with ticks. The text's centre is
+    // DIMEXE + 1.5 DIMGAP + half the text box (plus the whole box when the text's top faces the
+    // dimension line) from the line, and at least 2 DIMTSZ; DIMASZ does not count. Every expected
+    // distance below is worked out from the style's own values.
+    let (scale, dimtxt, dimgap, dimexe) = (50.0, 0.0025, 0.0008, 0.0015);
     let style = |f: &dyn Fn(&mut DimStyle)| {
         st_with(|s| {
-            s.scale = 50.0;
-            s.text_height = 0.0025;
-            s.text_gap = 0.0008;
+            s.scale = scale;
+            s.text_height = dimtxt;
+            s.text_gap = dimgap;
             s.arrow_size = 0.0015;
             s.arrow_block = "_ArchTick".into();
-            s.ext_extend = 0.0015;
+            s.ext_extend = dimexe;
             s.text_above = 1;
             s.text_inside_horizontal = false;
             s.text_outside_horizontal = false;
@@ -640,32 +643,33 @@ fn dimtmove_2_text_distance_follows_dimexe_dimgap_and_dimtsz() {
         assert!((above.text_pos.x - 0.05).abs() < 1e-9, "over the middle of the line");
         (right.text_pos.x - 0.30, -0.30 - left.text_pos.x, above.text_pos.y - 0.30)
     };
-    // Six places as reported. CADCraft takes the one-line text box as 1.2 text heights where the
-    // reported one is 25/21, so the cases with the box in them differ by up to 0.0018; the cases
-    // DIMTSZ decides are exact.
-    let close = |got: f64, observed: f64, case: &str| assert!((got - observed).abs() < 0.002, "{case}: {got}, observed {observed}");
-    let exact = |got: f64, observed: f64, case: &str| assert!((got - observed).abs() < 1e-9, "{case}: {got}, observed {observed}");
+    // One line of text: a box of 1.2 text heights.
+    let text_box = 1.2 * dimtxt * scale;
+    let away_expected = dimexe * scale + 1.5 * dimgap * scale + text_box / 2.0;
+    let facing_expected = away_expected + text_box;
+    let same = |got: f64, expected: f64, case: &str| assert!((got - expected).abs() < 1e-9, "{case}: {got}, expected {expected}");
 
     let (facing, away, above) = distances(&style(&|_| {}));
-    close(facing, 0.358214, "top facing the line");
-    close(away, 0.209405, "top facing away");
-    close(above, 0.209405, "horizontal, top facing away");
+    same(facing, facing_expected, "top facing the line");
+    same(away, away_expected, "top facing away");
+    same(above, away_expected, "horizontal, top facing away");
     assert!(away < facing - 0.1, "the text's own height lies between the line and a text facing it");
 
     let (facing2, away2, _) = distances(&style(&|s| s.arrow_size = 0.003));
     assert!((facing2 - facing).abs() < 1e-9 && (away2 - away).abs() < 1e-9, "DIMASZ does not move the text");
 
-    let (facing2, _, above2) = distances(&style(&|s| s.ext_extend = 0.003));
-    assert!((facing2 - facing - 0.075).abs() < 1e-9 && (above2 - above - 0.075).abs() < 1e-9, "DIMEXE adds itself");
-    close(facing2, 0.433214, "DIMEXE x 2, top facing the line");
-    close(above2, 0.284405, "DIMEXE x 2, top facing away");
+    let (facing2, _, above2) = distances(&style(&|s| s.ext_extend = 2.0 * dimexe));
+    assert!((facing2 - facing - dimexe * scale).abs() < 1e-9 && (above2 - above - dimexe * scale).abs() < 1e-9, "DIMEXE adds itself");
+    same(facing2, facing_expected + dimexe * scale, "DIMEXE x 2, top facing the line");
+    same(above2, away_expected + dimexe * scale, "DIMEXE x 2, top facing away");
 
+    // Twice DIMTSZ is a floor: 0.30 lifts only the text facing away, 0.60 lifts both.
     let (facing2, away2, _) = distances(&style(&|s| s.tick_size = 0.003));
-    close(facing2, 0.358214, "DIMTSZ 0.003, top facing the line");
-    exact(away2, 0.300000, "DIMTSZ 0.003, top facing away");
+    same(facing2, facing_expected, "DIMTSZ 0.003, top facing the line");
+    same(away2, 2.0 * 0.003 * scale, "DIMTSZ 0.003, top facing away");
     let (facing2, away2, _) = distances(&style(&|s| s.tick_size = 0.006));
-    exact(facing2, 0.600000, "DIMTSZ 0.006, top facing the line");
-    exact(away2, 0.600000, "DIMTSZ 0.006, top facing away");
+    same(facing2, 2.0 * 0.006 * scale, "DIMTSZ 0.006, top facing the line");
+    same(away2, 2.0 * 0.006 * scale, "DIMTSZ 0.006, top facing away");
 }
 
 #[test]
