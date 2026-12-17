@@ -80,8 +80,19 @@ pub struct Verdict {
 
 /// What the errors of a panic say: the harness's own guard, and the DWG library, which catches
 /// the panics of its reader and writer itself and reports them as these errors (or, when the
-/// process that ran them died, that its worker stopped).
-const PANIC_MARKS: [&str; 3] = ["CRASH (panic)", "failed on this file", "DWG worker stopped"];
+/// process that ran them died, that its worker stopped). Most of the library's say "failed on
+/// this file"; the rest are listed as the pinned craft-dwg words them, each one an error it
+/// gives only for a panic.
+const PANIC_MARKS: [&str; 8] = [
+    "CRASH (panic)",
+    "failed on this file",
+    "DWG worker stopped",
+    "the DWG application object conversion failed",
+    "the DWG proxy conversion failed",
+    "the DXF proxy class conversion failed",
+    "the DXF→DWG conversion failed",
+    "the DWG writer failed on this drawing",
+];
 
 /// Whether a baseline's text is one a run reads back (not over [`MAX_BYTES`]).
 pub fn fits(text: &str) -> bool {
