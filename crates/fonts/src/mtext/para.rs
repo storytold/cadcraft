@@ -663,15 +663,21 @@ fn next_tab(x: f64, pp: &ParaProps, h: f64) -> (f64, TabKind) {
     ((((x + eps) / step).floor() + 1.0) * step, TabKind::Left)
 }
 
+/// The span a line is justified by: what it draws (from its start, for a line that keeps it),
+/// its advances when it draws nothing.
+fn line_span(line: &PLine) -> (f64, f64) {
+    match line.ext {
+        Some(b) if line.keep_start => (line.start, line.start + b.width()),
+        Some(b) => (b.min.x, b.max.x),
+        None => (line.start, line.width),
+    }
+}
+
 /// How far a line moves right in its column and how much each gap between its words widens:
 /// justified by what the line draws (see the plain path), its drawing from the line's start.
 #[expect(clippy::cast_precision_loss, reason = "Gap counts are at most MAX_ATOMS, so the usize converted here is exact in f64.")]
 fn line_shift(line: &PLine, right_edge: f64, align: ParaAlign, wraps: bool) -> (f64, f64) {
-    let (lo, hi) = match line.ext {
-        Some(b) if line.keep_start => (line.start, line.start + b.width()),
-        Some(b) => (b.min.x, b.max.x),
-        None => (line.start, line.width),
-    };
+    let (lo, hi) = line_span(line);
     let lead = line.start - lo;
     let free = right_edge - (hi + lead);
     let spread = wraps && line.gaps > 0 && free > 0.0 && (align == ParaAlign::Distributed || (align == ParaAlign::Justify && !line.para_end));
@@ -768,7 +774,19 @@ pub(super) fn layout(contents: &str, params: &MTextParams, base: &Fmt) -> MTextL
         Some(_) => (0..n_cols).map(col_height).fold(content_h, f64::max),
         None => content_h,
     };
-    let col_w = if width > 0.0 { width } else { lines.iter().map(|line| line.width + paragraphs.props(line.para).right).fold(0.0, f64::max) };
+    // Without a width the column is as wide as the widest line's drawing from the line's start
+    // (see the plain path).
+    let col_w = if width > 0.0 {
+        width
+    } else {
+        lines
+            .iter()
+            .map(|line| {
+                let (lo, hi) = line_span(line);
+                line.start + (hi - lo) + paragraphs.props(line.para).right
+            })
+            .fold(0.0, f64::max)
+    };
     let gutter = cols.map(|spec| spec.gutter).filter(|g| g.is_finite() && *g >= 0.0).unwrap_or(0.0);
     let total_w = col_w * n_cols as f64 + gutter * n_cols.saturating_sub(1) as f64;
     let attach = params.attach.clamp(1, 9) - 1;

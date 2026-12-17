@@ -672,6 +672,16 @@ struct Line {
 }
 
 impl Line {
+    /// The span the line is justified by: what it draws (from its start, for a line that keeps
+    /// it), its advances when it draws nothing.
+    fn span(&self) -> (f64, f64) {
+        match self.ext {
+            Some(b) if self.keep_start => (0.0, b.width()),
+            Some(b) => (b.min.x, b.max.x),
+            None => (0.0, self.width),
+        }
+    }
+
     /// Put the items in display order for right-to-left text: the Unicode Bidirectional
     /// Algorithm over the line's text (paragraph direction `base`), pieces reordered by the level
     /// of their first character, x offsets recomputed. Lines without right-to-left text are
@@ -870,7 +880,19 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
         baselines.push(y);
     }
     let block_h = -y + last_descent(lines.last().and_then(|l| l.ext));
-    let block_w = if width > 0.0 { width } else { lines.iter().map(|l| l.width).fold(0.0, f64::max) };
+    // Without a width the block is as wide as the widest line's drawing, the span each line is
+    // justified by: it then starts at, centres on or ends at the insertion point like the lines.
+    let block_w = if width > 0.0 {
+        width
+    } else {
+        lines
+            .iter()
+            .map(|l| {
+                let (lo, hi) = l.span();
+                hi - lo
+            })
+            .fold(0.0, f64::max)
+    };
     let col = (p.attach.clamp(1, 9) - 1) % 3;
     let row = (p.attach.clamp(1, 9) - 1) / 3;
     let top = match row {
@@ -885,11 +907,7 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
     for (l, base_y) in lines.iter().zip(baselines) {
         // Justified by what the line draws: its ink starts at the insertion point (left), is
         // centred on it, or ends at it (right), as AutoCAD places MTEXT lines.
-        let (lo, hi) = match l.ext {
-            Some(b) if l.keep_start => (0.0, b.width()),
-            Some(b) => (b.min.x, b.max.x),
-            None => (0.0, l.width),
-        };
+        let (lo, hi) = l.span();
         let x0 = match col {
             0 => -lo,
             1 => -(lo + hi) / 2.0,
