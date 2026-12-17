@@ -247,6 +247,11 @@ impl Session {
     /// A typed displacement as the user means it: a vector along the current UCS's axes (`*` for
     /// world axes), whatever the UCS origin; `@` forms are the same vector. A world vector.
     pub fn parse_typed_displacement(&self, text: &str) -> Option<Vec2> {
+        // `@`, `*@` and `@*` name the last point, not a vector.
+        let t = text.trim().trim_start_matches('*').trim_start();
+        if t.strip_prefix('@').is_some_and(|b| b.trim().trim_start_matches('*').trim().is_empty()) {
+            return None;
+        }
         let at_origin = self.input_ucs().with_origin(Vec3::ZERO);
         crate::prompt::parse_point_in(text, Vec2::ZERO, &self.angle_settings(), &at_origin)
     }
@@ -258,7 +263,7 @@ impl Session {
     /// are told apart by the last point entered, which is the first point when Enter follows it.
     pub fn first_point_as_displacement(&self, p: Vec2) -> Vec2 {
         match self.last_point_vec {
-            Some(v) if self.last_point.near(p, 1e-9) => v,
+            Some((place, v)) if place.near(p, 1e-9) => v,
             _ => p,
         }
     }

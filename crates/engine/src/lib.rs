@@ -160,8 +160,10 @@ pub struct Session {
     point_typed: Option<(Vec2, Vec2)>,
     /// `point_typed` on its way from `Session::input` to `feed`, which takes it.
     feed_typed: Option<(Vec2, Vec2)>,
-    /// The typed vector of the last point entered ([`Session::first_point_as_displacement`]).
-    last_point_vec: Option<Vec2>,
+    /// The last point entered in the command the user is in, `(place, vector)`, when it was typed
+    /// ([`Session::first_point_as_displacement`]). A transparent command running inside it
+    /// leaves it alone.
+    last_point_vec: Option<(Vec2, Vec2)>,
     /// AREA and PERIMETER: the last area AREA or MEASUREGEOM measured (in their Add and Subtract
     /// modes the running total) and that area's perimeter. Not saved, as in AutoCAD.
     pub area: f64,

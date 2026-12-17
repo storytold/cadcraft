@@ -163,12 +163,13 @@ impl Session {
             // A displacement is typed as the vector, not as a place the UCS origin is added to.
             if prompt.displacement
                 && self.point_mods.is_empty()
-                && tt != "@"
                 && let Some(v) = self.parse_typed_displacement(tt)
             {
-                let place = self.parse_typed_point3(tt, self.last_point3()).map_or(v, Vec3::xy);
-                self.point_typed = Some((v, place));
+                let at = self.parse_typed_point3(tt, self.last_point3());
+                self.point_typed = Some((v, at.map_or(v, Vec3::xy)));
+                self.point_z = at.map_or(0.0, |p| p.z);
                 let r = self.input(Input::Point(v));
+                self.point_z = 0.0;
                 self.point_typed = None;
                 return r;
             }

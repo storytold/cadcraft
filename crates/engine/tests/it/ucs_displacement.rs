@@ -227,3 +227,47 @@ fn a_lisp_point_list_after_typed_text_is_a_place() {
     assert!(s.running.is_none(), "{}", s.prompt_text());
     same(&lines(&s), &[moved(11.0, 20.0)]);
 }
+
+#[test]
+fn a_typed_displacement_keeps_its_z_in_lastpoint() {
+    // `1,0,5` names the world point (11, 20, 5) (the UCS origin is at z = 0): LASTPOINT keeps the
+    // Z, as it does for a typed point at any other prompt.
+    let mut s = session(0.0);
+    run(&mut s, "COPY", "D 1,0,5\n");
+    let v = cadcraft_engine::sysvars::get(&s, "LASTPOINT").unwrap();
+    let got = (v[0].as_f64().unwrap(), v[1].as_f64().unwrap(), v[2].as_f64().unwrap());
+    assert!((got.0 - 11.0).abs() < 1e-9 && (got.1 - 20.0).abs() < 1e-9 && (got.2 - 5.0).abs() < 1e-9, "{got:?}");
+}
+
+#[test]
+fn a_relative_point_with_nothing_after_it_is_the_last_point() {
+    // The last point is the world (10, 0), the end of the line drawn by `session`. `@`, `*@` and
+    // `@*` name it at the base point prompt; with Enter it is the displacement, as before.
+    for text in ["@", "*@", "@*"] {
+        let mut s = session(0.0);
+        run(&mut s, "MOVE", &format!("{text}\n\n"));
+        same(&lines(&s), &[moved(10.0, 0.0)]);
+    }
+    // At the Displacement prompt the same forms are the last point too.
+    for text in ["@", "*@", "@*"] {
+        let mut s = session(0.0);
+        run(&mut s, "MOVE", &format!("D {text}\n"));
+        same(&lines(&s), &[moved(10.0, 0.0)]);
+    }
+}
+
+#[test]
+fn a_transparent_command_between_the_base_point_and_enter_leaves_the_typed_base_alone() {
+    // The base point `1,0` is typed, then PAN is run transparently with two picked points, then
+    // Enter: the base point is still the typed vector (1, 0).
+    let mut s = session(0.0);
+    s.script("MOVE ALL\n\n1,0\n").unwrap();
+    s.cmdline("'PAN").unwrap();
+    s.input(Input::Point(Vec2::new(30.0, 30.0))).unwrap();
+    s.input(Input::Point(Vec2::new(31.0, 30.0))).unwrap();
+    // The first Enter ends PAN, the second answers MOVE.
+    s.cmdline("").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    same(&lines(&s), &[moved(1.0, 0.0)]);
+}

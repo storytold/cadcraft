@@ -499,7 +499,9 @@ impl Session {
                     let typed = self.feed_typed.take();
                     let p = &typed.map_or(*p, |(_, place)| place);
                     self.last_point = *p;
-                    self.last_point_vec = typed.map(|(v, _)| v);
+                    if self.suspended.is_none() {
+                        self.last_point_vec = typed.map(|(v, place)| (place, v));
+                    }
                     self.last_point_z = (*p, self.point_z);
                     if let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12) {
                         self.last_segment = Some((b, *p));
