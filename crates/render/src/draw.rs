@@ -218,9 +218,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                 }
                 // Without that hairline, its segments without width (no band) still show: their
                 // centre line, as a polyline without width draws, with the object's lineweight (#4280).
-                for run in &thin_runs_without_hairline(p, hairline) {
-                    centre_line(b, run);
-                }
+                thin_runs_without_hairline(p, hairline).iter().for_each(|run| centre_line(b, run));
             } else if b.opts.fill
                 && let Some(thin) = wide_outline(b, ctx, p, (lt.as_ref().filter(|_| b.opts.linetypes), ltscale), tol, rgb, lw)
             {
