@@ -46,8 +46,8 @@
   <string>Copyright © the CADCraft authors. MIT OR Apache-2.0.</string>
 
   <!-- Drawing files CADCraft opens (declared here in case macOS has no type for them). They
-       conform to public.content as documents do: a type that is only public.data is blocked
-       outright when a downloaded file is opened, with no way to open it (#3811). -->
+       conform to public.content as documents do: a downloaded file of a type that is only
+       public.data appears to be blocked with no way to open it (#3811). -->
   <key>UTImportedTypeDeclarations</key>
   <array>
     <dict>
