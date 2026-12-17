@@ -716,7 +716,8 @@ fn run_close(s: &mut Session, p: &Value) -> Result<Value> {
     s.cancel();
     s.docs.remove(i);
     s.lisp_forget_closed();
-    crate::spatial::forget_closed(s.docs.iter().map(|doc| &*doc.doc));
+    // A drawing in the Block Editor keeps the drawing outside it too, to go back to.
+    crate::spatial::forget_closed(s.docs.iter().flat_map(|doc| [&*doc.doc, &**doc.drawing()]));
     if i < s.active {
         // An earlier drawing went away: the active one shifted down by one.
         s.active -= 1;
