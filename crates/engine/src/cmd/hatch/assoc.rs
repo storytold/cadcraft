@@ -87,8 +87,14 @@ fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {
         return Refill::Open;
     }
     let tol = super::outline_tol(nb);
+    let mut polys: Vec<Vec<Vec2>> = Vec::new();
+    let mut pieces = Vec::new();
+    for e in live.iter().filter_map(|h| after.entity(*h)) {
+        let ps = object_polys(after, e, tol, nb);
+        pieces.extend(super::arcs::pieces_of(e, ps.len()));
+        polys.extend(ps);
+    }
     let snap = ((nb.width() + nb.height()) * 1e-9).max(1e-9);
-    let polys: Vec<Vec<Vec2>> = live.iter().filter_map(|h| after.entity(*h)).flat_map(|e| object_polys(after, e, tol, nb)).collect();
     let polys = region::snap_ends(&polys, tol, snap);
     let gap = gap_tolerance(after);
     let found = if l.outer {
@@ -97,13 +103,14 @@ fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {
         let ob = if ob.is_empty() { nb } else { ob };
         let old = outline_of(&l.vertices, (ob.width() + ob.height()).max(1e-9) / 20000.0);
         region::interior_point(&old)
-            .and_then(|q| region::enclosing_loop_gap(&polys, map_point(q, &ob, &nb), snap, gap))
-            .or_else(|| region::outline(&polys, snap, gap))
+            .and_then(|q| region::enclosing_loop_edges_gap(&polys, map_point(q, &ob, &nb), snap, gap))
+            .or_else(|| region::outline_edges(&polys, snap, gap))
     } else {
-        region::outline(&polys, snap, gap)
+        region::outline_edges(&polys, snap, gap)
     };
     match found {
-        Some(pts) => Refill::Loop(pts.into_iter().map(PolyVertex::new).collect()),
+        // Traced again from flattened curves: circular runs become arcs again (#1167).
+        Some((pts, edges)) => Refill::Loop(super::arcs::with_arcs(&pts, &edges, &pieces, tol)),
         None => Refill::Open,
     }
 }
@@ -151,12 +158,13 @@ fn valid_loop_edit(prev: &Hatch, h: &Hatch, after: &Drawing) -> bool {
 }
 
 /// What happens to one associative hatch after a command; `None` when nothing changes.
-fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, checked: &mut usize) -> Option<(Hatch, Option<String>)> {
+fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_source: bool, checked: &mut usize) -> Option<(Hatch, Option<String>)> {
     let prev = match before.entity(handle).map(|e| &e.kind) {
         Some(EntityKind::Hatch(p)) => Some(p),
         _ => None,
     };
-    let touched = h.loops.iter().flat_map(|l| &l.sources).any(|s| changed(before, after, *s));
+    // A boundary created and erased within one Lisp routine is absent from both snapshots.
+    let touched = erased_source || h.loops.iter().flat_map(|l| &l.sources).any(|s| changed(before, after, *s));
     let mut nh = h.clone();
     if !touched {
         if let (Some(x), Some(y)) = (before.entity(handle), after.entity(handle))
@@ -197,7 +205,7 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, checked:
         match refill(from, after, l) {
             Refill::Loop(vertices) => {
                 let sources = l.sources.iter().copied().filter(|s| exists(after, *s)).take(MAX_SOURCES).collect();
-                loops.push(HatchLoop { vertices, outer: l.outer, sources });
+                loops.push(HatchLoop { vertices, outer: l.outer, boundary_flags: l.boundary_flags, sources });
             }
             // An erased island: the hatch fills its area.
             Refill::Erased if !l.outer => {}
@@ -219,6 +227,16 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, checked:
 /// After a change: fill every associative hatch whose boundary objects changed again, and
 /// unlink hatches that no longer follow their boundary. Returns the messages to show.
 pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> Vec<String> {
+    update_hatches(after, before, None)
+}
+
+/// A LISP routine may use `entdel` without starting a command. At the end of the routine, refresh
+/// only hatches that still have an erased source. A source brought back by `entdel` or Undo is live.
+pub fn refill_erased_boundaries(after: &mut Arc<Drawing>, before: &Drawing, erased: impl Fn(Handle) -> bool) -> Vec<String> {
+    update_hatches(after, before, Some(&erased))
+}
+
+fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dyn Fn(Handle) -> bool>) -> Vec<String> {
     let mut changes: Vec<(Handle, Hatch)> = Vec::new();
     let mut notes = Vec::new();
     {
@@ -230,7 +248,13 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> Vec<String> {
                 if !h.associative || h.loops.iter().all(|l| l.sources.is_empty()) {
                     continue;
                 }
-                if let Some((nh, note)) = follow(before, d, e.handle, h, &mut checked) {
+                let erased_source = erased.is_some_and(|erased| {
+                    h.loops.iter().flat_map(|loop_| &loop_.sources).copied().any(|source| erased(source) && !exists(d, source))
+                });
+                if erased.is_some() && !erased_source {
+                    continue;
+                }
+                if let Some((nh, note)) = follow(before, d, e.handle, h, erased_source, &mut checked) {
                     changes.push((e.handle, nh));
                     notes.extend(note);
                 }

@@ -2,9 +2,11 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream, ToSocketAddrs};
+use std::sync::Arc;
 use std::time::Duration;
 
 use cadcraft_engine::Session;
+use cadcraft_engine::file_access::{self, AutomationRoots};
 use serde_json::{Value, json};
 
 /// Something that answers control-channel methods (`engine.execute`, `cmdline.input`,
@@ -16,6 +18,9 @@ pub trait Backend {
     fn has_ui(&self) -> bool;
     /// Describe the backend connection for client-facing status.
     fn describe(&self) -> String;
+    /// The `agent_folders` tool's answer: the folders this session may open from and save to, and
+    /// whether files outside them are refused ([`crate::live::folders_reply`]).
+    fn agent_folders(&mut self) -> Result<Value, String>;
 }
 
 /// A running CADCraft app reached through its loopback control port.
@@ -28,14 +33,30 @@ pub struct Remote {
     /// The per-session control token for this port, read from the owner-only token file on first
     /// use so requests can authenticate (CWE-306).
     token: Option<String>,
+    /// Whether a request on the current connection has passed the server's token check, so the
+    /// server takes lines longer than `MAX_UNAUTHENTICATED_LINE` on it (#1925).
+    authed: bool,
     /// Longest reply line accepted (`MAX_REPLY_LINE`; smaller in tests).
     max_reply: usize,
+    /// The open window's agent server ([`Remote::signed_in`]): each connection signs in once with
+    /// the challenge handshake and this token, which never crosses the wire. `None`: the `--control`
+    /// server, which takes the token from its token file on every request.
+    handshake: Option<String>,
 }
 
 /// The port component of a `HOST:PORT` address, for locating the token file.
 fn port_of(addr: &str) -> Option<u16> {
     addr.rsplit(':').next().and_then(|p| p.parse::<u16>().ok())
 }
+
+/// How long a reply may take; the app answers a request within its own 60 s deadline.
+const REPLY_WAIT: Duration = Duration::from_secs(90);
+
+/// How long each sign-in reply of the agent server may take.
+const SIGN_IN_WAIT: Duration = Duration::from_secs(10);
+
+/// Longest sign-in reply read (two nonces and a proof).
+const SIGN_IN_REPLY: usize = 64 * 1024;
 
 /// How long a launched app has to open its control port.
 const LAUNCH_WAIT: Duration = Duration::from_secs(30);
@@ -62,7 +83,17 @@ fn read_reply_line(reader: &mut impl BufRead, reply: &mut String, max: usize) ->
 impl Remote {
     /// Connect to a running control server; its session token is read lazily when the first request is sent.
     pub fn connect(addr: &str) -> std::io::Result<Self> {
-        let mut r = Self { addr: addr.to_string(), conn: None, next_id: 1, launch: false, token: None, max_reply: MAX_REPLY_LINE };
+        let mut r = Self::lazy(addr, false);
+        r.reconnect()?;
+        Ok(r)
+    }
+    /// The open window's agent server at `addr` (`127.0.0.1:<port>` from the connection file the
+    /// app publishes while the ArtCraft Launcher's switch lets agents in), signed in with the
+    /// challenge handshake and `token` from the token file it names: the app proves it holds the
+    /// token before anything derived from it is sent, so a program that took the port of an app
+    /// that quit learns nothing.
+    pub fn signed_in(addr: &str, token: String) -> std::io::Result<Self> {
+        let mut r = Self { handshake: Some(token), ..Self::lazy(addr, false) };
         r.reconnect()?;
         Ok(r)
     }
@@ -70,7 +101,7 @@ impl Remote {
     /// the server before the app is open. With `launch`, a call that finds nothing at `addr`
     /// opens the app with that control port first (macOS) and waits for it.
     pub fn lazy(addr: &str, launch: bool) -> Self {
-        Self { addr: addr.to_string(), conn: None, next_id: 1, launch, token: None, max_reply: MAX_REPLY_LINE }
+        Self { addr: addr.to_string(), conn: None, next_id: 1, launch, token: None, authed: false, max_reply: MAX_REPLY_LINE, handshake: None }
     }
 
     /// The per-session token for this port, read (and cached) from the owner-only token file. A
@@ -81,6 +112,10 @@ impl Remote {
     /// peer: a name that also resolves elsewhere (`localhost` → `::1`, where another local account
     /// may listen on the same port) must not be handed the desktop's credential (CWE-522).
     fn token(&mut self) -> Option<&str> {
+        // The agent server took the handshake: no request carries the token.
+        if self.handshake.is_some() {
+            return None;
+        }
         let port = port_of(&self.addr)?;
         let peer = self.conn.as_ref().and_then(|(_, s)| s.peer_addr().ok());
         if peer != Some(SocketAddr::from((Ipv4Addr::LOCALHOST, port))) {
@@ -120,20 +155,70 @@ impl Remote {
     }
     fn reconnect(&mut self) -> std::io::Result<()> {
         self.conn = None;
+        self.authed = false;
         let mut last = std::io::Error::new(std::io::ErrorKind::NotFound, format!("cannot resolve {}", self.addr));
         for sa in self.addr.to_socket_addrs()? {
             match TcpStream::connect_timeout(&sa, Duration::from_millis(800)) {
                 Ok(s) => {
                     s.set_nodelay(true).ok();
-                    s.set_read_timeout(Some(Duration::from_secs(90))).ok();
+                    s.set_read_timeout(Some(REPLY_WAIT)).ok();
                     let read = s.try_clone()?;
                     self.conn = Some((BufReader::new(read), s));
+                    if let Some(token) = self.handshake.clone() {
+                        return self.sign_in(&token).inspect_err(|_| self.conn = None);
+                    }
                     return Ok(());
                 }
                 Err(e) => last = e,
             }
         }
         Err(last)
+    }
+    /// The challenge handshake of the agent server (`craft_automation::security`) on the new
+    /// connection: send a nonce, check the app's proof that it holds the token, then send this
+    /// side's proof.
+    fn sign_in(&mut self, token: &str) -> std::io::Result<()> {
+        use craft_automation::security::{AUTH_METHOD, CHALLENGE_METHOD, ProofRole, generate_nonce, handshake_proof, proof_matches};
+        let addr = self.addr.clone();
+        let refused =
+            |why: &str| std::io::Error::new(std::io::ErrorKind::PermissionDenied, format!("CADCraft at {addr} refused the agent connection: {why}"));
+        let client_nonce = generate_nonce().map_err(|e| std::io::Error::other(e.to_string()))?;
+        let challenge = self.sign_in_frame(CHALLENGE_METHOD, json!({"clientNonce": client_nonce}))?;
+        if challenge.get("ok") != Some(&Value::Bool(true)) {
+            return Err(refused(challenge.get("error").and_then(Value::as_str).unwrap_or("no challenge")));
+        }
+        let field = |key: &str| challenge.pointer(&format!("/result/{key}")).and_then(Value::as_str).unwrap_or_default().to_string();
+        let (server_nonce, server_proof) = (field("serverNonce"), field("serverProof"));
+        if !proof_matches(token, ProofRole::Server, &client_nonce, &server_nonce, &server_proof) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                format!("the program on {addr} did not prove it is the CADCraft that published the agent connection; start CADCraft again"),
+            ));
+        }
+        let proof = handshake_proof(token, ProofRole::Client, &client_nonce, &server_nonce).map_err(|e| std::io::Error::other(e.to_string()))?;
+        let signed = self.sign_in_frame(AUTH_METHOD, json!({"proof": proof}))?;
+        if signed.get("ok") != Some(&Value::Bool(true)) {
+            return Err(refused(signed.get("error").and_then(Value::as_str).unwrap_or("authentication failed")));
+        }
+        self.authed = true;
+        Ok(())
+    }
+    /// One sign-in frame (id 0; requests count from 1) and its reply, within [`SIGN_IN_WAIT`].
+    fn sign_in_frame(&mut self, method: &str, params: Value) -> std::io::Result<Value> {
+        let addr = self.addr.clone();
+        let Some((reader, writer)) = self.conn.as_mut() else { return Err(std::io::Error::other("not connected")) };
+        writer.set_read_timeout(Some(SIGN_IN_WAIT)).ok();
+        writeln!(writer, "{}", json!({"id": 0, "method": method, "params": params}))?;
+        writer.flush()?;
+        let mut reply = String::new();
+        let n = read_reply_line(reader, &mut reply, SIGN_IN_REPLY)?;
+        writer.set_read_timeout(Some(REPLY_WAIT)).ok();
+        if n == 0 {
+            return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, format!("{addr} closed the connection during the sign-in")));
+        }
+        serde_json::from_str(&reply).map_err(|_| {
+            std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{addr} did not answer the sign-in; is that CADCraft's agent connection?"))
+        })
     }
     /// On failure the flag says whether the request may already have reached the server.
     fn roundtrip(&mut self, line: &str) -> Result<String, (std::io::Error, bool)> {
@@ -214,15 +299,35 @@ fn is_read_only(method: &str) -> bool {
 }
 
 impl Remote {
-    /// Put the current token (if any) on `req`, replacing the one it carries.
     /// Connect if needed, put the token for the peer actually connected to on `req`, and send it.
+    /// The server reads the token only at the end of a line and keeps lines short until one has
+    /// passed the check (#1925), so a long request on a new connection goes after a `ping` with the
+    /// token; when the `ping` is refused its reply comes back instead and the request isn't sent.
     fn sign_and_send(&mut self, req: &mut Value) -> Result<String, (std::io::Error, bool)> {
         if self.conn.is_none() {
             self.reach().map_err(|e| (e, false))?;
         }
         self.set_token(req);
-        self.roundtrip(&req.to_string())
+        let line = req.to_string();
+        // The agent server refuses a longer line and closes the connection; nothing was sent.
+        if self.handshake.is_some() && line.len() > craft_automation::security::MAX_REQUEST_BYTES {
+            let why = format!("the request is longer than the {} bytes the agent connection takes", craft_automation::security::MAX_REQUEST_BYTES);
+            return Err((std::io::Error::new(std::io::ErrorKind::InvalidInput, why), false));
+        }
+        if !self.authed && line.len() > crate::control_token::MAX_UNAUTHENTICATED_LINE {
+            let mut ping = json!({"id": req.get("id").cloned().unwrap_or(Value::Null), "method": "ping"});
+            self.set_token(&mut ping);
+            // The request itself hasn't been sent, so a failure here is safe to retry.
+            let reply = self.roundtrip(&ping.to_string()).map_err(|(e, _)| (e, false))?;
+            if !serde_json::from_str::<Value>(&reply).is_ok_and(|v| past_the_token_check(&v)) {
+                // The app closes the connection after such a refusal.
+                self.conn = None;
+                return Ok(reply);
+            }
+        }
+        self.roundtrip(&line)
     }
+    /// Put the current token (if any) on `req`, replacing the one it carries.
     fn set_token(&mut self, req: &mut Value) {
         let token = self.token().map(str::to_string);
         if let Some(obj) = req.as_object_mut() {
@@ -233,7 +338,8 @@ impl Remote {
         }
     }
     /// Send `req` and parse the reply, refreshing the token before a safe retry after a transport
-    /// error. A mutation that may have reached the server is never resent automatically.
+    /// error. A mutation that may have reached the server is never resent automatically, and when
+    /// its reply is lost (on the first attempt or the retry) the error says so.
     fn exchange(&mut self, method: &str, req: &mut Value) -> Result<Value, String> {
         let reply = match self.sign_and_send(req) {
             Ok(r) => r,
@@ -242,26 +348,37 @@ impl Remote {
                 self.conn = None;
                 // A mutation whose reply was lost must never be sent twice.
                 if sent && !is_read_only(method) {
-                    return Err(format!(
-                        "CADCraft at {}: {e}; the reply was lost, so `{method}` may or may not have been applied. Inspect the drawing first",
-                        self.addr
-                    ));
+                    return Err(maybe_applied(&self.addr, method, &e));
                 }
                 // A restarted server may have rotated its token before dropping the old socket.
-                self.sign_and_send(req).map_err(|(e, _)| {
+                self.sign_and_send(req).map_err(|(e, sent)| {
                     self.token = None;
                     self.conn = None;
-                    format!("CADCraft at {}: {e}", self.addr)
+                    if sent && !is_read_only(method) { maybe_applied(&self.addr, method, &e) } else { format!("CADCraft at {}: {e}", self.addr) }
                 })?
             }
         };
-        serde_json::from_str(&reply).map_err(|e| format!("bad reply: {e}"))
+        let v = serde_json::from_str(&reply).map_err(|e| format!("bad reply: {e}"))?;
+        self.authed |= past_the_token_check(&v);
+        Ok(v)
     }
+}
+
+/// The error for a mutation that may have reached the app but whose reply was lost.
+fn maybe_applied(addr: &str, method: &str, e: &std::io::Error) -> String {
+    format!("CADCraft at {addr}: {e}; the reply was lost, so `{method}` may or may not have been applied. Inspect the drawing first")
 }
 
 /// An `unauthorized` reply (the app also closes the connection).
 fn unauthorized(v: &Value) -> bool {
     v.get("error").and_then(Value::as_str).is_some_and(|e| e.starts_with("unauthorized"))
+}
+
+/// A reply to a request that passed the token check, on a connection the app keeps open: a result,
+/// or `busy` or a timeout (both say in `state` whether the request ran). The app's other refusals
+/// (`unauthorized` aside) carry no `state` and close the connection.
+fn past_the_token_check(v: &Value) -> bool {
+    v.get("ok").and_then(Value::as_bool) == Some(true) || (v.get("state").is_some() && !unauthorized(v))
 }
 
 impl Backend for Remote {
@@ -298,8 +415,20 @@ impl Backend for Remote {
     fn has_ui(&self) -> bool {
         true
     }
+    /// What this backend talks to, for messages.
     fn describe(&self) -> String {
-        format!("connected to CADCraft at {}", self.addr)
+        if self.handshake.is_some() {
+            format!("the open CADCraft window at {}", self.addr)
+        } else {
+            format!("connected to CADCraft at {}", self.addr)
+        }
+    }
+    /// The window's agent server holds requests to Options › AI Agents' folders; `--control` to none.
+    fn agent_folders(&mut self) -> Result<Value, String> {
+        if self.handshake.is_some() {
+            return Err("the window holds agents to the folders of Options › AI Agents; `cadcraft-cli mcp` answers `agent_folders` for it".into());
+        }
+        Ok(crate::live::folders_reply(&craft_control::agents::AgentFolders::default(), false))
     }
 }
 
@@ -321,13 +450,19 @@ const HEADLESS_METHODS: &[(&str, &str, &str)] = &[
 ];
 
 /// An in-process headless session (no window).
+#[derive(Default)]
 pub struct Headless {
     pub session: Session,
+    /// The folders its methods may read and write (`--automation-read-root`,
+    /// `--automation-write-root`); `None`: anywhere.
+    roots: Option<Arc<AutomationRoots>>,
 }
 
-impl Default for Headless {
-    fn default() -> Self {
-        Headless { session: Session::new() }
+impl Headless {
+    /// Confine the files every method reads and writes to `roots` ([`file_access`]).
+    pub fn with_automation_roots(mut self, roots: Option<Arc<AutomationRoots>>) -> Self {
+        self.roots = roots;
+        self
     }
 }
 
@@ -346,8 +481,9 @@ fn state(s: &Session) -> Value {
     })
 }
 
-impl Backend for Headless {
-    fn call(&mut self, method: &str, p: Value) -> Result<Value, String> {
+impl Headless {
+    /// The reply to one control method; the caller holds it to the roots.
+    fn answer(&mut self, method: &str, p: &Value) -> Result<Value, String> {
         let s = &mut self.session;
         let str_p = |k: &str| p.get(k).and_then(Value::as_str).map(str::to_string);
         match method {
@@ -357,14 +493,16 @@ impl Backend for Headless {
                 s.execute(&id, &params).map_err(|e| e.to_string())
             }
             "cmdline.input" => {
-                let before = s.log.len();
+                let before = s.log_mark();
                 let r = s.cmdline(&str_p("text").unwrap_or_default());
+                // No frames here: a LISP routine the line started or answered runs on now.
+                s.lisp_run_until_input();
                 // Like the app: a refused line is echoed to the history (and `output`), and also
                 // reported in `error`.
                 if let Err(e) = &r {
                     s.echo(e.to_string());
                 }
-                let out: Vec<String> = s.log.iter().skip(before).cloned().collect();
+                let out: Vec<String> = s.log_since(before).to_vec();
                 let mut st = state(s);
                 if let Some(o) = st.as_object_mut() {
                     o.insert("output".into(), json!(out));
@@ -375,25 +513,28 @@ impl Backend for Headless {
                 Ok(st)
             }
             "cmdline.script" => {
-                let before = s.log.len();
+                let before = s.log_mark();
                 s.script(&str_p("text").unwrap_or_default()).map_err(|e| e.to_string())?;
-                let out: Vec<String> = s.log.iter().skip(before).cloned().collect();
+                let out: Vec<String> = s.log_since(before).to_vec();
                 Ok(json!({"output": out, "state": state(s)}))
             }
             "cmdline.key" => {
-                let before = s.log.len();
+                let before = s.log_mark();
                 let r = if str_p("key").is_some_and(|k| k.eq_ignore_ascii_case("escape") || k.eq_ignore_ascii_case("esc")) {
                     s.cancel();
                     Ok(())
                 } else {
-                    s.input(cadcraft_engine::Input::Enter)
+                    let r = s.input(cadcraft_engine::Input::Enter);
+                    // Enter can repeat a LISP command or answer a routine's prompt.
+                    s.lisp_run_until_input();
+                    r
                 };
                 // Like the app: a refused Enter is echoed to the history (and `output`), and also
                 // reported in `error`; the call itself succeeds.
                 if let Err(e) = &r {
                     s.echo(e.to_string());
                 }
-                let out: Vec<String> = s.log.iter().skip(before).cloned().collect();
+                let out: Vec<String> = s.log_since(before).to_vec();
                 let mut st = state(s);
                 if let Some(o) = st.as_object_mut() {
                     o.insert("output".into(), json!(out));
@@ -407,14 +548,14 @@ impl Backend for Headless {
             "engine.commands" => {
                 Ok(Value::Array(cadcraft_engine::command_specs().iter().map(|c| serde_json::to_value(c.info(s)).unwrap_or_default()).collect()))
             }
-            "drawing.inspect" | "document.inspect" => s.execute("drawing.inspect", &p).map_err(|e| e.to_string()),
+            "drawing.inspect" | "document.inspect" => s.execute("drawing.inspect", p).map_err(|e| e.to_string()),
             "ui.render" => {
                 let w = p.get("width").and_then(Value::as_f64).unwrap_or(1600.0).clamp(16.0, 8192.0) as u32;
                 let h = p.get("height").and_then(Value::as_f64).unwrap_or(1000.0).clamp(16.0, 8192.0) as u32;
                 let st = s.state().map_err(|e| e.to_string())?;
-                let window = render_window(&p);
+                let window = render_window(p);
                 // `background` and `plot_style` (#803), read as the app reads them.
-                let look = cadcraft_engine::render_look::RenderLook::from_params(&st.doc, &p)?;
+                let look = cadcraft_engine::render_look::RenderLook::from_params(&st.doc, p)?;
                 let opts = cadcraft_render::Options {
                     view: window,
                     transparency: s.settings.transparency_display,
@@ -437,6 +578,7 @@ impl Backend for Headless {
                 let mut r =
                     json!({"pngBase64": cadcraft_engine::cmd::file::base64_encode(&png), "width": w, "height": h, "truncated": list.truncated});
                 if let Some(path) = str_p("path") {
+                    file_access::check_write(&path)?;
                     let file = std::path::Path::new(&path);
                     let folder = cadcraft_engine::atomic_write::missing_folder(file);
                     cadcraft_engine::atomic_write::write_atomic_making_folders(file, &png).map_err(|e| format!("{path}: {e}"))?;
@@ -452,7 +594,7 @@ impl Backend for Headless {
             }
             "app.save" => {
                 let id = if p.get("path").is_some() { "saveas" } else { "qsave" };
-                s.execute(id, &p).map_err(|e| e.to_string())
+                s.execute(id, p).map_err(|e| e.to_string())
             }
             "ui.screenshot" => Err("no UI in headless mode; use render".into()),
             "control.methods" => Ok(HEADLESS_METHODS
@@ -463,11 +605,27 @@ impl Backend for Headless {
             other => Err(format!("unknown method `{other}`; `control.methods` lists them (docs/control-protocol.md)")),
         }
     }
+}
+
+impl Backend for Headless {
+    /// Run one control method inside the roots, if any.
+    fn call(&mut self, method: &str, p: Value) -> Result<Value, String> {
+        let roots = self.roots.clone();
+        file_access::confine(roots.as_ref(), || self.answer(method, &p))
+    }
     fn has_ui(&self) -> bool {
         false
     }
+    /// What this backend talks to, for messages.
     fn describe(&self) -> String {
         "headless CADCraft session".into()
+    }
+    /// The automation roots it runs in, if any.
+    fn agent_folders(&mut self) -> Result<Value, String> {
+        let mut folders = craft_control::agents::AgentFolders::default();
+        folders.read = self.roots.as_ref().and_then(|r| r.read_roots().first().cloned());
+        folders.write = self.roots.as_ref().and_then(|r| r.write_roots().first().cloned());
+        Ok(crate::live::roots_reply(&folders, self.roots.as_deref(), self.roots.is_some()))
     }
 }
 
@@ -697,5 +855,206 @@ mod tests {
         assert!(error.contains("may or may not have been applied"));
         assert!(!server.join().unwrap(), "a failed mutation write was retried");
         assert!(remote.token.is_none());
+    }
+
+    /// Serve connections by the app's line rules (#1925): until a request on a connection has
+    /// carried the valid token (`valid(n)` = `Ok(token)` for the n-th request read), a line longer
+    /// than `MAX_UNAUTHENTICATED_LINE` is refused; so is a request without the token. `Err(reply)`
+    /// answers with `reply` instead (none when null). As in the app, a refusal closes the
+    /// connection unless it says in `state` whether the request ran (busy, a timeout); other
+    /// requests are answered with their method. Returns the connection, method and length of every
+    /// line read, once no new connection comes for a while.
+    fn strict_app(
+        listener: TcpListener,
+        mut valid: impl FnMut(usize) -> Result<String, Value> + Send + 'static,
+    ) -> std::thread::JoinHandle<Vec<(usize, String, usize)>> {
+        std::thread::spawn(move || {
+            listener.set_nonblocking(true).unwrap();
+            let mut seen = Vec::new();
+            for conn_no in 0.. {
+                let start = std::time::Instant::now();
+                let conn = loop {
+                    match listener.accept() {
+                        Ok((conn, _)) => break Some(conn),
+                        Err(_) if start.elapsed() < Duration::from_millis(500) => std::thread::sleep(Duration::from_millis(10)),
+                        Err(_) => break None,
+                    }
+                };
+                let Some(conn) = conn else { break };
+                conn.set_nonblocking(false).unwrap();
+                let mut reader = BufReader::new(conn.try_clone().unwrap());
+                let mut out = conn;
+                let mut authed = false;
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    let len = line.trim_end().len();
+                    line.clear();
+                    seen.push((conn_no, req["method"].as_str().unwrap_or_default().to_string(), len));
+                    let reply = if !authed && len > crate::control_token::MAX_UNAUTHENTICATED_LINE {
+                        json!({"ok": false, "error": "request line too long before a request with the control token"})
+                    } else {
+                        match valid(seen.len() - 1) {
+                            Ok(valid) if req["token"].as_str() == Some(valid.as_str()) => {
+                                authed = true;
+                                json!({"id": req["id"], "ok": true, "result": req["method"]})
+                            }
+                            Ok(_) => {
+                                json!({"id": req["id"], "ok": false, "error": "unauthorized: missing or invalid control token", "state": "not-run"})
+                            }
+                            Err(Value::Null) => break,
+                            Err(reply) => {
+                                // Busy and timeouts come after the token check.
+                                authed |= reply.get("state").is_some() && !unauthorized(&reply);
+                                reply
+                            }
+                        }
+                    };
+                    writeln!(out, "{reply}").unwrap();
+                    if reply["ok"] != json!(true) && (reply.get("state").is_none() || unauthorized(&reply)) {
+                        break;
+                    }
+                }
+            }
+            seen
+        })
+    }
+
+    /// Parameters that make a request line longer than the server reads before the token check.
+    fn long_params() -> Value {
+        json!({"command": "text", "params": {"text": "x".repeat(crate::control_token::MAX_UNAUTHENTICATED_LINE)}})
+    }
+
+    /// A long request on a new connection goes after a short `ping` with the token, so the server
+    /// takes it; later long requests on that connection go straight away, and one on the next
+    /// connection again goes after a `ping`.
+    #[test]
+    fn a_long_request_on_a_new_connection_goes_after_an_authenticating_ping() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let token = crate::control_token::issue(addr.port()).unwrap();
+        let server = strict_app(listener, move |_| Ok(token.clone()));
+        let mut remote = Remote::lazy(&addr.to_string(), false);
+        let mut got = vec![remote.call("engine.execute", long_params()), remote.call("engine.execute", long_params())];
+        // The connection drops (the app restarted, say); the client connects again.
+        remote.conn = None;
+        got.push(remote.call("engine.execute", long_params()));
+        drop(remote);
+        let seen = server.join().unwrap();
+        crate::control_token::revoke(addr.port());
+        assert_eq!(got, vec![Ok(json!("engine.execute")); 3]);
+        let methods: Vec<(usize, &str)> = seen.iter().map(|(c, m, _)| (*c, m.as_str())).collect();
+        assert_eq!(methods, [(0, "ping"), (0, "engine.execute"), (0, "engine.execute"), (1, "ping"), (1, "engine.execute")]);
+        assert!(seen[0].2 <= crate::control_token::MAX_UNAUTHENTICATED_LINE, "{seen:?}");
+    }
+
+    /// When the `ping` before a long request is refused (a stale token, #2087), the long request
+    /// isn't sent on that connection; it is sent once, on a new connection, with the new token.
+    #[test]
+    fn a_refused_ping_keeps_the_long_request_back_until_the_new_token_is_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        crate::control_token::issue(addr.port()).unwrap();
+        let mut fresh = String::new();
+        let server = strict_app(listener, move |n| {
+            if n == 0 {
+                // The app starts and writes its own session's token.
+                fresh = crate::control_token::issue(addr.port()).unwrap();
+            }
+            Ok(fresh.clone())
+        });
+        let mut remote = Remote::lazy(&addr.to_string(), false);
+        let got = remote.call("engine.execute", long_params());
+        drop(remote);
+        let seen = server.join().unwrap();
+        crate::control_token::revoke(addr.port());
+        assert_eq!(got, Ok(json!("engine.execute")));
+        let methods: Vec<(usize, &str)> = seen.iter().map(|(c, m, _)| (*c, m.as_str())).collect();
+        assert_eq!(methods, [(0, "ping"), (1, "ping"), (1, "engine.execute")]);
+    }
+
+    /// A lost reply to the `ping` before a long mutation doesn't make the mutation "maybe applied":
+    /// it hasn't been sent, so it is sent once on a new connection.
+    #[test]
+    fn a_lost_ping_reply_leaves_the_long_request_safe_to_send() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let token = crate::control_token::issue(addr.port()).unwrap();
+        // The first connection closes after reading the `ping`, without a reply.
+        let server = strict_app(listener, move |n| if n == 0 { Err(Value::Null) } else { Ok(token.clone()) });
+        let mut remote = Remote::lazy(&addr.to_string(), false);
+        let got = remote.call("engine.execute", long_params());
+        drop(remote);
+        let seen = server.join().unwrap();
+        crate::control_token::revoke(addr.port());
+        assert_eq!(got, Ok(json!("engine.execute")));
+        let methods: Vec<(usize, &str)> = seen.iter().map(|(c, m, _)| (*c, m.as_str())).collect();
+        assert_eq!(methods, [(0, "ping"), (1, "ping"), (1, "engine.execute")]);
+    }
+
+    /// A refusal that closes the connection (here every connection slot is taken) never leaves a
+    /// mutation "maybe applied": a long one refused at its `ping` isn't sent, the next request goes
+    /// on a new connection, and a long request after a refused short one authenticates first.
+    #[test]
+    fn a_refusal_that_closes_the_connection_leaves_no_mutation_in_doubt() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let token = crate::control_token::issue(addr.port()).unwrap();
+        let full = json!({"ok": false, "error": "too many control connections"});
+        let server = strict_app(listener, move |n| if n < 2 { Err(full.clone()) } else { Ok(token.clone()) });
+        let mut remote = Remote::lazy(&addr.to_string(), false);
+        let short = json!({"command": "circle", "params": {}});
+        let got = [remote.call("engine.execute", long_params()), remote.call("engine.execute", short), remote.call("engine.execute", long_params())];
+        drop(remote);
+        let seen = server.join().unwrap();
+        crate::control_token::revoke(addr.port());
+        let full = Err("too many control connections".to_string());
+        assert_eq!(got, [full.clone(), full, Ok(json!("engine.execute"))]);
+        let methods: Vec<(usize, &str)> = seen.iter().map(|(c, m, _)| (*c, m.as_str())).collect();
+        assert_eq!(methods, [(0, "ping"), (1, "engine.execute"), (2, "ping"), (2, "engine.execute")]);
+    }
+
+    /// When the retry after a lost `ping` reply sends the long request and its reply is lost too,
+    /// a mutation is reported as maybe applied (and not sent again); a read-only request isn't.
+    #[test]
+    fn a_lost_reply_on_the_retry_still_says_a_mutation_may_have_been_applied() {
+        for (method, warned) in [("engine.execute", true), ("drawing.inspect", false)] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = listener.local_addr().unwrap();
+            let token = crate::control_token::issue(addr.port()).unwrap();
+            // The first `ping` and then the request on the retry's connection go unanswered.
+            let server = strict_app(listener, move |n| if n == 1 { Ok(token.clone()) } else { Err(Value::Null) });
+            let mut remote = Remote::lazy(&addr.to_string(), false);
+            let got = remote.call(method, long_params());
+            drop(remote);
+            let seen = server.join().unwrap();
+            crate::control_token::revoke(addr.port());
+            let err = got.unwrap_err();
+            assert_eq!(err.contains("may or may not have been applied"), warned, "{method}: {err}");
+            let methods: Vec<(usize, &str)> = seen.iter().map(|(c, m, _)| (*c, m.as_str())).collect();
+            assert_eq!(methods, [(0, "ping"), (1, "ping"), (1, method)], "sent once");
+        }
+    }
+
+    /// A `ping` that passed the token check but timed out in the app (it may have run) still lets
+    /// the long request through on that connection, instead of reporting it as maybe applied.
+    #[test]
+    fn a_ping_that_timed_out_after_the_token_check_lets_the_long_request_through() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let token = crate::control_token::issue(addr.port()).unwrap();
+        let server =
+            strict_app(
+                listener,
+                move |n| if n == 0 { Err(json!({"ok": false, "error": "timeout", "state": "may-have-run"})) } else { Ok(token.clone()) },
+            );
+        let mut remote = Remote::lazy(&addr.to_string(), false);
+        let got = remote.call("engine.execute", long_params());
+        drop(remote);
+        let seen = server.join().unwrap();
+        crate::control_token::revoke(addr.port());
+        assert_eq!(got, Ok(json!("engine.execute")));
+        let methods: Vec<(usize, &str)> = seen.iter().map(|(c, m, _)| (*c, m.as_str())).collect();
+        assert_eq!(methods, [(0, "ping"), (0, "engine.execute")]);
     }
 }
