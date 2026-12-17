@@ -348,8 +348,19 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
     }
     if nd != *dm {
         nd.block = None;
+        remeasure(&mut nd, after);
     }
     nd
+}
+
+/// Keep the cached DXF measurement and automatic label in sync with edited definition points.
+pub(crate) fn remeasure(dm: &mut Dimension, d: &Drawing) {
+    let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
+    let g = cadcraft_render::dimension_geometry(dm, &style, d.header.f64("DIMSCALE", 1.0));
+    dm.measurement = g.measurement;
+    if !dm.user_text_pos {
+        dm.text_mid = g.text_pos.to3(dm.text_mid.z);
+    }
 }
 
 /// After a change: update every associative dimension whose objects changed.
