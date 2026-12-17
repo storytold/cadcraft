@@ -552,7 +552,7 @@ pub fn text_width(font: &TextFont, s: &str, height: f64, width_factor: f64) -> f
 /// The box of what shaped text draws (strokes and outlines), `None` when it draws nothing.
 pub(crate) fn ink_extent(sh: &Shaped) -> Option<Bounds2> {
     let mut out: Option<Bounds2> = None;
-    for p in sh.outlines().iter().flatten() {
+    for p in sh.strokes.iter().flatten().chain(sh.glyphs.iter().flatten().flatten()) {
         if p.is_finite() {
             out = Some(out.map_or(Bounds2::new(*p, *p), |mut b| {
                 b.add(*p);

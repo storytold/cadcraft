@@ -529,8 +529,12 @@ fn layout_both(name: &str, contents: &str, width: f64, attach: u8) -> crate::MTe
     let plain = crate::layout_mtext_with(contents, &p);
     let para = crate::layout_mtext_with(&format!("{contents}\\p;"), &p);
     assert_eq!(plain.lines, para.lines, "{contents}");
-    for (a, b) in plain.strokes.iter().flatten().zip(para.strokes.iter().flatten()) {
-        assert!(a.dist(*b) < 1e-9, "{contents}: {a:?} vs {b:?}");
+    assert_eq!(plain.strokes.len(), para.strokes.len(), "{contents}: stroke count");
+    for (a, b) in plain.strokes.iter().zip(&para.strokes) {
+        assert_eq!(a.len(), b.len(), "{contents}: points in a stroke");
+        for (p, q) in a.iter().zip(b) {
+            assert!(p.dist(*q) < 1e-9, "{contents}: {p:?} vs {q:?}");
+        }
     }
     plain
 }
@@ -586,6 +590,10 @@ fn mtext_lines_are_justified_by_their_drawing() {
     // A space in either word's format does not.
     let (x0, ..) = drawn(&layout_both("cadcraft-layout-lone.shx", "{\\C1;n} n", 0.0, 1));
     assert!(x0.abs() < 1e-9, "{x0}");
+    // Nor does a space between two selections of the line's own font: each `\F` builds its own
+    // font value, but they draw alike.
+    let (x0, ..) = drawn(&layout_both("cadcraft-layout-lone.shx", "{\\Fcadcraft-layout-lone.shx;n} {\\Fcadcraft-layout-lone.shx;n}", 0.0, 1));
+    assert!(x0.abs() < 1e-9, "{x0}");
 }
 
 #[test]
@@ -595,6 +603,11 @@ fn mtext_lines_are_placed_by_their_drawing_vertically() {
     assert!(y1.abs() < 1e-9, "{y1}");
     // A last line with a descender sits on the bottom by its drawing.
     let (_, _, y0, _) = drawn(&layout_both("cadcraft-layout-bottom.shx", "n\\Pg", 0.0, 7));
+    assert!(y0.abs() < 1e-9, "{y0}");
+    // So does a line with right-to-left text: its pieces move, its drawing's height stays.
+    let (_, _, _, y1) = drawn(&layout_both("cadcraft-layout-rtl.shx", "T\u{5d0}", 0.0, 1));
+    assert!(y1.abs() < 1e-9, "{y1}");
+    let (_, _, y0, _) = drawn(&layout_both("cadcraft-layout-rtl.shx", "\u{5d0}g", 0.0, 7));
     assert!(y0.abs() < 1e-9, "{y0}");
     // The step to a line rising above the height grows by the excess: "n\PT" puts T's top at
     // -10 - (10 + 10) / 3 - 13 + 13.

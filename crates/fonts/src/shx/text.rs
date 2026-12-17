@@ -37,6 +37,23 @@ impl ShxText {
         let vertical = vertical && main.as_ref().is_some_and(|m| m.is_dual());
         ShxText { main, big, vertical, big_encoding }
     }
+
+    /// Whether `self` and `other` draw alike: the same loaded fonts (the font table hands out one
+    /// copy per file), the same direction and the same big font code page. Two `\F` selections of
+    /// one font build two `ShxText`s that are the same in this sense.
+    pub fn same_fonts(&self, other: &ShxText) -> bool {
+        fn same(a: Option<&Arc<ShxFont>>, b: Option<&Arc<ShxFont>>) -> bool {
+            match (a, b) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            }
+        }
+        same(self.main.as_ref(), other.main.as_ref())
+            && same(self.big.as_ref(), other.big.as_ref())
+            && self.vertical == other.vertical
+            && std::ptr::eq(self.big_encoding, other.big_encoding)
+    }
     /// The code page of the big font's double-byte codes.
     pub fn big_font_encoding(&self) -> &'static str {
         self.big_encoding.name()

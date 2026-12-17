@@ -452,6 +452,8 @@ struct LineBuilder<'a> {
     /// Format of the last segment placed on the current line.
     prev_word_fmt: Option<usize>,
     last_format: usize,
+    /// What measuring the words may still build ([`super::Measure`]).
+    measure: super::Measure,
 }
 
 impl<'a> LineBuilder<'a> {
@@ -470,6 +472,7 @@ impl<'a> LineBuilder<'a> {
             para_start: true,
             prev_word_fmt: None,
             last_format: 0,
+            measure: super::Measure::new(),
         }
     }
 
@@ -583,7 +586,7 @@ impl<'a> LineBuilder<'a> {
     /// new line when it doesn't fit (`index` as in [`Self::push_text`]).
     fn place(&mut self, index: usize, segments: &[(Seg, usize)]) {
         let word_width = self.word_width(segments);
-        let word_ext = word_extent(segments, |f| self.format(f));
+        let word_ext = word_extent(segments, |f| self.format(f), &self.measure);
         let space_width = if index == 0 { super::spaces_width(&self.pending, |f| self.format(f)) } else { 0.0 };
         let (available, left) = {
             let props = self.paragraphs.props(self.paragraph);

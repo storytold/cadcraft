@@ -116,6 +116,19 @@ pub struct MTextLayout {
 /// layout holds: the allowance one shaped line has (`MAX_SHAPED_POINTS`), so a short repeated detailed glyph over many segments cannot multiply it.
 pub(crate) struct Allowance(usize);
 
+/// The points one layout may build to measure its words ([`seg_extent`]): the allowance one
+/// shaped line has. Measuring a word in an outline or stroke font shapes it; once a layout has
+/// measured this many points, its remaining words are measured by their advances and the text
+/// height, as before AutoCAD's drawn-extent rule, so a long text in a detailed font costs no more
+/// than its geometry may.
+pub(crate) struct Measure(std::cell::Cell<usize>);
+
+impl Measure {
+    pub(crate) fn new() -> Self {
+        Measure(std::cell::Cell::new(crate::ttf::MAX_SHAPED_POINTS))
+    }
+}
+
 impl Allowance {
     pub(crate) fn new() -> Self {
         Allowance(crate::ttf::MAX_SHAPED_POINTS)
@@ -448,9 +461,17 @@ fn seg_width(seg: &Seg, f: &Fmt) -> f64 {
 
 /// The box AutoCAD measures a segment by, from its left end on the baseline ([`text_extent`],
 /// slanted by an oblique angle); a stacked fraction by its width and the text height.
-fn seg_extent(seg: &Seg, f: &Fmt) -> Option<Bounds2> {
+fn seg_extent(seg: &Seg, f: &Fmt, measure: &Measure) -> Option<Bounds2> {
     match seg {
-        Seg::Text(t) => text_extent(&f.font, t, f.height, f.wf, f.oblique),
+        // An SHX font's extents come from its cached glyphs; nothing is shaped.
+        Seg::Text(t) if f.font.is_shx() => text_extent(&f.font, t, f.height, f.wf, f.oblique),
+        Seg::Text(_) if measure.0.get() == 0 => Some(Bounds2::new(Vec2::ZERO, Vec2::new(seg_width(seg, f), f.height))),
+        Seg::Text(t) => {
+            let sh = crate::shape_line(&f.font, t, f.height, f.wf, f.oblique);
+            let points = sh.strokes.iter().map(Vec::len).sum::<usize>() + sh.glyphs.iter().flatten().map(Vec::len).sum::<usize>();
+            measure.0.set(measure.0.get().saturating_sub(points));
+            crate::ink_extent(&sh)
+        }
         Seg::Stack(..) => {
             let k = f.oblique.tan();
             let k = if k.is_finite() { k } else { 0.0 };
@@ -475,12 +496,12 @@ fn shifted(b: Bounds2, dx: f64) -> Bounds2 {
 }
 
 /// The box of a word's segments laid end to end from 0, each in its format.
-fn word_extent<'f>(segments: &[(Seg, usize)], fmt: impl Fn(usize) -> &'f Fmt) -> Option<Bounds2> {
+fn word_extent<'f>(segments: &[(Seg, usize)], fmt: impl Fn(usize) -> &'f Fmt, measure: &Measure) -> Option<Bounds2> {
     let mut x = 0.0;
     let mut out = None;
     for (segment, format) in segments {
         let f = fmt(*format);
-        out = union(out, seg_extent(segment, f).map(|b| shifted(b, x)));
+        out = union(out, seg_extent(segment, f, measure).map(|b| shifted(b, x)));
         x += seg_width(segment, f);
     }
     out
@@ -491,7 +512,7 @@ fn same_format(a: &Fmt, b: &Fmt) -> bool {
     let same_font = match (&a.font, &b.font) {
         (TextFont::Stroke, TextFont::Stroke) => true,
         (TextFont::Outline(x), TextFont::Outline(y)) => x == y,
-        (TextFont::Shx(x), TextFont::Shx(y)) => std::sync::Arc::ptr_eq(x, y),
+        (TextFont::Shx(x), TextFont::Shx(y)) => std::sync::Arc::ptr_eq(x, y) || x.same_fonts(y),
         _ => false,
     };
     same_font
@@ -654,13 +675,12 @@ impl Line {
     /// Put the items in display order for right-to-left text: the Unicode Bidirectional
     /// Algorithm over the line's text (paragraph direction `base`), pieces reordered by the level
     /// of their first character, x offsets recomputed. Lines without right-to-left text are
-    /// left as they are.
-    fn reorder_bidi(&mut self, base: Option<bool>) {
+    /// left as they are. The line's drawing ([`Line::ext`]) is measured again in display order:
+    /// its height stays, its left and right ends follow the pieces.
+    fn reorder_bidi<'f>(&mut self, base: Option<bool>, fmt: impl Fn(usize) -> &'f Fmt, measure: &Measure) {
         if !crate::bidi::has_rtl(&self.text) {
             return;
         }
-        // The extent was measured in logical order.
-        self.ext = None;
         let levels = crate::bidi::char_levels(&self.text, base);
         let item_levels: Vec<u8> = self.items.iter().map(|it| levels.get(it.at).copied().unwrap_or(0)).collect();
         let order = crate::bidi::reorder(&item_levels);
@@ -673,6 +693,12 @@ impl Line {
                 self.items.push(it);
             }
         }
+        if self.ext.is_some() {
+            self.ext = self.items.iter().fold(None, |ext, it| {
+                let drawn = it.seg.as_ref().and_then(|seg| seg_extent(seg, fmt(it.fmt), measure));
+                union(ext, drawn.map(|b| shifted(b, it.x)))
+            });
+        }
     }
 }
 
@@ -683,7 +709,7 @@ pub fn layout_mtext(contents: &str, insert: Vec2, height: f64, width: f64, attac
 
 /// The lines of MTEXT without paragraph codes: words wrap at spaces to `width` (0: no wrapping),
 /// and a word too wide for a line of its own wraps between its Thai words.
-fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64) -> Vec<Line> {
+fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, measure: &Measure) -> Vec<Line> {
     let fmt = |index: usize| fmts.get(index).unwrap_or(base);
     let mut lines = Vec::new();
     let mut line = Line::default();
@@ -731,7 +757,7 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64) -> Vec<Line
                 };
                 for segments in pieces {
                     let word_width = word_width(segments);
-                    let word_ext = word_extent(segments, fmt);
+                    let word_ext = word_extent(segments, fmt, measure);
                     let space_width = spaces_width(&pending, fmt);
                     // Leading spaces count as the line's first word: AutoCAD wraps a word that
                     // doesn't fit after them and leaves the spaces on a line of their own.
@@ -799,7 +825,8 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
     }
     let (atoms, fmts) = parse(contents, base.clone());
     let fmt = |i: usize| fmts.get(i).unwrap_or(&base);
-    let mut lines = plain_lines(&atoms, &fmts, &base, width);
+    let measure = Measure::new();
+    let mut lines = plain_lines(&atoms, &fmts, &base, width, &measure);
     // Right-to-left text: each line in display order, its paragraph's direction from the
     // paragraph's first strong character.
     let mut bases: Vec<Option<bool>> = Vec::new();
@@ -814,7 +841,7 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
         }
     }
     for l in &mut lines {
-        l.reorder_bidi(bases.get(l.para).copied().flatten());
+        l.reorder_bidi(bases.get(l.para).copied().flatten(), fmt, &measure);
     }
     let ls = sane_line_spacing(p.line_spacing);
     // Baselines below the top of the first line.
@@ -906,6 +933,21 @@ mod tests {
         let l = layout_mtext("alpha beta gamma", Vec2::ZERO, 1.0, 0.0, 1, 0.0, 1.0);
         assert_eq!(l.lines.len(), 1, "no wrap width: one line");
         assert_eq!(l.lines[0], "alpha beta gamma");
+    }
+
+    /// Measuring words shapes them against one budget per layout; past it a word counts by its
+    /// advances and the text height.
+    #[test]
+    fn a_layout_measures_words_against_one_budget() {
+        let f = Fmt { font: TextFont::Stroke, height: 10.0, color: None, under: false, over: false, wf: 1.0, oblique: 0.0, valign: 1 };
+        let word = Seg::Text("Ag".to_string());
+        let measure = Measure::new();
+        let drawn = seg_extent(&word, &f, &measure).expect("the word draws");
+        assert!(drawn.min.y < 0.0, "measured by its drawing: the g descends");
+        assert!(measure.0.get() < crate::ttf::MAX_SHAPED_POINTS, "and charged");
+        measure.0.set(0);
+        let advance = seg_extent(&word, &f, &measure).expect("a box");
+        assert_eq!((advance.min, advance.max), (Vec2::ZERO, Vec2::new(seg_width(&word, &f), 10.0)));
     }
 
     /// The points of all the segments of one layout are charged against one allowance.
