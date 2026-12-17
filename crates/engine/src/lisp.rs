@@ -623,7 +623,7 @@ impl Session {
                 self.echo(text);
             }
         }
-        let mut hatch_messages = Vec::new();
+        let mut messages = Vec::new();
         if let Some((doc, sel)) = steps.base.or(run.before)
             && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid)
             && !Arc::ptr_eq(&doc, &st.doc)
@@ -631,8 +631,9 @@ impl Session {
             // Direct erasures do not run the command's association pass. Keep their hatch edits
             // together with the routine's other changes in the same Undo step.
             if !env.deleted.is_empty() {
-                hatch_messages = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, &doc, |handle| env.deleted.contains_key(&handle));
+                messages = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, &doc, |handle| env.deleted.contains_key(&handle));
             }
+            messages.extend(crate::cmd::blocks::roomtag::refresh(&mut st.doc).notes());
             // Restoring drawing settings can change the Arc without leaving an edit to undo.
             if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
                 // Keep the saved Arc if the routine saved this drawing after restoring its settings.
@@ -645,7 +646,7 @@ impl Session {
             }
         }
         self.lisp_env_put(run.uid, env);
-        for message in hatch_messages {
+        for message in messages {
             self.echo(message);
         }
         self.lisp_last = Some(result);

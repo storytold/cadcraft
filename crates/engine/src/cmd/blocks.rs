@@ -25,6 +25,7 @@ mod description;
 mod dyngrip;
 mod extract;
 pub(crate) mod refedit;
+pub(crate) mod roomtag;
 mod wblock;
 mod xclip;
 
@@ -45,6 +46,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["i", "-insert", "ddinsert"])
             .params("{name (\"*NAME\": exploded), file?: DXF/DWG path (defines or redefines block `name`, default the file name, from its model space; base point $INSBASE), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y] (block coordinates), attribs?: {TAG: value}, explode?: bool}")
             .interactive(|s| Ok(Box::new(InsertM { person: s.command_origin() == Origin::Person, ..InsertM::default() }))),
+        roomtag::spec(),
         CommandSpec::new("blockspalette", "Blocks Palette", run_blockspalette)
             .params("{references?: bool (default true; counting reads every object)} → {blocks: [{name, description, references?}], truncated} (the app opens the Blocks palette instead)")
             .enabled(has_doc)
@@ -314,7 +316,20 @@ fn insert_scaled(
     grid: Grid,
 ) -> Result<Handle> {
     let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
-    let mut ins = insert_entity(&blk, at, scale, rotation, base);
+    s.add_entity(EntityKind::Insert(new_reference(&blk, at, scale, rotation, base, values, grid)))
+}
+
+/// The reference [`insert_scaled`] adds.
+fn new_reference(
+    blk: &Block,
+    at: Vec2,
+    scale: Vec3,
+    rotation: f64,
+    base: Option<Vec2>,
+    values: &serde_json::Map<String, Value>,
+    grid: Grid,
+) -> Insert {
+    let mut ins = insert_entity(blk, at, scale, rotation, base);
     grid.apply(&mut ins);
     let m = ins.transform(blk.base.xy());
     for e in blk.entities.iter() {
@@ -341,7 +356,7 @@ fn insert_scaled(
             });
         }
     }
-    s.add_entity(EntityKind::Insert(ins))
+    ins
 }
 
 fn run_block(s: &mut Session, p: &Value) -> Result<Value> {
@@ -433,7 +448,20 @@ fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Valu
     let p = &insert_file::json_params(s, p)?;
     let name = str_param(p, "name").ok_or_else(|| bad(cmd, "`name` is required"))?.to_string();
     let at = point_req(cmd, p, "at")?;
-    // `scale`: one factor, or [x, y] for different X and Y scale factors.
+    let scale = scale_param(cmd, p)?;
+    let rot = f64_or(p, "rotation", 0.0).to_radians();
+    let vals = p.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
+    let h = insert_scaled(s, &name, at, scale, rot, point_param(p, "basePoint"), &vals, grid)?;
+    if cmd == "insert" && bool_or(p, "explode", false) {
+        // The EXPLODE command body, not `execute`: INSERT records the one undo step.
+        let explode = find_command("explode").ok_or_else(|| EngineError::UnknownCommand("explode".into()))?;
+        return (explode.run)(s, &json!({ "handles": [h.hex()] }));
+    }
+    Ok(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })))
+}
+
+/// `scale`: one factor, or [x, y] for different X and Y scale factors.
+fn scale_param(cmd: &str, p: &Value) -> Result<Vec3> {
     let scale = match p.get("scale") {
         Some(v) if v.is_array() => point_value(v).ok_or_else(|| bad(cmd, "`scale` must be a number or [x, y]"))?,
         _ => {
@@ -444,15 +472,7 @@ fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Valu
     if scale.x == 0.0 || scale.y == 0.0 {
         return Err(bad(cmd, "scale cannot be 0"));
     }
-    let rot = f64_or(p, "rotation", 0.0).to_radians();
-    let vals = p.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
-    let h = insert_scaled(s, &name, at, Vec3::new(scale.x, scale.y, scale.x), rot, point_param(p, "basePoint"), &vals, grid)?;
-    if cmd == "insert" && bool_or(p, "explode", false) {
-        // The EXPLODE command body, not `execute`: INSERT records the one undo step.
-        let explode = find_command("explode").ok_or_else(|| EngineError::UnknownCommand("explode".into()))?;
-        return (explode.run)(s, &json!({ "handles": [h.hex()] }));
-    }
-    Ok(attedit::with_unknown_tags(s, h, &vals, json!({ "handle": h.hex() })))
+    Ok(Vec3::new(scale.x, scale.y, scale.x))
 }
 
 /// The current text style (TEXTSTYLE).

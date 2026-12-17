@@ -101,6 +101,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     } else {
         super::groups::replicate_groups_for_copies(d, &copies);
     }
+    super::blocks::roomtag::relink(d, &copies);
     s.set_selection(out.clone());
     Ok(out)
 }
@@ -155,11 +156,15 @@ pub fn system_text(s: &Session) -> Option<String> {
     // letter ("ÁRVORE") made the bytes invalid UTF-8, so nothing reached the system clipboard
     // and another window had nothing to paste. 2018 writes UTF-8.
     d.header.set("ACADVER", HVal::Str("AC1032".into()));
+    let mut copies = Vec::new();
     for e in &s.clipboard {
+        let old = e.handle;
         let e = adopt(&mut d, e, &renames);
         d.ensure_layer(&e.common.layer);
+        copies.push((old, e.handle));
         d.model.push(e);
     }
+    super::blocks::roomtag::relink(&mut d, &copies);
     let bytes = (hooks.write)(&d, "clipboard.dxf").ok()?;
     String::from_utf8(bytes).ok()
 }
@@ -335,6 +340,7 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> BTreeMap<String, String> {
 fn adopt(d: &mut Drawing, e: &Entity, renames: &BTreeMap<String, String>) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
+    super::blocks::roomtag::cut(&mut e);
     match &mut e.kind {
         EntityKind::Insert(i) => {
             if let Some(n) = renames.get(&i.block) {

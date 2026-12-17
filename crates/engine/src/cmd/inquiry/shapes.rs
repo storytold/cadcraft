@@ -248,7 +248,7 @@ const MAX_CROSSING_SEGMENTS: usize = 4_000;
 
 /// The first crossing between two non-adjacent edges, in edge order, and whether the shape was
 /// too large to check (the cap applies even if a crossing lies among the first edges).
-fn first_crossing(g: &Polyline) -> (Option<Vec2>, bool) {
+pub(crate) fn first_crossing(g: &Polyline) -> (Option<Vec2>, bool) {
     let segs = g.segments();
     let n = segs.len();
     // The pairwise test is quadratic: past this many edges the answer is null, not a hang.

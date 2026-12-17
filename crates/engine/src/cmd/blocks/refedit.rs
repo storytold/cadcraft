@@ -724,6 +724,8 @@ fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource) -> Result<Written> {
     // What is written over is what was just read, and that is the file the edit began with.
     unchanged(file, x, read_as)?;
     let dropped = put_edit(nd, r, x, &mut src)?;
+    let mut src = Arc::new(src);
+    super::roomtag::refresh(&mut src);
     // The xref is loaded again from the file: one it could no longer load is not written.
     let objects = load::object_count(&src);
     if objects > load::MAX_XREF_OBJECTS {
@@ -795,6 +797,9 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
         let mut e = (**e).clone();
         let source = map.get(&e.handle).copied();
         e.handle = source.unwrap_or_else(|| src.new_handle());
+        if source.is_none() {
+            super::roomtag::cut(&mut e);
+        }
         rename_into_source(&mut e, &prefix, &mut wanted);
         let host_assoc = match &mut e.kind {
             EntityKind::Dimension(dm) if !dm.assoc.is_empty() => {

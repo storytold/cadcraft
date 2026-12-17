@@ -243,6 +243,7 @@ fn snapshot(cur: &Drawing, c: &Comparison, folders: &Folders) -> Snapshot {
 /// group them as `name` (or `name_2`… when that group name is taken). Returns the group's name.
 fn add_group(d: &mut Drawing, name: &str, objs: &[(&Entity, Color)], renames: &Renames, folder: Option<&Path>, tinted: &mut Tinted) -> String {
     let mut members = Vec::new();
+    let mut copies = Vec::new();
     // The layers this drawing has, looked up once per object rather than scanned.
     let mut layers: HashSet<String> = d.layers.iter().map(|l| l.name.to_ascii_uppercase()).collect();
     for (e, color) in objs {
@@ -252,12 +253,15 @@ fn add_group(d: &mut Drawing, name: &str, objs: &[(&Entity, Color)], renames: &R
         let h = d.new_handle();
         let mut copy = Entity { handle: h, ..(*e).clone() };
         detach(&mut copy.kind);
+        crate::cmd::blocks::roomtag::cut(&mut copy);
+        copies.push((e.handle, h));
         rebase(&mut copy.kind, folder);
         rename_refs(&mut copy.kind, renames);
         paint(d, &mut copy, *color, tinted, 0);
         d.model.push(copy);
         members.push(h);
     }
+    crate::cmd::blocks::roomtag::relink(d, &copies);
     let name = free_name(name, d.groups.len(), |n| d.groups.iter().any(|g| g.name.eq_ignore_ascii_case(n)));
     if !members.is_empty() {
         d.groups.push(Group { name: name.clone(), description: String::new(), selectable: true, members });

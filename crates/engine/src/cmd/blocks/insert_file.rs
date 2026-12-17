@@ -138,11 +138,16 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     let mut b = Block::new(&name);
     b.base = src.header.point("INSBASE").filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).unwrap_or_default();
     let mut ents = Vec::new();
+    let mut copies = Vec::new();
     for e in src.model.iter() {
+        let old = e.handle;
         let e = adopt(&mut d, src, e, &renames);
         d.ensure_layer(&e.common.layer);
+        copies.push((old, e.handle));
         ents.push(e);
     }
+    // For an exploded insertion: in the block itself the links end.
+    super::roomtag::relink_objects(&mut ents, &copies);
     if references_block(&d, &ents, &name) {
         return Err(bad("insert", format!("Block \"{name}\" references itself.")));
     }
@@ -343,6 +348,7 @@ fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entit
     let mut e = e.clone();
     let old = e.handle;
     e.handle = d.new_handle();
+    super::roomtag::cut(&mut e);
     // An attribute definition keeps its field: its extension dictionary and the objects in it.
     if matches!(e.kind, EntityKind::AttDef(_))
         && let Some(root) = src.foreign.entities.get(&old).and_then(|x| x.xdict)
@@ -387,13 +393,18 @@ pub(super) fn explode_insert(s: &mut Session, h: Handle) -> Result<Vec<Handle>> 
     let d = s.doc_mut()?;
     d.remove_entity(h);
     let mut out = Vec::new();
+    let mut copies = Vec::new();
     for mut p in parts {
+        let old = p.handle;
         p.handle = d.new_handle();
+        super::roomtag::cut(&mut p);
+        copies.push((old, p.handle));
         out.push(p.handle);
         if let Some(st) = d.space_mut(&space) {
             st.push(p);
         }
     }
+    super::roomtag::relink(d, &copies);
     Ok(out)
 }
 

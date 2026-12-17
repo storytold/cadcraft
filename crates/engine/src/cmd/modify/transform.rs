@@ -132,6 +132,7 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
             let Some(e) = d.entity(*h).map(|e| (**e).clone()) else { continue };
             let nh = d.new_handle();
             let mut ne = Entity { handle: nh, ..e };
+            crate::cmd::blocks::roomtag::cut(&mut ne);
             edit(&mut ne);
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
@@ -149,6 +150,7 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
     }
     if copy && !copies.is_empty() {
         crate::cmd::groups::replicate_groups_for_copies(d, &copies);
+        crate::cmd::blocks::roomtag::relink(d, &copies);
     }
     Ok(out)
 }

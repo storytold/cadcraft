@@ -234,7 +234,7 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Convert millimetres to the current drawing's `$INSUNITS`.
-fn units_per_mm(d: &Drawing) -> f64 {
+pub(crate) fn units_per_mm(d: &Drawing) -> f64 {
     match d.header.i64("INSUNITS", 4) {
         1 => 1.0 / 25.4,
         2 => 1.0 / 304.8,
@@ -334,8 +334,11 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         d.blocks.insert(to.clone(), Arc::new(nb));
     }
     let mut handles = Vec::new();
+    let mut copies = Vec::new();
     for e in src.model.iter() {
+        let old = e.handle;
         let mut e = adopt(d, e, &renames);
+        copies.push((old, e.handle));
         if moved {
             e.kind.transform(&m);
         }
@@ -345,6 +348,7 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
             st.push(e);
         }
     }
+    super::blocks::roomtag::relink(d, &copies);
     s.set_selection(handles.clone());
     // The objects as ZOOM Extents counts them: none on a frozen layer.
     let d = s.doc()?;
@@ -397,6 +401,7 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) -> (usize, usize) {
 fn adopt(d: &mut Drawing, e: &Entity, renames: &BTreeMap<String, String>) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
+    super::blocks::roomtag::cut(&mut e);
     match &mut e.kind {
         EntityKind::Insert(i) => {
             if let Some(n) = renames.get(&i.block) {
