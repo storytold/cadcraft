@@ -202,6 +202,15 @@ impl TextM {
             HAlign::Aligned | HAlign::Fit => ((HAlign::Left, VAlign::Baseline), t.insert.xy()),
             _ => ((t.halign, t.valign), t.justify_point()),
         };
+        // Aligned text is drawn at the height its two points fit it to (which can be taller than
+        // stored), so the next line is spaced by that. Fit scales width, so its height is kept.
+        let h = match (t.halign, two_points) {
+            (HAlign::Aligned, Some(_)) => {
+                let fitted = cadcraft_render::fitted_text_entity(d, &Text { height: h, ..t.clone() }, &t.value).height;
+                if usable(fitted) { fitted } else { h }
+            }
+            _ => h,
+        };
         // `h * (5 / 3)`, not `h * 5 / 3`: a finite height near the largest float must not overflow.
         let at = from + Vec2::from_angle(r - std::f64::consts::FRAC_PI_2) * (h * (5.0 / 3.0));
         if !at.is_finite() {

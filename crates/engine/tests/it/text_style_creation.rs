@@ -209,6 +209,25 @@ fn continuing_below_a_fit_text_follows_its_two_points() {
 }
 
 #[test]
+fn continuing_below_an_aligned_text_spaces_by_the_height_its_points_fit_it_to() {
+    let mut s = Session::new();
+    lines(&mut s, &["TEXT", "0,0", "2", "0", "First", ""]);
+    // Aligned along +Y to a point 100 units out: drawn far taller than its stored height of 2
+    edit_first_text(&mut s, |t| {
+        t.halign = HAlign::Aligned;
+        t.align_pt = Some(Vec3::new(0.0, 100.0, 0.0));
+        t.rotation = 0.0;
+    });
+    lines(&mut s, &["TEXT", "", "Second", ""]);
+    let t = texts(&s);
+    assert_eq!(t.len(), 2);
+    assert!(t[1].height > 2.0, "the next line takes the height the aligned text is drawn at: {}", t[1].height);
+    // The next line is spaced by that height, along the aligned text's direction (+X here)
+    let p = t[1].justify_point();
+    assert!(close(p.x, t[1].height * 5.0 / 3.0) && close(p.y, 0.0), "{p:?}");
+}
+
+#[test]
 fn continuing_below_a_huge_text_never_places_text_at_infinity() {
     let mut s = Session::new();
     s.execute("text", &json!({ "at": [0, 0], "text": "Huge", "height": 1e308 })).unwrap();
