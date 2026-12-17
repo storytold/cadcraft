@@ -287,6 +287,8 @@ fn lands_on(d: &Drawing, old: &Entity, new: &Entity, j: usize, to: Vec2, view: O
 /// A picture resizes in proportion, so it can refuse a move that another object would take. When a hot picture
 /// refuses, the answer is an empty list: nothing changes. A picture that is only connected to a hot grip and cannot
 /// follow it stays where it is, and the other objects move. A picture with two or more hot grips moves as a whole.
+/// Another object's hot grip at the same point as a hot picture grip goes where the picture's grip lands. The grips
+/// of a locked object move nothing.
 pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle], delta: Vec2) -> Vec<(Handle, Entity)> {
     let Ok(d) = s.doc() else { return Vec::new() };
     let view = s.anno_view();
@@ -338,12 +340,18 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
             out.push((h, ne));
         }
     }
+    // The objects the hot pass edited: only these are pictures dragged by their own grips.
+    let edited: Vec<Handle> = out.iter().map(|(h, _)| *h).collect();
     // The grips of connected objects and the point each must end on: where the hot grip really is once the hot
     // objects are edited (a picture's corner lands where its proportion puts it).
     let mut connected: Vec<(Handle, usize, Vec2)> = Vec::new();
     // The grips already moving or sent to a point: each is recorded once, the first target found.
     let mut taken: std::collections::HashSet<(Handle, usize)> = hot.iter().copied().collect();
     for &(h, i) in hot {
+        // A locked object did not move, so nothing follows its grip.
+        if curves::is_locked(s, h) {
+            continue;
+        }
         let Some(e) = d.entity(h) else { continue };
         let Some(from) = shown_grips(d, e, view).get(i).copied() else { continue };
         let to = match out.iter().find(|(x, _)| *x == h) {
@@ -351,12 +359,17 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
             _ => from + delta,
         };
         let tol = 1e-9 * (1.0 + from.len());
-        for &o in others.iter().take(MAX_GRIPS) {
+        // A hot grip of another object at the same point goes where the picture's grip lands: the picture decides.
+        let landed = e.kind.is_picture() && !to.near(from + delta, tol);
+        let candidates = others.iter().take(MAX_GRIPS).chain(hot.iter().map(|(x, _)| x));
+        for &o in candidates {
             if o == h {
                 continue;
             }
             let Some(j) = d.entity(o).and_then(|e| shown_grips(d, e, view).iter().position(|g| g.near(from, tol))) else { continue };
-            if taken.insert((o, j)) {
+            let follows_hot_grip = landed && hot.contains(&(o, j)) && d.entity(o).is_some_and(|e| !e.kind.is_picture());
+            let fresh = others.iter().take(MAX_GRIPS).any(|x| *x == o) && taken.insert((o, j));
+            if (fresh || follows_hot_grip) && !connected.iter().any(|c| c.0 == o && c.1 == j) {
                 connected.push((o, j, to));
             }
         }
@@ -370,7 +383,7 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         let Some(cur) = pos.map(|p| out[p].1.clone()).or_else(|| d.entity(o).map(|e| (**e).clone())) else { continue };
         // A picture dragged by its own grips is not pulled again by a hot object at another of its grips: a second
         // edit would carry the corner the connected objects were sent to away from them.
-        if cur.kind.is_picture() && hot.iter().any(|(h, _)| *h == o) {
+        if cur.kind.is_picture() && edited.contains(&o) {
             continue;
         }
         let Some(n) = stretch_shown(d, &cur, j, to, view) else { continue };
@@ -392,7 +405,7 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
             off.push(o);
         }
     }
-    out.retain(|(o, _)| !off.contains(o) || hot.iter().any(|(h, _)| h == o));
+    out.retain(|(o, _)| !off.contains(o) || edited.contains(o));
     out
 }
 

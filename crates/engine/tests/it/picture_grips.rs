@@ -371,3 +371,52 @@ fn two_hot_grips_of_one_picture_move_it_whole() {
         assert!(((after[2] - after[0]).len() - (before[2] - before[0]).len()).abs() < 1e-9, "the size stays: {after:?}");
     }
 }
+
+#[test]
+fn a_hot_grip_that_is_not_a_grip_of_the_picture_does_not_keep_the_picture_from_following() {
+    // Picture grip 999 does not exist: the picture is not edited as a hot object, so the line pulls it along.
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), image()).unwrap();
+    let line = line_ending_at(&mut d, Vec2::new(10.0, 20.0));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    let hot = json!([[line.hex(), 2], [pic.hex(), 999]]);
+    s.execute("grip.stretch", &json!({ "grips": hot, "delta": [1, 0.5], "handles": [line.hex(), pic.hex()] })).unwrap();
+    let doc = s.doc().unwrap();
+    let corner = corners(&doc.entity(pic).unwrap().kind)[0];
+    let EntityKind::Line(l) = &doc.entity(line).unwrap().kind else { panic!("a line") };
+    assert!((l.b.xy() - corner).len() < 1e-9, "the picture followed the line: {:?} / {corner:?}", l.b);
+    assert!(corner != Vec2::new(10.0, 20.0), "the corner moved");
+}
+
+#[test]
+fn a_locked_picture_that_did_not_move_takes_no_connected_line_with_it() {
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common { layer: "L".into(), ..Default::default() }, image()).unwrap();
+    let line = line_ending_at(&mut d, Vec2::new(10.0, 20.0));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    s.execute("layer.set", &json!({"name": "L", "locked": true})).unwrap();
+    let moved = s.execute("grip.stretch", &json!({ "grips": [[pic.hex(), 0]], "delta": [1, 0.5], "handles": [line.hex(), pic.hex()] }));
+    assert!(moved.is_err(), "nothing could be stretched");
+    let doc = s.doc().unwrap();
+    let EntityKind::Line(l) = &doc.entity(line).unwrap().kind else { panic!("a line") };
+    assert_eq!(l.b.xy(), Vec2::new(10.0, 20.0), "the line stayed with the picture");
+}
+
+#[test]
+fn two_hot_grips_at_one_point_end_on_the_corner_the_picture_has() {
+    // The picture keeps its proportion, so its corner does not go where the drag says; the line end that was dragged
+    // from the same point goes to that corner too and the two stay joined.
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), image()).unwrap();
+    let line = line_ending_at(&mut d, Vec2::new(10.0, 20.0));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    s.execute("grip.stretch", &json!({ "grips": [[pic.hex(), 0], [line.hex(), 2]], "delta": [3, 0], "handles": [line.hex(), pic.hex()] })).unwrap();
+    let doc = s.doc().unwrap();
+    let corner = corners(&doc.entity(pic).unwrap().kind)[0];
+    let EntityKind::Line(l) = &doc.entity(line).unwrap().kind else { panic!("a line") };
+    assert!((l.b.xy() - corner).len() < 1e-9, "the line ends on the picture's corner: {:?} / {corner:?}", l.b);
+    assert!(corner.x > 10.0 && corner != Vec2::new(13.0, 20.0), "the corner moved along the diagonal, not with the drag");
+}
