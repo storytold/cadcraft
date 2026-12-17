@@ -185,6 +185,9 @@ fn run_table(s: &mut Session, p: &Value) -> Result<Value> {
     if rows > MAX_ROWS || cols > MAX_COLS || cols == 0 {
         return Err(bad("table", format!("rows must be ≤ {MAX_ROWS} and columns 1..={MAX_COLS}")));
     }
+    if data_cols > cols {
+        return Err(bad("table", format!("`cells` or `header` has {data_cols} columns, exceeding `cols` ({cols})")));
+    }
     if let Some(ColWidth::PerCol(w)) = &col_width
         && w.len() != cols
     {

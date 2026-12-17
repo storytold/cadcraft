@@ -507,6 +507,14 @@ fn table_col_width_takes_a_width_per_column() {
     }
     let msg = s.execute("table", &json!({ "at": [0, 0], "colWidths": [4.0, 40.0] })).unwrap_err().to_string();
     assert!(msg.contains("colWidths"), "unexpected error: {msg}");
+    // Rows or headers wider than an explicit `cols` are rejected rather than truncated.
+    for p in [
+        json!({ "at": [0, 0], "cols": 2, "cells": [["1", "Bolt", "M8"]], "colWidth": [4.0, 40.0] }),
+        json!({ "at": [0, 0], "cols": 2, "header": ["a", "b", "c"], "colWidth": [4.0, 40.0] }),
+    ] {
+        let msg = s.execute("table", &p).unwrap_err().to_string();
+        assert!(msg.contains("exceeding `cols`"), "unexpected error: {msg}");
+    }
 }
 
 #[test]
