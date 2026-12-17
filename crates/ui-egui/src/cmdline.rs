@@ -687,7 +687,7 @@ impl PromptLayout {
             let at = layout.cursor;
             if let Some(last) = g.rows.last() {
                 layout.cursor.y += last.pos.y;
-                layout.cursor.x = if g.rows.len() > 1 { last.rect().right() } else { at.x + g.size().x };
+                layout.cursor.x = if g.rows.len() > 1 { at.x + last.rect().right() } else { at.x + g.size().x };
             }
             // Do not put another option inside a wrapped keyword's hit rectangle.
             if keyword.is_some() && g.rows.len() > 1 {
@@ -1189,6 +1189,22 @@ mod tests {
         assert!(!app.cmd.expanded, "a drag isn't a click");
         assert!(app.session.pending_window.is_none());
         assert_eq!(app.run("ui.cmdline.lines", serde_json::json!({"lines": 99})), Ok(serde_json::json!({"lines": MAX_LINES})));
+    }
+    #[test]
+    fn multiline_raw_prompt_keeps_the_input_after_the_text() {
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        app.session.cmdline(r#"(progn (command "LINE") (getstring "AA\nBB: "))"#).unwrap();
+
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let layout = PromptLayout::new(&app, ui.painter(), 1000.0, 80.0);
+            let (at, g, _) = layout.parts.last().unwrap();
+
+            assert!(at.x > 4.0);
+            assert!(g.rows.len() > 1);
+            assert!(layout.cursor.x >= at.x + g.rows.last().unwrap().rect().right());
+        });
+        out.textures_delta.clear();
     }
 }
 
