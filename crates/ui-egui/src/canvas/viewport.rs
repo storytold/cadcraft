@@ -22,14 +22,16 @@ pub(super) fn stencil_clip(app: &CadApp) -> bool {
 /// rebuilt at the exact view (dash lengths and curve detail follow the viewport's scale).
 const VP_SETTLE_MS: f64 = 150.0;
 
-/// The drawing content a viewport content list was built from: drawing, revision, document,
+/// The drawing content a viewport content list was built from: drawing uid and revision,
 /// viewport, tessellation band, lineweight and transparency display, and the font generation.
-pub(super) type ContentKey = (u64, u64, usize, Handle, i32, bool, bool, u64);
+/// The drawing's Arc pointer is not part of the key: view-only navigation can copy a shared
+/// drawing while keeping the same content and revision.
+pub(super) type ContentKey = (u64, u64, Handle, i32, bool, bool, u64);
 
 /// Whether two content keys describe the same drawing, viewport, display options and font set,
 /// differing only in the tessellation band.
 fn same_content_except_band(a: ContentKey, b: ContentKey) -> bool {
-    (a.0, a.1, a.2, a.3, a.5, a.6, a.7) == (b.0, b.1, b.2, b.3, b.5, b.6, b.7)
+    (a.0, a.1, a.2, a.4, a.5, a.6) == (b.0, b.1, b.2, b.4, b.5, b.6)
 }
 
 /// The exact request a background viewport build is for: content, view, twist and paper area.
@@ -111,8 +113,9 @@ impl VpContent {
     }
 
     /// Install a finished viewport content build, keeping its GPU vertex data when it has some;
-    /// returns how long its list build took.
-    fn install_build(&mut self, key: ContentKey, view: (Vec2, f64), twist: f64, area: Bounds2, built: rebuild::Built, bg: Rgb) -> f64 {
+    /// returns how long its list build took. The mesh key records the background the worker
+    /// actually coloured it for, so a background change makes the draw path rebuild it.
+    fn install_build(&mut self, key: ContentKey, view: (Vec2, f64), twist: f64, area: Bounds2, built: rebuild::Built) -> f64 {
         self.list = built.list;
         self.key = Some(key);
         self.view = view;
@@ -123,7 +126,7 @@ impl VpContent {
             if let Ok(mut slot) = self.mesh_slot.lock() {
                 *slot = Some(m.data);
             }
-            self.mesh_key = Some(vp_mesh_key(self.builds, m.origin, bg, m.lwdisplay));
+            self.mesh_key = Some(vp_mesh_key(self.builds, m.origin, m.bg, m.lwdisplay));
             self.mesh_origin = m.origin;
         }
         built.build_ms
@@ -132,7 +135,7 @@ impl VpContent {
     /// Poll a background viewport build: install it when it still matches the request, keep
     /// waiting for the same request, or discard it once the request has changed. A worker that
     /// died is reported and the list key dropped so the caller rebuilds it synchronously.
-    fn poll_build(&mut self, request: JobKey, key: ContentKey, view: (Vec2, f64), twist: f64, area: Bounds2, bg: Rgb) -> Polled {
+    fn poll_build(&mut self, request: JobKey, key: ContentKey, view: (Vec2, f64), twist: f64, area: Bounds2) -> Polled {
         let Some(job) = &self.job else { return Polled { pending: false, build_ms: None } };
         match job.poll() {
             rebuild::Poll::Pending if job.key == request => Polled { pending: true, build_ms: None },
@@ -144,7 +147,7 @@ impl VpContent {
                 let job_key = job.key;
                 let built = *built;
                 self.job = None;
-                let build_ms = (job_key == request).then(|| self.install_build(key, view, twist, area, built, bg));
+                let build_ms = (job_key == request).then(|| self.install_build(key, view, twist, area, built));
                 Polled { pending: false, build_ms }
             }
             rebuild::Poll::Lost => {
@@ -174,7 +177,7 @@ mod tests {
 
     #[test]
     fn invalidating_drops_and_cancels_a_background_build() {
-        let key: ContentKey = (1, 2, 3, Handle(4), 0, false, false, 7);
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
         let view = (Vec2::new(10.0, 20.0), 40.0);
         let area = Bounds2::new(Vec2::ZERO, Vec2::new(8.0, 6.0));
         let mut c = VpContent { key: Some(key), ..Default::default() };
@@ -188,11 +191,35 @@ mod tests {
 
     #[test]
     fn content_identity_sees_font_changes_and_ignores_the_band() {
-        let base: ContentKey = (1, 2, 3, Handle(4), 0, false, false, 7);
-        let band: ContentKey = (1, 2, 3, Handle(4), 1, false, false, 7);
-        let font: ContentKey = (1, 2, 3, Handle(4), 0, false, false, 8);
+        let base: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let band: ContentKey = (1, 2, Handle(3), 1, false, false, 7);
+        let font: ContentKey = (1, 2, Handle(3), 0, false, false, 8);
         assert!(same_content_except_band(base, band));
         assert!(!same_content_except_band(base, font));
+    }
+
+    #[test]
+    fn installed_mesh_keeps_the_background_it_was_built_for() {
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let origin = Vec2::new(4.0, 5.0);
+        let old_bg = Rgb(10, 20, 30);
+        let new_bg = Rgb(40, 50, 60);
+        let built = rebuild::Built {
+            list: DisplayList::default(),
+            build_ms: 1.0,
+            mesh: Some(rebuild::BuiltMesh {
+                data: crate::gpu::MeshData::default(),
+                origin,
+                bg: old_bg,
+                lwdisplay: false,
+                infinite: Vec::new(),
+                ms: 0.0,
+            }),
+        };
+        let mut c = VpContent::default();
+        c.install_build(key, (Vec2::ZERO, 10.0), 0.0, Bounds2::new(Vec2::ZERO, Vec2::new(8.0, 6.0)), built);
+        assert_eq!(c.mesh_key, Some(vp_mesh_key(1, origin, old_bg, false)));
+        assert_ne!(c.mesh_key, Some(vp_mesh_key(1, origin, new_bg, false)));
     }
 }
 
@@ -282,7 +309,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
         let px = 1.0 / xf_paper.scale.max(1e-300);
         let band = px.max(1e-300).log2().floor() as i32;
         let font = super::list::font_generation();
-        let key: ContentKey = (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, h, band, lwdisplay, transparency, font);
+        let key: ContentKey = (st.uid, st.revision, h, band, lwdisplay, transparency, font);
         // The viewport with half its larger side of margin all round: panning by up to that much
         // only moves the geometry.
         let area = rect.expand(rect.width().max(rect.height()) * 0.5);
@@ -306,7 +333,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
         c.last_view = build.view;
         c.moved_at = now;
     }
-    let polled = c.poll_build(request, build.key, build.view, build.twist, build.area, bg);
+    let polled = c.poll_build(request, build.key, build.view, build.twist, build.area);
     let mut build_ms = polled.build_ms;
     if !polled.pending && vp_needs_rebuild(c, &vp, rect, build.key, build.twist, now, ctx) {
         let opts = vp_options(band, lwdisplay, paper_height, build.area, transparency);

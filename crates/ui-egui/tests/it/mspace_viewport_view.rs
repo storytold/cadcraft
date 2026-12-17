@@ -214,6 +214,85 @@ fn rapid_view_changes_replace_the_background_build_without_installing_a_stale_on
 }
 
 #[test]
+fn view_only_document_copies_keep_viewport_rebuilds_in_the_background() {
+    let mut h = harness(false);
+    let rev = revision(&h);
+    let doc_copy = h.state().session.state().unwrap().doc.clone();
+    let ptr = std::sync::Arc::as_ptr(&doc_copy) as usize;
+    let (_, builds) = content(&h);
+    // The first zoom step copies the shared drawing while changing only the viewport's view.
+    zoom(&mut h, std::f64::consts::SQRT_2);
+    h.run_steps(1);
+    let st = h.state().session.state().unwrap();
+    assert_eq!(st.revision, rev);
+    assert_ne!(std::sync::Arc::as_ptr(&st.doc) as usize, ptr, "the shared drawing was copied");
+    assert_eq!(content(&h).1, builds, "an in-band view change keeps the installed geometry");
+    // Crossing the 2x band must still use the background worker after the copy.
+    zoom(&mut h, std::f64::consts::SQRT_2);
+    h.run_steps(1);
+    assert_eq!(content(&h).1, builds, "the copied document's view change starts a background build");
+    assert!(h.state().canvas.building(), "the background build runs for the copied document");
+    wait_for(&mut h, |app| app.canvas.viewport_content().is_some_and(|(_, n)| n == builds + 1));
+    assert_eq!(content(&h).1, builds + 1);
+}
+
+#[test]
+fn a_drawing_edit_replaces_a_pending_viewport_rebuild_with_a_synchronous_one() {
+    let mut h = harness(false);
+    let (_, builds) = content(&h);
+    zoom(&mut h, std::f64::consts::SQRT_2);
+    h.run_steps(1);
+    zoom(&mut h, std::f64::consts::SQRT_2);
+    h.run_steps(1);
+    assert!(h.state().canvas.building(), "the viewport rebuild is running in the background");
+    h.state_mut().session.execute("line", &json!({"points": [[0, 5], [20, 5]]})).unwrap();
+    h.run_steps(1);
+    assert!(!h.state().canvas.building(), "the edit cancels the pending background viewport build");
+    let (b, n) = content(&h);
+    assert_eq!(n, builds + 1, "the edited drawing is built synchronously");
+    assert!(b.max.y > 4.1, "the new line is in the rebuilt viewport content: {b:?}");
+}
+
+#[test]
+fn without_a_stencil_buffer_a_view_only_document_copy_still_rebuilds_in_the_background() {
+    let mut h = harness(true);
+    assert!(h.state().canvas.viewport_content().is_none());
+    let rev = revision(&h);
+    let doc_copy = h.state().session.state().unwrap().doc.clone();
+    let ptr = std::sync::Arc::as_ptr(&doc_copy) as usize;
+    pan(&mut h, 2.0);
+    h.run_steps(1);
+    let st = h.state().session.state().unwrap();
+    assert_eq!(st.revision, rev);
+    assert_ne!(std::sync::Arc::as_ptr(&st.doc) as usize, ptr, "the shared drawing was copied");
+    assert!(h.state().canvas.building(), "the layout list rebuild still runs in the background");
+    wait_for(&mut h, |app| {
+        let list = app.canvas.list.as_ref().expect("a display list");
+        let b = list
+            .prims
+            .iter()
+            .filter(|p| p.handle == VIEWPORT_CONTENT)
+            .fold(Bounds2::EMPTY, |b, p| b.union(&Bounds2::from_points(list.points(p).iter().copied())));
+        spans(b, 3.8, 6.8)
+    });
+    assert_eq!(revision(&h), rev);
+}
+
+#[test]
+fn a_drawing_edit_replaces_a_pending_clipped_viewport_layout_rebuild() {
+    let mut h = harness(true);
+    assert!(h.state().canvas.viewport_content().is_none());
+    pan(&mut h, 2.0);
+    h.run_steps(1);
+    assert!(h.state().canvas.building(), "the clipped viewport layout rebuild is running in the background");
+    h.state_mut().session.execute("line", &json!({"points": [[0, 5], [20, 5]]})).unwrap();
+    h.run_steps(1);
+    assert!(!h.state().canvas.building(), "the edit cancels the pending layout build");
+    let b = in_layout_list(&h);
+    assert!(b.max.y > 4.1, "the edited drawing is in the rebuilt layout list: {b:?}");
+}
+
+#[test]
 fn leaving_the_viewport_cancels_a_background_rebuild() {
     let mut h = harness(false);
     zoom(&mut h, std::f64::consts::SQRT_2);
@@ -229,6 +308,19 @@ fn leaving_the_viewport_cancels_a_background_rebuild() {
     std::thread::sleep(std::time::Duration::from_millis(30));
     h.run_steps(2);
     assert!(h.state().canvas.viewport_content().is_none());
+}
+
+#[test]
+fn undoing_an_interactive_move_restores_the_rendered_drawing() {
+    let mut h = harness(false);
+    h.state_mut().session.script("MOCORO ALL  0,0 M 5,0\n").unwrap();
+    h.run_steps(1);
+    let (moved, _) = content(&h);
+    assert!(spans(moved, 4.25, 7.25), "the moved line is drawn: {moved:?}");
+    h.state_mut().session.script("U\n").unwrap();
+    h.run_steps(1);
+    let (back, _) = content(&h);
+    assert!(spans(back, 3.5, 6.5), "undo restores the rendered drawing: {back:?}");
 }
 
 #[test]

@@ -94,21 +94,23 @@ impl Xf {
     }
 }
 
-/// What a display list was built from: drawing uid, revision, tessellation band, hatch level of
-/// detail band, lineweight display, document, active viewport view and whether the active
-/// viewport's contents were left out of the list (see [`ensure_list`]).
-type ListKey = (u64, u64, i32, i32, bool, bool, usize, u64, bool);
+/// What a display list was built from: drawing uid and revision, tessellation band, hatch level
+/// of detail band, lineweight and transparency display, active viewport view and whether the
+/// active viewport's contents were left out of the list (see [`ensure_list`]). The drawing's Arc
+/// pointer is not part of the key: view-only navigation can copy a shared drawing while keeping
+/// the same content and revision.
+type ListKey = (u64, u64, i32, i32, bool, bool, u64, bool);
 
 /// Whether two list keys are for the same drawing content, ignoring only view-dependent fields
 /// (tessellation band, hatch level of detail band, active viewport view and whether the active
 /// viewport's contents are drawn apart).
 fn same_drawing(a: &ListKey, b: &ListKey) -> bool {
-    (a.0, a.1, a.4, a.5, a.6) == (b.0, b.1, b.4, b.5, b.6)
+    (a.0, a.1, a.4, a.5) == (b.0, b.1, b.4, b.5)
 }
 
 /// Whether two list keys are for the same drawing content in the same viewport view.
 fn same_content(a: &ListKey, b: &ListKey) -> bool {
-    same_drawing(a, b) && a.7 == b.7 && a.8 == b.8
+    same_drawing(a, b) && a.6 == b.6 && a.7 == b.7
 }
 
 #[derive(Default)]

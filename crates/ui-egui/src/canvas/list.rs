@@ -105,17 +105,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         s.finish()
     };
     let (lwdisplay, transparency_display) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
-    let key: ListKey = (
-        st.uid,
-        st.revision,
-        band(px),
-        lod_band,
-        lwdisplay,
-        transparency_display,
-        std::sync::Arc::as_ptr(&st.doc) as usize,
-        vp_view,
-        split.is_some(),
-    );
+    let key: ListKey = (st.uid, st.revision, band(px), lod_band, lwdisplay, transparency_display, vp_view, split.is_some());
     // A background build that finished: use it unless the drawing has changed since it started
     // (or the list was dropped to force a rebuild).
     if let Some(job) = &app.canvas.job {
@@ -144,7 +134,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     // A clipped viewport without a stencil buffer keeps its contents in this list, so its view is
     // baked into the list: changing that view is also view-only for the worker.
     let view_only = app.canvas.list.is_some()
-        && (same_content(&app.canvas.key, &key) || (split.is_none() && !app.canvas.key.8 && same_drawing(&app.canvas.key, &key)));
+        && (same_content(&app.canvas.key, &key) || (split.is_none() && !app.canvas.key.7 && same_drawing(&app.canvas.key, &key)));
     if view_only && app.canvas.job.as_ref().is_some_and(|j| j.serves(&key, &visible)) {
         return;
     }
