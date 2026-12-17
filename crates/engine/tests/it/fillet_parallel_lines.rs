@@ -3,8 +3,8 @@
 //! the second line keeps its end on the picked side and its other end moves onto the arc.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{EntityKind, Handle};
-use cadcraft_engine::geom::Vec2;
+use cadcraft_engine::doc::{Common, EntityKind, Handle, Line, Space};
+use cadcraft_engine::geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 const EPS: f64 = 1e-9;
@@ -164,6 +164,38 @@ fn fillet_rounds_raised_parallel_lines_at_their_elevation() {
     assert!(s.execute("fillet", &json!({ "h1": first, "p1": [9, 0], "h2": second, "p2": [7, 4] })).is_err());
     assert_eq!((ends(&s, &first), ends(&s, &second)), before);
     assert!(arcs(&s).is_empty());
+}
+
+/// A line from `a` to `b` added straight to `space`, whatever space is current.
+fn line_in(s: &mut Session, space: &Space, a: [f64; 2], b: [f64; 2]) -> String {
+    let kind = EntityKind::Line(Line { a: Vec3::new(a[0], a[1], 0.0), b: Vec3::new(b[0], b[1], 0.0) });
+    s.doc_mut().unwrap().add(space, Common::default(), kind).unwrap().hex()
+}
+
+fn arcs_in(s: &Session, space: &Space) -> usize {
+    s.doc().unwrap().space(space).map_or(0, |st| st.iter().filter(|e| matches!(e.kind, EntityKind::Arc(_))).count())
+}
+
+#[test]
+fn fillet_puts_the_arc_in_the_space_of_the_lines() {
+    // Two paper space lines filleted through the JSON form while model space is current.
+    let mut s = Session::new();
+    let paper = Space::Paper("Layout1".into());
+    let first = line_in(&mut s, &paper, [0.0, 0.0], [10.0, 0.0]);
+    let second = line_in(&mut s, &paper, [0.0, 4.0], [8.0, 4.0]);
+    s.execute("fillet", &json!({ "h1": first, "p1": [9, 0], "h2": second, "p2": [7, 4] })).unwrap();
+    assert_eq!(arcs_in(&s, &paper), 1);
+    assert_eq!(arcs_in(&s, &Space::Model), 0);
+
+    // Lines in two spaces have no common place for the arc: refused, nothing changes.
+    let mut s = Session::new();
+    let first = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    let second = line_in(&mut s, &paper, [0.0, 4.0], [8.0, 4.0]);
+    let before = (ends(&s, &first), ends(&s, &second));
+    let err = s.execute("fillet", &json!({ "h1": first, "p1": [9, 0], "h2": second, "p2": [7, 4] })).unwrap_err().to_string();
+    assert!(err.contains("same space"), "{err}");
+    assert_eq!((ends(&s, &first), ends(&s, &second)), before);
+    assert_eq!(arcs_in(&s, &paper) + arcs_in(&s, &Space::Model), 0);
 }
 
 #[test]
