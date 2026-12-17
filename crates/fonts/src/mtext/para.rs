@@ -616,11 +616,17 @@ impl<'a> LineBuilder<'a> {
         } else if lone {
             self.line.keep_start = true;
         }
-        // After a left tab AutoCAD puts the drawing, not the pen, at the stop.
+        // After a left tab AutoCAD puts the drawing, not the pen, at the stop, counted from where
+        // the line's drawing starts: the line is moved by its first side bearing (`line_shift`),
+        // so the word is placed that much further on.
         if std::mem::take(&mut self.line.after_tab)
             && let Some(b) = word_ext
         {
-            self.line.width -= b.min.x;
+            let lead = match self.line.ext {
+                Some(e) if !self.line.keep_start => e.min.x - self.line.start,
+                _ => 0.0,
+            };
+            self.line.width += lead - b.min.x;
         }
         if index == 0 && !self.pending.is_empty() {
             self.line.width += super::spaces_width(&self.pending, |f| self.format(f));
