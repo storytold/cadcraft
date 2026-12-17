@@ -12,7 +12,7 @@ use cadcraft_doc::{Common, Drawing, Entity, EntityKind, EntityStore, Point};
 use cadcraft_geom::Vec3;
 use serde_json::{Value, json};
 
-use super::super::file::{drops_unknown, io, not_saved, not_saved_message};
+use super::super::file::{drops_unknown, dwg_notes, io, not_saved, not_saved_message, report_dwg_notes};
 use super::super::{bad, str_param};
 use super::layout_name;
 use super::prompts::current_layout;
@@ -34,7 +34,7 @@ pub(super) fn default_path(s: &Session, layout: &str) -> String {
     let reserved = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || (base.len() == 4 && (base.starts_with("COM") || base.starts_with("LPT")) && base.ends_with(|c: char| ('1'..='9').contains(&c)));
     let file = if reserved { format!("_{name}.dwt") } else { format!("{name}.dwt") };
-    let candidate = match s.state().ok().and_then(|st| st.path.clone()) {
+    let candidate = match s.try_state().and_then(|st| st.path.clone()) {
         Some(p) => std::path::Path::new(&p).with_file_name(&file),
         None => std::path::PathBuf::from(file),
     };
@@ -68,7 +68,9 @@ fn template_path(path: &str) -> Result<String> {
 /// The drawing a template of `layout` holds: `d` with that layout alone, an empty model space,
 /// and without the named objects nothing left in it uses.
 fn template_of(d: &Drawing, layout: &str) -> Result<Drawing> {
+    // A drawing of its own: the handles it takes below must not move the open drawing's floor.
     let mut t = d.clone();
+    t.detach_floor();
     t.layouts.retain(|l| l.name == layout);
     t.active_layout = Some(layout.to_string());
     t.model = EntityStore::new();
@@ -136,6 +138,9 @@ pub(super) fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
             o.insert("notSaved".into(), json!(lost));
         }
     }
+    if drops_unknown(&path) {
+        report_dwg_notes(s, &mut r, dwg_notes(&t));
+    }
     Ok(r)
 }
 
@@ -180,5 +185,40 @@ mod default_path_tests {
         for name in ["COM0", "CONSOLE", "COM10"] {
             assert_eq!(default_path(&s, name), format!("{name}.dwt"));
         }
+    }
+}
+
+#[cfg(test)]
+mod template_tests {
+    use super::*;
+    use cadcraft_doc::{Space, Viewport};
+    use cadcraft_geom::Vec2;
+
+    /// The template is a drawing of its own: the handles it takes for the layers a viewport
+    /// freezes leave the open drawing's next handle where it was (#4010).
+    #[test]
+    fn a_template_takes_no_handle_from_the_open_drawing() {
+        let mut d = Drawing::new_imperial();
+        let viewport = Viewport {
+            center: Vec3::new(100.0, 50.0, 0.0),
+            width: 20.0,
+            height: 20.0,
+            view_center: Vec2::new(10.0, 0.0),
+            view_height: 40.0,
+            id: 2,
+            locked: false,
+            frozen_layers: vec!["0".into()],
+            layer_colors: Vec::new(),
+            clip: None,
+            on: true,
+            ucs: None,
+            ucs_per_viewport: false,
+            extra: Vec::new(),
+            twist: 0.0,
+        };
+        d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(viewport)).unwrap();
+        let next = d.next_handle();
+        template_of(&d, "Layout1").unwrap();
+        assert_eq!(d.next_handle(), next);
     }
 }
