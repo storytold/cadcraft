@@ -8,8 +8,9 @@
 //!
 //! Turkish has two letters i: dotted i, whose capital is İ, and dotless ı, whose capital is I. A
 //! Turkish layout types the i of LINE on the dotted i's key, so with Caps Lock on LINE comes out
-//! as LİNE. No command name, alias or prompt keyword has İ or ı, so [`latin_keys`] reads both as
-//! the Latin i.
+//! as LİNE. No built-in command name, alias or prompt keyword has İ or ı, so [`latin_keys`] reads
+//! both as the Latin i. A name of the user's own can have them (a LISP program's keyword İptal):
+//! whoever looks such names up tries the word as typed first.
 
 /// The Latin key a Greek letter is typed on (lower case, accents removed).
 fn key_of(c: char) -> Option<char> {
