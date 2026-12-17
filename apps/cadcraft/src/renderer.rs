@@ -287,6 +287,24 @@ pub(crate) fn apply(options: &mut eframe::NativeOptions, attempt: Attempt) {
     }
 }
 
+/// The limits to ask an adapter's device for, given egui-wgpu's request and the `adapter`'s own.
+///
+/// egui-wgpu asks for wgpu's default limits (WebGL2's on OpenGL) with 2D textures of 8192 pixels,
+/// and wgpu refuses the device when any limit asked for is beyond the adapter's: on a Raspberry
+/// Pi 5, Vulkan allows 15 inter-stage shader variables where the default is 16, and OpenGL 2D
+/// textures of 4096 pixels (#955). Each limit is lowered to the adapter's where the adapter's is
+/// worse. The app's pipelines stay within the lower limits (the canvas shader passes two
+/// inter-stage variables, `gpu.rs`), and so do its largest textures: the window's surface (egui-wgpu
+/// fits it to the device's `max_texture_dimension_2d`), egui's font atlas and raster image tiles
+/// (`canvas/images.rs`), which follow the device's maximum texture side.
+///
+/// The buffer size is the adapter's largest instead: command previews (COPY, MOVE...) of large
+/// selections are tessellated by egui, whose index buffer outgrew wgpu's default 256 MiB cap, and
+/// the validation error is fatal.
+pub(crate) fn device_limits(requested: wgpu::Limits, adapter: &wgpu::Limits) -> wgpu::Limits {
+    wgpu::Limits { max_buffer_size: adapter.max_buffer_size, ..requested.or_worse_values_from(adapter) }
+}
+
 /// A software adapter of `adapters` that can show `surface`.
 fn software_adapter(adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>) -> Result<wgpu::Adapter, String> {
     adapters
@@ -483,6 +501,73 @@ mod tests {
 
     fn keys(list: &[Attempt]) -> Vec<String> {
         list.iter().map(key).collect()
+    }
+
+    /// What egui-wgpu's device descriptor asks for (`crates/egui-wgpu/src/setup.rs` in the egui
+    /// fork): wgpu's defaults, WebGL2's on OpenGL, with 2D textures of 8192 pixels.
+    fn egui_request(gl: bool) -> wgpu::Limits {
+        let base = if gl { wgpu::Limits::downlevel_webgl2_defaults() } else { wgpu::Limits::default() };
+        wgpu::Limits { max_texture_dimension_2d: 8192, ..base }
+    }
+
+    /// Every limit wgpu would refuse in a request of `limits` from an adapter with `allowed`.
+    fn refused(limits: &wgpu::Limits, allowed: &wgpu::Limits) -> Vec<&'static str> {
+        let mut names = Vec::new();
+        limits.check_limits_with_fail_fn(allowed, false, |name, _, _| names.push(name));
+        names
+    }
+
+    /// The Raspberry Pi 5's Vulkan driver allows 15 inter-stage shader variables, one fewer than
+    /// wgpu's default, which egui-wgpu asks for (#955). An adapter below the request in that limit
+    /// alone is asked for 15, and for nothing else different but the buffer size.
+    #[test]
+    fn a_vulkan_adapter_below_the_defaults_is_asked_for_what_it_has() {
+        let adapter = wgpu::Limits { max_inter_stage_shader_variables: 15, ..wgpu::Limits::default() };
+        assert_eq!(refused(&egui_request(false), &adapter), ["max_inter_stage_shader_variables"], "the request as egui-wgpu makes it");
+        let limits = device_limits(egui_request(false), &adapter);
+        assert_eq!(refused(&limits, &adapter), Vec::<&str>::new());
+        assert_eq!(limits, wgpu::Limits { max_inter_stage_shader_variables: 15, max_buffer_size: adapter.max_buffer_size, ..egui_request(false) });
+    }
+
+    /// The Pi 5's OpenGL driver: 2D textures of 4096 pixels where egui-wgpu asks for 8192.
+    #[test]
+    fn an_opengl_adapter_with_smaller_textures_is_asked_for_its_size() {
+        let adapter = wgpu::Limits { max_texture_dimension_2d: 4096, max_buffer_size: 1 << 30, ..wgpu::Limits::downlevel_webgl2_defaults() };
+        assert_eq!(refused(&egui_request(true), &adapter), ["max_texture_dimension_2d"], "the request as egui-wgpu makes it");
+        let limits = device_limits(egui_request(true), &adapter);
+        assert_eq!(refused(&limits, &adapter), Vec::<&str>::new());
+        assert_eq!(limits, wgpu::Limits { max_texture_dimension_2d: 4096, max_buffer_size: 1 << 30, ..egui_request(true) });
+    }
+
+    /// An adapter better than the request in every limit, such as a desktop GPU's, is asked for the
+    /// request unchanged (not for its own better values), except for its largest buffer.
+    #[test]
+    fn a_better_adapter_is_asked_for_the_request_and_its_largest_buffer() {
+        let adapter = wgpu::Limits::default().or_better_values_from(&wgpu::Limits {
+            max_texture_dimension_2d: 16384,
+            max_inter_stage_shader_variables: 28,
+            max_bind_groups: 8,
+            min_uniform_buffer_offset_alignment: 64,
+            min_storage_buffer_offset_alignment: 32,
+            max_buffer_size: 4 << 30,
+            ..wgpu::Limits::default()
+        });
+        for gl in [false, true] {
+            assert_eq!(device_limits(egui_request(gl), &adapter), wgpu::Limits { max_buffer_size: 4 << 30, ..egui_request(gl) }, "gl: {gl}");
+        }
+    }
+
+    /// The buffer size follows the adapter both ways: above wgpu's default 256 MiB for large
+    /// command previews, and below it where the adapter has less, so the request is still accepted.
+    #[test]
+    fn the_buffer_size_is_the_adapters() {
+        let request = egui_request(false);
+        for size in [request.max_buffer_size * 8, request.max_buffer_size / 2] {
+            let adapter = wgpu::Limits { max_buffer_size: size, ..wgpu::Limits::default() };
+            let limits = device_limits(request.clone(), &adapter);
+            assert_eq!(limits.max_buffer_size, size);
+            assert_eq!(refused(&limits, &adapter), Vec::<&str>::new(), "{size}");
+        }
     }
 
     /// The first attempt is the start as it always was; OpenGL alone comes only where it was one of
