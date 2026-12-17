@@ -105,6 +105,16 @@ impl CopyToLayer {
     /// Copy with `delta` and end.
     fn finish(&self, s: &mut Session, delta: Vec2) -> Result<Step> {
         let handles: Vec<String> = self.sel.picked.iter().map(|h| h.hex()).collect();
+        // A destination that was there when it was chosen and is gone now is refused here, and so is
+        // a name whose trimmed form is another layer: the copy call would otherwise look for the
+        // trimmed name and land on that other layer.
+        let d = s.doc()?;
+        let swapped = self.layer.trim() != self.layer && d.layer(self.layer.trim()).is_some();
+        if d.layer(&self.layer).is_none() && (!self.may_create || swapped) {
+            s.set_selection(Vec::new());
+            s.echo(format!("no layer `{}`", self.layer));
+            return Ok(Step::Done);
+        }
         let r = run_copytolayer(s, &json!({ "handles": handles, "layer": self.layer, "create": self.may_create, "delta": [delta.x, delta.y] }));
         s.set_selection(Vec::new());
         match r {

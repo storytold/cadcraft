@@ -291,3 +291,46 @@ fn a_destination_renamed_while_the_prompt_waits_is_not_made_again() {
     assert_eq!(model_len(&s), 2);
     assert!(s.log.iter().any(|l| l.contains("no layer")), "{:?}", s.log);
 }
+
+/// The destination picked at the prompt is gone when the copy is made, and a layer with the trimmed
+/// name exists: the copy is refused, not sent to that other layer.
+#[test]
+fn a_picked_destination_that_is_gone_is_not_swapped_for_its_trimmed_name() {
+    let (mut s, zero, a) = scene();
+    s.doc_mut().unwrap().layers.push(cadcraft_doc::Layer::new(" A "));
+    s.doc_mut().unwrap().modify_entity(a, |e| e.common.layer = " A ".into()).unwrap();
+    s.start("copytolayer").unwrap();
+    s.input(Input::Pick(vec![zero])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Pick(vec![a])).unwrap();
+    assert!(s.prompt_text().contains("base point"), "{}", s.prompt_text());
+    s.execute("rename", &json!({ "table": "layer", "from": " A ", "to": "B" })).unwrap();
+    assert!(s.doc().unwrap().layer(" A ").is_none() && s.doc().unwrap().layer("A").is_some());
+    let before = model_len(&s);
+    s.log.clear();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(model_len(&s), before, "nothing was copied");
+    assert!(s.log.iter().any(|l| l.contains("no layer")), "{:?}", s.log);
+}
+
+/// An object whose layer name is not in the table, and whose trimmed form is another layer: agreeing
+/// to make it does not send the copy to that other layer.
+#[test]
+fn a_picked_name_missing_from_the_table_is_not_swapped_for_its_trimmed_form() {
+    let (mut s, zero, a) = scene();
+    s.doc_mut().unwrap().modify_entity(a, |e| e.common.layer = " A ".into()).unwrap();
+    assert!(s.doc().unwrap().layer(" A ").is_none() && s.doc().unwrap().layer("A").is_some());
+    s.start("copytolayer").unwrap();
+    s.input(Input::Pick(vec![zero])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Pick(vec![a])).unwrap();
+    assert!(s.prompt_text().contains("Create it?"), "{}", s.prompt_text());
+    s.cmdline("y").unwrap();
+    let before = model_len(&s);
+    s.log.clear();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(model_len(&s), before, "nothing was copied");
+    assert!(s.log.iter().any(|l| l.contains("no layer")), "{:?}", s.log);
+}
