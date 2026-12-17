@@ -37,6 +37,7 @@ fn drawing() -> Drawing {
         origin: Vec2::ZERO,
         background: None,
         pattern_lines: Vec::new(),
+        pixel_size: None,
     };
     let mut d = Drawing::new_metric();
     d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch)).unwrap();

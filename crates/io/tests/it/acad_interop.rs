@@ -610,6 +610,137 @@ fn an_untouched_attribute_keeps_its_stored_point_when_one_before_it_is_removed()
     assert!(back.len() == 1 && (back[0] - 70.0).abs() < 1e-6, "the attribute left is untouched and keeps its point: {back:?}");
 }
 
+/// The same for an Aligned or Fit attribute, whose height and width factor are the file's own
+/// measure of the string (#3927): with an attribute before it removed, or one put before it, an
+/// untouched one keeps them as read.
+#[test]
+fn an_untouched_fitted_attribute_keeps_its_read_size_when_one_before_it_is_removed_or_added() {
+    // `fit` is group 72: 3 Aligned, 5 Fit, between x = 100 and x = 130.
+    let attrib = |y: f64, value: &str, tag: &str, fit: u8, height: f64, width: f64| {
+        format!(
+            "0\nATTRIB\n8\n0\n10\n100.0\n20\n{y}\n30\n0\n40\n{height}\n1\n{value}\n41\n{width}\n2\n{tag}\n70\n0\n72\n{fit}\n11\n130.0\n21\n{y}\n31\n0\n"
+        )
+    };
+    let dxf = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\n0\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n\
+         0\nATTRIB\n8\n0\n10\n60.0\n20\n5.0\n30\n0\n40\n2.5\n1\nFIRST\n2\nT1\n70\n0\n72\n1\n11\n100.0\n21\n5.0\n31\n0\n{}{}0\nSEQEND\n8\n0\n0\nENDSEC\n0\nEOF\n",
+        attrib(15.0, "FITTED", "T2", 5, 2.5, 0.6),
+        attrib(25.0, "ALIGNED", "T3", 3, 1.25, 1.0),
+    );
+    // Tag, height and width factor of the two fitted attributes.
+    let sizes = |d: &Drawing| -> Vec<(String, f64, f64)> {
+        let attribs = d.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(&i.attribs) } else { None }).flatten();
+        attribs.filter(|a| a.tag != "T1").map(|a| (a.tag.clone(), a.text.height, a.text.width_factor)).collect()
+    };
+    let read_in = read(dxf.as_bytes(), "t.dxf").unwrap();
+    let as_read = sizes(&read_in);
+    assert_eq!(as_read.len(), 2);
+    let insert = read_in.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).expect("an INSERT").handle;
+    let mut differ = Vec::new();
+    for removed in [true, false] {
+        let mut d = read_in.clone();
+        d.modify_entity(insert, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                if removed {
+                    i.attribs.remove(0);
+                } else {
+                    let again = i.attribs[0].clone();
+                    i.attribs.insert(0, again);
+                }
+            }
+        })
+        .unwrap();
+        let back = sizes(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
+        assert_eq!(back.len(), 2, "removed {removed}");
+        for ((tag, height, width), (_, h, w)) in as_read.iter().zip(&back) {
+            if (height - h).abs() > 1e-9 || (width - w).abs() > 1e-9 {
+                differ.push(format!(
+                    "{tag} with the first {}: read {height} x {width}, written {h} x {w}",
+                    if removed { "removed" } else { "doubled" }
+                ));
+            }
+        }
+    }
+    assert!(differ.is_empty(), "{differ:#?}");
+}
+
+/// Two Aligned attributes with the same string need not agree on its size (a file can say
+/// anything): each keeps its own. With the attribute between them removed, the record of the
+/// first is nearer to the second than its own, and read at another distance between the points;
+/// the second must still take its own, not the first's scaled. Nor the first's as it is, where
+/// the two were read at one distance and at two heights.
+#[test]
+fn an_aligned_attribute_takes_its_own_record_before_a_neighbours_scaled_one() {
+    // The first attribute's second point and the second attribute's height.
+    for (first_to_x, second_height) in [(105.0, 2.0), (110.0, 3.0)] {
+        let mut d = read(two_aligned_attributes(first_to_x, second_height, true).as_bytes(), "t.dxf").unwrap();
+        let as_read = aligned_heights(&d);
+        assert_eq!(as_read.len(), 2);
+        let insert = d.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).expect("an INSERT").handle;
+        d.modify_entity(insert, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.attribs.remove(1);
+            }
+        })
+        .unwrap();
+        let back = aligned_heights(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
+        assert_eq!(back.len(), 2);
+        for ((tag, height), (_, h)) in as_read.iter().zip(&back) {
+            assert!((height - h).abs() < 1e-9, "{tag}: read with height {height}, written with {h} (first to {first_to_x})");
+        }
+    }
+}
+
+/// An Aligned attribute whose second point was moved has the height of its own record, scaled
+/// with the distance. Not that of the attribute after it, which has the same string and was read
+/// with its points as far apart as the first's are now: at a height of its own, or at the
+/// height the first has, which makes the first look like the second untouched.
+#[test]
+fn a_moved_aligned_attribute_scales_its_own_record_not_a_neighbours_at_that_distance() {
+    for second_height in [7.0, 2.0] {
+        let mut d = read(two_aligned_attributes(105.0, second_height, false).as_bytes(), "t.dxf").unwrap();
+        let as_read = aligned_heights(&d);
+        let insert = d.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).expect("an INSERT").handle;
+        d.modify_entity(insert, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind
+                && let Some(second) = &mut i.attribs[0].text.align_pt
+            {
+                second.x = 110.0;
+            }
+        })
+        .unwrap();
+        let back = aligned_heights(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
+        assert_eq!((as_read.len(), back.len()), (2, 2));
+        let (read_height, written) = (as_read[0].1, back[0].1);
+        assert!((written - 2.0 * read_height).abs() < 1e-9, "twice as far apart, twice the height read ({read_height}): {written}");
+        assert!((back[1].1 - as_read[1].1).abs() < 1e-9, "the second is untouched: {} then {}", as_read[1].1, back[1].1);
+    }
+}
+
+/// An INSERT with two Aligned attributes of one string, A and B, both from x = 100: A to
+/// `first_to_x` at height 2, B to x = 110 at `second_height`. `between` puts a left-justified
+/// attribute P between them.
+fn two_aligned_attributes(first_to_x: f64, second_height: f64, between: bool) -> String {
+    let aligned = |y: f64, to_x: f64, height: f64, tag: &str| {
+        format!("0\nATTRIB\n8\n0\n10\n100.0\n20\n{y}\n30\n0\n40\n{height}\n1\nSAME\n2\n{tag}\n70\n0\n72\n3\n11\n{to_x}\n21\n{y}\n31\n0\n")
+    };
+    let p = "0\nATTRIB\n8\n0\n10\n60.0\n20\n15.0\n30\n0\n40\n2.5\n1\nBETWEEN\n2\nP\n70\n0\n72\n1\n11\n100.0\n21\n15.0\n31\n0\n";
+    format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\n0\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n{}{}{}0\nSEQEND\n8\n0\n0\nENDSEC\n0\nEOF\n",
+        aligned(5.0, first_to_x, 2.0, "A"),
+        if between { p } else { "" },
+        aligned(25.0, 110.0, second_height, "B"),
+    )
+}
+
+/// Tag and height of the attributes [`two_aligned_attributes`] calls A and B.
+fn aligned_heights(d: &Drawing) -> Vec<(String, f64)> {
+    let attribs = d.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(&i.attribs) } else { None }).flatten();
+    attribs.filter(|a| a.tag != "P").map(|a| (a.tag.clone(), a.text.height)).collect()
+}
+
 /// An attribute with no value draws nothing, so nothing is drawn from the wrong end when its
 /// stored point is its alignment point (group 10 equal to group 11). Untouched, it keeps that
 /// point like other untouched text, whatever its justification.

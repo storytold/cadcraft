@@ -512,7 +512,17 @@ pub(super) fn entity_with_table_budget(
             let u = t.p(11);
             let v = t.p(12);
             // Clip vertices are in pixel space: origin at the image's top-left corner, y pointing down.
-            let pts: Vec<Vec2> = t.pts(14).into_iter().map(|q| o.xy() + u.xy() * (q.x + 0.5) + v.xy() * (0.5 - q.y)).collect();
+            let mut clip = t.pts(14);
+            // A rectangular boundary (type 1) is stored as two opposite corners: the rectangle
+            // between them, in pixel space, so that it turns with the image's vectors.
+            // The boundary type outside application groups, whose codes are the application's.
+            let kind = super::common::outside_app(t.0).find(|(_, g)| g.code == 71).map(|(_, g)| g.i64());
+            if kind == Some(1)
+                && let [a, c] = clip[..]
+            {
+                clip = vec![a, Vec2::new(c.x, a.y), c, Vec2::new(a.x, c.y)];
+            }
+            let pts: Vec<Vec2> = clip.into_iter().map(|q| o.xy() + u.xy() * (q.x + 0.5) + v.xy() * (0.5 - q.y)).collect();
             EntityKind::Wipeout(Wipeout { boundary: pts })
         }
         // The file path comes from the IMAGEDEF object (`dxf_image::resolve`).
@@ -782,12 +792,26 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
 /// can't be placed are counted in `skipped`.
 /// The entity of a POLYLINE, with its mesh faces (advancing `i` past its VERTEX records). `None`
 /// for a mesh without faces.
-pub(super) fn polyline_entity(recs: &[(String, &[Tag])], i: &mut usize, t: &T) -> Option<(Common, EntityKind, Vec<EntityKind>)> {
+/// `keep_going(i)` is asked every [`super::Rx::RECORDS_PER_CHECK`] records whether to read on: a
+/// cancelled read answers no, and the record left at `i` stops the caller's next check.
+pub(super) fn polyline_entity(
+    recs: &[(String, &[Tag])],
+    i: &mut usize,
+    t: &T,
+    keep_going: &dyn Fn(usize) -> bool,
+) -> Option<(Common, EntityKind, Vec<EntityKind>)> {
     let flags = t.i(70).unwrap_or(0);
     let mut pts: Vec<(Vec3, f64, f64, f64)> = Vec::new();
     // Polyface face records (VERTEX 70 bit 128 without 64): vertex indices 71–74.
     let mut faces: Vec<[i64; 4]> = Vec::new();
+    let mut next_check = *i + super::Rx::RECORDS_PER_CHECK;
     while let Some((k2, t2)) = recs.get(*i) {
+        if *i >= next_check {
+            if !keep_going(*i) {
+                break;
+            }
+            next_check = *i + super::Rx::RECORDS_PER_CHECK;
+        }
         if k2 == "VERTEX" {
             let tt = T(t2);
             let vflags = tt.i(70).unwrap_or(0);
@@ -871,9 +895,17 @@ pub(super) fn reference_left_tilted(n: Vec3) -> bool {
 /// The ATTRIB records after an INSERT, advancing `i` past them and their SEQEND. Those of a
 /// reference read as is in its tilted plane (`left_tilted`, [`reference_left_tilted`]) stay as
 /// read with it.
-pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilted: bool) -> Vec<Attrib> {
+/// `keep_going` as for [`polyline_entity`].
+pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilted: bool, keep_going: &dyn Fn(usize) -> bool) -> Vec<Attrib> {
     let mut attribs = Vec::new();
+    let mut next_check = *i + super::Rx::RECORDS_PER_CHECK;
     while let Some((k2, t2)) = recs.get(*i) {
+        if *i >= next_check {
+            if !keep_going(*i) {
+                break;
+            }
+            next_check = *i + super::Rx::RECORDS_PER_CHECK;
+        }
         if k2 == "ATTRIB" {
             let tt = T(t2);
             // A multiline attribute has its text as embedded MTEXT after its own groups.

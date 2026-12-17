@@ -547,3 +547,102 @@ fn saved_xref_paths_ignore_letter_case() {
     assert_eq!(status(&s, "plan"), Some(XrefStatus::Loaded), "{:?}", s.log);
     assert!(objects(&s, "plan") > 0);
 }
+
+/// Save `host` as a DXF file that stores no view: the writer always stores one (the extents, when
+/// the drawing holds none), so the view centre (12/22) is taken out of the `*Active` record
+/// written. A DXF file that keeps its tile (and its twist) but no view, as other programs may
+/// write one.
+fn save_without_view(host: &Drawing, path: &Path) {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let text = String::from_utf8(cadcraft_io::write(host, path).unwrap()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let (mut kept, mut in_active, mut dropped) = (Vec::new(), false, 0);
+    for pair in lines.chunks(2) {
+        let code = pair[0].trim();
+        if code == "0" {
+            in_active = false;
+        }
+        if code == "2" && pair.get(1).is_some_and(|v| v.trim().eq_ignore_ascii_case("*Active")) {
+            in_active = true;
+        }
+        if in_active && (code == "12" || code == "22") {
+            dropped += 1;
+            continue;
+        }
+        kept.extend_from_slice(pair);
+    }
+    assert_eq!(dropped, 2, "one *Active record, one centre");
+    std::fs::write(path, kept.join("\n") + "\n").unwrap();
+    let back = cadcraft_io::read(&std::fs::read(path).unwrap(), "host.dxf").unwrap();
+    assert!(back.header.saved_view().is_none());
+}
+
+const TOO_LARGE: &str = "The drawing is too large to fit in the view.";
+
+/// An xref that makes the drawing too large for a view (#3812): OPEN fitted the host alone, and
+/// the xref pass keeps that view and says why it didn't frame the drawing with the xref. Turned
+/// an eighth of a turn, the box of both lines loses its (1.3e308, 1.3e308) corner to the
+/// overflow. The pass used to fit the three corners left; their width times the canvas height
+/// overflowed, so the view was refused and stayed, but nothing said why.
+#[test]
+fn an_xref_too_large_for_the_view_keeps_the_view_and_says_so() {
+    use cadcraft_engine::doc::geom::Vec2;
+    use cadcraft_engine::doc::{VportConfig, VportTile};
+    hooks();
+    let dir = folder("too-large");
+    let mut far = Drawing::new_metric();
+    line(&mut far, "0", (1.2e308, 1.3e308), (1.3e308, 1.3e308));
+    save(&far, &dir.join("far.dxf"));
+    // The host: a 100-long line, the xref, and its view turned pi/4, with no saved view.
+    let turn = std::f64::consts::FRAC_PI_4;
+    let mut host = host_with(&[("far.dxf", false)]);
+    line(&mut host, "0", (0.0, 0.0), (100.0, 0.0));
+    host.vports.retain(|c| !c.is_active());
+    let tile = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: Vec2::new(50.0, 0.0), height: 60.0, aspect: 1.5, twist: turn };
+    host.vports.insert(0, VportConfig { name: VportConfig::ACTIVE.into(), tiles: vec![tile] });
+    let path = dir.join("host.dxf");
+    save_without_view(&host, &path);
+
+    let mut s = Session::new();
+    s.viewport_px = (1500.0, 1000.0);
+    let r = s.execute("open", &json!({ "path": path.to_string_lossy() })).unwrap();
+    // The reply says so too, and a viewer does not fit the drawing again.
+    assert_eq!(r["view_refused"], true, "{r}");
+    assert_eq!((status(&s, "far"), objects(&s, "far")), (Some(XrefStatus::Loaded), 1));
+    // The host's line, framed in the turned view.
+    let v = s.state().unwrap().view();
+    assert!((v.twist - turn).abs() < 1e-9, "{v:?}");
+    assert!((v.center.x - 50.0).abs() < 1e-6 && v.center.y.abs() < 1e-6, "{v:?}");
+    assert!(v.height > 50.0 && v.height < 100.0, "{v:?}");
+    assert_eq!(s.log.iter().filter(|m| *m == TOO_LARGE).count(), 1, "{:?}", s.log);
+}
+
+/// A drawing with no saved view and an ordinary xref far larger than the host (#3833 review):
+/// OPEN fits the host, and the xref pass frames the host with the xref, saying nothing.
+#[test]
+fn a_large_xref_that_fits_frames_the_drawing_and_says_nothing() {
+    hooks();
+    let dir = folder("large-fits");
+    let mut site = Drawing::new_metric();
+    for i in 0..1000 {
+        let x = i as f64 * 1000.0;
+        line(&mut site, "0", (x, 0.0), (x + 500.0, 500_000.0));
+    }
+    save(&site, &dir.join("site.dxf"));
+    let mut host = host_with(&[("site.dxf", false)]);
+    line(&mut host, "0", (0.0, 0.0), (100.0, 0.0));
+    let path = dir.join("host.dxf");
+    save_without_view(&host, &path);
+
+    let mut s = Session::new();
+    s.viewport_px = (1500.0, 1000.0);
+    let r = s.execute("open", &json!({ "path": path.to_string_lossy() })).unwrap();
+    assert_eq!(r["view_refused"], false, "{r}");
+    assert_eq!((status(&s, "site"), objects(&s, "site")), (Some(XrefStatus::Loaded), 1000));
+    // The whole site in view: the view is at least as tall as the site and, at the canvas's
+    // 3:2, at least as wide, centred on it.
+    let v = s.state().unwrap().view();
+    assert!(v.height >= 500_000.0 && v.height * 1.5 >= 999_500.0, "{v:?}");
+    assert!((v.center.x - 499_750.0).abs() < 1.0 && (v.center.y - 250_000.0).abs() < 1.0, "{v:?}");
+    assert!(!s.log.iter().any(|m| m == TOO_LARGE), "{:?}", s.log);
+}
