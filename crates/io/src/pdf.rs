@@ -933,6 +933,14 @@ fn write_page(
         let link = LinkAnnotation::new(rect, Target::Action(LinkAction::new(uri).into()));
         page.add_annotation(Annotation::new_link(link, None));
     }
+    // A twisted window clips further to its rotated polygon (as PNG blanks to it).
+    // Build it before pushing any clip: a polygon that cannot be built is an
+    // error, not a silent fallback to the rectangle alone, and no early return
+    // may leave the surface's clip stack unbalanced.
+    let poly = match p.clip_poly.as_deref() {
+        Some(points) => Some(polygon_path(points).ok_or_else(|| IoError::Format("the window clip polygon has a non-finite point".into()))?),
+        None => None,
+    };
     let mut surface = page.surface();
     // The surface's y axis points down; flip it so we draw in PDF points (y up).
     surface.push_transform(&Transform::from_row(1.0, 0.0, 0.0, -1.0, 0.0, h));
@@ -940,12 +948,8 @@ fn write_page(
     let mut drawn = Ok(());
     if let Some(clip) = rect_path(p.clip_pt.min, p.clip_pt.max) {
         surface.push_clip_path(&clip, &FillRule::NonZero);
-        // A twisted window clips further to its rotated polygon (as PNG blanks to it).
-        // A polygon that cannot be built is an error, not a silent fallback to
-        // the rectangle alone.
-        if let Some(points) = p.clip_poly.as_deref() {
-            let poly = polygon_path(points).ok_or_else(|| IoError::Format("the window clip polygon has a non-finite point".into()))?;
-            surface.push_clip_path(&poly, &FillRule::NonZero);
+        if let Some(poly) = poly.as_ref() {
+            surface.push_clip_path(poly, &FillRule::NonZero);
             drawn = marks(&mut surface, p, groups, fonts, images);
             surface.pop();
         } else {
@@ -1461,6 +1465,31 @@ mod saved_setup_tests {
         assert!(cadcraft_geom::point_in_polygon(poly, centre), "window centre inside the polygon clip");
         let past_edge = to_pt(cadcraft_geom::Vec2::new(110.0, 50.0).rotate(std::f64::consts::FRAC_PI_4));
         assert!(!cadcraft_geom::point_in_polygon(poly, past_edge), "past the window edge is outside the polygon clip");
+    }
+
+    /// A window clip polygon that cannot be built (a non-finite point) fails the
+    /// page instead of silently falling back to the rectangle clip alone.
+    #[test]
+    fn an_unbuildable_window_clip_polygon_fails_the_page() {
+        let metadata = Metadata { creator: "CADCraft".into(), producer: "CADCraft".into(), ..Metadata::default() };
+        let mut writer = Writer::new(kr::SerializeSettings::default(), metadata);
+        let page = SheetPage {
+            media: Vec2::new(595.0, 842.0),
+            list: cadcraft_render::DisplayList::default(),
+            map: Map { from: Vec2::ZERO, s: 1.0, to: Vec2::ZERO, k: 1.0 },
+            clip_pt: Bounds2::new(Vec2::new(10.0, 10.0), Vec2::new(500.0, 500.0)),
+            clip_poly: Some(vec![Vec2::new(0.0, 0.0), Vec2::new(f64::NAN, 1.0), Vec2::new(5.0, 5.0)]),
+            layers: Vec::new(),
+            links: Vec::new(),
+            label: "sheet".into(),
+        };
+        let mut fonts = fonts::Fonts::new(true);
+        let mut images = std::collections::HashMap::new();
+        match write_page(writer.document_mut(), &page, &Groups::default(), &mut fonts, &mut images) {
+            Err(Failure::Io(IoError::Format(msg))) => assert!(msg.contains("window clip polygon has a non-finite point"), "{msg}"),
+            Err(_) => panic!("expected a format error"),
+            Ok(()) => panic!("the unbuildable window clip polygon must fail the page"),
+        }
     }
 
     /// A window plot is clipped to the window placed on the sheet, not to the whole printable
