@@ -52,7 +52,8 @@
 //! - Recheck the active drawing and target before using cached data. Avoid drawing
 //!   changes or expensive work during painting.
 //! - Use `Field` for read-only data. An `Action` runs only when the user activates its button.
-//!   CADCraft runs it through `CadApp::run` and reports errors in the status area.
+//!   CADCraft commits pending field edits first, then runs the command. Close actions
+//!   use the interactive save prompt, including when given a drawing index.
 //!   Changing the drawing, revision, selection or command target drops button focus.
 //!   The command owns validation and Undo. If the selection changes, remaining groups
 //!   are evaluated on the next frame.
@@ -103,18 +104,28 @@ impl CadApp {
         true
     }
 
-    /// Return the selection for the built-in rows, refreshing it only after a command.
-    pub(crate) fn show_property_groups(&mut self, ui: &mut egui::Ui) -> Vec<Handle> {
-        let selection = self.session.selection();
-        let Some((command, params)) = self.group_action(ui, &selection) else { return selection };
-        if let Err(error) = self.run(command, params) {
+    pub(crate) fn run_group_action(&mut self, command: &str, params: Value) {
+        // The engine's programmatic close commands discard unsaved work without asking.
+        if command.eq_ignore_ascii_case("close") {
+            let index = match params.get("index") {
+                None => None,
+                Some(value) => match value.as_u64().and_then(|n| usize::try_from(n).ok()) {
+                    Some(i) => Some(i),
+                    None => {
+                        self.set_status(crate::tl!("Invalid drawing index"));
+                        return;
+                    }
+                },
+            };
+            self.request_close(index);
+        } else if command.eq_ignore_ascii_case("closeall") {
+            self.request_close_all();
+        } else if let Err(error) = self.run(command, params) {
             self.set_status(error);
         }
-        ui.ctx().request_repaint();
-        self.session.selection()
     }
 
-    fn group_action(&self, ui: &mut egui::Ui, selection: &[Handle]) -> Option<(&'static str, Value)> {
+    pub(crate) fn group_action(&self, ui: &mut egui::Ui, selection: &[Handle]) -> Option<(&'static str, Value)> {
         if selection.is_empty() {
             return None;
         }
@@ -133,7 +144,8 @@ impl CadApp {
                                 // A button in the same row can now target a different object.
                                 // Keep the header state, but never transfer focus or a press to a new action.
                                 let drawing = self.session.state().ok().map(|st| (st.uid, st.revision));
-                                let target = (group.id, drawing, selection, label, command, &params);
+                                // Opening or closing another tab can change the meaning of a drawing index.
+                                let target = (group.id, self.session.doc_epoch, drawing, selection, label, command, &params);
                                 let button = ui.push_id(target, |ui| ui.button(crate::i18n::t(label))).inner;
                                 if button.clicked() {
                                     return Some((command, params));

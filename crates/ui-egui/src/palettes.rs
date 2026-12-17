@@ -1003,11 +1003,21 @@ fn plot_style_table_row(
 
 /// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
 pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
-    let t = Tokens::get();
     properties_header(app, ui);
-    let sel = app.show_property_groups(ui);
+    let sel = app.session.selection();
+    let action = app.group_action(ui, &sel);
+    // A click can also commit a focused field. Finish that edit before the requested action.
+    property_rows(app, ui, &sel);
+    if let Some((command, params)) = action {
+        app.run_group_action(command, params);
+        ui.ctx().request_repaint();
+    }
+}
+
+fn property_rows(app: &mut CadApp, ui: &mut egui::Ui, sel: &[cadcraft_doc::Handle]) {
+    let t = Tokens::get();
     let uid = app.session.state().ok().map(|st| st.uid);
-    // Handles are local to a drawing. A command above can switch drawings before focus loss commits a draft.
+    // Handles are local to a drawing, so editor state must also include the drawing identity.
     let fields = ui.scope_id().with(uid);
     let Ok(d) = app.session.doc() else { return };
     ui.add_space(4.0);
@@ -1171,7 +1181,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     // What the palette works out from the selection is kept while the drawing and the selection
     // stay as they are: with thousands of objects selected, redoing it every frame is slow.
     let memo =
-        selection_memo(ui, app, &sel, (lu, lp, app.session.angle_settings().shown(0.0).to_bits(), app.session.angle_settings().shown(1.0).to_bits()));
+        selection_memo(ui, app, sel, (lu, lp, app.session.angle_settings().shown(0.0).to_bits(), app.session.angle_settings().shown(1.0).to_bits()));
     let same = |key: &'static str, f: &dyn Fn(&cadcraft_doc::Entity) -> String| -> String {
         memo.get(key, || {
             let vals: Vec<String> = sel.iter().filter_map(|h| d.entity(*h)).map(|e| f(e)).collect();
@@ -1317,9 +1327,9 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
     };
     // Text, mtext and dimensions: the rows the engine describes, for one or many of them.
-    let desc = described::described(ui, app, &sel);
+    let desc = described::described(ui, app, sel);
     let mut edit: Option<described::Edit> = None;
-    let drawn = desc.as_ref().is_some_and(|desc| described::groups(ui, d, desc, ids, &mut edit, &mut bad));
+    let drawn = desc.as_ref().is_some_and(|desc| described::groups(ui, fields, d, desc, ids, &mut edit, &mut bad));
     if !drawn && sel.len() == 1 {
         group(ui, "Geometry");
         match &e.kind {
