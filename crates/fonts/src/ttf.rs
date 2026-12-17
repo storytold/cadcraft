@@ -452,8 +452,10 @@ fn user_dirs() -> Vec<PathBuf> {
     dirs_lock().clone()
 }
 
-/// Counts changes to the set of fonts ([`set_font_dirs`], [`rescan`]): text drawn before a change
-/// may have been drawn with another font.
+/// Counts changes to what font lookups answer: the font set ([`set_font_dirs`], [`rescan`],
+/// [`register`]) and FONTALT and FONTFALLBACK ([`set_font_alt`], [`set_fallback_fonts`]). Text
+/// drawn before a change may have been drawn with another font; every change bumps it through
+/// [`changed`].
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The font set's change count (see [`GENERATION`]).
@@ -511,7 +513,6 @@ pub fn rescan() {
     g.user.clear();
     g.face_names.clear();
     drop(g);
-    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // The per-thread lookup caches start over too: the folders' fonts are gone from the shared tables.
     changed();
     // SHX files in the same folders: the SHX font table looks there too.
@@ -892,6 +893,8 @@ static LOOKUP_GENERATION: AtomicU64 = AtomicU64::new(0);
 fn changed() {
     // Release: a thread that sees the new generation also sees what changed.
     LOOKUP_GENERATION.fetch_add(1, Ordering::Release);
+    // The public count the drawing caches key on follows every change too.
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The generation now, taken before a lookup whose answer [`keep`] may cache.
@@ -1913,6 +1916,27 @@ mod local_cache_tests {
         let huge = Arc::new(GlyphOutline { points: MAX_LOCAL_GLYPH_POINTS / 2, cap: 1.0, ..Default::default() });
         l.keep_glyph(key(500), &huge);
         assert!(!l.glyphs.contains_key(&key(500)), "an outline above a quarter of the budget isn't kept");
+    }
+
+    /// FONTALT, FONTFALLBACK and a registered font change what lookups answer, so each one moves
+    /// the generation that drawing caches (the Text Style preview, the canvas list) key on.
+    #[test]
+    fn a_lookup_change_moves_the_font_generation() {
+        let name = "cadcraft-generation-registered.ttf";
+        let before = generation();
+        set_font_alt("cadcraft-generation-alt.ttf");
+        assert_ne!(generation(), before, "FONTALT");
+        let before = generation();
+        set_fallback_fonts("cadcraft-generation-fallback.ttf");
+        assert_ne!(generation(), before, "FONTFALLBACK");
+        let before = generation();
+        register(name, Vec::new());
+        assert_ne!(generation(), before, "a registered font");
+        set_font_alt("");
+        set_fallback_fonts("");
+        let mut g = lock();
+        g.files.remove(&key(name));
+        g.registered.remove(&key(name));
     }
 }
 

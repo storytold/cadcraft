@@ -994,7 +994,8 @@ fn preview(ui: &mut egui::Ui, d: &Drawing, style: &TextStyle, size: egui::Vec2) 
     // The drawing area's color, as the theme and the user's model background give it.
     let bg = Tokens::get().canvas;
     (w, h, bg.to_array()).hash(&mut hasher);
-    // A rescan or font folder change can find the font the style names, as the canvas redraws for it
+    // A rescan, a font folder, a registered font, or FONTALT or FONTFALLBACK can change which font the
+    // style names resolves to, as the canvas redraws for it
     (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation()).hash(&mut hasher);
     let key = hasher.finish();
     let id = egui::Id::unique(("textstyle_preview", w, h));
