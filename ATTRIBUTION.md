@@ -13,9 +13,25 @@ committed. Font files are not added here: shared fonts live in
 exception is the ArtCraft brand in `docs/brand/`: ArtCraft trademarks, not open source, used under
 `docs/brand/LICENSE-brand.txt`.
 
-Generated-in-code assets are original and have no file to list:
+Generated-in-code assets are listed here with their provenance and have no file to list:
 - the UI icon set (`crates/ui-egui/src/icons.rs`);
-- the "CADCraft Stroke" single-stroke drafting font (`crates/fonts/src/stroke.rs`);
+- the "CADCraft Stroke" single-stroke drafting font (`crates/fonts/src/stroke.rs`):
+  derived from the Hershey Simplex vector font under the Hershey use notice,
+  taken from the published Hershey tables in the p5-hershey-js project (data
+  file `p5.hershey.data.js` at commit 3551499e6ee5; MIT-licensed code) and
+  transformed onto CADCraft's grid as the file header describes (0.7 horizontal
+  condense; scaled 'o' degree/bullet, '+' over '-' for ±, mapped '/' slashed O,
+  Hershey accent glyphs for Latin-1 diacritics, Hershey Greek mu for µ).
+  Acknowledgements distributed with the data per the Hershey use notice: "The
+  Hershey Fonts were originally created by Dr. A. V. Hershey while working at
+  the U. S. National Bureau of Standards." "The format of the Font data in
+  this distribution was originally created by James Hurt Cognition, Inc. 900
+  Technology Park Drive Billerica, MA 01821 (mit-eddie!ci-dandelion!hurt)." Terms:
+  https://fedoraproject.org/wiki/Licensing/HersheyFontLicense (conversion into
+  any format except the NTIS format is allowed; this table is such a
+  conversion). No Autodesk font files, glyph data or code are included; an
+  earlier measurement-derived table was removed in this change (see the #4054
+  provenance discussion);
 - the standard linetype and hatch-pattern libraries (`crates/doc/src/library.rs`; industry-common
   names, our own dash/spacing values);
 - the colour index palette, generated from its structure (`crates/color/src/lib.rs`);
