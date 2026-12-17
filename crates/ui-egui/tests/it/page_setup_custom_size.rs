@@ -116,3 +116,22 @@ fn an_inch_layout_types_its_sheet_in_inches() {
     assert_eq!(p.width_mm, 300.0);
     assert!((p.height_mm - 2540.0).abs() < 1e-9, "{}", p.height_mm);
 }
+
+#[test]
+fn a_size_typed_in_one_drawing_stays_out_of_the_next() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let strip = json!({ "layout": "Layout1", "device": "CADCraft PDF", "paperUnits": "mm", "width": 594.0, "height": 5000.0 });
+    app.run("pagesetup", strip.clone()).unwrap();
+    app.run("new", json!({})).unwrap();
+    app.run("pagesetup", strip).unwrap();
+    app.run("document.switch", json!({ "index": 0 })).unwrap();
+    app.start("pagesetup");
+    let mut h = harness(app);
+    type_in(&mut h, "Width (mm)", "0");
+    assert!(h.query_by_label_contains("Type a size from 1 to").is_some());
+    // The manager stays open on the other drawing's Layout1, same device and units.
+    h.state_mut().run("document.switch", json!({ "index": 1 })).unwrap();
+    h.run_steps(5);
+    assert!(h.query_by_label_contains("Type a size from 1 to").is_none());
+    assert_eq!(h.get_by_label("Width (mm)").value().as_deref(), Some("5000"));
+}

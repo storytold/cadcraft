@@ -552,6 +552,7 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
 /// Page Setup Manager over layouts sorted by tab order; returns the selected setup command.
 fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let t = Tokens::get();
+    let uid = drawing_uid(app);
     let Ok(d) = app.session.doc() else {
         no_drawing(ctx, "Page Setup Manager", open);
         return None;
@@ -600,7 +601,7 @@ fn page_setup(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action 
             let unit_mm = cadcraft_render::paper::page_unit_mm(d, page);
             let rows = PageRows { areas: &["layout"], scale: true, center: true, paper_mm: Some(unit_mm == 1.0), unit_mm };
             egui::Grid::new("pagesetup_grid").num_columns(2).spacing(vec2(10.0, 6.0)).show(right, |ui| {
-                if let Some((k, v)) = page_rows(ui, egui::Id::unique(("pagesetup", name, opened)), page, &rows, &choices, None) {
+                if let Some((k, v)) = page_rows(ui, egui::Id::unique(("pagesetup", uid, name, opened)), page, &rows, &choices, None) {
                     if k == NEW_TABLE || k == EDIT_TABLE {
                         menu = Some(((k, v), name.clone()));
                     } else {
@@ -1141,6 +1142,8 @@ const MODEL_AREAS: &[&str] = &["extents", "display", "limits", "window"];
 #[derive(Clone)]
 struct PlotState {
     generation: u32,
+    /// The drawing it was opened on: another drawing opens the dialog afresh.
+    uid: Option<u64>,
     /// "Model" or a layout name.
     target: String,
     page: cadcraft_doc::PageSetup,
@@ -1270,10 +1273,22 @@ fn custom_sheet(page: &cadcraft_doc::PageSetup) -> bool {
     cadcraft_engine::cmd::plotters::custom_paper(device.as_ref(), page)
 }
 
+/// The drawing shown, which the dialogs' size fields keep their text apart by.
+fn drawing_uid(app: &CadApp) -> Option<u64> {
+    app.session.state().ok().map(|s| s.uid)
+}
+
+/// The id the Plot dialog's size fields hang off: a new dialog, another target or another drawing
+/// starts without the text a size field held in the last one.
+fn plot_salt(st: &PlotState) -> egui::Id {
+    egui::Id::unique(("plot", st.uid, st.target.as_str(), st.generation))
+}
+
 /// The Plot dialog: what to plot, on which paper and at what scale; OK asks where to save the PDF
 /// (where the host has a file dialog) and runs `plot` with those settings.
 fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let t = Tokens::get();
+    let uid = drawing_uid(app);
     let Ok(d) = app.session.doc() else {
         no_drawing(ctx, "Plot", open);
         return None;
@@ -1283,7 +1298,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     layouts.sort_by_key(|l| l.0);
     targets.extend(layouts.into_iter().map(|l| l.1));
     let generation = PLOT_GEN.load(Ordering::Relaxed);
-    let kept = temp::<PlotState>(ctx, "plot_state").filter(|s| s.generation == generation && targets.contains(&s.target));
+    let kept = temp::<PlotState>(ctx, "plot_state").filter(|s| s.generation == generation && s.uid == uid && targets.contains(&s.target));
     // Print... from a preview belongs to the dialog it was opened from: a dialog opened afresh
     // drops one left over.
     if kept.is_none() {
@@ -1297,6 +1312,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         }
         PlotState {
             generation,
+            uid,
             page: plot_page(d, &target),
             target,
             window: [ext.min.x, ext.min.y, ext.max.x, ext.max.y],
@@ -1307,8 +1323,7 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     });
     let model = st.target == "Model";
     let choices = PageChoices::new(ctx, d);
-    // A new dialog starts without the text a size field held in the last one.
-    let salt = egui::Id::unique(("plot", st.target.as_str(), st.generation));
+    let salt = plot_salt(&st);
     let unit_mm = if model { 1.0 } else { cadcraft_render::paper::page_unit_mm(d, &st.page) };
     let offset_supported =
         choices.devices.iter().find(|dev| dev.name.eq_ignore_ascii_case(&st.page.device)).is_none_or(|dev| dev.output.as_str() != "svg");
@@ -1391,6 +1406,12 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         ui.separator();
         // After the size rows, so text they dropped this pass no longer holds the buttons.
         let sized = !size_invalid(ctx, salt, unit_mm);
+        if !sized {
+            // A Print... from the preview is dropped once a size is wrong, also while the
+            // printers are still being listed: correcting it asks for another Print or OK.
+            set_temp(ctx, PLOT_NOW, false);
+            ok = false;
+        }
         ui.horizontal(|ui| {
             let hover = if model { "Remember this plot style table for Model" } else { "Save these settings in the layout's page setup" };
             if ui.add_enabled(sized, egui::Button::new("Apply to Layout")).on_hover_text(hover).clicked() {
@@ -1595,6 +1616,7 @@ mod plot_dialog_tests {
         let d = cadcraft_doc::Drawing::new_metric();
         PlotState {
             generation: 0,
+            uid: None,
             page: plot_page(&d, target),
             target: target.into(),
             window: [0.0, 0.0, 10.0, 10.0],
@@ -1774,6 +1796,56 @@ mod plot_dialog_tests {
         apply_page_change(&mut st.page, "paper", &json!(cadcraft_engine::cmd::plotters::find_device("CADCraft PDF").unwrap().papers[0].name));
         assert!(!custom_sheet(&st.page));
         assert!(plot_params(&st, None).get("width").is_none());
+    }
+
+    /// One frame of the Plot dialog, open.
+    fn plot_frame(app: &mut CadApp, ctx: &egui::Context) {
+        let mut open = true;
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            plot(app, ui.ctx(), &mut open);
+        });
+        out.textures_delta.clear();
+    }
+
+    /// A Print... from the preview does not plot a size the dialog's own OK refuses.
+    #[test]
+    fn a_queued_print_waits_on_a_valid_size() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        let strip = json!({ "layout": "Layout1", "device": "CADCraft PDF", "width": 594.0, "height": 5000.0 });
+        app.run("pagesetup", strip).unwrap();
+        plot_frame(&mut app, &ctx);
+        let mut st = temp::<PlotState>(&ctx, "plot_state").unwrap();
+        st.target = "Layout1".into();
+        st.page = app.session.doc().unwrap().layout("Layout1").unwrap().page.clone();
+        set_temp(&ctx, "plot_state", st.clone());
+        let [width, _] = size_ids(plot_salt(&st));
+        ctx.data_mut(|d| d.insert_temp(width, "0".to_string()));
+        set_flag(&ctx, PLOT_NOW, true);
+        let log = app.session.log.len();
+        plot_frame(&mut app, &ctx);
+        assert!(app.session.log[log..].is_empty(), "nothing plotted: {:?}", &app.session.log[log..]);
+    }
+
+    /// The dialog left open on one drawing opens afresh on another, without that drawing's
+    /// settings or its waiting Print....
+    #[test]
+    fn another_drawing_opens_the_plot_dialog_afresh() {
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        let mut app = CadApp::new(Session::new(), crate::Services::default());
+        plot_frame(&mut app, &ctx);
+        let first = temp::<PlotState>(&ctx, "plot_state").unwrap().uid;
+        assert!(first.is_some());
+        app.run("new", json!({})).unwrap();
+        set_flag(&ctx, PLOT_NOW, true);
+        let log = app.session.log.len();
+        plot_frame(&mut app, &ctx);
+        let st = temp::<PlotState>(&ctx, "plot_state").unwrap();
+        assert_ne!(st.uid, first);
+        assert_eq!(st.uid, drawing_uid(&app));
+        assert!(app.session.log[log..].is_empty(), "nothing plotted: {:?}", &app.session.log[log..]);
     }
 
     /// A custom Model sheet without a device plots its size with its margins.
