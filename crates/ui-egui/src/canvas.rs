@@ -122,6 +122,10 @@ pub struct CanvasState {
     /// [`cadcraft_fonts::shx::generation`]): a new font folder redraws the text.
     font_generation: u64,
     key: ListKey,
+    /// Hash of the most recently active viewport's quiet view state (handle, centre, height,
+    /// twist), kept while paper space has no active viewport so a layout list built before an
+    /// MSPACE pan/zoom cannot look current after leaving the viewport.
+    last_vp_view: Option<u64>,
     /// The area `list` was built for (hatch patterns exist only inside it); a view leaving it
     /// rebuilds the list.
     window: Option<Bounds2>,

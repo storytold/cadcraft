@@ -71,6 +71,15 @@ pub(super) fn font_generation() -> u64 {
     cadcraft_fonts::ttf::generation().wrapping_add(cadcraft_fonts::shx::generation() << 32)
 }
 
+/// Hash the quiet MSPACE viewport view state that changes without bumping the drawing revision:
+/// the viewport handle, view centre, view height and view twist.
+fn vp_view_hash(h: Handle, vp: &cadcraft_doc::Viewport) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut s = std::collections::hash_map::DefaultHasher::new();
+    (h, vp.view_center.x.to_bits(), vp.view_center.y.to_bits(), vp.view_height.to_bits(), vp.view_twist().to_bits()).hash(&mut s);
+    s.finish()
+}
+
 pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], ctx: &egui::Context) {
     let px = 1.0 / xf.scale;
     let fonts = font_generation();
@@ -93,14 +102,17 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     // contents stay in the list, which then follows its view: realtime navigation changes it
     // without a new revision.
     let split = split_viewport(st, stencil_clip(app)).map(|(h, ..)| h);
+    if split.is_none()
+        && let Some((h, vp)) = st.active_viewport()
+    {
+        app.canvas.last_vp_view = Some(vp_view_hash(h, &vp));
+    }
     let vp_view = {
         use std::hash::{Hash, Hasher};
         let mut s = std::collections::hash_map::DefaultHasher::new();
         split.hash(&mut s);
-        if split.is_none()
-            && let Some((h, vp)) = st.active_viewport()
-        {
-            (h, vp.view_center.x.to_bits(), vp.view_center.y.to_bits(), vp.view_height.to_bits(), vp.view_twist().to_bits()).hash(&mut s);
+        if split.is_none() {
+            app.canvas.last_vp_view.hash(&mut s);
         }
         s.finish()
     };

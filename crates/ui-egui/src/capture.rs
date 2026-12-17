@@ -398,7 +398,9 @@ pub(crate) fn issue(app: &mut CadApp, ctx: &egui::Context) {
     // The draw may have moved the focus or switched drawings: observe that before judging.
     note_identity(app, ctx);
     let now = Instant::now();
-    let building = app.canvas.building();
+    // A display-only preview (DVIEW) draws its own list, which does not wait on queued layout or
+    // viewport rebuilds.
+    let building = app.canvas.building() && app.session.display_only().is_none();
     let mut failures: Vec<(usize, String)> = Vec::new();
     for i in 0..app.shots.requests.len() {
         if app.shots.requests[i].issued {
