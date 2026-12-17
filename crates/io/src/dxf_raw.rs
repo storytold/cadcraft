@@ -1884,7 +1884,7 @@ impl Map<'_> {
     }
 
     /// A kept group with its handle remapped (a dangling one becomes null). An xdata handle (1005)
-    /// to no object of the file is data to its application, as AutoCAD keeps it: it stays as read
+    /// to no object of the file is left to the application that wrote it, not cleared: it stays as read
     /// unless it was a kept object's (renumbered here), a written record holds it now, or it is not
     /// below the seed, where a new object could take it, now or once the file is reopened.
     fn group(&self, r: &RawTag) -> Tag {

@@ -244,6 +244,19 @@ const RECORD_SECTIONS: [&str; 4] = ["TABLES", "BLOCKS", "ENTITIES", "OBJECTS"];
 
 /// Import DXF sections while sharing one materialized-table-cell budget and one hatch curve-point
 /// budget across blocks and entity sections. `entities_refused_past` is for tests (see `Rx`).
+/// The next handle a file CADCraft wrote saved for itself (its `CADCRAFT_HANDSEED` record), read
+/// from the raw OBJECTS section before anything is placed.
+fn saved_own_seed(secs: &[craft_dxf::SectionRef<'_>]) -> Option<Handle> {
+    let objects: Vec<_> = secs.iter().filter(|s| s.name == "OBJECTS").flat_map(|s| record_slices(s.tags)).collect();
+    let record = objects
+        .iter()
+        .flat_map(|(_, t)| t.windows(2))
+        .find(|w| w[0].code == 3 && w[0].str_ref() == Some(crate::dxf_ext::HANDSEED_KEY))
+        .and_then(|w| w[1].str_ref())?;
+    let (_, tags) = objects.iter().find(|(k, t)| k.as_str() == "XRECORD" && t.iter().any(|t| t.code == 5 && t.str_ref() == Some(record)))?;
+    tags.iter().find(|t| t.code == 1).and_then(Tag::str_ref).and_then(|t| Handle::parse_hex(t.trim()))
+}
+
 fn read_budgeted(
     bytes: &[u8],
     mut table_cells_left: usize,
@@ -307,6 +320,12 @@ fn read_budgeted(
     // section that names one is placed would otherwise be given it and replace the record (#1276).
     let ours = secs.iter().any(|s| s.name == "OBJECTS" && s.tags.iter().any(|t| t.code == 3 && t.str_ref() == Some(crate::dxf_ext::HANDSEED_KEY)));
     if ours {
+        // Entities numbered while reading (one with no handle, or one that repeats another's,
+        // as BSAVEAS leaves two blocks) start at its saved seed too: xdata may keep handles
+        // below it that name nothing, and a new entity must not take one (#4177).
+        if let Some(h) = saved_own_seed(&secs) {
+            d.bump_handseed(Handle(h.0.saturating_sub(1)));
+        }
         // Its table and object records are numbered above its seed and rebuilt on save (#495),
         // so only its entities are reserved. Reading is section by section: an entity that has
         // no handle, or repeats one within its section, gets a fresh handle, and that must not

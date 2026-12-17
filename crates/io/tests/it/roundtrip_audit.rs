@@ -861,6 +861,85 @@ fn an_xdata_handle_saved_as_read_is_not_given_to_a_new_object_after_reopening() 
     }
 }
 
+/// An entity numbered while a file CADCraft wrote is reopened (here one whose handle another
+/// block's entity has, as BSAVEAS leaves them) starts at the saved seed too, so it never takes a
+/// handle the file keeps as xdata (#4177).
+#[test]
+fn an_entity_renumbered_on_reopening_does_not_take_a_kept_xdata_handle() {
+    let src = dxf("
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1018
+        9 $HANDSEED
+        5 100
+        0 ENDSEC
+        0 SECTION
+        2 BLOCKS
+        0 BLOCK
+        5 1F
+        100 AcDbEntity
+        8 0
+        100 AcDbBlockBegin
+        2 A
+        70 0
+        10 0
+        20 0
+        30 0
+        3 A
+        0 CIRCLE
+        5 20
+        100 AcDbEntity
+        8 0
+        100 AcDbCircle
+        10 0
+        20 0
+        30 0
+        40 1
+        0 ENDBLK
+        5 21
+        100 AcDbEntity
+        8 0
+        100 AcDbBlockEnd
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        1005 2B
+        1005 2C
+        1005 FF
+        1005 100
+        0 ENDSEC
+        0 EOF
+    ");
+    let mut d = read_dxf(src.as_bytes()).expect("read");
+    let mut copy = (**d.blocks.by_name("A").expect("block A")).clone();
+    copy.name = "B".into();
+    d.blocks.insert("B".into(), std::sync::Arc::new(copy));
+    let saved = write_dxf(&d);
+    let o = Out::new(&saved);
+    let kept: Vec<u64> =
+        xdata(o.handle("2A").expect("line").1, "APP").into_iter().filter_map(|(_, v)| u64::from_str_radix(&v, 16).ok()).filter(|&h| h != 0).collect();
+    assert!(kept.contains(&0x100), "the test needs 100 kept: {kept:X?}");
+    let d = read_dxf(saved.as_bytes()).expect("reopen");
+    for name in ["A", "B"] {
+        for e in d.blocks.by_name(name).expect("block").entities.iter() {
+            assert!(!kept.contains(&e.handle.0), "block {name}'s entity took {:X}, kept as an xdata handle", e.handle.0);
+        }
+    }
+}
+
 #[test]
 fn extension_dictionaries_on_entities_and_table_records_are_kept() {
     let (_, a, b) = saves(&fixture());
