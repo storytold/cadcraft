@@ -43,7 +43,9 @@ fn drawing() -> (Drawing, std::sync::Weak<Block>) {
 }
 
 /// Two drawings open and picked in (so each has a cached index): closing one frees its block
-/// definitions, and the other still picks; CLOSEALL frees the rest.
+/// definitions, and the other still picks; CLOSEALL frees the rest. A drawing in the Block Editor
+/// keeps the index of the drawing outside it when another drawing is closed. (One test: the cache
+/// is process-wide, so tests in this file running in parallel would evict each other's indexes.)
 #[test]
 fn closing_a_drawing_frees_its_spatial_index() {
     let mut s = Session::empty();
@@ -60,6 +62,20 @@ fn closing_a_drawing_frees_its_spatial_index() {
     assert!(a_block.upgrade().is_none(), "the closed drawing's blocks are freed");
     assert!(b_block.upgrade().is_some());
     assert!(select::pick(s.doc().unwrap(), &Space::Model, Vec2::new(5.0, 0.0), 0.25).is_some(), "the open drawing still picks");
+
+    // The open drawing goes into the Block Editor; another is opened, picked in and closed.
+    let host_index = spatial::index(s.doc().unwrap(), &Space::Model).expect("indexed");
+    s.execute("bedit", &json!({ "name": "B" })).unwrap();
+    let (c, c_block) = drawing();
+    let c_at = s.open_drawing(c, "c", None);
+    assert!(select::pick(s.doc().unwrap(), &Space::Model, Vec2::new(5.0, 0.0), 0.25).is_some());
+    s.execute("close", &json!({ "index": c_at })).unwrap();
+    assert!(c_block.upgrade().is_none());
+    let host = s.state().unwrap().drawing().clone();
+    let kept = spatial::index(&host, &Space::Model).expect("indexed");
+    assert!(Arc::ptr_eq(&kept, &host_index), "the index of the drawing outside the Block Editor is kept, not rebuilt");
+    drop((host, kept, host_index));
+
     s.execute("closeall", &json!({})).unwrap();
     assert!(b_block.upgrade().is_none(), "CLOSEALL frees them all");
 }
