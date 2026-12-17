@@ -344,48 +344,336 @@ fn trace_tol(ext: Bounds2) -> f64 {
     ((ext.width() + ext.height()) * 1e-9).max(1e-9)
 }
 
+enum IslandCurve {
+    None,
+    Circle(cadcraft_geom::Circle),
+    Ellipse(cadcraft_geom::Ellipse),
+    Spline(cadcraft_geom::Spline),
+}
+
 struct IslandCandidate {
     loop_: HatchLoop,
-    curve_tol: f64,
+    curve: IslandCurve,
     from_region: bool,
 }
 
-/// True when two loops cover the same closed outline within `eps` (used for curved boundaries
-/// flattened with different tolerances).
-fn same_outline_within(a: &[PolyVertex], b: &[PolyVertex], eps: f64) -> bool {
-    let t = (eps * 0.25).max(1e-9);
-    let pa = Polyline { vertices: a.to_vec(), closed: true }.tessellate(t);
-    let pb = Polyline { vertices: b.to_vec(), closed: true }.tessellate(t);
-    if pa.is_empty() || pb.is_empty() || pa.len().saturating_mul(pb.len()) > 4_000_000 {
-        return false;
+fn entity_island_curve(e: &Entity) -> IslandCurve {
+    match &e.kind {
+        EntityKind::Circle(c) => IslandCurve::Circle(cadcraft_geom::Circle::new(c.center.xy(), c.radius)),
+        EntityKind::Ellipse(el) => {
+            let ge = cadcraft_geom::Ellipse { center: el.center.xy(), major: el.major.xy(), ratio: el.ratio, start: el.start, end: el.end };
+            if ge.is_full() { IslandCurve::Ellipse(ge) } else { IslandCurve::None }
+        }
+        EntityKind::Spline(sp) if sp.closed => IslandCurve::Spline(sp.clone()),
+        _ => IslandCurve::None,
     }
-    let (ba, bb) = (Bounds2::from_points(pa.iter().copied()), Bounds2::from_points(pb.iter().copied()));
-    if ba.is_empty() || bb.is_empty() || ba.min.dist(bb.min) > eps || ba.max.dist(bb.max) > eps {
-        return false;
-    }
-    pa.iter().all(|q| on_outline(&pb, *q, eps)) && pb.iter().all(|q| on_outline(&pa, *q, eps))
 }
 
-fn same_island(a: &IslandCandidate, b: &IslandCandidate, tol: f64) -> bool {
+/// If every segment of `vs` is a circular arc on the same circle forming one full turn, returns
+/// that circle.
+fn loop_circle(vs: &[PolyVertex], tol: f64) -> Option<cadcraft_geom::Circle> {
+    if vs.len() < 2 || vs.iter().any(|v| v.bulge == 0.0 || !v.p.is_finite() || !v.bulge.is_finite()) {
+        return None;
+    }
+    let n = vs.len();
+    let mut center = Vec2::ZERO;
+    let mut radius = 0.0;
+    let mut ccw = false;
+    let mut total_sweep = 0.0;
+    for i in 0..n {
+        let a = vs.get(i)?;
+        let b = vs.get((i + 1) % n)?;
+        let (arc, arc_ccw) = cadcraft_geom::bulge_to_arc(a.p, b.p, a.bulge)?;
+        if !arc.center.is_finite() || !arc.radius.is_finite() || arc.radius <= tol {
+            return None;
+        }
+        if i == 0 {
+            center = arc.center;
+            radius = arc.radius;
+            ccw = arc_ccw;
+        } else if arc_ccw != ccw || !arc.center.near(center, tol * 4.0) || (arc.radius - radius).abs() > tol * 4.0 {
+            return None;
+        }
+        total_sweep += arc.sweep();
+    }
+    ((total_sweep - std::f64::consts::TAU).abs() <= 1e-4).then(|| cadcraft_geom::Circle::new(center, radius))
+}
+
+fn same_circle(a: &cadcraft_geom::Circle, b: &cadcraft_geom::Circle, eps: f64) -> bool {
+    a.center.near(b.center, eps) && (a.radius - b.radius).abs() <= eps
+}
+
+/// Shortest Euclidean distance from `q` to the full ellipse `el`.
+fn ellipse_dist(el: &cadcraft_geom::Ellipse, q: Vec2) -> f64 {
+    let ma = el.major.len();
+    let mb = ma * el.ratio;
+    if !q.is_finite() || !el.center.is_finite() || !el.major.is_finite() || !el.ratio.is_finite() || ma <= 1e-12 || mb <= 1e-12 {
+        return f64::INFINITY;
+    }
+    let ux = el.major / ma;
+    let uy = ux.perp();
+    let d = q - el.center;
+    let (px, py) = (d.dot(ux), d.dot(uy));
+    if px == 0.0 && py == 0.0 {
+        return ma.min(mb);
+    }
+    let mut t = (py / mb).atan2(px / ma);
+    let dist2 = |angle: f64| {
+        let (s, c) = angle.sin_cos();
+        let ex = ma * c - px;
+        let ey = mb * s - py;
+        ex * ex + ey * ey
+    };
+    let mut best = dist2(t);
+    for _ in 0..3 {
+        let (s, c) = t.sin_cos();
+        let ex = ma * c - px;
+        let ey = mb * s - py;
+        let g1 = -ma * s * ex + mb * c * ey;
+        let g2 = ma * ma * s * s + mb * mb * c * c - ma * c * ex - mb * s * ey;
+        if g2 <= 1e-24 {
+            break;
+        }
+        let nt = t - g1 / g2;
+        let nd2 = dist2(nt);
+        if nd2 < best {
+            t = nt;
+            best = nd2;
+        } else {
+            break;
+        }
+    }
+    best.sqrt()
+}
+
+fn same_ellipse(a: &cadcraft_geom::Ellipse, b: &cadcraft_geom::Ellipse, eps: f64) -> bool {
+    let ma_a = a.major.len();
+    let mb_a = ma_a * a.ratio;
+    let ma_b = b.major.len();
+    let mb_b = ma_b * b.ratio;
+    if !a.center.near(b.center, eps) || (ma_a - ma_b).abs() > eps || (mb_a - mb_b).abs() > eps {
+        return false;
+    }
+    [0.0, std::f64::consts::FRAC_PI_2, std::f64::consts::PI, 3.0 * std::f64::consts::FRAC_PI_2]
+        .into_iter()
+        .all(|t| ellipse_dist(b, a.at_param(t)) <= eps && ellipse_dist(a, b.at_param(t)) <= eps)
+}
+
+fn wrap_pi(mut a: f64) -> f64 {
+    while a <= -std::f64::consts::PI {
+        a += std::f64::consts::TAU;
+    }
+    while a > std::f64::consts::PI {
+        a -= std::f64::consts::TAU;
+    }
+    a
+}
+
+fn poly_approximates_circle(poly: &[PolyVertex], c: &cadcraft_geom::Circle, vertex_eps: f64, chord_eps: f64) -> bool {
+    if poly.len() < 8
+        || !c.center.is_finite()
+        || !c.radius.is_finite()
+        || c.radius <= vertex_eps
+        || poly.iter().any(|v| v.bulge != 0.0 || !v.p.is_finite())
+    {
+        return false;
+    }
+    let n = poly.len();
+    let mut dir = 0.0_f64;
+    let mut sum = 0.0;
+    let mut edges = 0usize;
+    for i in 0..n {
+        let (Some(va), Some(vb)) = (poly.get(i), poly.get((i + 1) % n)) else { return false };
+        let (a, b) = (va.p, vb.p);
+        if (a.dist(c.center) - c.radius).abs() > vertex_eps {
+            return false;
+        }
+        if a.near(b, vertex_eps) {
+            continue;
+        }
+        if (a.mid(b).dist(c.center) - c.radius).abs() > chord_eps {
+            return false;
+        }
+        let (ra, rb) = (a - c.center, b - c.center);
+        let dt = ra.cross(rb).atan2(ra.dot(rb));
+        if dt.abs() > std::f64::consts::FRAC_PI_4 + 1e-3 || (dir != 0.0 && dt * dir <= 0.0) {
+            return false;
+        }
+        if dir == 0.0 && dt != 0.0 {
+            dir = dt.signum();
+        }
+        sum += dt;
+        edges += 1;
+    }
+    edges >= 8 && (sum.abs() - std::f64::consts::TAU).abs() <= 1e-3
+}
+
+fn poly_approximates_ellipse(poly: &[PolyVertex], el: &cadcraft_geom::Ellipse, vertex_eps: f64, chord_eps: f64) -> bool {
+    let ma = el.major.len();
+    if poly.len() < 8
+        || !el.center.is_finite()
+        || !el.major.is_finite()
+        || !el.ratio.is_finite()
+        || ma <= 1e-12
+        || el.ratio <= 1e-12
+        || poly.iter().any(|v| v.bulge != 0.0 || !v.p.is_finite())
+    {
+        return false;
+    }
+    let n = poly.len();
+    let mut dir = 0.0_f64;
+    let mut sum = 0.0;
+    let mut edges = 0usize;
+    for i in 0..n {
+        let (Some(va), Some(vb)) = (poly.get(i), poly.get((i + 1) % n)) else { return false };
+        let (a, b) = (va.p, vb.p);
+        if ellipse_dist(el, a) > vertex_eps {
+            return false;
+        }
+        if a.near(b, vertex_eps) {
+            continue;
+        }
+        if ellipse_dist(el, a.mid(b)) > chord_eps {
+            return false;
+        }
+        let dt = wrap_pi(el.param_of(b) - el.param_of(a));
+        if dt.abs() > std::f64::consts::FRAC_PI_4 + 1e-3 || (dir != 0.0 && dt * dir <= 0.0) {
+            return false;
+        }
+        if dir == 0.0 && dt != 0.0 {
+            dir = dt.signum();
+        }
+        sum += dt;
+        edges += 1;
+    }
+    edges >= 8 && (sum.abs() - std::f64::consts::TAU).abs() <= 1e-3
+}
+
+fn spline_samples(sp: &cadcraft_geom::Spline) -> Vec<(f64, Vec2)> {
+    let Some(knots) = sp.knots.get(sp.degree..=sp.control.len()) else { return Vec::new() };
+    let spans: Vec<(f64, f64)> = knots.windows(2).filter_map(|w| (w[1] > w[0]).then_some((w[0], w[1]))).collect();
+    if spans.is_empty() {
+        return Vec::new();
+    }
+    let sub = (256 / spans.len().max(1)).clamp(4, 32);
+    let mut out = Vec::with_capacity(spans.len().saturating_mul(sub).min(2048) + 1);
+    for (a, b) in spans {
+        if out.len() + sub > 2048 {
+            break;
+        }
+        for k in 0..sub {
+            let t = a + (b - a) * (k as f64 / sub as f64);
+            out.push((t, sp.eval(t)));
+        }
+    }
+    let (_, hi) = sp.domain();
+    out.push((hi, sp.eval(hi)));
+    out
+}
+
+fn spline_dist(sp: &cadcraft_geom::Spline, samples: &[(f64, Vec2)], q: Vec2) -> f64 {
+    let mut best_i = 0usize;
+    let mut best_d2 = f64::INFINITY;
+    for (i, w) in samples.windows(2).enumerate() {
+        let [(_, a), (_, b)] = w else { continue };
+        let ab = *b - *a;
+        let t = if ab.len2() > 0.0 { ((q - *a).dot(ab) / ab.len2()).clamp(0.0, 1.0) } else { 0.0 };
+        let d2 = (q - (*a + ab * t)).len2();
+        if d2 < best_d2 {
+            best_d2 = d2;
+            best_i = i;
+        }
+    }
+    let (Some(&(mut lo, _)), Some(&(mut hi, _))) = (samples.get(best_i.saturating_sub(1)), samples.get((best_i + 2).min(samples.len() - 1))) else {
+        return best_d2.sqrt();
+    };
+    let phi = 0.5 * (5.0_f64.sqrt() - 1.0);
+    let mut x1 = hi - phi * (hi - lo);
+    let mut x2 = lo + phi * (hi - lo);
+    let mut f1 = (sp.eval(x1) - q).len2();
+    let mut f2 = (sp.eval(x2) - q).len2();
+    let mut min_d2 = best_d2.min(f1).min(f2);
+    for _ in 0..36 {
+        if f1 < f2 {
+            hi = x2;
+            x2 = x1;
+            f2 = f1;
+            x1 = hi - phi * (hi - lo);
+            f1 = (sp.eval(x1) - q).len2();
+            min_d2 = min_d2.min(f1);
+        } else {
+            lo = x1;
+            x1 = x2;
+            f1 = f2;
+            x2 = lo + phi * (hi - lo);
+            f2 = (sp.eval(x2) - q).len2();
+            min_d2 = min_d2.min(f2);
+        }
+    }
+    min_d2.sqrt()
+}
+
+fn poly_approximates_spline(poly: &[PolyVertex], sp: &cadcraft_geom::Spline, vertex_eps: f64, chord_eps: f64) -> bool {
+    if !sp.is_valid() || poly.len() < 3 || poly.iter().any(|v| v.bulge != 0.0 || !v.p.is_finite()) {
+        return false;
+    }
+    let poly_pts: Vec<Vec2> = poly.iter().map(|v| v.p).collect();
+    let pb = Bounds2::from_points(poly_pts.iter().copied());
+    let sb = sp.bounds();
+    if pb.is_empty() || sb.is_empty() || pb.min.dist(sb.min) > chord_eps || pb.max.dist(sb.max) > chord_eps {
+        return false;
+    }
+    let samples = spline_samples(sp);
+    if samples.len() < 2 || poly_pts.len().saturating_mul(samples.len()) > 4_000_000 {
+        return false;
+    }
+    let n = poly_pts.len();
+    for i in 0..n {
+        let (Some(&a), Some(&b)) = (poly_pts.get(i), poly_pts.get((i + 1) % n)) else { return false };
+        if spline_dist(sp, &samples, a) > vertex_eps || spline_dist(sp, &samples, a.mid(b)) > chord_eps {
+            return false;
+        }
+    }
+    samples.iter().all(|&(_, p)| on_outline(&poly_pts, p, chord_eps))
+}
+
+fn same_island(a: &IslandCandidate, b: &IslandCandidate, tol: f64, ftol: f64) -> bool {
     let ja = join_collinear(&a.loop_.vertices, tol);
     let jb = join_collinear(&b.loop_.vertices, tol);
     if same_vertices_within(&ja, &jb, tol) {
         return true;
     }
-    let curve_eps = a.curve_tol.max(b.curve_tol);
-    curve_eps > 0.0 && same_outline_within(&a.loop_.vertices, &b.loop_.vertices, curve_eps)
+    let vertex_eps = tol * 4.0;
+    match (&a.curve, &b.curve) {
+        (IslandCurve::Circle(ca), IslandCurve::Circle(cb)) => same_circle(ca, cb, vertex_eps),
+        (IslandCurve::Ellipse(ea), IslandCurve::Ellipse(eb)) => same_ellipse(ea, eb, vertex_eps),
+        (IslandCurve::Ellipse(el), IslandCurve::Circle(c)) | (IslandCurve::Circle(c), IslandCurve::Ellipse(el)) => {
+            let ma = el.major.len();
+            let mb = ma * el.ratio;
+            el.center.near(c.center, vertex_eps) && (ma - c.radius).abs() <= vertex_eps && (mb - c.radius).abs() <= vertex_eps
+        }
+        (IslandCurve::Circle(c), IslandCurve::None) => poly_approximates_circle(&jb, c, vertex_eps, (c.radius * 1e-3).max(ftol) * 2.0),
+        (IslandCurve::None, IslandCurve::Circle(c)) => poly_approximates_circle(&ja, c, vertex_eps, (c.radius * 1e-3).max(ftol) * 2.0),
+        (IslandCurve::Ellipse(el), IslandCurve::None) => poly_approximates_ellipse(&jb, el, vertex_eps, (el.major.len() * 1e-3).max(ftol) * 2.0),
+        (IslandCurve::None, IslandCurve::Ellipse(el)) => poly_approximates_ellipse(&ja, el, vertex_eps, (el.major.len() * 1e-3).max(ftol) * 2.0),
+        (IslandCurve::Spline(sp), IslandCurve::None) => poly_approximates_spline(&jb, sp, vertex_eps, 1e-3_f64.max(ftol) * 2.0),
+        (IslandCurve::None, IslandCurve::Spline(sp)) => poly_approximates_spline(&ja, sp, vertex_eps, 1e-3_f64.max(ftol) * 2.0),
+        _ => false,
+    }
 }
 
-fn dedup_islands(candidates: Vec<IslandCandidate>, tol: f64) -> Vec<HatchLoop> {
+fn dedup_islands(candidates: Vec<IslandCandidate>, tol: f64, ftol: f64) -> Vec<HatchLoop> {
     let mut unique: Vec<IslandCandidate> = Vec::with_capacity(candidates.len());
     for c in candidates {
-        if let Some(existing) = unique.iter_mut().find(|u| same_island(u, &c, tol)) {
+        if let Some(existing) = unique.iter_mut().find(|u| same_island(u, &c, tol, ftol)) {
             for s in c.loop_.sources {
                 if !existing.loop_.sources.contains(&s) {
                     existing.loop_.sources.push(s);
                 }
             }
-            existing.curve_tol = existing.curve_tol.max(c.curve_tol);
+            if matches!(existing.curve, IslandCurve::None) && !matches!(c.curve, IslandCurve::None) {
+                existing.curve = c.curve;
+            }
             if existing.from_region && !c.from_region {
                 existing.loop_.vertices = c.loop_.vertices;
                 existing.from_region = false;
@@ -424,21 +712,16 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bo
             if !d.is_visible(e) || only.is_some_and(|hs| !hs.contains(&e.handle)) {
                 continue;
             }
-            let (candidates, entity_curve_tol, from_region): (Vec<Vec<PolyVertex>>, f64, bool) = match &e.kind {
+            let (candidates, mut entity_curve, from_region): (Vec<Vec<PolyVertex>>, Option<IslandCurve>, bool) = match &e.kind {
                 // A region's loops are tested one by one: its own outer loop is the traced
                 // boundary itself, and its other loops can reach past a boundary traced in one
                 // of its faces. The entity-wide box is the shortcut for single-loop objects.
-                EntityKind::Region(r) => (r.loops.iter().map(|l| l.vertices.clone()).collect(), 0.0, true),
+                EntityKind::Region(r) => (r.loops.iter().map(|l| l.vertices.clone()).collect(), None, true),
                 _ => {
                     if !ob.contains_box(&entity_bounds(d, e, 0)) {
                         continue;
                     }
-                    let ctol = match &e.kind {
-                        EntityKind::Ellipse(el) => (el.major.xy().len() * 1e-3).max(ftol) * 2.0,
-                        EntityKind::Spline(_) => 1e-3_f64.max(ftol) * 2.0,
-                        _ => 0.0,
-                    };
-                    (closed_loop(d, e).into_iter().collect(), ctol, false)
+                    (closed_loop(d, e).into_iter().collect(), Some(entity_island_curve(e)), false)
                 }
             };
             for vs in candidates {
@@ -455,11 +738,13 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bo
                 let same_as_outer = (cadcraft_geom::shoelace(&pts).abs() - cadcraft_geom::shoelace(&outer).abs()).abs() < tol.max(1e-6) * 1000.0
                     && pts.iter().all(|q| on_outline(&outer, *q, eps));
                 if inside && !same_as_outer && !point_in_polygon(&pts, p) {
-                    let curve_tol =
-                        if vs.iter().any(|v| v.bulge != 0.0) { entity_curve_tol.max((tol * 10.0).max(ftol * 2.0)) } else { entity_curve_tol };
+                    let curve = entity_curve
+                        .take()
+                        .filter(|c| !matches!(c, IslandCurve::None))
+                        .unwrap_or_else(|| loop_circle(&vs, tol).map_or(IslandCurve::None, IslandCurve::Circle));
                     island_candidates.push(IslandCandidate {
                         loop_: HatchLoop { vertices: vs, outer: false, boundary_flags: None, sources: vec![e.handle] },
-                        curve_tol,
+                        curve,
                         from_region,
                     });
                 }
@@ -475,26 +760,17 @@ fn loops_at_in(s: &Session, p: Vec2, only: Option<&HashSet<Handle>>, islands: bo
         if open_curves {
             let sources = handles_of(&owners, &island.sources);
             let vs = arcs::with_arcs(&island.outline, &island.edges, &pieces, ftol);
-            let mut curve_tol = if vs.iter().any(|v| v.bulge != 0.0) { (tol * 10.0).max(ftol * 2.0) } else { 0.0 };
-            for &h in &sources {
-                if let Some(e) = d.entity(h) {
-                    curve_tol = match &e.kind {
-                        EntityKind::Ellipse(el) => curve_tol.max((el.major.xy().len() * 1e-3).max(ftol) * 2.0),
-                        EntityKind::Spline(_) => curve_tol.max(1e-3_f64.max(ftol) * 2.0),
-                        _ => curve_tol,
-                    };
-                }
-            }
+            let curve = loop_circle(&vs, tol).map_or(IslandCurve::None, IslandCurve::Circle);
             island_candidates.push(IslandCandidate {
                 loop_: HatchLoop { vertices: vs, outer: false, boundary_flags: None, sources },
-                curve_tol,
+                curve,
                 from_region: false,
             });
         } else if merge_crossing {
             crossing_islands.push(island);
         }
     }
-    let mut island_loops = dedup_islands(island_candidates, tol);
+    let mut island_loops = dedup_islands(island_candidates, tol, ftol);
     if merge_crossing && !crossing_islands.is_empty() {
         let pad = ftol * 4.0 + tol * 10.0;
         let mut merged = vec![false; island_loops.len()];
@@ -2146,5 +2422,78 @@ mod tests {
         assert!(pl.closed);
         let area = Polyline { vertices: pl.vertices.clone(), closed: true }.area().abs();
         assert!((area - 100.0).abs() < 1e-6, "area {area}");
+    }
+
+    #[test]
+    fn hatch_and_boundary_keep_close_independent_ellipses() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        s.execute("ellipse", &json!({ "center": [10, 10], "major": [5, 0], "ratio": 0.5 })).unwrap();
+        s.execute("ellipse", &json!({ "center": [10, 10], "major": [4.995, 0], "ratio": 0.5 })).unwrap();
+
+        let hatch_r = s.execute("hatch", &json!({ "points": [[1, 1]] })).unwrap();
+        let hatch_h = Handle::parse_hex(hatch_r["handle"].as_str().unwrap()).unwrap();
+        let EntityKind::Hatch(h) = &s.doc().unwrap().entity(hatch_h).unwrap().kind else { panic!("expected hatch") };
+        assert_eq!(h.loops.len(), 3, "outer rectangle and both close ellipses stay distinct");
+        let fill_loops = cadcraft_render::hatch_fill_loops(h, 1e-3);
+        assert_eq!(fill_loops.len(), 3, "both ellipses survive for even-odd fill");
+        assert!(fill_loops.iter().all(|lp| point_in_polygon(lp, Vec2::new(10.0, 10.0))), "centre (10,10) is inside all 3 loops");
+
+        let before = s.doc().unwrap().model.len();
+        s.cmdline("(command \"_.-boundary\" (list 1 1) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), before + 3, "BOUNDARY polyline keeps outer and both ellipses");
+
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 1 1) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let d = s.doc().unwrap();
+        let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+        assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false, true]);
+        assert!(r.area() > 399.0, "area {} should include refilled inner ellipse", r.area());
+
+        // In a clean drawing with both ellipses, a region traced from the inner ellipse merges
+        // with its source ellipse while staying distinct from the outer ellipse.
+        let mut s2 = Session::new();
+        s2.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap();
+        let el_outer = s2.execute("ellipse", &json!({ "center": [10, 10], "major": [5, 0], "ratio": 0.5 })).unwrap();
+        let el_inner = s2.execute("ellipse", &json!({ "center": [10, 10], "major": [4.995, 0], "ratio": 0.5 })).unwrap();
+        let el_outer_h = Handle::parse_hex(el_outer["handle"].as_str().unwrap()).unwrap();
+        let el_inner_h = Handle::parse_hex(el_inner["handle"].as_str().unwrap()).unwrap();
+        s2.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 10 10) \"\")").unwrap();
+        let region_h = s2.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle;
+        let hatch2_r = s2.execute("hatch", &json!({ "points": [[1, 1]] })).unwrap();
+        let hatch2_h = Handle::parse_hex(hatch2_r["handle"].as_str().unwrap()).unwrap();
+        let EntityKind::Hatch(h2) = &s2.doc().unwrap().entity(hatch2_h).unwrap().kind else { panic!("expected hatch") };
+        assert_eq!(h2.loops.len(), 3, "inner ellipse merges with its region while staying distinct from outer ellipse");
+        let islands: Vec<&HatchLoop> = h2.loops.iter().filter(|l| !l.outer).collect();
+        assert_eq!(islands.len(), 2);
+        assert!(islands.iter().any(|l| l.sources.contains(&el_inner_h) && l.sources.contains(&region_h)), "inner ellipse merges with region");
+        assert!(islands.iter().any(|l| l.sources.contains(&el_outer_h) && !l.sources.contains(&region_h)), "outer ellipse stays separate");
+    }
+
+    #[test]
+    fn hatch_and_boundary_keep_close_concentric_circles() {
+        let mut s = Session::new();
+        s.execute("rectang", &json!({ "p1": [0, 0], "p2": [10000, 10000] })).unwrap();
+        s.execute("circle", &json!({ "center": [5000, 5000], "radius": 100 })).unwrap();
+        s.execute("circle", &json!({ "center": [5000, 5000], "radius": 101 })).unwrap();
+
+        let hatch_r = s.execute("hatch", &json!({ "points": [[100, 100]] })).unwrap();
+        let hatch_h = Handle::parse_hex(hatch_r["handle"].as_str().unwrap()).unwrap();
+        let EntityKind::Hatch(h) = &s.doc().unwrap().entity(hatch_h).unwrap().kind else { panic!("expected hatch") };
+        assert_eq!(h.loops.len(), 3, "outer rectangle and both close circles stay distinct");
+
+        let before = s.doc().unwrap().model.len();
+        s.cmdline("(command \"_.-boundary\" (list 100 100) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), before + 3, "BOUNDARY polyline keeps outer and both circles");
+
+        s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 100 100) \"\")").unwrap();
+        assert!(s.running.is_none(), "prompt: {}", s.prompt_text());
+        let d = s.doc().unwrap();
+        let r = d.model.iter().filter_map(|e| if let EntityKind::Region(r) = &e.kind { Some(r) } else { None }).last().unwrap();
+        assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, true, false]);
+        let expected = 10000.0 * 10000.0 - std::f64::consts::PI * (101.0 * 101.0 - 100.0 * 100.0);
+        assert!((r.area() - expected).abs() < 1.0, "area {} expected {expected}", r.area());
     }
 }
