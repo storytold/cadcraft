@@ -251,13 +251,16 @@ impl Session {
         crate::prompt::parse_point_in(text, Vec2::ZERO, &self.angle_settings(), &at_origin)
     }
 
-    /// A point answering a displacement prompt, as the world vector it means: a typed one is the
-    /// vector already ([`Session::parse_typed_displacement`]); any other is read as coordinates
-    /// in the current UCS, so the vector from the UCS origin (the origin is not part of a
-    /// displacement, and the UCS's turn is already in the point). A base point the command takes
-    /// as the displacement (Enter at the second point prompt) is read the same way.
-    pub fn displacement_of(&self, p: Vec2) -> Vec2 {
-        if self.point_is_vector { p } else { p - self.input_ucs().origin.xy() }
+    /// The first point of a command, taken as the displacement (Enter at the second point
+    /// prompt of MOVE, COPY, STRETCH, NCOPY), as a world vector. When the user typed that point,
+    /// the numbers typed are the vector ([`Session::parse_typed_displacement`]); a point that was
+    /// picked (or any other) is used as the world point it is, as before. Typed and picked points
+    /// are told apart by the last point entered, which is the first point when Enter follows it.
+    pub fn first_point_as_displacement(&self, p: Vec2) -> Vec2 {
+        match self.last_point_vec {
+            Some(v) if self.last_point.near(p, 1e-9) => v,
+            _ => p,
+        }
     }
 
     /// [`Session::parse_typed_point`] keeping Z ([`crate::prompt::parse_point3_in`]).

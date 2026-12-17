@@ -406,14 +406,11 @@ impl Interactive for StretchM {
                 self.phase = StretchPhase::Displacement;
                 Ok(Step::Continue)
             }
-            (StretchPhase::Displacement, Input::Point(p)) => {
-                let d = s.displacement_of(p);
-                self.apply(s, d)
-            }
+            (StretchPhase::Displacement, Input::Point(p)) => self.apply(s, p),
             (StretchPhase::Displacement, Input::Enter) => Ok(Step::Done),
             (StretchPhase::Second, Input::Point(p)) => self.apply(s, p - self.base.unwrap_or(p)),
             (StretchPhase::Second, Input::Enter) => {
-                let d = self.base.map_or(Vec2::ZERO, |b| s.displacement_of(b));
+                let d = self.base.map_or(Vec2::ZERO, |b| s.first_point_as_displacement(b));
                 self.apply(s, d)
             }
             _ => Ok(Step::Continue),

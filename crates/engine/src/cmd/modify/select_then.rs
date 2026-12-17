@@ -307,7 +307,7 @@ impl SelectThen {
             (CopyArray::Off, Input::Keyword(kw)) if kw == "Exit" => return self.copy_done(s),
             (CopyArray::Off, Input::Enter) if !self.copies.is_empty() => return self.copy_done(s),
             (CopyArray::Off, Input::Enter) => {
-                let d = s.displacement_of(base);
+                let d = s.first_point_as_displacement(base);
                 transform_entities(s, &self.objs, &Mat3::translate(d), true)?;
                 return self.copy_done(s);
             }
@@ -790,7 +790,7 @@ impl Interactive for SelectThen {
                 Ok(Step::Done)
             }
             (Op::Move, 1, Input::Enter) => {
-                let d = s.displacement_of(self.pts[0]);
+                let d = s.first_point_as_displacement(self.pts[0]);
                 transform_entities(s, &self.objs, &Mat3::translate(d), false)?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
@@ -961,7 +961,7 @@ impl Interactive for DisplaceM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if self.displacement {
             let d = match i {
-                Input::Point(p) => s.displacement_of(p),
+                Input::Point(p) => p,
                 Input::Enter => Vec2::ZERO,
                 _ => return Ok(Step::Continue),
             };

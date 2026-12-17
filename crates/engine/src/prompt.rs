@@ -133,8 +133,7 @@ pub struct Prompt {
     pub takes_block: bool,
     /// The point asked for is a displacement: a vector along the current UCS's axes, not a place
     /// (the Displacement option of MOVE, COPY and STRETCH). A typed point is read as that vector
-    /// ([`crate::Session::parse_typed_displacement`]); a picked one is the vector from the UCS
-    /// origin ([`crate::Session::displacement_of`]).
+    /// ([`crate::Session::parse_typed_displacement`]); a picked one is the world point it is.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub displacement: bool,
 }

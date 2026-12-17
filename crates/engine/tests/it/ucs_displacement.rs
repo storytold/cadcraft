@@ -1,5 +1,5 @@
-//! A point given as a displacement is a vector in the current UCS, not a place: the UCS origin
-//! is not added to it, and the UCS axes turn it. MOVE and COPY (the Displacement option, Enter at
+//! A displacement the user types is a vector in the current UCS, not a place: the UCS origin is
+//! not added to it, and the UCS axes turn it. MOVE and COPY (the Displacement option, Enter at
 //! the base point prompt, and Enter at the second point prompt, which takes the base point as the
 //! displacement) and STRETCH.
 //!
@@ -92,13 +92,14 @@ fn typed_displacement_with_the_ucs_turned() {
 }
 
 #[test]
-fn a_picked_point_at_the_displacement_prompt_is_the_same_vector() {
-    // A click at world (11, 20) is the UCS point (1, 0): the displacement is one unit along X.
+fn a_picked_point_at_the_displacement_prompt_is_left_as_it_was() {
+    // Not part of the fix (no public source says how a click reads here): a click at world
+    // (11, 20) still moves the objects by that world point.
     let mut s = session(0.0);
     s.script("MOVE ALL\n\nD").unwrap();
     s.input(Input::Point(Vec2::new(11.0, 20.0))).unwrap();
     assert!(s.running.is_none(), "{}", s.prompt_text());
-    same(&lines(&s), &[moved(1.0, 0.0)]);
+    same(&lines(&s), &[moved(11.0, 20.0)]);
 }
 
 #[test]
@@ -173,22 +174,12 @@ fn ncopy_takes_the_first_point_as_the_displacement_in_a_moved_ucs() {
 }
 
 #[test]
-fn a_lisp_command_gives_the_same_displacement() {
-    // A typed string and a LISP point both answer the Displacement prompt as a UCS vector.
-    for answer in ["\"1,0\"", "'(1 0)"] {
-        let mut s = session(0.0);
-        s.lisp_eval(&format!("(command \"_.MOVE\" \"_ALL\" \"\" \"_D\" {answer})"), false, true, Vec::new()).unwrap();
-        assert!(s.running.is_none(), "{}", s.prompt_text());
-        same(&lines(&s), &[moved(1.0, 0.0)]);
-    }
-}
-
-#[test]
-fn a_point_modifier_at_the_displacement_prompt_still_gives_a_point() {
-    // FROM 5,5 is the UCS point (5, 5); `@1,0` from it is (6, 5): the vector from the UCS origin.
+fn a_lisp_command_string_is_read_as_the_typed_vector() {
+    // A string argument of `command` is typed text, read as the vector.
     let mut s = session(0.0);
-    run(&mut s, "MOVE", "D FROM 5,5 @1,0\n");
-    same(&lines(&s), &[moved(6.0, 5.0)]);
+    s.lisp_eval("(command \"_.MOVE\" \"_ALL\" \"\" \"_D\" \"1,0\")", false, true, Vec::new()).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    same(&lines(&s), &[moved(1.0, 0.0)]);
 }
 
 #[test]
@@ -205,12 +196,34 @@ fn a_routine_resumed_after_a_typed_displacement_reads_its_own_points_as_places()
 }
 
 #[test]
-fn a_point_filter_at_the_displacement_prompt_mixes_a_click_and_typed_numbers_as_ucs_coordinates() {
-    // `.X` takes X from the click (world (13, 20) is UCS (3, 0)) and Y from the typed `0,4`.
+fn a_picked_first_point_taken_as_the_displacement_is_left_as_it_was() {
+    // Not part of the fix: a clicked base point followed by Enter still moves the objects by that
+    // world point, where the typed `1,0` of the test above is the vector (1, 0).
     let mut s = session(0.0);
-    s.script("MOVE ALL\n\nD .X").unwrap();
-    s.input(Input::Point(Vec2::new(13.0, 20.0))).unwrap();
-    s.cmdline("0,4").unwrap();
+    s.script("MOVE ALL\n\n").unwrap();
+    s.input(Input::Point(Vec2::new(5.0, 6.0))).unwrap();
+    s.cmdline("").unwrap();
     assert!(s.running.is_none(), "{}", s.prompt_text());
-    same(&lines(&s), &[moved(3.0, 4.0)]);
+    same(&lines(&s), &[moved(5.0, 6.0)]);
+}
+
+#[test]
+fn a_point_made_by_from_is_a_place_even_after_typed_text() {
+    // FROM 5,5 is the world point (15, 25) and `@2,0` goes along the UCS X axis from it. As the
+    // first point with Enter it is used as the world point it is, as before.
+    let mut s = session(0.0);
+    run(&mut s, "MOVE", "FROM 5,5 @2,0\n\n");
+    same(&lines(&s), &[moved(17.0, 25.0)]);
+}
+
+#[test]
+fn a_lisp_point_list_after_typed_text_is_a_place() {
+    // The routine reads `1,0` with getpoint, then moves with that point as the first point and
+    // Enter: the point list is the world point (11, 20), not a typed vector.
+    let mut s = session(0.0);
+    s.lisp_eval("(defun c:u () (setq p (getpoint)) (command \"_.MOVE\" \"_ALL\" \"\" p \"\"))", false, true, Vec::new()).unwrap();
+    s.lisp_eval("(c:u)", false, false, Vec::new()).unwrap();
+    s.cmdline("1,0").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    same(&lines(&s), &[moved(11.0, 20.0)]);
 }
