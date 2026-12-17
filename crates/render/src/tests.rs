@@ -2662,7 +2662,9 @@ fn wide_polyline_zero_width_segment_is_plotted() {
         assert!(l.prims.iter().any(|p| p.kind == Kind::Tris), "the band of the wide segment");
         let lines: Vec<&DPrim> = l.prims.iter().filter(|p| p.kind == Kind::Polyline).collect();
         assert_eq!(lines.len(), 1, "one centre line, for the segment without width");
-        assert!(l.points(lines[0]).iter().all(|q| (q.x - 3.0).abs() < 1e-9), "along the segment from (3, 0) to (3, 3)");
+        let pts = l.points(lines[0]);
+        assert!(pts.iter().all(|q| (q.x - 3.0).abs() < 1e-9), "along the segment from (3, 0) to (3, 3)");
+        assert!(pts.iter().any(|q| q.y.abs() < 1e-9) && pts.iter().any(|q| (q.y - 3.0).abs() < 1e-9), "both ends of the segment");
     }
 }
 

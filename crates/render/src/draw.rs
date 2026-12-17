@@ -218,10 +218,8 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                 }
                 // Without that hairline, its segments without width (no band) still show: their
                 // centre line, as a polyline without width draws, with the object's lineweight (#4280).
-                if !hairline {
-                    for run in &thin_runs(p) {
-                        centre_line(b, run);
-                    }
+                for run in &thin_runs_without_hairline(p, hairline) {
+                    centre_line(b, run);
                 }
             } else if b.opts.fill
                 && let Some(thin) = wide_outline(b, ctx, p, (lt.as_ref().filter(|_| b.opts.linetypes), ltscale), tol, rgb, lw)
@@ -354,6 +352,11 @@ fn wide_outline(
         }
     }
     Some(thin_runs(p))
+}
+
+/// The runs of `p` without width that need their own centre line: none while the hairline is drawn.
+fn thin_runs_without_hairline(p: &cadcraft_doc::LwPolyline, hairline: bool) -> Vec<cadcraft_doc::LwPolyline> {
+    if hairline { Vec::new() } else { thin_runs(p) }
 }
 
 /// The runs of consecutive segments of `p` with no width at either end, each as an open polyline
