@@ -18,8 +18,8 @@ fn copy_cancel_and_undo() {
     let mut s = Session::new();
     s.cmdline("LINE 0,0 4,0 4,5").unwrap();
     s.cmdline("").unwrap();
-    for cancel in [true, false] {
-        for input in ["SCALE", "ALL", "", "1,1", "Copy", "XY", "2"] {
+    for (keyword, cancel) in [("XY", true), ("X", false)] {
+        for input in ["SCALE", "ALL", "", "1,1", "Copy", keyword, "2"] {
             s.cmdline(input).unwrap();
         }
         assert_eq!(lengths(&s), [4., 5.]);
