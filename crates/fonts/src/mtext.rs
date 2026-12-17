@@ -696,9 +696,15 @@ impl Line {
         // Reordering moves pieces sideways only: the height measured in logical order stays (also
         // when the measuring budget has run out since, and a piece would count by its advance).
         if let Some(logical) = self.ext {
+            // Leading spaces anchor the line where they stand (`ext` reached back to 0 for them).
+            let lead = self.items.iter().any(|it| it.at == 0 && it.seg.is_none());
             let display = self.items.iter().fold(None, |ext, it| {
-                let drawn = it.seg.as_ref().and_then(|seg| seg_extent(seg, fmt(it.fmt), measure));
-                union(ext, drawn.map(|b| shifted(b, it.x)))
+                let drawn = match &it.seg {
+                    Some(seg) => seg_extent(seg, fmt(it.fmt), measure).map(|b| shifted(b, it.x)),
+                    None if lead && it.at == 0 => Some(Bounds2::new(Vec2::new(it.x, 0.0), Vec2::new(it.x + it.w, 0.0))),
+                    None => None,
+                };
+                union(ext, drawn)
             });
             self.ext = Some(display.map_or(logical, |d| Bounds2::new(Vec2::new(d.min.x, logical.min.y), Vec2::new(d.max.x, logical.max.y))));
         }

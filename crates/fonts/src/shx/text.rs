@@ -212,9 +212,10 @@ pub(crate) fn shape(t: &ShxText, s: &str, height: f64, width_factor: f64, obliqu
 
 /// The box of one line as AutoCAD lays text out by it, from the pen's start on the baseline:
 /// each shape's [`super::ShxGlyph::extent_points`] at its pen position, slanted by `oblique`,
-/// characters the stroke font draws by their strokes. `None` when nothing is drawn.
+/// characters the stroke font draws by their strokes, in display order for right-to-left text.
+/// `None` when nothing is drawn.
 pub(crate) fn extent(t: &ShxText, s: &str, height: f64, width_factor: f64, oblique: f64) -> Option<Bounds2> {
-    if t.vertical || bidi::has_rtl(s) {
+    if t.vertical {
         return crate::ink_extent(&shape(t, s, height, width_factor, oblique));
     }
     let h = if height.is_finite() && height > 0.0 { height } else { 1.0 };
@@ -223,7 +224,20 @@ pub(crate) fn extent(t: &ShxText, s: &str, height: f64, width_factor: f64, obliq
     let mut pen = 0.0;
     let mut out: Option<Bounds2> = None;
     let mut reach = |b: Bounds2| out = Some(out.map_or(b, |o| o.union(&b)));
-    for (c, _, _) in crate::decode_controls(s) {
+    // In display order, mirrored in right-to-left runs, as `shape` draws the line.
+    let logical: Vec<char> = crate::decode_controls(s).into_iter().map(|v| v.0).collect();
+    let display: Vec<char> = if bidi::has_rtl(s) {
+        bidi::visual_runs(&logical, None)
+            .into_iter()
+            .flat_map(|(run, rtl)| {
+                let run: Box<dyn Iterator<Item = usize>> = if rtl { Box::new(run.rev()) } else { Box::new(run) };
+                run.filter_map(|i| logical.get(i).map(|&c| if rtl { bidi::mirror(c) } else { c })).collect::<Vec<_>>()
+            })
+            .collect()
+    } else {
+        logical
+    };
+    for c in display {
         if bidi::is_format_control(c) {
             continue;
         }

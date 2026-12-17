@@ -558,6 +558,9 @@ fn mtext_wraps_a_word_by_its_drawing_not_its_advances() {
     let need = 20.0 + 4.0 * (2f64.sqrt() - 1.0) / 2.0;
     assert_eq!(layout_both("cadcraft-layout-arc.shx", "n c", need + 0.01, 1).lines.len(), 1);
     assert_eq!(layout_both("cadcraft-layout-arc.shx", "n c", need - 0.01, 1).lines.len(), 2);
+    // An invisible right-to-left mark changes nothing: the line is measured by the same box.
+    assert_eq!(layout_both("cadcraft-layout-arc.shx", "n c\u{200f}", need + 0.01, 1).lines.len(), 1);
+    assert_eq!(layout_both("cadcraft-layout-arc.shx", "n c\u{200f}", need - 0.01, 1).lines.len(), 2);
     // Every space of a run counts: "n  n" needs 8 + 8 + 4.
     assert_eq!(layout_both("cadcraft-layout-spaces.shx", "n  n", 20.5, 1).lines.len(), 1);
     assert_eq!(layout_both("cadcraft-layout-spaces.shx", "n  n", 19.5, 1).lines.len(), 2);
@@ -581,6 +584,9 @@ fn mtext_lines_are_justified_by_their_drawing() {
     assert!((x0 - 6.0).abs() < 1e-9, "{x0}");
     let (_, x1, ..) = drawn(&layout_both("cadcraft-layout-lead2.shx", " n", 0.0, 3));
     assert!(x1.abs() < 1e-9, "{x1}");
+    // Also on a line reordered for right-to-left text.
+    let (x0, ..) = drawn(&layout_both("cadcraft-layout-lead2.shx", " n\u{200f}", 0.0, 1));
+    assert!((x0 - 6.0).abs() < 1e-9, "{x0}");
     // Spaces formatted unlike both neighbouring words: the line is justified by its drawing's
     // width but drawn from its start, so the bearing stays on both sides.
     let (x0, ..) = drawn(&layout_both("cadcraft-layout-lone.shx", "{\\C1;n} {\\C3;n}", 0.0, 1));
