@@ -389,6 +389,34 @@ impl Read for Timed {
     }
 }
 
+/// A connection's write side. While `until` is `Some` (the connection has not shown the token), each
+/// write waits at most the time left before it, however much of the reply has gone, so a peer that
+/// stops reading can't hold the connection past `preauth_time`; otherwise each write waits
+/// `write_timeout`.
+struct Replies<'a> {
+    out: &'a mut TcpStream,
+    until: Option<Instant>,
+    write_timeout: Duration,
+}
+
+impl Write for Replies<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let wait = match self.until {
+            Some(until) => until.saturating_duration_since(Instant::now()).min(self.write_timeout),
+            None => self.write_timeout,
+        };
+        if wait.is_zero() {
+            return Err(std::io::Error::new(ErrorKind::TimedOut, "no time left to reply before the control token is due"));
+        }
+        self.out.set_write_timeout(Some(wait))?;
+        self.out.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
 /// Serve bounded JSON lines, authenticating each request before enqueueing it for the UI.
 /// Invalid credentials close the connection; queue and reply limits report whether a request ran.
 fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context, limits: Limits, token: &str, budget: Budget) {
@@ -403,7 +431,7 @@ fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context
         }
     };
     let mut out = stream;
-    let until = Instant::now().checked_add(limits.preauth_time);
+    let mut until = Instant::now().checked_add(limits.preauth_time);
     let mut reader = BufReader::new(Timed { stream: read, idle: limits.idle_timeout, until });
     let mut buf = Vec::new();
     let mut held = Held::new(budget);
@@ -430,7 +458,8 @@ fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context
                 // shows the token is known here, not that the peer knows it.
                 Line::Request { id, method, params, .. } if method == HELLO => match hello_proof(params, token) {
                     Ok(proof) => {
-                        if writeln!(out, "{}", json!({"id": id, "ok": true, "result": {"proof": proof}})).is_err() {
+                        let reply = json!({"id": id, "ok": true, "result": {"proof": proof}});
+                        if writeln!(Replies { out: &mut out, until, write_timeout: limits.write_timeout }, "{reply}").is_err() {
                             break;
                         }
                         continue;
@@ -446,11 +475,12 @@ fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context
                         if let Some(o) = r.as_object_mut() {
                             o.insert("id".into(), id);
                         }
-                        let _ = writeln!(out, "{r}");
+                        let _ = writeln!(Replies { out: &mut out, until, write_timeout: limits.write_timeout }, "{r}");
                         break;
                     }
                     if !authenticated {
                         authenticated = true;
+                        until = None;
                         let timed = reader.get_mut();
                         timed.until = None;
                         if timed.stream.set_read_timeout(Some(limits.idle_timeout)).is_err() {
@@ -463,7 +493,8 @@ fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context
                         None => json!({}),
                         Some(Ok(v)) => v,
                         Some(Err(e)) => {
-                            let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("bad params ({e}); closing the connection"), "id": id}));
+                            let reply = json!({"ok": false, "error": format!("bad params ({e}); closing the connection"), "id": id});
+                            let _ = writeln!(Replies { out: &mut out, until, write_timeout: limits.write_timeout }, "{reply}");
                             break;
                         }
                     };
@@ -481,7 +512,7 @@ fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context
                     if let Some(o) = r.as_object_mut() {
                         o.insert("id".into(), id);
                     }
-                    if writeln!(out, "{r}").is_err() {
+                    if writeln!(Replies { out: &mut out, until, write_timeout: limits.write_timeout }, "{r}").is_err() {
                         break;
                     }
                     continue;
@@ -489,7 +520,7 @@ fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context
             },
         };
         // The connection closes either way; a peer that can't read the reason loses nothing.
-        let _ = writeln!(out, "{}", json!({"ok": false, "error": reject}));
+        let _ = writeln!(Replies { out: &mut out, until, write_timeout: limits.write_timeout }, "{}", json!({"ok": false, "error": reject}));
         break;
     }
 }
@@ -899,6 +930,24 @@ mod tests {
         line.clear();
         r.read_line(&mut line).unwrap();
         assert!(line.contains("pong"), "an authenticated connection outlives the preauth time: {line:?}");
+    }
+
+    /// A peer that sends `hello`s and never reads the replies is cut off at `preauth_time`: its
+    /// unread replies fill the socket and the reply write blocks, and that wait is bounded by the
+    /// time left, not by `write_timeout` (#1925).
+    #[test]
+    fn a_peer_that_never_reads_its_hello_replies_is_closed_in_time() {
+        let limits =
+            Limits { preauth_time: Duration::from_secs(2), write_timeout: Duration::from_secs(8), idle_timeout: Duration::from_secs(20), ..short() };
+        let addr = serve_echo_with(limits);
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+        let line = hello_line(&cadcraft_mcp::control_token::new_nonce().unwrap());
+        let t = std::time::Instant::now();
+        // Send `hello`s without reading any reply until the server closes the connection.
+        while c.write_all(line.as_bytes()).is_ok() && t.elapsed() < Duration::from_secs(15) {}
+        let closed = t.elapsed();
+        assert!(closed < Duration::from_secs(6), "still open after {closed:?}, past the preauth time");
     }
 
     #[test]

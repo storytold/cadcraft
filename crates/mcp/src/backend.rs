@@ -38,6 +38,8 @@ pub struct Remote {
     authed: bool,
     /// Longest reply line accepted (`MAX_REPLY_LINE`; smaller in tests).
     max_reply: usize,
+    /// How long the `hello` exchange may take ([`HELLO_WAIT`]; shorter in tests).
+    hello_wait: Duration,
     /// When the current connection was opened: the server closes one that hasn't shown the token
     /// within `MAX_UNAUTHENTICATED_TIME`.
     opened: Option<Instant>,
@@ -71,6 +73,45 @@ const MAX_REPLY_LINE: usize = 256 * 1024 * 1024;
 
 /// Longest reply to a `hello` the client reads: it comes before the peer has proved anything.
 const MAX_HELLO_REPLY: usize = 4096;
+
+/// How long the whole `hello` exchange may take, from sending it to the end of its reply. Bytes
+/// that trickle in do not extend it: a peer that squats on the port can't hold the client here (#1925).
+const HELLO_WAIT: Duration = Duration::from_secs(10);
+
+/// A connection's reader for an exchange that must end by `until`: each read waits at most the time
+/// left, so bytes that arrive one at a time can't stretch the exchange past it.
+struct UntilDeadline<'a> {
+    reader: &'a mut BufReader<TcpStream>,
+    until: Instant,
+}
+
+impl UntilDeadline<'_> {
+    fn arm(&self) -> std::io::Result<()> {
+        let left = self.until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::Error::new(std::io::ErrorKind::TimedOut, "no reply within the time allowed"));
+        }
+        self.reader.get_ref().set_read_timeout(Some(left))
+    }
+}
+
+impl Read for UntilDeadline<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.arm()?;
+        self.reader.read(buf)
+    }
+}
+
+impl BufRead for UntilDeadline<'_> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        self.arm()?;
+        self.reader.fill_buf()
+    }
+
+    fn consume(&mut self, amt: usize) {
+        self.reader.consume(amt);
+    }
+}
 
 /// How long before the server's `MAX_UNAUTHENTICATED_TIME` runs out an unauthenticated connection
 /// is replaced instead of used, so a request is never written to a connection about to close.
@@ -119,6 +160,7 @@ impl Remote {
             token: None,
             authed: false,
             max_reply: MAX_REPLY_LINE,
+            hello_wait: HELLO_WAIT,
             opened: None,
             handshake: None,
         }
@@ -220,7 +262,8 @@ impl Remote {
         }
         let nonce = crate::control_token::new_nonce()?;
         let hello = json!({"method": "hello", "params": {"nonce": nonce}}).to_string();
-        let reply = self.roundtrip_within(&hello, MAX_HELLO_REPLY).map_err(|(e, _)| e)?;
+        let until = Instant::now().checked_add(self.hello_wait).ok_or_else(|| std::io::Error::other("the hello wait is too long"))?;
+        let reply = self.roundtrip_within(&hello, MAX_HELLO_REPLY, Some(until)).map_err(|(e, _)| e)?;
         let reply = serde_json::from_str::<Value>(&reply).unwrap_or_default();
         let Some(proof) = reply.pointer("/result/proof").and_then(Value::as_str) else {
             // The app refuses a connection past its limit before reading anything: say why.
@@ -287,10 +330,10 @@ impl Remote {
     }
     /// On failure the flag says whether the request may already have reached the server.
     fn roundtrip(&mut self, line: &str) -> Result<String, (std::io::Error, bool)> {
-        self.roundtrip_within(line, self.max_reply)
+        self.roundtrip_within(line, self.max_reply, None)
     }
-    /// [`Remote::roundtrip`], reading a reply of at most `max` bytes.
-    fn roundtrip_within(&mut self, line: &str, max: usize) -> Result<String, (std::io::Error, bool)> {
+    /// [`Remote::roundtrip`], reading a reply of at most `max` bytes, all of it by `until` when given.
+    fn roundtrip_within(&mut self, line: &str, max: usize, until: Option<Instant>) -> Result<String, (std::io::Error, bool)> {
         if self.conn.is_none() {
             self.reach().map_err(|e| (e, false))?;
         }
@@ -303,7 +346,16 @@ impl Remote {
             return Err((e, true));
         }
         let mut reply = String::new();
-        match read_reply_line(reader, &mut reply, max) {
+        let read = match until {
+            Some(until) => {
+                let read = read_reply_line(&mut UntilDeadline { reader, until }, &mut reply, max);
+                // The socket's read timeout now holds the time that was left; restore the one requests use.
+                writer.set_read_timeout(Some(REPLY_WAIT)).ok();
+                read
+            }
+            None => read_reply_line(reader, &mut reply, max),
+        };
+        match read {
             Ok(0) => {
                 self.conn = None;
                 Err((std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "connection closed"), true))
@@ -753,6 +805,36 @@ mod tests {
         let err = remote.roundtrip("{}").unwrap_err().0;
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
         assert!(err.to_string().contains("longer than 100 bytes"), "{err}");
+        assert!(remote.conn.is_none());
+        server.join().unwrap();
+        crate::control_token::revoke(port);
+    }
+
+    /// A peer that trickles its `hello` reply one byte at a time can't keep the client waiting past
+    /// the `hello` deadline: each byte doesn't restart it (#1925).
+    #[test]
+    fn a_trickled_hello_reply_is_cut_off_at_the_deadline() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let addr = listener.local_addr().unwrap().to_string();
+        crate::control_token::issue(port).unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut conn, _) = listener.accept().unwrap();
+            let mut line = String::new();
+            BufReader::new(conn.try_clone().unwrap()).read_line(&mut line).unwrap();
+            // A reply that never ends, one byte every 100 ms, for about six seconds.
+            for _ in 0..60 {
+                if conn.write_all(b"x").is_err() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        });
+        let mut remote = Remote::lazy(&addr, false);
+        remote.hello_wait = Duration::from_millis(500);
+        let t = Instant::now();
+        let err = remote.reconnect().unwrap_err();
+        assert!(t.elapsed() < Duration::from_secs(3), "the hello ran for {:?}: {err}", t.elapsed());
         assert!(remote.conn.is_none());
         server.join().unwrap();
         crate::control_token::revoke(port);
