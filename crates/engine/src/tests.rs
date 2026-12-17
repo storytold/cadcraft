@@ -481,6 +481,38 @@ fn shift_removal_handles_mline_vertex_crossings_and_cycled_picks() {
 }
 
 #[test]
+fn shift_fence_enter_keyword_all_and_single_select_prompt() {
+    let mut s = Session::new();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    let a = s.doc().unwrap().model.handles()[0];
+
+    s.start("move").unwrap();
+    // Mouse-chosen Keyword("ALL") with Shift held still adds rather than removing.
+    s.shift_down = true;
+    s.input(Input::Keyword("ALL".into())).unwrap();
+    assert_eq!((s.selection(), s.shift_down), (vec![a], true));
+
+    // Completing a Fence with empty cmdline ("") while Shift is held removes the crossed object.
+    s.shift_down = false;
+    s.cmdline("F").unwrap();
+    s.input(Input::Point(Vec2::new(5.0, -2.0))).unwrap();
+    s.input(Input::Point(Vec2::new(5.0, 2.0))).unwrap();
+    s.shift_down = true;
+    s.cmdline("").unwrap();
+    assert!(s.selection().is_empty(), "Shift+Enter completing Fence removes a");
+    assert!(s.shift_down);
+    s.cancel();
+
+    // Single-object SelectPhase ignores R/A mode switches and stays in add mode.
+    let mut single = crate::cmd::machines::SelectPhase::single();
+    single.feed(&mut s, &Input::Text("r".into())).unwrap();
+    assert_eq!(single.prompt().message, "Select object");
+    assert!(!single.is_removing(&s));
+    single.feed(&mut s, &Input::Text("a".into())).unwrap();
+    assert_eq!(single.prompt().message, "Select object");
+}
+
+#[test]
 fn fillet_two_lines() {
     let mut s = Session::new();
     s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
