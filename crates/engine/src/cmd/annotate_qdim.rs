@@ -12,7 +12,7 @@ use super::{MAX_CHAIN, assoc_enabled, dim};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
-pub(super) const PARAMS: &str = "{handles?, at: [x,y] (dimension line position), mode?: continuous|staggered|baseline|ordinate|radius|diameter (default continuous), vertical?: bool (default: from `at`), datum?: [x,y] (baseline and ordinate; default the first point, or the origin for ordinate), add?: [[x,y]], remove?: [[x,y]] (dimension points; removes those within `tolerance`)}";
+pub(super) const PARAMS: &str = "{handles?, at: [x,y] (dimension line position), mode?: continuous|staggered|baseline|ordinate|radius|diameter (default continuous), vertical?: bool (default: from `at`), datum?: [x,y] (baseline and ordinate; default the first point, or the UCS origin for ordinate), add?: [[x,y]], remove?: [[x,y]] (dimension points; removes those within `tolerance`)}";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
@@ -125,7 +125,7 @@ fn plan(
         if pts.is_empty() {
             return Err(bad("qdim", "select objects with points to dimension"));
         }
-        let origin = datum.unwrap_or(Vec2::ZERO);
+        let origin = datum.unwrap_or_else(|| s.input_ucs().origin.xy());
         // X datum (horizontal): leaders run to the line position's y; Y datum: to its x.
         return Ok(pts
             .iter()
