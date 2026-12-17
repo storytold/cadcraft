@@ -273,3 +273,104 @@ fn objects_that_are_already_by_layer_leave_no_undo_step() {
     assert_eq!(r["changed"], 0);
     assert_eq!(s.state().unwrap().undo.len(), undo);
 }
+
+fn block_override_color(s: &Session, block: &str) -> Vec<Color> {
+    definition_lines(s, block).iter().map(|c| c.color).collect()
+}
+
+/// While a reference is edited in place, the block definitions are not the working set's: a
+/// reference handle given to SETBYLAYER (the hidden original, or an unlocked reference of another
+/// block inside the working set) does not reach them, and REFCLOSE Discard leaves them as they were.
+#[test]
+fn block_definitions_are_left_alone_during_refedit() {
+    let mut s = Session::new();
+    // Block C holds an overridden line; block B holds a line and a reference to C.
+    let c_line = line(&mut s, 0);
+    override_all(&mut s, c_line);
+    s.execute("block", &json!({ "name": "C", "base": [0, 0], "handles": hex(&[c_line]), "keep": "delete" })).unwrap();
+    let c_ref = h(&s.execute("insert", &json!({ "name": "C", "at": [0, 0] })).unwrap()["handle"]);
+    let b_line = line(&mut s, 3);
+    override_all(&mut s, b_line);
+    s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": hex(&[b_line, c_ref]), "keep": "delete" })).unwrap();
+    let a = h(&s.execute("insert", &json!({ "name": "B", "at": [20, 0] })).unwrap()["handle"]);
+    s.set_selection(Vec::new());
+    let (b_before, c_before) = (block_override_color(&s, "B"), block_override_color(&s, "C"));
+
+    let work: Vec<Handle> = s.execute("refedit", &json!({ "handle": a.hex() })).unwrap()["working"].as_array().unwrap().iter().map(h).collect();
+    let working_ref = *work
+        .iter()
+        .find(|w| matches!(s.doc().unwrap().entity(**w).unwrap().kind, EntityKind::Insert(_)))
+        .expect("the reference to C is in the working set");
+    // The hidden original and the working reference both name a definition; neither is written.
+    for given in [a, working_ref] {
+        let r = s.execute("setbylayer", &json!({ "handles": hex(&[given]) })).unwrap();
+        assert_eq!(r["changedInBlocks"], 0, "{r}");
+    }
+    assert_eq!(block_override_color(&s, "B"), b_before);
+    assert_eq!(block_override_color(&s, "C"), c_before);
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    assert_eq!(block_override_color(&s, "B"), b_before, "Discard leaves the block as it was");
+    assert_eq!(block_override_color(&s, "C"), c_before, "and the nested one too");
+}
+
+/// An object outside the working set is left alone and counted, as -ATTEDIT does, instead of being
+/// changed and then undone by the working-set guard after the count was printed.
+#[test]
+fn objects_outside_the_refedit_working_set_are_counted_not_changed() {
+    let mut s = Session::new();
+    let (ins, ..) = block_scene(&mut s);
+    let outside = line(&mut s, 40);
+    override_all(&mut s, outside);
+    s.execute("refedit", &json!({ "handle": ins.hex() })).unwrap();
+    let r = s.execute("setbylayer", &json!({ "handles": hex(&[outside]) })).unwrap();
+    assert_eq!(r["changed"], 0, "{r}");
+    assert_eq!(r["outside"], json!(hex(&[outside])), "{r}");
+    assert_eq!(common(&s, outside).color, Color::Index(1));
+
+    s.log.clear();
+    // The picking prompt takes working-set objects only, so the object comes as the selection made first.
+    s.set_selection(vec![outside]);
+    s.start("setbylayer").unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(s.log.iter().any(|l| l.contains("not in the working set")), "{:?}", s.log);
+    assert!(!s.log.iter().any(|l| l.contains("Only the working set")), "{:?}", s.log);
+    assert!(!s.log.iter().any(|l| l.contains("1 object(s) set to ByLayer")), "no count for what did not change: {:?}", s.log);
+    assert_eq!(common(&s, outside).color, Color::Index(1));
+}
+
+/// Two definitions whose names differ only in case are two definitions: each reference reaches its
+/// own, not the first one named.
+#[test]
+fn definitions_that_differ_only_in_case_are_each_reached() {
+    let mut s = Session::new();
+    let first = line(&mut s, 0);
+    override_all(&mut s, first);
+    s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": hex(&[first]), "keep": "delete" })).unwrap();
+    let second = line(&mut s, 5);
+    override_all(&mut s, second);
+    s.execute("block", &json!({ "name": "TMP", "base": [0, 0], "handles": hex(&[second]), "keep": "delete" })).unwrap();
+    {
+        let d = s.doc_mut().unwrap();
+        let mut lower = (**d.blocks.get("TMP").unwrap()).clone();
+        lower.name = "b".into();
+        d.blocks.remove("TMP");
+        d.blocks.insert("b".into(), std::sync::Arc::new(lower));
+    }
+    let upper_ref = h(&s.execute("insert", &json!({ "name": "B", "at": [20, 0] })).unwrap()["handle"]);
+    let lower_ref = h(&s.execute("insert", &json!({ "name": "B", "at": [30, 0] })).unwrap()["handle"]);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(lower_ref, |e| {
+            let EntityKind::Insert(i) = &mut e.kind else { panic!("not an insert") };
+            i.block = "b".into();
+        })
+        .unwrap();
+    s.set_selection(Vec::new());
+    assert!(s.doc().unwrap().blocks.contains_key("B") && s.doc().unwrap().blocks.contains_key("b"));
+    let r = s.execute("setbylayer", &json!({ "handles": hex(&[upper_ref, lower_ref]) })).unwrap();
+    assert_eq!(r["changedInBlocks"], 2, "{r}");
+    assert!(definition_lines(&s, "B").iter().all(is_by_layer));
+    assert!(definition_lines(&s, "b").iter().all(is_by_layer));
+}

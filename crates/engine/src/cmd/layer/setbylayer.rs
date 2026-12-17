@@ -168,11 +168,22 @@ pub(super) fn run_setbylayer(s: &mut Session, p: &Value) -> Result<Value> {
     let mut change: Vec<Handle> = Vec::new();
     let mut locked: Vec<Handle> = Vec::new();
     let mut blocks: Vec<String> = Vec::new();
+    // Definitions already queued, by the definition's own name: `B` and `b` can be two blocks, and
+    // two spellings of one name are one.
     let mut seen_blocks: HashSet<String> = HashSet::new();
+    // While a reference is edited in place only the working set is open to change; the block
+    // definitions are written back by REFCLOSE, so they are never written here.
+    let editing = d.refedit.as_ref();
+    let mut outside: Vec<Handle> = Vec::new();
+    let mut blocks_left = 0usize;
     let mut found = 0usize;
     for h in &hs {
         let Some(e) = d.entity(*h) else { continue };
         found += 1;
+        if editing.is_some_and(|r| !r.is_working(*h)) {
+            outside.push(*h);
+            continue;
+        }
         if on_locked(&e.common) {
             locked.push(*h);
             continue;
@@ -181,9 +192,14 @@ pub(super) fn run_setbylayer(s: &mut Session, p: &Value) -> Result<Value> {
             change.push(*h);
         }
         if let (true, EntityKind::Insert(i)) = (include_blocks, &e.kind)
-            && seen_blocks.insert(i.block.to_ascii_lowercase())
+            && let Some(b) = d.block(&i.block)
+            && seen_blocks.insert(b.name.clone())
         {
-            blocks.push(i.block.clone());
+            if editing.is_some() {
+                blocks_left += 1;
+            } else {
+                blocks.push(b.name.clone());
+            }
         }
     }
     if found == 0 {
@@ -208,9 +224,10 @@ pub(super) fn run_setbylayer(s: &mut Session, p: &Value) -> Result<Value> {
                 hit.push(e.handle);
             }
             if let EntityKind::Insert(i) = &e.kind
-                && seen_blocks.insert(i.block.to_ascii_lowercase())
+                && let Some(nested) = d.block(&i.block)
+                && seen_blocks.insert(nested.name.clone())
             {
-                blocks.push(i.block.clone());
+                blocks.push(nested.name.clone());
             }
         }
         if !hit.is_empty() {
@@ -247,13 +264,21 @@ pub(super) fn run_setbylayer(s: &mut Session, p: &Value) -> Result<Value> {
         "changedInBlocks": in_blocks,
         "locked": locked.iter().map(|h| h.hex()).collect::<Vec<_>>(),
         "lockedInBlocks": inner_locked,
+        "outside": outside.iter().map(|h| h.hex()).collect::<Vec<_>>(),
+        "blocksLeft": blocks_left,
         "properties": props.names(),
-        "message": message(change.len() + in_blocks, skipped),
+        "message": message(change.len() + in_blocks, skipped, outside.len(), blocks_left),
     }))
 }
 
-fn message(changed: usize, locked: usize) -> String {
+fn message(changed: usize, locked: usize, outside: usize, blocks_left: usize) -> String {
     let mut m = format!("{changed} object(s) set to ByLayer.");
+    if outside > 0 {
+        m.push_str(&format!(" {outside} object(s) were not in the working set and were left as they are."));
+    }
+    if blocks_left > 0 {
+        m.push_str(" Block definitions are not changed while a reference is edited in place.");
+    }
     if locked > 0 {
         m.push_str(&format!(" {locked} object(s) on locked layers were left as they are."));
     }
