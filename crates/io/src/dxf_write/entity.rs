@@ -1,5 +1,7 @@
 use super::blocks::table_size;
-use super::common::{attrib_common, common, common_x, dim_xdata, dstyle_xdata, layer_and_props, multiline_tags, oblique_52, text_tags};
+use super::common::{
+    attrib_common, common, common_x, contents_tags, dim_xdata, dstyle_xdata, layer_and_props, multiline_tags, oblique_52, text_tags,
+};
 use super::ctx::Ctx;
 use super::layout::paper_view;
 use super::{
@@ -359,16 +361,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.i(71, i64::from(t.attach));
             // Drawing direction: 5, by style.
             w.i(72, 5);
-            // Long contents go in 250-char 3-chunks, the remainder in 1.
-            let chars: Vec<char> = crate::dxf_read::mtext_dxf::encode_contents(&t.contents).chars().collect();
-            let chunks: Vec<String> = chars.chunks(250).map(|c| c.iter().collect()).collect();
-            let n = chunks.len();
-            for (i, c) in chunks.iter().enumerate() {
-                w.s(if i + 1 == n { 1 } else { 3 }, c.clone());
-            }
-            if n == 0 {
-                w.s(1, "");
-            }
+            contents_tags(w, &t.contents);
             w.s(7, &t.style);
             if t.rotation != 0.0 {
                 w.f(50, t.rotation.to_degrees());
