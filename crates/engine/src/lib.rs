@@ -154,6 +154,9 @@ pub struct Session {
     /// The Z of the point being entered: the third number of a typed point
     /// ([`prompt::parse_point3_with`]), 0 for a picked one. See [`Session::point_z`].
     point_z: f64,
+    /// The point being entered was typed at a displacement prompt and is already the vector, not a
+    /// place. See [`Session::displacement_of`].
+    point_is_vector: bool,
     /// AREA and PERIMETER: the last area AREA or MEASUREGEOM measured (in their Add and Subtract
     /// modes the running total) and that area's perimeter. Not saved, as in AutoCAD.
     pub area: f64,
@@ -262,6 +265,7 @@ impl Session {
             last_point: Vec2::ZERO,
             last_point_z: (Vec2::ZERO, 0.0),
             point_z: 0.0,
+            point_is_vector: false,
             area: 0.0,
             perimeter: 0.0,
             distance: 0.0,

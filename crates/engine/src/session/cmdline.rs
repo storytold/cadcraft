@@ -160,6 +160,15 @@ impl Session {
         }
         if prompt.accept.point {
             self.note_tilted_ucs();
+            // A displacement is typed as the vector, not as a place the UCS origin is added to.
+            if prompt.displacement
+                && let Some(v) = self.parse_typed_displacement(tt)
+            {
+                self.point_is_vector = true;
+                let r = self.input(Input::Point(v));
+                self.point_is_vector = false;
+                return r;
+            }
             if let Some(p) = self.parse_typed_point3(tt, self.last_point3()) {
                 self.last_polar = prompt::parse_polar_text(tt, &self.angle_settings());
                 self.point_z = p.z;

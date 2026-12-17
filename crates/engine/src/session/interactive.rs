@@ -488,6 +488,9 @@ impl Session {
             }
             Some(i) => {
                 if let Input::Point(p) = &i {
+                    // A typed displacement is a vector: LASTPOINT stays the point those
+                    // coordinates name in the UCS, as before.
+                    let p = &if self.point_is_vector { self.input_ucs().origin.xy() + *p } else { *p };
                     self.last_point = *p;
                     self.last_point_z = (*p, self.point_z);
                     if let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12) {
@@ -497,6 +500,9 @@ impl Session {
                     self.tracking.release_temporary();
                 }
                 let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.machine.input(self, i)));
+                // The command has the vector: whatever runs next (a LISP routine resumed after
+                // this input) reads its own points as places again.
+                self.point_is_vector = false;
                 match r {
                     Ok(r) => r,
                     Err(_) => Err(EngineError::Internal(run.id.clone(), "panic".into())),

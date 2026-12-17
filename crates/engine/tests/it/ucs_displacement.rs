@@ -1,0 +1,216 @@
+//! A point given as a displacement is a vector in the current UCS, not a place: the UCS origin
+//! is not added to it, and the UCS axes turn it. MOVE and COPY (the Displacement option, Enter at
+//! the base point prompt, and Enter at the second point prompt, which takes the base point as the
+//! displacement) and STRETCH.
+//!
+//! Every expectation is worked out from the test's own inputs: the UCS at (10, 20), optionally
+//! turned 90 degrees (its X axis then points along world +Y, its Y axis along world -X).
+
+use cadcraft_engine::Input;
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::EntityKind;
+use cadcraft_engine::geom::Vec2;
+use serde_json::json;
+
+type Line = ((f64, f64), (f64, f64));
+
+/// Every line as ((ax, ay), (bx, by)), sorted by the first y then x.
+fn lines(s: &Session) -> Vec<Line> {
+    let mut v: Vec<_> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(((l.a.x, l.a.y), (l.b.x, l.b.y))) } else { None })
+        .collect();
+    v.sort_by(|a, b| a.0.1.total_cmp(&b.0.1).then(a.0.0.total_cmp(&b.0.0)));
+    v
+}
+
+fn same(got: &[Line], want: &[Line]) {
+    assert_eq!(got.len(), want.len(), "{got:?} against {want:?}");
+    for (g, w) in got.iter().zip(want) {
+        let ok = (g.0.0 - w.0.0).abs() < 1e-9 && (g.0.1 - w.0.1).abs() < 1e-9 && (g.1.0 - w.1.0).abs() < 1e-9 && (g.1.1 - w.1.1).abs() < 1e-9;
+        assert!(ok, "{got:?} against {want:?}");
+    }
+}
+
+/// A line from world (0, 0) to (10, 0), then the UCS moved to (10, 20) and turned `deg` degrees.
+fn session(deg: f64) -> Session {
+    let mut s = Session::new();
+    s.new_drawing(false);
+    s.settings.osmode = 0;
+    s.settings.otrack = false;
+    s.settings.polarmode = false;
+    s.settings.orthomode = false;
+    s.settings.snapmode = false;
+    s.cmdline("LINE 0,0 10,0").unwrap();
+    s.cmdline("").unwrap();
+    s.execute("ucs", &json!({"option": "origin", "origin": [10, 20]})).unwrap();
+    if deg != 0.0 {
+        s.execute("ucs", &json!({"option": "z", "angle": deg})).unwrap();
+    }
+    s
+}
+
+const SOURCE: Line = ((0.0, 0.0), (10.0, 0.0));
+
+fn moved(dx: f64, dy: f64) -> Line {
+    ((dx, dy), (10.0 + dx, dy))
+}
+
+/// Select the line (`ALL`) and finish the selection, then run the rest of `tail`.
+fn run(s: &mut Session, command: &str, tail: &str) {
+    s.script(&format!("{command} ALL\n\n{tail}")).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+}
+
+#[test]
+fn typed_displacement_with_the_ucs_origin_moved() {
+    // The origin is not added: `1,0` is one unit along X.
+    let mut s = session(0.0);
+    run(&mut s, "MOVE", "D 1,0\n");
+    same(&lines(&s), &[moved(1.0, 0.0)]);
+    let mut s = session(0.0);
+    run(&mut s, "COPY", "D 1,0\n");
+    same(&lines(&s), &[SOURCE, moved(1.0, 0.0)]);
+    // Enter at the base point prompt asks for the displacement too.
+    let mut s = session(0.0);
+    run(&mut s, "COPY", "\n2,3\n");
+    same(&lines(&s), &[SOURCE, moved(2.0, 3.0)]);
+}
+
+#[test]
+fn typed_displacement_with_the_ucs_turned() {
+    // UCS X is world +Y, UCS Y is world -X: (1, 0) is world (0, 1), (2, 3) is world (-3, 2).
+    let mut s = session(90.0);
+    run(&mut s, "MOVE", "D 1,0\n");
+    same(&lines(&s), &[moved(0.0, 1.0)]);
+    let mut s = session(90.0);
+    run(&mut s, "COPY", "D 2,3\n");
+    same(&lines(&s), &[SOURCE, ((-3.0, 2.0), (7.0, 2.0))]);
+}
+
+#[test]
+fn a_picked_point_at_the_displacement_prompt_is_the_same_vector() {
+    // A click at world (11, 20) is the UCS point (1, 0): the displacement is one unit along X.
+    let mut s = session(0.0);
+    s.script("MOVE ALL\n\nD").unwrap();
+    s.input(Input::Point(Vec2::new(11.0, 20.0))).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    same(&lines(&s), &[moved(1.0, 0.0)]);
+}
+
+#[test]
+fn a_world_prefixed_displacement_is_a_world_vector() {
+    let mut s = session(90.0);
+    run(&mut s, "MOVE", "D *1,0\n");
+    same(&lines(&s), &[moved(1.0, 0.0)]);
+}
+
+#[test]
+fn enter_at_the_second_point_takes_the_first_point_as_the_displacement() {
+    let mut s = session(0.0);
+    run(&mut s, "MOVE", "1,0\n\n");
+    same(&lines(&s), &[moved(1.0, 0.0)]);
+    let mut s = session(0.0);
+    run(&mut s, "COPY", "1,0\n\n");
+    same(&lines(&s), &[SOURCE, moved(1.0, 0.0)]);
+    // Turned: the base point (2, 3) is the vector (2, 3) along the UCS axes.
+    let mut s = session(90.0);
+    run(&mut s, "MOVE", "2,3\n\n");
+    same(&lines(&s), &[((-3.0, 2.0), (7.0, 2.0))]);
+}
+
+#[test]
+fn two_points_still_give_their_difference() {
+    // (3, 4) - (1, 1) = (2, 3) along the UCS axes; the origin and the turn change nothing about
+    // the difference's length, only its direction.
+    let mut s = session(0.0);
+    run(&mut s, "MOVE", "1,1 3,4\n");
+    same(&lines(&s), &[moved(2.0, 3.0)]);
+    let mut s = session(90.0);
+    run(&mut s, "MOVE", "1,1 3,4\n");
+    same(&lines(&s), &[((-3.0, 2.0), (7.0, 2.0))]);
+}
+
+#[test]
+fn stretch_displacement_in_a_moved_ucs() {
+    // The crossing window (world corners) takes the right end only.
+    let mut s = session(0.0);
+    s.script("STRETCH C *12,1 *8,-1\n\nD 3,4\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    same(&lines(&s), &[((0.0, 0.0), (13.0, 4.0))]);
+    // Enter at the second point: the base point is the displacement.
+    let mut s = session(0.0);
+    s.script("STRETCH C *12,1 *8,-1\n\n2,0\n\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    same(&lines(&s), &[((0.0, 0.0), (12.0, 0.0))]);
+    // Turned, the displacement (3, 4) is world (-4, 3).
+    let mut s = session(90.0);
+    s.script("STRETCH C *12,1 *8,-1\n\nD 3,4\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    same(&lines(&s), &[((0.0, 0.0), (6.0, 3.0))]);
+}
+
+#[test]
+fn ncopy_takes_the_first_point_as_the_displacement_in_a_moved_ucs() {
+    let mut s = Session::new();
+    s.new_drawing(false);
+    s.settings.osmode = 0;
+    let a = s.execute("line", &json!({"points": [[0, 0], [1, 0]]})).unwrap();
+    let a = a["handle"].as_str().or_else(|| a["handles"][0].as_str()).unwrap().to_string();
+    s.execute("block", &json!({"name": "PART", "base": [0, 0], "handles": [a], "keep": "delete"})).unwrap();
+    s.execute("insert", &json!({"name": "PART", "at": [10, 10], "rotation": 90})).unwrap();
+    s.execute("ucs", &json!({"option": "origin", "origin": [10, 20]})).unwrap();
+    // The nested line runs from world (10, 10) to (10, 11); a base point of (1, 0) and Enter
+    // copy it one unit along UCS X.
+    s.script("NCOPY *10,10.5\n\n1,0\n\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let all: Vec<_> = s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some((l.a, l.b)) } else { None }).collect();
+    let copy = *all.last().unwrap();
+    assert!(copy.0.xy().dist(Vec2::new(11.0, 10.0)) < 1e-9 && copy.1.xy().dist(Vec2::new(11.0, 11.0)) < 1e-9, "{copy:?}");
+}
+
+#[test]
+fn a_lisp_command_gives_the_same_displacement() {
+    // A typed string and a LISP point both answer the Displacement prompt as a UCS vector.
+    for answer in ["\"1,0\"", "'(1 0)"] {
+        let mut s = session(0.0);
+        s.lisp_eval(&format!("(command \"_.MOVE\" \"_ALL\" \"\" \"_D\" {answer})"), false, true, Vec::new()).unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        same(&lines(&s), &[moved(1.0, 0.0)]);
+    }
+}
+
+#[test]
+fn a_point_modifier_at_the_displacement_prompt_still_gives_a_point() {
+    // FROM 5,5 is the UCS point (5, 5); `@1,0` from it is (6, 5): the vector from the UCS origin.
+    let mut s = session(0.0);
+    run(&mut s, "MOVE", "D FROM 5,5 @1,0\n");
+    same(&lines(&s), &[moved(6.0, 5.0)]);
+}
+
+#[test]
+fn a_routine_resumed_after_a_typed_displacement_reads_its_own_points_as_places() {
+    // The routine pauses at MOVE's Displacement prompt; once `1,0` is typed it runs a COPY whose
+    // base point `5,5`, with Enter at the second point, is the vector (5, 5).
+    let mut s = session(0.0);
+    s.lisp_eval("(defun c:t () (command \"_.MOVE\" \"_ALL\" \"\" \"_D\" pause \"_.COPY\" \"_ALL\" \"\" \"5,5\" \"\"))", false, true, Vec::new())
+        .unwrap();
+    s.lisp_eval("(c:t)", false, false, Vec::new()).unwrap();
+    s.cmdline("1,0").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    same(&lines(&s), &[moved(1.0, 0.0), moved(6.0, 5.0)]);
+}
+
+#[test]
+fn a_point_filter_at_the_displacement_prompt_mixes_a_click_and_typed_numbers_as_ucs_coordinates() {
+    // `.X` takes X from the click (world (13, 20) is UCS (3, 0)) and Y from the typed `0,4`.
+    let mut s = session(0.0);
+    s.script("MOVE ALL\n\nD .X").unwrap();
+    s.input(Input::Point(Vec2::new(13.0, 20.0))).unwrap();
+    s.cmdline("0,4").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    same(&lines(&s), &[moved(3.0, 4.0)]);
+}

@@ -307,7 +307,8 @@ impl SelectThen {
             (CopyArray::Off, Input::Keyword(kw)) if kw == "Exit" => return self.copy_done(s),
             (CopyArray::Off, Input::Enter) if !self.copies.is_empty() => return self.copy_done(s),
             (CopyArray::Off, Input::Enter) => {
-                transform_entities(s, &self.objs, &Mat3::translate(base), true)?;
+                let d = s.displacement_of(base);
+                transform_entities(s, &self.objs, &Mat3::translate(d), true)?;
                 return self.copy_done(s);
             }
             (CopyArray::Off, Input::Point(p)) => transform_entities(s, &self.objs, &Mat3::translate(p - base), true)?,
@@ -789,7 +790,7 @@ impl Interactive for SelectThen {
                 Ok(Step::Done)
             }
             (Op::Move, 1, Input::Enter) => {
-                let d = self.pts[0];
+                let d = s.displacement_of(self.pts[0]);
                 transform_entities(s, &self.objs, &Mat3::translate(d), false)?;
                 s.set_selection(Vec::new());
                 Ok(Step::Done)
@@ -936,7 +937,7 @@ impl Interactive for DisplaceM {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         if self.displacement {
-            return Prompt::new("Specify displacement", Accept::POINT).default("0,0");
+            return Prompt::new("Specify displacement", Accept::POINT).default("0,0").displacement();
         }
         if self.ask_mode {
             let current = if s.settings.copymode { "Single" } else { "Multiple" };
@@ -960,7 +961,7 @@ impl Interactive for DisplaceM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         if self.displacement {
             let d = match i {
-                Input::Point(p) => p,
+                Input::Point(p) => s.displacement_of(p),
                 Input::Enter => Vec2::ZERO,
                 _ => return Ok(Step::Continue),
             };

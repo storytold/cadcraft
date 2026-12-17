@@ -244,6 +244,22 @@ impl Session {
         crate::prompt::parse_point_in(text, last, &self.angle_settings(), &self.input_ucs())
     }
 
+    /// A typed displacement as the user means it: a vector along the current UCS's axes (`*` for
+    /// world axes), whatever the UCS origin; `@` forms are the same vector. A world vector.
+    pub fn parse_typed_displacement(&self, text: &str) -> Option<Vec2> {
+        let at_origin = self.input_ucs().with_origin(Vec3::ZERO);
+        crate::prompt::parse_point_in(text, Vec2::ZERO, &self.angle_settings(), &at_origin)
+    }
+
+    /// A point answering a displacement prompt, as the world vector it means: a typed one is the
+    /// vector already ([`Session::parse_typed_displacement`]); any other is read as coordinates
+    /// in the current UCS, so the vector from the UCS origin (the origin is not part of a
+    /// displacement, and the UCS's turn is already in the point). A base point the command takes
+    /// as the displacement (Enter at the second point prompt) is read the same way.
+    pub fn displacement_of(&self, p: Vec2) -> Vec2 {
+        if self.point_is_vector { p } else { p - self.input_ucs().origin.xy() }
+    }
+
     /// [`Session::parse_typed_point`] keeping Z ([`crate::prompt::parse_point3_in`]).
     pub fn parse_typed_point3(&self, text: &str, last: Vec3) -> Option<Vec3> {
         crate::prompt::parse_point3_in(text, last, &self.angle_settings(), &self.input_ucs())

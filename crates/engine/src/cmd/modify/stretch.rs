@@ -386,7 +386,7 @@ impl Interactive for StretchM {
                 Prompt { picks_one: self.removing, ..Prompt::new(if self.removing { "Remove objects" } else { "Select objects" }, Accept::POINT) }
             }
             (StretchPhase::Base, _) => Prompt::new("Specify base point", Accept::POINT).kw(&["Displacement"]).default("Displacement"),
-            (StretchPhase::Displacement, _) => Prompt::new("Specify displacement", Accept::POINT).default("0,0"),
+            (StretchPhase::Displacement, _) => Prompt::new("Specify displacement", Accept::POINT).default("0,0").displacement(),
             (StretchPhase::Second, _) => Prompt::new("Specify second point or <use first point as displacement>", Accept::POINT).base_opt(self.base),
         }
     }
@@ -406,10 +406,16 @@ impl Interactive for StretchM {
                 self.phase = StretchPhase::Displacement;
                 Ok(Step::Continue)
             }
-            (StretchPhase::Displacement, Input::Point(p)) => self.apply(s, p),
+            (StretchPhase::Displacement, Input::Point(p)) => {
+                let d = s.displacement_of(p);
+                self.apply(s, d)
+            }
             (StretchPhase::Displacement, Input::Enter) => Ok(Step::Done),
             (StretchPhase::Second, Input::Point(p)) => self.apply(s, p - self.base.unwrap_or(p)),
-            (StretchPhase::Second, Input::Enter) => self.apply(s, self.base.unwrap_or(Vec2::ZERO)),
+            (StretchPhase::Second, Input::Enter) => {
+                let d = self.base.map_or(Vec2::ZERO, |b| s.displacement_of(b));
+                self.apply(s, d)
+            }
             _ => Ok(Step::Continue),
         }
     }

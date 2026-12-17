@@ -132,7 +132,8 @@ impl Interactive for NcopyM {
                 Ok(Step::Done)
             }
             (Some(b), Input::Enter) => {
-                place_copies(s, &self.items, b)?;
+                let d = s.displacement_of(b);
+                place_copies(s, &self.items, d)?;
                 Ok(Step::Done)
             }
             _ => Ok(Step::Continue),
