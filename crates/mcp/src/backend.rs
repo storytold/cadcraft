@@ -889,6 +889,10 @@ mod tests {
         let Ok(listener) = TcpListener::bind("[::1]:0") else { return };
         let addr = listener.local_addr().unwrap();
         crate::control_token::issue(addr.port()).unwrap();
+        // The client retries a refused connection once, and that retry must still reach a live
+        // listener: were the listener closed when the first connection ends, the retry could be
+        // reset instead of refused, and the error would not say that nothing was sent (CI flake).
+        let _open_until_the_call_ends = listener.try_clone().unwrap();
         let server = std::thread::spawn(move || {
             let (conn, _) = listener.accept().unwrap();
             let mut got = Vec::new();
