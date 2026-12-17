@@ -36,6 +36,20 @@ pub use craft_fonts::{CRAFT_FONTS, CraftFont};
 /// Name of the built-in font.
 pub const BUILTIN_FONT: &str = "CADCraft Stroke";
 
+/// Whether a style font name denotes an SHX font. An extensionless installed outline font keeps
+/// its outline behavior; an unrecognized bare name is treated as an SHX name without `.shx`.
+pub fn is_shx_name(name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case(BUILTIN_FONT) {
+        return false;
+    }
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    if let Some((_, extension)) = file.rsplit_once('.') {
+        return extension.eq_ignore_ascii_case("shx");
+    }
+    ttf::find(name).is_none()
+}
+
 /// One laid-out run of text: strokes in local coordinates (baseline at y = 0, x from 0).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Run {
@@ -1003,6 +1017,7 @@ mod ttf_tests {
 
     #[test]
     fn font_alt_that_is_not_installed_keeps_the_stroke_font() {
+        let _prefs = crate::ttf::PREFS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::ttf::set_fallback_fonts(" no-such-font-130 ; . ,other-missing ");
         assert_eq!(crate::ttf::fallback_fonts(), "no-such-font-130, other-missing");
         crate::ttf::set_fallback_fonts("");

@@ -37,6 +37,8 @@ use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 use crate::{Run, Shaped};
 
+mod list;
+pub use list::{FontEntry, installed_fonts};
 #[cfg(not(target_arch = "wasm32"))]
 mod dirs;
 
@@ -324,6 +326,7 @@ struct Fallback {
 }
 
 /// Where a font file's bytes come from.
+#[derive(Clone)]
 enum Source {
     /// An installed font file, read on first use.
     File(PathBuf),
@@ -449,8 +452,10 @@ fn user_dirs() -> Vec<PathBuf> {
     dirs_lock().clone()
 }
 
-/// Counts changes to the set of fonts ([`set_font_dirs`], [`rescan`]): text drawn before a change
-/// may have been drawn with another font.
+/// Counts changes to what font lookups answer: the font set ([`set_font_dirs`], [`rescan`],
+/// [`register`]) and FONTALT and FONTFALLBACK ([`set_font_alt`], [`set_fallback_fonts`]). Text
+/// drawn before a change may have been drawn with another font; every change bumps it through
+/// [`changed`].
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The font set's change count (see [`GENERATION`]).
@@ -508,7 +513,6 @@ pub fn rescan() {
     g.user.clear();
     g.face_names.clear();
     drop(g);
-    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // The per-thread lookup caches start over too: the folders' fonts are gone from the shared tables.
     changed();
     // SHX files in the same folders: the SHX font table looks there too.
@@ -889,6 +893,8 @@ static LOOKUP_GENERATION: AtomicU64 = AtomicU64::new(0);
 fn changed() {
     // Release: a thread that sees the new generation also sees what changed.
     LOOKUP_GENERATION.fetch_add(1, Ordering::Release);
+    // The public count the drawing caches key on follows every change too.
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The generation now, taken before a lookup whose answer [`keep`] may cache.
@@ -1009,6 +1015,12 @@ fn prefs() -> MutexGuard<'static, Prefs> {
     static P: Mutex<Prefs> = Mutex::new(Prefs { alt: String::new(), fallback: Vec::new() });
     P.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// Held for the whole of every unit test that sets FONTALT or FONTFALLBACK and reads them back.
+/// The preferences are one process-wide value, and `cargo test` runs tests in parallel, so the
+/// per-call lock in [`prefs`] does not stop another test from changing a value in between.
+#[cfg(test)]
+pub(crate) static PREFS_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 /// A font name setting: trimmed, capped, "." = none.
 fn clean_name(s: &str) -> String {
@@ -1974,6 +1986,28 @@ mod local_cache_tests {
         let huge = Arc::new(GlyphOutline { points: MAX_LOCAL_GLYPH_POINTS / 2, cap: 1.0, ..Default::default() });
         l.keep_glyph(key(500), &huge);
         assert!(!l.glyphs.contains_key(&key(500)), "an outline above a quarter of the budget isn't kept");
+    }
+
+    /// FONTALT, FONTFALLBACK and a registered font change what lookups answer, so each one moves
+    /// the generation that drawing caches (the Text Style preview, the canvas list) key on.
+    #[test]
+    fn a_lookup_change_moves_the_font_generation() {
+        let _prefs = PREFS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let name = "cadcraft-generation-registered.ttf";
+        let before = generation();
+        set_font_alt("cadcraft-generation-alt.ttf");
+        assert_ne!(generation(), before, "FONTALT");
+        let before = generation();
+        set_fallback_fonts("cadcraft-generation-fallback.ttf");
+        assert_ne!(generation(), before, "FONTFALLBACK");
+        let before = generation();
+        register(name, Vec::new());
+        assert_ne!(generation(), before, "a registered font");
+        set_font_alt("");
+        set_fallback_fonts("");
+        let mut g = lock();
+        g.files.remove(&key(name));
+        g.registered.remove(&key(name));
     }
 }
 
