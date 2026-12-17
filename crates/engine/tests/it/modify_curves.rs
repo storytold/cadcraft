@@ -180,6 +180,31 @@ fn trim_cuts_an_ellipse_where_a_line_and_a_circle_only_touch_it() {
 }
 
 #[test]
+fn trim_does_not_cut_an_ellipse_where_only_a_short_edges_line_touches_it() {
+    // The tilted ellipse's top is (2.8, 4.5), so y = 4.5 touches it. A 5e-10 edge on that
+    // line one unit to the right does not, so only the circle cuts the ellipse.
+    let mut s = Session::new();
+    let e = add_tilted(&mut s, 0.0, 360.0);
+    s.execute("line", &json!({ "points": [[3.8, 4.5], [3.8 + 5e-10, 4.5]] })).unwrap();
+    tangent_circle(&mut s, 2.0, 0.0);
+    let pick = TILTED.at_param(4.0);
+    assert!(s.execute("trim", &json!({ "handle": e, "pick": [pick.x, pick.y] })).is_err());
+    assert!(ellipse(&s, &e).is_full());
+}
+
+#[test]
+fn trim_cuts_an_ellipse_where_a_short_edge_touches_it() {
+    // A 5e-10 edge across the tilted ellipse's top (2.8, 4.5) still touches it there.
+    let mut s = Session::new();
+    let e = add_tilted(&mut s, 0.0, 360.0);
+    s.execute("line", &json!({ "points": [[2.8 - 2.5e-10, 4.5], [2.8 + 2.5e-10, 4.5]] })).unwrap();
+    tangent_circle(&mut s, 2.0, 0.0);
+    let pick = TILTED.at_param(4.0);
+    s.execute("trim", &json!({ "handle": e, "pick": [pick.x, pick.y] })).unwrap();
+    assert!(!ellipse(&s, &e).is_full());
+}
+
+#[test]
 fn trim_does_not_cut_an_ellipse_at_a_near_miss() {
     let mut s = Session::new();
     let e = add_tilted(&mut s, 0.0, 360.0);

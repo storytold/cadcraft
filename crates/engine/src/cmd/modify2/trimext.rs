@@ -119,9 +119,15 @@ fn touch_tol(size: f64, p: Vec2) -> f64 {
 
 /// Whether a point at a cutting edge's distance-zero lies on the edge itself, not on the
 /// rest of its line or circle (the same 1e-9 end tolerance `intersect_ext` uses for lines).
+/// The projection is taken directly: `Line::param_of` gives 0 for any line shorter than 1e-9,
+/// which would put every point of a short edge's line on the edge.
 fn on_segment(c: &Segment, p: Vec2) -> bool {
     match c {
-        Segment::Line(l) => (-1e-9..=1.0 + 1e-9).contains(&l.param_of(p)),
+        Segment::Line(l) => {
+            let d = l.b - l.a;
+            let l2 = d.len2();
+            l2 > 0.0 && (-1e-9..=1.0 + 1e-9).contains(&((p - l.a).dot(d) / l2))
+        }
         Segment::Arc { arc, .. } => arc.contains_angle(arc.center.angle_to(p)),
     }
 }
