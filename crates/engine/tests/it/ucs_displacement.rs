@@ -271,3 +271,18 @@ fn a_transparent_command_between_the_base_point_and_enter_leaves_the_typed_base_
     assert!(s.running.is_none(), "{}", s.prompt_text());
     same(&lines(&s), &[moved(1.0, 0.0)]);
 }
+
+#[test]
+fn enter_after_undoing_the_only_placement_still_takes_the_typed_base_as_the_vector() {
+    // COPY with the base point `1,0` typed, one copy placed by a pick, then Undo takes it back:
+    // Enter at the second point prompt is again "use first point as displacement", the vector (1, 0).
+    let mut s = session(0.0);
+    s.script("COPY ALL\n\n1,0\n").unwrap();
+    s.input(Input::Point(Vec2::new(40.0, 40.0))).unwrap();
+    assert_eq!(lines(&s).len(), 2, "the placement made a copy");
+    s.cmdline("Undo").unwrap();
+    assert_eq!(lines(&s).len(), 1, "Undo took the copy back");
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    same(&lines(&s), &[SOURCE, moved(1.0, 0.0)]);
+}
