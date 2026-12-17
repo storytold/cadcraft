@@ -1017,6 +1017,7 @@ mod ttf_tests {
 
     #[test]
     fn font_alt_that_is_not_installed_keeps_the_stroke_font() {
+        let _prefs = crate::ttf::PREFS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::ttf::set_fallback_fonts(" no-such-font-130 ; . ,other-missing ");
         assert_eq!(crate::ttf::fallback_fonts(), "no-such-font-130, other-missing");
         crate::ttf::set_fallback_fonts("");

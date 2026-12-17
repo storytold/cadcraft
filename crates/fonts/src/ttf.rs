@@ -1016,6 +1016,12 @@ fn prefs() -> MutexGuard<'static, Prefs> {
     P.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Held for the whole of every unit test that sets FONTALT or FONTFALLBACK and reads them back.
+/// The preferences are one process-wide value, and `cargo test` runs tests in parallel, so the
+/// per-call lock in [`prefs`] does not stop another test from changing a value in between.
+#[cfg(test)]
+pub(crate) static PREFS_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 /// A font name setting: trimmed, capped, "." = none.
 fn clean_name(s: &str) -> String {
     let s = s.trim();
@@ -1922,6 +1928,7 @@ mod local_cache_tests {
     /// the generation that drawing caches (the Text Style preview, the canvas list) key on.
     #[test]
     fn a_lookup_change_moves_the_font_generation() {
+        let _prefs = PREFS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
         let name = "cadcraft-generation-registered.ttf";
         let before = generation();
         set_font_alt("cadcraft-generation-alt.ttf");
