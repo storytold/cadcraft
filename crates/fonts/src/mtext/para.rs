@@ -401,6 +401,28 @@ struct PLine {
     keep_start: bool,
     /// The next piece follows a left tab stop: its drawing starts at the stop.
     after_tab: bool,
+    /// The first item placed after a left tab and how far it and everything after it was moved
+    /// for the line's first side bearing (`place`): taken back when the line turns out to keep
+    /// its start, which then isn't dropped.
+    tab_lead: Option<(usize, f64)>,
+}
+
+impl PLine {
+    /// The line keeps its start ([`PLine::keep_start`]): words after a tab no longer make up
+    /// for the first side bearing, so their drawing stays at the stop.
+    fn keep_start(&mut self) {
+        if !self.keep_start
+            && let Some((from, lead)) = self.tab_lead.take()
+        {
+            for it in self.items.iter_mut().skip(from) {
+                it.x -= lead;
+            }
+            self.width -= lead;
+            // Everything after the tab lies right of what comes before it.
+            self.ext = self.ext.map(|e| Bounds2::new(e.min, Vec2::new(e.max.x - lead, e.max.y)));
+        }
+        self.keep_start = true;
+    }
 }
 
 /// A word split at its tab characters.
@@ -614,7 +636,7 @@ impl<'a> LineBuilder<'a> {
             let p = Vec2::new(self.line.start, 0.0);
             self.line.ext = super::union(self.line.ext, Some(Bounds2::new(p, p)));
         } else if lone {
-            self.line.keep_start = true;
+            self.line.keep_start();
         }
         // After a left tab AutoCAD puts the drawing, not the pen, at the stop, counted from where
         // the line's drawing starts: the line is moved by its first side bearing (`line_shift`),
@@ -626,6 +648,9 @@ impl<'a> LineBuilder<'a> {
                 Some(e) if !self.line.keep_start => e.min.x - self.line.start,
                 _ => 0.0,
             };
+            if lead != 0.0 && self.line.tab_lead.is_none() {
+                self.line.tab_lead = Some((self.line.items.len(), lead));
+            }
             self.line.width += lead - b.min.x;
         }
         if index == 0 && !self.pending.is_empty() {

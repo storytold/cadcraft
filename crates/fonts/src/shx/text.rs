@@ -244,7 +244,12 @@ pub(crate) fn extent(t: &ShxText, s: &str, height: f64, width_factor: f64, obliq
         match pick(t, c).and_then(|(f, n)| Some((f, f.glyph(n, false)?))) {
             Some((f, g)) => {
                 let k = h / f.units_per_height();
-                if !g.extent_points.is_empty() {
+                if shear == 0.0 {
+                    // Upright: the cached box, scaled (its points are only needed to slant it).
+                    if let Some((lo, hi)) = g.extent {
+                        reach(Bounds2::from_points([lo, hi].map(|p| Vec2::new(pen + p.x * k * wf, p.y * k))));
+                    }
+                } else if !g.extent_points.is_empty() {
                     reach(Bounds2::from_points(g.extent_points.iter().map(|p| Vec2::new(pen + p.x * k * wf + p.y * k * shear, p.y * k))));
                 }
                 pen += g.advance.x * k * wf;

@@ -547,6 +547,21 @@ fn drawn(m: &crate::MTextLayout) -> (f64, f64, f64, f64) {
         .fold((f64::MAX, f64::MIN, f64::MAX, f64::MIN), |(x0, x1, y0, y1), p| (x0.min(p.x), x1.max(p.x), y0.min(p.y), y1.max(p.y)))
 }
 
+/// After a left tab the word's drawing starts at the stop, also on a line that keeps its
+/// start because of a space formatted unlike both its neighbours (then the first side bearing
+/// isn't dropped, so nothing makes up for it).
+#[test]
+fn mtext_puts_the_drawing_after_a_tab_at_the_stop() {
+    reg("cadcraft-layout-tab.shx", LAYOUT_FONT);
+    let font = TextFont::resolve_style("cadcraft-layout-tab", "", false);
+    let p = crate::MTextParams { attach: 1, font, ..crate::MTextParams::new(Vec2::ZERO, 10.0) };
+    for contents in ["\\pxt20;n\tnn", "\\pxt20;n\tn{\\C1; }n"] {
+        let m = crate::layout_mtext_with(contents, &p);
+        let after_tab = m.strokes.iter().flatten().filter(|q| q.x > 15.0 && q.x < 30.0).map(|q| q.x).fold(f64::MAX, f64::min);
+        assert!((after_tab - 20.0).abs() < 1e-9, "{contents}: the word after the tab draws from {after_tab}");
+    }
+}
+
 #[test]
 fn mtext_wraps_a_word_by_its_drawing_not_its_advances() {
     // "n n": the second word starts at 8 + 4 = 12 and draws 4 wide, so it needs 16 (its

@@ -497,14 +497,22 @@ fn shifted(b: Bounds2, dx: f64) -> Bounds2 {
 
 /// The box of a word's segments laid end to end from 0, each in its format.
 fn word_extent<'f>(segments: &[(Seg, usize)], fmt: impl Fn(usize) -> &'f Fmt, measure: &Measure) -> Option<Bounds2> {
+    word_extents(segments, fmt, measure).0
+}
+
+/// [`word_extent`], and the box of each segment from its own left end.
+fn word_extents<'f>(segments: &[(Seg, usize)], fmt: impl Fn(usize) -> &'f Fmt, measure: &Measure) -> (Option<Bounds2>, Vec<Option<Bounds2>>) {
     let mut x = 0.0;
     let mut out = None;
+    let mut each = Vec::with_capacity(segments.len());
     for (segment, format) in segments {
         let f = fmt(*format);
-        out = union(out, seg_extent(segment, f, measure).map(|b| shifted(b, x)));
+        let b = seg_extent(segment, f, measure);
+        out = union(out, b.map(|b| shifted(b, x)));
+        each.push(b);
         x += seg_width(segment, f);
     }
-    out
+    (out, each)
 }
 
 /// Whether two formats draw alike (AutoCAD merges runs that do into one fragment).
@@ -641,13 +649,15 @@ fn seg_plain(seg: &Seg) -> String {
 }
 
 /// One laid-out piece of a line: a segment (`None`: the space between two words), its format,
-/// x offset, width and the character offset of its text in [`Line::text`].
+/// x offset, width, the character offset of its text in [`Line::text`] and the box it was
+/// measured by ([`seg_extent`], from its own left end).
 struct Item {
     seg: Option<Seg>,
     fmt: usize,
     x: f64,
     w: f64,
     at: usize,
+    ext: Option<Bounds2>,
 }
 
 #[derive(Default)]
@@ -685,9 +695,10 @@ impl Line {
     /// Put the items in display order for right-to-left text: the Unicode Bidirectional
     /// Algorithm over the line's text (paragraph direction `base`), pieces reordered by the level
     /// of their first character, x offsets recomputed. Lines without right-to-left text are
-    /// left as they are. The line's drawing ([`Line::ext`]) is measured again in display order:
-    /// its height stays, its left and right ends follow the pieces.
-    fn reorder_bidi<'f>(&mut self, base: Option<bool>, fmt: impl Fn(usize) -> &'f Fmt, measure: &Measure) {
+    /// left as they are. The line's drawing ([`Line::ext`]) follows the pieces in display order,
+    /// each by the box it was measured by in logical order (nothing is measured again): its
+    /// height stays, its left and right ends follow the pieces.
+    fn reorder_bidi(&mut self, base: Option<bool>) {
         if !crate::bidi::has_rtl(&self.text) {
             return;
         }
@@ -703,14 +714,13 @@ impl Line {
                 self.items.push(it);
             }
         }
-        // Reordering moves pieces sideways only: the height measured in logical order stays (also
-        // when the measuring budget has run out since, and a piece would count by its advance).
+        // Reordering moves pieces sideways only: the height measured in logical order stays.
         if let Some(logical) = self.ext {
             // Leading spaces anchor the line where they stand (`ext` reached back to 0 for them).
             let lead = self.items.iter().any(|it| it.at == 0 && it.seg.is_none());
             let display = self.items.iter().fold(None, |ext, it| {
                 let drawn = match &it.seg {
-                    Some(seg) => seg_extent(seg, fmt(it.fmt), measure).map(|b| shifted(b, it.x)),
+                    Some(_) => it.ext.map(|b| shifted(b, it.x)),
                     None if lead && it.at == 0 => Some(Bounds2::new(Vec2::new(it.x, 0.0), Vec2::new(it.x + it.w, 0.0))),
                     None => None,
                 };
@@ -776,7 +786,7 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, measure: &M
                 };
                 for segments in pieces {
                     let word_width = word_width(segments);
-                    let word_ext = word_extent(segments, fmt, measure);
+                    let (word_ext, seg_exts) = word_extents(segments, fmt, measure);
                     let space_width = spaces_width(&pending, fmt);
                     // Leading spaces count as the line's first word: AutoCAD wraps a word that
                     // doesn't fit after them and leaves the spaces on a line of their own.
@@ -799,7 +809,7 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, measure: &M
                     }
                     if let Some(&format) = pending.first() {
                         let at = line.chars;
-                        line.items.push(Item { seg: None, fmt: format, x: line.width, w: space_width, at });
+                        line.items.push(Item { seg: None, fmt: format, x: line.width, w: space_width, at, ext: None });
                         line.text.push_str(&" ".repeat(pending.len()));
                         line.chars += pending.len();
                         line.width += space_width;
@@ -808,14 +818,14 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, measure: &M
                     para_start = false;
                     let start = line.width;
                     line.ext = union(line.ext, word_ext.map(|b| shifted(b, start)));
-                    for (segment, format) in segments {
+                    for ((segment, format), ext) in segments.iter().zip(seg_exts) {
                         let segment_width = seg_width(segment, fmt(*format));
                         line.max_h = line.max_h.max(fmt(*format).height);
                         let at = line.chars;
                         let plain = seg_plain(segment);
                         line.chars += plain.chars().count();
                         line.text.push_str(&plain);
-                        line.items.push(Item { seg: Some(segment.clone()), fmt: *format, x: line.width, w: segment_width, at });
+                        line.items.push(Item { seg: Some(segment.clone()), fmt: *format, x: line.width, w: segment_width, at, ext });
                         line.width += segment_width;
                         last_fmt = *format;
                         prev_word_fmt = Some(*format);
@@ -860,7 +870,7 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
         }
     }
     for l in &mut lines {
-        l.reorder_bidi(bases.get(l.para).copied().flatten(), fmt, &measure);
+        l.reorder_bidi(bases.get(l.para).copied().flatten());
     }
     let ls = sane_line_spacing(p.line_spacing);
     // Baselines below the top of the first line.
@@ -988,9 +998,25 @@ mod tests {
         let logical = lines[0].ext.expect("the line draws");
         assert!(logical.min.y < 0.0, "the g descends");
         measure.0.set(0);
-        lines[0].reorder_bidi(Some(true), |i| fmts.get(i).unwrap_or(&base), &measure);
+        lines[0].reorder_bidi(Some(true));
         let display = lines[0].ext.expect("still measured");
         assert_eq!((display.min.y, display.max.y), (logical.min.y, logical.max.y));
+    }
+
+    /// Reordering keeps each piece's measured drawing: a line measured before the budget ran
+    /// out stays justified by its ink, not by its advances.
+    #[test]
+    fn bidi_reordering_keeps_the_measured_ends_past_the_budget() {
+        let base = Fmt { font: TextFont::Stroke, height: 10.0, color: None, under: false, over: false, wf: 1.0, oblique: 0.0, valign: 1 };
+        let (atoms, fmts) = parse("A\u{200f}", base.clone());
+        let measure = Measure::new();
+        let mut lines = plain_lines(&atoms, &fmts, &base, 0.0, &measure);
+        let logical = lines[0].ext.expect("the line draws");
+        assert!(logical.width() < lines[0].width - 1e-9, "measured by its drawing, narrower than its advance");
+        measure.0.set(0);
+        lines[0].reorder_bidi(Some(true));
+        let display = lines[0].ext.expect("still measured");
+        assert_eq!((display.min, display.max), (logical.min, logical.max));
     }
 
     /// The points of all the segments of one layout are charged against one allowance.
