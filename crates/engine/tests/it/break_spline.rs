@@ -388,3 +388,29 @@ fn a_break_from_end_to_end_removes_the_spline_and_undo_brings_it_back() {
     s.execute("undo", &json!({})).unwrap();
     assert_eq!(splines(&s), vec![orig]);
 }
+
+/// A knot can lie so close to the start of the range that the stretch from the start can't be cut
+/// out to be measured, while what lies after the break still can. That stretch is then not taken
+/// for something removed: the break is refused and the spline stays as it was. With the knot
+/// further off the same breaks go through.
+#[test]
+fn a_break_whose_removed_stretch_cannot_be_measured_is_refused() {
+    let pts = [(0.0, 0.0), (50.0, 50.0), (100.0, 50.0), (100.0, 0.0)];
+    let (start, inside, end) = ([0, 0], [100, 25], [100, 0]);
+    // From the start to a point, which leaves one piece, and from end to end, which leaves none.
+    for (to, left) in [(inside, 1), (end, 0)] {
+        for (first_knot, cut) in [(0.25, true), (1e-300, false)] {
+            let mut s = Session::new();
+            let sp = linear_spline(pts, [first_knot, 0.5]);
+            let h = s.add_entity(EntityKind::Spline(sp.clone())).unwrap();
+            let r = s.execute("break", &json!({ "handle": h.hex(), "p1": start, "p2": to }));
+            if cut {
+                assert!(r.is_ok(), "to {to:?}: {r:?}");
+                assert_eq!(splines(&s).len(), left, "to {to:?}");
+            } else {
+                assert!(r.is_err_and(|e| e.to_string().contains("Cannot break that object.")), "to {to:?}");
+                assert_eq!(splines(&s), vec![sp], "to {to:?}");
+            }
+        }
+    }
+}

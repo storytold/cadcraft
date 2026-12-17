@@ -167,10 +167,16 @@ fn break_spline(sp: &cadcraft_geom::Spline, p1: Vec2, p2: Vec2) -> Option<Vec<ca
             v.push(piece);
         }
     }
+    if v.len() == 2 {
+        return Some(v);
+    }
     // With nothing taken away between the two points and nothing split off, the point is an end
-    // of the curve.
-    let takes_away = || t2 > t1 && !cut_between(sp, t1, t2).is_some_and(|between| is_point(&between));
-    (v.len() == 2 || takes_away()).then_some(v)
+    // of the curve. A stretch between them that can't be cut out can't be measured either: the
+    // break is then refused, not taken for one that removes something.
+    if t2 <= t1 {
+        return None;
+    }
+    (!is_point(&cut_between(sp, t1, t2)?)).then_some(v)
 }
 
 /// The stretch of `sp` from parameter `from` to `to`, cut exactly there; `None` when it can't be.
