@@ -1139,8 +1139,14 @@ mod tests {
 
     #[test]
     fn stroke_word_space_matches_text() {
+        // The words stand as TEXT draws them, and the block without a width spans their drawing
+        // (AutoCAD sizes it by the widest line's drawing, not its advances).
         let l = layout_mtext("A B", Vec2::ZERO, 1.0, 0.0, 1, 0.0, 1.0);
-        assert!((l.bounds.width() - crate::line_width("A B", 1.0, 1.0)).abs() < 1e-9);
+        let text = crate::ink_extent(&crate::shape_stroke("A B", 1.0, 1.0, 0.0)).expect("draws");
+        let (x0, x1) = l.strokes.iter().flatten().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
+        assert!((x1 - x0 - text.width()).abs() < 1e-9);
+        assert!((l.bounds.width() - text.width()).abs() < 1e-9);
+        assert!(l.bounds.min.x.abs() < 1e-9 && x0.abs() < 1e-9);
     }
 
     fn lay(s: &str, width: f64) -> MTextLayout {
@@ -1152,13 +1158,11 @@ mod tests {
         // An AutoCAD file's `\pi4.8634;` on 4.6652 high text in a 50.2 wide box indents the
         // first line by 4.8634 units.
         let l = layout_mtext("\\pi4.8634;AAA BBB CCC", Vec2::ZERO, 4.6652, 50.2, 1, 0.0, 1.0);
-        // The indent is taken in drawing units (4.8634), not scaled by the text
-        // height: scaled, only 27.5 of the 50.2 box would remain and every word
-        // would wrap onto its own line. At 4.8634 the first line holds
-        // "AAA BBB"; the Hershey metrics make the whole string a hair wider
-        // than the remaining 45.34, so "CCC" wraps alone to the second line.
-        // (The exact break depends on the stroke table's advances.)
-        assert_eq!(l.lines, vec!["AAA BBB", "CCC"]);
+        // The indent is taken in drawing units (4.8634), not scaled by the text height: scaled,
+        // only 27.5 of the 50.2 box would remain and every word would wrap onto its own line.
+        // At 4.8634 the text still fits on one line: "CCC" is measured by its drawing, which
+        // ends inside the remaining 45.34 although its advance would not.
+        assert_eq!(l.lines, vec!["AAA BBB CCC"]);
     }
 
     #[test]
@@ -1171,12 +1175,17 @@ mod tests {
 
     #[test]
     fn absolute_and_relative_height() {
+        // The block spans the drawing: "AB" from its first ink to its last, scaled with the height.
+        let ink = crate::ink_extent(&crate::shape_stroke("AB", 1.0, 1.0, 0.0)).expect("draws");
         let small = lay("AB", 0.0).bounds.width();
+        assert!((small - ink.width()).abs() < 1e-9);
         let abs = lay("\\H2;AB", 0.0);
         assert!((abs.bounds.width() - 2.0 * small).abs() < 1e-6);
         assert!((abs.bounds.height() - 2.0).abs() < 1e-9);
+        // "AB" three times as high, then "AB": from the first ink to the end of the second word.
         let rel = lay("{\\H3x;AB}AB", 0.0);
-        assert!((rel.bounds.width() - 4.0 * small).abs() < 1e-6, "{}", rel.bounds.width());
+        let want = 3.0 * crate::line_width("AB", 1.0, 1.0) + ink.max.x - 3.0 * ink.min.x;
+        assert!((rel.bounds.width() - want).abs() < 1e-6, "{} {want}", rel.bounds.width());
         assert!((rel.bounds.height() - 3.0).abs() < 1e-9);
     }
 
