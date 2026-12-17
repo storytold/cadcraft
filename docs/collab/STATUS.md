@@ -1513,3 +1513,25 @@
   docs, обе ветки запушены в форк `copoka/cadcraft` (не `storytold`);
   `behind origin/main` — 0. `#3937` `MERGEABLE` (`workflow`-файлы — артефакт
   базы, пункт `fork-workflow-scope-cadcraft`), `#3935`/`#4091` `MERGEABLE`.
+
+## 5.56 — 2026-12-17 — PR #4091: дрейф `main` `4a6cf5f5` сведён, тред CodeRabbit закрыт
+
+- `fix/rename-cascade` (`f405b2d7`) + merge `origin/main` `4a6cf5f5` merge-коммитом
+  `c1c9fe72` (`--no-ff`, родители `f405b2d7`, `4a6cf5f5`); до merge
+  `git merge-tree --write-tree` — rc=0. `.github` оставлен в состоянии ветки до
+  merge: новые workflow-файлы из `main` без `workflow` scope не пушатся
+  (пункт `fork-workflow-scope-cadcraft`), иначе ветка не приняла бы пуш.
+- Кодовый diff ветки к `origin/main` — те же 3 файла (+222/−6):
+  `crates/engine/src/cmd/props.rs`, `tests/it/main.rs`, `tests/it/rename_cascade.rs`;
+  в PR-диффе к `main` остаётся удаление новых workflow-файлов (артефакт базы, как у #3937).
+- Тред CodeRabbit 2026-12-16T08:41Z (`rename_cascade.rs:27`) устарел: поля
+  `Text::{backwards, upside_down}` и `MText::background` уже есть в `f405b2d7`;
+  ответ с проверкой на merge-коммите дан, тред `resolve` (нерезолвнутых — 0).
+- Проверка на `agents` (env гейта §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR`, `CRAFT_I18N_DIR`):
+  `cargo test -p cadcraft-engine --test it rename_cascade` — 3/3;
+  `cargo xtask ci` на merge-коммите — 7/7 (fmt, clippy, test, i18n, assets,
+  layers, wasm; collab-шага у ветки нет — её база не несёт адаптер).
+- Пуш `fix/rename-cascade` в форк `copoka/cadcraft` принят
+  (`f405b2d7..c1c9fe72`), #4091 `MERGEABLE`; #3937/#3935 `MERGEABLE`;
+  пин `83724dbd`, `Cargo.lock`-пин и `.github` адаптер-ветки не тронуты.
