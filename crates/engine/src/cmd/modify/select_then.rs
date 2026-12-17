@@ -722,7 +722,7 @@ impl Interactive for SelectThen {
                     .base_opt(base)
             }
             (Op::Scale, _) => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER)
-                .kw(&["Copy", "Reference", "reLative", "XY"])
+                .kw(&["Copy", "Reference", "reLative", "Xy"])
                 .default(format!("{:.4}", s.last_used.scale_factor))
                 .base_opt(base)
                 .factor(self.extents_size())
@@ -781,7 +781,7 @@ impl Interactive for SelectThen {
             return Ok(Step::Continue);
         }
         match (self.op, k, i) {
-            (Op::Scale, 1, Input::Keyword(kw)) if kw == "XY" => {
+            (Op::Scale, 1, Input::Keyword(kw)) if kw.eq_ignore_ascii_case("xy") => {
                 self.xy = true;
                 Ok(Step::Continue)
             }
