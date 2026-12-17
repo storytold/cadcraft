@@ -242,8 +242,6 @@ type LayoutDef = (String, u32, String, PageSetup, Option<(Vec2, Vec2)>, Option<i
 /// for a cancel as they are read (#3830).
 const RECORD_SECTIONS: [&str; 4] = ["TABLES", "BLOCKS", "ENTITIES", "OBJECTS"];
 
-/// Import DXF sections while sharing one materialized-table-cell budget and one hatch curve-point
-/// budget across blocks and entity sections. `entities_refused_past` is for tests (see `Rx`).
 /// The next handle a file CADCraft wrote saved for itself (its `CADCRAFT_HANDSEED` record), read
 /// from the raw OBJECTS section before anything is placed.
 fn saved_own_seed(secs: &[craft_dxf::SectionRef<'_>]) -> Option<Handle> {
@@ -257,6 +255,8 @@ fn saved_own_seed(secs: &[craft_dxf::SectionRef<'_>]) -> Option<Handle> {
     tags.iter().find(|t| t.code == 1).and_then(Tag::str_ref).and_then(|t| Handle::parse_hex(t.trim()))
 }
 
+/// Import DXF sections while sharing one materialized-table-cell budget and one hatch curve-point
+/// budget across blocks and entity sections. `entities_refused_past` is for tests (see `Rx`).
 fn read_budgeted(
     bytes: &[u8],
     mut table_cells_left: usize,
