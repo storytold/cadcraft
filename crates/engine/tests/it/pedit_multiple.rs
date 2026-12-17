@@ -395,3 +395,64 @@ fn join_with_a_fuzz_below_one_millionth_moves_no_end_more_than_ten_fuzz_distance
     let (m1, m2) = (moved(l1[1]), moved(l2[0]));
     assert!(m1 <= 10.0 && m2 <= 10.0, "the ends moved {m1} and {m2} fuzz distances: {v:?}");
 }
+
+#[test]
+fn join_with_a_fuzz_gives_a_short_middle_line_the_same_corners_in_either_selection_order() {
+    // #4151 review: a line 0.4 long between two lines whose near ends are within the fuzz of 0.5
+    // of it, each crossing its line 0.1 in from one of its ends. Where the two corners leave it
+    // running the same way it is trimmed at both. Where they would pass each other (each
+    // neighbour crossing it nearer the other neighbour's end), meeting both would turn it round, so
+    // it keeps its own ends and its neighbours run to them. Either way the polyline is the same
+    // whichever line is selected first and whichever way the outer lines were drawn, and the
+    // middle line keeps its direction. Every combination is checked before the test fails.
+    let (a, b) = ([0.0, 0.0], [0.4, 0.0]);
+    // From each outer line's near end to the middle line's: 0.38 along the outer line.
+    let e = [0.35, -0.15];
+    let at = |p: [f64; 2], k: f64| [p[0] + k * e[0], p[1] + k * e[1]];
+    let near = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) < 1e-9;
+    let mut wrong = Vec::new();
+    for (t, crossed) in [(-0.1, false), (0.1, true)] {
+        // The first outer line crosses the middle one's line at x1, the second at x2.
+        let (x1, x2) = ([0.2 + t, 0.0], [0.2 - t, 0.0]);
+        let (n1, n3) = (at(x1, -1.0), at(x2, 1.0));
+        let (f1, f3) = (at(n1, -20.0), at(n3, 20.0));
+        let mut first: Option<Vec<[f64; 2]>> = None;
+        for (flip1, flip3, reverse) in (0..8).map(|k| (k & 1 == 1, k & 2 == 2, k & 4 == 4)) {
+            let l1 = if flip1 { [n1, f1] } else { [f1, n1] };
+            let l3 = if flip3 { [f3, n3] } else { [n3, f3] };
+            let mut order = [l1, [a, b], l3];
+            if reverse {
+                order.reverse();
+            }
+            let mut s = Session::new();
+            lines(&mut s, &order.map(|[p, q]| [p[0], p[1], q[0], q[1]]));
+            multiple_join(&mut s, "0.5");
+            let d = s.doc().unwrap();
+            let mut v: Vec<[f64; 2]> = match d.model.iter().map(|e| &e.kind).collect::<Vec<_>>().as_slice() {
+                [EntityKind::LwPolyline(p)] => p.vertices.iter().map(|v| [v.p.x, v.p.y]).collect(),
+                _ => Vec::new(),
+            };
+            if v.first() != Some(&f1) {
+                v.reverse();
+            }
+            let case = (crossed, flip1, flip3, reverse);
+            // The far ends stay, and the middle segment runs from the first neighbour's side to the
+            // other's, as the middle line does.
+            let ok = v.len() == 4 && (v[0], v[3]) == (f1, f3) && (v[2][0] - v[1][0]) * (b[0] - a[0]) + (v[2][1] - v[1][1]) * (b[1] - a[1]) > 0.0;
+            if !ok {
+                wrong.push((case, "far ends or direction", v));
+                continue;
+            }
+            let rule = if crossed { near(v[1], a) && near(v[2], b) } else { near(v[1], x1) && near(v[2], x2) };
+            if !rule {
+                wrong.push((case, "corners", v.clone()));
+            }
+            match &first {
+                None => first = Some(v),
+                Some(f) if !f.iter().zip(&v).all(|(p, q)| near(*p, *q)) => wrong.push((case, "differs from the first order", v)),
+                Some(_) => {}
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "(crossed, first drawn reversed, last drawn reversed, selection reversed): {wrong:?}");
+}

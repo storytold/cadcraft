@@ -190,13 +190,16 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
         };
         let (oh, c, (ah, bh)) = pool.remove(i);
         let (Some(a), Some(b)) = (c.start(), c.end()) else { continue };
-        if at(a, ah, en, en_h) {
+        // An object short enough for both its ends to meet the same end of the chain goes on by
+        // the nearer one, not by whichever way it was drawn.
+        let (a_en, b_en, a_st, b_st) = (at(a, ah, en, en_h), at(b, bh, en, en_h), at(a, ah, st, st_h), at(b, bh, st, st_h));
+        if a_en && !(b_en && b.dist(en) < a.dist(en)) {
             chain.segs.extend(c.segs);
             en_h = bh;
-        } else if at(b, bh, en, en_h) {
+        } else if b_en {
             chain.segs.extend(c.reversed().segs);
             en_h = ah;
-        } else if at(b, bh, st, st_h) {
+        } else if b_st && !(a_st && a.dist(st) < b.dist(st)) {
             let mut v = c.segs;
             v.extend(chain.segs);
             chain.segs = v;
@@ -245,25 +248,54 @@ const CORNER_REACH: f64 = 10.0;
 /// of each other, neither moves further than [`CORNER_REACH`] times `fuzz` and neither line turns
 /// round; any other gap (an arc, parallel or nearly parallel lines, a line too short) stays as
 /// before, the polyline running on to the next segment's start.
+///
+/// Every corner is worked out from the lines as joined, so none depends on which was met first. A
+/// line whose two corners would pass each other or meet (a line shorter than its neighbours' trims)
+/// keeps both its ends, and its neighbours run to them, so it neither turns round nor depends on
+/// which way the chain runs.
 fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
     let n = chain.segs.len();
     let pairs = if chain.closed { n } else { n.saturating_sub(1) };
-    for i in 0..pairs {
-        let j = (i + 1) % n;
-        let (Some(Segment::Line(a)), Some(Segment::Line(b))) = (chain.segs.get(i).copied(), chain.segs.get(j).copied()) else { continue };
-        if a.b == b.a || a.b.dist(b.a) > fuzz {
-            continue;
-        }
-        let Some((x, _, _)) = line_line_infinite(a.a, a.b, b.a, b.b) else { continue };
-        // The end `near` moves to the crossing, within reach and on the same side of `far`.
-        let keeps = |far: Vec2, near: Vec2| near.dist(x) <= CORNER_REACH * fuzz && (near - far).dot(x - far) > 0.0;
-        if !(keeps(a.a, a.b) && keeps(b.b, b.a)) {
-            continue;
-        }
+    let line = |k: usize| if let Some(Segment::Line(l)) = chain.segs.get(k) { Some(*l) } else { None };
+    // Corner i joins segment i to the next: where the two lines meet, if they do.
+    let corners: Vec<Option<Vec2>> = (0..pairs)
+        .map(|i| {
+            let (a, b) = (line(i)?, line((i + 1) % n)?);
+            if a.b == b.a || a.b.dist(b.a) > fuzz {
+                return None;
+            }
+            let (x, _, _) = line_line_infinite(a.a, a.b, b.a, b.b)?;
+            // The end `near` moves to the crossing, within reach and on the same side of `far`.
+            let keeps = |far: Vec2, near: Vec2| near.dist(x) <= CORNER_REACH * fuzz && (near - far).dot(x - far) > 0.0;
+            (keeps(a.a, a.b) && keeps(b.b, b.a)).then_some(x)
+        })
+        .collect();
+    let corner = |i: usize| corners.get(i).copied().flatten();
+    // The lines that keep both ends: meeting both their corners would leave them pointing back or
+    // of no length.
+    let whole: Vec<bool> = (0..n)
+        .map(|k| {
+            let before = if k > 0 || chain.closed { corner((k + n - 1) % n) } else { None };
+            matches!((line(k), before, corner(k)), (Some(l), Some(p), Some(q)) if (q - p).dot(l.b - l.a) <= 0.0)
+        })
+        .collect();
+    let kept = |k: usize| whole.get(k).copied().unwrap_or(false);
+    let meets: Vec<(usize, Vec2)> = (0..pairs)
+        .filter_map(|i| {
+            let j = (i + 1) % n;
+            match (kept(i), kept(j)) {
+                (true, true) => None,
+                (true, false) => line(i).map(|l| (i, l.b)),
+                (false, true) => line(j).map(|l| (i, l.a)),
+                (false, false) => corner(i).map(|x| (i, x)),
+            }
+        })
+        .collect();
+    for (i, x) in meets {
         if let Some(Segment::Line(l)) = chain.segs.get_mut(i) {
             l.b = x;
         }
-        if let Some(Segment::Line(l)) = chain.segs.get_mut(j) {
+        if let Some(Segment::Line(l)) = chain.segs.get_mut((i + 1) % n) {
             l.a = x;
         }
     }
