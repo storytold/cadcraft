@@ -76,13 +76,14 @@ fn check_round(s: &Session, (first, l1, p1): (&str, (Vec2, Vec2), Vec2), (second
 #[test]
 fn json_fillet_rounds_parallel_lines_at_any_radius() {
     // The second line shorter than the first (extended to the arc), longer and drawn the other
-    // way on the other side (trimmed), picked at the other end, and a sloped pair; radius 1 and
-    // radius 0 alike.
-    let cases: [([[f64; 2]; 2], [f64; 2], [[f64; 2]; 2], [f64; 2], f64); 4] = [
+    // way on the other side (trimmed), picked at the other end, a sloped pair, and the second
+    // line picked beyond the arc (that part is kept); radius 1 and radius 0 alike.
+    let cases: [([[f64; 2]; 2], [f64; 2], [[f64; 2]; 2], [f64; 2], f64); 5] = [
         ([[0.0, 0.0], [10.0, 0.0]], [9.0, 0.0], [[0.0, 4.0], [8.0, 4.0]], [7.0, 4.0], 1.0),
         ([[0.0, 0.0], [10.0, 0.0]], [9.0, 0.0], [[15.0, -3.0], [-2.0, -3.0]], [5.0, -3.0], 0.0),
         ([[0.0, 0.0], [10.0, 0.0]], [1.0, 0.0], [[2.0, 4.0], [8.0, 4.0]], [7.0, 4.0], 1.0),
         ([[1.0, 1.0], [7.0, 5.0]], [6.0, 4.3], [[0.0, 3.0], [9.0, 9.0]], [3.0, 5.0], 2.5),
+        ([[0.0, 0.0], [10.0, 0.0]], [9.0, 0.0], [[0.0, 4.0], [20.0, 4.0]], [15.0, 4.0], 1.0),
     ];
     for (a1, p1, a2, p2, radius) in cases {
         let mut s = Session::new();
@@ -180,6 +181,14 @@ fn fillet_refuses_collinear_lines_and_parallel_rays() {
     let q = json!({ "h1": a, "p1": [9, 0], "h2": ray, "p2": [3, 4], "radius": 1 });
     let err = s.execute("fillet", &q).unwrap_err().to_string();
     assert!(err.contains("not supported"), "{err}");
+    assert!(arcs(&s).is_empty());
+
+    // The second line's kept end would be the arc's end, leaving it no length.
+    let short = line(&mut s, [5.0, 4.0], [10.0, 4.0]);
+    let before = (ends(&s, &a), ends(&s, &short));
+    let q = json!({ "h1": a, "p1": [9, 0], "h2": short, "p2": [12, 4] });
+    assert!(s.execute("fillet", &q).is_err());
+    assert_eq!((ends(&s, &a), ends(&s, &short)), before);
     assert!(arcs(&s).is_empty());
 
     // CHAMFER still has no corner to cut between parallel lines.
