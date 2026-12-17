@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Session};
+use cadcraft_doc::HVal;
 use cadcraft_doc::library::{MIN_HATCH_PATTERN_SCALE, is_supported_hatch_pattern_scale};
 
 mod table;
@@ -456,7 +457,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
             let unit = as_pt(v)
                 .filter(|p| p.is_finite() && if n == "GRIDUNIT" { p.x >= 0.0 && p.y >= 0.0 } else { p.x > 0.0 && p.y > 0.0 })
                 .ok_or_else(bad)?;
-            s.doc_mut()?.header.set(&n, cadcraft_doc::HVal::Point(unit.to3(0.0)));
+            set_header_if_changed(s, &n, HVal::Point(unit.to3(0.0)))?;
         }
         "GRIDMAJOR" => st.gridmajor = as_f64(v).ok_or_else(bad)?.clamp(1.0, 100.0) as u32,
         "DYNDIGRIP" => st.dyndigrip = as_i(v).filter(|i| (0..=31).contains(i)).and_then(|i| u32::try_from(i).ok()).ok_or_else(bad)?,
@@ -556,7 +557,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
                 _ => as_f64(v).map(f64::to_radians),
             };
             let a = a.filter(|a| a.is_finite()).ok_or_else(bad)?;
-            s.doc_mut()?.header.set_f64("ANGBASE", cadcraft_geom::norm_angle(a));
+            set_header_if_changed(s, &n, HVal::Real(cadcraft_geom::norm_angle(a)))?;
         }
         // Whole numbers inside the range UNITS clamps to.
         "LUNITS" | "LUPREC" | "AUNITS" | "AUPREC" => {
@@ -565,14 +566,14 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
                 .or_else(|| as_f64(v).filter(|f| f.fract() == 0.0 && f.abs() < 1e15).map(|f| f as i64))
                 .filter(|i| (lo..=hi).contains(i))
                 .ok_or_else(bad)?;
-            s.doc_mut()?.header.set_i64(&n, i);
+            set_header_if_changed(s, &n, HVal::Int(i))?;
         }
         "CONSTRAINTINFER" => s.doc_mut()?.parametric.settings.infer = as_bool(v).ok_or_else(bad)?,
         _ => {
             if let Some(r) = table::set(s, &n, v) {
                 return r;
             }
-            let d = s.doc_mut()?;
+            let d = s.doc()?;
             // A dimension variable takes only the values its style field takes, as in DIMSTYLE and DIMOVERRIDE.
             if let Some((_, field)) = cadcraft_doc::DIMVARS.iter().find(|(var, _)| *var == n) {
                 let mut st = d.dim_style(&d.header.str("DIMSTYLE", "Standard")).cloned().unwrap_or_default();
@@ -583,58 +584,51 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
                 // whole number first, so a later fraction still fits. It takes the value the style
                 // took.
                 if let Some(f) = serde_json::to_value(&st).ok().and_then(|j| j.get(*field).filter(|f| f.is_f64()).and_then(|f| f.as_f64())) {
-                    d.header.set_f64(&n, f);
-                    return Ok(());
+                    return set_header_if_changed(s, &n, HVal::Real(f));
                 }
             }
             let val = match v {
-                Value::Number(x) if x.is_i64() => cadcraft_doc::HVal::Int(x.as_i64().unwrap_or(0)),
-                Value::Number(x) => cadcraft_doc::HVal::Real(x.as_f64().filter(|f| f.is_finite()).ok_or_else(bad)?),
+                Value::Number(x) if x.is_i64() => HVal::Int(x.as_i64().unwrap_or(0)),
+                Value::Number(x) => HVal::Real(x.as_f64().filter(|f| f.is_finite()).ok_or_else(bad)?),
                 Value::String(t) => match t.trim().parse::<i64>() {
-                    Ok(i) => cadcraft_doc::HVal::Int(i),
+                    Ok(i) => HVal::Int(i),
                     Err(_) => match t.trim().parse::<f64>() {
-                        Ok(f) if f.is_finite() => cadcraft_doc::HVal::Real(f),
-                        _ => cadcraft_doc::HVal::Str(t.clone()),
+                        Ok(f) if f.is_finite() => HVal::Real(f),
+                        _ => HVal::Str(t.clone()),
                     },
                 },
-                Value::Bool(b) => cadcraft_doc::HVal::Int(i64::from(*b)),
-                Value::Array(_) | Value::Object(_) => cadcraft_doc::HVal::Point(as_pt(v).ok_or_else(bad)?.to3(0.0)),
+                Value::Bool(b) => HVal::Int(i64::from(*b)),
+                Value::Array(_) | Value::Object(_) => HVal::Point(as_pt(v).ok_or_else(bad)?.to3(0.0)),
                 _ => return Err(bad()),
             };
-            // Keep the header type stable for known numeric vars.
-            match d.header.get(&n) {
-                Some(cadcraft_doc::HVal::Real(_)) => {
-                    d.header.set_f64(&n, val.as_f64().filter(|f| f.is_finite()).ok_or_else(bad)?);
-                    return Ok(());
-                }
-                Some(cadcraft_doc::HVal::Int(_)) => {
-                    let i = match val {
-                        cadcraft_doc::HVal::Int(i) => i,
-                        cadcraft_doc::HVal::Real(f) if f.fract() == 0.0 && f.abs() < 1e15 => f as i64,
-                        _ => return Err(bad()),
-                    };
-                    d.header.set_i64(&n, i);
-                    return Ok(());
-                }
+            // Normalize the input to the existing header type before checking for a change.
+            let value = match d.header.get(&n) {
+                Some(HVal::Real(_)) => HVal::Real(val.as_f64().filter(|f| f.is_finite()).ok_or_else(bad)?),
+                Some(HVal::Int(_)) => HVal::Int(match val {
+                    HVal::Int(i) => i,
+                    HVal::Real(f) if f.fract() == 0.0 && f.abs() < 1e15 => f as i64,
+                    _ => return Err(bad()),
+                }),
                 // A text variable (CLAYER...) keeps what was typed, so a layer named `10` stays a string.
-                Some(cadcraft_doc::HVal::Str(_)) => {
-                    let text = match v {
-                        Value::String(t) => t.clone(),
-                        Value::Number(x) => x.to_string(),
-                        _ => return Err(bad()),
-                    };
-                    d.header.set(&n, cadcraft_doc::HVal::Str(text));
-                    return Ok(());
-                }
+                Some(HVal::Str(_)) => HVal::Str(match v {
+                    Value::String(t) => t.clone(),
+                    Value::Number(x) => x.to_string(),
+                    _ => return Err(bad()),
+                }),
                 // A point variable takes `x,y` typed at the command line too.
-                Some(cadcraft_doc::HVal::Point(_)) => {
-                    d.header.set(&n, cadcraft_doc::HVal::Point(as_pt(v).ok_or_else(bad)?.to3(0.0)));
-                    return Ok(());
-                }
-                _ => {}
-            }
-            d.header.set(&n, val);
+                Some(HVal::Point(_)) => HVal::Point(as_pt(v).ok_or_else(bad)?.to3(0.0)),
+                None => val,
+            };
+            set_header_if_changed(s, &n, value)?;
         }
+    }
+    Ok(())
+}
+
+fn set_header_if_changed(s: &mut Session, name: &str, value: HVal) -> Result<()> {
+    // Taking mutable access already counts as a drawing change for Undo.
+    if s.doc()?.header.get(name) != Some(&value) {
+        s.doc_mut()?.header.set(name, value);
     }
     Ok(())
 }

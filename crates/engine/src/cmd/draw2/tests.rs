@@ -1494,6 +1494,83 @@ fn rectang_center_mode_command_line() {
     assert!(near(b.min, 10.0, 10.0) && near(b.max, 14.0, 16.0), "{b:?}");
 }
 
+/// Guards #3185: the rubber-band rectangle stays on screen while the Dimensions option asks
+/// for the length and then the width, following the cursor for the value still to be typed.
+#[test]
+fn rectang_dimensions_keeps_preview() {
+    let bounds = |s: &Session, c: Vec2| match s.preview(c).first().map(|e| &e.kind) {
+        Some(EntityKind::LwPolyline(p)) => cadcraft_geom::Bounds2::from_points(p.vertices.iter().map(|v| v.p).collect::<Vec<_>>()),
+        k => panic!("no rubber band: {k:?}"),
+    };
+    let mut s = Session::new();
+    s.start("rectang").unwrap();
+    s.cmdline("10,10").unwrap();
+    s.cmdline("d").unwrap();
+    assert!(s.prompt_text().contains("Specify length for rectangles"), "{}", s.prompt_text());
+    let b = bounds(&s, Vec2::new(14.0, 16.0));
+    assert!(near(b.min, 10.0, 10.0) && near(b.max, 14.0, 16.0), "{b:?}");
+    s.cmdline("8").unwrap();
+    assert!(s.prompt_text().contains("Specify width for rectangles"), "{}", s.prompt_text());
+    // The length typed is kept; the width follows the cursor.
+    let b = bounds(&s, Vec2::new(14.0, 13.0));
+    assert!(near(b.min, 10.0, 10.0) && near(b.max, 18.0, 13.0), "{b:?}");
+    s.cmdline("5").unwrap();
+    let b = bounds(&s, Vec2::new(14.0, 13.0));
+    assert!(near(b.min, 10.0, 10.0) && near(b.max, 18.0, 15.0), "{b:?}");
+    s.cmdline("14,13").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let b = cadcraft_geom::Bounds2::from_points(rect_pts(&s));
+    assert!(near(b.min, 10.0, 10.0) && near(b.max, 18.0, 15.0), "{b:?}");
+    // Other options still hide it while they ask.
+    s.start("rectang").unwrap();
+    s.cmdline("10,10").unwrap();
+    s.cmdline("a").unwrap();
+    assert!(s.preview(Vec2::new(14.0, 16.0)).is_empty());
+    s.cancel();
+}
+
+/// Guards #3185 with a rotation set before the Dimensions option: the rubber band measures the
+/// length and width along the rotated sides, both for a plain Rotation 90 (counterclockwise) and
+/// for Rotation 90 under ANGDIR 1 (clockwise), and matches the rectangle committed.
+#[test]
+fn rectang_dimensions_keeps_preview_rotated() {
+    let bounds = |s: &Session, c: Vec2| match s.preview(c).first().map(|e| &e.kind) {
+        Some(EntityKind::LwPolyline(p)) => cadcraft_geom::Bounds2::from_points(p.vertices.iter().map(|v| v.p).collect::<Vec<_>>()),
+        k => panic!("no rubber band: {k:?}"),
+    };
+    // (ANGDIR, cursor, bounds while asking the length, after length 8, after width 5)
+    type Case = (i32, (f64, f64), [(f64, f64); 2], [(f64, f64); 2], [(f64, f64); 2]);
+    let cases: [Case; 2] = [
+        // Counterclockwise: the length runs up +Y, the width to -X.
+        (0, (7.0, 15.0), [(7.0, 10.0), (10.0, 15.0)], [(7.0, 10.0), (10.0, 18.0)], [(5.0, 10.0), (10.0, 18.0)]),
+        // Clockwise: the length runs down -Y, the width to +X.
+        (1, (13.0, 5.0), [(10.0, 5.0), (13.0, 10.0)], [(10.0, 2.0), (13.0, 10.0)], [(10.0, 2.0), (15.0, 10.0)]),
+    ];
+    for (angdir, (cx, cy), during_l, during_w, done) in cases {
+        let c = Vec2::new(cx, cy);
+        let check = |b: cadcraft_geom::Bounds2, [lo, hi]: [(f64, f64); 2]| {
+            assert!(near(b.min, lo.0, lo.1) && near(b.max, hi.0, hi.1), "ANGDIR {angdir}: {b:?}");
+        };
+        let mut s = Session::new();
+        s.cmdline(&format!("setvar angdir {angdir}")).unwrap();
+        s.start("rectang").unwrap();
+        s.cmdline("10,10").unwrap();
+        s.cmdline("r").unwrap();
+        s.cmdline("90").unwrap();
+        s.cmdline("d").unwrap();
+        assert!(s.prompt_text().contains("Specify length for rectangles"), "{}", s.prompt_text());
+        check(bounds(&s, c), during_l);
+        s.cmdline("8").unwrap();
+        assert!(s.prompt_text().contains("Specify width for rectangles"), "{}", s.prompt_text());
+        check(bounds(&s, c), during_w);
+        s.cmdline("5").unwrap();
+        check(bounds(&s, c), done);
+        s.cmdline(&format!("{cx},{cy}")).unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        check(cadcraft_geom::Bounds2::from_points(rect_pts(&s)), done);
+    }
+}
+
 // ---------------- 3DPOLY / MLINE / HELIX / SPLINE CV ----------------
 
 #[test]

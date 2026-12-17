@@ -843,6 +843,7 @@ impl Decoder<'_> {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         }));
     }
 
