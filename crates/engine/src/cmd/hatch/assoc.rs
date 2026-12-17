@@ -70,6 +70,14 @@ fn outline_of(vs: &[PolyVertex], tol: f64) -> Vec<Vec2> {
     Polyline { vertices: vs.to_vec(), closed: true }.tessellate(tol)
 }
 
+/// Retrace a copied loop after its sources have been remapped. A circular
+/// bulge cannot describe the affine image of a circular arc.
+pub(crate) fn retrace_copy(d: &Drawing, l: &mut HatchLoop) -> bool {
+    let Refill::Loop(vertices) = refill(d, d, l) else { return false };
+    l.vertices = vertices;
+    true
+}
+
 /// The loop traced again from its objects in `after`; `before` places the point the loop is
 /// found around (the drawing the loop's vertices belong to).
 fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {

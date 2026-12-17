@@ -136,3 +136,71 @@ fn circle_and_fill_become_elliptical_and_stay_linked() {
     let EntityKind::Hatch(h) = &entities.iter().find(|o| matches!(o.kind, EntityKind::Hatch(_))).unwrap().kind else { panic!() };
     assert!(h.associative && h.loops[0].vertices.len() > 4);
 }
+
+#[test]
+fn copied_hatch_tracks_the_new_ellipse_only() {
+    let mut s = Session::new();
+    let c = s.execute("circle", &json!({"center":[0,0],"radius":5})).unwrap();
+    s.execute("hatch", &json!({"handles":[c["handle"]],"associative":true,"pattern":"SOLID"})).unwrap();
+    apply(&mut s, true);
+    let d = s.doc().unwrap();
+    let ellipse = d.model.iter().find(|e| matches!(e.kind, EntityKind::Ellipse(_))).unwrap().handle;
+    let mut count = 0;
+    for e in d.model.iter() {
+        let EntityKind::Hatch(h) = &e.kind else { continue };
+        count += 1;
+        assert!(h.associative);
+        let l = &h.loops[0];
+        if l.sources == [ellipse] {
+            assert!(l.vertices.len() > 4);
+            for v in &l.vertices {
+                assert_eq!(v.bulge, 0.);
+                assert!(((v.p.x / 10.).powi(2) + (v.p.y / 15.).powi(2) - 1.).abs() < 1e-7);
+            }
+        } else {
+            assert_eq!(l.sources[0].hex(), c["handle"]);
+            assert_eq!(l.vertices.len(), 2);
+        }
+    }
+    assert_eq!(count, 2);
+    assert!(d.model.iter().any(|e| matches!(&e.kind,EntityKind::Hatch(h) if h.loops[0].sources==[ellipse])));
+}
+
+#[test]
+fn fix_prevents_conversion_but_allows_copy() {
+    let mut s = Session::new();
+    let c = s.execute("circle", &json!({"center":[2,3],"radius":5})).unwrap();
+    s.execute("gcfix", &json!({"h1":c["handle"]})).unwrap();
+    let p = json!({"handles":[c["handle"]],"base":[0,0],"x":2,"y":3});
+    assert!(s.execute("scale", &p).is_err());
+    assert!(matches!(&s.doc().unwrap().model.iter().next().unwrap().kind, EntityKind::Circle(_)));
+    apply(&mut s, true);
+    assert!(s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Ellipse(_))));
+}
+
+#[test]
+fn dimension_keeps_the_converted_circle_center() {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name":"DIMASSOC","value":2})).unwrap();
+    let c = s.execute("circle", &json!({"center":[10,0],"radius":2})).unwrap();
+    s.execute("dimlinear", &json!({"p1":[0,0],"p2":[10,0],"at":[5,4]})).unwrap();
+    for x in [2., 3.] {
+        s.execute("scale", &json!({"handles":[c["handle"]],"base":[0,0],"x":x,"y":1})).unwrap();
+        let dm = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Dimension(d) = &e.kind { Some(d) } else { None }).unwrap();
+        assert!(dm.assoc.iter().any(|a| a.point == "p14"));
+        assert_eq!(dm.measurement, if x == 2. { 20. } else { 60. });
+    }
+}
+
+#[test]
+fn dimension_keeps_both_arc_endpoints() {
+    let mut s = Session::new();
+    s.execute("setvar", &json!({"name":"DIMASSOC","value":2})).unwrap();
+    let a = s.execute("arc", &json!({"center":[0,0],"radius":4,"start":0,"end":90})).unwrap();
+    s.execute("dimaligned", &json!({"p1":[4,0],"p2":[0,4],"at":[8,8]})).unwrap();
+    s.execute("scale", &json!({"handles":[a["handle"]],"base":[0,0],"x":2,"y":3})).unwrap();
+    let dm = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Dimension(d) = &e.kind { Some(d) } else { None }).unwrap();
+    assert_eq!(dm.assoc.len(), 2);
+    assert!(dm.p13.xy().near(Vec2::new(8., 0.), 1e-8));
+    assert!(dm.p14.xy().near(Vec2::new(0., 12.), 1e-8));
+}
