@@ -556,3 +556,26 @@ fn skipped_conflict_probes_do_not_spend_the_allowance() {
     assert!(matches!(add_within(&mut d, candidate(), &SolveOptions::default(), &mut work), Err(SolveError::Conflict { .. })));
     assert!(work > 0.0 && work < total * 0.6, "{work} of {total}");
 }
+
+#[test]
+fn autoconstrain_stops_when_its_allowance_is_spent_and_keeps_what_it_added() {
+    let mut d = Drawing::default();
+    let hs = vec![
+        line(&mut d, (0.0, 0.0), (10.0, 0.01)),
+        line(&mut d, (10.01, 0.0), (10.0, 5.0)),
+        line(&mut d, (10.0, 5.0), (0.0, 5.02)),
+        line(&mut d, (0.0, 5.0), (0.0, 0.0)),
+    ];
+    let cands = infer(&d, &hs, &InferOptions::default());
+    let all = cands.len();
+    // What the first candidate's solve costs.
+    let rich = 1e15;
+    let mut left = rich;
+    assert!(add_within(&mut d.clone(), cands[0].clone(), &SolveOptions::default(), &mut left).is_ok());
+    let first = rich - left;
+    // Enough for that one but not for the solves after it.
+    let (ids, stopped) = auto::autoconstrain_within(&mut d, &hs, &InferOptions::default(), first * 1.5);
+    assert!(stopped);
+    assert!(!ids.is_empty() && ids.len() < all, "{} of {all}", ids.len());
+    assert!(ids.iter().all(|id| d.constraints.iter().any(|c| c.id == *id)), "the constraints added before the stop stay");
+}
