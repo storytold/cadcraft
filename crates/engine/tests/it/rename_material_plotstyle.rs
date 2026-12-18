@@ -541,3 +541,105 @@ fn a_new_name_holding_a_line_break_or_other_control_character_is_refused() {
     assert_eq!(plot_styles(p.doc().unwrap()), before);
     assert_eq!(p.state().unwrap().undo.len(), undo, "a refused rename records no step");
 }
+
+/// A block `Blk` made from the drawing's line, and the handle of a reference to it.
+fn with_block_reference(s: &mut Session) -> Handle {
+    let line = s.execute("entities", &json!({ "type": "LINE" })).unwrap()["entities"][0]["handle"].as_str().unwrap().to_string();
+    s.execute("block", &json!({ "name": "Blk", "base": [0, 0], "handles": [line], "keep": "convert" })).unwrap();
+    let ins = s.execute("entities", &json!({ "type": "INSERT" })).unwrap()["entities"][0]["handle"].as_str().unwrap().to_string();
+    Handle::parse_hex(&ins).unwrap()
+}
+
+/// Both drawing-wide renames this change adds, as (table, from, to) for the drawing it is run on.
+fn renames_refused(s: &mut Session, table: &str, from: &str, to: &str, why: &str) {
+    let undo = s.state().unwrap().undo.len();
+    let foreign = s.doc().unwrap().foreign.clone();
+    let layer = s.doc().unwrap().layers.iter().map(|l| l.plot_style.clone()).collect::<Vec<_>>();
+    let err = s.execute("rename", &json!({ "table": table, "from": from, "to": to })).unwrap_err().to_string();
+    assert!(err.contains(why), "{table}: {err}");
+    // At the prompts the command ends at the old-name prompt on the same message (an `Ok` step, not the
+    // error `run_rename` would return later).
+    let n = s.log.len();
+    let typed = s.cmdline(&format!("-RENAME {} {from} {to}", if table == "material" { "M" } else { "P" }));
+    assert!(typed.is_ok() && says(&s.log[n..], why), "{table}: {typed:?} {:?}", &s.log[n..]);
+    s.cancel();
+    assert!(s.running.is_none());
+    assert_eq!(s.doc().unwrap().foreign, foreign, "{table}: nothing kept changed");
+    assert_eq!(s.doc().unwrap().layers.iter().map(|l| l.plot_style.clone()).collect::<Vec<_>>(), layer, "{table}: no layer changed");
+    assert_eq!(s.state().unwrap().undo.len(), undo, "{table}: a refused rename records no step");
+}
+
+#[test]
+fn a_material_or_plot_style_rename_is_refused_in_the_block_editor() {
+    // The editor holds a copy of the drawing and saves only some of it back into the host, so a
+    // drawing-wide rename there would commit in part (the host's own objects keep the old name).
+    let mut s = with_materials();
+    with_block_reference(&mut s);
+    s.execute("bedit", &json!({ "name": "Blk" })).unwrap();
+    renames_refused(&mut s, "material", "Steel", "Iron", "Block Editor");
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    assert_eq!(material_names(s.doc().unwrap()), ["ByBlock", "ByLayer", "Global", "Steel", "Glass"]);
+    let mut p = with_plot_styles();
+    p.execute("bedit", &json!({ "name": "Blk" })).unwrap();
+    renames_refused(&mut p, "plotstyle", "Pen1", "Ink", "Block Editor");
+    p.execute("bclose", &json!({ "save": false })).unwrap();
+    assert_eq!(plot_styles(p.doc().unwrap()), ["layer Pen1", "model Pen1", "model Pen2", "block pen1", "state Pen1", "current Pen1"]);
+    // Once the editor is closed the same renames go through.
+    said(&mut p, "-RENAME P Pen1 Ink\n");
+    assert_eq!(p.doc().unwrap().layer("Walls").unwrap().plot_style, "Ink");
+    said(&mut s, "-RENAME M Steel Iron\n");
+    assert_eq!(material_names(s.doc().unwrap()), ["ByBlock", "ByLayer", "Global", "Iron", "Glass"]);
+}
+
+#[test]
+fn a_material_or_plot_style_rename_is_refused_during_refedit() {
+    // REFEDIT keeps what is outside its working set as it is, and REFCLOSE Discard is not a rollback
+    // of a rename of the material dictionary or of plot styles that only layers or saved layer
+    // states hold.
+    let mut s = with_materials();
+    let ins = with_block_reference(&mut s);
+    s.execute("refedit", &json!({ "handle": ins.hex() })).unwrap();
+    renames_refused(&mut s, "material", "Steel", "Iron", "REFEDIT");
+    s.execute("refclose", &json!({ "save": false })).unwrap();
+    said(&mut s, "-RENAME M Steel Iron\n");
+    assert_eq!(material_names(s.doc().unwrap()), ["ByBlock", "ByLayer", "Global", "Iron", "Glass"]);
+    let mut p = with_plot_styles();
+    // A style only a saved layer state names: no object changes, so REFEDIT's own guard would not see it.
+    let mut ghost = p.doc().unwrap().layer("Walls").unwrap().clone();
+    ghost.plot_style = "Ghost".into();
+    p.doc_mut().unwrap().layer_states.push(LayerState { name: "Only".into(), layers: vec![ghost], ..LayerState::default() });
+    let ins = p.execute("insert", &json!({ "name": "Blk", "at": [20, 20] })).unwrap()["handle"].as_str().unwrap().to_string();
+    p.execute("refedit", &json!({ "handle": ins })).unwrap();
+    renames_refused(&mut p, "plotstyle", "Ghost", "Spirit", "REFEDIT");
+    p.execute("refclose", &json!({ "save": false })).unwrap();
+    said(&mut p, "-RENAME P Ghost Spirit\n");
+    assert_eq!(p.doc().unwrap().layer_states[1].layers[0].plot_style, "Spirit");
+}
+
+#[test]
+fn a_new_plot_style_name_a_kept_object_already_holds_is_refused() {
+    // A preserved object names a plot style by the handle of its dictionary entry; saving writes
+    // one entry per name. Renaming onto a name only such an object holds would give two handles
+    // one name, so both would be written to the same entry.
+    let mut s = with_plot_styles();
+    let kept = Handle(0xFFC1);
+    {
+        let d = s.doc_mut().unwrap();
+        let f = Arc::make_mut(&mut d.foreign);
+        f.targets.insert(kept, ("NOD/ACAD_PLOTSTYLENAME".to_string(), "INK".to_string()));
+        f.objects.push(ForeignObject { handle: Handle(0xFFC2), kind: "ACME_WIDGET".into(), tags: vec![RawTag { code: 390, value: "FFC1".into() }] });
+    }
+    let undo = s.state().unwrap().undo.len();
+    let before = plot_styles(s.doc().unwrap());
+    let targets = s.doc().unwrap().foreign.targets.clone();
+    let err = s.execute("rename", &json!({ "table": "plotstyle", "from": "Pen2", "to": "ink" })).unwrap_err().to_string();
+    assert!(err.contains("already exists"), "{err}");
+    let told = said(&mut s, "-RENAME P Pen2 INK\n");
+    assert!(says(&told, "already exists"), "{told:?}");
+    assert_eq!(plot_styles(s.doc().unwrap()), before);
+    assert_eq!(s.doc().unwrap().foreign.targets, targets, "the kept role is not re-keyed onto the kept name");
+    assert_eq!(s.state().unwrap().undo.len(), undo, "a refused rename records no step");
+    // A name nothing holds, kept or modelled, is still free: the source's role follows it.
+    s.execute("rename", &json!({ "table": "plotstyle", "from": "Pen2", "to": "Free" })).unwrap();
+    assert_eq!(s.doc().unwrap().model.iter().filter(|e| e.common.plot_style == "Free").count(), 1);
+}

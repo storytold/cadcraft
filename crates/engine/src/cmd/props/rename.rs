@@ -161,9 +161,33 @@ fn material_names(d: &Drawing) -> Vec<String> {
     d.foreign.materials().into_iter().map(|(n, _)| n.trim().to_string()).collect()
 }
 
+/// The plot style names a dictionary entry's role carries, among the roles a file kept
+/// ([`Foreign::names`]): saving writes one entry per name.
+const PLOT_STYLE_ROLE: &[&str] = &["NOD/ACAD_PLOTSTYLENAME"];
+
+/// Why a drawing-wide rename of `table` (`material` or `plotstyle`) can't run now: the Block Editor
+/// works on a copy of the drawing and saves only part of it back into its host, and REFEDIT keeps
+/// what is outside its working set as it is (its guard looks at objects, not at the material
+/// dictionary, the layers or the saved layer states) and REFCLOSE Discard is no rollback. A rename
+/// there would commit in part, so it is refused until the editor is closed.
+fn drawing_wide_refusal(s: &Session, table: &str) -> Option<String> {
+    let what = if table == "material" { "Materials" } else { "Plot styles" };
+    if let Some(block) = s.state().ok().and_then(|st| st.block_editor()) {
+        return Some(format!(
+            "{what} cannot be renamed while the Block Editor is open (editing \"{block}\"): the rename is drawing-wide; close it first (BCLOSE)."
+        ));
+    }
+    s.doc().ok()?.refedit.is_some().then(|| {
+        format!("{what} cannot be renamed during REFEDIT: the rename is drawing-wide, not limited to the working set; end the edit first (REFCLOSE).")
+    })
+}
+
 /// Rename a material: its `ACAD_MATERIAL` dictionary key and its MATERIAL object's name. Objects
 /// and layers name a material by handle, so nothing else changes.
 pub(super) fn material(s: &mut Session, from: &str, to: &str) -> Result<()> {
+    if let Some(why) = drawing_wide_refusal(s, "material") {
+        return Err(bad("rename", why));
+    }
     let to = to.trim().to_string();
     if !valid_style_name(&to) {
         return Err(bad("rename", "invalid material name"));
@@ -245,6 +269,9 @@ fn plot_styles_named<const N: usize>(d: &Drawing, names: [&str; N]) -> [Option<S
 /// table defines plots with that style. What the file kept for objects CADCraft doesn't model
 /// names the style by the dictionary entry's role, which follows the new name.
 pub(super) fn plotstyle(s: &mut Session, from: &str, to: &str) -> Result<()> {
+    if let Some(why) = drawing_wide_refusal(s, "plotstyle") {
+        return Err(bad("rename", why));
+    }
     let to = to.trim().to_string();
     if !valid_style_name(&to) {
         return Err(bad("rename", "invalid plot style name"));
@@ -259,7 +286,9 @@ pub(super) fn plotstyle(s: &mut Session, from: &str, to: &str) -> Result<()> {
     }
     let [old, taken] = plot_styles_named(d, [from.trim(), &to]);
     let old = old.ok_or_else(|| bad("rename", format!("no plot style `{}`", from.trim())))?;
-    if !to.eq_ignore_ascii_case(&old) && taken.is_some() {
+    // Also by what the file kept: saving resolves a preserved object's plot style by the name of
+    // its dictionary entry's role, so a role already named `to` would be given the same name.
+    if !to.eq_ignore_ascii_case(&old) && (taken.is_some() || d.foreign.names(PLOT_STYLE_ROLE, &to)) {
         return Err(bad("rename", format!("a plot style `{to}` already exists")));
     }
     if old == to {
@@ -277,7 +306,7 @@ pub(super) fn plotstyle(s: &mut Session, from: &str, to: &str) -> Result<()> {
     if named(&d.header.str("CPLOTSTYLE", "ByLayer")) {
         d.header.set_str("CPLOTSTYLE", &to);
     }
-    Foreign::rename_shared(&mut d.foreign, &["NOD/ACAD_PLOTSTYLENAME"], &old, &to);
+    Foreign::rename_shared(&mut d.foreign, PLOT_STYLE_ROLE, &old, &to);
     repoint_entities(d, &|e| named(&e.common.plot_style), &|e| fix(&mut e.common.plot_style))
 }
 
@@ -336,9 +365,12 @@ fn stored(d: &Drawing, table: &str, name: &str) -> Option<String> {
     }
 }
 
-/// Whether a new name is taken: by an entry of `table`, or by a standard material a file may lack.
+/// Whether a new name is taken: by an entry of `table`, by a standard material a file may lack, or
+/// (plot styles) by a role the file kept for a preserved object.
 fn exists(d: &Drawing, table: &str, name: &str) -> bool {
-    stored(d, table, name).is_some() || (table == "material" && STANDARD_MATERIALS.iter().any(|n| n.eq_ignore_ascii_case(name.trim())))
+    stored(d, table, name).is_some()
+        || (table == "material" && STANDARD_MATERIALS.iter().any(|n| n.eq_ignore_ascii_case(name.trim())))
+        || (table == "plotstyle" && d.foreign.names(PLOT_STYLE_ROLE, name))
 }
 
 #[derive(Default)]
@@ -404,6 +436,12 @@ impl Interactive for RenameM {
                     self.stage = Stage::Old(t);
                     return Ok(Step::Continue);
                 };
+                if matches!(*table, "material" | "plotstyle")
+                    && let Some(why) = drawing_wide_refusal(s, table)
+                {
+                    s.echo(why);
+                    return Ok(Step::Done);
+                }
                 // A drawing of colour-dependent plot styles has none to rename (see `colour_dependent`).
                 if *table == "plotstyle" && colour_dependent(s.doc()?) {
                     s.echo("This drawing uses colour-dependent plot styles, which cannot be renamed.");
