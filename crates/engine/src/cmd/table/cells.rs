@@ -521,7 +521,7 @@ fn write_text(path: &str, text: &str) -> Result<()> {
     {
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
         let deliver = crate::cmd::file::deliver().ok_or_else(|| bad("tableexport", "files can't be written in this build; use the returned csv"))?;
-        deliver(&name, "text/csv", text.as_bytes()).map_err(|e| bad("tableexport", format!("{name}: {e}")))
+        deliver(&name, "text/csv", text.as_bytes()).map(|_| ()).map_err(|e| bad("tableexport", format!("{name}: {e}")))
     }
 }
 

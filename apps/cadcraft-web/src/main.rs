@@ -21,6 +21,13 @@ mod host;
 
 #[cfg(any(target_arch = "wasm32", test))]
 mod panel_layout;
+#[cfg(any(test, all(target_arch = "wasm32", feature = "collab")))]
+mod room_url;
+
+#[cfg(all(target_arch = "wasm32", feature = "collab"))]
+mod commit;
+#[cfg(all(target_arch = "wasm32", feature = "collab"))]
+mod live;
 
 #[cfg(target_arch = "wasm32")]
 mod web {
@@ -35,8 +42,114 @@ mod web {
     /// host page (`?host=parent`, or `data-host="page"` on the canvas), the browser's
     /// `prefers-reduced-motion` (it stays
     /// live, so View ▸ Accessibility ▸ Animation Effects ▸ Use System Setting follows a change),
-    /// and the document title last written to the page.
-    struct Shell(CadApp, crate::upload::Inbox, Option<crate::host::Bridge>, Option<web_sys::MediaQueryList>, Option<String>);
+    /// the document title last written to the page, and — with `?room=` — the page's live link.
+    struct Shell(
+        CadApp,
+        crate::upload::Inbox,
+        Option<crate::host::Bridge>,
+        Option<web_sys::MediaQueryList>,
+        Option<String>,
+        #[cfg(feature = "collab")] Option<Live>,
+    );
+
+    /// The page's shared session: the URL named the room, the socket is the browser's, and the
+    /// app's room does the protocol. A join is retried while the relay's answer is in flight.
+    #[cfg(feature = "collab")]
+    struct Live {
+        config: crate::room_url::Config,
+        link: crate::live::BrowserLink,
+        /// Why the page stopped trying, once it did.
+        failed: Option<String>,
+        /// The replica version whose drawing the commit hook holds.
+        version: Option<u64>,
+        /// A fresh socket was dialled for the current drop: its join is in flight, so the retry
+        /// uses it instead of dialling another one.
+        redialed: bool,
+    }
+
+    /// A closing tab leaves the room at once, instead of waiting for the presence to expire.
+    #[cfg(feature = "collab")]
+    impl Drop for Live {
+        fn drop(&mut self) {
+            self.link.close();
+        }
+    }
+
+    #[cfg(feature = "collab")]
+    impl Live {
+        fn connect(config: crate::room_url::Config) -> Result<Self, String> {
+            let link = crate::live::BrowserLink::connect(&config.live, &config.token, &config.actor, &config.room)?;
+            Ok(Live { config, link, failed: None, version: None, redialed: false })
+        }
+
+        /// One page beat: retry the join the socket has written, and resume under a new socket
+        /// when the old one closed. The room itself is the app's; this only decides when to dial.
+        fn pump(&mut self, app: &mut CadApp, ctx: &egui::Context) {
+            if app.live_running() {
+                if let (Some(drawing), Some(version)) = (app.live_drawing(), app.live_version())
+                    && self.version != Some(version)
+                {
+                    // A Save writes this replica; a commit names the same version and document.
+                    if let Some(uid) = app.session.state().ok().map(|doc| doc.uid) {
+                        crate::commit::track(uid, drawing, version);
+                    }
+                    self.version = Some(version);
+                }
+                if !app.live_link_down() || self.failed.is_some() {
+                    return;
+                }
+                // One socket per drop: a join already written to the fresh link is retried on it,
+                // so the answer that arrives is the one this resume consumes.
+                if !self.redialed {
+                    match crate::live::BrowserLink::connect(&self.config.live, &self.config.token, &self.config.actor, &self.config.room) {
+                        Ok(link) => {
+                            self.link.close();
+                            self.link = link;
+                            self.redialed = true;
+                        }
+                        Err(error) => {
+                            self.failed = Some(error);
+                            return;
+                        }
+                    }
+                }
+                match app.resume_live(Box::new(self.link.clone())) {
+                    Ok(()) => self.redialed = false,
+                    Err(error) => {
+                        if !app.live_join_pending() {
+                            self.failed = Some(error);
+                        }
+                    }
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(150));
+                return;
+            }
+            if self.failed.is_some() {
+                return;
+            }
+            if let Some(reason) = self.link.failure() {
+                self.failed = Some(reason);
+                return;
+            }
+            let role = match self.config.role {
+                "view" => cadcraft_collab_client::LiveRole::View,
+                "comment" => cadcraft_collab_client::LiveRole::Comment,
+                _ => cadcraft_collab_client::LiveRole::Edit,
+            };
+            let document = craft_live::DocumentId::new(self.config.room.clone());
+            match app.start_live(Box::new(self.link.clone()), document, self.config.actor.clone(), role.into()) {
+                Ok(()) => {}
+                Err(error) => {
+                    if app.live_join_pending() {
+                        // The socket has the join; its answer is a later event.
+                        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+                    } else {
+                        self.failed = Some(error);
+                    }
+                }
+            }
+        }
+    }
 
     impl eframe::App for Shell {
         /// Runs one frame: takes in files dropped on or picked for the page, drains the background
@@ -49,7 +162,13 @@ mod web {
             let bridge = self.2.as_ref();
             self.1.drain(&mut self.0, |app| report_open_error(app, bridge));
             self.0.system_animations = self.3.as_ref().map(|reduced| !reduced.matches());
+            #[cfg(feature = "collab")]
+            if let Some(live) = &mut self.5 {
+                live.pump(&mut self.0, ctx);
+            }
             self.0.logic(ctx);
+            #[cfg(feature = "collab")]
+            crate::commit::tick(&mut self.0, ctx);
             report_open_error(&mut self.0, self.2.as_ref());
             crate::file_providers::publish(&self.0.file_providers);
             let drawing = self.0.session.state().ok();
@@ -173,12 +292,47 @@ mod web {
         // saved files reach the user as browser downloads; an unframed `?host=parent` stays
         // that normal app.
         let bridge = crate::host::Bridge::connect(&canvas);
+        #[cfg(feature = "collab")]
+        let live = match crate::room_url::Config::from_query(&query()) {
+            Ok(Some(config)) => {
+                if let Some(cabinet) = &config.cabinet {
+                    crate::commit::configure(cabinet, &config.room);
+                }
+                match Live::connect(config) {
+                    Ok(live) => Some(live),
+                    Err(error) => {
+                        log::error!("the shared session was not opened: {error}");
+                        None
+                    }
+                }
+            }
+            Ok(None) => None,
+            Err(error) => {
+                log::error!("{error}");
+                None
+            }
+        };
+        // The delivery hook is installed once: a page with a cabinet publishes its Save there; a
+        // host page still receives the file; otherwise Save downloads it.
+        #[cfg(feature = "collab")]
+        let committing = live.as_ref().is_some_and(|live| live.config.cabinet.is_some());
+        #[cfg(not(feature = "collab"))]
+        let committing = false;
         match &bridge {
             Some(bridge) => {
                 bridge.install();
                 cadcraft_engine::cmd::file::set_deliver(crate::host::deliver);
             }
-            None => cadcraft_engine::cmd::file::set_deliver(crate::download::download),
+            None => {
+                #[cfg(feature = "collab")]
+                if committing {
+                    cadcraft_engine::cmd::file::set_deliver(crate::commit::deliver);
+                } else {
+                    cadcraft_engine::cmd::file::set_deliver(crate::download::download);
+                }
+                #[cfg(not(feature = "collab"))]
+                cadcraft_engine::cmd::file::set_deliver(crate::download::download);
+            }
         }
         let app_bridge = bridge.clone();
         wasm_bindgen_futures::spawn_local(async move {
@@ -243,7 +397,11 @@ mod web {
                             bridge.post_ready();
                         });
                         let reduced_motion = web_sys::window().and_then(|w| w.match_media("(prefers-reduced-motion: reduce)").ok().flatten());
-                        Ok(Box::new(Shell(app, inbox, host, reduced_motion, None)))
+                        #[cfg(feature = "collab")]
+                        let shell = Box::new(Shell(app, inbox, host, reduced_motion, None, live));
+                        #[cfg(not(feature = "collab"))]
+                        let shell = Box::new(Shell(app, inbox, host, reduced_motion, None));
+                        Ok(shell)
                     }),
                 )
                 .await;

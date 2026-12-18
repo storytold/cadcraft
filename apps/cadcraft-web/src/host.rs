@@ -26,6 +26,7 @@
 use std::cell::RefCell;
 use std::rc::Rc;
 
+use cadcraft_engine::cmd::file::Delivery;
 use cadcraft_ui_egui::CadApp;
 use craft_web_host::web::{FileData, Host, Message};
 
@@ -89,9 +90,9 @@ impl Bridge {
 
 /// The engine's delivery hook in host mode ([`cadcraft_engine::cmd::file::set_deliver`]): hand
 /// the file to the host page. `Ok` once it was sent; the engine then counts a drawing as saved.
-pub fn deliver(name: &str, _mime: &str, bytes: &[u8]) -> Result<(), String> {
+pub fn deliver(name: &str, _mime: &str, bytes: &[u8]) -> Result<Delivery, String> {
     let bridge = BRIDGE.with(|b| b.borrow().clone()).ok_or("the page that embeds CADCraft is gone")?;
-    bridge.post_save(name, bytes)
+    bridge.post_save(name, bytes).map(|()| Delivery::Stored)
 }
 
 /// The `cadcraft:open` payload, `{ name, bytes }` where `bytes` holds a drawing: it opens like a

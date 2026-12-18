@@ -35,6 +35,7 @@ pub mod pointmod;
 pub mod prompt;
 pub mod properties;
 mod recent;
+pub mod records;
 pub mod render_look;
 pub mod sample;
 pub mod select;
@@ -63,6 +64,7 @@ pub use cmd::blocks::attedit::{AttributeRow, attributes};
 pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices, pattern_choices_in, register_drawing_patterns};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
+pub use records::{Kind as RecordKind, Registry as RecordRegistry};
 
 /// The most selected objects [`Session::selection_anno_others`] shows at their other scales (as
 /// grips, a big selection is drawn without them).
@@ -301,6 +303,17 @@ impl Session {
     }
     pub fn state_mut(&mut self) -> Result<&mut DocState> {
         self.docs.get_mut(self.active).ok_or(EngineError::NoDocument)
+    }
+
+    /// Complete a save the host accepted later for the drawing `uid`. A drawing edited after that
+    /// save stays unsaved; returns whether the drawing had a pending save.
+    pub fn confirm_pending_save(&mut self, uid: u64) -> bool {
+        self.docs.iter_mut().find(|doc| doc.uid == uid).is_some_and(DocState::confirm_pending_save)
+    }
+
+    /// Drop a pending save for `uid` without marking it saved (the host refused it).
+    pub fn cancel_pending_save(&mut self, uid: u64) -> bool {
+        self.docs.iter_mut().find(|doc| doc.uid == uid).is_some_and(DocState::cancel_pending_save)
     }
     pub fn try_state(&self) -> Option<&DocState> {
         self.docs.get(self.active)

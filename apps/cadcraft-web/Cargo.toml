@@ -14,6 +14,11 @@ workspace = true
 name = "cadcraft-web"
 path = "src/main.rs"
 
+[features]
+default = []
+# The shared session (RFC-0020); off by default. The web host bridge turns it on later.
+collab = ["cadcraft-ui-egui/collab"]
+
 [dependencies]
 cadcraft-engine = { workspace = true }
 cadcraft-ui-egui = { workspace = true }
@@ -33,10 +38,15 @@ web-sys = { version = "0.3", features = ["HtmlInputElement", "FileList", "File"]
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 eframe = { workspace = true, features = ["persistence", "wgpu", "accesskit"] }
+# The shared session (`collab`): the contract values and the frame the relay answers.
+cadcraft-collab-client = { workspace = true }
+cadcraft-collab-commit = { workspace = true }
+cadcraft-doc = { workspace = true }
+craft-live = { workspace = true }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 js-sys = "0.3"
-web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlAnchorElement", "Location", "Navigator", "Blob", "BlobPropertyBag", "Url", "MessageEvent", "UrlSearchParams", "MediaQueryList", "Event", "EventTarget", "CustomEvent", "CustomEventInit"] }
+web-sys = { version = "0.3", features = ["Window", "Document", "Element", "HtmlElement", "HtmlCanvasElement", "HtmlAnchorElement", "Location", "Navigator", "Blob", "BlobPropertyBag", "Url", "MessageEvent", "UrlSearchParams", "MediaQueryList", "Event", "EventTarget", "CustomEvent", "CustomEventInit", "WebSocket", "BinaryType", "CloseEvent", "Request", "RequestInit", "RequestMode", "Response", "Headers"] }
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = { workspace = true }
