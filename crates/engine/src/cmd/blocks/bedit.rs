@@ -123,6 +123,7 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
             return Ok(json!({ "block": current, "new": false }));
         }
         check_target(s, name, create)?;
+        end_pending_command(s);
         let save = match (s.state()?.block_unsaved(), save) {
             (false, _) => false,
             (true, Some(save)) => save,
@@ -135,11 +136,23 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>) -> Result
         };
         saved = close(s, save)?.get("saved").cloned();
     }
+    end_pending_command(s);
     let mut r = open_closed(s, name, create)?;
     if let (Some(v), Some(o)) = (saved, r.as_object_mut()) {
         o.insert("saved".into(), v);
     }
     Ok(r)
+}
+
+/// Cancel the command a person typed that is still waiting at a prompt, before the drawing it
+/// runs in is swapped for another (the Block Editor's, or the host's), as starting another
+/// command cancels it first. Left running, it would end in the other drawing and push its start
+/// snapshot, a copy of this one, onto that drawing's Undo stack (#4309). A transparent command
+/// over it, and a LISP routine waiting for input, end the way Esc ends them.
+fn end_pending_command(s: &mut Session) {
+    if s.running.is_some() || s.lisp_waiting() {
+        s.cancel();
+    }
 }
 
 /// [`open`] with the Block Editor closed.
@@ -240,6 +253,9 @@ fn run_bsaveas(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn close(s: &mut Session, save: bool) -> Result<Value> {
+    if s.state()?.block_editor().is_some() {
+        end_pending_command(s);
+    }
     let st = s.state()?;
     let name = st.block_editor().unwrap_or_default().to_string();
     let saved = save && st.block_unsaved();

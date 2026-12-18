@@ -1,0 +1,191 @@
+//! A command typed at the command line and waiting at a prompt ends when the Block Editor opens,
+//! switches or closes, as starting another command ends it. Otherwise it ends later in the other
+//! drawing, and its start snapshot (a drawing of the first one) lands on the second one's Undo
+//! stack: one Undo then replaces a drawing with the other.
+use cadcraft_doc::Handle;
+use cadcraft_engine::doc::color::Color;
+use cadcraft_engine::geom::Vec2;
+use cadcraft_engine::{Input, Session};
+use serde_json::{Value, json};
+
+fn handle(v: &Value) -> Handle {
+    Handle::parse_hex(v.as_str().unwrap()).unwrap()
+}
+
+fn line(s: &mut Session, a: [f64; 2], b: [f64; 2]) -> Handle {
+    let h = handle(&s.execute("line", &json!({ "points": [a, b] })).unwrap()["handles"][0]);
+    s.set_selection(Vec::new());
+    h
+}
+
+/// A drawing with block `Door` (and `Leaf`) and nothing selected.
+fn host() -> Session {
+    let mut s = Session::new();
+    for (name, y) in [("Door", 10.0), ("Leaf", 30.0)] {
+        let l = line(&mut s, [10.0, y], [12.0, y]);
+        s.execute("block", &json!({ "name": name, "base": [10.0, y], "handles": [l.hex()] })).unwrap();
+    }
+    s.set_selection(Vec::new());
+    s
+}
+
+fn undo_len(s: &Session) -> usize {
+    s.state().unwrap().undo.len()
+}
+
+fn model_len(s: &Session) -> usize {
+    s.doc().unwrap().model.iter().count()
+}
+
+fn in_editor(s: &Session) -> bool {
+    s.state().unwrap().block_edit.is_some()
+}
+
+/// COPY typed on `h`, waiting at its base-point prompt.
+fn copy_waiting(s: &mut Session, h: Handle) {
+    s.start("copy").unwrap();
+    s.input(Input::Pick(vec![h])).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_some(), "COPY waits for its base point: {}", s.prompt_text());
+}
+
+/// Door open in the editor, with a line of its own that is not in the host drawing.
+fn editor_with_line(s: &mut Session) -> Handle {
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+    let e = line(s, [0.0, 50.0], [10.0, 50.0]);
+    s.doc_mut().unwrap().modify_entity(e, |x| x.common.color = Color::Index(1)).unwrap();
+    e
+}
+
+#[test]
+fn bclose_ends_a_typed_command_and_leaves_the_host_undo_stack_alone() {
+    let mut s = host();
+    let (host_undo, host_model) = (undo_len(&s), model_len(&s));
+    let e = editor_with_line(&mut s);
+    copy_waiting(&mut s, e);
+
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+
+    assert!(s.running.is_none(), "the command waiting in the editor ended with the editor");
+    assert!(!in_editor(&s));
+    // The command made nothing, so the host drawing has no new step.
+    assert_eq!(undo_len(&s), host_undo);
+    assert_eq!(model_len(&s), host_model);
+    // Typed input after it goes to the command line, not to the dead command.
+    s.input(Input::Point(Vec2::new(0.0, 0.0))).ok();
+    assert_eq!(undo_len(&s), host_undo, "input after BCLOSE does not finish the old command in the host");
+    // Undo takes back the host's own last step, and never brings the editor's line in.
+    s.undo().unwrap();
+    assert!(s.doc().unwrap().entity(e).is_none(), "the editor's line never reaches the host");
+    assert!(s.doc().unwrap().model.iter().all(|x| x.common.color != Color::Index(1)));
+}
+
+#[test]
+fn bclose_with_save_ends_a_typed_command_before_saving() {
+    let mut s = host();
+    let host_undo = undo_len(&s);
+    let e = editor_with_line(&mut s);
+    copy_waiting(&mut s, e);
+
+    s.execute("bclose", &json!({ "save": true })).unwrap();
+
+    assert!(s.running.is_none());
+    assert!(!in_editor(&s));
+    // One step for the save, none for the cancelled command.
+    assert_eq!(undo_len(&s), host_undo + 1);
+    let door = s.doc().unwrap().block("Door").unwrap();
+    assert_eq!(door.entities.iter().count(), 2, "the block has its own line and the one drawn in the editor");
+}
+
+#[test]
+fn a_command_that_changed_the_editor_before_bclose_keeps_its_work_in_the_editor_only() {
+    let mut s = host();
+    let host_undo = undo_len(&s);
+    let e = editor_with_line(&mut s);
+    // COPY with a base and a first destination: a copy exists, the command still waits (Multiple).
+    copy_waiting(&mut s, e);
+    s.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
+    s.input(Input::Point(Vec2::new(5.0, 5.0))).unwrap();
+    assert!(s.running.is_some(), "COPY waits for the next destination");
+    let editor_model = model_len(&s);
+
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+
+    assert!(s.running.is_none());
+    assert_eq!(undo_len(&s), host_undo, "the copy was made in the editor and went with it");
+    assert!(editor_model > model_len(&s), "the host does not have the editor's objects");
+}
+
+#[test]
+fn bedit_ends_a_typed_command_waiting_in_the_host() {
+    let mut s = host();
+    let l = line(&mut s, [0.0, 0.0], [5.0, 0.0]);
+    copy_waiting(&mut s, l);
+    let host_undo = undo_len(&s);
+
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+
+    assert!(s.running.is_none(), "the host's command ended when the editor opened");
+    assert!(in_editor(&s));
+    assert_eq!(undo_len(&s), 0, "the editor starts with an empty history");
+    // The host's history was not touched either (the command made nothing).
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    assert_eq!(undo_len(&s), host_undo);
+}
+
+#[test]
+fn bedit_switching_to_another_block_ends_a_typed_command() {
+    let mut s = host();
+    let host_undo = undo_len(&s);
+    let e = editor_with_line(&mut s);
+    copy_waiting(&mut s, e);
+
+    s.execute("bedit", &json!({ "name": "Leaf", "save": false })).unwrap();
+
+    assert!(s.running.is_none());
+    assert_eq!(s.state().unwrap().block_editor(), Some("Leaf"));
+    assert_eq!(undo_len(&s), 0);
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+    assert_eq!(undo_len(&s), host_undo);
+}
+
+#[test]
+fn a_transparent_command_inside_a_typed_one_ends_with_it() {
+    let mut s = host();
+    let host_undo = undo_len(&s);
+    let e = editor_with_line(&mut s);
+    copy_waiting(&mut s, e);
+    s.start("'pan").unwrap();
+    assert!(s.suspended.is_some(), "COPY is suspended under the transparent command");
+
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+
+    assert!(s.running.is_none() && s.suspended.is_none(), "both commands ended");
+    assert_eq!(undo_len(&s), host_undo);
+}
+
+#[test]
+fn bedit_on_the_block_already_open_leaves_a_waiting_command_running() {
+    let mut s = host();
+    let e = editor_with_line(&mut s);
+    copy_waiting(&mut s, e);
+
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+
+    assert!(in_editor(&s));
+    assert!(s.running.is_some(), "nothing changed, so the command keeps waiting");
+}
+
+#[test]
+fn bclose_ends_a_lisp_routine_waiting_for_input() {
+    let mut s = host();
+    let host_undo = undo_len(&s);
+    editor_with_line(&mut s);
+    s.lisp_eval("(getpoint \"pick: \")", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_running() && s.running.is_none(), "a routine waits at getpoint with no command under it");
+
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+
+    assert!(!s.lisp_running(), "the routine ended with the editor");
+    assert_eq!(undo_len(&s), host_undo);
+}
