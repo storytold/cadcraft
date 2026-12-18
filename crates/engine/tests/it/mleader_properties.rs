@@ -137,6 +137,37 @@ fn explode_leaves_an_empty_multileader_whole() {
     assert_eq!(get(&s, h), before_empty_path);
 }
 
+#[test]
+fn explode_says_a_spline_leader_becomes_a_polyline() {
+    let mut s = Session::new();
+    let h = s.execute("mleader", &json!({"points": [[0, 0], [5, 8], [10, 10]], "leaderType": "spline", "text": "A"})).unwrap()["handle"].clone();
+    let mark = s.log_mark();
+    s.execute("explode", &json!({"handles": [h]})).unwrap();
+    assert!(s.log_since(mark).iter().any(|l| l.contains("polyline")), "{:?}", s.log_since(mark));
+    // A straight leader is exploded exactly and says nothing.
+    let h = mleader(&mut s);
+    let mark = s.log_mark();
+    s.execute("explode", &json!({"handles": [h.hex()]})).unwrap();
+    assert!(s.log_since(mark).is_empty(), "{:?}", s.log_since(mark));
+}
+
+#[test]
+fn properties_set_keeps_dogleg_when_the_text_cannot_move() {
+    let mut s = Session::new();
+    let h = mleader(&mut s);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::MLeader(m) = &mut e.kind else { panic!("multileader") };
+            m.text.as_mut().unwrap().insert.x = 1e308;
+        })
+        .unwrap();
+    let before = get(&s, h);
+    let r = s.execute("properties.set", &json!({"handles": [h.hex()], "dogleg": 1e308})).unwrap();
+    assert!(r["ignored"].as_array().unwrap().contains(&json!("dogleg")), "{r}");
+    assert_eq!(get(&s, h), before, "the landing and its text stay together");
+}
+
 fn with_tag_block() -> Session {
     let mut s = Session::new();
     let sq = s.execute("pline", &json!({"vertices": [[-0.2, -1], [0.4, -1], [0.4, 1], [-0.2, 1]], "closed": true})).unwrap()["handle"].clone();

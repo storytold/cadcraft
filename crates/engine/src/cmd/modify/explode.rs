@@ -186,10 +186,12 @@ fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::D
     v
 }
 
-/// A multileader as drawn: each leader line (a LINE, or a polyline through a spline leader's
-/// curve), its closed arrowhead as a SOLID, the landing line, then the MTEXT or block reference.
-/// The pieces sit at the landing's elevation. `None` (left whole) when a leader point is off that
-/// plane, as the pieces are drawn flat, or when there are no pieces to emit.
+/// A multileader as drawn: each leader line (a LINE from two points, otherwise an LWPOLYLINE
+/// through its points, or through a spline leader's tessellated curve), its closed arrowhead as a
+/// SOLID, the landing line, then the MTEXT or block reference. The leader, arrowhead and landing
+/// pieces sit at the landing's elevation; the MTEXT and block reference keep their own. `None`
+/// (left whole) when a leader point is off that plane, as the pieces are drawn flat, or when there
+/// are no pieces to emit.
 fn explode_mleader(e: &Entity, m: &cadcraft_doc::MLeader) -> Option<Vec<Entity>> {
     if !mleader_is_flat(m) {
         return None;
@@ -304,11 +306,25 @@ pub(super) fn explode(s: &mut Session, hs: &[Handle]) -> Result<Vec<Handle>> {
             !crate::cmd::curves::is_locked(s, **h) && d.entity(**h).is_some_and(|e| matches!(&e.kind, EntityKind::MLeader(m) if !mleader_is_flat(m)))
         })
         .count();
+    // A curved spline leader (two or more points before the landing) becomes a polyline through
+    // its curve, not a SPLINE: said so.
+    let splined = hs
+        .iter()
+        .filter(|h| {
+            !crate::cmd::curves::is_locked(s, **h)
+                && d.entity(**h).is_some_and(
+                    |e| matches!(&e.kind, EntityKind::MLeader(m) if m.spline && mleader_is_flat(m) && m.leaders.iter().any(|l| l.len() >= 2)),
+                )
+        })
+        .count();
     for _ in 0..grids {
         s.echo("The object is minserted.");
     }
     for _ in 0..spatial {
         s.echo("A multileader with leader points off its landing's plane can't be exploded.");
+    }
+    for _ in 0..splined {
+        s.echo("A spline leader was exploded into a polyline that approximates its curve.");
     }
     explode_with(s, hs, explode_kind)
 }
