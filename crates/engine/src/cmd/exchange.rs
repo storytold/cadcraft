@@ -7,7 +7,7 @@
 //! stays I/O-agnostic; the JSON forms never open dialogs (the UI asks for files when these
 //! commands come from a menu, the tool bar or the command line).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cadcraft_color::Rgb;
@@ -539,6 +539,31 @@ fn file_part(name: &str) -> String {
     name.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') { c } else { '_' }).collect()
 }
 
+/// Give each sheet its own output name. Reserve the original names so a suffix cannot take
+/// the name of a later sheet, and compare without case for case-insensitive filesystems.
+fn publish_file_parts(sheets: &[String]) -> Vec<String> {
+    let parts: Vec<_> = sheets.iter().map(|name| file_part(name)).collect();
+    let reserved: BTreeSet<_> = parts.iter().map(|part| part.to_lowercase()).collect();
+    let mut used = BTreeSet::new();
+    parts
+        .into_iter()
+        .map(|part| {
+            if used.insert(part.to_lowercase()) {
+                return part;
+            }
+            let mut number = 2;
+            loop {
+                let candidate = format!("{part}-{number}");
+                let key = candidate.to_lowercase();
+                if !reserved.contains(&key) && used.insert(key) {
+                    return candidate;
+                }
+                number += 1;
+            }
+        })
+        .collect()
+}
+
 fn run_publish(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc()?;
     let sheets: Vec<String> = match p.get("layouts") {
@@ -572,11 +597,12 @@ fn run_publish(s: &mut Session, p: &Value) -> Result<Value> {
         let stem = pb.file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Drawing".into());
         (pb.parent().map(std::path::Path::to_path_buf).unwrap_or_default(), stem)
     });
+    let file_parts = publish_file_parts(&sheets);
     let mut out = Vec::new();
-    for name in &sheets {
+    for (name, part) in sheets.iter().zip(file_parts) {
         let mut q = json!({ "layout": name });
         if let Some((dir, stem)) = &base {
-            q["path"] = json!(dir.join(format!("{stem}-{}.pdf", file_part(name))).to_string_lossy());
+            q["path"] = json!(dir.join(format!("{stem}-{part}.pdf")).to_string_lossy());
         }
         let mut r = s.execute("plot", &q).map_err(|e| bad("publish", format!("{name}: {e}")))?;
         if let Some(o) = r.as_object_mut() {

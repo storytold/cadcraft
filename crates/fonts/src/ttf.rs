@@ -382,7 +382,26 @@ fn system_font_dirs() -> Vec<PathBuf> {
         // directory once and skips missing ones.
         dirs.extend(dirs::font_dirs(|k| std::env::var_os(k), dirs::read_config).into_iter().rev());
     }
+    add_font_store(&mut dirs, &craft_font_catalog::FontEnv::from_process(), std::env::var_os("HOST_XDG_DATA_HOME").map(PathBuf::from));
     dirs
+}
+
+/// Adds the craft-fonts store (where FontCraft installs fonts, shared by the Craft apps) to the
+/// search directories, last so it is read first like the user's other folders.
+///
+/// Inside a Flatpak, `XDG_DATA_HOME` points into the sandbox (`~/.var/app/<id>/data`), while the
+/// `xdg-data/craft-fonts` grant mounts the host's store at its host path, so the host's data
+/// folder is used there: `host_data_home` (`HOST_XDG_DATA_HOME`), else `~/.local/share`.
+#[cfg(not(target_arch = "wasm32"))]
+fn add_font_store(dirs: &mut Vec<PathBuf>, env: &craft_font_catalog::FontEnv, host_data_home: Option<PathBuf>) {
+    let mut store_env = env.clone();
+    if env.flatpak {
+        store_env.xdg_data_home = host_data_home;
+    }
+    if let Some(store) = craft_font_catalog::font_store_dir(&store_env) {
+        dirs.retain(|d| *d != store);
+        dirs.push(store);
+    }
 }
 
 /// Every font file under [`system_font_dirs`], by lower-case file stem.
@@ -2031,6 +2050,45 @@ mod scan_tests {
         assert!(dirs.iter().any(|d| d == std::path::Path::new("C:\\Windows\\Fonts")), "{dirs:?}");
         #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_env = "ohos"))))]
         assert!(dirs.iter().any(|d| d == std::path::Path::new("/usr/share/fonts")), "{dirs:?}");
+    }
+
+    /// The craft-fonts store is searched on every platform, so fonts installed through FontCraft
+    /// show up without being copied into a system folder.
+    #[test]
+    fn the_craft_fonts_store_is_searched() {
+        let store = std::env::temp_dir().join("cadcraft-font-store-dirs");
+        let env = craft_font_catalog::FontEnv { font_store: Some(store.clone()), ..Default::default() };
+        let mut dirs = vec![PathBuf::from("/some/system/fonts")];
+        add_font_store(&mut dirs, &env, None);
+        assert_eq!(dirs, vec![PathBuf::from("/some/system/fonts"), store.clone()]);
+        // A directory listed twice is kept once.
+        add_font_store(&mut dirs, &env, None);
+        assert_eq!(dirs.iter().filter(|d| **d == store).count(), 1);
+    }
+
+    /// Inside a Flatpak the store is the host's one that the `xdg-data/craft-fonts` grant mounts,
+    /// not one in the sandbox's private `XDG_DATA_HOME`.
+    #[test]
+    fn a_flatpak_searches_the_hosts_craft_fonts_store() {
+        let home = std::env::temp_dir().join("cadcraft-flatpak-home");
+        let env = craft_font_catalog::FontEnv {
+            os: craft_font_catalog::Os::Unix,
+            home: Some(home.clone()),
+            xdg_data_home: Some(home.join(".var/app/ai.storyteller.cadcraft/data")),
+            flatpak: true,
+            ..Default::default()
+        };
+        let mut dirs = Vec::new();
+        add_font_store(&mut dirs, &env, None);
+        assert_eq!(dirs, vec![home.join(".local/share").join("craft-fonts")]);
+        let host = std::env::temp_dir().join("cadcraft-flatpak-host-data");
+        let mut dirs = Vec::new();
+        add_font_store(&mut dirs, &env, Some(host.clone()));
+        assert_eq!(dirs, vec![host.join("craft-fonts")]);
+        // Outside a Flatpak, XDG_DATA_HOME is the user's own data folder.
+        let mut dirs = Vec::new();
+        add_font_store(&mut dirs, &craft_font_catalog::FontEnv { flatpak: false, ..env.clone() }, Some(host));
+        assert_eq!(dirs, vec![home.join(".var/app/ai.storyteller.cadcraft/data/craft-fonts")]);
     }
 
     #[cfg(unix)]
