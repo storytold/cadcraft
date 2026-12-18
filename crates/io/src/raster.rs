@@ -6,6 +6,23 @@ use crate::{IoError, Result};
 use cadcraft_doc::Raster;
 use craft_image_codecs::{ChannelLayout, DecodeOptions, DecodeWarning, Format, Limits, SampleType};
 
+// A linked first-page preview keeps the PDF path in the image definition. Opaque white
+// makes the renderer's premultiplied output valid straight RGBA as well.
+fn pdf_preview(bytes: &[u8]) -> Result<Raster> {
+    use craft_pdf::raster::{Options, RenderCache, render};
+    let opts = craft_pdf::OpenOptions { max_input_bytes: MAX_IMAGE_BYTES, ..Default::default() };
+    let pdf = craft_pdf::open_slice_with_options(bytes, None, &opts).map_err(bad)?;
+    let page = pdf.pages().first().ok_or_else(|| bad("PDF has no pages"))?;
+    let (w, h) = page.render_dimensions();
+    let zoom = (3072.0 / w.max(h)).min(2.0);
+    let options = Options { scale: [zoom; 2], background: [255; 4], max_coverage: Some(64 << 20), ..Default::default() };
+    let image = render(page, &RenderCache::new(), &Default::default(), &options).map_err(bad)?;
+    if !image.diagnostics.is_empty() {
+        return Err(bad("PDF preview is incomplete"));
+    }
+    Raster::new(image.width, image.height, image.bytes().to_vec()).ok_or_else(|| bad("invalid PDF preview"))
+}
+
 /// Largest image file read (bytes).
 pub const MAX_IMAGE_BYTES: usize = 256 << 20;
 /// Most pixels decoded per image (four bytes each in memory).
@@ -38,6 +55,9 @@ pub fn probe(bytes: &[u8]) -> Result<(u32, u32)> {
 
 /// Decode the first image, keeping its stored orientation.
 pub fn decode(bytes: &[u8]) -> Result<Raster> {
+    if bytes.starts_with(b"%PDF-") {
+        return pdf_preview(bytes);
+    }
     let (width, height) = probe(bytes)?;
     let pixels = u64::from(width).saturating_mul(u64::from(height));
     let limits = Limits::new(width, height, MAX_IMAGE_PIXELS, pixels.saturating_mul(16).saturating_add(64 << 20));

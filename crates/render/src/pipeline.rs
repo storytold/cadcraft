@@ -97,6 +97,7 @@ pub(crate) fn top_ctx<'a>(d: &'a Drawing, xf: Mat3, top: Handle, frozen: &'a [St
         top,
         frozen,
         selecting: false,
+        find_xref: None,
         vp_colors,
         lt_factor: 1.0,
         cull: None,
@@ -279,6 +280,23 @@ pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents:
 /// viewport tests objects against this, so a part the viewport does not draw is not hit, and the
 /// highlight of an object seen through the viewport is built from it.
 pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options, frozen: &[String]) -> DisplayList {
+    build_filtered(d, ents, opts, frozen, None)
+}
+
+/// Highlight a dependent block under every visible insertion, with each ancestor's
+/// transformation, clipping boundary and layer visibility still in effect.
+pub fn build_xref_highlight(d: &Drawing, space: &Space, name: &str, opts: &Options, frozen: &[String]) -> DisplayList {
+    let ents = d.space(space).into_iter().flat_map(|s| s.iter()).filter_map(|e| matches!(e.kind, EntityKind::Insert(_)).then_some(e.as_ref()));
+    build_filtered(d, ents, opts, frozen, Some(name))
+}
+
+fn build_filtered<'a>(
+    d: &Drawing,
+    ents: impl IntoIterator<Item = &'a Entity>,
+    opts: &Options,
+    frozen: &[String],
+    find_xref: Option<&str>,
+) -> DisplayList {
     let ents: Vec<&Entity> = ents.into_iter().collect();
     // Only previews holding points need the model extents for relative point sizes.
     let with_view;
@@ -310,7 +328,7 @@ pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Dr
         fade: fade.as_ref(),
     };
     for e in ents {
-        entity(&mut b, &Ctx { selecting: true, ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
+        entity(&mut b, &Ctx { selecting: true, find_xref, ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
     }
     b.list
 }

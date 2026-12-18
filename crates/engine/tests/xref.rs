@@ -287,11 +287,21 @@ fn overlays_do_not_load_in_the_drawings_that_reference_their_host() {
     open(&mut t, &top);
     assert_eq!(status(&t, "plan"), Some(XrefStatus::Loaded));
     assert_eq!(objects(&t, "plan|site"), 0);
+    let overlay = t.execute("xref", &json!({"nested":true})).unwrap();
+    assert_eq!(overlay["nested"][0]["type"], "Overlay");
+    assert_eq!(overlay["nested"][0]["status"], "Not loaded");
     s.execute("-xref", &json!({ "option": "type", "names": "site", "overlay": false })).unwrap();
     s.execute("qsave", &json!({})).unwrap();
     t.execute("-xref", &json!({ "option": "reload", "names": "plan" })).unwrap();
     assert_eq!(objects(&t, "plan|site"), 2, "nested attached xrefs load");
     assert!(t.doc().unwrap().layer("plan|site|Walls").is_some());
+    let loaded = t.execute("xref", &json!({"nested":true,"checkChanges":true})).unwrap();
+    assert_eq!(loaded["nested"][0]["parent"], "plan");
+    assert_eq!(loaded["nested"][0]["status"], "Loaded");
+    assert_eq!(loaded["changed"], json!([]));
+    assert!(t.doc().unwrap().block("plan|site").unwrap().xref_path.is_none());
+    t.execute("xopen", &json!({"name":"plan|site"})).unwrap();
+    assert!(t.state().unwrap().path.as_deref().unwrap().ends_with("site.dxf"));
 }
 
 #[test]

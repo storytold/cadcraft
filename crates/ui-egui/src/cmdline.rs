@@ -594,6 +594,7 @@ pub(crate) fn start_page_escape(app: &mut CadApp, ctx: &egui::Context) {
 /// [`escape`]; with `may_cancel_open` false (an Esc a dialog, menu or popup also reads) it leaves
 /// the drawings being opened alone.
 fn escape_with(app: &mut CadApp, may_cancel_open: bool) {
+    app.canvas.xref_highlight = None;
     let only_the_opens = may_cancel_open && nothing_else(app);
     if only_the_opens && app.cancel_opening() {
         return;

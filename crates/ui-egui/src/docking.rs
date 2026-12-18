@@ -176,6 +176,12 @@ fn home_anchor(layout: &Layout<Panel>, panel: Panel) -> Option<(Panel, bool)> {
     }
 }
 
+pub(crate) fn references_share_properties(layout: &Layout<Panel>) -> bool {
+    [DockEdge::Start, DockEdge::End].into_iter().any(|side| {
+        dock_groups(layout, side).iter().flatten().any(|group| group.contains(&Panel::Properties) && group.contains(&Panel::ExternalRefs))
+    })
+}
+
 /// The actions that open a panel with no recorded place in its dock: a new group beside its
 /// docked neighbour, else a new dock on its side at its default width.
 fn home(layout: &Layout<Panel>, panel: Panel) -> Vec<Action<Panel>> {
@@ -686,7 +692,7 @@ impl DockPanels<Panel> for Panels<'_> {
                 });
             }
             Panel::ExternalRefs => {
-                egui::ScrollArea::both().id_salt("dock-xrefs").auto_shrink([false, false]).show(ui, |ui| crate::xrefs::section(app, ui));
+                crate::xrefs::section(app, ui);
             }
             Panel::Blocks => {
                 egui::ScrollArea::vertical()

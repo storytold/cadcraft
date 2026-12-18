@@ -40,6 +40,7 @@ pub(super) fn model(expected: &Drawing, actual: &Drawing, context: &str) {
             units,
             array,
             // Session state (when an xref was read), never in a file.
+            xref_source: _,
             xref_stamp: _,
         } = block.as_ref();
         equal(name, &back.name, &path, "name");

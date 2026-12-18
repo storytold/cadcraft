@@ -30,7 +30,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("xref", "Reference Manager", run_xref)
             .menu(&["Window", "Reference Manager"])
             .alias(&["xr", "externalreferences"])
-            .params("{} → {xrefs: [{name, path, foundAt, type: Attach|Overlay, status: Loaded|Unloaded|Not Found|Unresolved|Unreferenced|Not loaded, references, objects}]} (the app opens the External References palette instead)")
+            .params("{nested?: bool, checkChanges?: bool} → {xrefs: [{name, path, foundAt, type: Attach|Overlay, status: Loaded|Unloaded|Not Found|Unresolved|Unreferenced|Not loaded, references, objects}], nested?: [{name, parent, path, type, status, detail}], changed?: [name]} (the app opens the External References palette instead)")
             .noundo(),
         CommandSpec::new("-xref", "External References", run_dash_xref)
             .alias(&["-xr"])
@@ -272,8 +272,34 @@ fn named(s: &Session, cmd: &str, p: &Value) -> Result<Vec<String>> {
 
 /// XREF's JSON form: the xrefs as the External References palette lists them (the palette is
 /// the app's; typed without a UI, the list is echoed).
-fn run_xref(s: &mut Session, _p: &Value) -> Result<Value> {
-    let r = run_dash_xref(s, &json!({ "option": "?" }))?;
+fn run_xref(s: &mut Session, p: &Value) -> Result<Value> {
+    let mut r = run_dash_xref(s, &json!({ "option": "?" }))?;
+    let d = s.doc()?;
+    if bool_or(p, "nested", false) {
+        let nested: Vec<_> = d
+            .blocks
+            .values()
+            .filter_map(|b| {
+                let (parent, _) = b.name.rsplit_once('|')?;
+                let source = b.xref_source.as_ref()?;
+                Some(json!({"name": b.name, "parent": parent, "path": source.path,
+                "type": if source.overlay { "Overlay" } else { "Attach" },
+                "status": source.status.label(), "detail": source.detail}))
+            })
+            .collect();
+        r["nested"] = json!(nested);
+    }
+    if bool_or(p, "checkChanges", false) {
+        let mut changed = Vec::new();
+        for b in d.blocks.values() {
+            let (Some(baseline), Some(source)) = (b.xref_stamp, &b.xref_source) else { continue };
+            let path = std::path::Path::new(&source.detail);
+            if source.status == XrefStatus::Loaded && crate::file_access::check_read(path).is_ok() && load::stamp(path) != Some(baseline) {
+                changed.push(&b.name);
+            }
+        }
+        r["changed"] = json!(changed);
+    }
     if r["xrefs"].as_array().is_some_and(|a| a.is_empty()) {
         s.echo("No xrefs are attached.");
     }
@@ -442,6 +468,14 @@ fn run_xopen(s: &mut Session, p: &Value) -> Result<Value> {
         }
     };
     let b = d.block(&name).ok_or_else(|| bad("xopen", format!("no xref \"{name}\"")))?;
+    if b.name.contains('|')
+        && let Some(source) = &b.xref_source
+        && source.status == XrefStatus::Loaded
+    {
+        // This path was resolved relative to the owning drawing, not the outer host.
+        let path = source.detail.clone();
+        return s.execute("open", &json!({ "path": path }));
+    }
     let path = b.xref_path.clone().ok_or_else(|| bad("xopen", format!("\"{name}\" is not an xref")))?;
     let host = host(s);
     let file = load::find(&path, host.as_deref().map(std::path::Path::new), false).map_err(|m| match m {
