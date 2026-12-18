@@ -819,6 +819,9 @@ mod tests {
             assert_eq!(parse_args(&args).map(|_| ()).unwrap_err().kind(), ErrorKind::ArgumentConflict, "{extra:?}");
         }
         assert_eq!(parse_args(&["run", "--commands"]).map(|_| ()).unwrap_err().kind(), ErrorKind::InvalidValue);
+        // Repeating the file flag is a usage error too (exit 2), never an implicit overwrite.
+        let repeated = ["run", "--commands", "a.json", "--commands", "b.json"];
+        assert_eq!(parse_args(&repeated).map(|_| ()).unwrap_err().exit_code(), 2);
     }
 
     #[test]
