@@ -3336,21 +3336,27 @@ word : dialog {
         tile_event(&mut s, "cancel", 1).unwrap();
     }
 
-    /// A synchronous callback refused for asking input restores its bindings.
+    /// The comparator keeps its bindings while it waits inside a dialog callback and restores
+    /// them after the user answers the prompt.
     #[test]
-    fn dcl_input_inside_a_comparator_unwinds_bindings() {
+    fn dcl_input_inside_a_comparator_restores_bindings() {
         let mut s = session();
         let dir = TempDir::new("callback-unwind");
         let id = load_source(&mut s, &dir, "probe.dcl", &probe_source(0));
         let code = format!(
             "(progn (setq x \"outer\") (new_dialog \"probe\" {id}) \
-             (action_tile \"go\" \"(vl-sort '(2 1) '(lambda (x y) (setq x \\\"inner\\\") (vl-catch-all-apply '(lambda () (getpoint \\\"Pick: \\\")) nil)))\") \
+             (action_tile \"go\" \"(vl-sort '(2 1) '(lambda (x y) (setq x \\\"inner\\\" answer (vl-catch-all-apply '(lambda () (getpoint \\\"Pick: \\\")) nil)) nil))\") \
              (setq st (start_dialog)))"
         );
         start_interactive(&mut s, &code);
         tile_event(&mut s, "go", 1).unwrap();
+        assert!(s.lisp_prompt().is_some(), "the comparator waits for its point");
+        assert_eq!(shown(&s, "X"), "\"inner\"", "the waiting comparator keeps its binding");
+        s.cmdline("4,5").unwrap();
+        assert!(s.lisp_prompt().is_none(), "the point completed the prompt");
+        assert_eq!(shown(&s, "ANSWER"), "(4.0 5.0 0.0)");
         assert_eq!(shown(&s, "X"), "\"outer\"", "the comparator's bindings were restored");
-        assert!(s.log.iter().any(|line| line.contains("can't ask for input")), "{:?}", s.log);
+        assert!(s.dialog_active(), "the original form accepts another event");
         tile_event(&mut s, "cancel", 1).unwrap();
     }
 

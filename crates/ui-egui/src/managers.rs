@@ -1444,6 +1444,12 @@ mod plot_dialog_tests {
         let mut app = CadApp::new(Session::new(), services);
         let ctx = egui::Context::default();
         let print = |app: &mut CadApp, ctx: &egui::Context| {
+            // The preview returns to a live Plot dialog, with its settings retained. A fresh
+            // dialog discards the preview's request. Use a built-in device to avoid printer discovery.
+            let mut settings = state("Model");
+            settings.generation = PLOT_GEN.load(Ordering::Relaxed);
+            settings.page.device = "CADCraft PDF".into();
+            set_temp(ctx, "plot_state", settings);
             set_flag(ctx, PLOT_NOW, true);
             let raw =
                 egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 600.0))), ..Default::default() };
