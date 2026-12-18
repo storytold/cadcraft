@@ -7,7 +7,8 @@
 //!
 //! Objects on locked layers are left alone and counted. "Include blocks" also reaches the objects
 //! inside the definitions of the selected block references (and of the blocks nested in them),
-//! which every reference to those blocks then shows. Materials are not modelled by CADCraft, so
+//! which every reference to those blocks then shows; a walk that stops at the block limit reports
+//! itself as partial (`truncated`). Materials are not modelled by CADCraft, so
 //! `material` is refused instead of being accepted and ignored.
 
 use std::collections::HashSet;
@@ -150,7 +151,8 @@ fn would_change(e: &Entity, props: Props, by_block: bool) -> bool {
     reset_entity(&mut e.clone(), props, by_block)
 }
 
-/// Most block definitions one run walks: a nesting loop or a pathological drawing stops here.
+/// Most block definitions one run walks: a nesting loop or a pathological drawing stops here. A
+/// run that stops here says so (`truncated`), since the definitions past it keep their overrides.
 const MAX_BLOCKS: usize = 100_000;
 
 pub(super) fn run_setbylayer(s: &mut Session, p: &Value) -> Result<Value> {
@@ -235,6 +237,9 @@ pub(super) fn run_setbylayer(s: &mut Session, p: &Value) -> Result<Value> {
             inner.push((b.name.clone(), hit));
         }
     }
+    // Definitions still queued when the walk stopped are not changed: the run is partial. This is
+    // apart from `blocksLeft`, which counts the definitions REFEDIT keeps out on purpose.
+    let truncated = next < blocks.len();
 
     let mut in_blocks = 0usize;
     // Nothing to change leaves the drawing, and the Undo history, untouched.
@@ -266,18 +271,25 @@ pub(super) fn run_setbylayer(s: &mut Session, p: &Value) -> Result<Value> {
         "lockedInBlocks": inner_locked,
         "outside": outside.iter().map(|h| h.hex()).collect::<Vec<_>>(),
         "blocksLeft": blocks_left,
+        "truncated": truncated,
         "properties": props.names(),
-        "message": message(change.len() + in_blocks, skipped, outside.len(), blocks_left),
+        "message": message(change.len() + in_blocks, skipped, outside.len(), blocks_left, truncated.then_some(MAX_BLOCKS)),
     }))
 }
 
-fn message(changed: usize, locked: usize, outside: usize, blocks_left: usize) -> String {
+/// The run's summary; `stopped_at` is the block limit when the walk stopped there.
+fn message(changed: usize, locked: usize, outside: usize, blocks_left: usize, stopped_at: Option<usize>) -> String {
     let mut m = format!("{changed} object(s) set to ByLayer.");
     if outside > 0 {
         m.push_str(&format!(" {outside} object(s) were not in the working set and were left as they are."));
     }
     if blocks_left > 0 {
         m.push_str(" Block definitions are not changed while a reference is edited in place.");
+    }
+    if let Some(limit) = stopped_at {
+        m.push_str(&format!(
+            " Only partly done: the walk stopped after {limit} block definitions, and the nested blocks past them were not changed."
+        ));
     }
     if locked > 0 {
         m.push_str(&format!(" {locked} object(s) on locked layers were left as they are."));

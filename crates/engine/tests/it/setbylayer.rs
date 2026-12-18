@@ -152,6 +152,7 @@ fn include_blocks_reaches_the_definitions_of_selected_references() {
     let undo = s.state().unwrap().undo.len();
     let r = s.execute("setbylayer", &json!({ "handles": hex(&[ins]), "includeBlocks": true })).unwrap();
     assert_eq!(r["changedInBlocks"], 2);
+    assert_eq!(r["truncated"], false, "a walk that reached every block is complete: {r}");
     assert!(definition_lines(&s, "OUTER").iter().all(is_by_layer));
     assert!(definition_lines(&s, "INNER").iter().all(is_by_layer));
     assert_eq!(s.state().unwrap().undo.len(), undo + 1);
@@ -373,4 +374,50 @@ fn definitions_that_differ_only_in_case_are_each_reached() {
     assert_eq!(r["changedInBlocks"], 2, "{r}");
     assert!(definition_lines(&s, "B").iter().all(is_by_layer));
     assert!(definition_lines(&s, "b").iter().all(is_by_layer));
+}
+
+/// More block definitions than one run walks (100,000). The model is generated: block `TOP` holds
+/// references to that many copies of a block with one red line, and the model holds one
+/// reference to `TOP`.
+const MORE_BLOCKS_THAN_THE_WALK_TAKES: usize = 100_001;
+
+/// A walk that stops at the block limit leaves the definitions past it unchanged. The result says
+/// so (`truncated` and the message) instead of reading as a full success, and the REFEDIT count
+/// stays apart from it.
+#[test]
+fn a_walk_stopped_by_the_block_limit_is_reported_as_partial() {
+    let mut s = Session::new();
+    let leaf_line = line(&mut s, 0);
+    override_all(&mut s, leaf_line);
+    s.execute("block", &json!({ "name": "LEAF", "base": [0, 0], "handles": hex(&[leaf_line]), "keep": "delete" })).unwrap();
+    let leaf_ref = h(&s.execute("insert", &json!({ "name": "LEAF", "at": [0, 0] })).unwrap()["handle"]);
+    s.execute("block", &json!({ "name": "TOP", "base": [0, 0], "handles": hex(&[leaf_ref]), "keep": "delete" })).unwrap();
+    let top = h(&s.execute("insert", &json!({ "name": "TOP", "at": [0, 0] })).unwrap()["handle"]);
+    s.set_selection(Vec::new());
+    let names: Vec<String> = (0..MORE_BLOCKS_THAN_THE_WALK_TAKES).map(|i| format!("L{i:06}")).collect();
+    {
+        let d = s.doc_mut().unwrap();
+        let leaf = d.blocks.get("LEAF").unwrap().clone();
+        let mut top_def = (**d.blocks.get("TOP").unwrap()).clone();
+        let template = (**top_def.entities.iter().next().unwrap()).clone();
+        for name in &names {
+            let mut b = (*leaf).clone();
+            b.name = name.clone();
+            d.blocks.insert(name.clone(), std::sync::Arc::new(b));
+            let mut r = template.clone();
+            r.handle = d.new_handle();
+            let EntityKind::Insert(i) = &mut r.kind else { panic!("not an insert") };
+            i.block = name.clone();
+            top_def.entities.push(r);
+        }
+        d.blocks.insert("TOP".into(), std::sync::Arc::new(top_def));
+    }
+
+    let r = s.execute("setbylayer", &json!({ "handles": hex(&[top]) })).unwrap();
+    assert_eq!(r["truncated"], true, "{r}");
+    assert_eq!(r["blocksLeft"], 0, "no REFEDIT skip: {r}");
+    assert!(r["message"].as_str().unwrap().contains("partly"), "{r}");
+    assert!(definition_lines(&s, &names[0]).iter().all(is_by_layer), "the blocks walked are changed");
+    let last = names.last().unwrap();
+    assert!(definition_lines(&s, last).iter().all(|c| c.color == Color::Index(1)), "the blocks past the limit are not");
 }
