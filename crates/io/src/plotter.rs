@@ -216,6 +216,16 @@ mod tests {
         assert!(default.contains(RECT));
         let clear = String::from_utf8(plot(&d, &Space::Model, &json!({"output": "svg", "background": "transparent"})).unwrap()).unwrap();
         assert!(!clear.contains(RECT) && clear.contains("<polyline"));
+        // A layout (paper space) has no hidden white background either: only the page rectangle is
+        // background, and transparent removes it while keeping the drawing.
+        let layout = Space::Paper(d.layouts[0].name.clone());
+        let mut d = d;
+        d.add(&layout, Common::default(), EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(50.0, 40.0, 0.0) })).unwrap();
+        let layout_white = String::from_utf8(plot(&d, &layout, &json!({"output": "svg"})).unwrap()).unwrap();
+        assert!(layout_white.contains(RECT));
+        let layout_clear = String::from_utf8(plot(&d, &layout, &json!({"output": "svg", "background": "transparent"})).unwrap()).unwrap();
+        assert!(!layout_clear.contains("<rect"), "no white frame in a transparent layout SVG: {layout_clear}");
+        assert!(layout_clear.contains("<polyline"), "layout drawing is kept");
         assert!(plot(&d, &Space::Model, &json!({"output": "svg", "background": "none"})).is_err());
         assert!(plot(&d, &Space::Model, &json!({"output": "png", "background": "transparent"})).is_err());
         assert!(plot(&d, &Space::Model, &json!({"background": "transparent"})).is_err(), "PDF is not SVG");

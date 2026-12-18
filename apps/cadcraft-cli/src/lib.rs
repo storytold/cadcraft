@@ -390,6 +390,12 @@ mod tests {
         assert_eq!(run(["convert", "in.dxf", &path("bad.png"), "--background", "transparent"], &mut Vec::new(), &mut err), 2);
         assert!(String::from_utf8_lossy(&err).contains("--background"));
         assert!(!dir.join("bad.png").exists());
+        // An unknown background value is a clap usage error (exit 2).
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--sample", "--background", "foo", "--export", &path("foo.svg")], &mut Vec::new(), &mut err), 2);
+        let msg = String::from_utf8_lossy(&err);
+        assert!(msg.contains("--background") && msg.contains("foo"), "{msg}");
+        assert!(!dir.join("foo.svg").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
