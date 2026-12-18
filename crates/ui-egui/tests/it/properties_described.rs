@@ -6,7 +6,7 @@
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{Dimension, EntityKind, MText};
 use cadcraft_ui_egui::{CadApp, Services};
-use egui::{Key, vec2};
+use egui::{Key, accesskit::Role, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{Queryable, by};
 use serde_json::json;
@@ -122,17 +122,26 @@ fn an_mtext_style_is_picked_from_the_drawing_styles() {
         app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
         app.run("mtext", json!({ "at": [0, 0], "text": "One", "height": 2.5 })).unwrap();
     });
-    h.get_by_label("Standard").click();
+    h.get_by_role_and_label(Role::Button, "Annotative: No");
+    h.get_by_role_and_label(Role::Button, "Style: Standard").click();
     h.run_steps(3);
     h.get_by_label("Notes").click();
     h.run_steps(3);
     assert_eq!(mtext(h.state()).style, "Notes");
     // Justify is a choice too.
-    h.get_by_label("Top left").click();
+    h.get_by_role_and_label(Role::Button, "Justification: Top left").click();
     h.run_steps(3);
     h.get_by_label("Middle center").click();
     h.run_steps(3);
     assert_eq!(mtext(h.state()).attach, 5);
+}
+
+#[test]
+fn mtext_columns_are_exposed_as_read_only_text() {
+    let h = palettes(|app| {
+        app.run("mtext", json!({ "at": [0, 0], "text": "One", "width": 40, "columns": { "height": 20, "count": 3 } })).unwrap();
+    });
+    h.get(by().role(Role::Label).value("Columns: Static (3)"));
 }
 
 #[test]

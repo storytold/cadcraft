@@ -40,6 +40,37 @@ pub fn is_locked(s: &Session, h: Handle) -> bool {
     s.doc().ok().is_some_and(|d| d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked) || super::blocks::refedit::locked(d, h))
 }
 
+// ---------------- JOIN and PEDIT's rule for a connected end ----------------
+
+/// Whether an object faces down: an arc or a polyline whose normal points down Z (a line faces up
+/// whatever its normal does). AutoCAD 2024 joins a line with normal 0,0,-1 to a polyline facing up,
+/// and no line to a polyline facing down (measured).
+pub(crate) fn faces_down(e: &Entity) -> bool {
+    !matches!(e.kind, EntityKind::Line(_)) && e.common.extrusion.z < 0.0
+}
+
+/// An object's two ends' world heights: a line's own Z, an arc's centre Z, a polyline's elevation
+/// (negated for one facing down); `(0, 0)` for anything else.
+pub(crate) fn end_heights(e: &Entity) -> (f64, f64) {
+    match &e.kind {
+        EntityKind::Line(l) => (l.a.z, l.b.z),
+        // An arc's centre is in world coordinates.
+        EntityKind::Arc(a) => (a.center.z, a.center.z),
+        // A polyline's elevation runs along its normal.
+        EntityKind::LwPolyline(p) => {
+            let z = if faces_down(e) { -p.elevation } else { p.elevation };
+            (z, z)
+        }
+        _ => (0.0, 0.0),
+    }
+}
+
+/// Whether two ends meet: in plan within `plan_tol` and, when `height_tol` is given, at the same
+/// height within it.
+pub(crate) fn ends_meet(p: (Vec2, f64), q: (Vec2, f64), plan_tol: f64, height_tol: Option<f64>) -> bool {
+    p.0.near(q.0, plan_tol) && height_tol.is_none_or(|tol| (p.1 - q.1).abs() < tol)
+}
+
 // ---------------- arc constructions ----------------
 
 pub(crate) fn finite_arc(a: Arc) -> Option<Arc> {

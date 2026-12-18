@@ -1607,7 +1607,49 @@ fn locked_distance(
     {
         best = best.min(distance);
     }
+    if best > tol && locked_insert_text_contains(d, e, view, p, work) {
+        best = 0.0;
+    }
     best
+}
+
+/// An image lock leaves the block's ordinary text targets in place. Use the same turned boxes
+/// as a plain INSERT pick, with the exact probe's allowance for collecting and shaping them.
+fn locked_insert_text_contains(d: &Drawing, e: &Entity, view: PickView<'_>, p: Vec2, work: &crate::image_lock::ProbeWork) -> bool {
+    if !matches!(e.kind, EntityKind::Insert(_)) {
+        return false;
+    }
+    let Some(shown) = shown(d, e, view) else { return false };
+    let EntityKind::Insert(ins) = &shown.kind else { return false };
+    if ins.clip.as_ref().is_some_and(cadcraft_doc::ClipBoundary::active) {
+        return false;
+    }
+    work.with_remaining(|left| {
+        let allowed = (*left).min(cadcraft_render::MAX_ATTRIBUTE_WORK);
+        let mut cost = cadcraft_doc::anno_work(&shown).saturating_mul(16);
+        if let Some(block) = d.block(&ins.block) {
+            cost = cost.saturating_add(block.entities.len().saturating_mul(16));
+            let mut labels = 0usize;
+            for part in block.entities.iter() {
+                if cost > allowed {
+                    *left -= allowed;
+                    return false;
+                }
+                if matches!(part.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_)) {
+                    cost = cost.saturating_add(cadcraft_doc::anno_work(part).saturating_mul(16));
+                    labels += 1;
+                }
+            }
+            let copies = (ins.cols.clamp(1, 10_000) as usize).saturating_mul(ins.rows.clamp(1, 10_000) as usize);
+            cost = cost.saturating_add(labels.saturating_mul(copies).min(MAX_COPY_TEXT_OUTLINES).saturating_mul(80));
+        }
+        if cost > allowed {
+            *left -= allowed;
+            return false;
+        }
+        *left -= cost;
+        insert_text_outlines(d, &shown, ins, &ViewportBounds::new(view.frozen)).iter().any(|outline| point_in_polygon(outline, p))
+    })
 }
 
 /// [`in_text`] for an object the view draws a locked picture through: also, a label in a

@@ -292,8 +292,11 @@ fn a_hidden_locked_picture_does_not_change_a_visible_label_target() {
     let p = Vec2::new(1.0, 0.5);
     let before = select::pick(&plain, &Space::Model, p, 0.01);
     let after = select::pick(&locked, &Space::Model, p, 0.01);
-    assert_eq!(before, None, "the point lies between the visible letters");
+    assert_eq!(before, Some(top), "the gap lies inside the visible label's text box");
     assert_eq!(before, after, "a hidden picture's lock must not add a target: parent {top:?}");
+    let outside = Vec2::new(1.0, 1.25);
+    assert_eq!(select::pick(&plain, &Space::Model, outside, 0.01), None);
+    assert_eq!(select::pick(&locked, &Space::Model, outside, 0.01), None);
 }
 
 #[test]
@@ -303,8 +306,11 @@ fn a_viewport_frozen_locked_picture_does_not_change_a_visible_label_target() {
     let p = Vec2::new(1.0, 0.5);
     let before = select::pick_in(&plain, &Space::Model, &frozen, p, 0.01);
     let after = select::pick_in(&locked, &Space::Model, &frozen, p, 0.01);
-    assert_eq!(before, None);
+    assert_eq!(before, Some(top), "the visible label's text box remains a target");
     assert_eq!(before, after, "a viewport-frozen picture's lock must not add a target: parent {top:?}");
+    let outside = Vec2::new(1.0, 1.25);
+    assert_eq!(select::pick_in(&plain, &Space::Model, &frozen, outside, 0.01), None);
+    assert_eq!(select::pick_in(&locked, &Space::Model, &frozen, outside, 0.01), None);
 }
 
 /// How a case hides the picture from the view. Every one leaves the reference and its visible
@@ -465,7 +471,9 @@ fn answers(case: &RuleCase) -> Answers {
     let view = case.view();
     let p_in = Vec2::new(104.0, 102.0);
     let p_label = Vec2::new(1.0, 0.5);
-    let points = [p_in, p_label, case.stroke].iter().map(|p| select::pick_in(&case.unlocked, &Space::Model, view, *p, 0.01)).collect::<Vec<_>>();
+    let outside = Vec2::new(1.0, 1.25);
+    let points =
+        [p_in, p_label, case.stroke, outside].iter().map(|p| select::pick_in(&case.unlocked, &Space::Model, view, *p, 0.01)).collect::<Vec<_>>();
     let hover = [p_in, p_label].iter().map(|p| select::pick_all_in(&case.unlocked, &Space::Model, view, *p, 0.01)).collect();
     let all = Bounds2::new(Vec2::new(-2.0, -2.0), Vec2::new(9.0, 3.0));
     let inside = Bounds2::new(Vec2::new(103.7, 101.8), Vec2::new(104.3, 102.2));
@@ -498,7 +506,9 @@ fn locked_answers(case: &RuleCase) -> Answers {
     let view = case.view();
     let p_in = Vec2::new(104.0, 102.0);
     let p_label = Vec2::new(1.0, 0.5);
-    let points = [p_in, p_label, case.stroke].iter().map(|p| select::pick_in(&case.locked, &Space::Model, view, *p, 0.01)).collect::<Vec<_>>();
+    let outside = Vec2::new(1.0, 1.25);
+    let points =
+        [p_in, p_label, case.stroke, outside].iter().map(|p| select::pick_in(&case.locked, &Space::Model, view, *p, 0.01)).collect::<Vec<_>>();
     let hover = [p_in, p_label].iter().map(|p| select::pick_all_in(&case.locked, &Space::Model, view, *p, 0.01)).collect();
     let all = Bounds2::new(Vec2::new(-2.0, -2.0), Vec2::new(9.0, 3.0));
     let inside = Bounds2::new(Vec2::new(103.7, 101.8), Vec2::new(104.3, 102.2));
@@ -557,8 +567,10 @@ fn a_lock_the_view_does_not_paint_changes_no_route_and_never_adds_a_target() {
                 assert!(locked.crossings.iter().zip(&unlocked.crossings).all(|(l, u)| l.iter().all(|h| u.contains(h))), "{state:?}");
                 assert!(locked.fences.iter().zip(&unlocked.fences).all(|(l, u)| l.iter().all(|h| u.contains(h))), "{state:?}");
                 assert!(locked.polygons.iter().zip(&unlocked.polygons).all(|(l, u)| l.iter().all(|h| u.contains(h))), "{state:?}");
-                assert_eq!(unlocked.points[1], None, "the visible label's letter gap is no target");
-                assert_eq!(locked.points[1], None, "the lock adds no target in the visible label");
+                assert_eq!(unlocked.points[1], Some(case.outer), "the gap lies inside the label's text box");
+                assert_eq!(locked.points[1], Some(case.outer), "the lock preserves the label's text box");
+                assert_eq!(unlocked.points[3], None, "empty space outside the label has no target");
+                assert_eq!(locked.points[3], None, "the lock adds no target outside the label");
             } else {
                 assert_eq!(locked, unlocked, "{state:?} (large={large}): a lock the view does not paint changes nothing");
             }

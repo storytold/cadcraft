@@ -2564,7 +2564,9 @@ fn an_inverted_clip_keeps_the_value_only_outside_its_region() {
 #[test]
 fn a_non_rectangular_clip_keeps_only_the_value_inside_it() {
     hooks();
-    let (mut s, ins, b) = value_fixture("AAAA");
+    let (mut s, ins, _) = value_fixture("AAAA");
+    let ink = value_centres(s.doc().unwrap(), ins);
+    let b = cadcraft_geom::Bounds2::from_points(ink.iter().copied());
     let mid = b.center();
     let (w, h) = (b.width() * 0.6, b.height() * 1.4);
     // A triangle around the value's middle: its left half is kept, its right end is not.
@@ -2572,7 +2574,7 @@ fn a_non_rectangular_clip_keeps_only_the_value_inside_it() {
     let inside_at = Vec2::new(mid.x - w * 0.5, mid.y);
     // Strokes of the unclipped value well to the right of the triangle at their own height.
     let right_of = |p: Vec2| !cadcraft_geom::point_in_polygon(&tri, p - Vec2::new(0.1, 0.0)) && p.x > mid.x + w * 0.5;
-    let outside: Vec<Vec2> = value_centres(s.doc().unwrap(), ins).into_iter().filter(|p| right_of(*p)).collect();
+    let outside: Vec<Vec2> = ink.into_iter().filter(|p| right_of(*p)).collect();
     assert!(!outside.is_empty(), "the unclipped value draws strokes outside the triangle");
     for p in &outside {
         assert_eq!(select::pick(s.doc().unwrap(), &Space::Model, *p, 0.01), Some(ins), "unclipped, the stroke at {p:?} is a target");
@@ -4054,8 +4056,10 @@ fn a_layout_orientation_flag_decides_where_the_plain_text_is_a_target() {
         block.entities.push(Entity { handle: Handle(0x701), common, kind: EntityKind::Text(label.text) });
         reference_fixture(block, Insert::default())
     };
-    let p = Vec2::new(0.3, 0.5);
     let (s, h) = build(true);
+    let p = ink_point(s.doc().unwrap(), h, Vec2::new(0.3, 0.5)).expect("the upright label draws ink");
+    assert!(p.x > 0.0 && p.y > 0.0, "the upright label draws inside the locked picture");
+    assert!(s.image_edge_at_with(p, 0.01).is_none(), "the probe is clear of the picture's edge");
     {
         let d = s.doc().unwrap();
         let shown = cadcraft_render::build(d, &Space::Model, &cadcraft_render::Options::default());
@@ -4892,18 +4896,19 @@ fn warm_indexed_table_envelopes_follow_style_only_changes() {
         let x = 1000.0 + f64::from(i);
         d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x, 1.0, 0.0) })).unwrap();
     }
-    let old = Vec2::new(1.4, 2.5);
-    let moved = Vec2::new(21.4, 2.5);
     let d = s.doc().unwrap();
+    let old = ink_point(d, h, Vec2::new(1.4, 2.5)).expect("the original table draws a label");
+    assert!(old.x > 0.0 && old.x < 2.0 && old.y > 0.0 && old.y < 4.0, "the probe is inside the original cell");
+    let expected = Vec2::new(21.4, 2.5);
     let block_before = d.block("SAMPLE_TABLE").unwrap().clone();
     assert_eq!(select::pick(d, &Space::Model, old, 0.001), Some(h));
-    assert_eq!(select::pick(d, &Space::Model, moved, 0.001), None, "warm the original displayed-content cache");
-    assert!(!cadcraft_engine::doc::entity_bounds(d, d.entity(h).unwrap(), 0).contains(moved), "the new point lies beyond the stored grid/image box");
+    assert_eq!(select::pick(d, &Space::Model, expected, 0.001), None, "warm the original displayed-content cache");
     s.doc_mut().unwrap().table_styles.iter_mut().find(|st| st.name == "SAMPLE_CACHE_TABLE").unwrap().cell_styles[0].margin_h = 20.0;
     let d = s.doc().unwrap();
     assert!(Arc::ptr_eq(&block_before, d.block("SAMPLE_TABLE").unwrap()), "only the table style changed, not the block or entities");
-    let shown = cadcraft_render::build(d, &Space::Model, &cadcraft_render::Options::default());
-    assert!(shown.bounds.contains(moved), "the renderer moves the label to the new margin");
+    let moved = ink_point(d, h, expected).expect("the changed table draws a label");
+    assert!(moved.x > 20.0 && moved.y > 0.0 && moved.y < 4.0, "the renderer moves the label to the new margin");
+    assert!(!cadcraft_engine::doc::entity_bounds(d, d.entity(h).unwrap(), 0).contains(moved), "the new point lies beyond the stored grid/image box");
     for _ in 0..2 {
         assert_eq!(select::pick(d, &Space::Model, moved, 0.001), Some(h), "new and warm queries reach the changed displayed envelope");
         assert_eq!(select::pick(d, &Space::Model, old, 0.001), None, "the former point, now empty image interior, is no longer a label target");
@@ -5295,11 +5300,12 @@ fn whole_windows_cannot_omit_an_oblique_drawn_stroke() {
     let (s, parent) = oblique_reference_fixture(true);
     let d = s.doc().unwrap();
     let drawn = cadcraft_render::build(d, &Space::Model, &cadcraft_render::Options::default());
+    let nominal_right = 1.0 + cadcraft_fonts::text_width(&cadcraft_fonts::TextFont::Stroke, "E", 1.0, 1.0);
     assert!(
-        drawn.prims.iter().flat_map(|p| drawn.points(p)).any(|p| p.x > 2.6 && p.y > 1.9),
+        drawn.prims.iter().flat_map(|p| drawn.points(p)).any(|p| p.x > nominal_right && p.y > 1.9),
         "the oblique stroke extends beyond the nominal rectangle"
     );
-    let whole = cadcraft_geom::Bounds2::new(Vec2::new(-0.1, -0.1), Vec2::new(3.0, 2.1));
+    let whole = drawn.bounds.expand(0.1);
     assert_eq!(select::select_window(d, &Space::Model, whole, false), vec![parent], "the complete displayed object has a passing enclosure control");
     assert_eq!(select::select_polygon(d, &Space::Model, &whole.corners(), false), vec![parent]);
     let partial = cadcraft_geom::Bounds2::new(Vec2::new(-0.1, -0.1), Vec2::new(1.7, 2.1));
@@ -5530,11 +5536,9 @@ fn a_visible_text_only_remainder_can_be_wholly_enclosed() {
         );
         let scan = cadcraft_render::drawn_content_boxes_scan(d, e, cadcraft_engine::doc::AnnoView::Drawing, &[]);
         assert!(scan.complete && scan.boxes.len() == 1, "one visible attribute remains after the image is wholly clipped away");
-        assert_eq!(
-            select::pick(d, &Space::Model, Vec2::new(60.3, 51.0), 0.01),
-            Some(parent),
-            "the actual remaining value is a passing point control"
-        );
+        let ink = ink_point(d, parent, Vec2::new(60.3, 51.0)).expect("the remaining value draws ink");
+        assert!(window.contains(ink), "the remaining ink lies inside the clip");
+        assert_eq!(select::pick(d, &Space::Model, ink, 0.01), Some(parent), "the actual remaining value is a passing point control");
         let no_text = cadcraft_render::build_entities_in_viewport(
             d,
             std::iter::once(e.as_ref()),
@@ -5862,7 +5866,7 @@ fn tolerance_ink_participates_in_whole_enclosure() {
         d.text_styles.push(cadcraft_engine::doc::TextStyle {
             name: "SAMPLE_TOLERANCE_TEXT".into(),
             font: String::new(),
-            oblique: std::f64::consts::FRAC_PI_4,
+            oblique: std::f64::consts::FRAC_PI_3,
             ..Default::default()
         });
         d.dim_styles.push(cadcraft_engine::doc::DimStyle {
@@ -5892,7 +5896,7 @@ fn tolerance_ink_participates_in_whole_enclosure() {
         let ink = actual.prims.iter().flat_map(|p| actual.points(p)).copied().max_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
         let frame = cadcraft_render::tolerance_in(d, &tolerance);
         assert!(partial.contains_box(&frame.bounds), "the partial window contains the whole tolerance frame");
-        assert!(ink.x > 2.3 && !partial.contains(ink), "the renderer draws real oblique ink beyond that frame");
+        assert!(ink.x > partial.max.x, "the renderer draws real oblique ink beyond that frame");
         assert!(cadcraft_engine::image_lock::bounds_blocked(d, e, &partial, &[]), "the locked image withdraws the parent box");
         let full = actual.bounds.expand(0.1);
         assert_eq!(select::select_window(d, &Space::Model, full, false), vec![parent], "complete enclosure remains available");
