@@ -1583,3 +1583,13 @@
   SUCCESS). #3937 `MERGEABLE` на `7c9deed6`, #4091 `MERGEABLE` на `c1c9fe72`.
 - Полный гейт не запускался: менялись только docs/AGENTS.md; пин `83724dbd`,
   `Cargo.lock` и `.github` не тронуты.
+
+## 5.59 — 2026-12-18 — дрейф `main` `e2c4dea4` сведён в #3937 и #4091
+
+- `origin/main` `e2c4dea4` (+22 к merge-base `4a6cf5f5`: ZOOMWHEEL, DIMALTTZ/DIMUPT, spline span weights, FreeBSD runtime-deps, README Homebrew, lookup/read-file perf) — 15 файлов +111/−17; `.github`, `Cargo.lock` и `Cargo.toml` в входящих не меняются.
+- До merge `git merge-tree --write-tree`: feat `18a7750b` → rc=0 (`7b90fafb`), fix `c1c9fe72` → rc=0 (`c6d542a6`).
+- `feat/collab-adapter-cadcraft`: merge-коммит `8a03103b` (`--no-ff`, родители `18a7750b`, `e2c4dea4`), 15 файлов; truth `collab/integration` ff на `8a03103b`; пин `83724dbd`, `Cargo.lock`-пин не тронуты, `.github` — 0 файлов.
+- `fix/rename-cascade`: merge-коммит `3be6ba7b` (`--no-ff`, родители `c1c9fe72`, `e2c4dea4`), 15 файлов; `.github` оставлен в состоянии ветки (без `workflow` scope новые workflow-файлы не пушатся; пункт `fork-workflow-scope-cadcraft`).
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR`, `CRAFT_I18N_DIR`): `cargo xtask ci` на `8a03103b` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm); на `3be6ba7b` — 7/7 (fmt, clippy, test, i18n, assets, layers, wasm; collab-шага у ветки нет).
+- Пуш в форк `copoka/cadcraft`: `feat/collab-adapter-cadcraft` и `collab/integration` → `8a03103b`, `fix/rename-cascade` → `3be6ba7b`; #3937/#4091 `MERGEABLE`, behind `origin/main` — 0.
+- #3935: новый тред CodeRabbit 2026-12-18T03:45Z на `AGENTS.md` (требовал вернуть `4c019fab`) закрыт фактами: канон `storytold/craft-contrib` main `beb89ae`, `standards/app-agents.md` последний раз менялся в `d3336b6` (sha256 `4ba08a7c…`), блок ветки `be81e900` совпадает байт-в-байт; `4c019fab` — откаченный RFC-0105; ответ 4972907343, тред `resolve`, нерезолвнутых на #3935 — 0.
