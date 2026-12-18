@@ -318,9 +318,13 @@ pub fn autoconstrain(d: &mut Drawing, handles: &[Handle], o: &InferOptions) -> V
 /// [`autoconstrain`], and whether it stopped early because the solver-work allowance of the command
 /// was spent (the remaining candidates were not tried).
 pub fn autoconstrain_report(d: &mut Drawing, handles: &[Handle], o: &InferOptions) -> (Vec<u32>, bool) {
-    let mut added = Vec::new();
     // One allowance of solver work for all the candidates: each is a full solve of its component.
-    let mut work = MAX_AUTO_WORK;
+    autoconstrain_within(d, handles, o, MAX_AUTO_WORK)
+}
+
+/// [`autoconstrain_report`] with the allowance given.
+pub(crate) fn autoconstrain_within(d: &mut Drawing, handles: &[Handle], o: &InferOptions, mut work: f64) -> (Vec<u32>, bool) {
+    let mut added = Vec::new();
     for c in infer(d, handles, o) {
         match crate::add_within(d, c, &crate::SolveOptions::default(), &mut work) {
             Ok(id) => added.push(id),
