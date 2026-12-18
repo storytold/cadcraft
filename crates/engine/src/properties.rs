@@ -317,7 +317,12 @@ fn options(list: &[(&str, &str)]) -> Vec<Choice> {
 
 /// The justification code of a TEXT (one of [`TEXT_JUSTIFY`]).
 pub fn text_justify(t: &Text) -> &'static str {
-    match (t.halign, t.valign) {
+    justify_code(t.halign, t.valign)
+}
+
+/// The justification code of a horizontal and vertical alignment (one of [`TEXT_JUSTIFY`]).
+pub(crate) fn justify_code(halign: HAlign, valign: VAlign) -> &'static str {
+    match (halign, valign) {
         (HAlign::Aligned, _) => "Align",
         (HAlign::Fit, _) => "Fit",
         (HAlign::Middle, _) => "Middle",
@@ -673,14 +678,15 @@ pub fn join_post(prefix: &str, suffix: &str) -> String {
     if prefix.is_empty() { suffix.to_string() } else { format!("{prefix}<>{suffix}") }
 }
 
-/// The measurement as the dimension writes it (its own units and precision).
-fn measurement_text(dm: &Dimension, st: &DimStyle, meas: f64) -> String {
+/// The measurement as the dimension writes it (its own units and precision), in paper space
+/// (`paper`) or model space.
+fn measurement_text(dm: &Dimension, st: &DimStyle, meas: f64, paper: bool) -> String {
     match dm.kind {
         // As the renderer writes angles: DIMAUNIT, DIMADEC, and DIMAZIN's leading and trailing zeros.
         DimKind::Angular | DimKind::Angular3P => {
             cadcraft_render::units::format_angle(meas, st.angular_unit, st.angular_decimals, (st.angular_zero_suppression & 3) * 4)
         }
-        _ => cadcraft_render::format_linear_value(meas, st),
+        _ => cadcraft_render::format_linear_value(meas, &DimStyle { linear_factor: st.linear_factor_in(paper), ..st.clone() }),
     }
 }
 
@@ -688,8 +694,9 @@ fn dimension_groups(c: &Ctx, ents: &[&Entity], dims: &[&Dimension]) -> Vec<Group
     let styles: Vec<DimStyle> = dims.iter().map(|dm| c.d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides)).collect();
     let values: Vec<Value> = styles.iter().map(|st| serde_json::to_value(st).unwrap_or(Value::Null)).collect();
     // Measurement and text position need each dimension's geometry.
+    let paper: Vec<bool> = ents.iter().map(|e| c.d.space_of(e.handle).is_some_and(|s| s.is_paper())).collect();
     let geometry: Option<Vec<cadcraft_render::DimGeometry>> =
-        (dims.len() <= GEOMETRY_CAP).then(|| dims.iter().map(|dm| cadcraft_render::dimension_in(c.d, dm)).collect());
+        (dims.len() <= GEOMETRY_CAP).then(|| dims.iter().zip(&paper).map(|(dm, p)| cadcraft_render::dimension_in_space(c.d, dm, *p)).collect());
     let mut groups = vec![Group {
         name: "Misc",
         rows: vec![
@@ -722,9 +729,10 @@ fn dimension_groups(c: &Ctx, ents: &[&Entity], dims: &[&Dimension]) -> Vec<Group
                         .iter()
                         .zip(dims)
                         .zip(&styles)
-                        .map(|((g, dm), st)| {
+                        .zip(&paper)
+                        .map(|(((g, dm), st), p)| {
                             let angular = matches!(dm.kind, DimKind::Angular | DimKind::Angular3P);
-                            (json!(if angular { g.measurement.to_degrees() } else { g.measurement }), measurement_text(dm, st, g.measurement))
+                            (json!(if angular { g.measurement.to_degrees() } else { g.measurement }), measurement_text(dm, st, g.measurement, *p))
                         })
                         .collect(),
                     None => vec![(Value::Null, String::new()), (json!(VARIES), String::new())],

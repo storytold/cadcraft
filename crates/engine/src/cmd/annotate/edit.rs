@@ -1,7 +1,7 @@
 use super::common::{hex_param, style};
 use super::{
-    Accept, DimKind, Dimension, EntityKind, Handle, Input, Interactive, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Value, Vec2, bad,
-    json, point_param, str_param, targets, v3,
+    Accept, DimKind, Dimension, EntityKind, Handle, Input, Interactive, Prompt, Result, SelOutcome, SelectPhase, Session, Step, Value, Vec2, Vec3,
+    bad, json, point_param, str_param, targets, v3,
 };
 
 pub(super) fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
@@ -170,7 +170,80 @@ fn dimension_line_direction(dimension: &Dimension) -> Option<Vec2> {
     .filter(|dir| *dir != Vec2::ZERO && dir.is_finite())
 }
 
-/// DIMSPACE: equal spacing of parallel linear dimensions from a base dimension.
+struct AngularArc {
+    vertex: Vec3,
+    point: Vec3,
+    radius: f64,
+}
+
+/// Read the vertex and the movable arc point without changing the angular dimension's legs.
+fn angular_arc(dimension: &Dimension) -> Option<AngularArc> {
+    let (vertex, point) = match dimension.kind {
+        DimKind::Angular3P => (dimension.p15, dimension.defpt),
+        DimKind::Angular => {
+            // For a two-line dimension, defpt belongs to the second line and p16 places the arc.
+            let (vertex, first, second) =
+                cadcraft_geom::line_line_infinite(dimension.p13.xy(), dimension.p14.xy(), dimension.defpt.xy(), dimension.p15.xy())?;
+            let first_z = dimension.p13.z + first * (dimension.p14.z - dimension.p13.z);
+            let second_z = dimension.defpt.z + second * (dimension.p15.z - dimension.defpt.z);
+            if !first_z.is_finite() || !second_z.is_finite() || (first_z - second_z).abs() > cadcraft_geom::EPS {
+                return None;
+            }
+            (vertex.to3(first_z), dimension.p16)
+        }
+        _ => return None,
+    };
+    let radius = vertex.xy().dist(point.xy());
+    (vertex.is_finite() && point.is_finite() && radius.is_finite() && radius > cadcraft_geom::EPS).then_some(AngularArc { vertex, point, radius })
+}
+
+fn space_angular_dimensions(s: &mut Session, base: Handle, dimension: &Dimension, handles: &[Handle], spacing: f64) -> Result<Value> {
+    let base_arc = angular_arc(dimension).ok_or_else(|| bad("dimspace", "base dimension has no valid angular arc"))?;
+    let drawing = s.doc()?;
+    let space =
+        drawing.space_of(base).and_then(|owner| drawing.space(&owner)).ok_or_else(|| bad("dimspace", "base dimension has no drawing space"))?;
+    let mut arcs: Vec<_> = handles
+        .iter()
+        .filter_map(|&handle| {
+            let EntityKind::Dimension(target) = &space.get(handle)?.kind else { return None };
+            let arc = angular_arc(target)?;
+            ((arc.vertex - base_arc.vertex).len() <= cadcraft_geom::EPS).then_some((handle, arc))
+        })
+        .collect();
+    if arcs.is_empty() {
+        return Ok(json!({ "spaced": 0 }));
+    }
+    arcs.sort_by(|(_, a), (_, b)| a.radius.total_cmp(&b.radius));
+
+    // Keep each arc in its original quadrant and validate the whole edit before touching the drawing.
+    let placements = arcs
+        .into_iter()
+        .enumerate()
+        .map(|(index, (handle, arc))| {
+            let radius = base_arc.radius + spacing * (index as f64 + 1.0);
+            let direction = (arc.point.xy() - arc.vertex.xy()) / arc.radius;
+            let point = (arc.vertex.xy() + direction * radius).to3(arc.point.z);
+            point.is_finite().then_some((handle, point)).ok_or_else(|| bad("dimspace", "spacing places a dimension outside the drawing range"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let drawing = s.doc_mut()?;
+    for &(handle, point) in &placements {
+        drawing.modify_entity(handle, |entity| {
+            if let EntityKind::Dimension(target) = &mut entity.kind {
+                if matches!(target.kind, DimKind::Angular) {
+                    target.p16 = point;
+                } else {
+                    target.defpt = point;
+                }
+                target.user_text_pos = false;
+                target.block = None;
+            }
+        })?;
+    }
+    Ok(json!({ "spaced": placements.len() }))
+}
+
+/// DIMSPACE: equal spacing of parallel linear dimensions or angular dimensions with a common vertex.
 /// [Auto spacing](https://help.autodesk.com/cloudhelp/2023/ENU/AutoCAD-LT-MAC/files/GUID-18DF8B02-3E43-4531-ACE0-75FA7161F209.htm)
 /// uses twice the base dimension's text height.
 pub(super) fn run_dimspace(s: &mut Session, p: &Value) -> Result<Value> {
@@ -187,7 +260,10 @@ pub(super) fn run_dimspace(s: &mut Session, p: &Value) -> Result<Value> {
             .unwrap_or_else(|| st.text_height * st.effective_scale(d.header.f64("DIMSCALE", 1.0)));
         2.0 * text_height
     });
-    let dir = dimension_line_direction(&b).ok_or_else(|| bad("dimspace", "base must be a linear or aligned dimension"))?;
+    if matches!(b.kind, DimKind::Angular | DimKind::Angular3P) {
+        return space_angular_dimensions(s, base, &b, &hs, spacing);
+    }
+    let dir = dimension_line_direction(&b).ok_or_else(|| bad("dimspace", "base must be a linear, aligned, or angular dimension"))?;
     let n = dir.perp();
     let base_off = (b.defpt.xy() - b.p13.xy()).dot(n);
     let side = if base_off >= 0.0 { 1.0 } else { -1.0 };
