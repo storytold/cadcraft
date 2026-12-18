@@ -44,7 +44,7 @@ pub(crate) use transform::{
 };
 use transform::{mirror_entities, mirror_kind, run_copy, run_erase, run_mirror, run_move, run_rotate, run_scale};
 pub(crate) use trim::{
-    CUT_ONCE, Edges, Overlay, edge_segments, edge_segments_over, extend, extend_kind, extended, json_pick_error, trim, trim_kind, trimmed,
+    CUT_ONCE, Edges, Overlay, edge_segments, edge_segments_over, extend, extend_kind, extended, inherit, json_pick_error, trim, trim_kind, trimmed,
 };
 
 pub fn specs() -> Vec<CommandSpec> {
