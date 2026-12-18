@@ -13,7 +13,7 @@ use super::super::{bad, find_command, str_param};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Layers whose names carry `|` belong to an attached xref and are managed by it.
-pub(super) fn xref_layer(name: &str) -> bool {
+pub(in crate::cmd) fn xref_layer(name: &str) -> bool {
     name.contains('|')
 }
 

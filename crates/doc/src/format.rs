@@ -7,6 +7,8 @@ pub enum Format {
     Dwg,
     /// A drawing template: DWG content.
     Dwt,
+    /// A CAD standards drawing: DWG content.
+    Dws,
     Svg,
     /// Gzip-compressed SVG.
     Svgz,
@@ -18,7 +20,7 @@ impl Format {
     /// The formats a drawing can be read from by name. DXF and DWG are also recognised by content.
     pub const READ: &'static [Format] = &[Format::Dxf, Format::Dwg, Format::Svg, Format::Svgz];
     /// The formats a drawing can be written to.
-    pub const WRITE: &'static [Format] = &[Format::Dxf, Format::Dwg, Format::Dwt, Format::Svg, Format::Png, Format::Pdf];
+    pub const WRITE: &'static [Format] = &[Format::Dxf, Format::Dwg, Format::Dwt, Format::Dws, Format::Svg, Format::Png, Format::Pdf];
 
     /// The format `path`'s extension names. A name without an extension is DXF; an unknown
     /// extension is `None`.
@@ -28,6 +30,7 @@ impl Format {
             "dxf" | "" => Format::Dxf,
             "dwg" => Format::Dwg,
             "dwt" => Format::Dwt,
+            "dws" => Format::Dws,
             "svg" => Format::Svg,
             "svgz" => Format::Svgz,
             "png" => Format::Png,
@@ -42,6 +45,7 @@ impl Format {
             Format::Dxf => "dxf",
             Format::Dwg => "dwg",
             Format::Dwt => "dwt",
+            Format::Dws => "dws",
             Format::Svg => "svg",
             Format::Svgz => "svgz",
             Format::Png => "png",
@@ -54,14 +58,14 @@ impl Format {
         matches!(self, Format::Svg | Format::Png | Format::Pdf)
     }
 
-    /// A drawing file (DXF, DWG, template) rather than an image.
+    /// A drawing file (DXF, DWG, template, standards) rather than an image.
     pub fn is_drawing(self) -> bool {
-        matches!(self, Format::Dxf | Format::Dwg | Format::Dwt)
+        matches!(self, Format::Dxf | Format::Dwg | Format::Dwt | Format::Dws)
     }
 
     /// Written as DWG, which drops the object types the DWG writer doesn't know.
     pub fn drops_unknown(self) -> bool {
-        matches!(self, Format::Dwg | Format::Dwt)
+        matches!(self, Format::Dwg | Format::Dwt | Format::Dws)
     }
 
     /// `formats` as "dxf, dwg, svg": the list help text shows.
@@ -76,7 +80,7 @@ mod tests {
 
     #[test]
     fn from_path_by_extension() {
-        for f in [Format::Dxf, Format::Dwg, Format::Dwt, Format::Svg, Format::Svgz, Format::Png, Format::Pdf] {
+        for f in [Format::Dxf, Format::Dwg, Format::Dwt, Format::Dws, Format::Svg, Format::Svgz, Format::Png, Format::Pdf] {
             assert_eq!(Format::from_path(format!("a/b.{}", f.extension())), Some(f));
             assert_eq!(Format::from_path(format!("B.{}", f.extension().to_ascii_uppercase())), Some(f));
         }
@@ -91,10 +95,10 @@ mod tests {
     #[test]
     fn classes() {
         assert!(Format::READ.contains(&Format::Svgz) && !Format::WRITE.contains(&Format::Svgz));
-        assert!(Format::WRITE.contains(&Format::Dwt) && !Format::READ.contains(&Format::Dwt));
+        assert!(Format::WRITE.contains(&Format::Dwt) && Format::WRITE.contains(&Format::Dws) && !Format::READ.contains(&Format::Dwt));
         assert!(Format::WRITE.iter().filter(|f| f.is_image()).count() == 3 && !Format::Svgz.is_image());
-        assert!(Format::Dwt.drops_unknown() && Format::Dwg.drops_unknown() && !Format::Dxf.drops_unknown());
-        assert!(Format::Dwt.is_drawing() && !Format::Pdf.is_drawing());
+        assert!(Format::Dwt.drops_unknown() && Format::Dws.drops_unknown() && Format::Dwg.drops_unknown() && !Format::Dxf.drops_unknown());
+        assert!(Format::Dwt.is_drawing() && Format::Dws.is_drawing() && !Format::Pdf.is_drawing());
         assert_eq!(Format::list(Format::READ), "dxf, dwg, svg, svgz");
     }
 }

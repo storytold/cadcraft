@@ -49,6 +49,7 @@ mod qselect;
 mod selecttools;
 mod settings;
 mod spline_opts;
+mod standards;
 pub mod table;
 mod text_justify;
 mod textstyle_cli;
@@ -222,6 +223,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(settings::specs());
         v.extend(options::specs());
         v.extend(interface::specs());
+        v.extend(standards::specs());
         v.extend(utility::specs());
         v.extend(table::specs());
         v.extend(tolerance::specs());
