@@ -8,7 +8,7 @@ EXPORTPDF and anything that plots through them). It also applies it to a layout 
 
 | Kind | Picks the style by | Styles |
 |---|---|---|
-| Colour-dependent (`.ctb`) | the object's index colour (a true colour uses its nearest index colour, but the style's `color` does not replace it) | exactly 255, `Color_1` … `Color_255` |
+| Colour-dependent (`.ctb`) | index colour or exact RGB, falling back to the nearest index for other pen settings | `Color_1` … `Color_255` plus optional `#RRGGBB` entries |
 | Named (`.stb`) | the object's **PlotStyle** property | `Normal` first, then any names |
 
 A style can set these:
@@ -24,11 +24,22 @@ A style can set these:
 
 Colour 7 prints black.
 
-An object with a true colour, its own or its layer's, is not given the `color` of a
-colour-dependent table's style: that colour is for index colours. So through a table that
-prints every colour black a true colour still prints in its own colour, and true white stays
-white and still hides what is under it. The other fields of the nearest index colour's style
-(`grayscale`, `screening`, linetype, lineweight, end, join, fill) apply to it.
+Open the Plot Style Manager with `STYLESMANAGER`. Use **New...** to create a colour-dependent
+table or a named table. Click a column heading to sort, drag a divider to
+resize a column or use **Fit columns** to restore automatic widths.
+
+For a colour-dependent table, the drawing's true colours appear automatically above the
+indexed colours. **Show only used colors** filters the rows.
+Click a swatch in the **Color** column and choose **Index Color** or **True Color**.
+For example, setting `#3478B6` to print as `#BF1460` in PDF and SVG leaves `#3478B7`
+and indexed objects unchanged. The source can come from a layer or a block.
+Editing a selected row applies the change to the selected styles.
+
+**Remove** restores the default behaviour. Without an exact entry, a true colour keeps
+its own colour and uses the nearest index style's grayscale, screening, linetype,
+lineweight, end, join and fill settings. Adding an entry copies those settings once.
+The command equivalent is `style: {"name":"#3478B6","color":"#BF1460"}` with action
+`set`. Use `removeStyle: "#3478B6"` to remove the entry.
 
 ### Line ends, joins and fill patterns
 
@@ -125,7 +136,7 @@ prints as `Normal`. A colour-dependent table ignores the property.
   again). `where` is `folder` or `drawing`: `new` and `load` default to the drawing; `get`, `set`,
   `rename` and `delete` to the drawing's table, else the folder's file. Renaming the file leaves
   the drawings' copies and layouts as they are; renaming the drawing's table moves its layouts. Typed or chosen from **File ▸ Plot Styles...**,
-  it opens the Plot Style Manager dialog. Its **New...** window asks the name, the kind, the
+  it opens the dockable Plot Style Manager palette. Its **New...** window asks the name, the kind, the
   table to start from, a description and where to save it; **Rename...** and **Delete...** work
   on the folder's file or the drawing's table, and the folder's place is shown at the bottom, with **Open folder** to show it in the
   system's file manager.
@@ -163,7 +174,7 @@ object's" are omitted.
 Reading fixes hostile values:
 
 - Screening is capped at 100 and lineweights at 211.
-- A colour-dependent table always gets 255 styles named `Color_n`.
+- A colour-dependent table always gets 255 styles named `Color_n`, followed by up to 1024 unique RGB entries.
 - A named table gets unique style names (at most 1024), with `Normal` first.
 - Files over 4 MB are refused.
 

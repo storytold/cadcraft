@@ -43,7 +43,7 @@ fn text_width(ui: &egui::Ui, text: &str) -> f32 {
 
 // An ACI index is used only when an actual entity resolves to that exact index.
 // RGB colours remain RGB: no nearest-index approximation.
-fn used_aci_colors(d: &Drawing) -> BTreeSet<u8> {
+pub(super) fn drawing_colors(d: &Drawing) -> (BTreeSet<u8>, BTreeSet<String>) {
     fn resolved(d: &Drawing, e: &Entity, inherited_layer: Option<&str>, inherited_block: Color) -> Color {
         let layer_name = if e.common.layer == "0" { inherited_layer.unwrap_or(&e.common.layer) } else { &e.common.layer };
         let layer_color = d.layer(layer_name).map(|l| l.color).unwrap_or(Color::Index(7));
@@ -55,8 +55,22 @@ fn used_aci_colors(d: &Drawing) -> BTreeSet<u8> {
     }
     struct VisitState {
         used: BTreeSet<u8>,
+        rgb: BTreeSet<String>,
         stack: Vec<String>,
         visited: HashMap<(String, String, String), usize>,
+    }
+    impl VisitState {
+        fn record(&mut self, color: Color) {
+            match color {
+                Color::Index(i) if i > 0 => {
+                    self.used.insert(i);
+                }
+                Color::True(rgb) => {
+                    self.rgb.insert(rgb.hex().to_ascii_uppercase());
+                }
+                _ => {}
+            }
+        }
     }
     fn visit(d: &Drawing, e: &Entity, inherited_layer: Option<&str>, inherited_block: Color, state: &mut VisitState, depth: usize) {
         if depth > 64 {
@@ -87,10 +101,8 @@ fn used_aci_colors(d: &Drawing) -> BTreeSet<u8> {
                             if def.constant
                                 && visible(def.invisible)
                                 && !carried.get_or_insert_with(|| insert.attribs_by_tag()).contains_key(&cadcraft_doc::TagKey(&def.tag))
-                                && let Color::Index(index) = resolved(d, child, Some(layer_name), color)
-                                && index > 0
                             {
-                                state.used.insert(index);
+                                state.record(resolved(d, child, Some(layer_name), color));
                             }
                         } else if descend {
                             visit(d, child, Some(layer_name), color, state, depth + 1);
@@ -116,24 +128,16 @@ fn used_aci_colors(d: &Drawing) -> BTreeSet<u8> {
                         Color::ByBlock => color,
                         c => c,
                     };
-                    if let Color::Index(i) = effective
-                        && i > 0
-                    {
-                        state.used.insert(i);
-                    }
+                    state.record(effective);
                 }
             }
             EntityKind::AttDef(_) => {} // Definitions do not draw as independent objects.
             _ => {
-                if let Color::Index(i) = color
-                    && i > 0
-                {
-                    state.used.insert(i);
-                }
+                state.record(color);
             }
         }
     }
-    let mut state = VisitState { used: BTreeSet::new(), stack: Vec::new(), visited: HashMap::new() };
+    let mut state = VisitState { rgb: BTreeSet::new(), used: BTreeSet::new(), stack: Vec::new(), visited: HashMap::new() };
     for e in d.model.iter() {
         visit(d, e, None, Color::Index(7), &mut state, 0);
     }
@@ -142,7 +146,7 @@ fn used_aci_colors(d: &Drawing) -> BTreeSet<u8> {
             visit(d, e, None, Color::Index(7), &mut state, 0);
         }
     }
-    state.used
+    (state.used, state.rgb)
 }
 
 fn style_aci(name: &str) -> Option<u8> {
@@ -186,6 +190,7 @@ struct TableUiState {
     table: String,
     used_key: Option<(u64, u64)>,
     used: BTreeSet<u8>,
+    rgb: BTreeSet<String>,
     used_only: bool,
     fit: Option<std::sync::Arc<Fitted>>,
 
@@ -231,15 +236,25 @@ pub(super) fn show(
         temp::<TableUiState>(&ctx, "pstyle_ui_state").filter(|s| s.table == sel).unwrap_or_else(|| TableUiState { table: sel, ..Default::default() });
     let mut action = Vec::new();
     if !named && state.used_key != Some(key) {
-        state.used = used_aci_colors(d);
+        (state.used, state.rgb) = drawing_colors(d);
         state.used_key = Some(key);
     }
     if !named {
         ui.checkbox(&mut state.used_only, crate::tl!("Show only used colors"));
     }
-    let used_colors = &state.used;
+    let is_used = |name: &str| style_aci(name).is_some_and(|i| state.used.contains(&i)) || state.rgb.contains(name);
     // Selection is keyed by style name, never by its displayed row position.
-    let mut rows: Vec<_> = table.styles.iter().collect();
+    let split = if named { table.styles.len() } else { cadcraft_doc::CTB_STYLES.min(table.styles.len()) };
+    let (standard, overrides) = table.styles.split_at(split);
+    let saved: BTreeSet<_> = overrides.iter().map(|s| s.name.as_str()).collect();
+    let additional: Vec<_> = state
+        .rgb
+        .iter()
+        .filter(|n| !saved.contains(n.as_str()))
+        .filter_map(|n| cadcraft_color::Rgb::parse_hex(n))
+        .map(|c| table.new_rgb_style(c))
+        .collect();
+    let mut rows: Vec<_> = overrides.iter().chain(&additional).chain(standard).collect();
     macro_rules! sort_key {
         ($style:expr, $col:expr) => {
             match $col {
@@ -249,7 +264,7 @@ pub(super) fn show(
                 3 => format!("{:03}", $style.screening),
                 4 => $style.linetype.clone().unwrap_or_default().to_lowercase(),
                 5 => format!("{:05}", $style.lineweight.unwrap_or(0)),
-                6 => format!("{}", u8::from(style_aci(&$style.name).is_some_and(|i| used_colors.contains(&i)))),
+                6 => format!("{}", u8::from(is_used(&$style.name))),
                 _ => $style.name.to_lowercase(),
             }
         };
@@ -289,11 +304,11 @@ pub(super) fn show(
         rows.sort_by_key(|st| positions.get(st.name.as_str()).copied().unwrap_or(usize::MAX));
     }
     // Remove names deleted from the table so a later batch edit cannot recreate them.
-    let current_names: BTreeSet<String> = table.styles.iter().map(|st| st.name.clone()).collect();
+    let current_names: BTreeSet<String> = rows.iter().map(|st| st.name.clone()).collect();
     state.selected.retain(|name| current_names.contains(name));
     if state.used_only && !named {
-        rows.retain(|st| style_aci(&st.name).is_some_and(|i| used_colors.contains(&i)));
-        state.selected.retain(|name| style_aci(name).is_some_and(|i| used_colors.contains(&i)));
+        rows.retain(|st| is_used(&st.name));
+        state.selected.retain(|name| is_used(name));
     }
     let count = 7;
     let (state_id, mut columns) = column_state(&ctx, named);
@@ -318,7 +333,7 @@ pub(super) fn show(
         for i in 0..count {
             fitted[i] = text_width(ui, headings[i]) + 26.0;
         }
-        for st in &table.styles {
+        for st in &rows {
             fitted[0] = fitted[0].max(text_width(ui, &st.name) + 40.0);
             fitted[1] = fitted[1].max(text_width(ui, &st.color.map(|c| c.hex()).unwrap_or_else(|| crate::tl!("Object").to_owned())) + 42.0);
             fitted[3] = fitted[3].max(text_width(ui, &format!("{} %", st.screening)) + 28.0);
@@ -426,7 +441,9 @@ pub(super) fn show(
                         cell(ui, widths[0], |ui| {
                             let index = style_aci(&st.name).map(usize::from).unwrap_or(7);
                             if !named {
-                                swatch(ui, aci_swatch(index));
+                                let color = cadcraft_doc::PlotStyleTable::rgb_key(&st.name)
+                                    .map_or_else(|| aci_swatch(index), |c| egui::Color32::from_rgb(c.0, c.1, c.2));
+                                swatch(ui, color);
                             } else if let Some(c) = st.color {
                                 swatch(ui, egui::Color32::from_rgb(c.0, c.1, c.2));
                             }
@@ -512,14 +529,14 @@ pub(super) fn show(
                                 .accessible_name(label(5));
                         });
 
-                        if !named {
+                        if !named && !saved.contains(st.name.as_str()) {
                             cell(ui, widths[6], |ui| {
-                                if style_aci(&st.name).is_some_and(|i| used_colors.contains(&i)) {
-                                    ui.label("✓").on_hover_text(crate::tl!("Color used by at least one object"));
+                                if is_used(&st.name) {
+                                    ui.label(crate::tl!("Yes")).on_hover_text(crate::tl!("Color used by at least one object"));
                                 }
                             });
                         }
-                        if named {
+                        if named || saved.contains(st.name.as_str()) {
                             cell(ui, widths[6], |ui| {
                                 let normal = st.name.eq_ignore_ascii_case(cadcraft_doc::NORMAL_STYLE);
                                 if ui.add_enabled(!normal, egui::Button::new(crate::tl!("Remove"))).clicked() {
@@ -551,5 +568,5 @@ fn bylayer_attribute_explicitly_on_layer_zero_uses_that_layer() {
     attr.props.color = Some(Color::ByLayer);
     let insert = Insert { block: "Frame".into(), attribs: vec![attr], ..Default::default() };
     drawing.add(&Space::Model, Common { layer: "Frame".into(), ..Default::default() }, EntityKind::Insert(insert)).unwrap();
-    assert_eq!(used_aci_colors(&drawing), BTreeSet::from([3]));
+    assert_eq!(drawing_colors(&drawing).0, BTreeSet::from([3]));
 }

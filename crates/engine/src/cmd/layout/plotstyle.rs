@@ -431,8 +431,8 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
                 t.description = desc.chars().take(255).collect();
             }
             if let Some(rm) = str_param(p, "removeStyle") {
-                if t.is_color_dependent() {
-                    return Err(bad(cmd, "a colour-dependent table always has 255 styles"));
+                if t.is_color_dependent() && PlotStyleTable::rgb_key(rm.trim()).is_none() {
+                    return Err(bad(cmd, "indexed styles cannot be removed"));
                 }
                 if rm.trim().eq_ignore_ascii_case(cadcraft_doc::NORMAL_STYLE) {
                     return Err(bad(cmd, "the Normal style can't be removed"));
@@ -467,7 +467,14 @@ fn run_stylesmanager(s: &mut Session, p: &Value) -> Result<Value> {
                         t.styles.push(PlotStyle::object(sname));
                         t.styles.len() - 1
                     }
-                    None => return Err(bad(cmd, format!("`{name}` has no style `{sname}` (colour-dependent styles are Color_1 to Color_255)"))),
+                    None => {
+                        let rgb = PlotStyleTable::rgb_key(sname).ok_or_else(|| bad(cmd, format!("`{name}` has no style `{sname}`")))?;
+                        if t.styles.len() >= cadcraft_doc::CTB_STYLES + cadcraft_doc::MAX_NAMED_STYLES {
+                            return Err(bad(cmd, "the table has too many true colours"));
+                        }
+                        t.styles.push(t.new_rgb_style(rgb));
+                        t.styles.len() - 1
+                    }
                 };
                 if let Some(st) = t.styles.get_mut(idx) {
                     edit_style(cmd, st, v)?;
