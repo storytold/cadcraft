@@ -311,3 +311,37 @@ fn one_spline_on_a_locked_layer_is_not_converted() {
     assert!(matches!(s.doc().unwrap().entity(h).unwrap().kind, EntityKind::Spline(_)), "the spline stays");
     assert!(s.prompt_text().contains("precision"), "still asking, not the polyline menu: {}", s.prompt_text());
 }
+
+#[test]
+fn undo_after_converting_one_spline_restores_it() {
+    let mut s = Session::new();
+    s.execute("spline", &spline_pts(&[[0.0, 0.0], [2.0, 3.0], [4.0, 0.0], [6.0, 3.0], [8.0, 0.0]])).unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle;
+    s.set_selection(vec![h]);
+    s.cmdline("PEDIT").unwrap();
+    s.cmdline("Y").unwrap();
+    s.cmdline("").unwrap();
+    assert!(matches!(s.doc().unwrap().entity(h).unwrap().kind, EntityKind::LwPolyline(_)));
+    s.cmdline("U").unwrap();
+    assert!(matches!(s.doc().unwrap().entity(h).unwrap().kind, EntityKind::Spline(_)), "undo puts the spline back");
+}
+
+#[test]
+fn a_spline_removed_while_waiting_does_not_drop_the_rest() {
+    let mut s = Session::new();
+    let first = s.execute("spline", &spline_pts(&[[0.0, 0.0], [2.0, 3.0], [4.0, 0.0]])).unwrap();
+    s.execute("spline", &spline_pts(&[[0.0, 10.0], [4.0, 14.0], [8.0, 10.0]])).unwrap();
+    let gone = first["handle"].as_str().unwrap();
+    for t in ["PEDIT", "M", "ALL", "", "Y"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.prompt_text().contains("precision"), "{}", s.prompt_text());
+    s.execute("erase", &json!({ "handles": [gone] })).unwrap();
+    s.cmdline("4").unwrap();
+    assert!(s.doc().unwrap().entity(cadcraft_engine::doc::Handle::parse_hex(gone).unwrap()).is_none());
+    let got = polys(&s);
+    assert_eq!(got.len(), 1, "the spline still queued is converted");
+    assert!(got[0].vertices.iter().all(|v| v.bulge == 0.0));
+    assert!(s.prompt_text().contains("Enter an option"), "{}", s.prompt_text());
+    assert!(!s.log.iter().any(|l| l.contains("no such object")), "{:?}", s.log);
+}

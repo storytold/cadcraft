@@ -118,11 +118,19 @@ impl PeditM {
             }
             PPhase::MPrecision => {
                 let precision = spline_precision(&i)?;
-                for h in std::mem::take(&mut self.msplines) {
-                    let e = curves::entity(s, h)?;
+                let pending = std::mem::take(&mut self.msplines);
+                let mut rest = pending.into_iter();
+                while let Some(h) = rest.next() {
+                    // Gone while the prompt was up: skip it. Failing here would drop the handles
+                    // not yet visited, and the next answer would see an empty queue.
+                    let Ok(e) = curves::entity(s, h) else { continue };
                     let EntityKind::Spline(sp) = &e.kind else { continue };
                     let pl = super::splinedit::spline_to_poly(sp, precision);
-                    set_polyline(s, h, pl, e.common.extrusion)?;
+                    if let Err(err) = set_polyline(s, h, pl, e.common.extrusion) {
+                        self.msplines.push(h);
+                        self.msplines.extend(rest);
+                        return Err(err);
+                    }
                     self.multi.push(h);
                 }
                 self.finish_convert(s)

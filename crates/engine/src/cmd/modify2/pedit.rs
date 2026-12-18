@@ -572,7 +572,12 @@ impl Interactive for PeditM {
                 let EntityKind::Spline(sp) = &e.kind else { return Err(other("Object selected is not a spline.")) };
                 let pl = super::splinedit::spline_to_poly(sp, precision);
                 self.original = Some(pl.vertices.clone());
-                set_polyline(s, h, pl, e.common.extrusion)?;
+                // The menu's Undo restores this kind, including the spline the conversion replaced.
+                self.snapshot(s);
+                if let Err(err) = set_polyline(s, h, pl, e.common.extrusion) {
+                    self.history.pop();
+                    return Err(err);
+                }
                 self.phase = PPhase::Main;
                 Ok(Step::Continue)
             }
