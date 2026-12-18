@@ -1,6 +1,6 @@
 //! SCALE's independent planar factors, adapted from Dievartis SCALEXY.
 use super::{EntityKind, Handle, Mat3, Result, Session, Value, Vec2, bad, json};
-use cadcraft_doc::{Drawing, Text};
+use cadcraft_doc::{DimKind, Drawing, Text};
 use std::collections::{HashMap, HashSet};
 
 pub(super) fn factor(v: f64) -> Result<f64> {
@@ -126,6 +126,33 @@ fn scaled(d: &Drawing, mut kind: EntityKind, m: &Mat3, uniform: bool) -> Result<
     Ok(kind)
 }
 
+// Center and endpoint snaps remain valid on ellipses. A circular measurement
+// would instead keep a misleading value or lose its source altogether.
+fn check_conversion(d: &Drawing, curves: &HashSet<Handle>, edits: &HashMap<Handle, EntityKind>, copy: bool) -> Result<()> {
+    if !copy && d.constraints.iter().any(|c| c.refs.iter().any(|r| curves.contains(&r.handle))) {
+        return Err(bad("scale", "XY cannot convert a constrained circle or arc to an ellipse. Use Copy or remove the constraint."));
+    }
+    for store in std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)) {
+        for e in store.iter() {
+            let EntityKind::Dimension(dm) = &e.kind else { continue };
+            if copy && !edits.contains_key(&e.handle) {
+                continue;
+            }
+            if dm.assoc.iter().any(|a| {
+                curves.contains(&a.handle)
+                    && (matches!(dm.kind, DimKind::Radius | DimKind::Diameter | DimKind::ArcLength)
+                        || matches!(a.snap, cadcraft_doc::AssocSnap::OnCircle { .. }))
+            }) {
+                return Err(bad(
+                    "scale",
+                    "XY cannot preserve this circular dimension on an ellipse. Use equal factors or copy the curve without its dimension.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, copy: bool) -> Result<Value> {
     let (x, y) = (factor(x)?, factor(y)?);
     let frame = s.ucs();
@@ -139,14 +166,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         .then_before(Mat3::rotate(-a))
         .then_before(Mat3::translate(-base));
     let d = s.doc()?;
-    let mut fixed = HashSet::new();
-    if !copy && x != y {
-        for c in &d.constraints {
-            if c.kind == cadcraft_doc::ConstraintKind::Fix {
-                fixed.extend(c.refs.iter().map(|r| r.handle));
-            }
-        }
-    }
+    let mut converting = HashSet::new();
     let mut seen = HashSet::new();
     let mut edits = HashMap::new();
     let mut handles = Vec::new();
@@ -166,13 +186,13 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
             // In place, the normal after-command pass retraces the changed sources.
             if !fill.associative {
                 skipped.push(h.hex());
-            } else if copy {
+            } else {
                 fills.push((h, fill));
             }
             continue;
         }
-        if fixed.contains(&h) && matches!(e.kind, EntityKind::Circle(_) | EntityKind::Arc(_)) {
-            return Err(bad("scale", "XY cannot convert a fixed circle or arc to an ellipse. Use Copy or remove the Fix constraint."));
+        if x != y && matches!(e.kind, EntityKind::Circle(_) | EntityKind::Arc(_)) {
+            converting.insert(h);
         }
         let bounds = cadcraft_doc::entity_bounds(d, e, 0);
         if !bounds.is_empty() && bounds.corners().iter().any(|p| !m.apply(*p).is_finite()) {
@@ -181,12 +201,43 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         edits.insert(h, scaled(d, e.kind.clone(), &m, x == y)?);
         handles.push(h);
     }
+    if !converting.is_empty() {
+        check_conversion(d, &converting, &edits, copy)?;
+    }
+    // Trace against a temporary view with the original handles. All geometry
+    // errors must be reported before edit_entities allocates the first copy.
+    let mut preview = None;
     for (h, fill) in fills {
-        if fill.loops.iter().all(|l| !l.sources.is_empty() && l.sources.iter().all(|src| edits.contains_key(src))) {
-            handles.push(h);
-        } else {
-            skipped.push(h.hex());
+        let mut sources = fill.loops.iter().flat_map(|l| &l.sources);
+        if !copy {
+            if !sources.any(|src| edits.contains_key(src)) {
+                skipped.push(h.hex());
+            }
+            continue;
         }
+        if fill.loops.is_empty() || fill.loops.iter().any(|l| l.sources.is_empty()) || !sources.all(|src| edits.contains_key(src)) {
+            skipped.push(h.hex());
+            continue;
+        }
+        let mut fill = fill.clone();
+        fill.origin = m.apply(fill.origin);
+        for l in &mut fill.loops {
+            if x == y {
+                for v in &mut l.vertices {
+                    v.p = m.apply(v.p);
+                }
+            } else {
+                let after = preview.get_or_insert_with(|| d.clone());
+                for src in &l.sources {
+                    after.modify_entity(*src, |e| e.kind = edits[src].clone())?;
+                }
+                if !crate::cmd::hatch::retrace_copy(d, after, l, &m) {
+                    return Err(bad("scale", "Could not rebuild the copied hatch boundary"));
+                }
+            }
+        }
+        edits.insert(h, EntityKind::Hatch(fill));
+        handles.push(h);
     }
     let out = super::transform::edit_entities(s, &handles, copy, |e| {
         if let Some(k) = edits.get(&e.handle) {
@@ -197,27 +248,16 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
     if copy {
         let map: HashMap<_, _> = handles.iter().copied().zip(out.iter().copied()).collect();
         for (&old, &new) in handles.iter().zip(&out) {
-            if !matches!(edits.get(&old), None | Some(EntityKind::Dimension(_))) {
-                continue;
-            }
-            let d = s.doc()?;
-            if let Some(EntityKind::Hatch(h)) = d.entity(new).map(|e| &e.kind) {
-                let mut fill = h.clone();
-                for l in &mut fill.loops {
-                    for src in &mut l.sources {
-                        *src = *map.get(src).ok_or_else(|| bad("scale", "Missing copied hatch boundary"))?;
-                    }
-                    for v in &mut l.vertices {
-                        v.p = m.apply(v.p);
-                    }
-                    if x != y && !crate::cmd::hatch::retrace_copy(d, l) {
-                        return Err(bad("scale", "Could not rebuild the copied hatch boundary"));
-                    }
-                }
-                s.doc_mut()?.modify_entity(new, |e| e.kind = EntityKind::Hatch(fill))?;
+            if !matches!(edits.get(&old), Some(EntityKind::Hatch(_) | EntityKind::Dimension(_))) {
                 continue;
             }
             s.doc_mut()?.modify_entity(new, |e| {
+                if let EntityKind::Hatch(fill) = &mut e.kind {
+                    for src in fill.loops.iter_mut().flat_map(|l| &mut l.sources) {
+                        *src = map[src];
+                    }
+                    return;
+                }
                 let EntityKind::Dimension(dm) = &mut e.kind else { return };
                 dm.assoc.retain_mut(|a| {
                     let Some(&src) = map.get(&a.handle) else { return false };
