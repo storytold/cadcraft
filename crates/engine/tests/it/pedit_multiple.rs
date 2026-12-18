@@ -1,5 +1,6 @@
 //! #2182: PEDIT Multiple at the command line, as AutoCAD: select several objects, turn lines and
 //! arcs into polylines, then each option applies to all of them; Join joins them with each other.
+//! #4325: splines in that selection are asked about too, then replaced by straight segments.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
@@ -194,4 +195,102 @@ fn decurve_after_width_keeps_the_new_width() {
         s.cmdline(t).unwrap();
     }
     assert!(widths(&s).iter().all(|w| *w == 0.0), "single: {:?}", widths(&s));
+}
+
+fn spline_pts(control: &[[f64; 2]]) -> serde_json::Value {
+    json!({ "control": control })
+}
+
+fn polys(s: &Session) -> Vec<cadcraft_engine::doc::LwPolyline> {
+    s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::LwPolyline(p) = &e.kind { Some(p.clone()) } else { None }).collect()
+}
+
+/// The straight segments SPLINEDIT would make at `precision`, for the same control points.
+fn segments_via_splinedit(control: &serde_json::Value, precision: u64) -> cadcraft_engine::doc::LwPolyline {
+    let mut s = Session::new();
+    let v = s.execute("spline", control).unwrap();
+    let hex = v["handle"].as_str().unwrap();
+    s.execute("splinedit", &json!({ "handle": hex, "option": "polyline", "precision": precision })).unwrap();
+    let h = cadcraft_engine::doc::Handle::parse_hex(hex).unwrap();
+    let EntityKind::LwPolyline(p) = s.doc().unwrap().entity(h).unwrap().kind.clone() else { panic!("not converted") };
+    p
+}
+
+#[test]
+fn multiple_converts_splines_into_straight_segments() {
+    let control = spline_pts(&[[0.0, 0.0], [2.0, 3.0], [4.0, 0.0], [6.0, 3.0], [8.0, 0.0]]);
+    let want = segments_via_splinedit(&control, 4);
+    let mut s = Session::new();
+    s.execute("spline", &control).unwrap();
+    s.execute("spline", &spline_pts(&[[0.0, 10.0], [4.0, 14.0], [8.0, 10.0]])).unwrap();
+    for t in ["PEDIT", "M", "ALL", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.prompt_text().contains("Splines"), "asks to convert splines: {}", s.prompt_text());
+    s.cmdline("Y").unwrap();
+    assert!(s.prompt_text().contains("precision"), "{}", s.prompt_text());
+    let logged = s.log.len();
+    s.cmdline("4.5").unwrap();
+    assert!(s.log.iter().skip(logged).any(|l| l.contains("Requires an integer between 0 and 99.")));
+    assert!(s.prompt_text().contains("precision"), "a bad precision is asked again");
+    s.cmdline("4").unwrap();
+    let got = polys(&s);
+    assert_eq!(got.len(), 2, "both splines became polylines");
+    assert!(got.iter().all(|p| p.vertices.iter().all(|v| v.bulge == 0.0)), "straight segments");
+    assert_eq!(got[0].vertices.len(), want.vertices.len());
+    assert!(got[0].vertices.iter().zip(&want.vertices).all(|(a, b)| a.p.near(b.p, 1e-9)));
+    assert!(s.doc().unwrap().model.iter().all(|e| !matches!(e.kind, EntityKind::Spline(_))));
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+}
+
+#[test]
+fn declining_spline_conversion_leaves_them() {
+    let mut s = Session::new();
+    s.execute("spline", &spline_pts(&[[0.0, 0.0], [2.0, 2.0], [4.0, 0.0]])).unwrap();
+    s.cmdline("pline 10,0 20,0 20,5").unwrap();
+    s.cmdline("").unwrap();
+    for t in ["PEDIT", "M", "ALL", "", "N", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.running.is_none());
+    assert!(s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Spline(_))), "the spline stays");
+    assert_eq!(polylines(&s), vec![(3, false, 0.0)], "the polyline is not edited after No");
+}
+
+#[test]
+fn only_splines_are_not_reported_as_nothing_selected() {
+    let mut s = Session::new();
+    s.execute("spline", &spline_pts(&[[0.0, 0.0], [3.0, 1.0], [6.0, 0.0]])).unwrap();
+    for t in ["PEDIT", "M", "ALL", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.running.is_some(), "a spline selection stays in PEDIT: {:?}", s.log);
+    assert!(!s.log.iter().any(|l| l.contains("No polylines")), "{:?}", s.log);
+    s.cmdline("N").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("No polylines to edit.")));
+    assert!(s.running.is_none());
+    assert!(s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Spline(_))));
+}
+
+#[test]
+fn one_spline_asks_for_precision_then_joins_the_polyline_menu() {
+    let control = spline_pts(&[[0.0, 0.0], [2.0, 3.0], [4.0, 0.0], [6.0, 3.0], [8.0, 0.0]]);
+    let want = segments_via_splinedit(&control, 10);
+    let mut s = Session::new();
+    s.execute("spline", &control).unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle;
+    s.set_selection(vec![h]);
+    s.cmdline("PEDIT").unwrap();
+    assert!(s.prompt_text().contains("turn it into one"), "{}", s.prompt_text());
+    s.cmdline("Y").unwrap();
+    assert!(s.prompt_text().contains("precision"), "{}", s.prompt_text());
+    s.cmdline("").unwrap();
+    let got = polys(&s);
+    assert_eq!(got.len(), 1);
+    assert!(got[0].vertices.iter().all(|v| v.bulge == 0.0));
+    assert_eq!(got[0].vertices.len(), want.vertices.len());
+    assert!(s.prompt_text().contains("Enter an option"), "{}", s.prompt_text());
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
 }

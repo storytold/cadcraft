@@ -347,13 +347,17 @@ pub(super) enum PPhase {
     /// The second marker of Break / Straighten.
     VMark,
     VTangent,
-    /// Multiple ([`super::pedit_multi`]): selecting the objects, converting lines and arcs, the
-    /// options, the width for all, Join's fuzz distance.
+    /// Multiple ([`super::pedit_multi`]): selecting the objects, converting lines, arcs and splines,
+    /// the precision of a spline's straight segments, the options, the width for all, Join's fuzz
+    /// distance. One spline uses [`PPhase::SPrecision`] after the usual convert question.
     MSelect,
     MConvert,
+    MPrecision,
     MMain,
     MWidth,
     MFuzz,
+    /// One spline, after Yes: how many straight segments replace it.
+    SPrecision,
 }
 
 #[derive(Default)]
@@ -377,6 +381,9 @@ pub(super) struct PeditM {
     pub(super) multi: Vec<Handle>,
     pub(super) msel: SelectPhase,
     pub(super) mundo: Vec<(cadcraft_doc::Drawing, Vec<Handle>, std::collections::HashMap<Handle, Vec<PolyVertex>>)>,
+    /// Multiple: splines accepted at the convert question, waiting for the precision that turns
+    /// them into straight segments.
+    pub(super) msplines: Vec<Handle>,
     /// Multiple: each polyline's vertices before its first Fit or Spline, which Decurve restores.
     pub(super) morig: std::collections::HashMap<Handle, Vec<PolyVertex>>,
 }
@@ -392,6 +399,19 @@ pub(super) fn yes_no(i: &Input) -> Result<bool> {
         },
         _ => Err(other("Enter Yes or No.")),
     }
+}
+
+/// Precision for replacing a spline with straight segments: a whole number from 0 to 99, as typed
+/// (AutoCAD 2024 takes `+5` and `05` and refuses `5.0`). Enter keeps 10, the prompt's default.
+/// The same rule as SPLINEDIT's "convert to Polyline".
+pub(super) fn spline_precision(i: &Input) -> Result<usize> {
+    let n = match i {
+        Input::Text(t) => t.trim().parse::<u64>().ok().filter(|n| *n <= 99),
+        Input::Enter => Some(10),
+        _ => None,
+    }
+    .ok_or_else(|| other("Requires an integer between 0 and 99."))?;
+    Ok(n as usize)
 }
 
 /// Width sets one width for the whole polyline, so the vertices Decurve gives back take it too.
@@ -446,7 +466,7 @@ impl Interactive for PeditM {
                     self.original = self.poly(s).map(|p| p.vertices);
                     self.phase = PPhase::Main;
                 }
-                EntityKind::Line(_) | EntityKind::Arc(_) => {
+                EntityKind::Line(_) | EntityKind::Arc(_) | EntityKind::Spline(_) => {
                     self.h = Some(*h);
                     self.phase = PPhase::Convert;
                 }
@@ -457,11 +477,12 @@ impl Interactive for PeditM {
     }
     fn prompt(&self, s: &Session) -> Prompt {
         match self.phase {
-            PPhase::MSelect | PPhase::MConvert | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz => self.multi_prompt(),
+            PPhase::MSelect | PPhase::MConvert | PPhase::MPrecision | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz => self.multi_prompt(),
             PPhase::Select => Prompt::new("Select polyline", Accept::POINT).kw(&["Multiple"]),
             PPhase::Convert => {
                 Prompt::new("Object selected is not a polyline. Do you want to turn it into one?", curves::KW).kw(&["Yes", "No"]).default("Y")
             }
+            PPhase::SPrecision => Prompt::new("Specify a precision", Accept::NUMBER).default("10"),
             PPhase::Main => {
                 let closed = self.poly(s).is_some_and(|p| p.closed);
                 let first = if closed { "Open" } else { "Close" };
@@ -498,7 +519,7 @@ impl Interactive for PeditM {
             _ => None,
         };
         match self.phase {
-            PPhase::MSelect | PPhase::MConvert | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz => self.multi_input(s, i),
+            PPhase::MSelect | PPhase::MConvert | PPhase::MPrecision | PPhase::MMain | PPhase::MWidth | PPhase::MFuzz => self.multi_input(s, i),
             PPhase::Select => match i {
                 Input::Point(p) => {
                     let h = curves::pick_at(s, p).ok_or_else(|| other("*Invalid selection*"))?;
@@ -509,7 +530,7 @@ impl Interactive for PeditM {
                             self.original = Some(pl.vertices);
                             self.phase = PPhase::Main;
                         }
-                        EntityKind::Line(_) | EntityKind::Arc(_) => self.phase = PPhase::Convert,
+                        EntityKind::Line(_) | EntityKind::Arc(_) | EntityKind::Spline(_) => self.phase = PPhase::Convert,
                         _ => {
                             self.h = None;
                             return Err(other("Object selected is not a polyline."));
@@ -528,9 +549,25 @@ impl Interactive for PeditM {
                     return Ok(Step::Done);
                 }
                 let h = self.h.ok_or_else(|| other("No object."))?;
-                let (pl, normal) = polyline_of(&curves::entity(s, h)?).ok_or_else(|| other("Cannot convert."))?;
+                let e = curves::entity(s, h)?;
+                if matches!(e.kind, EntityKind::Spline(_)) {
+                    self.phase = PPhase::SPrecision;
+                    return Ok(Step::Continue);
+                }
+                let (pl, normal) = polyline_of(&e).ok_or_else(|| other("Cannot convert."))?;
                 self.original = Some(pl.vertices.clone());
                 set_polyline(s, h, pl, normal)?;
+                self.phase = PPhase::Main;
+                Ok(Step::Continue)
+            }
+            PPhase::SPrecision => {
+                let precision = spline_precision(&i)?;
+                let h = self.h.ok_or_else(|| other("No object."))?;
+                let e = curves::entity(s, h)?;
+                let EntityKind::Spline(sp) = &e.kind else { return Err(other("Object selected is not a spline.")) };
+                let pl = super::splinedit::spline_to_poly(sp, precision);
+                self.original = Some(pl.vertices.clone());
+                set_polyline(s, h, pl, e.common.extrusion)?;
                 self.phase = PPhase::Main;
                 Ok(Step::Continue)
             }

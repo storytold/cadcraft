@@ -1,5 +1,7 @@
-//! PEDIT Multiple: edit several polylines (and lines and arcs turned into polylines) at once, as
-//! AutoCAD does after `M` at "Select polyline". Join joins the selected objects with each other.
+//! PEDIT Multiple: edit several polylines (and lines, arcs and splines turned into polylines) at
+//! once, as AutoCAD does after `M` at "Select polyline". A spline becomes straight segments at the
+//! precision asked next (the same count SPLINEDIT uses). Join joins the selected objects with
+//! each other.
 
 use cadcraft_doc::{Drawing, EntityKind, Handle};
 use cadcraft_geom::PolyVertex;
@@ -7,7 +9,7 @@ use serde_json::json;
 
 use super::super::curves;
 use super::super::machines::{SelOutcome, SelectPhase, number};
-use super::pedit::{PPhase, PeditM, clear_widths, pedit_apply, pedit_join, yes_no};
+use super::pedit::{PPhase, PeditM, clear_widths, pedit_apply, pedit_join, spline_precision, yes_no};
 use super::{other, polyline_of, set_kind, set_polyline};
 use crate::{Accept, Input, Prompt, Result, Session, Step};
 
@@ -30,20 +32,21 @@ impl PeditM {
         Ok(Step::Continue)
     }
 
-    /// The objects selected for Multiple: polylines, lines and arcs not on locked layers.
+    /// The objects selected for Multiple: polylines, lines, arcs and splines not on locked layers.
     fn take_multi(&mut self, s: &mut Session, hs: Vec<Handle>) -> Result<Step> {
         let d = s.doc()?;
         let kinds = |h: &Handle| d.entity(*h).map(|e| e.kind.clone());
         let editable: Vec<Handle> = hs
             .iter()
             .copied()
-            .filter(|h| matches!(kinds(h), Some(EntityKind::LwPolyline(_) | EntityKind::Line(_) | EntityKind::Arc(_))))
+            .filter(|h| matches!(kinds(h), Some(EntityKind::LwPolyline(_) | EntityKind::Line(_) | EntityKind::Arc(_) | EntityKind::Spline(_))))
             .filter(|h| !curves::is_locked(s, *h))
             .collect();
-        let convert = editable.iter().any(|h| matches!(kinds(h), Some(EntityKind::Line(_) | EntityKind::Arc(_))));
+        let convert = editable.iter().any(|h| matches!(kinds(h), Some(EntityKind::Line(_) | EntityKind::Arc(_) | EntityKind::Spline(_))));
         self.multi = editable;
+        self.msplines.clear();
         if self.multi.is_empty() {
-            s.echo("No polylines, lines or arcs selected.");
+            s.echo("No polylines, lines, arcs or splines selected.");
             return Ok(Step::Done);
         }
         self.phase = if convert { PPhase::MConvert } else { PPhase::MMain };
@@ -51,10 +54,22 @@ impl PeditM {
         Ok(Step::Continue)
     }
 
+    /// After lines, arcs and splines have been turned into polylines (or left out).
+    fn finish_convert(&mut self, s: &mut Session) -> Result<Step> {
+        if self.multi.is_empty() {
+            s.echo("No polylines to edit.");
+            return Ok(Step::Done);
+        }
+        s.set_selection(self.multi.clone());
+        self.phase = PPhase::MMain;
+        Ok(Step::Continue)
+    }
+
     /// The prompt of a Multiple phase.
     pub(super) fn multi_prompt(&self) -> Prompt {
         match self.phase {
-            PPhase::MConvert => Prompt::new("Convert Lines and Arcs to polylines", curves::KW).kw(&["Yes", "No"]).default("Y"),
+            PPhase::MConvert => Prompt::new("Convert Lines, Arcs and Splines to polylines", curves::KW).kw(&["Yes", "No"]).default("Y"),
+            PPhase::MPrecision => Prompt::new("Specify a precision", Accept::NUMBER).default("10"),
             PPhase::MMain => Prompt::new("Enter an option", curves::KW).kw(&OPTIONS),
             PPhase::MWidth => Prompt::new("Specify new width for all segments", Accept::NUMBER),
             PPhase::MFuzz => Prompt::new("Enter fuzz distance", Accept::NUMBER).default("0.0000"),
@@ -77,10 +92,12 @@ impl PeditM {
             PPhase::MConvert => {
                 let no = !yes_no(&i)?;
                 let mut kept = Vec::new();
+                let mut splines = Vec::new();
                 for h in std::mem::take(&mut self.multi) {
                     let e = curves::entity(s, h)?;
-                    match e.kind {
+                    match &e.kind {
                         EntityKind::LwPolyline(_) => kept.push(h),
+                        EntityKind::Spline(_) if !no => splines.push(h),
                         _ if no => {}
                         _ => {
                             if let Some((pl, normal)) = polyline_of(&e) {
@@ -91,13 +108,24 @@ impl PeditM {
                     }
                 }
                 self.multi = kept;
-                if self.multi.is_empty() {
-                    s.echo("No polylines to edit.");
-                    return Ok(Step::Done);
+                if splines.is_empty() {
+                    self.finish_convert(s)
+                } else {
+                    self.msplines = splines;
+                    self.phase = PPhase::MPrecision;
+                    Ok(Step::Continue)
                 }
-                s.set_selection(self.multi.clone());
-                self.phase = PPhase::MMain;
-                Ok(Step::Continue)
+            }
+            PPhase::MPrecision => {
+                let precision = spline_precision(&i)?;
+                for h in std::mem::take(&mut self.msplines) {
+                    let e = curves::entity(s, h)?;
+                    let EntityKind::Spline(sp) = &e.kind else { continue };
+                    let pl = super::splinedit::spline_to_poly(sp, precision);
+                    set_polyline(s, h, pl, e.common.extrusion)?;
+                    self.multi.push(h);
+                }
+                self.finish_convert(s)
             }
             PPhase::MMain => {
                 let Some(k) = kw(&i) else {
