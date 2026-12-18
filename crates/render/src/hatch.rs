@@ -6,7 +6,8 @@
 //! the area being looked at): a pattern whose lines run together on screen is drawn as a solid
 //! fill of its boundary ([`reads_solid`]), a dash or dot repeat under two pixels as a continuous
 //! line (as linetypes already are), and nothing is generated outside the view. Plots, exports and
-//! picks pass `min_dash = 0` and `view = None` and get every line.
+//! picks pass `min_dash = 0` and get every line; a PDF window plot passes the window, so only its
+//! area's hatch is generated.
 
 use super::{Builder, Ctx, Ink, ink, max_scale};
 use cadcraft_color::{Color, Rgb};

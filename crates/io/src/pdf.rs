@@ -542,6 +542,11 @@ struct SheetPage {
     list: cadcraft_render::DisplayList,
     map: Map,
     clip_pt: Bounds2,
+    /// The plot area is a picked window: marks are cut to it, not only hidden by the page clip.
+    windowed: bool,
+    /// For each primitive, whether it can draw inside `clip_pt`: the rest is hidden by the page
+    /// clip, and writing it would only grow the PDF (#4293).
+    visible: Vec<bool>,
     /// The drawing layers (indices in the layer table) drawn on, in order of first use: the
     /// candidates for PDF layers.
     layers: Vec<u32>,
@@ -587,6 +592,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let sheet = Sheet::from_page(&page, unit_mm);
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
     let plot_style_table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(std::sync::Arc::new);
+    let window = o.window.filter(|w| !w.is_empty());
     let ropts = cadcraft_render::Options {
         transparency: o.plot_transparency.unwrap_or(page.plot_transparency),
         tolerance: 0.001,
@@ -597,13 +603,14 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         lineweights,
         view_height: 0.0,
         plot_style_table,
-        view: None,
+        // Why: a window plot shows only the window, so hatches are generated there instead of
+        // over the whole space (a dense hatch fills gigabytes of PDF paths outside it, #4293).
+        view: window,
         on_screen: false,
         skip_viewport: None,
         cancel: None,
     };
     let k = unit_mm * PT_PER_MM;
-    let window = o.window.filter(|w| !w.is_empty());
     let fit = o.fit.unwrap_or(matches!(space, Space::Model));
     // Chord tolerance: about 0.05 mm on paper.
     let est = plot_scale(&window.unwrap_or_else(|| d.extents(space)), &sheet, fit, o.scale);
@@ -636,18 +643,21 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         None if placed => Bounds2::new(sheet.printable.min * k, sheet.printable.max * k),
         None => Bounds2::new(Vec2::ZERO, media),
     };
+    // What each primitive can draw inside the plot area: the page clip hides the rest, so
+    // skipping it keeps the PDF small without changing what prints (#4293).
+    let visible: Vec<bool> = list.prims.iter().map(|prim| reaches(prim, list.points(prim), &map, &clip_pt)).collect();
     // The layers drawn on, in order of first use.
     let mut layers: Vec<u32> = Vec::new();
     if o.layers {
         let mut seen = std::collections::HashSet::new();
-        for l in &list.prim_layers {
-            if (*l as usize) < d.layers.len() && layers.len() < MAX_LAYERS && seen.insert(*l) {
+        for (i, l) in list.prim_layers.iter().enumerate() {
+            if visible.get(i).copied().unwrap_or(true) && (*l as usize) < d.layers.len() && layers.len() < MAX_LAYERS && seen.insert(*l) {
                 layers.push(*l);
             }
         }
     }
     let links = links(&list, &map, &clip_pt, links_to);
-    Ok(SheetPage { media, list, map, clip_pt, layers, links, label: sheet_name(space) })
+    Ok(SheetPage { media, list, map, clip_pt, windowed: window.is_some(), visible, layers, links, label: sheet_name(space) })
 }
 
 /// Source and destination origins for the shared model-space PDF/PNG placement behavior.
@@ -1008,6 +1018,31 @@ fn krilla_failure(e: KrillaError) -> Failure {
     Failure::Io(IoError::Format(format!("PDF export failed: {e}")))
 }
 
+/// How far a stroke `w` points wide can draw beyond its centre line, with a point of margin
+/// for joins: the area a polyline is clipped to and culled against.
+fn stroke_reach(clip: &Bounds2, w: f64) -> Bounds2 {
+    clip.expand(w + 1.0)
+}
+
+/// Whether `prim` can draw inside `clip` (points): its points, mapped to the page and widened
+/// by its stroke, meet the area. Conservative: true whenever it might.
+fn reaches(prim: &DPrim, raw: &[Vec2], map: &Map, clip: &Bounds2) -> bool {
+    let w = f64::from(prim.lw) * PT_PER_MM;
+    let w = if w.is_finite() && w > 0.0 { w.min(100.0) } else { 0.0 };
+    match prim.kind {
+        // Cut to the plot area when written.
+        Kind::Infinite { .. } => true,
+        // Placed from its own origin and axes, not from `raw`.
+        Kind::Image { .. } => true,
+        Kind::Point => raw.first().is_some_and(|q| clip.expand(w.max(0.5) / 2.0).contains(map.pt(*q))),
+        Kind::Polyline | Kind::Tris | Kind::Mask => {
+            let b = Bounds2::from_points(raw.iter().map(|q| map.pt(*q)));
+            let area = if prim.kind == Kind::Polyline { stroke_reach(clip, w) } else { *clip };
+            area.intersects(&b)
+        }
+    }
+}
+
 /// The page's marks, clipped to the plot area by the caller. Those of primitives on a layer
 /// with a PDF layer in `groups` are marked as its optional content.
 ///
@@ -1033,6 +1068,9 @@ fn marks(
     let mut batch: Option<(StrokeStyle, PathBuilder)> = None;
     let mut layer: Option<OcgId> = None;
     for (i, prim) in list.prims.iter().enumerate() {
+        if !p.visible.get(i).copied().unwrap_or(true) {
+            continue;
+        }
         let want = list.prim_layers.get(i).and_then(|l| groups.ids.get(l)).copied();
         if want != layer {
             flush(s, &mut batch);
@@ -1087,13 +1125,15 @@ struct Mark {
 fn polyline(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)>, p: &SheetPage, prim: &DPrim, raw: &[Vec2], m: Mark) {
     // Centre lines are cut to the plot area widened by the stroke, so a wide stroke just outside
     // it still shows its edge; the page clip then cuts the stroke exactly.
-    let reach = p.clip_pt.expand(m.w + 1.0);
+    let reach = stroke_reach(&p.clip_pt, m.w);
     let Some(pts) = polyline_points(prim, raw, &p.map, &reach) else { return };
     if pts.len() < 2 {
         return;
     }
-    // With a vertex out of range, keep the pieces inside that widened area.
-    let runs = if pts.iter().all(|q| coord(*q).is_some()) { vec![pts] } else { clip::clip_polyline(&pts, &reach) };
+    // With a window, a vertex outside the widened area keeps only the pieces inside it: the
+    // page clip would hide the rest anyway, and writing all of it only grows the PDF (#4293).
+    let inside = pts.iter().all(|q| coord(*q).is_some() && (!p.windowed || reach.contains(*q)));
+    let runs = if inside { vec![pts] } else { clip::clip_polyline(&pts, &reach) };
     let style = StrokeStyle { rgb: m.rgb, width: m.w as f32, transparency: m.t };
     if m.t > 0 || batch.as_ref().is_some_and(|(b, _)| *b != style) {
         flush(s, batch);
@@ -1147,8 +1187,10 @@ fn stroke_run(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)
 /// [`outline`]), which fill the same as the triangles with far less path data.
 fn fill_tris(s: &mut Surface<'_>, p: &SheetPage, raw: &[Vec2], rgb: Rgb, t: u8) {
     let mapped: Vec<Vec2> = raw.iter().map(|q| p.map.pt(*q)).collect();
-    // With a vertex out of range, keep the parts inside the plot area.
-    let tris = if mapped.iter().all(|q| coord(*q).is_some()) { mapped } else { clip::clip_triangles(&mapped, &p.clip_pt) };
+    // With a window, keep the parts inside the plot area: the page clip hides the rest, and
+    // writing them only grows the PDF (#4293).
+    let inside = mapped.iter().all(|q| coord(*q).is_some() && (!p.windowed || p.clip_pt.contains(*q)));
+    let tris = if inside { mapped } else { clip::clip_triangles(&mapped, &p.clip_pt) };
     let tris: Vec<[outline::Pt; 3]> = tris.as_chunks::<3>().0.iter().filter_map(|[a, b, c]| Some([coord(*a)?, coord(*b)?, coord(*c)?])).collect();
     let rings = outline::loops(&tris).unwrap_or_else(|| tris.iter().map(|t| t.to_vec()).collect());
     let mut pb = PathBuilder::new();
@@ -1330,6 +1372,33 @@ mod saved_setup_tests {
             sheet(&d, &Space::Model, &PdfOptions::from_json(&json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10]})), &[]).unwrap();
         let want = Bounds2::new(Vec2::new(mm(10.0), mm(10.0)), Vec2::new(mm(287.0), mm(200.0)));
         assert!(p.clip_pt.min.dist(want.min) < 1e-6 && p.clip_pt.max.dist(want.max) < 1e-6, "clip {:?}, want {want:?}", p.clip_pt);
+    }
+
+    /// A window plot writes only what can reach the window: an object entirely beside it is
+    /// dropped, while one crossing it from outside both ends is kept (#4293).
+    #[test]
+    fn a_window_plot_keeps_only_what_reaches_it() {
+        let mut d = Drawing::new_metric();
+        let line = |x0: f64, x1: f64, y: f64| EntityKind::Line(Line { a: Vec3::new(x0, y, 0.0), b: Vec3::new(x1, y, 0.0) });
+        d.add(&Space::Model, Common::default(), line(0.0, 60.0, 50.0)).unwrap();
+        d.add(&Space::Model, Common::default(), line(-100.0, 100.0, 20.0)).unwrap();
+        d.add(&Space::Model, Common::default(), line(-3000.0, -2990.0, 50.0)).unwrap();
+        let o = json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [60, 100]]});
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &[]).unwrap();
+        let shown: Vec<&cadcraft_render::DPrim> = p.list.prims.iter().zip(&p.visible).filter(|(_, v)| **v).map(|(prim, _)| prim).collect();
+        assert_eq!(shown.len(), 2, "the line beside the window is left out");
+        let span = |prim: &cadcraft_render::DPrim| {
+            let pts = p.list.points(prim);
+            (pts.iter().map(|q| q.x).fold(f64::INFINITY, f64::min), pts.iter().map(|q| q.x).fold(f64::NEG_INFINITY, f64::max))
+        };
+        assert!(
+            shown.iter().any(|prim| {
+                let (lo, hi) = span(prim);
+                lo < 0.0 && hi > 60.0
+            }),
+            "a line crossing the window is kept though its ends are outside"
+        );
+        assert!(shown.iter().all(|prim| span(prim).0 > -1000.0), "the far line is not written");
     }
 
     /// An explicit `scale` beats a saved scale to fit, in the PDF as in the preview.
