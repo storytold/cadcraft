@@ -125,14 +125,19 @@ pub struct Resume {
     pub session: SessionId,
     /// This participant's own steps ([`LiveRoom::history`]), so a step survives the reconnect.
     pub history: LiveHistory,
+    /// This participant's text drafts ([`LiveRoom::drafts`]), so a character written after the
+    /// reconnect keeps a fresh [`ElementId`](craft_live::ElementId) instead of reusing its run's
+    /// old ids under the same replica.
+    pub drafts: BTreeMap<TextId, TextDraft>,
 }
 
-/// What a join carries into the new room: the window's local delta, the renames behind it and
-/// this participant's own undo/redo.
+/// What a join carries into the new room: the window's local delta, the renames behind it,
+/// this participant's own undo/redo and its text drafts.
 struct Carry {
     local: Vec<Change>,
     renames: TableRenames,
     history: LiveHistory,
+    drafts: BTreeMap<TextId, TextDraft>,
 }
 
 /// What one tick did.
@@ -192,7 +197,7 @@ impl<L: LiveLink> LiveRoom<L> {
         let client = LiveClient::new(link, document.clone(), window.base, version);
         let actor = actor.into();
         let history = LiveHistory::new(actor.clone());
-        let carry = Carry { local: window.local, renames: window.renames, history };
+        let carry = Carry { local: window.local, renames: window.renames, history, drafts: BTreeMap::new() };
         LiveRoom::joined(client, document, actor, role, Join::New, carry)
     }
 
@@ -208,7 +213,7 @@ impl<L: LiveLink> LiveRoom<L> {
         resume: Resume,
     ) -> Result<(LiveRoom<L>, Option<Drawing>), RoomError> {
         let client = LiveClient::resume(link, document.clone(), resume.drawing, resume.version, resume.session.clone());
-        let carry = Carry { local: Vec::new(), renames: TableRenames::default(), history: resume.history };
+        let carry = Carry { local: Vec::new(), renames: TableRenames::default(), history: resume.history, drafts: resume.drafts };
         LiveRoom::joined(client, document, actor.into(), role, Join::Session(resume.session), carry)
     }
 
@@ -220,7 +225,7 @@ impl<L: LiveLink> LiveRoom<L> {
         resume: Join,
         carry: Carry,
     ) -> Result<(LiveRoom<L>, Option<Drawing>), RoomError> {
-        let Carry { local, renames, history } = carry;
+        let Carry { local, renames, history, drafts } = carry;
         let request = JoinRequest { display: actor.clone(), role, resume };
         let joined = client.join(&document, &request).map_err(|error| room_error(&client, error))?;
         // The tail's tables are the identity map a local change is reconciled against: a
@@ -247,7 +252,7 @@ impl<L: LiveLink> LiveRoom<L> {
             presence: Vec::new(),
             pending_renames: renames,
             registry,
-            drafts: BTreeMap::new(),
+            drafts,
             history,
         };
         // Presence is not the reason a join fails: a relay that refuses it still serves the room.
@@ -406,6 +411,12 @@ impl<L: LiveLink> LiveRoom<L> {
     /// participant's steps are never here: a room records only what this window published.
     pub fn history(&self) -> &LiveHistory {
         &self.history
+    }
+
+    /// This participant's own text drafts, for a room that reconnects under a new link: a resumed
+    /// room continues each draft's element counter instead of reusing ids under the same replica.
+    pub fn drafts(&self) -> &BTreeMap<TextId, TextDraft> {
+        &self.drafts
     }
 
     /// Read a text through the relay's `Texts` surface. `None` means the room has no text at that

@@ -1,13 +1,17 @@
-//! The live text window: one `MTEXT`'s contents or one block attribute's value, read and written
-//! through the contract's lock-free [`Texts`](craft_live::Texts) surface.
+//! The live text window: one `MTEXT`'s contents, one single-line `TEXT`'s value, one `ATTDEF`'s
+//! value or one block attribute's value, read and written through the contract's lock-free
+//! [`Texts`](craft_live::Texts) surface.
 //!
-//! The address is the one RFC-0020 gives a CADCraft text: `cadcraft:mtext/<HANDLE>` for an mtext
-//! and `cadcraft:attrib/<HANDLE>/<TAG>` for an attribute of a block reference. The window derives
-//! those addresses from the selection, reads the relay's resolved string through
-//! [`cadcraft_collab_client::LiveRoom::read_text`], writes this participant's own run through
-//! `replace_text`, and pulls the resolved string into the drawing through `adopt_text`. A text is
-//! not an ordered change: applying one moves no version and takes no scope lock. A viewer reads
-//! the shared text and cannot write it; the room and the relay refuse a write as well.
+//! The address is the one RFC-0020 gives a CADCraft text: `cadcraft:mtext/<HANDLE>` for an mtext,
+//! `cadcraft:text/<HANDLE>` for a single-line text, `cadcraft:attdef/<HANDLE>/<TAG>` for an
+//! attribute definition and `cadcraft:attrib/<HANDLE>/<TAG>` for an attribute of a block
+//! reference. The window derives those addresses from the selection, reads the relay's resolved
+//! string through [`cadcraft_collab_client::LiveRoom::read_text`], writes this participant's own
+//! run through `replace_text`, and pulls the resolved string into the drawing through
+//! `adopt_text`. A text is not an ordered change: applying one moves no version and takes no
+//! scope lock. Only an mtext is edited over several lines; the single-line kinds use a
+//! one-line field. A viewer reads the shared text and cannot write it; the room and the relay
+//! refuse a write as well.
 
 use cadcraft_collab_client::{TextAddress, read_text as drawing_text};
 use cadcraft_doc::{Drawing, EntityKind, Handle};
@@ -23,14 +27,20 @@ struct Target {
     label: String,
 }
 
-/// The text addresses of the selected objects: every mtext and every attribute of every selected
-/// block reference. Other entities name no lock-free text and are skipped.
+/// The text addresses of the selected objects: every mtext, every single-line text, every
+/// attribute definition and every attribute of every selected block reference. Other entities
+/// name no lock-free text and are skipped.
 fn targets(drawing: &Drawing, selection: &[Handle]) -> Vec<Target> {
     let mut out = Vec::new();
     for handle in selection {
         let Some(entity) = drawing.entity(*handle) else { continue };
         match &entity.kind {
             EntityKind::MText(_) => out.push(Target { address: TextAddress::MText { handle: *handle }, label: format!("MTEXT {}", handle.hex()) }),
+            EntityKind::Text(_) => out.push(Target { address: TextAddress::Text { handle: *handle }, label: format!("TEXT {}", handle.hex()) }),
+            EntityKind::AttDef(attrib) => out.push(Target {
+                address: TextAddress::AttDef { handle: *handle, tag: attrib.tag.clone() },
+                label: format!("ATTDEF {} · {}", handle.hex(), attrib.tag),
+            }),
             EntityKind::Insert(insert) => {
                 for attrib in &insert.attribs {
                     out.push(Target {
@@ -43,6 +53,12 @@ fn targets(drawing: &Drawing, selection: &[Handle]) -> Vec<Target> {
         }
     }
     out
+}
+
+/// Whether the window edits this address over several lines: only an `MTEXT` does; a single-line
+/// `TEXT`, an `ATTDEF` and an insert's attribute use a one-line field.
+fn multiline(address: &TextAddress) -> bool {
+    matches!(address, TextAddress::MText { .. })
 }
 
 #[derive(Clone, Default)]
@@ -130,7 +146,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
                 return;
             }
             let Some(address) = state.address.clone() else {
-                ui.weak(crate::tl!("Select an MTEXT or a block attribute to edit its shared text."));
+                ui.weak(crate::tl!("Select an MTEXT, a TEXT, an ATTDEF or a block attribute to edit its shared text."));
                 return;
             };
             let label = available
@@ -159,7 +175,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
             });
             ui.separator();
 
-            let multiline = matches!(state.address, Some(TextAddress::MText { .. }));
+            let multiline = state.address.as_ref().is_some_and(multiline);
             let edit =
                 if multiline { egui::TextEdit::multiline(&mut state.draft).desired_rows(4) } else { egui::TextEdit::singleline(&mut state.draft) };
             let response = ui.add_enabled(can_write, edit.desired_width(f32::INFINITY).hint_text(crate::tl!("Text")));
@@ -282,6 +298,23 @@ mod tests {
         }
     }
 
+    fn single(value: &str) -> Text {
+        Text {
+            insert: Vec3::new(1.5, 2.5, 0.0),
+            align_pt: None,
+            height: 3.5,
+            value: value.into(),
+            rotation: 0.25,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Notes".into(),
+            halign: Default::default(),
+            valign: Default::default(),
+            backwards: false,
+            upside_down: false,
+        }
+    }
+
     fn drawing() -> Drawing {
         let mut drawing = Drawing::new_metric();
         let model = drawing.space_mut(&Space::Model).expect("model space");
@@ -290,19 +323,35 @@ mod tests {
             Handle(0x41),
             EntityKind::Insert(Insert { block: "TITLE".into(), attribs: vec![attrib("PART_NO", "A-1")], ..Insert::default() }),
         ));
+        model.push(Entity::new(Handle(0x51), EntityKind::Text(single("old"))));
+        model.push(Entity::new(Handle(0x52), EntityKind::AttDef(attrib("DESC", "draft"))));
         drawing
     }
 
     #[test]
-    fn the_selection_names_every_mtext_and_block_attribute_address() {
+    fn the_selection_names_every_mtext_text_attdef_and_block_attribute_address() {
         let drawing = drawing();
-        let found = targets(&drawing, &[Handle(0x2A), Handle(0x41), Handle(0x99)]);
-        assert_eq!(found.len(), 2);
+        let found = targets(&drawing, &[Handle(0x2A), Handle(0x41), Handle(0x51), Handle(0x52), Handle(0x99)]);
+        assert_eq!(found.len(), 4);
         assert_eq!(found[0].address, TextAddress::MText { handle: Handle(0x2A) });
         assert_eq!(found[0].label, "MTEXT 2A");
         assert_eq!(found[1].address, TextAddress::Attribute { handle: Handle(0x41), tag: "PART_NO".into() });
         assert_eq!(found[1].label, "INSERT 41 · PART_NO");
         assert_eq!(found[1].address.text_id().as_str(), "cadcraft:attrib/41/PART_NO");
+        assert_eq!(found[2].address, TextAddress::Text { handle: Handle(0x51) });
+        assert_eq!(found[2].label, "TEXT 51");
+        assert_eq!(found[2].address.text_id().as_str(), "cadcraft:text/51");
+        assert_eq!(found[3].address, TextAddress::AttDef { handle: Handle(0x52), tag: "DESC".into() });
+        assert_eq!(found[3].label, "ATTDEF 52 · DESC");
+        assert_eq!(found[3].address.text_id().as_str(), "cadcraft:attdef/52/DESC");
+    }
+
+    #[test]
+    fn only_an_mtext_takes_the_multiline_field() {
+        assert!(multiline(&TextAddress::MText { handle: Handle(0x2A) }));
+        assert!(!multiline(&TextAddress::Text { handle: Handle(0x51) }));
+        assert!(!multiline(&TextAddress::AttDef { handle: Handle(0x52), tag: "DESC".into() }));
+        assert!(!multiline(&TextAddress::Attribute { handle: Handle(0x41), tag: "PART_NO".into() }));
     }
 
     /// A relay enough for the text surface: one `TextStore` per document and a stable session.
@@ -400,38 +449,53 @@ mod tests {
 
     #[test]
     fn two_windows_writing_the_same_text_converge_on_the_relays_reading() {
-        let handle = Handle(0x2A);
-        let address = TextAddress::MText { handle };
         let base = drawing();
-        let relay = TextRelay::new(Role::Edit);
-        let mut ann = crate::collab::Collab::disabled();
-        ann.start_live(Box::new(relay.clone()), DocumentId::new("plan.dxf"), "ann".into(), Role::Edit, window(base.clone()), 0).expect("ann joins");
-        let mut bob = crate::collab::Collab::disabled();
-        bob.start_live(Box::new(relay), DocumentId::new("plan.dxf"), "bob".into(), Role::Edit, window(base), 0).expect("bob joins");
+        for address in [
+            TextAddress::MText { handle: Handle(0x2A) },
+            TextAddress::Text { handle: Handle(0x51) },
+            TextAddress::AttDef { handle: Handle(0x52), tag: "DESC".into() },
+            TextAddress::Attribute { handle: Handle(0x41), tag: "PART_NO".into() },
+        ] {
+            let relay = TextRelay::new(Role::Edit);
+            let mut ann = crate::collab::Collab::disabled();
+            ann.start_live(Box::new(relay.clone()), DocumentId::new("plan.dxf"), "ann".into(), Role::Edit, window(base.clone()), 0)
+                .expect("ann joins");
+            let mut bob = crate::collab::Collab::disabled();
+            bob.start_live(Box::new(relay), DocumentId::new("plan.dxf"), "bob".into(), Role::Edit, window(base.clone()), 0).expect("bob joins");
 
-        ann.live_replace_text(&address, "Ann").expect("ann writes").expect("the mirror");
-        bob.live_replace_text(&address, "Bob").expect("bob writes").expect("the mirror");
-        let resolved = ann.live_text(&address).expect("read").expect("the relay's text");
-        assert_eq!(resolved, bob.live_text(&address).expect("read").expect("the relay's text"), "both windows converge");
-        assert!(resolved.contains("Ann") && resolved.contains("Bob"), "each participant's run is kept: {resolved}");
-        let ann_drawing = ann.live_adopt_text(&address).expect("adopt").expect("the text");
-        let bob_drawing = bob.live_adopt_text(&address).expect("adopt").expect("the text");
-        assert_eq!(drawing_text(&ann_drawing, &address).as_deref(), Some(resolved.as_str()), "ann's drawing is the relay's string");
-        assert_eq!(drawing_text(&bob_drawing, &address).as_deref(), Some(resolved.as_str()), "bob's drawing is the relay's string");
+            ann.live_replace_text(&address, "Ann").expect("ann writes").expect("the mirror");
+            bob.live_replace_text(&address, "Bob").expect("bob writes").expect("the mirror");
+            assert_eq!(ann.live_version(), Some(0), "a text moves no drawing version");
+            let resolved = ann.live_text(&address).expect("read").expect("the relay's text");
+            assert_eq!(resolved, bob.live_text(&address).expect("read").expect("the relay's text"), "both windows converge at {address:?}");
+            assert!(resolved.contains("Ann") && resolved.contains("Bob"), "each participant's run is kept at {address:?}: {resolved}");
+            let ann_drawing = ann.live_adopt_text(&address).expect("adopt").expect("the text");
+            let bob_drawing = bob.live_adopt_text(&address).expect("adopt").expect("the text");
+            assert_eq!(drawing_text(&ann_drawing, &address).as_deref(), Some(resolved.as_str()), "ann's drawing is the relay's string");
+            assert_eq!(drawing_text(&bob_drawing, &address).as_deref(), Some(resolved.as_str()), "bob's drawing is the relay's string");
+        }
     }
 
     #[test]
     fn a_viewer_reads_the_shared_text_and_is_refused_a_write() {
-        let address = TextAddress::MText { handle: Handle(0x2A) };
-        let mut collab = live(Role::View, drawing());
-        assert_eq!(collab.live_text(&address).expect("a viewer reads"), None);
-        assert!(collab.live_replace_text(&address, "no").is_err());
-        assert_eq!(collab.live_text(&address).expect("read"), None);
+        for address in [
+            TextAddress::MText { handle: Handle(0x2A) },
+            TextAddress::Text { handle: Handle(0x51) },
+            TextAddress::AttDef { handle: Handle(0x52), tag: "DESC".into() },
+            TextAddress::Attribute { handle: Handle(0x41), tag: "PART_NO".into() },
+        ] {
+            let mut collab = live(Role::View, drawing());
+            assert_eq!(collab.live_text(&address).expect("a viewer reads"), None, "the relay holds no text yet");
+            assert!(collab.live_replace_text(&address, "no").is_err(), "a viewer cannot write {address:?}");
+            assert_eq!(collab.live_text(&address).expect("read"), None, "the refusal wrote nothing");
+        }
     }
 
     #[test]
     fn the_address_of_a_text_is_the_contract_id() {
         assert_eq!(mtext_text_id(Handle(0x2A)).as_str(), "cadcraft:mtext/2A");
+        assert_eq!(TextAddress::Text { handle: Handle(0x51) }.text_id().as_str(), "cadcraft:text/51");
+        assert_eq!(TextAddress::AttDef { handle: Handle(0x52), tag: "DESC".into() }.text_id().as_str(), "cadcraft:attdef/52/DESC");
         assert_eq!(TextAddress::Attribute { handle: Handle(0x41), tag: "PART_NO".into() }.text_id().as_str(), "cadcraft:attrib/41/PART_NO");
     }
 }

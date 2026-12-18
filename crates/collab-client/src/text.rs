@@ -2,10 +2,11 @@
 //!
 //! RFC-0020 keeps text lock-free: a [`TextOp`] names characters causally, so the relay sequences
 //! it without a scope lock and the engine merges concurrent operations in any order and on a
-//! repeat. A CADCraft text is the contents of one `MTEXT` entity or the value of one attribute of
-//! a block reference; the [`TextId`] is derived from the entity's file `Handle`, so two replicas
-//! name the same text without a table. Everything else about the entity — its geometry, its
-//! style, an attribute's placement — stays on the ordered change set: only the characters are
+//! repeat. A CADCraft text is the contents of one `MTEXT` entity, the value of one single-line
+//! `TEXT` entity, the value of one `ATTDEF` entity, or the value of one attribute of a block
+//! reference; the [`TextId`] is derived from the entity's file `Handle`, so two replicas name
+//! the same text without a table. Everything else about the entity — its geometry, its style,
+//! an attribute's placement — stays on the ordered change set: only the characters are
 //! addressed.
 //!
 //! [`TextStore`] is one replica's end of the contract: the shared [`craft_crdt::CrdtTexts`] store
@@ -24,16 +25,23 @@ use craft_live::{DocumentId, ElementId, ReplicaId, TextError, TextId, TextOp, Te
 pub enum TextAddress {
     /// The raw contents of an `MTEXT` entity (inline codes included).
     MText { handle: Handle },
+    /// The value of one single-line `TEXT` entity (`EntityKind::Text.value`).
+    Text { handle: Handle },
+    /// The value of one `ATTDEF` entity (`EntityKind::AttDef(Attrib).text.value`), named by the
+    /// entity's handle and the attribute definition's tag.
+    AttDef { handle: Handle, tag: String },
     /// The value of one attribute of a block reference, named by the reference's handle and the
     /// attribute's tag.
     Attribute { handle: Handle, tag: String },
 }
 
 impl TextAddress {
-    /// The contract id this address maps to. An mtext and an attribute never share an id.
+    /// The contract id this address maps to. No two kinds share an id.
     pub fn text_id(&self) -> TextId {
         match self {
             TextAddress::MText { handle } => mtext_text_id(*handle),
+            TextAddress::Text { handle } => text_text_id(*handle),
+            TextAddress::AttDef { handle, tag } => attdef_text_id(*handle, tag),
             TextAddress::Attribute { handle, tag } => attribute_text_id(*handle, tag),
         }
     }
@@ -42,6 +50,16 @@ impl TextAddress {
 /// The stable id of one `MTEXT` entity's contents.
 pub fn mtext_text_id(handle: Handle) -> TextId {
     TextId::new(format!("cadcraft:mtext/{}", handle.hex()))
+}
+
+/// The stable id of one single-line `TEXT` entity's value.
+pub fn text_text_id(handle: Handle) -> TextId {
+    TextId::new(format!("cadcraft:text/{}", handle.hex()))
+}
+
+/// The stable id of one `ATTDEF` entity's value.
+pub fn attdef_text_id(handle: Handle, tag: &str) -> TextId {
+    TextId::new(format!("cadcraft:attdef/{}/{}", handle.hex(), tag))
 }
 
 /// The stable id of one block reference's attribute value.
@@ -57,6 +75,15 @@ pub fn parse_text_id(text: &TextId) -> Option<TextAddress> {
             let handle = Handle::parse_hex(parts.next()?)?;
             parts.next().is_none().then_some(TextAddress::MText { handle })
         }
+        "cadcraft:text" => {
+            let handle = Handle::parse_hex(parts.next()?)?;
+            parts.next().is_none().then_some(TextAddress::Text { handle })
+        }
+        "cadcraft:attdef" => {
+            let handle = Handle::parse_hex(parts.next()?)?;
+            let tag = parts.next()?;
+            (!tag.is_empty()).then(|| TextAddress::AttDef { handle, tag: tag.to_owned() })
+        }
         "cadcraft:attrib" => {
             let handle = Handle::parse_hex(parts.next()?)?;
             let tag = parts.next()?;
@@ -66,11 +93,20 @@ pub fn parse_text_id(text: &TextId) -> Option<TextAddress> {
     }
 }
 
-/// What the drawing holds at `address` today: the mtext's contents or the attribute's value.
+/// What the drawing holds at `address` today: the mtext's contents, the text's value, the
+/// attribute definition's value or the attribute's value.
 pub fn read_text(drawing: &Drawing, address: &TextAddress) -> Option<String> {
     match address {
         TextAddress::MText { handle } => match &drawing.entity(*handle)?.kind {
             EntityKind::MText(mtext) => Some(mtext.contents.clone()),
+            _ => None,
+        },
+        TextAddress::Text { handle } => match &drawing.entity(*handle)?.kind {
+            EntityKind::Text(text) => Some(text.value.clone()),
+            _ => None,
+        },
+        TextAddress::AttDef { handle, tag } => match &drawing.entity(*handle)?.kind {
+            EntityKind::AttDef(attrib) if &attrib.tag == tag => Some(attrib.text.value.clone()),
             _ => None,
         },
         TextAddress::Attribute { handle, tag } => match &drawing.entity(*handle)?.kind {
@@ -83,7 +119,9 @@ pub fn read_text(drawing: &Drawing, address: &TextAddress) -> Option<String> {
 /// Write a text the relay resolved into the drawing without moving a version.
 ///
 /// The text surface is lock-free, so this is the local mirror of a string the relay's engine
-/// resolved, not an ordered change: the entity keeps its handle, its geometry and its style.
+/// resolved, not an ordered change: the entity keeps its handle, its geometry and its style. An
+/// entity of another kind, a tag the attribute definition does not carry, or an entity the
+/// ordered change set already deleted is [`TextError::Unknown`] and writes nothing.
 pub fn write_text(drawing: &mut Drawing, address: &TextAddress, resolved: &str) -> Result<(), TextError> {
     match address {
         TextAddress::MText { handle } => {
@@ -94,6 +132,36 @@ pub fn write_text(drawing: &mut Drawing, address: &TextAddress, resolved: &str) 
                 .modify_entity(*handle, |entity| {
                     if let EntityKind::MText(mtext) = &mut entity.kind {
                         mtext.contents = resolved.to_owned();
+                    }
+                })
+                .map_err(|_| TextError::Unknown)
+        }
+        TextAddress::Text { handle } => {
+            if !matches!(drawing.entity(*handle).map(|entity| &entity.kind), Some(EntityKind::Text(_))) {
+                return Err(TextError::Unknown);
+            }
+            drawing
+                .modify_entity(*handle, |entity| {
+                    if let EntityKind::Text(text) = &mut entity.kind {
+                        text.value = resolved.to_owned();
+                    }
+                })
+                .map_err(|_| TextError::Unknown)
+        }
+        TextAddress::AttDef { handle, tag } => {
+            let present = matches!(
+                drawing.entity(*handle).map(|entity| &entity.kind),
+                Some(EntityKind::AttDef(attrib)) if &attrib.tag == tag
+            );
+            if !present {
+                return Err(TextError::Unknown);
+            }
+            drawing
+                .modify_entity(*handle, |entity| {
+                    if let EntityKind::AttDef(attrib) = &mut entity.kind
+                        && &attrib.tag == tag
+                    {
+                        attrib.text.value = resolved.to_owned();
                     }
                 })
                 .map_err(|_| TextError::Unknown)
@@ -193,6 +261,7 @@ impl Texts for TextStore {
 /// An append chains after the previous character this draft wrote, and [`TextDraft::clear`]
 /// tombstones exactly those characters. A character another replica inserted inside that run is
 /// not named, so the engine keeps it.
+#[derive(Clone, Debug)]
 pub struct TextDraft {
     text: TextId,
     replica: ReplicaId,
@@ -248,10 +317,29 @@ impl TextDraft {
 
 #[cfg(test)]
 mod tests {
-    use super::{TextAddress, TextDraft, TextStore, attribute_text_id, mtext_text_id, parse_text_id, read_text, write_text};
+    use super::{
+        TextAddress, TextDraft, TextStore, attdef_text_id, attribute_text_id, mtext_text_id, parse_text_id, read_text, text_text_id, write_text,
+    };
     use cadcraft_doc::geom::Vec3;
     use cadcraft_doc::{Attrib, Drawing, Entity, EntityKind, Handle, Insert, MText, Space, Text};
-    use craft_live::{DocumentId, ElementId, ReplicaId, TextOp, Texts};
+    use craft_live::{DocumentId, ElementId, ReplicaId, TextError, TextOp, Texts};
+
+    fn single(value: &str) -> Text {
+        Text {
+            insert: Vec3::new(1.5, 2.5, 0.0),
+            align_pt: None,
+            height: 3.5,
+            value: value.into(),
+            rotation: 0.25,
+            width_factor: 1.0,
+            oblique: 0.0,
+            style: "Notes".into(),
+            halign: Default::default(),
+            valign: Default::default(),
+            backwards: false,
+            upside_down: false,
+        }
+    }
 
     fn mtext(contents: &str) -> EntityKind {
         EntityKind::MText(MText {
@@ -311,6 +399,21 @@ mod tests {
         assert_ne!(text, value);
         assert_eq!(parse_text_id(&craft_live::TextId::new("cadcraft:attrib/2A")), None, "an attribute without a tag names nothing");
         assert_eq!(parse_text_id(&craft_live::TextId::new("gridcraft:cell/0/A1")), None);
+    }
+
+    #[test]
+    fn a_text_and_an_attdef_have_stable_distinct_ids() {
+        let text = text_text_id(Handle(0x2A));
+        assert_eq!(text.as_str(), "cadcraft:text/2A");
+        assert_eq!(parse_text_id(&text), Some(TextAddress::Text { handle: Handle(0x2A) }));
+        assert_eq!(parse_text_id(&craft_live::TextId::new("cadcraft:text/2A/x")), None, "a text id carries no tag");
+
+        let def = attdef_text_id(Handle(0x2A), "PART_NO");
+        assert_eq!(def.as_str(), "cadcraft:attdef/2A/PART_NO");
+        assert_eq!(parse_text_id(&def), Some(TextAddress::AttDef { handle: Handle(0x2A), tag: "PART_NO".into() }));
+        assert_eq!(parse_text_id(&craft_live::TextId::new("cadcraft:attdef/2A")), None, "an attdef without a tag names nothing");
+        assert_ne!(text, def);
+        assert_ne!(def, attribute_text_id(Handle(0x2A), "PART_NO"), "a definition and an insert's attribute never share an id");
     }
 
     #[test]
@@ -437,6 +540,50 @@ mod tests {
             Err(craft_live::TextError::Unknown)
         );
         assert_eq!(read_text(&drawing, &TextAddress::MText { handle: Handle(0x99) }), None);
+        assert_eq!(drawing.entity_count(), 2, "a text write creates nothing");
+    }
+
+    #[test]
+    fn a_resolved_text_writes_a_single_line_text_and_an_attdef_without_moving_anything() {
+        let mut drawing = Drawing::new_metric();
+        let text_handle = Handle(0x51);
+        let def_handle = Handle(0x52);
+        let model = drawing.space_mut(&Space::Model).expect("model space");
+        model.push(Entity::new(text_handle, EntityKind::Text(single("old"))));
+        let mut def = attrib("DESC", "draft");
+        def.invisible = true;
+        model.push(Entity::new(def_handle, EntityKind::AttDef(def)));
+
+        let address = TextAddress::Text { handle: text_handle };
+        assert_eq!(read_text(&drawing, &address).as_deref(), Some("old"));
+        write_text(&mut drawing, &address, "new").expect("the text takes the resolved value");
+        assert_eq!(read_text(&drawing, &address).as_deref(), Some("new"));
+        let EntityKind::Text(t) = &drawing.entity(text_handle).expect("the text entity").kind else { panic!("still a text") };
+        assert_eq!(t.value, "new");
+        assert_eq!(t.insert, Vec3::new(1.5, 2.5, 0.0), "the insertion point stays");
+        assert_eq!(t.height, 3.5, "the height stays");
+        assert_eq!(t.rotation, 0.25, "the rotation stays");
+        assert_eq!(t.style, "Notes", "the style stays");
+
+        let address = TextAddress::AttDef { handle: def_handle, tag: "DESC".into() };
+        assert_eq!(read_text(&drawing, &address).as_deref(), Some("draft"));
+        write_text(&mut drawing, &address, "issued").expect("the attdef takes the resolved value");
+        assert_eq!(read_text(&drawing, &address).as_deref(), Some("issued"));
+        let EntityKind::AttDef(a) = &drawing.entity(def_handle).expect("the definition entity").kind else { panic!("still an attdef") };
+        assert_eq!(a.tag, "DESC", "the tag stays");
+        assert!(a.invisible, "the flags stay");
+        assert_eq!(a.text.value, "issued");
+        assert_eq!((a.text.insert, a.text.height, a.text.style.as_str()), (Vec3::ZERO, 2.5, "Standard"), "geometry and style stay");
+
+        // Another kind or a tag the entity does not carry is `Unknown` and writes nothing.
+        assert_eq!(write_text(&mut drawing, &TextAddress::Text { handle: def_handle }, "x"), Err(TextError::Unknown));
+        assert_eq!(write_text(&mut drawing, &TextAddress::AttDef { handle: text_handle, tag: "DESC".into() }, "x"), Err(TextError::Unknown));
+        assert_eq!(write_text(&mut drawing, &TextAddress::AttDef { handle: def_handle, tag: "OTHER".into() }, "x"), Err(TextError::Unknown));
+        assert_eq!(write_text(&mut drawing, &TextAddress::Text { handle: Handle(0x99) }, "x"), Err(TextError::Unknown));
+        assert_eq!(read_text(&drawing, &TextAddress::AttDef { handle: def_handle, tag: "OTHER".into() }), None);
+        assert_eq!(read_text(&drawing, &TextAddress::Text { handle: def_handle }), None);
+        assert_eq!(read_text(&drawing, &TextAddress::Text { handle: text_handle }).as_deref(), Some("new"), "refusals wrote nothing");
+        assert_eq!(read_text(&drawing, &TextAddress::AttDef { handle: def_handle, tag: "DESC".into() }).as_deref(), Some("issued"));
         assert_eq!(drawing.entity_count(), 2, "a text write creates nothing");
     }
 }

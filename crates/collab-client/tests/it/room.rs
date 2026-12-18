@@ -8,8 +8,8 @@
 use cadcraft_collab::{TableRegistry, TableRenames, diff_all};
 use cadcraft_collab_client::{LOCK_TTL_MS, LiveRoom, Resume, RoomError, Status, TextAddress, Tick, Window, participants, read_text as text_of};
 use cadcraft_doc::geom::Vec3;
-use cadcraft_doc::{Common, Drawing, Entity, EntityKind, Handle, Layer, MText, Point, Space, Unknown};
-use craft_live::{DocumentId, Role, SessionError};
+use cadcraft_doc::{Attrib, Common, Drawing, Entity, EntityKind, Handle, Layer, MText, Point, Space, Text, Unknown};
+use craft_live::{DocumentId, Role, SessionError, TextError};
 
 use crate::live::{Deferred, MockRelay};
 
@@ -92,9 +92,14 @@ fn a_reconnect_resumes_the_session_and_keeps_the_lock() {
 
     let session = ann.session().clone();
     let history = ann.history().clone();
-    let (mut reconnected, adopted) =
-        LiveRoom::resume(relay.clone(), doc(), "ann", Role::Edit, Resume { drawing: ann.drawing(), version: ann.version(), session, history })
-            .expect("the session resumes");
+    let (mut reconnected, adopted) = LiveRoom::resume(
+        relay.clone(),
+        doc(),
+        "ann",
+        Role::Edit,
+        Resume { drawing: ann.drawing(), version: ann.version(), session, history, drafts: ann.drafts().clone() },
+    )
+    .expect("the session resumes");
     assert!(adopted.is_none(), "nothing was sequenced while the link was down");
 
     engine.add(&Space::Model, Common::default(), point(2.0)).expect("a second point");
@@ -323,6 +328,45 @@ fn open_on(relay: &MockRelay, actor: &str, role: Role, base: Drawing) -> LiveRoo
         .0
 }
 
+fn single(value: &str) -> Text {
+    Text {
+        insert: Vec3::new(1.5, 2.5, 0.0),
+        align_pt: None,
+        height: 3.5,
+        value: value.into(),
+        rotation: 0.25,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Notes".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+        backwards: false,
+        upside_down: false,
+    }
+}
+
+fn attdef(tag: &str, value: &str) -> Attrib {
+    Attrib {
+        tag: tag.into(),
+        text: single(value),
+        invisible: false,
+        constant: false,
+        prompt: String::new(),
+        props: Default::default(),
+        multiline: None,
+        modes: Default::default(),
+    }
+}
+
+/// One single-line `TEXT` and one `ATTDEF` at known handles: the addresses the text surface names.
+fn with_single_and_attdef() -> Drawing {
+    let mut drawing = Drawing::new_metric();
+    let model = drawing.space_mut(&Space::Model).expect("model space");
+    model.push(Entity::new(Handle(0x51), EntityKind::Text(single("old"))));
+    model.push(Entity::new(Handle(0x52), EntityKind::AttDef(attdef("DESC", "draft"))));
+    drawing
+}
+
 /// The lock-free text surface over the room: one editor authors a run, a peer reads and adopts
 /// it, a viewer may read but not write, and no tick sees the text as an ordered change.
 #[test]
@@ -361,6 +405,169 @@ fn a_room_authors_and_adopts_an_mtext_through_the_relay() {
     let mut viewer = open_on(&relay, "vic", Role::View, base);
     assert_eq!(viewer.read_text(&address).expect("a viewer reads"), Some(merged));
     assert_eq!(viewer.append_text(&address, "!"), Err(RoomError::Contract(SessionError::ReadOnly)));
+}
+
+/// The same lock-free surface on the single-line kinds: one `TEXT` value and one `ATTDEF` value
+/// converge across two rooms, keep their geometry and style, and move no version.
+#[test]
+fn a_room_authors_and_adopts_single_line_text_and_attdef_through_the_relay() {
+    for address in [TextAddress::Text { handle: Handle(0x51) }, TextAddress::AttDef { handle: Handle(0x52), tag: "DESC".into() }] {
+        let relay = MockRelay::new();
+        let base = with_single_and_attdef();
+        let mut ann = open_on(&relay, "ann", Role::Edit, base.clone());
+        let mut bob = open_on(&relay, "bob", Role::Edit, base.clone());
+
+        assert_eq!(ann.read_text(&address).expect("read"), None, "the relay has no text there yet");
+        let adopted = ann.append_text(&address, "Note").expect("ann writes").expect("the replica is adopted");
+        assert_eq!(text_of(&adopted, &address).as_deref(), Some("Note"), "the mirror writes the addressed field");
+        assert_eq!(ann.read_text(&address).expect("read").as_deref(), Some("Note"));
+        assert_eq!(ann.version(), 0, "a text moves no version");
+
+        let adopted = bob.adopt_text(&address).expect("bob pulls").expect("the relay has the text");
+        assert_eq!(text_of(&adopted, &address).as_deref(), Some("Note"));
+        assert_eq!(bob.version(), 0, "a text moves no version");
+
+        bob.replace_text(&address, "Cancel").expect("bob writes").expect("the replica is adopted");
+        let merged = bob.read_text(&address).expect("read").expect("the text");
+        assert!(merged.contains("Note") && merged.contains("Cancel"), "both runs survive at {address:?}: {merged}");
+        assert_eq!(ann.read_text(&address).expect("read").as_deref(), Some(merged.as_str()), "both rooms converge at {address:?}");
+        let adopted = ann.adopt_text(&address).expect("ann adopts").expect("the relay has the text");
+        assert_eq!(text_of(&adopted, &address).as_deref(), Some(merged.as_str()), "ann's drawing mirrors the same string");
+
+        // The ordered path never sees the text: a tick with the same engine finds nothing to publish.
+        let tick = ann.tick(&adopted, &TableRenames::default()).expect("ann ticks");
+        assert!(!tick.published, "the text is not an ordered change");
+
+        // The rest of the entity stays where the ordered change set put it.
+        let EntityKind::Text(t) = &adopted.entity(Handle(0x51)).expect("the text entity").kind else { panic!("still a text") };
+        assert_eq!((t.insert, t.height, t.style.as_str()), (Vec3::new(1.5, 2.5, 0.0), 3.5, "Notes"));
+        let EntityKind::AttDef(a) = &adopted.entity(Handle(0x52)).expect("the definition entity").kind else { panic!("still an attdef") };
+        assert_eq!((a.tag.as_str(), a.text.insert, a.text.height), ("DESC", Vec3::new(1.5, 2.5, 0.0), 3.5));
+
+        let mut viewer = open_on(&relay, "vic", Role::View, base);
+        assert_eq!(viewer.read_text(&address).expect("a viewer reads"), Some(merged));
+        assert_eq!(viewer.append_text(&address, "!"), Err(RoomError::Contract(SessionError::ReadOnly)));
+    }
+}
+
+/// A text is not tied to the link: a room that reconnects reads the relay's string and keeps
+/// authoring under the replica it resumed with, and a peer joining later adopts the characters.
+#[test]
+fn a_text_survives_a_reconnect() {
+    let relay = MockRelay::new();
+    let base = with_single_and_attdef();
+    let address = TextAddress::Text { handle: Handle(0x51) };
+    let mut ann = open_on(&relay, "ann", Role::Edit, base.clone());
+    let adopted = ann.replace_text(&address, "Hello").expect("ann writes").expect("the mirror");
+    let resolved = ann.read_text(&address).expect("read").expect("the relay's text");
+    assert_eq!(text_of(&adopted, &address).as_deref(), Some(resolved.as_str()));
+
+    relay.set_down(true);
+    let down = ann.tick(&adopted, &TableRenames::default());
+    assert!(matches!(down, Err(RoomError::Link(_))), "a dropped link is reported: {down:?}");
+    relay.set_down(false);
+
+    let session = ann.session().clone();
+    let history = ann.history().clone();
+    let drafts = ann.drafts().clone();
+    let (mut resumed, adopted) = LiveRoom::resume(
+        relay.clone(),
+        doc(),
+        "ann",
+        Role::Edit,
+        Resume { drawing: ann.drawing(), version: ann.version(), session, history, drafts },
+    )
+    .expect("the session resumes");
+    assert!(adopted.is_none(), "nothing was sequenced while the link was down");
+    assert_eq!(resumed.read_text(&address).expect("read").as_deref(), Some(resolved.as_str()), "the relay keeps the text across the reconnect");
+
+    // The resumed room writes again under the same replica; its kept draft continues the element
+    // counter instead of colliding with the characters it wrote before the drop.
+    let adopted = resumed.replace_text(&address, "Again").expect("the resumed room writes").expect("the mirror");
+    let current = resumed.read_text(&address).expect("read").expect("the relay's text");
+    assert!(current.contains("Again") && !current.contains("Hello"), "the resumed room replaces its own run: {current}");
+    assert_eq!(text_of(&adopted, &address).as_deref(), Some(current.as_str()));
+
+    let mut bob = open_on(&relay, "bob", Role::Edit, base);
+    let adopted = bob.adopt_text(&address).expect("bob pulls").expect("the relay has the text");
+    assert_eq!(text_of(&adopted, &address).as_deref(), Some(current.as_str()), "a peer sees the reconnected room's text");
+}
+
+/// The ordered change set wins over the lock-free mirror: a geometry edit keeps its placement
+/// while the text converges, and an `EntityDelete` leaves the entity absent — a stale resolved
+/// string is refused `Unknown` rather than resurrecting what the change set deleted.
+#[test]
+fn an_ordered_delete_and_geometry_edit_win_over_the_text_mirror() {
+    let relay = MockRelay::new();
+    let base = with_single_and_attdef();
+    let text = TextAddress::Text { handle: Handle(0x51) };
+    let def = TextAddress::AttDef { handle: Handle(0x52), tag: "DESC".into() };
+    let mut ann = open_on(&relay, "ann", Role::Edit, base.clone());
+    let mut bob = open_on(&relay, "bob", Role::Edit, base.clone());
+
+    for address in [&text, &def] {
+        ann.append_text(address, "Ann").expect("ann writes").expect("the mirror");
+        bob.adopt_text(address).expect("bob pulls").expect("the relay has the text");
+    }
+
+    // A geometry edit through the ordered path: move the text, raise it, move the attribute definition.
+    let mut moved = ann.drawing();
+    moved
+        .modify_entity(Handle(0x51), |entity| {
+            if let EntityKind::Text(t) = &mut entity.kind {
+                t.insert = Vec3::new(10.0, 20.0, 0.0);
+                t.height = 5.0;
+            }
+        })
+        .expect("the text entity");
+    moved
+        .modify_entity(Handle(0x52), |entity| {
+            if let EntityKind::AttDef(a) = &mut entity.kind {
+                a.text.insert = Vec3::new(7.0, 0.0, 0.0);
+            }
+        })
+        .expect("the definition entity");
+    assert!(ann.tick(&moved, &TableRenames::default()).expect("ann ticks").published);
+    assert_eq!(ann.version(), 1, "the geometry edit is an ordered change");
+
+    let adopted = bob.tick(&bob.drawing(), &TableRenames::default()).expect("bob ticks").applied.expect("bob adopts the geometry edit");
+    let EntityKind::Text(t) = &adopted.entity(Handle(0x51)).expect("the text entity").kind else { panic!("still a text") };
+    assert_eq!((t.insert, t.height), (Vec3::new(10.0, 20.0, 0.0), 5.0), "the geometry edit reached the peer");
+    assert!(text_of(&adopted, &text).expect("the text").contains("Ann"), "the peer keeps the text through the geometry edit");
+    let EntityKind::AttDef(a) = &adopted.entity(Handle(0x52)).expect("the definition entity").kind else { panic!("still an attdef") };
+    assert_eq!(a.text.insert, Vec3::new(7.0, 0.0, 0.0), "the attribute definition's geometry edit reached the peer");
+
+    // The lock-free text mirror writes only the characters: the ordered placement stays.
+    for address in [&text, &def] {
+        bob.replace_text(address, "Bob").expect("bob writes").expect("the mirror");
+        let merged = bob.read_text(address).expect("read").expect("the text");
+        assert!(merged.contains("Bob"), "bob's run is in the relay's reading: {merged}");
+        let mirrored = ann.adopt_text(address).expect("ann adopts").expect("the relay has the text");
+        assert_eq!(text_of(&mirrored, address).as_deref(), Some(merged.as_str()), "the two replicas agree at {address:?}");
+    }
+    let current = ann.drawing();
+    let EntityKind::Text(t) = &current.entity(Handle(0x51)).expect("the text entity").kind else { panic!("still a text") };
+    assert_eq!((t.insert, t.height), (Vec3::new(10.0, 20.0, 0.0), 5.0), "the text mirror did not move the ordered placement");
+    let EntityKind::AttDef(a) = &current.entity(Handle(0x52)).expect("the definition entity").kind else { panic!("still an attdef") };
+    assert_eq!(a.text.insert, Vec3::new(7.0, 0.0, 0.0), "the attribute mirror did not move the ordered placement");
+
+    // An `EntityDelete` through the ordered path wins: the entities stay gone on both rooms and
+    // a stale resolved string from the relay is refused rather than recreating them.
+    relay.advance_ms(LOCK_TTL_MS + 1);
+    let mut deleted = bob.drawing();
+    deleted.remove_entity(Handle(0x51)).expect("the text entity");
+    deleted.remove_entity(Handle(0x52)).expect("the definition entity");
+    assert!(bob.tick(&deleted, &TableRenames::default()).expect("bob ticks").published);
+    assert_eq!(bob.version(), 2, "the delete is an ordered change");
+    let adopted = ann.tick(&ann.drawing(), &TableRenames::default()).expect("ann ticks").applied.expect("ann adopts the delete");
+    assert!(adopted.entity(Handle(0x51)).is_none() && adopted.entity(Handle(0x52)).is_none(), "the peer's entities are deleted");
+    assert_eq!(text_of(&ann.drawing(), &text), None, "a deleted text is not in the drawing");
+    assert_eq!(text_of(&ann.drawing(), &def), None, "a deleted definition is not in the drawing");
+    for address in [&text, &def] {
+        assert!(ann.read_text(address).expect("read").is_some(), "the relay's text engine still holds the characters");
+        assert_eq!(ann.adopt_text(address), Err(RoomError::Text(TextError::Unknown)), "the mirror refuses a deleted entity at {address:?}");
+    }
+    assert!(ann.drawing().entity(Handle(0x51)).is_none() && ann.drawing().entity(Handle(0x52)).is_none(), "the delete wins: no entity comes back");
 }
 
 /// A drawing holding an object CADCraft does not model joins with the warning and keeps editing:
@@ -443,9 +650,14 @@ fn undo_survives_a_reconnect() {
     let history = ann.history().clone();
     assert_eq!(history.actor(), "ann");
     let session = ann.session().clone();
-    let (mut resumed, adopted) =
-        LiveRoom::resume(relay.clone(), doc(), "ann", Role::Edit, Resume { drawing: ann.drawing(), version: ann.version(), session, history })
-            .expect("the session resumes");
+    let (mut resumed, adopted) = LiveRoom::resume(
+        relay.clone(),
+        doc(),
+        "ann",
+        Role::Edit,
+        Resume { drawing: ann.drawing(), version: ann.version(), session, history, drafts: ann.drafts().clone() },
+    )
+    .expect("the session resumes");
     assert!(adopted.is_none(), "nothing was sequenced while the link was down");
     assert_eq!(resumed.undo_len(), 1, "the steps came with the history");
 

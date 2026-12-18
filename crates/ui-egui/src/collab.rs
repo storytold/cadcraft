@@ -461,11 +461,13 @@ impl Collab {
         let drawing = live.room.drawing();
         let version = live.room.version();
         let session = SessionId::new(live.room.session().as_str());
-        // This participant's own steps travel to the resumed room: a reconnect does not take
-        // back its undo. They are cloned, so a refused resume leaves the old room's history as it
-        // was.
+        // This participant's own steps and text drafts travel to the resumed room: a reconnect
+        // does not take back its undo and only continues each draft's element counter under the
+        // replica the relay grants again. They are cloned, so a refused resume leaves the old
+        // room's history and drafts as they were.
         let history = live.room.history().clone();
-        let resume = Resume { drawing, version, session, history };
+        let drafts = live.room.drafts().clone();
+        let resume = Resume { drawing, version, session, history, drafts };
         match LiveRoom::resume(link, document.clone(), actor.clone(), role, resume) {
             Ok((room, adopted)) => {
                 self.role = adapter_role(room.role());
