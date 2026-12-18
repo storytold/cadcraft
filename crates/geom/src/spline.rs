@@ -180,10 +180,15 @@ impl Spline {
         // A span's bound covers the curve up to its end knot, but the span's last step is drawn to
         // the next span's first point, so at a jump the bound does not hold.
         let jumps = !polynomial && self.jumps();
+        // With no span, or more spans than the cap has segments, the spline takes one grid over
+        // its domain; that is settled before any span's bound is computed, as none would be used.
+        let count = self.indexed_knot_spans().take(MAX_SAMPLES + 1).count();
+        if count == 0 || count > MAX_SAMPLES {
+            return self.samples(self.sample_count(tol).max(1)).collect();
+        }
         // Each span with its control-polygon length and the segments it needs by itself.
         let spans: Vec<_> = self
             .indexed_knot_spans()
-            .take(MAX_SAMPLES + 1)
             .map(|(j, a, b)| {
                 let length: f64 = self
                     .control
@@ -229,9 +234,6 @@ impl Spline {
             .into_iter()
             .map(|(a, b, length, bound, unbounded)| (a, b, length, if bounded { bound.map_or(unbounded, |n| n.max(1)) } else { unbounded }))
             .collect();
-        if spans.is_empty() || spans.len() > MAX_SAMPLES {
-            return self.samples(self.sample_count(tol).max(1)).collect();
-        }
         // The whole spline takes the segments its control polygon calls for (`sample_count`,
         // scale-free and with its floor), as it did before the spans were sampled one by one:
         // a floor for each span multiplies the count by the number of spans (#3920). Each span

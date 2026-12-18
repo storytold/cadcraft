@@ -964,6 +964,19 @@ fn a_rational_spline_that_jumps_at_a_knot_is_sampled_as_before() {
     }
 }
 
+/// A rational spline with more spans than the cap has segments, each with positive weights and
+/// a bound, is drawn on the one even grid over its domain, as before #3872 (its spans' bounds
+/// could not be used; they are not computed there).
+#[test]
+fn a_rational_spline_with_more_spans_than_the_cap_takes_one_grid() {
+    let control: Vec<Vec2> = (0..MAX_SAMPLES + 3).map(|i| Vec2::new(i as f64, (i % 2) as f64)).collect();
+    let s = Spline { weights: (0..control.len()).map(|i| if i % 2 == 1 { 2.0 } else { 1.0 }).collect(), ..Spline::from_control(control, 2) };
+    assert_eq!(s.knot_spans().count(), MAX_SAMPLES + 1);
+    for tol in [1.0, 0.01] {
+        assert_eq!(s.tessellate(tol), s.samples(s.sample_count(tol)).collect::<Vec<_>>(), "tolerance {tol}");
+    }
+}
+
 /// A span is taken as flat only when each weight it uses is positive: with fewer weights than
 /// control points the rest are 1, and one that is not positive lets the span leave its hull.
 #[test]
