@@ -94,6 +94,7 @@ impl DashStyle {
         match run_style(s, &p) {
             Ok(_) => {
                 s.echo(format!("Text style {} is now current.", self.name));
+                s.echo("Big font and annotative are not asked here and keep their current values; set them with the style command.");
                 Ok(Step::Done)
             }
             Err(e) => {
