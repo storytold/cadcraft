@@ -93,11 +93,13 @@ pub(super) struct CopyToLayer {
     /// Whether the user agreed to make `layer`: a layer that was there when it was chosen and is gone
     /// when the copy is made is not made again.
     may_create: bool,
+    /// Where the chosen existing layer sits in the layer table when it is chosen.
+    slot: Option<usize>,
 }
 
 impl Default for CopyToLayer {
     fn default() -> Self {
-        CopyToLayer { stage: Stage::Objects, sel: SelectPhase::default(), layer: String::new(), may_create: false }
+        CopyToLayer { stage: Stage::Objects, sel: SelectPhase::default(), layer: String::new(), may_create: false, slot: None }
     }
 }
 
@@ -113,6 +115,14 @@ impl CopyToLayer {
         if d.layer(&self.layer).is_none() && (!self.may_create || swapped) {
             s.set_selection(Vec::new());
             s.echo(format!("no layer `{}`", self.layer));
+            return Ok(Step::Done);
+        }
+        // Layers have no identity apart from their name, so the place a chosen layer holds in the
+        // table stands for it: a layer renamed while the prompt waited, with another taking its old
+        // name, is not the one that was chosen.
+        if self.slot.is_some_and(|i| d.layers.position_by_name(&self.layer) != Some(i)) {
+            s.set_selection(Vec::new());
+            s.echo(format!("Layer \"{}\" is no longer the layer that was chosen; nothing was copied.", self.layer));
             return Ok(Step::Done);
         }
         let r = run_copytolayer(s, &json!({ "handles": handles, "layer": self.layer, "create": self.may_create, "delta": [delta.x, delta.y] }));
@@ -139,6 +149,7 @@ impl CopyToLayer {
                 self.stage = Stage::Target;
             }
             Some(l) => {
+                self.slot = d.layers.position_by_name(&l);
                 self.layer = l;
                 self.may_create = false;
                 self.stage = Stage::Base;
@@ -225,6 +236,7 @@ impl Interactive for CopyToLayer {
             (Stage::Create(name), i) => match yes_no(&self.prompt(s), &i) {
                 Some(true) => {
                     self.layer = name;
+                    self.slot = None;
                     self.may_create = true;
                     self.stage = Stage::Base;
                 }

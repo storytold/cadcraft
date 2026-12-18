@@ -334,3 +334,23 @@ fn a_picked_name_missing_from_the_table_is_not_swapped_for_its_trimmed_form() {
     assert_eq!(model_len(&s), before, "nothing was copied");
     assert!(s.log.iter().any(|l| l.contains("no layer")), "{:?}", s.log);
 }
+
+/// The chosen layer is renamed while the prompt waits and another layer takes its old name: that is
+/// not the layer that was chosen, so nothing is copied.
+#[test]
+fn a_layer_that_took_the_chosen_layers_name_is_not_the_destination() {
+    let (mut s, zero, a) = scene();
+    s.start("copytolayer").unwrap();
+    s.input(Input::Pick(vec![zero])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Pick(vec![a])).unwrap();
+    assert!(s.prompt_text().contains("base point"), "{}", s.prompt_text());
+    s.execute("rename", &json!({ "table": "layer", "from": "A", "to": "A2" })).unwrap();
+    s.doc_mut().unwrap().layers.push(cadcraft_doc::Layer::new("A"));
+    let before = model_len(&s);
+    s.log.clear();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(model_len(&s), before, "nothing was copied");
+    assert!(s.log.iter().any(|l| l.contains("no longer the layer")), "{:?}", s.log);
+}
