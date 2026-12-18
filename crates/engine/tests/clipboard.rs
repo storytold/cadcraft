@@ -8,7 +8,9 @@ use cadcraft_engine::Session;
 use cadcraft_engine::cmd::clipboard;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
-use cadcraft_engine::doc::{Block, Common, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line};
+use cadcraft_engine::doc::{
+    Block, Common, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MLine, MLineElement, MLineJust, MLineStyle,
+};
 use cadcraft_engine::geom::{Vec2, Vec3};
 use serde_json::json;
 
@@ -28,6 +30,7 @@ fn insert(d: &mut Drawing, block: &str, at: (f64, f64)) -> Entity {
         rows: 1,
         col_spacing: 0.0,
         row_spacing: 0.0,
+        clip: None,
     });
     Entity { handle: d.new_handle(), common: Common::default(), kind }
 }
@@ -117,6 +120,51 @@ fn paste_into_another_drawing_brings_layers_and_blocks() {
     assert!(s.doc().unwrap().model.is_empty());
 }
 
+/// Multiline style WALL with `linetype` on its upper element.
+fn wall_style(linetype: &str) -> MLineStyle {
+    let upper = MLineElement { offset: 3.0, linetype: linetype.into(), ..Default::default() };
+    let lower = MLineElement { offset: -3.0, ..Default::default() };
+    MLineStyle { name: "WALL".into(), elements: vec![upper, lower], ..Default::default() }
+}
+
+/// A pasted multiline brings its style and the linetypes of the elements, the style's and its own
+/// (drawn before the style changed, say).
+#[test]
+fn a_pasted_multiline_brings_its_style_and_linetypes() {
+    let mut a = Drawing::new_metric();
+    for n in ["CENTER", "HIDDEN", "PHANTOM"] {
+        a.linetypes.push(Linetype::simple(n, "", &[1.0, -0.5]));
+    }
+    a.mline_styles.push(wall_style("CENTER"));
+    a.mline_styles.push(MLineStyle { name: "UNUSED".into(), ..wall_style("PHANTOM") });
+    let ml = MLine::new(&wall_style("HIDDEN"), &[Vec2::new(0.0, 0.0), Vec2::new(50.0, 0.0)], false, MLineJust::Zero, 1.0);
+    let handle = a.new_handle();
+    a.model.push(Entity::new(handle, EntityKind::MLine(ml)));
+
+    let mut s = Session::empty();
+    let a = s.open_drawing(a, "A", None);
+    let b = s.open_drawing(Drawing::new_metric(), "B", None);
+    let mut own = Drawing::new_metric();
+    own.mline_styles.push(wall_style("ByLayer"));
+    let c = s.open_drawing(own, "C", None);
+    s.active = a;
+    s.execute("copyclip", &json!({ "handles": handles(&s) })).unwrap();
+
+    s.active = b;
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.mline_style("WALL"), Some(&wall_style("CENTER")));
+    assert!(d.linetype("CENTER").is_some(), "the linetype of the style's element");
+    assert!(d.linetype("HIDDEN").is_some(), "the linetype of the multiline's element");
+    assert!(d.mline_style("UNUSED").is_none() && d.linetype("PHANTOM").is_none(), "nothing the multiline doesn't use");
+
+    // A drawing with a WALL of its own keeps it.
+    s.active = c;
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+    let walls: Vec<&MLineStyle> = s.doc().unwrap().mline_styles.iter().filter(|t| t.name == "WALL").collect();
+    assert_eq!(walls, [&wall_style("ByLayer")]);
+}
+
 #[test]
 fn pasteorig_pastes_only_into_another_drawing() {
     let mut s = Session::empty();
@@ -170,6 +218,118 @@ fn pasteblock_makes_a_block_of_the_clipboard() {
     assert!(d.block("DOOR").is_some() && d.layer("HINGE").is_some());
 }
 
+#[test]
+fn cutbase_cuts_with_the_given_base_point() {
+    let mut s = Session::empty();
+    let mut da = drawing_a();
+    if let Some(l) = da.layer_mut("WALLS") {
+        l.locked = true;
+    }
+    let a = s.open_drawing(da, "A", None);
+    let b = s.open_drawing(drawing_b(), "B", None);
+    s.active = a;
+    let r = s.execute("cutbase", &json!({ "handles": handles(&s), "base": [5, 5] })).unwrap();
+    // The wall is on a locked layer, so only the door is cut.
+    assert_eq!(r, json!({ "cut": 1, "message": "1 object was on a locked layer." }));
+    assert_eq!(s.clipboard.len(), 1);
+    assert_eq!(s.clipboard_base, Vec2::new(5.0, 5.0));
+    let left = model(&s);
+    assert_eq!(left.len(), 1);
+    assert!(matches!(&left[0].kind, EntityKind::Line(_)), "the wall stays");
+
+    // PASTECLIP places the base point at the insertion point.
+    s.active = b;
+    s.execute("pasteclip", &json!({ "at": [105, 5] })).unwrap();
+    let pasted = model(&s);
+    assert!(matches!(&pasted[0].kind, EntityKind::Insert(i) if i.block == "DOOR" && i.insert.x == 115.0 && i.insert.y == 20.0));
+
+    // Undo in A brings the door back.
+    s.active = a;
+    s.execute("u", &json!({})).unwrap();
+    assert_eq!(s.doc().unwrap().model.len(), 2);
+}
+
+#[test]
+fn cutting_only_locked_objects_keeps_the_clipboard() {
+    let mut s = Session::empty();
+    let mut da = drawing_a();
+    for l in &mut da.layers {
+        l.locked = true;
+    }
+    s.open_drawing(da, "A", None);
+    let hs = handles(&s);
+    s.execute("copyclip", &json!({ "handles": [hs[0]] })).unwrap();
+    let held = s.clipboard.clone();
+    let r = s.execute("cutclip", &json!({ "handles": hs })).unwrap();
+    assert_eq!(r, json!({ "cut": 0, "message": "2 objects were on a locked layer. Nothing was cut." }));
+    assert_eq!(model(&s).len(), 2, "nothing was erased");
+    assert_eq!(s.clipboard.len(), 1, "the clipboard keeps what it held");
+    assert_eq!(s.clipboard[0].handle, held[0].handle);
+
+    // CUTBASE at the command line says so too.
+    s.start("cutbase").unwrap();
+    s.input(cadcraft_engine::Input::Point(Vec2::new(3.0, 4.0))).unwrap();
+    let wall = s.doc().unwrap().model.iter().next().unwrap().handle;
+    s.input(cadcraft_engine::Input::Pick(vec![wall])).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.running.is_none());
+    assert!(s.log.iter().any(|l| l.contains("1 object was on a locked layer. Nothing was cut.")), "{:?}", s.log);
+    assert_eq!(s.clipboard.len(), 1);
+    assert_eq!(model(&s).len(), 2);
+}
+
+#[test]
+fn cutbase_and_copybase_need_a_base_point_and_take_each_object_once() {
+    let mut s = Session::empty();
+    s.open_drawing(drawing_a(), "A", None);
+    let hs = handles(&s);
+    for cmd in ["cutbase", "copybase"] {
+        for p in [json!({ "handles": hs }), json!({ "handles": hs, "base": [5] })] {
+            let e = s.execute(cmd, &p).unwrap_err().to_string();
+            assert!(e.contains("`base` ([x, y]) is required"), "{cmd}: {e}");
+        }
+    }
+    assert_eq!(model(&s).len(), 2, "nothing was cut");
+    assert!(s.clipboard.is_empty(), "nothing was copied");
+
+    // A handle listed twice is copied and cut once.
+    let twice = json!({ "handles": [hs[1], hs[1]], "base": [0, 0] });
+    assert_eq!(s.execute("copybase", &twice).unwrap(), json!({ "copied": 1 }));
+    assert_eq!(s.clipboard.len(), 1);
+    assert_eq!(s.execute("cutbase", &twice).unwrap(), json!({ "cut": 1 }));
+    assert_eq!(s.clipboard.len(), 1);
+    assert_eq!(model(&s).len(), 1);
+}
+
+#[test]
+fn cutbase_asks_for_the_base_point_then_the_objects() {
+    let mut s = Session::empty();
+    s.open_drawing(drawing_a(), "A", None);
+    let hs: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    let undo_before = s.state().unwrap().undo.len();
+    s.start("cutbase").unwrap();
+    assert!(s.prompt_text().contains("Specify base point"), "{}", s.prompt_text());
+    s.input(cadcraft_engine::Input::Point(Vec2::new(3.0, 4.0))).unwrap();
+    assert!(s.prompt_text().contains("Select objects"), "{}", s.prompt_text());
+    s.input(cadcraft_engine::Input::Pick(vec![hs[1]])).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(s.clipboard.len(), 1);
+    assert_eq!(s.clipboard_base, Vec2::new(3.0, 4.0));
+    assert_eq!(model(&s).iter().map(|e| e.handle).collect::<Vec<_>>(), [hs[0]]);
+    assert_eq!(s.state().unwrap().undo.len(), undo_before + 1, "one undo step");
+
+    // With a pickfirst selection, the base point is the only prompt.
+    s.set_selection(vec![hs[0]]);
+    s.start("cutbase").unwrap();
+    assert!(s.prompt_text().contains("Specify base point"), "{}", s.prompt_text());
+    s.input(cadcraft_engine::Input::Point(Vec2::new(1.0, 2.0))).unwrap();
+    assert!(s.running.is_none());
+    assert!(s.doc().unwrap().model.is_empty());
+    assert_eq!(s.clipboard_base, Vec2::new(1.0, 2.0));
+    assert!(s.selection().is_empty());
+}
+
 /// A stand-in for the DXF writer and reader: "writes" the drawing to memory.
 static WRITTEN: Mutex<Option<Drawing>> = Mutex::new(None);
 
@@ -210,5 +370,26 @@ fn clipboard_travels_as_text() {
     t.execute("pasteorig", &json!({})).unwrap();
     assert_eq!(t.doc().unwrap().model.len(), 2);
     assert!(t.doc().unwrap().block("DOOR").is_some() && t.doc().unwrap().layer("HINGE").is_some());
+    // A paste asked for from a menu or by name reads the system clipboard first, so text from
+    // another window replaces a copy made here earlier; text that is not a DXF drawing does not.
+    let mut u = Session::empty();
+    u.open_drawing(drawing_b(), "B", None);
+    assert!(u.execute("pasteclip", &json!({})).is_err(), "nothing to paste yet");
+    assert!(clipboard::load_system_text(&mut u, &text));
+    u.execute("pasteclip", &json!({})).unwrap();
+    assert_eq!(u.doc().unwrap().model.len(), 2, "the system clipboard's objects were pasted");
+
+    let mut v = Session::empty();
+    v.open_drawing(drawing_b(), "B", None);
+    let local = line(v.doc_mut().unwrap(), "0", (1.0, 1.0), (2.0, 2.0));
+    let local_handle = local.handle.hex();
+    v.doc_mut().unwrap().model.push(local);
+    v.execute("copyclip", &json!({ "handles": [local_handle] })).unwrap();
+    assert_eq!(v.clipboard.len(), 1);
+    assert!(!clipboard::load_system_text(&mut v, "just some words"), "not a drawing");
+    assert_eq!(v.clipboard.len(), 1, "the copy made here stays");
+    assert!(clipboard::load_system_text(&mut v, &text));
+    assert_eq!(v.clipboard.len(), 2, "newer text from another window replaces it");
+    assert!(v.clipboard_source.as_ref().is_some_and(|c| c.uid.is_none()));
     let _ = a;
 }

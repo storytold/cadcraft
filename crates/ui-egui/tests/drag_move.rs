@@ -9,11 +9,14 @@ fn harness() -> Harness<'static, CadApp> {
     let mut app = CadApp::new(Session::default(), Services::default());
     app.run("line", json!({"points":[[0,0],[100,0]]})).unwrap();
     app.run("view.set", json!({"center":[50,20],"height":180})).unwrap();
+    // Main's clickable UCS icon at (0, 0) otherwise covers the endpoint grip tested below.
+    app.run("ucsicon", json!({"origin":false})).unwrap();
     app.session.settings.osmode = 0;
     app.session.settings.snapmode = false;
     app.session.settings.orthomode = false;
     app.canvas.zoom_pending = false;
-    let builder = Harness::builder().with_size(vec2(1280.0, 800.0));
+    // Main's UI now runs inside the shared framework, just like the current integration harnesses.
+    let builder = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1280.0, 800.0));
     let builder = if std::env::var_os("CADCRAFT_DRAG_SHOTS").is_some() { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(
         |ui, app: &mut CadApp| {
@@ -94,6 +97,7 @@ fn click_without_drag_does_not_move_or_start_command() {
 #[test]
 fn escape_cancels_and_release_does_not_commit_or_open_window() {
     let mut h = harness();
+    let selection = h.state().session.selection();
     let before = h.state().session.doc().unwrap().clone();
     let from = at(&h, 25.0, 0.0);
     let to = at(&h, 45.0, 10.0);
@@ -101,8 +105,30 @@ fn escape_cancels_and_release_does_not_commit_or_open_window() {
     move_to(&mut h, to);
     h.event(Event::Key { key: Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
     h.run_steps(2);
+    assert_eq!(h.state().session.selection(), selection, "one Escape cancels MOVE, not the selection");
     move_to(&mut h, to + vec2(30.0, 30.0));
     button(&mut h, to, false);
+    assert!(h.state().session.running.is_none());
+    assert!(h.state().session.pending_window.is_none());
+    assert_eq!(h.state().session.doc().unwrap(), &before);
+    assert_eq!(h.state().session.selection(), selection, "the cancelled release must not deselect");
+}
+
+#[test]
+fn clicking_with_pickadd_off_replaces_selection_without_moving() {
+    let mut h = harness();
+    let line = h.state().session.selection();
+    h.state_mut().run("circle", json!({"center":[60,40],"radius":10})).unwrap();
+    let handles = h.state().session.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    h.state_mut().session.set_selection(handles);
+    h.state_mut().session.settings.pickadd = false;
+    h.run_steps(2);
+    assert_eq!(h.state().session.selection().len(), 2);
+    let before = h.state().session.doc().unwrap().clone();
+    let from = at(&h, 25.0, 0.0);
+    button(&mut h, from, true);
+    button(&mut h, from, false);
+    assert_eq!(h.state().session.selection(), line, "a plain click replaces the selection, unlike a drag");
     assert!(h.state().session.running.is_none());
     assert!(h.state().session.pending_window.is_none());
     assert_eq!(h.state().session.doc().unwrap(), &before);
