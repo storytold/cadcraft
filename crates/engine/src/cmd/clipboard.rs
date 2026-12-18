@@ -150,6 +150,8 @@ pub fn system_text(s: &Session) -> Option<String> {
         None => BTreeMap::new(),
     };
     d.header.set("INSBASE", HVal::Point(s.clipboard_base.to3(0.0)));
+    // Its objects are all in model space, whatever tab the source drawing was saved on.
+    d.header.set_i64("TILEMODE", 1);
     // The text travels as UTF-8 whatever version the source drawing has: written in its own (R12
     // or 2000, say), the text of its objects is in the header's code page, and one accented
     // letter ("ÁRVORE") made the bytes invalid UTF-8, so nothing reached the system clipboard

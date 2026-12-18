@@ -358,6 +358,7 @@ fn clipboard_travels_as_text() {
     assert_eq!(written.model.len(), 2);
     assert!(written.block("DOOR").is_some() && written.layer("HINGE").is_some());
     assert_eq!(written.header.point("INSBASE"), Some(Vec3::new(10.0, 0.0, 0.0)));
+    assert_eq!(written.header.i64("TILEMODE", 0), 1, "the objects are in model space: it opens there");
 
     // Another CADCraft (here: a fresh session) pastes it, with its layers and blocks.
     let mut t = Session::empty();
