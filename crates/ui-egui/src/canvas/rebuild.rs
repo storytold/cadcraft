@@ -111,6 +111,14 @@ impl Job<super::ListKey> {
 
 #[cfg(test)]
 impl<K> Job<K> {
+    /// A job whose worker has not finished yet, for tests that inspect cancellation on the cache
+    /// hit path; keep the returned sender alive so polling sees it pending.
+    pub(super) fn pending(key: K, window: Option<Bounds2>) -> (Self, std::sync::mpsc::Sender<Built>, Arc<AtomicBool>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        (Job { key, window, rx, cancel: cancel.clone() }, tx, cancel)
+    }
+
     /// A job with no worker behind it, for tests that inspect cancellation and invalidation.
     pub(super) fn detached(key: K, window: Option<Bounds2>) -> (Self, Arc<AtomicBool>) {
         let (_tx, rx) = std::sync::mpsc::channel();

@@ -523,6 +523,13 @@ fn pan_viewport(app: &mut CadApp, dx: f64) {
     st.set_view_quiet(cadcraft_engine::View { center: v.center - cadcraft_engine::geom::Vec2::new(dx, 0.0), height: v.height, twist: v.twist });
 }
 
+/// Quiet zoom in the active viewport's model view by `factor`.
+fn zoom_viewport(app: &mut CadApp, factor: f64) {
+    let st = app.session.state_mut().unwrap();
+    let v = st.view();
+    st.set_view_quiet(cadcraft_engine::View { center: v.center, height: v.height / factor, twist: v.twist });
+}
+
 /// A pending background rebuild that moves a clipped viewport's geometry must land before a
 /// screenshot issues: the rebuild allowance cannot release a capture of the previous view.
 #[test]
@@ -591,6 +598,54 @@ fn capture_waits_for_pending_viewport_content_that_no_longer_covers_the_view() {
     out.drop_without_applying_deltas();
     assert!(app.canvas.building(), "the viewport content rebuild is queued");
     assert!(callbacks.is_empty(), "the capture waits past the rebuild allowance for the covering content");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let callbacks = loop {
+        let out = ui_frame(&mut app, &ctx);
+        let callbacks = screenshot_callbacks(&out);
+        out.drop_without_applying_deltas();
+        if !callbacks.is_empty() {
+            assert!(!app.canvas.building(), "the capture issues only after the rebuild lands");
+            break callbacks;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for the rebuilt frame to be captured");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(callbacks.len(), 1);
+    complete(callbacks, [800, 600]);
+    drain(&mut app, &ctx);
+    let reply = rx.recv().expect("a reply");
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
+/// A pending viewport-content rebuild for a changed viewport scale must land before a screenshot
+/// issues even when the old list still covers the viewport: annotative objects draw differently
+/// at another scale.
+#[test]
+fn capture_waits_for_pending_viewport_content_at_another_scale() {
+    let _shots = crate::control::lock_pathless_shots();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut app = viewport_app(false);
+    // Render once to build the viewport contents and seed capture geometry.
+    ui_frame(&mut app, &ctx).drop_without_applying_deltas();
+    assert!(app.canvas.viewport_content().is_some(), "the active viewport's contents are built");
+    assert!(!app.canvas.building());
+    // Zoom inside the built area; the first frame records the move and after the settle delay
+    // the contents rebuild for the new scale.
+    zoom_viewport(&mut app, 1.2);
+    ui_frame(&mut app, &ctx).drop_without_applying_deltas();
+    assert!(!app.canvas.building(), "the scale change stays inside the built area until it settles");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    let (rx, _token) = admit_one(&mut app, &ctx);
+    for shot in &mut app.shots.requests {
+        shot.ready_at = Instant::now() - REBUILD_WAIT - Duration::from_millis(1);
+        shot.frames = SETTLE_PASSES;
+    }
+    let out = ui_frame(&mut app, &ctx);
+    let callbacks = screenshot_callbacks(&out);
+    out.drop_without_applying_deltas();
+    assert!(app.canvas.building(), "the settled scale rebuild is queued");
+    assert!(callbacks.is_empty(), "the capture waits past the rebuild allowance for the new scale");
     let deadline = Instant::now() + Duration::from_secs(5);
     let callbacks = loop {
         let out = ui_frame(&mut app, &ctx);

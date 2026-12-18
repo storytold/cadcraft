@@ -80,31 +80,36 @@ fn vp_view_hash(h: Handle, vp: &cadcraft_doc::Viewport) -> u64 {
     s.finish()
 }
 
-/// Hash the view state of every viewport in the current layout, from the drawing's stored
-/// entities. Realtime navigation inside an unlocked viewport edits the viewport's view without
-/// bumping the drawing revision, and can happen between paints (a script enters, pans and leaves
-/// before the next frame); the layout's list bakes those views in when it does not omit the active
-/// viewport. Cached by the layout entity store's content token, which every edit renews.
-fn layout_vp_view_hash(st: &cadcraft_engine::DocState, cache: &mut Option<(u64, u64)>) -> u64 {
+/// Hash the view state of every viewport in the current layout that the layout's list embeds, from
+/// the drawing's stored entities. `skip`: the active viewport drawn apart, whose own view the list
+/// omits (other viewports still show through their views). Realtime navigation inside an unlocked
+/// viewport edits its view without bumping the drawing revision, and can happen between paints (a
+/// script enters, pans and leaves before the next frame); the list bakes those views in. Cached by
+/// the layout entity store's content token, which every edit renews.
+fn layout_vp_view_hash(st: &cadcraft_engine::DocState, skip: Option<Handle>, cache: &mut Option<(u64, Option<Handle>, u64)>) -> u64 {
     use std::hash::{Hash, Hasher};
     if !matches!(&st.space, cadcraft_doc::Space::Paper(_)) {
         return 0;
     }
     let Some(store) = st.doc.space(&st.space) else { return 0 };
     let token = store.content_token();
-    if let Some((cached_token, cached_hash)) = *cache
+    if let Some((cached_token, cached_skip, cached_hash)) = *cache
         && cached_token == token
+        && cached_skip == skip
     {
         return cached_hash;
     }
     let mut s = std::collections::hash_map::DefaultHasher::new();
     for e in store.iter() {
+        if Some(e.handle) == skip {
+            continue;
+        }
         if let cadcraft_doc::EntityKind::Viewport(vp) = &e.kind {
             vp_view_hash(e.handle, vp).hash(&mut s);
         }
     }
     let hash = s.finish();
-    *cache = Some((token, hash));
+    *cache = Some((token, skip, hash));
     hash
 }
 
@@ -125,18 +130,17 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     let band = |px: f64| px.max(1e-300).log2().floor() as i32;
     // Hatch level of detail follows the finest view showing the list.
     let lod_band = views.iter().map(|v| band(v.1)).fold(band(px), i32::min);
-    // The active MSPACE viewport's contents are drawn apart (see `VpContent`), so panning and
-    // zooming inside it leave this list alone. Without a stencil buffer a clipped viewport's
-    // contents stay in the list, which then follows its view: realtime navigation changes it
-    // without a new revision.
+    // The active MSPACE viewport's contents are drawn apart (see `VpContent`) when it is
+    // unclipped or the canvas can stencil-clip it, so panning and zooming inside that viewport
+    // leave this list alone. The list still embeds every other viewport's view, and the active
+    // viewport's view when its contents stay in the list (a clipped viewport without a stencil
+    // buffer): realtime navigation changes those without a new revision.
     let split = split_viewport(st, stencil_clip(app)).map(|(h, ..)| h);
     let vp_view = {
         use std::hash::{Hash, Hasher};
         let mut s = std::collections::hash_map::DefaultHasher::new();
         split.hash(&mut s);
-        if split.is_none() {
-            layout_vp_view_hash(st, &mut app.canvas.vp_view_cache).hash(&mut s);
-        }
+        layout_vp_view_hash(st, split, &mut app.canvas.vp_view_cache).hash(&mut s);
         s.finish()
     };
     let (lwdisplay, transparency_display) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
@@ -163,6 +167,11 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     let visible = views.iter().fold(Bounds2::EMPTY, |acc, v| acc.union(&v.0));
     let inside = app.canvas.window.is_none_or(|w| visible.is_empty() || w.contains_box(&visible));
     if app.canvas.list.is_some() && app.canvas.key == key && inside {
+        // A pending build for another view is obsolete once the installed list matches the
+        // current view: drop it (cancelling the worker) instead of leaving capture to wait on it.
+        if app.canvas.job.as_ref().is_some_and(|j| !j.serves(&key, &visible)) {
+            app.canvas.job = None;
+        }
         return;
     }
     // Only the view moved: keep drawing the current list and build the new one in the background.

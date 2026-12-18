@@ -70,8 +70,9 @@ pub(super) struct VpContent {
     area: Bounds2,
     /// A background rebuild for a new view of the same drawing content.
     job: Option<rebuild::Job<JobKey>>,
-    /// The pending background rebuild draws an area that no longer covers the viewport, so the
-    /// displayed list may be missing geometry in view.
+    /// The pending background rebuild changes the geometry in view, not just its detail: the
+    /// viewport scale changed (scale-dependent annotative objects draw differently) or the built
+    /// area no longer covers the viewport.
     geometry_stale: bool,
     /// The view on the previous frame and when it last changed (ms).
     last_view: (Vec2, f64),
@@ -310,6 +311,7 @@ fn rebuild_vp_content_on_ui(c: &mut VpContent, build: &VpBuild, opts: &cadcraft_
     c.view = build.view;
     c.twist = build.twist;
     c.area = build.area;
+    c.geometry_stale = false;
     c.builds = c.builds.wrapping_add(1);
     crate::now_ms() - t0
 }
@@ -357,10 +359,14 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
     if !polled.pending && vp_needs_rebuild(c, &vp, rect, build.key, build.twist, now, ctx) {
         let opts = vp_options(band, lwdisplay, paper_height, build.area, transparency);
         let spawned = c.key.is_some_and(|built| same_content_except_band(built, build.key)) && c.twist == build.twist && {
-            let geometry_stale = vp_motion(&vp, c.view).is_none_or(|(k, b)| {
-                let visible = Bounds2::new((rect.min - b) / k, (rect.max - b) / k);
-                !c.area.contains_box(&visible)
-            });
+            // A changed viewport scale can change annotative objects, so the old scale's list is
+            // geometry-stale even when its area still covers the view; a covered pan at the same
+            // scale only moves the built geometry.
+            let geometry_stale = vp.view_height != c.view.1
+                || vp_motion(&vp, c.view).is_none_or(|(k, b)| {
+                    let visible = Bounds2::new((rect.min - b) / k, (rect.max - b) / k);
+                    !c.area.contains_box(&visible)
+                });
             let mesh = gpu.then(|| rebuild::MeshRequest {
                 view_center: xf_paper.center,
                 view_height: f64::from(xf_paper.rect.height()) / xf_paper.scale.max(1e-300),

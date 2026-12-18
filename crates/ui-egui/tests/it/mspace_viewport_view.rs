@@ -5,7 +5,7 @@
 //! kept showing the old view until some command rebuilt it.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Circle, Common, Drawing, EntityKind, Line, Space, Viewport};
+use cadcraft_engine::doc::{Circle, Common, Drawing, EntityKind, Handle, Line, Space, Viewport};
 use cadcraft_engine::geom::{Bounds2, Vec2, Vec3};
 use cadcraft_engine::render::VIEWPORT_CONTENT;
 use cadcraft_ui_egui::{CadApp, Services};
@@ -22,33 +22,40 @@ fn harness(clipped: bool) -> Harness<'static, CadApp> {
     let paper = Space::Paper("Layout1".into());
     let clip =
         clipped.then(|| d.add(&paper, Common::default(), EntityKind::Circle(Circle { center: Vec3::new(5.0, 4.0, 0.0), radius: 2.9 })).unwrap());
-    d.add(
-        &paper,
-        Common::default(),
-        EntityKind::Viewport(Viewport {
-            center: Vec3::new(5.0, 4.0, 0.0),
-            width: 8.0,
-            height: 6.0,
-            view_center: Vec2::new(10.0, 0.0),
-            view_height: 40.0,
-            id: 2,
-            locked: false,
-            frozen_layers: Vec::new(),
-            layer_colors: Vec::new(),
-            clip,
-            on: true,
-            ucs: None,
-            ucs_per_viewport: false,
-            extra: Vec::new(),
-            twist: 0.0,
-        }),
-    )
-    .unwrap();
+    let active = d
+        .add(
+            &paper,
+            Common::default(),
+            EntityKind::Viewport(Viewport {
+                center: Vec3::new(5.0, 4.0, 0.0),
+                width: 8.0,
+                height: 6.0,
+                view_center: Vec2::new(10.0, 0.0),
+                view_height: 40.0,
+                id: 2,
+                locked: false,
+                frozen_layers: Vec::new(),
+                layer_colors: Vec::new(),
+                clip,
+                on: true,
+                ucs: None,
+                ucs_per_viewport: false,
+                extra: Vec::new(),
+                twist: 0.0,
+            }),
+        )
+        .unwrap();
+    harness_with(d, active)
+}
+
+/// Drive the app in Layout1 with `d` and `active` as the MSPACE viewport, settling startup and
+/// the first shared-drawing copy.
+fn harness_with(d: Drawing, active: Handle) -> Harness<'static, CadApp> {
     let mut session = Session::empty();
     session.open_drawing(d, "MSPACE view regression", None);
     session.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
     session.execute("view.set", &json!({"center":[5,4],"height":10})).unwrap();
-    session.execute("mspace", &json!({})).unwrap();
+    session.execute("mspace", &json!({"handle": active.hex()})).unwrap();
     let mut app = CadApp::new(session, Services::default());
     app.canvas.zoom_pending = false;
     let mut h = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0)).build_ui_state(
@@ -462,4 +469,48 @@ fn without_a_stencil_buffer_a_clipped_viewport_view_change_rebuilds_in_the_backg
     });
     assert_eq!(revision(&h), rev, "realtime navigation makes no new revision");
     assert!(!h.state().canvas.building(), "the background build finished");
+}
+
+/// A layout list that draws the active viewport apart still embeds the views of the other
+/// viewports: quiet navigation in one of them between paints must update the list.
+#[test]
+fn a_split_layout_list_tracks_quiet_changes_to_its_other_viewports() {
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(20.0, 0.0, 0.0) })).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let viewport = |x: f64, id: u32| Viewport {
+        center: Vec3::new(x, 4.0, 0.0),
+        width: 5.0,
+        height: 4.0,
+        view_center: Vec2::new(10.0, 0.0),
+        view_height: 40.0,
+        id,
+        locked: false,
+        frozen_layers: Vec::new(),
+        layer_colors: Vec::new(),
+        clip: None,
+        on: true,
+        ucs: None,
+        ucs_per_viewport: false,
+        extra: Vec::new(),
+        twist: 0.0,
+    };
+    let a = d.add(&paper, Common::default(), EntityKind::Viewport(viewport(2.5, 2))).unwrap();
+    let b = d.add(&paper, Common::default(), EntityKind::Viewport(viewport(7.5, 3))).unwrap();
+    let mut h = harness_with(d, a);
+    wait_for(&mut h, |app| !app.canvas.building());
+    let before = in_layout_list(&h);
+    assert!(spans(before, 6.5, 8.5), "the layout list draws the other viewport: {before:?}");
+    let rev = revision(&h);
+    // A held snapshot makes the quiet pan copy the shared drawing without bumping the revision.
+    let _snapshot = h.state().session.state().unwrap().doc.clone();
+    // Select B, pan it quietly and reselect A before the next paint: A is drawn apart, but the
+    // layout list embeds B's view and must follow it.
+    h.state_mut().session.execute("mspace", &json!({"handle": b.hex()})).unwrap();
+    pan(&mut h, 10.0);
+    h.state_mut().session.execute("mspace", &json!({"handle": a.hex()})).unwrap();
+    h.run_steps(2);
+    assert_eq!(revision(&h), rev, "quiet navigation makes no new revision");
+    let after = in_layout_list(&h);
+    assert!(spans(after, 7.5, 9.5), "the layout list follows the quiet change to the viewport it embeds: {after:?}");
 }

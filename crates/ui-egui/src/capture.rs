@@ -403,8 +403,9 @@ pub(crate) fn issue(app: &mut CadApp, ctx: &egui::Context) {
     let preview = app.session.display_only().is_some();
     let building = app.canvas.building() && !preview;
     // A pending rebuild that changes the visible geometry (a clipped viewport's previous view, or
-    // viewport content that no longer covers the view) must land before the shot issues: issuing
-    // after the ordinary rebuild wait would capture that stale previous frame.
+    // viewport content built at another scale or whose area no longer covers the view) must land
+    // before the shot issues: issuing after the ordinary rebuild wait would capture that stale
+    // previous frame.
     let geometry_pending = app.canvas.building_geometry() && !preview;
     let mut failures: Vec<(usize, String)> = Vec::new();
     for i in 0..app.shots.requests.len() {
