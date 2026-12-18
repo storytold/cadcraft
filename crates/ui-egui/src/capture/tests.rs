@@ -719,6 +719,41 @@ fn capture_waits_during_the_viewport_zoom_settle_interval_before_a_job_is_queued
     assert_eq!(reply["ok"], true, "{reply}");
 }
 
+/// Stale viewport geometry from a drawing does not hold up a screenshot while the Start page
+/// hides the drawing canvas.
+#[test]
+fn stale_viewport_geometry_does_not_block_a_start_page_capture() {
+    let _shots = crate::control::lock_pathless_shots();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut app = viewport_app(false);
+    // Render once to build the viewport contents and seed capture geometry.
+    ui_frame(&mut app, &ctx).drop_without_applying_deltas();
+    assert!(app.canvas.viewport_content().is_some(), "the active viewport's contents are built");
+    // Enter the zoom-settle interval, leaving viewport geometry stale with no rebuild job queued.
+    zoom_viewport(&mut app, 1.2);
+    ui_frame(&mut app, &ctx).drop_without_applying_deltas();
+    assert!(app.canvas.geometry_pending(), "the installed list is at the old scale");
+    assert!(!app.canvas.building(), "no rebuild job is queued during the settle interval");
+    let (rx, _token) = admit_one(&mut app, &ctx);
+    for shot in &mut app.shots.requests {
+        shot.ready_at = Instant::now() - REBUILD_WAIT - Duration::from_millis(1);
+        shot.frames = SETTLE_PASSES;
+    }
+    // Show the Start page: the drawing canvas is no longer drawn, so stale viewport geometry
+    // from the previous drawing must not delay a screenshot of the Start page.
+    app.ui.start_tab = true;
+    let out = ui_frame(&mut app, &ctx);
+    let callbacks = screenshot_callbacks(&out);
+    out.drop_without_applying_deltas();
+    assert!(app.canvas.shown.is_none(), "the Start page hides the drawing canvas");
+    assert_eq!(callbacks.len(), 1, "the Start page capture issues despite stale drawing geometry");
+    complete(callbacks, [800, 600]);
+    drain(&mut app, &ctx);
+    let reply = rx.recv().expect("a reply");
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
 /// A display-only preview draws its own list, so a queued layout rebuild does not delay issuing
 /// a capture of the preview frame.
 #[test]
