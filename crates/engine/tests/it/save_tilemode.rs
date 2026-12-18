@@ -154,3 +154,19 @@ fn a_layout_template_opens_on_model() {
     let back = cadcraft_io::read_dxf(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(back.header.i64("TILEMODE", 0), 1);
 }
+
+#[test]
+fn saved_from_the_block_editor_it_is_the_tab_of_the_drawing_outside_it() {
+    let mut d = drawing();
+    d.blocks.insert("DOOR".into(), std::sync::Arc::new(cadcraft_doc::Block::new("DOOR")));
+    let dir = folder("bedit");
+    let path = dir.0.join("t.dxf");
+    let mut s = Session::empty();
+    s.open_drawing(d, "t.dxf", Some(path.to_string_lossy().into_owned()));
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    s.execute("bedit", &json!({ "name": "DOOR" })).unwrap();
+    assert!(s.state().unwrap().block_editor().is_some());
+    s.execute("saveas", &json!({ "path": path.to_string_lossy() })).unwrap();
+    let back = cadcraft_io::read_dxf(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(back.header.i64("TILEMODE", 0), 1, "the host drawing shows Model, whatever the file it was read from said");
+}

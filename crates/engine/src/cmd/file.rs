@@ -378,13 +378,12 @@ fn write_bytes(s: &Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec
 /// (`center`/`width`/`height`) and in the view (`view_center`/`view_height`) alike, so a reader of
 /// either gets it. That viewport is not drawn or plotted, and is left out of the
 /// extents. A layout with none gets one, in the sheet's shape. A view that cannot be shown writes
-/// nothing. Only the saved copy changes, not the open drawing; `None` when nothing does, or the
-/// Block Editor is open (it saves the drawing as it was).
+/// nothing. Only the saved copy changes, not the open drawing; `None` when nothing does. In the
+/// Block Editor it is the drawing outside it that is saved, with the tab it shows.
 pub fn on_shown_tab(st: &crate::DocState) -> Option<Drawing> {
     use cadcraft_doc::{Common, EntityKind, Space, Viewport};
-    if st.block_editor().is_some() {
-        return None;
-    }
+    // Inside the Block Editor a file is the drawing outside it: the host, with the tab it shows.
+    let st = st.block_edit.as_ref().map_or(st, |b| &*b.host);
     let d = st.drawing();
     let layout = st.space.layout().and_then(|n| d.layouts.iter().find(|l| l.name == n).or_else(|| d.layout(n)));
     let tilemode = i64::from(layout.is_none());
