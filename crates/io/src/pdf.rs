@@ -659,13 +659,19 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         if !(pt_per_unit.is_finite() && pt_per_unit > 0.0) {
             return w;
         }
+        // PDF strokes keep their paper-point width independent of the plot mapping; ordinary
+        // strokes therefore reach `max_lineweight_mm * PT_PER_MM / pt_per_unit` into the
+        // generation view.
+        let stroke_reach = max_lineweight_mm * PT_PER_MM / pt_per_unit;
         // Why: layout paper-space pens are converted to fills while the layout is built, at
         // `sheet.unit_mm` per paper unit, and the plot mapping scales them afterwards; their
         // full lineweight reach is therefore in paper-space units, not divided by plot scale.
+        // Use the larger of pen-fill and stroke reach so a downscaled layout keeps ordinary
+        // stroke hatch edges as well as pen-fill ones.
         let reach = if space.is_paper() {
-            max_lineweight_mm / unit_mm + STROKE_MARGIN_PT / pt_per_unit
+            (max_lineweight_mm / unit_mm).max(stroke_reach) + STROKE_MARGIN_PT / pt_per_unit
         } else {
-            max_lineweight_mm * PT_PER_MM / pt_per_unit + STROKE_MARGIN_PT / pt_per_unit
+            stroke_reach + STROKE_MARGIN_PT / pt_per_unit
         };
         w.expand(reach)
     });
@@ -738,6 +744,8 @@ impl SheetPage {
                 false
             } else if !self.windowed {
                 true
+            } else if let Kind::Image { index } = prim.kind {
+                self.list.images.get(index as usize).is_some_and(|img| image_emits(img, &self.map, &self.clip_pt))
             } else {
                 let raw = self.list.points(prim);
                 if raw.iter().any(|q| !q.is_finite()) {
@@ -1279,6 +1287,29 @@ fn triangle_faces(tris: &[Vec2]) -> Vec<[outline::Pt; 3]> {
             Some([coord(*a)?, coord(*b)?, coord(*c)?])
         })
         .collect()
+}
+
+/// Whether `img`'s placed raster rectangle meets `clip_pt` (points), with the same range and
+/// transform validity checks [`draw_raster_image`] applies.
+fn image_emits(img: &cadcraft_render::DImage, map: &Map, clip_pt: &Bounds2) -> bool {
+    let (w, h) = (f64::from(img.raster.width()), f64::from(img.raster.height()));
+    if w == 0.0 || h == 0.0 {
+        return false;
+    }
+    let scale = map.s * map.k;
+    let (Some((ox, oy)), Some((rx, ry)), Some((dx, dy))) = (coord(map.pt(img.origin)), coord(img.right * scale), coord(img.down * scale)) else {
+        return false;
+    };
+    let det = rx * dy - ry * dx;
+    if !det.is_finite() || det == 0.0 {
+        return false;
+    }
+    let origin = Vec2::new(f64::from(ox), f64::from(oy));
+    let right = Vec2::new(f64::from(rx), f64::from(ry));
+    let down = Vec2::new(f64::from(dx), f64::from(dy));
+    let corners = [origin, origin + right * w, origin + right * w + down * h, origin + down * h];
+    let b = Bounds2::from_points(corners);
+    !b.is_empty() && b.intersects(clip_pt)
 }
 
 /// Whether a point primitive paints its marker where it meets `clip_pt`.
@@ -1864,6 +1895,71 @@ mod saved_setup_tests {
             "the 1 mm layout pen fill reaches the window ({} primitives)",
             p.list.prims.len()
         );
+    }
+
+    /// On a downscaled layout, PDF strokes stay their paper-point width while the plot mapping
+    /// shrinks geometry: the generation margin must cover the larger stroke reach too (#4293).
+    #[test]
+    fn a_downscaled_layout_keeps_ordinary_stroke_in_hatch_generation() {
+        let mut d = Drawing::new_metric();
+        let mut l = Layout::new("L1", 3);
+        l.page = PageSetup {
+            width_mm: 297.0,
+            height_mm: 210.0,
+            landscape: true,
+            margins_mm: [0.0; 4],
+            plot_area: "window".into(),
+            plot_window: [0.0, 0.0, 10.0, 10.0],
+            scale_to_fit: false,
+            scale: 0.1,
+            center: true,
+            ..PageSetup::default()
+        };
+        d.layouts.push(l);
+        d.layers[0].lineweight = Lineweight::Mm100(100);
+        let square = [(0.0, 12.0), (10.0, 12.0), (10.0, 12.2), (0.0, 12.2)];
+        let hatch = cadcraft_doc::Hatch {
+            pattern: "_USER".into(),
+            solid: false,
+            loops: vec![cadcraft_doc::HatchLoop {
+                vertices: square.iter().map(|&(x, y)| cadcraft_geom::PolyVertex::new(Vec2::new(x, y))).collect(),
+                outer: true,
+                boundary_flags: None,
+                sources: Vec::new(),
+            }],
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: vec![cadcraft_doc::library::PatternLine { angle: 0.0, origin: (0.0, 12.1), delta: (0.0, 1000.0), dashes: Vec::new() }],
+            pixel_size: None,
+        };
+        let layout = Space::Paper("L1".into());
+        d.add(&layout, Common::default(), EntityKind::Hatch(hatch)).unwrap();
+        let opts = PdfOptions::default();
+        let mut p = sheet(&d, &layout, &opts, &[]).unwrap();
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
+        assert!(
+            p.list.prims.iter().zip(&p.visible).any(|(_, visible)| *visible),
+            "the ordinary 1 mm hatch stroke reaches the downscaled window ({} primitives)",
+            p.list.prims.len()
+        );
+    }
+
+    #[test]
+    fn an_image_outside_the_window_does_not_emit() {
+        let raster = std::sync::Arc::new(cadcraft_doc::Raster::new(2, 2, vec![0u8; 16]).expect("raster"));
+        let img =
+            cadcraft_render::DImage { raster, origin: Vec2::ZERO, right: Vec2::new(1.0, 0.0), down: Vec2::new(0.0, 1.0), clips: Vec::new(), fade: 0 };
+        let map = Map { from: Vec2::ZERO, s: 1.0, to: Vec2::ZERO, k: 1.0 };
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| Bounds2::new(Vec2::new(x0, y0), Vec2::new(x1, y1));
+        assert!(image_emits(&img, &map, &rect(0.5, 0.5, 1.5, 1.5)), "overlapping the image");
+        assert!(image_emits(&img, &map, &rect(-1.0, -1.0, 0.5, 0.5)), "touching the image corner");
+        assert!(!image_emits(&img, &map, &rect(3.0, 3.0, 4.0, 4.0)), "entirely outside the image");
     }
 
     #[test]
