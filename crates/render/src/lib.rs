@@ -31,7 +31,10 @@ use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Lineweight, Prim, Space}
 use cadcraft_geom::{Bounds2, Mat3, Polyline, Vec2};
 use pen::Pen;
 
-pub use dim::{ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrowhead, dimension_geometry, dimension_geometry_with, format_linear_value};
+pub use dim::{
+    ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrowhead, dimension_geometry, dimension_geometry_in, dimension_geometry_with,
+    format_linear_value,
+};
 pub use fill::triangulate_evenodd;
 pub use hatch::{fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, pattern_swatch, probe as hatch_loop_probe};
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
@@ -769,7 +772,7 @@ mod text_entity;
 mod viewports;
 
 pub use dim_block::dim_block_entities;
-pub use dim_draw::{dim_text, dimension_in};
+pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
 pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot};
 use props::{default_lineweight, resolve_common};

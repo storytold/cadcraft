@@ -44,6 +44,17 @@ fn horizontal_measures_dx() {
 }
 
 #[test]
+fn a_negative_dimlfac_scales_paper_space_text_only() {
+    let d = lin((0.0, 0.0), (10.0, 3.0), (0.0, 5.0), 0.0);
+    let negative = st_with(|s| s.linear_factor = -2.0);
+    let font = DimText { width_factor: 1.0, ..Default::default() };
+    let plain = dimension_geometry(&d, &DimStyle::default(), 1.0).value;
+    let doubled = dimension_geometry(&d, &st_with(|s| s.linear_factor = 2.0), 1.0).value;
+    assert_eq!(dimension_geometry(&d, &negative, 1.0).value, plain, "model space: the measurement unscaled");
+    assert_eq!(dimension_geometry_in(&d, &negative, 1.0, &font, true).value, doubled, "paper space: times the absolute factor");
+}
+
+#[test]
 fn vertical_measures_dy() {
     let g = dimension_geometry(&lin((0.0, 0.0), (10.0, 3.0), (15.0, 0.0), std::f64::consts::FRAC_PI_2), &DimStyle::default(), 1.0);
     assert_eq!(g.value, "3.0000");

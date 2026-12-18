@@ -1,6 +1,7 @@
 use super::blocks::{insert, proxy, sub_ctx};
 use super::dim_draw::{
-    MAX_FILL_SOLIDS, MAX_FILL_TEXTS, block_text_box, dim_text_fill, dimension, dimension_in, solid_covers, starts_text_marks, style_ink,
+    MAX_FILL_SOLIDS, MAX_FILL_TEXTS, block_text_box, dim_text_fill, dimension, dimension_in_space, in_paper, solid_covers, starts_text_marks,
+    style_ink,
 };
 use super::display::{Kind, NO_LAYER, VIEWPORT_CONTENT};
 use super::linetype::Layout;
@@ -478,7 +479,7 @@ fn draw_dimension(
         // around each of the block's texts is drawn before the block's first text or first
         // line of the text's marks, except for a text that a SOLID of the block covers.
         let style = ctx.d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
-        let g = if style.text_fill != 0 { dimension_in(ctx.d, dm) } else { DimGeometry::default() };
+        let g = if style.text_fill != 0 { dimension_in_space(ctx.d, dm, in_paper(ctx)) } else { DimGeometry::default() };
         let gap = style.text_gap.abs() * style.effective_scale(ctx.d.header.f64("DIMSCALE", 1.0));
         let boxes: Vec<Vec<Vec2>> = if g.text_fill.is_empty() {
             Vec::new()
