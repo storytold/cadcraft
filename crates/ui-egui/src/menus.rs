@@ -84,6 +84,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.spacemouse.navigate", "3D Mouse Navigation", &[], None),
     ("ui.dock", "Arrange Panel", &[], None),
     ("ui.dock.reset", "Reset Panel Layout", &["Window", "Reset Panel Layout"], None),
+    ("ui.toolsets.reload", "Reload Tool Sets", &[], None),
     ("ui.open", "Open...", &[], Some("Cmd+O")),
     (PROVIDER_RECENT_OPEN, "Open Provider File", &[], None),
     ("ui.newtemplate", "New from Template...", &["File", "New from Template..."], None),
@@ -177,6 +178,9 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     }
     if id == "ui.shortcuts" {
         return Some(crate::keys::command(app, params));
+    }
+    if id == "ui.toolsets.reload" {
+        return Some(crate::user_toolsets::reload(app));
     }
     if matches!(id, "ui.dock" | "ui.dock.reset") {
         return Some(crate::docking::command(app, id == "ui.dock.reset", params));
