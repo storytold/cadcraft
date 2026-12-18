@@ -401,6 +401,26 @@ fn without_a_stencil_buffer_twist_change_rebuilds_the_clipped_viewport_list() {
 }
 
 #[test]
+fn panning_and_returning_to_paper_space_without_a_paint_keeps_the_paper_list_fresh() {
+    let mut h = harness(true);
+    // Render the paper-space layout at the original viewport view.
+    h.state_mut().session.execute("pspace", &json!({})).unwrap();
+    h.run_steps(1);
+    wait_for(&mut h, |app| !app.canvas.building());
+    assert!(spans(in_layout_list(&h), 3.5, 6.5));
+    // Enter the clipped viewport, pan quietly and return to paper space without a paint in
+    // between: the drawing's stored viewport view changed, so the paper list must follow it.
+    h.state_mut().session.execute("mspace", &json!({})).unwrap();
+    pan(&mut h, 4.0);
+    h.state_mut().session.execute("pspace", &json!({})).unwrap();
+    h.run_steps(1);
+    wait_for(&mut h, |app| !app.canvas.building());
+    h.run_steps(1);
+    let b = in_layout_list(&h);
+    assert!(spans(b, 4.1, 7.1), "paper space shows the panned viewport view: {b:?}");
+}
+
+#[test]
 fn leaving_a_clipped_viewport_after_quiet_navigation_keeps_the_paper_list_fresh() {
     let mut h = harness(true);
     // Render the paper-space layout at the original viewport view.

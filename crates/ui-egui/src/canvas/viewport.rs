@@ -70,6 +70,9 @@ pub(super) struct VpContent {
     area: Bounds2,
     /// A background rebuild for a new view of the same drawing content.
     job: Option<rebuild::Job<JobKey>>,
+    /// The pending background rebuild draws an area that no longer covers the viewport, so the
+    /// displayed list may be missing geometry in view.
+    geometry_stale: bool,
     /// The view on the previous frame and when it last changed (ms).
     last_view: (Vec2, f64),
     moved_at: f64,
@@ -106,15 +109,22 @@ impl VpContent {
         self.job.is_some()
     }
 
+    /// Whether the pending background rebuild changes the geometry in view, not just its detail.
+    pub(super) fn building_geometry(&self) -> bool {
+        self.job.is_some() && self.geometry_stale
+    }
+
     /// Drop the list key and cancel any background build for it, forcing a synchronous rebuild.
     pub(super) fn invalidate(&mut self) {
         self.key = None;
         self.job = None;
+        self.geometry_stale = false;
     }
 
     /// Cancel any background rebuild while another view (a display-only preview) draws the frame.
     pub(super) fn cancel_build(&mut self) {
         self.job = None;
+        self.geometry_stale = false;
     }
 
     /// Install a finished viewport content build, keeping its GPU vertex data when it has some;
@@ -126,6 +136,7 @@ impl VpContent {
         self.view = view;
         self.twist = twist;
         self.area = area;
+        self.geometry_stale = false;
         self.builds = self.builds.wrapping_add(1);
         if let Some(m) = built.mesh {
             if let Ok(mut slot) = self.mesh_slot.lock() {
@@ -146,18 +157,21 @@ impl VpContent {
             rebuild::Poll::Pending if job.key == request => Polled { pending: true, build_ms: None },
             rebuild::Poll::Pending => {
                 self.job = None;
+                self.geometry_stale = false;
                 Polled { pending: false, build_ms: None }
             }
             rebuild::Poll::Done(built) => {
                 let job_key = job.key;
                 let built = *built;
                 self.job = None;
+                self.geometry_stale = false;
                 let build_ms = (job_key == request).then(|| self.install_build(key, view, twist, area, built));
                 Polled { pending: false, build_ms }
             }
             rebuild::Poll::Lost => {
                 log::warn!("canvas: a background viewport rebuild failed; rebuilding on the UI thread");
                 self.job = None;
+                self.geometry_stale = false;
                 self.key = None;
                 Polled { pending: false, build_ms: None }
             }
@@ -343,6 +357,10 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
     if !polled.pending && vp_needs_rebuild(c, &vp, rect, build.key, build.twist, now, ctx) {
         let opts = vp_options(band, lwdisplay, paper_height, build.area, transparency);
         let spawned = c.key.is_some_and(|built| same_content_except_band(built, build.key)) && c.twist == build.twist && {
+            let geometry_stale = vp_motion(&vp, c.view).is_none_or(|(k, b)| {
+                let visible = Bounds2::new((rect.min - b) / k, (rect.max - b) / k);
+                !c.area.contains_box(&visible)
+            });
             let mesh = gpu.then(|| rebuild::MeshRequest {
                 view_center: xf_paper.center,
                 view_height: f64::from(xf_paper.rect.height()) / xf_paper.scale.max(1e-300),
@@ -360,6 +378,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
             };
             if let Some(job) = rebuild::spawn(req, request, None, ctx) {
                 c.job = Some(job);
+                c.geometry_stale = geometry_stale;
                 true
             } else {
                 false

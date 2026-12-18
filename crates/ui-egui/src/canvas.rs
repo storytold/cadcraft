@@ -122,10 +122,10 @@ pub struct CanvasState {
     /// [`cadcraft_fonts::shx::generation`]): a new font folder redraws the text.
     font_generation: u64,
     key: ListKey,
-    /// Hash of the most recently active viewport's quiet view state (handle, centre, height,
-    /// twist), kept while paper space has no active viewport so a layout list built before an
-    /// MSPACE pan/zoom cannot look current after leaving the viewport.
-    last_vp_view: Option<u64>,
+    /// Cache of the current layout's viewport view hash: the layout entity store's content token
+    /// it was computed from and the hash. The token changes on every edit to the layout, including
+    /// quiet MSPACE navigation that edits a viewport's view without bumping the drawing revision.
+    vp_view_cache: Option<(u64, u64)>,
     /// The area `list` was built for (hatch patterns exist only inside it); a view leaving it
     /// rebuilds the list.
     window: Option<Bounds2>,
@@ -265,6 +265,14 @@ impl CanvasState {
     /// is still running in the background (the canvas shows the previous list until it lands).
     pub fn building(&self) -> bool {
         self.job.is_some() || self.vp.building()
+    }
+
+    /// Whether a pending background build changes the geometry the canvas draws, not just its
+    /// level of detail: a layout list built for a different active-viewport view, or viewport
+    /// content whose built area no longer covers the viewport. Screenshot capture waits for this
+    /// work instead of issuing the previous frame after its rebuild allowance.
+    pub(crate) fn building_geometry(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| j.key.6 != self.key.6 || j.key.7 != self.key.7) || self.vp.building_geometry()
     }
 
     /// Snapshot of the cached GPU mesh keys and vertex origins across the drawing, active

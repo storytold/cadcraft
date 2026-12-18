@@ -400,7 +400,12 @@ pub(crate) fn issue(app: &mut CadApp, ctx: &egui::Context) {
     let now = Instant::now();
     // A display-only preview (DVIEW) draws its own list, which does not wait on queued layout or
     // viewport rebuilds.
-    let building = app.canvas.building() && app.session.display_only().is_none();
+    let preview = app.session.display_only().is_some();
+    let building = app.canvas.building() && !preview;
+    // A pending rebuild that changes the visible geometry (a clipped viewport's previous view, or
+    // viewport content that no longer covers the view) must land before the shot issues: issuing
+    // after the ordinary rebuild wait would capture that stale previous frame.
+    let geometry_pending = app.canvas.building_geometry() && !preview;
     let mut failures: Vec<(usize, String)> = Vec::new();
     for i in 0..app.shots.requests.len() {
         if app.shots.requests[i].issued {
@@ -408,7 +413,7 @@ pub(crate) fn issue(app: &mut CadApp, ctx: &egui::Context) {
         }
         app.shots.requests[i].frames = app.shots.requests[i].frames.saturating_add(1);
         let shot = &app.shots.requests[i];
-        if now < shot.ready_at || shot.frames < SETTLE_PASSES || (building && now < shot.ready_at + REBUILD_WAIT) {
+        if now < shot.ready_at || shot.frames < SETTLE_PASSES || (building && (geometry_pending || now < shot.ready_at + REBUILD_WAIT)) {
             continue;
         }
         if let Some(reason) = identity_change(app, ctx, shot) {
