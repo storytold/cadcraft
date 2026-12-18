@@ -1207,7 +1207,7 @@
 4. `loss_on_save` в `engine` — `9e1131d7` сведён в truth merge-коммитом
    `ca1523e6` (гейт 8/8, §5.48), пуш в форк и #3937 (`2d1d69b8`) сделаны;
    `workflow` scope остаётся только для ребейза #3935. Каскад `RENAME` —
-   PR #4091 (`ce34cd1c`) ждёт review.
+   PR #4091 (`c1c9fe72`, `MERGEABLE`, тредов нерезолвнутых 0, §5.57).
 5. Дрейф `main`: `47d9d01f` сведён (§5.16), `3a0d1da2` — §5.20, `8273ef22` —
    §5.21, `9d98dc75` — §5.49 (merge-коммитами, пин/`Cargo.lock`/`.github`
    не тронуты); полный rebase возможен (deploy key), но не обязателен, пока
@@ -1535,3 +1535,25 @@
 - Пуш `fix/rename-cascade` в форк `copoka/cadcraft` принят
   (`f405b2d7..c1c9fe72`), #4091 `MERGEABLE`; #3937/#3935 `MERGEABLE`;
   пин `83724dbd`, `Cargo.lock`-пин и `.github` адаптер-ветки не тронуты.
+
+## 5.57 — 2026-12-18 — PR #4091: новый тред CodeRabbit на артефакте базы закрыт
+
+- После прохода 2026-12-17T18:29Z CodeRabbit открыл тред
+  2026-12-17T18:31:58Z (4967164456) на `.github/workflows/sonarcloud.yml`
+  (minor: concurrency-группы main coverage).
+- Факт: кодовый дифф #4091 (`fix/rename-cascade`, `c1c9fe72`) не меняет
+  `.github/workflows` — три файла: `crates/engine/src/cmd/props.rs`,
+  `crates/engine/tests/it/main.rs`, `crates/engine/tests/it/rename_cascade.rs`.
+  Хунк `sonarcloud.yml` (и остальные `.github/workflows/*`) в PR-диффе против
+  `main` — тот же артефакт базы, что у #3937: ветка держит `.github/workflows`
+  в состоянии своей базы, потому что workflow-файлы из `main` без `workflow`
+  scope не пушатся (пункт `fork-workflow-scope-cadcraft`); concurrency-правка
+  `main` (`c1669ada`) этим PR не отменяется и остаётся в `main`; артефакт уйдёт
+  при сведении ветки с `main` с `workflow` scope.
+- Ответ в треде (4971069559) с этими фактами, тред `resolve`
+  (`PRRT_kwDOU_DMSs7FvYt8`, нерезолвнутых на #4091 — 0); `.github/workflows`
+  не менялся (house rules).
+- Подтверждено: #4091 `MERGEABLE` на `c1c9fe72`, #3937 `MERGEABLE` на truth
+  `d28c6ac5`, #3935 `MERGEABLE` на `dd2d938e`; нерезолвнутых тредов на всех
+  трёх — 0. `origin/main` — `4a6cf5f5`, behind — 0; кода и полного гейта не
+  требовалось (гейт 7/7 на `c1c9fe72` — §5.56).
