@@ -1184,36 +1184,23 @@
 
 ## Next session
 
-1. PR #3937: держать `MERGEABLE`; каждый пуш — новый прогон, красное чинить
-   в ветке.
-2. Инкременты 18–36 сданы (§5.23–§5.47): registry движка, каскады удаления,
-   join по истории, поверхность `Texts`, её UI-редактор, чанкованный join
-   большого чертежа, открытие commit-байт в LibreOffice Draw, `Texts` на общем
-   `craft-crdt`, серверная половина `LiveRelay` на общем `craft-live-relay`,
-   журнал релея у хоста, постоянный стор (`FileJournal`), endpoint кабинета с
-   TLS-терминацией, его клиентская половина с идентичностью по тикету,
-   метрики/лимиты релея, снапшот+компакция журнала, видимая область с лимитом
-   операции, предупреждение о неподдерживаемых сущностях, per-user undo,
-   курсор и выделение в presence, оба списка коммита в job и ответе (§5.47).
-   Приёмка 2026-12-13 — 11/11 критериев `TASK.md`; 2026-12-14 — браузерная
-   половина и её приёмка в Chromium (§5.51, инкремент 37); кадр снапшота в
-   wire (§5.52, инкремент 38) и ответ кабинета на commit страницы (§5.53,
-   инкремент 39) сданы. Дальше — переезд пинов на `storytold/craft-libs`
-   после мержа #8139/#8201/#345 и новые инкременты из очереди и
-   `acceptance.md`.
-3. Контракт `craft-live`: за pin'ом #8139/#8201 следить; клиентская половина
-   `craft_live::Session` и presence готовы (§5.19, §5.22), `Texts` — §5.25 и
-   §5.30, серверная половина — §5.31.
-4. `loss_on_save` в `engine` — `9e1131d7` сведён в truth merge-коммитом
-   `ca1523e6` (гейт 8/8, §5.48), пуш в форк и #3937 (`2d1d69b8`) сделаны;
-   `workflow` scope остаётся только для ребейза #3935. Каскад `RENAME` —
-   PR #4091 (`c1c9fe72`, `MERGEABLE`, тредов нерезолвнутых 0, §5.57).
-5. Дрейф `main`: `47d9d01f` сведён (§5.16), `3a0d1da2` — §5.20, `8273ef22` —
-   §5.21, `9d98dc75` — §5.49 (merge-коммитами, пин/`Cargo.lock`/`.github`
-   не тронуты); полный rebase возможен (deploy key), но не обязателен, пока
-   `merge-tree` даёт 0 конфликтов; `MERGEABLE` проверяется после каждого пуша.
-6. CodeRabbit: новые треды закрывать проверкой по коду, правкой с тестом,
-   ответом и `resolve`.
+1. Приёмка: 11/11 критериев `TASK.md` ✅ (`docs/collab/acceptance.md`);
+   инкременты 37–39 сданы (§5.51–§5.53): браузерная половина и приёмка в
+   Chromium, кадр снапшота в wire, ответ кабинета на commit страницы.
+   Истина `collab/integration` `083cb957` = `fork/feat/collab-adapter-cadcraft`;
+   `origin/main` `059c46f5`, behind — 0.
+2. PR #3937/#4091/#3935 — `MERGEABLE`, нерезолвнутых тредов 0 (§5.59).
+   Держать `MERGEABLE`; новые треды CodeRabbit закрывать проверкой по коду,
+   правкой с тестом, ответом и `resolve`; каждый пуш — новый прогон.
+3. Гейты `agents` (§5.44 env): `cargo xtask ci` на `f887f847` — 8/8, на
+   `2a281e80` — 7/7 (§5.59); docs-only изменения полного гейта не требуют.
+4. Внешние ожидания (одной строкой): `storytold/craft-libs` #8139/#8201,
+   #345 (`craft-crdt`), #8547 (`craft-structure`) OPEN — re-pin на
+   `storytold/craft-libs` ждёт их мержа (сейчас пин `83724dbd`, §5.44);
+   approve/мерж #3935/#3937/#4091 — мейнтейнер. `.github` без `workflow`
+   scope не пушится — пункт `fork-workflow-scope-cadcraft`.
+5. Следующий шаг — новый инкремент из очереди и RFC-0020; дрейф `main` —
+   merge-коммит при сдвиге `origin/main` (ADR-0021 §2).
 
 
 ## 5.44 — 2026-12-13 — re-pin craft-libs на merge-коммит `83724dbd`
@@ -1595,3 +1582,22 @@
 - #3935: новый тред CodeRabbit 2026-12-18T03:45Z на `AGENTS.md` (требовал вернуть `4c019fab`) закрыт фактами: канон `storytold/craft-contrib` main `beb89ae`, `standards/app-agents.md` последний раз менялся в `d3336b6` (sha256 `4ba08a7c…`), блок ветки `be81e900` совпадает байт-в-байт; `4c019fab` — откаченный RFC-0105; ответ 4972907343, тред `resolve`, нерезолвнутых на #3935 — 0.
 - Пока шли гейты, `origin/main` сдвинулся до `059c46f5` (+34, 26 файлов: hatch flags/sources, spline bounds, SVG/PDF, spatial close, macOS bundle, fonts lookup; `.github/workflows/packaging-lint.yml` конфликтует с артефактом базы). Сведён в обе ветки merge-коммитами `--no-ff`: feat `f887f847` (родители `83151f86`, `059c46f5`), fix `2a281e80` (родители `3be6ba7b`, `059c46f5`); конфликт `packaging-lint.yml` разрешён в пользу состояния ветки, `.github` в обоих merge — 0 файлов; truth `collab/integration` ff на `f887f847`.
 - Гейт `agents` на новых головах: `f887f847` — 8/8, `2a281e80` — 7/7; обе ветки и truth запушены в форк, behind `origin/main` — 0, #3937 `MERGEABLE` на `f887f847`, #4091 `MERGEABLE` на `2a281e80`, #3935 `MERGEABLE` на `be81e900`, нерезолвнутых тредов — 0.
+
+## 5.60 — 2026-12-18 — гигиена документов: Next session и acceptance по фактам
+
+- `docs/collab/STATUS.md` §Next session переписан по фактам: инкременты 37–39
+  сданы (§5.51–§5.53), приёмка 11/11 ✅, truth `collab/integration` `083cb957`
+  = `fork/feat/collab-adapter-cadcraft`, `origin/main` `059c46f5`, behind 0,
+  #3937/#4091/#3935 `MERGEABLE` (нерезолвнутых тредов 0), гейты 8/8
+  (`f887f847`) и 7/7 (`2a281e80`) (§5.59); сняты устаревшие пункты (старые
+  дрейфы `47d9d01f`…`9d98dc75`, головы `c1c9fe72`/`2d1d69b8`).
+- Внешние ожидания одной строкой: `storytold/craft-libs` #8139/#8201,
+  #345 (`craft-crdt`), #8547 (`craft-structure`) OPEN — re-pin ждёт мержа
+  (пин `83724dbd` не тронут); approve/мерж #3935/#3937/#4091 — мейнтейнер;
+  `.github` без `workflow` scope не пушится (`fork-workflow-scope-cadcraft`).
+- `docs/collab/acceptance.md`: шапка (голова `f887f847`/docs `083cb957`,
+  гейты 8/8 и 7/7), §10 (§5.1–§5.60), §11 (39 инкрементов, #4091/#3935
+  `MERGEABLE`, пин `83724dbd`) и раздел «Следующий шаг» приведены к фактам.
+- Docs-only коммит в `feat/collab-adapter-cadcraft`, truth
+  `collab/integration` fast-forward, пуш в форк `copoka/cadcraft`; `.github`,
+  `Cargo.lock` и пин `83724dbd` не тронуты, полный гейт не нужен.

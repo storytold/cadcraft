@@ -1,12 +1,13 @@
 # Приёмка CADCraft — трассировка критериев TASK.md
 
-- Дата: 2026-12-14.
-- Кодовая голова: `80deff32` (инкремент 39 — ответ кабинета на commit
-  страницы: `SaveQueue`, `Delivery::Pending`, повтор ожидающего job) на
-  `origin/main` `878e47f1`; docs поверх кода — этот коммит. Truth
-  `collab/integration` и голова `feat/collab-adapter-cadcraft` совпадают.
-  PR #3937 `OPEN`, `MERGEABLE`, база `main`.
-- Гейт: `cargo xtask ci` на `agents` (env гейта, STATUS §5.44–§5.53).
+- Дата: 2026-12-14 (обновлено 2026-12-18 по фактам §5.59–§5.60).
+- Кодовая голова: `f887f847` (merge `origin/main` `059c46f5` в
+  `feat/collab-adapter-cadcraft`; инкремент 39 — `80deff32`); docs поверх кода
+  — `083cb957` и этот коммит. Truth `collab/integration` = голова
+  `feat/collab-adapter-cadcraft`; behind `origin/main` — 0.
+  PR #3937 `OPEN`, `MERGEABLE`, база `main`, нерезолвнутых тредов 0.
+- Гейт: `cargo xtask ci` на `agents` — 8/8 на `f887f847` и 7/7 на
+  `2a281e80` (#4091), §5.59; env гейта — STATUS §5.44.
 - Браузерная приёмка: `apps/cadcraft-web/tests/browser/acceptance.mjs` на
   headless Chromium (SwiftShader), release-сборка `trunk build --features
   collab`; 18 проверок, артефакты — `.craft/artifacts/cadcraft/20261214/`.
@@ -219,7 +220,7 @@
 - RFC-0020 「Live collaboration」 смержен в `storytold/craft-contrib`
   2026-11-13; ADR 0001–0010 — в `../.craft/bus/decisions/`.
 - Локально: `docs/collab/adapters.md` — инвентарь шести поверхностей и
-  инкрементов; `docs/collab/STATUS.md` §5.1–§5.47 — состояние и замеры; этот
+  инкрементов; `docs/collab/STATUS.md` §5.1–§5.60 — состояние и замеры; этот
   файл — трассировка приёмки.
 - Тесты на голове: `collab` 73 unit; `collab-server` 54 integration;
   `collab-client` 66 integration; `collab-commit` 4 integration + unit;
@@ -230,31 +231,36 @@
 
 ## 11. PR в `storytold/cadcraft` — ✅
 
-- `gh pr view 3937`: `OPEN`, `MERGEABLE`, `headRefOid` — docs-коммит поверх `917c2eab`, база `main`,
+- `gh pr view 3937`: `OPEN`, `MERGEABLE`, `headRefOid` — docs-коммит `083cb957`
+  поверх кодовой головы `f887f847`, база `main`,
   заголовок «feat(collab): realtime collaborative editing for drawings»; тело
-  сверено с `../PR-CHECKLIST.md` (36 инкрементов, гейт, чек-лист).
+  сверено с `../PR-CHECKLIST.md` (39 инкрементов, гейт, чек-лист).
 - Файловый список PR показывает 5 удалённых и 3 изменённых workflow `main`:
   ни один не-merge коммит ветки `.github` не трогает, набор workflow — из базы
   `1ed59388` (merge `7f961118` сохранил его); это артефакт базы
   (форк не пушит `.github/workflows` без `workflow` scope, пункт
   `fork-workflow-scope-cadcraft`). `merge-tree` с `origin/main` — 0
   конфликтов.
-- #4091 (каскад `RENAME`) — отдельный upstream-остаток, не трогался; пин
-  `bd573ed6`/`269f4327` не менялся.
+- #4091 (каскад `RENAME`) — отдельный upstream-остаток, `MERGEABLE` на
+  `2a281e80` (гейт 7/7, §5.59); #3935 — house rules, `MERGEABLE` на
+  `be81e900`; нерезолвнутых тредов на всех трёх — 0. Пин `83724dbd` не
+  менялся (re-pin ждёт мержа `craft-libs` #8139/#8201/#345/#8547).
 - Истина — `collab/integration` в форке `copoka/cadcraft` (ADR-0027 §3); мерж
   мейнтейнером — внешнее действие, не на критическом пути, PR держится «под клик».
 
-## Следующий инкремент
+## Следующий шаг
 
-Браузерная половина сдана инкрементом 37 (STATUS §5.51): `?room=`,
-`web_sys::WebSocket`, presence через `CanvasState::pointer`, `collab.inspect`,
-commit страницы и WS-хост `cadcraft-relay`; приёмка — 13 проверок
-`acceptance.mjs`. Критериев ◐ не осталось.
+Критериев `TASK.md` 11/11 ✅: браузерная половина и приёмка в Chromium
+(инкремент 37, §5.51), кадр снапшота в wire (инкремент 38, §5.52), ответ
+кабинета на commit страницы (инкремент 39, §5.53).
 
-Кадр снапшота в wire сдан инкрементом 38 (STATUS §5.52): join после компакции
-журнала получает `ServerMsg::Snapshot`-чанки, собирает и входит на версии
-снапшота. Ответ кабинета на commit страницы сдан инкрементом 39 (STATUS
-§5.53): Save не помечает документ сохранённым до ответа, ошибка/отказ не
-оставляют ложного «сохранено», ожидающий commit переживает обрыв и
-досылается. Ближайшее по RFC-0020 — переезд пинов на `storytold/craft-libs`
-после мержа #8139/#8201/#345 и новые инкременты из очереди.
+Статус на 2026-12-18: `origin/main` `059c46f5`, behind — 0; `#3937`
+`MERGEABLE` на `f887f847`/docs `083cb957`, `#4091` `MERGEABLE` на `2a281e80`,
+`#3935` `MERGEABLE` на `be81e900`, нерезолвнутых тредов 0; гейты 8/8 и 7/7
+(§5.59).
+
+Внешние ожидания: `storytold/craft-libs` #8139/#8201/#345/#8547 OPEN —
+переезд пинов `craft-live`/`craft-crdt`/`craft-live-relay` на
+`storytold/craft-libs` ждёт их мержа (пин `83724dbd`, §5.44); approve/мерж
+#3935/#3937/#4091 — мейнтейнер. Следующий шаг по RFC-0020 — новый инкремент
+из очереди и дрейф `main` merge-коммитом (ADR-0021 §2).
