@@ -474,7 +474,9 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     for ev in events {
         app.cmd.forget_stale_caret();
         app.cmd.forget_stale_first(dyn_frame(app).is_some());
-        let space_is_text = app.session.space_is_text(&app.cmd.buffer);
+        // Space types a space where the caret is inside an unclosed LISP expression, whatever comes
+        // after the caret (`(+ 1|2)`), as it does when the whole entry is one.
+        let space_is_text = app.session.space_is_text(&app.cmd.buffer) || app.session.space_is_text(&app.cmd.buffer[..app.cmd.caret()]);
         // The options menu takes the arrows, Enter and Escape; typing closes it.
         if app.cmd.options.is_some() {
             let space = matches!(&ev, egui::Event::Text(t) if t == " ") && !space_is_text;
@@ -1337,6 +1339,23 @@ mod autocomplete_tests {
             frame(&mut app, &ctx, vec![Text("x".into())]);
             assert_eq!(app.cmd.buffer, "LINEx", "{how}");
         }
+    }
+
+    /// Space with the caret inside a LISP expression types a space there, though the whole entry
+    /// is a finished expression; at its end Space still submits it.
+    #[test]
+    fn space_inside_a_lisp_expression_types_a_space_at_the_caret() {
+        use egui::Event::Text;
+        use egui::Modifiers as M;
+        let space = || vec![key(Key::Space, M::NONE), Text(" ".into())];
+        let mut app = app();
+        let ctx = keyboard_context(&mut app);
+        frame(&mut app, &ctx, vec![Text("(+ 12)".into()), key(Key::ArrowLeft, M::NONE), key(Key::ArrowLeft, M::NONE)]);
+        frame(&mut app, &ctx, space());
+        assert_eq!(app.cmd.buffer, "(+ 1 2)");
+        frame(&mut app, &ctx, vec![key(Key::End, M::NONE)]);
+        frame(&mut app, &ctx, space());
+        assert_eq!(app.cmd.buffer, "", "Space after the closing parenthesis submits");
     }
 
     #[test]
