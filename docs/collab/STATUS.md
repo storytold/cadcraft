@@ -1662,7 +1662,7 @@
   `copoka/cadcraft`; `.github`, пин `83724dbd` и прочие пины не тронуты;
   #3937 `MERGEABLE`, #4091/#3935 не трогались.
 
-## 5.63 — 2026-12-18 — дрейф `main` `45cfd5cb` сведён в #3937
+## 5.63 — 2026-12-18 — дрейф `main` `45cfd5cb` + `b0d71697` сведён в #3937
 
 - `origin/main` `45cfd5cb` (19 коммитов после `059c46f5`: #4288/#4289/#4292/
   #4303 — issues 4268/4269/4281 и double-click по тексту layout; затем
@@ -1671,10 +1671,19 @@
   `Cargo.lock` и `Cargo.toml` входящими не меняются.
 - `feat/collab-adapter-cadcraft`: merge-коммит `fd65e1bf` (`--no-ff`, родители
   `5c370275`, `45cfd5cb`), дерево `3f12c93b` совпадает с `merge-tree` rc=0;
-  `.github` diff пуст, пин `83724dbd` и `Cargo.lock` не тронуты.
+  `.github` diff пуст, пин `83724dbd` и `Cargo.lock` не тронуты; гейт
+  `agents` (env §5.44) `cargo xtask ci` на `fd65e1bf` — 8/8 (fmt, clippy,
+  test, collab, i18n, assets, layers, wasm).
+- Пока шёл гейт, `origin/main` ушёл на `b0d71697` (+35: #4051/#4106/#4111/
+  #4113/#4149/#4150/#4158/#4246 — PICKSTYLE/hatch, xref decode, gradient
+  fill, Check Parallel, EXTEND Z, DIMLFAC, INSERT attributes, properties
+  drafts) — 46 файлов +1565/−125; `.github`/`Cargo.toml`/`Cargo.lock` не
+  меняются. merge-коммит `39c8fad4` (`--no-ff`, родители `877ca243`,
+  `b0d71697`), дерево `92fbf342` совпадает с `merge-tree` rc=0; `.github`,
+  `Cargo.toml`, `Cargo.lock` и пин `83724dbd` в diff пусты.
 - Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
   `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR`, `CRAFT_I18N_DIR`): `cargo xtask ci`
-  на `fd65e1bf` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+  на `39c8fad4` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
 - Truth `collab/integration` ff на docs-голову `feat/collab-adapter-cadcraft`,
   обе ветки запушены в форк `copoka/cadcraft`; behind `origin/main` — 0,
-  #3937 `MERGEABLE` на `fd65e1bf`, #4091/#3935 не трогались.
+  #3937 `MERGEABLE` на docs-голове, #4091/#3935 не трогались.
