@@ -101,3 +101,33 @@ fn stretch_shift_window_removes_in_both_directions() {
         assert_eq!(lines(&session), vec![((0.0, 0.0), (10.0, 0.0)), ((0.0, 5.0), (10.0, 7.0))]);
     }
 }
+
+#[test]
+fn stretch_window_uses_shift_at_the_second_corner() {
+    for (first_shift, second_shift, expected) in [(true, false, 2), (false, true, 1)] {
+        let mut session = session_with_lines(&["0,0 10,0", "0,5 10,5"]);
+        session.cmdline("STRETCH C 12,6 8,-1").unwrap();
+        session.input_with_shift(Input::Point(Vec2::new(12.0, 1.0)), first_shift).unwrap();
+        session.input_with_shift(Input::Point(Vec2::new(8.0, -1.0)), second_shift).unwrap();
+        assert_eq!(session.selection().len(), expected, "first shift {first_shift}, second shift {second_shift}");
+    }
+}
+
+#[test]
+fn stretch_window_corner_keeps_shift_through_point_modifiers() {
+    for (modifier, shift, expected) in [("m2p", true, 1), ("m2p", false, 2), ("non", true, 1), ("end", true, 1)] {
+        let mut session = session_with_lines(&["0,0 10,0", "0,5 10,5"]);
+        session.cmdline("STRETCH C 12,6 8,-1").unwrap();
+        session.input(Input::Point(Vec2::new(12.0, 1.0))).unwrap();
+        session.cmdline(modifier).unwrap();
+        if modifier == "m2p" {
+            session.input(Input::Point(Vec2::new(6.0, -1.0))).unwrap();
+            session.input_with_shift(Input::Point(Vec2::new(10.0, -1.0)), shift).unwrap();
+        } else if modifier == "non" {
+            session.input_with_shift(Input::Point(Vec2::new(8.0, -1.0)), shift).unwrap();
+        } else {
+            session.input_with_shift(Input::Point(Vec2::new(10.0, 0.0)), shift).unwrap();
+        }
+        assert_eq!(session.selection().len(), expected, "modifier {modifier}, shift {shift}");
+    }
+}

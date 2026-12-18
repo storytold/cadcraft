@@ -1168,43 +1168,10 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             app.session.echo(e.to_string());
         }
     }
-    // Press-and-drag selection window (PICKDRAG = 2; click-click still works): a drag
-    // that starts while objects are being selected opens a window where the button went down,
-    // and letting go closes it. Drags on grips and drags while drawing are left alone.
-    if !app.session.settings.pickdrag {
-        app.canvas.drag_window = false;
-    }
-    if app.session.settings.pickdrag
-        && resp.drag_started_by(egui::PointerButton::Primary)
-        && !middle_down
-        && app.canvas.cycle.is_none()
-        && app.session.pending_window.is_none()
-        && let Some(origin) = ui.input(|i| i.pointer.press_origin())
-        && rect.contains(origin)
-        && grip_at(app, &xf, Some(origin)).is_none()
-        && crate::dyngrips::at(app, &xf, Some(origin)).is_none()
-    {
-        app.canvas.drag_window = app.session.begin_window(xf.to_world(origin));
-    }
-    if app.canvas.drag_window && resp.drag_stopped_by(egui::PointerButton::Primary) {
-        app.canvas.drag_window = false;
-        if app.session.pending_window.is_some()
-            && let Some(end) = ui.input(|i| i.pointer.interact_pos())
-        {
-            let end = xf.to_world(end);
-            let done = if app.session.prompting() {
-                app.session.input_with_shift(Input::Point(end), mods.shift)
-            } else {
-                app.session.idle_click(end, mods.shift)
-            };
-            if let Err(e) = done {
-                app.session.echo(e.to_string());
-            }
-        }
-    }
-    // Right-click acts as Enter while a command runs (the classic CAD default; held, it opens the
-    // command menu); otherwise it opens the shortcut menu (Repeat, Clipboard, …).
-    // Shift/Ctrl+right-click opens the object snap menu.
+    // A quick right-click is Enter (the classic CAD default): it enters what was typed, ends the
+    // input of a running command, and between commands repeats the last one. Held, it opens the
+    // command menu or the shortcut menu (Repeat, Clipboard, …). Shift/Ctrl+right-click opens the
+    // object snap menu.
     let idle = !app.session.prompting();
     if inside && pressed_secondary {
         app.canvas.snap_menu = mods.shift || mods.ctrl;
@@ -1350,8 +1317,8 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
         }
         // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
         let result = match app.canvas.snap {
-            Some(hit) => app.session.input_snapped(hit),
-            None => app.session.input(Input::Point(p)),
+            Some(hit) => app.session.input_snapped_with_shift(hit, mods.shift),
+            None => app.session.input_with_shift(Input::Point(p), mods.shift),
         };
         if let Err(e) = result {
             app.session.echo(e.to_string());

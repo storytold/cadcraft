@@ -288,11 +288,12 @@ impl Session {
     pub fn input(&mut self, input: Input) -> Result<()> {
         self.input_with_shift(input, false)
     }
-  
+
+    /// Give an input to the running command with the modifier state of the input event.
     pub fn input_with_shift(&mut self, input: Input, shift: bool) -> Result<()> {
         self.lisp_settle_answer();
         self.inputs = self.inputs.wrapping_add(1);
-      
+
         if self.lisp_input(input.clone()) {
             return Ok(());
         }
@@ -318,7 +319,7 @@ impl Session {
             return Ok(());
         }
         if !self.point_mods.is_empty() {
-            return self.modifier_input(input);
+            return self.modifier_input(input, shift);
         }
         // A deferred snap is only meaningful where the prompt resolves it; elsewhere it is the
         // point it was picked at.
@@ -486,7 +487,7 @@ impl Session {
         self.feed_with_shift(input, false)
     }
 
-    fn feed_with_shift(&mut self, input: Option<Input>, shift: bool) -> Result<()> {
+    pub(crate) fn feed_with_shift(&mut self, input: Option<Input>, shift: bool) -> Result<()> {
         let base = if matches!(input, Some(Input::Point(_))) { self.current_prompt().and_then(|p| p.base) } else { None };
         let Some(mut run) = self.running.take() else { return Ok(()) };
         let step = match input {
