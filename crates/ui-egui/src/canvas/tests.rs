@@ -891,7 +891,7 @@ fn a_right_click_uses_only_the_fresh_image_target() {
     app.run("dview", serde_json::json!({"twist": 90})).unwrap();
     app.canvas.xf.as_mut().unwrap().twist = app.session.state().unwrap().view().twist;
     assert!(!menu_offers_lock(&mut app, at), "the menu used the stale cached edge");
-    assert!(app.canvas.menu_image_target.as_ref().is_some_and(|(_, edge)| edge.is_none()), "the menu kept a stale edge");
+    assert!(app.canvas.menu_image_target.as_ref().is_some_and(|(_, _, edge)| edge.is_none()), "the menu kept a stale edge");
     assert!(app.canvas.image_target.is_none(), "the stale cached edge is still the live target");
 }
 

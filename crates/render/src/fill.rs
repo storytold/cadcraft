@@ -139,7 +139,7 @@ fn active_edges<const RAW: bool>(
         if e.0.0.y > if RAW { y0 } else { ym } {
             break;
         }
-        if !spend(budget, 1) {
+        if !keep(budget, active.len().saturating_add(1), 1) {
             return None;
         }
         active.push(*e);
@@ -155,7 +155,7 @@ fn active_edges<const RAW: bool>(
 /// Reserve work for the slab boundaries and the subsequent edge sort before making the list.
 fn slab_boundaries<const RAW: bool>(edges: &[FillEdge], budget: &mut Option<&mut WorkBudget>) -> Option<Vec<f64>> {
     let ys_len = edges.len().saturating_mul(2);
-    if !spend(budget, ys_len.saturating_add(sort_cost(ys_len)).saturating_add(ys_len)) || !spend(budget, sort_cost(edges.len())) {
+    if !keep(budget, ys_len, ys_len.saturating_add(sort_cost(ys_len)).saturating_add(ys_len)) || !spend(budget, sort_cost(edges.len())) {
         return None;
     }
     let mut ys: Vec<f64> = edges.iter().flat_map(|((a, b), _)| [a.y, b.y]).collect();
@@ -199,7 +199,7 @@ fn triangulate<const RAW: bool>(
             return None;
         }
         active_edges::<RAW>(&edges, &mut next, &mut active, (y0, y1), &mut budget)?;
-        if !spend(&mut budget, 1) {
+        if !keep(&mut budget, 1, 1) {
             return None;
         }
         pending.clear();
@@ -220,7 +220,7 @@ fn triangulate<const RAW: bool>(
             }
             let xs = slab_crossings::<RAW>(&active, ya, yb, &crossings, &mut budget)?;
             if cuts_left > 0 {
-                if !spend(&mut budget, xs.len()) {
+                if !keep(&mut budget, xs.len(), xs.len()) {
                     return None;
                 }
                 let mut cuts: Vec<f64> = Vec::new();
@@ -247,13 +247,13 @@ fn triangulate<const RAW: bool>(
                     // Push the parts top-down so the lowest is processed first.
                     let mut top = yb;
                     for &c in cuts.iter().rev() {
-                        if !spend(&mut budget, 1) {
+                        if !keep(&mut budget, pending.len().saturating_add(1), 1) {
                             return None;
                         }
                         pending.push((c, top));
                         top = c;
                     }
-                    if !spend(&mut budget, 1) {
+                    if !keep(&mut budget, pending.len().saturating_add(1), 1) {
                         return None;
                     }
                     pending.push((ya, top));
@@ -350,7 +350,7 @@ fn fill_edges<const RAW: bool>(loops: &[Vec<Vec2>], budget: &mut Option<&mut Wor
         for i in 0..n {
             let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
             if (if exact { a.y != b.y } else { (a.y - b.y).abs() > 1e-15 }) && a.is_finite() && b.is_finite() {
-                if !spend(budget, 1) {
+                if !keep(budget, edges.len().saturating_add(1), 1) {
                     return None;
                 }
                 edges.push(if a.y < b.y { ((a, b), 1) } else { ((b, a), -1) });
@@ -393,6 +393,9 @@ fn slab_crossings<const RAW: bool>(
     if exact && !spend(budget, active.len().saturating_mul(crossings.len()).saturating_mul(4)) {
         return None;
     }
+    if !keep(budget, active.len(), sort_cost(active.len())) {
+        return None;
+    }
     let mut xs: Vec<Crossing> = active
         .iter()
         .map(|(e, wind)| {
@@ -404,9 +407,6 @@ fn slab_crossings<const RAW: bool>(
         return None;
     }
     if exact && xs.iter().any(|v| !v.0.is_finite() || !v.1.is_finite() || !v.2.is_finite()) {
-        return None;
-    }
-    if !spend(budget, sort_cost(xs.len())) {
         return None;
     }
     xs.sort_by(|a, b| {
@@ -793,8 +793,15 @@ pub(crate) mod tests {
         }
         let mut short = WorkBudget::new(work.spent().saturating_sub(1), 65_536);
         assert!(image_slabs(&outline, &mut short).is_none(), "one unit short cannot certify a partial mask");
+        let active = vec![((outline[0], outline[3]), 1), ((outline[1], outline[2]), -1)];
+        let mut crossings = Vec::new();
+        let xs = slab_crossings::<true>(&active, 0.0, 40.0, &crossings, &mut None).expect("the active sides cross");
+        let y = crossing_y(&xs[0], &xs[1], 0.0, 40.0, true).expect("the crossing is strictly between the slab bounds");
         let mut capped = WorkBudget::new(16_000_000, 4);
-        assert!(image_slabs(&outline, &mut capped).is_none(), "retained crossing data obeys the same output cap");
+        assert!(retain_raw_crossing([&xs[0], &xs[1]], &active, (0.0, 40.0), y, &mut crossings, &mut Some(&mut capped)).is_none());
+        assert!(crossings.is_empty(), "the crossing is refused before storing it");
+        let mut funded = WorkBudget::new(16_000_000, 5);
+        assert_eq!(retain_raw_crossing([&xs[0], &xs[1]], &active, (0.0, 40.0), y, &mut crossings, &mut Some(&mut funded)), Some(true));
     }
 
     #[test]

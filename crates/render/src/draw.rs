@@ -101,8 +101,11 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
                 if b.work.is_some() {
                     let bytes = cadcraft_doc::anno_work(e);
-                    let cost = if bytes > cadcraft_doc::MAX_ANNO_WORK { usize::MAX } else { bytes };
-                    if !b.spend_work(cost) {
+                    if bytes > cadcraft_doc::MAX_ANNO_WORK {
+                        b.list.truncated = true;
+                        return;
+                    }
+                    if !b.spend_work(bytes) {
                         return;
                     }
                 }
@@ -113,7 +116,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             cadcraft_doc::AnnoDraw::Plain => {}
         }
     }
-    let (rgb, lw, lt, ltscale, visible, layer_transparency, fade) = resolve(ctx, e, b.plotting);
+    let (rgb, lw, lt, ltscale, visible, layer_transparency, fade) = resolve(ctx, e, b.plotting, b.opts.linetypes);
     if !visible {
         return;
     }
@@ -145,12 +148,12 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             // Text and shapes embedded in the linetype (shapes when their SHX file is found), on
             // a run whose dashes were laid out.
             if b.opts.text && laid {
-                for sh in linetype_text::texts(ctx.d, pts, lt, ltscale, min, how) {
-                    // A shape embedded in the pattern is placed by the linetype, whose own text
-                    // was shaped before this build: charge a flat placement per shape.
-                    if !b.text_place(ctx.d, None, || 64) {
-                        break;
-                    }
+                let Some(decorations) =
+                    linetype_text::texts_within(ctx.d, pts, lt, ltscale, min, how, |style, units| b.text_place(ctx.d, style, || units))
+                else {
+                    return;
+                };
+                for sh in decorations {
                     b.shaped(ctx, col, lw, &sh);
                 }
             }

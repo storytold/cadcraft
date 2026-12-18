@@ -657,6 +657,7 @@ fn selected_image(s: &Session) -> Result<(ImageStore, Handle)> {
 
 fn lock_state(d: &Drawing, store: &ImageStore, h: Handle) -> Result<bool> {
     image_lock::entity_in(d, store, h)
+        .filter(|e| matches!(e.kind, EntityKind::Image(_)))
         .map(|e| e.common.image_position_locked())
         .ok_or_else(|| bad(LOCK_ID, format!("no image with handle {}", h.hex())))
 }
@@ -722,7 +723,13 @@ fn run_imagepositionlock(s: &mut Session, p: &Value) -> Result<Value> {
     let (store, h) = match p.get("handle") {
         Some(v) => {
             let h = super::curves::handle_value(v).ok_or_else(|| bad(LOCK_ID, "`handle` must be a hex handle or a handle number"))?;
-            resolve_image(s.doc()?, h, block.as_deref())?
+            if let Some(name) = block.as_deref()
+                && s.state()?.block_editor().is_some_and(|active| active.eq_ignore_ascii_case(name))
+            {
+                (ImageStore::Model, h)
+            } else {
+                resolve_image(s.doc()?, h, block.as_deref())?
+            }
         }
         None => selected_image(s)?,
     };

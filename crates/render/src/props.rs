@@ -5,20 +5,20 @@ use super::{Color, Ctx, Drawing, Entity, Ink, Lineweight, ink};
 /// of the layer it is drawn on (for ByLayer, see [`transparency`]) and its locked-layer fade.
 type Resolved = (Ink, f32, Option<cadcraft_doc::Linetype>, f64, bool, u8, u8);
 
-pub(crate) fn resolve(ctx: &Ctx, e: &Entity, plotting: bool) -> Resolved {
+pub(crate) fn resolve(ctx: &Ctx, e: &Entity, plotting: bool, linetypes: bool) -> Resolved {
     // A selection through a viewport counts a point on Defpoints inside a block whatever the
     // viewport freezes.
     let kept = ctx.selecting && ctx.depth > 0 && cadcraft_doc::point_on_defpoints(e);
-    resolve_in(ctx, &e.common, plotting, if kept { &[] } else { ctx.frozen })
+    resolve_in(ctx, &e.common, plotting, linetypes, if kept { &[] } else { ctx.frozen })
 }
 
 /// [`resolve`] for an object's properties `c`.
-pub(crate) fn resolve_common(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool) -> Resolved {
-    resolve_in(ctx, c, plotting, ctx.frozen)
+pub(crate) fn resolve_common(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, linetypes: bool) -> Resolved {
+    resolve_in(ctx, c, plotting, linetypes, ctx.frozen)
 }
 
 /// [`resolve_common`] with `frozen` as the layers the viewport leaves out.
-fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, frozen: &[String]) -> Resolved {
+fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, linetypes: bool, frozen: &[String]) -> Resolved {
     let d = ctx.d;
     let visible = layer_shown(d, frozen, ctx.block_layer.as_deref(), &c.layer, c.visible, plotting);
     // Layer "0" inside a block takes the insert's layer.
@@ -43,7 +43,7 @@ fn resolve_in(ctx: &Ctx, c: &cadcraft_doc::Common, plotting: bool, frozen: &[Str
     } else {
         c.linetype.as_str()
     };
-    let lt = d.linetype(lt_name).filter(|l| !l.pattern.is_empty()).cloned();
+    let lt = linetypes.then(|| d.linetype(lt_name)).flatten().filter(|l| !l.pattern.is_empty()).cloned();
     let scale = d.header.f64("LTSCALE", 1.0) * c.ltscale * ctx.lt_factor;
     (rgb, lw_mm, lt, scale, visible, layer.map_or(0, |l| l.transparency), lock_fade(d, layer, plotting))
 }

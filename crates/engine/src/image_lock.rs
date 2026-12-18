@@ -488,29 +488,27 @@ fn saved_graphics(e: &Entity) -> &[Entity] {
     }
 }
 
-/// Visit every graphic `e` draws, nested saved graphics included, in draw order and bounded by
+/// Visit graphics `e` draws until the visitor accepts one, nested saved graphics included, in draw order and bounded by
 /// [`MAX_BLOCK_DEPTH`]. The renderer draws each graphic with no extra placement and one more level
 /// of depth (`render::blocks::proxy`), so the walk passes the record's own effective layer on to
 /// its graphics and stops at the same depth limit.
-fn each_saved_graphic(e: &Entity, visit: &mut dyn FnMut(&Entity)) {
-    fn walk<'a>(e: &'a Entity, depth: usize, visit: &mut dyn FnMut(&'a Entity)) {
-        if depth >= MAX_BLOCK_DEPTH {
-            return;
-        }
-        for g in saved_graphics(e) {
-            visit(g);
-            walk(g, depth + 1, visit);
-        }
+fn each_saved_graphic(e: &Entity, visit: &mut dyn FnMut(&Entity) -> bool) -> bool {
+    fn walk<'a>(e: &'a Entity, depth: usize, visit: &mut dyn FnMut(&'a Entity) -> bool) -> bool {
+        depth < MAX_BLOCK_DEPTH && saved_graphics(e).iter().any(|g| visit(g) || walk(g, depth + 1, visit))
     }
-    walk(e, 0, visit);
+    walk(e, 0, visit)
 }
 
-/// Whether the saved graphics of `e`, nested as the renderer draws them, contain an object the
-/// predicate accepts. A data-only check: it reads no layer, visibility or view state.
+/// Whether the saved graphics of `e` may contain an object the predicate accepts. A data-only
+/// check: it reads no layer, visibility or view state.
 fn saved_any(e: &Entity, accept: &mut dyn FnMut(&Entity) -> bool) -> bool {
-    let mut found = false;
-    each_saved_graphic(e, &mut |g| found = found || accept(g));
-    found
+    let mut remaining = MAX_LEAF_VISITS;
+    each_saved_graphic(e, &mut |g| {
+        // An unmeasured tail remains eligible for the exact walk.
+        let Some(left) = remaining.checked_sub(1) else { return true };
+        remaining = left;
+        accept(g)
+    })
 }
 
 /// The one definition the renderer uses: the exact map key, else the first in name order
@@ -790,7 +788,10 @@ fn build_facts(d: &Drawing) -> PictureFacts {
             consider(e);
             // The renderer draws a kept record's saved graphics as part of its containing block,
             // so every picture, label and nested container there belongs to that block too.
-            each_saved_graphic(e, &mut consider);
+            each_saved_graphic(e, &mut |g| {
+                consider(g);
+                false
+            });
         }
     }
     // Duplicates (one definition referenced many times) are one edge, so the walk is linear in
@@ -1108,7 +1109,8 @@ impl<'a> Walk<'a> {
             if !self.budget.anno(cadcraft_doc::anno_lookup_work(e)) {
                 return false;
             }
-            match d.anno_draw_for(e, self.anno) {
+            let Some(placement) = d.anno_draw_for_within(e, self.anno, |n| self.budget.anno(n)) else { return false };
+            match placement {
                 cadcraft_doc::AnnoDraw::Hidden => return true,
                 cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
                     // As `entity_parts`: scale once, then walk the scaled object as plain (its
@@ -1708,6 +1710,7 @@ fn boundary_within(areas: &[Area<'_>], eps: f64, clip_ops: &mut usize, cap: usiz
         only.whole(&mut pieces, work)?;
         return Some(pieces.out);
     }
+    let clearance = frame.width().min(frame.height()) / 4.0;
     for (n, (own, segments)) in active.iter().enumerate() {
         for &(a, b) in segments {
             if !work.spend(1) {
@@ -1723,7 +1726,7 @@ fn boundary_within(areas: &[Area<'_>], eps: f64, clip_ops: &mut usize, cap: usiz
                 continue;
             }
             let (cuts, shared) = segment_cuts(&active, n, (a, d, len), eps, work)?;
-            let normal = d.perp() * (4.0 * eps / len);
+            let normal = d.perp() * ((4.0 * eps).min(clearance) / len);
             let (mut from, mut start) = (0.0, a);
             for t in cuts.into_iter().chain(std::iter::once(1.0)) {
                 let end = if t >= 1.0 { b } else { a + d * t };
@@ -1996,6 +1999,24 @@ fn segment_cuts(
 /// Whether the outline of area `n` bounds painted pixels at `at`: one of the two points just
 /// beside it (`at` plus and minus `normal`) is inside every area and the other is not.
 fn bounds_paint(active: &[Active<'_>], n: usize, own: &Area<'_>, at: Vec2, normal: Vec2, work: &mut cadcraft_render::WorkBudget) -> Option<bool> {
+    let limit = normal.len();
+    let resolution = at.x.abs().max(at.y.abs()).max(limit) * f64::EPSILON * 8.0;
+    let mut step = limit;
+    for (_, segments) in active {
+        if !work.spend(segments.len()) {
+            return None;
+        }
+        for &(a, b) in segments {
+            let gap = cadcraft_geom::Line::new(a, b).dist(at);
+            if gap > resolution && gap <= step {
+                step = gap * 0.5;
+            }
+        }
+    }
+    if !(step.is_finite() && step > resolution) {
+        return None;
+    }
+    let normal = normal * (step / limit);
     let mut in_others = |p: Vec2| -> Option<bool> {
         for (m, (area, _)) in active.iter().enumerate() {
             if m != n && !area.contains(p, work)? {
@@ -2828,7 +2849,11 @@ pub fn set_locked(d: &mut Drawing, store: &ImageStore, h: Handle, locked: bool) 
             &mut Arc::make_mut(d.blocks.get_mut(&key)?).entities
         }
     };
-    let before = entities.get(h)?.common.image_position_locked();
+    let entity = entities.get(h)?;
+    if !matches!(entity.kind, EntityKind::Image(_)) {
+        return None;
+    }
+    let before = entity.common.image_position_locked();
     if before == locked {
         return Some(false);
     }

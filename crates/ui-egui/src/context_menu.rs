@@ -199,7 +199,7 @@ fn image_lock_target(app: &CadApp) -> Option<(Handle, Option<String>, Handle)> {
     let sel = app.session.selection();
     let top = *sel.first().filter(|_| sel.len() == 1)?;
     let menu_edge = match &app.canvas.menu_image_target {
-        Some((epoch, edge)) if *epoch == app.session.doc_epoch => edge.as_ref(),
+        Some((epoch, revision, edge)) if *epoch == app.session.doc_epoch && *revision == app.session.state().ok()?.revision => edge.as_ref(),
         Some(_) => return None,
         None => None,
     };
@@ -665,7 +665,7 @@ mod image_position_lock {
         let target = app.session.image_control_at_with(p, 0.01).expect("the selected reference's coincident edge");
         assert_eq!((target.top, target.leaf), (lower, Handle(0x700)));
         app.canvas.image_target = Some(target.clone());
-        app.canvas.menu_image_target = Some((app.session.doc_epoch, Some(target)));
+        app.canvas.menu_image_target = Some((app.session.doc_epoch, app.session.state().unwrap().revision, Some(target)));
         assert!(image_lock_entry(&app).is_some(), "the selected lower reference has one image at this edge and must retain its control");
         image_lock_action(&mut app);
         assert_eq!(app.session.image_position_locked(Some("SAMPLE_LOWER"), Handle(0x700)), Some(false));
@@ -718,7 +718,7 @@ mod image_position_lock {
         app.session.pick_cycled(lower, false).unwrap();
         let target = app.session.image_control_at_with(edge, 0.01).unwrap();
         assert_eq!((target.top, target.owner.as_deref(), target.leaf), (lower, Some("SAMPLE_INNER"), Handle(0x700)));
-        app.canvas.menu_image_target = Some((app.session.doc_epoch, Some(target)));
+        app.canvas.menu_image_target = Some((app.session.doc_epoch, app.session.state().unwrap().revision, Some(target)));
         // Moving into the menu can lose the live hover; the actual captured leaf still wins.
         app.canvas.image_target = None;
         assert!(image_lock_entry(&app).is_some());
@@ -748,9 +748,15 @@ mod image_position_lock {
         app.session.set_selection(vec![ins]);
         // The pointer is over the first image's edge, but the menu was opened on the second one.
         app.canvas.image_target = Some(ImageTarget { top: ins, leaf: first, owner: Some("TITLE".into()) });
-        app.canvas.menu_image_target = Some((app.session.doc_epoch, Some(ImageTarget { top: ins, leaf: second, owner: Some("TITLE".into()) })));
+        app.canvas.menu_image_target = Some((
+            app.session.doc_epoch,
+            app.session.state().unwrap().revision,
+            Some(ImageTarget { top: ins, leaf: second, owner: Some("TITLE".into()) }),
+        ));
         let (top, owner, leaf) = image_lock_target(&app).expect("the target");
         assert_eq!((top, owner.as_deref(), leaf), (ins, Some("TITLE"), second), "the edge the menu opened on wins");
+        app.session.touch();
+        assert!(image_lock_target(&app).is_none(), "a changed drawing invalidates the captured edge");
     }
 
     #[test]
@@ -817,7 +823,7 @@ mod image_position_lock {
         app.session.set_selection(vec![ins]);
         let target = app.session.image_edge_at(Vec2::new(8.0, 0.0)).expect("the edge control");
         assert_eq!(target.leaf, upper, "the leaf drawn last is the target");
-        app.canvas.menu_image_target = Some((app.session.doc_epoch, Some(target)));
+        app.canvas.menu_image_target = Some((app.session.doc_epoch, app.session.state().unwrap().revision, Some(target)));
         // The top leaf is unlocked, so the menu offers Lock Position; the lower leaf is locked.
         assert_eq!(label(&image_lock_entry(&app).expect("the edge control")), "Lock Position");
         image_lock_action(&mut app);

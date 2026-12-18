@@ -555,7 +555,13 @@ fn push_clipped_image(
     work: Option<&crate::work::ExactWork>,
 ) -> bool {
     let (outline, area) = match clip {
-        Clip::Rect(rect) => (vec![rect.min, Vec2::new(rect.max.x, rect.min.y), rect.max, Vec2::new(rect.min.x, rect.max.y)], *rect),
+        Clip::Rect(rect) => {
+            if !spend(work, 4) {
+                dst.truncated = true;
+                return false;
+            }
+            (rect.corners().to_vec(), *rect)
+        }
         Clip::Poly(c) => {
             if !spend(work, c.polygon().len()) {
                 dst.truncated = true;
@@ -591,7 +597,7 @@ fn push_clipped_image(
     }
     let Ok(index) = u32::try_from(dst.images.len()) else { return true };
     let copied: usize = img.clips.iter().map(Vec::len).sum();
-    if !spend(work, copied.saturating_add(outline.len())) {
+    if !spend(work, copied) {
         dst.truncated = true;
         return false;
     }

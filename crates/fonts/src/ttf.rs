@@ -871,7 +871,6 @@ pub fn register(name: &str, bytes: Vec<u8>) {
     g.registered.insert(k);
     g.resolved.clear();
     g.fallback = Fallback::default();
-    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     changed();
 }
 
@@ -1072,7 +1071,6 @@ pub fn set_font_alt(name: &str) {
         p.alt = name;
         // A missing style font can now resolve to another face without a drawing edit. Both
         // rendered geometry and displayed selection caches depend on this generation.
-        GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         changed();
     }
 }
@@ -1089,7 +1087,6 @@ pub fn set_fallback_fonts(list: &str) {
     if p.fallback != list {
         p.fallback = list;
         // The primary face can stay identical while a missing character draws another glyph.
-        GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         changed();
     }
 }

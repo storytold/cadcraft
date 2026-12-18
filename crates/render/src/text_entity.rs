@@ -71,7 +71,8 @@ pub fn fitted_text_entity(d: &Drawing, t: &cadcraft_doc::Text, value: &str) -> c
 /// ([`cadcraft_doc::Common::matches_layout_orientation`]). The corners stay in the text's own
 /// orientation so a container transform can be applied before the single axis-aligned reduction.
 pub fn text_rect(d: &Drawing, t: &cadcraft_doc::Text, value: &str, rotation: f64) -> Option<[Vec2; 4]> {
-    let (font, p) = text_params(d, t, rotation);
+    let (font, mut p) = text_params(d, t, rotation);
+    p.height = d.text_height(t);
     let (shaped, _, corners) = cadcraft_fonts::place_with_box(&font, value, &p);
     // Raw control bytes can decode to spaces. Only the already-shaped ink can distinguish that
     // invisible value from a real label without duplicating the decoder or shaping it again.
@@ -102,7 +103,11 @@ fn text_params(d: &Drawing, t: &cadcraft_doc::Text, rotation: f64) -> (cadcraft_
 /// Lay out an MTEXT with its style's font, at the height it is laid out at
 /// ([`Drawing::mtext_height`]).
 pub fn layout_mtext_entity(d: &Drawing, t: &cadcraft_doc::MText) -> cadcraft_fonts::MTextLayout {
-    cadcraft_fonts::layout_mtext_with(&t.contents, &mtext_params(d, t, t.rotation))
+    layout_mtext_at(d, t, t.rotation)
+}
+
+pub(crate) fn layout_mtext_at(d: &Drawing, t: &cadcraft_doc::MText, rotation: f64) -> cadcraft_fonts::MTextLayout {
+    cadcraft_fonts::layout_mtext_with(&t.contents, &mtext_params(d, t, rotation))
 }
 
 /// The oriented corners of the region the build draws MTEXT `t` in with `contents` (an attribute's
@@ -167,20 +172,15 @@ pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::M
     if !b.text_place(ctx.d, Some(&t.style), || crate::blocks::mtext_work(t)) {
         return;
     }
-    let display;
-    let t = if upright {
-        display = cadcraft_doc::MText { rotation: 0.0, ..t.clone() };
-        &display
-    } else {
-        t
-    };
-    let l = layout_mtext_entity(ctx.d, t);
+    let rotation = if upright { 0.0 } else { t.rotation };
+    let l = layout_mtext_at(ctx.d, t, rotation);
     let layer_name = if layer == "0" { ctx.block_layer.as_deref().unwrap_or("0") } else { layer };
     let layer_color = ctx.layer_color(layer_name).unwrap_or(Color::Index(7));
     if b.opts.fill
         && let Some(bg) = &t.background
         && (bg.mask & 0x03) != 0
-        && let tris = mtext_bg_tris(ctx.d, t, &l, bg.scale)
+        && (rotation == 0.0 || !rotation.is_finite() || b.text_place(ctx.d, Some(&t.style), || crate::blocks::mtext_work(t)))
+        && let tris = mtext_bg_tris(ctx.d, t, &l, bg.scale, rotation)
         && !tris.is_empty()
     {
         let n = b.list.prims.len();
@@ -201,13 +201,13 @@ pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::M
 
 /// The background's triangles: two per column, each column's box grown by its own text and the
 /// border offset, so the gutters between columns stay unmasked.
-fn mtext_bg_tris(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MTextLayout, scale: f64) -> Vec<cadcraft_geom::Vec2> {
-    let rot = if t.rotation.is_finite() { t.rotation } else { 0.0 };
+fn mtext_bg_tris(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MTextLayout, scale: f64, rotation: f64) -> Vec<cadcraft_geom::Vec2> {
+    let rot = if rotation.is_finite() { rotation } else { 0.0 };
     let u_owned;
     let u = if rot == 0.0 {
         l
     } else {
-        u_owned = layout_mtext_entity(d, &cadcraft_doc::MText { rotation: 0.0, background: None, ..t.clone() });
+        u_owned = layout_mtext_at(d, t, 0.0);
         &u_owned
     };
     let mut boxes = u.column_bounds.clone();

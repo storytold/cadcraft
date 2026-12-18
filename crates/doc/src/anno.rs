@@ -233,6 +233,14 @@ impl Work {
                 return;
             }
         }
+        if !self.items::<AnnoMove>(c.anno_moves.len()) {
+            return;
+        }
+        for entry in &c.anno_moves {
+            if !self.text(&entry.scale) {
+                return;
+            }
+        }
         if !self.items::<crate::RawTag>(c.xdata.len()) {
             return;
         }
@@ -275,6 +283,9 @@ impl Work {
         }
         for a in &i.attribs {
             self.attrib(a);
+            if !self.more {
+                return;
+            }
         }
         if let Some(c) = &i.clip {
             self.items::<Vec2>(c.points.len());
@@ -602,16 +613,20 @@ pub fn is_position_grip(k: &EntityKind, index: usize) -> bool {
 /// How `e` draws in a view whose annotation scale is `view` (drawing units per paper unit). An
 /// object that doesn't support the view's scale shows at its first scale when `all_visible`.
 pub fn anno_draw(e: &Entity, view: f64, all_visible: bool) -> AnnoDraw {
+    anno_draw_with(e, view, all_visible, |c, name| Some(c.moved_at(name))).unwrap_or(AnnoDraw::Hidden)
+}
+
+fn anno_draw_with(e: &Entity, view: f64, all_visible: bool, mut moved: impl FnMut(&Common, &str) -> Option<Vec2>) -> Option<AnnoDraw> {
     if !is_annotative(e) {
-        return AnnoDraw::Plain;
+        return Some(AnnoDraw::Plain);
     }
-    if e.common.supports_factor(view) {
+    if let Some(s) = e.common.anno_scales.iter().find(|s| s.has_factor(view)) {
         let factor = if view.is_finite() && view > 0.0 { view } else { 1.0 };
-        return AnnoDraw::Scaled { factor, by: e.common.moved_at_factor(view) };
+        return Some(AnnoDraw::Scaled { factor, by: moved(&e.common, &s.name)? });
     }
     match e.common.anno_scales.first() {
-        Some(s) if all_visible => AnnoDraw::Scaled { factor: s.factor(), by: e.common.moved_at(&s.name) },
-        _ => AnnoDraw::Hidden,
+        Some(s) if all_visible => Some(AnnoDraw::Scaled { factor: s.factor(), by: moved(&e.common, &s.name)? }),
+        _ => Some(AnnoDraw::Hidden),
     }
 }
 
@@ -737,6 +752,27 @@ impl Drawing {
         }
     }
 
+    /// Resolve the annotation while paying for each stored offset before comparing its name.
+    /// Callers charge [`anno_lookup_work`] for the scale list before entering this method.
+    pub fn anno_draw_for_within(&self, e: &Entity, view: AnnoView, mut charge: impl FnMut(usize) -> bool) -> Option<AnnoDraw> {
+        let moved = |c: &Common, name: &str| {
+            for entry in &c.anno_moves {
+                let compare = if entry.scale.len() == name.len() { name.len() } else { 0 };
+                if !charge(std::mem::size_of::<AnnoMove>().saturating_add(compare)) {
+                    return None;
+                }
+                if entry.scale.eq_ignore_ascii_case(name) {
+                    return Some(if entry.by.is_finite() { entry.by } else { Vec2::ZERO });
+                }
+            }
+            Some(Vec2::ZERO)
+        };
+        match view {
+            AnnoView::Drawing => self.anno_draw_in_with(e, None, moved),
+            AnnoView::Viewport(factor) => anno_draw_with(e, factor, self.anno_all_visible(), moved),
+        }
+    }
+
     /// [`anno_scaled`] for drawing and measuring: a text stored without a height first takes the
     /// height it is drawn at ([`Drawing::text_height`], [`Drawing::mtext_height`]), the paper
     /// height a new text gets, and that is scaled by `f`. Scaling the stored height instead would
@@ -817,14 +853,22 @@ impl Drawing {
     /// annotation scale is `view` (drawing units per paper unit, the viewport's scale, as the
     /// renderer draws model space there), else as [`Drawing::anno_draw`].
     pub fn anno_draw_in(&self, e: &Entity, view: Option<f64>) -> AnnoDraw {
+        self.anno_draw_in_with(e, view, |c, name| Some(c.moved_at(name))).unwrap_or(AnnoDraw::Hidden)
+    }
+
+    fn anno_draw_in_with(&self, e: &Entity, view: Option<f64>, mut moved: impl FnMut(&Common, &str) -> Option<Vec2>) -> Option<AnnoDraw> {
         if !is_annotative(e) {
-            return AnnoDraw::Plain;
+            return Some(AnnoDraw::Plain);
         }
         if !self.model.contains(e.handle) && self.layouts.iter().any(|l| l.entities.contains(e.handle)) {
-            return AnnoDraw::Scaled { factor: 1.0, by: e.common.moved_at_factor(1.0) };
+            let by = match e.common.anno_scales.iter().find(|s| s.has_factor(1.0)) {
+                Some(scale) => moved(&e.common, &scale.name)?,
+                None => Vec2::ZERO,
+            };
+            return Some(AnnoDraw::Scaled { factor: 1.0, by });
         }
         let view = view.filter(|f| f.is_finite() && *f > 0.0).unwrap_or_else(|| self.current_anno_scale().factor());
-        anno_draw(e, view, self.anno_all_visible())
+        anno_draw_with(e, view, self.anno_all_visible(), moved)
     }
     /// The scale `e` shows at outside a viewport (see [`Drawing::anno_draw`]): its name and
     /// factor, `None` when `e` isn't annotative or doesn't show.

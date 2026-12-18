@@ -380,6 +380,9 @@ fn rule_case(state: PictureState, large: bool) -> RuleCase {
             ..Default::default()
         }),
     });
+    label
+        .entities
+        .push(Entity::new(Handle(0x952), EntityKind::Line(cadcraft_engine::doc::Line { a: Vec3::new(7.0, 0.5, 0.0), b: Vec3::new(8.0, 0.5, 0.0) })));
     d.blocks.insert("SAMPLE_LABEL".into(), Arc::new(label));
     let mut outer_common = Common::default();
     if state == PictureState::AnnotativeElsewhere {
@@ -489,9 +492,12 @@ fn answers(case: &RuleCase) -> Answers {
     let model = case.unlocked.entity(case.outer).expect("the reference");
     let distances = [p_in, p_label].iter().map(|p| select::entity_distance_through(&case.unlocked, model, *p, 0.01, view)).collect();
     let snapped = if case.frozen.is_empty() && case.anno == cadcraft_engine::doc::AnnoView::Drawing {
-        [p_in, p_label]
+        [Vec2::new(7.0, 0.5)]
             .iter()
-            .map(|p| cadcraft_engine::snap::osnap(&case.unlocked, &Space::Model, *p, 0.5, 0xFFFF, None, false).map(|h| (h.point, h.mode, h.name)))
+            .map(|p| {
+                cadcraft_engine::snap::osnap(&case.unlocked, &Space::Model, *p, 0.05, cadcraft_engine::snap::mode::END, None, false)
+                    .map(|h| (h.point, h.mode, h.name))
+            })
             .collect()
     } else {
         Vec::new()
@@ -523,9 +529,12 @@ fn locked_answers(case: &RuleCase) -> Answers {
     let model = case.locked.entity(case.outer).expect("the reference");
     let distances = [p_in, p_label].iter().map(|p| select::entity_distance_through(&case.locked, model, *p, 0.01, view)).collect();
     let snapped = if case.frozen.is_empty() && case.anno == cadcraft_engine::doc::AnnoView::Drawing {
-        [p_in, p_label]
+        [Vec2::new(7.0, 0.5)]
             .iter()
-            .map(|p| cadcraft_engine::snap::osnap(&case.locked, &Space::Model, *p, 0.5, 0xFFFF, None, false).map(|h| (h.point, h.mode, h.name)))
+            .map(|p| {
+                cadcraft_engine::snap::osnap(&case.locked, &Space::Model, *p, 0.05, cadcraft_engine::snap::mode::END, None, false)
+                    .map(|h| (h.point, h.mode, h.name))
+            })
             .collect()
     } else {
         Vec::new()
@@ -550,6 +559,10 @@ fn a_lock_the_view_does_not_paint_changes_no_route_and_never_adds_a_target() {
             let case = rule_case(state, large);
             let unlocked = answers(&case);
             let locked = locked_answers(&case);
+            if case.frozen.is_empty() && case.anno == cadcraft_engine::doc::AnnoView::Drawing {
+                assert_eq!(unlocked.snapped.first().and_then(|hit| hit.map(|h| h.0)), Some(Vec2::new(7.0, 0.5)));
+                assert_eq!(unlocked.snapped, locked.snapped);
+            }
             // Except where the view hides the whole reference, its label is drawn and selectable,
             // so the cases below compare real targets.
             if state != PictureState::AnnotativeElsewhere {

@@ -532,20 +532,53 @@ fn insert_fill_hits_box(d: &Drawing, e: &Entity, bx: &Bounds2, tol: f64, frozen:
 /// pixels are left out here; its painted boundary is still hit by [`container_hit`]. The list and
 /// each picture's shown triangles are exact-selection work: a refusal or a truncated list is no
 /// fill target.
-fn locked_fill_hits_box(d: &Drawing, e: &Entity, bx: &Bounds2, tol: f64, frozen: &[String], work: &crate::image_lock::ProbeWork) -> bool {
+fn locked_fill_hits_box(d: &Drawing, e: &Entity, bx: &Bounds2, tol: f64, view: PickView<'_>, work: &crate::image_lock::ProbeWork) -> bool {
+    let Some(list) = locked_fill_list(d, e, tol, view, work) else { return false };
+    list_fill_hits(&list, bx, |img| shown_image_tris_within(img, work)).unwrap_or(false)
+}
+
+fn locked_fill_list(
+    d: &Drawing,
+    e: &Entity,
+    tol: f64,
+    view: PickView<'_>,
+    work: &crate::image_lock::ProbeWork,
+) -> Option<cadcraft_render::DisplayList> {
+    if cadcraft_doc::is_annotative(e) && !probe_affords(work, cadcraft_doc::anno_work(e)) {
+        return None;
+    }
+    let e = shown(d, e, view)?;
     let list = work.with_remaining(|left| {
         cadcraft_render::build_entities_in_viewport_within(
             d,
-            std::iter::once(e),
+            std::iter::once(e.as_ref()),
             &cadcraft_render::Options { tolerance: tol, linetypes: false, skip_locked_images: true, ..Default::default() },
-            frozen,
+            view.frozen,
             left,
         )
     });
-    if list.truncated {
-        return false;
-    }
-    list_fill_hits(&list, bx, |img| shown_image_tris_within(img, work)).unwrap_or(false)
+    (!list.truncated).then_some(list)
+}
+
+/// The outline test has already checked boundary crossings. When the probe lies inside a fill,
+/// one of its vertices reaches a drawn triangle even when it misses every boundary.
+fn locked_fill_hits_polygon(d: &Drawing, e: &Entity, probe: &PolygonProbe<'_>, view: PickView<'_>, work: &crate::image_lock::ProbeWork) -> bool {
+    let Some(list) = locked_fill_list(d, e, probe.tol, view, work) else { return false };
+    let Some(point) = probe.poly.first().copied() else { return false };
+    list.prims.iter().any(|prim| {
+        let triangles;
+        let points = match prim.kind {
+            cadcraft_render::Kind::Image { index } => {
+                let Some(img) = list.images.get(index as usize) else { return false };
+                let Some(shown) = shown_image_tris_within(img, work) else { return false };
+                triangles = shown;
+                &triangles
+            }
+            cadcraft_render::Kind::Tris | cadcraft_render::Kind::Mask => list.points(prim),
+            _ => return false,
+        };
+        points.as_chunks::<3>().0.iter().any(|triangle| point_in_polygon(triangle, point))
+    })
 }
 
 /// Whether a display list's fills or shown image triangles reach into `bx`. `image_tris` answers
@@ -1004,7 +1037,7 @@ fn segment_inside_polygon(poly: &[Vec2], a: Vec2, b: Vec2, work: &mut usize) -> 
     ts.sort_by(|x, y| x.partial_cmp(y).unwrap_or(std::cmp::Ordering::Equal));
     for w in ts.windows(2) {
         let (Some(t0), Some(t1)) = (w.first(), w.get(1)) else { return false };
-        if t1 - t0 > 1e-12 {
+        if t1 > t0 {
             let p = a + d * ((t0 + t1) / 2.0);
             *work = work.saturating_add(poly.len());
             if *work > MAX_WINDOW_PROOF || !in_or_on_polygon(poly, p, work) {
@@ -2849,7 +2882,7 @@ fn locked_in_window(
         // A crossing box wholly inside a block's filled content selects the block: its drawn
         // fills and its unlocked pictures' pixels, not a locked picture's interior and not its
         // own bounding rectangle.
-        if matches!(e.kind, EntityKind::Insert(_)) && locked_fill_hits_box(d, e, bx, tol, view.frozen, work) {
+        if matches!(e.kind, EntityKind::Insert(_)) && locked_fill_hits_box(d, e, bx, tol, view, work) {
             return true;
         }
         // Likewise inside a blank MTEXT's frame (a multileader's too), where picking also selects it.
@@ -2927,18 +2960,41 @@ pub(crate) fn select_fence_with<'a>(
             }
         }
         let polys = if locked { hit_polylines_scan(d, e, tol, view, &facts, &work).0 } else { selection_polylines(d, e, &mut boxes, tol) };
-        let hit = fence.windows(2).any(|f| {
-            let (Some(a), Some(b)) = (f.first(), f.get(1)) else { return false };
-            let fl = Line::new(*a, *b);
-            polys.iter().any(|pl| {
-                pl.windows(2).any(|w| w.first().zip(w.get(1)).is_some_and(|(p, q)| cadcraft_geom::line_line(&fl, &Line::new(*p, *q)).is_some()))
-            })
-        });
+        let edges = fence.windows(2).filter_map(|f| Some(Line::new(*f.first()?, *f.get(1)?)));
+        let hit = polylines_cross(&polys, edges, fence.len().saturating_sub(1), locked.then_some(&*work)).unwrap_or(false);
         if hit {
             out.push(e.handle);
         }
     }
     out
+}
+
+fn probe_affords(work: &crate::image_lock::ProbeWork, cost: usize) -> bool {
+    work.with_remaining(|left| {
+        let ok = cost <= *left;
+        *left = left.saturating_sub(cost);
+        ok
+    })
+}
+
+fn polylines_cross(
+    polys: &[Vec<Vec2>],
+    edges: impl Iterator<Item = Line> + Clone,
+    edge_count: usize,
+    work: Option<&crate::image_lock::ProbeWork>,
+) -> Option<bool> {
+    for pl in polys {
+        for segment in pl.windows(2) {
+            if work.is_some_and(|work| !probe_affords(work, edge_count)) {
+                return None;
+            }
+            let (Some(a), Some(b)) = (segment.first(), segment.get(1)) else { continue };
+            if edges.clone().any(|edge| cadcraft_geom::line_line(&edge, &Line::new(*a, *b)).is_some()) {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
 }
 
 /// The window polygon and its edges, prepared once for every candidate.
@@ -2995,13 +3051,19 @@ fn locked_in_polygon(
     } else {
         content_scan(d, e, view, facts, work)
     };
-    let crosses = polys.iter().any(|pl| {
-        pl.windows(2)
-            .any(|w| w.first().zip(w.get(1)).is_some_and(|(p, q)| edges.iter().any(|f| cadcraft_geom::line_line(f, &Line::new(*p, *q)).is_some())))
-    }) || edges.iter().any(|f| attrs.boxes.iter().any(|t| t.hits_segment(f.a, f.b)));
+    let Some(crosses) = polylines_cross(&polys, edges.iter().copied(), edges.len(), Some(work)) else { return false };
+    if !probe_affords(work, edges.len().saturating_mul(attrs.boxes.len())) {
+        return false;
+    }
+    let crosses = crosses || edges.iter().any(|f| attrs.boxes.iter().any(|t| t.hits_segment(f.a, f.b)));
+    if !crosses && !probe_affords(work, polys.iter().fold(0usize, |n, pl| n.saturating_add(pl.len())).saturating_mul(poly.len())) {
+        return false;
+    }
     let mut pts = polys.iter().flatten();
     if crossing {
-        crosses || pts.any(|p| point_in_polygon(poly, *p)) || attrs.boxes.iter().any(|t| t.intersects_polygon(poly))
+        crosses
+            || pts.any(|p| point_in_polygon(poly, *p))
+            || (matches!(e.kind, EntityKind::Insert(_)) && locked_fill_hits_polygon(d, e, probe, view, work))
     } else {
         // A window polygon encloses the reference only when every displayed part of it is
         // inside: its visible geometry and its eligible text. A scan a limit stopped early is
@@ -3311,11 +3373,25 @@ mod tests {
         let (polys, complete) = hit_polylines_scan(&d, e, tol, view, &facts, &refused);
         assert!(polys.is_empty() && !complete, "a refused copy leaves no unclipped line");
         assert!(hit_polylines_with(&d, e, tol, view, &facts, &refused).is_empty(), "the shared point and fence hit path refuses too");
-        assert!(!locked_fill_hits_box(&d, e, &bx, tol, view.frozen, &refused), "a refused copy is no fill target");
+        assert!(!locked_fill_hits_box(&d, e, &bx, tol, view, &refused), "a refused copy is no fill target");
 
         // The line is a real target when no clip hides it: a point on it selects its reference,
         // so the refusal above cannot have passed by an absent fixture.
         assert_eq!(pick(&open, &Space::Model, Vec2::new(-4.5, -4.5), 0.05), Some(ho), "the unclipped control selects");
+    }
+
+    #[test]
+    fn a_crossing_polygon_inside_a_fill_still_selects_the_block_with_a_locked_image() {
+        let (mut d, h) = refused_clip_fixture(false, true);
+        let block = std::sync::Arc::make_mut(d.blocks.get_mut("REFUSED_CLIP").unwrap());
+        block.entities.modify(Handle(0x2), |ent| {
+            let EntityKind::Solid(solid) = &mut ent.kind else { return };
+            solid.corners.swap(2, 3);
+        });
+        let poly = Bounds2::new(Vec2::new(-4.8, -4.9), Vec2::new(-4.6, -4.8)).corners();
+        let picture = Bounds2::new(Vec2::new(20.4, 20.4), Vec2::new(20.6, 20.6)).corners();
+        assert_eq!(select_polygon(&d, &Space::Model, &poly, true), vec![h]);
+        assert!(select_polygon(&d, &Space::Model, &picture, true).is_empty(), "locked pixels supply no fill target");
     }
 
     /// A crossing box inside a SOLID that the XCLIP hides is no fill target once the region is
@@ -3332,10 +3408,10 @@ mod tests {
         let bx = Bounds2::new(Vec2::new(-4.9, -4.9), Vec2::new(-4.1, -4.1));
         assert!(insert_fill_hits_box(&open, oe, &bx, tol, &[]), "the unclipped SOLID is a fill target");
         let full = crate::image_lock::ProbeWork::new();
-        assert!(!locked_fill_hits_box(&d, e, &bx, tol, view.frozen, &full), "the clip removes the fill");
+        assert!(!locked_fill_hits_box(&d, e, &bx, tol, view, &full), "the clip removes the fill");
         let refused = crate::image_lock::ProbeWork::new();
         refused.with_remaining(|left| *left = 200);
-        assert!(!locked_fill_hits_box(&d, e, &bx, tol, view.frozen, &refused), "a truncated build is no fill target");
+        assert!(!locked_fill_hits_box(&d, e, &bx, tol, view, &refused), "a truncated build is no fill target");
         assert_eq!(refused.remaining(), 0);
     }
 

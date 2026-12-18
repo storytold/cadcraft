@@ -6394,6 +6394,16 @@ fn nested_clips_that_cross_inside_a_picture_bound_their_shared_area() {
 }
 
 #[test]
+fn a_narrow_painted_strip_keeps_both_edge_controls_far_from_the_origin() {
+    let x = 1.0e12;
+    let (s, _) = clip_picture_reference(
+        "SAMPLE_STRIP",
+        Insert { insert: Vec3::new(x, 0.0, 0.0), clip: Some(clip_rect((99.75, -1.0), (101.0, 101.0), false)), ..Default::default() },
+    );
+    assert_eq!(edge_controls_at(&s, &[(x + 99.75, 50.0), (x + 100.0, 50.0)]), vec![Some(Handle(0x700)); 2]);
+}
+
+#[test]
 fn coincident_touching_and_separate_clips() {
     // A clip equal to the picture rectangle keeps all four shared sides.
     let (s, parent) =
@@ -9038,7 +9048,7 @@ fn a_window_selects_large_locked_references_cold_and_warm_and_an_ordinary_block_
         normal.entities.push(Entity::new(
             Handle(0x91_0001),
             EntityKind::Solid(cadcraft_engine::doc::Solid {
-                corners: [Vec3::new(510.0, 0.0, 0.0), Vec3::new(515.0, 0.0, 0.0), Vec3::new(515.0, 5.0, 0.0), Vec3::new(510.0, 5.0, 0.0)],
+                corners: [Vec3::new(510.0, 0.0, 0.0), Vec3::new(515.0, 0.0, 0.0), Vec3::new(510.0, 5.0, 0.0), Vec3::new(515.0, 5.0, 0.0)],
             }),
         ));
         d.blocks.insert("EXACT_NORMAL".into(), Arc::new(normal));
@@ -9058,9 +9068,15 @@ fn a_window_selects_large_locked_references_cold_and_warm_and_an_ordinary_block_
         }
         assert!(cold.contains(&ordinary) && warm.contains(&ordinary), "indexed {indexed}: the ordinary block is selected");
         // Its drawn line is a point target, and a crossing box wholly inside its SOLID selects it
-        // through the ordinary fill rule, after the dense references have spent probe work.
+        // through the ordinary fill rule. Its fill also crosses a query shared by the dense references.
         assert_eq!(select::pick(&d, &Space::Model, Vec2::new(502.0, 1.0), 0.05), Some(ordinary), "indexed {indexed}: the drawn line");
-        let inside = cadcraft_geom::Bounds2::new(Vec2::new(511.5, 1.5), Vec2::new(513.5, 3.5));
+        let crossing = cadcraft_geom::Bounds2::new(Vec2::new(-10.0, 0.25), Vec2::new(512.0, 0.75));
+        let shared = select::select_window(&d, &Space::Model, crossing, true);
+        assert!(
+            shared.contains(&ordinary) && references.iter().all(|h| shared.contains(h)),
+            "indexed {indexed}: the shared crossing reaches all the fills and lines"
+        );
+        let inside = cadcraft_geom::Bounds2::new(Vec2::new(511.5, 0.5), Vec2::new(512.0, 0.75));
         assert_eq!(select::select_window(&d, &Space::Model, inside, true), vec![ordinary], "indexed {indexed}: the filled interior");
     }
 }

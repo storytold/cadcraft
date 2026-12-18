@@ -202,26 +202,26 @@ impl Session {
     /// no single selected object this is the normal topmost query; a selected object's edge miss
     /// never falls through to a different object. The canvas uses this for hover and menu capture.
     pub fn image_control_at_with(&self, p: Vec2, aperture: f64) -> Option<select::ImageTarget> {
-        self.image_edge_query(p, aperture, self.image_control_parent())
+        self.image_edge_query(p, aperture, self.image_control_parent()?)
     }
 
     /// The one parent the view's current selection names, without copying the selection on each
     /// hover. Match shown_selection's viewport-frozen policy, stopping after the second shown
-    /// handle. An oversized hidden selection is not proof of a unique parent.
-    pub fn image_control_parent(&self) -> Option<Handle> {
+    /// handle. The outer option is empty when the shown selection cannot be determined.
+    pub fn image_control_parent(&self) -> Option<Option<Handle>> {
         let st = self.state().ok()?;
         if st.viewport_frozen().is_empty() {
-            return match st.selection.as_slice() {
+            return Some(match st.selection.as_slice() {
                 [top] => Some(*top),
                 _ => None,
-            };
+            });
         }
         if st.selection.len() > cadcraft_render::MAX_ATTRIBUTE_BOXES {
             return None;
         }
         let mut shown = st.selection.iter().copied().filter(|h| !st.doc.model.get(*h).is_some_and(|e| st.hidden_in_viewport(e)));
-        let top = shown.next()?;
-        shown.next().is_none().then_some(top)
+        let top = shown.next();
+        Some(top.filter(|_| shown.next().is_none()))
     }
 
     /// Shared displayed viewport region for global and selected-parent image edges.
@@ -246,7 +246,9 @@ impl Session {
             Some(name) => crate::image_lock::ImageStore::Block(name.to_string()),
             None => crate::image_lock::image_entry(d, leaf)?.0,
         };
-        crate::image_lock::entity_in(d, &store, leaf).map(|e| e.common.image_position_locked())
+        crate::image_lock::entity_in(d, &store, leaf)
+            .filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Image(_)))
+            .map(|e| e.common.image_position_locked())
     }
 }
 
@@ -273,7 +275,8 @@ fn viewport_model_region(st: &crate::DocState) -> ViewportRegion {
         .space(&st.space)
         .and_then(|s| s.get(handle))
         .is_some_and(|e| e.common.visible && !st.doc.layer(&e.common.layer).is_some_and(|l| l.frozen));
-    if !vp.on || vp.id == 1 || !shown || st.doc.is_hidden_object(handle) {
+    let usable = |size: f64| size.is_finite() && size > 0.0;
+    if !vp.on || vp.id == 1 || !shown || st.doc.is_hidden_object(handle) || !usable(vp.width) || !usable(vp.height) || !usable(vp.view_height) {
         return ViewportRegion::Hidden;
     }
     let rect = || {

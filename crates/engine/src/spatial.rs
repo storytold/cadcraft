@@ -55,6 +55,7 @@ struct ChunkIx {
     /// own clip shares no area with its placed rectangle keeps an edge away from that rectangle, so
     /// the deliberate edge query must find it from a probe near the clip.
     edge_controls: Vec<(u32, Bounds2)>,
+    unmeasured_edge_controls: Vec<u32>,
     /// The union of the chunk's tree items (`None` when none is bounded): [`TopDown`] skips a
     /// chunk whose union misses the query.
     envelope: Option<AABB<[f64; 2]>>,
@@ -91,24 +92,27 @@ impl ChunkIx {
         let envelope = bounds.iter().filter_map(rect).reduce(|a, b| a.merged(&b));
         // Only the deliberate image-edge query uses these boxes. The mapping is bounded by a
         // per-chunk clip-point allowance, so a hostile clip table cannot make an index build spend
-        // without bound; beyond it the picture keeps every target its stored box gives it.
+        // without bound. Clips beyond the allowance remain candidates for the exact edge walk.
         let mut edge_controls = Vec::new();
+        let mut unmeasured_edge_controls = Vec::new();
         let mut clip_points = 0usize;
         for (i, e) in items.iter().enumerate() {
             let EntityKind::Image(img) = &e.kind else { continue };
-            if !img.clipping {
+            if !img.clipping || !(2..=crate::image_lock::MAX_OWN_CLIP_POINTS).contains(&img.clip.len()) {
                 continue;
             }
-            clip_points = clip_points.saturating_add(img.clip.len().min(crate::image_lock::MAX_CLIP_VERTICES));
-            if clip_points > MAX_EDGE_CONTROL_POINTS {
-                break;
-            }
-            let Some(b) = crate::image_lock::edge_control_bounds(img) else { continue };
             let Ok(i) = u32::try_from(i) else { continue };
+            let points = if img.clip.len() == 2 { 4 } else { img.clip.len() };
+            if clip_points.saturating_add(points) > MAX_EDGE_CONTROL_POINTS {
+                unmeasured_edge_controls.push(i);
+                continue;
+            }
+            clip_points += points;
+            let Some(b) = crate::image_lock::edge_control_bounds(img) else { continue };
             edge_controls.push((i, b));
         }
         let serial = NEXT_SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        ChunkIx { serial, key, ents: items.to_vec(), bounds, infinite, edge_controls, envelope }
+        ChunkIx { serial, key, ents: items.to_vec(), bounds, infinite, edge_controls, unmeasured_edge_controls, envelope }
     }
     fn items(&self) -> impl Iterator<Item = Item> + '_ {
         self.bounds.iter().enumerate().filter(|(_, b)| !b.is_empty()).map(|(i, b)| {
@@ -141,6 +145,7 @@ pub struct SpatialIndex {
     /// Clipped images' edge-control boxes, from every chunk: an edge query near a clip that shares
     /// no area with the picture's stored box finds it here. Ordinary queries never read this tree.
     edge_tree: RTree<Item>,
+    unmeasured_edge_controls: Vec<u32>,
     /// Draw indices of xlines and rays.
     infinite: Vec<u32>,
     len: usize,
@@ -540,6 +545,7 @@ impl SpatialIndex {
                 })
                 .collect(),
         );
+        let unmeasured_edge_controls = chunks.iter().flat_map(|(off, c)| c.unmeasured_edge_controls.iter().map(move |i| off + i)).collect();
         let offsets = chunks.iter().map(|(off, c)| (c.serial, *off)).collect();
         let infinite = chunks.iter().flat_map(|(off, c)| c.infinite.iter().map(move |i| off + i)).collect();
         // The top-level annotative objects, whose box a viewport draws at its own scale: measured
@@ -588,6 +594,7 @@ impl SpatialIndex {
             offsets,
             tree,
             edge_tree,
+            unmeasured_edge_controls,
             infinite,
             len: offset as usize,
             annotative,
@@ -638,16 +645,15 @@ impl SpatialIndex {
         self.locate(i).and_then(|(c, l)| c.bounds.get(l).copied()).unwrap_or(Bounds2::EMPTY)
     }
 
-    /// Draw indices (ascending) of clipped images whose edge control can lie outside the image's
-    /// stored box and whose control box touches `b`. Only the deliberate image-edge query asks for
-    /// these; every ordinary query keeps the stored-box answers.
+    /// Draw indices of clipped images whose edge-control box touches `b` or could not be measured
+    /// within the chunk allowance. Only the deliberate image-edge query asks for these.
     pub(crate) fn edge_controls_in(&self, b: &Bounds2) -> Vec<u32> {
         let Some(env) = query_envelope(b) else { return Vec::new() };
-        let mut out: Vec<u32> =
-            self.edge_tree.locate_in_envelope_intersecting(env).filter_map(|it| self.offsets.get(&it.data.0).map(|off| off + it.data.1)).collect();
-        out.sort_unstable();
-        out.dedup();
-        out
+        self.edge_tree
+            .locate_in_envelope_intersecting(env)
+            .filter_map(|it| self.offsets.get(&it.data.0).map(|off| off + it.data.1))
+            .chain(self.unmeasured_edge_controls.iter().copied())
+            .collect()
     }
 
     /// Draw indices (ascending) of entities whose bounds touch `b`, optionally with the infinite

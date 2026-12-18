@@ -89,7 +89,7 @@ fn draws_past_box(b: &Builder, ctx: &Ctx, e: &Entity) -> bool {
     if !ctx.cull.is_some_and(|c| c.decorated_linetypes) && !b.styles.is_some_and(|s| s.may_draw_past_box()) {
         return false;
     }
-    let (rgb, lw, lt, ..) = resolve(ctx, e, b.plotting);
+    let (rgb, lw, lt, ..) = resolve(ctx, e, b.plotting, b.opts.linetypes);
     let named = b.styles.and_then(|s| s.named_index(ctx, &e.common));
     let lt = match b.styles.and_then(|s| s.linetype(rgb, named)) {
         Some(over) => over,
@@ -201,7 +201,7 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                     // For a spline the cull may scan its controls and knots on every copy.
                     // An invisible one pays no geometry cost, as in the normal draw path.
                     if sub.cull.is_some() && matches!(be.kind, EntityKind::Spline(_)) {
-                        let (_, _, _, _, visible, _, _) = resolve(&sub, be, target.plotting);
+                        let (_, _, _, _, visible, _, _) = resolve(&sub, be, target.plotting, false);
                         if !visible {
                             continue;
                         }
@@ -310,12 +310,12 @@ fn constant_definition_box<'i>(
 ) -> std::result::Result<(), ()> {
     let BoxContexts { geo, sub } = contexts;
     let (EntityKind::AttDef(a), Some(ins)) = (&be.kind, ins) else { return Ok(()) };
-    if !work.charge(attrib_work(a)) {
-        work.stopped();
-        return Err(());
-    }
     let attmode = geo.d.header.i64("ATTMODE", 1);
-    let Some(text) = constant_attribute(be, a, ins, attmode, carried) else { return Ok(()) };
+    let text = match constant_attribute_within(be, a, ins, attmode, carried, |n| work.charge(n)) {
+        ConstantAttribute::None => return Ok(()),
+        ConstantAttribute::Text(text) => text,
+        ConstantAttribute::Refused => return Err(()),
+    };
     if !text_box(sub, &text, gates, work, out) {
         work.stopped();
         return Err(());
@@ -377,7 +377,7 @@ fn draw_constant_attribute<'i>(
             entity(b, ctx, &text);
         }
     } else {
-        match constant_attribute_within(b, be, a, ins, attmode, carried) {
+        match constant_attribute_within(be, a, ins, attmode, carried, |n| b.spend_work(n)) {
             ConstantAttribute::None => {}
             ConstantAttribute::Text(text) => entity(b, ctx, &text),
             ConstantAttribute::Refused => return false,
@@ -425,22 +425,22 @@ enum ConstantAttribute {
 /// [`ConstantAttribute::None`]; the ordinary build keeps [`constant_attribute`] and never reaches
 /// this, so it evaluates no estimate.
 fn constant_attribute_within<'i>(
-    b: &mut Builder,
     be: &Entity,
     a: &cadcraft_doc::Attrib,
     ins: &'i cadcraft_doc::Insert,
     attmode: i64,
     carried: &mut Option<BTreeMap<TagKey<'i>, &'i cadcraft_doc::Attrib>>,
+    mut charge: impl FnMut(usize) -> bool,
 ) -> ConstantAttribute {
     if !a.constant || attmode == 0 || (a.invisible && attmode != 2) {
         return ConstantAttribute::None;
     }
     // The map lookup compares the definition's tag with the map's keys; the map itself is built
     // once for the reference, not once per definition.
-    if !b.spend_work(a.tag.len()) {
+    if !charge(a.tag.len()) {
         return ConstantAttribute::Refused;
     }
-    if carried.is_none() && !charge_carried_tags(ins, |n| b.spend_work(n)) {
+    if carried.is_none() && !charge_carried_tags(ins, &mut charge) {
         return ConstantAttribute::Refused;
     }
     let map = carried.get_or_insert_with(|| {
@@ -452,7 +452,7 @@ fn constant_attribute_within<'i>(
         return ConstantAttribute::None;
     }
     // The value's copies: its text or multiline text and the properties its entity carries.
-    if !charge_constant_value(b, a, &be.common) {
+    if !charge_constant_value(a, &be.common, charge) {
         return ConstantAttribute::Refused;
     }
     #[cfg(test)]
@@ -473,7 +473,7 @@ fn charge_carried_tags(ins: &cadcraft_doc::Insert, mut charge: impl FnMut(usize)
 
 /// Pay for the value and common properties before cloning them. Charge the strings the estimator
 /// reads and each common-property list before walking them.
-fn charge_constant_value(b: &mut Builder, a: &cadcraft_doc::Attrib, c: &cadcraft_doc::Common) -> bool {
+fn charge_constant_value(a: &cadcraft_doc::Attrib, c: &cadcraft_doc::Common, mut charge: impl FnMut(usize) -> bool) -> bool {
     let (multiline_reads, multiline_copy) = a.multiline.as_ref().map_or((0, 0), |m| {
         let reads = m.mtext.contents.len().saturating_add(m.read_as.len());
         let columns = m.mtext.columns.as_ref().map_or(0, |cols| std::mem::size_of_val(cols.heights.as_slice()));
@@ -486,12 +486,14 @@ fn charge_constant_value(b: &mut Builder, a: &cadcraft_doc::Attrib, c: &cadcraft
         .saturating_add(c.linetype.len())
         .saturating_add(c.plot_style.len())
         .saturating_add(std::mem::size_of_val(c.anno_scales.as_slice()))
+        .saturating_add(std::mem::size_of_val(c.anno_moves.as_slice()))
         .saturating_add(std::mem::size_of_val(c.xdata.as_slice()));
-    b.spend_work(a.text.value.len().saturating_add(multiline_reads))
-        && b.spend_work(attrib_work(a).saturating_add(multiline_copy))
-        && b.spend_work(common)
-        && c.anno_scales.iter().all(|s| b.spend_work(s.name.len()))
-        && c.xdata.iter().all(|t| b.spend_work(t.value.len()))
+    charge(a.text.value.len().saturating_add(multiline_reads))
+        && charge(attrib_work(a).saturating_add(multiline_copy))
+        && charge(common)
+        && c.anno_scales.iter().all(|s| charge(s.name.len()))
+        && c.anno_moves.iter().all(|m| charge(m.scale.len()))
+        && c.xdata.iter().all(|t| charge(t.value.len()))
 }
 
 #[cfg(test)]
@@ -503,10 +505,18 @@ std::thread_local! {
     pub(crate) static CONSTANT_VALUES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+fn clip_candidate(clip: &cadcraft_doc::ClipBoundary) -> bool {
+    clip.enabled && (2..=cadcraft_doc::MAX_CLIP_VERTICES).contains(&clip.points.len())
+}
+
+fn clip_outline_len(clip: &cadcraft_doc::ClipBoundary) -> usize {
+    if clip.is_rectangle() { 4 } else { clip.points.len() }
+}
+
 /// The XCLIP region of `clip` drawn through `xf` (block to drawing coordinates), and whether it
 /// is inverted. `None` when the boundary is not active or its outline is degenerate.
 fn xclip_region(clip: &cadcraft_doc::ClipBoundary, xf: &Mat3) -> Option<(clip::PolyClip, bool)> {
-    let c = Some(clip).filter(|c| c.active())?;
+    let c = Some(clip).filter(|c| c.enabled)?;
     let world: Vec<Vec2> = c.polygon().into_iter().map(|p| xf.apply(p)).collect();
     Some((clip::PolyClip::new(&world)?, c.inverted))
 }
@@ -524,10 +534,13 @@ enum XClip {
 /// mapped or built. `b.list` is marked truncated on a refusal. The ordinary build has no
 /// allowance: its charges pass and it builds the same region as [`xclip_region`].
 fn xclip_region_within(b: &mut Builder, clip: &cadcraft_doc::ClipBoundary, xf: &Mat3) -> XClip {
-    let Some(c) = Some(clip).filter(|c| c.active()) else { return XClip::None };
+    if !clip_candidate(clip) {
+        return XClip::None;
+    }
+    let c = clip;
     // The boundary copy, then the mapped world outline, then the region's own cleaning, bands and
     // triangulation. Each is charged before it is made.
-    if !b.spend_work(c.points.len()) {
+    if !b.spend_work(c.points.len().saturating_add(clip_outline_len(c))) {
         return XClip::Refused;
     }
     let points = c.polygon();
@@ -615,7 +628,7 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
             // on insertion), except those set on the attribute itself: ByBlock = the reference's,
             // layer 0 from the definition = the reference's layer.
             let (ink, lw, shown, t, attr_ctx, attr_layer) = match (def, a.props.is_empty()) {
-                (None, true) => (rgb, resolve(ctx, e, b.plotting).1, true, reference, sub_ctx(ctx, e, Mat3::IDENTITY), e.common.layer.clone()),
+                (None, true) => (rgb, resolve(ctx, e, b.plotting, false).1, true, reference, sub_ctx(ctx, e, Mat3::IDENTITY), e.common.layer.clone()),
                 (def, _) => {
                     let c = attribute_common(a, def);
                     let mut sub = sub_ctx(ctx, e, Mat3::IDENTITY);
@@ -624,7 +637,7 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
                     if a.props.layer.is_some() {
                         sub.block_layer.clone_from(&ctx.block_layer);
                     }
-                    let (ink, lw, _, _, shown, layer_t, fade) = resolve_common(&sub, &c, b.plotting);
+                    let (ink, lw, _, _, shown, layer_t, fade) = resolve_common(&sub, &c, b.plotting, false);
                     // ByBlock takes the reference's own transparency, not its locked-layer fade.
                     let t = if b.opts.transparency { transparency(c.transparency, layer_t, own) } else { 0 };
                     let t = if b.opts.on_screen { t.max(fade) } else { t };
@@ -928,10 +941,25 @@ impl TextBox {
             }
         }
         ts.sort_by(f64::total_cmp);
-        ts.dedup_by(|x, y| (*x - *y).abs() < 1e-12);
-        ts.windows(2).any(|w| {
-            let (Some(t0), Some(t1)) = (w.first(), w.get(1)) else { return false };
-            t1 - t0 > 1e-12 && self.allow(p + d * ((t0 + t1) / 2.0))
+        ts.dedup();
+        if ts.iter().any(|t| self.allow(p + d * *t))
+            || ts.windows(2).any(|w| {
+                let (Some(t0), Some(t1)) = (w.first(), w.get(1)) else { return false };
+                t1 > t0 && self.allow(p + d * ((t0 + t1) / 2.0))
+            })
+        {
+            return true;
+        }
+        // A tangent or a contact at the end of the fence may have no kept interval. The
+        // clipped triangles describe the closed boundary even where the parity test is open.
+        let fence = cadcraft_geom::Line::new(p, q);
+        self.visible_triangles().is_some_and(|tris| {
+            tris.as_chunks::<3>().0.iter().any(|t| {
+                t.iter().zip(t.iter().cycle().skip(1)).take(3).any(|(&u, &v)| {
+                    let side = cadcraft_geom::Line::new(u, v);
+                    side.dist(p) <= 1e-9 || side.dist(q) <= 1e-9 || cadcraft_geom::line_line(&fence, &side).is_some()
+                })
+            })
         })
     }
     /// Whether the probe box `bx` meets the drawn part of the value: the crossing-window test.
@@ -1177,28 +1205,60 @@ fn convex_inside(pts: &[Vec2], poly: &[Vec2], budget: &mut WorkBudget) -> Option
         return Some(false);
     }
     let n = poly.len();
-    for p in pts {
-        if !budget.spend(n.saturating_mul(2)) {
-            return None;
-        }
-        if !cadcraft_geom::point_in_polygon(poly, *p) {
+    let edges = poly.iter().zip(poly.iter().cycle().skip(1)).take(n);
+    let mut contains = |point: Vec2| {
+        budget
+            .spend(n.saturating_mul(2))
+            .then(|| cadcraft_geom::point_in_polygon(poly, point) || edges.clone().any(|(a, b)| cadcraft_geom::Line::new(*a, *b).dist(point) <= 1e-9))
+    };
+    for &point in pts {
+        if !contains(point)? {
             return Some(false);
         }
     }
-    for i in 0..pts.len() {
-        if !budget.spend(n.saturating_mul(2)) {
+    for (&a, &b) in pts.iter().zip(pts.iter().cycle().skip(1)) {
+        if !window_edge_inside(a, b, edges.clone(), poly, budget)? {
+            return Some(false);
+        }
+    }
+    Some(true)
+}
+
+fn window_edge_inside<'a>(
+    a: Vec2,
+    b: Vec2,
+    edges: impl Iterator<Item = (&'a Vec2, &'a Vec2)> + Clone,
+    poly: &[Vec2],
+    budget: &mut WorkBudget,
+) -> Option<bool> {
+    let mut cuts = vec![0.0, 1.0];
+    if !budget.spend(poly.len()) {
+        return None;
+    }
+    for (p, q) in edges.clone() {
+        if let Some((_, t, u)) = cadcraft_geom::line_line_infinite(a, b, *p, *q)
+            && (0.0..=1.0).contains(&u)
+            && t > 0.0
+            && t < 1.0
+        {
+            if !budget.keep(cuts.len().saturating_add(1), 1) {
+                return None;
+            }
+            cuts.push(t);
+        }
+    }
+    let sorting = cuts.len().saturating_mul((usize::BITS - cuts.len().leading_zeros()) as usize);
+    if !budget.spend(sorting) {
+        return None;
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup();
+    for (lo, hi) in cuts.iter().zip(cuts.iter().skip(1)) {
+        if !budget.spend(poly.len().saturating_mul(2)) {
             return None;
         }
-        let (Some(a), Some(b)) = (pts.get(i).copied(), pts.get((i + 1) % pts.len()).copied()) else { continue };
-        // Only a *proper* crossing puts part of the outline outside: an edge that merely touches
-        // the boundary, at one of the outline's own corners or along it, is still inside. A
-        // crossing at an edge's end is the next edge's business — and its own corner is already
-        // known to be inside.
-        let proper = (0..n).any(|j| {
-            let (Some(p), Some(q)) = (poly.get(j).copied(), poly.get((j + 1) % n).copied()) else { return false };
-            cadcraft_geom::line_line_infinite(a, b, p, q).is_some_and(|(_, t, u)| (-1e-9..=1.0 + 1e-9).contains(&u) && t > 1e-9 && t < 1.0 - 1e-9)
-        });
-        if proper {
+        let p = a.lerp(b, (lo + hi) * 0.5);
+        if !cadcraft_geom::point_in_polygon(poly, p) && !edges.clone().any(|(a, b)| cadcraft_geom::Line::new(*a, *b).dist(p) <= 1e-9) {
             return Some(false);
         }
     }
@@ -1302,6 +1362,9 @@ fn scan_text_boxes(
 ) -> AttributeBoxScan {
     let mut work = AttributeWork::with_limit(limit);
     if BlockContent::of(&e.kind).is_none() && saved_graphics(e).is_empty() {
+        return AttributeBoxScan { boxes: Vec::new(), complete: true, work: 0 };
+    }
+    if d.is_hidden_object(e.handle) || !layer_shown(d, frozen, None, &e.common.layer, e.common.visible, false) {
         return AttributeBoxScan { boxes: Vec::new(), complete: true, work: 0 };
     }
     // The annotation copy's own bytes, charged before it is made: a value list of any size must
@@ -2026,7 +2089,7 @@ pub(crate) fn mtext_work(t: &cadcraft_doc::MText) -> usize {
 /// and [`dimension_text_box`] charges and measures it.
 fn drawn_label(d: &Drawing, be: &Entity) -> Option<[Vec2; 4]> {
     let corners = match &be.kind {
-        EntityKind::Text(t) if cadcraft_doc::draws_glyphs(&t.value) => text_rect(d, t, &t.value, label_rotation(&be.common, t.rotation))?,
+        EntityKind::Text(t) => text_rect(d, t, &t.value, label_rotation(&be.common, t.rotation))?,
         EntityKind::MText(t) if cadcraft_doc::draws_glyphs(&t.contents) => mtext_rect(d, t, &t.contents, label_rotation(&be.common, t.rotation))?,
         EntityKind::MLeader(m) => {
             let t = m.text.as_ref().filter(|t| cadcraft_doc::draws_glyphs(&t.contents))?;
@@ -2070,8 +2133,7 @@ fn dimension_label(d: &Drawing, dm: &cadcraft_doc::Dimension) -> Option<[Vec2; 4
 /// value that draws no glyph, which [`cadcraft_doc::entity_bounds`] gives no box either.
 fn attrib_rect(d: &Drawing, a: &cadcraft_doc::Attrib) -> Option<[Vec2; 4]> {
     let corners = match &a.multiline {
-        None if cadcraft_doc::draws_glyphs(&a.text.value) => text_rect(d, &a.text, &a.text.value, a.text.rotation)?,
-        None => return None,
+        None => text_rect(d, &a.text, &a.text.value, a.text.rotation)?,
         Some(m) if a.text.value == m.read_as => {
             cadcraft_doc::draws_glyphs(&m.mtext.contents).then(|| mtext_rect(d, &m.mtext, &m.mtext.contents, m.mtext.rotation)).flatten()?
         }
@@ -2162,12 +2224,12 @@ pub(crate) fn shape_work(text: &str) -> usize {
 /// `None` stops the caller when the budget is spent — a clip must never be dropped from a box that
 /// is still reported.
 fn attribute_clip(clip: Option<&cadcraft_doc::ClipBoundary>, xf: &Mat3, work: &mut AttributeWork) -> Option<Option<Gate>> {
-    let Some(c) = clip.filter(|c| c.active()) else { return Some(None) };
+    let Some(c) = clip.filter(|c| clip_candidate(c)) else { return Some(None) };
     // Its bands and triangle fill are quadratic in the outline, so that bound is charged before
     // the region is built — a dense boundary must not be triangulated just because a pick looked
     // at the reference.
-    let n = if c.points.len() == 2 { 4 } else { c.points.len() };
-    if !work.charge(n.saturating_mul(n)) {
+    let n = clip_outline_len(c);
+    if !work.charge(n.saturating_mul(n).saturating_add(c.points.len())) {
         work.stopped();
         return None;
     }
@@ -2720,6 +2782,24 @@ mod text_box_tests {
         let region = clip::PolyClip::new(&[Vec2::new(-5.0, -5.0), Vec2::new(15.0, -5.0), Vec2::new(15.0, 15.0), Vec2::new(-5.0, 15.0)]).unwrap();
         let t = TextBox::with_budget(boxed((1.0, 1.0), (12.0, 12.0)), gate(region, false), 1);
         assert!(!t.inside_polygon(&window), "a region it cannot compose is refused, never assumed inside");
+    }
+
+    #[test]
+    fn a_notch_touching_the_box_does_not_cross_it() {
+        let value = TextBox::with_budget(boxed((2.0, 2.0), (8.0, 6.0)), Vec::new(), 0);
+        let window = |tip| {
+            [
+                Vec2::ZERO,
+                Vec2::new(10.0, 0.0),
+                Vec2::new(10.0, 10.0),
+                Vec2::new(6.0, 10.0),
+                Vec2::new(5.0, tip),
+                Vec2::new(4.0, 10.0),
+                Vec2::new(0.0, 10.0),
+            ]
+        };
+        assert!(WindowProof::new(&window(6.0)).unwrap().encloses(&value));
+        assert!(!WindowProof::new(&window(5.5)).unwrap().encloses(&value));
     }
 
     #[test]

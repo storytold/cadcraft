@@ -149,6 +149,9 @@ pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
     // A fence marks no area: the objects it crosses move whole.
     if let Some(fence) = listed("fence", 2)? {
         let hs = crate::select::select_fence_in(s.doc()?, &space, s.pick_view(), &fence);
+        if d == Vec2::ZERO {
+            return Ok(json!({ "stretched": 0 }));
+        }
         let moved = transform_entities(s, &hs, &Mat3::translate(d), false)?;
         return Ok(json!({ "stretched": moved.len() }));
     }
@@ -160,6 +163,9 @@ pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
         let bx = cadcraft_geom::Bounds2::new(*a, *b);
         (crate::select::select_window_in(s.doc()?, &space, s.pick_view(), bx, true), StretchArea::Box(bx))
     };
+    if d == Vec2::ZERO {
+        return Ok(json!({ "stretched": 0 }));
+    }
     add_mline_vertex_hits(s, &area, &mut hs);
     hs.retain(|h| !crate::cmd::curves::is_locked(s, *h));
     // An image moves whole when its one grip is in the area: a locked position refuses the whole
@@ -366,6 +372,10 @@ impl StretchM {
     }
 
     fn apply(&self, s: &mut Session, d: Vec2) -> Result<Step> {
+        if d == Vec2::ZERO {
+            s.set_selection(Vec::new());
+            return Ok(Step::Done);
+        }
         let whole: Vec<Handle> = self.objs.iter().filter(|h| self.whole.contains(h)).copied().collect();
         // Preflight the whole edit before any object changes, as the JSON path does. A whole
         // selection moves an image with the object, and a window selection moves it when its one

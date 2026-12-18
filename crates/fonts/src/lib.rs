@@ -1087,10 +1087,13 @@ mod tests {
                 }
             }
         }
-        let p = TextParams { oblique: std::f64::consts::FRAC_PI_4, ..TextParams::new(Vec2::new(1.0, 1.0), 1.0) };
-        let (_, legacy, corners) = place_with_box(&TextFont::Stroke, "E", &p);
-        assert!(legacy.max.near(Vec2::new(5.0 / 3.0, 2.0), 1e-9), "legacy placement bounds retain advance and nominal height");
-        assert!(Bounds2::from_points(corners).max.near(Vec2::new(8.0 / 3.0, 2.0), 1e-9), "selection also contains the drawn oblique stroke");
+        let p = TextParams { oblique: 1.2, ..TextParams::new(Vec2::new(1.0, 1.0), 1.0) };
+        let (shaped, legacy, corners) = place_with_box(&TextFont::Stroke, "E", &p);
+        let ink = Bounds2::from_points(shaped.strokes.iter().flatten().chain(shaped.glyphs.iter().flatten().flatten()).copied());
+        let selected = Bounds2::from_points(corners);
+        assert!(legacy.max.near(p.insert + Vec2::new(shaped.width, p.height), 1e-9), "legacy placement bounds retain advance and nominal height");
+        assert!(ink.max.x > legacy.max.x, "the slanted glyph extends beyond its advance");
+        assert!((selected.max.x - ink.max.x).abs() < 1e-9, "selection also contains the drawn oblique stroke");
     }
 }
 

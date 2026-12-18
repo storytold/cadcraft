@@ -102,6 +102,7 @@ fn to_block(inv: &Mat3, e: &Entity, h: Handle) -> Entity {
 /// can lose low bits of a small insertion near a large reference. An explicit unlock permits
 /// every representable placement change, including one smaller than the roundoff allowance.
 fn saved_object(inv: &Mat3, r: &RefEdit, original: &Entity, edited: &Entity) -> Entity {
+    let original = r.released.iter().find(|e| e.handle == original.handle).unwrap_or(original);
     let mut saved = to_block(inv, edited, original.handle);
     let was_locked = crate::image_lock::is_locked(original);
     if was_locked || crate::image_lock::is_locked(edited) {
@@ -582,13 +583,10 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             let Some(src) = src.filter(|src| blk.entities.get(*src).is_some()) else { continue };
             r.ghosts.remove(pos);
             doc.remove_entity(*h);
-            let cur = match r.released.iter().position(|e| e.handle == src) {
-                Some(i) => Some(r.released.remove(i)),
-                None => blk.entities.get(src).map(|e| (**e).clone()),
-            };
+            let cur = r.released.iter().find(|e| e.handle == src).or_else(|| blk.entities.get(src).map(AsRef::as_ref));
             if let Some(cur) = cur {
                 let c = doc.new_handle();
-                put(doc, &r, to_host(&r.to_world, &cur, c))?;
+                put(doc, &r, to_host(&r.to_world, cur, c))?;
                 r.items.push(WorkItem { copy: c, source: Some(src), imported: false });
                 added += 1;
             }
@@ -612,7 +610,11 @@ fn apply_refset(s: &mut Session, add: &[Handle], remove: &[Handle]) -> Result<Va
             let g = doc.new_handle();
             put(doc, &r, to_host(&r.to_world, &kept, g))?;
             r.ghosts.push((g, src));
-            r.released.push(kept);
+            if let Some(previous) = r.released.iter_mut().find(|e| e.handle == src) {
+                *previous = kept;
+            } else {
+                r.released.push(kept);
+            }
         }
         removed += 1;
     }

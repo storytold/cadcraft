@@ -539,6 +539,15 @@ impl<'a> Builder<'a> {
     /// The triangles of the even-odd region bounded by `loops` ([`fill::triangulate_evenodd`]),
     /// marking the list truncated when a cap left part of the region out of them (#3636).
     fn region_tris(&mut self, loops: &[Vec<Vec2>]) -> Vec<Vec2> {
+        if let Some(work) = self.work {
+            return match fill::triangulate_evenodd_bounded(loops, &mut work.budget.borrow_mut()) {
+                Some(tris) => tris,
+                None => {
+                    self.list.truncated = true;
+                    Vec::new()
+                }
+            };
+        }
         let (tris, whole) = fill::triangulate_evenodd_whole(loops);
         self.list.truncated |= !whole;
         tris

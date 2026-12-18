@@ -166,10 +166,10 @@ pub struct CanvasState {
     pub image_target: Option<cadcraft_engine::select::ImageTarget>,
     /// The selected parent used by the last hover query. Cycling can change it without moving
     /// the pointer, so that change invalidates the cached image edge too.
-    image_target_selection: Option<Handle>,
+    image_target_selection: Option<Option<Handle>>,
     /// The document epoch and optional image edge for the open context menu. Moving into the
     /// menu keeps its leaf. A tab switch invalidates the menu's image action even if handles match.
-    pub(crate) menu_image_target: Option<(u64, Option<cadcraft_engine::select::ImageTarget>)>,
+    pub(crate) menu_image_target: Option<(u64, u64, Option<cadcraft_engine::select::ImageTarget>)>,
     pub snap: Option<SnapHit>,
     /// Effective cursor point after snaps/ortho/polar.
     pub cursor: Option<Vec2>,
@@ -906,7 +906,7 @@ pub(crate) fn capture_menu_image_target(
     app.canvas.image_target = fresh
         .clone()
         .filter(|t| app.session.doc().is_ok_and(|d| d.entity(t.top).is_none_or(|e| !cadcraft_engine::select::preview_filtered(d, e, filter))));
-    app.canvas.menu_image_target = Some((app.session.doc_epoch, fresh.clone()));
+    app.canvas.menu_image_target = app.session.state().ok().map(|st| (app.session.doc_epoch, st.revision, fresh.clone()));
     fresh
 }
 

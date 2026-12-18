@@ -1,7 +1,7 @@
 use super::display::Kind;
 use super::draw::stroke_with;
 use super::props::default_lineweight;
-use super::text_entity::{layout_mtext_entity, place_text_entity, style_font, text_style};
+use super::text_entity::{layout_mtext_at, place_text_entity, style_font, text_style};
 use super::{Builder, Color, Ctx, DimGeometry, DimText, Drawing, Entity, EntityKind, Ink, LineRole, Lineweight, Vec2, dim, ink};
 
 #[cfg(test)]
@@ -161,7 +161,7 @@ pub(crate) fn block_text_box(d: &Drawing, be: &Entity, gap: f64) -> Option<Vec<V
         EntityKind::Text(t) => return text_box(d, t, gap),
         _ => return None,
     };
-    let (bounds, at, rot) = (layout_mtext_entity(d, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() }).bounds, t.insert.xy(), t.rotation);
+    let (bounds, at, rot) = (layout_mtext_at(d, t, 0.0).bounds, t.insert.xy(), t.rotation);
     if !(bounds.width().is_finite() && bounds.height().is_finite()) || bounds.width() <= 0.0 {
         return None;
     }

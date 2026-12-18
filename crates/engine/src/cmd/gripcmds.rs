@@ -282,7 +282,9 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
             if o == h {
                 continue;
             }
-            if let Some(j) = d.entity(o).and_then(|e| shown_grips(d, e, view).iter().position(|g| g.near(from, tol))) {
+            if let Some(j) =
+                d.entity(o).filter(|e| !crate::image_lock::is_locked(e)).and_then(|e| shown_grips(d, e, view).iter().position(|g| g.near(from, tol)))
+            {
                 add(o, j, from + delta);
             }
         }
