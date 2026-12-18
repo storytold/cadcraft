@@ -640,7 +640,12 @@ fn opened(s: &Session, i: usize, entities: bool) -> Value {
     let d = s.docs.get(i).map(|st| &st.doc);
     let warnings = d.map(|d| d.read_notes.clone()).unwrap_or_default();
     // Opened on the view it was saved at: a viewer keeps it instead of fitting the extents.
-    let saved_view = d.is_some_and(|d| crate::view::saved_view(d).is_some());
+    // On a layout tab: its view is already set (the sheet view it was saved at, or the fit of
+    // a switch to it), which the UI's first zoom must not replace.
+    let saved_view = s.docs.get(i).is_some_and(|st| match &st.space {
+        cadcraft_doc::Space::Model => crate::view::saved_view(&st.doc).is_some(),
+        cadcraft_doc::Space::Paper(_) => true,
+    });
     // Too large to fit in a view (the command line said so): a viewer doesn't fit it again.
     let view_refused = s.docs.get(i).is_some_and(|st| st.open_fit_refused);
     if entities {
@@ -1521,6 +1526,26 @@ mod tests {
 
     use crate::Session;
     use crate::temp_dir::TempDir;
+
+    /// A drawing opened on a layout tab reports a saved view: the layout's view is already set,
+    /// from its sheet viewport or the fit of a switch to it, so a viewer does not zoom over it.
+    #[test]
+    fn the_open_reply_reports_a_restored_sheet_view_as_saved() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Space, Viewport};
+        for sheet in [true, false] {
+            let mut d = Drawing::new_metric();
+            d.layouts = vec![Layout::new("A", 1)].into();
+            d.header.set_i64("TILEMODE", 0);
+            if sheet {
+                let vp = Viewport { width: 90.0, height: 60.0, id: 1, ..Viewport::default() };
+                d.add(&Space::Paper("A".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+            }
+            let mut s = Session::new();
+            let i = s.open_drawing(d, "t", None);
+            assert_eq!(s.docs[i].space, Space::Paper("A".into()));
+            assert_eq!(super::opened(&s, i, true)["saved_view"], json!(true), "sheet viewport: {sheet}");
+        }
+    }
 
     /// Notes join the warnings a result already has instead of replacing them, and are said on
     /// the command line.

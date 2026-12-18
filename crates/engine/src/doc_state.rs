@@ -389,6 +389,19 @@ impl DocState {
         };
         self.try_set_view(v)
     }
+    /// The Model tab's own view, whichever tab is shown (the default view before one is set).
+    pub(crate) fn model_view(&self) -> View {
+        self.views.iter().find(|(s, _)| *s == Space::Model).map(|(_, v)| *v).unwrap_or_default()
+    }
+    /// [`Self::set_view_quiet`] for the Model tab, whichever tab is shown: a drawing that opened
+    /// on a layout fits its model space (xrefs loaded after the open) without touching the sheet's view.
+    pub(crate) fn set_model_view_quiet(&mut self, v: View) {
+        let shown = std::mem::replace(&mut self.space, Space::Model);
+        let mspace = self.mspace.take();
+        self.set_view_quiet(v);
+        self.space = shown;
+        self.mspace = mspace;
+    }
     /// Set without recording view history (realtime pan/zoom frames).
     pub fn set_view_quiet(&mut self, v: View) {
         if !usable_view(&v) {
