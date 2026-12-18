@@ -858,7 +858,7 @@ dependencies = [
 
 [[package]]
 name = "cadcraft-collab"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "cadcraft-doc",
  "serde",
@@ -868,7 +868,7 @@ dependencies = [
 
 [[package]]
 name = "cadcraft-collab-client"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "cadcraft-collab",
  "cadcraft-doc",
@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "cadcraft-collab-commit"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "cadcraft-collab",
  "cadcraft-collab-client",
@@ -889,6 +889,8 @@ dependencies = [
  "cadcraft-doc",
  "cadcraft-engine",
  "cadcraft-io",
+ "craft-cloud",
+ "craft-cloud-ui",
  "image",
  "serde",
  "serde_json",
@@ -898,7 +900,7 @@ dependencies = [
 
 [[package]]
 name = "cadcraft-collab-server"
-version = "0.22.0"
+version = "0.22.1"
 dependencies = [
  "cadcraft-collab",
  "cadcraft-collab-client",
@@ -1096,10 +1098,14 @@ dependencies = [
 name = "cadcraft-web"
 version = "0.22.1"
 dependencies = [
+ "cadcraft-collab-client",
+ "cadcraft-collab-commit",
+ "cadcraft-doc",
  "cadcraft-engine",
  "cadcraft-fonts",
  "cadcraft-io",
  "cadcraft-ui-egui",
+ "craft-live",
  "craft-web-api",
  "craft-web-host",
  "eframe",
@@ -1591,11 +1597,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-cloud"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=85856141f16244b6487273426b6b72973bc1225c#85856141f16244b6487273426b6b72973bc1225c"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "craft-cloud-ui"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=85856141f16244b6487273426b6b72973bc1225c#85856141f16244b6487273426b6b72973bc1225c"
 dependencies = [
+ "craft-cloud",
  "egui",
+ "serde_json",
 ]
 
 [[package]]

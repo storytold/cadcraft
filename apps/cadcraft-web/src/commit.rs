@@ -138,7 +138,7 @@ pub fn tick(app: &mut CadApp, ctx: &egui::Context) {
                 app.session.echo(reason.clone());
                 log::warn!("the cabinet refused the commit: {reason}");
                 if answer.keeps_copy() {
-                    if let Err(error) = crate::download::download(&publication.name, "application/octet-stream", &publication.bytes) {
+                    if let Err(error) = crate::download::download(publication.name(), "application/octet-stream", &publication.bytes) {
                         log::error!("the conflict copy could not be downloaded: {error}");
                     }
                     app.set_status(format!(

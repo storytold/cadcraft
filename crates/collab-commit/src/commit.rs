@@ -8,9 +8,11 @@
 //! not a decision: the same job stays queued (same bytes, same version, same identity) and is
 //! sent again after [`RETRY_MS`], so a lost answer or a dropped connection never loses the save.
 
+use craft_cloud::Error as CloudError;
+use craft_cloud_ui::cloud::Fault;
 use serde_json::Value;
 
-use crate::cabinet::{Answer, CommitLists, Publication};
+use crate::cabinet::{Answer, Publication};
 
 /// How long a retryable failure waits before the same save job is sent again.
 pub const RETRY_MS: u64 = 1_000;
@@ -62,10 +64,38 @@ impl Verdict {
         Verdict::Retryable { reason: format!("the cabinet could not be reached: {}", error.into()) }
     }
 
-    /// The cabinet's decision as an [`Answer`] carrying the job's lists, or the reason to retry.
-    pub fn decided(&self, lists: CommitLists) -> Result<Answer, String> {
+    /// Read a failure of the shared cloud contract (`craft_cloud::Error`) into the same decision.
+    ///
+    /// A provider reachable through `craft_cloud::Files::write` already says `Conflict` for a
+    /// stale etag and `Unreachable` for a transient failure; the mapping keeps those two distinct
+    /// and sends every other contract refusal to [`Verdict::Refused`].
+    pub fn from_error(error: CloudError) -> Self {
+        match error {
+            CloudError::Unreachable(detail) => Verdict::Retryable { reason: format!("the cabinet could not be reached: {detail}") },
+            CloudError::Conflict(reason) => {
+                let reason = if reason.is_empty() { "the cabinet holds another copy".to_owned() } else { format!("the cabinet holds {reason}") };
+                Verdict::Conflict { reason }
+            }
+            other => Verdict::Refused { reason: other.to_string() },
+        }
+    }
+
+    /// The contract fault this verdict carries: a `409`/contract conflict is [`Fault::Conflict`],
+    /// a refusal is [`Fault::Refused`], and a saved or retryable answer has none.
+    pub fn fault(&self) -> Option<Fault> {
         match self {
-            Verdict::Saved { etag, .. } => Ok(Answer::saved(etag.clone(), lists)),
+            Verdict::Conflict { .. } => Some(Fault::Conflict),
+            Verdict::Refused { reason } => Some(Fault::Refused(reason.clone())),
+            Verdict::Saved { .. } | Verdict::Retryable { .. } => None,
+        }
+    }
+
+    /// The cabinet's decision as an [`Answer`] carrying the publication's lists and its entry,
+    /// or the reason to retry.
+    pub fn decided(&self, publication: &Publication) -> Result<Answer, String> {
+        let lists = publication.lists.clone();
+        match self {
+            Verdict::Saved { etag, .. } => Ok(Answer::saved(publication.saved_entry(etag.clone()), lists)),
             Verdict::Conflict { .. } => Ok(Answer::conflict(lists)),
             Verdict::Refused { reason } => Ok(Answer::refused(reason.clone(), lists)),
             Verdict::Retryable { reason } => Err(reason.clone()),
@@ -174,7 +204,7 @@ impl SaveQueue {
         if self.pending.is_some() {
             return Err(Box::new(publication));
         }
-        publication.expected_version = self.expected.clone();
+        publication.set_expected(self.expected.clone());
         self.pending = Some(Pending { publication, in_flight: false });
         self.retry_at_ms = 0;
         self.last_error = None;
@@ -200,10 +230,11 @@ impl SaveQueue {
         match verdict {
             Verdict::Saved { version, etag } => {
                 let Some(pending) = self.pending.take() else { return Settled::Stale };
-                self.expected = Some(etag.clone());
+                let entry = pending.publication.saved_entry(etag);
+                self.expected = entry.etag.clone();
                 self.last_error = None;
                 self.retry_at_ms = 0;
-                let answer = Answer::saved(etag, pending.publication.lists.clone());
+                let answer = Answer::saved(entry, pending.publication.lists.clone());
                 Settled::Saved { publication: pending.publication, version, answer }
             }
             Verdict::Conflict { reason } => {
@@ -287,11 +318,27 @@ mod tests {
         assert_eq!(Verdict::of(201, br#"{"version":4,"etag":"e4"}"#), Verdict::Saved { version: Some(4), etag: "e4".to_owned() });
         let conflict = Verdict::of(409, br#"{"etag":"etag-9"}"#);
         assert!(matches!(&conflict, Verdict::Conflict { reason } if reason.contains("etag-9")), "{conflict:?}");
+        assert_eq!(conflict.fault(), Some(Fault::Conflict), "a 409 is the contract's Fault::Conflict");
         let refused = Verdict::of(403, br#"{"error":"viewer may not commit"}"#);
         assert!(matches!(&refused, Verdict::Refused { reason } if reason.contains("403") && reason.contains("viewer")), "{refused:?}");
+        assert!(matches!(refused.fault(), Some(Fault::Refused(reason)) if reason.contains("viewer")), "{refused:?}");
         assert!(matches!(Verdict::of(500, b"down"), Verdict::Retryable { .. }));
         assert!(matches!(Verdict::of(200, b"not json"), Verdict::Retryable { .. }));
         assert!(matches!(Verdict::of(200, br#"{"version":1}"#), Verdict::Retryable { .. }), "no etag is no decision");
+
+        let cloud_conflict = Verdict::from_error(CloudError::Conflict("etag-9".into()));
+        assert_eq!(cloud_conflict.fault(), Some(Fault::Conflict));
+        assert!(
+            matches!(Verdict::from_error(CloudError::Unreachable("timeout".into())), Verdict::Retryable { reason } if reason.contains("timeout"))
+        );
+        assert!(
+            matches!(Verdict::from_error(CloudError::Forbidden("read only".into())), Verdict::Refused { reason } if reason.contains("read only"))
+        );
+
+        let publication = save_job(3, b"bytes");
+        let answer = conflict.decided(&publication).expect("a conflict is a decision");
+        assert!(answer.keeps_copy());
+        assert_eq!(answer.fault(), Some(&Fault::Conflict));
     }
 
     /// The test fails without the fix: a dropped connection keeps the job (same bytes, same
@@ -329,7 +376,8 @@ mod tests {
         let next = save_job(5, b"later bytes");
         queue.submit(next).expect("a new save after the answer");
         let Step::Send(sent) = queue.poll(1_300) else { panic!("the next job is sent") };
-        assert_eq!(sent.expected_version.as_deref(), Some("etag-4"), "the next job names the etag it replaces");
+        assert_eq!(sent.expected_version(), Some("etag-4"), "the next job names the etag it replaces");
+        assert_eq!(sent.entry.etag.as_deref(), Some("etag-4"), "the precondition is the previous commit's Entry::etag");
     }
 
     /// A refusal or a conflict drops the job and never marks the drawing saved; the expected
@@ -340,7 +388,7 @@ mod tests {
         let publication = save_job(8, b"edited");
         queue.submit(publication.clone()).expect("queued");
         let Step::Send(sent) = queue.poll(0) else { panic!("sent") };
-        assert_eq!(sent.expected_version.as_deref(), Some("etag-7"));
+        assert_eq!(sent.expected_version(), Some("etag-7"));
         let key = sent.identity();
         let conflict = queue.settle(&key, Verdict::of(409, br#"{"etag":"etag-9"}"#), 100);
         let Settled::Refused { answer, reason, .. } = conflict else { panic!("the cabinet conflicted") };

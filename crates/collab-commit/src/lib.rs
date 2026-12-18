@@ -20,6 +20,8 @@ mod commit;
 
 pub use cabinet::{Answer, CommitLists, Publication, digest};
 pub use commit::{RETRY_MS, SaveQueue, Settled, Step, Verdict};
+pub use craft_cloud::{Entry, EntryKind, Error as CloudError};
+pub use craft_cloud_ui::cloud::{Event, Fault};
 
 use std::collections::BTreeMap;
 
