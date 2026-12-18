@@ -64,7 +64,7 @@ muda = { version = "0.22", default-features = false }
 craft-quit = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c", features = ["ui"] }
 # View ▸ Accessibility ▸ Animation Effects ▸ Use System Setting: the system's Reduce motion
 # (system_animations.rs). Already in Cargo.lock through muda.
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility", "NSCursor"] }
 # The same winit eframe uses (the storytold fork, patched in the workspace).
 # `rwh_06`: the window handle a file dialog shown as a sheet attaches to (src/sheet.rs).
 winit = { version = "0.30", default-features = false, features = ["rwh_06"] }
