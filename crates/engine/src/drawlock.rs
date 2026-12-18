@@ -134,8 +134,24 @@ mod native {
             lock.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default(),
             std::process::id()
         ));
-        std::fs::write(&tmp, serde_json::to_vec(h).unwrap_or_default())?;
+        let bytes = serde_json::to_vec(h).unwrap_or_default();
+        match create_new_with(&tmp, &bytes) {
+            // The name is taken (a leftover of a crashed run with the same pid, or an entry planted
+            // in the shared folder): remove that entry itself (a symlink is removed, not followed)
+            // and create the file again.
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                std::fs::remove_file(&tmp)?;
+                create_new_with(&tmp, &bytes)?;
+            }
+            r => r?,
+        }
         Ok(tmp)
+    }
+
+    /// Create `path` (which must not exist, so no symlink there is followed) holding `bytes`.
+    fn create_new_with(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        std::fs::OpenOptions::new().write(true).create_new(true).open(path)?.write_all(bytes)
     }
 
     /// Write this instance's lock on `drawing` (staged, then renamed over any stale one).
@@ -334,6 +350,27 @@ mod native {
             std::fs::OpenOptions::new().write(true).open(lock_path(&file)).unwrap().set_modified(stale).unwrap();
             assert!(claim(&file, &me("2-b")).unwrap(), "a stale lock is taken over");
             assert_eq!(holder(&file).map(|h| h.instance), Some("2-b".to_string()));
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+
+        /// A symlink planted at the staging name must not be written through.
+        #[cfg(unix)]
+        #[test]
+        fn staging_does_not_follow_a_planted_symlink() {
+            let dir = std::env::temp_dir().join(format!("cadcraft-stage-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let file = dir.join("Plan.dxf");
+            std::fs::write(&file, b"").unwrap();
+            let victim = dir.join("victim.txt");
+            std::fs::write(&victim, b"keep me").unwrap();
+            let lock = lock_path(&file);
+            let planted = lock.with_file_name(format!("{}.{}.tmp", lock.file_name().unwrap().to_string_lossy(), std::process::id()));
+            std::os::unix::fs::symlink(&victim, &planted).unwrap();
+            let tmp = stage(&file, &me("1-a")).unwrap();
+            assert_eq!(std::fs::read(&victim).unwrap(), b"keep me");
+            assert!(!std::fs::symlink_metadata(&tmp).unwrap().file_type().is_symlink());
+            assert!(std::fs::read(&tmp).unwrap().starts_with(b"{"));
             let _ = std::fs::remove_dir_all(&dir);
         }
     }

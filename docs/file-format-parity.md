@@ -1,6 +1,6 @@
  # File-format parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-04 · **Change:** minor (re-audit against main 9a1c0919: PDFIMPORT (#3419), SHX fonts (#1944), dynamic block reference actions (#3424), proxy graphics, the DIMENSION rows merged into one, raster pyramid, crate locations, io test count; percentages and hours not re-scored; previously: re-audit against main 7cee28580: justification, ATTDEF and CLASS rows; file-test count; previously: an entity's xdata is readable and editable through `entities`, `properties.set` and AutoLISP's `-3` group; previously: R2000 DXF CLASS records without instance counts, so AutoCAD LT 2026 opens them; previously: attribute value edits refresh exported baselines; previously: LAYOUT SAveas writes a layout as a DWT template; previously: re-audit against main 41d9b5e95: acadrust 0.6.5, ACIS data, dynamic block, SCRIPT and SHX rows, io test count; previously: DIMASSOC objects for angular, diametric and radial dimensions) · **Target:** Autodesk AutoCAD 2027
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-14 · **Change:** minor (the corpus baseline: what it records and how to run and update it; previously minor: re-audit against main 9a1c0919: PDFIMPORT (#3419), SHX fonts (#1944), dynamic block reference actions (#3424), proxy graphics, the DIMENSION rows merged into one, raster pyramid, crate locations, io test count; percentages and hours not re-scored; previously: re-audit against main 7cee28580: justification, ATTDEF and CLASS rows; file-test count; previously: an entity's xdata is readable and editable through `entities`, `properties.set` and AutoLISP's `-3` group; previously: R2000 DXF CLASS records without instance counts, so AutoCAD LT 2026 opens them; previously: attribute value edits refresh exported baselines; previously: LAYOUT SAveas writes a layout as a DWT template; previously: re-audit against main 41d9b5e95: acadrust 0.6.5, ACIS data, dynamic block, SCRIPT and SHX rows, io test count; previously: DIMASSOC objects for angular, diametric and radial dimensions) · **Target:** Autodesk AutoCAD 2027
 
 Every format AutoCAD 2027 reads or writes, with CADCraft's support, fidelity and tests. Work
 items are in [gaps.md](gaps.md#file-formats); the weighted score feeds
@@ -152,10 +152,42 @@ external validator runs in CI (ezdxf's audit was run by hand once, 2026-10-06). 
 a licensed real-file corpus with an open → save → re-open → compare test per file, and checking
 our output in AutoCAD black-box.
 
+### Corpus baseline
+
+`cargo xtask corpus ../cadcraft-corpus` opens, saves and reopens every drawing of a checkout of
+`storytold/cadcraft-corpus` and reports what each round trip lost, added or changed (it reports;
+only `CADCRAFT_CORPUS_STRICT=1` fails, on a file that does not open, save or reopen). A baseline
+turns the report into a check: `crates/io/corpus/baseline.json` holds, per corpus file and route,
+whether it opens and saves, the records the writer cannot write, and the lost, added and changed
+counts per category. Counts only, no detail text, so rewording a detail or renumbering a handle
+does not change it.
+
+```sh
+# check a run: fails on a regression
+cargo xtask corpus ../cadcraft-corpus --baseline crates/io/corpus/baseline.json
+# after a fix, or when the corpus changed: rewrite the baseline, read the diff, commit it
+cargo xtask corpus ../cadcraft-corpus --baseline crates/io/corpus/baseline.json --update-baseline
+```
+
+- **Regression (fails):** a file that no longer opens, a route that no longer saves or reopens, any
+  panic (even if the baseline was written with it; the DWG library's own caught panics, "failed on this file" and "worker stopped", count), a file whose census did not run, a lost, added or changed count above the
+  baseline's, a new type the writer cannot write, a corpus file with no baseline row, or a baseline
+  row whose file is not in the corpus.
+- **Better than the baseline (said, not failed):** the same counts below the baseline's. Lower the
+  baseline in the same pull request as the fix, so a later regression is caught from the new level;
+  `--baseline-exact` fails on this too.
+- **A new corpus file** fails until its rows are in the baseline: `--update-baseline`, then read
+  what the file loses in the diff. Accepting a loss is a visible change to the file.
+- A baseline run needs the whole folder, both routes and the file census, so `--baseline` refuses a
+  single file, `--same-format`, `--no-census` and `--tolerance`. It also fails when the walk could
+  not read the folder in full (an unreadable subfolder, a folder past the limits), and refuses a
+  baseline file inside the report folder, which the run rewrites.
+
 ## Revision history
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-14 | minor | Tests: the corpus baseline (`crates/io/corpus/baseline.json`, `cargo xtask corpus --baseline FILE`): a run fails on a file or route that does worse than recorded, and how to update it. Percentages and hours not re-scored |
 | 2026-12-04 | minor | Re-audit against main 9a1c0919 (code only, nothing run): PDF import row (PDFIMPORT landed, #3419 which lands #3375; PDFATTACH still missing); SHX fonts are read and drawn (#1944); dynamic block reference actions and grips (#3424); proxy entities drawn from their proxy graphics (#2697, #3435, #3437); three duplicate DIMENSION rows merged into one; raster pyramid noted (#2505, which lands #1756); DXF and DWG code now lives in craft-libs, so the paths are corrected; io test count 86 → 197. Percentages and hours not re-scored |
 | 2026-10-30 | minor | Raster images: the picture is loaded from its file when a drawing opens and drawn on screen and in PNG output (#1756, viewport part; based on #1029) |
 | 2026-10-30 | minor | An entity's xdata is exposed: `entities {xdata: true or "APP"}` and `properties` list it typed by group code, `properties.set {xdata}` replaces or removes one application's data (checked as hostile input), AutoLISP `entget` takes the application list and returns the `-3` group, `entmod`/`entmake` take it, `regapp` registers names; the APPID table is written as before |

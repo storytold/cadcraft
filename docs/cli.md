@@ -40,9 +40,11 @@ One variable is not a flag fallback: **`CADCRAFT_CAP_HEIGHT`** pins the cap heig
 metric-compatible substitute font is scaled by, so text on a substitute keeps the size of the
 font it stands in for (`LiberationSans=715.8;LiberationSans-Bold=715.8`; each entry names the
 substitute's PostScript name and the cap height to give it, in font units at 1000 units per em —
-the cap height of the font it replaces, not the substitute's own; entries without a name or with
+the height of the "A" of the font it replaces, not the substitute's own; entries without a name or with
 a height below 1 or not finite are dropped). It is a packaging hook for installations whose
-substitutes lack the original's OS/2 cap height, and applies to every subcommand.
+substitutes lack the original's cap height, and applies to every subcommand. Without an entry, a
+TrueType text's height is the top of the outline of its font's "A", then
+the font's OS/2 cap height, then the height of its "H", then an estimate from the ascent.
 
 ## Not followed yet
 

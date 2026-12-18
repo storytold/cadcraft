@@ -202,7 +202,7 @@ impl Spline {
                     // control points, which is no wider than their polygon is long, and its
                     // chord error is bounded (`rational_span_sag_segments`). A control point
                     // past the end of the weights has weight 1, as in `eval_valid`.
-                    let positive = (j..=j + self.degree).all(|i| self.weights.get(i).is_none_or(|w| *w > 0.0));
+                    let positive = self.span_weights_positive(j);
                     let unbounded = if positive && length <= tol { 1 } else { self.segments_for(length / tol) }.max(1);
                     let bound = if !positive || jumps {
                         None
@@ -501,6 +501,14 @@ impl Spline {
         out
     }
 
+    /// Whether every weight knot span `j` (as [`Spline::indexed_knot_spans`] numbers it) uses is
+    /// positive, so the span lies in the convex hull of its control points. A control point
+    /// past the end of the weights has weight 1, as in `eval_valid`: the weights are looked up
+    /// one by one, since a range past the end finds none of them.
+    fn span_weights_positive(&self, j: usize) -> bool {
+        (j..=j + self.degree).all(|i| self.weights.get(i).is_none_or(|w| *w > 0.0))
+    }
+
     /// How far knot span `j` (as [`Spline::indexed_knot_spans`] numbers it) can stray from its
     /// chord, as an area: twice the largest triangle its first control point, the one farthest
     /// from it and another make. That is between a quarter of the area of their convex hull and
@@ -511,9 +519,7 @@ impl Spline {
     fn span_bend(&self, j: usize) -> f64 {
         let Some(pts) = self.control.get(j..=j + self.degree) else { return 0.0 };
         let Some(&a) = pts.first() else { return 0.0 };
-        // A control point past the end of the weights has weight 1, as in `eval_valid`: the
-        // span's weights are looked up one by one, since a range past the end finds none of them.
-        if !(j..=j + self.degree).all(|i| self.weights.get(i).is_none_or(|w| *w > 0.0)) {
+        if !self.span_weights_positive(j) {
             let len: f64 = pts.windows(2).filter_map(|w| w.first().zip(w.get(1)).map(|(p, q)| p.dist(*q))).sum();
             return len * len;
         }
