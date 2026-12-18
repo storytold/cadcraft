@@ -520,3 +520,52 @@ fn join_with_a_fuzz_does_not_run_a_line_back_to_a_neighbour_that_overlaps_it() {
     }
     assert!(wrong.is_empty(), "(next line's start, case bits: first, middle, last drawn reversed, selection reversed): {wrong:?}");
 }
+
+/// The polyline's points after a Multiple Join of `ends` (each line from one point to the other)
+/// with `fuzz`, read from the end at `first`; empty unless they all became one polyline.
+fn joined_from(ends: &[[[f64; 2]; 2]], fuzz: &str, first: [f64; 2]) -> Vec<[f64; 2]> {
+    let mut s = Session::new();
+    lines(&mut s, &ends.iter().map(|[p, q]| [p[0], p[1], q[0], q[1]]).collect::<Vec<_>>());
+    multiple_join(&mut s, fuzz);
+    let d = s.doc().unwrap();
+    let mut v: Vec<[f64; 2]> = match d.model.iter().map(|e| &e.kind).collect::<Vec<_>>().as_slice() {
+        [EntityKind::LwPolyline(p)] => p.vertices.iter().map(|v| [v.p.x, v.p.y]).collect(),
+        _ => Vec::new(),
+    };
+    if v.first() != Some(&first) {
+        v.reverse();
+    }
+    v
+}
+
+#[test]
+fn join_with_a_fuzz_runs_a_line_its_own_way_from_a_neighbour_that_keeps_its_ends() {
+    // #4151 review, fuzz 5. A runs up the line y = x + 2 to (-1,1); B runs along y = 3 from
+    // (-1,3) to (4,3); C from (2,2) to (5,0), on y = 2 - 2(x - 2)/3; D from (4,4) on to (50,40).
+    // A and B cross at (1,3), B and C at (0.5,3): B's corners pass each other, so B keeps its
+    // ends and A runs to (-1,3). C and D cross at (1.7,2.2), behind C's start, so they have no
+    // corner and the polyline runs on from C's start to D's (4,4). Starting C at B's end (4,3)
+    // would run it from there to (4,4), back across its own direction (3,-2), so C keeps its
+    // start (2,2) too and a segment joins B's end to it. The polyline is A's start, B's two ends,
+    // C's start, D's two ends.
+    let lines = [[[-50.0, -48.0], [-1.0, 1.0]], [[-1.0, 3.0], [4.0, 3.0]], [[2.0, 2.0], [5.0, 0.0]], [[4.0, 4.0], [50.0, 40.0]]];
+    let want = vec![[-50.0, -48.0], [-1.0, 3.0], [4.0, 3.0], [2.0, 2.0], [4.0, 4.0], [50.0, 40.0]];
+    assert_eq!(joined_from(&lines, "5", [-50.0, -48.0]), want);
+}
+
+#[test]
+fn join_with_a_fuzz_keeps_both_ends_of_two_lines_in_a_row_that_keep_them() {
+    // #4151 review, fuzz 5. A runs down from (-39,11) to (0,1), on y = 1 - 10x/39, which meets
+    // B, (0,0) to (4,0), at (3.9,0). C, (2.2,1) to (7,-2), meets B's line at (3.8,0): B's corners
+    // pass each other and B keeps its ends. C and D, (7,0) to (47,-4), cross at about
+    // (3.19,0.38), nearer C's start than its corner with B: C's corners pass each other too, so
+    // C keeps its ends as well. A runs to B's start, D
+    // from C's end, and a segment joins B's end (4,0) to C's start (2.2,1), so neither is lost,
+    // whichever way the lines are drawn and selected (the lines the other way round: the reverse
+    // order, each drawn from its other end).
+    let lines = [[[-39.0, 11.0], [0.0, 1.0]], [[0.0, 0.0], [4.0, 0.0]], [[2.2, 1.0], [7.0, -2.0]], [[7.0, 0.0], [47.0, -4.0]]];
+    let want = vec![[-39.0, 11.0], [0.0, 0.0], [4.0, 0.0], [2.2, 1.0], [7.0, -2.0], [47.0, -4.0]];
+    let turned: Vec<[[f64; 2]; 2]> = lines.iter().rev().map(|[p, q]| [*q, *p]).collect();
+    assert_eq!(joined_from(&lines, "5", [-39.0, 11.0]), want, "as drawn");
+    assert_eq!(joined_from(&turned, "5", [-39.0, 11.0]), want, "the other way round");
+}
