@@ -1910,6 +1910,8 @@ fn full_dim_style() -> DimStyle {
         alt_round: 0.005,
         alt_unit: 6,
         alt_zero_suppression: 4,
+        alt_tol_zero_tight: 3,
+        user_positioned_text: true,
         angular_unit: 1,
         suppress_ext1: true,
         suppress_ext2: true,
