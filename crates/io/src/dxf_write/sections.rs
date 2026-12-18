@@ -976,6 +976,14 @@ fn fresh_dim_name(d: &Drawing, n: &mut usize) -> String {
 
 type DimDef = (String, String, Vec<Entity>);
 
+/// Whether `e` lies in a layout's paper space (a negative DIMLFAC applies there only). An object
+/// in a block definition is in no space, so it counts as model space: one `*D` block serves every
+/// insert of the definition. The renderer goes by the space of the insert instead, so for a
+/// dimension in a block inserted on a layout the two can differ.
+fn in_paper(d: &Drawing, e: &Entity) -> bool {
+    d.space_of(e.handle).is_some_and(|s| s.is_paper())
+}
+
 /// An annotative dimension's blocks, one per annotation scale (its default scale's is the
 /// dimension's own); `None` when it has no scales.
 fn annotative_dimension_blocks(
@@ -994,7 +1002,7 @@ fn annotative_dimension_blocks(
     for s in &scales {
         let at = crate::dxf_anno::at_scale(e, s.factor());
         let EntityKind::Dimension(sdm) = &at.kind else { continue };
-        let ents = dim_block_entities(d, sdm, &e.common.layer);
+        let ents = dim_block_entities(d, sdm, &e.common.layer, in_paper(d, e));
         let name = fresh_dim_name(d, n);
         dim_defs.push((name.clone(), w.h(), ents));
         names.push(name);
@@ -1077,13 +1085,13 @@ fn dimension_block_definitions(
                         b.name.clone()
                     }
                     Some(b) => {
-                        let mut fresh = dim_block_entities(d, dm, &e.common.layer);
+                        let mut fresh = dim_block_entities(d, dm, &e.common.layer, in_paper(d, e));
                         reuse_handles(&mut fresh, b, &mut reused_handles);
                         ents = fresh;
                         b.name.clone()
                     }
                     None => {
-                        ents = dim_block_entities(d, dm, &e.common.layer);
+                        ents = dim_block_entities(d, dm, &e.common.layer, in_paper(d, e));
                         fresh_dim_name(d, &mut n)
                     }
                 };

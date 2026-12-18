@@ -155,12 +155,13 @@ fn write_text_file(path: &str, text: &str, append: bool) {
     }
     // Opened without blocking and without truncating, so a FIFO with no reader fails at once
     // instead of stalling the interpreter; only a regular file is then truncated and written.
+    // O_NOFOLLOW makes a symlink at the path fail instead of truncating or appending to its target.
     let mut o = std::fs::OpenOptions::new();
     o.create(true).write(true).append(append);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        o.custom_flags(libc::O_NONBLOCK);
+        o.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
     if let Ok(mut f) = o.open(path)
         && f.metadata().is_ok_and(|m| m.is_file())
@@ -208,6 +209,22 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
         write_text_file(f.to_str().unwrap(), "+", true);
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "new+");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A symlink planted at the destination is not followed: its target stays unchanged.
+    #[test]
+    fn write_does_not_follow_a_symlink() {
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("cadcraft-lispsym-{}-{nanos}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let target = dir.join("target.txt");
+        std::fs::write(&target, "precious").unwrap();
+        let link = dir.join("link.txt");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+        write_text_file(link.to_str().unwrap(), "evil", false);
+        write_text_file(link.to_str().unwrap(), "evil", true);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "precious");
         std::fs::remove_dir_all(&dir).ok();
     }
 }
