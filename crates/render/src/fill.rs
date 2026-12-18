@@ -126,6 +126,44 @@ fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>
     triangulate::<false>(loops, max, rule, None, None).unwrap_or((Vec::new(), false))
 }
 
+/// Advance the edge sweep to the edges that cross this slab.
+fn active_edges<const RAW: bool>(
+    edges: &[FillEdge],
+    next: &mut usize,
+    active: &mut Vec<FillEdge>,
+    (y0, y1): (f64, f64),
+    budget: &mut Option<&mut WorkBudget>,
+) -> Option<()> {
+    let ym = (y0 + y1) / 2.0;
+    while let Some(e) = edges.get(*next) {
+        if e.0.0.y > if RAW { y0 } else { ym } {
+            break;
+        }
+        if !spend(budget, 1) {
+            return None;
+        }
+        active.push(*e);
+        *next += 1;
+    }
+    if !spend(budget, active.len()) {
+        return None;
+    }
+    active.retain(|e| if RAW { e.0.1.y >= y1 } else { e.0.1.y > ym });
+    Some(())
+}
+
+/// Reserve work for the slab boundaries and the subsequent edge sort before making the list.
+fn slab_boundaries<const RAW: bool>(edges: &[FillEdge], budget: &mut Option<&mut WorkBudget>) -> Option<Vec<f64>> {
+    let ys_len = edges.len().saturating_mul(2);
+    if !spend(budget, ys_len.saturating_add(sort_cost(ys_len)).saturating_add(ys_len)) || !spend(budget, sort_cost(edges.len())) {
+        return None;
+    }
+    let mut ys: Vec<f64> = edges.iter().flat_map(|((a, b), _)| [a.y, b.y]).collect();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup_by(|a, b| if RAW { *a == *b } else { (*a - *b).abs() < 1e-12 });
+    Some(ys)
+}
+
 /// The shared slab calculation. RAW preserves raw mask vertices; normal fills keep their
 /// existing simplifications. Const specialization leaves normal fill work and storage unchanged.
 fn triangulate<const RAW: bool>(
@@ -143,19 +181,8 @@ fn triangulate<const RAW: bool>(
     if edges.len() > MAX_FILL_EDGES {
         return Some((Vec::new(), false));
     }
-    // Two values per edge, their sort and dedup, then the edge sort: charged before the two lists
-    // are built, so a hostile loop count is refused before its allocations.
-    let ys_len = edges.len().saturating_mul(2);
-    if !spend(&mut budget, ys_len.saturating_add(sort_cost(ys_len)).saturating_add(ys_len)) {
-        return None;
-    }
-    if !spend(&mut budget, sort_cost(edges.len())) {
-        return None;
-    }
+    let ys = slab_boundaries::<RAW>(&edges, &mut budget)?;
     let close = if rule == Rule::NonZero { nonzero_close(loops, &edges) } else { 0.0 };
-    let mut ys: Vec<f64> = edges.iter().flat_map(|((a, b), _)| [a.y, b.y]).collect();
-    ys.sort_by(f64::total_cmp);
-    ys.dedup_by(|a, b| if exact { *a == *b } else { (*a - *b).abs() < 1e-12 });
     edges.sort_by(|a, b| a.0.0.y.total_cmp(&b.0.0.y));
     let mut out = Vec::new();
     let mut active: Vec<FillEdge> = Vec::new();
@@ -171,21 +198,7 @@ fn triangulate<const RAW: bool>(
         if !spend(&mut budget, 1) {
             return None;
         }
-        let ym = (y0 + y1) / 2.0;
-        while let Some(e) = edges.get(next) {
-            if e.0.0.y > if exact { y0 } else { ym } {
-                break;
-            }
-            if !spend(&mut budget, 1) {
-                return None;
-            }
-            active.push(*e);
-            next += 1;
-        }
-        if !spend(&mut budget, active.len()) {
-            return None;
-        }
-        active.retain(|e| if exact { e.0.1.y >= y1 } else { e.0.1.y > ym });
+        active_edges::<RAW>(&edges, &mut next, &mut active, (y0, y1), &mut budget)?;
         if !spend(&mut budget, 1) {
             return None;
         }

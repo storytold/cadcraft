@@ -72,6 +72,21 @@ fn refedit_fade(b: &Builder, ctx: &Ctx, e: &Entity) -> u8 {
     }
 }
 
+fn draw_plain_text(b: &mut Builder, ctx: &Ctx, e: &Entity, t: &cadcraft_doc::Text, rgb: Ink, lw: f32) {
+    if !b.opts.text || !b.text_place(ctx.d, Some(&t.style), || text_place_work(&t.style, &t.value)) {
+        return;
+    }
+    let upright;
+    let t = if e.common.matches_layout_orientation() && t.rotation != 0.0 {
+        upright = cadcraft_doc::Text { rotation: 0.0, ..t.clone() };
+        &upright
+    } else {
+        t
+    };
+    let (sh, _) = place_text_entity(ctx.d, t, &t.value);
+    b.shaped(ctx, rgb, lw, &sh);
+}
+
 fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     // A top-level annotative object draws at the view's annotation scale: a viewport's scale for
     // model space seen through it, else the drawing's (CANNOSCALE in model space, 1:1 on paper).
@@ -163,23 +178,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         }
     };
     match &e.kind {
-        EntityKind::Text(t) => {
-            if !b.opts.text {
-                return;
-            }
-            if !b.text_place(ctx.d, Some(&t.style), || text_place_work(&t.style, &t.value)) {
-                return;
-            }
-            let upright;
-            let t = if e.common.matches_layout_orientation() && t.rotation != 0.0 {
-                upright = cadcraft_doc::Text { rotation: 0.0, ..t.clone() };
-                &upright
-            } else {
-                t
-            };
-            let (sh, _) = place_text_entity(ctx.d, t, &t.value);
-            b.shaped(ctx, rgb, lw, &sh);
-        }
+        EntityKind::Text(t) => draw_plain_text(b, ctx, e, t, rgb, lw),
         EntityKind::AttDef(a) => {
             if !b.text_place(ctx.d, Some(&a.text.style), || text_place_work(&a.text.style, &a.tag)) {
                 return;

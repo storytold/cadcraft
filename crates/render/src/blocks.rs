@@ -187,20 +187,10 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                     // exact build charges the tag lookup, the carried map and the value's copies
                     // before it makes them; the ordinary build keeps its unchanged helper.
                     if let EntityKind::AttDef(a) = &be.kind {
-                        if target.work.is_none() {
-                            if let Some(text) = constant_attribute(be, a, ins, attmode, &mut carried) {
-                                entity(target, &sub, &text);
-                            }
-                        } else {
-                            match constant_attribute_within(target, be, a, ins, attmode, &mut carried) {
-                                ConstantAttribute::None => {}
-                                ConstantAttribute::Text(text) => entity(target, &sub, &text),
-                                ConstantAttribute::Refused => refused_attribute = true,
-                            }
-                            if refused_attribute {
-                                stop = true;
-                                break;
-                            }
+                        if !draw_constant_attribute(target, &sub, be, a, ins, attmode, &mut carried) {
+                            refused_attribute = true;
+                            stop = true;
+                            break;
                         }
                         continue;
                     }
@@ -370,6 +360,30 @@ fn missing_xref(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Inse
         upside_down: false,
     };
     entity(b, ctx, &Entity { handle: e.handle, common: e.common.clone(), kind: EntityKind::Text(text) });
+}
+
+/// Draw the constant value, returning false when the exact build cannot pay for it.
+fn draw_constant_attribute<'i>(
+    b: &mut Builder,
+    ctx: &Ctx,
+    be: &Entity,
+    a: &cadcraft_doc::Attrib,
+    ins: &'i cadcraft_doc::Insert,
+    attmode: i64,
+    carried: &mut Option<BTreeMap<TagKey<'i>, &'i cadcraft_doc::Attrib>>,
+) -> bool {
+    if b.work.is_none() {
+        if let Some(text) = constant_attribute(be, a, ins, attmode, carried) {
+            entity(b, ctx, &text);
+        }
+    } else {
+        match constant_attribute_within(b, be, a, ins, attmode, carried) {
+            ConstantAttribute::None => {}
+            ConstantAttribute::Text(text) => entity(b, ctx, &text),
+            ConstantAttribute::Refused => return false,
+        }
+    }
+    true
 }
 
 /// A constant attribute definition `a` (`be`) of reference `ins`'s block as the text it draws:
