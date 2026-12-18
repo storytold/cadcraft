@@ -57,7 +57,11 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, h: &Hatch, rgb: Ink, 
         let inv = ctx.xf.inverse()?;
         Some(Bounds2::from_points(v.corners().iter().map(|p| inv.apply(*p))))
     });
-    for seg in pattern_lines_until(ctx.d, h, &loops, px, view.as_ref(), b.opts.cancel.as_deref()) {
+    let pattern = pattern_lines_until(ctx.d, h, &loops, px, view.as_ref(), b.opts.cancel.as_deref());
+    if b.work.is_some() && pattern.row_limit_reached {
+        b.list.truncated = true;
+    }
+    for seg in pattern.runs {
         if seg.len() == 1 {
             if let Some(p) = seg.first() {
                 b.point(ctx, rgb, *p);
@@ -549,7 +553,12 @@ pub fn reads_solid(d: &Drawing, h: &Hatch, px: f64) -> bool {
 /// the part of the hatch inside it is generated; `None` = all of it.
 #[cfg(test)]
 pub fn pattern_lines(d: &Drawing, h: &Hatch, loops: &[Vec<Vec2>], px: f64, view: Option<&Bounds2>) -> Vec<Vec<Vec2>> {
-    pattern_lines_until(d, h, loops, px, view, None)
+    pattern_lines_until(d, h, loops, px, view, None).runs
+}
+
+pub(crate) struct PatternRuns {
+    pub(crate) runs: Vec<Vec<Vec2>>,
+    row_limit_reached: bool,
 }
 
 /// [`pattern_lines`] that stops early (with what it has) once `cancel` is set: a dense pattern
@@ -561,7 +570,7 @@ pub(crate) fn pattern_lines_until(
     px: f64,
     view: Option<&Bounds2>,
     cancel: Option<&AtomicBool>,
-) -> Vec<Vec<Vec2>> {
+) -> PatternRuns {
     pattern_lines_within(d, h, loops, px, view, cancel, MAX_RUNS, MAX_HATCH_WORK)
 }
 
@@ -576,7 +585,7 @@ fn pattern_lines_within(
     cancel: Option<&AtomicBool>,
     max_runs: usize,
     work_limit: u64,
-) -> Vec<Vec<Vec2>> {
+) -> PatternRuns {
     let lines = lines_of(d, h);
     let scale = effective_hatch_pattern_scale(h.scale);
     let px = if px.is_finite() && px > 0.0 { px } else { 0.0 };
@@ -585,6 +594,7 @@ fn pattern_lines_within(
     // they emit no geometry: gap-only families produce no runs, so `out.len()` alone cannot bound
     // their cost (CWE-400).
     let mut work: u64 = work_limit;
+    let mut row_limit_reached = false;
     for fam in &lines {
         // A family with dashes but no positive (ink) element can never draw: skip it so its gaps
         // are not swept at all.
@@ -599,12 +609,12 @@ fn pattern_lines_within(
             continue;
         }
         let dashes: Vec<f64> = fam.dashes.iter().map(|d| d * scale).collect();
-        Family { max_runs, origin, ang, delta, spacing, dashes: &dashes }.sweep(loops, px, view, cancel, &mut out, &mut work);
+        row_limit_reached |= Family { max_runs, origin, ang, delta, spacing, dashes: &dashes }.sweep(loops, px, view, cancel, &mut out, &mut work);
         if out.len() >= max_runs || work == 0 || is_set(cancel) {
             break;
         }
     }
-    out
+    PatternRuns { runs: out, row_limit_reached }
 }
 
 /// Repeats of a pattern across a swatch ([`pattern_swatch`]).
@@ -657,7 +667,7 @@ pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
     // The generator stops at the swatch's own limits, so a compact pattern is never made in full
     // (about a million runs) to keep a few thousand.
     let loops = [square];
-    let render = |h: &Hatch| pattern_lines_within(&Drawing::default(), h, &loops, 0.0, None, None, MAX_SWATCH_RUNS, MAX_SWATCH_WORK);
+    let render = |h: &Hatch| pattern_lines_within(&Drawing::default(), h, &loops, 0.0, None, None, MAX_SWATCH_RUNS, MAX_SWATCH_WORK).runs;
     let mut runs = render(&h);
     if runs.is_empty() {
         let full = estimate(false);
@@ -713,20 +723,29 @@ impl Family<'_> {
     }
 
     /// Intersect a pattern family with boundary loops, respecting view, output, cancellation, and shared dash-work limits.
-    fn sweep(&self, loops: &[Vec<Vec2>], px: f64, view: Option<&Bounds2>, cancel: Option<&AtomicBool>, out: &mut Vec<Vec<Vec2>>, work: &mut u64) {
+    /// Returns whether the row limit made it omit this family.
+    fn sweep(
+        &self,
+        loops: &[Vec<Vec2>],
+        px: f64,
+        view: Option<&Bounds2>,
+        cancel: Option<&AtomicBool>,
+        out: &mut Vec<Vec<Vec2>>,
+        work: &mut u64,
+    ) -> bool {
         // Transforming the boundary is charged before it is done, at the scanline rate (one unit per 8 vertices).
         let verts: u64 = loops.iter().map(|l| l.len() as u64).sum();
         let transform_charge = verts / 8 + 1;
         if transform_charge > *work {
-            return;
+            return false;
         }
         *work -= transform_charge;
         let local: Vec<Vec<Vec2>> = loops.iter().map(|l| l.iter().map(|p| self.to_local(*p)).collect()).collect();
         let bb = Bounds2::from_points(local.iter().flatten().copied());
         if bb.is_empty() {
-            return;
+            return false;
         }
-        let Some((lo, hi, span_cut)) = self.lines_range(&bb, view) else { return };
+        let Some((lo, hi, span_cut)) = self.lines_range(&bb, view) else { return false };
         let shift_per_line = self.delta.rotate(-self.ang).x;
         let k0 = (lo.y / self.spacing).floor() as i64;
         let k1 = (hi.y / self.spacing).ceil() as i64;
@@ -741,7 +760,7 @@ impl Family<'_> {
         // Reject empty rows by dash phase before walking or sorting any boundary edges.
         let sparse = matches!(self.dashes, [ink, gap] if *ink >= 0. && -*gap > hi.x - lo.x) && !solid_line;
         if many_rows && (!sparse || k1.abs_diff(k0) >= *work) {
-            return;
+            return true;
         }
         // Each scanline visits every boundary edge and sorts the intersections. Charge both the
         // traversal and an n*ceil(log2(n)) upper bound for sorting, scaled to one unit per eight
@@ -751,7 +770,7 @@ impl Family<'_> {
         let crossings_charge = edges.saturating_add(edges.saturating_mul(sort_levels)) / 8 + 1;
         for k in k0..=k1 {
             if out.len() >= self.max_runs || crossings_charge > *work || is_set(cancel) {
-                return;
+                return false;
             }
             let offset = shift_per_line * k as f64;
             if many_rows {
@@ -761,7 +780,7 @@ impl Family<'_> {
                     continue;
                 }
                 if crossings_charge > *work {
-                    return;
+                    return false;
                 }
             }
             *work -= crossings_charge;
@@ -783,6 +802,7 @@ impl Family<'_> {
                 }
             }
         }
+        false
     }
 
     /// The dashes and dots of the span `x0..x1` of the line at `y`, phase anchored at x = `offset`.

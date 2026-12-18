@@ -2469,8 +2469,8 @@ fn cancelled_build_stops_early() {
     let h = pattern_hatch("ANSI31", 1.0, (0.0, 0.0, 6.0, 4.0));
     let loops = loops_of(&h);
     let drawing = cadcraft_doc::Drawing::new_imperial();
-    assert!(!crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, None).is_empty());
-    assert!(crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, set.as_deref()).is_empty());
+    assert!(!crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, None).runs.is_empty());
+    assert!(crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, set.as_deref()).runs.is_empty());
 }
 
 // ---------- locked-layer fade ----------
@@ -4058,6 +4058,30 @@ fn dense_clipped_array(references: u32, cell: u32) -> Drawing {
 
 fn build_within(d: &Drawing, remaining: &mut usize) -> DisplayList {
     build_entities_in_viewport_within(d, d.model.iter().map(|e| &**e), &Options::default(), &[], remaining)
+}
+
+#[test]
+fn bounded_hatch_distinguishes_refused_rows_from_an_empty_pattern() {
+    let family = cadcraft_doc::library::PatternLine { angle: 0.0, origin: (0.0, 0.0), delta: (0.0, 1.0), dashes: Vec::new() };
+    let hatch = |height, dashes| Hatch {
+        pattern_lines: vec![cadcraft_doc::library::PatternLine { dashes, ..family.clone() }],
+        ..pattern_hatch("TEST", 1.0, (0.0, 0.0, 4.0, height))
+    };
+
+    let bounded = |h| {
+        let mut remaining = EXACT_PROBE_WORK;
+        build_within(&drawing_with(h), &mut remaining)
+    };
+    let drawn = bounded(hatch(4.0, Vec::new()));
+    assert!(!drawn.prims.is_empty() && !drawn.truncated);
+    let blank = bounded(hatch(30_000.0, vec![-1.0]));
+    assert!(blank.prims.is_empty() && !blank.truncated);
+    let refused = bounded(hatch(30_000.0, Vec::new()));
+    assert!(refused.prims.is_empty() && refused.truncated);
+    let mut mixed = hatch(30_000.0, Vec::new());
+    mixed.pattern_lines.push(cadcraft_doc::library::PatternLine { delta: (0.0, 10_000.0), ..family });
+    let partial = bounded(mixed);
+    assert!(!partial.prims.is_empty() && partial.truncated);
 }
 
 /// The engine's exact-selection allowance (its `EXACT_PROBE_WORK`): a render test must fund
