@@ -472,19 +472,28 @@ pub(crate) fn on_frozen_layer(frozen: &[String], e: &Entity) -> bool {
 /// The last object of `store`, in draw order, that is not on one of the layers in `frozen`, the
 /// layers frozen in the layout viewport the selection is made through: what the Last option
 /// takes there. With no such layers it is the last object, whether the drawing shows it or not.
-/// A proxy is passed over: no selection takes one in ([`kept_as_read`]).
+/// A proxy is passed over: no selection takes one in ([`kept_as_read`]); nor a layout's own viewport ([`is_sheet_viewport`]).
 pub(crate) fn last_in(store: &cadcraft_doc::EntityStore, frozen: &[String]) -> Option<Handle> {
-    store.iter_rev().find(|e| !kept_as_read(&e.kind) && !on_frozen_layer(frozen, e)).map(|e| e.handle)
+    store.iter_rev().find(|e| !kept_as_read(&e.kind) && !is_sheet_viewport(e) && !on_frozen_layer(frozen, e)).map(|e| e.handle)
 }
 
 /// Whether a selection can take `e`: the drawing shows it ([`Drawing::is_visible`]), it is not
 /// on one of the layers in `frozen`, the layers frozen in the layout viewport the selection is
 /// made through ([`crate::DocState::viewport_frozen`]; empty anywhere else), and commands can
 /// edit it. A viewport shows model space, so `frozen` goes with a selection in model space only.
-/// A proxy (or another record CADCraft keeps as it was read) is drawn and snapped to, but never
+/// A layout's own viewport (id 1) is neither drawn nor selected ([`is_sheet_viewport`]). A proxy (or
+/// another record CADCraft keeps as it was read) is drawn and snapped to, but never
 /// selected: commands can't edit it, and saving writes its record as it was read.
 pub(crate) fn selectable(d: &Drawing, e: &Entity, frozen: &[String]) -> bool {
-    d.is_visible(e) && !on_frozen_layer(frozen, e) && !kept_as_read(&e.kind)
+    d.is_visible(e) && !on_frozen_layer(frozen, e) && !kept_as_read(&e.kind) && !is_sheet_viewport(e)
+}
+
+/// Whether `e` is a layout's own paper-space viewport (id 1, [`cadcraft_doc::Viewport::is_sheet`]): the
+/// sheet itself. Its frame is not drawn, plotted or counted in the extents, so selection and object
+/// snap skip it too. It tests the kind only: viewports exist in paper space alone, and the renderer
+/// skips id 1 the same way.
+pub(crate) fn is_sheet_viewport(e: &Entity) -> bool {
+    matches!(&e.kind, EntityKind::Viewport(v) if v.is_sheet())
 }
 
 /// Whether `k` is a record CADCraft keeps as it was read and commands can't edit: every
