@@ -537,6 +537,10 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
         if a || b {
             changes.insert("SELECTIONPREVIEW".into(), json!(u8::from(idle) | (u8::from(asking) << 1)));
         }
+        let mut details = app.options.hover_details;
+        if right.checkbox(&mut details, crate::tl!("Show object details when the cursor rests on an object")).changed() {
+            changes.insert("hoverDetails".into(), json!(details));
+        }
         if right.button(crate::tl!("Visual Effect Settings...")).clicked() {
             effects = true;
         }

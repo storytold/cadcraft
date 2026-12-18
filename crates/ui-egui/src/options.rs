@@ -16,6 +16,7 @@
 //! | `SAVETIME` | minutes between automatic saves, 0–600 (0: off) |
 //! | `SAVEFILEPATH` | the folder automatic saves go to |
 //! | `ISAVEBAK` | 1: saving over a drawing keeps the previous file as `<name>.bak` (default); 0: no backup |
+//! | `hoverDetails` | when the cursor rests on an object with no command running, a card beside it shows the object's main measurements and layer (default); `false`: no card |
 //! | `timeSensitiveRightClick` | a quick right-click is Enter (between commands it runs what was typed, or repeats the last command) and holding the button opens the shortcut menu (default); `false`: `rightClickCommand` decides while a command runs, `rightClickDefault` and `rightClickEdit` between commands |
 //! | `rightClickDuration` | how long the right button is held to open the menu while a command runs, 100–2000 ms (250) |
 //! | `rightClickDefault`, `rightClickEdit` | with the time-sensitive right-click off, a right-click with no command running and nothing (`Default`) or something (`Edit`) selected: `"menu"` (the shortcut menu, default) or `"repeat"` (the last command) |
@@ -159,6 +160,9 @@ pub struct UiOptions {
     /// Look for a newer release when the app starts and offer to install it (desktop). Off,
     /// only Help ▸ Check for Updates… looks.
     pub check_updates_at_start: bool,
+    /// When the cursor rests on an object with no command running, show a card beside it with
+    /// the object's main measurements and its layer.
+    pub hover_details: bool,
 }
 
 impl Default for UiOptions {
@@ -175,6 +179,7 @@ impl Default for UiOptions {
             right_click_command: CommandClick::Menu,
             interface_scale: 1.0,
             check_updates_at_start: true,
+            hover_details: true,
         }
     }
 }
@@ -242,6 +247,7 @@ struct UiChanges {
     savefilepath: Option<String>,
     isavebak: Option<bool>,
     time_sensitive_right_click: Option<bool>,
+    hover_details: Option<bool>,
     right_click_hold_ms: Option<u32>,
     right_click_default: Option<IdleClick>,
     right_click_edit: Option<IdleClick>,
@@ -291,6 +297,7 @@ fn parse_ui(key: &str, v: &Value, c: &mut UiChanges) -> Result<bool, String> {
             c.save_version = Some(crate::SaveVersion::parse(name.trim()).ok_or("saveVersion must be 2000, 2004, 2007, 2010, 2013 or 2018")?);
         }
         "timeSensitiveRightClick" => c.time_sensitive_right_click = Some(v.as_bool().ok_or("timeSensitiveRightClick must be true or false")?),
+        "hoverDetails" => c.hover_details = Some(v.as_bool().ok_or("hoverDetails must be true or false")?),
         "rightClickDuration" => {
             let (lo, hi) = (f64::from(*RIGHT_CLICK_DURATIONS.start()), f64::from(*RIGHT_CLICK_DURATIONS.end()));
             let n =
@@ -345,6 +352,7 @@ fn ui_json(app: &CadApp) -> Map<String, Value> {
     m.insert("SAVEFILEPATH".into(), json!(cadcraft_engine::autosave::savefilepath()));
     m.insert("ISAVEBAK".into(), json!(i32::from(cadcraft_engine::autosave::isavebak())));
     m.insert("timeSensitiveRightClick".into(), json!(o.time_sensitive_right_click));
+    m.insert("hoverDetails".into(), json!(o.hover_details));
     m.insert("rightClickDuration".into(), json!(o.right_click_hold_ms));
     m.insert("rightClickDefault".into(), json!(o.right_click_default.as_str()));
     m.insert("rightClickEdit".into(), json!(o.right_click_edit.as_str()));
@@ -429,6 +437,9 @@ fn run_json(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     if let Some(b) = ui.time_sensitive_right_click {
         app.options.time_sensitive_right_click = b;
     }
+    if let Some(b) = ui.hover_details {
+        app.options.hover_details = b;
+    }
     apply_right_click(&mut app.options, &ui);
     if let Some(b) = ui.check_updates_at_start {
         app.options.check_updates_at_start = b;
@@ -497,6 +508,7 @@ impl CadApp {
             "selectionColor": color_json(self.options.selection_color),
             "snapMarkerSize": self.options.snap_marker_size,
             "timeSensitiveRightClick": self.options.time_sensitive_right_click,
+            "hoverDetails": self.options.hover_details,
             "rightClickDuration": self.options.right_click_hold_ms,
             "rightClickDefault": self.options.right_click_default.as_str(),
             "rightClickEdit": self.options.right_click_edit.as_str(),
@@ -530,6 +542,7 @@ impl CadApp {
             "selectionColor",
             "snapMarkerSize",
             "timeSensitiveRightClick",
+            "hoverDetails",
             "rightClickDuration",
             "rightClickDefault",
             "rightClickEdit",
@@ -559,6 +572,9 @@ impl CadApp {
         }
         if let Some(b) = c.time_sensitive_right_click {
             self.options.time_sensitive_right_click = b;
+        }
+        if let Some(b) = c.hover_details {
+            self.options.hover_details = b;
         }
         apply_right_click(&mut self.options, &c);
         if let Some(n) = c.interface_scale {
