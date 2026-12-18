@@ -1601,3 +1601,32 @@
 - Docs-only коммит в `feat/collab-adapter-cadcraft`, truth
   `collab/integration` fast-forward, пуш в форк `copoka/cadcraft`; `.github`,
   `Cargo.lock` и пин `83724dbd` не тронуты, полный гейт не нужен.
+
+## 5.61 — 2026-12-18 — инкремент 40: `Texts` на однострочных `TEXT` и `ATTDEF`
+
+- `collab-client/src/text.rs`: `TextAddress::Text { handle }` — `cadcraft:text/<HANDLE>`
+  (значение `EntityKind::Text.value`), `TextAddress::AttDef { handle, tag }` —
+  `cadcraft:attdef/<HANDLE>/<TAG>` (значение `EntityKind::AttDef(Attrib).text.value`,
+  тег сверяется); `text_text_id`/`attdef_text_id`, `text_id`/`parse_text_id`
+  (лишний сегмент или пустой тег — `None`), `read_text`/`write_text` (чужой вид,
+  чужой тег или удалённый handle — `TextError::Unknown`, объект не создаётся;
+  геометрия, стиль, handle и прочие поля не трогаются); реэкспорт в `lib.rs`.
+- `ui-egui/src/collab_text.rs`: `targets` выбирает `TEXT` и `ATTDEF` рядом с
+  `MTEXT` и атрибутами `INSERT`; поле однострочное для всех видов, кроме
+  `MTEXT` (`multiline` — только mtext); подсказка пустого выбора обновлена.
+- Реконнект: `Resume` несёт `drafts` (`LiveRoom::drafts()`), `ui-egui`
+  передаёт их в `resume_live`; `TextDraft` клонируется, и возобновлённая
+  комната продолжает счётчик `ElementId` под тем же `ReplicaId`, а не
+  повторяет прежние id (иначе `craft-crdt` отклонил бы вставку).
+- Тесты: `collab-client` unit +2 и `tests/it/room.rs` +3 (сходимость двух
+  комнат на `TEXT` и `ATTDEF` и отказ viewer; текст переживает реконнект и
+  resumed-комната пишет снова; `EntityDelete` и геометрическая правка
+  упорядоченного пути выигрывают, зеркало удалённый объект не возвращает);
+  `ui-egui` `collab_text` 6 (выбор `TEXT`/`ATTDEF`, многострочность только у
+  `MTEXT`, сходимость на всех четырёх видах адресов, viewer).
+- Гейт `agents` (env §5.44): `cargo xtask ci` на кодовой голове `efe84597` —
+  8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+- `docs/collab/adapters.md` §3 обновлён: адреса `text`/`attdef`, однострочный
+  режим, выигрыш упорядоченного пути, черновик в `Resume`. Truth
+  `collab/integration` ff = `feat/collab-adapter-cadcraft`, пуш в форк
+  `copoka/cadcraft`; `.github`, `Cargo.lock` и пин `83724dbd` не тронуты.
