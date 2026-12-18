@@ -141,13 +141,46 @@ fn run_bparameter(s: &mut Session, p: &Value) -> Result<Value> {
         }
         _ => return Err(bad("bparameter", "`type` is \"linear\", \"point\", \"visibility\" or \"lookup\"")),
     };
+    if matches!(spec, ParameterSpec::Rotation { .. }) {
+        // A new angle must not hide an existing parameter or action. Check the
+        // editor's current visibility state as well as the saved graph.
+        let st = s.state()?;
+        let before = st.doc.clone();
+        let visible = st.block_edit.as_ref().map(|be| be.marks(&before)).unwrap_or_default();
+        let result = insert_parameter(s, &block, &spec).and_then(|made| {
+            let st = s.state()?;
+            let after = st.block_edit.as_ref().map(|be| be.marks(&st.doc)).unwrap_or_default();
+            let ids = |marks: &[Mark]| {
+                marks
+                    .iter()
+                    .map(|m| match m {
+                        Mark::Action { node, .. } => (true, *node),
+                        _ => (false, m.parameter_node().unwrap_or_default()),
+                    })
+                    .collect::<std::collections::HashSet<_>>()
+            };
+            let current = ids(&after);
+            if !ids(&visible).is_subset(&current) || !after.iter().any(|m| matches!(m,Mark::Rotation{node,..} if made["node"]==*node)) {
+                return Err(bad("bparameter", "Rotation would hide a block element. The block was left unchanged."));
+            }
+            Ok(made)
+        });
+        if result.is_err() {
+            s.state_mut()?.doc = before;
+        }
+        return result;
+    }
+    insert_parameter(s, &block, &spec)
+}
+
+fn insert_parameter(s: &mut Session, block: &str, spec: &ParameterSpec) -> Result<Value> {
     let visibility = matches!(spec, ParameterSpec::Visibility { .. });
-    let node = add_parameter(s.doc_mut()?, &block, &spec).map_err(|e| bad("bparameter", e))?;
+    let node = add_parameter(s.doc_mut()?, block, spec).map_err(|e| bad("bparameter", e))?;
     // A parameter added after visibility states shows its grips in the state the editor shows.
     if !visibility {
         super::bvstate::parameter_added(s, node)?;
     }
-    let m = cadcraft_doc::dynblock::dynamic_block(s.doc()?, &block);
+    let m = cadcraft_doc::dynblock::dynamic_block(s.doc()?, block);
     let made = m.as_ref().and_then(|m| m.parameters.iter().find(|p| p.node == node));
     Ok(json!({ "node": node, "element": made.map(|p| p.element.clone()), "label": made.and_then(|p| p.kind.label().map(str::to_string)) }))
 }
@@ -157,6 +190,7 @@ fn run_bparameter(s: &mut Session, p: &Value) -> Result<Value> {
 enum Followed {
     Rotation {
         node: i32,
+        end: Vec2,
         at: Vec2,
     },
     Linear {
@@ -194,13 +228,7 @@ fn followable(d: &Drawing, block: &str, base: Vec2) -> Vec<Followed> {
         .into_iter()
         .filter_map(|m| match m {
             Mark::Linear { node, base: b, end, .. } => Some(Followed::Linear { node, base: b.xy() - base, end: end.xy() - base }),
-            Mark::Parameter { node, at, .. }
-                if model
-                    .as_ref()
-                    .is_some_and(|m| m.parameters.iter().any(|p| p.node == node && matches!(p.kind, ParameterKind::Rotation { .. }))) =>
-            {
-                Some(Followed::Rotation { node, at: at.xy() - base })
-            }
+            Mark::Rotation { node, base: pivot, end, .. } => Some(Followed::Rotation { node, at: pivot.xy() - base, end: end.xy() - base }),
             Mark::Point { node, at, .. } => Some(Followed::Point { node, at: at.xy() - base }),
             Mark::List { node, at, .. } if lookups.contains(&node) => Some(Followed::Lookup { node, at: at.xy() - base }),
             _ => None,
@@ -773,10 +801,17 @@ impl Interactive for BactionM {
                         let reach = (s.pixel_size() * s.settings.pickbox.max(1.0) * 3.0).max(1e-9);
                         let near = |f: &Followed| match f {
                             Followed::Linear { base, end, .. } => segment_distance(*base, *end, *p),
-                            Followed::Rotation { at, .. } | Followed::Point { at, .. } | Followed::Lookup { at, .. } => (*at - *p).len(),
+                            Followed::Rotation { at, end, .. } => segment_distance(*at, *end, *p),
+                            Followed::Point { at, .. } | Followed::Lookup { at, .. } => (*at - *p).len(),
                         };
                         let list = followable(s.doc()?, &block, base);
-                        list.into_iter().map(|f| (near(&f), f)).filter(|(d, _)| *d <= reach).min_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, f)| f)
+                        // A radius can lie on the distance line. Prefer its visible end grip
+                        // over the line when both are hit, leaving the shared pivot alone.
+                        let on_end =
+                            |f: &Followed| matches!(f, Followed::Rotation { at, end, .. } if end.dist(*p) <= reach && end.dist(*p) < at.dist(*p));
+                        list.into_iter()
+                            .filter(|f| near(f) <= reach)
+                            .min_by(|a, b| on_end(b).cmp(&on_end(a)).then_with(|| near(a).total_cmp(&near(b))))
                     }
                     Input::Text(t) | Input::Keyword(t) => parameter_named(s.doc()?, &block, base, &Value::String(t.clone())).ok(),
                     Input::Enter => return Ok(Step::Done),

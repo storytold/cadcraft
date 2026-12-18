@@ -14,6 +14,8 @@ pub enum Mark {
     /// A linear parameter: a dimension from `base` to `end`, its line `offset` to the left of
     /// base → end, its label in the middle; arrows at the ends that have grips.
     Linear { node: i32, base: Vec3, end: Vec3, offset: f64, label: String, base_grip: bool, end_grip: bool },
+    /// A pivot and its reference radius, with the angle label at the free end.
+    Rotation { node: i32, base: Vec3, end: Vec3, label: String, grip: bool },
     /// A point parameter: a marker at `at` and its label at `label_at`.
     Point { node: i32, at: Vec3, label_at: Vec3, label: String, grip: bool },
     /// A visibility or lookup parameter: a list grip (a triangle pointing down) at `at` when it
@@ -29,7 +31,11 @@ impl Mark {
     /// The graph id of the parameter this marks (`None` for an action).
     pub fn parameter_node(&self) -> Option<i32> {
         match self {
-            Mark::Linear { node, .. } | Mark::Point { node, .. } | Mark::List { node, .. } | Mark::Parameter { node, .. } => Some(*node),
+            Mark::Rotation { node, .. }
+            | Mark::Linear { node, .. }
+            | Mark::Point { node, .. }
+            | Mark::List { node, .. }
+            | Mark::Parameter { node, .. } => Some(*node),
             Mark::Action { .. } => None,
         }
     }
@@ -55,9 +61,9 @@ pub fn marks(d: &Drawing, name: &str) -> Vec<Mark> {
                 let label_at = Cursor::new(section(&secs, "AcDbBlockPointParameter")).point(1011);
                 Mark::Point { node: p.node, at: *at, label_at, label, grip: grip(0) }
             }
+            ParameterKind::Rotation { base, end, .. } => Mark::Rotation { node: p.node, base: *base, end: *end, label, grip: grip(1) },
             ParameterKind::Polar { base, .. }
             | ParameterKind::Xy { base, .. }
-            | ParameterKind::Rotation { base, .. }
             | ParameterKind::Alignment { base, .. }
             | ParameterKind::Flip { base, .. } => Mark::Parameter { node: p.node, at: *base, label },
             ParameterKind::Visibility { at, .. } | ParameterKind::Lookup { at, .. } => Mark::List { node: p.node, at: *at, label, grip: grip(0) },

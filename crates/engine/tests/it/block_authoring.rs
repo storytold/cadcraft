@@ -503,3 +503,84 @@ fn dynamic_actions_survive_library_and_clipboard_transfers() {
     }
     std::fs::remove_file(path).unwrap();
 }
+
+#[test]
+fn rotation_preserves_existing_stretch_and_its_grip() {
+    let mut s = Session::new();
+    let (r, c, i) = boxed(&mut s);
+    s.execute("bedit", &json!({"name":"Box"})).unwrap();
+    s.execute("bparameter", &json!({"type":"linear","start":[0,0],"end":[10,0],"labelAt":[5,-2]})).unwrap();
+    s.execute("baction", &json!({"parameter":"Distance1","type":"stretch","frame":[[8,-1],[12,6]],"handles":[r,c],"at":[12,-2]})).unwrap();
+    s.execute("bclose", &json!({"save":true})).unwrap();
+    s.execute("blocks.reference.set", &json!({"handle":i,"name":"Distance1","value":"15"})).unwrap();
+    s.execute("bedit", &json!({"name":"Box"})).unwrap();
+    for input in ["BPARAMETER", "Rotation", "0,0", "0,4", ""] {
+        s.cmdline(input).unwrap();
+    }
+    let st = s.state().unwrap();
+    let marks = st.block_edit.as_ref().unwrap().marks(&st.doc);
+    assert!(marks.iter().any(|m| matches!(m, Mark::Linear { .. })));
+    let model = dynamic_block(&st.doc, "Box").unwrap();
+    assert_eq!(model.parameters.len(), 2);
+    assert_eq!(model.actions.len(), 1);
+    assert!(marks.iter().any(|m| matches!(m, Mark::Rotation{base,end,grip:true,..} if base.xy()==Vec2::ZERO && end.xy()==Vec2::new(0.,4.))));
+    s.script("BACTION 0,4\n").unwrap();
+    assert_eq!(s.current_prompt().unwrap().message, "Select objects");
+    s.input(Input::Pick(vec![h(&r), h(&c)])).unwrap();
+    s.script("\n0,5\n").unwrap();
+    s.execute("bclose", &json!({"save":true})).unwrap();
+    let d = s.doc().unwrap();
+    let reopened = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes()).unwrap();
+    for drawing in [d, &reopened] {
+        let m = dynamic_block(drawing, "Box").unwrap();
+        assert_eq!(m.parameters.len(), 2);
+        assert_eq!(m.actions.len(), 2);
+        let grips = cadcraft_engine::doc::dynblock::grips(drawing, h(&i));
+        for name in ["Distance1", "Angle1"] {
+            assert!(grips.iter().any(|g| g.property == name), "{name} missing: {grips:?}");
+        }
+    }
+    s.execute("blocks.reference.set", &json!({"handle":i,"name":"Distance1","value":"18"})).unwrap();
+    assert_eq!(corners(&s, &i)[1], (23., 5.));
+    s.execute("blocks.reference.set", &json!({"handle":i,"name":"Angle1","value":"90"})).unwrap();
+    let (x, y) = corners(&s, &i)[1];
+    assert!(Vec2::new(x, y).near(Vec2::new(5., 23.), 1e-8), "{x},{y}");
+}
+
+#[test]
+fn rotation_tip_can_be_picked_on_a_linear_parameter() {
+    let mut s = Session::new();
+    boxed(&mut s);
+    s.execute("bedit", &json!({"name":"Box"})).unwrap();
+    s.script("BPARAMETER L 0,0 10,0 5,-2 1\nBPARAMETER R 0,0 4,0 1\nBACTION 4,0\n").unwrap();
+    assert_eq!(s.current_prompt().unwrap().message, "Select objects");
+}
+
+#[test]
+fn choosing_one_rotation_grip_preserves_both_linear_actions() {
+    let mut s = Session::new();
+    let (r, c, _) = boxed(&mut s);
+    s.execute("bedit", &json!({"name":"Box"})).unwrap();
+    s.script("BPARAMETER L 0,0 10,0 5,-2 1\n").unwrap();
+    s.execute("baction", &json!({"parameter":"Distance1","type":"stretch","frame":[[8,-1],[12,6]],"handles":[r],"at":[12,-2]})).unwrap();
+    s.execute("baction", &json!({"parameter":"Distance1","type":"scale","handles":[c],"pivot":[0,0],"at":[12,-4]})).unwrap();
+    s.execute("bclose", &json!({"save":true})).unwrap();
+    let reopened = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+    s.open_drawing(reopened, "window", None);
+    s.execute("bedit", &json!({"name":"Box"})).unwrap();
+    let marks = |s: &Session| {
+        let st = s.state().unwrap();
+        st.block_edit.as_ref().unwrap().marks(&st.doc)
+    };
+    let before = marks(&s);
+    assert_eq!(before.len(), 3);
+    s.script("BPARAMETER Rotation 0,0 4,0\n").unwrap();
+    assert_eq!(s.current_prompt().unwrap().message, "Enter number of grips");
+    s.cmdline("1").unwrap();
+    assert!(s.running.is_none());
+    let after = marks(&s);
+    for mark in before {
+        assert!(after.contains(&mark), "lost {mark:?} after choosing one grip: {after:?}");
+    }
+    assert_eq!(after.len(), 4);
+}

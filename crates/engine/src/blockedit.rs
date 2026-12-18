@@ -129,7 +129,7 @@ impl BlockEdit {
         let mut out = cadcraft_doc::dynblock::marks(editor, &self.name);
         for m in &mut out {
             match m {
-                Mark::Linear { base, end, .. } => (*base, *end) = (*base - off, *end - off),
+                Mark::Linear { base, end, .. } | Mark::Rotation { base, end, .. } => (*base, *end) = (*base - off, *end - off),
                 Mark::Point { at, label_at, .. } => (*at, *label_at) = (*at - off, *label_at - off),
                 Mark::List { at, .. } | Mark::Parameter { at, .. } | Mark::Action { at, .. } => *at = *at - off,
             }

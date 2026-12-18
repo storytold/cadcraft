@@ -263,6 +263,14 @@ pub(super) fn target(app: &CadApp, ctx: &egui::Context, xf: &Xf, pos: Option<Pos
 fn mark_at(app: &CadApp, ctx: &egui::Context, xf: &Xf, pos: Pos2) -> Option<i32> {
     let to = |v: cadcraft_engine::geom::Vec3| xf.to_screen(v.xy());
     let marks = marks(app, ctx);
+    for m in &marks.0 {
+        if let Mark::Rotation { node, base, end, .. } = m
+            && to(*end).distance(pos) <= REACH
+            && to(*end).distance(pos) < to(*base).distance(pos)
+        {
+            return Some(*node);
+        }
+    }
     marks
         .0
         .iter()
@@ -275,6 +283,10 @@ fn mark_at(app: &CadApp, ctx: &egui::Context, xf: &Xf, pos: Pos2) -> Option<i32>
                 let (sa, sb) = (to(*base), to(*end));
                 [(sa, da), (sb, db), (da, db)].iter().any(|(p, q)| segment_distance(*p, *q, pos) <= REACH)
                     || label_rect(da + (db - da) * 0.5, Align2::CENTER_BOTTOM, label).contains(pos)
+            }
+            Mark::Rotation { base, end, label, .. } => {
+                let (a, b) = (to(*base), to(*end));
+                segment_distance(a, b, pos) <= REACH || label_rect(b + vec2(8.0, 0.0), Align2::LEFT_CENTER, label).contains(pos)
             }
             Mark::Point { at, label_at, label, .. } => {
                 let (s, l) = (to(*at), to(*label_at));
@@ -374,6 +386,15 @@ fn paint_marks(app: &CadApp, ctx: &egui::Context, p: &Painter, xf: &Xf) {
                     arrow(p, sb, u, grip_dyn);
                 }
                 p.text(da + (db - da) * 0.5, Align2::CENTER_BOTTOM, label, font.clone(), accent);
+            }
+            Mark::Rotation { base, end, label, grip, .. } => {
+                let (a, b) = (to(*base), to(*end));
+                p.line_segment([a, b], line);
+                p.circle_stroke(a, 3.0, line);
+                if *grip {
+                    p.circle_stroke(b, 5.0, Stroke::new(width + 1.0, grip_dyn));
+                }
+                p.text(b + vec2(8.0, 0.0), Align2::LEFT_CENTER, label, font.clone(), accent);
             }
             Mark::Point { at, label_at, label, grip, .. } => {
                 let (s, l) = (to(*at), to(*label_at));
