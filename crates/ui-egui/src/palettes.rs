@@ -620,6 +620,13 @@ fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, enabled: bool) -> egui:
     resp
 }
 
+/// Expose a painted value as static text for the described property row.
+fn read_only_value_box(ui: &mut egui::Ui, text: &str, name: &str) -> egui::Response {
+    let response = value_box(ui, text, false, false);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, response.enabled(), name));
+    response
+}
+
 /// An editable numeric/text field that commits on Enter or focus loss.
 fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> {
     let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone());
