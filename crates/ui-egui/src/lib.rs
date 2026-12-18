@@ -72,6 +72,7 @@ pub mod os_window;
 pub mod palettes;
 pub mod parametric;
 pub mod plotstyles;
+pub mod property_groups;
 pub mod quick;
 pub mod save_changed;
 pub mod save_loss;
@@ -316,6 +317,7 @@ pub struct CadApp {
     /// Whether the host has a native menu bar: off where the menus stay in the window
     /// ([`Self::set_native_menus`]).
     pub native_menus: bool,
+    property_groups: Vec<property_groups::Registration>,
     pub session: Session,
     pub ui: UiState,
     /// The interface's own preferences from the Options dialog ([`options`]).
@@ -455,6 +457,7 @@ impl CadApp {
             system_animations: None,
             system_cursor_default: false,
             native_menus: cfg!(target_os = "macos"),
+            property_groups: Vec::new(),
             session,
             ui: UiState::default(),
             options: options::UiOptions::default(),

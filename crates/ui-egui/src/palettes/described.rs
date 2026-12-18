@@ -49,7 +49,15 @@ pub(super) struct Edit {
 
 /// The described groups after General (the palette draws General itself). Returns false when
 /// the description has none, so the palette draws its own rows for the object.
-pub(super) fn groups(ui: &mut egui::Ui, d: &Drawing, desc: &Description, ids: &[String], edit: &mut Option<Edit>, bad: &mut Option<String>) -> bool {
+pub(super) fn groups(
+    ui: &mut egui::Ui,
+    fields: egui::Id,
+    d: &Drawing,
+    desc: &Description,
+    ids: &[String],
+    edit: &mut Option<Edit>,
+    bad: &mut Option<String>,
+) -> bool {
     let typed: Vec<_> = desc.groups.iter().filter(|g| g.name != "General").collect();
     if typed.is_empty() {
         return false;
@@ -57,7 +65,7 @@ pub(super) fn groups(ui: &mut egui::Ui, d: &Drawing, desc: &Description, ids: &[
     let angles = AngleSettings::from_header(&d.header);
     // A fixed-height text style names itself in the dimension's Text style row.
     let text_style = typed.iter().flat_map(|g| &g.rows).find(|r| r.key == "textStyle" && !r.varies).map(|r| r.display.clone());
-    let rows = Rows { d, ids, angles: &angles, text_style: text_style.as_deref() };
+    let rows = Rows { fields, d, ids, angles: &angles, text_style: text_style.as_deref() };
     for g in typed {
         group(ui, g.name);
         for row in &g.rows {
@@ -99,6 +107,7 @@ fn note(row: &Row, text_style: Option<&str>) -> Option<String> {
 /// drawing measures angles, and the dimension text style when the objects share one.
 #[derive(Clone, Copy)]
 struct Rows<'a> {
+    fields: egui::Id,
     d: &'a Drawing,
     ids: &'a [String],
     angles: &'a AngleSettings,
@@ -106,7 +115,7 @@ struct Rows<'a> {
 }
 
 fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Option<Edit>, bad: &mut Option<String>) {
-    let Rows { d, ids, angles, text_style } = *rows;
+    let Rows { fields, d, ids, angles, text_style } = *rows;
     let t = Tokens::get();
     let key = row.key;
     let mut picked: Option<Value> = None;
@@ -135,7 +144,7 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
             read_only_value_box(ui, &shown, &format!("{label}: {shown}")).on_hover_text(tip);
             return;
         }
-        let id = ui.scope_id().with(("described", key, ids));
+        let id = fields.with(("described", key, ids));
         match row.kind {
             Kind::Text | Kind::Contents => picked = edit_field(ui, id, shown).map(Value::String),
             Kind::Number | Kind::Distance => picked = number(edit_field(ui, id, shown), bad).map(|v| json!(v)),
@@ -227,5 +236,49 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
     });
     if let Some(v) = picked.filter(|v| row.varies || *v != row.value) {
         *edit = Some(Edit { params: json!({ "handles": ids, key: v }), label: row.label });
+    }
+}
+
+#[test]
+fn pending_described_edits_stay_in_their_drawing() {
+    use egui_kittest::{Harness, kittest::Queryable};
+
+    for command in ["text", "mtext", "dimlinear"] {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), Default::default());
+        let add = |app: &mut CadApp, text: &str| {
+            let params = match command {
+                "dimlinear" => json!({"p1":[0,0], "p2":[10,0], "at":[5,3], "text":text}),
+                _ => json!({"at":[0,0], "height":2, "text":text}),
+            };
+            let result = app.run(command, params).unwrap();
+            let handle = Handle::parse_hex(result["handle"].as_str().unwrap()).unwrap();
+            app.session.set_selection(vec![handle]);
+            handle
+        };
+        let target = add(&mut app, "Destination");
+        app.run("new", json!({})).unwrap();
+        assert_eq!(add(&mut app, "Source"), target);
+        let mut h = Harness::builder().with_size(vec2(420., 1600.)).build_ui_state(
+            |ui, app: &mut CadApp| {
+                if ui.button("Switch drawing").clicked() {
+                    app.run("document.switch", json!({"index":0})).unwrap();
+                }
+                super::properties_section(app, ui);
+            },
+            app,
+        );
+        h.run_steps(3);
+        h.get_all_by_value("Source").next().unwrap().focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(2);
+        h.get_all_by_value("Source").next().unwrap().type_text("draft");
+        h.run_steps(2);
+        assert!(h.get_all_by_value("draft").next().unwrap().is_focused());
+        h.get_by_label("Switch drawing").click();
+        h.run_steps(3);
+        assert_eq!(h.state().session.active, 0);
+        assert_eq!(h.state().session.selection(), vec![target]);
+        h.get_all_by_value("Destination").next().unwrap();
     }
 }
