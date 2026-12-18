@@ -83,12 +83,19 @@ RFC-0020; открыт один PR из форка — #3937 (`feat/collab-adapt
    expectedVersion}`; `expectedVersion` — etag прошлого коммита, `409` не
    перезаписывает, а оставляет файл для «сохранить копию»; `not_saved` идёт в
    предупреждение и аудит кабинета (ADR-0009); commit готовится вне блокировки
-   комнаты, повтор той же версии отвечается из памяти. Пробел — словарь:
-   локальные `CabinetConfig`/`Published` вместо влитого `craft_cloud`
-   (`Entry::etag`/`writable`, `Event::Saved`, `Fault::Conflict`). Это маппинг,
+   комнаты, повтор той же версии отвечается из памяти. Словарь — общий
+   `craft-cloud` (инкремент 41, `craft-cloud` и `craft-cloud-ui` feature `cloud`
+   с пина 85856141): `Publication` несёт `craft_cloud::Entry` (`id` — `fileId`,
+   `name`, `etag` — etag прошлого коммита, `size`/`kind`/`writable`), сериализация
+   остаётся прежними полями job'а; `Answer` — `Result<Entry, Fault>` плюс оба
+   списка ADR-0009: сохранение — `Event::Saved` с новым `Entry` (`Answer::event`),
+   `409` — `Fault::Conflict` с сохранением байтов для копии, отказ —
+   `Fault::Refused`; `Verdict::from_error` читает `craft_cloud::Error`;
+   `SaveQueue` берёт `expectedVersion` из `Entry::etag` прошлого принятого
+   коммита. `notSaved`/`unsupported` едут в job и каждом ответе. Это маппинг,
    а не второй протокол; endpoint кабинета — в репозитории (инкремент 28,
    `collab-server/src/endpoint.rs` и `tls.rs`), открыт только маппинг на
-   `craft_cloud`.
+   `craft-cloud`.
 
 6. **Роли.** JWT HS256 → `sub`; `Role::{Owner,Editor,Viewer}`; сервер
    подставляет роль в presence и отказывает viewer'у в `policy` до движка (гейт
@@ -118,7 +125,9 @@ RFC-0020; открыт один PR из форка — #3937 (`feat/collab-adapt
 - `craft-libs#160` (cloud contracts) влит 2026-11-17 (`fd7232d7`):
   `Event::Saved`, `Fault::Conflict`, `Entry::etag`/`writable`, presence-контрол
   в `craft-ui`. `main` CADCraft пинит `craft-libs` на `85856141` (DXF/DWG
-  bridge); live-контракты — отдельный пин ниже.
+  bridge); live-контракты — отдельный пин ниже. С инкремента 41 маппинг
+  кабинета использует `craft-cloud` и `craft-cloud-ui` (feature `cloud`) с этого
+  же пина.
 - Контрактные PR RFC-0020 открыты: `craft-libs#8139` (`crates/live`,
   `craft-live`) и `#345` (`craft-crdt`), `#8201` — их общий хвост. Состав:
   `Session` (ordered submit, scope locks с TTL, lock-free `crdt.*`, join от

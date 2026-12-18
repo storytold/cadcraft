@@ -1630,3 +1630,34 @@
   режим, выигрыш упорядоченного пути, черновик в `Resume`. Truth
   `collab/integration` ff = `feat/collab-adapter-cadcraft`, пуш в форк
   `copoka/cadcraft`; `.github`, `Cargo.lock` и пин `83724dbd` не тронуты.
+
+## 5.62 — 2026-12-18 — инкремент 41: словарь кабинета на общий `craft-cloud`
+
+- `crates/collab-commit/src/cabinet.rs`: `Publication` несёт `craft_cloud::Entry`
+  (`id` — `fileId`, `name`, `etag` — etag прошлого коммита, `size`/`kind`/
+  `writable`); сериализация/десериализация сохраняют прежний JSON job'а
+  `{fileId, name, bytes, sha256, version, expectedVersion, notSaved, unsupported}`
+  без полей `Entry` на проводе. `saved_entry`/`from_entry`/`set_expected`/
+  `expected_version` работают с `Entry::etag`.
+- `Answer` — `Result<craft_cloud::Entry, Fault>` (`craft_cloud_ui::cloud` плюс
+  feature `cloud`) и `CommitLists`: сохранение — `Event::Saved` с `Entry`
+  (`event(uid)`), `409` — `Fault::Conflict` с сохранением байтов для копии,
+  отказ — `Fault::Refused`; `notSaved`/`unsupported` остаются в каждом ответе.
+- `commit.rs`: `Verdict::from_error` читает `craft_cloud::Error` (Conflict →
+  Conflict, Unreachable → Retryable, прочее → Refused), `fault()`/`decided()`
+  отдают `Fault::Conflict` и `Answer`; `SaveQueue` берёт `expectedVersion` из
+  `Entry::etag` принятого коммита. `apps/cadcraft-web` читает `publication.name()`.
+- Зависимости: workspace `craft-cloud` и `craft-cloud-ui` (`cloud`) на
+  `storytold/craft-libs` `85856141`; `craft-live`/`craft-crdt`/`craft-live-relay`
+  остаются на `83724dbd`; `Cargo.lock` добавляет `craft-cloud` и зависимость
+  `craft-cloud-ui` от него.
+- Тесты: `collab-commit` unit 17 (JSON/roundtrip, digest, `Entry`/`Fault`/
+  `Event::Saved`, conflict/refused/saved, `Verdict::from_error`) и integration
+  `tests/it/publication.rs` 4 (+2); clippy `--all-targets -D warnings` и fmt чисты.
+- Гейт `agents` (env §5.44): `cargo xtask ci` на кодовой голове `e6c4392b` —
+  8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm); nextest 7086
+  passed, 24 skipped.
+- `docs/collab/adapters.md` §5 и «Состояние контрактов» обновлены. Truth
+  `collab/integration` ff = `feat/collab-adapter-cadcraft`, пуш в форк
+  `copoka/cadcraft`; `.github`, пин `83724dbd` и прочие пины не тронуты;
+  #3937 `MERGEABLE`, #4091/#3935 не трогались.
