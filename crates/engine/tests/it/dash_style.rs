@@ -71,20 +71,22 @@ fn dash_style_truetype_font_is_not_asked_vertical() {
 }
 
 #[test]
-fn dash_style_truetype_family_name_is_not_asked_vertical() {
-    let family = cadcraft_fonts::ttf::installed()
-        .into_iter()
-        .find_map(|f| {
-            let n = cadcraft_fonts::ttf::find(&f.name)?.family_name()?;
-            (!n.contains('.') && cadcraft_fonts::ttf::find(&n).is_some()).then_some(n)
-        })
-        .expect("an installed outline font");
-    let mut s = Session::new();
-    run(&mut s, &["-STYLE", "ZFAM", &family, "2.5", "1", "0", "N", "N"]);
-    assert!(s.running.is_none(), "{:?}", s.current_prompt());
-    let d = s.doc().unwrap();
-    assert_eq!(d.text_style("ZFAM").expect("style created").font, family);
-    assert_eq!(d.header.str("TEXTSTYLE", ""), "ZFAM");
+fn dash_style_answer_count_does_not_depend_on_installed_fonts() {
+    // A family name without an extension takes the same answers whether or not the host has it:
+    // an installed family and a made-up one both ask Vertical?, and the next line starts LINE.
+    let installed =
+        cadcraft_fonts::ttf::installed().into_iter().find_map(|f| cadcraft_fonts::ttf::find(&f.name)?.family_name().filter(|n| !n.contains('.')));
+    let families = installed.into_iter().chain(["No Such Family".to_string()]);
+    for family in families {
+        let mut s = Session::new();
+        run(&mut s, &["-STYLE", "ZFAM", &family, "2.5", "1", "0", "N", "N"]);
+        assert!(s.current_prompt().unwrap().message.contains("Vertical"), "{family}: {:?}", s.current_prompt());
+        run(&mut s, &["N", "LINE"]);
+        assert!(s.current_prompt().unwrap().message.contains("first point"), "{family}: {:?}", s.current_prompt());
+        let d = s.doc().unwrap();
+        assert_eq!(d.text_style("ZFAM").expect("style created").font, family);
+        assert_eq!(d.header.str("TEXTSTYLE", ""), "ZFAM");
+    }
 }
 
 #[test]

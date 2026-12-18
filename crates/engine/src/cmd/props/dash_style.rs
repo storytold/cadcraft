@@ -242,18 +242,12 @@ impl DashStyle {
     }
 }
 
-/// Whether `font` is an outline (TrueType/OpenType) font: judged by file extension first so
-/// scripts naming `.ttf`/`.ttc`/`.otf`/`.otc` files do not depend on installed fonts, then by
-/// the font resolver for family names without an extension.
+/// Whether `font` names an outline (TrueType/OpenType) font file. Judged by the extension
+/// alone, never by the installed fonts, so a script needs the same answers on every machine; a
+/// name without one (`txt`, a family name) is asked about vertical text.
 fn is_outline_font(font: &str) -> bool {
     let f = font.trim().to_ascii_lowercase();
-    if [".ttf", ".ttc", ".otf", ".otc"].iter().any(|ext| f.ends_with(ext)) {
-        return true;
-    }
-    if f.ends_with(".shx") {
-        return false;
-    }
-    cadcraft_fonts::ttf::find(font).is_some()
+    [".ttf", ".ttc", ".otf", ".otc"].iter().any(|ext| f.ends_with(ext))
 }
 
 fn yes_no(msg: &str, cur: bool) -> Prompt {
