@@ -123,7 +123,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     if placed {
         // PDF clips a placed plot to the printable area, and a window plot to the window (#3087):
         // blank the rest of the sheet.
-        let area = pdf::plot_area(&sheet.printable, window.as_ref().map(|w| (w, from, s, to)));
+        let area = paper::plot_area(&sheet.printable, window.as_ref().map(|w| (w, from, s, to)));
         raster::blank_outside_printable(&mut pm, &area, k);
     }
     let png = raster::encode_png(&pm).ok_or_else(|| IoError::Format("render failed".into()))?;

@@ -15,9 +15,11 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use cadcraft_doc::foreign::{Foreign, ForeignExtra};
 use cadcraft_doc::{Drawing, Entity, EntityKind, EntityStore, Handle, RawTag};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub mod baseline;
 mod census;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod corpus;
@@ -25,7 +27,7 @@ pub mod corpus;
 pub use census::{Census, census, census_of, compare_census};
 
 /// What a difference is about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum Category {
     /// Opening the file: what the file holds that the drawing read from it doesn't.

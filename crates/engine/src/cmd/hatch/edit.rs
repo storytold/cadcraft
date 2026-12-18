@@ -452,6 +452,12 @@ fn edit_loops(h: &mut Hatch, added: &[HatchLoop], removed: &[usize]) -> Result<(
         let p = outlines.get(i).and_then(|v| v.first()).copied();
         let depth = p.map_or(0, |q| outlines.iter().enumerate().filter(|(j, other)| *j != i && point_in_polygon(other, q)).count());
         l.outer = depth % 2 == 0;
+        // Keep the stored External (1) bit in step with the new classification,
+        // as renest does: the writer derives it from `outer` either way, so
+        // this is for in-memory/JSON consistency (no phantom flag change).
+        if let Some(f) = &mut l.boundary_flags {
+            *f = (*f & !1) | i64::from(l.outer);
+        }
     }
     Ok(())
 }
