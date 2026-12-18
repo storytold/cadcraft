@@ -206,6 +206,12 @@ fn the_recover_reply_reports_a_restored_layout_view_as_saved() {
     assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
     assert_eq!(paper(&s), A);
     assert_eq!(r["saved_view"], serde_json::json!(true));
+    // A layout with no sheet viewport opens on a fit made at the session's canvas size, which a
+    // viewer's first frame replaces with a fit at its own.
+    let derived = cadcraft_engine::cmd::file::base64_encode(&file(Some(0), None, [None, None]));
+    let r = s.execute("recover", &serde_json::json!({ "data": derived, "name": "t.dxf" })).unwrap();
+    assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
+    assert_eq!(r["saved_view"], serde_json::json!(false));
 }
 
 #[test]
