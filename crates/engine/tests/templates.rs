@@ -94,6 +94,35 @@ fn qnewtemplate_is_the_default_for_new_and_qnew() {
 }
 
 #[test]
+fn qnewtemplate_is_kept_in_the_saved_profile() {
+    hooks();
+    let mut a = Session::new();
+    let dir = TempDir::new("templates");
+    let dwt = office_template(&mut a, &dir, "profile.dwt");
+    a.execute("options", &json!({ "QNEWTEMPLATE": dwt })).unwrap();
+    let saved = cadcraft_engine::cmd::options::profile(&a);
+    assert_eq!(saved["QNEWTEMPLATE"], json!(dwt), "the profile the app saves between runs names the template");
+
+    // A later run restores it: NEW starts from the template with no template named.
+    let mut b = Session::new();
+    assert!(b.settings.qnewtemplate.is_empty(), "a fresh session has no template");
+    cadcraft_engine::cmd::options::restore(&mut b, &saved);
+    b.execute("new", &json!({})).unwrap();
+    assert!(b.doc().unwrap().layers.iter().any(|l| l.name == "A-WALL"));
+
+    // It belongs to the session, so another session is not given it.
+    let mut c = Session::new();
+    c.execute("new", &json!({})).unwrap();
+    assert!(c.doc().unwrap().layers.iter().all(|l| l.name != "A-WALL"));
+
+    // OPTIONS reset puts the default back, a blank drawing.
+    b.execute("options", &json!({ "reset": true })).unwrap();
+    assert_eq!(b.settings.qnewtemplate, "");
+    b.execute("new", &json!({})).unwrap();
+    assert!(b.doc().unwrap().layers.iter().all(|l| l.name != "A-WALL"));
+}
+
+#[test]
 fn a_template_that_cannot_be_read_makes_no_drawing() {
     hooks();
     let mut s = Session::new();

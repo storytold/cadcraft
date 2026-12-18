@@ -37,14 +37,21 @@ pub struct UiFault {
 impl CadApp {
     /// [`CadApp::logic`] under the panic guard.
     pub fn guarded_logic(&mut self, ctx: &egui::Context) {
-        self.guarded(ctx, |app| app.logic(ctx));
+        let roots = self.agent_input_roots.clone();
+        cadcraft_engine::file_access::confine(roots.as_ref(), || self.guarded(ctx, |app| app.logic(ctx)));
     }
 
     /// [`CadApp::ui`] under the panic guard, then the notice about any panic. Once the interface
     /// has been given up on, only the window that closes the app is drawn.
     pub fn guarded_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        self.guarded(&ctx, |app| app.ui(ui));
+        let roots = self.agent_input_roots.clone();
+        cadcraft_engine::file_access::confine(roots.as_ref(), || self.guarded(&ctx, |app| app.ui(ui)));
+        // The input an agent queued has been handled and its LISP routine has ended: what the
+        // person does next is theirs.
+        if self.synthetic.is_empty() && !self.synthetic_injected && !self.session.lisp_running() {
+            self.agent_input_roots = None;
+        }
         self.show_fault(&ctx);
     }
 
@@ -203,7 +210,7 @@ mod report {
         std::fs::create_dir_all(dir)?;
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
         let mut text = String::new();
-        let _ = writeln!(text, "CADCraft {} on {} {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH);
+        let _ = writeln!(text, "CADCraft {} on {} {}", crate::dialogs::build_version(), std::env::consts::OS, std::env::consts::ARCH);
         let _ = writeln!(text, "Time: {} UTC", crate::autosave::utc(now.as_secs()));
         let _ = writeln!(text, "Thread: {}", std::thread::current().name().unwrap_or("unnamed"));
         if let Some(l) = info.location() {

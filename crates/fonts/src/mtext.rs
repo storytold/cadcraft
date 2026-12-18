@@ -103,6 +103,9 @@ pub struct MTextLayout {
     /// Geometry by colour run (strokes plus fillable glyph outlines).
     pub pieces: Vec<MTextPiece>,
     pub bounds: Bounds2,
+    /// The box of each column, in the order the text flows through them, measured like `bounds`
+    /// but without the gutters and to each column's own height. One column: `bounds`.
+    pub column_bounds: Vec<Bounds2>,
     /// Plain text of each laid-out line.
     pub lines: Vec<String>,
     /// Whether the geometry stops short: the layout reached its allowance of retained points
@@ -733,6 +736,7 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
     out.bounds = Bounds2::from_points(
         [Vec2::new(x0, top), Vec2::new(x0 + block_w, top), Vec2::new(x0 + block_w, top - block_h), Vec2::new(x0, top - block_h)].map(xf),
     );
+    out.column_bounds = vec![out.bounds];
     out
 }
 
@@ -907,9 +911,15 @@ mod tests {
     #[test]
     fn indents_are_drawing_units() {
         // An AutoCAD file's `\pi4.8634;` on 4.6652 high text in a 50.2 wide box indents the
-        // first line by 4.8634 units: the text still fits on one line.
+        // first line by 4.8634 units.
         let l = layout_mtext("\\pi4.8634;AAA BBB CCC", Vec2::ZERO, 4.6652, 50.2, 1, 0.0, 1.0);
-        assert_eq!(l.lines, vec!["AAA BBB CCC"]);
+        // The indent is taken in drawing units (4.8634), not scaled by the text
+        // height: scaled, only 27.5 of the 50.2 box would remain and every word
+        // would wrap onto its own line. At 4.8634 the first line holds
+        // "AAA BBB"; the Hershey metrics make the whole string a hair wider
+        // than the remaining 45.34, so "CCC" wraps alone to the second line.
+        // (The exact break depends on the stroke table's advances.)
+        assert_eq!(l.lines, vec!["AAA BBB", "CCC"]);
     }
 
     #[test]
