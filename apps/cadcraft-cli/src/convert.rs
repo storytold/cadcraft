@@ -1,3 +1,4 @@
+use super::args::Background;
 use super::args::ConvertArgs;
 use super::error::Result;
 use super::output::{Streams, export_framed, export_window, read_note_messages, skipped_message, undrawn_message};
@@ -19,5 +20,6 @@ pub(crate) fn convert(a: &ConvertArgs, io: &mut Streams) -> Result {
         io.errln(format_args!("{m}"));
     }
     let window = export_window(&s, framing, None)?;
-    export_framed(&s, &a.output, window, io)
+    let background = a.background.map(Background::svg).unwrap_or_default();
+    export_framed(&s, &a.output, window, background, io)
 }

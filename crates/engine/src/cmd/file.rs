@@ -66,6 +66,27 @@ pub fn set_controlled_read(f: ControlledRead) {
 /// The end of the message of a read stopped by its [`ReadControl`] ([`read_file_with`]).
 pub const OPEN_CANCELLED: &str = "the open was cancelled";
 
+/// The page background of an SVG export (`EXPORT`'s `background` option).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageBackground {
+    #[default]
+    White,
+    Transparent,
+}
+
+impl ImageBackground {
+    /// Parse `white` or `transparent` (case-insensitive).
+    pub fn parse(s: &str) -> Option<Self> {
+        if s.eq_ignore_ascii_case("white") {
+            Some(Self::White)
+        } else if s.eq_ignore_ascii_case("transparent") {
+            Some(Self::Transparent)
+        } else {
+            None
+        }
+    }
+}
+
 /// [`IoHooks::write`] and [`IoHooks::plot`] that also return what an image (PNG, SVG, PDF) draws
 /// short of the drawing because of a render limit, one note each, such as dashed lines drawn
 /// continuous past the dash limit (installed by the app with the image writers, a lower layer;
@@ -74,7 +95,7 @@ pub const OPEN_CANCELLED: &str = "the open was cancelled";
 /// report them; without the hooks they write through [`IoHooks`] with no such notes. The app
 /// installs the same writers as its [`IoHooks`].
 pub struct NotedIo {
-    pub write: fn(&Drawing, &str) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
+    pub write: fn(&Drawing, &str, ImageBackground) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
     pub plot: fn(&Drawing, &cadcraft_doc::Space, &Value) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
 }
 
@@ -84,12 +105,18 @@ pub fn set_noted_io(h: NotedIo) {
     let _ = NOTED_IO.set(h);
 }
 
-/// `d` written as `name` with the image's notes ([`NotedIo::write`]), or through `hooks.write`
-/// with none when the app installed no [`NotedIo`].
-pub(crate) fn write_noted(hooks: &IoHooks, d: &Drawing, name: &str) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
+/// `d` written as `name` with the image's notes ([`NotedIo::write`]) and page `background` for an
+/// SVG, or through `hooks.write` with none when the app installed no [`NotedIo`].
+pub(crate) fn write_noted(
+    hooks: &IoHooks,
+    d: &Drawing,
+    name: &str,
+    background: ImageBackground,
+) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
     match NOTED_IO.get() {
-        Some(n) => (n.write)(d, name),
-        None => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
+        Some(n) => (n.write)(d, name, background),
+        None if background == ImageBackground::White => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
+        None => Err("the SVG background option is not available in this build".into()),
     }
 }
 
@@ -361,7 +388,7 @@ fn write_bytes(s: &Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec
     let d = copy.as_ref().unwrap_or(d);
     // An image has no version: `write_as` would write the same bytes without the notes.
     let r = if !is_drawing_file(path) || (opts.version.is_none() && !opts.binary) {
-        write_noted(hooks, d, path)
+        write_noted(hooks, d, path, ImageBackground::White)
     } else {
         let w = write_as().ok_or_else(|| bad(cmd, "saving at a chosen version or as binary DXF is not available in this build"))?;
         w(d, path, opts).map(|bytes| (bytes, Vec::new()))
