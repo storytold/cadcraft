@@ -25,7 +25,8 @@ fn key(f: &Face) -> FaceKey {
     (f.bytes.as_ptr() as usize, f.bytes.len(), f.index)
 }
 
-/// The fonts of a document, decided face by face as glyphs are written.
+/// The fonts of a document, decided face by face as glyphs are written. Cloning it is shallow:
+/// a face's bytes and a built font own `Arc`s, and the cache is bounded by `MAX_FONTS`.
 #[derive(Clone)]
 pub(super) struct Fonts {
     /// Off: every glyph stays an outline.

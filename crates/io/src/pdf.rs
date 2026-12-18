@@ -39,6 +39,10 @@ use crate::{IoError, Result};
 mod fonts;
 mod outline;
 
+#[cfg(test)]
+#[path = "../../fonts/tests/support/sfnt.rs"]
+mod sfnt;
+
 /// PDF points per millimetre.
 const PT_PER_MM: f64 = 72.0 / 25.4;
 /// Widest stroke the PDF writer draws, in points: wider ones are clamped to it in [`stroke_width_pt`].
@@ -502,7 +506,7 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
         for (s, po) in items {
             // Once the budget is spent no link is built (scanned and cloned) for later pages.
             let mut page = sheet(drawn, s, po, if annotations_left == 0 { &links[..0] } else { &links })?;
-            page.plan(drawn, po, &fonts);
+            page.plan(drawn, po, &fonts, &std::collections::HashSet::new());
             // Only targets `write_page` accepts count against the budget.
             page.links.retain(|(_, url)| uri(url).is_some());
             page.links.truncate(annotations_left);
@@ -510,6 +514,26 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
             let doc = writer.document_mut();
             // Groups are added to the document, so they must exist before the page starts.
             groups.add(doc, d, &page.layers);
+            // Why: when the layer cap is spent, a layer that starts hidden and gets no group is
+            // skipped by `marks`; planning must know that so it does not spend the probe's font
+            // budget on glyphs the writer will skip (#4293).
+            let skipped_layers: std::collections::HashSet<u32> = if groups.ids.len() >= MAX_LAYERS {
+                d.layers
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, l)| {
+                        let id = u32::try_from(i).ok()?;
+                        (!l.on && !groups.ids.contains_key(&id)).then_some(id)
+                    })
+                    .collect()
+            } else {
+                std::collections::HashSet::new()
+            };
+            if !skipped_layers.is_empty() {
+                page.plan(drawn, po, &fonts, &skipped_layers);
+                // Planning may reveal new visible layers; give them groups before writing too.
+                groups.add(doc, d, &page.layers);
+            }
             write_page(doc, &page, &groups, &mut fonts, &mut images, o.portrait_media)?;
             undashed = undashed.saturating_add(page.list.undashed);
         }
@@ -629,14 +653,21 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     // over the whole space (a dense hatch fills gigabytes of PDF paths outside it, #4293).
     // The view is wider than the window by the furthest a stroke this plot can have reaches
     // into it, so thick hatch lines just outside the window are still generated for the clip.
-    let max_reach_pt = if windowed {
-        max_plotted_lineweight_mm(d, lineweights, plot_style_table.as_deref()) * PT_PER_MM + STROKE_MARGIN_PT
-    } else {
-        STROKE_MARGIN_PT
-    };
+    let max_lineweight_mm = if windowed { max_plotted_lineweight_mm(d, lineweights, plot_style_table.as_deref()) } else { 0.0 };
     let gen_view = window.map(|w| {
         let pt_per_unit = plot_scale(&w, &sheet, fit, o.scale) * k;
-        if pt_per_unit.is_finite() && pt_per_unit > 0.0 { w.expand(max_reach_pt / pt_per_unit) } else { w }
+        if !(pt_per_unit.is_finite() && pt_per_unit > 0.0) {
+            return w;
+        }
+        // Why: layout paper-space pens are converted to fills while the layout is built, at
+        // `sheet.unit_mm` per paper unit, and the plot mapping scales them afterwards; their
+        // full lineweight reach is therefore in paper-space units, not divided by plot scale.
+        let reach = if space.is_paper() {
+            max_lineweight_mm / unit_mm + STROKE_MARGIN_PT / pt_per_unit
+        } else {
+            max_lineweight_mm * PT_PER_MM / pt_per_unit + STROKE_MARGIN_PT / pt_per_unit
+        };
+        w.expand(reach)
     });
     let ropts = cadcraft_render::Options {
         transparency: o.plot_transparency.unwrap_or(page.plot_transparency),
@@ -690,14 +721,22 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
 
 impl SheetPage {
     /// Decide which primitives write ink inside `clip_pt` and which drawing layers are used, using
-    /// `fonts`' current embedding state (through a clone probe) so text glyphs follow the exact
-    /// path [`marks`] will write. Non-window plots keep every primitive as before.
-    fn plan(&mut self, d: &Drawing, o: &PdfOptions, fonts: &fonts::Fonts) {
+    /// `fonts`' current embedding state (through a shallow clone probe: faces and fonts hold
+    /// `Arc` buffers and the cache is bounded by `MAX_FONTS`) so text glyphs follow the exact path
+    /// [`marks`] will write. The probe consumes font budget in the same order `marks` calls
+    /// `fonts.font` for visible text primitives, so budget exhaustion gives the same fallback
+    /// glyph by glyph. Layers in `skip_layers` will have no OCG group: `marks` skips them, so they
+    /// are not visible and do not consume the probe's budget. Non-window plots keep every
+    /// primitive as before.
+    fn plan(&mut self, d: &Drawing, o: &PdfOptions, fonts: &fonts::Fonts, skip_layers: &std::collections::HashSet<u32>) {
         let texts = fonts::texts(&self.list);
         let mut probe = fonts.clone();
         let mut visible = Vec::with_capacity(self.list.prims.len());
         for (i, prim) in self.list.prims.iter().enumerate() {
-            let vis = if !self.windowed {
+            let skipped = self.list.prim_layers.get(i).is_some_and(|l| skip_layers.contains(l));
+            let vis = if skipped {
+                false
+            } else if !self.windowed {
                 true
             } else {
                 let raw = self.list.points(prim);
@@ -707,7 +746,9 @@ impl SheetPage {
                     let text = u32::try_from(i).ok().and_then(|k| texts.get(&k).copied());
                     match text {
                         Some(t) if probe.would_embed(&t.glyph.face) => {
-                            let vis = glyph_placement(t, &self.map, &self.clip_pt).is_some();
+                            let vis = glyph_placement(t, &self.map, &self.clip_pt).is_some()
+                                && (!triangle_faces(&clipped_tris(raw, &self.map, &self.clip_pt, true)).is_empty()
+                                    || glyph_ink_meets_clip(t, &self.map, &self.clip_pt));
                             if vis {
                                 let _ = probe.font(&t.glyph.face);
                             }
@@ -1437,6 +1478,49 @@ fn point(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)>, ma
     }
 }
 
+/// Whether the filled glyph outline `t` (nonzero winding, with its counters as holes) has ink
+/// inside `clip_pt`: an outline edge meets the clip, or the clip lies inside ink (not a counter).
+/// Used only when the coarse bounds intersect and the flattened mesh produced no visible face.
+fn glyph_ink_meets_clip(t: &cadcraft_render::PlotText, map: &Map, clip: &Bounds2) -> bool {
+    if clip.is_empty() {
+        return false;
+    }
+    let contours = cadcraft_fonts::ttf::glyph_contours(&t.glyph.face, t.glyph.gid);
+    let g = &t.glyph;
+    let page = |p: Vec2| map.pt(g.origin + g.x * (p.x / 1000.0) + g.y * (p.y / 1000.0));
+    let mut rings = Vec::with_capacity(contours.len());
+    for contour in contours.iter() {
+        let pts: Vec<Vec2> = contour.iter().map(|&p| page(p)).collect();
+        if pts.len() < 2 {
+            continue;
+        }
+        if pts.windows(2).any(|seg| clip::clip_segment(seg[0], seg[1], clip).is_some()) {
+            return true;
+        }
+        rings.push(pts);
+    }
+    !rings.is_empty() && winding_inside(&rings, clip.center())
+}
+
+/// Nonzero-winding point test over closed glyph contours.
+fn winding_inside(rings: &[Vec<Vec2>], p: Vec2) -> bool {
+    let mut winding = 0i32;
+    for ring in rings {
+        for seg in ring.windows(2) {
+            let (a, b) = (seg[0], seg[1]);
+            let side = (b - a).cross(p - a);
+            if a.y <= p.y {
+                if b.y > p.y && side > 0.0 {
+                    winding += 1;
+                }
+            } else if b.y <= p.y && side < 0.0 {
+                winding -= 1;
+            }
+        }
+    }
+    winding != 0
+}
+
 /// The glyph matrix `glyph` writes when the glyph's shaped bounds meet `clip_pt` and its em
 /// matrix is in range and non-collapsed. Shared with the page's visibility plan so an embedded
 /// glyph is kept exactly when the font path will write ink for it.
@@ -1608,7 +1692,7 @@ mod saved_setup_tests {
         let o = json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [60, 100]]});
         let opts = PdfOptions::from_json(&o);
         let mut p = sheet(&d, &Space::Model, &opts, &[]).unwrap();
-        p.plan(&d, &opts, &fonts::Fonts::new(true));
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
         let shown: Vec<&cadcraft_render::DPrim> = p.list.prims.iter().zip(&p.visible).filter(|(_, v)| **v).map(|(prim, _)| prim).collect();
         assert_eq!(shown.len(), 2, "the line beside the window is left out");
         let span = |prim: &cadcraft_render::DPrim| {
@@ -1717,11 +1801,120 @@ mod saved_setup_tests {
         });
         let opts = PdfOptions::from_json(&o);
         let mut p = sheet(&d, &Space::Model, &opts, &[]).unwrap();
-        p.plan(&d, &opts, &fonts::Fonts::new(true));
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
         assert!(
             p.list.prims.iter().zip(&p.visible).any(|(prim, visible)| *visible && prim.kind == Kind::Tris),
             "the 100 mm pen fill reaches the window and is visible ({} primitives)",
             p.list.prims.len()
         );
+    }
+
+    /// A pen fill on a layout is already converted to paper-space geometry before the plot
+    /// mapping, so its generation margin must be in layout units, not divided by plot scale.
+    #[test]
+    fn a_layout_pen_fill_with_a_saved_scale_still_generates_its_hatch() {
+        let mut d = Drawing::new_metric();
+        let mut l = Layout::new("L1", 3);
+        l.page = PageSetup {
+            width_mm: 297.0,
+            height_mm: 210.0,
+            landscape: true,
+            margins_mm: [0.0; 4],
+            plot_area: "window".into(),
+            plot_window: [0.0, 0.0, 10.0, 10.0],
+            scale_to_fit: false,
+            scale: 10.0,
+            center: true,
+            ..PageSetup::default()
+        };
+        d.layouts.push(l);
+        let table = cadcraft_doc::PlotStyleTable::color_dependent("wide.ctb", "", |_| {
+            Some(cadcraft_doc::PlotStyle { end: cadcraft_doc::EndStyle::Butt, ..cadcraft_doc::PlotStyle::object("x") })
+        });
+        d.plot_style_tables.push(table);
+        d.layers[0].lineweight = Lineweight::Mm100(100);
+        let square = [(0.0, 10.2), (10.0, 10.2), (10.0, 10.4), (0.0, 10.4)];
+        let hatch = cadcraft_doc::Hatch {
+            pattern: "_USER".into(),
+            solid: false,
+            loops: vec![cadcraft_doc::HatchLoop {
+                vertices: square.iter().map(|&(x, y)| cadcraft_geom::PolyVertex::new(Vec2::new(x, y))).collect(),
+                outer: true,
+                boundary_flags: None,
+                sources: Vec::new(),
+            }],
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: vec![cadcraft_doc::library::PatternLine { angle: 0.0, origin: (0.0, 10.3), delta: (0.0, 1000.0), dashes: Vec::new() }],
+            pixel_size: None,
+        };
+        let layout = Space::Paper("L1".into());
+        d.add(&layout, Common::default(), EntityKind::Hatch(hatch)).unwrap();
+        let opts = PdfOptions::from_json(&json!({"plotStyleTable": "wide.ctb"}));
+        let mut p = sheet(&d, &layout, &opts, &[]).unwrap();
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
+        assert!(
+            p.list.prims.iter().zip(&p.visible).any(|(prim, visible)| *visible && prim.kind == Kind::Tris),
+            "the 1 mm layout pen fill reaches the window ({} primitives)",
+            p.list.prims.len()
+        );
+    }
+
+    #[test]
+    fn planning_a_layer_without_a_group_skips_its_primitives() {
+        let mut d = Drawing::new_metric();
+        d.layers.push(cadcraft_doc::Layer { name: "L".into(), ..cadcraft_doc::Layer::default() });
+        let line = EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(40.0, 10.0, 0.0) });
+        d.add(&Space::Model, Common { layer: "L".into(), ..Common::default() }, line).unwrap();
+        let opts = PdfOptions::from_json(&json!({"window": [[0, 0], [60, 100]]}));
+        let mut p = sheet(&d, &Space::Model, &opts, &[]).unwrap();
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
+        assert!(p.visible.iter().any(|v| *v));
+        let skip: std::collections::HashSet<u32> = p.list.prim_layers.iter().copied().collect();
+        assert!(!skip.is_empty());
+        p.plan(&d, &opts, &fonts::Fonts::new(true), &skip);
+        assert!(p.visible.iter().all(|v| !*v), "a layer with no group is skipped as marks skips it");
+        assert!(p.layers.is_empty());
+    }
+
+    /// An embedded glyph's contour ink, not its bounding box, decides window visibility: a
+    /// window inside an O counter has no ink, while one on the ring or crossing its edge does.
+    #[test]
+    fn a_glyph_counter_is_not_ink_inside_the_window() {
+        let outer = vec![(100, 100), (900, 100), (900, 900), (100, 900)];
+        let inner = vec![(300, 300), (300, 700), (700, 700), (700, 300)];
+        let glyphs = [sfnt::notdef(), sfnt::glyph(&[outer, inner])];
+        let cmap = [('O' as u16, 'O' as u16, 1i16.wrapping_sub('O' as i16))];
+        let bytes =
+            sfnt::bytes(&sfnt::Sfnt { glyphs: &glyphs, cmap: &cmap, advance: 1000, lsb: 0, metrics: 2, fs_type: 0, ink_box: [100, 100, 900, 900] });
+        let face = cadcraft_fonts::ttf::Face::new(std::sync::Arc::new(bytes), 0).expect("synthetic face");
+        let text = cadcraft_render::PlotText {
+            prim: 0,
+            verts: 0,
+            bounds: Bounds2::new(Vec2::new(100.0, 100.0), Vec2::new(900.0, 900.0)),
+            glyph: cadcraft_fonts::TextGlyph {
+                face,
+                gid: 1,
+                ch: 'O',
+                outline: 0,
+                origin: Vec2::ZERO,
+                x: Vec2::new(1000.0, 0.0),
+                y: Vec2::new(0.0, 1000.0),
+            },
+        };
+        let map = Map { from: Vec2::ZERO, s: 1.0, to: Vec2::ZERO, k: 1.0 };
+        let rect = |x0: f64, y0: f64, x1: f64, y1: f64| Bounds2::new(Vec2::new(x0, y0), Vec2::new(x1, y1));
+        // The synthetic font's outlines place the outer square at x 0..800 and the counter at
+        // x 200..600, y 300..700.
+        assert!(!glyph_ink_meets_clip(&text, &map, &rect(250.0, 350.0, 550.0, 650.0)), "the counter is empty");
+        assert!(glyph_ink_meets_clip(&text, &map, &rect(50.0, 150.0, 150.0, 250.0)), "the ring has ink");
+        assert!(glyph_ink_meets_clip(&text, &map, &rect(-50.0, 400.0, 50.0, 600.0)), "crossing the outer edge");
+        assert!(glyph_ink_meets_clip(&text, &map, &rect(-100.0, 0.0, 1000.0, 1000.0)), "containing the glyph");
     }
 }
