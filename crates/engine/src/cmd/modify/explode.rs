@@ -129,7 +129,7 @@ fn segment_entities(e: &Entity, segs: impl IntoIterator<Item = Segment>) -> Vec<
 fn explode_dimension(d: &cadcraft_doc::Drawing, e: &Entity, dm: &cadcraft_doc::Dimension) -> Vec<Entity> {
     // The dimension as drawn: its overrides, DIMSCALE (0 = the drawing's) and text font.
     let style = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
-    let g = cadcraft_render::dimension_in(d, dm);
+    let g = cadcraft_render::dimension_in_space(d, dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
     let line_entity = |l: &Vec<Vec2>| {
         if l.len() == 2 {
             Some(Entity { handle: Handle(0), common: e.common.clone(), kind: line(*l.first()?, *l.get(1)?) })
@@ -248,7 +248,7 @@ pub(crate) fn explode_kind(d: &cadcraft_doc::Drawing, e: &Entity) -> Option<Vec<
     // An annotative object explodes into plain objects as it draws at the current annotation scale.
     if cadcraft_doc::is_annotative(e) {
         let mut se = match d.anno_draw(e) {
-            cadcraft_doc::AnnoDraw::Scaled { factor, by } => cadcraft_doc::anno_placed(e, factor, by),
+            cadcraft_doc::AnnoDraw::Scaled { factor, by } => d.anno_placed(e, factor, by),
             _ => e.clone(),
         };
         se.common.anno_scales.clear();

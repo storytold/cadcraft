@@ -154,7 +154,9 @@ impl Prepared {
                     out.ends.insert(*h, Vec2::polar(t.justify_point(), w, rotation));
                 }
                 EntityKind::Dimension(dm) if moves_text => {
-                    out.text_pos.insert(*h, cadcraft_render::dimension_in(d, dm).text_pos);
+                    // Where Properties shows the text: in paper space a negative DIMLFAC scales it.
+                    let paper = d.space_of(*h).is_some_and(|s| s.is_paper());
+                    out.text_pos.insert(*h, cadcraft_render::dimension_in_space(d, dm, paper).text_pos);
                 }
                 EntityKind::MLeader(m) if sets_dogleg && !m.leaders.is_empty() => {
                     if let Some(b) = &m.block {

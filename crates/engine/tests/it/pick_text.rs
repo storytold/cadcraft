@@ -417,3 +417,26 @@ fn a_crossing_polygon_inside_a_block_wipeout_selects_the_reference() {
     let poly = [Vec2::new(124.0, 104.0), Vec2::new(126.0, 104.0), Vec2::new(125.0, 106.0)];
     assert_eq!(select_polygon(d, &Space::Model, &poly, true), [h], "a crossing polygon");
 }
+
+/// A paper-space dimension whose negative DIMLFAC scales its number there is picked on the
+/// scaled number it draws, not on the box of the unscaled one.
+#[test]
+fn paper_space_dimension_text_is_picked_on_its_scaled_number() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({"name": "Layout1"})).unwrap();
+    let r = s.execute("dimlinear", &json!({"p1": [0, 0], "p2": [100, 0], "at": [50, 30]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().or_else(|| r["handles"][0].as_str()).unwrap()).unwrap();
+    s.execute("dimoverride", &json!({"handles": [h.hex()], "DIMLFAC": -1000})).unwrap();
+    let d = s.doc().unwrap();
+    let EntityKind::Dimension(dm) = &d.entity(h).unwrap().kind else { panic!("not a dimension") };
+    let text_box = |g: render::DimGeometry| {
+        let b = Bounds2::from_points(g.text.iter().flatten().chain(g.text_glyphs.iter().flatten().flatten()).map(|q| q.rotate(-g.text_angle)));
+        (b.center().rotate(g.text_angle), Vec2::new(b.width() / 2.0, b.height() / 2.0), g.text_angle)
+    };
+    let (c, half, angle) = text_box(render::dimension_in_space(d, dm, true));
+    let (_, unscaled, _) = text_box(render::dimension_in(d, dm));
+    assert!(half.x > unscaled.x, "the scaled number is wider: {half:?} vs {unscaled:?}");
+    // Inside the drawn number, beyond the unscaled number's box.
+    let p = at(c, half, angle, (1.0 + unscaled.x / half.x) / 2.0, 0.0);
+    assert_eq!(pick(d, &Space::Paper("Layout1".into()), p, half.y * 0.01), Some(h));
+}

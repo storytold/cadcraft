@@ -282,3 +282,26 @@ fn with_no_unit_a_point_gives_its_distance_from_the_base_point() {
     assert_eq!(s.current_prompt().unwrap().factor_unit, None);
     assert!(near(s.live_factor(Vec2::new(3.0, 4.0)).unwrap(), 5.0));
 }
+
+#[test]
+fn an_object_the_scale_leaves_alone_is_left_out_of_the_unit_and_the_size() {
+    // A long line on a locked layer stays where it is (SCALE leaves it alone), so only the free
+    // line sets the size shown and the unit; Copy scales a copy of the locked line too, so then it
+    // counts.
+    let mut s = Session::new();
+    let line = |s: &mut Session, b: [f64; 2]| s.execute("line", &serde_json::json!({"points": [[0, 0], b]})).unwrap();
+    line(&mut s, [2000.0, 1000.0]);
+    s.execute("layer.new", &serde_json::json!({"name": "L"})).unwrap();
+    s.execute("layer.current", &serde_json::json!({"name": "L"})).unwrap();
+    line(&mut s, [20000.0, 0.0]);
+    s.execute("layer.current", &serde_json::json!({"name": "0"})).unwrap();
+    s.execute("layer.set", &serde_json::json!({"name": "L", "locked": true})).unwrap();
+    at_factor(&mut s, "0,0");
+    let p = s.current_prompt().unwrap();
+    assert_eq!(p.factor_size, Some([2000.0, 1000.0]), "{p:?}");
+    assert!(near(p.factor_unit.unwrap(), Vec2::new(2000.0, 1000.0).len()), "{:?}", p.factor_unit);
+    s.cmdline("C").unwrap();
+    let p = s.current_prompt().unwrap();
+    assert_eq!(p.factor_size, Some([20000.0, 1000.0]), "{p:?}");
+    assert!(near(p.factor_unit.unwrap(), Vec2::new(20000.0, 1000.0).len()), "{:?}", p.factor_unit);
+}
