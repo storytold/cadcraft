@@ -45,9 +45,10 @@ pub fn norm_angle(a: f64) -> f64 {
 }
 
 /// Counter-clockwise sweep from `start` to `end`, in `(0, 2π]`.
+/// Only (numerically) equal angles give a full turn; tiny genuine sweeps are kept.
 pub fn ccw_sweep(start: f64, end: f64) -> f64 {
     let s = norm_angle(end - start);
-    if s <= EPS { TAU } else { s }
+    if s <= 1e-14 { TAU } else { s }
 }
 
 /// True when angle `a` lies on the CCW sweep from `start` to `end` (inclusive, with tolerance).
@@ -65,6 +66,11 @@ pub fn rad(d: f64) -> f64 {
 }
 
 /// Number of segments needed to approximate an arc of `radius` and `sweep` within `tol`.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "The segment count is nonnegative and immediately clamped to 1..=4096; float-to-usize saturation handles out-of-range values."
+)]
 pub fn arc_segments(radius: f64, sweep: f64, tol: f64) -> usize {
     let r = radius.abs();
     if !(r.is_finite() && sweep.is_finite()) || r <= EPS {
