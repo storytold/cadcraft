@@ -1018,7 +1018,7 @@ fn segment_inside_polygon(poly: &[Vec2], a: Vec2, b: Vec2, work: &mut usize) -> 
     let d = b - a;
     let len2 = d.x * d.x + d.y * d.y;
     if !(len2.is_finite() && len2 > 0.0) {
-        return true;
+        return a == b;
     }
     let mut ts = vec![0.0f64, 1.0];
     for i in 0..poly.len() {
@@ -1038,9 +1038,11 @@ fn segment_inside_polygon(poly: &[Vec2], a: Vec2, b: Vec2, work: &mut usize) -> 
     for w in ts.windows(2) {
         let (Some(t0), Some(t1)) = (w.first(), w.get(1)) else { return false };
         if t1 > t0 {
-            let p = a + d * ((t0 + t1) / 2.0);
+            let middle = t0 + (t1 - t0) / 2.0;
+            let p = a + d * middle;
             *work = work.saturating_add(poly.len());
-            if *work > MAX_WINDOW_PROOF || !in_or_on_polygon(poly, p, work) {
+            if middle <= *t0 || middle >= *t1 || p == a + d * *t0 || p == a + d * *t1 || *work > MAX_WINDOW_PROOF || !in_or_on_polygon(poly, p, work)
+            {
                 return false;
             }
         }
@@ -4890,6 +4892,23 @@ mod hatch_pattern_pick_tests {
             .collect();
         assert!(regular.len() > MAX_CONVEX_VERTICES, "the fixture is oversized");
         assert!(!proved(&regular), "an oversized window keeps the full proof");
+    }
+
+    #[test]
+    fn a_long_segment_cannot_cross_a_short_notch_in_an_enclosure_proof() {
+        let ends = [-1e13, 1e13];
+        let window = [
+            Vec2::new(-2e13, -4.0),
+            Vec2::new(2e13, -4.0),
+            Vec2::new(2e13, 4.0),
+            Vec2::new(1.0, 4.0),
+            Vec2::new(1.0, -1.0),
+            Vec2::new(-1.0, -1.0),
+            Vec2::new(-1.0, 4.0),
+            Vec2::new(-2e13, 4.0),
+        ];
+        assert!(!segment_inside_polygon(&window, Vec2::new(ends[0], 0.0), Vec2::new(ends[1], 0.0), &mut 0));
+        assert!(segment_inside_polygon(&window, Vec2::new(ends[0], -2.0), Vec2::new(ends[1], -2.0), &mut 0));
     }
 
     /// A fill triangle takes three vertex tests only when the window's proof is convex; one vertex

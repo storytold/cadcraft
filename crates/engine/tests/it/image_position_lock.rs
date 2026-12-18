@@ -277,6 +277,39 @@ fn direct_placement_edits_refuse_and_preserve_the_drawing_and_history() {
 }
 
 #[test]
+fn a_coincident_locked_image_grip_is_passive_for_an_in_place_stretch() {
+    hooks();
+    for mode in ["single", "multi", "copy"] {
+        let mut s = Session::new();
+        let image = add_image(&mut s, (0.0, 0.0), true);
+        let placement = image_of(&s, image);
+        let line = s
+            .doc_mut()
+            .unwrap()
+            .add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(4.0, 0.0, 0.0) }))
+            .unwrap();
+        let handles = [line.hex(), image.hex()];
+        let params = if mode == "single" {
+            json!({ "handle": line.hex(), "handles": handles, "index": 0, "to": [0, 2] })
+        } else {
+            json!({ "grips": [[line.hex(), 0]], "handles": handles, "delta": [0, 2], "copy": mode == "copy" })
+        };
+        let result = s.execute("grip.stretch", &params).unwrap();
+        assert_eq!(image_of(&s, image), placement);
+        if mode == "copy" {
+            let copies = result["handles"].as_array().unwrap();
+            assert_eq!(copies.len(), 2, "copy includes the coincident image");
+            let d = s.doc().unwrap();
+            assert!(d.model.iter().any(|e| matches!(&e.kind, EntityKind::Image(i) if i.insert.y == 2.0)));
+            assert!(matches!(&d.entity(line).unwrap().kind, EntityKind::Line(l) if l.a == Vec3::ZERO));
+        } else {
+            assert_eq!(result["handles"], json!([line.hex()]));
+            assert!(matches!(&s.doc().unwrap().entity(line).unwrap().kind, EntityKind::Line(l) if l.a.y == 2.0));
+        }
+    }
+}
+
+#[test]
 fn flatten_refuses_only_a_locked_image_it_would_move() {
     hooks();
     let mut s = Session::new();
