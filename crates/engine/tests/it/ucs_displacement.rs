@@ -286,3 +286,30 @@ fn enter_after_undoing_the_only_placement_still_takes_the_typed_base_as_the_vect
     assert!(s.running.is_none(), "{}", s.prompt_text());
     same(&lines(&s), &[SOURCE, moved(1.0, 0.0)]);
 }
+
+#[test]
+fn stretch_keeps_its_own_base_displacement_after_a_second_point_is_refused() {
+    // Two lines, both crossing-selected at their right ends; the base point `2,0` is typed. The
+    // first line is taken out of the drawing, so the second point `3,0` is refused (STRETCH stays
+    // at its prompt), then put back. Enter then still takes the base point as the vector (2, 0) for both lines, not the
+    // refused point's, nor the world base point.
+    let mut s = session(0.0);
+    s.cmdline("LINE *0,2 *10,2").unwrap();
+    s.cmdline("").unwrap();
+    s.script("STRETCH C *12,3 *8,-1\n\n2,0\n").unwrap();
+    let first = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .find_map(|e| if let EntityKind::Line(l) = &e.kind { (l.a.y == 0.0).then_some(e.handle) } else { None })
+        .unwrap();
+    let removed = s.doc_mut().unwrap().remove_entity(first).unwrap();
+    s.cmdline("3,0").unwrap();
+    assert!(s.running.is_some(), "the second point was refused and STRETCH still prompts");
+    // The line is back (a refusal that passes), and Enter is answered.
+    s.doc_mut().unwrap().model.push((*removed).clone());
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    same(&lines(&s), &[((0.0, 0.0), (12.0, 0.0)), ((0.0, 2.0), (12.0, 2.0))]);
+}
