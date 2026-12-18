@@ -227,6 +227,8 @@ pub(crate) const DIM_CODES: &[(&str, i32, K)] = &[
     ("textJust", 280, K::Int),
     ("tolZeroSuppression", 284, K::Int),
     ("altZeroSuppression", 285, K::Int),
+    ("altTolZeroTight", 286, K::Int),
+    ("userPositionedText", 288, K::Bool),
     ("textStyle", 340, K::TextStyle),
     ("arrowBlock", 342, K::Block),
     ("arrowBlock1", 343, K::Block),
@@ -291,8 +293,49 @@ pub(crate) fn dim_field(code: i32) -> Option<(&'static str, K)> {
 
 /// The canonical JSON of a dimension-variable value (as a serialised [`DimStyle`] holds it),
 /// or `None` when the value is unusable for the field.
+///
+/// Working it out serialises a whole style twice, and a drawing's dimensions override the same few
+/// values over and over (thousands of dimensions on a structural plan), so answers are kept per
+/// thread, by field and value: the answer depends on nothing else.
 pub(crate) fn canonical(field: &str, v: &Value) -> Option<Value> {
+    /// Answers kept before the memo starts over.
+    const KEEP: usize = 4096;
+    thread_local! {
+        static MEMO: std::cell::RefCell<HashMap<(&'static str, String), Option<Value>>> = std::cell::RefCell::new(HashMap::new());
+    }
     let field = DimStyle::field_name(field)?;
+    // A finite number for a real field is taken as it is, unless out of range: what
+    // `apply_fields` makes of it, without the round trip. These values differ from dimension to
+    // dimension (DIMFXL), so they would only fill the memo.
+    if let Some(x) = v.as_f64().filter(|x| x.is_finite())
+        && real_field(field)
+    {
+        let n = serde_json::json!(x);
+        return (!DimStyle::out_of_range(field, &n)).then_some(n);
+    }
+    let key = (field, v.to_string());
+    if let Some(known) = MEMO.with_borrow(|m| m.get(&key).cloned()) {
+        return known;
+    }
+    let answer = canonical_uncached(field, v);
+    MEMO.with_borrow_mut(|m| {
+        if m.len() >= KEEP {
+            m.clear();
+        }
+        m.insert(key, answer.clone());
+    });
+    answer
+}
+
+/// Whether the [`DimStyle`] field `field` holds a real number (it serialises as a float).
+fn real_field(field: &str) -> bool {
+    static DEFAULTS: std::sync::OnceLock<Value> = std::sync::OnceLock::new();
+    let defaults = DEFAULTS.get_or_init(|| serde_json::to_value(DimStyle::default()).unwrap_or_default());
+    defaults.get(field).is_some_and(Value::is_f64)
+}
+
+/// [`canonical`] for the field `field` (a [`DimStyle::field_name`]), worked out.
+fn canonical_uncached(field: &'static str, v: &Value) -> Option<Value> {
     let mut st = DimStyle::default();
     let mut m = serde_json::Map::new();
     m.insert(field.to_string(), v.clone());
@@ -1173,6 +1216,22 @@ mod tests {
         }
     }
 
+    /// 286/288 at the wire level: non-default values encode to the literal DXF
+    /// group codes and decode back, so a renumbered mapping cannot pass.
+    #[test]
+    fn dimvars_286_and_288_encode_to_literal_codes() {
+        let (code, kind) = dim_code("altTolZeroTight").unwrap();
+        assert_eq!(code, 286);
+        assert_eq!(encode(kind, &serde_json::json!(8), &|_| None, &|_| None, &|_| None), Some(DimVal::Int(8)));
+        assert_eq!(dim_field(286).map(|(f, _)| f), Some("altTolZeroTight"));
+        assert_eq!(canonical("altTolZeroTight", &serde_json::json!(8)), Some(serde_json::json!(8)));
+        let (code, kind) = dim_code("userPositionedText").unwrap();
+        assert_eq!(code, 288);
+        assert_eq!(encode(kind, &serde_json::json!(true), &|_| None, &|_| None, &|_| None), Some(DimVal::Int(1)));
+        assert_eq!(dim_field(288).map(|(f, _)| f), Some("userPositionedText"));
+        assert_eq!(canonical("userPositionedText", &serde_json::json!(true)), Some(serde_json::json!(true)));
+    }
+
     #[test]
     fn arrow_names() {
         assert_eq!(arrow_block_name("_DOT").map(|x| x.0).as_deref(), Some("_DOT"));
@@ -1334,5 +1393,37 @@ mod tests {
         }
         x.push(Tag::s(1000, "TAIL"));
         assert_eq!(without_dstyle(x), run(&[(1000, "HEAD"), (1070, "0"), (1070, "20000"), (1070, "40000"), (1000, "TAIL")]));
+    }
+
+    /// The canonical value of a dimension variable is the same whether it is worked out, taken as
+    /// it is (a real field), or remembered: for every field, numbers of every kind (negative,
+    /// zero, whole, huge, out of range) and text, twice over.
+    #[test]
+    fn canonical_matches_working_it_out() {
+        let defaults = serde_json::to_value(DimStyle::default()).unwrap();
+        let fields: Vec<&'static str> = defaults.as_object().unwrap().keys().filter_map(|k| DimStyle::field_name(k)).collect();
+        assert!(fields.iter().any(|f| real_field(f)) && fields.iter().any(|f| !real_field(f)));
+        let values = [
+            serde_json::json!(0),
+            serde_json::json!(1),
+            serde_json::json!(-1),
+            serde_json::json!(2.5),
+            serde_json::json!(-0.25),
+            serde_json::json!(999.9999999999856),
+            serde_json::json!(256),
+            serde_json::json!(1e300),
+            serde_json::json!(u64::MAX),
+            serde_json::json!("3.5"),
+            serde_json::json!("abc"),
+            serde_json::json!(true),
+            Value::Null,
+        ];
+        for _ in 0..2 {
+            for field in &fields {
+                for v in &values {
+                    assert_eq!(canonical(field, v), canonical_uncached(field, v), "{field} = {v}");
+                }
+            }
+        }
     }
 }

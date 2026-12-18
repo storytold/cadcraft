@@ -1727,6 +1727,23 @@ fn native_dialog_disables_drafting_settings_until_it_ends() {
 }
 
 #[test]
+fn native_dialog_keeps_escape_from_closing_text_style() {
+    let scratch = Scratch::new();
+    let mut app = app_with_dialog(&scratch, r#"(new_dialog "parts" id) (setq st (start_dialog))"#);
+    app.ui.dialog = Some("textstyle".into());
+    let mut h = harness_dialogs(app);
+
+    assert!(h.get_by_label("New...").accesskit_node().is_disabled());
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    assert_eq!(lisp(h.state(), "ST"), "0");
+    assert!(!h.state().session.dialog_active());
+    assert_eq!(h.state().ui.dialog.as_deref(), Some("textstyle"));
+    assert!(!h.get_by_label("New...").accesskit_node().is_disabled());
+}
+
+#[test]
 fn native_dialog_disables_find_until_it_ends() {
     let scratch = Scratch::new();
     let mut app = CadApp::new(Session::new(), Services::default());

@@ -163,7 +163,7 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         });
     });
     // The form keeps the draft; its own Escape or Enter belongs to the dialog.
-    if !modal {
+    if !modal && !crate::keys::recording(ctx) {
         if crate::framework::escape_pressed(ctx) {
             done = Done::Cancel;
         } else if ctx.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter)) {
