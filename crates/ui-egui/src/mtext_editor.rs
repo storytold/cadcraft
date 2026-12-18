@@ -98,6 +98,14 @@ fn color32(c: MTextColor) -> Color32 {
     Color32::from_rgb(rgb.0, rgb.1, rgb.2)
 }
 
+/// A run's screen colour: `default` (the theme's text) when it has no inline colour or is ByLayer.
+fn run_color32(c: Option<MTextColor>, default: Color32) -> Color32 {
+    match c {
+        None | Some(MTextColor::Aci(256)) => default,
+        Some(c) => color32(c),
+    }
+}
+
 /// Show the editor while MTEXT, or TEXTEDIT on an MTEXT, collects its text; clears its state
 /// when neither is running.
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
@@ -288,7 +296,7 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
             }
         }
         // Colour
-        let swatch = cur.color.map_or(ui.visuals().text_color(), color32);
+        let swatch = run_color32(cur.color, ui.visuals().text_color());
         ui.menu_button(RichText::new("A").color(swatch).strong(), |ui| {
             if ui.button(crate::tl!("ByLayer")).clicked() {
                 change(st, |c| c.color = None);
@@ -550,7 +558,7 @@ fn text_box(ui: &mut egui::Ui, st: &mut State, base_h: f64, px: f32, width: f32,
                 return;
             }
             let size = f.height.map_or(px, |h| (px * (h / base_h) as f32).clamp(6.0, 120.0));
-            let color = f.color.map_or(default_color, color32);
+            let color = run_color32(f.color, default_color);
             job.append(
                 run,
                 0.0,
@@ -627,6 +635,13 @@ mod tests {
     use egui_kittest::kittest::{NodeT, Queryable};
 
     use crate::Services;
+
+    #[test]
+    fn a_bylayer_run_shows_in_the_text_colour() {
+        let text = Color32::from_rgb(0x1d, 0x23, 0x2b);
+        assert_eq!(run_color32(Some(MTextColor::Aci(256)), text), run_color32(None, text));
+        assert_ne!(run_color32(Some(MTextColor::Aci(1)), text), text);
+    }
 
     /// Clicking Diameter inserts U+2300 into both the formatted text and `to_contents()`, selects it, and leaves no unnamed widget.
     #[test]
