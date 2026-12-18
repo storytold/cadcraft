@@ -1211,12 +1211,18 @@ fn glyph(s: &mut Surface<'_>, font: kr::text::Font, t: &cadcraft_render::PlotTex
     s.pop();
 }
 
-/// A link target as a URI: 7-bit printable ASCII, other bytes percent-encoded. `None` for
-/// script and data URLs, which a plot never carries.
+/// A link target as a URI: 7-bit printable ASCII, other bytes percent-encoded. `None` unless
+/// [`craft_pdf::safe_url`] accepts it (web links with a host, mail links with an address): a
+/// plot doesn't link to files, network shares, scripts or other apps. A web address written
+/// without a scheme (`www.example.com/plan`) links over `https://`; any other target without one
+/// (`example.com:8080/x`, `sheet2.pdf`) and other schemes (`ftp:`, `tel:`) are left out.
 fn uri(url: &str) -> Option<String> {
     let url = url.trim();
-    let scheme = url.split(':').next().unwrap_or("").to_ascii_lowercase();
-    if url.is_empty() || url.len() > MAX_URL || matches!(scheme.as_str(), "javascript" | "vbscript" | "data") {
+    let url = match url.get(..4) {
+        Some(start) if start.eq_ignore_ascii_case("www.") => format!("https://{url}"),
+        _ => url.to_owned(),
+    };
+    if url.is_empty() || url.len() > MAX_URL || !craft_pdf::safe_url(&url) {
         return None;
     }
     let mut out = String::with_capacity(url.len());

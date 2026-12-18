@@ -298,12 +298,15 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
     let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
     let kind = if ents.len() == 1 { Some(first.kind.clone()) } else { None };
     let ids: Vec<String> = sel.iter().map(|h| h.hex()).collect();
+    // Handles repeat across drawings: the drawing (and the block the Block Editor has open in it)
+    // keeps a field's unconfirmed text in its own.
+    let drawing = app.session.state().ok().map(|s| (s.uid, s.block_edit.as_ref().map(|be| be.name.clone())));
     let mut set: Option<(String, Value)> = None;
     // Rotations show as the drawing measures directions (ANGBASE, ANGDIR).
     let angles = app.session.angle_settings();
     let mut close = false;
     egui::Window::new(title)
-        .id(egui::Id::unique(("quick_properties", &st.sel)))
+        .id(egui::Id::unique(("quick_properties", &drawing, &st.sel)))
         .default_pos(at)
         .collapsible(false)
         .resizable(false)
@@ -313,7 +316,7 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
             egui::Grid::new("qp_grid").num_columns(2).spacing(vec2(10.0, 4.0)).min_col_width(80.0).show(ui, |ui| {
                 ui.label(RichText::new(crate::tl!("Color")).color(Tokens::get().text_dim));
                 let cur = color.unwrap_or(cadcraft_color::Color::ByLayer);
-                if let Some(c) = crate::layers::color_button(ui, egui::Id::unique(("qp_color", &ids)), cur, true, 150.0) {
+                if let Some(c) = crate::layers::color_button(ui, egui::Id::unique(("qp_color", &drawing, &ids)), cur, true, 150.0) {
                     set = Some(("color".into(), json!(c.name())));
                 }
                 ui.end_row();
@@ -338,7 +341,7 @@ pub fn quick_properties(app: &mut CadApp, ctx: &egui::Context) {
                     }
                 });
                 ui.end_row();
-                let id = |k: &str| egui::Id::unique(("qp", k, &ids));
+                let id = |k: &str| egui::Id::unique(("qp", &drawing, k, &ids));
                 match &kind {
                     Some(EntityKind::Line(l)) => {
                         let dl = l.b.xy() - l.a.xy();
