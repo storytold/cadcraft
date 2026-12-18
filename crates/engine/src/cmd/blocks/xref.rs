@@ -81,6 +81,13 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
             }
         }
     }
+    // A layout shown with no sheet view of its own was fitted before the xrefs came in: fit it
+    // again with them. One saved at a sheet view keeps it.
+    if let cadcraft_doc::Space::Paper(name) = st.space.clone()
+        && st.doc.layout(&name).is_some_and(|l| crate::view::sheet_view(l).is_none())
+    {
+        crate::cmd::view::fit_paper_view(st, px);
+    }
     echo_all(s, &out);
     if too_large {
         s.echo(crate::view::OPEN_TOO_LARGE);

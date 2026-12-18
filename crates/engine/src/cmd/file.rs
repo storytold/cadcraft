@@ -635,6 +635,15 @@ pub(crate) fn open_bytes(s: &mut Session, bytes: &[u8], name: &str, path: Option
     Ok(add_read(s, drawing, binary_dxf, &name, path, disk))
 }
 
+/// Whether drawing `st` opened on a view that was set for it: the Model tab's saved view, or the
+/// layout tab's stored view (its sheet view, or the fit of the switch to it).
+pub(crate) fn opened_on_a_view(st: &crate::DocState) -> bool {
+    match &st.space {
+        cadcraft_doc::Space::Model => crate::view::saved_view(&st.doc).is_some(),
+        cadcraft_doc::Space::Paper(_) => st.views.iter().any(|(sp, _)| *sp == st.space),
+    }
+}
+
 /// OPEN's reply: the drawing's index and what reading it left out.
 fn opened(s: &Session, i: usize, entities: bool) -> Value {
     let d = s.docs.get(i).map(|st| &st.doc);
@@ -642,10 +651,7 @@ fn opened(s: &Session, i: usize, entities: bool) -> Value {
     // Opened on the view it was saved at: a viewer keeps it instead of fitting the extents.
     // On a layout tab: its view is already set (the sheet view it was saved at, or the fit of
     // a switch to it), which the UI's first zoom must not replace.
-    let saved_view = s.docs.get(i).is_some_and(|st| match &st.space {
-        cadcraft_doc::Space::Model => crate::view::saved_view(&st.doc).is_some(),
-        cadcraft_doc::Space::Paper(_) => true,
-    });
+    let saved_view = s.docs.get(i).is_some_and(opened_on_a_view);
     // Too large to fit in a view (the command line said so): a viewer doesn't fit it again.
     let view_refused = s.docs.get(i).is_some_and(|st| st.open_fit_refused);
     if entities {
@@ -1545,6 +1551,22 @@ mod tests {
             assert_eq!(s.docs[i].space, Space::Paper("A".into()));
             assert_eq!(super::opened(&s, i, true)["saved_view"], json!(true), "sheet viewport: {sheet}");
         }
+    }
+
+    /// A layout that stores no view (nothing to fit) is not reported as one: the viewer's own fit
+    /// still applies to it.
+    #[test]
+    fn the_open_reply_does_not_report_a_layout_with_no_stored_view_as_saved() {
+        use cadcraft_doc::{Drawing, Layout, Space};
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        let mut s = Session::new();
+        let i = s.open_drawing(d, "t", None);
+        assert_eq!(s.docs[i].space, Space::Paper("A".into()));
+        assert_eq!(super::opened(&s, i, true)["saved_view"], json!(true));
+        s.docs[i].views.retain(|(sp, _)| *sp == Space::Model);
+        assert_eq!(super::opened(&s, i, true)["saved_view"], json!(false));
     }
 
     /// Notes join the warnings a result already has instead of replacing them, and are said on

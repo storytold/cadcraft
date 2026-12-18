@@ -150,3 +150,81 @@ fn the_model_view_is_kept_when_the_drawing_opens_on_a_layout() {
     let v: View = s.state().unwrap().view();
     assert_eq!((v.center, v.height), (Vec2::new(500.0, 400.0), 80.0));
 }
+
+/// A host drawing on layout "A" (current, `$TILEMODE` 0) whose paper space holds a reference to
+/// the xref `x.dxf`, a long line in its model space; the sheet viewport is given, if any.
+fn xref_host(dir: &crate::temp_dir::TempDir, sheet: Option<(Vec2, f64)>) -> String {
+    let mut x = Drawing::new_metric();
+    let far = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(40_000.0, 30_000.0, 0.0) });
+    x.add(&Space::Model, Common::default(), far).unwrap();
+    dir.file("x.dxf", cadcraft_io::write(&x, "x.dxf").unwrap());
+
+    let mut d = Drawing::new_metric();
+    d.layouts = vec![Layout::new("A", 1)].into();
+    let mut block = cadcraft_doc::Block::new("XR");
+    block.xref_path = Some("x.dxf".into());
+    d.blocks.insert("XR".into(), std::sync::Arc::new(block));
+    let at = cadcraft_doc::Insert { block: "XR".into(), ..Default::default() };
+    d.add(&Space::Paper("A".into()), Common::default(), EntityKind::Insert(at)).unwrap();
+    if let Some((center, height)) = sheet {
+        let vp = Viewport { center: center.to3(0.0), width: height * 1.5, height, id: 1, ..Viewport::default() };
+        d.add(&Space::Paper("A".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+    }
+    let text = String::from_utf8(cadcraft_io::write(&d, "h.dxf").unwrap()).unwrap();
+    dir.file("h.dxf", with_tilemode(&text, 0))
+}
+
+#[test]
+fn a_layouts_derived_fit_includes_the_content_of_its_xrefs() {
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("open-layout-xref");
+    let path = xref_host(&dir, None);
+    let mut s = Session::new();
+    s.execute("open", &serde_json::json!({ "path": path })).unwrap();
+    assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
+    let (_, height) = paper(&s);
+    assert!(height > 30_000.0, "the xref's line is in the first view of the layout: {height}");
+}
+
+#[test]
+fn a_layouts_saved_sheet_view_is_kept_when_its_xrefs_load() {
+    crate::refedit_xref::hooks();
+    let dir = crate::temp_dir::TempDir::new("open-layout-xref-sheet");
+    let path = xref_host(&dir, Some(A));
+    let mut s = Session::new();
+    s.execute("open", &serde_json::json!({ "path": path })).unwrap();
+    assert_eq!(paper(&s), A);
+}
+
+#[test]
+fn the_recover_reply_reports_a_restored_layout_view_as_saved() {
+    crate::refedit_xref::hooks();
+    let bytes = file(Some(0), None, [Some(A), None]);
+    let data = cadcraft_engine::cmd::file::base64_encode(&bytes);
+    let mut s = Session::new();
+    let r = s.execute("recover", &serde_json::json!({ "data": data, "name": "t.dxf" })).unwrap();
+    assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
+    assert_eq!(paper(&s), A);
+    assert_eq!(r["saved_view"], serde_json::json!(true));
+}
+
+#[test]
+fn recover_refits_a_layout_after_the_repair_removes_junk_that_stretched_its_fit() {
+    crate::refedit_xref::hooks();
+    let mut d = Drawing::new_metric();
+    d.layouts = vec![Layout::new("A", 1)].into();
+    let real = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) });
+    // A zero-length line far away: the audit removes it, but it stretches the fit before that.
+    let junk = EntityKind::Line(Line { a: Vec3::new(1e6, 1e6, 0.0), b: Vec3::new(1e6, 1e6, 0.0) });
+    for kind in [real, junk] {
+        d.add(&Space::Paper("A".into()), Common::default(), kind).unwrap();
+    }
+    let text = String::from_utf8(cadcraft_io::write(&d, "t.dxf").unwrap()).unwrap();
+    let data = cadcraft_engine::cmd::file::base64_encode(&with_tilemode(&text, 0));
+    let mut s = Session::new();
+    let r = s.execute("recover", &serde_json::json!({ "data": data, "name": "t.dxf" })).unwrap();
+    assert_eq!(r["fixed"], serde_json::json!(1), "{r}");
+    assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
+    let (_, height) = paper(&s);
+    assert!(height < 1000.0, "the layout is fitted to what is left: {height}");
+}
