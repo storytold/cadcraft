@@ -125,7 +125,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|s| Ok(Box::new(FilletM::new(s, true)))),
         CommandSpec::new("explode", "Explode", run_explode)
             .menu(&["Modify", "Explode"])
-            .alias(&["x"])
+            .alias(&["x", "xp", "xplode"])
             .params("{handles?}")
             .interactive(|_| Ok(Box::new(SelectThen::new(Op::Explode)))),
         CommandSpec::new("break", "Break", run_break)
