@@ -129,7 +129,8 @@ pub(crate) fn fillet_lines(
 /// FILLET of two parallel lines: a half circle whose diameter is the gap between them joins
 /// them, whatever the fillet radius. The first line is left as it is and the arc starts at its end
 /// nearest `p1`; the second keeps its end on the side of `p2` and its other end moves onto the
-/// arc, so it is trimmed or extended to it. Both lines must lie at one elevation and in one space,
+/// arc, so it is trimmed or extended to it (a second line that already ends on the arc and is
+/// picked right at that end is left as it is). Both lines must lie at one elevation and in one space,
 /// which the arc takes.
 fn round_parallel(s: &mut Session, (e1, l1, p1): (&Entity, Line, Vec2), (h2, e2, l2, p2): (Handle, &Entity, Line, Vec2)) -> Result<Option<Handle>> {
     let (EntityKind::Line(r1), EntityKind::Line(r2)) = (&e1.kind, &e2.kind) else {
@@ -158,7 +159,16 @@ fn round_parallel(s: &mut Session, (e1, l1, p1): (&Entity, Line, Vec2), (h2, e2,
     let out = (end1 - far1).normalized();
     let (a1, a2) = (c.angle_to(end1), c.angle_to(end2));
     let ar = if (end1 - c).perp().dot(out) > 0.0 { Arc::new(c, r, a1, a2) } else { Arc::new(c, r, a2, a1) };
-    let keep_a = (l2.a - end2).dot(p2 - end2) >= (l2.b - end2).dot(p2 - end2);
+    // A pick off the tangent keeps the end on its side. A pick on it says nothing about either
+    // end, so whichever order the ends are stored in, keep the end farther from the tangent (a line
+    // already ending there stays as it is) or, when they are as far, the end along the first line.
+    let along = dir.dot(p2 - end2);
+    let keep_a = if along.abs() > 1e-9 {
+        (l2.a - l2.b).dot(dir) * along > 0.0
+    } else {
+        let (da, db) = (l2.a.dist(end2), l2.b.dist(end2));
+        if (da - db).abs() > 1e-9 { da > db } else { (l2.a - l2.b).dot(far1 - end1) > 0.0 }
+    };
     if (if keep_a { l2.a } else { l2.b }).near(end2, 1e-12) {
         return Err(EngineError::Other("The second line would have no length left.".into()));
     }

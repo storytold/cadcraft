@@ -123,6 +123,36 @@ fn fillet_parallel_lines_at_the_command_line() {
     assert_eq!(arcs(&s).len(), 1, "only the no-trim arc is left");
 }
 
+#[test]
+fn fillet_picked_at_the_tangent_does_not_depend_on_the_end_order() {
+    // The first line ends at (10,0), so the arc ends at (10,4) on the second line's side, and the
+    // second line is picked right there. Each case gives the second line both ways round.
+    let tangent = [10.0, 4.0];
+    // A second line that already ends at the tangent is kept as it is.
+    let joined: [[f64; 2]; 2] = [[5.0, 4.0], tangent];
+    // A second line with the tangent half way along keeps its end along the first line.
+    let across: [[f64; 2]; 2] = [[5.0, 4.0], [15.0, 4.0]];
+    for (second_ends, want) in [(joined, joined), (across, [[5.0, 4.0], tangent])] {
+        let mut results = vec![];
+        for (a, b) in [(second_ends[0], second_ends[1]), (second_ends[1], second_ends[0])] {
+            let mut s = Session::new();
+            let (first, second) = (line(&mut s, [0.0, 0.0], [10.0, 0.0]), line(&mut s, a, b));
+            let l1 = ends(&s, &first);
+            let q = json!({ "h1": first, "p1": [9, 0], "h2": second, "p2": tangent });
+            let made = s.execute("fillet", &q).unwrap_or_else(|e| panic!("{q}: {e}"));
+            assert!(made["arc"].is_string(), "{made}");
+            assert!(same_ends(ends(&s, &first), l1), "the first line is unchanged");
+            let v = |p: [f64; 2]| Vec2::new(p[0], p[1]);
+            assert!(same_ends(ends(&s, &second), (v(want[0]), v(want[1]))), "{q}: second line {:?}", ends(&s, &second));
+            let arc = arcs(&s);
+            assert_eq!(arc.len(), 1, "{arc:?}");
+            results.push(arc[0]);
+        }
+        let ((c0, r0, f0, t0, m0), (c1, r1, f1, t1, m1)) = (results[0], results[1]);
+        assert!(c0.near(c1, EPS) && (r0 - r1).abs() < EPS && same_ends((f0, t0), (f1, t1)) && m0.near(m1, EPS), "{results:?}");
+    }
+}
+
 /// Moves both ends of line `h` to elevation `z`.
 fn lift(s: &mut Session, h: &str, z: f64) {
     s.doc_mut()
