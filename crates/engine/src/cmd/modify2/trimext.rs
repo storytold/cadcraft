@@ -113,11 +113,11 @@ pub(crate) fn trim_other(k: &EntityKind, cut: &[Segment], pick: Vec2) -> Result<
                 return Err(other("Invalid spline."));
             }
             let (lo_d, hi_d) = sp.domain();
-            let n = 512;
-            let params: Vec<f64> = (0..=n).map(|i| lo_d + (hi_d - lo_d) * i as f64 / n as f64).collect();
-            let eval = |t: f64| sp.eval(t);
-            let mut ts: Vec<f64> =
-                hits_on(&eval, &params, cut).into_iter().filter(|t| *t > lo_d + 1e-9 * (hi_d - lo_d) && *t < hi_d - 1e-9 * (hi_d - lo_d)).collect();
+            let mut ts: Vec<f64> = cut
+                .iter()
+                .flat_map(|c| sp.intersect_segment(c).into_iter().map(|(t, _)| t))
+                .filter(|t| *t > lo_d + 1e-9 * (hi_d - lo_d) && *t < hi_d - 1e-9 * (hi_d - lo_d))
+                .collect();
             ts.sort_by(f64::total_cmp);
             ts.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
             let tp = curves::spline_param_of(sp, pick);

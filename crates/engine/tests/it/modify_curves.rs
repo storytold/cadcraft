@@ -742,3 +742,33 @@ fn polyline_fillet_refusals_leave_it_alone() {
     }
     assert_eq!(count(&s), 3);
 }
+
+#[test]
+fn trim_spline_cuts_at_exact_line_and_circle_intersections() {
+    let mut s = Session::new();
+    let sp = h(&s.execute("spline", &json!({ "fit": [[0, 0], [3, 4], [6, -2], [10, 1]] })).unwrap());
+    let orig = spline(&s, &sp);
+    let _c = h(&s.execute("circle", &json!({ "center": [5, 1], "radius": 3 })).unwrap());
+    let hits = orig.intersect_circle(&cadcraft_geom::Circle::new(Vec2::new(5.0, 1.0), 3.0));
+    assert!(hits.len() >= 2);
+    let mid_t = 0.5 * (hits[0].0 + hits[1].0);
+    let mid_p = orig.eval(mid_t);
+    s.execute("trim", &json!({ "handle": sp, "pick": [mid_p.x, mid_p.y] })).unwrap();
+    // Both kept pieces must end right on the cutting circle within 1e-9.
+    let ends_on_circle: usize = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Spline(x) => {
+                let (lo, hi) = x.domain();
+                Some([x.eval(lo), x.eval(hi)])
+            }
+            _ => None,
+        })
+        .flatten()
+        .filter(|pt| (pt.dist(Vec2::new(5.0, 1.0)) - 3.0).abs() < 1e-9)
+        .count();
+    assert_eq!(ends_on_circle, 2);
+}
