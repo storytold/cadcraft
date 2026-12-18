@@ -5,6 +5,7 @@
 use cadcraft_doc::Handle;
 use cadcraft_engine::doc::color::Color;
 use cadcraft_engine::geom::Vec2;
+use cadcraft_engine::lisp::value::to_text;
 use cadcraft_engine::{Input, Session};
 use serde_json::{Value, json};
 
@@ -188,4 +189,82 @@ fn bclose_ends_a_lisp_routine_waiting_for_input() {
 
     assert!(!s.lisp_running(), "the routine ended with the editor");
     assert_eq!(undo_len(&s), host_undo);
+}
+
+/// A routine started in the current drawing whose `*error*` handler also waits for input: one
+/// cancel starts the handler, a second ends it, as two Esc do.
+fn routine_with_waiting_handler(s: &mut Session) {
+    s.lisp_eval("(defun *error* (m) (getint \"again: \"))", false, false, Vec::new()).unwrap();
+    s.lisp_eval("(getint \"n: \")", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_running() && s.running.is_none(), "the routine waits at getint");
+}
+
+#[test]
+fn bclose_ends_a_routine_whose_error_handler_waits() {
+    let mut s = host();
+    let host_undo = undo_len(&s);
+    editor_with_line(&mut s);
+    routine_with_waiting_handler(&mut s);
+
+    s.execute("bclose", &json!({ "save": false })).unwrap();
+
+    assert!(!s.lisp_running(), "the routine and its handler ended before the host came back");
+    assert_eq!(undo_len(&s), host_undo);
+    // Esc afterwards has nothing left to end in the host.
+    s.cancel();
+    assert_eq!(undo_len(&s), host_undo);
+}
+
+#[test]
+fn bedit_ends_a_routine_whose_error_handler_waits() {
+    let mut s = host();
+    routine_with_waiting_handler(&mut s);
+
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+
+    assert!(!s.lisp_running(), "the routine and its handler ended before the editor opened");
+    assert_eq!(undo_len(&s), 0);
+    s.cancel();
+    assert_eq!(undo_len(&s), 0, "Esc in the editor pushes nothing from the host");
+}
+
+#[test]
+fn a_handler_that_changes_the_editor_makes_the_transition_refuse() {
+    let mut s = host();
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+    s.lisp_eval("(defun *error* (m) (command \"_.bedit\" \"Leaf\"))", false, false, Vec::new()).unwrap();
+    s.lisp_eval("(getint \"n: \")", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_running());
+
+    let r = s.execute("bclose", &json!({ "save": true }));
+
+    assert!(r.is_err(), "the close was meant for Door, and the editor is on another block now");
+    assert_eq!(s.state().unwrap().block_editor(), Some("Leaf"));
+}
+
+#[test]
+fn a_switch_refused_for_unsaved_changes_keeps_the_waiting_command() {
+    let mut s = host();
+    let e = editor_with_line(&mut s);
+    copy_waiting(&mut s, e);
+    // The editor has changes not saved (the line), and the request gives no save choice.
+    assert!(s.state().unwrap().block_unsaved());
+
+    assert!(s.execute("bedit", &json!({ "name": "Leaf" })).is_err());
+
+    assert!(s.running.is_some(), "the refusal changed nothing, so COPY still waits");
+    assert_eq!(s.state().unwrap().block_editor(), Some("Door"));
+}
+
+#[test]
+fn a_routine_paused_in_bedit_is_not_cancelled_by_it() {
+    let mut s = host();
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+    s.lisp_eval("(progn (command \"_.bedit\" pause) (setq done 1))", false, false, Vec::new()).unwrap();
+    assert!(s.running.is_some() && s.lisp_running(), "BEDIT waits for the block name the routine pauses for");
+
+    s.input(Input::Text("Leaf".into())).unwrap();
+
+    assert_eq!(s.state().unwrap().block_editor(), Some("Leaf"));
+    assert_eq!(to_text(&s.lisp_var("DONE"), true), "1", "the routine went on after BEDIT");
 }
