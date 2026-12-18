@@ -456,3 +456,67 @@ fn join_with_a_fuzz_gives_a_short_middle_line_the_same_corners_in_either_selecti
     }
     assert!(wrong.is_empty(), "(crossed, first drawn reversed, last drawn reversed, selection reversed): {wrong:?}");
 }
+
+#[test]
+fn join_without_a_fuzz_takes_a_line_shorter_than_a_millionth_as_drawn() {
+    // #4151 review: ends meet within 1e-6 even with no fuzz. A line 8e-7 long, both ends within
+    // 1e-6 of the first line's end, goes on as drawn, so the chain ends 1e-7 past the first line,
+    // 9e-7 from the third line's start, and the third joins too: one polyline of 4 points. Taken
+    // by its nearer end, the chain would end 1.7e-6 from the third line, which would stay apart.
+    // The same with a fuzz below 1e-6, which neither end of the short line is within.
+    for fuzz in ["0", "0.000000001"] {
+        let mut s = Session::new();
+        lines(&mut s, &[[0.0, 0.0, 10.0, 0.0], [10.0000009, 0.0, 10.0000001, 0.0], [9.9999992, 0.0, 20.0, 0.0]]);
+        multiple_join(&mut s, fuzz);
+        assert_eq!(polylines(&s), vec![(4, false, 0.0)], "fuzz {fuzz}");
+    }
+    // The JSON form's Join, with no fuzz given, takes both onto the first line the same way.
+    let mut s = Session::new();
+    let h = |v: serde_json::Value| v["handle"].as_str().or_else(|| v["handles"][0].as_str()).unwrap().to_string();
+    let [a, b, c] = [[[0.0, 0.0], [10.0, 0.0]], [[10.0000009, 0.0], [10.0000001, 0.0]], [[9.9999992, 0.0], [20.0, 0.0]]]
+        .map(|p| h(s.execute("line", &json!({ "points": p })).unwrap()));
+    let r = s.execute("pedit", &json!({ "handle": a, "option": "join", "join": [b, c] })).unwrap();
+    assert_eq!(r["joined"], json!(2), "{r}");
+}
+
+#[test]
+fn join_with_a_fuzz_does_not_run_a_line_back_to_a_neighbour_that_overlaps_it() {
+    // #4151 review: a line 0.4 along the X axis from the origin; before it a line at 45 degrees
+    // ending 0.22 from its start, which crosses the axis at x = 0.3; after it a line on along the
+    // axis starting inside it, a gap with no corner. With a fuzz of 0.5, meeting the corner at 0.3
+    // when the next line starts at 0.25 would leave the polyline running back from 0.3 to 0.25, so
+    // the middle line keeps its ends and the sloped line runs to its start. When the next line
+    // starts at 0.35 the corner leaves it running on and is met. In every selection order and
+    // drawing direction no span runs back along the axis. (From 0.2 the middle line's ends are
+    // equally near the next line's start, so in some orders it is joined as drawn, backwards: a
+    // separate matter.) Every case is checked before the test fails.
+    let (f1, n1, a, b) = ([-5.0, -5.3], [0.1, -0.2], [0.0, 0.0], [0.4, 0.0]);
+    let near = |p: [f64; 2], q: [f64; 2]| (p[0] - q[0]).hypot(p[1] - q[1]) < 1e-9;
+    let mut wrong = Vec::new();
+    for (start, corner) in [(0.25, a), (0.35, [0.3, 0.0])] {
+        let f3 = [5.0, 0.0];
+        for k in 0..16 {
+            let flip = |bit: u32, l: [[f64; 2]; 2]| if k & (1 << bit) != 0 { [l[1], l[0]] } else { l };
+            let mut order = [flip(0, [f1, n1]), flip(1, [a, b]), flip(2, [[start, 0.0], f3])];
+            if k & 8 != 0 {
+                order.reverse();
+            }
+            let mut s = Session::new();
+            lines(&mut s, &order.map(|[p, q]| [p[0], p[1], q[0], q[1]]));
+            multiple_join(&mut s, "0.5");
+            let d = s.doc().unwrap();
+            let mut v: Vec<[f64; 2]> = match d.model.iter().map(|e| &e.kind).collect::<Vec<_>>().as_slice() {
+                [EntityKind::LwPolyline(p)] => p.vertices.iter().map(|v| [v.p.x, v.p.y]).collect(),
+                _ => Vec::new(),
+            };
+            if v.first() != Some(&f1) {
+                v.reverse();
+            }
+            let ok = v.len() == 4 && (v[0], v[3]) == (f1, f3) && near(v[1], corner) && v[2][1].abs() < 1e-9 && v[1][0] < v[2][0] && v[2][0] < v[3][0];
+            if !ok {
+                wrong.push((start, k, v));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "(next line's start, case bits: first, middle, last drawn reversed, selection reversed): {wrong:?}");
+}

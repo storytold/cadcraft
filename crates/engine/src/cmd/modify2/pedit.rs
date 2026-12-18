@@ -190,16 +190,18 @@ pub(crate) fn pedit_join(s: &mut Session, h: Handle, others: &[Handle], fuzz: f6
         };
         let (oh, c, (ah, bh)) = pool.remove(i);
         let (Some(a), Some(b)) = (c.start(), c.end()) else { continue };
-        // An object short enough for both its ends to meet the same end of the chain goes on by
-        // the nearer one, not by whichever way it was drawn.
+        // An object short enough for both its ends to be within the requested fuzz of the same end
+        // of the chain goes on by the nearer one, not by whichever way it was drawn. Ends that meet
+        // only within the 1e-6 floor (always so with no fuzz) go on as drawn, as before.
+        let nearer = |drawn: Vec2, other: Vec2, end: Vec2| fuzz > 0.0 && drawn.dist(end) <= fuzz && other.dist(end) < drawn.dist(end);
         let (a_en, b_en, a_st, b_st) = (at(a, ah, en, en_h), at(b, bh, en, en_h), at(a, ah, st, st_h), at(b, bh, st, st_h));
-        if a_en && !(b_en && b.dist(en) < a.dist(en)) {
+        if a_en && !(b_en && nearer(a, b, en)) {
             chain.segs.extend(c.segs);
             en_h = bh;
         } else if b_en {
             chain.segs.extend(c.reversed().segs);
             en_h = ah;
-        } else if b_st && !(a_st && a.dist(st) < b.dist(st)) {
+        } else if b_st && !(a_st && nearer(b, a, st)) {
             let mut v = c.segs;
             v.extend(chain.segs);
             chain.segs = v;
@@ -250,9 +252,10 @@ const CORNER_REACH: f64 = 10.0;
 /// before, the polyline running on to the next segment's start.
 ///
 /// Every corner is worked out from the lines as joined, so none depends on which was met first. A
-/// line whose two corners would pass each other or meet (a line shorter than its neighbours' trims)
-/// keeps both its ends, and its neighbours run to them, so it neither turns round nor depends on
-/// which way the chain runs.
+/// line whose two corners would pass each other or meet (a line shorter than its neighbours' trims),
+/// or whose one corner would pass the neighbour's end across its other gap, keeps both its ends, and
+/// its neighbours run to them at its corners, so it neither turns round nor depends on which way the
+/// chain runs.
 fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
     let n = chain.segs.len();
     let pairs = if chain.closed { n } else { n.saturating_sub(1) };
@@ -271,23 +274,35 @@ fn meet_lines_at_corners(chain: &mut Chain, fuzz: f64) {
         })
         .collect();
     let corner = |i: usize| corners.get(i).copied().flatten();
-    // The lines that keep both ends: meeting both their corners would leave them pointing back or
-    // of no length.
+    // The lines that keep both ends: meeting their corners would leave them pointing back or of no
+    // length. On a side with no corner the polyline runs on to the next segment's start, or, with
+    // the chain the other way round, comes from the previous segment's end: the neighbour's end is
+    // tested there, so the line keeps its ends whichever way the chain runs.
     let whole: Vec<bool> = (0..n)
         .map(|k| {
-            let before = if k > 0 || chain.closed { corner((k + n - 1) % n) } else { None };
-            matches!((line(k), before, corner(k)), (Some(l), Some(p), Some(q)) if (q - p).dot(l.b - l.a) <= 0.0)
+            let Some(l) = line(k) else { return false };
+            let (has_before, has_after) = (k > 0 || chain.closed, k + 1 < n || chain.closed);
+            let before = if has_before { corner((k + n - 1) % n) } else { None };
+            let after = if has_after { corner(k) } else { None };
+            if before.is_none() && after.is_none() {
+                return false;
+            }
+            let neighbour = |has: bool, i: usize| if has { chain.segs.get(i) } else { None };
+            let p = before.or_else(|| neighbour(has_before, (k + n - 1) % n).map(Segment::end)).unwrap_or(l.a);
+            let q = after.or_else(|| neighbour(has_after, (k + 1) % n).map(Segment::start)).unwrap_or(l.b);
+            (q - p).dot(l.b - l.a) <= 0.0
         })
         .collect();
     let kept = |k: usize| whole.get(k).copied().unwrap_or(false);
+    // Only a corner moves ends: a line kept whole holds its ends there and its neighbour runs to it.
     let meets: Vec<(usize, Vec2)> = (0..pairs)
         .filter_map(|i| {
-            let j = (i + 1) % n;
+            let (j, x) = ((i + 1) % n, corner(i)?);
             match (kept(i), kept(j)) {
                 (true, true) => None,
                 (true, false) => line(i).map(|l| (i, l.b)),
                 (false, true) => line(j).map(|l| (i, l.a)),
-                (false, false) => corner(i).map(|x| (i, x)),
+                (false, false) => Some((i, x)),
             }
         })
         .collect();
