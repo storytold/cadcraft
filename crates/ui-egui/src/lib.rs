@@ -47,6 +47,7 @@ mod line_editor;
 mod mtext_editor;
 mod panel_state;
 pub mod spacemouse;
+pub mod standardsdlg;
 pub mod switch;
 // The Edit Text window, opened from the shortcut menu's Edit Text entry.
 pub mod textdlg;
@@ -437,6 +438,8 @@ pub struct CadApp {
     pub bedit: bedit::State,
     /// The Write Block dialog ([`wblock`]).
     pub wblock: wblock::State,
+    /// The CAD Standards & Layer Translator dialogs ([`standardsdlg`]).
+    pub standardsdlg: standardsdlg::State,
     /// A file dialog shown with [`Services::start_pick`]: its answer, and what to do with it.
     pending_pick: Option<PendingPick>,
     /// The startup update check and its prompt (desktop; [`updates_ui`]).
@@ -517,6 +520,7 @@ impl CadApp {
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
+            standardsdlg: standardsdlg::State::default(),
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
             pending_pick: None,

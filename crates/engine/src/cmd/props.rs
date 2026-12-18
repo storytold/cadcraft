@@ -719,7 +719,7 @@ fn run_dimstyle_current(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Dimensions (in model space, layouts and block definitions) that `uses` matches drop the
 /// geometry block they were read with, so they are drawn and saved from their style again.
-pub(super) fn regen_dims(d: &mut cadcraft_doc::Drawing, uses: impl Fn(&cadcraft_doc::Dimension) -> bool) -> Result<()> {
+pub(in crate::cmd) fn regen_dims(d: &mut cadcraft_doc::Drawing, uses: impl Fn(&cadcraft_doc::Dimension) -> bool) -> Result<()> {
     let stale = |e: &cadcraft_doc::Entity| matches!(&e.kind, EntityKind::Dimension(dm) if dm.block.is_some() && uses(dm));
     let regen = |e: &mut cadcraft_doc::Entity| {
         if let EntityKind::Dimension(dm) = &mut e.kind {
@@ -745,7 +745,7 @@ pub(super) fn regen_dims(d: &mut cadcraft_doc::Drawing, uses: impl Fn(&cadcraft_
 
 /// The text style a dimension's text is drawn with: its DIMTXSTY override, else its style's
 /// (`text_style_of`: lower-case dimension style name → text style).
-fn dim_text_style(dm: &cadcraft_doc::Dimension, text_style_of: &std::collections::HashMap<String, String>) -> String {
+pub(in crate::cmd) fn dim_text_style(dm: &cadcraft_doc::Dimension, text_style_of: &std::collections::HashMap<String, String>) -> String {
     let own = dm.overrides.iter().find(|(k, _)| cadcraft_doc::DimStyle::field_name(k) == Some("textStyle")).and_then(|(_, v)| v.as_str());
     own.map(str::to_string).or_else(|| text_style_of.get(&dm.style.to_ascii_lowercase()).cloned()).unwrap_or_else(|| "Standard".into())
 }
