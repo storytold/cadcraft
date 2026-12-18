@@ -5960,3 +5960,19 @@ fn duplicate_handles_keep_the_first_non_empty_xdata() {
     // Both cases come up, many times over.
     assert!(own > 100 && given > 100, "{own} {given}");
 }
+
+#[test]
+fn geographic_location_roundtrips_and_a_broken_one_is_dropped() {
+    let mut d = Drawing::new_metric();
+    let mut g = GeoLocation::new(13.75, 100.5, Vec2::new(10.0, 20.0), 15.0, 0.001, None).unwrap();
+    g.elevation = 2.5;
+    d.geo = Some(g.clone());
+    let text = write_dxf(&d);
+    assert_eq!(read_dxf(text.as_bytes()).unwrap().geo, Some(g));
+    // A location out of range in the file (a latitude past the grid's) is not taken.
+    let broken = text.replace("\"latitude\":13.75", "\"latitude\":95.0");
+    assert_ne!(broken, text);
+    assert_eq!(read_dxf(broken.as_bytes()).unwrap().geo, None);
+    // A drawing without a location writes none.
+    assert_eq!(read_dxf(write_dxf(&Drawing::new_metric()).as_bytes()).unwrap().geo, None);
+}

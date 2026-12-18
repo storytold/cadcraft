@@ -6,13 +6,14 @@
 //!
 //! CADCraft's own data lives under the registered application `CADCRAFT` (xdata) and the
 //! named-object-dictionary entries `CADCRAFT_CONSTRAINTS`, `CADCRAFT_LAYERSTATES`,
-//! `CADCRAFT_PLOTSTYLES`, `CADCRAFT_HANDSEED` and `CADCRAFT_MLEADERSTYLE` (XRECORDs). Other
+//! `CADCRAFT_PLOTSTYLES`, `CADCRAFT_HANDSEED`, `CADCRAFT_MLEADERSTYLE` and `CADCRAFT_GEOLOCATION`
+//! (XRECORDs). Other
 //! readers keep or ignore them.
 
 use std::collections::HashMap;
 
 use cadcraft_color::Color;
-use cadcraft_doc::{ArrayParams, AssocSnap, Constraint, DimAssoc, DimStyle, Handle, LayerState, Parametric, PlotStyleTable};
+use cadcraft_doc::{ArrayParams, AssocSnap, Constraint, DimAssoc, DimStyle, GeoLocation, Handle, LayerState, Parametric, PlotStyleTable};
 use cadcraft_render::Arrowhead;
 use craft_dxf::{Tag, Version};
 use serde::{Deserialize, Serialize};
@@ -26,6 +27,8 @@ pub(crate) const CONSTRAINTS_KEY: &str = "CADCRAFT_CONSTRAINTS";
 pub(crate) const LAYER_STATES_KEY: &str = "CADCRAFT_LAYERSTATES";
 /// Named-object-dictionary key of the drawing's plot style tables XRECORD.
 pub(crate) const PLOT_STYLES_KEY: &str = "CADCRAFT_PLOTSTYLES";
+/// Named-object-dictionary key of the drawing's geographic location XRECORD.
+pub(crate) const GEO_KEY: &str = "CADCRAFT_GEOLOCATION";
 /// Named-object-dictionary key of the annotative scaling XRECORD.
 pub(crate) const ANNOTATION_KEY: &str = "CADCRAFT_ANNOTATION";
 /// Named-object-dictionary key of the plot style names dictionary (DXF Reference): its entries
@@ -1012,6 +1015,29 @@ pub(crate) fn parse_layer_states(text: &str) -> Option<Vec<LayerState>> {
         return None;
     }
     Some(p.states)
+}
+
+/// The drawing's geographic location stored in the `CADCRAFT_GEOLOCATION` XRECORD.
+#[derive(Serialize, Deserialize)]
+struct GeoPayload {
+    version: u32,
+    location: GeoLocation,
+}
+
+/// JSON chunks for the geographic location XRECORD, or `None` when the drawing has no location.
+pub(crate) fn geo_chunks(geo: Option<&GeoLocation>) -> Option<Vec<String>> {
+    let json = serde_json::to_string(&GeoPayload { version: 1, location: geo?.clone() }).ok()?;
+    Some(json_chunks(&json))
+}
+
+/// Parse the geographic location XRECORD text; `None` when it is not a payload we understand or
+/// its values are out of range.
+pub(crate) fn parse_geo(text: &str) -> Option<GeoLocation> {
+    if text.len() > MAX_PAYLOAD {
+        return None;
+    }
+    let p: GeoPayload = serde_json::from_str(text).ok()?;
+    (p.version == 1 && p.location.is_valid()).then_some(p.location)
 }
 
 /// The drawing's plot style tables stored in the `CADCRAFT_PLOTSTYLES` XRECORD.
