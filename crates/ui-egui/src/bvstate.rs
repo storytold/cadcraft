@@ -405,11 +405,14 @@ mod tests {
     }
 
     /// Object Visibility ▸ in the right-click menu's entries, if there.
-    fn object_visibility(app: &CadApp) -> Option<crate::menus::Entry> {
-        crate::context_menu::entries(app)
-            .into_iter()
-            .flatten()
-            .find(|e| matches!(e, crate::menus::Entry::Sub { label, .. } if label == "Object Visibility"))
+    fn object_visibility(app: &CadApp) -> Option<bool> {
+        use crate::menus::Entry;
+        crate::context_menu::entries(app).into_iter().flatten().find_map(|e| match e {
+            Entry::Sub { label, children } if label == "Object Visibility" => {
+                Some(children.iter().any(|item| matches!(item, Entry::Item { enabled: true, .. })))
+            }
+            _ => None,
+        })
     }
 
     #[test]
@@ -418,10 +421,10 @@ mod tests {
         let h = cadcraft_engine::cmd::curves::handle_value(&json!(c)).unwrap();
         assert!(object_visibility(&app).is_none(), "only with a selection");
         app.session.set_selection(vec![h]);
-        assert!(!object_visibility(&app).unwrap().enabled(), "greyed out without a visibility parameter");
+        assert!(!object_visibility(&app).unwrap(), "greyed out without a visibility parameter");
         app.session.execute("bparameter", &json!({ "type": "visibility", "at": [0, 6] })).unwrap();
         app.session.set_selection(vec![h]);
-        assert!(object_visibility(&app).unwrap().enabled());
+        assert!(object_visibility(&app).unwrap());
         crate::context_menu::choose(&mut app, "visibility:hide");
         assert!(app.session.doc().unwrap().hidden_objects.contains(&h));
         app.session.execute("setvar", &json!({ "name": "BVMODE", "value": 1 })).unwrap();
