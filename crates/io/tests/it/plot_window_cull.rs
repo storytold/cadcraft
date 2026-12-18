@@ -81,3 +81,133 @@ fn a_window_plot_writes_only_what_reaches_the_window() {
     assert_eq!(crate::pdf_read::clip_rect(rev.content()), Some(clip));
     assert_eq!(crate::pdf_read::drawn(rev.content()).len(), ops.len());
 }
+
+/// Hatch lines just outside the window still leave ink inside it when their lineweight reaches
+/// back in: the view given to hatch generation is widened by the widest stroke this plot has
+/// (#4293), for hairline and standard/beyond-standard lineweights alike.
+#[test]
+fn a_thick_hatch_line_just_outside_the_window_is_kept() {
+    for lineweight in [0u16, 50, 211, 500] {
+        let mut d = Drawing::new_metric();
+        d.layers.push(Layer { name: "Hatch".into(), ..Layer::default() });
+        let mut h = hatch((0.0, 100.005, 10.0, 100.02), 1.0);
+        h.pattern_lines = vec![cadcraft_doc::library::PatternLine { angle: 0.0, origin: (0.0, 100.01), delta: (0.0, 1000.0), dashes: Vec::new() }];
+        let common = Common { layer: "Hatch".into(), lineweight: cadcraft_doc::Lineweight::Mm100(lineweight), ..Common::default() };
+        d.add(&Space::Model, common, EntityKind::Hatch(h)).unwrap();
+        let o = json!({"compress": false, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 100], [10, 0]]});
+        let doc = crate::pdf_read::read(&plotter::plot(&d, &Space::Model, &o).unwrap());
+        let clip = crate::pdf_read::clip_rect(doc.content()).expect("the window is the page clip");
+        let ops = crate::pdf_read::drawn(doc.content());
+        let want_y = clip[3] + 0.01 * (clip[3] - clip[1]) / 100.0;
+        let ys: Vec<f64> = ops.iter().filter(|o| matches!(o.op.as_str(), "m" | "l")).filter_map(|o| o.nums.get(1).copied()).collect();
+        assert!(ys.iter().any(|y| (y - want_y).abs() < 0.05), "lineweight {lineweight}: no ink at y={want_y}: {ys:?}");
+    }
+}
+
+/// A hatch line just outside the window on paper at a fixed 1:100 scale is still generated; the
+/// view margin is converted from lineweight points to drawing units by that scale (#4293).
+#[test]
+fn a_thick_hatch_line_just_outside_the_window_at_a_fixed_scale_is_kept() {
+    let mut d = Drawing::new_metric();
+    d.layers.push(Layer { name: "Hatch".into(), ..Layer::default() });
+    let mut h = hatch((0.0, 104.0, 100.0, 106.0), 1.0);
+    h.pattern_lines = vec![cadcraft_doc::library::PatternLine { angle: 0.0, origin: (0.0, 105.0), delta: (0.0, 1000.0), dashes: Vec::new() }];
+    let common = Common { layer: "Hatch".into(), lineweight: cadcraft_doc::Lineweight::Mm100(50), ..Common::default() };
+    d.add(&Space::Model, common, EntityKind::Hatch(h)).unwrap();
+    let o = json!({
+        "compress": false, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+        "window": [[0, 0], [100, 100]], "fit": false, "scale": 0.01
+    });
+    let doc = crate::pdf_read::read(&plotter::plot(&d, &Space::Model, &o).unwrap());
+    let clip = crate::pdf_read::clip_rect(doc.content()).expect("the window is the page clip");
+    let ops = crate::pdf_read::drawn(doc.content());
+    let want_y = clip[3] + 5.0 * (clip[3] - clip[1]) / 100.0;
+    let ys: Vec<f64> = ops.iter().filter(|o| matches!(o.op.as_str(), "m" | "l")).filter_map(|o| o.nums.get(1).copied()).collect();
+    assert!(ys.iter().any(|y| (y - want_y).abs() < 0.05), "no ink at y={want_y}: {ys:?}");
+}
+
+/// A line, solid fill and wipeout whose boxes overlap a window corner while the geometry itself
+/// stays outside do not register their layers as optional content: OCG membership comes from
+/// clipped output (#4293).
+#[test]
+fn geometry_outside_the_window_with_an_overlapping_box_opens_no_layer() {
+    let mut d = Drawing::new_metric();
+    for name in ["Corner", "Solid", "Mask"] {
+        d.layers.push(Layer { name: name.into(), ..Layer::default() });
+    }
+    let line = EntityKind::Line(Line { a: Vec3::new(-10.0, 5.0, 0.0), b: Vec3::new(5.0, 20.0, 0.0) });
+    d.add(&Space::Model, Common { layer: "Corner".into(), ..Common::default() }, line).unwrap();
+    let tri: Vec<PolyVertex> = [(-10.0, 5.0), (5.0, 20.0), (-10.0, 20.0)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec();
+    let mut solid = hatch((-10.0, 5.0, 5.0, 20.0), 1.0);
+    solid.pattern = "SOLID".into();
+    solid.solid = true;
+    solid.loops = vec![HatchLoop { vertices: tri.clone(), outer: true, boundary_flags: None, sources: Vec::new() }];
+    d.add(&Space::Model, Common { layer: "Solid".into(), ..Common::default() }, EntityKind::Hatch(solid)).unwrap();
+    let mask = cadcraft_doc::Wipeout { boundary: tri.iter().map(|v| v.p).collect() };
+    d.add(&Space::Model, Common { layer: "Mask".into(), ..Common::default() }, EntityKind::Wipeout(mask)).unwrap();
+    let o = json!({"compress": false, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [10, 10]]});
+    let doc = crate::pdf_read::read(&plotter::plot(&d, &Space::Model, &o).unwrap());
+    let ocgs: Vec<&str> = doc.ocgs.iter().map(|g| g.name.as_str()).collect();
+    assert!(!ocgs.iter().any(|n| matches!(*n, "Corner" | "Solid" | "Mask")), "an empty layer was opened as optional content: {ocgs:?}");
+    let marks = crate::pdf_read::drawn(doc.content()).iter().filter(|o| matches!(o.op.as_str(), "m" | "l")).count();
+    assert_eq!(marks, 0, "geometry outside the window was written");
+}
+
+/// A window plot on a paper-space layout applies the same rules: layers with nothing inside the
+/// layout's saved window get no OCG, an off layer stays hidden, and a frozen layer is not plotted.
+#[test]
+fn a_layout_window_plot_culls_layers_and_keeps_off_layers_hidden() {
+    let mut d = Drawing::new_metric();
+    d.layers.push(Layer { name: "Outside".into(), ..Layer::default() });
+    d.layers.push(Layer { name: "Off".into(), on: false, ..Layer::default() });
+    d.layers.push(Layer { name: "Frozen".into(), frozen: true, ..Layer::default() });
+    let mut l = cadcraft_doc::Layout::new("L1", 3);
+    l.page = cadcraft_doc::PageSetup {
+        width_mm: 297.0,
+        height_mm: 210.0,
+        landscape: true,
+        margins_mm: [0.0; 4],
+        plot_area: "window".into(),
+        plot_window: [20.0, 5.0, 836.0, 589.0],
+        scale_to_fit: true,
+        center: true,
+        ..Default::default()
+    };
+    d.layouts.push(l);
+    let sp = Space::Paper("L1".into());
+    let line = |a: (f64, f64), b: (f64, f64)| EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) });
+    d.add(&sp, Common::default(), line((100.0, 100.0), (200.0, 100.0))).unwrap();
+    d.add(&sp, Common { layer: "Outside".into(), ..Common::default() }, line((-500.0, -500.0), (-490.0, -500.0))).unwrap();
+    d.add(&sp, Common { layer: "Off".into(), ..Common::default() }, line((150.0, 150.0), (250.0, 150.0))).unwrap();
+    d.add(&sp, Common { layer: "Frozen".into(), ..Common::default() }, line((150.0, 160.0), (250.0, 160.0))).unwrap();
+    let o = json!({"compress": false, "offLayers": true});
+    let doc = crate::pdf_read::read(&plotter::plot(&d, &sp, &o).unwrap());
+    let ocgs: Vec<&str> = doc.ocgs.iter().map(|g| g.name.as_str()).collect();
+    assert!(ocgs.contains(&"0") && ocgs.contains(&"Off"), "layout window OCGs: {ocgs:?}");
+    assert!(!ocgs.contains(&"Outside") && !ocgs.contains(&"Frozen"), "culled/frozen layers got a PDF layer: {ocgs:?}");
+    let off: Vec<&str> = doc.ocgs.iter().filter(|g| g.off).map(|g| g.name.as_str()).collect();
+    assert_eq!(off, ["Off"], "the off layer must start hidden");
+    let marks = crate::pdf_read::drawn(doc.content()).iter().filter(|o| o.op == "m").count();
+    assert_eq!(marks, 2, "only the inside line and the off layer's line are drawn");
+}
+
+/// A plot without a window keeps the old behavior: primitives and layers outside the printable
+/// area are still written, even though the page clip hides their ink (#4293).
+#[test]
+fn a_non_window_plot_keeps_layers_outside_the_page() {
+    let mut d = Drawing::new_metric();
+    d.layers.push(Layer { name: "In".into(), ..Layer::default() });
+    d.layers.push(Layer { name: "OffPage".into(), ..Layer::default() });
+    let line = |a: (f64, f64), b: (f64, f64)| EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) });
+    d.add(&Space::Model, Common { layer: "In".into(), ..Common::default() }, line((10.0, 10.0), (20.0, 10.0))).unwrap();
+    d.add(&Space::Model, Common { layer: "OffPage".into(), ..Common::default() }, line((500.0, 500.0), (510.0, 500.0))).unwrap();
+    let o = json!({
+        "compress": false, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+        "fit": false, "scale": 1.0, "center": false, "offset": [0, 0]
+    });
+    let doc = crate::pdf_read::read(&plotter::plot(&d, &Space::Model, &o).unwrap());
+    let ocgs: Vec<&str> = doc.ocgs.iter().map(|g| g.name.as_str()).collect();
+    assert!(ocgs.contains(&"In") && ocgs.contains(&"OffPage"), "non-window OCGs changed: {ocgs:?}");
+    let marks = crate::pdf_read::drawn(doc.content()).iter().filter(|o| matches!(o.op.as_str(), "m" | "l")).count();
+    assert_eq!(marks, 4, "both lines are still written");
+}

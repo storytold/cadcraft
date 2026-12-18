@@ -2019,6 +2019,23 @@ fn big_hatch_seen_through_a_wide_view_is_drawn() {
 }
 
 #[test]
+fn a_plot_view_keeps_the_whole_hatch_line_quota() {
+    // A window plot limits hatch generation to the window, but keeps the whole-hatch family
+    // bound: past it the family is left out as on a full plot rather than spending the list on
+    // up to 100,000 on-screen lines and dropping entities after it (#4293).
+    let mut d = drawing_with(pattern_hatch("ANSI31", 1.0, (-1e5, -1e5, 1e5, 1e5)));
+    d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(-10.0, -10.0, 0.0), b: Vec3::new(10.0, 10.0, 0.0) }))
+        .unwrap();
+    let view = Some(Bounds2::new(Vec2::new(-1500.0, -1500.0), Vec2::new(1500.0, 1500.0)));
+    let plot = build_plot(&d, &Space::Model, &Options { view, ..Default::default() });
+    assert_eq!(plot.prims.len(), 1, "the dense hatch family is left out, the line after it stays: {}", plot.prims.len());
+    assert!(!plot.truncated, "leaving the family out is not a truncation");
+    // On screen the same view still draws the family with the higher view bound.
+    let screen = build(&d, &Space::Model, &Options { view, on_screen: true, ..Default::default() });
+    assert!(screen.prims.len() > 20_000, "{}", screen.prims.len());
+}
+
+#[test]
 fn hatch_in_a_squashed_block_keeps_lines_that_show() {
     // A block hatch inserted 100x wider than tall: along x its lines are spread far apart on
     // screen, so it is drawn with lines, not merged into a fill.
@@ -2468,8 +2485,8 @@ fn cancelled_build_stops_early() {
     let h = pattern_hatch("ANSI31", 1.0, (0.0, 0.0, 6.0, 4.0));
     let loops = loops_of(&h);
     let drawing = cadcraft_doc::Drawing::new_imperial();
-    assert!(!crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, None).is_empty());
-    assert!(crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, set.as_deref()).is_empty());
+    assert!(!crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, true, None).is_empty());
+    assert!(crate::hatch::pattern_lines_until(&drawing, &h, &loops, 0.0, None, true, set.as_deref()).is_empty());
 }
 
 // ---------- locked-layer fade ----------
