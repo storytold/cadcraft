@@ -354,3 +354,25 @@ fn a_layer_that_took_the_chosen_layers_name_is_not_the_destination() {
     assert_eq!(model_len(&s), before, "nothing was copied");
     assert!(s.log.iter().any(|l| l.contains("no longer the layer")), "{:?}", s.log);
 }
+
+/// Layers earlier in the table come and go while the prompt waits: the chosen layer did not change,
+/// so the copy goes to it.
+#[test]
+fn deleting_an_earlier_layer_while_the_prompt_waits_does_not_change_the_destination() {
+    let (mut s, zero, a) = scene();
+    let at = s.doc().unwrap().layers.position_by_name("A").unwrap();
+    s.doc_mut().unwrap().layers.insert(at, cadcraft_doc::Layer::new("X"));
+    s.start("copytolayer").unwrap();
+    s.input(Input::Pick(vec![zero])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.input(Input::Pick(vec![a])).unwrap();
+    assert!(s.prompt_text().contains("base point"), "{}", s.prompt_text());
+    s.execute("layer.delete", &json!({ "name": "X" })).unwrap();
+    assert!(s.doc().unwrap().layer("X").is_none() && s.doc().unwrap().layer("A").is_some());
+    let before = model_len(&s);
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(model_len(&s), before + 1, "{:?}", s.log);
+    let copy = s.doc().unwrap().model.iter().map(|e| e.handle).max_by_key(|h| h.0).unwrap();
+    assert_eq!(layer_of(&s, copy), "A");
+}

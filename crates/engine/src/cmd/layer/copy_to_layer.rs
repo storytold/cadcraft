@@ -73,6 +73,19 @@ pub(super) fn run_copytolayer(s: &mut Session, p: &Value) -> Result<Value> {
     }))
 }
 
+/// The names, in lower case, of the layers that stand before the layer `name` in the table.
+fn layers_before(d: &cadcraft_doc::Drawing, name: &str) -> Vec<String> {
+    let at = d.layers.position_by_name(name).unwrap_or(0);
+    d.layers.iter().take(at).map(|l| l.name.to_ascii_lowercase()).collect()
+}
+
+/// Whether the layer now called `name` has a layer before it that was not before the layer chosen
+/// under that name (`before`, from [`layers_before`]).
+fn replaced(d: &cadcraft_doc::Drawing, name: &str, before: &[String]) -> bool {
+    let before: std::collections::HashSet<&str> = before.iter().map(String::as_str).collect();
+    layers_before(d, name).iter().any(|n| !before.contains(n.as_str()))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 enum Stage {
     Objects,
@@ -93,13 +106,13 @@ pub(super) struct CopyToLayer {
     /// Whether the user agreed to make `layer`: a layer that was there when it was chosen and is gone
     /// when the copy is made is not made again.
     may_create: bool,
-    /// Where the chosen existing layer sits in the layer table when it is chosen.
-    slot: Option<usize>,
+    /// The layers that stood before the chosen existing layer when it was chosen (see `replaced`).
+    before: Option<Vec<String>>,
 }
 
 impl Default for CopyToLayer {
     fn default() -> Self {
-        CopyToLayer { stage: Stage::Objects, sel: SelectPhase::default(), layer: String::new(), may_create: false, slot: None }
+        CopyToLayer { stage: Stage::Objects, sel: SelectPhase::default(), layer: String::new(), may_create: false, before: None }
     }
 }
 
@@ -117,10 +130,13 @@ impl CopyToLayer {
             s.echo(format!("no layer `{}`", self.layer));
             return Ok(Step::Done);
         }
-        // Layers have no identity apart from their name, so the place a chosen layer holds in the
-        // table stands for it: a layer renamed while the prompt waited, with another taking its old
-        // name, is not the one that was chosen.
-        if self.slot.is_some_and(|i| d.layers.position_by_name(&self.layer) != Some(i)) {
+        // Layers have no identity apart from their name, so this is a check that catches the common
+        // case, not every one. The layers that stood before the chosen one stand for it: a layer made
+        // under its old name after it was renamed has a layer before it that was not there when it
+        // was chosen. Layers that went away, and layers added after it, do not change which layer it
+        // is. A rename of an earlier layer is refused too (safe), and an earlier layer renamed into
+        // the chosen name while the chosen layer is renamed away is not caught.
+        if self.before.as_ref().is_some_and(|before| replaced(d, &self.layer, before)) {
             s.set_selection(Vec::new());
             s.echo(format!("Layer \"{}\" is no longer the layer that was chosen; nothing was copied.", self.layer));
             return Ok(Step::Done);
@@ -149,7 +165,7 @@ impl CopyToLayer {
                 self.stage = Stage::Target;
             }
             Some(l) => {
-                self.slot = d.layers.position_by_name(&l);
+                self.before = Some(layers_before(d, &l));
                 self.layer = l;
                 self.may_create = false;
                 self.stage = Stage::Base;
@@ -236,7 +252,7 @@ impl Interactive for CopyToLayer {
             (Stage::Create(name), i) => match yes_no(&self.prompt(s), &i) {
                 Some(true) => {
                     self.layer = name;
-                    self.slot = None;
+                    self.before = None;
                     self.may_create = true;
                     self.stage = Stage::Base;
                 }
