@@ -843,8 +843,8 @@ fn covers_bangla(face: &cadcraft_fonts::ttf::Face) -> bool {
     bangla_letters().iter().all(|c| face.has_glyph(*c))
 }
 
-/// An installed font with the Bangla letters, for the বাংলা interface, found and checked as
-/// [`tamil_font`] is.
+/// An installed font with the Bangla letters, for the বাংলা interface, checked as [`tamil_font`] is
+/// and looked for wherever the system keeps its fonts, the user's own included. Checked once.
 pub fn bangla_font() -> Option<&'static std::path::Path> {
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -875,7 +875,7 @@ pub fn bangla_font() -> Option<&'static std::path::Path> {
                         .and_then(|bytes| cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).into_iter().next())
                         .is_some_and(|face| covers_bangla(&face))
                 };
-                candidates.iter().map(std::path::PathBuf::from).find(|p| covers(p))
+                installed(candidates).find(|p| covers(p))
             })
             .as_deref()
     }
