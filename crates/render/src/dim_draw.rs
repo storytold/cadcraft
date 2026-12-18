@@ -7,7 +7,14 @@ use super::{Builder, Color, Ctx, DimGeometry, DimText, Drawing, Entity, EntityKi
 /// The font settings of a dimension style's text style.
 pub fn dim_text(d: &Drawing, st: &cadcraft_doc::DimStyle) -> DimText {
     let ts = text_style(d, &st.text_style);
-    DimText { font: style_font(&ts), fixed_height: ts.height, width_factor: ts.width_factor, oblique: ts.oblique }
+    let hint = cadcraft_fonts::legacy_encoding::font_hint(&[&ts.font]);
+    DimText {
+        font: style_font(&ts),
+        fixed_height: ts.height,
+        width_factor: ts.width_factor,
+        oblique: ts.oblique,
+        font_hint: hint.map(str::to_string),
+    }
 }
 
 /// Geometry of a dimension in a drawing: its style, overrides and text font, measured as in

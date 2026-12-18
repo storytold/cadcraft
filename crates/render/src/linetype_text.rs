@@ -145,6 +145,7 @@ fn elements(d: &Drawing, lt: &Linetype, scale: f64) -> Vec<Element> {
             continue;
         }
         let font = crate::style_font(&ts);
+        let hint = cadcraft_fonts::legacy_encoding::font_hint(&[&ts.font]);
         let params = TextParams {
             width_factor: if ts.width_factor.is_finite() && ts.width_factor > 0.0 { ts.width_factor } else { 1.0 },
             oblique: if ts.oblique.is_finite() { ts.oblique } else { 0.0 },
@@ -152,7 +153,8 @@ fn elements(d: &Drawing, lt: &Linetype, scale: f64) -> Vec<Element> {
             upside_down: ts.upside_down,
             ..TextParams::new(Vec2::ZERO, height)
         };
-        let (local, _) = cadcraft_fonts::place(&font, text, &params);
+        let transcoded = cadcraft_fonts::legacy_encoding::transcode(text, hint);
+        let (local, _) = cadcraft_fonts::place(&font, &transcoded, &params);
         // Points plus one per stroke and glyph slot, and one for the label itself, so a label of empty
         // glyphs still has a cost proportional to its size.
         let points = local.strokes.iter().map(Vec::len).sum::<usize>()

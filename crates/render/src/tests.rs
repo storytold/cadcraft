@@ -4085,3 +4085,427 @@ fn leader_line_colour_override_colours_the_line_and_arrowhead() {
     let by_block = serde_json::to_value(Color::ByBlock).unwrap();
     assert_eq!(colours(&leader_drawing(serde_json::json!({ "dimLineColor": by_block }))).0, plain, "ByBlock: the leader's own colour");
 }
+
+// ---------- Vietnamese legacy transcoding integration tests ----------
+
+#[test]
+fn place_text_entity_transcodes_legacy_vietnamese() {
+    let mut d = Drawing::new_imperial();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: "VNI-Helve".into(), font: "VNI-Helve".into(), ..Default::default() });
+    d.text_styles.push(cadcraft_doc::TextStyle { name: ".VnTime".into(), font: ".VnTime".into(), ..Default::default() });
+
+    let text_vni = cadcraft_doc::Text {
+        insert: Vec3::ZERO,
+        align_pt: None,
+        height: 2.5,
+        value: "NHOÂM 3003 DAØY 2MM".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "VNI-Helve".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+        backwards: false,
+        upside_down: false,
+    };
+    let (shaped_vni, bounds_vni) = place_text_entity(&d, &text_vni, &text_vni.value);
+    if !shaped_vni.text.is_empty() {
+        let text_chars: String = shaped_vni.text.iter().map(|g| g.ch).collect();
+        assert_eq!(text_chars, "NHÔM3003DÀY2MM");
+    }
+    assert!(bounds_vni.width() > 0.0);
+
+    let text_tcvn = cadcraft_doc::Text {
+        insert: Vec3::ZERO,
+        align_pt: None,
+        height: 2.5,
+        value: "B¶n vÏ chi tiÕt".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: ".VnTime".into(),
+        halign: Default::default(),
+        valign: Default::default(),
+        backwards: false,
+        upside_down: false,
+    };
+    let (shaped_tcvn, bounds_tcvn) = place_text_entity(&d, &text_tcvn, &text_tcvn.value);
+    if !shaped_tcvn.text.is_empty() {
+        let text_chars: String = shaped_tcvn.text.iter().map(|g| g.ch).collect();
+        assert_eq!(text_chars, "Bảnvẽchitiết");
+    }
+    assert!(bounds_tcvn.width() > 0.0);
+}
+
+#[test]
+fn mtext_segments_transcode_legacy_vietnamese() {
+    let mut d = Drawing::new_imperial();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: ".VnTime".into(), font: ".VnTime".into(), ..Default::default() });
+    d.text_styles.push(cadcraft_doc::TextStyle { name: "VNI-Helve".into(), font: "VNI-Helve".into(), ..Default::default() });
+
+    let mtext_tcvn3 = cadcraft_doc::MText {
+        insert: Vec3::ZERO,
+        height: 2.5,
+        width: 100.0,
+        attach: 1,
+        rotation: 0.0,
+        style: ".VnTime".into(),
+        contents: "MÆt b»ng kÕt cÊu\\PTÇng 1".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    let layout = layout_mtext_entity(&d, &mtext_tcvn3);
+    assert_eq!(layout.lines.len(), 2);
+    assert_eq!(layout.lines[0], "Mặt bằng kết cấu");
+    assert_eq!(layout.lines[1], "Tầng 1");
+
+    let mtext_vni = cadcraft_doc::MText {
+        insert: Vec3::ZERO,
+        height: 2.5,
+        width: 100.0,
+        attach: 1,
+        rotation: 0.0,
+        style: "VNI-Helve".into(),
+        contents: "TOÅNG KHOÁI LÖÔÏNG".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    let layout_vni = layout_mtext_entity(&d, &mtext_vni);
+    assert_eq!(layout_vni.lines[0], "TỔNG KHỐI LƯỢNG");
+}
+
+#[test]
+fn table_cell_transcodes_and_renders_vietnamese() {
+    let mut d = Drawing::new_imperial();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: ".VnTime".into(), font: ".VnTime".into(), ..Default::default() });
+    let mut ts = cadcraft_doc::TableStyle { name: "LegacyTable".into(), ..Default::default() };
+    ts.cell_styles.push(Default::default());
+    ts.cell_styles[0].name = "Data".into();
+    ts.cell_styles[0].text_style = ".VnTime".into();
+    d.table_styles.push(ts);
+
+    let cell = |text: &str| cadcraft_doc::TableCell { text: text.into(), ..Default::default() };
+
+    let t = cadcraft_doc::Table {
+        insert: Vec3::ZERO,
+        col_widths: vec![50.0, 50.0],
+        row_heights: vec![10.0, 10.0],
+        cells: vec![vec![cell("B¶n vÏ chi tiÕt"), cell("kÕt cÊu")], vec![cell("MÆt b»ng"), cell("TI£U CHUÈN")]],
+        style: "LegacyTable".into(),
+        text_height: 2.5,
+        title: false,
+        header: false,
+        ..Default::default()
+    };
+
+    let g = table_geometry(&d, &t);
+    assert_eq!(layout_table_text(&d, &g.texts[0]).lines[0], "Bản vẽ chi tiết");
+
+    d.add(&Space::Model, Common::default(), EntityKind::Table(t)).unwrap();
+    let dl = build(&d, &Space::Model, &Options::default());
+    assert!(!dl.prims.is_empty());
+}
+
+#[test]
+fn dimension_override_transcodes_vietnamese() {
+    let mut d = Drawing::new_imperial();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: ".VnTime".into(), font: ".VnTime".into(), ..Default::default() });
+    if let Some(st) = d.dim_styles.first_mut() {
+        st.text_style = ".VnTime".into();
+    }
+    let dim = cadcraft_doc::Dimension { text: "B¶n vÏ chi tiÕt <>".into(), ..lin_dim() };
+    let g = dimension_in(&d, &dim);
+    assert!(g.mtext.contains("Bản vẽ chi tiết"));
+}
+
+#[test]
+fn dimension_post_transcodes_vietnamese() {
+    let mut d = Drawing::new_imperial();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: ".VnTime".into(), font: ".VnTime".into(), ..Default::default() });
+    if let Some(st) = d.dim_styles.first_mut() {
+        st.text_style = ".VnTime".into();
+        st.post = "<> mm (kÕt cÊu)".into();
+    }
+    let dim = cadcraft_doc::Dimension { text: "".into(), ..lin_dim() };
+    let g = dimension_in(&d, &dim);
+    assert!(g.mtext.contains("mm (kết cấu)"), "expected transcoded suffix, got {}", g.mtext);
+}
+
+#[test]
+fn tolerance_transcodes_vietnamese() {
+    let mut d = Drawing::new_imperial();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: ".VnTime".into(), font: ".VnTime".into(), ..Default::default() });
+    if let Some(st) = d.dim_styles.first_mut() {
+        st.text_style = ".VnTime".into();
+    }
+    let tol = cadcraft_doc::Tolerance { insert: Vec3::ZERO, dir: Vec3::new(1.0, 0.0, 0.0), style: "Standard".into(), text: "kÕt cÊu".into() };
+    let layout = tolerance_in(&d, &tol);
+    assert!(!layout.texts.is_empty());
+}
+
+#[test]
+fn dimension_short_text_resolves_font_from_style() {
+    let mut d = Drawing::new_imperial();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: "CustomDimStyle".into(), font: ".VnTime".into(), ..Default::default() });
+    if let Some(st) = d.dim_styles.first_mut() {
+        st.text_style = "CustomDimStyle".into();
+    }
+    let dim = cadcraft_doc::Dimension { text: "Õ <>".into(), ..lin_dim() };
+    let g = dimension_in(&d, &dim);
+    assert!(g.mtext.contains('ế'), "Expected transcoded 'ế', got: {}", g.mtext);
+}
+
+#[test]
+fn tolerance_short_text_resolves_font_from_style() {
+    let mut d = Drawing::new_imperial();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: "CustomTolStyle".into(), font: ".VnTime".into(), ..Default::default() });
+    if let Some(st) = d.dim_styles.first_mut() {
+        st.text_style = "CustomTolStyle".into();
+    }
+    let tol = cadcraft_doc::Tolerance { insert: Vec3::ZERO, dir: Vec3::new(1.0, 0.0, 0.0), style: "Standard".into(), text: "Õ".into() };
+    let layout = tolerance_in(&d, &tol);
+    assert!(!layout.texts.is_empty());
+}
+
+#[test]
+fn dimension_inspection_transcodes_label_and_rate() {
+    let mut d = Drawing::new_imperial();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: "CustomDimStyle".into(), font: ".VnTime".into(), ..Default::default() });
+    if let Some(st) = d.dim_styles.first_mut() {
+        st.text_style = "CustomDimStyle".into();
+    }
+    let mut dim = lin_dim();
+    dim.marks.inspect = Some(cadcraft_doc::Inspection { shape: 0, label: "KiÓm tra".into(), rate: "100% (®¹t)".into() });
+    let g = dimension_in(&d, &dim);
+    assert!(g.mtext.contains("Kiểm tra"), "Expected transcoded label, got: {}", g.mtext);
+    assert!(g.mtext.contains("100% (đạt)"), "Expected transcoded rate, got: {}", g.mtext);
+}
+
+#[test]
+fn mtext_transcodes_text_while_preserving_truecolor_and_formatting() {
+    let mut d = Drawing::new_imperial();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: "VNI-Helve".into(), font: "VNI-Helve".into(), ..Default::default() });
+
+    let mtext = cadcraft_doc::MText {
+        insert: Vec3::ZERO,
+        height: 2.5,
+        width: 100.0,
+        attach: 1,
+        rotation: 0.0,
+        style: "VNI-Helve".into(),
+        contents: r"\c16711680;NHOÂM 3003".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    let layout = layout_mtext_entity(&d, &mtext);
+    assert_eq!(layout.lines.len(), 1);
+    assert_eq!(layout.lines[0], "NHÔM 3003");
+    assert_eq!(layout.pieces.len(), 1);
+    assert_eq!(layout.pieces[0].color, Some(cadcraft_fonts::MTextColor::Rgb(16711680)));
+}
+
+#[test]
+fn mtext_tcvn3h_preserves_lowercase_control_codes_and_underline() {
+    let mut d = Drawing::new_imperial();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: ".VnTimeH".into(), font: ".VnTimeH".into(), ..Default::default() });
+
+    let mtext = cadcraft_doc::MText {
+        insert: Vec3::ZERO,
+        height: 2.5,
+        width: 100.0,
+        attach: 1,
+        rotation: 0.0,
+        style: ".VnTimeH".into(),
+        contents: r"\c16711680;\Ltiªu chuÈn\l\P\C1;b¶n vÏ".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    let layout = layout_mtext_entity(&d, &mtext);
+    assert_eq!(layout.lines.len(), 2);
+    assert_eq!(layout.lines[0], "TIÊU CHUẨN");
+    assert_eq!(layout.lines[1], "BẢN VẼ");
+    assert_eq!(layout.pieces[0].color, Some(cadcraft_fonts::MTextColor::Rgb(16711680)));
+    assert_eq!(layout.pieces[1].color, Some(cadcraft_fonts::MTextColor::Aci(1)));
+}
+
+#[test]
+fn mtext_stacked_fraction_transcodes_inner_text() {
+    let mut d = Drawing::new_imperial();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: ".VnTime".into(), font: ".VnTime".into(), ..Default::default() });
+
+    let mtext = cadcraft_doc::MText {
+        insert: Vec3::ZERO,
+        height: 2.5,
+        width: 100.0,
+        attach: 1,
+        rotation: 0.0,
+        style: ".VnTime".into(),
+        contents: r"\S®iÓm a/®iÓm b; mÐt vu«ng".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    let layout = layout_mtext_entity(&d, &mtext);
+    assert!(layout.lines[0].contains("mét vuông"));
+    assert!(layout.lines[0].contains("điểm a"));
+    assert!(layout.lines[0].contains("điểm b"));
+}
+
+#[test]
+fn mtext_inline_font_switch_and_group_scope_transcode() {
+    let d = Drawing::new_imperial();
+    let mtext = cadcraft_doc::MText {
+        insert: Vec3::ZERO,
+        height: 2.5,
+        width: 100.0,
+        attach: 1,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: r"{\f.VnTime;\c16711680;B¶n vÏ} \fArial;\C7;English text".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    let layout = layout_mtext_entity(&d, &mtext);
+    assert!(layout.lines[0].contains("Bản vẽ"));
+    assert!(layout.lines[0].contains("English text"));
+}
+
+#[test]
+fn dimension_override_preserves_mtext_truecolor_and_formatting() {
+    let mut d = Drawing::new_imperial();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: "VNI-Helve".into(), font: "VNI-Helve".into(), ..Default::default() });
+    if let Some(st) = d.dim_styles.first_mut() {
+        st.text_style = "VNI-Helve".into();
+    }
+    let dim = cadcraft_doc::Dimension { text: r"\c16711680;NHOÂM <>".into(), ..lin_dim() };
+    let g = dimension_in(&d, &dim);
+    assert!(g.mtext.starts_with(r"\c16711680;NHÔM"));
+}
+
+#[test]
+fn mtext_unterminated_unicode_escape_does_not_swallow_legacy_text() {
+    let transcoded = crate::transcode_mtext(r"\U+00B1tiªu chuÈn", Some(".VnTimeH"));
+    assert_eq!(transcoded, r"\U+00B1TIÊU CHUẨN");
+
+    let transcoded_mif = crate::transcode_mtext(r"\M+1ABCDtiªu chuÈn", Some(".VnTimeH"));
+    assert_eq!(transcoded_mif, r"\M+1ABCDTIÊU CHUẨN");
+
+    let text_with_escape = crate::transcode_mtext(r"tiªu chuÈn \U+00B1 0.5", Some(".VnTimeH"));
+    assert_eq!(text_with_escape, r"TIÊU CHUẨN \U+00B1 0.5");
+}
+
+#[test]
+fn mtext_dimension_x_escape_does_not_swallow_text() {
+    let transcoded = crate::transcode_mtext(r"tiªu\XchuÈn", Some(".VnTime"));
+    assert_eq!(transcoded, r"tiêu\Xchuẩn");
+
+    let transcoded_upper = crate::transcode_mtext(r"TI£U\XCHUÈN", Some(".VnTime"));
+    assert_eq!(transcoded_upper, r"TIÊU\XCHUẨN");
+}
+
+#[test]
+fn style_name_does_not_override_modern_or_shx_font() {
+    let mut d = Drawing::new_imperial();
+    let ts_arial = cadcraft_doc::TextStyle { name: "TCVN3".into(), font: "Arial".into(), ..Default::default() };
+    let ts_shx = cadcraft_doc::TextStyle { name: ".VnTime".into(), font: "romans.shx".into(), ..Default::default() };
+    d.text_styles.push(ts_arial);
+    d.text_styles.push(ts_shx.clone());
+
+    assert!(!style_font(&ts_shx).is_outline());
+
+    for style_name in ["TCVN3", ".VnTime"] {
+        for sample in ["João", "Più", "HÌNH DÁNG", "NHOÂM 3003"] {
+            let mtext = cadcraft_doc::MText {
+                insert: Vec3::ZERO,
+                height: 2.5,
+                width: 100.0,
+                attach: 1,
+                rotation: 0.0,
+                style: style_name.into(),
+                contents: sample.into(),
+                line_spacing: 1.0,
+                line_spacing_exact: false,
+                columns: None,
+                background: None,
+            };
+            let layout = layout_mtext_entity(&d, &mtext);
+            assert_eq!(layout.lines[0], sample, "style {style_name} must not transcode {sample:?}");
+        }
+    }
+}
+
+#[test]
+fn transcode_mtext_returns_borrowed_when_unmodified() {
+    assert!(matches!(crate::transcode_mtext(r"\c16711680;João\PPiù", Some("Arial")), std::borrow::Cow::Borrowed(_)));
+    assert!(matches!(crate::transcode_mtext(r"{\f.VnTime;ASCII 123}", None), std::borrow::Cow::Borrowed(_)));
+}
+
+#[test]
+fn mtext_unknown_escape_preserves_literal_and_transcodes_following_text() {
+    let transcoded = crate::transcode_mtext(r"\?tiªu chuÈn", Some(".VnTime"));
+    assert_eq!(transcoded, r"\?tiêu chuẩn");
+}
+
+#[test]
+fn mtext_trailing_backslash_does_not_append_space() {
+    let transcoded = crate::transcode_mtext(r"tiªu\", Some(".VnTime"));
+    assert_eq!(transcoded, r"tiêu\");
+}
+
+#[test]
+fn mtext_tcvn3_soft_hyphen_decodes_to_u_horn() {
+    // Why: TCVN3 encodes 'ư' as 0xAD (U+00AD); MTEXT transcoding and layout must turn it into 'ư' before glyph lookup.
+    let mut d = Drawing::new_metric();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: ".VnTime".into(), font: ".VnTime".into(), ..Default::default() });
+    let m = cadcraft_doc::MText {
+        insert: Vec3::ZERO,
+        height: 2.5,
+        width: 100.0,
+        attach: 1,
+        rotation: 0.0,
+        style: ".VnTime".into(),
+        contents: "t\u{00AD}êng n\u{00AD}íc".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    let layout = crate::layout_mtext_entity(&d, &m);
+    assert_eq!(layout.lines, vec!["tường nước"]);
+}
+
+#[test]
+fn fitted_text_entity_measures_transcoded_vni_text() {
+    // Why: 2-byte VNI "Baûn veõ" (8 chars) renders as "Bản vẽ" (6 chars); fitted_text_entity must fit using the transcoded string.
+    let mut d = Drawing::new_metric();
+    d.text_styles.push(cadcraft_doc::TextStyle { name: "Vni".into(), font: "VNI-Times".into(), ..Default::default() });
+    let t = cadcraft_doc::Text {
+        insert: Vec3::ZERO,
+        align_pt: Some(Vec3::new(15.0, 0.0, 0.0)),
+        height: 2.5,
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        value: "Baûn veõ".into(),
+        style: "Vni".into(),
+        halign: cadcraft_doc::HAlign::Fit,
+        valign: cadcraft_doc::VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    };
+    let fitted_vni = crate::fitted_text_entity(&d, &t, &t.value);
+    let unicode_t = cadcraft_doc::Text { value: "Bản vẽ".into(), ..t.clone() };
+    let fitted_uni = crate::fitted_text_entity(&d, &unicode_t, &unicode_t.value);
+    assert!((fitted_vni.width_factor - fitted_uni.width_factor).abs() < 1e-9);
+}

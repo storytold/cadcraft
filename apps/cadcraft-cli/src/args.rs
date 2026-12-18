@@ -131,6 +131,9 @@ pub(crate) struct Settings {
     /// The fonts tried, in order, for characters a font lacks, comma-separated (FONTFALLBACK)
     #[arg(long, value_name = "FONTS", env = "CADCRAFT_FONTFALLBACK")]
     pub(crate) fontfallback: Option<String>,
+    /// Disable legacy 8-bit font-name hinting (TCVN3/VNI)
+    #[arg(long, action = ArgAction::SetTrue, env = "CADCRAFT_DISABLE_LEGACY_FONT_HINT", value_parser = clap::builder::BoolishValueParser::new())]
+    pub(crate) disable_legacy_font_hint: bool,
 }
 
 impl Settings {
@@ -140,6 +143,7 @@ impl Settings {
         cadcraft_engine::settings_dir::set(self.settings_dir());
         cadcraft_engine::fonts::ttf::set_font_alt(self.fontalt.as_deref().unwrap_or(""));
         cadcraft_engine::fonts::ttf::set_fallback_fonts(self.fontfallback.as_deref().unwrap_or(""));
+        cadcraft_engine::fonts::legacy_encoding::set_legacy_font_hint_disabled(self.disable_legacy_font_hint);
     }
 
     /// The settings folder: `--config-dir`, else the platform's; `None` when the flag is empty or
@@ -878,13 +882,25 @@ mod tests {
     /// The subcommands that draw or run commands take the settings flags; the others refuse them.
     #[test]
     fn settings_flags() {
-        let Command::Convert(c) =
-            parse_args(&["convert", "a.dxf", "b.png", "--config-dir", "/p", "--fontalt", "Noto Sans", "--fontfallback="]).unwrap().command
+        let Command::Convert(c) = parse_args(&[
+            "convert",
+            "a.dxf",
+            "b.png",
+            "--config-dir",
+            "/p",
+            "--fontalt",
+            "Noto Sans",
+            "--fontfallback=",
+            "--disable-legacy-font-hint",
+        ])
+        .unwrap()
+        .command
         else {
             panic!("not convert")
         };
         assert_eq!(c.settings.config_dir, Some(PathBuf::from("/p")));
         assert_eq!((c.settings.fontalt.as_deref(), c.settings.fontfallback.as_deref()), (Some("Noto Sans"), Some("")));
+        assert!(c.settings.disable_legacy_font_hint);
         for empty in ["--config-dir=", "--config-dir= "] {
             let Command::Run(r) = parse_args(&["run", "--sample", empty]).unwrap().command else { panic!("not run") };
             assert_eq!(r.settings.settings_dir(), None, "`{empty}` is no settings folder");
@@ -901,7 +917,7 @@ mod tests {
         let cmd = command(|_| Some("".into()));
         for sub in cmd.get_subcommands().filter(|s| s.get_arguments().any(|a| a.get_id() == "fontalt")) {
             let env = |id: &str| sub.get_arguments().find(|a| a.get_id() == id).and_then(|a| a.get_env());
-            assert_eq!((env("fontalt"), env("fontfallback")), (None, None), "{}", sub.get_name());
+            assert_eq!((env("fontalt"), env("fontfallback"), env("disable_legacy_font_hint")), (None, None, None), "{}", sub.get_name());
             assert_eq!(env("config_dir"), Some(OsStr::new("CADCRAFT_CONFIG_DIR")), "{}", sub.get_name());
         }
     }
@@ -918,5 +934,23 @@ mod tests {
         assert!(text.contains("for 'CARGO_PKG_NAME'") && !text.contains("--fontalt"), "{text}");
         let text = parse_with(cmd(), &args(&["sample", "--fontalt", "x"])).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(text.contains("--fontalt"), "{text}");
+    }
+
+    #[test]
+    fn disable_legacy_font_hint_accepts_boolish_values_and_blank_env() {
+        let args = |a: &[&str]| a.iter().map(OsString::from).collect::<Vec<_>>();
+        for (val, expected) in [("1", true), ("0", false)] {
+            let cmd = Cli::command().mut_subcommand("sample", |s| s.mut_arg("disable_legacy_font_hint", |a| a.env(None).default_value(val)));
+            let Command::Sample(s) = parse_with(cmd, &args(&["sample", "bracket", "b.dxf"])).unwrap().command else {
+                panic!("not sample");
+            };
+            assert_eq!(s.settings.disable_legacy_font_hint, expected, "value {val:?}");
+        }
+
+        let cmd_blank = command(|k| (k == OsStr::new("CADCRAFT_DISABLE_LEGACY_FONT_HINT")).then(|| OsString::from("")));
+        let Command::Sample(s) = parse_with(cmd_blank, &args(&["sample", "bracket", "b.dxf"])).unwrap().command else {
+            panic!("not sample");
+        };
+        assert!(!s.settings.disable_legacy_font_hint);
     }
 }

@@ -385,3 +385,28 @@ fn hostile_values_never_panic() {
     let g = cadcraft_engine::render::dimension_in(s.doc().unwrap(), &dim(&s, &dm));
     assert!(g.text_height.is_finite());
 }
+
+#[test]
+fn style_json_reports_truetype_false_for_legacy_shx_font() {
+    let mut s = Session::new();
+    let res = s.execute("style", &json!({ "name": "VnShx", "font": "vnsimli.shx", "current": false })).unwrap();
+    let styles = res["styles"].as_array().unwrap();
+    let entry = styles.iter().find(|st| st["name"] == "VnShx").expect("VnShx style present");
+    assert_eq!(entry["trueType"], false);
+}
+
+#[test]
+fn props_set_fit_uses_transcoded_vni_width() {
+    // Why: Setting justify="Fit" on 2-byte VNI "Baûn veõ" must place align_pt at the transcoded "Bản vẽ" width, not the raw 8-char width.
+    let mut s = Session::new();
+    s.execute("style", &json!({ "name": "Vni", "font": "VNI-Times", "current": true })).unwrap();
+    let vni_h = handle(&s.execute("text", &json!({ "at": [0, 0], "text": "Baûn veõ", "height": 2.5 })).unwrap());
+    let uni_h = handle(&s.execute("text", &json!({ "at": [0, 10], "text": "Bản vẽ", "height": 2.5 })).unwrap());
+
+    set(&mut s, &vni_h, json!({ "justify": "Fit" }));
+    set(&mut s, &uni_h, json!({ "justify": "Fit" }));
+
+    let vni_end = text(&s, &vni_h).align_pt.unwrap().x;
+    let uni_end = text(&s, &uni_h).align_pt.unwrap().x;
+    assert!(near(vni_end, uni_end), "VNI Fit end {vni_end} != Unicode Fit end {uni_end}");
+}
