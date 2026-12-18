@@ -294,3 +294,20 @@ fn one_spline_asks_for_precision_then_joins_the_polyline_menu() {
     s.cmdline("").unwrap();
     assert!(s.running.is_none());
 }
+
+#[test]
+fn one_spline_on_a_locked_layer_is_not_converted() {
+    let mut s = Session::new();
+    s.execute("spline", &spline_pts(&[[0.0, 0.0], [2.0, 3.0], [4.0, 0.0]])).unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle;
+    s.execute("properties.set", &json!({ "handles": [h.hex()], "layer": "L1" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "L1", "locked": true })).unwrap();
+    s.set_selection(vec![h]);
+    s.cmdline("PEDIT").unwrap();
+    s.cmdline("Y").unwrap();
+    assert!(s.prompt_text().contains("precision"), "{}", s.prompt_text());
+    s.cmdline("").unwrap();
+    assert!(s.log.iter().any(|l| l == "The object is on a locked layer."), "{:?}", s.log);
+    assert!(matches!(s.doc().unwrap().entity(h).unwrap().kind, EntityKind::Spline(_)), "the spline stays");
+    assert!(s.prompt_text().contains("precision"), "still asking, not the polyline menu: {}", s.prompt_text());
+}

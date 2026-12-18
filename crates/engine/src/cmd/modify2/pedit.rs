@@ -561,8 +561,13 @@ impl Interactive for PeditM {
                 Ok(Step::Continue)
             }
             PPhase::SPrecision => {
-                let precision = spline_precision(&i)?;
                 let h = self.h.ok_or_else(|| other("No object."))?;
+                // Same refusal as later polyline edits and as SPLINEDIT: do not sample or replace a
+                // spline on a locked layer.
+                if curves::is_locked(s, h) {
+                    return Err(other("The object is on a locked layer."));
+                }
+                let precision = spline_precision(&i)?;
                 let e = curves::entity(s, h)?;
                 let EntityKind::Spline(sp) = &e.kind else { return Err(other("Object selected is not a spline.")) };
                 let pl = super::splinedit::spline_to_poly(sp, precision);
