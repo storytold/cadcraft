@@ -49,9 +49,10 @@ pub fn hit_polylines(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
                     if !outline.is_empty() {
                         let cols = ins.cols.clamp(1, 10_000);
                         let rows = ins.rows.clamp(1, 10_000);
-                        // Bound copies and vertices the same way block expansion is bounded so
+                        // Charge each copy what the renderer charges (one for the copy, one per
+                        // block entity) so the same copies have an outline here as are drawn, and
                         // a hostile MINSERT grid cannot exhaust memory.
-                        let cost = outline.len().max(blk.entities.len().saturating_add(1));
+                        let cost = blk.entities.len().saturating_add(1);
                         let mut budget = cadcraft_render::MAX_BLOCK_EXPANSION;
                         'copies: for r in 0..rows {
                             for c in 0..cols {
@@ -913,6 +914,28 @@ mod xclip_selection_tests {
     }
 
     #[test]
+    fn hidden_xclip_frame_stays_out_of_drawing_extents() {
+        // Far from the visible line, a reference whose parts are all frozen draws nothing at
+        // XCLIPFRAME 0: its boundary stays selectable but must not stretch ZOOM Extents.
+        let clip = ClipBoundary::new(vec![Vec2::new(98.0, 97.0), Vec2::new(112.0, 103.0)]);
+        for inverted in [false, true] {
+            let mut clip = clip.clone();
+            clip.inverted = inverted;
+            let (mut d, h) = insert_with_line("BC", (100.0, 100.0), (110.0, 100.0), "Hidden", clip);
+            let line = DocLine { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(10.0, 0.0, 0.0) };
+            d.add(&Space::Model, Common::default(), EntityKind::Line(line)).unwrap();
+            d.layers.iter_mut().find(|l| l.name == "Hidden").unwrap().frozen = true;
+            let win = Bounds2::new(Vec2::new(96.0, 95.0), Vec2::new(114.0, 105.0));
+            for frame in [0, 2] {
+                d.header.set_i64("XCLIPFRAME", frame);
+                assert_eq!(select_window(&d, &Space::Model, win, false), vec![h], "window inverted={inverted} frame={frame}");
+                let ext = d.extents(&Space::Model);
+                assert_eq!(ext.max.x > 50.0, frame != 0, "extents {ext:?} inverted={inverted} frame={frame}");
+            }
+        }
+    }
+
+    #[test]
     fn inverted_xclip_boundary_counts_in_selection() {
         // Block base == insert point, so block coordinates equal world coordinates.
         let mut clip = ClipBoundary::new(vec![Vec2::new(33.0, 28.0), Vec2::new(37.0, 32.0)]);
@@ -958,7 +981,8 @@ mod xclip_selection_tests {
                     ins.row_spacing = 20.0;
                 }
             });
-            // Non-base copies' hypotenuses lie strictly inside the array's bounding box.
+            // The fences cross non-base copies' hypotenuses away from the array's bounding box,
+            // whose edges only the hypotenuses' end points touch.
             assert_eq!(select_fence(&d, &Space::Model, &[Vec2::new(24.0, 34.0), Vec2::new(26.0, 36.0)]), vec![h], "col 1 fence frame={frame}");
             assert_eq!(
                 select_polygon(&d, &Space::Model, &[Vec2::new(24.0, 34.0), Vec2::new(26.0, 36.0), Vec2::new(26.0, 34.0)], true),

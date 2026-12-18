@@ -385,7 +385,8 @@ fn insert_bounds<'a>(
     }
     // A reference to a missing block (an unloaded xref, a purged definition) or to an empty
     // one draws nothing, so it contributes nothing: ZOOM Extents must not fly off to its
-    // insertion point. Attributes below still count.
+    // insertion point. Attributes below still count, and so does an active XCLIP boundary
+    // where it is selectable or drawn (see below).
     let mut b = Bounds2::EMPTY;
     if let Some(blk) = d.block(&ins.block) {
         let m = ins.transform(blk.base.xy());
@@ -403,10 +404,15 @@ fn insert_bounds<'a>(
         b = if inner.is_empty() { Bounds2::EMPTY } else { Bounds2::from_points(inner.corners().map(|c| m.apply(c))) };
         // XCLIP: an active boundary is itself selectable (even when every block part is
         // hidden) and its box is part of the reference's bounds (for an inverted clip,
-        // unioned with the block's).
+        // unioned with the block's). The drawing's extents count only what is drawn: with
+        // XCLIPFRAME 0 the frame is not, so there the box only replaces drawn contents.
         if let Some(c) = ins.clip.as_ref().filter(|c| c.active()) {
             let cb = Bounds2::from_points(c.polygon().into_iter().map(|p| m.apply(p)));
-            b = if c.inverted { b.union(&cb) } else { cb };
+            if !off_counts || d.header.i64("XCLIPFRAME", 2) != 0 {
+                b = if c.inverted { b.union(&cb) } else { cb };
+            } else if !c.inverted && !b.is_empty() {
+                b = cb;
+            }
         }
         if ins.cols > 1 || ins.rows > 1 {
             // The grid's four corner copies (as many as are drawn): turned, the far corner
