@@ -35,7 +35,7 @@ impl Session {
             return Err(EngineError::Disabled(spec.id.into(), why));
         }
         let before = self.state().ok().map(|s| (s.doc.clone(), s.selection.clone(), s.uid));
-        let editing = self.state().is_ok_and(|s| s.block_edit.is_some());
+        let editor_epoch = self.state().ok().map(|s| s.editor_epoch);
         let run = spec.run;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(self, params)));
         let result = match result {
@@ -61,8 +61,10 @@ impl Session {
             (Some(m), Ok(_)) => Err(EngineError::Other(m)),
             (_, r) => r,
         };
-        // Opening or closing the Block Editor swaps the whole drawing: nothing in it changed.
-        if self.state().is_ok_and(|s| s.block_edit.is_some()) == editing {
+        // Opening, switching or closing the Block Editor swaps the whole drawing: nothing in it
+        // changed, and what `before` holds is another drawing than the one now active. A refused
+        // request can have been through a switch too (a handler ran while its command ended).
+        if self.state().ok().map(|s| s.editor_epoch) == editor_epoch {
             self.after_command(before.as_ref().map(|b| &b.0), before.as_ref().map(|b| b.2), spec.undoable && result.is_ok());
         }
         let result = match (result, &before) {

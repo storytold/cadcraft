@@ -359,3 +359,101 @@ fn an_edit_after_a_routine_closed_the_editor_clears_redo_and_is_its_own_step() {
     assert_eq!(s.state().unwrap().redo.len(), 0, "a new edit ends what Redo could bring back");
     assert_eq!(undo_len(&s), host_undo + 1, "the line is its own undo step");
 }
+
+/// A routine that closes the editor and then erases directly (no command, so no step): the
+/// edit ends what Redo could bring back, or Redo restores a drawing from before the erasure.
+#[test]
+fn a_direct_erase_after_a_routine_closed_the_editor_clears_redo() {
+    let mut s = Session::new();
+    s.cmdline(r#"(progn (command "_.PLINE" '(0 0) '(6 0) '(6 6) '(0 6) "_Close") (setq victim (entlast)))"#).unwrap();
+    let l = line(&mut s, [20.0, 20.0], [22.0, 20.0]);
+    s.execute("block", &json!({ "name": "Door", "base": [20.0, 20.0], "handles": [l.hex()] })).unwrap();
+    line(&mut s, [0.0, 90.0], [5.0, 90.0]);
+    s.undo().unwrap();
+    assert_eq!(s.state().unwrap().redo.len(), 1);
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+
+    s.lisp_eval("(progn (command \"_.bclose\") (entdel victim))", false, false, Vec::new()).unwrap();
+
+    assert!(!in_editor(&s));
+    assert_eq!(s.state().unwrap().redo.len(), 0, "a direct edit of the host ends its Redo");
+}
+
+/// A refused close must not run the outer command's association pass on the block the handler
+/// switched to, against the drawing it was started in.
+#[test]
+fn a_refused_close_leaves_the_successor_editors_hatches_alone() {
+    let mut s = host();
+    // Leaf gets an associative hatch whose loop does not match its source: a pass that takes the
+    // hatch for a new one detaches it.
+    s.cmdline(
+        r#"(progn (setvar "HPASSOC" 1)
+        (command "_.PLINE" '(40 0) '(46 0) '(46 6) '(40 6) "_Close") (setq a (entlast))
+        (command "_.PLINE" '(60 0) '(66 0) '(66 6) '(60 6) "_Close") (setq b (entlast))
+        (command "_.HATCH" "_u" "45" 1 "_n" (ssadd a) ""))"#,
+    )
+    .unwrap();
+    let hatch = s.doc().unwrap().model.iter().find_map(|e| matches!(e.kind, cadcraft_engine::doc::EntityKind::Hatch(_)).then_some(e.handle)).unwrap();
+    let plines: Vec<Handle> = s.doc().unwrap().model.iter().filter(|e| e.handle != hatch).map(|e| e.handle).collect();
+    let second = plines[0];
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(hatch, |e| {
+            if let cadcraft_engine::doc::EntityKind::Hatch(h) = &mut e.kind {
+                h.loops[0].sources = vec![second];
+            }
+        })
+        .unwrap();
+    let mut picks = plines.clone();
+    picks.push(hatch);
+    s.execute("block", &json!({ "name": "Mixed", "base": [40.0, 0.0], "handles": picks.iter().map(|h| h.hex()).collect::<Vec<_>>() })).unwrap();
+    s.set_selection(Vec::new());
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+    s.lisp_eval("(defun *error* (m) (command \"_.bedit\" \"Mixed\"))", false, false, Vec::new()).unwrap();
+    s.lisp_eval("(getint \"n: \")", false, false, Vec::new()).unwrap();
+
+    assert!(s.execute("bclose", &json!({ "save": false })).is_err());
+
+    assert_eq!(s.state().unwrap().block_editor(), Some("Mixed"));
+    let associative = s.doc().unwrap().model.iter().find_map(|e| match &e.kind {
+        cadcraft_engine::doc::EntityKind::Hatch(h) => Some(h.associative),
+        _ => None,
+    });
+    assert_eq!(associative, Some(true), "the refused close changed nothing in Mixed");
+}
+
+/// U inside a routine that closed the editor goes on to the host's own steps: it takes the last
+/// one back, and what it put on Redo stays there when the routine ends.
+#[test]
+fn a_routine_u_after_closing_the_editor_keeps_the_redo_it_made() {
+    let mut s = host();
+    line(&mut s, [0.0, 90.0], [5.0, 90.0]);
+    let host_undo = undo_len(&s);
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+
+    s.lisp_eval("(progn (command \"_.bclose\") (command \"_.u\"))", false, false, Vec::new()).unwrap();
+
+    assert!(!in_editor(&s));
+    assert_eq!(undo_len(&s), host_undo - 1, "U took the host's last step back");
+    assert_eq!(s.state().unwrap().redo.len(), 1, "and REDO can bring it back");
+}
+
+/// The routine opens and closes the editor again after its direct edit: Redo went at the edit,
+/// not at the end, so the second switch cannot bring it back.
+#[test]
+fn a_direct_erase_then_another_editor_round_trip_keeps_redo_cleared() {
+    let mut s = Session::new();
+    s.cmdline(r#"(progn (command "_.PLINE" '(0 0) '(6 0) '(6 6) '(0 6) "_Close") (setq victim (entlast)))"#).unwrap();
+    let l = line(&mut s, [20.0, 20.0], [22.0, 20.0]);
+    s.execute("block", &json!({ "name": "Door", "base": [20.0, 20.0], "handles": [l.hex()] })).unwrap();
+    line(&mut s, [0.0, 90.0], [5.0, 90.0]);
+    s.undo().unwrap();
+    assert_eq!(s.state().unwrap().redo.len(), 1);
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+
+    s.lisp_eval("(progn (command \"_.bclose\") (entdel victim) (command \"_.bedit\" \"Door\") (command \"_.bclose\"))", false, false, Vec::new())
+        .unwrap();
+
+    assert!(!in_editor(&s));
+    assert_eq!(s.state().unwrap().redo.len(), 0);
+}

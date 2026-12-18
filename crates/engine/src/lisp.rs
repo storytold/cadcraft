@@ -824,6 +824,12 @@ impl Session {
         self.lisp.active
     }
 
+    /// A routine runs whose snapshots are another Block Editor session's than the active
+    /// drawing's: what it edits directly now has no undo step of the routine's to hold it.
+    pub(crate) fn lisp_foreign_routine(&self) -> bool {
+        self.lisp.active && self.routine_steps().is_none()
+    }
+
     /// Whether the running routine takes the undo steps of the commands run in the active
     /// drawing ([`Session::lisp_record_step`]): it runs in this drawing's Block Editor session.
     /// After the editor was switched or closed under it, a command's step is its own.
