@@ -932,6 +932,14 @@ fn write_page(
     images: &mut std::collections::HashMap<(usize, u32, u32), KrillaImage>,
     portrait_media: bool,
 ) -> std::result::Result<(), Failure> {
+    // A twisted window clips further to its rotated polygon (as PNG blanks to it).
+    // Build it before starting the page or pushing any clip: a polygon that cannot
+    // be built is an error, not a silent fallback to the rectangle alone, and no
+    // early return may leave an empty page or an unbalanced surface clip stack.
+    let poly = match p.clip_poly.as_deref() {
+        Some(points) => Some(polygon_path(points).ok_or_else(|| IoError::Format("the window clip polygon cannot be built".into()))?),
+        None => None,
+    };
     let (w, h) = (p.media.x as f32, p.media.y as f32);
     let turned = portrait_media && w > h;
     let (pw, ph) = if turned { (h, w) } else { (w, h) };
@@ -945,14 +953,6 @@ fn write_page(
         let link = LinkAnnotation::new(rect, Target::Action(LinkAction::new(uri).into()));
         page.add_annotation(Annotation::new_link(link, None));
     }
-    // A twisted window clips further to its rotated polygon (as PNG blanks to it).
-    // Build it before pushing any clip: a polygon that cannot be built is an
-    // error, not a silent fallback to the rectangle alone, and no early return
-    // may leave the surface's clip stack unbalanced.
-    let poly = match p.clip_poly.as_deref() {
-        Some(points) => Some(polygon_path(points).ok_or_else(|| IoError::Format("the window clip polygon has a non-finite point".into()))?),
-        None => None,
-    };
     let mut surface = page.surface();
     // The surface's y axis points down; flip it so we draw in PDF points (y up). Turned: the
     // sheet's (x, y) lands at (h - y, x) on the page, y up.
@@ -1487,8 +1487,9 @@ mod saved_setup_tests {
         assert!(!cadcraft_geom::point_in_polygon(poly, past_edge), "past the window edge is outside the polygon clip");
     }
 
-    /// A window clip polygon that cannot be built (a non-finite point) fails the
-    /// page instead of silently falling back to the rectangle clip alone.
+    /// A window clip polygon that cannot be built (a non-finite point, too few
+    /// points or an out-of-range coordinate) fails the page instead of silently
+    /// falling back to the rectangle clip alone.
     #[test]
     fn an_unbuildable_window_clip_polygon_fails_the_page() {
         let metadata = Metadata { creator: "CADCraft".into(), producer: "CADCraft".into(), ..Metadata::default() };
@@ -1505,8 +1506,8 @@ mod saved_setup_tests {
         };
         let mut fonts = fonts::Fonts::new(true);
         let mut images = std::collections::HashMap::new();
-        match write_page(writer.document_mut(), &page, &Groups::default(), &mut fonts, &mut images) {
-            Err(Failure::Io(IoError::Format(msg))) => assert!(msg.contains("window clip polygon has a non-finite point"), "{msg}"),
+        match write_page(writer.document_mut(), &page, &Groups::default(), &mut fonts, &mut images, false) {
+            Err(Failure::Io(IoError::Format(msg))) => assert!(msg.contains("window clip polygon cannot be built"), "{msg}"),
             Err(_) => panic!("expected a format error"),
             Ok(()) => panic!("the unbuildable window clip polygon must fail the page"),
         }
