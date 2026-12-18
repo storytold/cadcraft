@@ -43,6 +43,11 @@ mod outline;
 const PT_PER_MM: f64 = 72.0 / 25.4;
 /// Widest stroke the PDF writer draws, in points: wider ones are clamped to it in [`stroke_width_pt`].
 const MAX_STROKE_PT: f64 = 100.0;
+/// Widest pen-generated fill a drawing can carry, in millimetres: `Lineweight::Mm100` holds
+/// hundredths of a millimetre in a `u16`, so pen-style strokes turned into fills can reach this
+/// far even though PDF strokes are clamped at `MAX_STROKE_PT`. Keeps the hatch-generation margin
+/// bounded by the lineweight representation instead of the PDF stroke cap.
+const MAX_PEN_LINEWEIGHT_MM: f64 = 655.35;
 /// Room kept beyond a stroke's width for its joins, in points.
 const STROKE_MARGIN_PT: f64 = 1.0;
 /// Largest sheet side we accept, in millimetres (PDF viewers cap pages at 200 inches anyway).
@@ -497,6 +502,7 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
         for (s, po) in items {
             // Once the budget is spent no link is built (scanned and cloned) for later pages.
             let mut page = sheet(drawn, s, po, if annotations_left == 0 { &links[..0] } else { &links })?;
+            page.plan(drawn, po, &fonts);
             // Only targets `write_page` accepts count against the budget.
             page.links.retain(|(_, url)| uri(url).is_some());
             page.links.truncate(annotations_left);
@@ -678,25 +684,59 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         None if placed => Bounds2::new(sheet.printable.min * k, sheet.printable.max * k),
         None => Bounds2::new(Vec2::ZERO, media),
     };
-    // With a window, a primitive is written only when its clipped geometry still has ink inside
-    // the plot area; elsewhere this is the legacy whole-space list and every primitive is kept.
-    let visible: Vec<bool> = if windowed {
-        list.prims.iter().map(|prim| emits(prim, list.points(prim), &map, &clip_pt, true)).collect()
-    } else {
-        vec![true; list.prims.len()]
-    };
-    // The layers drawn on, in order of first use.
-    let mut layers: Vec<u32> = Vec::new();
-    if o.layers {
-        let mut seen = std::collections::HashSet::new();
-        for (i, l) in list.prim_layers.iter().enumerate() {
-            if visible.get(i).copied().unwrap_or(true) && (*l as usize) < d.layers.len() && seen.insert(*l) {
-                layers.push(*l);
+    let links = links(&list, &map, &clip_pt, links_to);
+    Ok(SheetPage { media, list, map, clip_pt, windowed, visible: Vec::new(), layers: Vec::new(), links, label: sheet_name(space) })
+}
+
+impl SheetPage {
+    /// Decide which primitives write ink inside `clip_pt` and which drawing layers are used, using
+    /// `fonts`' current embedding state (through a clone probe) so text glyphs follow the exact
+    /// path [`marks`] will write. Non-window plots keep every primitive as before.
+    fn plan(&mut self, d: &Drawing, o: &PdfOptions, fonts: &fonts::Fonts) {
+        let texts = fonts::texts(&self.list);
+        let mut probe = fonts.clone();
+        let mut visible = Vec::with_capacity(self.list.prims.len());
+        for (i, prim) in self.list.prims.iter().enumerate() {
+            let vis = if !self.windowed {
+                true
+            } else {
+                let raw = self.list.points(prim);
+                if raw.iter().any(|q| !q.is_finite()) {
+                    false
+                } else {
+                    let text = u32::try_from(i).ok().and_then(|k| texts.get(&k).copied());
+                    match text {
+                        Some(t) if probe.would_embed(&t.glyph.face) => {
+                            let vis = glyph_placement(t, &self.map, &self.clip_pt).is_some();
+                            if vis {
+                                let _ = probe.font(&t.glyph.face);
+                            }
+                            vis
+                        }
+                        other => {
+                            let vis = emits(prim, raw, &self.map, &self.clip_pt, true);
+                            if vis && let Some(t) = other {
+                                let _ = probe.font(&t.glyph.face);
+                            }
+                            vis
+                        }
+                    }
+                }
+            };
+            visible.push(vis);
+        }
+        self.visible = visible;
+        let mut layers = Vec::new();
+        if o.layers {
+            let mut seen = std::collections::HashSet::new();
+            for (i, l) in self.list.prim_layers.iter().enumerate() {
+                if self.visible.get(i).copied().unwrap_or(true) && (*l as usize) < d.layers.len() && seen.insert(*l) {
+                    layers.push(*l);
+                }
             }
         }
+        self.layers = layers;
     }
-    let links = links(&list, &map, &clip_pt, links_to);
-    Ok(SheetPage { media, list, map, clip_pt, windowed, visible, layers, links, label: sheet_name(space) })
 }
 
 /// Source and destination origins for the shared model-space PDF/PNG placement behavior.
@@ -1057,9 +1097,11 @@ fn krilla_failure(e: KrillaError) -> Failure {
     Failure::Io(IoError::Format(format!("PDF export failed: {e}")))
 }
 
-/// The widest lineweight (mm) anything in `d` or `table` can plot with, capped at the width the
-/// writer draws (`MAX_STROKE_PT`). Entities, layers, styles and `LWDEFAULT` are all scanned, so
-/// the view margin follows the drawing's own lineweights rather than one fixed width.
+/// The widest lineweight (mm) anything in `d` or `table` can plot with, bounded by the
+/// lineweight representation ([`MAX_PEN_LINEWEIGHT_MM`]). Entities, layers, styles and
+/// `LWDEFAULT` are all scanned, so the view margin follows the drawing's own lineweights rather
+/// than one fixed width; pen-style fills use this full width even though PDF strokes are clamped
+/// separately by [`stroke_width_pt`] at [`MAX_STROKE_PT`].
 fn max_plotted_lineweight_mm(d: &Drawing, lineweights: bool, table: Option<&cadcraft_doc::PlotStyleTable>) -> f64 {
     if !lineweights {
         return 0.0;
@@ -1077,7 +1119,7 @@ fn max_plotted_lineweight_mm(d: &Drawing, lineweights: bool, table: Option<&cadc
     if let Some(t) = table {
         for s in &t.styles {
             if let Some(w) = s.lineweight {
-                max = max.max(f64::from(w.min(211)) / 100.0);
+                max = max.max(f64::from(w) / 100.0);
             }
         }
     }
@@ -1095,7 +1137,7 @@ fn max_plotted_lineweight_mm(d: &Drawing, lineweights: bool, table: Option<&cadc
     for b in d.blocks.values() {
         scan(&b.entities, &mut max);
     }
-    max.min(MAX_STROKE_PT / PT_PER_MM)
+    max.min(MAX_PEN_LINEWEIGHT_MM)
 }
 
 /// Stroke width of a primitive in points, clamped to what the writer accepts.
@@ -1122,9 +1164,58 @@ fn polyline_runs(prim: &DPrim, raw: &[Vec2], map: &Map, clip_pt: &Bounds2, windo
     if inside { vec![pts] } else { clip::clip_polyline(&pts, &reach) }
 }
 
-/// Whether a run from [`polyline_runs`] produces a stroke or a dot when written.
-fn run_draws(run: &[Vec2]) -> bool {
-    !run.is_empty() && run.iter().all(|q| coord(*q).is_some())
+/// Distance from `p` to the axis-aligned rectangle `r` (0 when inside).
+fn point_rect_distance(p: Vec2, r: &Bounds2) -> f64 {
+    let dx = (r.min.x - p.x).max(0.0).max(p.x - r.max.x);
+    let dy = (r.min.y - p.y).max(0.0).max(p.y - r.max.y);
+    (dx * dx + dy * dy).sqrt()
+}
+
+/// Distance from `p` to the segment `a`-`b`.
+fn point_segment_distance(p: Vec2, a: Vec2, b: Vec2) -> f64 {
+    let ab = b - a;
+    let len2 = ab.x * ab.x + ab.y * ab.y;
+    if !len2.is_finite() || len2 <= 1e-24 {
+        return p.dist(a);
+    }
+    let t = (((p.x - a.x) * ab.x + (p.y - a.y) * ab.y) / len2).clamp(0.0, 1.0);
+    p.dist(a + ab * t)
+}
+
+/// Whether a round-capped and round-joined stroke of half-width `radius` on `a`-`b` meets `r`.
+fn segment_meets_rect(a: Vec2, b: Vec2, r: &Bounds2, radius: f64) -> bool {
+    if clip::clip_segment(a, b, r).is_some() {
+        return true;
+    }
+    if radius <= 0.0 {
+        return false;
+    }
+    // For a segment and a convex rectangle, the closest pair is either a segment end to the
+    // rectangle or a rectangle corner to the segment.
+    point_rect_distance(a, r) <= radius
+        || point_rect_distance(b, r) <= radius
+        || r.corners().iter().any(|&c| point_segment_distance(c, a, b) <= radius)
+}
+
+/// Whether a run from [`polyline_runs`] puts stroke ink inside `clip_pt`: its round-capped and
+/// round-joined stroke of `w` points overlaps the plot area, or its zero-length dot does. A run
+/// only inside the wider clipping reach does not count (#4293).
+fn run_emits(run: &[Vec2], clip: &Bounds2, w: f64) -> bool {
+    if run.is_empty() || run.iter().any(|q| coord(*q).is_none()) {
+        return false;
+    }
+    let first = run[0];
+    if run.iter().all(|q| q.dist(first) <= 1e-12) {
+        let d = if w > 0.0 { w } else { f64::from(HAIRLINE_DOT_PT) };
+        return point_rect_distance(first, clip) <= d / 2.0;
+    }
+    // A zero-width stroke is a hairline whose device width is viewer-dependent; keep the
+    // conservative margin so an edge just beside the plot area is not culled.
+    let radius = if w > 0.0 { w / 2.0 } else { STROKE_MARGIN_PT };
+    run.windows(2).any(|seg| match (seg.first(), seg.get(1)) {
+        (Some(a), Some(b)) => segment_meets_rect(*a, *b, clip, radius),
+        _ => false,
+    })
 }
 
 /// Triangles of a filled primitive mapped to page points and clipped to `clip_pt`.
@@ -1134,9 +1225,19 @@ fn clipped_tris(raw: &[Vec2], map: &Map, clip_pt: &Bounds2, windowed: bool) -> V
     if inside { mapped } else { clip::clip_triangles(&mapped, clip_pt) }
 }
 
-/// The drawable triangle corners of a clipped fill.
+/// The drawable, non-zero-area triangle corners of a clipped fill.
 fn triangle_faces(tris: &[Vec2]) -> Vec<[outline::Pt; 3]> {
-    tris.as_chunks::<3>().0.iter().filter_map(|[a, b, c]| Some([coord(*a)?, coord(*b)?, coord(*c)?])).collect()
+    tris.as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|[a, b, c]| {
+            let area = (*b - *a).cross(*c - *a);
+            if !area.is_finite() || area.abs() <= 1e-12 {
+                return None;
+            }
+            Some([coord(*a)?, coord(*b)?, coord(*c)?])
+        })
+        .collect()
 }
 
 /// Whether a point primitive paints its marker where it meets `clip_pt`.
@@ -1151,10 +1252,13 @@ fn point_draws(raw: &[Vec2], map: &Map, clip_pt: &Bounds2, w: f64) -> bool {
 /// geometry the writer draws, not from a bounding-box guess, so a primitive whose box overlaps
 /// a window corner while lying outside it opens no empty PDF layer (#4293).
 fn emits(prim: &DPrim, raw: &[Vec2], map: &Map, clip_pt: &Bounds2, windowed: bool) -> bool {
+    if raw.iter().any(|q| !q.is_finite()) {
+        return false;
+    }
     match prim.kind {
         Kind::Infinite { .. } | Kind::Polyline => {
             let w = stroke_width_pt(prim);
-            polyline_runs(prim, raw, map, clip_pt, windowed, w).iter().any(|run| run_draws(run))
+            polyline_runs(prim, raw, map, clip_pt, windowed, w).iter().any(|run| run_emits(run, clip_pt, w))
         }
         Kind::Point => point_draws(raw, map, clip_pt, stroke_width_pt(prim)),
         Kind::Tris | Kind::Mask => !triangle_faces(&clipped_tris(raw, map, clip_pt, windowed)).is_empty(),
@@ -1333,9 +1437,10 @@ fn point(s: &mut Surface<'_>, batch: &mut Option<(StrokeStyle, PathBuilder)>, ma
     }
 }
 
-/// Write one glyph as text in its embedded font: font size 1, placed by the glyph's matrix (one
-/// em along each axis). A glyph whose matrix is out of range or collapses is left out.
-fn glyph(s: &mut Surface<'_>, font: kr::text::Font, t: &cadcraft_render::PlotText, map: &Map, clip_pt: &Bounds2, rgb: Rgb, transparency: u8) {
+/// The glyph matrix `glyph` writes when the glyph's shaped bounds meet `clip_pt` and its em
+/// matrix is in range and non-collapsed. Shared with the page's visibility plan so an embedded
+/// glyph is kept exactly when the font path will write ink for it.
+fn glyph_placement(t: &cadcraft_render::PlotText, map: &Map, clip_pt: &Bounds2) -> Option<(f32, f32, f32, f32, f32, f32)> {
     let k = map.s * map.k;
     let g = &t.glyph;
     let pt = map.pt(g.origin);
@@ -1343,21 +1448,25 @@ fn glyph(s: &mut Surface<'_>, font: kr::text::Font, t: &cadcraft_render::PlotTex
     // glyphs whose origin sits just outside `clip_pt` are kept whenever their ink enters the clip.
     if t.bounds.is_empty() {
         if !clip_pt.contains(pt) {
-            return;
+            return None;
         }
     } else {
         let glyph_pt = Bounds2::from_points(t.bounds.corners().map(|c| map.pt(c)));
         if !clip_pt.intersects(&glyph_pt) {
-            return;
+            return None;
         }
     }
-    let (Some((a, b)), Some((c, d)), Some((e, f))) = (coord(g.x * k), coord(g.y * k), coord(pt)) else { return };
+    let (Some((a, b)), Some((c, d)), Some((e, f))) = (coord(g.x * k), coord(g.y * k), coord(pt)) else { return None };
     let det = a * d - b * c;
-    if !det.is_finite() || det == 0.0 {
-        return;
-    }
-    let text = g.ch.to_string();
-    let glyphs = [KrillaGlyph::new(GlyphId::new(u32::from(g.gid)), 0.0, 0.0, 0.0, 0.0, 0..text.len(), None)];
+    (det.is_finite() && det != 0.0).then_some((a, b, c, d, e, f))
+}
+
+/// Write one glyph as text in its embedded font: font size 1, placed by the glyph's matrix (one
+/// em along each axis). A glyph whose matrix is out of range or collapses is left out.
+fn glyph(s: &mut Surface<'_>, font: kr::text::Font, t: &cadcraft_render::PlotText, map: &Map, clip_pt: &Bounds2, rgb: Rgb, transparency: u8) {
+    let Some((a, b, c, d, e, f)) = glyph_placement(t, map, clip_pt) else { return };
+    let text = t.glyph.ch.to_string();
+    let glyphs = [KrillaGlyph::new(GlyphId::new(u32::from(t.glyph.gid)), 0.0, 0.0, 0.0, 0.0, 0..text.len(), None)];
     // The writer sets glyphs upright on a y-down surface: flip the em's y axis back.
     s.push_transform(&Transform::from_row(a, b, -c, -d, e, f));
     s.set_stroke(None);
@@ -1497,7 +1606,9 @@ mod saved_setup_tests {
         d.add(&Space::Model, Common::default(), line(-100.0, 100.0, 20.0)).unwrap();
         d.add(&Space::Model, Common::default(), line(-3000.0, -2990.0, 50.0)).unwrap();
         let o = json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [60, 100]]});
-        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &[]).unwrap();
+        let opts = PdfOptions::from_json(&o);
+        let mut p = sheet(&d, &Space::Model, &opts, &[]).unwrap();
+        p.plan(&d, &opts, &fonts::Fonts::new(true));
         let shown: Vec<&cadcraft_render::DPrim> = p.list.prims.iter().zip(&p.visible).filter(|(_, v)| **v).map(|(prim, _)| prim).collect();
         assert_eq!(shown.len(), 2, "the line beside the window is left out");
         let span = |prim: &cadcraft_render::DPrim| {
@@ -1531,12 +1642,12 @@ mod saved_setup_tests {
             ..Default::default()
         };
         assert!((max_plotted_lineweight_mm(&d, true, Some(&table)) - 2.11).abs() < 1e-12);
-        // Programmatic lineweights may exceed the standard table; they are still followed, up to
-        // the writer's clamp.
+        // Programmatic lineweights may exceed the standard table; the generation margin follows
+        // the full lineweight (pen fills can use it) while PDF strokes stay clamped separately.
         d.add(&Space::Model, common(Lineweight::Mm100(500)), line).unwrap();
         assert!((max_plotted_lineweight_mm(&d, true, None) - 5.0).abs() < 1e-12);
         d.layers[0].lineweight = Lineweight::Mm100(10000);
-        assert!((max_plotted_lineweight_mm(&d, true, None) - MAX_STROKE_PT / PT_PER_MM).abs() < 1e-12);
+        assert!((max_plotted_lineweight_mm(&d, true, None) - 100.0).abs() < 1e-12);
     }
 
     /// An explicit `scale` beats a saved scale to fit, in the PDF as in the preview.
@@ -1546,5 +1657,71 @@ mod saved_setup_tests {
         let m = map(&d, json!({"scale": 0.25}));
         assert!((m.s - 0.25).abs() < 1e-12, "{}", m.s);
         assert!(m.from.dist(Vec2::new(428.0, 297.0)) < 1e-9 && m.to.dist(Vec2::new(148.5, 105.0)) < 1e-9, "still placed: {:?} {:?}", m.from, m.to);
+    }
+
+    /// A polyline is kept only when its stroke ink meets the plot area, not merely when it lies
+    /// inside the wider clipping reach (#4293).
+    #[test]
+    fn polyline_visibility_uses_stroke_ink_not_the_wider_clip_reach() {
+        let clip = Bounds2::new(Vec2::ZERO, Vec2::new(10.0, 10.0));
+        let w = 1.0 * PT_PER_MM;
+        let line = |x: f64| [Vec2::new(x, 5.0), Vec2::new(x, 7.0)];
+        assert!(!run_emits(&line(-3.0), &clip, w), "centre 3 pt outside is hidden by the page clip");
+        assert!(run_emits(&line(-1.4), &clip, w), "stroke half-width enters the plot area");
+        assert!(run_emits(&[Vec2::new(-0.5, -0.5), Vec2::new(-0.5, -0.4)], &clip, 2.0), "round cap meets the corner");
+        assert!(!run_emits(&[Vec2::new(-0.5, -0.5), Vec2::new(-0.5, -0.4)], &clip, 0.5), "outside the rounded corner");
+        assert!(run_emits(&[Vec2::new(5.0, 5.0), Vec2::new(5.0, 5.0)], &clip, 0.0), "zero-length hairline dot inside");
+    }
+
+    #[test]
+    fn zero_area_clipped_faces_do_not_emit() {
+        assert!(triangle_faces(&[Vec2::new(1.0, 1.0); 3]).is_empty(), "identical points are not a face");
+        assert_eq!(triangle_faces(&[Vec2::new(0.0, 0.0), Vec2::new(2.0, 0.0), Vec2::new(0.0, 2.0)]).len(), 1);
+    }
+
+    /// Pen-style fills use the full object lineweight, so hatch generation must include that
+    /// reach even when the PDF stroke cap is smaller (#4293).
+    #[test]
+    fn a_pen_fill_with_a_huge_lineweight_still_generates_its_hatch() {
+        let mut d = Drawing::new_metric();
+        d.layers[0].lineweight = Lineweight::Mm100(10000);
+        let table = cadcraft_doc::PlotStyleTable::color_dependent("wide.ctb", "", |_| {
+            Some(cadcraft_doc::PlotStyle { end: cadcraft_doc::EndStyle::Butt, ..cadcraft_doc::PlotStyle::object("x") })
+        });
+        d.plot_style_tables.push(table);
+        let square = [(0.0, 50.0), (10.0, 50.0), (10.0, 52.0), (0.0, 52.0)];
+        let hatch = cadcraft_doc::Hatch {
+            pattern: "_USER".into(),
+            solid: false,
+            loops: vec![cadcraft_doc::HatchLoop {
+                vertices: square.iter().map(|&(x, y)| cadcraft_geom::PolyVertex::new(Vec2::new(x, y))).collect(),
+                outer: true,
+                boundary_flags: None,
+                sources: Vec::new(),
+            }],
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: vec![cadcraft_doc::library::PatternLine { angle: 0.0, origin: (0.0, 51.0), delta: (0.0, 100.0), dashes: Vec::new() }],
+            pixel_size: None,
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch)).unwrap();
+        let o = json!({
+            "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+            "fit": false, "scale": 1, "window": [[0, 0], [10, 10]], "plotStyleTable": "wide.ctb"
+        });
+        let opts = PdfOptions::from_json(&o);
+        let mut p = sheet(&d, &Space::Model, &opts, &[]).unwrap();
+        p.plan(&d, &opts, &fonts::Fonts::new(true));
+        assert!(
+            p.list.prims.iter().zip(&p.visible).any(|(prim, visible)| *visible && prim.kind == Kind::Tris),
+            "the 100 mm pen fill reaches the window and is visible ({} primitives)",
+            p.list.prims.len()
+        );
     }
 }
