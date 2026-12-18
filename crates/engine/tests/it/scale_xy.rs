@@ -204,3 +204,90 @@ fn dimension_keeps_both_arc_endpoints() {
     assert!(dm.p13.xy().near(Vec2::new(8., 0.), 1e-8));
     assert!(dm.p14.xy().near(Vec2::new(0., 12.), 1e-8));
 }
+
+#[test]
+fn circular_dimensions_cannot_silently_lose_their_measurements() {
+    for cmd in ["dimdiameter", "dimradius", "dimarc"] {
+        let mut s = Session::new();
+        s.execute("setvar", &json!({"name":"DIMASSOC","value":2})).unwrap();
+        let curve = if cmd == "dimarc" { "arc" } else { "circle" };
+        let h = s.execute(curve, &json!({"center":[0,0],"radius":5,"start":0,"end":90})).unwrap()["handle"].clone();
+        s.execute(cmd, &json!({"handle":h,"at":[8,8]})).unwrap();
+        let before: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+        let mut p = json!({"handles":[h],"base":[0,0],"x":2,"y":1});
+        assert!(s.execute("scale", &p).is_err(), "{cmd}");
+        p["copy"] = json!(true);
+        p["handles"] = json!(all(&s));
+        assert!(s.execute("scale", &p).is_err());
+        assert_eq!(before, s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect::<Vec<_>>());
+        p["handles"] = json!([h]);
+        s.execute("scale", &p).unwrap();
+        assert!(matches!(s.doc().unwrap().model.iter().last().unwrap().kind, EntityKind::Ellipse(_)));
+    }
+}
+
+#[test]
+fn radius_constraint_blocks_conversion_in_place() {
+    let mut s = Session::new();
+    let c = s.execute("circle", &json!({"center":[0,0],"radius":5})).unwrap();
+    s.execute("dcradius", &json!({"h1":c["handle"],"value":5})).unwrap();
+    assert!(s.execute("scale", &json!({"handles":[c["handle"]],"base":[0,0],"x":2,"y":1})).is_err());
+    assert_eq!(s.doc().unwrap().constraints.len(), 1);
+}
+
+#[test]
+fn isolated_fill_is_reported_and_copy_maps_pattern_origin() {
+    let mut s = Session::new();
+    let c = s.execute("circle", &json!({"center":[0,0],"radius":5})).unwrap();
+    s.execute("hatch", &json!({"handles":[c["handle"]],"associative":true,"pattern":"ANSI31"})).unwrap();
+    let h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap().handle;
+    let r = s.execute("scale", &json!({"handles":[h.hex()],"base":[1,2],"x":2,"y":3})).unwrap();
+    assert_eq!(r["skipped"], json!([h.hex()]));
+    let origin = |s: &Session, copy: bool| {
+        s.doc()
+            .unwrap()
+            .model
+            .iter()
+            .find_map(|e| match &e.kind {
+                EntityKind::Hatch(f) if (e.handle != h) == copy => Some(f.origin),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let p = origin(&s, false);
+    s.execute("scale", &json!({"handles":all(&s),"base":[1,2],"x":2,"y":3,"copy":true})).unwrap();
+    assert_eq!(origin(&s, true), Vec2::new(2. * p.x - 1., 3. * p.y - 4.));
+}
+
+#[test]
+fn failed_hatch_trace_creates_no_copies() {
+    let mut s = Session::new();
+    let c = s.execute("circle", &json!({"center":[0,0],"radius":5})).unwrap();
+    s.execute("hatch", &json!({"handles":[c["handle"]],"associative":true,"pattern":"SOLID"})).unwrap();
+    let h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).unwrap().handle;
+    s.cmdline("LINE 0,0 4,0").unwrap();
+    s.cmdline("").unwrap();
+    let line = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Line(_))).unwrap().handle;
+    // Simulate a stale imported boundary pointing to an open line.
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::Hatch(fill) = &mut e.kind else { panic!() };
+            fill.loops[0].sources = vec![line];
+        })
+        .unwrap();
+    let before = all(&s);
+    let err = s.execute("scale", &json!({"handles":before,"base":[0,0],"x":2,"y":1,"copy":true})).unwrap_err();
+    assert!(err.to_string().contains("rebuild"));
+    assert_eq!(before, all(&s));
+}
+
+#[test]
+fn equal_xy_factors_still_preserve_text_height() {
+    let mut s = Session::new();
+    s.execute("text", &json!({"at":[3,4],"height":2,"text":"Label"})).unwrap();
+    s.execute("scale", &json!({"handles":all(&s),"base":[0,0],"x":2,"y":2})).unwrap();
+    let EntityKind::Text(t) = &s.doc().unwrap().model.iter().next().unwrap().kind else { panic!() };
+    assert_eq!(t.insert.xy(), Vec2::new(6., 8.));
+    assert_eq!(t.height, 2.);
+}
