@@ -87,6 +87,26 @@ fn boundary_flags_survive_dxf_open_and_save() {
     }
 }
 
+/// A loop is read with its flags as the file had them (#4061), except Derived
+/// cleared when the hatch has no pixel size (AutoCAD rejects the bit then,
+/// observed #3664). The writer still sets Polyline and derives External at
+/// write, so a save reports those two bits changed exactly once.
+#[test]
+fn loops_are_read_with_their_flags_as_read() {
+    for (flags, want) in [(7, 3), (22, 18), (0, 0), (1, 1), (20, 16), (31, 27)] {
+        let drawing = read_dxf(logo([flags, flags, flags, flags]).as_bytes()).unwrap();
+        for entity in drawing.model.iter() {
+            if let EntityKind::Hatch(hatch) = &entity.kind {
+                for boundary in &hatch.loops {
+                    assert_eq!(boundary.boundary_flags, Some(want), "flags {flags}");
+                }
+            }
+        }
+        let back = read_dxf(write_dxf(&drawing).as_bytes()).unwrap();
+        assert_eq!(flags_written(&back), [saved(flags); 4].map(i64::from).to_vec()[..], "flags {flags} after a save");
+    }
+}
+
 #[test]
 fn reclassified_loops_write_current_external_bit() {
     for imported in [7, 23] {
@@ -99,7 +119,10 @@ fn reclassified_loops_write_current_external_bit() {
             assert!(region.renest());
             hatch.loops = region.loops;
             assert!(!hatch.loops[1].outer);
-            assert_eq!(hatch.loops[1].boundary_flags, Some(imported));
+            // As read, a loop's stored flags are canonical (see
+            // `loops_are_read_with_their_flags_as_read`); renesting
+            // re-syncs the External bit to the loop's new classification.
+            assert_eq!(hatch.loops[1].boundary_flags, Some(2 | (imported & (8 | 16))));
         });
         let written = flags_written(&drawing)[1];
         assert_eq!(written & 1, 0);

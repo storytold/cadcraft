@@ -25,6 +25,8 @@ pub struct Settings {
     pub gridmajor: u32,
     /// ZOOMFACTOR: how far one mouse wheel step zooms (3..=100).
     pub zoomfactor: u32,
+    /// ZOOMWHEEL: `false` (0, the default) a forward wheel turn zooms in; `true` (1) it zooms out.
+    pub zoomwheel: bool,
     /// MEASUREINIT: the units of a new drawing made without a template (NEW, QNEW and the first
     /// drawing at startup): `false` (0, the default) imperial, `true` (1) metric.
     pub measureinit: bool,
@@ -86,8 +88,8 @@ pub struct Settings {
     /// PICKDRAG: false = two-click windows (0), true = clicks or dragging (2).
     /// Drag-only mode (1) is not supported yet.
     pub pickdrag: bool,
-    /// PICKSTYLE: bit 1 picks whole selectable groups ([`cmd::groups`]), bit 2 associative hatches
-    /// with their boundaries (stored, not used yet).
+    /// PICKSTYLE: bit 1 picks whole selectable groups ([`cmd::groups`]), bit 2 picks an
+    /// associative hatch's boundary objects with it.
     pub pickstyle: u8,
     /// GROUPDISPLAYMODE: how groups are displayed when selected:
     /// 0 individual object grips only, 1 single center grip and bounding box, 2 both (default).
@@ -174,6 +176,7 @@ impl Default for Settings {
             gridunit: Vec2::new(0.5, 0.5),
             gridmajor: 5,
             zoomfactor: 60,
+            zoomwheel: false,
             measureinit: false,
             qnewtemplate: String::new(),
             view_layer_snapshot: true,

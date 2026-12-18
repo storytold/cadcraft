@@ -12,7 +12,9 @@ use cadcraft_doc::{Orientation, PageSetup, PlotOutput, PlotterConfig, Space};
 use cadcraft_geom::{Bounds2, Vec2};
 use serde_json::{Map, Value, json};
 
-use super::super::plotters::{device_names, device_paper, find_device, landscape_margins, path_refusal, plot_options, portrait_margins};
+use super::super::plotters::{
+    device_names, device_paper, find_device, landscape_margins, named_device, path_refusal, plot_options, portrait_margins,
+};
 use super::prompts::current_layout;
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -564,6 +566,8 @@ impl PlotM {
             Ask::Detailed => Ask::Layout,
             Ask::Layout if plot && !self.detailed => Ask::SetupName,
             Ask::Layout | Ask::SetupName => Ask::Device,
+            // A system printer prints: there is no file to name.
+            Ask::Device if plot && !self.detailed && self.printer(s) => Ask::Save,
             Ask::Device if plot && !self.detailed => Ask::File,
             Ask::Device => Ask::Paper,
             Ask::Paper => Ask::Units,
@@ -580,6 +584,7 @@ impl PlotM {
             Ask::Lineweights => Ask::Shade,
             Ask::ScaleLineweights => Ask::PaperSpaceFirst,
             Ask::PaperSpaceFirst => Ask::HidePaperSpace,
+            Ask::HidePaperSpace | Ask::Shade if plot && self.printer(s) => Ask::Save,
             Ask::HidePaperSpace | Ask::Shade if plot => Ask::File,
             Ask::HidePaperSpace | Ask::Shade => return None,
             Ask::File => Ask::Save,
@@ -644,7 +649,9 @@ impl PlotM {
         let mut o = Map::new();
         o.insert("layout".into(), json!(self.tab(s).unwrap_or_else(|| MODEL.into())));
         o.insert("device".into(), json!(self.device_name(s)));
-        o.insert("path".into(), json!(self.a.path.clone().unwrap_or_else(|| self.default_path(s))));
+        if !self.printer(s) {
+            o.insert("path".into(), json!(self.a.path.clone().unwrap_or_else(|| self.default_path(s))));
+        }
         if !self.detailed {
             return Value::Object(o);
         }
@@ -687,8 +694,14 @@ impl PlotM {
         Value::Object(o)
     }
 
-    /// Plot with the answers through the `plot` command's body; returns the file written.
-    fn run_plot(&self, s: &mut Session) -> Result<String> {
+    /// Whether the output device is a system printer: the plot is printed, not written to a file.
+    fn printer(&self, s: &Session) -> bool {
+        self.device(s).is_some_and(|d| d.system)
+    }
+
+    /// Plot with the answers through the `plot` command's body; returns what it did, as the
+    /// command says: the job a system printer was sent, or the file written.
+    fn run_plot(&self, s: &mut Session, tab: &str) -> Result<String> {
         let params = self.plot_params(s);
         let mut opts = plot_options(s, &params, "plot")?;
         // The plotter's scale is in the sheet's own units per drawing unit: a layout's paper
@@ -706,15 +719,18 @@ impl PlotM {
             }
         }
         let r = super::run_plot(s, &opts, "plot")?;
-        Ok(r.get("path").and_then(Value::as_str).unwrap_or_default().to_string())
+        if let (Some(printer), Some(job)) = (r.get("printer").and_then(Value::as_str), r.get("job").and_then(Value::as_str)) {
+            return Ok(format!("Sent {tab} to {printer} (job {job})"));
+        }
+        Ok(format!("Plotted {tab} to {}", r.get("path").and_then(Value::as_str).unwrap_or_default()))
     }
 
     /// Every question is answered: plot, store, or both. A plot that fails stores nothing.
     fn finish(&self, s: &mut Session) -> Result<Step> {
         let tab = self.tab(s).unwrap_or_else(|| MODEL.into());
         if self.form == Form::Plot && self.proceed {
-            match self.run_plot(s) {
-                Ok(path) => s.echo(format!("Plotted {tab} to {path}")),
+            match self.run_plot(s, &tab) {
+                Ok(done) => s.echo(done),
                 Err(e) => {
                     s.echo(told(e));
                     return Ok(Step::Done);
@@ -856,10 +872,13 @@ impl Interactive for PlotM {
                     }
                     Some(t) if t.eq_ignore_ascii_case(NO_DEVICE) => self.a.device = Some(NO_DEVICE.into()),
                     Some(t) => {
-                        let d = find_device(t).ok_or_else(|| refuse(format!("No output device named \"{t}\" (enter ? for a list).")))?;
+                        let d = named_device(t).ok_or_else(|| refuse(format!("No output device named \"{t}\" (enter ? for a list).")))?;
                         self.a.device = Some(d.name);
                     }
-                    None => {}
+                    // The layout's device: a printer it names is waited for, as a typed one is.
+                    None => {
+                        let _ = named_device(&self.device_name(s));
+                    }
                 }
                 // A plot needs a device; a page setup may have none.
                 if self.form == Form::Plot && self.device(s).is_none() {
