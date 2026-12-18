@@ -8,7 +8,7 @@
 
 use cadcraft_engine::Input;
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::EntityKind;
+use cadcraft_engine::doc::{EntityKind, Space};
 use cadcraft_engine::geom::Vec2;
 use serde_json::json;
 
@@ -170,6 +170,33 @@ fn ncopy_takes_the_first_point_as_the_displacement_in_a_moved_ucs() {
     assert!(s.running.is_none(), "{}", s.prompt_text());
     let all: Vec<_> = s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some((l.a, l.b)) } else { None }).collect();
     let copy = *all.last().unwrap();
+    assert!(copy.0.xy().dist(Vec2::new(11.0, 10.0)) < 1e-9 && copy.1.xy().dist(Vec2::new(11.0, 11.0)) < 1e-9, "{copy:?}");
+}
+
+#[test]
+fn ncopy_keeps_its_own_base_displacement_after_a_second_point_is_refused() {
+    // The nested line runs from world (10, 10) to (10, 11) and the base point `1,0` is typed. The
+    // space NCOPY copies into is made one the drawing does not have, so the typed second point
+    // `3,0` is refused (NCOPY stays at its prompt), then model space is back. Enter then still
+    // takes the base point as the vector (1, 0), not the refused point's, nor the world base point.
+    let mut s = Session::new();
+    s.new_drawing(false);
+    s.settings.osmode = 0;
+    let a = s.execute("line", &json!({"points": [[0, 0], [1, 0]]})).unwrap();
+    let a = a["handle"].as_str().or_else(|| a["handles"][0].as_str()).unwrap().to_string();
+    s.execute("block", &json!({"name": "PART", "base": [0, 0], "handles": [a], "keep": "delete"})).unwrap();
+    s.execute("insert", &json!({"name": "PART", "at": [10, 10], "rotation": 90})).unwrap();
+    s.execute("ucs", &json!({"option": "origin", "origin": [10, 20]})).unwrap();
+    s.script("NCOPY *10,10.5\n\n1,0\n").unwrap();
+    s.state_mut().unwrap().space = Space::Paper("Gone".into());
+    s.cmdline("3,0").unwrap();
+    assert!(s.running.is_some(), "the second point was refused and NCOPY still prompts");
+    s.state_mut().unwrap().space = Space::Model;
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let all: Vec<_> = s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some((l.a, l.b)) } else { None }).collect();
+    assert_eq!(all.len(), 1, "one copy: {all:?}");
+    let copy = all[0];
     assert!(copy.0.xy().dist(Vec2::new(11.0, 10.0)) < 1e-9 && copy.1.xy().dist(Vec2::new(11.0, 11.0)) < 1e-9, "{copy:?}");
 }
 
