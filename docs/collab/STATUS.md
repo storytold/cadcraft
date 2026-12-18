@@ -1661,3 +1661,20 @@
   `collab/integration` ff = `feat/collab-adapter-cadcraft`, пуш в форк
   `copoka/cadcraft`; `.github`, пин `83724dbd` и прочие пины не тронуты;
   #3937 `MERGEABLE`, #4091/#3935 не трогались.
+
+## 5.63 — 2026-12-18 — дрейф `main` `45cfd5cb` сведён в #3937
+
+- `origin/main` `45cfd5cb` (19 коммитов после `059c46f5`: #4288/#4289/#4292/
+  #4303 — issues 4268/4269/4281 и double-click по тексту layout; затем
+  #4286/#4287/#4274/#4279/#4264 — symlink lockdown, ellipse TRIM/EXTEND,
+  MTEXT caret pair, OPTIONS Undo) — 18 файлов +760/−47; `.github`,
+  `Cargo.lock` и `Cargo.toml` входящими не меняются.
+- `feat/collab-adapter-cadcraft`: merge-коммит `fd65e1bf` (`--no-ff`, родители
+  `5c370275`, `45cfd5cb`), дерево `3f12c93b` совпадает с `merge-tree` rc=0;
+  `.github` diff пуст, пин `83724dbd` и `Cargo.lock` не тронуты.
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR`, `CRAFT_I18N_DIR`): `cargo xtask ci`
+  на `fd65e1bf` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+- Truth `collab/integration` ff на docs-голову `feat/collab-adapter-cadcraft`,
+  обе ветки запушены в форк `copoka/cadcraft`; behind `origin/main` — 0,
+  #3937 `MERGEABLE` на `fd65e1bf`, #4091/#3935 не трогались.
