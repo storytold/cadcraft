@@ -180,6 +180,9 @@ pub(crate) enum ViewMode {
 /// Drawings open in the order given, and the last one is current; without any, a new imperial
 /// drawing is used. --script, --script-file and --cmd steps run in the order given, and each
 /// --cmd prints its JSON result on one line (JSON lines); a command with no result prints nothing.
+/// --commands FILE runs a JSON array of {"command": "...", "params": {...}} entries in order like
+/// --cmd steps; it cannot be combined with --script, --script-file or --cmd, and paths inside its
+/// params are relative to the current working directory (not the JSON file's folder).
 /// An image --export (png 2400x1600, svg, pdf) shows model space:
 /// the current view if the steps changed it (zoom, pan, view.set…), otherwise the drawing
 /// extents, unless --window or --view says otherwise.
@@ -210,6 +213,9 @@ pub(crate) struct RunArgs {
     /// An engine command and its JSON parameters (default {}); see "--cmd chaining" in --help
     #[arg(long, value_name = "id {json}", action = ArgAction::Append, value_parser = cmd_step)]
     pub(crate) cmd: Vec<CmdStep>,
+    /// A JSON file with an array of {"command": "...", "params": {...}} entries to run in order
+    #[arg(long, value_name = "F.json", conflicts_with_all = ["script", "script_file", "cmd"])]
+    pub(crate) commands: Option<PathBuf>,
     #[arg(long, value_name = "OUT.dxf", help = save_help())]
     pub(crate) save: Option<PathBuf>,
     #[arg(long, value_name = "OUT.png", help = export_help())]
@@ -801,6 +807,18 @@ mod tests {
         let cmd = |id: &str, params| Step::Cmd(CmdStep { id: id.into(), params });
         assert_eq!(r.drawings, [file("a.dxf"), Drawing::Metric, file("b.dxf"), Drawing::Sample]);
         assert_eq!(r.steps, [Step::Script("S1".into()), cmd("c1", json!({})), Step::ScriptFile("f.scr".into()), cmd("c2", json!({"n": 1}))]);
+    }
+
+    #[test]
+    fn commands_file_cannot_be_mixed_with_other_steps() {
+        let Command::Run(r) = parse_args(&["run", "--commands", "cmds.json"]).unwrap().command else { panic!("not run") };
+        assert_eq!(r.commands, Some(PathBuf::from("cmds.json")));
+        assert!(r.steps.is_empty());
+        for extra in [&["--cmd", "line"][..], &["--script", "LINE"][..], &["--script-file", "a.scr"][..]] {
+            let args: Vec<&str> = ["run", "--commands", "cmds.json"].iter().chain(extra).copied().collect();
+            assert_eq!(parse_args(&args).map(|_| ()).unwrap_err().kind(), ErrorKind::ArgumentConflict, "{extra:?}");
+        }
+        assert_eq!(parse_args(&["run", "--commands"]).map(|_| ()).unwrap_err().kind(), ErrorKind::InvalidValue);
     }
 
     #[test]
