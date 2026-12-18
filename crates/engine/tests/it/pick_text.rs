@@ -417,3 +417,28 @@ fn a_crossing_polygon_inside_a_block_wipeout_selects_the_reference() {
     let poly = [Vec2::new(124.0, 104.0), Vec2::new(126.0, 104.0), Vec2::new(125.0, 106.0)];
     assert_eq!(select_polygon(d, &Space::Model, &poly, true), [h], "a crossing polygon");
 }
+
+/// The text of an annotative block reference is picked inside the box of what is drawn at the
+/// current annotation scale, not at the block's stored size.
+#[test]
+fn annotative_block_text_is_picked_at_the_size_it_draws() {
+    let mut s = Session::new();
+    let t = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Note", "base": [0, 0], "handles": [t], "annotative": true})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Note", "at": [100, 100]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    s.execute("objectscale", &json!({"handles": [h.hex()], "add": "1:2"})).unwrap();
+    s.execute("setvar", &json!({"name": "CANNOSCALE", "value": "1:2"})).unwrap();
+    let d = s.doc().unwrap();
+    // The word drawn twice its stored size about the insertion point.
+    let mut text = text_def(d, "Note");
+    text.height *= 2.0;
+    text.insert = (text.insert.xy() * 2.0 + Vec2::new(100.0, 100.0)).to3(0.0);
+    let (_, [lo, _, hi, _]) = turned_box(d, &text);
+    let stored = turned_box(d, &text_def(d, "Note")).1[2] + Vec2::new(100.0, 100.0);
+    // Three quarters across the drawn word: in its gap, past the box at the stored size.
+    let p = lo + (hi - lo) * 0.75;
+    assert!(p.x > stored.x && p.y > stored.y, "the probe is outside the stored size");
+    assert_eq!(pick(d, &Space::Model, p, 0.01), Some(h), "inside the drawn text");
+    assert_eq!(pick(d, &Space::Model, hi + (hi - lo) * 0.1, 0.01), None, "just past the drawn text");
+}
