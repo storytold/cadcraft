@@ -105,6 +105,11 @@ pub fn greek_fold(word: &str) -> Option<String> {
     keys(&word.replace('ς', "σ"), false)
 }
 
+/// Whether `word` has the Turkish İ or ı, which [`latin_keys`] reads as the Latin i.
+pub fn has_turkish_i(word: &str) -> bool {
+    word.contains(['İ', 'ı'])
+}
+
 /// Whether `a` and `b` are one Greek word, whatever their case, accents or final sigma.
 pub fn same_greek_word(a: &str, b: &str) -> bool {
     same_greek_word_as(b).is_some_and(|same| same(a))
