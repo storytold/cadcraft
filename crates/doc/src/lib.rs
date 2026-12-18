@@ -12,6 +12,7 @@ mod entity;
 mod extents;
 mod format;
 mod gdt;
+mod geo;
 mod header;
 pub mod library;
 mod names;
@@ -36,6 +37,7 @@ pub use extents::{
 };
 pub use format::Format;
 pub use gdt::*;
+pub use geo::{GeoError, GeoLocation, zone_of as utm_zone_of};
 pub use header::{HVal, Header};
 pub use names::{Named, NamedList, NamedMap};
 pub use plotstyle::*;
@@ -234,6 +236,8 @@ pub struct Drawing {
     /// The LTYPE table of that file in the same way, without ByBlock and ByLayer (proxy graphics
     /// count the others).
     pub proxy_linetypes: Vec<String>,
+    /// Where the drawing is on the Earth (GEOGRAPHICLOCATION), if it has been placed.
+    pub geo: Option<GeoLocation>,
 }
 
 impl Default for Drawing {
@@ -303,6 +307,7 @@ impl Drawing {
             portable_fonts: false,
             rasters: Rasters::default(),
             proxy_layers: Vec::new(),
+            geo: None,
             proxy_linetypes: Vec::new(),
         }
     }

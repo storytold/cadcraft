@@ -1307,11 +1307,15 @@ pub(super) fn tags_kept_for(
     if let Some(chunks) = dxf_ext::layer_state_chunks(&crate::dxf_layer_states::own(&d.layer_states)) {
         xrecords.push((dxf_ext::LAYER_STATES_KEY, w.h(), chunks));
     }
-    if let Some(chunks) = dxf_ext::plot_style_chunks(&d.plot_style_tables) {
-        xrecords.push((dxf_ext::PLOT_STYLES_KEY, w.h(), chunks));
-    }
-    if let Some(chunks) = dxf_ext::anno_chunks(d, contexts) {
-        xrecords.push((dxf_ext::ANNOTATION_KEY, w.h(), chunks));
+    let payloads = [
+        (dxf_ext::PLOT_STYLES_KEY, dxf_ext::plot_style_chunks(&d.plot_style_tables)),
+        (dxf_ext::ANNOTATION_KEY, dxf_ext::anno_chunks(d, contexts)),
+        (dxf_ext::GEO_KEY, dxf_ext::geo_chunks(d.geo.as_ref())),
+    ];
+    for (key, chunks) in payloads {
+        if let Some(chunks) = chunks {
+            xrecords.push((key, w.h(), chunks));
+        }
     }
     // The annotation scale list: the ACAD_SCALELIST dictionary of SCALE objects.
     let scale_dict = w.h();

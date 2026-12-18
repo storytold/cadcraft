@@ -16,6 +16,7 @@ mod draworder;
 mod edit;
 pub mod exchange;
 pub mod file;
+mod geo;
 mod gripcmds;
 mod griphot;
 pub(crate) mod groups;
@@ -219,6 +220,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(image::specs());
         v.extend(props::specs());
         v.extend(inquiry::specs());
+        v.extend(geo::specs());
         v.extend(settings::specs());
         v.extend(options::specs());
         v.extend(interface::specs());

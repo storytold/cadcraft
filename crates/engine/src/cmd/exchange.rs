@@ -234,7 +234,7 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Convert millimetres to the current drawing's `$INSUNITS`.
-fn units_per_mm(d: &Drawing) -> f64 {
+pub(super) fn units_per_mm(d: &Drawing) -> f64 {
     match d.header.i64("INSUNITS", 4) {
         1 => 1.0 / 25.4,
         2 => 1.0 / 304.8,
