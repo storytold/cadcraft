@@ -4,15 +4,20 @@
 //! The server only reads requests: a line that is not a JSON object with a string `method` (an
 //! HTTP request line, a stray `nc`, binary data) gets one error reply and the connection is
 //! closed, so nothing sent after it runs. Every resource a client can hold is bounded
-//! ([`Limits`]): simultaneous connections, request line length, queued requests, and how long a
-//! socket may sit idle or blocked on a write.
+//! ([`Limits`]): simultaneous connections, request line length (shorter until a request on the
+//! connection has carried the token), queued requests, how long a connection may stay open before
+//! it has shown the token, and how long a socket may sit idle or blocked on a write.
+//!
+//! A `hello` with a nonce is answered before the token check with a proof that the server holds
+//! the token ([`cadcraft_mcp::control_token::server_proof`]), so a client can tell the app from
+//! another program on the port before it sends anything else (#1925).
 
-use std::io::{BufRead, BufReader, ErrorKind, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, TrySendError, sync_channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cadcraft_ui_egui::ControlRequest;
 use serde_json::{Value, json};
@@ -24,11 +29,17 @@ struct Limits {
     max_clients: usize,
     /// Longest request line in bytes (newline excluded); a longer one closes the connection.
     max_line: usize,
+    /// Longest request line until a request on the connection has carried the right token; a
+    /// longer one closes the connection (#1925).
+    preauth_line: usize,
     /// Request-line bytes buffered at once across all connections; a request that would pass it
     /// is refused with an error reply.
     total_bytes: usize,
     /// Requests waiting for the app at once; more are answered `busy`.
     queue: usize,
+    /// How long a connection may stay open before a request on it has carried the right token; it
+    /// is closed then, so peers without the token can't hold the connection slots (#1925).
+    preauth_time: Duration,
     /// How long a connection may go without sending a byte before it is closed.
     idle_timeout: Duration,
     /// How long a reply write may block before the connection is closed.
@@ -43,9 +54,11 @@ impl Default for Limits {
             max_clients: 16,
             // Generous, so requests that carry whole drawings or images as base64 still fit.
             max_line: 256 * 1024 * 1024,
+            preauth_line: cadcraft_mcp::control_token::MAX_UNAUTHENTICATED_LINE,
             // Room for one maximal request plus smaller ones, not `max_clients` maximal ones.
             total_bytes: 512 * 1024 * 1024,
             queue: 64,
+            preauth_time: cadcraft_mcp::control_token::MAX_UNAUTHENTICATED_TIME,
             idle_timeout: Duration::from_secs(600),
             write_timeout: Duration::from_secs(30),
             reply_timeout: Duration::from_secs(60),
@@ -124,10 +137,12 @@ fn accept_loop(listener: TcpListener, tx: SyncSender<ControlRequest>, ctx: egui:
         let ctx = ctx.clone();
         let token = Arc::clone(&token);
         let budget = budget.clone();
-        let _ = std::thread::Builder::new().spawn(move || {
+        if let Err(e) = std::thread::Builder::new().spawn(move || {
             let _slot = slot;
             serve(stream, &tx, &ctx, limits, &token, budget);
-        });
+        }) {
+            log::warn!("control server: could not start a connection thread: {e}");
+        }
     }
 }
 
@@ -333,27 +348,124 @@ fn is_http_request_line(text: &str) -> bool {
         || text.rsplit_once(' ').is_some_and(|(_, version)| version.starts_with("HTTP/"))
 }
 
+/// The method a client sends, before any request with the token, to have the server prove it holds
+/// the token.
+const HELLO: &str = "hello";
+
+/// `hello`'s parameters.
+#[derive(serde::Deserialize)]
+struct HelloParams {
+    nonce: String,
+}
+
+/// The proof answering a `hello` with `params`, or the error that closes the connection.
+fn hello_proof(params: Option<&serde_json::value::RawValue>, token: &str) -> Result<String, String> {
+    let nonce = params.and_then(|p| serde_json::from_str::<HelloParams>(p.get()).ok()).map(|p| p.nonce).unwrap_or_default();
+    if !cadcraft_mcp::control_token::valid_nonce(&nonce) {
+        let digits = &cadcraft_mcp::control_token::NONCE_DIGITS;
+        return Err(format!("`hello` needs a `nonce` of {} to {} hexadecimal digits; closing the connection", digits.start(), digits.end()));
+    }
+    Ok(cadcraft_mcp::control_token::server_proof(token, &nonce))
+}
+
+/// A connection's read side. Until `until` (the end of [`Limits::preauth_time`]), each read waits
+/// at most until then, however the bytes trickle in; after it, reads fail as timed out.
+struct Timed {
+    stream: TcpStream,
+    idle: Duration,
+    until: Option<Instant>,
+}
+
+impl Read for Timed {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if let Some(until) = self.until {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(std::io::Error::new(ErrorKind::TimedOut, "no request with the control token in time"));
+            }
+            self.stream.set_read_timeout(Some(left.min(self.idle)))?;
+        }
+        self.stream.read(buf)
+    }
+}
+
+/// A connection's write side. While `until` is `Some` (the connection has not shown the token), each
+/// write waits at most the time left before it, however much of the reply has gone, so a peer that
+/// stops reading can't hold the connection past `preauth_time`; otherwise each write waits
+/// `write_timeout`.
+struct Replies<'a> {
+    out: &'a mut TcpStream,
+    until: Option<Instant>,
+    write_timeout: Duration,
+}
+
+impl Write for Replies<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let wait = match self.until {
+            Some(until) => until.saturating_duration_since(Instant::now()).min(self.write_timeout),
+            None => self.write_timeout,
+        };
+        if wait.is_zero() {
+            return Err(std::io::Error::new(ErrorKind::TimedOut, "no time left to reply before the control token is due"));
+        }
+        self.out.set_write_timeout(Some(wait))?;
+        self.out.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
 /// Serve bounded JSON lines, authenticating each request before enqueueing it for the UI.
 /// Invalid credentials close the connection; queue and reply limits report whether a request ran.
 fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context, limits: Limits, token: &str, budget: Budget) {
     if stream.set_read_timeout(Some(limits.idle_timeout)).is_err() || stream.set_write_timeout(Some(limits.write_timeout)).is_err() {
         return;
     }
-    let Ok(read) = stream.try_clone() else { return };
+    let read = match stream.try_clone() {
+        Ok(read) => read,
+        Err(e) => {
+            log::warn!("control server: could not clone the connection: {e}");
+            return;
+        }
+    };
     let mut out = stream;
-    let mut reader = BufReader::new(read);
+    let mut until = Instant::now().checked_add(limits.preauth_time);
+    let mut reader = BufReader::new(Timed { stream: read, idle: limits.idle_timeout, until });
     let mut buf = Vec::new();
     let mut held = Held::new(budget);
+    // The token is checked only after the whole line is read, so until a request here has carried
+    // it a line is kept short: a peer without it can't make the app buffer `max_line` (#1925).
+    let mut authenticated = false;
     loop {
-        let reject = match read_bounded_line(&mut reader, &mut buf, limits.max_line, &mut held) {
+        let max = if authenticated { limits.max_line } else { limits.preauth_line.min(limits.max_line) };
+        let reject = match read_bounded_line(&mut reader, &mut buf, max, &mut held) {
             Ok(false) => break,
             // Nothing of a line arrived (idle timeout, or the peer is gone): close without a word.
             // A line nobody asked for would be read as the reply to the client's next request.
             Err(_) if buf.is_empty() => break,
+            // Only an overlong line leaves more than `max` bytes buffered.
+            Err(_) if !authenticated && buf.len() > max => format!(
+                "request line longer than {max} bytes before a request with the control token on this connection; \
+                 send a short request with the token (such as `ping`) first; closing the connection"
+            ),
             Err(e) => e,
             Ok(true) => match parse_line(&buf) {
                 Line::Blank => continue,
                 Line::Reject(e) => e,
+                // Answered without the token and without authenticating the connection: the proof
+                // shows the token is known here, not that the peer knows it.
+                Line::Request { id, method, params, .. } if method == HELLO => match hello_proof(params, token) {
+                    Ok(proof) => {
+                        let reply = json!({"id": id, "ok": true, "result": {"proof": proof}});
+                        if writeln!(Replies { out: &mut out, until, write_timeout: limits.write_timeout }, "{reply}").is_err() {
+                            break;
+                        }
+                        continue;
+                    }
+                    Err(e) => e,
+                },
                 Line::Request { id, method, params, token: given } => {
                     // Authenticate the peer before dispatching: loopback TCP does not identify the
                     // OS user, so only a client holding the owner-only session token may drive the
@@ -363,8 +475,17 @@ fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context
                         if let Some(o) = r.as_object_mut() {
                             o.insert("id".into(), id);
                         }
-                        let _ = writeln!(out, "{r}");
+                        let _ = writeln!(Replies { out: &mut out, until, write_timeout: limits.write_timeout }, "{r}");
                         break;
+                    }
+                    if !authenticated {
+                        authenticated = true;
+                        until = None;
+                        let timed = reader.get_mut();
+                        timed.until = None;
+                        if timed.stream.set_read_timeout(Some(limits.idle_timeout)).is_err() {
+                            break;
+                        }
                     }
                     // Absent `params` is `{}`; ones that cannot be decoded (an unpaired surrogate escape) are an
                     // error, not a request run with defaults.
@@ -372,7 +493,8 @@ fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context
                         None => json!({}),
                         Some(Ok(v)) => v,
                         Some(Err(e)) => {
-                            let _ = writeln!(out, "{}", json!({"ok": false, "error": format!("bad params ({e}); closing the connection"), "id": id}));
+                            let reply = json!({"ok": false, "error": format!("bad params ({e}); closing the connection"), "id": id});
+                            let _ = writeln!(Replies { out: &mut out, until, write_timeout: limits.write_timeout }, "{reply}");
                             break;
                         }
                     };
@@ -390,7 +512,7 @@ fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context
                     if let Some(o) = r.as_object_mut() {
                         o.insert("id".into(), id);
                     }
-                    if writeln!(out, "{r}").is_err() {
+                    if writeln!(Replies { out: &mut out, until, write_timeout: limits.write_timeout }, "{r}").is_err() {
                         break;
                     }
                     continue;
@@ -398,7 +520,7 @@ fn serve(stream: TcpStream, tx: &SyncSender<ControlRequest>, ctx: &egui::Context
             },
         };
         // The connection closes either way; a peer that can't read the reason loses nothing.
-        let _ = writeln!(out, "{}", json!({"ok": false, "error": reject}));
+        let _ = writeln!(Replies { out: &mut out, until, write_timeout: limits.write_timeout }, "{}", json!({"ok": false, "error": reject}));
         break;
     }
 }
@@ -499,7 +621,12 @@ mod tests {
 
     /// The control server on a loopback port, with a stand-in UI that echoes each method.
     fn serve_echo() -> std::net::SocketAddr {
-        let (addr, rx) = serve_with(Limits::default());
+        serve_echo_with(Limits::default())
+    }
+
+    /// [`serve_echo`] under `limits`.
+    fn serve_echo_with(limits: Limits) -> std::net::SocketAddr {
+        let (addr, rx) = serve_with(limits);
         std::thread::spawn(move || {
             for req in rx {
                 let _ = req.reply.send(json!({"ok": true, "method": req.method}));
@@ -612,6 +739,60 @@ mod tests {
         drop(first);
     }
 
+    /// Small bounds for the pre-authentication tests: lines up to 1000 bytes until the connection
+    /// has shown the token, up to 100 000 after.
+    fn preauth() -> Limits {
+        Limits { max_line: 100_000, preauth_line: 1000, idle_timeout: Duration::from_secs(5), ..short() }
+    }
+
+    /// A request line carrying the test token whose parameters make it `len` bytes or longer.
+    fn long_req_line(id: i64, len: usize) -> String {
+        json!({"id": id, "method": "long", "params": {"text": "x".repeat(len)}, "token": TEST_TOKEN}).to_string() + "\n"
+    }
+
+    /// A peer without the token is refused once its line passes the pre-authentication bound,
+    /// while it is still sending: the app doesn't buffer the rest of the line to find the token
+    /// at its end (#1925).
+    #[test]
+    fn an_unauthenticated_long_line_is_refused_at_the_preauth_bound() {
+        let (addr, rx) = serve_with(preauth());
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        // Well under `max_line`, and unfinished: without the pre-authentication bound the server
+        // keeps reading and waiting for the rest of it. One write, so it all reaches the server's
+        // buffer at once and the close after the refusal leaves nothing unread to reset the reply.
+        let unfinished = format!(r#"{{"id":1,"method":"m","params":"{}"#, "x".repeat(5000));
+        c.write_all(unfinished.as_bytes()).unwrap();
+        let mut line = String::new();
+        BufReader::new(&mut c).read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["ok"], json!(false));
+        assert!(v["error"].as_str().unwrap_or("").contains("longer than 1000 bytes before a request with the control token"), "{line}");
+        assert!(rx.try_recv().is_err(), "nothing was dispatched");
+    }
+
+    /// A long request with the token is taken once a shorter request with the token has been
+    /// answered on the same connection; as a connection's first line it is refused, since its
+    /// token comes only at the end.
+    #[test]
+    fn a_long_request_is_taken_once_the_connection_has_shown_the_token() {
+        let addr = serve_echo_with(preauth());
+        let long = long_req_line(2, 5000);
+        let first = exchange(addr, long.as_bytes());
+        assert_eq!(first.len(), 1, "{first:?}");
+        assert!(first[0]["error"].as_str().unwrap_or("").contains("before a request with the control token"), "{first:?}");
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        c.write_all(format!("{}{long}", req_line(1, "ping")).as_bytes()).unwrap();
+        let mut r = BufReader::new(c);
+        for (id, method) in [(1, "ping"), (2, "long")] {
+            let mut line = String::new();
+            r.read_line(&mut line).unwrap();
+            let v: Value = serde_json::from_str(&line).unwrap();
+            assert_eq!((v["id"].as_i64(), v["ok"].as_bool(), v["method"].as_str()), (Some(id), Some(true), Some(method)), "{line}");
+        }
+    }
+
     #[test]
     fn the_budget_is_given_back_when_the_connection_ends() {
         let budget = Budget::new(100);
@@ -668,6 +849,105 @@ mod tests {
         BufReader::new(c).read_line(&mut line).unwrap();
         let v: Value = serde_json::from_str(&line).unwrap();
         assert_eq!((v["ok"].as_bool(), v["method"].as_str()), (Some(true), Some("ping")), "{line}");
+    }
+
+    /// A `hello` line with `nonce` and no token.
+    fn hello_line(nonce: &str) -> String {
+        json!({"id": "h", "method": "hello", "params": {"nonce": nonce}}).to_string() + "\n"
+    }
+
+    /// A `hello` is answered with a proof of the token before any token has been shown, and the
+    /// connection stays open for requests; the `hello` itself authenticates nothing.
+    #[test]
+    fn a_hello_is_answered_with_a_proof_of_the_token() {
+        let addr = serve_echo_with(preauth());
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        let nonce = cadcraft_mcp::control_token::new_nonce().unwrap();
+        c.write_all(hello_line(&nonce).as_bytes()).unwrap();
+        let mut line = String::new();
+        r.read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(v["id"], "h", "{line}");
+        let proof = v["result"]["proof"].as_str().unwrap();
+        assert!(cadcraft_mcp::control_token::verify_server_proof(TEST_TOKEN, &nonce, proof), "{line}");
+        assert!(!line.contains(TEST_TOKEN), "the token itself is never sent");
+        // Still unauthenticated: a line past the preauth bound is refused…
+        let refused = exchange(addr, format!("{}{}", hello_line(&nonce), long_req_line(1, 2000)).as_bytes());
+        assert_eq!(refused.len(), 2, "{refused:?}");
+        assert!(refused[1]["error"].as_str().unwrap().contains("longer than 1000 bytes"), "{refused:?}");
+        // …and a request with the token after the hello goes through on the same connection.
+        c.write_all(req_line(2, "ping").as_bytes()).unwrap();
+        line.clear();
+        r.read_line(&mut line).unwrap();
+        let v: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!((v["id"].as_i64(), v["method"].as_str()), (Some(2), Some("ping")), "{line}");
+    }
+
+    /// A `hello` without a usable nonce gets an error and the connection is closed.
+    #[test]
+    fn a_hello_without_a_usable_nonce_closes_the_connection() {
+        let addr = serve_echo();
+        for bad in [r#"{"method":"hello"}"#.to_string(), hello_line("abc").trim_end().to_string(), hello_line(&"z".repeat(64)).trim_end().to_string()]
+        {
+            let replies = exchange(addr, format!("{bad}\n{}", req_line(1, "ping")).as_bytes());
+            assert_eq!(replies.len(), 1, "{bad}: {replies:?}");
+            assert!(replies[0]["error"].as_str().unwrap().contains("`nonce`"), "{bad}: {replies:?}");
+        }
+    }
+
+    /// A connection that doesn't show the token within `preauth_time` is closed even while it keeps
+    /// sending (a byte at a time, or `hello`s), so peers without the token can't hold the slots;
+    /// one that has shown it stays open past that time.
+    #[test]
+    fn a_connection_that_never_shows_the_token_is_closed_in_time() {
+        let limits = Limits { preauth_time: Duration::from_millis(400), idle_timeout: Duration::from_secs(5), ..short() };
+        let addr = serve_echo_with(limits);
+        let nonce = cadcraft_mcp::control_token::new_nonce().unwrap();
+        for trickle in [b"{".to_vec(), hello_line(&nonce).into_bytes()] {
+            let mut c = TcpStream::connect(addr).unwrap();
+            c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let reader = std::thread::spawn({
+                let c = c.try_clone().unwrap();
+                move || BufReader::new(c).lines().count()
+            });
+            let t = std::time::Instant::now();
+            while c.write_all(&trickle).is_ok() && t.elapsed() < Duration::from_secs(4) && !reader.is_finished() {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            assert!(reader.is_finished() && t.elapsed() < Duration::from_secs(3), "still open after {:?}", t.elapsed());
+            let _ = reader.join();
+        }
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        let mut line = String::new();
+        c.write_all(req_line(1, "ping").as_bytes()).unwrap();
+        r.read_line(&mut line).unwrap();
+        std::thread::sleep(Duration::from_millis(700));
+        c.write_all(req_line(2, "pong").as_bytes()).unwrap();
+        line.clear();
+        r.read_line(&mut line).unwrap();
+        assert!(line.contains("pong"), "an authenticated connection outlives the preauth time: {line:?}");
+    }
+
+    /// A peer that sends `hello`s and never reads the replies is cut off at `preauth_time`: its
+    /// unread replies fill the socket and the reply write blocks, and that wait is bounded by the
+    /// time left, not by `write_timeout` (#1925).
+    #[test]
+    fn a_peer_that_never_reads_its_hello_replies_is_closed_in_time() {
+        let limits =
+            Limits { preauth_time: Duration::from_secs(2), write_timeout: Duration::from_secs(8), idle_timeout: Duration::from_secs(20), ..short() };
+        let addr = serve_echo_with(limits);
+        let mut c = TcpStream::connect(addr).unwrap();
+        c.set_write_timeout(Some(Duration::from_secs(20))).unwrap();
+        let line = hello_line(&cadcraft_mcp::control_token::new_nonce().unwrap());
+        let t = std::time::Instant::now();
+        // Send `hello`s without reading any reply until the server closes the connection.
+        while c.write_all(line.as_bytes()).is_ok() && t.elapsed() < Duration::from_secs(15) {}
+        let closed = t.elapsed();
+        assert!(closed < Duration::from_secs(6), "still open after {closed:?}, past the preauth time");
     }
 
     #[test]

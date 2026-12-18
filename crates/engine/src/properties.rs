@@ -317,7 +317,12 @@ fn options(list: &[(&str, &str)]) -> Vec<Choice> {
 
 /// The justification code of a TEXT (one of [`TEXT_JUSTIFY`]).
 pub fn text_justify(t: &Text) -> &'static str {
-    match (t.halign, t.valign) {
+    justify_code(t.halign, t.valign)
+}
+
+/// The justification code of a horizontal and vertical alignment (one of [`TEXT_JUSTIFY`]).
+pub(crate) fn justify_code(halign: HAlign, valign: VAlign) -> &'static str {
+    match (halign, valign) {
         (HAlign::Aligned, _) => "Align",
         (HAlign::Fit, _) => "Fit",
         (HAlign::Middle, _) => "Middle",
@@ -365,7 +370,12 @@ fn text_groups(c: &Ctx, ents: &[&Entity], texts: &[&Text]) -> Vec<Group> {
         c.row("positionY", "Position Y", Kind::Distance, texts.iter().map(|t| json!(t.justify_point().y))),
         c.row("positionZ", "Position Z", Kind::Distance, texts.iter().map(|t| json!(t.insert.z))),
     ];
-    vec![Group { name: "Text", rows: text }, Group { name: "Geometry", rows: geometry }]
+    // The text's own effects (new text takes them from its style).
+    let misc = vec![
+        c.row("upsideDown", "Upside down", Kind::Bool, texts.iter().map(|t| json!(t.upside_down))),
+        c.row("backwards", "Backwards", Kind::Bool, texts.iter().map(|t| json!(t.backwards))),
+    ];
+    vec![Group { name: "Text", rows: text }, Group { name: "Geometry", rows: geometry }, Group { name: "Misc", rows: misc }]
 }
 
 fn mtext_groups(c: &Ctx, ents: &[&Entity], mts: &[&MText]) -> Vec<Group> {

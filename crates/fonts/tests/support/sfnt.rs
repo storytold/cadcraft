@@ -2,8 +2,9 @@
 //! font file in the repository or one installed on the machine: `head`, `hhea`, `maxp`, `hmtx`,
 //! `glyf`, `loca`, a format-4 `cmap` and `OS/2`, laid out in a sorted table directory.
 //!
-//! Test-only, and shared: `crates/render/src/tests.rs` (the level-of-detail fixture) and
-//! `crates/io/tests/pdf_text.rs` (the PDF writer's embedding fixtures) build their fonts with it,
+//! Test-only, and shared: `crates/render/src/tests.rs` (the level-of-detail fixture),
+//! `crates/io/tests/it/pdf_text.rs` (the PDF writer's embedding fixtures) and
+//! `crates/fonts/tests/ttf_cap_height.rs` (the text height) build their fonts with it,
 //! each including this file with `#[path]`, so neither needs a published API, a dependency or a
 //! copy of the other's tables. `crates/fonts` is the layer that reads those tables
 //! (`crates/fonts/src/ttf.rs`), which is why the skeleton lives beside its tests; the glyph shapes,
@@ -84,8 +85,15 @@ pub struct Sfnt<'a> {
 /// is a cap height of one unit.
 const UNITS_PER_EM: u16 = 1000;
 
-/// The font file `f` describes, as a TrueType file.
+/// The font file `f` describes, as a TrueType file; its `OS/2` table has no cap height.
+#[allow(dead_code)] // a caller that only needs `bytes_with_cap_height` does not use it
 pub fn bytes(f: &Sfnt<'_>) -> Vec<u8> {
+    bytes_with_cap_height(f, None)
+}
+
+/// [`bytes`] with `OS/2` version 2 recording `cap_height` as `sCapHeight` (em units), or, with
+/// `None`, the version 0 table [`bytes`] writes, which has no such field.
+pub fn bytes_with_cap_height(f: &Sfnt<'_>, cap_height: Option<u16>) -> Vec<u8> {
     let mut glyf = Vec::new();
     let mut loca = Vec::new();
     for g in f.glyphs {
@@ -164,8 +172,13 @@ pub fn bytes(f: &Sfnt<'_>) -> Vec<u8> {
     }
     be32(&mut cmap, 12); // the subtable, straight after the records
     cmap.extend_from_slice(&sub);
-    let mut os2 = vec![0u8; 78];
+    // Version 0 is 78 bytes; version 2 is 96, with `sxHeight` at 86 and `sCapHeight` at 88.
+    let mut os2 = vec![0u8; if cap_height.is_some() { 96 } else { 78 }];
     os2[8..10].copy_from_slice(&f.fs_type.to_be_bytes());
+    if let Some(cap) = cap_height {
+        os2[0..2].copy_from_slice(&2u16.to_be_bytes());
+        os2[88..90].copy_from_slice(&cap.to_be_bytes());
+    }
     let mut tables: Vec<(&[u8; 4], Vec<u8>)> =
         vec![(b"OS/2", os2), (b"cmap", cmap), (b"glyf", glyf), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"loca", loca), (b"maxp", maxp)];
     tables.sort_by_key(|t| *t.0);

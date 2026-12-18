@@ -230,6 +230,9 @@ pub struct DimStyle {
     pub alt_unit: u8,
     /// DIMALTZ zero suppression of alternate units (DIMZIN bits).
     pub alt_zero_suppression: u8,
+    /// DIMALTTZ zero suppression of alternate tolerance values (DIMZIN bits; see
+    /// Autodesk's DIMALTTZ reference).
+    pub alt_tol_zero_tight: u8,
     /// DIMAUNIT: 0 decimal degrees, 1 deg/min/sec, 2 grads, 3 radians.
     pub angular_unit: u8,
     /// DIMSE1 / DIMSE2 suppress extension lines.
@@ -257,6 +260,9 @@ pub struct DimStyle {
     /// DIMTOLJ, vertical place of tolerance values next to the measurement: 0 bottom,
     /// 1 middle, 2 top.
     pub tol_just: u8,
+    /// DIMUPT: the dimension text sits at a user-positioned place, not the style's
+    /// default (see Autodesk's DIMUPT reference).
+    pub user_positioned_text: bool,
     /// DIMAZIN zero suppression of angular dimensions: 1 leading, 2 trailing.
     pub angular_zero_suppression: u8,
     /// DIMARCSYM, arc length symbol: 0 before the text, 1 above it, 2 none.
@@ -328,6 +334,7 @@ pub const DIMVARS: &[(&str, &str)] = &[
     ("DIMALTRND", "altRound"),
     ("DIMALTU", "altUnit"),
     ("DIMALTZ", "altZeroSuppression"),
+    ("DIMALTTZ", "altTolZeroTight"),
     ("DIMAUNIT", "angularUnit"),
     ("DIMSE1", "suppressExt1"),
     ("DIMSE2", "suppressExt2"),
@@ -340,6 +347,7 @@ pub const DIMVARS: &[(&str, &str)] = &[
     ("DIMTMOVE", "textMove"),
     ("DIMTVP", "textVerticalPos"),
     ("DIMTOLJ", "tolJust"),
+    ("DIMUPT", "userPositionedText"),
     ("DIMAZIN", "angularZeroSuppression"),
     ("DIMARCSYM", "arcSymbol"),
     ("DIMLDRBLK", "leaderArrowBlock"),
@@ -404,6 +412,7 @@ impl Default for DimStyle {
             alt_round: 0.0,
             alt_unit: 2,
             alt_zero_suppression: 0,
+            alt_tol_zero_tight: 0,
             angular_unit: 0,
             suppress_ext1: false,
             suppress_ext2: false,
@@ -416,6 +425,7 @@ impl Default for DimStyle {
             text_move: 0,
             text_vertical_pos: 0.0,
             tol_just: 1,
+            user_positioned_text: false,
             angular_zero_suppression: 0,
             arc_symbol: 0,
             leader_arrow_block: String::new(),
@@ -471,7 +481,7 @@ impl DimStyle {
     }
 
     /// Whether `coerced` is outside the range its `field` can take.
-    fn out_of_range(field: &str, coerced: &serde_json::Value) -> bool {
+    pub fn out_of_range(field: &str, coerced: &serde_json::Value) -> bool {
         let x = coerced.as_f64();
         match field {
             "textHeight" | "tolScale" => x.is_some_and(|x| x <= 0.0),
@@ -725,9 +735,17 @@ pub struct Block {
     pub explodable: bool,
     #[serde(default)]
     pub units: u8,
+    /// References to this block scale uniformly (the BLOCK_RECORD's group 281).
+    #[serde(default)]
+    pub scale_uniformly: bool,
     /// The parameters of an associative array when this is an array block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub array: Option<crate::ArrayParams>,
+    /// An xref's file as its loaded objects were read from it: size and modification time (as the
+    /// system gives it, so a time before 1970 is kept too). Kept per drawing, so an edit in place (REFEDIT) can tell whether
+    /// the file changed since this drawing loaded it (session state; not saved).
+    #[serde(skip)]
+    pub xref_stamp: Option<(u64, std::time::SystemTime)>,
 }
 
 /// The load state of an external reference.
@@ -773,7 +791,9 @@ impl Block {
             xref_path: None,
             explodable: true,
             units: 0,
+            scale_uniformly: false,
             array: None,
+            xref_stamp: None,
         }
     }
 }
@@ -899,6 +919,11 @@ pub struct Layout {
     /// them; `None` for a layout CADCraft made, written as 0,0 to 12,9 (#2109).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<(Vec2, Vec2)>,
+    /// The layout's own flags (LAYOUT group 70 after the AcDbLayout marker; DXF Reference: 1 is
+    /// its PSLTSCALE and 2 its LIMCHECK, each the value while the layout is current) as the file
+    /// had them; `None` for a layout CADCraft made, saved with the drawing's PSLTSCALE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<i64>,
 }
 
 impl Layout {
@@ -912,6 +937,7 @@ impl Layout {
             ucs: None,
             ucs_previous: Vec::new(),
             limits: None,
+            flags: None,
         }
     }
 }

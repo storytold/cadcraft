@@ -8,6 +8,19 @@ use serde_json::json;
 use crate::CadApp;
 use crate::theme::Tokens;
 
+static BUILD_VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+/// Records the version the running build reports (workspace version, plus `+<label>` for a
+/// downstream build). Set once at startup; later calls are ignored.
+pub fn set_build_version(version: &str) {
+    let _ = BUILD_VERSION.set(version.to_string());
+}
+
+/// The version shown in About and on the start screen; the workspace version until the app sets it.
+pub fn build_version() -> &'static str {
+    BUILD_VERSION.get().map_or(env!("CARGO_PKG_VERSION"), String::as_str)
+}
+
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
     crate::mtext_editor::show(app, ctx);
     crate::attentry::show(app, ctx);
@@ -32,10 +45,11 @@ pub fn show(app: &mut CadApp, ctx: &egui::Context) {
         "preview" => crate::exchange::dialog(app, ctx, &mut open),
         "pdfimport" => crate::exchange::pdf_dialog(app, ctx, &mut open),
         "commands" => commands(app, ctx, &mut open),
+        "attedit" => crate::attedit::dialog(app, ctx, &mut open),
         "bedit" => crate::bedit::dialog(app, ctx, &mut open),
         "authoring" => crate::bedit::authoring_dialog(app, ctx, &mut open),
         "wblock" => crate::wblock::dialog(app, ctx, &mut open),
-        "stylesmanager" => crate::plotstyles::dialog(app, ctx, &mut open),
+        o if o == "stylesmanager" || o.starts_with("stylesmanager:") => crate::plotstyles::dialog(app, ctx, o, &mut open),
         o if o == "options" || o.starts_with("options:") => crate::options::dialog(app, ctx, o, &mut open),
         o if o.starts_with("textedit:") => crate::textdlg::dialog(app, ctx, o, &mut open),
         other => crate::managers::dialog(app, ctx, other, &mut open),
@@ -279,33 +293,34 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             .unwrap_or([2, 4, 0, 0, 1])
     });
     let (mut apply, mut cancel) = (false, false);
-    egui::Window::new("Drawing Units").open(open).resizable(false).collapsible(false).show(ctx, |ui| {
+    let title = crate::tl!("Drawing Units");
+    egui::Window::new(title).id(egui::Id::unique("Drawing Units")).open(open).resizable(false).collapsible(false).show(ctx, |ui| {
         let [lu, lp, au, ap, ins] = &mut v;
-        let types = |t: &[(i64, &str)]| t.iter().map(|(k, l)| (*k, l.to_string())).collect::<Vec<_>>();
+        let types = |t: &[(i64, &str)]| t.iter().map(|(k, l)| (*k, crate::i18n::t(l).to_string())).collect::<Vec<_>>();
         egui::Grid::new("units_grid").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
-            ui.strong("Length");
+            ui.strong(crate::tl!("Length"));
             ui.end_row();
-            ui.label("Type");
+            ui.label(crate::tl!("Type"));
             pick(ui, "units_lunits", lu, &types(&LENGTH_TYPES));
             ui.end_row();
-            ui.label("Precision");
+            ui.label(crate::tl!("Precision"));
             pick(ui, "units_luprec", lp, &length_precisions(*lu));
             ui.end_row();
-            ui.strong("Angle");
+            ui.strong(crate::tl!("Angle"));
             ui.end_row();
-            ui.label("Type");
+            ui.label(crate::tl!("Type"));
             pick(ui, "units_aunits", au, &types(&ANGLE_TYPES));
             ui.end_row();
-            ui.label("Precision");
+            ui.label(crate::tl!("Precision"));
             pick(ui, "units_auprec", ap, &(0..=8).map(|p| (p, format_angle(45f64.to_radians(), *au, p))).collect::<Vec<_>>());
             ui.end_row();
-            ui.strong("Insertion scale");
+            ui.strong(crate::tl!("Insertion scale"));
             ui.end_row();
-            ui.label("Units to scale inserted content");
-            let names = INSERTION_UNITS.iter().enumerate().map(|(k, l)| (k as i64, l.to_string())).collect::<Vec<_>>();
+            ui.label(crate::tl!("Units to scale inserted content"));
+            let names = INSERTION_UNITS.iter().enumerate().map(|(k, l)| (k as i64, crate::i18n::t(l).to_string())).collect::<Vec<_>>();
             pick(ui, "units_insunits", ins, &names);
             ui.end_row();
-            ui.strong("Sample output");
+            ui.strong(crate::tl!("Sample output"));
             ui.end_row();
             ui.label("");
             ui.label(format!("{},{},{}", format_distance(1.5, *lu, *lp), format_distance(2.0039, *lu, *lp), format_distance(0.0, *lu, *lp)));
@@ -316,8 +331,8 @@ fn units(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         });
         ui.separator();
         ui.horizontal(|ui| {
-            apply = ui.button("OK").clicked();
-            cancel = ui.button("Cancel").clicked();
+            apply = ui.button(crate::tl!("OK")).clicked();
+            cancel = ui.button(crate::tl!("Cancel")).clicked();
         });
     });
     if apply {
@@ -358,7 +373,7 @@ fn about(ctx: &egui::Context, open: &mut bool) {
                 _ => {
                     // The channel name, so a Nightly bug report names the channel it came from.
                     ui.heading(crate::os_window::drawn_name());
-                    ui.label(crate::tf!("Version {version}", version = env!("CARGO_PKG_VERSION")));
+                    ui.label(crate::tf!("Version {version}", version = build_version()));
                     ui.label(crate::tl!("Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust."));
                     ui.add_space(6.0);
                     ui.label(RichText::new(crate::tl!("One of the Crafting Apps by the ArtCraft team and community.")).color(t.text_dim));

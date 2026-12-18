@@ -347,20 +347,23 @@ mod tests {
         (Cleanup(dir), path)
     }
 
-    /// Whether a socket can be bound at `path` here. It can't when `%TEMP%` is too long or lives
-    /// under a redirected `%LOCALAPPDATA%`; the socket tests then skip instead of failing.
+    /// Whether a socket at `path` works here: it binds, a connection reaches it, and the file it
+    /// leaves behind can be removed. It can't be bound when `%TEMP%` is too long, and in a process
+    /// with a redirected `%LOCALAPPDATA%` it can bind there but not be reached or removed (Windows
+    /// errors 10022 and 1920). The socket tests then skip instead of failing.
     #[cfg(windows)]
-    fn can_bind(path: &std::path::Path) -> bool {
-        let bound = uds_windows::UnixListener::bind(path)
-            .map(drop)
+    fn sockets_work(path: &std::path::Path) -> bool {
+        let reached = uds_windows::UnixListener::bind(path).and_then(|_listener| uds_windows::UnixStream::connect(path).map(drop));
+        // The listener is closed by now, and its socket file stays behind.
+        let removed = std::fs::remove_file(path);
+        reached
+            .and(removed)
             .map_err(|e| {
                 // Straight to stderr: the test harness hides `eprintln!` from a test that passes.
                 use std::io::Write;
-                let _ = writeln!(std::io::stderr(), "skipping: no AF_UNIX socket at {}: {e}", path.display());
+                let _ = writeln!(std::io::stderr(), "skipping: no working AF_UNIX socket at {}: {e}", path.display());
             })
-            .is_ok();
-        let _ = std::fs::remove_file(path);
-        bound
+            .is_ok()
     }
 
     #[cfg(windows)]
@@ -380,7 +383,7 @@ mod tests {
     #[test]
     fn a_later_launch_hands_its_files_to_the_first() {
         let (dir, path) = socket_dir("handoff");
-        if !can_bind(&path) {
+        if !sockets_work(&path) {
             return;
         }
         drop(uds_windows::UnixListener::bind(&path).unwrap());
@@ -404,7 +407,7 @@ mod tests {
     fn launches_at_once_open_one_window() {
         const LAUNCHES: usize = 6;
         let (dir, path) = socket_dir("together");
-        if !can_bind(&path) {
+        if !sockets_work(&path) {
             return;
         }
         let start = Arc::new(std::sync::Barrier::new(LAUNCHES));
@@ -427,5 +430,63 @@ mod tests {
         handed.sort();
         received.sort();
         assert_eq!(received, handed);
+    }
+
+    /// A Nightly profile on Windows keeps its single-instance AF_UNIX socket under
+    /// `<profile>\single-instance\*.sock`. Both a live socket (while a first Nightly copy is
+    /// running and a second document launch prepares to hand off) and a leftover/stale socket
+    /// (after the first copy exits, or from an earlier Nightly build) must pass profile
+    /// validation, and the next launch must reclaim the stale socket and accept subsequent
+    /// document handoffs.
+    #[cfg(windows)]
+    #[test]
+    fn nightly_profile_allows_live_and_stale_single_instance_socket_for_handoff_and_reopen() {
+        use std::ffi::OsString;
+
+        use craft_nightly::{BuildFlavor, Profile, StartupOptions, launch_arguments, parse_startup, validate_and_prepare_root};
+
+        let profile = std::env::temp_dir().join(format!("cc-ni-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&profile);
+        std::fs::create_dir_all(&profile).unwrap();
+        let _cleanup = Cleanup(profile.clone());
+
+        let spec = crate::profile_root::spec();
+        let prepare_profile = |doc: &str| {
+            let argv = launch_arguments(&profile, &[OsString::from(doc)]);
+            let launch = parse_startup(BuildFlavor::NightlyV1, &spec, argv, &StartupOptions::new()).unwrap();
+            let Profile::NightlyV1(root) = launch.profile else {
+                panic!("expected NightlyV1 profile");
+            };
+            validate_and_prepare_root(&root, &spec).unwrap();
+            launch.passthrough_args
+        };
+
+        let sock_path = socket_path(Some(&profile)).unwrap();
+        std::fs::create_dir_all(sock_path.parent().unwrap()).unwrap();
+        if !sockets_work(&sock_path) {
+            return;
+        }
+
+        // 1. Live socket in `<profile>\single-instance\*.sock`: second-document launch must not
+        //    be refused by profile validation before handoff.
+        let listener = uds_windows::UnixListener::bind(&sock_path).unwrap();
+        assert_eq!(prepare_profile("second.dwg"), [OsString::from("second.dwg")]);
+
+        // 2. First instance exits leaving a leftover/stale socket behind: reopening must pass
+        //    profile validation and reclaim the socket as the new primary instance.
+        drop(listener);
+        assert!(sock_path.exists(), "stale socket remains after exit");
+        assert_eq!(prepare_profile("reopen.dwg"), [OsString::from("reopen.dwg")]);
+        let Claim::Primary(server) = claim(&[], false, Some(&profile)) else {
+            panic!("failed to reclaim stale single-instance socket in nightly profile");
+        };
+
+        // 3. While the reclaimed primary instance is running (socket + election lock both live in
+        //    `<profile>\single-instance`), launching a second document passes profile validation
+        //    and hands off to the running instance.
+        let second_doc = profile.join("second.dwg").to_string_lossy().into_owned();
+        assert_eq!(prepare_profile(&second_doc), [OsString::from(&second_doc)]);
+        assert!(matches!(claim(std::slice::from_ref(&second_doc), true, Some(&profile)), Claim::HandedOff));
+        assert_eq!(server.take_paths(), [PathBuf::from(&second_doc)]);
     }
 }

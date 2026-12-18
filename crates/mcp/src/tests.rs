@@ -78,6 +78,28 @@ fn agent_draws_a_plate_with_holes() {
     assert!(img["data"].as_str().unwrap().len() > 100);
 }
 
+/// #3635: headless, nothing gives a LISP routine frames: a long one in a script or typed at the
+/// command line runs to its end before the call returns, and the next LISP line runs.
+#[test]
+fn headless_lisp_routines_run_to_their_end() {
+    let mut s = Server::new(Box::new(Headless::default()));
+    let long = "(progn (repeat 1000000 (setq x 1)) (princ \"done\"))";
+    let lines = |r: &Value| r["output"].as_array().cloned().unwrap_or_default();
+    let r = tool(&mut s, "script", json!({"text": format!("{long}\n(setq y (+ x 1))\n")}));
+    assert!(lines(&r).contains(&json!("done")) && r.get("error").is_none(), "{r}");
+    let r = tool(&mut s, "command_line", json!({"text": long}));
+    assert!(lines(&r).contains(&json!("done")) && r.get("error").is_none(), "{r}");
+    let r = tool(&mut s, "command_line", json!({"text": "!y"}));
+    assert!(lines(&r).contains(&json!("2")), "{r}");
+    // Enter repeats a LISP command; the control method runs it on as a typed line does.
+    let mut h = Headless::default();
+    let mut call = |method: &str, params: Value| crate::Backend::call(&mut h, method, params).unwrap();
+    call("cmdline.input", json!({"text": format!("(defun c:spin () {long})")}));
+    assert!(lines(&call("cmdline.input", json!({"text": "spin"}))).contains(&json!("done")));
+    let r = call("cmdline.key", json!({"key": "enter"}));
+    assert!(lines(&r).contains(&json!("done")) && r.get("error").is_none(), "{r}");
+}
+
 /// Guards that bad input is reported, not fatal: a refused command and a screenshot without a
 /// UI are `isError` results, and malformed JSON is a parse error (-32700).
 #[test]
@@ -261,19 +283,28 @@ fn a_lazy_bridge_starts_without_the_app_and_says_how_to_open_it() {
     let msg = r["result"]["content"][0]["text"].as_str().unwrap();
     assert!(msg.contains("not answering") && msg.contains("--control"), "{msg}");
 
-    // Once the app listens, the next call reaches it.
+    // Once the app listens (and has written its token), the next call reaches it.
     let listener = std::net::TcpListener::bind(&addr).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let token = crate::control_token::issue(port).unwrap();
     let app = std::thread::spawn(move || {
         use std::io::{BufRead, Write};
         let (sock, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(sock.try_clone().unwrap());
         let mut line = String::new();
-        std::io::BufReader::new(sock.try_clone().unwrap()).read_line(&mut line).unwrap();
+        reader.read_line(&mut line).unwrap();
+        let hello = serde_json::from_str::<Value>(&line).unwrap();
+        let proof = crate::control_token::server_proof(&token, hello["params"]["nonce"].as_str().unwrap());
+        writeln!(&sock, "{}", json!({"ok": true, "result": {"proof": proof}})).unwrap();
+        line.clear();
+        reader.read_line(&mut line).unwrap();
         let id = serde_json::from_str::<Value>(&line).unwrap()["id"].clone();
         writeln!(&sock, "{}", json!({"id": id, "ok": true, "result": {"prompt": "Command:"}})).unwrap();
     });
     let r = call(&mut s, 4, "tools/call", json!({"name": "command_line", "arguments": {"text": ""}}));
     assert_ne!(r["result"]["isError"], json!(true), "{r}");
     app.join().unwrap();
+    crate::control_token::revoke(port);
 }
 
 /// The pixels of a `render` tool result.
@@ -489,4 +520,44 @@ fn a_read_root_alone_still_draws_but_writes_nothing() {
     let _ = call(&mut s, 96, "tools/call", json!({"name": "script", "arguments": {"text": format!("circle 0,0 1\nsave {}\n", out("f.dxf"))}}));
     let written: Vec<_> = std::fs::read_dir(&outside).unwrap().filter_map(Result::ok).map(|e| e.file_name()).collect();
     assert!(written.is_empty(), "nothing is written outside the roots: {written:?}");
+}
+
+/// #3643: headless, each command-line request reports the lines it printed, also when the command
+/// history is trimmed from the front meanwhile.
+#[test]
+fn headless_output_survives_the_history_trim() {
+    // Echo lines until the next one trims the history: grow it to its first trim, then back up to
+    // the length it had just before it.
+    fn fill(h: &mut Headless) {
+        let mut top = 0;
+        loop {
+            let len = h.session.log.len();
+            h.session.echo("filler");
+            if h.session.log.len() < len {
+                break;
+            }
+            top = h.session.log.len();
+        }
+        while h.session.log.len() < top {
+            h.session.echo("filler");
+        }
+    }
+    // The `y` lines a request reports; it reports nothing from before it.
+    fn ys(h: &mut Headless, method: &str, params: Value) -> usize {
+        let r = crate::Backend::call(h, method, params).unwrap();
+        let out = r["output"].as_array().cloned().unwrap_or_default();
+        assert!(!out.contains(&json!("filler")), "{method}: {r}");
+        out.iter().filter(|l| *l == "y").count()
+    }
+    let mut h = Headless::default();
+    let lines = "(repeat 20 (princ \"y\") (terpri))";
+    fill(&mut h);
+    assert_eq!(ys(&mut h, "cmdline.script", json!({"text": format!("{lines}\n")})), 20);
+    fill(&mut h);
+    assert_eq!(ys(&mut h, "cmdline.input", json!({"text": lines})), 20);
+    // Enter repeats a LISP command that prints them.
+    ys(&mut h, "cmdline.input", json!({"text": format!("(defun c:ys () {lines} (princ))")}));
+    ys(&mut h, "cmdline.input", json!({"text": "ys"}));
+    fill(&mut h);
+    assert_eq!(ys(&mut h, "cmdline.key", json!({"key": "enter"})), 20);
 }
