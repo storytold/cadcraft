@@ -178,8 +178,16 @@ pub(super) fn material(s: &mut Session, from: &str, to: &str) -> Result<()> {
     if taken && !to.eq_ignore_ascii_case(&old) {
         return Err(bad("rename", format!("a material `{to}` already exists")));
     }
-    if old != to {
-        Arc::make_mut(&mut s.doc_mut()?.foreign).rename_material(&old, &to);
+    if old == to {
+        return Ok(());
+    }
+    // A dictionary entry without one MATERIAL object holding one name of its own (in its
+    // `AcDbMaterial` subclass) is refused before the drawing is touched: no half rename, no step.
+    if !s.doc()?.foreign.can_rename_material(&old) {
+        return Err(bad("rename", format!("material `{old}` cannot be renamed: its MATERIAL object or name was not found")));
+    }
+    if !Arc::make_mut(&mut s.doc_mut()?.foreign).rename_material(&old, &to) {
+        return Err(bad("rename", format!("material `{old}` was not renamed")));
     }
     Ok(())
 }

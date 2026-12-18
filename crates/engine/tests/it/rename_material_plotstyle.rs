@@ -11,7 +11,10 @@
 //! are the siblings' (layer 0, linetypes ByLayer/ByBlock), not measured for these types.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Drawing, EntityKind, Handle, LayerState};
+use std::sync::Arc;
+
+use cadcraft_engine::doc::foreign::{Foreign, ForeignObject};
+use cadcraft_engine::doc::{Drawing, EntityKind, Handle, LayerState, RawTag};
 use serde_json::json;
 
 /// DXF groups as (code, value), from text with one group per two lines.
@@ -231,6 +234,51 @@ fn json_material_rename_refuses_as_the_prompts_do() {
     assert!(says(&said(&mut lacking, "-RENAME M Steel GLOBAL\n"), "A material named \"GLOBAL\" already exists."));
     said(&mut lacking, "-RENAME M Glass Clear\n");
     assert_eq!(material_names(lacking.doc().unwrap()), ["Steel", "Clear"]);
+}
+
+/// A drawing whose kept data is an `ACAD_MATERIAL` dictionary naming Steel (a MATERIAL object)
+/// and Glass, whose handle no kept object has.
+fn with_kept_materials() -> Session {
+    let tag = |code: i32, value: &str| RawTag { code, value: value.to_string() };
+    let dict = ForeignObject {
+        handle: Handle(0x20),
+        kind: "DICTIONARY".into(),
+        tags: vec![tag(100, "AcDbDictionary"), tag(3, "Steel"), tag(350, "21"), tag(3, "Glass"), tag(350, "22")],
+    };
+    let steel = ForeignObject {
+        handle: Handle(0x21),
+        kind: "MATERIAL".into(),
+        tags: vec![tag(330, "20"), tag(100, "AcDbMaterial"), tag(1, "Steel"), tag(2, "Steel description")],
+    };
+    let foreign = Foreign { objects: vec![dict, steel], dictionary: vec![("ACAD_MATERIAL".into(), Handle(0x20))], ..Foreign::default() };
+    let d = Drawing { foreign: Arc::new(foreign), ..Drawing::default() };
+    let mut s = Session::empty();
+    s.open_drawing(d, "kept materials", None);
+    s
+}
+
+#[test]
+fn a_material_whose_object_is_missing_is_refused_without_a_change_or_step() {
+    let mut s = with_kept_materials();
+    let undo = s.state().unwrap().undo.len();
+    let before = s.doc().unwrap().foreign.clone();
+    assert!(s.execute("rename", &json!({ "table": "material", "from": "Glass", "to": "Clear" })).is_err());
+    // At the prompts too; Esc then leaves the command.
+    let n = s.log.len();
+    let typed = s.cmdline("-RENAME M Glass Clear");
+    let refused =
+        typed.as_ref().err().map(ToString::to_string).into_iter().chain(s.log[n..].iter().cloned()).any(|l| l.contains("cannot be renamed"));
+    assert!(refused, "{typed:?} {:?}", &s.log[n..]);
+    s.cancel();
+    assert!(s.running.is_none());
+    assert_eq!(s.doc().unwrap().foreign, before, "neither the dictionary key nor any name changed");
+    assert_eq!(s.state().unwrap().undo.len(), undo, "a refused rename records no step");
+    // The material that has its object renames, in one step.
+    s.execute("rename", &json!({ "table": "material", "from": "steel", "to": "Iron" })).unwrap();
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1);
+    assert_eq!(material_names(s.doc().unwrap()), ["Iron", "Glass"]);
+    let name = s.doc().unwrap().foreign.objects[1].tags.iter().find(|t| t.code == 1).unwrap().value.clone();
+    assert_eq!(name, "Iron");
 }
 
 /// A drawing of named plot styles: layer Walls plots with Pen1, a line on it with Pen1, a circle
