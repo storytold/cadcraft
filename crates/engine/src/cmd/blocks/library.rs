@@ -238,7 +238,7 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
         picked = Some(b);
     }
     // Only the layers, linetypes and styles the block needs come along, not the whole file's.
-    let name = define_from(s, &src, &name, true)?;
+    let name = define_from(s, &src, &name, true, block)?;
     // The definition is a new one: what the block says about itself still comes along.
     if let Some(from) = picked
         && let Some(b) = s.doc_mut()?.blocks.get_mut(&name)

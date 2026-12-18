@@ -51,6 +51,7 @@ const SESSION_VARS: &[&str] = &[
     "PLOTTRANSPARENCYOVERRIDE",
     "SELECTIONCYCLING",
     "SELECTSIMILARMODE",
+    "BVMODE",
     "OBJECTISOLATIONMODE",
     "QPMODE",
     "HIGHLIGHT",
@@ -204,6 +205,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "FILEDIA" => json!(i32::from(st.filedia)),
         "PICKADD" => json!(i32::from(st.pickadd)),
         "COPYMODE" => json!(i32::from(st.copymode)),
+        "BVMODE" => json!(i32::from(st.bvmode)),
         "PICKDRAG" => json!(i32::from(st.pickdrag) * 2),
         "PICKSTYLE" => json!(st.pickstyle),
         "GROUPDISPLAYMODE" => json!(st.groupdisplaymode),
@@ -502,6 +504,10 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         "FILEDIA" => st.filedia = small(v, 1).ok_or_else(bad)? == 1,
         "PICKADD" => st.pickadd = as_bool(v).ok_or_else(bad)?,
         "COPYMODE" => st.copymode = small(v, 1).ok_or_else(bad)? == 1,
+        "BVMODE" => {
+            st.bvmode = as_bool(v).ok_or_else(bad)?;
+            s.refresh_block_visibility()?;
+        }
         "PICKDRAG" => st.pickdrag = as_i(v).filter(|b| matches!(b, 0 | 2)).map(|b| b == 2).ok_or_else(bad)?,
         "PICKSTYLE" => st.pickstyle = as_i(v).filter(|b| (0..=3).contains(b)).and_then(|b| u8::try_from(b).ok()).ok_or_else(bad)?,
         "GROUPDISPLAYMODE" => st.groupdisplaymode = small(v, 2).ok_or_else(bad)?,

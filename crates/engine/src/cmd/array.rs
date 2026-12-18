@@ -447,7 +447,7 @@ pub(crate) fn count_or(cmd: &str, p: &Value, key: &str, default: u64) -> Result<
     }
 }
 
-fn run_arrayrect(s: &mut Session, p: &Value) -> Result<Value> {
+pub(super) fn run_arrayrect(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
     let rows = count_or("arrayrect", p, "rows", 3)?;
     let cols = count_or("arrayrect", p, "cols", 4)?;

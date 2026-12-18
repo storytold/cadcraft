@@ -39,7 +39,7 @@ impl FileRef {
     /// Read the file and (re)define its block. Returns the block's name.
     pub fn define(&self, s: &mut Session) -> Result<String> {
         let src = read_drawing(&self.path)?;
-        define_from(s, &src, &self.name, false)
+        define_from(s, &src, &self.name, false, None)
     }
 }
 
@@ -106,7 +106,7 @@ fn read_file(_path: &str) -> Result<Vec<u8>> {
 /// the layers, linetypes and styles that nothing uses are left out again, as when a block is
 /// taken from a library drawing: only what the block needs comes along. Nothing changes when the
 /// definition fails (an invalid name, or a block that would contain itself).
-pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_needed: bool) -> Result<String> {
+pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_needed: bool, source_block: Option<&str>) -> Result<String> {
     if !valid_block_name(name) {
         return Err(bad("insert", format!("\"{name}\" is not a valid block name")));
     }
@@ -124,13 +124,16 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     }
     let renames = Renames::new(renames);
     rename_style_arrows(&mut d, &own_dim_styles, &renames);
+    let mut handles = std::collections::HashMap::new();
     for (from, to) in &renames.exact {
         let Some(b) = src.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
         nb.entities = Default::default();
         for e in b.entities.iter() {
+            let old = e.handle;
             let e = adopt(&mut d, src, e, &renames);
+            handles.insert(old, e.handle);
             nb.entities.push(e);
         }
         d.blocks.insert(to.clone(), Arc::new(nb));
@@ -139,8 +142,10 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     b.base = src.header.point("INSBASE").filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).unwrap_or_default();
     let mut ents = Vec::new();
     for e in src.model.iter() {
+        let old = e.handle;
         let e = adopt(&mut d, src, e, &renames);
         d.ensure_layer(&e.common.layer);
+        handles.insert(old, e.handle);
         ents.push(e);
     }
     if references_block(&d, &ents, &name) {
@@ -150,6 +155,11 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         b.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(b));
+    let mut blocks = renames.exact;
+    if let Some(from) = source_block {
+        blocks.insert(from.to_string(), name.clone());
+    }
+    cadcraft_doc::dynblock::transfer(src, &mut d, &blocks, handles).map_err(EngineError::Other)?;
     if only_needed {
         drop_unused_new(&mut d, &before, &name);
     }
@@ -200,6 +210,7 @@ fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
         let Some(b) = d.block(&n) else { continue };
         for e in b.entities.iter() {
             todo.extend(referenced_block(e));
+            todo.extend(cadcraft_doc::dynblock::representation_definition(d, e));
             match &e.kind {
                 EntityKind::Dimension(dm) => todo.extend(override_arrows(dm)),
                 EntityKind::Leader(l) => todo.extend(leader_override_arrows(l)),
@@ -216,6 +227,7 @@ fn needed_blocks(src: &Drawing) -> BTreeSet<String> {
     let mut roots: Vec<String> = Vec::new();
     for e in src.model.iter() {
         roots.extend(referenced_block(e));
+        roots.extend(cadcraft_doc::dynblock::representation_definition(src, e));
         match &e.kind {
             EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),
             EntityKind::Leader(l) => roots.extend(leader_override_arrows(l)),
@@ -539,7 +551,7 @@ mod tests {
         src.model.push(model);
         let mut s = Session::new();
         s.doc_mut().unwrap().blocks.insert("*U1".into(), anonymous("from the drawing"));
-        define_from(&mut s, &src, "Part", true).unwrap();
+        define_from(&mut s, &src, "Part", true, None).unwrap();
         let d = s.doc().unwrap();
         let part = d.block("Part").unwrap();
         let to = part.entities.iter().next().and_then(|e| referenced_block(e)).unwrap();
@@ -576,7 +588,7 @@ mod tests {
         src.blocks.insert("45".into(), Arc::new(Block::new("45")));
         src.model.push(dim);
         let mut t = Session::new();
-        define_from(&mut t, &src, "Part", true).unwrap();
+        define_from(&mut t, &src, "Part", true, None).unwrap();
         let d = t.doc().unwrap();
         assert!(d.block("45").is_some());
         let e = d.block("Part").unwrap().entities.iter().next().unwrap().clone();
@@ -604,7 +616,7 @@ mod tests {
         let d = t.doc_mut().unwrap();
         d.blocks.insert("*U1".into(), anonymous("from the drawing"));
         d.dim_styles.push(style("Own"));
-        define_from(&mut t, &src, "Part", true).unwrap();
+        define_from(&mut t, &src, "Part", true, None).unwrap();
 
         let d = t.doc().unwrap();
         let of = |name: &str| d.block(name).unwrap().description.clone();
@@ -671,7 +683,7 @@ mod tests {
         src.model.push(Entity::new(Handle(0x504), EntityKind::Leader(leader)));
         src.model.push(line);
         let mut t = Session::new();
-        define_from(&mut t, &src, "Part", true).unwrap();
+        define_from(&mut t, &src, "Part", true, None).unwrap();
 
         let d = t.doc().unwrap();
         let styles: Vec<&str> = d.text_styles.iter().map(|t| t.name.as_str()).collect();
@@ -718,7 +730,7 @@ mod tests {
         src.dim_styles.push(cadcraft_doc::DimStyle { name: "Spare".into(), ext_linetype1: "Left".into(), ..Default::default() });
         src.model.push(dim);
         let mut t = Session::new();
-        define_from(&mut t, &src, "Part", true).unwrap();
+        define_from(&mut t, &src, "Part", true, None).unwrap();
         let d = t.doc().unwrap();
         assert!(d.linetypes.iter().any(|l| l.name == "Kept"));
         assert!(!d.dim_styles.iter().any(|st| st.name == "Spare"));

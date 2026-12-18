@@ -78,13 +78,14 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     let ents = s.clipboard.clone();
     let defs = s.clipboard_source.as_ref().map(|c| c.defs.clone());
     let space = s.space();
-    let d = s.doc_mut()?;
-    let renames = defs.as_ref().map(|x| merge(d, x)).unwrap_or_default();
+    let mut staged = s.doc()?.clone();
+    let d = &mut staged;
+    let mut renames = defs.as_deref().map(|x| merge(d, x)).unwrap_or_default();
     let mut out = Vec::new();
     let mut copies = Vec::new();
     for e in &ents {
         let old_h = e.handle;
-        let mut e = adopt(d, e, &renames);
+        let mut e = adopt(d, e, &renames.exact);
         e.kind.transform(m);
         e.common.transform_moves(m);
         d.ensure_layer(&e.common.layer);
@@ -94,6 +95,10 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
             st.push(e);
         }
     }
+    if let Some(src) = defs.as_deref() {
+        renames.handles.extend(copies.iter().copied());
+        cadcraft_doc::dynblock::transfer(src, d, &renames.exact, renames.handles).map_err(crate::EngineError::Other)?;
+    }
     if let Some(c) = &defs
         && !c.groups.is_empty()
     {
@@ -101,6 +106,7 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
     } else {
         super::groups::replicate_groups_for_copies(d, &copies);
     }
+    *s.doc_mut()? = staged;
     s.set_selection(out.clone());
     Ok(out)
 }
@@ -114,8 +120,9 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     }
     let defs = s.clipboard_source.as_ref().map(|c| c.defs.clone());
     let base = s.clipboard_base;
-    let d = s.doc_mut()?;
-    let renames = defs.map(|x| merge(d, &x)).unwrap_or_default();
+    let mut staged = s.doc()?.clone();
+    let d = &mut staged;
+    let mut renames = defs.as_deref().map(|x| merge(d, x)).unwrap_or_default();
     let seed = d.handseed;
     let name = (0..1_000_000u64)
         .map(|i| format!("A$C{:08X}", seed.wrapping_add(i) & 0xFFFF_FFFF))
@@ -124,11 +131,17 @@ pub(crate) fn paste_block(s: &mut Session, at: Vec2) -> Result<Handle> {
     let mut b = Block::new(&name);
     b.base = base.to3(0.0);
     for e in &ents {
-        let e = adopt(d, e, &renames);
+        let old = e.handle;
+        let e = adopt(d, e, &renames.exact);
+        renames.handles.insert(old, e.handle);
         d.ensure_layer(&e.common.layer);
         b.entities.push(e);
     }
     d.blocks.insert(name.clone(), Arc::new(b));
+    if let Some(defs) = defs {
+        cadcraft_doc::dynblock::transfer(&defs, d, &renames.exact, renames.handles).map_err(crate::EngineError::Other)?;
+    }
+    *s.doc_mut()? = staged;
     let h = super::blocks::insert(s, &name, at, 1.0, 0.0, &serde_json::Map::new())?;
     s.set_selection(vec![h]);
     Ok(h)
@@ -142,12 +155,13 @@ pub fn system_text(s: &Session) -> Option<String> {
     }
     let hooks = super::file::io()?;
     let mut d = Drawing::new_imperial();
-    let renames = match &s.clipboard_source {
+    let defs = s.clipboard_source.as_ref().map(|c| c.defs.as_ref());
+    let mut renames = match &s.clipboard_source {
         Some(c) => {
             d.header = c.defs.header.clone();
             merge(&mut d, &c.defs)
         }
-        None => BTreeMap::new(),
+        None => Renames::default(),
     };
     d.header.set("INSBASE", HVal::Point(s.clipboard_base.to3(0.0)));
     // The text travels as UTF-8 whatever version the source drawing has: written in its own (R12
@@ -156,9 +170,14 @@ pub fn system_text(s: &Session) -> Option<String> {
     // and another window had nothing to paste. 2018 writes UTF-8.
     d.header.set("ACADVER", HVal::Str("AC1032".into()));
     for e in &s.clipboard {
-        let e = adopt(&mut d, e, &renames);
+        let old = e.handle;
+        let e = adopt(&mut d, e, &renames.exact);
+        renames.handles.insert(old, e.handle);
         d.ensure_layer(&e.common.layer);
         d.model.push(e);
+    }
+    if let Some(defs) = defs {
+        cadcraft_doc::dynblock::transfer(defs, &mut d, &renames.exact, renames.handles).ok()?;
     }
     let bytes = (hooks.write)(&d, "clipboard.dxf").ok()?;
     String::from_utf8(bytes).ok()
@@ -254,6 +273,8 @@ impl Used {
 fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     let mut used = Used::default();
     let mut frontier: Vec<String> = ents.iter().flat_map(|e| used.note(e)).collect();
+    let definition = |e: &Entity| cadcraft_doc::dynblock::representation_definition(src, e);
+    frontier.extend(ents.iter().filter_map(definition));
     let mut walked = 0usize;
     while let Some(name) = frontier.pop() {
         if !used.blocks.insert(up(&name)) {
@@ -266,6 +287,7 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
                 break;
             }
             frontier.extend(used.note(e));
+            frontier.extend(definition(e));
         }
     }
     // Records referenced by other records.
@@ -289,6 +311,7 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     }
     let mut d = Drawing::new_imperial();
     d.header = src.header.clone();
+    d.foreign = src.foreign.clone();
     d.layers = pick(&src.layers, &used.layers, |l| &l.name).into();
     d.linetypes = pick(&src.linetypes, &used.linetypes, |l| &l.name).into();
     d.text_styles = pick(&src.text_styles, &used.text_styles, |t| &t.name).into();
@@ -303,9 +326,14 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     d
 }
 
+#[derive(Default)]
+struct Renames {
+    exact: BTreeMap<String, String>,
+    handles: std::collections::HashMap<Handle, Handle>,
+}
 /// Add `defs`' table records and blocks that `d` doesn't have. Returns the blocks copied, from
 /// their name in `defs` to their name in `d`.
-fn merge(d: &mut Drawing, defs: &Drawing) -> BTreeMap<String, String> {
+fn merge(d: &mut Drawing, defs: &Drawing) -> Renames {
     use crate::cmd::merge::merge_named as add;
     add(&mut d.layers, &defs.layers, |l| &l.name);
     add(&mut d.linetypes, &defs.linetypes, |l| &l.name);
@@ -314,14 +342,16 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> BTreeMap<String, String> {
     add(&mut d.mleader_styles, &defs.mleader_styles, |t| &t.name);
     add(&mut d.table_styles, &defs.table_styles, |t| &t.name);
     add(&mut d.mline_styles, &defs.mline_styles, |t| &t.name);
-    let renames = crate::cmd::merge::block_renames(d, defs, None);
-    for (from, to) in &renames {
+    let mut renames = Renames { exact: crate::cmd::merge::block_renames(d, defs, None), ..Default::default() };
+    for (from, to) in &renames.exact {
         let Some(b) = defs.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
         nb.entities = Default::default();
         for e in b.entities.iter() {
-            let e = adopt(d, e, &renames);
+            let old = e.handle;
+            let e = adopt(d, e, &renames.exact);
+            renames.handles.insert(old, e.handle);
             d.ensure_layer(&e.common.layer);
             nb.entities.push(e);
         }

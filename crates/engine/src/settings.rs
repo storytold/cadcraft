@@ -83,6 +83,9 @@ pub struct Settings {
     pub pickadd: bool,
     /// COPYMODE: COPY makes one copy and ends (true, 1), or copies until Enter (false, 0).
     pub copymode: bool,
+    /// BVMODE: objects the Block Editor's visibility state hides are hidden (false, 0) or shown
+    /// dimmed and can be picked (true, 1), as BVSHOW needs them.
+    pub bvmode: bool,
     /// PICKDRAG: false = two-click windows (0), true = clicks or dragging (2).
     /// Drag-only mode (1) is not supported yet.
     pub pickdrag: bool,
@@ -199,6 +202,7 @@ impl Default for Settings {
             filedia: true,
             pickadd: true,
             copymode: false,
+            bvmode: false,
             pickdrag: true,
             pickstyle: 1,
             groupdisplaymode: 2,
