@@ -1,3 +1,5 @@
+use crate::cmd::helpers::v3;
+
 use super::{
     Accept, Arc, EngineError, Entity, EntityKind, Handle, Input, Interactive, Line, PolyVertex, Prompt, Result, Session, Step, Value, Vec2, arc, bad,
     bool_or, ccw_sweep, f64_or, json, line, line_line_infinite, number, point_param,
@@ -7,12 +9,40 @@ use super::{
 
 /// What CHAMFER takes (as in AutoCAD, not arcs, circles, ellipses or splines).
 const CHAMFER_LINES_ONLY: &str =
-    "CHAMFER works on lines (and polylines with the Polyline option); it cannot chamfer arcs, circles, ellipses or splines.";
+    "CHAMFER works on lines, rays and xlines (and polylines with the Polyline option); it cannot chamfer arcs, circles, ellipses or splines.";
 
 fn as_line(e: &Entity) -> Option<Line> {
     match &e.kind {
         EntityKind::Line(l) => Some(Line::new(l.a.xy(), l.b.xy())),
+        EntityKind::Ray(r) | EntityKind::XLine(r) => Some(half_line(r, Some(true))),
         _ => None,
+    }
+}
+
+/// Both objects as lines for FILLET and CHAMFER, an xline as the half-line from its base towards
+/// the side picked of the corner: a line starting 1e8 away puts the corner ~1e-8 off.
+fn fillet_pair(e1: &Entity, p1: Vec2, e2: &Entity, p2: Vec2) -> Option<(Line, Line)> {
+    let (l1, l2) = (as_line(e1)?, as_line(e2)?);
+    let Some((x, _, _)) = line_line_infinite(l1.a, l1.b, l2.a, l2.b) else { return Some((l1, l2)) };
+    let side = |e: &Entity, l: Line, p: Vec2| match &e.kind {
+        EntityKind::XLine(r) => {
+            let t = r.dir.xy().dot(p - x);
+            half_line(r, (t != 0.0).then_some(t > 0.0))
+        }
+        _ => l,
+    };
+    Some((side(e1, l1, p1), side(e2, l2, p2)))
+}
+
+/// A ray or xline as a line from its base whose far end lies beyond any corner, so that FILLET
+/// and CHAMFER keep the picked side; `unbounded_after_fillet` makes the unbounded ends rays
+/// again. With no side (a pick on the corner itself), both far ends.
+fn half_line(r: &cadcraft_doc::RayLine, forward: Option<bool>) -> Line {
+    let (base, dir) = (r.base.xy(), r.dir.xy().normalized());
+    match forward {
+        Some(true) => Line::new(base, base + dir * 1e8),
+        Some(false) => Line::new(base, base - dir * 1e8),
+        None => Line::new(base - dir * 1e8, base + dir * 1e8),
     }
 }
 
@@ -32,7 +62,7 @@ pub(crate) fn fillet_lines(
     let d = s.doc()?;
     let e1 = d.entity(h1).map(|e| (**e).clone()).ok_or_else(|| EngineError::Other("no such object".into()))?;
     let e2 = d.entity(h2).map(|e| (**e).clone()).ok_or_else(|| EngineError::Other("no such object".into()))?;
-    let (Some(l1), Some(l2)) = (as_line(&e1), as_line(&e2)) else {
+    let Some((l1, l2)) = fillet_pair(&e1, p1, &e2, p2) else {
         if chamfer.is_none() {
             return crate::cmd::modify2::fillet_curves(s, h1, p1, h2, p2, radius);
         }
@@ -180,7 +210,7 @@ impl FilletM {
 
 /// TRIMMODE: FILLET and CHAMFER trim or extend the selected objects to the new corner (default).
 fn trim_mode(s: &Session) -> bool {
-    s.doc().map(|d| d.header.i64("TRIMMODE", 1) != 0).unwrap_or(true)
+    s.try_doc().map(|d| d.header.i64("TRIMMODE", 1) != 0).unwrap_or(true)
 }
 
 /// The chamfer CHAMFER uses now: two distances, or length and angle when CHAMMODE = 1.
@@ -220,7 +250,7 @@ impl Interactive for FilletM {
         // The radius and distances are remembered in the drawing (FILLETRAD, CHAMFERA/B) and
         // offered as defaults; the second chamfer distance defaults to the first.
         if self.asking > 0 {
-            let hdr = |k: &str| s.doc().map(|d| d.header.f64(k, 0.0)).unwrap_or(0.0);
+            let hdr = |k: &str| s.try_doc().map(|d| d.header.f64(k, 0.0)).unwrap_or(0.0);
             let (msg, v) = match (self.chamfer, self.asking) {
                 (false, _) => ("Specify fillet radius", hdr("FILLETRAD")),
                 (true, 1) => ("Specify first chamfer distance", hdr("CHAMFERA")),
@@ -228,7 +258,7 @@ impl Interactive for FilletM {
             };
             return Prompt::new(msg, Accept::NUMBER).default(format!("{v:.4}"));
         }
-        let hdr_i = |k: &str, dflt: i64| s.doc().map(|d| d.header.i64(k, dflt)).unwrap_or(dflt);
+        let hdr_i = |k: &str, dflt: i64| s.try_doc().map(|d| d.header.i64(k, dflt)).unwrap_or(dflt);
         match self.ask {
             Some(FilletAsk::Trim) => {
                 let cur = if trim_mode(s) { "Trim" } else { "No trim" };
@@ -239,12 +269,12 @@ impl Interactive for FilletM {
                 return Prompt::new("Enter trim method", Accept::TEXT).kw(&["Distance", "Angle"]).default(cur);
             }
             Some(FilletAsk::Length) => {
-                let v = s.doc().map(|d| d.header.f64("CHAMFERC", 0.0)).unwrap_or(0.0);
+                let v = s.try_doc().map(|d| d.header.f64("CHAMFERC", 0.0)).unwrap_or(0.0);
                 return Prompt::new("Specify chamfer length on the first line", Accept::NUMBER).default(format!("{v:.4}"));
             }
             Some(FilletAsk::Angle) => {
                 let (a, au, ap) =
-                    s.doc().map(|d| (d.header.f64("CHAMFERD", 0.0), d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0.0, 0, 0));
+                    s.try_doc().map(|d| (d.header.f64("CHAMFERD", 0.0), d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0.0, 0, 0));
                 return Prompt::new("Specify chamfer angle from the first line", Accept::NUMBER).default(crate::units::format_angle(a, au, ap));
             }
             None => {}
@@ -328,9 +358,10 @@ impl Interactive for FilletM {
             Input::Keyword(k) if k == "Undo" => {
                 match self.undo.pop() {
                     Some(doc) => {
-                        // Settings changed meanwhile stay.
+                        // Settings changed meanwhile stay. The drawing put back is an earlier
+                        // one: names of INSERT records end with it.
                         let header = s.doc()?.header.clone();
-                        s.state_mut()?.doc = doc;
+                        s.state_mut()?.restore_drawing(doc);
                         s.doc_mut()?.header = header;
                     }
                     None => s.echo("Nothing to undo."),
@@ -486,17 +517,18 @@ fn fillet_corner(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p2: Vec2, r:
     let d = s.doc()?;
     let k1 = d.entity(h1).map(|e| e.kind.clone());
     let k2 = d.entity(h2).map(|e| e.kind.clone());
+    let pair = || fillet_pair(d.entity(h1)?, p1, d.entity(h2)?, p2);
     let chamfer = match cut {
         None => None,
         Some(c) => {
-            let l = |h| d.entity(h).and_then(|e| as_line(e)).ok_or_else(|| EngineError::Other(CHAMFER_LINES_ONLY.into()));
-            let (l1, l2) = (l(h1)?, l(h2)?);
+            let (l1, l2) = pair().ok_or_else(|| EngineError::Other(CHAMFER_LINES_ONLY.into()))?;
             let (x, _, _) = line_line_infinite(l1.a, l1.b, l2.a, l2.b).ok_or_else(|| EngineError::Other("Lines are parallel.".into()))?;
             // The direction along each line towards its picked side.
             let dir = |l: &Line, p: Vec2| if (l.a - x).dot(p - x) >= (l.b - x).dot(p - x) { (l.a - x).normalized() } else { (l.b - x).normalized() };
             Some(c.distances(dir(&l1, p1), dir(&l2, p2))?)
         }
     };
+    let lines = pair().is_some();
     let made = fillet_lines(s, h1, p1, h2, p2, r, chamfer)?;
     if !trim {
         let doc = s.doc_mut()?;
@@ -505,8 +537,32 @@ fn fillet_corner(s: &mut Session, h1: Handle, p1: Vec2, h2: Handle, p2: Vec2, r:
                 doc.modify_entity(h, |e| e.kind = k)?;
             }
         }
+    } else if lines {
+        for (h, k) in [(h1, &k1), (h2, &k2)] {
+            if let Some(k) = k {
+                unbounded_after_fillet(s, h, k)?;
+            }
+        }
     }
     Ok(made)
+}
+
+/// What FILLET or CHAMFER leaves of a ray or xline `was`, trimmed by `fillet_lines` as a line to
+/// the corner: a ray where the picked side is unbounded, as in AutoCAD (#1235).
+fn unbounded_after_fillet(s: &mut Session, h: Handle, was: &EntityKind) -> Result<()> {
+    let (EntityKind::Ray(r) | EntityKind::XLine(r)) = was else { return Ok(()) };
+    // The far end `half_line` gave it, if `fillet_lines` kept one; a ray never has the backward one.
+    let far = [half_line(r, Some(true)).b, half_line(r, Some(false)).b];
+    let doc = s.doc_mut()?;
+    let Some(EntityKind::Line(l)) = doc.entity(h).map(|e| e.kind.clone()) else { return Ok(()) };
+    let (kept, t) = match (l.a.xy(), l.b.xy()) {
+        (a, b) if far.contains(&a) => (a, b),
+        (a, b) if far.contains(&b) => (b, a),
+        _ => return Ok(()),
+    };
+    let ray = cadcraft_doc::RayLine { base: v3(t), dir: v3((kept - t).normalized()) };
+    doc.modify_entity(h, |e| e.kind = EntityKind::Ray(ray))?;
+    Ok(())
 }
 
 /// CHAMFER Polyline: cut every corner between two straight segments of a 2D polyline. Returns

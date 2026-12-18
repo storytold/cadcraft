@@ -104,7 +104,21 @@ fn shape_chars(
     let scale_x = if width_factor.is_finite() && width_factor.abs() > 1e-6 { width_factor } else { 1.0 };
     let shear = oblique.tan().clamp(-10.0, 10.0);
     let stroke_scale = normalized_height / stroke::CAP;
-    let characters: Vec<char> = chars.iter().map(|character| character.0).collect();
+    // A character the text's face lacks is one of its substitutes when it has one, as in the
+    // left-to-right path. The bidi runs come from the text as decoded, before substitution: a
+    // substitute may be of another bidi class (⌀ and ∅ are neutral, Ø is left-to-right), and
+    // the line keeps the direction its own text gives it; the substitute is drawn at the same
+    // logical index.
+    let decoded: Vec<char> = chars.iter().map(|character| character.0).collect();
+    let characters: Vec<char> = decoded
+        .iter()
+        .map(|&character| match primary {
+            Some(face) if !character.is_whitespace() && !face.has_glyph(character) => {
+                crate::substitutes(character).iter().copied().find(|&substitute| face.has_glyph(substitute)).unwrap_or(character)
+            }
+            _ => character,
+        })
+        .collect();
     let flags = |index: usize| chars.get(index).map_or((false, false), |character| (character.1, character.2));
     let mut shaped = Shaped::default();
     let mut points_left = ttf::MAX_SHAPED_POINTS;
@@ -112,7 +126,7 @@ fn shape_chars(
     let mut pen_x = 0.0;
     // Whether the rightmost glyph so far is a native stroke-font glyph (excludes TrueType stand-ins).
     let mut stroke_last = false;
-    for (run, rtl) in bidi::visual_runs(&characters, base_rtl) {
+    for (run, rtl) in bidi::visual_runs(&decoded, base_rtl) {
         let mut pieces = itemize(&characters, run, primary, rtl, fallback);
         if rtl {
             pieces.reverse();
@@ -158,10 +172,10 @@ fn shape_chars(
                                 *point += Vec2::new(offset_y * shear, offset_y);
                             }
                             let origin = Vec2::new(pen_x + glyph.dx * glyph_scale + offset_y * shear, offset_y);
-                            let text = shows.get(n).copied().flatten().filter(|character| !character.is_whitespace()).and_then(|character| {
-                                ttf::text_glyph_at(&outline, character, origin, normalized_height / outline.cap, scale_x, shear)
+                            let texts = shows.get(n).into_iter().flatten().filter(|character| !character.is_whitespace()).filter_map(|character| {
+                                ttf::text_glyph_at(&outline, *character, origin, normalized_height / outline.cap, scale_x, shear)
                             });
-                            shaped.push_glyph(contours, text);
+                            shaped.push_glyph(contours, texts);
                         }
                         let advance = glyph.advance * glyph_scale;
                         let (underline, overline) = flags(glyph.cluster);
@@ -174,17 +188,19 @@ fn shape_chars(
         }
     }
     shaped.strokes.extend(crate::decorations(&spans, normalized_height));
-    // A stroke-font glyph at the right end: the width leaves out its trailing gap, like
-    // `shape_stroke`.
-    shaped.width = if stroke_last { (pen_x - stroke::GAP * stroke_scale * scale_x).max(0.0) } else { pen_x };
+    // A stroke-font glyph at the right end of a stroke-font line: the width leaves out its
+    // trailing gap, like `shape_stroke`. A TrueType line keeps it, like `ttf::shape`.
+    shaped.width = if stroke_last && primary.is_none() { (pen_x - stroke::GAP * stroke_scale * scale_x).max(0.0) } else { pen_x };
     shaped
 }
 
 /// Split a logical-order run into pieces by what draws each character. Joiners and combining
-/// marks stay in the piece before them (the shaper needs them in context); other characters
-/// prefer the previous fallback face when it has them, so one word stays in one font.
+/// marks stay in a font piece before them (the shaper needs them in context); after a
+/// stroke-font character they are resolved on their own. Other characters prefer the previous
+/// fallback face when it has them, so one word stays in one font.
 fn itemize(cs: &[char], run: Range<usize>, primary: Option<&Face>, rtl: bool, fallback: &dyn Fn(char) -> Option<Face>) -> Vec<(Src, Range<usize>)> {
     let mut pieces: Vec<(Src, Range<usize>)> = Vec::new();
+    let mut renders = ClusterCache::default();
     let run_end = run.end;
     // The end of the cluster that `i` is in. Characters inside one cluster share its end, so the
     // marks of a long cluster are walked once, not once per mark.
@@ -199,7 +215,7 @@ fn itemize(cs: &[char], run: Range<usize>, primary: Option<&Face>, rtl: bool, fa
                 if i >= cluster_to {
                     cluster_to = cluster_end(cs, i, run_end);
                 }
-                resolve(cs.get(i..cluster_to).unwrap_or(&[c]), primary, prev.as_ref(), rtl, fallback)
+                resolve(cs.get(i..cluster_to).unwrap_or(&[c]), primary, prev.as_ref(), rtl, fallback, &mut renders)
             }
         };
         match pieces.last_mut() {
@@ -210,13 +226,41 @@ fn itemize(cs: &[char], run: Range<usize>, primary: Option<&Face>, rtl: bool, fa
     pieces
 }
 
-/// End index of a base-plus-marks cluster starting at `i` within `run_end`.
+#[cfg(test)]
+thread_local! {
+    /// Work done on this thread: characters [`cluster_end`] stepped over and shapers
+    /// [`face_renders_cluster`] built. Tests count work with these instead of timing it.
+    static WORK: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// End index of the cluster starting at `i` within `run_end`: the base, then the combining marks
+/// and invisible format controls (joiners, direction marks) that follow it.
 fn cluster_end(cs: &[char], i: usize, run_end: usize) -> usize {
     let mut end = (i + 1).min(run_end);
     while end < run_end && cs.get(end).is_some_and(|ch| bidi::is_mark(*ch) || bidi::is_format_control(*ch)) {
         end += 1;
     }
+    #[cfg(test)]
+    WORK.with(|w| w.set((w.get().0 + end.saturating_sub(i), w.get().1)));
     end
+}
+
+/// The answers of [`face_renders_cluster`] for one line, per face and cluster, so a line of many
+/// marked clusters that no font has shapes each distinct one once per face, not once per cluster.
+#[derive(Default)]
+struct ClusterCache(Vec<(Face, std::collections::HashMap<Vec<char>, bool>)>);
+
+impl ClusterCache {
+    fn renders(&mut self, face: &Face, cluster: &[char], rtl: bool) -> bool {
+        let at = self.0.iter().position(|(f, _)| f.same(face)).unwrap_or_else(|| {
+            self.0.push((face.clone(), std::collections::HashMap::new()));
+            self.0.len() - 1
+        });
+        match self.0.get_mut(at) {
+            Some((_, answers)) => *answers.entry(cluster.to_vec()).or_insert_with(|| face_renders_cluster(face, cluster, rtl)),
+            None => face_renders_cluster(face, cluster, rtl),
+        }
+    }
 }
 
 /// Whether `face` maps `c` directly or, in an RTL run, via its mirrored counterpart.
@@ -237,6 +281,8 @@ fn face_renders_cluster(face: &Face, cluster: &[char], rtl: bool) -> bool {
     if cluster.is_empty() {
         return false;
     }
+    #[cfg(test)]
+    WORK.with(|w| w.set((w.get().0, w.get().1 + 1)));
     let source = harfrust::font::Blob::Shared(face.bytes.clone());
     let Some(font) = harfrust::Font::new(source, face.index) else { return false };
     let shaper = harfrust::ShaperFont::new(&font);
@@ -255,9 +301,17 @@ fn face_renders_cluster(face: &Face, cluster: &[char], rtl: bool) -> bool {
 
 /// What draws `cluster[0]`: the text's face when it has the character (or its RTL mirror), else
 /// the previous fallback face, else the first fallback font that has it (FONTFALLBACK, FONTALT,
-/// installed fonts), else the stroke stand-in (unless a font renders the full base-and-mark
-/// cluster), else the text's font missing-glyph shape.
-fn resolve(cluster: &[char], primary: Option<&Face>, prev: Option<&Face>, rtl: bool, fallback: &dyn Fn(char) -> Option<Face>) -> Src {
+/// installed fonts), else the stroke font when it has it (unless a font renders the whole
+/// base-and-mark cluster); what no font has is the text's face's missing-glyph shape (a box in
+/// the stroke font).
+fn resolve(
+    cluster: &[char],
+    primary: Option<&Face>,
+    prev: Option<&Face>,
+    rtl: bool,
+    fallback: &dyn Fn(char) -> Option<Face>,
+    renders: &mut ClusterCache,
+) -> Src {
     let c = cluster.first().copied().unwrap_or(' ');
     if let Some(p) = primary
         && (c.is_whitespace() || face_has_char(p, c, rtl))
@@ -273,20 +327,20 @@ fn resolve(cluster: &[char], primary: Option<&Face>, prev: Option<&Face>, rtl: b
     match (fallback(c), primary) {
         (Some(f), _) => Src::Face(f),
         // No font has it: keep font-renderable base+mark clusters together so the shaper can
-        // compose them; otherwise the stroke font draws it when it can, as in `ttf::shape`, else
-        // the text's font draws its own missing-glyph shape.
+        // compose them; otherwise the stroke font's glyph, as in the left-to-right path.
         (None, Some(p)) if stroke::glyph(c).is_some() => {
             let has_mark = cluster.get(1..).is_some_and(|s| s.iter().any(|ch| bidi::is_mark(*ch)));
             if has_mark {
-                if face_renders_cluster(p, cluster, rtl) {
+                if renders.renders(p, cluster, rtl) {
                     return Src::Face(p.clone());
                 }
-                if let Some(f) = prev.filter(|f| face_renders_cluster(f, cluster, rtl)) {
+                if let Some(f) = prev.filter(|f| renders.renders(f, cluster, rtl)) {
                     return Src::Face(f.clone());
                 }
             }
             Src::Stroke
         }
+        // The text's font draws its own missing-glyph shape.
         (None, Some(p)) => Src::Face(p.clone()),
         (None, None) => Src::Missing,
     }
@@ -342,38 +396,85 @@ fn shape_run(face: &Face, cs: &[char], r: Range<usize>, rtl: bool) -> Vec<Glyph>
 /// longer one (a hostile run of thousands of stacked marks) take its characters in order.
 const MAX_MATCHED_CLUSTER: usize = 32;
 
-/// The character each glyph of a left-to-right run shows, for output that keeps text as text
+/// The characters each glyph of a left-to-right run shows, for output that keeps text as text
 /// ([`crate::TextGlyph`]). The shaper reorders, splits and substitutes glyphs inside a cluster
 /// (a letter with its marks), so within each cluster a glyph that is a character's own glyph
 /// takes that character first, then the other glyphs take the cluster's remaining characters in
-/// order. Each character is shown once: a glyph left over (the second half of a split Thai sara
-/// am) shows none and is drawn as an outline only.
-fn glyph_chars(face: &Face, cs: &[char], glyphs: &[Glyph], end: usize) -> Vec<Option<char>> {
-    let mut out: Vec<Option<char>> = vec![None; glyphs.len()];
+/// order, and characters left over (a ligature such as ฐ with sara u below) are shown by the
+/// glyph before them. Each character is shown once, and the glyphs show the characters in typed
+/// order wherever that leaves no fewer glyphs showing one, so text read back in drawing order is
+/// the typed text: a split Thai sara am is drawn as nikhahit, then any tone mark, then sara aa,
+/// so in น้ำ the sara aa shows ำ and the nikhahit, moved before the tone mark, shows none and is
+/// drawn as an outline only.
+fn glyph_chars(face: &Face, cs: &[char], glyphs: &[Glyph], end: usize) -> Vec<Vec<char>> {
+    let mut out: Vec<Vec<char>> = vec![Vec::new(); glyphs.len()];
     let mut i = 0;
     while let Some(cluster) = glyphs.get(i).map(|g| g.cluster) {
         let j = glyphs.iter().skip(i).position(|g| g.cluster != cluster).map_or(glyphs.len(), |n| i + n);
         // Clusters ascend in a left-to-right run: this one's characters end where the next starts.
         let to = glyphs.get(j).map_or(end, |g| g.cluster).clamp(cluster, end.max(cluster));
         let chars = cs.get(cluster..to).unwrap_or_default();
-        let mut free: Vec<Option<char>> = chars.iter().copied().map(Some).collect();
-        if chars.len() <= MAX_MATCHED_CLUSTER {
-            let ids = face.glyph_ids(chars);
-            for n in i..j {
-                let gid = glyphs.get(n).map(|g| g.gid);
-                let own = ids.iter().zip(&free).position(|(id, f)| f.is_some() && *id == gid);
-                if let (Some(p), Some(o)) = (own, out.get_mut(n)) {
-                    *o = free.get_mut(p).and_then(Option::take);
-                }
-            }
-        }
-        let mut rest = free.into_iter().flatten();
-        for o in out.iter_mut().take(j).skip(i).filter(|o| o.is_none()) {
-            *o = rest.next();
+        let ids = if chars.len() <= MAX_MATCHED_CLUSTER { face.glyph_ids(chars) } else { Vec::new() };
+        let gids: Vec<u32> = glyphs.get(i..j).unwrap_or_default().iter().map(|g| g.gid).collect();
+        let any = cluster_chars(chars, &ids, &gids, false).unwrap_or_default();
+        // Output that keeps one character per glyph (render, PDF) writes each glyph's first: typed
+        // order must not leave fewer of them than the plain assignment.
+        let firsts = |s: &[Vec<char>]| s.iter().filter(|c| !c.is_empty()).count();
+        let shows = cluster_chars(chars, &ids, &gids, true).filter(|t| firsts(t) >= firsts(&any)).unwrap_or(any);
+        for (o, s) in out.iter_mut().skip(i).zip(shows) {
+            *o = s;
         }
         i = j;
     }
     out
+}
+
+/// The characters each glyph `gids` of one cluster shows, of the cluster's characters `chars`
+/// with their own glyph ids `ids` (empty: none matched): a glyph that is a character's own glyph
+/// takes that character first, then the other glyphs take the remaining characters in order,
+/// and the cluster's last glyph takes those left over. `typed`: own glyphs are matched in typed
+/// order only and a character with no glyph of its own between them goes with the glyph before
+/// it, so the glyphs show the characters in typed order; `None` when a character comes before
+/// every glyph that shows one (a vowel sign drawn before its consonant).
+fn cluster_chars(chars: &[char], ids: &[Option<u32>], gids: &[u32], typed: bool) -> Option<Vec<Vec<char>>> {
+    let mut taken = vec![false; chars.len()];
+    let mut at: Vec<Vec<usize>> = vec![Vec::new(); gids.len()];
+    let mut from = 0;
+    for (a, gid) in at.iter_mut().zip(gids) {
+        let own = ids.iter().zip(&taken).enumerate().skip(from).find(|(_, (id, t))| !**t && **id == Some(*gid)).map(|(p, _)| p);
+        if let Some(p) = own {
+            a.push(p);
+            taken.get_mut(p).into_iter().for_each(|t| *t = true);
+            from = if typed { p + 1 } else { 0 };
+        }
+    }
+    // The characters before `next` are shown; `last` is the glyph that shows the latest one.
+    let (mut next, mut last): (usize, Option<usize>) = (0, None);
+    for k in 0..at.len() {
+        match at.get(k).and_then(|a| a.first()).copied() {
+            Some(p) if typed => {
+                if next < p {
+                    at.get_mut(last?)?.extend(next..p);
+                }
+                (next, last) = (p + 1, Some(k));
+            }
+            Some(_) => {}
+            None => {
+                while !typed && taken.get(next) == Some(&true) {
+                    next += 1;
+                }
+                if taken.get(next) == Some(&false) {
+                    at.get_mut(k)?.push(next);
+                    (next, last) = (next + 1, Some(k));
+                }
+            }
+        }
+    }
+    let rest: Vec<usize> = (next..chars.len()).filter(|p| taken.get(*p) == Some(&false)).collect();
+    if !rest.is_empty() {
+        at.last_mut()?.extend(rest);
+    }
+    Some(at.into_iter().map(|a| a.into_iter().filter_map(|p| chars.get(p).copied()).collect()).collect())
 }
 
 #[cfg(test)]
@@ -382,6 +483,12 @@ mod tests {
 
     /// A single empty glyph with a positive advance, without relying on installed fonts.
     fn empty_glyph_face() -> Face {
+        mapped_face(&[])
+    }
+
+    /// [`empty_glyph_face`] with a character map: each character to its glyph id (all ids draw
+    /// the one empty glyph).
+    fn mapped_face(map: &[(char, u32)]) -> Face {
         let mut head = vec![0_u8; 54];
         head[..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
         head[18..20].copy_from_slice(&1000_u16.to_be_bytes());
@@ -390,7 +497,16 @@ mod tests {
         hhea[4..6].copy_from_slice(&800_i16.to_be_bytes());
         hhea[6..8].copy_from_slice(&(-200_i16).to_be_bytes());
         hhea[34..36].copy_from_slice(&1_u16.to_be_bytes());
+        let mut cmap = Vec::from([0, 0, 0, 1, 0, 3, 0, 10, 0, 0, 0, 12, 0, 12, 0, 0]); // Format 12 at 12.
+        let len = u32::try_from(16 + 12 * map.len()).unwrap();
+        cmap.extend(len.to_be_bytes().into_iter().chain([0; 4]).chain(u32::try_from(map.len()).unwrap().to_be_bytes()));
+        let mut map = map.to_vec();
+        map.sort_unstable();
+        for (c, gid) in map {
+            cmap.extend([u32::from(c), u32::from(c), gid].into_iter().flat_map(u32::to_be_bytes));
+        }
         let tables = [
+            (*b"cmap", cmap),
             (*b"head", head),
             (*b"hhea", hhea),
             (*b"hmtx", vec![1, 244, 0, 0]),      // Advance 500, left side bearing 0.
@@ -398,7 +514,7 @@ mod tests {
         ];
         let mut bytes = vec![0_u8; 12 + tables.len() * 16];
         bytes[..4].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
-        bytes[4..6].copy_from_slice(&4_u16.to_be_bytes());
+        bytes[4..6].copy_from_slice(&u16::try_from(tables.len()).unwrap().to_be_bytes());
         bytes[6..8].copy_from_slice(&64_u16.to_be_bytes());
         bytes[8..10].copy_from_slice(&2_u16.to_be_bytes());
         for (i, (tag, data)) in tables.into_iter().enumerate() {
@@ -467,6 +583,33 @@ mod tests {
         assert!((crate::line_width("A\u{200F}B", 1.0, 1.0) - a).abs() < 1e-9);
         let sh = crate::shape_stroke("A\u{200F}B", 1.0, 1.0, 0.0);
         assert!(!sh.strokes.iter().any(|s| s.len() == 5 && s.first() == s.last()), "no boxes for marks");
+    }
+
+    #[test]
+    fn a_face_lacking_what_no_font_has_gets_the_stroke_glyph() {
+        // A face that maps no character stands in for the text's font lacking one. What no
+        // installed font has either is the stroke font's glyph when it has one, as in the
+        // left-to-right path; what the stroke font lacks too, and whitespace, stay the face's.
+        let junk = Face { bytes: std::sync::Arc::new(b"not a font".to_vec()), index: 0 };
+        let c = '\u{2300}';
+        let resolve = |c: char, primary: Option<&Face>, prev: Option<&Face>| {
+            resolve(&[c], primary, prev, false, &ttf::fallback_for, &mut ClusterCache::default())
+        };
+        match ttf::fallback_for(c) {
+            None => assert!(matches!(resolve(c, Some(&junk), None), Src::Stroke), "the stroke font's glyph"),
+            Some(f) => assert!(matches!(resolve(c, Some(&junk), None), Src::Face(g) if g.same(&f)), "the fallback font's"),
+        }
+        assert!(matches!(resolve('\u{E000}', Some(&junk), None), Src::Face(_)), "the face's missing-glyph shape");
+        assert!(matches!(resolve(' ', Some(&junk), None), Src::Face(_)));
+        assert!(matches!(resolve(c, None, None), Src::Stroke));
+        if ttf::fallback_for(c).is_none() {
+            // Drawn as strokes, not a box, with the stroke font's advance; the trailing gap
+            // stays in the width, as `ttf::shape` keeps it.
+            let sh = shape(Some(&junk), "\u{05D0}\u{2300}", 1.0, 1.0, 0.0, None).unwrap_or_default();
+            assert!(sh.strokes.iter().any(|s| s.len() == 2), "the slash of the diameter sign");
+            assert!(!sh.strokes.iter().any(|s| s.len() == 5 && s.first() == s.last()), "no missing-glyph box");
+            assert!(sh.width >= crate::char_advance(c) - 1e-9, "{}", sh.width);
+        }
     }
 
     /// An installed font that shapes Arabic (Persian), or `None` (the test then skips).
@@ -539,6 +682,38 @@ mod tests {
         assert!(!needed("50x50 mm.") && !needed("Ünïcödé %%c25") && !needed(""));
     }
 
+    /// The shaper splits sara am (ำ) into nikhahit and sara aa and draws the nikhahit before a
+    /// tone mark: in drawing order the glyphs still show the typed text, each character on a
+    /// glyph of its own, of its parts or before it (issue #2899). A glyph drawn before the
+    /// character it stands for (a vowel sign before its consonant) keeps its own character: no
+    /// character is moved onto another glyph to keep the order.
+    #[test]
+    fn reordered_glyphs_show_their_cluster_in_typed_order() {
+        let (no, mai_tho, sara_am, nikhahit, sara_aa) = ('\u{0E19}', '\u{0E49}', '\u{0E33}', '\u{0E4D}', '\u{0E32}');
+        let (deva_ka, deva_i, sara_u) = ('\u{0915}', '\u{093F}', '\u{0E38}');
+        let face = mapped_face(&[(no, 1), (mai_tho, 2), (sara_am, 3), (nikhahit, 4), (sara_aa, 5), (deva_ka, 6), (deva_i, 7), (sara_u, 8)]);
+        let with_gids = |gids: &[u32]| gids.iter().map(|gid| Glyph { gid: *gid, ..glyph(0) }).collect::<Vec<_>>();
+        let cs = [no, mai_tho, sara_am];
+        // What the shaper draws for น้ำ: no, nikhahit, mai tho, sara aa.
+        let shows = glyph_chars(&face, &cs, &with_gids(&[1, 4, 2, 5]), cs.len());
+        assert_eq!(shows.iter().flatten().collect::<String>(), "น้ำ");
+        assert_eq!(shows.get(2), Some(&vec![mai_tho]), "the tone mark's glyph shows the tone mark: {shows:?}");
+        // A sara u drawn into the letter's glyph goes with it, before the tone mark.
+        let cs = [no, sara_u, mai_tho];
+        let shows = glyph_chars(&face, &cs, &with_gids(&[1, 2]), cs.len());
+        assert_eq!(shows, [vec![no, sara_u], vec![mai_tho]]);
+        // Typed with the tone mark before sara u but drawn after it: in typed order the tone mark
+        // would only follow no on its glyph, and output that writes a glyph's first character
+        // would lose it, so each glyph keeps its own character.
+        let cs = [no, mai_tho, sara_u];
+        let shows = glyph_chars(&face, &cs, &with_gids(&[1, 8, 2]), cs.len());
+        assert_eq!(shows, [vec![no], vec![sara_u], vec![mai_tho]]);
+        // Devanagari ki: the vowel sign is drawn first.
+        let cs = [deva_ka, deva_i];
+        let shows = glyph_chars(&face, &cs, &with_gids(&[7, 6]), cs.len());
+        assert_eq!(shows, [vec![deva_i], vec![deva_ka]]);
+    }
+
     fn glyph(cluster: usize) -> Glyph {
         Glyph { gid: 0, cluster, advance: 500.0, dx: 0.0, dy: 0.0 }
     }
@@ -552,22 +727,37 @@ mod tests {
         // A run from index 1: cluster 1 has "ab" (two glyphs), cluster 3 has "cd" and a split
         // character's extra glyph, which shows nothing.
         let gs = Vec::from([1, 1, 3, 3, 3].map(glyph));
-        assert_eq!(glyph_chars(&face, &cs, &gs, 5), vec![Some('a'), Some('b'), Some('c'), Some('d'), None]);
+        assert_eq!(glyph_chars(&face, &cs, &gs, 5), vec![vec!['a'], vec!['b'], vec!['c'], vec!['d'], vec![]]);
+        // A ligature (ฐ with sara u below as one glyph) shows every character of its cluster.
+        let gs = Vec::from([1, 3].map(glyph));
+        assert_eq!(glyph_chars(&face, &cs, &gs, 5), vec![vec!['a', 'b'], vec!['c', 'd']]);
         // Clusters out of order, past the run or past the line show nothing and don't panic.
         let gs = Vec::from([3, 1, usize::MAX, 9].map(glyph));
-        assert_eq!(glyph_chars(&face, &cs, &gs, 5), vec![None, Some('a'), None, None]);
+        assert_eq!(glyph_chars(&face, &cs, &gs, 5), vec![vec![], vec!['a', 'b', 'c', 'd'], vec![], vec![]]);
         assert!(glyph_chars(&face, &cs, &[], 5).is_empty());
         // A cluster longer than the matching limit still shows each character once, in order.
         let long: Vec<char> = std::iter::once('ก').chain(std::iter::repeat_n('\u{0E48}', MAX_CHARS)).collect();
         let gs: Vec<Glyph> = (0..long.len()).map(|_| glyph(0)).collect();
         let shows = glyph_chars(&face, &long, &gs, long.len());
-        assert_eq!(shows.first(), Some(&Some('ก')));
-        assert!(shows.iter().all(Option::is_some));
+        assert_eq!(shows.first(), Some(&vec!['ก']));
+        assert!(shows.iter().all(|s| s.len() == 1));
     }
 
     /// An installed font with Thai, or `None` (the tests then skip).
     fn thai_face() -> Option<Face> {
         ttf::fallback_for('\u{0E01}').filter(|f| ['\u{0E14}', '\u{0E34}', '\u{0E4C}', '\u{0E33}', '\u{0E10}'].iter().all(|c| f.has_glyph(*c)))
+    }
+
+    /// A Thai face's letters are measured in ems: ก has neither ascender nor descender, ไ rises
+    /// above it, and a space or an unmapped character has no height.
+    #[test]
+    fn thai_glyph_heights_are_measured_in_ems() {
+        let Some(face) = thai_face() else { return };
+        let ko = face.glyph_height('ก').unwrap_or_default();
+        assert!((0.2..1.0).contains(&ko), "ก is {ko} em");
+        assert!(face.glyph_height('ไ').is_some_and(|h| h > ko), "ไ is taller than ก");
+        assert_eq!(face.glyph_height(' '), None);
+        assert_eq!(face.glyph_height('\u{10fffd}'), None);
     }
 
     /// Lowest point of the glyph that shows `c`.
@@ -647,27 +837,33 @@ mod tests {
 
     /// A line of nothing but marks is laid out in one pass. Each mark used to look ahead to the
     /// end of its cluster, rescanning the rest of the line: a `MAX_CHARS` run of Thai tone marks
-    /// took 50 million mark checks (0.6 s) instead of one pass.
+    /// took 50 million mark checks instead of one pass.
     #[test]
     fn a_long_run_of_marks_is_itemized_in_one_pass() {
         let no_fb = |_: char| None;
-        // Best of three, so a scheduling stall on a busy machine does not decide the comparison.
-        let timed = |s: &str| {
-            let mut best = std::time::Duration::MAX;
-            let mut shaped = Shaped::default();
-            for _ in 0..3 {
-                let started = std::time::Instant::now();
-                shaped = shape_with(None, s, 1.0, 1.0, 0.0, None, &no_fb).expect("the line is laid out");
-                best = best.min(started.elapsed());
-            }
-            (best, shaped)
-        };
-        // A line of ordinary stroke glyphs does linear work; the marks may cost a few of those.
-        let (letters, _) = timed(&"A".repeat(MAX_CHARS));
-        let marks = format!("\u{0E48}{}", "\u{0E48}".repeat(MAX_CHARS - 1));
-        let (marked, shaped) = timed(&marks);
+        let marks = "\u{0E48}".repeat(MAX_CHARS);
+        WORK.with(|w| w.set((0, 0)));
+        let shaped = shape_with(None, &marks, 1.0, 1.0, 0.0, None, &no_fb).expect("the line is laid out");
+        let stepped = WORK.with(|w| w.get().0);
         assert!(shaped.width > 0.0, "the line is laid out");
-        assert!(marked < letters * 10, "marks took {marked:?}, letters {letters:?}");
+        assert!(stepped <= MAX_CHARS, "cluster scans stepped over {stepped} characters of a {MAX_CHARS}-character line");
+    }
+
+    /// A line of the same marked cluster, which no font has, asks the face whether it renders
+    /// the cluster once, not once per repetition (each answer builds a shaper for the face).
+    #[test]
+    fn repeated_marked_clusters_no_font_has_build_one_shaper() {
+        let face = ttf::synthetic_face(&[('A', 500)]);
+        let no_fb = |_: char| None;
+        let builds = |s: &str| {
+            WORK.with(|w| w.set((0, 0)));
+            let shaped = shape_with(Some(&face), s, 10.0, 1.0, 0.0, Some(true), &no_fb).expect("shapes");
+            assert!(!shaped.strokes.is_empty(), "the stroke font draws the sign");
+            WORK.with(|w| w.get().1)
+        };
+        let once = builds("\u{2300}\u{0301}");
+        assert!(once > 0, "the face is asked about the cluster");
+        assert_eq!(builds(&"\u{2300}\u{0301}".repeat(50)), once);
     }
 
     #[test]
@@ -679,7 +875,8 @@ mod tests {
         let composed = shape_with(Some(&face), "e\u{0301}", 10.0, 1.0, 0.0, Some(true), &no_fb).expect("shapes");
         assert!(composed.strokes.is_empty(), "composed cluster stays in the face");
         assert_eq!(composed.glyphs.len(), 1);
-        assert!((composed.width - 600.0 * 10.0 / 576.0).abs() < 1e-9);
+        let own = ttf::width_with(&face, "\u{00E9}", 10.0, 1.0, &no_fb).expect("measures");
+        assert!((composed.width - own).abs() < 1e-9, "the face's own é");
 
         // A stand-alone unmapped `e` still uses the stroke stand-in.
         let bare = shape_with(Some(&face), "e", 10.0, 1.0, 0.0, Some(true), &no_fb).expect("shapes");
@@ -696,7 +893,8 @@ mod tests {
         let shaped = shape_with(Some(&face), "(", 10.0, 1.0, 0.0, Some(true), &no_fb).expect("shapes");
         assert!(shaped.strokes.is_empty(), "mirrored bracket uses the face");
         assert_eq!(shaped.glyphs.len(), 1);
-        assert!((shaped.width - 400.0 * 10.0 / 576.0).abs() < 1e-9);
+        let own = ttf::width_with(&face, ")", 10.0, 1.0, &no_fb).expect("measures");
+        assert!((shaped.width - own).abs() < 1e-9, "the face's own )");
     }
 
     #[test]
@@ -715,5 +913,79 @@ mod tests {
         let native = shape_with(None, "%%c", 10.0, 1.0, 0.0, Some(true), &no_fb).expect("shapes");
         let native_expected = expected_w - stroke::GAP * (10.0 / stroke::CAP);
         assert!((native.width - native_expected).abs() < 1e-9);
+    }
+
+    /// A TrueType font that maps `chars` to glyphs 1, 2, ... in code point order (each with the
+    /// same advance) and nothing else: a character map and metrics, no outlines. Enough for
+    /// `has_glyph` and the shaper, with a coverage the test chooses, whatever fonts are installed.
+    fn font_mapping(chars: &[char]) -> Face {
+        // Big-endian fields: (width in bytes, value).
+        fn table(fields: &[(usize, i64)]) -> Vec<u8> {
+            fields.iter().flat_map(|&(w, x)| x.to_be_bytes()[8 - w..].to_vec()).collect()
+        }
+        let mut chars = chars.to_vec();
+        chars.sort_unstable();
+        chars.dedup();
+        let n = i64::try_from(chars.len() + 1).unwrap();
+        // head: version 1.0, revision, checksum adjustment, magic, flags, units per em; created,
+        // modified and bounds (zero); mac style, lowest ppem, direction hint, loca format, glyph
+        // data format.
+        let mut head = table(&[(2, 1), (2, 0), (4, 0x1_0000), (4, 0), (4, 0x5F0F_3CF5), (2, 0), (2, 1000)]);
+        head.extend(table(&[(8, 0), (8, 0), (8, 0), (2, 0), (2, 8), (2, 2), (2, 0), (2, 0)]));
+        // hhea: version 1.0, ascender, descender, line gap, max advance, min side bearings,
+        // max extent, caret slope and offset, reserved, metric format, number of h metrics.
+        let hhea =
+            table(&[(2, 1), (2, 0), (2, 800), (2, -200), (2, 0), (2, 500), (2, 0), (2, 0), (2, 500), (2, 1), (2, 0), (2, 0), (8, 0), (2, 0), (2, n)]);
+        let maxp = table(&[(4, 0x5000), (2, n)]);
+        let hmtx = table(&[(2, 500), (2, 0)].repeat(chars.len() + 1));
+        // cmap: one (3, 10) format 12 subtable, one group per character, in code point order.
+        let groups: Vec<(usize, i64)> = chars
+            .iter()
+            .enumerate()
+            .flat_map(|(i, c)| [(4, i64::from(u32::from(*c))), (4, i64::from(u32::from(*c))), (4, i64::try_from(i + 1).unwrap())])
+            .collect();
+        let count = i64::try_from(chars.len()).unwrap();
+        let mut cmap = table(&[(2, 0), (2, 1), (2, 3), (2, 10), (4, 12), (2, 12), (2, 0), (4, 16 + 12 * count), (4, 0), (4, count)]);
+        cmap.extend(table(&groups));
+        let tables = [(b"cmap", cmap), (b"head", head), (b"hhea", hhea), (b"hmtx", hmtx), (b"maxp", maxp)];
+        let mut font = table(&[(4, 0x1_0000), (2, 5), (2, 64), (2, 2), (2, 16)]);
+        let mut offset = 12 + 16 * tables.len();
+        for (tag, t) in &tables {
+            font.extend_from_slice(*tag);
+            font.extend(table(&[(4, 0), (4, i64::try_from(offset).unwrap()), (4, i64::try_from(t.len()).unwrap())]));
+            offset += t.len().next_multiple_of(4);
+        }
+        for (_, t) in &tables {
+            font.extend_from_slice(t);
+            font.resize(font.len().next_multiple_of(4), 0);
+        }
+        Face { bytes: std::sync::Arc::new(font), index: 0 }
+    }
+
+    #[test]
+    fn a_substitute_does_not_change_the_direction_of_the_line() {
+        // ⌀ and ∅ are bidi-neutral; Ø, drawn for them in a font that lacks both, is
+        // left-to-right. "⌀50 אב" reads right to left (its first strong character is Hebrew),
+        // so "50⌀" sits at the right end of the line. A font without ⌀ lays the line out the
+        // same way: the runs come from the text as decoded, not from the characters
+        // substituted for it, which would make Ø the first strong character and flip the line.
+        let s = "%%u\u{2300}50%%u \u{05D0}\u{05D1}";
+        assert_eq!(bidi::base_rtl(&crate::decode_controls(s).iter().map(|c| c.0).collect::<String>()), Some(true));
+        let shared: Vec<char> = "Ø50 \u{05D0}\u{05D1}".chars().collect();
+        let has = font_mapping(&[&['\u{2300}'][..], &shared].concat());
+        let lacks = font_mapping(&shared);
+        assert!(has.has_glyph('\u{2300}') && !lacks.has_glyph('\u{2300}') && !lacks.has_glyph('\u{2205}') && lacks.has_glyph('Ø'));
+        let with = shape(Some(&has), s, 1.0, 1.0, 0.0, None).unwrap();
+        let without = shape(Some(&lacks), s, 1.0, 1.0, 0.0, None).unwrap();
+        // The underline follows "⌀50" wherever the line puts it; nothing else is a stroke.
+        let underline = |sh: &Shaped| {
+            assert_eq!(sh.strokes.len(), 1, "{:?}", sh.strokes);
+            (sh.strokes[0][0].x, sh.strokes[0][1].x)
+        };
+        let (x0, x1) = underline(&with);
+        assert!(x0 > 0.3 * with.width && (x1 - with.width).abs() < 1e-9, "at the right end: {x0}..{x1} of {}", with.width);
+        let (y0, y1) = underline(&without);
+        assert!((y0 - x0).abs() < 1e-9 && (y1 - x1).abs() < 1e-9, "{y0}..{y1}, not {x0}..{x1}");
+        assert!((without.width - with.width).abs() < 1e-9);
     }
 }

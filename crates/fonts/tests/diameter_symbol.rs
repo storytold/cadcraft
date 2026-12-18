@@ -8,8 +8,10 @@ use std::sync::Arc;
 use cadcraft_fonts::{Shaped, shape_stroke, ttf};
 
 /// A TrueType face with one mapped letter (`A`) and a rectangular `.notdef` glyph, so a
-/// character it lacks is drawn as that rectangle unless a fallback font draws it. Built here so
-/// the test does not depend on the fonts installed on the machine.
+/// character it lacks is drawn as that rectangle unless a fallback font draws it. The face is
+/// built here, but the fallback lookup still searches the installed fonts, so the stroke-font
+/// assertions below apply only when none of them maps U+2300 (the unit tests in `ttf.rs` cover
+/// that case with no fallback at all).
 fn face_with_a_rectangular_notdef() -> ttf::Face {
     fn push_u16(v: &mut Vec<u8>, x: u16) {
         v.extend_from_slice(&x.to_be_bytes());
