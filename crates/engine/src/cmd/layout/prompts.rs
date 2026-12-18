@@ -40,7 +40,7 @@ pub(super) fn current_layout(s: &Session) -> Option<String> {
     if let Space::Paper(n) = s.layout_space() {
         return Some(n);
     }
-    let d = s.doc().ok()?;
+    let d = s.try_doc()?;
     d.layouts.iter().min_by_key(|l| l.tab_order).map(|l| l.name.clone())
 }
 
@@ -116,7 +116,7 @@ impl Interactive for LayoutM {
             Stage::Option => Prompt::new("Enter layout option", KW).kw(OPTIONS).default("set"),
             Stage::CopyFrom => with_cur(Prompt::new("Enter name of layout to copy", Accept::TEXT)),
             Stage::CopyTo(from) => {
-                let next = s.doc().ok().and_then(|d| (2..=10_000).map(|i| format!("{from} ({i})")).find(|n| d.layout(n).is_none()));
+                let next = s.try_doc().and_then(|d| (2..=10_000).map(|i| format!("{from} ({i})")).find(|n| d.layout(n).is_none()));
                 let p = Prompt::new("Enter layout name for copy", Accept::TEXT);
                 match next {
                     Some(n) => p.default(n),
@@ -125,7 +125,7 @@ impl Interactive for LayoutM {
             }
             Stage::Delete => with_cur(Prompt::new("Enter name of layout to delete", Accept::TEXT)),
             Stage::New => {
-                let next = s.doc().map(super::next_layout_name).unwrap_or_else(|_| "Layout1".into());
+                let next = s.try_doc().map(super::next_layout_name).unwrap_or_else(|| "Layout1".into());
                 Prompt::new("Enter name of new layout", Accept::TEXT).default(next)
             }
             Stage::RenameFrom => with_cur(Prompt::new("Enter layout to rename", Accept::TEXT)),
