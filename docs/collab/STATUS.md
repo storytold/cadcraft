@@ -1557,3 +1557,29 @@
   `d28c6ac5`, #3935 `MERGEABLE` на `dd2d938e`; нерезолвнутых тредов на всех
   трёх — 0. `origin/main` — `4a6cf5f5`, behind — 0; кода и полного гейта не
   требовалось (гейт 7/7 на `c1c9fe72` — §5.56).
+
+## 5.58 — 2026-12-18 — AGENTS.md синхронизирован с каноном craft-contrib d3336b61 (PR #3935)
+
+- Гигиена документации (ADR-0021 §1): управляемый блок `craft-agents:start …
+  craft-agents:end` в `AGENTS.md` обновлён до канона
+  `storytold/craft-contrib` `d3336b610e279ba2caabd5b81fc78d7cfad5609a`
+  (RFC-0090, правило 18); тело взято без правок из
+  `standards/app-agents.md` (sha256
+  `4ba08a7ca5b8b5deb6a1cab5f8ea9b2c6d1ff62da722e494b973009b1cc0f001`),
+  маркер `source=d3336b610e279ba2caabd5b81fc78d7cfad5609a`
+  `sha256=4ba08a7c…`. Раздел `## This repository` не тронут; прежний блок
+  был `source=4c019fab` (`dd2d938e`).
+- Коммит `be81e900` `docs(agents): sync AGENTS.md to craft-contrib d3336b61`
+  поверх ветки PR #3935 `chore/app-agents-bb36ef2` (`dd2d938e5`): один файл
+  `AGENTS.md` (+31/−31), диапазон пуша `.github/workflows` не затрагивает;
+  запушено в форк `copoka/cadcraft` (`dd2d938e..be81e900`). `workflow` scope
+  не понадобился.
+- `scripts/craft-rules.sh check cadcraft` → `agents=ok` (блок совпадает с
+  каноном на `d3336b61`, ревизия — предок `main`; `standards/app-agents.md`
+  с тех пор не менялся).
+- PR #3935 `MERGEABLE` на `be81e900`; новые прогоны CI форка в
+  `action_required` (approval мейнтейнера для коммитов из форка), прогон
+  предыдущей головы `dd2d938e` зелёный (`House rules`/`Gate`/`SonarCloud`
+  SUCCESS). #3937 `MERGEABLE` на `7c9deed6`, #4091 `MERGEABLE` на `c1c9fe72`.
+- Полный гейт не запускался: менялись только docs/AGENTS.md; пин `83724dbd`,
+  `Cargo.lock` и `.github` не тронуты.
