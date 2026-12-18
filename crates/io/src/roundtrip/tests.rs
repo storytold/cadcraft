@@ -781,6 +781,33 @@ fn panics_the_dwg_library_catches_are_panics_too() {
     assert!(verdict(&Baseline::from_report(&r), &r).0.is_empty());
 }
 
+/// The DWG library's caught panics that do not say "failed on this file" are panics as well,
+/// even where the baseline already has that open or save failing for an ordinary reason.
+#[test]
+fn caught_dwg_panics_in_other_words_are_not_known_failures() {
+    use baseline::Baseline;
+    use corpus::{CorpusReport, FileReport, RouteReport};
+    // Rows only: one file that fails to open, one that opens and fails to save as DWG.
+    fn run(open: &str, save: &str) -> CorpusReport {
+        let unopened = FileReport { path: "a.dwg".into(), open_error: Some(open.into()), ..Default::default() };
+        let route = RouteReport { route: "dxf → dwg".into(), save_error: Some(save.into()), ..Default::default() };
+        let unsaved = FileReport { path: "b.dxf".into(), file_census: Some(Default::default()), routes: vec![route], ..Default::default() };
+        CorpusReport { files: vec![unopened, unsaved], ..Default::default() }
+    }
+    let (open, save) = ("not a DWG file", "DXF: bad group code");
+    let base = Baseline::from_report(&run(open, save));
+    assert!(!base.files["a.dwg"].opens && !base.files["b.dxf"].routes["dxf → dwg"].ok, "{base:#?}");
+    // An ordinary failure the baseline has is accepted.
+    assert_eq!(base.check(&run(open, save)), baseline::Verdict::default());
+    let panicked = ["a.dwg: CADCraft panicked opening it", "b.dxf (dxf → dwg): CADCraft panicked"];
+    for text in ["the DWG application object conversion failed", "the DWG proxy conversion failed"] {
+        assert_eq!(base.check(&run(text, save)).regressions, panicked[..1], "{text}");
+    }
+    for text in ["the DXF proxy class conversion failed", "the DXF→DWG conversion failed", "the DWG writer failed on this drawing"] {
+        assert_eq!(base.check(&run(open, text)).regressions, panicked[1..], "{text}");
+    }
+}
+
 /// A census that did not run leaves every "read" number at 0: that is not a file that reads
 /// better, it is a check that did not happen.
 #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
