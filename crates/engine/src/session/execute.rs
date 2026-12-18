@@ -69,7 +69,7 @@ impl Session {
             (Ok(v), Some((doc, sel, uid))) if spec.undoable => self.refuse_non_finite(Some(*uid), doc, sel, spec.id).map(|()| v),
             (r, _) => r,
         };
-        let grouped = self.lisp_groups_undo();
+        let grouped = self.lisp_records_steps();
         let mut in_routine = None;
         if spec.undoable
             && let Some((doc, sel, uid)) = before

@@ -306,3 +306,56 @@ fn a_routine_that_closes_the_editor_leaves_the_host_history_alone() {
     assert_eq!(undo_len(&s), host_undo, "no step in the host from a routine that ran in the editor");
     assert_eq!(s.doc().unwrap().model.handles(), host_model);
 }
+
+/// A routine that closes the editor and goes on erasing in the host: the hatch that had the
+/// erased object as an island fills it, as when the routine never left the host.
+#[test]
+fn a_routine_erasing_after_bclose_still_refills_the_host_hatch() {
+    let mut s = Session::new();
+    s.cmdline(
+        r#"(progn (setvar "HPASSOC" 1)
+        (command "_.PLINE" '(0 0) '(6 0) '(6 6) '(0 6) "_Close") (setq outer (entlast))
+        (command "_.PLINE" '(2 2) '(4 2) '(4 4) '(2 4) "_Close") (setq island (entlast))
+        (command "_.HATCH" "_u" "45" 1 "_n" (ssadd island (ssadd outer)) ""))"#,
+    )
+    .unwrap();
+    let l = line(&mut s, [20.0, 20.0], [22.0, 20.0]);
+    s.execute("block", &json!({ "name": "Door", "base": [20.0, 20.0], "handles": [l.hex()] })).unwrap();
+    s.set_selection(Vec::new());
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+
+    s.lisp_eval("(progn (command \"_.bclose\") (entdel island))", false, false, Vec::new()).unwrap();
+
+    assert!(!in_editor(&s));
+    let drawing = s.doc().unwrap();
+    let loops = drawing
+        .model
+        .iter()
+        .find_map(|e| match &e.kind {
+            cadcraft_engine::doc::EntityKind::Hatch(h) => Some(h.loops.len()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(loops, 1, "the erased island now fills");
+}
+
+/// Redo is cleared by an edit made in the drawing, also when the routine that was running when
+/// the editor closed no longer groups it.
+#[test]
+fn an_edit_after_a_routine_closed_the_editor_clears_redo_and_is_its_own_step() {
+    let mut s = host();
+    line(&mut s, [0.0, 70.0], [5.0, 70.0]);
+    s.undo().unwrap();
+    assert_eq!(s.state().unwrap().redo.len(), 1, "the undone line can be redone");
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+    s.lisp_eval("(progn (command \"_.bclose\") (getint \"n: \"))", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_running() && !in_editor(&s));
+    let host_undo = undo_len(&s);
+
+    s.execute("line", &json!({ "points": [[0.0, 80.0], [5.0, 80.0]] })).unwrap();
+    s.cancel();
+
+    assert!(!s.lisp_running());
+    assert_eq!(s.state().unwrap().redo.len(), 0, "a new edit ends what Redo could bring back");
+    assert_eq!(undo_len(&s), host_undo + 1, "the line is its own undo step");
+}

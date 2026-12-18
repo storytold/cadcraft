@@ -629,19 +629,25 @@ impl Session {
         }
         let mut hatch_messages = Vec::new();
         if let Some((doc, sel)) = steps.base.or(run.before)
+            && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid)
             // The routine's snapshots are a drawing of the Block Editor session it started in: a
             // routine that switched or closed the editor (or ended while a handler did) has no
-            // step to give the session it ends in.
-            && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid && d.editor_epoch == editor_epoch)
-            && !Arc::ptr_eq(&doc, &st.doc)
+            // step to give the session it ends in, but its erasures there still reconcile hatches.
+            && let foreign = st.editor_epoch != editor_epoch
+            && (foreign || !Arc::ptr_eq(&doc, &st.doc))
         {
             // Direct erasures do not run the command's association pass. Keep their hatch edits
-            // together with the routine's other changes in the same Undo step.
+            // together with the routine's other changes in the same Undo step, against the
+            // drawing as it stands when the routine's own snapshot is another session's.
             if !env.deleted.is_empty() {
-                hatch_messages = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, &doc, |handle| env.deleted.contains_key(&handle));
+                let current = st.doc.clone();
+                let before = if foreign { &current } else { &doc };
+                hatch_messages = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, before, |handle| env.deleted.contains_key(&handle));
             }
-            // Restoring drawing settings can change the Arc without leaving an edit to undo.
-            if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
+            // Another session's snapshot is not pushed. Restoring drawing settings can change the
+            // Arc without leaving an edit to undo.
+            if foreign {
+            } else if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
                 // Keep the saved Arc if the routine saved this drawing after restoring its settings.
                 if !Arc::ptr_eq(&st.doc, &st.saved) {
                     st.doc = doc;
@@ -816,6 +822,13 @@ impl Session {
     /// Whether commands' undo steps go into a running routine's (one step per routine).
     pub(crate) fn lisp_groups_undo(&self) -> bool {
         self.lisp.active
+    }
+
+    /// Whether the running routine takes the undo steps of the commands run in the active
+    /// drawing ([`Session::lisp_record_step`]): it runs in this drawing's Block Editor session.
+    /// After the editor was switched or closed under it, a command's step is its own.
+    pub(crate) fn lisp_records_steps(&self) -> bool {
+        self.routine_steps().is_some()
     }
 
     /// A command ends, `nested` when it ran inside another. Whether the running routine was
