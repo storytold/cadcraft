@@ -453,7 +453,7 @@ fn styles_json(d: &cadcraft_doc::Drawing) -> Value {
     json!({ "current": cur, "styles": d.text_styles.iter().map(|t| style_json(t, &cur)).collect::<Vec<_>>() })
 }
 
-fn run_style(s: &mut Session, p: &Value) -> Result<Value> {
+pub(super) fn run_style(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("style", "`name` is required"))?.trim().to_string();
     if name.is_empty() || name.len() > 255 {
         return Err(bad("style", "bad style name"));

@@ -390,11 +390,8 @@ pub struct CadApp {
     pub frame_cap: Option<gpu::FrameCap>,
     /// Language whose interface fonts are installed (`None` until the first frame).
     fonts_language: Option<&'static str>,
-    /// The scripts of the names shown the fonts were installed for, and the name-font loads they
-    /// include (`None` until the first frame): a Korean layer name, a Thai drawing name.
-    fonts_names: Option<(theme::Scripts, u64)>,
-    /// The names last scanned for their scripts (a fingerprint), and those scripts.
-    font_names: Option<(u64, theme::Scripts)>,
+    /// Font-table generation last installed (`None` until the first frame).
+    fonts_generation: Option<u64>,
     /// Language last given to egui (and so to the AccessKit root; `None` until the first frame).
     shown_language: Option<&'static str>,
     /// The theme last installed into egui (`None` until the first frame).
@@ -496,8 +493,7 @@ impl CadApp {
             #[cfg(not(target_arch = "wasm32"))]
             frame_cap: None,
             fonts_language: None,
-            fonts_names: None,
-            font_names: None,
+            fonts_generation: None,
             shown_language: None,
             shown_theme: None,
             shown_follows_system: false,
@@ -1133,32 +1129,6 @@ impl CadApp {
         recent.truncate(RECENT_FILES);
     }
 
-    /// The scripts of the names the interface shows (drawing titles and their layers, layouts and
-    /// blocks) that need a font beyond the interface language's. The names are scanned again only
-    /// when a drawing changes (a new revision, or a new drawing), opens or closes.
-    fn name_scripts(&mut self) -> theme::Scripts {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        for d in &self.session.docs {
-            (d.uid, d.revision, std::sync::Arc::as_ptr(&d.doc) as usize, &d.title).hash(&mut h);
-        }
-        let key = h.finish();
-        if let Some((k, s)) = self.font_names
-            && k == key
-        {
-            return s;
-        }
-        let mut s = theme::Scripts::NONE;
-        for d in &self.session.docs {
-            s |= theme::Scripts::of(&d.title);
-            for name in d.doc.layers.iter().map(|l| &l.name).chain(d.doc.layouts.iter().map(|l| &l.name)).chain(d.doc.blocks.keys()) {
-                s |= theme::Scripts::of(name);
-            }
-        }
-        self.font_names = Some((key, s));
-        s
-    }
-
     /// Consume asynchronous work on every logic callback, including hidden `run_logic` ticks.
     ///
     /// Consume-based queues and screenshot settlement run on **every** call, whichever pass
@@ -1316,14 +1286,14 @@ impl CadApp {
         let ctx = ui.ctx().clone();
         let ctx = &ctx;
         let language = self.language();
-        let names = (self.name_scripts(), theme::fonts_generation());
-        if self.fonts_language != Some(language) || self.fonts_names != Some(names) {
+        let generation = cadcraft_fonts::ttf::generation();
+        if self.fonts_language != Some(language) || self.fonts_generation != Some(generation) {
             if self.fonts_language != Some(language) {
                 drawing_fonts::install(ctx);
             }
-            theme::install_fonts_for(ctx, language, names.0);
+            theme::install_fonts(ctx, language);
             self.fonts_language = Some(language);
-            self.fonts_names = Some(names);
+            self.fonts_generation = Some(generation);
         }
         // The AccessKit root carries the language the interface is actually shown in; egui copies
         // it onto the root node at the end of the pass.
@@ -1559,8 +1529,8 @@ mod tests {
         out.textures_delta.clear();
     }
 
-    /// Frames until the interface fonts have every glyph of `text` (faces for names load off the
-    /// UI thread), at most about five seconds.
+    /// Frames until the interface fonts have every glyph of `text` (the on-demand loader adds the
+    /// face for a script after the frame that draws it), at most about five seconds.
     fn fonts_show(a: &mut CadApp, ctx: &egui::Context, text: &str) -> bool {
         for _ in 0..500 {
             frame(a, ctx, None);
@@ -1572,9 +1542,9 @@ mod tests {
         false
     }
 
-    /// A Latin-named drawing in an English interface with a Korean layer name: the scan finds
-    /// Hangul and a font that shows it is installed (when one is installed on this machine);
-    /// renaming it away drops the need. Names are scanned again only when the drawings change.
+    /// A Latin-named drawing in an English interface with a Hangul layer name: the app's own
+    /// frames draw the name and the on-demand loader (`SystemCandidates`) registers a covering
+    /// font, when one is installed on this machine, without the font stack being installed again.
     #[test]
     fn a_layer_name_brings_the_font_its_script_needs() {
         let mut a = app();
@@ -1582,45 +1552,26 @@ mod tests {
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
         frame(&mut a, &ctx, None);
-        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::NONE), "English interface, Latin names");
-        let rename = |a: &mut CadApp, name: &str| {
-            if let Some(d) = a.session.docs.first_mut() {
-                let mut doc = (*d.doc).clone();
-                if let Some(l) = doc.layers.first_mut() {
-                    l.name = name.into();
-                }
-                d.doc = std::sync::Arc::new(doc);
+        assert_eq!(a.fonts_language, Some("en"));
+        assert!(craft_ui::fonts::on_demand_registered(&ctx).is_empty(), "no on-demand font before drawing non-Latin text");
+        let installed_generation = a.fonts_generation;
+        if let Some(d) = a.session.docs.first_mut() {
+            let mut doc = (*d.doc).clone();
+            if let Some(l) = doc.layers.first_mut() {
+                l.name = "도면 레이어".into();
             }
-        };
-        rename(&mut a, "도면 레이어");
-        frame(&mut a, &ctx, None);
-        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::HANGUL), "the Layers palette needs Hangul");
-        if cadcraft_fonts::ttf::fallback_for('한').is_some() {
-            assert!(fonts_show(&mut a, &ctx, "도면"), "the layer name shows its characters, not boxes");
+            d.doc = std::sync::Arc::new(doc);
         }
-        let scanned = a.font_names;
-        frame(&mut a, &ctx, None);
-        assert_eq!(a.font_names, scanned, "no change, no new scan");
-        // Installing again for a name's script (and when its face arrives) reuses the language's
-        // fonts read before: the UI and CJK font files aren't read on the UI thread again.
-        let reads = theme::LANGUAGE_FONT_READS.with(std::cell::Cell::get);
-        rename(&mut a, "แผนผัง");
-        frame(&mut a, &ctx, None);
-        frame(&mut a, &ctx, None);
-        assert_eq!(theme::LANGUAGE_FONT_READS.with(std::cell::Cell::get), reads, "the language's fonts are reused");
-        rename(&mut a, "도면 레이어");
-        frame(&mut a, &ctx, None);
-        rename(&mut a, "Walls");
-        frame(&mut a, &ctx, None);
-        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::NONE));
-        // An edit in place through `doc_mut` keeps the drawing's pointer; the scan still sees it.
-        let before = a.session.state().map(|st| std::sync::Arc::as_ptr(&st.doc)).unwrap();
-        if let Some(l) = a.session.doc_mut().unwrap().layers.first_mut() {
-            l.name = "도면 레이어".into();
+        let name = "도면 레이어";
+        let needs_on_demand = ctx.fonts_mut(|f| !f.has_glyphs(&theme::body(), name));
+        let has_hangul = craft_ui::fonts::FontCandidates::files(&craft_ui::fonts::SystemCandidates, "Hang", None).into_iter().any(|p| p.is_file());
+        if has_hangul {
+            assert!(fonts_show(&mut a, &ctx, name), "the layer name shows its characters, not boxes");
+            if needs_on_demand {
+                assert!(!craft_ui::fonts::on_demand_registered(&ctx).is_empty(), "drawing the Hangul layer name registers an on-demand font");
+            }
+            assert_eq!(a.fonts_generation, installed_generation, "the font stack is not installed again for a name");
         }
-        assert_eq!(a.session.state().map(|st| std::sync::Arc::as_ptr(&st.doc)).unwrap(), before, "edited in place");
-        frame(&mut a, &ctx, None);
-        assert_eq!(a.fonts_names.map(|f| f.0), Some(theme::Scripts::HANGUL), "the in-place rename is scanned");
     }
 
     /// One real UI frame whose first pass asks egui for a second layout pass, as a popup or a

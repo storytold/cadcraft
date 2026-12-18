@@ -21,6 +21,8 @@ mod battman;
 mod dimstyle;
 /// Named Viewports (View > Viewports > Named Viewports...).
 mod named_vports;
+/// The Text Style dialog (STYLE).
+mod textstyle;
 
 /// Open the dialog for a typed or menu-invoked command. `None` if `id` has no dialog here or the
 /// call carries parameters.
@@ -55,7 +57,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         "battman" => battman::dialog(app, ctx, open),
         "linetype" => linetype(app, ctx, open),
         "ptype" => point_style(app, ctx, open),
-        "textstyle" => text_style(app, ctx, open),
+        "textstyle" => textstyle::dialog(app, ctx, open),
         "dimstyle" => dimstyle::dialog(app, ctx, open),
         "tablestyle" => table_style(app, ctx, open),
         "mleaderstyle" => mleader_style(app, ctx, open),
@@ -69,19 +71,15 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, name: &str, open: &mut bool
         }
     };
     if let Some((cmd, p)) = action {
-        apply_action(app, ctx, cmd, p);
-    }
-}
-
-fn apply_action(app: &mut CadApp, ctx: &egui::Context, cmd: &str, p: Value) {
-    // Errors are echoed on the command line by `run`.
-    let r = app.run(cmd, p);
-    if let Ok(v) = r
-        && let Some(ignored) = v.get("ignored").and_then(Value::as_array)
-        && !ignored.is_empty()
-    {
-        let names: Vec<_> = ignored.iter().filter_map(Value::as_str).collect();
-        set_temp(ctx, &format!("{cmd}_err"), Some(format!("Ignored invalid value for: {}", names.join(", "))));
+        // Errors are echoed on the command line by `run`.
+        let r = app.run(cmd, p);
+        if let Ok(v) = r
+            && let Some(ignored) = v.get("ignored").and_then(Value::as_array)
+            && !ignored.is_empty()
+        {
+            let names: Vec<_> = ignored.iter().filter_map(Value::as_str).collect();
+            set_temp(ctx, &format!("{cmd}_err"), Some(format!("Ignored invalid value for: {}", names.join(", "))));
+        }
     }
 }
 
@@ -355,463 +353,6 @@ struct Style {
     fields: Vec<Field>,
 }
 
-fn cached_used_text_styles(ctx: &egui::Context, key: (u64, u64), d: &cadcraft_doc::Drawing) -> std::sync::Arc<std::collections::HashSet<String>> {
-    type Entry = ((u64, u64), std::sync::Arc<std::collections::HashSet<String>>);
-    if let Some((k, used)) = temp::<Entry>(ctx, "style_used_cache")
-        && k == key
-    {
-        return used;
-    }
-    let used = std::sync::Arc::new(
-        cadcraft_engine::cmd::text_styles_in_use(d)
-            .into_iter()
-            .map(|s| s.to_ascii_lowercase())
-            .filter(|s| !s.is_empty())
-            .collect::<std::collections::HashSet<String>>(),
-    );
-    set_temp(ctx, "style_used_cache", (key, used.clone()));
-    used
-}
-
-fn draw_text_style_preview(p: &egui::Painter, rect: egui::Rect, style: &cadcraft_doc::TextStyle, t: &Tokens) {
-    p.rect_filled(rect, 2.0, t.control);
-    p.rect_stroke(rect, 2.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
-    let font = cadcraft_fonts::TextFont::resolve_style(&style.font, &style.big_font, style.vertical);
-    let params = cadcraft_fonts::TextParams {
-        height: 1.0,
-        width_factor: style.width_factor.clamp(0.01, 100.0),
-        oblique: style.oblique,
-        backwards: style.backwards,
-        upside_down: style.upside_down,
-        ..cadcraft_fonts::TextParams::new(cadcraft_geom::Vec2::ZERO, 1.0)
-    };
-    let (sh, bb) = cadcraft_fonts::place(&font, "AaBb123", &params);
-    if bb.is_empty() || bb.width() <= 0.0 || bb.height() <= 0.0 {
-        return;
-    }
-    let inner = rect.shrink2(vec2(10.0, 10.0));
-    if inner.width() <= 4.0 || inner.height() <= 4.0 {
-        return;
-    }
-    let scale = (f64::from(inner.width()) / bb.width()).min(f64::from(inner.height()) / bb.height()).min(36.0);
-    if !scale.is_finite() || scale <= 0.0 {
-        return;
-    }
-    let center = bb.center();
-    let to_screen = |pt: cadcraft_geom::Vec2| -> egui::Pos2 {
-        egui::pos2(inner.center().x + ((pt.x - center.x) * scale) as f32, inner.center().y - ((pt.y - center.y) * scale) as f32)
-    };
-    let clipped = p.with_clip_rect(rect.shrink(2.0));
-    let stroke = Stroke::new(1.4, t.text);
-    for s in &sh.strokes {
-        for pair in s.windows(2) {
-            if let [a, b] = pair {
-                clipped.line_segment([to_screen(*a), to_screen(*b)], stroke);
-            }
-        }
-    }
-    if !sh.glyphs.is_empty() {
-        let mut mesh = egui::Mesh::default();
-        for g in &sh.glyphs {
-            let tris = cadcraft_render::triangulate_evenodd(g);
-            for tri in tris.as_chunks::<3>().0 {
-                let Ok(base) = u32::try_from(mesh.vertices.len()) else { break };
-                for &pt in tri {
-                    mesh.vertices.push(egui::epaint::Vertex { pos: to_screen(pt), uv: egui::epaint::WHITE_UV, color: t.text });
-                }
-                mesh.indices.extend_from_slice(&[base, base + 1, base + 2]);
-            }
-        }
-        if !mesh.indices.is_empty() {
-            clipped.add(egui::Shape::mesh(mesh));
-        }
-    }
-}
-
-fn ascii_style_label(raw: &str, index: usize) -> String {
-    if raw.chars().all(|c| c.is_ascii_graphic() || c == ' ') {
-        return raw.to_string();
-    }
-    let stripped: String = raw.chars().filter(|c| c.is_ascii_graphic() || *c == ' ').collect();
-    let trimmed = stripped.trim();
-    if trimmed.is_empty() { format!("Style {}", index + 1) } else { trimmed.to_string() }
-}
-
-fn text_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
-    let t = Tokens::get();
-    let Ok(st) = app.session.state() else {
-        no_drawing(ctx, "Text Style", open);
-        return None;
-    };
-    let d = &st.doc;
-    let available = cadcraft_fonts::ttf::available_fonts();
-    let mut all_styles: Vec<cadcraft_doc::TextStyle> = d.text_styles.to_vec();
-    if all_styles.is_empty() {
-        all_styles.push(cadcraft_doc::TextStyle::default());
-    }
-    let current = d.header.str("TEXTSTYLE", "Standard");
-    let used_styles = cached_used_text_styles(ctx, (st.uid, st.revision), d);
-    let sel_key = "style_sel";
-    let new_key = "style_new";
-    let filter_key = "style_filter_in_use";
-    let err_key = "style_err";
-    let big_key = "style_last_big";
-    let mut sel =
-        temp::<String>(ctx, sel_key).filter(|s| all_styles.iter().any(|x| x.name.eq_ignore_ascii_case(s))).unwrap_or_else(|| current.clone());
-    let mut new_name = temp::<String>(ctx, new_key).unwrap_or_default();
-    let mut only_in_use = temp::<bool>(ctx, filter_key).unwrap_or(false);
-    let mut err_msg = temp::<Option<String>>(ctx, err_key).flatten();
-    let mut last_big_fonts = temp::<std::collections::HashMap<String, String>>(ctx, big_key).unwrap_or_default();
-    let mut actions: Vec<(&'static str, Value)> = Vec::new();
-    let mut close = false;
-
-    egui::Window::new("Text Style").open(open).default_size(vec2(610.0, 365.0)).resizable(true).show(ctx, |ui| {
-        ui.label(RichText::new(format!("Current text style: {current}")).color(t.text_dim));
-        ui.add_space(4.0);
-        let selected = all_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&sel)).or_else(|| all_styles.first()).cloned().unwrap_or_default();
-        sel = selected.name.clone();
-
-        let trimmed = selected.font.trim();
-        let is_default_stroke = trimmed.is_empty() || trimmed.eq_ignore_ascii_case(cadcraft_fonts::BUILTIN_FONT);
-        let described = (!is_default_stroke).then(|| cadcraft_fonts::ttf::describe_font(trimmed)).flatten();
-        let is_ttf = described.is_some() || (!is_default_stroke && cadcraft_fonts::ttf::find(trimmed).is_some());
-        let safe_display = !trimmed.is_empty() && trimmed.len() <= 128 && trimmed.chars().all(|c| !c.is_control() && !('\u{E000}'..='\u{F8FF}').contains(&c));
-        let invalid_stored_font = !is_default_stroke && !is_ttf && !safe_display;
-        let clean_font = if is_default_stroke || invalid_stored_font {
-            cadcraft_fonts::BUILTIN_FONT.to_string()
-        } else {
-            trimmed.to_string()
-        };
-        let (family_raw, family_display, style_raw, style_display, style_choices) = match described {
-            Some((fam, st, choices)) => {
-                let pairs: Vec<(String, String)> = if choices.is_empty() {
-                    vec![("Regular".to_string(), "Regular".to_string())]
-                } else {
-                    choices.into_iter().enumerate().map(|(i, raw)| {
-                        let label = ascii_style_label(&raw, i);
-                        (raw, label)
-                    }).collect()
-                };
-                let st_display = pairs
-                    .iter()
-                    .find(|(raw, _)| raw.eq_ignore_ascii_case(&st))
-                    .map(|(_, label)| label.clone())
-                    .unwrap_or_else(|| ascii_style_label(&st, 0));
-                let fam_display = if fam.chars().all(|ch| ch.is_ascii_graphic() || ch == ' ') { fam.clone() } else { clean_font.clone() };
-                (fam, fam_display, st, st_display, pairs)
-            }
-            None => (
-                clean_font.clone(),
-                clean_font.clone(),
-                "Regular".to_string(),
-                "Regular".to_string(),
-                vec![("Regular".to_string(), "Regular".to_string())],
-            ),
-        };
-        let mut fonts = available.clone();
-        if !fonts.iter().any(|f| f.eq_ignore_ascii_case(&family_display)) {
-            fonts.insert(0, family_display.clone());
-        }
-
-        ui.horizontal_top(|ui| {
-            // Left column: Styles list, filter dropdown, and live Preview box.
-            ui.vertical(|ui| {
-                ui.set_width(155.0);
-                ui.label("Styles:");
-                egui::Frame::group(ui.style()).inner_margin(4.0).show(ui, |ui| {
-                    ui.set_width(145.0);
-                    egui::ScrollArea::vertical()
-                        .id_salt("textstyle_list")
-                        .max_height(130.0)
-                        .min_scrolled_height(115.0)
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            for s in &all_styles {
-                                if only_in_use
-                                    && !s.name.eq_ignore_ascii_case(&current)
-                                    && !s.name.eq_ignore_ascii_case(&sel)
-                                    && !used_styles.contains(&s.name.to_ascii_lowercase())
-                                {
-                                    continue;
-                                }
-                                let mut label = RichText::new(&s.name);
-                                if s.name.eq_ignore_ascii_case(&current) {
-                                    label = label.strong();
-                                }
-                                let r = ui.selectable_label(s.name.eq_ignore_ascii_case(&sel), label);
-                                if r.clicked() {
-                                    if !sel.eq_ignore_ascii_case(&s.name) {
-                                        err_msg = None;
-                                    }
-                                    sel = s.name.clone();
-                                }
-                                if r.double_clicked() {
-                                    err_msg = None;
-                                    actions.push(("style.current", json!({ "name": s.name })));
-                                }
-                            }
-                        });
-                });
-                ui.add_space(4.0);
-                let filter_text = if only_in_use { "Styles in use" } else { "All styles" };
-                let filter_combo = egui::ComboBox::from_id_salt("textstyle_filter").selected_text(filter_text).width(155.0).show_ui(ui, |ui| {
-                    if ui.selectable_label(!only_in_use, "All styles").clicked() {
-                        only_in_use = false;
-                    }
-                    if ui.selectable_label(only_in_use, "Styles in use").clicked() {
-                        only_in_use = true;
-                    }
-                });
-                filter_combo.response.accessible_name("Style filter");
-                ui.add_space(4.0);
-                ui.label(RichText::new("Preview").color(t.text_dim));
-                let (rect, _) = ui.allocate_exact_size(vec2(155.0, 68.0), Sense::hover());
-                draw_text_style_preview(ui.painter(), rect, &selected, &t);
-            });
-
-            ui.add_space(6.0);
-
-            // Middle column: Font, Size, and Effects groups.
-            ui.vertical(|ui| {
-                ui.set_width(310.0);
-                egui::Frame::group(ui.style()).inner_margin(6.0).show(ui, |ui| {
-                    ui.set_width(296.0);
-                    ui.label(RichText::new("Font").strong());
-                    ui.horizontal_top(|ui| {
-                        ui.vertical(|ui| {
-                            let fn_lbl = ui.label("Font Name:");
-                            let mut picked_fam = None;
-                            let combo = egui::ComboBox::from_id_salt("textstyle_font_name")
-                                .selected_text(family_display.as_str())
-                                .width(175.0)
-                                .show_ui(ui, |ui| {
-                                    for c in &fonts {
-                                        let same = c.eq_ignore_ascii_case(&family_display);
-                                        if ui.selectable_label(same, c).clicked() && (!same || invalid_stored_font) {
-                                            picked_fam = Some(c.clone());
-                                        }
-                                    }
-                                });
-                            combo.response.labelled_by(fn_lbl.id);
-                            if let Some(fam) = picked_fam {
-                                match cadcraft_fonts::ttf::describe_font(&fam) {
-                                    Some((canon_fam, _, styles)) => {
-                                        let keep = styles
-                                            .iter()
-                                            .find(|s| s.eq_ignore_ascii_case(&style_raw))
-                                            .cloned()
-                                            .unwrap_or_else(|| "Regular".to_string());
-                                        let next_font = cadcraft_fonts::ttf::compose_font(&canon_fam, &keep);
-                                        if cadcraft_fonts::ttf::find(&next_font).is_some() {
-                                            err_msg = None;
-                                            actions.push(("style", json!({ "name": selected.name, "font": next_font, "current": false })));
-                                        } else {
-                                            err_msg = Some(format!("Font: could not load {canon_fam}"));
-                                        }
-                                    }
-                                    None => {
-                                        err_msg = None;
-                                        actions.push(("style", json!({ "name": selected.name, "font": fam, "current": false })));
-                                    }
-                                }
-                            }
-                        });
-                        ui.add_space(6.0);
-                        ui.vertical(|ui| {
-                            let fs_lbl = ui.label("Font Style:");
-                            let mut picked_style = None;
-                            ui.add_enabled_ui(is_ttf && style_choices.len() > 1, |ui| {
-                                let combo = egui::ComboBox::from_id_salt("textstyle_font_style")
-                                    .selected_text(style_display.as_str())
-                                    .width(105.0)
-                                    .show_ui(ui, |ui| {
-                                        for (raw_st, label_st) in &style_choices {
-                                            let same = raw_st.eq_ignore_ascii_case(&style_raw);
-                                            if ui.selectable_label(same, label_st).clicked() && !same {
-                                                picked_style = Some((raw_st.clone(), label_st.clone()));
-                                            }
-                                        }
-                                    });
-                                combo.response.labelled_by(fs_lbl.id);
-                            });
-                            if let Some((raw_st, label_st)) = picked_style {
-                                let next_font = cadcraft_fonts::ttf::compose_font(&family_raw, &raw_st);
-                                if cadcraft_fonts::ttf::find(&next_font).is_some() {
-                                    err_msg = None;
-                                    actions.push(("style", json!({ "name": selected.name, "font": next_font, "current": false })));
-                                } else {
-                                    err_msg = Some(format!("Font Style: could not load {family_display} {label_st}"));
-                                }
-                            }
-                        });
-                    });
-                    let cur_big = selected.big_font.trim();
-                    let style_big_key = selected.name.to_ascii_lowercase();
-                    if !cur_big.is_empty() {
-                        last_big_fonts.insert(style_big_key.clone(), cur_big.to_string());
-                    }
-                    let mut use_big = !cur_big.is_empty();
-                    if ui.add_enabled(!is_ttf, egui::Checkbox::new(&mut use_big, "Use Big Font")).changed() {
-                        let big = if use_big {
-                            last_big_fonts.get(&style_big_key).cloned().unwrap_or_else(|| "bigfont.shx".to_string())
-                        } else {
-                            String::new()
-                        };
-                        err_msg = None;
-                        actions.push(("style", json!({ "name": selected.name, "bigFont": big, "current": false })));
-                    }
-                });
-
-                ui.add_space(6.0);
-
-                egui::Frame::group(ui.style()).inner_margin(6.0).show(ui, |ui| {
-                    ui.set_width(296.0);
-                    ui.label(RichText::new("Size").strong());
-                    ui.horizontal_top(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(175.0);
-                            let mut annotative = selected.annotative;
-                            if ui.checkbox(&mut annotative, "Annotative").changed() {
-                                err_msg = None;
-                                actions.push(("style", json!({ "name": selected.name, "annotative": annotative, "current": false })));
-                            }
-                            let mut match_orient = false;
-                            ui.add_enabled(false, egui::Checkbox::new(&mut match_orient, "Match text orientation to layout"));
-                        });
-                        ui.add_space(6.0);
-                        ui.vertical(|ui| {
-                            let h_lbl = ui.label("Height");
-                            if let Some(parsed) = parse_num_field(ui, ("style", &selected.name, "height"), selected.height, Some(h_lbl.id)) {
-                                match parsed {
-                                    Ok(v) if v >= 0.0 => {
-                                        err_msg = None;
-                                        actions.push(("style", json!({ "name": selected.name, "height": v, "current": false })));
-                                    }
-                                    Ok(_) => err_msg = Some("Height: must be 0 or greater".into()),
-                                    Err(()) => err_msg = Some("Height: Enter a valid number".into()),
-                                }
-                            }
-                        });
-                    });
-                });
-
-                ui.add_space(6.0);
-
-                egui::Frame::group(ui.style()).inner_margin(6.0).show(ui, |ui| {
-                    ui.set_width(296.0);
-                    ui.label(RichText::new("Effects").strong());
-                    ui.horizontal_top(|ui| {
-                        ui.vertical(|ui| {
-                            ui.set_width(175.0);
-                            let mut upside_down = selected.upside_down;
-                            if ui.checkbox(&mut upside_down, "Upside down").changed() {
-                                err_msg = None;
-                                actions.push(("style", json!({ "name": selected.name, "upsideDown": upside_down, "current": false })));
-                            }
-                            let mut backwards = selected.backwards;
-                            if ui.checkbox(&mut backwards, "Backwards").changed() {
-                                err_msg = None;
-                                actions.push(("style", json!({ "name": selected.name, "backwards": backwards, "current": false })));
-                            }
-                            let mut vertical = selected.vertical;
-                            if ui.add_enabled(!is_ttf, egui::Checkbox::new(&mut vertical, "Vertical")).changed() {
-                                err_msg = None;
-                                actions.push(("style", json!({ "name": selected.name, "vertical": vertical, "current": false })));
-                            }
-                        });
-                        ui.add_space(6.0);
-                        ui.vertical(|ui| {
-                            let wf_lbl = ui.label("Width Factor:");
-                            if let Some(parsed) = parse_num_field(ui, ("style", &selected.name, "widthFactor"), selected.width_factor, Some(wf_lbl.id))
-                            {
-                                match parsed {
-                                    Ok(v) if v > 0.0 && v <= 100.0 => {
-                                        err_msg = None;
-                                        actions.push(("style", json!({ "name": selected.name, "widthFactor": v, "current": false })));
-                                    }
-                                    Ok(_) => err_msg = Some("Width Factor: must be greater than 0 and at most 100".into()),
-                                    Err(()) => err_msg = Some("Width Factor: Enter a valid number".into()),
-                                }
-                            }
-                            let ob_lbl = ui.label("Oblique Angle:");
-                            let ob_deg = selected.oblique.to_degrees();
-                            if let Some(parsed) = parse_num_field(ui, ("style", &selected.name, "oblique"), ob_deg, Some(ob_lbl.id)) {
-                                match parsed {
-                                    Ok(v) if v.abs() <= 85.0 => {
-                                        err_msg = None;
-                                        actions.push(("style", json!({ "name": selected.name, "oblique": v, "current": false })));
-                                    }
-                                    Ok(_) => err_msg = Some("Oblique Angle: must be between -85 and 85".into()),
-                                    Err(()) => err_msg = Some("Oblique Angle: Enter a valid number".into()),
-                                }
-                            }
-                        });
-                    });
-                });
-            });
-
-            ui.add_space(6.0);
-
-            // Right column: Set Current, New, and Delete actions.
-            ui.vertical(|ui| {
-                ui.set_width(95.0);
-                ui.add_space(18.0);
-                let is_cur = selected.name.eq_ignore_ascii_case(&current);
-                if ui.add_enabled(!is_cur, egui::Button::new("Set Current").min_size(vec2(90.0, 0.0))).clicked() {
-                    actions.push(("style.current", json!({ "name": selected.name })));
-                }
-                ui.add_space(6.0);
-                ui.add(egui::TextEdit::singleline(&mut new_name).hint_text("New style name").desired_width(90.0))
-                    .accessible_name("New style name")
-                    .on_hover_text("New style name");
-                let candidate = new_name.trim().to_string();
-                let can_new = !candidate.is_empty() && !all_styles.iter().any(|s| s.name.eq_ignore_ascii_case(&candidate));
-                if ui.add_enabled(can_new, egui::Button::new("New...").min_size(vec2(90.0, 0.0))).clicked() {
-                    err_msg = None;
-                    actions.push(("style", json!({ "name": candidate, "current": false })));
-                    sel = candidate;
-                    new_name.clear();
-                }
-                ui.add_space(6.0);
-                let can_delete = !selected.name.eq_ignore_ascii_case("Standard")
-                    && !selected.name.eq_ignore_ascii_case(&current)
-                    && !used_styles.contains(&selected.name.to_ascii_lowercase());
-                if ui.add_enabled(can_delete, egui::Button::new("Delete").min_size(vec2(90.0, 0.0))).clicked() {
-                    err_msg = None;
-                    actions.push(("style.delete", json!({ "name": selected.name })));
-                    sel = current.clone();
-                }
-            });
-        });
-
-        if let Some(msg) = &err_msg {
-            ui.add_space(4.0);
-            ui.colored_label(t.warn, msg);
-        }
-
-        ui.add_space(6.0);
-        ui.separator();
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Close").clicked() {
-                close = true;
-            }
-        });
-    });
-
-    if close {
-        *open = false;
-    }
-    set_temp(ctx, sel_key, sel);
-    set_temp(ctx, new_key, new_name);
-    set_temp(ctx, filter_key, only_in_use);
-    set_temp(ctx, err_key, err_msg);
-    set_temp(ctx, big_key, last_big_fonts);
-    for (cmd, p) in actions {
-        apply_action(app, ctx, cmd, p);
-    }
-    None
-}
-
 fn table_style(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     let Ok(d) = app.session.doc() else {
         no_drawing(ctx, "Table Style", open);
@@ -901,9 +442,7 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                 err_msg = None;
             }
             left.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut new_name).hint_text("New style name").desired_width(120.0))
-                    .accessible_name("New style name")
-                    .on_hover_text("New style name");
+                ui.add(egui::TextEdit::singleline(&mut new_name).hint_text("New style name").desired_width(120.0)).on_hover_text("New style name");
                 let name = new_name.trim().to_string();
                 let ok = !name.is_empty() && !styles.iter().any(|s| s.name.eq_ignore_ascii_case(&name));
                 if ui.add_enabled(ok, egui::Button::new("New")).clicked() {
@@ -954,17 +493,15 @@ fn style_manager(ctx: &egui::Context, open: &mut bool, title: &str, cmd: &'stati
                                 })
                             }
                             Field::Choice(key, label, v, choices) => {
-                                let field_label = ui.label(*label);
+                                ui.label(*label);
                                 let mut picked = None;
-                                let combo = egui::ComboBox::from_id_salt((cmd, *key)).selected_text(v.as_str()).show_ui(ui, |ui| {
+                                egui::ComboBox::from_id_salt((cmd, *key)).selected_text(v.as_str()).show_ui(ui, |ui| {
                                     for c in choices.iter() {
-                                        let same = c.eq_ignore_ascii_case(v);
-                                        if ui.selectable_label(same, c).clicked() && !same {
+                                        if ui.selectable_label(c == v, c).clicked() && c != v {
                                             picked = Some(c.clone());
                                         }
                                     }
                                 });
-                                combo.response.labelled_by(field_label.id);
                                 picked.map(|c| {
                                     err_msg = None;
                                     (*key, json!(c))
@@ -1109,18 +646,42 @@ impl PageChoices {
     }
 }
 
-/// The plotter devices (built-in, then the user's files), read again at most every 2 s: the
-/// dialogs ask every frame and user devices are files.
+/// The plotter devices (built-in, system printers, then the user's files), read again at most
+/// every 2 s: the dialogs ask every frame and user devices are files. System printers are listed
+/// in the background; while that runs the list is kept only [`DEVICES_PENDING_MS`] and the dialog
+/// redraws then, so they appear soon after it ends without the files read every frame.
 fn device_choices(ctx: &egui::Context) -> std::sync::Arc<Vec<cadcraft_doc::PlotterConfig>> {
-    type Cached = (f64, std::sync::Arc<Vec<cadcraft_doc::PlotterConfig>>);
-    let now = crate::now_ms();
-    if let Some((at, list)) = temp::<Cached>(ctx, "plot_devices")
-        && now - at < 2000.0
+    use cadcraft_engine::cmd::plotters::{devices, system_printers_pending};
+    cached_devices(ctx, crate::now_ms(), system_printers_pending, devices)
+}
+
+/// How long the device list is kept (ms), and while system printers are being listed.
+const DEVICES_MS: f64 = 2000.0;
+const DEVICES_PENDING_MS: f64 = 250.0;
+
+/// [`device_choices`] at `now` (ms), with `load` reading the devices and `pending` telling
+/// whether system printers are being listed.
+fn cached_devices(
+    ctx: &egui::Context,
+    now: f64,
+    pending: impl FnOnce() -> bool,
+    load: impl FnOnce() -> Vec<cadcraft_doc::PlotterConfig>,
+) -> std::sync::Arc<Vec<cadcraft_doc::PlotterConfig>> {
+    /// When the list was made, how long it is kept (ms), and the list.
+    type Cached = (f64, f64, std::sync::Arc<Vec<cadcraft_doc::PlotterConfig>>);
+    if let Some((at, ttl, list)) = temp::<Cached>(ctx, "plot_devices")
+        && now - at < ttl
     {
         return list;
     }
-    let list = std::sync::Arc::new(cadcraft_engine::cmd::plotters::devices());
-    set_temp::<Cached>(ctx, "plot_devices", (now, list.clone()));
+    let list = std::sync::Arc::new(load());
+    let ttl = if pending() {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(DEVICES_PENDING_MS / 1000.0));
+        DEVICES_PENDING_MS
+    } else {
+        DEVICES_MS
+    };
+    set_temp::<Cached>(ctx, "plot_devices", (now, ttl, list.clone()));
     list
 }
 
@@ -1340,9 +901,10 @@ fn page_rows(
 
 /// Apply a [`page_rows`] change to a page setup held by a dialog.
 /// Device and paper changes follow PAGESETUP's rules (`plotters::page_device`): a device brings
-/// its papers, orientation and printable areas.
+/// its papers, orientation and printable areas. The dialog offers only listed devices, so it
+/// never waits for the system printers.
 fn apply_page_change(page: &mut cadcraft_doc::PageSetup, key: &str, v: &Value) {
-    use cadcraft_engine::cmd::plotters::page_device;
+    use cadcraft_engine::cmd::plotters::page_device_listed as page_device;
     match key {
         "device" => {
             let _ = page_device("plot", &json!({ "device": v }), page);
@@ -1416,6 +978,8 @@ struct PlotState {
     page: cadcraft_doc::PageSetup,
     /// Plot area "window" corners in drawing units: [x1, y1, x2, y2].
     window: [f64; 4],
+    /// Copies a system printer prints.
+    copies: u32,
     /// Model-space placement; stays outside PageSetup so layouts keep their existing behavior.
     center: bool,
     offset_mm: [f64; 2],
@@ -1517,7 +1081,13 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     layouts.sort_by_key(|l| l.0);
     targets.extend(layouts.into_iter().map(|l| l.1));
     let generation = PLOT_GEN.load(Ordering::Relaxed);
-    let mut st = temp::<PlotState>(ctx, "plot_state").filter(|s| s.generation == generation && targets.contains(&s.target)).unwrap_or_else(|| {
+    let kept = temp::<PlotState>(ctx, "plot_state").filter(|s| s.generation == generation && targets.contains(&s.target));
+    // Print... from a preview belongs to the dialog it was opened from: a dialog opened afresh
+    // drops one left over.
+    if kept.is_none() {
+        set_temp(ctx, PLOT_NOW, false);
+    }
+    let mut st = kept.unwrap_or_else(|| {
         let target = app.session.layout_space().tab_name().to_string();
         let mut ext = d.extents(&cadcraft_doc::Space::Model);
         if ext.is_empty() {
@@ -1530,15 +1100,29 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             window: [ext.min.x, ext.min.y, ext.max.x, ext.max.y],
             center: true,
             offset_mm: [0.0, 0.0],
+            copies: 1,
         }
     });
     let model = st.target == "Model";
     let choices = PageChoices::new(ctx, d);
     let offset_supported =
         choices.devices.iter().find(|dev| dev.name.eq_ignore_ascii_case(&st.page.device)).is_none_or(|dev| dev.output.as_str() != "svg");
-    // Print... in a preview opened from here plots with these settings.
+    // A system printer prints the plot; other devices write a file.
+    let printer = choices.devices.iter().any(|dv| dv.system && dv.name.eq_ignore_ascii_case(&st.page.device));
+    // While the system printers are still being listed, a device the page names may turn out a
+    // printer (one not listed yet, or a user plotter a printer of the same name wins over): it
+    // is neither printed nor saved to a file until that is known. A built-in device or a printer
+    // already listed is known.
+    let device = st.page.device.trim().to_string();
+    let unresolved = !device.is_empty()
+        && !device.eq_ignore_ascii_case("None")
+        && !printer
+        && !cadcraft_engine::cmd::plotters::is_builtin(&device)
+        && cadcraft_engine::cmd::plotters::system_printers_pending();
+    // Print... in a preview opened from here plots with these settings (once the device is known).
     let mut ok = temp::<bool>(ctx, PLOT_NOW) == Some(true);
-    set_temp(ctx, PLOT_NOW, false);
+    set_temp(ctx, PLOT_NOW, ok && unresolved);
+    ok &= !unresolved;
     let (mut cancel, mut action, mut pick, mut preview) = (false, None, false, false);
     let mut menu = None;
     let center = ctx.content_rect().center();
@@ -1570,6 +1154,11 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
                     } else {
                         apply_page_change(&mut st.page, k, &v);
                     }
+                }
+                if printer {
+                    let label = ui.label(crate::tl!("Number of copies"));
+                    ui.add(egui::DragValue::new(&mut st.copies).range(1..=999)).labelled_by(label.id);
+                    ui.end_row();
                 }
                 if model && st.page.plot_area == "window" {
                     for (i, label) in [(0, "First corner"), (2, "Opposite corner")] {
@@ -1618,12 +1207,16 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
             preview = ui.button("Preview").on_hover_text("The sheet as these settings plot it").clicked();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 cancel = ui.button("Cancel").clicked();
-                ok |= ui.button("OK").clicked();
+                let plot = ui.add_enabled(!unresolved, egui::Button::new("OK"));
+                ok |= plot.on_disabled_hover_text(crate::tl!("Looking for the system printers")).clicked();
             });
         });
+        if unresolved {
+            let shown = ui.label(crate::tf!("Looking for the printer {device}...", device = device));
+            // Focus stays where it was, so the wait is announced.
+            ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Polite));
+        }
     });
-    // The output file type follows the device.
-    let ext = choices.devices.iter().find(|dv| dv.name.eq_ignore_ascii_case(&st.page.device)).map_or("pdf", |dv| dv.output.as_str());
     set_temp(ctx, "plot_state", st.clone());
     // The manager takes the dialog's place and brings it back, with these settings, when it closes.
     if let Some(change) = menu
@@ -1633,6 +1226,12 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
     }
     if cancel {
         *open = false;
+    }
+    if !*open {
+        // Closed or cancelled: a Print... waiting for the printers is dropped with it, also one
+        // whose printer turned up in this very frame.
+        set_temp(ctx, PLOT_NOW, false);
+        ok = false;
     }
     if pick {
         // The dialog comes back with these settings and the picked window (`plot_window_resume`).
@@ -1652,9 +1251,20 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         return action;
     }
     if ok {
-        let params = plot_params(&st, None);
+        let mut params = plot_params(&st, None);
         let target = st.target.clone();
-        if app.services.pick_save.is_some() {
+        // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
+        // printer listed since prints rather than asking for a file, and one gone since (a user
+        // plotter of that name, say) asks for one. The file type follows that device too.
+        let found = cadcraft_engine::cmd::plotters::find_device(&st.page.device);
+        let printer = found.as_ref().is_some_and(|d| d.system);
+        let ext = found.as_ref().map_or("pdf", |d| d.output.as_str());
+        if printer {
+            if let Some(o) = params.as_object_mut() {
+                o.insert("copies".into(), json!(st.copies.max(1)));
+            }
+            run_plot(app, params, &target);
+        } else if app.services.pick_save.is_some() {
             let title = app.session.state().map(|s| s.title.clone()).unwrap_or_default();
             let stem = std::path::Path::new(&title).file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty());
             let suggested = format!("{}-{}.{ext}", stem.unwrap_or_else(|| "Drawing".into()), st.target);
@@ -1681,9 +1291,15 @@ fn run_plot(app: &mut CadApp, params: Value, target: &str) {
     }
     match app.run("plot", params) {
         Ok(r) => {
-            let msg = match r.get("path").and_then(Value::as_str) {
-                Some(path) => format!("Plotted {target} to {path}"),
-                None => format!("Plotted {target} ({} bytes of PDF; there is no file dialog here)", r["bytes"]),
+            // What the plot did, as the engine says alone: the device decides, there, between
+            // printing and a file, so a job is reported only when the engine sent one.
+            let printed = r.get("printer").and_then(Value::as_str);
+            let msg = match (printed, r.get("path").and_then(Value::as_str)) {
+                (Some(device), _) => {
+                    crate::tf!("Sent {target} to {device} (job {job})", target = target, device = device, job = r["job"].as_str().unwrap_or("?"))
+                }
+                (None, Some(path)) => format!("Plotted {target} to {path}"),
+                (None, None) => format!("Plotted {target} ({} bytes of PDF; there is no file dialog here)", r["bytes"]),
             };
             app.session.echo(msg);
         }
@@ -1791,7 +1407,38 @@ mod plot_dialog_tests {
             window: [0.0, 0.0, 10.0, 10.0],
             center: true,
             offset_mm: [0.0, 0.0],
+            copies: 1,
         }
+    }
+
+    /// While system printers are being listed the device list is still kept, only for a
+    /// shorter while: the dialogs ask every frame, and reading it reads the user's device files.
+    #[test]
+    fn the_device_list_is_kept_while_printers_are_listed() {
+        let ctx = egui::Context::default();
+        let reads = std::cell::Cell::new(0);
+        let ask = |now: f64, pending: bool| {
+            cached_devices(
+                &ctx,
+                now,
+                || pending,
+                || {
+                    reads.set(reads.get() + 1);
+                    Vec::new()
+                },
+            )
+        };
+        ask(0.0, true);
+        ask(16.0, true);
+        ask(DEVICES_PENDING_MS - 1.0, true);
+        assert_eq!(reads.get(), 1, "one read for the frames of a listing under way");
+        ask(DEVICES_PENDING_MS, true);
+        assert_eq!(reads.get(), 2, "read again shortly, for the printers once listed");
+        ask(DEVICES_PENDING_MS * 2.0, false);
+        ask(DEVICES_PENDING_MS * 2.0 + DEVICES_MS - 1.0, false);
+        assert_eq!(reads.get(), 3, "once listed, kept the full while");
+        ask(DEVICES_PENDING_MS * 2.0 + DEVICES_MS, false);
+        assert_eq!(reads.get(), 4);
     }
 
     #[test]
