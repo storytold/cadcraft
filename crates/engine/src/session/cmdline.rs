@@ -141,8 +141,9 @@ impl Session {
         // ΣΟΛΙΔ is also the keys of Solid. So is a word with the Turkish İ or ı: SOLİD is a pattern
         // of that name, loaded or carried by a hatch in the drawing, before it is Solid.
         let existing = if matches!(prompt.picker, Some(crate::Picker::HatchPattern(_))) {
-            let layout_word = crate::keyboard::greek_fold(tt).is_some() || crate::keyboard::has_turkish_i(tt);
-            layout_word.then(|| self.doc().ok().and_then(|d| cmd::hatch::pattern_named(d, tt))).flatten()
+            crate::keyboard::greek_fold(tt)
+                .and_then(|_| cmd::hatch::pattern_named(tt))
+                .or_else(|| self.doc().ok().and_then(|d| cmd::hatch::turkish_pattern_named(d, tt)))
         } else if prompt.takes_block {
             self.layout_block_name(tt)
         } else {
