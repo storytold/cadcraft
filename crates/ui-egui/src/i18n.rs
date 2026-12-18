@@ -63,9 +63,11 @@ pub enum Preference {
     Portuguese,
     #[serde(rename = "fi")]
     Finnish,
+    #[serde(rename = "nb")]
+    Norwegian,
 }
 impl Preference {
-    pub const ALL: [Self; 26] = [
+    pub const ALL: [Self; 27] = [
         Self::Auto,
         Self::English,
         Self::Greek,
@@ -92,6 +94,7 @@ impl Preference {
         Self::Dutch,
         Self::Portuguese,
         Self::Finnish,
+        Self::Norwegian,
     ];
 
     /// Every preference in the order the Interface Language dialog lists them: Auto, then English
@@ -120,6 +123,7 @@ impl Preference {
         }
     }
 
+    /// The BCP 47 code saved in the preferences and matched by `locale_language`.
     pub fn code(self) -> &'static str {
         match self {
             Self::Auto => "auto",
@@ -148,6 +152,7 @@ impl Preference {
             Self::Dutch => "nl",
             Self::Portuguese => "pt-PT",
             Self::Finnish => "fi",
+            Self::Norwegian => "nb",
         }
     }
 
@@ -156,6 +161,7 @@ impl Preference {
         if can_show { "עברית" } else { "Hebrew" }
     }
 
+    /// The language's name in itself, shown in the Interface Language picker.
     pub fn name(self) -> &'static str {
         match self {
             Self::Auto => t("Auto (system language)"),
@@ -213,9 +219,11 @@ impl Preference {
             Self::Dutch => "Nederlands",
             Self::Portuguese => "Português (Portugal)",
             Self::Finnish => "Suomi",
+            Self::Norwegian => "Norsk",
         }
     }
 
+    /// The preference a saved code names; `None` for an unknown or obsolete code.
     pub fn parse(code: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|p| p.code() == code)
     }
@@ -225,6 +233,7 @@ impl Preference {
         saved.and_then(Self::parse).unwrap_or_default()
     }
 
+    /// The catalog code to draw in: the chosen language, or the first supported system locale for Auto.
     pub fn resolve(self, locales: &[String]) -> &'static str {
         match self {
             Self::English => "en",
@@ -253,6 +262,7 @@ impl Preference {
             Self::Portuguese => "pt-PT",
             Self::Auto => locales.iter().find_map(|s| resolve_locale(s, language_is_available)).unwrap_or("en"),
             Self::Finnish => "fi",
+            Self::Norwegian => "nb",
         }
     }
 }
@@ -268,7 +278,7 @@ pub struct Language {
     catalog: OnceLock<Catalog<'static>>,
 }
 
-pub static LANGUAGES: [Language; 25] = [
+pub static LANGUAGES: [Language; 26] = [
     Language { code: "en", name: "English", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     Language { code: "pl", name: "Polski", source: include_str!("i18n/pl.tsv"), plural: plural_pl, plural_forms: 3, catalog: OnceLock::new() },
     // Greek: one for exactly 1; other for zero and all other integer counts.
@@ -345,12 +355,16 @@ pub static LANGUAGES: [Language; 25] = [
     Language { code: "pt-PT", name: "Português (Portugal)", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     // Finnish plurals follow the English rule: one (1), other (partitive singular after the number).
     Language { code: "fi", name: "Suomi", source: include_str!("i18n/fi.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
+    // Norwegian Bokmål plurals follow the English rule: one (1), other.
+    Language { code: "nb", name: "Norsk", source: include_str!("i18n/nb.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
 ];
 
 /// BCP 47 and POSIX locale tags, including `uk-UA`, `uk_UA.UTF-8`, `pt_BR.UTF-8`, `pt-PT`
 /// and `pt-Latn-PT`. An exact `<language>-<region>` catalog (e.g. `pt-PT`) wins over the
 /// primary-language fallback (`pt-BR`). Region matching is restricted to the language portion
 /// before any BCP 47 extension or private-use singleton (`x`, `u`, `t`, …) per RFC 5646 §2.1.
+/// `no`, `nb` and `nn` all select `nb`, since Windows, macOS and browsers report Bokmål
+/// as `nb` while POSIX locales use `no` or `nn`.
 pub fn locale_language(tag: &str) -> Option<&'static str> {
     resolve_locale(tag, |_| true)
 }
@@ -369,6 +383,9 @@ fn resolve_locale(tag: &str, eligible: impl Fn(&Language) -> bool) -> Option<&'s
     let primary = parts.next()?;
     // Legacy tag for Hebrew.
     let primary = if primary.eq_ignore_ascii_case("iw") { "he" } else { primary };
+    // Norwegian is reported as `nb` by Windows, macOS and browsers, but as `no` (or `nn`
+    // for Nynorsk) by POSIX locales; all three select the same catalog.
+    let primary = if ["no", "nn"].iter().any(|p| p.eq_ignore_ascii_case(primary)) { "nb" } else { primary };
     if let Some(reg) = bcp47_region(parts)
         && let Some(exact) = LANGUAGES
             .iter()
@@ -410,6 +427,7 @@ thread_local! {
     static CURRENT: Cell<&'static str> = const { Cell::new("en") };
 }
 
+/// Draws with `language` and restores the previous one even when the closure unwinds.
 pub fn with_language<R>(language: &'static str, draw: impl FnOnce() -> R) -> R {
     struct Restore(&'static str);
     impl Drop for Restore {
@@ -452,6 +470,7 @@ fn merge_ordinary_zh<'a>(catalog: &mut Catalog<'a>, supplemental: &'a str) {
     }
 }
 
+/// The parsed catalog for `language`, or `None` for English and for a language with no rows.
 fn catalog(language: &str) -> Option<&'static Catalog<'static>> {
     LANGUAGES.iter().find(|l| l.code == language && !l.source.is_empty()).map(|l| {
         l.catalog.get_or_init(|| {
@@ -464,10 +483,12 @@ fn catalog(language: &str) -> Option<&'static Catalog<'static>> {
     })
 }
 
+/// The translation of `source` in `language`, or `source` itself when the catalog lacks it.
 pub fn tr<'a>(language: &str, source: &'a str) -> &'a str {
     catalog(language).and_then(|c| c.get(&("", source))).copied().unwrap_or(source)
 }
 
+/// [`tr`] in the language the interface is drawn in.
 pub fn t(source: &str) -> &str {
     CURRENT.with(|l| tr(l.get(), source))
 }
@@ -478,6 +499,7 @@ pub fn tr_menu<'a>(language: &str, source: &'a str) -> &'a str {
     catalog(language).and_then(|c| c.get(&("menu", source))).copied().unwrap_or_else(|| tr(language, source))
 }
 
+/// [`tr_menu`] in the language the interface is drawn in.
 pub fn menu(source: &str) -> &str {
     CURRENT.with(|l| tr_menu(l.get(), source))
 }
@@ -534,7 +556,8 @@ pub fn plural_pt(n: u64) -> usize {
     usize::from(n > 1)
 }
 
-/// Korean uses the same count form for every integer.
+/// Languages that keep one count form for every integer: Korean, Hungarian, Turkish,
+/// Georgian and Vietnamese.
 fn plural_ko(_n: u64) -> usize {
     0
 }
@@ -552,6 +575,7 @@ pub fn plural_arabic(n: u64) -> usize {
     }
 }
 
+/// English integer plurals: one for exactly 1, other for every other count.
 fn plural_en(n: u64) -> usize {
     usize::from(n != 1)
 }
@@ -574,6 +598,7 @@ pub fn plural_he(n: u64) -> usize {
     }
 }
 
+/// A count phrased by the catalog's `@plural` row, with `{n}` filled in.
 pub fn count(n: u64, one: &str, other: &str) -> String {
     let language = CURRENT.get();
     let source = catalog(language).and_then(|c| c.get(&("@plural", one))).copied();
@@ -599,8 +624,8 @@ macro_rules! tf {
 #[cfg(test)]
 mod tests;
 
-/// `name` lowercased with the Latin accents that occur in language names folded away, so a
-/// byte-wise sort reads alphabetically. Other scripts are left as they are.
+/// The picker order key: `name` lowercased with the Latin accents that occur in language
+/// names folded away, so Čeština sorts under C. Other scripts are left as they are.
 fn name_sort_key(name: &str) -> String {
     name.chars()
         .flat_map(char::to_lowercase)
