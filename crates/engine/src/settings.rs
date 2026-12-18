@@ -88,8 +88,8 @@ pub struct Settings {
     /// PICKDRAG: false = two-click windows (0), true = clicks or dragging (2).
     /// Drag-only mode (1) is not supported yet.
     pub pickdrag: bool,
-    /// PICKSTYLE: bit 1 picks whole selectable groups ([`cmd::groups`]), bit 2 associative hatches
-    /// with their boundaries (stored, not used yet).
+    /// PICKSTYLE: bit 1 picks whole selectable groups ([`cmd::groups`]), bit 2 picks an
+    /// associative hatch's boundary objects with it.
     pub pickstyle: u8,
     /// GROUPDISPLAYMODE: how groups are displayed when selected:
     /// 0 individual object grips only, 1 single center grip and bounding box, 2 both (default).
