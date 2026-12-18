@@ -2502,7 +2502,6 @@ fn atof_out_of_range_exponent_reads_whole_token() {
     assert_eq!(ok(&mut s, "(= (atof \"1e-400\") 0.0)"), "T");
 }
 
-<<<<<<< HEAD
 /// #3002: routines that update menus or the status line called `menucmd` and `grtext`, which were
 /// undefined, so the routine stopped with "no function definition". Headless they show nothing but
 /// return as AutoLISP does: `grtext` its text, `menucmd` nil (or the text of a plain `M=` string).
@@ -2521,6 +2520,10 @@ fn menucmd_and_grtext_are_defined() {
     assert_eq!(ok(&mut s, "(menucmd \"m=\")"), "\"\"");
     assert_eq!(eval(&mut s, "(menucmd 1)"), Err("bad argument type: stringp: 1".into()));
     assert_eq!(eval(&mut s, "(menucmd)"), Err("too few arguments".into()));
+    // DIESEL is not evaluated: nil, and the command line says why.
+    s.log.clear();
+    assert_eq!(ok(&mut s, "(menucmd \"M=$(getvar,clayer)\")"), "nil");
+    assert!(s.log.iter().any(|l| l.contains("DIESEL")), "{:?}", s.log);
 }
 
 /// #1927: with a support folder, a relative `load` name is found there, never through the

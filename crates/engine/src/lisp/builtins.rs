@@ -201,7 +201,7 @@ static BUILTINS: &[Builtin] = &[
     pure!("REDRAW", noop),
     pure!("VER", ver),
     pure!("GRTEXT", grtext),
-    pure!("MENUCMD", menucmd),
+    ctx!("MENUCMD", menucmd),
     ctx!("PRINC", princ),
     ctx!("PRIN1", prin1),
     ctx!("PRINT", print),
