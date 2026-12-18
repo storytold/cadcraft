@@ -961,6 +961,7 @@ mod annotation_work_tests {
             gradient: None,
             origin: Vec2::ZERO,
             background: None,
+            pixel_size: None,
             pattern_lines: vec![crate::library::PatternLine { angle: 0.0, origin: (0.0, 0.0), delta: (0.0, 0.0), dashes: vec![0.0; n / 8 + 1] }],
         });
         let work = charged(hatch);
