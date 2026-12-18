@@ -1687,3 +1687,21 @@
 - Truth `collab/integration` ff на docs-голову `feat/collab-adapter-cadcraft`,
   обе ветки запушены в форк `copoka/cadcraft`; behind `origin/main` — 0,
   #3937 `MERGEABLE` на docs-голове, #4091/#3935 не трогались.
+
+## 5.64 — 2026-12-18 — дрейф `main` `de82572c1` сведён в #3937
+
+- `origin/main` `de82572c1` (merge #4023; +1 коммит `53d8b7e5` «Script: give a
+  LISP prompt for a whole line of text the whole line»): 3 файла +91/−2 —
+  `crates/engine/src/lisp.rs`, `lisp/tests.rs`, `session/cmdline.rs`;
+  `.github`, `Cargo.toml`, `Cargo.lock` и пины не меняются.
+- `feat/collab-adapter-cadcraft`: merge-коммит `d7dd0d88` (`--no-ff`, родители
+  `473da5e8` и `de82572c1`), дерево `459f5ec9` совпадает с `merge-tree`
+  rc=0; `.github` diff пуст, `Cargo.lock`/`Cargo.toml` и пин `83724dbd` не
+  тронуты.
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR`, `CRAFT_I18N_DIR`): `cargo xtask ci`
+  на `d7dd0d88` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm),
+  nextest 7153 passed, 24 skipped.
+- Truth `collab/integration` ff на docs-голову `feat/collab-adapter-cadcraft`,
+  обе ветки запушены в форк `copoka/cadcraft`; behind `origin/main` — 0,
+  #3937 `MERGEABLE`, #4091/#3935 не трогались.
