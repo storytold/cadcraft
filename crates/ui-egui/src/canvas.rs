@@ -268,13 +268,13 @@ impl CanvasState {
         self.job.is_some() || self.vp.building()
     }
 
-    /// Whether a pending background build changes the geometry the canvas draws, not just its
-    /// level of detail: a layout list built for another active-viewport view or embedded viewport
-    /// view, or viewport content built at another scale or whose area no longer covers the
-    /// viewport. Screenshot capture waits for this work instead of issuing the previous frame
-    /// after its rebuild allowance.
-    pub(crate) fn building_geometry(&self) -> bool {
-        self.job.as_ref().is_some_and(|j| j.key.6 != self.key.6 || j.key.7 != self.key.7) || self.vp.building_geometry()
+    /// Whether the frame's geometry is stale or will change when pending work lands: a layout
+    /// list built for another active-viewport view or embedded viewport view, or viewport content
+    /// built at another scale or whose area no longer covers the viewport (including a zoom-settle
+    /// interval before its rebuild is queued). Screenshot capture waits for geometry to settle
+    /// instead of issuing a stale frame after its rebuild allowance.
+    pub(crate) fn geometry_pending(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| j.key.6 != self.key.6 || j.key.7 != self.key.7) || self.vp.geometry_pending()
     }
 
     /// Snapshot of the cached GPU mesh keys and vertex origins across the drawing, active

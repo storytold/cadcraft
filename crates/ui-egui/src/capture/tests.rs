@@ -665,6 +665,60 @@ fn capture_waits_for_pending_viewport_content_at_another_scale() {
     assert_eq!(reply["ok"], true, "{reply}");
 }
 
+/// A screenshot request whose own settle checks have passed still waits during the zoom-settle
+/// interval before a viewport-content rebuild job is queued: the installed list is at the old
+/// scale, which can draw annotations differently.
+#[test]
+fn capture_waits_during_the_viewport_zoom_settle_interval_before_a_job_is_queued() {
+    let _shots = crate::control::lock_pathless_shots();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut app = viewport_app(false);
+    // Render once to build the viewport contents and seed capture geometry.
+    ui_frame(&mut app, &ctx).drop_without_applying_deltas();
+    assert!(app.canvas.viewport_content().is_some(), "the active viewport's contents are built");
+    assert!(!app.canvas.building());
+    // Hold a drawing snapshot so the quiet zoom copies the shared drawing without a new revision.
+    let _snapshot = app.session.state().unwrap().doc.clone();
+    let ptr = Arc::as_ptr(&app.session.state().unwrap().doc) as usize;
+    let rev = app.session.state().unwrap().revision;
+    let (rx, _token) = admit_one(&mut app, &ctx);
+    for shot in &mut app.shots.requests {
+        shot.ready_at = Instant::now() - REBUILD_WAIT - Duration::from_millis(1);
+        shot.frames = SETTLE_PASSES;
+    }
+    // A small quiet zoom stays in band and inside the built area: no job is queued until the view
+    // settles, while the installed list is still at the previous viewport scale.
+    zoom_viewport(&mut app, 1.2);
+    let out = ui_frame(&mut app, &ctx);
+    let callbacks = screenshot_callbacks(&out);
+    out.drop_without_applying_deltas();
+    let st = app.session.state().unwrap();
+    assert_eq!(st.revision, rev, "quiet zoom makes no new revision");
+    assert_ne!(Arc::as_ptr(&st.doc) as usize, ptr, "the shared drawing was copied");
+    assert!(!app.canvas.building(), "no rebuild job is queued during the settle interval");
+    assert!(app.canvas.geometry_pending(), "the installed list is at the old scale");
+    assert!(callbacks.is_empty(), "the capture waits during the settle interval");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let callbacks = loop {
+        let out = ui_frame(&mut app, &ctx);
+        let callbacks = screenshot_callbacks(&out);
+        out.drop_without_applying_deltas();
+        if !callbacks.is_empty() {
+            assert!(!app.canvas.building(), "the capture issues only after the rebuild lands");
+            assert!(!app.canvas.geometry_pending());
+            break callbacks;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for the settled viewport capture");
+        std::thread::sleep(Duration::from_millis(2));
+    };
+    assert_eq!(callbacks.len(), 1);
+    complete(callbacks, [800, 600]);
+    drain(&mut app, &ctx);
+    let reply = rx.recv().expect("a reply");
+    assert_eq!(reply["ok"], true, "{reply}");
+}
+
 /// A display-only preview draws its own list, so a queued layout rebuild does not delay issuing
 /// a capture of the preview frame.
 #[test]

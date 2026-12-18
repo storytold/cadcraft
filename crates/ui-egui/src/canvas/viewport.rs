@@ -21,6 +21,8 @@ pub(super) fn stencil_clip(app: &CadApp) -> bool {
 /// How long the view inside the active viewport stays still before a zoomed [`VpContent`] is
 /// rebuilt at the exact view (dash lengths and curve detail follow the viewport's scale).
 const VP_SETTLE_MS: f64 = 150.0;
+/// Relative scale change treated as a zoom by both rebuilding and capture geometry checks.
+const VP_ZOOM_EPS: f64 = 1e-9;
 
 /// The drawing content a viewport content list was built from: drawing uid and revision,
 /// viewport, tessellation band, lineweight and transparency display, and the font generation.
@@ -70,9 +72,11 @@ pub(super) struct VpContent {
     area: Bounds2,
     /// A background rebuild for a new view of the same drawing content.
     job: Option<rebuild::Job<JobKey>>,
-    /// The pending background rebuild changes the geometry in view, not just its detail: the
-    /// viewport scale changed (scale-dependent annotative objects draw differently) or the built
-    /// area no longer covers the viewport.
+    /// The installed list differs geometrically from the current view, or a pending background
+    /// rebuild will change geometry when it lands: the viewport scale changed (scale-dependent
+    /// annotative objects draw differently), the twist changed, or the built area no longer
+    /// covers the viewport. Recomputed from the installed list and current view every frame,
+    /// including the zoom-settle interval before a rebuild job is queued.
     geometry_stale: bool,
     /// The view on the previous frame and when it last changed (ms).
     last_view: (Vec2, f64),
@@ -110,9 +114,11 @@ impl VpContent {
         self.job.is_some()
     }
 
-    /// Whether the pending background rebuild changes the geometry in view, not just its detail.
-    pub(super) fn building_geometry(&self) -> bool {
-        self.job.is_some() && self.geometry_stale
+    /// Whether the installed viewport geometry differs from the current view or a pending
+    /// background rebuild will change it when it lands, including a zoom-settle interval before
+    /// the rebuild job is queued.
+    pub(super) fn geometry_pending(&self) -> bool {
+        self.geometry_stale
     }
 
     /// Drop the list key and cancel any background build for it, forcing a synchronous rebuild.
@@ -190,6 +196,18 @@ fn vp_motion(vp: &cadcraft_doc::Viewport, built: (Vec2, f64)) -> Option<(f64, Ve
     (k.is_finite() && k > 0.0 && b.is_finite()).then_some((k, b))
 }
 
+/// Whether the installed viewport content list draws different geometry from `vp`'s current
+/// view: a zoom beyond the rebuild threshold (annotative objects draw differently) or another
+/// twist, or a built area that no longer covers the viewport. A covered pan at the same scale and
+/// twist only moves the built geometry.
+fn vp_geometry_stale(c: &VpContent, vp: &cadcraft_doc::Viewport, rect: Bounds2) -> bool {
+    c.twist != vp.view_twist()
+        || vp_motion(vp, c.view).is_none_or(|(k, b)| {
+            let visible = Bounds2::new((rect.min - b) / k, (rect.max - b) / k);
+            (k - 1.0).abs() > VP_ZOOM_EPS || !c.area.contains_box(&visible)
+        })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +225,26 @@ mod tests {
         assert!(c.key.is_none());
         assert!(!c.building());
         assert!(cancel.load(Ordering::Relaxed), "the background build was cancelled");
+    }
+
+    #[test]
+    fn a_sub_threshold_zoom_does_not_leave_viewport_geometry_pending() {
+        let vp = |view_height: f64| -> cadcraft_doc::Viewport {
+            serde_json::from_value(serde_json::json!({
+                "center": [5.0, 4.0, 0.0],
+                "width": 8.0,
+                "height": 6.0,
+                "viewCenter": [10.0, 0.0],
+                "viewHeight": view_height,
+                "id": 2,
+            }))
+            .unwrap()
+        };
+        let c =
+            VpContent { view: (Vec2::new(10.0, 0.0), 40.0), area: Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0)), ..Default::default() };
+        let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
+        assert!(!vp_geometry_stale(&c, &vp(40.0 * (1.0 + 5e-10)), rect), "below the rebuild zoom threshold");
+        assert!(vp_geometry_stale(&c, &vp(40.0 * (1.0 + 2e-9)), rect), "above the rebuild zoom threshold");
     }
 
     #[test]
@@ -261,7 +299,7 @@ fn vp_needs_rebuild(c: &VpContent, vp: &cadcraft_doc::Viewport, rect: Bounds2, k
         Some((k, b)) => {
             // The viewport in the list's own coordinates.
             let visible = Bounds2::new((rect.min - b) / k, (rect.max - b) / k);
-            let zoomed = (k - 1.0).abs() > 1e-9;
+            let zoomed = (k - 1.0).abs() > VP_ZOOM_EPS;
             let still = now - c.moved_at;
             if zoomed && still < VP_SETTLE_MS {
                 ctx.request_repaint_after(std::time::Duration::from_millis((VP_SETTLE_MS - still).max(1.0) as u64));
@@ -339,7 +377,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
     let Some((doc, space, paper_height, h, vp, clip, band, key, rect, area)) = prepared else {
         // Not working in a viewport drawn apart: let the geometry go.
         let c = &mut app.canvas.vp;
-        if c.key.is_some() || c.job.is_some() {
+        if c.key.is_some() || c.job.is_some() || c.geometry_stale {
             *c = VpContent::default();
         }
         return None;
@@ -359,14 +397,6 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
     if !polled.pending && vp_needs_rebuild(c, &vp, rect, build.key, build.twist, now, ctx) {
         let opts = vp_options(band, lwdisplay, paper_height, build.area, transparency);
         let spawned = c.key.is_some_and(|built| same_content_except_band(built, build.key)) && c.twist == build.twist && {
-            // A changed viewport scale can change annotative objects, so the old scale's list is
-            // geometry-stale even when its area still covers the view; a covered pan at the same
-            // scale only moves the built geometry.
-            let geometry_stale = vp.view_height != c.view.1
-                || vp_motion(&vp, c.view).is_none_or(|(k, b)| {
-                    let visible = Bounds2::new((rect.min - b) / k, (rect.max - b) / k);
-                    !c.area.contains_box(&visible)
-                });
             let mesh = gpu.then(|| rebuild::MeshRequest {
                 view_center: xf_paper.center,
                 view_height: f64::from(xf_paper.rect.height()) / xf_paper.scale.max(1e-300),
@@ -384,7 +414,6 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
             };
             if let Some(job) = rebuild::spawn(req, request, None, ctx) {
                 c.job = Some(job);
-                c.geometry_stale = geometry_stale;
                 true
             } else {
                 false
@@ -398,6 +427,8 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
         app.canvas.build_ms = ms;
     }
     let c = &mut app.canvas.vp;
+    let geometry_stale = vp_geometry_stale(c, &vp, rect);
+    c.geometry_stale = geometry_stale;
     let (k, b) = vp_motion(&vp, c.view)?;
     c.motion = Some((k, b));
     // Paper p = k·p0 + b, so the list is drawn by the paper transform scaled by k about b.

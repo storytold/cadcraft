@@ -761,13 +761,13 @@ fn returning_to_the_installed_clipped_viewport_view_cancels_the_obsolete_layout_
     let key = app.canvas.job.as_ref().expect("the pan queued a background layout rebuild").key;
     let (job, _tx, cancel) = super::rebuild::Job::pending(key, None);
     app.canvas.job = Some(job);
-    assert!(app.canvas.building_geometry(), "the queued build is for the panned view");
+    assert!(app.canvas.geometry_pending(), "the queued build is for the panned view");
     // Returning to the installed view hits the cached list; its obsolete job is cancelled.
     pan(&mut app, -30.0);
     frame(&mut app, &ctx);
     assert!(cancel.load(std::sync::atomic::Ordering::Relaxed), "the obsolete build was cancelled");
     assert!(!app.canvas.building(), "no build remains for the installed view");
-    assert!(!app.canvas.building_geometry());
+    assert!(!app.canvas.geometry_pending());
 }
 
 /// #1118: at TRIM's Crossing stage the prompt does not change with Shift, so holding Shift flips
