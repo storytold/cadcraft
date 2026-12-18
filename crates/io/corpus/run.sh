@@ -7,12 +7,21 @@ set -uo pipefail
 
 : "${CADCRAFT_CORPUS_DIR:?CADCRAFT_CORPUS_DIR is not set: run crates/io/corpus/fetch.sh first}"
 out=corpus-report
-rm -rf "$out"
-mkdir -p "$out"
+rm -rf "$out" || exit 1
+mkdir -p "$out" || exit 1
 
 # The log is printed as it is written, so a job that times out still shows how far it got.
 cargo xtask corpus "$CADCRAFT_CORPUS_DIR" --out "$out" --baseline crates/io/corpus/baseline.json 2>&1 | tee "$out/run.log"
-status=${PIPESTATUS[0]}
+statuses=("${PIPESTATUS[@]}")
+status=${statuses[0]}
+if (( statuses[1] != 0 )) || [[ ! -f "$out/run.log" ]]; then
+    echo "Could not write $out/run.log" >&2
+    exit 1
+fi
+if (( status == 0 )) && [[ ! -s "$out/report.md" || ! -r "$out/report.md" ]]; then
+    echo "Corpus completed without a readable report at $out/report.md" >&2
+    status=1
+fi
 
 if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
     {
@@ -34,6 +43,6 @@ if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
         # A job summary may hold 1 MiB: the report is cut well below that (it is whole in report.md),
         # and a character cut in half is dropped.
         if [[ -f "$out/report.md" ]]; then head -c 600000 "$out/report.md" | iconv -f UTF-8 -t UTF-8 -c; fi
-    } >> "$GITHUB_STEP_SUMMARY"
+    } >> "$GITHUB_STEP_SUMMARY" || exit 1
 fi
 exit "$status"

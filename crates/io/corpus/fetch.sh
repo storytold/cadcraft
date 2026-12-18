@@ -13,9 +13,9 @@ if ! [[ "$pin" =~ ^[0-9a-f]{40}$ ]]; then
     exit 1
 fi
 
-dir="${CORPUS_DIR:-${RUNNER_TEMP:-/tmp}/cadcraft-corpus}"
-rm -rf "$dir"
-mkdir -p "$dir"
+dir=$(mktemp -d "${RUNNER_TEMP:-/tmp}/cadcraft-corpus.XXXXXXXX")
+# Remove only the fresh directory we own on failure. On success the next step needs it.
+trap 'rm -rf -- "$dir"' EXIT
 git -C "$dir" init --quiet
 git -C "$dir" remote add origin https://github.com/storytold/cadcraft-corpus.git
 git -C "$dir" fetch --quiet --depth=1 origin "$pin"
@@ -40,3 +40,4 @@ echo "corpus $pin: $(printf '%s\n' "$found" | grep -c .) drawings"
 if [[ -n "${GITHUB_ENV:-}" ]]; then
     echo "CADCRAFT_CORPUS_DIR=$dir" >> "$GITHUB_ENV"
 fi
+trap - EXIT
