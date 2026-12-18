@@ -1634,6 +1634,11 @@ mod dyn_tab_tests {
         assert!(scalar_box(&app), "DYNMODE on, DYNPROMPT off");
         let at = center + egui::vec2(130.0, -70.0);
         run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        // Before anything is typed, the box shows the live angle from the base point.
+        let c = app.canvas.cursor.expect("cursor over the canvas");
+        let live = app.session.live_value(c).expect("ROTATE's live angle");
+        let text = crate::canvas::tests::painted_text(&mut app, &ctx, at);
+        assert!(text.lines().any(|l| l == live), "live angle {live:?} not in the scalar box:\n{text}");
         run_frame(&mut app, &ctx, typed("45"));
         let text = crate::canvas::tests::painted_text(&mut app, &ctx, at);
         assert!(text.lines().any(|l| l == "45"), "typed angle not in the cursor box:\n{text}");
