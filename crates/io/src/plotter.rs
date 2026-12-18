@@ -31,7 +31,9 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
 pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, Vec<String>)> {
     pdf::validate_plot_offset_json(opts)?;
     let output = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase);
-    if opts.get("background").is_some() && output.as_deref() != Some("svg") {
+    // Why: JSON `null` means absent, matching `EXPORT` and `svg_background`; do not reject a
+    // non-SVG plot whose caller serialized an explicit null background.
+    if opts.get("background").is_some_and(|v| !v.is_null()) && output.as_deref() != Some("svg") {
         return Err(IoError::Format("`background` applies to SVG plots only".into()));
     }
     let background = svg_background(opts)?;
@@ -229,6 +231,11 @@ mod tests {
         assert!(plot(&d, &Space::Model, &json!({"output": "svg", "background": "none"})).is_err());
         assert!(plot(&d, &Space::Model, &json!({"output": "png", "background": "transparent"})).is_err());
         assert!(plot(&d, &Space::Model, &json!({"background": "transparent"})).is_err(), "PDF is not SVG");
+        // JSON null is absent: a PNG plot with an explicit null background succeeds, and an SVG
+        // plot treats null as the default white.
+        assert!(plot(&d, &Space::Model, &json!({"output": "png", "background": null})).is_ok(), "PNG + null background");
+        let svg_null = String::from_utf8(plot(&d, &Space::Model, &json!({"output": "svg", "background": null})).unwrap()).unwrap();
+        assert!(svg_null.contains(RECT), "SVG + null background keeps the default white page");
     }
 
     #[test]
