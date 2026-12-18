@@ -78,7 +78,7 @@ pub fn entry_frame(app: &CadApp) -> Option<crate::dyninput::Frame> {
 /// Whether the prompt on screen asks for one scalar value rather than a point: a point prompt
 /// that also takes a number, not a distance (`SCALE` factor, `ROTATE` angle, array spacing...).
 fn scalar_prompt(p: cadcraft_engine::Prompt) -> bool {
-    cadcraft_engine::pointmod::accepts(&p) && p.accept.number && !p.distance
+    cadcraft_engine::pointmod::accepts(&p) && p.accept.number && !p.distance && !p.refuses_number
 }
 
 /// Whether the prompt on screen shows Dynamic Input's single scalar value box
@@ -1730,6 +1730,31 @@ mod dyn_tab_tests {
             _ => None,
         });
         assert_eq!(radius, Some(25.0));
+    }
+
+    #[test]
+    fn inserts_second_point_prompt_keeps_the_pointer_boxes_and_tab_separator() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.settings.dynmode = true;
+        app.run("line", serde_json::json!({"points": [[0, 0], [10, 0]]})).unwrap();
+        let handles: Vec<String> = app.session.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+        app.run("block", serde_json::json!({"name": "B1", "base": [0, 0], "keep": "delete", "handles": handles})).unwrap();
+        app.cmdline("insert");
+        app.cmdline("B1");
+        app.cmdline("scale");
+        app.cmdline("3,4");
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify second point");
+        assert!(!scalar_box(&app), "INSERT's second point asks for a point, not one scalar value");
+        assert!(dyn_frame(&app).is_some());
+        type_in(&mut app, "4");
+        tab(&mut app);
+        assert_eq!(app.cmd.buffer, "4<");
+        type_in(&mut app, "90");
+        submit(&mut app);
+        assert_eq!(app.session.current_prompt().map(|p| p.message), Some("Specify insertion point".to_owned()), "{:?}", app.session.log);
+        app.cmdline("0,0");
+        app.cmdline("0");
+        assert!(app.session.running.is_none(), "{:?}", app.session.log);
     }
 
     #[test]
