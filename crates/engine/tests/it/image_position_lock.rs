@@ -7866,6 +7866,25 @@ fn a_window_touching_a_filled_corner_still_selects_an_enclosure() {
 }
 
 #[test]
+fn a_named_image_edit_resolves_the_exact_block_inside_the_block_editor() {
+    hooks();
+    let mut s = Session::new();
+    let (a, b) = (Handle(0x8D0001), Handle(0x8D0002));
+    for (name, handle) in [("TITLE_UP", a), ("title_up", b)] {
+        let mut block = Block::new(name);
+        let (common, kind) = image((0.0, 0.0), false);
+        block.entities.push(Entity { handle, common, kind });
+        s.doc_mut().unwrap().blocks.insert(name.into(), Arc::new(block));
+    }
+    s.execute("bedit", &json!({"name": "TITLE_UP"})).unwrap();
+    assert_eq!(s.execute("imagepositionlock", &json!({"block": "title_up", "handle": b.hex(), "locked": true})).unwrap()["space"], "block");
+    assert_eq!(s.image_position_locked(Some("title_up"), b), Some(true));
+    assert_eq!(s.image_position_locked(None, a), Some(false));
+    assert_eq!(s.execute("imagepositionlock", &json!({"block": "TITLE_UP", "handle": a.hex(), "locked": true})).unwrap()["space"], "model");
+    assert_eq!(s.image_position_locked(None, a), Some(true));
+}
+
+#[test]
 fn block_editor_save_and_save_as_keep_a_locked_picture() {
     hooks();
     let mut s = Session::new();

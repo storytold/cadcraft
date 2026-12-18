@@ -723,12 +723,17 @@ fn run_imagepositionlock(s: &mut Session, p: &Value) -> Result<Value> {
     let (store, h) = match p.get("handle") {
         Some(v) => {
             let h = super::curves::handle_value(v).ok_or_else(|| bad(LOCK_ID, "`handle` must be a hex handle or a handle number"))?;
+            let d = s.doc()?;
             if let Some(name) = block.as_deref()
-                && s.state()?.block_editor().is_some_and(|active| active.eq_ignore_ascii_case(name))
+                && s.state()?.block_editor().is_some_and(|active| match (d.block(name), d.block(active)) {
+                    (Some(requested), Some(edited)) => Arc::ptr_eq(requested, edited),
+                    (None, None) => active.eq_ignore_ascii_case(name),
+                    _ => false,
+                })
             {
                 (ImageStore::Model, h)
             } else {
-                resolve_image(s.doc()?, h, block.as_deref())?
+                resolve_image(d, h, block.as_deref())?
             }
         }
         None => selected_image(s)?,

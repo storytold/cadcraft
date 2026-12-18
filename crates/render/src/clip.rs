@@ -444,11 +444,9 @@ impl PolyClip {
         clip
     }
 
-    // The ordinary polygon clip, with its original cleaning and fill arithmetic, bounded before
-    // input copies, bands and triangulation. Outer None is a refused budget; inner None is the
-    // degenerate outline that the ordinary selector already discards. The renderer's bounded
-    // build and the image-lock walks share this one constructor, so their regions agree.
-    pub(crate) fn new_bounded(poly: &[Vec2], budget: &mut WorkBudget) -> Option<Option<PolyClip>> {
+    /// Build the region within a geometry budget. Outer `None` means the budget refused the
+    /// build. Inner `None` means the outline does not make a region.
+    pub fn new_bounded(poly: &[Vec2], budget: &mut WorkBudget) -> Option<Option<PolyClip>> {
         if !budget.keep(poly.len(), poly.len().saturating_mul(3)) {
             return None;
         }

@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use super::{Bounds2, Drawing, Entity, Handle, Input, PendingWindow, Result, Session, Space, Vec2, cmd, select};
 
 impl Session {
@@ -227,15 +229,14 @@ impl Session {
     /// Shared displayed viewport region for global and selected-parent image edges.
     fn image_edge_query(&self, p: Vec2, aperture: f64, top: Option<Handle>) -> Option<select::ImageTarget> {
         let st = self.state().ok()?;
-        let viewport = match viewport_model_region(st) {
+        let work = Rc::new(crate::image_lock::ProbeWork::new());
+        let viewport = match work.with_remaining(|left| viewport_model_region(st, left)) {
             ViewportRegion::None => None,
             ViewportRegion::Hidden => return None,
             ViewportRegion::Clipped(region) => Some(region),
         };
-        match top {
-            Some(top) => select::image_edge_target_on(&st.doc, &st.edit_space(), st.pick_view(), top, p, aperture, viewport.as_ref()),
-            None => select::image_edge_target(&st.doc, &st.edit_space(), st.pick_view(), p, aperture, viewport.as_ref()),
-        }
+        let query = crate::image_lock::EdgeHit { p, aperture, view: st.pick_view(), viewport: viewport.as_ref() };
+        select::image_edge_target_with_work(&st.doc, &st.edit_space(), top, query, &work)
     }
 
     /// Whether image `leaf` kept in `owner` (a block definition; `None`: the drawing's own stores)
@@ -265,7 +266,7 @@ enum ViewportRegion {
 /// [`ViewportRegion`] of `st`'s active MSPACE viewport: its clip boundary when it has a usable
 /// one, else its rectangle, as the renderer draws it. A clip boundary that cannot be drawn falls
 /// back to the rectangle, as `render::viewports` does.
-fn viewport_model_region(st: &crate::DocState) -> ViewportRegion {
+fn viewport_model_region(st: &crate::DocState, left: &mut usize) -> ViewportRegion {
     let Some((handle, vp)) = st.active_viewport() else { return ViewportRegion::None };
     // As `render::viewports::viewport_shown`: viewport id 1 is the sheet itself, and a hidden,
     // isolated or frozen-layer viewport draws no model space.
@@ -285,19 +286,29 @@ fn viewport_model_region(st: &crate::DocState) -> ViewportRegion {
         (c.is_finite() && hw.is_finite() && hh.is_finite() && hw > 0.0 && hh > 0.0)
             .then(|| vec![Vec2::new(c.x - hw, c.y - hh), Vec2::new(c.x + hw, c.y - hh), Vec2::new(c.x + hw, c.y + hh), Vec2::new(c.x - hw, c.y + hh)])
     };
-    let mut paper = vp
-        .clip
-        .filter(|c| *c != handle)
-        .and_then(|ch| st.doc.space(&st.space).and_then(|s| s.get(ch)))
-        .and_then(|be| cadcraft_render::clip::boundary_polygon(&be.kind));
+    let mut budget = cadcraft_render::WorkBudget::new((*left).min(crate::image_lock::MAX_CLIP_WORK), cadcraft_render::MAX_DISPLAY_POINTS);
+    let outlined = vp.clip.filter(|c| *c != handle).and_then(|ch| st.doc.space(&st.space).and_then(|s| s.get(ch)));
+    let mut paper = None;
+    if let Some(boundary) = outlined {
+        let bytes = cadcraft_doc::anno_work(boundary);
+        if bytes > cadcraft_doc::MAX_ANNO_WORK || !budget.spend(bytes) {
+            return ViewportRegion::Hidden;
+        }
+        paper = cadcraft_render::clip::boundary_polygon(&boundary.kind);
+    }
     if paper.is_none() {
         paper = rect();
     }
     let Some(paper) = paper else { return ViewportRegion::Hidden };
+    if !budget.spend(paper.len()) {
+        return ViewportRegion::Hidden;
+    }
     let model: Vec<Vec2> = paper.iter().map(|q| vp.paper_to_model(*q)).collect();
-    match cadcraft_render::clip::PolyClip::new(&model) {
-        Some(region) => ViewportRegion::Clipped(region),
-        None => ViewportRegion::Hidden,
+    let region = cadcraft_render::clip::PolyClip::new_bounded(&model, &mut budget);
+    *left = left.saturating_sub(budget.spent());
+    match region {
+        Some(Some(region)) => ViewportRegion::Clipped(region),
+        _ => ViewportRegion::Hidden,
     }
 }
 

@@ -1236,11 +1236,7 @@ fn window_edge_inside<'a>(
         return None;
     }
     for (p, q) in edges.clone() {
-        if let Some((_, t, u)) = cadcraft_geom::line_line_infinite(a, b, *p, *q)
-            && (0.0..=1.0).contains(&u)
-            && t > 0.0
-            && t < 1.0
-        {
+        if let Some(t) = window_crossing_parameter(a, b, *p, *q)? {
             if !budget.keep(cuts.len().saturating_add(1), 1) {
                 return None;
             }
@@ -1263,6 +1259,25 @@ fn window_edge_inside<'a>(
         }
     }
     Some(true)
+}
+
+/// Where a window side crosses the candidate edge. Use signed distances so a shallow crossing
+/// still produces a cut. An outer `None` means the coordinates could not resolve the crossing.
+fn window_crossing_parameter(a: Vec2, b: Vec2, p: Vec2, q: Vec2) -> Option<Option<f64>> {
+    let d = b - a;
+    let sp = d.cross(p - a);
+    let sq = d.cross(q - a);
+    if !sp.is_finite() || !sq.is_finite() {
+        return None;
+    }
+    if sp == sq || (sp != 0.0 && sq != 0.0 && sp.is_sign_positive() == sq.is_sign_positive()) {
+        return Some(None);
+    }
+    let scale = sp.abs().max(sq.abs());
+    let u = (sp / scale) / (sp / scale - sq / scale);
+    let v = p.lerp(q, u) - a;
+    let t = if d.x.abs() >= d.y.abs() { v.x / d.x } else { v.y / d.y };
+    t.is_finite().then_some((t > 0.0 && t < 1.0).then_some(t))
 }
 
 /// The part of `a` inside `b`.
@@ -2782,6 +2797,21 @@ mod text_box_tests {
         let region = clip::PolyClip::new(&[Vec2::new(-5.0, -5.0), Vec2::new(15.0, -5.0), Vec2::new(15.0, 15.0), Vec2::new(-5.0, 15.0)]).unwrap();
         let t = TextBox::with_budget(boxed((1.0, 1.0), (12.0, 12.0)), gate(region, false), 1);
         assert!(!t.inside_polygon(&window), "a region it cannot compose is refused, never assumed inside");
+    }
+
+    #[test]
+    fn a_shallow_notch_through_a_box_edge_refuses_enclosure() {
+        let value = TextBox::with_budget(boxed((0.0, -10.0), (1e9, 0.0)), Vec::new(), 0);
+        let window = [
+            Vec2::new(-1e9, -20.0),
+            Vec2::new(2e9, -20.0),
+            Vec2::new(2e9, 1e-6),
+            Vec2::new(3e8, 1e-7),
+            Vec2::new(2e8, -1e-7),
+            Vec2::new(1e8, 1e-7),
+            Vec2::new(-1e9, 1e-6),
+        ];
+        assert!(!WindowProof::new(&window).unwrap().encloses(&value));
     }
 
     #[test]

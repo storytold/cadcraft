@@ -2611,12 +2611,31 @@ pub fn image_edge_target<'a>(
     aperture: f64,
     viewport: Option<&cadcraft_render::clip::PolyClip>,
 ) -> Option<ImageTarget> {
-    let view = view.into();
-    // Outside the region the active viewport shows there is no visible edge to reach.
-    if let Some(v) = viewport
-        && !v.contains(p)
-    {
+    let work = std::rc::Rc::new(crate::image_lock::ProbeWork::new());
+    let q = crate::image_lock::EdgeHit { p, aperture, view: view.into(), viewport };
+    image_edge_target_with_work(d, space, None, q, &work)
+}
+
+pub(crate) fn image_edge_target_with_work<'a>(
+    d: &'a Drawing,
+    space: &Space,
+    top: Option<Handle>,
+    edge: crate::image_lock::EdgeHit<'a>,
+    work: &std::rc::Rc<crate::image_lock::ProbeWork>,
+) -> Option<ImageTarget> {
+    let crate::image_lock::EdgeHit { p, aperture, view, viewport } = edge;
+    // Outside the active viewport there is no displayed edge to reach.
+    if viewport.is_some_and(|v| !v.contains(p)) {
         return None;
+    }
+    if let Some(top) = top {
+        let e = d.space(space)?.get(top)?;
+        if !selectable(d, e, view) {
+            return None;
+        }
+        let facts = crate::image_lock::facts(d);
+        let (owner, leaf) = work.with_remaining(|left| crate::image_lock::edge_hit_within(d, e, edge, &facts, left))?;
+        return Some(ImageTarget { top, leaf, owner });
     }
     let ix = spatial::index(d, space);
     let facts = crate::image_lock::facts(d);
@@ -2624,8 +2643,7 @@ pub fn image_edge_target<'a>(
     let query = probe.expand(aperture);
     let q = CandidateQuery { d, space, ix: &ix, query: &query, infinite: true, rev: true, view };
     // One exact allowance serves every candidate of this deliberate edge query.
-    let work = std::rc::Rc::new(crate::image_lock::ProbeWork::new());
-    for (e, known) in edge_candidates_with_work(q, &facts, &work)? {
+    for (e, known) in edge_candidates_with_work(q, &facts, work)? {
         if !selectable(d, e, view) {
             continue;
         }
@@ -2637,15 +2655,14 @@ pub fn image_edge_target<'a>(
         let direct_picture = matches!(e.kind, EntityKind::Image(_));
         let reaches = if crate::image_lock::is_image_container(e) {
             let own = own_bounds(d, e, None, view);
-            displayed_with_facts(d, e, own, view, &facts, &work)
+            displayed_with_facts(d, e, own, view, &facts, work)
         } else {
-            bounds_of_with_facts(d, e, known, view, &facts, &work)
+            bounds_of_with_facts(d, e, known, view, &facts, work)
         };
         if !direct_picture && !is_infinite(e) && !reaches.expand(aperture).intersects(&probe) {
             continue;
         }
-        let q = crate::image_lock::EdgeHit { p, aperture, view, viewport };
-        let found = work.with_remaining(|left| crate::image_lock::edge_hit_within(d, e, q, &facts, left));
+        let found = work.with_remaining(|left| crate::image_lock::edge_hit_within(d, e, edge, &facts, left));
         if let Some((owner, leaf)) = found {
             return Some(ImageTarget { top: e.handle, leaf, owner });
         }
@@ -2666,20 +2683,9 @@ pub fn image_edge_target_on<'a>(
     aperture: f64,
     viewport: Option<&cadcraft_render::clip::PolyClip>,
 ) -> Option<ImageTarget> {
-    let view = view.into();
-    if viewport.is_some_and(|v| !v.contains(p)) {
-        return None;
-    }
-    let e = d.space(space)?.get(top)?;
-    if !selectable(d, e, view) {
-        return None;
-    }
-    let facts = crate::image_lock::facts(d);
-    // One object, one probe: it gets the whole exact allowance.
-    let work = crate::image_lock::ProbeWork::new();
-    let q = crate::image_lock::EdgeHit { p, aperture, view, viewport };
-    let (owner, leaf) = work.with_remaining(|left| crate::image_lock::edge_hit_within(d, e, q, &facts, left))?;
-    Some(ImageTarget { top, leaf, owner })
+    let work = std::rc::Rc::new(crate::image_lock::ProbeWork::new());
+    let q = crate::image_lock::EdgeHit { p, aperture, view: view.into(), viewport };
+    image_edge_target_with_work(d, space, Some(top), q, &work)
 }
 
 /// Whether PREVIEWFILTER keeps `e` from being highlighted under the cursor: bits 1 objects on
@@ -2963,7 +2969,11 @@ pub(crate) fn select_fence_with<'a>(
         }
         let polys = if locked { hit_polylines_scan(d, e, tol, view, &facts, &work).0 } else { selection_polylines(d, e, &mut boxes, tol) };
         let edges = fence.windows(2).filter_map(|f| Some(Line::new(*f.first()?, *f.get(1)?)));
-        let hit = polylines_cross(&polys, edges, fence.len().saturating_sub(1), locked.then_some(&*work)).unwrap_or(false);
+        let hit = if locked {
+            polylines_cross(&polys, edges, fence.len().saturating_sub(1), &work).unwrap_or(false)
+        } else {
+            ordinary_fence_crosses(&polys, edges)
+        };
         if hit {
             out.push(e.handle);
         }
@@ -2979,15 +2989,23 @@ fn probe_affords(work: &crate::image_lock::ProbeWork, cost: usize) -> bool {
     })
 }
 
+fn ordinary_fence_crosses(polys: &[Vec<Vec2>], mut edges: impl Iterator<Item = Line>) -> bool {
+    edges.any(|edge| {
+        polys.iter().any(|pl| {
+            pl.windows(2).any(|w| w.first().zip(w.get(1)).is_some_and(|(a, b)| cadcraft_geom::line_line(&edge, &Line::new(*a, *b)).is_some()))
+        })
+    })
+}
+
 fn polylines_cross(
     polys: &[Vec<Vec2>],
     edges: impl Iterator<Item = Line> + Clone,
     edge_count: usize,
-    work: Option<&crate::image_lock::ProbeWork>,
+    work: &crate::image_lock::ProbeWork,
 ) -> Option<bool> {
     for pl in polys {
         for segment in pl.windows(2) {
-            if work.is_some_and(|work| !probe_affords(work, edge_count)) {
+            if !probe_affords(work, edge_count) {
                 return None;
             }
             let (Some(a), Some(b)) = (segment.first(), segment.get(1)) else { continue };
@@ -3053,7 +3071,7 @@ fn locked_in_polygon(
     } else {
         content_scan(d, e, view, facts, work)
     };
-    let Some(crosses) = polylines_cross(&polys, edges.iter().copied(), edges.len(), Some(work)) else { return false };
+    let Some(crosses) = polylines_cross(&polys, edges.iter().copied(), edges.len(), work) else { return false };
     if !probe_affords(work, edges.len().saturating_mul(attrs.boxes.len())) {
         return false;
     }

@@ -69,7 +69,7 @@ pub(crate) fn texts_within(
     if !charge(None, pts.len().saturating_add(lt.pattern.len())) {
         return None;
     }
-    if pts.len() < 2 || !lt.pattern.iter().any(|e| e.text.as_deref().is_some_and(|t| !t.trim().is_empty()) || e.shape.is_some()) {
+    if pts.len() < 2 || !lt.pattern.iter().any(|e| e.text.is_some() || e.shape.is_some()) {
         return Some(out);
     }
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
@@ -121,9 +121,7 @@ fn point_count(s: &Shaped) -> usize {
 
 /// The shape element `el` at the origin (scaled by the element's and the linetype's scale), if
 /// its shape file is found and has the shape.
-fn shape(d: &Drawing, el: &cadcraft_doc::DashElement, scale: f64) -> Option<Shaped> {
-    let number = el.shape.filter(|n| *n != 0)?;
-    let style = el.style.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+fn shape(d: &Drawing, el: &cadcraft_doc::DashElement, number: u16, style: &str, scale: f64) -> Option<Shaped> {
     let file = d.text_style(style).map_or_else(|| style.to_string(), |ts| ts.font.clone());
     let font = cadcraft_fonts::shx::find(&file)?;
     let glyph = font.glyph(number, false)?;
@@ -135,6 +133,27 @@ fn shape(d: &Drawing, el: &cadcraft_doc::DashElement, scale: f64) -> Option<Shap
     Some(Shaped { strokes, width: glyph.advance.x * k, ..Shaped::default() })
 }
 
+/// Resolve and charge the same SHX style name after removing its surrounding spaces.
+fn charged_shape(
+    d: &Drawing,
+    el: &cadcraft_doc::DashElement,
+    scale: f64,
+    charge: &mut impl FnMut(Option<&str>, usize) -> bool,
+) -> Option<Option<Shaped>> {
+    let (Some(number), Some(raw_style)) = (el.shape.filter(|n| *n != 0), el.style.as_deref()) else { return Some(None) };
+    if !charge(None, raw_style.len()) {
+        return None;
+    }
+    let style = raw_style.trim();
+    if style.is_empty() {
+        return Some(None);
+    }
+    if !charge(Some(style), 64) {
+        return None;
+    }
+    Some(shape(d, el, number, style, scale))
+}
+
 /// The text and shape elements of `lt`, scaled by `scale`, in pattern order.
 fn elements(d: &Drawing, lt: &Linetype, scale: f64, charge: &mut impl FnMut(Option<&str>, usize) -> bool) -> Option<Vec<Element>> {
     let mut out = Vec::new();
@@ -143,15 +162,13 @@ fn elements(d: &Drawing, lt: &Linetype, scale: f64, charge: &mut impl FnMut(Opti
     for el in &lt.pattern {
         at += el.length.abs() * scale;
         let style = el.style.as_deref().unwrap_or("Standard");
-        if let Some(text) = el.text.as_deref() {
-            if !charge(Some(style), crate::text_entity::text_place_work(style, text)) {
-                return None;
-            }
-        } else if el.shape.is_some() && !charge(Some(style), style.len().saturating_add(64)) {
+        if let Some(text) = el.text.as_deref()
+            && !charge(Some(style), crate::text_entity::text_place_work(style, text))
+        {
             return None;
         }
         if el.text.is_none()
-            && let Some(local) = shape(d, el, scale)
+            && let Some(local) = charged_shape(d, el, scale, charge)?
         {
             out.push(Element {
                 at,
@@ -268,6 +285,29 @@ mod tests {
         assert!(texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &gas(), 1.0, 5.0, Layout::Open).is_empty());
         let plain = Linetype::simple("DASHED", "", &[0.5, -0.25]);
         assert!(texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &plain, 1.0, 0.0, Layout::Open).is_empty());
+    }
+
+    #[test]
+    fn whitespace_decoration_is_charged_before_it_is_discarded() {
+        let d = Drawing::new_imperial();
+        let mut lt = gas();
+        lt.pattern[1].text = Some("   ".into());
+        let pts = [Vec2::ZERO, Vec2::new(2.0, 0.0)];
+        assert!(texts_within(&d, &pts, &lt, 1.0, 0.0, Layout::Open, |style, _| style.is_none()).is_none());
+        assert!(texts(&d, &pts, &lt, 1.0, 0.0, Layout::Open).is_empty());
+    }
+
+    #[test]
+    fn the_shx_style_lookup_uses_the_name_that_was_charged() {
+        let d = Drawing::new_imperial();
+        let lt = fence(" SHAPES ");
+        let pts = [Vec2::ZERO, Vec2::new(2.0, 0.0)];
+        let mut styles = Vec::new();
+        let _ = texts_within(&d, &pts, &lt, 1.0, 0.0, Layout::Open, |name, _| {
+            styles.extend(name.map(str::to_owned));
+            true
+        });
+        assert_eq!(styles, ["SHAPES"]);
     }
 
     /// A long label repeated along a long run stops at the point allowance, well before MAX_TEXTS.
