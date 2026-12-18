@@ -26,7 +26,7 @@ use args::{Command, parse};
 use clap::CommandFactory;
 use commands::commands;
 use convert::convert;
-use error::Result;
+use error::{CliError, Result};
 use info::info;
 use mcp::mcp;
 use output::Streams;
@@ -137,8 +137,9 @@ where
     };
     let mut code = 0;
     if let Err(e) = result {
+        let usage = matches!(&e, CliError::Usage(_));
         io.errln(format_args!("error: {e}"));
-        code = 1;
+        code = if usage { 2 } else { 1 };
     }
     io.finish();
     if io.stdout_failed() { 1 } else { code }
@@ -407,7 +408,7 @@ mod tests {
         let check = |p: &std::path::Path, needles: &[&str]| {
             let mut out = Vec::new();
             let mut err = Vec::new();
-            assert_eq!(run(["run", "--commands", p.to_str().unwrap()], &mut out, &mut err), 1, "{needles:?}");
+            assert_eq!(run(["run", "--commands", p.to_str().unwrap()], &mut out, &mut err), 2, "{needles:?}");
             let msg = String::from_utf8_lossy(&err);
             assert!(msg.contains("--commands") && msg.contains(p.file_name().unwrap().to_str().unwrap()), "missing path: {msg}");
             for n in needles {
@@ -423,9 +424,16 @@ mod tests {
         check(&write("utf8.json", &[0xff, 0xfe]), &["UTF-8"]);
         let missing = dir.join("missing-file.json");
         let mut err = Vec::new();
-        assert_eq!(run(["run", "--commands", missing.to_str().unwrap()], &mut Vec::new(), &mut err), 1);
+        assert_eq!(run(["run", "--commands", missing.to_str().unwrap()], &mut Vec::new(), &mut err), 2);
         let msg = String::from_utf8_lossy(&err);
         assert!(msg.contains("--commands") && msg.contains("missing-file.json"), "{msg}");
+        // The file is validated before any drawing is opened or written.
+        let saved = dir.join("should-not-exist.dxf");
+        let bad = dir.join("early.json");
+        std::fs::write(&bad, br#"[{"params":{}}]"#).unwrap();
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--commands", bad.to_str().unwrap(), "--save", saved.to_str().unwrap()], &mut Vec::new(), &mut err), 2);
+        assert!(!saved.exists(), "nothing is saved when --commands fails validation");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

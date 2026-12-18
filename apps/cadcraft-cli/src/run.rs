@@ -1,5 +1,5 @@
 use super::args::{CmdStep, Drawing, RunArgs, Step};
-use super::error::Result;
+use super::error::{CliError, Result};
 use super::open;
 use super::output::{Streams, export, export_framed, export_window, model_views, undrawn_message};
 use cadcraft_engine::Session;
@@ -189,6 +189,12 @@ fn load_commands(path: &Path) -> Result<Vec<CmdStep>, RunError> {
 }
 
 pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
+    // Parse and validate --commands before opening any drawing or running any step: a malformed
+    // file or entry is a usage error (exit 2), never a half-run drawing (RFC-0018).
+    let file_steps = match &a.commands {
+        Some(path) => Some(load_commands(path).map_err(|e| CliError::Usage(e.to_string()))?),
+        None => None,
+    };
     let framing = a.framing.framing();
     let (save, export_to) = (a.save.as_deref(), a.export.as_deref());
     let mut s = Session::empty();
@@ -211,8 +217,8 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
             Step::Cmd(c) => Ready::Cmd(c.clone()),
         });
     }
-    if let Some(path) = &a.commands {
-        steps.extend(load_commands(path)?.into_iter().map(Ready::Cmd));
+    if let Some(commands) = file_steps {
+        steps.extend(commands.into_iter().map(Ready::Cmd));
     }
     if s.docs.is_empty() {
         s.new_drawing(false);
