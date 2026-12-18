@@ -158,6 +158,9 @@ pub struct LispState {
 struct RoutineSteps {
     /// The drawing the routine runs in.
     uid: u64,
+    /// The Block Editor session of that drawing when the routine started
+    /// ([`DocState::editor_epoch`]): once it changes, the snapshots here belong to another drawing.
+    editor_epoch: u64,
     undo: std::collections::VecDeque<crate::Snapshot>,
     redo: std::collections::VecDeque<crate::Snapshot>,
     /// Where the routine's undo step starts, when U or REDO inside it went on to the drawing's
@@ -337,9 +340,9 @@ impl Session {
         self.lisp.active = true;
         let st = self.state()?;
         let before = Some((st.doc.clone(), st.selection.clone()));
-        let uid = st.uid;
+        let (uid, editor_epoch) = (st.uid, st.editor_epoch);
         let hosts = u8::from(self.running.is_some()) + u8::from(self.suspended.is_some());
-        self.lisp.steps = RoutineSteps { uid, hosts, ..RoutineSteps::default() };
+        self.lisp.steps = RoutineSteps { uid, editor_epoch, hosts, ..RoutineSteps::default() };
         // What an earlier routine left when it ended in a later frame or at a later input, where
         // no call was waiting for it, is not this one's.
         self.lisp_last = None;
@@ -471,7 +474,7 @@ impl Session {
                 Err(p) => {
                     // A panic inside a built-in: put the drawing back as the routine found it.
                     if let Some((doc, sel)) = self.lisp.steps.base.as_ref().or(run.before.as_ref())
-                        && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid)
+                        && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid && d.editor_epoch == self.lisp.steps.editor_epoch)
                     {
                         st.restore_drawing(doc.clone());
                         st.selection = sel.clone();
@@ -608,6 +611,7 @@ impl Session {
         let (deferred, handler) = (run.deferred, run.handler);
         self.lisp.active = false;
         let steps = std::mem::take(&mut self.lisp.steps);
+        let editor_epoch = steps.editor_epoch;
         let mut env = self.lisp.envs.remove(&run.uid).unwrap_or_default();
         // A routine stopped from outside (Esc, a step cap, a panic) leaves its calls on the machine's
         // stack: they give back the values they hid, the handler's calls first, and the stopped
@@ -625,7 +629,10 @@ impl Session {
         }
         let mut hatch_messages = Vec::new();
         if let Some((doc, sel)) = steps.base.or(run.before)
-            && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid)
+            // The routine's snapshots are a drawing of the Block Editor session it started in: a
+            // routine that switched or closed the editor (or ended while a handler did) has no
+            // step to give the session it ends in.
+            && let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.uid && d.editor_epoch == editor_epoch)
             && !Arc::ptr_eq(&doc, &st.doc)
         {
             // Direct erasures do not run the command's association pass. Keep their hatch edits
@@ -890,8 +897,8 @@ impl Session {
 
     /// The active drawing's uid when a routine runs in it.
     fn routine_steps(&self) -> Option<u64> {
-        let uid = self.state().ok()?.uid;
-        (self.lisp.active && self.lisp.steps.uid == uid).then_some(uid)
+        let st = self.state().ok()?;
+        (self.lisp.active && self.lisp.steps.uid == st.uid && self.lisp.steps.editor_epoch == st.editor_epoch).then_some(st.uid)
     }
 
     /// The commands the active drawing's LISP defines (`c:` functions), uppercase and sorted.

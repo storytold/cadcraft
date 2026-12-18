@@ -240,6 +240,11 @@ fn a_handler_that_changes_the_editor_makes_the_transition_refuse() {
 
     assert!(r.is_err(), "the close was meant for Door, and the editor is on another block now");
     assert_eq!(s.state().unwrap().block_editor(), Some("Leaf"));
+    assert_eq!(undo_len(&s), 0, "the routine's start snapshot is a drawing of Door: not a step of Leaf's history");
+    let leaf = s.doc().unwrap().model.handles();
+    s.undo().ok();
+    assert_eq!(s.doc().unwrap().model.handles(), leaf, "Undo in Leaf never installs Door's contents");
+    assert_eq!(s.state().unwrap().block_editor(), Some("Leaf"));
 }
 
 #[test]
@@ -267,4 +272,37 @@ fn a_routine_paused_in_bedit_is_not_cancelled_by_it() {
 
     assert_eq!(s.state().unwrap().block_editor(), Some("Leaf"));
     assert_eq!(to_text(&s.lisp_var("DONE"), true), "1", "the routine went on after BEDIT");
+    assert_eq!(undo_len(&s), 0, "the routine started in Door: its snapshot is not a step of Leaf's history");
+}
+
+/// A routine that switches the editor itself and goes on: its start snapshot is a drawing of the
+/// first editor, and Undo in the second never brings that drawing in.
+#[test]
+fn a_routine_that_switches_the_editor_leaves_the_new_history_alone() {
+    let mut s = host();
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+    s.lisp_eval("(progn (command \"_.bedit\" \"Leaf\") (setq done 1))", false, false, Vec::new()).unwrap();
+    assert_eq!(to_text(&s.lisp_var("DONE"), true), "1");
+    assert_eq!(s.state().unwrap().block_editor(), Some("Leaf"));
+    assert_eq!(undo_len(&s), 0);
+    let leaf = s.doc().unwrap().model.handles();
+
+    s.undo().ok();
+
+    assert_eq!(s.state().unwrap().block_editor(), Some("Leaf"));
+    assert_eq!(s.doc().unwrap().model.handles(), leaf, "Leaf keeps its own contents");
+}
+
+/// The same for BCLOSE: the host's history gets no step from a routine started in the editor.
+#[test]
+fn a_routine_that_closes_the_editor_leaves_the_host_history_alone() {
+    let mut s = host();
+    let host_undo = undo_len(&s);
+    let host_model = s.doc().unwrap().model.handles();
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+    s.lisp_eval("(progn (command \"_.bclose\") (setq done 1))", false, false, Vec::new()).unwrap();
+    assert_eq!(to_text(&s.lisp_var("DONE"), true), "1");
+    assert!(!in_editor(&s));
+    assert_eq!(undo_len(&s), host_undo, "no step in the host from a routine that ran in the editor");
+    assert_eq!(s.doc().unwrap().model.handles(), host_model);
 }

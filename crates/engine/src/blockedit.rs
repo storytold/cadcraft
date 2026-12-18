@@ -279,6 +279,7 @@ impl DocState {
         self.views.clear();
         self.view_history.clear();
         self.block_edit = Some(be);
+        self.editor_epoch = crate::doc_state::next_editor_epoch();
         self.revision += 1;
         // The editor's drawing is another drawing with the host's handles: a name given in the
         // host must not resolve in it (BCLOSE ends the editor's names the same way, #1660).
@@ -335,6 +336,7 @@ impl DocState {
         }
         let Some(be) = self.block_edit.take() else { return Ok(()) };
         let host = *be.host;
+        self.editor_epoch = host.editor_epoch;
         self.doc = host.doc;
         self.undo = host.undo;
         self.redo = host.redo;
