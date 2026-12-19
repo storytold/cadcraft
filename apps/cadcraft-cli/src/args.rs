@@ -332,6 +332,10 @@ fn perf_target(p: PathBuf) -> PerfTarget {
 ///
 /// FOLDER defaults to $CADCRAFT_CORPUS_DIR. With CADCRAFT_CORPUS_STRICT=1 it fails when a file
 /// doesn't open, save or reopen, or loses records on save.
+///
+/// With --baseline FILE (a folder only) it also fails when a file does worse than the baseline
+/// records: stops opening, saving or reopening, panics, or has more lost, added or changed items.
+/// --update-baseline writes the file from the run.
 #[derive(Args)]
 pub(crate) struct RoundtripArgs {
     /// A drawing, or a folder of them
@@ -352,6 +356,15 @@ pub(crate) struct RoundtripArgs {
     /// How far numbers may move and still count as equal
     #[arg(long, value_name = "T", default_value_t = cadcraft_io::roundtrip::Options::default().abs_tol, value_parser = tolerance)]
     pub(crate) tolerance: f64,
+    /// Check the run against this baseline (what each file may lose, add or change) and fail on a regression
+    #[arg(long, value_name = "FILE", conflicts_with_all = ["same_format", "no_census", "tolerance"])]
+    pub(crate) baseline: Option<PathBuf>,
+    /// With --baseline: write the baseline from this run instead of checking it
+    #[arg(long, requires = "baseline")]
+    pub(crate) update_baseline: bool,
+    /// With --baseline: also fail when the run is better than the baseline, so it must be lowered
+    #[arg(long, requires = "baseline", conflicts_with = "update_baseline")]
+    pub(crate) baseline_exact: bool,
 }
 
 /// `--tolerance`: a finite number, 0 or more.
