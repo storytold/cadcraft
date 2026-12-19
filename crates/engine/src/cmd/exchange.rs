@@ -133,8 +133,9 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     if opts.binary && format != "dxf" {
         return Err(bad("export", "`binary` applies to DXF files only"));
     }
-    // A drawing file records the tab that was shown, as a save does.
-    let tab = if drawing_format { super::file::on_shown_tab(s.state()?) } else { None };
+    // A drawing file records the tab that was shown, as a save does. In the Block Editor an export
+    // is of the drawing being edited (the block's objects), not of the drawing outside it.
+    let tab = if drawing_format && s.state()?.block_editor().is_none() { super::file::on_shown_tab(s.state()?) } else { None };
     let doc = match tab.as_ref() {
         Some(d) => d,
         None => s.doc()?,

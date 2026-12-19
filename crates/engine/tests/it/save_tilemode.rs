@@ -34,9 +34,12 @@ impl Drop for Folder {
     }
 }
 
+/// A folder of its own for each call, so that tests running side by side never share a path.
 fn folder(name: &str) -> Folder {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     crate::refedit_xref::hooks();
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("save-tilemode-{}-{name}", std::process::id()));
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("save-tilemode-{}-{n}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     Folder(dir)
 }
@@ -169,4 +172,76 @@ fn saved_from_the_block_editor_it_is_the_tab_of_the_drawing_outside_it() {
     s.execute("saveas", &json!({ "path": path.to_string_lossy() })).unwrap();
     let back = cadcraft_io::read_dxf(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(back.header.i64("TILEMODE", 0), 1, "the host drawing shows Model, whatever the file it was read from said");
+}
+
+/// The `b.x` of every line in `d`'s model space.
+fn model_line_ends(d: &Drawing) -> Vec<f64> {
+    d.model.iter().filter_map(|e| if let EntityKind::Line(l) = &e.kind { Some(l.b.x) } else { None }).collect()
+}
+
+/// The drawing of `drawing()` with a line to x = 100 in model space and a block `DOOR` holding a
+/// line to x = 5, open in the Block Editor on `DOOR` from the tab `tab` of the host.
+fn in_the_block_editor(tab: &str, tilemode: i64) -> Session {
+    let mut d = drawing();
+    d.header.set_i64("TILEMODE", tilemode);
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 0.0, 0.0) })).unwrap();
+    let mut door = cadcraft_doc::Block::new("DOOR");
+    let h = d.new_handle();
+    door.entities.push(cadcraft_doc::Entity {
+        handle: h,
+        common: Common::default(),
+        kind: EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(5.0, 5.0, 0.0) }),
+    });
+    d.blocks.insert("DOOR".into(), std::sync::Arc::new(door));
+    let mut s = Session::empty();
+    s.open_drawing(d, "t.dxf", None);
+    s.execute("layout.set", &json!({ "name": tab })).unwrap();
+    s.execute("bedit", &json!({ "name": "DOOR" })).unwrap();
+    assert!(s.state().unwrap().block_editor().is_some());
+    s
+}
+
+/// What EXPORT and a whole-drawing WBLOCK wrote before `$TILEMODE` was written, and still write:
+/// in the Block Editor, the drawing being edited (the block's objects), whichever tab the drawing
+/// outside it shows and whatever `$TILEMODE` it was read with. Only a save is the host's.
+#[test]
+fn in_the_block_editor_export_and_wblock_write_the_drawing_being_edited_whatever_the_host_shows() {
+    for (tab, tilemode) in [("Model", 1), ("Model", 0), ("B", 0), ("B", 1)] {
+        let mut s = in_the_block_editor(tab, tilemode);
+        let dir = folder(&format!("bedit-export-{tab}-{tilemode}"));
+        for (cmd, p) in [("export", json!({})), ("wblock", json!({ "name": "*" }))] {
+            let path = dir.0.join(format!("{cmd}.dxf"));
+            let mut p = p;
+            p["path"] = json!(path.to_string_lossy());
+            s.execute(cmd, &p).unwrap();
+            let back = cadcraft_io::read_dxf(&std::fs::read(&path).unwrap()).unwrap();
+            assert_eq!(model_line_ends(&back), vec![5.0], "{cmd}, host on {tab}, $TILEMODE {tilemode}");
+        }
+    }
+}
+
+#[test]
+fn a_whole_drawing_wblock_from_a_layout_opens_on_model() {
+    let mut s = Session::empty();
+    s.open_drawing(drawing(), "t.dxf", None);
+    s.execute("layout.set", &json!({ "name": "B" })).unwrap();
+    let dir = folder("wblock-layout");
+    let path = dir.0.join("whole.dxf");
+    s.execute("wblock", &json!({ "name": "*", "path": path.to_string_lossy() })).unwrap();
+    let back = cadcraft_io::read_dxf(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(back.header.i64("TILEMODE", 0), 1);
+    // The open drawing is as it was.
+    assert_eq!(s.state().unwrap().drawing().header.i64("TILEMODE", 1), 0);
+}
+
+#[test]
+fn an_export_from_a_layout_keeps_the_tab_it_shows() {
+    let mut s = Session::empty();
+    s.open_drawing(drawing(), "t.dxf", None);
+    s.execute("layout.set", &json!({ "name": "B" })).unwrap();
+    let dir = folder("export-layout");
+    let path = dir.0.join("e.dxf");
+    s.execute("export", &json!({ "path": path.to_string_lossy() })).unwrap();
+    let back = cadcraft_io::read_dxf(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(back.header.i64("TILEMODE", 1), 0);
 }

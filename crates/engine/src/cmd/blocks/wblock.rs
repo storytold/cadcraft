@@ -99,9 +99,11 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
     // block's base point for a block.
     let d = match what {
         Source::Whole => {
-            // The written drawing is a drawing of its own.
-            let mut d = super::super::file::on_shown_tab(s.state()?).unwrap_or_else(|| src.clone());
+            // The written drawing is a drawing of its own, and opens on Model: from a layout too,
+            // and whatever $TILEMODE the drawing was read with.
+            let mut d = src.clone();
             d.detach_floor();
+            d.header.set_i64("TILEMODE", 1);
             d
         }
         Source::Block(name, base) => {
