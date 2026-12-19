@@ -1370,10 +1370,10 @@ mod tests {
         let (drawn, seen) = (entity_bounds(&d, &clipped, 0), view.entity_bounds(&d, &clipped));
         assert_eq!((drawn.min, drawn.max), boundary);
         assert_eq!((seen.min, seen.max), boundary, "a clipped reference no part of which is drawn keeps its boundary");
-        assert_eq!(ys(entity_bounds(&d, &clipped_inverted, 0)), (50.0, 50.0));
-        assert_eq!(ys(view.entity_bounds(&d, &clipped_inverted)), (50.0, 50.0), "and one clipped the other way its block's box");
-        assert_eq!(ys(entity_bounds(&d, &clipped_partly, 0)), (0.0, 50.0));
-        assert_eq!(ys(view.entity_bounds(&d, &clipped_partly)), (0.0, 50.0), "with a part drawn too");
+        assert_eq!(ys(entity_bounds(&d, &clipped_inverted, 0)), (40.0, 60.0));
+        assert_eq!(ys(view.entity_bounds(&d, &clipped_inverted)), (40.0, 60.0), "and one clipped the other way its block's box and its boundary's");
+        assert_eq!(ys(entity_bounds(&d, &clipped_partly, 0)), (0.0, 60.0));
+        assert_eq!(ys(view.entity_bounds(&d, &clipped_partly)), (0.0, 60.0), "with a part drawn too");
         assert!(entity_bounds(&d, &tagged, 0).max.y >= 70.0);
         assert_eq!(ys(view.entity_bounds(&d, &tagged)), (0.0, 0.0), "an attribute on the frozen layer");
         assert_eq!(ys(entity_bounds(&d, &scaled, 0)), (0.0, 50.0));
