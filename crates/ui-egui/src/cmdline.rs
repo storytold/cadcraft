@@ -1027,7 +1027,8 @@ mod tests {
         assert_eq!(partial.first().map(|s| (s.id.as_str(), s.display.as_str())), Some(("CIRCLE", "ZZKREIS (CIRCLE)")), "{partial:?}");
         assert_eq!(umlaut.first().map(|s| (s.id.as_str(), s.display.as_str())), Some(("LENGTHEN", "ZZLÄNGE (LENGTHEN)")), "{umlaut:?}");
         assert_eq!(moved.first().map(|s| s.id.as_str()), Some("XLINE"), "{moved:?}");
-        assert!(!moved.iter().any(|s| s.id == "EXPLODE"), "{moved:?}");
+        // EXPLODE's other aliases (XP, XPLODE) still match the prefix; only the moved X is gone.
+        assert!(!moved.iter().any(|s| s.display == "X (EXPLODE)"), "{moved:?}");
     }
 
     /// A user alias named in Greek is offered while its beginning is typed, though the
