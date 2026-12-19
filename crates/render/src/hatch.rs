@@ -291,6 +291,12 @@ const MAX_GRADIENT_TRIS: usize = 200_000;
 fn gradient(b: &mut Builder, ctx: &Ctx, g: &Gradient, layer: Color, tris: &[Vec2]) {
     let c1 = ink(g.color1, layer, ctx.block_color);
     let c2 = ink(g.color2, layer, ctx.block_color);
+    // Both ends the same colour: every step would be that colour, so one plain fill draws the
+    // same picture without splitting the triangles into up to GRADIENT_LEVELS steps.
+    if c1 == c2 {
+        b.tris(ctx, c1, tris);
+        return;
+    }
     b.tris(ctx, mix(c1, c2, 0.5), tris);
     let Some(field) = Field::new(g, tris) else { return };
     let mut steps: Vec<Vec<Vec2>> = vec![Vec::new(); GRADIENT_LEVELS];
