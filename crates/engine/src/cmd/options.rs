@@ -15,6 +15,7 @@ use crate::{Result, Session, Settings};
 pub const PROFILE_VARS: &[&str] = &[
     "OSMODE",
     "AUTOSNAP",
+    "APBOX",
     "POLARMODE",
     "POLARANG",
     "POLARADDANG",
@@ -140,6 +141,10 @@ pub fn apply(s: &mut Session, values: &Value) -> Result<()> {
 
 /// Restore a saved [`profile`]: known variables with valid values are applied, anything else is
 /// skipped (an old or hand-edited profile never stops the app from starting).
+///
+/// A profile with AUTOSNAP but no APBOX was saved before APBOX was a profile variable. Those
+/// versions wrote AUTOSNAP without its tooltip bit (2) but always showed the snap tooltip, so such
+/// a profile keeps the tooltip on; one that has APBOX is taken as written.
 pub fn restore(s: &mut Session, saved: &Value) {
     let Some(obj) = saved.as_object() else { return };
     for (name, v) in obj.iter().take(MAX_ENTRIES) {
@@ -149,6 +154,12 @@ pub fn restore(s: &mut Session, saved: &Value) {
                 s.settings = before;
             }
         }
+    }
+    // Profiles saved before APBOX was a profile variable wrote AUTOSNAP without bit 2, yet always
+    // showed the snap tooltip: keep showing it.
+    let has = |name: &str| obj.keys().any(|k| k.trim().eq_ignore_ascii_case(name));
+    if has("AUTOSNAP") && !has("APBOX") {
+        s.settings.autosnap_tooltip = true;
     }
 }
 
@@ -160,6 +171,11 @@ pub fn reset(s: &mut Session) {
     st.osmode = d.osmode;
     st.polarmode = d.polarmode;
     st.otrack = d.otrack;
+    st.autosnap_marker = d.autosnap_marker;
+    st.autosnap_tooltip = d.autosnap_tooltip;
+    st.autosnap_magnet = d.autosnap_magnet;
+    st.autotrack_tooltip = d.autotrack_tooltip;
+    st.apbox = d.apbox;
     st.polar_flags = d.polar_flags;
     st.polarang = d.polarang;
     st.polaraddang = d.polaraddang;
@@ -299,5 +315,21 @@ mod tests {
         }
         // The snap and grid spacing are the drawing's, and stay.
         assert_eq!((after["SNAPUNIT"].clone(), after["GRIDUNIT"].clone()), (json!([2.0, 3.0]), json!([4.0, 5.0])));
+    }
+
+    /// A profile saved before APBOX existed wrote AUTOSNAP without the tooltip bit, although the
+    /// tooltip always showed: restoring it keeps the tooltip on. A profile that knows APBOX is
+    /// taken as written, and reset puts the AutoSnap settings back to their defaults.
+    #[test]
+    fn old_profiles_keep_the_autosnap_tooltip_and_reset_restores_autosnap_defaults() {
+        let mut old = Session::new();
+        restore(&mut old, &json!({"AUTOSNAP": 37, "OSMODE": 3}));
+        assert!(old.settings.autosnap_tooltip && old.settings.autosnap_marker && old.settings.autosnap_magnet);
+        let mut new = Session::new();
+        restore(&mut new, &json!({"AUTOSNAP": 37, "APBOX": 1}));
+        assert!(!new.settings.autosnap_tooltip && new.settings.apbox);
+        reset(&mut new);
+        assert!(new.settings.autosnap_tooltip && !new.settings.apbox);
+        assert_eq!(new.settings.autosnap(), Settings::default().autosnap());
     }
 }

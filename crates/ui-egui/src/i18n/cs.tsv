@@ -1747,3 +1747,10 @@ menu	Modify	Modifikace
 	Upside down	Zrcadleně svisle
 	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	Hodnoty čárkování oddělujte mezerami: kladná kreslí čárku, záporná vytváří mezeru, nula kreslí tečku.
 	Write Block Pick	Výběr pro zápis bloku
+	AutoSnap settings	Nastavení AutoSnap
+	Marker	Značka
+	Magnet	Magnet
+	Display AutoSnap tooltip	Zobrazit popisek AutoSnap
+	Display AutoSnap aperture box	Zobrazit rámeček AutoSnap
+	Display AutoTrack tooltip	Zobrazit popisek AutoTrack
+	The magnet locks the crosshair onto the snap point; the aperture box shows how near the cursor must come to find one.	Magnet přitáhne nitkový kříž k bodu uchopení; rámeček ukazuje, jak blízko se musí kurzor dostat, aby ho našel.
