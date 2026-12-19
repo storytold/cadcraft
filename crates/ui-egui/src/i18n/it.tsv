@@ -1438,6 +1438,16 @@ menu	Modify	Edita
 	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Mostra una semplice barra del titolo con i pulsanti della finestra sopra quella di CADCraft. GNOME non disegna barre del titolo per le app, quindi questa non segue il suo tema.
 	Check for updates when CADCraft starts	Controlla gli aggiornamenti all'avvio di CADCraft
 	Turned off, CADCraft never offers an update on its own; Help ▸ Check for Updates… still looks.	Se disattivato, CADCraft non propone mai un aggiornamento da solo; Aiuto ▸ Verifica aggiornamenti… continua a controllare.
+# Save As dialog: file type, version, binary DXF.
+	Save As (file picker)	Salva con nome (selezione file)
+	File type	Tipo di file
+	Save...	Salva...
+	Binary DXF	DXF binario
+	An export of the drawing as shown: the drawing keeps its own file.	Un'esportazione del disegno com'è mostrato: il disegno mantiene il proprio file.
+	Units of new drawings	Unità dei nuovi disegni
+	Imperial (inches)	Imperiali (pollici)
+	Metric (millimetres)	Metriche (millimetri)
+	New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE).	Nuovo e il primo disegno all'avvio usano queste unità, a meno che non sia impostato un modello predefinito (QNEWTEMPLATE).
 
 # ArtCraft feature naming
 	Additional Tools	Strumenti aggiuntivi
