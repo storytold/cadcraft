@@ -31,6 +31,7 @@ mod merge;
 mod mleader_content;
 mod mleader_edit;
 mod modify;
+mod vertexedit;
 pub(crate) use modify::Erased;
 pub use modify::applied_scale_factor;
 mod modify2;
@@ -208,6 +209,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(overkill::specs());
         v.extend(blocks::specs());
         v.extend(modify::specs());
+        v.extend(vertexedit::specs());
         v.extend(draworder::specs());
         v.extend(array::specs());
         v.extend(modify2::specs());

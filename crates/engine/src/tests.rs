@@ -1086,6 +1086,11 @@ fn cancel_keeps_partial_line_as_one_undo() {
 fn every_interactive_command_starts_and_cancels() {
     for c in command_specs().iter().filter(|c| c.interactive.is_some()) {
         let mut s = Session::new();
+        if c.id == "vertexedit" {
+            s.execute("line", &json!({"points":[[0,0],[5,0]]})).unwrap();
+            let handle = s.doc().unwrap().model.last().unwrap().handle;
+            s.set_selection(vec![handle]);
+        }
         if (c.enabled)(&s).is_err() {
             // Unavailable in a new drawing (e.g. pasting with an empty clipboard): refused.
             assert!(s.start(c.id).is_err() && s.running.is_none(), "{}", c.id);
