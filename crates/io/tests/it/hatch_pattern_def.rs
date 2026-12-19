@@ -109,6 +109,24 @@ fn a_solid_hatch_read_with_angle_and_scale_holds_defaults() {
     assert!(!record.iter().any(|(c, _)| *c == 52 || *c == 41), "solid HATCH writes no angle or scale: {record:?}");
 }
 
+/// A solid HATCH with a negative or tilted extrusion still holds the default angle (0): the
+/// mirrored/tilted transforms must not turn it into a nonzero angle that changes on save.
+#[test]
+fn a_solid_hatch_under_a_tilted_or_reversed_extrusion_keeps_default_angle() {
+    for normal in ["210\n0\n220\n0\n230\n-1\n", "210\n0\n220\n0.5\n230\n-0.8660254037844386\n"] {
+        let src = format!(
+            "0\nSECTION\n2\nENTITIES\n0\nHATCH\n8\n0\n10\n0\n20\n0\n30\n0\n{normal}2\nSOLID\n70\n1\n71\n0\n91\n1\n\
+             92\n2\n72\n0\n73\n1\n93\n4\n10\n1\n20\n0\n10\n3\n20\n0\n10\n3\n20\n2\n10\n1\n20\n2\n97\n0\n\
+             75\n0\n76\n1\n52\n30\n41\n2\n98\n0\n0\nENDSEC\n0\nEOF\n"
+        );
+        let h = first_hatch(&src);
+        assert!(h.solid);
+        assert_eq!((h.angle, h.scale), (0.0, 1.0), "normal {normal:?}");
+        let back = first_hatch(&save(h));
+        assert_eq!((back.angle, back.scale), (0.0, 1.0), "after save normal {normal:?}");
+    }
+}
+
 #[test]
 fn custom_pattern_lines_roundtrip_scaled_and_rotated() {
     let angle = 30f64.to_radians();

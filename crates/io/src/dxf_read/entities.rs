@@ -473,7 +473,9 @@ pub(super) fn entity_with_table_budget(
                     let dir = m.apply(Vec3::new(a.cos(), a.sin(), 0.0)).xy();
                     if dir.len() > 1e-9 { cadcraft_geom::norm_angle(dir.y.atan2(dir.x)) } else { a }
                 };
-                h.angle = plan_angle(h.angle);
+                if !h.solid {
+                    h.angle = plan_angle(h.angle);
+                }
                 if let Some(g) = h.gradient.as_mut() {
                     g.angle = plan_angle(g.angle);
                 }
@@ -490,9 +492,11 @@ pub(super) fn entity_with_table_budget(
                     v.p.x = -v.p.x;
                     v.bulge = -v.bulge;
                 }
-                let ocs_angle = h.angle;
-                h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
-                super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
+                if !h.solid {
+                    let ocs_angle = h.angle;
+                    h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
+                    super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
+                }
             }
             k
         }
