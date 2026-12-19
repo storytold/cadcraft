@@ -1198,8 +1198,6 @@ pub(crate) fn dcs_center_to_model(c: cadcraft_geom::Vec2, twist: f64, target: ca
     if m.is_finite() { m } else { c }
 }
 
-/// The display-coordinate view centre a file stores for the drawing point `m` at the middle of
-/// a view with `twist`, its target at the origin (the inverse of [`dcs_center_to_model`]).
 /// As [`dcs_center_to_model`] for a view direction `dir` (toward the viewer): the drawing point on
 /// the XY plane at the middle of the view whose display-coordinate centre is `c` about `target`.
 pub(crate) fn dcs_center_to_model_dir(
@@ -1224,6 +1222,8 @@ pub(crate) fn view_dir(d: cadcraft_geom::Vec3) -> cadcraft_geom::Vec3 {
     if d.is_finite() && d.len() > 1e-12 { d.normalized() } else { cadcraft_geom::PLAN_DIR }
 }
 
+/// The display-coordinate view centre a file stores for the drawing point `m` at the middle of
+/// a view with `twist`, its target at the origin (the inverse of [`dcs_center_to_model`]).
 pub(crate) fn model_center_to_dcs(m: cadcraft_geom::Vec2, twist: f64) -> cadcraft_geom::Vec2 {
     let c = m.rotate(twist);
     if c.is_finite() { c } else { m }
