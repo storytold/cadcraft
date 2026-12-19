@@ -560,12 +560,12 @@ fn run_clear(s: &mut Session, _p: &Value) -> Result<Value> {
 fn run_selectall(s: &mut Session, _p: &Value) -> Result<Value> {
     let space = s.space();
     let d = s.doc()?;
-    let frozen = s.viewport_frozen();
+    let view = s.select_view();
     let hs: Vec<Handle> = d
         .space(&space)
         .map(|st| {
             st.iter()
-                .filter(|e| crate::select::selectable(d, e, frozen) && d.layer(&e.common.layer).is_none_or(|l| !l.locked))
+                .filter(|e| crate::select::selectable_in(d, e, view) && d.layer(&e.common.layer).is_none_or(|l| !l.locked))
                 .map(|e| e.handle)
                 .collect()
         })
@@ -589,12 +589,12 @@ fn run_select(s: &mut Session, p: &Value) -> Result<Value> {
     let add = bool_or(p, "add", false);
     let picked: Vec<Handle> = if let Some(w) = points_param(p, "window") {
         let (Some(a), Some(b)) = (w.first(), w.get(1)) else { return Err(bad("select", "window needs 2 corners")) };
-        crate::select::select_window_in(s.doc()?, &space, s.viewport_frozen(), Bounds2::new(*a, *b), bool_or(p, "crossing", false))
+        crate::select::select_window_in_view(s.doc()?, &space, s.select_view(), Bounds2::new(*a, *b), bool_or(p, "crossing", false))
     } else if let Some(at) = point_param(p, "at") {
         let ap = f64_or(p, "aperture", s.pixel_size() * s.settings.pickbox * 1.5);
-        crate::select::pick_in(s.doc()?, &space, s.viewport_frozen(), at, ap).into_iter().collect()
+        crate::select::pick_in_view(s.doc()?, &space, s.select_view(), at, ap).into_iter().collect()
     } else if let Some(f) = points_param(p, "fence") {
-        crate::select::select_fence_in(s.doc()?, &space, s.viewport_frozen(), &f)
+        crate::select::select_fence_in_view(s.doc()?, &space, s.select_view(), &f)
     } else if ["handles", "handle"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
         // Handles named outright, less the proxies: no selection takes one in.
         let d = s.doc()?;

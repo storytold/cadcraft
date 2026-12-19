@@ -137,6 +137,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
             plot_style_table: None,
             view: Some(area),
             skip_viewport: None,
+            anno_scale: None,
             transparency,
             on_screen: true,
             cancel: None,
@@ -294,17 +295,31 @@ impl VpHighlight {
         let tolerance = viewport_highlight_tolerance(scale);
         // Entering another viewport changes what is drawn without changing the drawing.
         let frozen = st.viewport_frozen();
+        let anno = st.anno_view();
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, tolerance.to_bits(), handles, frozen, super::list::font_generation())
+            (
+                st.uid,
+                st.revision,
+                std::sync::Arc::as_ptr(&st.doc) as usize,
+                tolerance.to_bits(),
+                handles,
+                frozen,
+                anno.map(f64::to_bits),
+                super::list::font_generation(),
+            )
                 .hash(&mut h);
             h.finish()
         };
         if self.key != Some(key) {
             let ents = handles.iter().filter_map(|h| st.doc.model.get(*h)).filter(|e| !st.hidden_in_viewport(e)).map(|e| e.as_ref());
-            self.list =
-                cadcraft_render::build_entities_in_viewport(&st.doc, ents, &cadcraft_render::Options { tolerance, ..Default::default() }, frozen);
+            self.list = cadcraft_render::build_entities_in_viewport(
+                &st.doc,
+                ents,
+                &cadcraft_render::Options { tolerance, anno_scale: anno, ..Default::default() },
+                frozen,
+            );
             self.key = Some(key);
             self.list_gen = self.list_gen.wrapping_add(1);
         }

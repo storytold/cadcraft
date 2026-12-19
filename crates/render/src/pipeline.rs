@@ -41,6 +41,10 @@ pub struct Options {
     /// A layout viewport whose model-space contents are left out (its border is still drawn):
     /// the canvas draws the active viewport's contents itself, see [`viewport_content`].
     pub skip_viewport: Option<Handle>,
+    /// Annotation scale for top-level annotative entities in [`build_entities_in_viewport`]
+    /// (drawing units per paper unit, as an active MSPACE viewport draws model space). `None`
+    /// uses `CANNOSCALE`.
+    pub anno_scale: Option<f64>,
     /// Set from another thread to stop the build early (the canvas cancels a background
     /// rebuild the view no longer needs). A cancelled build returns a partial list, which the
     /// caller must discard; see [`Options::cancelled`].
@@ -67,6 +71,7 @@ impl Default for Options {
             plot_style_table: None,
             view: None,
             skip_viewport: None,
+            anno_scale: None,
             transparency: false,
             on_screen: false,
             cancel: None,

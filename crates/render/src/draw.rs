@@ -80,7 +80,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         let mode = if ctx.top == VIEWPORT_CONTENT {
             cadcraft_doc::anno_draw(e, 1.0 / ctx.xf.scale_factor().max(1e-12), ctx.d.anno_all_visible())
         } else {
-            ctx.d.anno_draw(e)
+            ctx.d.anno_draw_in(e, b.opts.anno_scale)
         };
         match mode {
             cadcraft_doc::AnnoDraw::Hidden => return,

@@ -342,6 +342,11 @@ impl Session {
     pub fn viewport_frozen(&self) -> &[String] {
         self.state().map(DocState::viewport_frozen).unwrap_or_default()
     }
+    /// The active MSPACE viewport's frozen layers and annotation scale for selections in
+    /// [`Session::space`] ([`DocState::select_view`]).
+    pub fn select_view(&self) -> crate::select::View<'_> {
+        self.state().map(DocState::select_view).unwrap_or_default()
+    }
     /// The tab being displayed: Model or a layout, regardless of MSPACE.
     pub fn layout_space(&self) -> Space {
         self.state().map(|s| s.space.clone()).unwrap_or_default()

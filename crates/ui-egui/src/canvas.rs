@@ -194,6 +194,9 @@ pub struct CanvasState {
     /// The layers frozen in the active viewport when the object and the cycling badge under the
     /// cursor were last worked out ([`cadcraft_engine::DocState::viewport_frozen`]).
     hover_frozen: Vec<String>,
+    /// The active viewport's annotation scale when the object and cycling badge under the cursor
+    /// were last worked out ([`cadcraft_engine::DocState::anno_view`]).
+    hover_anno: Option<u64>,
     /// Constraint glyphs for the parametric overlay (cached per drawing revision).
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
@@ -845,11 +848,13 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
     // The cursor picks objects (pick box, rollover highlight): "Select objects" and single-object
     // prompts, or no command with PICKFIRST on; SELECTIONPREVIEW says in which of those it shows.
     let selecting = app.session.previews_selection();
-    // What the cursor is over also depends on the layers frozen in the active viewport, and those
-    // can change while the pointer rests (VPLAYER, undo, another viewport made the active one).
+    // What the cursor is over also depends on the layers frozen in the active viewport and its
+    // annotation scale, and either can change while the pointer rests (VPLAYER, undo, another
+    // viewport made the active one).
     let refrozen = match app.session.state() {
-        Ok(st) if st.viewport_frozen() != app.canvas.hover_frozen.as_slice() => {
+        Ok(st) if st.viewport_frozen() != app.canvas.hover_frozen.as_slice() || st.anno_view().map(f64::to_bits) != app.canvas.hover_anno => {
             app.canvas.hover_frozen = st.viewport_frozen().to_vec();
+            app.canvas.hover_anno = st.anno_view().map(f64::to_bits);
             true
         }
         _ => false,
@@ -860,7 +865,7 @@ fn update_hover(app: &mut CadApp, ui: &egui::Ui, inside: bool, hover_pos: Option
         {
             let filter = app.session.settings.previewfilter;
             let ap = app.session.settings.pickbox.max(1.0) * 1.5 / scale;
-            app.canvas.hover = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), w, ap)
+            app.canvas.hover = cadcraft_engine::select::pick_in_view(&st.doc, &st.edit_space(), st.select_view(), w, ap)
                 .filter(|h| st.doc.entity(*h).is_none_or(|e| !cadcraft_engine::select::preview_filtered(&st.doc, e, filter)));
             app.canvas.hover_at = hover_pos;
         }
