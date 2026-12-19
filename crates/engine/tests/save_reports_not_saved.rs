@@ -314,6 +314,37 @@ fn ole_objects_are_not_reported() {
     }
 }
 
+/// Express Tools arc-aligned text (ARCALIGNEDTEXT) with its CLASS reaches a DWG of every version
+/// the save offers through the bridge (#4180): what the save reports as not saved and what the
+/// DWG read back holds agree.
+#[test]
+fn arc_aligned_text_is_reported_only_if_the_dwg_loses_it() {
+    use cadcraft_engine::cmd::file::{Version, not_saved_as};
+    cadcraft_io::dwg_worker::allow_in_process();
+    let text = |handle: &str, words: &str| {
+        format!(
+            "0\nARCALIGNEDTEXT\n5\n{handle}\n100\nAcDbEntity\n8\n0\n100\nAcDbArcAlignedText\n1\n{words}\n2\ntxt.shx\n7\nStandard\n\
+             10\n55\n20\n30\n30\n0\n40\n25\n41\n1\n42\n4.5\n50\n30\n51\n210\n79\n1\n90\n7\n"
+        )
+    };
+    let dxf = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nCLASSES\n0\nCLASS\n1\nARCALIGNEDTEXT\n2\nAcDbArcAlignedText\n3\nACAD Express Tools\n90\n127\n91\n2\n280\n0\n281\n1\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n",
+        text("2A", "Arc text"),
+        text("2B", "More text")
+    );
+    let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    let arc_texts = |d: &Drawing| d.model.iter().filter(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.dxf_type == "ARCALIGNEDTEXT")).count();
+    assert_eq!(arc_texts(&d), 2);
+    for v in [Version::R2000, Version::R2010, Version::R2018] {
+        let dwg = cadcraft_io::write_with(&d, "x.dwg", &cadcraft_io::SaveOptions { version: Some(v), binary: false }).unwrap();
+        let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+        let reported = not_saved_as(&d, v).get("ARCALIGNEDTEXT").copied().unwrap_or(0);
+        assert_eq!(arc_texts(&d) - arc_texts(&back), reported, "{v:?}: kept {} of {}", arc_texts(&back), arc_texts(&d));
+    }
+}
+
 /// A solid whose geometry only the data store keeps (read from a 2013+ file) has nothing to write
 /// to a DXF of 2010 or earlier, which has no data store: the save leaves it out and says so, and
 /// the interactive save knows it beforehand; 2013 and later keep it (#2334).

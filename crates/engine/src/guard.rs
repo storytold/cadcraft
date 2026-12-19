@@ -101,6 +101,15 @@ impl Interactive for Guarded {
             None
         })
     }
+    fn live_factor(&self, s: &Session, cursor: Vec2) -> Option<f64> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.live_factor(s, cursor))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in preview"));
+            None
+        })
+    }
     fn highlight(&self, s: &Session, h: cadcraft_doc::Handle, cursor: Vec2) -> Option<Vec<EntityKind>> {
         if self.broken.get().is_some() {
             return None;
@@ -171,6 +180,24 @@ impl Interactive for Guarded {
         catch_unwind(AssertUnwindSafe(|| self.inner.array_live())).unwrap_or_else(|_| {
             self.broken.set(Some("panic in prompt"));
             None
+        })
+    }
+    fn array_live_in(&self, s: &Session) -> Option<crate::ArrayLive> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.array_live_in(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn array_alive(&self, s: &Session) -> bool {
+        if self.broken.get().is_some() {
+            return false;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.array_alive(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            false
         })
     }
     fn set_array_live(&mut self, s: &mut Session, v: &crate::ArrayLive) -> Result<()> {

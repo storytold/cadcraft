@@ -19,6 +19,8 @@ use crate::dxf_ext::{self, DimVal, K};
 mod assoc;
 mod blocks;
 mod common;
+#[cfg(test)]
+pub(crate) use common::{attdef_definition_visits, reset_attdef_definition_visits};
 mod ctx;
 mod entity;
 mod header;
@@ -48,7 +50,7 @@ struct W {
     pstyles: HashMap<String, String>,
     /// Upper-case layer name → its LAYER table record handle (group 331/341 of viewports).
     layers: HashMap<String, String>,
-    /// Upper-case UCS name → its UCS table record handle (group 345 of layouts and viewports).
+    /// Upper-case UCS name → its UCS table record handle (groups 345 and 346 of viewports).
     ucss: HashMap<String, String>,
     /// Active VPORT group-345 tags (their index in `t`) waiting for the handle of the named UCS
     /// (upper case) they refer to, filled in after the UCS table is written.
@@ -56,6 +58,9 @@ struct W {
     /// Persistent reactors of source geometry: the associative hatches and DIMASSOC objects
     /// that follow it (groups `{ACAD_REACTORS 330 …}`).
     reactors: HashMap<Handle, Vec<String>>,
+    /// Extension dictionaries of annotative objects (their annotation scale contexts, see
+    /// [`crate::dxf_anno`]), by object; a dimension's DIMASSOC dictionary is written by its own.
+    xdicts: HashMap<Handle, String>,
 }
 
 /// Where the writer's own records (tables, objects, dictionaries) start numbering: above every
@@ -160,9 +165,61 @@ fn tags_kept(d: &Drawing, version: Version) -> (Vec<Tag>, std::collections::Hash
     // Kept proxies in this version's layout (#3229). Not for the DWG bridge, whose writer reads
     // them in the layout of the DWG they came from.
     proxy::proxy_layout(&mut tags, version);
+    capitalize_lookup_marker(&mut tags);
     (tags, kept)
 }
 
+/// AutoCAD's object-record subclass marker for a lookup parameter is `AcDbBlockLookUpParameter`,
+/// with a capital U, and it discards a DXF that writes any other spelling. The DWG bridge's reader
+/// (acadrust) matches the marker exactly and knows only the lower-case form, so a drawing read from
+/// a DWG carries that here; ordinary DXF output is where it must be spelled AutoCAD's way.
+fn capitalize_lookup_marker(tags: &mut [Tag]) {
+    for t in tags.iter_mut().filter(|t| t.code == 100) {
+        if t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") {
+            *t = Tag::s(100, "AcDbBlockLookUpParameter");
+        }
+    }
+}
+
+/// One record written after an entity's own, at `index`: an INSERT's ATTRIB, then its SEQEND
+/// (items of a POLYLINE's sequence are not records `entnext` reaches yet). The record's type name
+/// and groups without its `0` group; its handle (5) and owner (330) are left out: it has no
+/// handle of its own in the drawing (the writer makes one per file), and its owner is the entity.
+/// `None` past the last record, and for an entity written as a single record. AutoLISP's
+/// `entnext` and `entget` read one record at a time through it, never writing the entity's other
+/// records.
+pub fn entity_sub_record(d: &Drawing, e: &Entity, index: usize) -> Option<(String, Vec<Tag>)> {
+    let cadcraft_doc::EntityKind::Insert(i) = &e.kind else { return None };
+    if i.attribs.is_empty() {
+        return None;
+    }
+    let mut w = W {
+        t: Vec::new(),
+        next: d.handseed.max(0x100).saturating_add(0x1000),
+        used: HashSet::new(),
+        pstyles: HashMap::new(),
+        layers: HashMap::new(),
+        ucss: HashMap::new(),
+        vport_ucs: Vec::new(),
+        reactors: HashMap::new(),
+        xdicts: HashMap::new(),
+    };
+    let cx = Ctx { target: Version::R2018, legacy_columns: true, ..Ctx::default() };
+    match i.attribs.get(index) {
+        Some(a) => {
+            let base = d.block(&i.block).and_then(|b| common::attdef_base(b, &a.tag));
+            entity::attrib_record(&mut w, d, e, index, a, base, &cx);
+        }
+        None if index == i.attribs.len() => entity::seqend_record(&mut w, e),
+        None => return None,
+    }
+    let mut tags = w.t.into_iter();
+    let kind = tags.next().filter(|t| t.code == 0).map(|t| t.value.as_str())?;
+    let mut tags: Vec<Tag> = tags.filter(|t| t.code != 5 && t.code != 330).collect();
+    // Strings as AutoLISP sees them (`10^2`, not the file's `10^ 2`), as in `entity_groups`.
+    crate::dxf_read::mtext_dxf::map_text_groups(&kind, &mut tags, crate::dxf_read::mtext_dxf::decode_line);
+    Some((kind, tags))
+}
 /// The most dash elements a linetype keeps in a DWG. The DWG writer (acadrust) stores the count in
 /// one byte, so a longer pattern would come back with its count modulo 256 (none at all for 256),
 /// and a DWG save keeps the first 255 instead ([`dwg_notes`] says so).
@@ -276,6 +333,7 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
         ucss: HashMap::new(),
         vport_ucs: Vec::new(),
         reactors: HashMap::new(),
+        xdicts: HashMap::new(),
     };
     let cx = Ctx { target: Version::R2018, legacy_columns: true, ..Ctx::default() };
     let paper = d.space_of(e.handle).is_some_and(|s| !matches!(s, cadcraft_doc::Space::Model));
@@ -286,4 +344,23 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
     // Strings as AutoLISP sees them: `10^2`, not the file's `10^ 2`.
     crate::dxf_read::mtext_dxf::map_text_groups(&kind, &mut tags, crate::dxf_read::mtext_dxf::decode_line);
     (kind, tags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dxf_object_records_spell_the_lookup_marker_autocads_way() {
+        let mut tags = vec![Tag::s(0, "BLOCKLOOKUPPARAMETER"), Tag::s(100, "AcDbBlockLookupParameter"), Tag::s(94, "0")];
+        capitalize_lookup_marker(&mut tags);
+        assert_eq!(tags[1].str().trim(), "AcDbBlockLookUpParameter", "the object-record marker AutoCAD requires");
+        // The action's marker is a different class and stays as it is, and a marker already
+        // spelled AutoCAD's way is left alone.
+        let mut action = vec![Tag::s(100, "AcDbBlockLookupAction")];
+        capitalize_lookup_marker(&mut action);
+        assert_eq!(action[0].str().trim(), "AcDbBlockLookupAction");
+        capitalize_lookup_marker(&mut tags);
+        assert_eq!(tags[1].str().trim(), "AcDbBlockLookUpParameter");
+    }
 }

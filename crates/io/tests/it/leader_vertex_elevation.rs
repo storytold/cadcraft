@@ -18,7 +18,7 @@ fn drawing() -> TestResult<Drawing> {
     ] {
         for arrow in [false, true] {
             for spline in [false, true] {
-                let leader = Leader { vertices: vertices.clone(), arrow, spline, style: "Elevation".into() };
+                let leader = Leader { vertices: vertices.clone(), arrow, spline, style: "Elevation".into(), overrides: Default::default() };
                 d.add(&Space::Model, common.clone(), EntityKind::Leader(leader))?;
             }
         }
