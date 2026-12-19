@@ -106,6 +106,12 @@ fn run_color32(c: Option<MTextColor>, default: Color32) -> Color32 {
     }
 }
 
+/// The RGB picker's start value: the colour the run's swatch shows.
+fn picker_rgb(c: Option<MTextColor>, default: Color32) -> [u8; 3] {
+    let k = run_color32(c, default);
+    [k.r(), k.g(), k.b()]
+}
+
 /// Show the editor while MTEXT, or TEXTEDIT on an MTEXT, collects its text; clears its state
 /// when neither is running.
 pub fn show(app: &mut CadApp, ctx: &egui::Context) {
@@ -296,10 +302,11 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
             }
         }
         // Colour
-        let swatch = run_color32(cur.color, ui.visuals().text_color());
+        let swatch_default = ui.visuals().text_color();
+        let swatch = run_color32(cur.color, swatch_default);
         ui.menu_button(RichText::new("A").color(swatch).strong(), |ui| {
             if ui.button(crate::tl!("ByLayer")).clicked() {
-                change(st, |c| c.color = None);
+                change(st, |c| c.color = Some(MTextColor::Aci(256)));
                 refocus = true;
                 ui.close();
             }
@@ -314,10 +321,7 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
                     }
                 }
             });
-            let mut rgb = cur.color.map_or([255, 255, 255], |c| {
-                let k = color32(c);
-                [k.r(), k.g(), k.b()]
-            });
+            let mut rgb = picker_rgb(cur.color, swatch_default);
             if ui.color_edit_button_srgb(&mut rgb).changed() {
                 let v = (u32::from(rgb[0]) << 16) | (u32::from(rgb[1]) << 8) | u32::from(rgb[2]);
                 change(st, |c| c.color = Some(MTextColor::Rgb(v)));
@@ -641,6 +645,38 @@ mod tests {
         let text = Color32::from_rgb(0x1d, 0x23, 0x2b);
         assert_eq!(run_color32(Some(MTextColor::Aci(256)), text), run_color32(None, text));
         assert_ne!(run_color32(Some(MTextColor::Aci(1)), text), text);
+    }
+
+    /// The RGB picker starts from the swatch's colour: the text colour for a ByLayer or uncoloured run, not white.
+    #[test]
+    fn the_rgb_picker_starts_from_the_runs_shown_colour() {
+        let text = Color32::from_rgb(0x1d, 0x23, 0x2b);
+        assert_eq!(picker_rgb(Some(MTextColor::Aci(256)), text), [0x1d, 0x23, 0x2b]);
+        assert_eq!(picker_rgb(None, text), [0x1d, 0x23, 0x2b]);
+        assert_eq!(picker_rgb(Some(MTextColor::Rgb(0x10_20_30)), text), [0x10, 0x20, 0x30]);
+    }
+
+    /// The colour menu's ByLayer button writes `\C256;`, so the run takes the layer's colour, not the object's.
+    #[test]
+    fn the_bylayer_button_writes_aci_256() {
+        let state = State {
+            fmt: Formatted::from_contents(r"{\C5;A}B"),
+            typing: CharFmt::default(),
+            typing_at: 0,
+            top: 70.0,
+            sel: (0, 1),
+            caret: None,
+            focused: true,
+            target: None,
+        };
+        let mut harness = Harness::builder().with_size(vec2(1100.0, 300.0)).build_ui_state(|ui, state| toolbar(ui, state, 2.5), state);
+        harness.run();
+        harness.get_by_role_and_label(Role::Button, "Text color").click();
+        harness.run();
+        harness.get_by_role_and_label(Role::Button, "ByLayer").click();
+        harness.run();
+        assert_eq!(harness.state().fmt.fmt_at(0).color, Some(MTextColor::Aci(256)));
+        assert!(harness.state().fmt.to_contents().contains(r"\C256;"), "{}", harness.state().fmt.to_contents());
     }
 
     /// Clicking Diameter inserts U+2300 into both the formatted text and `to_contents()`, selects it, and leaves no unnamed widget.
