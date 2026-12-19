@@ -18,9 +18,15 @@ impl Session {
     }
 
     /// Fit the view to the extents of the space being edited (its limits when it is empty), 5%
-    /// to spare (none when that alone would overflow the height). A refused fit keeps the view, says why on the command line and returns that
-    /// message.
+    /// to spare (none when that alone would overflow the height). A refused fit keeps the view,
+    /// says why on the command line and returns that message.
     pub fn zoom_extents(&mut self) -> Result<Option<&'static str>> {
+        // Live navigation, not a command: a routine that owns the drawing must not have the
+        // viewport's stored view written under it by a double middle-click or a drawing opened
+        // from outside, as that write would join the routine's undo step ([`Session::lisp_owns_view`]).
+        if self.lisp_owns_view() {
+            return Ok(None);
+        }
         let space = self.space();
         let ext = self.doc()?.extents(&space);
         let (w, h) = self.viewport_px;
@@ -50,6 +56,12 @@ impl Session {
     /// Zoom by `factor` (> 1 zooms in) keeping `about` fixed on screen.
     pub fn zoom_about(&mut self, factor: f64, about: Vec2) -> Result<()> {
         if !(factor.is_finite() && factor > 0.0) {
+            return Ok(());
+        }
+        // The wheel and a pinch are live navigation: they leave the viewport's stored view alone
+        // while a routine owns the drawing ([`Session::lisp_owns_view`]). The session's own view
+        // still moves, so model space, paper space and a locked viewport keep zooming.
+        if self.lisp_owns_view() {
             return Ok(());
         }
         let st = self.state_mut()?;

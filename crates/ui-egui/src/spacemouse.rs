@@ -119,6 +119,13 @@ fn navigate(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     if !app.spacemouse.settings.enabled {
         return Ok(Value::Null);
     }
+    // The device and the control call both navigate without a command: while a routine owns the
+    // drawing, an unlocked viewport's stored view must not change under it
+    // ([`cadcraft_engine::Session::lisp_owns_view`]). Model space, paper space and a locked
+    // viewport move the session's view, so they keep navigating.
+    if app.session.lisp_owns_view() {
+        return Ok(Value::Null);
+    }
     let (width, height) = app.session.viewport_px;
     let aspect = width / height.max(1.0);
     let state = app.session.state_mut().map_err(|e| e.to_string())?;

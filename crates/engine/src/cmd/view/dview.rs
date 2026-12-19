@@ -37,6 +37,9 @@ pub(super) fn spec() -> CommandSpec {
         .alias(&["dv"])
         .params("{twist: degrees counterclockwise} (DVIEW TWist: the Model tab's view twist, or the active layout viewport's, an undoable edit; not in Paper space)")
         .noundo()
+        // A twist is persisted without a step of its own: the Model tab's untiled record, or the
+        // active viewport's entity.
+        .no_step_drawing()
         .interactive(|s| {
             // Refused as it starts on a layout with no active viewport.
             target(s)?;
