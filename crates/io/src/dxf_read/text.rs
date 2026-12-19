@@ -15,12 +15,15 @@ pub(super) fn attrib_props(t: &T) -> AttribProps {
 
 /// An attribute's modes from its own groups: flags (70) 4 verify and 8 preset, and Lock
 /// position, the 280 after its tag in its subclass (a 280 before the tag is the subclass version).
+/// Its field length is the 73 in its subclass (`own` ends before any embedded multiline text,
+/// whose own 73 is its line spacing style).
 pub(super) fn attrib_modes(own: &[Tag]) -> AttribModes {
     let flags = own.iter().find(|t| t.code == 70).map(Tag::i64).unwrap_or(0);
     let sub = own.iter().position(|t| t.code == 100 && t.str().trim().starts_with("AcDbAttribute")).unwrap_or(0);
     let rest = own.get(sub..).unwrap_or_default();
     let lock_position = rest.iter().position(|t| t.code == 2).is_some_and(|at| rest.iter().skip(at + 1).any(|t| t.code == 280 && t.i64() != 0));
-    AttribModes { verify: flags & 4 != 0, preset: flags & 8 != 0, lock_position, hidden: false }
+    let field_length = rest.iter().find(|t| t.code == 73).and_then(|t| i16::try_from(t.i64()).ok()).unwrap_or(0);
+    AttribModes { verify: flags & 4 != 0, preset: flags & 8 != 0, lock_position, hidden: false, field_length }
 }
 
 /// An ATTRIB's or ATTDEF's groups split at its embedded multiline text (`101 Embedded Object`):
@@ -111,17 +114,19 @@ pub(super) fn text_from(t: &T) -> Text {
         5 => HAlign::Fit,
         _ => HAlign::Left,
     };
-    let v = match t.i(73).or_else(|| t.i(74)).unwrap_or(0) {
+    // An attribute's own subclass has a 71 and a 73 of its own (multiline flag and field length),
+    // so only the groups before it count for the text generation flags and a 73 alignment.
+    let text_groups =
+        T(t.0.iter().position(|g| g.code == 100 && g.str().trim().starts_with("AcDbAttribute")).and_then(|i| t.0.get(..i)).unwrap_or(t.0));
+    let v = match text_groups.i(73).or_else(|| t.i(74)).unwrap_or(0) {
         1 => VAlign::Bottom,
         2 => VAlign::Middle,
         3 => VAlign::Top,
         _ => VAlign::Baseline,
     };
     let align = if t.f(11).is_some() { Some(t.p(11)) } else { None };
-    // Text generation flags (AcDbText's 71): 2 backwards, 4 upside down. An attribute's own
-    // subclass has a 71 of its own (its multiline flag), so only the groups before it count.
-    let text_groups = t.0.iter().position(|g| g.code == 100 && g.str().trim().starts_with("AcDbAttribute")).and_then(|i| t.0.get(..i));
-    let generation = T(text_groups.unwrap_or(t.0)).i(71).unwrap_or(0);
+    // Text generation flags (AcDbText's 71): 2 backwards, 4 upside down.
+    let generation = text_groups.i(71).unwrap_or(0);
     let mut text = Text {
         insert: t.p(10),
         align_pt: if h == HAlign::Left && v == VAlign::Baseline { None } else { align },

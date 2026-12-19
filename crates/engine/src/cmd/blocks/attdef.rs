@@ -130,6 +130,7 @@ impl AttdefM {
                 preset: self.flags & PRESET != 0,
                 lock_position: self.flags & LOCK != 0,
                 hidden: false,
+                field_length: 0,
             },
         }))?;
         Ok(Step::Done)
