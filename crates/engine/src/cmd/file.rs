@@ -409,7 +409,7 @@ pub fn on_shown_tab(st: &crate::DocState) -> Option<Drawing> {
     });
     let usable = |v: f64| v.is_finite() && v > 0.0;
     // The frame keeps its shape, or takes the sheet's.
-    let shape = old.filter(|(_, w, h)| usable(*w) && usable(*h)).map(|(_, w, h)| w / h).or_else(|| {
+    let shape = old.filter(|(_, w, h)| usable(*w) && usable(*h)).map(|(_, w, h)| w / h).filter(|r| usable(*r)).or_else(|| {
         let s = cadcraft_render::paper::sheet(d, &l.name)?;
         usable(s.size.x / s.size.y).then(|| s.size.x / s.size.y)
     });

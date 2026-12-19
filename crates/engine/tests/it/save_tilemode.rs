@@ -216,6 +216,11 @@ fn in_the_block_editor_export_and_wblock_write_the_drawing_being_edited_whatever
             s.execute(cmd, &p).unwrap();
             let back = cadcraft_io::read_dxf(&std::fs::read(&path).unwrap()).unwrap();
             assert_eq!(model_line_ends(&back), vec![5.0], "{cmd}, host on {tab}, $TILEMODE {tilemode}");
+            assert_eq!(
+                back.header.i64("TILEMODE", 0),
+                1,
+                "{cmd}: the drawing being edited has model space only, host on {tab}, $TILEMODE {tilemode}"
+            );
         }
     }
 }
@@ -244,4 +249,33 @@ fn an_export_from_a_layout_keeps_the_tab_it_shows() {
     s.execute("export", &json!({ "path": path.to_string_lossy() })).unwrap();
     let back = cadcraft_io::read_dxf(&std::fs::read(&path).unwrap()).unwrap();
     assert_eq!(back.header.i64("TILEMODE", 1), 0);
+}
+
+/// A frame whose width and height are each finite but whose ratio is not (1e200 by 1e-200) has no
+/// shape to keep: the sheet's is taken, and the shown view is still written.
+#[test]
+fn a_frame_whose_ratio_overflows_takes_the_sheets_shape() {
+    let mut d = drawing();
+    let id = d
+        .layouts
+        .iter()
+        .find(|l| l.name == "B")
+        .unwrap()
+        .entities
+        .iter()
+        .find(|e| matches!(&e.kind, EntityKind::Viewport(v) if v.is_sheet()))
+        .unwrap()
+        .handle;
+    d.modify_entity(id, |e| {
+        if let EntityKind::Viewport(v) = &mut e.kind {
+            v.width = 1e200;
+            v.height = 1e-200;
+        }
+    })
+    .unwrap();
+    let view = View { center: Vec2::new(30.0, 20.0), height: 24.0, twist: 0.0 };
+    let (_, back) = saved(d, "B", view, None);
+    let v = sheet(&back, "B").expect("the sheet viewport");
+    assert_eq!((v.view_center, v.view_height), (Vec2::new(30.0, 20.0), 24.0));
+    assert!(v.width.is_finite() && v.width > 0.0 && v.width < 1e6, "{}", v.width);
 }

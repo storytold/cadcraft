@@ -134,8 +134,17 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("export", "`binary` applies to DXF files only"));
     }
     // A drawing file records the tab that was shown, as a save does. In the Block Editor an export
-    // is of the drawing being edited (the block's objects), not of the drawing outside it.
-    let tab = if drawing_format && s.state()?.block_editor().is_none() { super::file::on_shown_tab(s.state()?) } else { None };
+    // is of the drawing being edited (the block's objects, in model space), not of the drawing outside
+    // it: it opens on Model, whatever `$TILEMODE` the drawing outside it was read with.
+    let tab = if !drawing_format {
+        None
+    } else if s.state()?.block_editor().is_none() {
+        super::file::on_shown_tab(s.state()?)
+    } else {
+        let mut d = s.doc()?.clone();
+        d.header.set_i64("TILEMODE", 1);
+        Some(d)
+    };
     let doc = match tab.as_ref() {
         Some(d) => d,
         None => s.doc()?,
