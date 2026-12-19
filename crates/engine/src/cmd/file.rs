@@ -1237,9 +1237,10 @@ const MODELER_TYPES: [&str; 3] = ["3DSOLID", "REGION", "BODY"];
 
 /// Entity types CADCraft doesn't model that the DWG bridge writes all the same: acadrust reads
 /// them from our DXF into entities of its own and writes them to DWG of every version we save,
-/// an OLE object with its frame and its embedded object's bytes unchanged. Matched exactly: the
-/// bridge gets the type as stored, and acadrust knows only this spelling of it.
-const DWG_WRITES: [&str; 1] = ["OLE2FRAME"];
+/// an OLE object with its frame and its embedded object's bytes unchanged, and Express Tools
+/// arc-aligned text (its proxy graphics are not kept, storytold/acadrust#33). Matched exactly:
+/// the bridge gets the type as stored, and acadrust knows only this spelling of it.
+const DWG_WRITES: [&str; 2] = ["OLE2FRAME", "ARCALIGNEDTEXT"];
 
 /// [`not_saved`] for a file saved as `version`. From 2013 on, a 3D solid, region or body the data
 /// store has a record for keeps its geometry and is not counted; neither are [`DWG_WRITES`], nor
