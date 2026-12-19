@@ -385,6 +385,14 @@ fn build_font_stack(language: &str) -> craft_ui::fonts::Stack {
                 stack.insert(family, usize::MAX, "system-tamil", data.clone());
             }
         }
+        // The validated Bangla face, for the same reason.
+        if language == "bn"
+            && let Some(data) = bangla_font().and_then(cached_font_data)
+        {
+            for family in [&proportional, &monospace] {
+                stack.insert(family, usize::MAX, "system-bangla", data.clone());
+            }
+        }
         // Install the validated Hebrew face in every interface so `can_show("he")` and the
         // language picker agree even on macOS hosts where Raanana.ttc is the only Hebrew face.
         if let Some(face) = hebrew_font() {
@@ -811,6 +819,76 @@ pub fn shows_tamil(language: &str) -> bool {
     language == "ta" && can_show("ta")
 }
 
+/// The Bangla letters the Bangla interface shows: its catalog, its own name and the danda (।),
+/// which Unicode keeps in the Devanagari block.
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn bangla_letters() -> &'static std::collections::BTreeSet<char> {
+    static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
+    LETTERS.get_or_init(|| {
+        include_str!("i18n/bn.tsv")
+            .lines()
+            .filter(|line| !line.starts_with('#'))
+            .filter_map(|line| line.split('\t').nth(2))
+            .flat_map(str::chars)
+            .chain("বাংলা".chars())
+            .filter(|c| ('\u{0980}'..='\u{09ff}').contains(c) || *c == '।')
+            .collect()
+    })
+}
+
+/// Whether `face` has every Bangla letter the Bangla interface shows (rejects malformed fonts and
+/// faces without Bangla).
+#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+fn covers_bangla(face: &cadcraft_fonts::ttf::Face) -> bool {
+    bangla_letters().iter().all(|c| face.has_glyph(*c))
+}
+
+/// An installed font with the Bangla letters, for the বাংলা interface, checked as [`tamil_font`] is
+/// and looked for wherever the system keeps its fonts, the user's own included. Checked once.
+pub fn bangla_font() -> Option<&'static std::path::Path> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static FOUND: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+        FOUND
+            .get_or_init(|| {
+                let candidates: &[&str] = if cfg!(target_os = "macos") {
+                    &[
+                        "/System/Library/Fonts/KohinoorBangla.ttc",
+                        "/System/Library/Fonts/Supplemental/Bangla Sangam MN.ttc",
+                        "/System/Library/Fonts/Supplemental/Bangla MN.ttc",
+                    ]
+                } else if cfg!(windows) {
+                    &["C:\\Windows\\Fonts\\Nirmala.ttc", "C:\\Windows\\Fonts\\Nirmala.ttf", "C:\\Windows\\Fonts\\vrinda.ttf"]
+                } else {
+                    &[
+                        "/usr/share/fonts/truetype/noto/NotoSansBengali-Regular.ttf",
+                        "/usr/share/fonts/noto/NotoSansBengali-Regular.ttf",
+                        "/usr/share/fonts/google-noto/NotoSansBengali-Regular.ttf",
+                        "/usr/share/fonts/google-noto-vf/NotoSansBengali[wght].ttf",
+                        "/usr/share/fonts/truetype/noto/NotoSansBengaliUI-Regular.ttf",
+                        "/usr/share/fonts/truetype/lohit-bengali/Lohit-Bengali.ttf",
+                        "/usr/share/fonts/lohit-bengali/Lohit-Bengali.ttf",
+                    ]
+                };
+                let covers = |p: &std::path::Path| {
+                    read_capped(p, MAX_UI_FONT_BYTES)
+                        .and_then(|bytes| cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).into_iter().next())
+                        .is_some_and(|face| covers_bangla(&face))
+                };
+                installed(candidates).find(|p| covers(p))
+            })
+            .as_deref()
+    }
+    #[cfg(target_arch = "wasm32")]
+    None
+}
+
+/// Whether the interface in `language` shows the Bangla letters (বাংলা in the language picker): only
+/// the Bangla interface loads a Bangla font, so only it does.
+pub fn shows_bangla(language: &str) -> bool {
+    language == "bn" && can_show("bn")
+}
+
 /// The Hangul letters the Korean interface shows: its catalog and its own name.
 fn hangul_letters() -> &'static std::collections::BTreeSet<char> {
     static LETTERS: std::sync::OnceLock<std::collections::BTreeSet<char>> = std::sync::OnceLock::new();
@@ -921,7 +999,8 @@ pub fn shows_hangul(language: &str) -> bool {
 /// with its glyphs (installed, or the CJK face this build embedded from craft-fonts), Korean a
 /// font with Hangul, العربية an installed Arabic font or the embedded Arabic face, Tiếng Việt a
 /// system interface font with its tone-marked letters ([`vietnamese_font`]), ქართული the
-/// embedded Georgian face, தமிழ் an installed Tamil font ([`tamil_font`]) or the embedded Tamil face.
+/// embedded Georgian face, தமிழ் an installed Tamil font ([`tamil_font`]) or the embedded Tamil face,
+/// and বাংলা an installed Bangla font ([`bangla_font`]) or the embedded Bangla face.
 pub fn can_show(language: &str) -> bool {
     match language {
         "ko" => shows_hangul("ko"),
@@ -930,6 +1009,7 @@ pub fn can_show(language: &str) -> bool {
         "he" => hebrew_font().is_some() || embedded_script("Hebr"),
         "ka" => embedded_script("Geor"),
         "ta" => tamil_font().is_some() || embedded_script("Taml"),
+        "bn" => bangla_font().is_some() || embedded_script("Beng"),
         l if l.starts_with("zh") => cjk_font().is_some() || embedded_script("Hans") || embedded_script("Hant"),
         _ => true,
     }
@@ -1112,6 +1192,21 @@ mod tests {
         }
     }
 
+    /// A Bangla font counts only when its first face has every letter the interface shows, the
+    /// danda and the nukta (য়, ড়) among them.
+    #[test]
+    fn bangla_font_needs_every_letter_of_the_bangla_interface() {
+        let letters = super::bangla_letters();
+        assert!("বাংলা".chars().chain(['্', '়', '।']).all(|c| letters.contains(&c)), "{letters:?}");
+        for bytes in [vec![], vec![0xff; 32]] {
+            assert!(cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).first().is_none_or(|f| !super::covers_bangla(f)));
+        }
+        if let Some(path) = super::bangla_font() {
+            let face = std::fs::read(path).ok().and_then(|bytes| cadcraft_fonts::ttf::faces(&std::sync::Arc::new(bytes)).into_iter().next());
+            assert!(face.is_some_and(|f| super::covers_bangla(&f)), "{}", path.display());
+        }
+    }
+
     /// A Tamil font counts only when its first face has every Tamil letter the interface shows:
     /// the catalog's letters, its two-part and pre-base vowel signs and the language's own name
     /// among them.
@@ -1202,6 +1297,7 @@ mod tests {
         // தமிழ் takes an installed Tamil font or the embedded Tamil face.
         assert!(super::any_script(&[face("Noto Sans Tamil", &["Taml"])], "Taml") && !super::any_script(&faces, "Taml"));
         assert_eq!(super::can_show("ta"), super::tamil_font().is_some() || super::embedded_script("Taml"));
+        assert_eq!(super::can_show("bn"), super::bangla_font().is_some() || super::embedded_script("Beng"));
         assert!(super::can_show("en") && super::can_show("uk"));
     }
 

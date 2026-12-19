@@ -35,8 +35,8 @@ impl Session {
 
     /// One line of input: each space ends an input and an empty input (two spaces in a row, a
     /// trailing space, an empty line) is Enter, which at `Command:` repeats the last command. In a
-    /// script, a free-text prompt (TEXT/MTEXT contents) takes the rest of the line, a prompt with
-    /// keywords still splits so `I 15` reaches the keyword and the value, and the line goes on
+    /// script, a free-text prompt (TEXT/MTEXT contents, a LISP `(getstring T)` or `getfiled`) takes
+    /// the rest of the line, a prompt with keywords still splits so `I 15` reaches the keyword and the value, and the line goes on
     /// after its command ends; at the command line the rest after the command ends is ignored.
     fn input_line(&mut self, line: &str, script: bool) -> Result<()> {
         let mut rest = line;
@@ -56,6 +56,11 @@ impl Session {
                 first = false;
                 rest = more;
                 continue;
+            }
+            // A script line that answers a LISP prompt for a whole line of text (`(getstring T)`)
+            // is that text, as at a CAD prompt for free text and as the command line takes it.
+            if script && self.lisp_takes_line() {
+                return self.typed(rest);
             }
             if self.running.is_none() {
                 if !script && !first {
@@ -100,18 +105,19 @@ impl Session {
     }
 
     /// Input while a dialog owns the command line. A typed line is one answer. In a script a space
-    /// still ends an answer; what is left of the line comes back. `(getstring T)` takes the whole
-    /// rest, and outside a string answer a parenthesized form stays one answer, as elsewhere in a
-    /// script. `answered` says that this script line already gave an answer.
+    /// still ends an answer; what is left of the line comes back. Whole-line text prompts take the
+    /// rest. Outside a string answer a parenthesized form stays one answer, as elsewhere in a script.
+    /// `answered` says that this script line already gave an answer.
     fn dialog_input<'a>(&mut self, rest: &'a str, script: bool, answered: bool) -> Result<Option<&'a str>> {
         if self.lisp_prompt().is_some() {
             if script {
-                let (token, more) = match self.lisp_getstring() {
-                    // `(getstring T)` takes the rest of the line.
-                    Some(true) => (rest, None),
-                    // In a string a parenthesis is ordinary text: only a space or a tab ends it.
-                    Some(false) => rest.split_once([' ', '\t']).map_or((rest, None), |(token, more)| (token, Some(more))),
-                    None => next_token(rest),
+                let (token, more) = if self.lisp_takes_line() {
+                    (rest, None)
+                } else if self.lisp_waits_for_string() {
+                    // A parenthesis is ordinary text in a string answer.
+                    rest.split_once([' ', '\t']).map_or((rest, None), |(token, more)| (token, Some(more)))
+                } else {
+                    next_token(rest)
                 };
                 self.typed(token)?;
                 return Ok(more);

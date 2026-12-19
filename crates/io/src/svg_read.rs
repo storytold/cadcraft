@@ -312,6 +312,15 @@ impl Parser {
         let mut cur = m.apply(sp.start);
 
         for seg in &sp.segs {
+            // SVG 1.1 (F.6.2) draws an arc with a zero radius as a straight line to its end point.
+            let line;
+            let seg = match seg {
+                Seg::Arc { rx, ry, end, .. } if *rx == 0.0 || *ry == 0.0 => {
+                    line = Seg::Line(*end);
+                    &line
+                }
+                _ => seg,
+            };
             match seg {
                 Seg::Line(p) => {
                     self.flush_ctrl(&mut ctrl)?;

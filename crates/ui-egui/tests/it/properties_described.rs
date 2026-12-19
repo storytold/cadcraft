@@ -204,3 +204,41 @@ fn pictures_of_the_rows() {
         h.render().unwrap().save(directory.join(name)).unwrap();
     }
 }
+
+#[test]
+fn text_typed_in_one_drawing_never_reaches_another() {
+    let texts = |app: &CadApp| -> Vec<(String, String)> {
+        app.session
+            .doc()
+            .unwrap()
+            .model
+            .iter()
+            .filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some((e.handle.hex(), t.value.clone())) } else { None })
+            .collect()
+    };
+    let mut h = palettes(|app| {
+        app.run("text", json!({ "at": [0, 0], "text": "First", "height": 1 })).unwrap();
+    });
+    let first = h.state().session.active;
+    let handle = texts(h.state())[0].0.clone();
+    // Typed into the Contents field, not confirmed yet.
+    field(&h, "First").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    field(&h, "First").type_text("Typed");
+    h.run_steps(2);
+    // Meanwhile a script or an agent opens another drawing and selects a text there with the
+    // same handle (handles repeat across drawings).
+    h.state_mut().run("new", json!({})).unwrap();
+    h.state_mut().run("text", json!({ "at": [0, 0], "text": "Second", "height": 1 })).unwrap();
+    h.state_mut().run("select", json!({ "handles": [handle] })).unwrap();
+    h.run_steps(3);
+    // Enter, as the field had focus: the second drawing keeps its text.
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(texts(h.state()), [(handle.clone(), "Second".to_string())]);
+    h.state_mut().run("document.switch", json!({ "index": first })).unwrap();
+    h.run_steps(3);
+    assert_eq!(texts(h.state()), [(handle, "First".to_string())]);
+}
