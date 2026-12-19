@@ -142,6 +142,7 @@ pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::
     let corner = prompt.as_ref().is_some_and(|p| p.corner);
     app.canvas.snap = None;
     app.canvas.track = None;
+    app.canvas.grid = None;
     if !wants_point || app.session.pending_window.is_some() {
         if !wants_point {
             app.session.tracking.clear();
@@ -157,7 +158,23 @@ pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::
     }
     app.canvas.snap = r.snap;
     app.canvas.track = r.track;
+    app.canvas.grid = r.grid;
     r.point
+}
+
+/// Where the crosshair is drawn for the pointer at `hover`: on the grid point snap mode holds the
+/// cursor on at a point prompt, so it steps from grid point to grid point; at the pointer otherwise.
+pub(super) fn crosshair_at(app: &CadApp, xf: &Xf, hover: Pos2) -> Pos2 {
+    app.canvas.grid.map(|g| xf.to_screen(g)).filter(|p| p.is_finite()).unwrap_or(hover)
+}
+
+/// Where the crosshair is drawn ([`crosshair_at`]) and its ink, taken from the surface under
+/// that centre: the painted sheet `paper` or the `surround`, or the theme's crosshair colour
+/// with no sheet.
+pub(super) fn crosshair_spot(app: &CadApp, xf: &Xf, hover: Pos2, paper: Option<Rect>, t: &Tokens, surround: Color32) -> (Pos2, Color32) {
+    let at = crosshair_at(app, xf, hover);
+    let ink = paper.map_or(t.crosshair, |paper| crate::theme::crosshair_color(if paper.contains(at) { t.paper } else { surround }));
+    (at, ink)
 }
 
 fn tooltip(p: &egui::Painter, at: Pos2, text: &str) {
