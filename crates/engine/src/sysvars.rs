@@ -32,6 +32,7 @@ const SESSION_VARS: &[&str] = &[
     "SNAPTYPE",
     "AUTOSNAP",
     "QNEWTEMPLATE",
+    "DIMLAYER",
     "GRIDMODE",
     "SNAPMODE",
     "SNAPSTYL",
@@ -80,6 +81,7 @@ const SESSION_VARS: &[&str] = &[
     "CURSORSIZE",
     "MAXARRAY",
     "ZOOMFACTOR",
+    "ZOOMWHEEL",
     "MEASUREINIT",
     "LASTPOINT",
     "AREA",
@@ -211,6 +213,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "CURSORSIZE" => json!(st.cursorsize),
         "MAXARRAY" => json!(st.maxarray),
         "ZOOMFACTOR" => json!(st.zoomfactor),
+        "ZOOMWHEEL" => json!(i32::from(st.zoomwheel)),
         "MEASUREINIT" => json!(i32::from(st.measureinit)),
         "LASTPOINT" => {
             let p = s.last_point3();
@@ -260,6 +263,8 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "BLOCKEDITOR" => json!(i32::from(s.state().is_ok_and(|d| d.block_edit.is_some()))),
         // The template NEW/QNEW start from (a profile setting, like FONTALT; "" = none).
         "QNEWTEMPLATE" => json!(s.settings.qnewtemplate),
+        // The layer new dimensions go on (a profile setting; "" = the current layer).
+        "DIMLAYER" => json!(s.settings.dimlayer),
         "CTAB" => json!(s.state().map(|d| d.space.tab_name().to_string()).unwrap_or_default()),
         // UNDO state of the drawing: Control/Auto/group bits and the number of marks.
         "UNDOCTL" => json!(s.state().ok()?.undo_ctl.bits()),
@@ -332,6 +337,15 @@ fn dimassoc(s: &Session) -> Option<i64> {
 fn as_bool(v: &Value) -> Option<bool> {
     v.as_bool().or_else(|| v.as_i64().map(|i| i != 0)).or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()).map(|i| i != 0))
 }
+/// A DIMLAYER value as the setting keeps it: exactly "" or "." is the current layer, anything else
+/// must be a valid layer name and is kept as typed, as LAYER keeps the names it makes.
+pub(crate) fn dim_layer_name(text: &str) -> Option<String> {
+    if text.is_empty() || text == "." {
+        return Some(String::new());
+    }
+    crate::cmd::valid_layer_name(text).then(|| text.to_string())
+}
+
 /// QPMODE is -1/0 (off), 1 or 2 (on) in AutoCAD; booleans work too.
 fn as_i(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_bool().map(i64::from)).or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
@@ -448,6 +462,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
             st.otrack = bits & 16 != 0;
         }
         "QNEWTEMPLATE" => st.qnewtemplate = crate::cmd::file::clean_template(v.as_str().ok_or_else(bad)?),
+        "DIMLAYER" => st.dimlayer = dim_layer_name(v.as_str().ok_or_else(bad)?).ok_or_else(bad)?,
         "POLARANG" => st.polarang = as_f64(v).filter(|a| *a > 0.0).ok_or_else(bad)?.to_radians(),
         "GRIDMODE" => st.gridmode = as_bool(v).ok_or_else(bad)?,
         "SNAPMODE" => st.snapmode = as_bool(v).ok_or_else(bad)?,
@@ -509,6 +524,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         "CURSORSIZE" => st.cursorsize = as_f64(v).ok_or_else(bad)?.clamp(1.0, 100.0),
         "MAXARRAY" => st.maxarray = as_f64(v).ok_or_else(bad)?.clamp(100.0, 10_000_000.0) as u64,
         "ZOOMFACTOR" => st.zoomfactor = as_i(v).filter(|z| (3..=100).contains(z)).ok_or_else(bad)? as u32,
+        "ZOOMWHEEL" => st.zoomwheel = small(v, 1).ok_or_else(bad)? == 1,
         "MEASUREINIT" => st.measureinit = small(v, 1).ok_or_else(bad)? == 1,
         "FONTALT" => cadcraft_fonts::ttf::set_font_alt(v.as_str().ok_or_else(bad)?),
         "FONTFALLBACK" => cadcraft_fonts::ttf::set_fallback_fonts(v.as_str().ok_or_else(bad)?),

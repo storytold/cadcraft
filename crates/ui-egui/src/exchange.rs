@@ -220,8 +220,20 @@ fn preview_texture(ctx: &egui::Context, png: &[u8]) -> Result<TextureHandle, Str
         return Err("the preview is not a PNG".into());
     }
     let img = cadcraft_io::raster::decode(png).map_err(|e| e.to_string())?;
-    let size = [img.width() as usize, img.height() as usize];
-    Ok(ctx.load_texture("plot-preview", egui::ColorImage::from_rgba_unmultiplied(size, img.rgba()), egui::TextureOptions::LINEAR))
+    let (w, h) = (img.width(), img.height());
+    // A long sheet (a 5 m strip is 10000 pixels at the preview's least 50 dpi) is shown smaller
+    // than the largest texture the graphics device takes, as it would be shown anyway.
+    let side = u32::try_from(ctx.input(|i| i.max_texture_side)).unwrap_or(u32::MAX).max(1);
+    if w.max(h) <= side {
+        let size = [w as usize, h as usize];
+        return Ok(ctx.load_texture("plot-preview", egui::ColorImage::from_rgba_unmultiplied(size, img.rgba()), egui::TextureOptions::LINEAR));
+    }
+    let k = f64::from(side) / f64::from(w.max(h));
+    let fit = |v: u32| ((f64::from(v) * k).round() as u32).clamp(1, side);
+    let full = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(w, h, img.rgba()).ok_or("the preview is not an image")?;
+    let small = image::imageops::resize(&full, fit(w), fit(h), image::imageops::FilterType::Triangle);
+    let size = [small.width() as usize, small.height() as usize];
+    Ok(ctx.load_texture("plot-preview", egui::ColorImage::from_rgba_unmultiplied(size, small.as_raw()), egui::TextureOptions::LINEAR))
 }
 
 /// The Plot Preview window: the sheet as it plots, with Print and Close.
@@ -314,6 +326,20 @@ mod tests {
         let texture = super::preview_texture(&ctx, &png).unwrap();
         assert_eq!(texture.size(), [1, 1]);
         assert!(super::preview_texture(&ctx, b"not a PNG").is_err());
+    }
+
+    /// A long sheet's preview (a 5 m strip is 10000 pixels at the preview's least 50 dpi) is
+    /// shown smaller than the largest texture the graphics device takes, not refused by it.
+    #[test]
+    fn a_long_sheet_preview_fits_the_largest_texture() {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput { max_texture_side: Some(1024), ..Default::default() });
+        for ((w, h), want) in [((5000, 20), [1024, 4]), ((20, 5000), [4, 1024]), ((8000, 1), [1024, 1]), ((1024, 10), [1024, 10])] {
+            let mut png = Vec::new();
+            cadcraft_render::raster::write_rgba_png(&mut png, w, h, &vec![200; (w * h * 4) as usize]).unwrap();
+            assert_eq!(super::preview_texture(&ctx, &png).unwrap().size(), want, "{w} x {h}");
+        }
+        ctx.end_pass().textures_delta.clear();
     }
 
     #[test]
