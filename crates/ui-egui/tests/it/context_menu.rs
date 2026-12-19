@@ -74,29 +74,6 @@ fn context_menu_selection(app: &mut CadApp) {
     assert!(app.session.selection().is_empty());
 }
 
-/// egui delivers Cmd/Ctrl+C, X and V as clipboard events, not key presses: they run the
-/// clipboard commands.
-#[test]
-fn clipboard_events_run_the_clipboard_commands() {
-    let mut app = CadApp::new(Session::new(), Services::default());
-    app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap();
-    let h = app.session.doc().unwrap().model.handles();
-    app.session.set_selection(h);
-    // Only the shortcut table runs here, no app UI: the drawing that keeps the clipboard events in egui while it is
-    // shown is not drawn, so the runtime is not installed.
-    let ctx = egui::Context::default();
-    let frame = |app: &mut CadApp, events: Vec<egui::Event>| {
-        ctx.begin_pass(egui::RawInput { events, ..Default::default() });
-        cadcraft_ui_egui::menus::shortcuts(app, &ctx);
-        ctx.end_pass().textures_delta.clear();
-    };
-    frame(&mut app, vec![egui::Event::Copy]);
-    assert_eq!(app.session.clipboard.len(), 1, "Copy with a selection copies it");
-    frame(&mut app, vec![egui::Event::Paste("text from another program".into())]);
-    assert_eq!(app.session.running.as_ref().map(|r| r.id.as_str()), Some("pasteclip"));
-    assert!(app.session.prompt_text().contains("insertion point"));
-}
-
 /// (label, id, enabled) of the object snap menu's items (#393).
 fn snap_items(app: &CadApp) -> Vec<(String, String, bool)> {
     let mut out = Vec::new();
@@ -343,12 +320,13 @@ fn a_held_paste_is_cancelled_by_escape_and_runs_once() {
     frame(&mut app, paste(), 0.1);
     assert_eq!(running(&app), None, "the late answer does not paste again");
 
-    // An ordinary Ctrl+V after that still pastes.
+    // An ordinary plain-text Ctrl+V after that is command-line text, not a drawing paste.
     frame(&mut app, paste(), 2.0);
-    assert_eq!(running(&app).as_deref(), Some("pasteclip"));
+    assert_eq!(running(&app), None);
     app.session.cancel();
 
-    // A Ctrl+V that comes before the late answer takes its place: the two together paste once.
+    // A Ctrl+V that comes before the late answer takes its place: the first is consumed as the
+    // late answer, and the next plain-text Ctrl+V is command-line text, not a drawing paste.
     app.start("pasteclip");
     frame(&mut app, vec![], 0.01);
     frame(&mut app, vec![], 0.6);
@@ -356,7 +334,7 @@ fn a_held_paste_is_cancelled_by_escape_and_runs_once() {
     frame(&mut app, paste(), 0.1);
     assert_eq!(running(&app), None, "the Ctrl+V is the answer");
     frame(&mut app, paste(), 0.1);
-    assert_eq!(running(&app).as_deref(), Some("pasteclip"), "the answer is then the paste");
+    assert_eq!(running(&app), None, "plain text is command-line text, not a drawing paste");
     app.session.cancel();
 
     // A slow answer (Wayland reads asynchronously) is still that request's, not a second paste.
@@ -367,13 +345,14 @@ fn a_held_paste_is_cancelled_by_escape_and_runs_once() {
     frame(&mut app, paste(), 2.0);
     assert_eq!(running(&app), None, "a late answer pastes nothing");
 
-    // The window answers within its delivery budget or never: after that a `Paste` is a Ctrl+V.
+    // The window answers within its delivery budget or never: after that a plain-text `Paste`
+    // is ordinary command-line text, not a drawing paste.
     app.start("pasteclip");
     frame(&mut app, vec![], 0.01);
     frame(&mut app, vec![], 0.6);
     app.session.cancel();
     frame(&mut app, paste(), 10.0);
-    assert_eq!(running(&app).as_deref(), Some("pasteclip"));
+    assert_eq!(running(&app), None);
     app.session.cancel();
 
     // Typing another command, even one of the interface's own, drops a held paste.
@@ -412,7 +391,8 @@ fn a_held_paste_is_cancelled_by_escape_and_runs_once() {
 }
 
 /// Where the window answers in the next frame or not at all, a request stops being answerable
-/// after that frame: the paste falls back at once and a later `Paste` is an ordinary Ctrl+V.
+/// after that frame: the paste falls back at once and a later plain-text `Paste` is ordinary
+/// command-line text, not a drawing paste or an answer.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn without_late_answers_a_paste_after_the_next_frame_is_ordinary() {
@@ -442,7 +422,7 @@ fn without_late_answers_a_paste_after_the_next_frame_is_ordinary() {
     assert_eq!(running(&app).as_deref(), Some("pasteclip"), "no answer: pasted without waiting for the deadline");
     app.session.cancel();
     frame(&mut app, paste());
-    assert_eq!(running(&app).as_deref(), Some("pasteclip"), "a Ctrl+V after that is not an answer");
+    assert_eq!(running(&app), None, "a plain-text Ctrl+V after that is not an answer or a drawing paste");
     app.session.cancel();
 
     // An answer in the next frame completes the paste, once.
@@ -455,10 +435,10 @@ fn without_late_answers_a_paste_after_the_next_frame_is_ordinary() {
     frame(&mut app, vec![]);
     assert_eq!(running(&app), None);
 
-    // A Ctrl+V in the frame the request goes out is not its answer.
+    // A plain-text Ctrl+V in the frame the request goes out is not its answer.
     app.start("pasteblock");
     frame(&mut app, paste());
-    assert_eq!(running(&app).as_deref(), Some("pasteclip"), "the Ctrl+V pastes");
+    assert_eq!(running(&app), None, "the Ctrl+V is not its answer and stays command-line text");
 }
 
 /// A paste command the user bound to a key of its own reads the system clipboard first, like a

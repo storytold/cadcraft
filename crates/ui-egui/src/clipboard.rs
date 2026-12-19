@@ -23,7 +23,14 @@ fn text_id() -> egui::Id {
 /// Line endings normalised (pasted text arrives with `\n`), so our own text is recognised.
 fn hash(text: &str) -> u64 {
     let mut h = DefaultHasher::new();
-    text.replace("\r\n", "\n").hash(&mut h);
+    // Hash without allocating another clipboard-sized string.
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\r' && chars.peek() == Some(&'\n') {
+            continue;
+        }
+        c.hash(&mut h);
+    }
     h.finish()
 }
 
@@ -49,22 +56,34 @@ pub enum ShortcutAction {
 
 /// The actions the Cut/Copy/Paste events of this frame ask for. Pasted DXF text that isn't our
 /// own last copy (another CADCraft's) becomes the clipboard first; non-DXF tab-separated table text
-/// starts `pastetable`.
+/// starts `pastetable`; other plain text stays in this window's events for the command line.
 ///
 /// `fired` holds the events a floating panel's window ran as framework commands ([`CadApp::queue_fired_edits`]); they
 /// come before this window's own.
 pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::Event>) -> Vec<ShortcutAction> {
     // Each event with its Shift: the fired chords have none, whatever is held by the time this window reads them.
-    let events: Vec<(egui::Event, bool)> = ctx.input(|i| {
-        let own = i.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)));
-        fired.into_iter().map(|e| (e, false)).chain(own.map(|e| (e.clone(), i.modifiers.shift))).collect()
-    });
+    // Taking this window's events without cloning avoids copying a clipboard-sized payload.
+    let shift = ctx.input(|i| i.modifiers.shift);
+    let own = ctx.input_mut(|i| std::mem::take(&mut i.events));
+    let mut last_hash = ctx.data(|d| d.get_temp::<u64>(text_id()));
+    let mut kept = Vec::with_capacity(own.len());
     let mut out = Vec::new();
-    for (e, shift) in events {
+    let events = fired.into_iter().map(|e| (e, false, false)).chain(own.into_iter().map(|e| (e, shift, true)));
+    for (e, shift, own) in events {
         let paste_cmd = || if shift { "pasteblock" } else { "pasteclip" };
         match e {
-            egui::Event::Copy => out.push(ShortcutAction::Command(if shift { "copybase" } else { "copyclip" })),
-            egui::Event::Cut => out.push(ShortcutAction::Command("cutclip")),
+            egui::Event::Copy => {
+                if own {
+                    kept.push(egui::Event::Copy);
+                }
+                out.push(ShortcutAction::Command(if shift { "copybase" } else { "copyclip" }));
+            }
+            egui::Event::Cut => {
+                if own {
+                    kept.push(egui::Event::Cut);
+                }
+                out.push(ShortcutAction::Command("cutclip"));
+            }
             egui::Event::Paste(text) => {
                 // The oldest request sent in an earlier frame and still unanswered gets this
                 // `Paste`. It completes the held command only if the command asked for that
@@ -78,10 +97,11 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 let held = if mine { app.paste.wait.take().map(|(p, _, _)| p) } else { None };
                 // The text is the system clipboard's either way, so a stale answer still counts.
                 let h = hash(&text);
-                let is_dxf = if ctx.data(|d| d.get_temp::<u64>(text_id())) == Some(h) {
+                let own_copy = last_hash == Some(h) && !app.session.clipboard.is_empty();
+                let is_dxf = if own_copy {
                     true
                 } else if clipboard::load_system_text(&mut app.session, &text) {
-                    ctx.data_mut(|d| d.insert_temp(text_id(), h));
+                    last_hash = Some(h);
                     true
                 } else {
                     false
@@ -89,8 +109,12 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 if held.is_none() && answered.is_some() {
                     continue;
                 }
+                // While the user is typing or a command asks for input, a TSV clipboard paste is
+                // command-line text rather than a new table.
+                let command_line_owns = own && (!app.cmd.buffer.is_empty() || app.session.prompting());
                 if !is_dxf
                     && !shift
+                    && !command_line_owns
                     && cadcraft_engine::cmd::table::is_tsv_table(&text)
                     && (held.is_none() || held.as_ref().is_some_and(|p| p.id == "pasteclip"))
                 {
@@ -98,14 +122,36 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                     continue;
                 }
                 // A paste asked for from a menu or the command line is the command that was held.
-                match held {
-                    Some(p) if p.line.is_some() => run_now(app, p),
-                    Some(p) => out.push(ShortcutAction::Command(p.id)),
-                    None => out.push(ShortcutAction::Command(paste_cmd())),
+                if let Some(p) = held {
+                    if p.line.is_some() {
+                        run_now(app, p);
+                    } else {
+                        out.push(ShortcutAction::Command(p.id));
+                    }
+                    continue;
+                }
+                if is_dxf {
+                    out.push(ShortcutAction::Command(paste_cmd()));
+                    continue;
+                }
+                // Plain text from this window's clipboard chord belongs to the command line; a
+                // floating panel's paste (no event of its own here) keeps pasting what it asked for.
+                if own {
+                    kept.push(egui::Event::Paste(text));
+                } else {
+                    out.push(ShortcutAction::Command(paste_cmd()));
                 }
             }
-            _ => {}
+            other => {
+                if own {
+                    kept.push(other);
+                }
+            }
         }
+    }
+    ctx.input_mut(|i| i.events = kept);
+    if let Some(h) = last_hash {
+        ctx.data_mut(|d| d.insert_temp(text_id(), h));
     }
     out
 }
