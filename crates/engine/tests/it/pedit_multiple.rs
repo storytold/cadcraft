@@ -420,6 +420,42 @@ fn cancel_before_conversion_does_not_take_another_commands_undo() {
 }
 
 #[test]
+fn cancel_after_undoing_the_other_command_keeps_its_redo() {
+    let mut s = Session::new();
+    s.execute("spline", &spline_pts(&[[0.0, 0.0], [2.0, 2.0], [4.0, 0.0]])).unwrap();
+    for t in ["PEDIT", "M", "ALL", "", "Y"] {
+        s.cmdline(t).unwrap();
+    }
+    s.execute("line", &json!({ "points": [[0.0, 20.0], [10.0, 20.0]] })).unwrap();
+    assert_eq!(s.undo().unwrap().as_deref(), Some("Line"));
+    assert!(!s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Line(_))));
+    s.input(cadcraft_engine::Input::Cancel).unwrap();
+    assert!(s.running.is_none());
+    assert!(s.doc().unwrap().model.iter().all(|e| matches!(e.kind, EntityKind::Spline(_))));
+    assert_eq!(s.redo().unwrap().as_deref(), Some("Line"));
+    assert!(s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Line(_))));
+}
+
+#[test]
+fn a_later_edit_stays_its_own_undo_after_the_spline_is_converted() {
+    let mut s = Session::new();
+    s.execute("spline", &spline_pts(&[[0.0, 0.0], [2.0, 3.0], [4.0, 0.0]])).unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle;
+    s.set_selection(vec![h]);
+    s.cmdline("PEDIT").unwrap();
+    s.cmdline("Y").unwrap();
+    s.cmdline("").unwrap();
+    s.execute("line", &json!({ "points": [[0.0, 20.0], [10.0, 20.0]] })).unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none());
+    assert_eq!(s.undo().unwrap().as_deref(), Some("Line"));
+    assert!(!s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Line(_))));
+    assert!(matches!(s.doc().unwrap().entity(h).unwrap().kind, EntityKind::LwPolyline(_)), "the conversion stays");
+    assert_eq!(s.undo().unwrap().as_deref(), Some("Polyline"));
+    assert!(matches!(s.doc().unwrap().entity(h).unwrap().kind, EntityKind::Spline(_)));
+}
+
+#[test]
 fn undo_does_not_restore_a_spline_on_a_layer_locked_after_conversion() {
     let mut s = Session::new();
     s.execute("spline", &spline_pts(&[[0.0, 0.0], [2.0, 3.0], [4.0, 0.0]])).unwrap();

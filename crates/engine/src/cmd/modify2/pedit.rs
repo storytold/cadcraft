@@ -610,7 +610,8 @@ impl Interactive for PeditM {
                     "decurve" | "d" => {
                         // Within the session, Decurve restores the frame before Fit/Spline.
                         let h = self.h.ok_or_else(|| other("No polyline."))?;
-                        if curves::is_locked(s, h) {
+                        // Only the spline this command converted: other polylines keep the old path.
+                        if self.converted.is_some() && curves::is_locked(s, h) {
                             return Err(other("The object is on a locked layer."));
                         }
                         self.snapshot(s);
@@ -628,12 +629,14 @@ impl Interactive for PeditM {
                     "ltype gen" | "l" => self.apply(s, "ltypegen", json!({}))?,
                     "reverse" | "r" => self.apply(s, "reverse", json!({}))?,
                     "undo" | "u" => {
-                        let h = self.h.ok_or_else(|| other("No polyline."))?;
-                        if curves::is_locked(s, h) {
+                        if self.converted.is_some()
+                            && let Some(h) = self.h
+                            && curves::is_locked(s, h)
+                        {
                             return Err(other("The object is on a locked layer."));
                         }
                         self.undo_split(s)?;
-                        if let Some(k) = self.history.pop() {
+                        if let (Some(h), Some(k)) = (self.h, self.history.pop()) {
                             let spline = matches!(k, EntityKind::Spline(_));
                             if spline && !self.converted.as_ref().is_some_and(|pl| matches!(&curves::entity(s, h).ok().as_ref().map(|e| &e.kind), Some(EntityKind::LwPolyline(cur)) if cur == pl))
                             {
