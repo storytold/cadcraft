@@ -1,4 +1,3 @@
-use super::display::Kind;
 use super::draw::stroke_with;
 use super::props::default_lineweight;
 use super::text_entity::{layout_mtext_entity, place_text_entity, style_font, text_style};
@@ -98,7 +97,9 @@ pub(crate) fn dimension(
         LineRole::Dim => (dim_rgb, dim_lw, dim_lt.as_ref()),
     };
     // The text's marks (arc length symbol, DIMINSPECT frame) come last, over the text background.
-    for (i, l) in g.lines.iter().enumerate().filter(|(i, _)| !g.text_marks.contains(i)) {
+    // A selection along a fence takes a dimension's straight lines, not a curve's chords.
+    let skipped: &[usize] = if b.straight { &g.curves } else { &[] };
+    for (i, l) in g.lines.iter().enumerate().filter(|(i, _)| !g.text_marks.contains(i) && !skipped.contains(i)) {
         let (rgb, w, t) = line_style(i);
         stroke_with(b, ctx, rgb, w, t, ltscale, l);
     }
@@ -106,7 +107,7 @@ pub(crate) fn dimension(
         b.tris(ctx, dim_rgb, t);
     }
     dim_text_fill(b, ctx, e, &style, &g.text_fill);
-    for (i, l) in g.lines.iter().enumerate().filter(|(i, _)| g.text_marks.contains(i)) {
+    for (i, l) in g.lines.iter().enumerate().filter(|(i, _)| g.text_marks.contains(i) && !skipped.contains(i)) {
         let (rgb, w, t) = line_style(i);
         stroke_with(b, ctx, rgb, w, t, ltscale, l);
     }
@@ -133,10 +134,8 @@ pub(crate) fn dim_text_fill(b: &mut Builder, ctx: &Ctx, e: &Entity, style: &cadc
     };
     let n = b.list.prims.len();
     b.tris(ctx, ink(style.text_fill_color, layer_color, own), &[*p0, *p1, *p2, *p0, *p2, *p3]);
-    if style.text_fill == 1
-        && let Some(p) = b.list.prims.get_mut(n)
-    {
-        p.kind = Kind::Mask;
+    if style.text_fill == 1 {
+        b.mask(n);
     }
 }
 

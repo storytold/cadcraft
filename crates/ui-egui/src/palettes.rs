@@ -9,7 +9,7 @@ use crate::CadApp;
 use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 
-/// Rows the engine describes (text, mtext, dimensions).
+/// Rows the engine describes (text, mtext, dimensions, layout viewports).
 mod described;
 #[cfg(test)]
 mod layer_menu_tests;
@@ -77,6 +77,7 @@ pub const DRAFTING: &[(&str, &[Tool], &[Tool])] = &[
             (Icon::Erase, "erase", "Erase"),
             (Icon::Lengthen, "lengthen", "Lengthen"),
             (Icon::MatchProp, "matchprop", "Match Properties"),
+            (Icon::List, "rename", "Rename Drawing Objects..."),
         ],
     ),
     (
@@ -1329,7 +1330,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         });
     };
-    // Text, mtext and dimensions: the rows the engine describes, for one or many of them.
+    // Text, mtext, dimensions and layout viewports: the rows the engine describes, for one or many of them.
     let desc = described::described(ui, app, &sel);
     let mut edit: Option<described::Edit> = None;
     let drawn = desc.as_ref().is_some_and(|desc| described::groups(ui, d, desc, ids, &mut edit, &mut bad));

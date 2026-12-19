@@ -182,6 +182,24 @@ impl Interactive for Guarded {
             None
         })
     }
+    fn array_live_in(&self, s: &Session) -> Option<crate::ArrayLive> {
+        if self.broken.get().is_some() {
+            return None;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.array_live_in(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            None
+        })
+    }
+    fn array_alive(&self, s: &Session) -> bool {
+        if self.broken.get().is_some() {
+            return false;
+        }
+        catch_unwind(AssertUnwindSafe(|| self.inner.array_alive(s))).unwrap_or_else(|_| {
+            self.broken.set(Some("panic in prompt"));
+            false
+        })
+    }
     fn set_array_live(&mut self, s: &mut Session, v: &crate::ArrayLive) -> Result<()> {
         if let Some(m) = self.broken.get() {
             return Err(EngineError::Internal(self.inner.name().to_ascii_lowercase(), m.into()));

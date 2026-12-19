@@ -224,7 +224,15 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Spline(s) => {
             w.s(0, "SPLINE");
             common(w, e, owner, paper, "AcDbSpline");
-            let flags = 8 | i64::from(s.closed) | if s.is_periodic() { 2 } else { 0 } | if s.weights.is_empty() { 0 } else { 4 };
+            // A fit spline's square-root (64) or uniform (128) knot spacing: a DWG keeps fit data
+            // without knots, so the DWG writer stores it from here (chord, 0, is its default).
+            let spacing = match s.fit_opts.knots {
+                _ if s.fit.is_empty() => 0,
+                cadcraft_geom::KnotParam::Chord => 0,
+                cadcraft_geom::KnotParam::SqrtChord => 64,
+                cadcraft_geom::KnotParam::Uniform => 128,
+            };
+            let flags = 8 | i64::from(s.closed) | if s.is_periodic() { 2 } else { 0 } | if s.weights.is_empty() { 0 } else { 4 } | spacing;
             // AutoCAD 2024 rebuilds a spline with fit data from its fit points and end tangents,
             // whatever its flags say. A closed one starts at its first fit point, has it again at
             // the end and its tangent where it closes at both ends: without the point AutoCAD
@@ -242,7 +250,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.i(74, (s.fit.len() + usize::from(closing)) as i64);
             w.f(42, 1e-10);
             w.f(43, 1e-10);
-            // Fit data: tolerance and end tangents (the knot parametrisation is implied by the knots).
+            // Fit data: tolerance and end tangents (the knot spacing is in group 70).
             if !s.fit.is_empty() {
                 w.f(44, s.fit_opts.tolerance);
                 let (lo, hi) = s.domain();
@@ -321,7 +329,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.s(0, "TEXT");
             common(w, e, owner, paper, "AcDbText");
             thickness(w, e);
-            text_tags(w, d, t, None, None, (e.handle, 0));
+            text_tags(w, d, t, None, None, (e.handle, 0), e.common.matches_layout_orientation());
             cx.anno_xdata(w, e);
         }
         // Closed polylines, one per loop (`dxf_region`): REGION's own data is ACIS.
@@ -342,7 +350,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
         EntityKind::AttDef(a) => {
             w.s(0, "ATTDEF");
             common(w, e, owner, paper, "AcDbText");
-            text_tags(w, d, &a.text, Some((a, cx.target)), Some(&a.prompt), (e.handle, 0));
+            text_tags(w, d, &a.text, Some((a, cx.target)), Some(&a.prompt), (e.handle, 0), false);
             if cx.target >= Version::R2007 {
                 multiline_tags(w, a, true);
             }
@@ -450,7 +458,7 @@ pub(super) fn attrib_record(w: &mut W, d: &Drawing, e: &Entity, index: usize, a:
         w.i(60, 1);
     }
     w.s(100, "AcDbText");
-    text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index));
+    text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index), false);
     if cx.target >= Version::R2007 {
         multiline_tags(w, a, false);
     }
