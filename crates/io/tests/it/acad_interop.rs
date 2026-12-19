@@ -326,6 +326,91 @@ fn negative_dimlfac_follows_the_dimension_space() {
     assert!((stored_measurement(&paper) - 200.0).abs() < 1e-9, "paper space uses the absolute DIMLFAC");
 }
 
+/// The number in the text of the dimension block CADCraft's direct DXF output writes.
+fn block_text_value(d: &Drawing) -> f64 {
+    block_text_value_in(&write_dxf(d))
+}
+
+/// The same number in the DXF read back from `d`'s DWG.
+fn block_text_value_dwg(d: &Drawing) -> f64 {
+    block_text_value_in(&dxf_of_dwg(d))
+}
+
+fn block_text_value_in(dxf: &str) -> f64 {
+    let t = tags(dxf);
+    let mtext = t.iter().position(|(c, v)| *c == 0 && v == "MTEXT").expect("the dimension block's text");
+    let text = &t[mtext..].iter().find(|(c, _)| *c == 1).expect("its group 1").1;
+    let value = text.rsplit(';').next().unwrap_or(text);
+    value.chars().filter(|c| c.is_ascii_digit() || matches!(c, '-' | '.')).collect::<String>().parse().unwrap()
+}
+
+#[test]
+fn negative_dimlfac_text_follows_the_dimension_space() {
+    let model = with_linear_factor(linear(0.0), -2.0);
+    let raw = block_text_value(&with_linear_factor(linear(0.0), 1.0));
+    assert!(raw > 0.0);
+    let in_model = block_text_value(&model);
+    assert!((in_model - raw).abs() < 1e-9, "model space writes the measurement unscaled, not {in_model}");
+
+    let entity = model.model.iter().next().expect("the linear dimension");
+    let mut paper = Drawing::new_metric();
+    paper.dim_styles = model.dim_styles.clone();
+    paper.add(&Space::Paper("Layout1".into()), entity.common.clone(), entity.kind.clone()).unwrap();
+    let in_paper = block_text_value(&paper);
+    assert!((in_paper - 2.0 * raw).abs() < 1e-9, "paper space writes it times the absolute DIMLFAC, not {in_paper}");
+
+    // DWG goes through the same writer.
+    let (in_model, in_paper) = (block_text_value_dwg(&model), block_text_value_dwg(&paper));
+    assert!((in_model - raw).abs() < 1e-9 && (in_paper - 2.0 * raw).abs() < 1e-9, "DWG: model {in_model}, paper {in_paper}, unscaled {raw}");
+}
+
+#[test]
+fn negative_dimlfac_text_midpoint_follows_the_dimension_space() {
+    // Text over the first extension line (DIMJUST 3) sits further along it the longer it is.
+    let in_paper = |factor: f64| {
+        let mut model = with_linear_factor(linear(0.0), factor);
+        model.dim_styles.last_mut().expect("S25").text_just = 3;
+        let entity = model.model.iter().next().expect("the linear dimension");
+        let mut paper = Drawing::new_metric();
+        paper.dim_styles = model.dim_styles.clone();
+        paper.add(&Space::Paper("Layout1".into()), entity.common.clone(), entity.kind.clone()).unwrap();
+        text_midpoint_dxf(&paper)
+    };
+    let (scaled, negative, unscaled) = (in_paper(1000.0), in_paper(-1000.0), in_paper(1.0));
+    assert!((scaled.1 - unscaled.1).abs() > 1e-6, "the longer number moves the text: {scaled:?} vs {unscaled:?}");
+    assert!(
+        (negative.0 - scaled.0).abs() < 1e-9 && (negative.1 - scaled.1).abs() < 1e-9,
+        "paper space places it as DIMLFAC 1000: {negative:?} vs {scaled:?}"
+    );
+}
+
+#[test]
+fn negative_dimlfac_on_a_later_layout_writes_paper_space_values() {
+    // Layouts after the first are written inside their *Paper_Space blocks, not in ENTITIES.
+    let on_layout = |layout: &str| {
+        let mut model = with_linear_factor(linear(0.0), -1000.0);
+        model.dim_styles.last_mut().expect("S25").text_just = 3;
+        let entity = model.model.iter().next().expect("the linear dimension");
+        let mut paper = Drawing::new_metric();
+        paper.dim_styles = model.dim_styles.clone();
+        paper.add(&Space::Paper(layout.into()), entity.common.clone(), entity.kind.clone()).unwrap();
+        (stored_measurement_dxf(&paper), text_midpoint_dxf(&paper), block_text_value(&paper))
+    };
+    let (first, later) = (on_layout("Layout1"), on_layout("Layout2"));
+    assert!((first.0 - 100_000.0).abs() < 1e-6 && (first.2 - first.0).abs() < 1e-6, "the first layout: {first:?}");
+    assert!((later.2 - later.0).abs() < 1e-6, "group 42 and the block text agree on a later layout: {later:?}");
+    assert!((later.0 - first.0).abs() < 1e-6, "group 42 as on the first layout: {later:?} vs {first:?}");
+    assert!((later.1.0 - first.1.0).abs() < 1e-9 && (later.1.1 - first.1.1).abs() < 1e-9, "group 11 as on the first layout: {later:?} vs {first:?}");
+}
+
+/// Group 11 (the text midpoint) in CADCraft's direct DXF output.
+fn text_midpoint_dxf(d: &Drawing) -> (f64, f64) {
+    let t = tags(&write_dxf(d));
+    let dim = t.iter().position(|(c, v)| *c == 0 && v == "DIMENSION").unwrap();
+    let group = |code: i32| t[dim..].iter().find(|(c, _)| *c == code).unwrap().1.parse::<f64>().unwrap();
+    (group(11), group(21))
+}
+
 /// Group 42 in CADCraft's direct DXF output.
 fn stored_measurement_dxf(d: &Drawing) -> f64 {
     let t = tags(&write_dxf(d));
@@ -333,12 +418,16 @@ fn stored_measurement_dxf(d: &Drawing) -> f64 {
     t[dim..].iter().find(|(c, _)| *c == 42).unwrap().1.parse().unwrap()
 }
 
-/// Group 42 of a dimension in the DXF AutoCAD reads from `d`'s DWG.
-fn stored_measurement(d: &Drawing) -> f64 {
+/// The DXF of `d`'s DWG.
+fn dxf_of_dwg(d: &Drawing) -> String {
     cadcraft_io::dwg_worker::allow_in_process();
     let dwg = write_with(d, "case.dwg", &SaveOptions { version: Some(Version::R2018), binary: false }).unwrap();
-    let dxf = String::from_utf8(craft_dwg::dwg_to_dxf(&dwg).unwrap()).unwrap();
-    let t = tags(&dxf);
+    String::from_utf8(craft_dwg::dwg_to_dxf(&dwg).unwrap()).unwrap()
+}
+
+/// Group 42 of a dimension in the DXF AutoCAD reads from `d`'s DWG.
+fn stored_measurement(d: &Drawing) -> f64 {
+    let t = tags(&dxf_of_dwg(d));
     let dim = t.iter().position(|(c, v)| *c == 0 && v == "DIMENSION").unwrap();
     t[dim..].iter().find(|(c, _)| *c == 42).unwrap().1.parse().unwrap()
 }
@@ -608,6 +697,137 @@ fn an_untouched_attribute_keeps_its_stored_point_when_one_before_it_is_removed()
     .unwrap();
     let back = attrib_starts(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
     assert!(back.len() == 1 && (back[0] - 70.0).abs() < 1e-6, "the attribute left is untouched and keeps its point: {back:?}");
+}
+
+/// The same for an Aligned or Fit attribute, whose height and width factor are the file's own
+/// measure of the string (#3927): with an attribute before it removed, or one put before it, an
+/// untouched one keeps them as read.
+#[test]
+fn an_untouched_fitted_attribute_keeps_its_read_size_when_one_before_it_is_removed_or_added() {
+    // `fit` is group 72: 3 Aligned, 5 Fit, between x = 100 and x = 130.
+    let attrib = |y: f64, value: &str, tag: &str, fit: u8, height: f64, width: f64| {
+        format!(
+            "0\nATTRIB\n8\n0\n10\n100.0\n20\n{y}\n30\n0\n40\n{height}\n1\n{value}\n41\n{width}\n2\n{tag}\n70\n0\n72\n{fit}\n11\n130.0\n21\n{y}\n31\n0\n"
+        )
+    };
+    let dxf = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\n0\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n\
+         0\nATTRIB\n8\n0\n10\n60.0\n20\n5.0\n30\n0\n40\n2.5\n1\nFIRST\n2\nT1\n70\n0\n72\n1\n11\n100.0\n21\n5.0\n31\n0\n{}{}0\nSEQEND\n8\n0\n0\nENDSEC\n0\nEOF\n",
+        attrib(15.0, "FITTED", "T2", 5, 2.5, 0.6),
+        attrib(25.0, "ALIGNED", "T3", 3, 1.25, 1.0),
+    );
+    // Tag, height and width factor of the two fitted attributes.
+    let sizes = |d: &Drawing| -> Vec<(String, f64, f64)> {
+        let attribs = d.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(&i.attribs) } else { None }).flatten();
+        attribs.filter(|a| a.tag != "T1").map(|a| (a.tag.clone(), a.text.height, a.text.width_factor)).collect()
+    };
+    let read_in = read(dxf.as_bytes(), "t.dxf").unwrap();
+    let as_read = sizes(&read_in);
+    assert_eq!(as_read.len(), 2);
+    let insert = read_in.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).expect("an INSERT").handle;
+    let mut differ = Vec::new();
+    for removed in [true, false] {
+        let mut d = read_in.clone();
+        d.modify_entity(insert, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                if removed {
+                    i.attribs.remove(0);
+                } else {
+                    let again = i.attribs[0].clone();
+                    i.attribs.insert(0, again);
+                }
+            }
+        })
+        .unwrap();
+        let back = sizes(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
+        assert_eq!(back.len(), 2, "removed {removed}");
+        for ((tag, height, width), (_, h, w)) in as_read.iter().zip(&back) {
+            if (height - h).abs() > 1e-9 || (width - w).abs() > 1e-9 {
+                differ.push(format!(
+                    "{tag} with the first {}: read {height} x {width}, written {h} x {w}",
+                    if removed { "removed" } else { "doubled" }
+                ));
+            }
+        }
+    }
+    assert!(differ.is_empty(), "{differ:#?}");
+}
+
+/// Two Aligned attributes with the same string need not agree on its size (a file can say
+/// anything): each keeps its own. With the attribute between them removed, the record of the
+/// first is nearer to the second than its own, and read at another distance between the points;
+/// the second must still take its own, not the first's scaled. Nor the first's as it is, where
+/// the two were read at one distance and at two heights.
+#[test]
+fn an_aligned_attribute_takes_its_own_record_before_a_neighbours_scaled_one() {
+    // The first attribute's second point and the second attribute's height.
+    for (first_to_x, second_height) in [(105.0, 2.0), (110.0, 3.0)] {
+        let mut d = read(two_aligned_attributes(first_to_x, second_height, true).as_bytes(), "t.dxf").unwrap();
+        let as_read = aligned_heights(&d);
+        assert_eq!(as_read.len(), 2);
+        let insert = d.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).expect("an INSERT").handle;
+        d.modify_entity(insert, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.attribs.remove(1);
+            }
+        })
+        .unwrap();
+        let back = aligned_heights(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
+        assert_eq!(back.len(), 2);
+        for ((tag, height), (_, h)) in as_read.iter().zip(&back) {
+            assert!((height - h).abs() < 1e-9, "{tag}: read with height {height}, written with {h} (first to {first_to_x})");
+        }
+    }
+}
+
+/// An Aligned attribute whose second point was moved has the height of its own record, scaled
+/// with the distance. Not that of the attribute after it, which has the same string and was read
+/// with its points as far apart as the first's are now: at a height of its own, or at the
+/// height the first has, which makes the first look like the second untouched.
+#[test]
+fn a_moved_aligned_attribute_scales_its_own_record_not_a_neighbours_at_that_distance() {
+    for second_height in [7.0, 2.0] {
+        let mut d = read(two_aligned_attributes(105.0, second_height, false).as_bytes(), "t.dxf").unwrap();
+        let as_read = aligned_heights(&d);
+        let insert = d.model.iter().find(|e| matches!(e.kind, EntityKind::Insert(_))).expect("an INSERT").handle;
+        d.modify_entity(insert, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind
+                && let Some(second) = &mut i.attribs[0].text.align_pt
+            {
+                second.x = 110.0;
+            }
+        })
+        .unwrap();
+        let back = aligned_heights(&read(write_dxf(&d).as_bytes(), "t.dxf").unwrap());
+        assert_eq!((as_read.len(), back.len()), (2, 2));
+        let (read_height, written) = (as_read[0].1, back[0].1);
+        assert!((written - 2.0 * read_height).abs() < 1e-9, "twice as far apart, twice the height read ({read_height}): {written}");
+        assert!((back[1].1 - as_read[1].1).abs() < 1e-9, "the second is untouched: {} then {}", as_read[1].1, back[1].1);
+    }
+}
+
+/// An INSERT with two Aligned attributes of one string, A and B, both from x = 100: A to
+/// `first_to_x` at height 2, B to x = 110 at `second_height`. `between` puts a left-justified
+/// attribute P between them.
+fn two_aligned_attributes(first_to_x: f64, second_height: f64, between: bool) -> String {
+    let aligned = |y: f64, to_x: f64, height: f64, tag: &str| {
+        format!("0\nATTRIB\n8\n0\n10\n100.0\n20\n{y}\n30\n0\n40\n{height}\n1\nSAME\n2\n{tag}\n70\n0\n72\n3\n11\n{to_x}\n21\n{y}\n31\n0\n")
+    };
+    let p = "0\nATTRIB\n8\n0\n10\n60.0\n20\n15.0\n30\n0\n40\n2.5\n1\nBETWEEN\n2\nP\n70\n0\n72\n1\n11\n100.0\n21\n15.0\n31\n0\n";
+    format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nBLK\n70\n2\n10\n0\n20\n0\n30\n0\n3\nBLK\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n0\nINSERT\n8\n0\n66\n1\n2\nBLK\n10\n0\n20\n0\n30\n0\n{}{}{}0\nSEQEND\n8\n0\n0\nENDSEC\n0\nEOF\n",
+        aligned(5.0, first_to_x, 2.0, "A"),
+        if between { p } else { "" },
+        aligned(25.0, 110.0, second_height, "B"),
+    )
+}
+
+/// Tag and height of the attributes [`two_aligned_attributes`] calls A and B.
+fn aligned_heights(d: &Drawing) -> Vec<(String, f64)> {
+    let attribs = d.model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(&i.attribs) } else { None }).flatten();
+    attribs.filter(|a| a.tag != "P").map(|a| (a.tag.clone(), a.text.height)).collect()
 }
 
 /// An attribute with no value draws nothing, so nothing is drawn from the wrong end when its

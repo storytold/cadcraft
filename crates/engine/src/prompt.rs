@@ -123,7 +123,7 @@ pub struct Prompt {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub factor_size: Option<[f64; 2]>,
     /// With [`Prompt::factor`]: the distance from the base that gives a factor of 1 when a point
-    /// is dragged, picked or typed (SCALE's reLative option), which the UI marks with a circle
+    /// is dragged, picked or typed (the reLative option of SCALE, grip SCALE and MOCORO's Scale), which the UI marks with a circle
     /// about the base. Without it, a point's factor is its distance from the base.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub factor_unit: Option<f64>,
@@ -377,9 +377,11 @@ pub trait Interactive: Send {
     fn live_value(&self, _s: &Session, _cursor: Vec2) -> Option<String> {
         None
     }
-    /// The scale factor the cursor would give at a prompt asking for one ([`Prompt::factor`]):
-    /// what Dynamic Input shows in its box before anything is typed, and the factor the preview
-    /// is drawn at.
+    /// The scale factor a pick at the cursor would apply at a prompt asking for one
+    /// ([`Prompt::factor`]): what Dynamic Input shows in its box before anything is typed, and the
+    /// factor the preview is drawn at wherever there is one. Where a pick would be refused (the
+    /// cursor on the base point, a factor too small or not finite) there is none, and the preview
+    /// is still drawn, at a fallback factor.
     fn live_factor(&self, _s: &Session, _cursor: Vec2) -> Option<f64> {
         None
     }
