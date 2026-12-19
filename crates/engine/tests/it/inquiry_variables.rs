@@ -105,10 +105,7 @@ fn area_of_an_open_spline_closes_it_by_its_chord() {
         degree: 3,
         knots: vec![0.0, 0.0, 0.0, 0.0, 1.0, 2.0, 3.0, 4.0, 4.0, 4.0, 4.0],
         control: control.iter().map(|&(x, y)| Vec2::new(x, y)).collect(),
-        weights: Vec::new(),
-        fit: Vec::new(),
-        closed: false,
-        fit_opts: Default::default(),
+        ..Spline::default()
     };
     let mut s = Session::new();
     let space = s.space();
