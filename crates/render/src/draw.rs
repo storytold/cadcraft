@@ -3,7 +3,7 @@ use super::dim_draw::{
     MAX_FILL_SOLIDS, MAX_FILL_TEXTS, block_text_box, dim_text_fill, dimension, dimension_in_space, in_paper, solid_covers, starts_text_marks,
     style_ink,
 };
-use super::display::{Kind, NO_LAYER, VIEWPORT_CONTENT};
+use super::display::{NO_LAYER, VIEWPORT_CONTENT};
 use super::linetype::Layout;
 use super::props::{resolve, transparency};
 use super::text_entity::{mtext, place_text_entity};
@@ -33,11 +33,11 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     }
     // The entity's named plot style and transparency (set by `entity_parts`), for everything it
     // draws (block contents set their own).
-    let (saved, saved_transparency) = (b.named, b.transparency);
+    let (saved, saved_transparency) = (b.named, (b.transparency, b.own_transparency));
     b.named = b.styles.and_then(|s| s.named_index(ctx, &e.common));
     entity_parts(b, ctx, e);
     b.named = saved;
-    b.transparency = saved_transparency;
+    (b.transparency, b.own_transparency) = saved_transparency;
     if b.plotting && b.list.prim_layers.len() < b.list.prims.len() {
         // What it drew that its block contents didn't claim is on its own layer.
         let layer = entity_layer(ctx, e);
@@ -60,6 +60,7 @@ fn shown_transparency(b: &mut Builder, ctx: &Ctx, e: &Entity, layer_transparency
     let fade = if b.opts.on_screen { fade } else { 0 };
     let own = if b.opts.transparency { transparency(e.common.transparency, layer_transparency, ctx.block_transparency) } else { 0 };
     b.transparency = own.max(fade);
+    b.own_transparency = own;
     own
 }
 
@@ -438,9 +439,7 @@ fn draw_wipeout(b: &mut Builder, ctx: &Ctx, w: &cadcraft_doc::Wipeout, rgb: Ink,
         let n = b.list.prims.len();
         let tris = b.region_tris(std::slice::from_ref(&w.boundary));
         b.tris(ctx, rgb, &tris);
-        if let Some(p) = b.list.prims.get_mut(n) {
-            p.kind = Kind::Mask;
-        }
+        b.mask(n);
     }
     let frame = match ctx.d.header.i64("WIPEOUTFRAME", 1) {
         0 => false,
