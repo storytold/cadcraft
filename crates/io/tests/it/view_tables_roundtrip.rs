@@ -168,6 +168,34 @@ fn extents_fallback_fits_through_the_stored_aspect() {
     assert!((twisted_fallback - 85.56).abs() < 0.01, "the twisted fit retries through 1.6: {twisted_fallback}");
 }
 
+/// An empty drawing with no saved view and a stored aspect too tiny to use
+/// (subnormal 1e-320) writes the normal fallback aspect with height 9,
+/// instead of height 9 beside the unusable aspect.
+#[test]
+fn empty_extents_ignore_a_subnormal_stored_aspect() {
+    let mut d = Drawing::new_imperial();
+    d.vports = vec![VportConfig {
+        name: VportConfig::ACTIVE.into(),
+        tiles: vec![VportTile { aspect: 1e-320, ..tile((0.0, 0.0), (1.0, 1.0), (0.0, 0.0), 1.0) }],
+    }];
+    let groups = |text: &str| -> (f64, f64) {
+        let pairs: Vec<&str> = text.lines().map(str::trim).collect();
+        let from = pairs.iter().position(|l| *l == "*Active").expect("*Active record");
+        let group = |code: &str| -> f64 {
+            let at = from + pairs[from..].iter().position(|l| *l == code).expect("group");
+            pairs[at + 1].parse().unwrap()
+        };
+        (group("40"), group("41"))
+    };
+    let (height, aspect) = groups(&write_dxf(&d));
+    assert_eq!(height, 9.0, "empty extents height");
+    assert_eq!(aspect, 1.6, "a subnormal stored aspect falls back to the normal aspect");
+    // A normal stored aspect is still kept on an empty drawing.
+    d.vports[0].tiles[0].aspect = 0.75;
+    let (height, aspect) = groups(&write_dxf(&d));
+    assert_eq!((height, aspect), (9.0, 0.75), "a normal stored aspect is kept");
+}
+
 /// VPORT records with corners outside 0..1, no area (or turned around), or an unusable view
 /// height are skipped.
 #[test]
