@@ -41,8 +41,8 @@ pub(crate) fn copy(s: &mut Session, ents: Vec<Entity>, base: Vec2) -> Result<()>
     let uid = s.state()?.uid;
     let src = s.doc()?;
     let mut defs = defs_for(src, &ents);
-    // The read-time text records of the objects, as they are now: by the time of a paste their
-    // handles may name other objects (an undo gives handles out again). Those of the texts in
+    // The read-time text records of the objects, as they are now: where a paste lands their
+    // handles may name other objects (another drawing has handles of its own). Those of the texts in
     // the blocks they use go along, for a drawing that gets these blocks with the paste.
     let in_blocks = defs.blocks.values().flat_map(|b| b.entities.iter());
     let own: Vec<_> = ents.iter().chain(in_blocks.map(|e| &**e)).map(|e| (e.handle, e.handle)).collect();

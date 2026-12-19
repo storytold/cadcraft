@@ -129,45 +129,38 @@ fn an_edited_copy_of_a_text_from_a_file_refreshes_its_saved_insertion_point() {
 }
 
 /// The clipboard takes the read-time records with the objects, so a paste does not depend on what
-/// their handles name by then (an undo gives a handle out again), and a paste into another
-/// drawing has them too.
+/// their handles name where it lands: in another drawing the same handle can be another text.
 #[test]
 fn a_pasted_copy_is_judged_by_the_records_it_was_copied_with() {
-    // Two centred texts with different strings; the first is read with a baseline start a little
-    // right of CADCraft's own.
-    let (s, handles) = opened(&["C", "C"]);
-    let mut d = s.doc().unwrap().clone();
-    d.modify_entity(handles[0], |e| {
-        if let EntityKind::Text(t) = &mut e.kind {
-            t.insert.x += 0.3;
-        }
-    })
-    .unwrap();
-    d.modify_entity(handles[1], |e| {
-        if let EntityKind::Text(t) = &mut e.kind {
-            t.value = "OTHER".into();
-        }
-    })
-    .unwrap();
-    std::sync::Arc::make_mut(&mut d.foreign).text_fits.clear();
-    let read = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap();
+    // Two drawings read from files, with one handle for a centred text in both: the first has it
+    // with a baseline start a little right of CADCraft's own, the second with another string.
+    let (s, handles) = opened(&["C"]);
+    let h = handles[0];
+    let read_with = |change: fn(&mut Text)| {
+        let mut d = s.doc().unwrap().clone();
+        d.modify_entity(h, |e| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                change(t);
+            }
+        })
+        .unwrap();
+        std::sync::Arc::make_mut(&mut d.foreign).text_fits.clear();
+        cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes()).unwrap()
+    };
+    let source = read_with(|t| t.insert.x += 0.3);
+    let other = read_with(|t| t.value = "OTHER".into());
+    assert_eq!(text_of(&other, h).value, "OTHER", "the test needs the handle to name another text there");
     let offset = |t: &Text| t.insert.xy() - t.align_pt.unwrap().xy();
-    let stored = offset(&text_of(&read, handles[0]));
+    let stored = offset(&text_of(&source, h));
     let mut s = Session::empty();
-    s.open_drawing(read, "Opened", None);
+    s.open_drawing(source, "Source", None);
+    s.execute("copyclip", &json!({ "handles": [h.hex()] })).unwrap();
+    s.open_drawing(other, "Other", None);
     let made = |r: Value| Handle::parse_hex(r["handles"][0].as_str().unwrap()).unwrap();
-    // A copy of the first text goes to the clipboard and is undone; a copy of the second then
-    // gets its handle.
-    let first = made(s.execute("copy", &json!({ "handles": [handles[0].hex()], "delta": [0, 50] })).unwrap());
-    s.execute("copyclip", &json!({ "handles": [first.hex()] })).unwrap();
-    s.undo().unwrap();
-    let second = made(s.execute("copy", &json!({ "handles": [handles[1].hex()], "delta": [0, 50] })).unwrap());
-    assert_eq!(second, first, "the test needs the handle given out again");
     let pasted = made(s.execute("pasteclip", &json!({ "at": [0, 80] })).unwrap());
     let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
     assert!(offset(&text_of(&back, pasted)).dist(stored) < 1e-9, "an untouched paste keeps the start it was read with");
-    // In another drawing, an edited paste gets the start of what it now shows.
-    s.open_drawing(Drawing::new_metric(), "Other", None);
+    // An edited paste gets the start of what it now shows.
     let pasted = made(s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap());
     s.execute("textedit", &json!({ "handle": pasted.hex(), "text": format!("{BEFORE}K") })).unwrap();
     let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
