@@ -369,6 +369,7 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             "ko" => {
                 "No font covers the Korean interface, so it stays in English. Install a Hangul font (Malgun Gothic or Nanum Gothic), or build with a Hang/Kore craft-fonts face."
             }
+            "ja" => "No Japanese font is installed, so the interface stays in English. Install one (Hiragino Sans or Noto Sans CJK JP, for example) to use Japanese.",
             "vi" => {
                 "No installed interface font has the Vietnamese letters, so the interface stays in English. Install one that does (Segoe UI, Arial, DejaVu Sans or Noto Sans) to use Vietnamese."
             }
