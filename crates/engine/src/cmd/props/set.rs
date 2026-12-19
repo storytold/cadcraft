@@ -267,19 +267,16 @@ impl LeftOut {
         Ok((free, out))
     }
 
-    /// [`LeftOut::split`] for a command that changes dimensions only (DIMOVERRIDE): `hs` without
-    /// the dimensions that can't be edited, and how many those were. Whatever else `hs` names
-    /// stays in it, for the command to pass over as it did.
+    /// [`LeftOut::split`] for a command that changes dimensions only (DIMOVERRIDE): the dimensions
+    /// of `hs` that can be edited, and how many could not. Whatever else `hs` names is passed over
+    /// and not counted, so an empty answer means the command has nothing to change.
     pub(in crate::cmd) fn split_dimensions(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
         let d = s.doc()?;
         let working = working_set(d);
         let mut out = LeftOut::default();
         let free = hs
             .into_iter()
-            .filter(|h| match d.entity(*h) {
-                Some(e) if matches!(e.kind, EntityKind::Dimension(_)) => !out.leaves(d, working.as_ref(), *h, e),
-                _ => true,
-            })
+            .filter(|h| d.entity(*h).is_some_and(|e| matches!(e.kind, EntityKind::Dimension(_)) && !out.leaves(d, working.as_ref(), *h, e)))
             .collect();
         Ok((free, out))
     }

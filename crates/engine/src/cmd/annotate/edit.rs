@@ -40,18 +40,21 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
         rest.insert("handles".into(), json!(hs.iter().map(|h| h.hex()).collect::<Vec<_>>()));
         ignored = crate::cmd::props::dim_override(s, &Value::Object(rest))?.get("ignored").cloned().unwrap_or(Value::Null);
     }
-    let d = s.doc_mut()?;
     // The dimensions that took the text: an object among the targets that is no dimension is
-    // left as it is and not counted, as for the variables (`dim_override`).
+    // left as it is and not counted, as for the variables (`dim_override`). With none to change
+    // the drawing is not touched, so no undo step is made.
     let mut changed = 0;
-    for h in &hs {
-        let _ = d.modify_entity(*h, |e| {
-            if let EntityKind::Dimension(dm) = &mut e.kind {
-                dm.text = t.clone();
-                dm.block = None;
-                changed += 1;
-            }
-        });
+    if !hs.is_empty() {
+        let d = s.doc_mut()?;
+        for h in &hs {
+            let _ = d.modify_entity(*h, |e| {
+                if let EntityKind::Dimension(dm) = &mut e.kind {
+                    dm.text = t.clone();
+                    dm.block = None;
+                    changed += 1;
+                }
+            });
+        }
     }
     let mut r = match ignored {
         Value::Null => json!({ "changed": changed }),

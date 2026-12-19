@@ -895,21 +895,25 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
     if !clear && good.is_empty() {
         return Err(bad("dimoverride", format!("no valid dimension variables given (ignored: {})", rejected.join(", "))));
     }
-    let d = s.doc_mut()?;
     let mut n = 0;
-    for h in &hs {
-        d.modify_entity(*h, |e| {
-            if let EntityKind::Dimension(dm) = &mut e.kind {
-                if clear {
-                    dm.overrides.clear();
+    // With no dimension to change the drawing is not touched: taking it for writing alone makes
+    // an undo step, and that drops what could be redone.
+    if !hs.is_empty() {
+        let d = s.doc_mut()?;
+        for h in &hs {
+            d.modify_entity(*h, |e| {
+                if let EntityKind::Dimension(dm) = &mut e.kind {
+                    if clear {
+                        dm.overrides.clear();
+                    }
+                    for (k, v) in &good {
+                        dm.overrides.insert(k.clone(), v.clone());
+                    }
+                    dm.block = None;
+                    n += 1;
                 }
-                for (k, v) in &good {
-                    dm.overrides.insert(k.clone(), v.clone());
-                }
-                dm.block = None;
-                n += 1;
-            }
-        })?;
+            })?;
+        }
     }
     let mut r = json!({ "changed": n, "ignored": rejected });
     left_out.add_to(&mut r, n);

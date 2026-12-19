@@ -43,10 +43,20 @@ fn dimoverride_leaves_a_dimension_on_a_locked_layer_as_it_is() {
         assert_eq!(dim(&s, &dims[1]), before[1], "{params}: the dimension on the locked layer");
 
         // With nothing it may change, it changes nothing and says so.
+        // It makes no undo step either: one would drop what can be redone.
+        s.execute("circle", &json!({ "center": [50, 50], "radius": 1 })).unwrap();
+        s.undo().unwrap();
+        let steps = |s: &Session| (s.state().unwrap().undo.len(), s.state().unwrap().redo.len());
+        let history = steps(&s);
+        assert!(history.1 > 0, "the undone circle can be redone");
+        for only in [json!([dims[1]]), json!([dims[1], line])] {
+            p["handles"] = only;
+            let r = s.execute("dimoverride", &p).unwrap();
+            assert_eq!((&r["changed"], &r["locked"]), (&json!(0), &json!(1)), "{params}: {r}");
+            assert_eq!(dim(&s, &dims[1]), before[1], "{params}");
+            assert_eq!(steps(&s), history, "{params}: undo and redo steps after changing nothing");
+        }
         p["handles"] = json!([dims[1]]);
-        let r = s.execute("dimoverride", &p).unwrap();
-        assert_eq!((&r["changed"], &r["locked"]), (&json!(0), &json!(1)), "{params}: {r}");
-        assert_eq!(dim(&s, &dims[1]), before[1], "{params}");
 
         // Unlocked, it takes the change.
         s.execute("layer.set", &json!({ "name": "HELD", "locked": false })).unwrap();
