@@ -182,6 +182,12 @@ fn drawing_wide_refusal(s: &Session, table: &str) -> Option<String> {
     })
 }
 
+/// Why a material of the file that has no one MATERIAL object holding one name can't be renamed
+/// (`Foreign::can_rename_material`): no new name changes that.
+fn material_unrenamable(name: &str) -> String {
+    format!("material `{name}` cannot be renamed: its MATERIAL object or name was not found")
+}
+
 /// Rename a material: its `ACAD_MATERIAL` dictionary key and its MATERIAL object's name. Objects
 /// and layers name a material by handle, so nothing else changes.
 pub(super) fn material(s: &mut Session, from: &str, to: &str) -> Result<()> {
@@ -208,7 +214,7 @@ pub(super) fn material(s: &mut Session, from: &str, to: &str) -> Result<()> {
     // A dictionary entry without one MATERIAL object holding one name of its own (in its
     // `AcDbMaterial` subclass) is refused before the drawing is touched: no half rename, no step.
     if !s.doc()?.foreign.can_rename_material(&old) {
-        return Err(bad("rename", format!("material `{old}` cannot be renamed: its MATERIAL object or name was not found")));
+        return Err(bad("rename", material_unrenamable(&old)));
     }
     if !Arc::make_mut(&mut s.doc_mut()?.foreign).rename_material(&old, &to) {
         return Err(bad("rename", format!("material `{old}` was not renamed")));
@@ -262,6 +268,13 @@ fn plot_styles_named<const N: usize>(d: &Drawing, names: [&str; N]) -> [Option<S
     out
 }
 
+/// Why a plot style that only a role kept for a preserved object holds can't be renamed: nothing
+/// modelled names it, so there is no layer, object or saved layer state to rename, and the name
+/// stays taken (a rename onto it is refused).
+fn kept_only(name: &str) -> String {
+    format!("plot style `{name}` is held only by data kept from the file, and cannot be renamed")
+}
+
 /// Rename a plot style of a drawing of named plot styles wherever the drawing names it: layers,
 /// objects (in block definitions too), the layers of saved layer states and CPLOTSTYLE. The plot
 /// style tables are left as they are (STYLESMANAGER edits them): an object whose new name the
@@ -285,11 +298,17 @@ pub(super) fn plotstyle(s: &mut Session, from: &str, to: &str) -> Result<()> {
         return Err(bad("rename", format!("the {} plot style cannot be renamed", from.trim())));
     }
     let [old, taken] = plot_styles_named(d, [from.trim(), &to]);
-    let old = old.ok_or_else(|| bad("rename", format!("no plot style `{}`", from.trim())))?;
+    let Some(old) = old else {
+        return Err(bad(
+            "rename",
+            if d.foreign.names(PLOT_STYLE_ROLE, from) { kept_only(from.trim()) } else { format!("no plot style `{}`", from.trim()) },
+        ));
+    };
     // Also by what the file kept: saving resolves a preserved object's plot style by the name of
     // its dictionary entry's role, so a role already named `to` would be given the same name.
     if !to.eq_ignore_ascii_case(&old) && (taken.is_some() || d.foreign.names(PLOT_STYLE_ROLE, &to)) {
-        return Err(bad("rename", format!("a plot style `{to}` already exists")));
+        let kept = taken.is_none();
+        return Err(bad("rename", format!("a plot style `{to}` already exists{}", if kept { " (held by data kept from the file)" } else { "" })));
     }
     if old == to {
         return Ok(());
@@ -481,10 +500,17 @@ impl Interactive for RenameM {
                 let name = match stored(s.doc()?, table, &name) {
                     Some(n) => n,
                     None => {
-                        s.echo(format!("Cannot find {} \"{name}\".", title(noun)));
+                        let kept = *table == "plotstyle" && s.doc()?.foreign.names(PLOT_STYLE_ROLE, &name);
+                        s.echo(if kept { kept_only(&name) } else { format!("Cannot find {} \"{name}\".", title(noun)) });
                         return Ok(Step::Done);
                     }
                 };
+                // A material the file lists without one MATERIAL object holding one name: no new
+                // name helps, so the command ends here rather than ask for one.
+                if *table == "material" && !s.doc()?.foreign.can_rename_material(&name) {
+                    s.echo(material_unrenamable(&name));
+                    return Ok(Step::Done);
+                }
                 self.stage = Stage::New(t, name);
                 Ok(Step::Continue)
             }

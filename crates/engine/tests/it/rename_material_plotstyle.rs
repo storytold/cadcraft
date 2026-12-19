@@ -643,3 +643,36 @@ fn a_new_plot_style_name_a_kept_object_already_holds_is_refused() {
     s.execute("rename", &json!({ "table": "plotstyle", "from": "Pen2", "to": "Free" })).unwrap();
     assert_eq!(s.doc().unwrap().model.iter().filter(|e| e.common.plot_style == "Free").count(), 1);
 }
+
+#[test]
+fn a_refused_material_at_the_prompts_ends_the_command() {
+    // No new name can satisfy a missing MATERIAL object, so the command ends at the refusal and
+    // the script input after it is dispatched as commands, not read as another destination name.
+    let mut s = with_kept_materials();
+    let undo = s.state().unwrap().undo.len();
+    let n = s.log.len();
+    let _ = s.cmdline("-RENAME M Glass Clear");
+    assert!(s.running.is_none(), "still in the command: {}", s.prompt_text());
+    assert!(says(&s.log[n..], "cannot be renamed"), "{:?}", &s.log[n..]);
+    assert_eq!(s.state().unwrap().undo.len(), undo, "a refused rename records no step");
+}
+
+#[test]
+fn a_plot_style_only_a_kept_role_holds_is_named_as_kept_when_it_is_refused() {
+    // The role is a taken name (a rename onto it is refused) but not a style CADCraft can rename:
+    // the refusal for it as a source says why, not "no plot style".
+    let mut s = with_plot_styles();
+    let f = Arc::make_mut(&mut s.doc_mut().unwrap().foreign);
+    f.targets.insert(Handle(0xFFC1), ("NOD/ACAD_PLOTSTYLENAME".to_string(), "INK".to_string()));
+    let undo = s.state().unwrap().undo.len();
+    let err = s.execute("rename", &json!({ "table": "plotstyle", "from": "ink", "to": "Free" })).unwrap_err().to_string();
+    assert!(err.contains("kept") && !err.contains("no plot style"), "{err}");
+    // At the prompts the command ends at the old name (so no new name is read).
+    let n = s.log.len();
+    let _ = s.cmdline("-RENAME P ink");
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(says(&s.log[n..], "kept") && !says(&s.log[n..], "Cannot find"), "{:?}", &s.log[n..]);
+    let err = s.execute("rename", &json!({ "table": "plotstyle", "from": "Pen2", "to": "ink" })).unwrap_err().to_string();
+    assert!(err.contains("already exists") && err.contains("kept"), "{err}");
+    assert_eq!(s.state().unwrap().undo.len(), undo, "a refused rename records no step");
+}
