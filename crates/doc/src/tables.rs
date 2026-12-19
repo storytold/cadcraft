@@ -230,6 +230,9 @@ pub struct DimStyle {
     pub alt_unit: u8,
     /// DIMALTZ zero suppression of alternate units (DIMZIN bits).
     pub alt_zero_suppression: u8,
+    /// DIMALTTZ zero suppression of alternate tolerance values (DIMZIN bits; see
+    /// Autodesk's DIMALTTZ reference).
+    pub alt_tol_zero_tight: u8,
     /// DIMAUNIT: 0 decimal degrees, 1 deg/min/sec, 2 grads, 3 radians.
     pub angular_unit: u8,
     /// DIMSE1 / DIMSE2 suppress extension lines.
@@ -257,6 +260,9 @@ pub struct DimStyle {
     /// DIMTOLJ, vertical place of tolerance values next to the measurement: 0 bottom,
     /// 1 middle, 2 top.
     pub tol_just: u8,
+    /// DIMUPT: the dimension text sits at a user-positioned place, not the style's
+    /// default (see Autodesk's DIMUPT reference).
+    pub user_positioned_text: bool,
     /// DIMAZIN zero suppression of angular dimensions: 1 leading, 2 trailing.
     pub angular_zero_suppression: u8,
     /// DIMARCSYM, arc length symbol: 0 before the text, 1 above it, 2 none.
@@ -328,6 +334,7 @@ pub const DIMVARS: &[(&str, &str)] = &[
     ("DIMALTRND", "altRound"),
     ("DIMALTU", "altUnit"),
     ("DIMALTZ", "altZeroSuppression"),
+    ("DIMALTTZ", "altTolZeroTight"),
     ("DIMAUNIT", "angularUnit"),
     ("DIMSE1", "suppressExt1"),
     ("DIMSE2", "suppressExt2"),
@@ -340,6 +347,7 @@ pub const DIMVARS: &[(&str, &str)] = &[
     ("DIMTMOVE", "textMove"),
     ("DIMTVP", "textVerticalPos"),
     ("DIMTOLJ", "tolJust"),
+    ("DIMUPT", "userPositionedText"),
     ("DIMAZIN", "angularZeroSuppression"),
     ("DIMARCSYM", "arcSymbol"),
     ("DIMLDRBLK", "leaderArrowBlock"),
@@ -404,6 +412,7 @@ impl Default for DimStyle {
             alt_round: 0.0,
             alt_unit: 2,
             alt_zero_suppression: 0,
+            alt_tol_zero_tight: 0,
             angular_unit: 0,
             suppress_ext1: false,
             suppress_ext2: false,
@@ -416,6 +425,7 @@ impl Default for DimStyle {
             text_move: 0,
             text_vertical_pos: 0.0,
             tol_just: 1,
+            user_positioned_text: false,
             angular_zero_suppression: 0,
             arc_symbol: 0,
             leader_arrow_block: String::new(),
@@ -471,7 +481,7 @@ impl DimStyle {
     }
 
     /// Whether `coerced` is outside the range its `field` can take.
-    fn out_of_range(field: &str, coerced: &serde_json::Value) -> bool {
+    pub fn out_of_range(field: &str, coerced: &serde_json::Value) -> bool {
         let x = coerced.as_f64();
         match field {
             "textHeight" | "tolScale" => x.is_some_and(|x| x <= 0.0),
@@ -555,6 +565,20 @@ impl DimStyle {
     /// "scale to the layout viewport" in AutoCAD, which isn't computed here.
     pub fn effective_scale(&self, dimscale: f64) -> f64 {
         [self.scale, dimscale].into_iter().find(|k| *k > 0.0 && k.is_finite()).unwrap_or(1.0)
+    }
+
+    /// The DIMLFAC that scales a linear measurement of a dimension in paper space (`paper`) or
+    /// model space. A negative DIMLFAC applies only in paper space: "negative values are applied to
+    /// paper space only" (Autodesk's public help, DIMLFAC system variable:
+    /// <https://help.autodesk.com/cloudhelp/2026/ENU/AutoCAD-Core/files/GUID-B6063785-B199-4A9A-8BD7-2108EB0AB7ED.htm>).
+    /// The page doesn't say what is applied there; taking the absolute value is the reading #3540
+    /// already used for group 42.
+    pub fn linear_factor_in(&self, paper: bool) -> f64 {
+        match self.linear_factor {
+            f if f < 0.0 && paper => f.abs(),
+            f if f < 0.0 => 1.0,
+            f => f,
+        }
     }
 
     /// This style with a dimension's overrides applied.
@@ -725,9 +749,17 @@ pub struct Block {
     pub explodable: bool,
     #[serde(default)]
     pub units: u8,
+    /// References to this block scale uniformly (the BLOCK_RECORD's group 281).
+    #[serde(default)]
+    pub scale_uniformly: bool,
     /// The parameters of an associative array when this is an array block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub array: Option<crate::ArrayParams>,
+    /// An xref's file as its loaded objects were read from it: size and modification time (as the
+    /// system gives it, so a time before 1970 is kept too). Kept per drawing, so an edit in place (REFEDIT) can tell whether
+    /// the file changed since this drawing loaded it (session state; not saved).
+    #[serde(skip)]
+    pub xref_stamp: Option<(u64, std::time::SystemTime)>,
 }
 
 /// The load state of an external reference.
@@ -773,7 +805,9 @@ impl Block {
             xref_path: None,
             explodable: true,
             units: 0,
+            scale_uniformly: false,
             array: None,
+            xref_stamp: None,
         }
     }
 }
@@ -782,6 +816,10 @@ impl Block {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PageSetup {
+    /// Original plot subclass and the modeled values it was read with.
+    /// Only edits that clone the page retain these original fields; the JSON form does not carry them.
+    #[serde(skip)]
+    pub file_plot_settings: Option<Box<FilePlotSettings>>,
     pub device: String,
     pub paper: String,
     /// Paper size in millimetres (portrait width/height before rotation).
@@ -789,7 +827,7 @@ pub struct PageSetup {
     pub height_mm: f64,
     pub margins_mm: [f64; 4],
     pub landscape: bool,
-    /// "layout" | "extents" | "display" | "window" | "limits".
+    /// "layout" | "extents" | "display" | "window" | "limits" | "view".
     pub plot_area: String,
     /// Plot window corners `[x1, y1, x2, y2]` (DXF plot layout groups 48, 49, 140, 141); used when `plot_area` is "window".
     pub plot_window: [f64; 4],
@@ -838,6 +876,7 @@ pub struct PageSetup {
 impl Default for PageSetup {
     fn default() -> Self {
         PageSetup {
+            file_plot_settings: None,
             device: "None".into(),
             paper: "ANSI A (8.50 x 11.00 Inches)".into(),
             width_mm: 215.9,
@@ -860,6 +899,15 @@ impl Default for PageSetup {
             file_standard_scale: None,
         }
     }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilePlotSettings {
+    /// Groups after AcDbPlotSettings and before AcDbLayout, including unmodeled fields.
+    /// See the Autodesk DXF Reference, LAYOUT and PLOTSETTINGS.
+    pub tags: Vec<craft_dxf::Tag>,
+    /// The interpreted page with no nested file settings, for detecting edits on save.
+    pub page: PageSetup,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -885,6 +933,11 @@ pub struct Layout {
     /// them; `None` for a layout CADCraft made, written as 0,0 to 12,9 (#2109).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limits: Option<(Vec2, Vec2)>,
+    /// The layout's own flags (LAYOUT group 70 after the AcDbLayout marker; DXF Reference: 1 is
+    /// its PSLTSCALE and 2 its LIMCHECK, each the value while the layout is current) as the file
+    /// had them; `None` for a layout CADCraft made, saved with the drawing's PSLTSCALE.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flags: Option<i64>,
 }
 
 impl Layout {
@@ -898,6 +951,7 @@ impl Layout {
             ucs: None,
             ucs_previous: Vec::new(),
             limits: None,
+            flags: None,
         }
     }
 }
@@ -1004,8 +1058,8 @@ impl LayerState {
     pub const ALL: u32 = 2047;
 
     /// A state of every property of `layers`, with `current` the layer restoring makes current.
-    pub fn new(name: impl Into<String>, layers: Vec<Layer>, current: impl Into<String>) -> Self {
-        LayerState { name: name.into(), layers, current: current.into(), ..LayerState::default() }
+    pub fn new(name: impl Into<String>, layers: impl Into<Vec<Layer>>, current: impl Into<String>) -> Self {
+        LayerState { name: name.into(), layers: layers.into(), current: current.into(), ..LayerState::default() }
     }
 }
 

@@ -27,7 +27,7 @@ pub mod windows;
 
 use cadcraft_geom::{Bounds2, Vec2};
 
-pub use mtext::para::{DEFAULT_TAB, ListStyle, MTextColumnSpec, ParaAlign, ParaProps, Paragraphs, TabKind, list_contents};
+pub use mtext::para::{DEFAULT_TAB, ListStyle, MTextColumnSpec, ParaAlign, ParaLineSpacing, ParaProps, Paragraphs, TabKind, list_contents};
 pub use mtext::{MTextColor, MTextLayout, MTextParams, MTextPiece, layout_mtext, layout_mtext_with, plain_mtext};
 
 mod craft_fonts;
@@ -35,6 +35,20 @@ pub use craft_fonts::{CRAFT_FONTS, CraftFont};
 
 /// Name of the built-in font.
 pub const BUILTIN_FONT: &str = "CADCraft Stroke";
+
+/// Whether a style font name denotes an SHX font. An extensionless installed outline font keeps
+/// its outline behavior; an unrecognized bare name is treated as an SHX name without `.shx`.
+pub fn is_shx_name(name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case(BUILTIN_FONT) {
+        return false;
+    }
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    if let Some((_, extension)) = file.rsplit_once('.') {
+        return extension.eq_ignore_ascii_case("shx");
+    }
+    ttf::find(name).is_none()
+}
 
 /// One laid-out run of text: strokes in local coordinates (baseline at y = 0, x from 0).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -91,6 +105,18 @@ pub fn decode_controls(text: &str) -> Vec<(char, bool, bool)> {
         index += 1;
     }
     out
+}
+
+/// Characters a font may show in place of `c` when it lacks it, best first: the diameter sign
+/// (`%%c`, U+2300), which many TrueType fonts lack, as the empty set (U+2205, what some files
+/// store it as) or Ø (U+00D8, in every Latin font). All three read as the diameter sign in
+/// drawing text, and any of them beats the font's missing-glyph box (#1608).
+pub fn substitutes(c: char) -> &'static [char] {
+    match c {
+        '⌀' => &['∅', 'Ø'],
+        '∅' => &['⌀', 'Ø'],
+        _ => &[],
+    }
 }
 
 /// The character of a `\U+XXXX` escape (four hex digits) starting at `chars[i]`.
@@ -258,7 +284,7 @@ pub fn shape_stroke_dir(text: &str, height: f64, width_factor: f64, oblique: f64
 }
 
 /// Draw stroke-font glyph `spec` with its left edge at `x` (`sc` = text height / cap height).
-fn draw_stroke_glyph(out: &mut Shaped, spec: &str, x: f64, sc: f64, wf: f64, shear: f64) {
+pub(crate) fn draw_stroke_glyph(out: &mut Shaped, spec: &str, x: f64, sc: f64, wf: f64, shear: f64) {
     for st in stroke::strokes(spec) {
         let pts: Vec<Vec2> = st.iter().map(|(gx, gy)| Vec2::new(x + (gx * sc * wf) + gy * sc * shear, gy * sc)).collect();
         if pts.len() == 1 {
@@ -408,14 +434,14 @@ pub struct TextGlyph {
 }
 
 impl Shaped {
-    /// Add a glyph outline and, when it is a font glyph, its [`TextGlyph`].
-    /// An empty outline is retained only when text metadata needs its slot.
-    pub(crate) fn push_glyph(&mut self, contours: Vec<Vec<Vec2>>, text: Option<TextGlyph>) {
-        if contours.is_empty() && text.is_none() {
+    /// Add a glyph outline and, when it is a font glyph, its [`TextGlyph`] (one per character it
+    /// shows: a ligature shows several). An empty outline is retained only when text metadata
+    /// needs its slot.
+    pub(crate) fn push_glyph(&mut self, contours: Vec<Vec<Vec2>>, text: impl IntoIterator<Item = TextGlyph>) {
+        let (outline, before) = (self.glyphs.len(), self.text.len());
+        self.text.extend(text.into_iter().map(|t| TextGlyph { outline, ..t }));
+        if contours.is_empty() && self.text.len() == before {
             return;
-        }
-        if let Some(t) = text {
-            self.text.push(TextGlyph { outline: self.glyphs.len(), ..t });
         }
         self.glyphs.push(contours);
     }
@@ -649,31 +675,41 @@ fn frame(font: &TextFont, s: &str, p: &TextParams) -> (Vec2, Vec2, f64, Vec2) {
     (origin, justify_offset(font, &sh, height, p.h, p.v), rot, mirror)
 }
 
+/// Resolve Aligned/Fit dimensions with the same shaping direction as [`place`].
+/// Missing, coincident or nonfinite points leave the parameters unchanged.
+pub fn fit_params(font: &TextFont, s: &str, p: &TextParams) -> TextParams {
+    let mut fitted = *p;
+    if !matches!(p.h, Align::Aligned | Align::Fit) {
+        return fitted;
+    }
+    let Some(second) = p.align_pt else { return fitted };
+    let distance = p.insert.dist(second);
+    if !distance.is_finite() || distance <= 1e-12 {
+        return fitted;
+    }
+    fitted.rotation = p.insert.angle_to(second);
+    let height = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
+    let width = shape_line_dir(font, s, height, p.width_factor, p.oblique, TEXT_BASE_RTL).width;
+    if width.is_finite() && width > 1e-12 {
+        let scale = distance / width;
+        if p.h == Align::Aligned {
+            fitted.height = height * scale;
+        } else {
+            fitted.width_factor *= scale;
+        }
+    }
+    fitted
+}
+
 /// Place a single-line TEXT in world coordinates with any font. Returns the shaped text and its
 /// bounding box.
 pub fn place(font: &TextFont, s: &str, p: &TextParams) -> (Shaped, Bounds2) {
-    let mut height = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
-    let mut wf = p.width_factor;
-    let mut rot = if p.rotation.is_finite() { p.rotation } else { 0.0 };
+    let fitted = fit_params(font, s, p);
+    let p = &fitted;
+    let height = if p.height > 0.0 && p.height.is_finite() { p.height } else { 1.0 };
+    let rot = if p.rotation.is_finite() { p.rotation } else { 0.0 };
     let insert = p.insert;
-    if matches!(p.h, Align::Aligned | Align::Fit)
-        && let Some(p2) = p.align_pt
-    {
-        let len = insert.dist(p2);
-        rot = insert.angle_to(p2);
-        // Measured as it is placed, left to right: the stroke font's trailing gap follows the
-        // glyph that ends the line.
-        let w = shape_line_dir(font, s, height, wf, p.oblique, TEXT_BASE_RTL).width;
-        if w > 1e-12 && len > 1e-12 {
-            let k = len / w;
-            if p.h == Align::Aligned {
-                height *= k;
-            } else {
-                wf *= k;
-            }
-        }
-    }
-    let mut sh = shape_line_dir(font, s, height, wf, p.oblique, TEXT_BASE_RTL);
+    let mut sh = shape_line_dir(font, s, height, p.width_factor, p.oblique, TEXT_BASE_RTL);
     let width = sh.width;
     // Every justification but baseline-left (and aligned/fit, which span both points) is placed by
     // its alignment point (DXF group 11); the insertion point (group 10) is then a computed point.
@@ -716,6 +752,84 @@ pub fn place_text(
 mod tests {
     use super::*;
 
+    /// Only the documented glyphs ink past their advance (the extents overhang
+    /// table in cadcraft-doc mirrors this list): a typo introducing ink past
+    /// another glyph's advance fails here.
+    #[test]
+    fn only_the_documented_glyphs_ink_past_their_advance() {
+        let inked_past: Vec<char> = (0x20u32..=0x2FFF)
+            .filter_map(char::from_u32)
+            .filter_map(|c| {
+                let (width, strokes) = stroke::glyph(c)?;
+                let max_x = strokes
+                    .split_whitespace()
+                    .flat_map(|tok| tok.chars().enumerate().filter(|(i, _)| i % 2 == 0).filter_map(|(_, x)| x.to_digit(10)))
+                    .max()?;
+                (max_x as f64 > width).then_some(c)
+            })
+            .collect();
+        assert_eq!(inked_past, ['\\']);
+    }
+
+    /// Relational invariants between glyph advances and outlines, so widening
+    /// or reshaping one glyph cannot pass merely by staying inside the grid
+    /// bounds checked above. These assert relationships (equal/shared/widest/
+    /// narrowest), not the calibrated measurements themselves.
+    #[test]
+    fn glyph_advances_and_outlines_keep_their_relationships() {
+        let advance = |c: char| stroke::glyph(c).unwrap().0;
+        let points = |c: char| stroke::strokes(stroke::glyph(c).unwrap().1).into_iter().flatten().collect::<Vec<_>>();
+        let max_y = |c: char| points(c).iter().map(|p| p.1).fold(f64::MIN, f64::max);
+        let min_y = |c: char| points(c).iter().map(|p| p.1).fold(f64::MAX, f64::min);
+
+        // Tabular figures: every digit shares one advance, '1' included
+        // (Hershey Simplex figures are tabular).
+        for d in "123456789".chars() {
+            assert_eq!(advance(d), advance('0'), "digit {d} advance differs from '0'");
+        }
+
+        // M and W are equal, and at least as wide as every other capital.
+        assert_eq!(advance('M'), advance('W'));
+        for c in 'A'..='Z' {
+            if c != 'M' && c != 'W' {
+                assert!(advance('M') >= advance(c), "'M' narrower than {c}");
+            }
+        }
+
+        // Flat-topped capitals share the cap height; no capital but Q descends
+        // below the baseline, and no digit does.
+        let cap = max_y('H');
+        for c in "EFI".chars() {
+            assert_eq!(max_y(c), cap, "{c} does not reach the cap height 'H' reaches");
+        }
+        for c in 'A'..='Z' {
+            if c != 'Q' {
+                assert!(min_y(c) >= 0.0, "capital {c} descends below the baseline");
+            }
+        }
+        for c in '0'..='9' {
+            assert!(min_y(c) >= 0.0, "digit {c} descends below the baseline");
+        }
+
+        // Lowercase letters do not descend except the descender letters.
+        for c in 'a'..='z' {
+            if !"gjpqy".contains(c) {
+                assert!(min_y(c) >= 0.0, "lowercase {c} descends below the baseline");
+            }
+        }
+
+        // 'i' is the narrowest lowercase letter; 'm' or 'w' is the widest.
+        let lowercase_advances: Vec<f64> = ('a'..='z').map(advance).collect();
+        let narrowest = lowercase_advances.iter().cloned().fold(f64::MAX, f64::min);
+        let widest = lowercase_advances.iter().cloned().fold(f64::MIN, f64::max);
+        assert_eq!(advance('i'), narrowest, "'i' is not the narrowest lowercase letter");
+        assert!(advance('m') == widest || advance('w') == widest, "neither 'm' nor 'w' is the widest lowercase letter");
+
+        // The space advances without drawing ink.
+        let (space_advance, space_spec) = stroke::glyph(' ').unwrap();
+        assert!(space_advance > 0.0 && space_spec.trim().is_empty());
+    }
+
     /// A TEXT that starts with neutral characters before a Hebrew word ("- פרוייקט") keeps them
     /// on the left, as `AutoCAD` draws it; the line's own direction (first strong character) would
     /// put the dash on the right (#2500).
@@ -741,10 +855,44 @@ mod tests {
     }
 
     #[test]
+    fn two_point_middle_vertical_spans_points() {
+        for h in [Align::Aligned, Align::Fit] {
+            let p = TextParams { h, v: VAlign::Middle, align_pt: Some(Vec2::new(12.0, 5.0)), ..TextParams::new(Vec2::ZERO, 2.0) };
+            let (shaped, _) = place(&TextFont::Stroke, "SYNTHETIC", &p);
+            assert!((shaped.width - p.insert.dist(p.align_pt.unwrap())).abs() < 1e-9);
+        }
+    }
+
+    #[test]
     fn every_ascii_printable_has_a_glyph() {
         for c in ' '..='~' {
             assert!(stroke::glyph(c).is_some(), "missing glyph {c:?}");
         }
+    }
+
+    #[test]
+    fn every_latin_1_printable_has_a_glyph() {
+        // What AutoCAD's standard SHX fonts cover (the Western code page), the stroke font draws
+        // itself, so such text keeps one font instead of taking a fallback font's for a character
+        // (#3752). The soft hyphen is a format control, not a printable.
+        for c in ('\u{00A1}'..='\u{00FF}').filter(|c| *c != '\u{00AD}') {
+            let Some((w, spec)) = stroke::glyph(c) else { panic!("missing glyph {c:?}") };
+            for st in stroke::strokes(spec) {
+                for (x, y) in st {
+                    assert!(x >= 0.0 && x <= w, "{c:?} x={x} w={w}");
+                    assert!((-2.0..=9.0).contains(&y), "{c:?} y={y}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn german_text_stays_in_the_stroke_font() {
+        if ttf::fallback_glyph('ß').is_none() {
+            return; // No installed font has ß: none could be drawn from a fallback.
+        }
+        let shaped = shape_stroke("Straße", 1.0, 1.0, 0.0);
+        assert!(shaped.text.is_empty(), "a letter of Straße drawn from a fallback font");
     }
 
     #[test]
@@ -753,8 +901,13 @@ mod tests {
             let (w, spec) = stroke::glyph(c).unwrap();
             for st in stroke::strokes(spec) {
                 for (x, y) in st {
-                    assert!(x >= 0.0 && x <= w, "{c:?} x={x} w={w}");
-                    assert!((-2.0..=6.0).contains(&y), "{c:?} y={y}");
+                    // Ink may run into the gap after the glyph's own width (the
+                    // backslash's tail does, in the Hershey table), but not past
+                    // the advance plus the gap.
+                    assert!(x >= 0.0 && x <= w + stroke::GAP, "{c:?} x={x} w={w}");
+                    // Hershey's tall symbols (parens, brackets, '#', '/') overshoot
+                    // the cap height by one grid unit.
+                    assert!((-2.0..=7.0).contains(&y), "{c:?} y={y}");
                 }
             }
         }
@@ -768,6 +921,32 @@ mod tests {
         assert!(u[0].1 && u[1].1 && !u[2].1);
         assert_eq!(decode_controls("%%065")[0].0, 'A');
         assert_eq!(decode_controls("%%").len(), 2);
+    }
+
+    /// #1608: the diameter sign a font lacks is shown as its empty set or Ø, in that order; no
+    /// other character has substitutes.
+    #[test]
+    fn diameter_sign_substitutes_in_order() {
+        assert_eq!(substitutes('⌀'), &['∅', 'Ø']);
+        assert_eq!(substitutes('∅'), &['⌀', 'Ø']);
+        for c in ['Ø', 'ø', 'A', '°', '\u{E000}'] {
+            assert!(substitutes(c).is_empty(), "{c:?}");
+        }
+        let has = |c: char| c == 'Ø';
+        assert_eq!(substitutes('⌀').iter().copied().find(|&s| has(s)), Some('Ø'));
+        let has = |c: char| c == '∅' || c == 'Ø';
+        assert_eq!(substitutes('⌀').iter().copied().find(|&s| has(s)), Some('∅'));
+    }
+
+    /// The stroke font draws U+2205 (what some files store `%%c` as) as its diameter sign, not
+    /// as a missing-glyph box or a fallback font's glyph.
+    #[test]
+    fn empty_set_is_the_stroke_diameter_sign() {
+        let a = shape_stroke("\u{2205}50", 1.0, 1.0, 0.0);
+        assert_eq!(a, shape_stroke("\u{2300}50", 1.0, 1.0, 0.0));
+        assert_eq!(a, shape_stroke("%%c50", 1.0, 1.0, 0.0));
+        assert!(a.glyphs.is_empty(), "no fallback glyphs");
+        assert!((line_width("\u{2205}50", 1.0, 1.0) - a.width).abs() < 1e-9);
     }
 
     #[test]
@@ -828,6 +1007,47 @@ mod ttf_tests {
         assert!((maxy - 1.0).abs() < 0.1, "cap height ~ text height, got {maxy}");
     }
 
+    /// #1608: `%%c` in a text style whose TrueType font has neither U+2300 nor U+2205 (Arial,
+    /// Liberation Sans, Times...) is that font's Ø, not its missing-glyph box; so is U+2205,
+    /// which some files store the symbol as. Skips cleanly when no such font is installed.
+    #[test]
+    fn diameter_sign_in_a_font_without_it_is_its_o_slash() {
+        let fonts = ["LiberationSans-Regular", "Arial", "Helvetica", "Verdana", "Times New Roman", "LiberationSerif-Regular"];
+        let Some(face) =
+            fonts.iter().filter_map(|n| crate::ttf::find(n)).find(|f| !f.has_glyph('\u{2300}') && !f.has_glyph('\u{2205}') && f.has_glyph('Ø'))
+        else {
+            return;
+        };
+        let o_slash = crate::ttf::shape(&face, "Ø50", 1.0, 1.0, 0.0).unwrap();
+        for s in ["%%c50", "\u{2300}50", "\u{2205}50"] {
+            let sh = crate::ttf::shape(&face, s, 1.0, 1.0, 0.0).unwrap();
+            assert_eq!(sh.glyphs, o_slash.glyphs, "{s}");
+            assert_eq!(sh.text.first().map(|t| (t.gid, t.ch)), o_slash.text.first().map(|t| (t.gid, t.ch)), "{s}: the PDF glyph");
+            assert!((crate::ttf::width(&face, s, 1.0, 1.0).unwrap() - o_slash.width).abs() < 1e-9, "{s}");
+        }
+        // The same on a line with right-to-left text (the shaped path): the face's Ø, not the
+        // stroke font's last resort, at the same width. The line keeps the order its own text
+        // gives it: "⌀50 א" reads right to left (⌀ is bidi-neutral, Ø left-to-right), so the Ø
+        // is its rightmost glyph, where a font with ⌀ puts the sign; "Ø50 א" reads left to right.
+        let rtl = crate::complex::shape(Some(&face), "\u{2300}50 \u{5D0}", 1.0, 1.0, 0.0, None).unwrap();
+        let o_rtl = crate::complex::shape(Some(&face), "Ø50 \u{5D0}", 1.0, 1.0, 0.0, None).unwrap();
+        let x0 = |g: &[Vec<cadcraft_geom::Vec2>]| g.iter().flatten().map(|p| p.x).fold(f64::MAX, f64::min);
+        let same_shape = |a: &[Vec<cadcraft_geom::Vec2>], b: &[Vec<cadcraft_geom::Vec2>]| {
+            let (ax, bx) = (x0(a), x0(b));
+            a.len() == b.len()
+                && a.iter().zip(b).all(|(c, d)| {
+                    c.len() == d.len() && c.iter().zip(d).all(|(p, q)| (p.x - ax - (q.x - bx)).abs() < 1e-9 && (p.y - q.y).abs() < 1e-9)
+                })
+        };
+        // Empty glyphs (the space) keep a slot for text export but have no position to compare.
+        let rightmost = rtl.glyphs.iter().filter(|g| !g.is_empty()).max_by(|a, b| x0(a).total_cmp(&x0(b))).unwrap();
+        assert!(same_shape(rightmost, o_slash.glyphs.first().unwrap()), "the face's Ø at the right end");
+        assert!(same_shape(o_rtl.glyphs.first().unwrap(), o_slash.glyphs.first().unwrap()), "Ø at the left end of a left-to-right line");
+        assert_eq!(rtl.glyphs.len(), o_rtl.glyphs.len());
+        assert!((rtl.width - o_rtl.width).abs() < 1e-9);
+        assert!(rtl.strokes.is_empty(), "no stroke-font glyphs");
+    }
+
     #[test]
     fn stroke_names_are_not_ttf() {
         assert!(crate::ttf::find("txt.shx").is_none());
@@ -880,6 +1100,7 @@ mod ttf_tests {
 
     #[test]
     fn font_alt_that_is_not_installed_keeps_the_stroke_font() {
+        let _prefs = crate::ttf::PREFS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::ttf::set_fallback_fonts(" no-such-font-130 ; . ,other-missing ");
         assert_eq!(crate::ttf::fallback_fonts(), "no-such-font-130, other-missing");
         crate::ttf::set_fallback_fonts("");

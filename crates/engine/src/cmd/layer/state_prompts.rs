@@ -167,7 +167,7 @@ fn save_name(s: &mut Session, n: String) -> Stage {
 }
 
 fn pick(s: &mut Session, p: Pick, n: &str) -> Stage {
-    let found = s.doc().ok().and_then(|d| state_index(d, n).and_then(|i| d.layer_states.get(i)).map(|st| (st.name.clone(), st.mask)));
+    let found = s.try_doc().and_then(|d| state_index(d, n).and_then(|i| d.layer_states.get(i)).map(|st| (st.name.clone(), st.mask)));
     let Some((name, mask)) = found else {
         s.echo("Unknown layer state name.");
         return Stage::Pick(p);
@@ -214,7 +214,7 @@ fn finish(s: &mut Session, name: &str, mask: u32, edit: bool) {
         return;
     }
     // Only a changed mask touches the drawing.
-    let Ok(d) = s.doc() else { return };
+    let Some(d) = s.try_doc() else { return };
     let Some(i) = state_index(d, name).filter(|&i| d.layer_states.get(i).is_some_and(|st| st.mask != mask)) else { return };
     if let Ok(d) = s.doc_mut()
         && let Some(st) = d.layer_states.get_mut(i)
@@ -246,7 +246,7 @@ fn show(s: &mut Session, mask: u32) {
 /// `S2`, `b`, `S1` saved in that order list as `b`, `S1`, `S2`; a name starting with "*", its
 /// `*A1`, is listed too).
 fn list(s: &mut Session) {
-    let mut names: Vec<String> = s.doc().map(|d| d.layer_states.iter().map(|st| st.name.clone()).collect()).unwrap_or_default();
+    let mut names: Vec<String> = s.try_doc().map(|d| d.layer_states.iter().map(|st| st.name.clone()).collect()).unwrap_or_default();
     names.sort_by_cached_key(|n| n.to_ascii_lowercase());
     s.echo("Layer state");
     s.echo("-".repeat(29));

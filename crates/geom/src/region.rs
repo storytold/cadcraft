@@ -33,6 +33,9 @@ pub struct Boundary {
     pub islands: Vec<Island>,
     /// Indices into the input polylines that make up `outer`, ascending.
     pub outer_sources: Vec<usize>,
+    /// The input polyline of each edge of `outer` (`outer[i]` to the next vertex), `None` for a
+    /// gap bridged with HPGAPTOL.
+    pub outer_edges: Vec<Option<usize>>,
 }
 
 /// One island: the outside outline of a connected group of curves.
@@ -42,6 +45,8 @@ pub struct Island {
     pub outline: Vec<Vec2>,
     /// Indices into the input polylines that make up the group, ascending.
     pub sources: Vec<usize>,
+    /// The input polyline of each edge of `outline`, as [`Boundary::outer_edges`].
+    pub edges: Vec<Option<usize>>,
 }
 
 #[expect(
@@ -62,11 +67,20 @@ struct Graph {
     src: Vec<(usize, usize)>,
     /// The input polyline of every edge (lower vertex index first).
     edge_src: HashMap<(usize, usize), usize>,
+    /// Neighbour angles still to be measured by face tracing: a hub with thousands of spokes is
+    /// scanned once per face through it, so the scans are bounded in all ([`MAX_TRACE_WORK`]).
+    trace_work: std::cell::Cell<u64>,
+    /// Edges that bridge a gap between curve ends (HPGAPTOL), lower vertex index first.
+    gap: std::collections::HashSet<(usize, usize)>,
 }
 
-/// Records the crossing of segments `i` and `j`, if any, as split parameters on both.
-fn split_pair(segs: &[(Vec2, Vec2)], splits: &mut [Vec<f64>], i: usize, j: usize) {
-    let (Some(si), Some(sj)) = (segs.get(i), segs.get(j)) else { return };
+/// Neighbour-angle measurements one graph allows its face traces in all (a few seconds' work); a
+/// star of more than about 14,000 spokes needs more and finds no region.
+const MAX_TRACE_WORK: u64 = 200_000_000;
+
+/// Records the crossing of segments `i` and `j`, if any, as split parameters on both; whether there was one.
+fn split_pair(segs: &[(Vec2, Vec2)], splits: &mut [Vec<f64>], i: usize, j: usize) -> bool {
+    let (Some(si), Some(sj)) = (segs.get(i), segs.get(j)) else { return false };
     let li = Line::new(si.0, si.1);
     let lj = Line::new(sj.0, sj.1);
     if let Some(x) = line_line(&li, &lj) {
@@ -76,7 +90,9 @@ fn split_pair(segs: &[(Vec2, Vec2)], splits: &mut [Vec<f64>], i: usize, j: usize
         if let Some(v) = splits.get_mut(j) {
             v.push(lj.param_of(x).clamp(0.0, 1.0));
         }
+        return true;
     }
+    false
 }
 
 /// Upper bound on candidate-pair *visits*. Every visit counts, including repeats of a pair that shares several grid
@@ -86,6 +102,9 @@ fn split_pair(segs: &[(Vec2, Vec2)], splits: &mut [Vec<f64>], i: usize, j: usize
 const MAX_PAIR_VISITS: u64 = 60_000_000;
 /// Upper bound on distinct segment pairs tested for a crossing.
 const MAX_PAIRS_TESTED: usize = 20_000_000;
+/// Upper bound on crossings kept (two split parameters each, 16 bytes): one region operation holds
+/// at most about 128 MB of them, far more than any real hatch has.
+const MAX_CROSSINGS: usize = 8_000_000;
 
 /// Split parameters of every segment (always `0` and `1`, plus every crossing), found with a uniform grid.
 fn pair_splits(segs: &[(Vec2, Vec2)], bb: &Bounds2) -> Option<Vec<Vec<f64>>> {
@@ -142,6 +161,7 @@ fn pair_splits_limited(segs: &[(Vec2, Vec2)], bb: &Bounds2, max_visits: u64, max
     }
     let mut splits: Vec<Vec<f64>> = vec![vec![0.0, 1.0]; n];
     let mut tested: usize = 0;
+    let mut crossings: usize = 0;
     let mut visits: u64 = 0;
     for (c, list) in grid.iter().enumerate() {
         let (gx, gy) = (c / cells, c % cells);
@@ -157,9 +177,9 @@ fn pair_splits_limited(segs: &[(Vec2, Vec2)], bb: &Bounds2, max_visits: u64, max
                 if i == j || gx != ix.max(jx) || gy != iy.max(jy) {
                     continue;
                 }
-                split_pair(segs, &mut splits, i, j);
+                crossings += usize::from(split_pair(segs, &mut splits, i, j));
                 tested += 1;
-                if tested > max_pairs {
+                if tested > max_pairs || crossings > MAX_CROSSINGS {
                     return None;
                 }
             }
@@ -171,9 +191,9 @@ fn pair_splits_limited(segs: &[(Vec2, Vec2)], bb: &Bounds2, max_visits: u64, max
             if i == j || (j < i && is_long.get(j).copied().unwrap_or(false)) {
                 continue;
             }
-            split_pair(segs, &mut splits, i, j);
+            crossings += usize::from(split_pair(segs, &mut splits, i, j));
             tested += 1;
-            if tested > max_pairs {
+            if tested > max_pairs || crossings > MAX_CROSSINGS {
                 return None;
             }
         }
@@ -210,7 +230,14 @@ fn build_with(polys: &[Vec<Vec2>], tol: f64, find_splits: impl Fn(&[(Vec2, Vec2)
     let bb = Bounds2::from_points(segs.iter().flat_map(|(a, b)| [*a, *b]));
     let n = segs.len();
     let splits = find_splits(&segs, &bb)?;
-    let mut g = Graph { pts: Vec::new(), adj: Vec::new(), src: Vec::with_capacity(n), edge_src: HashMap::new() };
+    let mut g = Graph {
+        pts: Vec::new(),
+        adj: Vec::new(),
+        src: Vec::with_capacity(n),
+        edge_src: HashMap::new(),
+        trace_work: std::cell::Cell::new(MAX_TRACE_WORK),
+        gap: Default::default(),
+    };
     let mut index: HashMap<(i64, i64), usize> = HashMap::new();
     let mut vid = |p: Vec2, g: &mut Graph| -> usize {
         let k = key(p, bb.min, tol);
@@ -295,6 +322,7 @@ fn build_gap(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Option<Graph> {
         if let Some(k) = owner {
             g.edge_src.insert((u.min(v), u.max(v)), k);
         }
+        g.gap.insert((u.min(v), u.max(v)));
         if let Some(f) = joined.get_mut(i) {
             *f = true;
         }
@@ -314,7 +342,13 @@ fn trace(g: &Graph, u0: usize, v0: usize, max_steps: usize) -> Option<Vec<usize>
         let pv = *g.pts.get(v)?;
         let back = (*g.pts.get(u)? - pv).angle();
         let mut best: Option<(f64, usize)> = None;
-        for &w in g.adj.get(v)? {
+        let ns = g.adj.get(v)?;
+        let Some(left) = g.trace_work.get().checked_sub(ns.len() as u64) else {
+            g.trace_work.set(0);
+            return None;
+        };
+        g.trace_work.set(left);
+        for &w in ns {
             if w == u && g.adj.get(v).is_some_and(|l| l.len() > 1) {
                 continue;
             }
@@ -342,6 +376,17 @@ fn points(g: &Graph, ids: &[usize]) -> Option<Vec<Vec2>> {
     ids.iter().map(|&i| g.pts.get(i).copied()).collect()
 }
 
+/// The input polyline of each edge of the closed loop `ids` (`None` for a bridged gap).
+fn edge_owners(g: &Graph, ids: &[usize]) -> Vec<Option<usize>> {
+    ids.iter()
+        .zip(ids.iter().cycle().skip(1))
+        .map(|(&u, &v)| {
+            let k = (u.min(v), u.max(v));
+            if g.gap.contains(&k) { None } else { g.edge_src.get(&k).copied() }
+        })
+        .collect()
+}
+
 /// The face around `p`, as vertex indices (counter-clockwise).
 #[expect(clippy::many_single_char_names, reason = "Ray/edge traversal keeps conventional graph and point notation.")]
 fn outer_face(g: &Graph, p: Vec2) -> Option<Vec<usize>> {
@@ -366,7 +411,12 @@ fn outer_face(g: &Graph, p: Vec2) -> Option<Vec<usize>> {
     for (_, a, b) in hits.into_iter().take(64) {
         let (pa, pb) = (*g.pts.get(a)?, *g.pts.get(b)?);
         let (u, v) = if (pb - pa).cross(p - pa) > 0.0 { (a, b) } else { (b, a) };
-        if let Some(ids) = trace(g, u, v, max_steps)
+        let traced = trace(g, u, v, max_steps);
+        // A spent budget ends the search: a cheaper, more distant face must not stand in for the nearer one.
+        if traced.is_none() && g.trace_work.get() == 0 {
+            return None;
+        }
+        if let Some(ids) = traced
             && ids.len() >= 3
             && let Some(lp) = points(g, &ids)
             && shoelace(&lp) > 0.0
@@ -420,12 +470,19 @@ fn prune(g: &Graph) -> Graph {
             }
         }
     }
-    Graph { pts: g.pts.clone(), adj, src: Vec::new(), edge_src: HashMap::new() }
+    Graph {
+        pts: g.pts.clone(),
+        adj,
+        src: Vec::new(),
+        edge_src: g.edge_src.clone(),
+        trace_work: std::cell::Cell::new(MAX_TRACE_WORK),
+        gap: g.gap.clone(),
+    }
 }
 
 /// The outline of the outside of a group of curves on cycles, traced counter-clockwise from its
 /// leftmost (then lowest) vertex `u`, giving up after `steps` edges.
-fn outside(core: &Graph, u: usize, steps: usize) -> Option<Vec<Vec2>> {
+fn outside(core: &Graph, u: usize, steps: usize) -> Option<(Vec<Vec2>, Vec<Option<usize>>)> {
     let pu = *core.pts.get(u)?;
     // Every neighbour lies to the right of the leftmost vertex; the one turned furthest
     // counter-clockwise has the outside of the group on its left.
@@ -436,9 +493,9 @@ fn outside(core: &Graph, u: usize, steps: usize) -> Option<Vec<Vec2>> {
         })
     };
     let w = core.adj.get(u).into_iter().flatten().filter_map(|w| Some((signed(w)?, *w))).max_by(|a, b| a.0.total_cmp(&b.0)).map(|(_, w)| w)?;
-    let mut lp = trace(core, u, w, steps).and_then(|ids| points(core, &ids))?;
-    lp.reverse();
-    Some(lp)
+    let mut ids = trace(core, u, w, steps)?;
+    ids.reverse();
+    Some((points(core, &ids)?, edge_owners(core, &ids)))
 }
 
 /// Outlines of the groups of curves inside the face `outer` (vertex indices into `g`).
@@ -497,7 +554,7 @@ fn islands(g: &Graph, outer: &[usize], p: Vec2) -> Option<Vec<Island>> {
             continue;
         }
         let steps = edges.get(&c).copied().unwrap_or(0).saturating_add(4);
-        let Some(lp) = outside(&core, u, steps) else { continue };
+        let Some((lp, edges)) = outside(&core, u, steps) else { continue };
         let area = shoelace(&lp);
         let ib = Bounds2::from_points(lp.iter().copied());
         if lp.len() < 3 || !area.is_finite() || area <= 0.0 || !ob.contains_box(&ib) {
@@ -511,7 +568,7 @@ fn islands(g: &Graph, outer: &[usize], p: Vec2) -> Option<Vec<Island>> {
         let mut src = sources.remove(&c).unwrap_or_default();
         src.sort_unstable();
         src.dedup();
-        out.push(Island { outline: lp, sources: src });
+        out.push(Island { outline: lp, sources: src, edges });
     }
     Some(out)
 }
@@ -612,6 +669,67 @@ pub fn snap_ends(polys: &[Vec<Vec2>], snap: f64, tol: f64) -> Vec<Vec<Vec2>> {
     out
 }
 
+/// The open ends `boundary_at_gap` can bridge in `polys` (vertex tolerance `tol`): vertices
+/// with one edge in its graph, before its cap on how many it bridges. `None` when the search
+/// refuses `polys`.
+pub fn free_ends(polys: &[Vec<Vec2>], tol: f64) -> Option<Vec<Vec2>> {
+    let g = build(polys, tol.max(1e-12))?;
+    Some(g.adj.iter().zip(&g.pts).filter(|(ns, _)| ns.len() == 1).map(|(_, &q)| q).collect())
+}
+
+/// A gap [`boundary_at_gap`] bridges: its two ends, and the input polyline whose edge ends at
+/// each (the only edge there before the bridge).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GapBridge {
+    pub ends: [Vec2; 2],
+    pub owners: [Option<usize>; 2],
+}
+
+/// A connected group of [`boundary_at_gap`]'s graph: its input polylines, ascending, and the
+/// gaps bridged in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurveGroup {
+    pub curves: Vec<usize>,
+    pub bridges: Vec<GapBridge>,
+}
+
+/// The connected groups of [`boundary_at_gap`]'s graph for `polys` (vertex tolerance `tol`,
+/// gaps up to `gap` bridged), in order of their curves. A polyline split by an unusable point
+/// can be in more than one group. `None` when the search refuses `polys`.
+pub fn curve_groups(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Option<Vec<CurveGroup>> {
+    let g = build_gap(polys, tol, gap)?;
+    let comp = components(&g);
+    let mut groups: HashMap<usize, CurveGroup> = HashMap::new();
+    for &(v, k) in &g.src {
+        if let Some(&c) = comp.get(v) {
+            groups.entry(c).or_insert_with(|| CurveGroup { curves: Vec::new(), bridges: Vec::new() }).curves.push(k);
+        }
+    }
+    // An end's own edge was its only one before bridging, so it is the first.
+    let owner = |u: usize| {
+        let w = *g.adj.get(u)?.first()?;
+        g.edge_src.get(&(u.min(w), u.max(w))).copied()
+    };
+    let mut bridged: Vec<(usize, usize)> = g.gap.iter().copied().collect();
+    bridged.sort_unstable();
+    for (u, v) in bridged {
+        let (Some(&c), Some(&pu), Some(&pv)) = (comp.get(u), g.pts.get(u), g.pts.get(v)) else { continue };
+        if let Some(group) = groups.get_mut(&c) {
+            group.bridges.push(GapBridge { ends: [pu, pv], owners: [owner(u), owner(v)] });
+        }
+    }
+    let mut out: Vec<CurveGroup> = groups
+        .into_values()
+        .map(|mut group| {
+            group.curves.sort_unstable();
+            group.curves.dedup();
+            group
+        })
+        .collect();
+    out.sort_unstable_by(|a, b| a.curves.cmp(&b.curves));
+    Some(out)
+}
+
 /// The closed loop enclosing `p`, counter-clockwise, or `None`.
 pub fn enclosing_loop(polys: &[Vec<Vec2>], p: Vec2, tol: f64) -> Option<Vec<Vec2>> {
     enclosing_loop_gap(polys, p, tol, 0.0)
@@ -619,8 +737,14 @@ pub fn enclosing_loop(polys: &[Vec<Vec2>], p: Vec2, tol: f64) -> Option<Vec<Vec2
 
 /// [`enclosing_loop`], with gaps of up to `gap` between curve ends closed (HPGAPTOL).
 pub fn enclosing_loop_gap(polys: &[Vec<Vec2>], p: Vec2, tol: f64, gap: f64) -> Option<Vec<Vec2>> {
+    enclosing_loop_edges_gap(polys, p, tol, gap).map(|(lp, _)| lp)
+}
+
+/// [`enclosing_loop_gap`] with the input polyline of each edge, as [`Boundary::outer_edges`].
+pub fn enclosing_loop_edges_gap(polys: &[Vec<Vec2>], p: Vec2, tol: f64, gap: f64) -> Option<(Vec<Vec2>, Vec<Option<usize>>)> {
     let g = build_gap(polys, tol, gap)?;
-    points(&g, &outer_face(&g, p)?)
+    let ids = outer_face(&g, p)?;
+    Some((points(&g, &ids)?, edge_owners(&g, &ids)))
 }
 
 /// The closed loop enclosing `p` plus the islands inside it, or `None` when `p` isn't enclosed.
@@ -638,14 +762,20 @@ pub fn boundary_at_gap(polys: &[Vec<Vec2>], p: Vec2, tol: f64, gap: f64) -> Opti
         ids.iter().zip(ids.iter().cycle().skip(1)).filter_map(|(&u, &v)| g.edge_src.get(&(u.min(v), u.max(v))).copied()).collect();
     outer_sources.sort_unstable();
     outer_sources.dedup();
-    Some(Boundary { outer, islands, outer_sources })
+    let outer_edges = edge_owners(&g, &ids);
+    Some(Boundary { outer, islands, outer_sources, outer_edges })
 }
 
 /// The outside outline of curves that together enclose an area (counter-clockwise, dangling
 /// ends removed), or `None` when they enclose nothing or form more than one separate group.
 /// Gaps of up to `gap` between curve ends are closed (HPGAPTOL).
-#[expect(clippy::float_cmp, reason = "Exact x equality is required for the deterministic lexicographic tie-break.")]
 pub fn outline(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Option<Vec<Vec2>> {
+    outline_edges(polys, tol, gap).map(|(lp, _)| lp)
+}
+
+/// [`outline`] with the input polyline of each edge, as [`Boundary::outer_edges`].
+#[expect(clippy::float_cmp, reason = "Exact x equality is required for the deterministic lexicographic tie-break.")]
+pub fn outline_edges(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Option<(Vec<Vec2>, Vec<Option<usize>>)> {
     let g = build_gap(polys, tol, gap)?;
     let core = prune(&g);
     let comp = components(&core);
@@ -667,8 +797,8 @@ pub fn outline(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Option<Vec<Vec2>> {
             start = Some(u);
         }
     }
-    let lp = outside(&core, start?, edges.saturating_add(4))?;
-    (lp.len() >= 3 && shoelace(&lp) > 0.0).then_some(lp)
+    let (lp, owners) = outside(&core, start?, edges.saturating_add(4))?;
+    (lp.len() >= 3 && shoelace(&lp) > 0.0).then_some((lp, owners))
 }
 
 /// A point strictly inside a closed polygon (either orientation), for re-finding the face a
@@ -823,6 +953,30 @@ mod tests {
         let old = pair_splits_oracle(segs, &bb, max_visits, max_pairs);
         let new = pair_splits_limited(segs, &bb, max_visits, max_pairs);
         assert_eq!(old.as_deref().map(sorted_bits), new.as_deref().map(sorted_bits), "n={} visits<={max_visits} pairs<={max_pairs}", segs.len());
+    }
+
+    #[test]
+    fn crossings_kept_are_capped() {
+        // 2,900 horizontal x 2,900 vertical lines cross 8.41 million times.
+        let n = 2_900;
+        let mut segs: Vec<(Vec2, Vec2)> = (0..n).map(|i| (Vec2::new(0.0, i as f64 + 0.5), Vec2::new(n as f64, i as f64 + 0.5))).collect();
+        segs.extend((0..n).map(|i| (Vec2::new(i as f64 + 0.5, 0.0), Vec2::new(i as f64 + 0.5, n as f64))));
+        let bb = bounds_of(&segs);
+        assert!(pair_splits_limited(&segs, &bb, u64::MAX, usize::MAX).is_none());
+    }
+
+    #[test]
+    fn face_tracing_through_a_hub_is_budgeted() {
+        // 200 spokes from one hub to a ring: each face passes the hub and scans all its neighbours.
+        let k = 200;
+        let ring: Vec<Vec2> = (0..=k).map(|i| Vec2::new(10.0, 0.0).rotate(i as f64 * crate::TAU / k as f64)).collect();
+        let mut polys = vec![ring.clone()];
+        polys.extend(ring.iter().take(k).map(|q| vec![Vec2::ZERO, *q]));
+        let p = Vec2::new(5.0, 0.01);
+        let g = build(&polys, 1e-9).unwrap();
+        assert!(outer_face(&g, p).is_some());
+        g.trace_work.set(10);
+        assert!(outer_face(&g, p).is_none());
     }
 
     #[test]
@@ -1076,6 +1230,34 @@ mod tests {
     }
 
     #[test]
+    fn edges_name_their_input_polyline_and_bridged_gaps_none() {
+        // A square of four separate sides; the right side stops short of the top (a gap).
+        let sides = vec![
+            vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0)],
+            vec![Vec2::new(10.0, 0.0), Vec2::new(10.0, 9.9)],
+            vec![Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)],
+            vec![Vec2::new(0.0, 10.0), Vec2::new(0.0, 0.0)],
+        ];
+        let b = boundary_at_gap(&sides, Vec2::new(5.0, 5.0), 1e-9, 0.5).unwrap();
+        assert_eq!(b.outer_edges.len(), b.outer.len());
+        // Each edge names the side it lies on; the bridged gap names none.
+        for (i, e) in b.outer_edges.iter().enumerate() {
+            let (a, c) = (b.outer[i], b.outer[(i + 1) % b.outer.len()]);
+            match e {
+                Some(k) => {
+                    let s = &sides[*k];
+                    let on = |q: Vec2| crate::Line::new(s[0], s[1]).closest(q).dist(q) < 1e-9;
+                    assert!(on(a) && on(c), "edge {i} not on side {k}");
+                }
+                None => assert!(a.dist(c) < 0.5 + 1e-9, "only the gap is unnamed"),
+            }
+        }
+        assert_eq!(b.outer_edges.iter().filter(|e| e.is_none()).count(), 1);
+        let (lp, edges) = outline_edges(&sides, 1e-9, 0.5).unwrap();
+        assert_eq!(lp.len(), edges.len());
+    }
+
+    #[test]
     fn gap_tolerance_closes_small_gaps() {
         // Four lines with 0.5 gaps at two corners.
         let polys = vec![
@@ -1113,6 +1295,52 @@ mod tests {
         assert!((shoelace(&l) - 20.0).abs() < 1e-6, "{}", shoelace(&l));
         // Too far away: left alone.
         assert_eq!(snap_ends(&polys, 0.01, 1e-9), polys);
+    }
+
+    #[test]
+    fn curve_groups_follow_crossings_and_bridges() {
+        let v = Vec2::new;
+        // A square, a line across it, and a line apart whose end is 0.5 from the square's.
+        let polys = vec![
+            vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0), v(0.0, 0.0)],
+            vec![v(5.0, -1.0), v(5.0, 11.0)],
+            vec![v(10.5, 10.0), v(20.0, 10.0)],
+        ];
+        let curves = |groups: Option<Vec<CurveGroup>>| groups.map(|gs| gs.into_iter().map(|g| g.curves).collect::<Vec<_>>());
+        assert_eq!(curves(curve_groups(&polys, 1e-9, 0.0)), Some(vec![vec![0, 1], vec![2]]));
+        // Two lines whose ends are 0.5 apart: one group when gaps up to 1 are bridged, with the
+        // bridge between those ends, each owned by its line.
+        let open = vec![polys[1].clone(), vec![v(5.5, 11.0), v(9.0, 11.0)]];
+        let bridged = curve_groups(&open, 1e-9, 1.0).unwrap_or_default();
+        assert_eq!(bridged.iter().map(|g| g.curves.clone()).collect::<Vec<_>>(), vec![vec![0, 1]]);
+        let bridges: Vec<GapBridge> = bridged.iter().flat_map(|g| g.bridges.clone()).collect();
+        assert_eq!(bridges.len(), 1, "{bridges:?}");
+        for b in &bridges {
+            for (e, k) in b.ends.iter().zip(b.owners) {
+                let want = [(v(5.0, 11.0), 0), (v(5.5, 11.0), 1)].into_iter().find(|(q, _)| q == e).map(|(_, k)| k);
+                assert!(want.is_some() && k == want, "{b:?}");
+            }
+        }
+        assert_eq!(curves(curve_groups(&open, 1e-9, 0.0)), Some(vec![vec![0], vec![1]]));
+        assert!(curve_groups(&open, 1e-9, 0.0).unwrap_or_default().iter().all(|g| g.bridges.is_empty()));
+    }
+
+    #[test]
+    fn free_ends_are_the_vertices_with_one_edge() {
+        let v = Vec2::new;
+        // A closed square has none; a line across it adds its two ends. A narrow V whose arms
+        // are crossed next to its tip, the crossings under the vertex tolerance apart and here
+        // in one merge cell, leaves the tip with one edge.
+        let square = vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0), v(0.0, 0.0)];
+        assert_eq!(free_ends(std::slice::from_ref(&square), 1e-9), Some(vec![]));
+        let mut ends = free_ends(&[square, vec![v(5.0, -1.0), v(5.0, 11.0)]], 1e-9).unwrap_or_default();
+        ends.sort_by(|a, b| a.y.total_cmp(&b.y));
+        assert_eq!(ends, vec![v(5.0, -1.0), v(5.0, 11.0)]);
+        let tip = v(20.0, 5.0);
+        let vee = vec![v(21.2, 5.05), tip, v(21.2, 4.95)];
+        let cross = vec![v(20.0 + 1e-8, 0.0), v(20.0 + 1e-8, 10.0)];
+        let ends = free_ends(&[vee, cross], 1e-9).unwrap_or_default();
+        assert!(ends.contains(&tip), "{ends:?}");
     }
 
     #[test]
