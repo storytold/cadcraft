@@ -781,8 +781,8 @@ fn overwrite_param(cmd: &str, p: &Value) -> Result<bool> {
     }
 }
 
-/// Refuse a `background` a save cannot honour: SAVEAS writes an image's page background white,
-/// and only EXPORT chooses it. A JSON null counts as absent.
+/// Refuse a `background` a save cannot honour: SAVEAS, QSAVE and `document.bytes` write an
+/// image's page background white, and only EXPORT chooses it. A JSON null counts as absent.
 fn refuse_background(cmd: &str, p: &Value) -> Result<()> {
     match p.get("background") {
         None | Some(Value::Null) => Ok(()),
@@ -1169,6 +1169,7 @@ fn saved(path: &str, bytes: usize) -> Value {
 }
 
 fn run_save(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_background("qsave", p)?;
     let path = match str_param(p, "path") {
         Some(p) => p.to_string(),
         None => s.state()?.path.clone().ok_or_else(|| bad("qsave", "drawing has no file name yet; use saveas {path}"))?,
@@ -1241,6 +1242,7 @@ fn run_cycle(s: &mut Session, forward: bool) -> Result<Value> {
 }
 
 fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_background("document.bytes", p)?;
     let fmt = str_param(p, "format").unwrap_or("dxf");
     let opts = save_options("document.bytes", p)?;
     let version = opts.version.unwrap_or_else(|| drawing_version(s, &format!("drawing.{fmt}")));
