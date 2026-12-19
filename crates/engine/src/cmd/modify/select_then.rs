@@ -865,6 +865,17 @@ impl Interactive for SelectThen {
         }
         positive_length(Some(self.drag_factor(self.pts[0], c)))
     }
+    /// ROTATE at "Specify rotation angle": the angle from the base point to the cursor, as the
+    /// drawing measures it (`AUNITS`/`AUPREC`, clockwise positive when `ANGDIR` is 1).
+    fn live_value(&self, s: &Session, c: Vec2) -> Option<String> {
+        if self.op != Op::Rotate || self.reference || !self.sel.done || self.pts.len() != 1 {
+            return None;
+        }
+        let a = self.pts[0].angle_to(c);
+        let (au, ap) = s.try_doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
+        let shown = if s.angle_settings().clockwise { -a } else { a };
+        Some(crate::units::format_angle(shown, au, ap))
+    }
 }
 
 /// MOVE and COPY: [`SelectThen`], plus the Displacement option at the base point prompt
