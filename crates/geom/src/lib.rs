@@ -7,6 +7,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
 
+pub mod bool2d;
 mod bounds;
 mod curve;
 mod fillet;
@@ -20,7 +21,7 @@ mod vec;
 
 pub use bounds::Bounds2;
 pub use curve::{
-    Arc, Circle, Ellipse, Line, MAX_TESSELLATED_POINTS, PolyVertex, Polyline, Segment, arc_to_bulge, bulge_to_arc, point_in_polygon,
+    Arc, Circle, Ellipse, Line, LoopMoments, MAX_TESSELLATED_POINTS, PolyVertex, Polyline, Segment, arc_to_bulge, bulge_to_arc, point_in_polygon,
     polygon_centroid, shoelace,
 };
 pub use fillet::{CornerFit, TanCurve, tangent_circles};
@@ -45,9 +46,10 @@ pub fn norm_angle(a: f64) -> f64 {
 }
 
 /// Counter-clockwise sweep from `start` to `end`, in `(0, 2π]`.
+/// Only (numerically) equal angles give a full turn; tiny genuine sweeps are kept.
 pub fn ccw_sweep(start: f64, end: f64) -> f64 {
     let s = norm_angle(end - start);
-    if s <= EPS { TAU } else { s }
+    if s <= 1e-14 { TAU } else { s }
 }
 
 /// True when angle `a` lies on the CCW sweep from `start` to `end` (inclusive, with tolerance).

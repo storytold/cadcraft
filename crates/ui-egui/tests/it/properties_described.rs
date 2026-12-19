@@ -6,7 +6,7 @@
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{Dimension, EntityKind, MText};
 use cadcraft_ui_egui::{CadApp, Services};
-use egui::{Key, vec2};
+use egui::{Key, accesskit::Role, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{Queryable, by};
 use serde_json::json;
@@ -122,17 +122,26 @@ fn an_mtext_style_is_picked_from_the_drawing_styles() {
         app.run("style", json!({ "name": "Notes", "current": false })).unwrap();
         app.run("mtext", json!({ "at": [0, 0], "text": "One", "height": 2.5 })).unwrap();
     });
-    h.get_by_label("Standard").click();
+    h.get_by_role_and_label(Role::Button, "Annotative: No");
+    h.get_by_role_and_label(Role::Button, "Style: Standard").click();
     h.run_steps(3);
     h.get_by_label("Notes").click();
     h.run_steps(3);
     assert_eq!(mtext(h.state()).style, "Notes");
     // Justify is a choice too.
-    h.get_by_label("Top left").click();
+    h.get_by_role_and_label(Role::Button, "Justification: Top left").click();
     h.run_steps(3);
     h.get_by_label("Middle center").click();
     h.run_steps(3);
     assert_eq!(mtext(h.state()).attach, 5);
+}
+
+#[test]
+fn mtext_columns_are_exposed_as_read_only_text() {
+    let h = palettes(|app| {
+        app.run("mtext", json!({ "at": [0, 0], "text": "One", "width": 40, "columns": { "height": 20, "count": 3 } })).unwrap();
+    });
+    h.get(by().role(Role::Label).value("Columns: Static (3)"));
 }
 
 #[test]
@@ -194,4 +203,42 @@ fn pictures_of_the_rows() {
         h.run_steps(2);
         h.render().unwrap().save(directory.join(name)).unwrap();
     }
+}
+
+#[test]
+fn text_typed_in_one_drawing_never_reaches_another() {
+    let texts = |app: &CadApp| -> Vec<(String, String)> {
+        app.session
+            .doc()
+            .unwrap()
+            .model
+            .iter()
+            .filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some((e.handle.hex(), t.value.clone())) } else { None })
+            .collect()
+    };
+    let mut h = palettes(|app| {
+        app.run("text", json!({ "at": [0, 0], "text": "First", "height": 1 })).unwrap();
+    });
+    let first = h.state().session.active;
+    let handle = texts(h.state())[0].0.clone();
+    // Typed into the Contents field, not confirmed yet.
+    field(&h, "First").focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    field(&h, "First").type_text("Typed");
+    h.run_steps(2);
+    // Meanwhile a script or an agent opens another drawing and selects a text there with the
+    // same handle (handles repeat across drawings).
+    h.state_mut().run("new", json!({})).unwrap();
+    h.state_mut().run("text", json!({ "at": [0, 0], "text": "Second", "height": 1 })).unwrap();
+    h.state_mut().run("select", json!({ "handles": [handle] })).unwrap();
+    h.run_steps(3);
+    // Enter, as the field had focus: the second drawing keeps its text.
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(texts(h.state()), [(handle.clone(), "Second".to_string())]);
+    h.state_mut().run("document.switch", json!({ "index": first })).unwrap();
+    h.run_steps(3);
+    assert_eq!(texts(h.state()), [(handle, "First".to_string())]);
 }
