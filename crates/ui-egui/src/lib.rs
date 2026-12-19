@@ -237,6 +237,9 @@ pub struct Services {
     pub no_file_system: bool,
     /// Pick a `.pgp` alias file, starting in the folder given (the last import's).
     pub pick_pgp: Option<Box<dyn Fn(Option<&str>) -> Option<String>>>,
+    /// Whether the touch with this id ([`egui::TouchId`]) is a pen's, where the backend reports
+    /// pens as touches. A pen points where it is; a finger drives the virtual mouse ([`touch`]).
+    pub is_pen: Option<Box<dyn Fn(u64) -> bool>>,
 }
 
 pub struct CadApp {
@@ -766,20 +769,36 @@ impl CadApp {
         self.close_prompt().is_some() || self.save_loss.is_some() || !self.recovery.items.is_empty()
     }
 
+    /// Whether a drawing is on screen, rather than the Start page.
+    fn shows_drawing(&self) -> bool {
+        !self.session.docs.is_empty() && !self.ui.start_tab
+    }
+
     /// Turn touches that start on the drawing canvas into virtual-mouse pointer events
-    /// ([`touch`]). Touches elsewhere and mouse input pass through.
+    /// ([`touch`]). Touches on anything else, the whole Start page included, pen touches and mouse
+    /// input pass through.
     pub fn touch_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        let canvas = self.canvas.rect;
+        if raw.viewport_id != egui::ViewportId::ROOT {
+            return;
+        }
+        let canvas = self.canvas.rect.filter(|_| self.shows_drawing());
         let now = raw.time.unwrap_or_else(|| now_ms() / 1000.0);
         let mut touch = std::mem::take(&mut self.touch);
-        // The menus painted on the canvas itself (selection cycling, Dynamic Input options) share
-        // its layer: a touch on one of their rows is a touch on that row.
-        let on_canvas = |p: egui::Pos2| {
-            canvas.is_some_and(|r| r.contains(p))
-                && ctx.layer_id_at(p).is_none_or(|l| l.order == egui::Order::Background)
-                && !canvas::over_canvas_menu(self, p)
+        // Past the time-sensitive right-click's limit, with a margin for the frames in between.
+        touch.right_hold = f64::from(self.options.right_click_hold_ms) / 1000.0 + 0.05;
+        if !egui::Popup::is_any_open(ctx) {
+            touch.restore_pointer();
+        }
+        let is_pen = |e: &egui::Event| match (e, &self.services.is_pen) {
+            (egui::Event::Touch { id, phase: egui::TouchPhase::Start, .. }, Some(is_pen)) => is_pen(id.0),
+            _ => false,
         };
-        touch.filter(&mut raw.events, now, canvas, &on_canvas);
+        let pen = raw.events.iter().any(is_pen);
+        let target = |p: egui::Pos2| if pen { touch::Target::Foreground } else { canvas::touch_target(self, ctx, p) };
+        touch.filter(&mut raw.events, now, canvas, &target);
+        if touch.take_dismissed() {
+            egui::Popup::close_all(ctx);
+        }
         self.touch = touch;
     }
 
@@ -943,7 +962,7 @@ impl CadApp {
         if self.ui.show_file_tabs {
             chrome::file_tabs(self, ui);
         }
-        let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
+        let has_doc = self.shows_drawing();
         if has_doc && !self.ui.show_toolsets {
             palettes::toolsets_strip(self, ui);
         }

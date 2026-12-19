@@ -24,8 +24,7 @@ mod viewport;
 mod widgets;
 
 use cursor::{draw_crosshair, draw_snap_marker, draw_tracking, effective_point, override_cursor};
-pub(crate) use cycle::over_canvas_menu;
-use cycle::{CycleList, cycle_badge, cycle_click, cycle_list, shift_space_cycle};
+use cycle::{CycleList, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
 pub(crate) use draw::{Look, draw_highlight, draw_list};
 use draw::{dashed_polygon, dashed_rect, draw_drag_gpu, draw_highlight_gpu, draw_list_gpu, list_mesh_key, selection_area_fill};
 use dyn_boxes::dynamic_input;
@@ -146,6 +145,8 @@ pub struct CanvasState {
     /// Milliseconds spent converting the display list to vertex data (last rebuild).
     pub mesh_ms: f64,
     pub rect: Option<Rect>,
+    /// The drawing area's own widget; overlays such as the ViewCube are widgets above it.
+    widget: Option<egui::Id>,
     pub xf: Option<Xf>,
     pub hover: Option<Handle>,
     pub snap: Option<SnapHit>,
@@ -787,6 +788,33 @@ fn collect_prompt_clicks(app: &mut CadApp, ui: &egui::Ui, context: PromptClickCo
     pressed_primary
 }
 
+/// What a touch at `p` lands on ([`crate::touch`]). The drawing gets only the touches a mouse
+/// click there would give it: not those on another layer (a menu, a floating panel), on an overlay
+/// widget above it (the ViewCube, the UCS icon, a dimensional constraint) or on a menu it paints
+/// itself ([`over_canvas_menu`]).
+pub(crate) fn touch_target(app: &CadApp, ctx: &egui::Context, p: Pos2) -> crate::touch::Target {
+    use crate::touch::Target;
+    let on_canvas = app.canvas.rect.is_some_and(|r| r.contains(p)) && !over_canvas_menu(app, p);
+    let layer = ctx.layer_id_at(p);
+    if !on_canvas || layer.is_some_and(|l| l.order != egui::Order::Background) {
+        return Target::Foreground;
+    }
+    // The last widget of a layer is its topmost.
+    let top = layer.and_then(|layer| {
+        ctx.viewport(|v| {
+            let widgets = v.prev_pass.widgets.get_layer(layer);
+            widgets.filter(|w| w.enabled && w.sense.interactive() && w.interact_rect.contains(p)).last().map(|w| w.id)
+        })
+    });
+    if top.is_some() && top != app.canvas.widget {
+        Target::Foreground
+    } else if egui::Popup::is_any_open(ctx) {
+        Target::Dismiss
+    } else {
+        Target::Canvas
+    }
+}
+
 /// Draw the drawing area and handle its input (zoom and pan, picking, the crosshair) for this
 /// frame.
 ///
@@ -802,7 +830,13 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // draws the others.
     let tiles = tile_rects(app, full);
     let rect = tiles.iter().find(|(_, tile)| tile.active).map_or(full, |(r, _)| *r);
-    let resp = ui.interact(full, ui.scope_id().with("canvas"), Sense::click_and_drag());
+    let mut resp = ui.interact(full, ui.scope_id().with("canvas"), Sense::click_and_drag());
+    app.canvas.widget = Some(resp.id);
+    if app.touch.pressing() {
+        // The button held at the crosshair is a drag about to start, not egui's long touch (which
+        // counts as a right-click).
+        resp.flags.remove(egui::response::Flags::LONG_TOUCHED);
+    }
     let painter = ui.painter_at(rect);
     app.canvas.rect = Some(rect);
     app.session.viewport_px = (f64::from(rect.width()).max(1.0), f64::from(rect.height()).max(1.0));

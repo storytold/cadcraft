@@ -1,16 +1,20 @@
-//! Touches through `CadApp` as the web app delivers them: a tap places a point at the crosshair,
-//! and two fingers pan the drawing.
+//! Touches through `CadApp` as the web app delivers them: a tap places a point at the crosshair, a
+//! long press right-clicks there, two fingers pan the drawing, and controls in front of the drawing
+//! and the Start page get the finger itself.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::Drawing;
 use cadcraft_engine::geom::Vec2;
-use cadcraft_ui_egui::touch::{DOUBLE_TIME, SETTLE_TIME};
+use cadcraft_ui_egui::touch::{DOUBLE_TIME, LONG_PRESS_TIME, SETTLE_TIME, TouchMouse};
+use cadcraft_ui_egui::viewcube::Layout;
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Event, Modifiers, PointerButton, Pos2, TouchDeviceId, TouchId, TouchPhase, vec2};
 use egui_kittest::Harness;
 use serde_json::json;
 
 const STEP: f64 = 1.0 / 60.0;
+/// Well past any time that tells a held right-click from a quick one.
+const HELD: f64 = 1.0;
 
 struct Touches {
     h: Harness<'static, CadApp>,
@@ -29,7 +33,7 @@ impl Touches {
         session.settings.orthomode = false;
         let mut app = CadApp::new(session, Services::default());
         app.canvas.zoom_pending = false;
-        let mut h = Harness::builder().with_size(vec2(1600.0, 1000.0)).build_ui_state(
+        let mut h = Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(STEP as f32).build_ui_state(
             |ui, app: &mut CadApp| {
                 app.logic(ui.ctx());
                 app.ui(ui);
@@ -48,9 +52,8 @@ impl Touches {
             let ctx = self.h.ctx.clone();
             self.h.state_mut().touch_hook(&ctx, &mut raw);
         }
-        for event in raw.events {
-            self.h.event(event);
-        }
+        // Not `Harness::event`, which gives every event a frame of its own.
+        self.h.input_mut().events.extend(raw.events);
         self.h.run_steps(1);
     }
 
@@ -65,6 +68,34 @@ impl Touches {
         self.frame(vec![touch(1, TouchPhase::Start, at)]);
         self.frame(vec![touch(1, TouchPhase::End, at)]);
         self.wait(DOUBLE_TIME + 3.0 * STEP);
+    }
+
+    /// A tap with the pointer events the web backend makes from it, so whatever the virtual mouse
+    /// leaves alone is pressed where the finger is.
+    fn web_tap(&mut self, at: Pos2) {
+        self.frame(vec![press(at, true), touch(1, TouchPhase::Start, at)]);
+        self.frame(vec![press(at, false), Event::PointerGone, touch(1, TouchPhase::End, at)]);
+        self.wait(DOUBLE_TIME + 3.0 * STEP);
+    }
+
+    /// A finger held still at `at` until `extra` seconds after it becomes a long press.
+    fn long_press(&mut self, at: Pos2, extra: f64) {
+        self.frame(vec![press(at, true), touch(1, TouchPhase::Start, at)]);
+        self.wait(LONG_PRESS_TIME + extra);
+        self.frame(vec![press(at, false), Event::PointerGone, touch(1, TouchPhase::End, at)]);
+        self.wait(0.5);
+    }
+
+    fn menu_open(&self) -> bool {
+        egui::Popup::is_any_open(&self.h.ctx)
+    }
+
+    fn view(&self) -> cadcraft_engine::View {
+        self.h.state().session.state().unwrap().view()
+    }
+
+    fn running(&self) -> Option<String> {
+        self.h.state().session.running.as_ref().map(|r| r.id.clone())
     }
 
     fn crosshair(&self) -> Pos2 {
@@ -102,6 +133,10 @@ impl Touches {
         self.frame(vec![touch(1, TouchPhase::End, a + by), touch(2, TouchPhase::End, b + by)]);
         self.h.run_steps(2);
     }
+}
+
+fn press(pos: Pos2, pressed: bool) -> Event {
+    Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE }
 }
 
 fn touch(id: u64, phase: TouchPhase, pos: Pos2) -> Event {
@@ -150,4 +185,145 @@ fn without_the_virtual_mouse_two_fingers_do_not_pan() {
     let before = t.h.state().session.state().unwrap().view().center;
     t.two_finger_pan(at, vec2(60.0, -25.0));
     assert!(t.h.state().session.state().unwrap().view().center.near(before, 1e-9), "the first finger is the backend's left drag there");
+}
+
+#[test]
+fn a_tap_on_the_viewcube_is_the_cubes_not_the_drawings() {
+    let mut t = Touches::new(true);
+    t.h.state_mut().session.execute("circle", &json!({"center": [10, 10], "radius": 5})).unwrap();
+    t.h.run_steps(2);
+    t.web_tap(t.screen_of(Vec2::new(30.0, 70.0)));
+    let crosshair = t.crosshair();
+    let before = t.view().height;
+    t.web_tap(Layout::new(t.h.state().canvas.rect.unwrap()).center);
+    assert!((t.view().height - before).abs() > 1.0, "the Top face zooms to the extents");
+    assert!(t.h.state().session.pending_window.is_none(), "nothing was clicked in the drawing");
+    assert_eq!(t.crosshair(), crosshair);
+    assert!(t.h.state().canvas.cursor.is_some(), "the crosshair is still on screen");
+    // With a command running, the cube is still the cube.
+    t.h.state_mut().start("line");
+    t.h.run_steps(2);
+    t.web_tap(Layout::new(t.h.state().canvas.rect.unwrap()).home.center());
+    assert!(t.h.state().session.current_prompt().unwrap().base.is_none(), "no point placed");
+}
+
+#[test]
+fn a_long_press_opens_the_right_click_menu_whenever_the_finger_lifts() {
+    let mut t = Touches::new(true);
+    let at = t.screen_of(Vec2::new(30.0, 70.0));
+    t.web_tap(at);
+    t.h.state_mut().start("line");
+    t.h.run_steps(2);
+    t.web_tap(at);
+    assert_eq!(t.running().as_deref(), Some("line"));
+    // The command's own menu; a tap on the drawing closes that and places nothing.
+    let first = t.h.state().session.current_prompt().unwrap().base;
+    for extra in [3.0 * STEP, HELD] {
+        t.long_press(at, extra);
+        assert!(t.menu_open(), "the command menu");
+        t.web_tap(at);
+        assert!(!t.menu_open());
+        assert_eq!(t.running().as_deref(), Some("line"));
+        assert_eq!(t.h.state().session.current_prompt().unwrap().base, first);
+    }
+    t.h.state_mut().session.cancel();
+    t.h.run_steps(2);
+    assert_eq!(t.running(), None);
+
+    t.long_press(at, HELD);
+    assert!(t.menu_open(), "the shortcut menu stays open after the finger lifts");
+    t.web_tap(at);
+    assert!(!t.menu_open());
+    t.long_press(at, 3.0 * STEP);
+    assert!(t.menu_open(), "lifted as soon as it is a long press");
+    // A tap on the drawing closes it, and clicks neither the menu nor the drawing.
+    t.web_tap(at);
+    assert!(!t.menu_open());
+    assert!(t.h.state().session.pending_window.is_none());
+    assert_eq!(t.running(), None);
+    // The next tap is a click again.
+    t.web_tap(at);
+    assert!(t.h.state().session.pending_window.is_some(), "a click on empty space starts a selection window");
+}
+
+#[test]
+fn a_two_finger_tap_is_enter_in_a_command() {
+    let mut t = Touches::new(true);
+    let at = t.screen_of(Vec2::new(30.0, 70.0));
+    let other = at + vec2(80.0, 0.0);
+    t.web_tap(at);
+    t.h.state_mut().start("line");
+    t.h.run_steps(2);
+    t.web_tap(at);
+    let view = t.view();
+    t.frame(vec![press(at, true), touch(1, TouchPhase::Start, at)]);
+    t.frame(vec![touch(2, TouchPhase::Start, other)]);
+    t.frame(vec![touch(2, TouchPhase::End, other)]);
+    t.frame(vec![press(at, false), Event::PointerGone, touch(1, TouchPhase::End, at)]);
+    t.wait(0.5);
+    assert_eq!(t.running(), None, "Enter ends LINE");
+    assert!(!t.menu_open());
+    assert_eq!(t.view(), view);
+}
+
+#[test]
+fn a_double_tap_held_still_holds_the_button_and_opens_no_menu() {
+    let mut t = Touches::new(true);
+    let at = t.screen_of(Vec2::new(30.0, 70.0));
+    t.web_tap(at);
+    t.frame(vec![press(at, true), touch(1, TouchPhase::Start, at)]);
+    t.frame(vec![press(at, false), Event::PointerGone, touch(1, TouchPhase::End, at)]);
+    t.frame(vec![press(at, true), touch(1, TouchPhase::Start, at)]);
+    t.wait(1.5);
+    assert!(t.h.state().touch.pressing());
+    assert!(!t.menu_open());
+}
+
+#[test]
+fn the_start_page_takes_taps_where_the_finger_is() {
+    let mut t = Touches::new(true);
+    let canvas = t.h.state().canvas.rect.unwrap();
+    t.web_tap(canvas.center());
+    t.h.state_mut().ui.start_tab = true;
+    t.wait(3.0 * STEP);
+    assert_eq!(t.h.state().touch.crosshair(), None);
+    assert_eq!(t.h.ctx.pointer_hover_pos(), None, "no invisible pointer");
+    let docs = t.h.state().session.docs.len();
+    // A tap on the page's bare part, a drag and a long press do nothing.
+    t.web_tap(canvas.center() + vec2(200.0, 200.0));
+    t.long_press(canvas.center() + vec2(200.0, 200.0), HELD);
+    assert!(t.h.state().ui.start_tab && t.h.state().session.docs.len() == docs);
+    // The page's "New" button, the second in its left column.
+    let page = t.h.state().canvas.rect.unwrap();
+    let new = (0..60).map(|i| Pos2::new(60.0, page.top() + 100.0 + 5.0 * i as f32)).find(|p| {
+        t.frame(vec![Event::PointerMoved(*p)]);
+        t.h.ctx.viewport(|v| v.hits.click.is_some_and(|w| w.rect.width() == 220.0))
+    });
+    let new = new.expect("the Start page has buttons") + vec2(0.0, 17.0 + 44.0);
+    t.web_tap(new);
+    assert!(!t.h.state().ui.start_tab, "New opened a drawing");
+    assert_eq!(t.h.state().session.docs.len(), docs + 1);
+}
+
+#[test]
+fn a_native_touch_screen_drives_the_crosshair_and_a_pen_points_where_it_is() {
+    let mut t = Touches::new(true);
+    t.h.state_mut().touch = TouchMouse::native();
+    t.h.state_mut().services.is_pen = Some(Box::new(|id| id == 9));
+    let tap = |t: &mut Touches, id: u64, at: Pos2| {
+        t.frame(vec![touch(id, TouchPhase::Start, at), Event::PointerMoved(at), press(at, true)]);
+        t.frame(vec![touch(id, TouchPhase::End, at), press(at, false), Event::PointerGone]);
+        t.wait(DOUBLE_TIME + 3.0 * STEP);
+    };
+    let at = t.screen_of(Vec2::new(30.0, 70.0));
+    tap(&mut t, 1, at);
+    t.h.state_mut().start("line");
+    t.h.run_steps(2);
+    let crosshair = t.canvas_point(t.crosshair());
+    tap(&mut t, 1, at);
+    let base = t.h.state().session.current_prompt().unwrap().base.expect("a finger taps at the crosshair");
+    assert!(base.near(crosshair, 1e-6), "{base:?}");
+    tap(&mut t, 9, at);
+    let base = t.h.state().session.current_prompt().unwrap().base.unwrap();
+    assert!(base.near(t.canvas_point(at), 1e-6), "a pen places the point at its tip: {base:?}");
 }

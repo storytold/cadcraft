@@ -114,7 +114,8 @@ mod web {
     }
 
     /// Whether every touch this touch event changed comes from a stylus. `touchType` is WebKit's
-    /// (a stylus on iPadOS) and has no `web_sys` binding; other browsers report only `pointerType`.
+    /// (a stylus on iPadOS) and has no `web_sys` binding; elsewhere the gate goes by the pen's pointer
+    /// events.
     fn is_stylus_touch(event: &web_sys::Event) -> bool {
         use web_sys::js_sys::Reflect;
         let Some(touches) = event.dyn_ref::<web_sys::TouchEvent>().map(web_sys::TouchEvent::changed_touches) else { return false };
@@ -141,7 +142,10 @@ mod web {
             let callback = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::wrap(Box::new(move |event: web_sys::Event| {
                 let kind = event.type_();
                 let dom = if kind.starts_with("pointer") {
-                    DomEvent::Pointer { touch: event.dyn_ref::<web_sys::PointerEvent>().is_some_and(|p| p.pointer_type() == "touch") }
+                    match event.dyn_ref::<web_sys::PointerEvent>().map(web_sys::PointerEvent::pointer_type).as_deref() {
+                        Some("pen") => DomEvent::Pen,
+                        pointer => DomEvent::Pointer { touch: pointer == Some("touch") },
+                    }
                 } else if kind.starts_with("touch") {
                     if is_stylus_touch(&event) { DomEvent::StylusTouch } else { DomEvent::Touch }
                 } else {
