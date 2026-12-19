@@ -1,28 +1,31 @@
-//! DATAEXTRACTION / EATTEXT: block references and their attribute values as rows — counted by
-//! block name and values, or one row per reference with its handle, layer, position and
-//! rotation — returned, written to a CSV file and/or inserted as a table. Tags match in any case.
+//! DATAEXTRACTION / EATTEXT: extract block attributes and entity geometry into CSV/TSV,
+//! `.xlsx`, `.dxe` extraction templates, and live-linked `TABLE` schedules (`DATALINKUPDATE`).
 
-use std::collections::{BTreeMap, HashMap};
+mod query;
+mod template;
 
-use cadcraft_doc::{Drawing, EntityKind, Insert};
+use cadcraft_doc::{DataExtractionSpec, DataLink, EntityKind, ExtractionAggregate, ExtractionFilter, ExtractionSort, Handle, Table};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
+use self::query::{Cell, QueryResult, execute_query};
 use crate::cmd::curves::KW;
-use crate::cmd::qselect::wildcard;
 use crate::cmd::table::make_table;
 use crate::cmd::{CommandSpec, bad, bool_or, point_param, str_param, targets};
+use crate::xlsx::{XlsxCell, format_a1_ref, write_xlsx};
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Table size limits (the TABLE command's).
 const MAX_TABLE_ROWS: usize = 2000;
 const MAX_TABLE_COLS: usize = 200;
-/// Attribute columns kept at most.
-const MAX_TAGS: usize = 190;
 
-const PARAMS: &str = "{blocks?: \"A*,B\" (block names, wildcards, default *), tags?: attribute tags to include (wildcards, default *), handles? (default: the block references in model space and every layout), combine?: bool (default true: identical rows once, with a Count column; false: one row per reference with handle, layer, position and rotation), file?: path (.csv; .txt is tab-separated), at?: [x,y] (insert a table there), title?: table title} → {columns, rows, file?, table?}";
+const PARAMS: &str = "{blocks?: \"A*,B\", tags?: \"*\", types?: \"Line,Circle,LwPolyline,Hatch,Insert\", layers?: \"*\", nested?: bool, \
+     properties?: [\"Layer\", \"Length\", \"Area\"], filters?: [{property, op: \"=\"|\"!=\"|\">\"|\"<\"|\"*\", value}], \
+     groupBy?: [\"Layer\"], aggregates?: [{column, op: sum|avg|min|max|count, alias?}], sortBy?: [{column, desc?}], \
+     totalsRow?: bool, combine?: bool, handles?, template?: \".dxe path\", saveTemplate?: \".dxe path\", \
+     file?: path (.csv|.txt|.tsv|.xlsx), sheet?, at?: [x,y], title?, link?: bool} → {columns, rows, file?, template?, table?}";
 
-pub(super) fn dataextraction_spec() -> CommandSpec {
+pub(in crate::cmd::blocks) fn dataextraction_spec() -> CommandSpec {
     CommandSpec::new("dataextraction", "Data Extraction...", run)
         .menu(&["Tools", "Data Extraction..."])
         .alias(&["dx"])
@@ -32,235 +35,31 @@ pub(super) fn dataextraction_spec() -> CommandSpec {
 
 /// ATTOUT: block references' attribute values to a tab-separated file, one row per reference, for
 /// editing elsewhere and reading back with ATTIN.
-pub(super) fn attout_spec() -> CommandSpec {
+pub(in crate::cmd::blocks) fn attout_spec() -> CommandSpec {
     CommandSpec::new("attout", "Export Attribute Values...", run_attout)
         .params("{file: path (always tab-separated), blocks?: \"A*,B\" (block names, wildcards, default *), tags?: attribute tags to include (wildcards, default *), handles? (default: the block references in model space and every layout)} → {columns, rows, file}")
         .interactive(|_| Ok(Box::new(ExtractM { attout: true, ..ExtractM::default() })))
 }
 
 /// EATTEXT: the older name of the same command.
-pub(super) fn eattext_spec() -> CommandSpec {
+pub(in crate::cmd::blocks) fn eattext_spec() -> CommandSpec {
     CommandSpec::new("eattext", "Data Extraction...", run).params(PARAMS).interactive(|_| Ok(Box::new(ExtractM::default())))
 }
 
-/// A cell: a count, a number or text.
-#[derive(Clone, Debug, PartialEq)]
-enum Cell {
-    Count(u64),
-    Num(f64),
-    Text(String),
-}
-
-impl Cell {
-    fn json(&self) -> Value {
-        match self {
-            Cell::Count(n) => json!(n),
-            Cell::Num(v) => json!(v),
-            Cell::Text(t) => json!(t),
-        }
-    }
-    fn text(&self) -> String {
-        match self {
-            Cell::Count(n) => n.to_string(),
-            Cell::Num(v) => {
-                let t = format!("{v:.4}");
-                let t = if t.contains('.') { t.trim_end_matches('0').trim_end_matches('.').to_string() } else { t };
-                if t == "-0" { "0".into() } else { t }
-            }
-            Cell::Text(t) => t.clone(),
-        }
-    }
-}
-
-/// What to extract.
-#[derive(Clone, Debug)]
-struct Options {
-    blocks: String,
-    tags: String,
-    combine: bool,
-    /// Write the file tab-separated whatever its extension (ATTOUT).
-    tab: bool,
-}
-
-/// One block reference found: block name, handle, layer, position, rotation (degrees), and its
-/// attribute values by tag (in capitals), constant ones from the block definition included.
-struct Found {
-    block: String,
-    handle: String,
-    layer: String,
-    at: Vec2,
-    rotation: f64,
-    values: Vec<(String, String)>,
-}
-
-/// A spec of comma-separated wildcards matching `text` (any case).
-fn matches(spec: &str, text: &str) -> bool {
-    spec.split(',').any(|p| wildcard(p.trim(), text))
-}
-
-/// The constant attribute values of a block definition whose tags are selected for output.
-fn constants(b: &cadcraft_doc::Block, selected: &[String]) -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = Vec::new();
-    for e in b.entities.iter() {
-        if let EntityKind::AttDef(a) = &e.kind
-            && a.constant
-            && selected.iter().any(|tag| tag == &a.tag.to_ascii_uppercase())
-            && !v.iter().any(|(t, _)| t.eq_ignore_ascii_case(&a.tag))
-        {
-            v.push((a.tag.to_ascii_uppercase(), a.text.value.clone()));
-        }
-    }
-    v
-}
-
-/// The attribute values of `ins` that `o.tags` selects: its own, then the constant ones of its
-/// block (`consts`, read once per block). Values no column shows are not copied.
-fn values(ins: &Insert, consts: &[(String, String)], selected: &[String]) -> Vec<(String, String)> {
-    let mut v: Vec<(String, String)> = ins
-        .attribs
-        .iter()
-        .map(|a| (a.tag.to_ascii_uppercase(), a))
-        .filter(|(t, _)| selected.contains(t))
-        .map(|(t, a)| (t, a.text.value.clone()))
-        .collect();
-    for (t, val) in consts {
-        if !v.iter().any(|(k, _)| k.eq_ignore_ascii_case(t)) {
-            v.push((t.clone(), val.clone()));
-        }
-    }
-    v
-}
-
-/// Select the output columns before copying any attribute text. A block definition can contain
-/// many large constants that do not survive the table's 190-column limit.
-fn selected_tags(ents: &[std::sync::Arc<cadcraft_doc::Entity>], d: &Drawing, o: &Options) -> Vec<String> {
-    let mut selected = Vec::new();
-    let mut add = |tag: &str| {
-        let tag = tag.to_ascii_uppercase();
-        if selected.len() < MAX_TAGS && matches(&o.tags, &tag) && !selected.contains(&tag) {
-            selected.push(tag);
-        }
-    };
-    let mut scanned = std::collections::HashSet::new();
-    for entity in ents {
-        let EntityKind::Insert(ins) = &entity.kind else { continue };
-        let anonymous = ins.block.starts_with('*') || d.block(&ins.block).is_some_and(|b| b.anonymous);
-        if anonymous || !matches(&o.blocks, &ins.block) {
-            continue;
-        }
-        for attribute in &ins.attribs {
-            add(&attribute.tag);
-        }
-        // A block's constants are read once, however many inserts reference it.
-        if scanned.insert(ins.block.as_str())
-            && let Some(block) = d.block(&ins.block)
-        {
-            for entity in block.entities.iter() {
-                if let EntityKind::AttDef(attribute) = &entity.kind
-                    && attribute.constant
-                {
-                    add(&attribute.tag);
-                }
-            }
-        }
-    }
-    selected
-}
-
-/// The block references to extract from: `handles` when given, else model space and the layouts.
-fn found(s: &Session, p: &Value, o: &Options) -> Result<Vec<Found>> {
-    let d = s.doc()?;
-    let ents: Vec<std::sync::Arc<cadcraft_doc::Entity>> = if p.get("handles").is_some() || p.get("handle").is_some() {
-        targets(s, p)?.iter().filter_map(|h| d.entity(*h).cloned()).collect()
+/// `text` as a CSV field: neutralizes non-numeric literal formula prefixes when `neutralize` is true.
+fn csv_field(text: &str, sep: char, neutralize: bool) -> String {
+    if neutralize {
+        crate::cmd::table::csv_safe_field(text, sep, false)
+    } else if text.contains(sep) || text.contains('"') || text.contains('\n') || text.contains('\r') {
+        format!("\"{}\"", text.replace('"', "\"\""))
     } else {
-        d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).cloned().collect()
-    };
-    let selected = selected_tags(&ents, d, o);
-    let mut out = Vec::new();
-    let mut consts: HashMap<String, Vec<(String, String)>> = HashMap::new();
-    for e in &ents {
-        let EntityKind::Insert(ins) = &e.kind else { continue };
-        let anonymous = ins.block.starts_with('*') || d.block(&ins.block).is_some_and(|b| b.anonymous);
-        if anonymous || !matches(&o.blocks, &ins.block) {
-            continue;
-        }
-        let block = d.block(&ins.block).map(|b| b.name.clone()).unwrap_or_else(|| ins.block.clone());
-        out.push(Found {
-            handle: e.handle.hex(),
-            layer: e.common.layer.clone(),
-            at: ins.insert.xy(),
-            rotation: ins.rotation.to_degrees(),
-            block: block.clone(),
-            values: values(
-                ins,
-                // Keyed by the resolved definition's exact name: `Part` and `PART` can both exist.
-                consts.entry(block.clone()).or_insert_with(|| d.block(&ins.block).map(|b| constants(b, &selected)).unwrap_or_default()),
-                &selected,
-            ),
-        });
+        text.to_string()
     }
-    Ok(out)
-}
-
-/// Columns and rows for what was found.
-fn table(found: &[Found], o: &Options) -> (Vec<String>, Vec<Vec<Cell>>) {
-    let mut tags: Vec<String> = Vec::new();
-    for f in found {
-        for (t, _) in &f.values {
-            if tags.len() < MAX_TAGS && matches(&o.tags, t) && !tags.contains(t) {
-                tags.push(t.clone());
-            }
-        }
-    }
-    let attrs = |f: &Found| -> Vec<Cell> {
-        tags.iter().map(|t| Cell::Text(f.values.iter().find(|(k, _)| k == t).map(|(_, v)| v.clone()).unwrap_or_default())).collect()
-    };
-    let mut columns: Vec<String>;
-    let mut rows: Vec<Vec<Cell>> = Vec::new();
-    if o.combine {
-        columns = vec!["Count".into(), "Name".into()];
-        // Rows keyed by block name (any case) and values, sorted by them.
-        let mut counted: BTreeMap<(String, Vec<String>), (String, Vec<Cell>, u64)> = BTreeMap::new();
-        for f in found {
-            let a = attrs(f);
-            let key = (f.block.to_ascii_uppercase(), a.iter().map(Cell::text).collect());
-            let entry = counted.entry(key).or_insert_with(|| (f.block.clone(), a, 0));
-            entry.2 = entry.2.saturating_add(1);
-        }
-        for (_, (name, a, n)) in counted {
-            let mut r = vec![Cell::Count(n), Cell::Text(name)];
-            r.extend(a);
-            rows.push(r);
-        }
-    } else {
-        columns = ["Name", "Handle", "Layer", "Position X", "Position Y", "Rotation"].map(String::from).to_vec();
-        let mut sorted: Vec<&Found> = found.iter().collect();
-        sorted.sort_by_key(|f| f.block.to_ascii_uppercase());
-        for f in sorted {
-            let mut r = vec![
-                Cell::Text(f.block.clone()),
-                Cell::Text(f.handle.clone()),
-                Cell::Text(f.layer.clone()),
-                Cell::Num(f.at.x),
-                Cell::Num(f.at.y),
-                Cell::Num(f.rotation),
-            ];
-            r.extend(attrs(f));
-            rows.push(r);
-        }
-    }
-    columns.extend(tags);
-    (columns, rows)
-}
-
-/// `text` as a CSV field: quoted when it holds a separator, quote or line break.
-fn csv_field(text: &str, sep: char) -> String {
-    if text.contains([sep, '"', '\n', '\r']) { format!("\"{}\"", text.replace('"', "\"\"")) } else { text.to_string() }
 }
 
 /// The rows as CSV (or tab-separated with `sep` '\t'), header first.
-fn csv(columns: &[String], rows: &[Vec<Cell>], sep: char) -> String {
-    let line = |cells: Vec<String>| cells.iter().map(|c| csv_field(c, sep)).collect::<Vec<_>>().join(&sep.to_string());
+fn format_csv(columns: &[String], rows: &[Vec<Cell>], sep: char, neutralize: bool) -> String {
+    let line = |cells: Vec<String>| cells.iter().map(|c| csv_field(c, sep, neutralize)).collect::<Vec<_>>().join(&sep.to_string());
     let mut out = line(columns.to_vec());
     out.push_str("\r\n");
     for r in rows {
@@ -270,89 +69,423 @@ fn csv(columns: &[String], rows: &[Vec<Cell>], sep: char) -> String {
     out
 }
 
-/// Write the extracted table to `path`, held to the automation roots.
-fn write_file(path: &str, text: &str) -> Result<()> {
+/// Write extracted bytes to `path` atomically, held to automation roots (`atomic_write` requires an
+/// existing parent directory, preserving standard missing-folder error reporting).
+fn write_output_bytes(path: &str, bytes: &[u8]) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
-        crate::file_access::check_write(path).map_err(EngineError::Other)?;
-        std::fs::write(path, text).map_err(|e| EngineError::Other(format!("{path}: {e}")))
+        let p = std::path::Path::new(path);
+        crate::file_access::check_write(p).map_err(|e| bad("dataextraction", e))?;
+        crate::atomic_write::write_atomic(p, bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = text;
+        let _ = bytes;
         Err(EngineError::Other(format!("{path}: files can't be written in the browser")))
     }
 }
 
-/// Insert the rows as a table at `at` (a header row of the column names, an optional title); the
-/// caller checks the size against the table limits.
-fn insert_table(s: &mut Session, at: Vec2, title: Option<&str>, columns: &[String], rows: &[Vec<Cell>]) -> Result<String> {
+/// Build an extraction `Table` entity (header + data rows + optional `=Sum(...)` totals formulas).
+fn build_table(s: &Session, at: Vec2, title: Option<&str>, res: &QueryResult) -> Table {
     let st = {
-        let d = s.doc()?;
+        let d = match s.doc() {
+            Ok(d) => d,
+            Err(_) => return make_table(&Default::default(), at, 1, 1, None, None, title, None, &[]),
+        };
         let cur = d.header.str("CTABLESTYLE", "Standard");
         d.table_styles.iter().find(|t| t.name.eq_ignore_ascii_case(&cur)).or(d.table_styles.first()).cloned().unwrap_or_default()
     };
-    let cells: Vec<Vec<String>> = rows.iter().map(|r| r.iter().map(Cell::text).collect()).collect();
-    let mut t = make_table(&st, at, rows.len(), columns.len(), None, None, title, Some(columns.to_vec()), &cells);
-    // Columns as wide as their longest text.
+    let text_rows: Vec<Vec<String>> = res.rows.iter().map(|r| r.iter().map(Cell::text).collect()).collect();
+    let mut t = make_table(&st, at, res.rows.len(), res.columns.len().max(1), None, None, title, Some(res.columns.clone()), &text_rows);
+    apply_totals_formulas(&mut t, res);
+    resize_table_columns(&mut t, &st, &res.columns, &text_rows);
+    if !t.cells.is_empty() {
+        crate::cmd::table::formula::recalc(&mut t, &st);
+    }
+    t
+}
+
+/// Attach `=Sum(...)` formulas onto numeric columns of the totals row when `res.has_totals_row`
+/// and displayed 4-decimal cell text preserves exact summation without rounding drift.
+fn apply_totals_formulas(t: &mut Table, res: &QueryResult) {
+    if !res.has_totals_row || res.rows.len() < 2 {
+        return;
+    }
+    let data_rows = res.rows.len() - 1;
+    let first_data = usize::from(t.title) + usize::from(t.header);
+    let last_data = first_data + data_rows - 1;
+    let total_row_idx = first_data + data_rows;
+    let Some(total_row) = t.cells.get_mut(total_row_idx) else { return };
+    for (col, cell) in total_row.iter_mut().enumerate() {
+        let is_num = res.numeric_cols.get(col).copied().unwrap_or(false)
+            && res.rows[..data_rows].iter().all(|r| r.get(col).is_some_and(|v| v.as_f64().is_some() || v.text().is_empty()))
+            && res.rows[..data_rows].iter().any(|r| r.get(col).and_then(Cell::as_f64).is_some());
+        if is_num {
+            let exact_sum: f64 = res.rows[..data_rows].iter().filter_map(|r| r.get(col).and_then(Cell::as_f64)).sum();
+            let displayed_sum: f64 =
+                res.rows[..data_rows].iter().filter_map(|r| r.get(col).and_then(|c| c.text().parse::<f64>().ok().filter(|v| v.is_finite()))).sum();
+            if (exact_sum - displayed_sum).abs() <= 1e-9 {
+                let start_ref = format_a1_ref(first_data, col);
+                let end_ref = format_a1_ref(last_data, col);
+                cell.formula = Some(format!("=Sum({start_ref}:{end_ref})"));
+            }
+        }
+    }
+}
+
+/// Auto-fit column widths to cell text lengths using `st` typography metrics.
+fn resize_table_columns(t: &mut Table, st: &cadcraft_doc::TableStyle, columns: &[String], text_rows: &[Vec<String>]) {
     for (c, w) in t.col_widths.iter_mut().enumerate() {
         let chars = std::iter::once(columns.get(c).map_or(0, |h| h.chars().count()))
-            .chain(cells.iter().map(|r| r.get(c).map_or(0, |v| v.chars().count())))
+            .chain(text_rows.iter().map(|r| r.get(c).map_or(0, |v| v.chars().count())))
             .max()
             .unwrap_or(0)
             .clamp(1, 80);
         *w = chars as f64 * st.text_height * 0.9 + 2.0 * st.margin + st.text_height;
     }
+}
+
+/// Insert a `TABLE` entity (and attach `DataLink` if `live_link` is true).
+fn insert_table(s: &mut Session, at: Vec2, title: Option<&str>, res: &QueryResult, spec: &DataExtractionSpec, live_link: bool) -> Result<String> {
+    let mut t = build_table(s, at, title, res);
+    if live_link {
+        t.data_link =
+            Some(DataLink { path: String::new(), start_row: usize::from(title.is_some()), sheet: None, range: None, extraction: Some(spec.clone()) });
+    }
     Ok(s.add_entity(EntityKind::Table(t))?.hex())
 }
 
-/// Extract; write `file` and insert a table at `at` when given.
-fn extract(s: &mut Session, p: &Value, o: &Options, file: Option<&str>, at: Option<Vec2>, title: Option<&str>) -> Result<Value> {
-    let found = found(s, p, o)?;
-    let (columns, rows) = table(&found, o);
-    let mut r = json!({
-        "columns": columns,
-        "rows": rows.iter().map(|r| r.iter().map(Cell::json).collect::<Vec<_>>()).collect::<Vec<_>>(),
-    });
-    if at.is_some() && (rows.len().saturating_add(2) > MAX_TABLE_ROWS || columns.len() > MAX_TABLE_COLS) {
-        return Err(EngineError::Other(format!("Too much data for a table ({} rows, {} columns).", rows.len(), columns.len())));
+/// Refresh a live `DATAEXTRACTION` `Table` in-place via `DATALINKUPDATE`.
+pub(crate) fn refresh_extraction_table(s: &mut Session, h: Handle, link: &DataLink) -> Result<(usize, usize)> {
+    let id = "datalinkupdate";
+    let Some(spec) = link.extraction.as_ref() else {
+        return Err(bad(id, "table has no live extraction specification"));
+    };
+    let (res, st, title) = {
+        let d = s.doc()?;
+        let t = match d.entity(h).map(|e| &e.kind) {
+            Some(EntityKind::Table(t)) => t,
+            _ => return Err(bad(id, "object is not a table")),
+        };
+        let res = execute_query(d, None, Some(h), spec)?;
+        let st = d.table_styles.iter().find(|ts| ts.name.eq_ignore_ascii_case(&t.style)).or(d.table_styles.first()).cloned().unwrap_or_default();
+        (res, st, t.title)
+    };
+    if res.rows.len().saturating_add(2) > MAX_TABLE_ROWS || res.columns.len() > MAX_TABLE_COLS {
+        return Err(bad(id, format!("Too much data for a table ({} rows, {} columns).", res.rows.len(), res.columns.len())));
     }
-    if let Some(path) = file {
-        let tab = o.tab || std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"));
-        write_file(path, &csv(&columns, &rows, if tab { '\t' } else { ',' }))?;
+    let mut payload = Vec::with_capacity(res.rows.len() + 1);
+    payload.push(res.columns.clone());
+    payload.extend(res.rows.iter().map(|r| r.iter().map(Cell::text).collect::<Vec<_>>()));
+
+    let mut size = (0, 0);
+    s.doc_mut()?
+        .modify_entity(h, |e| {
+            if let EntityKind::Table(t) = &mut e.kind {
+                t.header = true;
+                let start = usize::from(title);
+                if let Some(dl) = &mut t.data_link {
+                    dl.start_row = start;
+                }
+                crate::cmd::table::breaks::fill(t, start, &payload);
+                apply_totals_formulas(t, &res);
+                let text_rows = &payload[1..];
+                resize_table_columns(t, &st, &res.columns, text_rows);
+                crate::cmd::table::formula::recalc(t, &st);
+                size = (t.cells.len(), t.col_widths.len());
+            }
+        })
+        .map_err(|e| bad(id, e.to_string()))?;
+    Ok(size)
+}
+
+fn parse_string_list(p: &Value, key: &str, max_items: usize) -> Result<Option<Vec<String>>> {
+    let Some(val) = p.get(key).filter(|v| !v.is_null()) else { return Ok(None) };
+    match val {
+        Value::Array(arr) => {
+            if arr.len() > max_items {
+                return Err(bad("dataextraction", format!("`{key}` exceeds {max_items} items")));
+            }
+            let mut out = Vec::with_capacity(arr.len());
+            for item in arr {
+                let s = item.as_str().ok_or_else(|| bad("dataextraction", format!("`{key}` entries must be strings")))?;
+                if !s.trim().is_empty() {
+                    out.push(s.trim().to_string());
+                }
+            }
+            Ok(Some(out))
+        }
+        Value::String(s) => {
+            let out: Vec<String> = s.split(',').map(str::trim).filter(|x| !x.is_empty()).map(str::to_string).collect();
+            if out.len() > max_items {
+                return Err(bad("dataextraction", format!("`{key}` exceeds {max_items} items")));
+            }
+            Ok(Some(out))
+        }
+        _ => Err(bad("dataextraction", format!("`{key}` must be an array of strings"))),
+    }
+}
+
+fn parse_filters_param(p: &Value) -> Result<Option<Vec<ExtractionFilter>>> {
+    let Some(val) = p.get("filters").filter(|v| !v.is_null()) else { return Ok(None) };
+    let arr = val.as_array().ok_or_else(|| bad("dataextraction", "`filters` must be an array of {property, op, value}"))?;
+    if arr.len() > 200 {
+        return Err(bad("dataextraction", "`filters` exceeds 200 entries"));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let property = item
+            .get("property")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| bad("dataextraction", "filter missing `property`"))?;
+        let op = item
+            .get("op")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| bad("dataextraction", "filter missing `op`"))?;
+        let val_str = match item.get("value") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            Some(Value::Bool(b)) => b.to_string(),
+            _ => return Err(bad("dataextraction", "filter `value` must be a string, number, or bool")),
+        };
+        out.push(ExtractionFilter { property: property.to_string(), op: op.to_string(), value: val_str });
+    }
+    Ok(Some(out))
+}
+
+fn parse_aggregates_param(p: &Value) -> Result<Option<Vec<ExtractionAggregate>>> {
+    let Some(val) = p.get("aggregates").filter(|v| !v.is_null()) else { return Ok(None) };
+    let arr = val.as_array().ok_or_else(|| bad("dataextraction", "`aggregates` must be an array of {column, op, alias?}"))?;
+    if arr.len() > 200 {
+        return Err(bad("dataextraction", "`aggregates` exceeds 200 entries"));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        let op = item
+            .get("op")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| bad("dataextraction", "aggregate missing `op`"))?;
+        let column = match item.get("column") {
+            None | Some(Value::Null) => "*".to_string(),
+            Some(Value::String(s)) => s.trim().to_string(),
+            Some(_) => return Err(bad("dataextraction", "aggregate `column` must be a string")),
+        };
+        let alias = item.get("alias").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).map(str::to_string);
+        out.push(ExtractionAggregate { column, op: op.to_string(), alias });
+    }
+    Ok(Some(out))
+}
+
+fn parse_sort_param(p: &Value) -> Result<Option<Vec<ExtractionSort>>> {
+    let Some(val) = p.get("sortBy").filter(|v| !v.is_null()) else { return Ok(None) };
+    let arr = val.as_array().ok_or_else(|| bad("dataextraction", "`sortBy` must be an array"))?;
+    if arr.len() > 200 {
+        return Err(bad("dataextraction", "`sortBy` exceeds 200 entries"));
+    }
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
+        match item {
+            Value::String(col) if !col.trim().is_empty() => out.push(ExtractionSort { column: col.trim().to_string(), desc: false }),
+            Value::Object(obj) => {
+                let col = obj
+                    .get("column")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| bad("dataextraction", "sortBy object missing `column`"))?;
+                let desc = obj.get("desc").and_then(Value::as_bool).unwrap_or(false);
+                out.push(ExtractionSort { column: col.to_string(), desc });
+            }
+            _ => return Err(bad("dataextraction", "`sortBy` items must be strings or {column, desc?}")),
+        }
+    }
+    Ok(Some(out))
+}
+
+fn capped_selector(p: &Value, key: &str) -> Result<Option<String>> {
+    let Some(v) = str_param(p, key).map(str::trim).filter(|s| !s.is_empty()) else { return Ok(None) };
+    if v.chars().count() > 512 {
+        return Err(bad("dataextraction", format!("`{key}` exceeds 512 characters")));
+    }
+    Ok(Some(v.to_string()))
+}
+
+/// Build an effective [`DataExtractionSpec`] by loading an optional `.dxe` template and merging
+/// explicit JSON overrides.
+fn build_spec(p: &Value) -> Result<DataExtractionSpec> {
+    let mut spec = match str_param(p, "template").map(str::trim).filter(|s| !s.is_empty()) {
+        Some(path) => template::load_template(path)?,
+        None => DataExtractionSpec::default(),
+    };
+    if let Some(v) = capped_selector(p, "blocks")? {
+        spec.blocks = Some(v);
+    }
+    if let Some(v) = capped_selector(p, "tags")? {
+        spec.tags = Some(v);
+    }
+    if let Some(v) = capped_selector(p, "types")? {
+        spec.types = Some(v);
+    }
+    if let Some(v) = capped_selector(p, "layers")? {
+        spec.layers = Some(v);
+    }
+    if let Some(v) = p.get("nested").and_then(Value::as_bool) {
+        spec.nested = v;
+    }
+    if let Some(v) = p.get("combine").and_then(Value::as_bool) {
+        spec.combine = Some(v);
+    }
+    if let Some(v) = parse_string_list(p, "properties", 200)? {
+        spec.properties = v;
+    }
+    if let Some(v) = parse_filters_param(p)? {
+        spec.filters = v;
+    }
+    if let Some(v) = parse_string_list(p, "groupBy", 200)? {
+        spec.group_by = v;
+    }
+    if let Some(v) = parse_aggregates_param(p)? {
+        spec.aggregates = v;
+    }
+    if let Some(v) = parse_sort_param(p)? {
+        spec.sort_by = v;
+    }
+    if let Some(v) = p.get("totalsRow").and_then(Value::as_bool) {
+        spec.totals_row = v;
+    }
+    if let Some(v) = capped_selector(p, "title")? {
+        spec.title = Some(v);
+    }
+    spec.sanitize().ok_or_else(|| bad("dataextraction", "extraction specification exceeds field or item limits"))
+}
+
+#[derive(Default)]
+struct OutputOpts<'a> {
+    file: Option<&'a str>,
+    sheet: Option<&'a str>,
+    at: Option<Vec2>,
+    save_tpl: Option<&'a str>,
+    live_link: bool,
+    /// Write the CSV/TSV file tab-separated whatever its extension (ATTOUT).
+    tab: bool,
+}
+
+fn normalize_dest_path(raw: &str) -> std::path::PathBuf {
+    let p = std::path::Path::new(raw);
+    let abs = if p.is_absolute() {
+        p.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(p)
+    } else {
+        p.to_path_buf()
+    };
+    let abs = match (abs.parent().and_then(|d| std::fs::canonicalize(d).ok()), abs.file_name()) {
+        (Some(dir), Some(name)) => dir.join(name),
+        _ => abs,
+    };
+    let mut norm = std::path::PathBuf::new();
+    for comp in abs.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !matches!(norm.components().next_back(), Some(std::path::Component::RootDir | std::path::Component::Prefix(_)) | None) {
+                    norm.pop();
+                }
+            }
+            c => norm.push(c),
+        }
+    }
+    norm
+}
+
+fn same_dest_path(a: &str, b: &str) -> bool {
+    let pa = normalize_dest_path(a);
+    let pb = normalize_dest_path(b);
+    if cfg!(windows) { pa.to_string_lossy().eq_ignore_ascii_case(&pb.to_string_lossy()) } else { pa == pb }
+}
+
+/// Run extraction, write any requested `.dxe`/CSV/`.xlsx` files, and insert a `TABLE` at `at`.
+fn extract(s: &mut Session, p: &Value, spec: &DataExtractionSpec, out: OutputOpts<'_>) -> Result<Value> {
+    if out.live_link && out.at.is_none() {
+        return Err(bad("dataextraction", "`link: true` requires `at` to insert a table"));
+    }
+    if let (Some(tpl_path), Some(file_path)) = (out.save_tpl, out.file)
+        && same_dest_path(tpl_path, file_path)
+    {
+        return Err(bad("dataextraction", "`saveTemplate` and `file` cannot target the same destination"));
+    }
+    let handles = if p.get("handles").is_some() || p.get("handle").is_some() { Some(targets(s, p)?) } else { None };
+    if out.live_link && handles.is_some() {
+        return Err(bad("dataextraction", "`link: true` is only supported for full-drawing extractions, not explicit `handles` selections"));
+    }
+    let res = execute_query(s.doc()?, handles.as_deref(), None, spec)?;
+
+    if out.at.is_some() && (res.rows.len().saturating_add(2) > MAX_TABLE_ROWS || res.columns.len() > MAX_TABLE_COLS) {
+        return Err(EngineError::Other(format!("Too much data for a table ({} rows, {} columns).", res.rows.len(), res.columns.len())));
+    }
+
+    let mut r = json!({
+        "columns": res.columns,
+        "rows": res.rows.iter().map(|row| row.iter().map(Cell::json).collect::<Vec<_>>()).collect::<Vec<_>>(),
+    });
+    if let Some(tpl_path) = out.save_tpl {
+        template::save_template(tpl_path, spec)?;
+        r["template"] = json!(tpl_path);
+    }
+    if let Some(path) = out.file {
+        if !out.tab && std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx")) {
+            let mut xlsx_rows = Vec::with_capacity(res.rows.len() + 1);
+            xlsx_rows.push(res.columns.iter().map(|c| XlsxCell::Text(c.clone())).collect());
+            xlsx_rows.extend(res.rows.iter().map(|row| row.iter().map(Cell::to_xlsx).collect()));
+            let bytes = write_xlsx(out.sheet.unwrap_or("Extraction"), &xlsx_rows, true).map_err(|e| bad("dataextraction", format!("{path}: {e}")))?;
+            write_output_bytes(path, &bytes)?;
+        } else {
+            let tab =
+                out.tab || std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("txt") || e.eq_ignore_ascii_case("tsv"));
+            let csv = format_csv(&res.columns, &res.rows, if tab { '\t' } else { ',' }, !out.tab);
+            write_output_bytes(path, csv.as_bytes())?;
+        }
         r["file"] = json!(path);
     }
-    if let Some(at) = at {
-        r["table"] = json!(insert_table(s, at, title, &columns, &rows)?);
+    if let Some(at) = out.at {
+        r["table"] = json!(insert_table(s, at, spec.title.as_deref(), &res, spec, out.live_link)?);
     }
     Ok(r)
 }
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
-    let o = Options {
-        blocks: str_param(p, "blocks").filter(|b| !b.trim().is_empty()).unwrap_or("*").to_string(),
-        tags: str_param(p, "tags").filter(|b| !b.trim().is_empty()).unwrap_or("*").to_string(),
-        combine: bool_or(p, "combine", true),
-        tab: false,
-    };
+    let spec = build_spec(p)?;
     let at = match p.get("at") {
         None | Some(Value::Null) => None,
         Some(_) => Some(point_param(p, "at").ok_or_else(|| bad("dataextraction", "`at` must be a point [x, y]"))?),
     };
-    let file = str_param(p, "file").filter(|f| !f.trim().is_empty());
-    extract(s, p, &o, file, at, str_param(p, "title"))
+    let out = OutputOpts {
+        file: str_param(p, "file").filter(|f| !f.trim().is_empty()),
+        sheet: str_param(p, "sheet").filter(|s| !s.trim().is_empty()),
+        at,
+        save_tpl: str_param(p, "saveTemplate").filter(|f| !f.trim().is_empty()),
+        live_link: bool_or(p, "link", false),
+        tab: false,
+    };
+    extract(s, p, &spec, out)
 }
 
 /// ATTOUT: DATAEXTRACTION with one row per reference, written tab-separated: the file ATTIN reads.
 fn run_attout(s: &mut Session, p: &Value) -> Result<Value> {
-    let o = Options {
-        blocks: str_param(p, "blocks").filter(|b| !b.trim().is_empty()).unwrap_or("*").to_string(),
-        tags: str_param(p, "tags").filter(|b| !b.trim().is_empty()).unwrap_or("*").to_string(),
-        combine: false,
-        tab: true,
+    let spec = DataExtractionSpec {
+        blocks: capped_selector(p, "blocks")?,
+        tags: capped_selector(p, "tags")?,
+        combine: Some(false),
+        ..DataExtractionSpec::default()
     };
     let file = str_param(p, "file").filter(|f| !f.trim().is_empty()).ok_or_else(|| bad("attout", "`file` is required"))?;
-    extract(s, p, &o, Some(file), None, None)
+    extract(s, p, &spec, OutputOpts { file: Some(file), tab: true, ..OutputOpts::default() })
 }
 
 // ---------------- command line ----------------
@@ -381,13 +514,8 @@ struct ExtractM {
 }
 
 impl ExtractM {
-    fn options(&self) -> Options {
-        Options {
-            blocks: self.blocks.clone().unwrap_or_else(|| "*".into()),
-            tags: "*".into(),
-            combine: self.combine && !self.attout,
-            tab: self.attout,
-        }
+    fn spec(&self) -> DataExtractionSpec {
+        DataExtractionSpec { blocks: self.blocks.clone(), combine: Some(self.combine && !self.attout), ..DataExtractionSpec::default() }
     }
 
     /// The default file name: the drawing's, with a .csv extension (.txt for ATTOUT).
@@ -399,7 +527,8 @@ impl ExtractM {
     }
 
     fn finish(&mut self, s: &mut Session, file: Option<&str>) -> Result<Step> {
-        let r = extract(s, &json!({}), &self.options(), file, self.at, None)?;
+        let out = OutputOpts { file, at: self.at, tab: self.attout, ..OutputOpts::default() };
+        let r = extract(s, &json!({}), &self.spec(), out)?;
         let n = r["rows"].as_array().map_or(0, Vec::len);
         s.echo(format!("{n} row{} extracted.", if n == 1 { "" } else { "s" }));
         if let Some(f) = r["file"].as_str() {
@@ -486,10 +615,16 @@ mod tests {
 
     #[test]
     fn csv_quotes_separators_quotes_and_line_breaks() {
-        assert_eq!(csv_field("plain", ','), "plain");
-        assert_eq!(csv_field("a,b", ','), "\"a,b\"");
-        assert_eq!(csv_field("say \"hi\"", ','), "\"say \"\"hi\"\"\"");
-        assert_eq!(csv_field("a,b", '\t'), "a,b");
+        assert_eq!(csv_field("plain", ',', true), "plain");
+        assert_eq!(csv_field("a,b", ',', true), "\"a,b\"");
+        assert_eq!(csv_field("say \"hi\"", ',', true), "\"say \"\"hi\"\"\"");
+        assert_eq!(csv_field("a,b", '\t', true), "a,b");
+        assert_eq!(csv_field("=1+1", ',', true), "'=1+1");
+        assert_eq!(csv_field("-1+1", ',', true), "'-1+1");
+        assert_eq!(csv_field("-5.5", ',', true), "-5.5");
+        assert_eq!(csv_field("\tcmd", ',', true), "'\tcmd");
+        assert_eq!(csv_field("\tcmd", '\t', true), "\"'\tcmd\"");
+        assert_eq!(csv_field("=A1", '\t', false), "=A1");
         assert_eq!(Cell::Num(-0.00001).text(), "0");
         assert_eq!(Cell::Num(2.5).text(), "2.5");
     }

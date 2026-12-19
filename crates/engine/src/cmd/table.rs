@@ -1,12 +1,12 @@
 //! TABLE: create tables and edit cells, rows, columns and merges; cell styles, formulas
 //! (`formula`), TABLEDIT and TABLEEXPORT (`cells`).
 
-mod breaks;
+pub(in crate::cmd) mod breaks;
 mod cells;
 pub(crate) mod formula;
 mod paste;
 
-pub(crate) use cells::{recalc, tablestyle_cell_style};
+pub(crate) use cells::{csv_safe_field, recalc, tablestyle_cell_style};
 pub use paste::{MAX_PASTE_CELLS, is_tsv_table, parse_tsv};
 
 use cadcraft_doc::{EntityKind, Handle, Table, TableCell};

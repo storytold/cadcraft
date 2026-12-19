@@ -30,7 +30,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params("{handle?, at: [x,y] | row+col, text (=… for a formula)}")
             .interactive(|_| Ok(Box::new(TableEditM::default()))),
         CommandSpec::new("tableexport", "Export Table", run_export)
-            .params("{handle, path? (.csv), separator?: \",\" | \"\\t\"} → {csv, rows, cols, path?}")
+            .params("{handle, path? (.csv or .xlsx), separator?: \",\" | \"\\t\"} → {csv, rows, cols, path?}")
             .interactive(|_| Ok(Box::new(ExportM::default()))),
     ]
 }
@@ -481,13 +481,30 @@ impl Interactive for TableEditM {
 
 // ---------------------------------------------------------------- TABLEEXPORT
 
-/// `text` as a CSV field: quoted when it holds the separator, a quote or a line break.
-fn csv_field(text: &str, sep: char) -> String {
-    if text.contains(sep) || text.contains('"') || text.contains('\n') || text.contains('\r') {
-        format!("\"{}\"", text.replace('"', "\"\""))
+/// Neutralize spreadsheet formula triggers (`=`, `+`, `-`, `@`, `\t`, `\r`) in literal CSV text
+/// cells that are not stored formulas and do not parse as finite numbers.
+pub(crate) fn csv_safe_text(text: &str, is_formula: bool) -> std::borrow::Cow<'_, str> {
+    let trigger = matches!(text.chars().next(), Some('=' | '+' | '-' | '@' | '\t' | '\r'));
+    if !is_formula && trigger && !text.trim().parse::<f64>().is_ok_and(f64::is_finite) {
+        std::borrow::Cow::Owned(format!("'{text}"))
     } else {
-        text.to_string()
+        std::borrow::Cow::Borrowed(text)
     }
+}
+
+/// `text` as a safe CSV field, neutralizing non-numeric literal formula prefixes when `!is_formula`.
+pub(crate) fn csv_safe_field(text: &str, sep: char, is_formula: bool) -> String {
+    let safe = csv_safe_text(text, is_formula);
+    if safe.contains(sep) || safe.contains('"') || safe.contains('\n') || safe.contains('\r') {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe.into_owned()
+    }
+}
+
+/// `text` as a CSV field: quoted when it holds the separator, a quote or a line break.
+pub(super) fn csv_field(text: &str, sep: char) -> String {
+    csv_safe_field(text, sep, false)
 }
 
 /// The table's cell values as CSV (cells covered by a merge are empty).
@@ -500,8 +517,14 @@ pub(crate) fn table_csv(t: &Table, sep: char) -> String {
         let line: Vec<String> = (0..cols)
             .map(|c| {
                 let covered = cov.get(r).and_then(|v| v.get(c)).copied().unwrap_or(false);
-                let text = if covered { "" } else { t.cells.get(r).and_then(|row| row.get(c)).map(|x| x.text.as_str()).unwrap_or("") };
-                csv_field(text, sep)
+                if covered {
+                    csv_safe_field("", sep, false)
+                } else {
+                    let cell = t.cells.get(r).and_then(|row| row.get(c));
+                    let text = cell.map(|x| x.text.as_str()).unwrap_or("");
+                    let is_formula = cell.is_some_and(|x| x.formula.is_some());
+                    csv_safe_field(text, sep, is_formula)
+                }
             })
             .collect();
         out.push_str(&line.join(&sep.to_string()));
@@ -510,18 +533,41 @@ pub(crate) fn table_csv(t: &Table, sep: char) -> String {
     out
 }
 
-/// Write `text` to `path`: natively the file, on the web a download through the host.
-fn write_text(path: &str, text: &str) -> Result<()> {
+/// Build `.xlsx` rows for `t` (cells covered by a merge become empty).
+fn table_xlsx_rows(t: &Table) -> Vec<Vec<crate::xlsx::XlsxCell>> {
+    let cov = cadcraft_render::table_covered(t);
+    let rows = t.row_heights.len().min(t.cells.len()).min(MAX_ROWS);
+    let cols = t.col_widths.len().min(MAX_COLS);
+    (0..rows)
+        .map(|r| {
+            (0..cols)
+                .map(|c| {
+                    let covered = cov.get(r).and_then(|v| v.get(c)).copied().unwrap_or(false);
+                    if covered {
+                        crate::xlsx::XlsxCell::Empty
+                    } else {
+                        let text = t.cells.get(r).and_then(|row| row.get(c)).map(|x| x.text.as_str()).unwrap_or("");
+                        crate::xlsx::XlsxCell::from_table_text(text)
+                    }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Write `bytes` to `path`: natively via `atomic_write`, on the web as a download through the host.
+fn write_export(path: &str, bytes: &[u8], mime: &str) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        let _ = mime;
         crate::file_access::check_write(path).map_err(|e| bad("tableexport", e))?;
-        std::fs::write(path, text).map_err(|e| bad("tableexport", format!("{path}: {e}")))
+        crate::atomic_write::write_atomic(std::path::Path::new(path), bytes).map_err(|e| bad("tableexport", format!("{path}: {e}")))
     }
     #[cfg(target_arch = "wasm32")]
     {
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.to_string());
         let deliver = crate::cmd::file::deliver().ok_or_else(|| bad("tableexport", "files can't be written in this build; use the returned csv"))?;
-        deliver(&name, "text/csv", text.as_bytes()).map_err(|e| bad("tableexport", format!("{name}: {e}")))
+        deliver(&name, mime, bytes).map_err(|e| bad("tableexport", format!("{name}: {e}")))
     }
 }
 
@@ -541,7 +587,13 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     let csv = table_csv(&t, sep);
     let mut r = json!({ "handle": h.hex(), "rows": t.cells.len(), "cols": t.col_widths.len(), "csv": csv });
     if let Some(path) = str_param(p, "path").map(str::trim).filter(|x| !x.is_empty()) {
-        write_text(path, &csv)?;
+        if std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx")) {
+            let cells = table_xlsx_rows(&t);
+            let bytes = crate::xlsx::write_xlsx("Table", &cells, t.title || t.header).map_err(|e| bad(id, format!("{path}: {e}")))?;
+            write_export(path, &bytes, "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")?;
+        } else {
+            write_export(path, csv.as_bytes(), "text/csv")?;
+        }
         r["path"] = json!(path);
         r["message"] = json!(format!("Table exported to {path}."));
     }

@@ -154,7 +154,7 @@ fn data_links_saved_in_a_drawing_are_read_beside_it_or_on_this_computer_only() {
             .unwrap()
             .modify_entity(h, |e| {
                 if let EntityKind::Table(t) = &mut e.kind {
-                    t.data_link = Some(cadcraft_engine::doc::DataLink { path: link.clone(), start_row: 0 });
+                    t.data_link = Some(cadcraft_engine::doc::DataLink { path: link.clone(), start_row: 0, ..Default::default() });
                 }
             })
             .unwrap();
@@ -189,7 +189,7 @@ fn linked_table(s: &mut Session, i: usize, path: &str) {
         .unwrap()
         .modify_entity(h, |e| {
             if let EntityKind::Table(t) = &mut e.kind {
-                t.data_link = Some(cadcraft_engine::doc::DataLink { path: path.to_string(), start_row: 0 });
+                t.data_link = Some(cadcraft_engine::doc::DataLink { path: path.to_string(), start_row: 0, ..Default::default() });
             }
         })
         .unwrap();
@@ -308,5 +308,144 @@ fn a_file_the_user_links_outside_the_folder_updates_until_the_drawing_is_opened_
     let r = s.execute("datalinkupdate", &json!({})).unwrap();
     assert_eq!(r["updated"], 1, "{r}");
     assert!(table_texts(&s).contains("rev-d"));
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn xlsx_datalink_range_update_write_back_and_tableexport() {
+    use cadcraft_engine::xlsx::{XlsxCell, read_xlsx, write_back_xlsx, write_xlsx};
+
+    use_file_io();
+    let base = std::env::temp_dir().join(format!("cadcraft-datalink-xlsx-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let (dir, outside) = (base.join("proj"), base.join("outside"));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+
+    // Workbook with a note outside A2:B3 (cell A1 & C2) and data inside A2:B3.
+    let initial = write_xlsx(
+        "Schedule",
+        &[
+            vec![XlsxCell::Text("HEADER_KEEP".into()), XlsxCell::Text("META".into()), XlsxCell::Text("C1".into())],
+            vec![XlsxCell::Text("Pump".into()), XlsxCell::Number(2.0), XlsxCell::Text("UNTAMPERED".into())],
+            vec![XlsxCell::Text("Valve".into()), XlsxCell::Number(5.0), XlsxCell::Text("KEEP".into())],
+        ],
+        false,
+    )
+    .unwrap();
+    let book_path = dir.join("schedule.xlsx");
+    std::fs::write(&book_path, &initial).unwrap();
+
+    let mut s = Session::new();
+    let host = dir.join("host.dxf");
+    s.execute("saveas", &json!({ "path": host.to_str().unwrap() })).unwrap();
+    let t = s.execute("table", &json!({ "at": [0, 0], "cols": 2, "rows": 1, "title": "Equipment" })).unwrap();
+    let h = t["handle"].as_str().unwrap().to_string();
+
+    // Link range A2:B3 on sheet "Schedule".
+    let r = s.execute("datalink", &json!({ "handle": h, "path": book_path.to_str().unwrap(), "sheet": "Schedule", "range": "A2:B3" })).unwrap();
+    assert_eq!(r["rows"], 3);
+    assert_eq!(r["cols"], 2);
+    assert_eq!(table(&s, &h).cells[1][0].text, "Pump");
+    assert_eq!(table(&s, &h).cells[2][1].text, "5");
+
+    // Edit table in CAD and push write-back to .xlsx: must update A2:B3 and preserve A1/C2.
+    s.execute("table.set", &json!({ "handle": h, "row": 1, "col": 1, "text": "9" })).unwrap();
+    let up = s.execute("datalinkupdate", &json!({ "direction": "write" })).unwrap();
+    assert_eq!(up["updated"], 1, "{up}");
+    let disk = read_xlsx(&std::fs::read(&book_path).unwrap(), Some("Schedule"), None, 100, 100).unwrap();
+    assert_eq!(disk.rows[0], vec!["HEADER_KEEP", "META", "C1"]);
+    assert_eq!(disk.rows[1], vec!["Pump", "9", "UNTAMPERED"]);
+    assert_eq!(disk.rows[2], vec!["Valve", "5", "KEEP"]);
+
+    // Update externally via write_back_xlsx and read back into CAD.
+    let ext = write_back_xlsx(
+        Some(&std::fs::read(&book_path).unwrap()),
+        Some("Schedule"),
+        Some("A2:B3"),
+        &[vec![XlsxCell::Text("Compressor".into()), XlsxCell::Number(12.0)], vec![XlsxCell::Text("Filter".into()), XlsxCell::Number(4.0)]],
+    )
+    .unwrap();
+    std::fs::write(&book_path, ext).unwrap();
+    let down = s.execute("datalinkupdate", &json!({ "direction": "read" })).unwrap();
+    assert_eq!(down["updated"], 1, "{down}");
+    assert_eq!(table(&s, &h).cells[1][0].text, "Compressor");
+    assert_eq!(table(&s, &h).cells[1][1].text, "12");
+
+    // CSV bidirectional write-back.
+    let csv_path = dir.join("items.csv");
+    std::fs::write(&csv_path, "A,1\r\nB,2\r\n").unwrap();
+    let t2 = s.execute("table", &json!({ "at": [20, 0], "cols": 2, "rows": 2 })).unwrap();
+    let h2 = t2["handle"].as_str().unwrap().to_string();
+    s.execute("datalink", &json!({ "handle": h2, "path": csv_path.to_str().unwrap(), "startRow": 0 })).unwrap();
+    s.execute("table.set", &json!({ "handle": h2, "row": 0, "col": 1, "text": "42" })).unwrap();
+    s.execute("datalinkupdate", &json!({ "handle": h2, "direction": "write" })).unwrap();
+    assert_eq!(std::fs::read_to_string(&csv_path).unwrap(), "A,42\r\nB,2\r\n");
+
+    // TABLEEXPORT to .xlsx writes a valid readable workbook.
+    let exported_xlsx = dir.join("exported.xlsx");
+    s.execute("tableexport", &json!({ "handle": h, "path": exported_xlsx.to_str().unwrap() })).unwrap();
+    let exp_data = read_xlsx(&std::fs::read(&exported_xlsx).unwrap(), Some("Table"), None, 100, 100).unwrap();
+    assert_eq!(exp_data.rows[0][0], "Equipment");
+    assert_eq!(exp_data.rows[1], vec!["Compressor", "12"]);
+
+    // .xlsm write-back is refused cleanly.
+    let xlsm_path = dir.join("macro.xlsm");
+    std::fs::write(&xlsm_path, &initial).unwrap();
+    s.execute("datalink", &json!({ "handle": h2, "path": xlsm_path.to_str().unwrap(), "startRow": 0 })).unwrap();
+    let xlsm_err = s.execute("datalinkupdate", &json!({ "handle": h2, "direction": "write" })).unwrap();
+    assert_eq!(xlsm_err["updated"], 0);
+    assert!(xlsm_err["errors"][0].as_str().unwrap().contains(".xlsm"));
+
+    // Outside-folder saved link write-back is blocked after re-opening.
+    let secret = outside.join("secret.csv");
+    std::fs::write(&secret, "orig,1\n").unwrap();
+    linked_table(&mut s, 5, "../outside/secret.csv");
+    s.execute("saveas", &json!({ "path": host.to_str().unwrap() })).unwrap();
+    let mut s2 = Session::new();
+    s2.execute("open", &json!({ "path": host.to_str().unwrap() })).unwrap();
+    let blocked = s2.execute("datalinkupdate", &json!({ "direction": "write" })).unwrap();
+    assert!(blocked["errors"].as_array().unwrap().iter().any(|e| e.as_str().unwrap().contains("outside the drawing's folder")));
+    assert_eq!(std::fs::read_to_string(&secret).unwrap(), "orig,1\n");
+
+    let _ = std::fs::remove_dir_all(&base);
+}
+
+#[test]
+fn xlsx_ranged_write_back_refuses_when_linked_range_exceeds_table_limits() {
+    use cadcraft_engine::xlsx::{XlsxCell, read_xlsx, write_back_xlsx, write_xlsx};
+
+    use_file_io();
+    let base = std::env::temp_dir().join(format!("cadcraft-datalink-xlsx-limit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+
+    // Workbook with data at A1:B2 and an extra row at A2200 inside an oversized linked range A1:B2500.
+    let initial = write_xlsx(
+        "Data",
+        &[vec![XlsxCell::Text("Item".into()), XlsxCell::Text("Qty".into())], vec![XlsxCell::Text("Bolt".into()), XlsxCell::Number(3.0)]],
+        false,
+    )
+    .unwrap();
+    let with_tail = write_back_xlsx(Some(&initial), Some("Data"), Some("A2200:A2200"), &[vec![XlsxCell::Text("PRESERVE_ROW_2200".into())]]).unwrap();
+    let book_path = base.join("large_range.xlsx");
+    std::fs::write(&book_path, &with_tail).unwrap();
+
+    let mut s = Session::new();
+    let host = base.join("host.dxf");
+    s.execute("saveas", &json!({ "path": host.to_str().unwrap() })).unwrap();
+    let t = s.execute("table", &json!({ "at": [0, 0], "cols": 2, "rows": 2 })).unwrap();
+    let h = t["handle"].as_str().unwrap().to_string();
+
+    s.execute("datalink", &json!({ "handle": h, "path": book_path.to_str().unwrap(), "sheet": "Data", "range": "A1:B2500", "startRow": 0 })).unwrap();
+    s.execute("table.set", &json!({ "handle": h, "row": 1, "col": 1, "text": "99" })).unwrap();
+
+    let err = s.execute("datalinkupdate", &json!({ "handle": h, "direction": "write" })).unwrap();
+    assert_eq!(err["updated"], 0, "{err}");
+    assert!(err["errors"][0].as_str().unwrap().contains("exceeds"), "{err}");
+
+    let tail = read_xlsx(&std::fs::read(&book_path).unwrap(), Some("Data"), Some("A2200:A2200"), 10, 10).unwrap();
+    assert_eq!(tail.rows, vec![vec!["PRESERVE_ROW_2200"]]);
+
     let _ = std::fs::remove_dir_all(&base);
 }

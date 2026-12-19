@@ -1,11 +1,16 @@
 //! Table breaking (`table.break`) and data links (DATALINK, DATALINKUPDATE: cells filled from a
 //! CSV file).
 
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
+use std::time::SystemTime;
+
 use cadcraft_doc::{BreakDirection, DataLink, EntityKind, Handle, Table, TableBreak, TableCell};
 use serde_json::{Value, json};
 
 use super::cells::cell_of;
-use super::{MAX_COLS, MAX_ROWS, anchors, edit, set_anchors, usize_param};
+use super::{MAX_COLS, MAX_ROWS, anchors, edit, set_anchors, table_handle, usize_param};
 use crate::cmd::machines::SelectRun;
 use crate::cmd::{CommandSpec, bad, bool_or, str_param};
 use crate::{Accept, DocState, Input, Interactive, Prompt, Result, Session, Step};
@@ -26,11 +31,12 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(BreakM::default()))),
         CommandSpec::new("datalink", "Data Link...", run_datalink)
             .menu(&["Insert", "Data Link..."])
-            .params("{handle, path (.csv, .txt/.tsv tab-separated), startRow? (default: below the title), remove?: bool} → {rows, cols}"),
+            .params("{handle, path (.csv, .txt/.tsv tab-separated, .xlsx, .xlsm), sheet? (name or 1-based index), range? (e.g. A2:D10), startRow? (default: below the title), remove?: bool} → {handle, rows, cols}"),
         CommandSpec::new("datalinkupdate", "Update Data Links", run_update)
             .params(
-                "{handles?} (default: every linked table) → {updated, errors}; a link saved in the drawing is read only from the drawing's \
-                 folder or below it, unless DATALINK linked that file since the drawing was opened",
+                "{handles?, direction?: read|write (default: read)} (default: every linked table) → {updated, direction, errors, message}; \
+                 supports CSV/TSV, .xlsx/.xlsm, and live DATAEXTRACTION tables; a saved file link is read/written only inside the drawing's \
+                 folder, unless DATALINK linked that file since the drawing was opened",
             )
             .interactive(|_| Ok(Box::new(SelectRun::new("datalinkupdate", "DATALINKUPDATE")))),
     ]
@@ -168,25 +174,30 @@ impl Interactive for BreakM {
 
 // ---------------------------------------------------------------- data links
 
-/// Parse CSV text (quotes with doubled quotes inside, CRLF or LF), bounded to the table limits.
-pub(crate) fn parse_csv(text: &str, sep: char) -> Vec<Vec<String>> {
+/// Parse CSV text with explicit bounds and report whether rows/columns were truncated.
+pub(crate) fn parse_csv_checked_bounded(text: &str, sep: char, max_rows: usize, max_cols: usize) -> (Vec<Vec<String>>, bool) {
     let mut rows: Vec<Vec<String>> = Vec::new();
     let mut row: Vec<String> = Vec::new();
     let mut field = String::new();
     let mut quoted = false;
+    let mut in_record = false;
+    let mut truncated = false;
     let mut chars = text.chars().peekable();
-    let push_field = |row: &mut Vec<String>, field: &mut String| {
-        if row.len() < MAX_COLS {
+    let push_field = |row: &mut Vec<String>, field: &mut String, truncated: &mut bool| {
+        if row.len() < max_cols {
             row.push(std::mem::take(field));
         } else {
             field.clear();
+            *truncated = true;
         }
     };
     while let Some(c) = chars.next() {
-        if rows.len() >= MAX_ROWS {
+        if rows.len() >= max_rows {
+            truncated = true;
             break;
         }
         if quoted {
+            in_record = true;
             if c == '"' {
                 if chars.peek() == Some(&'"') {
                     chars.next();
@@ -198,35 +209,122 @@ pub(crate) fn parse_csv(text: &str, sep: char) -> Vec<Vec<String>> {
                 field.push(c);
             }
         } else if c == '"' && field.is_empty() {
+            in_record = true;
             quoted = true;
         } else if c == sep {
-            push_field(&mut row, &mut field);
+            in_record = true;
+            push_field(&mut row, &mut field, &mut truncated);
         } else if c == '\n' || c == '\r' {
             if c == '\r' && chars.peek() == Some(&'\n') {
                 chars.next();
             }
-            push_field(&mut row, &mut field);
+            push_field(&mut row, &mut field, &mut truncated);
             rows.push(std::mem::take(&mut row));
+            in_record = false;
         } else {
+            in_record = true;
             field.push(c);
         }
     }
-    if (!field.is_empty() || !row.is_empty()) && rows.len() < MAX_ROWS {
-        push_field(&mut row, &mut field);
-        rows.push(row);
+    if in_record {
+        if rows.len() < max_rows {
+            push_field(&mut row, &mut field, &mut truncated);
+            rows.push(row);
+        } else {
+            truncated = true;
+        }
     }
-    rows
+    (rows, truncated)
 }
 
-/// The separator of a linked file: tab for .txt/.tsv, else `;` when the first line has semicolons
-/// but no commas, else `,`.
-fn separator(path: &str, text: &str) -> char {
+/// Parse CSV text and report whether rows/columns were truncated at `MAX_ROWS` / `MAX_COLS`.
+#[cfg(test)]
+pub(crate) fn parse_csv_checked(text: &str, sep: char) -> (Vec<Vec<String>>, bool) {
+    parse_csv_checked_bounded(text, sep, MAX_ROWS, MAX_COLS)
+}
+
+/// Parse CSV text (quotes with doubled quotes inside, CRLF or LF), bounded to the table limits.
+#[cfg(test)]
+pub(crate) fn parse_csv(text: &str, sep: char) -> Vec<Vec<String>> {
+    parse_csv_checked(text, sep).0
+}
+
+/// Detect the delimiter of a linked CSV/TSV file using quote-aware logical record scanning.
+fn detect_separator(path: &str, text: &str, strict: bool) -> std::result::Result<char, String> {
     let ext = std::path::Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_default();
     if ext == "txt" || ext == "tsv" {
-        return '\t';
+        return Ok('\t');
     }
-    let first = text.lines().next().unwrap_or("");
-    if first.contains(';') && !first.contains(',') { ';' } else { ',' }
+    let mut rec_counts: Vec<(usize, usize)> = Vec::new();
+    let mut commas = 0usize;
+    let mut semis = 0usize;
+    let mut quoted = false;
+    let mut field_start = true;
+    let mut non_empty = false;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if rec_counts.len() >= 20 {
+            break;
+        }
+        if quoted {
+            non_empty = true;
+            if c == '"' {
+                if chars.peek() == Some(&'"') {
+                    chars.next();
+                } else {
+                    quoted = false;
+                }
+            }
+        } else if c == '"' && field_start {
+            quoted = true;
+            field_start = false;
+            non_empty = true;
+        } else if c == ',' {
+            commas += 1;
+            field_start = true;
+            non_empty = true;
+        } else if c == ';' {
+            semis += 1;
+            field_start = true;
+            non_empty = true;
+        } else if c == '\n' || c == '\r' {
+            if c == '\r' && chars.peek() == Some(&'\n') {
+                chars.next();
+            }
+            if non_empty {
+                rec_counts.push((commas, semis));
+            }
+            commas = 0;
+            semis = 0;
+            field_start = true;
+            non_empty = false;
+        } else {
+            field_start = false;
+            non_empty = true;
+        }
+    }
+    if non_empty && rec_counts.len() < 20 {
+        rec_counts.push((commas, semis));
+    }
+
+    let any_comma = rec_counts.iter().any(|&(c, _)| c > 0);
+    let any_semi = rec_counts.iter().any(|&(_, s)| s > 0);
+    match (any_comma, any_semi) {
+        (false, true) => Ok(';'),
+        (true, false) | (false, false) => Ok(','),
+        (true, true) => {
+            let consistent = |pick_semi: bool| -> bool {
+                let first = rec_counts.first().map(|&(c, s)| if pick_semi { s } else { c }).unwrap_or(0);
+                first > 0 && rec_counts.len() >= 2 && rec_counts.iter().all(|&(c, s)| (if pick_semi { s } else { c }) == first)
+            };
+            match (consistent(false), consistent(true)) {
+                (true, false) => Ok(','),
+                (false, true) => Ok(';'),
+                _ if strict => Err(format!("{path}: ambiguous CSV delimiter (contains both ',' and ';'); refusing write-back")),
+                _ => Ok(','),
+            }
+        }
+    }
 }
 
 /// The file to read for a data link of the drawing `st`: a path the user just `chosen` as given;
@@ -270,17 +368,44 @@ fn remember_link(st: &mut DocState, real: std::path::PathBuf) {
     links.insert(real, latest);
 }
 
-/// Read a linked file through the host (natively the file system; not on the web).
-fn read_link(id: &str, file: &std::path::Path) -> Result<String> {
+fn is_xlsx_or_xlsm(path: impl AsRef<std::path::Path>) -> bool {
+    path.as_ref().extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsx") || e.eq_ignore_ascii_case("xlsm"))
+}
+
+fn is_xlsm(path: impl AsRef<std::path::Path>) -> bool {
+    path.as_ref().extension().is_some_and(|e| e.eq_ignore_ascii_case("xlsm"))
+}
+
+fn decode_utf8_bom_strict(bytes: &[u8]) -> std::result::Result<String, String> {
+    let text = std::str::from_utf8(bytes).map_err(|_| "linked file is not valid UTF-8".to_string())?;
+    Ok(text.strip_prefix('\u{feff}').unwrap_or(text).to_owned())
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+static WRITE_LOCKS: LazyLock<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+#[cfg(not(target_arch = "wasm32"))]
+fn write_lock_for(path: &Path) -> Arc<Mutex<()>> {
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut map = WRITE_LOCKS.lock().unwrap_or_else(|e| e.into_inner());
+    map.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))).clone()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn file_stamp(path: &Path) -> std::io::Result<(u64, Option<SystemTime>)> {
+    let meta = std::fs::metadata(path)?;
+    Ok((meta.len(), meta.modified().ok()))
+}
+
+/// Read a linked file's raw bytes through the host (natively the file system; not on the web).
+fn read_link_bytes(id: &str, file: &std::path::Path) -> Result<Vec<u8>> {
     let path = file.display();
     #[cfg(not(target_arch = "wasm32"))]
     {
         crate::file_access::check_read(file).map_err(|e| bad(id, e))?;
         // The limit is enforced on the bytes read, not on reported metadata, so a device or FIFO
         // that misreports its length can't be buffered to EOF.
-        let bytes = crate::capped_read::read_capped(file, MAX_LINK_BYTES).map_err(|e| bad(id, format!("{path}: {e}")))?;
-        let text = String::from_utf8_lossy(&bytes);
-        Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned())
+        crate::capped_read::read_capped(file, MAX_LINK_BYTES).map_err(|e| bad(id, format!("{path}: {e}")))
     }
     #[cfg(target_arch = "wasm32")]
     {
@@ -289,8 +414,14 @@ fn read_link(id: &str, file: &std::path::Path) -> Result<String> {
     }
 }
 
+/// Read a linked text file strictly as UTF-8 with BOM stripped.
+#[cfg(test)]
+fn read_link(id: &str, file: &std::path::Path) -> Result<String> {
+    decode_utf8_bom_strict(&read_link_bytes(id, file)?).map_err(|e| bad(id, format!("{}: {e}", file.display())))
+}
+
 /// Put `data` into `t` from row `start`: the table gets exactly the rows and columns needed.
-fn fill(t: &mut Table, start: usize, data: &[Vec<String>]) {
+pub(crate) fn fill(t: &mut Table, start: usize, data: &[Vec<String>]) {
     let cols = data.iter().map(Vec::len).max().unwrap_or(1).clamp(1, MAX_COLS);
     let start = start.min(t.cells.len());
     let rows = (start + data.len().max(1)).min(MAX_ROWS);
@@ -325,28 +456,166 @@ fn fill(t: &mut Table, start: usize, data: &[Vec<String>]) {
     }
 }
 
-/// Re-read the linked file of table `h`; `chosen` says its path was just given by the user, else
-/// it is read from the drawing's `folder` ([`crate::doc_path::drawing_folder`]) or a file the user
-/// linked.
+/// Re-read the linked file (or re-run a live `DATAEXTRACTION`) for table `h`.
 fn update(s: &mut Session, h: Handle, folder: Option<&std::path::Path>, chosen: bool) -> Result<(usize, usize)> {
     let id = "datalinkupdate";
     let link = match s.doc()?.entity(h).map(|e| &e.kind) {
         Some(EntityKind::Table(t)) => t.data_link.clone().ok_or_else(|| bad(id, "the table has no data link"))?,
         _ => return Err(bad(id, "object is not a table")),
     };
+    if link.extraction.is_some() {
+        return crate::cmd::blocks::extract::refresh_extraction_table(s, h, &link);
+    }
     let file = link_file(id, &link.path, s.state()?, folder, chosen)?;
-    let text = read_link(id, &file)?;
+    let bytes = read_link_bytes(id, &file)?;
     if chosen && let Ok(real) = std::fs::canonicalize(&file) {
         remember_link(s.state_mut()?, real);
     }
-    let data = parse_csv(&text, separator(&link.path, &text));
+    let avail_rows = MAX_ROWS.saturating_sub(link.start_row);
+    let data = if is_xlsx_or_xlsm(&file) || is_xlsx_or_xlsm(&link.path) {
+        let sheet = crate::xlsx::read_xlsx(&bytes, link.sheet.as_deref(), link.range.as_deref(), avail_rows, MAX_COLS)
+            .map_err(|e| bad(id, format!("{}: {e}", link.path)))?;
+        sheet.rows
+    } else {
+        let text = decode_utf8_bom_strict(&bytes).map_err(|e| bad(id, format!("{}: {e}", link.path)))?;
+        let sep = detect_separator(&link.path, &text, false).map_err(|e| bad(id, e))?;
+        parse_csv_checked_bounded(&text, sep, avail_rows, MAX_COLS).0
+    };
     let mut size = (0, 0);
     edit(s, &json!({ "handle": h.hex() }), id, |t| {
         fill(t, link.start_row, &data);
         size = (t.cells.len(), t.col_widths.len());
         Ok(())
     })?;
+    if s.doc()?.entity(h).is_some_and(|e| matches!(&e.kind, EntityKind::Table(t) if t.cells.iter().flatten().any(|c| c.formula.is_some()))) {
+        let _ = super::recalc(s, Some(vec![h]));
+    }
     Ok(size)
+}
+
+/// Extract display cells from `t` starting at `start_row` for write-back.
+fn table_write_rows(t: &Table, start_row: usize) -> Vec<Vec<String>> {
+    let cov = cadcraft_render::table_covered(t);
+    let rows = t.row_heights.len().min(t.cells.len()).min(MAX_ROWS);
+    let cols = t.col_widths.len().min(MAX_COLS);
+    let start = start_row.min(rows);
+    (start..rows)
+        .map(|r| {
+            (0..cols)
+                .map(|c| {
+                    let covered = cov.get(r).and_then(|v| v.get(c)).copied().unwrap_or(false);
+                    if covered { String::new() } else { t.cells.get(r).and_then(|row| row.get(c)).map(|x| x.text.clone()).unwrap_or_default() }
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// Write table `h`'s linked cells back to its CSV/TSV or `.xlsx` file.
+fn write_back(s: &mut Session, h: Handle, folder: Option<&std::path::Path>) -> Result<()> {
+    let id = "datalinkupdate";
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = (s, h, folder, id);
+        return Err(bad(id, "data links can't write files in the browser"));
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let (link, table) = match s.doc()?.entity(h).map(|e| &e.kind) {
+            Some(EntityKind::Table(t)) => {
+                let link = t.data_link.clone().ok_or_else(|| bad(id, "the table has no data link"))?;
+                (link, t.clone())
+            }
+            _ => return Err(bad(id, "object is not a table")),
+        };
+        if link.extraction.is_some() || link.path.trim().is_empty() {
+            return Err(bad(id, "live extraction tables cannot be written back to a data link file; use TABLEEXPORT instead"));
+        }
+        let file = link_file(id, &link.path, s.state()?, folder, false)?;
+        if is_xlsm(&file) || is_xlsm(&link.path) {
+            return Err(bad(id, "write-back to macro-enabled .xlsm files is not supported; link or export an .xlsx file instead"));
+        }
+        crate::file_access::check_write(&file).map_err(|e| bad(id, e))?;
+        let file_lock = write_lock_for(&file);
+        let _guard = file_lock.lock().unwrap_or_else(|e| e.into_inner());
+        let stamp_before = file_stamp(&file).map_err(|e| bad(id, format!("{}: {e}", file.display())))?;
+        let existing = read_link_bytes(id, &file)?;
+        let rows = table_write_rows(&table, link.start_row);
+        let avail_rows = MAX_ROWS.saturating_sub(link.start_row);
+        if is_xlsx_or_xlsm(&file) || is_xlsx_or_xlsm(&link.path) {
+            if let Some(ref range_str) = link.range {
+                let rng = crate::xlsx::parse_a1_range(range_str).map_err(|e| bad(id, format!("{}: {e}", link.path)))?;
+                let cap_rows = rng.end_row.saturating_sub(rng.start_row).saturating_add(1);
+                let cap_cols = rng.end_col.saturating_sub(rng.start_col).saturating_add(1);
+                let max_row_cols = rows.iter().map(Vec::len).max().unwrap_or(0);
+                if rows.len() > cap_rows || max_row_cols > cap_cols {
+                    return Err(bad(
+                        id,
+                        format!("{}: table data ({}x{max_row_cols}) exceeds linked range ({cap_rows}x{cap_cols})", link.path, rows.len()),
+                    ));
+                }
+            }
+            let existing_sheet = crate::xlsx::read_xlsx(&existing, link.sheet.as_deref(), link.range.as_deref(), avail_rows, MAX_COLS)
+                .map_err(|e| bad(id, format!("{}: {e}", link.path)))?;
+            if existing_sheet.truncated {
+                let msg = if link.range.as_deref().is_none_or(|r| r.trim().is_empty()) {
+                    format!(
+                        "{}: linked worksheet exceeds table data capacity ({avail_rows}x{MAX_COLS}); specify a target range before writing back",
+                        link.path
+                    )
+                } else {
+                    format!(
+                        "{}: linked range exceeds table data capacity ({avail_rows}x{MAX_COLS}); refusing write-back to avoid data loss",
+                        link.path
+                    )
+                };
+                return Err(bad(id, msg));
+            }
+            let xlsx_rows: Vec<Vec<crate::xlsx::XlsxCell>> =
+                rows.iter().map(|r| r.iter().map(|t| crate::xlsx::XlsxCell::from_table_text(t)).collect()).collect();
+            let updated = crate::xlsx::write_back_xlsx(Some(&existing), link.sheet.as_deref(), link.range.as_deref(), &xlsx_rows)
+                .map_err(|e| bad(id, format!("{}: {e}", link.path)))?;
+            let stamp_after = file_stamp(&file).map_err(|e| bad(id, format!("{}: {e}", file.display())))?;
+            if stamp_after != stamp_before {
+                return Err(bad(id, format!("{}: source file changed on disk during write-back", link.path)));
+            }
+            crate::atomic_write::write_atomic(&file, &updated).map_err(|e| bad(id, format!("{}: {e}", file.display())))?;
+        } else {
+            let text_existing = decode_utf8_bom_strict(&existing).map_err(|e| bad(id, format!("{}: {e}", link.path)))?;
+            let sep = detect_separator(&link.path, &text_existing, true).map_err(|e| bad(id, e))?;
+            let (_, truncated) = parse_csv_checked_bounded(&text_existing, sep, avail_rows, MAX_COLS);
+            if truncated {
+                return Err(bad(
+                    id,
+                    format!(
+                        "{}: linked file exceeds table data capacity ({avail_rows} rows or {MAX_COLS} columns); refusing write-back to avoid data loss",
+                        link.path
+                    ),
+                ));
+            }
+            let sep_str = sep.to_string();
+            let mut out = String::new();
+            for row in &rows {
+                let line: Vec<String> = row.iter().map(|c| super::cells::csv_field(c, sep)).collect();
+                out.push_str(&line.join(&sep_str));
+                out.push_str("\r\n");
+            }
+            let stamp_after = file_stamp(&file).map_err(|e| bad(id, format!("{}: {e}", file.display())))?;
+            if stamp_after != stamp_before {
+                return Err(bad(id, format!("{}: source file changed on disk during write-back", link.path)));
+            }
+            crate::atomic_write::write_atomic(&file, out.as_bytes()).map_err(|e| bad(id, format!("{}: {e}", file.display())))?;
+        }
+        Ok(())
+    }
+}
+
+fn format_canonical_range(rng: crate::xlsx::CellRange) -> String {
+    if rng.start_row == rng.end_row && rng.start_col == rng.end_col {
+        crate::xlsx::format_a1_ref(rng.start_row, rng.start_col)
+    } else {
+        format!("{}:{}", crate::xlsx::format_a1_ref(rng.start_row, rng.start_col), crate::xlsx::format_a1_ref(rng.end_row, rng.end_col))
+    }
 }
 
 fn run_datalink(s: &mut Session, p: &Value) -> Result<Value> {
@@ -358,24 +627,82 @@ fn run_datalink(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
         return Ok(json!({ "removed": true }));
     }
-    let path = str_param(p, "path").map(str::trim).filter(|x| !x.is_empty()).ok_or_else(|| bad(id, "`path` of a CSV file is required"))?.to_string();
-    let start = usize_param(p, "startRow");
-    let r = edit(s, p, id, |t| {
-        let start_row = start.unwrap_or(usize::from(t.title)).min(t.cells.len());
-        t.data_link = Some(DataLink { path: path.clone(), start_row });
+    let path = str_param(p, "path")
+        .map(str::trim)
+        .filter(|x| !x.is_empty())
+        .ok_or_else(|| bad(id, "`path` of a CSV or .xlsx file is required"))?
+        .to_string();
+    let sheet = str_param(p, "sheet").map(str::trim).filter(|x| !x.is_empty()).map(|x| x.chars().take(255).collect::<String>());
+    let range = match str_param(p, "range").map(str::trim).filter(|x| !x.is_empty()) {
+        Some(r) => {
+            let rng = crate::xlsx::parse_a1_range(r).map_err(|e| bad(id, e))?;
+            Some(format_canonical_range(rng))
+        }
+        None => None,
+    };
+    let h = table_handle(s, p, id)?;
+    let start_row = {
+        let t = match s.doc()?.entity(h).map(|e| &e.kind) {
+            Some(EntityKind::Table(t)) => t,
+            _ => return Err(bad(id, "object is not a table")),
+        };
+        let row_cap = t.row_heights.len().min(t.cells.len()).min(MAX_ROWS);
+        usize_param(p, "startRow").unwrap_or(usize::from(t.title)).min(row_cap)
+    };
+
+    // Read and validate the replacement source before mutating the active link or table.
+    let file = link_file(id, &path, s.state()?, None, true)?;
+    let bytes = read_link_bytes(id, &file)?;
+    let avail_rows = MAX_ROWS.saturating_sub(start_row);
+    let data = if is_xlsx_or_xlsm(&file) || is_xlsx_or_xlsm(&path) {
+        crate::xlsx::read_xlsx(&bytes, sheet.as_deref(), range.as_deref(), avail_rows, MAX_COLS)
+            .map(|sheet| sheet.rows)
+            .map_err(|e| bad(id, format!("{path}: {e}")))?
+    } else {
+        let text = decode_utf8_bom_strict(&bytes).map_err(|e| bad(id, format!("{path}: {e}")))?;
+        let sep = detect_separator(&path, &text, false).map_err(|e| bad(id, e))?;
+        parse_csv_checked_bounded(&text, sep, avail_rows, MAX_COLS).0
+    };
+
+    if let Ok(real) = std::fs::canonicalize(&file) {
+        remember_link(s.state_mut()?, real);
+    }
+    let mut size = (0, 0);
+    edit(s, &json!({ "handle": h.hex() }), id, |t| {
+        t.data_link = Some(DataLink { path: path.clone(), start_row, sheet: sheet.clone(), range: range.clone(), extraction: None });
+        fill(t, start_row, &data);
+        size = (t.cells.len(), t.col_widths.len());
         Ok(())
     })?;
-    let h = r.get("handle").and_then(Value::as_str).and_then(Handle::parse_hex).ok_or_else(|| bad(id, "no table"))?;
-    let (rows, cols) = update(s, h, None, true)?;
-    Ok(json!({ "handle": h.hex(), "rows": rows, "cols": cols }))
+    if s.doc()?.entity(h).is_some_and(|e| matches!(&e.kind, EntityKind::Table(t) if t.cells.iter().flatten().any(|c| c.formula.is_some()))) {
+        let _ = super::recalc(s, Some(vec![h]));
+    }
+    Ok(json!({ "handle": h.hex(), "rows": size.0, "cols": size.1 }))
 }
 
 fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
-    let given: Option<Vec<Handle>> = p
-        .get("handles")
-        .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(|v| v.as_str().and_then(Handle::parse_hex)).collect())
-        .or_else(|| p.get("handle").and_then(Value::as_str).and_then(Handle::parse_hex).map(|h| vec![h]));
+    let id = "datalinkupdate";
+    let direction = match str_param(p, "direction").map(|d| d.trim().to_ascii_lowercase()) {
+        None => "read".to_string(),
+        Some(d) if d == "read" || d == "write" => d,
+        Some(other) => return Err(bad(id, format!("invalid direction {other:?} (expected \"read\" or \"write\")"))),
+    };
+    let explicit_handles = p.get("handles").filter(|v| !v.is_null());
+    let explicit_handle = p.get("handle").filter(|v| !v.is_null());
+    let given: Option<Vec<Handle>> = if let Some(val) = explicit_handles {
+        let arr = val.as_array().ok_or_else(|| bad(id, "`handles` must be an array of hex handle strings"))?;
+        let mut out = Vec::with_capacity(arr.len());
+        for item in arr {
+            let h = item.as_str().and_then(Handle::parse_hex).ok_or_else(|| bad(id, format!("invalid handle in `handles`: {item}")))?;
+            out.push(h);
+        }
+        Some(out)
+    } else if let Some(val) = explicit_handle {
+        let h = val.as_str().and_then(Handle::parse_hex).ok_or_else(|| bad(id, format!("invalid `handle`: {val}")))?;
+        Some(vec![h])
+    } else {
+        None
+    };
     let hs: Vec<Handle> = {
         let d = s.doc()?;
         match given {
@@ -395,17 +722,18 @@ fn run_update(s: &mut Session, p: &Value) -> Result<Value> {
     // Resolved once for every table, and only when there is one.
     let folder = if hs.is_empty() { None } else { crate::doc_path::drawing_folder(s.state()?.path.as_deref().map(std::path::Path::new)) };
     for h in hs {
-        match update(s, h, folder.as_deref(), false) {
-            Ok(_) => updated += 1,
+        let res = if direction == "write" { write_back(s, h, folder.as_deref()) } else { update(s, h, folder.as_deref(), false).map(|_| ()) };
+        match res {
+            Ok(()) => updated += 1,
             Err(e) => errors.push(e.to_string()),
         }
     }
-    let mut msg = format!("{updated} data link(s) updated.");
+    let mut msg = format!("{updated} data link(s) updated ({direction}).");
     for e in &errors {
         msg.push('\n');
         msg.push_str(e);
     }
-    Ok(json!({ "updated": updated, "errors": errors, "message": msg }))
+    Ok(json!({ "updated": updated, "direction": direction, "errors": errors, "message": msg }))
 }
 
 #[cfg(test)]
@@ -463,8 +791,12 @@ mod tests {
         assert_eq!(parse_csv(&wide, ',').first().map(Vec::len), Some(MAX_COLS));
         let tall = "1\n".repeat(10_000);
         assert_eq!(parse_csv(&tall, ',').len(), MAX_ROWS);
-        assert_eq!(separator("a.tsv", "x,y"), '\t');
-        assert_eq!(separator("a.csv", "x;y"), ';');
+        assert_eq!(detect_separator("a.tsv", "x,y", false).unwrap(), '\t');
+        assert_eq!(detect_separator("a.csv", "x;y", false).unwrap(), ';');
+        assert_eq!(parse_csv("\"\"\n\"\"", ','), vec![vec![""], vec![""]]);
+        assert!(detect_separator("a.csv", "a;b\n\"x,y\";z\n", true).is_ok());
+        assert_eq!(detect_separator("a.csv", "a;b\n\"x,y\";z\n", true).unwrap(), ';');
+        assert!(detect_separator("a.csv", "a,b;c\nd;e,f\n", true).is_err());
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -477,7 +809,16 @@ mod tests {
         let text = read_link("datalink", &path);
         let _ = std::fs::remove_file(&path);
         let text = text.expect("read link");
-        let rows = parse_csv(&text, separator("bom.csv", &text));
+        let rows = parse_csv(&text, detect_separator("bom.csv", &text, false).unwrap());
         assert_eq!(rows, vec![vec!["Item, name", "Qty"], vec!["Bolt", "4"]]);
+    }
+
+    #[test]
+    fn parse_csv_checked_reports_truncation_and_csv_safe_text_preserves_formulas() {
+        let wide = ",".repeat(MAX_COLS + 5);
+        assert!(parse_csv_checked(&wide, ',').1);
+        assert_eq!(super::super::cells::csv_safe_field("=cmd|x", ',', false), "'=cmd|x");
+        assert_eq!(super::super::cells::csv_safe_field("=SUM(A1:A2)", ',', true), "=SUM(A1:A2)");
+        assert_eq!(super::super::cells::csv_safe_field("-42.5", ',', false), "-42.5");
     }
 }
