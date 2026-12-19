@@ -101,6 +101,16 @@ impl Session {
         }
     }
 
+    /// `touch` for a direct edit that went through: a routine whose editor changed under it
+    /// keeps no undo step for it, and the edit ends what Redo could bring back.
+    pub(crate) fn edited(&mut self) {
+        let foreign = self.lisp_foreign_routine();
+        self.touch();
+        if foreign && let Ok(st) = self.state_mut() {
+            st.redo.clear();
+        }
+    }
+
     // ---------------- undo ----------------
 
     /// Take the last step back. Inside a LISP routine, the routine's last command first; past

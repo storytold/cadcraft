@@ -670,7 +670,7 @@ fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
         None => Value::Nil,
         Some(None) => list.clone(),
         Some(Some(value)) => {
-            let ok = ctx.s.doc_mut().is_ok_and(|d| {
+            let ok = ctx.s.doc_mut_unrecorded().is_ok_and(|d| {
                 d.modify_entity(owner, |e| {
                     if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind
                         && let Some(a) = i.attribs.get_mut(slot)
@@ -681,7 +681,7 @@ fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
                 .is_ok()
             });
             if ok {
-                ctx.s.touch();
+                ctx.s.edited();
             }
             if ok { list.clone() } else { Value::Nil }
         }
@@ -996,12 +996,12 @@ pub fn entmake(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         return Ok(Flow::Value(list.clone()));
     }
     let space = ctx.s.space();
-    let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
+    let Ok(d) = ctx.s.doc_mut_unrecorded() else { return Ok(Flow::Value(Value::Nil)) };
     // A layer entmake names that doesn't exist yet is created.
     d.ensure_layer(&common.layer);
     match d.add(&space, common, kind) {
         Ok(_) => {
-            ctx.s.touch();
+            ctx.s.edited();
             Ok(Flow::Value(list.clone()))
         }
         Err(_) => Ok(Flow::Value(Value::Nil)),
@@ -1045,7 +1045,7 @@ const MAX_PENDING_BLOCK_ENTITIES: usize = 1_000_000;
 /// its entities reference the block itself.
 fn end_block(ctx: &mut Ctx<'_>) -> Value {
     let Some((mut b, ents)) = ctx.env.pending_block.take() else { return Value::Nil };
-    let Ok(d) = ctx.s.doc_mut() else { return Value::Nil };
+    let Ok(d) = ctx.s.doc_mut_unrecorded() else { return Value::Nil };
     if b.anonymous {
         // Its kind letter (`*U`, `*X`…) is kept; a name that isn't one gets `*U`.
         let prefix: String = b.name.chars().take(2).collect();
@@ -1074,7 +1074,7 @@ fn end_block(ctx: &mut Ctx<'_>) -> Value {
     let name = b.name.clone();
     d.blocks.insert(name.clone(), Arc::new(b));
     ctx.env.block_next = None;
-    ctx.s.touch();
+    ctx.s.edited();
     Value::str(&name)
 }
 
@@ -1122,7 +1122,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     if let (cadcraft_doc::EntityKind::Leader(new), cadcraft_doc::EntityKind::Leader(was)) = (&mut kind, &old.kind) {
         new.overrides.clone_from(&was.overrides);
     }
-    let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
+    let Ok(d) = ctx.s.doc_mut_unrecorded() else { return Ok(Flow::Value(Value::Nil)) };
     d.ensure_layer(&common.layer);
     let ok = d
         .modify_entity(h, |e| {
@@ -1131,7 +1131,7 @@ pub fn entmod(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         })
         .is_ok();
     if ok {
-        ctx.s.touch();
+        ctx.s.edited();
     }
     Ok(Flow::Value(if ok { list.clone() } else { Value::Nil }))
 }
@@ -1158,7 +1158,7 @@ pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         return Ok(Flow::Value(Value::Nil));
     }
     let h = ename(&a[0])?;
-    let Ok(d) = ctx.s.doc_mut() else { return Ok(Flow::Value(Value::Nil)) };
+    let Ok(d) = ctx.s.doc_mut_unrecorded() else { return Ok(Flow::Value(Value::Nil)) };
     if let Some(space) = d.space_of(h) {
         if let Some(e) = d.remove_entity(h) {
             // The names of its records went with it: `entdel` bringing it back brings none back.
@@ -1166,7 +1166,7 @@ pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
                 names.erased(&e);
             }
             ctx.env.deleted.insert(h, (space, e));
-            ctx.s.touch();
+            ctx.s.edited();
             return Ok(Flow::Value(Value::Ename(h)));
         }
         return Ok(Flow::Value(Value::Nil));
@@ -1174,7 +1174,11 @@ pub fn entdel(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     match ctx.env.deleted.remove(&h) {
         Some((space, e)) => {
             let restored = d.space_mut(&space).map(|store| store.push(Entity::clone(&e))).is_some();
-            ctx.s.touch();
+            if restored {
+                ctx.s.edited();
+            } else {
+                ctx.s.touch();
+            }
             Ok(Flow::Value(if restored { Value::Ename(h) } else { Value::Nil }))
         }
         None => Ok(Flow::Value(Value::Nil)),

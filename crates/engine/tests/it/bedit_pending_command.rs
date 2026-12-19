@@ -379,6 +379,52 @@ fn a_direct_erase_after_a_routine_closed_the_editor_clears_redo() {
     assert_eq!(s.state().unwrap().redo.len(), 0, "a direct edit of the host ends its Redo");
 }
 
+/// An `entdel` of an entity that is already gone changes nothing, so it leaves the Redo alone.
+#[test]
+fn a_failed_direct_erase_after_a_routine_closed_the_editor_keeps_redo() {
+    let mut s = Session::new();
+    s.cmdline(r#"(progn (command "_.PLINE" '(0 0) '(6 0) '(6 6) '(0 6) "_Close") (setq victim (entlast)))"#).unwrap();
+    let l = line(&mut s, [20.0, 20.0], [22.0, 20.0]);
+    s.execute("block", &json!({ "name": "Door", "base": [20.0, 20.0], "handles": [l.hex()] })).unwrap();
+    s.cmdline(r#"(command "_.ERASE" victim "")"#).unwrap();
+    line(&mut s, [0.0, 90.0], [5.0, 90.0]);
+    s.undo().unwrap();
+    assert_eq!(s.state().unwrap().redo.len(), 1);
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+
+    s.lisp_eval("(progn (command \"_.bclose\") (entdel victim))", false, false, Vec::new()).unwrap();
+
+    assert!(!in_editor(&s));
+    assert_eq!(s.state().unwrap().redo.len(), 1, "nothing was erased, so the undone line can still be redone");
+}
+
+/// A block definition that is refused (it would insert itself) changes nothing: Redo stays.
+#[test]
+fn a_refused_block_definition_after_a_routine_closed_the_editor_keeps_redo() {
+    let mut s = Session::new();
+    let l = line(&mut s, [20.0, 20.0], [22.0, 20.0]);
+    s.execute("block", &json!({ "name": "Door", "base": [20.0, 20.0], "handles": [l.hex()] })).unwrap();
+    line(&mut s, [0.0, 90.0], [5.0, 90.0]);
+    s.undo().unwrap();
+    assert_eq!(s.state().unwrap().redo.len(), 1);
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+
+    s.lisp_eval(
+        r#"(progn (command "_.bclose")
+        (entmake '((0 . "BLOCK") (2 . "Door") (70 . 0) (10 0.0 0.0 0.0)))
+        (entmake '((0 . "INSERT") (2 . "Door") (10 0.0 0.0 0.0)))
+        (entmake '((0 . "ENDBLK"))))"#,
+        false,
+        false,
+        Vec::new(),
+    )
+    .unwrap();
+
+    assert!(!in_editor(&s));
+    assert_eq!(s.doc().unwrap().blocks["Door"].entities.len(), 1, "the definition that inserts itself was refused");
+    assert_eq!(s.state().unwrap().redo.len(), 1, "nothing was defined, so the undone line can still be redone");
+}
+
 /// A refused close must not run the outer command's association pass on the block the handler
 /// switched to, against the drawing it was started in.
 #[test]

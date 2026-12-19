@@ -318,13 +318,19 @@ impl Session {
     /// is edited in place, so a cache keyed by the drawing's pointer alone would miss the edit.
     pub fn doc_mut(&mut self) -> Result<&mut Drawing> {
         // A routine whose editor changed under it keeps no undo step for its direct edits
-        // (`entdel`, `entmod`...), and an edit ends what Redo could bring back.
+        // (`setvar`...), and an edit ends what Redo could bring back.
         let foreign = self.lisp_foreign_routine();
         let st = self.state_mut()?;
-        st.revision += 1;
         if foreign {
             st.redo.clear();
         }
+        self.doc_mut_unrecorded()
+    }
+    /// `doc_mut` that leaves Redo to the caller: an edit that may still fail ends it with
+    /// `edited` once it has succeeded, not when the drawing is only opened for writing.
+    pub(crate) fn doc_mut_unrecorded(&mut self) -> Result<&mut Drawing> {
+        let st = self.state_mut()?;
+        st.revision += 1;
         Ok(Arc::make_mut(&mut st.doc))
     }
     /// Settings for the active drawing, without caching drawing variables in the profile.
