@@ -19,6 +19,8 @@ fn drawing(value: &str) -> Drawing {
         style: "Standard".into(),
         halign: Default::default(),
         valign: Default::default(),
+        backwards: false,
+        upside_down: false,
     };
     d.add(&Space::Model, Common::default(), EntityKind::Text(t.clone())).unwrap();
     let mt = serde_json::from_value(serde_json::json!({"insert": {"x": 0.0, "y": 10.0, "z": 0.0}, "height": 2.5, "contents": value})).unwrap();
@@ -92,6 +94,8 @@ fn background_follows_rotated_text_and_attributes() {
             style: "Standard".into(),
             halign: Default::default(),
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         };
         d.add(&Space::Model, Common::default(), EntityKind::Text(t)).unwrap();
         let list = build(&d, &Space::Model, &Options::default());

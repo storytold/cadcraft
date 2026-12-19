@@ -40,6 +40,7 @@ fn with_fields(mut d: Drawing) -> Drawing {
             line_spacing: 1.0,
             line_spacing_exact: false,
             columns: None,
+            background: None,
         };
         d.add(&Space::Model, Common::default(), EntityKind::MText(t)).unwrap();
     }
@@ -205,6 +206,7 @@ fn kept_r2004_field_objects_keep_formats_and_values() {
         line_spacing: 1.0,
         line_spacing_exact: false,
         columns: None,
+        background: None,
     };
     d.add(&Space::Model, Common::default(), EntityKind::MText(t)).unwrap();
     let more = field_keys(save_dwg(&d, "more.dwg", Version::R2004));
