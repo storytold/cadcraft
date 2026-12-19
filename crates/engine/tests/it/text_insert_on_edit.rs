@@ -1,0 +1,65 @@
+//! A justified TEXT opened from a file and edited by a command is saved with the baseline start
+//! (DXF group 10) of what it now shows, not the one it was read with (#3729).
+use cadcraft_doc::{Drawing, EntityKind, HAlign, Handle, Text};
+use cadcraft_engine::Session;
+use cadcraft_geom::Vec3;
+use serde_json::{Value, json};
+
+const BEFORE: &str = "ABCDEFGHIJ";
+
+/// One text per justification, made, saved and opened again: each then has a stored group 10.
+fn opened(justify: &[&str]) -> (Session, Vec<Handle>) {
+    let mut s = Session::new();
+    for (i, j) in justify.iter().enumerate() {
+        s.execute("text", &json!({ "at": [100, 20 * i], "text": BEFORE, "height": 5, "justify": j })).unwrap();
+    }
+    let read = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc().unwrap()).as_bytes()).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(read, "Opened", None);
+    let handles = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+    (s, handles)
+}
+
+fn text_of(d: &Drawing, h: Handle) -> Text {
+    let EntityKind::Text(t) = &d.entity(h).unwrap().kind else { panic!("text") };
+    t.clone()
+}
+
+/// Whether text `t`, placed baseline-left at `start`, covers what is drawn for it.
+fn starts_at(d: &Drawing, t: &Text, start: Vec3) -> bool {
+    let (_, want) = cadcraft_render::place_text_entity(d, t, &t.value);
+    let left = Text { insert: start, align_pt: None, halign: HAlign::Left, valign: cadcraft_doc::VAlign::Baseline, ..t.clone() };
+    let (_, got) = cadcraft_render::place_text_entity(d, &left, &left.value);
+    let near = |a: cadcraft_geom::Vec2, b: cadcraft_geom::Vec2| a.dist(b) < 1e-6;
+    near(got.min, want.min) && near(got.max, want.max)
+}
+
+#[test]
+fn commands_that_change_a_justified_text_refresh_its_saved_insertion_point() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let edits: [(&str, Value); 4] = [
+        ("textedit", json!({ "text": "ABCDEFGHIJK" })),
+        ("properties.set", json!({ "text": "ABCDEFGHIJK" })),
+        ("properties.set", json!({ "height": 5.5 })),
+        ("properties.set", json!({ "widthFactor": 1.1 })),
+    ];
+    for (cmd, params) in edits {
+        let (mut s, handles) = opened(&["C", "M", "R", "MC"]);
+        let before: Vec<Text> = handles.iter().map(|h| text_of(s.doc().unwrap(), *h)).collect();
+        for h in &handles {
+            let mut p = params.clone();
+            p[if cmd == "textedit" { "handle" } else { "handles" }] = if cmd == "textedit" { json!(h.hex()) } else { json!([h.hex()]) };
+            s.execute(cmd, &p).unwrap();
+        }
+        for name in ["edited.dxf", "edited.dwg"] {
+            let back = cadcraft_io::read(&cadcraft_io::write(s.doc().unwrap(), name).unwrap(), name).unwrap();
+            for (h, old) in handles.iter().zip(&before) {
+                let now = text_of(s.doc().unwrap(), *h);
+                let saved = text_of(&back, *h);
+                assert!(starts_at(s.doc().unwrap(), &now, saved.insert), "{cmd} {params} {name} {:?}: group 10 {:?}", now.halign, saved.insert);
+                assert!(saved.insert.xy().dist(old.insert.xy()) > 1e-3, "{cmd} {params} {name} {:?}: group 10 stale", now.halign);
+                assert_eq!(saved.align_pt.map(|a| a.xy()), old.align_pt.map(|a| a.xy()), "{cmd} {name}: group 11 moved");
+            }
+        }
+    }
+}
