@@ -217,11 +217,8 @@ pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
     if loops.len().saturating_mul(verts) > MAX_ISLAND_WORK {
         return loops;
     }
-    let depth = |i: usize, l: &[Vec2]| {
-        let Some(p) = probe(l) else { return 0 };
-        loops.iter().enumerate().filter(|(j, (_, o))| *j != i && point_in_polygon(o, p)).count()
-    };
-    loops.iter().enumerate().filter(|(i, (_, l))| depth(*i, l) <= max_depth).map(|(_, x)| x.clone()).collect()
+    let depths = nesting_depths(&loops.iter().map(|(_, l)| l.as_slice()).collect::<Vec<_>>());
+    loops.into_iter().zip(depths).filter(|(_, depth)| *depth <= max_depth).map(|(l, _)| l).collect()
 }
 
 /// Start index of the least rotation of `s` (two-pointer scan, O(n)).
@@ -268,14 +265,40 @@ fn canonical_key(v: &[PolyVertex]) -> Vec<[u64; 3]> {
     rotated(&fwd).min(rotated(&rev))
 }
 
-/// A point of a loop to test its nesting with: the middle of its first non-degenerate edge
-/// (vertices may touch an enclosing loop; edge midpoints rarely do).
-pub fn probe(l: &[Vec2]) -> Option<Vec2> {
-    let n = l.len();
-    (0..n).find_map(|i| {
-        let (a, b) = (*l.get(i)?, *l.get((i + 1) % n)?);
-        (a.dist(b) > 1e-12).then(|| (a + b) * 0.5).filter(|m| m.is_finite())
-    })
+/// How many of the other loops enclose each loop. A loop is enclosed by a larger one that holds a
+/// point well inside it: loops may share an edge, so a point on the boundary can read as on either
+/// side, and a point just inside an outer loop's edge can be in an island drawn against that edge.
+/// Of two loops with the same area the first counts as the larger.
+pub fn nesting_depths(loops: &[&[Vec2]]) -> Vec<usize> {
+    let areas: Vec<f64> = loops.iter().map(|l| cadcraft_geom::shoelace(l).abs()).collect();
+    loops
+        .iter()
+        .zip(&areas)
+        .enumerate()
+        .map(|(i, (l, area))| {
+            let Some(p) = interior_point(l) else { return 0 };
+            let larger = |j: usize, other: &f64| other.total_cmp(area).then(i.cmp(&j)).is_gt();
+            loops.iter().zip(&areas).enumerate().filter(|(j, (o, other))| *j != i && larger(*j, other) && point_in_polygon(o, p)).count()
+        })
+        .collect()
+}
+
+/// A point inside a loop and away from its edges: the middle of the widest part of the loop on a
+/// horizontal line halfway across the largest gap between its vertices' heights.
+fn interior_point(l: &[Vec2]) -> Option<Vec2> {
+    let mut ys: Vec<f64> = l.iter().map(|p| p.y).collect();
+    ys.sort_by(f64::total_cmp);
+    let (lo, hi) = ys.iter().zip(ys.iter().skip(1)).max_by(|(a, b), (c, d)| (*b - *a).total_cmp(&(*d - *c)))?;
+    let y = lo + (hi - lo) * 0.5;
+    let mut xs: Vec<f64> = l
+        .iter()
+        .zip(l.iter().cycle().skip(1))
+        .filter(|(a, b)| (a.y > y) != (b.y > y))
+        .map(|(a, b)| a.x + (b.x - a.x) * ((y - a.y) / (b.y - a.y)))
+        .collect();
+    xs.sort_by(f64::total_cmp);
+    let (x0, x1) = xs.iter().step_by(2).zip(xs.iter().skip(1).step_by(2)).max_by(|(a, b), (c, d)| (*b - *a).total_cmp(&(*d - *c)))?;
+    Some(Vec2::new(x0 + (x1 - x0) * 0.5, y)).filter(|p| p.is_finite())
 }
 
 /// Colour steps a gradient is drawn with (one display-list primitive each).
@@ -859,6 +882,37 @@ mod role_dedup_tests {
             let kept = fill_loops(&hatch(loops), 1e-4);
             assert_eq!(kept.len(), 1, "{order:?}: only the enclosing square is left");
         }
+    }
+
+    /// Loops that share an edge nest by what they enclose, whichever vertex each one starts at.
+    #[test]
+    fn loops_sharing_an_edge_nest_by_what_they_enclose() {
+        let pts = |v: &[(f64, f64)]| v.iter().map(|&(x, y)| Vec2::new(x, y)).collect::<Vec<_>>();
+        let outer = pts(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]);
+        let cases = [
+            ("island on the top edge", outer.clone(), pts(&[(2.0, 10.0), (8.0, 10.0), (8.0, 8.0), (2.0, 8.0)]), [0, 1]),
+            ("beside the bottom edge", outer.clone(), pts(&[(2.0, 0.0), (8.0, 0.0), (8.0, -3.0), (2.0, -3.0)]), [0, 0]),
+            (
+                "side by side on a slanted edge",
+                pts(&[(0.0, 0.0), (10.0, 1.0), (10.0, 11.0), (0.0, 10.0)]),
+                pts(&[(0.0, 0.0), (10.0, 1.0), (10.0, -2.0), (0.0, -3.0)]),
+                [0, 0],
+            ),
+            ("the same square with one more vertex", outer, pts(&[(0.0, 0.0), (5.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)]), [0, 1]),
+        ];
+        for (name, a, b, want) in cases {
+            for i in 0..a.len() {
+                for j in 0..b.len() {
+                    let (mut a, mut b) = (a.clone(), b.clone());
+                    a.rotate_left(i);
+                    b.rotate_left(j);
+                    assert_eq!(nesting_depths(&[&a, &b]), want, "{name}, started at {i} and {j}");
+                    a.reverse();
+                    assert_eq!(nesting_depths(&[&a, &b]), want, "{name}, started at {i} and {j}, one reversed");
+                }
+            }
+        }
+        assert_eq!(nesting_depths(&[&[], &pts(&[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)])]), [0, 0], "loops with no inside");
     }
 }
 
