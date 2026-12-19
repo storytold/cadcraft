@@ -19,6 +19,9 @@ fn serial_id() -> egui::Id {
 fn text_id() -> egui::Id {
     egui::Id::unique("cc_clipboard_text")
 }
+fn marker_id() -> egui::Id {
+    egui::Id::unique("cc_clipboard_marker")
+}
 
 /// Line endings normalised (pasted text arrives with `\n`), so our own text is recognised.
 fn hash(text: &str) -> u64 {
@@ -27,16 +30,47 @@ fn hash(text: &str) -> u64 {
     h.finish()
 }
 
+const MARKER_PREFIX: &str = "CADCraft clipboard (";
+const MARKER_SUFFIX: &str = " objects)";
+
+fn is_marker(text: &str) -> bool {
+    let t = text.trim();
+    t.strip_prefix(MARKER_PREFIX).and_then(|s| s.strip_suffix(MARKER_SUFFIX)).is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+}
+
 /// Put a new copy (COPYCLIP, CUTCLIP, COPYBASE from anywhere) on the system clipboard, once.
-pub fn mirror(app: &CadApp, ctx: &egui::Context) {
+/// When the selection exceeds `system_text` bounds, a lightweight marker is mirrored so `Ctrl+V`
+/// still arrives cleanly and pastes from the in-memory session clipboard.
+pub fn mirror(app: &mut CadApp, ctx: &egui::Context) {
     let Some(src) = &app.session.clipboard_source else { return };
     if src.uid.is_none() || ctx.data(|d| d.get_temp::<u64>(serial_id())) == Some(src.serial) {
         return;
     }
     ctx.data_mut(|d| d.insert_temp(serial_id(), src.serial));
     if let Some(text) = clipboard::system_text(&app.session) {
-        ctx.data_mut(|d| d.insert_temp(text_id(), hash(&text)));
+        ctx.data_mut(|d| {
+            d.insert_temp(text_id(), hash(&text));
+            d.remove_temp::<u64>(marker_id());
+        });
         ctx.copy_text(text);
+    } else if !app.session.clipboard.is_empty() {
+        let count = app.session.clipboard.len();
+        let marker = format!("{MARKER_PREFIX}{count}{MARKER_SUFFIX}");
+        let h = hash(&marker);
+        ctx.data_mut(|d| {
+            d.insert_temp(text_id(), h);
+            d.insert_temp(marker_id(), h);
+        });
+        ctx.copy_text(marker);
+        if count > clipboard::MAX_SYSTEM_OBJECTS {
+            app.session.echo(crate::tf!(
+                "Copied {count} objects to this window's clipboard only (over the {limit}-object system clipboard limit).",
+                count = count,
+                limit = clipboard::MAX_SYSTEM_OBJECTS
+            ));
+        } else {
+            app.session.echo(crate::tl!("Copied to this window's clipboard only (could not write DXF to the system clipboard)."));
+        }
     }
 }
 
@@ -45,6 +79,17 @@ pub fn mirror(app: &CadApp, ctx: &egui::Context) {
 pub enum ShortcutAction {
     Command(&'static str),
     PasteTable(String),
+    PasteImage,
+}
+
+fn take_answer(app: &mut CadApp) -> (Option<u64>, Option<Pending>) {
+    let answered = app.paste.sent.first().filter(|r| r.frame < app.paste.frame).map(|r| r.id);
+    if answered.is_some() {
+        app.paste.sent.remove(0);
+    }
+    let mine = app.paste.wait.as_ref().is_some_and(|(_, id, _)| answered == Some(*id));
+    let held = if mine { app.paste.wait.take().map(|(p, _, _)| p) } else { None };
+    (answered, held)
 }
 
 /// The actions the Cut/Copy/Paste events of this frame ask for. Pasted DXF text that isn't our
@@ -56,7 +101,7 @@ pub enum ShortcutAction {
 pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::Event>) -> Vec<ShortcutAction> {
     // Each event with its Shift: the fired chords have none, whatever is held by the time this window reads them.
     let events: Vec<(egui::Event, bool)> = ctx.input(|i| {
-        let own = i.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_)));
+        let own = i.events.iter().filter(|e| matches!(e, egui::Event::Copy | egui::Event::Cut | egui::Event::Paste(_) | egui::Event::PasteImage(_)));
         fired.into_iter().map(|e| (e, false)).chain(own.map(|e| (e.clone(), i.modifiers.shift))).collect()
     });
     let mut out = Vec::new();
@@ -65,23 +110,32 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
         match e {
             egui::Event::Copy => out.push(ShortcutAction::Command(if shift { "copybase" } else { "copyclip" })),
             egui::Event::Cut => out.push(ShortcutAction::Command("cutclip")),
+            egui::Event::PasteImage(_) => {
+                // Consume the oldest pending RequestPaste just like Event::Paste so deferred
+                // menu/cmdline pastes do not time out into pasting stale CAD objects and Wayland
+                // does not swallow the next Ctrl+V text paste.
+                let (answered, held) = take_answer(app);
+                if held.is_none() && answered.is_some() {
+                    continue;
+                }
+                out.push(ShortcutAction::PasteImage);
+            }
             egui::Event::Paste(text) => {
                 // The oldest request sent in an earlier frame and still unanswered gets this
                 // `Paste`. It completes the held command only if the command asked for that
                 // request; otherwise it answers one whose command is gone and pastes nothing. With
                 // no such request it is an ordinary Ctrl+V.
-                let answered = app.paste.sent.first().filter(|r| r.frame < app.paste.frame).map(|r| r.id);
-                if answered.is_some() {
-                    app.paste.sent.remove(0);
-                }
-                let mine = app.paste.wait.as_ref().is_some_and(|(_, id, _)| answered == Some(*id));
-                let held = if mine { app.paste.wait.take().map(|(p, _, _)| p) } else { None };
+                let (answered, held) = take_answer(app);
                 // The text is the system clipboard's either way, so a stale answer still counts.
                 let h = hash(&text);
+                let from_marker = ctx.data(|d| d.get_temp::<u64>(marker_id())) == Some(h);
                 let is_dxf = if ctx.data(|d| d.get_temp::<u64>(text_id())) == Some(h) {
                     true
                 } else if clipboard::load_system_text(&mut app.session, &text) {
-                    ctx.data_mut(|d| d.insert_temp(text_id(), h));
+                    ctx.data_mut(|d| {
+                        d.insert_temp(text_id(), h);
+                        d.remove_temp::<u64>(marker_id());
+                    });
                     true
                 } else {
                     false
@@ -96,6 +150,21 @@ pub fn shortcut_actions(app: &mut CadApp, ctx: &egui::Context, fired: Vec<egui::
                 {
                     out.push(ShortcutAction::PasteTable(text));
                     continue;
+                }
+                if from_marker {
+                    if !app.session.clipboard.is_empty() {
+                        app.session.echo(crate::tl!("Pasting from this window's in-memory clipboard."));
+                    }
+                } else if !is_dxf && is_marker(&text) {
+                    if app.session.clipboard.is_empty() {
+                        app.session.echo(crate::tl!(
+                            "The system clipboard holds a large-copy marker from another CADCraft window, which cannot be pasted across windows."
+                        ));
+                        continue;
+                    }
+                    app.session.echo(crate::tl!(
+                        "The system clipboard holds a large-copy marker from another CADCraft window; using this window's own clipboard instead."
+                    ));
                 }
                 // A paste asked for from a menu or the command line is the command that was held.
                 match held {
@@ -247,7 +316,7 @@ pub fn run_read(app: &mut CadApp, id: &'static str) {
 /// Once per frame: ask the window for the system clipboard for a newly held paste, and give up on
 /// one it never delivered. The text arrives as a `Paste` event ([`shortcut_actions`]).
 pub fn pump(app: &mut CadApp, ctx: &egui::Context) {
-    let (now, pasted) = ctx.input(|i| (i.time, i.events.iter().any(|e| matches!(e, egui::Event::Paste(_)))));
+    let (now, pasted) = ctx.input(|i| (i.time, i.events.iter().any(|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_)))));
     if ctx.current_pass_index() == 0 {
         app.paste.frame += 1;
     }
