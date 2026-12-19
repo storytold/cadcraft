@@ -426,3 +426,58 @@ fn many_files_are_loaded_together_and_reported_in_order() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_path_option_points_images_at_another_file() {
+    hooks();
+    let dir = folder("repath");
+    std::fs::create_dir_all(dir.join("new")).unwrap();
+    std::fs::write(dir.join("new").join("site.png"), png()).unwrap();
+    let mut s = Session::new();
+    s.execute("imageattach", &json!({ "path": "old/site.png", "data": base64_encode(&png()) })).unwrap();
+    s.execute("imageattach", &json!({ "path": "old/site.png", "data": base64_encode(&png()), "at": [5, 0] })).unwrap();
+    s.execute("saveas", &json!({ "path": dir.join("a.dxf").to_string_lossy() })).unwrap();
+
+    let r = s.execute("image", &json!({ "option": "path", "names": "SITE", "path": "new/site.png" })).unwrap();
+    assert_eq!((r["images"].clone(), r["references"].as_u64(), r["status"].as_str()), (json!(["site"]), Some(2), Some("Loaded")));
+    assert!(images(&s).iter().all(|i| i.path == "new/site.png"));
+    assert!(s.doc().unwrap().rasters.get("old/site.png").is_none());
+
+    // Two definitions pointed at one file both stay listed.
+    s.execute("imageattach", &json!({ "path": "other.png", "data": base64_encode(&png()), "name": "plan" })).unwrap();
+    s.execute("image", &json!({ "option": "path", "names": "plan", "path": "new/site.png" })).unwrap();
+    assert_eq!(listed(&mut s)[0]["names"], json!(["site", "plan"]));
+    s.execute("undo", &json!({})).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+
+    // Patterns past what the matcher reads are refused, not cut short.
+    let short = "a".repeat(1024);
+    s.execute("imageattach", &json!({ "path": "a.png", "data": base64_encode(&png()), "name": short })).unwrap();
+    let long = format!("{short}Z");
+    assert!(s.execute("image", &json!({ "option": "path", "names": long, "path": "x.png" })).is_err());
+    assert!(images(&s).iter().any(|i| i.name == short && i.path == "a.png"));
+    s.execute("undo", &json!({})).unwrap();
+
+    // Undone with the drawing; unknown names and a missing path are refused.
+    assert!(s.execute("image", &json!({ "option": "path", "names": "nope", "path": "x.png" })).is_err());
+    assert!(s.execute("image", &json!({ "option": "path", "names": "site" })).is_err());
+    s.execute("undo", &json!({})).unwrap();
+    assert!(images(&s).iter().all(|i| i.path == "old/site.png"));
+    // An image on a locked layer is refused and left as it was.
+    s.execute("layer.set", &json!({ "name": "0", "locked": true })).unwrap();
+    assert!(s.execute("image", &json!({ "option": "path", "names": "site", "path": "x.png" })).is_err());
+    assert!(images(&s).iter().all(|i| i.path == "old/site.png"));
+    s.execute("layer.set", &json!({ "name": "0", "locked": false })).unwrap();
+
+    // Also inside a block definition.
+    let h = s.execute("imageattach", &json!({ "path": "b.png", "data": base64_encode(&png()), "name": "inblock" })).unwrap()["handle"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": [h], "keep": "delete" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "0", "locked": true })).unwrap();
+    assert!(s.execute("image", &json!({ "option": "path", "names": "inblock", "path": "x.png" })).is_err());
+    s.execute("layer.set", &json!({ "name": "0", "locked": false })).unwrap();
+    assert!(s.execute("image", &json!({ "option": "path", "names": "inblock", "path": "x.png" })).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}

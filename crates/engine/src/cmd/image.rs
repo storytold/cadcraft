@@ -34,6 +34,9 @@ const MAX_DECODED_BYTES: u64 = 512_000_000;
 const MAX_LOADERS: usize = 4;
 /// Longest image path taken from a caller.
 const MAX_PATH: usize = 4096;
+/// Longest name pattern and image name `path` compares: what `qselect::wildcard` reads in full.
+const MAX_PATTERN: usize = 1024;
+const MAX_NAME: usize = 4096;
 
 pub fn specs() -> Vec<CommandSpec> {
     vec![
@@ -43,10 +46,12 @@ pub fn specs() -> Vec<CommandSpec> {
              wide), width?: width in drawing units (instead of `scale`), rotation? (degrees), name? (default: the file name)} → {name, handle, \
              path, pixels: [w, h], size: [w, h]}",
         ),
-        CommandSpec::new("image", "Raster Images", run_image)
-            .alias(&["im"])
-            .params("{} → {images: [{name, path, foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h]}]}")
-            .noundo(),
+        CommandSpec::new("image", "Raster Images", run_image).alias(&["im"]).params(
+            "{option?: list (default) | path, names?: image names, comma-separated wildcards (for path), path?: new file for those \
+                 images (for path; saved as given, a relative path is relative to this drawing's folder)} → list: {images: [{name, names, path, \
+                 foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h]}]}; path: {images: [names], path, foundAt, \
+                 status, references, pixels?}",
+        ),
     ]
 }
 
@@ -135,7 +140,7 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
         return;
     }
     let mut rasters = st.doc.rasters.clone();
-    let notes = load_missing(&paths, st.path.as_deref(), &mut rasters);
+    let notes = load_missing(&paths, st.path.as_deref(), &mut rasters, 0);
     if !rasters.is_empty() {
         // Loading pixels is not a change to the drawing. A drawing counts as unchanged while
         // it is the very one that was saved, so the saved one follows.
@@ -152,7 +157,8 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
 
 /// Read and decode into `rasters` the files of `paths` that are not in it yet, for a drawing at
 /// `host`. Returns one message per file that could not be loaded.
-fn load_missing(paths: &[String], host: Option<&str>, rasters: &mut cadcraft_doc::Rasters) -> Vec<String> {
+/// `kept` is the pixel bytes already held for the drawing, counted against the limit.
+fn load_missing(paths: &[String], host: Option<&str>, rasters: &mut cadcraft_doc::Rasters, kept: u64) -> Vec<String> {
     let mut notes = Vec::new();
     let mut missing: Vec<&str> = paths.iter().map(String::as_str).filter(|p| rasters.get(p).is_none()).collect();
     if missing.len() > MAX_IMAGE_FILES {
@@ -161,7 +167,7 @@ fn load_missing(paths: &[String], host: Option<&str>, rasters: &mut cadcraft_doc
     }
     let decoded = decode_files(&missing, host);
     // Kept in the order the drawing uses them, up to the memory limit.
-    let mut kept_bytes = 0u64;
+    let mut kept_bytes = kept;
     for (path, result) in missing.iter().zip(decoded) {
         match result {
             Ok(r) => {
@@ -445,20 +451,106 @@ fn pixels(s: &Session, p: &Value, path: &str) -> Result<Arc<Raster>> {
     Ok(Arc::new(decode(&bytes).map_err(|e| bad(ID, format!("{path}: {e}")))?))
 }
 
-fn run_image(s: &mut Session, _p: &Value) -> Result<Value> {
+fn run_image(s: &mut Session, p: &Value) -> Result<Value> {
+    match str_param(p, "option").map(str::trim).unwrap_or("list").to_ascii_lowercase().as_str() {
+        "" | "?" | "list" => list_images(s),
+        "path" | "p" => repath(s, p),
+        other => Err(bad("image", format!("unknown option `{other}`: use list or path"))),
+    }
+}
+
+/// IMAGE path: the images whose definition names match `names` show the file `path` from now on
+/// (like XREF's Path option): every reference is changed, and the new file is loaded.
+fn repath(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "image";
+    let path = str_param(p, "path").map(str::trim).filter(|x| !x.is_empty()).ok_or_else(|| bad(CMD, "`path` is required"))?.to_string();
+    if path.len() > MAX_PATH {
+        return Err(bad(CMD, format!("`path` is longer than {MAX_PATH} bytes")));
+    }
+    let pattern = str_param(p, "names").map(str::trim).filter(|x| !x.is_empty()).ok_or_else(|| bad(CMD, "`names` is required"))?;
+    let pats: Vec<&str> = pattern.split(',').map(str::trim).filter(|x| !x.is_empty()).collect();
+    // The wildcard matcher reads only so many characters: longer patterns are refused and longer
+    // names never match, rather than being compared cut short.
+    if pats.iter().any(|p| p.chars().count() > MAX_PATTERN) {
+        return Err(bad(CMD, format!("a name pattern is longer than {MAX_PATTERN} characters")));
+    }
+    let hit = |i: &Image| i.name.chars().count() <= MAX_NAME && pats.iter().any(|p| super::qselect::wildcard(p, &i.name));
+    let names: Vec<String> = images(s.doc()?).filter(|i| hit(i)).map(|i| i.name.clone()).collect::<BTreeSet<_>>().into_iter().collect();
+    let old: BTreeSet<String> = images(s.doc()?).filter(|i| hit(i)).map(|i| i.path.clone()).collect();
+    if names.is_empty() {
+        return Err(bad(CMD, format!("no image named `{pattern}`")));
+    }
+    if s.doc()?.refedit.is_some() {
+        return Err(bad(CMD, "not while a block reference is being edited (REFEDIT): close it first"));
+    }
+    // Like any other edit, images on locked layers are left alone: refused before anything changes.
+    let d = s.doc()?;
+    let on_locked =
+        |e: &cadcraft_doc::Entity| matches!(&e.kind, EntityKind::Image(i) if hit(i)) && d.layer(&e.common.layer).is_some_and(|l| l.locked);
+    let locked = d.model.iter().filter(|e| on_locked(e)).count()
+        + d.layouts.iter().map(|l| l.entities.iter().filter(|e| on_locked(e)).count()).sum::<usize>()
+        + d.blocks.values().map(|b| b.entities.iter().filter(|e| on_locked(e)).count()).sum::<usize>();
+    if locked > 0 {
+        return Err(bad(CMD, format!("{locked} matching image(s) are on locked layers: unlock them first")));
+    }
+    let host = s.state()?.path.clone();
+    let d = s.doc_mut()?;
+    let take = |e: &cadcraft_doc::Entity| matches!(&e.kind, EntityKind::Image(i) if hit(i)).then_some(());
+    let put = |e: &mut cadcraft_doc::Entity, ()| {
+        if let EntityKind::Image(i) = &mut e.kind {
+            i.path.clone_from(&path);
+        }
+    };
+    let mut references = d.model.modify_each(take, put);
+    for l in d.layouts.iter_mut() {
+        references += l.entities.modify_each(take, put);
+    }
+    for b in d.blocks.values_mut() {
+        if b.entities.iter().any(|e| take(e).is_some()) {
+            references += Arc::make_mut(b).entities.modify_each(take, put);
+        }
+    }
+    // Pixels of files no image shows any more are dropped; the new file is read again.
+    let used = paths(d);
+    let mut rasters = d.rasters.clone();
+    for k in old.iter().filter(|k| !used.contains(k)) {
+        rasters.remove(k);
+    }
+    // Pixels already loaded for `path` (other images may show it) are kept; otherwise the file
+    // is read, counting what the drawing already holds against the memory limit.
+    let kept = used.iter().filter(|u| **u != path).filter_map(|u| rasters.get(u)).map(|r| bytes_of(r)).fold(0u64, u64::saturating_add);
+    let notes = load_missing(std::slice::from_ref(&path), host.as_deref(), &mut rasters, kept);
+    d.rasters = rasters;
+    let mut out = describe(d, &path, host.as_deref());
+    for n in notes {
+        s.echo(n);
+    }
+    out["images"] = json!(names);
+    out["references"] = json!(references);
+    Ok(out)
+}
+
+fn list_images(s: &mut Session) -> Result<Value> {
     let host = s.state()?.path.clone();
     let d = s.doc()?;
     // Per file: its definition name and how many images show it.
-    let mut uses: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
+    // Per file: its definition names (several once `path` points them at one file) and how
+    // many images show it.
+    let mut uses: BTreeMap<&str, (Vec<&str>, usize)> = BTreeMap::new();
     for i in images(d) {
-        uses.entry(i.path.as_str()).or_insert((i.name.as_str(), 0)).1 += 1;
+        let u = uses.entry(i.path.as_str()).or_default();
+        if !u.0.contains(&i.name.as_str()) {
+            u.0.push(i.name.as_str());
+        }
+        u.1 += 1;
     }
     let rows: Vec<Value> = paths(d)
         .iter()
         .map(|path| {
-            let (name, references) = uses.get(path.as_str()).copied().unwrap_or_default();
+            let (names, references) = uses.get(path.as_str()).cloned().unwrap_or_default();
             let mut row = describe(d, path, host.as_deref());
-            row["name"] = json!(name);
+            row["name"] = json!(names.first().copied().unwrap_or_default());
+            row["names"] = json!(names);
             row["references"] = json!(references);
             row
         })
