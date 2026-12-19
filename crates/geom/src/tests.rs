@@ -549,3 +549,86 @@ fn tiny_arc_sweep_is_not_a_full_circle() {
     assert!(!a.contains_angle(1.0));
     assert!(a.mid_point().near(Vec2::new(1e6, 0.0), 1e-2));
 }
+
+#[test]
+fn polyline_analytical_moments_circle_semicircle_flat_bulge_and_far_origin() {
+    let r = 3.0_f64;
+    let circle =
+        Polyline { vertices: vec![PolyVertex::with_bulge(Vec2::new(r, 0.0), 1.0), PolyVertex::with_bulge(Vec2::new(-r, 0.0), 1.0)], closed: true };
+    let cm = circle.moments(Vec2::ZERO);
+    assert!((cm.area - PI * r * r).abs() < 1e-12);
+    assert!((cm.ixx - PI * r.powi(4) / 4.0).abs() < 1e-11);
+    assert!((cm.iyy - PI * r.powi(4) / 4.0).abs() < 1e-11);
+    assert!(cm.ixy.abs() < 1e-11);
+
+    let semi = Polyline { vertices: vec![PolyVertex::with_bulge(Vec2::new(r, 0.0), 1.0), PolyVertex::new(Vec2::new(-r, 0.0))], closed: true };
+    let sm = semi.moments(Vec2::ZERO);
+    assert!((sm.area - 0.5 * PI * r * r).abs() < 1e-12);
+    let cy = sm.mx / sm.area;
+    assert!((cy - 4.0 * r / (3.0 * PI)).abs() < 1e-12, "cy={cy}");
+
+    // Very flat bulge (< 1e-3 sweep -> cancellation-free Gauss-Legendre cap beats `theta - sin(theta)`).
+    let flat = Polyline { vertices: vec![PolyVertex::with_bulge(Vec2::new(-1.0, 0.0), 1e-4), PolyVertex::new(Vec2::new(1.0, 0.0))], closed: true };
+    let fm = flat.moments(Vec2::new(-1.0, 0.0));
+    assert!((fm.area - 0.000_133_333_333_600_000_02).abs() < 1e-16, "fm.area={}", fm.area);
+    assert!((fm.area - flat.area()).abs() < 1e-12, "area diff: {} vs {}", fm.area, flat.area());
+
+    // Survey coordinates (1e6, 2e6) keep full precision relative to local origin.
+    let shift = Vec2::new(1_000_000.0, 2_000_000.0);
+    let far_circle = Polyline { vertices: circle.vertices.iter().map(|v| PolyVertex::with_bulge(v.p + shift, v.bulge)).collect(), closed: true };
+    let far = far_circle.moments(shift);
+    assert!((far.area - PI * r * r).abs() < 1e-12);
+    assert!((far.ixx - PI * r.powi(4) / 4.0).abs() < 1e-11);
+    assert!((far.iyy - PI * r.powi(4) / 4.0).abs() < 1e-11);
+
+    // Shallow circular caps around 1e-8 and across the 0.5-rad GL8 / analytical transition stay consistent.
+    for bulge in [2.5e-9_f64, 0.000_249_75, 0.000_250_25, 0.125_3, 0.125_8] {
+        let cap =
+            Polyline { vertices: vec![PolyVertex::with_bulge(Vec2::new(-1.0, 0.0), bulge), PolyVertex::new(Vec2::new(1.0, 0.0))], closed: true };
+        let origin = Vec2::ZERO;
+        let m = cap.moments(origin);
+        assert!(m.area > 0.0, "bulge={bulge} area={}", m.area);
+        assert!((m.area - cap.area()).abs() <= 1e-13 * m.area.max(1.0), "bulge={bulge} moments={} poly={}", m.area, cap.area());
+        let cy = m.mx / m.area;
+        assert!(cy < 0.0 && cy > -bulge * 2.0, "bulge={bulge} centroid y={cy} should be below chord");
+        assert!(m.ixx > 0.0 && m.iyy > 0.0, "bulge={bulge} ixx={} iyy={}", m.ixx, m.iyy);
+    }
+    // Directly compare sweep just below (0.499) vs above (0.501) and verify exact analytical agreement at 0.001001.
+    let bulge_001 = (0.001_001_f64 / 4.0).tan();
+    let cap_001 =
+        Polyline { vertices: vec![PolyVertex::with_bulge(Vec2::new(-1.0, 0.0), bulge_001), PolyVertex::new(Vec2::new(1.0, 0.0))], closed: true };
+    let m_001 = cap_001.moments(Vec2::ZERO);
+    // Exact chord midpoint moments for a thin cap of sweep θ ≈ 0.001001, half-chord w = 1:
+    // sag = bulge_001 ≈ 2.5025e-4, cy ≈ -0.4 * sag ≈ -1.001e-4, Ixx_mid ≈ (32/105) * sag^3 ≈ 4.78e-12.
+    let cy_001 = m_001.mx / m_001.area;
+    assert!((cy_001 + 1.001e-4).abs() < 1e-7, "cy_001={cy_001}");
+    assert!((m_001.ixx - 4.776e-12).abs() < 1e-13, "ixx_001={}", m_001.ixx);
+
+    // Exact analytical check on the two bulges straddling the 0.5-rad GL8 / analytical switch (0.1253 and 0.1258).
+    for bulge in [0.125_3_f64, 0.125_8] {
+        let cap =
+            Polyline { vertices: vec![PolyVertex::with_bulge(Vec2::new(-1.0, 0.0), bulge), PolyVertex::new(Vec2::new(1.0, 0.0))], closed: true };
+        let m = cap.moments(Vec2::ZERO);
+        let t = 4.0 * bulge.atan();
+        let r = (1.0 + bulge * bulge) / (2.0 * bulge);
+        let h_c = (1.0 - bulge * bulge) / (2.0 * bulge);
+        let area_ex = 0.5 * r * r * (t - t.sin());
+        let d_ex = 4.0 * r * (0.5 * t).sin().powi(3) / (3.0 * (t - t.sin()));
+        let cy_ex = -(d_ex - h_c);
+        let ix_center = (r.powi(4) / 8.0) * (t + t.sin()) - 0.5 * h_c.powi(3);
+        let ixx_ex = ix_center - 2.0 * h_c * area_ex * d_ex + h_c * h_c * area_ex;
+        assert!((m.area - area_ex).abs() < 1e-12 * area_ex, "bulge={bulge} area diff");
+        assert!((m.mx / m.area - cy_ex).abs() < 1e-11, "bulge={bulge} cy diff");
+        assert!((m.ixx - ixx_ex).abs() < 1e-10 * ixx_ex, "bulge={bulge} ixx={} expected={ixx_ex}", m.ixx);
+    }
+
+    // Far-coordinate loop with distant origin still keeps area and shifted moments accurate.
+    let far_shift = Vec2::new(1e7, 2e7);
+    let far_origin_circle =
+        Polyline { vertices: circle.vertices.iter().map(|v| PolyVertex::with_bulge(v.p + far_shift, v.bulge)).collect(), closed: true };
+    let fm_zero = far_origin_circle.moments(Vec2::ZERO);
+    assert!((fm_zero.area - PI * r * r).abs() < 1e-12, "area drifted under far origin: {}", fm_zero.area);
+    let cx_zero = fm_zero.my / fm_zero.area;
+    let cy_zero = fm_zero.mx / fm_zero.area;
+    assert!((cx_zero - far_shift.x).abs() < 1e-5 && (cy_zero - far_shift.y).abs() < 1e-5);
+}
