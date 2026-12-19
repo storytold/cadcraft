@@ -35,8 +35,8 @@ impl Session {
 
     /// One line of input: each space ends an input and an empty input (two spaces in a row, a
     /// trailing space, an empty line) is Enter, which at `Command:` repeats the last command. In a
-    /// script, a free-text prompt (TEXT/MTEXT contents) takes the rest of the line, a prompt with
-    /// keywords still splits so `I 15` reaches the keyword and the value, and the line goes on
+    /// script, a free-text prompt (TEXT/MTEXT contents, a LISP `(getstring T)` or `getfiled`) takes
+    /// the rest of the line, a prompt with keywords still splits so `I 15` reaches the keyword and the value, and the line goes on
     /// after its command ends; at the command line the rest after the command ends is ignored.
     fn input_line(&mut self, line: &str, script: bool) -> Result<()> {
         let mut rest = line;
@@ -48,6 +48,11 @@ impl Session {
                 self.lisp_run_until_input();
             } else {
                 self.lisp_settle_answer();
+            }
+            // A script line that answers a LISP prompt for a whole line of text (`(getstring T)`)
+            // is that text, as at a CAD prompt for free text and as the command line takes it.
+            if script && self.lisp_takes_line() {
+                return self.typed(rest);
             }
             if self.running.is_none() {
                 if !script && !first {

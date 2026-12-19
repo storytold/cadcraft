@@ -120,6 +120,12 @@ impl Region {
         }
         for (l, d) in self.loops.iter_mut().zip(depth) {
             l.outer = d % 2 == 0;
+            // Keep the stored External (1) bit in step for in-memory/JSON
+            // consistency: the writer derives it from `outer` at write either
+            // way, so a stale bit would only misreport in the model.
+            if let Some(f) = &mut l.boundary_flags {
+                *f = (*f & !1) | i64::from(l.outer);
+            }
         }
         true
     }
