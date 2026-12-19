@@ -186,3 +186,69 @@ fn malformed_or_oversized_files_change_nothing() {
     }
     assert!(s.execute("attin", &json!({})).is_err());
 }
+
+#[test]
+fn a_bad_row_is_named_where_the_file_shows_it() {
+    let Drawing { mut s, valves, .. } = drawing();
+    let (a, b) = (valves[0].hex(), valves[1].hex());
+    let header = "Name\tHandle\tPART\tQTY";
+    let short = format!("VALVE\t{b}\tshort");
+    // The bad row is the fourth a spreadsheet shows: a blank row and a row stand above it, and the
+    // value with a line break in it puts the bad row on the file's fifth line.
+    let plain = format!("{header}\r\n\r\nVALVE\t{a}\tone line\t2\r\n{short}\r\n");
+    let broken = format!("{header}\r\n\r\nVALVE\t{a}\t\"two\r\nlines\"\t2\r\n{short}\r\n");
+    let twice = format!("{header}\r\n\r\nVALVE\t{a}\t\"two\r\nlines\"\t2\r\nVALVE\t{a}\tX\t1\r\n");
+    let long = format!("{header}\r\n\r\nVALVE\t{a}\t\"two\r\nlines\"\t2\r\nVALVE\t{b}\t{}\t1\r\n", "x".repeat(70_000));
+    let said = |s: &mut Session, text: &str| s.execute("attin", &json!({ "text": text })).unwrap_err().to_string();
+
+    let e = said(&mut s, &plain);
+    assert!(e.contains("row 4") && !e.contains("line"), "rows and lines agree here, so the row alone is named: {e}");
+    for (what, text) in [("too few fields", &broken), ("a handle twice", &twice), ("a value too long", &long)] {
+        let e = said(&mut s, text);
+        assert!(e.contains("row 4") && e.contains("line 5"), "{what}: {e}");
+    }
+}
+
+#[test]
+fn attout_says_when_attin_will_not_read_its_file_back() {
+    let Drawing { mut s, pump, .. } = drawing();
+    let dir = temp_dir("limits");
+    let file = dir.join("attributes.txt");
+    let path = file.to_str().unwrap();
+
+    let r = s.execute("attout", &json!({ "file": path })).unwrap();
+    assert!(r.get("attinRefuses").is_none(), "{r}");
+    assert!(s.execute("attin", &json!({ "file": path })).is_ok());
+
+    // A value grows until ATTIN refuses the exported file; that is the export ATTOUT must flag.
+    // Whatever the limit is, the two commands agree about it.
+    let mut flagged = false;
+    for len in [1_000usize, 50_000, 100_000, 1_000_000] {
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(pump, |e| {
+                if let EntityKind::Insert(i) = &mut e.kind {
+                    i.attribs[0].text.value = "x".repeat(len);
+                }
+            })
+            .unwrap();
+        let r = s.execute("attout", &json!({ "file": path })).unwrap();
+        let written = std::fs::read_to_string(&file).unwrap();
+        assert!(written.contains(&"x".repeat(len)), "the file is written in full either way ({len} bytes)");
+        let read_back = s.execute("attin", &json!({ "file": path }));
+        let refused = r.get("attinRefuses").is_some();
+        assert_eq!(refused, read_back.is_err(), "{len} bytes: {:?} / {read_back:?}", r.get("attinRefuses"));
+        flagged |= refused;
+
+        // The command line says the same after "Written to".
+        let mark = s.log_mark();
+        for line in ["attout", "*", path] {
+            s.cmdline(line).unwrap();
+        }
+        assert!(s.running.is_none());
+        let said = s.log_since(mark).join("\n");
+        assert_eq!(said.contains("ATTIN will not read"), refused, "{len} bytes:\n{:.300}", said);
+    }
+    assert!(flagged, "no export here passed ATTIN's limits, so the test showed nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}

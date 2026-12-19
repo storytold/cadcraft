@@ -35,40 +35,87 @@ pub(super) fn attin_spec() -> CommandSpec {
     CommandSpec::new("attin", "Import Attribute Values...", run).params(PARAMS).interactive(|_| Ok(Box::new(AttinM)))
 }
 
+/// Where a row stands in the file, for messages: its number as a spreadsheet counts it (every row,
+/// blank ones too) and the line it starts on, which is further down once a value above it holds a
+/// line break.
+#[derive(Clone, Copy)]
+struct Place {
+    row: usize,
+    line: usize,
+}
+
+impl std::fmt::Display for Place {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "row {}", self.row)?;
+        if self.line != self.row {
+            write!(f, " (line {} of the file)", self.line)?;
+        }
+        Ok(())
+    }
+}
+
+/// One row of the file and where it stands.
+struct Row {
+    fields: Vec<String>,
+    at: Place,
+}
+
+/// Line breaks in a value: CR, LF or CRLF, as the reader ends rows.
+fn line_breaks(value: &str) -> usize {
+    let b = value.as_bytes();
+    b.iter().enumerate().filter(|&(i, &c)| c == b'\n' || (c == b'\r' && b.get(i + 1) != Some(&b'\n'))).count()
+}
+
+/// [`rows_of`] with its refusal as the command's error.
+fn parse(text: &str) -> Result<Vec<Row>> {
+    rows_of(text).map_err(|why| bad("attin", why))
+}
+
+/// Why ATTIN refuses `text` as a file's contents, or `None` when it reads it. ATTOUT asks this of
+/// what it wrote, so the two cannot disagree about a limit.
+pub(super) fn refusal(text: &str) -> Option<String> {
+    if text.len() > MAX_BYTES {
+        return Some(format!("the file is larger than {} MB", MAX_BYTES >> 20));
+    }
+    rows_of(text).err()
+}
+
 /// The rows of tab-separated `text` (read by the shared delimited-text reader), quoted fields
 /// unquoted and blank lines left out. Refuses quotes that are not ATTOUT's ([`quotes_as_written`]):
 /// the reader takes a stray quote as text and lets an open field run to the end of the file.
 /// Refuses anything past the limits.
-fn parse(text: &str) -> Result<Vec<Vec<String>>> {
+fn rows_of(text: &str) -> std::result::Result<Vec<Row>, String> {
     let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     if !quotes_as_written(text) {
-        return Err(bad(
-            "attin",
-            "a quote is not closed, or stands in a value that is not quoted (a value with a quote in it must be quoted, with its quotes doubled)",
-        ));
+        return Err(
+            "a quote is not closed, or stands in a value that is not quoted (a value with a quote in it must be quoted, with its quotes doubled)"
+                .to_string(),
+        );
     }
-    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut rows: Vec<Row> = Vec::new();
     let mut fields = 0usize;
+    let mut at = Place { row: 1, line: 1 };
     let mut err = None;
     craft_csv::parse_records(text, '\t', '"', MAX_COLS + 1, |row| {
-        let row_no = rows.len() + 1;
         fields = fields.saturating_add(row.len());
         err = if row.len() > MAX_COLS || fields > MAX_FIELDS {
-            Some(format!("row {row_no}: more than {MAX_COLS} columns or {MAX_FIELDS} fields in all"))
+            Some(format!("{at}: more than {MAX_COLS} columns or {MAX_FIELDS} fields in all"))
         } else if row.iter().any(|f| f.len() > MAX_VALUE) {
-            Some(format!("row {row_no}: a value is longer than {MAX_VALUE} bytes"))
+            Some(format!("{at}: a value is longer than {MAX_VALUE} bytes"))
         } else if rows.len() >= MAX_ROWS {
             Some(format!("more than {MAX_ROWS} rows"))
         } else {
             None
         };
+        let next = Place { row: at.row + 1, line: at.line + 1 + row.iter().map(|f| line_breaks(f)).sum::<usize>() };
         if err.is_none() && !(row.len() == 1 && row.first().is_some_and(String::is_empty)) {
-            rows.push(row);
+            rows.push(Row { fields: row, at });
         }
+        at = next;
         err.is_none()
     });
     match err {
-        Some(e) => Err(bad("attin", e)),
+        Some(e) => Err(e),
         None => Ok(rows),
     }
 }
@@ -139,6 +186,7 @@ struct Change {
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let rows = parse(&source(p)?)?;
     let Some((header, rows)) = rows.split_first() else { return Err(bad("attin", "the file is empty")) };
+    let header = &header.fields;
     let handle_col = header
         .iter()
         .position(|h| h == "Handle")
@@ -158,15 +206,15 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let (mut unknown, mut constant) = (Vec::new(), Vec::new());
     let mut changes: Vec<Change> = Vec::new();
     let d = s.doc()?;
-    for (r, row) in rows.iter().enumerate() {
+    for Row { fields: row, at } in rows {
         if row.len() != header.len() {
-            return Err(bad("attin", format!("row {} has {} fields; the header has {}", r + 2, row.len(), header.len())));
+            return Err(bad("attin", format!("{at} has {} fields; the header has {}", row.len(), header.len())));
         }
         let text = row.get(handle_col).map_or("", String::as_str);
         if let Some(h) = Handle::parse_hex(text)
             && !seen.insert(h)
         {
-            return Err(bad("attin", format!("row {}: handle {text} is in more than one row", r + 2)));
+            return Err(bad("attin", format!("{at}: handle {text} is in more than one row")));
         }
         let Some((h, e)) = Handle::parse_hex(text).and_then(|h| Some((h, d.entity(h)?))) else {
             not_found.push(text.to_string());
@@ -309,6 +357,7 @@ mod tests {
     #[test]
     fn quoted_fields_keep_tabs_quotes_and_line_breaks() {
         let rows = parse("A\tB\r\n\"x\ty\"\t\"say \"\"hi\"\"\r\nnext\"\r\n").unwrap_or_default();
+        let rows: Vec<Vec<String>> = rows.into_iter().map(|r| r.fields).collect();
         assert_eq!(rows, vec![vec!["A".to_string(), "B".into()], vec!["x\ty".into(), "say \"hi\"\r\nnext".into()]]);
         assert!(parse("A\t\"open").is_err());
         assert!(parse("6\" pipe\tx").is_err());
