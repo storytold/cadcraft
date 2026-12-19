@@ -43,7 +43,7 @@ pub const MAX_TABLE_FILE: usize = 4 << 20;
 const FILE_MARKER: &str = "cadcraftPlotStyleTable";
 const FILE_VERSION: u64 = 1;
 
-/// Number of styles in a colour-dependent table (one per index colour 1..=255).
+/// Number of indexed styles in a colour-dependent table (one per index colour 1..=255).
 pub const CTB_STYLES: usize = 255;
 
 /// Line end style of a plot style.
@@ -298,6 +298,19 @@ impl PlotStyleTable {
         self.styles.get(usize::from(aci) - 1)
     }
 
+    /// Exact source colour of an optional CTB entry.
+    pub fn rgb_key(name: &str) -> Option<Rgb> {
+        (name.len() == 7 && name.starts_with('#')).then(|| Rgb::parse_hex(name)).flatten()
+    }
+
+    /// A true colour inherits the nearest pen's settings except its replacement colour.
+    pub fn new_rgb_style(&self, rgb: Rgb) -> PlotStyle {
+        let mut style = self.by_color(cadcraft_color::nearest_aci(rgb)).cloned().unwrap_or_default();
+        style.name = rgb.hex().to_ascii_uppercase();
+        style.color = None;
+        style
+    }
+
     /// The style called `name` (case-insensitive).
     pub fn by_name(&self, name: &str) -> Option<&PlotStyle> {
         self.styles.iter().find(|s| s.name.eq_ignore_ascii_case(name))
@@ -305,7 +318,7 @@ impl PlotStyleTable {
 
     /// The table with hostile or inconsistent values fixed: screening at most 100 %,
     /// lineweights at most 2.11 mm, names at most 255 characters; a colour-dependent table has
-    /// exactly 255 styles named `Color_1`..`Color_255`; a named table has unique, non-empty
+    /// 255 indexed styles followed by optional exact `#RRGGBB` overrides; a named table has unique, non-empty
     /// style names (at most [`MAX_NAMED_STYLES`]) starting with `Normal`.
     pub fn sanitized(mut self) -> PlotStyleTable {
         let cut = |s: &str| s.chars().take(255).collect::<String>();
@@ -320,13 +333,21 @@ impl PlotStyleTable {
         }
         match self.kind {
             PlotStyleKind::ColorDependent => {
-                self.styles.truncate(CTB_STYLES);
+                let mut rgb = self.styles.split_off(self.styles.len().min(CTB_STYLES));
+                let mut seen = std::collections::HashSet::new();
+                rgb.retain_mut(|s| {
+                    let Some(c) = Self::rgb_key(&s.name) else { return false };
+                    s.name = c.hex().to_ascii_uppercase();
+                    seen.insert(c)
+                });
+                rgb.truncate(MAX_NAMED_STYLES);
                 while self.styles.len() < CTB_STYLES {
                     self.styles.push(PlotStyle::object(""));
                 }
                 for (i, s) in self.styles.iter_mut().enumerate() {
                     s.name = format!("Color_{}", i + 1);
                 }
+                self.styles.extend(rgb);
             }
             PlotStyleKind::Named => {
                 let mut seen = std::collections::HashSet::new();
