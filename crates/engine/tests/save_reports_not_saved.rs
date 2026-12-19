@@ -8,7 +8,7 @@ use cadcraft_engine::doc::{Block, Common, Drawing, EntityKind, RawTag, Space, Un
 use serde_json::json;
 
 fn unknown(kind: &str) -> EntityKind {
-    EntityKind::Unknown(Unknown { dxf_type: kind.into(), tags: vec![RawTag { code: 8, value: "0".into() }] })
+    EntityKind::Unknown(Unknown { dxf_type: kind.into(), tags: vec![RawTag { code: 8, value: "0".into() }], graphics: Vec::new() })
 }
 
 #[test]
@@ -129,6 +129,7 @@ fn proxy_entities_are_reported_only_before_2013() {
                 RawTag { code: 90, value: "498".into() },
                 RawTag { code: 91, value: class.to_string() },
             ],
+            graphics: Vec::new(),
         })
     };
     let mut d = Drawing::new_imperial();
@@ -190,6 +191,7 @@ fn saving_sat_text_solids_as_dxf_2013_reports_them() {
             RawTag { code: 1, value: "400 1 1 0".into() },
             RawTag { code: 3, value: "End-of-ACIS-data".into() },
         ],
+        graphics: Vec::new(),
     });
     d.add(&Space::Model, Common::default(), sat).unwrap();
     let mut s = Session::empty();
@@ -219,7 +221,7 @@ fn a_dxf_2013_loss_is_known_before_saving() {
     set_io(IoHooks { read: |_, _| Err("no reader in this test".into()), write: |_, _| Ok(b"0\nEOF\n".to_vec()), plot: None });
     let sat = |d: &mut Drawing| {
         let tags = vec![RawTag { code: 8, value: "0".into() }, RawTag { code: 1, value: "400 1 1 0".into() }];
-        d.add(&Space::Model, Common::default(), EntityKind::Unknown(Unknown { dxf_type: "REGION".into(), tags })).unwrap();
+        d.add(&Space::Model, Common::default(), EntityKind::Unknown(Unknown { dxf_type: "REGION".into(), tags, graphics: Vec::new() })).unwrap();
     };
     let mut modern = Drawing::new_imperial();
     modern.header.set_str("ACADVER", "AC1032");
@@ -255,6 +257,7 @@ fn the_note_counts_the_host_drawing_while_a_block_is_edited() {
             RawTag { code: 1, value: "400 1 1 0".into() },
             RawTag { code: 3, value: "End-of-ACIS-data".into() },
         ],
+        graphics: Vec::new(),
     });
     d.add(&Space::Model, Common::default(), sat).unwrap();
     d.blocks.insert("Door".into(), std::sync::Arc::new(Block::new("Door")));
@@ -276,7 +279,7 @@ fn the_note_counts_the_host_drawing_while_a_block_is_edited() {
 fn a_dwg_keeps_sat_text_solids_only_before_2013() {
     use cadcraft_engine::cmd::file::{Version, not_saved_as};
     let tag = |code: i32, value: &str| RawTag { code, value: value.into() };
-    let solid = |tags: Vec<RawTag>| EntityKind::Unknown(Unknown { dxf_type: "3DSOLID".into(), tags });
+    let solid = |tags: Vec<RawTag>| EntityKind::Unknown(Unknown { dxf_type: "3DSOLID".into(), tags, graphics: Vec::new() });
     let mut d = Drawing::new_imperial();
     d.add(&Space::Model, Common::default(), solid(vec![tag(100, "AcDbModelerGeometry"), tag(1, "700 0 1 0")])).unwrap();
     d.add(&Space::Model, Common::default(), solid(vec![tag(100, "AcDbModelerGeometry"), tag(70, "1")])).unwrap();
@@ -308,6 +311,37 @@ fn ole_objects_are_not_reported() {
     d.blocks.insert("Logo".into(), std::sync::Arc::new(b));
     for v in [Version::R2000, Version::R2010, Version::R2018] {
         assert_eq!(not_saved_as(&d, v), [("MLINE".to_string(), 1), ("ole2frame".to_string(), 1)].into_iter().collect(), "{v:?}");
+    }
+}
+
+/// Express Tools arc-aligned text (ARCALIGNEDTEXT) with its CLASS reaches a DWG of every version
+/// the save offers through the bridge (#4180): what the save reports as not saved and what the
+/// DWG read back holds agree.
+#[test]
+fn arc_aligned_text_is_reported_only_if_the_dwg_loses_it() {
+    use cadcraft_engine::cmd::file::{Version, not_saved_as};
+    cadcraft_io::dwg_worker::allow_in_process();
+    let text = |handle: &str, words: &str| {
+        format!(
+            "0\nARCALIGNEDTEXT\n5\n{handle}\n100\nAcDbEntity\n8\n0\n100\nAcDbArcAlignedText\n1\n{words}\n2\ntxt.shx\n7\nStandard\n\
+             10\n55\n20\n30\n30\n0\n40\n25\n41\n1\n42\n4.5\n50\n30\n51\n210\n79\n1\n90\n7\n"
+        )
+    };
+    let dxf = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nCLASSES\n0\nCLASS\n1\nARCALIGNEDTEXT\n2\nAcDbArcAlignedText\n3\nACAD Express Tools\n90\n127\n91\n2\n280\n0\n281\n1\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n",
+        text("2A", "Arc text"),
+        text("2B", "More text")
+    );
+    let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    let arc_texts = |d: &Drawing| d.model.iter().filter(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.dxf_type == "ARCALIGNEDTEXT")).count();
+    assert_eq!(arc_texts(&d), 2);
+    for v in [Version::R2000, Version::R2010, Version::R2018] {
+        let dwg = cadcraft_io::write_with(&d, "x.dwg", &cadcraft_io::SaveOptions { version: Some(v), binary: false }).unwrap();
+        let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+        let reported = not_saved_as(&d, v).get("ARCALIGNEDTEXT").copied().unwrap_or(0);
+        assert_eq!(arc_texts(&d) - arc_texts(&back), reported, "{v:?}: kept {} of {}", arc_texts(&back), arc_texts(&d));
     }
 }
 
@@ -352,6 +386,7 @@ fn proxy_entity(strings: &str) -> EntityKind {
     EntityKind::Unknown(Unknown {
         dxf_type: "ACAD_PROXY_ENTITY".into(),
         tags: tags.iter().map(|(code, value)| RawTag { code: *code, value: (*value).into() }).collect(),
+        graphics: Vec::new(),
     })
 }
 
