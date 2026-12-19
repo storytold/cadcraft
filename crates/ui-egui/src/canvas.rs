@@ -26,7 +26,7 @@ mod viewport;
 mod widgets;
 
 use area_fill::{AreaPreviewCache, area_preview_fill};
-use cursor::{draw_crosshair, draw_snap_marker, draw_tracking, effective_point, override_cursor};
+use cursor::{crosshair_spot, draw_crosshair, draw_snap_marker, draw_tracking, effective_point, override_cursor};
 use cycle::{CycleList, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
 use draw::{
     CLIP_MARGIN, dashed_path, dashed_polygon, dashed_rect, draw_drag_gpu, draw_highlight_gpu, draw_list_gpu, list_mesh_key, selection_area_fill,
@@ -39,7 +39,7 @@ use grips::{click_grip, draw_selection_grips, grip_at, grip_menu, grip_options};
 use list::{AnnoOthers, OnlyList, PrimIndex, draw_anno_others, ensure_list, rebuilt_preview};
 #[cfg(test)]
 use list::{preview_options, prims_of};
-use pick::{edit_text_at, hatch_at, wheel_zoom_points};
+use pick::{array_at, edit_text_at, hatch_at, wheel_zoom_points};
 #[cfg(test)]
 use viewport::viewport_highlight_tolerance;
 use viewport::{HoverPart, VpContent, VpHighlight, draw_vp_content, ensure_vp_content};
@@ -164,6 +164,9 @@ pub struct CanvasState {
     pub cursor: Option<Vec2>,
     /// The polar or object snap tracking path(s) the cursor is on.
     pub track: Option<snap::tracking::Track>,
+    /// The grid point snap mode holds the cursor on at a point prompt: where the crosshair is
+    /// drawn (object snaps, tracking and ortho move the rubber band, not the crosshair).
+    pub grid: Option<Vec2>,
     pan_last: Option<Pos2>,
     /// True when the latest scroll came from a trackpad (or other precise-scrolling device):
     /// scrolling then pans and pinch zooms. A notched mouse wheel clears it so the wheel zooms.
@@ -663,9 +666,9 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
         if let Some(hp) = hover_pos {
             // Use the painted sheet even in MSPACE, where the editing transform follows a
             // model viewport. The whole cursor takes one colour from its centre.
-            let ink = paper_rect.map_or(t.crosshair, |paper| crate::theme::crosshair_color(if paper.contains(hp) { t.paper } else { surround }));
+            let (at, ink) = crosshair_spot(app, &xf, hp, paper_rect, &t, surround);
             let picking = app.session.picking_objects() && app.session.pending_window.is_none();
-            draw_crosshair(app, painter, rect, hp, picking, ink);
+            draw_crosshair(app, painter, rect, at, picking, ink);
             if app.canvas.cycle_badge && app.canvas.cycle.is_none() {
                 cycle_badge(painter, hp);
             }
@@ -820,6 +823,18 @@ fn handle_double_click(app: &mut CadApp, ctx: DoubleClickContext<'_>) -> Option<
         app.session.set_selection(vec![h]);
         crate::hatchdlg::open_edit(app);
         hatch_dialog = true;
+    }
+    // Double-click an array (no command running) to edit it in the live Array window. The click is
+    // used up: it must not also start a grip edit on the array's grips below.
+    if inside
+        && double
+        && app.session.running.is_none()
+        && let Some(hp) = hover
+        && let Some(h) = array_at(app, xf.to_world(hp), scale)
+    {
+        app.session.set_selection(vec![h]);
+        crate::arraydlg::open_edit(app);
+        return Some(true);
     }
 
     Some(hatch_dialog)
@@ -1265,6 +1280,7 @@ fn track_cursor(app: &mut CadApp, raw: Option<Vec2>, xf: &Xf, ctx: &egui::Contex
     } else {
         app.canvas.cursor = None;
         app.canvas.snap = None;
+        app.canvas.grid = None;
         app.session.cursor_deferred = None;
     }
 }

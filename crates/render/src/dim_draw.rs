@@ -1,4 +1,3 @@
-use super::display::Kind;
 use super::draw::stroke_with;
 use super::props::default_lineweight;
 use super::text_entity::{layout_mtext_entity, place_text_entity, style_font, text_style};
@@ -133,10 +132,8 @@ pub(crate) fn dim_text_fill(b: &mut Builder, ctx: &Ctx, e: &Entity, style: &cadc
     };
     let n = b.list.prims.len();
     b.tris(ctx, ink(style.text_fill_color, layer_color, own), &[*p0, *p1, *p2, *p0, *p2, *p3]);
-    if style.text_fill == 1
-        && let Some(p) = b.list.prims.get_mut(n)
-    {
-        p.kind = Kind::Mask;
+    if style.text_fill == 1 {
+        b.mask(n);
     }
 }
 
