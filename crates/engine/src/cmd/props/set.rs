@@ -5,7 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use cadcraft_color::Color;
 use cadcraft_doc::{
-    AnnoScale, Arc, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText, Text,
+    AnnoScale, Arc, Attrib, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText, Text,
     Transparency, VAlign,
 };
 use cadcraft_geom::{Vec2, Vec3};
@@ -135,12 +135,17 @@ impl Prepared {
         for h in hs {
             let Some(e) = d.entity(*h) else { continue };
             match &e.kind {
-                EntityKind::Text(t) if two_points => {
+                EntityKind::Text(_) | EntityKind::AttDef(_) if two_points => {
+                    // What is drawn: a text's contents, an attribute definition's tag.
+                    let (t, value) = match &e.kind {
+                        EntityKind::AttDef(a) => (&a.text, str_param(p, "tag").unwrap_or(&a.tag)),
+                        EntityKind::Text(t) => (t, str_param(p, "text").unwrap_or(&t.value)),
+                        _ => continue,
+                    };
                     // The text as this call leaves it: its contents, style, height, width factor
                     // and rotation, where the call sets them too.
                     let num = |k: &str| p.get(k).and_then(Value::as_f64).filter(|v| v.is_finite());
                     let style = str_param(p, "style").and_then(|n| d.text_style(n)).map_or(t.style.as_str(), |s| s.name.as_str());
-                    let value = str_param(p, "text").unwrap_or(&t.value);
                     let height = num("height").filter(|x| *x > 0.0).unwrap_or(t.height);
                     let width_factor = num("widthFactor").filter(|x| *x > 0.0).unwrap_or(t.width_factor);
                     let rotation = num("rotation").map_or(t.rotation, f64::to_radians);
@@ -215,6 +220,8 @@ struct Call<'a> {
     linetype: Option<String>,
     dim_style: Option<String>,
     text_style: Option<String>,
+    /// An attribute definition's new tag: a word, in capitals.
+    tag: Option<String>,
     dim_vars: DimVars,
     prep: Prepared,
     anno_scale: AnnoScale,
@@ -327,6 +334,16 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     let text_style = str_param(p, "style")
         .map(|n| d.text_style(n).map(|st| st.name.clone()).ok_or_else(|| bad("properties.set", format!("text style `{n}` not found"))))
         .transpose()?;
+    let tag = str_param(p, "tag")
+        .map(|t| {
+            let t = t.trim();
+            if t.is_empty() || t.contains(' ') {
+                Err(bad("properties.set", "an attribute tag must not be empty or contain spaces"))
+            } else {
+                Ok(t.to_ascii_uppercase())
+            }
+        })
+        .transpose()?;
     let dim_vars = DimVars::new(d, p)?;
     // xdata is checked before anything changes (`ensure_layer` below adds a layer the drawing
     // keeps even when the command then fails): no object may end up with more xdata than a
@@ -382,7 +399,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let prep = Prepared::new(d, p, &hs);
     let anno_scale = d.current_anno_scale();
-    let c = Call { hatch_lines, p, color, transparency, thickness, lineweight, linetype, dim_style, text_style, dim_vars, prep, anno_scale };
+    let c = Call { hatch_lines, p, color, transparency, thickness, lineweight, linetype, dim_style, text_style, tag, dim_vars, prep, anno_scale };
     // A failed call changes nothing (a command's error doesn't undo what it did), so the drawing
     // is taken for writing, and the layer made, only after every check.
     let d = s.doc_mut()?;
@@ -402,6 +419,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                     text(t, &c, h, &mut used);
                     text_position(t, &c, &mut used);
                 }
+                EntityKind::AttDef(a) => attdef(a, &c, h, &mut used),
                 EntityKind::MText(t) => mtext(t, &c, &mut used),
                 EntityKind::MLeader(m) => mleader(m, &c, &mut used),
                 EntityKind::LwPolyline(pl) => {
@@ -628,6 +646,33 @@ fn text(t: &mut Text, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
         set_justify(t, ha, va, c.prep.ends.get(&h).copied());
         used.insert("justify");
     }
+}
+
+/// An attribute definition: its tag, prompt and modes, and its text as TEXT's (`text` is the
+/// default value; aligned or fit, it spans the tag, which is what is drawn).
+fn attdef(a: &mut Attrib, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
+    if let Some(t) = &c.tag {
+        a.tag.clone_from(t);
+        used.insert("tag");
+    }
+    if let Some(v) = str_param(c.p, "prompt") {
+        a.prompt = v.to_string();
+        used.insert("prompt");
+    }
+    for (key, flag) in [
+        ("invisible", &mut a.invisible),
+        ("constant", &mut a.constant),
+        ("verify", &mut a.modes.verify),
+        ("preset", &mut a.modes.preset),
+        ("lockPosition", &mut a.modes.lock_position),
+    ] {
+        if let Some(b) = c.p.get(key).and_then(Value::as_bool) {
+            *flag = b;
+            used.insert(key);
+        }
+    }
+    text(&mut a.text, c, h, used);
+    text_position(&mut a.text, c, used);
 }
 
 /// Where TEXT is: its position (the point it's placed by), and an aligned or fit text's second

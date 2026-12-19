@@ -10,7 +10,9 @@
 
 use std::collections::HashSet;
 
-use cadcraft_doc::{DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Lineweight, MText, Text, Transparency, VAlign};
+use cadcraft_doc::{
+    Attrib, DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Lineweight, MText, Text, Transparency, VAlign,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -174,6 +176,7 @@ pub fn describe(d: &Drawing, handles: &[Handle], filter: Option<&str>) -> Descri
         let texts: Vec<&Text> = ents.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t) } else { None }).collect();
         let mtexts: Vec<&MText> = ents.iter().filter_map(|e| if let EntityKind::MText(t) = &e.kind { Some(t) } else { None }).collect();
         let dims: Vec<&Dimension> = ents.iter().filter_map(|e| if let EntityKind::Dimension(t) = &e.kind { Some(t) } else { None }).collect();
+        let attdefs: Vec<&Attrib> = ents.iter().filter_map(|e| if let EntityKind::AttDef(a) = &e.kind { Some(a) } else { None }).collect();
         // Type groups only when every described object is of that type (AutoCAD shows the
         // common properties of a mixed selection).
         if texts.len() == ents.len() {
@@ -182,6 +185,8 @@ pub fn describe(d: &Drawing, handles: &[Handle], filter: Option<&str>) -> Descri
             groups.extend(mtext_groups(&c, &ents, &mtexts));
         } else if dims.len() == ents.len() {
             groups.extend(dimension_groups(&c, &ents, &dims));
+        } else if attdefs.len() == ents.len() {
+            groups.extend(attdef_groups(&c, &ents, &attdefs));
         }
     }
     Description { types, filter, count: ents.len(), groups }
@@ -376,6 +381,37 @@ fn text_groups(c: &Ctx, ents: &[&Entity], texts: &[&Text]) -> Vec<Group> {
         c.row("backwards", "Backwards", Kind::Bool, texts.iter().map(|t| json!(t.backwards))),
     ];
     vec![Group { name: "Text", rows: text }, Group { name: "Geometry", rows: geometry }, Group { name: "Misc", rows: misc }]
+}
+
+/// An attribute definition's rows: its tag, prompt and default value in place of a text's
+/// contents, the text rows TEXT has, and its modes.
+fn attdef_groups(c: &Ctx, ents: &[&Entity], defs: &[&Attrib]) -> Vec<Group> {
+    let texts: Vec<&Text> = defs.iter().map(|a| &a.text).collect();
+    let mut groups = text_groups(c, ents, &texts);
+    if let Some(text) = groups.iter_mut().find(|g| g.name == "Text") {
+        text.rows.retain(|r| r.key != "text");
+        text.rows.splice(
+            0..0,
+            [
+                c.row("tag", "Tag", Kind::Text, defs.iter().map(|a| json!(a.tag))).quick(),
+                c.row("prompt", "Prompt", Kind::Text, defs.iter().map(|a| json!(a.prompt))).quick(),
+                c.row("text", "Default", Kind::Text, defs.iter().map(|a| json!(a.text.value))).quick(),
+            ],
+        );
+    }
+    if let Some(misc) = groups.iter_mut().find(|g| g.name == "Misc") {
+        misc.rows.splice(
+            0..0,
+            [
+                c.row("invisible", "Invisible", Kind::Bool, defs.iter().map(|a| json!(a.invisible))),
+                c.row("constant", "Constant", Kind::Bool, defs.iter().map(|a| json!(a.constant))),
+                c.row("verify", "Verify", Kind::Bool, defs.iter().map(|a| json!(a.modes.verify))),
+                c.row("preset", "Preset", Kind::Bool, defs.iter().map(|a| json!(a.modes.preset))),
+                c.row("lockPosition", "Lock position", Kind::Bool, defs.iter().map(|a| json!(a.modes.lock_position))),
+            ],
+        );
+    }
+    groups
 }
 
 fn mtext_groups(c: &Ctx, ents: &[&Entity], mts: &[&MText]) -> Vec<Group> {
