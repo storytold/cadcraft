@@ -2692,6 +2692,31 @@ fn entmod_of_an_attrib_changes_only_its_value() {
     assert_eq!(attribute_values(&s), [("T1".into(), "A1".into()), ("T2".into(), "P2".into())]);
 }
 
+/// entmod of a centred ATTRIB returns the record as it now stands: the value
+/// edit spends its baseline, so the returned group 10 is the recomputed start
+/// for the new value, not the submitted list's stored point.
+#[test]
+fn entmod_of_a_centred_attrib_returns_the_refreshed_baseline() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A" }));
+    // Centre the attribute on its insertion point, as a centred ATTDEF reads.
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+                let a = &mut i.attribs[0];
+                a.text.halign = cadcraft_doc::HAlign::Center;
+                a.text.align_pt = Some(a.text.insert);
+            }
+        })
+        .unwrap();
+    ok(&mut s, "(setq a (entnext i) d (entget a))");
+    let submitted_x: f64 = ok(&mut s, "(car (cdr (assoc 10 d)))").parse().unwrap();
+    let returned_x: f64 = ok(&mut s, "(car (cdr (assoc 10 (entmod (subst (cons 1 \"WW\") (assoc 1 d) d)))) )").parse().unwrap();
+    assert!(returned_x < submitted_x - 1.0, "returned group 10 {returned_x} is the recomputed baseline, submitted {submitted_x}");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"WW\"");
+}
+
 #[test]
 fn a_subentity_name_expires_when_its_record_is_rebuilt() {
     let mut s = with_attributes(&[("T1", 0, "D1"), ("T2", 8, "P2")]);
