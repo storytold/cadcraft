@@ -7,12 +7,37 @@ fn prim_color32(prim: &cadcraft_render::DPrim, bg: Rgb) -> Color32 {
     Color32::from_rgba_unmultiplied(c.0, c.1, c.2, prim.alpha())
 }
 
+/// An infinite line (or a ray from `base`) through `base` along `dir`, as the screen segment of it
+/// within `xf`'s rect. The line is clipped on screen in `f64` before the narrowing to `f32`: a
+/// view that reaches far in the world (a shallow 3D view) would otherwise place its endpoints so
+/// far out that `f32` rounding moved the drawn line.
 pub(super) fn clip_infinite(xf: &Xf, base: Vec2, dir: Vec2, ray: bool) -> Option<[Pos2; 2]> {
-    let wb = xf.world_bounds();
-    let far = (wb.width() + wb.height()) * 2.0 + base.dist(wb.center());
-    let a = if ray { base } else { base - dir * far };
-    let b = base + dir * far;
-    Some([xf.to_screen(a), xf.to_screen(b)])
+    let c = xf.rect.center();
+    let screen = |v: Vec2| Vec2::new(v.x * xf.scale, -v.y * xf.scale);
+    let o = screen(xf.turn(base - xf.center)) + Vec2::new(f64::from(c.x), f64::from(c.y));
+    let d = screen(xf.turn(dir));
+    if !(o.is_finite() && d.is_finite()) || d.len2() < 1e-24 {
+        return None;
+    }
+    // The parameter range of `o + t·d` inside the rect, a pixel wider so the ends reach the edge.
+    let r = xf.rect.expand(1.0);
+    let (mut t0, mut t1) = (if ray { 0.0 } else { f64::NEG_INFINITY }, f64::INFINITY);
+    for (p, v, lo, hi) in [(o.x, d.x, f64::from(r.min.x), f64::from(r.max.x)), (o.y, d.y, f64::from(r.min.y), f64::from(r.max.y))] {
+        if v == 0.0 {
+            if p < lo || p > hi {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((lo - p) / v, (hi - p) / v);
+        t0 = t0.max(a.min(b));
+        t1 = t1.min(a.max(b));
+    }
+    if t0 > t1 {
+        return None;
+    }
+    let at = |t: f64| Pos2::new((o.x + d.x * t) as f32, (o.y + d.y * t) as f32);
+    Some([at(t0), at(t1)])
 }
 
 /// Points past the view's edge that a dashed outline is still drawn to: more than one dash

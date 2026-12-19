@@ -818,3 +818,20 @@ fn a_grid_held_crosshair_takes_its_ink_from_the_paper_it_sits_on() {
     assert_eq!(ink, crate::theme::crosshair_color(t.paper), "the ink of the paper under the crosshair");
     assert_ne!(ink, crate::theme::crosshair_color(surround));
 }
+
+/// An infinite line seen edge-on with a twist is drawn through its true screen position: the
+/// segment passes through the screen point of a point on the line, however far the world box
+/// reaches.
+#[test]
+fn an_infinite_line_is_drawn_through_its_screen_position() {
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0));
+    let cam = cadcraft_geom::Camera3D::from_view(cadcraft_geom::Vec3::new(0.0, -1.0, 0.0), 30f64.to_radians());
+    let xf = Xf { rect, center: Vec2::ZERO, scale: 10.0, twist: 30f64.to_radians(), cam: Some(cam) };
+    let seg = draw::clip_infinite(&xf, Vec2::ZERO, Vec2::new(1.0, 0.0), false).expect("the line shows");
+    let o = xf.to_screen(Vec2::ZERO);
+    let (a, b) = (seg[0], seg[1]);
+    let (d, w) = (b - a, o - a);
+    let dist = (d.x * w.y - d.y * w.x).abs() / d.length();
+    assert!(dist < 1.0, "{dist} px off the origin: {seg:?}");
+    assert!(seg.iter().all(|p| rect.expand(2.0).contains(*p)), "{seg:?}");
+}
