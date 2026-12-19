@@ -97,6 +97,59 @@ fn attout_then_edited_attin_changes_the_named_values_in_one_undo_step() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// `text` as a spreadsheet saves "Unicode text": the byte order mark, then two bytes per unit.
+fn utf16(text: &str, bytes: fn(u16) -> [u8; 2]) -> Vec<u8> {
+    std::iter::once(0xFEFF).chain(text.encode_utf16()).flat_map(bytes).collect()
+}
+
+#[test]
+fn attin_reads_a_file_a_spreadsheet_saved_as_utf_16() {
+    let dir = temp_dir("utf16");
+    let file = dir.join("attributes.txt");
+    let path = file.to_str().unwrap();
+    for (order, bytes) in [("little-endian", u16::to_le_bytes as fn(u16) -> [u8; 2]), ("big-endian", u16::to_be_bytes)] {
+        let Drawing { mut s, valves, pump } = drawing();
+        s.execute("attout", &json!({ "file": path })).unwrap();
+        // One value outside ASCII and one outside the basic plane (a surrogate pair in UTF-16).
+        let edited = std::fs::read_to_string(&file).unwrap().replace("P-9", "Ø 40 \u{1F527}");
+        std::fs::write(&file, utf16(&edited, bytes)).unwrap();
+        let r = s.execute("attin", &json!({ "file": path })).unwrap();
+        assert_eq!(r["changed"], 1, "{order}: {r}");
+        assert_eq!(value(&s, pump, "PART"), "Ø 40 \u{1F527}", "{order}");
+        // The quoted value with a tab, a quote and a line break came through as it was.
+        assert_eq!(value(&s, valves[1], "PART"), "V-2\tlarge \"6\"\nnote", "{order}");
+
+        // Not valid UTF-16 after the mark: half a unit at the end, and a surrogate with no partner.
+        // Nothing is read from either, so no value is replaced by a stand-in character.
+        let before = all_values(&s);
+        let good = utf16(&edited.replace("V-1", "V-7"), bytes);
+        let mut odd = good.clone();
+        odd.push(0x41);
+        let mut lone = good.clone();
+        lone.extend(bytes(0xD800));
+        for (what, bad) in [("an odd byte count", odd), ("a lone surrogate", lone)] {
+            std::fs::write(&file, bad).unwrap();
+            let e = s.execute("attin", &json!({ "file": path })).unwrap_err().to_string();
+            assert!(e.contains("UTF-16"), "{order}, {what}: {e}");
+            assert_eq!(all_values(&s), before, "{order}, {what}");
+        }
+        // The same bytes without the damage at the end are read.
+        std::fs::write(&file, good).unwrap();
+        assert_eq!(s.execute("attin", &json!({ "file": path })).unwrap()["changed"], 1, "{order}");
+        assert_eq!(value(&s, valves[0], "PART"), "V-7", "{order}");
+    }
+
+    // UTF-16 without its mark is not guessed at: it is refused as before.
+    let Drawing { mut s, .. } = drawing();
+    s.execute("attout", &json!({ "file": path })).unwrap();
+    let before = all_values(&s);
+    let unmarked = utf16(&std::fs::read_to_string(&file).unwrap().replace("P-9", "P-10"), u16::to_le_bytes);
+    std::fs::write(&file, &unmarked[2..]).unwrap();
+    assert!(s.execute("attin", &json!({ "file": path })).is_err());
+    assert_eq!(all_values(&s), before);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn attin_reports_rows_it_leaves_alone() {
     let Drawing { mut s, valves, pump } = drawing();

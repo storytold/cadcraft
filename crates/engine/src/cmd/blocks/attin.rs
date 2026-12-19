@@ -29,7 +29,7 @@ const SHOWN: usize = 10;
 /// Columns ATTOUT writes that are not attribute tags.
 const NOT_TAGS: &[&str] = &["Count", "Name", "Handle", "Layer", "Position X", "Position Y", "Rotation"];
 
-const PARAMS: &str = "{file: path of a tab-separated file as ATTOUT writes it | text: its contents} → {changed (attributes), references (changed), notFound?: [handle], notBlockReferences?: [handle], unknownTags?: [{handle, tags}], locked?: [handle], constantTags?: [{handle, tags}]}";
+const PARAMS: &str = "{file: path of a tab-separated file as ATTOUT writes it (UTF-8, or UTF-16 with its byte order mark) | text: its contents} → {changed (attributes), references (changed), notFound?: [handle], notBlockReferences?: [handle], unknownTags?: [{handle, tags}], locked?: [handle], constantTags?: [{handle, tags}]}";
 
 pub(super) fn attin_spec() -> CommandSpec {
     CommandSpec::new("attin", "Import Attribute Values...", run).params(PARAMS).interactive(|_| Ok(Box::new(AttinM)))
@@ -106,7 +106,7 @@ fn quotes_as_written(text: &str) -> bool {
 }
 
 /// The file's text: `text` as given, or the file at `file` (held to the automation roots, at most
-/// [`MAX_BYTES`], UTF-8).
+/// [`MAX_BYTES`], UTF-8 or UTF-16 with its byte order mark).
 fn source(p: &Value) -> Result<String> {
     if let Some(text) = str_param(p, "text") {
         if text.len() > MAX_BYTES {
@@ -122,7 +122,24 @@ fn source(p: &Value) -> Result<String> {
 fn read_file(path: &str) -> Result<String> {
     crate::file_access::check_read(path).map_err(|e| bad("attin", e))?;
     let bytes = crate::capped_read::read_capped(std::path::Path::new(path), MAX_BYTES).map_err(|e| bad("attin", format!("{path}: {e}")))?;
-    craft_csv::decode_utf8(&bytes).map_err(|_| bad("attin", format!("{path}: not UTF-8 text")))
+    decode(&bytes).map_err(|why| bad("attin", format!("{path}: {why}")))
+}
+
+/// The text of a file's bytes: UTF-16 when they start with its byte order mark (what a spreadsheet
+/// saves as "Unicode text"), UTF-8 otherwise. Nothing is guessed and nothing is replaced: bytes
+/// that are not valid text in that encoding are an error, so no value is written back damaged.
+#[cfg(not(target_arch = "wasm32"))]
+fn decode(bytes: &[u8]) -> std::result::Result<String, &'static str> {
+    let (rest, unit): (&[u8], fn([u8; 2]) -> u16) = match bytes {
+        [0xFF, 0xFE, rest @ ..] => (rest, u16::from_le_bytes),
+        [0xFE, 0xFF, rest @ ..] => (rest, u16::from_be_bytes),
+        _ => return craft_csv::decode_utf8(bytes).map_err(|_| "not UTF-8 text, nor UTF-16 with a byte order mark"),
+    };
+    let (units, odd) = rest.as_chunks::<2>();
+    if !odd.is_empty() {
+        return Err("not UTF-16 text: it ends in half a character");
+    }
+    char::decode_utf16(units.iter().map(|&u| unit(u))).collect::<std::result::Result<String, _>>().map_err(|_| "not UTF-16 text")
 }
 
 #[cfg(target_arch = "wasm32")]
