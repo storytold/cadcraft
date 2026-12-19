@@ -629,7 +629,9 @@
 	Remove Leader	删除引线
 	Remove Style Overrides	删除样式替代
 	Remove the viewport override	移除视口替代
+	Rename	重命名
 	Rename Dimension Style	重命名标注样式
+	Rename Drawing Objects...	重命名图形对象...
 	Rename Layer	重命名图层
 	Rename Layer State	重命名图层状态
 	Rename Layout	重命名布局
