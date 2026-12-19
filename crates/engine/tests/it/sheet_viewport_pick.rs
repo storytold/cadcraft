@@ -140,3 +140,15 @@ fn a_viewport_with_id_1_in_model_space_is_an_ordinary_object() {
     s.execute("qselect", &serde_json::json!({ "applyTo": "drawing", "mode": "new" })).unwrap();
     assert_eq!(s.selection(), vec![h]);
 }
+
+/// A handle names its object wherever it lives: from model space, a layout's own viewport is
+/// still not taken, by the space that holds it and not the one being edited.
+#[test]
+fn naming_a_layouts_sheet_viewport_by_handle_from_model_space_does_not_select_it() {
+    let s0 = sheet();
+    let mut s = cadcraft_engine::Session::new();
+    s.open_drawing(s0.d, "t.dxf", None);
+    assert_eq!(s.state().unwrap().space, Space::Model);
+    s.execute("select", &serde_json::json!({ "handles": [s0.sheet.hex(), s0.inner.hex()] })).unwrap();
+    assert_eq!(s.selection(), vec![s0.inner]);
+}
