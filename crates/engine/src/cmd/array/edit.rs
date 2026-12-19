@@ -249,16 +249,9 @@ fn rebase(s: &mut Session, h: Handle, base: Vec2) -> Result<()> {
     p.source.clone_from(&ns.name);
     d.blocks.insert(ns.name.clone(), Arc::new(ns));
     // A replacement is placed as the source is, so its base point moves the same way (each block
-    // once, however many items share it). Records no item uses keep their names.
-    let used: Vec<bool> = {
-        let block_for = p.block_lookup();
-        p.replaced.iter().map(|r| block_for(r.i, r.j, r.level) == r.block).collect()
-    };
+    // once, however many items share it), also one outside the grid: it comes back when the array grows.
     let mut moved: HashMap<String, String> = HashMap::new();
-    for (r, used) in p.replaced.iter_mut().zip(used) {
-        if !used {
-            continue;
-        }
+    for r in &mut p.replaced {
         let key = r.block.to_ascii_uppercase();
         if let Some(n) = moved.get(&key) {
             r.block.clone_from(n);
