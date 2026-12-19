@@ -192,7 +192,17 @@ fn annotative_object_hidden_at_viewport_scale_is_not_selected() {
     assert!(select::select_fence_in_view(d, &Space::Model, view, &[Vec2::new(-1.0, 0.5), Vec2::new(10.0, 0.5)]).is_empty());
     let all = s.execute("selectall", &json!({})).unwrap();
     assert_eq!(all["selected"], json!(0));
-    let _ = text;
+
+    // Group expansion (PICKSTYLE=1) must also skip the 1:1-only annotative member hidden in the
+    // 1:50 viewport when another visible member of the same group is picked.
+    s.execute("pspace", &json!({})).unwrap();
+    s.execute("layout.set", &json!({ "name": "Model" })).unwrap();
+    let line = handle(&s.execute("line", &json!({ "points": [[50, 0], [60, 0]] })).unwrap());
+    s.execute("group", &json!({ "name": "G1", "handles": [line.hex(), text.hex()] })).unwrap();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    s.execute("mspace", &json!({ "handle": vh.hex() })).unwrap();
+    let picked = s.execute("select", &json!({ "at": [55.0, 0.0], "aperture": 0.5 })).unwrap();
+    assert_eq!(picked["handles"], json!([line.hex()]), "group expansion must not pull in hidden annotative member");
 }
 
 #[test]

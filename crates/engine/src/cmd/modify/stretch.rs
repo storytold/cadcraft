@@ -29,10 +29,10 @@ impl StretchArea {
 fn add_mline_vertex_hits(s: &Session, area: &StretchArea, hs: &mut Vec<Handle>) {
     let Some(d) = s.try_doc() else { return };
     let Some(store) = d.space(&s.space()) else { return };
-    let frozen = s.viewport_frozen();
+    let view = s.select_view();
     for e in store.iter() {
         if let EntityKind::MLine(m) = &e.kind
-            && crate::select::selectable(d, e, frozen)
+            && crate::select::selectable_in(d, e, view)
             && !hs.contains(&e.handle)
             && m.vertices.iter().any(|v| area.contains(v.p.xy()))
         {
@@ -306,7 +306,7 @@ impl StretchM {
                 self.corner = None;
                 let d = s.doc()?;
                 let store = d.space(&s.space());
-                let frozen = s.viewport_frozen();
+                let view = s.select_view();
                 let word = t.trim().to_ascii_lowercase();
                 // `_C`, `_L`: the English name, as scripts write it.
                 let word = word.strip_prefix('_').unwrap_or(&word).to_string();
@@ -324,9 +324,11 @@ impl StretchM {
                         None
                     }
                     "all" => Some(
-                        store.map(|st| st.iter().filter(|e| crate::select::selectable(d, e, frozen)).map(|e| e.handle).collect()).unwrap_or_default(),
+                        store
+                            .map(|st| st.iter().filter(|e| crate::select::selectable_in(d, e, view)).map(|e| e.handle).collect())
+                            .unwrap_or_default(),
                     ),
-                    "l" | "last" => Some(store.and_then(|st| crate::select::last_in(st, frozen)).map(|h| vec![h]).unwrap_or_default()),
+                    "l" | "last" => Some(store.and_then(|st| crate::select::last_in(st, view.frozen)).map(|h| vec![h]).unwrap_or_default()),
                     "p" | "previous" => {
                         let st = s.state()?;
                         Some(st.drawn_in_viewport(&st.previous_selection))
