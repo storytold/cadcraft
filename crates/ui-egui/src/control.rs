@@ -243,9 +243,24 @@ const METHODS: &[(&str, &str, &str)] = &[
     ("app.open", "{path}", "Open a drawing."),
     ("app.save", "{path?}", "Save the drawing (Save As with a path)."),
     ("app.quit", "", "Quit without the unsaved-changes prompt."),
+    ("agents.folders", "", "The folders this request is held to, as the window enforces them: {confined, read, write}."),
     ("control.methods", "", "This list."),
     ("ping", "", "Replies \"pong\"."),
 ];
+
+/// `agents.folders`: the folders this request is held to, the agent folders the window enforces for
+/// an agent (nothing with `--control`). `cadcraft-cli mcp` checks these against its automation roots,
+/// not the saved settings, which can differ from them: another window saved other folders, or a
+/// save failed.
+fn held_folders() -> Result<Value, String> {
+    let Some(roots) = cadcraft_engine::file_access::current() else { return Ok(json!({"confined": false})) };
+    let paths = |list: &[std::path::PathBuf]| {
+        list.iter()
+            .map(|p| p.to_str().map(str::to_string).ok_or_else(|| format!("the agent folder {} isn't text", p.display())))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(json!({"confined": true, "read": paths(roots.read_roots())?, "write": paths(roots.write_roots())?}))
+}
 
 fn methods_json() -> Value {
     METHODS.iter().map(|(method, params, description)| json!({"method": method, "params": params, "description": description})).collect()
@@ -401,6 +416,7 @@ fn handle_request(app: &mut CadApp, ctx: &egui::Context, req: &ControlRequest) -
         "engine.commands" => ok(all_commands(app)),
         "drawing.inspect" | "document.inspect" => wrap(app.session.execute("drawing.inspect", p).map_err(|e| e.to_string())),
         "ui.inspect" => ok(inspect(app, ctx)),
+        "agents.folders" => wrap(held_folders()),
         "ui.elements" => ok(elements(ctx, p)),
         "ui.focus" => {
             ctx.send_viewport_cmd(egui::ViewportCommand::Focus);

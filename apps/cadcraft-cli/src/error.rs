@@ -25,8 +25,9 @@ pub(crate) enum CliError {
     /// The engine and io crates take file names as text.
     #[error("{}: the file name is not valid Unicode", .0.display())]
     NotUnicode(std::path::PathBuf),
-    #[error("cannot connect to {addr}: {source}")]
-    McpConnect { addr: String, source: std::io::Error },
+    /// `mcp --connect`: no window that keeps agents to its folders takes agents at `addr`.
+    #[error("cannot connect to {addr}: {why}")]
+    McpWindow { addr: String, why: String },
     /// An `--automation-*-root` that cannot be opened (missing, a file, a link that escapes).
     #[error("{0}")]
     AutomationRoots(String),
