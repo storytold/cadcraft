@@ -165,7 +165,20 @@ fn tags_kept(d: &Drawing, version: Version) -> (Vec<Tag>, std::collections::Hash
     // Kept proxies in this version's layout (#3229). Not for the DWG bridge, whose writer reads
     // them in the layout of the DWG they came from.
     proxy::proxy_layout(&mut tags, version);
+    capitalize_lookup_marker(&mut tags);
     (tags, kept)
+}
+
+/// AutoCAD's object-record subclass marker for a lookup parameter is `AcDbBlockLookUpParameter`,
+/// with a capital U, and it discards a DXF that writes any other spelling. The DWG bridge's reader
+/// (acadrust) matches the marker exactly and knows only the lower-case form, so a drawing read from
+/// a DWG carries that here; ordinary DXF output is where it must be spelled AutoCAD's way.
+fn capitalize_lookup_marker(tags: &mut [Tag]) {
+    for t in tags.iter_mut().filter(|t| t.code == 100) {
+        if t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") {
+            *t = Tag::s(100, "AcDbBlockLookUpParameter");
+        }
+    }
 }
 
 /// One record written after an entity's own, at `index`: an INSERT's ATTRIB, then its SEQEND
@@ -331,4 +344,23 @@ pub fn entity_groups(d: &Drawing, e: &Entity) -> (String, Vec<Tag>) {
     // Strings as AutoLISP sees them: `10^2`, not the file's `10^ 2`.
     crate::dxf_read::mtext_dxf::map_text_groups(&kind, &mut tags, crate::dxf_read::mtext_dxf::decode_line);
     (kind, tags)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dxf_object_records_spell_the_lookup_marker_autocads_way() {
+        let mut tags = vec![Tag::s(0, "BLOCKLOOKUPPARAMETER"), Tag::s(100, "AcDbBlockLookupParameter"), Tag::s(94, "0")];
+        capitalize_lookup_marker(&mut tags);
+        assert_eq!(tags[1].str().trim(), "AcDbBlockLookUpParameter", "the object-record marker AutoCAD requires");
+        // The action's marker is a different class and stays as it is, and a marker already
+        // spelled AutoCAD's way is left alone.
+        let mut action = vec![Tag::s(100, "AcDbBlockLookupAction")];
+        capitalize_lookup_marker(&mut action);
+        assert_eq!(action[0].str().trim(), "AcDbBlockLookupAction");
+        capitalize_lookup_marker(&mut tags);
+        assert_eq!(tags[1].str().trim(), "AcDbBlockLookUpParameter");
+    }
 }

@@ -110,6 +110,10 @@ pub fn layout_tab_entries(app: &CadApp, name: &str) -> Vec<Vec<Entry>> {
         }
     }
     push(&mut groups, new);
+    // A layout opened from this tab gets its viewport by MVIEW (the starting layouts have none).
+    if !model && find_command("mview").is_some() {
+        push(&mut groups, vec![layout("viewport", "New Viewport")]);
+    }
     let out: Vec<Entry> = [("pagesetup", "Page Setup Manager..."), ("plot", "Print...")]
         .iter()
         .filter(|(id, _)| find_command(id).is_some())
@@ -225,6 +229,11 @@ fn layout_action(app: &mut CadApp, op: &str, name: &str) {
             {
                 let _ = app.run("layout.set", json!({ "name": n }));
             }
+        }
+        // The layout opens and MVIEW asks for the viewport's corners there.
+        "viewport" => {
+            let _ = app.run("layout.set", json!({ "name": name }));
+            activate(app, "mview");
         }
         "pagesetup" | "plot" => {
             let _ = app.run("layout.set", json!({ "name": name }));

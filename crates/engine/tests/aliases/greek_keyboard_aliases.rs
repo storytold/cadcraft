@@ -1,15 +1,12 @@
 //! A word typed with the Greek keyboard layout that is an alias of its own (ALIASEDIT) is that
 //! alias, not the Latin name its keys type. The aliases are process-wide, so this file keeps to
-//! one test at a time.
-
-use std::sync::Mutex;
+//! one test at a time (the binary's one lock, `main.rs`).
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
 use serde_json::json;
 
-/// The alias store is process-wide: each test holds this while it changes the aliases.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+use crate::ONE_AT_A_TIME;
 
 /// A Greek word the user made an alias runs the alias's command, not the command its keys type.
 #[test]

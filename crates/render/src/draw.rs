@@ -1,6 +1,7 @@
 use super::blocks::{insert, proxy, sub_ctx};
 use super::dim_draw::{
-    MAX_FILL_SOLIDS, MAX_FILL_TEXTS, block_text_box, dim_text_fill, dimension, dimension_in, solid_covers, starts_text_marks, style_ink,
+    MAX_FILL_SOLIDS, MAX_FILL_TEXTS, block_text_box, dim_text_fill, dimension, dimension_in_space, in_paper, solid_covers, starts_text_marks,
+    style_ink,
 };
 use super::display::{Kind, NO_LAYER, VIEWPORT_CONTENT};
 use super::linetype::Layout;
@@ -83,7 +84,7 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
         match mode {
             cadcraft_doc::AnnoDraw::Hidden => return,
             cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
-                let mut scaled = cadcraft_doc::anno_placed(e, factor, by);
+                let mut scaled = ctx.d.anno_placed(e, factor, by);
                 scaled.common.anno_scales.clear();
                 return entity_parts(b, ctx, &scaled);
             }
@@ -216,8 +217,16 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                         }
                     }
                 }
+            } else if b.opts.fill
+                && let Some(thin) = wide_outline(b, ctx, p, (lt.as_ref().filter(|_| b.opts.linetypes), ltscale), tol, rgb, lw)
+            {
+                // Its segments without width have no band: their centre line.
+                for run in &thin {
+                    centre_line(b, run);
+                }
             } else {
-                // Fill off: the centre line, dashed as a polyline without width is.
+                // Built without fills (picking), or a band with no outline: the centre line,
+                // dashed as a polyline without width is.
                 centre_line(b, p);
             }
         }
@@ -298,6 +307,73 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
             }
         }
     }
+}
+
+/// Fill off (FILLMODE 0): a wide polyline as the outline of its band, not its centre line. With
+/// a linetype, the outline of each dash of the band (laid out as with fill on) and its dots. The
+/// outline is the boundary of the band as filled: where segments meet at a corner, or the band
+/// crosses itself, no edges are drawn inside it ([`crate::outline::union_outlines`]).
+/// `None` when nothing was drawn (a band of no area has no outline); otherwise the runs of
+/// segments without width, which have no band, for the caller to draw as centre lines.
+/// `stroke`: the linetype (none without linetypes) and its scale.
+fn wide_outline(
+    b: &mut Builder,
+    ctx: &Ctx,
+    p: &cadcraft_doc::LwPolyline,
+    stroke: (Option<&cadcraft_doc::Linetype>, f64),
+    tol: f64,
+    rgb: Ink,
+    lw: f32,
+) -> Option<Vec<cadcraft_doc::LwPolyline>> {
+    let (lt, ltscale) = stroke;
+    let (tris, ticks) = match lt {
+        Some(lt) => {
+            let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
+            let (tris, ticks, _) = wide::dashed(p, tol, lt, ltscale, min, b);
+            (tris, ticks)
+        }
+        None => (fill::wide_polyline(p, tol), Vec::new()),
+    };
+    let outlines = crate::outline::union_outlines(&tris);
+    if outlines.is_empty() && ticks.is_empty() {
+        return None;
+    }
+    for o in &outlines {
+        b.polyline(ctx, rgb, lw, o);
+    }
+    for t in &ticks {
+        match t.as_slice() {
+            [q] => b.point(ctx, rgb, *q),
+            _ => b.polyline(ctx, rgb, lw, t),
+        }
+    }
+    Some(thin_runs(p))
+}
+
+/// The runs of consecutive segments of `p` with no width at either end, each as an open polyline
+/// without width (a closed polyline's run through its last vertex is split there).
+fn thin_runs(p: &cadcraft_doc::LwPolyline) -> Vec<cadcraft_doc::LwPolyline> {
+    let n = p.vertices.len();
+    if p.const_width > 0.0 || n < 2 {
+        return Vec::new();
+    }
+    let segments = if p.closed { n } else { n - 1 };
+    let thin = |i: usize| p.vertices.get(i).is_some_and(|v| v.start_width <= 0.0 && v.end_width <= 0.0);
+    let mut runs = Vec::new();
+    let mut i = 0;
+    while i < segments {
+        if !thin(i) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < segments && thin(i) {
+            i += 1;
+        }
+        let vertices: Vec<_> = (start..=i).filter_map(|k| p.vertices.get(k % n).copied()).collect();
+        runs.push(cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: p.elevation, plinegen: p.plinegen });
+    }
+    runs
 }
 
 /// `own`: the leader's transparency without its locked-layer fade, for its block content.
@@ -403,7 +479,7 @@ fn draw_dimension(
         // around each of the block's texts is drawn before the block's first text or first
         // line of the text's marks, except for a text that a SOLID of the block covers.
         let style = ctx.d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
-        let g = if style.text_fill != 0 { dimension_in(ctx.d, dm) } else { DimGeometry::default() };
+        let g = if style.text_fill != 0 { dimension_in_space(ctx.d, dm, in_paper(ctx)) } else { DimGeometry::default() };
         let gap = style.text_gap.abs() * style.effective_scale(ctx.d.header.f64("DIMSCALE", 1.0));
         let boxes: Vec<Vec<Vec2>> = if g.text_fill.is_empty() {
             Vec::new()

@@ -53,11 +53,11 @@ Terminology follows general Japanese desktop-CAD vocabulary rather than any prod
 (linetype), 尺度 (scale) and 印刷 (plot). The translation is original, AI-assisted work written
 from the English strings; independent native proofreading and platform IME testing remain
 follow-up work.
-Russian has 2,274 catalog rows (counted 2026-11-28). The original catalog was contributed by
+Russian has 2,277 catalog rows (counted 2026-12-08). The original catalog was contributed by
 @pechnikov2026-star; this update adds the remaining rows, Linux desktop, AppStream and MIME
 strings, and 15 later UI labels (the Array dialog, and the update and right-click option hints).
-Four `menu` entries are present. Wording corrections from @JaffarSk24 on #2296 are included.
-Native-speaker polish on the new rows is welcome.
+Five `menu` entries are present, Edit among them for the macOS menu bar. Wording corrections from @JaffarSk24 on #2296 are included,
+and @JaffarSk24, a native speaker, has since proofread the added rows. The catalog writes е, not ё.
 
 
 Korean has **1,235 rows**: 1,229 ordinary labels, four contextual menu headings, and
@@ -120,12 +120,14 @@ The bundled egui fonts cover Ukrainian (`Ґґ Єє Іі Її`), German (`ÄÖÜ 
 The translations add no font assets and work on the web without system fonts.
 
 Korean needs a font that covers **every Hangul character in its catalog** and the language
-picker label. The CJK font loaded in every language (Noto Sans CJK, Microsoft YaHei, PingFang)
-usually covers Hangul already, and then nothing more is loaded. Otherwise, only when Korean is
-chosen, desktop builds look for a `Hang`/`Kore` face from the optional `CRAFT_FONTS_DIR` input,
-then installed fonts: Malgun Gothic/Gulim on Windows, Apple SD Gothic Neo/AppleGothic on macOS,
-and Nanum Gothic or Noto CJK on Linux/FreeBSD. Collection faces are checked individually, and
-file reads/face scans are bounded. No system fonts or new font assets are redistributed.
+picker label. Installing the interface fonts loads no CJK or Hangul face up front; the on-demand
+loader adds a face for a script the first time a character of it is drawn, in any interface
+language. The CJK font (Noto Sans CJK, Microsoft YaHei, PingFang) usually covers Hangul already,
+and then nothing more is needed. Otherwise the Korean gate looks for a `Hang`/`Kore` face from the
+optional `CRAFT_FONTS_DIR` input, then installed fonts: Malgun Gothic/Gulim on Windows, Apple SD
+Gothic Neo/AppleGothic on macOS, and Nanum Gothic or Noto CJK on Linux/FreeBSD. Collection faces
+are checked individually, and file reads/face scans are bounded. No system fonts or new font
+assets are redistributed.
 
 Japanese needs a font that covers **every kana, kanji and Japanese punctuation mark in its
 catalog** and the picker label. A Japanese interface first tries the installed Japanese faces it
@@ -208,8 +210,9 @@ first face has every Tamil letter the catalog uses (Nirmala UI or Latha on Windo
 or Tamil MN on macOS, Noto Sans Tamil, Lohit Tamil or Samyak Tamil on Linux), or the craft-fonts
 Noto Sans Tamil (`Taml`) face when a build embeds it; the web build keeps that face among its
 embedded ones. egui shapes the text with HarfRust, so vowel signs take their places around the
-consonant. Only the Tamil interface loads a Tamil font, so the picker shows **தமிழ்** there and
-**Tamil** in every other language. Without a Tamil font the saved `ta` choice is kept, the
+consonant. Only the Tamil interface installs that Tamil font up front, so the picker shows **தமிழ்**
+there and **Tamil** in every other language (other interfaces load a Tamil face on demand only when
+Tamil text is drawn). Without a Tamil font the saved `ta` choice is kept, the
 interface stays in English, and the language command reports that a Tamil font is needed.
 
 ## Hebrew (`he`) interface
