@@ -8,8 +8,8 @@
 use std::collections::HashMap;
 
 use cadcraft_doc::{Drawing, EntityKind};
-use cadcraft_dxf::{Tag, records, sections};
 use cadcraft_io::{SaveOptions, Version, read_dxf, write_dxf, write_with};
+use craft_dxf::{Tag, records, sections};
 
 /// DXF text from lines of `code value` (the value may be empty).
 fn dxf(src: &str) -> String {
@@ -492,11 +492,16 @@ const OBJECTS: &str = "
 330 61
 100 AcDbXrecord
 280 1
-91 0
+91 2047
 301 Plan
-8 WALLS
-90 0
+290 0
+302 0
+330 11
+90 8
 62 1
+370 -3
+1 Normal
+440 0
 0 DICTIONARY
 5 63
 330 10
@@ -565,7 +570,7 @@ struct Out {
 
 impl Out {
     fn new(text: &str) -> Out {
-        let tags = cadcraft_dxf::parse(text.as_bytes()).expect("parse written DXF");
+        let tags = craft_dxf::parse(text.as_bytes()).expect("parse written DXF");
         let mut recs = Vec::new();
         for s in sections(&tags) {
             for (k, t) in records(&s.tags) {
@@ -762,6 +767,179 @@ fn foreign_xdata_on_entities_tables_and_blocks_is_kept() {
     }
 }
 
+/// An xdata handle (1005) to an object the file no longer has (erased since) is data to the
+/// application that wrote it: it is saved as read, like one to an object that is there and the
+/// null handle (#4177).
+#[test]
+fn an_xdata_handle_to_no_object_is_saved_as_read() {
+    let src = dxf("
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1018
+        9 $HANDSEED
+        5 80000
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        1005 7FFF0
+        1005 2A
+        1005 0
+        0 ENDSEC
+        0 EOF
+    ");
+    let d = read_dxf(src.as_bytes()).expect("read");
+    let read: Vec<(i32, String)> = ["7FFF0", "2A", "0"].iter().map(|h| (1005, h.to_string())).collect();
+    for version in [Version::R2004, Version::R2013, Version::R2018] {
+        let bytes = write_with(&d, "x.dxf", &SaveOptions { version: Some(version), binary: false }).expect("save");
+        let o = Out::new(std::str::from_utf8(&bytes).expect("UTF-8"));
+        assert_eq!(xdata(o.handle("2A").expect("line").1, "APP"), read, "{version:?}");
+    }
+}
+
+/// An xdata handle saved as read is one the reopened drawing never gives out: reopening a file
+/// CADCraft wrote starts numbering at its own seed, below the records it numbered above it, so a
+/// handle kept between the two would go to the next new object (#4177).
+#[test]
+fn an_xdata_handle_saved_as_read_is_not_given_to_a_new_object_after_reopening() {
+    use cadcraft_doc::{Common, Space};
+    use cadcraft_geom::Vec3;
+    // Every handle from the source's seed up past the records the save numbers above it.
+    let held: Vec<u64> = (0x100..0x600).collect();
+    let xd: String = held.iter().map(|h| format!("1005 {h:X}\n")).collect();
+    let src = dxf(&format!(
+        "
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1018
+        9 $HANDSEED
+        5 100
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        {xd}
+        0 ENDSEC
+        0 EOF
+    "
+    ));
+    let d = read_dxf(src.as_bytes()).expect("read");
+    let saved = write_dxf(&d);
+    let o = Out::new(&saved);
+    let kept: std::collections::HashSet<u64> =
+        xdata(o.handle("2A").expect("line").1, "APP").into_iter().filter_map(|(_, v)| u64::from_str_radix(&v, 16).ok()).filter(|&h| h != 0).collect();
+    let top = held.iter().copied().max().unwrap_or(0);
+    let mut d = read_dxf(saved.as_bytes()).expect("reopen");
+    let line = || EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) });
+    while d.next_handle().0 <= top {
+        let h = d.add(&Space::Model, Common::default(), line()).expect("add");
+        assert!(!kept.contains(&h.0), "{:X} is saved as an xdata handle and given to a new line", h.0);
+    }
+}
+
+/// An entity numbered while a file CADCraft wrote is reopened (here one whose handle another
+/// block's entity has, as BSAVEAS leaves them) starts at the saved seed too, so it never takes a
+/// handle the file keeps as xdata (#4177).
+#[test]
+fn an_entity_renumbered_on_reopening_does_not_take_a_kept_xdata_handle() {
+    let src = dxf("
+        0 SECTION
+        2 HEADER
+        9 $ACADVER
+        1 AC1018
+        9 $HANDSEED
+        5 100
+        0 ENDSEC
+        0 SECTION
+        2 BLOCKS
+        0 BLOCK
+        5 1F
+        100 AcDbEntity
+        8 0
+        100 AcDbBlockBegin
+        2 A
+        70 0
+        10 0
+        20 0
+        30 0
+        3 A
+        0 CIRCLE
+        5 20
+        100 AcDbEntity
+        8 0
+        100 AcDbCircle
+        10 0
+        20 0
+        30 0
+        40 1
+        0 ENDBLK
+        5 21
+        100 AcDbEntity
+        8 0
+        100 AcDbBlockEnd
+        0 ENDSEC
+        0 SECTION
+        2 ENTITIES
+        0 LINE
+        5 2A
+        100 AcDbEntity
+        8 0
+        100 AcDbLine
+        10 0
+        20 0
+        30 0
+        11 10
+        21 0
+        31 0
+        1001 APP
+        1005 2B
+        1005 2C
+        1005 FF
+        1005 100
+        0 ENDSEC
+        0 EOF
+    ");
+    let mut d = read_dxf(src.as_bytes()).expect("read");
+    let mut copy = (**d.blocks.by_name("A").expect("block A")).clone();
+    copy.name = "B".into();
+    d.blocks.insert("B".into(), std::sync::Arc::new(copy));
+    let saved = write_dxf(&d);
+    let o = Out::new(&saved);
+    let kept: Vec<u64> =
+        xdata(o.handle("2A").expect("line").1, "APP").into_iter().filter_map(|(_, v)| u64::from_str_radix(&v, 16).ok()).filter(|&h| h != 0).collect();
+    assert!(kept.contains(&0x100), "the test needs 100 kept: {kept:X?}");
+    let d = read_dxf(saved.as_bytes()).expect("reopen");
+    for name in ["A", "B"] {
+        for e in d.blocks.by_name(name).expect("block").entities.iter() {
+            assert!(!kept.contains(&e.handle.0), "block {name}'s entity took {:X}, kept as an xdata handle", e.handle.0);
+        }
+    }
+}
+
 #[test]
 fn extension_dictionaries_on_entities_and_table_records_are_kept() {
     let (_, a, b) = saves(&fixture());
@@ -803,14 +981,19 @@ fn ucs_layer_states_and_block_descriptions_are_kept() {
     assert_eq!((u.origin.x, u.origin.y, u.origin.z), (1.0, 2.0, 3.0));
     assert_eq!((u.x_axis.y, u.y_axis.x), (1.0, -1.0));
     assert_eq!(d.block("DOOR").map(|b| b.description.as_str()), Some("A door leaf"));
+    let states: Vec<(&str, Vec<&str>)> =
+        d.layer_states.iter().map(|s| (s.name.as_str(), s.layers.iter().map(|l| l.name.as_str()).collect())).collect();
+    assert_eq!(states, [("Plan", vec!["WALLS"])]);
     for o in [&a, &b] {
-        // Layer states live in the LAYER table's extension dictionary.
+        // Layer states live in the LAYER table's extension dictionary, each layer named by its
+        // handle (as AutoCAD 2024 writes them; CADCraft reads and rewrites them).
         let table = o.of("TABLE").into_iter().find(|t| s(t, 2) == "LAYER").expect("LAYER table");
         let [xd] = group(table, "ACAD_XDICTIONARY").try_into().expect("LAYER table extension dictionary");
         let (_, dict) = o.handle(&xd).expect("dictionary");
         let (_, states) = o.entry(dict, "ACAD_LAYERSTATES").expect("ACAD_LAYERSTATES");
         let (_, plan) = o.entry(states, "Plan").expect("layer state Plan");
-        assert_eq!((s(plan, 301), s(plan, 8)), ("Plan".into(), "WALLS".into()));
+        let layers = plan.iter().skip_while(|t| t.code != 302).filter(|t| t.code == 330).map(Tag::str).collect::<Vec<_>>();
+        assert_eq!((s(plan, 301), layers), ("Plan".into(), vec![h(o.named("LAYER", "WALLS"))]));
     }
 }
 
@@ -898,7 +1081,7 @@ fn class_records_have_instance_counts_from_2004_only() {
     // Binary files the same way: none at R2000, the count at 2018.
     let acme = |version: Version| {
         let bytes = write_with(&d, "x.dxf", &SaveOptions { version: Some(version), binary: true }).expect("save binary");
-        let tags = cadcraft_dxf::parse(&bytes).expect("parse binary");
+        let tags = craft_dxf::parse(&bytes).expect("parse binary");
         let class = sections(&tags)
             .into_iter()
             .filter(|sec| sec.name == "CLASSES")
@@ -990,6 +1173,7 @@ fn hostile_raw_data_never_panics() {
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn dwg_keeps_extension_dictionaries_xrecords_and_entity_xdata() {
+    cadcraft_io::dwg_worker::allow_in_process();
     let via_dwg = |d: &Drawing| cadcraft_io::read(&cadcraft_io::write(d, "x.dwg").expect("write DWG"), "x.dwg").expect("read DWG");
     let d = via_dwg(&via_dwg(&read_dxf(fixture().as_bytes()).expect("read fixture")));
     let o = Out::new(&write_dxf(&d));

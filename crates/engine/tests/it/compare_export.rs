@@ -21,6 +21,7 @@ fn insert(block: &str) -> Insert {
         rows: 1,
         col_spacing: 0.0,
         row_spacing: 0.0,
+        clip: None,
     }
 }
 
@@ -714,6 +715,18 @@ fn copies_drop_associations_to_the_source_objects() {
     s.execute("compare", &json!({"document": "Other"})).unwrap();
     s.execute("compareexport", &json!({})).unwrap();
     assert_eq!(assoc(s.doc().unwrap()), Some(0));
+}
+
+/// The exported drawing is a drawing of its own: the handles its copies take leave the compared
+/// drawing's next handle where it was (#4010).
+#[test]
+fn the_export_takes_no_handle_from_the_compared_drawing() {
+    let mut s = compared();
+    let here = s.active;
+    let next = s.doc().unwrap().next_handle();
+    s.execute("compareexport", &json!({})).unwrap();
+    assert_ne!(s.active, here);
+    assert_eq!(s.docs[here].drawing().next_handle(), next);
 }
 
 #[test]
