@@ -878,6 +878,7 @@ dependencies = [
  "encoding_rs",
  "harfrust 0.16.2",
  "icu_segmenter",
+ "libc",
  "skrifa 0.50.0",
  "unicode-bidi",
 ]
