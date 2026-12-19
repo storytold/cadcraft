@@ -39,5 +39,13 @@ fn saveas_to_an_image_keeps_the_drawing_unsaved_under_its_name() {
     s.execute("saveas", &json!({ "path": dir.join("plate.png").to_string_lossy() })).unwrap();
     let r = s.execute("qsave", &json!({})).unwrap();
     assert_eq!(r["path"], json!(dxf.to_string_lossy()));
+
+    // SAVEAS writes an image's page background white and takes no `background` option: one sent
+    // is refused rather than silently ignored (EXPORT chooses it), and a JSON null is absent.
+    let svg = dir.join("plate.svg");
+    let e = s.execute("saveas", &json!({ "path": svg.to_string_lossy(), "background": "transparent" })).unwrap_err().to_string();
+    assert!(e.contains("background"), "{e}");
+    s.execute("saveas", &json!({ "path": svg.to_string_lossy(), "background": null })).unwrap();
+    assert!(svg.exists(), "a null background is no background: the save goes through");
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -781,6 +781,15 @@ fn overwrite_param(cmd: &str, p: &Value) -> Result<bool> {
     }
 }
 
+/// Refuse a `background` a save cannot honour: SAVEAS writes an image's page background white,
+/// and only EXPORT chooses it. A JSON null counts as absent.
+fn refuse_background(cmd: &str, p: &Value) -> Result<()> {
+    match p.get("background") {
+        None | Some(Value::Null) => Ok(()),
+        Some(_) => Err(bad(cmd, "`background` is not a save option; use EXPORT to write an SVG with a background")),
+    }
+}
+
 /// Whether `a` and `b` name the same file: the same text, or the same file once resolved
 /// (`./plan.dxf` and `plan.dxf`, a relative and an absolute path, a link).
 #[cfg(not(target_arch = "wasm32"))]
@@ -1171,6 +1180,7 @@ fn run_save(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_background("saveas", p)?;
     let path = str_param(p, "path").ok_or_else(|| bad("saveas", "`path` is required"))?.to_string();
     let opts = save_options("saveas", p)?;
     let (n, notes) = save_as(s, "saveas", &path, &opts, overwrite_param("saveas", p)?)?;
