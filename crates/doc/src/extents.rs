@@ -87,6 +87,12 @@ pub fn ole_data(tags: &[crate::RawTag], limit: usize) -> Vec<u8> {
     out
 }
 
+/// Whether the drawing holds a picture for the OLE object `u`, which is then drawn in place of its proxy graphics
+/// (extents, snap and TRIM take the frame only). A drawing with no OLE picture hashes nothing.
+pub fn has_ole_picture(d: &Drawing, u: &crate::Unknown) -> bool {
+    d.rasters.has_ole() && ole_key(&u.tags).is_some_and(|k| d.rasters.get_ole(k).is_some())
+}
+
 /// The key under which the picture of an OLE2FRAME is kept in [`crate::Drawing::rasters`]: a hash of its object data
 /// after the frame corners, so a copy of the frame (another handle) and a moved or resized one (other corners) find
 /// the same picture. The corners are left out only where the data has the layout that holds them (a 2-byte marker and
@@ -810,8 +816,7 @@ fn unknown_bounds<'a>(
     // The frame has to be a valid one (corners), as in the drawing, and the proxy has to exist: with none of it there is
     // nothing to hash.
     let frame = ole_frame(&u.tags).filter(|_| u.is_ole_frame());
-    let pictured =
-        frame.is_some() && !u.graphics.is_empty() && !d.rasters.is_empty() && ole_key(&u.tags).is_some_and(|k| d.rasters.get_ole(k).is_some());
+    let pictured = frame.is_some() && !u.graphics.is_empty() && has_ole_picture(d, u);
     if u.graphics.is_empty() || pictured {
         return frame.map_or(Bounds2::EMPTY, Bounds2::from_points);
     }
