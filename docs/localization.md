@@ -213,7 +213,8 @@ the catalog uses (Nirmala UI or Vrinda on Windows, Kohinoor Bangla, Bangla Sanga
 macOS, Noto Sans Bengali or Lohit Bengali on Linux), or the craft-fonts `Beng` face when a build
 embeds it, and the picker shows **বাংলা** there and **Bangla** in every other language. Without such a
 font the saved `bn` choice is kept, the interface stays in English, and the language command reports
-that a Bangla font is needed.
+that a Bangla font is needed. The web build embeds no Bangla face, so there the command points to the
+desktop app instead.
 
 ## Hebrew (`he`) interface
 
