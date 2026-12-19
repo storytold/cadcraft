@@ -360,11 +360,11 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
 const NO_BANGLA_FONT: &str = if cfg!(target_arch = "wasm32") {
     "The web version has no Bangla font, so the interface stays in English. Use the desktop app for Bangla."
 } else if cfg!(windows) {
-    "No Bangla font is installed, so the interface stays in English. Install one (Nirmala UI or Vrinda) to use Bangla."
+    "No Bangla font is installed, so the interface stays in English. Install one (Nirmala UI or Vrinda) and restart CADCraft to use Bangla."
 } else if cfg!(target_os = "macos") {
-    "No Bangla font is installed, so the interface stays in English. Install one (Kohinoor Bangla or Bangla MN) to use Bangla."
+    "No Bangla font is installed, so the interface stays in English. Install one (Kohinoor Bangla or Bangla MN) and restart CADCraft to use Bangla."
 } else {
-    "No Bangla font is installed, so the interface stays in English. Install one (Noto Sans Bengali or Lohit Bengali) to use Bangla."
+    "No Bangla font is installed, so the interface stays in English. Install one (Noto Sans Bengali or Lohit Bengali) and restart CADCraft to use Bangla."
 };
 
 fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
