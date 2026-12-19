@@ -858,6 +858,7 @@ dependencies = [
  "craft-docpath",
  "craft-dxf",
  "craft-mime",
+ "craft-zip",
  "libc",
  "log",
  "rstar",
@@ -2222,6 +2223,16 @@ dependencies = [
  "quick-xml 0.41.0",
  "serde",
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-zip"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=85856141f16244b6487273426b6b72973bc1225c#85856141f16244b6487273426b6b72973bc1225c"
+dependencies = [
+ "flate2",
+ "thiserror 2.0.21",
+ "zip",
 ]
 
 [[package]]
