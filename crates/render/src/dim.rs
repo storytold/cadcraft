@@ -354,9 +354,17 @@ pub fn dimension_geometry(d: &Dimension, st: &DimStyle, dimscale: f64) -> DimGeo
     dimension_geometry_with(d, st, dimscale, &DimText { width_factor: 1.0, ..Default::default() })
 }
 
-/// Generate the geometry of a dimension. The dimension's own overrides are applied to `st`.
+/// Generate the geometry of a model-space dimension. The dimension's own overrides are applied
+/// to `st`.
 pub fn dimension_geometry_with(d: &Dimension, st: &DimStyle, dimscale: f64, font: &DimText) -> DimGeometry {
-    let overridden = st.with_overrides(&d.overrides);
+    dimension_geometry_in(d, st, dimscale, font, false)
+}
+
+/// Generate the geometry of a dimension in paper space (`paper`) or model space, which decides
+/// what a negative DIMLFAC does. The dimension's own overrides are applied to `st`.
+pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: &DimText, paper: bool) -> DimGeometry {
+    let mut overridden = st.with_overrides(&d.overrides);
+    overridden.linear_factor = overridden.linear_factor_in(paper);
     let config = DimConfig::new(d, &overridden, dimscale, font);
     let st = config.style;
     let th = config.text_height;

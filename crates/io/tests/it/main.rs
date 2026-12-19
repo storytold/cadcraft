@@ -93,6 +93,7 @@ mod mline_roundtrip;
 mod model_layout_plot_type;
 mod mtext_background_mask;
 mod mtext_caret_spaces;
+mod mtext_chunk_caret_pair;
 mod mtext_columns_roundtrip;
 mod mtext_embedded_object;
 mod mtext_line_spacing;
