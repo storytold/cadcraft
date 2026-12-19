@@ -1,10 +1,10 @@
-use super::args::{arity, string};
+use super::args::{R, arity, int, string};
 use super::{Arc, Ctx, Flow, LispError, Sym, Value, charge_bytes, real_text, to_text};
 
 // ---------------- output ----------------
 
 /// Text printed to a file (an open file argument) or the command line.
-pub(super) fn emit(ctx: &mut Ctx<'_>, text: &str, file: Option<&Value>) -> Result<(), LispError> {
+pub fn emit(ctx: &mut Ctx<'_>, text: &str, file: Option<&Value>) -> Result<(), LispError> {
     charge_bytes(text.len())?;
     match file {
         None | Some(Value::Nil) => {
@@ -78,6 +78,43 @@ pub(super) fn alert(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError>
     for l in msg.lines() {
         ctx.s.echo(l.to_string());
     }
+    Ok(Flow::Value(Value::Nil))
+}
+
+/// `(grtext [box text [highlight]])`: writes to a status line or screen-menu box. There is no such
+/// area to write to, so nothing shows; it returns the text as AutoLISP does, or nil with no
+/// arguments (restore the standard text).
+pub(super) fn grtext(a: &[Value]) -> R {
+    if a.is_empty() {
+        return Ok(Value::Nil);
+    }
+    arity(a, 2, 3)?;
+    int(&a[0])?;
+    let text = string(&a[1])?;
+    if let Some(h) = a.get(2) {
+        int(h)?;
+    }
+    Ok(Value::Str(text))
+}
+
+/// `(menucmd str)`: menu commands (pop up, swap or check items) have no menu to act on, so they
+/// return nil. `M=` returns its text, as DIESEL gives back text with no `$(...)` in it; DIESEL
+/// expressions are not evaluated yet: they return nil and say so on the command line.
+pub(super) fn menucmd(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
+    arity(&a, 1, 1)?;
+    let text = string(&a[0])?;
+    let rest = match text.get(..2) {
+        Some(p) if p.eq_ignore_ascii_case("M=") => text.get(2..).unwrap_or_default(),
+        _ => return Ok(Flow::Value(Value::Nil)),
+    };
+    if !rest.contains("$(") {
+        return Ok(Flow::Value(Value::str(rest)));
+    }
+    let out = std::mem::take(&mut ctx.env.out);
+    if !out.is_empty() {
+        ctx.s.echo(out);
+    }
+    ctx.s.echo("menucmd: DIESEL expressions are not evaluated yet; returning nil".to_string());
     Ok(Flow::Value(Value::Nil))
 }
 

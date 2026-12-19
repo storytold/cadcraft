@@ -150,6 +150,9 @@ fn viewport_contents_keep_their_layers() {
         layer_colors: Vec::new(),
         clip: None,
         on: true,
+        ucs: None,
+        ucs_per_viewport: false,
+        extra: Vec::new(),
         twist: 0.0,
     };
     d.add(&paper, Common { layer: "Viewports".into(), ..Default::default() }, EntityKind::Viewport(vp)).unwrap();
@@ -269,4 +272,92 @@ fn layers_past_the_cap_print_without_a_pdf_layer() {
     let c = doc.content();
     assert_eq!(pdf_read::drawn(c).iter().filter(|o| o.op == "m").count(), 4097);
     assert_eq!((pdf_read::count(c, "BDC"), pdf_read::count(c, "EMC")), (4096, 4096));
+}
+
+#[test]
+fn portrait_media_turns_landscape_sheets_for_printers() {
+    let d = layered();
+    let page = |o: serde_json::Value| read(&plot(&d, &Space::Model, &o).unwrap()).pages.into_iter().next().unwrap();
+    // The page's transforms (`cm`): the writer's own y flip, and the quarter turn when turned.
+    let cms = |p: &pdf_read::Page| -> Vec<Vec<f64>> { pdf_read::ops(&p.content).into_iter().filter(|o| o.op == "cm").map(|o| o.nums).collect() };
+    let plain = page(json!({ "paper": "Letter", "landscape": true }));
+    assert_eq!(plain.media, [0.0, 0.0, 792.0, 612.0]);
+    assert!(cms(&plain).is_empty());
+    // On portrait media: a portrait page, the sheet turned a quarter turn counterclockwise.
+    let turned = page(json!({ "paper": "Letter", "landscape": true, "portraitMedia": true }));
+    assert_eq!(turned.media, [0.0, 0.0, 612.0, 792.0]);
+    assert!(cms(&turned).iter().any(|m| m == &[0.0, 1.0, -1.0, 0.0, 612.0, 0.0]), "{:?}", cms(&turned));
+    // A portrait sheet is not turned.
+    let portrait = page(json!({ "paper": "Letter", "landscape": false, "portraitMedia": true }));
+    assert_eq!(portrait.media, [0.0, 0.0, 612.0, 792.0]);
+    assert!(cms(&portrait).is_empty());
+}
+
+/// The page-space centre and bounds of each image drawn (`Do`): the image's unit square mapped
+/// through the transformation matrix it is drawn under.
+fn image_boxes(content: &str) -> Vec<((f64, f64), [f64; 4])> {
+    let mut stack = vec![[1.0, 0.0, 0.0, 1.0, 0.0, 0.0]];
+    let mut out = Vec::new();
+    for o in pdf_read::ops(content) {
+        let ctm = *stack.last().expect("a graphics state");
+        match o.op.as_str() {
+            "q" => stack.push(ctm),
+            "Q" => {
+                stack.pop();
+            }
+            "cm" if o.nums.len() == 6 => {
+                let m = [o.nums[0], o.nums[1], o.nums[2], o.nums[3], o.nums[4], o.nums[5]];
+                *stack.last_mut().expect("a graphics state") = pdf_read::mul(m, ctm);
+            }
+            "Do" => {
+                let at = |x: f64, y: f64| (ctm[0] * x + ctm[2] * y + ctm[4], ctm[1] * x + ctm[3] * y + ctm[5]);
+                let corners = [at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0), at(1.0, 1.0)];
+                let b =
+                    corners.iter().fold([f64::MAX, f64::MAX, f64::MIN, f64::MIN], |b, &(x, y)| [b[0].min(x), b[1].min(y), b[2].max(x), b[3].max(y)]);
+                out.push((at(0.5, 0.5), b));
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+#[test]
+fn a_raster_image_turns_with_the_sheet_on_portrait_media() {
+    let mut d = layered();
+    let rgba = [255, 0, 0, 255, 0, 255, 0, 255, 0, 0, 255, 255, 255, 255, 255, 255];
+    d.rasters.insert("site.png", std::sync::Arc::new(cadcraft_doc::Raster::new(2, 2, rgba.to_vec()).unwrap()));
+    // Wider than tall and away from the sheet's centre, so a missed turn shows in both its
+    // place and its shape.
+    let img = cadcraft_doc::Image {
+        insert: Vec3::new(10.0, 5.0, 0.0),
+        u: Vec3::new(20.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 5.0, 0.0),
+        size: Vec2::new(2.0, 2.0),
+        path: "site.png".into(),
+        name: "site".into(),
+        clip: Vec::new(),
+        clipping: false,
+        display: 1,
+        brightness: 50,
+        contrast: 50,
+        fade: 0,
+        pixel_size: Vec2::ZERO,
+        resolution_units: 0,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Image(img)).unwrap();
+    let page = |o: serde_json::Value| read(&plot(&d, &Space::Model, &o).unwrap()).pages.into_iter().next().unwrap();
+    let plain = image_boxes(&page(json!({ "paper": "Letter", "landscape": true })).content);
+    let turned_page = page(json!({ "paper": "Letter", "landscape": true, "portraitMedia": true }));
+    let turned = image_boxes(&turned_page.content);
+    assert_eq!((plain.len(), turned.len()), (1, 1), "one image on each page");
+    let ((px, py), pb) = plain[0];
+    let ((tx, ty), tb) = turned[0];
+    // The sheet's (x, y) lands at (h - y, x) on the turned page, h the sheet's height (612 pt).
+    assert!((tx - (612.0 - py)).abs() < 0.01 && (ty - px).abs() < 0.01, "plain centre ({px}, {py}), turned ({tx}, {ty})");
+    // Its width on the sheet becomes its height on the page.
+    assert!(((tb[3] - tb[1]) - (pb[2] - pb[0])).abs() < 0.01 && ((tb[2] - tb[0]) - (pb[3] - pb[1])).abs() < 0.01, "plain {pb:?}, turned {tb:?}");
+    // And it stays on the page.
+    let m = turned_page.media;
+    assert!(tb[0] >= m[0] && tb[1] >= m[1] && tb[2] <= m[2] && tb[3] <= m[3], "{tb:?} outside {m:?}");
 }

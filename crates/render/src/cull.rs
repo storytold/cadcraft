@@ -2,16 +2,17 @@
 //! decides it for every build, screen or plot: the window a build culls against, whether an
 //! object reaches it, and which entities of a block reference reach it once the window is
 //! brought into the block's coordinates. Nested references are culled the same way at each
-//! level. An object without measurable bounds (an infinite line, a ray) always reaches, and so
-//! does a POINT, or a reference to a block that draws one: a point's marker (PDMODE, PDSIZE) can
-//! be any size, and its bounds are only the point.
+//! level. An object without measurable bounds (an infinite line, a ray) always reaches, and so do
+//! the objects that draw past theirs, and a reference to a block that holds one: a POINT, whose
+//! marker (PDMODE, PDSIZE) can be any size, and a clipped reference, whose plotted frame
+//! (XCLIPFRAME) can reach past the block.
 //!
 //! A model-space plot with a view culls (its view grown by [`MARGIN`]); other builds cull
 //! nothing. A builder holds its window in `Builder::cull`.
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Space, entity_bounds};
 use cadcraft_geom::{Bounds2, Mat3};
@@ -39,23 +40,34 @@ pub(crate) fn entity_reaches(d: &Drawing, e: &Entity, window: &Bounds2) -> bool 
     reaches(&cull_bounds(d, e, 0), window)
 }
 
-/// The bounds a top-level object is culled by: its own, or none (it always reaches) for a point
-/// or a reference to a block that draws points.
+/// The bounds a top-level object is culled by: its own, or none (it always reaches) for one that
+/// draws past them ([`draws_past_bounds`]) or a reference to a block that does.
 fn cull_bounds(d: &Drawing, e: &Entity, depth: usize) -> Bounds2 {
-    let draws_points = |name: &str| d.block(name).is_some_and(|blk| block_bounds(d, blk).points);
-    let points = match &e.kind {
-        EntityKind::Point(_) => true,
-        EntityKind::Insert(ins) => draws_points(&ins.block),
-        EntityKind::Dimension(dm) => dm.block.as_deref().is_some_and(draws_points),
-        EntityKind::MLeader(m) => m.block.as_ref().is_some_and(|ins| draws_points(&ins.block)),
-        _ => false,
-    };
-    if points { Bounds2::EMPTY } else { entity_bounds(d, e, depth) }
+    let in_block = |name: &str| d.block(name).is_some_and(|blk| block_bounds(d, blk).past);
+    let past = draws_past_bounds(e)
+        || match &e.kind {
+            EntityKind::Insert(ins) => in_block(&ins.block),
+            EntityKind::Dimension(dm) => dm.block.as_deref().is_some_and(in_block),
+            EntityKind::MLeader(m) => m.block.as_ref().is_some_and(|ins| in_block(&ins.block)),
+            _ => false,
+        };
+    if past { Bounds2::EMPTY } else { entity_bounds(d, e, depth) }
 }
 
-/// Whether `blk`, or a definition it draws through references (`nested`), has a POINT.
-fn has_points(blk: &Block, nested: &Nested) -> bool {
-    let any = |b: &Block| b.entities.iter().any(|e| matches!(e.kind, EntityKind::Point(_)));
+/// Whether `e` itself can draw past its measured bounds: a point's marker, the frame of a clipped
+/// reference.
+fn draws_past_bounds(e: &Entity) -> bool {
+    match &e.kind {
+        EntityKind::Point(_) => true,
+        EntityKind::Insert(ins) => ins.clip.as_ref().is_some_and(|c| c.active()),
+        _ => false,
+    }
+}
+
+/// Whether `blk`, or a definition it draws through references (`nested`), holds an object that
+/// draws past its bounds.
+fn block_draws_past(blk: &Block, nested: &Nested) -> bool {
+    let any = |b: &Block| b.entities.iter().any(|e| draws_past_bounds(e));
     any(blk) || nested.iter().any(|(_, def)| def.as_deref().is_some_and(any))
 }
 
@@ -101,18 +113,19 @@ impl BlockReach {
 struct Measured {
     bounds: Arc<Vec<Bounds2>>,
     extent: Option<Bounds2>,
-    /// The block, or one drawn through it, has a POINT (see [`cull_bounds`]).
-    points: bool,
+    /// The block, or one drawn through it, holds an object that draws past its bounds
+    /// ([`draws_past_bounds`]).
+    past: bool,
 }
 
 impl Measured {
-    fn new(bounds: Vec<Bounds2>, points: bool) -> Self {
+    fn new(bounds: Vec<Bounds2>, past: bool) -> Self {
         let extent = if bounds.is_empty() || bounds.iter().any(Bounds2::is_empty) {
             None
         } else {
             Some(bounds.iter().fold(Bounds2::EMPTY, |a, b| a.union(b)))
         };
-        Measured { bounds: Arc::new(bounds), extent, points }
+        Measured { bounds: Arc::new(bounds), extent, past }
     }
 }
 
@@ -123,8 +136,13 @@ const MAX_BLOCKS: usize = 512;
 /// missing when measured).
 type Nested = Vec<(String, Option<Arc<Block>>)>;
 
-/// (definition, drawing key, the definitions it reaches, its measured bounds).
-type Entry = (Arc<Block>, u64, Nested, Measured);
+/// [`Nested`] as the cache keeps it.
+type NestedRefs = Vec<(String, Option<Weak<Block>>)>;
+
+/// (definition, drawing key, the definitions it reaches, its measured bounds). The definitions are
+/// held weakly: a closed drawing's blocks are freed, and an address is not reused while an entry
+/// names it.
+type Entry = (Weak<Block>, u64, NestedRefs, Measured);
 
 static CACHE: Mutex<Vec<Entry>> = Mutex::new(Vec::new());
 
@@ -188,42 +206,49 @@ fn nested(d: &Drawing, blk: &Block) -> Nested {
     out
 }
 
+/// Whether the cached definition `kept` is `blk`.
+fn same(kept: &Weak<Block>, blk: &Arc<Block>) -> bool {
+    std::ptr::eq(kept.as_ptr(), Arc::as_ptr(blk))
+}
+
 /// Whether the definitions `nested` were measured with are still the drawing's.
-fn unchanged(d: &Drawing, nested: &Nested) -> bool {
+fn unchanged(d: &Drawing, nested: &NestedRefs) -> bool {
     nested.iter().all(|(name, def)| match (d.block(name), def) {
-        (Some(now), Some(then)) => Arc::ptr_eq(now, then),
+        (Some(now), Some(then)) => same(then, now),
         (None, None) => true,
         _ => false,
     })
 }
 
 /// The bounds of every entity of `blk` (block coordinates, draw order), measured once per block
-/// definition, drawing key ([`drawing_key`]) and set of nested definitions. The cache holds the definitions
-/// themselves, so an edited block, or an edited block nested in it, is measured again.
+/// definition, drawing key ([`drawing_key`]) and set of nested definitions. The cache names the
+/// definitions themselves, so an edited block, or an edited block nested in it, is measured again.
 fn block_bounds(d: &Drawing, blk: &Arc<Block>) -> Measured {
     let key = drawing_key(d);
     if let Ok(cache) = CACHE.lock()
-        && let Some((_, _, _, b)) = cache.iter().find(|(blk2, k, n, _)| *k == key && Arc::ptr_eq(blk2, blk) && unchanged(d, n))
+        && let Some((_, _, _, b)) = cache.iter().find(|(blk2, k, n, _)| *k == key && same(blk2, blk) && unchanged(d, n))
     {
         return b.clone();
     }
     let deps = nested(d, blk);
-    // A point, or (when this block draws points anywhere) a reference, has no bounds to cull by.
-    let points = has_points(blk, &deps);
+    // An object that draws past its bounds, or (when this block holds one anywhere) a reference,
+    // has no bounds to cull by.
+    let past = block_draws_past(blk, &deps);
     let measure = |e: &Entity| match &e.kind {
-        EntityKind::Point(_) => Bounds2::EMPTY,
-        EntityKind::Insert(_) if points => Bounds2::EMPTY,
-        EntityKind::Dimension(dm) if points && dm.block.is_some() => Bounds2::EMPTY,
-        EntityKind::MLeader(m) if points && m.block.is_some() => Bounds2::EMPTY,
+        _ if draws_past_bounds(e) => Bounds2::EMPTY,
+        EntityKind::Insert(_) if past => Bounds2::EMPTY,
+        EntityKind::Dimension(dm) if past && dm.block.is_some() => Bounds2::EMPTY,
+        EntityKind::MLeader(m) if past && m.block.is_some() => Bounds2::EMPTY,
         _ => entity_bounds(d, e, 1),
     };
-    let bounds = Measured::new(blk.entities.iter().map(|e| measure(e)).collect(), points);
+    let bounds = Measured::new(blk.entities.iter().map(|e| measure(e)).collect(), past);
     if let Ok(mut cache) = CACHE.lock() {
-        cache.retain(|(blk2, k, _, _)| !(*k == key && Arc::ptr_eq(blk2, blk)));
+        cache.retain(|(blk2, k, _, _)| blk2.strong_count() > 0 && !(*k == key && same(blk2, blk)));
         if cache.len() >= MAX_BLOCKS {
             cache.remove(0);
         }
-        cache.push((blk.clone(), key, deps, bounds.clone()));
+        let deps = deps.into_iter().map(|(name, def)| (name, def.as_ref().map(Arc::downgrade))).collect();
+        cache.push((Arc::downgrade(blk), key, deps, bounds.clone()));
     }
     bounds
 }
@@ -261,6 +286,14 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_frees_the_blocks_of_a_closed_drawing() {
+        let d = Drawing::new_imperial();
+        let blk = block("CullFreed", vec![line((0.0, 0.0), (1.0, 0.0))]);
+        let _ = block_reach(&d, &blk);
+        assert_eq!(Arc::strong_count(&blk), 1);
+    }
+
+    #[test]
     fn points_and_blocks_drawing_points_always_reach() {
         let mut d = Drawing::new_imperial();
         let window = Bounds2::from_points([Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)]);
@@ -288,6 +321,20 @@ mod tests {
             s.width_factor = 2.0;
         }
         assert_ne!(drawing_key(&d), before, "MTEXT bounds in blocks follow the style's width factor");
+    }
+
+    #[test]
+    fn clipped_references_and_blocks_holding_one_always_reach() {
+        let mut d = Drawing::new_imperial();
+        let window = Bounds2::from_points([Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)]);
+        d.blocks.insert("CullClipped".into(), block("CullClipped", vec![line((0.0, 0.0), (1.0, 0.0))]));
+        let EntityKind::Insert(mut ins) = insert_kind("CullClipped") else { panic!("an insert") };
+        ins.insert = Vec3::new(100.0, 0.0, 0.0);
+        assert!(!entity_reaches(&d, &Entity::new(Handle(1), EntityKind::Insert(ins.clone())), &window));
+        ins.clip = Some(cadcraft_doc::ClipBoundary::new(vec![Vec2::new(-200.0, -200.0), Vec2::new(200.0, 200.0)]));
+        assert!(entity_reaches(&d, &Entity::new(Handle(2), EntityKind::Insert(ins.clone())), &window));
+        d.blocks.insert("CullClipOuter".into(), block("CullClipOuter", vec![EntityKind::Insert(ins)]));
+        assert!(entity_reaches(&d, &Entity::new(Handle(3), insert_kind("CullClipOuter")), &window));
     }
 
     fn insert_kind(name: &str) -> EntityKind {
