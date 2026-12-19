@@ -232,3 +232,22 @@ fn a_file_in_other_units_is_scaled_to_this_drawings_units() {
         assert!(near(scale_of(&s), (1.0, 1.0)), "INSUNITS {units}: {:?}", scale_of(&s));
     }
 }
+
+/// An annotative block keeps the scale asked for: the drawing's units do not change its size.
+#[test]
+fn an_annotative_block_is_not_converted_to_this_drawings_units() {
+    hooks();
+    let dir = TempDir::new("insert-units-anno");
+    let part = dir.file("inches.dxf", "0,0");
+    let mut s = Session::new();
+    s.execute("units", &json!({ "insunits": 6 })).unwrap();
+    s.execute("insert", &json!({ "file": part, "at": [0, 0] })).unwrap();
+    let d = s.doc_mut().unwrap();
+    let mut blk = d.block("inches").unwrap().as_ref().clone();
+    assert_eq!(blk.units, 1);
+    blk.annotative = true;
+    d.blocks.insert("inches".into(), std::sync::Arc::new(blk));
+    s.execute("insert", &json!({ "name": "inches", "at": [5, 0] })).unwrap();
+    let last = s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.scale.x) } else { None }).last().unwrap();
+    assert!((last - 1.0).abs() < 1e-12, "{last}");
+}

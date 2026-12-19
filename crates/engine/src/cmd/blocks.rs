@@ -316,8 +316,8 @@ fn insert_scaled(
     grid: Grid,
 ) -> Result<Handle> {
     let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
-    // The block's units to this drawing's, on top of the scale asked for (an xref is not converted).
-    let f = if blk.xref_path.is_some() { 1.0 } else { insert_file::units_factor(blk.units, s.doc()?) };
+    // The block's units to this drawing's, on top of the scale asked for (an xref or an annotative block is not converted).
+    let f = if blk.xref_path.is_some() || blk.annotative { 1.0 } else { insert_file::units_factor(blk.units, s.doc()?) };
     let scale = Vec3::new(scale.x * f, scale.y * f, scale.z * f);
     let mut ins = insert_entity(&blk, at, scale, rotation, base);
     grid.apply(&mut ins);
