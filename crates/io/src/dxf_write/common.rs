@@ -292,6 +292,42 @@ pub(super) fn attrib_common(e: &Entity, a: &Attrib, base: Option<&Common>) -> (C
     (c, base)
 }
 
+/// MTEXT contents as DXF writes them: encoded ([`encode_contents`]), in 250-character group 3
+/// chunks with the rest in group 1.
+///
+/// [`encode_contents`]: crate::dxf_read::mtext_dxf::encode_contents
+pub(super) fn contents_tags(w: &mut W, contents: &str) {
+    let chunks = contents_chunks(&crate::dxf_read::mtext_dxf::encode_contents(contents));
+    let n = chunks.len();
+    for (i, c) in chunks.into_iter().enumerate() {
+        w.s(if i + 1 == n { 1 } else { 3 }, c);
+    }
+    if n == 0 {
+        w.s(1, "");
+    }
+}
+
+/// Encoded contents cut into chunks of at most 250 characters. A chunk never ends on a caret:
+/// every caret in encoded contents starts a pair (`^ `, `^I`, `^J`), and a reader that decodes
+/// each group on its own (the DWG bridge does) would read a pair cut in two as the literal text
+/// `^` and `J`.
+fn contents_chunks(encoded: &str) -> Vec<String> {
+    const MAX: usize = 250;
+    let chars: Vec<char> = encoded.chars().collect();
+    let mut out = Vec::with_capacity(chars.len() / MAX + 1);
+    let mut start = 0;
+    while start < chars.len() {
+        let mut end = (start + MAX).min(chars.len());
+        // Step back over carets, but never to an empty chunk.
+        while end < chars.len() && end - start > 1 && chars.get(end - 1) == Some(&'^') {
+            end -= 1;
+        }
+        out.push(chars.get(start..end).unwrap_or_default().iter().collect());
+        start = end;
+    }
+    out
+}
+
 /// A multiline attribute's groups after its own (DXF 2007 and later): attribute type 2 (ATTRIB)
 /// or 4 (ATTDEF), its alignment point, then its text as embedded MTEXT (`101 Embedded Object`).
 /// Only what differs from unrotated text goes in the embedded object, as AutoCAD writes it.
@@ -307,15 +343,7 @@ pub(super) fn multiline_tags(w: &mut W, a: &Attrib, attdef: bool) {
     w.f(46, 0.0);
     w.i(71, i64::from(m.attach));
     w.i(72, 5);
-    let chars: Vec<char> = crate::dxf_read::mtext_dxf::encode_contents(&m.contents).chars().collect();
-    let chunks: Vec<String> = chars.chunks(250).map(|c| c.iter().collect()).collect();
-    let n = chunks.len();
-    for (i, c) in chunks.iter().enumerate() {
-        w.s(if i + 1 == n { 1 } else { 3 }, c.clone());
-    }
-    if n == 0 {
-        w.s(1, "");
-    }
+    contents_tags(w, &m.contents);
     w.s(7, &m.style);
     if m.rotation != 0.0 {
         w.p(11, Vec3::new(m.rotation.cos(), m.rotation.sin(), 0.0));
@@ -640,5 +668,52 @@ pub(super) fn text_tags(
                 w.i(73, v);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod contents_chunk_tests {
+    use super::contents_chunks;
+
+    fn check(encoded: &str) -> Vec<String> {
+        let chunks = contents_chunks(encoded);
+        assert_eq!(chunks.concat(), encoded, "the chunks join back to the contents");
+        for c in &chunks {
+            assert!(c.chars().count() <= 250, "a chunk holds at most 250 characters");
+            assert!(!c.is_empty());
+        }
+        for c in chunks.iter().take(chunks.len().saturating_sub(1)) {
+            assert!(!c.ends_with('^'), "a caret pair is never cut: {c:?}");
+        }
+        chunks
+    }
+
+    #[test]
+    fn a_caret_pair_at_the_cut_moves_to_the_next_chunk() {
+        for pair in ["^J", "^I", "^ "] {
+            let encoded = format!("{}{pair}B", "A".repeat(249));
+            let chunks = check(&encoded);
+            assert_eq!(chunks.len(), 2);
+            assert_eq!(chunks.get(1).map(String::as_str), Some(format!("{pair}B").as_str()));
+        }
+    }
+
+    #[test]
+    fn chunks_without_a_caret_at_the_cut_are_unchanged() {
+        let encoded = "A".repeat(600);
+        let lens: Vec<usize> = check(&encoded).iter().map(|c| c.chars().count()).collect();
+        assert_eq!(lens, [250, 250, 100]);
+        assert!(check("").is_empty());
+        assert_eq!(check("A^JB"), ["A^JB"]);
+    }
+
+    #[test]
+    fn runs_of_caret_pairs_are_never_cut() {
+        for lead in 0..4 {
+            let encoded = format!("{}{}", "A".repeat(lead), "^J".repeat(400));
+            check(&encoded);
+        }
+        // Multi-byte characters count as one each.
+        check(&format!("{}^J", "é".repeat(249)));
     }
 }

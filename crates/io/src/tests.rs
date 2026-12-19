@@ -1910,6 +1910,8 @@ fn full_dim_style() -> DimStyle {
         alt_round: 0.005,
         alt_unit: 6,
         alt_zero_suppression: 4,
+        alt_tol_zero_tight: 3,
+        user_positioned_text: true,
         angular_unit: 1,
         suppress_ext1: true,
         suppress_ext2: true,
@@ -4229,7 +4231,10 @@ fn mirrored_text_extrusion_keeps_its_footprint() {
     let a = t.align_pt.expect("right-justified text has an alignment point");
     assert!((a.x - 10.0).abs() < 1e-9 && (a.y - 5.0).abs() < 1e-9, "{a:?}");
     let list = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
-    assert!((list.bounds.max.x - 10.0).abs() < 1e-6 && list.bounds.min.x < 9.5, "drawn left of (10,5): {:?}", list.bounds);
+    // The footprint ends at the alignment point: in the Hershey table 'B' inks 0.2
+    // short of its advance, so the drawn right edge stops that much (1/30 at this
+    // height) short of 10 rather than flush on it.
+    assert!(list.bounds.max.x <= 10.0 + 1e-9 && list.bounds.max.x > 9.9 && list.bounds.min.x < 9.5, "drawn left of (10,5): {:?}", list.bounds);
 }
 
 #[test]
@@ -5916,4 +5921,44 @@ fn a_definition_past_the_index_budget_matches_its_last_tag() {
     let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).expect("add");
     assert_eq!(read_attrib_layer(&d, h).as_deref(), Some("LAST"), "entget reads the matching definition");
     assert_eq!(written_attrib_layer(&d).as_deref(), Some("LAST"), "the written ATTRIB keeps the definition's layer");
+}
+
+/// When two records name the same handle, the entity of that handle keeps the first non-empty
+/// xdata among them, as one record after the other gave it: with the records read on several
+/// threads (thousands of them), a duplicate after an entity with xdata leaves it alone, and one
+/// after an entity without gives it its own.
+#[test]
+fn duplicate_handles_keep_the_first_non_empty_xdata() {
+    let count = 3000;
+    // Every seventh record repeats the handle of the one before it, with its own xdata. Of the
+    // records before a repeat, every other one has xdata of its own and every other one none.
+    let handle = |i: usize| if i.is_multiple_of(7) { i - 1 } else { i };
+    let xdata = |i: usize| match (i % 7, (i + 1) % 14) {
+        (0, _) => Some(format!("DUP{i}")),
+        (6, 7) => None,
+        _ => Some(format!("ORIG{i}")),
+    };
+    let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
+    for i in 1..=count {
+        text += &format!("0\nLINE\n5\n{:X}\n8\n0\n10\n{i}\n20\n0\n11\n{i}\n21\n1\n", handle(i) + 0x100);
+        if let Some(v) = xdata(i) {
+            text += &format!("1001\nAPP\n1000\n{v}\n");
+        }
+    }
+    text += "0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let kept = |h: usize| -> Option<String> {
+        let e = d.model.get(cadcraft_doc::Handle(h as u64 + 0x100))?;
+        e.common.xdata.iter().find(|t| t.code == 1000).map(|t| t.value.clone())
+    };
+    let (mut own, mut given) = (0, 0);
+    for i in (1..=count).filter(|i| i % 7 != 0) {
+        let expected = xdata(i).or_else(|| xdata(i + 1));
+        assert_eq!(kept(i), expected, "handle of record {i}");
+        if i % 7 == 6 {
+            if xdata(i).is_some() { own += 1 } else { given += 1 }
+        }
+    }
+    // Both cases come up, many times over.
+    assert!(own > 100 && given > 100, "{own} {given}");
 }

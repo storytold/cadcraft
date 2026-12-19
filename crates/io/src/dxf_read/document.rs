@@ -521,21 +521,32 @@ pub(super) fn count_skipped(skipped: &mut std::collections::BTreeMap<String, usi
     }
 }
 
-/// Records between sections, which [`sections`] passes over: everything after an ENDSEC up to the
-/// next SECTION. Stray ENDSECs and the EOF hold nothing and don't count.
-pub(super) fn outside_sections(tags: &[Tag]) -> usize {
+/// Count records outside sections and check the delimiters that `section_slices` leaves out.
+/// A cut between complete pairs parses successfully, even in the middle of a section.
+pub(super) fn check_sections(tags: &[Tag], skipped: &mut std::collections::BTreeMap<String, usize>, notes: &mut Vec<String>) {
     let mut inside = false;
+    let mut missing_endsec = false;
+    let mut eof = false;
     let mut n = 0usize;
     for t in tags.iter().filter(|t| t.code == 0) {
-        match t.str().as_str() {
-            "SECTION" => inside = true,
-            "ENDSEC" => inside = false,
-            "EOF" => {}
+        match t.str_ref().map(str::trim_end) {
+            Some("SECTION") => {
+                missing_endsec |= inside;
+                inside = true;
+            }
+            Some("ENDSEC") => inside = false,
+            Some("EOF") => eof = true,
             _ if !inside => n = n.saturating_add(1),
             _ => {}
         }
     }
-    n
+    count_skipped(skipped, "(no section)", n);
+    // A single cut can remove both markers. Report it once, without guessing how much was lost.
+    if !eof {
+        notes.push("The DXF file had no EOF marker. The drawing may be incomplete.".into());
+    } else if inside || missing_endsec {
+        notes.push("A DXF section had no ENDSEC marker. The drawing may be incomplete.".into());
+    }
 }
 
 /// A SORTENTSTABLE (DXF Reference, OBJECTS section): after its AcDbSortentsTable marker, the

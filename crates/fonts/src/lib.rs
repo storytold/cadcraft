@@ -36,6 +36,20 @@ pub use craft_fonts::{CRAFT_FONTS, CraftFont};
 /// Name of the built-in font.
 pub const BUILTIN_FONT: &str = "CADCraft Stroke";
 
+/// Whether a style font name denotes an SHX font. An extensionless installed outline font keeps
+/// its outline behavior; an unrecognized bare name is treated as an SHX name without `.shx`.
+pub fn is_shx_name(name: &str) -> bool {
+    let name = name.trim();
+    if name.is_empty() || name.eq_ignore_ascii_case(BUILTIN_FONT) {
+        return false;
+    }
+    let file = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    if let Some((_, extension)) = file.rsplit_once('.') {
+        return extension.eq_ignore_ascii_case("shx");
+    }
+    ttf::find(name).is_none()
+}
+
 /// One laid-out run of text: strokes in local coordinates (baseline at y = 0, x from 0).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Run {
@@ -738,6 +752,84 @@ pub fn place_text(
 mod tests {
     use super::*;
 
+    /// Only the documented glyphs ink past their advance (the extents overhang
+    /// table in cadcraft-doc mirrors this list): a typo introducing ink past
+    /// another glyph's advance fails here.
+    #[test]
+    fn only_the_documented_glyphs_ink_past_their_advance() {
+        let inked_past: Vec<char> = (0x20u32..=0x2FFF)
+            .filter_map(char::from_u32)
+            .filter_map(|c| {
+                let (width, strokes) = stroke::glyph(c)?;
+                let max_x = strokes
+                    .split_whitespace()
+                    .flat_map(|tok| tok.chars().enumerate().filter(|(i, _)| i % 2 == 0).filter_map(|(_, x)| x.to_digit(10)))
+                    .max()?;
+                (max_x as f64 > width).then_some(c)
+            })
+            .collect();
+        assert_eq!(inked_past, ['\\']);
+    }
+
+    /// Relational invariants between glyph advances and outlines, so widening
+    /// or reshaping one glyph cannot pass merely by staying inside the grid
+    /// bounds checked above. These assert relationships (equal/shared/widest/
+    /// narrowest), not the calibrated measurements themselves.
+    #[test]
+    fn glyph_advances_and_outlines_keep_their_relationships() {
+        let advance = |c: char| stroke::glyph(c).unwrap().0;
+        let points = |c: char| stroke::strokes(stroke::glyph(c).unwrap().1).into_iter().flatten().collect::<Vec<_>>();
+        let max_y = |c: char| points(c).iter().map(|p| p.1).fold(f64::MIN, f64::max);
+        let min_y = |c: char| points(c).iter().map(|p| p.1).fold(f64::MAX, f64::min);
+
+        // Tabular figures: every digit shares one advance, '1' included
+        // (Hershey Simplex figures are tabular).
+        for d in "123456789".chars() {
+            assert_eq!(advance(d), advance('0'), "digit {d} advance differs from '0'");
+        }
+
+        // M and W are equal, and at least as wide as every other capital.
+        assert_eq!(advance('M'), advance('W'));
+        for c in 'A'..='Z' {
+            if c != 'M' && c != 'W' {
+                assert!(advance('M') >= advance(c), "'M' narrower than {c}");
+            }
+        }
+
+        // Flat-topped capitals share the cap height; no capital but Q descends
+        // below the baseline, and no digit does.
+        let cap = max_y('H');
+        for c in "EFI".chars() {
+            assert_eq!(max_y(c), cap, "{c} does not reach the cap height 'H' reaches");
+        }
+        for c in 'A'..='Z' {
+            if c != 'Q' {
+                assert!(min_y(c) >= 0.0, "capital {c} descends below the baseline");
+            }
+        }
+        for c in '0'..='9' {
+            assert!(min_y(c) >= 0.0, "digit {c} descends below the baseline");
+        }
+
+        // Lowercase letters do not descend except the descender letters.
+        for c in 'a'..='z' {
+            if !"gjpqy".contains(c) {
+                assert!(min_y(c) >= 0.0, "lowercase {c} descends below the baseline");
+            }
+        }
+
+        // 'i' is the narrowest lowercase letter; 'm' or 'w' is the widest.
+        let lowercase_advances: Vec<f64> = ('a'..='z').map(advance).collect();
+        let narrowest = lowercase_advances.iter().cloned().fold(f64::MAX, f64::min);
+        let widest = lowercase_advances.iter().cloned().fold(f64::MIN, f64::max);
+        assert_eq!(advance('i'), narrowest, "'i' is not the narrowest lowercase letter");
+        assert!(advance('m') == widest || advance('w') == widest, "neither 'm' nor 'w' is the widest lowercase letter");
+
+        // The space advances without drawing ink.
+        let (space_advance, space_spec) = stroke::glyph(' ').unwrap();
+        assert!(space_advance > 0.0 && space_spec.trim().is_empty());
+    }
+
     /// A TEXT that starts with neutral characters before a Hebrew word ("- פרוייקט") keeps them
     /// on the left, as `AutoCAD` draws it; the line's own direction (first strong character) would
     /// put the dash on the right (#2500).
@@ -809,8 +901,13 @@ mod tests {
             let (w, spec) = stroke::glyph(c).unwrap();
             for st in stroke::strokes(spec) {
                 for (x, y) in st {
-                    assert!(x >= 0.0 && x <= w, "{c:?} x={x} w={w}");
-                    assert!((-2.0..=6.0).contains(&y), "{c:?} y={y}");
+                    // Ink may run into the gap after the glyph's own width (the
+                    // backslash's tail does, in the Hershey table), but not past
+                    // the advance plus the gap.
+                    assert!(x >= 0.0 && x <= w + stroke::GAP, "{c:?} x={x} w={w}");
+                    // Hershey's tall symbols (parens, brackets, '#', '/') overshoot
+                    // the cap height by one grid unit.
+                    assert!((-2.0..=7.0).contains(&y), "{c:?} y={y}");
                 }
             }
         }
@@ -1003,6 +1100,7 @@ mod ttf_tests {
 
     #[test]
     fn font_alt_that_is_not_installed_keeps_the_stroke_font() {
+        let _prefs = crate::ttf::PREFS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         crate::ttf::set_fallback_fonts(" no-such-font-130 ; . ,other-missing ");
         assert_eq!(crate::ttf::fallback_fonts(), "no-such-font-130, other-missing");
         crate::ttf::set_fallback_fonts("");
