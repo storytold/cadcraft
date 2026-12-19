@@ -102,8 +102,8 @@ pub(crate) fn mtext(b: &mut Builder, ctx: &Ctx, layer: &str, t: &cadcraft_doc::M
             _ => Ink { rgb: Rgb(255, 255, 255), aci7: false, aci: 0 },
         };
         b.tris(ctx, fill_ink, &tris);
-        if use_mask && let Some(p) = b.list.prims.get_mut(n) {
-            p.kind = super::Kind::Mask;
+        if use_mask {
+            b.mask(n);
         }
     }
     for p in &l.pieces {

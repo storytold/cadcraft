@@ -794,6 +794,26 @@ pub struct CursorSnap {
     pub track: Option<Track>,
     /// An acquisition is pending: update again after [`DWELL`] even if the cursor rests.
     pub wait: bool,
+    /// Where grid snap puts the cursor (SNAPMODE on, rectangular or isometric), before object
+    /// snaps, tracking and ortho: where the crosshair is drawn. `None` when grid snap is off or
+    /// PolarSnap steps along the tracking paths instead.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid: Option<Vec2>,
+}
+
+/// The grid point snap mode puts `raw` on: the isometric lattice with isometric snap style, the
+/// rectangular snap grid otherwise. `None` when snap mode is off or set to PolarSnap.
+fn grid_point(doc: &Drawing, space: &Space, s: &crate::Settings, raw: Vec2) -> Option<Vec2> {
+    if !s.snapmode || s.polarsnap {
+        return None;
+    }
+    let (p, after) = super::iso::grid_snap(doc, space, s.clone(), raw);
+    if !after.snapmode {
+        // The isometric lattice took it.
+        return Some(p);
+    }
+    let (origin, angle) = super::grid_frame_in(doc, space);
+    Some(super::grid_snap(raw, doc.header.snap_unit(), origin, angle))
 }
 
 /// One cursor update's inputs besides the cursor.
@@ -843,18 +863,13 @@ impl crate::Session {
             _ => candidate_with_frozen(&doc, &space, raw, hit.as_ref(), q.aperture, &cfg, q.base, &frozen),
         };
         let wait = self.tracking.hover(cand, q.now, cfg.shift_acquire, q.shift);
+        // Grid snap (the isometric lattice with SNAPSTYL 1) moves the crosshair whatever snaps.
+        let grid = grid_point(&doc, &space, &s, raw);
         if let Some(h) = hit {
             self.tracking.last = None;
-            return CursorSnap { point: h.point, snap: Some(h), track: None, wait };
+            return CursorSnap { point: h.point, snap: Some(h), track: None, wait, grid };
         }
-        // Isometric snap (SNAPSTYL 1): its lattice in place of the rectangular grid.
-        let snapmode = s.snapmode;
-        let (raw, mut s) = super::iso::grid_snap(&doc, &space, s, raw);
-        let mut p = raw;
-        if s.snapmode && !s.polarsnap {
-            let (origin, angle) = super::grid_frame_in(&doc, &space);
-            p = super::grid_snap(p, doc.header.snap_unit(), origin, angle);
-        }
+        let mut p = grid.unwrap_or(raw);
         if let Some(mut t) = self.tracking.track_with_frozen(&doc, &space, p, q.aperture, q.tol, &cfg, q.base, &frozen) {
             // PolarSnap (SNAPTYPE 1): steps of POLARDIST, or of the snap X spacing when it is 0.
             let step = if s.polardist > 0.0 { s.polardist } else { s.snapunit.x };
@@ -865,17 +880,14 @@ impl crate::Session {
                 t = snapped;
                 self.tracking.last = Some(t.clone());
             }
-            return CursorSnap { point: t.point, snap: None, track: Some(t), wait };
+            return CursorSnap { point: t.point, snap: None, track: Some(t), wait, grid };
         }
         if let Some(b) = q.base
             && s.orthomode
             && !q.corner
         {
-            // Grid snap as it was before the isometric lattice took it (`grid_snap` turns it off),
-            // so ortho keeps whole snap steps along the isometric axes.
-            s.snapmode = snapmode;
             p = super::iso::ortho(&s, b, p);
         }
-        CursorSnap { point: p, snap: None, track: None, wait }
+        CursorSnap { point: p, snap: None, track: None, wait, grid }
     }
 }

@@ -280,3 +280,53 @@ fn time_sensitive_right_click() {
     painted(&mut app, &ctx, Vec::new(), 7.1);
     assert!(app.session.prompt_text().contains("radius"), "the typed center is entered: {}", app.session.prompt_text());
 }
+/// A single selected array offers "Edit Array", which starts ARRAYEDIT and opens the live window;
+/// a plain block reference or a multi-entity selection does not.
+#[test]
+fn a_single_selected_array_offers_array_edit() {
+    // One associative array selected -> the Insert commands plus "Edit Array".
+    let mut single = app();
+    let line = single.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+    single.run("arrayrect", json!({ "handles": [line], "rows": 1, "cols": 3, "colSpacing": 2 })).unwrap();
+    select_all(&mut single);
+    let g = vec![context_menu::object_entries(&single)];
+    assert_eq!(labels(&g), ["Block Editor", "Edit Reference In-Place", "Edit Array"]);
+    assert!(ids(&g).iter().any(|i| i == "arrayedit"));
+    // Choosing it starts ARRAYEDIT (null params) and opens the live window on the array.
+    context_menu::choose(&mut single, "arrayedit");
+    assert_eq!(single.ui.dialog.as_deref(), Some("array"));
+    assert!(single.array_dlg.is_some());
+    assert!(single.session.running.is_some(), "ARRAYEDIT is running");
+
+    // A plain block reference (not an array) keeps its entries, with no Array edit.
+    let mut plain = app();
+    let l = plain.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+    plain.run("block", json!({ "name": "Door", "base": [0, 0], "handles": [l] })).unwrap();
+    select_all(&mut plain);
+    let g = vec![context_menu::object_entries(&plain)];
+    assert_eq!(labels(&g), ["Block Editor", "Edit Reference In-Place"]);
+    assert!(!ids(&g).iter().any(|i| i == "arrayedit"));
+
+    // An array plus another entity -> no Array edit (exactly one entity required).
+    let mut many = app();
+    let l = many.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+    many.run("arrayrect", json!({ "handles": [l], "rows": 1, "cols": 3, "colSpacing": 2 })).unwrap();
+    many.run("line", json!({ "points": [[0, 5], [10, 5]] })).unwrap();
+    select_all(&mut many);
+    assert!(!ids(&context_menu::entries(&many)).iter().any(|i| i == "arrayedit"));
+}
+
+/// Choosing "Edit Array" from the context menu clears any pending command buffer, so Enter
+/// does not submit the old text into the live window.
+#[test]
+fn array_edit_from_the_context_menu_clears_a_pending_buffer() {
+    let mut app = app();
+    let line = app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone();
+    app.run("arrayrect", json!({ "handles": [line], "rows": 1, "cols": 3, "colSpacing": 2 })).unwrap();
+    select_all(&mut app);
+
+    app.cmd.buffer = "LINE 0,0 5,5".to_string();
+    context_menu::choose(&mut app, "arrayedit");
+    assert!(app.cmd.buffer.is_empty(), "the pending buffer is cleared: {}", app.cmd.buffer);
+    assert!(app.array_dlg.is_some());
+}
