@@ -665,7 +665,8 @@ struct HatchM {
     /// The pattern was asked by the Pattern option: its scale and angle follow, as at AutoCAD's
     /// -HATCH Properties.
     properties: bool,
-    /// "Select objects" mode instead of "Pick internal point"; the next HATCH starts in it again.
+    /// "Select objects" mode instead of "Pick internal point". A person's next HATCH starts in it
+    /// again; one a routine or script runs always starts at "Pick internal point" (#4310).
     selecting: bool,
 }
 
@@ -678,12 +679,16 @@ impl HatchM {
             loops: Vec::new(),
             asking: None,
             properties: false,
-            selecting: s.last_used.hatch_select,
+            selecting: s.person_input() && s.last_used.hatch_select,
         }
     }
+    /// Switch the boundary mode. Only a person's choice is remembered: a routine's would change
+    /// where the person's next HATCH starts.
     fn set_mode(&mut self, s: &mut Session, selecting: bool) {
         self.selecting = selecting;
-        s.last_used.hatch_select = selecting;
+        if s.person_input() {
+            s.last_used.hatch_select = selecting;
+        }
     }
     fn finish(&mut self, s: &mut Session) -> Result<Step> {
         add_hatches(s, &self.settings, std::mem::take(&mut self.loops))?;
@@ -1379,6 +1384,54 @@ mod tests {
         s.start("hatch").unwrap();
         assert!(s.prompt_text().contains("Pick internal point"), "{}", s.prompt_text());
         s.cancel();
+    }
+
+    /// A routine's answers reach the same prompts whatever mode a HATCH before it used (#4310):
+    /// the ring between two circles is hatched at the scale given, not the inner circle.
+    #[test]
+    fn a_routines_hatch_starts_at_the_internal_point_after_select_objects() {
+        let circle = |s: &mut Session, x: f64, r: f64| s.execute("circle", &json!({ "center": [x, 0], "radius": r })).unwrap();
+        // "Select objects" used before by a routine, then by a person.
+        for person in [false, true] {
+            let mut s = Session::new();
+            circle(&mut s, 20.0, 1.0);
+            if person {
+                for answer in ["-hatch", "s"] {
+                    s.cmdline(answer).unwrap();
+                }
+                s.cancel();
+            } else {
+                s.cmdline("(command \"-HATCH\" \"S\" (entlast) \"\" \"\")").unwrap();
+            }
+            let before: Vec<Handle> = s.doc().unwrap().model.iter().map(|e| e.handle).collect();
+            circle(&mut s, 0.0, 3.3);
+            circle(&mut s, 0.0, 3.1);
+            s.cmdline("(command \"-HATCH\" \"P\" \"ANSI31\" 0.02 0.0 '(3.2 0.0) \"\")").unwrap();
+            assert!(s.running.is_none(), "person {person}: {}", s.prompt_text());
+            let d = s.doc().unwrap();
+            let new = d.model.iter().filter(|e| !before.contains(&e.handle));
+            let hatches: Vec<&Hatch> = new.filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).collect();
+            assert_eq!(hatches.len(), 1, "person {person}: {:?}", s.log);
+            assert_eq!((hatches[0].loops.len(), hatches[0].scale), (2, 0.02), "person {person}");
+        }
+    }
+
+    /// A script's -HATCH line starts at "Pick internal point" too. A person's starts in the mode
+    /// they chose last, which a routine's choice doesn't change.
+    #[test]
+    fn only_a_person_is_offered_the_hatch_mode_they_used_last() {
+        let mut s = Session::new();
+        s.execute("circle", &json!({ "center": [20, 0], "radius": 1 })).unwrap();
+        s.cmdline("(command \"-HATCH\" \"S\" (entlast) \"\" \"\")").unwrap();
+        s.cmdline("-hatch").unwrap();
+        assert!(s.prompt_text().starts_with("-HATCH Pick internal point"), "{}", s.prompt_text());
+        s.cmdline("s").unwrap();
+        s.cancel();
+        s.script("-hatch\n").unwrap();
+        assert!(s.prompt_text().starts_with("-HATCH Pick internal point"), "{}", s.prompt_text());
+        s.cancel();
+        s.cmdline("-hatch").unwrap();
+        assert!(s.prompt_text().starts_with("-HATCH Select objects"), "{}", s.prompt_text());
     }
 
     /// A user-defined hatch is saved as one (pattern `_USER`, pattern type 0, its double flag) and
