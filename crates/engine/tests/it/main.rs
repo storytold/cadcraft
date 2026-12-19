@@ -261,6 +261,7 @@ mod trim_extend_json_pick;
 mod trim_extend_options;
 mod trim_highlight;
 mod trim_keeps_z_and_width;
+mod turkish_keyboard;
 mod ucs;
 mod ucs_drafting;
 mod undo_count;
