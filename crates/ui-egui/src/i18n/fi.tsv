@@ -1812,3 +1812,89 @@ menu	View	Näytä
 	Use spaces between dashes: positive draws, negative skips, zero marks a dot.	Erota katkoviiva-arvot välilyönneillä: positiivinen piirtää, negatiivinen ohittaa, nolla merkitsee pisteen.
 	Who Has	Kenellä auki
 	{n} in the working set	Työjoukossa: {n}
+	AI apps reach the open CADCraft window once ArtCraft Launcher › Settings › AI agents is available on this computer. Until then they work with CADCraft without a window.	AI-sovellukset saavat yhteyden avoimeen CADCraft-ikkunaan, kun ArtCraft Launcher › Settings › AI agents on käytettävissä tällä tietokoneella. Siihen asti ne käyttävät CADCraftia ilman ikkunaa.
+	AI apps work with the desktop app; the web version has no connection for them.	AI-sovellukset toimivat työpöytäsovelluksen kanssa; verkkoversiossa niille ei ole yhteyttä.
+	Black	Musta
+	Block name:	Lohkon nimi:
+	Check Parallel	Tarkista yhdensuuntaisuus
+	Combine layer property changes into one undo step?	Yhdistetäänkö tasojen ominaisuusmuutokset yhdeksi kumousvaiheeksi?
+	Combine zooms and pans into one undo step?	Yhdistetäänkö zoomaukset ja panoroinnit yhdeksi kumousvaiheeksi?
+	Edit Attributes	Muokkaa attribuutteja
+	Edit path for which xref(s)	Minkä ulkoisten viittausten polkua muokataan
+	Enter attribute tag specification	Anna attribuutin tunnisteen määritys
+	Enter attribute value specification	Anna attribuutin arvon määritys
+	Enter block name specification	Anna lohkon nimen määritys
+	Enter block(s) to list	Anna luetteloitavat lohkot
+	Enter choice, 1 to 5	Anna valinta, 1–5
+	Enter group name(s) to list	Anna luetteloitavien ryhmien nimet
+	Enter layer name to make current	Anna nykyiseksi asetettavan tason nimi
+	Enter layer name(s) to change default viewport visibility	Anna tasot, joiden oletusnäkyvyyttä näkymäikkunoissa muutetaan
+	Enter layer name(s) to list	Anna luetteloitavien tasojen nimet
+	Enter layout name(s) to list	Anna luetteloitavien asettelujen nimet
+	Enter layout to make current	Anna nykyiseksi asetettava asettelu
+	Enter maximum part height	Anna osan enimmäiskorkeus
+	Enter name list for new layer(s)	Anna uusien tasojen nimet
+	Enter name of drawing file to recover	Anna palautettavan piirustustiedoston nimi
+	Enter name(s) of new layers frozen in all viewports	Anna kaikissa näkymäikkunoissa jäädytettyjen uusien tasojen nimet
+	Enter name(s) of viewport configurations to list	Anna luetteloitavien näkymäikkunakokoonpanojen nimet
+	Enter properties to match (SELECTSIMILARMODE bit code)	Anna täsmättävät ominaisuudet (SELECTSIMILARMODE-bittikoodi)
+	Enter scale ratio (paper units:drawing units)	Anna mittakaava (paperiyksiköt:piirustusyksiköt)
+	Enter the drawing to compare with (an open drawing's name or a file path)	Anna piirustus, johon verrataan (avoimen piirustuksen nimi tai tiedostopolku)
+	Enter the output	Anna tulosteen muoto
+	Enter view name(s) to list	Anna luetteloitavien näkymien nimet
+	Enter xref(s) to list	Anna luetteloitavat ulkoiset viittaukset
+	Export Attribute Values...	Vie attribuuttien arvot...
+	Get from the drawing or [Point/Distance/Angle/Intersection]	Hae piirustuksesta tai [Point/Distance/Angle/Intersection]
+	Import Attribute Values...	Tuo attribuuttien arvot...
+	Justify Text	Tasaa teksti
+	List Fonts	Luettele fontit
+	Red, Green, Blue	Punainen, vihreä, sininen
+	Red,Green,Blue	Punainen,vihreä,sininen
+	Rename Drawing Objects...	Nimeä piirustuksen objekteja uudelleen...
+	Save layer settings with views?	Tallennetaanko tasoasetukset näkymien mukana?
+	Scale Text	Skaalaa teksti
+	Select object to count or [List/Spaces]	Valitse laskettava objekti tai [List/Spaces]
+	Select reference objects	Valitse viiteobjektit
+	Specify fourth point or	Määritä neljäs piste tai
+	Specify zoom scale factor	Määritä zoomauksen skaalauskerroin
+	Tag: {tag}	Tunniste: {tag}
+	Text Style	Tekstityyli
+	Values typed at the command line work too	Myös komentoriville kirjoitetut arvot käyvät
+	0 asks for the height each time text is placed; a fixed height is used for all text in the style.	0 kysyy korkeuden aina tekstiä sijoitettaessa; kiinteää korkeutta käytetään tyylin kaikkeen tekstiin.
+	A text style with this name already exists.	Tämänniminen tekstityyli on jo olemassa.
+	Base point	Peruspiste
+	Big Font	Big Font -fontti
+	Current text style	Nykyinen tekstityyli
+	Current text style: {style}	Nykyinen tekstityyli: {style}
+	Default template	Oletusmalli
+	Edit this plot style table in the Plot Style Manager	Muokkaa tätä tulostustyylitaulukkoa tulostustyylien hallinnassa
+	Edit...	Muokkaa...
+	Effects	Tehosteet
+	Font Name	Fontin nimi
+	Font Style	Fontin tyyli
+	Leave the default template empty to start from a blank drawing.	Jätä oletusmalli tyhjäksi, niin aloitetaan tyhjästä piirustuksesta.
+	Match text orientation to layout	Sovita tekstin suunta asetteluun
+	New Text Style	Uusi tekstityyli
+	New and the first drawing at startup use these units.	Uusi piirustus ja käynnistyksen ensimmäinen piirustus käyttävät näitä yksiköitä.
+	Not available yet: CADCraft doesn't keep this setting.	Ei vielä käytettävissä: CADCraft ei tallenna tätä asetusta.
+	Oblique Angle	Vinouskulma
+	Paper Text Height	Tekstin korkeus paperilla
+	Regular	Normaali
+	Reset	Palauta
+	Search fonts	Hae fontteja
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	Näytä yksinkertainen otsikkopalkki ikkunapainikkeita varten CADCraftin oman yläpuolella. GNOME ei piirrä sovelluksille otsikkopalkkeja, joten tämä ei noudata sen teemaa.
+	Size	Koko
+	Source	Lähde
+	Style Name	Tyylin nimi
+	The changes were not applied: {reason}	Muutoksia ei otettu käyttöön: {reason}
+	The height must be a number, 0 or more.	Korkeuden on oltava luku, 0 tai suurempi.
+	The oblique angle must be between -85 and 85 degrees.	Vinouskulman on oltava välillä −85…85 astetta.
+	The style was not renamed: {reason}	Tyyliä ei nimetty uudelleen: {reason}
+	The style {style} has been modified. Do you want to save your changes?	Tyyliä {style} on muutettu. Haluatko tallentaa muutokset?
+	The width factor must be above 0 and at most 100.	Leveyskertoimen on oltava yli 0 ja enintään 100.
+	Use Big Font	Käytä Big Font -fonttia
+	Use system title bar	Käytä järjestelmän otsikkopalkkia
+	Vertical text isn't available yet.	Pystysuora teksti ei ole vielä käytettävissä.
+	Width Factor	Leveyskerroin
+	{font} (not installed)	{font} (ei asennettu)
+	{style} (annotative)	{style} (merkintä)
