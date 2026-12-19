@@ -102,7 +102,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
     let mut ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
     // A model plot shows the saved view, twist included, as AutoCAD plots it.
-    let twist = if matches!(space, Space::Model) { d.active_model_view_twist() } else { None };
+    let twist = if matches!(space, Space::Model) { pdf::plot_view_twist(d, &o) } else { None };
     if let Some((t, c)) = twist {
         ropts.view_twist = t;
         ropts.view_center = c;
@@ -191,7 +191,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let tolerance = if tolerance.is_finite() { tolerance } else { cadcraft_render::Options::default().tolerance };
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
     // A model plot shows the saved view, twist included, as in PDF/PNG.
-    let twist = d.active_model_view_twist();
+    let twist = pdf::plot_view_twist(d, &o);
     let mut ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
     if let Some((t, c)) = twist {
         ropts.view_twist = t;
@@ -270,18 +270,40 @@ mod tests {
         let twisted = plot(&d, &Space::Model, &a4).unwrap();
         assert!(inked(&twisted, 140.0, 160.0, 60.0), "twisted 90 degrees: vertical line on the centre column");
         assert!(!inked(&twisted, 60.0, 90.0, 105.0), "twisted 90 degrees: nothing on the centre row left of centre");
+        // An explicit live Model view overrides the drawing's saved `*Active` tile: the
+        // tiled Model tab's current tile lives in the session, so its untwisted view
+        // must plot untwisted even while the saved first tile is turned.
+        let mut live_plain = a4.clone();
+        live_plain["modelView"] = json!({"twist": 0.0, "center": [0.0, 0.0]});
+        let live = plot(&d, &Space::Model, &live_plain).unwrap();
+        assert!(inked(&live, 60.0, 240.0, 105.0), "live untwisted view overrides the saved twist");
+        assert!(!inked(&live, 140.0, 160.0, 60.0), "live untwisted view is not turned by the saved tile");
+        // And an explicit twist turns a drawing whose saved tile is untwisted.
+        let mut flat = Drawing::new_metric();
+        flat.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 0.0, 0.0) })).unwrap();
+        let mut live_turned = a4.clone();
+        live_turned["modelView"] = json!({"twist": std::f64::consts::FRAC_PI_2, "center": [0.0, 0.0]});
+        let turned = plot(&flat, &Space::Model, &live_turned).unwrap();
+        assert!(inked(&turned, 140.0, 160.0, 60.0), "live twisted view turns an untwisted saved tile");
         // SVG turns with the saved view too: its viewBox is the turned line's box
         // (tall, not wide).
         let svg =
             plot(&d, &Space::Model, &json!({"output": "svg", "width": 210, "height": 297, "landscape": true, "margins": [5, 5, 5, 5]})).unwrap();
-        let svg = String::from_utf8(svg).unwrap();
-        let vb: Vec<f64> = svg
-            .split("viewBox=\"")
+        let vb = view_box(&String::from_utf8(svg).unwrap());
+        assert!(vb.len() == 4 && vb[3] > vb[2] * 10.0, "twisted SVG viewBox {vb:?}");
+        // SVG follows the live Model view the same way.
+        let mut svg_plain = json!({"output": "svg", "width": 210, "height": 297, "landscape": true, "margins": [5, 5, 5, 5]});
+        svg_plain["modelView"] = json!({"twist": 0.0, "center": [0.0, 0.0]});
+        let vb = view_box(&String::from_utf8(plot(&d, &Space::Model, &svg_plain).unwrap()).unwrap());
+        assert!(vb.len() == 4 && vb[2] > vb[3] * 10.0, "live untwisted SVG viewBox {vb:?}");
+    }
+
+    fn view_box(svg: &str) -> Vec<f64> {
+        svg.split("viewBox=\"")
             .nth(1)
             .and_then(|rest| rest.split('"').next())
             .map(|s| s.split_whitespace().filter_map(|n| n.parse().ok()).collect())
-            .unwrap_or_default();
-        assert!(vb.len() == 4 && vb[3] > vb[2] * 10.0, "twisted SVG viewBox {vb:?}");
+            .unwrap_or_default()
     }
 
     /// A window plot under a 45-degree twist clips to the rotated window, not its bounding

@@ -1101,6 +1101,14 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     if is_image && sheets.as_ref().is_some_and(|names| names.len() > 1) {
         return Err(bad(cmd, "`layouts` with several sheets needs PDF output; PNG and SVG hold one sheet, so plot each layout separately"));
     }
+    // The Model tab plots in its live view: on a tiled Model tab the current tile's twist and
+    // centre live in the session, while the drawing's saved `*Active` tiles stay at the first tile's
+    // view (the untiled record alone follows view changes).
+    if let Some(v) = s.state().ok().and_then(|st| st.model_view())
+        && let Some(o) = opts.as_object_mut()
+    {
+        o.insert("modelView".into(), json!({ "twist": v.twist, "center": [v.center.x, v.center.y] }));
+    }
     let (bytes, notes) = super::file::plot_noted(hook, s.doc()?, &space, &opts).map_err(|e| bad(cmd, e))?;
     let layout = match &sheets {
         Some(names) => names.first().cloned().unwrap_or_default(),

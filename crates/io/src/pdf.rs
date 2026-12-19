@@ -110,6 +110,10 @@ pub struct PdfOptions {
     /// Plot objects with their transparency (PDF alpha). `None` = the page setup's "Plot
     /// transparency" (off for model space).
     pub plot_transparency: Option<bool>,
+    /// The live Model tab view `(twist in radians, centre)` overriding the drawing's saved
+    /// `*Active` VPORT tile. The engine supplies it: on a tiled Model tab the current tile's view
+    /// lives in the session, and the drawing's saved tiles stay at their first tile's view.
+    pub model_view: Option<(f64, Vec2)>,
 }
 
 impl Default for PdfOptions {
@@ -135,6 +139,7 @@ impl Default for PdfOptions {
             hyperlinks: true,
             portrait_media: false,
             plot_transparency: None,
+            model_view: None,
         }
     }
 }
@@ -142,7 +147,7 @@ impl Default for PdfOptions {
 impl PdfOptions {
     /// Parse `{paper?, width?, height?, landscape?, fit?, scale?, center?, offset?: [x,y] mm,
     /// lineweights?, compress?, title?, window?: [[x1, y1], [x2, y2]], margins?: [l, b, r, t] (mm),
-    /// hyperlinks?: bool, plotTransparency?: bool}`.
+    /// hyperlinks?: bool, plotTransparency?: bool, modelView?: {twist: radians, center: [x, y]}}`.
     pub fn from_json(v: &Value) -> PdfOptions {
         let num = |k: &str| v.get(k).and_then(Value::as_f64).filter(|x| x.is_finite());
         let paper_mm = match (num("width"), num("height")) {
@@ -172,8 +177,18 @@ impl PdfOptions {
             hyperlinks: v.get("hyperlinks").and_then(Value::as_bool).unwrap_or(true),
             portrait_media: v.get("portraitMedia").and_then(Value::as_bool).unwrap_or(false),
             plot_transparency: v.get("plotTransparency").and_then(Value::as_bool),
+            model_view: model_view(v.get("modelView")),
         }
     }
+}
+
+/// `{twist: radians, center: [x, y]}` → the live Model tab view, when all values are finite.
+fn model_view(v: Option<&Value>) -> Option<(f64, Vec2)> {
+    let v = v?;
+    let twist = v.get("twist")?.as_f64()?;
+    let c = v.get("center")?.as_array()?;
+    let center = Vec2::new(c.first()?.as_f64()?, c.get(1)?.as_f64()?);
+    (c.len() == 2 && twist.is_finite() && center.is_finite()).then_some((twist, center))
 }
 
 fn offset(v: Option<&Value>) -> Option<[f64; 2]> {
@@ -257,6 +272,7 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
                 po.window = Some(w);
                 po.fit = Some(true);
                 po.compress = o.compress;
+                po.model_view = o.model_view;
                 Ok((Space::Model, po))
             })
             .collect::<Result<Vec<_>>>()?;
@@ -582,6 +598,15 @@ pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> Pd
     o
 }
 
+/// The model-space plot twist and centre: the live Model tab view [`PdfOptions::model_view`]
+/// when the engine supplied one, else the drawing's saved `*Active` viewport tile.
+pub(crate) fn plot_view_twist(d: &Drawing, o: &PdfOptions) -> Option<(f64, Vec2)> {
+    match o.model_view {
+        Some((twist, center)) => Drawing::model_plot_twist(twist, center),
+        None => d.active_model_view_twist(),
+    }
+}
+
 /// Plot one space.
 fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String)]) -> Result<SheetPage> {
     let saved = with_saved_setup(d, space, o);
@@ -609,7 +634,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         view_center: Vec2::ZERO,
     };
     // A model plot shows the saved view, twist included, as AutoCAD plots it.
-    let twist = if matches!(space, Space::Model) { d.active_model_view_twist() } else { None };
+    let twist = if matches!(space, Space::Model) { plot_view_twist(d, o) } else { None };
     if let Some((t, c)) = twist {
         ropts.view_twist = t;
         ropts.view_center = c;
@@ -647,8 +672,8 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
     let media = sheet.size * k;
     let clip_pt = match window {
         // A window plot shows only what lies inside the window (#3087), not the rest of the sheet.
-        // Under a twist the placed bounds are the rotated window's, so the clip rect is taken
-        // from those (the rectangle clip cannot follow the slanted edges; the PNG plot can).
+        // Under a twist the placed bounds are the rotated window's, so the bounding clip rect is
+        // taken from those and `clip_poly` below intersects it with the slanted window polygon.
         Some(w) => {
             let rotated;
             let placed_w = match twist {
@@ -1450,6 +1475,35 @@ mod saved_setup_tests {
         d.layouts.iter_mut().find(|l| l.name == "L1").unwrap().page.plot_area = "layout".into();
         let m = map(&d, json!({}));
         assert_eq!((m.s, m.from, m.to), (1.0, Vec2::ZERO, Vec2::ZERO));
+    }
+
+    /// The live Model view in the options overrides the drawing's saved `*Active` tile
+    /// for the sheet fit: a tiled Model tab's active tile is not the first saved tile.
+    #[test]
+    fn model_view_option_overrides_the_saved_tile_for_pdf() {
+        let mut d = Drawing::new_metric();
+        let line = EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(100.0, 50.0, 0.0) });
+        d.add(&Space::Model, Common::default(), line).unwrap();
+        let o = json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10]});
+        // 277 x 190 mm printable: the 100 x 50 unrotated extents fit at 2.77 mm/unit.
+        let plain = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &[]).unwrap();
+        assert!((plain.map.s - 2.77).abs() < 1e-9, "unrotated fit {}", plain.map.s);
+        // A live 90-degree twist swaps the extents to 50 x 100, fitted by height at 1.9 mm/unit.
+        let mut turned = o.clone();
+        turned["modelView"] = json!({"twist": std::f64::consts::FRAC_PI_2, "center": [0.0, 0.0]});
+        let live_turned = sheet(&d, &Space::Model, &PdfOptions::from_json(&turned), &[]).unwrap();
+        assert!((live_turned.map.s - 1.9).abs() < 1e-9, "live twisted fit {}", live_turned.map.s);
+        // With the saved first tile twisted, an explicit live untwisted view wins over it.
+        d.vports.push(cadcraft_doc::VportConfig {
+            name: cadcraft_doc::VportConfig::ACTIVE.into(),
+            tiles: vec![cadcraft_doc::VportTile { twist: std::f64::consts::FRAC_PI_2, center: Vec2::ZERO, ..Default::default() }],
+        });
+        let saved = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &[]).unwrap();
+        assert!((saved.map.s - 1.9).abs() < 1e-9, "saved twisted fit {}", saved.map.s);
+        let mut live_plain = o.clone();
+        live_plain["modelView"] = json!({"twist": 0.0, "center": [0.0, 0.0]});
+        let live = sheet(&d, &Space::Model, &PdfOptions::from_json(&live_plain), &[]).unwrap();
+        assert!((live.map.s - 2.77).abs() < 1e-9, "live untwisted fit {}", live.map.s);
     }
 
     /// With a view twist and a window, the PDF fits the rotated window (as PNG

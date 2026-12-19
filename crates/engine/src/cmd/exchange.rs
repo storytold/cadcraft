@@ -441,6 +441,7 @@ fn plot_scale(b: &Bounds2, sheet: &Sheet, fit: bool, scale: Option<f64>) -> f64 
 
 fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let space = plot_space("preview", s, p)?;
+    let live_model_view = s.state().ok().and_then(|st| st.model_view());
     let d = s.doc()?;
     let mut page = match space.layout() {
         Some(n) => d.layout(n).map(|l| l.page.clone()).unwrap_or_default(),
@@ -487,10 +488,17 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
         transparency,
         ..Default::default()
     };
-    // The preview turns with the saved view, as the PDF/PNG plots do.
-    if matches!(space, Space::Model)
-        && let Some((t, c)) = d.active_model_view_twist()
-    {
+    // The preview turns with the Model tab's live view (the active tile's on a tiled Model tab),
+    // as the PDF/PNG plots do.
+    let twist = if matches!(space, Space::Model) {
+        match live_model_view {
+            Some(v) => Drawing::model_plot_twist(v.twist, v.center),
+            None => d.active_model_view_twist(),
+        }
+    } else {
+        None
+    };
+    if let Some((t, c)) = twist {
         ropts.view_twist = t;
         ropts.view_center = c;
     }
