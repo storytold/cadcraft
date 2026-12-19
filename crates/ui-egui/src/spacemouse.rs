@@ -119,6 +119,7 @@ fn navigate(app: &mut CadApp, params: &Value) -> Result<Value, String> {
     if !app.spacemouse.settings.enabled {
         return Ok(Value::Null);
     }
+    app.session.require_dialog_closed("ui.spacemouse.navigate").map_err(|e| e.to_string())?;
     let (width, height) = app.session.viewport_px;
     let aspect = width / height.max(1.0);
     let state = app.session.state_mut().map_err(|e| e.to_string())?;
@@ -135,6 +136,7 @@ fn navigate(app: &mut CadApp, params: &Value) -> Result<Value, String> {
 /// 3D Mouse window showing connection status, detected device/detail and the navigation settings, with a Calibrate action.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     egui::Window::new(crate::tl!("3D Mouse")).id(egui::Id::unique("spacemouse")).open(open).resizable(false).show(ctx, |ui| {
+        crate::dialogs::disable_while_dialog(app, ui);
         ui.label(crate::i18n::t(app.spacemouse.status.message()));
         if let Some(device) = &app.spacemouse.device {
             ui.label(device);

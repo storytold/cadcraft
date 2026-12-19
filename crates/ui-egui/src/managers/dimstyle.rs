@@ -138,7 +138,7 @@ fn in_use(d: &Drawing) -> Vec<String> {
 
 pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> super::Action {
     let Ok(d) = app.session.doc() else {
-        super::no_drawing(ctx, crate::tl!("Dimension Style Manager"), open);
+        super::no_drawing(app, ctx, crate::tl!("Dimension Style Manager"), open);
         return None;
     };
     let mut st: State = super::temp(ctx, STATE).unwrap_or_default();
@@ -166,11 +166,14 @@ pub(super) fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> 
     };
     egui::Window::new(title).id(egui::Id::unique(STATE)).open(open).default_size(vec2(720.0, 480.0)).resizable(true).collapsible(false).show(
         ctx,
-        |ui| match st.page {
-            Page::List => list_page(ui, d, &mut st, &current, &overrides, &mut actions),
-            Page::New => new_page(ui, d, &mut st),
-            Page::Edit => edit_page(ui, d, &mut st, &mut actions),
-            Page::Compare => compare_page(ui, d, &mut st, &current, &overrides),
+        |ui| {
+            crate::dialogs::disable_while_dialog(app, ui);
+            match st.page {
+                Page::List => list_page(ui, d, &mut st, &current, &overrides, &mut actions),
+                Page::New => new_page(ui, d, &mut st),
+                Page::Edit => edit_page(ui, d, &mut st, &mut actions),
+                Page::Compare => compare_page(ui, d, &mut st, &current, &overrides),
+            }
         },
     );
     // Errors are echoed on the command line by `run`; a failed step stops the rest. A value the

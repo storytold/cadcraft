@@ -190,6 +190,10 @@ impl CadApp {
 
     /// The framework dialogs open on [`CadApp::framework_dialogs`], once per pass after CADCraft's own UI.
     pub(crate) fn run_framework_dialogs(&mut self, ui: &mut egui::Ui) {
+        // A DCL form owns the input: the dialogs open on the host (the update windows) wait behind it.
+        if self.session.dialog_active() {
+            return;
+        }
         self.framework_dialogs.run(ui);
     }
 }
@@ -221,9 +225,26 @@ pub(crate) fn widget_has_keyboard(ctx: &egui::Context) -> bool {
     ctx.egui_wants_keyboard_input() && !ctx.memory(|memory| memory.has_focus(drawing_id()))
 }
 
+fn dialog_owns_pass_id() -> egui::Id {
+    egui::Id::unique("cadcraft-dcl-owns-pass")
+}
+
+/// Record whether a DCL run owned input when this pass's key handling began.
+pub(crate) fn note_dialog_owns_pass(ctx: &egui::Context, owns: bool) {
+    ctx.data_mut(|data| data.insert_temp(dialog_owns_pass_id(), owns));
+}
+
+/// Whether a DCL run owned input when this pass began. Later windows must leave its Escape alone.
+pub(crate) fn dialog_owns_pass(ctx: &egui::Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(dialog_owns_pass_id())).unwrap_or(false)
+}
+
 /// Whether Escape was pressed in this pass: from egui while one of CADCraft's own widgets or popups has the keyboard,
 /// otherwise the window's cancel, which the runtime routes to no component. Leaves it for later readers.
 pub(crate) fn escape_pressed(ctx: &egui::Context) -> bool {
+    if dialog_owns_pass(ctx) {
+        return false;
+    }
     ctx.input(|i| i.key_pressed(egui::Key::Escape)) || window_cancel_pending(ctx)
 }
 
@@ -235,6 +256,11 @@ pub(crate) fn window_cancel_pending(ctx: &egui::Context) -> bool {
         false
     });
     pending
+}
+
+/// Take the window's cancel, so the caller handles that Escape once and no later window does.
+pub(crate) fn take_window_cancel(ctx: &egui::Context) -> bool {
+    with_window_intents(ctx, false, |intents| intents.take(Intent::Cancel))
 }
 
 /// The window frame the app decides, for the main window's builder and the runtime.

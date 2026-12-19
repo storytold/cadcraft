@@ -157,6 +157,10 @@ fn keeps_hint(path: &std::path::Path, lost: &BTreeMap<String, usize>, version: V
 /// The warning, while a save waits for an answer. Cancel is what Escape does.
 pub fn prompt(app: &mut CadApp, ctx: &egui::Context) {
     let Some(pending) = app.save_loss.clone() else { return };
+    // A DCL form that opened while this was up owns the input: this waits behind it, unanswered.
+    if app.session.dialog_active() {
+        return;
+    }
     let t = Tokens::get();
     let path = std::path::Path::new(pending.path());
     let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| pending.path().to_string());
