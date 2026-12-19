@@ -330,7 +330,7 @@ fn seed(server: &mut Server) -> Option<(String, String)> {
     server.execute("new", json!({}))?;
     let handle_of = |text: &str| serde_json::from_str::<Value>(text).ok().and_then(|v| v["handle"].as_str().map(str::to_string)).unwrap_or_default();
     let circle = server.execute("circle", json!({"center": [0, 0], "radius": 1}))?;
-    let table = server.execute("table", json!({"at": [5, 5], "rows": 2, "columns": 2}))?;
+    let table = server.execute("table", json!({"at": [5, 5], "rows": 2, "cols": 2}))?;
     server.execute("selectall", json!({}))?;
     Some((handle_of(&circle), handle_of(&table)))
 }
