@@ -33,7 +33,10 @@ use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Lineweight, Prim, Space}
 use cadcraft_geom::{Bounds2, Mat3, Polyline, Vec2};
 use pen::Pen;
 
-pub use dim::{ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrowhead, dimension_geometry, dimension_geometry_with, format_linear_value};
+pub use dim::{
+    ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrowhead, dimension_geometry, dimension_geometry_in, dimension_geometry_with,
+    format_linear_value,
+};
 pub use fill::triangulate_evenodd;
 pub use hatch::{fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, pattern_swatch, probe as hatch_loop_probe};
 pub use image_region::image_clip_boundary;
@@ -146,8 +149,10 @@ struct Builder<'a> {
     /// block copy, primitive write, clipped append, XCLIP region and text placement charges it
     /// before the work it stands for; a refused charge truncates the list.
     work: Option<&'a work::ExactWork>,
-    /// Transparency (percent) of the entity being drawn.
+    /// Transparency (percent) of the entity being drawn, with its locked-layer or REFEDIT fade.
     transparency: u8,
+    /// Its own transparency, without the fade: what its masks draw with (see [`Builder::mask`]).
+    own_transparency: u8,
     /// Points (polyline vertices and triangle corners) the whole build has charged so far, shared
     /// by every part of it: the parts built in parallel, XCLIP parts and viewport contents.
     points: &'a std::sync::atomic::AtomicUsize,
@@ -507,6 +512,16 @@ impl<'a> Builder<'a> {
             len: 4,
         });
     }
+    /// Make primitive `n`, just drawn, a mask (if it was drawn). A mask draws with the object's
+    /// own transparency, never with a locked-layer or REFEDIT fade: a faded mask still hides what
+    /// is under it.
+    fn mask(&mut self, n: usize) {
+        let own = self.own_transparency;
+        if let Some(p) = self.list.prims.get_mut(n) {
+            p.kind = Kind::Mask;
+            p.transparency = own;
+        }
+    }
     fn tris(&mut self, ctx: &Ctx, color: Ink, tris: &[Vec2]) {
         self.tris_at(ctx, color, tris, ctx.xf);
     }
@@ -658,6 +673,7 @@ impl<'a> Builder<'a> {
             shared_budget: self.shared_budget,
             work: self.work,
             transparency: self.transparency,
+            own_transparency: self.own_transparency,
             points: self.points,
             max_points: self.max_points,
             prims: self.prims,
@@ -757,10 +773,23 @@ impl<'a> Builder<'a> {
         }
         region
     }
-    /// Whether block `to` leads back to block `from` in `d`, the drawing being built (see
-    /// [`loops`]).
-    fn leads_back(&self, d: &Drawing, from: &cadcraft_doc::Block, to: &cadcraft_doc::Block) -> bool {
-        self.loops.leads_back(d, from, to)
+    /// Whether block `to` leads back to block `from` in `d`. For an exact build, the short
+    /// search and cached answers have their own bounds. Pay for a new whole-graph search
+    /// before running it. A refused search truncates the build instead of answering no.
+    fn leads_back(&mut self, d: &Drawing, from: &cadcraft_doc::Block, to: &cadcraft_doc::Block) -> Option<bool> {
+        if self.work.is_some() && !self.loops.initialised() {
+            if let Some(found) = loops::BlockLoops::nearby(d, from, to) {
+                return Some(found);
+            }
+            let Some(estimate) = self.loops.whole_graph_estimate(d) else {
+                self.list.truncated = true;
+                return None;
+            };
+            if !self.spend_work(estimate) {
+                return None;
+            }
+        }
+        Some(self.loops.leads_back(d, from, to))
     }
     /// Take one unit of the block-expansion budget; false once it is spent, or once the build
     /// holds all the points ([`MAX_DISPLAY_POINTS`]) or primitives ([`MAX_DISPLAY_PRIMS`]) it may,
@@ -930,7 +959,7 @@ pub use blocks::{
     drawn_attribute_boxes, drawn_attribute_boxes_scan, drawn_content_boxes_scan, drawn_content_boxes_scan_with, drawn_content_boxes_scan_within,
 };
 pub use dim_block::dim_block_entities;
-pub use dim_draw::{dim_text, dimension_in};
+pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
 pub use loops::BlockLoops;
 pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_entities_in_viewport_within, build_plot};

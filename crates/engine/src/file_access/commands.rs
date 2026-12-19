@@ -463,6 +463,7 @@ pub const NO_FILES: &[&str] = &[
     "measuregeom",
     "radius.measure",
     "angle.measure",
+    "parallel.check",
     "volume.measure",
     "table",
     "table.set",

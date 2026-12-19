@@ -110,7 +110,7 @@ const MAX_APPROX_POINTS: usize = 300;
 /// Fit points above this count are not interpolated: interpolation solves a dense system the size
 /// of the point count squared (twice, about 270 MB at this size), so more points use them as
 /// control points instead. Above the 4,001 fit points of a 500-turn helix.
-const MAX_INTERP_POINTS: usize = 4_096;
+pub const MAX_INTERP_POINTS: usize = 4_096;
 
 impl Spline {
     /// Build a spline through (or, with a tolerance, near) `fit`, open or closed. Closed curves
