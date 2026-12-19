@@ -148,6 +148,7 @@
 	Cut with Base Point	Вырезать с базовой точкой
 	Cyan	Голубой
 	Cylinder	Цилиндр
+	Drawing Properties...	Свойства чертежа...
 	DWG	DWG
 	DXF	DXF
 	Dark	Темная
@@ -215,6 +216,13 @@
 	End Y	Конец Y
 	End angle	Конечный угол
 	Endpoint	Конечная точка
+	Enter author	Введите автора
+	Enter comments	Введите комментарии
+	Enter field name or system variable	Введите имя поля или системную переменную
+	Enter keywords	Введите ключевые слова
+	Enter property	Введите свойство
+	Enter subject	Введите тему
+	Enter title	Введите заголовок
 	Enter Top, Zero or Bottom.	Введите Top, Zero или Bottom.
 	Enter a fit data option	Введите параметр аппроксимации
 	Enter a pattern name	Введите имя шаблона

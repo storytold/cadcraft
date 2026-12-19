@@ -583,7 +583,9 @@ fn constant_box(d: &Drawing, a: &crate::Attrib, upright: bool) -> Bounds2 {
     let turn = |r: f64| if upright { 0.0 } else { r };
     match a.multiline_text() {
         Some(m) if !blank(&m.contents) => mtext_box(d, &crate::MText { rotation: turn(m.rotation), ..m }),
-        None if !blank(&a.text.value) => text_box(d, &crate::Text { rotation: turn(a.text.rotation), ..a.text.clone() }, drawn_text(&a.text.value)),
+        None if !blank(&a.text.value) => {
+            text_box(d, &crate::Text { rotation: turn(a.text.rotation), ..a.text.clone() }, drawn_text(&crate::fields::display(&a.text.value)))
+        }
         _ => Bounds2::EMPTY,
     }
 }
@@ -591,6 +593,27 @@ fn constant_box(d: &Drawing, a: &crate::Attrib, upright: bool) -> Bounds2 {
 /// A text that draws no glyph (empty, or only blanks and non-breaking spaces) takes no room.
 fn blank(s: &str) -> bool {
     s.replace("\\~", " ").chars().all(char::is_whitespace)
+}
+
+/// The paragraphs of MTEXT contents: split at `\P`, but not at an escaped backslash before a
+/// `P` (`\\P`, as in a field value `C:\Plans` shown in the text).
+fn paragraphs(s: &str) -> Vec<&str> {
+    let b = s.as_bytes();
+    let (mut out, mut start, mut i) = (Vec::new(), 0, 0);
+    while i < b.len() {
+        if b[i] != b'\\' {
+            i += 1;
+            continue;
+        }
+        if b.get(i + 1) == Some(&b'P') {
+            out.push(&s[start..i]);
+            start = i + 2;
+        }
+        // A backslash escapes the next character.
+        i += 2;
+    }
+    out.push(s.get(start..).unwrap_or(""));
+    out
 }
 
 /// Approximate box of an MTEXT, from its attachment point, width and line count, at the height
@@ -604,8 +627,10 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
             &sized
         }
     };
-    let lines = t.contents.split("\\P").count().max(1);
-    let longest = t.contents.split("\\P").map(|l| l.chars().count()).max().unwrap_or(1);
+    let shown = crate::fields::display_mtext(&t.contents);
+    let paragraphs = paragraphs(&shown);
+    let lines = paragraphs.len().max(1);
+    let longest = paragraphs.iter().map(|l| l.chars().count()).max().unwrap_or(1);
     // The widest glyph's footprint per character — its advance plus the 1.6 gap, in cap
     // heights ([`STROKE_ADV_MAX`] + 1.6, over the 6.0 cap height) — covers every glyph's
     // ink: the widest stroke glyph ('m') plus its gap is over one cap-height, so the
@@ -788,14 +813,14 @@ fn bounds_in<'a>(
 ) -> Bounds2 {
     match &e.kind {
         EntityKind::Table(t) if t.is_broken() => t.bounds(),
-        EntityKind::Text(t) if blank(&t.value) => Bounds2::EMPTY,
-        EntityKind::MText(t) if blank(&t.contents) => Bounds2::EMPTY,
+        EntityKind::Text(t) if blank(&crate::fields::display(&t.value)) => Bounds2::EMPTY,
+        EntityKind::MText(t) if blank(&crate::fields::display_mtext(&t.contents)) => Bounds2::EMPTY,
         // Text that matches the layout's orientation is drawn upright (#2498).
         EntityKind::Text(t) if e.common.matches_layout_orientation() => {
-            text_box(d, &crate::Text { rotation: 0.0, ..t.clone() }, drawn_text(&t.value))
+            text_box(d, &crate::Text { rotation: 0.0, ..t.clone() }, drawn_text(&crate::fields::display(&t.value)))
         }
         EntityKind::MText(t) if e.common.matches_layout_orientation() => mtext_box(d, &crate::MText { rotation: 0.0, ..t.clone() }),
-        EntityKind::Text(t) => text_box(d, t, drawn_text(&t.value)),
+        EntityKind::Text(t) => text_box(d, t, drawn_text(&crate::fields::display(&t.value))),
         EntityKind::AttDef(a) => text_box(d, &a.text, drawn_text(&a.tag)),
         EntityKind::MText(t) => mtext_box(d, t),
         EntityKind::Insert(ins) => {
@@ -845,7 +870,7 @@ fn bounds_in<'a>(
                 if !a.invisible && layer_counts(d, attrib_layer(defs, a), off_counts, frozen) {
                     b = b.union(&match a.multiline_text() {
                         Some(m) => mtext_box(d, &m),
-                        None => text_box(d, &a.text, drawn_text(&a.text.value)),
+                        None => text_box(d, &a.text, drawn_text(&crate::fields::display(&a.text.value))),
                     });
                 }
             }
@@ -1033,6 +1058,19 @@ mod tests {
             columns: None,
             background: None,
         }
+    }
+
+    /// A field value with a backslash before a `P` (a Windows path) is shown escaped (`\\P`),
+    /// which is no paragraph break: the box has one line, as for the same text without fields.
+    #[test]
+    fn a_field_value_with_a_backslash_p_is_one_line() {
+        let code = crate::fields::with_value("\\AcVar Filename", "C:\\Plans\\Pump.dwg");
+        let field = bounds(EntityKind::MText(mtext(&format!("%<{code}>%"), 0.0)));
+        let plain = bounds(EntityKind::MText(mtext("C:\\\\Plans\\\\Pump.dwg", 0.0)));
+        assert!((field.max.y - field.min.y - 2.5 * 1.66).abs() < 1e-9, "{field:?}");
+        assert_eq!(field, plain);
+        let two = bounds(EntityKind::MText(mtext("C:\\Plans", 0.0)));
+        assert!((two.max.y - two.min.y - 2.0 * 2.5 * 1.66).abs() < 1e-9, "an unescaped \\P still breaks: {two:?}");
     }
 
     /// A garbage wrap width only narrows an MTEXT's box, never widens it: a huge group 41 must not

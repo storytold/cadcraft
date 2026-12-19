@@ -4,7 +4,7 @@ use cadcraft_doc::TagKey;
 
 use super::draw::entity;
 use super::props::{resolve, resolve_common, transparency};
-use super::text_entity::{mtext, place_text_entity};
+use super::text_entity::{field_text_background, mtext, place_text_entity};
 use super::{Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip, pen};
 
 pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
@@ -332,7 +332,8 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
             }
             // A multiline attribute is drawn as its multiline text.
             let multiline = a.multiline_text();
-            let sh = if multiline.is_none() { Some(place_text_entity(ctx.d, &a.text, &a.text.value).0) } else { None };
+            let value = cadcraft_doc::fields::display(&a.text.value);
+            let sh = if multiline.is_none() { Some(place_text_entity(ctx.d, &a.text, &value).0) } else { None };
             // Properties of the attribute's definition (as AutoCAD copies them to the attribute
             // on insertion), except those set on the attribute itself: ByBlock = the reference's,
             // layer 0 from the definition = the reference's layer.
@@ -359,7 +360,10 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
                 let lw = if b.opts.lineweights { lw } else { 0.0 };
                 match (&multiline, &sh) {
                     (Some(m), _) => mtext(b, &attr_ctx, &attr_layer, m, ink, lw),
-                    (None, Some(sh)) => b.shaped(ctx, ink, lw, sh),
+                    (None, Some(sh)) => {
+                        field_text_background(b, ctx, &a.text, &value);
+                        b.shaped(ctx, ink, lw, sh);
+                    }
                     (None, None) => {}
                 }
             }

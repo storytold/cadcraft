@@ -2078,13 +2078,12 @@ pub(crate) fn render_settings_versions(tags: &mut [Tag], source: Option<Version>
 pub(crate) fn finish(
     tags: &mut Vec<Tag>,
     d: &Drawing,
+    f: &Foreign,
     reactors: &HashMap<Handle, Vec<String>>,
-    modern: bool,
-    target_modern: bool,
+    (modern, target_modern): (bool, bool),
     strings: bool,
     bridge: bool,
 ) -> HashSet<Handle> {
-    let f = d.foreign.as_ref();
     let unknown = unknown_handles(d);
     let xd = own_data(d);
     if f.is_empty() && unknown.is_empty() && xd.is_empty() {

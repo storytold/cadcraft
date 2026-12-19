@@ -369,7 +369,13 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.i(71, i64::from(t.attach));
             // Drawing direction: 5, by style.
             w.i(72, 5);
-            contents_tags(w, &t.contents);
+            // A text whose fields are written as objects goes out as shown (#551).
+            let shown = if cx.fields.contains(&e.handle) {
+                cadcraft_doc::fields::display_mtext(&t.contents)
+            } else {
+                std::borrow::Cow::Borrowed(t.contents.as_str())
+            };
+            contents_tags(w, &shown);
             w.s(7, &t.style);
             if t.rotation != 0.0 {
                 w.f(50, t.rotation.to_degrees());

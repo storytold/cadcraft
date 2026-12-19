@@ -426,6 +426,7 @@ fn read_budgeted(
     rx.check()?;
     crate::dxf_raw::read(&secs, &mut d);
     rx.check()?;
+    crate::dxf_field::absorb(&mut d);
     crate::dxf_clip::read(&mut d);
     #[cfg(test)]
     if CANCEL_AFTER_LAST_CHECK.with(std::cell::Cell::get) {
