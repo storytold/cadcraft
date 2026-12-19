@@ -84,13 +84,24 @@ pub(crate) struct Dashed {
     pub ticks: Vec<Vec<Vec2>>,
     /// The centre line of each dash.
     pub centres: Vec<Vec<Vec2>>,
-    /// The parts of the dashes where the polyline has no width, as lines.
+    /// With PLINEGEN, the parts of the dashes where the polyline has no width, as lines.
     pub thin: Vec<Vec<Vec2>>,
+    /// With PLINEGEN, where the pattern was laid, when the polyline has segments without width
+    /// (none when it is drawn continuous).
+    pub along: Option<Along>,
 }
 
-/// The dashes of a wide polyline drawn with `lt` at `scale` (see [`Dashed`]). With PLINEGEN the pattern runs along the whole
-/// polyline (stretched around a closed one from its second vertex, as a thin one is); otherwise
-/// it restarts at every vertex. A pattern shorter than `min_pattern` fills the whole band, as does
+/// The centre line of a whole polyline that a pattern is laid along.
+pub(crate) struct Along {
+    pub pts: Vec<Vec2>,
+    pub how: Layout,
+    /// The stretches of it without width, as (start, end) distances, in order.
+    pub thin: Vec<(f64, f64)>,
+}
+
+/// The dashes of a wide polyline drawn with `lt` at `scale` (see [`Dashed`]). With PLINEGEN the
+/// pattern runs along the whole polyline (stretched around a closed one from its second vertex, as
+/// a thin one is); otherwise it restarts at every vertex. A pattern shorter than `min_pattern` fills the whole band, as does
 /// a run past a dash limit (`dash_budget`, see [`linetype::Budget`]); a pattern of gaps only draws
 /// nothing.
 pub(crate) fn dashed(
@@ -118,7 +129,14 @@ pub(crate) fn dashed(
     let mut out = Dashed::default();
     for run in &runs {
         let len = run.last().map(|x| x.s).unwrap_or(0.0);
-        let dashes = linetype::ranges(len, lt, scale, min_pattern, how, dash_budget).unwrap_or_else(|| vec![(0.0, len)]);
+        let laid = linetype::ranges(len, lt, scale, min_pattern, how, dash_budget);
+        if p.plinegen && laid.is_some() {
+            let thin: Vec<(f64, f64)> = thin_parts(run).iter().filter_map(|t| Some((t.first()?.s, t.last()?.s))).collect();
+            if !thin.is_empty() {
+                out.along = Some(Along { pts: run.iter().map(|x| x.p).collect(), how, thin });
+            }
+        }
+        let dashes = laid.unwrap_or_else(|| vec![(0.0, len)]);
         for (a, b) in dashes {
             if b - a <= 1e-12 {
                 if let Some(x) = at(run, a) {
@@ -140,7 +158,9 @@ pub(crate) fn dashed(
                 }
             }
             out.centres.push(pts.iter().map(|x| x.p).collect());
-            thin_parts(&pts, &mut out.thin);
+            if p.plinegen {
+                out.thin.extend(thin_parts(&pts).iter().map(|t| t.iter().map(|x| x.p).collect::<Vec<_>>()));
+            }
             if out.tris.len() > 6_000_000 {
                 return out;
             }
@@ -149,22 +169,24 @@ pub(crate) fn dashed(
     out
 }
 
-/// The stretches of a dash (its samples `pts`) between samples without width, each as a line.
-fn thin_parts(pts: &[Sample], out: &mut Vec<Vec<Vec2>>) {
-    let mut part: Vec<Vec2> = Vec::new();
+/// The stretches of `pts` between samples without width. Two samples at the same place (where
+/// segments meet) are no stretch: a band that narrows to nothing and widens again has none there.
+fn thin_parts(pts: &[Sample]) -> Vec<Vec<Sample>> {
+    let mut out: Vec<Vec<Sample>> = Vec::new();
+    let mut open = false;
     for w in pts.windows(2) {
-        if let [x, y] = w && x.hw <= 0.0 && y.hw <= 0.0 {
-            if part.is_empty() {
-                part.push(x.p);
+        let [x, y] = w else { continue };
+        if x.hw > 0.0 || y.hw > 0.0 {
+            open = false;
+        } else if y.s > x.s {
+            match out.last_mut() {
+                Some(part) if open => part.push(*y),
+                _ => out.push(vec![*x, *y]),
             }
-            part.push(y.p);
-        } else if !part.is_empty() {
-            out.push(std::mem::take(&mut part));
+            open = true;
         }
     }
-    if !part.is_empty() {
-        out.push(part);
-    }
+    out
 }
 
 #[cfg(test)]

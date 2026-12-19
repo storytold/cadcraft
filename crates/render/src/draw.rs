@@ -198,7 +198,13 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                         let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
                         let dashed = wide::dashed(p, tol, lt, ltscale, min, b);
                         b.tris(ctx, rgb, &dashed.tris);
-                        dash_centres(b, ctx, (rgb, lw), hairline, p.plinegen, &dashed);
+                        if hairline {
+                            for c in &dashed.centres {
+                                b.hairline(ctx, rgb, c);
+                            }
+                        } else {
+                            plinegen_thin(b, ctx, (rgb, lw), &dashed, (lt, ltscale));
+                        }
                         for t in &dashed.ticks {
                             match t.as_slice() {
                                 [q] => b.point(ctx, rgb, *q),
@@ -216,14 +222,16 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                 }
                 // Without that hairline, its segments without width (no band) still show: their
                 // centre line, as a polyline without width draws, with the object's lineweight (#4280).
-                let banded = lt.as_ref().filter(|_| b.opts.linetypes && p.plinegen).map(|l| (l, ltscale));
-                thin_pass(b, ctx, &thin_runs_without_hairline(p, hairline), banded, (tol, rgb, lw), &|b, run| centre_line(b, run, false));
+                // With PLINEGEN `plinegen_thin` drew their dashes, in step with the band's.
+                let drawn = hairline || (p.plinegen && b.opts.linetypes && lt.is_some());
+                thin_runs_without_hairline(p, drawn).iter().for_each(|run| centre_line(b, run, false));
             } else if b.opts.fill
                 && let Some(thin) = wide_outline(b, ctx, p, (lt.as_ref().filter(|_| b.opts.linetypes), ltscale), tol, rgb, lw)
             {
-                // Its segments without width have no band: their centre line.
+                // Its segments without width have no band: their centre line (the outline's pass
+                // drew their dots).
                 for run in &thin {
-                    centre_line(b, run, true);
+                    centre_line(b, run, false);
                 }
             } else {
                 // Built without fills (picking), or a band with no outline: the centre line,
@@ -315,7 +323,8 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
 /// outline is the boundary of the band as filled: where segments meet at a corner, or the band
 /// crosses itself, no edges are drawn inside it ([`crate::outline::union_outlines`]).
 /// `None` when nothing was drawn (a band of no area has no outline); otherwise the runs of
-/// segments without width, which have no band, for the caller to draw as centre lines.
+/// segments without width, which have no band, for the caller to draw as centre lines (none when
+/// their dashes are drawn here, with PLINEGEN: see [`plinegen_thin`]).
 /// `stroke`: the linetype (none without linetypes) and its scale.
 fn wide_outline(
     b: &mut Builder,
@@ -327,73 +336,56 @@ fn wide_outline(
     lw: f32,
 ) -> Option<Vec<cadcraft_doc::LwPolyline>> {
     let (lt, ltscale) = stroke;
-    let (tris, ticks) = match lt {
+    let dashed = match lt {
         Some(lt) => {
             let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
-            let dashed = wide::dashed(p, tol, lt, ltscale, min, b);
-            (dashed.tris, dashed.ticks)
+            wide::dashed(p, tol, lt, ltscale, min, b)
         }
-        None => (fill::wide_polyline(p, tol), Vec::new()),
+        None => wide::Dashed { tris: fill::wide_polyline(p, tol), ..Default::default() },
     };
-    let outlines = crate::outline::union_outlines(&tris);
-    if outlines.is_empty() && ticks.is_empty() {
+    let outlines = crate::outline::union_outlines(&dashed.tris);
+    if outlines.is_empty() && dashed.ticks.is_empty() {
         return None;
     }
     for o in &outlines {
         b.polyline(ctx, rgb, lw, o);
     }
-    for t in &ticks {
+    for t in &dashed.ticks {
         match t.as_slice() {
             [q] => b.point(ctx, rgb, *q),
             _ => b.polyline(ctx, rgb, lw, t),
         }
     }
+    if let Some(lt) = lt.filter(|_| p.plinegen) {
+        plinegen_thin(b, ctx, (rgb, lw), &dashed, (lt, ltscale));
+        return Some(Vec::new());
+    }
     Some(thin_runs(p))
 }
 
-/// The centre lines the dashes of a band need: a hairline each on screen. Without it (plots and
-/// exports), the parts of the dashes without width, which have no band to show them: with PLINEGEN
-/// the pattern runs along the whole polyline, so they come from the band's own layout (a restarted
-/// pattern would put them out of step with the dashes); without it they are drawn run by run.
-fn dash_centres(b: &mut Builder, ctx: &Ctx, ink: (Ink, f32), hairline: bool, plinegen: bool, dashed: &wide::Dashed) {
-    if hairline {
-        dashed.centres.iter().for_each(|c| b.hairline(ctx, ink.0, c));
-    } else if plinegen {
-        dashed.thin.iter().for_each(|t| b.polyline(ctx, ink.0, ink.1, t));
+/// The dashes of a PLINEGEN polyline along its segments without width, which have no band to show
+/// them, with the text and shapes embedded in the linetype there: from the pattern laid along the
+/// whole polyline, as the band's dashes are (#4280). `ink`: the colour and lineweight; `stroke`: the
+/// linetype and its scale.
+fn plinegen_thin(b: &mut Builder, ctx: &Ctx, ink: (Ink, f32), dashed: &wide::Dashed, stroke: (&cadcraft_doc::Linetype, f64)) {
+    let ((rgb, lw), (lt, ltscale)) = (ink, stroke);
+    for t in &dashed.thin {
+        b.polyline(ctx, rgb, lw, t);
     }
-}
-
-/// The runs of `p` without width that have no hairline, each as a centre line drawn by `centre`
-/// (#4280). `banded`: the linetype and scale when [`dash_centres`] draws their dashes already
-/// (PLINEGEN); only the text and shapes embedded in the linetype are drawn here, laid out per run.
-/// `at`: the tolerance, ink and lineweight.
-fn thin_pass(
-    b: &mut Builder,
-    ctx: &Ctx,
-    runs: &[cadcraft_doc::LwPolyline],
-    banded: Option<(&cadcraft_doc::Linetype, f64)>,
-    at: (f64, Ink, f32),
-    centre: &dyn Fn(&mut Builder, &cadcraft_doc::LwPolyline),
-) {
-    let (tol, rgb, lw) = at;
-    for run in runs {
-        let Some((lt, ltscale)) = banded else {
-            centre(b, run);
-            continue;
-        };
-        if b.opts.text {
-            let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
-            let pts = Polyline { vertices: run.vertices.clone(), closed: false }.tessellate(tol);
-            for sh in linetype_text::texts(ctx.d, &pts, lt, ltscale, min, Layout::Open) {
-                b.shaped(ctx, rgb, lw, &sh);
-            }
+    if b.opts.text
+        && let Some(along) = &dashed.along
+    {
+        let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
+        for sh in linetype_text::texts_within(ctx.d, &along.pts, lt, ltscale, min, along.how, &along.thin) {
+            b.shaped(ctx, rgb, lw, &sh);
         }
     }
 }
 
-/// The runs of `p` without width that need their own centre line: none while the hairline is drawn.
-fn thin_runs_without_hairline(p: &cadcraft_doc::LwPolyline, hairline: bool) -> Vec<cadcraft_doc::LwPolyline> {
-    if hairline { Vec::new() } else { thin_runs(p) }
+/// The runs of `p` without width that need their own centre line: none when it is `drawn` already (by
+/// the hairline or [`plinegen_thin`]).
+fn thin_runs_without_hairline(p: &cadcraft_doc::LwPolyline, drawn: bool) -> Vec<cadcraft_doc::LwPolyline> {
+    if drawn { Vec::new() } else { thin_runs(p) }
 }
 
 /// The runs of consecutive segments of `p` with no width at either end, each as an open polyline
