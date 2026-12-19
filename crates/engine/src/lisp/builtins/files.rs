@@ -53,16 +53,8 @@ pub(super) fn open(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> 
             return Err(LispError::new(format!("bad argument value: file mode {mode}")));
         }
     };
-    let mut f = LispFile {
-        path: path.clone(),
-        writing,
-        append,
-        lines: Default::default(),
-        pos: 0,
-        unterminated: false,
-        text: String::new(),
-        written: 0,
-    };
+    let mut f =
+        LispFile { path: path.clone(), writing, append, lines: Default::default(), pos: 0, unterminated: false, text: String::new(), written: 0 };
     if !writing {
         match read_text_file(&path) {
             Some(t) => {
