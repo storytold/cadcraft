@@ -348,6 +348,25 @@ fn a_spline_removed_while_waiting_does_not_drop_the_rest() {
 }
 
 #[test]
+fn a_spline_removed_before_yes_does_not_drop_the_rest() {
+    let mut s = Session::new();
+    let first = s.execute("spline", &spline_pts(&[[0.0, 0.0], [2.0, 3.0], [4.0, 0.0]])).unwrap();
+    s.execute("spline", &spline_pts(&[[0.0, 10.0], [4.0, 14.0], [8.0, 10.0]])).unwrap();
+    let gone = first["handle"].as_str().unwrap();
+    for t in ["PEDIT", "M", "ALL", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.prompt_text().contains("Convert"), "{}", s.prompt_text());
+    s.execute("erase", &json!({ "handles": [gone] })).unwrap();
+    s.cmdline("Y").unwrap();
+    assert!(s.prompt_text().contains("precision"), "the remaining spline is still converted: {}", s.prompt_text());
+    assert!(!s.log.iter().any(|l| l.contains("no such object")), "{:?}", s.log);
+    s.cmdline("4").unwrap();
+    assert_eq!(polys(&s).len(), 1);
+    assert!(s.prompt_text().contains("Enter an option"), "{}", s.prompt_text());
+}
+
+#[test]
 fn a_spline_keeps_its_place_ahead_of_a_later_line() {
     let mut s = Session::new();
     let sp = s.execute("spline", &spline_pts(&[[0.0, 0.0], [2.0, 3.0], [4.0, 0.0]])).unwrap();

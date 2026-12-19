@@ -93,10 +93,13 @@ impl PeditM {
             },
             PPhase::MConvert => {
                 let no = !yes_no(&i)?;
+                let pending = std::mem::take(&mut self.multi);
+                let mut rest = pending.into_iter();
                 let mut kept = Vec::new();
                 let mut splines = Vec::new();
-                for h in std::mem::take(&mut self.multi) {
-                    let e = curves::entity(s, h)?;
+                while let Some(h) = rest.next() {
+                    // Gone while the question was up. Failing here would drop the handles not yet visited.
+                    let Ok(e) = curves::entity(s, h) else { continue };
                     match &e.kind {
                         EntityKind::LwPolyline(_) => kept.push(h),
                         EntityKind::Spline(_) if !no => {
@@ -108,7 +111,12 @@ impl PeditM {
                         _ if no => {}
                         _ => {
                             if let Some((pl, normal)) = polyline_of(&e) {
-                                set_polyline(s, h, pl, normal)?;
+                                if let Err(err) = set_polyline(s, h, pl, normal) {
+                                    kept.push(h);
+                                    kept.extend(rest);
+                                    self.multi = kept;
+                                    return Err(err);
+                                }
                                 kept.push(h);
                             }
                         }
