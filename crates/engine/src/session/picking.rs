@@ -1,6 +1,38 @@
 use super::{Bounds2, Drawing, Entity, Handle, Input, PendingWindow, Result, Session, Space, Vec2, cmd, select};
 
 impl Session {
+    /// Whether a press-and-drag starting at `at` draws a lasso instead of a window (PICKAUTO bit
+    /// 4): only where a window could open, outside a typed selection mode, and not over an object.
+    pub fn lasso_at(&self, at: Vec2) -> bool {
+        if self.settings.pickauto & 4 == 0 || !at.is_finite() || self.select_mode.is_some() {
+            return false;
+        }
+        if self.running.is_some() && !self.current_prompt().is_some_and(|p| p.accept.select) {
+            return false;
+        }
+        let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
+        self.doc().is_ok_and(|d| select::pick_in(d, &self.space(), self.viewport_frozen(), at, ap).is_none())
+    }
+
+    /// Select with a finished lasso: the objects go to the command asking for them, or with no
+    /// command running join the selection (Shift removes them, as with a window).
+    pub fn end_lasso(&mut self, lasso: &select::Lasso, shift: bool) -> Result<()> {
+        let hs = lasso.select_in(self.doc()?, &self.space(), self.viewport_frozen());
+        let hs = cmd::groups::expand(self, hs);
+        if self.running.is_some() {
+            return self.input(Input::Pick(hs));
+        }
+        let pickadd = self.settings.pickadd;
+        let mut sel = if pickadd || shift { self.stored_selection() } else { Vec::new() };
+        if shift && pickadd {
+            sel.retain(|h| !hs.contains(h));
+        } else {
+            sel.extend(hs);
+        }
+        self.set_selection(sel);
+        Ok(())
+    }
+
     // ---------------- picking without a command ----------------
 
     /// Open a selection window with one corner at `corner`, for press-and-drag selection

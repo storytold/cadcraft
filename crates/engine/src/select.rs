@@ -961,7 +961,8 @@ fn in_window_in<'a>(
     // A crossing box entirely inside plain text, or inside the text of a dimension, multileader
     // or block reference, selects it; so does one over what a block reference fills.
     if hit
-        || (eb.contains_box(bx) && (matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_)) || wholly_inside(d, e, view, tol, &bx.corners())))
+        || encloses(e, &eb, &bx.corners())
+        || (eb.contains_box(bx) && wholly_inside(d, e, view, tol, &bx.corners()))
         || (matches!(e.kind, EntityKind::Insert(_)) && insert_fill_hits_box(d, e, bx, tol, view.frozen()))
     {
         return true;
@@ -970,17 +971,29 @@ fn in_window_in<'a>(
     if blank_mtext_box(d, e).is_some_and(|frame| frame.contains_box(bx)) {
         return true;
     }
-    // SOLID/TRACE are filled polygons. A crossing window wholly within the
-    // fill must select them even when it does not touch their outline. Check
-    // the polygon, not just its bounding rectangle (which can cover empty
-    // space around triangular solids).
-    if matches!(e.kind, EntityKind::Solid(_) | EntityKind::Trace(_)) && eb.contains_box(bx) {
-        return e.kind.prims().iter().any(|prim| match prim {
-            Prim::Fill(poly) => bx.corners().iter().all(|p| cadcraft_geom::point_in_polygon(poly, *p)),
-            _ => false,
-        });
-    }
     false
+}
+
+/// A crossing area wholly inside text or a SOLID/TRACE's actual fill selects it without
+/// touching an edge. Block references instead use main's drawn-text/fill checks, not their box.
+fn encloses(e: &Entity, eb: &Bounds2, pts: &[Vec2]) -> bool {
+    if pts.is_empty() || !pts.iter().all(|p| eb.contains(*p)) {
+        return false;
+    }
+    match e.kind {
+        EntityKind::Text(_) | EntityKind::MText(_) => true,
+        EntityKind::Solid(_) | EntityKind::Trace(_) => e.kind.prims().iter().any(|prim| match prim {
+            Prim::Fill(poly) => pts.iter().all(|p| point_in_polygon(poly, *p)),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Segment-against-polygon-edge tests on this thread.
+    static EDGE_TESTS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Fence selection: entities crossed by the fence polyline.
@@ -1042,8 +1055,12 @@ pub fn select_polygon_in(d: &Drawing, space: &Space, frozen: &[String], poly: &[
     let pb = Bounds2::from_points(poly.iter().copied());
     let tol = (pb.width() + pb.height()).max(1e-9) / 2000.0;
     let Some(cands) = candidates(d, space, &ix, &pb, crossing, false) else { return Vec::new() };
-    let edges: Vec<Line> =
-        poly.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?))).chain(poly.last().map(|l| Line::new(*l, *first))).collect();
+    let edges: Vec<(Line, Bounds2)> = poly
+        .windows(2)
+        .filter_map(|w| Some((*w.first()?, *w.get(1)?)))
+        .chain(poly.last().map(|l| (*l, *first)))
+        .map(|(a, b)| (Line::new(a, b), Bounds2::new(a, b)))
+        .collect();
     let mut view = ViewportBounds::new(frozen);
     let mut out = Vec::new();
     for (e, known) in cands {
@@ -1053,10 +1070,44 @@ pub fn select_polygon_in(d: &Drawing, space: &Space, frozen: &[String], poly: &[
         }
         let eb = if crossing { touch_box_in(d, e, known, &mut view) } else { bounds_in(d, e, known, &mut view) };
         let boxed = infinite || if crossing { eb.intersects(&pb) } else { pb.contains_box(&eb) };
+        // Filter against the drawn text too: main can select text by its actual strokes when
+        // its estimated box is not wholly in a window polygon (#3731).
+        let drawn = (!crossing && eb.intersects(&pb)).then(|| drawn_text(d, e)).flatten();
+        let probe = drawn.as_ref().map_or(eb, |p| eb.union(&Bounds2::from_points(p.iter().flatten().copied()))).expand(tol);
+        let near: Vec<&Line> = edges.iter().filter(|(_, b)| infinite || b.intersects(&probe)).map(|(l, _)| l).collect();
+        if boxed && near.is_empty() {
+            // No edge reaches this box, so the geometry is wholly inside or outside. Simple
+            // primitives need no tessellation; complex objects still check that the viewport
+            // actually draws something (including OLE frames and blank MTEXT).
+            let simple = !matches!(
+                e.kind,
+                EntityKind::Insert(_)
+                    | EntityKind::Dimension(_)
+                    | EntityKind::MLeader(_)
+                    | EntityKind::Text(_)
+                    | EntityKind::MText(_)
+                    | EntityKind::AttDef(_)
+                    | EntityKind::Table(_)
+                    | EntityKind::Tolerance(_)
+                    | EntityKind::Image(_)
+                    | EntityKind::Unknown(_)
+            );
+            let has_geometry = if simple { !e.kind.prims().is_empty() } else { !selection_polylines(d, e, &mut view, tol).is_empty() };
+            if has_geometry && point_in_polygon(poly, eb.center()) {
+                out.push(e.handle);
+            }
+            continue;
+        }
         let test = |polys: &[Vec<Vec2>]| {
             let crosses = polys.iter().any(|pl| {
                 pl.windows(2).any(|w| {
-                    w.first().zip(w.get(1)).is_some_and(|(p, q)| edges.iter().any(|f| cadcraft_geom::line_line(f, &Line::new(*p, *q)).is_some()))
+                    w.first().zip(w.get(1)).is_some_and(|(p, q)| {
+                        near.iter().any(|f| {
+                            #[cfg(test)]
+                            EDGE_TESTS.with(|c| c.set(c.get() + 1));
+                            cadcraft_geom::line_line(f, &Line::new(*p, *q)).is_some()
+                        })
+                    })
                 })
             });
             let mut pts = polys.iter().flatten();
@@ -1067,11 +1118,12 @@ pub fn select_polygon_in(d: &Drawing, space: &Space, frozen: &[String], poly: &[
             }
         };
         let mut hit = boxed
-            && (test(&selection_polylines(d, e, &mut view, tol)) || (crossing && eb.contains_box(&pb) && wholly_inside(d, e, &view, tol, poly)));
+            && (test(&selection_polylines(d, e, &mut view, tol))
+                || (crossing && (encloses(e, &eb, poly) || (eb.contains_box(&pb) && wholly_inside(d, e, &view, tol, poly)))));
         // A window polygon also holds a text whose box it doesn't hold when it holds what the text
         // draws ([`drawn_text`], #3731).
         if !hit && !crossing && eb.intersects(&pb) {
-            hit = drawn_text(d, e).is_some_and(|strokes| test(&strokes));
+            hit = drawn.as_ref().is_some_and(|strokes| test(strokes));
         }
         if hit {
             out.push(e.handle);
@@ -1184,9 +1236,95 @@ impl SelectMode {
     }
 }
 
+/// What a lasso selects (AutoCAD's lasso modes; Spacebar cycles them while dragging).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LassoKind {
+    /// Objects entirely inside the lasso: a drag to the right.
+    Window,
+    /// Objects inside or crossing the lasso: a drag to the left.
+    Crossing,
+    /// Objects the lasso's path crosses, as with the `F` keyword.
+    Fence,
+}
+
+/// A free-form lasso drawn by a press-and-drag that starts on empty space (PICKAUTO bit 4): the
+/// points the pointer went through, the press first.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Lasso {
+    pub pts: Vec<Vec2>,
+    cycled: Option<LassoKind>,
+}
+
+impl Lasso {
+    pub fn new(start: Vec2) -> Self {
+        Lasso { pts: vec![start], cycled: None }
+    }
+    pub fn push(&mut self, p: Vec2) {
+        if p.is_finite() && self.pts.len() < MAX_MODE_POINTS {
+            self.pts.push(p);
+        }
+    }
+    /// The mode Spacebar picked, else the way the drag first went: left is a crossing lasso.
+    pub fn kind(&self) -> LassoKind {
+        match (self.cycled, self.pts.as_slice()) {
+            (Some(k), _) => k,
+            (None, [a, b, ..]) if b.x < a.x => LassoKind::Crossing,
+            _ => LassoKind::Window,
+        }
+    }
+    /// Spacebar while dragging: crossing, then window, then fence, then crossing again.
+    pub fn cycle(&mut self) {
+        self.cycled = Some(match self.kind() {
+            LassoKind::Crossing => LassoKind::Window,
+            LassoKind::Window => LassoKind::Fence,
+            LassoKind::Fence => LassoKind::Crossing,
+        });
+    }
+    /// The objects the lasso selects; the window and crossing lasso close back to the press.
+    pub fn select(&self, d: &Drawing, space: &Space) -> Vec<Handle> {
+        self.select_in(d, space, &[])
+    }
+    /// Select only the geometry visible through the active layout viewport.
+    pub fn select_in(&self, d: &Drawing, space: &Space, frozen: &[String]) -> Vec<Handle> {
+        match self.kind() {
+            LassoKind::Window => select_polygon_in(d, space, frozen, &self.pts, false),
+            LassoKind::Crossing => select_polygon_in(d, space, frozen, &self.pts, true),
+            LassoKind::Fence if self.pts.len() >= 2 => select_fence_in(d, space, frozen, &self.pts),
+            LassoKind::Fence => Vec::new(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A 1500-point lasso (as a long drag samples) around 400 circles wholly inside it tests no
+    /// circle against its edges: none comes near them.
+    #[test]
+    fn a_long_lasso_tests_only_the_edges_near_an_object() {
+        let mut d = Drawing::new_metric();
+        for i in 0..20 {
+            for j in 0..20 {
+                let center = Vec3::new(f64::from(i) * 3.0 - 30.0, f64::from(j) * 3.0 - 30.0, 0.0);
+                d.add(&Space::Model, Common::default(), EntityKind::Circle(cadcraft_doc::Circle { center, radius: 1.0 })).unwrap();
+            }
+        }
+        let ring = |r: f64| -> Vec<Vec2> {
+            (0..1500).map(|k| f64::from(k) * std::f64::consts::TAU / 1500.0).map(|a| Vec2::new(r * a.cos(), r * a.sin())).collect()
+        };
+        let around = ring(100.0);
+        for crossing in [false, true] {
+            EDGE_TESTS.with(|c| c.set(0));
+            assert_eq!(select_polygon(&d, &Space::Model, &around, crossing).len(), 400);
+            assert_eq!(EDGE_TESTS.with(|c| c.get()), 0, "crossing {crossing}");
+        }
+        // A lasso through the grid still tests the circles it passes, against its nearby edges only.
+        EDGE_TESTS.with(|c| c.set(0));
+        let through = select_polygon(&d, &Space::Model, &ring(20.0), true);
+        let tests = EDGE_TESTS.with(|c| c.get());
+        assert!(!through.is_empty() && through.len() < 400);
+        assert!(tests > 0 && tests < 1_000_000, "{tests} segment tests");
+    }
     use cadcraft_doc::{Common, Image, Raster, RayLine};
     use cadcraft_geom::Vec3;
 

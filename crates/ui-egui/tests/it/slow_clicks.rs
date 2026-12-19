@@ -116,19 +116,24 @@ fn a_slow_click_in_empty_space_starts_a_window_as_a_click_does() {
     assert!(corner.is_some_and(|c| c.near(Vec2::new(20.0, 40.0), 0.5)), "{corner:?}");
 }
 
-/// A real press-and-drag still opens and closes a selection window, slow or not.
+/// A real slow-frame drag follows the Lasso checkbox: a straight lasso encloses nothing,
+/// while unticking it keeps the original rectangular-window selection.
 #[test]
-fn a_press_and_drag_still_selects_by_window() {
-    let (mut h, line) = harness();
-    let (from, to) = (screen(&h, Vec2::new(5.0, 15.0)), screen(&h, Vec2::new(35.0, 5.0)));
-    button(&mut h, from, true);
-    h.run_steps(1);
-    h.event(Event::PointerMoved(from + (to - from) / 2.0));
-    h.run_steps(2);
-    button(&mut h, to, false);
-    h.run_steps(2);
-    assert_eq!(h.state().session.selection(), vec![line]);
-    assert!(h.state().session.pending_window.is_none());
+fn a_slow_press_drag_follows_the_lasso_checkbox() {
+    for lasso in [true, false] {
+        let (mut h, line) = harness();
+        super::lasso_options::set_lasso(&mut h, lasso);
+        let (from, to) = (screen(&h, Vec2::new(5.0, 15.0)), screen(&h, Vec2::new(35.0, 5.0)));
+        button(&mut h, from, true);
+        h.run_steps(1);
+        h.event(Event::PointerMoved(from + (to - from) / 2.0));
+        h.run_steps(2);
+        button(&mut h, to, false);
+        h.run_steps(2);
+        let expected = if lasso { Vec::new() } else { vec![line] };
+        assert_eq!(h.state().session.selection(), expected);
+        assert!(h.state().session.pending_window.is_none());
+    }
 }
 
 /// While a command asks for objects, a slow click on one picks it.

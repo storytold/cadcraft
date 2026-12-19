@@ -485,6 +485,10 @@ fn selection(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) 
         {
             changes.insert("PICKDRAG".into(), json!(if two_clicks { 0 } else { 2 }));
         }
+        let mut lasso = st.pickauto & 4 != 0;
+        if left.checkbox(&mut lasso, crate::tl!("Allow press and drag for Lasso")).changed() {
+            changes.insert("PICKAUTO".into(), json!((st.pickauto & !4) | (u8::from(lasso) << 2)));
+        }
         if left.checkbox(&mut grouping, crate::tl!("Object grouping")).changed() {
             changes.insert("PICKSTYLE".into(), json!((st.pickstyle & !1) | u8::from(grouping)));
         }

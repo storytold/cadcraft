@@ -86,6 +86,8 @@ pub struct Settings {
     /// FILEDIA: kept for routines that switch file dialogs off around a script; no command reads it yet.
     pub filedia: bool,
     pub pickadd: bool,
+    /// PICKAUTO: bit 4 enables a press-drag lasso on empty space; bits 1 and 2 are stored.
+    pub pickauto: u8,
     /// COPYMODE: COPY makes one copy and ends (true, 1), or copies until Enter (false, 0).
     pub copymode: bool,
     /// PICKDRAG: false = two-click windows (0), true = clicks or dragging (2).
@@ -205,6 +207,7 @@ impl Default for Settings {
             cmdecho: true,
             filedia: true,
             pickadd: true,
+            pickauto: 5,
             copymode: false,
             pickdrag: true,
             pickstyle: 1,

@@ -150,20 +150,23 @@ fn pointer_drift_at_the_first_corner_does_not_commit_the_window() {
 }
 
 #[test]
-fn holding_the_button_while_moving_drags_a_window() {
-    let mut h = harness();
-    // Half a second of dragging from lower left to upper right of the line.
-    let from = screen(&h, Vec2::new(10.0, 10.0));
-    let to = screen(&h, Vec2::new(70.0, 30.0));
-    h.event(Event::PointerMoved(from));
-    button(&mut h, from, true);
-    for i in 1..=30 {
-        h.event(Event::PointerMoved(from + (to - from) * (i as f32 / 30.0)));
+fn a_straight_drag_is_a_lasso_or_window_as_the_checkbox_says() {
+    for lasso in [true, false] {
+        let mut h = harness();
+        super::lasso_options::set_lasso(&mut h, lasso);
+        // Half a second of dragging from lower left to upper right of the line.
+        let from = screen(&h, Vec2::new(10.0, 10.0));
+        let to = screen(&h, Vec2::new(70.0, 30.0));
+        h.event(Event::PointerMoved(from));
+        button(&mut h, from, true);
+        for i in 1..=30 {
+            h.event(Event::PointerMoved(from + (to - from) * (i as f32 / 30.0)));
+        }
+        button(&mut h, to, false);
+        h.run_steps(2);
+        assert!(h.state().session.pending_window.is_none(), "letting go finishes the selected drag mode");
+        assert_eq!(h.state().session.selection().len(), if lasso { 0 } else { 1 });
     }
-    button(&mut h, to, false);
-    h.run_steps(2);
-    assert!(h.state().session.pending_window.is_none(), "letting go closes the dragged window");
-    assert_eq!(h.state().session.selection().len(), 1);
 }
 
 #[test]

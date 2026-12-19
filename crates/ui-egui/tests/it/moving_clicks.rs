@@ -101,21 +101,24 @@ fn a_click_made_while_moving_selects_in_stretch() {
     assert_eq!(h.state().session.selection(), vec![ids[0], ids[1]], "the window took the vertical line");
 }
 
-/// At a generic "Select objects" (MOVE), a moving click picks the object where the button went
-/// down instead of closing a tiny window; a slow press-and-drag is still a window.
+/// At MOVE's "Select objects", moving clicks still pick at the press; the checkbox chooses
+/// whether a slow empty-space drag is a lasso or the rectangular window.
 #[test]
-fn a_click_made_while_moving_selects_in_move_and_a_slow_drag_is_a_window() {
-    let mut h = select_harness();
-    let ids = handles(&h);
-    h.state_mut().start("move");
-    h.run_steps(2);
-    press_moving(&mut h, Vec2::new(30.0, 50.0), Vec2::new(32.0, 54.0), 4);
-    assert_eq!(h.state().session.selection(), vec![ids[0]]);
-    assert!(h.state().session.pending_window.is_none());
-    // Half a second from (70, 20) to (90, 80): a window around the vertical line.
-    press_moving(&mut h, Vec2::new(70.0, 20.0), Vec2::new(90.0, 80.0), 30);
-    assert!(h.state().session.pending_window.is_none(), "closed where the drag ended");
-    assert_eq!(h.state().session.selection(), vec![ids[0], ids[1]]);
+fn moving_clicks_pick_and_the_checkbox_selects_the_slow_drag_mode() {
+    for lasso in [true, false] {
+        let mut h = select_harness();
+        super::lasso_options::set_lasso(&mut h, lasso);
+        let ids = handles(&h);
+        h.state_mut().start("move");
+        h.run_steps(2);
+        press_moving(&mut h, Vec2::new(30.0, 50.0), Vec2::new(32.0, 54.0), 4);
+        assert_eq!(h.state().session.selection(), vec![ids[0]]);
+        assert!(h.state().session.pending_window.is_none());
+        press_moving(&mut h, Vec2::new(70.0, 20.0), Vec2::new(90.0, 80.0), 30);
+        assert!(h.state().session.pending_window.is_none(), "closed where the drag ended");
+        let expected = if lasso { vec![ids[0]] } else { vec![ids[0], ids[1]] };
+        assert_eq!(h.state().session.selection(), expected);
+    }
 }
 
 /// With no command running, the same moving click picks the object.

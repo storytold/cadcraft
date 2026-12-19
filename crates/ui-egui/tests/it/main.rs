@@ -33,6 +33,7 @@ mod hidden_object_grips;
 mod insert_attrib_dialog;
 mod instant_modals;
 mod keyboard_zoom;
+mod lasso_options;
 mod layer_list_keys;
 mod lisp_esc_at_prompt;
 mod lisp_files;

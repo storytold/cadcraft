@@ -53,6 +53,7 @@ pub const PROFILE_VARS: &[&str] = &[
     "PICKADD",
     "COPYMODE",
     "PICKDRAG",
+    "PICKAUTO",
     "MAXARRAY",
     "ZOOMWHEEL",
     "MEASUREINIT",
@@ -181,6 +182,7 @@ pub fn reset(s: &mut Session) {
     st.pickadd = d.pickadd;
     st.copymode = d.copymode;
     st.pickdrag = d.pickdrag;
+    st.pickauto = d.pickauto;
     st.maxarray = d.maxarray;
     st.zoomwheel = d.zoomwheel;
     st.dynprompt = d.dynprompt;

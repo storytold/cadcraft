@@ -19,6 +19,7 @@ mod draw;
 mod dyn_boxes;
 mod grid;
 mod grips;
+mod lasso;
 mod list;
 mod pick;
 mod press;
@@ -201,6 +202,10 @@ pub struct CanvasState {
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
     press: Option<press::Press>,
+    /// A sampled empty-space press, promoted only after the normal press drag delay.
+    pending_lasso: Option<cadcraft_engine::select::Lasso>,
+    /// The active lasso; the implied selection window has been replaced by its path.
+    lasso: Option<cadcraft_engine::select::Lasso>,
     /// The right-click that opened the shortcut menu held Shift or Ctrl: it is the object snap
     /// menu ([`crate::context_menu`]).
     pub snap_menu: bool,
@@ -926,11 +931,14 @@ struct PressContext {
 fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bool {
     let PressContext { rect, xf, inside, middle_down, mods, grip_clicks } = *context;
     let (steps, now, primary_down) = ui.input(|i| (press::steps(&i.events), i.time, i.pointer.primary_down()));
+    lasso::keyboard(app, ui.ctx());
     let mut click_used = false;
     for step in steps {
         match step {
             press::Step::Down(pos, m) => {
                 app.canvas.press = None;
+                app.canvas.pending_lasso = None;
+                app.canvas.lasso = None;
                 if !inside || !rect.contains(pos) || middle_down {
                     continue;
                 }
@@ -949,7 +957,11 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                     continue;
                 }
                 if press_takes(app, &xf, pos) {
+                    let can_lasso = app.session.settings.pickdrag && app.session.pending_window.is_none() && app.session.lasso_at(xf.to_world(pos));
                     let opened = press_at(app, &xf, ui.ctx(), pos, m);
+                    if opened && can_lasso {
+                        app.canvas.pending_lasso = Some(cadcraft_engine::select::Lasso::new(xf.to_world(pos)));
+                    }
                     app.canvas.press = Some(press::Press::new(pos, opened));
                 } else if !app.session.realtime_zoom_active() && !app.session.realtime_pan_active() {
                     // A grip with no command running: clicked when the button comes up. egui
@@ -962,10 +974,21 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 if let Some(p) = &mut app.canvas.press {
                     p.moved(pos, now);
                 }
+                lasso::sample(app, &xf, pos, false);
+                activate_lasso(app, pos, now);
             }
             press::Step::Up(pos) => {
+                lasso::sample(app, &xf, pos, true);
+                activate_lasso(app, pos, now);
                 let Some(mut p) = app.canvas.press.take() else { continue };
+                app.canvas.pending_lasso = None;
                 click_used = true;
+                if let Some(lasso) = app.canvas.lasso.take() {
+                    if let Err(e) = app.session.end_lasso(&lasso, mods.shift) {
+                        app.session.echo(e.to_string());
+                    }
+                    continue;
+                }
                 if p.is_on_grip() {
                     if grip_clicks && let Some((at, m)) = p.grip_click(pos) {
                         if let Some(g) = crate::dyngrips::at(app, &xf, Some(at)) {
@@ -988,10 +1011,27 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
         }
     }
     if !primary_down {
-        // The button came up where we didn't see it (outside the window, say).
+        // A release outside the window cancels an unobserved drag rather than selecting stale geometry.
         app.canvas.press = None;
+        app.canvas.pending_lasso = None;
+        app.canvas.lasso = None;
     }
+    lasso::keyboard(app, ui.ctx());
     click_used
+}
+
+/// Promote on motion or release, never on an idle frame. Once promoted a lasso stays a lasso,
+/// including when its path closes back at the press; an unpromoted press keeps main's click rules.
+fn activate_lasso(app: &mut CadApp, pos: Pos2, now: f64) {
+    let Some(press) = app.canvas.press.as_mut() else { return };
+    if !press.opened_window {
+        return;
+    }
+    let dragging = press.released_as_drag(pos, now);
+    if dragging && app.canvas.pending_lasso.is_some() && app.session.pending_window.is_some() {
+        app.session.pending_window = None;
+        app.canvas.lasso = app.canvas.pending_lasso.take();
+    }
 }
 
 /// Whether a quick right-click cancels the running command instead of acting as Enter: it asks for
@@ -1536,6 +1576,9 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             painter.add(Shape::line(pts, st));
         }
     }
+    if let Some(l) = &app.canvas.lasso {
+        lasso::draw(painter, &xf, l, &app.session.settings);
+    }
     paint_pointer_overlay(
         &mut CanvasPaint {
             app,
@@ -1560,6 +1603,9 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
         sheet,
     );
 }
+
+#[cfg(test)]
+mod lasso_tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]

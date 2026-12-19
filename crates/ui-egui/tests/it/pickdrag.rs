@@ -94,10 +94,13 @@ fn drag_is_disabled_but_two_clicks_still_complete_the_window() {
 }
 
 #[test]
-fn default_mode_keeps_drag_selection_available() {
-    let mut h = harness();
-    let xf = h.state().canvas.xf.unwrap();
-    drag(&mut h, xf.to_screen(Vec2::new(-2.0, -2.0)), xf.to_screen(Vec2::new(12.0, 2.0)));
-    assert!(h.state().session.pending_window.is_none());
-    assert_eq!(h.state().session.selection().len(), 1);
+fn pickdrag_keeps_both_checkbox_selected_drag_modes_available() {
+    for lasso in [true, false] {
+        let mut h = harness();
+        super::lasso_options::set_lasso(&mut h, lasso);
+        let xf = h.state().canvas.xf.unwrap();
+        drag(&mut h, xf.to_screen(Vec2::new(-2.0, -2.0)), xf.to_screen(Vec2::new(12.0, 2.0)));
+        assert!(h.state().session.pending_window.is_none());
+        assert_eq!(h.state().session.selection().len(), if lasso { 0 } else { 1 });
+    }
 }
