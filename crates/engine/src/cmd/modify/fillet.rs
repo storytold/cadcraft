@@ -68,7 +68,12 @@ pub(crate) fn fillet_lines(
         }
         return Err(EngineError::Other(CHAMFER_LINES_ONLY.into()));
     };
-    let (x, _, _) = line_line_infinite(l1.a, l1.b, l2.a, l2.b).ok_or_else(|| EngineError::Other("Lines are parallel.".into()))?;
+    let Some((x, _, _)) = line_line_infinite(l1.a, l1.b, l2.a, l2.b) else {
+        if chamfer.is_none() {
+            return round_parallel(s, (&e1, l1, p1), (h2, &e2, l2, p2));
+        }
+        return Err(EngineError::Other("Lines are parallel.".into()));
+    };
     // Keep the far end on the picked side of the corner.
     let keep = |l: &Line, p: Vec2| -> Vec2 {
         let ta = (l.a - x).dot(p - x);
@@ -119,6 +124,78 @@ pub(crate) fn fillet_lines(
         return Ok(Some(nh));
     }
     Ok(None)
+}
+
+/// FILLET of two parallel lines: a half circle whose diameter is the gap between them joins
+/// them, whatever the fillet radius. The first line is left as it is and the arc starts at its end
+/// nearest `p1`; the second keeps its end on the side of `p2` and its other end moves onto the
+/// arc, so it is trimmed or extended to it (a second line that already ends on the arc and is
+/// picked right at that end is left as it is). Both lines must lie at one elevation and in one space,
+/// which the arc takes.
+fn round_parallel(s: &mut Session, (e1, l1, p1): (&Entity, Line, Vec2), (h2, e2, l2, p2): (Handle, &Entity, Line, Vec2)) -> Result<Option<Handle>> {
+    let (EntityKind::Line(r1), EntityKind::Line(r2)) = (&e1.kind, &e2.kind) else {
+        return Err(EngineError::Other("Rounding parallel rays or xlines is not supported yet.".into()));
+    };
+    let z = r1.a.z;
+    if !z.is_finite() || [r1.b.z, r2.a.z, r2.b.z].iter().any(|w| !w.is_finite() || (w - z).abs() > 1e-9) {
+        return Err(EngineError::Other("The lines are not in the same plane.".into()));
+    }
+    let dir = (l1.b - l1.a).normalized();
+    if dir == Vec2::ZERO || l2.a.near(l2.b, 1e-12) {
+        return Err(EngineError::Other("Lines are parallel.".into()));
+    }
+    // The signed distance from the first line to the second.
+    let gap = dir.cross(l2.a - l1.a);
+    if gap.abs() < 1e-9 {
+        return Err(EngineError::Other("The lines are in line: there is no gap to round.".into()));
+    }
+    let (end1, far1) = if l1.a.dist(p1) <= l1.b.dist(p1) { (l1.a, l1.b) } else { (l1.b, l1.a) };
+    let across = dir.perp() * gap.signum();
+    let r = gap.abs() / 2.0;
+    let c = end1 + across * r;
+    let end2 = end1 + across * gap.abs();
+    // The half circle bulges out past the first line's end; from `end1` it turns counter-clockwise
+    // when that way starts out along `out`.
+    let out = (end1 - far1).normalized();
+    let (a1, a2) = (c.angle_to(end1), c.angle_to(end2));
+    let ar = if (end1 - c).perp().dot(out) > 0.0 { Arc::new(c, r, a1, a2) } else { Arc::new(c, r, a2, a1) };
+    // A pick off the tangent keeps the end on its side. A pick on it says nothing about either
+    // end, so whichever order the ends are stored in, keep the end farther from the tangent (a line
+    // already ending there stays as it is) or, when they are as far, the end along the first line.
+    let along = dir.dot(p2 - end2);
+    let keep_a = if along.abs() > 1e-9 {
+        (l2.a - l2.b).dot(dir) * along > 0.0
+    } else {
+        let (da, db) = (l2.a.dist(end2), l2.b.dist(end2));
+        if (da - db).abs() > 1e-9 { da > db } else { (l2.a - l2.b).dot(far1 - end1) > 0.0 }
+    };
+    if (if keep_a { l2.a } else { l2.b }).near(end2, 1e-12) {
+        return Err(EngineError::Other("The second line would have no length left.".into()));
+    }
+    // The arc goes where the lines are, which need not be the current space (JSON handles).
+    let d = s.doc()?;
+    let space = match (d.space_of(e1.handle), d.space_of(h2)) {
+        (Some(a), Some(b)) if a == b => a,
+        _ => return Err(EngineError::Other("The lines are not in the same space.".into())),
+    };
+    let common = e1.common.clone();
+    let doc = s.doc_mut()?;
+    // Only the moved end changes, so the second line keeps its direction and its kept end.
+    doc.modify_entity(h2, |e| {
+        if let EntityKind::Line(l) = &mut e.kind {
+            let moved = if keep_a { &mut l.b } else { &mut l.a };
+            (moved.x, moved.y) = (end2.x, end2.y);
+        }
+    })?;
+    let mut kind = arc(&ar);
+    if let EntityKind::Arc(a) = &mut kind {
+        a.center.z = z;
+    }
+    let nh = doc.new_handle();
+    if let Some(st) = doc.space_mut(&space) {
+        st.push(Entity { handle: nh, common, kind });
+    }
+    Ok(Some(nh))
 }
 
 fn h_param(p: &Value, k: &str) -> Option<Handle> {
