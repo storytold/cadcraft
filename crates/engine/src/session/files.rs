@@ -14,8 +14,22 @@ impl Session {
         self.active
     }
 
-    /// Append a loaded drawing, fit the view to its model extents (aspect-corrected, minimum height 1e-6) when non-empty, end a running command, make it active, bump the epoch and return its index.
+    /// Append a loaded drawing, end a running command, make it active, bump the epoch and return
+    /// its index. The view is the one the drawing was saved at; without one, its model extents
+    /// fitted (`view::open_fit`: aspect-corrected, 10% to spare, minimum height 1e-6),
+    /// keeping the current tile's twist. Extents too large for a view keep the default view (centre (6, 4.5), height 10),
+    /// turned by that twist, and the command line says so (#3812).
     pub fn open_drawing(&mut self, d: Drawing, title: &str, path: Option<String>) -> usize {
+        let i = self.open_drawing_unsaid(d, title, path);
+        if self.docs[i].open_fit_refused {
+            self.echo(crate::view::OPEN_TOO_LARGE);
+        }
+        i
+    }
+
+    /// [`Self::open_drawing`] without the command line's `OPEN_TOO_LARGE`, for a caller that
+    /// changes the drawing next (RECOVER) and says it, if still true, afterwards.
+    pub(crate) fn open_drawing_unsaid(&mut self, d: Drawing, title: &str, path: Option<String>) -> usize {
         let mut st = DocState::new(d, title, path);
         // The view the file was saved at is the one every other reader opens on. Fitting the
         // extents instead showed a drawing whose extents are dominated by far-off geometry at a
@@ -28,15 +42,18 @@ impl Session {
         let twist = cadcraft_geom::norm_angle(first.map_or(0.0, |t| t.twist));
         // And its view direction (a 3D view of the Model tab).
         let dir = first.map(|t| t.dir).filter(|d| d.is_finite() && d.len() > 1e-12).unwrap_or(cadcraft_geom::PLAN_DIR);
+        let frame = View { twist, dir, ..st.view() };
+        let mut too_large = false;
         if let Some(v) = saved {
             st.set_view_quiet(View { twist, dir, ..v });
-        } else if ext.is_empty() {
-            st.set_view_quiet(View { twist, dir, ..st.view() });
+        } else if let Some(v) = crate::view::open_fit(ext, &frame, self.viewport_px) {
+            st.set_view_quiet(v);
         } else {
-            let frame = View { twist, dir, ..st.view() };
-            let (center, w, h) = View::framed_box(ext, &frame);
-            st.set_view_quiet(View { center, height: (h.max(w * self.viewport_px.1 / self.viewport_px.0.max(1.0)) * 1.1).max(1e-6), ..frame });
+            // Nothing to fit, or too large for a view: the default view, keeping the twist and direction.
+            too_large = !ext.is_empty();
+            st.set_view_quiet(frame);
         }
+        st.open_fit_refused = too_large;
         self.end_running();
         self.docs.push(st);
         self.active = self.docs.len() - 1;

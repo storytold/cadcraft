@@ -261,6 +261,29 @@ fn imported_boundary_flags_survive_refill_and_copy() {
     assert_eq!(copied.loops[0].boundary_flags, expected);
 }
 
+/// Removing the outer loop through HATCHEDIT re-nests the island into the outer loop, and
+/// the stored External (1) bit follows: the island's flags go from 6 (bit clear) to 7.
+#[test]
+fn hatchedit_keeps_the_stored_external_bit_in_step_when_the_outer_loop_goes() {
+    let mut session = Session::new();
+    let outer = handle(&session.execute("rectang", &json!({ "p1": [0, 0], "p2": [4, 4] })).unwrap());
+    let inner = handle(&session.execute("rectang", &json!({ "p1": [1, 1], "p2": [3, 3] })).unwrap());
+    let hatch_handle = handle(&session.execute("hatch", &json!({ "handles": [outer, inner], "associative": false })).unwrap());
+    session.doc_mut().unwrap().model.modify(Handle::parse_hex(&hatch_handle).unwrap(), |entity| {
+        if let EntityKind::Hatch(hatch) = &mut entity.kind {
+            for l in &mut hatch.loops {
+                l.boundary_flags = Some(if l.outer { 7 } else { 6 });
+            }
+        }
+    });
+    let outer_index = hatch(&session, &hatch_handle).loops.iter().position(|l| l.outer).expect("an outer loop");
+    session.execute("hatchedit", &json!({ "handles": [hatch_handle.clone()], "removeLoops": [outer_index] })).unwrap();
+    let loops = &hatch(&session, &hatch_handle).loops;
+    assert_eq!(loops.len(), 1);
+    assert!(loops[0].outer, "the island becomes the outer loop");
+    assert_eq!(loops[0].boundary_flags, Some(7), "its stored External bit follows the new nesting");
+}
+
 #[test]
 fn non_associative_hatch_keeps_no_sources() {
     let mut s = Session::new();
@@ -296,6 +319,7 @@ fn hostile_sources_never_panic() {
         origin: Vec2::ZERO,
         background: None,
         pattern_lines: Vec::new(),
+        pixel_size: None,
     });
     s.add_entity(k).unwrap();
     s.execute("move", &json!({ "handles": [r], "delta": [1, 1] })).unwrap();

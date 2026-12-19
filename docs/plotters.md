@@ -48,6 +48,45 @@ settings directory:
 session unless the host provides storage (`cmd::plotters::set_plotter_store`). Binary `.pc3`
 files are not read; we haven't found a public specification of that format.
 
+## System printers
+
+The printers of the operating system follow the built-in devices, in the desktop app (not on
+the web or in `cadcraft-cli`). They are listed and printed through the shared `craft-print`
+spooler of craft-libs:
+
+| System | Papers | Paper of the job |
+|---|---|---|
+| macOS, Linux (CUPS) | the queue's PPD (`/etc/cups/ppd`): its page sizes, with the printable area as margins | the PPD's keyword for the paper, as the `media` option |
+| Windows | the driver's default paper with its printable area, then the standard sizes | the driver's paper of the sheet's size |
+
+- A plot to a printer is the PDF the PDF device writes for the paper, sent at its exact size
+  (no fitting: the plot's scale is already applied). A landscape sheet is turned onto a portrait
+  page, since printers feed portrait sheets.
+- PLOT prints when its `device` names the printer and no `path` is given: it returns the
+  spooler's `job` instead of a file, and takes `copies` (1–999). The Plot dialog shows Number
+  of copies, and `-PLOT` asks for no file name. A plot of a layout whose page setup names a
+  printer, without naming it (PUBLISH does this), a `path`, and EXPORTPDF write the PDF.
+- One job is one sheet: `layouts` with several sheets is refused for a printer, since they
+  would all be printed on one paper.
+- The sheet plotted (`layout`, else the one sheet `layouts` names) is printed on the printer's
+  paper of that name and size, else the printer's paper of the same size (a bordered one before
+  a borderless one). A sheet sized with `width`/`height` takes the printer's paper of that size,
+  in model space too. A sheet the printer has no paper of its size for is refused, even when a
+  paper of the printer has the sheet's paper name.
+- A CUPS queue without a PPD (a driverless queue the system made on the fly) is left out. A
+  paper the printer no longer offers is refused rather than printed on its default paper; on
+  Windows craft-print refuses a sheet size the driver has no paper for.
+- The list is made in the background and kept for 5 seconds; dialogs never wait for it, and a
+  command naming a printer waits for the first listing for up to 10 seconds. A listing that
+  runs past a minute is no longer waited for, and no other starts until it ends. On Windows a
+  driver that doesn't answer within 3 seconds is left out of that listing.
+- While the printers are being listed, the Plot dialog holds OK unless its device is built in
+  or a printer already listed (a user plotter may yet turn out to share a printer's name), and
+  OK looks the device up again, so a printer listed since prints. Print... from a preview waits
+  with it, and is dropped if the dialog is closed.
+- PLOTTERMANAGER lists printers as `system`; they can't be edited or deleted, but `new` can
+  copy one into a user device.
+
 ## Files
 
 `<name>.plotter.json`, UTF-8 JSON with a format marker:
@@ -112,7 +151,8 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
 - `plot {device?, paper?, …}` plots with `device`, or with the layout's page setup device.
   - The device sets the output and resolution.
   - `paper` (one of the device's papers) sets the size and margins for this plot.
-  - A model-space plot without `paper` uses the device's default paper and orientation.
+  - A model-space plot without `paper`, `width` and `height` uses the device's default paper and
+    orientation.
   - For Model plots, `center` defaults to `true`, preserving the existing centered output. Set
     `center: false` with `offset: [x, y]` to place the plotted bounds' lower-left corner from the
     printable area's lower-left origin; offsets are millimetres, default to `[0, 0]`, and are

@@ -292,6 +292,42 @@ pub(super) fn attrib_common(e: &Entity, a: &Attrib, base: Option<&Common>) -> (C
     (c, base)
 }
 
+/// MTEXT contents as DXF writes them: encoded ([`encode_contents`]), in 250-character group 3
+/// chunks with the rest in group 1.
+///
+/// [`encode_contents`]: crate::dxf_read::mtext_dxf::encode_contents
+pub(super) fn contents_tags(w: &mut W, contents: &str) {
+    let chunks = contents_chunks(&crate::dxf_read::mtext_dxf::encode_contents(contents));
+    let n = chunks.len();
+    for (i, c) in chunks.into_iter().enumerate() {
+        w.s(if i + 1 == n { 1 } else { 3 }, c);
+    }
+    if n == 0 {
+        w.s(1, "");
+    }
+}
+
+/// Encoded contents cut into chunks of at most 250 characters. A chunk never ends on a caret:
+/// every caret in encoded contents starts a pair (`^ `, `^I`, `^J`), and a reader that decodes
+/// each group on its own (the DWG bridge does) would read a pair cut in two as the literal text
+/// `^` and `J`.
+fn contents_chunks(encoded: &str) -> Vec<String> {
+    const MAX: usize = 250;
+    let chars: Vec<char> = encoded.chars().collect();
+    let mut out = Vec::with_capacity(chars.len() / MAX + 1);
+    let mut start = 0;
+    while start < chars.len() {
+        let mut end = (start + MAX).min(chars.len());
+        // Step back over carets, but never to an empty chunk.
+        while end < chars.len() && end - start > 1 && chars.get(end - 1) == Some(&'^') {
+            end -= 1;
+        }
+        out.push(chars.get(start..end).unwrap_or_default().iter().collect());
+        start = end;
+    }
+    out
+}
+
 /// A multiline attribute's groups after its own (DXF 2007 and later): attribute type 2 (ATTRIB)
 /// or 4 (ATTDEF), its alignment point, then its text as embedded MTEXT (`101 Embedded Object`).
 /// Only what differs from unrotated text goes in the embedded object, as AutoCAD writes it.
@@ -307,15 +343,7 @@ pub(super) fn multiline_tags(w: &mut W, a: &Attrib, attdef: bool) {
     w.f(46, 0.0);
     w.i(71, i64::from(m.attach));
     w.i(72, 5);
-    let chars: Vec<char> = crate::dxf_read::mtext_dxf::encode_contents(&m.contents).chars().collect();
-    let chunks: Vec<String> = chars.chunks(250).map(|c| c.iter().collect()).collect();
-    let n = chunks.len();
-    for (i, c) in chunks.iter().enumerate() {
-        w.s(if i + 1 == n { 1 } else { 3 }, c.clone());
-    }
-    if n == 0 {
-        w.s(1, "");
-    }
+    contents_tags(w, &m.contents);
     w.s(7, &m.style);
     if m.rotation != 0.0 {
         w.p(11, Vec3::new(m.rotation.cos(), m.rotation.sin(), 0.0));
@@ -352,8 +380,8 @@ fn attrib_flags(a: &Attrib) -> i64 {
 /// a letter longer moves the baseline start by less than the tolerance (#3729); one that has not
 /// keeps its stored point whatever the distance, as an empty attribute, or a text in a font
 /// CADCraft lacks, is measured far from where its own program put it.
-fn text_insert(d: &Drawing, t: &Text, since_read: Option<bool>) -> Vec3 {
-    let computed = computed_text_insert(d, t);
+fn text_insert(d: &Drawing, t: &Text, since_read: Option<bool>, rotation: f64) -> Vec3 {
+    let computed = computed_text_insert(d, t, rotation);
     // At the alignment point no text that draws something starts its baseline, and so close a
     // point says nothing of a change of height either.
     if since_read == Some(true) || at_alignment(t) {
@@ -363,7 +391,7 @@ fn text_insert(d: &Drawing, t: &Text, since_read: Option<bool>) -> Vec3 {
         return t.insert;
     }
     let h = t.height.abs();
-    let off = (t.insert.xy() - computed.xy()).rotate(-t.rotation);
+    let off = (t.insert.xy() - computed.xy()).rotate(-rotation);
     let close = if t.value.contains('\n') {
         // A multiline attribute's lines are placed by its embedded MTEXT: a one-line baseline
         // start says little about them, so only the distance counts.
@@ -381,7 +409,7 @@ fn at_alignment(t: &Text) -> bool {
     t.align_pt.is_some_and(|a| a.xy().dist(t.insert.xy()) <= 1e-6 * t.height.abs().max(0.0))
 }
 
-fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
+fn computed_text_insert(d: &Drawing, t: &Text, rotation: f64) -> Vec3 {
     let justified = !matches!((t.halign, t.valign), (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _));
     let Some(a) = t.align_pt.filter(|_| justified) else { return t.insert };
     let ts = d.text_style(&t.style).cloned().unwrap_or_default();
@@ -389,8 +417,8 @@ fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
     let p = cadcraft_fonts::TextParams {
         insert: t.insert.xy(),
         align_pt: Some(a.xy()),
-        height: t.height,
-        rotation: t.rotation,
+        height: d.text_height(t),
+        rotation,
         width_factor: t.width_factor,
         oblique: t.oblique,
         h,
@@ -399,7 +427,7 @@ fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
         backwards: t.backwards,
         upside_down: t.upside_down,
     };
-    let q = cadcraft_fonts::baseline_start(&cadcraft_fonts::TextFont::resolve(&ts.font), &t.value, &p);
+    let q = cadcraft_fonts::baseline_start(&cadcraft_render::style_font(&ts), &t.value, &p);
     // Justification recalculates the baseline in XY; group 10 keeps its own elevation.
     if q.is_finite() { Vec3::new(q.x, q.y, t.insert.z) } else { t.insert }
 }
@@ -408,19 +436,28 @@ fn computed_text_insert(d: &Drawing, t: &Text) -> Vec3 {
 /// read from a file and has changed since in what places its baseline start relative to its
 /// alignment point: its string, style, justification, size, width factor, obliquing or flags.
 /// Moving, rotating or scaling it as a whole moves the stored point with it and is no change.
-/// `None` for a text of an entity with no read-time record (made here, or copied): nothing is
-/// known of it.
+/// `None` for a text of an entity with no read-time record: one made here, or a copy that was
+/// not given its original's (COPY, the other copying transforms and the clipboard give it).
+/// Nothing is known of it.
 ///
-/// The records of an INSERT are in the order its attributes were read in, and removing an
-/// attribute moves the later ones up. So an attribute is looked for at its own position first and
-/// then at those around it, nearest first: it is unchanged when it is as one of them was read.
-/// That is sound whichever record it is: a record that agrees in all of this describes a text
-/// whose stored start is right for this one.
+/// An attribute is looked for among the records [`records_near`] gives: it is unchanged when it
+/// is as one of them was read. That is sound whichever record it is: a record that agrees in all
+/// of this describes a text whose stored start is right for this one.
 fn changed_since_read(d: &Drawing, t: &Text, source: (cadcraft_doc::Handle, usize)) -> Option<bool> {
+    Some(!records_near(d, source)?.any(|(original, style)| as_read(d, t, original, style)))
+}
+
+/// The read-time records that may be the one of text `source.1` of entity `source.0`; `None`
+/// for an entity with no record. The records of an INSERT are in the order its attributes were
+/// read in, and removing an attribute moves the later ones up. So the record at the text's own
+/// position comes first and then those around it, nearest first.
+fn records_near(
+    d: &Drawing,
+    source: (cadcraft_doc::Handle, usize),
+) -> Option<impl Iterator<Item = &(Text, std::sync::Arc<cadcraft_doc::TextStyle>)>> {
     let texts = d.foreign.text_fits.get(&source.0)?;
-    let around = (1..=MAX_MOVED_ATTRIBS).flat_map(|k| [source.1.checked_sub(k), source.1.checked_add(k)]).flatten();
-    let unchanged = std::iter::once(source.1).chain(around).filter_map(|i| texts.get(i)).any(|(original, style)| as_read(d, t, original, style));
-    Some(!unchanged)
+    let around = (1..=MAX_MOVED_ATTRIBS).flat_map(move |k| [source.1.checked_sub(k), source.1.checked_add(k)]).flatten();
+    Some(std::iter::once(source.1).chain(around).filter_map(|i| texts.get(i)))
 }
 
 /// How far from its position an attribute's read-time record is looked for: the attributes
@@ -474,6 +511,23 @@ fn imported_fit_scale(original: &Text, current: &Text) -> Option<f64> {
     (scale.is_finite() && scale > 0.0).then_some(scale)
 }
 
+/// The height Aligned or Fit text `t` has by the measurements of the file it was read from, if
+/// it is as `original` was read, with the text style `style` it had then, in what the fitting
+/// depends on: its string, style, justification, obliquing and width factor, and for Fit its
+/// height. The distance between its two points may differ; the height goes with it.
+fn imported_fit_height(d: &Drawing, t: &Text, original: &Text, style: &cadcraft_doc::TextStyle) -> Option<f64> {
+    let scale = imported_fit_scale(original, t)?;
+    let same = original.value == t.value
+        && original.style == t.style
+        && d.text_style(&t.style).map_or_else(|| *style == cadcraft_doc::TextStyle::default(), |now| now == style)
+        && original.halign == t.halign
+        && original.valign == t.valign
+        && original.oblique == t.oblique
+        && original.width_factor == t.width_factor
+        && (t.halign != HAlign::Fit || relative_match(t.height, original.height * scale));
+    same.then_some(original.height * scale)
+}
+
 /// `attdef_prompt` is `Some` for an ATTDEF (its prompt, which may be empty) and `None` for an ATTRIB.
 pub(super) fn text_tags(
     w: &mut W,
@@ -482,25 +536,34 @@ pub(super) fn text_tags(
     attrib: Option<(&Attrib, Version)>,
     attdef_prompt: Option<&str>,
     source: (cadcraft_doc::Handle, usize),
+    layout_orientation: bool,
 ) {
+    // Standalone TEXT the layout orientation turns is drawn unrotated, so its
+    // computed baseline follows that rotation; attributes and definitions keep
+    // their stored rotation, as the renderer draws them. Group 50 below still
+    // writes the stored rotation.
+    let rotation = if attrib.is_none() && attdef_prompt.is_none() && layout_orientation { 0.0 } else { t.rotation };
     let fitted;
     let t = if matches!(t.halign, HAlign::Aligned | HAlign::Fit) {
         let mut resolved = t.clone();
         // Imported dimensions use the originating font's measurements. A substituted font
         // must not replace them while the fitting inputs still match the read-time snapshot.
-        if let Some((original, style)) = d.foreign.text_fits.get(&source.0).and_then(|texts| texts.get(source.1))
-            && original.value == t.value
-            && let Some(scale) = imported_fit_scale(original, t)
-            && original.style == t.style
-            && **style == d.text_style(&t.style).cloned().unwrap_or_default()
-            && original.halign == t.halign
-            && original.valign == t.valign
-            && original.oblique == t.oblique
-            && original.width_factor == t.width_factor
-            && (t.halign != HAlign::Fit || relative_match(t.height, original.height * scale))
-        {
+        // The record at the text's own position is its own while no attribute before it was
+        // removed or added, so one that fits it gives the height, scaled where the two points
+        // were moved. Only when that record is another text's are those around it looked at
+        // ([`records_near`]): first for one this text is exactly as, with its two points as far
+        // apart and at the same height, then for one that fits it at another distance.
+        type Record = (Text, std::sync::Arc<cadcraft_doc::TextStyle>);
+        let height_from = |(original, style): &Record| imported_fit_height(d, t, original, style);
+        let as_now = |(original, _): &&Record| {
+            relative_match(original.height, t.height) && imported_fit_scale(original, t).is_some_and(|scale| relative_match(scale, 1.0))
+        };
+        let own = d.foreign.text_fits.get(&source.0).and_then(|texts| texts.get(source.1)).and_then(height_from);
+        let around = |unchanged: bool| records_near(d, source)?.filter(|record| !unchanged || as_now(record)).find_map(height_from);
+        let read_height = own.or_else(|| around(true)).or_else(|| around(false));
+        if let Some(height) = read_height {
             if t.halign == HAlign::Aligned && !t.value.is_empty() {
-                resolved.height = original.height * scale;
+                resolved.height = height;
             }
             if let Some(second) = t.align_pt {
                 let distance = t.insert.xy().dist(second.xy());
@@ -541,13 +604,24 @@ pub(super) fn text_tags(
     let own = if draws_nothing && since_read == Some(false) && t.insert.x.is_finite() && t.insert.y.is_finite() {
         t.insert
     } else {
-        text_insert(d, t, since_read)
+        text_insert(d, t, since_read, rotation)
     };
-    // A definition that changed gets the start of its tag wherever its point was stored: also at
-    // the empty text's own start, which for centred or right-justified text is the alignment point.
-    let stale = own != t.insert || since_read == Some(true);
+    // A definition with no default value is drawn as its tag, so its baseline is
+    // judged from the tag wherever its point was stored — also at the empty
+    // text's own start, which for centred or right-justified text is the
+    // alignment point. An unchanged read definition keeps its stored point
+    // through `text_insert`'s since-read path, as for any text.
     let insert = match attrib {
-        Some((a, _)) if attdef && t.value.is_empty() && stale => text_insert(d, &Text { value: a.tag.clone(), ..t.clone() }, since_read),
+        // An unchanged read definition keeps its stored point even at the
+        // alignment point (the at-alignment shortcut in text_insert would
+        // otherwise shift it by half the tag's width).
+        Some((a, _)) if attdef && t.value.is_empty() => {
+            if since_read == Some(false) && t.insert.x.is_finite() && t.insert.y.is_finite() {
+                t.insert
+            } else {
+                text_insert(d, &Text { value: a.tag.clone(), ..t.clone() }, since_read, rotation)
+            }
+        }
         _ => own,
     };
     w.p(10, insert);
@@ -612,5 +686,52 @@ pub(super) fn text_tags(
                 w.i(73, v);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod contents_chunk_tests {
+    use super::contents_chunks;
+
+    fn check(encoded: &str) -> Vec<String> {
+        let chunks = contents_chunks(encoded);
+        assert_eq!(chunks.concat(), encoded, "the chunks join back to the contents");
+        for c in &chunks {
+            assert!(c.chars().count() <= 250, "a chunk holds at most 250 characters");
+            assert!(!c.is_empty());
+        }
+        for c in chunks.iter().take(chunks.len().saturating_sub(1)) {
+            assert!(!c.ends_with('^'), "a caret pair is never cut: {c:?}");
+        }
+        chunks
+    }
+
+    #[test]
+    fn a_caret_pair_at_the_cut_moves_to_the_next_chunk() {
+        for pair in ["^J", "^I", "^ "] {
+            let encoded = format!("{}{pair}B", "A".repeat(249));
+            let chunks = check(&encoded);
+            assert_eq!(chunks.len(), 2);
+            assert_eq!(chunks.get(1).map(String::as_str), Some(format!("{pair}B").as_str()));
+        }
+    }
+
+    #[test]
+    fn chunks_without_a_caret_at_the_cut_are_unchanged() {
+        let encoded = "A".repeat(600);
+        let lens: Vec<usize> = check(&encoded).iter().map(|c| c.chars().count()).collect();
+        assert_eq!(lens, [250, 250, 100]);
+        assert!(check("").is_empty());
+        assert_eq!(check("A^JB"), ["A^JB"]);
+    }
+
+    #[test]
+    fn runs_of_caret_pairs_are_never_cut() {
+        for lead in 0..4 {
+            let encoded = format!("{}{}", "A".repeat(lead), "^J".repeat(400));
+            check(&encoded);
+        }
+        // Multi-byte characters count as one each.
+        check(&format!("{}^J", "é".repeat(249)));
     }
 }

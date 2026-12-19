@@ -122,11 +122,13 @@ fn save(s: &mut Session, name: &str, window: Option<Bounds2>, snapshot: bool) ->
                 return Err(EngineError::Other("The window has no area.".into()));
             }
             // In a twisted or 3D view the window's box on screen differs from its world box.
-            let (center, width, height) = crate::View::framed_box(b, &crate::View { twist, dir, ..frame });
-            // Turning corners near the number limit can overflow: save no view that can't be restored.
-            if !(center.is_finite() && width.is_finite() && height.is_finite() && width > 1e-12 && height > 1e-12) {
+            // Turning corners near the number limit can overflow, and the box left without them is
+            // not the window's (#3812): save no view of part of it, nor one that can't be restored.
+            let fits = crate::View::framed_box_whole(b, &crate::View { twist, dir, ..frame })
+                .filter(|(c, w, h)| c.is_finite() && w.is_finite() && h.is_finite() && *w > 1e-12 && *h > 1e-12);
+            let Some((center, width, height)) = fits else {
                 return Err(EngineError::Other("The window is too large for a twisted view.".into()));
-            }
+            };
             (center, height, width)
         }
         None => {
