@@ -288,7 +288,8 @@ fn aligned_and_fit_text_extents_stay_near_the_drawn_text_at_the_cutoffs() {
     use cadcraft_doc::HAlign::{Aligned, Fit};
     // Wide letters over a span just where the fitted factor reaches the cutoff: the estimate says
     // the text is stretched, the fonts draw it unstretched, a million times wider than its span.
-    let (drawn, extents) = drawn_and_extents(Fit, "AAAAAAAAA", 1.0, 1.0, 8.12e-6);
+    // (3.8e-6 against the Hershey 'A' width puts the factor under the fonts' 1e-6 cutoff.)
+    let (drawn, extents) = drawn_and_extents(Fit, "AAAAAAAAA", 1.0, 1.0, 3.8e-6);
     assert!(drawn.width() > 1.0, "drawn unstretched: {drawn:?}");
     assert!(extents.width() > drawn.width() * 0.9, "drawn {drawn:?}, extents {extents:?}");
     // A narrow letter shrunk into a short span by Aligned stays about as tall as it was.
@@ -969,7 +970,9 @@ fn a_decorated_linetype_in_a_nested_block_draws_where_only_its_text_shows() {
     for (name, own, inner, opts) in cases {
         for plotting in [false, true] {
             let points = |subject: Option<Common>| {
-                let (d, paper) = nested_subject(subject.map(|c| (c, line())), inner.clone(), 10.0, gas_layers);
+                // Width 12 (not 10): the Hershey 'G' inks a hair right of its
+                // origin, so at width 10 its strokes fall just past the window edge.
+                let (d, paper) = nested_subject(subject.map(|c| (c, line())), inner.clone(), 12.0, gas_layers);
                 viewport_point_count(&d, &paper, opts, plotting)
             };
             let without = points(None);
@@ -1247,6 +1250,7 @@ fn insert_built_within(
         named: None,
         shared_budget: shared,
         transparency: 0,
+        own_transparency: 0,
         points: &points,
         max_points: MAX_DISPLAY_POINTS,
         prims: &prims,
@@ -1540,7 +1544,7 @@ fn viewport_decorated_linetypes_on_all_cores_match_one_thread() {
         let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::ZERO, b: Vec3::new(20.0, 0.0, 0.0) });
         let own = Common { linetype: "GAS".into(), ..Default::default() };
         let (mut d, paper) =
-            nested_subject(subject.then_some((own, line)), Common::default(), 10.0, |d: &mut Drawing| d.linetypes.push(gas_text_linetype()));
+            nested_subject(subject.then_some((own, line)), Common::default(), 12.0, |d: &mut Drawing| d.linetypes.push(gas_text_linetype()));
         // Enough model objects for the parallel path (screen builds), all outside the window.
         for i in 0..(2 * crate::pipeline::PARALLEL_CHUNK) {
             let x = 1000.0 + i as f64;
@@ -2973,8 +2977,21 @@ fn mtext_background_mask_emits_mask_before_text() {
         )
         .unwrap();
     let plain_list = build(&d2_plain, &Space::Model, &Options::default());
-    assert!((list2.bounds.width() - plain_list.bounds.width() - 2.0).abs() < 1e-6, "expected +2.0 width margin");
-    assert!((list2.bounds.height() - plain_list.bounds.height() - 2.0).abs() < 1e-6, "expected +2.0 height margin");
+    // The mask box is the layout block grown by the border offset, so it covers the
+    // drawn ink plus at least the offset on each side (the block can exceed the ink
+    // where a glyph inks short of its advance).
+    assert!(
+        list2.bounds.width() - plain_list.bounds.width() >= 2.0 - 1e-6,
+        "mask width margin: {} vs plain {}",
+        list2.bounds.width(),
+        plain_list.bounds.width()
+    );
+    assert!(
+        list2.bounds.height() - plain_list.bounds.height() >= 2.0 - 1e-6,
+        "mask height margin: {} vs plain {}",
+        list2.bounds.height(),
+        plain_list.bounds.height()
+    );
 }
 
 #[test]
@@ -4068,4 +4085,59 @@ fn leader_line_colour_override_colours_the_line_and_arrowhead() {
     assert_ne!(over, plain, "DIMCLRD override changes the colour");
     let by_block = serde_json::to_value(Color::ByBlock).unwrap();
     assert_eq!(colours(&leader_drawing(serde_json::json!({ "dimLineColor": by_block }))).0, plain, "ByBlock: the leader's own colour");
+}
+
+/// A mask draws with the object's own transparency, never with its locked layer's fade: on
+/// screen, a wipeout on a locked layer still hides what is under it.
+#[test]
+fn masks_on_locked_layers_keep_their_own_transparency() {
+    use cadcraft_doc::Transparency::{ByLayer, Percent};
+    let wipeout_on_locked = |own| {
+        let mut d = Drawing::new_imperial();
+        d.layers.push(cadcraft_doc::Layer { name: "Locked".into(), locked: true, ..Default::default() });
+        let common = Common { layer: "Locked".into(), transparency: own, ..Default::default() };
+        d.add(&Space::Model, common, EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary: star(5) })).unwrap();
+        d
+    };
+    let mask = |l: &DisplayList| l.prims.iter().find(|p| p.kind == Kind::Mask).expect("a mask").transparency;
+    let frame = |l: &DisplayList| l.prims.iter().find(|p| p.kind != Kind::Mask).expect("a frame").transparency;
+    // The frame fades by LAYLOCKFADECTL (50); the opaque mask stays opaque, with transparency
+    // display off or on.
+    for opts in [on_screen(Options::default()), on_screen(with_transparency())] {
+        let l = build(&wipeout_on_locked(ByLayer), &Space::Model, &opts);
+        assert_eq!((mask(&l), frame(&l)), (0, 50));
+    }
+    // A 30 % wipeout keeps its own 30 % under the fade (opaque with transparency display off).
+    let d = wipeout_on_locked(Percent(30));
+    let l = build(&d, &Space::Model, &on_screen(with_transparency()));
+    assert_eq!((mask(&l), frame(&l)), (30, 50));
+    assert_eq!(mask(&build(&d, &Space::Model, &on_screen(Options::default()))), 0);
+}
+
+/// An MTEXT background mask draws with the text's own transparency, as a wipeout does.
+#[test]
+fn mtext_background_mask_takes_the_text_transparency() {
+    let mut d = Drawing::new_metric();
+    let common = Common { transparency: cadcraft_doc::Transparency::Percent(50), ..Default::default() };
+    d.add(
+        &Space::Model,
+        common,
+        EntityKind::MText(cadcraft_doc::MText {
+            insert: Vec3::ZERO,
+            height: 2.0,
+            width: 0.0,
+            attach: 1,
+            rotation: 0.0,
+            style: "Standard".into(),
+            contents: "ANCHOR".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: Some(cadcraft_doc::MTextBackground { mask: 2, color: None, scale: 1.5 }),
+        }),
+    )
+    .unwrap();
+    let mask = |o: &Options| build(&d, &Space::Model, o).prims.iter().find(|p| p.kind == Kind::Mask).expect("background mask").transparency;
+    assert_eq!(mask(&with_transparency()), 50);
+    assert_eq!(mask(&Options::default()), 0);
 }

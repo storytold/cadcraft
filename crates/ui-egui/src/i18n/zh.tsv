@@ -101,6 +101,7 @@
 	Chamfer	倒角
 	Change Space	修改空间
 	Change to Current Layer	改至当前图层
+	Check Parallel	检查平行
 	Circle	圆
 	Circumference	圆周
 	Clear	清除
@@ -411,6 +412,7 @@
 	List	列表
 	List Blocks	列出块
 	List Dimension Styles	列出标注样式
+	List Fonts	列出字体
 	List Groups	列出编组
 	List Layer States	列出图层状态
 	List Layouts	列出布局
@@ -627,7 +629,9 @@
 	Remove Leader	删除引线
 	Remove Style Overrides	删除样式替代
 	Remove the viewport override	移除视口替代
+	Rename	重命名
 	Rename Dimension Style	重命名标注样式
+	Rename Drawing Objects...	重命名图形对象...
 	Rename Layer	重命名图层
 	Rename Layer State	重命名图层状态
 	Rename Layout	重命名布局
@@ -925,6 +929,7 @@
 	Text	文字
 	Text Editor	文字编辑器
 	Text Height	文字高度
+	Text Style	文字样式
 	Text Style...	文字样式...
 	Text height	文字高度
 	Text override	文字替代

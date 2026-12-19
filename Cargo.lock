@@ -870,6 +870,7 @@ dependencies = [
 name = "cadcraft-fonts"
 version = "0.22.1"
 dependencies = [
+ "cadcraft-doc",
  "cadcraft-geom",
  "craft-dxf",
  "craft-font-catalog",
@@ -908,6 +909,7 @@ dependencies = [
  "kurbo",
  "lyon_tessellation",
  "miniz_oxide 0.9.1",
+ "rayon",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -928,9 +930,11 @@ dependencies = [
  "craft-jsonrpc",
  "craft-mcp",
  "getrandom 0.4.3",
+ "hmac",
  "libc",
  "log",
  "serde_json",
+ "sha2 0.10.9",
  "tiny-skia",
 ]
 

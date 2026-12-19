@@ -2033,6 +2033,13 @@ fn explode_turns_a_proxy_into_its_picture() {
 }
 
 #[test]
+fn explode_has_xp_and_xplode_aliases() {
+    for alias in ["x", "xp", "XP", "xplode"] {
+        assert_eq!(crate::cmd::resolve_alias(alias), "explode", "{alias}");
+    }
+}
+
+#[test]
 fn additional_tools_keeps_compatible_command_ids() {
     assert_eq!(crate::cmd::resolve_alias("-blockreplace"), "blockreplace");
     for id in ["blockreplace", "burst", "breakline", "mocoro", "txt2mtxt", "justifytext", "scaletext"] {
