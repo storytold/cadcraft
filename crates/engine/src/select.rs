@@ -266,11 +266,21 @@ pub fn entity_distance(d: &Drawing, e: &Entity, p: Vec2, tol: f64) -> f64 {
 /// [`entity_distance`] through the layout viewport `view`: to what that viewport draws of the
 /// entity ([`hit_polylines_in`]).
 fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, tol: f64) -> f64 {
-    let polys = hit_polylines_in(d, e, view, tol);
+    // A single-line text is hit on and inside the box around what it draws ([`drawn_text_box`]),
+    // not the document's box, which reaches past the letters.
+    let drawn = drawn_text_box(d, e, view.anno_scale());
+    let polys = match &drawn {
+        Some(outline) => vec![outline.clone()],
+        None => hit_polylines_in(d, e, view, tol),
+    };
     let mut best = polys.iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
     let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_))
         || matches!(e.kind, EntityKind::Tolerance(_));
-    if (filled && view.entity_bounds(d, e).contains(p)) || in_blank_mtext_in(d, e, view.anno_scale(), p) || in_text(d, e, view, p) {
+    let inside = match &drawn {
+        Some(outline) => point_in_polygon(outline, p),
+        None => filled && view.entity_bounds(d, e).contains(p),
+    };
+    if inside || in_blank_mtext_in(d, e, view.anno_scale(), p) || in_text(d, e, view, p) {
         best = 0.0;
     }
     // A solid hatch fills its loops with odd parity under its island style, as it is drawn, not
@@ -699,10 +709,15 @@ fn touch_box_in<'a>(d: &'a Drawing, e: &Entity, known: Option<Bounds2>, view: &m
     outline_in(d, e, view, b)
 }
 
+#[cfg(test)]
+fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
+    drawn_text_in(d, e, None)
+}
+
 /// The strokes and glyph outlines a top-level TEXT, ATTDEF or MTEXT draws, where the renderer
-/// places them: turned with the text, at the size it draws at the current annotation scale (none
+/// places them: turned with the text, at the size it draws at the view's annotation scale (none
 /// when that scale hides it), upright when it matches the layout's orientation. `None` for any
-/// other entity, for a blank MTEXT, which is selected by its frame ([`blank_mtext_box`]), and for
+/// other entity, for a blank MTEXT, which is selected by its frame ([`blank_mtext_box_in`]), and for
 /// text that draws nothing (hidden by the annotation scale, or with no finite point).
 ///
 /// The document's box for text ([`entity_bounds`]) is an estimate from the number of characters
@@ -710,34 +725,50 @@ fn touch_box_in<'a>(d: &'a Drawing, e: &Entity, known: Option<Bounds2>, view: &m
 /// attachment point leaves open it reaches past the text, so a window that held all of a text,
 /// turned or not, missed it when it tested only that box (#3731). A selection that must hold the
 /// text (a window, a window polygon) takes it when it holds the box, as before, or else when it
-/// holds these. A selection that only has to touch the text tests the box alone.
-#[cfg(test)]
-fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
-    drawn_text_in(d, e, None)
+/// holds these. A click on single-line text uses [`drawn_text_box`].
+fn drawn_text_in(d: &Drawing, e: &Entity, anno_scale: Option<f64>) -> Option<Vec<Vec<Vec2>>> {
+    drawn_text_placed(d, e, anno_scale).map(|(strokes, _, _)| strokes)
 }
 
-fn drawn_text_in(d: &Drawing, e: &Entity, anno_scale: Option<f64>) -> Option<Vec<Vec<Vec2>>> {
+/// The box a click picks a top-level TEXT or ATTDEF in: around what it draws ([`drawn_text_in`]) and
+/// the point it is placed from (its insertion point, or its alignment point when justified), turned
+/// with the line as it is drawn. The document's box ([`entity_bounds`]) reaches well past the
+/// letters, since it allows every character the widest glyph's room, so a click in the empty space
+/// beside a text took the text over a line drawn there. `None` for any other entity and for text
+/// that draws nothing.
+fn drawn_text_box(d: &Drawing, e: &Entity, anno_scale: Option<f64>) -> Option<Vec<Vec2>> {
+    if !matches!(e.kind, EntityKind::Text(_) | EntityKind::AttDef(_)) {
+        return None;
+    }
+    let (strokes, angle, origin) = drawn_text_placed(d, e, anno_scale)?;
+    text_box(strokes.into_iter().flatten().chain(origin), angle)
+}
+
+/// [`drawn_text_in`], the angle its line is drawn at (for Aligned and Fit text, the direction from
+/// its first point to its second, whatever rotation is stored, as the fonts place it) and, for a
+/// single-line text, the point it is placed from.
+fn drawn_text_placed(d: &Drawing, e: &Entity, anno_scale: Option<f64>) -> Option<(Vec<Vec<Vec2>>, f64, Option<Vec2>)> {
     match &e.kind {
         EntityKind::Text(_) | EntityKind::AttDef(_) => {}
         EntityKind::MText(t) if !is_blank_mtext(t) => {}
         _ => return None,
     }
-    let scaled;
-    let e = match d.anno_draw_in(e, anno_scale) {
-        cadcraft_doc::AnnoDraw::Plain => e,
-        cadcraft_doc::AnnoDraw::Hidden => return None,
-        cadcraft_doc::AnnoDraw::Scaled { factor, by } => {
-            scaled = d.anno_placed(e, factor, by);
-            &scaled
-        }
+    let e = anno_entity(d, e, anno_scale)?;
+    let line = |t: &cadcraft_doc::Text, value: &str| {
+        let sh = cadcraft_render::place_text_entity(d, t, value).0;
+        // The angle the fonts draw the line at (`place` takes a rotation that isn't finite as 0).
+        let angle = if matches!(t.halign, cadcraft_doc::HAlign::Aligned | cadcraft_doc::HAlign::Fit) {
+            cadcraft_render::fitted_text_entity(d, t, value).rotation
+        } else {
+            t.rotation
+        };
+        let strokes = sh.strokes.into_iter().chain(sh.glyphs.into_iter().flatten()).collect::<Vec<_>>();
+        (strokes, if angle.is_finite() { angle } else { 0.0 }, Some(t.justify_point()).filter(|p| p.is_finite()))
     };
-    let line = |sh: cadcraft_fonts::Shaped| sh.strokes.into_iter().chain(sh.glyphs.into_iter().flatten()).collect::<Vec<_>>();
-    let strokes = match &e.kind {
-        EntityKind::Text(t) if e.common.matches_layout_orientation() => {
-            line(cadcraft_render::place_text_entity(d, &cadcraft_doc::Text { rotation: 0.0, ..t.clone() }, &t.value).0)
-        }
-        EntityKind::Text(t) => line(cadcraft_render::place_text_entity(d, t, &t.value).0),
-        EntityKind::AttDef(a) => line(cadcraft_render::place_text_entity(d, &a.text, &a.tag).0),
+    let (strokes, angle, origin) = match &e.kind {
+        EntityKind::Text(t) if e.common.matches_layout_orientation() => line(&cadcraft_doc::Text { rotation: 0.0, ..t.clone() }, &t.value),
+        EntityKind::Text(t) => line(t, &t.value),
+        EntityKind::AttDef(a) => line(&a.text, &a.tag),
         EntityKind::MText(t) => {
             let upright;
             let t = if e.common.matches_layout_orientation() && t.rotation != 0.0 {
@@ -746,14 +777,14 @@ fn drawn_text_in(d: &Drawing, e: &Entity, anno_scale: Option<f64>) -> Option<Vec
             } else {
                 t
             };
-            cadcraft_render::layout_mtext_entity(d, t).strokes
+            (cadcraft_render::layout_mtext_entity(d, t).strokes, if t.rotation.is_finite() { t.rotation } else { 0.0 }, None)
         }
         _ => return None,
     };
     // Points that aren't finite are left out; a text left with none draws nothing to hold.
     let strokes: Vec<Vec<Vec2>> =
         strokes.into_iter().map(|s| s.into_iter().filter(|p| p.is_finite()).collect::<Vec<_>>()).filter(|s| !s.is_empty()).collect();
-    (!strokes.is_empty()).then_some(strokes)
+    (!strokes.is_empty()).then_some((strokes, angle, origin))
 }
 
 pub(crate) fn is_infinite(e: &Entity) -> bool {

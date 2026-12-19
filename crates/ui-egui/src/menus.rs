@@ -376,6 +376,7 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             "he" => "No Hebrew font is installed, so the interface stays in English. Install one (Noto Sans Hebrew, for example) to use Hebrew.",
             "ka" => "This build has no Georgian font, so the interface stays in English. Build with craft-fonts (its Geor face) to use Georgian.",
             "ta" => "No Tamil font is installed, so the interface stays in English. Install one (Noto Sans Tamil or Lohit Tamil, for example) to use Tamil.",
+            "bn" => "No Bangla font is installed, so the interface stays in English. Install one (Noto Sans Bengali, for example) to use Bangla.",
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
         });
     }
@@ -655,6 +656,12 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         }
         "arraypolar" if params.is_null() => {
             crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Polar);
+            Ok(Value::Null)
+        }
+        // Typed or from a menu (no parameters): ARRAYEDIT starts the command and opens the Array
+        // window on it (edit mode: only Exit). JSON calls keep the JSON form.
+        "arrayedit" if params.is_null() => {
+            crate::arraydlg::open_edit(app);
             Ok(Value::Null)
         }
         // Typed or from the Tools menu: the Command Aliases dialog. JSON calls keep the JSON form.

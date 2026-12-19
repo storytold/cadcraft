@@ -2169,6 +2169,40 @@ fn damaged_dwg_opens_partially_and_says_what_it_left_out() {
     assert!(partial > 0, "no damaged copy read partially");
 }
 
+/// #4313: an R11/R12 DWG (AC1009) opens. `craft_dwg::is_dwg` accepts the magic and acadrust
+/// 0.6.9's legacy dispatch (`AC1009`/`AD1009`) reads the file with no version gate, so the
+/// parity table's "read: no" for R12 ("acadrust doesn't target pre-R13") was stale: acadrust
+/// has shipped AC1009 DWG read since 0.6.2, with comprehensive support since 0.6.6.
+/// CADCraft cannot *write* R12 DWG (`craft_dwg::encode` starts at AC1012), so the fixture
+/// comes from acadrust itself, at the version it names.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn r12_ac1009_dwg_reads() {
+    use acadrust::{CadDocument, DwgWriter, DxfVersion, EntityType, Line};
+    crate::dwg_worker::allow_in_process();
+    let mut doc = CadDocument::with_version(DxfVersion::AC1009);
+    let lines = [(0.0, 0.0, 100.0, 50.0), (10.0, 20.0, 30.0, 40.0), (-5.0, 1.0, 0.0, 2.5)];
+    for &(x1, y1, x2, y2) in &lines {
+        doc.add_entity(EntityType::Line(Line::from_coords(x1, y1, 0.0, x2, y2, 0.0))).unwrap();
+    }
+    let dwg = DwgWriter::write_to_vec(&doc).unwrap();
+    assert_eq!(craft_dwg::version(&dwg).as_deref(), Some("AC1009"));
+    let back = read(&dwg, "x.dwg").unwrap();
+    assert_eq!(back.entity_count(), lines.len(), "every line opens");
+    assert!(back.read_notes.is_empty(), "a whole read leaves no notes: {:?}", back.read_notes);
+    let got: Vec<((f64, f64), (f64, f64))> = back
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(((l.a.x, l.a.y), (l.b.x, l.b.y))),
+            _ => None,
+        })
+        .collect();
+    for &(x1, y1, x2, y2) in &lines {
+        assert!(got.contains(&((x1, y1), (x2, y2))), "line ({x1}, {y1})-({x2}, {y2}) lost; got {got:?}");
+    }
+}
+
 /// A dimension's standard DIMASSOC objects carry the same associations as CADCraft's xdata, so
 /// a file from another writer (xdata stripped) still follows its geometry: a linear dimension's
 /// two origins, a polyline's vertex named by its segment (#1049), and since #1651 a radial
@@ -4568,6 +4602,17 @@ fn svg_path_lines_curves_and_arcs() {
     assert!(arc.closed && arc.vertices.len() == 2, "{arc:?}");
     let bulge = arc.vertices[0].bulge;
     assert!((bulge.abs() - 1.0).abs() < 1e-6, "semicircle bulge is ±1, got {bulge}");
+}
+
+#[test]
+fn svg_zero_radius_arc_is_a_line_to_its_end() {
+    // SVG 1.1 F.6.2: an arc with rx or ry of 0 is a straight line to its end point.
+    let line = read(format!("{SVG_PAGE}<path d=\"M0 0 L10 0 L10 10 Z\"/></svg>").as_bytes(), "line.svg").unwrap();
+    for radii in ["0 0", "5 0", "0 5"] {
+        let svg = format!("{SVG_PAGE}<path d=\"M0 0 A{radii} 0 0 1 10 0 L10 10 Z\"/></svg>");
+        let arc = read(svg.as_bytes(), "arc.svg").unwrap();
+        assert_eq!(geometry(&arc), geometry(&line), "radii {radii}");
+    }
 }
 
 #[test]

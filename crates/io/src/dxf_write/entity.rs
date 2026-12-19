@@ -224,7 +224,15 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Spline(s) => {
             w.s(0, "SPLINE");
             common(w, e, owner, paper, "AcDbSpline");
-            let flags = 8 | i64::from(s.closed) | if s.is_periodic() { 2 } else { 0 } | if s.weights.is_empty() { 0 } else { 4 };
+            // A fit spline's square-root (64) or uniform (128) knot spacing: a DWG keeps fit data
+            // without knots, so the DWG writer stores it from here (chord, 0, is its default).
+            let spacing = match s.fit_opts.knots {
+                _ if s.fit.is_empty() => 0,
+                cadcraft_geom::KnotParam::Chord => 0,
+                cadcraft_geom::KnotParam::SqrtChord => 64,
+                cadcraft_geom::KnotParam::Uniform => 128,
+            };
+            let flags = 8 | i64::from(s.closed) | if s.is_periodic() { 2 } else { 0 } | if s.weights.is_empty() { 0 } else { 4 } | spacing;
             // AutoCAD 2024 rebuilds a spline with fit data from its fit points and end tangents,
             // whatever its flags say. A closed one starts at its first fit point, has it again at
             // the end and its tangent where it closes at both ends: without the point AutoCAD
@@ -242,7 +250,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.i(74, (s.fit.len() + usize::from(closing)) as i64);
             w.f(42, 1e-10);
             w.f(43, 1e-10);
-            // Fit data: tolerance and end tangents (the knot parametrisation is implied by the knots).
+            // Fit data: tolerance and end tangents (the knot spacing is in group 70).
             if !s.fit.is_empty() {
                 w.f(44, s.fit_opts.tolerance);
                 let (lo, hi) = s.domain();
