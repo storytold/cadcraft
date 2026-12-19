@@ -835,7 +835,9 @@ version = "0.22.1"
 dependencies = [
  "cadcraft-color",
  "cadcraft-geom",
+ "craft-cfb",
  "craft-dxf",
+ "craft-image-codecs",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -1485,6 +1487,11 @@ dependencies = [
  "serde",
  "smallvec",
 ]
+
+[[package]]
+name = "craft-cfb"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=85856141f16244b6487273426b6b72973bc1225c#85856141f16244b6487273426b6b72973bc1225c"
 
 [[package]]
 name = "craft-cloud-ui"
