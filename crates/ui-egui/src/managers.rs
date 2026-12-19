@@ -1894,6 +1894,8 @@ mod plot_dialog_tests {
         plot_frame(&mut app, &ctx);
         let mut st = temp::<PlotState>(&ctx, "plot_state").unwrap();
         st.target = "Layout1".into();
+        // The ticked sheets follow the target, or the dialog puts the target back on the one ticked.
+        st.sheets = vec!["Layout1".into()];
         st.page = app.session.doc().unwrap().layout("Layout1").unwrap().page.clone();
         set_temp(&ctx, "plot_state", st.clone());
         let [width, _] = size_ids(plot_salt(&st));
