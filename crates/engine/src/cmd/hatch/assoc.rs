@@ -70,9 +70,21 @@ fn outline_of(vs: &[PolyVertex], tol: f64) -> Vec<Vec2> {
     Polyline { vertices: vs.to_vec(), closed: true }.tessellate(tol)
 }
 
+/// Trace a copied loop before remapping the handles. A circular
+/// bulge cannot describe the affine image of a circular arc.
+pub(crate) fn retrace_copy(before: &Drawing, after: &Drawing, l: &mut HatchLoop, m: &cadcraft_geom::Mat3) -> bool {
+    let Refill::Loop(vertices) = trace(before, after, l, Some(m)) else { return false };
+    l.vertices = vertices;
+    true
+}
+
 /// The loop traced again from its objects in `after`; `before` places the point the loop is
 /// found around (the drawing the loop's vertices belong to).
 fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {
+    trace(before, after, l, None)
+}
+
+fn trace(before: &Drawing, after: &Drawing, l: &HatchLoop, transform: Option<&cadcraft_geom::Mat3>) -> Refill {
     let live: Vec<Handle> = l.sources.iter().copied().filter(|h| exists(after, *h)).take(MAX_SOURCES).collect();
     if live.is_empty() {
         return Refill::Erased;
@@ -103,7 +115,7 @@ fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {
         let ob = if ob.is_empty() { nb } else { ob };
         let old = outline_of(&l.vertices, (ob.width() + ob.height()).max(1e-9) / 20000.0);
         region::interior_point(&old)
-            .and_then(|q| region::enclosing_loop_edges_gap(&polys, map_point(q, &ob, &nb), snap, gap))
+            .and_then(|q| region::enclosing_loop_edges_gap(&polys, transform.map_or_else(|| map_point(q, &ob, &nb), |m| m.apply(q)), snap, gap))
             .or_else(|| region::outline_edges(&polys, snap, gap))
     } else {
         region::outline_edges(&polys, snap, gap)

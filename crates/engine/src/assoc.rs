@@ -58,6 +58,16 @@ fn snap_on(d: &Drawing, kind: &EntityKind, snap: &AssocSnap) -> Option<Vec2> {
         (EntityKind::Arc(ar), AssocSnap::Mid) => Some(arc_geom(ar).mid_point()),
         (EntityKind::Arc(ar), AssocSnap::Center) => Some(ar.center.xy()),
         (EntityKind::Arc(ar), AssocSnap::OnCircle { angle }) => Some(ar.center.xy() + Vec2::from_angle(*angle) * ar.radius),
+        (EntityKind::Ellipse(e), AssocSnap::Center) => Some(e.center.xy()),
+        (EntityKind::Ellipse(e), AssocSnap::Start | AssocSnap::End | AssocSnap::Mid) => {
+            let curve = cadcraft_geom::Ellipse { center: e.center.xy(), major: e.major.xy(), ratio: e.ratio, start: e.start, end: e.end };
+            let t = match snap {
+                AssocSnap::Start => e.start,
+                AssocSnap::End => e.end,
+                _ => e.start + curve.sweep() * 0.5,
+            };
+            Some(curve.at_param(t))
+        }
         (EntityKind::Circle(c), AssocSnap::Center) => Some(c.center.xy()),
         (EntityKind::Circle(c), AssocSnap::OnCircle { angle }) => Some(c.center.xy() + Vec2::from_angle(*angle) * c.radius),
         (EntityKind::LwPolyline(p), AssocSnap::Vertex { index }) => p.vertices.get(*index).map(|v| v.p),
@@ -348,8 +358,19 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
     }
     if nd != *dm {
         nd.block = None;
+        remeasure(&mut nd, after);
     }
     nd
+}
+
+/// Keep the cached DXF measurement and automatic label in sync with edited definition points.
+pub(crate) fn remeasure(dm: &mut Dimension, d: &Drawing) {
+    let style = d.dim_style(&dm.style).cloned().unwrap_or_default();
+    let g = cadcraft_render::dimension_geometry(dm, &style, d.header.f64("DIMSCALE", 1.0));
+    dm.measurement = g.measurement;
+    if !dm.user_text_pos {
+        dm.text_mid = g.text_pos.to3(dm.text_mid.z);
+    }
 }
 
 /// After a change: update every associative dimension whose objects changed.
