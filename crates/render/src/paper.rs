@@ -447,6 +447,66 @@ pub fn saved_plot(page: &PageSetup) -> SavedPlot {
     SavedPlot { window, fit, scale, center: page.center }
 }
 
+/// The area a placed plot shows, in paper units: the printable area, cut to the plot window when
+/// there is one (`window`, then the mapping `p' = (p - from) * s + to`). A window plot is clipped
+/// to the window, so what lies outside it never reaches the sheet even when the window's shape
+/// leaves paper to spare (#3087). A window placed off the printable area gives an empty area, and
+/// so does a mapping that puts a window corner at a point that is not finite.
+/// The PDF plot, the PNG plot and the preview all take their clip from here.
+pub fn plot_area(printable: &Bounds2, window: Option<(&Bounds2, Vec2, f64, Vec2)>) -> Bounds2 {
+    let Some((w, from, s, to)) = window else { return *printable };
+    let (a, b) = ((w.min - from) * s + to, (w.max - from) * s + to);
+    // A corner that is not finite: an empty area at the printable corner. Asked of the corners
+    // before they are cut to the printable area, because `min` and `max` drop a NaN and would
+    // leave the whole printable area.
+    if !(a.is_finite() && b.is_finite()) {
+        return Bounds2 { min: printable.min, max: printable.min };
+    }
+    let min = a.min(b).max(printable.min);
+    let max = a.max(b).min(printable.max);
+    // No overlap: `max` falls below `min` on an axis; raised to `min`, it leaves an empty area
+    // there. Either way nothing is drawn.
+    Bounds2 { min, max: max.max(min) }
+}
+
+#[cfg(test)]
+mod plot_area_tests {
+    use super::*;
+
+    fn printable() -> Bounds2 {
+        Bounds2 { min: Vec2::new(10.0, 10.0), max: Vec2::new(287.0, 200.0) }
+    }
+
+    /// The plot area of the window from `min` to `max`, placed at scale `s` with no offset.
+    fn area(min: (f64, f64), max: (f64, f64), s: f64) -> Bounds2 {
+        let w = Bounds2 { min: Vec2::new(min.0, min.1), max: Vec2::new(max.0, max.1) };
+        plot_area(&printable(), Some((&w, Vec2::ZERO, s, Vec2::ZERO)))
+    }
+
+    #[test]
+    fn a_window_cuts_the_printable_area_to_its_part_of_it() {
+        let p = printable();
+        assert_eq!(plot_area(&p, None), p, "no window: the printable area");
+        let inside = area((50.0, 50.0), (100.0, 80.0), 1.0);
+        assert_eq!(inside, Bounds2 { min: Vec2::new(50.0, 50.0), max: Vec2::new(100.0, 80.0) }, "a window on the printable area: the window");
+        let partly = area((-50.0, 50.0), (100.0, 500.0), 1.0);
+        assert!(p.contains_box(&partly), "a window partly off it stays on the printable area: {partly:?}");
+        assert!(partly.width() > 0.0 && partly.width() < p.width(), "cut on the left: {partly:?}");
+        assert!(partly.height() > 0.0 && partly.height() < p.height(), "cut at the top: {partly:?}");
+    }
+
+    #[test]
+    fn nothing_is_shown_for_a_window_off_the_sheet_or_a_scale_that_is_not_finite() {
+        for (min, max, s) in
+            [((300.0, 50.0), (400.0, 80.0), 1.0), ((50.0, 50.0), (100.0, 80.0), f64::NAN), ((50.0, 50.0), (100.0, 80.0), f64::INFINITY)]
+        {
+            let a = area(min, max, s);
+            assert!(a.min.is_finite() && a.max.is_finite(), "window {min:?}..{max:?} at scale {s}: {a:?}");
+            assert!(a.width() == 0.0 || a.height() == 0.0, "window {min:?}..{max:?} at scale {s} shows {a:?}");
+        }
+    }
+}
+
 #[cfg(test)]
 mod wide_name_tests {
     use super::*;
