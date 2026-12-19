@@ -96,8 +96,7 @@ fn annotative_text_in_active_viewport_is_picked_at_viewport_scale() {
     assert_eq!(miss["selected"], json!(0), "in Model space at 1:1, the 1:50 midpoint should miss");
 }
 
-#[test]
-fn annotative_text_moved_at_viewport_scale_is_picked_where_viewport_draws_it() {
+fn viewport_at_50_with_offset_text() -> (Session, Handle) {
     let mut s = Session::new();
     s.execute("style", &json!({ "name": "Notes", "annotative": true, "current": true })).unwrap();
     let text = handle(&s.execute("text", &json!({ "at": [0, 0], "text": "NOTE", "height": 0.25 })).unwrap());
@@ -112,7 +111,12 @@ fn annotative_text_moved_at_viewport_scale_is_picked_where_viewport_draws_it() {
     let vh = vp["viewports"][0].as_str().and_then(Handle::parse_hex).unwrap();
     s.execute("viewport.set", &json!({ "handle": vh.hex(), "scale": "1:50", "center": [100, 100] })).unwrap();
     s.execute("mspace", &json!({ "handle": vh.hex() })).unwrap();
+    (s, text)
+}
 
+#[test]
+fn annotative_text_moved_at_viewport_scale_is_picked_where_viewport_draws_it() {
+    let (mut s, text) = viewport_at_50_with_offset_text();
     let d = s.doc().unwrap();
     let mut vb = ViewportBounds::with_anno_scale(s.viewport_frozen(), s.anno_view());
     let drawn = vb.entity_bounds(d, d.entity(text).unwrap());
@@ -123,6 +127,21 @@ fn annotative_text_moved_at_viewport_scale_is_picked_where_viewport_draws_it() {
     assert_eq!(hit["handles"], json!([text.hex()]));
     let miss_origin = s.execute("select", &json!({ "at": [0.1, 0.1], "aperture": 0.05 })).unwrap();
     assert_eq!(miss_origin["selected"], json!(0), "1:1 origin position must not be picked in a 1:50 viewport");
+}
+
+#[test]
+fn stretch_does_not_count_offset_text_when_only_the_viewport_representation_crosses() {
+    let (mut s, text) = viewport_at_50_with_offset_text();
+    let window = [[99, 99], [105, 105]];
+    let selected = s.execute("select", &json!({ "window": window, "crossing": true })).unwrap();
+    assert_eq!(selected["handles"], json!([text.hex()]));
+    let d = s.doc().unwrap();
+    let before = d.entity(text).unwrap().clone();
+    assert!(!d.layer(&before.common.layer).unwrap().locked);
+
+    let result = s.execute("stretch", &json!({ "window": window, "delta": [5, 0] })).unwrap();
+    assert_eq!(s.doc().unwrap().entity(text).unwrap(), &before);
+    assert_eq!(result["stretched"], 0);
 }
 
 #[test]

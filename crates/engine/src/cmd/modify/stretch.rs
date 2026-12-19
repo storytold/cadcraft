@@ -55,6 +55,9 @@ fn keep_height(bulge: f64, old_chord: f64, new_chord: f64) -> f64 {
 
 /// Move the vertices of `e` that lie inside any of the areas `wins` by `d` (STRETCH).
 fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
+    if d == Vec2::ZERO {
+        return;
+    }
     let inside = |p: Vec2| wins.iter().any(|a| a.contains(p));
     let mv = |p: &mut cadcraft_geom::Vec3| {
         if inside(p.xy()) {
@@ -82,6 +85,7 @@ fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
                 let (Some(a0), Some(b0), Some(b1)) = (old.get(i), old.get(j), pl.vertices.get(j).map(|v| v.p)) else { continue };
                 if let Some(v) = pl.vertices.get_mut(i)
                     && v.bulge != 0.0
+                    && (v.p != *a0 || b1 != *b0)
                 {
                     v.bulge = keep_height(v.bulge, a0.dist(*b0), v.p.dist(b1));
                 }
@@ -123,9 +127,12 @@ fn stretch_entity(e: &mut Entity, wins: &[StretchArea], d: Vec2) {
         EntityKind::Solid(so) | EntityKind::Trace(so) => so.corners.iter_mut().for_each(mv),
         EntityKind::Dimension(dm) => {
             for p in [&mut dm.p13, &mut dm.p14, &mut dm.defpt, &mut dm.text_mid] {
+                let old = *p;
                 mv(p);
+                if *p != old {
+                    dm.block = None;
+                }
             }
-            dm.block = None;
         }
         k => {
             let g = k.grips();
@@ -148,6 +155,9 @@ pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
     };
     // A fence marks no area: the objects it crosses move whole.
     if let Some(fence) = listed("fence", 2)? {
+        if d == Vec2::ZERO {
+            return Ok(json!({ "stretched": 0 }));
+        }
         let hs = crate::select::select_fence_in_view(s.doc()?, &space, s.select_view(), &fence);
         let moved = transform_entities(s, &hs, &Mat3::translate(d), false)?;
         return Ok(json!({ "stretched": moved.len() }));
@@ -162,12 +172,19 @@ pub(super) fn run_stretch(s: &mut Session, p: &Value) -> Result<Value> {
     };
     add_mline_vertex_hits(s, &area, &mut hs);
     hs.retain(|h| !crate::cmd::curves::is_locked(s, *h));
-    let doc = s.doc_mut()?;
     let areas = [area];
-    for h in &hs {
-        doc.modify_entity(*h, |e| stretch_entity(e, &areas, d))?;
+    let mut stretched = 0;
+    for h in hs {
+        // A crossing can hit the drawn object without enclosing any stored grip, for
+        // example when only the viewport's annotation scale has a position offset.
+        let original = s.doc()?.entity(h).ok_or(cadcraft_doc::DocError::NoEntity(h))?;
+        let mut edited = (**original).clone();
+        stretch_entity(&mut edited, &areas, d);
+        if edited.kind != original.kind && s.doc_mut()?.space_mut(&space).is_some_and(|store| store.replace(edited)) {
+            stretched += 1;
+        }
     }
-    Ok(json!({ "stretched": hs.len() }))
+    Ok(json!({ "stretched": stretched }))
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
