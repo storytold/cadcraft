@@ -37,6 +37,8 @@ use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 use crate::{Run, Shaped};
 
+mod list;
+pub use list::{FontEntry, installed_fonts};
 #[cfg(not(target_arch = "wasm32"))]
 mod dirs;
 
@@ -67,6 +69,10 @@ impl Face {
         FontRef::from_index(&bytes, index).ok()?;
         Some(Face { bytes, index })
     }
+    /// The font file's bytes and this face's index in it (a collection holds several faces).
+    pub fn data(&self) -> (&Arc<Vec<u8>>, u32) {
+        (&self.bytes, self.index)
+    }
     pub(crate) fn font(&self) -> Option<FontRef<'_>> {
         FontRef::from_index(&self.bytes, self.index).ok()
     }
@@ -89,12 +95,17 @@ impl Face {
         self.font().is_some_and(|f| f.charmap().map(c).is_some())
     }
     /// The family name, as the font gives it (the typographic family, else the family when that
-    /// is missing or blank).
+    /// is missing or blank). A record that reads as blank (empty, or in an encoding that is not
+    /// decoded, such as a Mac name in Shift-JIS) is passed over for the next one with the same id.
     pub fn family_name(&self) -> Option<String> {
         let f = self.font()?;
         [skrifa::string::StringId::TYPOGRAPHIC_FAMILY_NAME, skrifa::string::StringId::FAMILY_NAME].into_iter().find_map(|id| {
-            let s = f.localized_strings(id).next()?.to_string();
-            Some(s.chars().filter(|c| !c.is_control()).take(80).collect::<String>()).filter(|s| !s.trim().is_empty())
+            // At most MAX_NAME_RECORDS records per id, each read up to MAX_NAME_CHARS characters,
+            // as in `names`.
+            f.localized_strings(id).take(MAX_NAME_RECORDS).find_map(|s| {
+                let s = s.chars().take(MAX_NAME_CHARS).filter(|c| !c.is_control()).take(80).collect::<String>();
+                (!s.trim().is_empty()).then_some(s)
+            })
         })
     }
     /// How tall the glyph of `c` is, from its lowest to its highest point, in ems: `None` when the
@@ -315,6 +326,7 @@ struct Fallback {
 }
 
 /// Where a font file's bytes come from.
+#[derive(Clone)]
 enum Source {
     /// An installed font file, read on first use.
     File(PathBuf),
@@ -370,7 +382,26 @@ fn system_font_dirs() -> Vec<PathBuf> {
         // directory once and skips missing ones.
         dirs.extend(dirs::font_dirs(|k| std::env::var_os(k), dirs::read_config).into_iter().rev());
     }
+    add_font_store(&mut dirs, &craft_font_catalog::FontEnv::from_process(), std::env::var_os("HOST_XDG_DATA_HOME").map(PathBuf::from));
     dirs
+}
+
+/// Adds the craft-fonts store (where FontCraft installs fonts, shared by the Craft apps) to the
+/// search directories, last so it is read first like the user's other folders.
+///
+/// Inside a Flatpak, `XDG_DATA_HOME` points into the sandbox (`~/.var/app/<id>/data`), while the
+/// `xdg-data/craft-fonts` grant mounts the host's store at its host path, so the host's data
+/// folder is used there: `host_data_home` (`HOST_XDG_DATA_HOME`), else `~/.local/share`.
+#[cfg(not(target_arch = "wasm32"))]
+fn add_font_store(dirs: &mut Vec<PathBuf>, env: &craft_font_catalog::FontEnv, host_data_home: Option<PathBuf>) {
+    let mut store_env = env.clone();
+    if env.flatpak {
+        store_env.xdg_data_home = host_data_home;
+    }
+    if let Some(store) = craft_font_catalog::font_store_dir(&store_env) {
+        dirs.retain(|d| *d != store);
+        dirs.push(store);
+    }
 }
 
 /// Every font file under [`system_font_dirs`], by lower-case file stem.
@@ -440,8 +471,10 @@ fn user_dirs() -> Vec<PathBuf> {
     dirs_lock().clone()
 }
 
-/// Counts changes to the set of fonts ([`set_font_dirs`], [`rescan`]): text drawn before a change
-/// may have been drawn with another font.
+/// Counts changes to what font lookups answer: the font set ([`set_font_dirs`], [`rescan`],
+/// [`register`]) and FONTALT and FONTFALLBACK ([`set_font_alt`], [`set_fallback_fonts`]). Text
+/// drawn before a change may have been drawn with another font; every change bumps it through
+/// [`changed`].
 static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// The font set's change count (see [`GENERATION`]).
@@ -499,7 +532,6 @@ pub fn rescan() {
     g.user.clear();
     g.face_names.clear();
     drop(g);
-    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     // The per-thread lookup caches start over too: the folders' fonts are gone from the shared tables.
     changed();
     // SHX files in the same folders: the SHX font table looks there too.
@@ -880,6 +912,8 @@ static LOOKUP_GENERATION: AtomicU64 = AtomicU64::new(0);
 fn changed() {
     // Release: a thread that sees the new generation also sees what changed.
     LOOKUP_GENERATION.fetch_add(1, Ordering::Release);
+    // The public count the drawing caches key on follows every change too.
+    GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// The generation now, taken before a lookup whose answer [`keep`] may cache.
@@ -1000,6 +1034,12 @@ fn prefs() -> MutexGuard<'static, Prefs> {
     static P: Mutex<Prefs> = Mutex::new(Prefs { alt: String::new(), fallback: Vec::new() });
     P.lock().unwrap_or_else(PoisonError::into_inner)
 }
+
+/// Held for the whole of every unit test that sets FONTALT or FONTFALLBACK and reads them back.
+/// The preferences are one process-wide value, and `cargo test` runs tests in parallel, so the
+/// per-call lock in [`prefs`] does not stop another test from changing a value in between.
+#[cfg(test)]
+pub(crate) static PREFS_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 /// A font name setting: trimmed, capped, "." = none.
 fn clean_name(s: &str) -> String {
@@ -1221,8 +1261,11 @@ impl OutlinePen for Pen {
 pub fn descent_ratio(face: &Face) -> Option<f64> {
     let f = face.font()?;
     let descent = -f64::from(f.metrics(Size::new(UPEM), LocationRef::default()).descent);
-    let r = descent / cap_height(&f);
-    (r.is_finite() && r > 0.0 && r < 2.0).then_some(r)
+    let r = descent / cached_cap_height(face, &f);
+    // The bound is on the descent itself (two ems is nonsense), not on its ratio to the cap
+    // height: a short "A" makes a sound descent a large ratio, and the glyphs are scaled by that
+    // same cap height.
+    (r.is_finite() && r > 0.0 && descent < 2.0 * f64::from(UPEM)).then_some(r)
 }
 
 /// Cap heights the installation pins for metric-compatible substitutes, from `CADCRAFT_CAP_HEIGHT`
@@ -1230,7 +1273,7 @@ pub fn descent_ratio(face: &Face) -> Option<f64> {
 /// the font it stands in for but not its cap height, so scaling by the substitute's own OS/2
 /// value draws text the size of the substitute, not of the requested font. Each entry names a
 /// substitute's PostScript name and the cap height to give it, in font units at 1000 per em: the
-/// cap height of the font it replaces, not its own.
+/// height of the "A" of the font it replaces, not of its own.
 fn cap_height_overrides() -> &'static HashMap<String, f64> {
     static OVERRIDES: OnceLock<HashMap<String, f64>> = OnceLock::new();
     OVERRIDES.get_or_init(|| parse_cap_height_overrides(&std::env::var("CADCRAFT_CAP_HEIGHT").unwrap_or_default()))
@@ -1249,13 +1292,48 @@ fn parse_cap_height_overrides(spec: &str) -> HashMap<String, f64> {
         .collect()
 }
 
-/// Cap height of a font in font units at 1000 units per em: the value `CADCRAFT_CAP_HEIGHT`
-/// pins for this font's PostScript name, else the OS/2 value, else the height of its "H",
-/// else an estimate from the ascent.
+/// A contour that encloses less area than this (font units squared, at 1000 units per em) is not
+/// part of a glyph's drawn shape: a hairline or a degenerate path (collinear points) encloses
+/// none. One unit squared is a sliver a thousandth of an em wide and an em long at most; the
+/// `f32` outline coordinates cannot add more error than a fraction of that to a real zero.
+const MIN_CONTOUR_AREA: f64 = 1.0;
+
+/// The signed area of a closed contour (shoelace formula), which is zero for a contour that
+/// encloses nothing.
+fn contour_area(c: &[Vec2]) -> f64 {
+    let Some(&last) = c.last() else { return 0.0 };
+    let (sum, _) = c.iter().fold((0.0, last), |(sum, prev), &p| (sum + prev.x * p.y - p.x * prev.y, p));
+    sum / 2.0
+}
+
+/// How high the outline of "A" reaches above the baseline, in font units at 1000 units per em:
+/// the top of the contours that enclose an area, so a stray zero-area contour above the letter
+/// does not count (that is not the `glyf` `yMax`). `None` when the face has no "A", it draws
+/// nothing, or the outline is too big to keep. Curves are flattened like every outline here, so
+/// an apex that is not an on-curve point is read a little below its true top by the flattening
+/// error, and the text is drawn from the same flattened outline, so its "A" still comes out exactly
+/// the text height. A contour that crosses itself and nets out to no area (a figure eight) counts
+/// as having none.
+fn a_outline_top(f: &FontRef) -> Option<f64> {
+    let gid = f.charmap().map('A')?;
+    let mut pen = Pen::default();
+    f.outline_glyphs().get(gid)?.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen).ok()?;
+    pen.flush();
+    let top = pen.contours.iter().filter(|c| contour_area(c).abs() >= MIN_CONTOUR_AREA).flatten().map(|p| p.y).reduce(f64::max)?;
+    (top.is_finite() && top > 0.0).then_some(top)
+}
+
+/// Cap height of a font in font units at 1000 units per em, which is what a text's height is:
+/// the value `CADCRAFT_CAP_HEIGHT` pins for this font's PostScript name, else the top of the
+/// outline of its "A" (#4123), else the OS/2 value, else the
+/// height of its "H", else an estimate from the ascent.
 fn cap_height(f: &FontRef) -> f64 {
     let named = f.localized_strings(skrifa::string::StringId::POSTSCRIPT_NAME).next().map(|s| norm(&s.to_string()));
     if let Some(height) = named.as_deref().and_then(|n| cap_height_overrides().get(n)) {
         return *height;
+    }
+    if let Some(top) = a_outline_top(f) {
+        return top.max(1.0);
     }
     let metrics = f.metrics(Size::new(UPEM), LocationRef::default());
     let measured = || {
@@ -1265,6 +1343,28 @@ fn cap_height(f: &FontRef) -> f64 {
     };
     let cap = metrics.cap_height.filter(|c| c.is_finite() && *c > 0.0).or_else(measured).unwrap_or(metrics.ascent * 0.72);
     f64::from(cap).max(1.0)
+}
+
+/// `cap_height` of `face`, computed once per face: it draws the outline of "A", which every
+/// glyph of the face would otherwise repeat. Keyed like the glyph cache; each entry holds the font
+/// bytes, so their address cannot be reused by another font while the entry stands. The few
+/// faces a drawing uses stay far below the bound.
+fn cached_cap_height(face: &Face, f: &FontRef) -> f64 {
+    const MAX_FACES: usize = 4096;
+    type Caps = HashMap<(usize, usize, u32), (Arc<Vec<u8>>, f64)>;
+    static CAPS: OnceLock<RwLock<Caps>> = OnceLock::new();
+    let caps = CAPS.get_or_init(Default::default);
+    let key = (face.bytes.as_ptr() as usize, face.bytes.len(), face.index);
+    if let Some((_, cap)) = caps.read().unwrap_or_else(PoisonError::into_inner).get(&key) {
+        return *cap;
+    }
+    let cap = cap_height(f);
+    let mut caps = caps.write().unwrap_or_else(PoisonError::into_inner);
+    if caps.len() >= MAX_FACES {
+        caps.clear();
+    }
+    caps.insert(key, (face.bytes.clone(), cap));
+    cap
 }
 
 /// The outline of `c` in `face` (its missing-glyph shape when unmapped; empty when the face
@@ -1339,7 +1439,7 @@ fn outline_shared(face: &Face, key: GlyphCacheKey) -> Arc<GlyphOutline> {
         pen.flush();
     }
     let advance = f64::from(f.glyph_metrics(Size::new(UPEM), LocationRef::default()).advance_width(gid).unwrap_or(UPEM * 0.5));
-    let (cap, mapped, gid) = (cap_height(&f), mapped.is_some(), gid.to_u32());
+    let (cap, mapped, gid) = (cached_cap_height(face, &f), mapped.is_some(), gid.to_u32());
     let points = pen.contours.iter().map(Vec::len).sum();
     let bounds = Bounds2::from_points(pen.contours.iter().flatten().copied());
     let g = Arc::new(GlyphOutline { points, bounds, contours: pen.contours.into(), advance, cap, mapped, gid, face: Some(face.clone()) });
@@ -1550,17 +1650,84 @@ mod family_tests {
         assert!(available(crate::BUILTIN_FONT));
     }
 
+    /// A `name` table record: platform, encoding, language, name id, the string's bytes as stored.
+    type Record = (u16, u16, u16, u16, Vec<u8>);
+
+    /// A font file holding only a `name` table with `records`, which is all reading names parses.
+    fn font_with_names(records: &[Record]) -> Vec<u8> {
+        let count = u16::try_from(records.len()).unwrap();
+        let mut name: Vec<u8> = [0, count, 6 + 12 * count].into_iter().flat_map(u16::to_be_bytes).collect();
+        let mut strings = Vec::new();
+        for (platform, encoding, language, id, text) in records {
+            let (len, offset) = (u16::try_from(text.len()).unwrap(), u16::try_from(strings.len()).unwrap());
+            name.extend([*platform, *encoding, *language, *id, len, offset].into_iter().flat_map(u16::to_be_bytes));
+            strings.extend_from_slice(text);
+        }
+        name.extend(strings);
+        // TrueType table directory with one table record; the table follows at byte 28.
+        let mut font = 0x0001_0000u32.to_be_bytes().to_vec();
+        font.extend([1u16, 16, 0, 0].into_iter().flat_map(u16::to_be_bytes));
+        font.extend(b"name");
+        font.extend([0, 28, u32::try_from(name.len()).unwrap()].into_iter().flat_map(u32::to_be_bytes));
+        font.extend(name);
+        font
+    }
+
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_be_bytes).collect()
+    }
+
     /// Reading a user font's names for a list keeps none of its bytes and uses none of the load
-    /// budget. (Font folders themselves are process-wide: `tests/ttf_font_folders.rs`.)
+    /// budget. The font file is written here, so the check does not depend on which fonts are
+    /// installed. (Font folders themselves are process-wide: `tests/ttf_font_folders.rs`.)
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn reading_a_user_fonts_names_keeps_no_font_bytes() {
-        let Some(src) = scan().into_values().find(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("ttf"))) else { return };
+        /// A folder of this test's own, made here so nothing else put it there first, and removed
+        /// with the font in it when the test ends, also when it fails.
+        struct TestDir(std::path::PathBuf);
+        impl Drop for TestDir {
+            /// Removes the folder and all it holds.
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let mut attempt = 0u32;
+        let dir = loop {
+            let dir = std::env::temp_dir().join(format!("cadcraft-face-names-{}-{attempt}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => break TestDir(dir),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => attempt += 1,
+                Err(e) => panic!("{}: {e}", dir.display()),
+            }
+        };
+        let path = dir.0.join("face.ttf");
+        std::fs::write(&path, font_with_names(&[(3, 1, 0x409, 1, utf16("Face Family"))])).unwrap();
         let mut db = Db::default();
         db.user.insert("face".into());
-        db.paths.insert("face".into(), Source::File(src));
-        assert!(db.face_names("face").is_some_and(|n| n.family.is_some()));
+        db.paths.insert("face".into(), Source::File(path));
+        let family = db.face_names("face").and_then(|n| n.family.clone());
+        assert_eq!(family.as_deref(), Some("Face Family"), "the names are read from the file");
         assert!(db.files.is_empty() && db.loaded_bytes == 0);
+    }
+
+    /// A family name is read past name records that read as blank: an empty Unicode-platform
+    /// record before the Mac and Windows names (the shape of some installed fonts), or a Mac name
+    /// in Shift-JIS, which is not decoded.
+    #[test]
+    fn a_family_name_is_read_past_blank_name_records() {
+        let family = |records: &[Record]| faces(&Arc::new(font_with_names(records))).first().and_then(Face::family_name);
+        let empty = (0, 0, 0, 1, Vec::new());
+        let mac = (1, 0, 0, 1, b"Face Family".to_vec());
+        let windows = (3, 1, 0x409, 1, utf16("Face Family"));
+        assert_eq!(family(&[empty.clone(), mac, windows.clone()]).as_deref(), Some("Face Family"));
+        // Fullwidth "MS" in Shift-JIS: Mac platform 1, Japanese encoding 1, language 11.
+        let sjis = |id| (1, 1, 11, id, vec![0x82, 0x6C, 0x82, 0x72]);
+        assert_eq!(family(&[sjis(1), windows]).as_deref(), Some("Face Family"));
+        // The typographic family still comes first when its first record reads as blank.
+        let typographic = [empty.clone(), sjis(16), (3, 1, 0x409, 1, utf16("Face")), (3, 1, 0x409, 16, utf16("Face Family"))];
+        assert_eq!(family(&typographic).as_deref(), Some("Face Family"));
+        assert_eq!(family(&[empty, (1, 0, 0, 1, b"  ".to_vec()), sjis(1)]), None, "no name that can be read");
     }
 
     /// One unreadable user font file with the family does not stop the search: the next file
@@ -1700,8 +1867,10 @@ mod cap_height_override_tests {
         assert_eq!(m.get(&norm("LiberationSans-Bold")), None);
     }
 
-    /// With no override for the face, `cap_height` walks its chain: the OS/2 value when the face
-    /// has one, else the height of its "H", else an estimate from the ascent. Uses the first of
+    /// With no override for the face, `cap_height` walks its chain: the top of the outline of the
+    /// face's "A", else the OS/2 value when the face has one, else the height of its "H", else an
+    /// estimate from the ascent (the synthetic faces in `tests/ttf_cap_height.rs` pin each step
+    /// and what differs between them; this reads a real face when one is installed). Uses the first of
     /// these common fonts that is installed (Windows, macOS and Linux each have one); skips
     /// without any. No override is in play: `CADCRAFT_CAP_HEIGHT` names other faces, and the
     /// test binary's env is read once — a face this test does not name stays unoverridden.
@@ -1720,6 +1889,8 @@ mod cap_height_override_tests {
         let got = cap_height(&f);
         let want = if cap_height_overrides().contains_key(&named) {
             return; // this installation pins the face: the override leg is covered by the parser tests
+        } else if let Some(top) = a_outline_top(&f) {
+            top
         } else if let Some(cap) = m.cap_height.filter(|c| c.is_finite() && *c > 0.0) {
             f64::from(cap)
         } else if let Some(h) = h_height() {
@@ -1835,6 +2006,28 @@ mod local_cache_tests {
         l.keep_glyph(key(500), &huge);
         assert!(!l.glyphs.contains_key(&key(500)), "an outline above a quarter of the budget isn't kept");
     }
+
+    /// FONTALT, FONTFALLBACK and a registered font change what lookups answer, so each one moves
+    /// the generation that drawing caches (the Text Style preview, the canvas list) key on.
+    #[test]
+    fn a_lookup_change_moves_the_font_generation() {
+        let _prefs = PREFS_TEST_LOCK.lock().unwrap_or_else(PoisonError::into_inner);
+        let name = "cadcraft-generation-registered.ttf";
+        let before = generation();
+        set_font_alt("cadcraft-generation-alt.ttf");
+        assert_ne!(generation(), before, "FONTALT");
+        let before = generation();
+        set_fallback_fonts("cadcraft-generation-fallback.ttf");
+        assert_ne!(generation(), before, "FONTFALLBACK");
+        let before = generation();
+        register(name, Vec::new());
+        assert_ne!(generation(), before, "a registered font");
+        set_font_alt("");
+        set_fallback_fonts("");
+        let mut g = lock();
+        g.files.remove(&key(name));
+        g.registered.remove(&key(name));
+    }
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -1857,6 +2050,45 @@ mod scan_tests {
         assert!(dirs.iter().any(|d| d == std::path::Path::new("C:\\Windows\\Fonts")), "{dirs:?}");
         #[cfg(all(unix, not(any(target_os = "macos", target_os = "android", target_env = "ohos"))))]
         assert!(dirs.iter().any(|d| d == std::path::Path::new("/usr/share/fonts")), "{dirs:?}");
+    }
+
+    /// The craft-fonts store is searched on every platform, so fonts installed through FontCraft
+    /// show up without being copied into a system folder.
+    #[test]
+    fn the_craft_fonts_store_is_searched() {
+        let store = std::env::temp_dir().join("cadcraft-font-store-dirs");
+        let env = craft_font_catalog::FontEnv { font_store: Some(store.clone()), ..Default::default() };
+        let mut dirs = vec![PathBuf::from("/some/system/fonts")];
+        add_font_store(&mut dirs, &env, None);
+        assert_eq!(dirs, vec![PathBuf::from("/some/system/fonts"), store.clone()]);
+        // A directory listed twice is kept once.
+        add_font_store(&mut dirs, &env, None);
+        assert_eq!(dirs.iter().filter(|d| **d == store).count(), 1);
+    }
+
+    /// Inside a Flatpak the store is the host's one that the `xdg-data/craft-fonts` grant mounts,
+    /// not one in the sandbox's private `XDG_DATA_HOME`.
+    #[test]
+    fn a_flatpak_searches_the_hosts_craft_fonts_store() {
+        let home = std::env::temp_dir().join("cadcraft-flatpak-home");
+        let env = craft_font_catalog::FontEnv {
+            os: craft_font_catalog::Os::Unix,
+            home: Some(home.clone()),
+            xdg_data_home: Some(home.join(".var/app/ai.storyteller.cadcraft/data")),
+            flatpak: true,
+            ..Default::default()
+        };
+        let mut dirs = Vec::new();
+        add_font_store(&mut dirs, &env, None);
+        assert_eq!(dirs, vec![home.join(".local/share").join("craft-fonts")]);
+        let host = std::env::temp_dir().join("cadcraft-flatpak-host-data");
+        let mut dirs = Vec::new();
+        add_font_store(&mut dirs, &env, Some(host.clone()));
+        assert_eq!(dirs, vec![host.join("craft-fonts")]);
+        // Outside a Flatpak, XDG_DATA_HOME is the user's own data folder.
+        let mut dirs = Vec::new();
+        add_font_store(&mut dirs, &craft_font_catalog::FontEnv { flatpak: false, ..env.clone() }, Some(host));
+        assert_eq!(dirs, vec![home.join(".var/app/ai.storyteller.cadcraft/data/craft-fonts")]);
     }
 
     #[cfg(unix)]

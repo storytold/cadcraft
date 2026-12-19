@@ -11,7 +11,7 @@ use cadcraft_engine::units::AngleSettings;
 use egui::{Sense, pos2, vec2};
 use serde_json::{Value, json};
 
-use super::{edit_field, number, value_box};
+use super::{edit_field, number, read_only_value_box, value_box};
 use crate::CadApp;
 use crate::theme::Tokens;
 
@@ -61,7 +61,7 @@ pub(super) fn groups(ui: &mut egui::Ui, d: &Drawing, desc: &Description, ids: &[
     for g in typed {
         group(ui, g.name);
         for row in &g.rows {
-            // The row's label names its value field and menu for screen readers.
+            // The row's label names its input fields for screen readers.
             ui.name_inputs(crate::i18n::t(row.label).to_string(), |ui| described_row(ui, &rows, row, edit, bad));
         }
     }
@@ -114,7 +114,8 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
         // The label: in the accent color where a dimension overrides its style, with a menu
         // that goes back to the style's value.
         let color = if row.overridden { t.accent } else { t.text_dim };
-        let mut job = egui::text::LayoutJob::simple(crate::i18n::t(row.label).to_string(), crate::theme::body(), color, 106.0);
+        let label = crate::i18n::t(row.label);
+        let mut job = egui::text::LayoutJob::simple(label.to_string(), crate::theme::body(), color, 106.0);
         job.halign = egui::Align::RIGHT;
         let galley = ui.painter().layout_job(job);
         let sense = if row.overridden { Sense::click() } else { Sense::hover() };
@@ -131,7 +132,7 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
         let shown = shown(row);
         if !row.editable {
             let tip = note(row, text_style).unwrap_or_else(|| crate::tl!("Read-only").to_string());
-            value_box(ui, &shown, false, false).on_hover_text(tip);
+            read_only_value_box(ui, &shown, &format!("{label}: {shown}")).on_hover_text(tip);
             return;
         }
         let id = ui.scope_id().with(("described", key, ids));
@@ -155,7 +156,7 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
                 }
             }
             Kind::Bool => {
-                ui.menu_button(shown, |ui| {
+                let menu = ui.menu_button(shown.as_str(), |ui| {
                     for (v, label) in [(true, "Yes"), (false, "No")] {
                         if ui.button(crate::i18n::t(label)).clicked() {
                             picked = Some(json!(v));
@@ -163,11 +164,12 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
                         }
                     }
                 });
+                menu.response.accessible_name(format!("{label}: {shown}"));
             }
             Kind::Choice | Kind::TextStyle | Kind::DimStyle => {
                 // Choice labels are ours to translate; style names are the drawing's.
                 let translate = row.kind == Kind::Choice;
-                ui.menu_button(shown, |ui| {
+                let menu = ui.menu_button(shown.as_str(), |ui| {
                     for o in &row.options {
                         let label = if translate { crate::i18n::t(&o.label).to_string() } else { o.label.clone() };
                         if ui.button(label).clicked() {
@@ -176,9 +178,10 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
                         }
                     }
                 });
+                menu.response.accessible_name(format!("{label}: {shown}"));
             }
             Kind::Color => {
-                ui.menu_button(format!("■ {shown}"), |ui| {
+                let menu = ui.menu_button(format!("■ {shown}"), |ui| {
                     for (n, c) in [
                         ("ByBlock", 0),
                         ("ByLayer", 256),
@@ -199,12 +202,13 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
                         }
                     }
                 });
+                menu.response.accessible_name(format!("{label}: {shown}"));
             }
             Kind::Linetype => {
                 let names = std::iter::once("ByBlock".to_string()).chain(
                     d.linetypes.iter().map(|l| l.name.clone()).filter(|n| !n.eq_ignore_ascii_case("ByLayer") && !n.eq_ignore_ascii_case("ByBlock")),
                 );
-                ui.menu_button(shown, |ui| {
+                let menu = ui.menu_button(shown.as_str(), |ui| {
                     for n in names {
                         let label = if n == "ByBlock" { crate::i18n::t("ByBlock").to_string() } else { n.clone() };
                         if ui.button(label).clicked() {
@@ -213,6 +217,7 @@ fn described_row(ui: &mut egui::Ui, rows: &Rows<'_>, row: &Row, edit: &mut Optio
                         }
                     }
                 });
+                menu.response.accessible_name(format!("{label}: {shown}"));
             }
             // General's own kinds (layer, lineweight, transparency) aren't in the typed groups.
             _ => {
