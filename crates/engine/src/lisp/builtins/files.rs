@@ -15,6 +15,8 @@ pub struct LispFile {
     /// The last of `lines` had no terminator in the file, so `read-char` gives no 10 after it.
     pub unterminated: bool,
     pub text: String,
+    /// How much (bytes) of `text` a failed `close` of an append stream already put in the file.
+    pub written: usize,
 }
 
 /// The lines of a file's text, ended by LF or CRLF (a lone CR is data), and whether the last of
@@ -51,7 +53,16 @@ pub(super) fn open(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> 
             return Err(LispError::new(format!("bad argument value: file mode {mode}")));
         }
     };
-    let mut f = LispFile { path: path.clone(), writing, append, lines: Default::default(), pos: 0, unterminated: false, text: String::new() };
+    let mut f = LispFile {
+        path: path.clone(),
+        writing,
+        append,
+        lines: Default::default(),
+        pos: 0,
+        unterminated: false,
+        text: String::new(),
+        written: 0,
+    };
     if !writing {
         match read_text_file(&path) {
             Some(t) => {
@@ -82,16 +93,12 @@ pub(super) fn close(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError>
         return Err(LispError::bad_arg("streamp", &a[0]));
     };
     if f.writing
-        && let Err((written, e)) = write_text_file(&f.path, &f.text, f.append)
+        && let Err((written, e)) = write_text_file(&f.path, &f.text.as_bytes()[f.written..], f.append)
     {
         // Keep the stream so the buffered output is not lost and CLOSE can be retried. An append
         // stream already put `written` bytes in the file, so the retry resumes after them.
         if f.append {
-            let mut cut = written.min(f.text.len());
-            while !f.text.is_char_boundary(cut) {
-                cut += 1;
-            }
-            f.text.drain(..cut);
+            f.written += written;
         }
         let msg = format!("cannot write file {}: {e}", f.path);
         ctx.env.files.insert(id, f);
@@ -159,10 +166,10 @@ fn can_write(_path: &str) -> bool {
     false
 }
 
-/// Write or append `text`, doing nothing when the automation roots refuse the path. On failure the
+/// Write or append `bytes`, doing nothing when the automation roots refuse the path. On failure the
 /// error comes with the number of bytes already written to the file.
 #[cfg(not(target_arch = "wasm32"))]
-fn write_text_file(path: &str, text: &str, append: bool) -> Result<(), (usize, std::io::Error)> {
+fn write_text_file(path: &str, bytes: &[u8], append: bool) -> Result<(), (usize, std::io::Error)> {
     use std::io::Write;
     if crate::file_access::check_write(path).is_err() {
         return Ok(());
@@ -184,7 +191,6 @@ fn write_text_file(path: &str, text: &str, append: bool) -> Result<(), (usize, s
     if !append {
         f.set_len(0).map_err(|e| (0, e))?;
     }
-    let bytes = text.as_bytes();
     let mut done = 0;
     while done < bytes.len() {
         match f.write(&bytes[done..]) {
@@ -198,7 +204,7 @@ fn write_text_file(path: &str, text: &str, append: bool) -> Result<(), (usize, s
 }
 
 #[cfg(target_arch = "wasm32")]
-fn write_text_file(_path: &str, _text: &str, _append: bool) -> Result<(), (usize, std::io::Error)> {
+fn write_text_file(_path: &str, _bytes: &[u8], _append: bool) -> Result<(), (usize, std::io::Error)> {
     Ok(())
 }
 
@@ -229,13 +235,13 @@ mod tests {
         let fifo = dir.join("pipe");
         assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
         let started = std::time::Instant::now();
-        write_text_file(fifo.to_str().unwrap(), "x", false).unwrap();
+        assert!(write_text_file(fifo.to_str().unwrap(), b"x", false).is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         let f = dir.join("f.txt");
         std::fs::write(&f, "long old text").unwrap();
-        write_text_file(f.to_str().unwrap(), "new", false).unwrap();
+        write_text_file(f.to_str().unwrap(), b"new", false).unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
-        write_text_file(f.to_str().unwrap(), "+", true).unwrap();
+        write_text_file(f.to_str().unwrap(), b"+", true).unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "new+");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -250,8 +256,8 @@ mod tests {
         std::fs::write(&target, "precious").unwrap();
         let link = dir.join("link.txt");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        write_text_file(link.to_str().unwrap(), "evil", false).ok();
-        write_text_file(link.to_str().unwrap(), "evil", true).ok();
+        write_text_file(link.to_str().unwrap(), b"evil", false).unwrap_err();
+        write_text_file(link.to_str().unwrap(), b"evil", true).unwrap_err();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "precious");
         std::fs::remove_dir_all(&dir).ok();
     }
