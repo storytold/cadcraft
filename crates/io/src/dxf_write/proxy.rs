@@ -34,8 +34,8 @@ pub fn proxies_lost(d: &Drawing, version: Version) -> BTreeMap<String, usize> {
     }
     // Unknown entities keep their handles in the file; kept foreign objects get new ones, so
     // the writer names those by their handles in the drawing.
-    let (tags_2007, objects_2007) = super::tags_kept(d, Version::R2007);
-    let (tags_here, objects_here) = super::tags_kept(d, version);
+    let (tags_2007, objects_2007) = super::tags_kept(d, Version::R2007, None);
+    let (tags_here, objects_here) = super::tags_kept(d, version, None);
     let (entities_2007, entities_here) = (written_handles(&tags_2007), written_handles(&tags_here));
     let lost = |h: Handle| entities_2007.contains(&h) && !entities_here.contains(&h);
     let lost_object = |h: Handle| objects_2007.contains(&h) && !objects_here.contains(&h);
