@@ -45,6 +45,9 @@ pub struct Options {
     /// rebuild the view no longer needs). A cancelled build returns a partial list, which the
     /// caller must discard; see [`Options::cancelled`].
     pub cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    /// Draw every XCLIP boundary's frame, whatever XCLIPFRAME says: picking selects a clipped
+    /// reference by its boundary also where the frame is hidden. Off by default.
+    pub clip_frames: bool,
 }
 
 impl Options {
@@ -70,6 +73,7 @@ impl Default for Options {
             transparency: false,
             on_screen: false,
             cancel: None,
+            clip_frames: false,
         }
     }
 }

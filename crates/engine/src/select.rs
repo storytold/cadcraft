@@ -173,12 +173,14 @@ fn outline_in(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, b: Bounds2) ->
 }
 
 /// What the layout viewport that freezes the layers in `frozen` draws of the block reference `e`
-/// (none frozen: what the drawing shows), for hit testing at `tol`.
+/// (none frozen: what the drawing shows), for hit testing at `tol`. An active XCLIP boundary is
+/// included even where XCLIPFRAME hides its frame: the reference is selected by its boundary, on
+/// each copy the renderer draws, at the scale it draws it.
 fn insert_geometry(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> cadcraft_render::DisplayList {
     cadcraft_render::build_entities_in_viewport(
         d,
         std::iter::once(e),
-        &cadcraft_render::Options { tolerance: tol, linetypes: false, ..Default::default() },
+        &cadcraft_render::Options { tolerance: tol, linetypes: false, clip_frames: true, ..Default::default() },
         frozen,
     )
 }
@@ -2072,26 +2074,44 @@ mod xclip_selection_tests {
     }
 
     #[test]
-    fn hidden_frame_outlines_of_a_many_vertex_clip_stay_bounded() {
-        // A clip with the most vertices allowed on a cheap arrayed reference: the copy budget
-        // alone would keep every copy's 4097-point outline.
+    fn hidden_frame_outline_of_a_far_copy_of_a_many_vertex_clip_is_selectable() {
+        // A clip with the most vertices allowed on an arrayed reference: every copy the renderer
+        // draws keeps its boundary, the far ones too, whether the frame is shown or not.
         let n = cadcraft_doc::MAX_CLIP_VERTICES;
-        let ring = (0..n).map(|i| Vec2::from_angle(std::f64::consts::TAU * i as f64 / n as f64) * 5.0).collect();
-        let (mut d, h) = insert_with_line("BCM", (0.0, 0.0), (1.0, 0.0), "Hidden", ClipBoundary::new(ring));
-        d.header.set_i64("XCLIPFRAME", 0);
-        d.layers.iter_mut().find(|l| l.name == "Hidden").unwrap().frozen = true;
-        d.model.modify(h, |e| {
-            if let EntityKind::Insert(ins) = &mut e.kind {
-                ins.cols = 40;
-                ins.rows = 40;
-                ins.col_spacing = 20.0;
-                ins.row_spacing = 20.0;
-            }
-        });
-        let e = d.model.get(h).unwrap().clone();
-        let polys = hit_polylines(&d, &e, 0.05);
-        let total: usize = polys.iter().map(Vec::len).sum();
-        assert!(total <= cadcraft_render::MAX_BLOCK_EXPANSION + 5, "{total} outline points kept");
-        assert!(polys.iter().any(|p| p.len() > n), "the base copy keeps its outline");
+        let ring: Vec<Vec2> = (0..n).map(|i| Vec2::from_angle(std::f64::consts::TAU * i as f64 / n as f64) * 5.0).collect();
+        for frame in [0, 2] {
+            let (mut d, h) = insert_with_line("BCM", (0.0, 0.0), (1.0, 0.0), "Hidden", ClipBoundary::new(ring.clone()));
+            d.header.set_i64("XCLIPFRAME", frame);
+            d.layers.iter_mut().find(|l| l.name == "Hidden").unwrap().frozen = true;
+            d.model.modify(h, |e| {
+                if let EntityKind::Insert(ins) = &mut e.kind {
+                    ins.cols = 40;
+                    ins.rows = 40;
+                    ins.col_spacing = 20.0;
+                    ins.row_spacing = 20.0;
+                }
+            });
+            // Copy row 12, column 8 is centred on (160, 240); the fence crosses its boundary.
+            assert_eq!(select_fence(&d, &Space::Model, &[Vec2::new(164.0, 240.0), Vec2::new(166.0, 240.0)]), vec![h], "frame={frame}");
+            // Inside the copy, short of its boundary, nothing is hit.
+            assert!(select_fence(&d, &Space::Model, &[Vec2::new(159.0, 240.0), Vec2::new(161.0, 240.0)]).is_empty(), "frame={frame}");
+        }
+    }
+
+    #[test]
+    fn hidden_frame_outline_follows_the_annotation_scale() {
+        // An annotative reference shown at 1:2 draws twice its stored size: its boundary's
+        // hypotenuse runs along x + y = 20, not x + y = 10.
+        let clip = ClipBoundary::new(vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(0.0, 10.0)]);
+        for frame in [0, 2] {
+            let (mut d, h) = insert_with_line("BCA", (0.0, 0.0), (1.0, 0.0), "Hidden", clip.clone());
+            d.header.set_i64("XCLIPFRAME", frame);
+            d.layers.iter_mut().find(|l| l.name == "Hidden").unwrap().frozen = true;
+            d.header.set_str("CANNOSCALE", "1:2");
+            let sc = d.anno_scale("1:2").cloned().unwrap();
+            d.model.modify(h, |e| e.common.anno_scales = vec![sc]);
+            assert_eq!(select_fence(&d, &Space::Model, &[Vec2::new(9.0, 9.0), Vec2::new(11.0, 11.0)]), vec![h], "drawn boundary frame={frame}");
+            assert!(select_fence(&d, &Space::Model, &[Vec2::new(4.0, 4.0), Vec2::new(6.0, 6.0)]).is_empty(), "stored boundary frame={frame}");
+        }
     }
 }
