@@ -266,3 +266,15 @@ fn the_pictures_of_a_detached_xref_are_released() {
     s.execute("-xref", &serde_json::json!({ "option": "detach", "names": "PIC" })).unwrap();
     assert!(s.doc().unwrap().rasters.is_empty(), "nothing uses it any more");
 }
+
+#[test]
+fn an_xref_repointed_with_the_path_option_shows_the_picture_of_the_new_file() {
+    let (_first, dir) = open(frame(OLE_HEX));
+    let empty = cadcraft_io::write(&Drawing::new_imperial(), "empty.dxf").unwrap();
+    std::fs::write(dir.path_str("empty.dxf"), empty).unwrap();
+    let mut s = Session::new();
+    s.execute("xattach", &serde_json::json!({ "path": dir.path_str("empty.dxf"), "name": "PIC", "at": [0, 0] })).unwrap();
+    assert!(s.doc().unwrap().rasters.is_empty(), "the file it points at first has no picture");
+    s.execute("-xref", &serde_json::json!({ "option": "path", "names": "PIC", "path": dir.path_str("ole.dxf") })).unwrap();
+    assert!(!s.doc().unwrap().rasters.is_empty(), "the picture of the file it points at now is loaded");
+}

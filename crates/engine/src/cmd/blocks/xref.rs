@@ -358,6 +358,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
                 }
             }
             let out = load::load_each(d, &names, host.as_deref(), true);
+            crate::cmd::image::load_pictures_of(s.doc_mut()?);
             echo_all(s, &out);
             Ok(json!({ "xrefs": names, "path": path }))
         }

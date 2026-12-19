@@ -160,8 +160,19 @@ pub fn frame_data(corners: [(f64, f64); 4], dib: &[u8]) -> Option<Vec<u8>> {
     Some(data)
 }
 
+/// Whether the DIB of a `width` by `height` picture (24 bits a pixel, rows padded to four bytes, a 40-byte header) is
+/// under [`MAX_STREAM`], the most the reader takes: known from the size alone, before any pixel is copied.
+pub fn dib_fits(width: u32, height: u32) -> bool {
+    let row = (u64::from(width) * 3).div_ceil(4) * 4;
+    width > 0 && height > 0 && row.checked_mul(u64::from(height)).and_then(|n| n.checked_add(40)).is_some_and(|n| n < MAX_STREAM)
+}
+
 /// A bottom-up 24-bit DIB (no file header) of RGBA pixels, laid over white where they are not opaque.
 pub fn dib_of_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Vec<u8>> {
+    // Before the pixels are copied: a picture whose DIB the reader would refuse is not built at all.
+    if !dib_fits(width, height) {
+        return None;
+    }
     let n = usize::try_from(width).ok()?.checked_mul(usize::try_from(height).ok()?)?;
     if n == 0 || rgba.len() != n.checked_mul(4)? {
         return None;
@@ -380,5 +391,15 @@ mod tests {
         // The reader takes no stream of this size, so a frame holding it would be stored and never shown.
         let over = vec![0u8; usize::try_from(MAX_STREAM).unwrap()];
         assert_eq!(frame_data([(0.0, 1.0), (2.0, 1.0), (2.0, 0.0), (0.0, 0.0)], &over), None);
+    }
+
+    /// The DIB limit is known from the size: a picture of 44.7 to 67 million pixels is under the clipboard's 256 MB of
+    /// RGBA but over the 128 MB of DIB, and is turned down before any DIB is built.
+    #[test]
+    fn the_dib_limit_is_checked_from_the_size_alone() {
+        assert!(dib_fits(4000, 4000), "a picture well under the limit");
+        assert!(!dib_fits(6800, 6800), "46 million pixels are over it, though under 256 MB as RGBA");
+        assert!(!dib_fits(u32::MAX, u32::MAX), "a size that overflows is over it");
+        assert!(!dib_fits(0, 5), "no pixels");
     }
 }

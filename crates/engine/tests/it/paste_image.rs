@@ -80,12 +80,14 @@ fn the_picture_is_in_the_saved_drawing_and_reads_back_with_the_same_pixels() {
 }
 
 #[test]
-fn a_big_picture_that_does_not_fit_the_object_tables_is_stored_smaller_not_refused() {
+fn a_big_picture_under_the_bitmap_limit_is_stored_whole() {
     hooks();
     let mut s = Session::new();
-    // About 8 MB of pixels: more than the 109 table sectors of the compound file hold.
+    // About 8 MB of pixels: the compound file's tables take a stream of any size under the bitmap limit, so nothing is halved.
     let r = s.execute("pasteimage", &json!({ "data": base64_encode(&png_sized(1700, 1700)), "at": [0, 0], "width": 10 })).unwrap();
     assert_eq!(r["pixels"][0].as_f64(), Some(1700.0));
+    let shown = s.doc().unwrap().rasters.get_ole(key(&s)).expect("the picture is shown");
+    assert!(shown.width() >= 1700 && shown.height() >= 1700, "not made smaller: {} x {}", shown.width(), shown.height());
     assert_eq!(frames(&s).len(), 1);
 }
 
@@ -207,13 +209,16 @@ fn a_frame_whose_corner_would_overflow_is_refused_and_adds_nothing() {
 }
 
 #[test]
-fn a_one_pixel_high_picture_too_large_for_the_tables_is_stored_smaller_and_a_collapsed_frame_is_refused() {
+fn a_one_pixel_high_picture_under_the_bitmap_limit_is_stored_whole_and_a_collapsed_frame_is_refused() {
     hooks();
     let mut s = Session::new();
-    // 2 400 000 pixels wide: its DIB is over the table limit, and halving the height would leave none.
+    // 2 400 000 pixels wide and one high: a long table, but under the bitmap limit, so nothing is halved.
     let wide = png_sized(2_400_000, 1);
     s.execute("pasteimage", &json!({ "data": base64_encode(&wide), "at": [0, 0], "width": 10 })).unwrap();
     assert_eq!(frames(&s).len(), 1);
+    // Its bitmap is three bytes a pixel (7.2 MB); halved, the object would hold at most half of that.
+    let stored: usize = frames(&s)[0].tags.iter().find(|t| t.code == 90).and_then(|t| t.value.parse().ok()).expect("the object's size");
+    assert!(stored > 7_000_000, "not made smaller: {stored} bytes");
     // The width vanishes against the insertion point: the frame would have no size.
     let e = s.execute("pasteimage", &json!({ "data": base64_encode(&png()), "at": [1e20, 1e20], "width": 1 })).unwrap_err();
     assert!(e.to_string().contains("too small or too large"), "{e}");

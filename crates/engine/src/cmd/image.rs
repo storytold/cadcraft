@@ -129,6 +129,38 @@ fn bytes_of(r: &Raster) -> u64 {
     u64::try_from(r.rgba().len()).unwrap_or(u64::MAX)
 }
 
+/// Whether one more OLE picture, `key` of `bytes` pixel bytes, can be added to `d` within the limits a drawing opens
+/// under ([`MAX_LOADED_BYTES`] of pixels, [`MAX_IMAGE_FILES`] objects): a picture that opening would leave out is refused
+/// where it is pasted, not lost when the drawing is saved and reopened. A picture the drawing already holds costs nothing.
+fn ole_room(d: &Drawing, key: cadcraft_doc::OleKey, bytes: u64, max_bytes: u64, max_objects: usize) -> std::result::Result<(), String> {
+    if d.rasters.get_ole(key).is_some() {
+        return Ok(());
+    }
+    let layouts = d.layouts.iter().map(|l| &l.entities);
+    let blocks = d.blocks.values().map(|b| &b.entities);
+    let keys: std::collections::HashSet<_> = std::iter::once(&d.model)
+        .chain(layouts)
+        .chain(blocks)
+        .flat_map(|store| store.iter())
+        .filter_map(|e| match &e.kind {
+            EntityKind::Unknown(u) if u.is_ole_frame() => cadcraft_doc::ole_key(&u.tags),
+            _ => None,
+        })
+        .collect();
+    if keys.len() >= max_objects {
+        return Err(format!("the drawing already has {max_objects} OLE pictures, the most that are shown when it is opened"));
+    }
+    if d.rasters.bytes().saturating_add(bytes) > max_bytes {
+        return Err(format!("the pictures of the drawing would take more than {} MB, the most that are shown when it is opened", max_bytes >> 20));
+    }
+    Ok(())
+}
+
+/// [`ole_room`] under the limits of opening.
+pub(crate) fn check_ole_room(d: &Drawing, key: cadcraft_doc::OleKey, r: &Raster) -> std::result::Result<(), String> {
+    ole_room(d, key, bytes_of(r), MAX_LOADED_BYTES, MAX_IMAGE_FILES)
+}
+
 /// Load the images of drawing `i`, just opened. Those that can't be loaded are reported and
 /// stay crossed-out frames; opening never fails over an image.
 pub(crate) fn after_open(s: &mut Session, i: usize) {
@@ -662,5 +694,21 @@ mod tests {
         let results = decode_files(&["a.png"], None, 0);
         let reason = results.into_iter().next().and_then(std::result::Result::err).unwrap_or_default();
         assert!(!reason.contains("more than"), "{reason}");
+    }
+
+    /// A picture that opening would leave out (past the pixel memory limit, or past the number of objects) is refused,
+    /// and one the drawing already holds is not counted again.
+    #[test]
+    fn an_ole_picture_is_added_only_where_opening_would_show_it() {
+        let tag = |value: &str| cadcraft_doc::RawTag { code: 310, value: value.into() };
+        let key = cadcraft_doc::ole_key(&[tag(&"AB".repeat(300))]).unwrap();
+        let mut d = Drawing::new_imperial();
+        assert!(ole_room(&d, key, 16, 16, 1).is_ok(), "room for exactly this one");
+        assert!(ole_room(&d, key, 17, 16, 1).is_err(), "one byte past the memory limit");
+        assert!(ole_room(&d, key, 16, 16, 0).is_err(), "no object may be added");
+        d.rasters.insert_ole(key, Arc::new(Raster::new(2, 2, vec![0; 16]).unwrap()));
+        assert!(ole_room(&d, key, 16, 16, 0).is_ok(), "a picture already held costs nothing");
+        let other = cadcraft_doc::ole_key(&[tag(&"CD".repeat(300))]).unwrap();
+        assert!(ole_room(&d, other, 1, 16, 5).is_err(), "the held picture's bytes count against the limit");
     }
 }
