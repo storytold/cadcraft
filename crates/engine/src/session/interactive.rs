@@ -68,7 +68,7 @@ impl Session {
         let guarded = guard::Guarded::wrap(machine);
         let st = self.state()?;
         let (before, selection_before) = (st.doc.clone(), st.selection.clone());
-        self.running = Some(Running { id: id.to_string(), machine: guarded, before, selection_before });
+        self.running = Some(Running { id: id.to_string(), machine: guarded, before, selection_before, doc_uid: st.uid });
         self.pending_window = None;
         self.point_mods.clear();
         self.feed(None)?;
@@ -199,10 +199,11 @@ impl Session {
                 let st = self.state()?;
                 let before = st.doc.clone();
                 let selection_before = st.selection.clone();
+                let doc_uid = st.uid;
                 if nested {
                     self.suspended = self.running.take();
                 }
-                self.running = Some(Running { id: spec.id.to_string(), machine, before, selection_before });
+                self.running = Some(Running { id: spec.id.to_string(), machine, before, selection_before, doc_uid });
                 self.pending_window = None;
                 // Some commands complete immediately (e.g. ERASE with a pickfirst selection).
                 self.feed(None)?;
@@ -615,7 +616,8 @@ impl Session {
         // LISP routine ran belongs to the routine's single undo step (the routine keeps it for U
         // inside it).
         if self.suspended.is_some() || (self.lisp_groups_undo() && !host) {
-            if let Ok(st) = self.state_mut()
+            if self.state().is_ok_and(|st| st.uid == run.doc_uid)
+                && let Ok(st) = self.state_mut()
                 && !Arc::ptr_eq(&run.before, &st.doc)
             {
                 st.revision += 1;
@@ -625,7 +627,7 @@ impl Session {
             }
             return;
         }
-        if let Ok(st) = self.state_mut()
+        if let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid)
             && !Arc::ptr_eq(&run.before, &st.doc)
         {
             st.push_undo(Snapshot { label: label.to_string(), doc: run.before, selection: run.selection_before });

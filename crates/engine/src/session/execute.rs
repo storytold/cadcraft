@@ -78,9 +78,10 @@ impl Session {
         // finishing would undo both as one step.
         let parked = (!grouped && spec.undoable)
             .then(|| {
-                let (doc, _, _) = before.as_ref()?;
+                let (doc, _, uid) = before.as_ref()?;
                 let run = self.running.as_ref()?;
-                if !find_command(&run.id).is_some_and(|c| c.undoable) || Arc::ptr_eq(&run.before, doc) {
+                // The command belongs to the drawing it started in. Another drawing's edit is its own.
+                if run.doc_uid != *uid || !find_command(&run.id).is_some_and(|c| c.undoable) || Arc::ptr_eq(&run.before, doc) {
                     return None;
                 }
                 Some(Snapshot {
@@ -114,6 +115,7 @@ impl Session {
         if recorded
             && let Some((doc, uid)) = started
             && let Some(run) = self.running.as_mut()
+            && run.doc_uid == uid
             && (parked_baseline || Arc::ptr_eq(&run.before, &doc))
             && let Some(st) = self.docs.iter().find(|d| d.uid == uid)
         {
@@ -141,7 +143,11 @@ impl Session {
         if let Some(why) = self.lisp_undo_barrier() {
             return Err(EngineError::Other(why));
         }
+        let pre = self.state().ok().map(|st| Arc::clone(&st.doc));
         if let Some(label) = self.lisp_take_back(false) {
+            if let Some(pre) = pre {
+                self.follow_live_baseline(&pre);
+            }
             return Ok(Some(label));
         }
         let (label, pre) = {
@@ -163,7 +169,11 @@ impl Session {
 
     /// Bring back what the last undo took back; inside a LISP routine, what U inside it took first.
     pub fn redo(&mut self) -> Result<Option<String>> {
+        let pre = self.state().ok().map(|st| Arc::clone(&st.doc));
         if let Some(label) = self.lisp_take_back(true) {
+            if let Some(pre) = pre {
+                self.follow_live_baseline(&pre);
+            }
             return Ok(Some(label));
         }
         let (label, pre) = {
@@ -183,7 +193,8 @@ impl Session {
     /// A command whose baseline still is the drawing on screen did not make the step just taken
     /// back or restored. Follow the drawing, or cancelling it would record that step again.
     fn follow_live_baseline(&mut self, pre: &Arc<Drawing>) {
-        if !self.running.as_ref().is_some_and(|run| Arc::ptr_eq(&run.before, pre)) {
+        let Some(uid) = self.state().ok().map(|st| st.uid) else { return };
+        if !self.running.as_ref().is_some_and(|run| run.doc_uid == uid && Arc::ptr_eq(&run.before, pre)) {
             return;
         }
         let Some(doc) = self.state().ok().map(|st| Arc::clone(&st.doc)) else { return };
