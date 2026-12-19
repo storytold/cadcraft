@@ -48,6 +48,7 @@ pub(crate) fn line_box(t: &cadcraft_doc::Text) -> cadcraft_doc::MText {
         line_spacing: 1.0,
         line_spacing_exact: false,
         columns: None,
+        background: None,
     }
 }
 
@@ -63,14 +64,14 @@ fn drawn(d: &cadcraft_doc::Drawing, t: &cadcraft_doc::Text, value: &str) -> Opti
 /// text, a TEXT or attribute definition as one line, a dimension's text with `<>` for its value.
 pub(crate) fn editor_for(s: &Session, h: Handle) -> Option<crate::TextEditor> {
     use crate::{EditorKind, TextEditor};
-    let d = s.doc().ok()?;
+    let d = s.try_doc()?;
     let key = h.hex();
     let e: &cadcraft_doc::Entity = d.entity(h)?;
     // Annotative text and dimensions are drawn scaled to the current annotation scale: the box
     // follows what is drawn. Multiline text keeps its stored height (it is written back from it).
     let scaled = match d.anno_draw(e) {
-        cadcraft_doc::AnnoDraw::Scaled(f) if matches!(e.kind, EntityKind::Text(_) | EntityKind::AttDef(_) | EntityKind::Dimension(_)) => {
-            Some(cadcraft_doc::anno_scaled(e, f))
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } if matches!(e.kind, EntityKind::Text(_) | EntityKind::AttDef(_) | EntityKind::Dimension(_)) => {
+            Some(d.anno_placed(e, factor, by))
         }
         _ => None,
     };
@@ -82,8 +83,10 @@ pub(crate) fn editor_for(s: &Session, h: Handle) -> Option<crate::TextEditor> {
         EntityKind::Text(t) => Some(TextEditor { mtext: line_box(t), kind: EditorKind::Line, key, extents: drawn(d, t, &t.value) }),
         EntityKind::AttDef(a) => Some(TextEditor { mtext: line_box(&a.text), kind: EditorKind::Line, key, extents: drawn(d, &a.text, &a.tag) }),
         EntityKind::Dimension(dm) => {
-            let g = cadcraft_render::dimension_in(d, dm);
-            let measured = cadcraft_render::dimension_in(d, &cadcraft_doc::Dimension { text: String::new(), block: None, ..dm.clone() }).value;
+            let paper = d.space_of(h).is_some_and(|s| s.is_paper());
+            let g = cadcraft_render::dimension_in_space(d, dm, paper);
+            let plain = cadcraft_doc::Dimension { text: String::new(), block: None, ..dm.clone() };
+            let measured = cadcraft_render::dimension_in_space(d, &plain, paper).value;
             let mtext = cadcraft_doc::MText {
                 insert: g.text_pos.to3(0.0),
                 height: if g.text_height > 0.0 && g.text_height.is_finite() { g.text_height } else { 0.18 },
@@ -95,6 +98,7 @@ pub(crate) fn editor_for(s: &Session, h: Handle) -> Option<crate::TextEditor> {
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
+                background: None,
             };
             Some(TextEditor { mtext, kind: EditorKind::Dimension { measured }, key, extents: None })
         }

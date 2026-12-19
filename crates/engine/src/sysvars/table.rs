@@ -3,6 +3,7 @@
 //! reports the default until a value is set, SETVAR checks the value against the table, and
 //! `SETVAR ?` lists them. Variables CADCraft doesn't model are not in the table.
 
+use cadcraft_doc::HVal;
 use serde_json::{Value, json};
 
 use crate::{EngineError, Result, Session, Settings};
@@ -66,11 +67,15 @@ const HEADER: &[(&str, Kind, Def)] = &[
     // Negative: Through (OFFSET picks a point).
     ("OFFSETDIST", Kind::AnyReal, Def::Real(-1.0)),
     ("OFFSETERASE", Kind::Choice(&[0, 1]), Def::Int(0)),
+    // 0: extend offset lines to meet at corners; 1: fill the gap with an arc; 2: with a chamfer.
+    ("OFFSETGAPTYPE", Kind::Choice(&[0, 1, 2]), Def::Int(0)),
     ("OFFSETLAYER", Kind::Choice(&[0, 1]), Def::Int(0)),
     // The width a new polyline starts at; PLINE's Width and Halfwidth answers set it.
     ("PLINEWID", Kind::Real { min: 0.0, strict: false }, Def::Real(0.0)),
     ("POLYSIDES", Kind::Int(3, 1024), Def::Int(4)),
     ("PROJMODE", Kind::Choice(&[0, 1, 2]), Def::Int(1)),
+    // 1 regenerates the drawing after a command that changes it (stored, nothing reads it yet).
+    ("REGENMODE", Kind::Choice(&[0, 1]), Def::Int(1)),
     ("REVCLOUDARCLEN", Kind::Real { min: 0.0, strict: true }, Def::Units(0.5, 15.0)),
     ("SPLINESEGS", Kind::Int(-32768, 32767), Def::Int(8)),
     ("SPLKNOTS", Kind::Choice(&[0, 1, 2]), Def::Int(0)),
@@ -83,6 +88,8 @@ const HEADER: &[(&str, Kind, Def)] = &[
     ("WIPEOUTFRAME", Kind::Choice(&[0, 1, 2]), Def::Int(1)),
     // XCLIP boundaries: 0 hidden, 1 shown and plotted, 2 shown but not plotted.
     ("XCLIPFRAME", Kind::Choice(&[0, 1, 2]), Def::Int(2)),
+    // How much objects outside the working set fade while a reference is edited in place (REFEDIT).
+    ("XFADECTL", Kind::Int(0, 90), Def::Int(50)),
 ];
 
 /// The standard lineweights in hundredths of a millimetre.
@@ -140,7 +147,7 @@ pub(super) fn get(s: &Session, name: &str) -> Option<Value> {
     })
 }
 
-fn int_value(v: &Value) -> Option<i64> {
+pub(super) fn int_value(v: &Value) -> Option<i64> {
     match v {
         Value::Number(n) => n.as_i64().or_else(|| n.as_f64().filter(|f| f.fract() == 0.0 && f.abs() < 1e15).map(|f| f as i64)),
         Value::Bool(b) => Some(i64::from(*b)),
@@ -168,25 +175,25 @@ pub(super) fn set(s: &mut Session, name: &str, v: &Value) -> Option<Result<()>> 
 
 fn set_header(s: &mut Session, name: &str, kind: Kind, v: &Value, bad: impl Fn(String) -> EngineError) -> Result<()> {
     let real = || super::as_f64(v);
-    match kind {
+    let value = match kind {
         Kind::Choice(allowed) => {
             let i = int_value(v).filter(|i| allowed.contains(i));
             let list = || allowed.iter().map(i64::to_string).collect::<Vec<_>>().join(", ");
             let i = i.ok_or_else(|| bad(list()))?;
-            s.doc_mut()?.header.set_i64(name, i);
+            HVal::Int(i)
         }
         Kind::Int(min, max) => {
             let i = int_value(v).filter(|i| (min..=max).contains(i)).ok_or_else(|| bad(format!("{min} to {max}")))?;
-            s.doc_mut()?.header.set_i64(name, i);
+            HVal::Int(i)
         }
         Kind::Real { min, strict } => {
             let f = real().filter(|f| if strict { *f > min } else { *f >= min });
             let f = f.ok_or_else(|| bad(format!("a number {} {min}", if strict { "above" } else { "of at least" })))?;
-            s.doc_mut()?.header.set_f64(name, f);
+            HVal::Real(f)
         }
         Kind::AnyReal => {
             let f = real().ok_or_else(|| bad("a number".into()))?;
-            s.doc_mut()?.header.set_f64(name, f);
+            HVal::Real(f)
         }
         Kind::Angle => {
             let a = match v {
@@ -194,21 +201,21 @@ fn set_header(s: &mut Session, name: &str, kind: Kind, v: &Value, bad: impl Fn(S
                 _ => v.as_f64().map(f64::to_radians),
             };
             let a = a.filter(|a| a.is_finite()).ok_or_else(|| bad("an angle".into()))?;
-            s.doc_mut()?.header.set_f64(name, cadcraft_geom::norm_angle(a));
+            HVal::Real(cadcraft_geom::norm_angle(a))
         }
         Kind::Pattern => {
             let p = v.as_str().map(|t| t.trim().to_ascii_uppercase()).filter(|p| cadcraft_doc::library::pattern(p).is_some());
             let p = p.ok_or_else(|| bad("a hatch pattern name".into()))?;
-            s.doc_mut()?.header.set_str(name, &p);
+            HVal::Str(p)
         }
         Kind::Name => {
             let t = v.as_str().map(str::trim).filter(|t| t.chars().count() <= 255).ok_or_else(|| bad("a name, or . for none".into()))?;
             let t = if t == "." { "" } else { t };
-            s.doc_mut()?.header.set_str(name, t);
+            HVal::Str(t.into())
         }
         Kind::ReadOnlyStr => return Err(EngineError::BadParams { cmd: "setvar".into(), msg: format!("{name} is read-only") }),
-    }
-    Ok(())
+    };
+    super::set_header_if_changed(s, name, value)
 }
 
 /// Add the table variables and the dimension variables of the current style to a `SETVAR ?` list.

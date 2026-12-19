@@ -46,15 +46,21 @@ mod layout;
 mod proxy;
 mod text;
 mod wipeout;
+mod xdata;
+
+pub use xdata::{
+    MAX_XDATA_APP_NAME, MAX_XDATA_CHUNK, MAX_XDATA_GROUPS, MAX_XDATA_STRING, RESERVED_XDATA_APPS, XdataError, check_xdata_app_name,
+    check_xdata_groups, is_model_xdata, is_model_xdata_app, is_reserved_xdata_app, is_xdata_group, set_xdata_app, xdata_apps, xdata_of,
+};
 
 pub use block::{Attrib, AttribModes, AttribProps, Insert, MultilineAttrib, TagKey, mtext_literal};
 pub use common::{Common, Handle, Lineweight, RawTag, Transparency};
 pub use curves::{Arc, Circle, Ellipse, Face3d, Line, LwPolyline, Point, PolyfaceMesh, Polyline3d, RayLine, Solid};
 pub use dim::{AssocSnap, DimAssoc, DimBreak, DimKind, DimMarks, Dimension, Inspection, JoggedRadius, Leader, MLeader};
 pub use fill::{Gradient, Hatch, HatchLoop};
-pub use layout::{Image, Table, TableCell, Viewport};
-pub use proxy::{ProxyTables, proxy_entities};
-pub use text::{HAlign, MText, MTextColumnType, MTextColumns, Text, VAlign};
+pub use layout::{Image, Table, TableCell, Viewport, ViewportUcs};
+pub use proxy::{ProxyTables, TableOrder, proxy_entities};
+pub use text::{HAlign, MText, MTextBackground, MTextColumnType, MTextColumns, Text, VAlign};
 pub use wipeout::Wipeout;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Unknown {
@@ -418,6 +424,9 @@ impl EntityKind {
                     l.iter_mut().for_each(t3);
                 }
                 t3(&mut ml.landing);
+                // Scaled whole, as AutoCAD scales it: the arrowhead and dogleg with the text.
+                ml.arrow_size *= s;
+                ml.dogleg *= s;
                 if let Some(t) = &mut ml.text {
                     t3(&mut t.insert);
                     t.height *= s;
@@ -445,7 +454,26 @@ impl EntityKind {
                     }
                 }
                 h.scale *= s;
-                h.angle = cadcraft_geom::norm_angle(h.angle + rot);
+                // A rotation turns a direction; a mirror reflects it about the mirror line
+                // (`rot` is twice that line's angle), so a reflection maps `a` to `rot - a`.
+                let turned = |a: f64| if mirror { rot - a } else { a + rot };
+                h.angle = cadcraft_geom::norm_angle(turned(h.angle));
+                // The gradient fill's direction is its own angle: it follows the hatch.
+                if let Some(g) = &mut h.gradient {
+                    g.angle = cadcraft_geom::norm_angle(turned(g.angle));
+                }
+                // A file-defined line family turns with the hatch by itself, as its angle and
+                // offset are kept from the hatch's. A mirror reflects each family in the hatch's
+                // own frame, then: its angle is negated, and the y part of its base point and
+                // offset with it, whatever the mirror line, as the hatch's angle carries the
+                // reflection of the frame.
+                if mirror {
+                    for l in &mut h.pattern_lines {
+                        l.angle = -l.angle;
+                        l.origin.1 = -l.origin.1;
+                        l.delta.1 = -l.delta.1;
+                    }
+                }
                 h.origin = m.apply(h.origin);
             }
             EntityKind::Solid(so) | EntityKind::Trace(so) => so.corners.iter_mut().for_each(t3),
@@ -491,6 +519,12 @@ impl EntityKind {
             EntityKind::Unknown(u) if u.is_ole_frame() => crate::ole_frame_transform(&mut u.tags, m),
             EntityKind::Unknown(_) => {}
         }
+    }
+
+    /// Whether [`EntityKind::transform`] moves this object. A proxy or other object kept only as
+    /// its file tags (`Unknown`) is left as it is, except an OLE frame.
+    pub fn transforms(&self) -> bool {
+        !matches!(self, EntityKind::Unknown(u) if !u.is_ole_frame())
     }
 
     /// Scale every height of the object by `f` about the height `base_z`: the Z of its points,
@@ -619,7 +653,8 @@ impl EntityKind {
             EntityKind::Polyline3d(p) => p.points.iter().map(|q| q.xy()).collect(),
             EntityKind::Spline(s) => {
                 if s.fit.is_empty() {
-                    s.control.clone()
+                    // One grip per control vertex: a closed spline's repeats have none (#3566).
+                    s.control.iter().take(s.distinct_controls()).copied().collect()
                 } else {
                     s.fit.clone()
                 }
