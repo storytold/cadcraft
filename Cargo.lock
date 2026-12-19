@@ -860,6 +860,8 @@ dependencies = [
  "craft-mime",
  "libc",
  "log",
+ "miniz_oxide 0.9.1",
+ "quick-xml 0.42.0",
  "rstar",
  "serde",
  "serde_json",

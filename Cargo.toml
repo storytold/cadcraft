@@ -82,6 +82,8 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 encoding_rs = "0.8.35"
 # XML for the SVG reader (streaming parser, no entity expansion beyond the five predefined ones)
 quick-xml = "0.42"
+# Pure-Rust deflate/inflate for OOXML (.xlsx) archives (reuses miniz_oxide 0.9 already in Cargo.lock).
+miniz_oxide = "0.9"
 
 # ui
 craft-ui = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }

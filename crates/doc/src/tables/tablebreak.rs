@@ -54,13 +54,131 @@ impl Default for TableBreak {
     }
 }
 
-/// A CSV file the table's cells come from (DATALINK).
+/// A property filter rule inside a saved [`DataExtractionSpec`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ExtractionFilter {
+    pub property: String,
+    pub op: String,
+    pub value: String,
+}
+
+/// An aggregate column definition inside a saved [`DataExtractionSpec`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ExtractionAggregate {
+    pub column: String,
+    pub op: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
+}
+
+/// A sort specification inside a saved [`DataExtractionSpec`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ExtractionSort {
+    pub column: String,
+    #[serde(default)]
+    pub desc: bool,
+}
+
+/// A query/aggregation specification for live `DATAEXTRACTION` BOM tables and `.dxe` templates.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+pub struct DataExtractionSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blocks: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub types: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layers: Option<String>,
+    #[serde(default)]
+    pub nested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub combine: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<ExtractionFilter>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub group_by: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aggregates: Vec<ExtractionAggregate>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sort_by: Vec<ExtractionSort>,
+    #[serde(default)]
+    pub totals_row: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+}
+
+impl DataExtractionSpec {
+    /// Validate and normalize all selector/predicate/list bounds on a `DataExtractionSpec`,
+    /// returning `None` if any field exceeds limits (matching DXF xdata and `.dxe` limits).
+    pub fn sanitize(mut self) -> Option<Self> {
+        let check_str = |s: &str| s.chars().count() <= 512;
+        let check_opt = |o: Option<String>| -> Result<Option<String>, ()> {
+            let Some(s) = o else { return Ok(None) };
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                return Ok(None);
+            }
+            if !check_str(trimmed) {
+                return Err(());
+            }
+            Ok(Some(trimmed.to_string()))
+        };
+        self.blocks = check_opt(self.blocks).ok()?;
+        self.tags = check_opt(self.tags).ok()?;
+        self.types = check_opt(self.types).ok()?;
+        self.layers = check_opt(self.layers).ok()?;
+        self.title = match self.title {
+            Some(t) if !check_str(&t) => return None,
+            other => other,
+        };
+        if self.properties.len() > 200 || self.properties.iter().any(|s| !check_str(s)) {
+            return None;
+        }
+        if self.group_by.len() > 200 || self.group_by.iter().any(|s| !check_str(s)) {
+            return None;
+        }
+        if self.filters.len() > 200 || self.filters.iter().any(|f| !check_str(&f.property) || !check_str(&f.op) || !check_str(&f.value)) {
+            return None;
+        }
+        if self.aggregates.len() > 200 {
+            return None;
+        }
+        for a in &mut self.aggregates {
+            if !check_str(&a.column) || !check_str(&a.op) {
+                return None;
+            }
+            a.alias = check_opt(a.alias.take()).ok()?;
+        }
+        if self.sort_by.len() > 200 || self.sort_by.iter().any(|s| !check_str(&s.column)) {
+            return None;
+        }
+        Some(self)
+    }
+}
+
+/// A spreadsheet/CSV file or live drawing extraction the table's cells come from (`DATALINK`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DataLink {
     pub path: String,
-    /// The first table row the file's rows fill.
+    /// The first table row the data rows fill.
     pub start_row: usize,
+    /// Optional worksheet name or 1-based sheet index for `.xlsx`/`.xlsm` workbooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet: Option<String>,
+    /// Optional A1 range (e.g. `A2:E40`) for `.xlsx`/`.xlsm` workbooks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub range: Option<String>,
+    /// Live `DATAEXTRACTION` specification for BOM / schedule tables refreshed by `DATALINKUPDATE`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extraction: Option<DataExtractionSpec>,
 }
 
 /// One part of a (broken) table: the rows it shows, top to bottom, and its insertion point.
@@ -264,5 +382,15 @@ mod tests {
         assert_eq!(p.iter().map(|x| x.rows.iter().filter(|r| **r >= 2).count()).sum::<usize>(), 2998);
         t.breaks = Some(TableBreak { enabled: true, height: f64::INFINITY, ..TableBreak::default() });
         assert_eq!(t.parts().len(), 1);
+    }
+
+    #[test]
+    fn sanitize_rejects_oversized_padding_and_trims_valid_selectors() {
+        let padded = format!("  {}  ", "X".repeat(511));
+        let ok = DataExtractionSpec { blocks: Some(padded), ..DataExtractionSpec::default() }.sanitize().unwrap();
+        assert_eq!(ok.blocks.as_deref(), Some("X".repeat(511).as_str()));
+
+        let too_long_padded = format!("   {}   ", "X".repeat(513));
+        assert!(DataExtractionSpec { blocks: Some(too_long_padded), ..DataExtractionSpec::default() }.sanitize().is_none());
     }
 }

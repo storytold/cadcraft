@@ -281,7 +281,7 @@ fn breaks_and_data_links_roundtrip_and_the_block_draws_the_parts() {
     let (mut d, mut t) = sample();
     t.breaks =
         Some(TableBreak { enabled: true, height: 1.5, spacing: 0.5, offsets: vec![cadcraft_geom::Vec2::new(0.0, -1.0)], ..TableBreak::default() });
-    t.data_link = Some(DataLink { path: "costs.csv".into(), start_row: 1 });
+    t.data_link = Some(DataLink { path: "costs.csv".into(), start_row: 1, ..DataLink::default() });
     let h = d.model.iter().next().unwrap().handle;
     d.modify_entity(h, |e| e.kind = EntityKind::Table(t.clone())).unwrap();
     let bytes = cadcraft_io::write(&d, "t.dxf").unwrap();
@@ -294,4 +294,42 @@ fn breaks_and_data_links_roundtrip_and_the_block_draws_the_parts() {
     let start = pairs.iter().position(|pair| *pair == ("2", "BLOCKS")).unwrap();
     let end = start + pairs[start..].iter().position(|pair| *pair == ("0", "ENDSEC")).unwrap();
     assert_eq!(pairs[start..end].iter().filter(|pair| **pair == ("1", "Item")).count(), 2, "one header per table part in the block");
+}
+
+#[test]
+fn xlsx_and_extraction_data_links_roundtrip() {
+    let (mut d, mut t) = sample();
+    t.data_link = Some(DataLink { path: "bom.xlsx".into(), start_row: 1, sheet: Some("BOM".into()), range: Some("A2:D10".into()), extraction: None });
+    let h = d.model.iter().next().unwrap().handle;
+    d.modify_entity(h, |e| e.kind = EntityKind::Table(t.clone())).unwrap();
+    let bytes = cadcraft_io::write(&d, "xlsx_link.dxf").unwrap();
+    let back = cadcraft_io::read(&bytes, "xlsx_link.dxf").unwrap();
+    assert_eq!(first_table(&back).data_link, t.data_link);
+
+    // Live extraction links have an empty file path and must also round-trip through DXF.
+    t.data_link = Some(DataLink {
+        path: String::new(),
+        start_row: 1,
+        sheet: None,
+        range: None,
+        extraction: Some(DataExtractionSpec {
+            blocks: Some("*".into()),
+            tags: Some("PART,QTY".into()),
+            types: Some("Line,Polyline".into()),
+            layers: Some("WALLS".into()),
+            nested: true,
+            combine: Some(true),
+            properties: vec!["Layer".into(), "Length".into()],
+            filters: vec![ExtractionFilter { property: "Length".into(), op: ">".into(), value: "0".into() }],
+            group_by: vec!["Layer".into()],
+            aggregates: vec![ExtractionAggregate { column: "Length".into(), op: "sum".into(), alias: Some("Total Length".into()) }],
+            sort_by: vec![ExtractionSort { column: "Layer".into(), desc: false }],
+            totals_row: true,
+            title: Some("Wall Schedule".into()),
+        }),
+    });
+    d.modify_entity(h, |e| e.kind = EntityKind::Table(t.clone())).unwrap();
+    let bytes = cadcraft_io::write(&d, "live_bom.dxf").unwrap();
+    let back = cadcraft_io::read(&bytes, "live_bom.dxf").unwrap();
+    assert_eq!(first_table(&back).data_link, t.data_link);
 }

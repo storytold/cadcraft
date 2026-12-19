@@ -41,6 +41,8 @@ pub mod fault;
 pub mod framework;
 // The Find and Replace window behind the FIND command.
 pub mod arraydlg;
+pub mod datalinkdlg;
+pub mod extractdlg;
 pub mod finddlg;
 pub mod hatchdlg;
 mod line_editor;
@@ -439,6 +441,10 @@ pub struct CadApp {
     pub bedit: bedit::State,
     /// The Write Block dialog ([`wblock`]).
     pub wblock: wblock::State,
+    /// The Data Extraction Wizard ([`extractdlg`]).
+    pub extract_dlg: extractdlg::State,
+    /// The Data Link Manager dialog ([`datalinkdlg`]).
+    pub datalink_dlg: datalinkdlg::State,
     /// A file dialog shown with [`Services::start_pick`]: its answer, and what to do with it.
     pending_pick: Option<PendingPick>,
     /// The startup update check and its prompt (desktop; [`updates_ui`]).
@@ -520,6 +526,8 @@ impl CadApp {
             attedit: attedit::State::default(),
             bedit: bedit::State::default(),
             wblock: wblock::State::default(),
+            extract_dlg: extractdlg::State::default(),
+            datalink_dlg: datalinkdlg::State::default(),
             #[cfg(not(target_arch = "wasm32"))]
             updates_rt: updates_ui::Runtime::default(),
             pending_pick: None,

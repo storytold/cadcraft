@@ -58,7 +58,7 @@ fn norm(k: &str) -> String {
 
 /// Flattened scalar properties of an entity: (display name, value).
 pub fn properties(d: &Drawing, e: &Entity) -> Vec<(String, Value)> {
-    let v = super::props::entity_props(d, e);
+    let v = super::props::entity_props_no_bounds(d, e);
     let mut out: Vec<(String, Value)> = Vec::new();
     let mut push = |k: &str, val: &Value| {
         if matches!(val, Value::String(_) | Value::Number(_) | Value::Bool(_)) && !out.iter().any(|(n, _)| norm(n) == norm(k)) {

@@ -46,6 +46,7 @@ pub mod sysvars;
 pub mod ucs;
 pub mod undoctl;
 pub mod units;
+pub mod xlsx;
 
 use std::sync::Arc;
 

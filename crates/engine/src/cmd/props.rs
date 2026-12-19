@@ -109,6 +109,14 @@ pub fn specs() -> Vec<CommandSpec> {
 }
 
 pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) -> Value {
+    entity_props_with_bounds(d, e, true)
+}
+
+pub(super) fn entity_props_no_bounds(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) -> Value {
+    entity_props_with_bounds(d, e, false)
+}
+
+fn entity_props_with_bounds(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity, include_bounds: bool) -> Value {
     let mut v = json!({
         "handle": e.handle.hex(),
         "type": e.kind.type_name(),
@@ -133,9 +141,11 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
     let geo = serde_json::to_value(&e.kind).unwrap_or(Value::Null);
     if let (Some(o), Some(g)) = (v.as_object_mut(), geo.as_object()) {
         o.insert("geometry".into(), Value::Object(g.clone()));
-        let b = cadcraft_doc::entity_bounds(d, e, 0);
-        if !b.is_empty() {
-            o.insert("bounds".into(), json!([[b.min.x, b.min.y], [b.max.x, b.max.y]]));
+        if include_bounds {
+            let b = cadcraft_doc::entity_bounds(d, e, 0);
+            if !b.is_empty() {
+                o.insert("bounds".into(), json!([[b.min.x, b.min.y], [b.max.x, b.max.y]]));
+            }
         }
         match &e.kind {
             EntityKind::Line(l) => {

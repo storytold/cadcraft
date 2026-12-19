@@ -266,6 +266,7 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
             (i18n::t("Drawings (DWG, DXF)"), vec!["dwg", "dxf", "dwt"]),
             (i18n::t("SVG drawings (SVG, SVGZ)"), vec!["svg", "svgz"]),
             (i18n::t("PDF files (PDF)"), vec!["pdf"]),
+            (i18n::t("Spreadsheets & Data (XLSX, CSV, DXE)"), vec!["xlsx", "xlsm", "csv", "tsv", "txt", "dxe"]),
             (i18n::t("All files"), vec!["*"]),
         ],
         Pick::Save(name) => filters_for_save(name).iter().map(|(label, ext)| (i18n::t(label), vec![*ext])).collect(),
@@ -317,10 +318,15 @@ fn file_dialog_with(pick: &Pick, filters: &[(&'static str, Vec<&'static str>)]) 
 /// filter's extension, and macOS accepts only listed extensions, replacing any other with the
 /// first one. DWG must be listed for a `.dwg` name to survive, and a drawing opened from DWG
 /// then defaults to DWG; other names keep DXF first.
-fn filters_for_save(name: &str) -> [(&'static str, &'static str); 6] {
-    let mut filters =
-        [("Drawing (DXF)", "dxf"), ("Drawing (DWG)", "dwg"), ("Drawing Template (DWT)", "dwt"), ("SVG", "svg"), ("PNG", "png"), ("PDF", "pdf")];
+fn filters_for_save(name: &str) -> Vec<(&'static str, &'static str)> {
     let lower = name.to_ascii_lowercase();
+    let mut filters = if lower.ends_with(".dxe") {
+        vec![("Data Extraction Template (DXE)", "dxe")]
+    } else if lower.ends_with(".xlsx") || lower.ends_with(".csv") || lower.ends_with(".tsv") || lower.ends_with(".txt") {
+        vec![("Excel Workbook (XLSX)", "xlsx"), ("CSV (Comma Separated)", "csv"), ("Tab-Separated (TSV)", "tsv"), ("Text (TXT)", "txt")]
+    } else {
+        vec![("Drawing (DXF)", "dxf"), ("Drawing (DWG)", "dwg"), ("Drawing Template (DWT)", "dwt"), ("SVG", "svg"), ("PNG", "png"), ("PDF", "pdf")]
+    };
     filters.sort_by_key(|(_, ext)| !lower.ends_with(&format!(".{ext}")));
     filters
 }
@@ -963,6 +969,14 @@ mod tests {
         for name in ["a.dwg", "b.dxf", "c"] {
             let exts: Vec<_> = filters_for_save(name).iter().map(|(_, e)| *e).collect();
             assert!(exts.contains(&"dwg") && exts.contains(&"dxf"), "{name}");
+            assert!(!exts.contains(&"dxe") && !exts.contains(&"xlsx") && !exts.contains(&"csv"), "{name}");
+        }
+        assert_eq!(first("bom.xlsx"), "xlsx");
+        assert_eq!(first("BOM.CSV"), "csv");
+        assert_eq!(first("takeoff.dxe"), "dxe");
+        for name in ["bom.xlsx", "BOM.CSV", "takeoff.dxe"] {
+            let exts: Vec<_> = filters_for_save(name).iter().map(|(_, e)| *e).collect();
+            assert!(!exts.contains(&"dwg") && !exts.contains(&"dxf"), "{name}");
         }
     }
 
