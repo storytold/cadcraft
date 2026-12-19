@@ -55,6 +55,13 @@ pub(crate) fn erase_kept(s: &mut Session, hs: &[Handle]) -> Result<usize> {
     // (`refedit::after_command`), so what OOPS had stays.
     let refused = taken.iter().any(|t| crate::cmd::blocks::refedit::locked(d, t.entity.handle));
     if n > 0 && !refused {
+        // The names of the erased references' records went with them: OOPS bringing them back
+        // brings none back. Other references' names keep holding (#1660).
+        if let Some(names) = s.record_names() {
+            for t in &taken {
+                names.erased(&t.entity);
+            }
+        }
         s.state_mut()?.erased = Erased(taken);
     }
     Ok(n)
@@ -102,7 +109,7 @@ fn in_blocks(d: &Drawing, taken: &[Taken], editing: Option<&str>) -> HashSet<Han
 /// doesn't keep it out, and its layout, layer and block are still there.
 fn can_return(d: &Drawing, t: &Taken) -> bool {
     let h = t.entity.handle;
-    h.0 < d.handseed
+    d.gave_out(h)
         && d.entity(h).is_none()
         && !crate::cmd::blocks::refedit::locked(d, h)
         && d.space(&t.space).is_some()
