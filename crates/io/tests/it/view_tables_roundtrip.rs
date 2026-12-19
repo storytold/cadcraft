@@ -29,10 +29,9 @@ fn model_and_paper_views_round_trip() {
     let r = round_trip(&d);
     assert_eq!(r.views.len(), 3);
     for (a, b) in d.views.iter().zip(&r.views) {
-        assert_eq!(
-            (&a.name, a.center, a.height, a.width, &a.layer_state, &a.layout),
-            (&b.name, b.center, b.height, b.width, &b.layer_state, &b.layout)
-        );
+        assert_eq!((&a.name, a.height, a.width, &a.layer_state, &a.layout), (&b.name, b.height, b.width, &b.layer_state, &b.layout));
+        // A twisted view's centre is stored turned by the twist, and turned back on reading.
+        assert!((a.center - b.center).len() < 1e-9, "{}: {:?} vs {:?}", a.name, a.center, b.center);
         assert!((a.twist - b.twist).abs() < 1e-12, "{}: {} vs {}", a.name, a.twist, b.twist);
     }
 }
@@ -75,7 +74,7 @@ fn foreign_paper_view_and_hostile_twist() {
 }
 
 fn tile(min: (f64, f64), max: (f64, f64), center: (f64, f64), height: f64) -> VportTile {
-    VportTile { min: Vec2::new(min.0, min.1), max: Vec2::new(max.0, max.1), center: Vec2::new(center.0, center.1), height, aspect: 0.75 }
+    VportTile { min: Vec2::new(min.0, min.1), max: Vec2::new(max.0, max.1), center: Vec2::new(center.0, center.1), height, aspect: 0.75, twist: 0.0 }
 }
 
 #[test]
@@ -132,4 +131,23 @@ fn hostile_vport_records_are_skipped() {
     assert!(active.is_active());
     assert_eq!(active.tiles.iter().map(|t| t.height).collect::<Vec<_>>(), [4.0, 8.0]);
     assert_eq!(round_trip(&d).vports, d.vports);
+}
+
+/// An unchanged read empty ATTDEF keeps its stored point on save even when it sits
+/// at its alignment point: the tag-based baseline applies only to changed or
+/// in-session definitions, not to an untouched read one.
+#[test]
+fn unchanged_empty_attdef_keeps_its_stored_point() {
+    let dxf = "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+0\nSECTION\n2\nBLOCKS\n\
+0\nBLOCK\n5\nB1\n330\n0\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\nTESTBLK\n70\n0\n10\n0\n20\n0\n30\n0\n\
+0\nATTDEF\n5\nA1\n330\nB1\n100\nAcDbEntity\n8\n0\n100\nAcDbText\n8\n0\n10\n0\n20\n3\n30\n0\n40\n1.0\n1\n\n2\nLONGTAG\n70\n0\n72\n1\n73\n0\n11\n0\n21\n3\n31\n0\n50\n0\n71\n0\n\
+0\nENDBLK\n5\nB2\n330\nB1\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n\
+0\nENDSEC\n0\nSECTION\n2\nENTITIES\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(dxf.as_bytes()).expect("read");
+    let text = write_dxf(&d);
+    let pairs: Vec<&str> = text.lines().map(str::trim).collect();
+    let at = pairs.iter().position(|l| *l == "ATTDEF").expect("ATTDEF record");
+    let gx: f64 = pairs[at..].windows(2).find(|w| w[0] == "10").and_then(|w| w[1].parse().ok()).expect("group 10");
+    assert_eq!(gx, 0.0, "stored point preserved, not shifted by half the tag width");
 }

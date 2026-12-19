@@ -257,6 +257,8 @@ fn multiline_attributes_are_read_with_their_text() {
     assert_eq!((ad.tag.as_str(), ad.prompt.as_str()), ("LABEL", "Site"));
     assert_eq!(ad.text.value, "SITE\nNAME");
     assert_eq!(ad.multiline.as_ref().map(|m| m.mtext.contents.as_str()), Some("SITE\\PNAME"));
+    // The attribute subclass's 71 is its multiline flag (4, 2), not text generation flags.
+    assert!(!ad.text.upside_down && !ad.text.backwards && !a.text.backwards && !a.text.upside_down);
 }
 
 #[test]
@@ -292,6 +294,7 @@ fn multiline_attributes_survive_a_save() {
     let again = read_dxf(out.as_bytes()).unwrap();
     assert_eq!(reference(&again).attribs[0], reference(&d).attribs[0]);
     assert_eq!(definition(&again), definition(&d));
+    assert!(!definition(&again).text.upside_down && !reference(&again).attribs[0].text.backwards);
 }
 
 #[test]
@@ -334,4 +337,19 @@ fn damaged_embedded_text_does_not_panic() {
         let _ = cadcraft_render::build(&d, &cadcraft_doc::Space::Model, &cadcraft_render::Options::default());
         let _ = read_dxf(save(&d).as_bytes()).unwrap();
     }
+}
+
+#[test]
+fn entmod_leaves_the_embedded_text_alone() {
+    // entget and entmod convert the carets of the attribute's own groups, not the embedded MTEXT's,
+    // which has its own encoding: `^ J` there is a caret and a J, not a line feed.
+    let d = read_dxf(dxf(FIXTURE).replace("SITE\\PNAME", "SITE^ JNAME").as_bytes()).unwrap();
+    let Some(e) = d.block("TAG").and_then(|b| b.entities.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_)))) else {
+        panic!("no definition");
+    };
+    let (kind, groups) = cadcraft_io::entity_groups(&d, e);
+    let embedded: Vec<String> = groups.iter().skip_while(|t| t.code != 101).filter(|t| t.code == 1).map(|t| t.str()).collect();
+    assert_eq!(embedded, ["SITE^ JNAME"]);
+    let Some((_, EntityKind::AttDef(a))) = cadcraft_io::entity_from_groups(&kind, &groups) else { panic!("no ATTDEF") };
+    assert_eq!(a.multiline.map(|m| m.mtext.contents), Some("SITE^JNAME".to_string()));
 }

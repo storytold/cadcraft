@@ -65,10 +65,10 @@ fn region_from_closed_objects_measures() {
     assert!(near(r0["momentsOfInertia"][1].as_f64().unwrap(), 4000.0 / 3.0), "{r0}");
     assert!(near(r0["productOfInertia"].as_f64().unwrap(), 400.0), "{r0}");
     assert!(m["message"].as_str().unwrap().contains("Centroid"));
-    // The circle's moments about its centre come out as π r⁴ / 4 (principal, both).
+    // The circle's moments about its centre come out as π r⁴ / 4 (principal, both), analytically exact.
     let m = s.execute("massprop", &json!({"handles": [c.hex()]})).unwrap();
     let pm = &m["regions"][0]["principalMoments"];
-    assert!((pm[0].as_f64().unwrap() - 4.0 * PI).abs() < 3e-3 && (pm[1].as_f64().unwrap() - 4.0 * PI).abs() < 3e-3, "{pm}");
+    assert!((pm[0].as_f64().unwrap() - 4.0 * PI).abs() < 1e-9 && (pm[1].as_f64().unwrap() - 4.0 * PI).abs() < 1e-9, "{pm}");
     assert!(s.execute("massprop", &json!({"handles": [line.hex()]})).is_err());
 }
 
@@ -86,6 +86,27 @@ fn massprop_self_check_reports_skipped_objects() {
     assert_eq!(sc["skipped"]["Line"], json!({ "count": 1, "reason": "not a region" }));
     assert_eq!(sc["caps"], json!({}));
     assert_eq!(sc["implausible"], json!([]));
+}
+
+/// REGION typed with nothing selected asks for objects, as in AutoCAD, instead of reporting
+/// "0 Region(s) created."; with objects already selected it converts them at once.
+#[test]
+fn typed_region_asks_for_objects() {
+    let mut s = Session::new();
+    let r = h(&s.execute("rectang", &json!({"p1": [0, 0], "p2": [10, 4]})).unwrap());
+    s.set_selection(Vec::new());
+    s.cmdline("region").unwrap();
+    assert!(s.running.is_some(), "REGION should ask for objects: {}", s.prompt_text());
+    s.cmdline("l").unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(matches!(s.doc().unwrap().entity(r).unwrap().kind, EntityKind::Region(_)));
+    // Preselected objects are converted at once.
+    let c = h(&s.execute("circle", &json!({"center": [20, 0], "radius": 2})).unwrap());
+    s.set_selection(vec![c]);
+    s.cmdline("region").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(matches!(s.doc().unwrap().entity(c).unwrap().kind, EntityKind::Region(_)));
 }
 
 /// Make `hd` invisible: it no longer counts towards the drawing extents.
@@ -147,14 +168,36 @@ fn booleans_on_separate_and_nested_regions() {
     assert!(r["handle"].is_null());
     assert_eq!(s.doc().unwrap().model.len(), 0);
 
-    // Overlapping boundaries: not available yet, nothing changes.
+    // Overlapping boundaries: UNION, SUBTRACT, INTERSECT produce exact combined regions.
     let mut s = Session::new();
     let a = rect_region(&mut s, [0.0, 0.0], [10.0, 10.0]);
     let b = rect_region(&mut s, [5.0, 5.0], [15.0, 15.0]);
-    let err = s.execute("union", &json!({"handles": [a.hex(), b.hex()]})).unwrap_err().to_string();
-    assert!(err.contains("not available yet"), "{err}");
-    assert_eq!(s.doc().unwrap().model.len(), 2);
     assert!(s.execute("subtract", &json!({"from": [a.hex()], "remove": [a.hex()]})).is_err());
+    s.execute("union", &json!({"handles": [a.hex(), b.hex()]})).unwrap();
+    assert!(near(region(&s, a).area(), 175.0));
+    assert_eq!(s.doc().unwrap().model.len(), 1);
+
+    let mut s = Session::new();
+    let a = rect_region(&mut s, [0.0, 0.0], [10.0, 10.0]);
+    let b = rect_region(&mut s, [5.0, 5.0], [15.0, 15.0]);
+    s.execute("subtract", &json!({"from": [a.hex()], "remove": [b.hex()]})).unwrap();
+    let sub = region(&s, a);
+    assert!(near(sub.area(), 75.0));
+    assert!(sub.contains(Vec2::new(2.0, 2.0)) && !sub.contains(Vec2::new(7.0, 7.0)));
+
+    let mut s = Session::new();
+    let a = circle_region(&mut s, [0.0, 0.0], 5.0);
+    let b = circle_region(&mut s, [6.0, 0.0], 5.0);
+    s.execute("intersect", &json!({"handles": [a.hex(), b.hex()]})).unwrap();
+    let lens = 50.0 * (0.6_f64).acos() - 3.0 * (64.0_f64).sqrt();
+    assert!(near(region(&s, a).area(), lens));
+
+    // Rectangle minus overlapping circle notches out an exact semicircular bite.
+    let mut s = Session::new();
+    let a = rect_region(&mut s, [0.0, 0.0], [10.0, 10.0]);
+    let b = circle_region(&mut s, [10.0, 5.0], 3.0);
+    s.execute("subtract", &json!({"from": [a.hex()], "remove": [b.hex()]})).unwrap();
+    assert!(near(region(&s, a).area(), 100.0 - 4.5 * PI));
 }
 
 #[test]
@@ -219,4 +262,21 @@ fn hostile_region_params_never_panic() {
     for t in ["union", "", "subtract", "", "massprop", ""] {
         let _ = s.cmdline(t);
     }
+}
+
+#[test]
+fn tiny_hole_near_curved_circle_boundary_is_subtracted_accurately() {
+    let mut s = Session::new();
+    let big = circle_region(&mut s, [0.0, 0.0], 10.0);
+    let cx = 7.007_607_818_3_f64;
+    let cy = 7.133_823_145_8_f64;
+    let half = 0.000_02_f64;
+    let hole = rect_region(&mut s, [cx - half, cy - half], [cx + half, cy + half]);
+    s.execute("subtract", &json!({"from": [big.hex()], "remove": [hole.hex()]})).unwrap();
+    let r = region(&s, big);
+    assert_eq!(r.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), vec![true, false]);
+    let expected = 100.0 * PI - 4.0 * half * half;
+    let mp = s.execute("massprop", &json!({"handles": [big.hex()]})).unwrap();
+    let got_area = mp["regions"][0]["area"].as_f64().unwrap();
+    assert!((got_area - expected).abs() < 1e-11, "got={got_area} expected={expected}");
 }

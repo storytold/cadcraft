@@ -25,7 +25,7 @@ fn reverse(s: &mut Session, hs: &[Handle]) -> Result<usize> {
         if curves::is_locked(s, *h) {
             continue;
         }
-        let Ok(e) = curves::entity(s, *h) else { continue };
+        let Some(e) = s.try_doc().and_then(|d| d.entity(*h)).map(|e| (**e).clone()) else { continue };
         if let Some(k) = reverse_kind(&e.kind) {
             set_kind(s, *h, k)?;
             n += 1;
@@ -103,6 +103,7 @@ pub(crate) fn flatten_kind(k: &mut EntityKind) {
         EntityKind::Hatch(h) => h.elevation = 0.0,
         EntityKind::Solid(so) | EntityKind::Trace(so) => so.corners.iter_mut().for_each(z),
         EntityKind::Face3d(f) => f.corners.iter_mut().for_each(z),
+        EntityKind::PolyfaceMesh(m) => m.vertices.iter_mut().for_each(z),
         EntityKind::Region(_) => {}
         EntityKind::Image(i) => {
             z(&mut i.insert);
@@ -144,7 +145,7 @@ pub(super) fn run_flatten(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Model↔paper transform through a viewport: paper = center + (model − viewCenter) / scale.
 fn viewport_of(s: &Session, layout: &str, vp: Option<Handle>) -> Option<cadcraft_doc::Viewport> {
-    let d = s.doc().ok()?;
+    let d = s.try_doc()?;
     if let Some(h) = vp
         && let Some(e) = d.entity(h)
         && let EntityKind::Viewport(v) = &e.kind
@@ -181,8 +182,7 @@ fn chspace(s: &mut Session, hs: &[Handle], to: Option<&str>, vp: Option<Handle>)
     };
     let m = match viewport_of(s, &layout, vp) {
         Some(v) => {
-            let k = v.view_height / v.height;
-            let to_paper = Mat3::translate(v.center.xy()).then_before(Mat3::scale(1.0 / k, 1.0 / k)).then_before(Mat3::translate(-v.view_center));
+            let to_paper = v.model_to_paper_matrix();
             if target == Space::Model { to_paper.inverse().unwrap_or(Mat3::IDENTITY) } else { to_paper }
         }
         None => Mat3::IDENTITY,
@@ -202,6 +202,7 @@ fn chspace(s: &mut Session, hs: &[Handle], to: Option<&str>, vp: Option<Handle>)
         }
         let mut e = e;
         e.kind.transform(&m);
+        e.common.transform_moves(&m);
         d.remove_entity(*h);
         if let Some(st) = d.space_mut(&target) {
             st.push(e);

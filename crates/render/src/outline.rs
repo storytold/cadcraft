@@ -48,6 +48,28 @@ pub fn fill_outlines(tris: &[Vec2]) -> Vec<Vec<Vec2>> {
     chain(segs)
 }
 
+/// Closed polylines around the union of the region `tris` covers, where the triangles may overlap
+/// (a wide polyline's segment bands and corner wedges, or a band that crosses itself): the
+/// triangles are filled again by the non-zero rule ([`crate::fill::triangulate_nonzero_whole`]),
+/// so where pieces overlap no edge of one is left inside another. [`fill_outlines`] of `tris`
+/// itself when that fill would be left part-done (very large or hostile inputs).
+pub fn union_outlines(tris: &[Vec2]) -> Vec<Vec<Vec2>> {
+    // Every triangle as a counter-clockwise loop: the non-zero rule fills what any of them covers.
+    let loops: Vec<Vec<Vec2>> = tris
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|&[a, b, c]| {
+            let turn = (b - a).cross(c - a);
+            (turn.is_finite() && turn != 0.0).then(|| if turn > 0.0 { vec![a, b, c] } else { vec![a, c, b] })
+        })
+        .collect();
+    match crate::fill::triangulate_nonzero_whole(&loops) {
+        (union, true) => fill_outlines(&union),
+        _ => fill_outlines(tris),
+    }
+}
+
 type Key = (u64, u64);
 
 /// -0.0 and 0.0 must meet.
@@ -106,10 +128,12 @@ fn chain(mut segs: Vec<(Vec2, Vec2)>) -> Vec<Vec<Vec2>> {
         }
     }
     segs.sort_unstable_by(|(a, b), (c, d)| cmp(*a, *c).then_with(|| cmp(*b, *d)));
-    let mut at: HashMap<Key, Vec<usize>> = HashMap::new();
+    // Segments at each vertex with a cursor past the used ones, so many segments meeting at one
+    // vertex are each examined once rather than from the start on every visit.
+    let mut at: HashMap<Key, (Vec<usize>, usize)> = HashMap::new();
     for (i, (a, b)) in segs.iter().enumerate() {
-        at.entry(key(*a)).or_default().push(i);
-        at.entry(key(*b)).or_default().push(i);
+        at.entry(key(*a)).or_default().0.push(i);
+        at.entry(key(*b)).or_default().0.push(i);
     }
     let mut used = vec![false; segs.len()];
     let mut out = Vec::new();
@@ -125,7 +149,15 @@ fn chain(mut segs: Vec<(Vec2, Vec2)>) -> Vec<Vec<Vec2>> {
         let mut end = b;
         // Each step uses one segment, so the walk ends within `segs.len()` steps.
         loop {
-            let next = at.get(&key(end)).and_then(|ids| ids.iter().copied().find(|&i| !used.get(i).copied().unwrap_or(true)));
+            let next = at.get_mut(&key(end)).and_then(|(ids, cursor)| {
+                while let Some(&i) = ids.get(*cursor) {
+                    if !used.get(i).copied().unwrap_or(true) {
+                        return Some(i);
+                    }
+                    *cursor += 1;
+                }
+                None
+            });
             let Some(i) = next else { break };
             let Some(&(p, q)) = segs.get(i) else { break };
             if let Some(u) = used.get_mut(i) {
@@ -145,6 +177,20 @@ mod tests {
 
     fn total_len(lines: &[Vec<Vec2>]) -> f64 {
         lines.iter().flat_map(|l| l.windows(2).map(|w| w[0].dist(w[1]))).sum()
+    }
+
+    /// Thousands of lobes meeting at one vertex chain in one pass over that vertex's segments.
+    #[test]
+    fn many_lobes_at_one_vertex_chain_quickly() {
+        let mut tris = Vec::new();
+        for i in 0..20_000 {
+            let x = f64::from(i + 1);
+            tris.extend_from_slice(&[Vec2::ZERO, Vec2::new(x, 1.0), Vec2::new(x + 0.5, 2.0)]);
+        }
+        // No wall-clock bound (flaky on loaded runners): a quadratic scan would make this test crawl
+        // rather than fail, so check the output is complete instead.
+        let lines = fill_outlines(&tris);
+        assert_eq!(lines.iter().map(|l| l.len() - 1).sum::<usize>(), 60_000, "every triangle edge is emitted once");
     }
 
     #[test]
