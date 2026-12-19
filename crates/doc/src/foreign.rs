@@ -42,17 +42,61 @@ pub struct ForeignExtra {
     pub color_book: Option<(String, String)>,
     /// Other unmodelled property groups (material 347, shadow mode 284).
     pub props: Vec<RawTag>,
+    /// Unmodelled groups of the record's own last subclass, written just before its xdata. Filled
+    /// on save from the entity itself ([`crate::Viewport::extra`]), so that copies keep them.
+    pub tail: Vec<RawTag>,
+    /// A lightweight polyline's vertex identifiers (group 91, DXF 2010 and later) as read: one per
+    /// vertex in the polyline's order; empty when the file gave none. Geometric constraints name the
+    /// polyline's segments by them, so they are written back while the polyline's vertices are
+    /// where they were read ([`vertex_ids_for`]).
+    pub vertex_ids: Vec<VertexId>,
+}
+
+/// A vertex of a lightweight polyline as it was read: its identifier and its point as the
+/// polyline has it once read (a polyline whose normal points down is read mirrored in x).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct VertexId {
+    /// The identifier (group 91); 0 for a vertex without one.
+    pub id: i32,
+    pub x: f64,
+    pub y: f64,
+}
+
+/// The identifiers `kept` gives the vertices at `points`, in their order, while every vertex is
+/// where it was read. `None` once a vertex was added, removed, moved or the order changed: the
+/// identifiers no longer say which vertex is which.
+pub fn vertex_ids_for(kept: &[VertexId], points: impl ExactSizeIterator<Item = (f64, f64)> + Clone) -> Option<Vec<i32>> {
+    if kept.is_empty() || kept.len() != points.len() {
+        return None;
+    }
+    kept.iter().zip(points).all(|(k, (x, y))| k.x == x && k.y == y).then(|| kept.iter().map(|k| k.id).collect())
 }
 
 impl ForeignExtra {
     pub fn is_empty(&self) -> bool {
-        self.xdict.is_none() && self.reactors.is_empty() && self.xdata.is_empty() && self.color_book.is_none() && self.props.is_empty()
+        self.xdict.is_none()
+            && self.reactors.is_empty()
+            && self.xdata.is_empty()
+            && self.color_book.is_none()
+            && self.props.is_empty()
+            && self.tail.is_empty()
+            && self.vertex_ids.is_empty()
     }
 }
 
 /// Everything of a file CADCraft keeps without modelling it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Foreign {
+    /// Original two-point text (justified, aligned or fit) and style, by entity handle and
+    /// attribute position.
+    /// Kept with imported metadata so new entities never inherit another entity's fitting.
+    /// The style is the one the text named when it was read: one copy for each style, shared.
+    pub text_fits: BTreeMap<Handle, Vec<(crate::Text, std::sync::Arc<crate::TextStyle>)>>,
+    /// The tag, as read, of each justified attribute definition with no default value. Such a
+    /// definition draws its tag, so the tag is part of what places its baseline start, and the
+    /// copy in [`Foreign::text_fits`] does not hold it. By entity handle.
+    pub text_fit_tags: BTreeMap<Handle, String>,
+
     /// CLASS records (groups after `0 CLASS`) of the kept objects' and entities' types.
     pub classes: Vec<Vec<RawTag>>,
     /// Classes retain every source position, including duplicate names.
@@ -72,6 +116,10 @@ pub struct Foreign {
     /// proxy objects or entities: a proxy's class number (group 91) is 500 plus its class's place
     /// here, and saving renumbers it to the written CLASSES (#1812).
     pub class_order: Vec<String>,
+    /// The roles of every file handle of an object CADCraft writes itself (table records, tables,
+    /// blocks, the named object dictionary and its entries), so that AutoLISP names those objects
+    /// as the file did (`handent`). Saving gives them new handles; not part of [`Foreign::is_empty`].
+    pub handles: BTreeMap<Handle, ForeignKey>,
     /// The file's data store section (ACDSDATA, AutoCAD 2013 and later), as read: its groups
     /// after the section name. It holds the ACIS geometry of 3D solids, regions, bodies and
     /// surfaces, which from 2013 on those entities don't carry themselves: each `ACDSRECORD`
@@ -81,6 +129,34 @@ pub struct Foreign {
     /// The drawing's own `$ACADVER` is the version it is saved as, which SAVEAS changes, so a
     /// later save must not take it for this one (#2471).
     pub version: Option<String>,
+    /// Block references with kept annotation scale contexts, as they were read: what a context
+    /// is brought up to date from (see [`KeptPlacement`]), by handle.
+    pub placements: BTreeMap<Handle, KeptPlacement>,
+    /// The file's registered applications (APPID names as read, in file order). Saving writes
+    /// them all back, whether or not any xdata still names them.
+    pub appids: Vec<String>,
+}
+
+/// A block reference as read: its insertion point, rotation (radians) and scale, and each of its
+/// attributes as read, in order. Its kept contexts were written for it then; what it did since
+/// moves them.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeptPlacement {
+    pub insert: crate::geom::Vec3,
+    pub rotation: f64,
+    pub scale: crate::geom::Vec3,
+    pub attribs: Vec<KeptAttrib>,
+}
+
+/// An attribute of a block reference as read: its tag, insertion and alignment points and
+/// rotation (radians). Found again by tag and place among the reference's attributes with that
+/// tag, since the attributes can be reordered or replaced (ATTSYNC) after the file is read.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct KeptAttrib {
+    pub tag: String,
+    pub insert: crate::geom::Vec3,
+    pub align: crate::geom::Vec3,
+    pub rotation: f64,
 }
 
 impl Foreign {
@@ -99,6 +175,45 @@ impl Foreign {
             && self.targets.is_empty()
             && self.class_order.is_empty()
             && self.data_store.is_empty()
+            && self.placements.is_empty()
+            && self.appids.is_empty()
+    }
+
+    /// Re-key what is kept for the record named `from` under each of `kinds` (e.g. `["LAYER"]`, or
+    /// `["BLOCK_RECORD", "BLOCK", "ENDBLK"]` for a block) to the name `to`, after a rename: its
+    /// extras ([`Foreign::records`]) and the roles of its file handles ([`Foreign::targets`]), so
+    /// saving writes its xdata, extension dictionary and reactors on the renamed record. Names
+    /// compare trimmed and upper-case, as the reader keys them, so a rename that only changes case
+    /// changes nothing.
+    pub fn rename(&mut self, kinds: &[&str], from: &str, to: &str) {
+        let (from, to) = (from.trim().to_ascii_uppercase(), to.trim().to_ascii_uppercase());
+        if from == to {
+            return;
+        }
+        for kind in kinds {
+            let old: ForeignKey = ((*kind).to_string(), from.clone());
+            let new: ForeignKey = ((*kind).to_string(), to.clone());
+            if let Some(extra) = self.records.remove(&old) {
+                self.records.insert(new.clone(), extra);
+            }
+            self.targets.values_mut().filter(|k| **k == old).for_each(|k| *k = new.clone());
+        }
+    }
+
+    /// Whether anything is kept for the record named `from` under one of `kinds`: what
+    /// [`Foreign::rename`] would re-key.
+    pub fn names(&self, kinds: &[&str], from: &str) -> bool {
+        let from = from.trim().to_ascii_uppercase();
+        let hit = |k: &ForeignKey| k.1 == from && kinds.contains(&k.0.as_str());
+        self.records.keys().any(hit) || self.targets.values().any(hit)
+    }
+
+    /// [`Foreign::rename`] on a drawing's shared copy, which is cloned only when it keeps
+    /// something for the renamed record and the name really changes (not only its case).
+    pub fn rename_shared(this: &mut std::sync::Arc<Foreign>, kinds: &[&str], from: &str, to: &str) {
+        if !from.trim().eq_ignore_ascii_case(to.trim()) && this.names(kinds, from) {
+            std::sync::Arc::make_mut(this).rename(kinds, from, to);
+        }
     }
 
     /// The entities with a geometry record in the data store: an `ACDSRECORD` naming the entity
@@ -122,21 +237,88 @@ pub fn sat_text_acis(u: &crate::Unknown, handle: Handle, stored: &std::collectio
     ["3DSOLID", "REGION", "BODY"].iter().any(|t| u.dxf_type.eq_ignore_ascii_case(t)) && !stored.contains(&handle) && has_sat_text(&u.tags)
 }
 
+/// Whether a solid modeler entity can't be written to a DXF of 2013 and later (`modern`: SAT text
+/// with no data store record, [`sat_text_acis`]) or of 2010 and earlier (geometry only in the data
+/// store, which those files don't have, and no SAT text to write instead) (#2334).
+pub fn acis_left_out(u: &crate::Unknown, handle: Handle, stored: &std::collections::BTreeSet<Handle>, modern: bool) -> bool {
+    if modern {
+        return sat_text_acis(u, handle, stored);
+    }
+    ["3DSOLID", "REGION", "BODY"].iter().any(|t| u.dxf_type.eq_ignore_ascii_case(t)) && stored.contains(&handle) && !has_sat_text(&u.tags)
+}
+
 /// The entities a DXF of 2013 or later leaves out because they hold SAT-text ACIS data
 /// ([`sat_text_acis`]), counted by DXF type, across model space, layouts and block definitions.
 pub fn sat_text_dropped(d: &crate::Drawing) -> BTreeMap<String, usize> {
+    acis_dropped(d, true)
+}
+
+/// The entities a DXF leaves out by [`acis_left_out`], counted like [`sat_text_dropped`].
+pub fn acis_dropped(d: &crate::Drawing, modern: bool) -> BTreeMap<String, usize> {
     let stored = d.foreign.data_store_entities();
     let mut out = BTreeMap::new();
-    // The writer saves xrefs as references: their blocks (and `xref|` ones) hold nothing in the file.
+    for e in saved_entities(d) {
+        if let crate::EntityKind::Unknown(u) = &e.kind
+            && acis_left_out(u, e.handle, &stored, modern)
+        {
+            count(&mut out, &u.dxf_type);
+        }
+    }
+    out
+}
+
+/// The entities a DXF file holds: model space, layouts and block definitions. The writer saves
+/// xrefs as references: their blocks (and `xref|` ones) hold nothing in the file.
+fn saved_entities(d: &crate::Drawing) -> impl Iterator<Item = &std::sync::Arc<crate::Entity>> {
     let own_blocks = d.blocks.values().filter(|b| b.xref_path.is_none() && !xref_dependent(&b.name));
     let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).chain(own_blocks.map(|b| &b.entities));
-    for e in stores.flat_map(|s| s.iter()) {
-        if let crate::EntityKind::Unknown(u) = &e.kind
-            && sat_text_acis(u, e.handle, &stored)
-        {
-            let n: &mut usize = out.entry(u.dxf_type.to_ascii_uppercase()).or_default();
-            *n = n.saturating_add(1);
+    stores.flat_map(|s| s.iter())
+}
+
+/// Add one record of DXF type `kind` to `out`.
+fn count(out: &mut BTreeMap<String, usize>, kind: &str) {
+    let n: &mut usize = out.entry(kind.to_ascii_uppercase()).or_default();
+    *n = n.saturating_add(1);
+}
+
+/// Whether a DXF type is a proxy (ACAD_PROXY_OBJECT, ACAD_PROXY_ENTITY).
+pub fn is_proxy(kind: &str) -> bool {
+    let k = kind.trim();
+    k.eq_ignore_ascii_case("ACAD_PROXY_OBJECT") || k.eq_ignore_ascii_case("ACAD_PROXY_ENTITY")
+}
+
+/// Whether a proxy's groups (after its type) give it a separate string stream: a size above 0 in
+/// group 96 (2007) or 162 (2010 and later) after the `AcDbProxy…` marker. Before 2007 a proxy's
+/// strings are part of its data, so a file of an earlier version has no form for one that keeps
+/// them apart (#3229).
+pub fn proxy_has_string_stream<S: AsRef<str>>(groups: impl IntoIterator<Item = (i32, S)>) -> bool {
+    let mut own = false;
+    for (code, value) in groups {
+        let v = value.as_ref().trim();
+        match code {
+            100 => own = own || v.to_ascii_lowercase().starts_with("acdbproxy"),
+            96 | 162 if own && v.parse::<i64>().is_ok_and(|n| n > 0) => return true,
+            _ => {}
         }
+    }
+    false
+}
+
+/// The proxies a DXF earlier than 2007 leaves out because they have a separate string stream
+/// ([`proxy_has_string_stream`]), counted by DXF type.
+pub fn proxies_dropped_before_2007(d: &crate::Drawing) -> BTreeMap<String, usize> {
+    let mut out = BTreeMap::new();
+    let has_strings = |tags: &[RawTag]| proxy_has_string_stream(tags.iter().map(|t| (t.code, t.value.as_str())));
+    for e in saved_entities(d) {
+        if let crate::EntityKind::Unknown(u) = &e.kind
+            && is_proxy(&u.dxf_type)
+            && has_strings(&u.tags)
+        {
+            count(&mut out, &u.dxf_type);
+        }
+    }
+    for o in d.foreign.objects.iter().filter(|o| is_proxy(&o.kind) && has_strings(&o.tags)) {
+        count(&mut out, &o.kind);
     }
     out
 }
@@ -158,6 +340,23 @@ pub fn data_store_records(tags: &[RawTag]) -> Vec<&[RawTag]> {
         start = end;
     }
     out
+}
+
+/// The ACIS version a modeler entity's SAT text declares (the first number of its first line:
+/// 400, 700, 21800…), if it has SAT text.
+pub fn sat_version(tags: &[RawTag]) -> Option<u32> {
+    let marked = tags.iter().take_while(|r| r.code < 1000).any(|r| r.code == 100);
+    let mut in_modeler = !marked;
+    for r in tags.iter().take_while(|r| r.code < 1000) {
+        if r.code == 100 {
+            in_modeler = r.value.trim().eq_ignore_ascii_case("AcDbModelerGeometry");
+        } else if in_modeler && r.code == 1 {
+            let first = r.value.split_whitespace().next()?;
+            // DXF before 2013 encodes SAT text: each character but a space is 159 minus it ("hoo" is 700).
+            return first.parse().ok().or_else(|| first.bytes().map(|b| char::from(159u8.wrapping_sub(b))).collect::<String>().parse().ok());
+        }
+    }
+    None
 }
 
 /// Whether an entity's groups hold SAT text: groups 1 and 3 inside its `AcDbModelerGeometry`
@@ -293,4 +492,43 @@ pub fn class_number<S: AsRef<str>>(groups: impl IntoIterator<Item = (i32, S)> + 
 /// The place in CLASSES a class number names (500 is the first class).
 pub fn class_index(number: Option<i64>) -> Option<usize> {
     usize::try_from(number?.checked_sub(500)?).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn key(k: &str, n: &str) -> ForeignKey {
+        (k.to_string(), n.to_string())
+    }
+
+    #[test]
+    fn rename_rekeys_records_and_targets_of_the_given_kinds_only() {
+        let mut f = Foreign::default();
+        let xdict = ForeignExtra { xdict: Some(Handle(0x40)), ..ForeignExtra::default() };
+        f.records.insert(key("BLOCK_RECORD", "DOOR"), xdict.clone());
+        f.records.insert(key("LAYER", "DOOR"), ForeignExtra { reactors: vec![Handle(0x41)], ..ForeignExtra::default() });
+        f.targets.insert(Handle(0x10), key("BLOCK_RECORD", "DOOR"));
+        f.targets.insert(Handle(0x11), key("BLOCK", "DOOR"));
+        f.targets.insert(Handle(0x12), key("LAYER", "DOOR"));
+        f.rename(&["BLOCK_RECORD", "BLOCK", "ENDBLK"], "Door", "Gate");
+        assert_eq!(f.records.get(&key("BLOCK_RECORD", "GATE")), Some(&xdict));
+        assert!(!f.records.contains_key(&key("BLOCK_RECORD", "DOOR")));
+        assert!(f.records.contains_key(&key("LAYER", "DOOR")), "another kind with the same name stays");
+        assert_eq!(f.targets.get(&Handle(0x10)), Some(&key("BLOCK_RECORD", "GATE")));
+        assert_eq!(f.targets.get(&Handle(0x11)), Some(&key("BLOCK", "GATE")));
+        assert_eq!(f.targets.get(&Handle(0x12)), Some(&key("LAYER", "DOOR")));
+    }
+
+    #[test]
+    fn rename_shared_leaves_an_unrelated_drawing_shared() {
+        let mut f = Foreign::default();
+        f.records.insert(key("LAYER", "A"), ForeignExtra { xdict: Some(Handle(0x40)), ..ForeignExtra::default() });
+        let mut a = std::sync::Arc::new(f);
+        let snapshot = a.clone();
+        Foreign::rename_shared(&mut a, &["LAYER"], "B", "C");
+        assert!(std::sync::Arc::ptr_eq(&a, &snapshot));
+        Foreign::rename_shared(&mut a, &["LAYER"], "a", "c");
+        assert!(a.records.contains_key(&key("LAYER", "C")) && snapshot.records.contains_key(&key("LAYER", "A")));
+    }
 }
