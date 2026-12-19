@@ -240,6 +240,56 @@ fn a_drawing_with_an_xref_keeps_the_view_it_was_saved_at() {
     assert!(s.state().unwrap().view().height > 5e6, "{:?}", s.state().unwrap().view());
 }
 
+/// A drawing opened on a layout tab that has xrefs and no stored model view: the xrefs' pass
+/// frames the Model tab, not the sheet being shown.
+#[test]
+fn the_xref_pass_frames_the_model_tab_when_a_layout_is_shown() {
+    let mut d = cadcraft_doc::Drawing::new_metric();
+    d.layouts = vec![cadcraft_doc::Layout::new("A", 1)].into();
+    d.header.set_i64("TILEMODE", 0);
+    let vp = cadcraft_doc::Viewport { center: cadcraft_geom::Vec3::new(30.0, 20.0, 0.0), width: 90.0, height: 60.0, id: 1, ..Default::default() };
+    d.add(&Space::Paper("A".into()), cadcraft_doc::Common::default(), EntityKind::Viewport(vp)).unwrap();
+    let line = cadcraft_doc::Line { a: cadcraft_geom::Vec3::ZERO, b: cadcraft_geom::Vec3::new(5e6, 5e6, 0.0) };
+    d.add(&Space::Model, cadcraft_doc::Common::default(), EntityKind::Line(line)).unwrap();
+    let mut xref = cadcraft_doc::Block::new("XR");
+    xref.xref_path = Some("missing-xref.dxf".into());
+    d.blocks.insert("XR".into(), std::sync::Arc::new(xref));
+
+    let mut s = Session::new();
+    let i = s.open_drawing(d, "on-layout.dxf", None);
+    crate::cmd::blocks::xref::after_open(&mut s, i);
+    let st = s.state().unwrap();
+    assert_eq!(st.space, Space::Paper("A".into()));
+    assert_eq!(st.view(), View { center: Vec2::new(30.0, 20.0), height: 60.0, twist: 0.0 });
+    assert!(st.model_view().height > 5e6, "{:?}", st.model_view());
+}
+
+/// A layout's saved sheet view is the centre and height of its own paper-space viewport (id 1);
+/// no viewport, another id, or a height that cannot be shown is none.
+#[test]
+fn a_layouts_sheet_view_is_its_id_1_viewport() {
+    let vp = |id: u32, height: f64| cadcraft_doc::Viewport {
+        center: cadcraft_geom::Vec3::new(30.0, 20.0, 0.0),
+        width: 90.0,
+        height,
+        id,
+        ..Default::default()
+    };
+    let layout_with = |v: Option<cadcraft_doc::Viewport>| {
+        let mut d = cadcraft_doc::Drawing::new_metric();
+        d.layouts = vec![cadcraft_doc::Layout::new("A", 1)].into();
+        if let Some(v) = v {
+            d.add(&Space::Paper("A".into()), cadcraft_doc::Common::default(), EntityKind::Viewport(v)).unwrap();
+        }
+        d.layouts.iter().next().unwrap().clone()
+    };
+    assert_eq!(crate::view::sheet_view(&layout_with(Some(vp(1, 60.0)))), Some(View { center: Vec2::new(30.0, 20.0), height: 60.0, twist: 0.0 }));
+    assert_eq!(crate::view::sheet_view(&layout_with(None)), None);
+    assert_eq!(crate::view::sheet_view(&layout_with(Some(vp(2, 60.0)))), None);
+    assert_eq!(crate::view::sheet_view(&layout_with(Some(vp(1, 0.0)))), None);
+    assert_eq!(crate::view::sheet_view(&layout_with(Some(vp(1, f64::NAN)))), None);
+}
+
 #[test]
 fn move_with_pickfirst_and_window_selection() {
     let mut s = Session::new();

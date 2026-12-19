@@ -61,7 +61,7 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     }
     let path = st.path.clone();
     // Fit in the frame of the saved twist, which open_drawing has restored.
-    let (refit, twist) = (crate::view::saved_view(&st.doc).is_none(), st.view().twist);
+    let (refit, twist) = (crate::view::saved_view(&st.doc).is_none(), st.model_view().twist);
     // open_drawing has already said so when the host's own extents were too large for a view.
     let host_too_large = st.open_fit_refused;
     let out = load::load_all(Arc::make_mut(&mut st.doc), path.as_deref());
@@ -72,7 +72,7 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
         // Extents too large for a view keep the view open_drawing chose.
         match crate::view::open_fit(ext, twist, px) {
             Some(v) => {
-                st.set_view_quiet(v);
+                st.set_model_view_quiet(v);
                 st.open_fit_refused = false;
             }
             None => {
@@ -80,6 +80,13 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
                 st.open_fit_refused = true;
             }
         }
+    }
+    // A layout shown with no sheet view of its own was fitted before the xrefs came in: fit it
+    // again with them. One saved at a sheet view keeps it.
+    if let cadcraft_doc::Space::Paper(name) = st.space.clone()
+        && st.doc.layout(&name).is_some_and(|l| crate::view::sheet_view(l).is_none())
+    {
+        crate::cmd::view::fit_paper_view(st, px);
     }
     echo_all(s, &out);
     if too_large {
