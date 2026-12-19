@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use super::common::T;
 use super::entities::{entity_extras, entity_plot_style, entity_with_table_budget, insert_attribs, polyline_entity, reference_left_tilted};
 use super::objects::{MAX_OBJECTS, Objects, page_setup};
-use super::{Block, BlockDef, Drawing, Entity, EntityKind, Handle, HashMap, Layout, LayoutDef, Rx, Tag, Vec2, record_slices};
+use super::{
+    Block, BlockDef, Color, Common, Drawing, Entity, EntityKind, Handle, HashMap, Layout, LayoutDef, Lineweight, Rx, Tag, Vec2, record_slices,
+};
 use crate::{IoError, Result};
 
 /// Allocate an entity handle that is unique within the DXF, including against handles assigned
@@ -618,16 +620,18 @@ pub(super) fn apply_sortents(
 /// An attribute on its reference's layer follows its definition's layer only where that is the
 /// same layer (layer 0 being the reference's own): there it needs no layer of its own, and keeps
 /// following the reference if that moves. Where the definition is on another layer, the layer the
-/// attribute names stays its own. The blocks and entities are as read, before they are placed.
+/// attribute names stays its own. An attribute without a colour, linetype or lineweight group is
+/// ByLayer in each (#4181), so where its definition's is not ByLayer it gets ByLayer of its own
+/// rather than following the definition. The blocks and entities are as read, before they are placed.
 pub(super) fn drop_followed_attrib_layers(blocks: &mut [BlockDef], entities: &mut [(Option<String>, bool, Entity)]) {
     // The first definition of each tag, by lower-cased block name. Of several BLOCK records of
     // one name the last is the block that is kept ([`place_blocks`]), so it is the one that counts.
-    let mut defs: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut defs: HashMap<String, HashMap<String, Common>> = HashMap::new();
     for (name, _, _, ents, _) in blocks.iter() {
-        let mut by_tag: HashMap<String, String> = HashMap::new();
+        let mut by_tag: HashMap<String, Common> = HashMap::new();
         for (_, _, e) in ents {
             if let EntityKind::AttDef(a) = &e.kind {
-                by_tag.entry(a.tag.to_ascii_lowercase()).or_insert_with(|| e.common.layer.clone());
+                by_tag.entry(a.tag.to_ascii_lowercase()).or_insert_with(|| e.common.clone());
             }
         }
         defs.insert(name.to_ascii_lowercase(), by_tag);
@@ -636,10 +640,21 @@ pub(super) fn drop_followed_attrib_layers(blocks: &mut [BlockDef], entities: &mu
         let EntityKind::Insert(ins) = &mut e.kind else { return };
         let of_block = defs.get(&ins.block.to_ascii_lowercase());
         for a in &mut ins.attribs {
-            let def = of_block.and_then(|m| m.get(&a.tag.to_ascii_lowercase())).map_or("0", String::as_str);
-            let follows = |l: &str| l.eq_ignore_ascii_case(&e.common.layer) && (def == "0" || def.eq_ignore_ascii_case(l));
+            let def = of_block.and_then(|m| m.get(&a.tag.to_ascii_lowercase()));
+            let def_layer = def.map_or("0", |c| c.layer.as_str());
+            let follows = |l: &str| l.eq_ignore_ascii_case(&e.common.layer) && (def_layer == "0" || def_layer.eq_ignore_ascii_case(l));
             if a.props.layer.as_deref().is_some_and(follows) {
                 a.props.layer = None;
+            }
+            let Some(def) = def else { continue };
+            if a.props.color.is_none() && def.color != Color::ByLayer {
+                a.props.color = Some(Color::ByLayer);
+            }
+            if a.props.linetype.is_none() && !def.linetype.eq_ignore_ascii_case("ByLayer") {
+                a.props.linetype = Some("ByLayer".into());
+            }
+            if a.props.lineweight.is_none() && def.lineweight != Lineweight::ByLayer {
+                a.props.lineweight = Some(Lineweight::ByLayer);
             }
         }
     };

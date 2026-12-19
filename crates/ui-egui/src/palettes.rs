@@ -77,6 +77,7 @@ pub const DRAFTING: &[(&str, &[Tool], &[Tool])] = &[
             (Icon::Erase, "erase", "Erase"),
             (Icon::Lengthen, "lengthen", "Lengthen"),
             (Icon::MatchProp, "matchprop", "Match Properties"),
+            (Icon::List, "rename", "Rename Drawing Objects..."),
         ],
     ),
     (
@@ -620,6 +621,13 @@ fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, enabled: bool) -> egui:
     resp
 }
 
+/// Expose a painted value as static text for the described property row.
+fn read_only_value_box(ui: &mut egui::Ui, text: &str, name: &str) -> egui::Response {
+    let response = value_box(ui, text, false, false);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, response.enabled(), name));
+    response
+}
+
 /// An editable numeric/text field that commits on Enter or focus loss.
 fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> {
     let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone());
@@ -1003,6 +1011,14 @@ fn plot_style_table_row(
 
 /// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
 pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+    // A field keeps unconfirmed text under its id, and handles repeat across drawings: with the
+    // drawing (and the block the Block Editor has open in it) in every id, text typed into one
+    // drawing's field never reaches another's.
+    let drawing = app.session.state().ok().map(|st| (st.uid, st.block_edit.as_ref().map(|be| be.name.clone())));
+    ui.push_id(drawing, |ui| drawing_properties(app, ui));
+}
+
+fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     properties_header(app, ui);
     let sel = app.session.selection();
@@ -1215,7 +1231,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         let width = (ui.available_width() - 10.0).max(0.0);
         if let Some(c) = crate::layers::color_button_resolved(
             ui,
-            egui::Id::unique(("properties_color", ids)),
+            ui.scope_id().with(("properties_color", ids)),
             selected_color.unwrap_or(Color::ByLayer),
             resolved_color,
             &color,
@@ -1272,6 +1288,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
     });
     prop_row(ui, "Transparency", |ui| {
+        let tid = ui.scope_id().with(("prop_tr", ids));
         // A click inside leaves the menu open, so a click on the percentage box starts typing in
         // it instead of closing the menu (#3573); ByLayer and ByBlock close it themselves.
         let keep_open = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
@@ -1284,7 +1301,6 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             }
             ui.separator();
             // A fixed percentage, committed when the drag or edit ends.
-            let tid = egui::Id::unique(("prop_tr", ids));
             let cur = tr.parse::<u8>().ok();
             let mut pct = ui.data_mut(|d| d.get_temp::<u8>(tid)).or(cur).unwrap_or(0);
             ui.horizontal(|ui| {
