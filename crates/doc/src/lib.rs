@@ -40,7 +40,7 @@ pub use header::{HVal, Header};
 pub use names::{Named, NamedList, NamedMap};
 pub use plotstyle::*;
 pub use plotter::*;
-pub use raster::{Raster, Rasters};
+pub use raster::{Raster, Rasters, RastersRef};
 pub use refedit::{RefEdit, WorkItem, XrefSource};
 pub use store::EntityStore;
 pub use tables::*;

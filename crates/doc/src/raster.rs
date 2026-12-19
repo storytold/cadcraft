@@ -2,7 +2,7 @@
 //! they are loaded from the image files after a drawing opens and are never written to a file.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// The pixels of a raster image: 8-bit RGBA, not premultiplied, rows from the top.
 #[derive(Clone, PartialEq)]
@@ -77,6 +77,24 @@ impl Rasters {
     }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+    /// A reference to this very set of loaded images that doesn't keep their pixels alive
+    /// ([`RastersRef::is`]).
+    pub fn downgrade(&self) -> RastersRef {
+        RastersRef(Arc::downgrade(&self.0))
+    }
+}
+
+/// A set of loaded images, by identity, without keeping it alive ([`Rasters::downgrade`]).
+#[derive(Clone, Default)]
+pub struct RastersRef(Weak<BTreeMap<String, Arc<Raster>>>);
+
+impl RastersRef {
+    /// Whether `r` holds this very set of loaded images (not merely an equal one: `==` is always
+    /// true for rasters). Loading or dropping an image while a copy is kept makes a new set; the
+    /// set's allocation outlives it while this reference does, so no other set can take its place.
+    pub fn is(&self, r: &Rasters) -> bool {
+        Weak::as_ptr(&self.0) == Arc::as_ptr(&r.0)
     }
 }
 
