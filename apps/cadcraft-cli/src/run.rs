@@ -1,10 +1,11 @@
 use super::args::{CmdStep, Drawing, RunArgs, Step};
-use super::error::Result;
+use super::error::{CliError, Result};
 use super::open;
 use super::output::{Streams, empty_model_layouts_message, export, export_framed, export_window, model_views, undrawn_message};
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::Handle;
 use serde_json::Value;
+use std::path::{Path, PathBuf};
 
 /// A `--cmd` parameter value of exactly `{last}` is filled in with the last object handle an
 /// earlier `--cmd` in the same run returned: `mview` answers `{"viewports":["100"]}`, so
@@ -19,6 +20,10 @@ pub(crate) enum RunError {
     ReadScript { path: std::path::PathBuf, source: std::io::Error },
     #[error("--cmd {id}: {source}")]
     CmdLast { id: String, source: NoLastHandle },
+    #[error("--commands {}: {source}", .path.display())]
+    ReadCommands { path: PathBuf, source: std::io::Error },
+    #[error("--commands {}: {message}", .path.display())]
+    Commands { path: PathBuf, message: String },
 }
 
 /// A `{last}` placeholder with no handle to fill in.
@@ -148,12 +153,48 @@ pub(crate) fn fill_last(p: &Value, h: Option<Handle>) -> Result<Value, NoLastHan
 }
 
 /// A step ready to run: script text, or a command.
-enum Ready<'a> {
+enum Ready {
     Script(String),
-    Cmd(&'a CmdStep),
+    Cmd(CmdStep),
+}
+
+/// Read a `--commands` file: a UTF-8 (optionally BOM-prefixed) JSON array of
+/// `{"command": "...", "params": {...}}` entries. `params` defaults to `{}` when absent; when
+/// present it must be a JSON object. Paths inside `params` are handed to the commands as written,
+/// so they resolve against the current working directory like `--cmd` paths.
+fn load_commands(path: &Path) -> Result<Vec<CmdStep>, RunError> {
+    let error = |message: String| RunError::Commands { path: path.to_path_buf(), message };
+    let bytes = std::fs::read(path).map_err(|source| RunError::ReadCommands { path: path.to_path_buf(), source })?;
+    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+    let text = std::str::from_utf8(bytes).map_err(|_| error("the file is not valid UTF-8".into()))?;
+    let value: Value = serde_json::from_str(text).map_err(|e| error(format!("invalid JSON: {e}")))?;
+    let entries = value.as_array().ok_or_else(|| error("expected a JSON array of {\"command\": string, \"params\": object} entries".into()))?;
+    let mut out = Vec::with_capacity(entries.len());
+    for (i, entry) in entries.iter().enumerate() {
+        let obj = entry.as_object().ok_or_else(|| error(format!("entry [{i}]: expected a JSON object")))?;
+        let command = obj
+            .get("command")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .ok_or_else(|| error(format!("entry [{i}]: `command` must be a non-empty string")))?;
+        let params = match obj.get("params") {
+            None => Value::Object(serde_json::Map::new()),
+            Some(Value::Object(m)) => Value::Object(m.clone()),
+            Some(_) => return Err(error(format!("entry [{i}]: `params` must be a JSON object"))),
+        };
+        out.push(CmdStep { id: command.to_string(), params });
+    }
+    Ok(out)
 }
 
 pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
+    // Parse and validate --commands before opening any drawing or running any step: a malformed
+    // file or entry is a usage error (exit 2), never a half-run drawing (RFC-0018).
+    let file_steps = match &a.commands {
+        Some(path) => Some(load_commands(path).map_err(|e| CliError::Usage(e.to_string()))?),
+        None => None,
+    };
     let framing = a.framing.framing();
     let (save, export_to) = (a.save.as_deref(), a.export.as_deref());
     let mut s = Session::empty();
@@ -173,8 +214,11 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
         steps.push(match step {
             Step::Script(text) => Ready::Script(text.replace("\\n", "\n")),
             Step::ScriptFile(p) => Ready::Script(std::fs::read_to_string(p).map_err(|source| RunError::ReadScript { path: p.clone(), source })?),
-            Step::Cmd(c) => Ready::Cmd(c),
+            Step::Cmd(c) => Ready::Cmd(c.clone()),
         });
+    }
+    if let Some(commands) = file_steps {
+        steps.extend(commands.into_iter().map(Ready::Cmd));
     }
     if s.docs.is_empty() {
         s.new_drawing(false);
@@ -194,9 +238,10 @@ pub(crate) fn run_cmds(a: &RunArgs, io: &mut Streams) -> Result {
                     last_handle = None;
                 }
             }
-            Ready::Cmd(CmdStep { id, params }) => {
-                let params = fill_last(params, last_handle).map_err(|source| RunError::CmdLast { id: id.clone(), source })?;
-                let r = s.execute(id, &params)?;
+            Ready::Cmd(cmd) => {
+                let CmdStep { id, params } = cmd;
+                let params = fill_last(&params, last_handle).map_err(|source| RunError::CmdLast { id: id.clone(), source })?;
+                let r = s.execute(&id, &params)?;
                 if active_drawing(&s) != drawing {
                     last_handle = None;
                 }

@@ -26,7 +26,7 @@ use args::{Command, parse};
 use clap::CommandFactory;
 use commands::commands;
 use convert::convert;
-use error::Result;
+use error::{CliError, Result};
 use info::info;
 use mcp::mcp;
 use output::Streams;
@@ -137,8 +137,9 @@ where
     };
     let mut code = 0;
     if let Err(e) = result {
+        let usage = matches!(&e, CliError::Usage(_));
         io.errln(format_args!("error: {e}"));
-        code = 1;
+        code = if usage { 2 } else { 1 };
     }
     io.finish();
     if io.stdout_failed() { 1 } else { code }
@@ -353,6 +354,102 @@ mod tests {
         assert_eq!(run(["run", "--sample", "--window", "0,0,NaN,1", "--export", &path("bad.png")], &mut Vec::new(), &mut err), 2);
         assert!(String::from_utf8_lossy(&err).contains("--window"));
         assert!(!dir.join("bad.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_runs_entries_in_order_and_round_trips_more_than_sixty_entities() {
+        let dir = scratch_dir("commands-file");
+        let cmds = dir.join("commands.json");
+        let entries: Vec<serde_json::Value> =
+            (0..65).map(|i| json!({"command": "line", "params": {"points": [[f64::from(i), 0.0], [f64::from(i), 1.0]]}})).collect();
+        // A UTF-8 BOM, as Windows editors often write, must not break parsing.
+        let mut bytes = b"\xEF\xBB\xBF".to_vec();
+        bytes.extend_from_slice(serde_json::to_string(&entries).unwrap().as_bytes());
+        std::fs::write(&cmds, bytes).unwrap();
+        let dxf = dir.join("many.dxf");
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let args = ["run", "--commands", cmds.to_str().unwrap(), "--save", dxf.to_str().unwrap()];
+        assert_eq!(run(args, &mut out, &mut err), 0, "{}", String::from_utf8_lossy(&err));
+        let lines: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();
+        assert_eq!(lines.len(), 65, "one JSON line per command result: {}", String::from_utf8_lossy(&err));
+        assert!(lines.iter().all(|l| serde_json::from_str::<serde_json::Value>(l).is_ok()), "stdout must be JSON lines");
+        let mut info = Vec::new();
+        assert_eq!(run(["info", dxf.to_str().unwrap(), "--compact"], &mut info, &mut Vec::new()), 0);
+        let v: serde_json::Value = serde_json::from_slice(&info).unwrap();
+        assert_eq!(v["counts"]["Line"].as_u64(), Some(65), "{v}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_accepts_an_empty_array() {
+        let dir = scratch_dir("commands-empty");
+        let cmds = dir.join("empty.json");
+        let dxf = dir.join("empty.dxf");
+        std::fs::write(&cmds, "[]").unwrap();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--commands", cmds.to_str().unwrap(), "--save", dxf.to_str().unwrap()], &mut out, &mut err), 0);
+        assert!(out.is_empty(), "no command results");
+        assert!(!String::from_utf8_lossy(&err).contains("error:"), "{}", String::from_utf8_lossy(&err));
+        assert!(dxf.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_reports_the_file_and_element_for_bad_json() {
+        let dir = scratch_dir("commands-bad");
+        let write = |name: &str, body: &[u8]| {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            p
+        };
+        let check = |p: &std::path::Path, needles: &[&str]| {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(run(["run", "--commands", p.to_str().unwrap()], &mut out, &mut err), 2, "{needles:?}");
+            let msg = String::from_utf8_lossy(&err);
+            assert!(msg.contains("--commands") && msg.contains(p.file_name().unwrap().to_str().unwrap()), "missing path: {msg}");
+            for n in needles {
+                assert!(msg.contains(n), "missing {n:?}: {msg}");
+            }
+            assert!(out.is_empty());
+        };
+        check(&write("syntax.json", b"{"), &["invalid JSON"]);
+        check(&write("not-array.json", b"{}"), &["expected a JSON array"]);
+        check(&write("missing.json", br#"[{"command":"line","params":{"points":[[0,0],[1,0]]}},{"params":{}}]"#), &["[1]", "command"]);
+        check(&write("params.json", br#"[{"command":"line","params":[]}]"#), &["[0]", "params", "JSON object"]);
+        check(&write("entry.json", b"[42]"), &["[0]", "JSON object"]);
+        check(&write("utf8.json", &[0xff, 0xfe]), &["UTF-8"]);
+        let missing = dir.join("missing-file.json");
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--commands", missing.to_str().unwrap()], &mut Vec::new(), &mut err), 2);
+        let msg = String::from_utf8_lossy(&err);
+        assert!(msg.contains("--commands") && msg.contains("missing-file.json"), "{msg}");
+        // The file is validated before any drawing is opened or written.
+        let saved = dir.join("should-not-exist.dxf");
+        let bad = dir.join("early.json");
+        std::fs::write(&bad, br#"[{"params":{}}]"#).unwrap();
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--commands", bad.to_str().unwrap(), "--save", saved.to_str().unwrap()], &mut Vec::new(), &mut err), 2);
+        assert!(!saved.exists(), "nothing is saved when --commands fails validation");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_conflicts_with_inline_steps() {
+        let dir = scratch_dir("commands-conflict");
+        let cmds = dir.join("c.json");
+        std::fs::write(&cmds, "[]").unwrap();
+        for extra in [["--cmd", "line"], ["--script", "LINE"], ["--script-file", "a.scr"]] {
+            let mut args = vec!["run", "--commands", cmds.to_str().unwrap()];
+            args.extend(extra);
+            let mut err = Vec::new();
+            assert_eq!(run(args, &mut Vec::new(), &mut err), 2, "{extra:?}");
+            let msg = String::from_utf8_lossy(&err);
+            assert!(msg.contains("--commands") && msg.contains("cannot be used with"), "{msg}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
