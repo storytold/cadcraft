@@ -1,5 +1,6 @@
 //! Layers: LAYER (programmatic sub-ids, -LAYER prompts), layer tools (LAYMCUR, LAYISO, LAYOFF, LAYFRZ…).
 
+mod copy_to_layer;
 mod matching;
 mod prompts;
 mod state_prompts;
@@ -35,6 +36,11 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["Format", "Layer Tools", "Layer Match"])
             .params("{handles?, layer}")
             .interactive(|_| Ok(Box::new(matching::LayerMatch::default()))),
+        CommandSpec::new("copytolayer", "Copy Objects to New Layer", copy_to_layer::run_copytolayer)
+            .alias(&["-copytolayer"])
+            .menu(&["Format", "Layer Tools", "Copy Objects to New Layer"])
+            .params("{handles?, layer, create?: bool (default true: a layer the drawing lacks is made from the current layer's settings), delta?: [dx,dy] | from?, to?: [x,y]} → {handles, layer, created, hidden (the layer is off or frozen), skipped}")
+            .interactive(|_| Ok(Box::new(copy_to_layer::CopyToLayer::default()))),
         CommandSpec::new("laycur", "Change to Current Layer", run_laycur)
             .menu(&["Format", "Layer Tools", "Change to Current Layer"])
             .params("{handles?}")
