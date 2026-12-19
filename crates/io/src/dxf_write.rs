@@ -169,14 +169,18 @@ fn tags_kept(d: &Drawing, version: Version) -> (Vec<Tag>, std::collections::Hash
     (tags, kept)
 }
 
-/// AutoCAD's object-record subclass marker for a lookup parameter is `AcDbBlockLookUpParameter`,
-/// with a capital U, and it discards a DXF that writes any other spelling. The DWG bridge's reader
-/// (acadrust) matches the marker exactly and knows only the lower-case form, so a drawing read from
-/// a DWG carries that here; ordinary DXF output is where it must be spelled AutoCAD's way.
+/// The lookup parameter's and lookup grip's object-record subclass markers as AutoCAD spells them,
+/// with a capital U. AutoCAD discards a DXF that spells the parameter's any other way, and writes
+/// the grip's the same way (#3928).
+const LOOKUP_MARKERS: [&str; 2] = ["AcDbBlockLookUpParameter", "AcDbBlockLookUpGrip"];
+
+/// The lookup markers in AutoCAD's spelling ([`LOOKUP_MARKERS`]). The DWG bridge's reader
+/// (acadrust) matches them exactly and knows only the lower-case form, so a drawing read from a
+/// DWG carries that here; ordinary DXF output is where they must be spelled AutoCAD's way.
 fn capitalize_lookup_marker(tags: &mut [Tag]) {
     for t in tags.iter_mut().filter(|t| t.code == 100) {
-        if t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") {
-            *t = Tag::s(100, "AcDbBlockLookUpParameter");
+        if let Some(marker) = LOOKUP_MARKERS.iter().find(|m| t.str().trim().eq_ignore_ascii_case(m)) {
+            *t = Tag::s(100, *marker);
         }
     }
 }
@@ -298,7 +302,7 @@ fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
     fixed
 }
 
-/// Proxy type names and lookup-parameter subclass names must match the bridge reader's spelling.
+/// Proxy type names and lookup subclass names must match the bridge reader's spelling.
 /// Ordinary DXF output retains source spellings.
 fn bridge_markers(tags: &mut [Tag]) {
     for tag in tags.iter_mut().filter(|tag| tag.code == 0) {
@@ -310,8 +314,11 @@ fn bridge_markers(tags: &mut [Tag]) {
         }
     }
     for t in tags.iter_mut().filter(|t| t.code == 100) {
-        if t.str().trim().eq_ignore_ascii_case("AcDbBlockLookupParameter") {
-            *t = Tag::s(100, "AcDbBlockLookupParameter");
+        for name in ["AcDbBlockLookupParameter", "AcDbBlockLookupGrip"] {
+            if t.str().trim().eq_ignore_ascii_case(name) {
+                *t = Tag::s(100, name);
+                break;
+            }
         }
     }
 }
@@ -362,5 +369,21 @@ mod tests {
         assert_eq!(action[0].str().trim(), "AcDbBlockLookupAction");
         capitalize_lookup_marker(&mut tags);
         assert_eq!(tags[1].str().trim(), "AcDbBlockLookUpParameter");
+    }
+
+    /// The lookup grip's marker gets AutoCAD's spelling in DXF output too (#3928), and either
+    /// spelling reaches the DWG bridge as the one its reader matches, so a DXF CADCraft saved
+    /// still saves as DWG with its lookup grip.
+    #[test]
+    fn the_lookup_grip_marker_is_spelled_autocads_way_and_the_bridge_reads_both() {
+        let grip = |marker: &str| vec![Tag::s(0, "BLOCKLOOKUPGRIP"), Tag::s(100, marker), Tag::s(91, "0")];
+        let mut dxf = grip("AcDbBlockLookupGrip");
+        capitalize_lookup_marker(&mut dxf);
+        assert_eq!(dxf[1].str().trim(), "AcDbBlockLookUpGrip");
+        for read in ["AcDbBlockLookupGrip", "AcDbBlockLookUpGrip"] {
+            let mut bridge = grip(read);
+            bridge_markers(&mut bridge);
+            assert_eq!(bridge[1].str().trim(), "AcDbBlockLookupGrip", "{read}");
+        }
     }
 }
