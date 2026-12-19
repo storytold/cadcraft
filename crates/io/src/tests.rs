@@ -4605,6 +4605,33 @@ fn svg_path_lines_curves_and_arcs() {
 }
 
 #[test]
+fn svg_elliptical_arc_is_flattened_and_reaches_its_end() {
+    // Unequal radii must not collapse into a circular bulge: the end must still be reached.
+    let svg = format!("{SVG_PAGE}<path d=\"M2 5 A4 2 0 0 1 10 5\"/></svg>");
+    let d = read(svg.as_bytes(), "a.svg").unwrap();
+    let p = first(&d, |k| if let EntityKind::LwPolyline(p) = k { Some(p.clone()) } else { None });
+    assert!(p.vertices.len() > 2 && p.vertices.iter().all(|v| v.bulge == 0.0), "{p:?}");
+    let top = p.vertices.iter().map(|v| v.p.y).fold(f64::MIN, f64::max);
+    assert!((top - 7.0).abs() < 0.1, "half ellipse rises by ry, got {top}");
+
+    // Radii too small for the chord are scaled up, so the flattened arc still ends at the endpoint.
+    let svg = format!("{SVG_PAGE}<path d=\"M2 5 A1 1 0 0 1 10 5\"/><path d=\"M2 5 A1 0.5 0 0 1 10 5\"/></svg>");
+    let d = read(svg.as_bytes(), "s.svg").unwrap();
+    let end = Vec2::new(10.0, 5.0);
+    let mut seen = 0;
+    for e in d.model.iter() {
+        if let EntityKind::LwPolyline(p) = &e.kind
+            && p.vertices.len() > 2
+        {
+            seen += 1;
+            let last = p.vertices[p.vertices.len() - 1].p;
+            assert!((last - end).len() < 1e-6, "arc ends at {last:?}");
+        }
+    }
+    assert_eq!(seen, 1, "only the elliptical arc is flattened");
+}
+
+#[test]
 fn svg_zero_radius_arc_is_a_line_to_its_end() {
     // SVG 1.1 F.6.2: an arc with rx or ry of 0 is a straight line to its end point.
     let line = read(format!("{SVG_PAGE}<path d=\"M0 0 L10 0 L10 10 Z\"/></svg>").as_bytes(), "line.svg").unwrap();

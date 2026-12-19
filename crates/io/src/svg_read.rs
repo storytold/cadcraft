@@ -293,8 +293,9 @@ impl Parser {
 
     /// Emit one subpath: runs of lines and arcs become an `LWPOLYLINE` (an arc becomes a
     /// bulge vertex, exactly like DXF's polyline bulge), runs of Bézier curves become a
-    /// `SPLINE`. Under a non-uniform transform a circular arc is no longer circular, so it
-    /// is flattened into line vertices instead.
+    /// `SPLINE`. Only a circular arc (`rx == ry`) under a uniform transform is a bulge; an
+    /// elliptical arc, or any arc under a non-uniform transform, is flattened into line
+    /// vertices instead.
     fn emit_subpath(&mut self, sp: &Subpath) -> Result<()> {
         let m = self.cur();
         let det = m.det();
@@ -347,7 +348,9 @@ impl Parser {
                     }
                 }
                 Seg::Arc { rx, ry, rot, large, sweep, end } => {
-                    if uniform && scale > 0.0 {
+                    if (*end - cur_user).len() <= 0.0 {
+                        // Coincident endpoints: the arc is omitted.
+                    } else if uniform && scale > 0.0 && (rx - ry).abs() <= 1e-9 * (rx + ry) {
                         let r = rx * scale;
                         let flipped = det < 0.0;
                         if r > 0.0
@@ -509,13 +512,32 @@ fn arc_center_circular(p0: Vec2, p1: Vec2, r: f64, large: bool, sweep: bool) -> 
     craft_svg::path_data::arc_center_circular(point(p0), point(p1), r, large, sweep).map(|(p, angle)| (Vec2::new(p.x, p.y), angle))
 }
 
+/// Radii too small to span the chord are scaled up so the arc still reaches its end (SVG F.6.6).
+fn scale_up_radii(p0: Vec2, p1: Vec2, rx: f64, ry: f64, phi: f64) -> (f64, f64) {
+    if rx <= 0.0 || ry <= 0.0 {
+        return (rx, ry);
+    }
+    let (sphi, cphi) = phi.sin_cos();
+    let (dx, dy) = ((p0.x - p1.x) / 2.0, (p0.y - p1.y) / 2.0);
+    let (x1, y1) = (cphi * dx + sphi * dy, -sphi * dx + cphi * dy);
+    let lambda = x1 * x1 / (rx * rx) + y1 * y1 / (ry * ry);
+    if lambda > 1.0 {
+        let s = lambda.sqrt();
+        (rx * s, ry * s)
+    } else {
+        (rx, ry)
+    }
+}
+
 /// Flatten a general elliptical arc (any `rx`/`ry`/rotation) from `p0` to `p1` in user
 /// space, then map every sample through `m`.
 fn flatten_arc(m: &Mat3, p0: Vec2, p1: Vec2, (rx, ry): (f64, f64), rot_deg: f64, large: bool, sweep: bool) -> Result<Vec<Vec2>> {
+    let (rx, ry) = scale_up_radii(p0, p1, rx, ry, rot_deg.to_radians());
     let (c, theta, delta) = elliptical_params(p0, p1, rx, ry, rot_deg.to_radians(), large, sweep)
         .ok_or_else(|| IoError::Format("SVG: elliptical arc cannot be converted".into()))?;
     let axes = Mat3::rotate(rot_deg.to_radians());
-    let rmax = rx.max(ry);
+    // The chord tolerance is in drawing units, so size the chords by the radius after the transform.
+    let rmax = rx.max(ry) * m.apply_vec(Vec2::new(1.0, 0.0)).len().max(m.apply_vec(Vec2::new(0.0, 1.0)).len());
     let tol = 0.05_f64;
     let steps = if rmax > tol {
         let step = 2.0 * (1.0 - (tol / rmax).min(1.0)).acos().max(1e-6);
