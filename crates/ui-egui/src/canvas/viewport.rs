@@ -1,5 +1,5 @@
 use super::draw::draw_list;
-use super::{Bounds2, CadApp, DisplayList, Handle, Kind, Mat3, Rect, Rgb, Vec2, Xf};
+use super::{Bounds2, CadApp, DisplayList, Handle, Kind, Mat3, Rect, Rgb, Vec2, Xf, rebuild};
 
 /// The active MSPACE viewport when its contents are drawn apart from the layout's list (see
 /// [`VpContent`]), with its clip outline when it is clipped. A clipped viewport is clipped with
@@ -21,6 +21,39 @@ pub(super) fn stencil_clip(app: &CadApp) -> bool {
 /// How long the view inside the active viewport stays still before a zoomed [`VpContent`] is
 /// rebuilt at the exact view (dash lengths and curve detail follow the viewport's scale).
 const VP_SETTLE_MS: f64 = 150.0;
+/// Relative scale change treated as a zoom by both rebuilding and capture geometry checks.
+const VP_ZOOM_EPS: f64 = 1e-9;
+
+/// The drawing content a viewport content list was built from: drawing uid and revision,
+/// viewport, tessellation band, lineweight and transparency display, and the font generation.
+/// The drawing's Arc pointer is not part of the key: view-only navigation can copy a shared
+/// drawing while keeping the same content and revision.
+pub(super) type ContentKey = (u64, u64, Handle, i32, bool, bool, u64);
+
+/// Whether two content keys describe the same drawing, viewport, display options and font set,
+/// differing only in the tessellation band.
+fn same_content_except_band(a: ContentKey, b: ContentKey) -> bool {
+    (a.0, a.1, a.2, a.4, a.5, a.6) == (b.0, b.1, b.2, b.4, b.5, b.6)
+}
+
+/// The exact request a background viewport build is for: content, view, twist and paper area.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct JobKey {
+    content: ContentKey,
+    view: (u64, u64, u64),
+    twist: u64,
+    area: (u64, u64, u64, u64),
+}
+
+/// The key of a viewport content build for `content` at `view`, `twist` and `area`.
+fn job_key(content: ContentKey, view: (Vec2, f64), twist: f64, area: Bounds2) -> JobKey {
+    JobKey {
+        content,
+        view: (view.0.x.to_bits(), view.0.y.to_bits(), view.1.to_bits()),
+        twist: twist.to_bits(),
+        area: (area.min.x.to_bits(), area.min.y.to_bits(), area.max.x.to_bits(), area.max.y.to_bits()),
+    }
+}
 
 /// Model space seen through the active MSPACE viewport, drawn apart from the layout's list. It is
 /// built for an area around the viewport at one view and drawn clipped to the viewport, moved
@@ -30,14 +63,21 @@ const VP_SETTLE_MS: f64 = 150.0;
 #[derive(Default)]
 pub(super) struct VpContent {
     list: DisplayList,
-    /// What the list was built from: drawing, revision, document, viewport, tessellation band
-    /// and lineweight display.
-    pub(super) key: Option<(u64, u64, usize, Handle, i32, bool, bool)>,
+    /// What the list was built from (see [`ContentKey`]).
+    pub(super) key: Option<ContentKey>,
     /// The viewport's view (centre, height) the list was built for, and the paper area it covers.
     view: (Vec2, f64),
     /// The view twist it was built for: [`vp_motion`] moves and scales a list, it can't turn it.
     twist: f64,
     area: Bounds2,
+    /// A background rebuild for a new view of the same drawing content.
+    job: Option<rebuild::Job<JobKey>>,
+    /// The installed list differs geometrically from the current view, or a pending background
+    /// rebuild will change geometry when it lands: the viewport scale changed (scale-dependent
+    /// annotative objects draw differently), the twist changed, or the built area no longer
+    /// covers the viewport. Recomputed from the installed list and current view every frame,
+    /// including the zoom-settle interval before a rebuild job is queued.
+    geometry_stale: bool,
     /// The view on the previous frame and when it last changed (ms).
     last_view: (Vec2, f64),
     moved_at: f64,
@@ -54,11 +94,95 @@ pub(super) struct VpContent {
     mask_origin: Vec2,
 }
 
+/// What polling a background viewport build found.
+struct Polled {
+    /// The build for this exact request is still running.
+    pending: bool,
+    /// Time of a list build that was just installed.
+    build_ms: Option<f64>,
+}
+
 impl VpContent {
     /// Where the contents are on paper at the viewport's current view.
     pub(super) fn paper_bounds(&self) -> Option<Bounds2> {
         let (k, b) = self.motion?;
         (!self.list.bounds.is_empty()).then(|| Bounds2::new(self.list.bounds.min * k + b, self.list.bounds.max * k + b))
+    }
+
+    /// Whether a background rebuild of the viewport's contents is in flight.
+    pub(super) fn building(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// Whether the installed viewport geometry differs from the current view or a pending
+    /// background rebuild will change it when it lands, including a zoom-settle interval before
+    /// the rebuild job is queued.
+    pub(super) fn geometry_pending(&self) -> bool {
+        self.geometry_stale
+    }
+
+    /// Drop the list key and cancel any background build for it, forcing a synchronous rebuild.
+    pub(super) fn invalidate(&mut self) {
+        self.key = None;
+        self.job = None;
+        self.geometry_stale = false;
+    }
+
+    /// Cancel any background rebuild while another view (a display-only preview) draws the frame.
+    pub(super) fn cancel_build(&mut self) {
+        self.job = None;
+        self.geometry_stale = false;
+    }
+
+    /// Install a finished viewport content build, keeping its GPU vertex data when it has some;
+    /// returns how long its list build took. The mesh key records the background the worker
+    /// actually coloured it for, so a background change makes the draw path rebuild it.
+    fn install_build(&mut self, key: ContentKey, view: (Vec2, f64), twist: f64, area: Bounds2, built: rebuild::Built) -> f64 {
+        self.list = built.list;
+        self.key = Some(key);
+        self.view = view;
+        self.twist = twist;
+        self.area = area;
+        self.geometry_stale = false;
+        self.builds = self.builds.wrapping_add(1);
+        if let Some(m) = built.mesh {
+            if let Ok(mut slot) = self.mesh_slot.lock() {
+                *slot = Some(m.data);
+            }
+            self.mesh_key = Some(vp_mesh_key(self.builds, m.origin, m.bg, m.lwdisplay));
+            self.mesh_origin = m.origin;
+        }
+        built.build_ms
+    }
+
+    /// Poll a background viewport build: install it when it still matches the request, keep
+    /// waiting for the same request, or discard it once the request has changed. A worker that
+    /// died is reported and the list key dropped so the caller rebuilds it synchronously.
+    fn poll_build(&mut self, request: JobKey, key: ContentKey, view: (Vec2, f64), twist: f64, area: Bounds2) -> Polled {
+        let Some(job) = &self.job else { return Polled { pending: false, build_ms: None } };
+        match job.poll() {
+            rebuild::Poll::Pending if job.key == request => Polled { pending: true, build_ms: None },
+            rebuild::Poll::Pending => {
+                self.job = None;
+                self.geometry_stale = false;
+                Polled { pending: false, build_ms: None }
+            }
+            rebuild::Poll::Done(built) => {
+                let job_key = job.key;
+                let built = *built;
+                self.job = None;
+                self.geometry_stale = false;
+                let build_ms = (job_key == request).then(|| self.install_build(key, view, twist, area, built));
+                Polled { pending: false, build_ms }
+            }
+            rebuild::Poll::Lost => {
+                log::warn!("canvas: a background viewport rebuild failed; rebuilding on the UI thread");
+                self.job = None;
+                self.geometry_stale = false;
+                self.key = None;
+                Polled { pending: false, build_ms: None }
+            }
+        }
     }
 }
 
@@ -72,6 +196,91 @@ fn vp_motion(vp: &cadcraft_doc::Viewport, built: (Vec2, f64)) -> Option<(f64, Ve
     (k.is_finite() && k > 0.0 && b.is_finite()).then_some((k, b))
 }
 
+/// Whether the installed viewport content list draws different geometry from `vp`'s current
+/// view: a zoom beyond the rebuild threshold (annotative objects draw differently) or another
+/// twist, or a built area that no longer covers the viewport. A covered pan at the same scale and
+/// twist only moves the built geometry.
+fn vp_geometry_stale(c: &VpContent, vp: &cadcraft_doc::Viewport, rect: Bounds2) -> bool {
+    c.twist != vp.view_twist()
+        || vp_motion(vp, c.view).is_none_or(|(k, b)| {
+            let visible = Bounds2::new((rect.min - b) / k, (rect.max - b) / k);
+            (k - 1.0).abs() > VP_ZOOM_EPS || !c.area.contains_box(&visible)
+        })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::Ordering;
+
+    #[test]
+    fn invalidating_drops_and_cancels_a_background_build() {
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let view = (Vec2::new(10.0, 20.0), 40.0);
+        let area = Bounds2::new(Vec2::ZERO, Vec2::new(8.0, 6.0));
+        let mut c = VpContent { key: Some(key), ..Default::default() };
+        let (job, cancel) = rebuild::Job::detached(job_key(key, view, 0.0, area), None);
+        c.job = Some(job);
+        c.invalidate();
+        assert!(c.key.is_none());
+        assert!(!c.building());
+        assert!(cancel.load(Ordering::Relaxed), "the background build was cancelled");
+    }
+
+    #[test]
+    fn a_sub_threshold_zoom_does_not_leave_viewport_geometry_pending() {
+        let vp = |view_height: f64| -> cadcraft_doc::Viewport {
+            serde_json::from_value(serde_json::json!({
+                "center": [5.0, 4.0, 0.0],
+                "width": 8.0,
+                "height": 6.0,
+                "viewCenter": [10.0, 0.0],
+                "viewHeight": view_height,
+                "id": 2,
+            }))
+            .unwrap()
+        };
+        let c =
+            VpContent { view: (Vec2::new(10.0, 0.0), 40.0), area: Bounds2::new(Vec2::new(-3.0, -3.0), Vec2::new(13.0, 11.0)), ..Default::default() };
+        let rect = Bounds2::new(Vec2::new(1.0, 1.0), Vec2::new(9.0, 7.0));
+        assert!(!vp_geometry_stale(&c, &vp(40.0 * (1.0 + 5e-10)), rect), "below the rebuild zoom threshold");
+        assert!(vp_geometry_stale(&c, &vp(40.0 * (1.0 + 2e-9)), rect), "above the rebuild zoom threshold");
+    }
+
+    #[test]
+    fn content_identity_sees_font_changes_and_ignores_the_band() {
+        let base: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let band: ContentKey = (1, 2, Handle(3), 1, false, false, 7);
+        let font: ContentKey = (1, 2, Handle(3), 0, false, false, 8);
+        assert!(same_content_except_band(base, band));
+        assert!(!same_content_except_band(base, font));
+    }
+
+    #[test]
+    fn installed_mesh_keeps_the_background_it_was_built_for() {
+        let key: ContentKey = (1, 2, Handle(3), 0, false, false, 7);
+        let origin = Vec2::new(4.0, 5.0);
+        let old_bg = Rgb(10, 20, 30);
+        let new_bg = Rgb(40, 50, 60);
+        let built = rebuild::Built {
+            list: DisplayList::default(),
+            build_ms: 1.0,
+            mesh: Some(rebuild::BuiltMesh {
+                data: crate::gpu::MeshData::default(),
+                origin,
+                bg: old_bg,
+                lwdisplay: false,
+                infinite: Vec::new(),
+                ms: 0.0,
+            }),
+        };
+        let mut c = VpContent::default();
+        c.install_build(key, (Vec2::ZERO, 10.0), 0.0, Bounds2::new(Vec2::ZERO, Vec2::new(8.0, 6.0)), built);
+        assert_eq!(c.mesh_key, Some(vp_mesh_key(1, origin, old_bg, false)));
+        assert_ne!(c.mesh_key, Some(vp_mesh_key(1, origin, new_bg, false)));
+    }
+}
+
 /// How to draw the active viewport's [`VpContent`] this frame.
 pub(super) struct VpFrame {
     /// Draws the list at the viewport's current view.
@@ -82,80 +291,159 @@ pub(super) struct VpFrame {
     pub(super) outline: Option<Vec<Vec2>>,
 }
 
-/// Build or reuse the active viewport's [`VpContent`] for this frame.
-pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Context) -> Option<VpFrame> {
-    let (lwdisplay, transparency) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
-    let stencil = stencil_clip(app);
-    let c = &mut app.canvas.vp;
-    let Some((st, (h, vp, clip))) = app.session.state().ok().and_then(|st| Some((st, split_viewport(st, stencil)?))) else {
-        // Not working in a viewport drawn apart: let the geometry go.
-        if c.key.is_some() {
-            *c = VpContent::default();
-        }
-        return None;
-    };
-    let half = Vec2::new(vp.width / 2.0, vp.height / 2.0);
-    let rect = match &clip {
-        Some(p) => p.bounds(),
-        None => Bounds2::new(vp.center.xy() - half, vp.center.xy() + half),
-    };
-    let px = 1.0 / xf_paper.scale.max(1e-300);
-    let band = px.max(1e-300).log2().floor() as i32;
-    let key = (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, h, band, lwdisplay, transparency);
-    let now = crate::now_ms();
-    let view = (vp.view_center, vp.view_height);
-    if view != c.last_view {
-        c.last_view = view;
-        c.moved_at = now;
-    }
-    let rebuild = match vp_motion(&vp, c.view).filter(|_| c.key == Some(key) && c.twist == vp.view_twist()) {
+/// Whether the active viewport's list needs rebuilding for its current view, requesting a
+/// repaint until a zoom settles.
+fn vp_needs_rebuild(c: &VpContent, vp: &cadcraft_doc::Viewport, rect: Bounds2, key: ContentKey, twist: f64, now: f64, ctx: &egui::Context) -> bool {
+    let same_content = c.key.is_some_and(|built| same_content_except_band(built, key));
+    match vp_motion(vp, c.view).filter(|_| same_content && c.twist == twist) {
         Some((k, b)) => {
             // The viewport in the list's own coordinates.
             let visible = Bounds2::new((rect.min - b) / k, (rect.max - b) / k);
-            let zoomed = (k - 1.0).abs() > 1e-9;
+            let zoomed = (k - 1.0).abs() > VP_ZOOM_EPS;
             let still = now - c.moved_at;
             if zoomed && still < VP_SETTLE_MS {
                 ctx.request_repaint_after(std::time::Duration::from_millis((VP_SETTLE_MS - still).max(1.0) as u64));
             }
-            !(0.5..2.0).contains(&k) || !c.area.contains_box(&visible) || (zoomed && still >= VP_SETTLE_MS)
+            c.key != Some(key) || !(0.5..2.0).contains(&k) || !c.area.contains_box(&visible) || (zoomed && still >= VP_SETTLE_MS)
         }
         None => true,
-    };
-    if rebuild {
-        let t0 = crate::now_ms();
+    }
+}
+
+/// The render options for a viewport content build at tessellation band `band`.
+fn vp_options(band: i32, lwdisplay: bool, paper_height: f64, area: Bounds2, transparency: bool) -> cadcraft_render::Options {
+    cadcraft_render::Options {
+        tolerance: 2f64.powi(band) * 0.5,
+        min_dash: 2f64.powi(band) * 2.0,
+        text: true,
+        linetypes: true,
+        fill: true,
+        lineweights: lwdisplay,
+        view_height: paper_height,
+        plot_style_table: None,
+        view: Some(area),
+        skip_viewport: None,
+        transparency,
+        on_screen: true,
+        cancel: None,
+    }
+}
+
+/// The drawing side of one active viewport content build.
+struct VpBuild {
+    doc: std::sync::Arc<cadcraft_doc::Drawing>,
+    space: cadcraft_doc::Space,
+    handle: Handle,
+    area: Bounds2,
+    key: ContentKey,
+    view: (Vec2, f64),
+    twist: f64,
+}
+
+/// Build the active viewport's contents on the calling thread (first build, changed drawing,
+/// twist change, or no worker).
+fn rebuild_vp_content_on_ui(c: &mut VpContent, build: &VpBuild, opts: &cadcraft_render::Options) -> f64 {
+    let t0 = crate::now_ms();
+    c.list = cadcraft_render::viewport_content(&build.doc, &build.space, build.handle, build.area, opts);
+    c.key = Some(build.key);
+    c.view = build.view;
+    c.twist = build.twist;
+    c.area = build.area;
+    c.geometry_stale = false;
+    c.builds = c.builds.wrapping_add(1);
+    crate::now_ms() - t0
+}
+
+/// Build or reuse the active viewport's [`VpContent`] for this frame.
+pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Context, bg: Rgb) -> Option<VpFrame> {
+    let (lwdisplay, transparency) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
+    let stencil = stencil_clip(app);
+    let prepared = app.session.state().ok().and_then(|st| {
+        let (h, vp, clip) = split_viewport(st, stencil)?;
+        let half = Vec2::new(vp.width / 2.0, vp.height / 2.0);
+        let rect = match &clip {
+            Some(p) => p.bounds(),
+            None => Bounds2::new(vp.center.xy() - half, vp.center.xy() + half),
+        };
+        let px = 1.0 / xf_paper.scale.max(1e-300);
+        let band = px.max(1e-300).log2().floor() as i32;
+        let font = super::list::font_generation();
+        let key: ContentKey = (st.uid, st.revision, h, band, lwdisplay, transparency, font);
         // The viewport with half its larger side of margin all round: panning by up to that much
         // only moves the geometry.
         let area = rect.expand(rect.width().max(rect.height()) * 0.5);
-        let opts = cadcraft_render::Options {
-            tolerance: 2f64.powi(band) * 0.5,
-            min_dash: 2f64.powi(band) * 2.0,
-            text: true,
-            linetypes: true,
-            fill: true,
-            lineweights: lwdisplay,
-            view_height: st.paper_view().height,
-            plot_style_table: None,
-            view: Some(area),
-            skip_viewport: None,
-            transparency,
-            on_screen: true,
-            cancel: None,
+        Some((st.doc.clone(), st.space.clone(), st.paper_view().height, h, vp, clip, band, key, rect, area))
+    });
+    let Some((doc, space, paper_height, h, vp, clip, band, key, rect, area)) = prepared else {
+        // Not working in a viewport drawn apart: let the geometry go.
+        let c = &mut app.canvas.vp;
+        if c.key.is_some() || c.job.is_some() || c.geometry_stale {
+            *c = VpContent::default();
+        }
+        return None;
+    };
+    let now = crate::now_ms();
+    let build = VpBuild { doc, space, handle: h, area, key, view: (vp.view_center, vp.view_height), twist: vp.view_twist() };
+    let request = job_key(build.key, build.view, build.twist, build.area);
+    let gpu = app.canvas.gpu.is_some();
+    let device = app.canvas.gpu_device.clone();
+    let c = &mut app.canvas.vp;
+    if build.view != c.last_view {
+        c.last_view = build.view;
+        c.moved_at = now;
+    }
+    let polled = c.poll_build(request, build.key, build.view, build.twist, build.area);
+    let mut build_ms = polled.build_ms;
+    if !polled.pending && vp_needs_rebuild(c, &vp, rect, build.key, build.twist, now, ctx) {
+        let opts = vp_options(band, lwdisplay, paper_height, build.area, transparency);
+        let spawned = c.key.is_some_and(|built| same_content_except_band(built, build.key)) && c.twist == build.twist && {
+            let mesh = gpu.then(|| rebuild::MeshRequest {
+                view_center: xf_paper.center,
+                view_height: f64::from(xf_paper.rect.height()) / xf_paper.scale.max(1e-300),
+                model_bg: bg,
+                paper_bg: bg,
+                lwdisplay,
+                device: device.clone(),
+            });
+            let req = rebuild::Request {
+                doc: build.doc.clone(),
+                space: build.space.clone(),
+                target: rebuild::BuildTarget::Viewport { handle: build.handle, area: build.area },
+                opts: opts.clone(),
+                mesh,
+            };
+            if let Some(job) = rebuild::spawn(req, request, None, ctx) {
+                c.job = Some(job);
+                true
+            } else {
+                false
+            }
         };
-        c.list = cadcraft_render::viewport_content(&st.doc, &st.space, h, area, &opts);
-        c.key = Some(key);
-        c.view = view;
-        c.twist = vp.view_twist();
-        c.area = area;
-        c.builds = c.builds.wrapping_add(1);
-        app.canvas.build_ms = crate::now_ms() - t0;
+        if !spawned {
+            build_ms = Some(rebuild_vp_content_on_ui(c, &build, &opts));
+        }
+    }
+    if let Some(ms) = build_ms {
+        app.canvas.build_ms = ms;
     }
     let c = &mut app.canvas.vp;
+    let geometry_stale = vp_geometry_stale(c, &vp, rect);
+    c.geometry_stale = geometry_stale;
     let (k, b) = vp_motion(&vp, c.view)?;
     c.motion = Some((k, b));
     // Paper p = k·p0 + b, so the list is drawn by the paper transform scaled by k about b.
     let xf = Xf { rect: xf_paper.rect, center: (xf_paper.center - b) / k, scale: xf_paper.scale * k, twist: xf_paper.twist };
     let on_screen = Rect::from_two_pos(xf_paper.to_screen(Vec2::new(rect.min.x, rect.max.y)), xf_paper.to_screen(Vec2::new(rect.max.x, rect.min.y)));
     Some(VpFrame { xf, on_screen, outline: clip.map(|p| p.polygon().to_vec()) })
+}
+
+/// The GPU mesh key of the active viewport's contents: build serialization, vertex origin,
+/// background and lineweight display.
+fn vp_mesh_key(builds: u64, origin: Vec2, bg: Rgb, lwdisplay: bool) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (builds, origin.x.to_bits(), origin.y.to_bits(), bg.0, bg.1, bg.2, lwdisplay).hash(&mut h);
+    h.finish()
 }
 
 /// Draw the active viewport's contents (see [`VpContent`]) as [`ensure_vp_content`] set out;
@@ -175,12 +463,7 @@ pub(super) fn draw_vp_content(c: &mut VpContent, gpu: bool, p: &egui::Painter, f
         draw_vp_mask(c, p, outline, xf_paper);
         stencil = crate::gpu::Stencil::Inside;
     }
-    let mesh_hash = |o: Vec2| {
-        use std::hash::{Hash, Hasher};
-        let mut h = std::collections::hash_map::DefaultHasher::new();
-        (c.builds, o.x.to_bits(), o.y.to_bits(), bg.0, bg.1, bg.2, lwdisplay).hash(&mut h);
-        h.finish()
-    };
+    let mesh_hash = |o: Vec2| vp_mesh_key(c.builds, o, bg, lwdisplay);
     let view_height = f64::from(xf.rect.height()) / xf.scale.max(1e-300);
     let reuse = c.mesh_key == Some(mesh_hash(c.mesh_origin)) && crate::gpu::origin_usable(c.mesh_origin, &c.list.bounds, xf.center, view_height);
     let origin = if reuse { c.mesh_origin } else { crate::gpu::choose_origin(&c.list.bounds, xf.center, view_height) };

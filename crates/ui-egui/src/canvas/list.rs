@@ -1,6 +1,6 @@
 use super::draw::{Look, draw_highlight};
 use super::viewport::{split_viewport, stencil_clip, viewport_highlight_tolerance};
-use super::{Bounds2, CadApp, DisplayList, Handle, ListKey, Rgb, Tokens, Vec2, Xf, rebuild, same_content};
+use super::{Bounds2, CadApp, DisplayList, Handle, ListKey, Rgb, Tokens, Vec2, Xf, rebuild, same_content, same_drawing};
 
 /// Primitives of `list` sorted by entity handle, built on the first highlight after each list
 /// rebuild. Highlighting the hovered entity used to scan every primitive on every frame: ~2.5 ms
@@ -71,6 +71,48 @@ pub(super) fn font_generation() -> u64 {
     cadcraft_fonts::ttf::generation().wrapping_add(cadcraft_fonts::shx::generation() << 32)
 }
 
+/// Hash the quiet MSPACE viewport view state that changes without bumping the drawing revision:
+/// the viewport handle, view centre, view height and view twist.
+fn vp_view_hash(h: Handle, vp: &cadcraft_doc::Viewport) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut s = std::collections::hash_map::DefaultHasher::new();
+    (h, vp.view_center.x.to_bits(), vp.view_center.y.to_bits(), vp.view_height.to_bits(), vp.view_twist().to_bits()).hash(&mut s);
+    s.finish()
+}
+
+/// Hash the view state of every viewport in the current layout that the layout's list embeds, from
+/// the drawing's stored entities. `skip`: the active viewport drawn apart, whose own view the list
+/// omits (other viewports still show through their views). Realtime navigation inside an unlocked
+/// viewport edits its view without bumping the drawing revision, and can happen between paints (a
+/// script enters, pans and leaves before the next frame); the list bakes those views in. Cached by
+/// the layout entity store's content token, which every edit renews.
+fn layout_vp_view_hash(st: &cadcraft_engine::DocState, skip: Option<Handle>, cache: &mut Option<(u64, Option<Handle>, u64)>) -> u64 {
+    use std::hash::{Hash, Hasher};
+    if !matches!(&st.space, cadcraft_doc::Space::Paper(_)) {
+        return 0;
+    }
+    let Some(store) = st.doc.space(&st.space) else { return 0 };
+    let token = store.content_token();
+    if let Some((cached_token, cached_skip, cached_hash)) = *cache
+        && cached_token == token
+        && cached_skip == skip
+    {
+        return cached_hash;
+    }
+    let mut s = std::collections::hash_map::DefaultHasher::new();
+    for e in store.iter() {
+        if Some(e.handle) == skip {
+            continue;
+        }
+        if let cadcraft_doc::EntityKind::Viewport(vp) = &e.kind {
+            vp_view_hash(e.handle, vp).hash(&mut s);
+        }
+    }
+    let hash = s.finish();
+    *cache = Some((token, skip, hash));
+    hash
+}
+
 pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], ctx: &egui::Context) {
     let px = 1.0 / xf.scale;
     let fonts = font_generation();
@@ -78,8 +120,9 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         app.canvas.font_generation = fonts;
         app.canvas.list = None;
         app.canvas.job = None;
-        // The model space seen through a layout's active viewport is drawn apart: rebuilt too.
-        app.canvas.vp.key = None;
+        // The model space seen through a layout's active viewport is drawn apart: rebuilt too,
+        // cancelling any background build that used the old font set.
+        app.canvas.vp.invalidate();
     }
     let Ok(st) = app.session.state() else { return };
     // Rebuild when the drawing changes, the zoom moves by more than 2x (tessellation band) or a
@@ -87,24 +130,21 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     let band = |px: f64| px.max(1e-300).log2().floor() as i32;
     // Hatch level of detail follows the finest view showing the list.
     let lod_band = views.iter().map(|v| band(v.1)).fold(band(px), i32::min);
-    // The active MSPACE viewport's contents are drawn apart (see `VpContent`), so panning and
-    // zooming inside it leave this list alone. Without a stencil buffer a clipped viewport's
-    // contents stay in the list, which then follows its view: realtime navigation changes it
-    // without a new revision.
+    // The active MSPACE viewport's contents are drawn apart (see `VpContent`) when it is
+    // unclipped or the canvas can stencil-clip it, so panning and zooming inside that viewport
+    // leave this list alone. The list still embeds every other viewport's view, and the active
+    // viewport's view when its contents stay in the list (a clipped viewport without a stencil
+    // buffer): realtime navigation changes those without a new revision.
     let split = split_viewport(st, stencil_clip(app)).map(|(h, ..)| h);
     let vp_view = {
         use std::hash::{Hash, Hasher};
         let mut s = std::collections::hash_map::DefaultHasher::new();
         split.hash(&mut s);
-        if split.is_none()
-            && let Some((h, vp)) = st.active_viewport()
-        {
-            (h, vp.view_center.x.to_bits(), vp.view_center.y.to_bits(), vp.view_height.to_bits()).hash(&mut s);
-        }
+        layout_vp_view_hash(st, split, &mut app.canvas.vp_view_cache).hash(&mut s);
         s.finish()
     };
     let (lwdisplay, transparency_display) = (app.session.settings.lwdisplay, app.session.settings.transparency_display);
-    let key: ListKey = (st.uid, st.revision, band(px), lod_band, lwdisplay, transparency_display, std::sync::Arc::as_ptr(&st.doc) as usize, vp_view);
+    let key: ListKey = (st.uid, st.revision, band(px), lod_band, lwdisplay, transparency_display, vp_view, split.is_some());
     // A background build that finished: use it unless the drawing has changed since it started
     // (or the list was dropped to force a rebuild).
     if let Some(job) = &app.canvas.job {
@@ -127,10 +167,18 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     let visible = views.iter().fold(Bounds2::EMPTY, |acc, v| acc.union(&v.0));
     let inside = app.canvas.window.is_none_or(|w| visible.is_empty() || w.contains_box(&visible));
     if app.canvas.list.is_some() && app.canvas.key == key && inside {
+        // A pending build for another view is obsolete once the installed list matches the
+        // current view: drop it (cancelling the worker) instead of leaving capture to wait on it.
+        if app.canvas.job.as_ref().is_some_and(|j| !j.serves(&key, &visible)) {
+            app.canvas.job = None;
+        }
         return;
     }
     // Only the view moved: keep drawing the current list and build the new one in the background.
-    let view_only = app.canvas.list.is_some() && same_content(&app.canvas.key, &key);
+    // A clipped viewport without a stencil buffer keeps its contents in this list, so its view is
+    // baked into the list: changing that view is also view-only for the worker.
+    let view_only = app.canvas.list.is_some()
+        && (same_content(&app.canvas.key, &key) || (split.is_none() && !app.canvas.key.7 && same_drawing(&app.canvas.key, &key)));
     if view_only && app.canvas.job.as_ref().is_some_and(|j| j.serves(&key, &visible)) {
         return;
     }
@@ -166,7 +214,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
             device: app.canvas.gpu_device.clone(),
         });
         let window = opts.view;
-        let req = rebuild::Request { doc: st.doc.clone(), space: st.space.clone(), opts: opts.clone(), mesh };
+        let req = rebuild::Request { doc: st.doc.clone(), space: st.space.clone(), target: rebuild::BuildTarget::Space, opts: opts.clone(), mesh };
         if let Some(job) = rebuild::spawn(req, key, window, ctx) {
             app.canvas.job = Some(job);
             return;

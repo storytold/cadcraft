@@ -693,6 +693,83 @@ fn a_fence_point_taken_back_with_undo_updates_the_highlight_at_once() {
     painted_text(&mut app, &ctx, below);
     assert!(app.canvas.hover_part.list.as_ref().is_none_or(|l| l.prims.is_empty()), "nothing is crossed");
 }
+/// A quiet pan back to the installed view of a clipped viewport (no stencil buffer) cancels the
+/// obsolete background layout rebuild instead of leaving capture waiting on the old view.
+#[test]
+fn returning_to_the_installed_clipped_viewport_view_cancels_the_obsolete_layout_job() {
+    use cadcraft_engine::doc::{Circle, Common, Drawing, EntityKind, Line, Space, Viewport};
+    use cadcraft_engine::geom::Vec3;
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(20.0, 0.0, 0.0) })).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let clip = d.add(&paper, Common::default(), EntityKind::Circle(Circle { center: Vec3::new(5.0, 4.0, 0.0), radius: 2.9 })).unwrap();
+    d.add(
+        &paper,
+        Common::default(),
+        EntityKind::Viewport(Viewport {
+            center: Vec3::new(5.0, 4.0, 0.0),
+            width: 8.0,
+            height: 6.0,
+            view_center: Vec2::new(10.0, 0.0),
+            view_height: 40.0,
+            id: 2,
+            locked: false,
+            frozen_layers: Vec::new(),
+            layer_colors: Vec::new(),
+            clip: Some(clip),
+            on: true,
+            ucs: None,
+            ucs_per_viewport: false,
+            extra: Vec::new(),
+            twist: 0.0,
+        }),
+    )
+    .unwrap();
+    let mut session = cadcraft_engine::Session::empty();
+    session.open_drawing(d, "clip view", None);
+    session.execute("layout.set", &serde_json::json!({ "name": "Layout1" })).unwrap();
+    session.execute("view.set", &serde_json::json!({ "center": [5, 4], "height": 10 })).unwrap();
+    session.execute("mspace", &serde_json::json!({})).unwrap();
+    let mut app = CadApp::new(session, crate::Services::default());
+    app.canvas.zoom_pending = false;
+    let frame = |app: &mut CadApp, ctx: &egui::Context| {
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0))),
+            focused: true,
+            max_texture_side: Some(8192),
+            ..Default::default()
+        };
+        app.raw_input_hook(ctx, &mut raw);
+        app.before_input(ctx);
+        let mut out = ctx.run_ui(raw, |ui| {
+            app.logic(ui.ctx());
+            app.ui(ui);
+        });
+        out.textures_delta.clear();
+    };
+    let pan = |app: &mut CadApp, dx: f64| {
+        let st = app.session.state_mut().unwrap();
+        let v = st.view();
+        st.set_view_quiet(cadcraft_engine::View { center: v.center - Vec2::new(dx, 0.0), height: v.height, twist: v.twist });
+    };
+    frame(&mut app, &ctx);
+    assert!(!app.canvas.building(), "the initial clipped layout list builds synchronously");
+    pan(&mut app, 30.0);
+    frame(&mut app, &ctx);
+    let key = app.canvas.job.as_ref().expect("the pan queued a background layout rebuild").key;
+    let (job, _tx, cancel) = super::rebuild::Job::pending(key, None);
+    app.canvas.job = Some(job);
+    assert!(app.canvas.geometry_pending(), "the queued build is for the panned view");
+    // Returning to the installed view hits the cached list; its obsolete job is cancelled.
+    pan(&mut app, -30.0);
+    frame(&mut app, &ctx);
+    assert!(cancel.load(std::sync::atomic::Ordering::Relaxed), "the obsolete build was cancelled");
+    assert!(!app.canvas.building(), "no build remains for the installed view");
+    assert!(!app.canvas.geometry_pending());
+}
+
 /// #1118: at TRIM's Crossing stage the prompt does not change with Shift, so holding Shift flips
 /// the cached highlight to the opposite edit and back only through the `session.shift_down` cache bit.
 /// The cursor stays fixed; only `shift_down` changes across the frames below.

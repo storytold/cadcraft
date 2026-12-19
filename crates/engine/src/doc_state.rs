@@ -132,13 +132,14 @@ impl DocState {
     /// older one, but new handles still start above the drawing's floor
     /// ([`cadcraft_doc::Drawing::handle_floor`]), so no removed object's handle is given out
     /// again. Names of INSERT records end, as they do for Undo. The same drawing already on show
-    /// is left as it is.
+    /// is left as it is. Bumps the revision so caches keyed on it rebuild the restored drawing.
     pub(crate) fn restore_drawing(&mut self, doc: Arc<Drawing>) {
         if Arc::ptr_eq(&self.doc, &doc) {
             return;
         }
         self.doc = doc;
         self.expire_names();
+        self.revision += 1;
     }
     /// After undo/redo replaced the drawing (`before` is the one shown until then): if the current
     /// layout no longer exists, follow it to its other name when it was renamed (same tab order,

@@ -94,13 +94,23 @@ impl Xf {
     }
 }
 
-/// What a display list was built from: drawing uid, revision, tessellation band, hatch level of
-/// detail band, lineweight display, document and active viewport view (see [`ensure_list`]).
-type ListKey = (u64, u64, i32, i32, bool, bool, usize, u64);
+/// What a display list was built from: drawing uid and revision, tessellation band, hatch level
+/// of detail band, lineweight and transparency display, active viewport view and whether the
+/// active viewport's contents were left out of the list (see [`ensure_list`]). The drawing's Arc
+/// pointer is not part of the key: view-only navigation can copy a shared drawing while keeping
+/// the same content and revision.
+type ListKey = (u64, u64, i32, i32, bool, bool, u64, bool);
 
-/// Whether two list keys are for the same drawing content (they may differ only in the view).
+/// Whether two list keys are for the same drawing content, ignoring only view-dependent fields
+/// (tessellation band, hatch level of detail band, active viewport view and whether the active
+/// viewport's contents are drawn apart).
+fn same_drawing(a: &ListKey, b: &ListKey) -> bool {
+    (a.0, a.1, a.4, a.5) == (b.0, b.1, b.4, b.5)
+}
+
+/// Whether two list keys are for the same drawing content in the same viewport view.
 fn same_content(a: &ListKey, b: &ListKey) -> bool {
-    (a.0, a.1, a.4, a.5, a.6, a.7) == (b.0, b.1, b.4, b.5, b.6, b.7)
+    same_drawing(a, b) && a.6 == b.6 && a.7 == b.7
 }
 
 #[derive(Default)]
@@ -112,6 +122,11 @@ pub struct CanvasState {
     /// [`cadcraft_fonts::shx::generation`]): a new font folder redraws the text.
     font_generation: u64,
     key: ListKey,
+    /// Cache of the current layout's embedded viewport view hash: the layout entity store's
+    /// content token it was computed from, the viewport left out of the layout list when drawn
+    /// apart (if any), and the hash. The token changes on every edit to the layout, including
+    /// quiet MSPACE navigation that edits a viewport's view without bumping the drawing revision.
+    vp_view_cache: Option<(u64, Option<Handle>, u64)>,
     /// The area `list` was built for (hatch patterns exist only inside it); a view leaving it
     /// rebuilds the list.
     window: Option<Bounds2>,
@@ -250,10 +265,19 @@ impl CanvasState {
         self.cycle.as_ref().map(|c| c.rows.iter().copied().zip(c.items.iter().map(|(h, _, _)| *h)).collect()).unwrap_or_default()
     }
 
-    /// Whether a rebuild for the current view is still running in the background (the canvas
-    /// shows the previous list until it lands).
+    /// Whether a rebuild for the current view (the layout list or the active viewport's contents)
+    /// is still running in the background (the canvas shows the previous list until it lands).
     pub fn building(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.vp.building()
+    }
+
+    /// Whether the frame's geometry is stale or will change when pending work lands: a layout
+    /// list built for another active-viewport view or embedded viewport view, or viewport content
+    /// built at another scale or whose area no longer covers the viewport (including a zoom-settle
+    /// interval before its rebuild is queued). Screenshot capture waits for geometry to settle
+    /// instead of issuing a stale frame after its rebuild allowance.
+    pub(crate) fn geometry_pending(&self) -> bool {
+        self.job.as_ref().is_some_and(|j| j.key.6 != self.key.6 || j.key.7 != self.key.7) || self.vp.geometry_pending()
     }
 
     /// Snapshot of the cached GPU mesh keys and vertex origins across the drawing, active
@@ -465,6 +489,8 @@ fn draw_hover_part(p: &egui::Painter, xf: &Xf, part: &DisplayList, color: Color3
     draw_highlight(p, xf, part, &all, color, look);
 }
 
+/// Draw the display-only preview, or the active viewport's contents apart from the layout's list,
+/// then the hover and selection highlights for the active space.
 fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle], preview_look: Look, selection_look: Option<Look>) {
     let app = &mut *frame.app;
     let painter = frame.painter;
@@ -482,6 +508,10 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
     // `masked`: its outline is in the stencil buffer this frame.
     let mut masked = false;
     if let Some(only) = app.session.display_only() {
+        // The preview replaces the viewport and layout lists for this frame, so a pending
+        // viewport rebuild is not needed while it runs; cancel it instead of leaving capture
+        // waiting on work the preview does not use.
+        app.canvas.vp.cancel_build();
         // A command that shows only some objects while it runs (DVIEW's preview set): those,
         // in the view being changed (inside the active viewport, clipped to it).
         let clip = active_vp.as_ref().map_or(rect, |vp| {
@@ -499,7 +529,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
         }
         draw_list(&painter.with_clip_rect(clip), &xf, &app.canvas.only.list, bg, app.session.settings.lwdisplay);
     } else {
-        if let Some(f) = ensure_vp_content(app, &xf_paper, ui.ctx()) {
+        if let Some(f) = ensure_vp_content(app, &xf_paper, ui.ctx(), bg) {
             let gpu = app.canvas.gpu.is_some();
             let clipped = painter.with_clip_rect(f.on_screen.intersect(rect));
             draw_vp_content(&mut app.canvas.vp, gpu, &clipped, &f, &xf_paper, bg, app.session.settings.lwdisplay);
