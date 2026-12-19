@@ -31,7 +31,10 @@ use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Lineweight, Prim, Space}
 use cadcraft_geom::{Bounds2, Mat3, Polyline, Vec2};
 use pen::Pen;
 
-pub use dim::{ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrowhead, dimension_geometry, dimension_geometry_with, format_linear_value};
+pub use dim::{
+    ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrowhead, dimension_geometry, dimension_geometry_in, dimension_geometry_with,
+    format_linear_value,
+};
 pub use fill::triangulate_evenodd;
 pub use hatch::{fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, pattern_swatch, probe as hatch_loop_probe};
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
@@ -138,8 +141,10 @@ struct Builder<'a> {
     named: Option<usize>,
     /// The block-expansion budget shared by the parts of a list built in parallel.
     shared_budget: Option<&'a std::sync::atomic::AtomicUsize>,
-    /// Transparency (percent) of the entity being drawn.
+    /// Transparency (percent) of the entity being drawn, with its locked-layer or REFEDIT fade.
     transparency: u8,
+    /// Its own transparency, without the fade: what its masks draw with (see [`Builder::mask`]).
+    own_transparency: u8,
     /// Points (polyline vertices and triangle corners) the whole build has charged so far, shared
     /// by every part of it: the parts built in parallel, XCLIP parts and viewport contents.
     points: &'a std::sync::atomic::AtomicUsize,
@@ -489,6 +494,16 @@ impl<'a> Builder<'a> {
             len: 4,
         });
     }
+    /// Make primitive `n`, just drawn, a mask (if it was drawn). A mask draws with the object's
+    /// own transparency, never with a locked-layer or REFEDIT fade: a faded mask still hides what
+    /// is under it.
+    fn mask(&mut self, n: usize) {
+        let own = self.own_transparency;
+        if let Some(p) = self.list.prims.get_mut(n) {
+            p.kind = Kind::Mask;
+            p.transparency = own;
+        }
+    }
     fn tris(&mut self, ctx: &Ctx, color: Ink, tris: &[Vec2]) {
         self.tris_at(ctx, color, tris, ctx.xf);
     }
@@ -630,6 +645,7 @@ impl<'a> Builder<'a> {
             named: self.named,
             shared_budget: self.shared_budget,
             transparency: self.transparency,
+            own_transparency: self.own_transparency,
             points: self.points,
             max_points: self.max_points,
             prims: self.prims,
@@ -769,7 +785,7 @@ mod text_entity;
 mod viewports;
 
 pub use dim_block::dim_block_entities;
-pub use dim_draw::{dim_text, dimension_in};
+pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
 pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot};
 use props::{default_lineweight, resolve_common};

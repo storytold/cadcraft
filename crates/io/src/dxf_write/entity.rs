@@ -1,5 +1,7 @@
 use super::blocks::table_size;
-use super::common::{attrib_common, common, common_x, dim_xdata, dstyle_xdata, layer_and_props, multiline_tags, oblique_52, text_tags};
+use super::common::{
+    attrib_common, common, common_x, contents_tags, dim_xdata, dstyle_xdata, layer_and_props, multiline_tags, oblique_52, text_tags,
+};
 use super::ctx::Ctx;
 use super::layout::paper_view;
 use super::{
@@ -319,7 +321,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.s(0, "TEXT");
             common(w, e, owner, paper, "AcDbText");
             thickness(w, e);
-            text_tags(w, d, t, None, None, (e.handle, 0));
+            text_tags(w, d, t, None, None, (e.handle, 0), e.common.matches_layout_orientation());
             cx.anno_xdata(w, e);
         }
         // Closed polylines, one per loop (`dxf_region`): REGION's own data is ACIS.
@@ -340,7 +342,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
         EntityKind::AttDef(a) => {
             w.s(0, "ATTDEF");
             common(w, e, owner, paper, "AcDbText");
-            text_tags(w, d, &a.text, Some((a, cx.target)), Some(&a.prompt), (e.handle, 0));
+            text_tags(w, d, &a.text, Some((a, cx.target)), Some(&a.prompt), (e.handle, 0), false);
             if cx.target >= Version::R2007 {
                 multiline_tags(w, a, true);
             }
@@ -359,16 +361,7 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.i(71, i64::from(t.attach));
             // Drawing direction: 5, by style.
             w.i(72, 5);
-            // Long contents go in 250-char 3-chunks, the remainder in 1.
-            let chars: Vec<char> = crate::dxf_read::mtext_dxf::encode_contents(&t.contents).chars().collect();
-            let chunks: Vec<String> = chars.chunks(250).map(|c| c.iter().collect()).collect();
-            let n = chunks.len();
-            for (i, c) in chunks.iter().enumerate() {
-                w.s(if i + 1 == n { 1 } else { 3 }, c.clone());
-            }
-            if n == 0 {
-                w.s(1, "");
-            }
+            contents_tags(w, &t.contents);
             w.s(7, &t.style);
             if t.rotation != 0.0 {
                 w.f(50, t.rotation.to_degrees());
@@ -457,7 +450,7 @@ pub(super) fn attrib_record(w: &mut W, d: &Drawing, e: &Entity, index: usize, a:
         w.i(60, 1);
     }
     w.s(100, "AcDbText");
-    text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index));
+    text_tags(w, d, &a.text, Some((a, cx.target)), None, (e.handle, index), false);
     if cx.target >= Version::R2007 {
         multiline_tags(w, a, false);
     }
@@ -477,6 +470,9 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
     if let EntityKind::Dimension(dm) = &e.kind {
         w.s(0, "DIMENSION");
         common_x(w, e, owner, paper, "AcDbDimension", cx.assoc.get(&e.handle));
+        // What a negative DIMLFAC does follows the dimension's own space, as in its *D block;
+        // `paper` is false for the entities of later layouts, written inside their blocks.
+        let in_paper = d.space_of(e.handle).is_some_and(|s| s.is_paper());
         let bname = cx.dim_blocks.get(&e.handle).cloned().or_else(|| dm.block.clone()).unwrap_or_default();
         w.s(2, bname);
         w.p(10, dm.defpt);
@@ -487,7 +483,10 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
             Some(EntityKind::Dimension(s)) => s,
             _ => dm,
         };
-        let g = cadcraft_render::dimension_geometry(at, &style, d.header.f64("DIMSCALE", 1.0));
+        // Measured in the dimension's space, as its regenerated block is (a negative DIMLFAC
+        // scales the text in paper space only).
+        let font = cadcraft_render::DimText { width_factor: 1.0, ..Default::default() };
+        let g = cadcraft_render::dimension_geometry_in(at, &style, d.header.f64("DIMSCALE", 1.0), &font, in_paper);
         // The text midpoint: where the user put it, or, for a dimension unchanged since it was
         // read (its block written as read), where the file had it, which is where that block
         // draws the text; otherwise where the regenerated block puts it.
@@ -518,11 +517,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
         // file that left it at 0 gets it computed.
         let measurement = match dm.kind {
             DimKind::Angular | DimKind::Angular3P => g.measurement,
-            _ => {
-                let factor = style.with_overrides(&dm.overrides).linear_factor;
-                let factor = if factor < 0.0 { if paper { factor.abs() } else { 1.0 } } else { factor };
-                g.measurement * factor
-            }
+            _ => g.measurement * style.with_overrides(&dm.overrides).linear_factor_in(in_paper),
         };
         w.f(42, if as_read && dm.measurement != 0.0 && dm.measurement.is_finite() { dm.measurement } else { measurement });
         if !dm.text.is_empty() {

@@ -80,9 +80,10 @@ pub fn export_noted_with(d: &Drawing, space: &Space, window: Option<Bounds2>, tr
     (export_list_with_background(&list, window, background), list.undashed)
 }
 
-/// Opacity for a transparent primitive (none for an opaque one or a wipeout's mask).
+/// Opacity for a transparent primitive, a transparent wipeout's mask included (none for an
+/// opaque one).
 fn opacity(p: &cadcraft_render::DPrim) -> Option<String> {
-    (p.kind != Kind::Mask && p.transparency != 0).then(|| format!("{:.2}", f64::from(p.alpha()) / 255.0))
+    (p.transparency != 0).then(|| format!("{:.2}", f64::from(p.alpha()) / 255.0))
 }
 
 /// Write a display list (as [`export_window`] does for a space's own) on a white background.
