@@ -316,9 +316,8 @@ fn insert_scaled(
     grid: Grid,
 ) -> Result<Handle> {
     let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
-    // The block's units to this drawing's, on top of the scale asked for (an xref or an annotative block is not converted).
-    let f = if blk.xref_path.is_some() || blk.annotative { 1.0 } else { insert_file::units_factor(blk.units, s.doc()?) };
-    let scale = Vec3::new(scale.x * f, scale.y * f, scale.z * f);
+    // The block's units to this drawing's, on top of the scale asked for.
+    let scale = scale * insert_file::units_factor(&blk, s.doc()?);
     let mut ins = insert_entity(&blk, at, scale, rotation, base);
     grid.apply(&mut ins);
     let m = ins.transform(blk.base.xy());
@@ -1498,7 +1497,8 @@ impl Interactive for InsertM {
             _ => Vec2::new(1.0, 1.0),
         });
         let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
-        let mut ins = insert_entity(b, at, self.scale3(scale), rot, self.base);
+        // In this drawing's units, as the reference will be.
+        let mut ins = insert_entity(b, at, self.scale3(scale) * insert_file::units_factor(b, d), rot, self.base);
         self.grid().apply(&mut ins);
         vec![EntityKind::Insert(ins)]
     }

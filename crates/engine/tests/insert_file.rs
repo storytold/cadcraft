@@ -251,3 +251,18 @@ fn an_annotative_block_is_not_converted_to_this_drawings_units() {
     let last = s.doc().unwrap().model.iter().filter_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.scale.x) } else { None }).last().unwrap();
     assert!((last - 1.0).abs() < 1e-12, "{last}");
 }
+
+/// The block drawn at the cursor has the size of the reference the click places.
+#[test]
+fn the_insert_preview_is_in_this_drawings_units() {
+    hooks();
+    let dir = TempDir::new("insert-units-preview");
+    let part = dir.file("inches.dxf", "0,0");
+    let mut s = Session::new();
+    s.execute("units", &json!({ "insunits": 6 })).unwrap();
+    s.cmdline(&format!("-INSERT {part}")).unwrap();
+    assert!(s.prompt_text().contains("insertion point"), "{}", s.prompt_text());
+    let shown = s.preview(Vec3::new(5.0, 5.0, 0.0).xy());
+    let scale = shown.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i.scale) } else { None }).unwrap();
+    assert!((scale.x - 0.0254).abs() < 1e-12 && (scale.y - 0.0254).abs() < 1e-12, "{scale:?}");
+}
