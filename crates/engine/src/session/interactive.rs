@@ -43,12 +43,15 @@ impl Session {
 
     /// Launch a non-nested interactive state machine through the standard command-start checks
     /// (`enabled`, `refused_in_editor`, `commands_started`, `last_command`, `Guarded`, `feed`).
+    /// As in [`Session::start`], the value of an expression the frames are working out answers
+    /// its prompt before the command it was typed in is cancelled for this one.
     pub(crate) fn launch_interactive(
         &mut self,
         id: &str,
         enabled: fn(&Session) -> std::result::Result<(), String>,
         machine: Box<dyn crate::Interactive>,
     ) -> Result<()> {
+        self.lisp_settle_answer();
         self.last_polar = None;
         self.pick_hint = None;
         if self.running.is_some() {
@@ -78,6 +81,12 @@ impl Session {
         self.command_origin
     }
 
+    /// Whether the input now arriving is the person's own, not a script, LISP routine or
+    /// JSON/MCP call. Source only: it does not read Shift.
+    pub fn person_input(&self) -> bool {
+        self.command_origin == Origin::Person && !self.in_script && !self.program_input
+    }
+
     /// Whether an AutoLISP routine is feeding the command line now: the `(command …)` call it makes,
     /// or the token it types into a command that is already running. A script's own lines are the
     /// program's input too ([`Session::start`] records [`Origin::Program`] for them), so this tells a
@@ -104,6 +113,7 @@ impl Session {
 
     /// [`Session::start`] with the command's origin recorded for its whole life.
     fn start_from(&mut self, name: &str, origin: Origin) -> Result<()> {
+        self.lisp_settle_answer();
         self.last_polar = None;
         self.pick_hint = None;
         let name = name.trim();
@@ -217,6 +227,9 @@ impl Session {
     /// Feed an object-snap pick, retaining its viewport origin for measurements. Point modifiers
     /// that combine or constrain coordinates produce ordinary drawing-space points.
     pub fn input_snapped(&mut self, hit: snap::SnapHit) -> Result<()> {
+        // The value of an expression the frames are working out comes before this pick, and is a
+        // typed one: it answers its prompt before the pick's origin is in place.
+        self.lisp_settle_answer();
         let source = hit.viewport.filter(|_| self.point_mods.iter().all(|f| matches!(f, pointmod::Frame::Snap { mode } if *mode != 0)));
         let previous = std::mem::replace(&mut self.picked_viewport, source);
         // An object snap gives the Z of what it snapped to, as in AutoCAD: a survey point's
@@ -268,8 +281,15 @@ impl Session {
     /// command (as in AutoCAD) and points do nothing. A LISP routine waiting in a `get…`
     /// function takes the input instead; one paused in `command` carries on after it.
     pub fn input(&mut self, input: Input) -> Result<()> {
+        self.lisp_settle_answer();
         self.inputs = self.inputs.wrapping_add(1);
         if self.lisp_input(input.clone()) {
+            return Ok(());
+        }
+        // A routine that gave the interface a frame in the middle of `command` (a slow argument)
+        // has the command it started running, and feeds it itself: a click or a typed token made
+        // meanwhile is not one of its inputs. Esc is, and stops the routine.
+        if self.lisp_busy() && self.running.is_some() && input != Input::Cancel {
             return Ok(());
         }
         let r = self.input_to_command(input);
@@ -519,6 +539,7 @@ impl Session {
             }
             Err(EngineError::Internal(id, m)) => {
                 // Restore and end the command.
+                self.lisp_host_ends(self.suspended.is_some());
                 if let Ok(st) = self.state_mut() {
                     st.restore_drawing(run.before.clone());
                 }
@@ -553,10 +574,29 @@ impl Session {
         // A typed selection mode or SIngle never outlives its command.
         self.select_mode = None;
         self.select_single = false;
+        // The command an expression was typed at the prompt of ends inside that expression's
+        // routine (Esc, or the expression failed): it is no command of the routine's.
+        let host = self.lisp_host_ends(self.suspended.is_some());
         if find_command(&run.id).is_some_and(|c| c.undoable)
             && let Err(e) = self.refuse_non_finite(None, &run.before, &run.selection_before, &run.id)
         {
             self.echo(e.to_string());
+        }
+        // Esc puts the selection back as it was when the command started (#2889). A "Select
+        // objects" prompt highlights its picks through the selection, so without this they would
+        // stay selected, and the next command would take them as a pickfirst selection without
+        // asking. A pickfirst selection the command started with is kept. A cancel keeps what the
+        // command already changed, so objects it removed are left out. A layout switch or
+        // MSPACE/PSPACE run during the command (a program can run one) cleared the selection and
+        // changed the space, so only objects in the space the drawing is in now come back; the
+        // next command would otherwise take objects from another space as its selection.
+        if cancelled {
+            let space = self.space();
+            if let Ok(st) = self.state_mut() {
+                let mut kept = run.selection_before.clone();
+                kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space));
+                st.selection = kept;
+            }
         }
         // A command outside undo that changed the drawing (UNDO, which swapped it for an earlier
         // one) records no undo step, as in `execute`.
@@ -567,7 +607,6 @@ impl Session {
         self.pending_window = None;
         self.select_mode = None;
         let label = find_command(&run.id).map(|c| c.label).unwrap_or("Command");
-        let _ = cancelled;
         if let Some(m) = cmd::blocks::refedit::after_command(self, &run.before, &run.id) {
             self.echo(m);
         }
@@ -575,7 +614,7 @@ impl Session {
         // A transparent command's changes belong to the command it ran inside, and a command a
         // LISP routine ran belongs to the routine's single undo step (the routine keeps it for U
         // inside it).
-        if self.suspended.is_some() || self.lisp_groups_undo() {
+        if self.suspended.is_some() || (self.lisp_groups_undo() && !host) {
             if let Ok(st) = self.state_mut()
                 && !Arc::ptr_eq(&run.before, &st.doc)
             {
@@ -591,6 +630,10 @@ impl Session {
         {
             st.push_undo(Snapshot { label: label.to_string(), doc: run.before, selection: run.selection_before });
             st.revision += 1;
+        }
+        // The routine's own undo step starts after the command it was started in.
+        if host {
+            self.lisp_rebase();
         }
     }
 
@@ -698,6 +741,41 @@ impl Session {
         self.picking_objects() && self.settings.selectionpreview & bit != 0
     }
 
+    /// The selected annotative objects at their other scales, drawn faded while they are selected
+    /// (SELECTIONANNODISPLAY): each at that scale's size and position, as
+    /// [`cadcraft_doc::anno_others`] gives them. In model space the current scale is CANNOSCALE;
+    /// inside an active viewport it is the viewport's scale. Empty with SELECTIONANNODISPLAY 0. At
+    /// most [`MAX_ANNO_OTHERS`] selected objects are looked at, and at most [`MAX_ANNO_FADED`]
+    /// representations made for all of them together.
+    pub fn selection_anno_others(&self) -> Vec<Entity> {
+        let Ok(st) = self.state() else { return Vec::new() };
+        if !self.settings.selectionannodisplay {
+            return Vec::new();
+        }
+        let d = &st.doc;
+        let vp_scale = st.anno_view();
+        let mut out = Vec::new();
+        let mut budget = crate::MAX_ANNO_FADED;
+        for h in st.selection.iter().take(crate::MAX_ANNO_OTHERS) {
+            if budget == 0 {
+                break;
+            }
+            match vp_scale {
+                Some(f) => {
+                    if let Some(e) = d.model.get(*h) {
+                        out.extend(cadcraft_doc::anno_others(e, f, d.anno_all_visible(), &mut budget));
+                    }
+                }
+                None => {
+                    if let Some(e) = d.entity(*h) {
+                        out.extend(d.anno_others(e, &mut budget));
+                    }
+                }
+            }
+        }
+        out
+    }
+
     /// Whether selected objects show grips while `selected` objects are selected (GRIPS,
     /// GRIPOBJLIMIT).
     pub fn shows_grips(&self, selected: usize) -> bool {
@@ -740,6 +818,12 @@ impl Session {
         self.running.as_ref()?.machine.live_value(self, cursor)
     }
 
+    /// The scale factor the cursor would give at the active command's prompt (see
+    /// [`Interactive::live_factor`]).
+    pub fn live_factor(&self, cursor: Vec2) -> Option<f64> {
+        self.running.as_ref()?.machine.live_factor(self, cursor)
+    }
+
     /// What the rollover highlight shows of the object `h` under the cursor, with its properties,
     /// when the running command highlights only a part of it ([`Interactive::highlight`]: TRIM
     /// the piece a click there removes, EXTEND what it adds). `None`: the whole object.
@@ -775,12 +859,19 @@ impl Session {
     }
     /// The live parameters of the running array command ([`Interactive::array_live`]).
     pub fn array_live(&self) -> Option<crate::ArrayLive> {
-        self.running.as_ref().and_then(|r| r.machine.array_live())
+        let r = self.running.as_ref()?;
+        if !r.machine.array_alive(self) {
+            return None;
+        }
+        r.machine.array_live_in(self)
     }
 
     /// Change the running array's live parameters. With no array running this does nothing; an
     /// invalid value is refused and leaves the command as it was.
     pub fn set_array_live(&mut self, v: &crate::ArrayLive) -> Result<()> {
+        // An edit in the array window comes after the value the frames are working out, which
+        // can change the array or end the command.
+        self.lisp_settle_answer();
         if self.array_live().is_none() {
             return Ok(());
         }
@@ -793,12 +884,16 @@ impl Session {
     /// Ask the running polar array for its centre as the next canvas point
     /// ([`Interactive::array_pick_center`]).
     pub fn array_pick_center(&mut self) -> bool {
+        // The value the frames are working out answers the prompt it was typed at, not the centre's.
+        self.lisp_settle_answer();
         self.running.as_mut().is_some_and(|r| r.machine.array_pick_center())
     }
 
     /// Finish the running array: `Ok(true)` when the command ended, `Ok(false)` when there is no
     /// array command or it is still selecting objects.
     pub fn commit_array(&mut self) -> Result<bool> {
+        // The value the frames are working out is part of the array that is finished.
+        self.lisp_settle_answer();
         if self.array_live().is_none() {
             return Ok(false);
         }

@@ -105,6 +105,32 @@ fn distance_uses_model_units_for_two_snaps_in_the_same_viewport() {
     assert_eq!(s.state().unwrap().is_dirty(), before, "inquiry must not edit the drawing");
 }
 
+/// The `Distance` line DIST printed.
+fn distance_line(s: &Session) -> Option<&String> {
+    s.log.iter().find(|l| l.starts_with("Distance = "))
+}
+
+/// A point an expression typed at the prompt worked out over frames (#3666) is a typed point: a
+/// snapped click that comes while the frames work it out does not lend it its viewport origin.
+#[test]
+fn a_snapped_click_does_not_lend_its_origin_to_a_pending_expressions_point() {
+    let expression = super::lisp_answer_by_frames::slow("(list 95 50)");
+    let measure = |frames: bool| {
+        let (d, _) = drawing();
+        let mut s = session(d);
+        s.lisp_by_frames(frames);
+        s.start("dist").unwrap();
+        s.cmdline(&expression).unwrap();
+        assert_eq!(s.lisp_busy(), frames, "the expression waits for the next frame");
+        s.input_snapped(pick(&s, Vec2::new(100.0, 50.0), mode::INT)).unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        distance_line(&s).cloned().expect("DIST measured")
+    };
+    let at_once = measure(false);
+    assert!(at_once.starts_with("Distance = 5.0000,"), "paper units from the typed point: {at_once}");
+    assert_eq!(measure(true), at_once);
+}
+
 #[test]
 fn typed_and_programmatic_points_are_measured_in_paper_units() {
     let (d, _) = drawing();

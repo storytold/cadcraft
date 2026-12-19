@@ -1504,6 +1504,8 @@ menu	View	عرض
 	This library has no drawings or blocks.	لا تحتوي هذه المكتبة على رسومات أو كتل.
 	Only the first {n} are shown.	يتم عرض أول {n} فقط.
 	The drawing changed. Close the window and open it again.	تغيّر الرسم. أغلق النافذة وافتحها مرة أخرى.
+	Use system title bar	استخدام شريط عنوان النظام
+	Show a basic title bar for the window buttons above CADCraft's own. GNOME doesn't draw title bars for apps, so this one doesn't follow its theme.	يعرض شريط عنوان بسيطاً لأزرار النافذة فوق شريط CADCraft نفسه. لا يرسم GNOME أشرطة العناوين للتطبيقات، لذا لا يتبع هذا الشريط سمته.
 
 # ArtCraft feature naming
 	Additional Tools	أدوات إضافية

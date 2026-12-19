@@ -6,7 +6,7 @@ use cadcraft_doc::{Drawing, Entity, EntityKind};
 use serde_json::{Value, json};
 
 use super::attribs::{attdefs, synced, update_reference_entities};
-use super::purge::{override_arrows, used_blocks};
+use super::purge::{leader_override_arrows, override_arrows, used_blocks};
 use super::references_block;
 use crate::cmd::curves::KW;
 use crate::cmd::machines::{SelOutcome, SelectPhase};
@@ -96,6 +96,7 @@ fn referenced(d: &Drawing, name: &str) -> bool {
         match &e.kind {
             EntityKind::Insert(i) => vec![i.block.clone()],
             EntityKind::Dimension(dm) => dm.block.iter().cloned().chain(override_arrows(dm)).collect(),
+            EntityKind::Leader(l) => leader_override_arrows(l).collect(),
             EntityKind::MLeader(m) => m.block.iter().map(|b| b.block.clone()).collect(),
             _ => Vec::new(),
         }

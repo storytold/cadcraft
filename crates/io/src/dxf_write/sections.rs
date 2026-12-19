@@ -1,5 +1,5 @@
 use super::assoc::std_assoc_refs;
-use super::blocks::{arrow_block_entities, dim_block_entities, dim_block_plan, reuse_handles, table_block_entities};
+use super::blocks::{arrow_block_entities, dim_block_plan, reuse_handles, table_block_entities};
 use super::common::annotative_xdata;
 use super::ctx::{AssocObj, Ctx};
 use super::entity::{entity, hatch_reactors};
@@ -11,6 +11,7 @@ use super::{
     Space, TableStyle, Tag, Ucs, Vec2, Vec3, Version, W, dxf_ext,
 };
 use super::{entity_handles, structural_start};
+use cadcraft_render::dim_block_entities;
 
 struct TableWritePlan<'a> {
     d: &'a Drawing,
@@ -975,6 +976,14 @@ fn fresh_dim_name(d: &Drawing, n: &mut usize) -> String {
 
 type DimDef = (String, String, Vec<Entity>);
 
+/// Whether `e` lies in a layout's paper space (a negative DIMLFAC applies there only). An object
+/// in a block definition is in no space, so it counts as model space: one `*D` block serves every
+/// insert of the definition. The renderer goes by the space of the insert instead, so for a
+/// dimension in a block inserted on a layout the two can differ.
+fn in_paper(d: &Drawing, e: &Entity) -> bool {
+    d.space_of(e.handle).is_some_and(|s| s.is_paper())
+}
+
 /// An annotative dimension's blocks, one per annotation scale (its default scale's is the
 /// dimension's own); `None` when it has no scales.
 fn annotative_dimension_blocks(
@@ -993,7 +1002,7 @@ fn annotative_dimension_blocks(
     for s in &scales {
         let at = crate::dxf_anno::at_scale(e, s.factor());
         let EntityKind::Dimension(sdm) = &at.kind else { continue };
-        let ents = dim_block_entities(d, sdm, &e.common.layer);
+        let ents = dim_block_entities(d, sdm, &e.common.layer, in_paper(d, e));
         let name = fresh_dim_name(d, n);
         dim_defs.push((name.clone(), w.h(), ents));
         names.push(name);
@@ -1072,16 +1081,17 @@ fn dimension_block_definitions(
                     Some(b) if !b.entities.is_empty() => {
                         ents = b.entities.iter().map(|x| x.as_ref().clone()).collect();
                         reused_handles.extend(ents.iter().map(|x| x.handle).filter(|h| h.0 != 0));
+                        cx.dim_blocks_as_read.insert(e.handle);
                         b.name.clone()
                     }
                     Some(b) => {
-                        let mut fresh = dim_block_entities(d, dm, &e.common.layer);
+                        let mut fresh = dim_block_entities(d, dm, &e.common.layer, in_paper(d, e));
                         reuse_handles(&mut fresh, b, &mut reused_handles);
                         ents = fresh;
                         b.name.clone()
                     }
                     None => {
-                        ents = dim_block_entities(d, dm, &e.common.layer);
+                        ents = dim_block_entities(d, dm, &e.common.layer, in_paper(d, e));
                         fresh_dim_name(d, &mut n)
                     }
                 };
@@ -1106,12 +1116,16 @@ fn arrow_block_definitions(
         arrow_names.extend([s.arrow_block.clone(), s.arrow_block1.clone(), s.arrow_block2.clone(), s.leader_arrow_block.clone()]);
     }
     for e in every {
-        if let EntityKind::Dimension(dm) = &e.kind {
-            for (k, v) in &dm.overrides {
-                let Some(f) = DimStyle::field_name(k).filter(|f| f.starts_with("arrowBlock") || *f == "leaderArrowBlock") else { continue };
-                if let Some(s) = dxf_ext::canonical(f, v).as_ref().and_then(|v| v.as_str()) {
-                    arrow_names.push(s.to_string());
-                }
+        // The arrowheads a dimension's or a leader's own overrides name.
+        let overrides = match &e.kind {
+            EntityKind::Dimension(dm) => &dm.overrides,
+            EntityKind::Leader(l) => &l.overrides,
+            _ => continue,
+        };
+        for (k, v) in overrides {
+            let Some(f) = DimStyle::field_name(k).filter(|f| f.starts_with("arrowBlock") || *f == "leaderArrowBlock") else { continue };
+            if let Some(s) = dxf_ext::canonical(f, v).as_ref().and_then(|v| v.as_str()) {
+                arrow_names.push(s.to_string());
             }
         }
     }

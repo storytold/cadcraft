@@ -305,6 +305,9 @@ pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: boo
         arrow,
         spline,
         style: style(s),
+        // The drawing's DIM* overrides, as a new dimension takes them: the arrowhead is then drawn
+        // with the DIMASZ the hook line above was sized from, and they are saved with the leader.
+        overrides: s.doc().map(|d| d.dim_overrides()).unwrap_or_default(),
     }))?;
     let annotation = match ann {
         Annotation::Text(lines) => {

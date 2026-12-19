@@ -244,3 +244,49 @@ fn acad_xdata_of_a_dimension_is_refused_and_kept_elsewhere() {
     let dm = back.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Dimension(_))).unwrap();
     assert!(matches!(&dm.kind, EntityKind::Dimension(d) if !d.overrides.is_empty()), "the DSTYLE overrides survive");
 }
+
+/// A leader's DSTYLE list is its style overrides, written from the model: `properties.set`
+/// refuses `ACAD` xdata that holds one (nothing changes), with or without overrides on the
+/// leader, and takes other `ACAD` data, which a save keeps beside the overrides.
+#[test]
+fn a_dstyle_list_in_a_leaders_acad_xdata_is_refused_and_other_acad_data_kept() {
+    use cadcraft_engine::doc::{Common, Leader, Space};
+    use cadcraft_engine::geom::Vec3;
+    let overrides_of = |s: &Session| {
+        s.doc().unwrap().model.iter().find_map(|e| match &e.kind {
+            EntityKind::Leader(l) => Some(l.overrides.clone()),
+            _ => None,
+        })
+    };
+    for overrides in [json!({}), json!({"arrowSize": 1.5})] {
+        let want = overrides.as_object().cloned().unwrap();
+        let mut s = Session::new();
+        let leader = Leader {
+            vertices: vec![Vec3::ZERO, Vec3::new(10.0, 0.0, 0.0)],
+            arrow: true,
+            spline: false,
+            style: "Standard".into(),
+            overrides: want.clone(),
+        };
+        let h = s.doc_mut().unwrap().add(&Space::Model, Common::default(), EntityKind::Leader(leader)).unwrap().hex();
+        let before = entities(&mut s, json!({"xdata": true}));
+        let list = json!([[1000, "DSTYLE"], [1002, "{"], [1070, 41], [1040, 9.0], [1002, "}"]]);
+        let later = json!([[1000, "MINE"], [1000, "dstyle"], [1002, "{"], [1070, 41], [1040, 9.0], [1002, "}"]]);
+        for acad in [list, later] {
+            let r = s.execute("properties.set", &json!({"handles": [&h], "layer": "NEWLAYER", "xdata": {"ACAD": acad}}));
+            let msg = r.expect_err("a DSTYLE list on a leader is refused").to_string();
+            assert!(msg.contains("DSTYLE"), "the refusal names the list: {msg}");
+            assert_eq!(entities(&mut s, json!({"xdata": true})), before, "{overrides}");
+            assert_eq!(overrides_of(&s), Some(want.clone()));
+            assert!(s.doc().unwrap().layer("NEWLAYER").is_none(), "no layer is left behind");
+        }
+        // Other ACAD data, also a string that only reads DSTYLE, is foreign data and stays.
+        let other = json!({"ACAD": [[1000, "DSTYLE"], [1000, "MINE"], [1070, 42]]});
+        s.execute("properties.set", &json!({"handles": [&h], "xdata": other})).unwrap();
+        let bytes = cadcraft_io::write(s.doc().unwrap(), "leader.dxf").unwrap();
+        let mut back = Session::empty();
+        back.open_drawing(cadcraft_io::read_dxf(&bytes).unwrap(), "leader", None);
+        assert_eq!(entities(&mut back, json!({"xdata": "ACAD"}))[0]["xdata"], other, "{overrides}");
+        assert_eq!(overrides_of(&back), Some(want), "the overrides after a save and reopen");
+    }
+}
