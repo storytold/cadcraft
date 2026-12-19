@@ -96,7 +96,7 @@ pub fn command(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             }
             Value::Str(s) => {
                 let r = if ctx.s.running.is_none() {
-                    if s.trim().is_empty() { Ok(()) } else { ctx.s.start_programmatic(s) }
+                    if s.trim().is_empty() { Ok(()) } else { ctx.s.start_programmatic(&command_line_form(s)) }
                 } else if s.is_empty() {
                     ctx.s.input(Input::Enter)
                 } else {
@@ -140,6 +140,20 @@ pub fn command(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         }
     }
     Ok(Flow::Value(Value::Nil))
+}
+
+/// The command `command` starts for `name`: BLOCK (any of its names, with or without `'`, `_`/`.`)
+/// starts its command-line form -BLOCK, which erases the selected objects once the block is
+/// defined; typed at Command:, BLOCK converts them into a reference. Only BLOCK is mapped: other
+/// dash twins (-ARRAY…) are not what `command` runs for the plain name.
+fn command_line_form(name: &str) -> String {
+    let trimmed = name.trim();
+    let (prefix, rest) = match trimmed.strip_prefix('\'') {
+        Some(rest) => ("'", rest),
+        None => ("", trimmed),
+    };
+    let id = crate::cmd::resolve_alias(&rest.trim_start_matches(['_', '.']).to_ascii_lowercase());
+    if id == "block" { format!("{prefix}-block") } else { name.to_string() }
 }
 
 fn feed(s: &mut Session, input: Input) {
@@ -661,7 +675,7 @@ fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
                     if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind
                         && let Some(a) = i.attribs.get_mut(slot)
                     {
-                        a.text.value = value.clone();
+                        crate::cmd::blocks::attedit::set_value(&mut a.text, value.clone());
                     }
                 })
                 .is_ok()
@@ -669,7 +683,19 @@ fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
             if ok {
                 ctx.s.touch();
             }
-            if ok { list.clone() } else { Value::Nil }
+            if ok {
+                // Return the record as it now stands (its group 10 may have moved
+                // with the baseline recompute), not the submitted list. Deliberate
+                // divergence from the other entmod paths, which return the argument:
+                // a submitted list here would present a stale group 10 that the
+                // next entget contradicts. (Not checked against AutoCAD.)
+                match ctx.s.doc().ok().and_then(|d| record_list(d, name, owner, slot)) {
+                    Some((fresh, _)) => fresh,
+                    None => Value::Nil,
+                }
+            } else {
+                Value::Nil
+            }
         }
     }
 }
@@ -836,6 +862,9 @@ pub fn regapp(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     Ok(Flow::Value(Value::str(name.trim())))
 }
 
+/// The most bytes of text `textbox` measures.
+const MAX_TEXTBOX_TEXT: usize = 64 << 10;
+
 /// `(textbox elist)`: the smallest box around a TEXT that `elist` describes (an `entget` list, or
 /// a partial one with at least the string, group 1), as its lower-left and upper-right corners
 /// relative to the insertion point, the text unrotated and left-justified. Groups the list
@@ -855,6 +884,13 @@ pub fn textbox(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     let group = |code: i32| list.iter().find(|p| matches!(p.car(), Value::Int(c) if c == code)).map(|p| p.cdr());
     if group(1).is_none() || group(0).is_some_and(|k| !matches!(&k, Value::Str(s) if s.eq_ignore_ascii_case("TEXT"))) {
         return nil();
+    }
+    // Shaping makes many points for each character, which the run's string budget does not
+    // count: a text too long to measure in bounded memory is an error, not a box.
+    if let Some(Value::Str(s)) = group(1)
+        && s.len() > MAX_TEXTBOX_TEXT
+    {
+        return Err(LispError::new(format!("textbox: text longer than {MAX_TEXTBOX_TEXT} bytes")));
     }
     let Ok(d) = ctx.s.doc() else { return nil() };
     let style = match group(7) {

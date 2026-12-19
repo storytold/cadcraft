@@ -1325,16 +1325,9 @@ fn dimension_with_its_text_on_hidden() -> (cadcraft_engine::doc::Drawing, Handle
 /// ([`dimension_with_its_text_on_hidden`]). The frozen layers are given to the selection as a
 /// viewport gives them.
 ///
-/// A crossing window inside the box of that text takes nothing through the viewport, as it took
-/// nothing before a selection counted the viewport's layers and as AutoCAD answers: the rectangle
-/// around the dimension, which is hit along its sides (#2991), keeps the room of the text the
-/// viewport leaves out, so no side of it runs through that box. Its top side, at the top of that room, is hit by a pick, selection cycling, a
-/// crossing window, a fence and a crossing polygon beside the text, as where the text is drawn. A
-/// window polygon takes what a window of the same shape takes.
-///
-/// One answer of AutoCAD is not matched and not asserted: with the layer frozen for the whole
-/// drawing or turned off it picks nothing in that box either, where CADCraft picks the dimension
-/// as it did before this change, which leaves what a drawing-wide layer state does alone.
+/// A crossing window inside the hidden text also takes nothing. The old bounding-box edge
+/// beside the text selects nothing in either viewport, while the actual dimension line
+/// remains selectable. A window polygon takes what a window of the same shape takes.
 #[test]
 fn a_dimension_is_not_picked_on_text_that_is_not_drawn() {
     use cadcraft_engine::doc::Space;
@@ -1360,19 +1353,19 @@ fn a_dimension_is_not_picked_on_text_that_is_not_drawn() {
     assert_eq!(crossed(&d, &through, inside_the_text.0, inside_the_text.1), [], "a crossing window inside the box of the text that is not drawn");
     assert_eq!(crossed(&d, &through, [2.5, 39.0], [3.5, 41.0]), [dim], "a crossing window over the dimension line");
     assert_eq!(windowed(&d, &through, [-2.0, 3.0], [42.0, 43.0]), [dim], "a window around all of it");
-    // The top side of the rectangle the dimension is hit along lies at the top of the text's
-    // room, beyond what the viewport draws, where it lay before: a selection that touches that
-    // side beside the text takes the dimension as it does where the text is drawn.
+    // The old bounding-box edge ran through empty space beside the text. It is not a
+    // selection edge, whether or not this viewport draws the dimension's text.
     let top_side = [31.0, 42.49];
     let poly = |a: [f64; 2], b: [f64; 2]| [Vec2::new(a[0], a[1]), Vec2::new(b[0], a[1]), Vec2::new(b[0], b[1]), Vec2::new(a[0], b[1])];
     for frozen in [&through[..], &[]] {
         let near = |dx: f64, dy: f64| [top_side[0] + dx, top_side[1] + dy];
-        assert_eq!(picked(&d, frozen, top_side), Some(dim), "a pick on the top side, {frozen:?} frozen");
-        assert_eq!(cycled(frozen, top_side), [dim], "selection cycling there, {frozen:?} frozen");
-        assert_eq!(crossed(&d, frozen, near(-1.0, -0.5), near(1.0, 0.5)), [dim], "a crossing window over it, {frozen:?} frozen");
-        assert_eq!(fenced(&d, frozen, near(0.0, -0.5), near(0.0, 0.5)), [dim], "a fence across it, {frozen:?} frozen");
+        assert_eq!(picked(&d, frozen, top_side), None, "a pick on the empty edge, {frozen:?} frozen");
+        assert_eq!(cycled(frozen, top_side), [], "selection cycling there, {frozen:?} frozen");
+        assert_eq!(crossed(&d, frozen, near(-1.0, -0.5), near(1.0, 0.5)), [], "a crossing window over it, {frozen:?} frozen");
+        assert_eq!(fenced(&d, frozen, near(0.0, -0.5), near(0.0, 0.5)), [], "a fence across it, {frozen:?} frozen");
         let crossing_polygon = select::select_polygon_in(&d, &Space::Model, frozen, &poly(near(-1.0, -0.5), near(1.0, 0.5)), true);
-        assert_eq!(crossing_polygon, [dim], "a crossing polygon over it, {frozen:?} frozen");
+        assert_eq!(crossing_polygon, [], "a crossing polygon over it, {frozen:?} frozen");
+        assert_eq!(picked(&d, frozen, dimension_line), Some(dim), "the drawn line still picks, {frozen:?} frozen");
     }
     // A window polygon takes what a window of the same shape takes, through the viewport too.
     for (a, b) in [([-1.0, 4.0], [41.0, 41.0]), ([-2.0, 3.0], [42.0, 43.0])] {
@@ -1383,13 +1376,9 @@ fn a_dimension_is_not_picked_on_text_that_is_not_drawn() {
     }
 }
 
-/// Text the drawing itself hides (its layer frozen for the whole drawing, or turned off) had no
-/// room in the rectangle a dimension is hit along before a viewport was counted, and a viewport
-/// that freezes the layer as well gives it none: the selections that take the dimension by the
-/// top side of that rectangle while only the viewport hides the text
-/// ([`a_dimension_is_not_picked_on_text_that_is_not_drawn`]) take nothing there, through that
-/// viewport as through one that freezes nothing, and the dimension line is hit as before. The
-/// frozen layers are given to the selection as a viewport gives them.
+/// Freezing or turning off the text layer in the drawing still leaves the drawn dimension line
+/// selectable. A pick or crossing selection on the empty edge finds nothing, even when the
+/// viewport also freezes the text layer.
 #[test]
 fn text_the_drawing_hides_keeps_no_room_in_a_dimensions_rectangle() {
     use cadcraft_engine::doc::Space;

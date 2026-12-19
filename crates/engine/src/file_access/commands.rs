@@ -17,6 +17,8 @@ pub const FILES: &[&str] = &[
     "aliasedit",
     "appload",
     "attach",
+    "attin",
+    "attout",
     "blocklibimport",
     "blocklibrary",
     "audit",
@@ -71,6 +73,7 @@ pub const FILES: &[&str] = &[
 
 /// Commands that can't be held to the roots, and why.
 pub const REFUSED: &[(&str, &str)] = &[
+    ("style.fonts", "it reads installed fonts outside the automation roots"),
     ("drawingrecovery", "it works on the autosave folder (SAVEFILEPATH), which is the server's own"),
     ("blocklibraries", "it keeps its list of libraries in the settings folder, which is the server's own"),
 ];
@@ -89,6 +92,7 @@ pub const NO_FILES: &[&str] = &[
     "blockspalette",
     "dimoverride.clear",
     "-dimstyle",
+    "-style",
     "dimstyle.overrides",
     "dimstyle.saveas",
     "properties.describe",
@@ -285,6 +289,7 @@ pub const NO_FILES: &[&str] = &[
     "copy",
     "rotate",
     "scale",
+    "scaletext",
     "mirror",
     "stretch",
     "offset",
@@ -297,6 +302,7 @@ pub const NO_FILES: &[&str] = &[
     "break",
     "breakatpoint",
     "join",
+    "justifytext",
     "draworder",
     "draworder.front",
     "draworder.back",
@@ -455,6 +461,7 @@ pub const NO_FILES: &[&str] = &[
     "measuregeom",
     "radius.measure",
     "angle.measure",
+    "parallel.check",
     "volume.measure",
     "table",
     "table.set",

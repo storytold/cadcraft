@@ -377,3 +377,432 @@ fn a_dwg_edge_path_out_of_order_reads_as_the_outline() {
     assert_eq!(loops.len(), 1);
     assert_same(&loops[0].vertices, &in_order);
 }
+
+#[test]
+fn t_junction_spur_and_open_leader_do_not_create_diagonal_spikes() {
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        line([100.0, 0.0], [100.0, 50.0]),
+        line([100.0, 50.0], [50.0, 50.0]),
+        line([50.0, 50.0], [50.0, 60.0]), // T-junction spur
+        line([50.0, 50.0], [0.0, 50.0]),
+        line([0.0, 50.0], [0.0, 0.0]),
+        line([80.0, 25.0], [80.0, 80.0]), // Disjoint open leader
+        line([80.0, 80.0], [180.0, 80.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    for v in &loops[0].vertices {
+        assert!((0.0..=100.0).contains(&v.p.x) && (0.0..=50.0).contains(&v.p.y), "unexpected spike vertex: {:?}", v.p);
+    }
+}
+
+#[test]
+fn slightly_open_single_loop_still_closes_without_losing_hatch() {
+    let edges =
+        vec![line([0.0, 0.0], [100.0, 0.0]), line([100.0, 0.0], [100.0, 50.0]), line([100.0, 50.0], [0.0, 50.0]), line([0.0, 50.0], [0.0, 0.01])];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    assert!(loops[0].vertices.len() >= 4);
+    assert!(filled(&loops, Vec2::new(50.0, 25.0)));
+    assert!(!filled(&loops, Vec2::new(50.0, 60.0)));
+}
+
+#[test]
+fn multi_segment_t_junction_spur_is_peeled_cleanly() {
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        line([100.0, 0.0], [100.0, 50.0]),
+        line([100.0, 50.0], [50.0, 50.0]),
+        line([50.0, 50.0], [50.0, 60.0]), // 2-segment + branching T-junction spur
+        line([50.0, 60.0], [150.0, 60.0]),
+        line([50.0, 60.0], [50.0, 90.0]),
+        line([50.0, 50.0], [0.0, 50.0]),
+        line([0.0, 50.0], [0.0, 0.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    for v in &loops[0].vertices {
+        assert!((0.0..=100.0).contains(&v.p.x) && (0.0..=50.0).contains(&v.p.y), "unexpected spike vertex: {:?}", v.p);
+    }
+    assert!(filled(&loops, Vec2::new(50.0, 25.0)));
+    assert!(!filled(&loops, Vec2::new(80.0, 55.0)));
+}
+
+#[test]
+fn run_on_lasso_with_multi_segment_spur_is_peeled_cleanly() {
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        line([100.0, 0.0], [100.0, 50.0]),
+        line([100.0, 50.0], [0.0, 50.0]),
+        line([0.0, 50.0], [0.0, 0.0]),
+        line([0.0, 0.0], [0.0, -20.0]),
+        line([0.0, -20.0], [100.0, -20.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    for v in &loops[0].vertices {
+        assert!((0.0..=100.0).contains(&v.p.x) && (0.0..=50.0).contains(&v.p.y), "unexpected lasso vertex: {:?}", v.p);
+    }
+    assert!(filled(&loops, Vec2::new(50.0, 25.0)));
+    assert!(!filled(&loops, Vec2::new(50.0, -10.0)));
+}
+
+#[test]
+fn transitive_tolerance_chain_preserves_attached_cycle() {
+    // 1000-wide extent => tol = 1e-3. A ~ B (6e-4 <= tol) and B ~ C (6e-4 <= tol),
+    // while A ~ C is 1.2e-3 > tol. All 7 edges (4-edge rectangle + 3-edge triangle)
+    // must survive 2-core peeling regardless of edge order.
+    let a = [0.0, 0.0];
+    let b = [0.0, 6e-4];
+    let c = [0.0, 1.2e-3];
+
+    let runs_on_edges = vec![
+        line(a, [1000.0, 0.0]),
+        line([1000.0, 0.0], [1000.0, 100.0]),
+        line([1000.0, 100.0], [0.0, 100.0]),
+        line([0.0, 100.0], b),
+        line(b, [200.0, -100.0]),
+        line([200.0, -100.0], [400.0, -100.0]),
+        line([400.0, -100.0], c),
+    ];
+
+    let shuffled_abc = vec![
+        line(a, [1000.0, 0.0]),
+        line([1000.0, 0.0], [1000.0, 100.0]),
+        line([1000.0, 100.0], [0.0, 100.0]),
+        line([0.0, 100.0], b),
+        line([400.0, -100.0], c),
+        line([200.0, -100.0], [400.0, -100.0]),
+        line(b, [200.0, -100.0]),
+    ];
+
+    // C is indexed before B, then B bridges A and C via uf_union.
+    let bridging_acb = vec![
+        line(a, [1000.0, 0.0]),
+        line([1000.0, 0.0], [1000.0, 100.0]),
+        line([1000.0, 100.0], [0.0, 100.0]),
+        line([400.0, -100.0], c),
+        line([200.0, -100.0], [400.0, -100.0]),
+        line([0.0, 100.0], b),
+        line(b, [200.0, -100.0]),
+    ];
+
+    for edges in [runs_on_edges, shuffled_abc, bridging_acb] {
+        let loops = read_loops(&[edges]);
+        assert_eq!(loops.len(), 1);
+        assert!(loops[0].vertices.len() >= 7);
+        assert!(filled(&loops, Vec2::new(500.0, 50.0)));
+        assert!(filled(&loops, Vec2::new(250.0, -80.0)));
+        assert!(!filled(&loops, Vec2::new(500.0, 120.0)));
+    }
+
+    // Same transitive chain with an attached T-junction spur: spur is peeled, both cycles remain.
+    let with_spur = vec![
+        line(a, [1000.0, 0.0]),
+        line([1000.0, 0.0], [1000.0, 100.0]),
+        line([1000.0, 100.0], [500.0, 100.0]),
+        line([500.0, 100.0], [500.0, 140.0]),
+        line([500.0, 100.0], [0.0, 100.0]),
+        line([0.0, 100.0], b),
+        line(b, [200.0, -100.0]),
+        line([200.0, -100.0], [400.0, -100.0]),
+        line([400.0, -100.0], c),
+    ];
+    let loops = read_loops(&[with_spur]);
+    assert_eq!(loops.len(), 1);
+    assert!(loops[0].vertices.iter().all(|v| v.p.y <= 100.0));
+    assert!(filled(&loops, Vec2::new(500.0, 50.0)));
+    assert!(filled(&loops, Vec2::new(250.0, -80.0)));
+}
+
+#[test]
+fn collapsed_sub_tolerance_segment_does_not_seed_self_loop_core() {
+    // Extent = 100 => tol = 1e-4. B -> C has length 6e-5 <= tol so its endpoints collapse
+    // into one cluster, but it is not a closed curve and must not strip the open outline.
+    let a = [50.0, 0.0];
+    let b = [50.00006, 0.0];
+    let c = [50.00012, 0.0];
+    let edges = vec![
+        line([0.0, 0.0], a),
+        line(a, b),
+        line(b, c),
+        line(c, [100.0, 0.0]),
+        line([100.0, 0.0], [100.0, 100.0]),
+        line([100.0, 100.0], [0.0, 100.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    assert!(loops[0].vertices.len() >= 4);
+    assert!(filled(&loops, Vec2::new(50.0, 50.0)));
+
+    // A full circle (endpoints coincide, but spans beyond tol) still seeds the 2-core,
+    // while a disjoint stray leader is peeled cleanly.
+    let circle_with_spur = vec![Edge::Arc([50.0, 25.0], 10.0, 0.0, 360.0, true), line([80.0, 25.0], [100.0, 25.0])];
+    let circle_loops = read_loops(&[circle_with_spur]);
+    assert_eq!(circle_loops.len(), 1);
+    for v in &circle_loops[0].vertices {
+        assert!((40.0..=60.0).contains(&v.p.x) && (15.0..=35.0).contains(&v.p.y), "unexpected spur vertex: {:?}", v.p);
+    }
+}
+
+#[test]
+fn collapsed_corner_bridges_on_surviving_core_are_kept() {
+    let a0 = [0.0, 0.0];
+    let b0 = [100.0, 0.0];
+    let c0 = [0.0, 100.0];
+    let a1 = [0.0, -0.00018];
+    let b1 = [100.00018, 0.0];
+    let c1 = [0.0, 100.00018];
+    let ma = [0.0, -0.00009];
+    let mb = [100.00009, 0.0];
+    let mc = [0.0, 100.00009];
+
+    // Case A: 9-edge shuffled triangle where 6 collapsed corner bridges connect the 3 long edges
+    // across transitive tolerance gaps (`|a1 - a0| = 1.8e-4 > tol = 1e-4`).
+    let tri_9 = vec![line(a0, b0), line(c1, a1), line(b1, c0), line(b0, mb), line(mb, b1), line(c0, mc), line(mc, c1), line(a1, ma), line(ma, a0)];
+    let loops = read_loops(&[tri_9]);
+    assert_eq!(loops.len(), 1);
+    assert!(loops[0].vertices.len() >= 9);
+    assert!(filled(&loops, Vec2::new(25.0, 25.0)));
+    assert!(!filled(&loops, Vec2::new(60.0, 60.0)));
+
+    // Case B: same triangle with an attached T-junction spur and a collapsed micro-edge at the
+    // spur tip; both the spur and its tip micro-edge are peeled, while the 6 corner bridges stay.
+    let tri_with_spur = vec![
+        line(a0, [50.0, 0.0]),
+        line([50.0, 0.0], [50.0, -30.0]),
+        line([50.0, -30.0], [50.0, -30.00005]),
+        line([50.0, 0.0], b0),
+        line(c1, a1),
+        line(b1, c0),
+        line(b0, mb),
+        line(mb, b1),
+        line(c0, mc),
+        line(mc, c1),
+        line(a1, ma),
+        line(ma, a0),
+    ];
+    let loops_spur = read_loops(&[tri_with_spur]);
+    assert_eq!(loops_spur.len(), 1);
+    assert!(filled(&loops_spur, Vec2::new(25.0, 25.0)));
+    assert!(!filled(&loops_spur, Vec2::new(60.0, 60.0)));
+    assert!(loops_spur[0].vertices.iter().all(|v| v.p.y >= -0.01));
+}
+
+#[test]
+fn duplicate_straight_edge_on_open_u_does_not_seed_fake_two_cycle() {
+    let corners = [Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 50.0), Vec2::new(0.0, 50.0)];
+    let forward_dup =
+        vec![line([0.0, 0.0], [100.0, 0.0]), line([100.0, 0.0], [100.0, 50.0]), line([100.0, 50.0], [0.0, 50.0]), line([100.0, 50.0], [0.0, 50.0])];
+    let reversed_dup =
+        vec![line([0.0, 0.0], [100.0, 0.0]), line([100.0, 0.0], [100.0, 50.0]), line([100.0, 50.0], [0.0, 50.0]), line([0.0, 50.0], [100.0, 50.0])];
+    for edges in [forward_dup, reversed_dup] {
+        let loops = read_loops(&[edges]);
+        assert_eq!(loops.len(), 1);
+        for c in corners {
+            assert!(loops[0].vertices.iter().any(|v| v.p.near(c, 1e-9)), "missing corner {c:?}");
+        }
+        assert!(filled(&loops, Vec2::new(75.0, 25.0)));
+    }
+
+    // Two curved semicircles forming a genuine 2-edge closed loop still seed the 2-core and peel
+    // an attached/disjoint stray leader.
+    let two_arcs_with_leader =
+        vec![Edge::Arc([50.0, 25.0], 10.0, 0.0, 180.0, true), Edge::Arc([50.0, 25.0], 10.0, 180.0, 360.0, true), line([80.0, 25.0], [100.0, 25.0])];
+    let arc_loops = read_loops(&[two_arcs_with_leader]);
+    assert_eq!(arc_loops.len(), 1);
+    assert_eq!(arc_loops[0].vertices.iter().filter(|v| (v.bulge.abs() - 1.0).abs() < 1e-6).count(), 2);
+    for v in &arc_loops[0].vertices {
+        assert!((40.0..=60.0).contains(&v.p.x) && (15.0..=35.0).contains(&v.p.y), "unexpected leader vertex: {:?}", v.p);
+    }
+}
+
+#[test]
+fn degenerate_zero_length_edge_does_not_drop_open_run() {
+    let corners = [Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 50.0)];
+    let edges = vec![line([0.0, 0.0], [100.0, 0.0]), line([50.0, 25.0], [50.0, 25.0]), line([100.0, 0.0], [100.0, 50.0])];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    for c in corners {
+        assert!(loops[0].vertices.iter().any(|v| v.p.near(c, 1e-9)), "missing corner {c:?}");
+    }
+    assert!(filled(&loops, Vec2::new(75.0, 10.0)));
+    assert!(!filled(&loops, Vec2::new(25.0, 40.0)));
+}
+
+#[test]
+fn short_edge_closed_only_through_bridge_point_does_not_strip_open_u() {
+    let corners = [Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 50.0), Vec2::new(0.0, 50.0)];
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        line([100.0, 0.0], [100.0, 50.0]),
+        line([100.0, 50.0], [0.0, 50.0]),
+        line([0.0, 50.0], [0.0, 50.00012]),
+        line([0.0, 50.00006], [0.0, 50.00006]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    for c in corners {
+        assert!(loops[0].vertices.iter().any(|v| v.p.near(c, 1e-9)), "missing corner {c:?}");
+    }
+    assert!(filled(&loops, Vec2::new(50.0, 25.0)));
+}
+
+#[test]
+fn tiny_sub_tolerance_arc_does_not_strip_open_u() {
+    let corners = [Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 50.0), Vec2::new(0.0, 50.0)];
+    // Tiny arc between (0.0, 50.00004) and (0.00001, 50.00004) with bulge = 0.5 (sagitta 2.5e-6 << tol 1e-4).
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        line([100.0, 0.0], [100.0, 50.0]),
+        line([100.0, 50.0], [0.0, 50.0]),
+        Edge::Arc([0.000005, 50.00004375], 6.25e-6, 216.86989764584402, 323.130102354156, true),
+    ];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    for c in corners {
+        assert!(loops[0].vertices.iter().any(|v| v.p.near(c, 1e-9)), "missing corner {c:?}");
+    }
+    let straight: Vec<HatchLoop> = loops
+        .iter()
+        .map(|l| HatchLoop {
+            vertices: l.vertices.iter().map(|v| PolyVertex::new(v.p)).collect(),
+            outer: l.outer,
+            boundary_flags: l.boundary_flags,
+            sources: l.sources.clone(),
+        })
+        .collect();
+    assert!(filled(&straight, Vec2::new(50.0, 25.0)));
+}
+
+#[test]
+fn sub_tolerance_micro_step_spur_is_peeled_cleanly() {
+    let mut edges =
+        vec![line([0.0, 0.0], [100.0, 0.0]), line([100.0, 0.0], [100.0, 100.0]), line([100.0, 100.0], [0.0, 100.0]), line([0.0, 100.0], [0.0, 0.0])];
+    for i in 0..1000 {
+        let x0 = -(i as f64) * 0.00009;
+        let x1 = -((i + 1) as f64) * 0.00009;
+        edges.push(line([x0, 0.0], [x1, 0.0]));
+    }
+    let end_x = -1000.0 * 0.00009;
+    for i in 0..1000 {
+        let y0 = -(i as f64) * 0.00009;
+        let y1 = -((i + 1) as f64) * 0.00009;
+        edges.push(line([end_x, y0], [end_x, y1]));
+    }
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    assert!(loops[0].vertices.iter().all(|v| v.p.x >= -1e-9 && v.p.y >= -1e-9));
+    assert!(!filled(&loops, Vec2::new(-0.06, -0.03)));
+    assert!(filled(&loops, Vec2::new(50.0, 50.0)));
+}
+
+/// Flattens circular arc segments (`bulge != 0.0`) into chords and tests even-odd fill.
+fn filled_curved(loops: &[HatchLoop], p: Vec2) -> bool {
+    let flat: Vec<HatchLoop> = loops
+        .iter()
+        .map(|l| {
+            let mut vertices = Vec::new();
+            let n = l.vertices.len();
+            for i in 0..n {
+                let a = l.vertices[i];
+                let b = l.vertices[(i + 1) % n];
+                vertices.push(PolyVertex::new(a.p));
+                if a.bulge != 0.0 {
+                    let chord = b.p - a.p;
+                    let len = chord.len();
+                    if len > 0.0 {
+                        let theta = 4.0 * a.bulge.atan();
+                        let r = len / (2.0 * (theta * 0.5).sin());
+                        let mid = (a.p + b.p) * 0.5;
+                        let perp = Vec2::new(-chord.y, chord.x) / len;
+                        let h = r * (theta * 0.5).cos();
+                        let center = mid + perp * h;
+                        let start = (a.p - center).y.atan2((a.p - center).x);
+                        let steps = 16;
+                        for s in 1..steps {
+                            let ang = start + theta * (s as f64 / steps as f64);
+                            vertices.push(PolyVertex::new(center + Vec2::new(ang.cos(), ang.sin()) * r.abs()));
+                        }
+                    }
+                }
+            }
+            HatchLoop { vertices, outer: l.outer, boundary_flags: l.boundary_flags, sources: l.sources.clone() }
+        })
+        .collect();
+    filled(&flat, p)
+}
+
+// Why: two distinct sides of a skinny triangle within `frame.tol` must not be dropped as duplicate straight edges.
+#[test]
+fn skinny_triangle_beside_square_is_not_dropped_as_duplicate() {
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        line([100.0, 0.0], [100.0, 100.0]),
+        line([100.0, 100.0], [0.0, 100.0]),
+        line([0.0, 100.0], [0.0, 0.0]),
+        line([200.0, 0.0], [300.0, 0.0]),
+        line([300.0, 0.0], [300.0, 0.0001]),
+        line([300.0, 0.0001], [200.0, 0.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert_eq!(loops.len(), 1);
+    assert!(filled(&loops, Vec2::new(50.0, 50.0)));
+    assert!(loops[0].vertices.iter().any(|v| v.p.near(Vec2::new(200.0, 0.0), 1e-9)));
+    assert!(loops[0].vertices.iter().any(|v| v.p.near(Vec2::new(300.0, 0.0001), 1e-9)));
+}
+
+// Why: a self-intersecting bow-tie has zero signed area, so `has_closed` must detect non-degenerate closed geometry rather than signed area.
+#[test]
+fn bowtie_closed_loop_prevents_stitching_disjoint_open_runs() {
+    let edges = vec![
+        line([0.0, 0.0], [10.0, 10.0]),
+        line([10.0, 10.0], [0.0, 10.0]),
+        line([0.0, 10.0], [10.0, 0.0]),
+        line([10.0, 0.0], [0.0, 0.0]),
+        line([20.0, 0.0], [30.0, 0.0]),
+        line([20.0, 10.0], [30.0, 10.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert!(!filled(&loops, Vec2::new(25.0, 5.0)));
+    assert!(filled(&loops, Vec2::new(5.0, 2.0)));
+}
+
+// Why: collapsed bridge edges connecting two core endpoints > `frame.tol` apart in one cluster must stay, while an attached dead-end spur is peeled.
+#[test]
+fn semicircle_with_bridge_and_spur_keeps_bridge_and_peels_spur() {
+    let start_deg = 180.0 + (0.00018_f64 / 50.0).asin().to_degrees();
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        Edge::Arc([50.0, 0.0], 50.0, start_deg, 360.0, true),
+        line([0.0, -0.00018], [0.0, -0.000095]),
+        line([0.0, -0.000095], [0.0, -0.00001]),
+        line([0.0, 0.0], [-0.00006, 0.0]),
+        line([10.0, 10.0], [20.0, 10.0]),
+        line([20.0, 10.0], [20.0, 20.0]),
+        line([20.0, 20.0], [10.0, 20.0]),
+        line([10.0, 20.0], [10.0, 10.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert!(filled_curved(&loops, Vec2::new(50.0, -25.0)));
+    assert!(loops.iter().flat_map(|l| &l.vertices).all(|v| v.p.x >= -1e-5));
+}
+
+// Why: a collapsed bridge whose internal gap is <= `frame.tol` must still bridge disconnected core endpoints using the single `frame.tol` tolerance.
+#[test]
+fn semicircle_bridge_with_sub_tolerance_micro_gap_is_retained() {
+    let start_deg = 180.0 + (0.00018_f64 / 50.0).asin().to_degrees();
+    let edges = vec![
+        line([0.0, 0.0], [100.0, 0.0]),
+        Edge::Arc([50.0, 0.0], 50.0, start_deg, 360.0, true),
+        line([0.0, -0.00018], [0.0, -0.000095]),
+        line([0.0, -0.000094], [0.0, 0.0]),
+        line([10.0, 10.0], [20.0, 10.0]),
+        line([20.0, 10.0], [20.0, 20.0]),
+        line([20.0, 20.0], [10.0, 20.0]),
+        line([10.0, 20.0], [10.0, 10.0]),
+    ];
+    let loops = read_loops(&[edges]);
+    assert!(filled_curved(&loops, Vec2::new(50.0, -25.0)));
+}

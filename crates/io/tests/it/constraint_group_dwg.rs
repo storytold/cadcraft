@@ -6,7 +6,6 @@
 //! with parametric blocks ("Error Decrypting Data").
 
 // The DWG bridge and acadrust are unavailable on wasm and FreeBSD ARM64 (#2526).
-#![cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 
 use std::io::Cursor;
 

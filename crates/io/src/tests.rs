@@ -126,6 +126,7 @@ fn sample() -> Drawing {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         }),
     )
     .unwrap();
@@ -342,6 +343,35 @@ fn entity_transparency_roundtrips_as_group_440() {
     let text = "0\nSECTION\n2\nENTITIES\n0\nLINE\n8\n0\n440\n-1\n10\n0\n20\n0\n11\n1\n21\n1\n0\nLINE\n8\n0\n440\n33554432\n10\n0\n20\n0\n11\n1\n21\n1\n0\nENDSEC\n0\nEOF\n";
     let d = read(text.as_bytes(), "a.dxf").unwrap();
     assert_eq!(d.model.iter().map(|e| e.common.transparency).collect::<Vec<_>>(), [Transparency::ByLayer, Transparency::Percent(90)]);
+}
+
+/// #2856: some writers put an entity's layer, colour, lineweight and linetype right after the
+/// entity's own subclass marker, leaving the AcDbEntity subclass empty. They are the entity's,
+/// not layer 0 and ByLayer. The entity's own groups that reuse an AcDbEntity code (an MTEXT's
+/// column width is 48, also the linetype scale) are not taken for them, and an ARC in the
+/// usual order reads as before.
+#[test]
+fn entity_groups_after_the_entitys_own_subclass_marker_are_read() {
+    let misplaced = "8\nDzialki\n62\n3\n370\n50\n6\nDASHED\n";
+    let entity = |kind: &str, marker: &str, own: &str| format!("0\n{kind}\n100\nAcDbEntity\n100\n{marker}\n{misplaced}{own}");
+    let records = [
+        entity("LINE", "AcDbLine", "10\n0\n20\n0\n30\n0\n11\n1\n21\n1\n31\n0\n"),
+        entity("CIRCLE", "AcDbCircle", "10\n0\n20\n0\n30\n0\n40\n1\n"),
+        entity("TEXT", "AcDbText", "10\n0\n20\n0\n30\n0\n40\n1\n1\nA\n100\nAcDbText\n"),
+        entity("INSERT", "AcDbBlockReference", "2\nB\n10\n0\n20\n0\n30\n0\n"),
+        entity("POINT", "AcDbPoint", "10\n0\n20\n0\n30\n0\n"),
+        entity("MTEXT", "AcDbMText", "10\n0\n20\n0\n30\n0\n40\n1\n1\nA\n75\n1\n76\n1\n48\n5\n49\n1\n"),
+        format!("0\nARC\n100\nAcDbEntity\n{misplaced}100\nAcDbCircle\n10\n0\n20\n0\n30\n0\n40\n1\n100\nAcDbArc\n50\n0\n51\n90\n"),
+    ];
+    let blocks = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB\n0\nENDBLK\n8\n0\n0\nENDSEC\n";
+    let text = format!("{blocks}0\nSECTION\n2\nENTITIES\n{}0\nENDSEC\n0\nEOF\n", records.concat());
+    let d = read(text.as_bytes(), "a.dxf").unwrap();
+    assert_eq!(d.model.iter().count(), records.len());
+    for e in d.model.iter() {
+        let c = &e.common;
+        let read = (c.layer.as_str(), c.color, c.lineweight, c.linetype.as_str(), c.ltscale);
+        assert_eq!(read, ("Dzialki", Color::from_aci(3), Lineweight::from_dxf(50), "DASHED", 1.0), "{}", e.kind.type_name());
+    }
 }
 
 /// Several SORTENTSTABLEs for one space sort it once, in the last table's order.
@@ -1880,6 +1910,8 @@ fn full_dim_style() -> DimStyle {
         alt_round: 0.005,
         alt_unit: 6,
         alt_zero_suppression: 4,
+        alt_tol_zero_tight: 3,
+        user_positioned_text: true,
         angular_unit: 1,
         suppress_ext1: true,
         suppress_ext2: true,
@@ -2135,6 +2167,40 @@ fn damaged_dwg_opens_partially_and_says_what_it_left_out() {
         }
     }
     assert!(partial > 0, "no damaged copy read partially");
+}
+
+/// #4313: an R11/R12 DWG (AC1009) opens. `craft_dwg::is_dwg` accepts the magic and acadrust
+/// 0.6.9's legacy dispatch (`AC1009`/`AD1009`) reads the file with no version gate, so the
+/// parity table's "read: no" for R12 ("acadrust doesn't target pre-R13") was stale: acadrust
+/// has shipped AC1009 DWG read since 0.6.2, with comprehensive support since 0.6.6.
+/// CADCraft cannot *write* R12 DWG (`craft_dwg::encode` starts at AC1012), so the fixture
+/// comes from acadrust itself, at the version it names.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn r12_ac1009_dwg_reads() {
+    use acadrust::{CadDocument, DwgWriter, DxfVersion, EntityType, Line};
+    crate::dwg_worker::allow_in_process();
+    let mut doc = CadDocument::with_version(DxfVersion::AC1009);
+    let lines = [(0.0, 0.0, 100.0, 50.0), (10.0, 20.0, 30.0, 40.0), (-5.0, 1.0, 0.0, 2.5)];
+    for &(x1, y1, x2, y2) in &lines {
+        doc.add_entity(EntityType::Line(Line::from_coords(x1, y1, 0.0, x2, y2, 0.0))).unwrap();
+    }
+    let dwg = DwgWriter::write_to_vec(&doc).unwrap();
+    assert_eq!(craft_dwg::version(&dwg).as_deref(), Some("AC1009"));
+    let back = read(&dwg, "x.dwg").unwrap();
+    assert_eq!(back.entity_count(), lines.len(), "every line opens");
+    assert!(back.read_notes.is_empty(), "a whole read leaves no notes: {:?}", back.read_notes);
+    let got: Vec<((f64, f64), (f64, f64))> = back
+        .model
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EntityKind::Line(l) => Some(((l.a.x, l.a.y), (l.b.x, l.b.y))),
+            _ => None,
+        })
+        .collect();
+    for &(x1, y1, x2, y2) in &lines {
+        assert!(got.contains(&((x1, y1), (x2, y2))), "line ({x1}, {y1})-({x2}, {y2}) lost; got {got:?}");
+    }
 }
 
 /// A dimension's standard DIMASSOC objects carry the same associations as CADCraft's xdata, so
@@ -3474,6 +3540,7 @@ fn gradient_sample() -> (Drawing, Vec<Option<Gradient>>) {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         };
         d.add(&Space::Model, Common::default(), EntityKind::Hatch(h)).unwrap();
     }
@@ -4198,7 +4265,10 @@ fn mirrored_text_extrusion_keeps_its_footprint() {
     let a = t.align_pt.expect("right-justified text has an alignment point");
     assert!((a.x - 10.0).abs() < 1e-9 && (a.y - 5.0).abs() < 1e-9, "{a:?}");
     let list = cadcraft_render::build(&d, &Space::Model, &cadcraft_render::Options::default());
-    assert!((list.bounds.max.x - 10.0).abs() < 1e-6 && list.bounds.min.x < 9.5, "drawn left of (10,5): {:?}", list.bounds);
+    // The footprint ends at the alignment point: in the Hershey table 'B' inks 0.2
+    // short of its advance, so the drawn right edge stops that much (1/30 at this
+    // height) short of 10 rather than flush on it.
+    assert!(list.bounds.max.x <= 10.0 + 1e-9 && list.bounds.max.x > 9.9 && list.bounds.min.x < 9.5, "drawn left of (10,5): {:?}", list.bounds);
 }
 
 #[test]
@@ -4532,6 +4602,17 @@ fn svg_path_lines_curves_and_arcs() {
     assert!(arc.closed && arc.vertices.len() == 2, "{arc:?}");
     let bulge = arc.vertices[0].bulge;
     assert!((bulge.abs() - 1.0).abs() < 1e-6, "semicircle bulge is ±1, got {bulge}");
+}
+
+#[test]
+fn svg_zero_radius_arc_is_a_line_to_its_end() {
+    // SVG 1.1 F.6.2: an arc with rx or ry of 0 is a straight line to its end point.
+    let line = read(format!("{SVG_PAGE}<path d=\"M0 0 L10 0 L10 10 Z\"/></svg>").as_bytes(), "line.svg").unwrap();
+    for radii in ["0 0", "5 0", "0 5"] {
+        let svg = format!("{SVG_PAGE}<path d=\"M0 0 A{radii} 0 0 1 10 0 L10 10 Z\"/></svg>");
+        let arc = read(svg.as_bytes(), "arc.svg").unwrap();
+        assert_eq!(geometry(&arc), geometry(&line), "radii {radii}");
+    }
 }
 
 #[test]
@@ -4912,6 +4993,30 @@ fn view_exports_draw_transparency() {
     assert_ne!(write(&d, "a.png").unwrap(), write(&transparent_over_line(0), "a.png").unwrap());
 }
 
+/// A line under a frameless wipeout at `percent` transparency (drawn after it, so on top).
+fn wipeout_over_line(percent: u8) -> Drawing {
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("WIPEOUTFRAME", 0);
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(-10.0, 30.0, 0.0), b: Vec3::new(110.0, 30.0, 0.0) })).unwrap();
+    let boundary = vec![Vec2::new(0.0, 0.0), Vec2::new(100.0, 0.0), Vec2::new(100.0, 60.0), Vec2::new(0.0, 60.0)];
+    let faded = Common { transparency: Transparency::Percent(percent), ..Common::default() };
+    d.add(&Space::Model, faded, EntityKind::Wipeout(Wipeout { boundary })).unwrap();
+    d
+}
+
+#[test]
+fn exports_fade_what_is_under_a_transparent_wipeout() {
+    // SVG: the white mask carries the wipeout's opacity; an opaque wipeout's carries none.
+    let svg = |d: &Drawing| String::from_utf8(write(d, "a.svg").unwrap()).unwrap();
+    let half = svg(&wipeout_over_line(50));
+    assert!(half.contains(r##"fill="#ffffff" opacity="0.50""##), "{half}");
+    assert!(!svg(&wipeout_over_line(0)).contains("opacity"));
+    // PDF: one graphics state, the mask's fill at alpha 0.5; none for an opaque wipeout.
+    let pdf = |d: &Drawing| plot(d, &Space::Model, &serde_json::json!({"paper": "A4", "compress": false, "plotTransparency": true})).unwrap();
+    assert_eq!(pdf_read::read(&pdf(&wipeout_over_line(50))).pages[0].alphas, [(1.0, 0.5)]);
+    assert!(pdf_read::read(&pdf(&wipeout_over_line(0))).pages[0].alphas.is_empty());
+}
+
 #[test]
 fn pdf_strokes_overlapping_transparent_objects_one_by_one() {
     // Two crossing lines, ByLayer on layer `layer_t` percent transparent.
@@ -5273,8 +5378,8 @@ fn proxies_take_the_layout_of_the_version_written() {
     // R2000: no 161/162 (ODA and BricsCAD refused the file), the data size is 93.
     assert_eq!(own(Version::R2000), "90 91 95 70 93 310 94");
     assert_eq!(own(Version::R2007), "90 91 95 70 96 93 310 94");
-    assert_eq!(own(Version::R2010), "90 91 95 70 162 161 310 94");
-    assert_eq!(own(Version::R2018), "90 91 71 97 70 162 161 310 94");
+    assert_eq!(own(Version::R2010), "90 91 95 70 162 160 161 310 94");
+    assert_eq!(own(Version::R2018), "90 91 71 97 70 162 160 161 310 94");
 }
 
 #[test]
@@ -5885,4 +5990,44 @@ fn a_definition_past_the_index_budget_matches_its_last_tag() {
     let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).expect("add");
     assert_eq!(read_attrib_layer(&d, h).as_deref(), Some("LAST"), "entget reads the matching definition");
     assert_eq!(written_attrib_layer(&d).as_deref(), Some("LAST"), "the written ATTRIB keeps the definition's layer");
+}
+
+/// When two records name the same handle, the entity of that handle keeps the first non-empty
+/// xdata among them, as one record after the other gave it: with the records read on several
+/// threads (thousands of them), a duplicate after an entity with xdata leaves it alone, and one
+/// after an entity without gives it its own.
+#[test]
+fn duplicate_handles_keep_the_first_non_empty_xdata() {
+    let count = 3000;
+    // Every seventh record repeats the handle of the one before it, with its own xdata. Of the
+    // records before a repeat, every other one has xdata of its own and every other one none.
+    let handle = |i: usize| if i.is_multiple_of(7) { i - 1 } else { i };
+    let xdata = |i: usize| match (i % 7, (i + 1) % 14) {
+        (0, _) => Some(format!("DUP{i}")),
+        (6, 7) => None,
+        _ => Some(format!("ORIG{i}")),
+    };
+    let mut text = String::from("0\nSECTION\n2\nENTITIES\n");
+    for i in 1..=count {
+        text += &format!("0\nLINE\n5\n{:X}\n8\n0\n10\n{i}\n20\n0\n11\n{i}\n21\n1\n", handle(i) + 0x100);
+        if let Some(v) = xdata(i) {
+            text += &format!("1001\nAPP\n1000\n{v}\n");
+        }
+    }
+    text += "0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let kept = |h: usize| -> Option<String> {
+        let e = d.model.get(cadcraft_doc::Handle(h as u64 + 0x100))?;
+        e.common.xdata.iter().find(|t| t.code == 1000).map(|t| t.value.clone())
+    };
+    let (mut own, mut given) = (0, 0);
+    for i in (1..=count).filter(|i| i % 7 != 0) {
+        let expected = xdata(i).or_else(|| xdata(i + 1));
+        assert_eq!(kept(i), expected, "handle of record {i}");
+        if i % 7 == 6 {
+            if xdata(i).is_some() { own += 1 } else { given += 1 }
+        }
+    }
+    // Both cases come up, many times over.
+    assert!(own > 100 && given > 100, "{own} {given}");
 }

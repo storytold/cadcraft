@@ -1,7 +1,8 @@
 //! Regions (REGION): a closed planar area bounded by loops of lines and arcs. Outer loops add
 //! area, island loops (holes) take it away; loops don't cross.
 
-use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Segment, Vec2, point_in_polygon};
+use cadcraft_geom::bool2d::LoopQuery;
+use cadcraft_geom::{Bounds2, PolyVertex, Polyline, Segment, Vec2};
 use serde::{Deserialize, Serialize};
 
 use super::HatchLoop;
@@ -67,52 +68,60 @@ impl Region {
         self.polylines().iter().map(Polyline::len).sum()
     }
 
-    /// A chord tolerance fine enough for measuring: 1e-5 of the region's size.
-    fn fine_tol(&self) -> f64 {
-        let b = self.bounds();
-        if b.is_empty() { 1e-6 } else { ((b.width() + b.height()) * 1e-5).max(1e-12) }
-    }
-
-    /// Whether `p` lies inside the region (odd parity over its loops).
+    /// Whether `p` lies inside the region (exact line+arc even-odd containment).
     pub fn contains(&self, p: Vec2) -> bool {
-        self.tessellate(self.fine_tol()).iter().filter(|l| point_in_polygon(l, p)).count() % 2 == 1
+        cadcraft_geom::bool2d::point_in_loops(&self.polylines(), p)
     }
 
-    /// Set each loop's `outer` flag from how deeply other loops enclose it: an even depth is
-    /// an outer loop, odd an island. `false`, with the flags left as they were, when that takes
-    /// more than [`MAX_RENEST_EDGE_VISITS`] polygon edge tests.
+    /// Set each loop's `outer` flag from how deeply other loops enclose it using exact line+arc
+    /// containment: an even depth is an outer loop, odd an island. `false`, with the flags left as
+    /// they were, when that takes more than [`MAX_RENEST_EDGE_VISITS`] edge tests.
     #[must_use]
     pub fn renest(&mut self) -> bool {
-        let polys = self.tessellate(self.fine_tol());
-        // A loop's probe can only be inside loops whose box holds it: test only those. A box with
-        // a non-finite corner says nothing (an edge through a non-finite point never counts, so
-        // such a polygon need not be closed), so its loop is always tested.
-        let boxes: Vec<Option<Bounds2>> = polys
-            .iter()
-            .map(|l| {
-                let b = Bounds2::from_points(l.iter().copied());
-                (l.iter().all(|p| p.is_finite()) && b.min.is_finite() && b.max.is_finite()).then_some(b)
-            })
-            .collect();
+        let polys = self.polylines();
+        let queries: Vec<LoopQuery> = polys.iter().map(LoopQuery::new).collect();
         let mut visits = 0usize;
-        let mut depth = Vec::with_capacity(polys.len());
-        for (i, l) in polys.iter().enumerate() {
-            let Some(p) = probe(l) else {
+        let mut depth = Vec::with_capacity(queries.len());
+        for (i, qi) in queries.iter().enumerate() {
+            let candidates = qi.probe_candidates();
+            if candidates.is_empty() {
                 depth.push(0);
                 continue;
-            };
+            }
             let mut d = 0;
-            for (j, (o, b)) in polys.iter().zip(&boxes).enumerate() {
-                if j == i || b.is_some_and(|b| !b.contains(p)) {
+            for (j, qj) in queries.iter().enumerate() {
+                if j == i {
                     continue;
                 }
-                // Each loop against every other is loops x vertices: bounded so a region of many
-                // large nested loops cannot hold the thread (CWE-407).
-                visits = visits.saturating_add(o.len());
-                if visits > MAX_RENEST_EDGE_VISITS {
-                    return false;
+                let bb = qj.bounds();
+                let tol = (bb.width().max(bb.height()) * 1e-9).max(1e-9);
+                let mut resolved: Option<bool> = None;
+                let mut charged = false;
+                for &p in candidates {
+                    if !bb.is_empty() && !bb.expand(tol).contains(p) {
+                        resolved = Some(false);
+                        break;
+                    }
+                    if !charged {
+                        charged = true;
+                        visits = visits.saturating_add(qj.seg_count());
+                        if visits > MAX_RENEST_EDGE_VISITS {
+                            return false;
+                        }
+                    }
+                    let Ok(strict) = qj.contains_strict_counted(p, tol, &mut visits, MAX_RENEST_EDGE_VISITS) else {
+                        return false;
+                    };
+                    if strict.is_some() {
+                        resolved = strict;
+                        break;
+                    }
                 }
-                if point_in_polygon(o, p) {
+                let inside = match resolved {
+                    Some(v) => v,
+                    None => candidates.first().is_some_and(|&p0| qj.contains(p0)),
+                };
+                if inside {
                     d += 1;
                 }
             }
@@ -120,45 +129,46 @@ impl Region {
         }
         for (l, d) in self.loops.iter_mut().zip(depth) {
             l.outer = d % 2 == 0;
+            // Keep the stored External (1) bit in step for in-memory/JSON
+            // consistency: the writer derives it from `outer` at write either
+            // way, so a stale bit would only misreport in the model.
+            if let Some(f) = &mut l.boundary_flags {
+                *f = (*f & !1) | i64::from(l.outer);
+            }
         }
         true
     }
 
-    /// Area, perimeter, bounding box, centroid and second moments (outer loops counted
-    /// counter-clockwise, islands clockwise).
+    /// Exact analytical area, perimeter, bounding box, centroid and second moments (outer loops
+    /// counted counter-clockwise, islands clockwise).
     pub fn props(&self) -> RegionProps {
-        let tol = self.fine_tol();
-        let (mut a, mut cx, mut cy, mut ixx, mut iyy, mut ixy) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
-        for (l, pts) in self.loops.iter().zip(self.tessellate(tol)) {
-            let signed = cadcraft_geom::shoelace(&pts);
+        let b = self.bounds();
+        let origin = if b.is_empty() { Vec2::ZERO } else { b.min };
+        let (mut a, mut mx, mut my, mut ixx_o, mut iyy_o, mut ixy_o) = (0.0, 0.0, 0.0, 0.0, 0.0, 0.0);
+        for l in &self.loops {
+            let poly = Polyline { vertices: l.vertices.clone(), closed: true };
+            let m = poly.moments(origin);
             // Outer loops add, islands subtract, whatever way they run.
-            let flip = if (signed >= 0.0) == l.outer { 1.0 } else { -1.0 };
-            let n = pts.len();
-            for i in 0..n {
-                let (Some(p), Some(q)) = (pts.get(i), pts.get((i + 1) % n)) else { continue };
-                let c = (p.x * q.y - q.x * p.y) * flip;
-                a += c / 2.0;
-                cx += (p.x + q.x) * c / 6.0;
-                cy += (p.y + q.y) * c / 6.0;
-                ixx += (p.y * p.y + p.y * q.y + q.y * q.y) * c / 12.0;
-                iyy += (p.x * p.x + p.x * q.x + q.x * q.x) * c / 12.0;
-                ixy += (p.x * q.y + 2.0 * p.x * p.y + 2.0 * q.x * q.y + q.x * p.y) * c / 24.0;
-            }
+            let flip = if (m.area >= 0.0) == l.outer { 1.0 } else { -1.0 };
+            a += m.area * flip;
+            mx += m.mx * flip;
+            my += m.my * flip;
+            ixx_o += m.ixx * flip;
+            iyy_o += m.iyy * flip;
+            ixy_o += m.ixy * flip;
         }
-        let c = if a.abs() > 1e-300 { Vec2::new(cx / a, cy / a) } else { Vec2::ZERO };
-        // Shifted with the area of the same outline the moments were taken from.
-        let centroid_moments = [ixx - a * c.y * c.y, iyy - a * c.x * c.x, ixy - a * c.x * c.y];
-        RegionProps { area: self.area(), perimeter: self.perimeter(), bounds: self.bounds(), centroid: c, ixx, iyy, ixy, centroid_moments }
+        let (c_loc, c) = if a.abs() > 1e-300 {
+            let loc = Vec2::new(my / a, mx / a);
+            (loc, origin + loc)
+        } else {
+            (Vec2::ZERO, Vec2::ZERO)
+        };
+        let centroid_moments = [ixx_o - a * c_loc.y * c_loc.y, iyy_o - a * c_loc.x * c_loc.x, ixy_o - a * c_loc.x * c_loc.y];
+        let ixx = ixx_o + 2.0 * origin.y * mx + origin.y * origin.y * a;
+        let iyy = iyy_o + 2.0 * origin.x * my + origin.x * origin.x * a;
+        let ixy = ixy_o + origin.x * mx + origin.y * my + origin.x * origin.y * a;
+        RegionProps { area: self.area(), perimeter: self.perimeter(), bounds: b, centroid: c, ixx, iyy, ixy, centroid_moments }
     }
-}
-
-/// A point of a loop to test its nesting with: the middle of its first non-degenerate edge.
-fn probe(l: &[Vec2]) -> Option<Vec2> {
-    let n = l.len();
-    (0..n).find_map(|i| {
-        let (a, b) = (*l.get(i)?, *l.get((i + 1) % n)?);
-        (a.dist(b) > 1e-12).then(|| (a + b) * 0.5).filter(|m| m.is_finite())
-    })
 }
 
 #[cfg(test)]
@@ -192,5 +202,52 @@ mod tests {
         let before = r.clone();
         assert!(!r.renest());
         assert_eq!(r, before, "flags left as they were");
+    }
+
+    #[test]
+    fn props_at_large_coordinates_keep_exact_centroid_moments() {
+        let shift = Vec2::new(1_000_000.0, 2_000_000.0);
+        let r = 2.0_f64;
+        let reg =
+            Region::from_loop(vec![PolyVertex::with_bulge(shift + Vec2::new(r, 0.0), 1.0), PolyVertex::with_bulge(shift + Vec2::new(-r, 0.0), 1.0)]);
+        let p = reg.props();
+        assert!((p.area - std::f64::consts::PI * r * r).abs() < 1e-11);
+        assert!(p.centroid.near(shift, 1e-9));
+        let expected_i = std::f64::consts::PI * r.powi(4) / 4.0;
+        assert!((p.centroid_moments[0] - expected_i).abs() < 1e-8);
+        assert!((p.centroid_moments[1] - expected_i).abs() < 1e-8);
+        assert!(p.centroid_moments[2].abs() < 1e-8);
+    }
+
+    #[test]
+    fn zero_area_collinear_region_keeps_origin_centroid_fallback() {
+        let mut reg =
+            Region::from_loop(vec![PolyVertex::new(Vec2::new(1.0, 1.0)), PolyVertex::new(Vec2::new(2.0, 1.0)), PolyVertex::new(Vec2::new(3.0, 1.0))]);
+        assert!(reg.renest());
+        let p = reg.props();
+        assert_eq!(p.area, 0.0);
+        assert_eq!(p.centroid, Vec2::ZERO);
+    }
+
+    #[test]
+    fn renest_treats_internally_tangent_circle_with_boundary_midpoint_as_island() {
+        // Outer circle R=5 at (0,0), inner circle R=2 at (3,0) tangent at (5,0).
+        // Construct inner circle starting at (3, 2) -> (3, -2) so its first arc midpoint lies on (5,0).
+        let outer = HatchLoop {
+            vertices: vec![PolyVertex::with_bulge(Vec2::new(5.0, 0.0), 1.0), PolyVertex::with_bulge(Vec2::new(-5.0, 0.0), 1.0)],
+            outer: false,
+            boundary_flags: None,
+            sources: Vec::new(),
+        };
+        let inner = HatchLoop {
+            vertices: vec![PolyVertex::with_bulge(Vec2::new(3.0, 2.0), -1.0), PolyVertex::with_bulge(Vec2::new(3.0, -2.0), -1.0)],
+            outer: false,
+            boundary_flags: None,
+            sources: Vec::new(),
+        };
+        let mut reg = Region { loops: vec![outer, inner] };
+        assert!(reg.renest());
+        assert_eq!(reg.loops.iter().map(|l| l.outer).collect::<Vec<_>>(), [true, false]);
+        assert!((reg.props().area - 21.0 * std::f64::consts::PI).abs() < 1e-9);
     }
 }
