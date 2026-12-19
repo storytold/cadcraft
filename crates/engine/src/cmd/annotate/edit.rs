@@ -26,7 +26,8 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("text").is_none() {
         return crate::cmd::props::dim_override(s, p);
     }
-    let hs = targets(s, p)?;
+    // The dimensions it may not change are left out here, for the text and the variables alike.
+    let (hs, left_out) = crate::cmd::props::LeftOut::split_dimensions(s, targets(s, p)?)?;
     let t = str_param(p, "text").unwrap_or("").to_string();
     // Dimension variables given next to `text` are applied first, so an unknown name still errors before anything changes.
     let vars: serde_json::Map<String, Value> = p
@@ -39,23 +40,28 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
         rest.insert("handles".into(), json!(hs.iter().map(|h| h.hex()).collect::<Vec<_>>()));
         ignored = crate::cmd::props::dim_override(s, &Value::Object(rest))?.get("ignored").cloned().unwrap_or(Value::Null);
     }
-    let d = s.doc_mut()?;
     // The dimensions that took the text: an object among the targets that is no dimension is
-    // left as it is and not counted, as for the variables (`dim_override`).
+    // left as it is and not counted, as for the variables (`dim_override`). With none to change
+    // the drawing is not touched, so no undo step is made.
     let mut changed = 0;
-    for h in &hs {
-        let _ = d.modify_entity(*h, |e| {
-            if let EntityKind::Dimension(dm) = &mut e.kind {
-                dm.text = t.clone();
-                dm.block = None;
-                changed += 1;
-            }
-        });
+    if !hs.is_empty() {
+        let d = s.doc_mut()?;
+        for h in &hs {
+            let _ = d.modify_entity(*h, |e| {
+                if let EntityKind::Dimension(dm) = &mut e.kind {
+                    dm.text = t.clone();
+                    dm.block = None;
+                    changed += 1;
+                }
+            });
+        }
     }
-    match ignored {
-        Value::Null => Ok(json!({ "changed": changed })),
-        ig => Ok(json!({ "changed": changed, "ignored": ig })),
-    }
+    let mut r = match ignored {
+        Value::Null => json!({ "changed": changed }),
+        ig => json!({ "changed": changed, "ignored": ig }),
+    };
+    left_out.add_to(&mut r, changed);
+    Ok(r)
 }
 
 pub(super) fn dims_of(s: &Session, hs: &[Handle]) -> Vec<Handle> {
@@ -406,6 +412,9 @@ impl OverrideM {
         }
         let r = crate::cmd::props::dim_override(s, &Value::Object(p))?;
         s.echo(format!("{} dimension(s) changed.", r.get("changed").and_then(Value::as_u64).unwrap_or(0)));
+        if let Some(m) = r.get("message").and_then(Value::as_str) {
+            s.echo(m.to_string());
+        }
         Ok(Step::Done)
     }
 }
