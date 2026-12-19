@@ -1174,8 +1174,8 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             }
             // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
             let result = match app.canvas.snap {
-                Some(hit) => app.session.input_snapped(hit),
-                None => app.session.input(Input::Point(p)),
+                Some(hit) => app.session.input_snapped_with_shift(hit, mods.shift),
+                None => app.session.input_with_shift(Input::Point(p), mods.shift),
             };
             if let Err(e) = result {
                 app.session.echo(e.to_string());
@@ -1338,8 +1338,8 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
         }
         // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
         let result = match app.canvas.snap {
-            Some(hit) => app.session.input_snapped(hit),
-            None => app.session.input(Input::Point(p)),
+            Some(hit) => app.session.input_snapped_with_shift(hit, mods.shift),
+            None => app.session.input_with_shift(Input::Point(p), mods.shift),
         };
         if let Err(e) = result {
             app.session.echo(e.to_string());

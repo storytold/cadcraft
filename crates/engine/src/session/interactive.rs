@@ -240,6 +240,10 @@ impl Session {
     /// Feed an object-snap pick, retaining its viewport origin for measurements. Point modifiers
     /// that combine or constrain coordinates produce ordinary drawing-space points.
     pub fn input_snapped(&mut self, hit: snap::SnapHit) -> Result<()> {
+        self.input_snapped_with_shift(hit, false)
+    }
+
+    pub fn input_snapped_with_shift(&mut self, hit: snap::SnapHit, shift: bool) -> Result<()> {
         // The value of an expression the frames are working out comes before this pick, and is a
         // typed one: it answers its prompt before the pick's origin is in place.
         self.lisp_settle_answer();
@@ -249,8 +253,9 @@ impl Session {
         // level, a contour's elevation (OSNAPZ 1 uses the current elevation instead). A point
         // picked through a layout viewport stays at z = 0.
         self.point_z = if hit.viewport.is_none() && hit.mode != 0 { self.snap_z(&hit) } else { 0.0 };
-        let result = self.input(hit.input());
+        let result = self.input_with_shift(hit.input(), shift);
         self.point_z = 0.0;
+
         self.picked_viewport = previous;
         result
     }
@@ -294,8 +299,14 @@ impl Session {
     /// command (as in AutoCAD) and points do nothing. A LISP routine waiting in a `get…`
     /// function takes the input instead; one paused in `command` carries on after it.
     pub fn input(&mut self, input: Input) -> Result<()> {
+        self.input_with_shift(input, false)
+    }
+
+    /// Give an input to the running command with the modifier state of the input event.
+    pub fn input_with_shift(&mut self, input: Input, shift: bool) -> Result<()> {
         self.lisp_settle_answer();
         self.inputs = self.inputs.wrapping_add(1);
+
         if self.lisp_input(input.clone()) {
             return Ok(());
         }
@@ -305,12 +316,13 @@ impl Session {
         if self.lisp_busy() && self.running.is_some() && input != Input::Cancel {
             return Ok(());
         }
-        let r = self.input_to_command(input);
+        let r = self.input_to_command(input, shift);
+
         self.lisp_after_command_input();
         r
     }
 
-    fn input_to_command(&mut self, input: Input) -> Result<()> {
+    fn input_to_command(&mut self, input: Input, shift: bool) -> Result<()> {
         if self.running.is_none() {
             if input == Input::Enter
                 && let Some(last) = self.last_command.clone()
@@ -327,7 +339,7 @@ impl Session {
             return Ok(());
         }
         if !self.point_mods.is_empty() {
-            return self.modifier_input(input);
+            return self.modifier_input(input, shift);
         }
         // A deferred snap is only meaningful where the prompt resolves it; elsewhere it is the
         // point it was picked at.
@@ -341,7 +353,7 @@ impl Session {
             Some(i) => {
                 // SIngle: the first selection that finds objects also ends the prompt.
                 let single = self.select_single && matches!(&i, Input::Pick(hs) if !hs.is_empty());
-                self.feed(Some(i))?;
+                self.feed_with_shift(Some(i), shift)?;
                 if single {
                     self.select_single = false;
                     if self.current_prompt().is_some_and(|p| p.accept.select) {
@@ -493,6 +505,10 @@ impl Session {
     }
 
     pub(crate) fn feed(&mut self, input: Option<Input>) -> Result<()> {
+        self.feed_with_shift(input, false)
+    }
+
+    pub(crate) fn feed_with_shift(&mut self, input: Option<Input>, shift: bool) -> Result<()> {
         let base = if matches!(input, Some(Input::Point(_))) { self.current_prompt().and_then(|p| p.base) } else { None };
         let Some(mut run) = self.running.take() else { return Ok(()) };
         let step = match input {
@@ -510,7 +526,7 @@ impl Session {
                     // A temporary tracking point (TT) serves one point.
                     self.tracking.release_temporary();
                 }
-                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.machine.input(self, i)));
+                let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run.machine.input_with_shift(self, i, shift)));
                 match r {
                     Ok(r) => r,
                     Err(_) => Err(EngineError::Internal(run.id.clone(), "panic".into())),
