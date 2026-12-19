@@ -108,7 +108,9 @@ fn bmp_of(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The picture of an OLE object whose data is `data` (its 310 groups' bytes) as a BMP file, when it
-/// holds a bitmap; `None` for any other content (a metafile, a document). It is looked for in `CONTENTS`, then in the
+/// holds a bitmap, whatever the object's class: in `CONTENTS`, in a CF_DIB `OlePres000` presentation, or as a BMP in
+/// `Ole10Native`. `None` when there is none (a metafile or document presentation without one stays the frame only).
+/// It is looked for in `CONTENTS`, then in the
 /// presentation (a DIB), then in the native data (a bitmap file, the way Paint stores one).
 pub fn bitmap_file(data: &[u8]) -> Option<Vec<u8>> {
     stream(data, "CONTENTS")
