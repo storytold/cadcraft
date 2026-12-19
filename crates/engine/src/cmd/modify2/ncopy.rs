@@ -75,6 +75,10 @@ pub(super) struct NcopyM {
     items: Vec<(Common, EntityKind)>,
     selecting_done: bool,
     base: Option<Vec2>,
+    /// The base point taken as a displacement (Enter at the second point prompt), worked out when
+    /// the base point was entered: typed text is a vector, anything else the point itself. Kept
+    /// here because a point refused at the second prompt changes what the session remembers.
+    base_displacement: Option<Vec2>,
 }
 
 impl Interactive for NcopyM {
@@ -121,6 +125,7 @@ impl Interactive for NcopyM {
         match (self.base, i) {
             (None, Input::Point(p)) => {
                 self.base = Some(p);
+                self.base_displacement = Some(s.first_point_as_displacement(p));
                 Ok(Step::Continue)
             }
             (None, Input::Enter | Input::Keyword(_)) => {
@@ -132,7 +137,8 @@ impl Interactive for NcopyM {
                 Ok(Step::Done)
             }
             (Some(b), Input::Enter) => {
-                place_copies(s, &self.items, b)?;
+                let d = self.base_displacement.unwrap_or(b);
+                place_copies(s, &self.items, d)?;
                 Ok(Step::Done)
             }
             _ => Ok(Step::Continue),
