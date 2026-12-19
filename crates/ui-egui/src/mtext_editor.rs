@@ -258,7 +258,7 @@ fn set_flag(c: &mut CharFmt, f: Flag, on: bool) {
     }
 }
 
-/// MTEXT formatting toolbar for the current selection: font, height, bold/italic/underline/overline, colour, alignment, lists, tab, degree/plus-minus and Diameter. Font, bold/italic/underline/overline, ByLayer/palette colour, alignment, list, tab and special-character changes refocus the editor; height and custom RGB colour changes do not.
+/// MTEXT formatting toolbar for the current selection: font, height, bold/italic/underline/overline, colour, alignment, lists, tab, degree/plus-minus and Diameter. Font, bold/italic/underline/overline, ByLayer/ByBlock/palette colour, alignment, list, tab and special-character changes refocus the editor; height and custom RGB colour changes do not.
 fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
     let cur = current(st);
     let range = st.sel.0.min(st.sel.1)..st.sel.0.max(st.sel.1);
@@ -307,6 +307,11 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
         ui.menu_button(RichText::new("A").color(swatch).strong(), |ui| {
             if ui.button(crate::tl!("ByLayer")).clicked() {
                 change(st, |c| c.color = Some(MTextColor::Aci(256)));
+                refocus = true;
+                ui.close();
+            }
+            if ui.button(crate::tl!("ByBlock")).clicked() {
+                change(st, |c| c.color = None);
                 refocus = true;
                 ui.close();
             }
@@ -677,6 +682,29 @@ mod tests {
         harness.run();
         assert_eq!(harness.state().fmt.fmt_at(0).color, Some(MTextColor::Aci(256)));
         assert!(harness.state().fmt.to_contents().contains(r"\C256;"), "{}", harness.state().fmt.to_contents());
+    }
+
+    /// The colour menu's ByBlock button clears a run's inline colour, so it follows the object's colour again.
+    #[test]
+    fn the_byblock_button_clears_the_inline_colour() {
+        let state = State {
+            fmt: Formatted::from_contents(r"{\C1;A}B"),
+            typing: CharFmt::default(),
+            typing_at: 0,
+            top: 70.0,
+            sel: (0, 1),
+            caret: None,
+            focused: true,
+            target: None,
+        };
+        let mut harness = Harness::builder().with_size(vec2(1100.0, 300.0)).build_ui_state(|ui, state| toolbar(ui, state, 2.5), state);
+        harness.run();
+        harness.get_by_role_and_label(Role::Button, "Text color").click();
+        harness.run();
+        harness.get_by_role_and_label(Role::Button, "ByBlock").click();
+        harness.run();
+        assert_eq!(harness.state().fmt.fmt_at(0).color, None);
+        assert!(!harness.state().fmt.to_contents().contains(r"\C"), "{}", harness.state().fmt.to_contents());
     }
 
     /// Clicking Diameter inserts U+2300 into both the formatted text and `to_contents()`, selects it, and leaves no unnamed widget.

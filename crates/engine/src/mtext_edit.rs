@@ -36,7 +36,7 @@ pub struct CharFmt {
     /// The inline height was set relative to the text's own (`\H2x;`): this multiplier, written
     /// back as it was so the part keeps scaling with the text's height.
     pub height_rel: Option<f64>,
-    /// Colour set inline (`\C`, `\c`); `None`: the entity's (ByLayer/ByBlock).
+    /// Colour set inline (`\C`, `\c`; `Aci(256)` is ByLayer); `None`: the entity's own colour.
     pub color: Option<MTextColor>,
 }
 
