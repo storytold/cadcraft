@@ -115,6 +115,12 @@ fn refill(before: &Drawing, after: &Drawing, l: &HatchLoop) -> Refill {
     }
 }
 
+/// Whether tracing a new loop's objects again gives the loop back, as the check of a new hatch
+/// does ([`update`]); a loop that doesn't would lose its link at once.
+pub(super) fn reproduces(d: &Drawing, l: &HatchLoop) -> bool {
+    matches!(refill(d, d, l), Refill::Loop(vs) if same_shape(&vs, &l.vertices))
+}
+
 /// Two loops cover the same area (same extents and area, within a small tolerance).
 pub(super) fn same_shape(a: &[PolyVertex], b: &[PolyVertex]) -> bool {
     let pa = outline_of(a, 1e-3);
