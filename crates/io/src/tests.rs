@@ -4571,6 +4571,17 @@ fn svg_path_lines_curves_and_arcs() {
 }
 
 #[test]
+fn svg_zero_radius_arc_is_a_line_to_its_end() {
+    // SVG 1.1 F.6.2: an arc with rx or ry of 0 is a straight line to its end point.
+    let line = read(format!("{SVG_PAGE}<path d=\"M0 0 L10 0 L10 10 Z\"/></svg>").as_bytes(), "line.svg").unwrap();
+    for radii in ["0 0", "5 0", "0 5"] {
+        let svg = format!("{SVG_PAGE}<path d=\"M0 0 A{radii} 0 0 1 10 0 L10 10 Z\"/></svg>");
+        let arc = read(svg.as_bytes(), "arc.svg").unwrap();
+        assert_eq!(geometry(&arc), geometry(&line), "radii {radii}");
+    }
+}
+
+#[test]
 fn svg_smooth_quadratic_has_two_coordinates() {
     let smooth = format!("{SVG_PAGE}<path d=\"M0 0 Q3 3 6 0 T12 0\"/></svg>");
     let explicit = format!("{SVG_PAGE}<path d=\"M0 0 Q3 3 6 0 Q9 -3 12 0\"/></svg>");
