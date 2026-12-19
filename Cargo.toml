@@ -133,6 +133,9 @@ debug = 0
 # (Cargo ignores dependency-local patches).
 [patch.crates-io]
 krilla = { version = "=0.8.2", git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
+vello_common = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
+vello_cpu = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
+hayro = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 hayro-syntax = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 hayro-jbig2 = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }
 hayro-interpret = { git = "https://github.com/storytold/craft-libs", rev = "85856141f16244b6487273426b6b72973bc1225c" }

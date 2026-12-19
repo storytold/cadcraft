@@ -58,16 +58,33 @@ impl std::fmt::Debug for Raster {
 /// Session data: two drawings are equal whatever images they have loaded, and copying a drawing
 /// (undo) shares the pixels.
 #[derive(Clone, Default)]
-pub struct Rasters(Arc<BTreeMap<String, Arc<Raster>>>);
+pub struct Rasters(Arc<BTreeMap<String, Arc<Raster>>>, Arc<BTreeMap<String, ImageSource>>);
+
+/// Session-only baseline for linked pixels. A missing baseline is also possible for
+/// an image supplied as bytes, with no local file to check.
+#[derive(Clone, Debug, Default)]
+pub struct ImageSource {
+    pub file: Option<std::path::PathBuf>,
+    pub stamp: Option<(u64, std::time::SystemTime)>,
+    pub unloaded: bool,
+}
 
 impl Rasters {
+    pub fn source(&self, path: &str) -> Option<&ImageSource> {
+        self.1.get(path)
+    }
+    pub fn set_source(&mut self, path: &str, source: ImageSource) {
+        Arc::make_mut(&mut self.1).insert(path.to_owned(), source);
+    }
     pub fn get(&self, path: &str) -> Option<&Arc<Raster>> {
         self.0.get(path)
     }
     pub fn insert(&mut self, path: &str, raster: Arc<Raster>) {
+        Arc::make_mut(&mut self.1).remove(path);
         Arc::make_mut(&mut self.0).insert(path.to_string(), raster);
     }
     pub fn remove(&mut self, path: &str) {
+        Arc::make_mut(&mut self.1).remove(path);
         if self.0.contains_key(path) {
             Arc::make_mut(&mut self.0).remove(path);
         }

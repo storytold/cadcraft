@@ -508,6 +508,9 @@ fn load_in(d: &mut Drawing, name: &str, host: Option<&Path>, chosen: bool, cx: &
         Err(e) => e,
     };
     set_status(d, &key, status);
+    if let Some(b) = d.blocks.get_mut(&key) {
+        Arc::make_mut(b).xref_source = Some(Box::new(cadcraft_doc::XrefLoadInfo { path, overlay: b.xref_overlay, status, detail: detail.clone() }));
+    }
     (status, detail)
 }
 
@@ -636,6 +639,18 @@ fn import(d: &mut Drawing, key: &str, x: &Drawing, cx: &mut Ctx) -> Result<(), S
         }
         let mut nb = cadcraft_doc::Block::new(&format!("{key}|{name}"));
         nb.base = b.base;
+        if let Some(source) = &b.xref_source {
+            nb.xref_source = Some(source.clone());
+            nb.xref_stamp = b.xref_stamp;
+        } else if let Some(path) = &b.xref_path {
+            // Nested overlays are intentionally skipped by fetch.
+            nb.xref_source = Some(Box::new(cadcraft_doc::XrefLoadInfo {
+                path: path.clone(),
+                overlay: b.xref_overlay,
+                status: XrefStatus::NotLoaded,
+                detail: String::new(),
+            }));
+        }
         nb.description = b.description.clone();
         nb.anonymous = b.anonymous;
         nb.explodable = b.explodable;
@@ -684,10 +699,11 @@ fn set_status(d: &mut Drawing, key: &str, status: XrefStatus) {
 pub(crate) fn clear(d: &mut Drawing, key: &str) {
     let prefix = format!("{key}|");
     d.blocks.retain(|n, _| !has_prefix(n, &prefix));
-    if let Some(b) = d.blocks.get_mut(key)
-        && !b.entities.is_empty()
-    {
-        Arc::make_mut(b).entities = EntityStore::new();
+    if let Some(b) = d.blocks.get_mut(key) {
+        let b = Arc::make_mut(b);
+        b.entities = EntityStore::new();
+        b.xref_source = None;
+        b.xref_stamp = None;
     }
 }
 

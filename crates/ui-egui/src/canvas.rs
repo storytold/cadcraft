@@ -103,8 +103,32 @@ fn same_content(a: &ListKey, b: &ListKey) -> bool {
     (a.0, a.1, a.4, a.5, a.6, a.7) == (b.0, b.1, b.4, b.5, b.6, b.7)
 }
 
+/// A nested reference has no independently selectable entity in the host. Keep its
+/// transformed geometry separate so editing commands never target its parent.
+pub(crate) struct XrefHighlight {
+    uid: u64,
+    revision: u64,
+    space: cadcraft_doc::Space,
+    list: DisplayList,
+    indices: Vec<usize>,
+}
+
+impl XrefHighlight {
+    pub(crate) fn new(st: &cadcraft_engine::DocState, name: &str) -> Self {
+        let space = st.edit_space();
+        let list = cadcraft_render::build_xref_highlight(&st.doc, &space, name, &Default::default(), st.viewport_frozen());
+        let indices = (0..list.prims.len()).collect();
+        Self { uid: st.uid, revision: st.revision, space, list, indices }
+    }
+
+    fn paint(&self, painter: &egui::Painter, xf: &Xf, color: Color32) {
+        draw_highlight(painter, xf, &self.list, &self.indices, color, Look { width: 3.0, dashed: false });
+    }
+}
+
 #[derive(Default)]
 pub struct CanvasState {
+    pub(crate) xref_highlight: Option<XrefHighlight>,
     pub list: Option<DisplayList>,
     /// AREA's fixed selected-edge validation, reused across cursor movements.
     area_preview_cache: AreaPreviewCache,
@@ -476,6 +500,15 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
     let active_vp = &frame.active_vp;
     let active_clip = &frame.active_clip;
     let scale = frame.xf.scale;
+    if let Some(highlight) = &app.canvas.xref_highlight
+        && (!sel.is_empty()
+            || app.session.space() != highlight.space
+            || !app.session.state().is_ok_and(|s| (s.uid, s.revision) == (highlight.uid, highlight.revision))
+            || !app.ui.docking.layout().contains(&crate::docking::Panel::ExternalRefs)
+            || ui.rect_contains_pointer(rect) && ui.input(|i| i.pointer.primary_clicked()))
+    {
+        app.canvas.xref_highlight = None;
+    }
     let (hover, cursor) = (app.canvas.hover, app.canvas.cursor);
     app.canvas.hover_part.update(&app.session, hover, cursor, scale);
     // The active viewport's contents, drawn apart from the layout's list, under its own objects.
@@ -536,6 +569,9 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
             });
             let clipped = painter.with_clip_rect(bounds.intersect(rect));
             let c = &mut app.canvas;
+            if let Some(highlight) = &c.xref_highlight {
+                highlight.paint(&clipped, &xf, t.selection);
+            }
             if let Some(part) = &c.hover_part.list {
                 draw_hover_part(&clipped, &xf, part, t.hover, preview_look);
             } else if let Some(h) = c.hover
@@ -569,6 +605,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
         list: Some(list),
         list_gen,
         prim_index,
+        xref_highlight,
         hover,
         hover_part,
         gpu,
@@ -580,6 +617,9 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
         ..
     } = &mut app.canvas
     {
+        if let Some(highlight) = xref_highlight {
+            highlight.paint(painter, &xf, t.selection);
+        }
         if let Some(part) = &hover_part.list {
             draw_hover_part(painter, &xf, part, t.hover, preview_look);
         } else if let Some(h) = *hover

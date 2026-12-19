@@ -20,6 +20,20 @@ fn entity_layer(ctx: &Ctx, e: &Entity) -> u32 {
 }
 
 pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
+    if let Some(target) = ctx.find_xref {
+        let EntityKind::Insert(ins) = &e.kind else { return };
+        if ins.block.eq_ignore_ascii_case(target) {
+            // Resume ordinary drawing for this entire subtree, including its own descendants.
+            return entity(b, &Ctx { find_xref: None, ..ctx.clone() }, e);
+        }
+        if let Some(block) = ctx.d.block(&ins.block)
+            && (block.xref_path.is_some() || block.xref_source.is_some())
+            && !(target.get(..block.name.len()).is_some_and(|prefix| prefix.eq_ignore_ascii_case(&block.name))
+                && target.as_bytes().get(block.name.len()) == Some(&b'|'))
+        {
+            return;
+        }
+    }
     // Hidden by ISOLATEOBJECTS / HIDEOBJECTS (and so in viewports and plots too). A cancelled
     // build stops here (block contents come through here too).
     if ctx.d.is_hidden_object(e.handle) || b.opts.cancelled() {

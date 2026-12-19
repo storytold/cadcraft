@@ -718,6 +718,17 @@ mod tablebreak;
 pub use cellstyle::*;
 pub use tablebreak::*;
 
+/// Session-only provenance. Imported dependent blocks must remain ordinary blocks:
+/// setting xref_path on them would change drawing persistence and command targeting.
+#[derive(Clone, Debug, PartialEq)]
+pub struct XrefLoadInfo {
+    pub path: String,
+    pub overlay: bool,
+    pub status: XrefStatus,
+    /// Resolved filename on success, loader diagnostic on failure.
+    pub detail: String,
+}
+
 /// A block definition.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -755,6 +766,9 @@ pub struct Block {
     /// The parameters of an associative array when this is an array block.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub array: Option<crate::ArrayParams>,
+    /// Source details for the palette, including nested references.
+    #[serde(skip)]
+    pub xref_source: Option<Box<XrefLoadInfo>>,
     /// An xref's file as its loaded objects were read from it: size and modification time (as the
     /// system gives it, so a time before 1970 is kept too). Kept per drawing, so an edit in place (REFEDIT) can tell whether
     /// the file changed since this drawing loaded it (session state; not saved).
@@ -807,6 +821,7 @@ impl Block {
             units: 0,
             scale_uniformly: false,
             array: None,
+            xref_source: None,
             xref_stamp: None,
         }
     }

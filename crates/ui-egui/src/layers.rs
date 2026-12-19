@@ -17,6 +17,7 @@ use crate::theme::Tokens;
 struct LpmState {
     /// 0 = All, 1 = All Used Layers.
     filter: u8,
+    xref: Option<String>,
     search: String,
     selected: Option<String>,
     /// (layer, buffer) while renaming.
@@ -217,17 +218,34 @@ pub(crate) fn natural_lower(s: &str) -> String {
     s.to_lowercase()
 }
 
+pub(crate) fn show_xref(app: &mut CadApp, ctx: &egui::Context, name: String) {
+    let Ok(dst) = app.session.state() else { return };
+    let sid = egui::Id::unique("lpm_state").with(dst.uid);
+    ctx.data_mut(|d| d.insert_temp(sid, LpmState { xref: Some(name), ..Default::default() }));
+    app.ui.dialog = Some("layers".into());
+}
+
+fn belongs_to(layer: &str, name: &str) -> bool {
+    layer.get(..name.len()).is_some_and(|s| s.eq_ignore_ascii_case(name)) && layer.as_bytes().get(name.len()) == Some(&b'|')
+}
+
 /// The Layer Properties Manager window.
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let t = Tokens::get();
-    let sid = egui::Id::unique("lpm_state");
-    let mut st: LpmState = ctx.data_mut(|d| d.get_temp(sid)).unwrap_or_default();
     let mut actions: Vec<(&str, Value)> = Vec::new();
     let Ok(dst) = app.session.state() else {
         *open = false;
         return;
     };
+    let sid = egui::Id::unique("lpm_state").with(dst.uid);
+    let mut st: LpmState = ctx.data_mut(|d| d.get_temp(sid)).unwrap_or_default();
     let d = &dst.doc;
+    let mut refs: Vec<_> =
+        d.blocks.values().filter(|b| b.xref_path.is_some() || (b.name.contains('|') && b.xref_source.is_some())).map(|b| &b.name).collect();
+    refs.sort_by_cached_key(|s| s.to_lowercase().split('|').map(str::to_owned).collect::<Vec<_>>());
+    if st.xref.as_ref().is_some_and(|name| !refs.contains(&name)) {
+        st.xref = None;
+    }
     let cur = d.header.str("CLAYER", "0");
     let used = used_layers(d);
     let vp: Option<(Handle, cadcraft_doc::Viewport)> = dst.active_viewport();
@@ -244,6 +262,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let shown: Vec<Layer> = layers
         .into_iter()
         .filter(|l| st.filter == 0 || used.contains(&l.name.to_ascii_lowercase()))
+        .filter(|l| st.xref.as_ref().is_none_or(|name| belongs_to(&l.name, name)))
         .filter(|l| q.is_empty() || crate_wild(&q, &l.name.to_lowercase()))
         .collect();
     let title = match &vp {
@@ -338,8 +357,27 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
                     for (i, l) in ["All", "All Used Layers"].iter().enumerate() {
                         ui.horizontal(|ui| {
                             ui.add_space(if i == 0 { 0.0 } else { 14.0 });
-                            if ui.selectable_label(st.filter == i as u8, crate::i18n::t(l)).clicked() {
+                            if ui.selectable_label(st.xref.is_none() && st.filter == i as u8, crate::i18n::t(l)).clicked() {
+                                st.xref = None;
                                 st.filter = i as u8;
+                            }
+                        });
+                    }
+                    if !refs.is_empty() {
+                        ui.separator();
+                        ui.label(RichText::new(crate::tl!("External References")).strong());
+                        egui::ScrollArea::vertical().id_salt("xref-filters").max_height((avail - 125.0).max(48.0)).show(ui, |ui| {
+                            for name in refs {
+                                ui.horizontal(|ui| {
+                                    ui.add_space((name.matches('|').count() as f32 * 12.0).min(70.0));
+                                    let selected = st.xref.as_ref() == Some(name);
+                                    let label = name.rsplit('|').next().unwrap_or(name);
+                                    let response = ui.add(egui::Button::selectable(selected, label).truncate()).on_hover_text(name);
+                                    if response.clicked() {
+                                        st.filter = 0;
+                                        st.xref = Some(name.clone());
+                                    }
+                                });
                             }
                         });
                     }
@@ -686,6 +724,7 @@ fn layer_identity(
                 ui.painter().rect_filled(nr, 2.0, t.control_hover.gamma_multiply(0.5));
             }
             ui.painter().text(pos2(nr.left() + 4.0, nr.center().y), egui::Align2::LEFT_CENTER, &name, crate::theme::body(), t.text);
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, r.enabled(), selected, &name));
             if r.clicked() {
                 st.selected = Some(name.clone());
             }
@@ -773,6 +812,15 @@ mod tests {
     }
 
     /// Issue #29: just opening the dialog must not grow its window frame after frame.
+    #[test]
+    fn xref_layer_scope_matches_complete_ancestry() {
+        assert!(belongs_to("Site|Survey|Lines", "SITE"));
+        assert!(belongs_to("Site|Survey|Lines", "site|survey"));
+        assert!(!belongs_to("Site|Survey2|Lines", "Site|Survey"));
+        assert!(!belongs_to("Other|Survey|Lines", "Site|Survey"));
+        assert!(!belongs_to("Site", "Site"));
+    }
+
     #[test]
     fn dialog_keeps_its_height() {
         let mut session = cadcraft_engine::Session::new();

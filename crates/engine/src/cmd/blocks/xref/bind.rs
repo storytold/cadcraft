@@ -146,6 +146,8 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<(), Strin
     for name in bound_blocks {
         if let Some(b) = d.blocks.get_mut(&name) {
             let b = Arc::make_mut(b);
+            b.xref_source = None;
+            b.xref_stamp = None;
             let mut store = EntityStore::new();
             for e in b.entities.iter() {
                 let mut e = (**e).clone();
@@ -158,6 +160,8 @@ pub(crate) fn bind(d: &mut Drawing, key: &str, insert: bool) -> Result<(), Strin
     if let Some(b) = d.blocks.get_mut(&key) {
         let b = Arc::make_mut(b);
         b.xref_path = None;
+        b.xref_source = None;
+        b.xref_stamp = None;
         b.xref_overlay = false;
         b.xref_status = XrefStatus::NotLoaded;
     }

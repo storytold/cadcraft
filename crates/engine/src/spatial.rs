@@ -450,6 +450,7 @@ mod tests {
             units: 0,
             scale_uniformly: false,
             array: None,
+            xref_source: None,
             xref_stamp: None,
         };
         blk.entities

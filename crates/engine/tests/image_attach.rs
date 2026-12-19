@@ -426,3 +426,42 @@ fn many_files_are_loaded_together_and_reported_in_order() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn linked_previews_reload_without_editing_the_drawing() {
+    hooks();
+    let dir = folder("linked-previews");
+    let host = dir.join("linked.dxf");
+    let d = Drawing::new_metric();
+    std::fs::write(&host, cadcraft_io::write(&d, "linked.dxf").unwrap()).unwrap();
+    std::fs::write(dir.join("photo.png"), png()).unwrap();
+    let mut s = Session::new();
+    open(&mut s, &host);
+    s.execute("line", &json!({"points":[[0.,0.],[5.,8.]]})).unwrap();
+    std::fs::write(dir.join("plan.pdf"), cadcraft_io::write(s.doc().unwrap(), "plan.pdf").unwrap()).unwrap();
+    for file in ["photo.png", "plan.pdf"] {
+        s.execute("imageattach", &json!({"path":file,"width":45.})).unwrap();
+    }
+    s.execute("qsave", &json!({})).unwrap();
+    let mut s = Session::new();
+    open(&mut s, &host);
+    let before = images(&s);
+    assert_eq!(before.len(), 2);
+    assert!(s.doc().unwrap().rasters.get("plan.pdf").is_some());
+    let q = |s: &mut Session| s.execute("image", &json!({"checkChanges":true})).unwrap()["images"].clone();
+    assert_eq!(q(&mut s)[0]["changed"], false);
+    std::fs::write(dir.join("photo.png"), b"broken").unwrap();
+    assert_eq!(q(&mut s)[0]["changed"], true);
+    let reload = json!({"option":"reload","path":"photo.png"});
+    assert!(s.execute("image", &reload).is_err());
+    assert!(s.doc().unwrap().rasters.get("photo.png").is_some(), "failed reload preserves previous pixels");
+    std::fs::write(dir.join("photo.png"), png()).unwrap();
+    s.execute("image", &reload).unwrap();
+    assert_eq!(q(&mut s)[0]["changed"], false);
+    s.execute("image", &json!({"option":"unload","path":"plan.pdf"})).unwrap();
+    assert_eq!(listed(&mut s)[1]["status"], "Unloaded");
+    s.execute("image", &json!({"option":"reload","path":"plan.pdf"})).unwrap();
+    assert_eq!(listed(&mut s)[1]["status"], "Loaded");
+    assert_eq!(images(&s), before);
+    assert!(!s.state().unwrap().is_dirty());
+}

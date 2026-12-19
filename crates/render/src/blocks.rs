@@ -35,6 +35,7 @@ pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
         top: ctx.top,
         frozen: ctx.frozen,
         selecting: ctx.selecting,
+        find_xref: ctx.find_xref,
         vp_colors: ctx.vp_colors,
         // The reference's own linetype scale (group 48) multiplies that of the objects inside,
         // as LTSCALE does for the drawing (tests/block_ltscale.rs).
@@ -192,13 +193,18 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
                     if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
                         b.spend();
                     }
-                    xclip_frame(b, ctx, region, rgb);
+                    if ctx.find_xref.is_none() {
+                        xclip_frame(b, ctx, region, rgb);
+                    }
                 }
                 if stop {
                     break 'copies;
                 }
             }
         }
+    }
+    if ctx.find_xref.is_some() {
+        return;
     }
     // Attributes are cut by the reference's clip too.
     let attr_clip = ctx.d.block(&ins.block).and_then(|blk| xclip_region(ins, &ctx.xf.then_before(ins.transform(blk.base.xy()))));

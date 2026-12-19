@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 
-use cadcraft_doc::{Drawing, EntityKind, Image, Raster};
+use cadcraft_doc::{Drawing, EntityKind, Image, ImageSource, Raster};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -38,14 +38,14 @@ const MAX_PATH: usize = 4096;
 pub fn specs() -> Vec<CommandSpec> {
     vec![
         CommandSpec::new("imageattach", "Raster Image Reference...", run_imageattach).alias(&["iat"]).params(
-            "{path: PNG/JPEG/BMP/TIFF file (saved as given; a relative path is relative to this drawing's folder), data?: base64 file contents \
+            "{path: PNG/JPEG/BMP/TIFF file or linked first-page PDF preview (saved as given; a relative path is relative to this drawing's folder), data?: base64 file contents \
              (instead of reading `path`), at?: [x,y] lower-left corner (default 0,0), scale?: number (default 1: the image is one drawing unit \
              wide), width?: width in drawing units (instead of `scale`), rotation? (degrees), name? (default: the file name)} → {name, handle, \
              path, pixels: [w, h], size: [w, h]}",
         ),
         CommandSpec::new("image", "Raster Images", run_image)
             .alias(&["im"])
-            .params("{} → {images: [{name, path, foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h]}]}")
+            .params("{option?: list|reload|unload, path?: exact saved path, checkChanges?: bool} → {images: [{name, path, foundAt, status: Loaded|Unloaded|Not Found|Not loaded, references, pixels?: [w, h], changed?: bool}]}")
             .noundo(),
         CommandSpec::new("imageframe", "Image Frame", run_imageframe)
             .params("{value?: 0|1|2} (none: report) → {value, message}")
@@ -88,6 +88,12 @@ fn paths(d: &Drawing) -> Vec<String> {
 fn full_path(path: &str) -> bool {
     let b = path.trim().as_bytes();
     std::path::Path::new(path.trim()).is_absolute() || b.starts_with(b"\\\\") || matches!(b, [d, b':', b'\\' | b'/', ..] if d.is_ascii_alphabetic())
+}
+
+fn source(path: &str, host: Option<&str>) -> ImageSource {
+    let file = super::blocks::xref::find_file(path, host);
+    let stamp = file.as_deref().and_then(super::blocks::xref::load::stamp);
+    ImageSource { file, stamp, unloaded: false }
 }
 
 /// The contents of the image file saved as `path` in a drawing at `host`.
@@ -140,7 +146,7 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
     }
     let mut rasters = st.doc.rasters.clone();
     let notes = load_missing(&paths, st.path.as_deref(), &mut rasters);
-    if !rasters.is_empty() {
+    if !rasters.is_empty() || !notes.is_empty() {
         // Loading pixels is not a change to the drawing. A drawing counts as unchanged while
         // it is the very one that was saved, so the saved one follows.
         let unchanged = Arc::ptr_eq(&st.doc, &st.saved);
@@ -163,10 +169,11 @@ fn load_missing(paths: &[String], host: Option<&str>, rasters: &mut cadcraft_doc
         missing.truncate(MAX_IMAGE_FILES);
         notes.push(format!("Images: only the first {MAX_IMAGE_FILES} image files are loaded"));
     }
+    let sources: Vec<_> = missing.iter().map(|p| source(p, host)).collect();
     let decoded = decode_files(&missing, host);
     // Kept in the order the drawing uses them, up to the memory limit.
     let mut kept_bytes = 0u64;
-    for (path, result) in missing.iter().zip(decoded) {
+    for ((path, result), info) in missing.iter().zip(decoded).zip(sources) {
         match result {
             Ok(r) => {
                 kept_bytes = kept_bytes.saturating_add(bytes_of(&r));
@@ -178,6 +185,7 @@ fn load_missing(paths: &[String], host: Option<&str>, rasters: &mut cadcraft_doc
             }
             Err(e) => notes.push(format!("Image {path}: {e}")),
         }
+        rasters.set_source(path, info);
     }
     notes
 }
@@ -408,6 +416,13 @@ pub(crate) fn run_imageattach(s: &mut Session, p: &Value) -> Result<Value> {
     if p.get("name").is_some_and(|n| !(n.is_null() || n.is_string())) {
         return Err(bad(ID, "`name` must be text"));
     }
+    let info = if p.get("data").is_some() {
+        ImageSource::default()
+    } else if let Some(info) = s.doc()?.rasters.source(&path).filter(|_| s.doc().is_ok_and(|d| d.rasters.get(&path).is_some())) {
+        info.clone()
+    } else {
+        source(&path, s.state()?.path.as_deref())
+    };
     let raster = pixels(s, p, &path)?;
     let (w, h) = (f64::from(raster.width()), f64::from(raster.height()));
     // One pixel in drawing units, along the image's bottom edge (`u`) and its left edge (`v`).
@@ -428,7 +443,9 @@ pub(crate) fn run_imageattach(s: &mut Session, p: &Value) -> Result<Value> {
         name: name.clone(),
         ..Image::default()
     };
-    s.doc_mut()?.rasters.insert(&path, raster);
+    let d = s.doc_mut()?;
+    d.rasters.insert(&path, raster);
+    d.rasters.set_source(&path, info);
     let handle = s.add_entity(EntityKind::Image(image))?;
     Ok(json!({ "name": name, "handle": handle.hex(), "path": path, "pixels": [w, h], "size": [place.width, pixel * h] }))
 }
@@ -504,8 +521,50 @@ fn pixels(s: &Session, p: &Value, path: &str) -> Result<Arc<Raster>> {
     Ok(Arc::new(decode(&bytes).map_err(|e| bad(ID, format!("{path}: {e}")))?))
 }
 
-fn run_image(s: &mut Session, _p: &Value) -> Result<Value> {
+/// Refresh session pixels without changing placement, clipping, undo history or dirty state.
+fn refresh(s: &mut Session, path: &str, host: Option<&str>, unload: bool) -> Result<Value> {
+    let d = s.doc()?;
+    if !images(d).any(|i| i.path == path) {
+        return Err(bad("image", "unknown image path"));
+    }
+    let mut info = source(path, host);
+    info.unloaded = unload;
+    let replacement = if unload {
+        None
+    } else {
+        let pixels = read_file(path, host).and_then(|b| decode(&b)).map_err(|e| bad("image", format!("{path}: {e}")))?;
+        let used = paths(d).into_iter().filter(|p| p != path).filter_map(|p| d.rasters.get(&p)).map(|r| bytes_of(r)).sum::<u64>();
+        if used.saturating_add(bytes_of(&pixels)) > MAX_LOADED_BYTES {
+            return Err(bad("image", over_limit(path)));
+        }
+        Some(Arc::new(pixels))
+    };
+    let st = s.state_mut()?;
+    let unchanged = Arc::ptr_eq(&st.doc, &st.saved);
+    let rasters = &mut Arc::make_mut(&mut st.doc).rasters;
+    if let Some(r) = replacement {
+        rasters.insert(path, r);
+    } else {
+        rasters.remove(path);
+    }
+    rasters.set_source(path, info);
+    if unchanged {
+        st.saved = st.doc.clone();
+    }
+    st.revision += 1;
+    Ok(describe(&st.doc, path, host))
+}
+
+fn run_image(s: &mut Session, p: &Value) -> Result<Value> {
     let host = s.state()?.path.clone();
+    match str_param(p, "option").unwrap_or("list") {
+        action @ ("reload" | "unload") => {
+            let path = str_param(p, "path").ok_or_else(|| bad("image", "path is required"))?;
+            return refresh(s, path, host.as_deref(), action == "unload");
+        }
+        "list" => {}
+        _ => return Err(bad("image", "expected list, reload or unload")),
+    }
     let d = s.doc()?;
     // Per file: its definition name and how many images show it.
     let mut uses: BTreeMap<&str, (&str, usize)> = BTreeMap::new();
@@ -519,6 +578,13 @@ fn run_image(s: &mut Session, _p: &Value) -> Result<Value> {
             let mut row = describe(d, path, host.as_deref());
             row["name"] = json!(name);
             row["references"] = json!(references);
+            if super::bool_or(p, "checkChanges", false) {
+                let old = d.rasters.source(path);
+                let now = source(path, host.as_deref());
+                row["changed"] = json!(old.is_some_and(|o| !o.unloaded
+                    && (o.stamp.is_some() || d.rasters.get(path).is_none())
+                    && (o.file != now.file || o.stamp != now.stamp)));
+            }
             row
         })
         .collect();
@@ -532,6 +598,7 @@ fn describe(d: &Drawing, path: &str, host: Option<&str>) -> Value {
     let found_at = super::blocks::xref::find_file(path, host).map(|f| f.to_string_lossy().into_owned());
     let status = match (loaded, &found_at) {
         (Some(_), _) => "Loaded",
+        (None, _) if d.rasters.source(path).is_some_and(|s| s.unloaded) => "Unloaded",
         (None, None) => "Not Found",
         // The file is there but could not be read as an image.
         (None, Some(_)) => "Not loaded",

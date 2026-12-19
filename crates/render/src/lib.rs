@@ -100,6 +100,8 @@ struct Ctx<'a> {
     /// block is then kept whatever layers are given as frozen
     /// ([`cadcraft_doc::point_on_defpoints`]).
     selecting: bool,
+    /// While locating a nested reference, traverse inserts without emitting ancestor geometry.
+    find_xref: Option<&'a str>,
     /// Per-viewport layer colour overrides of the viewport being drawn.
     vp_colors: &'a [(String, Color)],
     /// Extra linetype scale for model space seen through a viewport: 1 / viewport scale when
@@ -787,7 +789,7 @@ mod viewports;
 pub use dim_block::dim_block_entities;
 pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
-pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot};
+pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot, build_xref_highlight};
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
 pub use text_entity::{fitted_text_entity, layout_mtext_entity, place_text_entity, style_font, text_align};
