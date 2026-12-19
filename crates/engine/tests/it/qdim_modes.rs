@@ -129,3 +129,14 @@ fn qdim_prompts() {
         .collect();
     assert_eq!(new.iter().map(span).collect::<Vec<_>>(), vec![(30.0, 60.0), (0.0, 60.0)]);
 }
+
+#[test]
+fn ordinate_without_a_datum_measures_from_the_ucs_origin() {
+    let (mut s, hs) = session();
+    s.execute("ucs", &json!({ "option": "origin", "origin": [10, 0] })).unwrap();
+    let r = s.execute("qdim", &json!({ "handles": hs, "at": [0, 5], "mode": "ordinate" })).unwrap();
+    let o = dims(&s, &r);
+    assert!(o.iter().all(|d| d.defpt.xy() == Vec2::new(10.0, 0.0)));
+    let v: Vec<String> = o.iter().map(|d| cadcraft_engine::render::dimension_in(s.doc().unwrap(), d).value).collect();
+    assert_eq!(v, vec!["10.0000", "0.0000", "20.0000", "50.0000"]);
+}
