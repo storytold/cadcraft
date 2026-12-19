@@ -106,8 +106,8 @@ impl Preference {
     pub fn for_picker() -> Vec<Self> {
         let mut rest: Vec<Self> = Self::ALL
             .into_iter()
-            .filter(|p| !matches!(p, Self::Auto | Self::English))
-            .filter(|p| LANGUAGES.iter().find(|l| l.code.eq_ignore_ascii_case(p.code())).is_some_and(|l| !l.source.is_empty()))
+            // Hide Traditional Chinese until its catalog from craft-i18n is wired in.
+            .filter(|p| !matches!(p, Self::Auto | Self::English | Self::TraditionalChinese))
             .collect();
         rest.sort_by_cached_key(|p| name_sort_key(p.native_name()));
         [Self::Auto, Self::English].into_iter().chain(rest).collect()
@@ -669,7 +669,7 @@ mod picker_order_tests {
     fn picker_lists_auto_and_english_first_then_names_alphabetically() {
         let order = Preference::for_picker();
         assert_eq!(&order[..2], &[Preference::Auto, Preference::English]);
-        assert_eq!(order.len(), Preference::ALL.len() - 3);
+        assert_eq!(order.len(), Preference::ALL.len() - 1);
         let keys: Vec<String> = order[2..].iter().map(|p| name_sort_key(p.native_name())).collect();
         assert!(keys.windows(2).all(|w| w[0] <= w[1]), "{keys:?}");
         let pos = |p: Preference| order.iter().position(|q| *q == p).unwrap_or(usize::MAX);
