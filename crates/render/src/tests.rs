@@ -1800,16 +1800,17 @@ fn bylayer_run_mtext() -> EntityKind {
 
 #[test]
 fn mtext_inline_bylayer_on_layer_0_in_a_block_takes_the_references_layer() {
-    // A blue MTEXT on layer 0 in a block inserted on a red layer: the `\C256;` run is red.
+    // A blue MTEXT on layer 0 in a green block reference on a red layer: the `\C256;` run is red, not green.
     let mut d = Drawing::new_imperial();
     d.layers.push(cadcraft_doc::Layer { name: "Red".into(), color: Color::Index(1), ..Default::default() });
     let mut blk = cadcraft_doc::Block::new("T");
     blk.entities.push(block_entity(1, Common { color: Color::Index(5), ..Common::default() }, bylayer_run_mtext()));
     d.blocks.insert("T".into(), std::sync::Arc::new(blk));
-    d.add(&Space::Model, Common { layer: "Red".into(), ..Common::default() }, insert_of("T")).unwrap();
+    d.add(&Space::Model, Common { layer: "Red".into(), color: Color::Index(3), ..Common::default() }, insert_of("T")).unwrap();
     let l = build(&d, &Space::Model, &Options::default());
     let colours: Vec<Rgb> = l.prims.iter().map(|p| p.color).collect();
     assert!(colours.contains(&Rgb(255, 0, 0)), "ByLayer run in the reference's red: {colours:?}");
+    assert!(!colours.contains(&Rgb(0, 255, 0)), "no run in the reference's own green: {colours:?}");
     assert!(colours.contains(&Rgb(0, 0, 255)), "plain run in the object's blue: {colours:?}");
 }
 
