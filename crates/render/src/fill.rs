@@ -5,6 +5,8 @@ use cadcraft_geom::{MAX_TESSELLATED_POINTS, Polyline, Segment, Vec2};
 
 use crate::pen::MITER_LIMIT;
 
+use crate::work::WorkBudget;
+
 /// Triangulate an even-odd region bounded by closed loops (holes allowed) by cutting it into
 /// horizontal slabs at every vertex y and emitting trapezoids. Two edges that cross inside a slab
 /// (a bowtie, two loops crossing each other) swap order there, so such a slab is cut again at the
@@ -55,111 +57,251 @@ fn triangulate_evenodd_within(loops: &[Vec<Vec2>], max: usize) -> (Vec<Vec2>, bo
     triangulate_within(loops, max, Rule::EvenOdd)
 }
 
-/// The region of `loops` by `rule`, with the triangles stopping once they pass `max` points.
-fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>, bool) {
-    // Each edge bottom to top, with +1 when its loop runs up it and -1 when down.
-    let mut edges: Vec<(Vec2, Vec2)> = Vec::new();
-    let mut winds: Vec<i32> = Vec::new();
-    for l in loops {
-        let n = l.len();
-        if n < 3 {
-            continue;
-        }
-        for i in 0..n {
-            let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
-            if (a.y - b.y).abs() > 1e-15 && a.is_finite() && b.is_finite() {
-                edges.push(if a.y < b.y { (a, b) } else { (b, a) });
-                winds.push(if a.y < b.y { 1 } else { -1 });
-            }
-        }
+/// The same triangulation as [`triangulate_evenodd`], charged to `budget` before every scan,
+/// allocation and write it makes. `None` once the work or the output cap is spent, or when a cap
+/// would leave part of the region out: a caller then refuses the whole region rather than using a
+/// partial triangulation.
+pub(crate) fn triangulate_evenodd_bounded(loops: &[Vec<Vec2>], budget: &mut WorkBudget) -> Option<Vec<Vec2>> {
+    triangulate::<false>(loops, MAX_FILL_POINTS, Rule::EvenOdd, Some(budget), None).and_then(|(tris, whole)| whole.then_some(tris))
+}
+
+/// Charge `units` to the optional budget; an unbounded call (the renderer's fill) never spends.
+fn spend(budget: &mut Option<&mut WorkBudget>, units: usize) -> bool {
+    match budget {
+        Some(b) => b.spend(units),
+        None => true,
     }
+}
+
+/// Charge `verts` vertices appended to a list that will then hold `len`, against the optional
+/// budget; false when a bounded call is spent or would pass its output cap.
+fn keep(budget: &mut Option<&mut WorkBudget>, len: usize, verts: usize) -> bool {
+    match budget {
+        Some(b) => b.keep(len, verts),
+        None => true,
+    }
+}
+
+/// Comparisons a sort of `n` items is charged (at most `n × ceil(log2 n)`); shared with the
+/// bounded clip probes, which hold a crossing buffer to the same charge.
+pub(crate) fn sort_cost(n: usize) -> usize {
+    n.saturating_mul(usize::BITS.saturating_sub(n.leading_zeros()) as usize)
+}
+
+/// One filled slab and the original sides it follows.
+pub(crate) struct Slab {
+    pub corners: [Vec2; 4],
+    pub sides: [(Vec2, Vec2); 2],
+}
+
+/// Image masks keep raw vertices, including closely spaced ones. Use the renderer's slab
+/// calculation without its fill simplifications, and refuse incomplete work. Non-finite raw
+/// paths are rejected by the CPU mask, rather than repaired by dropping vertices.
+pub(crate) fn image_slabs(outline: &[Vec2], budget: &mut WorkBudget) -> Option<Vec<Slab>> {
+    if !budget.spend(outline.len()) {
+        return None;
+    }
+    if !crate::clip_outline_is_finite(outline) {
+        return Some(Vec::new());
+    }
+    if !budget.spend(outline.len().saturating_mul(2)) {
+        return None;
+    }
+    if crate::image_region::no_area(outline)? {
+        return Some(Vec::new());
+    }
+    if !budget.keep(outline.len(), outline.len()) {
+        return None;
+    }
+    let loops = [outline.to_vec()];
+    let mut slabs = Vec::new();
+    let (_, whole) = triangulate::<true>(&loops, MAX_FILL_POINTS, Rule::EvenOdd, Some(budget), Some(&mut slabs))?;
+    whole.then_some(slabs)
+}
+
+type FillEdge = ((Vec2, Vec2), i32);
+type Crossing = (f64, f64, f64, i32);
+
+fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>, bool) {
+    triangulate::<false>(loops, max, rule, None, None).unwrap_or((Vec::new(), false))
+}
+
+/// Advance the edge sweep to the edges that cross this slab.
+fn active_edges<const RAW: bool>(
+    edges: &[FillEdge],
+    next: &mut usize,
+    active: &mut Vec<FillEdge>,
+    (y0, y1): (f64, f64),
+    budget: &mut Option<&mut WorkBudget>,
+) -> Option<()> {
+    let ym = (y0 + y1) / 2.0;
+    while let Some(e) = edges.get(*next) {
+        if e.0.0.y > if RAW { y0 } else { ym } {
+            break;
+        }
+        if !keep(budget, active.len().saturating_add(1), 1) {
+            return None;
+        }
+        active.push(*e);
+        *next += 1;
+    }
+    if !spend(budget, active.len()) {
+        return None;
+    }
+    active.retain(|e| if RAW { e.0.1.y >= y1 } else { e.0.1.y > ym });
+    Some(())
+}
+
+/// Reserve work for the slab boundaries and the subsequent edge sort before making the list.
+fn slab_boundaries<const RAW: bool>(edges: &[FillEdge], budget: &mut Option<&mut WorkBudget>) -> Option<Vec<f64>> {
+    let ys_len = edges.len().saturating_mul(2);
+    if !keep(budget, ys_len, ys_len.saturating_add(sort_cost(ys_len)).saturating_add(ys_len)) || !spend(budget, sort_cost(edges.len())) {
+        return None;
+    }
+    let mut ys: Vec<f64> = edges.iter().flat_map(|((a, b), _)| [a.y, b.y]).collect();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup_by(|a, b| if RAW { *a == *b } else { (*a - *b).abs() < 1e-12 });
+    Some(ys)
+}
+
+/// The shared slab calculation. RAW preserves raw mask vertices; normal fills keep their
+/// existing simplifications. Const specialization leaves normal fill work and storage unchanged.
+fn triangulate<const RAW: bool>(
+    loops: &[Vec<Vec2>],
+    max: usize,
+    rule: Rule,
+    mut budget: Option<&mut WorkBudget>,
+    mut slabs: Option<&mut Vec<Slab>>,
+) -> Option<(Vec<Vec2>, bool)> {
+    let exact = RAW;
+    let mut edges = fill_edges::<RAW>(loops, &mut budget)?;
     if edges.is_empty() {
-        return (Vec::new(), true);
+        return Some((Vec::new(), true));
     }
     if edges.len() > MAX_FILL_EDGES {
-        return (Vec::new(), false);
+        return Some((Vec::new(), false));
     }
-    let close = nonzero_close(loops, &edges);
-    let mut ys: Vec<f64> = edges.iter().flat_map(|(a, b)| [a.y, b.y]).collect();
-    ys.sort_by(f64::total_cmp);
-    ys.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
-    let mut edges: Vec<((Vec2, Vec2), i32)> = edges.into_iter().zip(winds).collect();
+    let ys = slab_boundaries::<RAW>(&edges, &mut budget)?;
+    let close = if rule == Rule::NonZero { nonzero_close(loops, &edges) } else { 0.0 };
     edges.sort_by(|a, b| a.0.0.y.total_cmp(&b.0.0.y));
     let mut out = Vec::new();
-    let mut active: Vec<((Vec2, Vec2), i32)> = Vec::new();
+    let mut active: Vec<FillEdge> = Vec::new();
     let mut next = 0usize;
     // Slabs created by cutting at crossings, over the whole region; past this the remaining
     // crossings are left unsplit rather than letting a hostile input run away.
     let mut cuts_left = MAX_CROSSING_CUTS;
     let mut visits = 0usize;
     let mut pending: Vec<(f64, f64)> = Vec::new();
+    let mut crossings: Vec<RawCrossing> = Vec::new();
     for w in ys.windows(2) {
         let (Some(&y0), Some(&y1)) = (w.first(), w.get(1)) else { continue };
-        let ym = (y0 + y1) / 2.0;
-        while let Some(e) = edges.get(next) {
-            if e.0.0.y <= ym {
-                active.push(*e);
-                next += 1;
-            } else {
-                break;
-            }
+        if !spend(&mut budget, 1) {
+            return None;
         }
-        active.retain(|e| e.0.1.y > ym);
+        active_edges::<RAW>(&edges, &mut next, &mut active, (y0, y1), &mut budget)?;
+        if !keep(&mut budget, 1, 1) {
+            return None;
+        }
         pending.clear();
+        crossings.clear();
         pending.push((y0, y1));
         while let Some((ya, yb)) = pending.pop() {
-            visits = visits.saturating_add(active.len().max(1));
-            if visits > MAX_FILL_VISITS {
-                return (out, false);
+            if !exact {
+                visits = visits.saturating_add(active.len().max(1));
+                if visits > MAX_FILL_VISITS {
+                    return Some((out, false));
+                }
             }
-            let ymid = (ya + yb) / 2.0;
-            let mut xs: Vec<(f64, f64, f64, i32)> = active.iter().map(|(e, w)| (x_at(e, ymid), x_at(e, ya), x_at(e, yb), *w)).collect();
-            xs.sort_by(|a, b| a.0.total_cmp(&b.0));
+            if !spend(&mut budget, 1) {
+                return None;
+            }
+            if !spend(&mut budget, active.len()) {
+                return None;
+            }
+            let xs = slab_crossings::<RAW>(&active, ya, yb, &crossings, &mut budget)?;
             if cuts_left > 0 {
+                if !keep(&mut budget, xs.len(), xs.len()) {
+                    return None;
+                }
                 let mut cuts: Vec<f64> = Vec::new();
                 for pair in xs.windows(2) {
                     let (Some(l), Some(r)) = (pair.first(), pair.get(1)) else { continue };
-                    if let Some(y) = crossing_y(l, r, ya, yb) {
+                    if let Some(y) = crossing_y(l, r, ya, yb, exact) {
+                        if exact && !retain_raw_crossing([l, r], &active, (ya, yb), y, &mut crossings, &mut budget)? {
+                            continue;
+                        }
                         cuts.push(y);
                     }
                 }
                 if !cuts.is_empty() {
+                    if !spend(&mut budget, sort_cost(cuts.len())) {
+                        return None;
+                    }
                     cuts.sort_by(f64::total_cmp);
-                    cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+                    cuts.dedup_by(|a, b| if exact { *a == *b } else { (*a - *b).abs() < 1e-12 });
+                    if exact && cuts.len() > cuts_left {
+                        return None;
+                    }
                     cuts.truncate(cuts_left);
                     cuts_left -= cuts.len();
                     // Push the parts top-down so the lowest is processed first.
                     let mut top = yb;
                     for &c in cuts.iter().rev() {
+                        if !keep(&mut budget, pending.len().saturating_add(1), 1) {
+                            return None;
+                        }
                         pending.push((c, top));
                         top = c;
+                    }
+                    if !keep(&mut budget, pending.len().saturating_add(1), 1) {
+                        return None;
                     }
                     pending.push((ya, top));
                     continue;
                 }
             }
+            if exact && cuts_left == 0 && !spend(&mut budget, xs.len()) {
+                return None;
+            }
+            if exact
+                && cuts_left == 0
+                && xs.windows(2).any(|w| w.first().zip(w.get(1)).is_some_and(|(l, r)| crossing_y(l, r, ya, yb, true).is_some()))
+            {
+                return None;
+            }
             // Past the cap the slabs from this one up are left out. It is checked before a slab
             // that adds triangles rather than after the one that passed it, so the triangles are
             // the same and a region whose last slab passes it is whole.
             if xs.len() >= 2 && out.len() > max {
-                return (out, false);
+                return Some((out, false));
             }
-            let mut trapezoid = |l: &(f64, f64, f64, i32), r: &(f64, f64, f64, i32)| {
+            let mut emit = |l: &Crossing, r: &Crossing| -> Option<()> {
                 let (a, b, c, d) = (Vec2::new(l.1, ya), Vec2::new(r.1, ya), Vec2::new(r.2, yb), Vec2::new(l.2, yb));
-                out.extend_from_slice(&[a, b, c, a, c, d]);
+                if exact
+                    && let Some(slab) = image_slab([a, b, c, d], [l, r], &active, &crossings, &mut budget)?
+                    && let Some(slabs) = slabs.as_mut()
+                {
+                    if !keep(&mut budget, slabs.len().saturating_add(1).saturating_mul(4), 4) {
+                        return None;
+                    }
+                    slabs.push(slab);
+                }
+                if !exact {
+                    if !keep(&mut budget, out.len().saturating_add(6), 6) {
+                        return None;
+                    }
+                    out.extend_from_slice(&[a, b, c, a, c, d]);
+                }
+                Some(())
             };
             match rule {
                 Rule::EvenOdd => {
                     for pair in xs.chunks(2) {
                         if let [l, r] = pair {
-                            trapezoid(l, r);
+                            emit(l, r)?;
                         }
                     }
                 }
-                // From where the winding leaves 0 to where it comes back, as one trapezoid. Edges
-                // that meet across the whole slab (within `close`: two pieces' edges on one line,
-                // from different end points) count as one place, so pieces that only touch there
-                // leave no gap between them.
                 Rule::NonZero => {
                     let mut wind = 0;
                     let mut from = None;
@@ -181,21 +323,189 @@ fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>
                             && wind == 0
                             && let Some(l) = from.take()
                         {
-                            trapezoid(&l, last);
+                            emit(&l, last)?;
                         }
                     }
                 }
             }
         }
     }
-    (out, true)
+    Some((out, true))
+}
+
+fn fill_edges<const RAW: bool>(loops: &[Vec<Vec2>], budget: &mut Option<&mut WorkBudget>) -> Option<Vec<FillEdge>> {
+    let exact = RAW;
+    let mut edges: Vec<FillEdge> = Vec::new();
+    for l in loops {
+        let n = l.len();
+        if n < 3 {
+            continue;
+        }
+        if !spend(budget, n) {
+            return None;
+        }
+        if exact && !keep(budget, n.saturating_mul(2), n) {
+            return None;
+        }
+        for i in 0..n {
+            let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
+            if (if exact { a.y != b.y } else { (a.y - b.y).abs() > 1e-15 }) && a.is_finite() && b.is_finite() {
+                if !keep(budget, edges.len().saturating_add(1), 1) {
+                    return None;
+                }
+                edges.push(if a.y < b.y { ((a, b), 1) } else { ((b, a), -1) });
+            }
+        }
+    }
+    if exact {
+        edges = raw_parity_edges(edges, budget)?;
+    }
+    Some(edges)
+}
+
+fn raw_parity_edges(edges: Vec<FillEdge>, budget: &mut Option<&mut WorkBudget>) -> Option<Vec<FillEdge>> {
+    // Identical undirected sides cancel under even-odd fill. Do this before the slab scan:
+    // dense repetitions then cost input sorting, rather than quadratic active-edge scans.
+    // Different splits are intentionally left for the shared fill calculation to resolve.
+    if !spend(budget, sort_cost(edges.len()).saturating_mul(2)) {
+        return None;
+    }
+    let key = |p: Vec2| (if p.x == 0.0 { 0 } else { p.x.to_bits() }, if p.y == 0.0 { 0 } else { p.y.to_bits() });
+    let mut odd = std::collections::BTreeMap::new();
+    for ((a, b), wind) in edges {
+        let pair = (key(a), key(b));
+        if odd.remove(&pair).is_none() {
+            odd.insert(pair, ((a, b), wind));
+        }
+    }
+    Some(odd.into_values().collect())
+}
+
+fn slab_crossings<const RAW: bool>(
+    active: &[FillEdge],
+    ya: f64,
+    yb: f64,
+    crossings: &[RawCrossing],
+    budget: &mut Option<&mut WorkBudget>,
+) -> Option<Vec<Crossing>> {
+    let exact = RAW;
+    let ymid = (ya + yb) / 2.0;
+    if exact && !spend(budget, active.len().saturating_mul(crossings.len()).saturating_mul(4)) {
+        return None;
+    }
+    if !keep(budget, active.len(), sort_cost(active.len())) {
+        return None;
+    }
+    let mut xs: Vec<Crossing> = active
+        .iter()
+        .map(|(e, wind)| {
+            let (a, b) = if exact { (raw_x_at(e, ya, crossings), raw_x_at(e, yb, crossings)) } else { (x_at(e, ya), x_at(e, yb)) };
+            (if exact { a * 0.5 + b * 0.5 } else { x_at(e, ymid) }, a, b, *wind)
+        })
+        .collect();
+    if exact && !spend(budget, xs.len()) {
+        return None;
+    }
+    if exact && xs.iter().any(|v| !v.0.is_finite() || !v.1.is_finite() || !v.2.is_finite()) {
+        return None;
+    }
+    xs.sort_by(|a, b| {
+        let order = a.0.total_cmp(&b.0);
+        if exact { order.then(a.1.total_cmp(&b.1)).then(a.2.total_cmp(&b.2)) } else { order }
+    });
+    Some(xs)
+}
+
+/// One actual side crossing retained through the shared slab split. It is used only by raw
+/// image masks; normal fill arithmetic and its simplifications stay unchanged.
+struct RawCrossing {
+    point: Vec2,
+    sides: [(Vec2, Vec2); 2],
+}
+
+// A crossing is one vertex even when interpolation on its two source lines rounds
+// differently. Retain that event for both subslabs instead of inverting the lower tip.
+fn retain_raw_crossing(
+    pair: [&Crossing; 2],
+    active: &[FillEdge],
+    (ya, yb): (f64, f64),
+    y: f64,
+    crossings: &mut Vec<RawCrossing>,
+    budget: &mut Option<&mut WorkBudget>,
+) -> Option<bool> {
+    let [l, r] = pair;
+    let left = raw_side(l, active, ya, yb, crossings, budget)?;
+    let right = raw_side(r, active, ya, yb, crossings, budget)?;
+    if crate::image_region::same_line(left, right)? {
+        return Some(false);
+    }
+    if !spend(budget, crossings.len().saturating_mul(8)) {
+        return None;
+    }
+    let point = Vec2::new(raw_x_at(&left, y, crossings) * 0.5 + raw_x_at(&right, y, crossings) * 0.5, y);
+    if !point.is_finite() {
+        return None;
+    }
+    if crossings.iter().any(|c| c.point.y == y && (c.sides.contains(&left) || c.sides.contains(&right)) && c.point != point) {
+        return None;
+    }
+    if !keep(budget, crossings.len().saturating_add(1).saturating_mul(5), 5) {
+        return None;
+    }
+    crossings.push(RawCrossing { point, sides: [left, right] });
+    Some(true)
+}
+
+fn raw_x_at(e: &(Vec2, Vec2), y: f64, crossings: &[RawCrossing]) -> f64 {
+    if y == e.0.y {
+        e.0.x
+    } else if y == e.1.y {
+        e.1.x
+    } else if let Some(c) = crossings.iter().find(|c| c.point.y == y && c.sides.contains(e)) {
+        c.point.x
+    } else {
+        x_at(e, y)
+    }
+}
+
+fn raw_side(
+    x: &Crossing,
+    active: &[FillEdge],
+    ya: f64,
+    yb: f64,
+    crossings: &[RawCrossing],
+    budget: &mut Option<&mut WorkBudget>,
+) -> Option<(Vec2, Vec2)> {
+    if !spend(budget, active.len().saturating_mul(2usize.saturating_add(crossings.len().saturating_mul(4)))) {
+        return None;
+    }
+    active.iter().map(|(e, _)| *e).find(|e| raw_x_at(e, ya, crossings) == x.1 && raw_x_at(e, yb, crossings) == x.2)
+}
+
+fn image_slab(
+    corners: [Vec2; 4],
+    pair: [&Crossing; 2],
+    active: &[FillEdge],
+    crossings: &[RawCrossing],
+    budget: &mut Option<&mut WorkBudget>,
+) -> Option<Option<Slab>> {
+    let [l, r] = pair;
+    let left = raw_side(l, active, corners[0].y, corners[2].y, crossings, budget)?;
+    let right = raw_side(r, active, corners[0].y, corners[2].y, crossings, budget)?;
+    if crate::image_region::same_line(left, right)? {
+        return Some(None);
+    }
+    if l.1 > r.1 || l.2 > r.2 || (l.1 == r.1 && l.2 == r.2) {
+        return None;
+    }
+    Some(Some(Slab { corners, sides: [left, right] }))
 }
 
 /// How near two edges' ends at a slab's bottom and top are for the non-zero rule to take them as
 /// one: a billionth of the thickest loop's local width (`4 * area / perimeter`, which stays near a
 /// band's width however long or rotated it is, unlike the region's largest extent), plus 64 ULPs
 /// of the largest coordinate magnitude so touching pieces far from the origin still meet.
-fn nonzero_close(loops: &[Vec<Vec2>], edges: &[(Vec2, Vec2)]) -> f64 {
+fn nonzero_close(loops: &[Vec<Vec2>], edges: &[FillEdge]) -> f64 {
     let mut local = 0.0f64;
     for l in loops {
         let Some(&origin) = l.first().filter(|p| p.is_finite()) else { continue };
@@ -216,7 +526,7 @@ fn nonzero_close(loops: &[Vec<Vec2>], edges: &[(Vec2, Vec2)]) -> f64 {
             local = local.max(2.0 * area2.abs() / perim);
         }
     }
-    let far = edges.iter().flat_map(|(a, b)| [a.x, a.y, b.x, b.y]).fold(0.0f64, |m, v| m.max(v.abs()));
+    let far = edges.iter().flat_map(|((a, b), _)| [a.x, a.y, b.x, b.y]).fold(0.0f64, |m, v| m.max(v.abs()));
     local * 1e-9 + far * 64.0 * f64::EPSILON
 }
 
@@ -230,7 +540,7 @@ fn x_at(e: &(Vec2, Vec2), y: f64) -> f64 {
 
 /// Where two edges ordered `l` before `r` at the slab's middle swap sides, if that happens
 /// strictly inside the slab. Each entry is (x at the middle, x at `ya`, x at `yb`).
-fn crossing_y(l: &(f64, f64, f64, i32), r: &(f64, f64, f64, i32), ya: f64, yb: f64) -> Option<f64> {
+fn crossing_y(l: &Crossing, r: &Crossing, ya: f64, yb: f64, exact: bool) -> Option<f64> {
     let (da, db) = (l.1 - r.1, l.2 - r.2);
     // Ordered at the middle, so a swap shows as `l` right of `r` at one boundary.
     if da <= 0.0 && db <= 0.0 {
@@ -242,7 +552,7 @@ fn crossing_y(l: &(f64, f64, f64, i32), r: &(f64, f64, f64, i32), ya: f64, yb: f
         return None;
     }
     let y = ya + (yb - ya) * t;
-    (y > ya && y < yb && y - ya > 1e-12 && yb - y > 1e-12).then_some(y)
+    (y > ya && y < yb && (exact || (y - ya > 1e-12 && yb - y > 1e-12))).then_some(y)
 }
 
 /// The points of `seg` (both ends included) into `pts`, spending `budget` as
@@ -403,6 +713,26 @@ pub(crate) mod tests {
         assert!((area(&t) - 6.0).abs() < 1e-9);
     }
 
+    #[test]
+    fn a_bounded_triangulation_spends_its_work_and_stops_whole() {
+        let outer = vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 0.0), Vec2::new(10.0, 10.0), Vec2::new(0.0, 10.0)];
+        let hole = vec![Vec2::new(4.0, 4.0), Vec2::new(6.0, 4.0), Vec2::new(6.0, 6.0), Vec2::new(4.0, 6.0)];
+        let loops = vec![outer, hole];
+        let unbounded = triangulate_evenodd(&loops);
+        let mut enough = WorkBudget::new(MAX_CROSSING_CUTS.saturating_mul(64), usize::MAX);
+        let bounded = triangulate_evenodd_bounded(&loops, &mut enough).expect("a generous budget finishes the region");
+        assert_eq!(bounded, unbounded, "a bounded run returns exactly the unbounded triangles");
+        assert!(enough.spent() > 0, "the bounded run records its work");
+        // One unit short of the observed spend: refused before any partial list is returned.
+        let spent = enough.spent();
+        let mut short = WorkBudget::new(spent.saturating_sub(1), usize::MAX);
+        assert!(triangulate_evenodd_bounded(&loops, &mut short).is_none(), "a budget one unit short returns no partial triangulation");
+        // The output cap is checked before an append, not after the list is built.
+        let mut capped = WorkBudget::new(MAX_CROSSING_CUTS.saturating_mul(64), 3);
+        assert!(triangulate_evenodd_bounded(&loops, &mut capped).is_none(), "a region past the output cap is refused");
+        assert!(capped.peak() > capped.out_cap(), "the attempted list is recorded before the refusal");
+    }
+
     /// How many of the triangles contain `p` (points on an edge are avoided by the callers).
     fn cover(tris: &[Vec2], p: Vec2) -> usize {
         tris.chunks(3)
@@ -444,6 +774,34 @@ pub(crate) mod tests {
                 assert_eq!(cover(&t, p), want, "coverage at {p:?}");
             }
         }
+    }
+
+    #[test]
+    fn raw_crossing_slabs_share_one_tip_and_remain_bounded() {
+        let outline = [Vec2::ZERO, Vec2::new(100., 0.), Vec2::new(0., 40.), Vec2::new(40., 40.)];
+        let mut work = WorkBudget::new(16_000_000, 65_536);
+        let slabs = image_slabs(&outline, &mut work).expect("the two painted lobes resolve");
+        assert_eq!(slabs.len(), 2);
+        let [lower, upper] = slabs.as_slice() else { panic!("two lobes") };
+        assert_eq!(lower.corners[2], lower.corners[3], "the lower tip is one crossing event");
+        assert_eq!(upper.corners[0], upper.corners[1], "the upper tip is one crossing event");
+        assert_eq!(lower.corners[2], upper.corners[0], "both lobes share that event");
+        for slab in &slabs {
+            let [a, b, c, d] = slab.corners;
+            let tris = [a, b, c, a, c, d];
+            assert!(area(&tris) > 0., "both lobes have painted area");
+        }
+        let mut short = WorkBudget::new(work.spent().saturating_sub(1), 65_536);
+        assert!(image_slabs(&outline, &mut short).is_none(), "one unit short cannot certify a partial mask");
+        let active = vec![((outline[0], outline[3]), 1), ((outline[1], outline[2]), -1)];
+        let mut crossings = Vec::new();
+        let xs = slab_crossings::<true>(&active, 0.0, 40.0, &crossings, &mut None).expect("the active sides cross");
+        let y = crossing_y(&xs[0], &xs[1], 0.0, 40.0, true).expect("the crossing is strictly between the slab bounds");
+        let mut capped = WorkBudget::new(16_000_000, 4);
+        assert!(retain_raw_crossing([&xs[0], &xs[1]], &active, (0.0, 40.0), y, &mut crossings, &mut Some(&mut capped)).is_none());
+        assert!(crossings.is_empty(), "the crossing is refused before storing it");
+        let mut funded = WorkBudget::new(16_000_000, 5);
+        assert_eq!(retain_raw_crossing([&xs[0], &xs[1]], &active, (0.0, 40.0), y, &mut crossings, &mut Some(&mut funded)), Some(true));
     }
 
     #[test]

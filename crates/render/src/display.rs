@@ -89,6 +89,10 @@ pub struct DPrim {
 
 #[derive(Clone, Debug, Default)]
 pub struct DisplayList {
+    /// The build may depend on font lookup. False certifies font-independent line geometry;
+    /// other entity kinds and linetypes conservatively keep font invalidation.
+    /// This remains true even when clipping removes all text geometry.
+    pub may_use_fonts: bool,
     pub prims: Vec<DPrim>,
     pub verts: Vec<Vec2>,
     pub tris: Vec<Vec2>,
@@ -218,5 +222,6 @@ pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
     dst.bounds = dst.bounds.union(&src.bounds);
     dst.expanded = dst.expanded.saturating_add(src.expanded);
     dst.truncated |= src.truncated;
+    dst.may_use_fonts |= src.may_use_fonts;
     dst.undashed = dst.undashed.saturating_add(src.undashed);
 }

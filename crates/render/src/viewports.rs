@@ -70,7 +70,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
     let styler = style_table(d, space, opts, false).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
-    let loops = std::sync::OnceLock::new();
+    let loops = crate::loops::BlockLoops::new();
     let fade = Fade::of(d);
     let mut b = Builder {
         list: DisplayList::default(),
@@ -79,6 +79,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
         styles: styler.as_ref(),
         named: None,
         shared_budget: None,
+        work: None,
         transparency: 0,
         own_transparency: 0,
         points: &points,
@@ -143,6 +144,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
         styles: b.styles,
         named: None,
         shared_budget: Some(&budget),
+        work: None,
         transparency: 0,
         own_transparency: 0,
         points: b.points,
@@ -176,6 +178,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
                         styles: None,
                         named: None,
                         shared_budget: Some(&budget),
+                        work: None,
                         transparency: 0,
                         own_transparency: 0,
                         points,
@@ -205,6 +208,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
             entity(&mut sub, &c, me);
         }
     }
+    sub.list.may_use_fonts |= decorated || d.model.iter().any(|e| !matches!(e.kind, EntityKind::Line(_)));
     // Plotted text glyphs move to the layout's list; their outlines carry the glyph's index there
     // in their handle's high half until clipped (see `take_viewport_layers`).
     for t in std::mem::take(&mut sub.list.texts) {
@@ -226,7 +230,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     b.list.expanded = b.list.expanded.saturating_add(sub.list.expanded);
     b.list.truncated |= sub.list.truncated;
     b.list.undashed = b.list.undashed.saturating_add(sub.list.undashed);
-    if !append_clipped(&mut b.list, &sub.list, clip, limits) {
+    if !append_clipped(&mut b.list, &sub.list, clip, limits, b.work) {
         b.spend();
     }
 }
@@ -264,8 +268,14 @@ pub fn viewport_clip(d: &Drawing, handle: Handle, vp: &cadcraft_doc::Viewport) -
 /// drawn inside a clipped viewport apart from its contents. It says what `list` left out
 /// (`truncated`, `undashed`) and counts its block copies, as viewport contents do.
 pub fn clip_list(list: &DisplayList, clip: &clip::PolyClip) -> DisplayList {
-    let mut out = DisplayList { truncated: list.truncated, undashed: list.undashed, expanded: list.expanded, ..DisplayList::default() };
-    append_clipped(&mut out, list, &Clip::Poly(clip), Limits::BUILD);
+    let mut out = DisplayList {
+        may_use_fonts: list.may_use_fonts,
+        truncated: list.truncated,
+        undashed: list.undashed,
+        expanded: list.expanded,
+        ..DisplayList::default()
+    };
+    append_clipped(&mut out, list, &Clip::Poly(clip), Limits::BUILD, None);
     out
 }
 
@@ -319,21 +329,36 @@ pub(crate) enum Clip<'a> {
     Outside(&'a clip::PolyClip),
 }
 
+/// Charge `units` to the exact-selection allowance; false when it is refused (the caller marks
+/// the display list truncated). An ordinary build has no allowance.
+fn spend(work: Option<&crate::work::ExactWork>, units: usize) -> bool {
+    work.is_none_or(|w| w.spend(units))
+}
+
 /// Append `src` to `dst`, clipped to `clip`, within `limits`; false once a piece did not fit
-/// (`dst` is then marked truncated and nothing after that piece is appended).
-pub(crate) fn append_clipped(dst: &mut DisplayList, src: &DisplayList, clip: &Clip, limits: Limits) -> bool {
-    src.prims.iter().all(|p| clip_prim(dst, src, p, clip, limits))
+/// (`dst` is then marked truncated and nothing after that piece is appended). `work` is the exact
+/// allowance of a bounded build: every clipped output point and every checked clip operation is
+/// charged through it before it runs.
+pub(crate) fn append_clipped(dst: &mut DisplayList, src: &DisplayList, clip: &Clip, limits: Limits, work: Option<&crate::work::ExactWork>) -> bool {
+    dst.may_use_fonts |= src.may_use_fonts;
+    src.prims.iter().all(|p| clip_prim(dst, src, p, clip, limits, work))
 }
 
 /// Append `src` to `dst` clipped to `clip` within `limits`, keeping each primitive's plot style
 /// pen and, for a glyph that the clip leaves whole, its plotted text (an XCLIP-clipped block
 /// reference); false once a piece did not fit, as [`append_clipped`].
-pub(crate) fn append_clipped_keep(dst: &mut DisplayList, src: &DisplayList, clip: &Clip, limits: Limits) -> bool {
+pub(crate) fn append_clipped_keep(
+    dst: &mut DisplayList,
+    src: &DisplayList,
+    clip: &Clip,
+    limits: Limits,
+    work: Option<&crate::work::ExactWork>,
+) -> bool {
     let texts: std::collections::HashMap<usize, &PlotText> =
         src.texts.iter().filter(|t| t.prim != PlotText::NONE && t.prim != PlotText::CLIPPED).map(|t| (t.prim as usize, t)).collect();
     for (i, p) in src.prims.iter().enumerate() {
         let first = dst.prims.len();
-        let fits = clip_prim(dst, src, p, clip, limits);
+        let fits = clip_prim(dst, src, p, clip, limits, work);
         // Each piece keeps its source's layer (block contents not on layer 0 keep theirs).
         if let Some(layer) = src.prim_layers.get(i).copied() {
             for k in first..dst.prims.len() {
@@ -367,50 +392,154 @@ pub(crate) fn append_clipped_keep(dst: &mut DisplayList, src: &DisplayList, clip
 ///
 /// Lines and fills are clipped within the room `dst` has left, since a clip can make far more
 /// points than `p` has: the pieces, or the triangles, that fit are appended and the rest is left
-/// out, without building it first.
-fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, limits: Limits) -> bool {
+/// out, without building it first. On a bounded build the cut itself is a checked operation: a
+/// refusal appends nothing and marks the list truncated, so no part draws without its clip.
+fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, limits: Limits, work: Option<&crate::work::ExactWork>) -> bool {
     let pts = src.points(p);
     let cap = limits.left(dst);
     let pieces = |dst: &mut DisplayList, (cut, all): (Vec<Vec<Vec2>>, bool)| {
-        cut.iter().all(|piece| push_raw(dst, p, Kind::Polyline, piece, limits)) && whole(dst, all)
+        cut.iter().all(|piece| push_raw(dst, p, Kind::Polyline, piece, limits, work)) && whole(dst, all)
     };
-    let fill = |dst: &mut DisplayList, (cut, all): (Vec<Vec2>, bool)| push_raw(dst, p, p.kind, &cut, limits) && whole(dst, all);
+    let fill = |dst: &mut DisplayList, (cut, all): (Vec<Vec2>, bool)| push_raw(dst, p, p.kind, &cut, limits, work) && whole(dst, all);
     match (p.kind, clip) {
         (Kind::Polyline, Clip::Rect(rect)) => pieces(dst, clip::clip_polyline_within(pts, rect, cap)),
-        (Kind::Polyline, Clip::Poly(c)) => pieces(dst, c.clip_polyline_within(pts, cap)),
-        (Kind::Polyline, Clip::Outside(c)) => pieces(dst, c.clip_polyline_outside_within(pts, cap)),
+        (Kind::Polyline, Clip::Poly(c)) => match work {
+            None => pieces(dst, c.clip_polyline_within(pts, cap)),
+            Some(w) => {
+                let cut = {
+                    let mut budget = w.budget.borrow_mut();
+                    c.clip_polyline_bounded(pts, false, &mut budget)
+                };
+                match cut {
+                    Some(cut) => pieces(dst, (cut, true)),
+                    None => {
+                        dst.truncated = true;
+                        false
+                    }
+                }
+            }
+        },
+        (Kind::Polyline, Clip::Outside(c)) => match work {
+            None => pieces(dst, c.clip_polyline_outside_within(pts, cap)),
+            Some(w) => {
+                let cut = {
+                    let mut budget = w.budget.borrow_mut();
+                    c.clip_polyline_bounded(pts, true, &mut budget)
+                };
+                match cut {
+                    Some(cut) => pieces(dst, (cut, true)),
+                    None => {
+                        dst.truncated = true;
+                        false
+                    }
+                }
+            }
+        },
         (Kind::Tris | Kind::Mask, Clip::Rect(rect)) => fill(dst, clip::clip_triangles_within(pts, rect, cap.points)),
         (Kind::Tris | Kind::Mask, Clip::Poly(c)) => {
             // Cut against region triangles that stop short: drawn as far as they reach (#3636).
             dst.truncated |= c.may_leave_out(pts);
-            fill(dst, c.clip_triangles_within(pts, cap.points))
+            match work {
+                None => fill(dst, c.clip_triangles_within(pts, cap.points)),
+                Some(w) => {
+                    let cut = {
+                        let mut budget = w.budget.borrow_mut();
+                        c.clip_triangles_bounded(pts, &mut budget)
+                    };
+                    match cut {
+                        Some(cut) => fill(dst, (cut, true)),
+                        None => {
+                            dst.truncated = true;
+                            false
+                        }
+                    }
+                }
+            }
         }
-        (Kind::Tris | Kind::Mask, Clip::Outside(c)) => fill(dst, c.clip_triangles_outside_within(pts, cap.points)),
+        (Kind::Tris | Kind::Mask, Clip::Outside(c)) => match work {
+            None => fill(dst, c.clip_triangles_outside_within(pts, cap.points)),
+            Some(w) => {
+                let cut = {
+                    let mut budget = w.budget.borrow_mut();
+                    c.clip_triangles_outside_bounded(pts, &mut budget)
+                };
+                match cut {
+                    Some(cut) => fill(dst, (cut, true)),
+                    None => {
+                        dst.truncated = true;
+                        false
+                    }
+                }
+            }
+        },
         (Kind::Point, _) => {
-            let inside = |q: Vec2| match clip {
-                Clip::Rect(rect) => rect.contains(q),
-                Clip::Poly(c) => c.contains(q),
-                Clip::Outside(c) => !c.contains(q),
+            let Some(q) = pts.first().copied() else { return true };
+            let inside = match (clip, work) {
+                (Clip::Rect(rect), _) => Some(rect.contains(q)),
+                (Clip::Poly(c), None) => Some(c.contains(q)),
+                (Clip::Outside(c), None) => Some(!c.contains(q)),
+                (Clip::Poly(c), Some(w)) => {
+                    let mut budget = w.budget.borrow_mut();
+                    c.contains_bounded(q, &mut budget)
+                }
+                (Clip::Outside(c), Some(w)) => {
+                    let mut budget = w.budget.borrow_mut();
+                    c.contains_bounded(q, &mut budget).map(|inside| !inside)
+                }
             };
-            match pts.first() {
-                Some(q) if inside(*q) => push_raw(dst, p, Kind::Point, &[*q], limits),
-                _ => true,
+            match inside {
+                Some(true) => push_raw(dst, p, Kind::Point, &[q], limits, work),
+                Some(false) => true,
+                None => {
+                    dst.truncated = true;
+                    false
+                }
             }
         }
         (Kind::Image { index }, _) => match src.images.get(index as usize) {
-            Some(img) => push_clipped_image(dst, p, img, pts, clip, limits),
+            Some(img) => push_clipped_image(dst, p, img, pts, clip, limits, work),
             None => true,
         },
         (Kind::Infinite { ray }, _) => {
             let (Some(base), Some(dir)) = (pts.first(), pts.get(1)) else { return true };
             match clip {
                 Clip::Rect(rect) => match clip::clip_infinite(*base, *dir, ray, rect) {
-                    Some((a, c)) => push_raw(dst, p, Kind::Polyline, &[a, c], limits),
+                    Some((a, c)) => push_raw(dst, p, Kind::Polyline, &[a, c], limits, work),
                     None => true,
                 },
                 // A line or ray has two points: its pieces are at most one per outline edge.
-                Clip::Poly(c) => pieces(dst, (c.clip_infinite(*base, *dir, ray), true)),
-                Clip::Outside(c) => pieces(dst, (c.clip_infinite_outside(*base, *dir, ray), true)),
+                Clip::Poly(c) => match work {
+                    None => pieces(dst, (c.clip_infinite(*base, *dir, ray), true)),
+                    Some(w) => {
+                        let cut = {
+                            let mut budget = w.budget.borrow_mut();
+                            c.clip_infinite_bounded(*base, *dir, ray, &mut budget)
+                        };
+                        match cut {
+                            Some(cut) => pieces(dst, (cut, true)),
+                            None => {
+                                dst.truncated = true;
+                                false
+                            }
+                        }
+                    }
+                },
+                Clip::Outside(c) => match work {
+                    None => pieces(dst, (c.clip_infinite_outside(*base, *dir, ray), true)),
+                    Some(w) => {
+                        let cut = {
+                            let mut budget = w.budget.borrow_mut();
+                            c.clip_infinite_outside_bounded(*base, *dir, ray, &mut budget)
+                        };
+                        match cut {
+                            Some(cut) => pieces(dst, (cut, true)),
+                            None => {
+                                dst.truncated = true;
+                                false
+                            }
+                        }
+                    }
+                },
             }
         }
     }
@@ -418,11 +547,31 @@ fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, l
 
 /// Append image `img` (primitive `p`, corners `corners`) to `dst`, to be cut to `clip` when it
 /// is drawn: the picture is not cut here, the outline is added to those it carries. False when
-/// it did not fit.
-fn push_clipped_image(dst: &mut DisplayList, p: &DPrim, img: &DImage, corners: &[Vec2], clip: &Clip, limits: Limits) -> bool {
+/// it did not fit. On a bounded build the outline copy is charged before it is made.
+fn push_clipped_image(
+    dst: &mut DisplayList,
+    p: &DPrim,
+    img: &DImage,
+    corners: &[Vec2],
+    clip: &Clip,
+    limits: Limits,
+    work: Option<&crate::work::ExactWork>,
+) -> bool {
     let (outline, area) = match clip {
-        Clip::Rect(rect) => (vec![rect.min, Vec2::new(rect.max.x, rect.min.y), rect.max, Vec2::new(rect.min.x, rect.max.y)], *rect),
-        Clip::Poly(c) => (c.polygon().to_vec(), c.bounds()),
+        Clip::Rect(rect) => {
+            if !spend(work, 4) {
+                dst.truncated = true;
+                return false;
+            }
+            (rect.corners().to_vec(), *rect)
+        }
+        Clip::Poly(c) => {
+            if !spend(work, c.polygon().len()) {
+                dst.truncated = true;
+                return false;
+            }
+            (c.polygon().to_vec(), c.bounds())
+        }
         // An image can only be cut to the inside of an outline: under an inverted XCLIP it is
         // drawn whole, which shows too much rather than losing any of it.
         Clip::Outside(_) => {
@@ -430,8 +579,16 @@ fn push_clipped_image(dst: &mut DisplayList, p: &DPrim, img: &DImage, corners: &
             if !limits.room(dst, corners.len()) {
                 return false;
             }
+            let copied: usize = img.clips.iter().map(Vec::len).sum();
+            if !spend(work, copied) {
+                dst.truncated = true;
+                return false;
+            }
+            if !push_raw(dst, p, Kind::Image { index }, corners, limits, work) {
+                return false;
+            }
             dst.images.push(img.clone());
-            return push_raw(dst, p, Kind::Image { index }, corners, limits);
+            return true;
         }
     };
     let own = Bounds2::from_points(corners.iter().copied());
@@ -442,21 +599,29 @@ fn push_clipped_image(dst: &mut DisplayList, p: &DPrim, img: &DImage, corners: &
         return false;
     }
     let Ok(index) = u32::try_from(dst.images.len()) else { return true };
+    let copied: usize = img.clips.iter().map(Vec::len).sum();
+    if !spend(work, copied) {
+        dst.truncated = true;
+        return false;
+    }
+    // The list's bounds take only the part inside the clip, as for the other primitives.
+    let before = dst.bounds;
+    if !push_raw(dst, p, Kind::Image { index }, corners, limits, work) {
+        return false;
+    }
     let mut img = img.clone();
     img.clips.push(outline);
     dst.images.push(img);
-    // The list's bounds take only the part inside the clip, as for the other primitives.
-    let before = dst.bounds;
-    let fits = push_raw(dst, p, Kind::Image { index }, corners, limits);
     dst.bounds = before;
     dst.bounds.add(own.min.max(area.min));
     dst.bounds.add(own.max.min(area.max));
-    fits
+    true
 }
 
 /// Append one piece; false when `dst` has no room for it ([`Limits::room`]). A piece too short
-/// to draw is left out and counts as appended.
-fn push_raw(dst: &mut DisplayList, p: &DPrim, kind: Kind, pts: &[Vec2], limits: Limits) -> bool {
+/// to draw is left out and counts as appended. Its emitted points are charged to the exact
+/// allowance before they are written.
+fn push_raw(dst: &mut DisplayList, p: &DPrim, kind: Kind, pts: &[Vec2], limits: Limits, work: Option<&crate::work::ExactWork>) -> bool {
     let min = match kind {
         Kind::Polyline => 2,
         Kind::Tris | Kind::Mask => 3,
@@ -464,6 +629,10 @@ fn push_raw(dst: &mut DisplayList, p: &DPrim, kind: Kind, pts: &[Vec2], limits: 
     };
     if pts.len() < min {
         return true;
+    }
+    if !spend(work, pts.len()) {
+        dst.truncated = true;
+        return false;
     }
     if !limits.room(dst, pts.len()) {
         return false;

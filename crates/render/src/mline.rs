@@ -34,7 +34,7 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &MLine, rgb: Ink, 
             if !lt.is_empty() && !lt.eq_ignore_ascii_case("bylayer") && !lt.eq_ignore_ascii_case("byblock") {
                 c.linetype = lt.to_string();
             }
-            let (rgb, w, lt, scale, _, _, _) = resolve_common(ctx, &c, b.plotting);
+            let (rgb, w, lt, scale, _, _, _) = resolve_common(ctx, &c, b.plotting, b.opts.linetypes);
             let lt = match b.styles.and_then(|s| s.linetype(rgb, b.named)) {
                 Some(over) => over,
                 None => lt,
@@ -46,7 +46,7 @@ pub(super) fn draw(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &MLine, rgb: Ink, 
         let Some((rgb, w, lt, scale)) = looks.get(*i) else { continue };
         stroke(b, ctx, *rgb, *w, lt.as_ref(), *scale, min, &[*a, *z]);
     }
-    let own = resolve_common(ctx, &e.common, b.plotting);
+    let own = resolve_common(ctx, &e.common, b.plotting, b.opts.linetypes);
     let lt = match b.styles.and_then(|s| s.linetype(rgb, b.named)) {
         Some(over) => over,
         None => own.2,

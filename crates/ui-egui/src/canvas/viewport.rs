@@ -55,6 +55,12 @@ pub(super) struct VpContent {
 }
 
 impl VpContent {
+    pub(super) fn invalidate_fonts(&mut self) {
+        if self.list.may_use_fonts || self.list.truncated {
+            self.key = None;
+        }
+    }
+
     /// Where the contents are on paper at the viewport's current view.
     pub(super) fn paper_bounds(&self) -> Option<Bounds2> {
         let (k, b) = self.motion?;
@@ -130,6 +136,9 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
             tolerance: 2f64.powi(band) * 0.5,
             min_dash: 2f64.powi(band) * 2.0,
             text: true,
+            images: true,
+            image_frames: false,
+            skip_locked_images: false,
             linetypes: true,
             fill: true,
             lineweights: lwdisplay,
@@ -284,6 +293,7 @@ pub(super) fn viewport_highlight_tolerance(scale: f64) -> f64 {
 #[derive(Default)]
 pub(super) struct VpHighlight {
     key: Option<u64>,
+    fonts: u64,
     pub(super) list: DisplayList,
     /// Bumped on each rebuild (identifies `list` for [`draw_highlight_gpu`]).
     pub(super) list_gen: u64,
@@ -292,13 +302,13 @@ pub(super) struct VpHighlight {
 impl VpHighlight {
     pub(super) fn update(&mut self, st: &cadcraft_engine::DocState, handles: &[Handle], scale: f64) {
         let tolerance = viewport_highlight_tolerance(scale);
+        let fonts = if self.key.is_some() && !self.list.may_use_fonts && !self.list.truncated { self.fonts } else { super::list::font_generation() };
         // Entering another viewport changes what is drawn without changing the drawing.
         let frozen = st.viewport_frozen();
         let key = {
             use std::hash::{Hash, Hasher};
             let mut h = std::collections::hash_map::DefaultHasher::new();
-            (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, tolerance.to_bits(), handles, frozen, super::list::font_generation())
-                .hash(&mut h);
+            (st.uid, st.revision, std::sync::Arc::as_ptr(&st.doc) as usize, tolerance.to_bits(), handles, frozen, fonts).hash(&mut h);
             h.finish()
         };
         if self.key != Some(key) {
@@ -307,6 +317,7 @@ impl VpHighlight {
                 cadcraft_render::build_entities_in_viewport(&st.doc, ents, &cadcraft_render::Options { tolerance, ..Default::default() }, frozen);
             self.key = Some(key);
             self.list_gen = self.list_gen.wrapping_add(1);
+            self.fonts = fonts;
         }
     }
 }

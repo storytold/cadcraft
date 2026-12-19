@@ -19,8 +19,17 @@
 
 use std::collections::{BTreeMap, btree_map};
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
+
+/// The last stamp a named map was given. Every map starts with one, and every change
+/// through [`DerefMut`] takes another, so two different contents never share a stamp while
+/// both are alive: a clone shares its source's stamp only until one of them changes.
+static NEXT_STAMP: AtomicU64 = AtomicU64::new(1);
+
+fn next_stamp() -> u64 {
+    NEXT_STAMP.fetch_add(1, Ordering::Relaxed)
+}
 
 /// Tables with fewer entries than this are always scanned: a search of the index costs about what a
 /// scan of 100 names does (measured), so a smaller table gains nothing from one.
@@ -240,9 +249,21 @@ impl<'a, T> IntoIterator for &'a mut NamedList<T> {
 pub struct NamedMap<V> {
     map: BTreeMap<String, V>,
     index: Lazy<Box<str>>,
+    /// Identifies this map's content: a new value on creation and after every change through
+    /// [`DerefMut`]. A clone shares it while the two contents stay equal, because they share
+    /// their values' allocations (writing one copies the value first). A reader that measures a
+    /// big structure from the map can compare this one number instead of walking the map.
+    stamp: u64,
 }
 
 impl<V> NamedMap<V> {
+    /// The content stamp. Two equal stamps mean equal content. Every change through [`DerefMut`]
+    /// takes a new stamp, even when the new content equals the old, so two maps with equal content
+    /// can have different stamps.
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+
     /// The entry named exactly `name`, else the first in name order named `name` without case.
     pub fn by_name(&self, name: &str) -> Option<&V> {
         if let Some(v) = self.map.get(name) {
@@ -265,6 +286,7 @@ impl<V> Deref for NamedMap<V> {
 impl<V> DerefMut for NamedMap<V> {
     fn deref_mut(&mut self) -> &mut BTreeMap<String, V> {
         self.index.clear();
+        self.stamp = next_stamp();
         &mut self.map
     }
 }
@@ -277,7 +299,7 @@ impl<V> Default for NamedMap<V> {
 
 impl<V: Clone> Clone for NamedMap<V> {
     fn clone(&self) -> Self {
-        NamedMap { map: self.map.clone(), index: self.index.clone() }
+        NamedMap { map: self.map.clone(), index: self.index.clone(), stamp: self.stamp }
     }
 }
 
@@ -295,7 +317,7 @@ impl<V: PartialEq> PartialEq for NamedMap<V> {
 
 impl<V> From<BTreeMap<String, V>> for NamedMap<V> {
     fn from(map: BTreeMap<String, V>) -> Self {
-        NamedMap { map, index: Lazy::default() }
+        NamedMap { map, index: Lazy::default(), stamp: next_stamp() }
     }
 }
 
@@ -333,13 +355,49 @@ impl<'a, V> IntoIterator for &'a mut NamedMap<V> {
 mod tests {
     use std::sync::Arc;
 
-    use super::{MIN_INDEXED, Named, NamedList};
+    use super::{MIN_INDEXED, Named, NamedList, NamedMap};
     use crate::{Block, DimStyle, Drawing, Layer, Layout, Linetype, TextStyle};
 
     /// Names to look up: each given name as it is, upper-cased, lower-cased and with a character
     /// added (a miss).
     fn probes<'a>(names: impl Iterator<Item = &'a str>) -> Vec<String> {
         names.flat_map(|n| [n.to_string(), n.to_ascii_uppercase(), n.to_ascii_lowercase(), format!("{n}?")]).collect()
+    }
+
+    /// The content stamp of a [`NamedMap`] stays through reads and clones and changes through every
+    /// way the map can change, so equal stamps always mean equal content.
+    #[test]
+    fn a_named_map_takes_a_new_stamp_on_every_change() {
+        let mut m: NamedMap<u32> = NamedMap::default();
+        let mut seen = vec![m.stamp()];
+        let mut is_new = |stamp: u64, how: &str| {
+            assert!(!seen.contains(&stamp), "{how} takes a new stamp");
+            seen.push(stamp);
+        };
+        m.insert("A".into(), 1);
+        is_new(m.stamp(), "insert");
+        if let Some(v) = m.get_mut("A") {
+            *v = 2;
+        }
+        is_new(m.stamp(), "get_mut");
+        m.values_mut().for_each(|v| *v += 1);
+        is_new(m.stamp(), "values_mut");
+        for (_, v) in &mut m {
+            *v += 1;
+        }
+        is_new(m.stamp(), "a mutable loop");
+        m.retain(|_, _| true);
+        is_new(m.stamp(), "retain");
+        m.remove("A");
+        is_new(m.stamp(), "remove");
+        let before = m.stamp();
+        let copy = m.clone();
+        assert!(m.get("A").is_none() && m.by_name("a").is_none() && m.iter().next().is_none());
+        assert_eq!((m.stamp(), copy.stamp()), (before, before), "reads and clones keep the stamp");
+        let collected: NamedMap<u32> = std::iter::once(("A".to_string(), 1)).collect();
+        is_new(collected.stamp(), "a collected map");
+        let converted: NamedMap<u32> = std::collections::BTreeMap::new().into();
+        is_new(converted.stamp(), "a converted map");
     }
 
     fn layers_indexed(d: &Drawing) -> bool {

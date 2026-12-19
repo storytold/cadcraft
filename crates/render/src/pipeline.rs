@@ -16,6 +16,17 @@ pub struct Options {
     pub min_dash: f64,
     /// Draw text (off for very coarse previews).
     pub text: bool,
+    /// Draw raster pixels and their frames. Hit geometry uses the image's clipped edges instead
+    /// of the display rectangles, so it leaves these out without changing IMAGEFRAME.
+    pub images: bool,
+    /// Draw only an image's frame and missing-pixel diagonals (the lines the renderer strokes
+    /// around a picture), without its pixel rectangle. `images` implies them. A hit build asks
+    /// for these alone so the drawn frame of an unlocked picture stays a target.
+    pub image_frames: bool,
+    /// Leave out the frame and diagonals of a picture whose position is locked: selection
+    /// supplies that picture's painted boundary itself, and a frame line away from it must not
+    /// become an image-only target.
+    pub skip_locked_images: bool,
     /// Draw lines with their linetypes. Off, every line is drawn whole and continuous, as picking
     /// sees it: a dashed line is hit across its gaps, and a small pattern on a long line makes
     /// millions of dashes.
@@ -60,6 +71,9 @@ impl Default for Options {
             tolerance: 0.001,
             min_dash: 0.0,
             text: true,
+            images: true,
+            image_frames: false,
+            skip_locked_images: false,
             linetypes: true,
             fill: true,
             lineweights: false,
@@ -138,7 +152,7 @@ pub(crate) fn build_space_within(
     let styler = style_table(d, space, opts, plotting).map(|t| plotstyle::Styler::new(d, t));
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
-    let loops = std::sync::OnceLock::new();
+    let loops = crate::loops::BlockLoops::new();
     let fade = Fade::of(d);
     let mut b = Builder {
         list: DisplayList::default(),
@@ -147,6 +161,7 @@ pub(crate) fn build_space_within(
         styles: styler.as_ref(),
         named: None,
         shared_budget: None,
+        work: None,
         transparency: 0,
         own_transparency: 0,
         points: &points,
@@ -219,6 +234,7 @@ fn build_parallel(b: &mut Builder, d: &Drawing, store: &cadcraft_doc::EntityStor
                 styles: None,
                 named: None,
                 shared_budget: Some(&budget),
+                work: None,
                 transparency: 0,
                 own_transparency: 0,
                 points,
@@ -281,6 +297,34 @@ pub fn build_entities<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents:
 /// viewport tests objects against this, so a part the viewport does not draw is not hit, and the
 /// highlight of an object seen through the viewport is built from it.
 pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Drawing, ents: I, opts: &Options, frozen: &[String]) -> DisplayList {
+    build_entities_in_viewport_work(d, ents, opts, frozen, None)
+}
+
+/// [`build_entities_in_viewport`] on an exact-selection allowance: the same list, but every object
+/// visit, block copy, primitive point, clipped append, XCLIP region and text placement is charged
+/// to `remaining` before the work it stands for. The list comes back truncated when the allowance
+/// refused any part of it, and `remaining` is updated to what the build left, so a probe's later
+/// work sees the debit. A whole-window or whole-polygon proof must refuse a truncated list.
+pub fn build_entities_in_viewport_within<'a, I: IntoIterator<Item = &'a Entity>>(
+    d: &Drawing,
+    ents: I,
+    opts: &Options,
+    frozen: &[String],
+    remaining: &mut usize,
+) -> DisplayList {
+    let work = crate::work::ExactWork::new(*remaining);
+    let list = build_entities_in_viewport_work(d, ents, opts, frozen, Some(&work));
+    *remaining = work.left();
+    list
+}
+
+fn build_entities_in_viewport_work<'a, I: IntoIterator<Item = &'a Entity>>(
+    d: &Drawing,
+    ents: I,
+    opts: &Options,
+    frozen: &[String],
+    work: Option<&crate::work::ExactWork>,
+) -> DisplayList {
     let ents: Vec<&Entity> = ents.into_iter().collect();
     // Only previews holding points need the model extents for relative point sizes.
     let with_view;
@@ -292,7 +336,7 @@ pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Dr
     };
     let (points, prims, dashes) =
         (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
-    let loops = std::sync::OnceLock::new();
+    let loops = crate::loops::BlockLoops::new();
     let fade = Fade::of(d);
     let mut b = Builder {
         list: DisplayList::default(),
@@ -301,6 +345,7 @@ pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Dr
         styles: None,
         named: None,
         shared_budget: None,
+        work,
         transparency: 0,
         own_transparency: 0,
         points: &points,
@@ -313,6 +358,10 @@ pub fn build_entities_in_viewport<'a, I: IntoIterator<Item = &'a Entity>>(d: &Dr
         fade: fade.as_ref(),
     };
     for e in ents {
+        // The top-level object's own lookup work, charged whether or not it draws anything.
+        if !b.spend_work(crate::WORK_PER_OBJECT) {
+            break;
+        }
         entity(&mut b, &Ctx { selecting: true, ..top_ctx(d, Mat3::IDENTITY, e.handle, frozen, &[]) }, e);
     }
     b.list

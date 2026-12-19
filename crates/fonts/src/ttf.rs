@@ -1065,8 +1065,14 @@ pub fn font_alt() -> String {
 
 /// Set FONTALT ("" or "." clears it).
 pub fn set_font_alt(name: &str) {
-    prefs().alt = clean_name(name);
-    changed();
+    let name = clean_name(name);
+    let mut p = prefs();
+    if p.alt != name {
+        p.alt = name;
+        // A missing style font can now resolve to another face without a drawing edit. Both
+        // rendered geometry and displayed selection caches depend on this generation.
+        changed();
+    }
 }
 
 /// FONTFALLBACK: fonts tried first for characters a text's font lacks, comma-separated.
@@ -1076,8 +1082,13 @@ pub fn fallback_fonts() -> String {
 
 /// Set FONTFALLBACK from a comma- or semicolon-separated list ("" or "." clears it).
 pub fn set_fallback_fonts(list: &str) {
-    prefs().fallback = split_list(list);
-    changed();
+    let list = split_list(list);
+    let mut p = prefs();
+    if p.fallback != list {
+        p.fallback = list;
+        // The primary face can stay identical while a missing character draws another glyph.
+        changed();
+    }
 }
 
 /// Characters worth a fallback search (not spaces, controls or private-use code points).
@@ -1089,6 +1100,10 @@ fn wants_fallback(c: char) -> bool {
 /// A face that has `c`, for text whose own font lacks it: FONTFALLBACK fonts, then FONTALT,
 /// then installed fonts (wide-coverage CJK fonts first). Bounded and cached.
 pub fn fallback_for(c: char) -> Option<Face> {
+    #[cfg(test)]
+    if let Some(face) = TEST_FALLBACKS.with(|pinned| pinned.borrow().as_ref().and_then(|faces| faces.get(&c).cloned())) {
+        return face;
+    }
     if !wants_fallback(c) {
         return None;
     }
@@ -1104,6 +1119,25 @@ pub fn fallback_for(c: char) -> Option<Face> {
         l.fallback.insert(c, r.clone());
     });
     r
+}
+
+#[cfg(test)]
+thread_local! {
+    static TEST_FALLBACKS: RefCell<Option<HashMap<char, Option<Face>>>> = const { RefCell::new(None) };
+}
+
+/// Fixed inputs for tests comparing separate measurement and layout calls. Other tests may
+/// register fonts between those calls; production lookups must still observe those changes.
+#[cfg(test)]
+pub(crate) fn test_fallbacks(text: &str) -> impl Drop {
+    struct Restore(Option<HashMap<char, Option<Face>>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            TEST_FALLBACKS.with(|pinned| *pinned.borrow_mut() = self.0.take());
+        }
+    }
+    let faces = text.chars().map(|c| (c, fallback_for(c))).collect();
+    Restore(TEST_FALLBACKS.with(|pinned| pinned.replace(Some(faces))))
 }
 
 /// [`fallback_for`] through the shared tables.

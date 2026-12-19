@@ -11,6 +11,7 @@ pub mod clip;
 mod dim;
 mod fill;
 mod hatch;
+mod image_region;
 mod linetype;
 mod linetype_text;
 mod loops;
@@ -25,6 +26,7 @@ mod text;
 mod tolerance;
 pub mod units;
 mod wide;
+mod work;
 
 use cadcraft_color::{Color, Rgb};
 use cadcraft_doc::{Drawing, Entity, EntityKind, Handle, Lineweight, Prim, Space};
@@ -37,8 +39,10 @@ pub use dim::{
 };
 pub use fill::triangulate_evenodd;
 pub use hatch::{fill_loop_indices as hatch_fill_loop_indices, fill_loops as hatch_fill_loops, pattern_swatch, probe as hatch_loop_probe};
+pub use image_region::image_clip_boundary;
 pub use paper::{PAPER_SIZES, PaperSize, Sheet, paper_size, sheet};
 pub use tolerance::{gdt_points, tolerance_in};
+pub use work::WorkBudget;
 
 /// A resolved colour: its RGB, whether it is colour 7, and its index colour (0 = a true
 /// colour), which picks the style of a colour-dependent plot style table.
@@ -141,6 +145,10 @@ struct Builder<'a> {
     named: Option<usize>,
     /// The block-expansion budget shared by the parts of a list built in parallel.
     shared_budget: Option<&'a std::sync::atomic::AtomicUsize>,
+    /// The exact-selection allowance this build draws on (`None` for an ordinary build). Every
+    /// block copy, primitive write, clipped append, XCLIP region and text placement charges it
+    /// before the work it stands for; a refused charge truncates the list.
+    work: Option<&'a work::ExactWork>,
     /// Transparency (percent) of the entity being drawn, with its locked-layer or REFEDIT fade.
     transparency: u8,
     /// Its own transparency, without the fade: what its masks draw with (see [`Builder::mask`]).
@@ -160,7 +168,7 @@ struct Builder<'a> {
     max_dashes: usize,
     /// The loops of the drawing's block graph, worked out once for the whole build when a search
     /// near a dimension's block does not settle whether it leads back (see [`loops`]).
-    loops: &'a std::sync::OnceLock<loops::BlockLoops>,
+    loops: &'a loops::BlockLoops,
     /// While a reference is edited in place: what is drawn faded ([`Fade::of`]).
     fade: Option<&'a Fade>,
 }
@@ -352,6 +360,18 @@ impl<'a> Cull<'a> {
 /// bounds the depth); past the limit the remaining block contents are not drawn.
 pub const MAX_BLOCK_EXPANSION: usize = 2_000_000;
 
+/// Work one top-level object of an exact-selection build charges its allowance before it is
+/// drawn: the layer, visibility and definition lookups the build makes for it.
+pub(crate) const WORK_PER_OBJECT: usize = 64;
+
+/// Work one block-copy or block-entity visit charges, through the same [`Builder::expand`] call
+/// site the fixed [`MAX_BLOCK_EXPANSION`] cap counts.
+pub(crate) const WORK_PER_EXPANSION: usize = 64;
+
+/// Work one text placement charges besides one unit per input byte read or copied, before the
+/// text is looked up or shaped.
+pub(crate) const WORK_PER_TEXT: usize = 64;
+
 /// Upper bound on the points (polyline vertices plus triangle corners) one display list holds.
 /// [`MAX_BLOCK_EXPANSION`] counts objects, not their size: two million copies of one finely
 /// tessellated circle, or of a block of hatches and filled text, would otherwise build billions
@@ -417,7 +437,7 @@ impl<'a> Builder<'a> {
         }
     }
     fn polyline(&mut self, ctx: &Ctx, color: Ink, lw: f32, pts: &[Vec2]) {
-        if pts.len() < 2 || !self.charge(pts.len()) {
+        if pts.len() < 2 || !self.spend_work(pts.len()) || !self.charge(pts.len()) {
             return;
         }
         self.note_pen(color);
@@ -427,7 +447,7 @@ impl<'a> Builder<'a> {
     /// A one-pixel line in `color` as the plot style prints it, without the style's lineweight
     /// or pen: the centre line drawn on screen over a thin wide polyline.
     fn hairline(&mut self, ctx: &Ctx, color: Ink, pts: &[Vec2]) {
-        if pts.len() < 2 || !self.charge(pts.len()) {
+        if pts.len() < 2 || !self.spend_work(pts.len()) || !self.charge(pts.len()) {
             return;
         }
         let (color, _) = self.styled(color, 0.0);
@@ -454,22 +474,20 @@ impl<'a> Builder<'a> {
     }
     /// The pixels of image `i` over its rectangle, cut to its clip boundary.
     fn image(&mut self, ctx: &Ctx, color: Ink, i: &cadcraft_doc::Image, raster: &std::sync::Arc<cadcraft_doc::Raster>) {
-        // Where the entity puts its picture: the top-left corner, and one of its pixels to the
-        // right and down.
-        let top_left = ctx.xf.apply(i.insert.xy() + i.v.xy() * i.size.y);
-        let right = ctx.xf.apply_vec(i.u.xy());
-        let down = ctx.xf.apply_vec(i.v.xy() * -1.0);
-        let clip = image_clip(i, |q| top_left + right * q.x + down * q.y);
-        // The file found can have another pixel count than the entity records: its pixels are
-        // stretched over the same rectangle.
-        let img = DImage {
-            raster: raster.clone(),
-            origin: top_left,
-            right: right * (i.size.x / f64::from(raster.width())),
-            down: down * (i.size.y / f64::from(raster.height())),
-            clips: clip.into_iter().collect(),
-            fade: i.fade.min(100),
+        // Pay for the placement and the mapped outline before placed_image copies the clip.
+        let outline_points = if i.clipping {
+            match i.clip.len() {
+                0 | 1 => 0,
+                2 => 4,
+                n => n,
+            }
+        } else {
+            0
         };
+        if !self.spend_work(outline_points.saturating_add(4)) {
+            return;
+        }
+        let img = placed_image(i, &ctx.xf, raster);
         let corners = img.corners();
         if !corners.iter().all(|q| q.x.is_finite() && q.y.is_finite()) {
             return;
@@ -512,7 +530,7 @@ impl<'a> Builder<'a> {
             return;
         }
         let (Ok(start), Ok(len)) = (u32::try_from(self.list.tris.len()), u32::try_from(tris.len())) else { return };
-        if !self.charge(tris.len()) {
+        if !self.spend_work(tris.len()) || !self.charge(tris.len()) {
             return;
         }
         self.note_pen(color);
@@ -536,6 +554,15 @@ impl<'a> Builder<'a> {
     /// The triangles of the even-odd region bounded by `loops` ([`fill::triangulate_evenodd`]),
     /// marking the list truncated when a cap left part of the region out of them (#3636).
     fn region_tris(&mut self, loops: &[Vec<Vec2>]) -> Vec<Vec2> {
+        if let Some(work) = self.work {
+            return match fill::triangulate_evenodd_bounded(loops, &mut work.budget.borrow_mut()) {
+                Some(tris) => tris,
+                None => {
+                    self.list.truncated = true;
+                    Vec::new()
+                }
+            };
+        }
         let (tris, whole) = fill::triangulate_evenodd_whole(loops);
         self.list.truncated |= !whole;
         tris
@@ -595,7 +622,7 @@ impl<'a> Builder<'a> {
     }
     fn point(&mut self, ctx: &Ctx, color: Ink, p: Vec2) {
         let Ok(start) = u32::try_from(self.list.verts.len()) else { return };
-        if !self.charge(1) {
+        if !self.spend_work(1) || !self.charge(1) {
             return;
         }
         let (color, _) = self.styled(color, 0.0);
@@ -615,7 +642,7 @@ impl<'a> Builder<'a> {
     }
     fn infinite(&mut self, ctx: &Ctx, color: Ink, base: Vec2, dir: Vec2, ray: bool) {
         let Ok(start) = u32::try_from(self.list.verts.len()) else { return };
-        if !self.charge(2) {
+        if !self.spend_work(2) || !self.charge(2) {
             return;
         }
         let (color, _) = self.styled(color, 0.0);
@@ -633,7 +660,7 @@ impl<'a> Builder<'a> {
         });
     }
     /// An empty builder drawing like this one (for contents cut afterwards, an XCLIP), with the
-    /// block-expansion count carried over.
+    /// block-expansion count and the exact-selection allowance carried over.
     fn part(&self) -> Builder<'a> {
         let mut list = DisplayList::default();
         list.expanded = self.list.expanded;
@@ -644,6 +671,7 @@ impl<'a> Builder<'a> {
             styles: self.styles,
             named: self.named,
             shared_budget: self.shared_budget,
+            work: self.work,
             transparency: self.transparency,
             own_transparency: self.own_transparency,
             points: self.points,
@@ -656,17 +684,120 @@ impl<'a> Builder<'a> {
             fade: self.fade,
         }
     }
-    /// Whether block `to` leads back to block `from` in `d`, the drawing being built (see
-    /// [`loops`]).
-    fn leads_back(&self, d: &Drawing, from: &cadcraft_doc::Block, to: &cadcraft_doc::Block) -> bool {
-        loops::leads_back(d, self.loops, from, to)
+    /// Charge `units` to the exact-selection allowance before the work they stand for; false (and
+    /// the list marked truncated) once it is spent. An ordinary build charges nothing.
+    fn spend_work(&mut self, units: usize) -> bool {
+        match self.work {
+            None => true,
+            Some(work) => {
+                let ok = work.spend(units);
+                if !ok {
+                    self.list.truncated = true;
+                }
+                ok
+            }
+        }
+    }
+    /// Charge the drawing-owned text-style search and the copy a placement makes of the found
+    /// style, before either runs. The existing bounded text scan's accounting (its lazy name
+    /// index build and later per-name payload) is reused, so both agree on the cost.
+    fn text_style_work(&mut self, d: &Drawing, name: &str) -> bool {
+        if self.work.is_none() {
+            return true;
+        }
+        let Some(work) = self.work else { return true };
+        let mut paid = work.text_styles_paid.get();
+        let ok = text_entity::charge_text_style(d, name, &mut paid, |n| self.spend_work(n));
+        work.text_styles_paid.set(paid);
+        ok
+    }
+    /// Charge a dimension's drawing-owned work before the DIMTFILL measurement, the stored block
+    /// or `dim_draw::dimension` copies or resolves it: the entity's own payload and a placement
+    /// (as the bounded text scan charges them), the dimension style its overrides can replace, the
+    /// generated label and the text style the label draws with. The ordinary build charges nothing
+    /// and evaluates none of these estimates.
+    fn dimension_work(&mut self, d: &Drawing, e: &Entity, dm: &cadcraft_doc::Dimension) -> bool {
+        let Some(work) = self.work else { return true };
+        let Some(payload) = self.entity_layout_payload(e) else {
+            return false;
+        };
+        let mut paid = work.dim_styles_paid.get();
+        let Some(text_style) = blocks::charge_dimension_style(d, dm, payload.saturating_add(512), &mut paid, |n| self.spend_work(n)) else {
+            return false;
+        };
+        work.dim_styles_paid.set(paid);
+        // The generated label's text style. With overrides, the style work above already covers
+        // every text style an override could name, as the bounded scan assumes.
+        !dm.overrides.is_empty() || self.text_style_work(d, text_style)
+    }
+    /// Pay for the entity's payload before layout copies it. An estimate above the annotation cap
+    /// can omit part of the payload and cannot authorize a copy even under a larger allowance.
+    fn entity_layout_payload(&mut self, e: &Entity) -> Option<usize> {
+        if self.work.is_none() {
+            return Some(0);
+        }
+        if !self.spend_work(WORK_PER_TEXT) {
+            return None;
+        }
+        let bytes = cadcraft_doc::anno_work(e);
+        if !self.spend_work(bytes.saturating_add(512)) || bytes > cadcraft_doc::MAX_ANNO_WORK {
+            self.list.truncated = true;
+            return None;
+        }
+        Some(bytes)
+    }
+    /// Charge one text placement, before its style is looked up or its value shaped; false once
+    /// the allowance is spent, so no text is laid out for free. `style` is the text style name the
+    /// placement resolves, when it has one.
+    fn text_place(&mut self, d: &Drawing, style: Option<&str>, bytes: impl FnOnce() -> usize) -> bool {
+        if self.work.is_none() {
+            return true;
+        }
+        if !self.spend_work(WORK_PER_TEXT) || !self.spend_work(bytes()) {
+            return false;
+        }
+        match style {
+            Some(name) => self.text_style_work(d, name),
+            None => true,
+        }
+    }
+    /// Build a clip region from the world-space outline `world`, charged before the copy, bands
+    /// and triangulation. `None` is a refused operation; `Some(None)` is the degenerate outline
+    /// the ordinary selector already discards. An ordinary build uses the existing constructor.
+    fn clip_region(&mut self, world: &[Vec2]) -> Option<Option<clip::PolyClip>> {
+        let Some(work) = self.work else { return Some(clip::PolyClip::new(world)) };
+        let mut budget = work.budget.borrow_mut();
+        let region = clip::PolyClip::new_bounded(world, &mut budget);
+        if region.is_none() {
+            self.list.truncated = true;
+        }
+        region
+    }
+    /// Whether block `to` leads back to block `from` in `d`. For an exact build, the short
+    /// search and cached answers have their own bounds. Pay for a new whole-graph search
+    /// before running it. A refused search truncates the build instead of answering no.
+    fn leads_back(&mut self, d: &Drawing, from: &cadcraft_doc::Block, to: &cadcraft_doc::Block) -> Option<bool> {
+        if self.work.is_some() && !self.loops.initialised() {
+            if let Some(found) = loops::BlockLoops::nearby(d, from, to) {
+                return Some(found);
+            }
+            let Some(estimate) = self.loops.whole_graph_estimate(d) else {
+                self.list.truncated = true;
+                return None;
+            };
+            if !self.spend_work(estimate) {
+                return None;
+            }
+        }
+        Some(self.loops.leads_back(d, from, to))
     }
     /// Take one unit of the block-expansion budget; false once it is spent, or once the build
     /// holds all the points ([`MAX_DISPLAY_POINTS`]) or primitives ([`MAX_DISPLAY_PRIMS`]) it may,
     /// so block copies stop being visited.
     fn expand(&mut self) -> bool {
         self.list.expanded = self.list.expanded.saturating_add(1);
-        let ok = !self.spent()
+        let ok = self.spend_work(WORK_PER_EXPANSION)
+            && !self.spent()
             && match self.shared_budget {
                 Some(spent) => spent.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < MAX_BLOCK_EXPANSION,
                 None => self.list.expanded <= MAX_BLOCK_EXPANSION,
@@ -701,6 +832,11 @@ impl<'a> Builder<'a> {
     /// list without room spends the build.
     fn charge(&mut self, n: usize) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
+        // One work unit per emitted point, charged before the write, from the same allowance the
+        // input points and visits draw on. A refused charge stops the primitive whole.
+        if !self.spend_work(n) {
+            return false;
+        }
         if !self.spent() && !self.limits().room(&mut self.list, n) {
             self.spend();
         }
@@ -750,15 +886,49 @@ impl linetype::Budget for Builder<'_> {
     }
 }
 
+/// The renderer's image placement and raw own clip. The stored pixel size can differ from the
+/// raster file's dimensions; selection queries must use this same scaling and arithmetic.
+pub fn placed_image(i: &cadcraft_doc::Image, xf: &Mat3, raster: &std::sync::Arc<cadcraft_doc::Raster>) -> DImage {
+    // Where the entity puts its picture: the top-left corner, and one of its pixels to the
+    // right and down.
+    let top_left = xf.apply(i.insert.xy() + i.v.xy() * i.size.y);
+    let right = xf.apply_vec(i.u.xy());
+    let down = xf.apply_vec(i.v.xy() * -1.0);
+    let clip = image_clip_outline(i, xf);
+    // The file found can have another pixel count than the entity records: its pixels are
+    // stretched over the same rectangle.
+    DImage {
+        raster: raster.clone(),
+        origin: top_left,
+        right: right * (i.size.x / f64::from(raster.width())),
+        down: down * (i.size.y / f64::from(raster.height())),
+        clips: clip.into_iter().collect(),
+        fade: i.fade.min(100),
+    }
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static IMAGE_CLIP_POINTS_MAPPED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// The clip boundary of image `i` as a closed outline, or `None` when the whole image shows.
-/// `place` gives the position of a point of the entity's pixel grid (x right, y down from the
-/// top-left corner of the image).
-fn image_clip(i: &cadcraft_doc::Image, place: impl Fn(Vec2) -> Vec2) -> Option<Vec<Vec2>> {
+/// `xf` maps the entity to drawing coordinates. Keep raw vertices: the CPU mask rejects a
+/// non-finite path as a whole and fills finite paths with even-odd parity.
+pub fn image_clip_outline(i: &cadcraft_doc::Image, xf: &Mat3) -> Option<Vec<Vec2>> {
+    let top_left = xf.apply(i.insert.xy() + i.v.xy() * i.size.y);
+    let right = xf.apply_vec(i.u.xy());
+    let down = xf.apply_vec(i.v.xy() * -1.0);
+    let place = |q: Vec2| top_left + right * q.x + down * q.y;
     if !i.clipping {
         return None;
     }
     // Boundaries count from pixel centres: the top-left corner of the image is (-0.5, -0.5).
-    let at = |q: Vec2| place(Vec2::new(q.x + 0.5, q.y + 0.5));
+    let at = |q: Vec2| {
+        #[cfg(test)]
+        IMAGE_CLIP_POINTS_MAPPED.with(|mapped| mapped.set(mapped.get().saturating_add(1)));
+        place(Vec2::new(q.x + 0.5, q.y + 0.5))
+    };
     match i.clip.as_slice() {
         // Two opposite corners of a rectangle.
         [a, b] => Some(vec![at(*a), at(Vec2::new(b.x, a.y)), at(*b), at(Vec2::new(a.x, b.y))]),
@@ -784,10 +954,15 @@ mod props;
 mod text_entity;
 mod viewports;
 
+pub use blocks::{
+    AttributeBoxScan, BlockContent, BlockCopies, MAX_ATTRIBUTE_BOXES, MAX_ATTRIBUTE_WORK, MAX_BLOCK_COPIES, TextBox, WindowProof,
+    drawn_attribute_boxes, drawn_attribute_boxes_scan, drawn_content_boxes_scan, drawn_content_boxes_scan_with, drawn_content_boxes_scan_within,
+};
 pub use dim_block::dim_block_entities;
 pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
-pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot};
+pub use loops::BlockLoops;
+pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_entities_in_viewport_within, build_plot};
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
 pub use text_entity::{fitted_text_entity, layout_mtext_entity, place_text_entity, style_font, text_align};
@@ -796,3 +971,9 @@ pub use viewports::{clip_list, viewport_clip, viewport_content};
 
 #[cfg(test)]
 mod tests;
+
+/// Raw clip validation shared by mask paths and bounded painted-boundary queries. Removing a
+/// non-finite point would join its neighbours and describe a different mask.
+pub(crate) fn clip_outline_is_finite(outline: &[Vec2]) -> bool {
+    outline.iter().all(|p| p.is_finite())
+}
