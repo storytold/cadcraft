@@ -490,6 +490,28 @@ fn block_text_is_picked_inside_its_box_beside_a_huge_nested_array() {
     assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "between the letters of the block's own text");
 }
 
+/// The same with the array listed before the text in the block: a block's own text is boxed
+/// before the references nested in it, whatever their order.
+#[test]
+fn block_text_is_picked_inside_its_box_after_a_huge_nested_array() {
+    let mut s = Session::new();
+    let t = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I"})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Dot", "base": [0, 0], "handles": [t]})).unwrap();
+    let word = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    let grid = s
+        .execute("minsert", &json!({"name": "Dot", "at": [0, -1000], "rows": 10, "columns": 10000, "rowSpacing": -10, "columnSpacing": 10}))
+        .unwrap()["handle"]
+        .clone();
+    s.execute("block", &json!({"name": "Holder", "base": [0, 0], "handles": [grid, word]})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Holder", "at": [100, 100]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let mut text = text_def(d, "Holder");
+    text.insert = (text.insert.xy() + Vec2::new(100.0, 100.0)).to3(0.0);
+    let (gap, _) = turned_box(d, &text);
+    assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "between the letters of the block's own text");
+}
+
 /// The handle a drawing command reports for the one object it added.
 fn added(r: &serde_json::Value) -> Handle {
     let v = r.get("handle").unwrap_or(&r["handles"][0]);

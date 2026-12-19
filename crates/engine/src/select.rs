@@ -442,6 +442,9 @@ fn reference_text_outlines<'a>(
     if parts.is_empty() {
         return;
     }
+    // The block's own text first, so a large nested reference listed before it cannot use up the
+    // work and leave it out (the sort is stable: each kind keeps the block's order).
+    parts.sort_by_key(|part| matches!(part, TextPart::Nested(..)));
     let place = ins.transform(blk.base.xy());
     let (cols, rows) = (ins.cols.clamp(1, 10_000), ins.rows.clamp(1, 10_000));
     for r in 0..rows {
