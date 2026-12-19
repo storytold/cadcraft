@@ -1,0 +1,52 @@
+; SPDX-License-Identifier: MIT OR Apache-2.0
+;
+; Headless batch PDF plot script for CADCraft (-PLOT detailed configuration).
+;
+; Target output device : CADCraft PDF (built-in plotter)
+; Paper size           : ISO A3 (297.00 x 420.00 MM)
+; Paper units          : Millimeters
+; Orientation          : Landscape
+; Plot area            : Extents
+; Scale / Offset       : Fit / Center
+; Plot style table     : monochrome.ctb
+;
+; Run with the CLI (ensure ./work/out exists before plotting):
+;   cadcraft-cli run ./examples/apartment.dxf --script-file ./examples/scripts/batch_plot_pdf.scr
+;
+; Note: Lines starting with ";" are ignored by CADCraft's script runner.
+;       Avoid trailing spaces on answer lines because spaces act as Enter.
+-PLOT
+; Use the detailed configuration? [Yes/No] <No>
+Yes
+; Enter layout to plot or [?]
+Model
+; Enter output device or [?]
+CADCraft PDF
+; Enter paper size or [?]
+ISO A3
+; Which paper units? [Inches/Millimeters]
+Millimeters
+; Which drawing orientation? [Portrait/Landscape]
+Landscape
+; Plot upside down? [Yes/No] <No>
+No
+; Which plot area? [Display/Extents/Limits/View/Window]
+Extents
+; Enter plot scale (plotted millimeters=drawing units) [Fit]
+Fit
+; Enter plot offset in millimeters (x,y) [Center]
+Center
+; Plot with plot styles? [Yes/No] <Yes>
+Yes
+; Enter plot style table or [?] (. for none)
+monochrome.ctb
+; Plot with lineweights? [Yes/No]
+Yes
+; Which shade plot setting? [Asdisplayed/Wireframe/Hidden/Visualstyles/Rendered]
+Asdisplayed
+; Enter output file name
+./work/out/model_a3_landscape.pdf
+; Save these changes to the page setup? [Yes/No] <No> (Model tab requires No)
+No
+; Go ahead with the plot? [Yes/No] <Yes>
+Yes
