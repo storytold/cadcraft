@@ -351,3 +351,60 @@ fn a_layout_without_a_viewport_gets_one_from_a_window() {
     assert_eq!(areas(&mut s).len(), 1, "still one viewport");
     assert!(corner(&area_of(&mut s, "Layout1"), 0, 0) >= 9.0);
 }
+
+/// A viewport on a locked layer keeps its area, as the grip and move commands keep it, and comes back to
+/// work when the layer is unlocked.
+#[test]
+fn a_viewport_on_a_locked_layer_keeps_its_area() {
+    let mut s = session();
+    s.execute("layout.new", &json!({"name": "A", "window": [[0, 0], [40, 20]]})).unwrap();
+    let before = areas(&mut s);
+    let h = before[0]["handle"].as_str().unwrap().to_string();
+    let hh = cadcraft_doc::Handle::parse_hex(&h).unwrap();
+    let layer = s.doc().unwrap().entity(hh).unwrap().common.layer.clone();
+    s.execute("layer.set", &json!({"name": layer, "locked": true})).unwrap();
+    assert!(s.execute("layout.setarea", &json!({"handle": h, "center": [5, 5]})).is_err(), "by handle");
+    assert!(s.execute("layout.setarea", &json!({"layout": "A", "window": [[0, 0], [10, 10]]})).is_err(), "by layout name");
+    assert_eq!(areas(&mut s), before, "nothing changed");
+    s.execute("layer.set", &json!({"name": layer, "locked": false})).unwrap();
+    s.execute("layout.setarea", &json!({"handle": h, "center": [5, 5]})).unwrap();
+}
+
+/// A refused `layout.setarea` that had made a viewport for its layout leaves the drawing as it was and
+/// records no undo step of its own.
+#[test]
+fn a_refused_setarea_leaves_no_viewport_and_no_undo_step() {
+    let mut s = session();
+    s.execute("layout.new", &json!({"name": "A", "window": [[0, 0], [40, 20]]})).unwrap();
+    let entities = s.doc().unwrap().layout("Layout1").unwrap().entities.len();
+    // The viewport made for the layout goes on the current layer; locked, it refuses the window after it exists.
+    let layer = s.current_common().layer.clone();
+    s.execute("layer.set", &json!({"name": layer, "locked": true})).unwrap();
+    assert!(s.execute("layout.setarea", &json!({"layout": "Layout1", "window": [[0, 0], [40, 20]]})).is_err());
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().entities.len(), entities, "no viewport was left behind");
+    // One undo takes back the layer lock: no step of the refused command lies on top of it.
+    s.undo().unwrap();
+    assert!(!s.doc().unwrap().layer(&layer).unwrap().locked, "the step undone is the lock's, not the refused command's");
+}
+
+/// The view a clipped viewport ends with is limited like the one `center` and `height` give.
+#[test]
+fn a_window_too_large_for_a_clipped_viewport_is_refused() {
+    let mut s = session();
+    s.execute("layout.new", &json!({"name": "A", "window": [[0, 0], [40, 20]]})).unwrap();
+    let h = areas(&mut s)[0]["handle"].as_str().unwrap().to_string();
+    let hh = cadcraft_doc::Handle::parse_hex(&h).unwrap();
+    let any = s.doc().unwrap().layout("A").unwrap().entities.iter().map(|e| e.handle).find(|x| *x != hh).unwrap_or(hh);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(hh, |e| {
+            if let cadcraft_doc::EntityKind::Viewport(v) = &mut e.kind {
+                v.clip = Some(any);
+            }
+        })
+        .unwrap();
+    let before = (areas(&mut s), viewport_of(&s, "A"));
+    assert!(s.execute("layout.setarea", &json!({"handle": h, "window": [[0, 0], [1e13, 1e13]]})).is_err());
+    assert_eq!((areas(&mut s), viewport_of(&s, "A")), before, "nothing changed");
+    s.execute("layout.setarea", &json!({"handle": h, "window": [[0, 0], [1e5, 1]]})).unwrap();
+}

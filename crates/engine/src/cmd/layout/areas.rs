@@ -82,6 +82,14 @@ pub(super) fn fit_viewport(s: &mut Session, h: Handle, w: Bounds2) -> Result<()>
         if !(ww * k >= MIN_VIEWPORT_SIDE && wh * k >= MIN_VIEWPORT_SIDE) {
             return Err(bad("layout.setarea", "the window would leave the viewport too small to use"));
         }
+    } else if let Some(EntityKind::Viewport(v)) = s.doc()?.entity(h).map(|e| &e.kind) {
+        // A clipped viewport keeps its shape and shows the whole window: the view it ends with has the
+        // same limits as one given by `center` and `height`.
+        let aspect = v.width / v.height.max(1e-12);
+        let view_height = wh.max(ww / aspect);
+        if !(view_height < MAX_EXTENT && view_height * aspect < MAX_EXTENT) {
+            return Err(bad("layout.setarea", "the window is too large for the viewport to show"));
+        }
     }
     s.doc_mut()?.modify_entity(h, |e| {
         let EntityKind::Viewport(v) = &mut e.kind else { return };
@@ -106,32 +114,29 @@ pub(super) fn fit_viewport(s: &mut Session, h: Handle, w: Bounds2) -> Result<()>
 /// viewport's shape; the one left out stays. A locked viewport is refused, as for a zoom inside it.
 pub(super) fn run_setarea(s: &mut Session, p: &Value) -> Result<Value> {
     let given = p.get("handle").and_then(|v| v.as_str().and_then(Handle::parse_hex).or_else(|| v.as_u64().map(Handle)));
-    let mut made = false;
-    let h = match (given, p.get("layout").and_then(Value::as_str)) {
-        (Some(h), _) => h,
-        (None, Some(name)) => {
-            let (h, new) = viewport_of_layout(s, name, p)?;
-            made = new;
-            h
-        }
-        (None, None) => return Err(bad("layout.setarea", "`handle` or `layout` is required")),
-    };
-    let r = set_area(s, p, h);
-    if r.is_err() && made {
-        // The viewport made for this call goes again: a refused window leaves nothing behind.
-        s.doc_mut()?.remove_entity(h);
+    let keep = s.state()?.doc.clone();
+    let r = (|| {
+        let h = match (given, p.get("layout").and_then(Value::as_str)) {
+            (Some(h), _) => h,
+            (None, Some(name)) => viewport_of_layout(s, name, p)?,
+            (None, None) => return Err(bad("layout.setarea", "`handle` or `layout` is required")),
+        };
+        set_area(s, p, h)
+    })();
+    if r.is_err() {
+        // A refused call leaves the drawing as it was, the viewport made for it included, and no undo step.
+        s.state_mut()?.restore_drawing(keep);
     }
     r
 }
 
-/// The viewport of layout `name` that `layout.setarea` acts on, and whether it was made now: the layout's
-/// first viewport, or, when it has none, a new one over the printable area (which needs a `window`).
-fn viewport_of_layout(s: &mut Session, name: &str, p: &Value) -> Result<(Handle, bool)> {
+/// The viewport of layout `name` that `layout.setarea` acts on: the layout's first viewport, or, when it has none, a new one over the printable area (which needs a `window`).
+fn viewport_of_layout(s: &mut Session, name: &str, p: &Value) -> Result<Handle> {
     let name = super::layout_name("layout.setarea", s.doc()?, name)?;
     let existing =
         s.doc()?.layout(&name).and_then(|l| l.entities.iter().find(|e| matches!(&e.kind, EntityKind::Viewport(v) if v.id != 1)).map(|e| e.handle));
     if let Some(h) = existing {
-        return Ok((h, false));
+        return Ok(h);
     }
     let Some(w) = super::window_param(p, "layout.setarea")? else {
         return Err(bad("layout.setarea", "a layout without a viewport needs a `window`"));
@@ -144,7 +149,7 @@ fn viewport_of_layout(s: &mut Session, name: &str, p: &Value) -> Result<(Handle,
         .first()
         .copied()
         .ok_or_else(|| bad("layout.setarea", "the layout could not get a viewport"))?;
-    Ok((h, true))
+    Ok(h)
 }
 
 fn set_area(s: &mut Session, p: &Value, h: Handle) -> Result<Value> {
@@ -158,6 +163,9 @@ fn set_area(s: &mut Session, p: &Value, h: Handle) -> Result<Value> {
     };
     if current.locked {
         return Err(bad("layout.setarea", "the viewport is locked"));
+    }
+    if super::super::curves::is_locked(s, h) {
+        return Err(bad("layout.setarea", "the viewport's layer is locked"));
     }
     if let Some(w) = super::window_param(p, "layout.setarea")? {
         fit_viewport(s, h, w)?;

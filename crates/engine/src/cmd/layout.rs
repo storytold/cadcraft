@@ -394,7 +394,19 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let page = default_page(d);
     let order = d.layouts.iter().map(|l| l.tab_order).max().unwrap_or(0).saturating_add(1);
-    s.doc_mut()?.layouts.push(Layout { page, ..Layout::new(&name, order) });
+    // A refusal after the layout was added puts the drawing back as it was, and leaves no undo step.
+    let keep = s.state()?.doc.clone();
+    let made = add_layout(s, p, &name, page, order, window);
+    if made.is_err() {
+        s.state_mut()?.restore_drawing(keep);
+    }
+    made
+}
+
+/// The layout `name` of `run_new`, with its viewport unless `viewport` is false.
+fn add_layout(s: &mut Session, p: &Value, name: &str, page: PageSetup, order: u32, window: Option<Bounds2>) -> Result<Value> {
+    s.doc_mut()?.layouts.push(Layout { page, ..Layout::new(name, order) });
+    let name = name.to_string();
     let mut vp = Value::Null;
     if bool_or(p, "viewport", true) {
         // AutoCAD behaviour: one viewport over the printable area, zoomed to the model extents,
@@ -404,11 +416,8 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(h) = add_viewports(s, &space, rect, 1, "")?.first() {
             if let Some(w) = window {
                 if bool_or(p, "adapt", false) {
-                    // The window can still be refused for the viewport's size: no layout is left behind.
-                    if let Err(e) = areas::fit_viewport(s, *h, w) {
-                        s.doc_mut()?.layouts.retain(|l| l.name != name);
-                        return Err(e);
-                    }
+                    // The window can still be refused for the viewport's size: `run_new` then puts the drawing back.
+                    areas::fit_viewport(s, *h, w)?;
                 } else {
                     show_window(s, *h, w)?;
                 }
