@@ -26,6 +26,27 @@ impl Session {
         (p - corner).rotate(twist).x < 0.0
     }
 
+    /// The corners, in drawing coordinates, of the selection window dragged from `corner` to `p`:
+    /// a rectangle aligned with the screen, so in a twisted view it is turned in the drawing.
+    pub fn window_corners(&self, corner: Vec2, p: Vec2) -> [Vec2; 4] {
+        let twist = self.state().map_or(0.0, |st| st.view().twist);
+        let d = (p - corner).rotate(twist);
+        [Vec2::new(0.0, 0.0), Vec2::new(d.x, 0.0), d, Vec2::new(0.0, d.y)].map(|v| corner + v.rotate(-twist))
+    }
+
+    /// The objects a selection window dragged from `corner` to `p` takes. In a twisted view the
+    /// window is a turned rectangle, selected as a polygon; otherwise a plain box.
+    pub(super) fn drag_window_hits(&self, corner: Vec2, p: Vec2) -> Result<Vec<Handle>> {
+        let crossing = self.window_is_crossing(corner, p);
+        let (space, frozen) = (self.space(), self.viewport_frozen());
+        let twist = self.state().map_or(0.0, |st| st.view().twist);
+        Ok(if twist == 0.0 || !twist.is_finite() {
+            select::select_window_in(self.doc()?, &space, frozen, Bounds2::new(corner, p), crossing)
+        } else {
+            select::select_polygon_in(self.doc()?, &space, frozen, &self.window_corners(corner, p), crossing)
+        })
+    }
+
     /// A click with no command running: pick/toggle objects or start a selection window.
     ///
     /// PICKADD on (the default): picks add to the selection and Shift removes. PICKADD off: each pick
@@ -36,8 +57,7 @@ impl Session {
         let space = self.space();
         let pickadd = self.settings.pickadd;
         if let Some(pw) = self.pending_window.take() {
-            let crossing = self.window_is_crossing(pw.corner, p);
-            let hs = select::select_window_in(self.doc()?, &space, self.viewport_frozen(), Bounds2::new(pw.corner, p), crossing);
+            let hs = self.drag_window_hits(pw.corner, p)?;
             let hs = cmd::groups::expand(self, hs);
             let mut sel = if pickadd || shift { self.stored_selection() } else { Vec::new() };
             if shift && pickadd {

@@ -191,3 +191,19 @@ fn view_save_and_restore_keep_the_twist() {
     s.execute("view.set", &json!({ "center": [0, 0], "height": 5, "twist": 15 })).unwrap();
     assert!(near(twist_deg(&s), 15.0));
 }
+
+#[test]
+fn a_drag_window_in_a_twisted_view_is_aligned_with_the_screen() {
+    let mut s = session();
+    let a = s.execute("line", &json!({ "points": [[6.5, -8], [7.5, -8]] })).unwrap();
+    let a = cadcraft_doc::Handle::parse_hex(a["handles"][0].as_str().unwrap()).unwrap();
+    s.execute("line", &json!({ "points": [[12, -7], [12.5, -7]] })).unwrap();
+    s.execute("dview", &json!({ "twist": 45 })).unwrap();
+    // On screen this drag is a 10 by 10 square; in the drawing it is a diamond round
+    // (7.07, -10), and its world box has no height at all, so it held nothing before.
+    let start = Vec2::new(0.0, -10.0);
+    s.idle_click(start, false).unwrap();
+    assert!(s.pending_window.is_some());
+    s.idle_click(start + Vec2::new(10.0 * 2f64.sqrt(), 0.0), false).unwrap();
+    assert_eq!(s.selection(), vec![a]);
+}
