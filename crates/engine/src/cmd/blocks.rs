@@ -43,7 +43,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("insert", "Block...", run_insert)
             .menu(&["Insert", "Block..."])
             .alias(&["i", "-insert", "ddinsert"])
-            .params("{name (\"*NAME\": exploded), file?: DXF/DWG path (defines or redefines block `name`, default the file name, from its model space; base point $INSBASE), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y] (block coordinates), attribs?: {TAG: value}, explode?: bool}")
+            .params("{name (\"*NAME\": exploded), file?: DXF/DWG path (defines or redefines block `name`, default the file name, from its model space; base point $INSBASE; the block keeps the file's $INSUNITS and every reference converts them to this drawing's, on top of `scale`), at: [x,y], scale?: number | [x, y], rotation? (degrees), basePoint?: [x,y] (block coordinates), attribs?: {TAG: value}, explode?: bool}")
             .interactive(|s| Ok(Box::new(InsertM { person: s.command_origin() == Origin::Person, ..InsertM::default() }))),
         CommandSpec::new("blockspalette", "Blocks Palette", run_blockspalette)
             .params("{references?: bool (default true; counting reads every object)} → {blocks: [{name, description, references?}], truncated} (the app opens the Blocks palette instead)")
@@ -316,6 +316,8 @@ fn insert_scaled(
     grid: Grid,
 ) -> Result<Handle> {
     let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
+    // The block's units to this drawing's, on top of the scale asked for.
+    let scale = scale * insert_file::units_factor(&blk, s.doc()?);
     let mut ins = insert_entity(&blk, at, scale, rotation, base);
     grid.apply(&mut ins);
     let m = ins.transform(blk.base.xy());
@@ -1495,7 +1497,8 @@ impl Interactive for InsertM {
             _ => Vec2::new(1.0, 1.0),
         });
         let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
-        let mut ins = insert_entity(b, at, self.scale3(scale), rot, self.base);
+        // In this drawing's units, as the reference will be.
+        let mut ins = insert_entity(b, at, self.scale3(scale) * insert_file::units_factor(b, d), rot, self.base);
         self.grid().apply(&mut ins);
         vec![EntityKind::Insert(ins)]
     }
