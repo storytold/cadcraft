@@ -1,5 +1,12 @@
 //! MTEXT inline-format helpers shared by the crates above the geometry layer.
 
+/// Whether an MTEXT's contents show nothing: empty, or only spaces, paragraph breaks and formatting
+/// codes. Text without codes is checked as it is, without allocating.
+pub fn is_blank_mtext(s: &str) -> bool {
+    let blank = |s: &str| s.chars().all(char::is_whitespace);
+    blank(s) || (s.contains(['\\', '{', '}']) && blank(&plain_mtext(s)))
+}
+
 /// Strip MTEXT formatting codes to plain text with `\n` paragraph breaks.
 /// Stacked fractions `\S1/2;` become `1/2`; `\~` is a space; braces are dropped.
 pub fn plain_mtext(s: &str) -> String {

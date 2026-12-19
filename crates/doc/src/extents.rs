@@ -606,10 +606,10 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
     };
     // Measure the text the MTEXT shows: inline codes (`{\fArial|b0;...}`, `\H0.8x;`) draw nothing, and a text
     // with nothing to show takes no room, wherever the MTEXT comes from (entity, attribute, leader).
-    let plain = cadcraft_geom::plain_mtext(&t.contents);
-    if blank(&plain) {
+    if cadcraft_geom::is_blank_mtext(&t.contents) {
         return Bounds2::EMPTY;
     }
+    let plain = cadcraft_geom::plain_mtext(&t.contents);
     let lines = plain.split('\n').count().max(1);
     let longest = plain.split('\n').map(|l| l.chars().count()).max().unwrap_or(1);
     // The widest glyph's footprint per character — its advance plus the 1.6 gap, in cap
@@ -795,7 +795,7 @@ fn bounds_in<'a>(
     match &e.kind {
         EntityKind::Table(t) if t.is_broken() => t.bounds(),
         EntityKind::Text(t) if blank(&t.value) => Bounds2::EMPTY,
-        EntityKind::MText(t) if blank(&cadcraft_geom::plain_mtext(&t.contents)) => Bounds2::EMPTY,
+        EntityKind::MText(t) if cadcraft_geom::is_blank_mtext(&t.contents) => Bounds2::EMPTY,
         // Text that matches the layout's orientation is drawn upright (#2498).
         EntityKind::Text(t) if e.common.matches_layout_orientation() => {
             text_box(d, &crate::Text { rotation: 0.0, ..t.clone() }, drawn_text(&t.value))
@@ -898,7 +898,7 @@ fn bounds_in<'a>(
             let mut b = Bounds2::from_points(m.leaders.iter().flatten().map(|v| v.xy()).chain(std::iter::once(m.landing.xy())));
             if let Some(t) = &m.text {
                 b.add(t.insert.xy());
-                if !blank(&cadcraft_geom::plain_mtext(&t.contents)) {
+                if !cadcraft_geom::is_blank_mtext(&t.contents) {
                     b = b.union(&mtext_box(d, t));
                 }
             }

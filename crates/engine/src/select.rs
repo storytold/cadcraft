@@ -497,11 +497,11 @@ pub(crate) fn kept_as_read(k: &EntityKind) -> bool {
 /// Entities to test, in the order to test them, each with its bounds when already known.
 pub(crate) type Cands<'a> = Box<dyn Iterator<Item = (&'a Entity, Option<Bounds2>)> + 'a>;
 
-/// Whether an MTEXT's contents draw nothing (empty, or only spaces and `\~`): it has no glyph
-/// strokes, and the document's bounds for it are empty so it stays out of the drawing extents.
-/// Called for every MTEXT when the spatial index is built, so it does not allocate.
+/// Whether an MTEXT's contents draw nothing (empty, or only spaces, `\~` and formatting codes): it
+/// has no glyph strokes, and the document's bounds for it are empty so it stays out of the drawing
+/// extents. The same test as those bounds use, so a text without bounds always has a frame.
 fn is_blank_mtext(t: &cadcraft_doc::MText) -> bool {
-    t.contents.split(r"\~").all(|s| s.chars().all(char::is_whitespace))
+    cadcraft_geom::is_blank_mtext(&t.contents)
 }
 
 /// The frame a blank MTEXT is picked in (#2810), for a top-level MTEXT and for a multileader's
@@ -1241,7 +1241,7 @@ mod tests {
         let blank = |c: &str| matches!(mtext_at(c, 1, 0.0), EntityKind::MText(t) if is_blank_mtext(&t));
         assert!(!blank(r"a\~"));
         assert!(blank(r"\~ \~"));
-        for contents in ["", "   ", r"\~ "] {
+        for contents in ["", "   ", r"\~ ", r"{\fArial|b0|i0|c0|p34;}"] {
             let mut d = Drawing::new_metric();
             let h = d.add(&Space::Model, Common::default(), mtext_at(contents, 1, 0.0)).unwrap();
             let at = |x: f64, y: f64| pick(&d, &Space::Model, Vec2::new(x, y), 0.1);
@@ -1257,7 +1257,7 @@ mod tests {
 
     #[test]
     fn a_blank_mleader_text_is_picked_inside_its_box() {
-        for contents in ["   ", ""] {
+        for contents in ["   ", "", r"{\fArial|b0|i0|c0|p34;}"] {
             let mut s = crate::Session::new();
             let result = s.execute("mleader", &serde_json::json!({ "points": [[0, 0], [20, 0]], "text": "   " })).unwrap();
             let h = Handle::parse_hex(result["handle"].as_str().unwrap()).unwrap();
