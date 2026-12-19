@@ -20,6 +20,7 @@ cadcraft-constraints = { workspace = true }
 cadcraft-fonts = { workspace = true }
 cadcraft-render = { workspace = true }
 craft-docpath = { workspace = true }
+craft-zip = { workspace = true }
 # The agent settings (Options › AI Agents) the app and `cadcraft-cli mcp` share.
 craft-control = { workspace = true }
 serde = { workspace = true }

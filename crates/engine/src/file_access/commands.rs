@@ -28,6 +28,8 @@ pub const FILES: &[&str] = &[
     "datalink",
     "datalinkupdate",
     "eattext",
+    "etransmit",
+    "etransmit.inspect",
     "export",
     "exportpdf",
     "hatch",

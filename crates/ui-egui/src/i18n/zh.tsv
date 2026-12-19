@@ -357,6 +357,7 @@
 	Insertion Z	插入 Z
 	Inspect Constraints	检查约束
 	Inspect Drawing	检查图形
+	Inspect Transmittal	检查传递包
 	Interface Language	界面语言
 	Interface Theme	界面主题
 	Intersect	相交
@@ -1544,3 +1545,4 @@ menu	View	视图
 
 # ArtCraft feature naming
 	Additional Tools	其他工具
+	eTransmit...	电子传递...
