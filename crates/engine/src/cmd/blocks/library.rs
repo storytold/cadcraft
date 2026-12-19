@@ -303,7 +303,7 @@ fn write_list(path: &Path, list: &[String]) -> bool {
     if let Some(dir) = path.parent()
         && let Err(e) = std::fs::create_dir_all(dir)
     {
-        log::warn!("block library: could not create {}: {e}", dir.display());
+        log::warn!("block library: could not create the settings folder: {e}");
     }
     crate::atomic_write::write_atomic(path, &bytes).is_ok()
 }
@@ -381,6 +381,38 @@ mod tests {
             assert!(list_library(&inside.to_string_lossy()).is_ok());
         });
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    struct Capture(std::sync::Mutex<Vec<String>>);
+
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, r: &log::Record) {
+            self.0.lock().unwrap().push(r.args().to_string());
+        }
+        fn flush(&self) {}
+    }
+
+    /// The warning for a settings folder that cannot be made names the OS error, not the path.
+    #[test]
+    fn the_folder_warning_leaves_the_path_out() {
+        static CAPTURE: Capture = Capture(std::sync::Mutex::new(Vec::new()));
+        log::set_logger(&CAPTURE).unwrap();
+        log::set_max_level(log::LevelFilter::Warn);
+        let dir = std::env::temp_dir().join(format!("cadcraft-library-warn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocker = dir.join("a-file");
+        std::fs::write(&blocker, b"x").unwrap();
+        let target = blocker.join("profile-name").join("block-libraries.json");
+        assert!(!write_list(&target, &["C:/kept".to_string()]));
+        let logged = CAPTURE.0.lock().unwrap().join("\n");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(logged.contains("could not create the settings folder: "), "{logged}");
+        assert!(!logged.contains("profile-name") && !logged.contains("cadcraft-library-warn"), "{logged}");
+        let os_error = logged.split("settings folder: ").nth(1).unwrap_or("").trim();
+        assert!(!os_error.is_empty(), "{logged}");
     }
 
     /// A list that could not be written stays the list of this session, whatever the file says.
