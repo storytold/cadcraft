@@ -1,0 +1,422 @@
+//! A picture (an IMAGE or an OLE2FRAME) shows four corner grips and a centre grip: a corner
+//! resizes it in proportion about the opposite corner, the centre moves it.
+
+use cadcraft_engine::Session;
+use cadcraft_engine::doc::{Common, Drawing, EntityKind, Image, RawTag, Space, Unknown};
+use cadcraft_engine::geom::{Vec2, Vec3};
+use cadcraft_engine::grips::stretch_grip;
+use serde_json::json;
+
+/// An image 8 wide and 4 high with its lower left corner at (10, 20): 4 x 2 pixels of 2 units.
+fn image() -> EntityKind {
+    EntityKind::Image(Image {
+        insert: Vec3::new(10.0, 20.0, 0.0),
+        u: Vec3::new(2.0, 0.0, 0.0),
+        v: Vec3::new(0.0, 2.0, 0.0),
+        size: Vec2::new(4.0, 2.0),
+        path: "a.png".into(),
+        ..Default::default()
+    })
+}
+
+/// A frame from (10, 24) upper left to (18, 20) lower right: the same 8 x 4 rectangle.
+fn ole() -> EntityKind {
+    let tag = |code: i32, v: &str| RawTag { code, value: v.into() };
+    EntityKind::Unknown(Unknown {
+        dxf_type: "OLE2FRAME".into(),
+        tags: vec![tag(10, "10"), tag(20, "24"), tag(11, "18"), tag(21, "20")],
+        graphics: Vec::new(),
+    })
+}
+
+fn corners(k: &EntityKind) -> Vec<Vec2> {
+    k.grips()
+}
+
+#[test]
+fn a_picture_has_four_corner_grips_and_one_in_the_centre() {
+    for k in [image(), ole()] {
+        let g = corners(&k);
+        assert_eq!(g.len(), 5);
+        assert_eq!(g[0], Vec2::new(10.0, 20.0), "lower left");
+        assert_eq!(g[1], Vec2::new(18.0, 20.0), "lower right");
+        assert_eq!(g[2], Vec2::new(18.0, 24.0), "upper right");
+        assert_eq!(g[3], Vec2::new(10.0, 24.0), "upper left");
+        assert_eq!(g[4], Vec2::new(14.0, 22.0), "centre");
+    }
+}
+
+#[test]
+fn a_corner_resizes_in_proportion_about_the_opposite_corner() {
+    for k in [image(), ole()] {
+        // The upper right corner dragged to (26, 28): twice as far from the lower left corner.
+        let big = stretch_grip(&k, 2, Vec2::new(26.0, 28.0)).unwrap();
+        let g = corners(&big);
+        assert_eq!(g[0], Vec2::new(10.0, 20.0), "the opposite corner stays");
+        assert_eq!(g[2], Vec2::new(26.0, 28.0));
+        // A drag that leaves the diagonal still keeps the shape: the pull along it counts.
+        let off = stretch_grip(&k, 2, Vec2::new(26.0, 20.0)).unwrap();
+        let (w, h) = (corners(&off)[1].x - corners(&off)[0].x, corners(&off)[3].y - corners(&off)[0].y);
+        assert!((w / h - 2.0).abs() < 1e-9, "still twice as wide as high: {w} x {h}");
+        // The lower left corner dragged: the upper right one is the one that stays.
+        let small = stretch_grip(&k, 0, Vec2::new(14.0, 22.0)).unwrap();
+        assert_eq!(corners(&small)[2], Vec2::new(18.0, 24.0));
+        assert!((corners(&small)[1].x - corners(&small)[0].x - 4.0).abs() < 1e-9, "half as wide");
+    }
+}
+
+#[test]
+fn the_centre_moves_the_picture_and_a_corner_dragged_past_the_opposite_one_is_refused() {
+    for k in [image(), ole()] {
+        let moved = stretch_grip(&k, 4, Vec2::new(20.0, 30.0)).unwrap();
+        assert_eq!(corners(&moved)[0], Vec2::new(16.0, 28.0));
+        assert_eq!(corners(&moved)[2], Vec2::new(24.0, 32.0));
+        assert!(stretch_grip(&k, 2, Vec2::new(10.0, 20.0)).is_none(), "onto the opposite corner");
+        assert!(stretch_grip(&k, 2, Vec2::new(0.0, 10.0)).is_none(), "past it");
+    }
+}
+
+#[test]
+fn the_pixels_of_a_resized_image_stay_the_same_and_an_ole_object_keeps_its_data() {
+    let EntityKind::Image(i) = stretch_grip(&image(), 2, Vec2::new(26.0, 28.0)).unwrap() else { panic!("an image") };
+    assert_eq!(i.size, Vec2::new(4.0, 2.0), "same pixels");
+    assert_eq!(i.u.x, 4.0, "each pixel twice as wide");
+    let tag = |code: i32, v: &str| RawTag { code, value: v.into() };
+    let mut u = Unknown { dxf_type: "OLE2FRAME".into(), tags: vec![tag(10, "10"), tag(20, "24"), tag(11, "18"), tag(21, "20")], graphics: vec![] };
+    u.tags.push(tag(310, "80550102"));
+    let EntityKind::Unknown(r) = stretch_grip(&EntityKind::Unknown(u), 2, Vec2::new(26.0, 28.0)).unwrap() else { panic!("an OLE object") };
+    assert_eq!(r.tags.last().map(|t| t.value.as_str()), Some("80550102"), "data not touched");
+}
+
+#[test]
+fn the_grip_command_resizes_a_picture_in_a_drawing() {
+    let mut d = Drawing::new_imperial();
+    let h = d.add(&Space::Model, Common::default(), ole()).unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    s.execute("grip.stretch", &json!({ "handle": h.hex(), "index": 2, "to": [26, 28] })).unwrap();
+    let k = s.doc().unwrap().model.iter().next().unwrap().kind.clone();
+    assert_eq!(corners(&k)[2], Vec2::new(26.0, 28.0));
+    assert_eq!(corners(&k)[0], Vec2::new(10.0, 20.0));
+}
+
+#[test]
+fn a_connected_object_follows_where_the_picture_corner_lands() {
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), ole()).unwrap();
+    // A line ending on the upper right corner of the frame.
+    let line = d
+        .add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Line(cadcraft_engine::doc::Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(18.0, 24.0, 0.0) }),
+        )
+        .unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    // Dragged off the diagonal: the picture keeps its shape, so its corner is not where the pointer is.
+    s.execute("grip.stretch", &json!({ "handle": pic.hex(), "handles": [pic.hex(), line.hex()], "index": 2, "to": [26, 20] })).unwrap();
+    let doc = s.doc().unwrap();
+    let corner = corners(&doc.entity(pic).unwrap().kind)[2];
+    let EntityKind::Line(l) = &doc.entity(line).unwrap().kind else { panic!("a line") };
+    assert!((l.b.xy() - corner).len() < 1e-9, "the line still ends on the corner: {:?} / {corner:?}", l.b);
+}
+
+#[test]
+fn the_z_of_a_picture_grip_follows_the_picture_not_the_insertion_point_alone() {
+    let mut d = Drawing::new_imperial();
+    // 4 x 2 pixels, one unit each, the x axis rising by one unit of Z per unit.
+    let pic = d
+        .add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Image(Image {
+                insert: Vec3::new(0.0, 0.0, 0.0),
+                u: Vec3::new(1.0, 0.0, 1.0),
+                v: Vec3::new(0.0, 1.0, 0.0),
+                size: Vec2::new(4.0, 2.0),
+                path: "a.png".into(),
+                ..Default::default()
+            }),
+        )
+        .unwrap();
+    let line = d
+        .add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Line(cadcraft_engine::doc::Line { a: Vec3::new(5.0, 0.0, 4.0), b: Vec3::new(6.0, 1.0, 4.0) }),
+        )
+        .unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    // The lower right corner is at Z 4: scaling the line about it leaves the line at Z 4.
+    s.execute("grip.scale", &json!({ "handles": [line.hex()], "baseHandle": pic.hex(), "index": 1, "factor": 2 })).unwrap();
+    let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!("a line") };
+    assert_eq!((l.a.z, l.b.z), (4.0, 4.0));
+}
+
+fn line_ending_at(d: &mut Drawing, b: Vec2) -> cadcraft_engine::doc::Handle {
+    d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_engine::doc::Line { a: Vec3::new(0.0, 0.0, 0.0), b: b.to3(0.0) })).unwrap()
+}
+
+#[test]
+fn a_dragged_set_of_grips_takes_the_connected_line_to_where_the_corner_lands() {
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), ole()).unwrap();
+    let line = line_ending_at(&mut d, Vec2::new(18.0, 24.0));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    // The pointer is off the diagonal, so the picture's corner is not under it.
+    s.execute("grip.stretch", &json!({ "grips": [[pic.hex(), 2]], "delta": [8, -4], "handles": [pic.hex(), line.hex()] })).unwrap();
+    let doc = s.doc().unwrap();
+    let corner = corners(&doc.entity(pic).unwrap().kind)[2];
+    let EntityKind::Line(l) = &doc.entity(line).unwrap().kind else { panic!("a line") };
+    assert!((l.b.xy() - corner).len() < 1e-9, "the line still ends on the corner: {:?} / {corner:?}", l.b);
+}
+
+#[test]
+fn a_connected_picture_that_cannot_follow_the_corner_stays_and_the_drag_goes_on() {
+    let tag = |code: i32, v: &str| RawTag { code, value: v.into() };
+    // The first frame and a second one from (18, 32) to (22, 24): its lower left corner is the first one's upper right.
+    let two_frames = || {
+        let mut d = Drawing::new_imperial();
+        let pic = d.add(&Space::Model, Common::default(), ole()).unwrap();
+        let other = d
+            .add(
+                &Space::Model,
+                Common::default(),
+                EntityKind::Unknown(Unknown {
+                    dxf_type: "OLE2FRAME".into(),
+                    tags: vec![tag(10, "18"), tag(20, "32"), tag(11, "22"), tag(21, "24")],
+                    graphics: Vec::new(),
+                }),
+            )
+            .unwrap();
+        let mut s = Session::empty();
+        s.open_drawing(d, "p.dxf", None);
+        (s, pic, other)
+    };
+    let shapes = |s: &Session, hs: [cadcraft_engine::doc::Handle; 2]| -> Vec<Vec<Vec2>> {
+        hs.iter().map(|h| corners(&s.doc().unwrap().entity(*h).unwrap().kind)).collect()
+    };
+    for single in [false, true] {
+        let (mut s, pic, other) = two_frames();
+        let before = shapes(&s, [pic, other]);
+        let both = [pic.hex(), other.hex()];
+        let params = if single {
+            json!({ "handle": pic.hex(), "index": 2, "to": [26, 20], "handles": both })
+        } else {
+            json!({ "grips": [[pic.hex(), 2]], "delta": [8, -4], "handles": both })
+        };
+        s.execute("grip.stretch", &params).unwrap();
+        let after = shapes(&s, [pic, other]);
+        assert_ne!(before[0], after[0], "the dragged picture was resized (single grip: {single})");
+        assert_eq!(before[1], after[1], "the connected picture that cannot follow stayed (single grip: {single})");
+    }
+}
+
+#[test]
+fn the_z_of_an_ole_frame_is_read_outside_application_groups() {
+    let tag = |code: i32, v: &str| RawTag { code, value: v.into() };
+    let mut d = Drawing::new_imperial();
+    let frame = EntityKind::Unknown(Unknown {
+        dxf_type: "OLE2FRAME".into(),
+        tags: vec![
+            tag(102, "{APP"),
+            tag(30, "99"),
+            tag(102, "}"),
+            tag(10, "10"),
+            tag(20, "24"),
+            tag(30, "4"),
+            tag(11, "18"),
+            tag(21, "20"),
+            tag(31, "4"),
+        ],
+        graphics: Vec::new(),
+    });
+    let pic = d.add(&Space::Model, Common::default(), frame).unwrap();
+    let line = d
+        .add(
+            &Space::Model,
+            Common::default(),
+            EntityKind::Line(cadcraft_engine::doc::Line { a: Vec3::new(20.0, 0.0, 4.0), b: Vec3::new(21.0, 1.0, 4.0) }),
+        )
+        .unwrap();
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    s.execute("grip.scale", &json!({ "handles": [line.hex()], "baseHandle": pic.hex(), "index": 1, "factor": 2 })).unwrap();
+    let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!("a line") };
+    assert_eq!((l.a.z, l.b.z), (4.0, 4.0), "scaled about a grip at the frame's own Z");
+}
+
+#[test]
+fn two_hot_grips_of_one_picture_take_the_connected_line_to_the_final_corner() {
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), ole()).unwrap();
+    let line = line_ending_at(&mut d, Vec2::new(10.0, 20.0));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    s.execute("grip.stretch", &json!({ "grips": [[pic.hex(), 0], [pic.hex(), 1]], "delta": [1, 0], "handles": [pic.hex(), line.hex()] })).unwrap();
+    let doc = s.doc().unwrap();
+    let corner = corners(&doc.entity(pic).unwrap().kind)[0];
+    let EntityKind::Line(l) = &doc.entity(line).unwrap().kind else { panic!("a line") };
+    assert!((l.b.xy() - corner).len() < 1e-9, "the line ends on the corner the picture really has: {:?} / {corner:?}", l.b);
+}
+
+#[test]
+fn a_hot_picture_that_refuses_the_drag_stops_it_for_the_connected_line_too() {
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), image()).unwrap();
+    let line = line_ending_at(&mut d, Vec2::new(10.0, 20.0));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    let both = [pic.hex(), line.hex()];
+    // The corner would reach the opposite one: the picture refuses, and the line must not go alone.
+    assert!(s.execute("grip.stretch", &json!({ "grips": [[pic.hex(), 0]], "delta": [8, 4], "handles": both })).is_err());
+    let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!("a line") };
+    assert_eq!(l.b.xy(), Vec2::new(10.0, 20.0), "the line stayed");
+}
+
+#[test]
+fn a_connected_picture_that_has_no_result_stays_and_the_line_moves() {
+    // Each form of the command runs on a fresh drawing, so each one has a connected picture to leave alone.
+    for single_grip in [false, true] {
+        let mut d = Drawing::new_imperial();
+        // An image from (18, 24) to (22, 32); a line ends on its lower left corner.
+        let pic = d
+            .add(
+                &Space::Model,
+                Common::default(),
+                EntityKind::Image(Image {
+                    insert: Vec3::new(18.0, 24.0, 0.0),
+                    u: Vec3::new(2.0, 0.0, 0.0),
+                    v: Vec3::new(0.0, 2.0, 0.0),
+                    size: Vec2::new(2.0, 4.0),
+                    path: "b.png".into(),
+                    ..Default::default()
+                }),
+            )
+            .unwrap();
+        let line = line_ending_at(&mut d, Vec2::new(18.0, 24.0));
+        let mut s = Session::empty();
+        s.open_drawing(d, "p.dxf", None);
+        let both = [line.hex(), pic.hex()];
+        let picture_before = corners(&s.doc().unwrap().entity(pic).unwrap().kind);
+        // The corner dragged past the opposite one: the picture has no result, so it stays and the line end moves.
+        let params = if single_grip {
+            json!({ "handle": line.hex(), "index": 2, "to": [26, 40], "handles": both })
+        } else {
+            json!({ "grips": [[line.hex(), 2]], "delta": [8, 16], "handles": both })
+        };
+        s.execute("grip.stretch", &params).unwrap();
+        let EntityKind::Line(l) = &s.doc().unwrap().entity(line).unwrap().kind else { panic!("a line") };
+        assert_eq!(l.b.xy(), Vec2::new(26.0, 40.0), "the line end moved (single grip: {single_grip})");
+        assert_eq!(picture_before, corners(&s.doc().unwrap().entity(pic).unwrap().kind), "the picture stayed (single grip: {single_grip})");
+    }
+}
+
+#[test]
+fn a_corner_and_a_connected_centre_of_one_picture_leave_the_line_on_the_corner_the_picture_has() {
+    // The picture's lower left corner is dragged while a line end sits on that corner and another line end, also
+    // dragged, sits on its centre: the centre edit must not carry the corner away from the line.
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), image()).unwrap();
+    let on_corner = line_ending_at(&mut d, Vec2::new(10.0, 20.0));
+    let on_centre = line_ending_at(&mut d, Vec2::new(14.0, 22.0));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    let all = [pic.hex(), on_corner.hex(), on_centre.hex()];
+    s.execute("grip.stretch", &json!({ "grips": [[pic.hex(), 0], [on_centre.hex(), 2]], "delta": [2, 2], "handles": all })).unwrap();
+    let doc = s.doc().unwrap();
+    let corner = corners(&doc.entity(pic).unwrap().kind)[0];
+    let EntityKind::Line(l) = &doc.entity(on_corner).unwrap().kind else { panic!("a line") };
+    assert!((l.b.xy() - corner).len() < 1e-9, "the line still ends on the corner the picture has: {:?} / {corner:?}", l.b);
+}
+
+#[test]
+fn a_later_edit_of_a_connected_picture_that_moves_a_corner_off_its_line_leaves_the_picture_alone() {
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), ole()).unwrap();
+    // Two lines end on the picture's lower left corner and on its centre.
+    let corner = line_ending_at(&mut d, Vec2::new(10.0, 20.0));
+    let centre = line_ending_at(&mut d, Vec2::new(14.0, 22.0));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    let before = corners(&s.doc().unwrap().entity(pic).unwrap().kind);
+    let all = [corner.hex(), centre.hex(), pic.hex()];
+    // Both line ends move; the picture follows at the corner and then at the centre, which shifts the corner again.
+    let moved = s.execute("grip.stretch", &json!({ "grips": [[corner.hex(), 2], [centre.hex(), 2]], "delta": [1, 0.5], "handles": all }));
+    moved.unwrap();
+    let doc = s.doc().unwrap();
+    assert_eq!(before, corners(&doc.entity(pic).unwrap().kind), "the corner would end off its line: the picture stayed");
+    let EntityKind::Line(l) = &doc.entity(corner).unwrap().kind else { panic!("a line") };
+    assert_eq!(l.b.xy(), Vec2::new(11.0, 20.5), "the line end moved");
+}
+
+#[test]
+fn two_hot_grips_of_one_picture_move_it_whole() {
+    // An 8 x 4 picture with its lower left corner at (10, 20); its corners 0 and 2 are (10, 20) and (18, 24).
+    for (grips, delta) in [([0usize, 2], [-2.0, 4.0]), ([0, 1], [1.0, 0.0])] {
+        let mut d = Drawing::new_imperial();
+        let pic = d.add(&Space::Model, Common::default(), ole()).unwrap();
+        let mut s = Session::empty();
+        s.open_drawing(d, "p.dxf", None);
+        let before = corners(&s.doc().unwrap().entity(pic).unwrap().kind);
+        let hot: Vec<_> = grips.iter().map(|g| json!([pic.hex(), g])).collect();
+        s.execute("grip.stretch", &json!({ "grips": hot, "delta": delta, "handles": [pic.hex()] })).unwrap();
+        let after = corners(&s.doc().unwrap().entity(pic).unwrap().kind);
+        for g in grips {
+            assert!((after[g] - (before[g] + Vec2::new(delta[0], delta[1]))).len() < 1e-9, "corner {g} lands where it was sent: {after:?}");
+        }
+        assert!(((after[2] - after[0]).len() - (before[2] - before[0]).len()).abs() < 1e-9, "the size stays: {after:?}");
+    }
+}
+
+#[test]
+fn a_hot_grip_that_is_not_a_grip_of_the_picture_does_not_keep_the_picture_from_following() {
+    // Picture grip 999 does not exist: the picture is not edited as a hot object, so the line pulls it along.
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), image()).unwrap();
+    let line = line_ending_at(&mut d, Vec2::new(10.0, 20.0));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    let hot = json!([[line.hex(), 2], [pic.hex(), 999]]);
+    s.execute("grip.stretch", &json!({ "grips": hot, "delta": [1, 0.5], "handles": [line.hex(), pic.hex()] })).unwrap();
+    let doc = s.doc().unwrap();
+    let corner = corners(&doc.entity(pic).unwrap().kind)[0];
+    let EntityKind::Line(l) = &doc.entity(line).unwrap().kind else { panic!("a line") };
+    assert!((l.b.xy() - corner).len() < 1e-9, "the picture followed the line: {:?} / {corner:?}", l.b);
+    assert!(corner != Vec2::new(10.0, 20.0), "the corner moved");
+}
+
+#[test]
+fn a_locked_picture_that_did_not_move_takes_no_connected_line_with_it() {
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common { layer: "L".into(), ..Default::default() }, image()).unwrap();
+    let line = line_ending_at(&mut d, Vec2::new(10.0, 20.0));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    s.execute("layer.set", &json!({"name": "L", "locked": true})).unwrap();
+    let moved = s.execute("grip.stretch", &json!({ "grips": [[pic.hex(), 0]], "delta": [1, 0.5], "handles": [line.hex(), pic.hex()] }));
+    assert!(moved.is_err(), "nothing could be stretched");
+    let doc = s.doc().unwrap();
+    let EntityKind::Line(l) = &doc.entity(line).unwrap().kind else { panic!("a line") };
+    assert_eq!(l.b.xy(), Vec2::new(10.0, 20.0), "the line stayed with the picture");
+}
+
+#[test]
+fn two_hot_grips_at_one_point_end_on_the_corner_the_picture_has() {
+    // The picture keeps its proportion, so its corner does not go where the drag says; the line end that was dragged
+    // from the same point goes to that corner too and the two stay joined.
+    let mut d = Drawing::new_imperial();
+    let pic = d.add(&Space::Model, Common::default(), image()).unwrap();
+    let line = line_ending_at(&mut d, Vec2::new(10.0, 20.0));
+    let mut s = Session::empty();
+    s.open_drawing(d, "p.dxf", None);
+    s.execute("grip.stretch", &json!({ "grips": [[pic.hex(), 0], [line.hex(), 2]], "delta": [3, 0], "handles": [line.hex(), pic.hex()] })).unwrap();
+    let doc = s.doc().unwrap();
+    let corner = corners(&doc.entity(pic).unwrap().kind)[0];
+    let EntityKind::Line(l) = &doc.entity(line).unwrap().kind else { panic!("a line") };
+    assert!((l.b.xy() - corner).len() < 1e-9, "the line ends on the picture's corner: {:?} / {corner:?}", l.b);
+    assert!(corner.x > 10.0 && corner != Vec2::new(13.0, 20.0), "the corner moved along the diagonal, not with the drag");
+}

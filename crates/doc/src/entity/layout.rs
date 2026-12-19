@@ -164,6 +164,16 @@ pub struct Image {
     pub resolution_units: u8,
 }
 
+impl Image {
+    /// The corners of the picture: lower left (the insertion point), lower right, upper right, upper left.
+    pub fn corners(&self) -> [Vec2; 4] {
+        let o = self.insert.xy();
+        let u = self.u.xy() * self.size.x;
+        let v = self.v.xy() * self.size.y;
+        [o, o + u, o + u + v, o + v]
+    }
+}
+
 fn image_display() -> u16 {
     7
 }
