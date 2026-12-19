@@ -71,3 +71,29 @@ fn unknown_method_points_to_control_methods() {
     let e = r["error"].as_str().unwrap_or_default();
     assert!(e.starts_with("unknown method `help`") && e.contains("control.methods"), "{e}");
 }
+
+/// An agent in the window (its requests run inside the agent folders) can't have `ui.render` or
+/// `ui.screenshot` write a file outside them; inside them `ui.render` writes, and without roots
+/// (`--control`) nothing is checked.
+#[test]
+fn files_written_for_agents_stay_in_their_folders() {
+    use cadcraft_engine::file_access::{AutomationRoots, confine};
+    let dir = std::env::temp_dir().join(format!("cadcraft-control-roots-{}", std::process::id()));
+    let folder = dir.join("agents");
+    std::fs::create_dir_all(&folder).unwrap();
+    let roots = AutomationRoots::new(None, Some(&folder)).unwrap();
+    let mut app = app();
+    let outside = dir.join("outside.png").to_string_lossy().into_owned();
+    let inside = folder.join("inside.png").to_string_lossy().into_owned();
+    confine(roots.as_ref(), || {
+        for method in ["ui.render", "ui.screenshot"] {
+            let v = call(&mut app, method, json!({"path": outside}));
+            assert_eq!(v["ok"], false, "{method}: {v}");
+            assert!(v["error"].as_str().unwrap_or_default().contains("outside the write root"), "{method}: {v}");
+        }
+        assert_eq!(call(&mut app, "ui.render", json!({"path": inside}))["ok"], true);
+    });
+    assert_eq!(call(&mut app, "ui.render", json!({"path": outside}))["ok"], true);
+    assert!(std::path::Path::new(&outside).is_file() && std::path::Path::new(&inside).is_file());
+    let _ = std::fs::remove_dir_all(dir);
+}

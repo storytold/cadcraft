@@ -237,7 +237,7 @@ impl DviewM {
             set_twist(s, t, twist)?;
         }
         if !s.state_mut()?.set_view(View { twist, ..v }) {
-            s.state_mut()?.doc = before;
+            s.state_mut()?.restore_drawing(before);
             return Err(EngineError::Other("The view is too large to show.".into()));
         }
         Ok(())
@@ -409,6 +409,7 @@ impl Interactive for DviewM {
                     rows: 1,
                     col_spacing: 0.0,
                     row_spacing: 0.0,
+                    clip: None,
                 };
                 extra.push(Entity { handle: Handle(0), common, kind: EntityKind::Insert(ins) });
             } else {

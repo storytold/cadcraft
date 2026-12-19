@@ -186,7 +186,11 @@ impl PlotStyle {
     /// The printed colour of an object drawn in `rgb`: the style's colour (else `rgb`), turned
     /// grey when asked, then screened toward white.
     pub fn apply_color(&self, rgb: Rgb) -> Rgb {
-        let c = self.color.unwrap_or(rgb);
+        self.shade(self.color.unwrap_or(rgb))
+    }
+    /// `c` turned grey when the style asks for it, then screened toward white: what the style
+    /// does to a colour it does not replace.
+    pub fn shade(&self, c: Rgb) -> Rgb {
         let c = if self.grayscale {
             let g = (c.luma().clamp(0.0, 1.0) * 255.0).round() as u8;
             Rgb(g, g, g)
@@ -372,30 +376,65 @@ impl PlotStyleTable {
     }
 }
 
+/// The tables of the user's plot style folder, as the host last read them (see
+/// [`set_plot_style_folder`]). Empty until a host reads a folder.
+static FOLDER: std::sync::RwLock<Option<std::sync::Arc<Vec<PlotStyleTable>>>> = std::sync::RwLock::new(None);
+
+/// Replace the tables of the user's plot style folder that every drawing can use. The host reads
+/// the folder (this crate does no file I/O) and calls this again after each change.
+pub fn set_plot_style_folder(tables: Vec<PlotStyleTable>) {
+    if let Ok(mut f) = FOLDER.write() {
+        *f = Some(std::sync::Arc::new(tables));
+    }
+}
+
+/// The tables of the user's plot style folder (empty when the host has read none).
+pub fn plot_style_folder() -> std::sync::Arc<Vec<PlotStyleTable>> {
+    FOLDER.read().ok().and_then(|f| f.clone()).unwrap_or_default()
+}
+
+/// The folder's table called `name` (case-insensitive).
+pub fn plot_style_folder_table(name: &str) -> Option<PlotStyleTable> {
+    let n = name.trim();
+    plot_style_folder().iter().find(|t| t.name.eq_ignore_ascii_case(n)).cloned()
+}
+
 /// Whether a page setup's table name means "no plot style table".
 pub fn no_plot_style_table(name: &str) -> bool {
     let n = name.trim();
     n.is_empty() || n.eq_ignore_ascii_case("none")
 }
 
-/// The plot style table a page setup names, if it is one we know: the drawing's own tables
-/// first, then the built-in ones. `None` for no table (empty or "None") and for tables we don't
-/// have.
+/// The plot style table a page setup names, if it is one we know: the drawing's own tables first
+/// (a folder table a layout chose is copied into the drawing, and the drawing then plots with its
+/// copy whatever happens to the file), then the user's plot style folder, then the built-in ones. `None` for no table (empty or "None") and for tables we don't have.
 pub fn plot_style_table(d: &crate::Drawing, name: &str) -> Option<PlotStyleTable> {
     if no_plot_style_table(name) {
         return None;
     }
     let n = name.trim();
-    d.plot_style_tables.iter().find(|t| t.name.eq_ignore_ascii_case(n)).cloned().or_else(|| PlotStyleTable::builtin(n))
+    d.plot_style_tables
+        .iter()
+        .find(|t| t.name.eq_ignore_ascii_case(n))
+        .cloned()
+        .or_else(|| plot_style_folder_table(n))
+        .or_else(|| PlotStyleTable::builtin(n))
 }
 
-/// The names of every table a drawing can use: its own, then the built-in ones it doesn't
-/// shadow.
+/// The names of every table a drawing can use: the drawing's own, the folder's, then the built-in
+/// ones, each name once.
 pub fn plot_style_table_names(d: &crate::Drawing) -> Vec<String> {
-    let mut v: Vec<String> = d.plot_style_tables.iter().map(|t| t.name.clone()).collect();
-    for b in BUILTIN_PLOT_STYLE_TABLES {
-        if !v.iter().any(|n| n.eq_ignore_ascii_case(b)) {
-            v.push((*b).to_string());
+    let mut v: Vec<String> = Vec::new();
+    let folder = plot_style_folder();
+    let all = d
+        .plot_style_tables
+        .iter()
+        .map(|t| t.name.as_str())
+        .chain(folder.iter().map(|t| t.name.as_str()))
+        .chain(BUILTIN_PLOT_STYLE_TABLES.iter().copied());
+    for n in all {
+        if !v.iter().any(|x| x.eq_ignore_ascii_case(n)) {
+            v.push(n.to_string());
         }
     }
     v
