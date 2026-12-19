@@ -258,7 +258,7 @@ fn set_flag(c: &mut CharFmt, f: Flag, on: bool) {
     }
 }
 
-/// MTEXT formatting toolbar for the current selection: font, height, bold/italic/underline/overline, colour, alignment, lists, tab, degree/plus-minus and Diameter. Font, bold/italic/underline/overline, ByLayer/ByBlock/palette colour, alignment, list, tab and special-character changes refocus the editor; height and custom RGB colour changes do not.
+/// MTEXT formatting toolbar for the current selection: font, height, bold/italic/underline/overline, colour, alignment, lists, tab, degree/plus-minus and Diameter. Font, bold/italic/underline/overline, ByLayer/object/palette colour, alignment, list, tab and special-character changes refocus the editor; height and custom RGB colour changes do not.
 fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
     let cur = current(st);
     let range = st.sel.0.min(st.sel.1)..st.sel.0.max(st.sel.1);
@@ -310,7 +310,8 @@ fn toolbar(ui: &mut egui::Ui, st: &mut State, base_h: f64) {
                 refocus = true;
                 ui.close();
             }
-            if ui.button(crate::tl!("ByBlock")).clicked() {
+            // No inline colour: the run is drawn in the MTEXT's own colour, which is not ByBlock (the block reference's colour).
+            if ui.button(crate::tl!("Object color")).clicked() {
                 change(st, |c| c.color = None);
                 refocus = true;
                 ui.close();
@@ -684,9 +685,9 @@ mod tests {
         assert!(harness.state().fmt.to_contents().contains(r"\C256;"), "{}", harness.state().fmt.to_contents());
     }
 
-    /// The colour menu's ByBlock button clears a run's inline colour, so it follows the object's colour again.
+    /// The colour menu's Object color button clears a run's inline colour, so it follows the object's colour again. There is no ByBlock button: no inline colour is not ByBlock.
     #[test]
-    fn the_byblock_button_clears_the_inline_colour() {
+    fn the_object_color_button_clears_the_inline_colour() {
         let state = State {
             fmt: Formatted::from_contents(r"{\C1;A}B"),
             typing: CharFmt::default(),
@@ -701,7 +702,8 @@ mod tests {
         harness.run();
         harness.get_by_role_and_label(Role::Button, "Text color").click();
         harness.run();
-        harness.get_by_role_and_label(Role::Button, "ByBlock").click();
+        assert!(harness.query_by_label("ByBlock").is_none(), "no ByBlock button");
+        harness.get_by_role_and_label(Role::Button, "Object color").click();
         harness.run();
         assert_eq!(harness.state().fmt.fmt_at(0).color, None);
         assert!(!harness.state().fmt.to_contents().contains(r"\C"), "{}", harness.state().fmt.to_contents());
