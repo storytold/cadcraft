@@ -2,7 +2,7 @@
 //! loading with `xref|name` symbols, saving only the reference, reopening, Reload/Unload/Detach/
 //! Path, Bind and XBIND, overlays, missing files, circular and deeply nested references.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 
 use cadcraft_engine::Session;
@@ -12,24 +12,36 @@ use cadcraft_engine::doc::geom::Vec3;
 use cadcraft_engine::doc::{Block, Circle, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MAX_BLOCK_DEPTH, XrefStatus};
 use serde_json::json;
 
+#[path = "support/temp_dir.rs"]
+mod temp_dir;
+
+use temp_dir::TempDir;
+
+thread_local! {
+    static CHILD_READS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 fn hooks() {
     set_io(IoHooks {
-        read: |b, name| cadcraft_io::read(b, name).map_err(|e| e.to_string()),
+        read: |b, name| {
+            if Path::new(name).ends_with("shared.dxf") {
+                CHILD_READS.set(CHILD_READS.get() + 1);
+            }
+            cadcraft_io::read(b, name).map_err(|e| e.to_string())
+        },
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
         plot: None,
     });
 }
 
-/// A fresh folder for one test.
-fn folder(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("cadcraft-xref-{}-{tag}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    dir
+/// A fresh folder for one test, removed when the test ends.
+fn folder(tag: &str) -> TempDir {
+    TempDir::new(&format!("xref-{tag}"))
 }
 
 fn save(d: &Drawing, path: &Path) {
-    std::fs::write(path, cadcraft_io::write(d, &path.to_string_lossy()).unwrap()).unwrap();
+    cadcraft_io::dwg_worker::allow_in_process();
+    std::fs::write(path, cadcraft_io::write(d, path).unwrap()).unwrap();
 }
 
 fn line(d: &mut Drawing, layer: &str, a: (f64, f64), b: (f64, f64)) {
@@ -50,6 +62,7 @@ fn insert(block: &str, x: f64) -> EntityKind {
         rows: 1,
         col_spacing: 0.0,
         row_spacing: 0.0,
+        clip: None,
     })
 }
 
@@ -187,6 +200,28 @@ fn reload_unload_path_and_detach() {
     assert_eq!(objects(&s, "site"), 3, "reload reads the file again");
     assert!(s.doc().unwrap().layer("site|Walls").unwrap().frozen);
 
+    // `exact`: a name is literal, so `#` or `*` in it doesn't reach other xrefs.
+    assert!(s.execute("-xref", &json!({ "option": "reload", "names": "s#te", "exact": true })).is_err());
+    assert!(s.execute("-xref", &json!({ "option": "reload", "names": "*", "exact": true })).is_err());
+    s.execute("-xref", &json!({ "option": "reload", "names": "SITE", "exact": true })).unwrap();
+
+    // Two xrefs that differ only by case: an exact selection of both is refused before anything loads,
+    // and reload-all loads one of them once.
+    let mut twin = Block::new("SITE");
+    twin.xref_path = Some("site.dxf".into());
+    s.doc_mut().unwrap().blocks.insert("SITE".into(), Arc::new(twin));
+    assert!(s.execute("-xref", &json!({ "option": "reload", "names": ["site", "SITE"], "exact": true })).is_err());
+    let r = s.execute("-xref", &json!({ "option": "reload" })).unwrap();
+    assert_eq!(r["xrefs"].as_array().map(Vec::len), Some(1));
+    // Detaching one of them, or giving both a new path, is refused before anything changes.
+    assert!(s.execute("-xref", &json!({ "option": "detach", "names": "site", "exact": true })).is_err());
+    assert!(s.doc().unwrap().block("site").is_some());
+    assert!(s.execute("-xref", &json!({ "option": "path", "names": "*", "path": "other.dxf" })).is_err());
+    for k in ["site", "SITE"] {
+        assert_eq!(s.doc().unwrap().blocks.get(k).and_then(|b| b.xref_path.clone()).as_deref(), Some("site.dxf"), "{k}");
+    }
+    s.doc_mut().unwrap().blocks.remove("SITE");
+
     s.execute("-xref", &json!({ "option": "unload", "names": "site" })).unwrap();
     assert_eq!((status(&s, "site"), objects(&s, "site")), (Some(XrefStatus::Unloaded), 0));
     assert!(s.doc().unwrap().block("site|Tree").is_none());
@@ -266,6 +301,43 @@ fn overlays_do_not_load_in_the_drawings_that_reference_their_host() {
     t.execute("-xref", &json!({ "option": "reload", "names": "plan" })).unwrap();
     assert_eq!(objects(&t, "plan|site"), 2, "nested attached xrefs load");
     assert!(t.doc().unwrap().layer("plan|site|Walls").is_some());
+}
+
+#[test]
+fn shared_source_decodes_once_but_expands_for_each_branch() {
+    hooks();
+    CHILD_READS.set(0);
+    let dir = folder("shared");
+    let host = dir.join("host.dxf");
+    save(&host_with(&[("left.dxf", false), ("right.dxf", false)]), &host);
+    for parent in ["left.dxf", "right.dxf"] {
+        save(&host_with(&[("shared.dxf", false)]), &dir.join(parent));
+    }
+    // The edge back to left is circular under left, but legal under right.
+    let mut child = host_with(&[("left.dxf", false), ("overlay.dxf", true)]);
+    child.layers.push(Layer { name: "Walls".into(), ..Layer::default() });
+    line(&mut child, "Walls", (0., 0.), (1., 1.));
+    save(&child, &dir.join("shared.dxf"));
+    save(&site(), &dir.join("overlay.dxf"));
+    let mut s = Session::new();
+    open(&mut s, &host);
+    assert_eq!(CHILD_READS.get(), 1);
+    for parent in ["left", "right"] {
+        let key = format!("{parent}|shared");
+        assert_eq!(objects(&s, &key), child.model.len());
+        assert!(has_layer(&s, &format!("{key}|Walls")));
+        assert_eq!(objects(&s, &format!("{key}|overlay")), 0);
+    }
+    assert_eq!(objects(&s, "left|shared|left"), 0);
+    assert!(objects(&s, "right|shared|left") > 0);
+    assert_eq!(objects(&s, "right|shared|left|shared"), 0);
+
+    line(&mut child, "Walls", (2., 2.), (3., 3.));
+    save(&child, &dir.join("shared.dxf"));
+    let mut reopened = Session::new();
+    open(&mut reopened, &host);
+    assert_eq!(CHILD_READS.get(), 2);
+    assert_eq!(objects(&reopened, "right|shared"), child.model.len());
 }
 
 #[test]
@@ -434,4 +506,189 @@ fn hostile_xref_input_never_panics() {
     }
     let _ = s.execute("xopen", &json!({ "name": "nothing" }));
     let _ = s.execute("xopen", &json!({}));
+}
+
+/// A drawing with xrefs `(name, saved path)`, each placed at 0,0.
+fn host_with_paths(xrefs: &[(&str, &str)]) -> Drawing {
+    let mut d = Drawing::new_metric();
+    for (name, path) in xrefs {
+        let mut b = Block::new(name);
+        b.xref_path = Some(path.to_string());
+        d.blocks.insert(name.to_string(), Arc::new(b));
+        let h = d.new_handle();
+        d.model.push(Entity::new(h, insert(name, 0.0)));
+    }
+    d
+}
+
+#[test]
+fn saved_xref_paths_are_followed_beside_the_host_or_on_this_computer_only() {
+    hooks();
+    let base = folder("saved-paths");
+    let (dir, elsewhere) = (base.join("plans"), base.join("elsewhere"));
+    std::fs::create_dir_all(dir.join("parts")).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    save(&site(), &elsewhere.join("far.dxf"));
+    // A part beside the host that references drawings the same ways.
+    let mut nested = vec![("unc", r"\\192.0.2.1\share\far.dxf".to_string())];
+    // Read as a local path by Linux, and as a network path by the resolver.
+    let far_slashes = format!("/{}", elsewhere.join("far.dxf").display());
+    if cfg!(unix) {
+        nested.push(("slashes", far_slashes.clone()));
+    }
+    let mut part = host_with_paths(&nested.iter().map(|(n, p)| (*n, p.as_str())).collect::<Vec<_>>());
+    line(&mut part, "0", (0.0, 0.0), (1.0, 1.0));
+    save(&part, &dir.join("parts").join("part.dxf"));
+
+    let mut xrefs = vec![
+        ("unc", r"\\192.0.2.1\share\far.dxf".to_string()),
+        ("url", "file://192.0.2.1/s/far.dxf".to_string()),
+        ("part", "parts/part.dxf".to_string()),
+    ];
+    if cfg!(unix) {
+        xrefs.push(("slashes", far_slashes.clone()));
+    }
+    let host = dir.join("host.dxf");
+    save(&host_with_paths(&xrefs.iter().map(|(n, p)| (*n, p.as_str())).collect::<Vec<_>>()), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+
+    assert_eq!(status(&s, "part"), Some(XrefStatus::Loaded), "a relative path beside the host: {:?}", s.log);
+    assert_eq!(objects(&s, "part"), 1 + nested.len(), "the part's line and references, with nothing loaded into them");
+    for name in ["unc", "url", "slashes"].into_iter().take(xrefs.len() - 1) {
+        assert_eq!((status(&s, name), objects(&s, name)), (Some(XrefStatus::Unresolved), 0), "{name}: {:?}", s.log);
+        assert!(s.log.iter().any(|m| m.contains(&format!("\"{name}\" not loaded")) && m.contains("another computer")), "{name}: {:?}", s.log);
+    }
+    assert!(s.log.iter().any(|m| m.contains("nested xref \"unc\" not loaded") && m.contains("another computer")), "{:?}", s.log);
+    if cfg!(unix) {
+        assert!(s.log.iter().any(|m| m.contains("nested xref \"slashes\" not loaded")), "{:?}", s.log);
+    }
+    let r = s.execute("-xref", &json!({ "option": "?" })).unwrap();
+    let found: Vec<(&str, bool)> = r["xrefs"].as_array().unwrap().iter().map(|x| (x["name"].as_str().unwrap(), x["foundAt"].is_string())).collect();
+    assert!(found.iter().all(|(n, f)| *f == (*n == "part")), "{found:?}");
+    assert!(s.execute("xopen", &json!({ "name": "unc" })).unwrap_err().to_string().contains("another computer"));
+    // Reloading follows the saved path the same way.
+    s.execute("-xref", &json!({ "option": "reload", "names": "*" })).unwrap();
+    assert_eq!(status(&s, "unc"), Some(XrefStatus::Unresolved));
+
+    // A path the user gives is used as given.
+    let far = elsewhere.join("far.dxf");
+    s.execute("-xref", &json!({ "option": "path", "names": "unc", "path": far.to_str().unwrap() })).unwrap();
+    assert_eq!(status(&s, "unc"), Some(XrefStatus::Loaded));
+}
+
+/// A reference saved on Windows with different letter case (`..\XR\PLAN.DWG` for
+/// `../xr/plan.dxf`) is still found on case-sensitive file systems.
+#[test]
+fn saved_xref_paths_ignore_letter_case() {
+    hooks();
+    let base = folder("case");
+    std::fs::create_dir_all(base.join("host")).unwrap();
+    std::fs::create_dir_all(base.join("Xr")).unwrap();
+    save(&site(), &base.join("Xr").join("Plan.dxf"));
+    let host = base.join("host").join("host.dxf");
+    save(&host_with_paths(&[("plan", r"..\XR\PLAN.DXF")]), &host);
+    let mut s = Session::new();
+    open(&mut s, &host);
+    assert_eq!(status(&s, "plan"), Some(XrefStatus::Loaded), "{:?}", s.log);
+    assert!(objects(&s, "plan") > 0);
+}
+
+/// Save `host` as a DXF file that stores no view: the writer always stores one (the extents, when
+/// the drawing holds none), so the view centre (12/22) is taken out of the `*Active` record
+/// written. A DXF file that keeps its tile (and its twist) but no view, as other programs may
+/// write one.
+fn save_without_view(host: &Drawing, path: &Path) {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let text = String::from_utf8(cadcraft_io::write(host, path).unwrap()).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let (mut kept, mut in_active, mut dropped) = (Vec::new(), false, 0);
+    for pair in lines.chunks(2) {
+        let code = pair[0].trim();
+        if code == "0" {
+            in_active = false;
+        }
+        if code == "2" && pair.get(1).is_some_and(|v| v.trim().eq_ignore_ascii_case("*Active")) {
+            in_active = true;
+        }
+        if in_active && (code == "12" || code == "22") {
+            dropped += 1;
+            continue;
+        }
+        kept.extend_from_slice(pair);
+    }
+    assert_eq!(dropped, 2, "one *Active record, one centre");
+    std::fs::write(path, kept.join("\n") + "\n").unwrap();
+    let back = cadcraft_io::read(&std::fs::read(path).unwrap(), "host.dxf").unwrap();
+    assert!(back.header.saved_view().is_none());
+}
+
+const TOO_LARGE: &str = "The drawing is too large to fit in the view.";
+
+/// An xref that makes the drawing too large for a view (#3812): OPEN fitted the host alone, and
+/// the xref pass keeps that view and says why it didn't frame the drawing with the xref. Turned
+/// an eighth of a turn, the box of both lines loses its (1.3e308, 1.3e308) corner to the
+/// overflow. The pass used to fit the three corners left; their width times the canvas height
+/// overflowed, so the view was refused and stayed, but nothing said why.
+#[test]
+fn an_xref_too_large_for_the_view_keeps_the_view_and_says_so() {
+    use cadcraft_engine::doc::geom::Vec2;
+    use cadcraft_engine::doc::{VportConfig, VportTile};
+    hooks();
+    let dir = folder("too-large");
+    let mut far = Drawing::new_metric();
+    line(&mut far, "0", (1.2e308, 1.3e308), (1.3e308, 1.3e308));
+    save(&far, &dir.join("far.dxf"));
+    // The host: a 100-long line, the xref, and its view turned pi/4, with no saved view.
+    let turn = std::f64::consts::FRAC_PI_4;
+    let mut host = host_with(&[("far.dxf", false)]);
+    line(&mut host, "0", (0.0, 0.0), (100.0, 0.0));
+    host.vports.retain(|c| !c.is_active());
+    let tile = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: Vec2::new(50.0, 0.0), height: 60.0, aspect: 1.5, twist: turn };
+    host.vports.insert(0, VportConfig { name: VportConfig::ACTIVE.into(), tiles: vec![tile] });
+    let path = dir.join("host.dxf");
+    save_without_view(&host, &path);
+
+    let mut s = Session::new();
+    s.viewport_px = (1500.0, 1000.0);
+    let r = s.execute("open", &json!({ "path": path.to_string_lossy() })).unwrap();
+    // The reply says so too, and a viewer does not fit the drawing again.
+    assert_eq!(r["view_refused"], true, "{r}");
+    assert_eq!((status(&s, "far"), objects(&s, "far")), (Some(XrefStatus::Loaded), 1));
+    // The host's line, framed in the turned view.
+    let v = s.state().unwrap().view();
+    assert!((v.twist - turn).abs() < 1e-9, "{v:?}");
+    assert!((v.center.x - 50.0).abs() < 1e-6 && v.center.y.abs() < 1e-6, "{v:?}");
+    assert!(v.height > 50.0 && v.height < 100.0, "{v:?}");
+    assert_eq!(s.log.iter().filter(|m| *m == TOO_LARGE).count(), 1, "{:?}", s.log);
+}
+
+/// A drawing with no saved view and an ordinary xref far larger than the host (#3833 review):
+/// OPEN fits the host, and the xref pass frames the host with the xref, saying nothing.
+#[test]
+fn a_large_xref_that_fits_frames_the_drawing_and_says_nothing() {
+    hooks();
+    let dir = folder("large-fits");
+    let mut site = Drawing::new_metric();
+    for i in 0..1000 {
+        let x = i as f64 * 1000.0;
+        line(&mut site, "0", (x, 0.0), (x + 500.0, 500_000.0));
+    }
+    save(&site, &dir.join("site.dxf"));
+    let mut host = host_with(&[("site.dxf", false)]);
+    line(&mut host, "0", (0.0, 0.0), (100.0, 0.0));
+    let path = dir.join("host.dxf");
+    save_without_view(&host, &path);
+
+    let mut s = Session::new();
+    s.viewport_px = (1500.0, 1000.0);
+    let r = s.execute("open", &json!({ "path": path.to_string_lossy() })).unwrap();
+    assert_eq!(r["view_refused"], false, "{r}");
+    assert_eq!((status(&s, "site"), objects(&s, "site")), (Some(XrefStatus::Loaded), 1000));
+    // The whole site in view: the view is at least as tall as the site and, at the canvas's
+    // 3:2, at least as wide, centred on it.
+    let v = s.state().unwrap().view();
+    assert!(v.height >= 500_000.0 && v.height * 1.5 >= 999_500.0, "{v:?}");
+    assert!((v.center.x - 499_750.0).abs() < 1.0 && (v.center.y - 250_000.0).abs() < 1.0, "{v:?}");
+    assert!(!s.log.iter().any(|m| m == TOO_LARGE), "{:?}", s.log);
 }

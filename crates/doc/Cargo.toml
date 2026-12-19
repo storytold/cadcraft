@@ -8,9 +8,14 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Counts tag comparisons between two fixture sets, for tests in other crates (see `TagKey::with_cross_probes`).
+tag-probe = []
+
 [dependencies]
 cadcraft-geom = { workspace = true }
 cadcraft-color = { workspace = true }
+craft-dxf = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }

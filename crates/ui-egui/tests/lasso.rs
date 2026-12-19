@@ -31,7 +31,7 @@ fn harness(render: bool) -> (Harness<'static, CadApp>, [Handle; 4]) {
     session.execute("view.set", &json!({"center": [10, 5], "height": 40})).unwrap();
     let mut app = CadApp::new(session, Services::default());
     app.canvas.zoom_pending = false;
-    let builder = Harness::builder().with_size(vec2(1600.0, 1000.0));
+    let builder = Harness::builder().with_context_setup(cadcraft_ui_egui::framework::install_headless).with_size(vec2(1600.0, 1000.0));
     let builder = if render { builder.wgpu() } else { builder };
     let mut h = builder.build_ui_state(
         |ui, app: &mut CadApp| {
@@ -123,6 +123,35 @@ fn spacebar_mid_drag_makes_a_fence_and_is_not_enter() {
     let d = h.state().session.doc().unwrap();
     assert!(d.entity(crossed).is_none(), "the fence crosses it");
     assert!(d.entity(inside).is_some() && d.entity(corner).is_some() && d.entity(outside).is_some());
+}
+
+#[test]
+fn a_lasso_can_close_back_at_its_press_without_becoming_a_click_window() {
+    let (mut h, [inside, ..]) = harness(false);
+    let path = [RIGHTWARD[0], RIGHTWARD[1], RIGHTWARD[2], RIGHTWARD[0]];
+    press_and_move(&mut h, &path);
+    assert!(h.state().session.pending_window.is_none(), "returning to the press keeps the active lasso");
+    release(&mut h, path[0]);
+    assert!(h.state().session.pending_window.is_none(), "a closed lasso does not restore a click window");
+    assert_eq!(h.state().session.selection(), vec![inside]);
+}
+
+#[test]
+fn a_release_outside_the_tolerance_promotes_after_a_stationary_hold() {
+    let (mut h, _) = harness(false);
+    let start = screen(&h, [-2.0, -3.0]);
+    let end = screen(&h, [14.0, 13.0]);
+    h.event(Event::PointerMoved(start));
+    h.run_steps(1);
+    h.event(Event::PointerButton { pos: start, button: PointerButton::Primary, pressed: true, modifiers: Modifiers::NONE });
+    h.run_steps(1);
+    h.event(Event::PointerMoved(end));
+    h.run_steps(30);
+    assert!(h.state().session.pending_window.is_some(), "idling outside keeps main's temporary rectangle");
+    release(&mut h, [14.0, 13.0]);
+    assert!(h.state().session.pending_window.is_none(), "release outside promotes and finishes the lasso");
+    // Only two lasso points: no enclosed area. A rectangular window here would pick objects.
+    assert!(h.state().session.selection().is_empty());
 }
 
 /// Keep dragging from `a` to `b` (the button is already down).

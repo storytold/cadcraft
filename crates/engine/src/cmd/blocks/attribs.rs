@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Block, Entity, EntityKind, Handle, Insert};
+use cadcraft_doc::{Attrib, Block, Entity, EntityKind, Handle, Insert, TagKey};
 use serde_json::{Value, json};
 
 use crate::cmd::curves::KW;
@@ -16,6 +16,22 @@ pub(super) fn attdisp_spec() -> CommandSpec {
     CommandSpec::new("attdisp", "Attribute Display", run_attdisp)
         .params("{mode: \"normal\" | \"on\" | \"off\"} (sets ATTMODE to 1 / 2 / 0) → {attmode}")
         .interactive(|_| Ok(Box::new(AttdispM)))
+        .transparent()
+}
+
+/// Returns the View > Attribute Display > Normal, On and Off commands, which set ATTMODE as the matching ATTDISP option does.
+pub(super) fn attdisp_menu_specs() -> Vec<CommandSpec> {
+    vec![
+        CommandSpec::new("attdisp.normal", "Normal", |s, _| set_attmode(s, 1))
+            .menu(&["View", "Attribute Display", "Normal"])
+            .params("{} (ATTDISP Normal: ATTMODE 1) → {attmode}"),
+        CommandSpec::new("attdisp.on", "On", |s, _| set_attmode(s, 2))
+            .menu(&["View", "Attribute Display", "On"])
+            .params("{} (ATTDISP ON: ATTMODE 2) → {attmode}"),
+        CommandSpec::new("attdisp.off", "Off", |s, _| set_attmode(s, 0))
+            .menu(&["View", "Attribute Display", "Off"])
+            .params("{} (ATTDISP OFF: ATTMODE 0) → {attmode}"),
+    ]
 }
 
 pub(super) fn attsync_spec() -> CommandSpec {
@@ -84,19 +100,21 @@ impl Interactive for AttdispM {
 /// The attributes `ins` gets from the definitions `defs` of its block `blk`: placed, styled and
 /// shown as defined, keeping the values of attributes whose tag (any case) is still defined.
 /// Properties set on single attributes (layer, colour, …) go back to the definitions', as in AutoCAD.
-fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib> {
+pub(super) fn synced(blk: &Block, defs: &[&Attrib], ins: &Insert) -> Vec<Attrib> {
     let m = ins.transform(blk.base.xy());
+    // The reference's attributes by tag, gathered once for all the definitions (#1923).
+    let carried = ins.attribs_by_tag();
+    #[cfg(test)]
+    let carried = carried.into_iter().map(|(tag, attrib)| (tests::MeasuredTag(tag), attrib)).collect::<std::collections::BTreeMap<_, _>>();
     defs.iter()
         .map(|ad| {
             let mut k = EntityKind::Text(ad.text.clone());
             k.transform(&m);
             let mut t = if let EntityKind::Text(t) = k { t } else { ad.text.clone() };
-            t.value = ins
-                .attribs
-                .iter()
-                .find(|a| a.tag.eq_ignore_ascii_case(&ad.tag))
-                .map(|a| a.text.value.clone())
-                .unwrap_or_else(|| ad.text.value.clone());
+            let key = TagKey(&ad.tag);
+            #[cfg(test)]
+            let key = tests::MeasuredTag(key);
+            t.value = carried.get(&key).map_or_else(|| ad.text.value.clone(), |a| a.text.value.clone());
             Attrib {
                 tag: ad.tag.clone(),
                 text: t,
@@ -119,12 +137,16 @@ fn references<'a>(ents: impl Iterator<Item = &'a Arc<Entity>>, name: &str) -> Ve
 /// Apply `f` to every reference of block `name` (in model space, layouts and other blocks);
 /// returns how many references there were.
 fn update_references(d: &mut cadcraft_doc::Drawing, name: &str, mut f: impl FnMut(&mut Insert)) -> usize {
-    let mut n = 0;
-    let mut update = |e: &mut Entity| {
+    update_reference_entities(d, name, |e| {
         if let EntityKind::Insert(ins) = &mut e.kind {
             f(ins);
         }
-    };
+    })
+}
+
+/// [`update_references`], with `f` given the whole object.
+pub(super) fn update_reference_entities(d: &mut cadcraft_doc::Drawing, name: &str, mut update: impl FnMut(&mut Entity)) -> usize {
+    let mut n = 0;
     let spaces: Vec<cadcraft_doc::Space> =
         std::iter::once(cadcraft_doc::Space::Model).chain(d.layouts.iter().map(|l| cadcraft_doc::Space::Paper(l.name.clone()))).collect();
     for sp in spaces {
@@ -169,20 +191,26 @@ pub(super) fn rename_tag(s: &mut Session, name: &str, old: &str, new: &str) -> R
     }))
 }
 
-/// Synchronize every reference of block `name` (in model space, layouts and other blocks).
-/// Returns the block's name as defined and how many references were updated.
-pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize)> {
-    let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
-    let defs: Vec<&Attrib> = blk
-        .entities
+/// The attribute definitions of `blk` that references carry (constant ones are not).
+pub(super) fn attdefs(blk: &Block) -> Vec<&Attrib> {
+    blk.entities
         .iter()
         .filter_map(|e| match &e.kind {
             EntityKind::AttDef(a) if !a.constant => Some(a),
             _ => None,
         })
-        .collect();
+        .collect()
+}
+
+/// Synchronize every reference of block `name` (in model space, layouts and other blocks).
+/// Returns the block's name as defined and how many references were updated.
+pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize)> {
+    let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
+    let defs = attdefs(&blk);
     let d = s.doc_mut()?;
     let n = update_references(d, &blk.name, |ins| ins.attribs = synced(&blk, &defs, ins));
+    // The references have new ATTRIBs: names given to the old ones hold no longer (#1660).
+    s.state_mut()?.expire_names();
     Ok((blk.name.clone(), n))
 }
 
@@ -337,6 +365,74 @@ impl Interactive for AttsyncM {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    std::thread_local! {
+        static SYNC_CROSS_PROBES: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// Use the actual tag ordering and count only probes between different fixture sets.
+    pub(super) struct MeasuredTag<'a>(pub(super) TagKey<'a>);
+
+    impl MeasuredTag<'_> {
+        fn record(&self, other: &Self) {
+            let TagKey(left) = self.0;
+            let TagKey(right) = other.0;
+            let sides = (left.as_bytes().first(), right.as_bytes().first());
+            if matches!(sides, (Some(b'A'), Some(b'D')) | (Some(b'D'), Some(b'A'))) {
+                SYNC_CROSS_PROBES.with(|count| count.set(count.get().map(|n| n + 1)));
+            }
+        }
+    }
+
+    impl PartialEq for MeasuredTag<'_> {
+        fn eq(&self, other: &Self) -> bool {
+            self.record(other);
+            self.0 == other.0
+        }
+    }
+
+    impl Eq for MeasuredTag<'_> {}
+
+    impl PartialOrd for MeasuredTag<'_> {
+        fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+            Some(self.cmp(other))
+        }
+    }
+
+    impl Ord for MeasuredTag<'_> {
+        fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+            self.record(other);
+            self.0.cmp(&other.0)
+        }
+    }
+
+    #[test]
+    fn sync_uses_indexed_cross_set_tag_matching() {
+        const N: usize = 512;
+        let mut s = Session::new();
+        s.execute("attdef", &json!({"tag":"T", "default":"d", "at":[0, 1], "height":1.0})).unwrap();
+        s.execute("line", &json!({"points":[[0, 0], [10, 0]]})).unwrap();
+        let ids: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+        s.execute("block", &json!({"name":"B", "base":[0, 0], "keep":"delete", "handles":ids})).unwrap();
+        let added = s.execute("insert", &json!({"name":"B", "at":[0, 0], "attribs":{"T":"v"}})).unwrap();
+        let handle = Handle::parse_hex(added["handle"].as_str().unwrap()).unwrap();
+        let doc = s.doc().unwrap();
+        let blk = doc.block("B").unwrap();
+        let base = (*attdefs(blk)[0]).clone();
+        let EntityKind::Insert(mut ins) = doc.entity(handle).unwrap().kind.clone() else { panic!("insert expected") };
+        let value = ins.attribs[0].clone();
+        let defs: Vec<_> = (0..N).map(|i| Attrib { tag: format!("D{i:05}"), ..base.clone() }).collect();
+        let defs: Vec<_> = defs.iter().collect();
+        ins.attribs = (0..N).map(|i| Attrib { tag: format!("A{i:05}"), ..value.clone() }).collect();
+
+        SYNC_CROSS_PROBES.with(|count| count.set(Some(0)));
+        let result = synced(blk, &defs, &ins);
+        let probes = SYNC_CROSS_PROBES.with(|count| count.replace(None).unwrap());
+        assert_eq!(result.len(), N);
+        assert!(result.iter().all(|a| a.text.value == "d"));
+        // No cross-set comparisons means this lookup was bypassed, whereas a scan does N*N.
+        assert!((N..N * N / 8).contains(&probes), "expected indexed cross-set work, got {probes}");
+    }
 
     #[test]
     fn attdisp_keywords_map_to_attmode() {
