@@ -1,17 +1,13 @@
 use super::list::preview_options;
 use super::{Bounds2, CanvasState, Color32, DisplayList, Handle, Kind, ListKey, Mat3, Pos2, Rect, Rgb, Shape, Stroke, Vec2, Xf, vec2};
 
-fn color32(c: Rgb) -> Color32 {
-    Color32::from_rgb(c.0, c.1, c.2)
-}
-
 /// A primitive's colour on `bg`, with its transparency.
 fn prim_color32(prim: &cadcraft_render::DPrim, bg: Rgb) -> Color32 {
     let c = prim.display_rgb(bg);
     Color32::from_rgba_unmultiplied(c.0, c.1, c.2, prim.alpha())
 }
 
-fn clip_infinite(xf: &Xf, base: Vec2, dir: Vec2, ray: bool) -> Option<[Pos2; 2]> {
+pub(super) fn clip_infinite(xf: &Xf, base: Vec2, dir: Vec2, ray: bool) -> Option<[Pos2; 2]> {
     let wb = xf.world_bounds();
     let far = (wb.width() + wb.height()) * 2.0 + base.dist(wb.center());
     let a = if ray { base } else { base - dir * far };
@@ -21,7 +17,7 @@ fn clip_infinite(xf: &Xf, base: Vec2, dir: Vec2, ray: bool) -> Option<[Pos2; 2]>
 
 /// Points past the view's edge that a dashed outline is still drawn to: more than one dash
 /// period, so a dash cut at the clip edge never shows.
-const CLIP_MARGIN: f32 = 16.0;
+pub(super) const CLIP_MARGIN: f32 = 16.0;
 
 /// The parts of a world-space polyline within `xf`'s view, as screen points, each with how far
 /// along the whole polyline it starts (in points). Clipped in world coordinates, so an outline far
@@ -50,10 +46,30 @@ fn visible_runs(xf: &Xf, pts: &[Vec2]) -> Vec<(Vec<Pos2>, f64)> {
 }
 
 /// Dashes along a screen polyline that starts `along` points into the outline it is part of, so
-/// they sit where they would on the whole outline.
+/// they sit where they would on the whole outline. A run that starts inside a dash begins with
+/// that dash's remainder (egui's offset is the distance to the next dash's start, so it would
+/// drop it: a circle drawn as short chords lost most of every dash).
 fn dashes(run: &[Pos2], along: f64, stroke: Stroke, dash: f32, gap: f32, out: &mut Vec<Shape>) {
     let period = f64::from(dash + gap);
-    let offset = (period - along.rem_euclid(period)) % period;
+    let phase = along.rem_euclid(period);
+    let offset = (period - phase) % period;
+    let Some(&first) = run.first() else { return };
+    let mut left = f64::from(dash) - phase;
+    if phase > 0.0 && left > 0.0 {
+        let mut lead = vec![first];
+        for w in run.windows(2) {
+            let len = f64::from(w[0].distance(w[1]));
+            if len >= left {
+                lead.push(w[0] + (w[1] - w[0]) * (left / len) as f32);
+                break;
+            }
+            lead.push(w[1]);
+            left -= len;
+        }
+        if lead.len() > 1 {
+            out.push(if lead.len() == 2 { Shape::line_segment([lead[0], lead[1]], stroke) } else { Shape::line(lead, stroke) });
+        }
+    }
     out.extend(Shape::dashed_line_with_offset(run, stroke, &[dash], &[gap], offset as f32));
 }
 
@@ -78,6 +94,27 @@ pub(super) fn dashed_polygon(clip: Rect, corners: &[Pos2], stroke: Stroke, dash:
             let pos = |w: Vec2| Pos2::new(w.x as f32, w.y as f32);
             dashes(&[pos(p), pos(q)], v(a).dist(p), stroke, dash, gap, &mut out);
         }
+    }
+    out
+}
+
+/// A dashed polyline of screen points whose dash pattern runs on unbroken from one segment to the
+/// next, `along` points into it at `pts[0]` (a circle drawn as many short chords: each chord
+/// starting its own pattern would draw it solid). Each segment is clipped to `clip` first, as
+/// [`dashed_polygon`] does, so a path far larger than the screen costs only what can show.
+pub(super) fn dashed_path(clip: Rect, pts: &[Pos2], along: f64, stroke: Stroke, dash: f32, gap: f32) -> Vec<Shape> {
+    let v = |p: Pos2| Vec2::new(f64::from(p.x), f64::from(p.y));
+    let c = clip.expand(CLIP_MARGIN);
+    let c = Bounds2::new(v(c.min), v(c.max));
+    let mut out = Vec::new();
+    let mut travelled = along;
+    for (a, b) in pts.iter().copied().zip(pts.iter().copied().skip(1)) {
+        let (a, b) = (v(a), v(b));
+        if let Some((p, q)) = cadcraft_render::clip::clip_segment(a, b, &c) {
+            let pos = |w: Vec2| Pos2::new(w.x as f32, w.y as f32);
+            dashes(&[pos(p), pos(q)], travelled + a.dist(p), stroke, dash, gap, &mut out);
+        }
+        travelled += a.dist(b);
     }
     out
 }
@@ -113,8 +150,9 @@ pub(crate) fn draw_list(p: &egui::Painter, xf: &Xf, list: &DisplayList, bg: Rgb,
                 }
             }
             Kind::Tris | Kind::Mask => {
-                // A wipeout's mask hides what was drawn before it with the background colour.
-                let col = if prim.kind == Kind::Mask { color32(bg) } else { col };
+                // A wipeout's mask covers what was drawn before it with the background colour,
+                // faded by the wipeout's transparency (a transparent wipeout fades, as in AutoCAD).
+                let col = if prim.kind == Kind::Mask { Color32::from_rgba_unmultiplied(bg.0, bg.1, bg.2, prim.alpha()) } else { col };
                 let mut mesh = egui::Mesh::default();
                 for tri in pts.chunks(3) {
                     if let [a, b, c] = tri {
@@ -169,13 +207,16 @@ pub(super) fn draw_highlight_gpu(
     stencil: crate::gpu::Stencil,
 ) {
     let (hl_key, hl_slot, hl_origin, hl_infinite) = hl;
-    let origin = crate::gpu::choose_origin(&list.bounds, xf.center, f64::from(xf.rect.height()) / xf.scale.max(1e-300));
-    let key = {
+    let hl_hash = |o: Vec2| {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (list_gen, sel, origin.x.to_bits(), origin.y.to_bits(), color.to_array(), look.width.to_bits(), look.dashed).hash(&mut h);
+        (list_gen, sel, o.x.to_bits(), o.y.to_bits(), color.to_array(), look.width.to_bits(), look.dashed).hash(&mut h);
         h.finish()
     };
+    let view_height = f64::from(xf.rect.height()) / xf.scale.max(1e-300);
+    let reuse = *hl_key == Some(hl_hash(*hl_origin)) && crate::gpu::origin_usable(*hl_origin, &list.bounds, xf.center, view_height);
+    let origin = if reuse { *hl_origin } else { crate::gpu::choose_origin(&list.bounds, xf.center, view_height) };
+    let key = hl_hash(origin);
     if *hl_key != Some(key) {
         let prims = prims();
         let mesh = crate::gpu::build_highlight_mesh(list, &prims, origin, color.to_array(), look.width, look.dashed);
@@ -226,7 +267,7 @@ pub(super) fn draw_drag_gpu(
     let key = {
         use std::hash::{Hash, Hasher};
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        (c.key, band, bg.0, bg.1, bg.2, &drag.handles, transparency).hash(&mut h);
+        (c.key, band, bg.0, bg.1, bg.2, &drag.handles, transparency, super::list::font_generation()).hash(&mut h);
         if drag.clipboard {
             clipboard.1.hash(&mut h);
         }
@@ -279,7 +320,10 @@ pub(super) fn list_mesh_key(key: &ListKey, list_gen: u64, origin: Vec2, bg: Rgb,
 /// the infinite lines, which are clipped to the view on the CPU every frame.
 pub(super) fn draw_list_gpu(c: &mut CanvasState, p: &egui::Painter, xf: &Xf, bg: Rgb, lwdisplay: bool) {
     let Some(list) = &c.list else { return };
-    let origin = crate::gpu::choose_origin(&list.bounds, xf.center, f64::from(xf.rect.height()) / xf.scale.max(1e-300));
+    let view_height = f64::from(xf.rect.height()) / xf.scale.max(1e-300);
+    let reuse = c.mesh_key == Some(list_mesh_key(&c.key, c.list_gen, c.mesh_origin, bg, lwdisplay))
+        && crate::gpu::origin_usable(c.mesh_origin, &list.bounds, xf.center, view_height);
+    let origin = if reuse { c.mesh_origin } else { crate::gpu::choose_origin(&list.bounds, xf.center, view_height) };
     let key = list_mesh_key(&c.key, c.list_gen, origin, bg, lwdisplay);
     if c.mesh_key != Some(key) {
         let t0 = crate::now_ms();
@@ -547,6 +591,54 @@ mod zoomed_highlight_tests {
         }
     }
 
+    /// A run that starts inside a dash begins with that dash's remainder: the pieces of an outline
+    /// drawn as separate runs (a clipped edge, a circle's chords) show the same dashes the whole
+    /// outline would.
+    #[test]
+    fn a_run_starting_inside_a_dash_draws_the_rest_of_it() {
+        let stroke = Stroke::new(1.0, Color32::WHITE);
+        let whole = Shape::dashed_line(&[pos2(0.0, 0.0), pos2(40.0, 0.0)], stroke, 5.0, 3.0);
+        let xs = |shapes: &[Shape]| -> Vec<(f32, f32)> {
+            shapes.iter().filter_map(|s| if let Shape::LineSegment { points, .. } = s { Some((points[0].x, points[1].x)) } else { None }).collect()
+        };
+        // Cut the same line into pieces at 2 (inside a dash), 6 (in a gap) and 11 (inside a dash).
+        let cuts = [0.0_f32, 2.0, 6.0, 11.0, 40.0];
+        let mut pieces = Vec::new();
+        for w in cuts.windows(2) {
+            dashes(&[pos2(w[0], 0.0), pos2(w[1], 0.0)], f64::from(w[0]), stroke, 5.0, 3.0, &mut pieces);
+        }
+        // Joined where one piece ends and the next starts, the dashes are the whole line's.
+        let mut got: Vec<(f32, f32)> = Vec::new();
+        for (a, b) in xs(&pieces) {
+            match got.last_mut() {
+                Some(last) if (last.1 - a).abs() < 1e-4 => last.1 = b,
+                _ => got.push((a, b)),
+            }
+        }
+        let want = xs(&whole);
+        assert_eq!(got.len(), want.len(), "{got:?} vs {want:?}");
+        for (g, w) in got.iter().zip(&want) {
+            assert!((g.0 - w.0).abs() < 1e-4 && (g.1 - w.1).abs() < 1e-4, "{got:?} vs {want:?}");
+        }
+    }
+
+    /// The rest of a dash can run past a vertex of the run: it is one bent dash, not cut at the
+    /// vertex or at the run's end.
+    #[test]
+    fn the_rest_of_a_dash_follows_the_run_round_a_vertex() {
+        let stroke = Stroke::new(1.0, Color32::WHITE);
+        let mut out = Vec::new();
+        // Starting 2 into a dash of 5: 3 left, 1 along the first piece and 2 into the second.
+        dashes(&[pos2(2.0, 0.0), pos2(3.0, 0.0), pos2(6.0, 0.0)], 2.0, stroke, 5.0, 3.0, &mut out);
+        let Some(Shape::Path(path)) = out.first() else { panic!("a bent dash first: {out:?}") };
+        let pts: Vec<Pos2> = path.points.clone();
+        assert_eq!(pts.len(), 3, "{pts:?}");
+        assert!(
+            pts[0].distance(pos2(2.0, 0.0)) < 1e-4 && pts[1].distance(pos2(3.0, 0.0)) < 1e-4 && pts[2].distance(pos2(5.0, 0.0)) < 1e-4,
+            "{pts:?}"
+        );
+    }
+
     /// A line running off screen keeps its dashes where they are on the whole line, so they don't
     /// crawl along it when the view pans.
     #[test]
@@ -575,6 +667,44 @@ mod zoomed_highlight_tests {
                 assert!(g.iter().zip(e).all(|(a, b)| a.distance(*b) < 1e-3), "centre {x}: {g:?} vs {e:?}");
             }
         }
+    }
+
+    /// A rectangle edge clipped to the view (a window or a layout's printable area, not SCALE's
+    /// circle) draws the dash the clip cuts as the whole edge would: from the clip's edge, 16
+    /// points beyond the view, on to the dash's end. Starting the pattern afresh there dropped it.
+    #[test]
+    fn a_clipped_rectangle_edge_draws_the_dash_the_clip_cuts() {
+        let stroke = Stroke::new(1.0, Color32::GRAY);
+        let top = |shapes: Vec<Shape>| -> Vec<[Pos2; 2]> {
+            shapes
+                .into_iter()
+                .filter_map(|s| match s {
+                    Shape::LineSegment { points, .. } if points[0].y == 100.0 && points[1].y == 100.0 => Some(points),
+                    _ => None,
+                })
+                .collect()
+        };
+        let cut = -CLIP_MARGIN;
+        let mut cuts_a_dash = 0;
+        // The clip's edge, 16 points beyond the view, falls 1, 2 and 3.5 points into a dash, at
+        // the start of a gap, and at the start of a dash (the pattern's period is 8).
+        for left in [-497.0, -498.0, -499.5, -500.0, -1200.0] {
+            let r = Rect::from_min_max(pos2(left, 100.0), pos2(400.0, 300.0));
+            // The whole edge's dashes, each cut at the clip.
+            let expected: Vec<[Pos2; 2]> = top(Shape::dashed_line(&[r.left_top(), r.right_top()], stroke, 4.0, 4.0))
+                .into_iter()
+                .filter(|s| s[1].x > cut + 1e-3)
+                .map(|s| [pos2(s[0].x.max(cut), s[0].y), s[1]])
+                .collect();
+            let got = top(dashed_rect(SCREEN, r, stroke, 4.0, 4.0));
+            assert_eq!(got.len(), expected.len(), "left edge at {left}");
+            for (g, e) in got.iter().zip(&expected) {
+                assert!(g.iter().zip(e).all(|(a, b)| a.distance(*b) < 1e-3), "left edge at {left}: {g:?} vs {e:?}");
+            }
+            cuts_a_dash +=
+                usize::from(got.first().is_some_and(|s| (s[0].x - cut).abs() < 1e-3 && s[1].x - s[0].x > 1e-3 && s[1].x - s[0].x < 4.0 - 1e-3));
+        }
+        assert!(cuts_a_dash > 0, "no case has the clip cutting a dash");
     }
 
     /// A rectangle edge running off screen keeps its dashes where they are on the whole edge.
@@ -619,5 +749,47 @@ mod zoomed_highlight_tests {
         assert_eq!(dashed_rect(SCREEN, small, stroke, 4.0, 4.0).len(), 10 + 5 + 10 + 5);
         // Off screen, nothing.
         assert!(dashed_rect(SCREEN, small.translate(egui::vec2(5000.0, 0.0)), stroke, 4.0, 4.0).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod mask_tests {
+    use super::*;
+
+    /// The CPU canvas paints a mask in the background colour at the mask's own alpha: opaque at
+    /// 0 %, half at 50 %.
+    #[test]
+    fn cpu_masks_take_their_transparency() {
+        let p = |x, y| Vec2::new(x, y);
+        let mut list = DisplayList { tris: vec![p(0.0, 0.0), p(7.0, 0.0), p(7.0, 3.0)], ..Default::default() };
+        list.prims.push(cadcraft_render::DPrim {
+            handle: Handle(256),
+            color: Rgb(255, 0, 0),
+            aci7: false,
+            lw: 0.0,
+            transparency: 0,
+            kind: Kind::Mask,
+            start: 0,
+            len: 3,
+        });
+        let mask_color = |list: &DisplayList| {
+            let ctx = egui::Context::default();
+            let rect = Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0));
+            let mut output = ctx.run_ui(egui::RawInput { screen_rect: Some(rect), ..Default::default() }, |ui| {
+                draw_list(ui.painter(), &Xf { rect, center: Vec2::ZERO, scale: 11.0, twist: 0.0 }, list, Rgb(10, 20, 30), false);
+            });
+            output.textures_delta.clear();
+            output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    Shape::Mesh(m) => m.vertices.first().map(|v| v.color),
+                    _ => None,
+                })
+                .expect("the mask's mesh")
+        };
+        assert_eq!(mask_color(&list), Color32::from_rgba_unmultiplied(10, 20, 30, 255));
+        list.prims[0].transparency = 50;
+        assert_eq!(mask_color(&list), Color32::from_rgba_unmultiplied(10, 20, 30, 128));
     }
 }
