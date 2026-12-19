@@ -1246,6 +1246,7 @@ fn insert_built_within(
         list: DisplayList::default(),
         opts,
         plotting: false,
+        straight: false,
         styles: None,
         named: None,
         shared_budget: shared,
