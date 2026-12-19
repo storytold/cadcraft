@@ -25,12 +25,17 @@ pub struct Settings {
     pub gridmajor: u32,
     /// ZOOMFACTOR: how far one mouse wheel step zooms (3..=100).
     pub zoomfactor: u32,
+    /// ZOOMWHEEL: `false` (0, the default) a forward wheel turn zooms in; `true` (1) it zooms out.
+    pub zoomwheel: bool,
     /// MEASUREINIT: the units of a new drawing made without a template (NEW, QNEW and the first
     /// drawing at startup): `false` (0, the default) imperial, `true` (1) metric.
     pub measureinit: bool,
     /// QNEWTEMPLATE: the template file NEW and QNEW start from when no template is named
     /// ("" = none, a blank drawing). A profile setting: it is kept across restarts.
     pub qnewtemplate: String,
+    /// DIMLAYER: the layer new dimensions go on ("" = the current layer). A profile setting; a
+    /// layer the drawing lacks is made when the first dimension needs it.
+    pub dimlayer: String,
     /// -VIEW sEttings > Layer snapshot: named views save the layer settings with them.
     pub view_layer_snapshot: bool,
     /// -LAYER stAte Save: the properties a new layer state restores (its mask), as the last Save
@@ -86,8 +91,8 @@ pub struct Settings {
     /// PICKDRAG: false = two-click windows (0), true = clicks or dragging (2).
     /// Drag-only mode (1) is not supported yet.
     pub pickdrag: bool,
-    /// PICKSTYLE: bit 1 picks whole selectable groups ([`cmd::groups`]), bit 2 associative hatches
-    /// with their boundaries (stored, not used yet).
+    /// PICKSTYLE: bit 1 picks whole selectable groups ([`cmd::groups`]), bit 2 picks an
+    /// associative hatch's boundary objects with it.
     pub pickstyle: u8,
     /// GROUPDISPLAYMODE: how groups are displayed when selected:
     /// 0 individual object grips only, 1 single center grip and bounding box, 2 both (default).
@@ -174,8 +179,10 @@ impl Default for Settings {
             gridunit: Vec2::new(0.5, 0.5),
             gridmajor: 5,
             zoomfactor: 60,
+            zoomwheel: false,
             measureinit: false,
             qnewtemplate: String::new(),
+            dimlayer: String::new(),
             view_layer_snapshot: true,
             layer_state_mask: cadcraft_doc::LayerState::ALL,
             dynmode: true,

@@ -7,7 +7,7 @@
 //! stays I/O-agnostic; the JSON forms never open dialogs (the UI asks for files when these
 //! commands come from a menu, the tool bar or the command line).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use cadcraft_color::Rgb;
@@ -521,14 +521,9 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
             let (x, y) = view.to_screen((q - to) / k + from);
             (f64::from(x), f64::from(y))
         };
-        // A saved window shows only what lies inside it (#3087): cut the printable area to the
-        // window on paper (drawing point w lands on paper point (w - from) * k + to).
-        let (mut min, mut max) = (sheet.printable.min, sheet.printable.max);
-        if let Some(w) = saved.window {
-            let (p, q) = ((w.min - from) * k + to, (w.max - from) * k + to);
-            min = p.min(q).max(min);
-            max = p.max(q).min(max).max(min);
-        }
+        // A saved window shows only what lies inside it (#3087): the printable area cut to the
+        // window on paper, the same area the PDF and PNG plots clip to.
+        let Bounds2 { min, max } = paper::plot_area(&sheet.printable, saved.window.as_ref().map(|w| (w, from, k, to)));
         let (a, b) = (screen(Vec2::new(min.x, max.y)), screen(Vec2::new(max.x, min.y)));
         cadcraft_render::raster::blank_outside_pixels(&mut pm, a, b);
     }
@@ -542,6 +537,31 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
 /// A layout name made safe for a file name.
 fn file_part(name: &str) -> String {
     name.chars().map(|c| if c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.') { c } else { '_' }).collect()
+}
+
+/// Give each sheet its own output name. Reserve the original names so a suffix cannot take
+/// the name of a later sheet, and compare without case for case-insensitive filesystems.
+fn publish_file_parts(sheets: &[String]) -> Vec<String> {
+    let parts: Vec<_> = sheets.iter().map(|name| file_part(name)).collect();
+    let reserved: BTreeSet<_> = parts.iter().map(|part| part.to_lowercase()).collect();
+    let mut used = BTreeSet::new();
+    parts
+        .into_iter()
+        .map(|part| {
+            if used.insert(part.to_lowercase()) {
+                return part;
+            }
+            let mut number = 2;
+            loop {
+                let candidate = format!("{part}-{number}");
+                let key = candidate.to_lowercase();
+                if !reserved.contains(&key) && used.insert(key) {
+                    return candidate;
+                }
+                number += 1;
+            }
+        })
+        .collect()
 }
 
 fn run_publish(s: &mut Session, p: &Value) -> Result<Value> {
@@ -577,11 +597,12 @@ fn run_publish(s: &mut Session, p: &Value) -> Result<Value> {
         let stem = pb.file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Drawing".into());
         (pb.parent().map(std::path::Path::to_path_buf).unwrap_or_default(), stem)
     });
+    let file_parts = publish_file_parts(&sheets);
     let mut out = Vec::new();
-    for name in &sheets {
+    for (name, part) in sheets.iter().zip(file_parts) {
         let mut q = json!({ "layout": name });
         if let Some((dir, stem)) = &base {
-            q["path"] = json!(dir.join(format!("{stem}-{}.pdf", file_part(name))).to_string_lossy());
+            q["path"] = json!(dir.join(format!("{stem}-{part}.pdf")).to_string_lossy());
         }
         let mut r = s.execute("plot", &q).map_err(|e| bad("publish", format!("{name}: {e}")))?;
         if let Some(o) = r.as_object_mut() {
@@ -667,6 +688,38 @@ fn frame_books(d: &Drawing, frame_height: f64, unit: f64) -> (Vec<Vec<Frame>>, u
     (books, skipped)
 }
 
+/// Most page-by-entity renderings one PDFBOOK may ask for: every page draws the whole model through
+/// its window, so the work is the frames times the model's objects as [`model_visits`] counts them
+/// (1,000 sheets of a 500,000-object drawing). Only the first level of block contents is counted: a
+/// nested reference is one object here, and what it expands to is bounded per page by the
+/// renderer's own block-expansion limit, not by this one.
+const MAX_BOOK_WORK: u64 = 500_000_000;
+
+/// Copies per axis of a MINSERT array that the renderer draws at most (`crates/render/src/blocks.rs`
+/// clamps rows and columns to `1..=10_000`).
+const MAX_ARRAY_AXIS: u32 = 10_000;
+
+/// Objects one page draws: the model's objects, and for each block reference its block's direct
+/// contents once per array cell (as the renderer clamps the array) plus the reference's own
+/// attributes, drawn once. A nested reference inside a block counts as one object.
+fn model_visits(d: &Drawing) -> usize {
+    d.model
+        .iter()
+        .map(|e| match &e.kind {
+            EntityKind::Insert(i) => d.block(&i.block).map_or(1, |b| {
+                let cells = (i.rows.clamp(1, MAX_ARRAY_AXIS) as usize).saturating_mul(i.cols.clamp(1, MAX_ARRAY_AXIS) as usize);
+                b.entities.len().saturating_mul(cells).saturating_add(i.attribs.len()).saturating_add(1)
+            }),
+            _ => 1,
+        })
+        .fold(0usize, usize::saturating_add)
+}
+
+/// Whether `frames` pages of a model with `entities` objects stay within [`MAX_BOOK_WORK`].
+fn book_work_fits(frames: usize, entities: usize) -> bool {
+    (frames as u64).saturating_mul(entities as u64) <= MAX_BOOK_WORK
+}
+
 fn run_pdfbook(s: &mut Session, p: &Value) -> Result<Value> {
     if io().and_then(|h| h.plot).is_none() {
         return Err(bad("pdfbook", "plotting is not available in this build"));
@@ -676,6 +729,13 @@ fn run_pdfbook(s: &mut Session, p: &Value) -> Result<Value> {
     let (books, skipped) = frame_books(s.doc()?, frame_height, unit);
     if books.is_empty() {
         return Err(bad("pdfbook", format!("no closed polylines {frame_height} mm high (sheet frames) in model space")));
+    }
+    let sheets: usize = books.iter().map(Vec::len).sum();
+    if !book_work_fits(sheets, model_visits(s.doc()?)) {
+        return Err(bad(
+            "pdfbook",
+            format!("{sheets} sheets of a model this large are too much work for one command; plot part of the drawing at a time"),
+        ));
     }
     let target = str_param(p, "path").map(str::to_string).or_else(|| s.try_state().and_then(|st| st.path.clone()));
     let pb = target.as_deref().map(std::path::Path::new);
@@ -729,6 +789,30 @@ mod tests {
     fn record(name: &str, mime: &str, bytes: &[u8]) -> std::result::Result<(), String> {
         DELIVERED.lock().map_err(|e| e.to_string())?.push((name.into(), mime.into(), bytes.len()));
         Ok(())
+    }
+
+    #[test]
+    fn a_book_is_bounded_by_pages_times_objects() {
+        assert!(book_work_fits(1_000, 500_000));
+        assert!(!book_work_fits(100_000, 100_000));
+        assert!(!book_work_fits(usize::MAX, usize::MAX));
+    }
+
+    /// An array larger than the renderer draws counts as the copies it draws, without overflowing.
+    #[test]
+    fn a_huge_array_counts_the_copies_the_renderer_draws() {
+        let visits = |rows: u32, cols: u32| {
+            let mut d = Drawing::default();
+            let mut b = Block::new("B");
+            for n in 0..2 {
+                b.entities.push(Entity::new(Handle(100 + n), EntityKind::Line(Line { a: Vec3::default(), b: Vec3::new(1.0, 0.0, 0.0) })));
+            }
+            d.blocks.insert(b.name.clone(), Arc::new(b));
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "B".into(), rows, cols, ..Insert::default() })).unwrap();
+            model_visits(&d)
+        };
+        assert!(visits(10_000, 10_000) > visits(1, 1));
+        assert_eq!(visits(u32::MAX, u32::MAX), visits(10_000, 10_000));
     }
 
     #[test]

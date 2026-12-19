@@ -3,6 +3,7 @@ mod annotative_orientation;
 mod annotative_viewport;
 mod dash_budget;
 mod dim_angular_centre;
+mod dim_negative_dimlfac;
 mod dim_post_tolerance;
 mod dim_text_fill;
 mod dim_text_format;
