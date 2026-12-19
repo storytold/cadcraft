@@ -132,6 +132,7 @@ mod lisp_findfile;
 mod lisp_getangle_inputs;
 mod lisp_textbox;
 mod lisp_undo_in_routine;
+mod locked_move_undo;
 mod loops;
 mod malformed_handles;
 mod matchprop;
