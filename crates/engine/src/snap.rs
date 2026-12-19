@@ -638,7 +638,7 @@ pub(crate) fn gather_in(
     let mut budget = MAX_BLOCK_LEAVES;
     for (e, known) in crate::select::candidates(d, space, ix, &probe.expand(aperture), true, false)? {
         if !d.is_visible(e)
-            || crate::select::is_sheet_viewport(e)
+            || crate::select::is_sheet_viewport(space, e)
             || frozen.iter().any(|l| l.eq_ignore_ascii_case(&e.common.layer))
             || Some(e.handle) == skip
         {

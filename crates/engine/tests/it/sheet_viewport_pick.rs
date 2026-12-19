@@ -109,3 +109,34 @@ fn naming_the_sheet_viewport_by_handle_does_not_select_it() {
     s.execute("select", &serde_json::json!({ "handles": [s0.sheet.hex(), s0.inner.hex()] })).unwrap();
     assert_eq!(s.selection(), vec![s0.inner]);
 }
+
+/// A VIEWPORT record in model space (a file from another program can hold one, with id 1) is not
+/// a layout's own viewport: it is an ordinary object there, and is picked, selected and snapped to.
+#[test]
+fn a_viewport_with_id_1_in_model_space_is_an_ordinary_object() {
+    let mut d = Drawing::new_metric();
+    let vp = Viewport {
+        center: Vec3::new(45.0, 30.0, 0.0),
+        width: 90.0,
+        height: 60.0,
+        view_center: Vec2::new(45.0, 30.0),
+        view_height: 60.0,
+        id: 1,
+        ..Viewport::default()
+    };
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Viewport(vp)).unwrap();
+    assert_eq!(select::pick(&d, &Space::Model, Vec2::new(0.0, 30.0), 1.0), Some(h));
+    assert_eq!(select::pick_all(&d, &Space::Model, Vec2::new(0.0, 30.0), 1.0), vec![h]);
+    assert_eq!(select::select_window(&d, &Space::Model, b(-5.0, -5.0, 95.0, 65.0), false), vec![h]);
+    assert_eq!(select::select_window(&d, &Space::Model, b(-3.0, 28.0, 3.0, 32.0), true), vec![h]);
+    assert_eq!(select::select_fence(&d, &Space::Model, &[Vec2::new(-5.0, 30.0), Vec2::new(5.0, 30.0)]), vec![h]);
+    assert!(snap::osnap(&d, &Space::Model, Vec2::new(0.0, 0.0), 1.0, snap::mode::END, None, false).is_some());
+    let mut s = cadcraft_engine::Session::new();
+    s.open_drawing(d, "t.dxf", None);
+    s.execute("selectall", &serde_json::json!({})).unwrap();
+    assert_eq!(s.selection(), vec![h]);
+    s.execute("select", &serde_json::json!({ "handles": [h.hex()] })).unwrap();
+    assert_eq!(s.selection(), vec![h]);
+    s.execute("qselect", &serde_json::json!({ "applyTo": "drawing", "mode": "new" })).unwrap();
+    assert_eq!(s.selection(), vec![h]);
+}

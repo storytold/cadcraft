@@ -232,7 +232,7 @@ fn candidates(s: &Session, p: &Value) -> Result<Vec<Handle>> {
         .map(|st| {
             st.iter()
                 .take(MAX_SCAN)
-                .filter(|e| !crate::select::kept_as_read(&e.kind) && !crate::select::is_sheet_viewport(e))
+                .filter(|e| !crate::select::kept_as_read(&e.kind) && !crate::select::is_sheet_viewport(&space, e))
                 .map(|e| e.handle)
                 .collect()
         })

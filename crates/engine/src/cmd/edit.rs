@@ -565,7 +565,7 @@ fn run_selectall(s: &mut Session, _p: &Value) -> Result<Value> {
         .space(&space)
         .map(|st| {
             st.iter()
-                .filter(|e| crate::select::selectable(d, e, frozen) && d.layer(&e.common.layer).is_none_or(|l| !l.locked))
+                .filter(|e| crate::select::selectable(d, &space, e, frozen) && d.layer(&e.common.layer).is_none_or(|l| !l.locked))
                 .map(|e| e.handle)
                 .collect()
         })
@@ -600,7 +600,7 @@ fn run_select(s: &mut Session, p: &Value) -> Result<Value> {
         let d = s.doc()?;
         targets(s, p)?
             .into_iter()
-            .filter(|h| !d.entity(*h).is_some_and(|e| crate::select::kept_as_read(&e.kind) || crate::select::is_sheet_viewport(e)))
+            .filter(|h| !d.entity(*h).is_some_and(|e| crate::select::kept_as_read(&e.kind) || crate::select::is_sheet_viewport(&space, e)))
             .collect()
     } else {
         // Nothing to select with: the selection stays, also what the active viewport does not draw.
