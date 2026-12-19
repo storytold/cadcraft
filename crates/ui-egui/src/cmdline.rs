@@ -130,7 +130,7 @@ fn tab(app: &mut CadApp) {
             }
             app.cmd.first_active = Some(app.cmd.buffer.clone());
         }
-    } else if let Some(s) = suggestions_in(&app.session, &app.cmd.buffer).get(app.cmd.suggestion_index().unwrap_or(0)) {
+    } else if let Some(s) = suggest(app, &app.cmd.buffer).get(app.cmd.suggestion_index().unwrap_or(0)) {
         app.cmd.buffer = s.id.clone();
     }
 }
@@ -146,15 +146,25 @@ pub struct Suggestion {
     pub label: &'static str,
 }
 
-/// [`suggestions`] for what `session` can run: a Greek word that is a command of its own there (an
-/// alias, a command the drawing's LISP defines) stays as typed.
-fn suggestions_in(session: &cadcraft_engine::Session, prefix: &str) -> Vec<Suggestion> {
-    suggestions(prefix, &|word| session.greek_word_is_a_command(word))
+/// The label AutoComplete shows for a command a LISP routine defines.
+const LISP_LABEL: &str = "LISP command";
+
+/// AutoComplete for the command line's text: [`suggestions`] with what the active drawing can run
+/// (the commands its LISP defines; a Greek word that is a command of its own stays as typed).
+fn suggest(app: &CadApp, prefix: &str) -> Vec<Suggestion> {
+    if prefix.is_empty() || prefix.contains(' ') {
+        return Vec::new();
+    }
+    // While a LISP routine runs, its commands would not start.
+    let lisp = if app.session.lisp_running() { Vec::new() } else { crate::context_menu::lisp_commands(app) };
+    suggestions(prefix, &lisp, &|word| app.session.greek_word_is_a_command(word))
 }
 
-/// Matching command names/aliases for AutoComplete. `is_own_command` tells whether a Greek-layout
-/// word is a command of its own rather than the Latin name its keys type.
-fn suggestions(prefix: &str, is_own_command: &dyn Fn(&str) -> bool) -> Vec<Suggestion> {
+/// Matching command names/aliases for AutoComplete. `lisp` are the names of the commands LISP
+/// routines define (`c:` functions), listed after the registered commands whose name matches, or
+/// first when the whole name is typed: that is what Enter runs. `is_own_command` tells whether a
+/// Greek-layout word is a command of its own rather than the Latin name its keys type.
+fn suggestions(prefix: &str, lisp: &[String], is_own_command: &dyn Fn(&str) -> bool) -> Vec<Suggestion> {
     if prefix.is_empty() || prefix.contains(' ') {
         return Vec::new();
     }
@@ -190,7 +200,28 @@ fn suggestions(prefix: &str, is_own_command: &dyn Fn(&str) -> bool) -> Vec<Sugge
         seen_ids.insert(c.id);
     }
 
-    // 3. Command alias prefix matches (for commands not yet added).
+    // 3. Commands LISP defines, by name (a registered command of the same name wins).
+    let mut lisp_matches: Vec<String> =
+        lisp.iter().map(|n| n.to_ascii_lowercase()).filter(|n| n.starts_with(&p) && cadcraft_engine::cmd::find_command(n).is_none()).collect();
+    lisp_matches.sort_by(|a, b| (a.len(), a).cmp(&(b.len(), b)));
+    lisp_matches.dedup();
+    for n in lisp_matches {
+        let id = n.to_ascii_uppercase();
+        let at = if n == p { 0 } else { out.len() };
+        out.insert(at, Suggestion { display: id.clone(), id, label: LISP_LABEL });
+    }
+    // A Greek name in another case or accent (λινε for c:ΛΙΝΕ) is that command, as START finds it:
+    // the ASCII-only folding above does not match it. A command spelt as typed is the one START
+    // runs (LISP folds only Latin letters, so c:λινε and c:ΛΙΝΕ are two), and is first already.
+    if let Some(same) = cadcraft_engine::keyboard::same_greek_word_as(prefix)
+        && !lisp.iter().any(|n| n == prefix)
+        && let Some(n) = lisp.iter().find(|n| same(n))
+        && !out.iter().any(|s| s.id == *n)
+    {
+        out.insert(0, Suggestion { display: n.clone(), id: n.clone(), label: LISP_LABEL });
+    }
+
+    // 4. Command alias prefix matches (for commands not yet added).
     let mut alias_matches: Vec<(&'static str, &'static cadcraft_engine::CommandSpec)> = Vec::new();
     for c in cadcraft_engine::command_specs() {
         if c.id.contains('.') || seen_ids.contains(c.id) {
@@ -492,7 +523,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                     }
                 }
                 Key::ArrowUp | Key::ArrowDown if modifiers == egui::Modifiers::SHIFT && !app.session.prompting() => {
-                    let count = suggestions_in(&app.session, &app.cmd.buffer).len();
+                    let count = suggest(app, &app.cmd.buffer).len();
                     if count > 0 {
                         let index = app.cmd.suggestion_index().unwrap_or(0);
                         let step = if key == Key::ArrowDown { 1 } else { count - 1 };
@@ -627,7 +658,7 @@ pub fn submit(app: &mut CadApp) {
     let mut completion = None;
     if !app.session.prompting()
         && !text.trim().is_empty()
-        && let Some(choice) = suggestions_in(&app.session, text.trim()).into_iter().nth(selected.unwrap_or(0))
+        && let Some(choice) = suggest(app, text.trim()).into_iter().nth(selected.unwrap_or(0))
     {
         if selected.is_some() {
             text = choice.id;
@@ -793,7 +824,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui, canvas: Rect) {
     );
     // AutoComplete list.
     if !app.session.prompting() {
-        let sug = suggestions_in(&app.session, &app.cmd.buffer);
+        let sug = suggest(app, &app.cmd.buffer);
         if !sug.is_empty() {
             let rh = 20.0;
             let lr = Rect::from_min_size(
@@ -857,7 +888,7 @@ fn zones(app: &CadApp, canvas: Rect, bar: Rect) -> Zones {
     let grip = Rect::from_min_max(pos2(bar.left(), top - 3.0), pos2(bar.right(), top + 3.0));
     let mut all = bar.union(grip);
     if !app.session.prompting() {
-        let k = suggestions_in(&app.session, &app.cmd.buffer).len();
+        let k = suggest(app, &app.cmd.buffer).len();
         if k > 0 {
             let above = if n == 0 { 0.0 } else { LINE_H * n as f32 + 6.0 };
             all = all.union(Rect::from_min_size(pos2(bar.left(), bar.top() - 6.0 - 20.0 * k as f32 - above), vec2(bar.width(), 1.0)));
@@ -935,6 +966,11 @@ mod tests {
     use cadcraft_engine::Session;
     use egui::{Event, PointerButton};
 
+    /// [`suggestions`] for what `session` can run.
+    fn suggestions_in(session: &Session, prefix: &str) -> Vec<Suggestion> {
+        suggestions(prefix, &session.lisp_commands(), &|word| session.greek_word_is_a_command(word))
+    }
+
     #[test]
     fn compact_canvas_contains_history_controls_without_changing_line_preference() {
         let mut app = CadApp::new(Session::empty(), crate::Services::default());
@@ -972,12 +1008,12 @@ mod tests {
     #[test]
     fn autocomplete_reads_a_greek_layout_prefix_as_its_latin_keys() {
         // ΛΙΝ is the keys L-I-N on the Greek layout: it completes like the Latin prefix does.
-        let latin: Vec<String> = suggestions("lin", &|_| false).into_iter().map(|s| s.id).collect();
+        let latin: Vec<String> = suggestions("lin", &[], &|_| false).into_iter().map(|s| s.id).collect();
         assert!(latin.iter().any(|id| id == "LINE"), "{latin:?}");
-        let greek: Vec<String> = suggestions("ΛΙΝ", &|_| false).into_iter().map(|s| s.id).collect();
+        let greek: Vec<String> = suggestions("ΛΙΝ", &[], &|_| false).into_iter().map(|s| s.id).collect();
         assert_eq!(greek, latin);
         // A prefix that is not Greek-layout typing is matched as it is.
-        assert!(suggestions("ЖЖЖ", &|_| false).is_empty());
+        assert!(suggestions("ЖЖЖ", &[], &|_| false).is_empty());
     }
 
     /// A Greek word the user made an alias is offered as that alias's command, which is what Enter
@@ -990,7 +1026,7 @@ mod tests {
         let _alone = crate::aliasdlg::lock_alias_store();
         let mut session = Session::empty();
         session.execute("aliasedit", &serde_json::json!({ "set": { "Ξ": "qsave" } })).unwrap();
-        let first = suggestions("Ξ", &|_| false).into_iter().next().map(|s| s.id);
+        let first = suggestions("Ξ", &[], &|_| false).into_iter().next().map(|s| s.id);
         session.execute("aliasedit", &serde_json::json!({ "remove": ["Ξ"] })).unwrap();
         assert_eq!(first.as_deref(), Some("QSAVE"));
     }
@@ -1004,8 +1040,11 @@ mod tests {
         let mut session = Session::new();
         session.cmdline("(defun c:ΛΙΝΕ () (princ))").unwrap();
         for word in ["ΛΙΝΕ", "λινε", "λίνε"] {
-            assert!(suggestions_in(&session, word).is_empty(), "{word}: {:?}", suggestions_in(&session, word));
+            let s = suggestions_in(&session, word);
+            assert!(!s.iter().any(|s| s.id == "LINE"), "{word}: {s:?}");
         }
+        // The command itself is offered, as Enter runs it.
+        assert_eq!(suggestions_in(&session, "ΛΙΝΕ").first().map(|s| (s.id.as_str(), s.label)), Some(("ΛΙΝΕ", LISP_LABEL)));
         // Another word of the same keys is still read as Latin: Enter would start LINE for it too.
         assert!(suggestions_in(&session, "ΛΙΝ").iter().any(|s| s.id == "LINE"));
         // Without the definition ΛΙΝΕ completes as LINE.
@@ -1156,7 +1195,7 @@ mod autocomplete_tests {
 
     #[test]
     fn exact_alias_is_first_suggestion_with_alias_display() {
-        let rec = suggestions("rec", &|_| false);
+        let rec = suggestions("rec", &[], &|_| false);
         assert!(!rec.is_empty());
         assert_eq!(rec[0].id, "RECTANG");
         assert_eq!(rec[0].display, "REC (RECTANG)");
@@ -1166,28 +1205,81 @@ mod autocomplete_tests {
         assert_eq!(rec[1].id, "RECOVER");
         assert_eq!(rec[1].display, "RECOVER");
 
-        let l = suggestions("l", &|_| false);
+        let l = suggestions("l", &[], &|_| false);
         assert_eq!(l[0].id, "LINE");
         assert_eq!(l[0].display, "L (LINE)");
 
-        let c = suggestions("c", &|_| false);
+        let c = suggestions("c", &[], &|_| false);
         assert_eq!(c[0].id, "CIRCLE");
         assert_eq!(c[0].display, "C (CIRCLE)");
 
-        let co = suggestions("co", &|_| false);
+        let co = suggestions("co", &[], &|_| false);
         assert_eq!(co[0].id, "COPY");
         assert_eq!(co[0].display, "CO (COPY)");
     }
 
     #[test]
     fn prefix_without_alias_shows_command_id() {
-        let rect = suggestions("rect", &|_| false);
+        let rect = suggestions("rect", &[], &|_| false);
         assert_eq!(rect[0].id, "RECTANG");
         assert_eq!(rect[0].display, "RECTANG");
 
-        let line = suggestions("line", &|_| false);
+        let line = suggestions("line", &[], &|_| false);
         assert_eq!(line[0].id, "LINE");
         assert_eq!(line[0].display, "LINE");
+    }
+
+    #[test]
+    fn lisp_commands_are_suggested_after_registered_ones() {
+        let lisp = ["PIDLINEA".to_string(), "PIDINST".to_string(), "LINE".to_string(), "PP".to_string()];
+        let pid = suggestions("pid", &lisp, &|_| false);
+        assert_eq!(pid.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(), ["PIDINST", "PIDLINEA"]);
+        assert!(pid.iter().all(|s| s.label == LISP_LABEL && s.display == s.id));
+        // A registered command of the same name is listed once, as the registered command.
+        let line = suggestions("line", &lisp, &|_| false);
+        assert_eq!(line.iter().filter(|s| s.id == "LINE").count(), 1);
+        assert_ne!(line[0].label, LISP_LABEL);
+        // Typed in any case; nothing without a prefix.
+        assert_eq!(suggestions("PidI", &lisp, &|_| false).first().map(|s| s.id.as_str()), Some("PIDINST"));
+        assert!(suggestions("", &lisp, &|_| false).is_empty());
+        // The whole name goes first, ahead of the registered commands it is a prefix of.
+        let lin = suggestions("lin", &["LIN".to_string()], &|_| false);
+        assert_eq!((lin[0].id.as_str(), lin[0].label), ("LIN", LISP_LABEL));
+        assert_eq!(lin[1].id, "LINE");
+        // After the registered commands whose name matches, before those only an alias matches.
+        let ex = suggestions("ex", &["EXQQ".to_string()], &|_| false);
+        let at = ex.iter().position(|s| s.id == "EXQQ").unwrap();
+        assert!(ex[1..at].iter().all(|s| s.id.starts_with("EX") && s.display == s.id), "{ex:?}");
+        assert!(ex.len() > at + 1 && ex[at + 1..].iter().all(|s| s.display != s.id), "{ex:?}");
+    }
+
+    /// A Greek LISP command typed in another case or accent is suggested as defined, first.
+    #[test]
+    fn a_greek_lisp_command_is_suggested_in_any_case_or_accent() {
+        for typed in ["ΛΙΝΕ", "λινε", "λίνε"] {
+            let s = suggestions(typed, &["ΛΙΝΕ".to_string()], &|_| true);
+            assert_eq!(s.first().map(|s| (s.id.as_str(), s.label)), Some(("ΛΙΝΕ", LISP_LABEL)), "{typed}");
+        }
+        // Two commands that differ only in case: the one spelt as typed comes first.
+        let both = ["ΛΙΝΕ".to_string(), "λινε".to_string()];
+        for typed in ["λινε", "ΛΙΝΕ"] {
+            assert_eq!(suggestions(typed, &both, &|_| true).first().map(|s| s.id.as_str()), Some(typed));
+        }
+    }
+
+    /// Through the drawing: the commands its LISP defines, nothing for a line with a space.
+    #[test]
+    fn autocomplete_offers_the_drawings_lisp_commands() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.cmdline("(defun c:pidinst () (princ))");
+        assert!(suggest(&app, "pidi").iter().any(|s| s.id == "PIDINST" && s.label == LISP_LABEL));
+        assert!(suggest(&app, "pidi x").is_empty());
+        assert!(suggest(&app, "zzzq").is_empty());
+        // While a routine waits for input, START would not run them.
+        app.cmdline("(defun c:ask () (getstring \"Name: \") (princ))");
+        app.cmdline("ask");
+        assert!(app.session.lisp_running());
+        assert!(suggest(&app, "pidi").is_empty());
     }
 
     #[test]
@@ -1219,7 +1311,7 @@ mod autocomplete_tests {
         assert_eq!(app.cmd.buffer, "line");
         frame(&mut app, &ctx, vec![key(Key::ArrowDown, M::NONE)]);
         assert_eq!(app.cmd.buffer, "rec");
-        let count = suggestions_in(&app.session, "rec").len();
+        let count = suggest(&app, "rec").len();
         frame(&mut app, &ctx, vec![key(Key::ArrowUp, M::SHIFT)]);
         assert_eq!(app.cmd.suggestion_index(), Some(count - 1));
         frame(&mut app, &ctx, vec![key(Key::ArrowDown, M::SHIFT), key(Key::ArrowDown, M::SHIFT), key(Key::Tab, M::NONE)]);
@@ -1234,7 +1326,7 @@ mod autocomplete_tests {
             let mut app = app();
             let ctx = keyboard_context(&mut app);
             app.cmd.buffer = "c".into();
-            let choices = suggestions_in(&app.session, "c");
+            let choices = suggest(&app, "c");
             let index = choices.iter().position(|s| s.id == "COPY").unwrap();
             assert!(index > 0);
             frame(&mut app, &ctx, vec![key(Key::ArrowDown, M::SHIFT); index]);

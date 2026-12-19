@@ -49,7 +49,8 @@ fn command_line_menu() {
     app.cmdline("");
     app.cmdline("CIRCLE 0,0 2");
     let g = sm::command_line_entries(&app);
-    assert_eq!(find(&g, "Recent Commands/CIRCLE").map(|f| f.0).as_deref(), Some("circle"));
+    let circle = format!("{}circle", cadcraft_ui_egui::context_menu::COMMAND);
+    assert_eq!(find(&g, "Recent Commands/CIRCLE").map(|f| f.0).as_deref(), Some(circle.as_str()));
     assert!(find(&g, "Recent Commands/LINE").is_some());
     assert!(find(&g, "Dynamic Input").is_some() && find(&g, "Command History").is_some());
     assert!(find(&g, "Copy History").is_some_and(|(_, e)| e));
@@ -173,7 +174,8 @@ fn every_id_is_a_command() {
     all.extend(flatten(&sm::layer_entries(&app, "0")));
     all.extend(flatten(&sm::properties_entries(&app)));
     for (label, id, _) in &all {
-        let command = id.strip_prefix("run:").and_then(|r| r.split_once(':')).map_or(id.as_str(), |(c, _)| c);
+        let id = id.strip_prefix(cadcraft_ui_egui::context_menu::COMMAND).unwrap_or(id);
+        let command = id.strip_prefix("run:").and_then(|r| r.split_once(':')).map_or(id, |(c, _)| c);
         let special = ["drawing:", "layout:", "cmdline:"].iter().any(|p| id.starts_with(p));
         assert!(
             special || cadcraft_engine::find_command(command).is_some() || cadcraft_ui_egui::menus::is_ui_command(command),

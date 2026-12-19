@@ -13,8 +13,6 @@ use serde_json::{Value, json};
 use crate::CadApp;
 use crate::menus::{Entry, activate};
 
-/// How many recent commands the command line menu lists.
-const RECENT: usize = 8;
 /// The command line history heights offered (lines).
 const LINES: &[usize] = &[0, 1, 3, 5, 8, 12];
 
@@ -46,18 +44,7 @@ fn push(groups: &mut Vec<Vec<Entry>>, group: Vec<Entry>) {
 /// Copy History and Clear.
 pub fn command_line_entries(app: &CadApp) -> Vec<Vec<Entry>> {
     let mut groups = Vec::new();
-    let recent: Vec<Entry> = app
-        .session
-        .recent_commands(RECENT)
-        .iter()
-        .filter_map(|id| find_command(id))
-        .map(|c| Entry::Item {
-            label: c.id.to_ascii_uppercase(),
-            id: c.id.to_string(),
-            shortcut: None,
-            enabled: crate::clipboard::offered(&app.session, c),
-        })
-        .collect();
+    let recent = crate::context_menu::recent_entries(app);
     if !recent.is_empty() {
         groups.push(vec![Entry::Sub { label: "Recent Commands".into(), children: recent }]);
     }
@@ -157,6 +144,9 @@ pub fn properties_entries(app: &CadApp) -> Vec<Vec<Entry>> {
 
 /// Run a chosen item. `ctx` is for the items that copy text to the system clipboard.
 pub fn choose(app: &mut CadApp, ctx: &egui::Context, id: &str) {
+    if crate::context_menu::start_command_item(app, id) {
+        return;
+    }
     if let Some(rest) = id.strip_prefix("run:") {
         let Some((command, params)) = rest.split_once(':') else { return };
         let params = serde_json::from_str(params).unwrap_or(Value::Null);

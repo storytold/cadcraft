@@ -52,7 +52,7 @@ fn context_menu_offers_the_clipboard() {
     app.cmdline("");
     app.run("copyclip", json!({ "handles": app.session.doc().unwrap().model.handles().iter().map(|h| h.hex()).collect::<Vec<_>>() })).unwrap();
     let repeat = items(&app).into_iter().next().unwrap();
-    assert_eq!((repeat.0.as_str(), repeat.1.as_str()), ("Repeat LINE", "line"));
+    assert_eq!((repeat.0.as_str(), repeat.1.as_str()), ("Repeat LINE", format!("{}line", context_menu::COMMAND).as_str()));
     assert!(enabled(&app, "pasteclip") && enabled(&app, "pasteblock"));
     assert!(!enabled(&app, "pasteorig"), "Paste to Original Coordinates pastes into another drawing");
 
