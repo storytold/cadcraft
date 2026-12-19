@@ -1389,7 +1389,9 @@ pub(crate) fn drawn_graphics<'a>(
     u: &'a cadcraft_doc::Unknown,
     frozen: &'a [String],
 ) -> impl Iterator<Item = &'a cadcraft_doc::Entity> {
-    u.graphics.iter().filter(move |g| !matches!(g.kind, EntityKind::Hatch(_)) && drawn_inside(d, g, frozen))
+    // An OLE frame whose picture is loaded is drawn as the picture, not as its proxy graphics (render, extents).
+    let pictured = u.is_ole_frame() && cadcraft_doc::ole_frame(&u.tags).is_some() && cadcraft_doc::has_ole_picture(d, u);
+    u.graphics.iter().filter(move |g| !pictured && !matches!(g.kind, EntityKind::Hatch(_)) && drawn_inside(d, g, frozen))
 }
 
 /// The reference that places a dimension's block as the renderer draws it: the block holds world
@@ -1834,6 +1836,29 @@ mod tests {
         assert!(end(110.0, 21.0), "the block's own line");
     }
 
+    /// An OLE frame with proxy line graphics: its picture is drawn instead of them when loaded, so snap and TRIM (which
+    /// both read `drawn_graphics`) must not see the lines then, and still see them with no picture.
+    #[test]
+    fn a_pictured_ole_frame_has_no_snap_or_trim_geometry_from_its_proxy_graphics() {
+        let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+        let line =
+            cadcraft_doc::Entity::new(cadcraft_doc::Handle(0), EntityKind::Line(Line { a: Vec3::new(1.0, 1.0, 0.0), b: Vec3::new(5.0, 5.0, 0.0) }));
+        let u = cadcraft_doc::Unknown {
+            dxf_type: "OLE2FRAME".into(),
+            tags: vec![tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0")],
+            graphics: vec![line],
+        };
+        let mut d = Drawing::new_imperial();
+        d.add(&Space::Model, Common::default(), EntityKind::Unknown(u.clone())).unwrap();
+        let end = |d: &Drawing| osnap(d, &Space::Model, Vec2::new(5.0, 5.0), 0.5, mode::END, None, false);
+        assert!(end(&d).is_some(), "no picture: the proxy line's end snaps");
+        assert_eq!(drawn_graphics(&d, &u, &[]).count(), 1, "no picture: TRIM sees the proxy line");
+
+        let key = cadcraft_doc::ole_key(&u.tags).unwrap();
+        d.rasters.insert_ole(key, std::sync::Arc::new(cadcraft_doc::Raster::new(1, 1, vec![0; 4]).unwrap()));
+        assert!(end(&d).is_none(), "a picture: the proxy line is not drawn, so it does not snap");
+        assert_eq!(drawn_graphics(&d, &u, &[]).count(), 0, "a picture: TRIM does not see the proxy line");
+    }
     #[test]
     fn endpoint_and_mid() {
         let d = drawing();
