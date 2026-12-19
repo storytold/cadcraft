@@ -623,7 +623,13 @@ impl Interactive for PeditM {
                     "undo" | "u" => {
                         self.undo_split(s)?;
                         if let (Some(h), Some(k)) = (self.h, self.history.pop()) {
+                            let spline = matches!(k, EntityKind::Spline(_));
                             set_kind(s, h, k)?;
+                            // A restored spline is not a polyline; the convert question can run again.
+                            // A restored polyline stays on the option menu.
+                            if spline {
+                                self.phase = PPhase::Convert;
+                            }
                         }
                     }
                     _ => return Err(other("Invalid option keyword.")),

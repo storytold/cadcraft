@@ -97,7 +97,12 @@ impl PeditM {
                     let e = curves::entity(s, h)?;
                     match &e.kind {
                         EntityKind::LwPolyline(_) => kept.push(h),
-                        EntityKind::Spline(_) if !no => splines.push(h),
+                        EntityKind::Spline(_) if !no => {
+                            // Same slot as the selection, so Join and Ltype gen still see this object first
+                            // when it was picked first. The precision step replaces it in place.
+                            splines.push(h);
+                            kept.push(h);
+                        }
                         _ if no => {}
                         _ => {
                             if let Some((pl, normal)) = polyline_of(&e) {
@@ -123,7 +128,15 @@ impl PeditM {
                 while let Some(h) = rest.next() {
                     // Gone while the prompt was up: skip it. Failing here would drop the handles
                     // not yet visited, and the next answer would see an empty queue.
-                    let Ok(e) = curves::entity(s, h) else { continue };
+                    let Ok(e) = curves::entity(s, h) else {
+                        self.multi.retain(|x| *x != h);
+                        continue;
+                    };
+                    // The lock is checked again here: it can change while the precision prompt waits.
+                    if curves::is_locked(s, h) {
+                        self.multi.retain(|x| *x != h);
+                        continue;
+                    }
                     let EntityKind::Spline(sp) = &e.kind else { continue };
                     let pl = super::splinedit::spline_to_poly(sp, precision);
                     if let Err(err) = set_polyline(s, h, pl, e.common.extrusion) {
@@ -131,7 +144,6 @@ impl PeditM {
                         self.msplines.extend(rest);
                         return Err(err);
                     }
-                    self.multi.push(h);
                 }
                 self.finish_convert(s)
             }
