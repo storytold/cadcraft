@@ -376,6 +376,9 @@ pub(super) struct PeditM {
     pub(super) tangents: Vec<(Vec2, Vec2)>,
     /// Pieces split off by Break, with the history length after it (erased again by Undo).
     pub(super) split_off: Vec<(usize, Vec<Handle>)>,
+    /// The straight polyline a single spline was turned into, so Undo does not write the spline
+    /// back over a later edit of that polyline.
+    converted: Option<LwPolyline>,
     /// Multiple: the polylines being edited, their selection, and the drawing before each option
     /// (with those polylines and their Decurve record) for Undo.
     pub(super) multi: Vec<Handle>,
@@ -574,10 +577,11 @@ impl Interactive for PeditM {
                 self.original = Some(pl.vertices.clone());
                 // The menu's Undo restores this kind, including the spline the conversion replaced.
                 self.snapshot(s);
-                if let Err(err) = set_polyline(s, h, pl, e.common.extrusion) {
+                if let Err(err) = set_polyline(s, h, pl.clone(), e.common.extrusion) {
                     self.history.pop();
                     return Err(err);
                 }
+                self.converted = Some(pl);
                 self.phase = PPhase::Main;
                 Ok(Step::Continue)
             }
@@ -606,6 +610,9 @@ impl Interactive for PeditM {
                     "decurve" | "d" => {
                         // Within the session, Decurve restores the frame before Fit/Spline.
                         let h = self.h.ok_or_else(|| other("No polyline."))?;
+                        if curves::is_locked(s, h) {
+                            return Err(other("The object is on a locked layer."));
+                        }
                         self.snapshot(s);
                         match (self.poly(s), self.original.clone()) {
                             (Some(mut pl), Some(orig)) => {
@@ -621,14 +628,25 @@ impl Interactive for PeditM {
                     "ltype gen" | "l" => self.apply(s, "ltypegen", json!({}))?,
                     "reverse" | "r" => self.apply(s, "reverse", json!({}))?,
                     "undo" | "u" => {
+                        let h = self.h.ok_or_else(|| other("No polyline."))?;
+                        if curves::is_locked(s, h) {
+                            return Err(other("The object is on a locked layer."));
+                        }
                         self.undo_split(s)?;
-                        if let (Some(h), Some(k)) = (self.h, self.history.pop()) {
+                        if let Some(k) = self.history.pop() {
                             let spline = matches!(k, EntityKind::Spline(_));
-                            set_kind(s, h, k)?;
-                            // A restored spline is not a polyline; the convert question can run again.
-                            // A restored polyline stays on the option menu.
-                            if spline {
-                                self.phase = PPhase::Convert;
+                            if spline && !self.converted.as_ref().is_some_and(|pl| matches!(&curves::entity(s, h).ok().as_ref().map(|e| &e.kind), Some(EntityKind::LwPolyline(cur)) if cur == pl))
+                            {
+                                self.history.push(k);
+                                s.echo("Nothing to undo.");
+                            } else {
+                                set_kind(s, h, k)?;
+                                // A restored spline is not a polyline; the convert question can run again.
+                                // A restored polyline stays on the option menu.
+                                if spline {
+                                    self.converted = None;
+                                    self.phase = PPhase::Convert;
+                                }
                             }
                         }
                     }

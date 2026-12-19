@@ -382,3 +382,75 @@ fn a_layer_locked_while_waiting_is_left_unconverted() {
     assert!(!s.selection().contains(&locked));
     assert!(s.prompt_text().contains("Enter an option"), "{}", s.prompt_text());
 }
+
+#[test]
+fn skipping_every_spline_clears_the_selection() {
+    let mut s = Session::new();
+    let a = s.execute("spline", &spline_pts(&[[0.0, 0.0], [2.0, 3.0], [4.0, 0.0]])).unwrap();
+    let b = s.execute("spline", &spline_pts(&[[0.0, 10.0], [4.0, 14.0], [8.0, 10.0]])).unwrap();
+    let ha = a["handle"].as_str().unwrap();
+    let hb = b["handle"].as_str().unwrap();
+    s.execute("properties.set", &json!({ "handles": [ha, hb], "layer": "L1" })).unwrap();
+    for t in ["PEDIT", "M", "ALL", "", "Y"] {
+        s.cmdline(t).unwrap();
+    }
+    s.execute("layer.set", &json!({ "name": "L1", "locked": true })).unwrap();
+    s.cmdline("4").unwrap();
+    assert!(s.running.is_none());
+    assert!(s.selection().is_empty(), "skipped splines are not left selected: {:?}", s.selection());
+    assert!(s.log.iter().any(|l| l.contains("No polylines to edit.")));
+    assert!(s.doc().unwrap().model.iter().all(|e| matches!(e.kind, EntityKind::Spline(_))));
+}
+
+#[test]
+fn cancel_before_conversion_does_not_take_another_commands_undo() {
+    let mut s = Session::new();
+    s.execute("spline", &spline_pts(&[[0.0, 0.0], [2.0, 2.0], [4.0, 0.0]])).unwrap();
+    for t in ["PEDIT", "M", "ALL", "", "Y"] {
+        s.cmdline(t).unwrap();
+    }
+    assert!(s.prompt_text().contains("precision"), "{}", s.prompt_text());
+    s.execute("line", &json!({ "points": [[0.0, 20.0], [10.0, 20.0]] })).unwrap();
+    s.input(cadcraft_engine::Input::Cancel).unwrap();
+    assert!(s.running.is_none());
+    assert!(s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Line(_))), "cancel leaves the line");
+    assert_eq!(s.undo().unwrap().as_deref(), Some("Line"));
+    assert!(!s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Line(_))));
+    assert!(s.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Spline(_))));
+}
+
+#[test]
+fn undo_does_not_restore_a_spline_on_a_layer_locked_after_conversion() {
+    let mut s = Session::new();
+    s.execute("spline", &spline_pts(&[[0.0, 0.0], [2.0, 3.0], [4.0, 0.0]])).unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle;
+    s.execute("properties.set", &json!({ "handles": [h.hex()], "layer": "L1" })).unwrap();
+    s.set_selection(vec![h]);
+    s.cmdline("PEDIT").unwrap();
+    s.cmdline("Y").unwrap();
+    s.cmdline("").unwrap();
+    assert!(matches!(s.doc().unwrap().entity(h).unwrap().kind, EntityKind::LwPolyline(_)));
+    s.execute("layer.set", &json!({ "name": "L1", "locked": true })).unwrap();
+    s.cmdline("U").unwrap();
+    assert!(s.log.iter().any(|l| l == "The object is on a locked layer."), "{:?}", s.log);
+    assert!(matches!(s.doc().unwrap().entity(h).unwrap().kind, EntityKind::LwPolyline(_)), "the polyline stays");
+    assert!(s.prompt_text().contains("Enter an option"), "{}", s.prompt_text());
+}
+
+#[test]
+fn undo_does_not_cover_a_later_edit_of_the_converted_polyline() {
+    let mut s = Session::new();
+    s.execute("spline", &spline_pts(&[[0.0, 0.0], [2.0, 3.0], [4.0, 0.0]])).unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle;
+    s.set_selection(vec![h]);
+    s.cmdline("PEDIT").unwrap();
+    s.cmdline("Y").unwrap();
+    s.cmdline("").unwrap();
+    s.execute("pedit", &json!({ "handle": h.hex(), "option": "width", "width": 0.5 })).unwrap();
+    s.cmdline("U").unwrap();
+    assert!(s.log.iter().any(|l| l == "Nothing to undo."), "{:?}", s.log);
+    let got = polylines(&s);
+    assert_eq!(got.len(), 1);
+    assert_eq!(got[0].2, 0.5, "the later width stays");
+    assert!(matches!(s.doc().unwrap().entity(h).unwrap().kind, EntityKind::LwPolyline(_)));
+}

@@ -56,11 +56,13 @@ impl PeditM {
 
     /// After lines, arcs and splines have been turned into polylines (or left out).
     fn finish_convert(&mut self, s: &mut Session) -> Result<Step> {
+        // Publish the drop even when every spline was skipped, so a locked or deleted one
+        // is not left selected for the next command.
+        s.set_selection(self.multi.clone());
         if self.multi.is_empty() {
             s.echo("No polylines to edit.");
             return Ok(Step::Done);
         }
-        s.set_selection(self.multi.clone());
         self.phase = PPhase::MMain;
         Ok(Step::Continue)
     }

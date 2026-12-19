@@ -71,6 +71,10 @@ impl Session {
         };
         let grouped = self.lisp_groups_undo();
         let mut in_routine = None;
+        // The drawing this edit started from, so a command that has not changed the drawing yet
+        // does not later record this step as its own when it is cancelled.
+        let started = before.as_ref().map(|(doc, _, uid)| (Arc::clone(doc), *uid));
+        let mut recorded = false;
         if spec.undoable
             && let Some((doc, sel, uid)) = before
             && let Some(st) = self.docs.iter_mut().find(|d| d.uid == uid)
@@ -85,6 +89,15 @@ impl Session {
                 st.push_undo(snap);
             }
             st.revision += 1;
+            recorded = true;
+        }
+        if recorded
+            && let Some((doc, uid)) = started
+            && let Some(run) = self.running.as_mut()
+            && Arc::ptr_eq(&run.before, &doc)
+            && let Some(st) = self.docs.iter().find(|d| d.uid == uid)
+        {
+            run.before = Arc::clone(&st.doc);
         }
         if let Some(snap) = in_routine {
             self.lisp_record_step(snap);
