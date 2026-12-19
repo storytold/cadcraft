@@ -352,10 +352,9 @@ fn a_renamed_plot_style_survives_a_dwg_save() {
     assert_eq!(back.layer("Walls").unwrap().plot_style, "Pen1");
 }
 
-#[test]
-fn an_object_kept_as_read_keeps_its_renamed_plot_style() {
-    // An object CADCraft doesn't model is written from the groups it was read with: its 390 names
-    // the plot style's dictionary entry by handle, which saving maps to the entry of that name.
+/// A drawing of named plot styles holding an object CADCraft doesn't model (`ACME_WIDGET`, handle
+/// FFB0) that names plot style Pen1 by its dictionary entry's handle (group 390), as read from a file.
+fn with_kept_widget() -> Session {
     let s = with_plot_styles();
     let mut g = groups(&cadcraft_io::write_dxf(s.doc().unwrap()));
     let g2 = |c: &str, v: &str| (c.to_string(), v.to_string());
@@ -383,10 +382,21 @@ fn an_object_kept_as_read_keeps_its_renamed_plot_style() {
     g.splice(next..next, widget);
     let mut d = cadcraft_io::read_dxf(text(&g).as_bytes()).unwrap();
     d.header.set_i64("PSTYLEMODE", 0);
-    let widget_style = |d: &Drawing| d.model.iter().find(|e| matches!(e.kind, EntityKind::Unknown(_))).map(|e| e.common.plot_style.clone());
-    assert_eq!(widget_style(&d).as_deref(), Some("Pen1"));
     let mut s2 = Session::empty();
     s2.open_drawing(d, "widget", None);
+    s2
+}
+
+fn widget_style(d: &Drawing) -> Option<String> {
+    d.model.iter().find(|e| matches!(e.kind, EntityKind::Unknown(_))).map(|e| e.common.plot_style.clone())
+}
+
+#[test]
+fn an_object_kept_as_read_keeps_its_renamed_plot_style() {
+    // An object CADCraft doesn't model is written from the groups it was read with: its 390 names
+    // the plot style's dictionary entry by handle, which saving maps to the entry of that name.
+    let mut s2 = with_kept_widget();
+    assert_eq!(widget_style(s2.doc().unwrap()).as_deref(), Some("Pen1"));
     said(&mut s2, "-RENAME P Pen1 Ink\n");
     assert_eq!(widget_style(s2.doc().unwrap()).as_deref(), Some("Ink"));
     let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s2.doc().unwrap()).as_bytes()).unwrap();
@@ -675,4 +685,58 @@ fn a_plot_style_only_a_kept_role_holds_is_named_as_kept_when_it_is_refused() {
     let err = s.execute("rename", &json!({ "table": "plotstyle", "from": "Pen2", "to": "ink" })).unwrap_err().to_string();
     assert!(err.contains("already exists") && err.contains("kept"), "{err}");
     assert_eq!(s.state().unwrap().undo.len(), undo, "a refused rename records no step");
+}
+
+/// The block `Blk` of [`with_plot_styles`] as an attached xref's, its one entity holding `style`.
+fn make_blk_an_xref(s: &mut Session, style: &str) {
+    let d = s.doc_mut().unwrap();
+    let blk = Arc::make_mut(d.blocks.get_mut("Blk").unwrap());
+    blk.xref_path = Some("x.dxf".into());
+    let h = blk.entities.iter().next().unwrap().handle;
+    blk.entities.modify(h, |e: &mut cadcraft_engine::doc::Entity| e.common.plot_style = style.to_string());
+}
+
+/// An xref layer (`X|Name`, what loading an xref makes) holding plot style `style`.
+fn add_xref_layer(s: &mut Session, style: &str) {
+    let d = s.doc_mut().unwrap();
+    let mut l = d.layer("Walls").unwrap().clone();
+    l.name = "X|Walls".into();
+    l.plot_style = style.into();
+    d.layers.push(l);
+}
+
+#[test]
+fn a_plot_style_only_an_xref_block_names_is_not_the_hosts() {
+    // Loading an xref prefixes its layers and blocks, not the plot style names they hold. The writer
+    // empties an xref's blocks, so a style only they name is not in the drawing that is saved.
+    let mut s = with_plot_styles();
+    make_blk_an_xref(&mut s, "XOnly");
+    let undo = s.state().unwrap().undo.len();
+    let err = s.execute("rename", &json!({ "table": "plotstyle", "from": "XOnly", "to": "Free" })).unwrap_err().to_string();
+    assert!(err.contains("no plot style"), "{err}");
+    // ... and the name is free in the host, so it can be taken.
+    s.execute("rename", &json!({ "table": "plotstyle", "from": "Pen2", "to": "xonly" })).unwrap();
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1);
+}
+
+#[test]
+fn a_plot_style_rename_leaves_an_xref_blocks_contents_as_they_are() {
+    let mut s = with_plot_styles();
+    make_blk_an_xref(&mut s, "Pen2");
+    s.execute("rename", &json!({ "table": "plotstyle", "from": "Pen2", "to": "Free" })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.model.iter().filter(|e| e.common.plot_style == "Free").count(), 1, "the host's object follows");
+    assert!(d.block("Blk").unwrap().entities.iter().all(|e| e.common.plot_style == "Pen2"), "an xref block is as its file has it");
+}
+
+#[test]
+fn an_xref_layers_plot_style_renames_as_the_layer_is_saved_with_it() {
+    // The saved drawing keeps an xref's layers (`X|Name`), so their plot styles are the host's to rename.
+    let mut s = with_plot_styles();
+    add_xref_layer(&mut s, "XLayer");
+    s.execute("rename", &json!({ "table": "plotstyle", "from": "XLayer", "to": "Free" })).unwrap();
+    assert_eq!(s.doc().unwrap().layer("X|Walls").unwrap().plot_style, "Free");
+    let saved = groups(&cadcraft_io::write_dxf(s.doc().unwrap()));
+    assert!(saved.iter().any(|(c, v)| c == "3" && v == "Free"), "the plot style dictionary has the new name");
+    assert!(!saved.iter().any(|(c, v)| c == "3" && v == "XLayer"), "and not the old");
 }

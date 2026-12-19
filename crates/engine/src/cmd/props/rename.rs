@@ -20,12 +20,24 @@ fn users(store: &EntityStore, uses: &dyn Fn(&Entity) -> bool) -> Vec<Handle> {
 
 /// Apply `fix` to every entity that `uses` the old name: model space, layouts and block definitions.
 fn repoint_entities(d: &mut Drawing, uses: &dyn Fn(&Entity) -> bool, fix: &dyn Fn(&mut Entity)) -> Result<()> {
+    repoint_entities_in(d, uses, fix, false)
+}
+
+/// Whether a block definition's contents are in the file that is saved: not an xref's (the writer
+/// empties them) nor an xref-dependent block's.
+fn saved_block(b: &cadcraft_doc::Block) -> bool {
+    b.xref_path.is_none() && !cadcraft_doc::foreign::xref_dependent(&b.name)
+}
+
+/// [`repoint_entities`], leaving the contents of xref blocks as their file has them when
+/// `own_blocks_only`.
+fn repoint_entities_in(d: &mut Drawing, uses: &dyn Fn(&Entity) -> bool, fix: &dyn Fn(&mut Entity), own_blocks_only: bool) -> Result<()> {
     let mut hs = users(&d.model, uses);
     hs.extend(d.layouts.iter().flat_map(|l| users(&l.entities, uses)));
     for h in hs {
         d.modify_entity(h, fix)?;
     }
-    for block in d.blocks.values_mut() {
+    for block in d.blocks.values_mut().filter(|b| !own_blocks_only || saved_block(b)) {
         let hs = users(&block.entities, uses);
         if !hs.is_empty() {
             let b = Arc::make_mut(block);
@@ -234,13 +246,16 @@ fn colour_dependent(d: &Drawing) -> bool {
 /// The plot style names a drawing of named plot styles holds, borrowed, in the order a name's
 /// spelling is taken from: `Normal`, which every such drawing has and which isn't renamed (by
 /// analogy with "You cannot rename the NORMAL style", the same page), then those its layers,
-/// saved layer states and objects (block definitions' included) name. CPLOTSTYLE, a header
+/// saved layer states and objects (block definitions' included, an xref's not) name. CPLOTSTYLE, a header
 /// value, comes after them in [`plot_styles_named`]. Saving writes the `ACAD_PLOTSTYLENAME`
 /// dictionary from these. Styles a table defines that nothing names are not among them. Every
 /// value held is yielded, `ByLayer`, `ByBlock` and empty ones too: [`plot_styles_named`] skips
 /// those, which are not names.
 fn plot_style_names(d: &Drawing) -> impl Iterator<Item = &str> {
-    let entities = d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(d.blocks.values().flat_map(|b| b.entities.iter()));
+    // An xref's blocks are left out: the writer empties them, so a name only they hold is not in the
+    // drawing that is saved (its layers are saved, and so are among the layers below).
+    let own_blocks = d.blocks.values().filter(|b| saved_block(b));
+    let entities = d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())).chain(own_blocks.flat_map(|b| b.entities.iter()));
     let layers = d.layers.iter().chain(d.layer_states.iter().flat_map(|s| s.layers.iter()));
     std::iter::once(cadcraft_doc::NORMAL_STYLE).chain(layers.map(|l| l.plot_style.as_str())).chain(entities.map(|e| e.common.plot_style.as_str()))
 }
@@ -326,7 +341,7 @@ pub(super) fn plotstyle(s: &mut Session, from: &str, to: &str) -> Result<()> {
         d.header.set_str("CPLOTSTYLE", &to);
     }
     Foreign::rename_shared(&mut d.foreign, PLOT_STYLE_ROLE, &old, &to);
-    repoint_entities(d, &|e| named(&e.common.plot_style), &|e| fix(&mut e.common.plot_style))
+    repoint_entities_in(d, &|e| named(&e.common.plot_style), &|e| fix(&mut e.common.plot_style), true)
 }
 
 // ---------------- -RENAME prompts ----------------
