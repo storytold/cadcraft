@@ -166,6 +166,81 @@ fn changed_page_fields_override_only_their_saved_groups() {
 }
 
 #[test]
+fn enabling_fit_replaces_the_whole_imported_scale_ratio() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let text = source(3, 11936).replace("142\n1\n143\n3.56\n", "142\n50\n143\n100\n").replace("147\n0.37\n", "147\n0.5\n");
+    let mut drawing = read(text.as_bytes(), "source.dxf").unwrap();
+    let original = saved_plots(&drawing);
+    for code in [142, 143, 147] {
+        let value = |s: &str| s.trim().parse::<f64>().unwrap();
+        assert_eq!(value(&original["Layout1"][&code]), value(&plots(&text)["Layout1"][&code]), "unchanged group {code}");
+    }
+
+    let page = &mut drawing.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+    assert_eq!(page.scale, 0.5);
+    page.scale_to_fit = true;
+    page.fit_scale_pending = true;
+    for name in ["changed.dxf", "changed.dwg"] {
+        let reopened = read(&write(&drawing, name).unwrap(), name).unwrap();
+        let page = &reopened.layout("Layout1").unwrap().page;
+        assert!(page.scale_to_fit && page.fit_scale_pending, "{name}");
+        assert_eq!(page.scale, 0.5, "{name}: retained custom scale");
+        assert_eq!(cadcraft_render::layout_sheet(&reopened, "Layout1"), cadcraft_render::sheet(&reopened, "Layout1"), "{name}");
+        let saved = saved_plots(&reopened);
+        for code in [142, 143, 147] {
+            assert_eq!(saved["Layout1"][&code].trim().parse::<f64>().unwrap(), 1.0, "{name}: group {code}");
+        }
+    }
+}
+
+#[test]
+fn imported_unit_numerator_scale_changes_to_one_or_pending_fit() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    for (denominator, original_scale, flags, standard_code) in [(50, 0.02, 11952, 25), (100, 0.01, 11936, 16)] {
+        let text = source(3, flags)
+            .replace("142\n1\n143\n3.56\n", &format!("142\n1\n143\n{denominator}\n"))
+            .replace("147\n0.37\n", &format!("147\n{original_scale}\n"))
+            .replace("75\n0\n", &format!("75\n{standard_code}\n"));
+        let original = read(text.as_bytes(), "source.dxf").unwrap();
+        let original_page = &original.layout("Layout1").unwrap().page;
+        assert_eq!(original_page.scale, original_scale);
+        assert!(!original_page.scale_to_fit);
+        for code in [142, 143, 147] {
+            let value = |s: &str| s.trim().parse::<f64>().unwrap();
+            assert_eq!(value(&saved_plots(&original)["Layout1"][&code]), value(&plots(&text)["Layout1"][&code]), "unchanged group {code}");
+        }
+
+        for fit in [false, true] {
+            let mut drawing = original.clone();
+            let page = &mut drawing.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            page.scale_to_fit = fit;
+            page.fit_scale_pending = fit;
+            if !fit {
+                page.scale = 1.0;
+            }
+            for name in ["changed.dxf", "changed.dwg"] {
+                let bytes = write(&drawing, name).unwrap();
+                let dxf = if name.ends_with("dwg") { craft_dwg::dwg_to_dxf(&bytes).unwrap() } else { bytes.clone() };
+                let saved = plots(&String::from_utf8(dxf).unwrap());
+                for code in [142, 143, 147] {
+                    assert_eq!(saved["Layout1"][&code].trim().parse::<f64>().unwrap(), 1.0, "{name}, 1:{denominator}, fit {fit}, group {code}");
+                }
+                let reopened = read(&bytes, name).unwrap();
+                let page = &reopened.layout("Layout1").unwrap().page;
+                assert_eq!(page.scale_to_fit, fit, "{name}, 1:{denominator}");
+                assert_eq!(page.fit_scale_pending, fit, "{name}, 1:{denominator}");
+                assert_eq!(page.scale, if fit { original_scale } else { 1.0 }, "{name}, 1:{denominator}");
+                assert_eq!(
+                    cadcraft_render::layout_sheet(&reopened, "Layout1"),
+                    cadcraft_render::sheet(&reopened, "Layout1"),
+                    "{name}, 1:{denominator}, fit {fit}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn changing_only_paper_or_device_keeps_other_plot_settings() {
     cadcraft_io::dwg_worker::allow_in_process();
     let source = source(3, 11952);
