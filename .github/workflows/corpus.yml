@@ -1,0 +1,69 @@
+name: Corpus
+
+# The real-file round trip (`cargo xtask corpus`, gaps FF5): every drawing of storytold/cadcraft-corpus,
+# at the commit in crates/io/corpus/pin, is opened, saved as DXF and DWG, reopened and compared, and the
+# run fails when a file does worse than crates/io/corpus/baseline.json records. Through the suite's shared
+# gate workflow, like ci.yml. Informational: it is not a required check (see docs/file-format-parity.md).
+on:
+  push:
+    branches: [main]
+    paths:
+      - crates/io/**
+      - crates/doc/**
+      - crates/geom/**
+      - crates/color/**
+      - crates/fonts/**
+      - crates/render/**
+      - .cargo/**
+      - apps/cadcraft-cli/**
+      - xtask/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/corpus.yml
+  pull_request:
+    paths:
+      - crates/io/**
+      - crates/doc/**
+      - crates/geom/**
+      - crates/color/**
+      - crates/fonts/**
+      - crates/render/**
+      - .cargo/**
+      - apps/cadcraft-cli/**
+      - xtask/**
+      - Cargo.toml
+      - Cargo.lock
+      - .github/workflows/corpus.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a PR branch cancels its older run; every push to main runs to the end.
+concurrency:
+  group: corpus-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  corpus:
+    # Tracks @main like ci.yml, so suite-wide CI fixes reach this job without a pull request here.
+    uses: storytold/craft-common-actions/.github/workflows/gate.yml@main
+    with:
+      # Same craft-fonts commit as ci.yml and release.yml.
+      craft-fonts-ref: b076417b5880bd4154bd22f00695b1d28c6bea83
+      timeout-minutes: 45
+      packages: >-
+        pkg-config libxkbcommon-dev libwayland-dev libx11-dev libxcb1-dev libxcursor-dev
+        libxrandr-dev libxi-dev libfontconfig1-dev libfreetype-dev mesa-vulkan-drivers
+        libgl1-mesa-dev
+      # No wasm target and no nextest: this leg builds the release `cadcraft-cli` only.
+      targets: ""
+      tools: ""
+      # Its own, small dependency-cache entry (the release profile shares nothing with ci.yml's);
+      # saved from main only, as gate.yml does.
+      cache-name: corpus
+      cache-max-size: "1"
+      setup-command: bash crates/io/corpus/fetch.sh
+      command: bash crates/io/corpus/run.sh
+      artifact-name: corpus-report
+      artifact-path: corpus-report/*
