@@ -122,7 +122,7 @@ pub(super) fn record_viewport_edit(s: &mut Session, before: (Arc<cadcraft_doc::D
             _ => None,
         })
     };
-    let now = s.doc().ok().and_then(|d| turn(d));
+    let now = s.doc().ok().and_then(turn);
     if turn(&before.0) == now || s.lisp_groups_undo() {
         return Ok(());
     }
