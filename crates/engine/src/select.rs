@@ -51,15 +51,18 @@ pub fn hit_polylines(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
                         let rows = ins.rows.clamp(1, 10_000);
                         // Charge each copy what the renderer charges (one for the copy, one per
                         // block entity) so the same copies have an outline here as are drawn, and
-                        // a hostile MINSERT grid cannot exhaust memory.
+                        // bound the outline points kept so a hostile MINSERT grid with a
+                        // many-vertex clip cannot exhaust memory.
                         let cost = blk.entities.len().saturating_add(1);
                         let mut budget = cadcraft_render::MAX_BLOCK_EXPANSION;
+                        let mut points = cadcraft_render::MAX_BLOCK_EXPANSION;
                         'copies: for r in 0..rows {
                             for c in 0..cols {
-                                if budget == 0 {
+                                if budget == 0 || points < outline.len() {
                                     break 'copies;
                                 }
                                 budget = budget.saturating_sub(cost);
+                                points -= outline.len();
                                 let dx = if c == 0 { 0.0 } else { ins.col_spacing * f64::from(c) };
                                 let dy = if r == 0 { 0.0 } else { ins.row_spacing * f64::from(r) };
                                 let off = if c == 0 && r == 0 { Vec2::ZERO } else { Vec2::new(dx, dy).rotate(ins.rotation) };
@@ -1018,5 +1021,29 @@ mod xclip_selection_tests {
                 "unrotated position misses frame={frame}"
             );
         }
+    }
+
+    #[test]
+    fn hidden_frame_outlines_of_a_many_vertex_clip_stay_bounded() {
+        // A clip with the most vertices allowed on a cheap arrayed reference: the copy budget
+        // alone would keep every copy's 4097-point outline.
+        let n = cadcraft_doc::MAX_CLIP_VERTICES;
+        let ring = (0..n).map(|i| Vec2::from_angle(std::f64::consts::TAU * i as f64 / n as f64) * 5.0).collect();
+        let (mut d, h) = insert_with_line("BCM", (0.0, 0.0), (1.0, 0.0), "Hidden", ClipBoundary::new(ring));
+        d.header.set_i64("XCLIPFRAME", 0);
+        d.layers.iter_mut().find(|l| l.name == "Hidden").unwrap().frozen = true;
+        d.model.modify(h, |e| {
+            if let EntityKind::Insert(ins) = &mut e.kind {
+                ins.cols = 40;
+                ins.rows = 40;
+                ins.col_spacing = 20.0;
+                ins.row_spacing = 20.0;
+            }
+        });
+        let e = d.model.get(h).unwrap().clone();
+        let polys = hit_polylines(&d, &e, 0.05);
+        let total: usize = polys.iter().map(Vec::len).sum();
+        assert!(total <= cadcraft_render::MAX_BLOCK_EXPANSION + 5, "{total} outline points kept");
+        assert!(polys.iter().any(|p| p.len() > n), "the base copy keeps its outline");
     }
 }
