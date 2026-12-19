@@ -504,13 +504,8 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
         let mut annotations_left = MAX_FILE_ANNOTATIONS;
         let mut undashed = 0usize;
         for (s, po) in items {
-            // Once the budget is spent no link is built (scanned and cloned) for later pages.
-            let mut page = sheet(drawn, s, po, if annotations_left == 0 { &links[..0] } else { &links })?;
+            let mut page = sheet(drawn, s, po)?;
             page.plan(drawn, po, &fonts, &std::collections::HashSet::new());
-            // Only targets `write_page` accepts count against the budget.
-            page.links.retain(|(_, url)| uri(url).is_some());
-            page.links.truncate(annotations_left);
-            annotations_left -= page.links.len();
             let doc = writer.document_mut();
             // Groups are added to the document, so they must exist before the page starts.
             groups.add(doc, d, &page.layers);
@@ -533,6 +528,16 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
                 page.plan(drawn, po, &fonts, &skipped_layers);
                 // Planning may reveal new visible layers; give them groups before writing too.
                 groups.add(doc, d, &page.layers);
+            }
+            // Link areas come from marks that actually emit inside the window: a culled mark
+            // must not leave an invisible clickable rectangle (its 2 pt padding would otherwise
+            // reach into the plot area). Once the budget is spent no link is built for later pages.
+            if annotations_left > 0 {
+                page.links = link_annotations(&page.list, &page.map, &page.clip_pt, &links, &page.visible);
+                // Only targets `write_page` accepts count against the budget.
+                page.links.retain(|(_, url)| uri(url).is_some());
+                page.links.truncate(annotations_left);
+                annotations_left -= page.links.len();
             }
             write_page(doc, &page, &groups, &mut fonts, &mut images, o.portrait_media)?;
             undashed = undashed.saturating_add(page.list.undashed);
@@ -637,7 +642,7 @@ pub(crate) fn with_saved_setup(d: &Drawing, space: &Space, o: &PdfOptions) -> Pd
 }
 
 /// Plot one space.
-fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String)]) -> Result<SheetPage> {
+fn sheet(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<SheetPage> {
     let saved = with_saved_setup(d, space, o);
     let o = &saved;
     let page = page_for(d, space, o)?;
@@ -721,8 +726,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         None if placed => Bounds2::new(sheet.printable.min * k, sheet.printable.max * k),
         None => Bounds2::new(Vec2::ZERO, media),
     };
-    let links = links(&list, &map, &clip_pt, links_to);
-    Ok(SheetPage { media, list, map, clip_pt, windowed, visible: Vec::new(), layers: Vec::new(), links, label: sheet_name(space) })
+    Ok(SheetPage { media, list, map, clip_pt, windowed, visible: Vec::new(), layers: Vec::new(), links: Vec::new(), label: sheet_name(space) })
 }
 
 impl SheetPage {
@@ -843,8 +847,14 @@ fn pe_url(xdata: &[cadcraft_doc::RawTag]) -> Option<String> {
 }
 
 /// Link annotation rectangles: the area (in points) each linked entity covers on the sheet,
-/// clipped to the plot area.
-fn links(list: &cadcraft_render::DisplayList, map: &Map, clip_pt: &Bounds2, links: &[(Handle, String)]) -> Vec<(Bounds2, String)> {
+/// clipped to the plot area, from the marks that emit there (`visible`).
+fn link_annotations(
+    list: &cadcraft_render::DisplayList,
+    map: &Map,
+    clip_pt: &Bounds2,
+    links: &[(Handle, String)],
+    visible: &[bool],
+) -> Vec<(Bounds2, String)> {
     if links.is_empty() {
         return Vec::new();
     }
@@ -852,8 +862,8 @@ fn links(list: &cadcraft_render::DisplayList, map: &Map, clip_pt: &Bounds2, link
     // O(primitives × links): otherwise the two counts multiply into excessive work (CWE-407).
     let linked: std::collections::HashSet<Handle> = links.iter().map(|(h, _)| *h).collect();
     let mut areas: std::collections::HashMap<Handle, Bounds2> = std::collections::HashMap::new();
-    for p in &list.prims {
-        if matches!(p.kind, Kind::Infinite { .. }) || !linked.contains(&p.handle) {
+    for (i, p) in list.prims.iter().enumerate() {
+        if !visible.get(i).copied().unwrap_or(true) || matches!(p.kind, Kind::Infinite { .. }) || !linked.contains(&p.handle) {
             continue;
         }
         let b = areas.entry(p.handle).or_insert(Bounds2::EMPTY);
@@ -1289,8 +1299,28 @@ fn triangle_faces(tris: &[Vec2]) -> Vec<[outline::Pt; 3]> {
         .collect()
 }
 
-/// Whether `img`'s placed raster rectangle meets `clip_pt` (points), with the same range and
-/// transform validity checks [`draw_raster_image`] applies.
+/// The area of a closed polygon (points squared), 0 when it has fewer than three vertices.
+fn polygon_area(poly: &[Vec2]) -> f64 {
+    if poly.len() < 3 {
+        return 0.0;
+    }
+    let mut twice = 0.0;
+    for i in 0..poly.len() {
+        let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+        twice += a.x * b.y - b.x * a.y;
+    }
+    twice * 0.5
+}
+
+/// Total area of a triangle list (three points per triangle).
+fn triangle_area(tris: &[Vec2]) -> f64 {
+    tris.as_chunks::<3>().0.iter().map(|[a, b, c]| (*b - *a).cross(*c - *a).abs() * 0.5).sum()
+}
+
+/// Whether `img`'s placed raster actually shows any area inside `clip_pt` (points), with the
+/// same range, transform and clip validity checks [`draw_raster_image`] applies. The rotated
+/// image quad is intersected with the plot window and with every even-odd clip outline (all of
+/// them apply), not just the quad's axis-aligned bounding box.
 fn image_emits(img: &cadcraft_render::DImage, map: &Map, clip_pt: &Bounds2) -> bool {
     let (w, h) = (f64::from(img.raster.width()), f64::from(img.raster.height()));
     if w == 0.0 || h == 0.0 {
@@ -1308,8 +1338,39 @@ fn image_emits(img: &cadcraft_render::DImage, map: &Map, clip_pt: &Bounds2) -> b
     let right = Vec2::new(f64::from(rx), f64::from(ry));
     let down = Vec2::new(f64::from(dx), f64::from(dy));
     let corners = [origin, origin + right * w, origin + right * w + down * h, origin + down * h];
-    let b = Bounds2::from_points(corners);
-    !b.is_empty() && b.intersects(clip_pt)
+    if !corners.iter().all(|q| q.is_finite()) {
+        return false;
+    }
+    // The image quad and the plot window are convex: clipping them gives a convex polygon.
+    let visible = clip::clip_polygon(&corners, clip_pt);
+    if polygon_area(&visible).abs() <= 1e-12 {
+        return false;
+    }
+    let mut tris = Vec::with_capacity(visible.len().saturating_sub(2) * 3);
+    let first = visible[0];
+    for pair in visible[1..].windows(2) {
+        tris.extend([first, pair[0], pair[1]]);
+    }
+    for outline in &img.clips {
+        if outline.len() < 3 {
+            return false;
+        }
+        let mut pts = Vec::with_capacity(outline.len());
+        for &q in outline {
+            let Some((x, y)) = coord(map.pt(q)) else { return false };
+            pts.push(Vec2::new(f64::from(x), f64::from(y)));
+        }
+        let Some(region) = clip::PolyClip::new(&pts) else { return false };
+        // A hostile outline whose triangulation stopped short cannot prove the image gone.
+        if region.may_leave_out(&tris) {
+            return true;
+        }
+        tris = region.clip_triangles(&tris);
+        if triangle_area(&tris) <= 1e-12 {
+            return false;
+        }
+    }
+    true
 }
 
 /// Whether a point primitive paints its marker where it meets `clip_pt`.
@@ -1647,7 +1708,7 @@ mod saved_setup_tests {
     }
 
     fn map(d: &Drawing, opts: serde_json::Value) -> Map {
-        sheet(d, &Space::Paper("L1".into()), &PdfOptions::from_json(&opts), &[]).unwrap().map
+        sheet(d, &Space::Paper("L1".into()), &PdfOptions::from_json(&opts)).unwrap().map
     }
 
     /// A layout plotted with no options uses its saved scale to fit and plot window, not 1:1.
@@ -1700,13 +1761,12 @@ mod saved_setup_tests {
         // A4 landscape, 10 mm margins: the window (0,0)-(60,100) fits 1.9 mm per unit, 114 mm wide,
         // centred at x = 148.5 mm.
         let o = json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [60, 100]]});
-        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&o), &[]).unwrap();
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&o)).unwrap();
         let mm = |v: f64| v * PT_PER_MM;
         let want = Bounds2::new(Vec2::new(mm(91.5), mm(10.0)), Vec2::new(mm(205.5), mm(200.0)));
         assert!(p.clip_pt.min.dist(want.min) < 1e-6 && p.clip_pt.max.dist(want.max) < 1e-6, "clip {:?}, want {want:?}", p.clip_pt);
         // Without a window the plot area is still the whole printable area.
-        let p =
-            sheet(&d, &Space::Model, &PdfOptions::from_json(&json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10]})), &[]).unwrap();
+        let p = sheet(&d, &Space::Model, &PdfOptions::from_json(&json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10]}))).unwrap();
         let want = Bounds2::new(Vec2::new(mm(10.0), mm(10.0)), Vec2::new(mm(287.0), mm(200.0)));
         assert!(p.clip_pt.min.dist(want.min) < 1e-6 && p.clip_pt.max.dist(want.max) < 1e-6, "clip {:?}, want {want:?}", p.clip_pt);
     }
@@ -1722,7 +1782,7 @@ mod saved_setup_tests {
         d.add(&Space::Model, Common::default(), line(-3000.0, -2990.0, 50.0)).unwrap();
         let o = json!({"paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [60, 100]]});
         let opts = PdfOptions::from_json(&o);
-        let mut p = sheet(&d, &Space::Model, &opts, &[]).unwrap();
+        let mut p = sheet(&d, &Space::Model, &opts).unwrap();
         p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
         let shown: Vec<&cadcraft_render::DPrim> = p.list.prims.iter().zip(&p.visible).filter(|(_, v)| **v).map(|(prim, _)| prim).collect();
         assert_eq!(shown.len(), 2, "the line beside the window is left out");
@@ -1831,7 +1891,7 @@ mod saved_setup_tests {
             "fit": false, "scale": 1, "window": [[0, 0], [10, 10]], "plotStyleTable": "wide.ctb"
         });
         let opts = PdfOptions::from_json(&o);
-        let mut p = sheet(&d, &Space::Model, &opts, &[]).unwrap();
+        let mut p = sheet(&d, &Space::Model, &opts).unwrap();
         p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
         assert!(
             p.list.prims.iter().zip(&p.visible).any(|(prim, visible)| *visible && prim.kind == Kind::Tris),
@@ -1888,7 +1948,7 @@ mod saved_setup_tests {
         let layout = Space::Paper("L1".into());
         d.add(&layout, Common::default(), EntityKind::Hatch(hatch)).unwrap();
         let opts = PdfOptions::from_json(&json!({"plotStyleTable": "wide.ctb"}));
-        let mut p = sheet(&d, &layout, &opts, &[]).unwrap();
+        let mut p = sheet(&d, &layout, &opts).unwrap();
         p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
         assert!(
             p.list.prims.iter().zip(&p.visible).any(|(prim, visible)| *visible && prim.kind == Kind::Tris),
@@ -1941,7 +2001,7 @@ mod saved_setup_tests {
         let layout = Space::Paper("L1".into());
         d.add(&layout, Common::default(), EntityKind::Hatch(hatch)).unwrap();
         let opts = PdfOptions::default();
-        let mut p = sheet(&d, &layout, &opts, &[]).unwrap();
+        let mut p = sheet(&d, &layout, &opts).unwrap();
         p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
         assert!(
             p.list.prims.iter().zip(&p.visible).any(|(_, visible)| *visible),
@@ -1969,7 +2029,7 @@ mod saved_setup_tests {
         let line = EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(40.0, 10.0, 0.0) });
         d.add(&Space::Model, Common { layer: "L".into(), ..Common::default() }, line).unwrap();
         let opts = PdfOptions::from_json(&json!({"window": [[0, 0], [60, 100]]}));
-        let mut p = sheet(&d, &Space::Model, &opts, &[]).unwrap();
+        let mut p = sheet(&d, &Space::Model, &opts).unwrap();
         p.plan(&d, &opts, &fonts::Fonts::new(true), &std::collections::HashSet::new());
         assert!(p.visible.iter().any(|v| *v));
         let skip: std::collections::HashSet<u32> = p.list.prim_layers.iter().copied().collect();

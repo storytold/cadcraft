@@ -543,7 +543,8 @@ fn pattern_lines_within(
             continue;
         }
         let dashes: Vec<f64> = fam.dashes.iter().map(|d| d * scale).collect();
-        Family { max_runs, origin, ang, delta, spacing, dashes: &dashes }.sweep(loops, px, view, view_high_limit, cancel, &mut out, &mut work);
+        let sweep = SweepView { px, view, view_high_limit };
+        Family { max_runs, origin, ang, delta, spacing, dashes: &dashes }.sweep(loops, sweep, cancel, &mut out, &mut work);
         if out.len() >= max_runs || work == 0 || is_set(cancel) {
             break;
         }
@@ -615,6 +616,15 @@ pub fn pattern_swatch(lines: &[PatternLine], side: f64) -> Vec<Vec<Vec2>> {
     runs
 }
 
+/// The view options of one hatch family's sweep: pixel size for level of detail, the optional
+/// view window, and whether the view uses the higher on-screen line bound.
+#[derive(Clone, Copy)]
+struct SweepView<'a> {
+    px: f64,
+    view: Option<&'a Bounds2>,
+    view_high_limit: bool,
+}
+
 /// One pattern line family, scaled and placed: parallel lines `spacing` apart through `origin`
 /// at angle `ang`, each shifted along itself by `delta`'s along-line part from the last.
 struct Family<'a> {
@@ -657,17 +667,8 @@ impl Family<'_> {
     }
 
     /// Intersect a pattern family with boundary loops, respecting view, output, cancellation, and shared dash-work limits.
-    #[allow(clippy::too_many_arguments)]
-    fn sweep(
-        &self,
-        loops: &[Vec<Vec2>],
-        px: f64,
-        view: Option<&Bounds2>,
-        view_high_limit: bool,
-        cancel: Option<&AtomicBool>,
-        out: &mut Vec<Vec<Vec2>>,
-        work: &mut u64,
-    ) {
+    fn sweep(&self, loops: &[Vec<Vec2>], sweep: SweepView<'_>, cancel: Option<&AtomicBool>, out: &mut Vec<Vec<Vec2>>, work: &mut u64) {
+        let SweepView { px, view, view_high_limit } = sweep;
         // Transforming the boundary is charged before it is done, at the scanline rate (one unit per 8 vertices).
         let verts: u64 = loops.iter().map(|l| l.len() as u64).sum();
         let transform_charge = verts / 8 + 1;

@@ -1,7 +1,7 @@
 //! A window plot writes only what can reach the window: geometry the page clip hides, and
 //! layers that have nothing inside it, are left out of the PDF (#4293).
 
-use cadcraft_doc::{Common, Drawing, EntityKind, Hatch, HatchLoop, Layer, Line, Space};
+use cadcraft_doc::{Common, Drawing, EntityKind, Hatch, HatchLoop, Image, Layer, Line, Lineweight, Raster, Space};
 use cadcraft_geom::{PolyVertex, Vec2, Vec3};
 use cadcraft_io::plotter;
 use serde_json::json;
@@ -189,6 +189,100 @@ fn a_layout_window_plot_culls_layers_and_keeps_off_layers_hidden() {
     assert_eq!(off, ["Off"], "the off layer must start hidden");
     let marks = crate::pdf_read::drawn(doc.content()).iter().filter(|o| o.op == "m").count();
     assert_eq!(marks, 2, "only the inside line and the off layer's line are drawn");
+}
+
+/// A raster image whose own rectangle covers the window but whose `img.clips` keep only a part
+/// outside the window emits neither an image mark nor a PDF layer (#4293).
+#[test]
+fn a_fully_clipped_raster_image_emits_no_mark_or_layer() {
+    let mut d = Drawing::new_metric();
+    d.layers.push(Layer { name: "Clipped".into(), ..Layer::default() });
+    d.rasters.insert("clipped.png", std::sync::Arc::new(Raster::new(2, 2, vec![255; 16]).expect("raster")));
+    // The image spans world x -20..180, y -20..120, enclosing the window x 0..60, y 0..100 and
+    // with its frame outside the window. Its clip keeps the right half (world x 80..180), which
+    // leaves nothing of the picture inside the window.
+    let img =
+        raster_image("clipped.png", (-20.0, -20.0), (100.0, 0.0), (0.0, 70.0), (2.0, 2.0), vec![Vec2::new(0.5, -0.5), Vec2::new(1.5, 1.5)], true);
+    d.add(&Space::Model, Common { layer: "Clipped".into(), ..Common::default() }, EntityKind::Image(img)).unwrap();
+    let window = json!({"compress": false, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [60, 100]]});
+    let doc = crate::pdf_read::read(&plotter::plot(&d, &Space::Model, &window).unwrap());
+    let images = crate::pdf_read::drawn(doc.content()).iter().filter(|o| o.op == "Do").count();
+    assert_eq!(images, 0, "a fully clipped image emitted an image mark: {}", doc.content());
+    let ocgs: Vec<&str> = doc.ocgs.iter().map(|g| g.name.as_str()).collect();
+    assert!(!ocgs.contains(&"Clipped"), "the culled image's layer was opened as optional content: {ocgs:?}");
+    // Control: a whole-drawing plot still emits the image, so the fixture carries it.
+    let full = json!({"compress": false, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10]});
+    let full = crate::pdf_read::read(&plotter::plot(&d, &Space::Model, &full).unwrap());
+    assert!(crate::pdf_read::drawn(full.content()).iter().any(|o| o.op == "Do"), "the raster image is in the drawing");
+}
+
+/// A rotated raster image whose axis-aligned box overlaps the window corner while its rotated
+/// quad stays outside emits neither an image mark nor a PDF layer (#4293).
+#[test]
+fn a_rotated_raster_image_with_an_overlapping_box_emits_no_mark_or_layer() {
+    let mut d = Drawing::new_metric();
+    d.layers.push(Layer { name: "Rotated".into(), ..Layer::default() });
+    d.rasters.insert("rotated.png", std::sync::Arc::new(Raster::new(1, 1, vec![255; 4]).expect("raster")));
+    // A diamond centred at (66, 106) with half-diagonal 8: its box [58,74]x[98,114] overlaps the
+    // window corner (60,100), but the closest window point to the diamond's edge is 6/sqrt(2)
+    // drawing units away (the corner's L1 distance is 12 > 8), so the image itself misses it.
+    let img = raster_image("rotated.png", (66.0, 98.0), (8.0, 8.0), (-8.0, 8.0), (1.0, 1.0), Vec::new(), false);
+    d.add(&Space::Model, Common { layer: "Rotated".into(), ..Common::default() }, EntityKind::Image(img)).unwrap();
+    let window = json!({"compress": false, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10], "window": [[0, 0], [60, 100]]});
+    let doc = crate::pdf_read::read(&plotter::plot(&d, &Space::Model, &window).unwrap());
+    let images = crate::pdf_read::drawn(doc.content()).iter().filter(|o| o.op == "Do").count();
+    assert_eq!(images, 0, "a rotated image outside the window emitted an image mark: {}", doc.content());
+    let ocgs: Vec<&str> = doc.ocgs.iter().map(|g| g.name.as_str()).collect();
+    assert!(!ocgs.contains(&"Rotated"), "the culled image's layer was opened as optional content: {ocgs:?}");
+    // Control: a whole-drawing plot still emits the image, so the fixture carries it.
+    let full = json!({"compress": false, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10]});
+    let full = crate::pdf_read::read(&plotter::plot(&d, &Space::Model, &full).unwrap());
+    assert!(crate::pdf_read::drawn(full.content()).iter().any(|o| o.op == "Do"), "the raster image is in the drawing");
+}
+
+/// A mark culled just outside the window must not leave an invisible link annotation whose
+/// 2 pt click padding reaches into the plot area.
+#[test]
+fn a_culled_mark_does_not_get_a_link_annotation() {
+    let mut d = Drawing::new_metric();
+    // 1.5 pt above the window's top edge at the fit scale: outside the hairline's ink and the
+    // wider clipping reach keeps it out of `visible`, but its old 2 pt padding would cross in.
+    let y = 100.0 + 1.5 / (1.9 * 72.0 / 25.4);
+    let line = EntityKind::Line(Line { a: Vec3::new(10.0, y, 0.0), b: Vec3::new(50.0, y, 0.0) });
+    let common = Common { lineweight: Lineweight::Mm100(0), ..Common::default() };
+    let handle = d.add(&Space::Model, common, line).unwrap();
+    let o = json!({
+        "compress": false, "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10],
+        "window": [[0, 0], [60, 100]],
+        "links": [{"handle": handle.hex(), "url": "https://example.com/plan"}],
+    });
+    let doc = crate::pdf_read::read(&plotter::plot(&d, &Space::Model, &o).unwrap());
+    let marks = crate::pdf_read::drawn(doc.content()).iter().filter(|o| matches!(o.op.as_str(), "m" | "l")).count();
+    assert_eq!(marks, 0, "the mark outside the window must be culled");
+    assert!(
+        doc.pages[0].links.is_empty(),
+        "a culled mark got an invisible link annotation: {:?}",
+        doc.pages[0].links.iter().map(|l| l.rect).collect::<Vec<_>>()
+    );
+}
+
+fn raster_image(path: &str, insert: (f64, f64), u: (f64, f64), v: (f64, f64), size: (f64, f64), clip: Vec<Vec2>, clipping: bool) -> Image {
+    Image {
+        insert: Vec3::new(insert.0, insert.1, 0.0),
+        u: Vec3::new(u.0, u.1, 0.0),
+        v: Vec3::new(v.0, v.1, 0.0),
+        size: Vec2::new(size.0, size.1),
+        path: path.into(),
+        name: path.into(),
+        clip,
+        clipping,
+        display: 1,
+        brightness: 50,
+        contrast: 50,
+        fade: 0,
+        pixel_size: Vec2::ZERO,
+        resolution_units: 0,
+    }
 }
 
 /// A plot without a window keeps the old behavior: primitives and layers outside the printable
