@@ -718,6 +718,7 @@ impl TouchMouse {
         let double = !silent && self.last_tap.is_some_and(|t| now - t <= DOUBLE_TIME);
         if !double {
             self.fire_pending();
+            self.last_tap = None;
         }
         let class = if self.right_until.is_some() { Class::Done } else { Class::Open };
         self.seq = Some(Seq { primary: id, start_time: now, start: pos, last: pos, moved: 0.0, class, double, silent, still: true });
@@ -2027,6 +2028,22 @@ mod tests {
             r.wait(0.5);
             assert_eq!(r.clicks(), 1, "a quick tap is one click");
         }
+    }
+
+    #[test]
+    fn a_tap_before_a_dismissal_starts_no_double_tap_after_it() {
+        let mut r = Rig::shown();
+        let at = Pos2::new(700.0, 50.0);
+        r.tap(at.x, at.y);
+        r.t += 0.05;
+        let ev = web_tap(&mut r.m, r.t, at, Some(CANVAS), Target::Dismiss);
+        r.out.extend(ev);
+        r.t += 0.1;
+        r.down(1, at.x, at.y);
+        r.wait(LONG_PRESS_TIME + 0.1);
+        // The first tap's click, then a long press rather than a double tap held.
+        assert_eq!(r.clicks() - right(&r).iter().filter(|b| b.0).count(), 1, "{:?}", r.buttons());
+        assert_eq!(right(&r).first(), Some(&(true, CENTRE)));
     }
 
     #[test]
