@@ -54,8 +54,10 @@ pub fn roots(read: Option<&Path>, write: Option<&Path>) -> (Arc<AutomationRoots>
     let roots = match AutomationRoots::new(read, write) {
         Ok(Some(roots)) => roots,
         Ok(None) => AutomationRoots::none(),
+        // Only reachable when a configured folder changes between the per-folder checks above and
+        // this combined call. The error names the folder, so the log keeps it out.
         Err(e) => {
-            log::warn!("automation roots: {e}; using none");
+            log::warn!("automation roots could not be opened; using none");
             problems.push(e);
             AutomationRoots::none()
         }
