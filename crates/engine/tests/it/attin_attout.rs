@@ -252,3 +252,26 @@ fn attout_says_when_attin_will_not_read_its_file_back() {
     assert!(flagged, "no export here passed ATTIN's limits, so the test showed nothing");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn attout_says_so_when_attin_will_refuse_the_header() {
+    let Drawing { mut s, pump, .. } = drawing();
+    let dir = temp_dir("header");
+    let file = dir.join("attributes.txt");
+    let path = file.to_str().unwrap();
+    // An attribute read from a file with no tag keeps an empty one; ATTOUT gives it a column whose
+    // header cell is empty, and ATTIN takes no column without a tag.
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(pump, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.attribs[0].tag.clear();
+            }
+        })
+        .unwrap();
+    let r = s.execute("attout", &json!({ "file": path })).unwrap();
+    let read_back = s.execute("attin", &json!({ "file": path }));
+    assert!(read_back.is_err(), "the export has a column without a tag: {}", std::fs::read_to_string(&file).unwrap());
+    assert!(r.get("attinRefuses").is_some(), "ATTIN refuses the file ({read_back:?}) and ATTOUT did not say so: {r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

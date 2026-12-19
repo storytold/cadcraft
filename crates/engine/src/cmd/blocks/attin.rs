@@ -71,13 +71,42 @@ fn parse(text: &str) -> Result<Vec<Row>> {
     rows_of(text).map_err(|why| bad("attin", why))
 }
 
-/// Why ATTIN refuses `text` as a file's contents, or `None` when it reads it. ATTOUT asks this of
-/// what it wrote, so the two cannot disagree about a limit.
+/// Why ATTIN refuses `text` as a file's contents whatever the drawing holds, or `None` when it
+/// reads it: the size, the rows ([`rows_of`]) and the header ([`columns`]). ATTOUT asks this of
+/// what it wrote, so the two cannot disagree about a limit or a header.
 pub(super) fn refusal(text: &str) -> Option<String> {
     if text.len() > MAX_BYTES {
         return Some(format!("the file is larger than {} MB", MAX_BYTES >> 20));
     }
-    rows_of(text).err()
+    match rows_of(text) {
+        Err(why) => Some(why),
+        Ok(rows) => match rows.first() {
+            None => Some(EMPTY.to_string()),
+            Some(header) => columns(&header.fields).err(),
+        },
+    }
+}
+
+const EMPTY: &str = "the file is empty";
+
+/// The header's `Handle` column and its attribute columns as `(column, tag)`, or why ATTIN
+/// refuses the header.
+fn columns(header: &[String]) -> std::result::Result<(usize, Vec<(usize, &str)>), String> {
+    let handle_col = header
+        .iter()
+        .position(|h| h == "Handle")
+        .ok_or_else(|| "the header has no Handle column: export with ATTOUT (one row per block reference)".to_string())?;
+    let mut tags: Vec<(usize, &str)> = Vec::new();
+    for (i, h) in header.iter().enumerate().filter(|(_, h)| !NOT_TAGS.contains(&h.as_str())) {
+        if h.trim().is_empty() {
+            return Err(format!("column {} has no tag in the header", i + 1));
+        }
+        if tags.iter().any(|(_, t)| t.eq_ignore_ascii_case(h)) {
+            return Err(format!("the tag {h} heads more than one column"));
+        }
+        tags.push((i, h.as_str()));
+    }
+    Ok((handle_col, tags))
 }
 
 /// The rows of tab-separated `text` (read by the shared delimited-text reader), quoted fields
@@ -185,22 +214,9 @@ struct Change {
 
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let rows = parse(&source(p)?)?;
-    let Some((header, rows)) = rows.split_first() else { return Err(bad("attin", "the file is empty")) };
+    let Some((header, rows)) = rows.split_first() else { return Err(bad("attin", EMPTY)) };
     let header = &header.fields;
-    let handle_col = header
-        .iter()
-        .position(|h| h == "Handle")
-        .ok_or_else(|| bad("attin", "the header has no Handle column: export with ATTOUT (one row per block reference)"))?;
-    let mut tags: Vec<(usize, &str)> = Vec::new();
-    for (i, h) in header.iter().enumerate().filter(|(_, h)| !NOT_TAGS.contains(&h.as_str())) {
-        if h.trim().is_empty() {
-            return Err(bad("attin", format!("column {} has no tag in the header", i + 1)));
-        }
-        if tags.iter().any(|(_, t)| t.eq_ignore_ascii_case(h)) {
-            return Err(bad("attin", format!("the tag {h} heads more than one column")));
-        }
-        tags.push((i, h.as_str()));
-    }
+    let (handle_col, tags) = columns(header).map_err(|why| bad("attin", why))?;
     let mut seen: HashSet<Handle> = HashSet::new();
     let (mut not_found, mut not_refs, mut locked) = (Vec::new(), Vec::new(), Vec::new());
     let (mut unknown, mut constant) = (Vec::new(), Vec::new());
