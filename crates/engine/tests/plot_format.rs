@@ -2,7 +2,7 @@
 //! like EXPORT does; a device that writes another format is refused.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::cmd::file::{IoHooks, set_io};
+use cadcraft_engine::cmd::file::{IoHooks, base64_decode, set_io};
 use cadcraft_engine::cmd::plotters::{PlotterStore, set_plotter_store};
 use serde_json::json;
 
@@ -66,4 +66,44 @@ fn a_device_that_disagrees_with_the_extension_is_refused() {
     s.execute("plot", &json!({ "path": none.to_string_lossy(), "layout": "Model", "device": "None" })).unwrap();
     assert_eq!(magic(&none), b"<svg ");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+fn model_svg_view_box(s: &mut Session) -> Vec<f64> {
+    let r = s.execute("plot", &json!({ "layout": "Model", "output": "svg" })).unwrap();
+    let svg = String::from_utf8(base64_decode(r["data"].as_str().unwrap()).unwrap()).unwrap();
+    let vb: Vec<f64> = svg
+        .split("viewBox=\"")
+        .nth(1)
+        .and_then(|rest| rest.split('"').next())
+        .map(|s| s.split_whitespace().filter_map(|n| n.parse().ok()).collect())
+        .unwrap_or_default();
+    assert_eq!(vb.len(), 4, "the SVG viewBox: {svg}");
+    vb
+}
+
+/// PLOT plots the Model tab in its live view: on a tiled Model tab that is the active tile's
+/// twist and centre, not the drawing's saved first `*Active` tile.
+#[test]
+fn plot_follows_the_active_tiled_model_view() {
+    let mut s = session();
+    s.execute("-vports", &json!({ "option": "2", "arrangement": "vertical" })).unwrap();
+    let active = s.model_tiles().iter().position(|t| t.active).unwrap();
+    let other = 1 - active;
+    // Twist the active tile after splitting: the saved tiles still hold the earlier view.
+    s.execute("dview", &json!({ "twist": 90 })).unwrap();
+    let vb = model_svg_view_box(&mut s);
+    assert!(vb[3] > vb[2] * 10.0, "the twisted active tile plots turned: {vb:?}");
+    s.activate_tile(other).unwrap();
+    let vb = model_svg_view_box(&mut s);
+    assert!(vb[2] > vb[3] * 10.0, "the untwisted other tile plots unturned: {vb:?}");
+    // Split while twisted, then make the other tile current and untwist it: the saved first
+    // tile is still twisted, so reading it would rotate the untwisted active tile.
+    let mut s = session();
+    s.execute("dview", &json!({ "twist": 90 })).unwrap();
+    s.execute("-vports", &json!({ "option": "2", "arrangement": "vertical" })).unwrap();
+    let other = s.model_tiles().iter().position(|t| !t.active).unwrap();
+    s.activate_tile(other).unwrap();
+    s.execute("dview", &json!({ "twist": 0 })).unwrap();
+    let vb = model_svg_view_box(&mut s);
+    assert!(vb[2] > vb[3] * 10.0, "the untwisted active tile is not turned by the saved tile: {vb:?}");
 }
