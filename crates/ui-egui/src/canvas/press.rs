@@ -13,7 +13,8 @@
 //!
 //! A press on a grip with no command running ([`Press::on_grip`]) is the exception: the grip is
 //! clicked when the button comes up within [`TOLERANCE`] of the press, however long it was held
-//! (#2813), and a drag from it does nothing.
+//! (#2813), and a drag from it does nothing. An idle press on selected geometry instead captures
+//! MOVE: crossing the distance tolerance starts its preview; release places its destination.
 
 use egui::{Modifiers, Pos2};
 
@@ -25,7 +26,7 @@ const WINDOW_TOLERANCE: f32 = 12.0;
 pub(crate) const DRAG_DELAY: f64 = 0.25;
 
 /// A primary-button press being held.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Press {
     origin: Pos2,
     /// When the pointer went outside the press tolerance (seconds).
@@ -35,16 +36,27 @@ pub(crate) struct Press {
     /// The press went down on a grip with no command running, with these modifiers: it is a click
     /// on the grip if the button comes up near it ([`Self::grip_click`]).
     on_grip: Option<Modifiers>,
+    /// A selected-object press owns its release, including after cancellation.
+    pub(crate) selection_drag: Option<super::drag_move::DragMove>,
 }
 
 impl Press {
     pub(crate) fn new(origin: Pos2, opened_window: bool) -> Self {
-        Self { origin, left_at: None, opened_window, on_grip: None }
+        Self { origin, left_at: None, opened_window, on_grip: None, selection_drag: None }
+    }
+
+    /// Selected geometry starts MOVE after crossing the distance threshold, not the window delay.
+    pub(crate) fn selection_drag(origin: Pos2, drag: super::drag_move::DragMove) -> Self {
+        Self { selection_drag: Some(drag), ..Self::new(origin, false) }
+    }
+
+    pub(crate) fn outside_tolerance(&self, pos: Pos2) -> bool {
+        pos.distance(self.origin) > TOLERANCE
     }
 
     /// A press on a grip with no command running, acted on when the button comes up.
     pub(crate) fn on_grip(origin: Pos2, modifiers: Modifiers) -> Self {
-        Self { origin, left_at: None, opened_window: false, on_grip: Some(modifiers) }
+        Self { origin, left_at: None, opened_window: false, on_grip: Some(modifiers), selection_drag: None }
     }
 
     /// For a press on a grip ([`Self::on_grip`]) whose button came up at `pos`: `Some` (where it
