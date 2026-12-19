@@ -170,7 +170,15 @@ fn valid_loop_edit(prev: &Hatch, h: &Hatch, after: &Drawing) -> bool {
 }
 
 /// What happens to one associative hatch after a command; `None` when nothing changes.
-fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_source: bool, checked: &mut usize) -> Option<(Hatch, Option<String>)> {
+fn follow(
+    before: &Drawing,
+    after: &Drawing,
+    handle: Handle,
+    h: &Hatch,
+    erased_source: bool,
+    checked: &mut usize,
+    scale: Option<&crate::assoc::HatchScaleXY>,
+) -> Option<(Hatch, Option<String>)> {
     let prev = match before.entity(handle).map(|e| &e.kind) {
         Some(EntityKind::Hatch(p)) => Some(p),
         _ => None,
@@ -207,6 +215,16 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
             }
         }
     }
+    // Use the exact transform only where the constraint pass kept the scaled geometry.
+    let matrix_for = |l: &HatchLoop| {
+        scale
+            .filter(|scale| {
+                prev.is_some()
+                    && !l.sources.is_empty()
+                    && l.sources.iter().all(|src| scale.sources.get(src).is_some_and(|kind| after.entity(*src).is_some_and(|e| &e.kind == kind)))
+            })
+            .map(|scale| &scale.matrix)
+    };
     let mut loops = Vec::with_capacity(h.loops.len());
     for l in &h.loops {
         if l.sources.is_empty() {
@@ -214,7 +232,7 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
             continue;
         }
         let from = if prev.is_some() { before } else { after };
-        match refill(from, after, l) {
+        match trace(from, after, l, matrix_for(l)) {
             Refill::Loop(vertices) => {
                 let sources = l.sources.iter().copied().filter(|s| exists(after, *s)).take(MAX_SOURCES).collect();
                 loops.push(HatchLoop { vertices, outer: l.outer, boundary_flags: l.boundary_flags, sources });
@@ -232,6 +250,12 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
         detach(&mut nh);
         return Some((nh, None));
     }
+    if !h.loops.is_empty()
+        && h.loops.iter().all(|l| matrix_for(l).is_some())
+        && let Some(scale) = scale
+    {
+        nh.origin = scale.matrix.apply(nh.origin);
+    }
     nh.loops = loops;
     (nh != *h).then_some((nh, None))
 }
@@ -239,16 +263,25 @@ fn follow(before: &Drawing, after: &Drawing, handle: Handle, h: &Hatch, erased_s
 /// After a change: fill every associative hatch whose boundary objects changed again, and
 /// unlink hatches that no longer follow their boundary. Returns the messages to show.
 pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> Vec<String> {
-    update_hatches(after, before, None)
+    update_hatches(after, before, None, None)
 }
 
 /// A LISP routine may use `entdel` without starting a command. At the end of the routine, refresh
 /// only hatches that still have an erased source. A source brought back by `entdel` or Undo is live.
 pub fn refill_erased_boundaries(after: &mut Arc<Drawing>, before: &Drawing, erased: impl Fn(Handle) -> bool) -> Vec<String> {
-    update_hatches(after, before, Some(&erased))
+    update_hatches(after, before, Some(&erased), None)
 }
 
-fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dyn Fn(Handle) -> bool>) -> Vec<String> {
+pub(crate) fn refill_scaled(after: &mut Arc<Drawing>, before: &Drawing, scale: &crate::assoc::HatchScaleXY) -> Vec<String> {
+    update_hatches(after, before, None, Some(scale))
+}
+
+fn update_hatches(
+    after: &mut Arc<Drawing>,
+    before: &Drawing,
+    erased: Option<&dyn Fn(Handle) -> bool>,
+    scale: Option<&crate::assoc::HatchScaleXY>,
+) -> Vec<String> {
     let mut changes: Vec<(Handle, Hatch)> = Vec::new();
     let mut notes = Vec::new();
     {
@@ -266,7 +299,7 @@ fn update_hatches(after: &mut Arc<Drawing>, before: &Drawing, erased: Option<&dy
                 if erased.is_some() && !erased_source {
                     continue;
                 }
-                if let Some((nh, note)) = follow(before, d, e.handle, h, erased_source, &mut checked) {
+                if let Some((nh, note)) = follow(before, d, e.handle, h, erased_source, &mut checked, scale) {
                     changes.push((e.handle, nh));
                     notes.extend(note);
                 }

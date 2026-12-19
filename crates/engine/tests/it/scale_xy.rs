@@ -257,6 +257,12 @@ fn isolated_fill_is_reported_and_copy_maps_pattern_origin() {
     let p = origin(&s, false);
     s.execute("scale", &json!({"handles":all(&s),"base":[1,2],"x":2,"y":3,"copy":true})).unwrap();
     assert_eq!(origin(&s, true), Vec2::new(2. * p.x - 1., 3. * p.y - 4.));
+    assert_eq!(origin(&s, false), p);
+    s.undo().unwrap();
+    s.execute("scale", &json!({"handles":[c["handle"]],"base":[1,2],"x":2,"y":3})).unwrap();
+    assert_eq!(origin(&s, false), Vec2::new(2. * p.x - 1., 3. * p.y - 4.));
+    s.undo().unwrap();
+    assert_eq!(origin(&s, false), p);
 }
 
 #[test]
@@ -290,4 +296,178 @@ fn equal_xy_factors_still_preserve_text_height() {
     let EntityKind::Text(t) = &s.doc().unwrap().model.iter().next().unwrap().kind else { panic!() };
     assert_eq!(t.insert.xy(), Vec2::new(6., 8.));
     assert_eq!(t.height, 2.);
+}
+#[test]
+fn unselected_hatch_follows_rotated_ucs_scale() {
+    let mut s = Session::new();
+    let r = s.execute("rectang", &json!({"p1":[0,0],"p2":[10,5]})).unwrap();
+    s.execute(
+        "hatch",
+        &json!({
+            "handles":[r["handle"]],
+            "associative":true,
+            "pattern":"SOLID"
+        }),
+    )
+    .unwrap();
+
+    s.execute("ucs", &json!({"option":"z","angle":45})).unwrap();
+    s.execute(
+        "scale",
+        &json!({
+            "handles":[r["handle"]],
+            "base":[0,0],
+            "x":10,
+            "y":0.1
+        }),
+    )
+    .unwrap();
+
+    let d = s.doc().unwrap();
+    let h = d.model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).unwrap();
+
+    assert!(h.associative);
+    assert_eq!(h.loops.len(), 1);
+    assert_eq!(h.loops[0].sources[0].hex(), r["handle"]);
+
+    let v = &h.loops[0].vertices;
+    let area: f64 = v.iter().zip(v.iter().cycle().skip(1)).map(|(a, b)| a.p.x * b.p.y - b.p.x * a.p.y).sum();
+
+    assert!((area.abs() * 0.5 - 50.).abs() < 1e-7);
+}
+
+#[test]
+fn partial_hatch_boundary_scale_keeps_pattern_origin() {
+    let mut s = Session::new();
+    let outer = s
+        .execute(
+            "rectang",
+            &json!({
+                "p1":[0,0],"p2":[20,20]
+            }),
+        )
+        .unwrap();
+    let inner = s
+        .execute(
+            "rectang",
+            &json!({
+                "p1":[8,8],"p2":[12,12]
+            }),
+        )
+        .unwrap();
+
+    s.execute(
+        "hatch",
+        &json!({
+            "handles":[outer["handle"],inner["handle"]],
+            "associative":true,
+            "pattern":"ANSI31"
+        }),
+    )
+    .unwrap();
+
+    let origin = |s: &Session| {
+        s.doc()
+            .unwrap()
+            .model
+            .iter()
+            .find_map(|e| {
+                if let EntityKind::Hatch(h) = &e.kind {
+                    assert!(h.associative);
+                    assert_eq!(h.loops.len(), 2);
+                    Some(h.origin)
+                } else {
+                    None
+                }
+            })
+            .unwrap()
+    };
+
+    let before = origin(&s);
+
+    s.execute(
+        "scale",
+        &json!({
+            "handles":[inner["handle"]],
+            "base":[10,10],
+            "x":2,
+            "y":3
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(origin(&s), before);
+    s.undo().unwrap();
+    assert_eq!(origin(&s), before);
+}
+#[test]
+fn overlapping_hatch_keeps_correct_face_after_rotated_scale() {
+    let mut s = Session::new();
+
+    let a = s
+        .execute(
+            "rectang",
+            &json!({
+                "p1":[0,0],"p2":[10,10]
+            }),
+        )
+        .unwrap();
+
+    let b = s
+        .execute(
+            "rectang",
+            &json!({
+                "p1":[8,-2],"p2":[12,2]
+            }),
+        )
+        .unwrap();
+
+    s.execute(
+        "hatch",
+        &json!({
+            "points":[[9,1]],
+            "associative":true,
+            "pattern":"SOLID"
+        }),
+    )
+    .unwrap();
+
+    let area = |s: &Session| {
+        let h = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).unwrap();
+
+        assert!(h.associative);
+        assert_eq!(h.loops.len(), 1);
+        assert_eq!(h.loops[0].sources.len(), 2);
+
+        let v = &h.loops[0].vertices;
+        let sum: f64 = v.iter().zip(v.iter().cycle().skip(1)).map(|(a, b)| a.p.x * b.p.y - b.p.x * a.p.y).sum();
+
+        sum.abs() * 0.5
+    };
+
+    assert!((area(&s) - 4.).abs() < 1e-7);
+
+    s.execute(
+        "ucs",
+        &json!({
+            "option":"z","angle":45
+        }),
+    )
+    .unwrap();
+
+    s.execute(
+        "scale",
+        &json!({
+            "handles":[a["handle"],b["handle"]],
+            "base":[0,0],
+            "x":10,
+            "y":0.1
+        }),
+    )
+    .unwrap();
+
+    assert!((area(&s) - 4.).abs() < 1e-7);
+
+    s.undo().unwrap();
+    assert!((area(&s) - 4.).abs() < 1e-7);
 }

@@ -274,6 +274,11 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
             })?;
         }
     }
+    if !copy && !out.is_empty() {
+        let uid = s.state()?.uid;
+        edits.retain(|h, _| out.contains(h));
+        s.hatch_scale_xy = Some(crate::assoc::HatchScaleXY { uid, matrix: m, sources: edits });
+    }
     if !skipped.is_empty() {
         s.echo(format!("SCALE XY left out {} object(s).", skipped.len()));
     }
