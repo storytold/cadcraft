@@ -33,13 +33,17 @@ impl Touches {
         session.settings.orthomode = false;
         let mut app = CadApp::new(session, Services::default());
         app.canvas.zoom_pending = false;
-        let mut h = Harness::builder().with_size(vec2(1600.0, 1000.0)).with_step_dt(STEP as f32).build_ui_state(
-            |ui, app: &mut CadApp| {
-                app.logic(ui.ctx());
-                app.ui(ui);
-            },
-            app,
-        );
+        let mut h = Harness::builder()
+            .with_context_setup(cadcraft_ui_egui::framework::install_headless)
+            .with_size(vec2(1600.0, 1000.0))
+            .with_step_dt(STEP as f32)
+            .build_ui_state(
+                |ui, app: &mut CadApp| {
+                    app.logic(ui.ctx());
+                    app.ui(ui);
+                },
+                app,
+            );
         h.run_steps(5);
         Self { h, now: 100.0, hooked }
     }
@@ -451,4 +455,23 @@ fn touches_of_a_hidden_window_wait_until_it_shows() {
         clicks += usize::from(t.h.ctx.input(|i| i.pointer.primary_pressed()));
     }
     assert_eq!(clicks, 1, "one tap, one click");
+}
+
+#[test]
+fn a_press_held_when_the_start_page_opens_leaves_no_selection_window() {
+    let mut t = Touches::new(true);
+    let at = t.screen_of(Vec2::new(30.0, 70.0));
+    t.web_tap(at);
+    t.frame(vec![press(at, true), touch(1, TouchPhase::Start, at)]);
+    t.frame(vec![press(at, false), Event::PointerGone, touch(1, TouchPhase::End, at)]);
+    while !t.h.ctx.input(|i| i.pointer.primary_down()) {
+        t.frame(Vec::new());
+    }
+    t.h.state_mut().ui.start_tab = true;
+    t.wait(0.2);
+    t.h.state_mut().ui.start_tab = false;
+    t.wait(1.0);
+    t.frame(vec![Event::PointerMoved(at)]);
+    t.wait(0.2);
+    assert!(t.h.state().session.pending_window.is_none());
 }

@@ -4,9 +4,9 @@
 
 use super::super::{cases, compare};
 use cadcraft_doc::{Arc, Common, Ellipse, EntityKind, LwPolyline, MText, Point, RayLine};
-use cadcraft_dxf::{Tag, records, sections};
 use cadcraft_geom::{PolyVertex, Vec2, Vec3};
 use cadcraft_io::{SaveOptions, Version, read, write_with};
+use craft_dxf::{Tag, records, sections};
 
 struct Fixture {
     wire_type: &'static str,
@@ -74,6 +74,7 @@ fn fixtures() -> Vec<Fixture> {
                 line_spacing: 1.75,
                 line_spacing_exact: true,
                 columns: None,
+                background: None,
             }),
             groups: "10\n1.25\n20\n-2.5\n30\n3.75\n40\n2.25\n41\n12.5\n71\n5\n50\n90\n7\nStandard\n1\nfirst\\Psecond\n73\n2\n44\n1.75\n",
             output: vec![
@@ -121,7 +122,7 @@ fn writes_extended_entities_with_independent_groups() {
         for version in Version::ALL {
             for binary in [false, true] {
                 let bytes = write_with(&source.drawing, "memory.dxf", &SaveOptions { version: Some(version), binary }).unwrap();
-                let tags = cadcraft_dxf::parse(&bytes).unwrap();
+                let tags = craft_dxf::parse(&bytes).unwrap();
                 let sections = sections(&tags);
                 let records = records(&sections.iter().find(|s| s.name == "ENTITIES").unwrap().tags);
                 assert_eq!(records.len(), 1);
