@@ -335,10 +335,10 @@ fn a_picked_name_missing_from_the_table_is_not_swapped_for_its_trimmed_form() {
     assert!(s.log.iter().any(|l| l.contains("no layer")), "{:?}", s.log);
 }
 
-/// The chosen layer is renamed while the prompt waits and another layer takes its old name: that is
-/// not the layer that was chosen, so nothing is copied.
+/// Layers have no identity apart from their name: the command follows the chosen name, so a layer
+/// that took the name while the prompt waited (the chosen one having been renamed) gets the copy.
 #[test]
-fn a_layer_that_took_the_chosen_layers_name_is_not_the_destination() {
+fn a_layer_that_took_the_chosen_name_while_the_prompt_waited_gets_the_copy() {
     let (mut s, zero, a) = scene();
     s.start("copytolayer").unwrap();
     s.input(Input::Pick(vec![zero])).unwrap();
@@ -348,11 +348,11 @@ fn a_layer_that_took_the_chosen_layers_name_is_not_the_destination() {
     s.execute("rename", &json!({ "table": "layer", "from": "A", "to": "A2" })).unwrap();
     s.doc_mut().unwrap().layers.push(cadcraft_doc::Layer::new("A"));
     let before = model_len(&s);
-    s.log.clear();
     s.input(Input::Enter).unwrap();
     assert!(s.running.is_none(), "{}", s.prompt_text());
-    assert_eq!(model_len(&s), before, "nothing was copied");
-    assert!(s.log.iter().any(|l| l.contains("no longer the layer")), "{:?}", s.log);
+    assert_eq!(model_len(&s), before + 1, "{:?}", s.log);
+    let copy = s.doc().unwrap().model.iter().map(|e| e.handle).max_by_key(|h| h.0).unwrap();
+    assert_eq!(layer_of(&s, copy), "A", "the layer now named A");
 }
 
 /// Layers earlier in the table come and go while the prompt waits: the chosen layer did not change,
