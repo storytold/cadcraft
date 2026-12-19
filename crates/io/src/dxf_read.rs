@@ -505,8 +505,34 @@ fn remember_text_fits(d: &mut Drawing) {
 pub fn entity_from_groups(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKind)> {
     // AutoLISP's strings are plain: escape them as the file has them (see `entity_groups`).
     let mut tags = tags.to_vec();
+    place_list_common_groups(&mut tags);
     mtext_dxf::map_text_groups(kind, &mut tags, mtext_dxf::encode_line);
     entity(&kind.to_ascii_uppercase(), &tags)
+}
+
+/// LISP can append common properties to an entget list (#3964). Place the colour, linetype,
+/// lineweight and transparency groups back in AcDbEntity before using the file reader. Keep
+/// their order, and leave codes reused by entity data (such as MTEXT's 48) where they are.
+fn place_list_common_groups(tags: &mut Vec<Tag>) {
+    let mut groups = common::outside_app(tags).take_while(|(_, t)| t.code != 101);
+    if !groups.any(|(_, t)| t.code == 100 && t.str_ref() == Some("AcDbEntity")) {
+        return;
+    }
+    let Some((subclass, _)) = groups.find(|(_, t)| t.code == 100 && t.str_ref() != Some("AcDbEntity")) else { return };
+    let late: Vec<_> = groups.filter(|(_, t)| matches!(t.code, 6 | 62 | 370 | 420 | 440)).map(|(i, _)| i).collect();
+    if late.is_empty() {
+        return;
+    }
+    let mut late = late.into_iter().peekable();
+    let mut index = subclass;
+    let common: Vec<_> = tags
+        .extract_if(subclass.., |_| {
+            let take = late.next_if_eq(&index).is_some();
+            index += 1;
+            take
+        })
+        .collect();
+    tags.splice(subclass..subclass, common);
 }
 
 #[cfg(test)]
