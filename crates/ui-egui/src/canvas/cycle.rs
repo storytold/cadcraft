@@ -108,6 +108,17 @@ pub(super) fn over_canvas_menu(app: &CadApp, p: Pos2) -> bool {
         || app.cmd.option_rows.iter().any(|(r, _)| r.expand(2.0).contains(p))
 }
 
+/// Whether a menu the canvas paints itself ([`over_canvas_menu`]) is open.
+pub(super) fn canvas_menu_open(app: &CadApp) -> bool {
+    app.canvas.cycle.is_some() || app.cmd.options.is_some()
+}
+
+/// Close the menus the canvas paints itself.
+pub(crate) fn close_menus(app: &mut CadApp) {
+    app.canvas.cycle = None;
+    app.cmd.options = None;
+}
+
 /// The selection cycling list beside the click that opened it: a row per object, its type and
 /// layer, the row under the pointer highlighted; the rows are kept for clicks.
 pub(super) fn cycle_list(app: &mut CadApp, p: &egui::Painter) {
@@ -136,5 +147,28 @@ pub(super) fn cycle_list(app: &mut CadApp, p: &egui::Painter) {
         p.galley(pos2(row.left() + 8.0, row.center().y - ty.size().y / 2.0), ty, t.text);
         p.galley(pos2(row.left() + 20.0 + ty_w, row.center().y - layer.size().y / 2.0), layer, t.text_dim);
         list.rows.push(row);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::touch::Target;
+
+    #[test]
+    fn a_touch_beside_the_cycling_list_closes_it_and_does_not_click() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        let ctx = egui::Context::default();
+        app.canvas.rect = Some(Rect::from_min_max(pos2(0.0, 0.0), pos2(800.0, 600.0)));
+        let row = Rect::from_min_max(pos2(420.0, 320.0), pos2(520.0, 340.0));
+        app.canvas.cycle = Some(CycleList { at: pos2(400.0, 300.0), items: Vec::new(), shift: false, rows: vec![row] });
+        let beside = pos2(100.0, 100.0);
+        assert_eq!(super::super::touch_target(&app, &ctx, row.center()), Target::Foreground);
+        assert_eq!(super::super::touch_target(&app, &ctx, beside), Target::Dismiss);
+        let start =
+            egui::Event::Touch { device_id: egui::TouchDeviceId(0), id: egui::TouchId(1), phase: egui::TouchPhase::Start, pos: beside, force: None };
+        app.touch_hook(&ctx, &mut egui::RawInput { time: Some(1.0), events: vec![start], ..Default::default() });
+        assert!(app.canvas.cycle.is_none());
+        assert_eq!(super::super::touch_target(&app, &ctx, beside), Target::Canvas);
     }
 }

@@ -24,7 +24,8 @@ mod viewport;
 mod widgets;
 
 use cursor::{draw_crosshair, draw_snap_marker, draw_tracking, effective_point, override_cursor};
-use cycle::{CycleList, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
+pub(crate) use cycle::close_menus;
+use cycle::{CycleList, canvas_menu_open, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
 pub(crate) use draw::{Look, draw_highlight, draw_list};
 use draw::{dashed_polygon, dashed_rect, draw_drag_gpu, draw_highlight_gpu, draw_list_gpu, list_mesh_key, selection_area_fill};
 use dyn_boxes::dynamic_input;
@@ -147,6 +148,8 @@ pub struct CanvasState {
     pub rect: Option<Rect>,
     /// The drawing area's own widget; overlays such as the ViewCube are widgets above it.
     widget: Option<egui::Id>,
+    /// The pan and zoom of two fingers that may still lift as a tap, for when they do not.
+    touch_held: Option<(egui::Vec2, f32)>,
     pub xf: Option<Xf>,
     pub hover: Option<Handle>,
     pub snap: Option<SnapHit>,
@@ -327,27 +330,42 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
         let _ = app.session.zoom_about(factor, about);
     }
     let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
-    // A touch-screen pinch zooms about the fingers, not the (virtual) mouse crosshair.
-    let pinch_centre = ui.input(|i| i.multi_touch().map(|t| t.center_pos)).filter(|at| nav.rect.contains(*at));
-    // Fingers that landed off the canvas (on a panel, a menu) belong there, wherever they move.
-    let touch_elsewhere = app.touch.passing();
+    let fingers = ui.input(egui::InputState::multi_touch);
+    // Fingers the virtual mouse has are no pinch here: theirs is [`handle_touch_navigation`]'s, and
+    // those that landed off the canvas (on a panel, a menu) belong there, wherever they move.
     if inside
-        && !touch_elsewhere
+        && (fingers.is_none() || !app.touch.touching())
         && (pinch - 1.0).abs() > 1e-4
-        && let Some(at) = pinch_centre.or(p.hover_pos)
+        && let Some(at) = fingers.map(|t| t.center_pos).filter(|at| nav.rect.contains(*at)).or(p.hover_pos)
     {
         let _ = app.session.zoom_about(f64::from(pinch), nav.xf.to_world(at));
     }
-    // Two fingers pan with their midpoint; one finger drives the crosshair ([`crate::touch`]).
-    // Only under the virtual mouse: elsewhere the first finger is already a left drag.
-    if app.touch.gesturing()
-        && let Some(touch) = ui.input(|i| i.multi_touch())
-        && nav.rect.contains(touch.center_pos)
-        && touch.translation_delta != egui::Vec2::ZERO
+    handle_touch_navigation(app, nav, fingers);
+}
+
+/// Two fingers on the canvas zoom about their midpoint and pan with it, wherever the crosshair is;
+/// one finger drives the crosshair ([`crate::touch`]). Only under the virtual mouse: elsewhere the
+/// first finger is already a left drag.
+fn handle_touch_navigation(app: &mut CadApp, nav: &Navigation<'_>, fingers: Option<egui::MultiTouchInfo>) {
+    let held = app.canvas.touch_held.take();
+    let Some(fingers) = fingers.filter(|_| app.touch.gesturing()) else { return };
+    let (pan, zoom) = held.unwrap_or((egui::Vec2::ZERO, 1.0));
+    let (pan, zoom) = (pan + fingers.translation_delta, zoom * fingers.zoom_delta);
+    if !app.touch.navigating() {
+        app.canvas.touch_held = Some((pan, zoom));
+        return;
+    }
+    if !nav.rect.contains(fingers.center_pos) {
+        return;
+    }
+    if (zoom - 1.0).abs() > 1e-4 {
+        let _ = app.session.zoom_about(f64::from(zoom), nav.xf.to_world(fingers.center_pos));
+    }
+    if pan != egui::Vec2::ZERO
         && let Ok(st) = app.session.state_mut()
     {
         let view = st.view();
-        st.set_view_quiet(cadcraft_engine::View { center: view.center - nav.xf.screen_delta_to_world(touch.translation_delta), ..view });
+        st.set_view_quiet(cadcraft_engine::View { center: view.center - nav.xf.screen_delta_to_world(pan), ..view });
     }
 }
 
@@ -808,7 +826,7 @@ pub(crate) fn touch_target(app: &CadApp, ctx: &egui::Context, p: Pos2) -> crate:
     });
     if top.is_some() && top != app.canvas.widget {
         Target::Foreground
-    } else if egui::Popup::is_any_open(ctx) {
+    } else if egui::Popup::is_any_open(ctx) || canvas_menu_open(app) {
         Target::Dismiss
     } else {
         Target::Canvas

@@ -327,3 +327,128 @@ fn a_native_touch_screen_drives_the_crosshair_and_a_pen_points_where_it_is() {
     let base = t.h.state().session.current_prompt().unwrap().base.unwrap();
     assert!(base.near(t.canvas_point(at), 1e-6), "a pen places the point at its tip: {base:?}");
 }
+
+#[test]
+fn a_small_two_finger_tap_is_enter_and_leaves_the_view_alone() {
+    let mut t = Touches::new(true);
+    let at = t.screen_of(Vec2::new(30.0, 70.0));
+    let other = at + vec2(80.0, 0.0);
+    t.web_tap(at);
+    t.h.state_mut().start("line");
+    t.h.run_steps(2);
+    t.web_tap(at);
+    let view = t.view();
+    let by = vec2(8.0, 0.0);
+    t.frame(vec![touch(1, TouchPhase::Start, at), touch(2, TouchPhase::Start, other)]);
+    t.frame(vec![touch(1, TouchPhase::Move, at + by), touch(2, TouchPhase::Move, other + by)]);
+    t.frame(vec![touch(1, TouchPhase::Move, at + by), touch(2, TouchPhase::Move, other + by * 0.5)]);
+    assert_eq!(t.view(), view, "fingers that may still tap move nothing");
+    t.frame(vec![touch(1, TouchPhase::End, at + by), touch(2, TouchPhase::End, other + by * 0.5)]);
+    t.wait(0.5);
+    assert_eq!(t.running(), None, "Enter ends LINE");
+    assert_eq!(t.view(), view);
+}
+
+#[test]
+fn a_slow_two_finger_pan_loses_none_of_its_motion() {
+    let mut t = Touches::new(true);
+    let at = t.screen_of(Vec2::new(50.0, 50.0));
+    // With the crosshair on screen, two fingers may be a tap.
+    t.tap(at);
+    let world = t.canvas_point(at);
+    let (a, b) = (at - vec2(50.0, 0.0), at + vec2(50.0, 0.0));
+    t.frame(vec![touch(1, TouchPhase::Start, a), touch(2, TouchPhase::Start, b)]);
+    for i in 1..=10 {
+        let d = vec2(3.0 * i as f32, 0.0);
+        t.frame(vec![touch(1, TouchPhase::Move, a + d), touch(2, TouchPhase::Move, b + d)]);
+    }
+    let moved = t.screen_of(world);
+    assert!((moved - (at + vec2(30.0, 0.0))).length() < 1.0, "{at:?} to {moved:?}");
+}
+
+#[test]
+fn a_pinch_zooms_about_the_fingers_wherever_the_crosshair_is() {
+    let mut t = Touches::new(true);
+    let at = t.screen_of(Vec2::new(40.0, 60.0));
+    t.tap(at);
+    // The crosshair over the ViewCube, a control above the drawing.
+    let cube = Layout::new(t.h.state().canvas.rect.unwrap()).center;
+    let by = cube - t.crosshair();
+    t.frame(vec![touch(1, TouchPhase::Start, at)]);
+    t.wait(SETTLE_TIME);
+    t.frame(vec![touch(1, TouchPhase::Move, at + by)]);
+    t.frame(vec![touch(1, TouchPhase::End, at + by)]);
+    t.wait(0.5);
+    assert!(t.crosshair().distance(cube) < 1.0);
+    let pinch = |t: &mut Touches, off: egui::Vec2| {
+        let half = |d: f32| (at + off - vec2(d, 0.0), at + off + vec2(d, 0.0));
+        let (a, b) = (at - vec2(50.0, 0.0), at + vec2(50.0, 0.0));
+        t.frame(vec![touch(1, TouchPhase::Start, a), touch(2, TouchPhase::Start, b)]);
+        t.wait(SETTLE_TIME);
+        let (a, b) = half(50.0);
+        t.frame(vec![touch(1, TouchPhase::Move, a), touch(2, TouchPhase::Move, b)]);
+        let before = t.view();
+        let (a, b) = half(100.0);
+        t.frame(vec![touch(1, TouchPhase::Move, a), touch(2, TouchPhase::Move, b)]);
+        t.frame(vec![touch(1, TouchPhase::End, a), touch(2, TouchPhase::End, b)]);
+        t.wait(0.5);
+        (before, t.view())
+    };
+    let world = t.canvas_point(at);
+    let (before, after) = pinch(&mut t, egui::Vec2::ZERO);
+    assert!((after.height - before.height / 2.0).abs() < 0.01 * before.height, "{} to {}", before.height, after.height);
+    assert!((t.screen_of(world) - at).length() < 1.0, "about the fingers");
+    // With the fingers off the drawing it neither pans nor zooms, about the crosshair either.
+    let canvas = t.h.state().canvas.rect.unwrap();
+    t.frame(vec![Event::PointerMoved(canvas.center())]);
+    let (before, after) = pinch(&mut t, vec2(0.0, canvas.bottom() + 20.0 - at.y));
+    assert_eq!(before, after);
+}
+
+#[test]
+fn a_tap_waiting_to_click_does_not_click_in_the_drawing_opened_meanwhile() {
+    // The other drawing opens while the tap waits, or with its press already seen.
+    for frames in [0, 1] {
+        let mut t = Touches::new(true);
+        let at = t.screen_of(Vec2::new(30.0, 70.0));
+        t.web_tap(at);
+        t.frame(vec![press(at, true), touch(1, TouchPhase::Start, at)]);
+        t.frame(vec![press(at, false), Event::PointerGone, touch(1, TouchPhase::End, at)]);
+        if frames > 0 {
+            while !t.h.ctx.input(|i| i.pointer.primary_down()) {
+                t.frame(Vec::new());
+            }
+        }
+        t.h.state_mut().session.open_drawing(Drawing::new_imperial(), "Second", None);
+        t.wait(0.6);
+        assert!(t.h.state().session.pending_window.is_none(), "no selection window was started");
+        assert!(!t.h.ctx.input(|i| i.pointer.any_down()));
+        // The next tap is the new drawing's own.
+        t.web_tap(at);
+        assert!(t.h.state().session.pending_window.is_some());
+    }
+}
+
+#[test]
+fn touches_of_a_hidden_window_wait_until_it_shows() {
+    let mut t = Touches::new(true);
+    let at = t.screen_of(Vec2::new(30.0, 70.0));
+    t.web_tap(at);
+    let ctx = t.h.ctx.clone();
+    let tap = vec![press(at, true), touch(1, TouchPhase::Start, at), press(at, false), Event::PointerGone, touch(1, TouchPhase::End, at)];
+    let mut raw = egui::RawInput { time: Some(t.now), events: tap.clone(), ..Default::default() };
+    raw.viewports.entry(egui::ViewportId::ROOT).or_default().occluded = Some(true);
+    raw.viewports.entry(egui::ViewportId::ROOT).or_default().minimized = Some(false);
+    // eframe keeps what the hook leaves, and hands it over again in every hidden tick.
+    for _ in 0..3 {
+        t.h.state_mut().touch_hook(&ctx, &mut raw);
+        assert_eq!(raw.events, tap);
+    }
+    t.frame(raw.events);
+    let mut clicks = 0;
+    for _ in 0..40 {
+        t.frame(Vec::new());
+        clicks += usize::from(t.h.ctx.input(|i| i.pointer.primary_pressed()));
+    }
+    assert_eq!(clicks, 1, "one tap, one click");
+}

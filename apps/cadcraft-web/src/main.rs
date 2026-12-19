@@ -113,15 +113,17 @@ mod web {
         Services { pick_save: Some(Box::new(|name: &str| Some(name.to_string()))), no_file_system: true, ..Services::default() }
     }
 
-    /// Whether every touch this touch event changed comes from a stylus. `touchType` is WebKit's
+    /// The touches this touch event changed, and which come from a stylus. `touchType` is WebKit's
     /// (a stylus on iPadOS) and has no `web_sys` binding; elsewhere the gate goes by the pen's pointer
     /// events.
-    fn is_stylus_touch(event: &web_sys::Event) -> bool {
+    fn changed_contacts(event: &web_sys::Event) -> Vec<cadcraft_ui_egui::touch::Contact> {
         use web_sys::js_sys::Reflect;
-        let Some(touches) = event.dyn_ref::<web_sys::TouchEvent>().map(web_sys::TouchEvent::changed_touches) else { return false };
-        let stylus =
-            |i| touches.get(i).and_then(|t| Reflect::get(&t, &"touchType".into()).ok()).and_then(|v| v.as_string()).as_deref() == Some("stylus");
-        touches.length() > 0 && (0..touches.length()).all(stylus)
+        let Some(touches) = event.dyn_ref::<web_sys::TouchEvent>().map(web_sys::TouchEvent::changed_touches) else { return Vec::new() };
+        let contact = |t: web_sys::Touch| cadcraft_ui_egui::touch::Contact {
+            id: egui::TouchId::from(t.identifier()).0,
+            stylus: Reflect::get(&t, &"touchType".into()).ok().and_then(|v| v.as_string()).map(|kind| kind == "stylus"),
+        };
+        (0..touches.length()).filter_map(|i| touches.get(i)).map(contact).collect()
     }
 
     /// Stop the browser events that would reach eframe as pointer events at a finger: the
@@ -129,31 +131,31 @@ mod web {
     /// after a touch. Canvas touches then reach the app only as touch events, which
     /// [`cadcraft_ui_egui::touch::TouchMouse`] turns into pointer events at the crosshair.
     /// Registered before eframe's listeners, so stopping an event here skips them; a touch's
-    /// `pointerup` still focuses the canvas, as eframe's listener does.
-    fn install_touch_gate(canvas: &web_sys::HtmlCanvasElement) {
+    /// `pointerup` still focuses the canvas, as eframe's listener does. The gate returned knows the
+    /// styluses among the touches it let through.
+    fn install_touch_gate(canvas: &web_sys::HtmlCanvasElement) -> std::rc::Rc<std::cell::RefCell<cadcraft_ui_egui::touch::NativeGate>> {
         use cadcraft_ui_egui::touch::{DomEvent, NativeGate};
-        let gate = std::rc::Rc::new(std::cell::Cell::new(NativeGate::default()));
+        let installed = std::rc::Rc::new(std::cell::RefCell::new(NativeGate::default()));
         let pointer = ["pointerdown", "pointerup", "pointermove", "pointercancel"];
         let touch = ["touchstart", "touchmove", "touchend", "touchcancel"];
         let mouse = ["mousedown", "mouseup", "mousemove", "mouseleave", "click"];
         for name in pointer.into_iter().chain(touch).chain(mouse) {
-            let gate = gate.clone();
+            let gate = installed.clone();
             let element = canvas.clone();
             let callback = wasm_bindgen::closure::Closure::<dyn FnMut(web_sys::Event)>::wrap(Box::new(move |event: web_sys::Event| {
                 let kind = event.type_();
+                let contacts = changed_contacts(&event);
                 let dom = if kind.starts_with("pointer") {
                     match event.dyn_ref::<web_sys::PointerEvent>().map(web_sys::PointerEvent::pointer_type).as_deref() {
                         Some("pen") => DomEvent::Pen,
                         pointer => DomEvent::Pointer { touch: pointer == Some("touch") },
                     }
                 } else if kind.starts_with("touch") {
-                    if is_stylus_touch(&event) { DomEvent::StylusTouch } else { DomEvent::Touch }
+                    DomEvent::Touch { start: kind == "touchstart", contacts: &contacts }
                 } else {
                     DomEvent::Mouse
                 };
-                let mut g = gate.get();
-                let admit = g.admit(dom, web_sys::js_sys::Date::now() / 1000.0);
-                gate.set(g);
+                let admit = gate.borrow_mut().admit(dom, web_sys::js_sys::Date::now() / 1000.0);
                 if !admit {
                     event.stop_immediate_propagation();
                     if kind == "pointerup" {
@@ -167,6 +169,7 @@ mod web {
                 callback.forget();
             }
         }
+        installed
     }
 
     pub fn start() {
@@ -206,7 +209,7 @@ mod web {
         let app_bridge = bridge.clone();
         wasm_bindgen_futures::spawn_local(async move {
             let Some(document) = web_sys::window().and_then(|w| w.document()) else { return };
-            install_touch_gate(&canvas);
+            let gate = install_touch_gate(&canvas);
             let mut options = eframe::WebOptions::default();
             if query().contains("webgl")
                 && let eframe::egui_wgpu::WgpuSetup::CreateNew(create) = &mut options.wgpu_options.wgpu_setup
@@ -243,6 +246,7 @@ mod web {
                             // viewports stay in the layout's display list.
                             app.set_wgpu(rs, None);
                         }
+                        app.services.is_pen = Some(Box::new(move |id| gate.borrow().is_pen(id)));
                         if query().contains("sample") {
                             let _ = app.run("ui.sample", serde_json::json!({}));
                         }

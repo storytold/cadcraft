@@ -777,8 +777,12 @@ impl CadApp {
     /// Turn touches that start on the drawing canvas into virtual-mouse pointer events
     /// ([`touch`]). Touches on anything else, the whole Start page included, pen touches and mouse
     /// input pass through.
+    ///
+    /// Input of a hidden window stays as it is: eframe runs no `ui` pass with it, and brings it here
+    /// again with the next frame's.
     pub fn touch_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
-        if raw.viewport_id != egui::ViewportId::ROOT {
+        let hidden = raw.viewports.get(&raw.viewport_id).and_then(egui::ViewportInfo::visible) == Some(false);
+        if raw.viewport_id != egui::ViewportId::ROOT || hidden {
             return;
         }
         let canvas = self.canvas.rect.filter(|_| self.shows_drawing());
@@ -789,15 +793,14 @@ impl CadApp {
         if !egui::Popup::is_any_open(ctx) {
             touch.restore_pointer();
         }
-        let is_pen = |e: &egui::Event| match (e, &self.services.is_pen) {
-            (egui::Event::Touch { id, phase: egui::TouchPhase::Start, .. }, Some(is_pen)) => is_pen(id.0),
-            _ => false,
-        };
-        let pen = raw.events.iter().any(is_pen);
-        let target = |p: egui::Pos2| if pen { touch::Target::Foreground } else { canvas::touch_target(self, ctx, p) };
-        touch.filter(&mut raw.events, now, canvas, &target);
+        if let Some(is_pen) = &self.services.is_pen {
+            touch.classify(&raw.events, is_pen);
+        }
+        touch.set_drawing(self.session.state().ok().map(|st| (st.uid, st.space.clone())));
+        touch.filter(&mut raw.events, now, canvas, &|p| canvas::touch_target(self, ctx, p));
         if touch.take_dismissed() {
             egui::Popup::close_all(ctx);
+            canvas::close_menus(self);
         }
         self.touch = touch;
     }

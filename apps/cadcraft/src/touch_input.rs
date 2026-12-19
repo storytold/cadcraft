@@ -3,8 +3,9 @@
 //! winit reports a pen on Windows as a touch, with the pointer id as the touch's id; Windows says
 //! which device that pointer is. Elsewhere winit reports a pen as a mouse, so a touch is a finger.
 
-/// Whether the touch with winit's id `id` is a pen's; a touch Windows no longer knows counts as a
-/// finger's.
+/// Whether the touch with winit's id `id` is a pen's. Windows knows a pen for as long as it is in
+/// range, so also while it hovers before and after a touch; one it no longer knows counts as a
+/// finger.
 #[cfg(target_os = "windows")]
 pub fn is_pen(id: u64) -> bool {
     use windows::Devices::Input::{PointerDevice, PointerDeviceType};

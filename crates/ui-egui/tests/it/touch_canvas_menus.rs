@@ -2,6 +2,7 @@
 //! on that menu: the virtual mouse leaves it alone, so it reaches the row under the finger.
 
 use cadcraft_engine::Session;
+use cadcraft_ui_egui::dyninput::OptionsMenu;
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Event, Pos2, Rect, TouchDeviceId, TouchId, TouchPhase, pos2};
 
@@ -38,4 +39,18 @@ fn a_touch_on_the_bare_canvas_drives_the_crosshair() {
     app.touch_hook(&ctx, &mut raw);
     assert!(!app.touch.passing());
     assert!(app.touch.crosshair().is_some());
+}
+
+#[test]
+fn a_touch_beside_an_open_dynamic_input_menu_closes_it() {
+    let ctx = egui::Context::default();
+    let mut app = app();
+    app.cmd.options = OptionsMenu::open(&["Close".to_string(), "Undo".to_string()]);
+    assert!(app.cmd.options.is_some());
+    app.touch_hook(&ctx, &mut touch_start(pos2(450.0, 330.0)));
+    assert!(app.cmd.options.is_some(), "a touch on a row is the row's");
+    app.touch = Default::default();
+    app.touch_hook(&ctx, &mut touch_start(pos2(100.0, 100.0)));
+    assert!(app.cmd.options.is_none());
+    assert!(!app.touch.passing(), "the touch is the crosshair's");
 }
