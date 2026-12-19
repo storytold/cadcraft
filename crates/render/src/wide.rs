@@ -75,8 +75,20 @@ pub(crate) fn second_vertex_at(p: &LwPolyline, tol: f64) -> f64 {
     first.tessellate(tol).windows(2).map(|w| if let [a, b] = w { a.dist(*b) } else { 0.0 }).sum()
 }
 
-/// Triangles for the dashes of a wide polyline drawn with `lt` at `scale`, a line across the band
-/// for each dot, and the centre line of each dash. With PLINEGEN the pattern runs along the whole
+/// What [`dashed`] lays out.
+#[derive(Default)]
+pub(crate) struct Dashed {
+    /// Triangles of the dashes.
+    pub tris: Vec<Vec2>,
+    /// A line across the band for each dot (a point where the band has no width).
+    pub ticks: Vec<Vec<Vec2>>,
+    /// The centre line of each dash.
+    pub centres: Vec<Vec<Vec2>>,
+    /// The parts of the dashes where the polyline has no width, as lines.
+    pub thin: Vec<Vec<Vec2>>,
+}
+
+/// The dashes of a wide polyline drawn with `lt` at `scale` (see [`Dashed`]). With PLINEGEN the pattern runs along the whole
 /// polyline (stretched around a closed one from its second vertex, as a thin one is); otherwise
 /// it restarts at every vertex. A pattern shorter than `min_pattern` fills the whole band, as does
 /// a run past a dash limit (`dash_budget`, see [`linetype::Budget`]); a pattern of gaps only draws
@@ -88,7 +100,7 @@ pub(crate) fn dashed(
     scale: f64,
     min_pattern: f64,
     dash_budget: &mut impl linetype::Budget,
-) -> (Vec<Vec2>, Vec<Vec<Vec2>>, Vec<Vec<Vec2>>) {
+) -> Dashed {
     let mut budget = MAX_TESSELLATED_POINTS;
     let mut runs = segments(p, tol, &mut budget);
     let mut how = Layout::Open;
@@ -103,9 +115,7 @@ pub(crate) fn dashed(
         }
         runs = vec![whole];
     }
-    let mut tris = Vec::new();
-    let mut ticks = Vec::new();
-    let mut centres = Vec::new();
+    let mut out = Dashed::default();
     for run in &runs {
         let len = run.last().map(|x| x.s).unwrap_or(0.0);
         let dashes = linetype::ranges(len, lt, scale, min_pattern, how, dash_budget).unwrap_or_else(|| vec![(0.0, len)]);
@@ -113,7 +123,7 @@ pub(crate) fn dashed(
             if b - a <= 1e-12 {
                 if let Some(x) = at(run, a) {
                     let (l, r) = edges(&x);
-                    ticks.push(if x.hw > 0.0 { vec![l, r] } else { vec![x.p] });
+                    out.ticks.push(if x.hw > 0.0 { vec![l, r] } else { vec![x.p] });
                 }
                 continue;
             }
@@ -126,16 +136,35 @@ pub(crate) fn dashed(
                 if let [x, y] = w {
                     let (a0, a1) = edges(x);
                     let (b0, b1) = edges(y);
-                    tris.extend_from_slice(&[a0, a1, b1, a0, b1, b0]);
+                    out.tris.extend_from_slice(&[a0, a1, b1, a0, b1, b0]);
                 }
             }
-            centres.push(pts.iter().map(|x| x.p).collect());
-            if tris.len() > 6_000_000 {
-                return (tris, ticks, centres);
+            out.centres.push(pts.iter().map(|x| x.p).collect());
+            thin_parts(&pts, &mut out.thin);
+            if out.tris.len() > 6_000_000 {
+                return out;
             }
         }
     }
-    (tris, ticks, centres)
+    out
+}
+
+/// The stretches of a dash (its samples `pts`) between samples without width, each as a line.
+fn thin_parts(pts: &[Sample], out: &mut Vec<Vec<Vec2>>) {
+    let mut part: Vec<Vec2> = Vec::new();
+    for w in pts.windows(2) {
+        if let [x, y] = w && x.hw <= 0.0 && y.hw <= 0.0 {
+            if part.is_empty() {
+                part.push(x.p);
+            }
+            part.push(y.p);
+        } else if !part.is_empty() {
+            out.push(std::mem::take(&mut part));
+        }
+    }
+    if !part.is_empty() {
+        out.push(part);
+    }
 }
 
 #[cfg(test)]

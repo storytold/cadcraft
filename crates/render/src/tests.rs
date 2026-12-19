@@ -2693,6 +2693,37 @@ fn wide_polyline_zero_width_segment_dots_are_drawn_once() {
     }
 }
 
+/// #4280: with PLINEGEN the dashes of the segment without width follow the pattern laid along the
+/// whole polyline, as the band's do, not a pattern restarted at that segment.
+#[test]
+fn wide_polyline_zero_width_segment_follows_plinegen_pattern() {
+    let mut d = Drawing::new_imperial();
+    d.linetypes.extend(cadcraft_doc::library::standard_linetypes().into_iter().filter(|l| l.name == "DASHDOT"));
+    let mut wide = PolyVertex::new(Vec2::new(0.0, 0.0));
+    wide.start_width = 0.5;
+    wide.end_width = 0.5;
+    let vertices = vec![wide, PolyVertex::new(Vec2::new(10.5, 0.0)), PolyVertex::new(Vec2::new(10.5, 10.0))];
+    let p = cadcraft_doc::LwPolyline { vertices, closed: false, const_width: 0.0, elevation: 0.0, plinegen: true };
+    let common = Common { linetype: "DASHDOT".into(), ..Default::default() };
+    d.add(&Space::Model, common, EntityKind::LwPolyline(p)).unwrap();
+    let opts = Options { lineweights: true, ..screen(0.01, None) };
+    for l in [build_plot(&d, &Space::Model, &opts), build(&d, &Space::Model, &Options { min_dash: 0.0, ..opts.clone() })] {
+        // The pattern is 1 long and starts at 0.5 on the segment (the polyline is 20.5 long, so its
+        // dashes start at whole numbers): each dash of the segment starts at y = 0.5 + k.
+        let on_segment = |p: &&DPrim| p.kind == Kind::Polyline && l.points(p).iter().all(|q| (q.x - 10.5).abs() < 1e-9);
+        let dashes: Vec<&DPrim> = l.prims.iter().filter(on_segment).collect();
+        assert!(dashes.len() >= 5, "the dashes of the segment without width");
+        for dash in dashes {
+            let y = l.points(dash).iter().map(|q| q.y).fold(f64::MAX, f64::min);
+            assert!(((y - 0.5) - (y - 0.5).round()).abs() < 1e-6, "a dash starts at {y}");
+        }
+        let dots: Vec<Vec2> = l.prims.iter().filter(|p| p.kind == Kind::Point).flat_map(|p| l.points(p).iter().copied()).collect();
+        for (i, a) in dots.iter().enumerate() {
+            assert!(dots.iter().skip(i + 1).all(|b| (a.x - b.x).abs() > 1e-9 || (a.y - b.y).abs() > 1e-9), "no dot twice");
+        }
+    }
+}
+
 /// Each primitive stroked or filled on its own, as `render` did before it batched hairlines.
 fn render_one_by_one(list: &DisplayList, view: &View, o: &RasterOptions) -> tiny_skia::Pixmap {
     use tiny_skia::{FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};

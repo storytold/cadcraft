@@ -196,14 +196,10 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                     // Dashed: each dash a filled piece of the band; dots a line across it.
                     Some(lt) => {
                         let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
-                        let (tris, ticks, centres) = wide::dashed(p, tol, lt, ltscale, min, b);
-                        b.tris(ctx, rgb, &tris);
-                        if hairline {
-                            for c in &centres {
-                                b.hairline(ctx, rgb, c);
-                            }
-                        }
-                        for t in &ticks {
+                        let dashed = wide::dashed(p, tol, lt, ltscale, min, b);
+                        b.tris(ctx, rgb, &dashed.tris);
+                        dash_centres(b, ctx, (rgb, lw), hairline, p.plinegen, &dashed);
+                        for t in &dashed.ticks {
                             match t.as_slice() {
                                 [q] => b.point(ctx, rgb, *q),
                                 _ => b.polyline(ctx, rgb, lw, t),
@@ -220,7 +216,8 @@ fn entity_parts(b: &mut Builder, ctx: &Ctx, e: &Entity) {
                 }
                 // Without that hairline, its segments without width (no band) still show: their
                 // centre line, as a polyline without width draws, with the object's lineweight (#4280).
-                thin_runs_without_hairline(p, hairline).iter().for_each(|run| centre_line(b, run, false));
+                let banded = lt.as_ref().filter(|_| b.opts.linetypes && p.plinegen).map(|l| (l, ltscale));
+                thin_pass(b, ctx, &thin_runs_without_hairline(p, hairline), banded, (tol, rgb, lw), &|b, run| centre_line(b, run, false));
             } else if b.opts.fill
                 && let Some(thin) = wide_outline(b, ctx, p, (lt.as_ref().filter(|_| b.opts.linetypes), ltscale), tol, rgb, lw)
             {
@@ -333,8 +330,8 @@ fn wide_outline(
     let (tris, ticks) = match lt {
         Some(lt) => {
             let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
-            let (tris, ticks, _) = wide::dashed(p, tol, lt, ltscale, min, b);
-            (tris, ticks)
+            let dashed = wide::dashed(p, tol, lt, ltscale, min, b);
+            (dashed.tris, dashed.ticks)
         }
         None => (fill::wide_polyline(p, tol), Vec::new()),
     };
@@ -352,6 +349,46 @@ fn wide_outline(
         }
     }
     Some(thin_runs(p))
+}
+
+/// The centre lines the dashes of a band need: a hairline each on screen. Without it (plots and
+/// exports), the parts of the dashes without width, which have no band to show them: with PLINEGEN
+/// the pattern runs along the whole polyline, so they come from the band's own layout (a restarted
+/// pattern would put them out of step with the dashes); without it they are drawn run by run.
+fn dash_centres(b: &mut Builder, ctx: &Ctx, ink: (Ink, f32), hairline: bool, plinegen: bool, dashed: &wide::Dashed) {
+    if hairline {
+        dashed.centres.iter().for_each(|c| b.hairline(ctx, ink.0, c));
+    } else if plinegen {
+        dashed.thin.iter().for_each(|t| b.polyline(ctx, ink.0, ink.1, t));
+    }
+}
+
+/// The runs of `p` without width that have no hairline, each as a centre line drawn by `centre`
+/// (#4280). `banded`: the linetype and scale when [`dash_centres`] draws their dashes already
+/// (PLINEGEN); only the text and shapes embedded in the linetype are drawn here, laid out per run.
+/// `at`: the tolerance, ink and lineweight.
+fn thin_pass(
+    b: &mut Builder,
+    ctx: &Ctx,
+    runs: &[cadcraft_doc::LwPolyline],
+    banded: Option<(&cadcraft_doc::Linetype, f64)>,
+    at: (f64, Ink, f32),
+    centre: &dyn Fn(&mut Builder, &cadcraft_doc::LwPolyline),
+) {
+    let (tol, rgb, lw) = at;
+    for run in runs {
+        let Some((lt, ltscale)) = banded else {
+            centre(b, run);
+            continue;
+        };
+        if b.opts.text {
+            let min = b.opts.min_dash / ctx.xf.scale_factor().max(1e-12);
+            let pts = Polyline { vertices: run.vertices.clone(), closed: false }.tessellate(tol);
+            for sh in linetype_text::texts(ctx.d, &pts, lt, ltscale, min, Layout::Open) {
+                b.shaped(ctx, rgb, lw, &sh);
+            }
+        }
+    }
 }
 
 /// The runs of `p` without width that need their own centre line: none while the hairline is drawn.
