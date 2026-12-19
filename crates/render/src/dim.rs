@@ -76,6 +76,9 @@ pub struct DimGeometry {
     /// A linear dimension's whole dimension line (its two feet), drawn or not: with DIMSD1 and
     /// DIMSD2 both on nothing of it is drawn, yet the text above and below `\X` still sits by it.
     pub dim_axis: Option<(Vec2, Vec2)>,
+    /// DIMTMOVE 2 moved the text off the dimension line (#2513): `\X` leaves it at that distance
+    /// rather than treating it as text centred on the line.
+    text_moved_off_line: bool,
 }
 
 impl DimGeometry {
@@ -492,6 +495,14 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
             let across = (b - a).normalized().perp().dot(n).abs() < 0.5;
             let below_mid = if across && st.text_just >= 3 && !d.user_text_pos {
                 text_mid - n * (ha / 2.0 + gap + hb / 2.0)
+            } else if g.text_moved_off_line {
+                // Text DIMTMOVE 2 moved off the line stays at its distance (#2513); the part below
+                // goes to the other side of the dimension line, DIMGAP clear of it by its own
+                // extent across the line, which for turned text is along its rows.
+                let m = (b - a).normalized().perp();
+                let side = if (text_mid - f).dot(m) < 0.0 { -1.0 } else { 1.0 };
+                let x = Vec2::from_angle(text_angle);
+                f - m * (side * (gap + (wb * x.dot(m).abs() + hb * n.dot(m).abs()) / 2.0))
             } else {
                 let off = (text_mid - f).dot(n);
                 // Text centred on the line moves above it; text already off it stays where it is.
