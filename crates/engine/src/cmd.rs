@@ -26,6 +26,7 @@ pub mod interface;
 mod layer;
 pub(crate) use layer::valid_name as valid_layer_name;
 mod layout;
+pub(crate) use layout::parse_scale;
 mod lisp;
 mod merge;
 mod mleader_content;

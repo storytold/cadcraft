@@ -6,12 +6,13 @@ use std::collections::{BTreeSet, HashMap};
 use cadcraft_color::Color;
 use cadcraft_doc::{
     AnnoScale, Arc, Circle, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Hatch, Insert, Line, Lineweight, MText, Text,
-    Transparency, VAlign,
+    Transparency, VAlign, Viewport,
 };
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::{parse_color, parse_transparency};
+use crate::cmd::layout::{MIN_VIEW, parse_scale, view_height_at};
 use crate::cmd::{bad, point_value, str_param, targets};
 use crate::properties::{LINE_PITCH, is_dim_linetype, join_post, split_post};
 use crate::{Result, Session};
@@ -49,8 +50,10 @@ const SET_KEYS: &[&str] = &[
     "altPrefix",
     "altSuffix",
     "xdata",
-    // An insert's or hatch's scale; a dimension's overall scale is `dimScale` (or DIMSCALE).
+    // An insert's, hatch's or layout viewport's scale; a dimension's overall scale is `dimScale`
+    // (or DIMSCALE).
     "scale",
+    "locked",
 ];
 
 /// The dimension style variables of a call, checked once: canonical field names with their
@@ -218,6 +221,8 @@ struct Call<'a> {
     dim_vars: DimVars,
     prep: Prepared,
     anno_scale: AnnoScale,
+    /// The scale the call's viewports take, when it is theirs to take.
+    viewport_scale: Option<f64>,
 }
 
 /// The keys some object took.
@@ -297,6 +302,12 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     if hs.is_empty() {
         return Err(bad("properties.set", "nothing selected"));
     }
+    // Every check reads the drawing first: a refused call leaves no empty undo step.
+    let d = s.doc()?;
+    // `scale` is a viewport's only when the call names viewports alone, the selection
+    // `properties.describe` gives the row: beside any other object, even one left out below,
+    // it keeps the meaning it has for an insert or a hatch.
+    let viewports_only = hs.iter().all(|h| matches!(d.entity(*h).map(|e| &e.kind), Some(EntityKind::Viewport(_))));
     let (hs, left_out) = LeftOut::split(s, hs)?;
     let color = p.get("color").map(|c| parse_color(c).ok_or_else(|| bad("properties.set", "bad colour"))).transpose()?;
     let transparency = p
@@ -309,8 +320,6 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         .transpose()?;
     let lineweight =
         p.get("lineweight").map(|v| crate::cmd::layer::parse_lw(v).ok_or_else(|| bad("properties.set", "bad lineweight"))).transpose()?;
-    // Every check reads the drawing first: a refused call leaves no empty undo step.
-    let d = s.doc()?;
     // An explicit object linetype must be ByLayer, ByBlock or a loaded definition (as `linetype current` requires).
     let linetype = str_param(p, "linetype")
         .map(|n| {
@@ -368,6 +377,39 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
+    // A viewport scale goes to every viewport of the call or to none: a locked one keeps its
+    // scale, as `viewport.set` has it, unless the call unlocks it, and one that `mspace` can't
+    // enter, or whose view at that scale it can't enter or whose scale would then be none to
+    // show, can't take it. A call that asks only for a scale that is none is refused: it would
+    // change nothing and still take an undo step. With another key, the key is reported as
+    // ignored.
+    let viewports: Vec<(Handle, &Viewport)> = hs
+        .iter()
+        .filter_map(|h| match d.entity(*h).map(|e| &e.kind) {
+            Some(EntityKind::Viewport(v)) if viewports_only && !v.is_sheet() => Some((*h, v)),
+            _ => None,
+        })
+        .collect();
+    let only_scale = p.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "handles" | "handle" | "scale")));
+    let viewport_scale = match p.get("scale").filter(|v| !v.is_null() && !viewports.is_empty()) {
+        Some(v) => match parse_scale(v) {
+            None if only_scale => return Err(bad("properties.set", "a viewport scale is a positive number or a ratio such as 1:50")),
+            scale => scale,
+        },
+        None => None,
+    };
+    if let Some(scale) = viewport_scale {
+        let unlocks = p.get("locked").and_then(Value::as_bool) == Some(false);
+        for (h, v) in &viewports {
+            if v.locked && !unlocks {
+                return Err(bad("properties.set", format!("viewport {} is locked", h.hex())));
+            }
+            let taken = |vh: f64| vh > MIN_VIEW && (v.height / vh).is_normal();
+            if v.height <= MIN_VIEW || !view_height_at(v, scale).is_some_and(taken) {
+                return Err(bad("properties.set", format!("viewport {} can't show the model at that scale", h.hex())));
+            }
+        }
+    }
     let hatch_lines = str_param(p, "pattern").and_then(|n| crate::cmd::hatch::drawing_lines(d, n.trim()));
     // A pattern must be one each hatch can take, as HATCHEDIT refuses others.
     if let Some(v) = str_param(p, "pattern").filter(|v| !v.trim().is_empty())
@@ -382,7 +424,21 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let prep = Prepared::new(d, p, &hs);
     let anno_scale = d.current_anno_scale();
-    let c = Call { hatch_lines, p, color, transparency, thickness, lineweight, linetype, dim_style, text_style, dim_vars, prep, anno_scale };
+    let c = Call {
+        hatch_lines,
+        p,
+        color,
+        transparency,
+        thickness,
+        lineweight,
+        linetype,
+        dim_style,
+        text_style,
+        dim_vars,
+        prep,
+        anno_scale,
+        viewport_scale,
+    };
     // A failed call changes nothing (a command's error doesn't undo what it did), so the drawing
     // is taken for writing, and the layer made, only after every check.
     let d = s.doc_mut()?;
@@ -417,6 +473,7 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
                 EntityKind::Insert(i) => insert(i, &c, &mut used),
                 EntityKind::Dimension(dm) => dimension(dm, &c, h, &mut used),
                 EntityKind::Hatch(ha) => hatch(ha, &c, &mut used),
+                EntityKind::Viewport(v) => viewport(v, &c, &mut used),
                 _ => {}
             }
             if let Some(changes) = &xd {
@@ -430,6 +487,22 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
         .map(|o| o.keys().map(String::as_str).filter(|k| !matches!(*k, "handles" | "handle") && !used.contains(k)).collect())
         .unwrap_or_default();
     Ok(left_out.result(hs.len(), &ignored))
+}
+
+/// A layout viewport's lock and scale (paper units per model unit, or a ratio such as "1:50").
+/// The sheet's own viewport has neither.
+fn viewport(v: &mut Viewport, c: &Call<'_>, used: &mut Used<'_>) {
+    if v.is_sheet() {
+        return;
+    }
+    if let Some(locked) = c.p.get("locked").and_then(Value::as_bool) {
+        v.locked = locked;
+        used.insert("locked");
+    }
+    if let Some(vh) = c.viewport_scale.and_then(|scale| view_height_at(v, scale)) {
+        v.view_height = vh;
+        used.insert("scale");
+    }
 }
 
 /// A multileader's text: its contents (#1081) and height.
