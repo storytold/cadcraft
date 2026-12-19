@@ -226,9 +226,12 @@ pub fn standard_patterns() -> Vec<HatchPattern> {
 /// AR-CONC, concrete: stones (small triangles, sides about 0.5 to 0.75) about two units apart
 /// and dots about one unit apart, so an object a few units across shows the pattern at scale 1.
 /// (It was a few long strokes several units apart, which left such objects nearly blank, #3140.)
+/// Both stones repeat on one lattice (the second is drawn on the basis `b − a`, `−a` of the
+/// first's `a`, `b`) with the second in the middle of each cell, so no two stones cross.
 fn ar_conc() -> Vec<PatternLine> {
-    let mut lines = stone((2.3, 0.0), (0.8, 2.0), 0.3, (0.0, 0.0)).to_vec();
-    lines.extend(stone((2.1, -0.9), (1.2, 1.7), 0.22, (1.3, 1.1)));
+    let (a, b) = ((2.3, 0.0), (0.8, 2.0));
+    let mut lines = stone(a, b, 0.3, (0.0, 0.0)).to_vec();
+    lines.extend(stone((b.0 - a.0, b.1 - a.1), (-a.0, -a.1), 0.25, (2.0, 1.1)));
     lines.extend([
         pl(0.0, (0.45, 0.3), (0.61, 1.13), &[0.0, -1.73]),
         pl(63.0, (1.6, 0.35), (0.47, 1.29), &[0.0, -2.11]),
