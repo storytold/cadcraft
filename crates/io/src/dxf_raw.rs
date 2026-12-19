@@ -995,8 +995,9 @@ fn constraint_nodes(sec: &[Tag]) -> Option<Vec<(usize, usize, bool)>> {
 /// The identities across saves (an attribute's handle is new each time) of the ATTRIB records
 /// among `recs` (type, groups, payload), in order: the reference's handle, the tag and the
 /// attribute's place among the reference's attributes with that tag (a block can have two
-/// attributes with one tag; reading and writing keep their order). An attribute without an
-/// owner group belongs to the INSERT it follows, the owner it is written with.
+/// attributes with one tag; reading and writing keep their order). An attribute belongs to the
+/// INSERT it follows, as the reader assigns it, whatever its own owner group says; only an
+/// attribute that follows no INSERT falls back to that group.
 fn attrib_keys<'a, T>(recs: impl Iterator<Item = (&'a str, &'a [Tag], T)>) -> Vec<(T, String)> {
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut insert: Option<String> = None;
@@ -1005,7 +1006,7 @@ fn attrib_keys<'a, T>(recs: impl Iterator<Item = (&'a str, &'a [Tag], T)>) -> Ve
         match kind {
             "INSERT" => insert = head(t).handle,
             "ATTRIB" => {
-                let owner = head(t).owner.or_else(|| insert.clone()).unwrap_or_default();
+                let owner = insert.clone().or_else(|| head(t).owner).unwrap_or_default();
                 let base = format!("{owner}/{}", up(&val(t, 2).unwrap_or_default()));
                 let n = seen.entry(base.clone()).or_insert(0);
                 out.push((payload, format!("{base}/{n}")));
