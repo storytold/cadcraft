@@ -26,12 +26,144 @@ pub fn route(app: &mut CadApp, id: &str) -> Result<Value, String> {
         "import" | "imp" => app
             .pick_then(Pick::Open, |app, path| app.run("import", json!({ "path": path })))
             .unwrap_or_else(|| no_picker(app, "IMPORT", r#"import {"path": "parts.dxf"}"#)),
+        "pdfimport" | "pdfi" => app
+            .pick_then(Pick::Open, |app, path| {
+                let doc = app.session.state().ok().map(|s| s.uid);
+                PDF_PENDING.with(|pending| {
+                    *pending.borrow_mut() = Some(PdfImport {
+                        doc,
+                        path,
+                        page: 1,
+                        scale: 1.0,
+                        at: [0.0, 0.0],
+                        password: String::new(),
+                        text: true,
+                        fills: true,
+                        lineweights: true,
+                        focus_page: true,
+                        error: None,
+                    });
+                });
+                app.ui.dialog = Some("pdfimport".into());
+                Ok(Value::Null)
+            })
+            .unwrap_or_else(|| no_picker(app, "PDFIMPORT", r#"pdfimport {"path": "plan.pdf", "page": 1}"#)),
         "publish" => app
             .pick_then(Pick::Save(format!("{stem}.pdf")), |app, path| app.run("publish", json!({ "path": path })))
             .unwrap_or_else(|| no_picker(app, "PUBLISH", "publish {}")),
         _ => app
-            .pick_then(Pick::Save(format!("{stem}.svg")), |app, path| app.run("export", json!({ "path": path })))
+            .pick_then(Pick::Save(format!("{stem}.svg")), |app, path| {
+                let params = version_params(&app.ui, &path);
+                app.run("export", params)
+            })
             .unwrap_or_else(|| no_picker(app, "EXPORT", r#"export {"format": "svg"}"#)),
+    }
+}
+
+/// A chosen PDF and the editable content requested from its page.
+struct PdfImport {
+    /// The drawing the window was opened for; the page goes there even if another is shown now.
+    doc: Option<u64>,
+    path: String,
+    page: u32,
+    scale: f64,
+    at: [f64; 2],
+    password: String,
+    text: bool,
+    fills: bool,
+    lineweights: bool,
+    focus_page: bool,
+    error: Option<String>,
+}
+
+thread_local! {
+    static PDF_PENDING: std::cell::RefCell<Option<PdfImport>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Show page and content options before adding the selected PDF page to the drawing.
+pub fn pdf_dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+    let Some(mut state) = PDF_PENDING.with(|pending| pending.borrow_mut().take()) else {
+        *open = false;
+        return;
+    };
+    let name = std::path::Path::new(&state.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let (mut import, mut cancel) = (false, false);
+    egui::Window::new(crate::tl!("Import PDF")).id(egui::Id::unique("cc_pdf_import")).open(open).collapsible(false).resizable(false).show(
+        ctx,
+        |ui| {
+            ui.label(&name);
+            ui.horizontal(|ui| {
+                let label = ui.label(crate::tl!("Page number"));
+                let page = ui.add(egui::DragValue::new(&mut state.page).range(1..=100_000)).labelled_by(label.id);
+                if state.focus_page {
+                    page.request_focus();
+                    state.focus_page = false;
+                }
+            });
+            ui.horizontal(|ui| {
+                let label = ui.label(crate::tl!("Scale factor"));
+                ui.add(egui::DragValue::new(&mut state.scale).speed(0.1).range(1e-9..=1e9).clamp_existing_to_range(false)).labelled_by(label.id);
+            });
+            ui.horizontal(|ui| {
+                let label = ui.label(crate::tl!("Insertion X"));
+                ui.add(egui::DragValue::new(&mut state.at[0]).speed(1.0).range(-1e9..=1e9).clamp_existing_to_range(false)).labelled_by(label.id);
+                let label = ui.label(crate::tl!("Insertion Y"));
+                ui.add(egui::DragValue::new(&mut state.at[1]).speed(1.0).range(-1e9..=1e9).clamp_existing_to_range(false)).labelled_by(label.id);
+            });
+            ui.horizontal(|ui| {
+                let label = ui.label(crate::tl!("Password"));
+                ui.add(egui::TextEdit::singleline(&mut state.password).password(true)).labelled_by(label.id);
+            });
+            ui.checkbox(&mut state.text, crate::tl!("Import text as TEXT"));
+            ui.checkbox(&mut state.fills, crate::tl!("Import filled shapes as solid hatches"));
+            ui.checkbox(&mut state.lineweights, crate::tl!("Use the PDF's line widths"));
+            if let Some(error) = &state.error {
+                let t = crate::theme::Tokens::get();
+                let shown = ui.label(egui::RichText::new(crate::tf!("Import failed: {error}", error = error)).color(t.warn));
+                // Focus stays on the Import button, so the failure is announced.
+                ui.ctx().accesskit_node_builder(shown.id, |node| node.set_live(egui::accesskit::Live::Assertive));
+            }
+            ui.horizontal(|ui| {
+                import = ui.button(crate::tl!("Import Page")).clicked();
+                cancel = ui.button(crate::tl!("Cancel")).clicked();
+            });
+        },
+    );
+    if crate::framework::escape_pressed(ctx) {
+        cancel = true;
+    }
+    if import {
+        let mut params = json!({ "path": state.path, "page": state.page, "scale": state.scale, "at": state.at, "text": state.text, "fills": state.fills, "lineweights": state.lineweights });
+        if !state.password.is_empty() {
+            params["password"] = json!(state.password);
+        }
+        let index = state.doc.and_then(|uid| app.session.docs.iter().position(|d| d.uid == uid));
+        let result = match index {
+            None => Err(crate::tl!("The drawing this window was opened for is closed; nothing was imported.").to_string()),
+            Some(i) if i != app.session.active => app.run("document.switch", json!({ "index": i })).and_then(|_| app.run("pdfimport", params)),
+            Some(_) => app.run("pdfimport", params),
+        };
+        match result {
+            Ok(_) => *open = false,
+            Err(error) => state.error = Some(error),
+        }
+    }
+    if cancel {
+        *open = false;
+    }
+    if *open {
+        PDF_PENDING.with(|pending| *pending.borrow_mut() = Some(state));
+    }
+}
+
+/// SAVEAS or EXPORT parameters for a path picked in the Save or Export dialog: a DXF or DWG file is
+/// written in the version chosen under File ▸ Default Save Format (#3213), whatever version the
+/// drawing was read in; other formats have no version.
+pub(crate) fn version_params(ui: &crate::UiState, path: &str) -> Value {
+    let drawing_file = matches!(cadcraft_doc::Format::from_path(path), Some(cadcraft_doc::Format::Dxf | cadcraft_doc::Format::Dwg));
+    match crate::SaveVersion::parse(&ui.save_version) {
+        Some(v) if drawing_file => json!({ "path": path, "version": v.year() }),
+        _ => json!({ "path": path }),
     }
 }
 
@@ -88,8 +220,20 @@ fn preview_texture(ctx: &egui::Context, png: &[u8]) -> Result<TextureHandle, Str
         return Err("the preview is not a PNG".into());
     }
     let img = cadcraft_io::raster::decode(png).map_err(|e| e.to_string())?;
-    let size = [img.width() as usize, img.height() as usize];
-    Ok(ctx.load_texture("plot-preview", egui::ColorImage::from_rgba_unmultiplied(size, img.rgba()), egui::TextureOptions::LINEAR))
+    let (w, h) = (img.width(), img.height());
+    // A long sheet (a 5 m strip is 10000 pixels at the preview's least 50 dpi) is shown smaller
+    // than the largest texture the graphics device takes, as it would be shown anyway.
+    let side = u32::try_from(ctx.input(|i| i.max_texture_side)).unwrap_or(u32::MAX).max(1);
+    if w.max(h) <= side {
+        let size = [w as usize, h as usize];
+        return Ok(ctx.load_texture("plot-preview", egui::ColorImage::from_rgba_unmultiplied(size, img.rgba()), egui::TextureOptions::LINEAR));
+    }
+    let k = f64::from(side) / f64::from(w.max(h));
+    let fit = |v: u32| ((f64::from(v) * k).round() as u32).clamp(1, side);
+    let full = image::ImageBuffer::<image::Rgba<u8>, &[u8]>::from_raw(w, h, img.rgba()).ok_or("the preview is not an image")?;
+    let small = image::imageops::resize(&full, fit(w), fit(h), image::imageops::FilterType::Triangle);
+    let size = [small.width() as usize, small.height() as usize];
+    Ok(ctx.load_texture("plot-preview", egui::ColorImage::from_rgba_unmultiplied(size, small.as_raw()), egui::TextureOptions::LINEAR))
 }
 
 /// The Plot Preview window: the sheet as it plots, with Print and Close.
@@ -124,7 +268,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             close = ui.button("Close").clicked();
         });
     });
-    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+    if crate::framework::escape_pressed(ctx) {
         close = true;
     }
     if close || print {
@@ -184,6 +328,20 @@ mod tests {
         assert!(super::preview_texture(&ctx, b"not a PNG").is_err());
     }
 
+    /// A long sheet's preview (a 5 m strip is 10000 pixels at the preview's least 50 dpi) is
+    /// shown smaller than the largest texture the graphics device takes, not refused by it.
+    #[test]
+    fn a_long_sheet_preview_fits_the_largest_texture() {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput { max_texture_side: Some(1024), ..Default::default() });
+        for ((w, h), want) in [((5000, 20), [1024, 4]), ((20, 5000), [4, 1024]), ((8000, 1), [1024, 1]), ((1024, 10), [1024, 10])] {
+            let mut png = Vec::new();
+            cadcraft_render::raster::write_rgba_png(&mut png, w, h, &vec![200; (w * h * 4) as usize]).unwrap();
+            assert_eq!(super::preview_texture(&ctx, &png).unwrap().size(), want, "{w} x {h}");
+        }
+        ctx.end_pass().textures_delta.clear();
+    }
+
     #[test]
     fn typed_and_menu_commands_ask_json_calls_never_do() {
         let (mut app, asked) = app();
@@ -230,6 +388,17 @@ mod tests {
             ..Services::default()
         };
         (CadApp::new(Session::new(), services), asked, answer)
+    }
+
+    #[test]
+    fn export_writes_drawing_files_in_the_default_save_version() {
+        // #3213: File ▸ Default Save Format ▸ 2000 makes Export write an R2000 DXF or DWG.
+        let ui = crate::UiState { save_version: "2000".into(), ..crate::UiState::default() };
+        assert_eq!(super::version_params(&ui, "/tmp/plan.dxf"), json!({ "path": "/tmp/plan.dxf", "version": "2000" }));
+        assert_eq!(super::version_params(&ui, "/tmp/plan.DWG"), json!({ "path": "/tmp/plan.DWG", "version": "2000" }));
+        // Images and PDF have no version.
+        assert_eq!(super::version_params(&ui, "/tmp/plan.svg"), json!({ "path": "/tmp/plan.svg" }));
+        assert_eq!(super::version_params(&ui, "/tmp/plan.pdf"), json!({ "path": "/tmp/plan.pdf" }));
     }
 
     fn status(app: &CadApp) -> &str {
