@@ -144,7 +144,7 @@ impl Prepared {
                     let height = num("height").filter(|x| *x > 0.0).unwrap_or(t.height);
                     let width_factor = num("widthFactor").filter(|x| *x > 0.0).unwrap_or(t.width_factor);
                     let rotation = num("rotation").map_or(t.rotation, f64::to_radians);
-                    let font = cadcraft_fonts::TextFont::resolve(&d.text_style(style).cloned().unwrap_or_default().font);
+                    let font = cadcraft_render::style_font(&d.text_style(style).cloned().unwrap_or_default());
                     let w = cadcraft_fonts::text_width(&font, value, height, width_factor);
                     let w = if w.is_finite() && w > 1e-9 { w } else { height.max(1e-9) };
                     out.ends.insert(*h, Vec2::polar(t.justify_point(), w, rotation));
@@ -568,15 +568,30 @@ fn arc(a: &mut Arc, c: &Call<'_>, used: &mut Used<'_>) {
 fn text(t: &mut Text, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
     let p = c.p;
     if let Some(v) = str_param(p, "text") {
-        t.value = v.to_string();
+        // set_value spends a justified text's insertion point to its alignment
+        // point, the writer's signal to recompute the baseline on save. UCS
+        // Object reads that spent state back as the computed baseline (in
+        // cmd::ucs), so the spent point is left as it is.
+        crate::cmd::blocks::attedit::set_value(t, v.to_string());
         used.insert("text");
     }
     if let Some(st) = &c.text_style {
-        t.style.clone_from(st);
+        // Only an actual change spends the baseline (as set_value does): a
+        // no-op edit keeps the stored point the writer would otherwise
+        // recompute with a substituted font. Style names compare
+        // case-insensitively (the table's "Standard" is an imported
+        // text's "standard"); on a match the stored spelling stays.
+        if !st.eq_ignore_ascii_case(&t.style) {
+            t.style.clone_from(st);
+            crate::cmd::blocks::attedit::spend_baseline(t);
+        }
         used.insert("style");
     }
     if let Some(x) = c.num("height").filter(|x| *x > 0.0) {
-        t.height = x;
+        if x != t.height {
+            t.height = x;
+            crate::cmd::blocks::attedit::spend_baseline(t);
+        }
         used.insert("height");
     }
     if let Some(x) = c.num("rotation") {
@@ -591,7 +606,10 @@ fn text(t: &mut Text, c: &Call<'_>, h: Handle, used: &mut Used<'_>) {
         used.insert("rotation");
     }
     if let Some(x) = c.num("widthFactor").filter(|x| *x > 0.0) {
-        t.width_factor = x;
+        if x != t.width_factor {
+            t.width_factor = x;
+            crate::cmd::blocks::attedit::spend_baseline(t);
+        }
         used.insert("widthFactor");
     }
     if let Some(x) = c.num("oblique").filter(|x| x.abs() <= 85.0) {
