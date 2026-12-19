@@ -98,6 +98,10 @@ impl Rasters {
     pub fn insert_ole(&mut self, key: OleKey, raster: Arc<Raster>) {
         Arc::make_mut(&mut self.ole).insert(key, raster);
     }
+    /// Whether any OLE picture is loaded: without one, no object needs its key (a hash of the whole object) made.
+    pub fn has_ole(&self) -> bool {
+        !self.ole.is_empty()
+    }
     pub fn len(&self) -> usize {
         self.files.len() + self.ole.len()
     }
@@ -120,5 +124,21 @@ impl PartialEq for Rasters {
 impl std::fmt::Debug for Rasters {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "Rasters({})", self.len())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ordinary IMAGE pixels are not OLE pictures: only an OLE picture makes the objects' keys worth making.
+    #[test]
+    fn only_an_ole_picture_counts_for_the_ole_gate() {
+        let mut r = Rasters::default();
+        let px = || Arc::new(Raster::new(1, 1, vec![0; 4]).unwrap());
+        r.insert("a.png", px());
+        assert!(!r.is_empty() && !r.has_ole(), "an image file alone: nothing to hash for");
+        r.insert_ole(OleKey { hash: 1, length: 1 }, px());
+        assert!(r.has_ole());
     }
 }

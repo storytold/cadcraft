@@ -407,7 +407,7 @@ fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeade
 /// per object and kept in the builder (the entities of a block are the same ones in every copy of it); a drawing without
 /// pictures hashes nothing.
 fn ole_picture<'a>(b: &mut Builder, ctx: &Ctx<'a>, u: &cadcraft_doc::Unknown) -> Option<&'a std::sync::Arc<cadcraft_doc::Raster>> {
-    if ctx.d.rasters.is_empty() {
+    if !ctx.d.rasters.has_ole() {
         return None;
     }
     // Where the tags and their last group live, and how many there are: a temporary copy of an object that took the

@@ -26,8 +26,10 @@ const MAX_WORK: u64 = 16 * MAX_PIXELS;
 /// Most dashes one stroked path is cut into; a line that would make more is drawn solid, and the picture is said to be drawn in
 /// part. (The dashes are made along the whole length of the path, also where it lies outside the bitmap.)
 const MAX_DASHES: f64 = 20_000.0;
-/// The work one dash counts for, in pixels touched: cutting a path into dashes is work the bitmap does not show.
-const DASH_WORK: f64 = 1024.0;
+/// The work one dash counts for, in pixels touched: cutting a path into dashes is work the bitmap does not show, but a
+/// dash is a few operations, far fewer than a pixel row (a dotted grid of hundreds of lines must be drawn whole, while
+/// [`MAX_DASHES`] per path and this cost per dash still end a file made of dash counts).
+const DASH_WORK: f64 = 16.0;
 /// A CAD text height is the height of the capitals, about 0.72 of the em the metafile gives.
 const CAP_HEIGHT: f64 = 0.72;
 
@@ -46,8 +48,9 @@ struct Painter {
     mask: Option<(ClipKey, Option<Arc<Mask>>)>,
     /// The fonts looked up so far, by the name the file gives (a few: a file's names are not trusted to be few).
     fonts: HashMap<String, TextFont>,
-    /// The tiles of pattern fills made into bitmaps, by the item they belong to: a tile is shared by every fill that uses it.
-    tiles: HashMap<usize, Arc<Pixmap>>,
+    /// The tiles of pattern fills made into bitmaps, by the address of the tile the reader shares between the fills of one
+    /// brush. The tile is kept with its bitmap, so its address cannot be given to another tile while the entry lives.
+    tiles: HashMap<*const craft_metafile::Tile, (Arc<craft_metafile::Tile>, Arc<Pixmap>)>,
 }
 
 /// The most fonts and tiles kept; past it the oldest are dropped all at once.
@@ -288,7 +291,7 @@ impl Painter {
         self.pm.draw_pixmap(0, 0, src.as_ref(), &paint, to, mask);
     }
 
-    fn pattern(&mut self, index: usize, path: &BezPath, even_odd: bool, tile: &craft_metafile::Tile, tf: Affine, mask: Option<&Mask>) {
+    fn pattern(&mut self, path: &BezPath, even_odd: bool, tile: &Arc<craft_metafile::Tile>, tf: Affine, mask: Option<&Mask>) {
         let Some(p) = skia_path(path) else { return };
         self.touch(p.bounds(), 0.0, mask);
         if self.spent() {
@@ -296,8 +299,9 @@ impl Painter {
             return;
         }
         // The tile is made into a bitmap once, and that costs its own pixels: the fills that share it do not pay again.
-        let src = match self.tiles.get(&index) {
-            Some(src) => src.clone(),
+        let key = Arc::as_ptr(tile);
+        let src = match self.tiles.get(&key) {
+            Some((_, src)) => src.clone(),
             None => {
                 self.charge(f64::from(tile.width) * f64::from(tile.height));
                 let Some(src) = pixmap(tile.width, tile.height, &tile.rgba).map(Arc::new) else {
@@ -307,7 +311,7 @@ impl Painter {
                 if self.tiles.len() >= MAX_CACHED {
                     self.tiles.clear();
                 }
-                self.tiles.insert(index, src.clone());
+                self.tiles.insert(key, (tile.clone(), src.clone()));
                 src
             }
         };
@@ -455,6 +459,32 @@ fn pixmap(width: u32, height: u32, rgba: &[u8]) -> Option<Pixmap> {
     Some(pm)
 }
 
+/// The path elements `craft-metafile` keeps when it places a picture; past it the rest of the items are left out without a
+/// word. (Its own limit, `MAX_PLACED_ELEMENTS`, is private: this is the same number.)
+const PLACED_ELEMENTS: usize = 500_000;
+
+/// Whether placing the picture stopped at the limit on the path elements it keeps. The reader says nothing about it, so it is
+/// read from what it placed: the elements of the paths and of the clip regions (counted again where the region changes
+/// between items, as the reader does) reach the limit. A cut made by a region of an item that was then left out is not seen.
+fn placement_was_cut(placed: &[PlacedItem]) -> bool {
+    let mut total = 0usize;
+    let mut last: Option<&Arc<BezPath>> = None;
+    for item in placed {
+        let (own, region) = match item {
+            PlacedItem::Path { path, region, .. } | PlacedItem::Pattern { path, region, .. } => (path.elements().len(), region),
+            PlacedItem::Bitmap { region, .. } | PlacedItem::Text { region, .. } => (0, region),
+        };
+        if let Some(r) = region
+            && !last.is_some_and(|l| Arc::ptr_eq(l, r))
+        {
+            total = total.saturating_add(r.elements().len());
+        }
+        last = region.as_ref();
+        total = total.saturating_add(own);
+    }
+    total >= PLACED_ELEMENTS
+}
+
 /// Paint the Enhanced Metafile `emf` on a white bitmap. `None` when it is not a metafile, has no size to
 /// speak of, or draws nothing. The bitmap is about [`TARGET_SIDE`] pixels on its longer side.
 pub fn rasterize(emf: &[u8]) -> Option<Raster> {
@@ -485,7 +515,10 @@ pub fn rasterize_checked(emf: &[u8]) -> Option<(Raster, bool)> {
     let mut pm = Pixmap::new(pw, ph)?;
     pm.fill(tiny_skia::Color::WHITE);
     let mut p = Painter::new(pm);
-    for item in picture.place(Rect::new(0.0, 0.0, f64::from(pw), f64::from(ph)), [0.0; 4]) {
+    let placed = picture.place(Rect::new(0.0, 0.0, f64::from(pw), f64::from(ph)), [0.0; 4]);
+    // The reader parsed less than the file holds, left images or records out, or placed less than the picture holds.
+    p.omitted |= picture.truncated || picture.dropped_images > 0 || picture.skipped_records > 0 || placement_was_cut(&placed);
+    for item in placed {
         if p.spent() {
             p.omitted = true;
             break;
@@ -504,7 +537,7 @@ pub fn rasterize_checked(emf: &[u8]) -> Option<(Raster, bool)> {
             PlacedItem::Pattern { index, path, even_odd, tile, region, clips } => {
                 if let Some(Item::Pattern { tile: t, .. }) = picture.items.get(index) {
                     let mask = p.clip(&region, &clips, None);
-                    p.pattern(index, &path, even_odd, t, tile, mask.as_deref());
+                    p.pattern(&path, even_odd, t, tile, mask.as_deref());
                 }
             }
             PlacedItem::Text { index, transform, clip, region, clips } => {
@@ -740,9 +773,10 @@ mod tests {
         dashed_line(&mut p, 10_000.0, &[1.0, 1.0]);
         assert!(!p.omitted);
         assert!(p.work > 40 * 20, "more than the bitmap's own pixels: {}", p.work);
-        // Many such lines use the work allowed up, and the rest are left out and said.
-        for _ in 0..1000 {
-            dashed_line(&mut p, 10_000.0, &[1.0, 1.0]);
+        // A file made of long dash counts still ends: lines just under the limit on one path use the work allowed up, and the
+        // rest are left out and said.
+        for _ in 0..2000 {
+            dashed_line(&mut p, 19_000.0, &[1.0, 1.0]);
         }
         assert!(p.spent());
         assert!(p.omitted);
@@ -754,19 +788,118 @@ mod tests {
         // the fill itself still painted and no record left out.
         let mut p = Painter::new(Pixmap::new(40, 20).unwrap());
         p.work = MAX_WORK - 1000;
-        let tile = craft_metafile::Tile { width: 256, height: 256, rgba: vec![255; 256 * 256 * 4], cell: [1.0, 1.0], origin: [0.0, 0.0] };
+        let tile = Arc::new(craft_metafile::Tile { width: 256, height: 256, rgba: vec![255; 256 * 256 * 4], cell: [1.0, 1.0], origin: [0.0, 0.0] });
         let mut path = BezPath::new();
         path.move_to((0.0, 0.0));
         path.line_to((40.0, 0.0));
         path.line_to((40.0, 20.0));
         path.line_to((0.0, 20.0));
         path.close_path();
-        p.pattern(0, &path, false, &tile, Affine::IDENTITY, None);
+        p.pattern(&path, false, &tile, Affine::IDENTITY, None);
         assert!(p.spent());
         assert!(!p.omitted);
         assert!(p.pm.data().iter().any(|b| *b != 0));
-        p.pattern(0, &path, false, &tile, Affine::IDENTITY, None);
+        p.pattern(&path, false, &tile, Affine::IDENTITY, None);
         assert!(p.omitted);
+    }
+
+    /// A DIB pattern brush (slot 1) of a `side` x `side` 24-bit tile of one grey, selected, with no pen.
+    fn dib_brush(side: i32, grey: u8, bit_count: u16) -> Vec<Vec<u8>> {
+        let mut info = vec![0u8; 40];
+        info[0..4].copy_from_slice(&40u32.to_le_bytes());
+        info[4..8].copy_from_slice(&side.to_le_bytes());
+        info[8..12].copy_from_slice(&side.to_le_bytes());
+        info[12..14].copy_from_slice(&1u16.to_le_bytes());
+        info[14..16].copy_from_slice(&bit_count.to_le_bytes());
+        let bits = vec![grey; (side * side * 3) as usize];
+        let mut body = 1u32.to_le_bytes().to_vec();
+        body.extend_from_slice(&0u32.to_le_bytes());
+        body.extend_from_slice(&32u32.to_le_bytes());
+        body.extend_from_slice(&40u32.to_le_bytes());
+        body.extend_from_slice(&72u32.to_le_bytes());
+        body.extend_from_slice(&u32::try_from(bits.len()).unwrap().to_le_bytes());
+        body.extend_from_slice(&info);
+        body.extend_from_slice(&bits);
+        vec![rec(94, &body), rec(37, &1u32.to_le_bytes()), rec(37, &0x8000_0008u32.to_le_bytes())]
+    }
+
+    #[test]
+    fn many_fills_that_share_one_brush_tile_pay_for_it_once() {
+        // 5000 fills of one 256 x 256 tile: charged per fill that is 300 million pixels of work, more than one picture may use.
+        let mut records = dib_brush(256, 200, 24);
+        records.extend(std::iter::repeat_n(rec(43, &i32s(&[30, 5, 32, 7])), 5000));
+        records.push(text_of("Hi"));
+        let (r, partial) = rasterize_checked(&emf(&records)).expect("a picture");
+        assert!(!partial, "the tile is made once: the work allowed was enough");
+        assert!(dark(&r) > 5, "the string after the fills is painted: {} dark pixels", dark(&r));
+        let at = r.pixel(r.width() * 31 / 40, r.height() * 6 / 20).unwrap();
+        assert!(at[0] < 250, "the fills are painted with the tile: {at:?}");
+    }
+
+    #[test]
+    fn a_record_the_reader_skips_makes_the_picture_partial() {
+        let mut records = red_rectangle();
+        let (_, whole) = rasterize_checked(&emf(&records)).unwrap();
+        assert!(!whole);
+        // A record type the reader does not know.
+        records.push(rec(5000, &[0; 8]));
+        let (_, partial) = rasterize_checked(&emf(&records)).unwrap();
+        assert!(partial);
+    }
+
+    #[test]
+    fn an_image_the_reader_could_not_decode_makes_the_picture_partial() {
+        // A pattern brush whose bitmap says 99 bits a pixel: not read, and the fills with it show nothing.
+        let mut records = dib_brush(4, 0, 99);
+        records.extend(red_rectangle());
+        let (_, partial) = rasterize_checked(&emf(&records)).expect("the red rectangle is drawn");
+        assert!(partial);
+    }
+
+    #[test]
+    fn a_picture_cut_at_the_reader_item_limit_is_partial() {
+        // More items than the reader keeps from one file: it stops and keeps what came before (the rest lie beside the bitmap, so they cost no work).
+        let mut records = red_rectangle();
+        records.extend(std::iter::repeat_n(rec(43, &i32s(&[50, 5, 60, 15])), 200_001));
+        let (_, partial) = rasterize_checked(&emf(&records)).unwrap();
+        assert!(partial);
+    }
+
+    #[test]
+    fn a_picture_placed_up_to_the_element_limit_is_partial() {
+        // One path of more than 500,000 points, then a rectangle the placing leaves out.
+        let points = 520_000usize;
+        let mut body = i32s(&[0, 0, 39, 19]);
+        body.extend_from_slice(&u32::try_from(points).unwrap().to_le_bytes());
+        for i in 0..points {
+            let (x, y) = if i % 2 == 0 { (5i16, 5i16) } else { (30, 15) };
+            body.extend_from_slice(&x.to_le_bytes());
+            body.extend_from_slice(&y.to_le_bytes());
+        }
+        let mut records = vec![
+            rec(39, &[i32s(&[1, 0]), 0x0000_00FFu32.to_le_bytes().to_vec(), vec![0; 4]].concat()),
+            rec(37, &1u32.to_le_bytes()),
+            rec(37, &0x8000_0008u32.to_le_bytes()),
+            rec(59, &[]),
+            rec(27, &i32s(&[5, 5])),
+            rec(89, &body),
+            rec(60, &[]),
+            rec(62, &i32s(&[0, 0, 39, 19])),
+        ];
+        records.push(rec(43, &i32s(&[10, 5, 30, 15])));
+        let (_, partial) = rasterize_checked(&emf(&records)).unwrap();
+        assert!(partial);
+    }
+
+    #[test]
+    fn six_hundred_dotted_lines_are_drawn_whole() {
+        // A dotted grid: each line a thousand dash entries long, far less work than the bitmap's pixels it crosses.
+        let mut p = Painter::new(Pixmap::new(1600, 20).unwrap());
+        for _ in 0..600 {
+            dashed_line(&mut p, 1600.0, &[1.0, 2.0]);
+        }
+        assert!(!p.spent());
+        assert!(!p.omitted, "every line was drawn");
     }
 
     #[test]
