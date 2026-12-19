@@ -133,12 +133,15 @@ fn try_layout_viewports(s: &Session) -> Option<Vec<(Handle, Viewport)>> {
     Some(space_viewports(s.try_doc()?, &sp))
 }
 
+/// The height, on the sheet and of the view, above which `mspace` enters a viewport.
+pub(crate) const MIN_VIEW: f64 = 1e-12;
+
 fn space_viewports(d: &cadcraft_doc::Drawing, sp: &Space) -> Vec<(Handle, Viewport)> {
     d.space(sp)
         .map(|st| {
             st.iter()
                 .filter_map(|e| match &e.kind {
-                    EntityKind::Viewport(v) if v.id != 1 && v.on && v.height > 1e-12 && v.view_height > 1e-12 => Some((e.handle, v.clone())),
+                    EntityKind::Viewport(v) if v.id != 1 && v.on && v.height > MIN_VIEW && v.view_height > MIN_VIEW => Some((e.handle, v.clone())),
                     _ => None,
                 })
                 .collect()
@@ -667,7 +670,7 @@ fn run_mview_n(s: &mut Session, p: &Value, n: usize) -> Result<Value> {
 }
 
 /// A plot scale: a number (paper units per model unit) or `"a:b"` / `"a/b"`.
-fn parse_scale(v: &Value) -> Option<f64> {
+pub(crate) fn parse_scale(v: &Value) -> Option<f64> {
     let s = match v {
         Value::Number(n) => n.as_f64(),
         Value::String(t) => {
@@ -676,7 +679,8 @@ fn parse_scale(v: &Value) -> Option<f64> {
                 Some((a, b)) => {
                     let a: f64 = a.trim().parse().ok()?;
                     let b: f64 = b.trim().parse().ok()?;
-                    Some(a / b)
+                    // Both sides positive: `-1:-50` is no scale.
+                    (a > 0.0 && b > 0.0).then_some(a / b)
                 }
                 None => t.trim_end_matches(['x', 'X']).parse().ok(),
             }
@@ -684,6 +688,12 @@ fn parse_scale(v: &Value) -> Option<f64> {
         _ => None,
     }?;
     (s.is_finite() && s > 0.0).then_some(s)
+}
+
+/// The view height that shows the model in `v` at `scale` paper units per model unit; `None`
+/// when the viewport's height gives no usable view at that scale.
+pub(crate) fn view_height_at(v: &Viewport, scale: f64) -> Option<f64> {
+    Some(v.height / scale).filter(|vh| vh.is_finite() && *vh > 0.0)
 }
 
 fn layer_list(p: &Value, key: &str) -> Vec<String> {
@@ -777,11 +787,8 @@ fn run_viewport_set(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(cmd, format!("viewport {} is locked", h.hex())));
         }
         let mut v = cur;
-        if let Some(sc) = scale {
-            let vh = v.height / sc;
-            if vh.is_finite() && vh > 0.0 {
-                v.view_height = vh;
-            }
+        if let Some(vh) = scale.and_then(|sc| view_height_at(&v, sc)) {
+            v.view_height = vh;
         }
         if let Some(vh) = view_height {
             v.view_height = vh;

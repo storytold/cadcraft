@@ -120,6 +120,17 @@ pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
 /// Apply `edit` to each of `hs` still in the drawing, or to a copy of each when `copy`; an object
 /// on a locked layer is left alone unless it is copied. The handles edited or made.
 fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
+    // Nothing to edit leaves the drawing untouched, so the command records no empty undo step.
+    let any = {
+        let d = s.doc()?;
+        hs.iter().any(|h| {
+            d.space_of(*h).is_some()
+                && d.entity(*h).is_some_and(|e| e.kind.transforms() && (copy || !d.layer(&e.common.layer).is_some_and(|l| l.locked)))
+        })
+    };
+    if !any {
+        return Ok(Vec::new());
+    }
     let d = s.doc_mut()?;
     let mut out = Vec::new();
     let mut copies = Vec::new();

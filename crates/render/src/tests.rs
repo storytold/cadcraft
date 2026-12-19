@@ -1640,6 +1640,7 @@ fn fixture_font_bytes() -> Vec<u8> {
         metrics: 2,                 // hmtx matches the two metrics hhea declares
         fs_type: 0,                 // any use
         ink_box: [0, 0, 1000, 700], // the ring's box; the 700-unit cap height is the unit scale
+        family: None,
     })
 }
 

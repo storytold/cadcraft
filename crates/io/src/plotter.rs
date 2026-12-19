@@ -152,8 +152,11 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     let Space::Model = space else {
         let (sheet, page) = sheet(d, space, &o)?;
         let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
-        let (svg, undashed) = crate::svg::export_noted_with(d, space, Some(sheet.bounds()), transparency, background);
-        return Ok((svg.into_bytes(), undashed));
+        let table = if page.show_plot_styles { cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new) } else { None };
+        let ropts = cadcraft_render::Options { transparency, plot_style_table: table, ..cadcraft_render::Options::default() };
+        // Plot the layout with the same frame visibility as PDF and PNG.
+        let list = cadcraft_render::build_plot(d, space, &ropts);
+        return Ok((crate::svg::export_list_with_background(&list, Some(sheet.bounds()), background).into_bytes(), list.undashed));
     };
     // Model space as plotted: the plot style table, lineweights, and the table's ends, joins and
     // fills at the scale that fits the window (or the extents) on the device's paper.
