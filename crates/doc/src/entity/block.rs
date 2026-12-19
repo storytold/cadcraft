@@ -68,6 +68,23 @@ pub struct MultilineAttrib {
     /// The plain text `mtext`'s contents read as: an attribute whose value differs was edited
     /// since, and its value replaces the contents.
     pub read_as: String,
+    /// The attribute's single-line fields as read from a file, kept to be written back while it
+    /// is unchanged (#4174).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub single_line: Option<Box<SingleLineAsRead>>,
+}
+
+/// A multiline attribute's single-line fields as read: its string (group 1), which AutoCAD fills
+/// with the first line as the text wraps, and the alignment point of its multiline part (the 11
+/// after `71 2`), with the attribute's text and multiline text they were read with. They hold
+/// while those are as read; after an edit or a move they are made again from the attribute.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SingleLineAsRead {
+    pub line: String,
+    pub align: Option<Vec3>,
+    pub text: Text,
+    pub mtext: MText,
 }
 
 impl MultilineAttrib {
@@ -77,7 +94,7 @@ impl MultilineAttrib {
         let mut k = EntityKind::MText(self.mtext.clone());
         k.transform(m);
         let mtext = if let EntityKind::MText(t) = k { t } else { self.mtext.clone() };
-        MultilineAttrib { mtext, read_as: self.read_as.clone() }
+        MultilineAttrib { mtext, read_as: self.read_as.clone(), single_line: self.single_line.clone() }
     }
 }
 
@@ -104,6 +121,13 @@ impl Attrib {
             t.contents = mtext_literal(&self.text.value);
         }
         Some(t)
+    }
+
+    /// A multiline attribute's single-line fields as read, while its text and multiline text are
+    /// as they were read with them.
+    pub fn single_line_as_read(&self) -> Option<&SingleLineAsRead> {
+        let m = self.multiline.as_ref()?;
+        m.single_line.as_deref().filter(|s| s.text == self.text && s.mtext == m.mtext)
     }
 }
 

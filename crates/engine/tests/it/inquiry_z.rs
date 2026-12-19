@@ -185,6 +185,7 @@ fn texts_places_a_multiline_attribute_by_its_mtext() {
                 background: None,
             },
             read_as: "hello".into(),
+            single_line: None,
         }),
         modes: cadcraft_engine::doc::AttribModes::default(),
     };

@@ -353,3 +353,53 @@ fn entmod_leaves_the_embedded_text_alone() {
     let Some((_, EntityKind::AttDef(a))) = cadcraft_io::entity_from_groups(&kind, &groups) else { panic!("no ATTDEF") };
     assert_eq!(a.multiline.map(|m| m.mtext.contents), Some("SITE^JNAME".to_string()));
 }
+
+/// The fixture with the attribute's single-line string (group 1) the first line as AutoCAD
+/// fills it, and its multiline part's alignment point (the 11 after `71 2`) away from the
+/// embedded text's insertion point (#4174).
+fn stored_line_fixture() -> String {
+    FIXTURE
+        .replacen("40 2\n1\n7 Standard", "40 2\n1 FIRST\n7 Standard", 1)
+        .replacen("71 2\n72 1\n11 110\n21 53", "71 2\n72 1\n11 5\n21 6", 1)
+        .replacen("1 NORTH\\PWELL 7", "1 {\\W0.9;FIRST} LINE\\PSECOND", 1)
+}
+
+/// The saved ATTRIB's group 1 and the alignment point after its `71 2`.
+fn saved_line_and_point(out: &str) -> (String, (f64, f64)) {
+    let lines: Vec<&str> = out.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let start = pairs.iter().position(|p| *p == ("0", "ATTRIB")).expect("an ATTRIB");
+    let rec: Vec<_> = pairs.iter().skip(start + 1).take_while(|p| p.0 != "0").collect();
+    let line = rec.iter().find(|p| p.0 == "1").map(|p| p.1.to_string()).unwrap_or_default();
+    let after: Vec<_> = rec.iter().skip_while(|p| ***p != ("71", "2")).collect();
+    let num = |code: &str| after.iter().find(|p| p.0 == code).and_then(|p| p.1.parse::<f64>().ok()).unwrap_or(f64::NAN);
+    (line, (num("11"), num("21")))
+}
+
+#[test]
+fn an_unedited_multiline_attribute_keeps_its_single_line_and_alignment_point() {
+    let d = read_dxf(dxf(&stored_line_fixture()).as_bytes()).unwrap();
+    assert_eq!(reference(&d).attribs[0].text.value, "FIRST LINE\nSECOND");
+    let out = save(&d);
+    assert_eq!(saved_line_and_point(&out), ("FIRST".to_string(), (5.0, 6.0)));
+    // Read again, it is still as AutoCAD saved it.
+    assert_eq!(saved_line_and_point(&save(&read_dxf(out.as_bytes()).unwrap())), ("FIRST".to_string(), (5.0, 6.0)));
+}
+
+#[test]
+fn an_edited_or_moved_multiline_attribute_rebuilds_its_single_line_and_alignment_point() {
+    let d = read_dxf(dxf(&stored_line_fixture()).as_bytes()).unwrap();
+    let h = d.model.iter().next().map(|e| e.handle).unwrap();
+    let mut edited = d.clone();
+    edited.model.modify(h, |e| {
+        if let EntityKind::Insert(i) = &mut e.kind {
+            i.attribs[0].text.value = "OTHER\nTEXT".into();
+        }
+    });
+    let (line, _) = saved_line_and_point(&save(&edited));
+    assert!(line.starts_with("OTHER"), "an edited value is saved with its own line: {line}");
+    let mut moved = d.clone();
+    moved.model.modify(h, |e| e.kind.transform(&cadcraft_geom::Mat3::translate(cadcraft_geom::Vec2::new(100.0, 0.0))));
+    let (_, (x, _)) = saved_line_and_point(&save(&moved));
+    assert!(x > 100.0, "a moved attribute's alignment point moves with it: {x}");
+}

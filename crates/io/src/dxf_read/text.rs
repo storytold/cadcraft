@@ -36,7 +36,28 @@ pub(super) fn split_embedded(tags: &[Tag]) -> (&[Tag], Option<&[Tag]>) {
 pub(super) fn multiline_attrib(embedded: Option<&[Tag]>, c: &Common) -> Option<MultilineAttrib> {
     let mtext = mtext_from(embedded.filter(|e| !e.is_empty())?, c);
     let read_as = cadcraft_fonts::plain_mtext(&mtext.contents);
-    Some(MultilineAttrib { mtext, read_as })
+    Some(MultilineAttrib { mtext, read_as, single_line: None })
+}
+
+/// Keep a multiline attribute's single-line fields as read with it (#4174): its string (group 1
+/// of its own groups `own`) and the alignment point of its multiline part (the 11 after the 71 of
+/// its attribute subclass), with its `text` as read. Only for one in the XY plane, whose points
+/// are written as read.
+pub(super) fn keep_single_line(m: &mut MultilineAttrib, own: &T, text: &Text) {
+    let n = Vec3::new(own.fd(210, 0.0), own.fd(220, 0.0), own.fd(230, 1.0));
+    if n.x != 0.0 || n.y != 0.0 || n.z <= 0.0 {
+        return;
+    }
+    let sub = own.0.iter().position(|t| t.code == 100 && t.str().trim().starts_with("AcDbAttribute"));
+    let rest = sub.and_then(|i| own.0.get(i..)).unwrap_or_default();
+    let after_flag = rest.iter().position(|t| t.code == 71).and_then(|i| rest.get(i + 1..)).map(T);
+    let align = after_flag.filter(|t| t.f(11).is_some()).map(|t| t.p(11));
+    m.single_line = Some(Box::new(cadcraft_doc::SingleLineAsRead {
+        line: mtext_dxf::decode_line(&own.s(1).unwrap_or_default()),
+        align,
+        text: text.clone(),
+        mtext: m.mtext.clone(),
+    }));
 }
 
 /// Multiline text from MTEXT groups (an MTEXT entity's, or a multiline attribute's embedded ones).
@@ -208,14 +229,15 @@ pub(super) fn flatten_tilted(text: &mut Text, t: &T) -> bool {
 pub(super) fn attdef(tags: &[Tag], c: &mut Common) -> Attrib {
     // A multiline definition has its text as embedded MTEXT after its own groups.
     let (own, embedded) = split_embedded(tags);
-    let multiline = multiline_attrib(embedded, c);
+    let mut multiline = multiline_attrib(embedded, c);
     let own = T(own);
     let mut text = text_from(&own);
     if flatten_tilted(&mut text, &own) {
         c.extrusion = Vec3::Z;
     }
-    if let Some(m) = &multiline {
+    if let Some(m) = &mut multiline {
         text.value.clone_from(&m.read_as);
+        keep_single_line(m, &own, &text);
     }
     Attrib {
         tag: own.s(2).unwrap_or_default(),

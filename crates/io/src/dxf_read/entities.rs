@@ -1,7 +1,7 @@
 use super::common::{T, common, ocs, off_axis, plan_frame, plan_of_tilted, run_points, tilted};
 use super::hatch::{CurvePoints, hatch};
 use super::mtext_dxf;
-use super::text::{attdef, attrib_modes, attrib_props, flatten_tilted, mtext_from, multiline_attrib, split_embedded, text_from};
+use super::text::{attdef, attrib_modes, attrib_props, flatten_tilted, keep_single_line, mtext_from, multiline_attrib, split_embedded, text_from};
 use super::{
     Arc, Attrib, AttribModes, Circle, Common, DimKind, Dimension, Ellipse, EntityKind, Face3d, Handle, HashMap, Helix, HelixConstrain, Insert,
     Leader, Line, LwPolyline, MAX_FRAME_CHARS, Point, PolyVertex, Polyline3d, RawTag, RayLine, Rx, Solid, Spline, Table, TableCell, Tag, Tolerance,
@@ -925,7 +925,7 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilt
             let tt = T(t2);
             // A multiline attribute has its text as embedded MTEXT after its own groups.
             let (own, embedded) = split_embedded(t2);
-            let multiline = multiline_attrib(embedded, &common(&tt));
+            let mut multiline = multiline_attrib(embedded, &common(&tt));
             let own = T(own);
             let mut text = text_from(&own);
             // An ATTRIB keeps no plane of its own: one in a tilted plane is drawn as seen from above,
@@ -933,8 +933,9 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilt
             if !left_tilted {
                 flatten_tilted(&mut text, &own);
             }
-            if let Some(m) = &multiline {
+            if let Some(m) = &mut multiline {
                 text.value.clone_from(&m.read_as);
+                keep_single_line(m, &own, &text);
             }
             attribs.push(Attrib {
                 tag: own.s(2).unwrap_or_default(),
