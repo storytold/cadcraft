@@ -155,7 +155,8 @@ fn split(tags: &[Tag]) -> Recs<'_> {
 type ReadRec<'a> = (&'a str, usize, &'a [Tag]);
 type Recs<'a> = Vec<ReadRec<'a>>;
 
-/// A record's handle, owner, reactors and extension dictionary (groups before its xdata).
+/// A record's handle, owner, reactors and extension dictionary (groups before its xdata). The
+/// group names are matched in any case, as [`unknown_entity`] does when it leaves them out.
 #[derive(Default)]
 struct Head {
     handle: Option<String>,
@@ -171,7 +172,7 @@ fn head(tags: &[Tag]) -> Head {
     for t in tags.iter().take_while(|t| t.code < 1000) {
         match (t.code, group.as_deref()) {
             (102, _) => {
-                group = t.str_ref().and_then(|v| v.trim().strip_prefix('{')).map(str::to_string);
+                group = t.str_ref().and_then(|v| v.trim().strip_prefix('{')).map(up);
                 h.has_reactors |= group.as_deref() == Some("ACAD_REACTORS");
             }
             (_, Some("ACAD_REACTORS")) => h.reactors.extend(t.str_ref().map(norm)),

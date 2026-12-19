@@ -723,17 +723,44 @@ fn unknown_entities_in_model_paper_and_blocks_are_kept() {
 
 #[test]
 fn unknown_entity_keeps_an_applications_own_102_group() {
-    let entities =
-        ENTITIES.replace("0 ACME_WIDGET\n5 30\n", "0 ACME_WIDGET\n5 30\n102 {ACME_DATA\n300 payload\n102 }\n102 {ACAD_REACTORS\n330 42\n102 }\n");
+    let widget = "0 ACME_WIDGET\n5 30\n";
+    let groups = "102 {ACME_DATA\n300 payload\n340 42\n102 }\n102 {ACAD_REACTORS\n330 42\n102 }\n";
+    let entities = ENTITIES.replace(widget, &format!("{widget}{groups}"));
     assert_ne!(entities, ENTITIES, "fixture edit");
     let (_, a, b) = saves(&dxf(&[HEADER, TABLES, BLOCKS, &entities, OBJECTS].concat()));
     for o in [&a, &b] {
         let model = entity_by_text(o, "ACME_WIDGET", "widget-in-model");
-        assert_eq!(group(model, "ACME_DATA"), vec!["payload".to_string()]);
+        let data = group(model, "ACME_DATA");
+        assert_eq!(data.len(), 2, "{data:?}");
+        assert_eq!(data[0], "payload");
+        assert_eq!(o.handle(&data[1]).map(|r| r.0), Some("ACME_OBJECT"), "a handle in the group follows its object");
         // Recognised groups are regenerated once, not copied beside the regenerated ones.
         let opened = |name: &str| model.iter().filter(|t| t.code == 102 && t.str() == format!("{{{name}")).count();
         assert_eq!(opened("ACME_DATA"), 1);
         assert_eq!(opened("ACAD_REACTORS"), 1, "the reactor group is kept exactly once");
+    }
+}
+
+/// The reactors and extension dictionary groups are recognised in any case, so their handles are
+/// kept and written again under the usual names.
+#[test]
+fn lowercase_reactor_and_extension_dictionary_groups_are_kept() {
+    let widget = "0 ACME_WIDGET\n5 30\n";
+    let entities = ENTITIES
+        .replacen("{ACAD_REACTORS", "{acad_reactors", 1)
+        .replacen("{ACAD_XDICTIONARY", "{acad_xdictionary", 1)
+        .replace(widget, &format!("{widget}102 {{acad_reactors\n330 42\n102 }}\n"));
+    assert_eq!(entities.matches("{acad_").count(), 3, "fixture edit");
+    let (_, a, b) = saves(&dxf(&[HEADER, TABLES, BLOCKS, &entities, OBJECTS].concat()));
+    for o in [&a, &b] {
+        let line = o.handle("2A").expect("line").1;
+        let model = entity_by_text(o, "ACME_WIDGET", "widget-in-model");
+        let cases = [(line, "ACAD_REACTORS", "ACME_OBJECT"), (line, "ACAD_XDICTIONARY", "DICTIONARY"), (model, "ACAD_REACTORS", "ACME_OBJECT")];
+        for (record, name, kind) in cases {
+            let handles = group(record, name);
+            assert_eq!(handles.len(), 1, "{name}: {handles:?}");
+            assert_eq!(o.handle(&handles[0]).map(|r| r.0), Some(kind), "{name}");
+        }
     }
 }
 
