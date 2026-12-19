@@ -27,7 +27,8 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
         return crate::cmd::props::dim_override(s, p);
     }
     // The dimensions it may not change are left out here, for the text and the variables alike.
-    let (hs, left_out) = crate::cmd::props::LeftOut::split_dimensions(s, targets(s, p)?)?;
+    let all = targets(s, p)?;
+    let (hs, left_out) = crate::cmd::props::LeftOut::split_dimensions(s, all.clone())?;
     let t = str_param(p, "text").unwrap_or("").to_string();
     // Dimension variables given next to `text` are applied first, so an unknown name still errors before anything changes.
     let vars: serde_json::Map<String, Value> = p
@@ -37,7 +38,9 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
     let mut ignored = Value::Null;
     if !vars.is_empty() {
         let mut rest = vars;
-        rest.insert("handles".into(), json!(hs.iter().map(|h| h.hex()).collect::<Vec<_>>()));
+        // Every target goes to the variables, which leave the same dimensions out and refuse a
+        // handle that names no object, as they did.
+        rest.insert("handles".into(), json!(all.iter().map(|h| h.hex()).collect::<Vec<_>>()));
         ignored = crate::cmd::props::dim_override(s, &Value::Object(rest))?.get("ignored").cloned().unwrap_or(Value::Null);
     }
     // The dimensions that took the text: an object among the targets that is no dimension is

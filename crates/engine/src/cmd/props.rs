@@ -878,7 +878,14 @@ fn dim_overrides(p: &Value) -> Result<serde_json::Map<String, Value>> {
 /// locked layer, or outside the working set of a reference edited in place, is left as it is and
 /// counted in `locked`.
 pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
-    let (hs, left_out) = LeftOut::split_dimensions(s, targets(s, p)?)?;
+    let all = targets(s, p)?;
+    // A handle that names no object is an error here, as it was when every target was written to
+    // (`split_dimensions` passes over what is no dimension, and would pass over this too).
+    let d = s.doc()?;
+    if let Some(h) = all.iter().copied().find(|h| d.entity(*h).is_none()) {
+        return Err(cadcraft_doc::DocError::NoEntity(h).into());
+    }
+    let (hs, left_out) = LeftOut::split_dimensions(s, all)?;
     let clear = bool_or(p, "clear", false);
     let fields: serde_json::Map<String, Value> = p
         .as_object()

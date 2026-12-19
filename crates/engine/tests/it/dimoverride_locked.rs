@@ -65,3 +65,20 @@ fn dimoverride_leaves_a_dimension_on_a_locked_layer_as_it_is() {
         assert_ne!(dim(&s, &dims[1]), before[1], "{params}");
     }
 }
+
+/// Leaving locked dimensions out must not make DIMOVERRIDE pass over a handle that names no
+/// object: with variables that is an error, and nothing changes.
+#[test]
+fn dimoverride_variables_refuse_a_handle_that_names_no_object() {
+    for params in [json!({ "DIMDEC": 1 }), json!({ "text": "ten", "DIMDEC": 1 }), json!({ "clear": true })] {
+        let mut s = Session::new();
+        s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [10, 0], "at": [5, 3] })).unwrap();
+        let d = last(&s);
+        s.execute("dimoverride", &json!({ "handles": [d], "DIMTXT": 0.4 })).unwrap();
+        let before = dim(&s, &d);
+        let mut p = params.clone();
+        p["handles"] = json!([d, "FFFFFF"]);
+        assert!(s.execute("dimoverride", &p).is_err(), "{params}");
+        assert_eq!(dim(&s, &d), before, "{params}");
+    }
+}
