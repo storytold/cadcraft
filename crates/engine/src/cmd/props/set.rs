@@ -236,9 +236,10 @@ impl Call<'_> {
 }
 
 /// The objects `properties.set` leaves alone, as CHPROP, MATCHPROP and MOVE do: those on locked
-/// layers and, while a reference is edited in place, those outside the working set.
+/// layers and, while a reference is edited in place, those outside the working set. DIMOVERRIDE
+/// leaves the same dimensions alone ([`LeftOut::split_dimensions`]).
 #[derive(Default)]
-struct LeftOut {
+pub(in crate::cmd) struct LeftOut {
     locked: usize,
     outside: usize,
 }
@@ -248,8 +249,7 @@ impl LeftOut {
     /// handle that names no object is an error, before anything changes.
     fn split(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
         let d = s.doc()?;
-        // The working set, once: `RefEdit::is_working` searches a list.
-        let working: Option<std::collections::HashSet<Handle>> = d.refedit.as_ref().map(|r| r.items.iter().map(|i| i.copy).collect());
+        let working = working_set(d);
         let mut seen = std::collections::HashSet::new();
         let mut out = LeftOut::default();
         let mut free = Vec::new();
@@ -260,19 +260,52 @@ impl LeftOut {
             if !seen.insert(h) {
                 continue;
             }
-            if working.as_ref().is_some_and(|w| !w.contains(&h)) {
-                out.outside += 1;
-            } else if d.layer(&e.common.layer).is_some_and(|l| l.locked) {
-                out.locked += 1;
-            } else {
+            if !out.leaves(d, working.as_ref(), h, e) {
                 free.push(h);
             }
         }
         Ok((free, out))
     }
 
+    /// [`LeftOut::split`] for a command that changes dimensions only (DIMOVERRIDE): `hs` without
+    /// the dimensions that can't be edited, and how many those were. Whatever else `hs` names
+    /// stays in it, for the command to pass over as it did.
+    pub(in crate::cmd) fn split_dimensions(s: &Session, hs: Vec<Handle>) -> Result<(Vec<Handle>, LeftOut)> {
+        let d = s.doc()?;
+        let working = working_set(d);
+        let mut out = LeftOut::default();
+        let free = hs
+            .into_iter()
+            .filter(|h| match d.entity(*h) {
+                Some(e) if matches!(e.kind, EntityKind::Dimension(_)) => !out.leaves(d, working.as_ref(), *h, e),
+                _ => true,
+            })
+            .collect();
+        Ok((free, out))
+    }
+
+    /// Counts `e` when it can't be edited; whether it was counted.
+    fn leaves(&mut self, d: &Drawing, working: Option<&std::collections::HashSet<Handle>>, h: Handle, e: &Entity) -> bool {
+        if working.is_some_and(|w| !w.contains(&h)) {
+            self.outside += 1;
+        } else if d.layer(&e.common.layer).is_some_and(|l| l.locked) {
+            self.locked += 1;
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// `{changed, locked, ignored}`, and a message saying how many were left out when any were.
     fn result(&self, changed: usize, ignored: &[&str]) -> Value {
+        let mut r = json!({ "changed": changed, "ignored": ignored });
+        self.add_to(&mut r, changed);
+        r
+    }
+
+    /// Adds `locked` (how many objects were left out) to the result `r` of a command that changed
+    /// `changed` objects, and a `message` saying so when any were.
+    pub(in crate::cmd) fn add_to(&self, r: &mut Value, changed: usize) {
         let mut notes = Vec::new();
         match self.locked {
             0 => {}
@@ -287,14 +320,18 @@ impl LeftOut {
         if changed == 0 && !notes.is_empty() {
             notes.push("Nothing was changed.".to_string());
         }
-        let mut r = json!({ "changed": changed, "locked": self.locked + self.outside, "ignored": ignored });
-        if !notes.is_empty()
-            && let Some(o) = r.as_object_mut()
-        {
+        let Some(o) = r.as_object_mut() else { return };
+        o.insert("locked".into(), json!(self.locked + self.outside));
+        if !notes.is_empty() {
             o.insert("message".into(), json!(notes.join(" ")));
         }
-        r
     }
+}
+
+/// The working set while a reference is edited in place, once: `RefEdit::is_working` searches a
+/// list.
+fn working_set(d: &Drawing) -> Option<std::collections::HashSet<Handle>> {
+    d.refedit.as_ref().map(|r| r.items.iter().map(|i| i.copy).collect())
 }
 
 pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
