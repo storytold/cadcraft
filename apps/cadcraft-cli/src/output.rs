@@ -3,6 +3,7 @@ use super::error::Result;
 use cadcraft_engine::doc::Space;
 use cadcraft_engine::geom::{Bounds2, Vec2};
 use cadcraft_engine::{Session, View};
+use cadcraft_io::svg::SvgBackground;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
@@ -139,13 +140,13 @@ pub(crate) fn report_new_folder(folder: Option<std::path::PathBuf>, io: &mut Str
     }
 }
 
-pub(crate) fn export(s: &Session, out: &Path, io: &mut Streams) -> Result {
-    export_framed(s, out, None, io)
+pub(crate) fn export(s: &Session, out: &Path, background: SvgBackground, io: &mut Streams) -> Result {
+    export_framed(s, out, None, background, io)
 }
 
-pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, io: &mut Streams) -> Result {
+pub(crate) fn export_framed(s: &Session, out: &Path, window: Option<Bounds2>, background: SvgBackground, io: &mut Streams) -> Result {
     let d = s.doc()?;
-    let (bytes, notes) = cadcraft_io::write_framed_noted(d, out, window)?;
+    let (bytes, notes) = cadcraft_io::write_framed_noted_with_background(d, out, window, background)?;
     let folder = write_atomic(out, &bytes)?;
     report_new_folder(folder, io);
     io.errln(format_args!("wrote {} ({} bytes)", out.display(), bytes.len()));
