@@ -1,4 +1,4 @@
-use cadcraft_doc::{DimKind, Dimension, EntityKind, Handle};
+use cadcraft_doc::{DimKind, Dimension, EntityKind, Handle, Space};
 use cadcraft_geom::Vec2;
 use serde_json::{Value, json};
 
@@ -44,6 +44,77 @@ fn linear_dimension_follows_line_endpoint() {
     // Undo restores both in one step.
     s.undo().unwrap();
     assert!(near(dim(&s, d).p14.xy(), Vec2::new(10.0, 0.0)));
+}
+
+#[test]
+fn dimregen_refreshes_stale_dimension_origins_read_from_dxf() {
+    let mut source = Session::new();
+    let line = line(&mut source, [0.0, 0.0], [10.0, 0.0]);
+    let linked = h(&source.execute("dimlinear", &json!({"object": line.hex(), "at": [5, -2]})).unwrap());
+    let plain = h(&source.execute("dimlinear", &json!({"p1": [0, 20], "p2": [10, 20], "at": [5, 18]})).unwrap());
+    assert_eq!(dim(&source, linked).assoc.len(), 2);
+    assert!(dim(&source, plain).assoc.is_empty());
+
+    // Start with the ordinary DXF export. Simulate an external edit that changed only the
+    // source line's endpoint, leaving the dimension's stored coordinates and links intact.
+    let dxf = cadcraft_io::write_dxf(source.doc().unwrap());
+    let mut lines: Vec<&str> = dxf.lines().collect();
+    let pairs = lines.as_chunks::<2>().0;
+    let handle = line.hex();
+    let start = pairs.iter().position(|[code, value]| code.trim() == "5" && value.trim() == handle).unwrap();
+    let end_x =
+        pairs.iter().enumerate().skip(start).take_while(|(_, [code, _])| code.trim() != "0").find(|(_, [code, _])| code.trim() == "11").unwrap().0;
+    lines[end_x * 2 + 1] = "25.0";
+    let bytes = format!("{}\n", lines.join("\n"));
+
+    let mut reopened = Session::new();
+    let drawing = cadcraft_io::read_dxf(bytes.as_bytes()).unwrap();
+    reopened.open_drawing(drawing, "stale-dimension.dxf", None);
+    let EntityKind::Line(object) = &reopened.doc().unwrap().entity(line).unwrap().kind else { panic!("expected a line") };
+    assert!(near(object.b.xy(), Vec2::new(25.0, 0.0)));
+    let old = dim(&reopened, linked);
+    let control = dim(&reopened, plain);
+    assert!(near(old.p14.xy(), Vec2::new(10.0, 0.0)));
+    assert_eq!(old.measurement, 10.0);
+    assert!(old.block.is_some(), "the import has cached dimension geometry");
+    assert_eq!(old.assoc, dim(&source, linked).assoc);
+    reopened.execute("regen", &json!({})).unwrap();
+    assert_eq!(dim(&reopened, linked), old, "REGEN leaves this stale location in place");
+
+    let result = reopened.execute("dimregen", &json!({})).unwrap();
+    assert_eq!(result["updated"], 1);
+    let refreshed = dim(&reopened, linked);
+    assert!(near(refreshed.p14.xy(), Vec2::new(25.0, 0.0)));
+    assert_eq!(refreshed.measurement, 25.0);
+    assert_eq!(cadcraft_render::dimension_in(reopened.doc().unwrap(), &refreshed).value, "25.0000");
+    assert_eq!(refreshed.p13, old.p13);
+    assert_eq!(refreshed.defpt, old.defpt);
+    assert_eq!(refreshed.assoc, old.assoc);
+    assert!(refreshed.block.is_none());
+    assert_eq!(dim(&reopened, plain), control);
+    assert_eq!(reopened.execute("dimregen", &json!({})).unwrap()["updated"], 0);
+    reopened.undo().unwrap();
+    assert_eq!(dim(&reopened, linked), old, "the no-op did not add an undo entry");
+    reopened.redo().unwrap();
+    assert_eq!(dim(&reopened, linked), refreshed);
+}
+
+#[test]
+fn dimregen_leaves_links_that_need_a_viewport_projection_in_place() {
+    let mut model = Session::new();
+    let line = line(&mut model, [0.0, 0.0], [10.0, 0.0]);
+    let linked = h(&model.execute("dimlinear", &json!({"object": line.hex(), "at": [5, -2]})).unwrap());
+    let mut drawing = model.doc().unwrap().clone();
+    let mut projected = dim(&model, linked);
+    projected.p13.x = 100.0;
+    projected.p14.x = 110.0;
+    let paper = Space::Paper(drawing.layouts[0].name.clone());
+    let handle = drawing.add(&paper, Default::default(), EntityKind::Dimension(projected.clone())).unwrap();
+
+    let mut reopened = Session::new();
+    reopened.open_drawing(drawing, "projected-dimension.dxf", None);
+    assert_eq!(reopened.execute("dimregen", &json!({})).unwrap()["updated"], 0);
+    assert_eq!(dim(&reopened, handle), projected);
 }
 
 #[test]

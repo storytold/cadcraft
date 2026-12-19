@@ -298,8 +298,6 @@ fn src_changed(before: &Drawing, after: &Drawing, h: Handle) -> bool {
 /// `prev` is the dimension as it was before the change (when it existed).
 pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, after: &Drawing) -> Dimension {
     let mut nd = dm.clone();
-    let mut deltas: Vec<Vec2> = Vec::new();
-    let mut moved: Vec<String> = Vec::new();
     let was = prev.unwrap_or(dm);
     nd.assoc.retain(|a| {
         let Some(old) = def_point(was, &a.point) else { return false };
@@ -313,14 +311,25 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
         }
         snap_point(after, a).is_some()
     });
+    place_associative_points(&mut nd, after);
+    if nd != *dm {
+        nd.block = None;
+    }
+    nd
+}
+
+/// Move the definition points to the current locations of their existing attachments.
+fn place_associative_points(nd: &mut Dimension, d: &Drawing) {
+    let mut deltas: Vec<Vec2> = Vec::new();
+    let mut moved: Vec<String> = Vec::new();
     for a in &nd.assoc {
-        if let (Some(p), Some(old)) = (snap_point(after, a), def_point(dm, &a.point)) {
+        if let (Some(p), Some(old)) = (snap_point(d, a), def_point(nd, &a.point)) {
             deltas.push(p - old.xy());
             moved.push(a.point.clone());
         }
     }
     for a in nd.assoc.clone() {
-        if let (Some(p), Some(slot)) = (snap_point(after, &a), def_point_mut(&mut nd, &a.point)) {
+        if let (Some(p), Some(slot)) = (snap_point(d, &a), def_point_mut(nd, &a.point)) {
             slot.x = p.x;
             slot.y = p.y;
         }
@@ -337,7 +346,7 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
         for name in POINTS {
             if !(moved.iter().any(|m| m == name) || ordinate && name == "defpt")
                 && !(linear && (name == "p13" || name == "p14"))
-                && let Some(slot) = def_point_mut(&mut nd, name)
+                && let Some(slot) = def_point_mut(nd, name)
             {
                 slot.x += first.x;
                 slot.y += first.y;
@@ -346,10 +355,48 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
         nd.text_mid.x += first.x;
         nd.text_mid.y += first.y;
     }
-    if nd != *dm {
-        nd.block = None;
+}
+
+fn associative_dimensions(d: &Drawing) -> impl Iterator<Item = (Handle, &Dimension)> {
+    std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).flat_map(|store| store.iter()).filter_map(|e| match &e.kind {
+        EntityKind::Dimension(dm) if !dm.assoc.is_empty() => Some((e.handle, dm)),
+        _ => None,
+    })
+}
+
+/// Refresh locations even when the old coordinates no longer agree with the attachment.
+/// The stored links describe top-level geometry in the dimension's own space.
+pub(crate) fn refresh(drawing: &mut Arc<Drawing>) -> crate::Result<usize> {
+    let d: &Drawing = drawing;
+    let changes: Vec<_> = associative_dimensions(d)
+        .filter_map(|(handle, dim)| {
+            let store = d.space(&d.space_of(handle)?)?;
+            // A link to a different space might need a viewport projection.
+            if dim.assoc.iter().any(|a| !store.contains(a.handle) || matches!(a.snap, AssocSnap::Intersection { other } if !store.contains(other))) {
+                return None;
+            }
+            let mut refreshed = dim.clone();
+            place_associative_points(&mut refreshed, d);
+            if refreshed == *dim {
+                return None;
+            }
+            refreshed.block = None;
+            refreshed.measurement = cadcraft_render::dimension_in(d, &refreshed).measurement;
+            Some((handle, refreshed))
+        })
+        .collect();
+    if changes.is_empty() {
+        return Ok(0);
     }
-    nd
+
+    let count = changes.len();
+    let mut updated = drawing.clone();
+    let d = Arc::make_mut(&mut updated);
+    for (handle, dim) in changes {
+        d.modify_entity(handle, |entity| entity.kind = EntityKind::Dimension(dim))?;
+    }
+    *drawing = updated;
+    Ok(count)
 }
 
 /// After a change: update every associative dimension whose objects changed.
@@ -358,31 +405,24 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
     let mut changes: Vec<(Handle, Dimension)> = Vec::new();
     {
         let d: &Drawing = after;
-        let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
-        for store in stores {
-            for e in store.iter() {
-                let EntityKind::Dimension(dm) = &e.kind else { continue };
-                if dm.assoc.is_empty() {
-                    continue;
-                }
-                let prev = match before.entity(e.handle).map(|x| &x.kind) {
-                    Some(EntityKind::Dimension(p)) => Some(p),
-                    _ => None,
-                };
-                // Its objects changed, or the command moved an attachment (BREAK and TRIM move them
-                // to new pieces, which a later pick of the same TRIM may reshape again).
-                let touched = dm.assoc.iter().any(|a| {
-                    src_changed(before, d, a.handle)
-                        || matches!(a.snap, AssocSnap::Intersection { other } if src_changed(before, d, other))
-                        || prev.is_some_and(|p| !p.assoc.contains(a))
-                });
-                if !touched {
-                    continue;
-                }
-                let nd = recompute(dm, prev, before, d);
-                if nd != *dm {
-                    changes.push((e.handle, nd));
-                }
+        for (handle, dm) in associative_dimensions(d) {
+            let prev = match before.entity(handle).map(|x| &x.kind) {
+                Some(EntityKind::Dimension(p)) => Some(p),
+                _ => None,
+            };
+            // Its objects changed, or the command moved an attachment (BREAK and TRIM move them
+            // to new pieces, which a later pick of the same TRIM may reshape again).
+            let touched = dm.assoc.iter().any(|a| {
+                src_changed(before, d, a.handle)
+                    || matches!(a.snap, AssocSnap::Intersection { other } if src_changed(before, d, other))
+                    || prev.is_some_and(|p| !p.assoc.contains(a))
+            });
+            if !touched {
+                continue;
+            }
+            let nd = recompute(dm, prev, before, d);
+            if nd != *dm {
+                changes.push((handle, nd));
             }
         }
     }
