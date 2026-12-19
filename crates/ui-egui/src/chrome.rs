@@ -71,6 +71,17 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let tb_h = if app.ui.show_toolbar { 34.0 } else { 0.0 };
     egui::Panel::top("cc_title_toolbar").exact_size(title_h + tb_h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let r = ui.max_rect();
+        // With the in-window menu bar hidden, a right-click on this strip offers to bring it back
+        // (Alt on its own does too). The title bar and the tool buttons take their own clicks. Not
+        // focusable, so Tab still starts at the first tool button.
+        if !app.native_menus && !app.ui.in_window_menu {
+            ui.interact(r, ui.scope_id().with("restore_menu_bar"), Sense::CLICK).context_menu(|ui| {
+                if ui.button(crate::tl!("Show Menu Bar")).clicked() {
+                    app.ui.in_window_menu = true;
+                    ui.close();
+                }
+            });
+        }
         if title_h > 0.0 {
             // The window's title bar: its free area moves the window and follows the system's double-click setting.
             let title = match app.session.state() {
