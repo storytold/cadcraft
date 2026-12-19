@@ -47,6 +47,7 @@ fn a_pick_on_the_sheet_frame_takes_nothing_but_the_other_viewport_is_picked() {
     assert_eq!(select::pick(&s.d, &s.space, Vec2::new(0.0, 30.0), 1.0), None);
     assert_eq!(select::pick(&s.d, &s.space, Vec2::new(0.0, 0.0), 1.0), None);
     assert!(select::pick_all(&s.d, &s.space, Vec2::new(0.0, 30.0), 1.0).is_empty());
+    assert!(select::pick_all(&s.d, &s.space, Vec2::new(0.0, 0.0), 1.0).is_empty());
     // The ordinary viewport's frame, and the line, are picked.
     assert_eq!(select::pick(&s.d, &s.space, Vec2::new(25.0, 30.0), 1.0), Some(s.inner));
     assert_eq!(select::pick(&s.d, &s.space, Vec2::new(20.0, 10.0), 1.0), Some(s.line));
