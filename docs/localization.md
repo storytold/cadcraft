@@ -85,7 +85,7 @@ AI-assisted translations by @HolyZephyros written from CADCraft's English string
 or proprietary localization used as a source) and have not yet been reviewed by a native speaker.
 The bundled egui fonts cover `Ç Ğ İ Ö Ş Ü ç ğ ı ö ş ü`.
 
-Finnish has 1,803 catalog rows: the union of the existing catalogs, including the Ukrainian
+Finnish has 1,889 catalog rows: the union of the existing catalogs, including the Ukrainian
 reference, four contextual menu headings and two count templates. Its plural rule is `one|other`
 like English; after any number but 1 Finnish uses the partitive singular (`1 osallistuja`,
 `2 osallistujaa`). The menu headings **Muokkaa** (Edit) and **Muuta** (Modify) are kept apart, and
