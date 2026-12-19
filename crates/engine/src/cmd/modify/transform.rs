@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use cadcraft_doc::EntityKind;
 use cadcraft_geom::Vec3;
 
@@ -117,8 +119,8 @@ pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
     Vec3::new(p.x, p.y, z.unwrap_or(0.0))
 }
 
-/// Apply `edit` to each of `hs` still in the drawing, or to a copy of each when `copy`; an object
-/// on a locked layer is left alone unless it is copied. The handles edited or made.
+/// Apply `edit` once to each of `hs` still in the drawing, or to one copy of each when `copy`; an
+/// object on a locked layer is left alone unless it is copied. The handles edited or made.
 fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
     // Nothing to edit leaves the drawing untouched, so the command records no empty undo step.
     let any = {
@@ -133,8 +135,15 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
     }
     let d = s.doc_mut()?;
     let mut out = Vec::new();
-    let mut copies = Vec::new();
+    // Each original with its copy, and the copied hatches, so a hatch copied together with its
+    // boundary follows the copied boundary.
+    let mut copies: Vec<(Handle, Handle)> = Vec::new();
+    let mut hatches = Vec::new();
+    let mut seen = HashSet::new();
     for h in hs {
+        if !seen.insert(*h) {
+            continue;
+        }
         let Some(sp) = d.space_of(*h) else { continue };
         if d.entity(*h).is_some_and(|e| !e.kind.transforms()) {
             continue;
@@ -144,6 +153,9 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
             let nh = d.new_handle();
             let mut ne = Entity { handle: nh, ..e };
             edit(&mut ne);
+            if matches!(ne.kind, EntityKind::Hatch(_)) {
+                hatches.push(nh);
+            }
             if let Some(st) = d.space_mut(&sp) {
                 st.push(ne);
                 out.push(nh);
@@ -156,6 +168,13 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, edit: impl Fn(&mut 
             }
             d.modify_entity(*h, &edit)?;
             out.push(*h);
+        }
+    }
+    let by_original: HashMap<Handle, Handle> = if hatches.is_empty() { HashMap::new() } else { copies.iter().copied().collect() };
+    for h in hatches {
+        let Some(EntityKind::Hatch(mut x)) = d.entity(h).map(|e| e.kind.clone()) else { continue };
+        if crate::cmd::hatch::remap_copied_sources(&mut x, &by_original) {
+            d.modify_entity(h, |e| e.kind = EntityKind::Hatch(x))?;
         }
     }
     if copy && !copies.is_empty() {
