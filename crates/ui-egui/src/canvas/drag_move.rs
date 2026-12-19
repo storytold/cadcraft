@@ -11,6 +11,8 @@ use crate::CadApp;
 pub(super) struct DragMove {
     origin: Vec2,
     selection: Vec<Handle>,
+    /// A switch invalidates the capture, including a switch away and back between frames.
+    doc_epoch: u64,
     /// Only the command this gesture started may be previewed, committed or cancelled.
     command: Option<u64>,
     cancelled: bool,
@@ -30,14 +32,18 @@ pub(super) fn capture(app: &mut CadApp, xf: &Xf, pos: Pos2, mods: Modifiers) -> 
     let origin = xf.to_world(pos);
     let aperture = app.session.settings.pickbox.max(1.0) * 1.5 / xf.scale;
     let hit = cadcraft_engine::select::pick_in(&st.doc, &st.edit_space(), st.viewport_frozen(), origin, aperture)?;
-    st.selection
-        .contains(&hit)
-        .then(|| press::Press::selection_drag(pos, DragMove { origin, selection: st.selection.clone(), command: None, cancelled: false }))
+    st.selection.contains(&hit).then(|| {
+        press::Press::selection_drag(
+            pos,
+            DragMove { origin, selection: st.selection.clone(), doc_epoch: app.session.doc_epoch, command: None, cancelled: false },
+        )
+    })
 }
 
 impl DragMove {
     fn owns_command(&self, app: &CadApp) -> bool {
-        self.command == Some(app.session.commands_started) && app.session.running.as_ref().is_some_and(|r| r.id == "move")
+        self.command == Some(app.session.commands_started)
+            && [&app.session.running, &app.session.suspended].into_iter().flatten().any(|r| r.id == "move")
     }
 
     pub(super) fn check(&mut self, app: &mut CadApp, ctx: &egui::Context) {
@@ -47,7 +53,8 @@ impl DragMove {
             self.cancelled = true;
             return;
         }
-        if !ctx.input(|i| i.focused)
+        if self.doc_epoch != app.session.doc_epoch
+            || !ctx.input(|i| i.focused)
             || (self.command.is_some() && !self.owns_command(app))
             || (self.command.is_none() && app.session.running.is_some())
         {
@@ -93,9 +100,27 @@ impl DragMove {
             }
         }
         if self.owns_command(app) {
+            // A transparent command retains ownership but must not receive MOVE's pointer input.
+            // Release ends PAN as Enter does, then normal cursor tracking and a later click own MOVE.
+            if app.session.suspended.is_some() {
+                if released
+                    && app.session.realtime_pan_active()
+                    && let Err(e) = app.session.input(Input::Enter)
+                {
+                    app.session.echo(e.to_string());
+                    self.cancel(app);
+                }
+                return;
+            }
             let frame = crate::cmdline::entry_frame(app);
             track_cursor(app, Some(xf.to_world(pos)), xf, ctx, frame);
             if released {
+                // Release consumes a typed point just like the ordinary click path.
+                if let Some(f) = frame
+                    && crate::dyninput::parse(&app.cmd.buffer, &f).is_some()
+                {
+                    app.cmd.clear_entry();
+                }
                 let result = match app.canvas.snap {
                     Some(hit) => app.session.input_snapped(hit),
                     None => app.session.input(Input::Point(app.session.cursor)),

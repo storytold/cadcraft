@@ -924,7 +924,14 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
     for step in steps {
         match step {
             press::Step::Down(pos, m) => {
-                app.canvas.press = None;
+                // A press we never saw released must not leave its drag alive: the new press would
+                // otherwise place the running MOVE there instead of cancelling it (the guard the
+                // original drag-to-MOVE had).
+                if let Some(mut p) = app.canvas.press.take()
+                    && let Some(drag) = &mut p.selection_drag
+                {
+                    drag.cancel(app);
+                }
                 if !inside || !rect.contains(pos) || middle_down {
                     continue;
                 }
