@@ -7,7 +7,7 @@ use cadcraft_geom::{Arc, Circle, Ellipse, Line, PolyVertex, Polyline, Spline, TA
 use serde_json::{Value, json};
 
 use super::curves::{self, Chain, MAX_GEN, TanObj};
-use super::helpers::{arc, circle, line, lwpoly, rect_vertices, rect_with_corners, v3};
+use super::helpers::{arc, circle, line, lwpoly, rect_corners_fit, rect_vertices, rect_with_corners, v3};
 
 use super::machines::number;
 use super::{CommandSpec, bad, bool_or, f64_or, f64_req, point_param, point_req, point_value, points_param, size_param, str_param, targets};
@@ -157,7 +157,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .interactive(|_| Ok(Box::new(CenterM { first: None, mark: true }))),
         CommandSpec::new("centerline", "Center Line", run_centerline)
             .menu(&["Draw", "Center Line"])
-            .params("{h1, h2} (two lines)")
+            .params("{h1, h2, p1?, p2?} (lines or straight polyline segments; pick points for multi-segment polylines)")
             .interactive(|_| Ok(Box::new(CenterM { first: None, mark: false }))),
     ];
     v.extend(mline::specs());

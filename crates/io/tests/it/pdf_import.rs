@@ -435,6 +435,8 @@ fn a_plot_of_a_drawing_imports_back_as_its_geometry() {
             style: "Standard".into(),
             halign: HAlign::Left,
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         }),
     )
     .unwrap();

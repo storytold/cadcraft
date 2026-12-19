@@ -555,6 +555,7 @@ impl Collector {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         };
         self.add(LAYER_FILLS, color, Lineweight::ByLayer, EntityKind::Hatch(hatch), verts);
     }
@@ -687,6 +688,8 @@ impl Collector {
             style: "Standard".into(),
             halign: if fit_end.is_some() { HAlign::Fit } else { HAlign::Left },
             valign: Default::default(),
+            backwards: false,
+            upside_down: false,
         };
         self.add(LAYER_TEXT, run.color, Lineweight::ByLayer, EntityKind::Text(text), 1);
     }

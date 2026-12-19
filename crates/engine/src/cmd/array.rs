@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 use super::helpers::{line, v3};
 use super::machines::{SelOutcome, SelectPhase, number};
-use super::modify::transform_entities;
+use super::modify::transform_entities_quiet;
 use super::{CommandSpec, bad, bool_or, f64_or, find_command, point_param, point_req, str_param, targets};
 
 use crate::{Accept, EngineError, Input, Interactive, Prompt, Result, Session, Step};
@@ -337,9 +337,10 @@ fn copy_all(s: &mut Session, hs: &[Handle], mats: impl Iterator<Item = Mat3>) ->
     if mats.iter().any(|m| !cadcraft_doc::ole_frame_accepts(m)) && super::modify::holds_ole_frame(s, hs, true)? {
         return Err(super::modify::ole_refusal());
     }
+    super::modify::say_skipped(s, hs);
     let mut n = 0;
     for m in &mats {
-        n += transform_entities(s, hs, m, true)?.len();
+        n += transform_entities_quiet(s, hs, m, true)?.len();
     }
     Ok(n)
 }
@@ -386,16 +387,18 @@ fn fmt(v: f64) -> String {
     format!("{v:.4}")
 }
 
-/// A count typed at a prompt (Enter keeps `cur`); `None` for inputs the prompt ignores.
+/// A count typed at a prompt (Enter keeps `cur`); `None` for inputs the prompt ignores. A whole
+/// number as typed: AutoCAD 2024 takes +3 and 03 at its array counts and refuses 5.0, 1e1, 8/2
+/// and 3' (measured at ARRAYRECT's rows and columns, ARRAYPOLAR's items and rows, and -ARRAY).
 fn count(i: &Input, cur: u64, max: u64) -> Result<Option<u64>> {
     match i {
         Input::Enter => Ok(Some(cur)),
         Input::Text(t) => t
             .trim()
-            .parse::<f64>()
+            .parse::<u64>()
             .ok()
-            .filter(|v| v.fract() == 0.0 && *v >= 1.0 && *v <= max as f64)
-            .map(|v| Some(v as u64))
+            .filter(|v| (1..=max).contains(v))
+            .map(Some)
             .ok_or_else(|| other(format!("Requires an integer between 1 and {max} (MAXARRAY limits the size of the array)."))),
         _ => Ok(None),
     }
@@ -437,7 +440,7 @@ fn run_array(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// A count parameter (at least 1); a missing key gives the default, an invalid value is refused.
-fn count_or(cmd: &str, p: &Value, key: &str, default: u64) -> Result<u64> {
+pub(crate) fn count_or(cmd: &str, p: &Value, key: &str, default: u64) -> Result<u64> {
     match p.get(key) {
         None | Some(Value::Null) => Ok(default),
         Some(v) => v.as_u64().filter(|n| *n >= 1).ok_or_else(|| bad(cmd, format!("`{key}` must be a whole number of at least 1"))),
@@ -722,6 +725,7 @@ impl RectM {
             rotate: false,
             center: None,
             between: None,
+            edit: false,
         }
     }
 
@@ -1167,6 +1171,7 @@ impl PolarM {
             rotate: self.rotate,
             center: Some(self.center),
             between: Some(self.between()),
+            edit: false,
         }
     }
 
@@ -1182,7 +1187,7 @@ impl PolarM {
         let levels = if v.associative { v.levels } else { 1 };
         check_size(s, v.rows.saturating_mul(v.items).saturating_mul(levels), self.objs.len())?;
         // The Angle between field derives the fill; an edited Fill angle always wins.
-        let between_changed = v.between.is_some_and(|b| !b.is_finite() || (b - self.between()).abs() > 1e-9);
+        let between_changed = v.between.is_some_and(|b| !b.is_finite() || b != self.between());
         let fill_changed = (v.fill - self.fill).abs() > 1e-9;
         let fill = match v.between {
             Some(b) if between_changed && !fill_changed => fill_for_between(v.items, b)?,

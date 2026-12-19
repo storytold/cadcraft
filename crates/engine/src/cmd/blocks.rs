@@ -18,7 +18,8 @@ use super::has_doc;
 use crate::{Accept, AttribAsk, AttribEntry, EngineError, Input, Interactive, Origin, Prompt, Result, Session, Step};
 
 mod attdef;
-mod attedit;
+pub(crate) mod attedit;
+mod attin;
 mod burst;
 mod description;
 mod dyngrip;
@@ -94,6 +95,8 @@ pub fn specs() -> Vec<CommandSpec> {
         blockreplace::blockreplace_spec(),
         extract::dataextraction_spec(),
         extract::eattext_spec(),
+        extract::attout_spec(),
+        attin::attin_spec(),
         description::description_spec(),
     ]
     .into_iter()
@@ -294,11 +297,13 @@ pub(crate) fn insert_with(
     base: Option<Vec2>,
     values: &serde_json::Map<String, Value>,
 ) -> Result<Handle> {
-    insert_scaled(s, name, at, Vec3::new(scale.x, scale.y, scale.x), rotation, base, values, Grid::ONE)
+    insert_scaled(s, name, at, Vec3::new(scale.x, scale.y, scale.x), rotation, base, &|_, ad| attedit::value_for(values, &ad.tag), Grid::ONE)
 }
 
 /// [`insert_with`] with a Z scale factor of its own, and MINSERT's grid. A grid has the one set
-/// of attributes (AutoCAD 2024 asks for their values once).
+/// of attributes (AutoCAD 2024 asks for their values once). `value` gives an attribute's value
+/// from its definition and the definition's place among the block's objects (two definitions
+/// can share a tag); `None` keeps the definition's default.
 #[allow(clippy::too_many_arguments)]
 fn insert_scaled(
     s: &mut Session,
@@ -307,14 +312,14 @@ fn insert_scaled(
     scale: Vec3,
     rotation: f64,
     base: Option<Vec2>,
-    values: &serde_json::Map<String, Value>,
+    value: &dyn Fn(usize, &Attrib) -> Option<String>,
     grid: Grid,
 ) -> Result<Handle> {
     let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
     let mut ins = insert_entity(&blk, at, scale, rotation, base);
     grid.apply(&mut ins);
     let m = ins.transform(blk.base.xy());
-    for e in blk.entities.iter() {
+    for (i, e) in blk.entities.iter().enumerate() {
         if let EntityKind::AttDef(ad) = &e.kind {
             if ad.constant {
                 continue;
@@ -325,7 +330,7 @@ fn insert_scaled(
             if let EntityKind::Text(tt) = k {
                 t = tt;
             }
-            t.value = attedit::value_for(values, &ad.tag).unwrap_or_else(|| ad.text.value.clone());
+            t.value = value(i, ad).unwrap_or_else(|| ad.text.value.clone());
             ins.attribs.push(Attrib {
                 tag: ad.tag.clone(),
                 text: t,
@@ -403,13 +408,14 @@ fn run_insert(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// MINSERT's JSON form: INSERT's parameters and the grid.
 fn run_minsert(s: &mut Session, p: &Value) -> Result<Value> {
+    // A whole number, as the array commands' JSON counts are: 2.0 and 1e2 are refused too.
     let count = |key: &str| -> Result<u32> {
         match p.get(key) {
             None | Some(Value::Null) => Ok(1),
             Some(v) => v
-                .as_f64()
-                .filter(|n| n.fract() == 0.0 && *n >= 1.0 && *n <= f64::from(Grid::MAX))
-                .map(|n| n as u32)
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .filter(|n| (1..=Grid::MAX).contains(n))
                 .ok_or_else(|| bad("minsert", format!("`{key}` must be an integer between 1 and {}", Grid::MAX))),
         }
     };
@@ -442,7 +448,8 @@ fn insert_json(s: &mut Session, p: &Value, cmd: &str, grid: Grid) -> Result<Valu
     }
     let rot = f64_or(p, "rotation", 0.0).to_radians();
     let vals = p.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
-    let h = insert_scaled(s, &name, at, Vec3::new(scale.x, scale.y, scale.x), rot, point_param(p, "basePoint"), &vals, grid)?;
+    let by_tag = |_: usize, ad: &Attrib| attedit::value_for(&vals, &ad.tag);
+    let h = insert_scaled(s, &name, at, Vec3::new(scale.x, scale.y, scale.x), rot, point_param(p, "basePoint"), &by_tag, grid)?;
     if cmd == "insert" && bool_or(p, "explode", false) {
         // The EXPLODE command body, not `execute`: INSERT records the one undo step.
         let explode = find_command("explode").ok_or_else(|| EngineError::UnknownCommand("explode".into()))?;
@@ -456,17 +463,20 @@ fn current_text_style(s: &Session) -> String {
     s.doc().map(|d| d.header.str("TEXTSTYLE", "Standard")).unwrap_or_else(|_| "Standard".into())
 }
 
-/// A text style's name as the table spells it, with the width factor and oblique angle an
-/// attribute definition takes from it (the renderer uses the entity's own values). `None` when
-/// the drawing has no such style.
-fn style_values(s: &Session, name: &str) -> Result<Option<(String, f64, f64)>> {
-    Ok(s.doc()?.text_style(name).map(|t| (t.name.clone(), t.width_factor, t.oblique)))
+/// A text style's name as the table spells it, with the width factor, the oblique angle and the
+/// Backwards and Upside down effects an attribute definition takes from it (the renderer uses the
+/// entity's own values).
+type StyleValues = (String, f64, f64, (bool, bool));
+
+/// The [`StyleValues`] of the style named `name`. `None` when the drawing has no such style.
+fn style_values(s: &Session, name: &str) -> Result<Option<StyleValues>> {
+    Ok(s.doc()?.text_style(name).map(|t| (t.name.clone(), t.width_factor, t.oblique, (t.backwards, t.upside_down))))
 }
 
 /// The current text style (TEXTSTYLE) with its width factor and oblique angle.
-fn current_style_values(s: &Session) -> (String, f64, f64) {
+fn current_style_values(s: &Session) -> StyleValues {
     let name = current_text_style(s);
-    style_values(s, &name).ok().flatten().unwrap_or((name, 1.0, 0.0))
+    style_values(s, &name).ok().flatten().unwrap_or((name, 1.0, 0.0, (false, false)))
 }
 
 /// A justification code as `-ATTDEF` takes it, typed or in `justify`. Align and Fit run between
@@ -481,7 +491,7 @@ fn attdef_justify(code: &str) -> Result<(HAlign, VAlign)> {
 
 /// The named text style with its width factor and oblique angle, or the error both the JSON form
 /// and the typed `Style` option give for a style the drawing doesn't have.
-fn resolve_style(s: &Session, name: &str) -> Result<(String, f64, f64)> {
+fn resolve_style(s: &Session, name: &str) -> Result<StyleValues> {
     style_values(s, name)?.ok_or_else(|| bad("attdef", format!("no text style \"{name}\"")))
 }
 
@@ -506,10 +516,10 @@ fn attdef_kind(
     height: f64,
     invisible: bool,
     j: (HAlign, VAlign),
-    style: (String, f64, f64),
+    style: StyleValues,
 ) -> EntityKind {
     let (halign, valign) = j;
-    let (style, width_factor, oblique) = style;
+    let (style, width_factor, oblique, (backwards, upside_down)) = style;
     let left = halign == HAlign::Left && valign == VAlign::Baseline;
     EntityKind::AttDef(Attrib {
         tag: tag.to_ascii_uppercase(),
@@ -524,6 +534,8 @@ fn attdef_kind(
             style,
             halign,
             valign,
+            backwards,
+            upside_down,
         },
         invisible,
         constant: false,
@@ -833,9 +845,77 @@ enum InsStage {
     /// rows).
     Cell(Vec2),
     ColSpacing,
+    /// The second of two points a preset or the column spacing takes after a point (AutoCAD 2024
+    /// asks "Specify second point:"), from the first.
+    Second(TwoPoints, Vec2),
     Attribs,
     /// A Verify attribute asked again.
     Verify,
+}
+
+/// What two points give: a preset scale factor (all axes, or one) or the column spacing by their
+/// distance, the preset rotation by their direction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum TwoPoints {
+    Scale,
+    Axis(usize),
+    Rotation,
+    ColSpacing,
+}
+
+// AutoCAD 2024's messages at INSERT's and MINSERT's scale, rotation and spacing prompts (measured):
+// a scale factor of 0; anything else that isn't a number where two points give a distance or an
+// angle, where a point gives the distance from the insertion point, and where only a number does.
+const NONZERO: &str = "Value must be nonzero.";
+/// Exploded INSERT's scale factor, which must be positive.
+const POSITIVE: &str = "Value must be positive and nonzero.";
+const TWO_POINTS: &str = "Requires numeric distance or two points.";
+const ANGLE_TWO_POINTS: &str = "Requires valid numeric angle or two points.";
+const SECOND_POINT: &str = "Requires numeric distance or second point.";
+const NUMERIC: &str = "Requires numeric value.";
+
+/// An attribute INSERT asks for. The answer stays with its definition, not its tag: two
+/// definitions can share a tag, and each keeps the answer given at its own prompt.
+#[derive(Clone, Default)]
+struct AttAsk {
+    /// The definition's place among the block's objects.
+    def: usize,
+    tag: String,
+    prompt: String,
+    default: String,
+    /// Verify: asked again once every value is in.
+    verify: bool,
+    /// The value given, once asked.
+    value: Option<String>,
+}
+
+impl AttAsk {
+    /// The attributes INSERT asks for in block `b`, in its order: not constant, not Preset.
+    fn of(b: &Block) -> Vec<AttAsk> {
+        b.entities
+            .iter()
+            .enumerate()
+            .filter_map(|(def, e)| {
+                if let EntityKind::AttDef(a) = &e.kind {
+                    (!a.constant && !a.modes.preset).then(|| AttAsk {
+                        def,
+                        tag: a.tag.clone(),
+                        prompt: a.prompt.clone(),
+                        default: a.text.value.clone(),
+                        verify: a.modes.verify,
+                        value: None,
+                    })
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
+    /// The same definition, asked for at the same place in the block.
+    fn same_as(&self, other: &AttAsk) -> bool {
+        (self.def, &self.tag, &self.prompt, self.verify) == (other.def, &other.tag, &other.prompt, other.verify)
+    }
 }
 
 #[derive(Default)]
@@ -856,10 +936,9 @@ struct InsertM {
     /// Where the block was dropped to pick a Basepoint on it.
     dropped: Option<Vec2>,
     rotation: Option<f64>,
-    /// The attributes asked for: tag, prompt, default value, and Verify (asked again).
-    attdefs: Vec<(String, String, String, bool)>,
-    /// How many of `attdefs` have their value: counted here, not by `values`, whose key is the
-    /// tag, so two definitions with one tag are still each asked once.
+    /// The attributes asked for, in the block's order, each with its answer.
+    attdefs: Vec<AttAsk>,
+    /// How many of `attdefs` have their value.
     asked: usize,
     /// ATTDIA 1 and a person started the command: the values are asked for in the Edit
     /// Attributes dialog. A script, LISP routine or JSON call that opened INSERT has nobody to
@@ -868,7 +947,6 @@ struct InsertM {
     /// A person started this command ([`Session::command_origin`]), fixed for its whole life:
     /// only then may ATTDIA 1 open the dialog.
     person: bool,
-    values: serde_json::Map<String, Value>,
     /// Verify attributes asked again so far.
     verified: usize,
     /// `*name`: insert the block's objects (one uniform scale factor, no attribute values).
@@ -895,7 +973,7 @@ impl InsertM {
         } else {
             InsStage::Attribs
         };
-        if self.stage == InsStage::Attribs && self.values.is_empty() && !self.attdefs.is_empty() {
+        if self.stage == InsStage::Attribs && self.asked == 0 && !self.attdefs.is_empty() {
             s.echo("Enter attribute values");
         }
         // Then the Verify attributes are asked again, with the values typed.
@@ -910,7 +988,17 @@ impl InsertM {
             && self.asked >= self.attdefs.len()
             && let (Some(n), Some(a), Some(sc), Some(r)) = (self.name.clone(), self.at, self.scale, self.rotation)
         {
-            let h = insert_scaled(s, &n, a, self.scale3(sc), r, self.base, &self.values, self.grid())?;
+            // The answers belong to the definitions they were asked for. A block redefined since
+            // (a JSON `block` call while INSERT asks) may hold others at those places: insert
+            // nothing rather than give its attributes answers meant for other definitions.
+            let now = s.doc()?.block(&n).map(|b| AttAsk::of(b)).unwrap_or_default();
+            if !self.attdefs.is_empty() && !(now.len() == self.attdefs.len() && now.iter().zip(&self.attdefs).all(|(a, b)| a.same_as(b))) {
+                s.echo(format!("Block \"{n}\" was redefined while its attribute values were asked for; nothing was inserted."));
+                return Ok(Step::Cancel);
+            }
+            let asked = &self.attdefs;
+            let by_def = |i: usize, _: &Attrib| asked.iter().find(|a| a.def == i).and_then(|a| a.value.clone());
+            let h = insert_scaled(s, &n, a, self.scale3(sc), r, self.base, &by_def, self.grid())?;
             if self.explode {
                 insert_file::explode_insert(s, h)?;
             }
@@ -947,8 +1035,13 @@ impl InsertM {
     }
 
     /// The Verify attributes asked for.
-    fn verifying(&self) -> Vec<&(String, String, String, bool)> {
-        self.attdefs.iter().filter(|a| a.3).collect()
+    fn verifying(&self) -> Vec<&AttAsk> {
+        self.attdefs.iter().filter(|a| a.verify).collect()
+    }
+
+    /// The Verify attribute asked again now.
+    fn verifying_now(&mut self) -> Option<&mut AttAsk> {
+        self.attdefs.iter_mut().filter(|a| a.verify).nth(self.verified)
     }
 
     /// Block `name` chosen: collect its attribute prompts and ask for the insertion point. Constant
@@ -960,20 +1053,7 @@ impl InsertM {
         };
         // A program cannot click the dialog: it asks at the command line, as ATTDIA 0 does.
         self.dialog = s.settings.attdia && self.person;
-        self.attdefs = if self.explode || !s.settings.attreq {
-            Vec::new()
-        } else {
-            b.entities
-                .iter()
-                .filter_map(|e| {
-                    if let EntityKind::AttDef(a) = &e.kind {
-                        (!a.constant && !a.modes.preset).then(|| (a.tag.clone(), a.prompt.clone(), a.text.value.clone(), a.modes.verify))
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        };
+        self.attdefs = if self.explode || !s.settings.attreq { Vec::new() } else { AttAsk::of(&b) };
         self.asked = 0;
         self.name = Some(b.name.clone());
         self.stage = InsStage::Point;
@@ -1018,6 +1098,66 @@ impl InsertM {
         }
         Ok(d)
     }
+
+    /// The Scale preset `f` for every axis.
+    fn preset_scale(&mut self, s: &mut Session, f: f64) -> Result<Step> {
+        self.scale = Some(Vec2::new(f, f));
+        self.z_scale = Some(f.abs());
+        // An axis preset after it changes that axis alone (Scale -3 then X 2: 2/-3/3).
+        self.axes = [Some(f), Some(f), Some(f.abs())];
+        // Exploded insertion asks its one scale factor after the insertion point.
+        if self.at.is_some() {
+            return self.advance(s);
+        }
+        self.stage = InsStage::Point;
+        Ok(Step::Continue)
+    }
+
+    /// One axis preset: the others are 1, and no scale factors are asked after the point.
+    fn preset_axis(&mut self, ax: usize, f: f64) -> Result<Step> {
+        if let Some(a) = self.axes.get_mut(ax) {
+            *a = Some(f);
+        }
+        let [x, y, z] = self.axes.map(|a| a.unwrap_or(1.0));
+        self.scale = Some(Vec2::new(x, y));
+        self.z_scale = Some(z.abs());
+        self.stage = InsStage::Point;
+        Ok(Step::Continue)
+    }
+
+    fn preset_rotation(&mut self, r: f64) -> Result<Step> {
+        self.rotation = Some(r);
+        self.stage = InsStage::Point;
+        Ok(Step::Continue)
+    }
+
+    /// The second of two points (AutoCAD 2024, measured): their distance is a preset scale factor
+    /// (0 refused) or the column spacing (0 taken), their direction the preset rotation. Enter
+    /// keeps a preset's default and is refused for the spacing, as anything else is; a refusal asks
+    /// the first prompt again.
+    fn second_point(&mut self, s: &mut Session, what: TwoPoints, a: Vec2, i: Input) -> Result<Step> {
+        let (first, refused) = match what {
+            TwoPoints::Scale => (InsStage::PresetScale, TWO_POINTS),
+            TwoPoints::Axis(ax) => (InsStage::PresetAxis(ax), TWO_POINTS),
+            TwoPoints::Rotation => (InsStage::PresetRotation, ANGLE_TWO_POINTS),
+            TwoPoints::ColSpacing => (InsStage::ColSpacing, TWO_POINTS),
+        };
+        self.stage = first;
+        match (what, i) {
+            (TwoPoints::ColSpacing, Input::Point(b)) => {
+                self.col_spacing = Some(a.dist(b));
+                self.advance(s)
+            }
+            (TwoPoints::Rotation, Input::Point(b)) => self.preset_rotation(a.angle_to(b)),
+            (TwoPoints::Rotation, Input::Enter) => self.preset_rotation(0.0),
+            (TwoPoints::Scale | TwoPoints::Axis(_), Input::Point(b)) if a.dist(b) == 0.0 => Err(EngineError::Other(NONZERO.into())),
+            (TwoPoints::Scale, Input::Point(b)) => self.preset_scale(s, a.dist(b)),
+            (TwoPoints::Scale, Input::Enter) => self.preset_scale(s, 1.0),
+            (TwoPoints::Axis(ax), Input::Point(b)) => self.preset_axis(ax, a.dist(b)),
+            (TwoPoints::Axis(ax), Input::Enter) => self.preset_axis(ax, 1.0),
+            _ => Err(EngineError::Other(refused.into())),
+        }
+    }
 }
 
 /// A distance typed at MINSERT's grid prompts: any finite number, negative or 0 too.
@@ -1025,8 +1165,14 @@ fn distance(t: &str) -> Result<f64> {
     number(t).filter(|v| v.is_finite()).ok_or_else(|| EngineError::Other("Requires a distance.".into()))
 }
 
-fn nonzero(t: &str) -> Result<f64> {
-    number(t).filter(|v| *v != 0.0).ok_or_else(|| EngineError::Other("Requires a non-zero number.".into()))
+/// A scale factor typed at `t`: 0 gets AutoCAD 2024's "Value must be nonzero.", anything that
+/// isn't a number the prompt's own message.
+fn nonzero(t: &str, not_a_number: &str) -> Result<f64> {
+    let v = number(t).ok_or_else(|| EngineError::Other(not_a_number.into()))?;
+    if v == 0.0 {
+        return Err(EngineError::Other(NONZERO.into()));
+    }
+    Ok(v)
 }
 
 impl Interactive for InsertM {
@@ -1047,31 +1193,40 @@ impl Interactive for InsertM {
             }
             InsStage::Point => Prompt::new("Specify insertion point", Accept::POINT).kw(&["Basepoint", "Scale", "X", "Y", "Z", "Rotate"]),
             InsStage::BasePoint => Prompt::new("Specify base point", Accept::POINT),
-            InsStage::PresetScale => Prompt::new("Specify scale factor for XYZ axes", Accept::NUMBER).default("1"),
-            InsStage::PresetAxis(i) => Prompt::new(format!("Specify {} scale factor", ["X", "Y", "Z"][i.min(2)]), Accept::NUMBER).default("1"),
+            // Exploded, after the insertion point, it takes a number only.
+            InsStage::PresetScale if self.at.is_some() => Prompt::new("Specify scale factor for XYZ axes", Accept::NUMBER).default("1"),
+            InsStage::PresetScale => Prompt::new("Specify scale factor for XYZ axes", Accept::POINT_OR_NUMBER).default("1"),
+            InsStage::PresetAxis(i) => {
+                Prompt::new(format!("Specify {} scale factor", ["X", "Y", "Z"][i.min(2)]), Accept::POINT_OR_NUMBER).default("1")
+            }
+            // Typed text is read as before (`<<45` the angle, not an override for a point); a point
+            // still comes from a click or LISP.
             InsStage::PresetRotation => Prompt::new("Specify rotation angle", Accept::NUMBER).default("0"),
+            // Text is read here, not taken as a distance along the rubber band: the core console
+            // refuses 5 at this prompt (measured).
+            InsStage::Second(_, a) => Prompt::new("Specify second point", Accept::POINT_OR_NUMBER).base(a),
             InsStage::XScale if self.xyz => Prompt::new("Specify X scale factor", Accept::POINT_OR_NUMBER).kw(&["Corner"]).default("1").base(at),
             InsStage::XScale => {
                 Prompt::new("Enter X scale factor, specify opposite corner", Accept::POINT_OR_NUMBER).kw(&["Corner", "XYZ"]).default("1").base(at)
             }
             InsStage::Corner => Prompt::new("Specify opposite corner", Accept::POINT).base(at),
             InsStage::YScale => Prompt::new("Enter Y scale factor", Accept::NUMBER).default("use X scale factor"),
-            InsStage::ZScale => Prompt::new("Specify Z scale factor or", Accept::NUMBER).default("use X scale factor"),
+            InsStage::ZScale => Prompt::new("Specify Z scale factor or", Accept::POINT_OR_NUMBER).default("use X scale factor").base(at),
             InsStage::Rotation => Prompt::new("Specify rotation angle", Accept::POINT_OR_NUMBER).default("0").base(at),
             InsStage::Rows => Prompt::new("Enter number of rows (---)", Accept::NUMBER).default("1"),
             InsStage::Cols => Prompt::new("Enter number of columns (|||)", Accept::NUMBER).default("1"),
             InsStage::RowSpacing => Prompt::new("Enter distance between rows or specify unit cell (---)", Accept::POINT_OR_NUMBER),
             InsStage::Cell(a) => Prompt::new("Specify opposite corner", Accept::POINT).corner(a),
-            InsStage::ColSpacing => Prompt::new("Specify distance between columns (|||)", Accept::NUMBER),
+            InsStage::ColSpacing => Prompt::new("Specify distance between columns (|||)", Accept::POINT_OR_NUMBER),
             InsStage::Attribs => {
-                let (_, prompt, default, _) = self.attdefs.get(self.asked).cloned().unwrap_or_default();
+                let AttAsk { prompt, default, .. } = self.attdefs.get(self.asked).cloned().unwrap_or_default();
                 let p = Prompt::new(if prompt.is_empty() { "Enter attribute value".into() } else { prompt }, Accept::TEXT);
                 // No default shown when there is none ("Value:", AutoCAD 2024), not "<>".
                 if default.is_empty() { p } else { p.default(default) }
             }
             InsStage::Verify => {
-                let (tag, prompt) = self.verifying().get(self.verified).map(|a| (a.0.clone(), a.1.clone())).unwrap_or_default();
-                let typed = self.values.get(&tag).and_then(Value::as_str).unwrap_or_default().to_string();
+                let (prompt, typed) =
+                    self.verifying().get(self.verified).map(|a| (a.prompt.clone(), a.value.clone().unwrap_or_default())).unwrap_or_default();
                 Prompt::new(if prompt.is_empty() { "Enter attribute value".into() } else { prompt }, Accept::TEXT).default(typed)
             }
         }
@@ -1138,45 +1293,58 @@ impl Interactive for InsertM {
                     self.stage = InsStage::Point;
                 }
             }
-            InsStage::PresetScale => {
-                let f = match i {
-                    Input::Text(t) => nonzero(&t)?,
-                    Input::Enter => 1.0,
-                    _ => return Ok(Step::Continue),
+            // Exploded, after the insertion point: a positive number only (AutoCAD 2024 refuses a
+            // point and x with "Requires numeric value.", 0 and -2 with "Value must be positive and
+            // nonzero.", measured).
+            InsStage::PresetScale if self.at.is_some() => {
+                return match i {
+                    Input::Text(t) => {
+                        let f = number(&t).ok_or_else(|| EngineError::Other(NUMERIC.into()))?;
+                        let f = Some(f).filter(|f| *f > 0.0).ok_or_else(|| EngineError::Other(POSITIVE.into()))?;
+                        self.preset_scale(s, f)
+                    }
+                    Input::Enter => self.preset_scale(s, 1.0),
+                    _ => Err(EngineError::Other(NUMERIC.into())),
                 };
-                self.scale = Some(Vec2::new(f, f));
-                self.z_scale = Some(f.abs());
-                // An axis preset after it changes that axis alone (Scale -3 then X 2: 2/-3/3).
-                self.axes = [Some(f), Some(f), Some(f.abs())];
-                // Exploded insertion asks its one scale factor after the insertion point.
-                if self.at.is_some() {
-                    return self.advance(s);
-                }
-                self.stage = InsStage::Point;
             }
-            // One axis preset: the others are 1, and no scale factors are asked after the point.
-            InsStage::PresetAxis(ax) => {
-                let f = match i {
-                    Input::Text(t) => nonzero(&t)?,
-                    Input::Enter => 1.0,
-                    _ => return Ok(Step::Continue),
+            // A point at a preset is the first of two (AutoCAD 2024, measured).
+            InsStage::PresetScale => {
+                return match i {
+                    Input::Point(p) => {
+                        self.stage = InsStage::Second(TwoPoints::Scale, p);
+                        Ok(Step::Continue)
+                    }
+                    Input::Text(t) => self.preset_scale(s, nonzero(&t, TWO_POINTS)?),
+                    Input::Enter => self.preset_scale(s, 1.0),
+                    _ => Err(EngineError::Other(TWO_POINTS.into())),
                 };
-                if let Some(a) = self.axes.get_mut(ax) {
-                    *a = Some(f);
-                }
-                let [x, y, z] = self.axes.map(|a| a.unwrap_or(1.0));
-                self.scale = Some(Vec2::new(x, y));
-                self.z_scale = Some(z.abs());
-                self.stage = InsStage::Point;
+            }
+            InsStage::PresetAxis(ax) => {
+                return match i {
+                    Input::Point(p) => {
+                        self.stage = InsStage::Second(TwoPoints::Axis(ax), p);
+                        Ok(Step::Continue)
+                    }
+                    Input::Text(t) => self.preset_axis(ax, nonzero(&t, TWO_POINTS)?),
+                    Input::Enter => self.preset_axis(ax, 1.0),
+                    _ => Err(EngineError::Other(TWO_POINTS.into())),
+                };
             }
             InsStage::PresetRotation => {
-                self.rotation = Some(match i {
-                    Input::Text(t) => s.angle_settings().direction(&t).ok_or_else(|| EngineError::Other("Requires an angle.".into()))?,
-                    Input::Enter => 0.0,
-                    _ => return Ok(Step::Continue),
-                });
-                self.stage = InsStage::Point;
+                return match i {
+                    Input::Point(p) => {
+                        self.stage = InsStage::Second(TwoPoints::Rotation, p);
+                        Ok(Step::Continue)
+                    }
+                    Input::Text(t) => {
+                        let r = s.angle_settings().direction(&t).ok_or_else(|| EngineError::Other(ANGLE_TWO_POINTS.into()))?;
+                        self.preset_rotation(r)
+                    }
+                    Input::Enter => self.preset_rotation(0.0),
+                    _ => Err(EngineError::Other(ANGLE_TWO_POINTS.into())),
+                };
             }
+            InsStage::Second(what, a) => return self.second_point(s, what, a, i),
             InsStage::XScale => match i {
                 Input::Keyword(k) if k == "Corner" => self.stage = InsStage::Corner,
                 Input::Keyword(k) if k == "XYZ" => self.xyz = true,
@@ -1185,7 +1353,7 @@ impl Interactive for InsertM {
                     return self.corner_scale(s, sc);
                 }
                 Input::Text(t) => {
-                    self.x_scale = Some(nonzero(&t)?);
+                    self.x_scale = Some(nonzero(&t, "Requires a non-zero number.")?);
                     self.stage = InsStage::YScale;
                 }
                 Input::Enter => {
@@ -1202,10 +1370,11 @@ impl Interactive for InsertM {
             }
             InsStage::YScale => {
                 let x = self.x_scale.unwrap_or(1.0);
+                // A number only: AutoCAD 2024 refuses a point here (measured).
                 let y = match i {
-                    Input::Text(t) => nonzero(&t)?,
+                    Input::Text(t) => nonzero(&t, NUMERIC)?,
                     Input::Enter => x,
-                    _ => return Ok(Step::Continue),
+                    _ => return Err(EngineError::Other(NUMERIC.into())),
                 };
                 self.scale = Some(Vec2::new(x, y));
                 if self.xyz {
@@ -1214,11 +1383,15 @@ impl Interactive for InsertM {
                 }
                 return self.advance(s);
             }
+            // A point gives its distance from the insertion point (AutoCAD 2024, measured).
             InsStage::ZScale => {
                 self.z_scale = Some(match i {
-                    Input::Text(t) => nonzero(&t)?,
+                    Input::Text(t) => nonzero(&t, SECOND_POINT)?,
                     Input::Enter => self.x_scale.unwrap_or(1.0).abs(),
-                    _ => return Ok(Step::Continue),
+                    Input::Point(p) => {
+                        Some(self.at.unwrap_or_default().dist(p)).filter(|d| *d != 0.0).ok_or_else(|| EngineError::Other(NONZERO.into()))?
+                    }
+                    _ => return Err(EngineError::Other(SECOND_POINT.into())),
                 });
                 return self.advance(s);
             }
@@ -1232,17 +1405,14 @@ impl Interactive for InsertM {
                 return self.advance(s);
             }
             InsStage::Rows | InsStage::Cols => {
+                // A whole number as typed: AutoCAD 2024 takes +3 and 03 here and refuses 5.0, 5.,
+                // 1e1, 8/2, 3', 4.5 and a point (measured at the rows, and 5.0 and +3 at the columns).
                 let n = match i {
-                    Input::Text(t) => t
-                        .trim()
-                        .parse::<f64>()
-                        .ok()
-                        .filter(|v| v.fract() == 0.0 && *v >= 1.0 && *v <= f64::from(Grid::MAX))
-                        .map(|v| v as u32)
-                        .ok_or_else(|| EngineError::Other(format!("Requires an integer between 1 and {}.", Grid::MAX)))?,
-                    Input::Enter => 1,
-                    _ => return Ok(Step::Continue),
-                };
+                    Input::Text(t) => t.trim().parse::<u32>().ok().filter(|v| (1..=Grid::MAX).contains(v)),
+                    Input::Enter => Some(1),
+                    _ => None,
+                }
+                .ok_or_else(|| EngineError::Other(format!("Requires an integer between 1 and {}.", Grid::MAX)))?;
                 if self.stage == InsStage::Rows {
                     self.rows = Some(n);
                 } else {
@@ -1264,31 +1434,42 @@ impl Interactive for InsertM {
                     return self.advance(s);
                 }
             }
+            // A distance, or two points (AutoCAD 2024, measured): Enter is refused too.
             InsStage::ColSpacing => {
-                if let Input::Text(t) = i {
-                    self.col_spacing = Some(distance(&t)?);
-                    return self.advance(s);
-                }
+                return match i {
+                    Input::Text(t) => {
+                        self.col_spacing = Some(number(&t).filter(|v| v.is_finite()).ok_or_else(|| EngineError::Other(TWO_POINTS.into()))?);
+                        self.advance(s)
+                    }
+                    Input::Point(p) => {
+                        self.stage = InsStage::Second(TwoPoints::ColSpacing, p);
+                        Ok(Step::Continue)
+                    }
+                    _ => Err(EngineError::Other(TWO_POINTS.into())),
+                };
             }
             InsStage::Attribs => {
-                let (tag, _, default, _) = self.attdefs.get(self.asked).cloned().unwrap_or_default();
+                let Some(ask) = self.attdefs.get_mut(self.asked) else {
+                    return self.advance(s);
+                };
                 let v = match i {
                     Input::Text(t) => t,
                     // A canvas click is no answer to a text prompt: the dialog stays up and the
                     // attribute is asked for again, as Verify does. Enter keeps the default.
                     Input::Point(_) => return Ok(Step::Continue),
-                    _ => default,
+                    _ => ask.default.clone(),
                 };
-                self.values.insert(tag, Value::String(v));
+                ask.value = Some(v);
                 self.asked += 1;
                 return self.advance(s);
             }
             // Enter keeps the value typed.
             InsStage::Verify => {
-                let tag = self.verifying().get(self.verified).map(|a| a.0.clone()).unwrap_or_default();
                 match i {
                     Input::Text(t) => {
-                        self.values.insert(tag, Value::String(t));
+                        if let Some(a) = self.verifying_now() {
+                            a.value = Some(t);
+                        }
                     }
                     Input::Enter => {}
                     // A click or anything else is no answer: the value is asked for again.
@@ -1326,7 +1507,7 @@ impl Interactive for InsertM {
         let rows = self
             .attdefs
             .iter()
-            .map(|(tag, prompt, default, verify)| AttribAsk { tag: tag.clone(), prompt: prompt.clone(), default: default.clone(), verify: *verify })
+            .map(|a| AttribAsk { tag: a.tag.clone(), prompt: a.prompt.clone(), default: a.default.clone(), verify: a.verify })
             .collect();
         Some(AttribEntry::idle(self.name.clone().unwrap_or_default(), rows))
     }

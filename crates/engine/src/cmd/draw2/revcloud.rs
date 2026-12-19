@@ -16,15 +16,19 @@ pub(super) enum CloudKind {
 }
 
 fn default_arc_len(s: &Session) -> f64 {
-    let d = s.doc().ok();
+    let d = s.try_doc();
     let metric = d.is_some_and(|d| d.header.i64("MEASUREMENT", 0) == 1);
     d.map(|d| d.header.f64("REVCLOUDARCLEN", if metric { 15.0 } else { 0.5 })).unwrap_or(0.5).max(1e-6)
 }
 
 /// Maximum arc length remembered between REVCLOUD runs (CADCraft-only state, not an AutoCAD variable); never below `min`.
 fn default_max_arc_len(s: &Session, min: f64) -> f64 {
-    s.doc().ok().map_or(min, |d| d.header.f64("CADCRAFT_REVCLOUDMAXARCLEN", min)).max(min)
+    s.try_doc().map_or(min, |d| d.header.f64("CADCRAFT_REVCLOUDMAXARCLEN", min)).max(min)
 }
+
+/// The bulge of every arc of a revision cloud (an arc of about 110°). Readers that check
+/// `RevcloudProps` xdata and bulge accept a closed polyline whose bulges are within 0.02 of this.
+const CLOUD_BULGE: f64 = 0.520567050552;
 
 /// Bulged closed polyline vertices for a revision cloud around `boundary`.
 pub(crate) fn cloud_vertices(boundary: &[Vec2], arc_len: f64, per_edge: bool, reverse: bool) -> Option<Vec<PolyVertex>> {
@@ -69,7 +73,7 @@ pub(crate) fn cloud_vertices(boundary: &[Vec2], arc_len: f64, per_edge: bool, re
             out.extend(chain.at_length_in(&ends, perim * j as f64 / k as f64).map(|x| x.0));
         }
     }
-    let b = if reverse { -0.5 } else { 0.5 };
+    let b = if reverse { -CLOUD_BULGE } else { CLOUD_BULGE };
     Some(out.into_iter().map(|p| PolyVertex::with_bulge(p, b)).collect())
 }
 
@@ -104,8 +108,8 @@ fn cloud_entity(vs: Vec<PolyVertex>, calligraphy: bool, arc_len: f64) -> EntityK
 const REVCLOUD_APP: &str = "RevcloudProps";
 
 /// Adds a revision cloud with its `RevcloudProps` xdata (how AutoCAD and other readers tell a
-/// revision cloud from a polyline). Made from object `src`, the cloud takes the object's place
-/// and properties.
+/// revision cloud from a polyline). A cloud made from `src` copies its properties. DELOBJ 0
+/// keeps that source object alongside the cloud.
 fn add_cloud(s: &mut Session, vs: Vec<PolyVertex>, calligraphy: bool, arc_len: f64, src: Option<Handle>) -> Result<Handle> {
     let h = s.add_entity(cloud_entity(vs, calligraphy, arc_len))?;
     let mut common = match src {
@@ -126,7 +130,9 @@ fn add_cloud(s: &mut Session, vs: Vec<PolyVertex>, calligraphy: bool, arc_len: f
     ]);
     let d = s.doc_mut()?;
     d.modify_entity(h, |e| e.common = common)?;
-    if let Some(src) = src {
+    if let Some(src) = src
+        && d.header.f64("DELOBJ", 1.0) != 0.0
+    {
         d.remove_entity(src);
     }
     Ok(h)
