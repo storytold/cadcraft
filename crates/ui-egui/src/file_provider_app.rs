@@ -50,6 +50,12 @@ fn capture(app: &mut CadApp, save_as: bool) -> Result<Value, String> {
     if name.trim() == ".dxf" {
         name = "Drawing.dxf".into();
     }
+    // A drawing file records the tab that was shown, as a save does.
+    let tab = file::on_shown_tab(state);
+    let drawing: &cadcraft_doc::Drawing = match tab.as_ref() {
+        Some(d) => d,
+        None => drawing,
+    };
     let bytes = match file::write_as() {
         Some(writer) => writer(drawing, &name, &SaveAs::default())?,
         None => (file::io().ok_or("file formats are unavailable")?.write)(drawing, &name)?,

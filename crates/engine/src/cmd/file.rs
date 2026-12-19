@@ -357,6 +357,9 @@ fn write_bytes(s: &Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec
     }
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
     let d: &cadcraft_doc::Drawing = if is_drawing_file(path) { s.state()?.drawing() } else { s.doc()? };
+    // A drawing file records the tab that was shown, so that it reopens on it.
+    let tab = if is_drawing_file(path) { on_shown_tab(s.state()?) } else { None };
+    let d = tab.as_ref().unwrap_or(d);
     let copy = (opts.portable_fonts && is_drawing_file(path)).then(|| Drawing { portable_fonts: true, ..d.clone() });
     let d = copy.as_ref().unwrap_or(d);
     // An image has no version: `write_as` would write the same bytes without the notes.
@@ -367,6 +370,75 @@ fn write_bytes(s: &Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec
         w(d, path, opts).map(|bytes| (bytes, Vec::new()))
     };
     r.map_err(|e| bad(cmd, e))
+}
+
+/// The drawing as saved from the tab `st` shows, when that differs from what it holds: `$TILEMODE`
+/// is 0 on a layout and 1 on Model, the layout shown is the one in `*Paper_Space`, and its own
+/// paper-space viewport (id 1) holds the view it is shown at, in the frame
+/// (`center`/`width`/`height`) and in the view (`view_center`/`view_height`) alike, so a reader of
+/// either gets it. That viewport is not drawn or plotted, and is left out of the
+/// extents. A layout with none gets one, in the sheet's shape. A view that cannot be shown writes
+/// nothing. Only the saved copy changes, not the open drawing; `None` when nothing does. In the
+/// Block Editor it is the drawing outside it that is saved, with the tab it shows.
+pub fn on_shown_tab(st: &crate::DocState) -> Option<Drawing> {
+    use cadcraft_doc::{Common, EntityKind, Space, Viewport};
+    // Inside the Block Editor a file is the drawing outside it: the host, with the tab it shows.
+    let st = st.block_edit.as_ref().map_or(st, |b| &*b.host);
+    let d = st.drawing();
+    let layout = st.space.layout().and_then(|n| d.layouts.iter().find(|l| l.name == n).or_else(|| d.layout(n)));
+    let tilemode = i64::from(layout.is_none());
+    if layout.is_none() && d.header.i64("TILEMODE", 1) == tilemode {
+        return None;
+    }
+    let mut c = (**d).clone();
+    c.detach_floor();
+    c.header.set_i64("TILEMODE", tilemode);
+    let Some(l) = layout else { return Some(c) };
+    c.active_layout = Some(l.name.clone());
+    // The paper view, not the model view seen through an active viewport (`DocState::view`).
+    let view = st.paper_view();
+    // A layout whose view was never set (nothing to fit) has none to write.
+    let has_view = st.views.iter().any(|(s, _)| *s == st.space);
+    if !has_view || !(view.center.is_finite() && view.height.is_finite() && view.height > 0.0) {
+        return Some(c);
+    }
+    let space = Space::Paper(l.name.clone());
+    let old = l.entities.iter().find_map(|e| match &e.kind {
+        EntityKind::Viewport(v) if v.is_sheet() => Some((e.handle, v.width, v.height)),
+        _ => None,
+    });
+    let usable = |v: f64| v.is_finite() && v > 0.0;
+    // The frame keeps its shape, or takes the sheet's.
+    let shape = old.filter(|(_, w, h)| usable(*w) && usable(*h)).map(|(_, w, h)| w / h).filter(|r| usable(*r)).or_else(|| {
+        let s = cadcraft_render::paper::sheet(d, &l.name)?;
+        usable(s.size.x / s.size.y).then(|| s.size.x / s.size.y)
+    });
+    let width = view.height * shape.unwrap_or(1.0);
+    if !usable(width) {
+        return Some(c);
+    }
+    let set = |v: &mut Viewport| {
+        v.center = cadcraft_geom::Vec3::new(view.center.x, view.center.y, v.center.z);
+        v.width = width;
+        v.height = view.height;
+        v.view_center = view.center;
+        v.view_height = view.height;
+    };
+    match old {
+        Some((h, ..)) => {
+            c.space_mut(&space)?.modify(h, |e| {
+                if let EntityKind::Viewport(v) = &mut e.kind {
+                    set(v);
+                }
+            });
+        }
+        None => {
+            let mut v = Viewport { id: 1, ..Viewport::default() };
+            set(&mut v);
+            c.add(&space, Common::default(), EntityKind::Viewport(v)).ok()?;
+        }
+    }
+    Some(c)
 }
 
 pub fn specs() -> Vec<CommandSpec> {

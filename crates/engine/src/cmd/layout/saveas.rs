@@ -73,6 +73,8 @@ fn template_of(d: &Drawing, layout: &str) -> Result<Drawing> {
     t.detach_floor();
     t.layouts.retain(|l| l.name == layout);
     t.active_layout = Some(layout.to_string());
+    // As before $TILEMODE was written, the template opens on Model, not on the tab the drawing was saved on.
+    t.header.set_i64("TILEMODE", 1);
     t.model = EntityStore::new();
     t.hidden_objects.clear();
     let gone: Vec<u32> = t.constraints.iter().filter(|c| c.refs.iter().any(|r| t.entity(r.handle).is_none())).map(|c| c.id).collect();
