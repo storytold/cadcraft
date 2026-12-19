@@ -123,7 +123,7 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     if placed {
         // PDF clips a placed plot to the printable area, and a window plot to the window (#3087):
         // blank the rest of the sheet.
-        let area = pdf::plot_area(&sheet.printable, window.as_ref().map(|w| (w, from, s, to)));
+        let area = paper::plot_area(&sheet.printable, window.as_ref().map(|w| (w, from, s, to)));
         raster::blank_outside_printable(&mut pm, &area, k);
     }
     let png = raster::encode_png(&pm).ok_or_else(|| IoError::Format("render failed".into()))?;
@@ -136,8 +136,11 @@ fn svg(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let Space::Model = space else {
         let (sheet, page) = sheet(d, space, &o)?;
         let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
-        let (svg, undashed) = crate::svg::export_noted(d, space, Some(sheet.bounds()), transparency);
-        return Ok((svg.into_bytes(), undashed));
+        let table = if page.show_plot_styles { cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new) } else { None };
+        let ropts = cadcraft_render::Options { transparency, plot_style_table: table, ..cadcraft_render::Options::default() };
+        // Plot the layout with the same frame visibility as PDF and PNG.
+        let list = cadcraft_render::build_plot(d, space, &ropts);
+        return Ok((crate::svg::export_list(&list, Some(sheet.bounds())).into_bytes(), list.undashed));
     };
     // Model space as plotted: the plot style table, lineweights, and the table's ends, joins and
     // fills at the scale that fits the window (or the extents) on the device's paper.

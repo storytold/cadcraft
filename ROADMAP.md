@@ -2,7 +2,7 @@
 
 **Stage: pre-alpha** · next: alpha, when the six rows of the [alpha gate](docs/roadmap.md#alpha-gate) pass (five fail today; the gate was revised on 2026-11-19 and its hours are not re-estimated yet)
 
-> **Last reviewed:** 2026-11-19 · **Last updated:** 2026-12-01 · **Change:** minor (Upcoming updated for what merged from 2026-11-25 to 2026-12-01; previously minor: Upcoming updated for what merged from 2026-11-21 to 2026-11-25; previously minor: Upcoming updated for what merged on 2026-11-19 and 2026-11-20; previously major: alpha gate revised from user reports: six rows, Windows first; Upcoming re-ranked into three priority tiers; previously minor: re-audit against main 41d9b5e95) · **Target:** Autodesk AutoCAD 2027
+> **Last reviewed:** 2026-11-19 · **Last updated:** 2026-12-11 · **Change:** minor (Upcoming updated for the startup reports closed on 2026-12-02 to 2026-12-11, #3686 merged and #3216; previously minor: Upcoming updated for what merged from 2026-11-25 to 2026-12-01; previously minor: Upcoming updated for what merged from 2026-11-21 to 2026-11-25; previously minor: Upcoming updated for what merged on 2026-11-19 and 2026-11-20; previously major: alpha gate revised from user reports: six rows, Windows first; Upcoming re-ranked into three priority tiers; previously minor: re-audit against main 41d9b5e95) · **Target:** Autodesk AutoCAD 2027
 
 CADCraft targets full parity with AutoCAD (2D drafting first, then annotation, layouts and
 plotting, DWG, parametrics and 3D), plus what AutoCAD doesn't have: agent control over MCP, a
@@ -117,13 +117,13 @@ and the beta checklist are in [docs/roadmap.md](docs/roadmap.md).
   overwrite existing ones (#1921) is fixed by #1276.
 - A saved file that crashes AutoCAD 2021 (#3303); dimension text lost on save (#3299) was fixed on 2026-11-20.
 - Crashes and hangs with a reproduction: the web build on a large DXF (#1603; bounded by #3594 and
-  #3622, still open), a DWG with 3D content (#2174), startup on older graphics hardware (#1724, #1631,
-  #3222).
+  #3622, still open), a DWG with 3D content (#2174), startup on older Intel Macs (#2146; #3686, merged 2026-12-11, leaves out wgpu's indirect-call validation and waits for a reporter, asked on 2026-12-11; the other startup
+  reports, #1724, #1631, #3222 and #1780, are closed).
 
 **2. Parity with AutoCAD: the alpha gate rows, then the beta checklist (apart from its items named under tier 3).**
 - It starts on common hardware: the automatic fallback renderer landed (#3685; `CADCRAFT_STENCIL=0`
-  is the manual switch since #3336); waiting for the reporters to confirm, and older Intel Macs (#1631,
-  #2146) are not covered.
+  is the manual switch since #3336); confirmed on Linux with Intel HD 2500 and HD 3000 graphics (#1724, #3222, #1780), not on Windows;
+  older Intel Macs wait for a reporter (#2146, asked on 2026-12-11; #3686, merged 2026-12-11, leaves out wgpu's indirect-call validation).
 - It opens the DWG and DXF files people already have: large files (#3102, #2633, #1088), layouts and
   paper units (#1672, #2836), and a corpus of real files run in CI.
 - Saving loses nothing and other CAD programs open the result (#2904, #1687, #3234, #2632).
@@ -131,7 +131,7 @@ and the beta checklist are in [docs/roadmap.md](docs/roadmap.md).
   Space as Enter, and double-click text editing landed (#3307, #3345); waiting for the reporters to
   confirm, and table cells are left (#842).
 - The prompt options that still say "not available yet" (gaps F1).
-- Layouts print at scale on a system printer (#3216); the menu bar and panels can be restored since
+- Layouts print at scale on a system printer; the menu bar and panels can be restored since
   #3308.
 - 586 pull requests are open (2026-12-01; 602 on 2026-11-25). About 230 were mergeable, passed CI and were small; they are
   reviewed and landed in this order, the longest-waiting authors first within a row.
@@ -161,6 +161,7 @@ REFEDIT (#818), XCLIP (#2354), dynamic block references (#838–#883), and the D
 |---|---|
 | 2026-10-21 | DXF save keeps each proxy object's and proxy entity's class: its class number (group 91) is renumbered to the rewritten CLASSES instead of naming another class, so AutoCAD's visual styles in an R14 file no longer come back as SCALE or MLEADERSTYLE (#1812) |
 | 2026-10-14 | HATCHEDIT adds boundaries from internal points or closed objects and removes selected loops in the dialog, command line and JSON command; associative links and undo are covered by tests. |
+| 2026-10-13 | Crosshair at CURSORSIZE 100 runs out to every edge of the drawing area (the horizontal arm is as long as the area is wide, not as its height); smaller sizes are unchanged (#951) |
 | 2026-10-12 | TRIM: a pick after a closed polyline's last cut keeps only the complementary run instead of an extra circuit of the outline (#726) |
 | 2026-10-12 | HATCHEDIT refuses an explicit bad `scale` or `angle` before it edits anything, so a rejected request leaves the drawing, undo and redo as they were (#724) |
 | 2026-10-10 | Merged main: Ukrainian interface (#36, first string catalog), Dynamic Input pointer boxes with Tab and relative entry (#60), press-drag selection windows (#63), WIPEOUT and hatch gradients kept through DXF/DWG save (#147, #162), SETVAR DIM* as style overrides (#129), UNITS dialog (#38), close-window save prompt (#47), DIMANGULAR on circles (#20), cargo fmt fixed on main. UI/UX 40% → 43% (dynamic input 15% → 45%), localization 3% → 5%; ready for real work ≈ 37% → 38% (weighted 37.2% → 37.7%), mainstream 27% → 28%, essentials 45% → 46%. Beta is now ~37 points away; hours unchanged within rounding. |
@@ -176,6 +177,7 @@ REFEDIT (#818), XCLIP (#2354), dynamic block references (#838–#883), and the D
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-11 | minor | Upcoming: the fallback renderer is confirmed on Linux with Intel HD 2500 and HD 3000 graphics (#1724, #3222, #1780); #3686 (merged 2026-12-11) leaves out wgpu's indirect-call validation and waits for a reporter on an older Intel Mac (#2146, asked on 2026-12-11); #3216 is no longer listed under printing (the shrink came from a PDF reader's page scaling). No verdict changed |
 | 2026-12-01 | minor | Upcoming updated for the merges of 2026-11-25 to 2026-12-01 (REFEDIT on xrefs, the automatic fallback renderer, TRIM/EXTEND highlight and EXTRIM, SCALE Reference, QLEADER, OFFSETGAPTYPE, FILLET/CHAMFER with polylines, spreadsheet paste as a TABLE, groups and draw order, New Layout from Area, drawing locks and WHOHAS, what saves keep, web display-list bounds, security-audit fixes, the shared UI framework); languages list now twenty catalogs (Polish, Tamil); pull-request count 602 → 586; percentages and hours not re-scored |
 | 2026-11-25 | minor | Upcoming updated for the merges of 2026-11-21 to 2026-11-25 (PDF import, dynamic block reference actions, proxy graphics, what saves keep, Array window, ATTDIA, system clipboard paste, macOS opening from Finder, WBLOCK dialog, Generate Boundary); #3299 fixed; pull-request count 661 → 602; percentages and hours not re-scored |
 | 2026-11-20 | minor | Upcoming updated for the merges of 2026-11-19 and 2026-11-20 (security stacks, input, interface reset, paper units, UCS, prompt options, TRIM/EXTEND, text editing in place); pull-request count 714 → 661; percentages and hours not re-scored |
@@ -183,6 +185,7 @@ REFEDIT (#818), XCLIP (#2354), dynamic block references (#838–#883), and the D
 | 2026-10-24 | minor | Re-audit against main 41d9b5e95: language table, CI gate and open-PR count re-checked against main 41d9b5e95 |
 | 2026-10-21 | trivial | Progress log: proxy objects keep their class through a save (#1812) |
 | 2026-10-14 | minor | Progress log: HATCHEDIT boundary add/remove |
+| 2026-10-13 | trivial | Progress log: full-size crosshair reaches the edges (#951) |
 | 2026-10-12 | trivial | Progress log: closed-polyline TRIM (#726) |
 | 2026-10-12 | trivial | Progress log: HATCHEDIT numeric validation (#724) |
 | 2026-10-10 | minor | Merged main's changes (Ukrainian catalog, dynamic input pointer boxes, DXF fixes); UI/UX and localization numbers updated |
