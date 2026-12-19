@@ -600,6 +600,7 @@ fn sheet(d: &Drawing, space: &Space, o: &PdfOptions, links_to: &[(Handle, String
         view: None,
         on_screen: false,
         skip_viewport: None,
+        anno_scale: None,
         cancel: None,
     };
     let k = unit_mm * PT_PER_MM;

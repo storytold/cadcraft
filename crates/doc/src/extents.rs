@@ -639,13 +639,13 @@ fn mtext_box(d: &Drawing, t: &crate::MText) -> Bounds2 {
 
 /// The box of what `e` draws (block contents on layers turned off left out).
 pub fn entity_bounds(d: &Drawing, e: &Entity, depth: usize) -> Bounds2 {
-    bounds_of(d, e, depth, false, &[], &mut HashMap::new(), &mut HashMap::new())
+    bounds_of(d, e, depth, BoundsCtx::plain(false), &mut HashMap::new(), &mut HashMap::new())
 }
 
 /// The box `e` takes in the drawing's extents: as [`entity_bounds`], but block contents on a layer
 /// turned off count, as AutoCAD 2024's ZOOM Extents counts them (a frozen layer's do not).
 pub fn extent_bounds(d: &Drawing, e: &Entity) -> Bounds2 {
-    bounds_of(d, e, 0, true, &[], &mut HashMap::new(), &mut HashMap::new())
+    bounds_of(d, e, 0, BoundsCtx::plain(true), &mut HashMap::new(), &mut HashMap::new())
 }
 
 /// The bounds of block contents measured so far, kept across the entities of one unchanged
@@ -663,25 +663,35 @@ pub struct BlockBoundsCache<'a> {
 
 /// [`entity_bounds`] reusing the block bounds `cache` holds from earlier calls on drawing `d`.
 pub fn entity_bounds_cached<'a>(d: &'a Drawing, e: &Entity, depth: usize, cache: &mut BlockBoundsCache<'a>) -> Bounds2 {
-    bounds_of(d, e, depth, false, &[], &mut cache.drawn, &mut HashMap::new())
+    entity_bounds_cached_in(d, e, depth, None, cache)
+}
+
+/// [`entity_bounds_cached`] for top-level annotative objects measured at `anno_scale`
+/// (drawing units per paper unit, as an active layout viewport draws model space; `None` uses
+/// `CANNOSCALE`).
+pub fn entity_bounds_cached_in<'a>(d: &'a Drawing, e: &Entity, depth: usize, anno_scale: Option<f64>, cache: &mut BlockBoundsCache<'a>) -> Bounds2 {
+    bounds_of(d, e, depth, BoundsCtx { off_counts: false, frozen: &[], anno_scale }, &mut cache.drawn, &mut HashMap::new())
 }
 
 /// [`extent_bounds`] reusing the block bounds `cache` holds from earlier calls on drawing `d`.
 pub fn extent_bounds_cached<'a>(d: &'a Drawing, e: &Entity, cache: &mut BlockBoundsCache<'a>) -> Bounds2 {
-    bounds_of(d, e, 0, true, &[], &mut cache.extents, &mut HashMap::new())
+    bounds_of(d, e, 0, BoundsCtx::plain(true), &mut cache.extents, &mut HashMap::new())
 }
 
 /// The boxes of what one layout viewport draws: [`entity_bounds`] with the block contents on the
-/// layers frozen in that viewport left out, as the viewport leaves them out when it draws. It
-/// keeps the block bounds it has measured, as a [`BlockBoundsCache`] does, so use one only while
-/// the drawing it measured is unchanged. The layers belong to it, so the bounds measured through
-/// one viewport never answer for another. Two things a selection counts whatever the viewport
-/// draws stay in: a clipped reference (XCLIP) is selected by its boundary, so it keeps the box the
-/// drawing gives it, and a dimension by its definition points, which its block holds as points on
-/// the layer Defpoints, so such a point counts in any block ([`point_on_defpoints`]).
+/// layers frozen in that viewport left out and top-level annotative objects measured at the
+/// viewport's annotation scale, as the viewport draws them. It keeps the block bounds it has
+/// measured, as a [`BlockBoundsCache`] does, so use one only while the drawing it measured is
+/// unchanged. The layers and scale belong to it, so the bounds measured through one viewport never
+/// answer for another. Two things a selection counts whatever the viewport draws stay in: a
+/// clipped reference (XCLIP) is selected by its boundary, so it keeps the box the drawing gives
+/// it, and a dimension by its definition points, which its block holds as points on the layer
+/// Defpoints, so such a point counts in any block ([`point_on_defpoints`]).
 pub struct ViewportBounds<'a> {
     /// The layers frozen in the viewport.
     frozen: &'a [String],
+    /// The viewport's annotation scale (drawing units per paper unit); `None` uses `CANNOSCALE`.
+    anno_scale: Option<f64>,
     /// By block name and depth, the box of the block contents the viewport draws.
     blocks: HashMap<(&'a str, usize), Contents<'a>>,
     /// The same with no layer of the viewport left out: the box the drawing gives the contents,
@@ -692,12 +702,25 @@ pub struct ViewportBounds<'a> {
 impl<'a> ViewportBounds<'a> {
     /// For a viewport that freezes the layers in `frozen` (none: the drawing as it shows anywhere).
     pub fn new(frozen: &'a [String]) -> Self {
-        ViewportBounds { frozen, blocks: HashMap::new(), in_drawing: HashMap::new() }
+        Self::with_anno_scale(frozen, None)
+    }
+
+    /// For a viewport that freezes the layers in `frozen` and draws model space at annotation
+    /// scale `anno_scale` (drawing units per paper unit; `None` uses `CANNOSCALE`).
+    pub fn with_anno_scale(frozen: &'a [String], anno_scale: Option<f64>) -> Self {
+        let anno_scale = anno_scale.filter(|f| f.is_finite() && *f > 0.0);
+        ViewportBounds { frozen, anno_scale, blocks: HashMap::new(), in_drawing: HashMap::new() }
     }
 
     /// The layers frozen in the viewport.
     pub fn frozen(&self) -> &'a [String] {
         self.frozen
+    }
+
+    /// The viewport's annotation scale (drawing units per paper unit), or `None` outside a
+    /// viewport.
+    pub fn anno_scale(&self) -> Option<f64> {
+        self.anno_scale
     }
 
     /// Whether the viewport leaves `part` out for its layer. `part` is an entity of the block
@@ -713,32 +736,46 @@ impl<'a> ViewportBounds<'a> {
     /// The box of what the viewport draws of `e`. Like [`entity_bounds`] it does not look at the
     /// layer `e` itself is on: whether the viewport draws `e` at all is the caller's to check.
     pub fn entity_bounds(&mut self, d: &'a Drawing, e: &Entity) -> Bounds2 {
-        bounds_of(d, e, 0, false, self.frozen, &mut self.blocks, &mut self.in_drawing)
+        let ctx = BoundsCtx { off_counts: false, frozen: self.frozen, anno_scale: self.anno_scale };
+        bounds_of(d, e, 0, ctx, &mut self.blocks, &mut self.in_drawing)
+    }
+}
+
+/// View parameters for [`bounds_of`].
+#[derive(Clone, Copy)]
+struct BoundsCtx<'a> {
+    off_counts: bool,
+    frozen: &'a [String],
+    anno_scale: Option<f64>,
+}
+
+impl BoundsCtx<'static> {
+    fn plain(off_counts: bool) -> Self {
+        BoundsCtx { off_counts, frozen: &[], anno_scale: None }
     }
 }
 
 /// The box of `e` at `depth` with the block bounds in `blocks` and `in_drawing`: [`bounds_in`], a
-/// top-level annotative object measured as it draws.
+/// top-level annotative object measured as it draws in `ctx`.
 fn bounds_of<'a>(
     d: &'a Drawing,
     e: &Entity,
     depth: usize,
-    off_counts: bool,
-    frozen: &[String],
+    ctx: BoundsCtx<'_>,
     blocks: &mut HashMap<(&'a str, usize), Contents<'a>>,
     in_drawing: &mut HashMap<(&'a str, usize), Contents<'a>>,
 ) -> Bounds2 {
-    // A top-level annotative object measures as it draws at the current annotation scale.
+    // A top-level annotative object measures as it draws at the active view's annotation scale.
     if depth == 0 {
-        match d.anno_draw(e) {
+        match d.anno_draw_in(e, ctx.anno_scale) {
             crate::AnnoDraw::Plain => {}
             crate::AnnoDraw::Hidden => return Bounds2::EMPTY,
             crate::AnnoDraw::Scaled { factor, by } => {
-                return bounds_in(d, &d.anno_placed(e, factor, by), 0, blocks, in_drawing, off_counts, frozen);
+                return bounds_in(d, &d.anno_placed(e, factor, by), 0, blocks, in_drawing, ctx.off_counts, ctx.frozen);
             }
         }
     }
-    bounds_in(d, e, depth, blocks, in_drawing, off_counts, frozen)
+    bounds_in(d, e, depth, blocks, in_drawing, ctx.off_counts, ctx.frozen)
 }
 
 /// The bounds of a record kept as read that draws something: a proxy as its proxy graphics draw
@@ -1811,5 +1848,28 @@ mod tests {
             assert!(b.max.x > ink_end, "{value:?}: box ends at {} before ink at {ink_end}", b.max.x);
             assert!(b.min.x <= 1e-9, "{value:?}: box starts at {}", b.min.x);
         }
+    }
+
+    /// ViewportBounds::with_anno_scale measures top-level annotative entities at the viewport's
+    /// scale rather than CANNOSCALE and hides unsupported scales when ANNOALLVISIBLE is 0.
+    #[test]
+    fn viewport_bounds_uses_viewport_anno_scale() {
+        let mut d = Drawing::new_metric();
+        let mut t = text(HAlign::Left, VAlign::Baseline);
+        t.height = 0.25;
+        t.value = "NOTE".into();
+        let common = crate::Common {
+            anno_scales: vec![crate::AnnoScale::unit(), crate::AnnoScale { name: "1:50".into(), paper_units: 1.0, drawing_units: 50.0 }],
+            ..Default::default()
+        };
+        let h = d.add(&crate::Space::Model, common, EntityKind::Text(t)).unwrap();
+        let e = d.entity(h).unwrap();
+        let at_1 = ViewportBounds::new(&[]).entity_bounds(&d, e);
+        let at_50 = ViewportBounds::with_anno_scale(&[], Some(50.0)).entity_bounds(&d, e);
+        assert!(at_50.height() > at_1.height() * 40.0, "1:50 box must dwarf 1:1: {at_1:?} vs {at_50:?}");
+        d.header.set_i64("ANNOALLVISIBLE", 0);
+        let e = d.entity(h).unwrap();
+        let hidden = ViewportBounds::with_anno_scale(&[], Some(20.0)).entity_bounds(&d, e);
+        assert!(hidden.is_empty(), "unsupported scale should be empty when ANNOALLVISIBLE=0: {hidden:?}");
     }
 }

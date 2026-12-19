@@ -201,6 +201,11 @@ impl DocState {
             None => &[],
         }
     }
+    /// The active MSPACE viewport's frozen layers and annotation scale for selections in model
+    /// space (default outside an active viewport).
+    pub fn select_view(&self) -> crate::select::View<'_> {
+        crate::select::View::new(self.viewport_frozen(), self.anno_view())
+    }
     /// Whether `e` is a model-space object the active MSPACE viewport does not draw: it is on a
     /// layer frozen in that viewport ([`DocState::viewport_frozen`]). Objects on the sheet are not
     /// drawn through the viewport, so its frozen layers do not hide them.

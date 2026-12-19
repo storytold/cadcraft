@@ -107,11 +107,11 @@ fn similar_objects(s: &Session, d: &Drawing, refs: &[Handle], mode: u32) -> Vec<
         return Vec::new();
     }
     let Some(store) = d.space(&s.space()) else { return Vec::new() };
-    let frozen = s.viewport_frozen();
+    let view = s.select_view();
     store
         .iter()
         .take(MAX_SCAN)
-        .filter(|e| crate::select::selectable(d, e, frozen) && refs.iter().any(|r| similar(e, r, mode)))
+        .filter(|e| crate::select::selectable_in(d, e, view) && refs.iter().any(|r| similar(e, r, mode)))
         .map(|e| e.handle)
         .collect()
 }

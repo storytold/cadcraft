@@ -153,6 +153,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         transparency: app.session.settings.transparency_display,
         on_screen: true,
         skip_viewport: split,
+        anno_scale: None,
         cancel: None,
     };
     if view_only {

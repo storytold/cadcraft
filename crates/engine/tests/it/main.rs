@@ -269,6 +269,7 @@ mod undo_layout_tab;
 mod units_bearing;
 mod usage;
 mod view_twist;
+mod viewport_annotative_select;
 mod viewport_clip;
 mod viewport_frozen_block_parts;
 mod viewport_frozen_selection;

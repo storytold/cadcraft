@@ -103,6 +103,21 @@ fn json_polygon_and_fence() {
 }
 
 #[test]
+fn json_stretch_counts_only_lines_that_move() {
+    let mut s = Session::new();
+    let crossing = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+    let inside = line(&mut s, [4.0, 1.0], [6.0, 1.0]);
+    let polygon = [[3, -1], [7, -1], [7, 2], [3, 2]];
+    let result = s.execute("stretch", &json!({ "polygon": polygon, "delta": [0, 3] })).unwrap();
+    assert_eq!(result["stretched"], 1);
+    assert!(near(ends(&s, &crossing).0, 0.0, 0.0) && near(ends(&s, &crossing).1, 10.0, 0.0));
+    assert!(near(ends(&s, &inside).0, 4.0, 4.0) && near(ends(&s, &inside).1, 6.0, 4.0));
+
+    let result = s.execute("stretch", &json!({ "fence": [[5, -1], [5, 5]], "delta": [0, 0] })).unwrap();
+    assert_eq!(result["stretched"], 0);
+}
+
+#[test]
 fn hostile_polygon_and_fence_never_panic() {
     let mut s = Session::new();
     scene(&mut s);
