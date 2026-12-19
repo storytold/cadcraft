@@ -105,7 +105,8 @@ pub(crate) struct ConvertArgs {
     pub(crate) output: PathBuf,
     #[command(flatten)]
     pub(crate) framing: FramingArgs,
-    /// Background of an SVG output: white (default) or transparent
+    /// SVG page background: white (default) or transparent; only the page background changes,
+    /// so opaque entities such as WIPEOUT still paint as before
     #[arg(long, value_name = "white|transparent", value_enum, ignore_case = true)]
     pub(crate) background: Option<Background>,
     /// Allow an output that is an input file, replacing the original
@@ -178,7 +179,8 @@ pub(crate) enum ViewMode {
     Current,
 }
 
-/// `--background`: the page background of an SVG output.
+/// `--background`: the page background of an SVG output (opaque entities such as WIPEOUT still
+/// paint as before).
 #[derive(Clone, Copy, Debug, PartialEq, ValueEnum)]
 pub(crate) enum Background {
     /// Keep the white page rectangle (default)
@@ -237,7 +239,8 @@ pub(crate) struct RunArgs {
     pub(crate) export: Option<PathBuf>,
     #[command(flatten)]
     pub(crate) framing: FramingArgs,
-    /// Background of an SVG output: white (default) or transparent
+    /// SVG page background: white (default) or transparent; only the page background changes,
+    /// so opaque entities such as WIPEOUT still paint as before
     #[arg(long, value_name = "white|transparent", value_enum, ignore_case = true)]
     pub(crate) background: Option<Background>,
     /// Allow an output that is an input file, replacing the original

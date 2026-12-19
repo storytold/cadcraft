@@ -199,7 +199,7 @@ pub fn export_list_with_background(list: &cadcraft_render::DisplayList, window: 
 mod tests {
     use super::*;
     use cadcraft_doc::{Common, Drawing, EntityKind, Line, Space};
-    use cadcraft_geom::Vec3;
+    use cadcraft_geom::{Vec2, Vec3};
 
     const PAGE_RECT: &str = r#"width="100%" height="100%" fill="white""#;
 
@@ -232,5 +232,15 @@ mod tests {
         assert!(white.contains(PAGE_RECT), "{white}");
         let clear = export_list_with_background(&empty, None, SvgBackground::Transparent);
         assert!(!clear.contains("rect"), "{clear}");
+    }
+
+    #[test]
+    fn a_transparent_export_keeps_a_wipeout_mask_fill() {
+        let mut d = drawing();
+        let boundary = vec![Vec2::ZERO, Vec2::new(4.0, 0.0), Vec2::new(4.0, 3.0), Vec2::new(0.0, 3.0)];
+        d.add(&Space::Model, Common::default(), EntityKind::Wipeout(cadcraft_doc::Wipeout { boundary })).unwrap();
+        let svg = export_with_background(&d, &Space::Model, SvgBackground::Transparent);
+        assert!(!svg.contains(PAGE_RECT), "the page background is omitted: {svg}");
+        assert!(svg.contains(r##"<path fill="#ffffff""##), "the WIPEOUT mask still paints white: {svg}");
     }
 }
