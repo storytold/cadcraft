@@ -375,6 +375,8 @@ pub const NO_FILES: &[&str] = &[
     "laydel",
     "layout.new",
     "layout.newarea",
+    "layout.areas",
+    "layout.setarea",
     "layout.delete",
     "layout.rename",
     "layout.copy",
