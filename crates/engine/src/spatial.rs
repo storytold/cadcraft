@@ -15,7 +15,7 @@
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
-use cadcraft_doc::{Block, BlockBoundsCache, DimStyle, Drawing, Entity, EntityKind, EntityStore, Space, entity_bounds_cached};
+use cadcraft_doc::{Block, BlockBoundsCache, DimStyle, Drawing, Entity, EntityKind, EntityStore, Space, TextStyle, entity_bounds_cached};
 use cadcraft_geom::Bounds2;
 use rstar::primitives::{GeomWithData, Rectangle};
 use rstar::{AABB, Envelope, RTree, RTreeObject};
@@ -96,9 +96,9 @@ pub struct SpatialIndex {
     anno: (u64, bool),
     /// Layers turned off or frozen: block contents on them take no room in their inserts.
     hidden_layers: Vec<String>,
-    /// TEXTSIZE and the text styles' fixed heights: a text stored without a height measures at
-    /// them ([`Drawing::text_height`]).
-    text_heights: Vec<u64>,
+    /// TEXTSIZE and the text styles: MTEXT broadphase and height-less text depend on them.
+    text_size: u64,
+    text_styles: Vec<TextStyle>,
     /// (draw index of the chunk's first entity, chunk), in draw order.
     chunks: Vec<(u32, Arc<ChunkIx>)>,
     /// Chunk serial → draw offset.
@@ -107,12 +107,6 @@ pub struct SpatialIndex {
     /// Draw indices of xlines and rays.
     infinite: Vec<u32>,
     len: usize,
-}
-
-/// What the bounds of text stored without a height depend on: TEXTSIZE and each text style's
-/// fixed height.
-fn text_heights(d: &Drawing) -> impl Iterator<Item = u64> + '_ {
-    std::iter::once(d.header.f64("TEXTSIZE", 2.5).to_bits()).chain(d.text_styles.iter().map(|s| s.height.to_bits()))
 }
 
 /// What annotative objects' bounds depend on besides the objects themselves.
@@ -194,7 +188,8 @@ impl SpatialIndex {
             attmode: d.header.i64("ATTMODE", 1),
             anno: anno_key(d),
             hidden_layers: hidden_layers(d).map(str::to_owned).collect(),
-            text_heights: text_heights(d).collect(),
+            text_size: d.header.f64("TEXTSIZE", 2.5).to_bits(),
+            text_styles: d.text_styles.to_vec(),
             chunks,
             offsets,
             tree,
@@ -211,7 +206,8 @@ impl SpatialIndex {
             && self.dim_styles == *d.dim_styles
             && self.anno == anno_key(d)
             && self.hidden_layers.iter().map(String::as_str).eq(hidden_layers(d))
-            && self.text_heights.iter().copied().eq(text_heights(d))
+            && self.text_size == d.header.f64("TEXTSIZE", 2.5).to_bits()
+            && self.text_styles == *d.text_styles
     }
 
     fn matches(&self, d: &Drawing, store: &EntityStore) -> bool {

@@ -52,8 +52,8 @@ fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a
             .collect();
     }
     match &e.kind {
+        EntityKind::MText(_) => mtext_hit_polylines(d, e),
         EntityKind::Text(_)
-        | EntityKind::MText(_)
         | EntityKind::Dimension(_)
         | EntityKind::AttDef(_)
         | EntityKind::Table(_)
@@ -234,10 +234,12 @@ pub fn entity_distance(d: &Drawing, e: &Entity, p: Vec2, tol: f64) -> f64 {
 /// [`entity_distance`] through the layout viewport `view`: to what that viewport draws of the
 /// entity ([`hit_polylines_in`]).
 fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, tol: f64) -> f64 {
+    if matches!(e.kind, EntityKind::MText(_)) {
+        return mtext_distance(d, e, p);
+    }
     let polys = hit_polylines_in(d, e, view, tol);
     let mut best = polys.iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
-    let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_))
-        || matches!(e.kind, EntityKind::Tolerance(_));
+    let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::AttDef(_) | EntityKind::Table(_)) || matches!(e.kind, EntityKind::Tolerance(_));
     if (filled && entity_bounds(d, e, 0).contains(p)) || in_blank_mtext(d, e, p) || in_text(d, e, view, p) {
         best = 0.0;
     }
@@ -582,13 +584,323 @@ fn in_blank_mtext(d: &Drawing, e: &Entity, p: Vec2) -> bool {
     q.x >= x0 && q.x <= x1 && q.y >= y0 && q.y <= y1
 }
 
-/// Drawn bounds extended by a blank MTEXT frame, including a multileader's text content.
-/// Use the same bounds for a scan and for the spatial index.
+/// Drawn bounds extended by a blank MTEXT frame, including a multileader's text content,
+/// and for non-blank MTEXT a fast conservative broadphase box covering its laid-out text and
+/// insertion point. Use the same bounds for a scan and for the spatial index.
 pub(crate) fn pick_bounds(d: &Drawing, e: &Entity, drawn: Bounds2) -> Bounds2 {
+    if let EntityKind::MText(t) = &e.kind {
+        return if is_blank_mtext(t) { blank_mtext_box(d, e).unwrap_or(Bounds2::EMPTY) } else { mtext_broad_bounds(d, e, drawn) };
+    }
     match blank_mtext_box(d, e) {
         Some(frame) => drawn.union(&frame),
         None => drawn,
     }
+}
+
+/// The MTEXT `e` as it is drawn at the current annotation scale and layout orientation
+/// (`None` when `e` is not an MTEXT or is hidden by the current annotation scale).
+fn drawn_mtext<'a>(d: &Drawing, e: &'a Entity) -> Option<std::borrow::Cow<'a, cadcraft_doc::MText>> {
+    let EntityKind::MText(t) = &e.kind else { return None };
+    let mut owned = match d.anno_draw(e) {
+        cadcraft_doc::AnnoDraw::Plain => None,
+        cadcraft_doc::AnnoDraw::Hidden => return None,
+        cadcraft_doc::AnnoDraw::Scaled { factor, by } => match d.anno_placed(e, factor, by).kind {
+            EntityKind::MText(st) => Some(st),
+            _ => return None,
+        },
+    };
+    if e.common.matches_layout_orientation() {
+        let cur = owned.as_ref().unwrap_or(t);
+        if cur.rotation != 0.0 {
+            let mut upright = cur.clone();
+            upright.rotation = 0.0;
+            owned = Some(upright);
+        }
+    }
+    Some(match owned {
+        Some(st) => std::borrow::Cow::Owned(st),
+        None => std::borrow::Cow::Borrowed(t),
+    })
+}
+
+/// Tight bounds of each laid-out line of `t` in its local (`t.insert`, `-t.rotation`) frame.
+fn mtext_line_bounds(d: &Drawing, t: &cadcraft_doc::MText) -> Vec<Bounds2> {
+    let insert = t.insert.xy();
+    if !insert.is_finite() {
+        return Vec::new();
+    }
+    let rot = if t.rotation.is_finite() { t.rotation } else { 0.0 };
+    let turn = |q: Vec2| (q - insert).rotate(-rot);
+    let h = d.mtext_height(t);
+    let pad = (h.abs() * 0.25).max(1e-6);
+    let layout = cadcraft_render::layout_mtext_entity(d, t);
+    let boxes: Vec<Bounds2> = layout
+        .strokes
+        .into_iter()
+        .map(|s| Bounds2::from_points(s.into_iter().filter(|q| q.is_finite()).map(turn)))
+        .filter(|b| !b.is_empty())
+        .collect();
+    if boxes.is_empty() {
+        return Vec::new();
+    }
+    let col_info = t.columns.as_ref().filter(|_| layout.column_bounds.len() > 1 && t.width.is_finite() && t.width > 0.0).map(|c| {
+        let gutter = if c.gutter.is_finite() && c.gutter >= 0.0 { c.gutter } else { 0.0 };
+        let step = (t.width + gutter).max(1e-9);
+        let acol = (t.attach.clamp(1, 9) - 1) % 3;
+        let n_cols = layout.column_bounds.len().clamp(1, 100);
+        let total_w = t.width * n_cols as f64 + gutter * n_cols.saturating_sub(1) as f64;
+        let box_x0 = match acol {
+            0 => 0.0,
+            1 => -total_w / 2.0,
+            _ => -total_w,
+        };
+        (box_x0, step)
+    });
+    let mut by_col: Vec<(usize, Bounds2)> = boxes
+        .into_iter()
+        .map(|b| {
+            let col = col_info.map(|(x0, step)| ((b.center().x - x0) / step).floor().clamp(0.0, 100.0) as usize).unwrap_or(0);
+            (col, b)
+        })
+        .collect();
+    by_col.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| b.1.max.y.total_cmp(&a.1.max.y)));
+    let mut lines: Vec<(usize, Bounds2)> = Vec::new();
+    for (col, b) in by_col {
+        if let Some((last_col, line)) = lines.last_mut()
+            && *last_col == col
+            && b.max.y >= line.min.y - pad
+        {
+            *line = line.union(&b);
+        } else {
+            lines.push((col, b));
+        }
+    }
+    lines.into_iter().map(|(_, b)| b).collect()
+}
+
+/// Fast zero-allocation conservative line-count, max wrapped width, and max unwrapped paragraph
+/// width upper bounds for plain MTEXT without columns, vertical text, tabs, or layout-changing
+/// inline escapes.
+fn mtext_fast_extent(contents: &str, h: f64, wf: f64, wrap_w: f64, is_builtin_stroke: bool) -> Option<(usize, f64, f64)> {
+    struct FastState {
+        lines: usize,
+        extra_wrap_lines: usize,
+        line_w: f64,
+        max_line_w: f64,
+        para_w: f64,
+        max_para_w: f64,
+        word_w: f64,
+        pending_space: bool,
+    }
+
+    impl FastState {
+        fn flush_word(&mut self, space_w: f64, wrap_w: f64) {
+            if self.word_w <= 0.0 {
+                return;
+            }
+            if self.para_w > 0.0 && self.pending_space {
+                self.para_w += space_w;
+            }
+            self.para_w += self.word_w;
+            if self.para_w > self.max_para_w {
+                self.max_para_w = self.para_w;
+            }
+            if wrap_w > 0.0 && self.line_w > 0.0 && self.line_w + space_w + self.word_w > wrap_w {
+                self.lines += 1;
+                self.line_w = self.word_w;
+            } else {
+                if self.line_w > 0.0 && self.pending_space {
+                    self.line_w += space_w;
+                }
+                self.line_w += self.word_w;
+            }
+            if self.line_w > self.max_line_w {
+                self.max_line_w = self.line_w;
+            }
+            if wrap_w > 0.0 && self.word_w > wrap_w {
+                self.extra_wrap_lines += ((self.word_w / wrap_w).ceil().min(10_000.0) as usize).saturating_sub(1);
+            }
+            self.word_w = 0.0;
+            self.pending_space = false;
+        }
+
+        fn newline(&mut self, space_w: f64, wrap_w: f64) {
+            self.flush_word(space_w, wrap_w);
+            self.lines += 1;
+            self.line_w = 0.0;
+            self.para_w = 0.0;
+            self.pending_space = false;
+        }
+    }
+
+    let ascii_char_w = h * wf * if is_builtin_stroke { 1.35 } else { 2.0 };
+    let non_ascii_char_w = h * wf * 2.0;
+    let space_w = h * wf * if is_builtin_stroke { 1.0 } else { 1.5 };
+
+    let mut st =
+        FastState { lines: 1, extra_wrap_lines: 0, line_w: 0.0, max_line_w: 0.0, para_w: 0.0, max_para_w: 0.0, word_w: 0.0, pending_space: false };
+
+    let mut chars = contents.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\r' | '{' | '}' => {}
+            '\n' => st.newline(space_w, wrap_w),
+            ' ' => {
+                st.flush_word(space_w, wrap_w);
+                if st.line_w > 0.0 {
+                    st.pending_space = true;
+                }
+            }
+            '\\' => match chars.next() {
+                Some('P' | 'N') => st.newline(space_w, wrap_w),
+                Some('~' | '\\' | '{' | '}') => {
+                    st.word_w += ascii_char_w;
+                }
+                Some('L' | 'l' | 'O' | 'o' | 'K' | 'k') => {}
+                Some('C' | 'c' | 'A') => {
+                    for next in chars.by_ref() {
+                        if next == ';' {
+                            break;
+                        }
+                    }
+                }
+                Some(_) | None => return None,
+            },
+            _ => {
+                if ('\u{0E00}'..='\u{0E7F}').contains(&c) {
+                    return None;
+                }
+                st.word_w += if c.is_ascii() { ascii_char_w } else { non_ascii_char_w };
+            }
+        }
+    }
+    st.flush_word(space_w, wrap_w);
+    Some(((st.lines + st.extra_wrap_lines).max(1), st.max_line_w, st.max_para_w))
+}
+
+/// Conservative broadphase bounds for a non-blank MTEXT `e` (covering all laid-out strokes and
+/// `t.insert.xy()`), computed without glyph stroking for plain MTEXT.
+fn mtext_broad_bounds(d: &Drawing, e: &Entity, drawn: Bounds2) -> Bounds2 {
+    let Some(t) = drawn_mtext(d, e) else { return Bounds2::EMPTY };
+    let insert = t.insert.xy();
+    if !insert.is_finite() {
+        return Bounds2::EMPTY;
+    }
+    let h_raw = d.mtext_height(&t);
+    let h = if h_raw.is_finite() && h_raw > 0.0 { h_raw } else { 1.0 };
+    let rot = if t.rotation.is_finite() { t.rotation } else { 0.0 };
+    let ls = if t.line_spacing.is_finite() && t.line_spacing > 0.0 { t.line_spacing.clamp(0.25, 4.0) } else { 1.0 };
+    let wrap_w = if t.width.is_finite() && t.width > 0.0 { t.width } else { 0.0 };
+    let ts = d.text_style(&t.style);
+    let wf = ts.map(|s| s.width_factor).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
+    let oblique = ts.map(|s| s.oblique).filter(|v| v.is_finite()).unwrap_or(0.0);
+    let vertical = ts.is_some_and(|s| s.vertical);
+    let wf_tiny = ts.is_some_and(|s| s.width_factor.is_finite() && s.width_factor > 0.0 && s.width_factor <= 1e-6);
+    let is_builtin_stroke = ts.is_none_or(|s| {
+        let n = s.font.trim();
+        (n.is_empty() || n.eq_ignore_ascii_case("CADCraft Stroke")) && s.big_font.trim().is_empty()
+    });
+
+    if t.columns.is_none()
+        && !vertical
+        && !wf_tiny
+        && !t.contents.contains('\t')
+        && let Some((total_lines, max_line_w, max_para_w)) = mtext_fast_extent(&t.contents, h, wf, wrap_w, is_builtin_stroke)
+    {
+        if max_line_w == 0.0 {
+            let mut b = drawn;
+            b.add(insert);
+            return b;
+        }
+        // When wrapping is active, over-estimated character widths can break a line earlier than the
+        // real font does, making `max_line_w` smaller than a real wrapped line (which can reach
+        // `wrap_w`). Cap `wrap_w` by `max_para_w` so an enormous DXF wrap width on short text does not
+        // bloat the spatial index, while any paragraph that can wrap uses at least `wrap_w`.
+        let block_w = if wrap_w > 0.0 { max_line_w.max(wrap_w.min(max_para_w)) } else { max_line_w };
+        let block_h = h + (total_lines - 1) as f64 * (h * 5.0 / 3.0 * ls);
+        let simple_ascii = is_builtin_stroke && t.contents.is_ascii() && !t.contents.contains("%%");
+        let y_over = if simple_ascii { 0.5 } else { 1.0 };
+        let shear_slope = oblique.tan().clamp(-10.0, 10.0).abs();
+        let pad_x = 0.25 * h * wf.max(1.0) + shear_slope * (1.0 + y_over) * h;
+        let pad_y = y_over * h;
+        let acol = (t.attach.clamp(1, 9) - 1) % 3;
+        let arow = (t.attach.clamp(1, 9) - 1) / 3;
+        let x0 = match acol {
+            0 => 0.0,
+            1 => -block_w / 2.0,
+            _ => -block_w,
+        };
+        let top = match arow {
+            0 => 0.0,
+            1 => block_h / 2.0,
+            _ => block_h,
+        };
+        let corners = [
+            Vec2::new(x0 - pad_x, top - block_h - pad_y),
+            Vec2::new(x0 + block_w + pad_x, top - block_h - pad_y),
+            Vec2::new(x0 + block_w + pad_x, top + pad_y),
+            Vec2::new(x0 - pad_x, top + pad_y),
+        ];
+        return Bounds2::from_points(corners.map(|q| insert + q.rotate(rot)));
+    }
+
+    let lines = mtext_line_bounds(d, &t);
+    let mut b = if lines.is_empty() {
+        drawn
+    } else {
+        let unturn = |q: Vec2| insert + q.rotate(rot);
+        Bounds2::from_points(lines.into_iter().flat_map(|lb| lb.corners().map(unturn)))
+    };
+    b.add(insert);
+    b
+}
+
+/// Closed world-space hit polylines for an MTEXT: per-line boxes for non-blank MTEXT, or the
+/// turned blank frame for blank MTEXT (so Fence and WP match pick and crossing).
+fn mtext_hit_polylines(d: &Drawing, e: &Entity) -> Vec<Vec<Vec2>> {
+    let Some(t) = drawn_mtext(d, e) else { return Vec::new() };
+    if is_blank_mtext(&t) {
+        return match blank_mtext_frame(d, e) {
+            Some((o, rot, [x0, x1, y0, y1])) => {
+                let c = [Vec2::new(x0, y0), Vec2::new(x1, y0), Vec2::new(x1, y1), Vec2::new(x0, y1)].map(|q| o + q.rotate(rot));
+                vec![closed(c)]
+            }
+            None => Vec::new(),
+        };
+    }
+    let insert = t.insert.xy();
+    let rot = if t.rotation.is_finite() { t.rotation } else { 0.0 };
+    let unturn = |q: Vec2| insert + q.rotate(rot);
+    let lines = mtext_line_bounds(d, &t);
+    if !lines.is_empty() {
+        return lines.into_iter().map(|b| closed(b.corners().map(unturn))).collect();
+    }
+    let b = bounds_of(d, e, None);
+    if b.is_empty() { Vec::new() } else { vec![closed(b.corners())] }
+}
+
+/// Single-pass distance from `p` to an MTEXT entity (0.0 inside any laid-out line box or blank
+/// frame, exact Euclidean distance outside).
+fn mtext_distance(d: &Drawing, e: &Entity, p: Vec2) -> f64 {
+    let dist_to_box = |b: Bounds2, q: Vec2| {
+        let dx = (b.min.x - q.x).max(0.0).max(q.x - b.max.x);
+        let dy = (b.min.y - q.y).max(0.0).max(q.y - b.max.y);
+        dx.hypot(dy)
+    };
+    let Some(t) = drawn_mtext(d, e) else { return f64::INFINITY };
+    if is_blank_mtext(&t) {
+        let Some((o, rot, [x0, x1, y0, y1])) = blank_mtext_frame(d, e) else { return f64::INFINITY };
+        let q = (p - o).rotate(-rot);
+        return dist_to_box(Bounds2::new(Vec2::new(x0, y0), Vec2::new(x1, y1)), q);
+    }
+    let lines = mtext_line_bounds(d, &t);
+    if lines.is_empty() {
+        let b = bounds_of(d, e, None);
+        return if b.is_empty() { f64::INFINITY } else { dist_to_box(b, p) };
+    }
+    let rot = if t.rotation.is_finite() { t.rotation } else { 0.0 };
+    let tp = (p - t.insert.xy()).rotate(-rot);
+    lines.into_iter().map(|b| dist_to_box(b, tp)).fold(f64::INFINITY, f64::min)
 }
 
 /// The insertion points snap's INS mode offers for a blank MTEXT or multileader (the stored
@@ -911,6 +1223,12 @@ fn in_window_in<'a>(
     if !infinite && !outline_in(d, e, view, eb).intersects(bx) {
         return false;
     }
+    if matches!(e.kind, EntityKind::MText(_)) {
+        let polys = mtext_hit_polylines(d, e);
+        let edge_hit = polys.iter().any(|pl| pl.windows(2).any(|w| w.first().zip(w.get(1)).is_some_and(|(a, b)| seg_hits_box(*a, *b, bx))));
+        let c = bx.center();
+        return edge_hit || polys.iter().any(|pl| point_in_polygon(pl, c));
+    }
     let polys = selection_polylines(d, e, view, tol);
     let hit = polys.iter().any(|pl| {
         if pl.len() == 1 {
@@ -922,7 +1240,7 @@ fn in_window_in<'a>(
     // A crossing box entirely inside plain text, or inside the text of a dimension, multileader
     // or block reference, selects it; so does one over what a block reference fills.
     if hit
-        || (eb.contains_box(bx) && (matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_)) || wholly_inside(d, e, view, tol, &bx.corners())))
+        || (eb.contains_box(bx) && (matches!(e.kind, EntityKind::Text(_)) || wholly_inside(d, e, view, tol, &bx.corners())))
         || (matches!(e.kind, EntityKind::Insert(_)) && insert_fill_hits_box(d, e, bx, tol, view.frozen()))
     {
         return true;
@@ -1027,8 +1345,12 @@ pub fn select_polygon_in(d: &Drawing, space: &Space, frozen: &[String], poly: &[
                 !crosses && !polys.is_empty() && pts.all(|p| point_in_polygon(poly, *p))
             }
         };
+        let polys = if boxed { selection_polylines(d, e, &mut view, tol) } else { Vec::new() };
         let mut hit = boxed
-            && (test(&selection_polylines(d, e, &mut view, tol)) || (crossing && eb.contains_box(&pb) && wholly_inside(d, e, &view, tol, poly)));
+            && (test(&polys)
+                || (crossing
+                    && ((matches!(e.kind, EntityKind::MText(_)) && polys.iter().any(|pl| point_in_polygon(pl, *first)))
+                        || (eb.contains_box(&pb) && wholly_inside(d, e, &view, tol, poly)))));
         // A window polygon also holds a text whose box it doesn't hold when it holds what the text
         // draws ([`drawn_text`], #3731).
         if !hit && !crossing && eb.intersects(&pb) {
