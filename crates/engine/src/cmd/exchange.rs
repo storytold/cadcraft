@@ -314,7 +314,8 @@ fn import_pdf(s: &mut Session, cmd: &str, p: &Value, bytes: &[u8], name: &str, a
 }
 
 /// Copy `src`'s model space into the current space (scaled about the origin, then moved to
-/// `at`), with the layers, linetypes, styles and blocks it needs.
+/// `at`), with the layers, linetypes, styles and blocks it needs (each block with its record's
+/// extension dictionary).
 fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &str) -> Result<Value> {
     let m = Mat3::scale(scale, scale).then(Mat3::translate(at));
     let moved = at != Vec2::ZERO || scale != 1.0;
@@ -322,20 +323,27 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
     let d = s.doc_mut()?;
     let (layers, styles) = merge_tables(d, src);
     let renames = crate::cmd::merge::block_renames(d, src, None);
+    let mut copied = Vec::new();
     for (from, to) in &renames {
         let Some(b) = src.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
         nb.entities = Default::default();
+        let mut objects = BTreeMap::new();
         for e in b.entities.iter() {
-            let e = adopt(d, e, &renames);
-            nb.entities.push(e);
+            let c = adopt(d, e, &renames);
+            objects.insert(e.handle, c.handle);
+            nb.entities.push(c);
         }
         d.blocks.insert(to.clone(), Arc::new(nb));
+        copied.push(crate::cmd::merge::CopiedBlock { from: from.clone(), to: to.clone(), objects });
     }
     let mut handles = Vec::new();
+    let mut placed = BTreeMap::new();
     for e in src.model.iter() {
+        let old = e.handle;
         let mut e = adopt(d, e, &renames);
+        placed.insert(old, e.handle);
         if moved {
             e.kind.transform(&m);
         }
@@ -345,6 +353,8 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
             st.push(e);
         }
     }
+    // After the model space's objects: a dictionary's link to one of them follows it to its copy.
+    let cleared = crate::cmd::merge::adopt_record_xdicts(d, src, &copied, &placed);
     s.set_selection(handles.clone());
     // The objects as ZOOM Extents counts them: none on a frozen layer.
     let d = s.doc()?;
@@ -363,8 +373,19 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         "layers": layers,
         "styles": styles,
         "blocks": renames.len(),
-        "message": format!("{} objects imported from {file}", handles.len()),
+        "clearedReferences": cleared,
+        "message": format!("{} objects imported from {file}{}", handles.len(), cleared_note(cleared)),
     }))
+}
+
+/// What a message adds when copying the blocks' extension dictionaries removed `n` links (to
+/// objects of the source drawing that were not copied).
+pub(super) fn cleared_note(n: usize) -> String {
+    match n {
+        0 => String::new(),
+        1 => "; 1 link in the blocks' extension dictionaries pointed at an object that was not copied and was removed".to_string(),
+        n => format!("; {n} links in the blocks' extension dictionaries pointed at objects that were not copied and were removed"),
+    }
 }
 
 /// The bytes of the file to import, held to the automation roots.
