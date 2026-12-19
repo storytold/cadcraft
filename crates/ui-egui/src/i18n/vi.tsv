@@ -7,7 +7,7 @@
 	Apply	Áp dụng
 	Attach DWG...	Đính kèm DWG...
 	Bind	Gắn kết
-	Detach	Tách
+	Detach	Gỡ liên kết
 	Loaded	Đã nạp
 	Make it a block of this drawing, keeping its layer names	Biến thành block của bản vẽ này, giữ nguyên tên layer
 	Make it a block of this drawing; its layers become NAME$0$LAYER	Biến thành block của bản vẽ này; các layer của nó trở thành NAME$0$LAYER
@@ -15,17 +15,17 @@
 	Not Found	Không tìm thấy
 	Not loaded	Chưa nạp
 	Open	Mở
-	Overlay	Chồng lên
+	Overlay	Lồng ghép
 	Reference Manager	Trình quản lý tham chiếu
 	Reference Name	Tên tham chiếu
 	References: {n}	Tham chiếu: {n}
 	Reload	Nạp lại
 	Reload All	Nạp lại tất cả
 	Saved Path	Đường dẫn đã lưu
-	Unload	Bỏ nạp
-	Unloaded	Đã bỏ nạp
+	Unload	Gỡ nạp
+	Unloaded	Đã gỡ nạp
 	Unreferenced	Không được tham chiếu
-	Unresolved	Chưa phân giải
+	Unresolved	Không phân giải được
 	  Cancel  	  Hủy  
 	  OK  	  OK  
 	 or [	 hoặc [
@@ -57,16 +57,16 @@
 	Additional angles	Các góc bổ sung
 	Align	Căn chỉnh
 	Align Text	Căn chỉnh chữ
-	Aligned	Thẳng hàng
+	Aligned	Đo song song
 	All	Tất cả
 	All Annotation Objects	Tất cả đối tượng chú thích
 	All Used Layers	Tất cả layer đã dùng
 	All files	Tất cả tệp
 	Angle	Góc
-	Angular	Góc
+	Angular	Đo góc
 	Annotation Visibility	Hiển thị chú thích
 	Annotation scale	Tỉ lệ chú thích
-	Apparent Intersection	Giao biểu kiến
+	Apparent Intersection	Giao điểm biểu kiến
 	Append to current selection set	Thêm vào tập chọn hiện hành
 	Apply to:	Áp dụng cho:
 	Apply true color	Áp dụng màu thực
@@ -85,12 +85,12 @@
 	AutoConstrain	AutoConstrain
 	Axis, End	Trục, Điểm cuối
 	Base	Gốc
-	Baseline	Đường cơ sở
+	Baseline	Đo cùng gốc
 	Batch Publish	In/xuất hàng loạt
 	Binary assets added	Đã thêm tài nguyên nhị phân
 	Binary assets removed	Đã xóa tài nguyên nhị phân
 	Bind...	Gắn kết...
-	Blend	Pha trộn
+	Blend	Nối cong mượt
 	Block	Block
 	Block Attribute Manager...	Trình quản lý attribute của block...
 	Block Description...	Mô tả block...
@@ -115,7 +115,7 @@
 	ByLayer	ByLayer
 	CADCraft Help	Trợ giúp CADCraft
 	Cancel	Hủy
-	Cartesian (x, y)	Đề-các (x, y)
+	Cartesian (x, y)	Tọa độ Đề-các (x, y)
 	Center	Tâm
 	Center Line	Đường tâm
 	Center Mark	Dấu tâm
@@ -146,13 +146,13 @@
 	Export Comparison	Xuất so sánh
 	Coincident	Trùng khớp
 	Collapse Tool Sets	Thu gọn bộ công cụ
-	Collinear	Cùng đường thẳng
+	Collinear	Thẳng hàng
 	Color	Màu
 	Color 8	Màu 8
 	Color 9	Màu 9
 	Color Index	Chỉ số màu
 	Color...	Màu...
-	Command Aliases	Bí danh lệnh
+	Command Aliases	Lệnh tắt
 	Command History	Lịch sử lệnh
 	Clear Command History	Xóa lịch sử lệnh
 	Command Line	Dòng lệnh
@@ -161,12 +161,12 @@
 	Commits	Commit
 	Company	Công ty
 	Compare Drawings...	So sánh bản vẽ...
-	Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust.	Thiết kế và vẽ có sự hỗ trợ của máy tính: ứng dụng CAD mã nguồn mở, được viết hoàn toàn bằng Rust theo kiểu clean-room.
+	Computer-aided design and drafting: an open-source, clean-room CAD application written in pure Rust.	Thiết kế và vẽ kỹ thuật có sự hỗ trợ của máy tính: ứng dụng CAD mã nguồn mở, xây dựng độc lập hoàn toàn bằng Rust.
 	Concentric	Đồng tâm
 	Cone	Hình nón
 	Constraint Bars	Thanh ràng buộc
 	Constraint Settings	Cài đặt ràng buộc
-	Construction Line	Đường dựng
+	Construction Line	Đường dựng hình
 	Contents	Nội dung
 	Continue	Tiếp tục
 	Contributors	Người đóng góp
@@ -238,9 +238,9 @@
 	Disassociate Dimensions	Tách liên kết kích thước
 	Display name	Tên hiển thị
 	Distance	Khoảng cách
-	Divide	Chia
+	Divide	Chia đều
 	Do not plot (click: plot)	Không in (nhấp để in)
-	Donut	Vành tròn
+	Donut	Hình vành khăn
 	Double-click to edit the description	Nhấp đúp để sửa mô tả
 	Down	Xuống
 	Drafting	Vẽ kỹ thuật
@@ -256,8 +256,8 @@
 	Drawings (DWG, DXF)	Bản vẽ (DWG, DXF)
 	Dynamic	Động
 	Dynamic Dimensions	Kích thước động
-	Dynamic Input	Dynamic input
-	Dynamic Input (F12)	Dynamic input (F12)
+	Dynamic Input	Nhập liệu động
+	Dynamic Input (F12)	Nhập liệu động (F12)
 	E	E
 	Edit	Sửa
 	Edit Attributes...	Sửa attribute...
@@ -266,7 +266,7 @@
 	Elevation	Cao độ
 	Ellipse	Elip
 	Elliptical Arc	Cung elip
-	Enable Dynamic Input (F12)	Bật dynamic input (F12)
+	Enable Dynamic Input (F12)	Bật nhập liệu động (F12)
 	End Object Isolation	Kết thúc cô lập đối tượng
 	End Width	Bề rộng cuối
 	End X	Điểm cuối X
@@ -279,8 +279,8 @@
 	Enter a pattern name	Nhập tên mẫu
 	Enter a vertex editing option	Nhập tùy chọn sửa đỉnh
 	Enter an option	Nhập một tùy chọn
-	Enter angle of xline	Nhập góc của đường dựng
-	Enter angle of xline (0)	Nhập góc của đường dựng (0)
+	Enter angle of xline	Nhập góc của đường dựng hình
+	Enter angle of xline (0)	Nhập góc của đường dựng hình (0)
 	Enter area of rectangle in current units	Nhập diện tích hình chữ nhật theo đơn vị hiện hành
 	Enter attribute prompt	Nhập lời nhắc attribute
 	Enter attribute tag name	Nhập tên thẻ attribute
@@ -322,7 +322,7 @@
 	Erase	Xóa
 	Evaluate	Tính giá trị
 	Exclude from new selection set	Loại khỏi tập chọn mới
-	Explode	Phân rã
+	Explode	Phá vỡ
 	Export	Xuất
 	Export Table	Xuất bảng
 	Export to PDF...	Xuất ra PDF...
@@ -332,10 +332,10 @@
 	Extents	Phạm vi
 	External Reference	Tham chiếu ngoài
 	External References	Tham chiếu ngoài
-	Extrude	Đùn
+	Extrude	Đùn khối
 	File	Tệp
 	File Tab	Thẻ tệp
-	Fillet	Bo góc
+	Fillet	Bo tròn góc
 	Filter	Bộ lọc
 	Filters	Bộ lọc
 	Find and Replace	Tìm và thay thế
@@ -350,9 +350,9 @@
 	Freeze	Đóng băng
 	Freeze Layer	Đóng băng layer
 	Freeze in new viewports	Đóng băng trong khung nhìn mới
-	Freeze/Thaw	Đóng băng/Bỏ đóng băng
-	Freeze/Thaw in all viewports	Đóng băng/Bỏ đóng băng trong tất cả khung nhìn
-	Freeze/Thaw in the current viewport	Đóng băng/Bỏ đóng băng trong khung nhìn hiện hành
+	Freeze/Thaw	Đóng băng/Rã đông
+	Freeze/Thaw in all viewports	Đóng băng/Rã đông trong tất cả khung nhìn
+	Freeze/Thaw in the current viewport	Đóng băng/Rã đông trong khung nhìn hiện hành
 	From	Từ
 	From Template...	Từ mẫu...
 	General	Chung
@@ -366,28 +366,28 @@
 	Global	Toàn cục
 	Global width	Bề rộng toàn cục
 	Grab bag	Tổng hợp
-	Gradient	Gradient
-	Gradient...	Gradient...
+	Gradient	Tô chuyển sắc
+	Gradient...	Tô chuyển sắc...
 	Green	Xanh lục
 	Grid (F7)	Lưới (F7)
 	Grid Display	Hiển thị lưới
 	Grid On (F7)	Bật lưới (F7)
-	Grid snap	Snap lưới
+	Grid snap	Bắt điểm theo lưới
 	Grid spacing	Khoảng cách lưới
 	Grip Edit	Chỉnh sửa grip
-	Grip Mirror	Grip đối xứng
+	Grip Mirror	Đối xứng theo grip
 	Grip Option	Tùy chọn grip
-	Grip Rotate	Grip xoay
-	Grip Scale	Grip tỉ lệ
-	Grip Stretch	Grip kéo giãn
+	Grip Rotate	Xoay theo grip
+	Grip Scale	Đổi tỉ lệ theo grip
+	Grip Stretch	Kéo giãn theo grip
 	Group	Nhóm
 	Group Edit	Chỉnh sửa nhóm
 	Group Options	Tùy chọn nhóm
 	Group Selection	Chọn nhóm
-	Hatch	Hatch
-	Hatch Edit	Chỉnh sửa hatch
-	Hatch Patterns	Mẫu hatch
-	Hatch...	Hatch...
+	Hatch	Tô mặt cắt
+	Hatch Edit	Chỉnh sửa tô mặt cắt
+	Hatch Patterns	Mẫu tô mặt cắt
+	Hatch...	Tô mặt cắt...
 	Height	Chiều cao
 	Height: {height}	Chiều cao: {height}
 	Helix	Đường xoắn ốc
@@ -403,7 +403,7 @@
 	Horizontal	Ngang
 	HorizontalDistance	Khoảng cách ngang
 	How to apply:	Cách áp dụng:
-	ID Point	Điểm ID
+	ID Point	Tra tọa độ điểm
 	Import	Nhập
 	In	Phóng to
 	In-window Menu Bar	Thanh menu trong cửa sổ
@@ -429,19 +429,19 @@
 	Inspection	Kiểm tra
 	Interface Language	Ngôn ngữ giao diện
 	Interface Theme	Chủ đề giao diện
-	Intersect	Giao
+	Intersect	Giao khối
 	Intersection	Giao điểm
 	Isolate	Cô lập
 	Isolate Layer	Cô lập layer
 	Isolate Objects	Cô lập đối tượng
-	Isometric Drafting	Vẽ đẳng trắc
+	Isometric Drafting	Vẽ hình chiếu trục đo
 	Jogged	Gãy khúc
 	Jogged Linear	Gãy khúc tuyến tính
 	Join	Nối
 	Join the ArtCraft Discord…	Tham gia Discord ArtCraft…
 	Join us on Discord	Tham gia cùng chúng tôi trên Discord
-	Isometric Plane	Mặt phẳng đẳng trắc
-	Isometric snap	Snap đẳng trắc
+	Isometric Plane	Mặt phẳng trục đo
+	Isometric snap	Bắt điểm trục đo
 	Language	Ngôn ngữ
 	Last	Cuối cùng
 	Last commit	Commit gần nhất
@@ -479,13 +479,13 @@
 	Lines added	Dòng đã thêm
 	Lines deleted	Dòng đã xóa
 	Lines of Command History	Số dòng lịch sử lệnh
-	Linetype	Loại nét
-	Linetype Scale	Tỉ lệ loại nét
-	Linetype scale	Tỉ lệ loại nét
+	Linetype	Kiểu nét
+	Linetype Scale	Tỉ lệ kiểu nét
+	Linetype scale	Tỉ lệ kiểu nét
 	Ltscale	Ltscale
-	Linetype...	Loại nét...
-	Lineweight	Bề dày nét
-	Lineweight...	Bề dày nét...
+	Linetype...	Kiểu nét...
+	Lineweight	Độ dày nét
+	Lineweight...	Độ dày nét...
 	List	Liệt kê
 	List Blocks	Liệt kê block
 	List Dimension Styles	Liệt kê kiểu kích thước
@@ -496,23 +496,23 @@
 	List Text Styles	Liệt kê kiểu chữ
 	Load all	Nạp tất cả
 	Load...	Nạp...
-	Loaded linetypes	Loại nét đã nạp
+	Loaded linetypes	Kiểu nét đã nạp
 	Lock	Khóa
 	Lock Layer	Khóa layer
 	Lock viewport	Khóa khung nhìn
 	Lock/Unlock	Khóa/Mở khóa
-	Loft	Loft
+	Loft	Tạo khối Loft
 	MIT OR Apache-2.0. Not affiliated with Autodesk, Inc.	MIT OR Apache-2.0. Không liên kết với Autodesk, Inc.
 	MODEL	MODEL
 	MText	Chữ nhiều dòng
 	Magenta	Đỏ tươi
-	Major line every	Đường chính mỗi
+	Major line every	Đường lưới chính mỗi
 	Make Current	Đặt làm hiện hành
 	Make Object's Layer Current	Đặt layer của đối tượng làm hiện hành
 	Make...	Tạo...
 	Match Layer	Khớp layer
 	Match Properties	Sao chép thuộc tính
-	Measure	Đo
+	Measure	Chia theo khoảng cách
 	Measure Distance	Đo khoảng cách
 	Measure Geometry	Đo hình học
 	Merge Cells	Gộp ô
@@ -570,16 +570,16 @@
 	Numbered list	Danh sách đánh số
 	OK	OK
 	Object	Đối tượng
-	Object Snap	Bắt điểm
-	Object Snap (F3)	Bắt điểm (F3)
-	Object Snap On (F3)	Bật bắt điểm (F3)
+	Object Snap	Bắt điểm đối tượng
+	Object Snap (F3)	Bắt điểm đối tượng (F3)
+	Object Snap On (F3)	Bật bắt điểm đối tượng (F3)
 	Object Snap Tracking	Dò theo điểm bắt
 	Object Snap Tracking (F11)	Dò theo điểm bắt (F11)
 	Object Snap Tracking Settings	Cài đặt dò theo điểm bắt
 	Object type:	Loại đối tượng:
 	Oblique	Nghiêng
 	Off	Tắt
-	Offset	Offset
+	Offset	Sao chép song song
 	On	Bật
 	On/Off	Bật/Tắt
 	One of the Crafting Apps by the ArtCraft team and community.	Một trong các ứng dụng Crafting của nhóm và cộng đồng ArtCraft.
@@ -592,18 +592,18 @@
 	Open Xref	Mở xref
 	Open...	Mở...
 	Operator:	Toán tử:
-	Orbit	Xoay quanh
+	Orbit	Xoay 3D
 	Ordinate	Kích thước tọa độ
-	Ortho (F8)	Ortho (F8)
-	Ortho Mode	Chế độ Ortho
-	Ortho Mode (F8)	Chế độ Ortho (F8)
+	Ortho (F8)	Vuông góc (Ortho, F8)
+	Ortho Mode	Chế độ vuông góc (Ortho)
+	Ortho Mode (F8)	Chế độ vuông góc (Ortho, F8)
 	Osnap Settings...	Cài đặt bắt điểm...
 	Out	Thu nhỏ
 	Over-constrained	Thừa ràng buộc
 	Override	Ghi đè
 	PAPER	PAPER
 	Percent	Phần trăm
-	Polar (distance < angle)	Cực (khoảng cách < góc)
+	Polar (distance < angle)	Tọa độ cực (khoảng cách < góc)
 	PRs	PR
 	Page Setup Manager	Trình quản lý thiết lập trang
 	Page Setup Manager...	Trình quản lý thiết lập trang...
@@ -612,7 +612,7 @@
 	Pan Left	Pan sang trái
 	Pan Right	Pan sang phải
 	Pan Up	Pan lên
-	Paper Space	Không gian giấy
+	Paper Space	Không gian giấy in
 	Parallel	Song song
 	Parameters Manager	Trình quản lý tham số
 	Parametric	Tham số
@@ -628,32 +628,32 @@
 	Plot (click: do not plot)	In (nhấp để không in)
 	Plot Preview	Xem trước bản in
 	Plot Window	Cửa sổ in
-	Plot style	Kiểu in
-	Plot style attached to	Kiểu in được gắn vào
+	Plot style	Kiểu nét in
+	Plot style attached to	Kiểu nét in được gắn vào
 	Plot style table	Bảng nét in
-	Plot Style...	Kiểu in...
-	Plot Style Manager	Trình quản lý kiểu in
-	Plot Style Manager...	Trình quản lý kiểu in...
-	Plot Styles...	Kiểu in...
+	Plot Style...	Kiểu nét in...
+	Plot Style Manager	Trình quản lý kiểu nét in
+	Plot Style Manager...	Trình quản lý kiểu nét in...
+	Plot Styles...	Kiểu nét in...
 	Plotter Manager	Trình quản lý máy in
 	Plotter Manager...	Trình quản lý máy in...
 	New CTB	CTB mới
 	New STB	STB mới
 	New style	Kiểu mới
 	Reset Panel Layout	Đặt lại bố cục bảng điều khiển
-	Send Hatches to Back	Đưa hatch xuống dưới cùng
+	Send Hatches to Back	Đưa vùng tô mặt cắt xuống dưới cùng
 	Send Under Objects	Đưa xuống dưới đối tượng
 	Text Objects Only	Chỉ đối tượng chữ
 	Use for this layout	Dùng cho layout này
-	Display plot styles	Hiển thị kiểu in
+	Display plot styles	Hiển thị kiểu nét in
 	No plot style tables.	Không có bảng nét in nào.
-	A built-in table: editing it keeps an edited copy in the drawing.	Bảng dựng sẵn: khi chỉnh sửa, một bản sao đã sửa sẽ được giữ trong bản vẽ.
+	A built-in table: editing it keeps an edited copy in the drawing.	Bảng nét in dựng sẵn: khi chỉnh sửa, một bản sao đã chỉnh sửa sẽ được lưu trong bản vẽ.
 	Keep an editable copy of this table in the drawing	Giữ một bản sao có thể chỉnh sửa của bảng này trong bản vẽ
 	Layout {name}: {table}	Layout {name}: {table}
 	Grayscale	Thang xám
-	Screening	Tỉ lệ phủ
-	Use object linetype	Dùng loại nét của đối tượng
-	Use object lineweight	Dùng bề dày nét của đối tượng
+	Screening	Cường độ mực
+	Use object linetype	Dùng kiểu nét của đối tượng
+	Use object lineweight	Dùng độ dày nét của đối tượng
 	Remove	Gỡ bỏ
 	Add	Thêm
 	Open a drawing first.	Hãy mở một bản vẽ trước.
@@ -665,13 +665,13 @@
 	Point Filters	Bộ lọc điểm
 	Point Style...	Kiểu điểm...
 	Polar Array	Mảng tròn
-	Polar Tracking	Dò theo góc
-	Polar Tracking (F10)	Dò theo góc (F10)
-	Polar Tracking On (F10)	Bật dò theo góc (F10)
+	Polar Tracking	Dò góc cực
+	Polar Tracking (F10)	Dò góc cực (F10)
+	Polar Tracking On (F10)	Bật dò góc cực (F10)
 	Polar angle measurement	Đo góc cực
 	Polar distance	Khoảng cách cực
 	Polar: {distance} < {angle}°	Cực: {distance} < {angle}°
-	PolarSnap	PolarSnap
+	PolarSnap	Bắt điểm cực (PolarSnap)
 	Polygon	Đa giác
 	Polygonal	Đa giác
 	Polygonal Viewport	Khung nhìn đa giác
@@ -690,9 +690,9 @@
 	Properties Inspector	Trình kiểm tra thuộc tính
 	Properties:	Thuộc tính:
 	Proxy	Proxy
-	Purge	Dọn dẹp
+	Purge	Dọn đối tượng thừa
 	Pyramid	Hình chóp
-	Quadrant	Góc phần tư
+	Quadrant	Điểm phần tư
 	Query Entities	Truy vấn đối tượng
 	Quick	Nhanh
 	Quick Dimension	Kích thước nhanh
@@ -717,14 +717,14 @@
 	Rectangle	Hình chữ nhật
 	Recalculate Table Formulas	Tính lại công thức bảng
 	Rectangular	Hình chữ nhật
-	Rectangular snap	Snap hình chữ nhật
+	Rectangular snap	Bắt điểm hình chữ nhật
 	Rectangular Array	Mảng chữ nhật
 	Red	Đỏ
 	Redo	Làm lại
 	Redo (⇧⌘Z)	Làm lại (⇧⌘Z)
 	Redraw	Vẽ lại
-	Regen	Tái tạo hình
-	Regen All	Tái tạo hình toàn bộ
+	Regen	Tái tạo hiển thị
+	Regen All	Tái tạo toàn bộ hiển thị
 	Region	Miền
 	Region/Mass Properties	Thuộc tính miền/khối
 	Reinitialize	Khởi tạo lại
@@ -746,8 +746,8 @@
 	Restore Layer State	Khôi phục trạng thái layer
 	Reverse	Đảo ngược
 	Reverse the order	Đảo ngược thứ tự
-	Revision Cloud	Đám mây sửa đổi
-	Revolve	Tròn xoay
+	Revision Cloud	Đám mây hiệu chỉnh
+	Revolve	Xoay tạo khối
 	Right	Phải
 	Rotate	Xoay
 	Rotation	Góc xoay
@@ -794,10 +794,10 @@
 	Select an object.	Chọn một đối tượng.
 	Select an open curve.	Chọn một đường cong hở.
 	Select an open line, arc, polyline, ellipse arc or spline.	Chọn một đoạn thẳng, cung tròn, polyline, cung elip hoặc spline hở.
-	Select arc or circle	Chọn cung hoặc đường tròn
+	Select arc or circle	Chọn cung tròn hoặc đường tròn
 	Select arc or polyline arc segment	Chọn cung hoặc đoạn cung của polyline
 	Select arc style	Chọn kiểu cung
-	Select arc, circle, line	Chọn cung, đường tròn, đoạn thẳng
+	Select arc, circle, line	Chọn cung tròn, đường tròn, đoạn thẳng
 	Select at least two objects to join.	Chọn ít nhất hai đối tượng để nối.
 	Select circle or arc to add center mark	Chọn đường tròn hoặc cung tròn để thêm dấu tâm
 	Select closed objects (regions, closed polylines, circles).	Chọn đối tượng kín (miền, polyline kín, đường tròn).
@@ -816,7 +816,7 @@
 	Select object to divide	Chọn đối tượng để chia
 	Select object to extend or shift-select to trim	Chọn đối tượng để kéo dài hoặc chọn kèm Shift để cắt xén
 	Select object to measure	Chọn đối tượng để đo
-	Select object to offset	Chọn đối tượng để offset
+	Select object to offset	Chọn đối tượng để sao chép song song
 	Select object to trim or shift-select to extend	Chọn đối tượng để cắt xén hoặc chọn kèm Shift để kéo dài
 	Select objects	Chọn đối tượng
 	Select objects (crossing window first corner)	Chọn đối tượng (góc thứ nhất của cửa sổ cắt)
@@ -828,14 +828,14 @@
 	Select point or object	Chọn điểm hoặc đối tượng
 	Select polyline	Chọn polyline
 	Select second line	Chọn đoạn thẳng thứ hai
-	Select second line or shift-select to apply corner	Chọn đoạn thẳng thứ hai hoặc chọn kèm Shift để áp dụng góc
+	Select second line or shift-select to apply corner	Chọn đoạn thẳng thứ hai hoặc giữ Shift khi chọn để tạo góc nhọn
 	Select second object	Chọn đối tượng thứ hai
-	Select second object or shift-select to apply corner	Chọn đối tượng thứ hai hoặc chọn kèm Shift để áp dụng góc
+	Select second object or shift-select to apply corner	Chọn đối tượng thứ hai hoặc giữ Shift khi chọn để tạo góc nhọn
 	Select second point	Chọn điểm thứ hai
 	Select spline	Chọn spline
 	Select symmetry line	Chọn đường trục đối xứng
 	Select two points	Chọn hai điểm
-	Selection Cycling	Luân phiên chọn
+	Selection Cycling	Chọn luân phiên
 	Send to Back	Đưa xuống dưới cùng
 	Set Current	Đặt hiện hành
 	Set Current Dimension Style	Đặt kiểu kích thước hiện hành
@@ -854,39 +854,39 @@
 	Show All Dynamic Dimensions	Hiển thị tất cả kích thước động
 	Show command prompting near the crosshairs	Hiển thị dòng nhắc lệnh gần con trỏ chữ thập
 	Show Layer List	Hiển thị danh sách layer
-	Show/Hide Lineweight	Hiện/ẩn bề dày nét
+	Show/Hide Lineweight	Hiện/ẩn độ dày nét
 	Show/Hide Transparency	Hiện/ẩn độ trong suốt
 	Single Line Text	Chữ một dòng
 	Single Point	Điểm đơn
 	Single...	Chữ một dòng...
 	Smooth	Làm mượt
-	Snap	Snap
-	Snap Mode	Chế độ snap
-	Snap Mode (F9)	Chế độ snap (F9)
-	Snap On (F9)	Bật snap (F9)
-	Snap Overrides	Ghi đè snap
-	Snap X spacing	Khoảng cách snap X
-	Snap and Grid	Snap và lưới
-	Snap type	Kiểu snap
+	Snap	Bắt điểm
+	Snap Mode	Chế độ bắt điểm
+	Snap Mode (F9)	Chế độ bắt điểm (F9)
+	Snap On (F9)	Bật bắt điểm lưới (F9)
+	Snap Overrides	Ghi đè bắt điểm
+	Snap X spacing	Khoảng cách bắt điểm X
+	Snap and Grid	Bắt điểm và lưới
+	Snap type	Kiểu bắt điểm
 	Solid	Solid
 	Sort	Sắp xếp
 	Specify a point	Chỉ định một điểm
-	Specify a scale for the hatch pattern	Chỉ định tỉ lệ cho mẫu hatch
+	Specify a scale for the hatch pattern	Chỉ định tỉ lệ cho mẫu tô mặt cắt
 	Specify a second extension line origin	Chỉ định gốc đường gióng thứ hai
-	Specify an angle for the hatch pattern	Chỉ định góc cho mẫu hatch
+	Specify an angle for the hatch pattern	Chỉ định góc cho mẫu tô mặt cắt
 	Specify angle end point	Chỉ định điểm cuối của góc
 	Specify angle of dimension line	Chỉ định góc của đường kích thước
 	Specify angle of dimension text	Chỉ định góc của chữ kích thước
 	Specify angle start point	Chỉ định điểm đầu của góc
 	Specify angle vertex	Chỉ định đỉnh góc
 	Specify angle vertex point	Chỉ định điểm đỉnh góc
-	Specify arc length dimension location	Chỉ định vị trí kích thước độ dài cung
+	Specify arc length dimension location	Chỉ định vị trí kích thước chiều dài cung
 	Specify axis endpoint of ellipse	Chỉ định điểm cuối trục của elip
 	Specify base diameter	Chỉ định đường kính đáy
 	Specify base point	Chỉ định điểm gốc
 	Specify base point or displacement (drag with the middle mouse button for realtime pan)	Chỉ định điểm gốc hoặc độ dời (kéo bằng nút giữa chuột để pan theo thời gian thực)
 	Specify base radius	Chỉ định bán kính đáy
-	Specify center of donut	Chỉ định tâm vành tròn
+	Specify center of donut	Chỉ định tâm hình vành khăn
 	Specify center of ellipse	Chỉ định tâm elip
 	Specify center of polygon	Chỉ định tâm đa giác
 	Specify center point for circle	Chỉ định tâm đường tròn
@@ -909,8 +909,8 @@
 	Specify endpoint of axis	Chỉ định điểm cuối của trục
 	Specify endpoint of line	Chỉ định điểm cuối của đoạn thẳng
 	Specify feature location	Chỉ định vị trí đặc trưng
-	Specify fillet radius	Chỉ định bán kính bo góc
-	Specify fillet radius for rectangles	Chỉ định bán kính bo góc cho hình chữ nhật
+	Specify fillet radius	Chỉ định bán kính bo tròn góc
+	Specify fillet radius for rectangles	Chỉ định bán kính bo tròn góc cho hình chữ nhật
 	Specify first angle endpoint	Chỉ định đầu thứ nhất của góc
 	Specify first chamfer distance	Chỉ định khoảng cách vát góc thứ nhất
 	Specify first chamfer distance for rectangles	Chỉ định khoảng cách vát góc thứ nhất cho hình chữ nhật
@@ -918,7 +918,7 @@
 	Specify first corner	Chỉ định góc thứ nhất
 	Specify first corner point	Chỉ định điểm góc thứ nhất
 	Specify first destination point	Chỉ định điểm đích thứ nhất
-	Specify first end point of circle's diameter	Chỉ định điểm cuối thứ nhất của đường kính đường tròn
+	Specify first end point of circle's diameter	Chỉ định đầu mút thứ nhất của đường kính đường tròn
 	Specify first endpoint of edge	Chỉ định đầu thứ nhất của cạnh
 	Specify first extension line origin	Chỉ định gốc đường gióng thứ nhất
 	Specify first point	Chỉ định điểm thứ nhất
@@ -945,14 +945,14 @@
 	Interface theme	Chủ đề giao diện
 	Keep the system cursor visible over the drawing area	Giữ con trỏ hệ thống hiển thị trên vùng vẽ
 	Largest array	Mảng lớn nhất
-	Layout paper	Giấy layout
-	Model background	Nền model
-	Object snap aperture	Khẩu độ bắt điểm
+	Layout paper	Nền giấy in (Layout)
+	Model background	Nền không gian mô hình
+	Object snap aperture	Khẩu độ bắt điểm đối tượng
 	Object snap marker size	Kích thước dấu bắt điểm
 	Open and Save	Mở và lưu
 	Options	Tùy chọn
 	Options...	Tùy chọn...
-	Pickbox size	Kích thước pickbox
+	Pickbox size	Kích thước ô chọn (Pickbox)
 	Profiles	Hồ sơ
 	Reset keeps the interface language.	Đặt lại sẽ giữ nguyên ngôn ngữ giao diện.
 	Reset to Defaults	Về mặc định
@@ -962,33 +962,33 @@
 	Selection	Lựa chọn
 	Settings...	Cài đặt...
 	Show Quick Properties for selected objects	Hiển thị thuộc tính nhanh cho đối tượng đã chọn
-	Snap, grid, polar tracking and Dynamic Input:	Snap, lưới, dò theo góc và Dynamic input:
-	The aperture is how near the cursor must come to a point for an object snap to find it.	Khẩu độ là khoảng cách con trỏ cần tiến gần đến một điểm để bắt điểm đối tượng tìm thấy điểm đó.
+	Snap, grid, polar tracking and Dynamic Input:	Bắt điểm lưới, lưới, dò góc cực và nhập liệu động:
+	The aperture is how near the cursor must come to a point for an object snap to find it.	Khẩu độ là khoảng cách tối đa từ con trỏ đến một điểm để chế độ bắt điểm đối tượng nhận diện được điểm đó.
 	User Preferences	Tùy chọn người dùng
 	objects	đối tượng
-	Specify inside diameter of donut	Chỉ định đường kính trong của vành tròn
+	Specify inside diameter of donut	Chỉ định đường kính trong của hình vành khăn
 	Specify leader arrowhead location	Chỉ định vị trí mũi tên của đường dẫn ghi chú
 	Specify leader endpoint	Chỉ định điểm cuối của đường dẫn ghi chú
 	Specify leader landing location	Chỉ định vị trí đoạn ngang của đường dẫn ghi chú
 	Specify length for rectangles	Chỉ định chiều dài cho hình chữ nhật
 	Specify length of chord	Chỉ định độ dài dây cung
 	Specify length of segment	Chỉ định chiều dài đoạn
-	Specify line width for rectangles	Chỉ định bề rộng đường cho hình chữ nhật
+	Specify line width for rectangles	Chỉ định bề rộng nét vẽ cho hình chữ nhật
 	Specify location for new vertex	Chỉ định vị trí cho đỉnh mới
 	Specify minimum length of arc	Chỉ định chiều dài tối thiểu của cung
 	Specify new end point	Chỉ định điểm cuối mới
 	Specify new location for marked vertex	Chỉ định vị trí mới cho đỉnh đã đánh dấu
 	Specify new width for all segments	Chỉ định bề rộng mới cho tất cả các đoạn
 	Specify next point	Chỉ định điểm tiếp theo
-	Specify offset distance	Chỉ định khoảng cách offset
+	Specify offset distance	Chỉ định khoảng cách sao chép song song
 	Specify opposite corner	Chỉ định góc đối diện
 	Specify other corner point	Chỉ định điểm góc đối diện
 	Specify other endpoint of axis	Chỉ định đầu kia của trục
-	Specify outside diameter of donut	Chỉ định đường kính ngoài của vành tròn
+	Specify outside diameter of donut	Chỉ định đường kính ngoài của hình vành khăn
 	Specify point	Chỉ định điểm
 	Specify point on object for first tangent of circle	Chỉ định điểm trên đối tượng cho tiếp tuyến thứ nhất của đường tròn
 	Specify point on object for second tangent of circle	Chỉ định điểm trên đối tượng cho tiếp tuyến thứ hai của đường tròn
-	Specify point on side to offset	Chỉ định điểm ở phía cần offset
+	Specify point on side to offset	Chỉ định điểm ở phía cần sao chép song song
 	Specify radius of arc	Chỉ định bán kính của cung
 	Specify radius of circle	Chỉ định bán kính đường tròn
 	Specify rotation angle	Chỉ định góc xoay
@@ -999,7 +999,7 @@
 	Specify second chamfer distance for rectangles	Chỉ định khoảng cách vát góc thứ hai cho hình chữ nhật
 	Specify second constraint point	Chỉ định điểm ràng buộc thứ hai
 	Specify second destination point	Chỉ định điểm đích thứ hai
-	Specify second end point of circle's diameter	Chỉ định điểm cuối thứ hai của đường kính đường tròn
+	Specify second end point of circle's diameter	Chỉ định đầu mút thứ hai của đường kính đường tròn
 	Specify second endpoint of edge	Chỉ định đầu thứ hai của cạnh
 	Specify second extension line origin	Chỉ định gốc đường gióng thứ hai
 	Specify second point	Chỉ định điểm thứ hai
@@ -1009,7 +1009,7 @@
 	Specify second point on circle: _tan to	Chỉ định điểm thứ hai trên đường tròn: _tan to
 	Specify second point or <use first point as displacement>	Chỉ định điểm thứ hai hoặc <dùng điểm đầu làm độ dời>
 	Specify second source point	Chỉ định điểm nguồn thứ hai
-	Specify side to offset	Chỉ định phía offset
+	Specify side to offset	Chỉ định phía sao chép song song
 	Specify start angle	Chỉ định góc bắt đầu
 	Specify start point	Chỉ định điểm bắt đầu
 	Specify start point of arc	Chỉ định điểm bắt đầu của cung
@@ -1036,24 +1036,24 @@
 	Standard	Standard
 	Start	Bắt đầu
 	Start Width	Bề rộng bắt đầu
-	Start X	X bắt đầu
-	Start Y	Y bắt đầu
+	Start X	Điểm đầu X
+	Start Y	Điểm đầu Y
 	Start angle	Góc đầu
-	Start, Center, Angle	Điểm đầu, tâm, góc
-	Start, Center, End	Điểm đầu, tâm, điểm cuối
-	Start, Center, Length	Điểm đầu, tâm, chiều dài
-	Start, End, Angle	Điểm đầu, điểm cuối, góc
-	Start, End, Direction	Điểm đầu, điểm cuối, hướng
-	Start, End, Radius	Điểm đầu, điểm cuối, bán kính
+	Start, Center, Angle	Điểm đầu, Tâm, Góc
+	Start, Center, End	Điểm đầu, Tâm, Điểm cuối
+	Start, Center, Length	Điểm đầu, Tâm, Chiều dài
+	Start, End, Angle	Điểm đầu, Điểm cuối, Góc
+	Start, End, Direction	Điểm đầu, Điểm cuối, Hướng
+	Start, End, Radius	Điểm đầu, Điểm cuối, Bán kính
 	Status	Trạng thái
 	Status Bar	Thanh trạng thái
 	Stretch	Kéo giãn
 	Style: Standard	Kiểu: Standard
-	Subtract	Trừ
-	Sweep	Quét
+	Subtract	Trừ khối
+	Sweep	Quét tạo khối
 	Switch Drawing	Chuyển bản vẽ
 	Switch Layout	Chuyển layout
-	Switch between model space in a viewport and paper space	Chuyển giữa không gian mô hình trong khung nhìn và không gian giấy
+	Switch between model space in a viewport and paper space	Chuyển đổi giữa không gian mô hình trong khung nhìn và không gian giấy in
 	Symmetric	Đối xứng
 	Synchronize Attributes	Đồng bộ attribute
 	To	Đến
@@ -1066,8 +1066,8 @@
 	Table Style...	Kiểu bảng...
 	Table style	Kiểu bảng
 	Table...	Bảng...
-	Tan, Tan, Radius	Tiếp tuyến, tiếp tuyến, bán kính
-	Tan, Tan, Tan	Tiếp tuyến, tiếp tuyến, tiếp tuyến
+	Tan, Tan, Radius	Tiếp tuyến, Tiếp tuyến, Bán kính
+	Tan, Tan, Tan	Tiếp tuyến, Tiếp tuyến, Tiếp tuyến
 	Tangent	Tiếp tuyến
 	Temporary track point	Điểm dò tạm thời
 	Text	Chữ
@@ -1077,8 +1077,8 @@
 	Text height	Chiều cao chữ
 	Text override	Ghi đè chữ
 	Text style	Kiểu chữ
-	Thaw All Layers	Bỏ đóng băng tất cả layer
-	Thaw Layer	Bỏ đóng băng layer
+	Thaw All Layers	Rã đông tất cả layer
+	Thaw Layer	Rã đông layer
 	There is nothing here yet.	Chưa có gì ở đây.
 	Thickness	Độ dày
 	Time	Thời gian
@@ -1086,7 +1086,7 @@
 	Tool Bar	Thanh công cụ
 	Tool Sets	Bộ công cụ
 	Tools	Công cụ
-	Torus	Xuyến
+	Torus	Hình xuyến
 	Trace	Nét rộng
 	Track orthogonally only	Chỉ dò theo phương ngang và dọc
 	Track using all polar angle settings	Dò theo mọi góc cực đã đặt
@@ -1104,7 +1104,7 @@
 	Undo	Hoàn tác
 	Undo (⌘Z)	Hoàn tác (⌘Z)
 	Ungroup	Hủy nhóm
-	Union	Hợp
+	Union	Hợp khối
 	Unisolate Layer	Hủy cô lập layer
 	Units Conversion	Chuyển đổi đơn vị
 	Units...	Đơn vị...
@@ -1147,18 +1147,18 @@
 	W	W
 	WCS	WCS
 	White	Trắng
-	Width factor	Hệ số rộng
+	Width factor	Hệ số bề rộng
 	Window	Cửa sổ
-	Wipeout	Che phủ
+	Wipeout	Vùng che phủ (Wipeout)
 	Workspace Switching	Chuyển đổi không gian làm việc
-	Write Block	Ghi block
-	Xline	Đường thẳng vô hạn
+	Write Block	Xuất block
+	Xline	Đường dựng hình (Xline)
 	Yellow	Vàng
 	Yes	Có
 	Zoom	Thu phóng
 	Zoom All	Thu phóng tất cả
 	Zoom Dynamic	Thu phóng động
-	Zoom Extents	Thu phóng toàn bộ
+	Zoom Extents	Thu phóng theo phạm vi
 	Zoom In	Phóng to
 	Zoom Object	Thu phóng đối tượng
 	Zoom Out	Thu nhỏ
@@ -1194,8 +1194,8 @@
 	Delete Current Scale	Xóa tỉ lệ hiện hành
 	Add/Delete Scales...	Thêm/Xóa tỉ lệ...
 	Synchronize Multiple-scale Positions	Đồng bộ vị trí đa tỉ lệ
-	Annotative Update	Cập nhật chú thích
-	Show Annotative Objects	Hiển thị đối tượng chú thích
+	Annotative Update	Cập nhật chú thích theo tỉ lệ
+	Show Annotative Objects	Hiển thị đối tượng chú thích theo tỉ lệ
 	Current Scale Only	Chỉ tỉ lệ hiện hành
 	All Scales	Tất cả tỉ lệ
 	Drawing Recovery Manager...	Trình quản lý khôi phục bản vẽ...
@@ -1219,7 +1219,7 @@ menu	View	Xem
 menu	Draw	Vẽ
 menu	Dimension	Kích thước
 menu	Modify	Hiệu chỉnh
-	Hatch Pattern	Mẫu hatch
+	Hatch Pattern	Mẫu tô mặt cắt
 	Search for pattern	Tìm mẫu
 	Not a number or distance: {text}	Không phải số hoặc khoảng cách: {text}
 	Query Texts	Truy vấn chữ
@@ -1237,17 +1237,17 @@ menu	Modify	Hiệu chỉnh
 	3D mouse input is unavailable on this platform	Đầu vào chuột 3D không khả dụng trên nền tảng này
 	Automatic save every	Tự động lưu mỗi
 	Automatic save file location	Vị trí tệp tự động lưu
-	Calibrate	Hiệu chỉnh
-	Calibrate 3D Mouse	Hiệu chỉnh chuột 3D
+	Calibrate	Hiệu chuẩn
+	Calibrate 3D Mouse	Hiệu chuẩn chuột 3D
 	Collapse Palettes	Thu gọn bảng
 	Default save version	Phiên bản lưu mặc định
 	Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off.	Bản vẽ chưa có tệp sẽ được lưu theo phiên bản mặc định. 0 phút sẽ tắt tự động lưu.
 	Enable 3D mouse navigation	Bật điều hướng chuột 3D
-	Left device button: zoom extents. Right device button: calibrate.	Nút trái của thiết bị: thu phóng toàn bộ. Nút phải của thiết bị: hiệu chỉnh.
+	Left device button: zoom extents. Right device button: calibrate.	Nút trái của thiết bị: thu phóng theo phạm vi. Nút phải của thiết bị: hiệu chuẩn.
 	Move sideways to pan; push/pull or twist to zoom.	Di chuyển ngang để pan; đẩy/kéo hoặc xoay để thu phóng.
 	No supported 3D mouse found	Không tìm thấy chuột 3D được hỗ trợ
 	Pan sensitivity	Độ nhạy pan
-	Release the 3D mouse to calibrate its resting position	Thả chuột 3D để hiệu chỉnh vị trí nghỉ của nó
+	Release the 3D mouse to calibrate its resting position	Thả chuột 3D để hiệu chuẩn vị trí nghỉ của nó
 	Reverse zoom direction	Đảo chiều thu phóng
 	Run Script...	Chạy script...
 	SVG drawings (SVG, SVGZ)	Bản vẽ SVG (SVG, SVGZ)
@@ -1281,8 +1281,8 @@ menu	Modify	Hiệu chỉnh
 	Close Block Editor	Đóng trình sửa block
 	Color 1	Màu 1
 	Color 2	Màu 2
-	contains authoring elements. Open in Block Editor?	chứa các phần tử tạo lập. Mở trong trình sửa block?
-	Create separate hatches	Tạo hatch riêng biệt
+	contains authoring elements. Open in Block Editor?	chứa các thành phần block động. Mở trong trình sửa block?
+	Create separate hatches	Tạo các vùng tô mặt cắt riêng biệt
 	Crossing selection color:	Màu vùng chọn cắt:
 	Curved	Cong
 	Custom	Tùy chỉnh
@@ -1296,15 +1296,15 @@ menu	Modify	Hiệu chỉnh
 	Exclude:	Loại trừ:
 	Grips	Grip
 	Groups	Nhóm
-	Hatch and Gradient	Hatch và gradient
-	Hatch origin	Gốc hatch
-	Hatch Pick	Chọn hatch
-	Hatches	Hatch
+	Hatch and Gradient	Tô mặt cắt và chuyển sắc
+	Hatch origin	Gốc tô mặt cắt
+	Hatch Pick	Chọn vùng tô mặt cắt
+	Hatches	Vùng tô mặt cắt
 	Hemispherical	Bán cầu
 	Ignore	Bỏ qua
 	Indicate selection area	Hiển thị vùng chọn
 	Inverted	Đảo ngược
-	Island detection	Phát hiện đảo
+	Island detection	Nhận diện vùng đảo
 	Load Application...	Nạp ứng dụng...
 	Multiline text	Chữ nhiều dòng
 	New block	Block mới
@@ -1319,14 +1319,14 @@ menu	Modify	Hiệu chỉnh
 	Save Block	Lưu block
 	Save Block As	Lưu block thành
 	Selection Area Effect	Hiệu ứng vùng chọn
-	Selection area opacity:	Độ mờ vùng chọn:
+	Selection area opacity:	Độ mờ đục vùng chọn:
 	Selection effect color	Màu hiệu ứng chọn
 	Selection modes	Chế độ chọn
 	Selection preview	Xem trước vùng chọn
 	Selection Preview Filter	Bộ lọc xem trước vùng chọn
 	Set Dynamic Property	Đặt thuộc tính động
 	Shape	Hình dạng
-	Sheet Books to PDF...	Xuất sổ tờ vẽ sang PDF...
+	Sheet Books to PDF...	Xuất bộ bản vẽ sang PDF...
 	Show grips	Hiển thị grip
 	Specified origin	Gốc đã chỉ định
 	Spherical	Hình cầu
@@ -1347,29 +1347,29 @@ menu	Modify	Hiệu chỉnh
 	Precision	Độ chính xác
 	Break-line Symbol	Ký hiệu ngắt đường
 	Convert Text to Mtext	Chuyển chữ một dòng thành chữ nhiều dòng
-	Explode Attributes to Text	Phân rã attribute thành chữ
+	Explode Attributes to Text	Phá vỡ attribute thành chữ
 	Express Tools	Express Tools
 	Move/Copy/Rotate	Di chuyển/Sao chép/Xoay
-	Type an alias name.	Nhập tên bí danh.
-	Choose the command the alias starts.	Chọn lệnh mà bí danh sẽ chạy.
+	Type an alias name.	Nhập tên lệnh tắt.
+	Choose the command the alias starts.	Chọn lệnh mà lệnh tắt sẽ chạy.
 	{command} is an unknown command.	{command} là lệnh không xác định.
 	{alias} is already defined; select it and use Edit.	{alias} đã được định nghĩa; chọn nó và dùng nút Sửa.
-	More than {n} aliases.	Hơn {n} bí danh.
-	Alias file: {file}	Tệp bí danh: {file}
-	No alias file loaded. REINIT replaces these aliases with a file's.	Chưa nạp tệp bí danh nào. REINIT sẽ thay các bí danh này bằng bí danh trong tệp.
-	Alias	Bí danh
+	More than {n} aliases.	Hơn {n} lệnh tắt.
+	Alias file: {file}	Tệp lệnh tắt: {file}
+	No alias file loaded. REINIT replaces these aliases with a file's.	Chưa nạp tệp lệnh tắt nào. REINIT sẽ thay các lệnh tắt này bằng lệnh tắt trong tệp.
+	Alias	Lệnh tắt
 	Command	Lệnh
 	overrides built-in	ghi đè lệnh tích hợp
 	built-in	tích hợp
 	Add…	Thêm…
 	Edit…	Sửa…
-	Save alias	Lưu bí danh
+	Save alias	Lưu lệnh tắt
 	Discard	Bỏ
 	Customize	Tùy chỉnh
-	Edit Command Aliases (PGP)...	Sửa bí danh lệnh (PGP)...
+	Edit Command Aliases (PGP)...	Sửa lệnh tắt (PGP)...
 	Interface scale	Tỉ lệ giao diện
 	Select boundaries to remove	Chọn đường bao cần xóa
-	Island	Đảo
+	Island	Vùng đảo
 	Select using two clicks only	Chỉ chọn bằng hai lần nhấp
 	Define each corner of the selection window with a separate click.	Xác định từng góc của cửa sổ chọn bằng một lần nhấp riêng.
 	Apply to Layout	Áp dụng cho layout
@@ -1385,7 +1385,7 @@ menu	Modify	Hiệu chỉnh
 	Orientation	Hướng
 	Paper size	Khổ giấy
 	Plot area	Vùng in
-	Plot object lineweights	In bề dày nét đối tượng
+	Plot object lineweights	In độ dày nét đối tượng
 	Plot offset	Độ lệch khi in
 	Plot transparency	In độ trong suốt
 	Portrait	Dọc
@@ -1398,7 +1398,7 @@ menu	Modify	Hiệu chỉnh
 	Imperial (inches)	Hệ Anh (inch)
 	Metric (millimetres)	Hệ mét (milimét)
 	New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE).	Bản vẽ mới và bản vẽ đầu tiên khi khởi động dùng các đơn vị này, trừ khi đã đặt mẫu mặc định (QNEWTEMPLATE).
-	Analyze Usage	Phân tích sử dụng
+	Analyze Usage	Phân tích mức sử dụng
 	Implied Loops	Vòng kín ngầm định
 	Angstroms	Angstrom
 	Architectural	Kiến trúc
@@ -1461,18 +1461,18 @@ menu	Modify	Hiệu chỉnh
 	Extra Large Icons	Biểu tượng cực lớn
 	Folder or file	Thư mục hoặc tệp
 	Import Library Block	Nhập block từ thư viện
-	Insert and Explode	Chèn và phân rã
+	Insert and Explode	Chèn và phá vỡ
 	Large Icons	Biểu tượng lớn
 	Libraries	Thư viện
 	Medium Icons	Biểu tượng cỡ vừa
 	No block matches the filter.	Không có block nào khớp với bộ lọc.
-	This block is already in the drawing, so its definition is used.	Block này đã có trong bản vẽ nên định nghĩa của nó được dùng.
+	This block is already in the drawing, so its definition is used.	Block này đã có trong bản vẽ nên định nghĩa sẵn có sẽ được sử dụng.
 	Open Library...	Mở thư viện...
 	Read the library again	Đọc lại thư viện
 	Reading the library...	Đang đọc thư viện...
 	Refresh	Làm mới
 	Remove from the list	Xóa khỏi danh sách
-	Repeat Placement	Lặp lại việc đặt
+	Repeat Placement	Lặp lại chèn
 	Small Icons	Biểu tượng nhỏ
 	This drawing has no blocks.	Bản vẽ này không có block.
 	This library has no drawings or blocks.	Thư viện này không có bản vẽ hay block.
@@ -1501,7 +1501,7 @@ menu	Modify	Hiệu chỉnh
 	All properties of {style}	Mọi thuộc tính của {style}
 	All styles	Tất cả kiểu
 	Alternate Units	Đơn vị thay thế
-	Annotative	Chú thích
+	Annotative	Chú thích theo tỉ lệ
 	Compare	So sánh
 	Compare Dimension Styles	So sánh kiểu kích thước
 	Compare...	So sánh...
@@ -1561,7 +1561,7 @@ menu	Modify	Hiệu chỉnh
 	Arrows	Mũi tên
 	At Ext Line 1	Tại đường gióng 1
 	At Ext Line 2	Tại đường gióng 2
-	Baseline spacing	Khoảng cách đường cơ sở
+	Baseline spacing	Khoảng cách kích thước cùng gốc
 	Before text	Trước chữ
 	Below	Phía dưới
 	Best fit	Phù hợp nhất
@@ -1569,8 +1569,8 @@ menu	Modify	Hiệu chỉnh
 	Box blank	Ô vuông rỗng
 	Box filled	Ô vuông tô đặc
 	Center mark size	Kích thước dấu tâm
-	Closed blank	Khép kín rỗng
-	Closed filled	Khép kín tô đặc
+	Closed blank	Mũi tên kín rỗng
+	Closed filled	Mũi tên kín tô đặc
 	Comma	Dấu phẩy
 	Datum triangle	Tam giác chuẩn
 	Datum triangle filled	Tam giác chuẩn tô đặc
@@ -1581,8 +1581,8 @@ menu	Modify	Hiệu chỉnh
 	Dim line color	Màu đường kích thước
 	Dim line ext	Phần kéo dài đường kích thước
 	Dim line forced	Buộc vẽ đường kích thước
-	Dim line linetype	Loại nét đường kích thước
-	Dim line lineweight	Bề dày nét đường kích thước
+	Dim line linetype	Kiểu nét đường kích thước
+	Dim line lineweight	Độ dày nét đường kích thước
 	Dim prefix	Tiền tố kích thước
 	Dim roundoff	Làm tròn kích thước
 	Dim scale linear	Tỉ lệ đo dài
@@ -1591,13 +1591,13 @@ menu	Modify	Hiệu chỉnh
 	Dot	Chấm
 	Dot blank	Chấm rỗng
 	Dot small	Chấm nhỏ
-	Ext line 1 linetype	Loại nét đường gióng 1
-	Ext line 2 linetype	Loại nét đường gióng 2
+	Ext line 1 linetype	Kiểu nét đường gióng 1
+	Ext line 2 linetype	Kiểu nét đường gióng 2
 	Ext line color	Màu đường gióng
 	Ext line ext	Phần kéo dài đường gióng
 	Ext line fixed	Đường gióng dài cố định
 	Ext line length	Chiều dài đường gióng
-	Ext line lineweight	Bề dày nét đường gióng
+	Ext line lineweight	Độ dày nét đường gióng
 	Ext line offset	Khoảng hở gốc đường gióng
 	Fraction format	Định dạng phân số
 	Fractional stacked	Phân số xếp chồng
@@ -1607,7 +1607,7 @@ menu	Modify	Hiệu chỉnh
 	Hide ext line 1	Ẩn đường gióng 1
 	Hide ext line 2	Ẩn đường gióng 2
 	Horizontal stacking	Xếp chồng ngang
-	Integral	Tích phân
+	Integral	Dấu tích phân
 	JIS	JIS
 	Jog angle	Góc gãy khúc
 	Keep dim line with text	Giữ đường kích thước theo chữ
@@ -1620,7 +1620,7 @@ menu	Modify	Hiệu chỉnh
 	Move text, add leader	Di chuyển chữ, thêm đường dẫn ghi chú
 	Move text, no leader	Di chuyển chữ, không có đường dẫn ghi chú
 	Not stacked	Không xếp chồng
-	Open 30	Hở 30
+	Open 30	Mũi tên hở 30°
 	Open arrow	Mũi tên hở
 	Origin indicator	Dấu gốc
 	Origin indicator 2	Dấu gốc 2
@@ -1630,9 +1630,9 @@ menu	Modify	Hiệu chỉnh
 	Overrides the dimension style. Right-click to use the style's value.	Ghi đè kiểu kích thước. Nhấp phải để dùng giá trị của kiểu.
 	Period	Dấu chấm
 	Prefix and suffix	Tiền tố và hậu tố
-	Right angle	Góc vuông
+	Right angle	Mũi tên góc vuông
 	Small	Nhỏ
-	Some of these dimensions take their text height from a fixed-height text style.	Một số kích thước trong số này lấy chiều cao chữ từ kiểu chữ có chiều cao cố định.
+	Some of these dimensions take their text height from a fixed-height text style.	Một số kích thước này lấy chiều cao chữ từ kiểu chữ có chiều cao cố định.
 	Space	Dấu cách
 	Suppress arrows	Ẩn mũi tên
 	Text and arrows	Chữ và mũi tên
@@ -1724,16 +1724,16 @@ menu	Modify	Hiệu chỉnh
 	Origin	Gốc
 	UCS	UCS
 	UCS Icon at Origin	Biểu tượng UCS tại gốc
-	Unnamed	Vô danh
-	World	Thế giới
+	Unnamed	Chưa đặt tên
+	World	Tọa độ gốc (World)
 	Z	Z
 # Command aliases (ALIASEDIT)
-	Aliases are saved in your CADCraft profile and survive restarts.	Bí danh được lưu trong hồ sơ CADCraft của bạn và vẫn còn sau khi khởi động lại.
+	Aliases are saved in your CADCraft profile and survive restarts.	Lệnh tắt được lưu trong hồ sơ CADCraft của bạn và vẫn được giữ lại sau khi khởi động lại.
 	Import and replace	Nhập và thay thế
 	Import: there is no file dialog here; run ALIASEDIT with the file's contents using its text parameter.	Nhập: ở đây không có hộp thoại chọn tệp; hãy chạy ALIASEDIT với nội dung của tệp qua tham số text.
-	Importing a file replaces your {n} aliases, and any changes not applied yet.	Nhập một tệp sẽ thay thế {n} bí danh của bạn và mọi thay đổi chưa áp dụng.
+	Importing a file replaces your {n} aliases, and any changes not applied yet.	Nhập một tệp sẽ thay thế {n} lệnh tắt của bạn và mọi thay đổi chưa áp dụng.
 	Import…	Nhập…
-	Keep my aliases	Giữ bí danh của tôi
+	Keep my aliases	Giữ các lệnh tắt của tôi
 	Run ALIASEDIT with the file's contents using its text parameter.	Chạy ALIASEDIT với nội dung của tệp qua tham số text.
 	{n} more warnings; see the command line.	Còn {n} cảnh báo khác; xem trên dòng lệnh.
 # Commands, menus and panels
@@ -1750,7 +1750,7 @@ menu	Modify	Hiệu chỉnh
 	Raster Image Reference...	Tham chiếu ảnh raster...
 	Raster Images	Ảnh raster
 	Units	Đơn vị
-	Write Block Pick	Chọn cho ghi block
+	Write Block Pick	Chọn đối tượng xuất block
 	Xref	Xref
 	Xref Clip Frame	Khung xén xref
 
