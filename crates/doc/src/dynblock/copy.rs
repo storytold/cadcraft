@@ -62,12 +62,43 @@ fn owned_subtree(d: &Drawing, root: Handle) -> Vec<Handle> {
     descendants(&children_by_owner(d), root)
 }
 
-/// [`owned_subtree`], refused when it reaches [`MAX_COPIED`]: a copy of only part of it would keep
-/// pointing at the original's objects.
-fn whole_subtree(d: &Drawing, root: Handle) -> Result<Vec<Handle>, String> {
-    let out = owned_subtree(d, root);
-    if out.len() >= MAX_COPIED {
-        return Err(format!("The dynamic block has {MAX_COPIED} or more objects; it can't be copied."));
+/// The graph and the extension dictionaries owned by the block's entities, with all their
+/// owned objects. Refuse an incomplete or oversized copy before changing the drawing.
+fn whole_subtrees(d: &Drawing, root: Handle, store: &EntityStore) -> Result<Vec<Handle>, String> {
+    let children = children_by_owner(d);
+    let objects: HashMap<Handle, &ForeignObject> = d.foreign.objects.iter().map(|o| (o.handle, o)).collect();
+    let roots = std::iter::once(root).chain(store.iter().filter_map(|e| d.foreign.entities.get(&e.handle)?.xdict));
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    let mut add = |h, out: &mut Vec<Handle>| -> Result<(), String> {
+        if seen.insert(h) {
+            if out.len() + 1 >= MAX_COPIED {
+                return Err(format!("The dynamic block has {MAX_COPIED} or more objects; it can't be copied."));
+            }
+            if !objects.contains_key(&h) {
+                return Err("An owned object of the dynamic block is missing.".into());
+            }
+            out.push(h);
+        }
+        Ok(())
+    };
+    for h in roots {
+        add(h, &mut out)?;
+    }
+    let mut at = 0;
+    while let Some(h) = out.get(at).copied() {
+        at += 1;
+        for &child in children.get(&h).into_iter().flatten() {
+            add(child, &mut out)?;
+        }
+        // Dictionary entries and field children can also be recorded as owned pointers.
+        if let Some(o) = objects.get(&h).filter(|o| o.kind == "DICTIONARY" || o.kind == "FIELD") {
+            for child in o.tags.iter().filter(|t| matches!(t.code, 350 | 360)).filter_map(|t| Handle::parse_hex(&t.value)) {
+                if objects.contains_key(&child) {
+                    add(child, &mut out)?;
+                }
+            }
+        }
     }
     Ok(out)
 }
@@ -79,7 +110,7 @@ fn mapped(map: &HashMap<Handle, Handle>, value: &str) -> Option<Handle> {
 
 /// Every handle in `tags` that `map` has, as the new one.
 fn retarget(tags: &mut [RawTag], map: &HashMap<Handle, Handle>) {
-    for t in tags.iter_mut().filter(|t| is_handle_code(t.code)) {
+    for t in tags.iter_mut().filter(|t| is_handle_code(t.code) || (320..=329).contains(&t.code) || t.code == 1005) {
         if let Some(n) = mapped(map, &t.value) {
             t.value = n.hex();
         }
@@ -117,15 +148,18 @@ pub fn remap_handles(store: &EntityStore, map: &HashMap<Handle, Handle>) -> Enti
     out
 }
 
-/// The kept extras of the objects of `store` (reactors within the block; not their extension
-/// dictionaries), for their new handles.
+/// The kept extras of the objects of `store`, for their new handles, including their own
+/// extension dictionaries and references to objects copied with the block.
 fn entity_extras(d: &Drawing, store: &EntityStore, map: &HashMap<Handle, Handle>) -> Vec<(Handle, ForeignExtra)> {
     store
         .iter()
         .filter_map(|e| {
             let mut x = d.foreign.entities.get(&e.handle)?.clone();
-            x.xdict = None;
+            x.xdict = x.xdict.and_then(|h| map.get(&h).copied());
             x.reactors = x.reactors.iter().filter_map(|r| map.get(r).copied()).collect();
+            retarget(&mut x.xdata, map);
+            retarget(&mut x.props, map);
+            retarget(&mut x.tail, map);
             Some((map.get(&e.handle).copied()?, x))
         })
         .collect()
@@ -182,8 +216,9 @@ fn rename_in_xdata(xdata: &mut [RawTag], name: &str, guid: &str) {
 /// Make block `to` a copy of dynamic block `from` (BSAVEAS): `store`, the objects it is saved
 /// with, get new handles; the copy has its own evaluation graph and objects, made from the
 /// original's with new handles, and its own true name and GUID. What `to` had of dynamic data goes
-/// first (a block replaced by one that isn't dynamic keeps none). Returns the handles the objects
-/// of `store` got, by their old ones; nothing changes when `from` has no dynamic data or is `to`.
+/// first (a block replaced by one that isn't dynamic keeps none). Returns the complete map of
+/// fresh handles, including owned dictionary objects so editor XDATA can follow them too.
+/// A static source does not get new handles; nothing changes when `from` is `to`.
 /// Refused, changing nothing, when `from` has too many objects to copy whole.
 pub fn copy_definition(d: &mut Drawing, from: &str, to: &str, store: &mut EntityStore) -> Result<HashMap<Handle, Handle>, String> {
     let (from_name, to_name) = (from.trim().to_ascii_uppercase(), to.trim().to_ascii_uppercase());
@@ -193,7 +228,7 @@ pub fn copy_definition(d: &mut Drawing, from: &str, to: &str, store: &mut Entity
     }
     let source = d.foreign.records.get(&key(&from_name)).cloned();
     let owned = match source.as_ref().and_then(|s| s.xdict) {
-        Some(xdict) if dynamic_block(d, from).is_some() => Some(whole_subtree(d, xdict)?),
+        Some(xdict) if dynamic_block(d, from).is_some() => Some(whole_subtrees(d, xdict, store)?),
         _ => None,
     };
     remove_definition(d, &to_name);
@@ -221,15 +256,46 @@ pub fn copy_definition(d: &mut Drawing, from: &str, to: &str, store: &mut Entity
         .collect();
     let mut record = source;
     record.xdict = map.get(&xdict).copied();
+    retarget(&mut record.xdata, &map);
     let new_graph = graph.and_then(|g| map.get(&g).copied()).unwrap_or(new_record);
     rename_in_xdata(&mut record.xdata, to.trim(), &guid(to.trim(), new_graph));
     let f = std::sync::Arc::make_mut(&mut d.foreign);
     f.objects.extend(copies);
     f.records.insert(key(&to_name), record);
     f.entities.extend(extras);
-    let made = store.iter().filter_map(|e| Some((e.handle, *map.get(&e.handle)?))).collect();
     *store = entities;
-    Ok(made)
+    Ok(map)
+}
+
+/// Retarget XDATA only on entities adopted by the current transfer. The map must be complete:
+/// one entity can name another copied later, or an object in a copied extension dictionary.
+/// The numeric element IDs (1071) are not handles and must stay as they were.
+fn remap_transferred_xdata(dst: &mut Drawing, targets: &HashSet<Handle>, map: &HashMap<Handle, Handle>) {
+    if targets.is_empty() {
+        return;
+    }
+    let take = |e: &crate::Entity| {
+        (targets.contains(&e.handle) && e.common.xdata.iter().any(|t| t.code == 1005 && mapped(map, &t.value).is_some_and(|h| h.hex() != t.value)))
+            .then_some(())
+    };
+    let update = |store: &mut EntityStore| {
+        store.modify_each(take, |e, ()| {
+            for t in e.common.xdata.iter_mut().filter(|t| t.code == 1005) {
+                if let Some(h) = mapped(map, &t.value) {
+                    t.value = h.hex();
+                }
+            }
+        });
+    };
+    update(&mut dst.model);
+    for layout in dst.layouts.iter_mut() {
+        update(&mut layout.entities);
+    }
+    for block in dst.blocks.values_mut() {
+        if block.entities.iter().any(|e| take(e).is_some()) {
+            update(&mut std::sync::Arc::make_mut(block).entities);
+        }
+    }
 }
 
 /// Carry dynamic definitions and per-insert values between drawings, translating the
@@ -240,6 +306,7 @@ pub fn transfer(
     blocks: &std::collections::BTreeMap<String, String>,
     mut handles: HashMap<Handle, Handle>,
 ) -> Result<(), String> {
+    let targets: HashSet<Handle> = handles.values().copied().collect();
     let key = |name: &str| ("BLOCK_RECORD".to_string(), name.to_ascii_uppercase());
     let mut records = Vec::new();
     let mut inserts = Vec::new();
@@ -266,6 +333,7 @@ pub fn transfer(
         }
     }
     if records.is_empty() && inserts.is_empty() {
+        remap_transferred_xdata(dst, &targets, &handles);
         return Ok(());
     }
     let mut owned = HashSet::new();
@@ -327,5 +395,151 @@ pub fn transfer(
             f.classes.push(class.clone());
         }
     }
+    remap_transferred_xdata(dst, &targets, &handles);
     Ok(())
+}
+
+#[cfg(test)]
+mod copy_integrity_tests {
+    use super::*;
+    use crate::dynblock::{ParameterSpec, add_parameter};
+    use crate::geom::Vec3;
+    use crate::{Block, Entity, Insert, Line};
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
+
+    use super::super::write::tag;
+
+    fn line(h: Handle) -> Entity {
+        Entity::new(h, EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) }))
+    }
+
+    #[test]
+    fn bsaveas_copies_owned_entity_dictionaries() {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert("B".into(), Arc::new(Block::new("B")));
+        add_parameter(&mut d, "B", &ParameterSpec::Point { at: Vec3::ZERO, label: None, label_at: Vec3::ZERO, grips: 1 }).unwrap();
+        let (h, dict, child) = (d.new_handle(), d.new_handle(), d.new_handle());
+        let mut store = EntityStore::new();
+        let mut e = Entity::new(h, EntityKind::Insert(Insert { block: "Nested".into(), ..Default::default() }));
+        e.common.xdata = vec![tag(1001, ETAG), tag(1071, 42), tag(1005, h.hex()), tag(1005, child.hex())];
+        store.push(e);
+        let (attr, field_dict, field) = (d.new_handle(), d.new_handle(), d.new_handle());
+        let definition = serde_json::from_value(serde_json::json!({
+            "tag": "A",
+            "text": { "insert": [0, 0, 0], "height": 1.0, "value": "1" }
+        }))
+        .unwrap();
+        store.push(Entity::new(attr, EntityKind::AttDef(definition)));
+        let f = Arc::make_mut(&mut d.foreign);
+        f.entities.insert(h, ForeignExtra { xdict: Some(dict), ..Default::default() });
+        f.objects.push(ForeignObject {
+            handle: dict,
+            kind: "DICTIONARY".into(),
+            tags: vec![tag(5, dict.hex()), tag(330, h.hex()), tag(3, "AcDbBlockRepresentation"), tag(360, child.hex())],
+        });
+        f.objects.push(ForeignObject {
+            handle: child,
+            kind: "XRECORD".into(),
+            tags: vec![tag(5, child.hex()), tag(330, dict.hex()), tag(1001, ETAG), tag(1005, h.hex()), tag(1071, 42)],
+        });
+        f.entities.insert(attr, ForeignExtra { xdict: Some(field_dict), ..Default::default() });
+        f.objects.push(ForeignObject {
+            handle: field_dict,
+            kind: "DICTIONARY".into(),
+            tags: vec![tag(5, field_dict.hex()), tag(330, attr.hex()), tag(3, "ACAD_FIELD"), tag(360, field.hex())],
+        });
+        f.objects.push(ForeignObject {
+            handle: field,
+            kind: "FIELD".into(),
+            tags: vec![tag(5, field.hex()), tag(330, field_dict.hex()), tag(331, h.hex())],
+        });
+        let old = d.foreign.clone();
+        let map = copy_definition(&mut d, "B", "C", &mut store).unwrap();
+        let (new_h, new_dict, new_child) = (map[&h], map[&dict], map[&child]);
+        assert_ne!(h, new_h);
+        assert_ne!(dict, new_dict);
+        assert_ne!(child, new_child);
+        assert_eq!(d.foreign.entities[&h], old.entities[&h]);
+        assert_eq!(d.foreign.entities[&new_h].xdict, Some(new_dict));
+        let object = |h| d.foreign.objects.iter().find(|o| o.handle == h).unwrap();
+        assert_eq!(owner_of(object(new_dict)), Some(new_h));
+        assert_eq!(owner_of(object(new_child)), Some(new_dict));
+        assert_eq!(object(new_dict).tags[3].value, new_child.hex());
+        assert_eq!(object(new_child).tags[3].value, new_h.hex());
+        assert_eq!(object(new_child).tags[4].value, "42");
+        let e = store.get(new_h).unwrap();
+        assert_eq!(e.common.xdata[1].value, "42");
+        assert_eq!(e.common.xdata[2].value, new_h.hex());
+        assert_eq!(e.common.xdata[3].value, new_child.hex());
+        assert_eq!(object(dict).tags[3].value, child.hex());
+        assert_eq!(d.foreign.entities[&map[&attr]].xdict, Some(map[&field_dict]));
+        assert_ne!(map[&field_dict], field_dict);
+        assert_ne!(map[&field], field);
+        assert_eq!(owner_of(object(map[&field_dict])), Some(map[&attr]));
+        assert_eq!(owner_of(object(map[&field])), Some(map[&field_dict]));
+        assert_eq!(object(map[&field]).tags[2].value, new_h.hex());
+        assert_eq!(d.foreign.entities[&attr].xdict, Some(field_dict));
+    }
+
+    #[test]
+    fn transfer_preserves_element_ids_and_retargets_only_adopted_entities() {
+        let src = Drawing::new_metric();
+        let mut dst = Drawing::new_metric();
+        let old_a = Handle(0x1000);
+        let old_b = Handle(0x1001);
+        let (new_a, new_b, untouched) = (dst.new_handle(), dst.new_handle(), dst.new_handle());
+        let mut a = line(new_a);
+        a.common.xdata = vec![tag(1001, ETAG), tag(1071, 42), tag(1005, old_a.hex()), tag(1005, old_b.hex())];
+        let mut b = line(new_b);
+        b.common.xdata = vec![tag(1001, ETAG), tag(1071, 43), tag(1005, old_b.hex()), tag(1005, old_a.hex())];
+        let mut other = line(untouched);
+        other.common.xdata = a.common.xdata.clone();
+        let original = other.common.xdata.clone();
+        dst.model.push(a);
+        dst.model.push(other);
+        let mut block = Block::new("Imported");
+        block.entities.push(b);
+        dst.blocks.insert("Imported".into(), Arc::new(block));
+        transfer(&src, &mut dst, &BTreeMap::new(), HashMap::from([(old_a, new_a), (old_b, new_b)])).unwrap();
+        let a = dst.entity(new_a).unwrap();
+        assert_eq!(a.common.xdata[1].value, "42");
+        assert_eq!(a.common.xdata[2].value, new_a.hex());
+        assert_eq!(a.common.xdata[3].value, new_b.hex());
+        let b = dst.block("Imported").unwrap().entities.get(new_b).unwrap();
+        assert_eq!(b.common.xdata[1].value, "43");
+        assert_eq!(b.common.xdata[2].value, new_b.hex());
+        assert_eq!(b.common.xdata[3].value, new_a.hex());
+        assert_eq!(dst.entity(untouched).unwrap().common.xdata, original);
+    }
+
+    #[test]
+    fn transfer_retargets_xdata_after_allocating_foreign_handles() {
+        let mut src = Drawing::new_metric();
+        let mut dst = Drawing::new_metric();
+        src.blocks.insert("B".into(), Arc::new(Block::new("B")));
+        add_parameter(&mut src, "B", &ParameterSpec::Point { at: Vec3::ZERO, label: None, label_at: Vec3::ZERO, grips: 1 }).unwrap();
+        let old = src.new_handle();
+        let root = src.foreign.records[&("BLOCK_RECORD".into(), "B".into())].xdict.unwrap();
+        // Destination handles must differ even if the two drawings start with the same seed.
+        for _ in 0..64 {
+            dst.new_handle();
+        }
+        let new = dst.new_handle();
+        let mut entity = line(new);
+        entity.common.xdata = vec![tag(1001, ETAG), tag(1071, 42), tag(1005, old.hex()), tag(1005, root.hex())];
+        let mut block = Block::new("C");
+        block.entities.push(entity);
+        dst.blocks.insert("C".into(), Arc::new(block));
+        transfer(&src, &mut dst, &BTreeMap::from([("B".into(), "C".into())]), HashMap::from([(old, new)])).unwrap();
+        let new_root = dst.foreign.records[&("BLOCK_RECORD".into(), "C".into())].xdict.unwrap();
+        assert_ne!(root, new_root);
+        let mut store = dst.block("C").unwrap().entities.clone();
+        let before = store.get(new).unwrap().common.xdata.clone();
+        assert_eq!(before[1].value, "42");
+        assert_eq!(before[2].value, new.hex());
+        assert_eq!(before[3].value, new_root.hex());
+        super::super::write::tag_elements(&mut dst, "C", &mut store);
+        assert_eq!(store.get(new).unwrap().common.xdata, before);
+    }
 }
