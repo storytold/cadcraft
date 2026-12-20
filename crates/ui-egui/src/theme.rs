@@ -144,8 +144,8 @@ impl Tokens {
         axis_x: Color32::from_rgb(0x56, 0x28, 0x29),
         axis_y: Color32::from_rgb(0x28, 0x4a, 0x2e),
         text: Color32::from_rgb(0xd7, 0xdb, 0xe0),
-        text_dim: Color32::from_rgb(0xa3, 0xaa, 0xb4),
-        text_faint: Color32::from_rgb(0x87, 0x8d, 0x96),
+        text_dim: Color32::from_rgb(0xbc, 0xc3, 0xcc),
+        text_faint: Color32::from_rgb(0xad, 0xb4, 0xbe),
         icon: Color32::from_rgb(0xcf, 0xd4, 0xdb),
         icon_accent: Color32::from_rgb(0x4f, 0xa3, 0xf7),
         icon_point: Color32::from_rgb(0xf0, 0x7a, 0x3a),
@@ -1113,6 +1113,46 @@ mod tests {
         let only_found = |p: &Path| p.starts_with("/nix");
         assert_eq!(super::ui_font_choice(installed(), true, only_found), Some(PathBuf::from("/nix/store/x/DejaVuSans.ttf")));
         assert_eq!(super::ui_font_choice(installed(), true, |_| false), None);
+    }
+
+    /// WCAG 2.x contrast ratio of two opaque colours (1 to 21).
+    fn contrast(a: egui::Color32, b: egui::Color32) -> f64 {
+        let lin = |c: u8| {
+            let c = f64::from(c) / 255.0;
+            if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        let lum = |c: egui::Color32| 0.2126 * lin(c.r()) + 0.7152 * lin(c.g()) + 0.0722 * lin(c.b());
+        let (hi, lo) = (lum(a).max(lum(b)), lum(a).min(lum(b)));
+        (hi + 0.05) / (lo + 0.05)
+    }
+
+    /// The text colours of the dark theme read at WCAG AA (4.5:1 for normal text) on every
+    /// surface the interface sets text on: the panels, chrome, fields and lists (#4170). The
+    /// dim and faint colours stay below the main one, so the hierarchy remains.
+    #[test]
+    fn dark_theme_text_reads_at_aa_on_its_surfaces() {
+        let t = super::Tokens::DARK;
+        let surfaces = [
+            ("panel", t.panel),
+            ("chrome", t.chrome),
+            ("chrome_dark", t.chrome_dark),
+            ("field", t.field),
+            ("list_bg", t.list_bg),
+            ("list_row", t.list_row),
+        ];
+        let texts = [("text", t.text), ("text_dim", t.text_dim), ("text_faint", t.text_faint), ("warn", t.warn), ("cmd_keyword", t.cmd_keyword)];
+        let mut failing = Vec::new();
+        for (tn, tc) in texts {
+            for (sn, sc) in surfaces {
+                let ratio = contrast(tc, sc);
+                if ratio < 4.5 {
+                    failing.push(format!("{tn} on {sn}: {ratio:.2}:1"));
+                }
+            }
+        }
+        assert!(failing.is_empty(), "below 4.5:1: {failing:?}");
+        let on_panel = |c| contrast(c, t.panel);
+        assert!(on_panel(t.text) > on_panel(t.text_dim) && on_panel(t.text_dim) > on_panel(t.text_faint), "text, dim and faint stay in that order");
     }
 
     use cadcraft_fonts::CraftFont;
