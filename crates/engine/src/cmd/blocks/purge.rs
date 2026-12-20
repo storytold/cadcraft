@@ -164,6 +164,7 @@ fn arrows_in(overrides: &serde_json::Map<String, Value>) -> impl Iterator<Item =
 /// Upper-case names of blocks reachable from model space, the layouts and dimensions, and the
 /// arrowhead blocks dimension styles and dimension or leader overrides name.
 pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
+    let objects = cadcraft_doc::dynblock::ObjectIndex::new(d);
     let mut used = HashSet::new();
     let mut frontier: Vec<String> = Vec::new();
     for st in &d.dim_styles {
@@ -175,6 +176,7 @@ pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
         );
     }
     for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())) {
+        frontier.extend(cadcraft_doc::dynblock::representation_definition_in(d, &objects, e));
         match &e.kind {
             EntityKind::Insert(i) => frontier.push(i.block.clone()),
             EntityKind::Dimension(dm) => {
@@ -195,6 +197,7 @@ pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
         }
         if let Some(b) = d.block(&n) {
             for e in b.entities.iter() {
+                frontier.extend(cadcraft_doc::dynblock::representation_definition_in(d, &objects, e));
                 match &e.kind {
                     EntityKind::Insert(i) => frontier.push(i.block.clone()),
                     EntityKind::Dimension(dm) => {

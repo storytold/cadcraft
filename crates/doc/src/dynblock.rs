@@ -30,12 +30,12 @@ mod marks;
 mod reference;
 mod write;
 pub use apply::{align_grip, drag_grip, grip_stops, set_property};
-pub use copy::{copy_definition, remap_handles, restore_definition, transfer};
+pub use copy::{copy_definition, remap_handles, restore_definition, transfer, validate_transfer};
 pub use edit::{ElementPoint, element_points, erase_elements, move_element, set_element_point};
 pub use grips::{DynGrip, GripPart, GripShape, grips};
 pub use lookup::{MAX_LOOKUP_ROWS, TableColumn, cell_key, column_property, input_properties, set_lookup_table};
 pub use marks::{Mark, marks};
-pub use reference::{CustomProperty, Reference, Value, custom_properties, reference, representation_definition};
+pub use reference::{CustomProperty, Reference, Value, custom_properties, reference, representation_definition, representation_definition_in};
 pub use write::{
     ActionSpec, MAX_ACTION_ITEMS, MAX_VISIBILITY_STATES, ParamPoint, ParameterSpec, add_action, add_parameter, adopt_objects, parameter_objects,
     set_visibility, tag_elements,

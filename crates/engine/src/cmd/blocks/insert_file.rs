@@ -132,7 +132,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
         nb.entities = Default::default();
         for e in b.entities.iter() {
             let old = e.handle;
-            let e = adopt(&mut d, src, e, &renames);
+            let e = adopt(&mut d, e, &renames);
             handles.insert(old, e.handle);
             nb.entities.push(e);
         }
@@ -143,7 +143,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     let mut ents = Vec::new();
     for e in src.model.iter() {
         let old = e.handle;
-        let e = adopt(&mut d, src, e, &renames);
+        let e = adopt(&mut d, e, &renames);
         d.ensure_layer(&e.common.layer);
         handles.insert(old, e.handle);
         ents.push(e);
@@ -200,6 +200,7 @@ impl TableNames {
 /// Upper-case names of the blocks `roots` and every block they need, through nested references,
 /// dimension blocks, multileader block content and dimension arrowheads.
 fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
+    let objects = cadcraft_doc::dynblock::ObjectIndex::new(d);
     let mut seen = BTreeSet::new();
     let mut todo = roots;
     // Each block is walked once, so this ends, cycles included.
@@ -210,7 +211,7 @@ fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
         let Some(b) = d.block(&n) else { continue };
         for e in b.entities.iter() {
             todo.extend(referenced_block(e));
-            todo.extend(cadcraft_doc::dynblock::representation_definition(d, e));
+            todo.extend(cadcraft_doc::dynblock::representation_definition_in(d, &objects, e));
             match &e.kind {
                 EntityKind::Dimension(dm) => todo.extend(override_arrows(dm)),
                 EntityKind::Leader(l) => todo.extend(leader_override_arrows(l)),
@@ -224,10 +225,11 @@ fn reachable(d: &Drawing, roots: Vec<String>) -> BTreeSet<String> {
 /// Upper-case names of the blocks the model space of `src` needs: the ones it refers to, what
 /// those need, and the arrowheads of its dimension styles.
 fn needed_blocks(src: &Drawing) -> BTreeSet<String> {
+    let objects = cadcraft_doc::dynblock::ObjectIndex::new(src);
     let mut roots: Vec<String> = Vec::new();
     for e in src.model.iter() {
         roots.extend(referenced_block(e));
-        roots.extend(cadcraft_doc::dynblock::representation_definition(src, e));
+        roots.extend(cadcraft_doc::dynblock::representation_definition_in(src, &objects, e));
         match &e.kind {
             EntityKind::Dimension(dm) => roots.extend(override_arrows(dm)),
             EntityKind::Leader(l) => roots.extend(leader_override_arrows(l)),
@@ -351,20 +353,10 @@ fn rename_override_arrows(overrides: &mut serde_json::Map<String, Value>, rename
 
 /// A copy of a source entity for this drawing: a fresh handle, block references renamed, and
 /// links to other source objects (associative dimension points) dropped.
-fn adopt(d: &mut Drawing, src: &Drawing, e: &Entity, renames: &Renames) -> Entity {
+fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
-    let old = e.handle;
     e.handle = d.new_handle();
-    // An attribute definition keeps its field: its extension dictionary and the objects in it.
-    if matches!(e.kind, EntityKind::AttDef(_))
-        && let Some(root) = src.foreign.entities.get(&old).and_then(|x| x.xdict)
-    {
-        let tree = src.foreign.tree(root);
-        let fresh: Vec<Handle> = (0..tree.len() + 2).map(|_| d.new_handle()).collect();
-        let foreign = Arc::make_mut(&mut d.foreign);
-        foreign.adopt_tree(&src.foreign, &tree, &fresh, e.handle);
-        foreign.entities.entry(e.handle).or_default().xdict = fresh.first().copied();
-    }
+    // The shared transfer copies extension dictionaries after every handle is allocated.
     match &mut e.kind {
         EntityKind::Insert(i) => {
             if let Some(n) = renames.get(&i.block) {

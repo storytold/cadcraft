@@ -41,6 +41,7 @@ pub(crate) fn copy(s: &mut Session, ents: Vec<Entity>, base: Vec2) -> Result<()>
     let uid = s.state()?.uid;
     let src = s.doc()?;
     let mut defs = defs_for(src, &ents);
+    cadcraft_doc::dynblock::validate_transfer(&defs, ents.iter().map(|e| e.handle)).map_err(crate::EngineError::Other)?;
     // The read-time text records of the objects, as they are now: where a paste lands their
     // handles may name other objects (another drawing has handles of its own). Those of the texts in
     // the blocks they use go along, for a drawing that gets these blocks with the paste.
@@ -210,6 +211,9 @@ pub fn load_system_text(s: &mut Session, text: &str) -> bool {
     let ents: Vec<Entity> = src.model.iter().map(|e| (**e).clone()).collect();
     let base = src.header.point("INSBASE").map(|p| p.xy()).filter(|p| p.is_finite()).unwrap_or(Vec2::ZERO);
     let defs = defs_for(&src, &ents);
+    if cadcraft_doc::dynblock::validate_transfer(&defs, ents.iter().map(|e| e.handle)).is_err() {
+        return false;
+    }
     set(s, ents, base, defs, None);
     true
 }
@@ -284,7 +288,8 @@ impl Used {
 fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     let mut used = Used::default();
     let mut frontier: Vec<String> = ents.iter().flat_map(|e| used.note(e)).collect();
-    let definition = |e: &Entity| cadcraft_doc::dynblock::representation_definition(src, e);
+    let objects = cadcraft_doc::dynblock::ObjectIndex::new(src);
+    let definition = |e: &Entity| cadcraft_doc::dynblock::representation_definition_in(src, &objects, e);
     frontier.extend(ents.iter().filter_map(definition));
     let mut walked = 0usize;
     while let Some(name) = frontier.pop() {
@@ -402,6 +407,13 @@ fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
                 dm.block = Some(n.clone());
             }
         }
+        EntityKind::MLeader(m) => {
+            if let Some(b) = &mut m.block
+                && let Some(n) = renames.get(&b.block)
+            {
+                b.block = n.clone();
+            }
+        }
         _ => {}
     }
     e
@@ -425,6 +437,23 @@ mod dynamic_collision_tests {
         s.execute("bclose", &json!({"save":true})).unwrap();
         s.execute("blocks.reference.set", &json!({"handle":i,"name":label,"value":distance})).unwrap();
         crate::cmd::curves::handle_value(&i).unwrap()
+    }
+
+    #[test]
+    fn cutclip_keeps_objects_and_previous_clipboard_if_transfer_is_refused() {
+        let mut s = Session::new();
+        let made = |v: serde_json::Value| if v["handle"].is_null() { v["handles"][0].clone() } else { v["handle"].clone() };
+        let a = made(s.execute("circle", &json!({"center":[0,0],"radius":1})).unwrap());
+        let b = made(s.execute("circle", &json!({"center":[10,0],"radius":1})).unwrap());
+        s.execute("copyclip", &json!({"handles":[a]})).unwrap();
+        let original = s.clipboard.clone();
+        let h = crate::cmd::curves::handle_value(&b).unwrap();
+        let d = s.doc_mut().unwrap();
+        let missing = d.new_handle();
+        Arc::make_mut(&mut d.foreign).entities.entry(h).or_default().xdict = Some(missing);
+        assert!(s.execute("cutclip", &json!({"handles":[b]})).is_err());
+        assert!(s.doc().unwrap().entity(h).is_some());
+        assert_eq!(s.clipboard, original);
     }
 
     #[test]

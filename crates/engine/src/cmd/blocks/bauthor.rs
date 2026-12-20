@@ -101,7 +101,7 @@ fn run_bparameter(s: &mut Session, p: &Value) -> Result<Value> {
         let d = s.doc()?;
         validate_block_targets(d, "bparameter", &targets)?;
 
-        let selected: std::collections::HashSet<Handle> = targets.iter().copied().collect();
+        let selected: std::collections::HashSet<Handle> = targets.iter().copied().filter(|h| !crate::cmd::curves::is_locked(s, *h)).collect();
 
         if dynamic_block(d, &block).is_some_and(|m| m.actions.iter().any(|a| a.selection.iter().any(|h| selected.contains(h)))) {
             return Err(bad("bparameter", "Repeat would replace objects used by an existing dynamic action. The block was left unchanged."));

@@ -255,7 +255,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             return;
         }
         if !st.ops.is_empty()
-            && let Err(e) = app.run("bvstate", json!({ "ops": st.ops }))
+            && let Err(e) = st.context.as_mut().expect("checked editor context").submit(app, "bvstate", json!({ "ops": st.ops }))
         {
             st.error = Some(e);
             app.bvstate = st;
@@ -465,6 +465,17 @@ mod tests {
         let bad = json!({ "ops": [{ "new": "Third" }, { "delete": "Nope" }] });
         assert!(app.run("bvstate", bad).is_err());
         assert_eq!(app.session.execute("bvstate", &json!({})).unwrap()["states"], json!(["Full", "Empty"]));
+    }
+
+    #[test]
+    fn visibility_dialog_keeps_context_after_rejected_operations() {
+        let (mut app, _, _) = editing(true);
+        route(&mut app, "bvstate", &Value::Null).unwrap().unwrap();
+        let mut context = app.bvstate.context.clone().unwrap();
+        let bad = json!({"ops":[{"new":"Third"},{"delete":"Nope"}]});
+        assert!(context.submit(&mut app, "bvstate", bad).is_err());
+        assert!(context.matches(&app), "the rolled-back operations must not invalidate the draft");
+        context.submit(&mut app, "bvstate", json!({"ops":[{"new":"Third"}]})).unwrap();
     }
 
     #[test]

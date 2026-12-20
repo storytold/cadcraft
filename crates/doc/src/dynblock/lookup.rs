@@ -429,21 +429,52 @@ pub fn update_visibility_lookup(d: &mut Drawing, block: &str, names: &[String], 
                 }
             }
             if changed {
-                let cols: Vec<TableColumn> = columns
-                    .iter()
-                    .map(|c| TableColumn {
-                        node: c.node,
-                        property: c.property.clone(),
-                        lookup: c.lookup,
-                        unmatched: c.unmatched.clone(),
-                        reverse: c.reverse,
-                    })
-                    .collect();
-                set_lookup_table(d, block, a.node, &cols, &kept)?;
+                // A visibility edit changes cells, not the table's schema or graph. Imported
+                // tables may contain properties we do not currently author (e.g. UpdatedAngle).
+                replace_lookup_rows(d, a.handle, columns.len(), rows, &kept)?;
             }
         }
         Ok(())
     })
+}
+
+/// Rewrite only the row count and cells of a recognized lookup section, leaving every column
+/// descriptor and graph edge intact, including imported properties. Refuse an unfamiliar layout
+/// rather than accidentally rebuilding or discarding parts of the original table.
+fn replace_lookup_rows(d: &mut Drawing, action: Handle, columns: usize, old: &[Vec<String>], rows: &[Vec<String>]) -> Result<(), String> {
+    let foreign = std::sync::Arc::make_mut(&mut d.foreign);
+    let o = foreign.objects.iter_mut().find(|o| o.handle == action).ok_or("The lookup action is missing.")?;
+    let at = o
+        .tags
+        .iter()
+        .position(|t| t.code == 100 && t.value.eq_ignore_ascii_case("AcDbBlockLookupAction"))
+        .ok_or("The lookup action can't be changed.")?;
+    let first = at + 4;
+    let end = first.saturating_add(columns.saturating_mul(old.len()));
+    let section = o.tags.get(at + 1..first).ok_or("The lookup action can't be changed.")?;
+    let valid = section[0].code == 92
+        && section[0].value.trim().parse::<usize>().ok() == Some(old.len())
+        && section[1].code == 93
+        && section[1].value.trim().parse::<usize>().ok() == Some(columns)
+        && section[2].code == 301
+        && old.iter().all(|r| r.len() == columns)
+        && rows.iter().all(|r| r.len() == columns)
+        && o.tags.get(first..end).is_some_and(|cells| cells.iter().zip(old.iter().flatten()).all(|(t, value)| t.code == 302 && t.value == *value))
+        && o.tags.get(end).is_some_and(|t| matches!(t.code, 303 | 280));
+    if !valid {
+        return Err("The lookup action can't be changed.".into());
+    }
+    o.tags[at + 1] = tag(92, rows.len());
+    drop(o.tags.splice(first..end, rows.iter().flatten().map(|c| tag(302, c))));
+    // Empty tables cannot be reversed; do not rewrite any other imported column flags.
+    if rows.is_empty() {
+        for t in o.tags.iter_mut().skip(first).take_while(|t| t.code != 100) {
+            if t.code == 281 {
+                *t = tag(281, 0);
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -527,6 +558,34 @@ mod tests {
             panic!("Expected lookup action");
         };
         assert_eq!(rows, &vec![row(&["VisibilityState0", "Standard"]),]);
+    }
+
+    #[test]
+    fn visibility_lookup_preserves_imported_column_data_and_graph() {
+        let (mut d, [lin, _, vis, lk, act]) = block();
+        let cols = [col(lin, "UpdatedDistance", false), col(vis, "VisibilityState", false), col(lk, "lookupString", true)];
+        set_lookup_table(&mut d, "B", act, &cols, &[row(&["10", "VisibilityState0", "Standard"]), row(&["20", "Small", "Compact"])]).unwrap();
+        let handle = dynamic_block(&d, "B").unwrap().actions.iter().find(|a| a.node == act).unwrap().handle;
+        let o = std::sync::Arc::make_mut(&mut d.foreign).objects.iter_mut().find(|o| o.handle == handle).unwrap();
+        let property = o.tags.iter_mut().find(|t| t.code == 304 && t.value == "UpdatedDistance").unwrap();
+        property.value = "UpdatedAngle".into();
+        o.tags.iter_mut().find(|t| t.code == 96).unwrap().value = "1".into();
+        let before_columns = o.tags.iter().skip_while(|t| t.code != 303).cloned().collect::<Vec<_>>();
+        let before_graph = d.foreign.objects.iter().find(|o| o.kind == "ACAD_EVALUATION_GRAPH").unwrap().clone();
+        let states = [
+            VisibilityState { name: "VisibilityState0".into(), ..Default::default() },
+            VisibilityState { name: "Medium".into(), ..Default::default() },
+        ];
+        set_visibility(&mut d, "B", &[Handle(0x40)], &states).unwrap();
+        update_visibility_lookup(&mut d, "B", &["Small".into()], Some("Medium")).unwrap();
+        let m = dynamic_block(&d, "B").unwrap();
+        let a = m.actions.iter().find(|a| a.node == act).unwrap();
+        let ActionKind::Lookup { columns, rows } = &a.kind else { panic!("Expected lookup action") };
+        assert_eq!(columns[0].property, "UpdatedAngle");
+        assert_eq!(rows, &vec![row(&["10", "VisibilityState0", "Standard"]), row(&["20", "Medium", "Compact"])]);
+        let o = d.foreign.objects.iter().find(|o| o.handle == handle).unwrap();
+        assert!(o.tags.iter().skip_while(|t| t.code != 303).eq(before_columns.iter()));
+        assert_eq!(d.foreign.objects.iter().find(|o| o.kind == "ACAD_EVALUATION_GRAPH").unwrap(), &before_graph);
     }
 
     fn graph(d: &Drawing) -> Graph {

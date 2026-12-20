@@ -434,6 +434,7 @@ impl DocState {
         {
             let was = be.name.clone();
             let dynamic_copy = has_dynamic_data(&d, &name) || !remap.is_empty();
+            let replaced_dynamic = has_dynamic_data(&self.doc, &name) || has_dynamic_data(&be.host.doc, &name);
             let reconcile = |doc: &mut Arc<Drawing>| {
                 let editor = Arc::make_mut(doc);
                 restore_saved_definition(editor, &d, &was);
@@ -444,6 +445,10 @@ impl DocState {
                 if dynamic_copy {
                     editor.foreign = d.foreign.clone();
                     editor.model = cadcraft_doc::dynblock::remap_handles(&editor.model, &remap);
+                } else if replaced_dynamic {
+                    // A static source overwrote a dynamic destination. The old graph must
+                    // disappear from the live editor and every retained undo/redo snapshot.
+                    cadcraft_doc::dynblock::restore_definition(editor, &d, &name);
                 }
             };
             reconcile(&mut self.doc);

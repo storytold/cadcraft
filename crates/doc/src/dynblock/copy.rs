@@ -10,13 +10,13 @@ use crate::{Drawing, EntityKind, EntityStore, Handle, RawTag};
 use super::write::{ETAG, dict_entry, guid, record_handle, strip_app};
 use super::{MAX_NODES, dynamic_block};
 
-/// Most objects of one block's dynamic data that are copied.
+/// Exclusive limit on owned objects copied by one transfer.
 const MAX_COPIED: usize = 8 * MAX_NODES;
 
-/// Group codes whose values are handles: the object's own (5), owners and pointers (330 to 369)
+/// Group codes whose values are handles: the object's own (5), owners and pointers (320 to 369)
 /// and 390 to 399.
 fn is_handle_code(code: i32) -> bool {
-    code == 5 || (330..=369).contains(&code) || (390..=399).contains(&code)
+    code == 5 || (320..=369).contains(&code) || (390..=399).contains(&code)
 }
 
 /// The owner of an object: its first 330 group outside the `{ACAD_REACTORS` ... `}` groups.
@@ -65,18 +65,26 @@ fn owned_subtree(d: &Drawing, root: Handle) -> Vec<Handle> {
 /// The graph and the extension dictionaries owned by the block's entities, with all their
 /// owned objects. Refuse an incomplete or oversized copy before changing the drawing.
 fn whole_subtrees(d: &Drawing, root: Handle, store: &EntityStore) -> Result<Vec<Handle>, String> {
+    owned_subtrees(d, std::iter::once(root).chain(store.iter().filter_map(|e| d.foreign.entities.get(&e.handle)?.xdict)))
+}
+
+/// Walk all transferable roots together. Clipboard preflight uses this very same bounded walk.
+fn owned_subtrees(d: &Drawing, roots: impl IntoIterator<Item = Handle>) -> Result<Vec<Handle>, String> {
+    let mut roots = roots.into_iter().peekable();
+    if roots.peek().is_none() {
+        return Ok(Vec::new());
+    }
     let children = children_by_owner(d);
     let objects: HashMap<Handle, &ForeignObject> = d.foreign.objects.iter().map(|o| (o.handle, o)).collect();
-    let roots = std::iter::once(root).chain(store.iter().filter_map(|e| d.foreign.entities.get(&e.handle)?.xdict));
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut add = |h, out: &mut Vec<Handle>| -> Result<(), String> {
         if seen.insert(h) {
             if out.len() + 1 >= MAX_COPIED {
-                return Err(format!("The dynamic block has {MAX_COPIED} or more objects; it can't be copied."));
+                return Err(format!("The transfer has {MAX_COPIED} or more owned objects; it can't be copied."));
             }
             if !objects.contains_key(&h) {
-                return Err("An owned object of the dynamic block is missing.".into());
+                return Err("An owned object to be copied is missing.".into());
             }
             out.push(h);
         }
@@ -92,7 +100,7 @@ fn whole_subtrees(d: &Drawing, root: Handle, store: &EntityStore) -> Result<Vec<
             add(child, &mut out)?;
         }
         // Dictionary entries and field children can also be recorded as owned pointers.
-        if let Some(o) = objects.get(&h).filter(|o| o.kind == "DICTIONARY" || o.kind == "FIELD") {
+        if let Some(o) = objects.get(&h) {
             for child in o.tags.iter().filter(|t| matches!(t.code, 350 | 360)).filter_map(|t| Handle::parse_hex(&t.value)) {
                 if objects.contains_key(&child) {
                     add(child, &mut out)?;
@@ -110,7 +118,7 @@ fn mapped(map: &HashMap<Handle, Handle>, value: &str) -> Option<Handle> {
 
 /// Every handle in `tags` that `map` has, as the new one.
 fn retarget(tags: &mut [RawTag], map: &HashMap<Handle, Handle>) {
-    for t in tags.iter_mut().filter(|t| is_handle_code(t.code) || (320..=329).contains(&t.code) || t.code == 1005) {
+    for t in tags.iter_mut().filter(|t| is_handle_code(t.code) || t.code == 1005) {
         if let Some(n) = mapped(map, &t.value) {
             t.value = n.hex();
         }
@@ -298,6 +306,31 @@ fn remap_transferred_xdata(dst: &mut Drawing, targets: &HashSet<Handle>, map: &H
     }
 }
 
+fn transfer_record(src: &Drawing, extra: &ForeignExtra) -> bool {
+    extra.xdata.iter().any(|t| {
+        t.code == 1001
+            && (t.value.to_ascii_uppercase().starts_with("ACDBBLOCKREP") || DYNAMIC_APPS.iter().any(|app| t.value.eq_ignore_ascii_case(app)))
+    }) || extra.xdict.and_then(|h| dict_entry(src, h, "ACAD_ENHANCEDBLOCK")).is_some()
+}
+
+/// Refuse a clipboard payload that cannot carry all of its owned objects. The definitions
+/// drawing contains only reachable blocks; a paste can adopt any subset of these blocks.
+pub fn validate_transfer(src: &Drawing, entities: impl IntoIterator<Item = Handle>) -> Result<(), String> {
+    let roots = src
+        .blocks
+        .keys()
+        .filter_map(|name| src.foreign.records.get(&("BLOCK_RECORD".to_string(), name.to_ascii_uppercase())))
+        .filter(|extra| transfer_record(src, extra))
+        .filter_map(|extra| extra.xdict)
+        .chain(
+            entities
+                .into_iter()
+                .chain(src.blocks.values().flat_map(|b| b.entities.iter().map(|e| e.handle)))
+                .filter_map(|h| src.foreign.entities.get(&h)?.xdict),
+        );
+    owned_subtrees(src, roots).map(|_| ())
+}
+
 /// Carry dynamic definitions and per-insert values between drawings, translating the
 /// source handles only after every block and entity has received its destination handle.
 pub fn transfer(
@@ -313,9 +346,7 @@ pub fn transfer(
     let mut roots = HashSet::new();
     for (from, to) in blocks {
         let Some(extra) = src.foreign.records.get(&key(from)) else { continue };
-        if !extra.xdata.iter().any(|t| t.code == 1001 && t.value.starts_with("AcDbBlockRep"))
-            && extra.xdict.and_then(|h| dict_entry(src, h, "ACAD_ENHANCEDBLOCK")).is_none()
-        {
+        if !transfer_record(src, extra) {
             continue;
         }
         roots.extend(extra.xdict);
@@ -323,28 +354,16 @@ pub fn transfer(
     }
     for (&old, &new) in &handles {
         let Some(extra) = src.foreign.entities.get(&old) else { continue };
-        if extra.xdict.and_then(|h| dict_entry(src, h, "AcDbBlockRepresentation")).is_some() {
+        if extra.xdict.is_some() || extra.xdata.iter().any(|t| t.code == 1001 && t.value.eq_ignore_ascii_case(ETAG)) {
             roots.extend(extra.xdict);
             inserts.push((new, extra.clone()));
-        } else if extra.xdata.iter().any(|t| t.code == 1001 && t.value.eq_ignore_ascii_case(ETAG)) {
-            let mut copy = extra.clone();
-            copy.xdict = None;
-            inserts.push((new, copy));
         }
     }
     if records.is_empty() && inserts.is_empty() {
         remap_transferred_xdata(dst, &targets, &handles);
         return Ok(());
     }
-    let mut owned = HashSet::new();
-    let children = children_by_owner(src);
-    for root in roots {
-        let branch = descendants(&children, root);
-        if branch.len() >= MAX_COPIED {
-            return Err(format!("Too many objects in dynamic block data (limit {MAX_COPIED})."));
-        }
-        owned.extend(branch);
-    }
+    let owned: HashSet<Handle> = owned_subtrees(src, roots)?.into_iter().collect();
     for (old, (kind, name)) in &src.foreign.targets {
         if kind != "BLOCK_RECORD" {
             continue;
@@ -357,6 +376,20 @@ pub fn transfer(
     for o in src.foreign.objects.iter().filter(|o| owned.contains(&o.handle)) {
         handles.insert(o.handle, dst.new_handle());
     }
+    // A field's dictionary is copied with its entity. If needed, also install the drawing's
+    // field-list object, referring only to fields adopted by this transfer.
+    let field_list = if src.foreign.objects.iter().any(|o| owned.contains(&o.handle) && o.kind == "FIELD")
+        && !dst.foreign.objects.iter().any(|o| o.kind == "FIELDLIST")
+    {
+        src.foreign.objects.iter().find(|o| o.kind == "FIELDLIST").map(|o| {
+            let h = dst.new_handle();
+            let nod = dst.new_handle();
+            handles.insert(o.handle, h);
+            (o, h, nod)
+        })
+    } else {
+        None
+    };
     let translate = |tags: &mut [RawTag]| {
         for t in tags.iter_mut().filter(|t| is_handle_code(t.code) || t.code == 1005) {
             if let Some(h) = Handle::parse_hex(&t.value) {
@@ -369,6 +402,17 @@ pub fn transfer(
         let mut copy = o.clone();
         translate(&mut copy.tags);
         copy.handle = handles[&o.handle];
+        f.objects.push(copy);
+    }
+    if let Some((list, h, nod)) = field_list {
+        let mut copy = list.clone();
+        copy.handle = h;
+        translate(&mut copy.tags);
+        if let Some(t) = copy.tags.iter_mut().find(|t| t.code == 330) {
+            t.value = nod.hex();
+        }
+        f.targets.insert(nod, ("NOD".into(), String::new()));
+        f.dictionary.push(("ACAD_FIELDLIST".into(), h));
         f.objects.push(copy);
     }
     let remap_extra = |mut extra: ForeignExtra| {
@@ -480,6 +524,75 @@ mod copy_integrity_tests {
         assert_eq!(owner_of(object(map[&field])), Some(map[&field_dict]));
         assert_eq!(object(map[&field]).tags[2].value, new_h.hex());
         assert_eq!(d.foreign.entities[&attr].xdict, Some(field_dict));
+    }
+
+    #[test]
+    fn transfer_preserves_a_field_dictionary_with_its_element_tag() {
+        let mut src = Drawing::new_metric();
+        let mut dst = Drawing::new_metric();
+        let (old, dict, field, list, nod) = (src.new_handle(), src.new_handle(), src.new_handle(), src.new_handle(), src.new_handle());
+        let f = Arc::make_mut(&mut src.foreign);
+        f.entities.insert(old, ForeignExtra { xdict: Some(dict), xdata: vec![tag(1001, ETAG), tag(1071, 42)], ..Default::default() });
+        f.objects.extend([
+            ForeignObject {
+                handle: dict,
+                kind: "DICTIONARY".into(),
+                tags: vec![tag(5, dict.hex()), tag(330, old.hex()), tag(3, "ACAD_FIELD"), tag(360, field.hex())],
+            },
+            ForeignObject { handle: field, kind: "FIELD".into(), tags: vec![tag(5, field.hex()), tag(330, dict.hex()), tag(331, old.hex())] },
+            ForeignObject { handle: list, kind: "FIELDLIST".into(), tags: vec![tag(5, list.hex()), tag(330, nod.hex()), tag(330, field.hex())] },
+        ]);
+        validate_transfer(&src, [old]).unwrap();
+        for _ in 0..64 {
+            dst.new_handle();
+        }
+        let new = dst.new_handle();
+        let definition = serde_json::from_value(serde_json::json!({
+            "tag": "A",
+            "text": { "insert": [0, 0, 0], "height": 1.0, "value": "1" }
+        }))
+        .unwrap();
+        dst.model.push(Entity::new(new, EntityKind::AttDef(definition)));
+        transfer(&src, &mut dst, &BTreeMap::new(), HashMap::from([(old, new)])).unwrap();
+        let extra = &dst.foreign.entities[&new];
+        assert_eq!(extra.xdata[1].value, "42");
+        let root = extra.xdict.unwrap();
+        let object = |h| dst.foreign.objects.iter().find(|o| o.handle == h).unwrap();
+        let copied_field = Handle::parse_hex(&object(root).tags[3].value).unwrap();
+        assert_ne!(root, dict);
+        assert_ne!(copied_field, field);
+        assert_eq!(owner_of(object(root)), Some(new));
+        assert_eq!(owner_of(object(copied_field)), Some(root));
+        assert_eq!(object(copied_field).tags[2].value, new.hex());
+        let copied_list = dst.foreign.dictionary.iter().find(|(n, _)| n == "ACAD_FIELDLIST").unwrap().1;
+        assert_eq!(object(copied_list).tags[2].value, copied_field.hex());
+    }
+
+    #[test]
+    fn transfer_preflight_refuses_missing_roots_and_aggregate_overflow() {
+        let mut src = Drawing::new_metric();
+        let (a, b, first, second) = (src.new_handle(), src.new_handle(), src.new_handle(), src.new_handle());
+        let f = Arc::make_mut(&mut src.foreign);
+        f.entities.insert(a, ForeignExtra { xdict: Some(first), ..Default::default() });
+        f.entities.insert(b, ForeignExtra { xdict: Some(second), ..Default::default() });
+        assert!(validate_transfer(&src, [a]).is_err());
+        let f = Arc::make_mut(&mut src.foreign);
+        for h in [first, second] {
+            f.objects.push(ForeignObject { handle: h, kind: "DICTIONARY".into(), tags: Vec::new() });
+        }
+        f.objects.extend((0..MAX_COPIED - 2).map(|i| ForeignObject {
+            handle: Handle(0x100000 + i as u64),
+            kind: "XRECORD".into(),
+            tags: vec![tag(330, if i % 2 == 0 { first.hex() } else { second.hex() })],
+        }));
+        validate_transfer(&src, [a]).unwrap();
+        validate_transfer(&src, [b]).unwrap();
+        assert!(validate_transfer(&src, [a, b]).is_err());
+        let mut dst = Drawing::new_metric();
+        let (na, nb) = (dst.new_handle(), dst.new_handle());
+        let before = dst.clone();
+        assert!(transfer(&src, &mut dst, &BTreeMap::new(), HashMap::from([(a, na), (b, nb)])).is_err());
+        assert_eq!(dst, before);
     }
 
     #[test]

@@ -129,11 +129,18 @@ fn represented_block(d: &Drawing, objects: &HashMap<Handle, &ForeignObject>, rep
 
 /// The named definition behind an evaluated INSERT, including one nested inside another block.
 pub fn representation_definition(d: &Drawing, e: &crate::Entity) -> Option<String> {
+    if !matches!(e.kind, EntityKind::Insert(_)) || d.foreign.entities.get(&e.handle)?.xdict.is_none() {
+        return None;
+    }
+    representation_definition_in(d, &super::ObjectIndex::new(d), e)
+}
+
+/// The same lookup using an existing object index, for dependency scans over many entities.
+pub fn representation_definition_in(d: &Drawing, objects: &super::ObjectIndex<'_>, e: &crate::Entity) -> Option<String> {
     let EntityKind::Insert(_) = &e.kind else { return None };
     let dict = d.foreign.entities.get(&e.handle)?.xdict?;
-    let objects = objects(d);
-    let rep = entry(&objects, dict, "AcDbBlockRepresentation")?;
-    represented_block(d, &objects, rep)
+    let rep = entry(&objects.0, dict, "AcDbBlockRepresentation")?;
+    represented_block(d, &objects.0, rep)
 }
 
 /// The dynamic block reference `insert` is, or `None` when it isn't one.

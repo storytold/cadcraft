@@ -151,12 +151,33 @@ fn bsaveas_over_a_dynamic_block_leaves_none_of_its_old_graph() {
     let ci = made(s.execute("circle", &json!({ "center": [50, 50], "radius": 2 })).unwrap());
     s.execute("block", &json!({ "name": "Plain", "base": [50, 50], "handles": [ci], "keep": "delete" })).unwrap();
     s.execute("bedit", &json!({ "name": "Plain" })).unwrap();
+    s.execute("line", &json!({"points": [[0, 0], [1, 1]]})).unwrap();
     s.execute("bsaveas", &json!({ "name": "Box2", "replace": true })).unwrap();
+    assert!(dynamic_block(s.doc().unwrap(), "Box2").is_none(), "the live editor has no stale graph");
+    s.execute("u", &json!({})).unwrap();
+    assert!(dynamic_block(s.doc().unwrap(), "Box2").is_none(), "undo cannot resurrect the replaced graph");
+    s.execute("bsave", &json!({})).unwrap();
     s.execute("bclose", &json!({})).unwrap();
     let d = s.doc().unwrap();
     assert!(dynamic_block(d, "Box2").is_none(), "Box2 is the plain block now");
     assert_eq!(d.foreign.objects.len(), graph_objects, "only Box's graph is left");
     assert!(dynamic_block(d, "Box").is_some(), "Box is untouched");
+}
+
+#[test]
+fn evaluated_reference_keeps_its_named_definition_during_purge() {
+    let mut s = Session::new();
+    let (r, _, i) = boxed(&mut s);
+    s.execute("bedit", &json!({"name":"Box"})).unwrap();
+    s.execute("bparameter", &json!({"type":"linear","start":[0,0],"end":[10,0]})).unwrap();
+    s.execute("baction", &json!({"parameter":"Distance1","type":"move","handles":[r]})).unwrap();
+    s.execute("bclose", &json!({"save":true})).unwrap();
+    s.execute("blocks.reference.set", &json!({"handle":i,"name":"Distance1","value":"20"})).unwrap();
+    let EntityKind::Insert(ins) = &s.doc().unwrap().entity(h(&i)).unwrap().kind else { panic!("expected insert") };
+    assert_ne!(ins.block, "Box");
+    s.execute("purge", &json!({"type":"blocks","names":"*"})).unwrap();
+    assert!(dynamic_block(s.doc().unwrap(), "Box").is_some());
+    s.execute("blocks.reference.set", &json!({"handle":i,"name":"Distance1","value":"25"})).unwrap();
 }
 
 #[test]
@@ -754,11 +775,16 @@ fn dynamic_repeat_preserves_existing_action_targets() {
     assert_eq!(s.doc().unwrap().model.len(), before);
     assert!(s.doc().unwrap().model.iter().any(|e| e.handle == h(&r)));
 
+    // The existing action's target is now on a locked layer, so ARRAY will leave it alone.
+    let d = s.doc_mut().unwrap();
+    d.ensure_layer("Locked");
+    d.modify_entity(h(&r), |e| e.common.layer = "Locked".into()).unwrap();
+    d.layer_mut("Locked").unwrap().locked = true;
     s.execute(
         "bparameter",
         &json!({
             "type": "repeat", "angle": 0, "spacing": 20,
-            "count": 3, "handles": [c]
+            "count": 3, "handles": [r, c]
         }),
     )
     .unwrap();

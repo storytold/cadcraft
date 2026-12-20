@@ -36,6 +36,26 @@ impl EditContext {
     pub(crate) fn matches(&self, app: &CadApp) -> bool {
         Self::capture(app).as_ref() == Some(self)
     }
+
+    /// A rejected command can advance the revision even if its transaction restores the drawing.
+    /// Keep the draft only when that very drawing and editor are still unchanged.
+    pub(crate) fn submit(&mut self, app: &mut CadApp, command: &str, params: Value) -> Result<(), String> {
+        if !self.matches(app) {
+            return Err("The Block Editor has changed.".into());
+        }
+        let before = app.session.state().ok().map(|st| (st.doc.clone(), st.block_edit.as_ref().and_then(|be| be.visibility.clone())));
+        let result = app.run(command, params).map(|_| ());
+        if result.is_err()
+            && let (Some((before, visibility)), Some(now), Ok(st)) = (before, Self::capture(app), app.session.state())
+            && self.uid == now.uid
+            && self.block == now.block
+            && *before == *st.doc
+            && st.block_edit.as_ref().is_some_and(|be| be.visibility == visibility)
+        {
+            self.revision = now.revision;
+        }
+        result
+    }
 }
 
 /// One column as the dialog edits it.
@@ -321,7 +341,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             *open = false;
             return;
         }
-        match app.run("blookuptable", st.params()) {
+        let params = st.params();
+        match st.context.as_mut().expect("checked editor context").submit(app, "blookuptable", params) {
             Ok(_) => *open = false,
             Err(e) => {
                 st.message = Some((e, true));
@@ -719,6 +740,24 @@ mod tests {
         route(&mut app, "blookuptable", &Value::Null).unwrap().unwrap();
         assert_eq!(app.blookup.rows.len(), 2);
         assert!(app.blookup.columns[3].reverse);
+    }
+
+    #[test]
+    fn lookup_dialog_keeps_context_after_rejected_cells() {
+        let mut app = editing();
+        app.session.execute("baction", &json!({"parameter":"Size"})).unwrap();
+        route(&mut app, "blookuptable", &Value::Null).unwrap().unwrap();
+        let mut st = app.blookup.clone();
+        let model = dynamic_block(&app.session.state().unwrap().doc, "B").unwrap();
+        let (_, _, column) = addable(&st, &model, false).into_iter().find(|(n, ..)| n == "Distance1").unwrap();
+        st.add_column(column);
+        st.rows = vec![vec!["invalid".into(), "Large".into()]];
+        let params = st.params();
+        let mut context = st.context.take().unwrap();
+        assert!(context.submit(&mut app, "blookuptable", params).is_err());
+        assert!(context.matches(&app), "the refused submission must not invalidate the draft");
+        st.rows[0][0] = "20".into();
+        context.submit(&mut app, "blookuptable", st.params()).unwrap();
     }
 
     #[test]
