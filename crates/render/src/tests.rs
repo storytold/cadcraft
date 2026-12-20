@@ -1260,6 +1260,7 @@ fn insert_built_within(
         max_dashes: MAX_DASH_ELEMENTS,
         loops: &loops,
         fade: None,
+        ole_keys: Default::default(),
     };
     let window = Bounds2::from_points([Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)]);
     let mut cull = Cull::new(d, window, &Mat3::IDENTITY);
