@@ -136,6 +136,74 @@ fn a_near_white_fill_is_left_out_like_a_white_one() {
     assert!(d.read_notes.iter().any(|n| n.contains("1 white or near-white fill")), "{:?}", d.read_notes);
 }
 
+/// The colour of the one text object whose value is `value`.
+fn text_colour(d: &Drawing, value: &str) -> Color {
+    let hit: Vec<&Entity> = kinds(d).into_iter().filter(|e| matches!(&e.kind, EntityKind::Text(t) if t.value == value)).collect();
+    assert_eq!(hit.len(), 1, "{value}: {:?}", kinds(d));
+    hit[0].common.color
+}
+
+#[test]
+fn white_text_over_a_fill_stays_white_and_over_the_page_is_automatic() {
+    // The fill spans 20..180 x 20..80 pt. WHITE sits inside it, PAPER on the bare page.
+    let d = import(
+        "1 0 0 rg 20 20 160 60 re f \
+         BT /F1 24 Tf 1 1 1 rg 40 42 Td (WHITE) Tj ET \
+         BT /F1 24 Tf 1 1 1 rg 300 300 Td (PAPER) Tj ET \
+         BT /F1 24 Tf 1 1 0 rg 120 100 Td (YEL) Tj ET",
+    );
+    assert_eq!(text_colour(&d, "WHITE"), Color::True(Rgb(255, 255, 255)));
+    assert_eq!(text_colour(&d, "PAPER"), Color::Index(7));
+    assert_eq!(text_colour(&d, "YEL"), Color::True(Rgb(255, 255, 0)));
+}
+
+#[test]
+fn white_ink_is_true_white_only_when_a_fill_was_drawn_before_it_and_holds_it() {
+    // A white line inside the fill, one half outside it, and one inside a fill drawn later.
+    let d = import(
+        "1 1 1 RG 30 50 m 100 50 l S \
+         1 1 1 RG 100 50 m 300 50 l S \
+         0 0 1 rg 20 20 160 60 re f \
+         1 1 1 RG 30 60 m 100 60 l S \
+         1 1 1 RG 100 60 m 300 60 l S",
+    );
+    let line_at = |y_pt: f64| -> Color {
+        let hit: Vec<&Entity> = kinds(&d).into_iter().filter(|e| matches!(&e.kind, EntityKind::Line(l) if near(l.a.y, y_pt * MM_PER_PT))).collect();
+        assert_eq!(hit.len(), 2, "{hit:?}");
+        let colours: Vec<Color> = hit.iter().map(|e| e.common.color).collect();
+        // Short line first: it lies in the fill when the fill came first; the long one never does.
+        assert_eq!(colours[1], Color::Index(7), "a line leaving the fill");
+        colours[0]
+    };
+    assert_eq!(line_at(50.0), Color::Index(7), "the fill is drawn after the line");
+    assert_eq!(line_at(60.0), Color::True(Rgb(255, 255, 255)));
+}
+
+#[test]
+fn white_ink_cut_by_a_clip_is_judged_by_what_stays() {
+    // The line runs from x=0 to 300, but the clip and the fill both span 20..180: the part kept lies
+    // wholly on the fill.
+    let d = import("q 20 20 160 60 re W n 0 0 1 rg 20 20 160 60 re f 1 1 1 RG 0 50 m 300 50 l S Q");
+    let line: Vec<&Entity> = kinds(&d).into_iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).collect();
+    assert_eq!(line.len(), 1, "{line:?}");
+    assert_eq!(line[0].common.color, Color::True(Rgb(255, 255, 255)));
+}
+
+#[test]
+fn white_arcs_keep_the_automatic_colour_since_they_may_leave_the_fill() {
+    // The end points lie in the fill; the half circle bows out of it, to y=140.
+    let d = import("0 0 1 rg 0 0 100 100 re f 1 1 1 RG 10 100 m 10 122.09 27.91 140 50 140 c 72.09 140 90 122.09 90 100 c S");
+    let strokes: Vec<&Entity> = kinds(&d).into_iter().filter(|e| e.common.layer == "PDF_Geometry").collect();
+    assert!(!strokes.is_empty());
+    assert!(strokes.iter().all(|e| e.common.color == Color::Index(7)), "{strokes:?}");
+}
+
+#[test]
+fn white_text_over_a_black_fill_stays_white() {
+    let d = import("0 0 0 rg 0 0 200 100 re f BT /F1 12 Tf 1 1 1 rg 10 10 Td (ON BLACK) Tj ET");
+    assert_eq!(text_colour(&d, "ON BLACK"), Color::True(Rgb(255, 255, 255)));
+}
+
 #[test]
 fn a_hole_stays_a_second_loop() {
     let d = import("0 0 1 rg 0 0 100 100 re 25 25 50 50 re f*");

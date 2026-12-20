@@ -50,6 +50,8 @@ const MAX_POLY_VERTS: usize = 100_001;
 const MAX_GLYPHS: usize = 2_000_000;
 /// Characters one glyph may stand for (a ToUnicode entry may map a code to a string of any length).
 const MAX_GLYPH_CHARS: usize = 32;
+/// Fills remembered as backgrounds for white ink; past this, white ink is the automatic colour.
+const MAX_BACKDROPS: usize = 1_000;
 /// Characters of text read from one page.
 const MAX_TEXT_CHARS: usize = 4_000_000;
 /// A page is refused when its sides, in points, are not between these.
@@ -250,6 +252,9 @@ struct Collector {
     clips: Vec<Option<Rect>>,
     /// What was drawn only approximately, by description.
     approx: BTreeMap<&'static str, usize>,
+    /// The bounding boxes (drawing units) of the fills drawn so far, for pure white ink: white over
+    /// a fill is part of the picture, white over the bare page is the colour of the paper.
+    backdrops: Vec<(Vec2, Vec2)>,
 }
 
 fn v3(p: Vec2) -> Vec3 {
@@ -261,7 +266,8 @@ fn pt(p: Point) -> Vec2 {
 }
 
 /// A PDF colour as a drawing colour; black and white (which a sheet of paper and a drawing screen
-/// swap) become the automatic colour 7.
+/// swap) become the automatic colour 7. White ink over a fill is made true white afterwards, by
+/// [`Collector::ink`].
 fn color_of(paint: &Paint<'_>) -> Option<Color> {
     let Paint::Color(c) = paint else { return None };
     let [r, g, b, a] = c.to_rgba().to_rgba8();
@@ -278,6 +284,18 @@ fn color_of(paint: &Paint<'_>) -> Option<Color> {
 /// shading such as 245, 245, 245 is barely visible on paper, but as a solid hatch on a dark screen
 /// it hides the text drawn over it (which turns white there).
 const NEAR_WHITE: u8 = 240;
+
+/// Whether the paint is exactly white, at any opacity.
+fn is_pure_white(paint: &Paint<'_>) -> bool {
+    matches!(paint, Paint::Color(c) if { let [r, g, b, _] = c.to_rgba().to_rgba8(); (r, g, b) == (255, 255, 255) })
+}
+
+/// The corners of the box around the points (infinite and inverted when there are none).
+fn bounds(points: impl Iterator<Item = Vec2>) -> (Vec2, Vec2) {
+    points.fold((Vec2::new(f64::INFINITY, f64::INFINITY), Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY)), |(lo, hi), p| {
+        (Vec2::new(lo.x.min(p.x), lo.y.min(p.y)), Vec2::new(hi.x.max(p.x), hi.y.max(p.y)))
+    })
+}
 
 fn is_white(paint: &Paint<'_>) -> bool {
     matches!(paint, Paint::Color(c) if { let [r, g, b, a] = c.to_rgba().to_rgba8(); a > 0 && r.min(g).min(b) >= NEAR_WHITE })
@@ -307,7 +325,29 @@ impl Collector {
             failure: None,
             clips: Vec::new(),
             approx: BTreeMap::new(),
+            backdrops: Vec::new(),
         }
+    }
+
+    /// [`Collector::ink`] for the vertices of a stroke that is drawn. A stroke with an arc keeps
+    /// its colour: the arc may bow out of a fill its end points lie in.
+    fn stroke_ink(&self, color: Color, white: bool, verts: &[PolyVertex]) -> Color {
+        if verts.iter().any(|v| v.bulge != 0.0) {
+            return color;
+        }
+        self.ink(color, white, verts.iter().map(|v| v.p))
+    }
+
+    /// The colour for ink that is `white` (pure white in the PDF) and was given `color` by
+    /// [`color_of`]: it stays true white when the box of `points` lies inside the box of a fill
+    /// already drawn, and is the automatic colour otherwise. Any other ink keeps `color`.
+    fn ink(&self, color: Color, white: bool, points: impl Iterator<Item = Vec2>) -> Color {
+        if !white {
+            return color;
+        }
+        let (lo, hi) = bounds(points);
+        let over = self.backdrops.iter().any(|(blo, bhi)| blo.x <= lo.x && blo.y <= lo.y && hi.x <= bhi.x && hi.y <= bhi.y);
+        if over { Color::True(Rgb(255, 255, 255)) } else { color }
     }
 
     fn approximated(&mut self, what: &'static str) {
@@ -462,21 +502,28 @@ impl Collector {
             self.approximated("translucent objects drawn opaque");
         }
         let clip = self.clip();
+        let white = is_pure_white(paint);
         for (verts, closed) in self.subpaths(path, to_page) {
             let Some((lo, hi)) = clip else {
+                let color = self.stroke_ink(color, white, &verts);
                 self.add_poly(verts, closed, color, weight);
                 continue;
             };
             match relation(&verts, closed, lo, hi) {
-                Relation::Inside => self.add_poly(verts, closed, color, weight),
+                Relation::Inside => {
+                    let color = self.stroke_ink(color, white, &verts);
+                    self.add_poly(verts, closed, color, weight);
+                }
                 Relation::Outside => {}
                 Relation::Crossing if verts.iter().all(|v| v.bulge == 0.0) => {
                     for run in clipped_runs(&verts, closed, lo, hi) {
+                        let color = self.stroke_ink(color, white, &run);
                         self.add_poly(run, false, color, weight);
                     }
                 }
                 Relation::Crossing => {
                     self.approximated("curved lines crossing a clip kept whole");
+                    let color = self.stroke_ink(color, white, &verts);
                     self.add_poly(verts, closed, color, weight);
                 }
             }
@@ -542,6 +589,9 @@ impl Collector {
             self.approximated("curved fill boundaries sampled for winding-rule conversion");
         }
         let verts = loops.iter().map(|l| l.vertices.len()).sum();
+        if self.backdrops.len() < MAX_BACKDROPS {
+            self.backdrops.push(bounds(loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p))));
+        }
         let hatch = Hatch {
             pattern: "SOLID".into(),
             solid: true,
@@ -609,6 +659,7 @@ impl Collector {
         // with no area (two clips that only touch) shows nothing.
         let half = end.map_or(dir * (0.25 * em), |e| (e - origin) * 0.5);
         let middle = origin + half + ey * (0.5 * CAP_HEIGHT);
+        let color = self.ink(color, is_pure_white(paint), std::iter::once(middle));
         if let Some((lo, hi)) = self.clip()
             && !(lo.x < hi.x && lo.y < hi.y && (lo.x..=hi.x).contains(&middle.x) && (lo.y..=hi.y).contains(&middle.y))
         {
