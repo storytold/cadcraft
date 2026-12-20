@@ -610,6 +610,12 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
             note(&u.tags);
         }
     }
+    // A multileader's kept groups name the style, text style, linetype and block it used.
+    for k in f.kept.values() {
+        for (_, tags) in &k.parts {
+            note(tags);
+        }
+    }
     for r in &refs {
         if let (Some(h), Some(k), false) = (handle(r), ids.get(r), kept.contains(r)) {
             f.targets.insert(h, k.clone());
@@ -685,13 +691,13 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
     }
 }
 
-/// The groups of hatches with elliptic or spline edges and MTEXT that the model does not hold
-/// (`crate::dxf_kept`), by entity handle. True when some hatch's are kept: those are written only
-/// to a version not older than the file's (`Foreign::version`).
+/// The groups of multileaders, hatches with elliptic or spline edges and MTEXT that the model does
+/// not hold (`crate::dxf_kept`), by entity handle. True when some hatch's or multileader's are
+/// kept: those are written only to a version not older than the file's (`Foreign::version`).
 fn keep_groups<'a>(f: &mut Foreign, d: &Drawing, records: impl Iterator<Item = &'a ReadRec<'a>>) -> bool {
     // The first record of a handle keeps it (the reader renumbers the later ones).
     let mut by_handle: HashMap<Handle, (&str, &[Tag])> = HashMap::new();
-    for (kind, _, t) in records.filter(|(kind, _, _)| matches!(*kind, "MTEXT" | "HATCH")) {
+    for (kind, _, t) in records.filter(|(kind, _, _)| matches!(*kind, "MTEXT" | "HATCH" | "MULTILEADER")) {
         if let Some(h) = record_handle(t) {
             by_handle.entry(h).or_insert((*kind, *t));
         }
@@ -702,6 +708,7 @@ fn keep_groups<'a>(f: &mut Foreign, d: &Drawing, records: impl Iterator<Item = &
         let kept = match (&e.kind, *kind) {
             (EntityKind::MText(t), "MTEXT") => crate::dxf_kept::mtext_groups(tags, t),
             (EntityKind::Hatch(h), "HATCH") => crate::dxf_kept::hatch_groups(tags, h),
+            (EntityKind::MLeader(m), "MULTILEADER") => crate::dxf_kept::mleader_groups(tags, m),
             _ => None,
         };
         if let Some(k) = kept {

@@ -96,6 +96,47 @@ impl Ctx {
         };
         crate::dxf_mleader::entity_tags(d, m, &refs)
     }
+    /// The groups the file gave multileader `e` after its `AcDbMLeader` marker, while it is as it
+    /// was read (#4182), each handle pointed at the record that now has the role it named (the
+    /// style, text style, linetype or block). None when the multileader was edited, is annotative,
+    /// was read from a newer version than this file's, or names something this file has no
+    /// record for: it is then written from the model.
+    pub(super) fn mleader_kept(&self, d: &Drawing, e: &Entity, m: &MLeader) -> Option<Vec<Tag>> {
+        if self.anno.objs.contains_key(&e.handle) {
+            return None;
+        }
+        let kept = d.foreign.kept.get(&e.handle)?;
+        if kept.fingerprint != crate::dxf_kept::mleader_fingerprint(m) || !crate::dxf_kept::fits_target(d.foreign.version.as_deref(), self.target) {
+            return None;
+        }
+        let (_, groups) = kept.parts.first()?;
+        let mut out = Vec::with_capacity(groups.len());
+        for g in groups {
+            if !crate::dxf_raw::is_pointer(g.code) {
+                out.push(crate::dxf_raw::tag(g));
+                continue;
+            }
+            let old = Handle::parse_hex(g.value.trim()).filter(|h| h.0 != 0);
+            let new = match old {
+                None => "0".to_string(),
+                Some(h) => {
+                    let (kind, name) = d.foreign.targets.get(&h)?;
+                    match kind.as_str() {
+                        "LTYPE" => self.ltypes.get(name)?.clone(),
+                        "STYLE" => self.styles.get(name)?.clone(),
+                        "BLOCK_RECORD" => self.block_records.get(name)?.clone(),
+                        "NOD/ACAD_MLEADERSTYLE" => {
+                            self.mleader_style_names.position(name)?;
+                            self.mleader_style(name)
+                        }
+                        _ => return None,
+                    }
+                }
+            };
+            out.push(Tag::s(g.code, new));
+        }
+        Some(out)
+    }
     /// `AcadAnnotative` xdata of an object written with contexts.
     pub(super) fn anno_xdata(&self, w: &mut W, e: &Entity) {
         if self.anno.objs.contains_key(&e.handle) {

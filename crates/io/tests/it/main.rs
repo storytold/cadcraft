@@ -89,6 +89,7 @@ mod ltype_element_cap;
 mod lwpolyline_vertex_ids;
 mod minsert_marker;
 mod mleader_content;
+mod mleader_kept_groups;
 mod mleader_roundtrip;
 mod mline_roundtrip;
 #[cfg(not(target_arch = "wasm32"))]

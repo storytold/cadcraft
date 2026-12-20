@@ -1,4 +1,4 @@
-//! Groups of HATCH and MTEXT records that the model does not hold, kept as read
+//! Groups of MULTILEADER, HATCH and MTEXT records that the model does not hold, kept as read
 //! ([`cadcraft_doc::foreign::KeptGroups`]) and written back while the entity is still as it was
 //! read (#4182).
 //!
@@ -11,7 +11,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use cadcraft_doc::foreign::KeptGroups;
-use cadcraft_doc::{Hatch, MText, RawTag};
+use cadcraft_doc::{Hatch, MLeader, MText, RawTag};
 use craft_dxf::{Tag, Version};
 
 fn raw(t: &Tag) -> RawTag {
@@ -53,6 +53,13 @@ pub(crate) fn hatch_fingerprint(hatch: &Hatch) -> u64 {
     finish(h)
 }
 
+/// A multileader's whole model.
+pub(crate) fn mleader_fingerprint(m: &MLeader) -> u64 {
+    let mut h = DefaultHasher::new();
+    format!("{m:?}").hash(&mut h);
+    finish(h)
+}
+
 /// An MTEXT's groups outside the model: its drawing direction (72) when it is not "by style"
 /// (5), which holds whatever is edited, and its defined height (46) and extents (42, 43), which
 /// hold while its text, style and size do. `tags` are the record's groups after the type.
@@ -84,6 +91,18 @@ pub(crate) fn hatch_groups(tags: &[Tag], h: &Hatch) -> Option<KeptGroups> {
         .map(|(i, g)| (i, g.iter().map(raw).collect()))
         .collect();
     (!parts.is_empty()).then(|| KeptGroups { fingerprint: hatch_fingerprint(h), always: Vec::new(), parts })
+}
+
+/// A multileader's own groups, after its `AcDbMLeader` marker and up to its xdata. None when it
+/// holds block attribute values (their ATTDEF handles are not remapped).
+pub(crate) fn mleader_groups(tags: &[Tag], m: &MLeader) -> Option<KeptGroups> {
+    let start = tags.iter().position(|t| t.code == 100 && t.str().trim() == "AcDbMLeader")? + 1;
+    let rest = tags.get(start..)?;
+    let own = rest.get(..rest.iter().position(|t| t.code >= 1000).unwrap_or(rest.len()))?;
+    if own.iter().any(|t| t.code == 330 && t.str().trim() != "0") {
+        return None;
+    }
+    Some(KeptGroups { fingerprint: mleader_fingerprint(m), always: Vec::new(), parts: vec![(0, own.iter().map(raw).collect())] })
 }
 
 /// Whether groups read from a file of version `read` may be written to one of `target`: not to

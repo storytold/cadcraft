@@ -696,7 +696,7 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
             };
             w.s(0, "MULTILEADER");
             common(w, e, owner, paper, "AcDbMLeader");
-            let mut tags = cx.mleader_tags(d, m);
+            let mut tags = cx.mleader_kept(d, e, m).unwrap_or_else(|| cx.mleader_tags(d, m));
             if let Some(o) = cx.anno.objs.get(&e.handle) {
                 crate::dxf_anno::mleader_at(&mut tags, crate::dxf_anno::default_factor(o));
                 crate::dxf_anno::mleader_annotative(&mut tags);

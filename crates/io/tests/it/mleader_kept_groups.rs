@@ -1,0 +1,153 @@
+//! An unedited MULTILEADER keeps the groups of its own the model does not hold (text
+//! attachment, landing gap, …) through a save, with its style and text style pointed at the
+//! records the saved file has (#4182). The writer wrote them from the model, which lacks them:
+//! an underlined multileader (attachment 6) came back with attachment 0.
+
+use cadcraft_doc::*;
+use cadcraft_geom::Vec3;
+
+const ATTACHMENT: i64 = 6;
+const LANDING_GAP: f64 = 0.1234;
+
+fn save(d: &Drawing) -> String {
+    let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2018), binary: false };
+    String::from_utf8(cadcraft_io::write_with(d, "x.dxf", &opts).unwrap()).unwrap()
+}
+
+/// Every record of a DXF text as (type, groups after it).
+fn records(text: &str) -> Vec<(String, Vec<(i32, String)>)> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let mut out: Vec<(String, Vec<(i32, String)>)> = Vec::new();
+    for p in lines.chunks(2).filter(|p| p.len() == 2) {
+        let code = p[0].parse::<i32>().unwrap_or(-1);
+        if code == 0 {
+            out.push((p[1].to_string(), Vec::new()));
+        } else if let Some(last) = out.last_mut() {
+            last.1.push((code, p[1].to_string()));
+        }
+    }
+    out
+}
+
+fn record<'a>(recs: &'a [(String, Vec<(i32, String)>)], kind: &str) -> &'a [(i32, String)] {
+    recs.iter().find(|(k, _)| k == kind).map(|(_, g)| g.as_slice()).unwrap_or(&[])
+}
+
+/// A drawing whose saved text is then patched: the multileader's own text attachment and landing
+/// gap are set to values the model has no field for.
+fn patched_source() -> String {
+    let mut d = Drawing::new_metric();
+    d.text_styles.push(TextStyle { name: "Notes".into(), ..TextStyle::default() });
+    d.mleader_styles.push(MLeaderStyle { name: "Callout".into(), arrow_size: 0.3, ..MLeaderStyle::default() });
+    let m = MLeader {
+        leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 3.0, 0.0)]],
+        landing: Vec3::new(5.0, 4.0, 0.0),
+        dogleg: 0.75,
+        text: Some(MText {
+            insert: Vec3::new(5.9, 4.0, 0.0),
+            height: 0.4,
+            width: 6.0,
+            attach: 4,
+            rotation: 0.0,
+            style: "Notes".into(),
+            contents: "UNDERLINED".into(),
+            line_spacing: 1.0,
+            line_spacing_exact: false,
+            columns: None,
+            background: None,
+        }),
+        style: "Callout".into(),
+        arrow_size: 0.3,
+        spline: false,
+        block: None,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
+    let text = save(&d);
+    // Patch the MULTILEADER record: context left/right attachment (174/175) and entity-level
+    // attachment (173/95) to 6, the landing gap (145) to a value of its own.
+    let mut lines: Vec<String> = text.lines().map(str::to_string).collect();
+    // The entity's own record, not the class of the same name in the CLASSES section.
+    let start = (1..lines.len()).find(|&i| lines[i].trim() == "MULTILEADER" && lines[i - 1].trim() == "0").unwrap();
+    let end = start + lines[start..].iter().position(|l| l.trim() == "ENDSEC").unwrap();
+    for i in (start..end).filter(|i| (i - start) % 2 == 1) {
+        let code = lines[i].trim().to_string();
+        if matches!(code.as_str(), "174" | "175" | "173" | "95") {
+            lines[i + 1] = ATTACHMENT.to_string();
+        } else if code == "145" {
+            lines[i + 1] = LANDING_GAP.to_string();
+        }
+    }
+    lines.join("\n") + "\n"
+}
+
+fn edit_mleader(d: &mut Drawing, f: impl FnOnce(&mut MLeader)) {
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::MLeader(_))).map(|e| e.handle).unwrap();
+    d.modify_entity(h, |e| {
+        if let EntityKind::MLeader(m) = &mut e.kind {
+            f(m);
+        }
+    })
+    .unwrap();
+}
+
+fn numbers(g: &[(i32, String)], code: i32) -> Vec<f64> {
+    g.iter().filter(|(c, _)| *c == code).filter_map(|(_, v)| v.parse().ok()).collect()
+}
+
+#[test]
+fn an_unedited_multileader_keeps_attachment_and_landing_gap() {
+    let d = cadcraft_io::read_dxf(patched_source().as_bytes()).unwrap();
+    let recs = records(&save(&d));
+    let g = record(&recs, "MULTILEADER");
+    assert_eq!(numbers(g, 174).first(), Some(&(ATTACHMENT as f64)), "context left attachment");
+    assert_eq!(numbers(g, 175).first(), Some(&(ATTACHMENT as f64)), "context right attachment");
+    assert_eq!(numbers(g, 173).first(), Some(&(ATTACHMENT as f64)), "entity left attachment");
+    assert_eq!(numbers(g, 95).first(), Some(&(ATTACHMENT as f64)), "entity right attachment");
+    assert_eq!(numbers(g, 145), vec![LANDING_GAP], "landing gap");
+}
+
+#[test]
+fn kept_groups_point_at_the_records_of_the_saved_file() {
+    let mut d = cadcraft_io::read_dxf(patched_source().as_bytes()).unwrap();
+    // Records ahead of the ones the multileader names move their handles in the saved file.
+    d.text_styles.insert(0, TextStyle { name: "Ahead".into(), ..TextStyle::default() });
+    d.mleader_styles.insert(0, MLeaderStyle { name: "AheadStyle".into(), ..MLeaderStyle::default() });
+    let recs = records(&save(&d));
+    let g = record(&recs, "MULTILEADER");
+    assert_eq!(numbers(g, 174).first(), Some(&(ATTACHMENT as f64)), "the groups are the kept ones");
+    let handle_of = |kind: &str, name_code: i32, name: &str| {
+        recs.iter()
+            .filter(|(k, _)| k == kind)
+            .find(|(_, g)| g.iter().any(|(c, v)| *c == name_code && v.eq_ignore_ascii_case(name)))
+            .and_then(|(_, g)| g.iter().find(|(c, _)| *c == 5).map(|(_, v)| v.clone()))
+            .unwrap()
+    };
+    let text_style = handle_of("STYLE", 2, "Notes");
+    // A multileader style is named by the key of its dictionary entry (3), then its handle.
+    let mleader_style = recs
+        .iter()
+        .filter(|(k, _)| k == "DICTIONARY")
+        .find_map(|(_, g)| {
+            let at = g.iter().position(|(c, v)| *c == 3 && v.eq_ignore_ascii_case("Callout"))?;
+            g.get(at + 1).filter(|(c, _)| matches!(c, 350 | 360)).map(|(_, v)| v.clone())
+        })
+        .unwrap();
+    let pointers: Vec<&str> = g.iter().filter(|(c, _)| matches!(c, 340 | 343)).map(|(_, v)| v.as_str()).collect();
+    assert!(pointers.contains(&text_style.as_str()), "text style handle {text_style} among {pointers:?}");
+    assert!(pointers.contains(&mleader_style.as_str()), "multileader style handle {mleader_style} among {pointers:?}");
+    // And it reads back as the same style names.
+    let back = cadcraft_io::read_dxf(save(&d).as_bytes()).unwrap();
+    let m = back.model.iter().find_map(|e| if let EntityKind::MLeader(m) = &e.kind { Some(m) } else { None }).unwrap();
+    assert_eq!(m.style, "Callout");
+    assert_eq!(m.text.as_ref().map(|t| t.style.as_str()), Some("Notes"));
+}
+
+#[test]
+fn an_edited_multileader_is_written_from_the_model() {
+    let mut d = cadcraft_io::read_dxf(patched_source().as_bytes()).unwrap();
+    edit_mleader(&mut d, |m| m.dogleg += 1.0);
+    let recs = records(&save(&d));
+    let g = record(&recs, "MULTILEADER");
+    assert_ne!(numbers(g, 174).first(), Some(&(ATTACHMENT as f64)), "the model's attachment, not the stale one");
+    assert_ne!(numbers(g, 145), vec![LANDING_GAP]);
+}
