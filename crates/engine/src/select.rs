@@ -27,9 +27,96 @@ pub fn hit_polylines(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
 /// dimension's definition points stay in the broad-phase bounds, but are not pick lines.
 fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64) -> Vec<Vec<Vec2>> {
     if matches!(e.kind, EntityKind::Insert(_)) {
-        let list = insert_geometry(d, e, tol, view.frozen());
-        return list
-            .prims
+        return insert_hit_polylines(d, e, tol, view.frozen()).as_ref().clone();
+    }
+    hit_polylines_drawn(d, e, view, tol)
+}
+
+/// What an [`insert_geometry`] render of `e` was made from: when all of it is unchanged the
+/// render, its text glyphs and the outlines of its fills are the same.
+struct InsertHitKey {
+    entity: Entity,
+    /// Held, not just compared by address: an edited block is a new `Arc` (copy-on-write), and a
+    /// held one is never freed for another to take its address.
+    blocks: Vec<std::sync::Arc<cadcraft_doc::Block>>,
+    header: cadcraft_doc::Header,
+    layers: cadcraft_doc::NamedList<cadcraft_doc::Layer>,
+    text_styles: cadcraft_doc::NamedList<cadcraft_doc::TextStyle>,
+    dim_styles: cadcraft_doc::NamedList<cadcraft_doc::DimStyle>,
+    mleader_styles: Vec<cadcraft_doc::MLeaderStyle>,
+    table_styles: cadcraft_doc::NamedList<cadcraft_doc::TableStyle>,
+    mline_styles: Vec<cadcraft_doc::MLineStyle>,
+    frozen: Vec<String>,
+    tol: u64,
+}
+
+impl InsertHitKey {
+    fn matches(&self, d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> bool {
+        self.tol == tol.to_bits()
+            && self.entity == *e
+            && self.frozen == frozen
+            && self.blocks.len() == d.blocks.len()
+            && self.blocks.iter().zip(&d.blocks).all(|(a, (_, b))| std::sync::Arc::ptr_eq(a, b))
+            && self.layers == d.layers
+            && self.text_styles == d.text_styles
+            && self.dim_styles == d.dim_styles
+            && self.mleader_styles == d.mleader_styles
+            && self.table_styles == d.table_styles
+            && self.mline_styles == d.mline_styles
+            && self.header == d.header
+    }
+}
+
+/// Block references whose hit polylines [`insert_hit_polylines`] keeps.
+const INSERT_HIT_CACHE: usize = 8;
+
+thread_local! {
+    static INSERT_HITS: std::cell::RefCell<Vec<(InsertHitKey, std::sync::Arc<Vec<Vec<Vec2>>>)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The hit polylines of the block reference `e`, kept for the references tested last: the
+/// rollover pick tests the reference under the cursor on every mouse move, and rendering a title
+/// block with outline-font text and hatches again each time took 100-400 ms per move (#4389).
+fn insert_hit_polylines(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> std::sync::Arc<Vec<Vec<Vec2>>> {
+    let found = INSERT_HITS.with(|c| {
+        let mut c = c.borrow_mut();
+        let i = c.iter().position(|(k, _)| k.matches(d, e, tol, frozen))?;
+        let hit = c.remove(i);
+        let polys = hit.1.clone();
+        c.push(hit);
+        Some(polys)
+    });
+    if let Some(polys) = found {
+        return polys;
+    }
+    let polys = std::sync::Arc::new(insert_polylines(d, e, tol, frozen));
+    let key = InsertHitKey {
+        entity: e.clone(),
+        blocks: d.blocks.values().cloned().collect(),
+        header: d.header.clone(),
+        layers: d.layers.clone(),
+        text_styles: d.text_styles.clone(),
+        dim_styles: d.dim_styles.clone(),
+        mleader_styles: d.mleader_styles.clone(),
+        table_styles: d.table_styles.clone(),
+        mline_styles: d.mline_styles.clone(),
+        frozen: frozen.to_vec(),
+        tol: tol.to_bits(),
+    };
+    INSERT_HITS.with(|c| {
+        let mut c = c.borrow_mut();
+        if c.len() >= INSERT_HIT_CACHE {
+            c.remove(0);
+        }
+        c.push((key, polys.clone()));
+    });
+    polys
+}
+
+fn insert_polylines(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> Vec<Vec<Vec2>> {
+    {
+        let list = insert_geometry(d, e, tol, frozen);
+        list.prims
             .iter()
             .flat_map(|p| match p.kind {
                 // A fill is drawn without an outline: it is hit on the closed boundary of what it
@@ -54,8 +141,11 @@ fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a
                 },
                 _ => vec![list.points(p).to_vec()],
             })
-            .collect();
+            .collect()
     }
+}
+
+fn hit_polylines_drawn<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, tol: f64) -> Vec<Vec<Vec2>> {
     match &e.kind {
         EntityKind::Text(_)
         | EntityKind::MText(_)
@@ -178,6 +268,8 @@ fn outline_in(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, b: Bounds2) ->
 /// What the layout viewport that freezes the layers in `frozen` draws of the block reference `e`
 /// (none frozen: what the drawing shows), for hit testing at `tol`.
 fn insert_geometry(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> cadcraft_render::DisplayList {
+    #[cfg(test)]
+    INSERT_BUILDS.with(|n| n.set(n.get() + 1));
     cadcraft_render::build_entities_in_viewport(
         d,
         std::iter::once(e),
@@ -493,6 +585,12 @@ pub(crate) fn last_in(store: &cadcraft_doc::EntityStore, frozen: &[String]) -> O
 /// selected: commands can't edit it, and saving writes its record as it was read.
 pub(crate) fn selectable(d: &Drawing, e: &Entity, frozen: &[String]) -> bool {
     d.is_visible(e) && !on_frozen_layer(frozen, e) && (!kept_as_read(&e.kind) || (proxies_pickable() && is_drawn_proxy(&e.kind)))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// [`insert_geometry`] renders on this thread, for the tests of [`insert_hit_polylines`].
+    static INSERT_BUILDS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 thread_local! {
@@ -2178,6 +2276,39 @@ mod tests {
         assert!(drawn.prims.len() > 10_000, "the pattern draws {} dashes", drawn.prims.len());
         // Hit testing uses the line without laying out every dash.
         assert_eq!(hit_polylines(&d, e, 0.01).len(), 1);
+    }
+
+    /// The rollover pick hit-tests the block reference under the cursor on every mouse move: it
+    /// is rendered once, and again only when the reference, a block or a text style changes (#4389).
+    #[test]
+    fn hovering_a_block_reference_renders_it_once() {
+        let (mut d, h) = dashed_block(100.0, 1.0);
+        let e = d.entity(h).unwrap().as_ref().clone();
+        let builds = || INSERT_BUILDS.with(std::cell::Cell::get);
+        let start = builds();
+        let first = hit_polylines(&d, &e, 0.01);
+        for _ in 0..10 {
+            assert_eq!(hit_polylines(&d, &e, 0.01), first);
+        }
+        assert_eq!(builds() - start, 1, "ten more moves over the same reference render nothing");
+        // An edited block is a new definition: rendered again, with the new contents.
+        let mut blk = d.blocks.get("B").unwrap().as_ref().clone();
+        blk.entities
+            .push(Entity::new(Handle(2), EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, 50.0, 0.0), b: Vec3::new(10.0, 50.0, 0.0) })));
+        d.blocks.insert("B".into(), std::sync::Arc::new(blk));
+        assert_eq!(hit_polylines(&d, &e, 0.01).len(), first.len() + 1);
+        assert_eq!(builds() - start, 2);
+        // So is a changed text style, a moved reference and another tolerance.
+        d.text_styles.iter_mut().for_each(|s| s.width_factor = 2.0);
+        hit_polylines(&d, &e, 0.01);
+        assert_eq!(builds() - start, 3);
+        let mut moved = e.clone();
+        if let EntityKind::Insert(i) = &mut moved.kind {
+            i.insert.x += 1.0;
+        }
+        hit_polylines(&d, &moved, 0.01);
+        hit_polylines(&d, &e, 0.02);
+        assert_eq!(builds() - start, 5);
     }
 
     /// A dashed line in a block is hit across its gaps, as one outside a block is.
