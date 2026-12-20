@@ -450,9 +450,11 @@ impl Session {
 
     /// The Model tab's view a drawing file opens on, as it is now: the first tile's (the first
     /// `*Active` record, which a reader takes the view from and opens current), the model view
-    /// itself when there is no tiling. `None` when the Model tab has no view yet.
+    /// itself when there is no tiling. In the Block Editor it is the drawing's, as it was left,
+    /// not the block's. `None` when the Model tab has no view yet.
     pub(crate) fn opening_view(&self) -> Option<View> {
         let st = self.state().ok()?;
+        let st = st.block_edit.as_ref().map_or(st, |b| &b.host);
         if !st.views.iter().any(|(sp, _)| *sp == Space::Model) {
             return None;
         }

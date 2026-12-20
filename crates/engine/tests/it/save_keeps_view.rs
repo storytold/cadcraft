@@ -7,12 +7,11 @@ use cadcraft_engine::{Session, View};
 use cadcraft_geom::Vec2;
 use serde_json::json;
 
-#[path = "../support/temp_dir.rs"]
-mod temp_dir;
-
-use temp_dir::TempDir;
+use crate::temp_dir::TempDir;
 
 fn hooks() {
+    // These tests write and read only their own DWGs.
+    cadcraft_io::dwg_worker::allow_in_process();
     set_io(IoHooks {
         read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|e| e.to_string()),
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
@@ -97,7 +96,8 @@ fn saving_from_a_layout_keeps_the_model_view() {
     assert!(same(v, ZOOMED), "opened at {v:?}");
 }
 
-/// In the Block Editor the view on screen is the block's: saving keeps the drawing's own view.
+/// In the Block Editor the view on screen is the block's: saving takes the Model tab's view as it
+/// was left, as from a layout.
 #[test]
 fn saving_in_the_block_editor_keeps_the_drawings_view() {
     hooks();
@@ -106,8 +106,8 @@ fn saving_in_the_block_editor_keeps_the_drawings_view() {
     let mut s = plan();
     let l = s.execute("line", &json!({ "points": [[10, 10], [12, 10]] })).unwrap()["handles"][0].clone();
     s.execute("block", &json!({ "name": "Door", "base": [10, 10], "handles": [l] })).unwrap();
-    assert!(s.state_mut().unwrap().set_view(ZOOMED));
     s.execute("saveas", &json!({ "path": path })).unwrap();
+    assert!(s.state_mut().unwrap().set_view(ZOOMED));
     s.execute("bedit", &json!({ "name": "Door" })).unwrap();
     assert!(s.state_mut().unwrap().set_view(View { center: Vec2::new(1.0, 0.0), height: 3.0, twist: 0.0 }));
     s.execute("qsave", &json!({})).unwrap();
@@ -243,4 +243,62 @@ fn a_failed_save_leaves_the_file_and_a_clean_drawing_alone() {
     assert_eq!(std::fs::read(&path).unwrap(), first, "the saved file is untouched");
     assert!(!s.state().unwrap().is_dirty(), "the view alone does not make the drawing dirty");
     assert_eq!(s.state().unwrap().path.as_deref(), Some(path.as_str()), "and it keeps its file name");
+}
+
+/// The view goes into the file, not into the open drawing: saving at a new view leaves the same
+/// drawing on show, so nothing that looks for a change afterwards (the pass that drops empty
+/// groups, for one) finds any.
+#[test]
+fn saving_at_a_new_view_leaves_the_open_drawing_alone() {
+    hooks();
+    let dir = TempDir::new("save-view-untouched");
+    let path = dir.path_str("plan.dxf");
+    let mut s = plan();
+    s.execute("saveas", &json!({ "path": path })).unwrap();
+    let st = s.state_mut().unwrap();
+    let group = cadcraft_engine::doc::Group { name: "EMPTY".into(), description: String::new(), selectable: true, members: Vec::new() };
+    std::sync::Arc::make_mut(&mut st.doc).groups.push(group);
+    st.saved = st.doc.clone();
+    assert!(st.set_view(ZOOMED));
+    let before = st.drawing().clone();
+    s.execute("qsave", &json!({})).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&before, s.state().unwrap().drawing()), "the open drawing is the same one");
+    assert!(!s.state().unwrap().is_dirty());
+    assert!(same(opened_at(&path), ZOOMED));
+}
+
+/// A LISP routine that only saves makes no undo step and leaves what REDO would bring back.
+#[test]
+fn a_routine_that_saves_keeps_redo() {
+    hooks();
+    let dir = TempDir::new("save-view-lisp");
+    let path = dir.path_str("plan.dxf");
+    let mut s = plan();
+    s.execute("saveas", &json!({ "path": path })).unwrap();
+    s.execute("undo", &json!({})).unwrap();
+    let steps = |s: &Session| (s.state().unwrap().undo.len(), s.state().unwrap().redo.len());
+    let before = steps(&s);
+    assert_eq!(before.1, 1, "one step to redo");
+    assert!(s.state_mut().unwrap().set_view(ZOOMED));
+    s.lisp_eval("(command \"_.QSAVE\")", false, true, Vec::new()).unwrap();
+    assert!(same(opened_at(&path), ZOOMED), "the routine saved");
+    assert_eq!(steps(&s), before);
+    assert!(!s.state().unwrap().is_dirty());
+}
+
+/// A drawing made and saved without anyone looking at it (a script, MCP without a window) stores
+/// no view, so it opens on its extents, not on the empty sheet a new drawing starts at.
+#[test]
+fn a_new_drawing_nobody_zoomed_opens_on_its_extents() {
+    hooks();
+    let dir = TempDir::new("save-view-start");
+    for metric in [false, true] {
+        let path = dir.path_str(if metric { "metric.dxf" } else { "imperial.dxf" });
+        let mut s = Session::empty();
+        s.new_drawing(metric);
+        s.execute("line", &json!({ "points": [[5000, 5000], [5100, 5060]] })).unwrap();
+        s.execute("saveas", &json!({ "path": path })).unwrap();
+        let v = opened_at(&path);
+        assert!(v.center.near(Vec2::new(5050.0, 5030.0), 1.0), "metric {metric}: opened at {v:?}");
+    }
 }
