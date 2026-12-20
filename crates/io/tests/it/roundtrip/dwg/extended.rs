@@ -210,11 +210,11 @@ fn closed_fit_splines() {
     }
 }
 // From R2013 a DWG fit-point SPLINE record keeps its knot parameter (ODA DWG specification 5.4.1,
-// 20.4.40); before that it has no field for it, so square-root and uniform spacing survive only there.
+// 20.4.40); before that it has no field for it, and the spacing travels as CADCraft xdata.
 #[test]
 fn fit_spline_knot_spacing() {
     for case in geometry::spline_fit_spacing() {
-        for version in Version::ALL.into_iter().filter(|v| *v >= Version::R2013) {
+        for version in Version::ALL {
             super::check_version(&case.name, &case.drawing, &case.drawing, version);
         }
     }

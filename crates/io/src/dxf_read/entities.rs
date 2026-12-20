@@ -245,7 +245,7 @@ fn lwpolyline(tags: &[Tag], c: &mut Common, t: &T) -> Option<EntityKind> {
     crate::dxf_region::from_polyline(tags, pl)
 }
 
-fn spline(t: &T, from_dwg: bool) -> Spline {
+fn spline(t: &T, tags: &[Tag], from_dwg: bool) -> Spline {
     let degree = t.i(71).unwrap_or(3).clamp(1, 10) as usize;
     let knots = t.all_f(40);
     let control = t.pts(10);
@@ -268,6 +268,9 @@ fn spline(t: &T, from_dwg: bool) -> Spline {
         128 if from_dwg => Some(cadcraft_geom::KnotParam::Uniform),
         _ => None,
     };
+    // Before R2013 the record has no field for it: CADCraft's xdata carries it (`knot_spacing_xdata`).
+    let marked = crate::dxf_ext::read_knot_spacing(tags);
+    let spacing = spacing.or(marked.filter(|_| from_dwg));
     // AutoCAD takes a 12/13 tangent with its length (for a closed spline, its tangent where it
     // closes), keeps it through fit-point edits and writes it back as it read it.
     let fit_opts = cadcraft_geom::FitOptions { knots: spacing.unwrap_or_default(), start_tangent: tangent(12), end_tangent: tangent(13), tolerance }
@@ -326,7 +329,7 @@ pub(super) fn entity_with_table_budget(
         "ARC" => EntityKind::Arc(arc(&c, &t)),
         "ELLIPSE" => EntityKind::Ellipse(ellipse(&c, &t)),
         "LWPOLYLINE" => lwpolyline(tags, &mut c, &t)?,
-        "SPLINE" => EntityKind::Spline(spline(&t, from_dwg)),
+        "SPLINE" => EntityKind::Spline(spline(&t, tags, from_dwg)),
         "HELIX" => EntityKind::Helix(helix(tags)),
         "RAY" => EntityKind::Ray(RayLine { base: t.p(10), dir: t.p(11) }),
         "XLINE" => EntityKind::XLine(RayLine { base: t.p(10), dir: t.p(11) }),

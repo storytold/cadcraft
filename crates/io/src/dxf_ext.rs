@@ -713,6 +713,29 @@ pub(crate) fn arclen_xdata(center: cadcraft_geom::Vec3) -> Vec<Tag> {
     vec![Tag::s(1000, "ARCLEN"), Tag::s(1002, "{"), Tag::f(1010, center.x), Tag::f(1020, center.y), Tag::f(1030, center.z), Tag::s(1002, "}")]
 }
 
+/// A fit spline's knot spacing as CADCraft xdata: `1000 KNOTSPACING`, `1002 {`, `1000 SQRTCHORD` or
+/// `1000 UNIFORM`, `1002 }`. A DWG before R2013 keeps a fit spline's fit data but has no field for
+/// how its knots were spaced (ODA Open Design Specification for .dwg files 5.4.1, 20.4.40), so
+/// this carries it; chord-length spacing, the default, is not written.
+pub(crate) fn knot_spacing_xdata(knots: cadcraft_geom::KnotParam) -> Vec<Tag> {
+    let name = match knots {
+        cadcraft_geom::KnotParam::Chord => return Vec::new(),
+        cadcraft_geom::KnotParam::SqrtChord => "SQRTCHORD",
+        cadcraft_geom::KnotParam::Uniform => "UNIFORM",
+    };
+    vec![Tag::s(1000, "KNOTSPACING"), Tag::s(1002, "{"), Tag::s(1000, name), Tag::s(1002, "}")]
+}
+
+/// The knot spacing written by [`knot_spacing_xdata`]; `None` for other records and other writers.
+pub(crate) fn read_knot_spacing(tags: &[Tag]) -> Option<cadcraft_geom::KnotParam> {
+    let list = xdata_list(xdata(tags, APP), "KNOTSPACING");
+    list.iter().filter(|t| t.code == 1000).find_map(|t| match t.str().trim().to_ascii_uppercase().as_str() {
+        "SQRTCHORD" => Some(cadcraft_geom::KnotParam::SqrtChord),
+        "UNIFORM" => Some(cadcraft_geom::KnotParam::Uniform),
+        _ => None,
+    })
+}
+
 /// Dimension marks as CADCraft xdata (`1000 MARKS`, `1002 {`, items, `1002 }`): `1000 JOGLINE`
 /// and a point; `1000 JOGGED`, the centre and the jog point; `1000 BREAK`, a point, `1040` size
 /// and `1070` auto; `1000 INSPECT`, `1070` shape, `1000` label and `1000` rate. Points are

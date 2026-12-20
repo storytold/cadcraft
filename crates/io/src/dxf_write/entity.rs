@@ -93,6 +93,21 @@ fn polyface(w: &mut W, d: &Drawing, e: &Entity, m: &cadcraft_doc::PolyfaceMesh, 
     w.s(8, &e.common.layer);
 }
 
+/// A fit spline's knot spacing as xdata, for every target before R2013 (a DXF of that release too,
+/// which the DXF reader does not read: `spline()` reads it only on the DWG path): a DWG of that
+/// release has no field for it, so the DWG bridge carries it here. From R2013 the record keeps it
+/// (group 70 bits 64/128).
+fn knot_spacing(w: &mut W, s: &cadcraft_geom::Spline, cx: &Ctx) {
+    if s.fit.is_empty() || cx.target >= Version::R2013 {
+        return;
+    }
+    let spacing = dxf_ext::knot_spacing_xdata(s.fit_opts.knots);
+    if !spacing.is_empty() {
+        w.s(1001, dxf_ext::APP);
+        w.xdata(spacing);
+    }
+}
+
 pub(super) fn entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     write_basic_entity(w, d, e, owner, paper, cx);
     write_text_entity(w, d, e, owner, paper, cx);
@@ -250,7 +265,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.i(74, (s.fit.len() + usize::from(closing)) as i64);
             w.f(42, 1e-10);
             w.f(43, 1e-10);
-            // Fit data: tolerance and end tangents (the knot spacing is in group 70).
+            // Fit data: tolerance and end tangents (the knot spacing is in group 70, and before R2013 in xdata).
             if !s.fit.is_empty() {
                 w.f(44, s.fit_opts.tolerance);
                 let (lo, hi) = s.domain();
@@ -276,6 +291,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             for f in s.fit.iter().chain(s.fit.first().filter(|_| closing)) {
                 w.p(11, f.to3(0.0));
             }
+            knot_spacing(w, s, cx);
         }
         EntityKind::Helix(h) => {
             // A cubic spline through points on the helix, then the helix data (DXF Reference).

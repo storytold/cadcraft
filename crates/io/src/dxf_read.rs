@@ -1061,4 +1061,28 @@ mod dwg_spline_tests {
         assert_ne!(sp.control, converted.control, "rebuilt, not the converter's curve");
         assert_eq!(sp.fit_opts.knots, cadcraft_geom::KnotParam::Uniform);
     }
+
+    /// A DWG fit spline of a release without a knot-parameter field (flags 8 only) takes its spacing
+    /// from CADCraft's xdata; one the record names itself (bit 64) wins over it, and a value the
+    /// reader does not know is ignored.
+    #[test]
+    fn a_dwg_fit_spline_takes_its_knot_spacing_from_xdata_only_when_the_record_has_none() {
+        let fit = [Vec2::ZERO, Vec2::new(2.0, 3.0), Vec2::new(5.0, -1.0), Vec2::new(8.0, 2.0), Vec2::new(9.0, 6.0)];
+        let spacing = |flags: u8, value: &str| {
+            let mut s = format!("0\nSECTION\n2\nENTITIES\n0\nSPLINE\n8\n0\n70\n{flags}\n71\n3\n74\n{}\n", fit.len());
+            for p in &fit {
+                s.push_str(&format!("11\n{}\n21\n{}\n31\n0\n", p.x, p.y));
+            }
+            s.push_str(&format!("1001\nCADCRAFT\n1000\nKNOTSPACING\n1002\n{{\n1000\n{value}\n1002\n}}\n0\nENDSEC\n0\nEOF\n"));
+            let d = read_with_origin(s.as_bytes(), true, &ReadControl::default()).unwrap();
+            let Some(EntityKind::Spline(sp)) = d.model.iter().next().map(|e| &e.kind) else { panic!("no spline") };
+            sp.fit_opts.knots
+        };
+        use cadcraft_geom::KnotParam::{Chord, SqrtChord, Uniform};
+        assert_eq!(spacing(8, "UNIFORM"), Uniform);
+        assert_eq!(spacing(8, "sqrtchord"), SqrtChord);
+        assert_eq!(spacing(8 | 64, "UNIFORM"), SqrtChord, "the record's own field wins");
+        assert_eq!(spacing(8, "CUSTOM"), Chord, "an unknown value is ignored");
+        assert_eq!(spacing(8, ""), Chord, "an empty value is ignored");
+    }
 }

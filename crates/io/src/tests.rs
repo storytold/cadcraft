@@ -6159,3 +6159,21 @@ fn duplicate_handles_keep_the_first_non_empty_xdata() {
     // Both cases come up, many times over.
     assert!(own > 100 && given > 100, "{own} {given}");
 }
+
+/// A fit spline's square-root or uniform knot spacing goes into CADCraft xdata for a target before
+/// R2013 (a DWG of that release has no field for it); from R2013 the record keeps it and none is written; chord
+/// spacing, the default, is never written.
+#[test]
+fn knot_spacing_xdata_is_written_only_before_r2013() {
+    let pts = [Vec2::ZERO, Vec2::new(2.0, 3.0), Vec2::new(5.0, -1.0), Vec2::new(8.0, 2.0)];
+    for knots in cadcraft_geom::KnotParam::ALL {
+        let mut d = Drawing::new_imperial();
+        let s = cadcraft_geom::Spline::fit_with(&pts, false, cadcraft_geom::FitOptions { knots, ..Default::default() });
+        d.add(&Space::Model, Common::default(), EntityKind::Spline(s)).unwrap();
+        for version in [Version::R2000, Version::R2010, Version::R2013, Version::R2018] {
+            let written = crate::dxf_write::tags(&d, version).iter().any(|t| t.code == 1000 && t.str() == "KNOTSPACING");
+            let want = knots != cadcraft_geom::KnotParam::Chord && version < Version::R2013;
+            assert_eq!(written, want, "{knots:?} {version:?}");
+        }
+    }
+}
