@@ -118,6 +118,30 @@ impl Session {
         self.start_from(name, origin)
     }
 
+    /// Whether `name`, typed at Command:, starts a command the drawing's LISP defines
+    /// (`(defun c:NAME …)`) instead of an alias of that name, the user's or a built-in one. It does
+    /// not beat a built-in command's own name (CIRCLE stays CIRCLE, as a c:CIRCLE needs the
+    /// built-in undefined first), and a leading `.` or `-` names the built-in command or its
+    /// command-line form. The interface asks this before it routes a typed alias to a dialog.
+    pub fn lisp_command_beats_alias(&self, name: &str) -> bool {
+        if name.trim_start_matches('_').starts_with(['.', '-']) {
+            return false;
+        }
+        let lower = name.trim_start_matches(['_', '.', '-']).to_ascii_lowercase();
+        find_command(&lower).is_none() && self.lisp_command(&lower).is_some()
+    }
+
+    /// Run the LISP-defined command `lower` (`f` is its `c:` function) as a command start.
+    fn start_lisp_command(&mut self, lower: &str, f: crate::lisp::value::Value) -> Result<()> {
+        self.commands_started = self.commands_started.wrapping_add(1);
+        if self.running.is_some() {
+            self.cancel();
+        }
+        self.last_command = Some(lower.to_string());
+        self.echo(format!("Command: {}", lower.to_ascii_uppercase()));
+        self.lisp_run_command(lower, f)
+    }
+
     /// Start a command as a program does: an AutoLISP `(command …)` cannot answer a dialog, so
     /// none opens for what it starts, even after the routine ends.
     pub fn start_programmatic(&mut self, name: &str) -> Result<()> {
@@ -143,17 +167,17 @@ impl Session {
         let lower = name.trim_start_matches(['_', '.', '-']).to_ascii_lowercase();
         // A command-line form with an id of its own (-ATTEDIT) is not the command it prefixes.
         let dashed = cmd::resolve_alias(&name.trim_start_matches(['_', '.']).to_ascii_lowercase());
+        if !transparent
+            && self.lisp_command_beats_alias(name)
+            && let Some(f) = self.lisp_command(&lower)
+        {
+            return self.start_lisp_command(&lower, f);
+        }
         let id = if find_command(&dashed).is_some() { dashed } else { cmd::resolve_alias(&lower) };
         let Some(spec) = find_command(&id) else {
             // A command defined in LISP: (defun c:NAME …).
             if !transparent && let Some(f) = self.lisp_command(&lower) {
-                self.commands_started = self.commands_started.wrapping_add(1);
-                if self.running.is_some() {
-                    self.cancel();
-                }
-                self.last_command = Some(lower.clone());
-                self.echo(format!("Command: {}", lower.to_ascii_uppercase()));
-                return self.lisp_run_command(&lower, f);
+                return self.start_lisp_command(&lower, f);
             }
             // A bare system variable name (ORTHOMODE, GRIDMODE…) acts as SETVAR on that variable.
             let var = lower.to_ascii_uppercase();

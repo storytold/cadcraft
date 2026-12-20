@@ -714,14 +714,17 @@ impl CadApp {
 
     /// Start a command as if typed (interactive when it has prompts).
     pub fn start(&mut self, name: &str) {
-        if clipboard::defer(self, name, None) {
+        // A LISP `c:` command beats the alias a dialog or clipboard route would take (also for a
+        // repeated command: `last_command` can now be such an alias).
+        let lisp_wins = self.session.lisp_command_beats_alias(name);
+        if !lisp_wins && clipboard::defer(self, name, None) {
             return;
         }
         // Starting another command drops a paste still waiting for the clipboard.
         if !self.paste.running {
             self.paste.cancel();
         }
-        if menus::run_ui_command(self, name, &Value::Null).is_some() {
+        if !lisp_wins && menus::run_ui_command(self, name, &Value::Null).is_some() {
             return;
         }
         self.sync_bars();
@@ -762,6 +765,9 @@ impl CadApp {
             let name = cadcraft_engine::keyboard::latin_keys(first)
                 .filter(|_| !self.session.greek_word_is_a_command(first))
                 .unwrap_or_else(|| first.to_ascii_lowercase());
+            // A command the drawing's LISP defines beats an alias of its name, here as in the engine:
+            // the interface's dialogs and the clipboard must not take the alias first.
+            let lisp_wins = !first.starts_with('\'') && self.session.lisp_command_beats_alias(&name);
             // A typed command drops a paste still waiting for the clipboard (a typed paste is held anew below).
             if !first.is_empty() && !self.paste.running {
                 self.paste.cancel();
@@ -778,11 +784,11 @@ impl CadApp {
                 name
             };
             let rename_with_inputs = !alone && matches!(name.as_str(), "rename" | "ren");
-            if !first.is_empty() && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
+            if !first.is_empty() && !lisp_wins && !json_form && !rename_with_inputs && menus::run_ui_command(self, &name, &Value::Null).is_some() {
                 return None;
             }
             // A bare PASTECLIP, PASTEBLOCK or PASTEORIG reads the system clipboard first.
-            if text.trim() == first && clipboard::defer(self, &cadcraft_engine::cmd::resolve_alias(&name), Some(text)) {
+            if text.trim() == first && !lisp_wins && clipboard::defer(self, &cadcraft_engine::cmd::resolve_alias(&name), Some(text)) {
                 return None;
             }
         }
