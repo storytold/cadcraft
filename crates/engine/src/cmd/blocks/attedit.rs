@@ -20,7 +20,7 @@ pub(super) fn attedit_spec() -> CommandSpec {
     CommandSpec::new("attedit", "Single...", run)
         .menu(&["Modify", "Object", "Attribute", "Single..."])
         .alias(&["ate", "eattedit"])
-        .params("{handle | handles (every block reference gets the values), values?: {TAG: value} (tags in any case; every attribute with the tag), at?: {index: value} (one attribute, by its place in the reference, for repeated tags; with `handle`, not `handles`); constant attributes are left alone; among several `handles` the references on locked layers are left out} → {changed, locked?, unknownTags?, constantTags?}")
+        .params("{handle | handles (every block reference gets the values), values?: {TAG: value} (tags in any case; every attribute with the tag), at?: {index: value} (one attribute, by its place in the reference, for repeated tags; with `handle`, not `handles`); constant attributes are left alone; among several `handles` the references on locked layers are left out and attributes whose value has line breaks are left alone; no handle: the first selected object} → {changed, locked?, unknownTags?, constantTags?, multilineTags?}")
         .interactive(|_| Ok(Box::new(AtteditM::default())))
 }
 
@@ -85,9 +85,15 @@ fn with_unknown_tags_of_all(s: &Session, hs: &[Handle], values: &Map<String, Val
 /// checked before the first edit, so a refused one changes nothing: each target must be a block
 /// reference and no value may be too long. A `handle` on a locked layer is refused; among several
 /// `handles` the references on locked layers are left out and counted in `locked`, as CHPROP does
-/// (all of them locked is refused). Constant attributes are left alone and named in `constantTags`.
+/// (all of them locked is refused). Constant attributes are left alone and named in `constantTags`. Among several
+/// `handles` an attribute whose value has line breaks is left alone too and named in `multilineTags`; with
+/// neither `handle` nor `handles` only the first selected object is edited.
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
-    let hs = targets(s, p)?;
+    let mut hs = targets(s, p)?;
+    // Neither `handle` nor `handles`: the first of the selection, as before several handles were taken.
+    if ["handle", "handles"].iter().all(|k| p.get(*k).is_none_or(Value::is_null)) {
+        hs.truncate(1);
+    }
     if hs.is_empty() {
         return Err(bad("attedit", "`handle` or `handles` is required"));
     }
@@ -108,6 +114,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let given = |i: usize, tag: &str| at.iter().find(|(j, _)| *j == i).map(|(_, v)| v.clone()).or_else(|| value_for(&vals, tag));
     let mut constant: Vec<String> = Vec::new();
+    let mut multiline: Vec<String> = Vec::new();
     let mut free: Vec<Handle> = Vec::new();
     for h in &hs {
         let Some(entity) = s.doc()?.entity(*h) else {
@@ -129,6 +136,15 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some((i, _)) = at.iter().find(|(i, _)| *i >= ins.attribs.len()) {
             return Err(bad("attedit", format!("`at`: {i} is not the index of one of the reference's attributes")));
         }
+        // Among several references a value with line breaks is left to the Edit Attributes dialog, as the
+        // Properties palette does for one: a batch edit would flatten it.
+        if hs.len() > 1 {
+            for (_, a) in ins.attribs.iter().enumerate().filter(|(i, a)| !a.constant && a.text.value.contains('\n') && given(*i, &a.tag).is_some()) {
+                if !multiline.iter().any(|t| t.eq_ignore_ascii_case(&a.tag)) {
+                    multiline.push(a.tag.clone());
+                }
+            }
+        }
         for (_, a) in ins.attribs.iter().enumerate().filter(|(i, a)| a.constant && given(*i, &a.tag).is_some()) {
             if !constant.iter().any(|t| t.eq_ignore_ascii_case(&a.tag)) {
                 constant.push(a.tag.clone());
@@ -143,7 +159,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     for h in &free {
         s.doc_mut()?.modify_entity(*h, |e| {
             if let EntityKind::Insert(i) = &mut e.kind {
-                for (j, a) in i.attribs.iter_mut().enumerate().filter(|(_, a)| !a.constant) {
+                for (j, a) in i.attribs.iter_mut().enumerate().filter(|(_, a)| !a.constant && (hs.len() == 1 || !a.text.value.contains('\n'))) {
                     if let Some(v) = given(j, &a.tag) {
                         set_value(&mut a.text, v);
                         n += 1;
@@ -163,6 +179,11 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         && let Some(o) = r.as_object_mut()
     {
         o.insert("constantTags".into(), json!(constant));
+    }
+    if !multiline.is_empty()
+        && let Some(o) = r.as_object_mut()
+    {
+        o.insert("multilineTags".into(), json!(multiline));
     }
     Ok(r)
 }

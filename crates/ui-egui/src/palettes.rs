@@ -690,11 +690,10 @@ fn attr_field(ui: &mut egui::Ui, id: egui::Id, a: &cadcraft_engine::AttributeRow
 }
 
 /// Text waiting in a Properties field of several block references, kept with the values the references
-/// had under that tag when it was typed: `seen` is each reference's value (None where it has no such
-/// attribute), `shown` what the field showed.
+/// had under that tag when it was typed: `seen` is a hash of each reference's value (and of which have the attribute), `shown` what the field showed.
 #[derive(Clone)]
 struct PendingMulti {
-    seen: Vec<Option<String>>,
+    seen: u64,
     shown: String,
     text: String,
 }
@@ -703,7 +702,7 @@ struct PendingMulti {
 /// references had when it was typed: when any of them changed since (an ATTEDIT, an undo) the text
 /// is dropped and `stale` set, as [`attr_field`] does for one reference, rather than written over the
 /// new values.
-fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, shown: &str, seen: &[Option<String>], stale: &mut bool) -> Option<String> {
+fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, shown: &str, seen: u64, stale: &mut bool) -> Option<String> {
     let te = id.with("te");
     let w = ui.available_width() - 10.0;
     let pending = ui.data(|d| d.get_temp::<PendingMulti>(id));
@@ -718,7 +717,7 @@ fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, shown: &str, seen: &[Opti
     let mut buf = pending.map_or_else(|| shown.to_string(), |p| p.text);
     let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
     if ui.memory(|m| m.has_focus(te)) {
-        ui.data_mut(|d| d.insert_temp(id, PendingMulti { seen: seen.to_vec(), shown: shown.to_string(), text: buf.clone() }));
+        ui.data_mut(|d| d.insert_temp(id, PendingMulti { seen, shown: shown.to_string(), text: buf.clone() }));
     } else {
         ui.data_mut(|d| d.remove::<PendingMulti>(id));
     }
@@ -1054,6 +1053,55 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.push_id(drawing, |ui| drawing_properties(app, ui));
 }
 
+/// The attributes the block references `sel` have, one row per tag (in any case): the tag, the value they
+/// share (`*VARIES*` where they differ or some reference has none), whether any can be edited here, and a
+/// hash of every reference's value, which tells a change made since text was typed. One pass over the
+/// attributes; a row keeps no value per reference, so the work grows with the attributes, not with their
+/// number times the references.
+fn several_attribute_summary(d: &cadcraft_doc::Drawing, sel: &[cadcraft_engine::doc::Handle]) -> Vec<(String, String, bool, u64)> {
+    use std::hash::{Hash, Hasher};
+    #[derive(Default)]
+    struct Row {
+        tag: String,
+        first: Option<String>,
+        varies: bool,
+        count: usize,
+        editable: bool,
+        hash: std::hash::DefaultHasher,
+    }
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut rows: Vec<Row> = Vec::new();
+    for (n, h) in sel.iter().enumerate() {
+        // This reference's value per row: attributes sharing a tag show their value when they agree.
+        let mut mine: Vec<(usize, String)> = Vec::new();
+        for a in cadcraft_engine::attributes(d, *h) {
+            let at = *index.entry(a.tag.to_ascii_lowercase()).or_insert_with(|| {
+                rows.push(Row { tag: a.tag.clone(), ..Row::default() });
+                rows.len() - 1
+            });
+            rows[at].editable |= a.editable && !a.value.contains('\n');
+            match mine.iter_mut().find(|(i, _)| *i == at) {
+                Some((_, v)) if *v != a.value => *v = VARIES.to_string(),
+                Some(_) => {}
+                None => mine.push((at, a.value)),
+            }
+        }
+        for (at, v) in mine {
+            let r = &mut rows[at];
+            r.count += 1;
+            (n, &v).hash(&mut r.hash);
+            r.varies |= v == VARIES || r.first.as_ref().is_some_and(|f| *f != v);
+            r.first.get_or_insert(v);
+        }
+    }
+    rows.into_iter()
+        .map(|r| {
+            let shared = r.first.filter(|_| !r.varies && r.count == sel.len());
+            (r.tag, shared.unwrap_or_else(|| VARIES.to_string()), r.editable, r.hash.finish())
+        })
+        .collect()
+}
+
 /// The attributes the selected block references have, one row per tag (in any case): the value they
 /// share, `*VARIES*` where they differ or some reference has no attribute with the tag. An edit
 /// gives the value to every attribute with the tag, in every reference, into `att_set`.
@@ -1066,36 +1114,7 @@ fn several_attribute_rows(
     (att_set, stale): (&mut Option<Value>, &mut bool),
     group: &dyn Fn(&mut egui::Ui, &str),
 ) {
-    let rows: Vec<(String, String, bool, Vec<Option<String>>)> = memo.get("insert.attributes", || {
-        // Per tag: each reference's value (None where it has no such attribute) and whether any
-        // of them can be edited here.
-        let mut rows: Vec<(String, Vec<Option<String>>, bool)> = Vec::new();
-        for (n, h) in sel.iter().enumerate() {
-            for a in cadcraft_engine::attributes(d, *h) {
-                let at = match rows.iter().position(|(t, _, _)| t.eq_ignore_ascii_case(&a.tag)) {
-                    Some(at) => at,
-                    None => {
-                        rows.push((a.tag.clone(), vec![None; sel.len()], false));
-                        rows.len() - 1
-                    }
-                };
-                // A reference with the tag twice shows its attributes' values when they agree.
-                let slot = &mut rows[at].1[n];
-                *slot = match slot.take() {
-                    Some(v) if v != a.value => Some(VARIES.to_string()),
-                    _ => Some(a.value.clone()),
-                };
-                rows[at].2 |= a.editable && !a.value.contains('\n');
-            }
-        }
-        rows.into_iter()
-            .map(|(tag, values, editable)| {
-                let first = values.first().cloned().flatten();
-                let shared = first.filter(|v| v != VARIES && values.iter().all(|x| x.as_deref() == Some(v.as_str())));
-                (tag, shared.unwrap_or_else(|| VARIES.to_string()), editable, values)
-            })
-            .collect()
-    });
+    let rows: Vec<(String, String, bool, u64)> = memo.get("insert.attributes", || several_attribute_summary(d, sel));
     if rows.is_empty() {
         return;
     }
@@ -1104,7 +1123,7 @@ fn several_attribute_rows(
         data_row(ui, tag, |ui| {
             if !editable {
                 value_box(ui, &value.replace('\n', " "), false, false);
-            } else if let Some(v) = several_attr_field(ui, ui.scope_id().with(("attvals", ids, tag)), value, seen, stale) {
+            } else if let Some(v) = several_attr_field(ui, ui.scope_id().with(("attvals", ids, tag)), value, *seen, stale) {
                 *att_set = Some(json!({ "handles": ids, "values": { tag.clone(): v } }));
             }
         });
