@@ -750,7 +750,7 @@ fn write_annotations_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, pap
 
 /// Writes a HATCH: its pattern name, solid and associative flags, its boundary loops, and for a
 /// pattern fill its angle, scale, double flag and pattern lines.
-fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, _cx: &Ctx) {
+fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     if let EntityKind::Hatch(h) = &e.kind {
         w.s(0, "HATCH");
         common(w, e, owner, paper, "AcDbHatch");
@@ -768,18 +768,29 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         // (#3664). A size that was read is written back with the bit (#3972).
         let pixel_size = h.pixel_size.filter(|size| size.is_finite() && *size > 0.0);
         let keep_derived = pixel_size.is_some() && h.loops.iter().any(|l| l.boundary_flags.unwrap_or(0) & 4 != 0);
-        for l in &h.loops {
+        // The edges of the loops that had elliptic or spline ones, as the file gave them, while
+        // the boundary is as read (#4182): the loop is not turned into a polyline.
+        let edges = d.foreign.kept.get(&e.handle).filter(|k| {
+            k.fingerprint == crate::dxf_kept::hatch_fingerprint(h) && crate::dxf_kept::fits_target(d.foreign.version.as_deref(), cx.target)
+        });
+        for (index, l) in h.loops.iter().enumerate() {
             // Polyline (2), External (1) from `outer`, and Textbox (8) and Outermost (16) as read.
             let derived = if keep_derived { l.boundary_flags.unwrap_or(0) & 4 } else { 0 };
-            w.i(92, 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)) | derived);
-            let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);
-            w.i(72, i64::from(has_bulge));
-            w.i(73, 1);
-            w.i(93, l.vertices.len() as i64);
-            for v in &l.vertices {
-                w.p2(10, v.p);
-                if has_bulge {
-                    w.f(42, v.bulge);
+            let flags = 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)) | derived;
+            if let Some((_, groups)) = edges.and_then(|k| k.parts.iter().find(|(i, _)| *i == index)) {
+                w.i(92, flags & !2);
+                w.t.extend(groups.iter().map(crate::dxf_raw::tag));
+            } else {
+                w.i(92, flags);
+                let has_bulge = l.vertices.iter().any(|v| v.bulge != 0.0);
+                w.i(72, i64::from(has_bulge));
+                w.i(73, 1);
+                w.i(93, l.vertices.len() as i64);
+                for v in &l.vertices {
+                    w.p2(10, v.p);
+                    if has_bulge {
+                        w.f(42, v.bulge);
+                    }
                 }
             }
             // Source boundary objects of an associative hatch (the ones still beside it, in

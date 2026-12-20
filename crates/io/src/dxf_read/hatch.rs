@@ -124,6 +124,43 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
     }))
 }
 
+/// The boundary loops of a HATCH record made of edges of which some are elliptic or spline
+/// (edge type 3 or 4): the loop's index and its groups from the edge count (93) on, up to the
+/// source-object count. The record is walked as [`hatch`] walks it, with no curve sampled.
+pub(crate) fn edge_loops(tags: &[Tag]) -> Vec<(usize, Vec<Tag>)> {
+    let mut out = Vec::new();
+    let Some(at) = tags.iter().position(|x| x.code == 91) else { return out };
+    let count = tags.get(at).map(Tag::i64).unwrap_or(0).clamp(0, 100_000) as usize;
+    let mut i = at + 1;
+    let mut budget = EdgeBudget { left: 0, cut: false };
+    for k in 0..count {
+        seek_code(tags, &mut i, 92);
+        let Some(flags) = tags.get(i).map(Tag::i64) else { break };
+        i += 1;
+        if flags & 2 != 0 {
+            if polyline_boundary(tags, &mut i).is_none() {
+                break;
+            }
+        } else {
+            let from = i;
+            if edge_boundary(tags, &mut i, &mut budget).is_none() {
+                break;
+            }
+            // The last spline edge's tangents (12/22, 13/23) come after its fit points.
+            let mut to = i;
+            while tags.get(to).is_some_and(|x| matches!(x.code, 12 | 22 | 13 | 23)) {
+                to += 1;
+            }
+            let body = tags.get(from..to).unwrap_or(&[]);
+            if body.iter().any(|x| x.code == 72 && matches!(x.i64(), 3 | 4)) {
+                out.push((k, body.to_vec()));
+            }
+        }
+        boundary_sources(tags, &mut i);
+    }
+    out
+}
+
 fn seek_code(tags: &[Tag], index: &mut usize, code: i32) {
     while tags.get(*index).is_some_and(|tag| tag.code != code) {
         *index += 1;

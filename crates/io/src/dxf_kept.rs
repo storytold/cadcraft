@@ -1,4 +1,4 @@
-//! Groups of MTEXT records that the model does not hold, kept as read
+//! Groups of HATCH and MTEXT records that the model does not hold, kept as read
 //! ([`cadcraft_doc::foreign::KeptGroups`]) and written back while the entity is still as it was
 //! read (#4182).
 //!
@@ -11,8 +11,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use cadcraft_doc::foreign::KeptGroups;
-use cadcraft_doc::{MText, RawTag};
-use craft_dxf::Tag;
+use cadcraft_doc::{Hatch, MText, RawTag};
+use craft_dxf::{Tag, Version};
 
 fn raw(t: &Tag) -> RawTag {
     RawTag { code: t.code, value: t.str() }
@@ -37,6 +37,22 @@ pub(crate) fn mtext_fingerprint(t: &MText) -> u64 {
     finish(h)
 }
 
+/// The model fields a hatch's boundary loops are read into.
+pub(crate) fn hatch_fingerprint(hatch: &Hatch) -> u64 {
+    let mut h = DefaultHasher::new();
+    hatch.loops.len().hash(&mut h);
+    for l in &hatch.loops {
+        l.outer.hash(&mut h);
+        l.vertices.len().hash(&mut h);
+        for v in &l.vertices {
+            for x in [v.p.x, v.p.y, v.bulge] {
+                x.to_bits().hash(&mut h);
+            }
+        }
+    }
+    finish(h)
+}
+
 /// An MTEXT's groups outside the model: its drawing direction (72) when it is not "by style"
 /// (5), which holds whatever is edited, and its defined height (46) and extents (42, 43), which
 /// hold while its text, style and size do. `tags` are the record's groups after the type.
@@ -50,4 +66,28 @@ pub(crate) fn mtext_groups(tags: &[Tag], t: &MText) -> Option<KeptGroups> {
     }
     let parts = if sized.is_empty() { Vec::new() } else { vec![(0, sized)] };
     Some(KeptGroups { fingerprint: mtext_fingerprint(t), always, parts })
+}
+
+/// A hatch's boundary loops made of edges, some of them elliptic or spline (index and groups
+/// from the loop's edge count on), as the file had them.
+pub(crate) fn hatch_groups(tags: &[Tag], h: &Hatch) -> Option<KeptGroups> {
+    // The edges are in the hatch's own plane; the model has them in the plan, and saving writes
+    // the plan's. Only a hatch in the plan (extrusion 0, 0, 1) can have its edges written as read.
+    let head = tags.get(..tags.iter().position(|t| t.code == 91).unwrap_or(tags.len())).unwrap_or(tags);
+    let axis = |code: i32, default: f64| head.iter().find(|t| t.code == code).map_or(default, Tag::f64);
+    if axis(210, 0.0) != 0.0 || axis(220, 0.0) != 0.0 || axis(230, 1.0) != 1.0 {
+        return None;
+    }
+    let parts: Vec<(usize, Vec<RawTag>)> = crate::dxf_read::hatch_edge_loops(tags)
+        .into_iter()
+        .filter(|(i, _)| *i < h.loops.len())
+        .map(|(i, g)| (i, g.iter().map(raw).collect()))
+        .collect();
+    (!parts.is_empty()).then(|| KeptGroups { fingerprint: hatch_fingerprint(h), always: Vec::new(), parts })
+}
+
+/// Whether groups read from a file of version `read` may be written to one of `target`: not to
+/// an older one, whose readers may not know their forms.
+pub(crate) fn fits_target(read: Option<&str>, target: Version) -> bool {
+    read.and_then(Version::for_acadver).is_some_and(|v| v <= target)
 }

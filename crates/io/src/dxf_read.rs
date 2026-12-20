@@ -39,6 +39,7 @@ use objects::Objects;
 use tables::{header, tables};
 
 pub(crate) mod mtext_dxf;
+pub(crate) use hatch::edge_loops as hatch_edge_loops;
 
 /// A block record's properties (see [`Rx::block_props`]).
 #[derive(Clone, Copy, Default)]

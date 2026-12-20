@@ -1,0 +1,141 @@
+//! A HATCH boundary loop with elliptic or spline edges is saved as the edges the file gave
+//! while the boundary is unedited (#4182). The reader turns such edges into polyline vertices,
+//! and the writer wrote every loop as a polyline: the file grew and the edges were no longer
+//! curves.
+
+use cadcraft_doc::{Drawing, EntityKind};
+
+/// A cubic Bezier edge from (10, 0) to (0, 0), after a line edge from (0, 0) to (10, 0).
+const SPLINE_CONTROL: [[f64; 2]; 4] = [[10.0, 0.0], [8.0, 6.0], [2.0, 6.0], [0.0, 0.0]];
+const KNOTS: [f64; 8] = [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+
+fn spline_edge() -> String {
+    let mut s = format!("72\n4\n94\n3\n73\n0\n74\n0\n95\n{}\n96\n{}\n", KNOTS.len(), SPLINE_CONTROL.len());
+    for k in KNOTS {
+        s.push_str(&format!("40\n{k}\n"));
+    }
+    for p in SPLINE_CONTROL {
+        s.push_str(&format!("10\n{}\n20\n{}\n", p[0], p[1]));
+    }
+    s
+}
+
+/// A 2013 DXF with one HATCH whose first loop is a line and a spline, its second a full ellipse.
+fn source() -> String {
+    let mut s = String::from(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1027\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n\
+         0\nHATCH\n5\n100\n100\nAcDbEntity\n8\n0\n100\nAcDbHatch\n10\n0\n20\n0\n30\n0\n210\n0\n220\n0\n230\n1\n2\nSOLID\n70\n1\n71\n0\n91\n2\n",
+    );
+    s.push_str("92\n1\n93\n2\n72\n1\n10\n0\n20\n0\n11\n10\n21\n0\n");
+    s.push_str(&spline_edge());
+    s.push_str("97\n0\n");
+    s.push_str("92\n0\n93\n1\n72\n3\n10\n30\n20\n3\n11\n4\n21\n0\n40\n0.5\n50\n0\n51\n360\n73\n1\n97\n0\n");
+    s.push_str("75\n0\n76\n1\n98\n0\n0\nENDSEC\n0\nEOF\n");
+    s
+}
+
+fn save(d: &Drawing) -> String {
+    let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2018), binary: false };
+    String::from_utf8(cadcraft_io::write_with(d, "x.dxf", &opts).unwrap()).unwrap()
+}
+
+/// The groups of the first HATCH record of a DXF text.
+fn hatch_groups(text: &str) -> Vec<(i32, String)> {
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let mut out = Vec::new();
+    let mut inside = false;
+    for p in lines.chunks(2).filter(|p| p.len() == 2) {
+        let code = p[0].parse::<i32>().unwrap_or(-1);
+        if code == 0 {
+            if inside {
+                break;
+            }
+            inside = p[1] == "HATCH";
+        } else if inside {
+            out.push((code, p[1].to_string()));
+        }
+    }
+    out
+}
+
+fn values(groups: &[(i32, String)], code: i32) -> Vec<f64> {
+    groups.iter().filter(|(c, _)| *c == code).filter_map(|(_, v)| v.parse().ok()).collect()
+}
+
+fn edit_hatch(d: &mut Drawing, f: impl FnOnce(&mut cadcraft_doc::Hatch)) {
+    let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::Hatch(_))).map(|e| e.handle).unwrap();
+    d.modify_entity(h, |e| {
+        if let EntityKind::Hatch(x) = &mut e.kind {
+            f(x);
+        }
+    })
+    .unwrap();
+}
+
+#[test]
+fn unedited_spline_and_ellipse_loops_stay_edges() {
+    let d = cadcraft_io::read_dxf(source().as_bytes()).unwrap();
+    let g = hatch_groups(&save(&d));
+    // Edge types in the file's order: line, spline, ellipse; no polyline loop (its group 72 is
+    // the bulge flag, then 73 the closed flag, which the edge loops here do not carry).
+    assert_eq!(values(&g, 72), vec![1.0, 4.0, 3.0], "edge types as read: {g:?}");
+    assert_eq!(values(&g, 96), vec![SPLINE_CONTROL.len() as f64]);
+    assert_eq!(values(&g, 40).iter().take(KNOTS.len()).copied().collect::<Vec<_>>(), KNOTS.to_vec());
+    let loop_flags = values(&g, 92);
+    assert!(loop_flags.iter().all(|f| (*f as i64) & 2 == 0), "no loop is flagged as a polyline: {loop_flags:?}");
+    // The spline's control points are the ones read.
+    let xs = values(&g, 10);
+    for p in SPLINE_CONTROL {
+        assert!(xs.contains(&p[0]), "control point x {} kept: {xs:?}", p[0]);
+    }
+    // The saved edges read back as the same boundary.
+    let back = cadcraft_io::read_dxf(save(&d).as_bytes()).unwrap();
+    let (a, b): (Vec<_>, Vec<_>) = (
+        d.model.iter().filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.loops.clone()) } else { None }).collect(),
+        back.model.iter().filter_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h.loops.clone()) } else { None }).collect(),
+    );
+    assert_eq!(a.len(), b.len());
+    assert_eq!(a[0].len(), b[0].len());
+    for (la, lb) in a[0].iter().zip(&b[0]) {
+        assert_eq!(la.vertices.len(), lb.vertices.len());
+        for (p, q) in la.vertices.iter().zip(&lb.vertices) {
+            assert!(p.p.near(q.p, 1e-9));
+        }
+    }
+}
+
+#[test]
+fn an_edited_boundary_is_written_as_polylines() {
+    let mut d = cadcraft_io::read_dxf(source().as_bytes()).unwrap();
+    edit_hatch(&mut d, |h| {
+        for l in &mut h.loops {
+            for v in &mut l.vertices {
+                v.p.x += 1.0;
+            }
+        }
+    });
+    let g = hatch_groups(&save(&d));
+    assert!(!values(&g, 72).contains(&4.0) && !values(&g, 72).contains(&3.0), "no stale edges: {g:?}");
+    assert!(values(&g, 92).iter().all(|f| (*f as i64) & 2 != 0), "loops are polylines");
+}
+
+#[test]
+fn a_polyline_and_line_edge_hatch_keeps_nothing() {
+    // The spline edge becomes a line, the ellipse a line: nothing the model cannot hold.
+    let text = source()
+        .replace(&spline_edge(), "72\n1\n10\n10\n20\n0\n11\n0\n21\n0\n")
+        .replace("72\n3\n10\n30\n20\n3\n11\n4\n21\n0\n40\n0.5\n50\n0\n51\n360\n73\n1\n", "72\n1\n10\n30\n20\n3\n11\n4\n21\n0\n");
+    let d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    assert!(d.foreign.kept.is_empty(), "no elliptic or spline edge, nothing kept: {:?}", d.foreign.kept);
+}
+
+#[test]
+fn a_mirrored_hatch_keeps_nothing_in_its_own_plane() {
+    // Extrusion (0, 0, -1): the file's edges are in the mirrored plane, the model's are in the
+    // plan, so they are not written as read.
+    let text = source().replace("230\n1\n", "230\n-1\n");
+    let d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    assert!(d.foreign.kept.is_empty(), "nothing kept: {:?}", d.foreign.kept);
+    let g = hatch_groups(&save(&d));
+    assert!(!values(&g, 72).contains(&4.0), "the spline edge is not written as an edge: {:?}", values(&g, 72));
+}
