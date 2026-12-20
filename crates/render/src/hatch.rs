@@ -268,30 +268,41 @@ fn canonical_key(v: &[PolyVertex]) -> Vec<[u64; 3]> {
 /// How many of the other loops enclose each loop. A loop is enclosed by a larger one that holds a
 /// point well inside it: loops may share an edge, so a point on the boundary can read as on either
 /// side, and a point just inside an outer loop's edge can be in an island drawn against that edge.
-/// Of two loops with the same area the first counts as the larger.
+/// Of two loops with the same area the first counts as the larger. Each loop is tested about its own
+/// first vertex: far from the world origin the point inside it could round onto an edge.
 pub fn nesting_depths(loops: &[&[Vec2]]) -> Vec<usize> {
     let areas: Vec<f64> = loops.iter().map(|l| cadcraft_geom::shoelace(l).abs()).collect();
+    let mut local: Vec<Vec2> = Vec::new();
     loops
         .iter()
         .zip(&areas)
         .enumerate()
         .map(|(i, (l, area))| {
-            let Some(p) = interior_point(l) else { return 0 };
+            let Some(&origin) = l.first() else { return 0 };
+            let set_local = |local: &mut Vec<Vec2>, o: &[Vec2]| {
+                local.clear();
+                local.extend(o.iter().map(|q| *q - origin));
+            };
+            set_local(&mut local, l);
+            let Some(p) = interior_point(&local) else { return 0 };
             let larger = |j: usize, other: &f64| other.total_cmp(area).then(i.cmp(&j)).is_gt();
-            loops.iter().zip(&areas).enumerate().filter(|(j, (o, other))| *j != i && larger(*j, other) && point_in_polygon(o, p)).count()
+            let mut encloses = |o: &[Vec2]| {
+                set_local(&mut local, o);
+                point_in_polygon(&local, p)
+            };
+            loops.iter().zip(&areas).enumerate().filter(|(j, (o, other))| *j != i && larger(*j, other) && encloses(o)).count()
         })
         .collect()
 }
 
 /// A point inside a loop and away from its edges: the middle of the widest part of the loop on a
-/// horizontal line halfway across the largest gap between its vertices' heights.
+/// horizontal line halfway across the largest gap between its vertices' heights. The loop is given
+/// about a point of its own, so that the middles don't round onto an edge.
 fn interior_point(l: &[Vec2]) -> Option<Vec2> {
     let mut ys: Vec<f64> = l.iter().map(|p| p.y).collect();
     ys.sort_by(f64::total_cmp);
     let (lo, hi) = ys.iter().zip(ys.iter().skip(1)).max_by(|(a, b), (c, d)| (*b - *a).total_cmp(&(*d - *c)))?;
-    let mid = lo + (hi - lo) * 0.5;
-    // Far from the origin the middle can round up to `hi`, where a line crosses none of the edges between.
-    let y = if mid < *hi { mid } else { *lo };
+    let y = lo + (hi - lo) * 0.5;
     let mut xs: Vec<f64> = l
         .iter()
         .zip(l.iter().cycle().skip(1))
@@ -914,11 +925,16 @@ mod role_dedup_tests {
                 }
             }
         }
-        // Heights one step apart: the middle of the island's height rounds onto its top edge.
+        // Far from the origin, loops one representable step high or wide have no world coordinate between their edges.
         let far = 2f64.powi(50);
-        let outer = pts(&[(0.0, far - 1.0), (10.0, far - 1.0), (10.0, far + 2.0), (0.0, far + 2.0)]);
-        let island = pts(&[(2.0, far + 0.25), (8.0, far + 0.25), (8.0, far + 0.5), (2.0, far + 0.5)]);
-        assert_eq!(nesting_depths(&[&outer, &island]), [0, 1], "an island too thin for a height inside it");
+        let wide = pts(&[(0.0, far - 1.0), (10.0, far - 1.0), (10.0, far + 2.0), (0.0, far + 2.0)]);
+        let thin = pts(&[(2.0, far + 0.25), (8.0, far + 0.25), (8.0, far + 0.5), (2.0, far + 0.5)]);
+        assert_eq!(nesting_depths(&[&wide, &thin]), [0, 1], "an island one step high");
+        let beside = pts(&[(-8.0, far + 0.5), (-2.0, far + 0.5), (0.0, far + 0.25)]);
+        assert_eq!(nesting_depths(&[&wide, &beside]), [0, 0], "a triangle touching the left edge from outside");
+        let tall = pts(&[(far - 10.0, -1.0), (far, -1.0), (far, 2.0), (far - 10.0, 2.0)]);
+        let sliver = pts(&[(far - 0.125, 0.0), (far, 0.0), (far, 1.0), (far - 0.125, 1.0)]);
+        assert_eq!(nesting_depths(&[&tall, &sliver]), [0, 1], "an island one step wide on the right edge");
         assert_eq!(nesting_depths(&[&[], &pts(&[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)])]), [0, 0], "loops with no inside");
     }
 }
