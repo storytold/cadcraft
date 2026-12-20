@@ -412,3 +412,40 @@ fn dash_attedit_defaults_of_a_multiline_attribute_come_from_its_multiline_text()
     type_lines(&mut s, &["", "s"]);
     assert!(s.prompt_text().contains("<Standard>"), "{}", s.prompt_text());
 }
+
+#[test]
+fn attedit_gives_the_values_to_every_reference_among_several_handles() {
+    let mut s = with_block();
+    let a = handle(&insert(&mut s, 100.0, json!({"T": "a"})));
+    let b = handle(&insert(&mut s, 200.0, json!({"T": "b"})));
+    let ids = json!([a.hex(), b.hex()]);
+    // One reference has no `W` attribute, none has `X`: only a tag that no reference has is unknown.
+    let r = s.execute("attedit", &json!({"handles": ids, "values": {"t": "same", "X": "x"}})).unwrap();
+    assert_eq!((r["changed"].clone(), r["unknownTags"].clone()), (json!(2), json!(["X"])));
+    assert_eq!((value(&s, a, "T"), value(&s, b, "T")), ("same".into(), "same".into()));
+    // One undo step for all of them.
+    s.undo().unwrap();
+    assert_eq!((value(&s, a, "T"), value(&s, b, "T")), ("a".into(), "b".into()));
+}
+
+#[test]
+fn attedit_among_several_handles_leaves_locked_references_alone_and_refuses_a_bad_request_whole() {
+    let mut s = with_block();
+    let a = handle(&insert(&mut s, 100.0, json!({"T": "a"})));
+    s.execute("layer.new", &json!({"name": "L", "current": true})).unwrap();
+    let b = handle(&insert(&mut s, 200.0, json!({"T": "b"})));
+    s.execute("layer.set", &json!({"name": "L", "locked": true})).unwrap();
+    let ids = json!([a.hex(), b.hex()]);
+    let r = s.execute("attedit", &json!({"handles": ids, "values": {"T": "new"}})).unwrap();
+    assert_eq!((r["changed"].clone(), r["locked"].clone()), (json!(1), json!(1)));
+    assert_eq!((value(&s, a, "T"), value(&s, b, "T")), ("new".into(), "b".into()));
+    // A request that cannot be done changes none of the references: a value too long for the second.
+    let before = (value(&s, a, "T"), value(&s, b, "T"));
+    let line = s.execute("line", &json!({"points": [[0, 50], [10, 50]]})).unwrap()["handles"][0].clone();
+    assert!(s.execute("attedit", &json!({"handles": [a.hex(), line], "values": {"T": "x"}})).is_err());
+    assert!(s.execute("attedit", &json!({"handles": [a.hex(), b.hex()], "values": {"T": "x".repeat(70_000)}})).is_err());
+    assert_eq!(before, (value(&s, a, "T"), value(&s, b, "T")));
+    // Every reference locked is refused; a place goes with one handle only.
+    assert!(s.execute("attedit", &json!({"handles": [b.hex()], "values": {"T": "x"}})).is_err());
+    assert!(s.execute("attedit", &json!({"handles": [a.hex(), b.hex()], "at": {"0": "x"}})).is_err());
+}

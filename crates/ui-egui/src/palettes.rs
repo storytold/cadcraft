@@ -1018,6 +1018,63 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.push_id(drawing, |ui| drawing_properties(app, ui));
 }
 
+/// The attributes the selected block references have, one row per tag (in any case): the value they
+/// share, `*VARIES*` where they differ or some reference has no attribute with the tag. An edit
+/// gives the value to every attribute with the tag, in every reference, into `att_set`.
+fn several_attribute_rows(
+    ui: &mut egui::Ui,
+    d: &cadcraft_doc::Drawing,
+    sel: &[cadcraft_engine::doc::Handle],
+    memo: &SelectionMemo,
+    ids: &[String],
+    att_set: &mut Option<Value>,
+    group: &dyn Fn(&mut egui::Ui, &str),
+) {
+    let rows: Vec<(String, String, bool)> = memo.get("insert.attributes", || {
+        // Per tag: each reference's value (None where it has no such attribute) and whether any
+        // of them can be edited here.
+        let mut rows: Vec<(String, Vec<Option<String>>, bool)> = Vec::new();
+        for (n, h) in sel.iter().enumerate() {
+            for a in cadcraft_engine::attributes(d, *h) {
+                let at = match rows.iter().position(|(t, _, _)| t.eq_ignore_ascii_case(&a.tag)) {
+                    Some(at) => at,
+                    None => {
+                        rows.push((a.tag.clone(), vec![None; sel.len()], false));
+                        rows.len() - 1
+                    }
+                };
+                // A reference with the tag twice shows its attributes' values when they agree.
+                let slot = &mut rows[at].1[n];
+                *slot = match slot.take() {
+                    Some(v) if v != a.value => Some(VARIES.to_string()),
+                    _ => Some(a.value.clone()),
+                };
+                rows[at].2 |= a.editable && !a.value.contains('\n');
+            }
+        }
+        rows.into_iter()
+            .map(|(tag, values, editable)| {
+                let first = values.first().cloned().flatten();
+                let shared = first.filter(|v| v != VARIES && values.iter().all(|x| x.as_deref() == Some(v.as_str())));
+                (tag, shared.unwrap_or_else(|| VARIES.to_string()), editable)
+            })
+            .collect()
+    });
+    if rows.is_empty() {
+        return;
+    }
+    group(ui, "Attributes");
+    for (tag, value, editable) in &rows {
+        data_row(ui, tag, |ui| {
+            if !editable {
+                value_box(ui, &value.replace('\n', " "), false, false);
+            } else if let Some(v) = edit_field(ui, ui.scope_id().with(("attvals", ids, tag)), value.clone()) {
+                *att_set = Some(json!({ "handles": ids, "values": { tag.clone(): v } }));
+            }
+        });
+    }
+}
+
 fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     properties_header(app, ui);
@@ -1709,6 +1766,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 num(ui, "Rotation", "rotation", rotation, &mut set, &mut bad, ids);
                 let scale = shared("insert.scale", &|k| if let EntityKind::Insert(i) = k { Some(realx(i.scale.x)) } else { None });
                 num(ui, "Scale", "scale", scale, &mut set, &mut bad, ids);
+                several_attribute_rows(ui, d, &sel, &memo, ids, &mut att_set, &group);
             }
             _ => {}
         }
@@ -1846,6 +1904,33 @@ mod tests {
         assert!(texts.iter().any(|t| t == "Rotación"), "the interface is translated; painted: {texts:?}");
         assert!(texts.iter().any(|t| t == "To"), "the tag is shown as it is; painted: {texts:?}");
         assert!(!texts.iter().any(|t| t == "A"), "the tag is not translated; painted: {texts:?}");
+    }
+
+    /// Several block references selected: one attributes row per tag, showing the value they share
+    /// or `*VARIES*`; an edit by tag, in any case, reaches every reference.
+    #[test]
+    fn several_block_references_show_one_attribute_row_per_tag() {
+        let mut app = CadApp::new(Session::default(), Services::default());
+        let mut hs = vec![app.run("line", json!({ "points": [[0, 0], [10, 0]] })).unwrap()["handles"][0].clone()];
+        for (tag, default) in [("SHARED", "same"), ("DIFFERS", "one")] {
+            hs.push(app.run("attdef", json!({ "tag": tag, "default": default, "at": [0, 1] })).unwrap()["handle"].clone());
+        }
+        app.run("block", json!({ "name": "B", "base": [0, 0], "handles": hs, "keep": "delete" })).unwrap();
+        let a = app.run("insert", json!({ "name": "B", "at": [0, 0] })).unwrap()["handle"].clone();
+        let b = app.run("insert", json!({ "name": "B", "at": [50, 0], "attribs": { "DIFFERS": "two" } })).unwrap()["handle"].clone();
+        app.run("select", json!({ "handles": [a.clone(), b.clone()] })).unwrap();
+
+        // The value is painted after its label.
+        let after = |texts: &[String], label: &str| texts.iter().position(|t| t == label).and_then(|i| texts.get(i + 1)).cloned();
+        let texts = painted_texts(&mut app, properties_section);
+        assert!(texts.iter().any(|t| t == "Attributes"), "painted: {texts:?}");
+        assert_eq!(after(&texts, "DIFFERS").as_deref(), Some(VARIES), "painted: {texts:?}");
+        assert_eq!(after(&texts, "SHARED").as_deref(), Some("same"), "painted: {texts:?}");
+
+        // Giving the tag one value to both references makes the row show it.
+        app.run("attedit", json!({ "handles": [a, b], "values": { "differs": "both" } })).unwrap();
+        let texts = painted_texts(&mut app, properties_section);
+        assert_eq!(after(&texts, "DIFFERS").as_deref(), Some("both"), "painted: {texts:?}");
     }
 
     /// Several dimensions selected: the Properties palette shows all of a dimension's properties,
