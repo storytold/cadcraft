@@ -101,8 +101,8 @@ fn translation_gaps() {
 }
 
 /// The labels the engine gives the Properties palette (`properties.describe`) for text, fit
-/// text, mtext and dimensions: group names, row labels and the labels of choices. Part of the
-/// report above.
+/// text, mtext, dimensions and layout viewports: group names, row labels and the labels of
+/// choices. Part of the report above.
 fn missing_property_labels(language: &str) -> Vec<String> {
     use cadcraft_engine::properties::{Kind, describe};
     let catalog = catalog(language).unwrap();
@@ -115,10 +115,14 @@ fn missing_property_labels(language: &str) -> Vec<String> {
     ] {
         s.execute(cmd, &p).unwrap();
     }
+    // A layout viewport is in its layout, not in model space.
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let viewport = s.execute("mview", &json!({ "p1": [0, 0], "p2": [200, 100] })).unwrap();
+    let viewport = viewport["viewports"][0].as_str().and_then(cadcraft_engine::doc::Handle::parse_hex);
     let d = s.doc().unwrap();
     let mut labels = BTreeSet::new();
-    for e in d.model.iter() {
-        for g in describe(d, &[e.handle], None).groups {
+    for handle in d.model.iter().map(|e| e.handle).chain(viewport) {
+        for g in describe(d, &[handle], None).groups {
             labels.insert(g.name.to_string());
             for r in g.rows {
                 labels.insert(r.label.to_string());
@@ -185,6 +189,7 @@ fn missing_marked_ui_literals(language: &str) -> BTreeSet<String> {
         "layers",
         "bedit",
         "palettes",
+        "managers/textstyle",
         "managers/dimstyle",
         "parametric",
         "quick",
@@ -338,6 +343,7 @@ fn assert_additional_locale_aliases() {
         ("he", &["he", "he-IL", "he_IL.UTF-8", "HE-il", " he-IL ", "iw", "iw-IL"]),
         ("ka", &["ka", "ka-GE", "ka_GE.UTF-8", "KA-ge", " ka-GE "]),
         ("ta", &["ta", "ta-IN", "ta_IN.UTF-8", "TA-in", " ta-LK ", "ta-SG", "ta_MY.UTF-8"]),
+        ("bn", &["bn", "bn-BD", "bn_BD.UTF-8", "BN-bd", " bn-IN "]),
         ("nl", &["nl", "nl-NL", "nl_NL.UTF-8", "NL-nl", " nl-BE ", "nl_BE.UTF-8"]),
         ("zh", &["zh", "zh-CN"]),
     ] {
@@ -349,20 +355,21 @@ fn assert_additional_locale_aliases() {
 
 fn assert_unrecognized_locale_tags() {
     // Look-alike codes, three-letter codes and endonyms pick nothing: `se` is Northern Sami.
-    let look_alikes = ["ua", "ukulele", "fi-FI", "", "garbage", "💙", "ptolemy", "cz", "csharp", "csomething", "italic"];
+    let look_alikes = ["ua", "ukulele", "", "garbage", "💙", "ptolemy", "cz", "csharp", "csomething", "italic"];
     let others = ["kr", "korean", "kotlin", "se", "swe", "svenska", "hun", "magyar", "tur", "türkçe", "elvish", "kat", "geo", "kab", "kartuli"];
     let tamil = ["tam", "tamil", "தமிழ்"];
-    for tag in look_alikes.into_iter().chain(others).chain(tamil) {
+    let bangla = ["ben", "bangla", "bengali", "বাংলা"];
+    for tag in look_alikes.into_iter().chain(others).chain(tamil).chain(bangla) {
         assert_eq!(locale_language(tag), None, "{tag}");
     }
 }
 
 fn assert_auto_locale_precedence() {
-    assert_eq!(Preference::Auto.resolve(&["fi-FI".into(), "pt-BR".into()]), "pt-BR");
+    assert_eq!(Preference::Auto.resolve(&["ja-JP".into(), "pt-BR".into()]), "pt-BR");
     assert_eq!(Preference::Auto.resolve(&["pl-PL".into(), "pt-BR".into()]), "pl");
     assert_eq!(Preference::Auto.resolve(&["fr-FR".into(), "pt-BR".into()]), "fr");
     assert_eq!(Preference::Auto.resolve(&["es-ES".into(), "pt-BR".into()]), "es");
-    let locales = vec!["fi-FI".into(), "uk-UA".into(), "en-US".into()];
+    let locales = vec!["ja-JP".into(), "uk-UA".into(), "en-US".into()];
     assert_eq!(Preference::Auto.resolve(&locales), "uk");
     assert_eq!(Preference::English.resolve(&locales), "en");
     assert_eq!(Preference::Auto.resolve(&["en-US".into(), "uk-UA".into()]), "en");
@@ -385,7 +392,7 @@ fn assert_preference_resolution(preference: Preference) {
     // A chosen language wins over the system's; Auto takes the first system language there is.
     assert_eq!(preference.resolve(&["uk-UA".into()]), preference.code());
     if preference != Preference::English && LANGUAGES.iter().any(|l| l.code == preference.code() && !l.source.is_empty()) {
-        assert_eq!(Preference::Auto.resolve(&["fi-FI".into(), preference.code().into(), "en-US".into()]), preference.code());
+        assert_eq!(Preference::Auto.resolve(&["ja-JP".into(), preference.code().into(), "en-US".into()]), preference.code());
     }
 }
 
@@ -625,17 +632,12 @@ fn dialogs_render_in_every_language_and_keep_their_source_ids() {
 #[test]
 fn interface_fonts_cover_every_letter_in_each_catalog() {
     for language in translated() {
-        let extra_font = ["ko", "zh", "ar", "he", "vi", "ka", "ta"].contains(&language.code);
+        let extra_font = ["ko", "zh", "ar", "he", "vi", "ka", "ta", "bn"].contains(&language.code);
         if extra_font && !crate::theme::can_show(language.code) {
             continue;
         }
         let ctx = egui::Context::default();
         crate::framework::install_headless(&ctx);
-        if extra_font {
-            crate::theme::install_fonts(&ctx, language.code);
-        }
-        let mut output = ctx.run_ui(Default::default(), |_| {});
-        output.textures_delta.clear();
         let letters: BTreeSet<char> = language
             .source
             .lines()
@@ -644,20 +646,44 @@ fn interface_fonts_cover_every_letter_in_each_catalog() {
             .flat_map(str::chars)
             .filter(|c| !c.is_ascii() && c.is_alphabetic())
             .collect();
-        let missing = ctx.fonts_mut(|view| {
-            let mut missing = Vec::new();
-            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-                // In egui 0.36, has_glyph can report a false negative for glyphs in the same
-                // face as the replacement character. Check the family's actual character maps.
-                let chars = view.characters(&family);
-                for c in &letters {
-                    if !chars.contains_key(c) {
-                        missing.push(format!("{family:?}: {c} (U+{:04X})", u32::from(*c)));
+        let collect_missing = |ctx: &egui::Context| {
+            ctx.fonts_mut(|view| {
+                let mut missing = Vec::new();
+                for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                    // In egui 0.36, has_glyph can report a false negative for glyphs in the same
+                    // face as the replacement character. Check the family's actual character maps.
+                    let chars = view.characters(&family);
+                    for c in &letters {
+                        if !chars.contains_key(c) {
+                            missing.push(format!("{family:?}: {c} (U+{:04X})", u32::from(*c)));
+                        }
                     }
                 }
+                missing
+            })
+        };
+        let missing = if extra_font {
+            crate::theme::install_fonts(&ctx, language.code);
+            let sample: String = letters.iter().copied().collect();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            let mut passes = 0;
+            loop {
+                let mut output = ctx.run_ui(Default::default(), |ui| {
+                    ui.label(&sample);
+                });
+                output.textures_delta.clear();
+                passes += 1;
+                let missing = collect_missing(&ctx);
+                if (passes >= 3 && missing.is_empty()) || std::time::Instant::now() >= deadline {
+                    break missing;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            missing
-        });
+        } else {
+            let mut output = ctx.run_ui(Default::default(), |_| {});
+            output.textures_delta.clear();
+            collect_missing(&ctx)
+        };
         assert!(missing.is_empty(), "{}: missing glyphs: {}", language.code, missing.join(", "));
     }
 }
@@ -706,20 +732,34 @@ fn korean_ui_fonts_cover_the_language_picker_in_both_families() {
     assert_eq!(with_language("en", || Preference::Korean.name()), if english { "한국어" } else { "Korean" });
     assert_eq!(with_language("ko", || Preference::Korean.name()), "한국어");
     crate::theme::install_fonts(&ctx, if english { "en" } else { "ko" });
-    let mut output = ctx.run_ui(Default::default(), |_| {});
-    output.textures_delta.clear();
-    let missing = ctx.fonts_mut(|view| {
-        let mut missing = Vec::new();
-        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-            let chars = view.characters(&family);
-            for c in "한국어".chars() {
-                if !chars.contains_key(&c) {
-                    missing.push(format!("{family:?}: {c}"));
+    let collect_missing = |ctx: &egui::Context| {
+        ctx.fonts_mut(|view| {
+            let mut missing = Vec::new();
+            for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+                let chars = view.characters(&family);
+                for c in "한국어".chars() {
+                    if !chars.contains_key(&c) {
+                        missing.push(format!("{family:?}: {c}"));
+                    }
                 }
             }
+            missing
+        })
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let mut passes = 0;
+    let missing = loop {
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            ui.label("한국어");
+        });
+        output.textures_delta.clear();
+        passes += 1;
+        let missing = collect_missing(&ctx);
+        if (passes >= 3 && missing.is_empty()) || std::time::Instant::now() >= deadline {
+            break missing;
         }
-        missing
-    });
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    };
     assert!(missing.is_empty(), "missing Korean picker glyphs: {}", missing.join(", "));
 }
 
@@ -748,7 +788,9 @@ fn production_font_chain_covers_latin_and_shortcut_symbols() {
     let ctx = egui::Context::default();
     crate::framework::install_headless(&ctx);
     crate::theme::install_fonts(&ctx, "en");
-    let mut output = ctx.run_ui(Default::default(), |_| {});
+    let mut output = ctx.run_ui(Default::default(), |ui| {
+        ui.label("\u{2318}");
+    });
     output.textures_delta.clear();
     ctx.fonts_mut(|view| {
         for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
@@ -757,7 +799,7 @@ fn production_font_chain_covers_latin_and_shortcut_symbols() {
             }
         }
         // Proportional shortcut labels (`Button::shortcut_text` and the translated menus) use
-        // these symbols: ⌘ from the monochrome icon face, ⇧ from Hack as a bounded fallback.
+        // these symbols: ⌘ from `emoji-icon-font`, ↩ from Noto Emoji, ⇧ from Hack as a bounded fallback.
         for c in ['\u{2318}', '\u{21e7}', '\u{21a9}', '\u{2026}', '\u{2212}'] {
             assert!(view.has_glyph(&egui::FontId::proportional(12.0), c), "U+{:04X} missing in Proportional", c as u32);
         }
@@ -808,6 +850,33 @@ fn tamil_takes_two_forms_and_needs_a_tamil_font() {
     } else {
         assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("No Tamil font")));
         assert_eq!(with_language("ta", || Preference::Tamil.name()), "Tamil");
+    }
+}
+
+/// Bangla has one form for every count, and shows only with a font that has its letters; only the
+/// Bangla interface loads one, so the picker writes বাংলা there and Bangla in every other. Without
+/// a font the interface stays English and choosing Bangla says why.
+#[test]
+fn bangla_takes_one_form_and_needs_a_bangla_font() {
+    assert_eq!(Preference::parse("bn"), Some(Preference::Bangla));
+    assert_eq!(Preference::Bangla.native_name(), "বাংলা");
+    with_language("bn", || {
+        for n in [1, 5] {
+            assert_eq!(count(n, "{n} commit", "{n} commits"), format!("{n}টি কমিট"));
+        }
+        assert_eq!(t("Layers"), "লেয়ার");
+    });
+    assert_eq!(with_language("en", || Preference::Bangla.name()), "Bangla");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    let r = app.run("ui.language", json!({"lang": "bn"})).unwrap();
+    let shown = crate::theme::can_show("bn");
+    assert_eq!(r["interfaceLanguage"], "bn");
+    assert_eq!(r["shown"], if shown { "bn" } else { "en" });
+    if shown {
+        assert_eq!(with_language("bn", || Preference::Bangla.name()), "বাংলা");
+    } else {
+        assert!(app.status.as_ref().is_some_and(|(s, _)| s.contains("No Bangla font")));
+        assert_eq!(with_language("bn", || Preference::Bangla.name()), "Bangla");
     }
 }
 
@@ -937,4 +1006,115 @@ fn dutch_and_european_portuguese_registration_and_plurals() {
     assert_eq!(((nl.plural)(0), (nl.plural)(1), (nl.plural)(2)), (1, 0, 1));
     assert_eq!(((pt_pt.plural)(0), (pt_pt.plural)(1), (pt_pt.plural)(2)), (1, 0, 1));
     assert_eq!(((pt_br.plural)(0), (pt_br.plural)(1), (pt_br.plural)(2)), (0, 0, 1));
+}
+
+#[test]
+fn finnish_locales_preferences_and_plural_forms() {
+    for tag in ["fi", "fi-FI", "fi_FI.UTF-8", "FI-fi", " fi-FI "] {
+        assert_eq!(locale_language(tag), Some("fi"), "{tag}");
+    }
+    // `fil` is Filipino and `fin` the three-letter code; neither picks Finnish. `sv-FI` stays Swedish.
+    for tag in ["fil", "fin", "suomi"] {
+        assert_eq!(locale_language(tag), None, "{tag}");
+    }
+    assert_eq!(locale_language("sv-FI"), Some("sv"));
+    assert_eq!(Preference::parse("fi"), Some(Preference::Finnish));
+    assert_eq!(Preference::Finnish.name(), "Suomi");
+    assert_eq!(Preference::Finnish.resolve(&["en-US".into()]), "fi");
+    assert_eq!(Preference::Auto.resolve(&["ja-JP".into(), "fi-FI".into(), "en-US".into()]), "fi");
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.interface_language = Preference::Finnish;
+    let mut restored = CadApp::new(Session::new(), Services::default());
+    restored.load_prefs(&app.prefs_json());
+    assert_eq!(restored.ui.interface_language, Preference::Finnish);
+    with_language("fi", || {
+        for n in [0, 1, 2, 5, 21, u64::MAX] {
+            // Other numbers than 1 take the partitive singular: 1 osallistuja, 2 osallistujaa.
+            let (contributor, commit) = if n == 1 { ("osallistuja", "kommitti") } else { ("osallistujaa", "kommittia") };
+            assert_eq!(count(n, "{n} contributor", "{n} contributors"), format!("{n} {contributor}"));
+            assert_eq!(count(n, "{n} commit", "{n} commits"), format!("{n} {commit}"));
+        }
+        assert_eq!(format("Current: {color}", &[("color", "{n} Open".into())]), "Nykyinen: {n} Open");
+    });
+}
+
+#[test]
+fn finnish_menu_headings_keep_object_labels() {
+    with_language("fi", || {
+        assert_eq!(menu("Dimension"), "Mitoitus");
+        assert_eq!(t("Dimension"), "Mitta");
+        assert_eq!(menu("View"), "Näytä");
+        assert_eq!(menu("Draw"), "Piirrä");
+        assert_eq!(menu("Edit"), "Muokkaa");
+        assert_eq!(menu("Modify"), "Muuta");
+        assert_eq!(menu("File"), "Tiedosto");
+        // Every menu bar heading reads differently.
+        let headings: BTreeSet<_> = crate::menus::MENUS.iter().map(|m| menu(m)).collect();
+        assert_eq!(headings.len(), crate::menus::MENUS.len());
+    });
+}
+
+#[test]
+fn live_finnish_switch_preserves_drawing_command_and_saved_choice() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.ui.in_window_menu = true;
+    app.session.state_mut().unwrap().title = "Open".into();
+    let ctx = egui::Context::default();
+    crate::framework::install_headless(&ctx);
+    app.logic(&ctx);
+    assert!(render(&mut app, &ctx).contains("Properties"));
+    app.start("line");
+    let prompt = crate::control::cmdline_state(&app);
+    let commands = crate::control::all_commands(&app);
+    app.run("ui.language", json!({"lang":"fi"})).unwrap();
+    let text = render(&mut app, &ctx);
+    for label in ["Ominaisuudet", "Tiedosto", "Näytä", "Piirrä", "Mitoitus", "Määritä ensimmäinen piste"] {
+        assert!(text.contains(label), "missing {label}: {text}");
+    }
+    assert_eq!(app.language(), "fi");
+    assert_eq!(app.session.state().unwrap().title, "Open");
+    assert_eq!(crate::control::cmdline_state(&app), prompt);
+    assert_eq!(crate::control::all_commands(&app), commands);
+    app.run("ui.language", json!({"lang":"en"})).unwrap();
+    assert!(render(&mut app, &ctx).contains("Properties"));
+}
+
+#[test]
+fn finnish_dialogs_render_with_stable_ids() {
+    for (dialog, heading) in [
+        ("dsettings", "Piirtoasetukset"),
+        ("about", "Tietoja CADCraftista"),
+        ("commands", "Komentojen viiteopas"),
+        ("layers", "Tasojen ominaisuuksien hallinta"),
+        ("qselect", "Pikavalinta"),
+        ("parameters", "Parametrien hallinta"),
+        ("language", "Suomi"),
+        ("options:preferences", "Käyttäjän asetukset"),
+    ] {
+        let mut app = CadApp::new(Session::new(), Services::default());
+        app.ui.interface_language = Preference::Finnish;
+        app.ui.dialog = Some(dialog.into());
+        let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
+        app.logic(&ctx);
+        let text = render(&mut app, &ctx);
+        assert!(text.contains(heading), "{dialog}: {text}");
+        assert_eq!(app.ui.dialog.as_deref(), Some(dialog));
+    }
+}
+
+#[test]
+fn default_fonts_cover_finnish_letters_and_quotes() {
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(Default::default(), |_| {});
+    output.textures_delta.clear();
+    let letters: BTreeSet<_> = "ÄÖÅäöåŠšŽž”–".chars().collect();
+    ctx.fonts_mut(|view| {
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            let chars = view.characters(&family);
+            for c in &letters {
+                assert!(chars.contains_key(c), "missing {c} in {family:?}");
+            }
+        }
+    });
 }

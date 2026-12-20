@@ -56,7 +56,10 @@ pub struct Header {
 
 impl Header {
     pub fn get(&self, name: &str) -> Option<&HVal> {
-        self.vars.get(&name.trim_start_matches('$').to_ascii_uppercase())
+        let name = name.trim_start_matches('$');
+        // Names are stored upper case; most callers ask in upper case already, and the renderer
+        // asks for every object it draws, so only another case is copied.
+        if name.bytes().any(|b| b.is_ascii_lowercase()) { self.vars.get(&name.to_ascii_uppercase()) } else { self.vars.get(name) }
     }
     pub fn set(&mut self, name: &str, v: HVal) {
         self.vars.insert(name.trim_start_matches('$').to_ascii_uppercase(), v);

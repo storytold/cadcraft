@@ -61,9 +61,13 @@ pub enum Preference {
     Dutch,
     #[serde(rename = "pt-PT")]
     Portuguese,
+    #[serde(rename = "fi")]
+    Finnish,
+    #[serde(rename = "bn")]
+    Bangla,
 }
 impl Preference {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 27] = [
         Self::Auto,
         Self::English,
         Self::Greek,
@@ -89,12 +93,14 @@ impl Preference {
         Self::Tamil,
         Self::Dutch,
         Self::Portuguese,
+        Self::Finnish,
+        Self::Bangla,
     ];
 
     /// Every preference in the order the Interface Language dialog lists them: Auto, then English
     /// (the source language), then the rest by the language's own name with accents folded, so
     /// Čeština sits under C and Magyar under M. Names in other scripts follow the Latin ones in
-    /// code point order: Greek, Cyrillic, Hebrew, Arabic, Tamil, Georgian, then the CJK languages.
+    /// code point order: Greek, Cyrillic, Hebrew, Arabic, Bangla, Tamil, Georgian, then the CJK languages.
     /// The order follows the registry's native name even where the dialog shows an English label
     /// instead (Korean without a Hangul face), so the list does not reorder when a font appears.
     pub fn for_picker() -> Vec<Self> {
@@ -144,6 +150,8 @@ impl Preference {
             Self::Tamil => "ta",
             Self::Dutch => "nl",
             Self::Portuguese => "pt-PT",
+            Self::Finnish => "fi",
+            Self::Bangla => "bn",
         }
     }
 
@@ -208,6 +216,15 @@ impl Preference {
             }
             Self::Dutch => "Nederlands",
             Self::Portuguese => "Português (Portugal)",
+            Self::Finnish => "Suomi",
+            // Its letters need a Bangla font, loaded only in the Bangla interface, as for Tamil.
+            Self::Bangla => {
+                if crate::theme::shows_bangla(CURRENT.with(Cell::get)) {
+                    "বাংলা"
+                } else {
+                    "Bangla"
+                }
+            }
         }
     }
 
@@ -247,6 +264,8 @@ impl Preference {
             Self::Dutch => "nl",
             Self::Portuguese => "pt-PT",
             Self::Auto => locales.iter().find_map(|s| resolve_locale(s, language_is_available)).unwrap_or("en"),
+            Self::Finnish => "fi",
+            Self::Bangla => "bn",
         }
     }
 }
@@ -262,7 +281,7 @@ pub struct Language {
     catalog: OnceLock<Catalog<'static>>,
 }
 
-pub static LANGUAGES: [Language; 24] = [
+pub static LANGUAGES: [Language; 26] = [
     Language { code: "en", name: "English", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     Language { code: "pl", name: "Polski", source: include_str!("i18n/pl.tsv"), plural: plural_pl, plural_forms: 3, catalog: OnceLock::new() },
     // Greek: one for exactly 1; other for zero and all other integer counts.
@@ -331,12 +350,20 @@ pub static LANGUAGES: [Language; 24] = [
     Language {
         code: "ta", name: "தமிழ்", source: include_str!("i18n/ta.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new()
     },
+    // বাংলা (Bangla) keeps a noun unchanged after a counted number ("৩টি কমিট"), so like Korean it
+    // has one form. Its letters come from an installed Bangla font or the craft-fonts `Beng` face
+    // (`theme::can_show`).
+    Language {
+        code: "bn", name: "বাংলা", source: include_str!("i18n/bn.tsv"), plural: plural_ko, plural_forms: 1, catalog: OnceLock::new()
+    },
     // Dutch integer plurals follow the English rule: one (1), other.
     // Catalog lives in storytold/craft-i18n (`locales/nl/cadcraft.tsv`); falls back to English until cutover.
     Language { code: "nl", name: "Nederlands", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
     // European Portuguese integer plurals (CLDR `pt-PT`): one (1), other.
     // Catalog lives in storytold/craft-i18n (`locales/pt-pt/cadcraft.tsv`); falls back to English until cutover.
     Language { code: "pt-PT", name: "Português (Portugal)", source: "", plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
+    // Finnish plurals follow the English rule: one (1), other (partitive singular after the number).
+    Language { code: "fi", name: "Suomi", source: include_str!("i18n/fi.tsv"), plural: plural_en, plural_forms: 2, catalog: OnceLock::new() },
 ];
 
 /// BCP 47 and POSIX locale tags, including `uk-UA`, `uk_UA.UTF-8`, `pt_BR.UTF-8`, `pt-PT`
@@ -631,6 +658,7 @@ mod picker_order_tests {
         assert!(pos(Preference::Swedish) < pos(Preference::Vietnamese), "Tiếng Việt sorts under T");
         assert!(pos(Preference::Vietnamese) < pos(Preference::Turkish), "Tiếng comes before Türkçe");
         assert!(pos(Preference::Arabic) < pos(Preference::Tamil) && pos(Preference::Tamil) < pos(Preference::Georgian), "தமிழ் sorts by code point");
+        assert!(pos(Preference::Arabic) < pos(Preference::Bangla) && pos(Preference::Bangla) < pos(Preference::Tamil), "বাংলা sorts by code point");
         assert_eq!(name_sort_key("Türkçe"), "turkce");
     }
 }

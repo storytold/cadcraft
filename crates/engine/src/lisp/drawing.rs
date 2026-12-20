@@ -96,7 +96,7 @@ pub fn command(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
             }
             Value::Str(s) => {
                 let r = if ctx.s.running.is_none() {
-                    if s.trim().is_empty() { Ok(()) } else { ctx.s.start_programmatic(s) }
+                    if s.trim().is_empty() { Ok(()) } else { ctx.s.start_programmatic(&command_line_form(s)) }
                 } else if s.is_empty() {
                     ctx.s.input(Input::Enter)
                 } else {
@@ -140,6 +140,20 @@ pub fn command(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
         }
     }
     Ok(Flow::Value(Value::Nil))
+}
+
+/// The command `command` starts for `name`: BLOCK (any of its names, with or without `'`, `_`/`.`)
+/// starts its command-line form -BLOCK, which erases the selected objects once the block is
+/// defined; typed at Command:, BLOCK converts them into a reference. Only BLOCK is mapped: other
+/// dash twins (-ARRAY…) are not what `command` runs for the plain name.
+fn command_line_form(name: &str) -> String {
+    let trimmed = name.trim();
+    let (prefix, rest) = match trimmed.strip_prefix('\'') {
+        Some(rest) => ("'", rest),
+        None => ("", trimmed),
+    };
+    let id = crate::cmd::resolve_alias(&rest.trim_start_matches(['_', '.']).to_ascii_lowercase());
+    if id == "block" { format!("{prefix}-block") } else { name.to_string() }
 }
 
 fn feed(s: &mut Session, input: Input) {
@@ -286,7 +300,7 @@ fn convert_angles(kind: &str, tags: &mut [Tag], f: fn(f64) -> f64) {
 
 fn tag_value(t: &Tag) -> Value {
     match &t.value {
-        craft_dxf::Value::Str(s) | craft_dxf::Value::Hex(s) => Value::str(s),
+        craft_dxf::Value::Str(s) | craft_dxf::Value::Hex(s) | craft_dxf::Value::Invalid(s) => Value::str(s),
         craft_dxf::Value::Real(r) => Value::Real(*r),
         craft_dxf::Value::Int(i) => Value::Int(i32::try_from(*i).unwrap_or(if *i < 0 { i32::MIN } else { i32::MAX })),
         craft_dxf::Value::Bool(b) => Value::Int(i32::from(*b)),
@@ -661,7 +675,7 @@ fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
                     if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind
                         && let Some(a) = i.attribs.get_mut(slot)
                     {
-                        a.text.value = value.clone();
+                        crate::cmd::blocks::attedit::set_value(&mut a.text, value.clone());
                     }
                 })
                 .is_ok()
@@ -669,7 +683,19 @@ fn entmod_attrib(ctx: &mut Ctx<'_>, list: &Value, name: RecordName) -> Value {
             if ok {
                 ctx.s.touch();
             }
-            if ok { list.clone() } else { Value::Nil }
+            if ok {
+                // Return the record as it now stands (its group 10 may have moved
+                // with the baseline recompute), not the submitted list. Deliberate
+                // divergence from the other entmod paths, which return the argument:
+                // a submitted list here would present a stale group 10 that the
+                // next entget contradicts. (Not checked against AutoCAD.)
+                match ctx.s.doc().ok().and_then(|d| record_list(d, name, owner, slot)) {
+                    Some((fresh, _)) => fresh,
+                    None => Value::Nil,
+                }
+            } else {
+                Value::Nil
+            }
         }
     }
 }
@@ -836,6 +862,9 @@ pub fn regapp(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     Ok(Flow::Value(Value::str(name.trim())))
 }
 
+/// The most bytes of text `textbox` measures.
+const MAX_TEXTBOX_TEXT: usize = 64 << 10;
+
 /// `(textbox elist)`: the smallest box around a TEXT that `elist` describes (an `entget` list, or
 /// a partial one with at least the string, group 1), as its lower-left and upper-right corners
 /// relative to the insertion point, the text unrotated and left-justified. Groups the list
@@ -855,6 +884,13 @@ pub fn textbox(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
     let group = |code: i32| list.iter().find(|p| matches!(p.car(), Value::Int(c) if c == code)).map(|p| p.cdr());
     if group(1).is_none() || group(0).is_some_and(|k| !matches!(&k, Value::Str(s) if s.eq_ignore_ascii_case("TEXT"))) {
         return nil();
+    }
+    // Shaping makes many points for each character, which the run's string budget does not
+    // count: a text too long to measure in bounded memory is an error, not a box.
+    if let Some(Value::Str(s)) = group(1)
+        && s.len() > MAX_TEXTBOX_TEXT
+    {
+        return Err(LispError::new(format!("textbox: text longer than {MAX_TEXTBOX_TEXT} bytes")));
     }
     let Ok(d) = ctx.s.doc() else { return nil() };
     let style = match group(7) {
@@ -1953,7 +1989,10 @@ pub fn trans(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> {
 /// What `(load name)` reads: a file loaded through APPLOAD (the web), or one on disk, with
 /// `.lsp` added when the name has no extension.
 pub fn load_source(s: &Session, name: &str) -> Option<String> {
-    if let Some(t) = s.lisp_file(name) {
+    // An absolute path names a file first: an APPLOAD entry sharing its base name is only the
+    // fallback when no such file is on disk (a file registered where there is no file system).
+    let absolute = std::path::Path::new(name).is_absolute();
+    if !absolute && let Some(t) = s.lisp_file(name) {
         return Some(t);
     }
     let candidates =
@@ -1964,8 +2003,16 @@ pub fn load_source(s: &Session, name: &str) -> Option<String> {
     // `(load "tools")` (#1927). Without a support folder (the command-line tool, which has no
     // startup files) a relative name is read as given.
     let dir = match s.lisp_support_dir() {
-        Some(d) if !std::path::Path::new(name).is_absolute() => d,
-        _ => return read_module(candidates.iter().map(std::path::PathBuf::from)),
+        Some(d) if !absolute => d,
+        // A path in the support folder (an autoload target, see [`support_file`]) names that file
+        // only: an APPLOAD entry of the same base name from another folder is not it.
+        _ => {
+            let in_support = s
+                .lisp_support_dir()
+                .is_some_and(|d| std::path::Path::new(name).starts_with(std::path::absolute(d).unwrap_or_else(|_| d.to_path_buf())));
+            return read_module(candidates.iter().map(std::path::PathBuf::from))
+                .or_else(|| if absolute && !in_support { s.lisp_file(name) } else { None });
+        }
     };
     // A relative name stays inside the support folder: plain folder and file names only. `..` would
     // climb out of it, and on Windows a rooted name (`\tools`) or a drive-relative one (`C:tools`,
@@ -1975,6 +2022,30 @@ pub fn load_source(s: &Session, name: &str) -> Option<String> {
         return None;
     }
     read_module(candidates.iter().map(|c| dir.join(c)))
+}
+
+/// `name` in the support folder, as an absolute path, when a file it names is there: what an
+/// autoload registration loads, so an APPLOAD entry of the same base name cannot take its place.
+/// The path keeps `name` as given, so loading it tries the candidates in `load_source`'s order
+/// (`name.lsp`, then `name`) and falls back between them as a relative load does. `None` for an
+/// absolute path, no support folder, no such file there, or a folder path that is not valid UTF-8
+/// (the relative name, loaded as before, keeps the native path intact).
+pub fn support_file(s: &Session, name: &str) -> Option<String> {
+    // Plain folder and file names only, as `load_source` takes: `..` would climb out of the folder,
+    // and an absolute or rooted name would replace it.
+    use std::path::Component;
+    if !std::path::Path::new(name).components().all(|c| matches!(c, Component::Normal(_) | Component::CurDir)) {
+        return None;
+    }
+    let dir = s.lisp_support_dir()?;
+    let candidates =
+        if std::path::Path::new(name).extension().is_none() { vec![format!("{name}.lsp"), name.to_string()] } else { vec![name.to_string()] };
+    // Stating a candidate on a network path contacts its host: ask first, as `resolve_name_ignoring_case` does.
+    if !candidates.iter().map(|c| dir.join(c)).any(|p| crate::file_access::check_read(&p).is_ok() && p.is_file()) {
+        return None;
+    }
+    let p = dir.join(name);
+    std::path::absolute(&p).unwrap_or(p).to_str().map(str::to_owned)
 }
 
 /// Read the first candidate that exists, trying each exact name first. A module written on Windows
@@ -2071,6 +2142,27 @@ mod case_lookup_tests {
 #[cfg(test)]
 mod budget_tests {
     use super::*;
+
+    #[test]
+    fn autoload_prefers_the_support_folder_file() {
+        let dir = std::env::temp_dir().join(format!("cadcraft-lisp-support-file-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("lazy.lsp"), "").unwrap();
+        let mut s = Session::new();
+        assert_eq!(support_file(&s, "lazy"), None);
+        s.set_lisp_support_dir(Some(dir.clone()));
+        // The name as given: loading it tries `lazy.lsp`, then `lazy`, as a relative load does.
+        assert_eq!(support_file(&s, "lazy"), Some(dir.join("lazy").to_string_lossy().into_owned()));
+        assert_eq!(load_source(&s, &support_file(&s, "lazy").unwrap()).as_deref(), Some(""));
+        assert_eq!(support_file(&s, "other"), None);
+        assert_eq!(support_file(&s, dir.join("lazy.lsp").to_str().unwrap()), None);
+        // A name climbing out of the folder is refused, even when the file it names exists.
+        let outside = dir.with_extension("lsp");
+        std::fs::write(&outside, "").unwrap();
+        assert_eq!(support_file(&s, &format!("../{}", dir.file_name().unwrap().to_string_lossy())), None);
+        let _ = std::fs::remove_file(&outside);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// One 64 KB string occurring many times is charged by its length each time.
     #[test]

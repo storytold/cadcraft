@@ -7,6 +7,8 @@
 //! [`Session::input`], [`Session::cmdline`]) exactly like typing at AutoCAD's command line.
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 #![forbid(unsafe_code)]
+#[cfg(not(target_arch = "wasm32"))]
+pub mod agent_settings;
 pub mod array_live;
 
 pub mod assoc;
@@ -18,6 +20,7 @@ pub mod blockedit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod capped_read;
 pub mod cmd;
+pub mod disk_stamp;
 pub mod doc_path;
 pub mod drawlock;
 pub mod file_access;
@@ -26,6 +29,7 @@ pub mod grip_dims;
 pub mod grips;
 mod guard;
 pub mod keyboard;
+pub mod launch_defaults;
 pub mod lisp;
 pub mod mtext_edit;
 pub mod pointmod;
@@ -60,6 +64,13 @@ pub use cmd::blocks::attedit::{AttributeRow, attributes};
 pub use cmd::hatch::{HatchPicks, PatternChoice, PickMode, pattern_choices, pattern_choices_in, register_drawing_patterns};
 pub use cmd::{CommandInfo, CommandSpec, command_specs, find_command};
 pub use prompt::{Accept, AttribAsk, AttribEntry, DisplayOnly, Drag, EditorKind, Input, Interactive, Picker, Prompt, Step, TextEditor};
+
+/// The most selected objects [`Session::selection_anno_others`] shows at their other scales (as
+/// grips, a big selection is drawn without them).
+pub const MAX_ANNO_OTHERS: usize = 200;
+/// The most faded representations [`Session::selection_anno_others`] makes for a whole selection
+/// (each selected object can support many scales).
+pub const MAX_ANNO_FADED: usize = 1000;
 
 mod doc_state;
 mod error;
@@ -292,6 +303,15 @@ impl Session {
     pub fn state_mut(&mut self) -> Result<&mut DocState> {
         self.docs.get_mut(self.active).ok_or(EngineError::NoDocument)
     }
+    pub fn try_state(&self) -> Option<&DocState> {
+        self.docs.get(self.active)
+    }
+    pub fn try_state_mut(&mut self) -> Option<&mut DocState> {
+        self.docs.get_mut(self.active)
+    }
+    pub fn try_doc(&self) -> Option<&Drawing> {
+        self.try_state().map(|st| &*st.doc)
+    }
     pub fn doc(&self) -> Result<&Drawing> {
         Ok(&self.state()?.doc)
     }
@@ -386,10 +406,47 @@ impl Session {
 
     /// Add an entity to the current space with current properties.
     pub fn add_entity(&mut self, kind: EntityKind) -> Result<Handle> {
-        let common = self.current_common();
+        self.add_entity_on(kind, None)
+    }
+
+    /// Add a new dimension: like [`Session::add_entity`], on the DIMLAYER layer when one is set.
+    pub fn add_dimension(&mut self, kind: EntityKind) -> Result<Handle> {
+        let layer = Some(self.settings.dimlayer.clone()).filter(|l| !l.is_empty());
+        self.add_entity_on(kind, layer.as_deref())
+    }
+
+    /// Add an entity to the current space with current properties, except its layer: `layer`
+    /// names the one to put it on (made when the drawing has none of that name), `None` is the
+    /// current layer.
+    pub fn add_entity_on(&mut self, kind: EntityKind, layer: Option<&str>) -> Result<Handle> {
+        let mut common = self.current_common();
+        // The layer made here, to take it away again if the entity cannot be added.
+        let mut made: Option<String> = None;
+        if let Some(name) = layer {
+            let d = self.doc_mut()?;
+            // An existing layer keeps its own spelling: names match without case.
+            common.layer = match d.layer(name) {
+                Some(existing) => existing.name.clone(),
+                None => {
+                    d.ensure_layer(name);
+                    made = Some(name.to_string());
+                    name.to_string()
+                }
+            };
+        }
+        let h = self.add_entity_with(kind, common);
+        if h.is_err()
+            && let Some(name) = made
+            && let Ok(d) = self.doc_mut()
+        {
+            d.layers.retain(|l| l.name != name);
+        }
+        h
+    }
+
+    fn add_entity_with(&mut self, kind: EntityKind, mut common: Common) -> Result<Handle> {
         let space = self.space();
         let true_color = self.doc()?.header.get("CECOLOR_RGB").and_then(|v| v.as_i64());
-        let mut common = common;
         if let Some(rgb) = true_color {
             common.color = cadcraft_color::Color::True(cadcraft_color::Rgb::from_u32(rgb as u32));
         }
