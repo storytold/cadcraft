@@ -348,7 +348,7 @@ impl OffsetM {
 /// OFFSET's remembered options: erase the source (OFFSETERASE) and put copies on the current
 /// layer instead of the source's (kept in the drawing header beside it).
 fn offset_options(s: &Session) -> (bool, bool) {
-    s.doc().map(|d| (d.header.i64("OFFSETERASE", 0) != 0, d.header.i64("OFFSETLAYER", 0) != 0)).unwrap_or((false, false))
+    s.try_doc().map(|d| (d.header.i64("OFFSETERASE", 0) != 0, d.header.i64("OFFSETLAYER", 0) != 0)).unwrap_or((false, false))
 }
 
 impl Interactive for OffsetM {
@@ -378,7 +378,7 @@ impl Interactive for OffsetM {
             "Current settings: Erase source={}  Layer={}  OFFSETGAPTYPE={}",
             if erase { "Yes" } else { "No" },
             if current { "Current" } else { "Source" },
-            s.doc().map(|d| d.header.i64("OFFSETGAPTYPE", 0)).unwrap_or(0)
+            s.try_doc().map(|d| d.header.i64("OFFSETGAPTYPE", 0)).unwrap_or(0)
         ));
         Ok(Step::Continue)
     }
@@ -401,7 +401,7 @@ impl Interactive for OffsetM {
             }
             None => {}
         }
-        let last = s.doc().map(|d| d.header.f64("OFFSETDIST", -1.0)).unwrap_or(-1.0);
+        let last = s.try_doc().map(|d| d.header.f64("OFFSETDIST", -1.0)).unwrap_or(-1.0);
         if self.dist.is_none()
             && !self.through
             && let Some(base) = self.distance_first
@@ -491,9 +491,10 @@ impl Interactive for OffsetM {
             (_, Input::Keyword(k)) if k == "Undo" => {
                 match self.undo.pop() {
                     Some((doc, picked)) => {
-                        // Settings changed meanwhile stay.
+                        // Settings changed meanwhile stay. The drawing put back is an earlier
+                        // one: names of INSERT records end with it.
                         let header = s.doc()?.header.clone();
-                        s.state_mut()?.doc = doc;
+                        s.state_mut()?.restore_drawing(doc);
                         s.doc_mut()?.header = header;
                         self.picked = if self.multiple { picked } else { None };
                         if self.picked.is_none() {

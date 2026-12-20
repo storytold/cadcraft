@@ -40,6 +40,37 @@ pub fn is_locked(s: &Session, h: Handle) -> bool {
     s.doc().ok().is_some_and(|d| d.entity(h).and_then(|e| d.layer(&e.common.layer)).is_some_and(|l| l.locked) || super::blocks::refedit::locked(d, h))
 }
 
+// ---------------- JOIN and PEDIT's rule for a connected end ----------------
+
+/// Whether an object faces down: an arc or a polyline whose normal points down Z (a line faces up
+/// whatever its normal does). AutoCAD 2024 joins a line with normal 0,0,-1 to a polyline facing up,
+/// and no line to a polyline facing down (measured).
+pub(crate) fn faces_down(e: &Entity) -> bool {
+    !matches!(e.kind, EntityKind::Line(_)) && e.common.extrusion.z < 0.0
+}
+
+/// An object's two ends' world heights: a line's own Z, an arc's centre Z, a polyline's elevation
+/// (negated for one facing down); `(0, 0)` for anything else.
+pub(crate) fn end_heights(e: &Entity) -> (f64, f64) {
+    match &e.kind {
+        EntityKind::Line(l) => (l.a.z, l.b.z),
+        // An arc's centre is in world coordinates.
+        EntityKind::Arc(a) => (a.center.z, a.center.z),
+        // A polyline's elevation runs along its normal.
+        EntityKind::LwPolyline(p) => {
+            let z = if faces_down(e) { -p.elevation } else { p.elevation };
+            (z, z)
+        }
+        _ => (0.0, 0.0),
+    }
+}
+
+/// Whether two ends meet: in plan within `plan_tol` and, when `height_tol` is given, at the same
+/// height within it.
+pub(crate) fn ends_meet(p: (Vec2, f64), q: (Vec2, f64), plan_tol: f64, height_tol: Option<f64>) -> bool {
+    p.0.near(q.0, plan_tol) && height_tol.is_none_or(|tol| (p.1 - q.1).abs() < tol)
+}
+
 // ---------------- arc constructions ----------------
 
 pub(crate) fn finite_arc(a: Arc) -> Option<Arc> {
@@ -343,6 +374,11 @@ fn eq_variants(o: &TanObj) -> Vec<Eq3> {
 
 /// Circle tangent to three objects, nearest the pick points (Newton on all sign combinations).
 pub fn ttt(objs: [(TanObj, Vec2); 3]) -> Option<Circle> {
+    ttt_where(objs, |_| true)
+}
+
+/// [`ttt`] among the circles `ok` accepts.
+pub fn ttt_where(objs: [(TanObj, Vec2); 3], ok: impl Fn(&Circle) -> bool) -> Option<Circle> {
     let [(o1, p1), (o2, p2), (o3, p3)] = objs;
     let mut starts: Vec<[f64; 3]> = Vec::new();
     let cen = (p1 + p2 + p3) / 3.0;
@@ -350,6 +386,20 @@ pub fn ttt(objs: [(TanObj, Vec2); 3]) -> Option<Circle> {
     starts.push([cen.x, cen.y, rad.max(1e-3)]);
     if let Some(c) = Circle::from_3_points(p1, p2, p3) {
         starts.push([c.center.x, c.center.y, c.radius]);
+    } else {
+        // The picks lie in one line. When the circles picked are centred on it too, every Newton
+        // step from a start on that line stays on it: start off it as well, on both sides, from
+        // the circle through the two picks farthest apart and a point beside them.
+        let (a, b) = [(p1, p2), (p1, p3), (p2, p3)].into_iter().max_by(|x, y| x.0.dist(x.1).total_cmp(&y.0.dist(y.1))).unwrap_or((p1, p3));
+        let span = a.dist(b);
+        let n = (b - a).normalized().perp();
+        if span.is_finite() && span > 0.0 && n.is_finite() {
+            for side in [1.0, -1.0] {
+                if let Some(c) = Circle::from_3_points(a, b, (a + b) / 2.0 + n * (span * side)) {
+                    starts.push([c.center.x, c.center.y, c.radius]);
+                }
+            }
+        }
     }
     let mut best: Option<(f64, Circle)> = None;
     let scale = rad.max(p1.dist(p2)).max(1e-6);
@@ -379,6 +429,9 @@ pub fn ttt(objs: [(TanObj, Vec2); 3]) -> Option<Circle> {
                         continue;
                     }
                     let c = Circle::new(Vec2::new(x[0], x[1]), x[2]);
+                    if !ok(&c) {
+                        continue;
+                    }
                     let sc = score(&c, &objs);
                     if best.is_none_or(|(b, _)| sc < b - 1e-12) {
                         best = Some((sc, c));
@@ -582,24 +635,26 @@ pub fn seg_param(s: &Segment, p: Vec2) -> f64 {
 
 /// Distance from `p` to an entity's geometry (prims; text and blocks by insertion point).
 pub fn kind_distance(k: &EntityKind, p: Vec2) -> f64 {
-    k.prims()
-        .iter()
-        .map(|pr| match pr {
-            Prim::Seg(s) => s.closest(p).dist(p),
-            Prim::Circle(c) => c.closest(p).dist(p),
-            Prim::Ellipse(e) => e.closest(p).dist(p),
-            Prim::Spline(sp) => {
-                let pts = sp.tessellate(1e-3);
-                pts.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
-            }
-            Prim::Point(q) => q.dist(p),
-            Prim::Infinite { base, dir, .. } => Line::new(*base, *base + *dir).project(p).dist(p),
-            Prim::Fill(f) => {
-                let n = f.len();
-                (0..n).filter_map(|i| Some(Line::new(*f.get(i)?, *f.get((i + 1) % n)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
-            }
-        })
-        .fold(f64::INFINITY, f64::min)
+    k.prims().iter().map(|pr| prim_distance(pr, p)).fold(f64::INFINITY, f64::min)
+}
+
+/// Distance from `p` to one primitive.
+pub fn prim_distance(pr: &Prim, p: Vec2) -> f64 {
+    match pr {
+        Prim::Seg(s) => s.closest(p).dist(p),
+        Prim::Circle(c) => c.closest(p).dist(p),
+        Prim::Ellipse(e) => e.closest(p).dist(p),
+        Prim::Spline(sp) => {
+            let pts = sp.tessellate(1e-3);
+            pts.windows(2).filter_map(|w| Some(Line::new(*w.first()?, *w.get(1)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
+        }
+        Prim::Point(q) => q.dist(p),
+        Prim::Infinite { base, dir, .. } => Line::new(*base, *base + *dir).project(p).dist(p),
+        Prim::Fill(f) => {
+            let n = f.len();
+            (0..n).filter_map(|i| Some(Line::new(*f.get(i)?, *f.get((i + 1) % n)?).closest(p).dist(p))).fold(f64::INFINITY, f64::min)
+        }
+    }
 }
 
 // ---------------- splines ----------------

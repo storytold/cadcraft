@@ -5,20 +5,25 @@
 
 use cadcraft_doc::EntityKind;
 
-/// Stand-in OLE data as a DWG carries it: a two-byte marker, the frame's four corners (upper
-/// left, upper right, lower right, lower left; x, y, z doubles), then the object's bytes, here
-/// opaque text long enough to take several 310 groups.
+/// A saved-layout OLE frame header followed by opaque stand-in object bytes, long enough to
+/// take several 310 groups. The payload is not claimed to be a valid compound file.
 fn payload() -> Vec<u8> {
-    let mut data = vec![0x80, 0x00];
+    let mut data = 0x5580u16.to_le_bytes().to_vec();
     for [x, y] in [[10.0f64, 40.0], [70.0, 40.0], [70.0, 5.0], [10.0, 5.0]] {
         for v in [x, y, 0.0] {
             data.extend_from_slice(&v.to_le_bytes());
         }
     }
+    let mut extension = [0u8; 26];
+    extension[16..20].copy_from_slice(&1u32.to_le_bytes()); // embedded object
+    data.extend_from_slice(&extension);
+    let mut object = vec![];
     for i in 0..12u8 {
-        data.extend_from_slice(b"synthetic embedded object ");
-        data.push(i);
+        object.extend_from_slice(b"synthetic embedded object ");
+        object.push(i);
     }
+    data.extend_from_slice(&(object.len() as u32).to_le_bytes());
+    data.extend_from_slice(&object);
     data
 }
 

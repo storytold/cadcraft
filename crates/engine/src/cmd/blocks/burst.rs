@@ -30,7 +30,8 @@ fn burst_pieces(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
     let mut out: Vec<Entity> = explode_kind(d, e)?.into_iter().filter(|p| !matches!(p.kind, EntityKind::AttDef(_))).collect();
     // The block's definitions by tag, gathered once for all the attributes (#1923).
     let defs = d.block(&ins.block).map(|b| b.attdefs_by_tag()).unwrap_or_default();
-    for a in ins.attribs.iter().filter(|a| !a.invisible) {
+    // An attribute a visibility state hides isn't shown either (`Attrib::shown`).
+    for a in ins.attribs.iter().filter(|a| a.shown()) {
         let kind = match a.multiline_text() {
             Some(m) => EntityKind::MText(m),
             None => EntityKind::Text(a.text.clone()),
@@ -41,13 +42,13 @@ fn burst_pieces(d: &Drawing, e: &Entity) -> Option<Vec<Entity>> {
 }
 
 /// The properties an attribute is drawn with: its own, else those of its definition `def`; layer
-/// 0 is the reference's layer and ByBlock colour the reference's colour, as EXPLODE gives the
-/// block's objects.
+/// 0 from the definition is the reference's layer (an attribute set on layer 0 itself stays there)
+/// and ByBlock colour the reference's colour, as EXPLODE gives the block's objects.
 fn attrib_common(e: &Entity, def: Option<&Entity>, props: &cadcraft_doc::AttribProps) -> Common {
     // An attribute without a definition follows the reference.
     let base = def.map(|de| de.common.clone()).unwrap_or_else(|| Common { color: Color::ByBlock, ..Common::default() });
     let mut c = props.over(&base);
-    if c.layer == "0" {
+    if props.layer.is_none() && c.layer == "0" {
         c.layer.clone_from(&e.common.layer);
     }
     if c.color == Color::ByBlock {

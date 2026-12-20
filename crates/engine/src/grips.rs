@@ -4,7 +4,7 @@
 //! The UI calls [`Session::grip_edit`]; every edit runs through a `grip.*` command so it is
 //! undoable and reachable from scripts, the control channel and MCP.
 
-use cadcraft_doc::{DimKind, EntityKind, Handle, LwPolyline};
+use cadcraft_doc::{DimKind, Drawing, Entity, EntityKind, Handle, LwPolyline};
 use cadcraft_geom::{Arc, EPS, Mat3, Polyline, Vec2, Vec3, norm_angle};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -136,7 +136,14 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
         EntityKind::Polyline3d(p) => set_xy(p.points.get_mut(index)?, to),
         EntityKind::Spline(sp) => {
             if sp.fit.is_empty() {
-                *sp.control.get_mut(index)? = to;
+                // A closed spline's repeats of the control vertex move with it (#3566).
+                let copies = sp.control_copies(index);
+                if copies.is_empty() {
+                    return None;
+                }
+                for i in copies {
+                    *sp.control.get_mut(i)? = to;
+                }
             } else {
                 let mut fit = sp.fit.clone();
                 *fit.get_mut(index)? = to;
@@ -557,7 +564,95 @@ impl Session {
 
     /// Grip points of an object (the indices `grip_edit` takes).
     pub fn grips_of(&self, handle: Handle) -> Result<Vec<Vec2>> {
-        self.doc()?.entity(handle).map(|e| e.kind.grips()).ok_or_else(|| EngineError::Other("no such object".into()))
+        let d = self.doc()?;
+        d.entity(handle).map(|e| shown_grips(d, e, self.anno_view())).ok_or_else(|| EngineError::Other("no such object".into()))
+    }
+}
+
+/// The grip points of `e` as it shows (the indices `grip_edit` takes): an annotative object's at
+/// the annotation scale it shows at and its position there. `view`: the active viewport's scale
+/// in MSPACE ([`crate::DocState::anno_view`]), else the current annotation scale applies.
+pub fn shown_grips(d: &Drawing, e: &Entity, view: Option<f64>) -> Vec<Vec2> {
+    d.anno_shown_in(e, view).grips()
+}
+
+/// `e` with grip `index` of [`shown_grips`] moved to `to`, or `None` when that grip can't move
+/// there. An annotative object's position grip moves it at the scale it shows at only when it
+/// supports several scales; its other grips change its shape at every scale (the edit is taken
+/// back to paper size).
+pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Option<f64>) -> Option<Entity> {
+    let with = |kind: EntityKind| Some(Entity { kind, ..e.clone() });
+    let (Some(scale), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
+        return with(stretch_grip(&e.kind, index, to)?);
+    };
+    let shown = d.anno_placed(e, factor, by).kind;
+    let from = *shown.grips().get(index)?;
+    let delta = to - from;
+    if !delta.is_finite() {
+        return None;
+    }
+    if cadcraft_doc::is_position_grip(&e.kind, index) {
+        if e.common.anno_scales.len() > 1 {
+            let mut out = e.clone();
+            out.common.move_at(&scale.name, delta);
+            return Some(out);
+        }
+        let stored = *e.kind.grips().get(index)?;
+        return with(stretch_grip(&e.kind, index, stored + delta)?);
+    }
+    // A shape grip: stretch the object as it shows, then take it back to paper size.
+    let mut k = stretch_grip(&shown, index, to)?;
+    cadcraft_doc::shift_position(&mut k, -by);
+    let k = match (k, &e.kind) {
+        (EntityKind::Dimension(mut dm), EntityKind::Dimension(old)) => {
+            // A dimension's geometry isn't scaled: only its style scale was.
+            dm.overrides = old.overrides.clone();
+            if by != Vec2::ZERO {
+                dm.user_text_pos = old.user_text_pos;
+            }
+            EntityKind::Dimension(dm)
+        }
+        (k, _) => {
+            let mut back = cadcraft_doc::anno_scaled(&Entity { kind: k.clone(), ..e.clone() }, 1.0 / factor).kind;
+            keep_unedited_heights(&mut back, &e.kind, &shown, &k);
+            back
+        }
+    };
+    with(k)
+}
+
+/// Heights the stretch left as they were take their stored value back when the object goes to
+/// paper size. A multileader's text or a block attribute stored at 0 is drawn at its resolved
+/// height ([`Drawing::text_height`], [`Drawing::mtext_height`]); that height scaled back to paper
+/// would store a real height the user never set. Only a height the edit changed (`edited` differs
+/// from `shown`) is written back from the resolved one. A TEXT or MTEXT has no height grip, so its
+/// stretch never reaches this helper (`cadcraft_doc::is_position_grip`).
+fn keep_unedited_heights(back: &mut EntityKind, stored: &EntityKind, shown: &EntityKind, edited: &EntityKind) {
+    match (back, stored, shown, edited) {
+        (EntityKind::MLeader(b), EntityKind::MLeader(s), EntityKind::MLeader(sh), EntityKind::MLeader(k)) => {
+            if let (Some(bt), Some(st), Some(sht), Some(kt)) = (b.text.as_mut(), s.text.as_ref(), sh.text.as_ref(), k.text.as_ref())
+                && kt.height == sht.height
+            {
+                bt.height = st.height;
+            }
+        }
+        (EntityKind::Insert(b), EntityKind::Insert(s), EntityKind::Insert(sh), EntityKind::Insert(k)) => {
+            for (i, ba) in b.attribs.iter_mut().enumerate() {
+                let (Some(sa), Some(sha), Some(ka)) = (s.attribs.get(i), sh.attribs.get(i), k.attribs.get(i)) else {
+                    continue;
+                };
+                if ka.text.height == sha.text.height {
+                    ba.text.height = sa.text.height;
+                }
+                if let (Some(bm), Some(sm), Some(shm), Some(km)) =
+                    (ba.multiline.as_mut(), sa.multiline.as_ref(), sha.multiline.as_ref(), ka.multiline.as_ref())
+                    && km.mtext.height == shm.mtext.height
+                {
+                    bm.mtext.height = sm.mtext.height;
+                }
+            }
+        }
+        _ => {}
     }
 }
 

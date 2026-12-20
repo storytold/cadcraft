@@ -77,7 +77,7 @@ fn fence_work(s: &Session, pts: &[Vec2]) -> Result<(Vec<(Handle, Vec<Vec2>)>, f6
     let fb = Bounds2::from_points(pts.iter().copied());
     let tol = crate::select::window_tol(&fb);
     let mut work: Vec<(Handle, Vec<Vec2>)> = Vec::new();
-    for h in crate::select::select_fence_in(d, &space, s.viewport_frozen(), pts) {
+    for h in crate::select::select_fence_crossings_in(d, &space, s.viewport_frozen(), pts) {
         let Some(e) = d.entity(h) else { continue };
         let polys = crate::select::hit_polylines(d, e, tol);
         let mut xs: Vec<Vec2> = Vec::new();
@@ -197,13 +197,22 @@ fn picks_preview(
             let Some(i) = target else { continue };
             let Some((ph, piece)) = live.get(i).cloned() else { continue };
             overlay.insert(*h, live.clone());
-            let Ok(cut) = edge_segments_over(s, edges, ph, &overlay) else { continue };
+            let cut = match edge_segments_over(s, edges, ph, &overlay) {
+                Ok(cut) => cut,
+                Err(e) => {
+                    log::trace!("trim/extend: no edge segments for {ph:?}: {e}");
+                    continue;
+                }
+            };
             if extending {
-                if let Ok(grown) = extend_kind(&piece, *x, &cut) {
-                    out.extend(uncovered(d, &entity(ph, &grown), std::slice::from_ref(&piece), px).into_iter().map(|k| (*h, k)));
-                    if let Some(slot) = live.get_mut(i) {
-                        slot.1 = grown;
+                match extend_kind(&piece, *x, &cut) {
+                    Ok(grown) => {
+                        out.extend(uncovered(d, &entity(ph, &grown), std::slice::from_ref(&piece), px).into_iter().map(|k| (*h, k)));
+                        if let Some(slot) = live.get_mut(i) {
+                            slot.1 = grown;
+                        }
                     }
+                    Err(e) => log::trace!("trim/extend: cannot extend {ph:?}: {e}"),
                 }
                 break;
             }
@@ -222,7 +231,8 @@ fn picks_preview(
                     out.push((*h, piece));
                     live.remove(i);
                 }
-                Ok(None) | Err(_) => {}
+                Ok(None) => {}
+                Err(e) => log::trace!("trim/extend: cannot trim {ph:?}: {e}"),
             }
         }
         overlay.insert(*h, live);
@@ -389,7 +399,13 @@ impl TrimM {
         let doc = Arc::as_ptr(&s.state().ok()?.doc) as usize;
         let mut cache = self.cut.borrow_mut();
         if !cache.as_ref().is_some_and(|c| c.doc == doc && c.h == h && c.quick == quick && c.implied == implied) {
-            let cut = edge_segments(s, self.edges(quick, implied), h).ok()?;
+            let cut = match edge_segments(s, self.edges(quick, implied), h) {
+                Ok(cut) => cut,
+                Err(err) => {
+                    log::trace!("trim/extend: no edge segments for {h:?}: {err}");
+                    return None;
+                }
+            };
             *cache = Some(CutCache { doc, h, quick, implied, cut });
         }
         let cut = &cache.as_ref()?.cut;
@@ -397,15 +413,26 @@ impl TrimM {
         let e = d.entity(h)?;
         // Half a pixel: finer than the eye can tell apart, coarse enough to stay quick.
         let tol = (s.pixel_size() / 2.0).max(1e-9);
-        let part = if self.extend {
-            let grown = Entity { kind: extended(s, h, cursor, cut).ok()?, ..(**e).clone() };
+        let extending = self.extend ^ (s.shift_down && s.person_input());
+        let part = if extending {
+            let kind = match extended(s, h, cursor, cut) {
+                Ok(kind) => kind,
+                Err(err) => {
+                    log::trace!("trim/extend: cannot extend {h:?}: {err}");
+                    return None;
+                }
+            };
+            let grown = Entity { kind, ..(**e).clone() };
             uncovered(d, &grown, std::slice::from_ref(&e.kind), tol)
         } else {
             match trimmed(s, h, cursor, self.edges(quick, implied), cut) {
                 Ok(Some(kept)) => uncovered(d, e, &kept, tol),
                 Ok(None) => return None,
                 Err(err) if quick && misses_edges(&err) => vec![e.kind.clone()],
-                Err(_) => return None,
+                Err(err) => {
+                    log::trace!("trim/extend: cannot trim {h:?}: {err}");
+                    return None;
+                }
             }
         };
         (!part.is_empty()).then_some(part)
@@ -414,7 +441,8 @@ impl TrimM {
         Edges { only: self.edges.as_deref(), implied: !quick && implied }
     }
     fn select_edges(&mut self, s: &mut Session) {
-        s.echo(if self.extend { "Select boundary edges ..." } else { "Select cutting edges ..." });
+        let extending = self.extend ^ (s.shift_down && s.person_input());
+        s.echo(if extending { "Select boundary edges ..." } else { "Select cutting edges ..." });
         s.set_selection(Vec::new());
         self.stage = Stage::Edges(Vec::new());
     }
@@ -483,6 +511,7 @@ impl Interactive for TrimM {
         if self.extend { "EXTEND" } else { "TRIM" }
     }
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
+        let preselected = if s.settings.pickfirst { s.selection() } else { Vec::new() };
         s.set_selection(Vec::new());
         let quick = quick_mode(s);
         let proj = match proj_mode(s) {
@@ -495,7 +524,9 @@ impl Interactive for TrimM {
             if edge_mode(s) { "Extend" } else { "None" },
             if quick { "Quick" } else { "Standard" }
         ));
-        if !quick {
+        if !preselected.is_empty() {
+            self.edges = Some(preselected);
+        } else if !quick {
             self.select_edges(s);
         }
         Ok(Step::Continue)
@@ -503,16 +534,22 @@ impl Interactive for TrimM {
     fn prompt(&self, s: &Session) -> Prompt {
         match &self.stage {
             Stage::Pick => {
-                let (msg, first) = if self.extend {
-                    ("Select object to extend or shift-select to trim", "Boundary edges")
+                let shift = s.shift_down && s.person_input();
+                let extending = self.extend ^ shift;
+                let (msg, first) = if extending {
+                    let msg =
+                        if shift { "Select object to extend or release Shift to trim" } else { "Select object to extend or shift-select to trim" };
+                    (msg, "Boundary edges")
                 } else {
-                    ("Select object to trim or shift-select to extend", "cuTting edges")
+                    let msg =
+                        if shift { "Select object to trim or release Shift to extend" } else { "Select object to trim or shift-select to extend" };
+                    (msg, "cuTting edges")
                 };
                 let mut kw = vec![first, "Fence", "Crossing", "mOde", "Project"];
                 if !quick_mode(s) {
                     kw.push("Edge");
                 }
-                if !self.extend {
+                if !extending {
                     kw.push("eRase");
                 }
                 kw.push("Undo");
@@ -528,7 +565,8 @@ impl Interactive for TrimM {
             Stage::Crossing(None) => Prompt::new("Specify first corner", Accept::POINT),
             Stage::Crossing(Some(_)) => Prompt::new("Specify opposite corner", Accept::POINT),
             Stage::Mode => {
-                let msg = if self.extend { "Enter an extend mode option" } else { "Enter a trim mode option" };
+                let extending = self.extend ^ (s.shift_down && s.person_input());
+                let msg = if extending { "Enter an extend mode option" } else { "Enter a trim mode option" };
                 Prompt::new(msg, KW).kw(&["Quick", "Standard"]).default(if quick_mode(s) { "Quick" } else { "Standard" })
             }
             Stage::Project => {
@@ -551,7 +589,7 @@ impl Interactive for TrimM {
         self.cut.take();
         let quick = quick_mode(s);
         let implied = edge_mode(s);
-        let extending = self.extend;
+        let extending = self.extend ^ (s.shift_down && s.person_input());
         match self.stage.clone() {
             Stage::Mode | Stage::Project | Stage::Edge => self.option(s, i),
             Stage::Edges(mut picked) => {
@@ -682,9 +720,10 @@ impl Interactive for TrimM {
                         }
                         "Undo" => match self.undo.pop() {
                             Some(doc) => {
-                                // Settings changed meanwhile stay.
+                                // Settings changed meanwhile stay. The drawing put back is an
+                                // earlier one: names of INSERT records end with it.
                                 let header = s.doc()?.header.clone();
-                                s.state_mut()?.doc = doc;
+                                s.state_mut()?.restore_drawing(doc);
                                 s.doc_mut()?.header = header;
                             }
                             None => s.echo("Nothing to undo."),
@@ -719,7 +758,8 @@ impl Interactive for TrimM {
             return None;
         }
         let px = (s.pixel_size() / 2.0).max(1e-9);
-        Some(picks_preview(s, &work, self.extend, self.edges(quick, implied), quick, tol, px))
+        let extending = self.extend ^ (s.shift_down && s.person_input());
+        Some(picks_preview(s, &work, extending, self.edges(quick, implied), quick, tol, px))
     }
     fn preview(&self, _s: &Session, c: Vec2) -> Vec<EntityKind> {
         match &self.stage {
@@ -791,7 +831,9 @@ fn uncovered(d: &Drawing, e: &Entity, others: &[EntityKind], tol: f64) -> Vec<En
             let mut ts: Vec<f64> = ends.iter().filter(|p| ab.closest(**p).dist(**p) <= near).map(|p| ab.param_of(*p).clamp(0.0, 1.0)).collect();
             ts.extend([0.0, 1.0]);
             ts.sort_by(f64::total_cmp);
-            ts.dedup_by(|x, y| (*x - *y).abs() * len <= 1e-9 * (1.0 + a.len()));
+            // Only cuts that are one point as far as f64 can tell: a tolerance in drawing units
+            // that grew with the distance from the origin merged real cuts far from it.
+            ts.dedup_by(|x, y| (*x - *y).abs() * len <= 64.0 * f64::EPSILON * (1.0 + a.len()));
             for t in ts.windows(2) {
                 let (Some(&t0), Some(&t1)) = (t.first(), t.get(1)) else { continue };
                 let (p, q) = (ab.at(t0), ab.at(t1));

@@ -151,6 +151,7 @@ impl Interactive for LeaderM {
                         line_spacing: 1.0,
                         line_spacing_exact: false,
                         columns: None,
+                        background: None,
                     }),
                     EntityKind::MText(m) => Some(m.clone()),
                     _ => None,
@@ -304,6 +305,9 @@ pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: boo
         arrow,
         spline,
         style: style(s),
+        // The drawing's DIM* overrides, as a new dimension takes them: the arrowhead is then drawn
+        // with the DIMASZ the hook line above was sized from, and they are saved with the leader.
+        overrides: s.doc().map(|d| d.dim_overrides()).unwrap_or_default(),
     }))?;
     let annotation = match ann {
         Annotation::Text(lines) => {
@@ -324,6 +328,7 @@ pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: boo
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
+                background: None,
             }))?)
         }
         Annotation::Quick { lines, width } => {
@@ -341,6 +346,7 @@ pub(super) fn add_leader(s: &mut Session, pts: &[Vec2], spline: bool, arrow: boo
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
+                background: None,
             }))?)
         }
         Annotation::Copy(m) => {
