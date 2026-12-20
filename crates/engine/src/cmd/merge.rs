@@ -59,6 +59,55 @@ pub(crate) fn block_renames(d: &Drawing, src: &Drawing, defining: Option<&str>) 
     out
 }
 
+/// The blocks to transfer together with dynamic data. A named source graph must not be
+/// mapped onto a different graph with the same name: its cached values are keyed by node ID.
+/// Static name collisions keep the ordinary merge policy. Within one drawing an unchanged
+/// graph stays shared, as before; a changed graph gets a new definition from the clipboard.
+pub(crate) fn transfer_block_renames(
+    d: &Drawing,
+    src: &Drawing,
+    defining: Option<&str>,
+    same_drawing: bool,
+) -> Result<BTreeMap<String, String>, String> {
+    use cadcraft_doc::dynblock::{ObjectIndex, dynamic_block_in, is_dynamic_block_in};
+
+    let mut out = block_renames(d, src, defining);
+    // A generated name must not take another incoming block's original name either.
+    let mut taken: HashSet<String> = d.blocks.keys().chain(src.blocks.keys()).chain(out.values()).map(|n| n.to_ascii_uppercase()).collect();
+    taken.extend(defining.map(str::to_ascii_uppercase));
+    let source = std::cell::OnceCell::new();
+    let dest = std::cell::OnceCell::new();
+    let mut next = HashMap::<String, usize>::new();
+    for name in src.blocks.keys() {
+        if name.starts_with('*') || out.contains_key(name) {
+            continue;
+        }
+        if src.foreign.records.get(&("BLOCK_RECORD".into(), name.to_ascii_uppercase())).is_none_or(|x| x.xdict.is_none()) {
+            continue;
+        }
+        let source = source.get_or_init(|| ObjectIndex::new(src));
+        if !is_dynamic_block_in(src, source, name) {
+            continue;
+        }
+        if same_drawing
+            && let Some(model) = dynamic_block_in(src, source, name)
+            && dynamic_block_in(d, dest.get_or_init(|| ObjectIndex::new(d)), name).as_ref() == Some(&model)
+        {
+            continue;
+        }
+        // Leave room for a numerical suffix, including when a file uses very long names.
+        let prefix = if name.len() <= 240 { name.as_str() } else { "DYN" };
+        let cursor = next.entry(prefix.to_ascii_uppercase()).or_insert(1);
+        let (i, fresh) = (*cursor..=1_000_000)
+            .map(|i| (i, format!("{prefix}${i}")))
+            .find(|(_, n)| taken.insert(n.to_ascii_uppercase()))
+            .ok_or_else(|| format!("No free name for dynamic block \"{name}\"."))?;
+        *cursor = i + 1;
+        out.insert(name.clone(), fresh);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -95,5 +144,26 @@ mod tests {
         assert_eq!(distinct.len(), 5000);
         // Every new name is the next free number: nothing below 5001 is free, nothing above 10000 is needed.
         assert!(renames.values().all(|n| n.strip_prefix("*U").and_then(|i| i.parse::<u32>().ok()).is_some_and(|i| (5001..=10000).contains(&i))));
+    }
+
+    #[test]
+    fn dynamic_transfer_reserves_incoming_and_existing_names() {
+        use cadcraft_doc::dynblock::{ParameterSpec, add_parameter};
+        use cadcraft_doc::geom::Vec3;
+
+        let mut d = Drawing::new_metric();
+        let mut src = Drawing::new_metric();
+        for name in ["Box", "Other", "Box$2"] {
+            d.blocks.insert(name.into(), Arc::new(Block::new(name)));
+        }
+        for name in ["BOX", "Other", "Box$1"] {
+            src.blocks.insert(name.into(), Arc::new(Block::new(name)));
+        }
+        add_parameter(&mut src, "BOX", &ParameterSpec::Point { at: Vec3::ZERO, label: None, label_at: Vec3::ZERO, grips: 1 }).unwrap();
+        let renames = transfer_block_renames(&d, &src, None, false).unwrap();
+        assert_eq!(renames.get("BOX").map(String::as_str), Some("BOX$3"));
+        assert_eq!(renames.get("Box$1").map(String::as_str), Some("Box$1"));
+        assert!(!renames.contains_key("Other"));
+        assert!(!transfer_block_renames(&src, &src, None, true).unwrap().contains_key("BOX"));
     }
 }

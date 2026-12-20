@@ -116,7 +116,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     let name = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.to_string());
     let own_dim_styles = names_of(&d, Kind::Dimstyles);
     merge_tables(&mut d, src);
-    let mut renames = crate::cmd::merge::block_renames(&d, src, Some(&name));
+    let mut renames = crate::cmd::merge::transfer_block_renames(&d, src, Some(&name), false).map_err(EngineError::Other)?;
     if only_needed {
         // The other blocks of the file are not copied at all.
         let need = needed_blocks(src);
@@ -430,6 +430,31 @@ pub(super) fn json_params(s: &mut Session, p: &Value) -> Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dynamic_transfer_file_import_keeps_a_colliding_definition_independent() {
+        use cadcraft_doc::dynblock::{ParameterSpec, add_parameter, dynamic_block};
+        use cadcraft_doc::geom::Vec3;
+
+        let make = |d: &mut Drawing, label: &str| {
+            d.blocks.insert("Box".into(), Arc::new(Block::new("Box")));
+            add_parameter(d, "Box", &ParameterSpec::Point { at: Vec3::ZERO, label: Some(label.into()), label_at: Vec3::ZERO, grips: 1 }).unwrap();
+        };
+        let mut src = Drawing::new_metric();
+        make(&mut src, "Width");
+        let h = src.new_handle();
+        let insert = cadcraft_doc::Insert { block: "BOX".into(), ..Default::default() };
+        src.model.push(Entity::new(h, EntityKind::Insert(insert)));
+        let mut s = Session::new();
+        make(s.doc_mut().unwrap(), "Height");
+        define_from(&mut s, &src, "Imported", false, None).unwrap();
+        let d = s.doc().unwrap();
+        let e = d.block("Imported").unwrap().entities.iter().next().unwrap();
+        let EntityKind::Insert(i) = &e.kind else { panic!("expected a block reference") };
+        assert_ne!(i.block.to_ascii_uppercase(), "BOX");
+        assert_eq!(dynamic_block(d, &i.block).unwrap().parameters[0].kind.label(), Some("Width"));
+        assert_eq!(dynamic_block(d, "Box").unwrap().parameters[0].kind.label(), Some("Height"));
+    }
 
     #[test]
     fn file_names_become_block_names() {
