@@ -771,7 +771,7 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         // The edges of the loops that had elliptic or spline ones, as the file gave them, while
         // the boundary is as read (#4182): the loop is not turned into a polyline.
         let edges = d.foreign.kept.get(&e.handle).filter(|k| {
-            k.fingerprint == crate::dxf_kept::hatch_fingerprint(h) && crate::dxf_kept::fits_target(d.foreign.version.as_deref(), cx.target)
+            k.fingerprint == crate::dxf_kept::hatch_fingerprint(h) && crate::dxf_kept::fits_target(d.foreign.kept_version.as_deref(), cx.target)
         });
         for (index, l) in h.loops.iter().enumerate() {
             // Polyline (2), External (1) from `outer`, and Textbox (8) and Outermost (16) as read.

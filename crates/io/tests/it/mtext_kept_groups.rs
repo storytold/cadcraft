@@ -107,6 +107,14 @@ fn a_new_mtext_is_written_by_style() {
 }
 
 #[test]
+fn keeping_mtext_groups_sets_no_version() {
+    let d = cadcraft_io::read_dxf(source().as_bytes()).unwrap();
+    assert!(!d.foreign.kept.is_empty(), "the groups are kept");
+    assert_eq!(d.foreign.version, None, "the version the DWG writer reads is not set for them");
+    assert_eq!(d.foreign.kept_version, None, "an MTEXT's groups need none");
+}
+
+#[test]
 fn a_record_repeating_a_handle_does_not_lend_its_groups() {
     // Two records with handle 100: the first keeps it, so its groups are the ones kept.
     let one = source();

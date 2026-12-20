@@ -130,6 +130,28 @@ fn a_polyline_and_line_edge_hatch_keeps_nothing() {
 }
 
 #[test]
+fn keeping_edges_leaves_the_version_the_dwg_writer_reads_alone() {
+    // `Foreign::version` is what the DWG writer reads as the version of every kept object: a file
+    // whose only foreign content is a spline hatch must leave it unset, as before.
+    let d = cadcraft_io::read_dxf(source().as_bytes()).unwrap();
+    assert!(!d.foreign.kept.is_empty(), "the edges are kept");
+    assert_eq!(d.foreign.version, None, "the version the DWG writer reads is not set for them");
+    assert_eq!(d.foreign.kept_version.as_deref(), Some("AC1027"), "the kept edges have their own");
+}
+
+#[test]
+fn kept_edges_do_not_go_to_an_older_version_than_the_file() {
+    // The file is AC1027 (2013): a 2010 file gets the loops as polylines.
+    let d = cadcraft_io::read_dxf(source().as_bytes()).unwrap();
+    let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2010), binary: false };
+    let text = String::from_utf8(cadcraft_io::write_with(&d, "x.dxf", &opts).unwrap()).unwrap();
+    let g = hatch_groups(&text);
+    assert!(!g.is_empty(), "the hatch is written");
+    assert!(!values(&g, 72).contains(&4.0) && !values(&g, 72).contains(&3.0), "no spline or ellipse edge: {:?}", values(&g, 72));
+    assert!(values(&g, 92).iter().all(|f| (*f as i64) & 2 != 0), "loops are polylines");
+}
+
+#[test]
 fn a_mirrored_hatch_keeps_nothing_in_its_own_plane() {
     // Extrusion (0, 0, -1): the file's edges are in the mirrored plane, the model's are in the
     // plan, so they are not written as read.

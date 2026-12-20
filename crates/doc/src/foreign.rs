@@ -142,6 +142,10 @@ pub struct Foreign {
     /// handle (see [`KeptGroups`]). Not part of [`Foreign::is_empty`]: it is written only for
     /// an entity that is still as read, and holds nothing for one that is not.
     pub kept: BTreeMap<Handle, KeptGroups>,
+    /// The `$ACADVER` of the file whose hatch or multileader groups are in [`Foreign::kept`]:
+    /// they are written only to a version not older than it. Separate from [`Foreign::version`],
+    /// which the DWG writer reads as the version of every kept object and is left as it was.
+    pub kept_version: Option<String>,
 }
 
 /// The groups of one entity that the model does not hold, as the file gave them. They are

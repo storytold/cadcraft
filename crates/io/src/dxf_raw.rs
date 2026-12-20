@@ -557,7 +557,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         }
     }
     keep_placements(&mut f, d);
-    let kept_versioned = keep_groups(&mut f, d, blocks.iter().chain(&entities));
+    keep_groups(&mut f, d, blocks.iter().chain(&entities), secs);
     // The classes of kept objects and of entities of types CADCraft doesn't model.
     let mut types: HashSet<String> = f.objects.iter().map(|o| up(&o.kind)).collect();
     types.extend(all_entities(d).filter_map(|e| match &e.kind {
@@ -625,7 +625,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     if let Some(ds) = secs.iter().find(|s| s.name.eq_ignore_ascii_case("ACDSDATA")) {
         f.data_store = ds.tags.iter().take(MAX_DATA_STORE_GROUPS).map(raw).collect();
     }
-    if !f.is_empty() || kept_versioned {
+    if !f.is_empty() {
         f.version = file_version(secs);
     }
     // Added after the version: registered applications alone are no kept objects whose groups
@@ -692,9 +692,10 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
 }
 
 /// The groups of multileaders, hatches with elliptic or spline edges and MTEXT that the model does
-/// not hold (`crate::dxf_kept`), by entity handle. True when some hatch's or multileader's are
-/// kept: those are written only to a version not older than the file's (`Foreign::version`).
-fn keep_groups<'a>(f: &mut Foreign, d: &Drawing, records: impl Iterator<Item = &'a ReadRec<'a>>) -> bool {
+/// not hold (`crate::dxf_kept`), by entity handle. The hatch and multileader ones are written
+/// only to a version not older than the file's, which is `Foreign::kept_version`; `version`,
+/// which the DWG writer reads for every kept object, is left as it was.
+fn keep_groups<'a>(f: &mut Foreign, d: &Drawing, records: impl Iterator<Item = &'a ReadRec<'a>>, secs: &[SectionRef<'_>]) {
     // The first record of a handle keeps it (the reader renumbers the later ones).
     let mut by_handle: HashMap<Handle, (&str, &[Tag])> = HashMap::new();
     for (kind, _, t) in records.filter(|(kind, _, _)| matches!(*kind, "MTEXT" | "HATCH" | "MULTILEADER")) {
@@ -716,7 +717,9 @@ fn keep_groups<'a>(f: &mut Foreign, d: &Drawing, records: impl Iterator<Item = &
             f.kept.entry(e.handle).or_insert(k);
         }
     }
-    versioned
+    if versioned {
+        f.kept_version = file_version(secs);
+    }
 }
 
 /// Block references whose extension dictionaries are kept (their annotation scale contexts), as

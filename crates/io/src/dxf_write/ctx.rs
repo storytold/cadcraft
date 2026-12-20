@@ -106,7 +106,9 @@ impl Ctx {
             return None;
         }
         let kept = d.foreign.kept.get(&e.handle)?;
-        if kept.fingerprint != crate::dxf_kept::mleader_fingerprint(m) || !crate::dxf_kept::fits_target(d.foreign.version.as_deref(), self.target) {
+        if kept.fingerprint != crate::dxf_kept::mleader_fingerprint(m)
+            || !crate::dxf_kept::fits_target(d.foreign.kept_version.as_deref(), self.target)
+        {
             return None;
         }
         let (_, groups) = kept.parts.first()?;

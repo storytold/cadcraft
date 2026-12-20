@@ -95,6 +95,19 @@ fn numbers(g: &[(i32, String)], code: i32) -> Vec<f64> {
 }
 
 #[test]
+fn kept_groups_have_their_own_version_and_do_not_go_to_an_older_one() {
+    let d = cadcraft_io::read_dxf(patched_source().as_bytes()).unwrap();
+    assert_eq!(d.foreign.kept_version.as_deref(), Some("AC1032"), "the version the groups were read from");
+    // To a version older than that, the groups are not written: the model's values are.
+    let opts = cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2010), binary: false };
+    let text = String::from_utf8(cadcraft_io::write_with(&d, "x.dxf", &opts).unwrap()).unwrap();
+    let recs = records(&text);
+    let g = record(&recs, "MULTILEADER");
+    assert!(!numbers(g, 174).is_empty(), "the multileader is written, with an attachment of the model's");
+    assert_ne!(numbers(g, 174).first(), Some(&(ATTACHMENT as f64)), "the kept attachment stays out of an older version");
+}
+
+#[test]
 fn an_unedited_multileader_keeps_attachment_and_landing_gap() {
     let d = cadcraft_io::read_dxf(patched_source().as_bytes()).unwrap();
     let recs = records(&save(&d));
