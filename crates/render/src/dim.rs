@@ -462,8 +462,11 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
         let (above, below) = (above.to_string(), below.to_string());
         let n = Vec2::from_angle(text_angle).perp();
         let ((wa, ha), (wb, hb)) = (config.measure_one(&above), config.measure_one(&below));
-        // The dimension line under the text: the line through its longest piece (arrowheads and
-        // ticks are short; the line may be broken round centred text), not DIMTMOVE 1's leader.
+        // The dimension line under the text: a linear or aligned dimension's own line, since on a
+        // short dimension a tick can be longer than the line (#2513 review). Other kinds: the line
+        // through its longest piece (the line may be broken round centred text), not DIMTMOVE 1's
+        // leader.
+        let axis = g.dim_axis.filter(|(a, b)| a.dist(*b) > cadcraft_geom::EPS);
         let leader = g.text_leader;
         let on_leader = |a: Vec2, b: Vec2| {
             leader.is_some_and(|(l0, l1)| {
@@ -473,7 +476,7 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
             })
         };
         // The marks drawn with the text (DIMINSPECT's frame, the arc length symbol) aren't it either.
-        let foot = g
+        let longest = g
             .lines
             .iter()
             .zip(&g.line_roles)
@@ -484,9 +487,10 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
                 [a, b] if !on_leader(*a, *b) => Some((*a, *b)),
                 _ => None,
             })
-            .max_by(|x, y| x.0.dist(x.1).total_cmp(&y.0.dist(y.1)))
-            // With both halves suppressed (DIMSD1, DIMSD2) the line isn't drawn but is still there.
-            .or(g.dim_axis);
+            .max_by(|x, y| x.0.dist(x.1).total_cmp(&y.0.dist(y.1)));
+        // With both halves of a zero-length dimension suppressed (DIMSD1, DIMSD2) the line isn't
+        // drawn but is still there.
+        let foot = axis.or(longest).or(g.dim_axis);
         if let Some((a, b)) = foot {
             let f = on_line(text_mid, a, b);
             // DIMJUST 3 and 4 turn the text along an extension line, beside it: it doesn't sit
