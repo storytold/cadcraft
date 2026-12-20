@@ -302,6 +302,53 @@ fn block_text_in_a_style_the_drawing_lost_is_rebuilt() {
     assert_eq!(values(&record(&dxf, "ENTITIES", "ACAD_TABLE", 0), 90).first().copied(), Some("0"));
 }
 
+fn flags_after(d: &Drawing) -> Option<String> {
+    values(&record(&saved(d), "ENTITIES", "ACAD_TABLE", 0), 90).first().map(|s| s.to_string())
+}
+
+fn transformed(m: cadcraft_geom::Mat3) -> Drawing {
+    let mut d = cadcraft_io::read_dxf(file(&[], &[]).as_bytes()).unwrap();
+    let e = d.model.iter().find(|e| matches!(e.kind, EntityKind::Table(_))).unwrap().handle;
+    d.modify_entity(e, |e| e.kind.transform(&m)).unwrap();
+    d
+}
+
+#[test]
+fn moved_scaled_rotated_or_mirrored_away_from_its_corner_is_rebuilt() {
+    use cadcraft_geom::{Mat3, Vec2};
+    let corner = Vec2::new(3.0, 4.0);
+    let far = Vec2::new(-10.0, 7.0);
+    let cases = [
+        ("move", Mat3::translate(Vec2::new(1.0, 0.0))),
+        ("scale about the corner", Mat3::scale_about(corner, 2.0)),
+        ("scale about another point", Mat3::scale_about(far, 0.5)),
+        ("rotate about another point", Mat3::rotate_about(far, 0.5)),
+        ("mirror across a line away from the corner", Mat3::mirror(Vec2::new(0.0, 0.0), Vec2::new(0.0, 1.0))),
+    ];
+    for (what, m) in cases {
+        assert_eq!(flags_after(&transformed(m)).as_deref(), Some("0"), "{what}");
+    }
+}
+
+#[test]
+fn an_undo_snapshot_keeps_what_the_edit_dropped() {
+    let before = cadcraft_io::read_dxf(file(&[], &[]).as_bytes()).unwrap();
+    let mut after = before.clone();
+    edited(&mut after, |t| t.cells[0][0].text = "other".into());
+    assert_eq!(flags_after(&after).as_deref(), Some("0"));
+    assert_eq!(flags_after(&before).as_deref(), Some("22"), "the snapshot taken before the edit");
+}
+
+#[test]
+fn kept_data_does_not_make_tables_differ() {
+    let d = cadcraft_io::read_dxf(file(&[], &[]).as_bytes()).unwrap();
+    let EntityKind::Table(t) = &d.model.iter().find(|e| matches!(e.kind, EntityKind::Table(_))).unwrap().kind else { unreachable!() };
+    assert!(t.kept.is_some());
+    let bare = Table { kept: None, ..t.clone() };
+    assert_eq!(&bare, t);
+    assert!(!serde_json::to_string(t).unwrap().contains("kept"));
+}
+
 #[test]
 fn table_style_changed_since_reading_rebuilds_the_table() {
     let mut d = cadcraft_io::read_dxf(file(&[], &[]).as_bytes()).unwrap();

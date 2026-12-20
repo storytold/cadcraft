@@ -215,7 +215,7 @@ pub struct TableCell {
     pub text_height: Option<f64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Table {
     pub insert: Vec3,
@@ -267,6 +267,15 @@ pub struct KeptTable {
     pub block: Vec<crate::Entity>,
     /// Whether the cells were written in the form of DXF 2007 and later (group 301 values).
     pub modern: bool,
+}
+
+/// Tables are equal when their models are: `kept` is what the file held beyond the model, so two
+/// tables that differ only in it compare equal (undo snapshots and document comparisons see the
+/// same table). It is not serialized either.
+impl PartialEq for Table {
+    fn eq(&self, other: &Self) -> bool {
+        self.same_model(other)
+    }
 }
 
 impl Table {
