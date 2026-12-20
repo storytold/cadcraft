@@ -590,7 +590,11 @@ impl Collector {
         }
         let verts = loops.iter().map(|l| l.vertices.len()).sum();
         if self.backdrops.len() < MAX_BACKDROPS {
-            self.backdrops.push(bounds(loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p))));
+            // A bulged edge can bow past its end points, so the box is the arc-aware one.
+            let boxes = loops.iter().map(|l| Polyline { vertices: l.vertices.clone(), closed: true }.bounds());
+            if let Some(b) = boxes.reduce(|a, b| a.union(&b)) {
+                self.backdrops.push((b.min, b.max));
+            }
         }
         let hatch = Hatch {
             pattern: "SOLID".into(),

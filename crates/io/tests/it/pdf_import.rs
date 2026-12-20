@@ -199,6 +199,20 @@ fn white_arcs_keep_the_automatic_colour_since_they_may_leave_the_fill() {
 }
 
 #[test]
+fn white_ink_near_the_top_of_a_round_fill_is_inside_it_even_past_the_corner_points() {
+    // A circle of radius 50 drawn as four curves turned 45 degrees: its end points all lie within
+    // 35.4 of the centre, yet the fill reaches 50. A short white line at 45 above the centre is
+    // inside the fill and above those end points.
+    let circle = "q 0.7071067811865476 0.7071067811865476 -0.7071067811865476 0.7071067811865476 100 100 cm 0 0 1 rg \
+        50 0 m 50 27.614 27.614 50 0 50 c -27.614 50 -50 27.614 -50 0 c -50 -27.614 -27.614 -50 0 -50 c \
+        27.614 -50 50 -27.614 50 0 c f Q";
+    let d = import(&format!("{circle} 1 1 1 RG 98 145 m 102 145 l S"));
+    let strokes: Vec<&Entity> = kinds(&d).into_iter().filter(|e| e.common.layer == "PDF_Geometry").collect();
+    assert!(!strokes.is_empty());
+    assert!(strokes.iter().all(|e| e.common.color == Color::True(Rgb(255, 255, 255))), "{strokes:?}");
+}
+
+#[test]
 fn white_text_over_a_black_fill_stays_white() {
     let d = import("0 0 0 rg 0 0 200 100 re f BT /F1 12 Tf 1 1 1 rg 10 10 Td (ON BLACK) Tj ET");
     assert_eq!(text_colour(&d, "ON BLACK"), Color::True(Rgb(255, 255, 255)));
