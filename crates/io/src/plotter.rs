@@ -163,7 +163,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
         return Ok((crate::svg::export_list_with_background(&list, Some(sheet.bounds()), background).into_bytes(), list.undashed));
     }
     // Model space, or a layout's window, as plotted: the plot style table, lineweights, and the table's ends, joins and
-    // fills at the scale that fits the window (or the extents) on the device's paper.
+    // fills at the plot scale on the device's paper.
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
     // A layout fits only when its setup or the options say so, as PNG plots it.
     let fit = if space.is_paper() { o.fit == Some(true) } else { o.fit != Some(false) };
