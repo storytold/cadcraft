@@ -93,7 +93,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .menu(&["File", "Print..."])
             .key("Cmd+P")
             .alias(&["print"])
-            .params("{path? (else returns base64 `data`), layout?: current|\"Model\", device?: \"CADCraft PDF\"|\"CADCraft PNG\"|\"CADCraft SVG\" | a plotter from PLOTTERMANAGER | a system printer (named here and with no `path`: then printed, `copies`?: 1..999, one sheet, and the reply is the `job`; a layout's printer, or a `path`, writes the PDF) | \"None\" (default: a layout's page setup device; Model, or \"None\": no device, PDF; a device sets the output format and the papers), paper?: the device's paper (default: a layout keeps its page setup's; Model takes the device's default), width?, height?: a sheet of that size in mm instead of a paper (both, up to 5080), margins?: [left, bottom, right, top] mm on the sheet as it lies, landscape?, fit?: bool, scale?: number | \"1:50\", center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?: bool, plotTransparency?: bool (default: the page setup's; PLOTTRANSPARENCYOVERRIDE 0/2 overrides it), plotArea?: extents|display|limits|window (Model) | layout, window?: [[x1,y1],[x2,y2]]} (typed or from the menu: the Plot dialog)"),
+            .params("{path? (else returns base64 `data`), layout?: current|\"Model\", device?: \"CADCraft PDF\"|\"CADCraft PNG\"|\"CADCraft SVG\" | a plotter from PLOTTERMANAGER | a system printer (named here and with no `path`: then printed, `copies`?: 1..999, one sheet, and the reply is the `job`; a layout's printer, or a `path`, writes the PDF) | \"None\" (default: a layout's page setup device; Model, or \"None\": no device, PDF; a device sets the output format and the papers), paper?: the device's paper (default: a layout keeps its page setup's; Model takes the device's default), width?, height?: a sheet of that size in mm instead of a paper (both, up to 5080), margins?: [left, bottom, right, top] mm on the sheet as it lies, landscape?, fit?: bool, scale?: number | \"1:50\", center?: bool (Model, default true), offset?: [x,y] mm (Model, when center is false; each within ±100000), lineweights?: bool, plotTransparency?: bool (default: the page setup's; PLOTTRANSPARENCYOVERRIDE 0/2 overrides it), plotArea?: extents|display|limits|window (Model) | layout, window?: [[x1,y1],[x2,y2]], background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white)} (typed or from the menu: the Plot dialog)"),
         CommandSpec::new("-pagesetup", "Page Setup Manager...", run_pagesetup)
             .params("as PAGESETUP (typed: asks the layout, then each page setup option in turn, and stores the answers)")
             .interactive(|_| Ok(Box::new(plot_prompts::PlotM::page_setup()))),
@@ -133,12 +133,15 @@ fn try_layout_viewports(s: &Session) -> Option<Vec<(Handle, Viewport)>> {
     Some(space_viewports(s.try_doc()?, &sp))
 }
 
+/// The height, on the sheet and of the view, above which `mspace` enters a viewport.
+pub(crate) const MIN_VIEW: f64 = 1e-12;
+
 fn space_viewports(d: &cadcraft_doc::Drawing, sp: &Space) -> Vec<(Handle, Viewport)> {
     d.space(sp)
         .map(|st| {
             st.iter()
                 .filter_map(|e| match &e.kind {
-                    EntityKind::Viewport(v) if v.id != 1 && v.on && v.height > 1e-12 && v.view_height > 1e-12 => Some((e.handle, v.clone())),
+                    EntityKind::Viewport(v) if v.id != 1 && v.on && v.height > MIN_VIEW && v.view_height > MIN_VIEW => Some((e.handle, v.clone())),
                     _ => None,
                 })
                 .collect()
@@ -667,7 +670,7 @@ fn run_mview_n(s: &mut Session, p: &Value, n: usize) -> Result<Value> {
 }
 
 /// A plot scale: a number (paper units per model unit) or `"a:b"` / `"a/b"`.
-fn parse_scale(v: &Value) -> Option<f64> {
+pub(crate) fn parse_scale(v: &Value) -> Option<f64> {
     let s = match v {
         Value::Number(n) => n.as_f64(),
         Value::String(t) => {
@@ -676,7 +679,8 @@ fn parse_scale(v: &Value) -> Option<f64> {
                 Some((a, b)) => {
                     let a: f64 = a.trim().parse().ok()?;
                     let b: f64 = b.trim().parse().ok()?;
-                    Some(a / b)
+                    // Both sides positive: `-1:-50` is no scale.
+                    (a > 0.0 && b > 0.0).then_some(a / b)
                 }
                 None => t.trim_end_matches(['x', 'X']).parse().ok(),
             }
@@ -684,6 +688,12 @@ fn parse_scale(v: &Value) -> Option<f64> {
         _ => None,
     }?;
     (s.is_finite() && s > 0.0).then_some(s)
+}
+
+/// The view height that shows the model in `v` at `scale` paper units per model unit; `None`
+/// when the viewport's height gives no usable view at that scale.
+pub(crate) fn view_height_at(v: &Viewport, scale: f64) -> Option<f64> {
+    Some(v.height / scale).filter(|vh| vh.is_finite() && *vh > 0.0)
 }
 
 fn layer_list(p: &Value, key: &str) -> Vec<String> {
@@ -777,11 +787,8 @@ fn run_viewport_set(s: &mut Session, p: &Value) -> Result<Value> {
             return Err(bad(cmd, format!("viewport {} is locked", h.hex())));
         }
         let mut v = cur;
-        if let Some(sc) = scale {
-            let vh = v.height / sc;
-            if vh.is_finite() && vh > 0.0 {
-                v.view_height = vh;
-            }
+        if let Some(vh) = scale.and_then(|sc| view_height_at(&v, sc)) {
+            v.view_height = vh;
         }
         if let Some(vh) = view_height {
             v.view_height = vh;
