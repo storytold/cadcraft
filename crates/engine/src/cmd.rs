@@ -14,6 +14,7 @@ mod draw;
 mod draw2;
 mod draworder;
 mod edit;
+mod etransmit;
 pub mod exchange;
 pub mod file;
 mod gripcmds;
@@ -220,6 +221,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(layer::specs());
         v.extend(layout::specs());
         v.extend(exchange::specs());
+        v.extend(etransmit::specs());
         v.extend(image::specs());
         v.extend(props::specs());
         v.extend(inquiry::specs());

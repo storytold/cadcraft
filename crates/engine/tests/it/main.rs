@@ -78,6 +78,7 @@ mod dyn_input;
 mod dynamic_block_data;
 mod dynamic_grips;
 mod esc_select_objects;
+mod etransmit;
 mod explode_stretched;
 mod extend_keeps_z;
 mod extend_polyline_arc_end;
