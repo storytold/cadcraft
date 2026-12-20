@@ -295,23 +295,42 @@ pub fn nesting_depths(loops: &[&[Vec2]]) -> Vec<usize> {
         .collect()
 }
 
+/// Heights tried for a point inside a loop, so that a loop of many vertices stays cheap.
+const MAX_PROBE_HEIGHTS: usize = 32;
+
 /// A point inside a loop and away from its edges: the middle of the widest part of the loop on a
-/// horizontal line halfway across the largest gap between its vertices' heights. The loop is given
-/// about a point of its own, so that the middles don't round onto an edge.
+/// horizontal line halfway between two neighbouring vertex heights. Of the largest gaps between
+/// heights, the one with the most room both ways is taken: a spike that runs out and back along one
+/// line can be the tallest part of a loop, and has no inside. The loop is given about a point of its
+/// own, so that the middles don't round onto an edge.
 fn interior_point(l: &[Vec2]) -> Option<Vec2> {
     let mut ys: Vec<f64> = l.iter().map(|p| p.y).collect();
     ys.sort_by(f64::total_cmp);
-    let (lo, hi) = ys.iter().zip(ys.iter().skip(1)).max_by(|(a, b), (c, d)| (*b - *a).total_cmp(&(*d - *c)))?;
-    let y = lo + (hi - lo) * 0.5;
-    let mut xs: Vec<f64> = l
-        .iter()
-        .zip(l.iter().cycle().skip(1))
-        .filter(|(a, b)| (a.y > y) != (b.y > y))
-        .map(|(a, b)| a.x + (b.x - a.x) * ((y - a.y) / (b.y - a.y)))
-        .collect();
-    xs.sort_by(f64::total_cmp);
-    let (x0, x1) = xs.iter().step_by(2).zip(xs.iter().skip(1).step_by(2)).max_by(|(a, b), (c, d)| (*b - *a).total_cmp(&(*d - *c)))?;
-    Some(Vec2::new(x0 + (x1 - x0) * 0.5, y)).filter(|p| p.is_finite())
+    let mut gaps: Vec<(f64, f64)> = ys.iter().zip(ys.iter().skip(1)).map(|(lo, hi)| (hi - lo, *lo)).collect();
+    gaps.sort_by(|(a, _), (b, _)| b.total_cmp(a));
+    let mut best: Option<(f64, Vec2)> = None;
+    for (gap, lo) in gaps.into_iter().take(MAX_PROBE_HEIGHTS) {
+        let room = best.map_or(0.0, |(r, _)| r);
+        // The gaps left are no larger, so none can have more room.
+        if gap <= room {
+            break;
+        }
+        let y = lo + gap * 0.5;
+        let mut xs: Vec<f64> = l
+            .iter()
+            .zip(l.iter().cycle().skip(1))
+            .filter(|(a, b)| (a.y > y) != (b.y > y))
+            .map(|(a, b)| a.x + (b.x - a.x) * ((y - a.y) / (b.y - a.y)))
+            .collect();
+        xs.sort_by(f64::total_cmp);
+        let widest = xs.iter().step_by(2).zip(xs.iter().skip(1).step_by(2)).max_by(|(a, b), (c, d)| (*b - *a).total_cmp(&(*d - *c)));
+        let Some((x0, x1)) = widest else { continue };
+        let p = Vec2::new(x0 + (x1 - x0) * 0.5, y);
+        if gap.min(x1 - x0) > room && *x0 < p.x && p.x < *x1 && p.is_finite() {
+            best = Some((gap.min(x1 - x0), p));
+        }
+    }
+    best.map(|(_, p)| p)
 }
 
 /// Colour steps a gradient is drawn with (one display-list primitive each).
@@ -935,6 +954,25 @@ mod role_dedup_tests {
         let tall = pts(&[(far - 10.0, -1.0), (far, -1.0), (far, 2.0), (far - 10.0, 2.0)]);
         let sliver = pts(&[(far - 0.125, 0.0), (far, 0.0), (far, 1.0), (far - 0.125, 1.0)]);
         assert_eq!(nesting_depths(&[&tall, &sliver]), [0, 1], "an island one step wide on the right edge");
+        // A spike drawn up the outer loop's edge and back is the tallest part of the island, with nothing inside it.
+        let outer = pts(&[(0.0, 0.0), (10.0, 0.0), (10.0, 20.0), (0.0, 20.0)]);
+        let spiked = pts(&[(2.0, 2.0), (10.0, 2.0), (10.0, 8.0), (10.0, 20.0), (10.0, 8.0), (2.0, 8.0)]);
+        assert_eq!(nesting_depths(&[&outer, &spiked]), [0, 1], "an island with a spike along the shared edge");
+        // Part of this island is one representable step wide, far from the island's first vertex.
+        let outer = pts(&[(-1.0, -1.0), (far + 0.5, -1.0), (far + 0.5, 5.0), (-1.0, 5.0)]);
+        let hooked = pts(&[
+            (0.0, 0.0),
+            (0.125, 0.0),
+            (0.125, 1.0),
+            (far + 0.5, 1.0),
+            (far + 0.5, 2.0),
+            (far + 0.25, 2.0),
+            (far + 0.25, 1.0625),
+            (0.125, 1.0625),
+            (0.125, 4.0),
+            (0.0, 4.0),
+        ]);
+        assert_eq!(nesting_depths(&[&outer, &hooked]), [0, 1], "an island whose far part has no width to take a point in");
         assert_eq!(nesting_depths(&[&[], &pts(&[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)])]), [0, 0], "loops with no inside");
     }
 }
