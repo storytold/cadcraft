@@ -136,7 +136,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let Space::Model = space else {
         let (sheet, page) = sheet(d, space, &o)?;
         let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
-        let table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new);
+        let table = if page.show_plot_styles { cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new) } else { None };
         let ropts = cadcraft_render::Options {
             transparency,
             lineweights: o.lineweights.unwrap_or(page.lineweights),

@@ -861,8 +861,15 @@ mod rgb_tests {
                 EntityKind::Line(Line { a: Vec3::new(20., 20., 0.), b: Vec3::new(40., 40., 0.) }),
             )
             .unwrap();
+        app.session.doc_mut().unwrap().layouts[0].page.show_plot_styles = false;
         let bytes = cadcraft_io::plotter::plot(app.session.doc().unwrap(), &layout, &json!({"output":"svg","plotStyleTable":table})).unwrap();
-        assert!(String::from_utf8(bytes).unwrap().to_lowercase().contains("#bf1460"));
+        let svg = String::from_utf8(bytes).unwrap().to_lowercase();
+        assert!(svg.contains("#3478b6") && !svg.contains("#bf1460"), "{svg}");
+
+        app.session.doc_mut().unwrap().layouts[0].page.show_plot_styles = true;
+        let bytes = cadcraft_io::plotter::plot(app.session.doc().unwrap(), &layout, &json!({"output":"svg","plotStyleTable":table})).unwrap();
+        let svg = String::from_utf8(bytes).unwrap().to_lowercase();
+        assert!(svg.contains("#bf1460") && !svg.contains("#3478b6"), "{svg}");
         app.run("stylesmanager", json!({"action":"set","name":table,"removeStyle":"#3478b6"})).unwrap();
         let restored = cadcraft_doc::plot_style_table(app.session.doc().unwrap(), table).unwrap();
         assert_eq!(restored.styles.len(), cadcraft_doc::CTB_STYLES);
