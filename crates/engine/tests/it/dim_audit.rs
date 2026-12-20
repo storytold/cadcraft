@@ -41,6 +41,26 @@ fn detects_one_inch_at_the_threshold_without_changing_selection_or_redo() {
 }
 
 #[test]
+fn translating_a_dimension_preserves_the_inclusive_threshold() {
+    let mut s = Session::new();
+    let near = linear(&mut s, 0.1, 555.1, "46'-4\"");
+    let far = linear(&mut s, 65000.1, 65555.1, "46'-4\"");
+    // This also displays as 46'-3", but the actual difference is only 0.99".
+    let below = linear(&mut s, 65000.1, 65555.11, "46'-4\"");
+    s.execute("dimoverride", &json!({"handles":[near, far, below], "DIMLUNIT":4, "DIMDEC":2})).unwrap();
+    let scaled = linear(&mut s, 65555.1, 65000.1, "1111");
+    s.execute("dimoverride", &json!({"handles":[scaled], "DIMLFAC":2})).unwrap();
+    // Even when adjacent coordinates are more than 0.01 apart, an exact
+    // 555-unit span must not turn a 0.99-unit difference into a finding.
+    let origin = 1e14;
+    linear(&mut s, origin, origin + 555., "555.99");
+    let result = audit(&mut s, json!({"tolerance":1.0}));
+    let flagged: Vec<_> = result["flagged"].as_array().unwrap().iter().map(|row| &row["handle"]).collect();
+    assert_eq!(flagged, [&near, &far, &scaled]);
+    assert_eq!(audit(&mut s, json!({"tolerance":1.000001}))["flaggedCount"], 0);
+}
+
+#[test]
 fn override_text_is_checked_as_a_whole_and_only_when_it_replaces_the_number() {
     let mut s = Session::new();
     for t in ["", "<>", "6 1/2", "6\\S1#2;\"", "{\\H0.7x;6.5}"] {

@@ -4,6 +4,7 @@ mod chains;
 mod labels;
 
 use cadcraft_doc::{DimKind, Dimension, Drawing, EntityKind, EntityStore};
+use cadcraft_geom::Vec2;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -107,6 +108,26 @@ fn discrepancy(a: f64, b: f64, tolerance: f64) -> bool {
     delta > eps && delta + eps >= tolerance
 }
 
+/// Far from the origin, rounding each endpoint to f64 can cost more than
+/// rounding the measured span. Project half a spacing per endpoint onto
+/// the measured axis, in drawing units, for the inclusive threshold only.
+fn endpoint_roundoff(dm: &Dimension) -> f64 {
+    let spacing = |v: f64| v.abs() - v.abs().next_down();
+    let error = |a: f64, b: f64| if a == b { 0. } else { (spacing(a) + spacing(b)) * 0.5 };
+    let (a, b) = match dm.kind {
+        DimKind::Linear { .. } | DimKind::Aligned => (dm.p13.xy(), dm.p14.xy()),
+        DimKind::Radius | DimKind::Diameter => (dm.defpt.xy(), dm.p15.xy()),
+        DimKind::Ordinate { x_type: true } => return error(dm.defpt.x, dm.p13.x),
+        DimKind::Ordinate { x_type: false } => return error(dm.defpt.y, dm.p13.y),
+        _ => return 0.,
+    };
+    let axis = match dm.kind {
+        DimKind::Linear { rotation } => Vec2::from_angle(rotation),
+        _ => (b - a).normalized(),
+    };
+    axis.x.abs() * error(a.x, b.x) + axis.y.abs() * error(a.y, b.y)
+}
+
 impl Report {
     fn scan(&mut self, d: &Drawing, opts: &Options, name: &str, store: &EntityStore, paper: bool) {
         if opts.layout.as_ref().is_some_and(|layout| !layout.eq_ignore_ascii_case(name)) {
@@ -175,7 +196,15 @@ impl Report {
             });
         } else if let Some(v) = reading.number {
             let tolerance = if reading.angular { opts.angle_tolerance } else { opts.tolerance };
-            if discrepancy(v, reading.expected, tolerance) && discrepancy(v, reading.rounded, 0.) {
+            if !discrepancy(v, reading.rounded, 0.) || !discrepancy(v, reading.expected, 0.) {
+                return;
+            }
+            // Only let the normal label confirm the threshold when its difference
+            // from the raw measurement is explained by endpoint precision alone.
+            if discrepancy(v, reading.expected, tolerance)
+                || (discrepancy(v, reading.rounded, tolerance)
+                    && (reading.expected - reading.rounded).abs() <= endpoint_roundoff(dm) * reading.factor)
+            {
                 self.flagged.push(opts, || {
                     let mut r = row();
                     r["delta"] = json!((v - reading.expected).abs());
