@@ -5,8 +5,7 @@
 //! groups (before 2007: the format in group 4, values without flags and format).
 //!
 //! Saved as DWG 2007 or later, such a pre-2007 format reaches the DWG only through craft-dwg's
-//! copy of it into the 2007 value format (craft-libs #1580); the DWG 2018 checks of a drawing kept
-//! as R2000 need a craft-dwg pin with that change.
+//! copy of it into the 2007 value format (craft-libs #1580, in the craft-dwg pin used here).
 //!
 //! Non-ASCII field text is not covered: the bridge writes it as `\U+XXXX` escapes, which the
 //! acadrust used here decodes for every version; acadrust#213 / CADCraft #2851 track a newer one
