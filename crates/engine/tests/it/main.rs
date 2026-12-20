@@ -163,6 +163,7 @@ mod offset_ellipse_side;
 mod offset_move;
 mod offset_preselection;
 mod ole_frame_transform;
+mod ole_picture;
 mod oops_command;
 mod options_profile;
 mod osnap_opened_drawings;
@@ -285,3 +286,5 @@ mod xdata_follows_entity;
 mod zoom_keywords;
 mod zoom_viewport;
 mod zoom_window_ortho;
+
+mod vertexedit;

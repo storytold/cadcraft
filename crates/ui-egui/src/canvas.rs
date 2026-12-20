@@ -1310,23 +1310,7 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
             if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id == "grip") {
                 let _ = app.session.input(Input::Keyword("Copy".into()));
             }
-            // A point typed in full into the Dynamic Input boxes (both values locked) is a point even
-            // where a click has none (an edge-on view).
-            let entry = dyn_frame.and_then(|f| crate::dyninput::parse(&app.cmd.buffer, &f));
-            let typed = entry.as_ref().is_some_and(|e| e.first_locked().is_some() && app.cmd.second_locked() && e.second_value().is_some());
-            let had_entry = entry.is_some();
-            // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
-            let refused = !typed && refuse_edge_on_point(app, &xf);
-            // Clicking places the point; a value typed into the Dynamic Input boxes is used up (and kept
-            // when the click is refused).
-            if had_entry && !refused {
-                app.cmd.clear_entry();
-            }
-            let result = match app.canvas.snap {
-                Some(hit) => app.session.input_snapped(hit),
-                None if refused => Ok(()),
-                None => app.session.input(Input::Point(p)),
-            };
+            let result = pick_command_point(app, &xf, p, raw_world.unwrap_or(p), mods.shift, dyn_frame);
             if let Err(e) = result {
                 app.session.echo(e.to_string());
             }
@@ -1464,6 +1448,43 @@ fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
     crate::dyngrips::at(app, xf, Some(pos)).is_none() && grip_at(app, xf, Some(pos)).is_none()
 }
 
+/// Toggle the unsnapped vertex under the pointer, or submit the normal snapped point.
+fn pick_command_point(app: &mut CadApp, xf: &Xf, p: Vec2, raw: Vec2, shift: bool, frame: Option<crate::dyninput::Frame>) -> cadcraft_engine::Result<()> {
+    let second_locked = app.cmd.second_locked();
+    // Whether anything is typed, whether it is a point typed in full (both values locked: a point
+    // even where a click has none, as in an edge-on view), and whether it holds the cursor.
+    let (had_entry, typed, holds) = frame.and_then(|f| crate::dyninput::parse(&app.cmd.buffer, &f)).map_or((false, false, false), |e| {
+        (true, e.first_locked().is_some() && second_locked && e.second_value().is_some(), crate::dyninput::holds_cursor(&e, second_locked))
+    });
+    let refused = !typed && refuse_edge_on_point(app, xf);
+    let vertex = if holds { p } else { raw };
+    // A refused click keeps what was typed.
+    if had_entry && !refused {
+        app.cmd.clear_entry();
+    }
+    if refused {
+        return Ok(());
+    }
+    if shift
+        && app.session.active_command_id() == Some("vertexedit")
+        && app.session.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "Toggle"))
+    {
+        // Toggle uses the raw pointer, consuming any one-shot NON override.
+        app.session.point_mods.retain(|m| !matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }));
+        app.session.input(Input::Keyword("Toggle".into()))?;
+        return app.session.input(Input::Point(vertex));
+    }
+    if app.session.running.as_ref().is_some_and(|r| r.machine.picks_raw_vertex())
+        && app.session.point_mods.iter().all(|m| matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }))
+    {
+        return app.session.input(Input::Point(vertex));
+    }
+    match app.canvas.snap {
+        Some(hit) => app.session.input_snapped(hit),
+        None => app.session.input(Input::Point(p)),
+    }
+}
+
 /// Act on a press at `pos`: at a prompt the point goes in (snapped as the cursor would be there);
 /// with no command running it picks the object there or sets a selection window's corner.
 /// Returns whether the press opened a selection window.
@@ -1480,23 +1501,7 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
         if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id == "grip") {
             let _ = app.session.input(Input::Keyword("Copy".into()));
         }
-        // A point typed in full into the Dynamic Input boxes (both values locked) is a point even
-        // where a click has none (an edge-on view).
-        let entry = dyn_frame.and_then(|f| crate::dyninput::parse(&app.cmd.buffer, &f));
-        let typed = entry.as_ref().is_some_and(|e| e.first_locked().is_some() && app.cmd.second_locked() && e.second_value().is_some());
-        let had_entry = entry.is_some();
-        // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
-        let refused = !typed && refuse_edge_on_point(app, xf);
-        // Clicking places the point; a value typed into the Dynamic Input boxes is used up (and kept
-        // when the click is refused).
-        if had_entry && !refused {
-            app.cmd.clear_entry();
-        }
-        let result = match app.canvas.snap {
-            Some(hit) => app.session.input_snapped(hit),
-            None if refused => Ok(()),
-            None => app.session.input(Input::Point(p)),
-        };
+        let result = pick_command_point(app, xf, p, raw, mods.shift, dyn_frame);
         if let Err(e) = result {
             app.session.echo(e.to_string());
         }
@@ -1612,19 +1617,34 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
     blockedit::paint(app, ui.ctx(), painter, &xf_paper, rect);
     refedit::paint(app, ui.ctx(), rect);
     // Constraint bars and dynamic dimensional constraints (model space, or inside a viewport).
+    let clip = match &active_vp {
+        Some(vp) => Rect::from_two_pos(
+            xf_paper.to_screen(Vec2::new(vp.center.x - vp.width / 2.0, vp.center.y + vp.height / 2.0)),
+            xf_paper.to_screen(Vec2::new(vp.center.x + vp.width / 2.0, vp.center.y - vp.height / 2.0)),
+        )
+        .intersect(rect),
+        None => rect,
+    };
     if sheet.is_none() || active_vp.is_some() {
-        let clip = match &active_vp {
-            Some(vp) => Rect::from_two_pos(
-                xf_paper.to_screen(Vec2::new(vp.center.x - vp.width / 2.0, vp.center.y + vp.height / 2.0)),
-                xf_paper.to_screen(Vec2::new(vp.center.x + vp.width / 2.0, vp.center.y - vp.height / 2.0)),
-            )
-            .intersect(rect),
-            None => rect,
-        };
         let p = painter.with_clip_rect(clip);
         crate::parametric::draw_overlay(app, ui, &p, &xf);
     } else {
         crate::parametric::dismiss_inline(app, ui.ctx());
+    }
+    if let Some(running) = &app.session.running {
+        let painter = painter.with_clip_rect(clip);
+        for (point, selected) in running.machine.vertex_markers(&app.session) {
+            let screen = xf.to_screen(point);
+            if clip.contains(screen) && active_clip.as_ref().is_none_or(|c| c.contains(xf_paper.to_world(screen))) {
+                let size = app.session.settings.gripsize as f32 * 2.0;
+                let marker = Rect::from_center_size(screen, vec2(size, size));
+                painter.rect_filled(marker, 0.0, if selected { t.grip_hot } else { t.grip });
+                painter.rect_stroke(marker, 0.0, Stroke::new(1.0, t.text), egui::StrokeKind::Inside);
+                if selected {
+                    painter.rect_stroke(marker.shrink(2.0), 0.0, Stroke::new(1.0, t.text), egui::StrokeKind::Inside);
+                }
+            }
+        }
     }
     draw_selection_grips(app, painter, &xf, rect, hover_pos, t);
     // Do not retain AREA validation across separate commands. The exact
