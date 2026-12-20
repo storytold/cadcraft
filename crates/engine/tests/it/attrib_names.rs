@@ -20,7 +20,7 @@ fn session() -> Session {
     set_io(IoHooks {
         read: |bytes, name| cadcraft_io::read(bytes, name).map_err(|e| e.to_string()),
         write: |drawing, name| cadcraft_io::write(drawing, name).map_err(|e| e.to_string()),
-        plot: None,
+        plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
     });
     Session::new()
 }

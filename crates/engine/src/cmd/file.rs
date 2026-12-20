@@ -616,19 +616,29 @@ fn read_bytes_with(bytes: &[u8], name: &str, path: Option<String>, given: Option
     // A file that isn't a drawing (an imported SVG) gives the drawing no file name: QSAVE then
     // asks where to save instead of exporting over the original.
     let path = path.filter(|p| is_drawing_file(p) && !bytes.starts_with(b"%PDF-"));
-    // The SHX fonts its text styles name are looked for beside the drawing too.
+    // The SHX fonts its text styles name are looked for beside the drawing (and any Fonts/ sibling folder from eTransmit) too.
     if let Some(dir) = path.as_deref().and_then(|p| std::path::Path::new(p).parent()) {
         // A bare file name is in the current folder.
         let dir = if dir.as_os_str().is_empty() { std::path::Path::new(".") } else { dir };
         let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let fonts_dir = dir.join("Fonts");
+        let extra = fonts_dir.is_dir().then_some(fonts_dir);
         match crate::file_access::current() {
-            None => cadcraft_fonts::shx::add_drawing_dir(&dir),
+            None => {
+                cadcraft_fonts::shx::add_drawing_dir(&dir);
+                if let Some(ref f) = extra {
+                    cadcraft_fonts::shx::add_drawing_dir(f);
+                }
+            }
             // The folder holds no record of the roots, and a font's name there can be a link leading
             // out of them: the search asks the roots about each file before it opens one.
             Some(roots) => {
                 let owner = format!("{:?}|{:?}", roots.read_roots(), roots.write_roots());
                 let guard = std::sync::Arc::new(move |font: &std::path::Path| roots.check(font, crate::file_access::Access::Read).is_ok());
-                cadcraft_fonts::shx::add_drawing_dir_guarded(&dir, &owner, guard);
+                cadcraft_fonts::shx::add_drawing_dir_guarded(&dir, &owner, guard.clone());
+                if let Some(ref f) = extra {
+                    cadcraft_fonts::shx::add_drawing_dir_guarded(f, &owner, guard);
+                }
             }
         }
     }

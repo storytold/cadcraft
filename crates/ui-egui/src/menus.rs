@@ -172,6 +172,12 @@ fn route_ui_subsystems(app: &mut CadApp, id: &str, params: &Value) -> Option<Res
     if let Some(r) = crate::wblock::route(app, id, params) {
         return Some(r);
     }
+    if let Some(r) = crate::etransmitdlg::route(app, id, params) {
+        return Some(r);
+    }
+    if let Some(r) = crate::sheetsetdlg::route(app, id, params) {
+        return Some(r);
+    }
     if let Some(r) = crate::managers::route(app, id, params) {
         return Some(r);
     }
