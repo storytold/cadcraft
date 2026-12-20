@@ -181,7 +181,17 @@ fn delete_states(s: &mut Session, names: &[String]) -> Result<Value> {
     }
     // The editor keeps the state it showed, else shows the first.
     v.current = v.find(&shown).unwrap_or(0);
-    v.write(s)
+    write_with_lookup(v, s, names, None)
+}
+
+fn write_with_lookup(v: Vis, s: &mut Session, names: &[String], replacement: Option<&str>) -> Result<Value> {
+    let mut staged = s.doc()?.clone();
+    set_visibility(&mut staged, &v.block, &v.controlled, &v.states).map_err(EngineError::Other)?;
+    cadcraft_doc::dynblock::update_visibility_lookup(&mut staged, &v.block, names, replacement).map_err(EngineError::Other)?;
+    let current = v.current_name();
+    *s.doc_mut()? = staged;
+    show(s, Some(current.clone()))?;
+    Ok(v.summary(current))
 }
 
 fn rename_state(s: &mut Session, from: &str, to: &str) -> Result<Value> {
@@ -194,10 +204,11 @@ fn rename_state(s: &mut Session, from: &str, to: &str) -> Result<Value> {
     if v.find(to).is_some_and(|j| j != i) {
         return Err(bad("bvstate", format!("visibility state \"{to}\" already exists")));
     }
+    let old = v.states[i].name.clone();
     if let Some(st) = v.states.get_mut(i) {
         st.name = to.to_string();
     }
-    v.write(s)
+    write_with_lookup(v, s, &[old], Some(to))
 }
 
 /// Most operations one `ops` list runs.

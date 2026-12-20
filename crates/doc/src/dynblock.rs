@@ -25,6 +25,7 @@ mod copy;
 mod edit;
 mod grips;
 mod lookup;
+pub use lookup::update_visibility_lookup;
 mod marks;
 mod reference;
 mod write;

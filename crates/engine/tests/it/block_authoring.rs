@@ -584,3 +584,100 @@ fn choosing_one_rotation_grip_preserves_both_linear_actions() {
     }
     assert_eq!(after.len(), 4);
 }
+
+#[test]
+fn bvstate_updates_lookup_rows_and_rolls_back_failed_operations() {
+    use cadcraft_engine::doc::dynblock::{TableColumn, set_lookup_table};
+
+    let mut s = Session::new();
+    boxed(&mut s);
+    s.execute("bedit", &json!({"name": "Box"})).unwrap();
+
+    let vis = s
+        .execute(
+            "bparameter",
+            &json!({
+                "type": "visibility", "at": [0, 6]
+            }),
+        )
+        .unwrap()["node"]
+        .as_i64()
+        .unwrap() as i32;
+
+    s.execute("bvstate", &json!({"new": "Small"})).unwrap();
+
+    let lk = s
+        .execute(
+            "bparameter",
+            &json!({
+                "type": "lookup", "at": [0, 8]
+            }),
+        )
+        .unwrap()["node"]
+        .as_i64()
+        .unwrap() as i32;
+
+    let act = s
+        .execute(
+            "baction",
+            &json!({
+                "type": "lookup", "parameter": lk, "at": [0, 9]
+            }),
+        )
+        .unwrap()["node"]
+        .as_i64()
+        .unwrap() as i32;
+
+    let cols = [
+        TableColumn { node: vis, property: "VisibilityState".into(), lookup: false, unmatched: "Custom".into(), reverse: false },
+        TableColumn { node: lk, property: "lookupString".into(), lookup: true, unmatched: "Custom".into(), reverse: true },
+    ];
+
+    let rows = vec![vec!["VisibilityState0".into(), "Standard".into()], vec!["Small".into(), "Compact".into()]];
+
+    set_lookup_table(s.doc_mut().unwrap(), "Box", act, &cols, &rows).unwrap();
+
+    let read_rows = |s: &Session| {
+        let m = dynamic_block(s.doc().unwrap(), "Box").unwrap();
+        let a = m.actions.iter().find(|a| a.node == act).unwrap();
+        let ActionKind::Lookup { rows, .. } = &a.kind else {
+            panic!("Expected lookup action");
+        };
+        rows.clone()
+    };
+
+    assert!(
+        s.execute(
+            "bvstate",
+            &json!({
+                "ops": [
+                    {"rename": "Small", "to": "Medium"},
+                    {"delete": "Missing"}
+                ]
+            })
+        )
+        .is_err()
+    );
+
+    assert_eq!(read_rows(&s), rows);
+
+    s.execute(
+        "bvstate",
+        &json!({
+            "rename": "Small", "to": "Medium"
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(read_rows(&s)[1][0], "Medium");
+
+    s.execute(
+        "bvstate",
+        &json!({
+            "delete": "Medium"
+        }),
+    )
+    .unwrap();
+
+    assert_eq!(read_rows(&s), vec![rows[0].clone()]);
+}

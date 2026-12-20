@@ -387,6 +387,65 @@ fn drop_columns_in(d: &mut Drawing, block: &str, erased: &[i32]) -> Result<Vec<i
     Ok(gone)
 }
 
+/// Update lookup rows after renaming or deleting visibility states.
+pub fn update_visibility_lookup(d: &mut Drawing, block: &str, names: &[String], replacement: Option<&str>) -> Result<(), String> {
+    all_or_nothing(d, |d| {
+        let Some(m) = dynamic_block(d, block) else {
+            return Ok(());
+        };
+        for a in &m.actions {
+            let ActionKind::Lookup { columns, rows } = &a.kind else {
+                continue;
+            };
+            let indices: Vec<usize> = columns
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| {
+                    !c.lookup
+                        && c.property.eq_ignore_ascii_case("VisibilityState")
+                        && m.parameters.iter().any(|p| p.node == c.node && matches!(p.kind, ParameterKind::Visibility { .. }))
+                })
+                .map(|(i, _)| i)
+                .collect();
+            let mut changed = false;
+            let mut kept = Vec::new();
+            for row in rows {
+                let mut row = row.clone();
+                let mut remove = false;
+                for &i in &indices {
+                    if let Some(cell) = row.get_mut(i)
+                        && names.iter().any(|n| n.trim().eq_ignore_ascii_case(cell.trim()))
+                    {
+                        changed = true;
+                        if let Some(to) = replacement {
+                            *cell = to.to_string();
+                        } else {
+                            remove = true;
+                        }
+                    }
+                }
+                if !remove {
+                    kept.push(row);
+                }
+            }
+            if changed {
+                let cols: Vec<TableColumn> = columns
+                    .iter()
+                    .map(|c| TableColumn {
+                        node: c.node,
+                        property: c.property.clone(),
+                        lookup: c.lookup,
+                        unmatched: c.unmatched.clone(),
+                        reverse: c.reverse,
+                    })
+                    .collect();
+                set_lookup_table(d, block, a.node, &cols, &kept)?;
+            }
+        }
+        Ok(())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -429,6 +488,45 @@ mod tests {
         let lk = add_parameter(&mut d, "B", &spec).unwrap();
         let act = add_action(&mut d, "B", &ActionSpec::Lookup { parameter: lk, at: v(-2.0, 8.0) }).unwrap();
         (d, [lin, pt, vis, lk, act])
+    }
+
+    #[test]
+    fn visibility_lookup_rename_preserves_rows() {
+        let (mut d, [_, _, vis, lk, act]) = block();
+        let cols = [col(vis, "VisibilityState", false), col(lk, "lookupString", true)];
+        set_lookup_table(&mut d, "B", act, &cols, &[row(&["VisibilityState0", "Standard"]), row(&["Small", "Compact"])]).unwrap();
+
+        let states = [
+            VisibilityState { name: "VisibilityState0".into(), ..Default::default() },
+            VisibilityState { name: "Medium".into(), ..Default::default() },
+        ];
+        set_visibility(&mut d, "B", &[Handle(0x40)], &states).unwrap();
+        update_visibility_lookup(&mut d, "B", &["Small".into()], Some("Medium")).unwrap();
+
+        let m = dynamic_block(&d, "B").unwrap();
+        let a = m.actions.iter().find(|a| a.node == act).unwrap();
+        let ActionKind::Lookup { rows, .. } = &a.kind else {
+            panic!("Expected lookup action");
+        };
+        assert_eq!(rows, &vec![row(&["VisibilityState0", "Standard"]), row(&["Medium", "Compact"]),]);
+    }
+
+    #[test]
+    fn visibility_lookup_delete_removes_only_affected_rows() {
+        let (mut d, [_, _, vis, lk, act]) = block();
+        let cols = [col(vis, "VisibilityState", false), col(lk, "lookupString", true)];
+        set_lookup_table(&mut d, "B", act, &cols, &[row(&["VisibilityState0", "Standard"]), row(&["Small", "Compact"])]).unwrap();
+
+        let states = [VisibilityState { name: "VisibilityState0".into(), ..Default::default() }];
+        set_visibility(&mut d, "B", &[Handle(0x40)], &states).unwrap();
+        update_visibility_lookup(&mut d, "B", &["Small".into()], None).unwrap();
+
+        let m = dynamic_block(&d, "B").unwrap();
+        let a = m.actions.iter().find(|a| a.node == act).unwrap();
+        let ActionKind::Lookup { rows, .. } = &a.kind else {
+            panic!("Expected lookup action");
+        };
+        assert_eq!(rows, &vec![row(&["VisibilityState0", "Standard"]),]);
     }
 
     fn graph(d: &Drawing) -> Graph {
