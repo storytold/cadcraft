@@ -112,10 +112,45 @@ fn crossing_window_trims_what_it_touches() {
     s.script("TRIM C 4,-1 6,1\n\n").unwrap();
     assert!(s.running.is_none(), "{}", s.prompt_text());
     assert_eq!(lines(&s), with_edges(&[((-5.0, 0.0), (0.0, 0.0)), ((-5.0, 2.0), (15.0, 2.0)), ((10.0, 0.0), (15.0, 0.0))]));
-    // A pick in empty space opens a crossing window too.
+}
+
+#[test]
+fn a_crossing_window_pick_stays_before_a_cut_near_the_end() {
+    // The edge crosses the line 1e-4 from its start, nearer than the window's tolerance (2e-3):
+    // the pick nearest the first corner is before the cut, so the short piece goes.
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let r = s.execute("line", &json!({ "points": [[0.0001, -0.5], [0.0001, 0.5]] })).unwrap();
+    let edge = r.get("handle").unwrap_or(&r["handles"][0]).as_str().unwrap().to_string();
+    s.execute("trim", &json!({ "crossing": [[-1, -1], [1, 1]], "edges": [edge], "mode": "standard" })).unwrap();
+    assert_eq!(lines(&s), vec![((0.0001, -0.5), (0.0001, 0.5)), ((0.0001, 0.0), (10.0, 0.0))]);
+}
+
+#[test]
+fn a_pick_in_empty_space_starts_a_fence_in_quick_mode_and_a_window_in_standard_mode() {
+    // #1594: Quick mode's two-point fence trims what it crosses and returns to the first prompt.
+    for cmd in ["TRIM", "EXTEND"] {
+        let mut s = ladder();
+        s.cmdline(cmd).unwrap();
+        s.cmdline("4,-4").unwrap();
+        assert!(s.prompt_text().contains("Specify next fence point"), "{cmd}: {}", s.prompt_text());
+    }
     let mut s = ladder();
-    s.script("TRIM 4,-4 6,1\n\n").unwrap();
+    s.script("TRIM 4,-4 6,1\n").unwrap();
+    assert!(s.prompt_text().contains("Select object to trim"), "{}", s.prompt_text());
+    s.cmdline("").unwrap();
     assert_eq!(lines(&s), with_edges(&[((-5.0, 0.0), (0.0, 0.0)), ((-5.0, 2.0), (15.0, 2.0)), ((10.0, 0.0), (15.0, 0.0))]));
+    // EXTEND's fence extends both lines it crosses to the boundary at x = 10.
+    let mut s = session(&["10,-5 10,5", "0,0 4,0", "0,2 4,2"]);
+    s.script("EXTEND 3,-1 3,3\n").unwrap();
+    assert!(s.prompt_text().contains("Select object to extend"), "{}", s.prompt_text());
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(lines(&s), vec![((0.0, 0.0), (10.0, 0.0)), ((0.0, 2.0), (10.0, 2.0)), ((10.0, -5.0), (10.0, 5.0))]);
+    // Standard mode keeps the crossing window.
+    let mut s = ladder();
+    s.script("TRIM O S\n\n4,-4\n").unwrap();
+    assert!(s.prompt_text().contains("Specify opposite corner"), "{}", s.prompt_text());
 }
 
 #[test]
@@ -200,4 +235,26 @@ fn json_forms_take_fence_crossing_edge_mode_and_mode() {
     let r = s.execute("extend", &json!({ "fence": [[3, -1], [3, 1]] })).unwrap();
     assert_eq!(r["extended"], 1);
     assert_eq!(lines(&s), vec![((0.0, 0.0), (10.0, 0.0)), ((10.0, -5.0), (10.0, 5.0))]);
+}
+
+#[test]
+fn quick_mode_trims_a_circle_back_to_a_tangent_circle() {
+    // #3843: a fillet circle tangent to a boss off the axes (the centre distance rounds an ulp
+    // past the radii sum). Trimming its outer part leaves the arc from the tangent point to the line.
+    let mut s = Session::new();
+    s.script("CIRCLE -0.75,1.875 0.8125\nCIRCLE 0.5859769567836768,2.405633414838367 0.625\nLINE 0.586,1.5 0.586,3.5\n\n").unwrap();
+    s.script("TRIM -0.039,2.4056\n\n").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let arcs: Vec<_> = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter_map(|e| if let EntityKind::Arc(a) = &e.kind { Some((a.radius, a.start.to_degrees(), a.end.to_degrees())) } else { None })
+        .collect();
+    assert_eq!(arcs.len(), 1, "the fillet circle was erased or left whole: {arcs:?}");
+    let (radius, start, end) = arcs[0];
+    assert!((radius - 0.625).abs() < 1e-9, "{arcs:?}");
+    assert!((start.rem_euclid(360.0) - 201.66).abs() < 0.01, "should start at the tangent point: {arcs:?}");
+    assert!((end.rem_euclid(360.0) - 90.0).abs() < 0.1, "should end at the line: {arcs:?}");
 }

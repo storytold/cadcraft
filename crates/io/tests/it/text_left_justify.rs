@@ -41,6 +41,8 @@ fn left_justified_text_is_placed_by_its_alignment_point() {
 
     // Mirrored (extrusion 0,0,-1): the OCS points (-10,4) and (-10,5) are WCS (10,4) and (10,5);
     // drawn readable, the text runs left from its alignment point with its top there.
+    // ('B' inks 0.2 short of its advance in the Hershey table, so the drawn right edge
+    // stops 1/30 short of the alignment point rather than flush on it.)
     let (r, _) = boxes(&dxf(3, (-10.0, 4.0), (-10.0, 5.0), "210\n0\n220\n0\n230\n-1\n"));
-    assert!(near(r[2], 10.0) && near(r[3], 5.0), "mirrored TL drawn at {r:?}");
+    assert!(r[2] <= 10.0 + 1e-9 && r[2] > 9.9 && near(r[3], 5.0), "mirrored TL drawn at {r:?}");
 }

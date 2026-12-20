@@ -1,28 +1,31 @@
 //! MTEXT specifics of DXF (DXF Reference, MTEXT): control characters in the contents written
-//! as a caret and a letter (`^I` a tab, `^J` a line feed, `^ ` a caret), and the column groups
-//! 75 (type), 76 (count), 78 (flow reversed), 79 (auto height), 48 (width), 49 (gutter) and
-//! 50 (column heights, after the column type; before it, 50 is the rotation). TEXT, ATTDEF,
+//! as a caret and a letter (`^I` a tab, `^J` a line feed, `^M` a carriage return, `^ ` a caret),
+//! and the column groups 75 (type), 76 (count), 78 (flow reversed), 79 (auto height), 48
+//! (width), 49 (gutter) and 50 (column heights, after the column type; before it, 50 is the
+//! rotation). TEXT, ATTDEF,
 //! ATTRIB and DIMENSION strings use the same encoding ([`encode_line`]): AutoCAD reads a bare
 //! `^2` in `10^2` as a control character.
 
 use cadcraft_doc::{MText, MTextColumnType, MTextColumns};
-use cadcraft_dxf::Tag;
+use craft_dxf::Tag;
 
 /// Upper bound on column heights read from a file.
 const MAX_COLUMNS: usize = 1_000;
 
-/// Decode the contents' `^I` (tab), `^J` (line feed) and `^ ` (caret). Other carets stay as
-/// they are (older files write stacked tolerances `\S+0.1^-0.1;` with a bare caret).
+/// Decode the contents' `^I` (tab), `^J` (line feed), `^M` (carriage return, as AutoCAD writes
+/// the CR of a CR LF line break) and `^ ` (caret). Other carets stay as they are (older files
+/// write stacked tolerances `\S+0.1^-0.1;` with a bare caret).
 pub(crate) fn decode_contents(s: &str) -> String {
     decode(s, true)
 }
 
-/// A single-line string as read: [`decode_contents`] without line feeds (`^J` stays as it is).
+/// A single-line string as read: [`decode_contents`] without line breaks (`^J` and `^M` stay as
+/// they are).
 pub(crate) fn decode_line(s: &str) -> String {
     decode(s, false)
 }
 
-fn decode(s: &str, line_feeds: bool) -> String {
+fn decode(s: &str, line_breaks: bool) -> String {
     if !s.contains('^') {
         return s.to_string();
     }
@@ -36,7 +39,8 @@ fn decode(s: &str, line_feeds: bool) -> String {
         match it.peek().copied() {
             Some(' ') => out.push('^'),
             Some('I') => out.push('\t'),
-            Some('J') if line_feeds => out.push('\n'),
+            Some('J') if line_breaks => out.push('\n'),
+            Some('M') if line_breaks => out.push('\r'),
             _ => {
                 out.push('^');
                 continue;
@@ -69,8 +73,8 @@ pub(crate) fn map_text_groups(kind: &str, tags: &mut [Tag], f: fn(&str) -> Strin
     }
 }
 
-/// Encode the contents for a DXF string: a tab as `^I`, a line feed as `^J`, a caret as `^ `;
-/// other control characters (which draw nothing) are dropped.
+/// Encode the contents for a DXF string: a tab as `^I`, a line feed as `^J`, a carriage return
+/// as `^M`, a caret as `^ `; other control characters (which draw nothing) are dropped.
 pub(crate) fn encode_contents(s: &str) -> String {
     if !s.chars().any(|c| c == '^' || c.is_control()) {
         return s.to_string();
@@ -81,6 +85,7 @@ pub(crate) fn encode_contents(s: &str) -> String {
             '^' => out.push_str("^ "),
             '\t' => out.push_str("^I"),
             '\n' => out.push_str("^J"),
+            '\r' => out.push_str("^M"),
             c if c.is_control() => {}
             c => out.push(c),
         }

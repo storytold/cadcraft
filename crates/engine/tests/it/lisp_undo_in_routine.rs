@@ -140,6 +140,72 @@ fn undo_control_one_keeps_only_the_routines_last_command() {
 }
 
 #[test]
+fn restoring_the_current_layer_keeps_the_previous_undo_step() {
+    for cancelled in [false, true] {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "Other" })).unwrap();
+        s.execute("setvar", &json!({ "name": "CLAYER", "value": "0" })).unwrap();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        let before = s.doc().unwrap().clone();
+
+        if cancelled {
+            s.cmdline(r#"(defun *error* (msg) (setvar "CLAYER" "0") (princ))"#).unwrap();
+            s.cmdline(r#"(progn (setvar "CLAYER" "Other") (getpoint))"#).unwrap();
+            assert_ne!(s.doc().unwrap().header.get("CLAYER"), before.header.get("CLAYER"));
+            s.cancel();
+        } else {
+            s.cmdline(r#"(progn (setvar "CLAYER" "Other") (setvar "CLAYER" "0"))"#).unwrap();
+        }
+
+        assert_eq!(s.doc().unwrap(), &before);
+        s.execute("u", &json!({})).unwrap();
+        assert!(s.doc().unwrap().model.is_empty(), "The restored layer took an Undo step. Cancelled: {cancelled}");
+    }
+}
+
+#[test]
+fn saving_in_a_routine_after_restoring_the_layer_keeps_the_drawing_clean() {
+    use cadcraft_engine::cmd::file::{IoHooks, set_io};
+
+    set_io(IoHooks {
+        read: |b, n| cadcraft_io::read(b, n).map_err(|e| e.to_string()),
+        write: |d, n| cadcraft_io::write(d, n).map_err(|e| e.to_string()),
+        plot: None,
+    });
+    let temp = crate::temp_dir::TempDir::new("lisp-save");
+    let path = temp.path_str("drawing.dxf");
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "Other" })).unwrap();
+    s.execute("setvar", &json!({ "name": "CLAYER", "value": "0" })).unwrap();
+    s.execute("saveas", &json!({ "path": path })).unwrap();
+    let saved_before = std::fs::read(&path).unwrap();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    assert!(s.state().unwrap().is_dirty());
+
+    s.cmdline(r#"(progn (setvar "CLAYER" "Other") (setvar "CLAYER" "0") (command "_.QSAVE") (princ))"#).unwrap();
+
+    assert_ne!(std::fs::read(&path).unwrap(), saved_before, "QSAVE wrote the line");
+    assert!(!s.state().unwrap().is_dirty(), "the routine left the drawing as saved");
+    s.execute("u", &json!({})).unwrap();
+    assert!(s.doc().unwrap().model.is_empty(), "Undo takes back the line");
+    assert!(s.state().unwrap().is_dirty(), "the saved file still contains the line");
+}
+
+#[test]
+fn restoring_the_layer_after_drawing_keeps_the_routines_undo_step() {
+    let mut s = Session::new();
+    s.execute("layer.new", &json!({ "name": "Other" })).unwrap();
+    s.execute("setvar", &json!({ "name": "CLAYER", "value": "0" })).unwrap();
+    s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+    let before = handles(&s);
+
+    routine(&mut s, &before, &[r#"(setvar "CLAYER" "Other")"#, LINE, r#"(setvar "CLAYER" "0")"#]);
+    assert_eq!(handles(&s).len(), before.len() + 1);
+    s.execute("u", &json!({})).unwrap();
+    assert_eq!(handles(&s), before);
+}
+
+#[test]
 fn a_routine_keeps_as_many_steps_as_the_drawing() {
     use cadcraft_engine::undoctl::MAX_UNDO;
     let (mut s, hs) = drawing();

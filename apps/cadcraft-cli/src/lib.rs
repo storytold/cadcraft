@@ -45,15 +45,36 @@ fn install_io() {
         write: |d, name| cadcraft_io::write(d, name).map_err(|e| e.to_string()),
         plot: Some(|d, space, opts| cadcraft_io::plotter::plot(d, space, opts).map_err(|e| e.to_string())),
     });
+    // The same writers, with what an image draws short of the drawing (dashed lines past the
+    // dash limit), so EXPORT, SAVEAS and PLOT can say so.
+    cadcraft_engine::cmd::file::set_noted_io(cadcraft_engine::cmd::file::NotedIo {
+        write: |d, name, background| {
+            let background = match background {
+                cadcraft_engine::cmd::file::ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
+                cadcraft_engine::cmd::file::ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
+            };
+            cadcraft_io::write_framed_noted_with_background(d, name, None, background).map_err(|e| e.to_string())
+        },
+        plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
+    });
     cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
     cadcraft_engine::cmd::file::set_write_as(|d, name, o| {
         cadcraft_io::write_with(d, name, &cadcraft_io::SaveOptions { version: o.version, binary: o.binary }).map_err(|e| e.to_string())
     });
+    cadcraft_engine::cmd::exchange::set_pdf_import(|bytes, options| cadcraft_io::pdf_read::read_json(bytes, options).map_err(|e| e.to_string()));
     // AutoLISP's entget, entmake and entmod see entities as DXF groups.
     cadcraft_engine::cmd::file::set_entity_codec(cadcraft_engine::cmd::file::EntityCodec {
         groups: cadcraft_io::entity_groups,
         entity: cadcraft_io::entity_from_groups,
     });
+    // ... and one record after an entity's own (an INSERT's ATTRIBs and SEQEND) for `entnext`.
+    cadcraft_engine::cmd::file::set_entity_sub_record(cadcraft_io::entity_sub_record);
+    // ... and non-graphic objects (tables, dictionaries, layouts) as DXF records.
+    cadcraft_engine::cmd::file::set_object_records(cadcraft_io::object_records);
+    // What a DXF before 2007 leaves out for its proxies' string streams (#3229).
+    cadcraft_engine::cmd::file::set_proxies_lost(cadcraft_io::proxies_lost);
+    cadcraft_engine::cmd::file::set_dwg_compat_lost(cadcraft_io::dwg_compat_lost);
+    cadcraft_engine::cmd::file::set_dwg_notes(cadcraft_io::dwg_notes);
 }
 
 /// `path` as text, for the engine and io calls that take a file name as a string.
@@ -74,6 +95,11 @@ pub fn command() -> clap::Command {
 /// Run the CLI on its arguments (without the program name). Returns the process exit code (0 ok,
 /// 1 failure, 2 usage). clap reads the arguments as they are: a value that is not valid Unicode
 /// is a usage error, never a panic as with `std::env::args()`.
+///
+/// Reading or writing DWG needs a conversion worker, which this function does not set up: the
+/// binary calls `cadcraft_io::dwg_worker::use_own_worker()` first. A caller that converts only its
+/// own, trusted files can call `cadcraft_io::dwg_worker::allow_in_process()` instead. With
+/// neither, a DWG file gets "no worker is configured" and exit code 1.
 pub fn run<I, T>(args: I, out: &mut dyn Write, err: &mut dyn Write) -> i32
 where
     I: IntoIterator<Item = T>,
@@ -86,7 +112,7 @@ where
         Ok(cli) => cli,
         Err(e) => {
             let to: &mut dyn Write = if e.use_stderr() { err } else { out };
-            return match write!(to, "{}", e.render()) {
+            return match write!(to, "{}", e.render()).and_then(|()| to.flush()) {
                 Err(w) if w.kind() != std::io::ErrorKind::BrokenPipe => {
                     let _ = writeln!(err, "error: can't write the output: {w}");
                     1
@@ -154,6 +180,25 @@ mod tests {
         assert_eq!(run(["--help"], &mut FailingWriter(std::io::ErrorKind::StorageFull), &mut err), 1);
         assert!(String::from_utf8_lossy(&err).starts_with("error: "));
         assert_eq!(run(["--help"], &mut FailingWriter(std::io::ErrorKind::BrokenPipe), &mut Vec::new()), 0);
+    }
+
+    struct FailingFlush(std::io::ErrorKind);
+
+    impl Write for FailingFlush {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Err(self.0.into())
+        }
+    }
+
+    #[test]
+    fn a_failed_flush_of_help_exits_1_unless_the_pipe_is_closed() {
+        let mut err = Vec::new();
+        assert_eq!(run(["--help"], &mut FailingFlush(std::io::ErrorKind::StorageFull), &mut err), 1);
+        assert!(String::from_utf8_lossy(&err).starts_with("error: "));
+        assert_eq!(run(["--help"], &mut FailingFlush(std::io::ErrorKind::BrokenPipe), &mut Vec::new()), 0);
     }
 
     #[test]
@@ -314,6 +359,43 @@ mod tests {
         assert_eq!(run(["run", "--sample", "--window", "0,0,NaN,1", "--export", &path("bad.png")], &mut Vec::new(), &mut err), 2);
         assert!(String::from_utf8_lossy(&err).contains("--window"));
         assert!(!dir.join("bad.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn svg_background_flag_keeps_white_by_default_and_omits_the_rect_when_transparent() {
+        const RECT: &str = r#"width="100%" height="100%" fill="white""#;
+        let dir = std::env::temp_dir().join(format!("cadcraft-cli-svg-bg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |n: &str| dir.join(n).to_string_lossy().to_string();
+        let run_svg = |args: &[&str], out: &str| -> String {
+            let mut a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            a.extend(["--export".to_string(), path(out)]);
+            assert_eq!(run(a, &mut Vec::new(), &mut Vec::new()), 0);
+            std::fs::read_to_string(path(out)).unwrap()
+        };
+        let default = run_svg(&["run", "--sample"], "default.svg");
+        assert!(default.contains(RECT), "default SVG keeps the white page rectangle");
+        let transparent = run_svg(&["run", "--sample", "--background", "transparent"], "clear.svg");
+        assert!(!transparent.contains(RECT), "transparent SVG omits the white page rectangle");
+        assert!(transparent.contains("<polyline"), "the drawing is still exported");
+        // The engine EXPORT command takes the same option through the app's IO hooks.
+        let via_cmd = path("via-cmd.svg");
+        let cmd = format!(r#"export {{"path":"{}","background":"transparent"}}"#, via_cmd.replace('\\', "/"));
+        assert_eq!(run(["run", "--sample", "--cmd", &cmd], &mut Vec::new(), &mut Vec::new()), 0);
+        let svg = std::fs::read_to_string(path("via-cmd.svg")).unwrap();
+        assert!(!svg.contains(RECT), "engine EXPORT background reaches the SVG writer");
+        // convert accepts the same option and rejects it for a non-SVG output before writing.
+        let mut err = Vec::new();
+        assert_eq!(run(["convert", "in.dxf", &path("bad.png"), "--background", "transparent"], &mut Vec::new(), &mut err), 2);
+        assert!(String::from_utf8_lossy(&err).contains("--background"));
+        assert!(!dir.join("bad.png").exists());
+        // An unknown background value is a clap usage error (exit 2).
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--sample", "--background", "foo", "--export", &path("foo.svg")], &mut Vec::new(), &mut err), 2);
+        let msg = String::from_utf8_lossy(&err);
+        assert!(msg.contains("--background") && msg.contains("foo"), "{msg}");
+        assert!(!dir.join("foo.svg").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
