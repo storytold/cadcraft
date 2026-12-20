@@ -10,6 +10,7 @@ use egui::{RichText, Stroke, vec2};
 use serde_json::{Value, json};
 
 use crate::CadApp;
+use crate::blookup::EditContext;
 use crate::theme::Tokens;
 
 /// What a new state shows, as the New Visibility State dialog offers it.
@@ -42,6 +43,7 @@ pub struct NewState {
 /// The dialog's state while it is open: the states as they will be after OK.
 #[derive(Clone, Debug, Default)]
 pub struct State {
+    context: Option<EditContext>,
     /// The states, in order.
     pub names: Vec<String>,
     /// The state the editor will show (checked).
@@ -162,7 +164,7 @@ pub fn route(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value,
     }
     let (names, current) = current_states(app)?;
     let selected = names.iter().position(|n| *n == current).unwrap_or(0);
-    app.bvstate = State { names, current, selected, ..State::default() };
+    app.bvstate = State { context: EditContext::capture(app), names, current, selected, ..State::default() };
     app.ui.dialog = Some("bvstate".into());
     Some(Ok(Value::Null))
 }
@@ -172,6 +174,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     let t = Tokens::get();
     let (mut ok, mut cancel) = (false, false);
     let mut st = std::mem::take(&mut app.bvstate);
+    if !st.context.as_ref().is_some_and(|c| c.matches(app)) {
+        *open = false;
+        return;
+    }
     let modal = st.new.is_some();
     egui::Window::new(crate::tl!("Visibility States"))
         .id(egui::Id::unique("Visibility States"))
@@ -236,6 +242,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         new_dialog(ctx, &mut st);
     }
     if ok {
+        if !st.context.as_ref().is_some_and(|c| c.matches(app)) {
+            *open = false;
+            return;
+        }
         // A rename still being typed counts.
         if let Some((i, to)) = st.renaming.take()
             && let Err(e) = st.rename(i, &to)
@@ -455,6 +465,29 @@ mod tests {
         let bad = json!({ "ops": [{ "new": "Third" }, { "delete": "Nope" }] });
         assert!(app.run("bvstate", bad).is_err());
         assert_eq!(app.session.execute("bvstate", &json!({})).unwrap()["states"], json!(["Full", "Empty"]));
+    }
+
+    #[test]
+    fn visibility_dialog_rejects_a_stale_editor_context() {
+        let (mut app, _, _) = editing(true);
+        assert!(route(&mut app, "bvstate", &Value::Null).is_some());
+
+        let context = app.bvstate.context.clone().unwrap();
+        assert!(context.matches(&app));
+
+        app.bvstate.add(&NewState { name: "Stale".into(), ..NewState::default() }).unwrap();
+
+        app.session.execute("bclose", &json!({"save": true})).unwrap();
+        app.session.execute("bedit", &json!({"name": "B"})).unwrap();
+        assert!(!context.matches(&app));
+
+        let mut opened = true;
+        dialog(&mut app, &egui::Context::default(), &mut opened);
+        assert!(!opened);
+        assert!(app.bvstate.ops.is_empty());
+
+        let out = app.session.execute("bvstate", &json!({})).unwrap();
+        assert_eq!(out["states"], json!(["VisibilityState0"]));
     }
 
     #[test]

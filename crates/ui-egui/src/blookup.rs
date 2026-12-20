@@ -18,6 +18,26 @@ use serde_json::{Map, Value, json};
 use crate::CadApp;
 use crate::theme::Tokens;
 
+/// Identity of the drawing and block editor when a dialog was opened.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct EditContext {
+    uid: u64,
+    revision: u64,
+    block: String,
+}
+
+impl EditContext {
+    pub(crate) fn capture(app: &CadApp) -> Option<Self> {
+        let st = app.session.state().ok()?;
+        let be = st.block_edit.as_ref()?;
+        Some(Self { uid: st.uid, revision: st.revision, block: be.name.clone() })
+    }
+
+    pub(crate) fn matches(&self, app: &CadApp) -> bool {
+        Self::capture(app).as_ref() == Some(self)
+    }
+}
+
 /// One column as the dialog edits it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Column {
@@ -42,6 +62,7 @@ pub struct Adding {
 /// The dialog's state while it is open: the table as it will be written on OK.
 #[derive(Clone, Debug, Default)]
 pub struct State {
+    context: Option<EditContext>,
     /// The block's lookup actions (graph id, name) and the one shown.
     pub actions: Vec<(i32, String)>,
     pub action: i32,
@@ -202,12 +223,18 @@ pub fn open(app: &mut CadApp, node: i32) -> bool {
         return false;
     }
     app.blookup = State::load(&m, node);
+    app.blookup.context = EditContext::capture(app);
     app.ui.dialog = Some("blookuptable".into());
     true
 }
 
 /// The Property Lookup Table window (and Add Parameter Properties over it).
 pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
+    if !app.blookup.context.as_ref().is_some_and(|c| c.matches(app)) {
+        app.blookup = State::default();
+        *open = false;
+        return;
+    }
     let t = Tokens::get();
     let Some((block, m, _)) = edited(app) else {
         *open = false;
@@ -279,7 +306,9 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         add_dialog(ctx, &mut st, &m);
     }
     if let Some(id) = switch {
+        let context = st.context.take();
         st = State::load(&m, id);
+        st.context = context;
     }
     if audit {
         st.message = Some(match st.audit(&app.session.state().map(|s| s.doc.clone()).unwrap_or_default(), &block) {
@@ -288,6 +317,10 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         });
     }
     if ok {
+        if !st.context.as_ref().is_some_and(|c| c.matches(app)) {
+            *open = false;
+            return;
+        }
         match app.run("blookuptable", st.params()) {
             Ok(_) => *open = false,
             Err(e) => {
@@ -686,6 +719,26 @@ mod tests {
         route(&mut app, "blookuptable", &Value::Null).unwrap().unwrap();
         assert_eq!(app.blookup.rows.len(), 2);
         assert!(app.blookup.columns[3].reverse);
+    }
+
+    #[test]
+    fn lookup_dialog_rejects_a_stale_editor_context() {
+        let mut app = editing();
+        app.session.execute("baction", &json!({"parameter": "Size"})).unwrap();
+        assert!(route(&mut app, "blookuptable", &Value::Null).is_some());
+        let context = app.blookup.context.clone().unwrap();
+        assert!(context.matches(&app));
+
+        app.session.execute("bclose", &json!({"save": true})).unwrap();
+        assert!(!context.matches(&app));
+
+        app.session.execute("bedit", &json!({"name": "B"})).unwrap();
+        assert!(!context.matches(&app));
+
+        let mut opened = true;
+        dialog(&mut app, &egui::Context::default(), &mut opened);
+        assert!(!opened);
+        assert!(app.blookup.context.is_none());
     }
 
     #[test]
