@@ -453,6 +453,9 @@ pub(super) fn page_setup(t: &T, tags: &[Tag]) -> PageSetup {
         _ => "layout",
     }
     .into();
+    // Plot origin offset (groups 46, 47), in millimetres; a value that is not a sane length reads as none.
+    p.plot_offset =
+        [t.fd(46, 0.0), t.fd(47, 0.0)].map(|v| if v.is_finite() && v.abs() <= cadcraft_render::paper::MAX_PLOT_OFFSET_MM { v } else { 0.0 });
     p.plot_window = [t.fd(48, 0.0), t.fd(49, 0.0), t.fd(140, 0.0), t.fd(141, 0.0)].map(|v| if v.is_finite() { v } else { 0.0 });
     p.plot_style_table = t.s(7).unwrap_or_default();
     // Paper image origin: kept as the file has it, so a save puts the sheet back where it was (#2109).

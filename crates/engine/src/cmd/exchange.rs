@@ -500,10 +500,21 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let list = cadcraft_render::build_plot(d, &space, &ropts);
     let b = saved.window.unwrap_or(list.bounds);
     // Paper point q shows drawing point (q - to) / k + from.
-    let (from, k, to) = if saved.window.is_some() {
-        // A saved window, fitted or at a saved scale: its centre (or corner) on the printable area's.
+    let (from, k, to) = if saved.window.is_some() || saved.extents {
+        // A saved window or the layout's extents, fitted or at a saved scale: the centre (or the
+        // corner, moved by the saved plot offset) on the printable area's (#3821).
         let c = saved.center;
-        (if c { b.center() } else { b.min }, plot_scale(&b, &sheet, fit, scale), if c { sheet.printable.center() } else { sheet.printable.min })
+        // A saved offset the PDF and PNG plots would refuse (not finite, past the limit) counts as none.
+        let saved_offset = page.plot_offset.map(|v| if v.is_finite() && v.abs() <= cadcraft_render::paper::MAX_PLOT_OFFSET_MM { v } else { 0.0 });
+        let offset = if c { Vec2::ZERO } else { Vec2::new(saved_offset[0] / sheet.unit_mm, saved_offset[1] / sheet.unit_mm) };
+        let from = if b.is_empty() {
+            Vec2::ZERO
+        } else if c {
+            b.center()
+        } else {
+            b.min
+        };
+        (from, plot_scale(&b, &sheet, fit, scale), if c { sheet.printable.center() } else { sheet.printable.min + offset })
     } else if fit || space == Space::Model {
         (if b.is_empty() { Vec2::ZERO } else { b.center() }, plot_scale(&b, &sheet, fit, scale), sheet.printable.center())
     } else {
@@ -524,7 +535,7 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mut pm = cadcraft_render::raster::render(&list, &view, &ro).ok_or_else(|| bad("preview", "rendering the preview failed"))?;
     // A placed plot (fitted, or a saved window) shows only inside the printable area, as the PDF and PNG plots clip it.
-    if fit || saved.window.is_some() || space == Space::Model {
+    if fit || saved.window.is_some() || saved.extents || space == Space::Model {
         // The view may scale and centre the sheet (the height cap), so map the printable corners
         // (paper point q shows drawing point (q - to) / k + from) through it.
         let screen = |q: Vec2| {
@@ -1357,6 +1368,40 @@ mod tests {
         let _ = png(&mut s, call.clone());
         set(&mut s, [-1e300, -1e300, 1e300, 1e300], 1.0, true);
         let _ = png(&mut s, call.clone());
+    }
+
+    /// A saved extents plot area follows the page setup's centring and plot offset in the preview,
+    /// as in the PDF and PNG plots (#3821), and the plain 1:1 sheet does not.
+    #[test]
+    fn preview_places_saved_extents_by_the_centre_flag_and_the_plot_offset() {
+        let mut s = Session::new();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        s.execute("line", &json!({ "points": [[0.0, 0.0], [100.0, 0.0]] })).unwrap();
+        s.execute("line", &json!({ "points": [[0.0, 0.0], [0.0, 60.0]] })).unwrap();
+        s.execute("pagesetup", &json!({ "layout": "Layout1", "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10] })).unwrap();
+        let setup = |s: &mut Session, area: &str, center: bool, offset: [f64; 2]| {
+            let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            page.plot_area = area.into();
+            page.center = center;
+            page.plot_offset = offset;
+        };
+        let png = |s: &mut Session, p: Value| s.execute("preview", &p).unwrap()["data"].as_str().unwrap_or_default().to_string();
+        let call = json!({ "layout": "Layout1", "width": 300 });
+        setup(&mut s, "layout", false, [0.0; 2]);
+        let sheet = png(&mut s, call.clone());
+        setup(&mut s, "extents", true, [0.0; 2]);
+        let centred = png(&mut s, call.clone());
+        setup(&mut s, "extents", false, [0.0; 2]);
+        let corner = png(&mut s, call.clone());
+        setup(&mut s, "extents", false, [20.0, 15.0]);
+        let offset = png(&mut s, call.clone());
+        assert_ne!(centred, sheet, "centred extents leave the sheet origin");
+        assert_ne!(centred, corner, "the centre flag decides");
+        assert_ne!(corner, offset, "the plot offset moves the extents");
+        assert_ne!(corner, sheet, "the printable corner is not the sheet corner");
+        setup(&mut s, "extents", true, [20.0, 15.0]);
+        assert_eq!(png(&mut s, call.clone()), centred, "the plot offset is ignored while centred");
+        assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "fit": false })), sheet, "fit: false is the plain sheet");
     }
 
     #[test]

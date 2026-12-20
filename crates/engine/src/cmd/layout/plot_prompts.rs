@@ -476,12 +476,21 @@ impl PlotM {
     }
 
     /// The area a plot of the layout covers, as its keyword: the plot window its page setup
-    /// stores when that is a real one and the device places it, else its sheet. Another stored
-    /// area (extents, display, limits) changes nothing in a plot.
+    /// stores when that is a real one and the device places it, its extents when that is what it
+    /// stores (#3821), else its sheet. Another stored area (display, limits) changes nothing in a plot.
     fn plotted_area(&self, s: &Session) -> &'static str {
         let window = self.page(s).is_some_and(|p| cadcraft_render::paper::saved_plot(&p).window.is_some());
+        let extents = self.page(s).is_some_and(|p| cadcraft_render::paper::saved_plot(&p).extents);
         // An SVG plot of a layout shows its whole sheet.
-        if window && self.device(s).is_none_or(|d| d.output != PlotOutput::Svg) { "Window" } else { "Layout" }
+        if self.device(s).is_some_and(|d| d.output == PlotOutput::Svg) {
+            "Layout"
+        } else if window {
+            "Window"
+        } else if extents {
+            "Extents"
+        } else {
+            "Layout"
+        }
     }
 
     /// Whether lineweights are plotted: answered, else the page setup's, else yes.
@@ -931,7 +940,11 @@ impl Interactive for PlotM {
                 if let Some(k) = keyword(&i)? {
                     let plotted = self.plotted_area(s);
                     if k != plotted {
-                        let what = if plotted == "Window" { "stored plot window" } else { "sheet" };
+                        let what = match plotted {
+                            "Window" => "stored plot window",
+                            "Extents" => "stored plot extents",
+                            _ => "sheet",
+                        };
                         return Err(refuse(format!("This layout plots its {what}: no other plot area is available for a layout yet.")));
                     }
                     if k == "Layout" {

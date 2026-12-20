@@ -834,6 +834,7 @@ fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
         "scale",
         "scaleToFit",
         "center",
+        "plotOffset",
         "plotStyleTable",
         "displayPlotStyles",
         "plotTransparency",
@@ -947,6 +948,16 @@ fn run_pagesetup(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if let Some(v) = p.get("center").and_then(Value::as_bool) {
         page.center = v;
+    }
+    if let Some(v) = p.get("plotOffset") {
+        let limit = cadcraft_render::paper::MAX_PLOT_OFFSET_MM;
+        let a: Vec<f64> = v.as_array().map(|a| a.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
+        match a[..] {
+            [x, y] if v.as_array().is_some_and(|raw| raw.len() == 2) && a.iter().all(|c| c.is_finite() && c.abs() <= limit) => {
+                page.plot_offset = [x, y]
+            }
+            _ => return Err(bad(cmd, format!("`plotOffset` must be [x, y], each from -{limit} to {limit}, in millimetres"))),
+        }
     }
     if let Some(v) = p.get("scale") {
         page.scale = parse_scale(v).ok_or_else(|| bad(cmd, "`scale` must be positive"))?;

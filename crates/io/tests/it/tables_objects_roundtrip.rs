@@ -107,6 +107,8 @@ fn layout_page_setup_and_paper_view_round_trip() {
     second.page.scale = 0.25;
     second.page.lineweights = false;
     second.page.plot_area = "window".into();
+    // The plot origin offset (groups 46, 47) comes back as saved (#3821).
+    second.page.plot_offset = [12.5, -3.0];
     second.page.device = "DWG To PDF.pc3".into();
     let r = round_trip(&d);
     for (a, b) in d.layouts.iter().zip(&r.layouts) {

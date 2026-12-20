@@ -370,6 +370,20 @@ fn pagesetup_paper_table() {
 }
 
 #[test]
+fn pagesetup_sets_the_plot_offset_and_refuses_a_bad_one() {
+    // The plot offset (#3821) is a saved page setting: set, reported, and bounded.
+    let mut s = Session::new();
+    let r = s.execute("pagesetup", &json!({"layout": "Layout1", "plotOffset": [12.5, -3]})).unwrap();
+    assert_eq!(r["page"]["plotOffset"], json!([12.5, -3.0]));
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.plot_offset, [12.5, -3.0]);
+    for bad in [json!([1]), json!([1, 2, 3]), json!(["1", 2]), json!([1, null]), json!([1e12, 0]), json!(5)] {
+        assert!(s.execute("pagesetup", &json!({"layout": "Layout1", "plotOffset": bad})).is_err(), "{bad}");
+    }
+    assert_eq!(s.doc().unwrap().layout("Layout1").unwrap().page.plot_offset, [12.5, -3.0], "a refused offset changes nothing");
+    assert!(s.execute("pagesetup", &json!({"layout": "Model", "plotOffset": [1, 1]})).is_err(), "Model keeps only its plot style table");
+}
+
+#[test]
 fn pagesetup_paper_units_make_an_inch_sheet_metric() {
     // An ARCH D sheet in a drawing that measures in millimetres (#3249): the page setup's paper
     // units decide the paper-space unit, so the sheet can be 914.4 x 609.6 mm.

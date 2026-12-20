@@ -836,6 +836,10 @@ pub struct PageSetup {
     pub scale: f64,
     pub plot_style_table: String,
     pub center: bool,
+    /// Plot origin offset `[x, y]` (DXF groups 46, 47) in millimetres: where the plot
+    /// area's lower-left corner sits from the printable area's lower-left corner when `center`
+    /// is off. Not the same as `image_origin` (groups 148, 149).
+    pub plot_offset: [f64; 2],
     pub lineweights: bool,
     /// Draw the layout on screen (and in its PNG/SVG exports) with its plot style table
     /// applied ("Display plot styles"; DXF plot layout flag 2).
@@ -889,6 +893,7 @@ impl Default for PageSetup {
             scale: 1.0,
             plot_style_table: String::new(),
             center: false,
+            plot_offset: [0.0; 2],
             lineweights: true,
             show_plot_styles: false,
             plot_transparency: false,
