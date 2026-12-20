@@ -148,30 +148,32 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
 
 /// The SVG plot and the dashed runs it drew continuous because of a dash limit.
 fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBackground) -> Result<(Vec<u8>, usize)> {
-    let o = PdfOptions::from_json(opts);
-    let Space::Model = space else {
-        let (sheet, page) = sheet(d, space, &o)?;
+    let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
+    let (sheet, page) = sheet(d, space, &o)?;
+    let window = o.window.filter(|w| !w.is_empty());
+    // A layout with no window is its sheet; over a window it is plotted like model space (#1791).
+    if space.is_paper() && window.is_none() {
         let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
         let table = if page.show_plot_styles { cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new) } else { None };
         let ropts = cadcraft_render::Options { transparency, plot_style_table: table, ..cadcraft_render::Options::default() };
         // Plot the layout with the same frame visibility as PDF and PNG.
         let list = cadcraft_render::build_plot(d, space, &ropts);
         return Ok((crate::svg::export_list_with_background(&list, Some(sheet.bounds()), background).into_bytes(), list.undashed));
-    };
+    }
     // Model space as plotted: the plot style table, lineweights, and the table's ends, joins and
     // fills at the scale that fits the window (or the extents) on the device's paper.
-    let (sheet, page) = sheet(d, space, &o)?;
-    let window = o.window.filter(|w| !w.is_empty());
     let table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new);
-    let lineweights = o.lineweights.unwrap_or(true);
-    let est = fit_scale(&window.unwrap_or_else(|| d.extents(space)), &sheet, &o);
+    let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
+    // A layout fits only when its setup or the options say so, as PNG plots it.
+    let fit = if space.is_paper() { o.fit == Some(true) } else { o.fit != Some(false) };
+    let est = pdf::plot_scale(&window.unwrap_or_else(|| d.extents(space)), &sheet, fit, o.scale);
     // Chord tolerance: about 0.05 mm on paper.
     let tolerance = (0.05 / (sheet.unit_mm * est)).max(1e-9);
     let tolerance = if tolerance.is_finite() { tolerance } else { cadcraft_render::Options::default().tolerance };
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
     let ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
-    let s = fit_scale(&window.unwrap_or(list.bounds), &sheet, &o);
+    let s = pdf::plot_scale(&window.unwrap_or(list.bounds), &sheet, fit, o.scale);
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
     Ok((crate::svg::export_list_with_background(&list, window, background).into_bytes(), list.undashed))
 }
@@ -418,6 +420,33 @@ mod tests {
         assert!(!inked(&png, 20.0, 90.0, 105.0), "its part left of the window is clipped away");
         assert!(!inked(&png, 205.0, 280.0, 105.0), "its part right of the window is clipped away");
         assert!(!inked(&png, 120.0, 180.0, 135.0), "the line above the window is clipped away");
+    }
+
+    /// Width and height of an SVG's `viewBox`.
+    fn svg_size(s: &str) -> (f64, f64) {
+        let v: Vec<f64> = s.split("viewBox=\"").nth(1).unwrap().split('"').next().unwrap().split(' ').map(|n| n.parse().unwrap()).collect();
+        (v[2], v[3])
+    }
+
+    /// The SVG plot of a layout shows the page setup's saved window, as a model-space SVG shows its
+    /// window, not the sheet at the paper origin (#1791): the picture has the shape of a window
+    /// away from the origin and the line through it is drawn inside. `fit: false` alone still
+    /// plots the sheet.
+    #[test]
+    fn svg_plots_a_layouts_saved_window() {
+        let d = saved_drawing([50.0, 20.0, 150.0, 40.0], 1.0, true);
+        let sp = Space::Paper("L1".into());
+        let svg = String::from_utf8(plot(&d, &sp, &json!({"output": "svg", "background": "transparent"})).unwrap()).unwrap();
+        let (w, h) = svg_size(&svg);
+        assert!((w / h - 100.0 / 20.0).abs() < 1e-6, "the picture has the window's shape, got {w} x {h}");
+        let inside = svg.split("points=\"").skip(1).flat_map(|p| p.split('"').next().unwrap().split(' ')).any(|xy| {
+            let (x, y) = xy.split_once(',').unwrap();
+            (0.0..=w).contains(&x.parse().unwrap()) && (0.0..=h).contains(&y.parse().unwrap())
+        });
+        assert!(inside, "the line through the window is drawn inside the picture: {svg}");
+        assert!(!svg.contains(r#"width="100%" height="100%" fill="white""#), "the windowed SVG has no page background");
+        let (w, h) = svg_size(&String::from_utf8(plot(&d, &sp, &json!({"output": "svg", "fit": false})).unwrap()).unwrap());
+        assert!((w / h - 297.0 / 210.0).abs() < 1e-6, "the plain plot keeps the sheet's shape, got {w} x {h}");
     }
 
     /// A layout with `window`/`scale` saved (any values, hostile ones included).
