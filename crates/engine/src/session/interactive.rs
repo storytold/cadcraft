@@ -336,12 +336,21 @@ impl Session {
             other => other,
         };
         // Generic selection handling during "Select objects:" prompts.
+        let keyword_pick = matches!(&input, Input::Text(_) | Input::Keyword(_));
         let input = self.preprocess_selection(input)?;
         match input {
             Some(i) => {
                 // SIngle: the first selection that finds objects also ends the prompt.
                 let single = self.select_single && matches!(&i, Input::Pick(hs) if !hs.is_empty());
-                self.feed(Some(i))?;
+                if keyword_pick && matches!(&i, Input::Pick(_)) {
+                    let prev_shift = self.shift_down;
+                    self.shift_down = false;
+                    let r = self.feed(Some(i));
+                    self.shift_down = prev_shift;
+                    r?;
+                } else {
+                    self.feed(Some(i))?;
+                }
                 if single {
                     self.select_single = false;
                     if self.current_prompt().is_some_and(|p| p.accept.select) {

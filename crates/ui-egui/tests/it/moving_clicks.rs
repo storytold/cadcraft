@@ -185,3 +185,76 @@ fn a_click_made_while_moving_over_overlapping_objects_lists_them() {
     assert_eq!(h.state().canvas.cycle_rows().len(), 2, "both lines are listed");
     assert!(h.state().session.selection().is_empty(), "nothing is picked until a row is chosen");
 }
+
+fn drag_with_mods(h: &mut Harness<'_, CadApp>, down: Vec2, up: Vec2, down_mods: Modifiers, up_mods: Modifiers, frames: usize) {
+    let (d, u) = (screen(h, down), screen(h, up));
+    h.event(Event::ModifiersChanged(down_mods));
+    h.event(Event::PointerMoved(d));
+    h.event(Event::PointerButton { pos: d, button: PointerButton::Primary, pressed: true, modifiers: down_mods });
+    h.run_steps(1);
+    for i in 1..=frames {
+        let t = i as f32 / frames as f32;
+        h.event(Event::PointerMoved(d + (u - d) * t));
+        h.run_steps(1);
+    }
+    h.event(Event::ModifiersChanged(up_mods));
+    h.event(Event::PointerMoved(u));
+    h.event(Event::PointerButton { pos: u, button: PointerButton::Primary, pressed: false, modifiers: up_mods });
+    h.run_steps(2);
+    h.event(Event::ModifiersChanged(Modifiers::NONE));
+    h.run_steps(1);
+}
+
+#[test]
+fn shift_click_and_shift_drag_subtract_on_canvas() {
+    let mut h = select_harness();
+    let ids = handles(&h);
+    // Idle: select both, Shift+click ids[0] (off its midpoint grip) subtracts it, keeping ids[1].
+    h.state_mut().session.set_selection(ids.clone());
+    h.run_steps(1);
+    drag_with_mods(&mut h, Vec2::new(25.0, 50.0), Vec2::new(25.0, 50.0), Modifiers::SHIFT, Modifiers::SHIFT, 1);
+    assert_eq!(h.state().session.selection(), vec![ids[1]], "idle Shift+click subtracts ids[0]");
+
+    // Idle Shift+drag: even if Shift is released just before pointer-up, press-down Shift subtracts ids[0].
+    h.state_mut().session.set_selection(ids.clone());
+    h.run_steps(1);
+    drag_with_mods(&mut h, Vec2::new(15.0, 40.0), Vec2::new(45.0, 60.0), Modifiers::SHIFT, Modifiers::NONE, 30);
+    assert_eq!(h.state().session.selection(), vec![ids[1]], "idle Shift+drag subtracts ids[0]");
+
+    // In-command MOVE "Select objects:": Shift+click and Shift+drag subtract without clearing unrelated items.
+    h.state_mut().session.set_selection(Vec::new());
+    h.state_mut().start("move");
+    h.run_steps(2);
+    drag_with_mods(&mut h, Vec2::new(25.0, 50.0), Vec2::new(25.0, 50.0), Modifiers::NONE, Modifiers::NONE, 1);
+    drag_with_mods(&mut h, Vec2::new(80.0, 40.0), Vec2::new(80.0, 40.0), Modifiers::NONE, Modifiers::NONE, 1);
+    assert_eq!(h.state().session.selection(), ids);
+    drag_with_mods(&mut h, Vec2::new(25.0, 50.0), Vec2::new(25.0, 50.0), Modifiers::SHIFT, Modifiers::SHIFT, 1);
+    assert_eq!(h.state().session.selection(), vec![ids[1]], "MOVE Shift+click subtracts ids[0]");
+    drag_with_mods(&mut h, Vec2::new(25.0, 50.0), Vec2::new(25.0, 50.0), Modifiers::NONE, Modifiers::NONE, 1);
+    assert_eq!(h.state().session.selection(), vec![ids[1], ids[0]]);
+    drag_with_mods(&mut h, Vec2::new(70.0, 20.0), Vec2::new(90.0, 80.0), Modifiers::SHIFT, Modifiers::SHIFT, 30);
+    assert_eq!(h.state().session.selection(), vec![ids[0]], "MOVE Shift+drag subtracts ids[1]");
+}
+
+#[test]
+fn same_frame_shift_change_does_not_taint_prior_unmodified_press_or_drag() {
+    let mut h = select_harness();
+    let (ids, at) = (handles(&h), screen(&h, Vec2::new(25.0, 50.0)));
+    let btn = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([Event::ModifiersChanged(Modifiers::SHIFT), Event::PointerMoved(at), btn(at, true)]);
+    h.run_steps(1);
+    assert_eq!(h.state().session.selection(), vec![ids[0]], "unmodified press keeps its own modifiers");
+    h.input_mut().events.extend([btn(at, false), Event::ModifiersChanged(Modifiers::NONE)]);
+    h.run_steps(1);
+
+    let (d, u) = (screen(&h, Vec2::new(70.0, 20.0)), screen(&h, Vec2::new(90.0, 80.0)));
+    button(&mut h, d, true);
+    h.run_steps(1);
+    for i in 1..=30 {
+        h.event(Event::PointerMoved(d + (u - d) * (i as f32 / 30.0)));
+        h.run_steps(1);
+    }
+    h.input_mut().events.extend([Event::PointerMoved(u), btn(u, false), Event::ModifiersChanged(Modifiers::SHIFT)]);
+    h.run_steps(1);
+    assert_eq!(h.state().session.selection(), ids, "earlier unmodified drag stays unmodified");
+}

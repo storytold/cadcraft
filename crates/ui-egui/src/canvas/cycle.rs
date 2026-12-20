@@ -32,14 +32,15 @@ pub(super) fn cycle_click(app: &mut CadApp, xf: &Xf, hover: Option<Pos2>, world:
         && picks
         && let Some(h) = hs.get(i % hs.len().max(1))
     {
-        if let Err(e) = app.session.pick_cycled(*h, shift) {
+        // Shift belongs to the Shift+Space cycling shortcut, not Shift-removal.
+        if let Err(e) = app.session.pick_cycled(*h, false) {
             app.session.echo(e.to_string());
         }
         return true;
     }
     if let Some(list) = app.canvas.cycle.take() {
         let Some(h) = hover.and_then(|hp| list.row_at(hp)).filter(|_| picks) else { return picks };
-        if let Err(e) = app.session.pick_cycled(h, list.shift) {
+        if let Err(e) = app.session.pick_cycled(h, list.shift || shift) {
             app.session.echo(e.to_string());
         }
         return true;

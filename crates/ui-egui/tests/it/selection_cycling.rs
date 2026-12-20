@@ -87,6 +87,55 @@ fn shift_space_steps_the_highlight_and_a_click_picks_it() {
     assert_eq!(h.state().session.selection(), vec![hs[0]]);
 }
 
+#[test]
+fn shift_space_click_with_shift_still_held_selects_highlighted_object() {
+    let click_shift = |h: &mut Harness<'static, CadApp>, at: Pos2| {
+        h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+        h.event(egui::Event::PointerMoved(at));
+        h.run_steps(1);
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: true, modifiers: Modifiers::SHIFT });
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: Modifiers::SHIFT });
+        h.run_steps(2);
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(1);
+    };
+
+    // In-command MOVE "Select objects:": clicking while Shift is still held from Shift+Space adds hs[0].
+    let (mut h, hs) = harness(-2);
+    let at = overlap(&h);
+    h.state_mut().start("move");
+    h.run_steps(2);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("move"), "MOVE started");
+    h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(2);
+    assert_eq!(h.state().session.pick_candidates(Vec2::new(5.0, 0.0)).len(), 2, "two candidates under overlap during MOVE");
+    h.input_mut().events.extend([
+        egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT },
+        egui::Event::Text(" ".into()),
+    ]);
+    h.run_steps(2);
+    assert_eq!(h.state().session.running.as_ref().map(|r| r.id.as_str()), Some("move"));
+    assert_eq!(h.state().canvas.hover, Some(hs[0]));
+    click_shift(&mut h, at);
+    assert_eq!(h.state().session.selection(), vec![hs[0]], "MOVE Shift+Space click with Shift held selects highlighted line");
+
+    // Idle canvas: same Shift+Space click with Shift still held selects hs[0].
+    let (mut h, hs) = harness(-2);
+    let at = overlap(&h);
+    h.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    h.event(egui::Event::PointerMoved(at));
+    h.run_steps(2);
+    h.input_mut().events.extend([
+        egui::Event::Key { key: egui::Key::Space, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::SHIFT },
+        egui::Event::Text(" ".into()),
+    ]);
+    h.run_steps(2);
+    assert_eq!(h.state().canvas.hover, Some(hs[0]));
+    click_shift(&mut h, at);
+    assert_eq!(h.state().session.selection(), vec![hs[0]], "idle Shift+Space click with Shift held selects highlighted line");
+}
+
 fn type_line(h: &mut Harness<'static, CadApp>, text: &str) {
     h.event(egui::Event::Text(text.into()));
     h.event(egui::Event::Key { key: egui::Key::Enter, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
