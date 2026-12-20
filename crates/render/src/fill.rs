@@ -1,15 +1,65 @@
 //! Polygon filling: even-odd regions to triangles (slab decomposition), wide polylines.
 
 use cadcraft_doc::LwPolyline;
-use cadcraft_geom::{Polyline, Vec2};
+use cadcraft_geom::{MAX_TESSELLATED_POINTS, Polyline, Segment, Vec2};
+
+use crate::pen::MITER_LIMIT;
 
 /// Triangulate an even-odd region bounded by closed loops (holes allowed) by cutting it into
 /// horizontal slabs at every vertex y and emitting trapezoids. Two edges that cross inside a slab
 /// (a bowtie, two loops crossing each other) swap order there, so such a slab is cut again at the
 /// crossing and each part is paired on its own. Robust for any input; output size is
-/// O(slabs × crossings), capped for hostile inputs.
+/// O(slabs × crossings), capped for hostile inputs: past `MAX_FILL_EDGES` edges nothing is
+/// filled, and once the triangles pass `MAX_FILL_POINTS` points the slabs above are left out.
+/// `triangulate_evenodd_whole` says when that happened.
 pub fn triangulate_evenodd(loops: &[Vec<Vec2>]) -> Vec<Vec2> {
+    triangulate_within(loops, MAX_FILL_POINTS, Rule::EvenOdd).0
+}
+
+/// [`triangulate_evenodd`], and whether its triangles cover the whole region (false when a cap
+/// left part of it out). A display list drawn from triangles that don't is marked truncated, so a
+/// fill left part-done is never silent (#3636).
+pub(crate) fn triangulate_evenodd_whole(loops: &[Vec<Vec2>]) -> (Vec<Vec2>, bool) {
+    triangulate_within(loops, MAX_FILL_POINTS, Rule::EvenOdd)
+}
+
+/// [`triangulate_evenodd_whole`] for the non-zero region: what any loop winds around, so loops
+/// that overlap (wound the same way) fill their union, with no edges inside it.
+pub(crate) fn triangulate_nonzero_whole(loops: &[Vec<Vec2>]) -> (Vec<Vec2>, bool) {
+    triangulate_within(loops, MAX_FILL_POINTS, Rule::NonZero)
+}
+
+/// Which parts of the plane a set of loops fills.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    /// Points inside an odd number of loops.
+    EvenOdd,
+    /// Points the loops wind around (their winding numbers add to other than 0).
+    NonZero,
+}
+
+/// Most edges a region may have to be filled at all (hostile inputs).
+const MAX_FILL_EDGES: usize = 200_000;
+
+/// Points past which a region's triangles stop (hostile inputs): the slab that passes it is the
+/// last one filled.
+const MAX_FILL_POINTS: usize = 6_000_000;
+
+/// Active-edge visits across all slabs past which triangulation stops and returns `whole = false`
+/// (hostile inputs whose overlapping edges collapse under non-zero winding without growing `out`).
+const MAX_FILL_VISITS: usize = 4_000_000;
+
+/// [`triangulate_evenodd_whole`] with the triangles stopping once they pass `max` points.
+#[cfg(test)]
+fn triangulate_evenodd_within(loops: &[Vec<Vec2>], max: usize) -> (Vec<Vec2>, bool) {
+    triangulate_within(loops, max, Rule::EvenOdd)
+}
+
+/// The region of `loops` by `rule`, with the triangles stopping once they pass `max` points.
+fn triangulate_within(loops: &[Vec<Vec2>], max: usize, rule: Rule) -> (Vec<Vec2>, bool) {
+    // Each edge bottom to top, with +1 when its loop runs up it and -1 when down.
     let mut edges: Vec<(Vec2, Vec2)> = Vec::new();
+    let mut winds: Vec<i32> = Vec::new();
     for l in loops {
         let n = l.len();
         if n < 3 {
@@ -19,40 +69,51 @@ pub fn triangulate_evenodd(loops: &[Vec<Vec2>]) -> Vec<Vec2> {
             let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
             if (a.y - b.y).abs() > 1e-15 && a.is_finite() && b.is_finite() {
                 edges.push(if a.y < b.y { (a, b) } else { (b, a) });
+                winds.push(if a.y < b.y { 1 } else { -1 });
             }
         }
     }
-    if edges.is_empty() || edges.len() > 200_000 {
-        return Vec::new();
+    if edges.is_empty() {
+        return (Vec::new(), true);
     }
+    if edges.len() > MAX_FILL_EDGES {
+        return (Vec::new(), false);
+    }
+    let close = nonzero_close(loops, &edges);
     let mut ys: Vec<f64> = edges.iter().flat_map(|(a, b)| [a.y, b.y]).collect();
     ys.sort_by(f64::total_cmp);
     ys.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
-    edges.sort_by(|a, b| a.0.y.total_cmp(&b.0.y));
+    let mut edges: Vec<((Vec2, Vec2), i32)> = edges.into_iter().zip(winds).collect();
+    edges.sort_by(|a, b| a.0.0.y.total_cmp(&b.0.0.y));
     let mut out = Vec::new();
-    let mut active: Vec<(Vec2, Vec2)> = Vec::new();
+    let mut active: Vec<((Vec2, Vec2), i32)> = Vec::new();
     let mut next = 0usize;
     // Slabs created by cutting at crossings, over the whole region; past this the remaining
     // crossings are left unsplit rather than letting a hostile input run away.
     let mut cuts_left = MAX_CROSSING_CUTS;
+    let mut visits = 0usize;
     let mut pending: Vec<(f64, f64)> = Vec::new();
     for w in ys.windows(2) {
         let (Some(&y0), Some(&y1)) = (w.first(), w.get(1)) else { continue };
         let ym = (y0 + y1) / 2.0;
         while let Some(e) = edges.get(next) {
-            if e.0.y <= ym {
+            if e.0.0.y <= ym {
                 active.push(*e);
                 next += 1;
             } else {
                 break;
             }
         }
-        active.retain(|e| e.1.y > ym);
+        active.retain(|e| e.0.1.y > ym);
         pending.clear();
         pending.push((y0, y1));
         while let Some((ya, yb)) = pending.pop() {
+            visits = visits.saturating_add(active.len().max(1));
+            if visits > MAX_FILL_VISITS {
+                return (out, false);
+            }
             let ymid = (ya + yb) / 2.0;
-            let mut xs: Vec<(f64, f64, f64)> = active.iter().map(|e| (x_at(e, ymid), x_at(e, ya), x_at(e, yb))).collect();
+            let mut xs: Vec<(f64, f64, f64, i32)> = active.iter().map(|(e, w)| (x_at(e, ymid), x_at(e, ya), x_at(e, yb), *w)).collect();
             xs.sort_by(|a, b| a.0.total_cmp(&b.0));
             if cuts_left > 0 {
                 let mut cuts: Vec<f64> = Vec::new();
@@ -77,18 +138,86 @@ pub fn triangulate_evenodd(loops: &[Vec<Vec2>]) -> Vec<Vec2> {
                     continue;
                 }
             }
-            for pair in xs.chunks(2) {
-                if let [l, r] = pair {
-                    let (a, b, c, d) = (Vec2::new(l.1, ya), Vec2::new(r.1, ya), Vec2::new(r.2, yb), Vec2::new(l.2, yb));
-                    out.extend_from_slice(&[a, b, c, a, c, d]);
-                }
+            // Past the cap the slabs from this one up are left out. It is checked before a slab
+            // that adds triangles rather than after the one that passed it, so the triangles are
+            // the same and a region whose last slab passes it is whole.
+            if xs.len() >= 2 && out.len() > max {
+                return (out, false);
             }
-            if out.len() > 6_000_000 {
-                return out;
+            let mut trapezoid = |l: &(f64, f64, f64, i32), r: &(f64, f64, f64, i32)| {
+                let (a, b, c, d) = (Vec2::new(l.1, ya), Vec2::new(r.1, ya), Vec2::new(r.2, yb), Vec2::new(l.2, yb));
+                out.extend_from_slice(&[a, b, c, a, c, d]);
+            };
+            match rule {
+                Rule::EvenOdd => {
+                    for pair in xs.chunks(2) {
+                        if let [l, r] = pair {
+                            trapezoid(l, r);
+                        }
+                    }
+                }
+                // From where the winding leaves 0 to where it comes back, as one trapezoid. Edges
+                // that meet across the whole slab (within `close`: two pieces' edges on one line,
+                // from different end points) count as one place, so pieces that only touch there
+                // leave no gap between them.
+                Rule::NonZero => {
+                    let mut wind = 0;
+                    let mut from = None;
+                    let mut i = 0;
+                    while let Some(first) = xs.get(i) {
+                        let mut last = first;
+                        let before = wind;
+                        while let Some(x) = xs.get(i) {
+                            if (x.1 - first.1).abs() > close || (x.2 - first.2).abs() > close {
+                                break;
+                            }
+                            wind += x.3;
+                            last = x;
+                            i += 1;
+                        }
+                        if before == 0 && wind != 0 {
+                            from = Some(*first);
+                        } else if before != 0
+                            && wind == 0
+                            && let Some(l) = from.take()
+                        {
+                            trapezoid(&l, last);
+                        }
+                    }
+                }
             }
         }
     }
-    out
+    (out, true)
+}
+
+/// How near two edges' ends at a slab's bottom and top are for the non-zero rule to take them as
+/// one: a billionth of the thickest loop's local width (`4 * area / perimeter`, which stays near a
+/// band's width however long or rotated it is, unlike the region's largest extent), plus 64 ULPs
+/// of the largest coordinate magnitude so touching pieces far from the origin still meet.
+fn nonzero_close(loops: &[Vec<Vec2>], edges: &[(Vec2, Vec2)]) -> f64 {
+    let mut local = 0.0f64;
+    for l in loops {
+        let Some(&origin) = l.first().filter(|p| p.is_finite()) else { continue };
+        let n = l.len();
+        if n < 3 {
+            continue;
+        }
+        let mut area2 = 0.0f64;
+        let mut perim = 0.0f64;
+        for i in 0..n {
+            let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
+            if a.is_finite() && b.is_finite() {
+                area2 += (a - origin).cross(b - origin);
+                perim += a.dist(b);
+            }
+        }
+        if perim > 0.0 {
+            local = local.max(2.0 * area2.abs() / perim);
+        }
+    }
+    let far = edges.iter().flat_map(|(a, b)| [a.x, a.y, b.x, b.y]).fold(0.0f64, |m, v| m.max(v.abs()));
+    local * 1e-9 + far * 64.0 * f64::EPSILON
 }
 
 /// How many extra slab boundaries crossings may add over one region.
@@ -101,7 +230,7 @@ fn x_at(e: &(Vec2, Vec2), y: f64) -> f64 {
 
 /// Where two edges ordered `l` before `r` at the slab's middle swap sides, if that happens
 /// strictly inside the slab. Each entry is (x at the middle, x at `ya`, x at `yb`).
-fn crossing_y(l: &(f64, f64, f64), r: &(f64, f64, f64), ya: f64, yb: f64) -> Option<f64> {
+fn crossing_y(l: &(f64, f64, f64, i32), r: &(f64, f64, f64, i32), ya: f64, yb: f64) -> Option<f64> {
     let (da, db) = (l.1 - r.1, l.2 - r.2);
     // Ordered at the middle, so a swap shows as `l` right of `r` at one boundary.
     if da <= 0.0 && db <= 0.0 {
@@ -116,21 +245,43 @@ fn crossing_y(l: &(f64, f64, f64), r: &(f64, f64, f64), ya: f64, yb: f64) -> Opt
     (y > ya && y < yb && y - ya > 1e-12 && yb - y > 1e-12).then_some(y)
 }
 
-/// Triangles for a polyline with widths (constant or tapered per segment).
+/// The points of `seg` (both ends included) into `pts`, spending `budget` as
+/// [`Polyline::tessellate_within`] does: once it is spent the segment is its chord. Every arc of a
+/// wide polyline samples up to thousands of points and makes six triangle corners from each, so a
+/// polyline of many tiny-tolerance arcs would otherwise build gigabytes (#1922).
+pub(crate) fn sample_within(seg: &Segment, tol: f64, budget: &mut usize, pts: &mut Vec<Vec2>) {
+    if *budget > 0 {
+        let from = pts.len();
+        seg.tessellate(tol, pts);
+        *budget = budget.saturating_sub(pts.len().saturating_sub(from));
+    } else {
+        pts.extend([seg.start(), seg.end()]);
+    }
+}
+
+/// Triangles for a polyline with widths (constant or tapered per segment), sampling at most
+/// about [`MAX_TESSELLATED_POINTS`] points as the centre line does.
 pub fn wide_polyline(p: &LwPolyline, tol: f64) -> Vec<Vec2> {
+    let mut budget = MAX_TESSELLATED_POINTS;
+    wide_polyline_within(p, tol, &mut budget)
+}
+
+/// [`wide_polyline`] spending `budget` sampled points.
+fn wide_polyline_within(p: &LwPolyline, tol: f64, budget: &mut usize) -> Vec<Vec2> {
     let pl = Polyline { vertices: p.vertices.clone(), closed: p.closed };
     let mut out = Vec::new();
+    let mut ends: Vec<(BandEnd, BandEnd)> = Vec::new();
     let n = p.vertices.len();
     for (i, seg) in pl.segments().iter().enumerate() {
         let v = p.vertices.get(i % n.max(1)).copied().unwrap_or_default();
         let (w0, w1) = if p.const_width > 0.0 { (p.const_width, p.const_width) } else { (v.start_width, v.end_width) };
         let mut pts = Vec::new();
-        seg.tessellate(tol, &mut pts);
+        sample_within(seg, tol, budget, &mut pts);
         let m = pts.len();
         if m < 2 {
             continue;
         }
-        let mut prev: Option<(Vec2, Vec2)> = None;
+        let mut edges = Vec::with_capacity(m);
         for (k, q) in pts.iter().enumerate() {
             let t = k as f64 / (m - 1) as f64;
             let w = (w0 + (w1 - w0) * t) / 2.0;
@@ -139,17 +290,72 @@ pub fn wide_polyline(p: &LwPolyline, tol: f64) -> Vec<Vec2> {
                 .normalized();
             let nrm = dir.perp() * w;
             let cur = (*q + nrm, *q - nrm);
-            if let Some((a, b)) = prev {
+            if let Some(&(a, b)) = edges.last() {
                 out.extend_from_slice(&[a, b, cur.1, a, cur.1, cur.0]);
             }
-            prev = Some(cur);
+            edges.push(cur);
         }
+        // A segment of no length (a repeated vertex) has no direction to join along: the
+        // segments on either side of it meet at the same point and join each other.
+        let end = |c: usize, inner: usize, w: f64| {
+            let (centre, toward) = (*pts.get(c)?, *pts.get(inner)?);
+            (centre.dist(toward) > cadcraft_geom::EPS).then_some(())?;
+            Some(BandEnd { centre, toward, edge: *edges.get(c)?, inner_edge: *edges.get(inner)?, hw: w / 2.0 })
+        };
+        if let (Some(start), Some(finish)) = (end(0, 1, w0), end(m - 1, m - 2, w1)) {
+            ends.push((start, finish));
+        }
+    }
+    // The corner at each vertex where one segment's band ends and the next one's starts.
+    for pair in ends.windows(2) {
+        if let [(_, arriving), (leaving, _)] = pair {
+            corner(&mut out, arriving, leaving);
+        }
+    }
+    if p.closed
+        && ends.len() > 1
+        && let (Some(last), Some(first)) = (ends.last(), ends.first())
+    {
+        corner(&mut out, &last.1, &first.0);
     }
     out
 }
 
+/// One end of a segment's band: its centre point and the sample next to it inside the segment,
+/// with the band's edge points (left, right of the centre line) at both.
+struct BandEnd {
+    centre: Vec2,
+    toward: Vec2,
+    edge: (Vec2, Vec2),
+    inner_edge: (Vec2, Vec2),
+    hw: f64,
+}
+
+/// Fill the corner between the band arriving at `a` and the one leaving from `b`: their outer
+/// edges are extended until they meet (a miter), or joined straight across (a bevel) when they
+/// would meet further out than [`MITER_LIMIT`] half widths. Each edge keeps its own direction,
+/// so tapered segments meet where their edges do.
+fn corner(out: &mut Vec<Vec2>, a: &BandEnd, b: &BandEnd) {
+    let c = a.centre;
+    let (d0, d1) = ((a.centre - a.toward).normalized(), (b.toward - b.centre).normalized());
+    let scale = a.hw.max(b.hw);
+    let turn = d0.cross(d1);
+    if scale <= 0.0 || turn.abs() <= 1e-12 {
+        return; // no width, or straight on (or straight back)
+    }
+    // The outer side of the turn: right of a left turn, left of a right turn.
+    let pick = |e: (Vec2, Vec2)| if turn > 0.0 { e.1 } else { e.0 };
+    let (a0, a1, b0, b1) = (pick(a.inner_edge), pick(a.edge), pick(b.edge), pick(b.inner_edge));
+    let miter = cadcraft_geom::line_line_infinite(a0, a1, b1, b0)
+        .filter(|&(tip, t, u)| t >= 1.0 - 1e-9 && u >= 1.0 - 1e-9 && tip.dist(c) <= MITER_LIMIT * scale);
+    match miter {
+        Some((tip, ..)) => out.extend_from_slice(&[c, a1, tip, c, tip, b0]),
+        None => out.extend_from_slice(&[c, a1, b0]),
+    }
+}
+
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn area(tris: &[Vec2]) -> f64 {
@@ -162,6 +368,33 @@ mod tests {
         let hole = vec![Vec2::new(4.0, 4.0), Vec2::new(6.0, 4.0), Vec2::new(6.0, 6.0), Vec2::new(4.0, 6.0)];
         let t = triangulate_evenodd(&[outer, hole]);
         assert!((area(&t) - 96.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn nonzero_fills_the_union_of_overlapping_loops() {
+        let sq = |x: f64, y: f64| vec![Vec2::new(x, y), Vec2::new(x + 4.0, y), Vec2::new(x + 4.0, y + 4.0), Vec2::new(x, y + 4.0)];
+        // Two 4x4 squares overlapping in a 2x2 square: even-odd leaves the overlap out, non-zero
+        // fills it once.
+        let loops = [sq(0.0, 0.0), sq(2.0, 2.0)];
+        assert!((area(&triangulate_evenodd(&loops)) - 24.0).abs() < 1e-9);
+        let (t, whole) = triangulate_nonzero_whole(&loops);
+        assert!(whole && (area(&t) - 28.0).abs() < 1e-9, "{}", area(&t));
+    }
+
+    #[test]
+    fn nonzero_stops_past_the_visit_budget_and_says_so() {
+        // 4,000 stacked vertical rectangles on x in [-0.5, 0.5] spanning overlapping y ranges:
+        // their non-zero union emits only one trapezoid per slab (well under MAX_FILL_POINTS),
+        // but visits ~16M active edges without MAX_FILL_VISITS.
+        let loops: Vec<Vec<Vec2>> = (0..4_000)
+            .map(|k| {
+                let y0 = f64::from(k);
+                let y1 = 10_000.0 + f64::from(k);
+                vec![Vec2::new(-0.5, y0), Vec2::new(0.5, y0), Vec2::new(0.5, y1), Vec2::new(-0.5, y1)]
+            })
+            .collect();
+        let (_, whole) = triangulate_nonzero_whole(&loops);
+        assert!(!whole, "work cap stops overlapping bands and reports incomplete");
     }
 
     #[test]
@@ -269,6 +502,114 @@ mod tests {
         assert_matches_oracle(&[reversed, hole], -1.0, 11.0);
         let tri = vec![Vec2::new(0.0, 0.0), Vec2::new(4.0, 0.0), Vec2::new(0.0, 3.0)];
         assert_matches_oracle(&[tri], -1.0, 5.0);
+    }
+
+    /// A wide polyline of 100 half circles at a tiny tolerance: each could sample 4,096 points.
+    pub(crate) fn arcs() -> LwPolyline {
+        let vertices = (0..100)
+            .map(|i| cadcraft_geom::PolyVertex { bulge: 1.0, ..cadcraft_geom::PolyVertex::new(Vec2::new(f64::from(i) * 100.0, 0.0)) })
+            .collect();
+        LwPolyline { vertices, closed: false, const_width: 1.0, elevation: 0.0, plinegen: false }
+    }
+
+    /// Sampling stops at the budget, past which each arc is a chord (#1922). The budget is checked
+    /// before each segment, so the last one sampled may pass it by up to 4,096 points; each point
+    /// makes six triangle corners.
+    #[test]
+    fn wide_arcs_stop_sampling_at_the_budget() {
+        let mut budget = 1000;
+        let tris = wide_polyline_within(&arcs(), 1e-9, &mut budget);
+        assert!(!tris.is_empty() && tris.len() <= 6 * (1000 + 4096 + 2 * 100), "{}", tris.len());
+    }
+
+    fn wide(points: &[(f64, f64)], closed: bool, width: f64) -> LwPolyline {
+        let vertices = points.iter().map(|&(x, y)| cadcraft_geom::PolyVertex::new(Vec2::new(x, y))).collect();
+        LwPolyline { vertices, closed, const_width: width, elevation: 0.0, plinegen: false }
+    }
+
+    /// Two segments of a wide polyline meet in a mitred corner: the outer corner of the bend is
+    /// filled, not left as a notch between the two segments (#3443).
+    #[test]
+    fn wide_polyline_corners_are_mitred() {
+        let tris = wide_polyline(&wide(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], false, 2.0), 0.01);
+        assert!(cover(&tris, Vec2::new(10.9, -0.9)) > 0);
+        // A closed polyline's corner at its first vertex is mitred too.
+        let tris = wide_polyline(&wide(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0), (0.0, 10.0)], true, 2.0), 0.01);
+        assert!(cover(&tris, Vec2::new(-0.9, -0.9)) > 0);
+        // A repeated vertex (common in imported drawings) doesn't stop the corner.
+        let tris = wide_polyline(&wide(&[(0.0, 0.0), (10.0, 0.0), (10.0, 0.0), (10.0, 10.0)], false, 2.0), 0.01);
+        assert!(cover(&tris, Vec2::new(10.9, -0.9)) > 0);
+    }
+
+    /// A tapered segment meets the next one along its own edges, not along an offset of its
+    /// centre line: a segment widening from 2 to 4 meets one 2 wide where their edges meet.
+    #[test]
+    fn tapered_corners_follow_the_segment_edges() {
+        let mut p = wide(&[(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], false, 0.0);
+        for (v, (w0, w1)) in p.vertices.iter_mut().zip([(2.0, 4.0), (2.0, 2.0)]) {
+            (v.start_width, v.end_width) = (w0, w1);
+        }
+        let tris = wide_polyline(&p, 0.01);
+        // The first segment's outer edge runs from (0, -1) to (10, -2), so it meets the second's
+        // (x = 11) at (11, -2.1); an offset of the centre line would stop at (11, -2).
+        assert!(cover(&tris, Vec2::new(10.95, -2.05)) > 0);
+        assert!(cover(&tris, Vec2::new(11.05, -2.05)) == 0);
+    }
+
+    /// A corner sharper than the miter limit is bevelled instead of growing a long spike out past
+    /// the vertex.
+    #[test]
+    fn sharp_corners_are_bevelled() {
+        let tris = wide_polyline(&wide(&[(0.0, 0.0), (10.0, 0.0), (0.0, 0.5)], false, 2.0), 0.01);
+        let reach = tris.iter().map(|p| p.x).fold(f64::MIN, f64::max);
+        assert!(reach < 10.0 + MITER_LIMIT, "{reach}");
+    }
+
+    /// Straight on, no corner is added: the band covers each point once, so a translucent
+    /// polyline doesn't darken where its segments meet.
+    #[test]
+    fn straight_runs_add_no_corner() {
+        let tris = wide_polyline(&wide(&[(0.0, 0.0), (5.0, 0.0), (10.0, 0.0)], false, 2.0), 0.01);
+        assert!((area(&tris) - 20.0).abs() < 1e-9, "{}", area(&tris));
+    }
+
+    /// The star polygon {n/((n-1)/2)} for an odd `n`: `n` points on a circle of radius 1000, each
+    /// joined to the one almost opposite, so its edges cross each other many times (#3636).
+    pub(crate) fn star(n: usize) -> Vec<Vec2> {
+        let step = (n - 1) / 2;
+        (0..n).map(|i| Vec2::polar(Vec2::ZERO, 1000.0, std::f64::consts::TAU * ((i * step) % n) as f64 / n as f64 + 0.1234567)).collect()
+    }
+
+    /// Past its cap a fill stops after the slab that passed it, and says so: its triangles are then
+    /// the start of the whole fill. A fill whose last slab passes the cap leaves nothing out, even
+    /// under a sliver too thin to make a slab of its own (#3636).
+    #[test]
+    fn filling_stops_past_its_cap_and_says_so() {
+        let loops = [star(21)];
+        let (all, whole) = triangulate_evenodd_within(&loops, usize::MAX);
+        assert!(whole && all.len() > 1000, "{}", all.len());
+        assert_eq!(triangulate_evenodd_whole(&loops), (all.clone(), true));
+        assert_eq!(triangulate_evenodd(&loops), all);
+        let (cut, whole) = triangulate_evenodd_within(&loops, all.len() / 2);
+        assert!(!whole && cut.len() > all.len() / 2 && cut.len() < all.len() && all.starts_with(&cut), "{} of {}", cut.len(), all.len());
+        assert_eq!(triangulate_evenodd_within(&loops, all.len() - 1), (all, true));
+        let square = vec![Vec2::new(0.0, 0.0), Vec2::new(1.0, 0.0), Vec2::new(1.0, 1.0), Vec2::new(0.0, 1.0)];
+        let sliver = vec![Vec2::new(0.0, 5.0), Vec2::new(1.0, 5.0 + 1e-13), Vec2::new(2.0, 5.0)];
+        let (tris, whole) = triangulate_evenodd_within(&[square, sliver], 5);
+        assert!(whole && tris.len() == 6, "{tris:?}");
+    }
+
+    /// A region with more edges than [`MAX_FILL_EDGES`] is not filled at all, and says so.
+    #[test]
+    fn a_region_with_too_many_edges_is_left_empty_and_says_so() {
+        let ring = |n: usize| -> Vec<Vec2> {
+            (0..n).map(|i| Vec2::polar(Vec2::ZERO, 1000.0, std::f64::consts::TAU * i as f64 / n as f64 + 0.1234567)).collect()
+        };
+        let (tris, whole) = triangulate_evenodd_whole(&[ring(MAX_FILL_EDGES)]);
+        assert!(whole && !tris.is_empty());
+        assert_eq!(triangulate_evenodd_whole(&[ring(MAX_FILL_EDGES + 1)]), (Vec::new(), false));
+        // No edges at all is an empty region, not a cut one.
+        assert_eq!(triangulate_evenodd_whole(&[vec![Vec2::ZERO, Vec2::X]]), (Vec::new(), true));
     }
 
     #[test]
