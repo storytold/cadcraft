@@ -572,6 +572,18 @@ pub fn dimension_geometry_in(d: &Dimension, st: &DimStyle, dimscale: f64, font: 
 mod linear;
 mod variants;
 
+/// A linear or aligned dimension's raw measurement and plain label without
+/// laying out glyphs, arrows or breaks. Pass its effective style, including
+/// per-entity overrides and the linear factor for the space being measured.
+pub fn linear_dimension_label(d: &Dimension, style: &DimStyle) -> Option<(f64, String)> {
+    if !matches!(d.kind, DimKind::Linear { .. } | DimKind::Aligned) {
+        return None;
+    }
+    let (_, length) = linear::measurement(d);
+    let label = text::linear_text(length, d, style, "");
+    Some((length, decode_value(&cadcraft_fonts::plain_mtext(&label.replace("\\X", "\n")))))
+}
+
 /// The foot of `p` on the line through `a` and `b`.
 fn on_line(p: Vec2, a: Vec2, b: Vec2) -> Vec2 {
     let ab = b - a;

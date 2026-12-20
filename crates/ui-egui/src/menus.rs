@@ -470,6 +470,11 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
         app.ui.dialog = Some("find".to_string());
         return Some(Ok(Value::Null));
     }
+    if id == "dimaudit" && params.is_null() {
+        app.dim_audit = None;
+        app.ui.dialog = Some(id.to_owned());
+        return Some(Ok(Value::Null));
+    }
     let r = match id {
         "ui.open" | "open" if no_path => app
             .pick_then_open(Pick::Open, |app, p| {

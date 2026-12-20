@@ -4,6 +4,12 @@ ArtCraft apps use descriptive names for their own features. Product names used t
 
 ## Naming map
 
+**Dimension → Audit** reuses existing menu labels. The window title
+**Check Dimension Text** (`dimaudit`, 2026-12-20) describes the action
+in our own words. A search of public Autodesk material and indexed USPTO, EUIPO and WIPO
+pages found no distinctive product name for this wording. The registry searches were
+limited to indexed pages and do not establish clearance.
+
 Express Tools → Additional Tools. This is a descriptive naming cleanup, not a determination that the old phrase is a registered trademark.
 
 ## Compatibility boundary

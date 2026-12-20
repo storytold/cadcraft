@@ -33,6 +33,48 @@ fn replies(out: &Output) -> Vec<Value> {
     String::from_utf8_lossy(&out.stdout).lines().filter_map(|l| serde_json::from_str(l).ok()).collect()
 }
 
+/// Reopen a drawing made here with the CLI. The confined headless server
+/// should find the same overridden dimension and return a selectable handle.
+#[test]
+fn dimension_audit_preserves_architectural_text_across_cli_and_mcp() {
+    let dir = std::env::temp_dir().join(format!("cadcraft-dimaudit-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let path = dir.join("spans.dxf");
+    let file = path.to_str().unwrap();
+    let cli = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_cadcraft-cli")).arg("run").args(args).env("CADCRAFT_CONFIG_DIR", "").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        replies(&out)
+    };
+    cli(&[
+        "--cmd",
+        r#"dimlinear {"p1":[0,0],"p2":[555,0],"at":[250,15],"text":"46'-4\""}"#,
+        "--cmd",
+        r#"dimoverride {"handles":["{last}"],"DIMLUNIT":4,"DIMDEC":2}"#,
+        "--save",
+        file,
+    ]);
+    let report = &cli(&[file, "--cmd", r#"dimaudit {"tolerance":1}"#])[0];
+    let finding = &report["flagged"][0];
+    assert_eq!(finding["measuredText"], "46'-3\"");
+    assert_eq!(finding["shown"], "46'-4\"");
+    assert_eq!(finding["delta"], 1.);
+    let call =
+        |id: u64, name: &str, arguments: Value| json!({"jsonrpc":"2.0","id":id,"method":"tools/call","params":{"name":name,"arguments":arguments}});
+    let open = call(2, "open", json!({"path":file}));
+    let audit = call(3, "audit_dimensions", json!({"tolerance":1}));
+    let select = call(4, "execute", json!({"command":"select","params":{"handles":[finding["handle"]]}}));
+    let root = dir.to_str().unwrap();
+    let out = mcp(&["--headless", "--automation-read-root", root, "--automation-write-root", root], &format!("{INIT}\n{open}\n{audit}\n{select}\n"));
+    let _ = std::fs::remove_file(path);
+    let _ = std::fs::remove_dir(dir);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let r = replies(&out);
+    let answer = |n: usize| serde_json::from_str::<Value>(r[n]["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(answer(2), *report);
+    assert_eq!(answer(3)["handles"], json!([finding["handle"]]));
+}
+
 #[test]
 fn connect_without_address_fails_before_serving() {
     let input = format!("{INIT}\n{CIRCLE}\n");
