@@ -139,9 +139,24 @@ impl Session {
 
     // ---------------- undo ----------------
 
-    /// Take the last step back. Inside a LISP routine, the routine's last command first; past
+    /// End a running interactive command the way Esc does before undo or redo swaps the drawing,
+    /// matching [`Session::start`] for Cmd+Z, the menu and the command line. Otherwise swapping
+    /// the drawing under a waiting command would pop the previous step and leave `run.before`
+    /// stale, so ending the command later would record a spurious undo step and clear redo.
+    /// Any pending LISP expression answers its prompt first so the command it ends is the step
+    /// to take back.
+    pub(crate) fn end_running_command(&mut self) {
+        self.lisp_settle_answer();
+        if self.running.is_some() {
+            self.cancel();
+        }
+    }
+
+    /// Take the last step back. Ends any running interactive command first so undo never swaps
+    /// the drawing underneath it. Inside a LISP routine, the routine's last command first; past
     /// those, the drawing's step before the routine, which then starts from there.
     pub fn undo(&mut self) -> Result<Option<String>> {
+        self.end_running_command();
         // A REFCLOSE Save that wrote an xref's file stops U inside a routine as it does outside.
         if let Some(why) = self.lisp_undo_barrier() {
             return Err(EngineError::Other(why));
@@ -170,8 +185,11 @@ impl Session {
         Ok(Some(label))
     }
 
-    /// Bring back what the last undo took back; inside a LISP routine, what U inside it took first.
+    /// Bring back what the last undo took back. Ends any running interactive command first so
+    /// redo never swaps the drawing underneath it. Inside a LISP routine, what U inside it took
+    /// first.
     pub fn redo(&mut self) -> Result<Option<String>> {
+        self.end_running_command();
         let pre = self.state().ok().map(|st| Arc::clone(&st.doc));
         if let Some(label) = self.lisp_take_back(true) {
             if let Some(pre) = pre {
@@ -204,5 +222,121 @@ impl Session {
         if let Some(run) = self.running.as_mut() {
             run.before = doc;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn start_copy_at_base_point(s: &mut Session) {
+        s.cmdline("copy L  ").unwrap();
+        assert!(s.running.is_some(), "COPY waits for base point: {}", s.prompt_text());
+    }
+
+    #[test]
+    fn undo_while_command_waits_cancels_it_and_preserves_redo() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+        start_copy_at_base_point(&mut s);
+
+        assert!(s.undo().unwrap().is_some());
+        assert!(s.running.is_none(), "undo ended the waiting command");
+        assert!(s.doc().unwrap().layer("B").is_none());
+
+        s.cancel();
+        assert!(s.redo().unwrap().is_some(), "redo must still restore layer B");
+        assert!(s.doc().unwrap().layer("B").is_some());
+    }
+
+    #[test]
+    fn undo_while_command_waits_with_partial_edits_undoes_that_command() {
+        let mut s = Session::new();
+        s.execute("circle", &json!({ "center": [0, 0], "radius": 5 })).unwrap();
+        s.cmdline("line 0,0 10,0").unwrap();
+        assert!(s.running.is_some());
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+
+        assert!(s.undo().unwrap().is_some());
+        assert!(s.running.is_none());
+        assert_eq!(s.doc().unwrap().model.len(), 1, "undo removes LINE's segment, not the earlier circle");
+        assert!(s.redo().unwrap().is_some());
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+    }
+
+    #[test]
+    fn undo_while_command_waits_then_new_edit_records_normal_undo_step() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+        start_copy_at_base_point(&mut s);
+
+        assert!(s.undo().unwrap().is_some());
+        assert!(s.running.is_none());
+        assert!(s.doc().unwrap().layer("B").is_none());
+
+        // A real edit after Undo clears Redo and records its own Undo step back to the post-Undo state.
+        s.cmdline("copy L  0,0 5,0 ").unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+        assert!(s.redo().unwrap().is_none(), "a new edit clears Redo");
+
+        assert!(s.undo().unwrap().is_some());
+        assert_eq!(s.doc().unwrap().model.len(), 1);
+        assert!(s.doc().unwrap().layer("B").is_none());
+        assert!(s.redo().unwrap().is_some());
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+    }
+
+    #[test]
+    fn redo_while_command_waits_cancels_it_and_preserves_history() {
+        // Command with no edits yet: Redo cancels it without clearing Redo and restores B.
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+        assert!(s.undo().unwrap().is_some());
+        assert!(s.doc().unwrap().layer("B").is_none());
+        start_copy_at_base_point(&mut s);
+
+        assert!(s.redo().unwrap().is_some());
+        assert!(s.running.is_none());
+        assert!(s.doc().unwrap().layer("B").is_some());
+        s.cancel();
+        assert!(s.undo().unwrap().is_some());
+        assert!(s.doc().unwrap().layer("B").is_none(), "no spurious undo step between redo and B");
+
+        // Command with partial edits: Redo commits its edit (clearing Redo) and keeps the edit.
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+        assert!(s.undo().unwrap().is_some());
+        s.cmdline("line 0,10 10,10").unwrap();
+        assert!(s.running.is_some());
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+
+        assert!(s.redo().unwrap().is_none());
+        assert!(s.running.is_none());
+        assert!(s.doc().unwrap().layer("B").is_none());
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+        assert!(s.undo().unwrap().is_some());
+        assert_eq!(s.doc().unwrap().model.len(), 1);
+    }
+
+    #[test]
+    fn undo_during_transparent_command_cancels_both_and_preserves_redo() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+        start_copy_at_base_point(&mut s);
+        s.cmdline("'zoom").unwrap();
+        assert!(s.running.is_some() && s.suspended.is_some());
+
+        assert!(s.undo().unwrap().is_some());
+        assert!(s.running.is_none() && s.suspended.is_none());
+        assert!(s.doc().unwrap().layer("B").is_none());
+        assert!(s.redo().unwrap().is_some());
+        assert!(s.doc().unwrap().layer("B").is_some());
     }
 }
