@@ -509,6 +509,43 @@ pub(crate) fn restore_state(d: &mut cadcraft_doc::Drawing, st: &cadcraft_doc::La
     }
 }
 
+/// Whether the drawing already looks as [`restore_state`] would leave it: each layer the state
+/// names (without regard to case) has the properties the state's mask covers, and a layer the
+/// drawing no longer has is skipped, as in the restore. A frozen layer is judged against the
+/// current layer the restore would set; whether the current layer itself changes is not compared.
+/// A state with no layers, or none of whose property bits are set (bit 512 is no property), matches
+/// nothing.
+pub fn state_is_applied(d: &cadcraft_doc::Drawing, st: &cadcraft_doc::LayerState) -> bool {
+    use cadcraft_doc::LayerState as S;
+    const PROPERTIES: u32 = S::ALL & !512;
+    let has = |bit: u32| st.mask & bit != 0;
+    // The current layer after a restore, worked out as `restore_state` does.
+    let thaws = |l: &Layer| has(S::FROZEN) && st.layers.iter().any(|saved| saved.name.eq_ignore_ascii_case(&l.name));
+    let mut current = d.header.str("CLAYER", "0");
+    if let Some(l) = d.layer(&st.current).filter(|l| !l.frozen || thaws(l)) {
+        current.clone_from(&l.name);
+    }
+    let mut compared = false;
+    for saved in &st.layers {
+        let Some(l) = d.layer(&saved.name) else { continue };
+        compared = true;
+        let same = (!has(S::ON) || l.on == saved.on)
+            && (!has(S::FROZEN) || l.frozen == (saved.frozen && !l.name.eq_ignore_ascii_case(&current)))
+            && (!has(S::LOCKED) || l.locked == saved.locked)
+            && (!has(S::PLOT) || l.plot == saved.plot)
+            && (!has(S::VP_FREEZE_NEW) || l.vp_freeze_new == saved.vp_freeze_new)
+            && (!has(S::COLOR) || l.color == saved.color)
+            && (!has(S::LINETYPE) || l.linetype == saved.linetype)
+            && (!has(S::LINEWEIGHT) || l.lineweight == saved.lineweight)
+            && (!has(S::PLOT_STYLE) || l.plot_style == saved.plot_style)
+            && (!has(S::TRANSPARENCY) || l.transparency == saved.transparency);
+        if !same {
+            return false;
+        }
+    }
+    compared && st.mask & PROPERTIES != 0
+}
+
 /// Put the saved layers back over the drawing's layers of the same name (without regard to case);
 /// saved layers the drawing no longer has are skipped. Both lists can come from a file, so the
 /// drawing's layers are looked up in an index rather than scanned per saved layer.
@@ -613,6 +650,31 @@ mod tests {
         let v = s.execute("layer", &json!({})).unwrap();
         let used: Vec<bool> = v["layers"].as_array().unwrap().iter().map(|l| l["used"].as_bool().unwrap()).collect();
         assert!(used.contains(&true) && used.contains(&false));
+    }
+
+    /// `state_is_applied` agrees with what a restore would leave (#4361): a state with no property
+    /// bit (only bit 512, as `mask: 0` is saved) is never in force, and a frozen layer is judged
+    /// against the current layer the restore would set, not the one that is current now.
+    #[test]
+    fn layer_state_is_applied_mirrors_the_restore() {
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "A", "current": true })).unwrap();
+        s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+        s.execute("layerstate.save", &json!({ "name": "none", "mask": 0 })).unwrap();
+        s.execute("layer.set", &json!({ "name": "B", "frozen": true })).unwrap();
+        s.execute("layerstate.save", &json!({ "name": "frozenb" })).unwrap();
+        let applied = |s: &Session, name: &str| {
+            let d = s.doc().unwrap();
+            super::state_is_applied(d, d.layer_states.iter().find(|st| st.name == name).unwrap())
+        };
+        assert!(!applied(&s, "none"));
+        assert!(applied(&s, "frozenb"));
+        // B thawed and current: a restore would make A current and freeze B again.
+        s.execute("layer.current", &json!({ "name": "B" })).unwrap();
+        assert!(!s.doc().unwrap().layer("B").unwrap().frozen);
+        assert!(!applied(&s, "frozenb"));
+        s.execute("layerstate.restore", &json!({ "name": "frozenb" })).unwrap();
+        assert!(applied(&s, "frozenb"));
     }
 
     /// Restoring follows AutoCAD 2024 (measured with -LAYER stAte and states written into a DXF):

@@ -376,6 +376,14 @@ pub fn right_palettes(app: &mut CadApp, ui: &mut egui::Ui) {
     });
 }
 
+/// The saved layer states by name, each with whether the drawing's layers already match it: every
+/// layer the state names has the properties the state's mask covers, as a restore would leave
+/// them. The first match is the state the dropdown shows; with none, the drawing's layers are an
+/// unsaved state.
+fn layer_state_rows(d: &cadcraft_doc::Drawing) -> Vec<(String, bool)> {
+    d.layer_states.iter().map(|s| (s.name.clone(), cadcraft_engine::cmd::layer_state_is_applied(d, s))).collect()
+}
+
 /// One of a layer row's On/Off, Freeze/Thaw or Lock/Unlock buttons, named with the layer as well,
 /// so a screen reader tells the rows' buttons apart.
 fn layer_row_icon(ui: &mut egui::Ui, icon: Icon, tip: &str, layer: &str) -> egui::Response {
@@ -458,6 +466,8 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut layers: Vec<(String, bool, bool, bool, Color)> = d.layers.iter().map(|l| (l.name.clone(), l.on, l.frozen, l.locked, l.color)).collect();
     layers.sort_by_key(|l| crate::layers::natural_lower(&l.0));
     let cur_info = layers.iter().find(|l| l.0.eq_ignore_ascii_case(&cur)).cloned();
+    let d_states = layer_state_rows(d);
+    let mut restore_state: Option<String> = None;
     let mut set_current = None;
     let mut toggle: Option<(String, &str, bool)> = None;
     ui.horizontal(|ui| {
@@ -521,16 +531,25 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         let w = ui.available_width() - 10.0;
-        let (rect, _) = ui.allocate_exact_size(vec2(w, 24.0), Sense::hover());
+        let (rect, resp) = ui.allocate_exact_size(vec2(w, 24.0), Sense::click());
         ui.painter().rect_filled(rect, 3.0, t.control);
-        ui.painter().text(
-            pos2(rect.left() + 8.0, rect.center().y),
-            egui::Align2::LEFT_CENTER,
-            crate::tl!("Unsaved Layer State"),
-            crate::theme::body(),
-            t.text,
-        );
+        let label: String = d_states.iter().find(|s| s.1).map_or_else(|| crate::tl!("Unsaved Layer State").into(), |s| s.0.clone());
+        ui.painter().text(pos2(rect.left() + 8.0, rect.center().y), egui::Align2::LEFT_CENTER, &label, crate::theme::body(), t.text);
         icons::paint(ui.painter(), Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), vec2(12.0, 12.0)), Icon::ChevronDown, false);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &label));
+        egui::Popup::from_toggle_button_response(&resp).width(w).show(|ui| {
+            egui::ScrollArea::vertical().id_salt("layer_states_menu").max_height(LAYER_MENU_HEIGHT).show(ui, |ui| {
+                for (name, matches) in d_states.iter() {
+                    if ui.selectable_label(*matches, name).clicked() {
+                        restore_state = Some(name.clone());
+                        ui.close();
+                    }
+                }
+                if d_states.is_empty() {
+                    ui.label(egui::RichText::new(crate::tl!("No saved layer states")).color(t.text_dim));
+                }
+            });
+        });
     });
     ui.add_space(4.0);
     let label = if app.ui.show_layer_list { "Hide Layer List" } else { "Show Layer List" };
@@ -574,6 +593,9 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
     }
     if let Some(n) = set_current {
         let _ = app.run("layer.current", json!({ "name": n }));
+    }
+    if let Some(n) = restore_state {
+        let _ = app.run("layerstate.restore", json!({ "name": n }));
     }
     if let Some((n, k, v)) = toggle {
         let _ = app.run("layer.set", json!({ "name": n, k: v }));
