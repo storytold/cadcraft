@@ -52,7 +52,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .noundo(),
         CommandSpec::new("publish", "Batch Publish...", run_publish)
             .menu(&["File", "Batch Publish..."])
-            .params("{path?: \"NAME.pdf\" (writes NAME-<sheet>.pdf per sheet; else returns base64 `data` per sheet), layouts?: [name | \"Model\"] (default: Model if it has objects, then every layout in tab order)} → {sheets: [{layout, bytes, path? | data}]}")
+            .params("{path?: \"NAME.pdf\", layouts?: [name | \"Model\"] (default: non-empty \"Model\" then paper layouts in tab order), singlePdf?: bool (default false)} → singlePdf false: writes NAME-<sheet>.pdf per sheet or returns base64 `data` in each `sheets` entry ({sheets, message}); singlePdf true: one combined multi-page PDF ({path? | data, pages, bytes} as exportpdf)")
             .noundo(),
         CommandSpec::new("pdfbook", "Sheet Books to PDF...", run_pdfbook)
             .menu(&["File", "Sheet Books to PDF..."])
@@ -591,6 +591,21 @@ fn run_publish(s: &mut Session, p: &Value) -> Result<Value> {
     }
     if sheets.len() > MAX_SHEETS {
         return Err(bad("publish", format!("at most {MAX_SHEETS} sheets can be published at once")));
+    }
+    let single_pdf = match p.get("singlePdf") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad("publish", "`singlePdf` must be a boolean")),
+    };
+    if single_pdf {
+        let mut q = json!({ "layouts": sheets });
+        if let Some(path) = str_param(p, "path") {
+            q["path"] = json!(path);
+        }
+        return s.execute("exportpdf", &q).map_err(|e| match e {
+            crate::EngineError::BadParams { msg, .. } => bad("publish", msg),
+            other => other,
+        });
     }
     let base = str_param(p, "path").map(|path| {
         let pb = std::path::Path::new(path);
@@ -1417,6 +1432,19 @@ mod tests {
         for p in [json!({ "layouts": [] }), json!({ "layouts": ["Nope"] }), json!({ "layouts": "Layout1" }), json!({ "layouts": [1] })] {
             assert!(s.execute("publish", &p).is_err(), "{p}");
         }
+    }
+
+    #[test]
+    fn publish_rejects_non_boolean_single_pdf_and_avoids_double_prefix() {
+        let mut s = session();
+        for bad_val in [json!("true"), json!(1)] {
+            let err = s.execute("publish", &json!({ "layouts": ["Layout1"], "singlePdf": bad_val })).unwrap_err().to_string();
+            assert!(err.contains("singlePdf"), "{err}");
+        }
+        let err = s.execute("publish", &json!({ "layouts": ["Layout1"], "singlePdf": true, "path": "" })).unwrap_err().to_string();
+        assert!(err.starts_with("invalid parameters for `publish`: "), "expected publish BadParams error: {err}");
+        assert!(!err.contains("`exportpdf`"), "should not mention exportpdf in publish error: {err}");
+        assert_eq!(err.matches("invalid parameters for").count(), 1, "should not double-prefix BadParams error: {err}");
     }
 
     #[test]
