@@ -41,6 +41,19 @@ impl Session {
         blocks.keys().find(|k| *k == word).or_else(|| blocks.keys().find(|k| same(k))).cloned()
     }
 
+    /// The existing block `word` names, where its keys would be read as something else: a Greek
+    /// word ([`Session::greek_block_name`]), or a word with the Turkish İ or ı, as spelled or in
+    /// another ASCII case (PREVİOUS is that block, not Previous).
+    pub(super) fn layout_block_name(&self, word: &str) -> Option<String> {
+        self.greek_block_name(word).or_else(|| {
+            if !crate::keyboard::has_turkish_i(word) {
+                return None;
+            }
+            let blocks = &self.doc().ok()?.blocks;
+            blocks.keys().find(|k| *k == word).or_else(|| blocks.keys().find(|k| k.eq_ignore_ascii_case(word))).cloned()
+        })
+    }
+
     /// Launch a non-nested interactive state machine through the standard command-start checks
     /// (`enabled`, `refused_in_editor`, `commands_started`, `last_command`, `Guarded`, `feed`).
     /// As in [`Session::start`], the value of an expression the frames are working out answers
@@ -348,6 +361,9 @@ impl Session {
         if !prompt.accept.select {
             return Ok(Some(input));
         }
+        // ERASE and EXPLODE take proxies too (see `select::ProxyPicking`). Set before a typed selection
+        // mode (`W`, `C`, `F`, ...) collects its points, which reach `select_mode_input` below.
+        let _proxies = select::ProxyPicking::allow(self.running.as_ref().is_some_and(|r| matches!(r.id.as_str(), "erase" | "explode")));
         if self.select_mode.is_some() {
             return self.select_mode_input(input);
         }
@@ -360,9 +376,10 @@ impl Session {
         // Latin keys. Only the lookup is: text that is no selection word (a block name at BEDIT's prompt,
         // which also takes a selection) reaches the command as typed. The name of an existing block at
         // a prompt that takes a name reaches it as stored, in whatever case it was typed: a block
-        // called Μ is that block there, not Multiple.
+        // called Μ is that block there, not Multiple. So does one whose name has the Turkish İ or ı,
+        // which also read as Latin keys: PREVİOUS is that block, not Previous.
         let block = match &input {
-            Input::Text(t) if prompt.accept.text => self.greek_block_name(t.trim()),
+            Input::Text(t) if prompt.accept.text => self.layout_block_name(t.trim()),
             _ => None,
         };
         let is_block = block.is_some();
@@ -394,6 +411,7 @@ impl Session {
             }
         }
         let space = self.space();
+
         match input {
             Input::Point(p) => {
                 let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;
@@ -539,9 +557,9 @@ impl Session {
                 Ok(())
             }
             Err(EngineError::Internal(id, m)) => {
-                // Restore and end the command.
+                // Restore and end the command, on the drawing it started in.
                 self.lisp_host_ends(self.suspended.is_some());
-                if let Ok(st) = self.state_mut() {
+                if let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid) {
                     st.restore_drawing(run.before.clone());
                 }
                 self.echo(format!("Internal error in {id}: {m}"));
@@ -561,9 +579,9 @@ impl Session {
     /// (constraints, associativity, groups) can panic like the command itself; a panic restores
     /// the drawing as it was before the command, as a panic in its `input` does.
     fn finish(&mut self, run: Running, cancelled: bool) {
-        let (id, before, selection) = (run.id.clone(), run.before.clone(), run.selection_before.clone());
+        let (id, before, selection, doc_uid) = (run.id.clone(), run.before.clone(), run.selection_before.clone(), run.doc_uid);
         if let Err(p) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.finish_guarded(run, cancelled))) {
-            if let Ok(st) = self.state_mut() {
+            if let Some(st) = self.docs.iter_mut().find(|d| d.uid == doc_uid) {
                 st.restore_drawing(before);
                 st.selection = selection;
             }
@@ -592,8 +610,8 @@ impl Session {
         // changed the space, so only objects in the space the drawing is in now come back; the
         // next command would otherwise take objects from another space as its selection.
         if cancelled {
-            let space = self.space();
-            if let Ok(st) = self.state_mut() {
+            if let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid) {
+                let space = st.edit_space();
                 let mut kept = run.selection_before.clone();
                 kept.retain(|h| st.doc.space_of(*h).as_ref() == Some(&space));
                 st.selection = kept;

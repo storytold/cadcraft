@@ -513,6 +513,28 @@ fn an_inspection_frame_takes_the_place_of_the_dimgap_frame() {
 }
 
 #[test]
+fn fence_keeps_angular_inspection_edges_but_omits_rounded_chords() {
+    let drawing = cadcraft_doc::Drawing::new_metric();
+    for (shape, straight) in [(0, false), (1, true)] {
+        let mut dim = lin((0.0, 0.0), (10.0, 0.0), (0.0, 5.0), 0.0);
+        dim.marks.inspect = Some(cadcraft_doc::Inspection { shape, label: "A".into(), rate: "50%".into() });
+        let geometry = crate::dimension_in(&drawing, &dim);
+        let [.., left, right] = geometry.text_marks.as_slice() else { panic!("inspection frame must have two ends") };
+        let entity = cadcraft_doc::Entity::new(cadcraft_doc::Handle(1), cadcraft_doc::EntityKind::Dimension(dim));
+        let opts = crate::Options { fill: false, text: false, ..Default::default() };
+        let drawn = crate::build_entities_in_viewport(&drawing, [&entity], &opts, &[]);
+        let edges = crate::build_straight_entities_in_viewport(&drawing, [&entity], &opts, &[]);
+        for end in [&geometry.lines[*left], &geometry.lines[*right]] {
+            let has_end = |list: &crate::DisplayList| {
+                list.prims.iter().filter(|p| p.kind == crate::Kind::Polyline).any(|p| list.points(p).windows(2).any(|w| w == &end[..2]))
+            };
+            assert!(has_end(&drawn));
+            assert_eq!(has_end(&edges), straight);
+        }
+    }
+}
+
+#[test]
 fn dimtad_one_uses_autocad_text_clearance() {
     let d = lin((0.0, 0.10), (0.0, 0.70), (0.30, 0.40), std::f64::consts::FRAC_PI_2);
     let st = st_with(|s| {
@@ -595,14 +617,17 @@ fn text_that_does_not_fit_follows_dimtmove_2() {
 }
 
 #[test]
-fn dimtmove_2_text_clearance_matches_autocad() {
-    // #2222: the 0.10 dimension of #1998 in the #2004 1:50 style. AutoCAD 2026 recomputes the
-    // moved text at about 0.358 from the dimension line (0.658214, 0.05).
+fn dimtmove_2_text_clears_the_dimension_line_in_the_1_50_style() {
+    // #2222: the 0.10 dimension of #1998 in the #2004 1:50 style, the text's top facing the
+    // dimension line. From the style: DIMEXE 0.075 + 1.5 x DIMGAP 0.04 + one and a half text boxes
+    // of 1.2 x 0.125 = 0.36 from the line, which is 0.30 from the points.
     let st = st_with(|s| {
         s.scale = 50.0;
         s.text_height = 0.0025;
         s.text_gap = 0.0008;
         s.arrow_size = 0.0015;
+        // The style's DIMEXE: the moved text's distance includes it (#2513).
+        s.ext_extend = 0.0015;
         s.text_above = 1;
         s.text_inside_horizontal = false;
         s.text_outside_horizontal = false;
@@ -611,10 +636,96 @@ fn dimtmove_2_text_clearance_matches_autocad() {
     });
     let d = lin((0.0, 0.0), (0.0, 0.10), (0.30, 0.0), std::f64::consts::FRAC_PI_2);
     let g = dimension_geometry(&d, &st, 50.0);
-    assert!(g.text_pos.dist(Vec2::new(0.658214, 0.05)) < 0.005, "vertical: {:?}", g.text_pos);
+    let clear = 0.30 + (0.0015 * 50.0 + 1.5 * 0.0008 * 50.0 + 1.5 * 1.2 * 0.0025 * 50.0);
+    assert!(g.text_pos.dist(Vec2::new(clear, 0.05)) < 1e-9, "vertical: {:?}", g.text_pos);
     let d = lin((0.0, 0.0), (0.10, 0.0), (0.0, -0.30), 0.0);
     let g = dimension_geometry(&d, &st, 50.0);
-    assert!(g.text_pos.dist(Vec2::new(0.05, -0.658214)) < 0.005, "horizontal: {:?}", g.text_pos);
+    assert!(g.text_pos.dist(Vec2::new(0.05, -clear)) < 1e-9, "horizontal: {:?}", g.text_pos);
+}
+
+#[test]
+fn dimtmove_2_text_distance_follows_dimexe_dimgap_and_dimtsz() {
+    // #2513: the 0.10 dimension of #1998 in the #2004 1:50 style with ticks. The text's centre is
+    // DIMEXE + 1.5 DIMGAP + half the text box (plus the whole box when the text's top faces the
+    // dimension line) from the line, and at least 2 DIMTSZ; DIMASZ does not count. Every expected
+    // distance below is worked out from the style's own values.
+    let (scale, dimtxt, dimgap, dimexe) = (50.0, 0.0025, 0.0008, 0.0015);
+    let style = |f: &dyn Fn(&mut DimStyle)| {
+        st_with(|s| {
+            s.scale = scale;
+            s.text_height = dimtxt;
+            s.text_gap = dimgap;
+            s.arrow_size = 0.0015;
+            s.arrow_block = "_ArchTick".into();
+            s.ext_extend = dimexe;
+            s.text_above = 1;
+            s.text_inside_horizontal = false;
+            s.text_outside_horizontal = false;
+            s.decimals = 2;
+            s.text_move = 2;
+            f(s);
+        })
+    };
+    // Distance from the dimension line with the text's top facing it (vertical, line right of
+    // the points) and facing away (line left of them; horizontal, line above them).
+    let distances = |st: &DimStyle| {
+        let right = dimension_geometry(&lin((0.0, 0.0), (0.0, 0.10), (0.30, 0.0), std::f64::consts::FRAC_PI_2), st, 50.0);
+        let left = dimension_geometry(&lin((0.0, 0.0), (0.0, 0.10), (-0.30, 0.0), std::f64::consts::FRAC_PI_2), st, 50.0);
+        let above = dimension_geometry(&lin((0.0, 0.0), (0.10, 0.0), (0.0, 0.30), 0.0), st, 50.0);
+        assert!((right.text_pos.y - 0.05).abs() < 1e-9 && (left.text_pos.y - 0.05).abs() < 1e-9, "over the middle of the line");
+        assert!((above.text_pos.x - 0.05).abs() < 1e-9, "over the middle of the line");
+        (right.text_pos.x - 0.30, -0.30 - left.text_pos.x, above.text_pos.y - 0.30)
+    };
+    // One line of text: a box of 1.2 text heights.
+    let text_box = 1.2 * dimtxt * scale;
+    let away_expected = dimexe * scale + 1.5 * dimgap * scale + text_box / 2.0;
+    let facing_expected = away_expected + text_box;
+    let same = |got: f64, expected: f64, case: &str| assert!((got - expected).abs() < 1e-9, "{case}: {got}, expected {expected}");
+
+    let (facing, away, above) = distances(&style(&|_| {}));
+    same(facing, facing_expected, "top facing the line");
+    same(away, away_expected, "top facing away");
+    same(above, away_expected, "horizontal, top facing away");
+    assert!(away < facing - 0.1, "the text's own height lies between the line and a text facing it");
+
+    let (facing2, away2, _) = distances(&style(&|s| s.arrow_size = 0.003));
+    assert!((facing2 - facing).abs() < 1e-9 && (away2 - away).abs() < 1e-9, "DIMASZ does not move the text");
+
+    let (facing2, _, above2) = distances(&style(&|s| s.ext_extend = 2.0 * dimexe));
+    assert!((facing2 - facing - dimexe * scale).abs() < 1e-9 && (above2 - above - dimexe * scale).abs() < 1e-9, "DIMEXE adds itself");
+    same(facing2, facing_expected + dimexe * scale, "DIMEXE x 2, top facing the line");
+    same(above2, away_expected + dimexe * scale, "DIMEXE x 2, top facing away");
+
+    // Twice DIMTSZ is a floor: 0.30 lifts only the text facing away, 0.60 lifts both.
+    let (facing2, away2, _) = distances(&style(&|s| s.tick_size = 0.003));
+    same(facing2, facing_expected, "DIMTSZ 0.003, top facing the line");
+    same(away2, 2.0 * 0.003 * scale, "DIMTSZ 0.003, top facing away");
+    let (facing2, away2, _) = distances(&style(&|s| s.tick_size = 0.006));
+    same(facing2, 2.0 * 0.006 * scale, "DIMTSZ 0.006, top facing the line");
+    same(away2, 2.0 * 0.006 * scale, "DIMTSZ 0.006, top facing away");
+}
+
+#[test]
+fn dimtmove_2_split_text_keeps_its_distance_from_the_line() {
+    // #2513: text moved off the line by DIMTMOVE 2 and turned so that its own up direction is
+    // slanted to the line. `\X` moves text centred on the line above it; moved text is not
+    // centred there and stays at its distance, at least 2 DIMTSZ, with the part below under the line.
+    let st = st_with(|s| {
+        s.scale = 1.0;
+        s.text_height = 1.0;
+        s.text_gap = 0.04;
+        s.ext_extend = 0.0;
+        s.tick_size = 0.4;
+        s.arrow_size = 1.0;
+        s.text_move = 2;
+        s.fit = 0;
+    });
+    let d = Dimension { text: "1\\X2".into(), text_rotation: 0.6f64.acos(), ..lin((0.0, 0.0), (0.001, 0.0), (0.0, 3.0), 0.0) };
+    let g = dimension_geometry(&d, &st, 1.0);
+    let distance = g.text_pos.y - 3.0;
+    assert!(distance >= 0.8 - 1e-9, "the text above: {distance} from the line, 2 DIMTSZ is 0.8");
+    let below = g.below.as_ref().map(|(_, at)| at.y - 3.0);
+    assert!(below.is_some_and(|b| b < 0.0), "the part below: {below:?}");
 }
 
 #[test]
@@ -857,5 +968,82 @@ fn mtext_contents_write_the_diameter_sign_as_a_code() {
         assert_eq!(g.mtext_contents(), contents, "{value:?}");
         assert_eq!(decode_value(&g.mtext_contents()), value, "{value:?} reads back");
         assert!(!g.mtext_contents().contains('⌀'));
+    }
+}
+
+#[test]
+fn dimtmove_2_turned_split_text_rows_stay_apart() {
+    // #2513 review: `\X` text moved off the line by DIMTMOVE 2 and turned a quarter turn, so its
+    // rows run across the dimension line. The row above keeps its distance; the row below must
+    // not land on it.
+    let st = st_with(|s| {
+        s.scale = 1.0;
+        s.text_height = 1.0;
+        s.text_gap = 0.04;
+        s.ext_extend = 0.0;
+        s.tick_size = 0.4;
+        s.arrow_size = 1.0;
+        s.text_move = 2;
+        s.fit = 0;
+    });
+    let d = Dimension { text: "88888\\X88888".into(), text_rotation: std::f64::consts::FRAC_PI_2, ..lin((0.0, 0.0), (0.001, 0.0), (0.0, 3.0), 0.0) };
+    let g = dimension_geometry(&d, &st, 1.0);
+    // Both rows are the same text: the row below is laid out first, then the row above.
+    let half = g.text.len() / 2;
+    assert!(half > 0 && g.text.len() == 2 * half, "two rows of the same text: {} strokes", g.text.len());
+    let (below, above) = (bbox(&g.text[..half]), bbox(&g.text[half..]));
+    let apart = below.max.x < above.min.x || above.max.x < below.min.x || below.max.y < above.min.y || above.max.y < below.min.y;
+    assert!(apart, "the rows overlap: above {above:?}, below {below:?}");
+    let distance = g.text_pos.y - 3.0;
+    assert!((distance - 2.26).abs() < 1e-9, "the text above stays at its distance: {distance}");
+}
+
+#[test]
+fn a_tick_longer_than_the_dimension_line_leaves_the_part_below_by_the_line() {
+    // #2513 review: a 0.10 dimension in the #2004 1:50 style with DIMTSZ 0.006, so each tick is
+    // 2 x 0.006 x 50 = 0.60 long, six times the line. Text `<>\X2` that does not fit, moved off the
+    // line (DIMTMOVE 1 and 2) to the side away from the points. The part below goes to the points'
+    // side of the dimension line, over the foot of the text on it, DIMGAP (0.0008 x 50 = 0.04)
+    // plus half its own height clear of it. None of that depends on the end marks, so it is where
+    // the same dimension with arrowheads (DIMTSZ 0, whose longest piece is the line itself) puts
+    // it; the ticks only move the text above. Its half height is under one text height
+    // (0.0025 x 50 = 0.125): it is one line.
+    let (gap, th) = (0.0008 * 50.0, 0.0025 * 50.0);
+    let style = |text_move: u8, tick_size: f64| {
+        st_with(|s| {
+            s.scale = 50.0;
+            s.text_height = 0.0025;
+            s.text_gap = 0.0008;
+            s.arrow_size = 0.0015;
+            s.ext_extend = 0.0015;
+            s.text_above = 1;
+            s.text_inside_horizontal = false;
+            s.text_outside_horizontal = false;
+            s.decimals = 2;
+            s.text_move = text_move;
+            s.tick_size = tick_size;
+        })
+    };
+    // Horizontal, line at y = -0.30 below the points; aligned on points (0, 0) and (0.06, 0.08),
+    // line 0.30 to their right, so (0.24, -0.18) is on it and (-0.8, 0.6) points to the points.
+    let horizontal = lin((0.0, 0.0), (0.10, 0.0), (0.0, -0.30), 0.0);
+    let aligned = Dimension { kind: DimKind::Aligned, ..lin((0.0, 0.0), (0.06, 0.08), (0.24, -0.18), 0.0) };
+    for (name, d, on, toward_points) in
+        [("horizontal", horizontal, Vec2::new(0.0, -0.30), Vec2::new(0.0, 1.0)), ("aligned", aligned, Vec2::new(0.24, -0.18), Vec2::new(-0.8, 0.6))]
+    {
+        let along = toward_points.perp();
+        let d = Dimension { text: "<>\\X2".into(), ..d };
+        for text_move in [1, 2] {
+            let ticks = dimension_geometry(&d, &style(text_move, 0.006), 50.0);
+            let arrows = dimension_geometry(&d, &style(text_move, 0.0), 50.0);
+            let case = format!("{name}, DIMTMOVE {text_move}");
+            assert!((ticks.text_pos - on).dot(toward_points) < -gap, "{case}: the text above is on the far side: {:?}", ticks.text_pos);
+            let Some(below) = ticks.below.as_ref().map(|(_, at)| *at) else { panic!("{case}: no part below") };
+            let across = (below - on).dot(toward_points);
+            assert!(across > gap && across < gap + th, "{case}: the part below is {across} on the points' side of the line: {below:?}");
+            assert!((below - ticks.text_pos).dot(along).abs() < 1e-9, "{case}: the part below is under the text: {below:?}, {:?}", ticks.text_pos);
+            let with_arrows = arrows.below.as_ref().map(|(_, at)| *at);
+            assert!(with_arrows.is_some_and(|a| a.dist(below) < 1e-9), "{case}: {below:?}, with arrowheads {with_arrows:?}");
+        }
     }
 }
