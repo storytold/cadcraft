@@ -394,6 +394,15 @@ pub fn index_store(d: &Drawing, store: &EntityStore) -> Arc<SpatialIndex> {
     ix
 }
 
+/// Drop the cached indexes that none of the `open` drawings' spaces can use: those of a drawing
+/// that was closed. An index holds its space's whole store and the drawing's block definitions,
+/// so without this a closed drawing of [`MIN_INDEXED`] objects or more stayed in memory until
+/// newer indexes pushed it out. The open drawings' indexes are kept, so they aren't rebuilt.
+pub fn forget_closed<'a>(open: impl IntoIterator<Item = &'a Drawing>) {
+    let stores: Vec<&EntityStore> = open.into_iter().flat_map(|d| std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities))).collect();
+    CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).retain(|ix| stores.iter().any(|s| ix.store.same_as(s)));
+}
+
 /// Drop every cached index (frees memory held by closed drawings).
 pub fn clear_cache() {
     CACHE.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clear();
