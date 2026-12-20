@@ -41,6 +41,19 @@ impl Session {
         blocks.keys().find(|k| *k == word).or_else(|| blocks.keys().find(|k| same(k))).cloned()
     }
 
+    /// The existing block `word` names, where its keys would be read as something else: a Greek
+    /// word ([`Session::greek_block_name`]), or a word with the Turkish İ or ı, as spelled or in
+    /// another ASCII case (PREVİOUS is that block, not Previous).
+    pub(super) fn layout_block_name(&self, word: &str) -> Option<String> {
+        self.greek_block_name(word).or_else(|| {
+            if !crate::keyboard::has_turkish_i(word) {
+                return None;
+            }
+            let blocks = &self.doc().ok()?.blocks;
+            blocks.keys().find(|k| *k == word).or_else(|| blocks.keys().find(|k| k.eq_ignore_ascii_case(word))).cloned()
+        })
+    }
+
     /// Launch a non-nested interactive state machine through the standard command-start checks
     /// (`enabled`, `refused_in_editor`, `commands_started`, `last_command`, `Guarded`, `feed`).
     /// As in [`Session::start`], the value of an expression the frames are working out answers
@@ -347,6 +360,9 @@ impl Session {
         if !prompt.accept.select {
             return Ok(Some(input));
         }
+        // ERASE and EXPLODE take proxies too (see `select::ProxyPicking`). Set before a typed selection
+        // mode (`W`, `C`, `F`, ...) collects its points, which reach `select_mode_input` below.
+        let _proxies = select::ProxyPicking::allow(self.running.as_ref().is_some_and(|r| matches!(r.id.as_str(), "erase" | "explode")));
         if self.select_mode.is_some() {
             return self.select_mode_input(input);
         }
@@ -359,9 +375,10 @@ impl Session {
         // Latin keys. Only the lookup is: text that is no selection word (a block name at BEDIT's prompt,
         // which also takes a selection) reaches the command as typed. The name of an existing block at
         // a prompt that takes a name reaches it as stored, in whatever case it was typed: a block
-        // called Μ is that block there, not Multiple.
+        // called Μ is that block there, not Multiple. So does one whose name has the Turkish İ or ı,
+        // which also read as Latin keys: PREVİOUS is that block, not Previous.
         let block = match &input {
-            Input::Text(t) if prompt.accept.text => self.greek_block_name(t.trim()),
+            Input::Text(t) if prompt.accept.text => self.layout_block_name(t.trim()),
             _ => None,
         };
         let is_block = block.is_some();
@@ -393,6 +410,7 @@ impl Session {
             }
         }
         let space = self.space();
+
         match input {
             Input::Point(p) => {
                 let ap = self.pixel_size() * self.settings.pickbox.max(1.0) * 1.5;

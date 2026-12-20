@@ -633,6 +633,14 @@ pub(crate) fn pattern_named(name: &str) -> Option<String> {
     if pattern_exists(&up) { Some(up) } else { patfile::user_pattern_name(name) }
 }
 
+/// The existing pattern a name with the Turkish İ or ı means, typed at the pattern prompt: read
+/// upper-cased, as HATCH looks it up, among the patterns the hatches in `d` carry, the library's
+/// and the loaded ones.
+pub(crate) fn turkish_pattern_named(d: &Drawing, name: &str) -> Option<String> {
+    let up = name.trim().to_ascii_uppercase();
+    (crate::keyboard::has_turkish_i(name) && (drawing_lines(d, &up).is_some() || pattern_exists(&up))).then_some(up)
+}
+
 /// The origin sub-prompt's keywords (a point sets a new origin).
 const ORIGIN_KW: [&str; 6] = ["Bottom left", "bottom Right", "Top left", "top riGht", "Center", "Use current"];
 

@@ -228,13 +228,24 @@ pub fn write_framed(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>
 /// because of a render limit, one note each: the dashed runs drawn continuous
 /// ([`undashed_note`]). DXF and DWG have none.
 pub fn write_framed_noted(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>) -> Result<(Vec<u8>, Vec<String>)> {
+    write_framed_noted_with_background(d, name, window, svg::SvgBackground::White)
+}
+
+/// Like [`write_framed_noted`], with the page background of an SVG output (`white` by default;
+/// `transparent` omits the full-page white rectangle). Other formats ignore it.
+pub fn write_framed_noted_with_background(
+    d: &Drawing,
+    name: impl AsRef<Path>,
+    window: Option<Bounds2>,
+    background: svg::SvgBackground,
+) -> Result<(Vec<u8>, Vec<String>)> {
     let name = name.as_ref();
     // A drawing template (.dwt) is DWG content.
     let format = Format::from_path(name);
     if format == Some(Format::Dwt) {
         let mut dwg = name.as_os_str().to_owned();
         dwg.push(".dwg");
-        return write_framed_noted(d, PathBuf::from(dwg), None);
+        return write_framed_noted_with_background(d, PathBuf::from(dwg), None, background);
     }
     if let Some(w) = &window
         && is_image(name)
@@ -244,7 +255,7 @@ pub fn write_framed_noted(d: &Drawing, name: impl AsRef<Path>, window: Option<Bo
     let (bytes, undashed) = match format {
         Some(Format::Dxf | Format::Dwg) => (write_with(d, name, &SaveOptions::default())?, 0),
         Some(Format::Svg) => {
-            let (svg, undashed) = svg::export_window_noted(d, &Space::Model, window);
+            let (svg, undashed) = svg::export_noted_with(d, &Space::Model, window, true, background);
             (svg.into_bytes(), undashed)
         }
         Some(Format::Png) => png_framed_noted(d, &Space::Model, 2400, 1600, window)?,
@@ -252,6 +263,11 @@ pub fn write_framed_noted(d: &Drawing, name: impl AsRef<Path>, window: Option<Bo
         _ => return Err(IoError::Unsupported(ext(name))),
     };
     Ok((bytes, undashed_note(undashed).into_iter().collect()))
+}
+
+/// [`write_framed_noted_with_background`], without the notes.
+pub fn write_framed_with_background(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>, background: svg::SvgBackground) -> Result<Vec<u8>> {
+    write_framed_noted_with_background(d, name, window, background).map(|(bytes, _)| bytes)
 }
 
 /// The note for `n` dashed runs an output drew continuous because of a dash limit
