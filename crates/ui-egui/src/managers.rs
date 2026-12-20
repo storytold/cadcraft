@@ -1189,7 +1189,7 @@ fn sync_sheets(sheets: &mut Vec<String>, target: &mut String, targets: &[String]
 /// The `plot` parameters for several sheets in one PDF: no device or page overrides, so each
 /// sheet plots with its own page setup.
 fn sheets_params(sheets: &[String]) -> Value {
-    json!({ "layouts": sheets, "layout": sheets.first(), "device": "None" })
+    json!({ "layouts": sheets, "device": "None" })
 }
 
 /// One line about a sheet's page setup for the summary shown with several sheets ticked.
@@ -2015,11 +2015,31 @@ mod plot_sheets_tests {
     #[test]
     fn several_sheets_plot_with_their_own_page_setups_into_one_pdf() {
         let p = sheets_params(&["Layout1".to_string(), "Layout2".to_string()]);
-        assert_eq!(p, json!({ "layouts": ["Layout1", "Layout2"], "layout": "Layout1", "device": "None" }));
+        assert_eq!(p, json!({ "layouts": ["Layout1", "Layout2"], "device": "None" }));
         // No page overrides: each sheet keeps its paper, orientation, style table and lineweights.
         for k in ["paper", "width", "height", "landscape", "plotStyleTable", "lineweights", "plotTransparency", "fit"] {
             assert!(p.get(k).is_none(), "{k} would apply to every sheet");
         }
+    }
+
+    /// What the dialog sends for several sheets is accepted by `plot` and makes one PDF with a page
+    /// for each, so the dialog and the engine agree on the parameters.
+    #[test]
+    fn the_engine_plots_what_the_dialog_sends_for_several_sheets() {
+        // Any plotter will do: the point is that `plot` takes the parameters, not what it draws.
+        cadcraft_engine::cmd::file::set_io(cadcraft_engine::cmd::file::IoHooks {
+            read: |_, _| Err("no reader in tests".into()),
+            write: |_, _| Err("no writer in tests".into()),
+            plot: Some(|_, _, _| Ok(b"%PDF-1.4".to_vec())),
+        });
+        let mut app = crate::CadApp::new(cadcraft_engine::Session::default(), crate::Services::default());
+        for n in ["SheetA", "SheetB"] {
+            app.run("layout.new", json!({ "name": n })).unwrap();
+        }
+        let names: Vec<String> = app.session.doc().unwrap().layouts.iter().map(|l| l.name.clone()).collect();
+        assert!(names.len() >= 2, "the test needs two layouts: {names:?}");
+        let r = app.session.execute("plot", &sheets_params(&names[..2])).expect("plot with the dialog's parameters");
+        assert_eq!(r["pages"], 2, "{r}");
     }
 
     /// The summary names each sheet's paper and style table.
