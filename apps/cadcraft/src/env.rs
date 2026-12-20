@@ -22,7 +22,7 @@ const FONTFALLBACK: &str = "CADCRAFT_FONTFALLBACK";
 pub(crate) const VARS: &[(&str, &str)] = &[
     (CONFIG_DIR, "the settings folder (logs, autosave, workspace, plotters); empty means no settings folder"),
     (LOCALE, "the interface language, instead of the system's"),
-    (VSYNC, "1 presents with vsync, 0 without it (default: without on Linux and BSD)"),
+    (VSYNC, "1 presents with vsync, 0 without it (default: without on Windows, Linux and BSD)"),
     (
         STENCIL,
         "0 opens the window without a stencil buffer, 1 keeps it on every attempt; unset, a start that can't draw with it drops it (clipped layout viewports then draw unclipped)",
