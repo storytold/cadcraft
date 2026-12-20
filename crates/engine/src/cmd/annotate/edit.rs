@@ -40,17 +40,21 @@ pub(super) fn run_override(s: &mut Session, p: &Value) -> Result<Value> {
         ignored = crate::cmd::props::dim_override(s, &Value::Object(rest))?.get("ignored").cloned().unwrap_or(Value::Null);
     }
     let d = s.doc_mut()?;
+    // The dimensions that took the text: an object among the targets that is no dimension is
+    // left as it is and not counted, as for the variables (`dim_override`).
+    let mut changed = 0;
     for h in &hs {
         let _ = d.modify_entity(*h, |e| {
             if let EntityKind::Dimension(dm) = &mut e.kind {
                 dm.text = t.clone();
                 dm.block = None;
+                changed += 1;
             }
         });
     }
     match ignored {
-        Value::Null => Ok(json!({ "changed": hs.len() })),
-        ig => Ok(json!({ "changed": hs.len(), "ignored": ig })),
+        Value::Null => Ok(json!({ "changed": changed })),
+        ig => Ok(json!({ "changed": changed, "ignored": ig })),
     }
 }
 

@@ -106,7 +106,10 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimoverride", "Override", run_override)
             .menu(&["Dimension", "Override"])
             .alias(&["dov", "dimover"])
-            .params("{handles?, <DimStyle fields or DIM* variables: values>, clear?: bool, text?: override text}")
+            .params(
+                "{handles?, <DimStyle fields or DIM* variables: values>, clear?: bool, text?: override text} \
+                 → {changed: how many dimensions it changed (other objects are left as they are), ignored?: names it did not take}",
+            )
             .interactive(|s| Ok(Box::new(OverrideM::new(s)))),
         CommandSpec::new("dimreassociate", "Reassociate Dimensions", run_reassociate)
             .menu(&["Dimension", "Reassociate Dimensions"])

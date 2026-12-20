@@ -69,7 +69,7 @@ pub(super) fn add_dim(s: &mut Session, k: EntityKind) -> Result<Handle> {
             dm.text_mid = g.text_pos.to3(0.0);
         }
     }
-    let h = s.add_entity(k)?;
+    let h = s.add_dimension(k)?;
     s.last_dim = Some(h);
     Ok(h)
 }

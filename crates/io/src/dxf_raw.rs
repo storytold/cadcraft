@@ -1853,6 +1853,13 @@ struct Map<'a> {
     entities: HashSet<String>,
     /// Stand-in handles of the scales new contexts name ([`Reconciled::scales`]).
     scales: &'a HashMap<String, ForeignKey>,
+    /// Handles records of the written file hold, kept objects' new handles included.
+    taken: HashSet<String>,
+    /// The first handle a new object can get, in this drawing or the file reopened: the drawing's
+    /// own seed, which the file carries and reopening starts from (#495), not the written header's,
+    /// which is above the records numbered here. Never in the band reserved from
+    /// [`cadcraft_doc::HANDLE_LIMIT`] up, whose seeds reading does not restore.
+    seed: u64,
 }
 
 impl Map<'_> {
@@ -1876,9 +1883,20 @@ impl Map<'_> {
         self.entities.contains(&v).then_some(v)
     }
 
-    /// A kept group with its handle remapped (a dangling one becomes null).
+    /// A kept group with its handle remapped (a dangling one becomes null). An xdata handle (1005)
+    /// to no object of the file is left to the application that wrote it, not cleared: it stays as read
+    /// unless it was a kept object's (renumbered here), a written record holds it now, or it is not
+    /// below the seed, where a new object could take it, now or once the file is reopened.
     fn group(&self, r: &RawTag) -> Tag {
-        if is_pointer(r.code) { Tag::s(r.code, self.get(&r.value).unwrap_or_else(|| "0".into())) } else { tag(r) }
+        if !is_pointer(r.code) {
+            return tag(r);
+        }
+        let mapped = self.get(&r.value).unwrap_or_else(|| {
+            let v = norm(&r.value);
+            let free = handle(&v).is_some_and(|h| h.0 < self.seed) && !self.raw.contains(&v) && !self.taken.contains(&v);
+            if r.code == 1005 && free { v } else { "0".into() }
+        });
+        Tag::s(r.code, mapped)
     }
 
     /// A `102 {NAME` group of the handles that still exist (nothing if none does).
@@ -2214,7 +2232,17 @@ pub(crate) fn finish(
         }
     }
     let merged_into: HashMap<String, &ForeignObject> = merged.iter().filter_map(|(kept, own)| Some((own.clone(), *objs.get(kept)?))).collect();
-    let map = Map { f, alive, raw: objs.keys().cloned().collect(), roles, entities, scales: &rec.scales };
+    let taken = written.iter().chain(alive.values()).cloned().collect();
+    let map = Map {
+        f,
+        alive,
+        raw: objs.keys().cloned().collect(),
+        roles,
+        entities,
+        scales: &rec.scales,
+        taken,
+        seed: seed(tags).min(d.handseed).min(cadcraft_doc::HANDLE_LIMIT),
+    };
     let mut out: Vec<Tag> = Vec::with_capacity(tags.len() + f.objects.iter().map(|o| o.tags.len() + 1).sum::<usize>());
     let mut block = String::new();
     for r in &recs {
