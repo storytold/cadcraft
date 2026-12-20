@@ -134,6 +134,9 @@ fn tab(app: &mut CadApp) {
                 app.cmd.locked_second = Some(app.cmd.buffer.clone());
             }
             app.cmd.first_active = Some(app.cmd.buffer.clone());
+            // The caret goes to the first box with Tab: typing edits its value, not the text the
+            // caret was left in.
+            app.cmd.caret = None;
         }
     } else if let Some(s) = suggestions_in(&app.session, &app.cmd.buffer).get(app.cmd.suggestion_index().unwrap_or(0)) {
         app.cmd.buffer = s.id.clone();
@@ -281,8 +284,10 @@ impl CmdLine {
         self.caret = (at < self.buffer.len()).then(|| (self.buffer.clone(), at));
     }
 
-    /// Left and Right move the caret one character, Home and End to either end of the text.
+    /// Left and Right move the caret one character, Home and End to either end of the text. A caret
+    /// key leaves the first Dynamic Input box: typing then edits the text at the caret.
     fn move_caret(&mut self, key: Key) {
+        self.first_active = None;
         let at = self.caret();
         let to = match key {
             Key::ArrowLeft => self.buffer[..at].char_indices().next_back().map_or(0, |(i, _)| i),
@@ -1481,6 +1486,27 @@ mod dyn_tab_tests {
         let b = line_end(&app);
         assert!(b.is_some_and(|b| b.dist(Vec2::new(0.0, 50.0)) < 1e-9), "{b:?}");
         assert!(!app.cmd.first_active());
+    }
+
+    #[test]
+    fn a_caret_key_leaves_the_first_box_and_tab_back_to_it_takes_the_caret_along() {
+        let mut app = line_from_origin();
+        type_in(&mut app, "40");
+        tab(&mut app);
+        type_in(&mut app, "90");
+        tab(&mut app);
+        assert!(app.cmd.first_active() && app.cmd.second_locked());
+        // Left puts the caret inside the angle: the length box is left, since typing now edits the
+        // text at the caret. Nothing was typed, so the angle's lock holds.
+        app.cmd.move_caret(Key::ArrowLeft);
+        assert!(!app.cmd.first_active() && app.cmd.second_locked());
+        // Tab wraps around to the length box again and the caret goes with it: typing edits the
+        // length, not the angle the caret was in.
+        tab(&mut app);
+        assert!(app.cmd.first_active());
+        type_in(&mut app, "0");
+        assert_eq!(app.cmd.buffer, "400<90");
+        assert!(app.cmd.first_active() && app.cmd.second_locked());
     }
 
     fn run_frame(app: &mut CadApp, ctx: &egui::Context, events: Vec<egui::Event>) {
