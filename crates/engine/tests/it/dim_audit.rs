@@ -54,9 +54,46 @@ fn translating_a_dimension_preserves_the_inclusive_threshold() {
     // 555-unit span must not turn a 0.99-unit difference into a finding.
     let origin = 1e14;
     linear(&mut s, origin, origin + 555., "555.99");
+    linear(&mut s, origin + 0.25, origin + 555.75, "556.49");
     let result = audit(&mut s, json!({"tolerance":1.0}));
     let flagged: Vec<_> = result["flagged"].as_array().unwrap().iter().map(|row| &row["handle"]).collect();
     assert_eq!(flagged, [&near, &far, &scaled]);
+    assert_eq!(audit(&mut s, json!({"tolerance":1.000001}))["flaggedCount"], 0);
+}
+
+#[test]
+fn finer_overrides_match_the_geometry_at_zero_tolerance_after_translation() {
+    let mut s = Session::new();
+    for origin in [0.1, 65000.1, 16_777_016.1] {
+        for (unit, exact) in [(4, "46'-3 1/16\""), (2, "555.0625")] {
+            let h = linear(&mut s, origin, origin + 555.0625, exact);
+            s.execute("dimoverride", &json!({"handles":[h], "DIMLUNIT":unit, "DIMDEC":2})).unwrap();
+        }
+    }
+    // A real difference smaller than the displayed precision still counts.
+    let changed = linear(&mut s, 65000.1, 65555.1625, "555.0626");
+    s.execute("dimoverride", &json!({"handles":[changed], "DIMLUNIT":2, "DIMDEC":2})).unwrap();
+    let result = audit(&mut s, json!({}));
+    assert_eq!(result["reviewCount"], 0);
+    assert_eq!(result["flaggedCount"], 1, "{result}");
+    assert_eq!(result["flagged"][0]["handle"], changed);
+}
+
+#[test]
+fn finer_overrides_preserve_the_threshold_after_translation() {
+    let mut s = Session::new();
+    let mut expected = Vec::new();
+    for origin in [0.1, 65000.1, 16_777_016.1] {
+        for (unit, over) in [(4, "46'-4 1/16\""), (2, "556.0625")] {
+            let at = linear(&mut s, origin, origin + 555.0625, over);
+            let below = linear(&mut s, origin, origin + 555.0635, over);
+            s.execute("dimoverride", &json!({"handles":[at, below], "DIMLUNIT":unit, "DIMDEC":2})).unwrap();
+            expected.push(at);
+        }
+    }
+    let result = audit(&mut s, json!({"tolerance":1.0}));
+    let flagged: Vec<_> = result["flagged"].as_array().unwrap().iter().map(|row| row["handle"].clone()).collect();
+    assert_eq!(flagged, expected);
     assert_eq!(audit(&mut s, json!({"tolerance":1.000001}))["flaggedCount"], 0);
 }
 

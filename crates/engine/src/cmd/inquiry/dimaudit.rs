@@ -103,17 +103,24 @@ struct Report {
 /// Ignore differences that are just noise from arithmetic on drawing coordinates.
 /// A nonzero difference right at the requested threshold counts (#846).
 fn discrepancy(a: f64, b: f64, tolerance: f64) -> bool {
-    let eps = 8. * f64::EPSILON * a.abs().max(b.abs()).max(1.);
+    measured_discrepancy(a, b, tolerance, 0.)
+}
+
+fn measured_discrepancy(a: f64, b: f64, tolerance: f64, roundoff: f64) -> bool {
+    // Bound coordinate noise relative to the measurement. At very large
+    // origins a whole coordinate spacing could hide a real discrepancy.
+    let eps = 8. * f64::EPSILON * a.abs().max(b.abs()).max(1.) + roundoff.min(1e-9 * b.abs().max(1.));
     let delta = (a - b).abs();
     delta > eps && delta + eps >= tolerance
 }
 
 /// Far from the origin, rounding each endpoint to f64 can cost more than
 /// rounding the measured span. Project half a spacing per endpoint onto
-/// the measured axis, in drawing units, for the inclusive threshold only.
+/// the measured axis, in drawing units.
 fn endpoint_roundoff(dm: &Dimension) -> f64 {
     let spacing = |v: f64| v.abs() - v.abs().next_down();
-    let error = |a: f64, b: f64| if a == b { 0. } else { (spacing(a) + spacing(b)) * 0.5 };
+    // A common fractional offset cancels in the subtraction.
+    let error = |a: f64, b: f64| if a.fract() == b.fract() { 0. } else { (spacing(a) + spacing(b)) * 0.5 };
     let (a, b) = match dm.kind {
         DimKind::Linear { .. } | DimKind::Aligned => (dm.p13.xy(), dm.p14.xy()),
         DimKind::Radius | DimKind::Diameter => (dm.defpt.xy(), dm.p15.xy()),
@@ -196,15 +203,10 @@ impl Report {
             });
         } else if let Some(v) = reading.number {
             let tolerance = if reading.angular { opts.angle_tolerance } else { opts.tolerance };
-            if !discrepancy(v, reading.rounded, 0.) || !discrepancy(v, reading.expected, 0.) {
-                return;
-            }
-            // Only let the normal label confirm the threshold when its difference
-            // from the raw measurement is explained by endpoint precision alone.
-            if discrepancy(v, reading.expected, tolerance)
-                || (discrepancy(v, reading.rounded, tolerance)
-                    && (reading.expected - reading.rounded).abs() <= endpoint_roundoff(dm) * reading.factor)
-            {
+            // An override can be more precise than the normal label. Apply
+            // endpoint uncertainty only to the geometry, in primary units.
+            let roundoff = endpoint_roundoff(dm) * reading.factor;
+            if discrepancy(v, reading.rounded, 0.) && measured_discrepancy(v, reading.expected, tolerance, roundoff) {
                 self.flagged.push(opts, || {
                     let mut r = row();
                     r["delta"] = json!((v - reading.expected).abs());
