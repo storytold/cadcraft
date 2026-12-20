@@ -57,6 +57,31 @@ impl Session {
         self.active
     }
 
+    /// Fit the view of drawing `i` to its model extents again when the file stored no view: the extents changed after it
+    /// was opened (the pictures of OLE objects were loaded).
+    pub(crate) fn fit_unsaved_view(&mut self, i: usize) {
+        let px = self.viewport_px;
+        let Some(st) = self.docs.get_mut(i) else { return };
+        if crate::view::saved_view(&st.doc).is_some() {
+            return;
+        }
+        let ext = st.doc.extents(&Space::Model);
+        if ext.is_empty() {
+            return;
+        }
+        let twist = cadcraft_geom::norm_angle(st.doc.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist));
+        // As OPEN fits it: a view that can't hold the extents keeps the current one, and the command line says so
+        // (once: not again when OPEN had already refused).
+        let fit = crate::view::open_fit(ext, twist, px);
+        let was_refused = st.open_fit_refused;
+        st.open_fit_refused = fit.is_none();
+        match fit {
+            Some(v) => st.set_view_quiet(v),
+            None if !was_refused => self.echo(crate::view::OPEN_TOO_LARGE),
+            None => {}
+        }
+    }
+
     /// Record that which drawing is open or active changed (screenshot binding).
     pub fn bump_doc_epoch(&mut self) {
         self.doc_epoch = self.doc_epoch.wrapping_add(1);
@@ -84,5 +109,51 @@ impl Session {
                 Err(EngineError::Internal("open".into(), "panic".into()))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadcraft_doc::{Common, EntityKind, Line, RawTag, Unknown, ole_key};
+
+    /// An OLE frame with small proxy graphics and a frame far too large for a view: before its picture is known the
+    /// drawing fits (the proxy), after it the extents are the frame's.
+    fn pictured_huge_frame() -> Drawing {
+        let tag = |code: i32, v: &str| RawTag { code, value: v.into() };
+        let line = cadcraft_doc::Entity::new(
+            cadcraft_doc::Handle(0),
+            EntityKind::Line(Line { a: cadcraft_geom::Vec3::new(0.0, 0.0, 0.0), b: cadcraft_geom::Vec3::new(5.0, 5.0, 0.0) }),
+        );
+        let u = Unknown {
+            dxf_type: "OLE2FRAME".into(),
+            tags: vec![tag(10, "-1.7e308"), tag(20, "0"), tag(11, "1.7e308"), tag(21, "10")],
+            graphics: vec![line],
+        };
+        let mut d = Drawing::new_imperial();
+        d.add(&Space::Model, Common::default(), EntityKind::Unknown(u)).unwrap();
+        d
+    }
+
+    /// The picture loaded after OPEN makes the extents too large for a view: the view OPEN made is kept, as OPEN keeps
+    /// it, and the command line says why (once); a frame of ordinary size is fitted again instead.
+    #[test]
+    fn extents_that_grow_past_a_view_when_the_pictures_load_keep_the_view_and_say_so() {
+        let mut s = Session::new();
+        let i = s.open_drawing(pictured_huge_frame(), "t", None);
+        let before = s.docs[i].view();
+        assert!(!s.docs[i].open_fit_refused && s.log.is_empty(), "the proxy alone fits");
+        let key = {
+            let EntityKind::Unknown(u) = &s.docs[i].doc.model.iter().next().unwrap().kind else { panic!("an object") };
+            ole_key(&u.tags).unwrap()
+        };
+        let raster = std::sync::Arc::new(cadcraft_doc::Raster::new(1, 1, vec![0; 4]).unwrap());
+        std::sync::Arc::make_mut(&mut s.docs[i].doc).rasters.insert_ole(key, raster);
+        s.fit_unsaved_view(i);
+        assert_eq!(s.docs[i].view(), before, "the view is kept, not a box that overflowed");
+        assert!(s.docs[i].open_fit_refused, "and the refusal is flagged, as OPEN flags it");
+        assert_eq!(s.log.iter().filter(|m| m.as_str() == crate::view::OPEN_TOO_LARGE).count(), 1);
+        s.fit_unsaved_view(i);
+        assert_eq!(s.log.iter().filter(|m| m.as_str() == crate::view::OPEN_TOO_LARGE).count(), 1, "said once");
     }
 }

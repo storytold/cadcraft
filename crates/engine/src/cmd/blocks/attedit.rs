@@ -288,11 +288,18 @@ fn edit(s: &mut Session, (h, k): (Handle, usize), f: impl FnOnce(&str) -> Option
 /// Refresh the derived baseline after a value change, even one within the writer's
 /// imported-font tolerance. Equal XY points request recomputation on export; retain
 /// both elevations and the independent endpoints used by Aligned/Fit text.
-fn set_value(text: &mut Text, value: String) {
+pub(crate) fn set_value(text: &mut Text, value: String) {
     if text.value == value {
         return;
     }
     text.value = value;
+    spend_baseline(text);
+}
+
+/// Spend a justified text's insertion point to its alignment point: the
+/// writer's signal that the baseline start must be recomputed on save (its
+/// metrics changed), for a value edit as for a height/style/width edit.
+pub(crate) fn spend_baseline(text: &mut Text) {
     if !matches!((text.halign, text.valign), (HAlign::Left, VAlign::Baseline) | (HAlign::Aligned | HAlign::Fit, _))
         && let Some(anchor) = text.align_pt
     {
@@ -458,7 +465,7 @@ struct AtteditM {
 }
 
 impl AtteditM {
-    fn pick(&mut self, s: &Session, hs: &[Handle]) -> Result<()> {
+    fn pick(&mut self, s: &mut Session, hs: &[Handle], preselected: bool) -> Result<Step> {
         let d = s.doc()?;
         let mut msg = "Select a block reference.";
         for h in hs {
@@ -469,11 +476,16 @@ impl AtteditM {
                 msg = "That block reference has no editable attributes.";
                 continue;
             }
+            editable(s, *h)?;
             self.block = Some(*h);
             self.attribs = atts;
-            return Ok(());
+            if preselected {
+                s.set_selection(Vec::new());
+            }
+            return Ok(Step::Continue);
         }
-        Err(EngineError::Other(msg.into()))
+        // An unrelated preselection should fall through quietly to the pick prompt.
+        if preselected { Ok(Step::Continue) } else { Err(EngineError::Other(msg.into())) }
     }
 }
 
@@ -484,8 +496,8 @@ impl Interactive for AtteditM {
     /// A selected block reference is taken at once (Edit Attributes from the shortcut menu).
     fn begin(&mut self, s: &mut Session) -> Result<Step> {
         let pre = s.selection();
-        if s.settings.pickfirst && !pre.is_empty() && self.pick(s, &pre).is_ok() {
-            s.set_selection(Vec::new());
+        if s.settings.pickfirst && !pre.is_empty() {
+            return self.pick(s, &pre, true);
         }
         Ok(Step::Continue)
     }
@@ -498,18 +510,20 @@ impl Interactive for AtteditM {
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
         let Some(h) = self.block else {
             return match i {
-                Input::Pick(hs) => self.pick(s, &hs).map(|_| Step::Continue),
+                Input::Pick(hs) => self.pick(s, &hs, false),
                 Input::Enter => Ok(Step::Done),
                 Input::Text(_) | Input::Keyword(_) => Err(EngineError::Other("Select a block reference.".into())),
                 _ => Ok(Step::Continue),
             };
         };
-        let cur = self.attribs.get(self.values.len()).map(|a| a.2.clone()).unwrap_or_default();
-        self.values.push(match i {
+        let value = match i {
             Input::Text(t) => t,
-            Input::Enter => cur,
+            Input::Enter => self.attribs.get(self.values.len()).map(|a| a.2.clone()).unwrap_or_default(),
             _ => return Ok(Step::Continue),
-        });
+        };
+        // The layer can be locked between prompts. A refused answer must not advance the prompt.
+        editable(s, h)?;
+        self.values.push(value);
         if self.values.len() < self.attribs.len() {
             return Ok(Step::Continue);
         }
