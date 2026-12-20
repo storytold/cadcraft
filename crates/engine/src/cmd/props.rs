@@ -10,6 +10,7 @@ mod set;
 pub(crate) mod xdata;
 
 pub use matchprop::MatchProps;
+pub(in crate::cmd) use set::LeftOut;
 use set::run_set;
 
 use cadcraft_color::Color;
@@ -873,9 +874,18 @@ fn dim_overrides(p: &Value) -> Result<serde_json::Map<String, Value>> {
     Ok(o)
 }
 
-/// Per-dimension style overrides (DIMOVERRIDE): merge fields, or `clear` them.
+/// Per-dimension style overrides (DIMOVERRIDE): merge fields, or `clear` them. A dimension on a
+/// locked layer, or outside the working set of a reference edited in place, is left as it is and
+/// counted in `locked`.
 pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
-    let hs = targets(s, p)?;
+    let all = targets(s, p)?;
+    // A handle that names no object is an error here, as it was when every target was written to
+    // (`split_dimensions` passes over what is no dimension, and would pass over this too).
+    let d = s.doc()?;
+    if let Some(h) = all.iter().copied().find(|h| d.entity(*h).is_none()) {
+        return Err(cadcraft_doc::DocError::NoEntity(h).into());
+    }
+    let (hs, left_out) = LeftOut::split_dimensions(s, all)?;
     let clear = bool_or(p, "clear", false);
     let fields: serde_json::Map<String, Value> = p
         .as_object()
@@ -892,23 +902,29 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
     if !clear && good.is_empty() {
         return Err(bad("dimoverride", format!("no valid dimension variables given (ignored: {})", rejected.join(", "))));
     }
-    let d = s.doc_mut()?;
     let mut n = 0;
-    for h in &hs {
-        d.modify_entity(*h, |e| {
-            if let EntityKind::Dimension(dm) = &mut e.kind {
-                if clear {
-                    dm.overrides.clear();
+    // With no dimension to change the drawing is not touched: taking it for writing alone makes
+    // an undo step, and that drops what could be redone.
+    if !hs.is_empty() {
+        let d = s.doc_mut()?;
+        for h in &hs {
+            d.modify_entity(*h, |e| {
+                if let EntityKind::Dimension(dm) = &mut e.kind {
+                    if clear {
+                        dm.overrides.clear();
+                    }
+                    for (k, v) in &good {
+                        dm.overrides.insert(k.clone(), v.clone());
+                    }
+                    dm.block = None;
+                    n += 1;
                 }
-                for (k, v) in &good {
-                    dm.overrides.insert(k.clone(), v.clone());
-                }
-                dm.block = None;
-                n += 1;
-            }
-        })?;
+            })?;
+        }
     }
-    Ok(json!({ "changed": n, "ignored": rejected }))
+    let mut r = json!({ "changed": n, "ignored": rejected });
+    left_out.add_to(&mut r, n);
+    Ok(r)
 }
 
 fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {

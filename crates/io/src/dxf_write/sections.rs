@@ -1285,13 +1285,6 @@ fn plan_dimension_associations(d: &Drawing, all_spaces: &[&EntityStore], w: &mut
     }
 }
 
-/// The DWG bridge's DXF tags, declaring `version` in `$ACADVER`, with what `target` (the DWG
-/// version the bridge writes) has.
-/// `frozen_341`: see [`Ctx::frozen_341`].
-pub(super) fn tags_for(d: &Drawing, version: Version, target: Version, frozen_341: bool) -> Vec<Tag> {
-    tags_kept_for(d, version, target, frozen_341, true).0
-}
-
 /// Renames for user blocks colliding with preserved layout names (see the
 /// call site): upper-case original name -> written name.
 fn renamed_user_blocks(d: &Drawing, layout_names: &HashSet<String>, dim_plan: &super::blocks::DimBlockPlan) -> HashMap<String, String> {
