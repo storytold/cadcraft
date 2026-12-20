@@ -241,6 +241,55 @@ pub struct Table {
     /// The CSV file the cells come from (DATALINK).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_link: Option<crate::DataLink>,
+    /// What another program's file held for this table beyond the model, kept while the table is
+    /// unchanged ([`Table::kept_for`]) so that saving writes it back as read (#4178).
+    #[serde(skip)]
+    pub kept: Option<std::sync::Arc<KeptTable>>,
+}
+
+/// A table of another program's file as it was read: its own groups and its `*T` display block,
+/// with the model they were read into. While the table still equals that model (and sits on the
+/// same layer) the writer puts the groups and the block back instead of rebuilding both from the
+/// model, which holds only part of what the file has.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptTable {
+    /// The table as read (its own `kept` is `None`).
+    pub model: Table,
+    /// The layer of the table entity when it was read: the block's entities follow it.
+    pub layer: String,
+    /// The table style the table named, as it was when read (`None`: no such style): the block is
+    /// drawn from it, so a style changed since the table was read draws the table afresh.
+    pub style: Option<crate::TableStyle>,
+    /// The table's groups from its `AcDbTable` subclass on, without extended data. Groups 342 (the
+    /// style) and 343 (the block record) hold handles of the file and are written afresh.
+    pub groups: Vec<RawTag>,
+    /// The entities of the `*T` block, in the block's own coordinates.
+    pub block: Vec<crate::Entity>,
+    /// Whether the cells were written in the form of DXF 2007 and later (group 301 values).
+    pub modern: bool,
+}
+
+impl Table {
+    /// Whether `self` and `other` agree in everything the model holds (not what was kept).
+    pub fn same_model(&self, other: &Table) -> bool {
+        self.insert == other.insert
+            && self.col_widths == other.col_widths
+            && self.row_heights == other.row_heights
+            && self.cells == other.cells
+            && self.style == other.style
+            && self.text_height == other.text_height
+            && self.title == other.title
+            && self.header == other.header
+            && self.row_styles == other.row_styles
+            && self.breaks == other.breaks
+            && self.data_link == other.data_link
+    }
+
+    /// What was kept of this table's file, while the table is unchanged since it was read, lies on
+    /// the layer it was read on and its table style (`style`, the one the table names) is as it was.
+    pub fn kept_for(&self, layer: &str, style: Option<&crate::TableStyle>) -> Option<&KeptTable> {
+        self.kept.as_deref().filter(|k| k.layer == layer && k.style.as_ref() == style && k.model.same_model(self))
+    }
 }
 
 fn default_text_h() -> f64 {

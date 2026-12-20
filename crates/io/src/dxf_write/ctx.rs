@@ -64,6 +64,8 @@ pub(super) struct Ctx {
     /// entity types exist (MULTILEADER from 2007).
     pub(super) target: Version,
     pub(super) modern_table_values: bool,
+    /// The text is for the DWG bridge, which reads a table's cells in either form.
+    pub(super) bridge: bool,
     /// A VIEWPORT's frozen layers in group 341, as an R2000 DXF has them; otherwise 331 (DXF 2004
     /// and later, and the DWG bridge, which reads only 331).
     pub(super) frozen_341: bool,
@@ -76,6 +78,22 @@ pub(super) struct Ctx {
 }
 
 impl Ctx {
+    /// What another program's file held for table `t` (on `layer`), while it is unchanged since it
+    /// was read and its cells are in the form this file writes them in (#4178).
+    pub(super) fn kept_table<'a>(&self, d: &Drawing, t: &'a cadcraft_doc::Table, layer: &str) -> Option<&'a cadcraft_doc::KeptTable> {
+        let uses_known = |k: &cadcraft_doc::KeptTable| {
+            k.block.iter().all(|e| {
+                let lt = e.common.linetype.as_str();
+                d.layer(&e.common.layer).is_some()
+                    && (lt.is_empty() || lt.eq_ignore_ascii_case("ByLayer") || lt.eq_ignore_ascii_case("ByBlock") || d.linetype(lt).is_some())
+                    && match &e.kind {
+                        cadcraft_doc::EntityKind::MText(m) => d.text_style(&m.style).is_some(),
+                        _ => true,
+                    }
+            })
+        };
+        t.kept_for(layer, d.table_styles.by_name(&t.style)).filter(|k| (self.bridge || k.modern == self.modern_table_values) && uses_known(k))
+    }
     /// Whether multileaders are written as MULTILEADER (AutoCAD 2007 / AC1021 and later);
     /// older files get LEADER + MTEXT/INSERT.
     pub(super) fn native_mleader(&self) -> bool {

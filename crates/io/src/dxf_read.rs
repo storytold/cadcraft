@@ -68,6 +68,13 @@ struct Rx {
     inserted: std::collections::HashSet<String>,
     /// Tables whose style is known only by TABLESTYLE handle: (table, style handle).
     table_style_fix: Vec<(Handle, String)>,
+    /// Tables of other programs whose own groups and `*T` block are kept while unchanged (#4178):
+    /// (table, upper-case block name, groups from `AcDbTable` on).
+    table_keep: Vec<(Handle, String, Vec<cadcraft_doc::RawTag>)>,
+    /// The block names of `table_keep`, and how many tables name each.
+    table_keep_blocks: HashMap<String, usize>,
+    /// Upper-case name of a `*T` block → its entities, for the tables in `table_keep`.
+    table_block_ents: HashMap<String, Vec<cadcraft_doc::Entity>>,
     /// Multileaders' style handles and block attribute values, resolved with the objects.
     mleader_fix: Vec<(Handle, crate::dxf_mleader::Pending)>,
     /// Upper-case xref block name → the external drawing's path (BLOCK group 1).

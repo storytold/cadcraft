@@ -439,6 +439,9 @@ pub(super) fn place_blocks(
             crate::dxf_ext::is_standard_arrow(&name) && !rx.inserted.contains(&up) && crate::dxf_write::is_generated_arrow(&name, &own)
         };
         if rx.table_blocks.contains(&up) || generated_arrow() {
+            if rx.table_keep_blocks.get(&up) == Some(&1) {
+                rx.table_block_ents.insert(up, ents.into_iter().map(|(_, _, e)| e).collect());
+            }
             continue;
         }
         let mut b = Block::new(&name);

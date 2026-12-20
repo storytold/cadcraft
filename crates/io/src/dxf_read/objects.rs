@@ -253,6 +253,36 @@ impl<'a> Objects<'a> {
         }
     }
 
+    /// Give each table of another program the groups and `*T` block it was read with, as the
+    /// model stands after its style is known (#4178).
+    fn apply_kept_tables(&self, d: &mut Drawing, rx: &Rx) {
+        for (h, block, groups) in &rx.table_keep {
+            // A block of two tables is no table's own display block: leave both to the model.
+            if rx.table_keep_blocks.get(block) != Some(&1) {
+                continue;
+            }
+            let Some(block) = rx.table_block_ents.get(block) else { continue };
+            let modern = groups.iter().any(|g| g.code == 301);
+            let Some(EntityKind::Table(now)) = d.entity(*h).map(|e| &e.kind) else { continue };
+            let style = d.table_styles.by_name(&now.style).cloned();
+            let _ = d.modify_entity(*h, |e| {
+                let layer = e.common.layer.clone();
+                if let EntityKind::Table(t) = &mut e.kind {
+                    t.kept = None;
+                    let model = t.clone();
+                    t.kept = Some(std::sync::Arc::new(cadcraft_doc::KeptTable {
+                        model,
+                        layer,
+                        style,
+                        groups: groups.clone(),
+                        block: block.clone(),
+                        modern,
+                    }));
+                }
+            });
+        }
+    }
+
     fn apply_mleader_styles(&self, d: &mut Drawing, rx: &Rx) {
         // Multileader styles (named by their ACAD_MLEADERSTYLE dictionary entries); a later style
         // of a name replaces the first.
@@ -317,6 +347,7 @@ impl<'a> Objects<'a> {
         self.apply_ucs_name(d);
         self.apply_table_styles(d);
         self.apply_table_style_fixes(d, rx);
+        self.apply_kept_tables(d, rx);
         // Parametric constraints and parameters.
         if let Some((c, p)) = self.xrecord_text(crate::dxf_ext::CONSTRAINTS_KEY).and_then(|t| crate::dxf_ext::parse_constraints(&t)) {
             d.constraints = c;
