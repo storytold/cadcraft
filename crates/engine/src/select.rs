@@ -36,9 +36,9 @@ fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a
 /// render, its text glyphs and the outlines of its fills are the same.
 struct InsertHitKey {
     entity: Entity,
-    /// Held, not just compared by address: an edited block is a new `Arc` (copy-on-write), and a
-    /// held one is never freed for another to take its address.
-    blocks: Vec<std::sync::Arc<cadcraft_doc::Block>>,
+    /// Weak, so a closed drawing's blocks are freed: an edited block is a new `Arc` (copy-on-write),
+    /// and the allocation a `Weak` keeps is never reused for another to take its address.
+    blocks: Vec<std::sync::Weak<cadcraft_doc::Block>>,
     header: cadcraft_doc::Header,
     layers: cadcraft_doc::NamedList<cadcraft_doc::Layer>,
     text_styles: cadcraft_doc::NamedList<cadcraft_doc::TextStyle>,
@@ -48,6 +48,19 @@ struct InsertHitKey {
     mline_styles: Vec<cadcraft_doc::MLineStyle>,
     frozen: Vec<String>,
     tol: u64,
+    /// The owning space: a top-level annotative reference draws at 1:1 in paper space.
+    space: Option<cadcraft_doc::Space>,
+    /// HIDEOBJECTS hides block contents too.
+    hidden: std::collections::BTreeSet<cadcraft_doc::Handle>,
+    /// An image with no pixels is drawn as a diagonal cross.
+    // shortcut: counts loaded rasters, so swapping one image's pixels for another's in one step is missed; key by path if that matters.
+    rasters: usize,
+    /// FONTALT, FONTFALLBACK and font registration change the glyphs, not the text styles.
+    fonts: (u64, u64),
+}
+
+fn font_generations() -> (u64, u64) {
+    (cadcraft_fonts::ttf::generation(), cadcraft_fonts::shx::generation())
 }
 
 impl InsertHitKey {
@@ -56,7 +69,7 @@ impl InsertHitKey {
             && self.entity == *e
             && self.frozen == frozen
             && self.blocks.len() == d.blocks.len()
-            && self.blocks.iter().zip(&d.blocks).all(|(a, (_, b))| std::sync::Arc::ptr_eq(a, b))
+            && self.blocks.iter().zip(&d.blocks).all(|(a, (_, b))| std::ptr::eq(a.as_ptr(), std::sync::Arc::as_ptr(b)))
             && self.layers == d.layers
             && self.text_styles == d.text_styles
             && self.dim_styles == d.dim_styles
@@ -64,6 +77,10 @@ impl InsertHitKey {
             && self.table_styles == d.table_styles
             && self.mline_styles == d.mline_styles
             && self.header == d.header
+            && self.rasters == d.rasters.len()
+            && self.hidden == d.hidden_objects
+            && self.fonts == font_generations()
+            && self.space == d.space_of(e.handle)
     }
 }
 
@@ -92,7 +109,7 @@ fn insert_hit_polylines(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) ->
     let polys = std::sync::Arc::new(insert_polylines(d, e, tol, frozen));
     let key = InsertHitKey {
         entity: e.clone(),
-        blocks: d.blocks.values().cloned().collect(),
+        blocks: d.blocks.values().map(std::sync::Arc::downgrade).collect(),
         header: d.header.clone(),
         layers: d.layers.clone(),
         text_styles: d.text_styles.clone(),
@@ -102,6 +119,10 @@ fn insert_hit_polylines(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) ->
         mline_styles: d.mline_styles.clone(),
         frozen: frozen.to_vec(),
         tol: tol.to_bits(),
+        space: d.space_of(e.handle),
+        hidden: d.hidden_objects.clone(),
+        rasters: d.rasters.len(),
+        fonts: font_generations(),
     };
     INSERT_HITS.with(|c| {
         let mut c = c.borrow_mut();
@@ -2309,6 +2330,10 @@ mod tests {
         hit_polylines(&d, &moved, 0.01);
         hit_polylines(&d, &e, 0.02);
         assert_eq!(builds() - start, 5);
+        // A hidden reference is not drawn, so it has nothing to hit.
+        d.hidden_objects.insert(h);
+        assert!(hit_polylines(&d, &e, 0.01).is_empty());
+        assert_eq!(builds() - start, 6);
     }
 
     /// A dashed line in a block is hit across its gaps, as one outside a block is.
