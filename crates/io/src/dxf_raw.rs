@@ -110,7 +110,7 @@ fn raw(t: &Tag) -> RawTag {
 
 /// A kept group with the value type its code has (so binary output encodes it right); text that
 /// doesn't parse as that type stays text.
-fn tag(r: &RawTag) -> Tag {
+pub(crate) fn tag(r: &RawTag) -> Tag {
     use craft_dxf::{Kind, Value, kind_of};
     let v = r.value.trim();
     let value = match kind_of(r.code) {
@@ -557,6 +557,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         }
     }
     keep_placements(&mut f, d);
+    keep_groups(&mut f, d, blocks.iter().chain(&entities));
     // The classes of kept objects and of entities of types CADCraft doesn't model.
     let mut types: HashSet<String> = f.objects.iter().map(|o| up(&o.kind)).collect();
     types.extend(all_entities(d).filter_map(|e| match &e.kind {
@@ -633,7 +634,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
         .map(|(h, k)| (h, k.clone()))
         .take(MAX_OBJECTS)
         .collect();
-    if !f.is_empty() || !f.handles.is_empty() {
+    if !f.is_empty() || !f.handles.is_empty() || !f.kept.is_empty() {
         d.foreign = Arc::new(f);
     }
 }
@@ -680,6 +681,27 @@ fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs),
     for (t, key) in attribs.iter().zip(attrib_keys(attribs.iter().copied())) {
         if let Some(xd) = head(t).xdict.filter(|x| kept.contains(x)).and_then(|x| handle(&x)) {
             f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict: Some(xd), ..ForeignExtra::default() });
+        }
+    }
+}
+
+/// The groups of MTEXT that the model does not hold (`crate::dxf_kept`), by entity handle.
+fn keep_groups<'a>(f: &mut Foreign, d: &Drawing, records: impl Iterator<Item = &'a ReadRec<'a>>) {
+    // The first record of a handle keeps it (the reader renumbers the later ones).
+    let mut by_handle: HashMap<Handle, &[Tag]> = HashMap::new();
+    for (_, _, t) in records.filter(|(kind, _, _)| *kind == "MTEXT") {
+        if let Some(h) = record_handle(t) {
+            by_handle.entry(h).or_insert(*t);
+        }
+    }
+    for e in all_entities(d) {
+        let Some(tags) = by_handle.get(&e.handle) else { continue };
+        let kept = match &e.kind {
+            EntityKind::MText(t) => crate::dxf_kept::mtext_groups(tags, t),
+            _ => None,
+        };
+        if let Some(k) = kept {
+            f.kept.entry(e.handle).or_insert(k);
         }
     }
 }

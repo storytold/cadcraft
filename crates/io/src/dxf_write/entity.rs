@@ -366,11 +366,22 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             w.p(10, t.insert);
             w.f(40, t.height);
             w.f(41, t.width);
+            // The defined height (46) and extents (42, 43) the file gave, while the text, style
+            // and size are as read (#4182).
+            let kept = d.foreign.kept.get(&e.handle);
+            let sized: &[(usize, Vec<cadcraft_doc::RawTag>)] =
+                kept.filter(|k| k.fingerprint == crate::dxf_kept::mtext_fingerprint(t)).map_or(&[], |k| k.parts.as_slice());
+            let sized_tags = sized.iter().flat_map(|(_, g)| g.iter());
+            // (Columns write the entity's 46 themselves.)
+            w.t.extend(sized_tags.clone().filter(|g| g.code == 46 && t.columns.is_none()).map(crate::dxf_raw::tag));
             w.i(71, i64::from(t.attach));
-            // Drawing direction: 5, by style.
-            w.i(72, 5);
+            // Drawing direction (1 left to right, 3 top to bottom), as the file gave it; else 5,
+            // by style.
+            let direction = kept.and_then(|k| k.always.iter().find(|g| g.code == 72)).and_then(|g| g.value.trim().parse::<i64>().ok());
+            w.i(72, direction.unwrap_or(5));
             contents_tags(w, &t.contents);
             w.s(7, &t.style);
+            w.t.extend(sized_tags.filter(|g| g.code != 46).map(crate::dxf_raw::tag));
             if t.rotation != 0.0 {
                 w.f(50, t.rotation.to_degrees());
             }

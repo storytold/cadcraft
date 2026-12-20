@@ -98,6 +98,7 @@ mod mtext_carriage_return;
 mod mtext_chunk_caret_pair;
 mod mtext_columns_roundtrip;
 mod mtext_embedded_object;
+mod mtext_kept_groups;
 mod mtext_line_spacing;
 mod multiline_attributes;
 #[cfg(not(target_arch = "wasm32"))]
