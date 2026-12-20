@@ -78,7 +78,9 @@ pub fn entry_frame(app: &CadApp) -> Option<crate::dyninput::Frame> {
 /// Whether the prompt on screen asks for one scalar value rather than a point: a point prompt
 /// that also takes a number, not a distance (`SCALE` factor, `ROTATE` angle, array spacing...).
 fn scalar_prompt(p: cadcraft_engine::Prompt) -> bool {
-    cadcraft_engine::pointmod::accepts(&p) && p.accept.number && !p.distance && (p.scalar || p.angle)
+    // A scale factor (`SCALE`, `MOCORO Scale`, `grip SCALE`) is one value too, even without
+    // `.scalar()`: its box is the factor box.
+    cadcraft_engine::pointmod::accepts(&p) && p.accept.number && !p.distance && (p.scalar || p.angle || p.factor)
 }
 
 /// Whether the prompt on screen shows Dynamic Input's single scalar value box
@@ -117,8 +119,17 @@ fn tab(app: &mut CadApp) {
         return;
     }
     // A scalar prompt has one value box: Tab types no separator and completes no command name
-    // (such a value as 3 would become 3DPOLY); it still cycles the snaps under the cursor.
-    if scalar_box(app) && !(app.cmd.buffer.is_empty() && app.canvas.snap.is_some()) {
+    // (such a value as 3 would become 3DPOLY). A point already typed (`3,4`, `4<90`) still
+    // locks its second coordinate, as it does with the pointer boxes, and over a snap with
+    // nothing typed Tab cycles the snaps under the cursor.
+    if scalar_box(app) {
+        if app.cmd.buffer.is_empty() && app.canvas.snap.is_some() {
+            app.canvas.snap_tab = true;
+        } else if let Some(f) = entry_frame(app)
+            && crate::dyninput::is_split(&app.cmd.buffer, &f)
+        {
+            lock_second(app, &f);
+        }
         return;
     }
     // Over a snap marker with nothing typed, Tab cycles the candidate snaps.
@@ -131,19 +142,25 @@ fn tab(app: &mut CadApp) {
     } else if let Some(f) = dyn_frame(app)
         && crate::dyninput::is_split(&app.cmd.buffer, &f)
     {
-        if app.cmd.first_active() {
-            // Back in the first box: Tab moves on to the second one again.
-            app.cmd.first_active = None;
-        } else {
-            // Leaving the second box: a typed value locks as well (both values typed), and Tab
-            // wraps around to the first box so its value can be changed.
-            if crate::dyninput::can_lock_second(&app.cmd.buffer, &f) {
-                app.cmd.locked_second = Some(app.cmd.buffer.clone());
-            }
-            app.cmd.first_active = Some(app.cmd.buffer.clone());
-        }
+        lock_second(app, &f);
     } else if let Some(s) = suggestions_in(&app.session, &app.cmd.buffer).get(app.cmd.suggestion_index().unwrap_or(0)) {
         app.cmd.buffer = s.id.clone();
+    }
+}
+
+/// Tab in a split entry: move between its two boxes, locking a fully typed second value so a
+/// click keeps it.
+fn lock_second(app: &mut CadApp, f: &crate::dyninput::Frame) {
+    if app.cmd.first_active() {
+        // Back in the first box: Tab moves on to the second one again.
+        app.cmd.first_active = None;
+    } else {
+        // Leaving the second box: a typed value locks as well (both values typed), and Tab
+        // wraps around to the first box so its value can be changed.
+        if crate::dyninput::can_lock_second(&app.cmd.buffer, f) {
+            app.cmd.locked_second = Some(app.cmd.buffer.clone());
+        }
+        app.cmd.first_active = Some(app.cmd.buffer.clone());
     }
 }
 
@@ -1525,6 +1542,89 @@ mod dyn_tab_tests {
         })
     }
 
+    /// MOCORO Scale is a factor prompt without `.scalar()`: it shows the one factor box (and no
+    /// pointer boxes), and Tab types no separator there.
+    #[test]
+    fn the_mocoro_scale_factor_prompt_shows_one_factor_box() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.session.settings.dynmode = true;
+        app.cmdline("line 0,0 10,0");
+        app.cmdline("");
+        app.cmdline("mocoro");
+        app.cmdline("all");
+        app.cmdline("");
+        // The base point first, then the Scale option.
+        app.cmdline("0,0");
+        app.cmdline("Scale");
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify scale factor");
+        assert!(factor_box(&app), "a scale factor prompt is a factor box");
+        assert!(scalar_box(&app));
+        assert!(dyn_frame(&app).is_none(), "no pointer boxes at the factor prompt");
+        app.cmd.buffer = "3".into();
+        tab(&mut app);
+        assert_eq!(app.cmd.buffer, "3", "Tab types no separator at the factor box");
+        submit(&mut app);
+        assert_eq!(line_length(&app), Some(30.0), "the typed factor scales the line");
+        // MOCORO goes back to its option prompt; Enter ends it.
+        app.cmdline("");
+        assert!(app.session.running.is_none(), "{:?}", app.session.log);
+    }
+
+    /// Tab at a scalar prompt with a split point already typed (`3,4`, `4<90`) still locks the
+    /// second coordinate, as with the pointer boxes; it only never types a new separator.
+    #[test]
+    fn tab_at_a_scalar_prompt_locks_a_typed_split_point() {
+        let (mut app, _, _) = scale_at_factor();
+        for split in ["3,4", "4<90"] {
+            app.cmd.locked_second = None;
+            app.cmd.first_active = None;
+            app.cmd.buffer = split.into();
+            tab(&mut app);
+            assert_eq!(app.cmd.locked_second.as_deref(), Some(split), "{split}: Tab locks the typed second value");
+        }
+    }
+
+    /// SCALE Reference's reference length takes a typed length or two points: `3`, Tab, `4` is
+    /// the point (3,4), not the number 34.
+    #[test]
+    fn scale_reference_takes_two_points_separated_by_tab() {
+        let (mut app, ctx, _) = scale_at_factor();
+        run_frame(&mut app, &ctx, typed("R\t"));
+        assert_eq!(app.cmd.buffer, "R");
+        submit(&mut app);
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify reference length");
+        assert!(!scalar_box(&app), "the reference length takes a point too");
+        run_frame(&mut app, &ctx, typed("3\t4"));
+        assert_eq!(app.cmd.buffer, "3,4");
+        // The first point then asks for the second: the reference length is their distance, 10
+        // (the entry is relative to the first point, as Dynamic Input reads the boxes).
+        submit(&mut app);
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify second point");
+        app.cmd.buffer = "10,0".into();
+        submit(&mut app);
+        // A new length of 20 scales the 10-long line by 2.
+        app.cmd.buffer = "20".into();
+        submit(&mut app);
+        assert!(app.session.running.is_none(), "{:?}", app.session.log);
+        assert_eq!(line_length(&app), Some(20.0));
+    }
+
+    /// ROTATE Reference's new angle is a scalar prompt with the live angle from the base point,
+    /// as ROTATE's own angle prompt.
+    #[test]
+    fn rotate_reference_new_angle_has_a_live_value() {
+        let (mut app, ctx, center) = rotate_at_angle();
+        run_frame(&mut app, &ctx, typed("R\t"));
+        submit(&mut app);
+        app.cmd.buffer = "0".into();
+        submit(&mut app);
+        assert_eq!(app.session.current_prompt().unwrap().message, "Specify the new angle");
+        let at = center + egui::vec2(100.0, -50.0);
+        run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
+        let c = app.canvas.cursor.expect("cursor over the canvas");
+        assert!(app.session.live_value(c).is_some(), "the new angle has a live value at the cursor");
+    }
+
     #[test]
     fn the_scale_factor_prompt_shows_one_number_box() {
         // #3788: no distance-and-angle pointer boxes at the factor prompt, so Tab types no `<`
@@ -1816,7 +1916,12 @@ mod dyn_tab_tests {
         assert_eq!(app.cmd.buffer, "R");
         submit(&mut app);
         assert_eq!(app.session.current_prompt().unwrap().message, "Specify the reference angle");
-        assert!(scalar_box(&app), "the reference angle prompt is a scalar prompt");
+        // The reference angle takes a typed angle or two points: pointer boxes, so Tab types
+        // the separator rather than leaving `34`.
+        assert!(!scalar_box(&app), "the reference angle prompt is not a scalar prompt");
+        assert!(dyn_frame(&app).is_some());
+        run_frame(&mut app, &ctx, typed("3\t4"));
+        assert_eq!(app.cmd.buffer, "3,4");
 
         // C = Copy: the option runs and the angle prompt stays.
         let (mut app, ctx, _) = rotate_at_angle();

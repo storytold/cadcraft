@@ -432,7 +432,8 @@ impl SelectThen {
     fn scale_reference_prompt(&self) -> Prompt {
         let base = self.pts.first().copied();
         match (self.ref_len, self.ref_points, self.ref_from) {
-            (None, _, None) => Prompt::new("Specify reference length", Accept::POINT_OR_NUMBER).kw(&["Copy"]).default("1").scalar(),
+            // A length or two points: the pointer boxes, not one scalar box.
+            (None, _, None) => Prompt::new("Specify reference length", Accept::POINT_OR_NUMBER).kw(&["Copy"]).default("1"),
             (None, _, Some(p)) | (Some(_), true, Some(p)) => Prompt::new("Specify second point", Accept::POINT).base(p),
             (Some(_), false, _) => Prompt::new("Specify new length", Accept::POINT_OR_NUMBER).kw(&["Points", "Copy"]).base_opt(base).distance(),
             (Some(_), true, None) => Prompt::new("Specify first point", Accept::POINT),
@@ -494,7 +495,8 @@ impl SelectThen {
     /// The prompt while ROTATE Reference collects its angles.
     fn rotate_reference_prompt(&self) -> Prompt {
         match (self.ref_angle, self.ref_points, self.ref_from) {
-            (None, _, None) => Prompt::new("Specify the reference angle", Accept::POINT_OR_NUMBER).default("0").scalar(),
+            // An angle or two points: the pointer boxes, not one scalar box.
+            (None, _, None) => Prompt::new("Specify the reference angle", Accept::POINT_OR_NUMBER).default("0"),
             (None, _, Some(p)) | (Some(_), true, Some(p)) => Prompt::new("Specify second point", Accept::POINT).base(p),
             (Some(_), false, _) => Prompt::new("Specify the new angle", Accept::POINT_OR_NUMBER)
                 .kw(&["Points"])
@@ -872,7 +874,12 @@ impl Interactive for SelectThen {
     /// ROTATE at "Specify rotation angle": the angle from the base point to the cursor, as the
     /// drawing measures it (`AUNITS`/`AUPREC`, clockwise positive when `ANGDIR` is 1).
     fn live_value(&self, s: &Session, c: Vec2) -> Option<String> {
-        if self.op != Op::Rotate || self.reference || !self.sel.done || self.pts.len() != 1 {
+        if self.op != Op::Rotate || !self.sel.done || self.pts.len() != 1 {
+            return None;
+        }
+        // ROTATE Reference's new angle is measured from the base point too; its reference
+        // angle and point stages have no live value.
+        if self.reference && (self.ref_angle.is_none() || self.ref_points || self.ref_from.is_some()) {
             return None;
         }
         let a = self.pts[0].angle_to(c);
