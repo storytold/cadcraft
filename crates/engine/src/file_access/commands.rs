@@ -293,6 +293,7 @@ pub const NO_FILES: &[&str] = &[
     "scaletext",
     "mirror",
     "stretch",
+    "vertexedit",
     "offset",
     "trim",
     "extrim",
