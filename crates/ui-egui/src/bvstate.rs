@@ -255,7 +255,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             return;
         }
         if !st.ops.is_empty()
-            && let Err(e) = st.context.as_mut().expect("checked editor context").submit(app, "bvstate", json!({ "ops": st.ops }))
+            && let Some(context) = st.context.as_mut()
+            && let Err(e) = context.submit(app, "bvstate", json!({ "ops": st.ops }))
         {
             st.error = Some(e);
             app.bvstate = st;

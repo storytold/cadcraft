@@ -56,6 +56,7 @@ mod pickdrag;
 mod press_first_clicks;
 mod properties_described;
 mod properties_units;
+mod qselect_dialog;
 mod quick_properties;
 mod quickcalc_toggle;
 mod rapid_clicks;

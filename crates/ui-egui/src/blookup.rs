@@ -342,7 +342,11 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             return;
         }
         let params = st.params();
-        match st.context.as_mut().expect("checked editor context").submit(app, "blookuptable", params) {
+        let Some(context) = st.context.as_mut() else {
+            *open = false;
+            return;
+        };
+        match context.submit(app, "blookuptable", params) {
             Ok(_) => *open = false,
             Err(e) => {
                 st.message = Some((e, true));
