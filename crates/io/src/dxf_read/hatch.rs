@@ -88,7 +88,9 @@ pub(super) fn hatch(tags: &[Tag], t: &T, curves: &mut CurvePoints) -> Option<Ent
         curves.cut = curves.cut.saturating_add(1);
     }
     let solid = solid || pattern.eq_ignore_ascii_case("SOLID");
-    let (scale, angle) = (t.fd(41, 1.0), t.fd(52, 0.0).to_radians());
+    // Solid fills carry no angle or scale on write (AutoCAD rejects groups 52/41 there), so
+    // hold the defaults at read instead of showing the file's values and flipping on save.
+    let (scale, angle) = if solid { (1.0, 0.0) } else { (t.fd(41, 1.0), t.fd(52, 0.0).to_radians()) };
     // Keep the file's definition lines even for a name the library knows: the library's versions
     // of some patterns (AR-CONC) only approximate AutoCAD's, and drawing them at the file's scale
     // could be hundreds of times denser than the hatch the author saw.

@@ -418,6 +418,73 @@ fn a_crossing_polygon_inside_a_block_wipeout_selects_the_reference() {
     assert_eq!(select_polygon(d, &Space::Model, &poly, true), [h], "a crossing polygon");
 }
 
+/// The handle a drawing command reports for the one object it added.
+fn added(r: &serde_json::Value) -> Handle {
+    let v = r.get("handle").unwrap_or(&r["handles"][0]);
+    Handle::parse_hex(v.as_str().unwrap()).unwrap()
+}
+
+/// A line beside a single-line text, in the room the document's box for the text keeps past its
+/// letters, is picked there although the text is drawn over it; the text is picked on its letters.
+#[test]
+fn a_line_beside_a_text_is_picked_in_the_room_past_its_letters() {
+    use cadcraft_engine::doc::entity_bounds;
+    // Narrow letters: the document's box allows each the widest glyph's room.
+    let text = |j: &str| json!({"at": [0, 0], "text": "illi lil", "height": 1.0, "justify": j});
+    for j in ["L", "C", "R"] {
+        // Where the letters are and how far the document's box reaches past them.
+        let mut s = Session::new();
+        s.execute("text", &text(j)).unwrap();
+        let d = s.doc().unwrap();
+        let e = d.model.iter().last().unwrap();
+        let EntityKind::Text(t) = &e.kind else { panic!("a text") };
+        let (sh, _) = render::place_text_entity(d, t, &t.value);
+        let ink = Bounds2::from_points(sh.strokes.iter().flatten().chain(sh.glyphs.iter().flatten().flatten()).copied());
+        let doc_box = entity_bounds(d, e, 0);
+        let (right, left) = (doc_box.max.x - ink.max.x, ink.min.x - doc_box.min.x);
+        let room = right.max(left);
+        assert!(room > 1.0, "{j}: the document's box reaches past the letters ({doc_box:?} around {ink:?})");
+        let x = if right >= left { ink.max.x + room / 2.0 } else { ink.min.x - room / 2.0 };
+        let p = Vec2::new(x, ink.center().y);
+
+        // The same text, drawn after a line through that room.
+        let mut s = Session::new();
+        let line = added(&s.execute("line", &json!({"points": [[x, -2.0], [x, 3.0]]})).unwrap());
+        let h = added(&s.execute("text", &text(j)).unwrap());
+        let d = s.doc().unwrap();
+        assert_eq!(pick(d, &Space::Model, p, 0.05), Some(line), "{j}: the line beside the letters");
+        assert_eq!(pick(d, &Space::Model, ink.center(), 0.05), Some(h), "{j}: the text on its letters");
+    }
+}
+
+/// A Fit text runs from its first point to its second whatever rotation is stored: it is picked
+/// along that line, not in the empty corners of the upright box around it.
+#[test]
+fn a_fit_text_is_picked_along_its_points_only() {
+    use cadcraft_engine::doc::{Common, Drawing, HAlign, Text, VAlign};
+    use cadcraft_engine::geom::Vec3;
+    let mut d = Drawing::new_metric();
+    let t = Text {
+        insert: Vec3::new(0.0, 0.0, 0.0),
+        align_pt: Some(Vec3::new(20.0, 20.0, 0.0)),
+        height: 1.0,
+        value: "FIT ALONG".into(),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign: HAlign::Fit,
+        valign: VAlign::Baseline,
+        backwards: false,
+        upside_down: false,
+    };
+    let h = d.add(&Space::Model, Common::default(), EntityKind::Text(t)).unwrap();
+    // Half a height above the middle of the baseline, across it.
+    let on = Vec2::new(10.0, 10.0) + Vec2::new(-0.5, 0.5).normalized() * 0.5;
+    assert_eq!(pick(&d, &Space::Model, on, 0.05), Some(h), "on the text");
+    assert_eq!(pick(&d, &Space::Model, Vec2::new(15.0, 3.0), 0.05), None, "in the empty corner below the line");
+}
+
 /// A paper-space dimension whose negative DIMLFAC scales its number there is picked on the
 /// scaled number it draws, not on the box of the unscaled one.
 #[test]

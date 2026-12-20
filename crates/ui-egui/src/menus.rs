@@ -355,6 +355,18 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
     Some(result)
 }
 
+/// Why Bangla stays English, naming only fonts `theme::bangla_font` looks for on this system. The web
+/// build embeds no Bangla face and cannot read installed fonts, so installing one would not help.
+const NO_BANGLA_FONT: &str = if cfg!(target_arch = "wasm32") {
+    "The web version has no Bangla font, so the interface stays in English. Use the desktop app for Bangla."
+} else if cfg!(windows) {
+    "No Bangla font is installed, so the interface stays in English. Install one (Nirmala UI or Vrinda) and restart CADCraft to use Bangla."
+} else if cfg!(target_os = "macos") {
+    "No Bangla font is installed, so the interface stays in English. Install one (Kohinoor Bangla or Bangla MN) and restart CADCraft to use Bangla."
+} else {
+    "No Bangla font is installed, so the interface stays in English. Install one (Noto Sans Bengali or Lohit Bengali) and restart CADCraft to use Bangla."
+};
+
 fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if id != "ui.language" {
         return None;
@@ -376,6 +388,7 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             "he" => "No Hebrew font is installed, so the interface stays in English. Install one (Noto Sans Hebrew, for example) to use Hebrew.",
             "ka" => "This build has no Georgian font, so the interface stays in English. Build with craft-fonts (its Geor face) to use Georgian.",
             "ta" => "No Tamil font is installed, so the interface stays in English. Install one (Noto Sans Tamil or Lohit Tamil, for example) to use Tamil.",
+            "bn" => NO_BANGLA_FONT,
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
         });
     }
