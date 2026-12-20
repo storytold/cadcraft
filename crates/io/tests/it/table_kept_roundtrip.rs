@@ -393,6 +393,51 @@ fn a_second_table_naming_the_block_counts_even_when_it_is_not_kept() {
 }
 
 #[test]
+fn each_reason_a_block_is_not_retained_is_guarded() {
+    let base = file(&[], &[]);
+    // An extension dictionary on a block entity.
+    let xdic = base.replace("71\n4\n1\nleft cell\n0\nMTEXT", "71\n4\n1\nleft cell\n102\n{ACAD_XDICTIONARY\n360\nFFFF\n102\n}\n0\nMTEXT");
+    assert_ne!(xdic, base);
+    assert_eq!(flags_of(&xdic).as_deref(), Some("0"), "extension dictionary on a block entity");
+    // An image in the block: the block writer does not plan or write it here.
+    let image = "0\nIMAGE\n5\nB9\n100\nAcDbEntity\n8\n0\n100\nAcDbRasterImage\n10\n0\n20\n0\n30\n0\n11\n1\n21\n0\n31\n0\n12\n0\n22\n1\n32\n0\n13\n100\n23\n100\n";
+    let with_image = base.replace("0\nENDBLK\n", &format!("{image}0\nENDBLK\n"));
+    assert_ne!(with_image, base);
+    assert_eq!(flags_of(&with_image).as_deref(), Some("0"), "image in the block");
+    // A table the reader cut down (more rows declared than cells given).
+    let trimmed = base.replace("91\n1\n92\n2\n", "91\n20000\n92\n2\n");
+    assert_ne!(trimmed, base);
+    assert_eq!(flags_of(&trimmed).as_deref(), Some("0"), "table cut down by the reader");
+}
+
+#[test]
+fn a_cadcraft_table_naming_the_same_block_stops_the_foreign_one_being_kept() {
+    let ours = [
+        (0, "ACAD_TABLE"),
+        (5, "A2"),
+        (100, "AcDbEntity"),
+        (8, "0"),
+        (100, "AcDbBlockReference"),
+        (2, "*T1"),
+        (10, "9"),
+        (20, "9"),
+        (30, "0"),
+        (100, "AcDbTable"),
+        (90, "0"),
+        (91, "0"),
+        (92, "0"),
+        (1001, "CADCRAFT"),
+        (1000, "TABLE"),
+        (1070, "0"),
+        (1070, "0"),
+        (1040, "0.18"),
+        (1000, "Standard"),
+    ];
+    let d = cadcraft_io::read_dxf(file(&[], &ours).as_bytes()).unwrap();
+    assert_eq!(flags_after(&d).as_deref(), Some("0"));
+}
+
+#[test]
 fn table_style_changed_since_reading_rebuilds_the_table() {
     let mut d = cadcraft_io::read_dxf(file(&[], &[]).as_bytes()).unwrap();
     match d.table_styles.iter_mut().find(|s| s.name == "Standard") {
