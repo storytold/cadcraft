@@ -280,7 +280,10 @@ impl Interactive for DviewM {
                 // Offered as it would be typed: clockwise is positive when ANGDIR is 1.
                 let cur = if s.angle_settings().clockwise { -cur } else { cur };
                 let center = s.state().map(|st| st.view().center).ok();
-                Prompt::new("Specify view twist angle", Accept::POINT_OR_NUMBER).default(crate::units::format_angle(cur, au, ap)).base_opt(center)
+                Prompt::new("Specify view twist angle", Accept::POINT_OR_NUMBER)
+                    .default(crate::units::format_angle(cur, au, ap))
+                    .base_opt(center)
+                    .scalar()
             }
             Stage::PanBase => Prompt::new("Specify displacement base point", Accept::POINT),
             Stage::PanSecond(b) => Prompt::new("Specify second point", Accept::POINT).base(b),

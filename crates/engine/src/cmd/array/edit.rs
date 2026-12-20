@@ -712,7 +712,7 @@ impl Interactive for EditM {
             (_, Some(k)) => (k.items, k.rows, 0.0, k.row_spacing, k.row_elevation),
             _ => (1, 1, 0.0, 0.0, 0.0),
         };
-        let dist = |m: &str, d: f64| Prompt::new(m, Accept::POINT_OR_NUMBER).default(fmt(d));
+        let dist = |m: &str, d: f64| Prompt::new(m, Accept::POINT_OR_NUMBER).default(fmt(d)).scalar();
         let total = |n: u32, d: f64| d * f64::from(n.saturating_sub(1));
         match self.stage {
             Select => Prompt::new("Select array", Accept::SELECT),

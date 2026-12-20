@@ -432,7 +432,7 @@ impl SelectThen {
     fn scale_reference_prompt(&self) -> Prompt {
         let base = self.pts.first().copied();
         match (self.ref_len, self.ref_points, self.ref_from) {
-            (None, _, None) => Prompt::new("Specify reference length", Accept::POINT_OR_NUMBER).kw(&["Copy"]).default("1"),
+            (None, _, None) => Prompt::new("Specify reference length", Accept::POINT_OR_NUMBER).kw(&["Copy"]).default("1").scalar(),
             (None, _, Some(p)) | (Some(_), true, Some(p)) => Prompt::new("Specify second point", Accept::POINT).base(p),
             (Some(_), false, _) => Prompt::new("Specify new length", Accept::POINT_OR_NUMBER).kw(&["Points", "Copy"]).base_opt(base).distance(),
             (Some(_), true, None) => Prompt::new("Specify first point", Accept::POINT),
@@ -494,11 +494,13 @@ impl SelectThen {
     /// The prompt while ROTATE Reference collects its angles.
     fn rotate_reference_prompt(&self) -> Prompt {
         match (self.ref_angle, self.ref_points, self.ref_from) {
-            (None, _, None) => Prompt::new("Specify the reference angle", Accept::POINT_OR_NUMBER).default("0"),
+            (None, _, None) => Prompt::new("Specify the reference angle", Accept::POINT_OR_NUMBER).default("0").scalar(),
             (None, _, Some(p)) | (Some(_), true, Some(p)) => Prompt::new("Specify second point", Accept::POINT).base(p),
-            (Some(_), false, _) => {
-                Prompt::new("Specify the new angle", Accept::POINT_OR_NUMBER).kw(&["Points"]).default("0").base_opt(self.pts.first().copied())
-            }
+            (Some(_), false, _) => Prompt::new("Specify the new angle", Accept::POINT_OR_NUMBER)
+                .kw(&["Points"])
+                .default("0")
+                .base_opt(self.pts.first().copied())
+                .scalar(),
             (Some(_), true, None) => Prompt::new("Specify first point", Accept::POINT),
         }
     }
@@ -707,13 +709,15 @@ impl Interactive for SelectThen {
                     .kw(&["Copy", "Reference"])
                     .default(crate::units::format_angle(a, au, ap))
                     .base_opt(base)
+                    .scalar()
             }
             (Op::Scale, _) => Prompt::new("Specify scale factor", Accept::POINT_OR_NUMBER)
                 .kw(&["Copy", "Reference", "reLative"])
                 .default(format!("{:.4}", s.last_used.scale_factor))
                 .base_opt(base)
                 .factor(self.extents_size())
-                .factor_unit(base.and_then(|b| self.point_unit(b))),
+                .factor_unit(base.and_then(|b| self.point_unit(b)))
+                .scalar(),
             (Op::Mirror, 0) => Prompt::new("Specify first point of mirror line", Accept::POINT),
             (Op::Mirror, _) => Prompt::new("Specify second point of mirror line", Accept::POINT).base_opt(base),
             _ => Prompt::new("", Accept::POINT),

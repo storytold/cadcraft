@@ -245,9 +245,9 @@ impl Interactive for TextM {
                 // An annotative style's text is sized as it measures on paper.
                 let annotative = s.doc().is_ok_and(|d| d.text_style(&self.style(s)).is_some_and(|st| st.annotative));
                 let ask = if annotative { "Specify paper text height" } else { "Specify height" };
-                Prompt::new(ask, Accept::POINT_OR_NUMBER).default(format!("{th:.4}")).base(a)
+                Prompt::new(ask, Accept::POINT_OR_NUMBER).default(format!("{th:.4}")).base(a).scalar()
             }
-            (Some(a), Some(_), None) => Prompt::new("Specify rotation angle of text", Accept::POINT_OR_NUMBER).default("0").base(a),
+            (Some(a), Some(_), None) => Prompt::new("Specify rotation angle of text", Accept::POINT_OR_NUMBER).default("0").base(a).scalar(),
             _ => Prompt::new("Enter text", Accept::TEXT),
         }
     }

@@ -78,7 +78,7 @@ pub fn entry_frame(app: &CadApp) -> Option<crate::dyninput::Frame> {
 /// Whether the prompt on screen asks for one scalar value rather than a point: a point prompt
 /// that also takes a number, not a distance (`SCALE` factor, `ROTATE` angle, array spacing...).
 fn scalar_prompt(p: cadcraft_engine::Prompt) -> bool {
-    cadcraft_engine::pointmod::accepts(&p) && p.accept.number && !p.distance && !p.refuses_number
+    cadcraft_engine::pointmod::accepts(&p) && p.accept.number && !p.distance && (p.scalar || p.angle)
 }
 
 /// Whether the prompt on screen shows Dynamic Input's single scalar value box
@@ -1754,6 +1754,23 @@ mod dyn_tab_tests {
         assert_eq!(app.session.current_prompt().map(|p| p.message), Some("Specify insertion point".to_owned()), "{:?}", app.session.log);
         app.cmdline("0,0");
         app.cmdline("0");
+        assert!(app.session.running.is_none(), "{:?}", app.session.log);
+    }
+
+    #[test]
+    fn zoom_window_prompt_keeps_two_pointer_boxes_for_tab_entry() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), Default::default());
+        app.session.settings.dynmode = true;
+        app.cmdline("zoom");
+        assert!(!scalar_box(&app), "ZOOM corner/scale prompt must keep two pointer boxes");
+        assert!(dyn_frame(&app).is_some());
+        type_in(&mut app, "3");
+        tab(&mut app);
+        assert_eq!(app.cmd.buffer, "3,");
+        type_in(&mut app, "4");
+        submit(&mut app);
+        assert_eq!(app.session.current_prompt().map(|p| p.message), Some("Specify opposite corner".to_owned()), "{:?}", app.session.log);
+        app.cmdline("10,10");
         assert!(app.session.running.is_none(), "{:?}", app.session.log);
     }
 

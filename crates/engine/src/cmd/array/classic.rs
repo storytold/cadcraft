@@ -157,7 +157,7 @@ impl Interactive for ClassicM {
                 .default(if s.last_used.classic_array_polar { "P" } else { "R" }),
             Stage::Rows => Prompt::new("Enter the number of rows (---)", Accept::NUMBER).default("1"),
             Stage::Columns => Prompt::new("Enter the number of columns (|||)", Accept::NUMBER).default("1"),
-            Stage::RowDistance => Prompt::new("Enter the distance between rows or specify unit cell (---)", Accept::POINT_OR_NUMBER),
+            Stage::RowDistance => Prompt::new("Enter the distance between rows or specify unit cell (---)", Accept::POINT_OR_NUMBER).scalar(),
             Stage::Corner(a) => Prompt::new("Specify opposite corner", Accept::POINT).corner(a),
             Stage::ColumnDistance => Prompt::new("Specify the distance between columns (|||)", Accept::NUMBER),
             Stage::Center => Prompt::new("Specify center point of array", Accept::POINT).kw(&["Base"]),
