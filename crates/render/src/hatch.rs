@@ -289,7 +289,9 @@ fn interior_point(l: &[Vec2]) -> Option<Vec2> {
     let mut ys: Vec<f64> = l.iter().map(|p| p.y).collect();
     ys.sort_by(f64::total_cmp);
     let (lo, hi) = ys.iter().zip(ys.iter().skip(1)).max_by(|(a, b), (c, d)| (*b - *a).total_cmp(&(*d - *c)))?;
-    let y = lo + (hi - lo) * 0.5;
+    let mid = lo + (hi - lo) * 0.5;
+    // Far from the origin the middle can round up to `hi`, where a line crosses none of the edges between.
+    let y = if mid < *hi { mid } else { *lo };
     let mut xs: Vec<f64> = l
         .iter()
         .zip(l.iter().cycle().skip(1))
@@ -912,6 +914,11 @@ mod role_dedup_tests {
                 }
             }
         }
+        // Heights one step apart: the middle of the island's height rounds onto its top edge.
+        let far = 2f64.powi(50);
+        let outer = pts(&[(0.0, far - 1.0), (10.0, far - 1.0), (10.0, far + 2.0), (0.0, far + 2.0)]);
+        let island = pts(&[(2.0, far + 0.25), (8.0, far + 0.25), (8.0, far + 0.5), (2.0, far + 0.5)]);
+        assert_eq!(nesting_depths(&[&outer, &island]), [0, 1], "an island too thin for a height inside it");
         assert_eq!(nesting_depths(&[&[], &pts(&[(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)])]), [0, 0], "loops with no inside");
     }
 }
