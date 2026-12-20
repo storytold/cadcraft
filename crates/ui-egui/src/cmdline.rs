@@ -1168,9 +1168,8 @@ mod tests {
             ]
         };
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let mut app = CadApp::new(Session::new(), crate::Services::default());
-        // One frame each: a second frame of a bare app trips craft-libs' app-scope check for
-        // `dock.float_panel` in debug builds.
         let typed = [vec![Event::Text("2".into())], keypad(), vec![Event::Text("5".into())], main_comma(), vec![Event::Text("3".into())]];
         frame(&mut app, &ctx, typed.concat());
         assert_eq!(app.cmd.buffer, "2.5,3");
@@ -1178,6 +1177,7 @@ mod tests {
         // A prompt collecting text keeps the comma the layout types. TEXT's "Enter text" asks at
         // the command line (TEXTEDIT on a TEXT opens the in-place editor instead, #842).
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let mut app = CadApp::new(Session::new(), crate::Services::default());
         app.start("text");
         app.session.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
@@ -1195,6 +1195,7 @@ mod tests {
         let enter = |pressed| Event::Key { key: Key::Enter, physical_key: None, pressed, repeat: false, modifiers: egui::Modifiers::NONE };
         let keypad = Event::Key { key: Key::Comma, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let mut app = CadApp::new(Session::new(), crate::Services::default());
         app.start("text");
         app.session.input(Input::Point(Vec2::new(0.0, 0.0))).unwrap();
@@ -1210,6 +1211,7 @@ mod tests {
     fn a_prompt_that_takes_names_keeps_the_keypad_comma() {
         let keypad = Event::Key { key: Key::Comma, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE };
         let ctx = egui::Context::default();
+        crate::framework::install_headless(&ctx);
         let mut app = CadApp::new(Session::new(), crate::Services::default());
         app.start("-layer");
         app.session.input(Input::Keyword("New".into())).unwrap();
