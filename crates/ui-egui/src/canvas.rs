@@ -223,6 +223,12 @@ pub struct CanvasState {
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
     press: Option<press::Press>,
+    /// A Shift+left-drag Zoom Window in progress: its two world corners (start, current). The
+    /// gesture is transparent and never disturbs a running command.
+    zoom_window: Option<(Vec2, Vec2)>,
+    /// Shift was held when the primary button went down: the release still belongs to the zoom
+    /// gesture even if Shift is let go first.
+    shift_press: bool,
     /// The right-click that opened the shortcut menu held Shift or Ctrl: it is the object snap
     /// menu ([`crate::context_menu`]).
     pub snap_menu: bool,
@@ -383,8 +389,37 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
     });
     handle_scroll_zoom(app, ui, nav, inside);
     handle_button_navigation(app, nav, inside);
-    if nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_zoom_active() {
+    // Shift+left over the drawing area is a zoom modifier, with or without a command running: a
+    // drag sets a region (Zoom Window) and a double-click goes back (Zoom Previous). A plain
+    // Shift+click does nothing while a command runs — so the gesture can never cancel it — and
+    // otherwise keeps its usual idle meaning (deselect).
+    let shift_zoom = inside && p.mods.shift && !p.mods.ctrl && !p.mods.alt;
+    if !shift_zoom && nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_zoom_active() {
         let _ = app.session.realtime_zoom(f64::from(nav.response.drag_delta().y));
+    }
+    if shift_zoom && p.dbl_primary {
+        let _ = app.run("zoom.previous", serde_json::json!({}));
+    }
+    let press_origin = ui.input(|i| i.pointer.press_origin());
+    if shift_zoom
+        && nav.response.drag_started_by(egui::PointerButton::Primary)
+        && let Some(origin) = press_origin
+        && nav.rect.contains(origin)
+    {
+        app.canvas.zoom_window = Some((nav.xf.to_world(origin), nav.xf.to_world(origin)));
+    }
+    if let (Some((start, _)), Some(hp)) = (app.canvas.zoom_window, p.hover_pos) {
+        app.canvas.zoom_window = Some((start, nav.xf.to_world(hp)));
+    }
+    // A Shift drag can end after Shift itself was let go: the release belongs to the zoom, not to
+    // the command. The Shift press never fed a point (see `handle_presses`), so the completed
+    // region only runs the transparent Zoom Window command here.
+    if nav.response.drag_stopped_by(egui::PointerButton::Primary)
+        && let Some((start, end)) = app.canvas.zoom_window.take()
+        && (start.x - end.x).abs() > 1e-9
+        && (start.y - end.y).abs() > 1e-9
+    {
+        let _ = app.run("zoom.window", serde_json::json!({"p1": [start.x, start.y], "p2": [end.x, end.y]}));
     }
     // PAN (realtime): the drawing follows a left-button drag. Only a drag that started on the
     // current tile pans it: the canvas response covers every tile, and a drag from another one
@@ -468,7 +503,7 @@ fn handle_button_navigation(app: &mut CadApp, nav: &Navigation<'_>, inside: bool
     } else {
         app.canvas.pan_last = None;
     }
-    if p.dbl_middle && inside {
+    if p.dbl_middle && inside && !p.mods.shift {
         let _ = app.session.zoom_extents();
     }
 }
@@ -1078,6 +1113,10 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
         match step {
             press::Step::Down(pos, m) => {
                 app.canvas.press = None;
+                // Shift+left over the drawing area is the zoom gesture: remember the modifier from
+                // the press, not from the release (Shift may be let go first).
+                let shift = m.shift && !m.ctrl && !m.alt;
+                app.canvas.shift_press = shift && inside && rect.contains(pos);
                 if !inside || !rect.contains(pos) || middle_down || layout_mode {
                     continue;
                 }
@@ -1088,6 +1127,15 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                         continue;
                     }
                     app.cmd.options = None;
+                }
+                // Shift+left is the zoom gesture: the press never feeds a point (so it cannot
+                // cancel a running command) and never opens a selection window or picks. A Shift
+                // press on a grip with no command running keeps its grip click on release.
+                if app.canvas.shift_press {
+                    let on_grip = app.session.running.is_none()
+                        && (crate::dyngrips::at(app, &xf, Some(pos)).is_some() || grip_at(app, &xf, Some(pos)).is_some());
+                    app.canvas.press = Some(if on_grip { press::Press::on_grip(pos, m) } else { press::Press::new(pos, false) });
+                    continue;
                 }
                 // Selection cycling: the press picks a row of the open list, or opens the list over
                 // overlapping objects (#1149). Its release must not count again.
@@ -1112,6 +1160,16 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
             }
             press::Step::Up(pos) => {
                 let Some(mut p) = app.canvas.press.take() else { continue };
+                // A Shift+left with a command running is the zoom gesture: its release must not
+                // feed a point. With no command running it stays an ordinary idle click, left to
+                // the release path in `show` (a drag reports no click there, so only the zoom
+                // window applies).
+                if app.canvas.shift_press && !p.is_on_grip() {
+                    if app.session.running.is_some() || app.session.prompting() {
+                        click_used = true;
+                    }
+                    continue;
+                }
                 click_used = true;
                 if p.is_on_grip() {
                     if grip_clicks && let Some((at, m)) = p.grip_click(pos) {
@@ -1232,6 +1290,10 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     let navigation = Navigation { rect, tiles: &tiles, response: &resp, xf, pointer };
     let Some((inside, on_menu)) = navigate_canvas(app, ui, &navigation) else { return };
     let PointerInput { hover_pos, mods, middle_down, pressed_primary, pressed_secondary, dbl_primary, .. } = pointer;
+    // A Shift+double-click is the zoom gesture alone: Zoom Previous already ran above, and the
+    // double-click must not also switch space or open a text/hatch editor.
+    let shift_zoom = inside && mods.shift && !mods.ctrl && !mods.alt;
+    let dbl_primary = dbl_primary && !shift_zoom;
     // Re-read the view after navigation.
     let view = app.session.state().map(|s| s.view()).unwrap_or(view);
     let scale = f64::from(rect.height()) / view.height.max(1e-12);
@@ -1748,6 +1810,14 @@ fn paint_canvas(frame: CanvasPaint<'_>) {
             pts.push(corners[0]);
             painter.add(Shape::line(pts, st));
         }
+    }
+    // The Shift+left-drag Zoom Window rubber band.
+    if let Some((a, b)) = app.canvas.zoom_window {
+        let r = Rect::from_two_pos(xf.to_screen(a), xf.to_screen(b));
+        if let Some(fill) = selection_area_fill(&app.session.settings, false) {
+            painter.rect_filled(r, 0.0, fill);
+        }
+        painter.rect_stroke(r, 0.0, Stroke::new(1.0, t.window_stroke), egui::StrokeKind::Middle);
     }
     paint_pointer_overlay(
         &mut CanvasPaint {
