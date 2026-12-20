@@ -1329,10 +1329,7 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: 
     }
     let snap = app.canvas.snap;
     with_shift(&mut app.session, shift, |s| {
-        if shift
-            && s.active_command_id() == Some("vertexedit")
-            && s.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "Toggle"))
-        {
+        if shift && s.active_command_id() == Some("vertexedit") && s.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "Toggle")) {
             // Toggle uses the raw pointer, consuming any one-shot NON override.
             s.point_mods.retain(|m| !matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }));
             s.input(Input::Keyword("Toggle".into()))?;
