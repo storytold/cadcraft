@@ -448,6 +448,9 @@ fn attedit_among_several_handles_leaves_locked_references_alone_and_refuses_a_ba
     // Every reference locked is refused; a place goes with one handle only.
     assert!(s.execute("attedit", &json!({"handles": [b.hex()], "values": {"T": "x"}})).is_err());
     assert!(s.execute("attedit", &json!({"handles": [a.hex(), b.hex()], "at": {"0": "x"}})).is_err());
+    // Handles that are one reference are one place to edit: `at` works as with `handle`.
+    s.execute("attedit", &json!({"handles": [a.hex(), a.hex()], "at": {"0": "z"}})).unwrap();
+    assert_eq!(value(&s, a, "T"), "z");
 }
 
 #[test]
@@ -470,9 +473,9 @@ fn attedit_among_several_handles_checks_every_value_and_names_only_tags_no_refer
     let r = s.execute("attedit", &json!({"handles": both, "values": {"T": "x", "V": "y", "W": "z"}})).unwrap();
     assert_eq!(r["unknownTags"], json!(["W"]));
     assert_eq!(value(&s, c, "V"), "v");
-    // A place goes with a single `handle`, not with `handles`, even when that holds one reference.
-    assert!(s.execute("attedit", &json!({"handles": [a.hex()], "at": {"0": "z"}})).is_err());
-    assert!(s.execute("attedit", &json!({"handle": a.hex(), "at": {"0": "z"}})).is_ok());
+    // A place goes with one reference: a `handle`, or `handles` that are one, not with two.
+    assert!(s.execute("attedit", &json!({"handles": both, "at": {"0": "z"}})).is_err());
+    assert!(s.execute("attedit", &json!({"handles": [a.hex()], "at": {"0": "z"}})).is_ok());
     assert_eq!(value(&s, a, "T"), "z");
 }
 

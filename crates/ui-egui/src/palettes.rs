@@ -776,6 +776,17 @@ fn report_stale_attribute(app: &mut CadApp, stale: bool) {
     }
 }
 
+/// Runs ATTEDIT for a Properties edit. A value with line breaks, or a multiline attribute, is not
+/// changed among several references: say which, so a partial edit is not taken for a whole one.
+fn run_attedit(app: &mut CadApp, p: Value) {
+    if let Ok(r) = app.run("attedit", p)
+        && let Some(tags) = r.get("multilineTags").and_then(Value::as_array)
+    {
+        let tags = tags.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ");
+        app.session.echo(crate::tf!("Not changed (edit them one reference at a time, in Edit Attributes): {tags}", tags = tags));
+    }
+}
+
 /// Reports a numeric field the user typed that isn't a number; the field shows its value again.
 fn report_bad(app: &mut CadApp, bad: Option<String>) {
     if let Some(text) = bad {
@@ -1079,7 +1090,10 @@ fn several_attribute_summary(d: &cadcraft_doc::Drawing, sel: &[cadcraft_engine::
                 rows.push(Row { tag: a.tag.clone(), ..Row::default() });
                 rows.len() - 1
             });
-            rows[at].editable |= a.editable && !a.value.contains('\n');
+            rows[at].editable |= a.editable && !a.multiline && !a.value.contains('\n');
+            // Every attribute is hashed as it is, before attributes sharing a tag are collapsed to one value:
+            // a change to either of two duplicates tells.
+            (n, &a.value).hash(&mut rows[at].hash);
             match mine.iter_mut().find(|(i, _)| *i == at) {
                 Some((_, v)) if *v != a.value => *v = VARIES.to_string(),
                 Some(_) => {}
@@ -1089,7 +1103,6 @@ fn several_attribute_summary(d: &cadcraft_doc::Drawing, sel: &[cadcraft_engine::
         for (at, v) in mine {
             let r = &mut rows[at];
             r.count += 1;
-            (n, &v).hash(&mut r.hash);
             r.varies |= v == VARIES || r.first.as_ref().is_some_and(|f| *f != v);
             r.first.get_or_insert(v);
         }
@@ -1121,9 +1134,16 @@ fn several_attribute_rows(
     group(ui, "Attributes");
     for (tag, value, editable, seen) in &rows {
         data_row(ui, tag, |ui| {
+            let id = ui.scope_id().with(("attvals", ids, tag));
             if !editable {
+                // A row that turned read-only keeps no text typed while it could be edited.
+                if let Some(p) = ui.data(|d| d.get_temp::<PendingMulti>(id)) {
+                    *stale |= p.text != p.shown;
+                    ui.data_mut(|d| d.remove::<PendingMulti>(id));
+                    ui.memory_mut(|m| m.surrender_focus(id.with("te")));
+                }
                 value_box(ui, &value.replace('\n', " "), false, false);
-            } else if let Some(v) = several_attr_field(ui, ui.scope_id().with(("attvals", ids, tag)), value, *seen, stale) {
+            } else if let Some(v) = several_attr_field(ui, id, value, *seen, stale) {
                 *att_set = Some(json!({ "handles": ids, "values": { tag.clone(): v } }));
             }
         });
@@ -1849,7 +1869,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
         let _ = app.run("blocks.reference.set", p);
     }
     if let Some(p) = att_set {
-        let _ = app.run("attedit", p);
+        run_attedit(app, p);
     }
 }
 

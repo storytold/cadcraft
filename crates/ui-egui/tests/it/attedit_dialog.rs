@@ -677,3 +677,26 @@ fn a_pending_value_for_several_references_does_not_overwrite_an_edit_from_elsewh
     assert_eq!((value(harness.state(), a, "NO"), value(harness.state(), b, "NO")), ("8".into(), "7".into()), "the pending text was not written");
     assert!(told_the_value_was_not_applied(&harness), "the user is told: {:?}", harness.state().session.log.last());
 }
+
+/// A reference with two attributes of one tag shows one value for it (`*VARIES*` when they differ):
+/// a change to either of them, from elsewhere, still drops text waiting in the field of several references.
+#[test]
+fn a_pending_value_for_several_references_notices_a_change_to_one_of_two_equal_tags() {
+    let (mut app, a) = app_with_twins();
+    let r = app.run("insert", json!({ "name": "Twin", "at": [200, 0] })).unwrap();
+    let b = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    app.run("attedit", json!({ "handle": a.hex(), "at": { "0": "x" } })).unwrap();
+    app.session.set_selection(vec![a, b]);
+    let mut harness = palette(app);
+    harness.run();
+    type_pending(&mut harness, "*VARIES*", "EG");
+    // Both attributes of `a` still differ, so the row reads `*VARIES*` as before.
+    harness.state_mut().run("attedit", json!({ "handle": a.hex(), "at": { "1": "y" } })).unwrap();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    let mut seen: Vec<String> = values_by_place(harness.state(), a).into_iter().map(|(_, v)| v).collect();
+    seen.sort();
+    assert_eq!(seen, ["x", "y"], "the pending text was not written");
+    assert!(told_the_value_was_not_applied(&harness), "the user is told: {:?}", harness.state().session.log.last());
+}

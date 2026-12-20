@@ -20,7 +20,7 @@ pub(super) fn attedit_spec() -> CommandSpec {
     CommandSpec::new("attedit", "Single...", run)
         .menu(&["Modify", "Object", "Attribute", "Single..."])
         .alias(&["ate", "eattedit"])
-        .params("{handle | handles (every block reference gets the values), values?: {TAG: value} (tags in any case; every attribute with the tag), at?: {index: value} (one attribute, by its place in the reference, for repeated tags; with `handle`, not `handles`); constant attributes are left alone; among several `handles` the references on locked layers are left out and attributes whose value has line breaks are left alone; no handle: the first selected object} → {changed, locked?, unknownTags?, constantTags?, multilineTags?}")
+        .params("{handle | handles (every block reference gets the values), values?: {TAG: value} (tags in any case; every attribute with the tag), at?: {index: value} (one attribute, by its place in the reference, for repeated tags; with one `handle`, or `handles` that are one reference); constant attributes are left alone; among several `handles` the references on locked layers are left out and multiline attributes and values with line breaks are left alone; no handle: the first selected object} → {changed, locked?, unknownTags?, constantTags?, multilineTags?}")
         .interactive(|_| Ok(Box::new(AtteditM::default())))
 }
 
@@ -81,6 +81,12 @@ fn with_unknown_tags_of_all(s: &Session, hs: &[Handle], values: &Map<String, Val
     r
 }
 
+/// An attribute a batch edit leaves alone: a multiline attribute (its text is drawn from the multiline
+/// content, which a value edit does not reach) or a value with line breaks.
+fn keeps_lines(a: &Attrib) -> bool {
+    a.multiline.is_some() || a.text.value.contains('\n')
+}
+
 /// ATTEDIT on `handle` or `handles`: every block reference gets the values. The whole request is
 /// checked before the first edit, so a refused one changes nothing: each target must be a block
 /// reference and no value may be too long. A `handle` on a locked layer is refused; among several
@@ -103,7 +109,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let mut at: Vec<(usize, String)> = Vec::new();
     if let Some(m) = p.get("at").filter(|v| !v.is_null()) {
         let m = m.as_object().ok_or_else(|| bad("attedit", "`at` must be an object of {index: value}"))?;
-        if !m.is_empty() && (hs.len() != 1 || p.get("handles").is_some_and(|v| !v.is_null())) {
+        if !m.is_empty() && hs.len() != 1 {
             return Err(bad("attedit", "`at` goes with one `handle`: places differ from one reference to the next"));
         }
         for (k, v) in m {
@@ -139,7 +145,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         // Among several references a value with line breaks is left to the Edit Attributes dialog, as the
         // Properties palette does for one: a batch edit would flatten it.
         if hs.len() > 1 {
-            for (_, a) in ins.attribs.iter().enumerate().filter(|(i, a)| !a.constant && a.text.value.contains('\n') && given(*i, &a.tag).is_some()) {
+            for (_, a) in ins.attribs.iter().enumerate().filter(|(i, a)| !a.constant && keeps_lines(a) && given(*i, &a.tag).is_some()) {
                 if !multiline.iter().any(|t| t.eq_ignore_ascii_case(&a.tag)) {
                     multiline.push(a.tag.clone());
                 }
@@ -159,7 +165,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     for h in &free {
         s.doc_mut()?.modify_entity(*h, |e| {
             if let EntityKind::Insert(i) = &mut e.kind {
-                for (j, a) in i.attribs.iter_mut().enumerate().filter(|(_, a)| !a.constant && (hs.len() == 1 || !a.text.value.contains('\n'))) {
+                for (j, a) in i.attribs.iter_mut().enumerate().filter(|(_, a)| !a.constant && (hs.len() == 1 || !keeps_lines(a))) {
                     if let Some(v) = given(j, &a.tag) {
                         set_value(&mut a.text, v);
                         n += 1;
