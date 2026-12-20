@@ -190,10 +190,10 @@ fn shift_drag_released_after_shift_places_no_point() {
     assert_eq!(after["prompt"], started["prompt"], "the release that ends a Shift zoom drag must not place a point");
 }
 
-/// Shift held on the press is enough: even if Shift is let go before the button, the release is
-/// consumed by the zoom gesture and never reaches the running command as a point.
+/// Shift held on the press is enough: even if Shift is let go before the button, the release is a
+/// Shift click for the running command at the press point.
 #[test]
-fn shift_click_released_after_shift_places_no_point() {
+fn shift_click_released_after_shift_reaches_the_command() {
     let (ctx, mut app) = new_app();
     call(&mut app, &ctx, "cmdline.input", json!({"text": "LINE"}));
     for i in 0..4 {
@@ -224,5 +224,5 @@ fn shift_click_released_after_shift_places_no_point() {
 
     let after = call(&mut app, &ctx, "cmdline.state", json!({}));
     assert_eq!(after["running"], "line");
-    assert_eq!(after["prompt"], started["prompt"], "Shift held on the press must consume the release");
+    assert_ne!(after["prompt"], started["prompt"], "Shift held on the press is still a Shift click when let go before the button");
 }
