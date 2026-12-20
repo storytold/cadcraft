@@ -476,12 +476,11 @@ impl PlotM {
     }
 
     /// The area a plot of the layout covers, as its keyword: the plot window its page setup
-    /// stores when that is a real one and the device places it, else its sheet. Another stored
-    /// area (extents, display, limits) changes nothing in a plot.
+    /// stores when that is a real one, else its sheet. Another stored area (extents, display,
+    /// limits) changes nothing in a plot.
     fn plotted_area(&self, s: &Session) -> &'static str {
         let window = self.page(s).is_some_and(|p| cadcraft_render::paper::saved_plot(&p).window.is_some());
-        // An SVG plot of a layout shows its whole sheet.
-        if window && self.device(s).is_none_or(|d| d.output != PlotOutput::Svg) { "Window" } else { "Layout" }
+        if window { "Window" } else { "Layout" }
     }
 
     /// Whether lineweights are plotted: answered, else the page setup's, else yes.

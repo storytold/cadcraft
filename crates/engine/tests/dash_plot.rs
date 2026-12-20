@@ -576,12 +576,14 @@ fn a_layout_is_offered_the_plot_area_it_really_plots() {
 
     // A real stored window is what the plot covers: it is shown, and the sheet is refused.
     store_plot_area(&mut s, "Layout1", "window", [0.0, 0.0, 100.0, 50.0]);
-    s.script("-PLOT Y\nLayout1\n\n\nM P N\n").unwrap();
-    let question = asked(&s);
-    assert!(question.contains("<Window>"), "{question}");
-    s.cmdline("L").unwrap();
-    assert_eq!(asked(&s), question, "the stored window is plotted, not the sheet");
-    s.input(Input::Cancel).unwrap();
+    for device in ["CADCraft PDF", "CADCraft PNG", "CADCraft SVG"] {
+        s.script(&format!("-PLOT Y\nLayout1\n{device}\n\nM P N\n")).unwrap();
+        let question = asked(&s);
+        assert!(question.contains("<Window>"), "{device}: {question}");
+        s.cmdline("L").unwrap();
+        assert_eq!(asked(&s), question, "{device}: the stored window is plotted, not the sheet");
+        s.input(Input::Cancel).unwrap();
+    }
 
     // -PAGESETUP shows what the file stored and keeps it unless Layout is answered.
     store_plot_area(&mut s, "Layout1", "extents", [0.0; 4]);
