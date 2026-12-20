@@ -17,6 +17,7 @@ use cadcraft_render::paper::{self, Sheet};
 use cadcraft_render::raster::{RasterOptions, View};
 use serde_json::{Value, json};
 
+use super::file::ImageBackground;
 use super::file::{base64_decode, base64_encode, io};
 use super::{CommandSpec, bad, point_value, str_param};
 
@@ -43,7 +44,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("export", "Export...", run_export)
             .menu(&["File", "Export..."])
             .alias(&["exp"])
-            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
+            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only), background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
             .noundo(),
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
@@ -133,12 +134,21 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     if opts.binary && format != "dxf" {
         return Err(bad("export", "`binary` applies to DXF files only"));
     }
+    let asked_background = p.get("background").filter(|v| !v.is_null());
+    let background = match asked_background {
+        None => ImageBackground::White,
+        Some(Value::String(s)) => ImageBackground::parse(s).ok_or_else(|| bad("export", "`background` must be white or transparent"))?,
+        Some(_) => return Err(bad("export", "`background` must be white or transparent")),
+    };
+    if asked_background.is_some() && format != "svg" {
+        return Err(bad("export", "`background` applies to SVG files only"));
+    }
     let (bytes, notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
         (w(s.doc()?, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
     } else {
-        super::file::write_noted(hooks, s.doc()?, &file).map_err(|e| bad("export", e))?
+        super::file::write_noted(hooks, s.doc()?, &file, background).map_err(|e| bad("export", e))?
     };
     let folder = path.and_then(super::file::new_folder);
     let mut r = match path {
@@ -909,6 +919,8 @@ mod tests {
         assert!(s.execute("export", &json!({})).is_err(), "a format or a path is required");
         assert!(s.execute("export", &json!({ "path": "x.txt" })).is_err());
         assert!(s.execute("export", &json!({ "format": "exe" })).is_err());
+        assert!(s.execute("export", &json!({ "format": "svg", "background": "canvas" })).is_err(), "unknown background");
+        assert!(s.execute("export", &json!({ "format": "png", "background": "transparent" })).is_err(), "SVG only");
         if !ours {
             return;
         }

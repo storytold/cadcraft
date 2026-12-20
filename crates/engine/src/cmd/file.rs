@@ -66,6 +66,27 @@ pub fn set_controlled_read(f: ControlledRead) {
 /// The end of the message of a read stopped by its [`ReadControl`] ([`read_file_with`]).
 pub const OPEN_CANCELLED: &str = "the open was cancelled";
 
+/// The page background of an SVG export (`EXPORT`'s `background` option).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ImageBackground {
+    #[default]
+    White,
+    Transparent,
+}
+
+impl ImageBackground {
+    /// Parse `white` or `transparent` (case-insensitive).
+    pub fn parse(s: &str) -> Option<Self> {
+        if s.eq_ignore_ascii_case("white") {
+            Some(Self::White)
+        } else if s.eq_ignore_ascii_case("transparent") {
+            Some(Self::Transparent)
+        } else {
+            None
+        }
+    }
+}
+
 /// [`IoHooks::write`] and [`IoHooks::plot`] that also return what an image (PNG, SVG, PDF) draws
 /// short of the drawing because of a render limit, one note each, such as dashed lines drawn
 /// continuous past the dash limit (installed by the app with the image writers, a lower layer;
@@ -74,7 +95,7 @@ pub const OPEN_CANCELLED: &str = "the open was cancelled";
 /// report them; without the hooks they write through [`IoHooks`] with no such notes. The app
 /// installs the same writers as its [`IoHooks`].
 pub struct NotedIo {
-    pub write: fn(&Drawing, &str) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
+    pub write: fn(&Drawing, &str, ImageBackground) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
     pub plot: fn(&Drawing, &cadcraft_doc::Space, &Value) -> std::result::Result<(Vec<u8>, Vec<String>), String>,
 }
 
@@ -84,12 +105,18 @@ pub fn set_noted_io(h: NotedIo) {
     let _ = NOTED_IO.set(h);
 }
 
-/// `d` written as `name` with the image's notes ([`NotedIo::write`]), or through `hooks.write`
-/// with none when the app installed no [`NotedIo`].
-pub(crate) fn write_noted(hooks: &IoHooks, d: &Drawing, name: &str) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
+/// `d` written as `name` with the image's notes ([`NotedIo::write`]) and page `background` for an
+/// SVG, or through `hooks.write` with none when the app installed no [`NotedIo`].
+pub(crate) fn write_noted(
+    hooks: &IoHooks,
+    d: &Drawing,
+    name: &str,
+    background: ImageBackground,
+) -> std::result::Result<(Vec<u8>, Vec<String>), String> {
     match NOTED_IO.get() {
-        Some(n) => (n.write)(d, name),
-        None => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
+        Some(n) => (n.write)(d, name, background),
+        None if background == ImageBackground::White => (hooks.write)(d, name).map(|bytes| (bytes, Vec::new())),
+        None => Err("the SVG background option is not available in this build".into()),
     }
 }
 
@@ -361,7 +388,7 @@ fn write_bytes(s: &Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec
     let d = copy.as_ref().unwrap_or(d);
     // An image has no version: `write_as` would write the same bytes without the notes.
     let r = if !is_drawing_file(path) || (opts.version.is_none() && !opts.binary) {
-        write_noted(hooks, d, path)
+        write_noted(hooks, d, path, ImageBackground::White)
     } else {
         let w = write_as().ok_or_else(|| bad(cmd, "saving at a chosen version or as binary DXF is not available in this build"))?;
         w(d, path, opts).map(|bytes| (bytes, Vec::new()))
@@ -768,6 +795,15 @@ fn overwrite_param(cmd: &str, p: &Value) -> Result<bool> {
     }
 }
 
+/// Refuse a `background` a save cannot honour: SAVEAS, QSAVE and `document.bytes` write an
+/// image's page background white, and only EXPORT chooses it. A JSON null counts as absent.
+fn refuse_background(cmd: &str, p: &Value) -> Result<()> {
+    match p.get("background") {
+        None | Some(Value::Null) => Ok(()),
+        Some(_) => Err(bad(cmd, "`background` is not a save option; use EXPORT to write an SVG with a background")),
+    }
+}
+
 /// Whether `a` and `b` name the same file: the same text, or the same file once resolved
 /// (`./plan.dxf` and `plan.dxf`, a relative and an absolute path, a link).
 #[cfg(not(target_arch = "wasm32"))]
@@ -1147,6 +1183,7 @@ fn saved(path: &str, bytes: usize) -> Value {
 }
 
 fn run_save(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_background("qsave", p)?;
     let path = match str_param(p, "path") {
         Some(p) => p.to_string(),
         None => s.state()?.path.clone().ok_or_else(|| bad("qsave", "drawing has no file name yet; use saveas {path}"))?,
@@ -1158,6 +1195,7 @@ fn run_save(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 fn run_saveas(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_background("saveas", p)?;
     let path = str_param(p, "path").ok_or_else(|| bad("saveas", "`path` is required"))?.to_string();
     let opts = save_options("saveas", p)?;
     let (n, notes) = save_as(s, "saveas", &path, &opts, overwrite_param("saveas", p)?)?;
@@ -1218,6 +1256,7 @@ fn run_cycle(s: &mut Session, forward: bool) -> Result<Value> {
 }
 
 fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
+    refuse_background("document.bytes", p)?;
     let fmt = str_param(p, "format").unwrap_or("dxf");
     let opts = save_options("document.bytes", p)?;
     let version = opts.version.unwrap_or_else(|| drawing_version(s, &format!("drawing.{fmt}")));
