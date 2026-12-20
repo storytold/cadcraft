@@ -143,11 +143,14 @@ impl Session {
             matches!(keys.as_str(), "all" | "l" | "last" | "p" | "previous")
         };
         // A Greek word that is an existing name at a prompt that takes one is that name, in any case:
-        // ΣΟΛΙΔ is also the keys of Solid.
+        // ΣΟΛΙΔ is also the keys of Solid. So is a word with the Turkish İ or ı: SOLİD is a pattern
+        // of that name, loaded or carried by a hatch in the drawing, before it is Solid.
         let existing = if matches!(prompt.picker, Some(crate::Picker::HatchPattern(_))) {
-            crate::keyboard::greek_fold(tt).and_then(|_| cmd::hatch::pattern_named(tt))
+            crate::keyboard::greek_fold(tt)
+                .and_then(|_| cmd::hatch::pattern_named(tt))
+                .or_else(|| self.doc().ok().and_then(|d| cmd::hatch::turkish_pattern_named(d, tt)))
         } else if prompt.takes_block {
-            self.greek_block_name(tt)
+            self.layout_block_name(tt)
         } else {
             None
         };
@@ -365,5 +368,32 @@ mod tests {
         s.cmdline("(getpoint)").unwrap();
         assert!(!s.space_is_text("(+ 1"));
         s.cancel();
+    }
+
+    /// SOLİD is the keys of Solid at HATCH's pattern prompt, which takes no scale; once a loaded
+    /// pattern has that name, typing it chooses that pattern, which asks its scale. So does a
+    /// pattern that only a hatch in the drawing still carries.
+    #[test]
+    fn a_loaded_pattern_named_like_the_turkish_keys_of_solid_is_that_pattern_at_the_pattern_prompt() {
+        fn asked(s: &mut Session) -> String {
+            s.start("hatch").unwrap();
+            s.input(Input::Keyword("Pattern".into())).unwrap();
+            s.cmdline("SOLİD").unwrap();
+            let asked = s.prompt_text();
+            s.cancel();
+            asked
+        }
+        let mut s = Session::new();
+        s.execute("rectang", &serde_json::json!({ "p1": [0, 0], "p2": [10, 10] })).unwrap();
+        let solid = asked(&mut s);
+        assert!(!solid.contains("scale"), "Solid: {solid}");
+        s.execute("hatch.patterns", &serde_json::json!({ "text": "*SOLİD, test\n0,0,0,0,1\n" })).unwrap();
+        let loaded = asked(&mut s);
+        assert!(loaded.contains("scale"), "the loaded pattern: {loaded}");
+        // A hatch drawn with it carries the definition, which stays when the loaded patterns go.
+        s.execute("hatch", &serde_json::json!({ "points": [[5, 5]], "pattern": "SOLİD" })).unwrap();
+        s.execute("hatch.patterns", &serde_json::json!({ "clear": true })).unwrap();
+        let carried = asked(&mut s);
+        assert!(carried.contains("scale"), "the pattern the drawing carries: {carried}");
     }
 }

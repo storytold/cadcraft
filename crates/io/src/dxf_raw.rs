@@ -254,8 +254,7 @@ fn identities(tables: &Recs, blocks: &Recs, entities: &Recs, objects: &Recs) -> 
         }
     };
     // Attributes (written with new handles each time) by their reference and tag.
-    let attribs: Vec<&[Tag]> = blocks.iter().chain(entities).filter(|(k, _, _)| *k == "ATTRIB").map(|(_, _, t)| *t).collect();
-    for (t, key) in attribs.iter().zip(attrib_keys(attribs.iter().copied())) {
+    for (t, key) in attrib_keys(blocks.iter().chain(entities).map(|(k, _, t)| (*k, *t, *t))) {
         put(head(t).handle, ("ATTRIB".into(), key));
     }
     for (kind, _, t) in tables {
@@ -674,12 +673,14 @@ fn extension_dictionaries(
     dictionaries
 }
 
-/// Attributes' extension dictionaries (their annotation scale contexts), by attribute.
+/// Attributes' extension dictionaries (their annotation scale contexts) and other applications'
+/// xdata, by attribute: an attribute is not an entity of the drawing, so its xdata stays here.
 fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs), kept: &HashSet<String>) {
-    let attribs: Vec<&[Tag]> = blocks.iter().chain(entities).filter(|(k, _, _)| *k == "ATTRIB").map(|(_, _, t)| *t).collect();
-    for (t, key) in attribs.iter().zip(attrib_keys(attribs.iter().copied())) {
-        if let Some(xd) = head(t).xdict.filter(|x| kept.contains(x)).and_then(|x| handle(&x)) {
-            f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict: Some(xd), ..ForeignExtra::default() });
+    for (t, key) in attrib_keys(blocks.iter().chain(entities).map(|(k, _, t)| (*k, *t, *t))) {
+        let xdict = head(t).xdict.filter(|x| kept.contains(x)).and_then(|x| handle(&x));
+        let xdata = foreign_xdata("ATTRIB", t);
+        if xdict.is_some() || !xdata.is_empty() {
+            f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict, xdata, ..ForeignExtra::default() });
         }
     }
 }
@@ -991,21 +992,30 @@ fn constraint_nodes(sec: &[Tag]) -> Option<Vec<(usize, usize, bool)>> {
     Some(out)
 }
 
-/// The identities across saves (an attribute's handle is new each time) of ATTRIB records, in
-/// order: the reference's handle, the tag and the attribute's place among the reference's
-/// attributes with that tag (a block can have two attributes with one tag; reading and writing
-/// keep their order).
-fn attrib_keys<'a>(attribs: impl Iterator<Item = &'a [Tag]>) -> Vec<String> {
+/// The identities across saves (an attribute's handle is new each time) of the ATTRIB records
+/// among `recs` (type, groups, payload), in order: the reference's handle, the tag and the
+/// attribute's place among the reference's attributes with that tag (a block can have two
+/// attributes with one tag; reading and writing keep their order). An attribute belongs to the
+/// INSERT it follows, as the reader assigns it, whatever its own owner group says; only an
+/// attribute that follows no INSERT falls back to that group.
+fn attrib_keys<'a, T>(recs: impl Iterator<Item = (&'a str, &'a [Tag], T)>) -> Vec<(T, String)> {
     let mut seen: HashMap<String, usize> = HashMap::new();
-    attribs
-        .map(|t| {
-            let base = format!("{}/{}", head(t).owner.unwrap_or_default(), up(&val(t, 2).unwrap_or_default()));
-            let n = seen.entry(base.clone()).or_insert(0);
-            let key = format!("{base}/{n}");
-            *n += 1;
-            key
-        })
-        .collect()
+    let mut insert: Option<String> = None;
+    let mut out = Vec::new();
+    for (kind, t, payload) in recs {
+        match kind {
+            "INSERT" => insert = head(t).handle,
+            "ATTRIB" => {
+                let owner = insert.clone().or_else(|| head(t).owner).unwrap_or_default();
+                let base = format!("{owner}/{}", up(&val(t, 2).unwrap_or_default()));
+                let n = seen.entry(base.clone()).or_insert(0);
+                out.push((payload, format!("{base}/{n}")));
+                *n += 1;
+            }
+            _ => insert = None,
+        }
+    }
+    out
 }
 
 /// An attribute's identity ([`attrib_keys`]) split: its reference, tag and place among the
@@ -1569,8 +1579,8 @@ struct Rec {
 /// The written attributes' identities ([`attrib_keys`]), by record start.
 fn written_attribs(recs: &[Rec], tags: &[Tag]) -> HashMap<usize, String> {
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
-    let attrib_recs: Vec<&Rec> = recs.iter().filter(|r| matches!(r.sec.as_str(), "ENTITIES" | "BLOCKS") && r.kind == "ATTRIB").collect();
-    attrib_recs.iter().map(|r| r.start).zip(attrib_keys(attrib_recs.iter().map(|r| body(r)))).collect()
+    let recs = recs.iter().filter(|r| matches!(r.sec.as_str(), "ENTITIES" | "BLOCKS"));
+    attrib_keys(recs.map(|r| (r.kind.as_str(), body(r), r.start))).into_iter().collect()
 }
 
 /// The kept annotation scale contexts of block references and their attributes, up to date with

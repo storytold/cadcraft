@@ -69,6 +69,18 @@ pub(crate) fn proxy(b: &mut Builder, ctx: &Ctx, e: &Entity, u: &cadcraft_doc::Un
     }
 }
 
+/// Use the exact axes of a quarter turn for the straight-edge selection pass.
+fn exact_quarter_turn(angle: f64) -> Option<Mat3> {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    match angle.rem_euclid(TAU) {
+        0.0 => Some(Mat3::IDENTITY),
+        FRAC_PI_2 => Some(Mat3 { a: 0.0, b: 1.0, c: -1.0, d: 0.0, ..Mat3::IDENTITY }),
+        PI => Some(Mat3::scale(-1.0, -1.0)),
+        a if a == PI + FRAC_PI_2 => Some(Mat3 { a: 0.0, b: -1.0, c: 1.0, d: 0.0, ..Mat3::IDENTITY }),
+        _ => None,
+    }
+}
+
 /// Whether `e`, drawn in `ctx`, can draw past its box before the viewport clips it, so culling it
 /// by its box would lose what shows: text or shapes of its effective linetype (its own, its
 /// layer's, the block reference's, or a plot style's in its place), or a plot style's line ends
@@ -121,82 +133,81 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
         // The reference's attributes by tag, gathered at the first constant definition that asks
         // and kept for the others and every copy.
         let mut carried = None;
-        let cols = ins.cols.clamp(1, 10_000);
-        let rows = ins.rows.clamp(1, 10_000);
-        'copies: for r in 0..rows {
-            for c in 0..cols {
-                // Before the copy is set up (its transform, XCLIP region and part): a block with
-                // no objects never reaches the check on its objects below.
-                if b.opts.cancelled() {
-                    return;
-                }
-                if !b.expand() {
-                    break 'copies;
-                }
-                let off = Vec2::new(ins.col_spacing * f64::from(c), ins.row_spacing * f64::from(r)).rotate(ins.rotation);
-                let m = Mat3::translate(off).then_before(ins.transform(blk.base.xy()));
-                let sub = Ctx { block: Some(blk), block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, m) };
-                // XCLIP: the copy is drawn on its own, then cut to the boundary.
-                let clip = xclip_region(ins, &sub.xf);
-                let mut part = clip.as_ref().map(|_| b.part());
-                let target = part.as_mut().unwrap_or(&mut *b);
-                let mut stop = false;
-                for be in blk.entities.iter() {
-                    // A cancelled build ends the reference here, before the cull reads geometry
-                    // (a spline's control points) and without the clip, the frame and the
-                    // attributes below, unlike an expansion-budget stop, which finishes them.
-                    if target.opts.cancelled() {
-                        return;
-                    }
-                    // Every visit is charged, drawn or not, so a block of definitions can't make
-                    // the copies loop free.
-                    if !target.expand() {
-                        stop = true;
-                        break;
-                    }
-                    // Attribute definitions inside blocks are not drawn (the reference's attributes
-                    // are), except a constant one: its value draws with the block's geometry.
-                    if let EntityKind::AttDef(a) = &be.kind {
-                        if let Some(text) = constant_attribute(be, a, ins, attmode, &mut carried) {
-                            entity(target, &sub, &text);
-                        }
-                        continue;
-                    }
-                    // Model space seen through a viewport builds only what can reach its window,
-                    // not the whole block to clip it away afterwards (#1719). An object that draws
-                    // past its box before the clip (a decorated linetype, a plot style's wide ends)
-                    // is built and clipped as before.
-                    // For a spline the cull may scan its controls and knots on every copy.
-                    // An invisible one pays no geometry cost, as in the normal draw path.
-                    if sub.cull.is_some() && matches!(be.kind, EntityKind::Spline(_)) {
-                        let (_, _, _, _, visible, _, _) = resolve(&sub, be, target.plotting);
-                        if !visible {
-                            continue;
-                        }
-                    }
-                    if sub.cull.is_some_and(|c| !c.reaches(be, &sub.xf, sub.depth)) && !draws_past_box(target, &sub, be) {
-                        continue;
-                    }
-                    entity(target, &sub, be);
-                }
-                // A cancel that came during the last object (a nested reference ends at its own
-                // check and returns here) finishes no copy either: no clip, frame or attributes.
+        // Picking straight edges places the copies along a quarter turn's exact axes.
+        let rotation = if b.straight { exact_quarter_turn(ins.rotation) } else { None };
+        'copies: for m in ins.copy_transforms_turned(blk.base.xy(), rotation) {
+            // Before the copy is set up (its transform, XCLIP region and part): a block with
+            // no objects never reaches the check on its objects below.
+            if b.opts.cancelled() {
+                return;
+            }
+            if !b.expand() {
+                break 'copies;
+            }
+            let mut sub = Ctx { block: Some(blk), block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, m) };
+            if b.straight {
+                sub.xf = ctx.xf.then_before_stable(m);
+            }
+            // XCLIP: the copy is drawn on its own, then cut to the boundary.
+            let clip = xclip_region(ins, &sub.xf);
+            let mut part = clip.as_ref().map(|_| b.part());
+            let target = part.as_mut().unwrap_or(&mut *b);
+            let mut stop = false;
+            for be in blk.entities.iter() {
+                // A cancelled build ends the reference here, before the cull reads geometry
+                // (a spline's control points) and without the clip, the frame and the
+                // attributes below, unlike an expansion-budget stop, which finishes them.
                 if target.opts.cancelled() {
                     return;
                 }
-                if let (Some(part), Some((region, inverted))) = (part, &clip) {
-                    b.list.expanded = part.list.expanded;
-                    b.list.truncated |= part.list.truncated;
-                    b.list.undashed = b.list.undashed.saturating_add(part.list.undashed);
-                    let limits = b.limits();
-                    if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
-                        b.spend();
+                // Every visit is charged, drawn or not, so a block of definitions can't make
+                // the copies loop free.
+                if !target.expand() {
+                    stop = true;
+                    break;
+                }
+                // Attribute definitions inside blocks are not drawn (the reference's attributes
+                // are), except a constant one: its value draws with the block's geometry.
+                if let EntityKind::AttDef(a) = &be.kind {
+                    if let Some(text) = constant_attribute(be, a, ins, attmode, &mut carried) {
+                        entity(target, &sub, &text);
                     }
-                    xclip_frame(b, ctx, region, rgb);
+                    continue;
                 }
-                if stop {
-                    break 'copies;
+                // Model space seen through a viewport builds only what can reach its window,
+                // not the whole block to clip it away afterwards (#1719). An object that draws
+                // past its box before the clip (a decorated linetype, a plot style's wide ends)
+                // is built and clipped as before.
+                // For a spline the cull may scan its controls and knots on every copy.
+                // An invisible one pays no geometry cost, as in the normal draw path.
+                if sub.cull.is_some() && matches!(be.kind, EntityKind::Spline(_)) {
+                    let (_, _, _, _, visible, _, _) = resolve(&sub, be, target.plotting);
+                    if !visible {
+                        continue;
+                    }
                 }
+                if sub.cull.is_some_and(|c| !c.reaches(be, &sub.xf, sub.depth)) && !draws_past_box(target, &sub, be) {
+                    continue;
+                }
+                entity(target, &sub, be);
+            }
+            // A cancel that came during the last object (a nested reference ends at its own
+            // check and returns here) finishes no copy either: no clip, frame or attributes.
+            if target.opts.cancelled() {
+                return;
+            }
+            if let (Some(part), Some((region, inverted))) = (part, &clip) {
+                b.list.expanded = part.list.expanded;
+                b.list.truncated |= part.list.truncated;
+                b.list.undashed = b.list.undashed.saturating_add(part.list.undashed);
+                let limits = b.limits();
+                if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
+                    b.spend();
+                }
+                xclip_frame(b, ctx, region, rgb);
+            }
+            if stop {
+                break 'copies;
             }
         }
     }
@@ -287,6 +298,10 @@ fn xclip_region(ins: &cadcraft_doc::Insert, xf: &Mat3) -> Option<(clip::PolyClip
 /// The clipping boundary's frame as XCLIPFRAME says: 0 hidden, 1 shown and plotted, 2 shown but
 /// not plotted (the default).
 fn xclip_frame(b: &mut Builder, ctx: &Ctx, region: &clip::PolyClip, rgb: Ink) {
+    if b.straight {
+        // A selection along a fence looks for the block's own edges, not its clip frame.
+        return;
+    }
     let mode = ctx.d.header.i64("XCLIPFRAME", 2);
     if mode == 0 || (b.plotting && mode != 1) {
         return;

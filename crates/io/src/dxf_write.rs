@@ -234,19 +234,9 @@ fn bridge_read_as(version: Option<&str>) -> Version {
 /// [`DWG_MAX_LINETYPE_ELEMENTS`] elements.
 pub(crate) fn dwg_bridge(d: &Drawing, dwg: Version, read_as: Option<&str>) -> (String, craft_dwg::Unwritten) {
     let read_as = bridge_read_as(read_as);
-    let (mut tags, kept, _) = sections::tags_kept_for(d, Version::R2000, dwg, read_as, false, true);
-    let mut unwritten = craft_dwg::Unwritten::new();
-    if dwg == Version::R2007 {
-        let omitted = legacy_visualstyles_kept(d, &kept);
-        if omitted != 0 {
-            let mut source = d.clone();
-            std::sync::Arc::make_mut(&mut source.foreign).objects.retain(|object| !legacy_visual_style(object));
-            tags = sections::tags_kept_for(&source, Version::R2000, dwg, read_as, false, true).0;
-            unwritten.insert("VISUALSTYLE".into(), omitted);
-        }
-    }
+    let (mut tags, _, _) = sections::tags_kept_for(d, Version::R2000, dwg, read_as, false, true);
     bridge_markers(&mut tags);
-    (craft_dxf::write_ascii(&tags), unwritten)
+    (craft_dxf::write_ascii(&tags), craft_dwg::Unwritten::new())
 }
 
 /// Version-specific DWG compatibility omissions, counted from the actual saved view.
@@ -262,6 +252,30 @@ pub fn dwg_compat_lost(d: &Drawing, version: Version) -> craft_dwg::Unwritten {
         }
     }
     lost
+}
+
+fn legacy_visualstyles_kept(d: &Drawing, kept: &std::collections::HashSet<cadcraft_doc::Handle>) -> usize {
+    d.foreign.objects.iter().filter(|object| kept.contains(&object.handle) && legacy_visual_style(object)).count()
+}
+
+/// The fixed-property VISUALSTYLE layout in the 2007/2010 DXF Reference has no 176/177
+/// property pairs. The bridge cannot faithfully save this layout as a 2007 DWG.
+fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
+    if !object.kind.trim().eq_ignore_ascii_case("VISUALSTYLE") {
+        return false;
+    }
+    let mut properties = object.tags.iter().skip_while(|tag| tag.code != 100 || tag.value.trim() != "AcDbVisualStyle");
+    properties.next();
+    let mut fixed = false;
+    for tag in properties.take_while(|tag| tag.code != 100 && tag.code < 1000) {
+        if matches!(tag.code, 176 | 177) {
+            return false;
+        }
+        // The bridge's fixed-layout field list, so this count agrees with
+        // what the encoder omits at R2007.
+        fixed |= matches!(tag.code, 40..=44 | 62..=67 | 70..=79 | 90..=93 | 170 | 171 | 173..=175 | 290 | 291 | 421);
+    }
+    fixed
 }
 
 /// What a DWG keeps of `d` only in part, as notes for the user: one counting the linetypes with
@@ -281,28 +295,6 @@ pub fn dwg_notes(d: &Drawing) -> Vec<String> {
         1 => vec![format!("DWG: 1 linetype has more than {max} dash elements; only its first {max} were saved.")],
         n => vec![format!("DWG: {n} linetypes have more than {max} dash elements; only the first {max} of each were saved.")],
     }
-}
-
-fn legacy_visualstyles_kept(d: &Drawing, kept: &HashSet<cadcraft_doc::Handle>) -> usize {
-    d.foreign.objects.iter().filter(|object| kept.contains(&object.handle) && legacy_visual_style(object)).count()
-}
-
-/// The fixed-property VISUALSTYLE layout in the 2007/2010 DXF Reference has no 176/177
-/// property pairs. The bridge cannot faithfully save this layout as a 2007 DWG.
-fn legacy_visual_style(object: &cadcraft_doc::foreign::ForeignObject) -> bool {
-    if !object.kind.trim().eq_ignore_ascii_case("VISUALSTYLE") {
-        return false;
-    }
-    let mut properties = object.tags.iter().skip_while(|tag| tag.code != 100 || tag.value.trim() != "AcDbVisualStyle");
-    properties.next();
-    let mut fixed = false;
-    for tag in properties.take_while(|tag| tag.code != 100 && tag.code < 1000) {
-        if matches!(tag.code, 176 | 177) {
-            return false;
-        }
-        fixed |= matches!(tag.code, 40 | 71);
-    }
-    fixed
 }
 
 /// Proxy type names and lookup-parameter subclass names must match the bridge reader's spelling.

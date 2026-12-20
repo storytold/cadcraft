@@ -85,7 +85,7 @@ AI-assisted translations by @HolyZephyros written from CADCraft's English string
 or proprietary localization used as a source) and have not yet been reviewed by a native speaker.
 The bundled egui fonts cover `Ç Ğ İ Ö Ş Ü ç ğ ı ö ş ü`.
 
-Finnish has 1,803 catalog rows: the union of the existing catalogs, including the Ukrainian
+Finnish has 1,889 catalog rows: the union of the existing catalogs, including the Ukrainian
 reference, four contextual menu headings and two count templates. Its plural rule is `one|other`
 like English; after any number but 1 Finnish uses the partitive singular (`1 osallistuja`,
 `2 osallistujaa`). The menu headings **Muokkaa** (Edit) and **Muuta** (Modify) are kept apart, and
@@ -213,7 +213,8 @@ the catalog uses (Nirmala UI or Vrinda on Windows, Kohinoor Bangla, Bangla Sanga
 macOS, Noto Sans Bengali or Lohit Bengali on Linux), or the craft-fonts `Beng` face when a build
 embeds it, and the picker shows **বাংলা** there and **Bangla** in every other language. Without such a
 font the saved `bn` choice is kept, the interface stays in English, and the language command reports
-that a Bangla font is needed.
+that a Bangla font is needed. The web build embeds no Bangla face, so there the command points to the
+desktop app instead.
 
 ## Hebrew (`he`) interface
 
