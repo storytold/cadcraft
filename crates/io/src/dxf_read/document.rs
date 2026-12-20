@@ -265,6 +265,9 @@ pub(super) fn read_blocks(
             }
             let body = recs.get(i + 1..j).unwrap_or(&[]);
             rx.block = Some(name.to_ascii_uppercase());
+            if body.iter().any(|(_, tg)| tg.iter().any(|x| x.code == 1001 || (x.code == 102 && x.str().starts_with("{ACAD_XDICTIONARY")))) {
+                rx.block_extras.insert(name.to_ascii_uppercase());
+            }
             let ents = parse_entities(
                 body,
                 d,
@@ -439,7 +442,11 @@ pub(super) fn place_blocks(
             crate::dxf_ext::is_standard_arrow(&name) && !rx.inserted.contains(&up) && crate::dxf_write::is_generated_arrow(&name, &own)
         };
         if rx.table_blocks.contains(&up) || generated_arrow() {
-            if rx.table_keep_blocks.get(&up) == Some(&1) {
+            if rx.table_keep_blocks.contains_key(&up)
+                && rx.table_block_claims.get(&up) == Some(&1)
+                && !rx.block_extras.contains(&up)
+                && base == cadcraft_geom::Vec3::ZERO
+            {
                 rx.table_block_ents.insert(up, ents.into_iter().map(|(_, _, e)| e).collect());
             }
             continue;

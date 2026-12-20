@@ -258,12 +258,18 @@ impl<'a> Objects<'a> {
     fn apply_kept_tables(&self, d: &mut Drawing, rx: &Rx) {
         for (h, block, groups) in &rx.table_keep {
             // A block of two tables is no table's own display block: leave both to the model.
-            if rx.table_keep_blocks.get(block) != Some(&1) {
+            if rx.table_block_claims.get(block) != Some(&1) {
                 continue;
             }
             let Some(block) = rx.table_block_ents.get(block) else { continue };
             let modern = groups.iter().any(|g| g.code == 301);
             let Some(EntityKind::Table(now)) = d.entity(*h).map(|e| &e.kind) else { continue };
+            // A table the reader cut down (declared size refused, cell budget used up) is not the
+            // table the groups describe.
+            let declared = |code: i32| groups.iter().find(|g| g.code == code).and_then(|g| g.value.trim().parse::<usize>().ok());
+            if declared(91) != Some(now.row_heights.len()) || declared(92) != Some(now.col_widths.len()) {
+                continue;
+            }
             let style = d.table_styles.by_name(&now.style).cloned();
             let _ = d.modify_entity(*h, |e| {
                 let layer = e.common.layer.clone();

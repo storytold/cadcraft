@@ -83,11 +83,29 @@ impl Ctx {
     pub(super) fn kept_table<'a>(&self, d: &Drawing, t: &'a cadcraft_doc::Table, layer: &str) -> Option<&'a cadcraft_doc::KeptTable> {
         let uses_known = |k: &cadcraft_doc::KeptTable| {
             k.block.iter().all(|e| {
+                use cadcraft_doc::EntityKind as K;
+                // Only what the block writer writes for entities outside the drawing's stores,
+                // with no foreign data of their own (the snapshot's entities are not in them).
+                let plain = matches!(
+                    e.kind,
+                    K::Line(_)
+                        | K::Arc(_)
+                        | K::Circle(_)
+                        | K::Ellipse(_)
+                        | K::LwPolyline(_)
+                        | K::Solid(_)
+                        | K::Text(_)
+                        | K::MText(_)
+                        | K::Point(_)
+                        | K::Face3d(_)
+                ) && e.common.xdata.is_empty()
+                    && !d.foreign.entities.contains_key(&e.handle);
                 let lt = e.common.linetype.as_str();
-                d.layer(&e.common.layer).is_some()
+                plain
+                    && d.layer(&e.common.layer).is_some()
                     && (lt.is_empty() || lt.eq_ignore_ascii_case("ByLayer") || lt.eq_ignore_ascii_case("ByBlock") || d.linetype(lt).is_some())
                     && match &e.kind {
-                        cadcraft_doc::EntityKind::MText(m) => d.text_style(&m.style).is_some(),
+                        K::MText(m) => d.text_style(&m.style).is_some(),
                         _ => true,
                     }
             })

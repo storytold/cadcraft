@@ -349,6 +349,49 @@ fn kept_data_does_not_make_tables_differ() {
     assert!(!serde_json::to_string(t).unwrap().contains("kept"));
 }
 
+fn flags_of(text: &str) -> Option<String> {
+    flags_after(&cadcraft_io::read_dxf(text.as_bytes()).unwrap())
+}
+
+#[test]
+fn kept_only_when_the_block_can_be_written_back_whole() {
+    let base = file(&[], &[]);
+    assert_eq!(flags_of(&base).as_deref(), Some("22"), "the plain file is kept");
+    // A base point other than the origin is not written back.
+    let shifted = base.replace("10\n0\n20\n0\n30\n0\n3\n*T1\n", "10\n1\n20\n0\n30\n0\n3\n*T1\n");
+    assert_ne!(shifted, base);
+    assert_eq!(flags_of(&shifted).as_deref(), Some("0"), "block base point");
+    // Foreign data on an entity of the block is not carried.
+    let tagged = base.replace("71\n4\n1\nleft cell\n0\nMTEXT", "71\n4\n1\nleft cell\n1001\nVENDOR\n1000\nlabel\n0\nMTEXT");
+    assert_ne!(tagged, base);
+    assert_eq!(flags_of(&tagged).as_deref(), Some("0"), "xdata on a block entity");
+    // A handle group 320..329 names an object the block's new handles would not match.
+    assert_eq!(flags_of(&file(&[(320, "FFFF")], &[])).as_deref(), Some("0"), "group 320");
+}
+
+#[test]
+fn a_second_table_naming_the_block_counts_even_when_it_is_not_kept() {
+    // The second table holds a pointer group, so it is never kept, but it still names the block.
+    let second = [
+        (0, "ACAD_TABLE"),
+        (5, "A2"),
+        (100, "AcDbEntity"),
+        (8, "0"),
+        (100, "AcDbBlockReference"),
+        (2, "*T1"),
+        (10, "9"),
+        (20, "9"),
+        (30, "0"),
+        (100, "AcDbTable"),
+        (340, "FFFF"),
+        (90, "22"),
+        (91, "0"),
+        (92, "0"),
+    ];
+    let d = cadcraft_io::read_dxf(file(&[], &second).as_bytes()).unwrap();
+    assert_eq!(flags_after(&d).as_deref(), Some("0"));
+}
+
 #[test]
 fn table_style_changed_since_reading_rebuilds_the_table() {
     let mut d = cadcraft_io::read_dxf(file(&[], &[]).as_bytes()).unwrap();
@@ -383,7 +426,7 @@ fn two_tables_naming_one_block_are_rebuilt() {
 }
 
 #[test]
-#[cfg(not(all(target_os = "freebsd", target_arch = "aarch64")))]
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
 fn unedited_table_keeps_its_block_through_a_dwg_save() {
     // The DWG writer models the table entity itself (its flags and cell alignment are not among
     // what it holds), but the display block is the file's own.

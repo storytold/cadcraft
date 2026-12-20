@@ -572,9 +572,9 @@ fn keepable_table_groups(tags: &[Tag]) -> Option<Vec<RawTag>> {
     let end = tail.iter().position(|x| x.code >= 1000).unwrap_or(tail.len());
     let groups = tail.get(..end).unwrap_or(&[]);
     // Subclass markers inside the range mean a layout this does not know.
-    // Handles (5, 105), pointers (330..=369 but 342/343, 390..=399, 480, 481) and anything
+    // Handles (5, 105), pointers (the file's own classification, but for 342/343) and anything
     // negative are not written back as read.
-    let pointer = |c: i32| c < 0 || matches!(c, 5 | 105 | 480 | 481) || ((330..=399).contains(&c) && c != 342 && c != 343);
+    let pointer = |c: i32| c < 0 || matches!(c, 5 | 105) || (crate::dxf_raw::is_pointer(c) && c != 342 && c != 343);
     (!groups.iter().any(|x| x.code == 100 || pointer(x.code))).then(|| groups.iter().map(|x| RawTag { code: x.code, value: x.str() }).collect())
 }
 
@@ -768,6 +768,7 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
             let t = T(tags);
             if let Some(b) = t.s(2) {
                 rx.table_blocks.insert(b.to_ascii_uppercase());
+                *rx.table_block_claims.entry(b.to_ascii_uppercase()).or_default() += 1;
             }
             let ours = crate::dxf_ext::xdata(tags, crate::dxf_ext::APP).iter().any(|t| t.code == 1000 && t.str() == "TABLE");
             if !ours {

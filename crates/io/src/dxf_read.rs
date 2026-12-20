@@ -71,8 +71,13 @@ struct Rx {
     /// Tables of other programs whose own groups and `*T` block are kept while unchanged (#4178):
     /// (table, upper-case block name, groups from `AcDbTable` on).
     table_keep: Vec<(Handle, String, Vec<cadcraft_doc::RawTag>)>,
-    /// The block names of `table_keep`, and how many tables name each.
+    /// The block names of `table_keep`, and how many of them name each.
     table_keep_blocks: HashMap<String, usize>,
+    /// Upper-case names of blocks whose records carry extended data or an extension dictionary,
+    /// which a table's retained display block would drop.
+    block_extras: std::collections::HashSet<String>,
+    /// How many ACAD_TABLE entities of any kind name each (upper-case) block.
+    table_block_claims: HashMap<String, usize>,
     /// Upper-case name of a `*T` block → its entities, for the tables in `table_keep`.
     table_block_ents: HashMap<String, Vec<cadcraft_doc::Entity>>,
     /// Multileaders' style handles and block attribute values, resolved with the objects.
