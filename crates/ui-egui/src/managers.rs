@@ -1671,6 +1671,13 @@ mod plot_dialog_tests {
         let p = plot_params(&st, None);
         assert_eq!((p["device"].as_str(), p.get("paper")), (Some("None"), None));
         assert_eq!(p["width"].as_f64(), Some(st.page.width_mm));
+        // Even when that device's paper name is one known here, the page's saved sheet is
+        // plotted (as the preview shows it), not the standard size of that name.
+        st.page.paper = "A3".into();
+        (st.page.width_mm, st.page.height_mm) = (400.0, 280.0);
+        let p = plot_params(&st, None);
+        assert_eq!((p["device"].as_str(), p.get("paper")), (Some("None"), None));
+        assert_eq!((p["width"].as_f64(), p["height"].as_f64()), (Some(400.0), Some(280.0)));
     }
 
     #[test]
