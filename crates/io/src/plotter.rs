@@ -3,7 +3,7 @@
 //!
 //! PDF goes to [`crate::pdf`]. PNG draws the sheet on white paper at the device resolution
 //! (capped at [`MAX_PNG_PIXELS`]), with the plot style table and lineweights as PDF uses them.
-//! SVG shows the sheet of a layout or the model-space extents; `background: white|transparent`
+//! SVG shows the sheet of a layout (or its saved window) or the model-space extents; `background: white|transparent`
 //! sets its page background (default white).
 
 use std::sync::Arc;
@@ -151,10 +151,12 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
     let (sheet, page) = sheet(d, space, &o)?;
     let window = o.window.filter(|w| !w.is_empty());
+    let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
+    // A layout's SVG follows "Display plot styles", over its sheet or a window.
+    let styled = !space.is_paper() || page.show_plot_styles;
+    let table = if styled { cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new) } else { None };
     // A layout with no window is its sheet; over a window it is plotted like model space (#1791).
     if space.is_paper() && window.is_none() {
-        let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
-        let table = if page.show_plot_styles { cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new) } else { None };
         let ropts = cadcraft_render::Options { transparency, plot_style_table: table, ..cadcraft_render::Options::default() };
         // Plot the layout with the same frame visibility as PDF and PNG.
         let list = cadcraft_render::build_plot(d, space, &ropts);
@@ -162,7 +164,6 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     }
     // Model space as plotted: the plot style table, lineweights, and the table's ends, joins and
     // fills at the scale that fits the window (or the extents) on the device's paper.
-    let table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new);
     let lineweights = o.lineweights.unwrap_or(if space.is_paper() { page.lineweights } else { true });
     // A layout fits only when its setup or the options say so, as PNG plots it.
     let fit = if space.is_paper() { o.fit == Some(true) } else { o.fit != Some(false) };
@@ -170,7 +171,6 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     // Chord tolerance: about 0.05 mm on paper.
     let tolerance = (0.05 / (sheet.unit_mm * est)).max(1e-9);
     let tolerance = if tolerance.is_finite() { tolerance } else { cadcraft_render::Options::default().tolerance };
-    let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
     let ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
     let s = pdf::plot_scale(&window.unwrap_or(list.bounds), &sheet, fit, o.scale);
