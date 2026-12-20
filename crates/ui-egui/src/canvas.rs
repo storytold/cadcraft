@@ -15,6 +15,7 @@ use crate::theme::Tokens;
 mod area_fill;
 mod cursor;
 mod cycle;
+mod drag_move;
 mod draw;
 mod dyn_boxes;
 mod grid;
@@ -360,6 +361,7 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
         let _ = app.session.realtime_pan(f64::from(d.x), f64::from(d.y));
     }
     if p.pressed_primary
+        && !app.canvas.press.as_ref().is_some_and(|p| p.selection_drag.is_some())
         && let Some(at) = p.hover_pos
         && !nav.rect.contains(at)
         && let Some(i) = nav.tiles.iter().position(|(r, _)| r.contains(at))
@@ -847,7 +849,8 @@ fn update_canvas_cursor(
     inside: bool,
     hover: Option<Pos2>,
 ) -> (Option<Vec2>, Option<crate::dyninput::Frame>) {
-    let raw_world = hover.filter(|_| inside).map(|p| xf.to_world(p));
+    let captured = app.canvas.press.as_ref().is_some_and(|p| p.selection_drag.is_some());
+    let raw_world = hover.filter(|_| inside || captured).map(|p| xf.to_world(p));
     // A point typed into the Dynamic Input boxes holds the cursor, and a click uses it up; at a
     // scale factor prompt too, which shows one box but reads a typed point the same way.
     let dyn_frame = crate::cmdline::entry_frame(app);
@@ -927,10 +930,23 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
     let PressContext { rect, xf, inside, middle_down, mods, grip_clicks } = *context;
     let (steps, now, primary_down) = ui.input(|i| (press::steps(&i.events), i.time, i.pointer.primary_down()));
     let mut click_used = false;
+    if let Some(mut p) = app.canvas.press.take() {
+        if let Some(drag) = &mut p.selection_drag {
+            drag.check(app, ui.ctx());
+        }
+        app.canvas.press = Some(p);
+    }
     for step in steps {
         match step {
             press::Step::Down(pos, m) => {
-                app.canvas.press = None;
+                // A press we never saw released must not leave its drag alive: the new press would
+                // otherwise place the running MOVE there instead of cancelling it (the guard the
+                // original drag-to-MOVE had).
+                if let Some(mut p) = app.canvas.press.take()
+                    && let Some(drag) = &mut p.selection_drag
+                {
+                    drag.cancel(app);
+                }
                 if !inside || !rect.contains(pos) || middle_down {
                     continue;
                 }
@@ -948,6 +964,11 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                     app.canvas.press = Some(press::Press::new(pos, false));
                     continue;
                 }
+                // Capture before idle_click can replace the selection (PICKADD off).
+                if grip_clicks && let Some(p) = drag_move::capture(app, &xf, pos, m) {
+                    app.canvas.press = Some(p);
+                    continue;
+                }
                 if press_takes(app, &xf, pos) {
                     let opened = press_at(app, &xf, ui.ctx(), pos, m);
                     app.canvas.press = Some(press::Press::new(pos, opened));
@@ -959,13 +980,23 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                 }
             }
             press::Step::Move(pos) => {
-                if let Some(p) = &mut app.canvas.press {
+                if let Some(mut p) = app.canvas.press.take() {
                     p.moved(pos, now);
+                    let moved = p.outside_tolerance(pos);
+                    if let Some(drag) = &mut p.selection_drag {
+                        drag.update(app, &xf, ui.ctx(), pos, moved, false);
+                    }
+                    app.canvas.press = Some(p);
                 }
             }
             press::Step::Up(pos) => {
                 let Some(mut p) = app.canvas.press.take() else { continue };
                 click_used = true;
+                let moved = p.outside_tolerance(pos);
+                if let Some(drag) = &mut p.selection_drag {
+                    drag.update(app, &xf, ui.ctx(), pos, moved, true);
+                    continue;
+                }
                 if p.is_on_grip() {
                     if grip_clicks && let Some((at, m)) = p.grip_click(pos) {
                         if let Some(g) = crate::dyngrips::at(app, &xf, Some(at)) {
@@ -989,7 +1020,11 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
     }
     if !primary_down {
         // The button came up where we didn't see it (outside the window, say).
-        app.canvas.press = None;
+        if let Some(mut p) = app.canvas.press.take()
+            && let Some(drag) = &mut p.selection_drag
+        {
+            drag.cancel(app);
+        }
     }
     click_used
 }
