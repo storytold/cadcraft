@@ -20,7 +20,7 @@ pub(super) fn attedit_spec() -> CommandSpec {
     CommandSpec::new("attedit", "Single...", run)
         .menu(&["Modify", "Object", "Attribute", "Single..."])
         .alias(&["ate", "eattedit"])
-        .params("{handle | handles (every block reference gets the values), values?: {TAG: value} (tags in any case; every attribute with the tag), at?: {index: value} (one attribute, by its place in the reference, for repeated tags; with one `handle`, or `handles` that are one reference); constant attributes are left alone; among several `handles` the references on locked layers are left out and multiline attributes and values with line breaks are left alone; no handle: the first selected object} → {changed, locked?, unknownTags?, constantTags?, multilineTags?}")
+        .params("{handle | handles (every block reference gets the values), values?: {TAG: value} (tags in any case; every attribute with the tag), at?: {index: value} (one attribute, by its place in the reference, for repeated tags; with one `handle`, or `handles` that are one reference); constant attributes are left alone; among several `handles` the references on locked layers (`locked`) and, during REFEDIT, outside the working set (`outside`) are left out and multiline attributes and values with line breaks are left alone; no handle: the first selected object} → {changed, locked?, outside?, unknownTags?, constantTags?, multilineTags?}")
         .interactive(|_| Ok(Box::new(AtteditM::default())))
 }
 
@@ -118,10 +118,18 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             at.push((i, text_of(v).ok_or_else(|| bad("attedit", format!("`at`: the value for {k} must be text")))?));
         }
     }
+    // Every value given is checked, whether or not a reference has an attribute for it, and whether or
+    // not an `at` place replaces it.
+    let named = vals.iter().filter_map(|(k, v)| text_of(v).map(|t| (k.clone(), t)));
+    let placed = at.iter().map(|(i, v)| (format!("place {i}"), v.clone()));
+    if let Some((k, _)) = named.chain(placed).find(|(_, t)| t.len() > MAX_VALUE) {
+        return Err(bad("attedit", format!("the value for {k} is longer than {MAX_VALUE} bytes")));
+    }
     let given = |i: usize, tag: &str| at.iter().find(|(j, _)| *j == i).map(|(_, v)| v.clone()).or_else(|| value_for(&vals, tag));
     let mut constant: Vec<String> = Vec::new();
     let mut multiline: Vec<String> = Vec::new();
     let mut free: Vec<Handle> = Vec::new();
+    let mut left = LeftOut::default();
     for h in &hs {
         let Some(entity) = s.doc()?.entity(*h) else {
             return Err(bad("attedit", format!("no object has handle {}", h.hex())));
@@ -129,12 +137,14 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         let EntityKind::Insert(ins) = &entity.kind else {
             return Err(bad("attedit", format!("{} is not a block reference", h.hex())));
         };
-        if let Some((_, a)) = ins.attribs.iter().enumerate().find(|(i, a)| given(*i, &a.tag).is_some_and(|v| v.len() > MAX_VALUE)) {
-            return Err(bad("attedit", format!("the value for {} is longer than {MAX_VALUE} bytes", a.tag)));
-        }
-        if super::super::curves::is_locked(s, *h) {
+        if let Some(why) = barred(s.doc()?, *h) {
             if hs.len() == 1 {
-                return Err(bad("attedit", format!("the reference {} is on a locked layer", h.hex())));
+                let reason = if why == Barred::Outside { "not in the working set" } else { "on a locked layer" };
+                return Err(bad("attedit", format!("the reference {} is {reason}", h.hex())));
+            }
+            match why {
+                Barred::Outside => left.outside += 1,
+                Barred::Locked => left.locked += 1,
             }
             continue;
         }
@@ -157,9 +167,8 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             }
         }
     }
-    let locked = hs.len() - free.len();
     if free.is_empty() {
-        return Err(bad("attedit", "every reference is on a locked layer"));
+        return Err(bad("attedit", "every reference is on a locked layer or not in the working set"));
     }
     let mut n = 0;
     for h in &free {
@@ -175,11 +184,16 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         })?;
     }
     let mut r = with_unknown_tags_of_all(s, &hs, &vals, json!({ "changed": n }));
-    if locked > 0 {
-        if let Some(o) = r.as_object_mut() {
-            o.insert("locked".into(), json!(locked));
+    if let Some(o) = r.as_object_mut() {
+        if left.locked > 0 {
+            o.insert("locked".into(), json!(left.locked));
         }
-        s.echo(if locked == 1 { "1 was on a locked layer.".to_string() } else { format!("{locked} were on a locked layer.") });
+        if left.outside > 0 {
+            o.insert("outside".into(), json!(left.outside));
+        }
+    }
+    for note in left.notes() {
+        s.echo(note);
     }
     if !constant.is_empty()
         && let Some(o) = r.as_object_mut()

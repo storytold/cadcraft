@@ -1128,13 +1128,28 @@ fn several_attribute_rows(
     group: &dyn Fn(&mut egui::Ui, &str),
 ) {
     let rows: Vec<(String, String, bool, u64)> = memo.get("insert.attributes", || several_attribute_summary(d, sel));
+    // A tag the references no longer have (ATTSYNC, an undo) takes its pending text with it, and the
+    // user is told, as for a removed row of one reference.
+    let base = ui.scope_id();
+    let tags_id = base.with(("attvals tags", ids));
+    let now: Vec<String> = rows.iter().map(|r| r.0.clone()).collect();
+    let before = ui.data_mut(|data| data.get_temp::<Vec<String>>(tags_id).unwrap_or_default());
+    for tag in before.iter().filter(|t| !now.contains(t)) {
+        let id = base.with(("attvals", ids, tag));
+        if let Some(p) = ui.data(|data| data.get_temp::<PendingMulti>(id)) {
+            *stale |= p.text != p.shown;
+            ui.data_mut(|data| data.remove::<PendingMulti>(id));
+            ui.memory_mut(|m| m.surrender_focus(id.with("te")));
+        }
+    }
+    ui.data_mut(|data| data.insert_temp(tags_id, now));
     if rows.is_empty() {
         return;
     }
     group(ui, "Attributes");
     for (tag, value, editable, seen) in &rows {
         data_row(ui, tag, |ui| {
-            let id = ui.scope_id().with(("attvals", ids, tag));
+            let id = base.with(("attvals", ids, tag));
             if !editable {
                 // A row that turned read-only keeps no text typed while it could be edited.
                 if let Some(p) = ui.data(|d| d.get_temp::<PendingMulti>(id)) {

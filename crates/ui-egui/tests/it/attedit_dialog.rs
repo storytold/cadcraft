@@ -700,3 +700,19 @@ fn a_pending_value_for_several_references_notices_a_change_to_one_of_two_equal_t
     assert_eq!(seen, ["x", "y"], "the pending text was not written");
     assert!(told_the_value_was_not_applied(&harness), "the user is told: {:?}", harness.state().session.log.last());
 }
+
+/// Text waiting in the field of one tag of several references is reported when no reference has the tag any more.
+#[test]
+fn a_pending_value_for_several_references_is_reported_when_every_reference_loses_the_tag() {
+    let (mut app, a) = app_with_reference();
+    let r = app.run("insert", json!({ "name": "Tag", "at": [200, 0] })).unwrap();
+    let b = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![a, b]);
+    let mut harness = palette(app);
+    harness.run();
+    type_pending(&mut harness, "n", "EG");
+    harness.state_mut().run("battman", json!({ "name": "Tag", "action": "remove", "tag": "NOTE" })).unwrap();
+    harness.run();
+    assert!(told_the_value_was_not_applied(&harness), "the removal is reported: {:?}", harness.state().session.log.last());
+    assert!(!fields(&harness).iter().any(|f| f == "EG"), "the pending text is gone: {:?}", fields(&harness));
+}
