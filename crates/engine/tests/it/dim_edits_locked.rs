@@ -174,6 +174,38 @@ fn edits_of_one_dimension_outside_the_working_set_say_so() {
     }
 }
 
+/// DIMJOGLINE and a DIMBREAK by two points refuse such a dimension before they ask for points, and
+/// another dimension can be selected in the same command. Kept, every point given after it was
+/// refused.
+#[test]
+fn the_prompts_for_one_dimension_ask_for_another_after_a_refusal() {
+    let pick = |s: &mut Session, h: &String| s.input(Input::Pick(vec![Handle::parse_hex(h).unwrap()])).unwrap();
+    let said = |s: &Session, from: usize| s.log[from..].iter().any(|l| l.contains("locked layer"));
+    for id in ["dimjogline", "dimbreak"] {
+        let (mut s, [_, free, held]) = drawing();
+        lock(&mut s, &held);
+        let before = [dim(&s, &free), dim(&s, &held)];
+        s.start(id).unwrap();
+        let from = s.log.len();
+        pick(&mut s, &held);
+        if id == "dimbreak" {
+            s.input(Input::Keyword("Manual".into())).unwrap();
+        }
+        assert!(said(&s, from), "{id}: {:?}", s.log);
+        pick(&mut s, &free);
+        if id == "dimbreak" {
+            s.input(Input::Keyword("Manual".into())).unwrap();
+        }
+        s.input(Input::Point(Vec2::new(4.0, 23.0))).unwrap();
+        if id == "dimbreak" {
+            s.input(Input::Point(Vec2::new(6.0, 23.0))).unwrap();
+        }
+        assert!(s.running.is_none(), "{id}: {}", s.prompt_text());
+        assert_ne!(dim(&s, &free), before[0], "{id}");
+        assert_eq!(dim(&s, &held), before[1], "{id}");
+    }
+}
+
 /// Save as New Style at the prompts refuses such a dimension when it is given. Refused only at
 /// the name, every name typed after it was refused too and the command had to be cancelled.
 #[test]

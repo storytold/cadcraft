@@ -453,7 +453,12 @@ impl Interactive for JogLineM {
                         run_jogline(s, &json!({ "handle": h.hex(), "remove": true }))?;
                         return Ok(Step::Done);
                     }
-                    Some(h) => self.dim = Some(h),
+                    Some(h) => {
+                        // Refused here, the prompt asks for another dimension; kept, every jog
+                        // location given after it would be refused.
+                        LeftOut::refuse(s, h)?;
+                        self.dim = Some(h);
+                    }
                     None if hs.is_empty() => {}
                     None => s.echo("Select a linear or aligned dimension."),
                 }
@@ -673,7 +678,15 @@ impl Interactive for DimBreakM {
         match i {
             Input::Keyword(k) if k == "Auto" => return self.run(s, json!({ "mode": "auto" })),
             Input::Keyword(k) if k == "Remove" => return self.run(s, json!({ "mode": "remove" })),
-            Input::Keyword(k) if k == "Manual" => self.manual_mode = true,
+            Input::Keyword(k) if k == "Manual" => {
+                // A break by two points is made on the first dimension. One that may not be
+                // changed is refused before the points are asked for, and another can be selected.
+                if let Some(Err(e)) = self.dims.first().map(|h| LeftOut::refuse(s, *h)) {
+                    self.dims.clear();
+                    return Err(e);
+                }
+                self.manual_mode = true;
+            }
             Input::Pick(hs) => {
                 for h in hs {
                     if !self.dims.contains(&h) && !self.objects.contains(&h) {
