@@ -658,3 +658,22 @@ fn input_in_the_frame_a_pending_value_goes_stale_reaches_no_attribute() {
         "a later edit reaches the right attribute"
     );
 }
+
+/// Text waiting in the Properties field of one tag of several references does not overwrite a value
+/// one of them was given from elsewhere.
+#[test]
+fn a_pending_value_for_several_references_does_not_overwrite_an_edit_from_elsewhere() {
+    let (mut app, a) = app_with_reference();
+    let r = app.run("insert", json!({ "name": "Tag", "at": [200, 0], "attribs": { "NO": "7" } })).unwrap();
+    let b = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    app.session.set_selection(vec![a, b]);
+    let mut harness = palette(app);
+    harness.run();
+    type_pending(&mut harness, "7", "EG");
+    harness.state_mut().run("attedit", json!({ "handle": a.hex(), "at": { "0": "8" } })).unwrap();
+    harness.run();
+    harness.key_press(egui::Key::Enter);
+    harness.run();
+    assert_eq!((value(harness.state(), a, "NO"), value(harness.state(), b, "NO")), ("8".into(), "7".into()), "the pending text was not written");
+    assert!(told_the_value_was_not_applied(&harness), "the user is told: {:?}", harness.state().session.log.last());
+}

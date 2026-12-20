@@ -449,3 +449,29 @@ fn attedit_among_several_handles_leaves_locked_references_alone_and_refuses_a_ba
     assert!(s.execute("attedit", &json!({"handles": [b.hex()], "values": {"T": "x"}})).is_err());
     assert!(s.execute("attedit", &json!({"handles": [a.hex(), b.hex()], "at": {"0": "x"}})).is_err());
 }
+
+#[test]
+fn attedit_among_several_handles_checks_every_value_and_names_only_tags_no_reference_has() {
+    let mut s = with_block();
+    // A second block whose only attribute, V, no reference of the first has.
+    s.execute("attdef", &json!({"tag": "V", "default": "v", "at": [0, 1]})).unwrap();
+    s.execute("line", &json!({"points": [[0, 0], [10, 0]]})).unwrap();
+    let hs: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+    s.execute("block", &json!({"name": "C", "base": [0, 0], "handles": hs, "keep": "delete"})).unwrap();
+    let a = handle(&insert(&mut s, 100.0, json!({})));
+    s.execute("layer.new", &json!({"name": "L", "current": true})).unwrap();
+    let c = handle(&s.execute("insert", &json!({"name": "C", "at": [200, 0]})).unwrap());
+    s.execute("layer.set", &json!({"name": "L", "locked": true})).unwrap();
+    let both = json!([a.hex(), c.hex()]);
+    // A value too long for a tag only the locked reference has still refuses the whole request.
+    assert!(s.execute("attedit", &json!({"handles": both, "values": {"T": "x", "V": "x".repeat(70_000)}})).is_err());
+    assert_eq!(value(&s, a, "T"), "one");
+    // That tag exists on a reference, though a locked one, so it is not reported as unknown.
+    let r = s.execute("attedit", &json!({"handles": both, "values": {"T": "x", "V": "y", "W": "z"}})).unwrap();
+    assert_eq!(r["unknownTags"], json!(["W"]));
+    assert_eq!(value(&s, c, "V"), "v");
+    // A place goes with a single `handle`, not with `handles`, even when that holds one reference.
+    assert!(s.execute("attedit", &json!({"handles": [a.hex()], "at": {"0": "z"}})).is_err());
+    assert!(s.execute("attedit", &json!({"handle": a.hex(), "at": {"0": "z"}})).is_ok());
+    assert_eq!(value(&s, a, "T"), "z");
+}

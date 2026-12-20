@@ -97,7 +97,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let mut at: Vec<(usize, String)> = Vec::new();
     if let Some(m) = p.get("at").filter(|v| !v.is_null()) {
         let m = m.as_object().ok_or_else(|| bad("attedit", "`at` must be an object of {index: value}"))?;
-        if !m.is_empty() && hs.len() != 1 {
+        if !m.is_empty() && (hs.len() != 1 || p.get("handles").is_some_and(|v| !v.is_null())) {
             return Err(bad("attedit", "`at` goes with one `handle`: places differ from one reference to the next"));
         }
         for (k, v) in m {
@@ -116,6 +116,9 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         let EntityKind::Insert(ins) = &entity.kind else {
             return Err(bad("attedit", format!("{} is not a block reference", h.hex())));
         };
+        if let Some((_, a)) = ins.attribs.iter().enumerate().find(|(i, a)| given(*i, &a.tag).is_some_and(|v| v.len() > MAX_VALUE)) {
+            return Err(bad("attedit", format!("the value for {} is longer than {MAX_VALUE} bytes", a.tag)));
+        }
         if super::super::curves::is_locked(s, *h) {
             if hs.len() == 1 {
                 return Err(bad("attedit", format!("the reference {} is on a locked layer", h.hex())));
@@ -125,9 +128,6 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         free.push(*h);
         if let Some((i, _)) = at.iter().find(|(i, _)| *i >= ins.attribs.len()) {
             return Err(bad("attedit", format!("`at`: {i} is not the index of one of the reference's attributes")));
-        }
-        if let Some((_, a)) = ins.attribs.iter().enumerate().find(|(i, a)| given(*i, &a.tag).is_some_and(|v| v.len() > MAX_VALUE)) {
-            return Err(bad("attedit", format!("the value for {} is longer than {MAX_VALUE} bytes", a.tag)));
         }
         for (_, a) in ins.attribs.iter().enumerate().filter(|(i, a)| a.constant && given(*i, &a.tag).is_some()) {
             if !constant.iter().any(|t| t.eq_ignore_ascii_case(&a.tag)) {
@@ -152,7 +152,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
             }
         })?;
     }
-    let mut r = with_unknown_tags_of_all(s, &free, &vals, json!({ "changed": n }));
+    let mut r = with_unknown_tags_of_all(s, &hs, &vals, json!({ "changed": n }));
     if locked > 0 {
         if let Some(o) = r.as_object_mut() {
             o.insert("locked".into(), json!(locked));

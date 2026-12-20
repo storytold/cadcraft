@@ -689,6 +689,42 @@ fn attr_field(ui: &mut egui::Ui, id: egui::Id, a: &cadcraft_engine::AttributeRow
     (resp.lost_focus() && buf != a.value).then_some(buf)
 }
 
+/// Text waiting in a Properties field of several block references, kept with the values the references
+/// had under that tag when it was typed: `seen` is each reference's value (None where it has no such
+/// attribute), `shown` what the field showed.
+#[derive(Clone)]
+struct PendingMulti {
+    seen: Vec<Option<String>>,
+    shown: String,
+    text: String,
+}
+
+/// [`edit_field`] for one tag of several block references. Pending text is bound to the values the
+/// references had when it was typed: when any of them changed since (an ATTEDIT, an undo) the text
+/// is dropped and `stale` set, as [`attr_field`] does for one reference, rather than written over the
+/// new values.
+fn several_attr_field(ui: &mut egui::Ui, id: egui::Id, shown: &str, seen: &[Option<String>], stale: &mut bool) -> Option<String> {
+    let te = id.with("te");
+    let w = ui.available_width() - 10.0;
+    let pending = ui.data(|d| d.get_temp::<PendingMulti>(id));
+    if let Some(p) = pending.as_ref().filter(|p| p.seen != seen) {
+        *stale |= p.text != p.shown;
+        ui.data_mut(|d| d.remove::<PendingMulti>(id));
+        ui.memory_mut(|m| m.surrender_focus(te));
+        let mut buf = shown.to_string();
+        ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()).interactive(false));
+        return None;
+    }
+    let mut buf = pending.map_or_else(|| shown.to_string(), |p| p.text);
+    let resp = ui.add_sized([w, 20.0], egui::TextEdit::singleline(&mut buf).id(te).font(crate::theme::body()));
+    if ui.memory(|m| m.has_focus(te)) {
+        ui.data_mut(|d| d.insert_temp(id, PendingMulti { seen: seen.to_vec(), shown: shown.to_string(), text: buf.clone() }));
+    } else {
+        ui.data_mut(|d| d.remove::<PendingMulti>(id));
+    }
+    (resp.lost_focus() && buf != shown).then_some(buf)
+}
+
 /// Drop pending text when the row changed or disappeared. Return true if the field must ignore this frame's input.
 fn take_stale_pending(ui: &mut egui::Ui, id: egui::Id, current: Option<&cadcraft_engine::AttributeRow>, stale: &mut bool) -> bool {
     let pending = ui.data(|d| d.get_temp::<PendingAttr>(id));
@@ -1027,10 +1063,10 @@ fn several_attribute_rows(
     sel: &[cadcraft_engine::doc::Handle],
     memo: &SelectionMemo,
     ids: &[String],
-    att_set: &mut Option<Value>,
+    (att_set, stale): (&mut Option<Value>, &mut bool),
     group: &dyn Fn(&mut egui::Ui, &str),
 ) {
-    let rows: Vec<(String, String, bool)> = memo.get("insert.attributes", || {
+    let rows: Vec<(String, String, bool, Vec<Option<String>>)> = memo.get("insert.attributes", || {
         // Per tag: each reference's value (None where it has no such attribute) and whether any
         // of them can be edited here.
         let mut rows: Vec<(String, Vec<Option<String>>, bool)> = Vec::new();
@@ -1056,7 +1092,7 @@ fn several_attribute_rows(
             .map(|(tag, values, editable)| {
                 let first = values.first().cloned().flatten();
                 let shared = first.filter(|v| v != VARIES && values.iter().all(|x| x.as_deref() == Some(v.as_str())));
-                (tag, shared.unwrap_or_else(|| VARIES.to_string()), editable)
+                (tag, shared.unwrap_or_else(|| VARIES.to_string()), editable, values)
             })
             .collect()
     });
@@ -1064,11 +1100,11 @@ fn several_attribute_rows(
         return;
     }
     group(ui, "Attributes");
-    for (tag, value, editable) in &rows {
+    for (tag, value, editable, seen) in &rows {
         data_row(ui, tag, |ui| {
             if !editable {
                 value_box(ui, &value.replace('\n', " "), false, false);
-            } else if let Some(v) = edit_field(ui, ui.scope_id().with(("attvals", ids, tag)), value.clone()) {
+            } else if let Some(v) = several_attr_field(ui, ui.scope_id().with(("attvals", ids, tag)), value, seen, stale) {
                 *att_set = Some(json!({ "handles": ids, "values": { tag.clone(): v } }));
             }
         });
@@ -1766,7 +1802,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                 num(ui, "Rotation", "rotation", rotation, &mut set, &mut bad, ids);
                 let scale = shared("insert.scale", &|k| if let EntityKind::Insert(i) = k { Some(realx(i.scale.x)) } else { None });
                 num(ui, "Scale", "scale", scale, &mut set, &mut bad, ids);
-                several_attribute_rows(ui, d, &sel, &memo, ids, &mut att_set, &group);
+                several_attribute_rows(ui, d, &sel, &memo, ids, (&mut att_set, &mut att_stale), &group);
             }
             _ => {}
         }
