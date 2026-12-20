@@ -594,7 +594,9 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                 Key::ArrowLeft | Key::ArrowRight | Key::Home | Key::End if !modifiers.any() => app.cmd.move_caret(key),
                 Key::Tab => tab(app),
                 Key::Delete if !modifiers.any() && app.cmd.caret() < app.cmd.buffer.len() => app.cmd.delete_forward(),
-                Key::Delete if app.cmd.buffer.is_empty() && !app.session.prompting() => {
+                // A held Delete's repeats stay with the command line: holding it to erase typed text
+                // can't run on into the drawing, as with Backspace on a Mac.
+                Key::Delete if !repeat && app.cmd.buffer.is_empty() && !app.session.prompting() => {
                     let _ = app.run("erase.selection", serde_json::json!({}));
                 }
                 _ => {}
@@ -1320,6 +1322,29 @@ mod autocomplete_tests {
         app.cmd.history = vec!["circle".into()];
         frame(&mut app, &ctx, vec![key(Key::Home, M::NONE), key(Key::ArrowUp, M::NONE), Text("x".into())]);
         assert_eq!(app.cmd.buffer, "circlex");
+    }
+
+    /// A held Delete that erased the typed text stays with the command line: its repeats do not run
+    /// on into the drawing, where a fresh press erases the selected objects.
+    #[test]
+    fn a_held_delete_that_cleared_the_text_does_not_erase_the_selection() {
+        use egui::Event::Text;
+        use egui::Modifiers as M;
+        let mut app = app();
+        let ctx = keyboard_context(&mut app);
+        app.cmdline("line 0,0 10,0");
+        app.cmdline("");
+        let line = app.session.doc().ok().and_then(|d| d.model.iter().last().map(|e| e.handle)).expect("a line");
+        let there = |app: &CadApp| app.session.doc().is_ok_and(|d| d.entity(line).is_some());
+        app.session.set_selection(vec![line]);
+        let held = || egui::Event::Key { key: Key::Delete, physical_key: None, pressed: true, repeat: true, modifiers: M::NONE };
+        frame(&mut app, &ctx, vec![Text("li".into()), key(Key::Home, M::NONE), key(Key::Delete, M::NONE), held(), held(), held()]);
+        assert!(app.cmd.buffer.is_empty());
+        assert!(there(&app), "the held key erased the selected line");
+        // Released and pressed again with nothing typed, the key is the drawing's.
+        let released = egui::Event::Key { key: Key::Delete, physical_key: None, pressed: false, repeat: false, modifiers: M::NONE };
+        frame(&mut app, &ctx, vec![released, key(Key::Delete, M::NONE)]);
+        assert!(!there(&app));
     }
 
     /// The caret belongs to one entry: when the same text comes back after Escape, Enter, a recall
