@@ -245,13 +245,14 @@ fn lwpolyline(tags: &[Tag], c: &mut Common, t: &T) -> Option<EntityKind> {
     crate::dxf_region::from_polyline(tags, pl)
 }
 
-fn spline(t: &T) -> Spline {
+fn spline(t: &T, from_dwg: bool) -> Spline {
     let degree = t.i(71).unwrap_or(3).clamp(1, 10) as usize;
     let knots = t.all_f(40);
     let control = t.pts(10);
     let weights = t.all_f(41);
     let mut fit = t.pts(11);
-    let closed = t.i(70).unwrap_or(0) & 1 != 0;
+    let flags = t.i(70).unwrap_or(0);
+    let closed = flags & 1 != 0;
     // AutoCAD ends a closed spline's fit points with the first again; here it is implied.
     if closed && fit.len() > 3 && fit.first().zip(fit.last()).is_some_and(|(a, b)| a.near(*b, 1e-12)) {
         fit.pop();
@@ -260,16 +261,30 @@ fn spline(t: &T) -> Spline {
     // AutoCAD writes no fit tolerance as 1e-10; read as a tolerance, an approximation could meet it.
     let tolerance = t.fd(44, 0.0);
     let tolerance = if tolerance <= 1e-10 { 0.0 } else { tolerance };
+    // A DWG fit-point record keeps fit data and its knot spacing, not knots: the converter's knots
+    // are its own clamped interpolation, so a square-root or uniform one is rebuilt as ours.
+    let spacing = match flags & 0x1e0 {
+        64 if from_dwg => Some(cadcraft_geom::KnotParam::SqrtChord),
+        128 if from_dwg => Some(cadcraft_geom::KnotParam::Uniform),
+        _ => None,
+    };
     // AutoCAD takes a 12/13 tangent with its length (for a closed spline, its tangent where it
     // closes), keeps it through fit-point edits and writes it back as it read it.
-    let fit_opts = cadcraft_geom::FitOptions { knots: Default::default(), start_tangent: tangent(12), end_tangent: tangent(13), tolerance }
+    let fit_opts = cadcraft_geom::FitOptions { knots: spacing.unwrap_or_default(), start_tangent: tangent(12), end_tangent: tangent(13), tolerance }
         .sanitized_keeping_length();
     let mut sp = Spline { degree, knots, control, weights, fit: fit.clone(), closed, fit_opts };
-    if !sp.is_valid() && fit.len() >= 2 {
+    // Rebuilt only while the fitter passes through the points: an open fit of up to
+    // MAX_INTERP_POINTS, a closed one of one fewer (its fallback adds a point). Above that it makes
+    // them control points, so the converter's curve, which passes through them, is kept with the
+    // spacing for later refits. The cap also bounds the work the rebuild adds to reading the
+    // converter's output.
+    let most = cadcraft_geom::MAX_INTERP_POINTS - usize::from(closed);
+    let rebuilt = (2..=most).contains(&fit.len());
+    if spacing.is_some() && rebuilt || !sp.is_valid() && fit.len() >= 2 {
         sp = Spline::fit_with_end_derivatives(&fit, sp.closed, fit_opts);
     } else if !sp.is_valid() && sp.control.len() >= 2 {
         sp = Spline::from_control(sp.control.clone(), degree);
-    } else if fit.len() >= 3 {
+    } else if spacing.is_none() && fit.len() >= 3 {
         // DXF keeps the knots, not how they were spaced: recover it for later refits.
         sp.fit_opts.knots = sp.infer_knot_param();
     }
@@ -311,12 +326,12 @@ pub(super) fn entity_with_table_budget(
         "ARC" => EntityKind::Arc(arc(&c, &t)),
         "ELLIPSE" => EntityKind::Ellipse(ellipse(&c, &t)),
         "LWPOLYLINE" => lwpolyline(tags, &mut c, &t)?,
-        "SPLINE" => EntityKind::Spline(spline(&t)),
+        "SPLINE" => EntityKind::Spline(spline(&t, from_dwg)),
         "HELIX" => EntityKind::Helix(helix(tags)),
         "RAY" => EntityKind::Ray(RayLine { base: t.p(10), dir: t.p(11) }),
         "XLINE" => EntityKind::XLine(RayLine { base: t.p(10), dir: t.p(11) }),
         "TEXT" => {
-            let mut tx = text_from(&t);
+            let mut tx = text_from(&t, false);
             let n = c.extrusion;
             // A text in a tilted plane: its insertion point, alignment point and rotation are in that
             // plane's OCS, so reading them as WCS ones puts the text millions of units away in a
@@ -912,7 +927,7 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilt
             let (own, embedded) = split_embedded(t2);
             let multiline = multiline_attrib(embedded, &common(&tt));
             let own = T(own);
-            let mut text = text_from(&own);
+            let mut text = text_from(&own, true);
             // An ATTRIB keeps no plane of its own: one in a tilted plane is drawn as seen from above,
             // unless its reference is left in its own tilted plane.
             if !left_tilted {

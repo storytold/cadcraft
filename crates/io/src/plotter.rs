@@ -136,12 +136,14 @@ fn svg(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let Space::Model = space else {
         let (sheet, page) = sheet(d, space, &o)?;
         let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
+        let table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new);
         let ropts = cadcraft_render::Options {
             transparency,
             lineweights: o.lineweights.unwrap_or(page.lineweights),
-            plot_style_table: cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new),
+            plot_style_table: table,
             ..Default::default()
         };
+        // Plot the layout with the same frame visibility as PDF and PNG.
         let list = cadcraft_render::build_plot(d, space, &ropts);
         return Ok((crate::svg::export_list(&list, Some(sheet.bounds())).into_bytes(), list.undashed));
     };
