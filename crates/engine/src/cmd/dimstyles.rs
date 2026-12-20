@@ -21,7 +21,8 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimstyle.saveas", "Save as New Style...", run_save_as)
             .params(
                 "{handle? (default: the first selected dimension), name} → {style, handle} (a new dimension style with the dimension's \
-                 settings, overrides included; the dimension takes it and its overrides are cleared; the current style is unchanged)",
+                 settings, overrides included; the dimension takes it and its overrides are cleared; the current style is unchanged; a dimension on a \
+                 locked layer is refused)",
             )
             .interactive(|_| Ok(Box::new(SaveAsM::default()))),
     ]
@@ -47,6 +48,10 @@ fn new_name(s: &Session, name: &str) -> Result<String> {
 
 /// Make style `name` from dimension `h`'s settings and give it to the dimension.
 fn save_as(s: &mut Session, h: Handle, name: &str) -> Result<Value> {
+    // The dimension takes the new style, so one that may not be changed makes none.
+    if curves::is_locked(s, h) {
+        return Err(other("The object is on a locked layer."));
+    }
     let name = new_name(s, name)?;
     let d = s.doc_mut()?;
     let Some(EntityKind::Dimension(dm)) = d.entity(h).map(|e| e.kind.clone()) else { return Err(bad("dimstyle.saveas", "not a dimension")) };

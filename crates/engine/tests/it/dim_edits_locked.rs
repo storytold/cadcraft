@@ -1,0 +1,152 @@
+//! The commands that edit dimensions leave one on a locked layer as it is and say how many they
+//! left, as DIMOVERRIDE and `properties.set` do.
+use cadcraft_engine::doc::{Dimension, EntityKind, Handle};
+use cadcraft_engine::{Input, Session};
+use serde_json::{Value, json};
+
+fn dim(s: &Session, h: &str) -> Dimension {
+    match &s.doc().unwrap().entity(Handle::parse_hex(h).unwrap()).unwrap().kind {
+        EntityKind::Dimension(d) => d.clone(),
+        other => panic!("not a dimension: {other:?}"),
+    }
+}
+
+/// Three linear dimensions one above the other, each over the line it measures, and one upright
+/// line that crosses all three dimension lines.
+fn drawing() -> (Session, [String; 3]) {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[3, -10], [3, 60]] })).unwrap();
+    let dims = [0, 20, 40].map(|y| {
+        s.execute("line", &json!({ "points": [[0, y], [10, y]] })).unwrap();
+        s.execute("dimlinear", &json!({ "p1": [0, y], "p2": [10, y], "at": [5, y + 3] })).unwrap();
+        s.doc().unwrap().model.last().unwrap().handle.hex()
+    });
+    (s, dims)
+}
+
+fn with_handles(p: &Value, hs: &[&String]) -> Value {
+    let mut p = p.clone();
+    p["handles"] = json!(hs);
+    p
+}
+
+fn lock(s: &mut Session, h: &String) {
+    s.execute("properties.set", &json!({ "handles": [h], "layer": "HELD" })).unwrap();
+    s.execute("layer.set", &json!({ "name": "HELD", "locked": true })).unwrap();
+}
+
+fn steps(s: &Session) -> (usize, usize) {
+    (s.state().unwrap().undo.len(), s.state().unwrap().redo.len())
+}
+
+/// Each command that edits the dimensions given to it: what is run on the dimensions first, so
+/// that the command has something to change, then the command.
+fn commands() -> Vec<(&'static str, Vec<(&'static str, Value)>, Value)> {
+    let turned = ("dimtedit", json!({ "mode": "angle", "angle": 30 }));
+    let new_style = ("-dimstyle", json!({ "option": "save", "name": "NEW" }));
+    vec![
+        ("dimedit", vec![], json!({ "mode": "new", "text": "about <>" })),
+        ("dimedit", vec![], json!({ "mode": "rotate", "angle": 45 })),
+        ("dimedit", vec![], json!({ "mode": "oblique", "angle": 60 })),
+        ("dimedit", vec![turned.clone()], json!({ "mode": "home" })),
+        ("dimedit.oblique", vec![], json!({ "angle": 60 })),
+        ("dimtedit", vec![], json!({ "at": [2, 100] })),
+        ("dimtedit", vec![], json!({ "mode": "angle", "angle": 45 })),
+        ("dimtedit.home", vec![turned.clone()], json!({})),
+        ("dimtedit.angle", vec![], json!({ "angle": 45 })),
+        ("dimtedit.left", vec![], json!({})),
+        ("dimtedit.center", vec![("dimtedit.left", json!({}))], json!({})),
+        ("dimtedit.right", vec![], json!({})),
+        ("dimspace", vec![], json!({ "spacing": 7 })),
+        ("dimdisassociate", vec![], json!({})),
+        ("dimreassociate", vec![("dimdisassociate", json!({}))], json!({})),
+        ("dimbreak", vec![], json!({ "mode": "auto" })),
+        ("dimbreak", vec![("dimbreak", json!({ "mode": "auto" }))], json!({ "mode": "remove" })),
+        ("diminspect", vec![], json!({ "label": "A" })),
+        ("diminspect", vec![("diminspect", json!({}))], json!({ "remove": true })),
+        ("dimstyle.update", vec![new_style.clone()], json!({})),
+        ("-dimstyle", vec![new_style], json!({ "option": "apply" })),
+    ]
+}
+
+#[test]
+fn dimension_edits_leave_a_dimension_on_a_locked_layer_as_it_is() {
+    for (id, first, params) in commands() {
+        let what = format!("{id} {params}");
+        let (mut s, [base, free, held]) = drawing();
+        for (id, p) in &first {
+            s.execute(id, &with_handles(p, &[&free, &held])).unwrap();
+        }
+        lock(&mut s, &held);
+        let before = [dim(&s, &free), dim(&s, &held)];
+        // DIMSPACE spaces the others from a base dimension, which it does not change.
+        let mut p = params.clone();
+        p["base"] = json!(base);
+
+        let r = s.execute(id, &with_handles(&p, &[&free, &held])).unwrap();
+        assert_eq!(r["locked"], 1, "{what}: {r}");
+        assert!(r["message"].as_str().is_some_and(|m| m.contains("locked layer")), "{what}: {r}");
+        assert_ne!(dim(&s, &free), before[0], "{what}: the free dimension");
+        assert_eq!(dim(&s, &held), before[1], "{what}: the dimension on the locked layer");
+
+        // With nothing it may change, it changes nothing and makes no undo step: one would drop
+        // what can be redone.
+        s.execute("circle", &json!({ "center": [50, 50], "radius": 1 })).unwrap();
+        s.undo().unwrap();
+        let history = steps(&s);
+        assert!(history.1 > 0, "the undone circle can be redone");
+        let r = s.execute(id, &with_handles(&p, &[&held])).unwrap();
+        assert_eq!(r["locked"], 1, "{what}: {r}");
+        assert_eq!(dim(&s, &held), before[1], "{what}");
+        assert_eq!(steps(&s), history, "{what}: undo and redo steps after changing nothing");
+
+        // Unlocked, it takes the change.
+        s.execute("layer.set", &json!({ "name": "HELD", "locked": false })).unwrap();
+        let r = s.execute(id, &with_handles(&p, &[&held])).unwrap();
+        assert!(r.get("message").is_none_or(|m| !m.as_str().unwrap_or("").contains("locked layer")), "{what}: {r}");
+        assert_ne!(dim(&s, &held), before[1], "{what}");
+    }
+}
+
+/// The commands that take one dimension refuse one on a locked layer, as the other commands for
+/// one object do, and change nothing: no style is made either.
+#[test]
+fn edits_of_one_dimension_refuse_one_on_a_locked_layer() {
+    for (id, params) in [
+        ("dimjogline", json!({})),
+        ("dimbreak", json!({ "mode": "manual", "first": [4, 43], "second": [6, 43] })),
+        ("dimstyle.saveas", json!({ "name": "FROM-DIM" })),
+    ] {
+        let what = format!("{id} {params}");
+        let (mut s, [_, _, held]) = drawing();
+        lock(&mut s, &held);
+        let before = dim(&s, &held);
+        let (styles, history) = (s.doc().unwrap().dim_styles.len(), steps(&s));
+        let p = with_handles(&params, &[&held]);
+
+        let e = s.execute(id, &p).unwrap_err().to_string();
+        assert!(e.contains("locked layer"), "{what}: {e}");
+        assert_eq!(dim(&s, &held), before, "{what}");
+        assert_eq!(s.doc().unwrap().dim_styles.len(), styles, "{what}: dimension styles");
+        assert_eq!(steps(&s), history, "{what}: undo and redo steps");
+
+        s.execute("layer.set", &json!({ "name": "HELD", "locked": false })).unwrap();
+        s.execute(id, &p).unwrap();
+        assert_ne!(dim(&s, &held), before, "{what}");
+    }
+}
+
+/// At the prompts the count alone would hide it, so the command line says what was left.
+#[test]
+fn the_command_line_says_that_a_dimension_was_on_a_locked_layer() {
+    let (mut s, [_, free, held]) = drawing();
+    lock(&mut s, &held);
+    let before = [dim(&s, &free), dim(&s, &held)];
+    s.script("dimedit r 15\n").unwrap();
+    s.input(Input::Pick([&free, &held].map(|h| Handle::parse_hex(h).unwrap()).to_vec())).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(s.log.iter().any(|l| l.contains("locked layer")), "{:?}", s.log);
+    assert_ne!(dim(&s, &free), before[0]);
+    assert_eq!(dim(&s, &held), before[1]);
+}

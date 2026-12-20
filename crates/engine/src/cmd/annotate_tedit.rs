@@ -25,7 +25,10 @@ impl TEditM {
         if let Some(o) = p.as_object_mut() {
             o.insert("handles".into(), json!([h.hex()]));
         }
-        run_dimtedit(s, &p)?;
+        let r = run_dimtedit(s, &p)?;
+        if let Some(m) = r.get("message").and_then(Value::as_str) {
+            s.echo(m.to_string());
+        }
         Ok(Step::Done)
     }
 }
