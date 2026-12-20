@@ -76,6 +76,16 @@ fn offset_of(a: Vec2, b: Vec2, at: Vec2) -> f64 {
     if len <= 1e-12 { 0.0 } else { (d.x * (at.y - a.y) - d.y * (at.x - a.x)) / len }
 }
 
+/// Only model-space objects belong to the block being edited.
+fn validate_block_targets(d: &Drawing, cmd: &str, handles: &[Handle]) -> Result<()> {
+    let owned: std::collections::HashSet<Handle> = d.model.iter().map(|e| e.handle).collect();
+    let missing: Vec<String> = handles.iter().filter(|h| !owned.contains(h)).map(|h| h.hex()).collect();
+    if !missing.is_empty() {
+        return Err(bad(cmd, format!("no such object in the block: {}", missing.join(", "))));
+    }
+    Ok(())
+}
+
 fn run_bparameter(s: &mut Session, p: &Value) -> Result<Value> {
     let (block, base) = editing(s)?;
     if str_param(p, "type") == Some("repeat") {
@@ -87,7 +97,17 @@ fn run_bparameter(s: &mut Session, p: &Value) -> Result<Value> {
             .filter(|n| n.is_finite() && *n > 0.)
             .ok_or_else(|| bad("bparameter", "positive spacing required"))?;
         let angle = p.get("angle").and_then(Value::as_f64).filter(|n| n.is_finite()).ok_or_else(|| bad("bparameter", "direction angle required"))?;
-        let handles = crate::cmd::targets(s, p)?.into_iter().map(|h| h.hex()).collect::<Vec<_>>();
+        let targets = crate::cmd::targets(s, p)?;
+        let d = s.doc()?;
+        validate_block_targets(d, "bparameter", &targets)?;
+
+        let selected: std::collections::HashSet<Handle> = targets.iter().copied().collect();
+
+        if dynamic_block(d, &block).is_some_and(|m| m.actions.iter().any(|a| a.selection.iter().any(|h| selected.contains(h)))) {
+            return Err(bad("bparameter", "Repeat would replace objects used by an existing dynamic action. The block was left unchanged."));
+        }
+
+        let handles = targets.into_iter().map(|h| h.hex()).collect::<Vec<_>>();
         return crate::cmd::array::run_arrayrect(
             s,
             &json!({"handles": handles, "cols":count,"rows":1,"colSpacing":spacing,"axisAngle":angle,"associative":true}),
@@ -336,10 +356,7 @@ fn add(
     if handles.len() > cadcraft_doc::dynblock::MAX_ACTION_ITEMS {
         return Err(bad("baction", "too many objects"));
     }
-    let missing: Vec<String> = handles.iter().filter(|h| s.doc().ok().and_then(|d| d.entity(**h)).is_none()).map(|h| h.hex()).collect();
-    if !missing.is_empty() {
-        return Err(bad("baction", format!("no such object in the block: {}", missing.join(", "))));
-    }
+    validate_block_targets(s.doc()?, "baction", handles)?;
     let shown = match param {
         Followed::Linear { base: b, end, .. } => {
             if point == ParamPoint::Base {

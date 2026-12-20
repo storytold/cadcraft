@@ -681,3 +681,96 @@ fn bvstate_updates_lookup_rows_and_rolls_back_failed_operations() {
 
     assert_eq!(read_rows(&s), vec![rows[0].clone()]);
 }
+
+#[test]
+fn dynamic_authoring_rejects_external_targets() {
+    let mut s = Session::new();
+    let (r, _, i) = boxed(&mut s);
+    s.execute("bedit", &json!({"name": "Box"})).unwrap();
+    s.execute(
+        "bparameter",
+        &json!({
+            "type": "linear", "start": [0, 0], "end": [10, 0]
+        }),
+    )
+    .unwrap();
+
+    assert!(
+        s.execute(
+            "baction",
+            &json!({
+                "parameter": "Distance1", "type": "move",
+                "handles": [r, i]
+            })
+        )
+        .is_err()
+    );
+
+    assert!(
+        s.execute(
+            "bparameter",
+            &json!({
+                "type": "repeat", "angle": 0, "spacing": 20,
+                "count": 3, "handles": [r, i]
+            })
+        )
+        .is_err()
+    );
+
+    let m = dynamic_block(s.doc().unwrap(), "Box").unwrap();
+    assert!(m.actions.is_empty());
+    assert!(s.doc().unwrap().model.iter().any(|e| e.handle == h(&r)));
+}
+
+#[test]
+fn dynamic_repeat_preserves_existing_action_targets() {
+    let mut s = Session::new();
+    let (r, c, _) = boxed(&mut s);
+    s.execute("bedit", &json!({"name": "Box"})).unwrap();
+
+    s.execute(
+        "bparameter",
+        &json!({
+            "type": "linear", "start": [0, 0], "end": [10, 0]
+        }),
+    )
+    .unwrap();
+
+    s.execute(
+        "baction",
+        &json!({
+            "parameter": "Distance1", "type": "move",
+            "handles": [r]
+        }),
+    )
+    .unwrap();
+
+    let before = s.doc().unwrap().model.len();
+
+    assert!(
+        s.execute(
+            "bparameter",
+            &json!({
+                "type": "repeat", "angle": 0, "spacing": 20,
+                "count": 3, "handles": [r]
+            })
+        )
+        .is_err()
+    );
+
+    assert_eq!(s.doc().unwrap().model.len(), before);
+    assert!(s.doc().unwrap().model.iter().any(|e| e.handle == h(&r)));
+
+    s.execute(
+        "bparameter",
+        &json!({
+            "type": "repeat", "angle": 0, "spacing": 20,
+            "count": 3, "handles": [c]
+        }),
+    )
+    .unwrap();
+
+    let m = dynamic_block(s.doc().unwrap(), "Box").unwrap();
+    assert_eq!(m.actions[0].selection, vec![h(&r)]);
+    assert!(s.doc().unwrap().model.iter().any(|e| e.handle == h(&r)));
+}
