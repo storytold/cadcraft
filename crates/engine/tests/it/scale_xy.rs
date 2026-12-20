@@ -471,3 +471,47 @@ fn overlapping_hatch_keeps_correct_face_after_rotated_scale() {
     s.undo().unwrap();
     assert!((area(&s) - 4.).abs() < 1e-7);
 }
+
+#[test]
+fn clipped_viewport_and_boundary_reject_scale_xy() {
+    let mut s = Session::new();
+    s.new_drawing(true);
+    s.execute("layout.set", &json!({"name":"Layout1"})).unwrap();
+
+    let r = s
+        .execute(
+            "mview",
+            &json!({
+                "option":"polygonal",
+                "points":[[10,10],[110,10],[110,60],[60,60],[60,110],[10,110]]
+            }),
+        )
+        .unwrap();
+
+    let viewport = r["viewport"].as_str().unwrap();
+    let boundary = r["boundary"].as_str().unwrap();
+
+    let snapshot = |s: &Session| format!("{:?}", s.doc().unwrap().layout("Layout1").unwrap().entities.iter().collect::<Vec<_>>());
+
+    let before = snapshot(&s);
+
+    for copy in [false, true] {
+        for handle in [boundary, viewport] {
+            assert!(
+                s.execute(
+                    "scale",
+                    &json!({
+                        "handles":[handle],
+                        "base":[0,0],
+                        "x":2,
+                        "y":3,
+                        "copy":copy
+                    })
+                )
+                .is_err()
+            );
+
+            assert_eq!(snapshot(&s), before);
+        }
+    }
+}

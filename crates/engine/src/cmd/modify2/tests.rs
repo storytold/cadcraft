@@ -1,7 +1,8 @@
 use cadcraft_doc::{EntityKind, Handle, Space};
-use cadcraft_geom::{Arc, Polyline, Vec2};
+use cadcraft_geom::{Arc, Line, Polyline, Segment, Vec2};
 use serde_json::{Value, json};
 
+use super::Chain;
 use crate::Session;
 
 fn last(s: &Session) -> EntityKind {
@@ -1142,4 +1143,206 @@ fn stretch_arcs_bulges_and_splines_match_autocad() {
     let p = pline(&mut s, json!([{"p": [0, 0], "bulge": 0.5}, [10, 0], [20, 0]]), false);
     s.execute("stretch", &json!({"window": [[9, -1], [11, 1]], "delta": [-10, 0]})).unwrap();
     assert_eq!(poly(&kind(&s, &p)).vertices.iter().map(|v| v.bulge).collect::<Vec<_>>(), [0.0, 0.0, 0.0]);
+}
+
+/// A number in [0, 1) from a fixed-seed generator, for the PEDIT Join corner checks.
+fn unit(seed: &mut u64) -> f64 {
+    *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+    f64::from(u32::try_from(*seed >> 32).unwrap()) / 4_294_967_296.0
+}
+
+/// How far a generated line's end sits off its corner: not at all, up to 0.45 along the line
+/// either way, or up to 0.45 in any direction.
+fn wobble(seed: &mut u64, along: Vec2) -> Vec2 {
+    let r = unit(seed);
+    if r < 0.2 {
+        Vec2::ZERO
+    } else if r < 0.5 {
+        along * (0.9 * unit(seed) - 0.45)
+    } else {
+        let t = unit(seed) * std::f64::consts::TAU;
+        Vec2::new(t.cos(), t.sin()) * (0.45 * unit(seed))
+    }
+}
+
+/// A chain of 2 to 5 lines to join with a fuzz of 1: their ends lie near the corners of a path
+/// whose steps are often shorter than the fuzz and whose turns are often none or slight, each
+/// end off its corner as [`wobble`] puts it, so every gap is within the fuzz. A quarter of those
+/// of three lines or more close.
+fn corner_chain(seed: &mut u64) -> Chain {
+    let r = unit(seed);
+    let n = if r < 0.25 {
+        2
+    } else if r < 0.5 {
+        3
+    } else if r < 0.75 {
+        4
+    } else {
+        5
+    };
+    let closed = n >= 3 && unit(seed) < 0.25;
+    let mut heading = unit(seed) * std::f64::consts::TAU;
+    let mut corners = vec![Vec2::ZERO];
+    for _ in 0..n {
+        let r = unit(seed);
+        let step = if r < 0.35 {
+            0.05 + 0.85 * unit(seed)
+        } else if r < 0.6 {
+            1.0 + 2.0 * unit(seed)
+        } else {
+            3.0 + 17.0 * unit(seed)
+        };
+        let (r, sign) = (unit(seed), if unit(seed) < 0.5 { -1.0 } else { 1.0 });
+        heading += sign
+            * if r < 0.2 {
+                0.0
+            } else if r < 0.45 {
+                0.1 * unit(seed)
+            } else if r < 0.75 {
+                0.1 + 1.4 * unit(seed)
+            } else {
+                1.5 + 1.5 * unit(seed)
+            };
+        let last = corners[corners.len() - 1];
+        corners.push(last + Vec2::new(heading.cos(), heading.sin()) * step);
+    }
+    let segs = (0..n)
+        .map(|k| {
+            let (p, q) = (corners[k], corners[if closed { (k + 1) % n } else { k + 1 }]);
+            let along = (q - p).normalized();
+            let a = p + wobble(seed, along);
+            let b = q + wobble(seed, along);
+            Segment::Line(Line::new(a, if a.dist(b) < 1e-3 { a + along * 0.05 } else { b }))
+        })
+        .collect();
+    Chain { segs, closed }
+}
+
+/// Whether lines `a` and `b`, in a row, meet at a corner by the rule `meet_lines_at_corners`
+/// documents: their ends within the fuzz but apart, their lines crossing where neither end moves
+/// more than ten fuzz distances nor to within a billionth of its line's length of its far end, or
+/// past it.
+fn corner_gap(a: Line, b: Line, fuzz: f64) -> bool {
+    if a.b == b.a || a.b.dist(b.a) > fuzz {
+        return false;
+    }
+    let Some(x) = super::pedit::crossing(a, b) else { return false };
+    let keeps = |far: Vec2, near: Vec2| near.dist(x) <= 10.0 * fuzz && (near - far).dot(x - far) > 1e-9 * (near - far).len2();
+    keeps(a.a, a.b) && keeps(b.b, b.a)
+}
+
+/// Where each of `lines` is among the segments of `out`, the chain they were joined into: a
+/// segment from one line's end to the next one's start, while there are more segments than
+/// lines left, joins two lines that both keep their ends.
+fn segment_of_each(lines: &[Line], out: &Chain) -> Vec<usize> {
+    let (n, mut m) = (lines.len(), 0);
+    let mut at = Vec::new();
+    for k in 0..n {
+        let bridge = |l: &Line| k > 0 && l.a == lines[k - 1].b && l.b == lines[k].a;
+        if out.segs.len() - m > n - k && matches!(out.segs.get(m), Some(Segment::Line(l)) if bridge(l)) {
+            m += 1;
+        }
+        at.push(m);
+        m += 1;
+    }
+    at
+}
+
+/// The span the polyline from `chain` draws for its segment `m`: from that segment's start to
+/// the next one's, or to its own end at the end of an open chain.
+fn drawn(chain: &Chain, m: usize) -> (Vec2, Vec2) {
+    let v: Vec<Vec2> = chain.vertices().iter().map(|v| v.p).collect();
+    (v[m], v[if m + 1 < v.len() { m + 1 } else { 0 }])
+}
+
+/// The rules PEDIT Join's corners keep (#3784, #4151 review), over a few thousand generated
+/// chains of two to five lines with short lines and near-collinear neighbours, joined with a
+/// fuzz of 1, each also the other way round: (a) no line drawn running forward before the
+/// corners (the polyline from each segment's start to the next one's) is drawn running back or
+/// of no length after; (b) a line with a corner that keeps both its ends has both in the
+/// polyline, the end on the corner's side included; (c) the chain the other way round gives the
+/// same segments the other way round. Every chain is checked before the test fails; the counts
+/// are of chains.
+#[test]
+fn pedit_join_corners_keep_their_rules_over_generated_chains() {
+    use super::pedit::meet_lines_at_corners;
+    const CASES: usize = 4000;
+    let fuzz = 1.0;
+    let mut seed = 3784_u64;
+    let (mut back, mut lost, mut order, mut cornered, mut kept, mut bridged) = (Vec::new(), Vec::new(), Vec::new(), 0, 0, 0);
+    for case in 0..CASES {
+        let input = corner_chain(&mut seed);
+        let mut out = input.clone();
+        meet_lines_at_corners(&mut out, fuzz);
+        let reversed = input.reversed();
+        let mut out_reversed = reversed.clone();
+        meet_lines_at_corners(&mut out_reversed, fuzz);
+        let again = out_reversed.reversed();
+        // The same to the last bit; a closed chain may start at another of its segments.
+        let turn = if input.closed { again.segs.iter().position(|s| out.segs.first() == Some(s)).unwrap_or(0) } else { 0 };
+        if again.segs.iter().cycle().skip(turn).take(again.segs.len()).ne(&out.segs) {
+            order.push(case);
+        }
+        let (mut is_back, mut is_lost, mut has_corner, mut has_kept) = (false, false, false, false);
+        for (chain, joined) in [(&input, &out), (&reversed, &out_reversed)] {
+            let lines: Vec<Line> = chain.segs.iter().filter_map(|s| if let Segment::Line(l) = s { Some(*l) } else { None }).collect();
+            let n = lines.len();
+            let at = segment_of_each(&lines, joined);
+            for (k, l) in lines.iter().enumerate() {
+                let dir = l.b - l.a;
+                let ((p, q), (bp, bq)) = (drawn(joined, at[k]), drawn(chain, k));
+                is_back |= (q - p).dot(dir) <= 0.0 && (bq - bp).dot(dir) > 0.0;
+                let after = (k + 1 < n || chain.closed) && corner_gap(*l, lines[(k + 1) % n], fuzz);
+                let before = (k > 0 || chain.closed) && corner_gap(lines[(k + n - 1) % n], *l, fuzz);
+                let whole = matches!(joined.segs.get(at[k]), Some(Segment::Line(m)) if m == l) && (before || after);
+                has_corner |= before || after;
+                has_kept |= whole;
+                is_lost |= whole && after && q != l.b;
+            }
+        }
+        cornered += usize::from(has_corner);
+        bridged += usize::from(out.segs.len() > input.segs.len());
+        kept += usize::from(has_kept);
+        if is_back {
+            back.push(case);
+        }
+        if is_lost {
+            lost.push(case);
+        }
+    }
+    assert!(back.is_empty() && lost.is_empty() && order.is_empty(), "of {CASES} chains, (a) {back:?}\n(b) {lost:?}\n(c) {order:?}");
+    // The chains reach the cases the rules are about.
+    assert!(
+        cornered > CASES / 2 && kept > CASES / 20 && bridged > 0,
+        "{cornered} with a corner, {kept} with a line kept whole, {bridged} with a segment across a gap"
+    );
+}
+
+/// #4151 review: four lines in a row, joined with a fuzz of 1 as drawn. The second, (-0.5,-0.5)
+/// to (0.5,0.5), meets the first, x + y = 0.4, at (0.2,0.2) and the x axis, which the third runs
+/// along, at the origin: going back along it, so it keeps its ends. The third would meet the
+/// fourth (through (2.7,0.5) and (4.7,0.917)) at x = 2.7 - 0.5 / (0.417 / 2), about 0.302, but
+/// would then run from the second's end (0.5,0.5) back to there, so it keeps its ends too, and a
+/// segment joins the two. (PEDIT itself takes the second line the other way round, by its end
+/// nearer the first, and then no line keeps its ends; this is the chain as the review gave it.)
+/// Each line is drawn its own way and the two keep both ends, the chain either way round.
+#[test]
+fn pedit_join_corners_run_a_line_its_own_way_from_a_neighbour_that_keeps_its_ends() {
+    let l = |a: [f64; 2], b: [f64; 2]| Line::new(Vec2::new(a[0], a[1]), Vec2::new(b[0], b[1]));
+    let lines = [l([-0.8, 1.2], [0.2, 0.2]), l([-0.5, -0.5], [0.5, 0.5]), l([-0.2, 0.0], [3.0, 0.0]), l([2.7, 0.5], [4.7, 0.917])];
+    let input = Chain { segs: lines.iter().map(|l| Segment::Line(*l)).collect(), closed: false };
+    for chain in [input.clone(), input.reversed()] {
+        let mut out = chain.clone();
+        super::pedit::meet_lines_at_corners(&mut out, 1.0);
+        let lines: Vec<Line> = chain.segs.iter().filter_map(|s| if let Segment::Line(l) = s { Some(*l) } else { None }).collect();
+        let at = segment_of_each(&lines, &out);
+        let points: Vec<Vec2> = out.vertices().iter().map(|v| v.p).collect();
+        for (k, l) in lines.iter().enumerate() {
+            let (p, q) = drawn(&out, at[k]);
+            assert!((q - p).dot(l.b - l.a) > 0.0, "line {k} drawn from {p:?} to {q:?}: {points:?}");
+        }
+        for l in &lines[1..3] {
+            assert!(points.contains(&l.a) && points.contains(&l.b), "{l:?} keeps its ends: {points:?}");
+        }
+    }
 }

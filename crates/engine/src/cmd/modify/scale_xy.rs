@@ -204,6 +204,9 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         edits.insert(h, scaled(d, e.kind.clone(), &m, x == y)?);
         handles.push(h);
     }
+    if !super::transform::clip_pairs(s, &handles).is_empty() {
+        return Err(bad("scale", "XY does not support clipped viewports or their boundaries"));
+    }
     if !converting.is_empty() {
         check_conversion(d, &converting, &edits, copy)?;
     }
@@ -242,7 +245,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         edits.insert(h, EntityKind::Hatch(fill));
         handles.push(h);
     }
-    let out = super::transform::edit_entities(s, &handles, copy, |e| {
+    let out = super::transform::edit_entities(s, &handles, copy, &[], |e| {
         if let Some(k) = edits.get(&e.handle) {
             e.kind = k.clone();
         }

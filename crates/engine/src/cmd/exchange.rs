@@ -17,6 +17,7 @@ use cadcraft_render::paper::{self, Sheet};
 use cadcraft_render::raster::{RasterOptions, View};
 use serde_json::{Value, json};
 
+use super::file::ImageBackground;
 use super::file::{base64_decode, base64_encode, io};
 use super::{CommandSpec, bad, point_value, str_param};
 
@@ -43,7 +44,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("export", "Export...", run_export)
             .menu(&["File", "Export..."])
             .alias(&["exp"])
-            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
+            .params("{path? (else returns base64 `data`), format?: dxf|dwg|svg|png|pdf (default: the path's extension), version?: 2000|2004|2007|2010|2013|2018 (DXF and DWG; default: the drawing's own), binary?: false (DXF only), background?: white|transparent (SVG only; page background only, opaque entities such as WIPEOUT still paint as before; default white)} → {format, bytes, version? (DXF and DWG), path? | data, warnings?: what an image draws short of the drawing}")
             .noundo(),
         CommandSpec::new("preview", "Plot Preview", run_preview)
             .menu(&["File", "Plot Preview"])
@@ -52,7 +53,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .noundo(),
         CommandSpec::new("publish", "Batch Publish...", run_publish)
             .menu(&["File", "Batch Publish..."])
-            .params("{path?: \"NAME.pdf\" (writes NAME-<sheet>.pdf per sheet; else returns base64 `data` per sheet), layouts?: [name | \"Model\"] (default: Model if it has objects, then every layout in tab order)} → {sheets: [{layout, bytes, path? | data}]}")
+            .params("{path?: \"NAME.pdf\", layouts?: [name | \"Model\"] (default: non-empty \"Model\" then paper layouts in tab order), singlePdf?: bool (default false)} → singlePdf false: writes NAME-<sheet>.pdf per sheet or returns base64 `data` in each `sheets` entry ({sheets, message}); singlePdf true: one combined multi-page PDF ({path? | data, pages, bytes} as exportpdf)")
             .noundo(),
         CommandSpec::new("pdfbook", "Sheet Books to PDF...", run_pdfbook)
             .menu(&["File", "Sheet Books to PDF..."])
@@ -133,12 +134,21 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     if opts.binary && format != "dxf" {
         return Err(bad("export", "`binary` applies to DXF files only"));
     }
+    let asked_background = p.get("background").filter(|v| !v.is_null());
+    let background = match asked_background {
+        None => ImageBackground::White,
+        Some(Value::String(s)) => ImageBackground::parse(s).ok_or_else(|| bad("export", "`background` must be white or transparent"))?,
+        Some(_) => return Err(bad("export", "`background` must be white or transparent")),
+    };
+    if asked_background.is_some() && format != "svg" {
+        return Err(bad("export", "`background` applies to SVG files only"));
+    }
     let (bytes, notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
         (w(s.doc()?, &file, &opts).map_err(|e| bad("export", e))?, Vec::new())
     } else {
-        super::file::write_noted(hooks, s.doc()?, &file).map_err(|e| bad("export", e))?
+        super::file::write_noted(hooks, s.doc()?, &file, background).map_err(|e| bad("export", e))?
     };
     let folder = path.and_then(super::file::new_folder);
     let mut r = match path {
@@ -592,6 +602,21 @@ fn run_publish(s: &mut Session, p: &Value) -> Result<Value> {
     if sheets.len() > MAX_SHEETS {
         return Err(bad("publish", format!("at most {MAX_SHEETS} sheets can be published at once")));
     }
+    let single_pdf = match p.get("singlePdf") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(bad("publish", "`singlePdf` must be a boolean")),
+    };
+    if single_pdf {
+        let mut q = json!({ "layouts": sheets });
+        if let Some(path) = str_param(p, "path") {
+            q["path"] = json!(path);
+        }
+        return s.execute("exportpdf", &q).map_err(|e| match e {
+            crate::EngineError::BadParams { msg, .. } => bad("publish", msg),
+            other => other,
+        });
+    }
     let base = str_param(p, "path").map(|path| {
         let pb = std::path::Path::new(path);
         let stem = pb.file_stem().map(|s| s.to_string_lossy().to_string()).filter(|s| !s.is_empty()).unwrap_or_else(|| "Drawing".into());
@@ -894,6 +919,8 @@ mod tests {
         assert!(s.execute("export", &json!({})).is_err(), "a format or a path is required");
         assert!(s.execute("export", &json!({ "path": "x.txt" })).is_err());
         assert!(s.execute("export", &json!({ "format": "exe" })).is_err());
+        assert!(s.execute("export", &json!({ "format": "svg", "background": "canvas" })).is_err(), "unknown background");
+        assert!(s.execute("export", &json!({ "format": "png", "background": "transparent" })).is_err(), "SVG only");
         if !ours {
             return;
         }
@@ -1417,6 +1444,19 @@ mod tests {
         for p in [json!({ "layouts": [] }), json!({ "layouts": ["Nope"] }), json!({ "layouts": "Layout1" }), json!({ "layouts": [1] })] {
             assert!(s.execute("publish", &p).is_err(), "{p}");
         }
+    }
+
+    #[test]
+    fn publish_rejects_non_boolean_single_pdf_and_avoids_double_prefix() {
+        let mut s = session();
+        for bad_val in [json!("true"), json!(1)] {
+            let err = s.execute("publish", &json!({ "layouts": ["Layout1"], "singlePdf": bad_val })).unwrap_err().to_string();
+            assert!(err.contains("singlePdf"), "{err}");
+        }
+        let err = s.execute("publish", &json!({ "layouts": ["Layout1"], "singlePdf": true, "path": "" })).unwrap_err().to_string();
+        assert!(err.starts_with("invalid parameters for `publish`: "), "expected publish BadParams error: {err}");
+        assert!(!err.contains("`exportpdf`"), "should not mention exportpdf in publish error: {err}");
+        assert_eq!(err.matches("invalid parameters for").count(), 1, "should not double-prefix BadParams error: {err}");
     }
 
     #[test]
