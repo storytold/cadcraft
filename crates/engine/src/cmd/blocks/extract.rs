@@ -19,6 +19,24 @@ const MAX_TABLE_ROWS: usize = 2000;
 const MAX_TABLE_COLS: usize = 200;
 /// Attribute columns kept at most.
 const MAX_TAGS: usize = 190;
+/// Memory the attribute values of one extraction may hold across all its references (each row owns
+/// a copy of its values, constants included): their tag and value text plus [`VALUE_SLOT`] per value.
+/// Far above any real schedule; an error, never a silent cut.
+const MAX_VALUE_BYTES: usize = 1 << 30;
+/// What one copied value costs beyond its text: the `(tag, value)` pair of strings that holds it.
+const VALUE_SLOT: usize = std::mem::size_of::<(String, String)>();
+
+/// Add `add` bytes to `used`; an error past `limit`.
+fn charge(used: &mut usize, add: usize, limit: usize) -> Result<()> {
+    *used = used.saturating_add(add);
+    if *used > limit {
+        return Err(bad(
+            "dataextraction",
+            format!("the attribute text of the block references passes {} MiB; narrow `blocks`, `tags` or `handles`", limit >> 20),
+        ));
+    }
+    Ok(())
+}
 
 const PARAMS: &str = "{blocks?: \"A*,B\" (block names, wildcards, default *), tags?: attribute tags to include (wildcards, default *), handles? (default: the block references in model space and every layout), combine?: bool (default true: identical rows once, with a Count column; false: one row per reference with handle, layer, position and rotation), file?: path (.csv; .txt is tab-separated), at?: [x,y] (insert a table there), title?: table title} → {columns, rows, file?, table?}";
 
@@ -28,6 +46,14 @@ pub(super) fn dataextraction_spec() -> CommandSpec {
         .alias(&["dx"])
         .params(PARAMS)
         .interactive(|_| Ok(Box::new(ExtractM::default())))
+}
+
+/// ATTOUT: block references' attribute values to a tab-separated file, one row per reference, for
+/// editing elsewhere and reading back with ATTIN.
+pub(super) fn attout_spec() -> CommandSpec {
+    CommandSpec::new("attout", "Export Attribute Values...", run_attout)
+        .params("{file: path (always tab-separated), blocks?: \"A*,B\" (block names, wildcards, default *), tags?: attribute tags to include (wildcards, default *), handles? (default: the block references in model space and every layout)} → {columns, rows, file, attinRefuses?: why ATTIN will not read the file back (it is written all the same)}")
+        .interactive(|_| Ok(Box::new(ExtractM { attout: true, ..ExtractM::default() })))
 }
 
 /// EATTEXT: the older name of the same command.
@@ -70,6 +96,8 @@ struct Options {
     blocks: String,
     tags: String,
     combine: bool,
+    /// Write the file tab-separated whatever its extension (ATTOUT).
+    tab: bool,
 }
 
 /// One block reference found: block name, handle, layer, position, rotation (degrees), and its
@@ -167,6 +195,8 @@ fn found(s: &Session, p: &Value, o: &Options) -> Result<Vec<Found>> {
     };
     let selected = selected_tags(&ents, d, o);
     let mut out = Vec::new();
+    let mut used = 0usize;
+    let mut const_sizes: HashMap<String, Vec<(String, usize)>> = HashMap::new();
     let mut consts: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for e in &ents {
         let EntityKind::Insert(ins) = &e.kind else { continue };
@@ -175,18 +205,52 @@ fn found(s: &Session, p: &Value, o: &Options) -> Result<Vec<Found>> {
             continue;
         }
         let block = d.block(&ins.block).map(|b| b.name.clone()).unwrap_or_else(|| ins.block.clone());
+        // Charged from the lengths, before any text is copied.
+        let selected_bytes: usize = ins
+            .attribs
+            .iter()
+            .filter(|a| selected.contains(&a.tag.to_ascii_uppercase()))
+            .map(|a| a.text.value.len() + a.tag.len() + VALUE_SLOT)
+            .sum();
+        // The constants this row copies (those its own attributes do not override), from the lengths.
+        let first_of_block = !const_sizes.contains_key(&block);
+        let consts_sizes = const_sizes.entry(block.clone()).or_insert_with(|| {
+            // As `constants` copies them: the first definition of each tag.
+            let mut v: Vec<(String, usize)> = Vec::new();
+            for e in d.block(&ins.block).map(|b| b.entities.iter()).into_iter().flatten() {
+                if let EntityKind::AttDef(a) = &e.kind
+                    && a.constant
+                    && selected.iter().any(|t| t == &a.tag.to_ascii_uppercase())
+                    && !v.iter().any(|(t, _)| t.eq_ignore_ascii_case(&a.tag))
+                {
+                    v.push((a.tag.to_ascii_uppercase(), a.tag.len() + a.text.value.len() + VALUE_SLOT));
+                }
+            }
+            v
+        });
+        if first_of_block {
+            // The per-block cache of constants is one more copy of them, made once.
+            charge(&mut used, consts_sizes.iter().map(|(_, n)| *n).fold(0, usize::saturating_add), MAX_VALUE_BYTES)?;
+        }
+        let const_bytes: usize = consts_sizes
+            .iter()
+            .filter(|(tag, _)| !ins.attribs.iter().any(|a| a.tag.eq_ignore_ascii_case(tag)))
+            .map(|(_, n)| *n)
+            .fold(0, usize::saturating_add);
+        charge(&mut used, selected_bytes.saturating_add(const_bytes), MAX_VALUE_BYTES)?;
+        let values = values(
+            ins,
+            // Keyed by the resolved definition's exact name: `Part` and `PART` can both exist.
+            consts.entry(block.clone()).or_insert_with(|| d.block(&ins.block).map(|b| constants(b, &selected)).unwrap_or_default()),
+            &selected,
+        );
         out.push(Found {
             handle: e.handle.hex(),
             layer: e.common.layer.clone(),
             at: ins.insert.xy(),
             rotation: ins.rotation.to_degrees(),
             block: block.clone(),
-            values: values(
-                ins,
-                // Keyed by the resolved definition's exact name: `Part` and `PART` can both exist.
-                consts.entry(block.clone()).or_insert_with(|| d.block(&ins.block).map(|b| constants(b, &selected)).unwrap_or_default()),
-                &selected,
-            ),
+            values,
         });
     }
     Ok(out)
@@ -260,9 +324,11 @@ fn csv(columns: &[String], rows: &[Vec<Cell>], sep: char) -> String {
     out
 }
 
+/// Write the extracted table to `path`, held to the automation roots.
 fn write_file(path: &str, text: &str) -> Result<()> {
     #[cfg(not(target_arch = "wasm32"))]
     {
+        crate::file_access::check_write(path).map_err(EngineError::Other)?;
         std::fs::write(path, text).map_err(|e| EngineError::Other(format!("{path}: {e}")))
     }
     #[cfg(target_arch = "wasm32")]
@@ -306,9 +372,16 @@ fn extract(s: &mut Session, p: &Value, o: &Options, file: Option<&str>, at: Opti
         return Err(EngineError::Other(format!("Too much data for a table ({} rows, {} columns).", rows.len(), columns.len())));
     }
     if let Some(path) = file {
-        let tab = std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"));
-        write_file(path, &csv(&columns, &rows, if tab { '\t' } else { ',' }))?;
+        let tab = o.tab || std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("txt"));
+        let text = csv(&columns, &rows, if tab { '\t' } else { ',' });
+        write_file(path, &text)?;
         r["file"] = json!(path);
+        // ATTOUT's file is for ATTIN: say so now when ATTIN's limits will keep it from coming back.
+        if o.tab
+            && let Some(why) = super::attin::refusal(&text)
+        {
+            r["attinRefuses"] = json!(why);
+        }
     }
     if let Some(at) = at {
         r["table"] = json!(insert_table(s, at, title, &columns, &rows)?);
@@ -321,6 +394,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
         blocks: str_param(p, "blocks").filter(|b| !b.trim().is_empty()).unwrap_or("*").to_string(),
         tags: str_param(p, "tags").filter(|b| !b.trim().is_empty()).unwrap_or("*").to_string(),
         combine: bool_or(p, "combine", true),
+        tab: false,
     };
     let at = match p.get("at") {
         None | Some(Value::Null) => None,
@@ -328,6 +402,18 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let file = str_param(p, "file").filter(|f| !f.trim().is_empty());
     extract(s, p, &o, file, at, str_param(p, "title"))
+}
+
+/// ATTOUT: DATAEXTRACTION with one row per reference, written tab-separated: the file ATTIN reads.
+fn run_attout(s: &mut Session, p: &Value) -> Result<Value> {
+    let o = Options {
+        blocks: str_param(p, "blocks").filter(|b| !b.trim().is_empty()).unwrap_or("*").to_string(),
+        tags: str_param(p, "tags").filter(|b| !b.trim().is_empty()).unwrap_or("*").to_string(),
+        combine: false,
+        tab: true,
+    };
+    let file = str_param(p, "file").filter(|f| !f.trim().is_empty()).ok_or_else(|| bad("attout", "`file` is required"))?;
+    extract(s, p, &o, Some(file), None, None)
 }
 
 // ---------------- command line ----------------
@@ -351,18 +437,26 @@ struct ExtractM {
     table: bool,
     file: bool,
     at: Option<Vec2>,
+    /// ATTOUT: one row per reference, straight to a tab-separated file.
+    attout: bool,
 }
 
 impl ExtractM {
     fn options(&self) -> Options {
-        Options { blocks: self.blocks.clone().unwrap_or_else(|| "*".into()), tags: "*".into(), combine: self.combine }
+        Options {
+            blocks: self.blocks.clone().unwrap_or_else(|| "*".into()),
+            tags: "*".into(),
+            combine: self.combine && !self.attout,
+            tab: self.attout,
+        }
     }
 
-    /// The default file name: the drawing's, with a .csv extension.
-    fn default_file(s: &Session) -> String {
-        let Ok(st) = s.state() else { return "extraction.csv".into() };
+    /// The default file name: the drawing's, with a .csv extension (.txt for ATTOUT).
+    fn default_file(&self, s: &Session) -> String {
+        let ext = if self.attout { "txt" } else { "csv" };
+        let Ok(st) = s.state() else { return format!("extraction.{ext}") };
         let base = st.path.clone().unwrap_or_else(|| st.title.clone());
-        std::path::Path::new(&base).with_extension("csv").to_string_lossy().into_owned()
+        std::path::Path::new(&base).with_extension(ext).to_string_lossy().into_owned()
     }
 
     fn finish(&mut self, s: &mut Session, file: Option<&str>) -> Result<Step> {
@@ -371,6 +465,9 @@ impl ExtractM {
         s.echo(format!("{n} row{} extracted.", if n == 1 { "" } else { "s" }));
         if let Some(f) = r["file"].as_str() {
             s.echo(format!("Written to {f}."));
+        }
+        if let Some(why) = r["attinRefuses"].as_str() {
+            s.echo(format!("ATTIN will not read this file back: {why}."));
         }
         Ok(Step::Done)
     }
@@ -387,7 +484,7 @@ impl ExtractM {
 
 impl Interactive for ExtractM {
     fn name(&self) -> &'static str {
-        "DATAEXTRACTION"
+        if self.attout { "ATTOUT" } else { "DATAEXTRACTION" }
     }
     fn prompt(&self, s: &Session) -> Prompt {
         match self.stage {
@@ -395,7 +492,7 @@ impl Interactive for ExtractM {
             Stage::Combine => Prompt::new("Combine identical rows?", KW).kw(&["Yes", "No"]).default("Yes"),
             Stage::Output => Prompt::new("Where should the data go?", KW).kw(&["Table", "File", "Both"]).default("Table"),
             Stage::Point => Prompt::new("Specify insertion point of the table", Accept::POINT),
-            Stage::File => Prompt::new("Enter file name", Accept::TEXT).default(Self::default_file(s)),
+            Stage::File => Prompt::new("Enter file name", Accept::TEXT).default(self.default_file(s)),
         }
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -407,7 +504,7 @@ impl Interactive for ExtractM {
                     _ => return Ok(Step::Continue),
                 };
                 self.blocks = Some(spec);
-                self.stage = Stage::Combine;
+                self.stage = if self.attout { Stage::File } else { Stage::Combine };
             }
             Stage::Combine => {
                 self.combine = match &i {
@@ -437,7 +534,7 @@ impl Interactive for ExtractM {
             Stage::File => {
                 let f = match &i {
                     Input::Text(t) if !t.trim().is_empty() => t.trim().to_string(),
-                    Input::Text(_) | Input::Enter => Self::default_file(s),
+                    Input::Text(_) | Input::Enter => self.default_file(s),
                     _ => return Ok(Step::Continue),
                 };
                 return self.finish(s, Some(&f));
@@ -449,6 +546,15 @@ impl Interactive for ExtractM {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn attribute_text_is_charged_against_one_budget() {
+        let mut used = 0;
+        assert!(super::charge(&mut used, 60, 100).is_ok());
+        assert!(super::charge(&mut used, 40, 100).is_ok());
+        assert!(super::charge(&mut used, 1, 100).is_err());
+        assert!(super::charge(&mut used, usize::MAX, 100).is_err());
+    }
+
     use super::*;
 
     #[test]

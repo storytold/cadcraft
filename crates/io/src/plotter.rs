@@ -3,7 +3,8 @@
 //!
 //! PDF goes to [`crate::pdf`]. PNG draws the sheet on white paper at the device resolution
 //! (capped at [`MAX_PNG_PIXELS`]), with the plot style table and lineweights as PDF uses them.
-//! SVG shows the sheet of a layout or the model-space extents.
+//! SVG shows the sheet of a layout or the model-space extents; `background: white|transparent`
+//! sets its page background (default white).
 
 use std::sync::Arc;
 
@@ -22,11 +23,21 @@ pub const MAX_PNG_PIXELS: f64 = 40.0e6;
 /// `svg`. `margins: [l, b, r, t]` (mm) bound the printable area of this plot (model space or a
 /// layout).
 pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
+    plot_noted(d, space, opts).map(|(bytes, _)| bytes)
+}
+
+/// [`plot`], also returning what the plot draws short of the drawing because of a render limit,
+/// one note each ([`crate::undashed_note`]).
+pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, Vec<String>)> {
     pdf::validate_plot_offset_json(opts)?;
-    if matches!(space, Space::Model)
-        && opts.get("output").and_then(Value::as_str).is_some_and(|output| output.eq_ignore_ascii_case("svg"))
-        && opts.get("center").and_then(Value::as_bool) == Some(false)
-    {
+    let output = opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase);
+    // Why: JSON `null` means absent, matching `EXPORT` and `svg_background`; do not reject a
+    // non-SVG plot whose caller serialized an explicit null background.
+    if opts.get("background").is_some_and(|v| !v.is_null()) && output.as_deref() != Some("svg") {
+        return Err(IoError::Format("`background` applies to SVG plots only".into()));
+    }
+    let background = svg_background(opts)?;
+    if matches!(space, Space::Model) && output.as_deref() == Some("svg") && opts.get("center").and_then(Value::as_bool) == Some(false) {
         return Err(IoError::Format("model-space plot offsets are not supported for SVG; choose PDF/PNG or center the plot".into()));
     }
     let margins = pdf::margins(opts.get("margins"));
@@ -34,7 +45,7 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
     let d = match (space, margins) {
         (Space::Paper(n), Some(m)) => {
             let mut c = d.clone();
-            if let Some(l) = c.layouts.iter_mut().find(|l| l.name.eq_ignore_ascii_case(n)) {
+            if let Some(l) = c.layouts.by_name_mut(n) {
                 l.page.margins_mm = m;
             }
             with_margins = c;
@@ -42,11 +53,23 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
         }
         _ => d,
     };
-    match opts.get("output").and_then(Value::as_str).map(str::to_ascii_lowercase).as_deref() {
-        None | Some("pdf") => pdf::plot(d, space, opts),
-        Some("png") => png(d, space, opts),
-        Some("svg") => svg(d, space, opts),
-        Some(other) => Err(IoError::Unsupported(other.to_string())),
+    let (bytes, undashed) = match output.as_deref() {
+        None | Some("pdf") => pdf::plot_noted(d, space, opts)?,
+        Some("png") => png(d, space, opts)?,
+        Some("svg") => svg(d, space, opts, background)?,
+        Some(other) => return Err(IoError::Unsupported(other.to_string())),
+    };
+    Ok((bytes, crate::undashed_note(undashed).into_iter().collect()))
+}
+
+/// The `background` option of an SVG plot (`white` by default).
+fn svg_background(opts: &Value) -> Result<crate::svg::SvgBackground> {
+    match opts.get("background") {
+        None | Some(Value::Null) => Ok(crate::svg::SvgBackground::White),
+        Some(Value::String(s)) => {
+            crate::svg::SvgBackground::parse(s).ok_or_else(|| IoError::Format("`background` must be white or transparent".into()))
+        }
+        Some(_) => Err(IoError::Format("`background` must be white or transparent".into())),
     }
 }
 
@@ -62,7 +85,8 @@ fn fit_scale(b: &Bounds2, sheet: &Sheet, o: &PdfOptions) -> f64 {
     pdf::plot_scale(b, sheet, o.fit != Some(false), o.scale)
 }
 
-fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
+/// The PNG plot and the dashed runs it drew continuous because of a dash limit.
+fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let o = pdf::with_saved_setup(d, space, &PdfOptions::from_json(opts));
     let (sheet, page) = sheet(d, space, &o)?;
     let dpi = opts.get("resolution").and_then(Value::as_f64).filter(|r| r.is_finite()).unwrap_or(300.0).clamp(50.0, 2400.0);
@@ -113,18 +137,26 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
     let ro = raster::RasterOptions { background: Rgb(255, 255, 255), hairline: 1.0, px_per_mm, antialias: true };
     let mut pm = raster::render(&list, &view, &ro).ok_or_else(|| IoError::Format("render failed".into()))?;
     if placed {
-        // PDF clips a placed plot to the printable area: blank the rest of the sheet.
-        raster::blank_outside_printable(&mut pm, &sheet.printable, k);
+        // PDF clips a placed plot to the printable area, and a window plot to the window (#3087):
+        // blank the rest of the sheet.
+        let area = paper::plot_area(&sheet.printable, window.as_ref().map(|w| (w, from, s, to)));
+        raster::blank_outside_printable(&mut pm, &area, k);
     }
-    pm.encode_png().map_err(|_| IoError::Format("render failed".into()))
+    let png = raster::encode_png(&pm).ok_or_else(|| IoError::Format("render failed".into()))?;
+    Ok((png, list.undashed))
 }
 
-fn svg(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
+/// The SVG plot and the dashed runs it drew continuous because of a dash limit.
+fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBackground) -> Result<(Vec<u8>, usize)> {
     let o = PdfOptions::from_json(opts);
     let Space::Model = space else {
         let (sheet, page) = sheet(d, space, &o)?;
         let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
-        return Ok(crate::svg::export_window_with(d, space, Some(sheet.bounds()), transparency).into_bytes());
+        let table = if page.show_plot_styles { cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new) } else { None };
+        let ropts = cadcraft_render::Options { transparency, plot_style_table: table, ..cadcraft_render::Options::default() };
+        // Plot the layout with the same frame visibility as PDF and PNG.
+        let list = cadcraft_render::build_plot(d, space, &ropts);
+        return Ok((crate::svg::export_list_with_background(&list, Some(sheet.bounds()), background).into_bytes(), list.undashed));
     };
     // Model space as plotted: the plot style table, lineweights, and the table's ends, joins and
     // fills at the scale that fits the window (or the extents) on the device's paper.
@@ -141,7 +173,7 @@ fn svg(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
     let mut list = cadcraft_render::build_plot(d, space, &ropts);
     let s = fit_scale(&window.unwrap_or(list.bounds), &sheet, &o);
     cadcraft_render::pen::apply(&mut list, s * sheet.unit_mm);
-    Ok(crate::svg::export_list(&list, window).into_bytes())
+    Ok((crate::svg::export_list_with_background(&list, window, background).into_bytes(), list.undashed))
 }
 
 #[cfg(test)]
@@ -179,6 +211,34 @@ mod tests {
         assert!(plot(&d, &layout, &json!({"output": "png", "resolution": f64::NAN, "margins": [1, 2, 3]})).is_ok());
         assert!(plot(&d, &Space::Model, &json!({"output": "dwf"})).is_err());
         assert!(plot(&d, &Space::Model, &json!({})).unwrap().starts_with(b"%PDF"));
+    }
+
+    #[test]
+    fn svg_plot_background_option() {
+        const RECT: &str = r#"width="100%" height="100%" fill="white""#;
+        let d = drawing();
+        let default = String::from_utf8(plot(&d, &Space::Model, &json!({"output": "svg"})).unwrap()).unwrap();
+        assert!(default.contains(RECT));
+        let clear = String::from_utf8(plot(&d, &Space::Model, &json!({"output": "svg", "background": "transparent"})).unwrap()).unwrap();
+        assert!(!clear.contains(RECT) && clear.contains("<polyline"));
+        // A layout (paper space) has no hidden white background either: only the page rectangle is
+        // background, and transparent removes it while keeping the drawing.
+        let layout = Space::Paper(d.layouts[0].name.clone());
+        let mut d = d;
+        d.add(&layout, Common::default(), EntityKind::Line(Line { a: Vec3::new(10.0, 10.0, 0.0), b: Vec3::new(50.0, 40.0, 0.0) })).unwrap();
+        let layout_white = String::from_utf8(plot(&d, &layout, &json!({"output": "svg"})).unwrap()).unwrap();
+        assert!(layout_white.contains(RECT));
+        let layout_clear = String::from_utf8(plot(&d, &layout, &json!({"output": "svg", "background": "transparent"})).unwrap()).unwrap();
+        assert!(!layout_clear.contains("<rect"), "no white frame in a transparent layout SVG: {layout_clear}");
+        assert!(layout_clear.contains("<polyline"), "layout drawing is kept");
+        assert!(plot(&d, &Space::Model, &json!({"output": "svg", "background": "none"})).is_err());
+        assert!(plot(&d, &Space::Model, &json!({"output": "png", "background": "transparent"})).is_err());
+        assert!(plot(&d, &Space::Model, &json!({"background": "transparent"})).is_err(), "PDF is not SVG");
+        // JSON null is absent: a PNG plot with an explicit null background succeeds, and an SVG
+        // plot treats null as the default white.
+        assert!(plot(&d, &Space::Model, &json!({"output": "png", "background": null})).is_ok(), "PNG + null background");
+        let svg_null = String::from_utf8(plot(&d, &Space::Model, &json!({"output": "svg", "background": null})).unwrap()).unwrap();
+        assert!(svg_null.contains(RECT), "SVG + null background keeps the default white page");
     }
 
     #[test]
@@ -320,6 +380,44 @@ mod tests {
         let png = plot(&d, &Space::Paper("L1".into()), &serde_json::from_str(LAYOUT_PNG).unwrap()).unwrap();
         // The line 3 units left of the window lands about 1.7 mm from the sheet edge, in the margin.
         assert!(!inked(&png, 0.0, 9.0, 105.0), "the margin stays blank");
+    }
+
+    /// A model-space window plot shows only what lies inside the window, even where the window's
+    /// shape leaves paper to spare beside it (#3087). The window (0,0)-(60,100) fitted on A4
+    /// landscape with 10 mm margins is 190 mm tall and 114 mm wide, from x = 91.5 to 205.5 mm; a
+    /// line 10 units left of it would land at x = 72.5 mm, inside the printable area.
+    #[test]
+    fn png_clips_a_model_window_plot_to_the_window() {
+        let mut d = Drawing::new_metric();
+        let mut line = |a: (f64, f64), b: (f64, f64)| {
+            d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) })).unwrap();
+        };
+        line((0.0, 50.0), (60.0, 50.0));
+        line((-10.0, 0.0), (-10.0, 100.0));
+        let o = json!({"output": "png", "resolution": 100, "width": 210, "height": 297, "landscape": true, "margins": [10, 10, 10, 10],
+            "window": [[0, 0], [60, 100]]});
+        let png = plot(&d, &Space::Model, &o).unwrap();
+        assert!(inked(&png, 100.0, 200.0, 105.0), "the line inside the window is drawn");
+        assert!(!inked(&png, 69.0, 76.0, 105.0), "the line outside the window is clipped away");
+    }
+
+    /// At a fixed scale, with fit to paper off, a window plot also shows only the window (#3858):
+    /// the window (0,0)-(100,20) at 1:1 is 100 x 20 mm in the middle of the sheet (98.5 to
+    /// 198.5 mm across), with printable paper on every side of it.
+    #[test]
+    fn png_clips_a_window_plot_at_a_fixed_scale_to_the_window() {
+        let mut d = Drawing::new_metric();
+        // One line through the window and beyond it on both sides, one 30 units above it.
+        for y in [10.0, 40.0] {
+            d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::new(-100.0, y, 0.0), b: Vec3::new(200.0, y, 0.0) })).unwrap();
+        }
+        let o = json!({"output": "png", "resolution": 100, "width": 210, "height": 297, "landscape": true, "margins": [5, 5, 5, 5],
+            "window": [[0, 0], [100, 20]], "fit": false, "scale": 1.0});
+        let png = plot(&d, &Space::Model, &o).unwrap();
+        assert!(inked(&png, 120.0, 180.0, 105.0), "the line across the window is drawn");
+        assert!(!inked(&png, 20.0, 90.0, 105.0), "its part left of the window is clipped away");
+        assert!(!inked(&png, 205.0, 280.0, 105.0), "its part right of the window is clipped away");
+        assert!(!inked(&png, 120.0, 180.0, 135.0), "the line above the window is clipped away");
     }
 
     /// A layout with `window`/`scale` saved (any values, hostile ones included).

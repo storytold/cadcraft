@@ -29,6 +29,80 @@ impl View {
         let r = Bounds2::from_points(b.corners().map(|p| p.rotate(twist)));
         (r.center().rotate(-twist), r.width(), r.height())
     }
+
+    /// [`Self::twisted_box`] of `b`, when every corner of `b`, turned by `twist`, is a finite
+    /// number and so are the width and height of the box they make. Near the limits of an f64 a
+    /// margin or the turn overflows corners, and `twisted_box` drops them; finite corners more
+    /// than `f64::MAX` apart make a span that `Bounds2` caps at `f64::MAX`. Either way what is
+    /// left is not `b`'s box (none of it, part of it, or a narrower one), and no fit should use
+    /// it (#3812).
+    pub fn twisted_box_whole(b: Bounds2, twist: f64) -> Option<(Vec2, f64, f64)> {
+        if b.is_empty() {
+            return None;
+        }
+        let turned = b.corners().map(|p| p.rotate(twist));
+        let r = Bounds2::from_points(turned);
+        let whole = turned.iter().all(|p| p.is_finite()) && (r.max.x - r.min.x).is_finite() && (r.max.y - r.min.y).is_finite();
+        whole.then(|| Self::twisted_box(b, twist))
+    }
+}
+
+/// What ZOOM says when the box it fits is too large for a view: the view stays (#3812).
+pub(crate) const ZOOM_TOO_LARGE: &str = "Too large to fit in the view; the view is unchanged.";
+/// What ZOOM says when the view it asks for is too small to keep, as in a locked viewport at a
+/// large scale: the view stays.
+pub(crate) const ZOOM_TOO_SMALL: &str = "Too small to show in the view; the view is unchanged.";
+/// What OPEN, and the xref pass after it, say when the drawing is too large for a view.
+pub(crate) const OPEN_TOO_LARGE: &str = "The drawing is too large to fit in the view.";
+
+/// Why a view was refused (see [`crate::DocState::try_set_view`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// Its centre, height or twist is not a number a view can hold.
+    TooLarge,
+    /// Its height is 1e-12 or less.
+    TooSmall,
+}
+
+impl Refused {
+    /// Why `v` can't be shown, or None when it can.
+    pub(crate) fn of(v: &View) -> Option<Self> {
+        if usable_view(v) {
+            None
+        } else if v.center.is_finite() && v.height.is_finite() && v.twist.is_finite() {
+            Some(Refused::TooSmall)
+        } else {
+            Some(Refused::TooLarge)
+        }
+    }
+    /// What ZOOM says for it.
+    pub(crate) fn zoom_message(self) -> &'static str {
+        match self {
+            Refused::TooLarge => ZOOM_TOO_LARGE,
+            Refused::TooSmall => ZOOM_TOO_SMALL,
+        }
+    }
+}
+
+/// `fit` with `margin` to spare (1.1 is 10%), or without it when the margin alone would take the
+/// height past what a number holds: a box a view can hold is fitted, at the limit with no room
+/// to spare, rather than refused for its margin. The margins of OPEN and ZOOM Extents then don't
+/// decide which boxes are refused. What they fit (the model's extents, or the current space's),
+/// the canvas they divide by (the session's size, or the viewport's aspect) and a viewport's
+/// scale, applied after, still differ.
+pub(crate) fn with_margin(fit: f64, margin: f64) -> f64 {
+    let h = fit * margin;
+    if h.is_finite() { h } else { fit }
+}
+
+/// The view OPEN frames extents `ext` with on a `px` canvas (width, height) in a view turned by
+/// `twist`: 10% to spare (as the DXF writer's view for a drawing that stores none), at least
+/// 1e-6 high. None when `ext` is empty or a number can't hold the view.
+pub(crate) fn open_fit(ext: Bounds2, twist: f64, px: (f64, f64)) -> Option<View> {
+    let (center, w, h) = View::twisted_box_whole(ext, twist)?;
+    // Divide before multiplying: `w * px.1` overflowed for drawings wider than f64::MAX / px.1.
+    let v = View { center, height: with_margin(h.max(w / px.0.max(1.0) * px.1), 1.1).max(1e-6), twist };
+    usable_view(&v).then_some(v)
 }
 
 pub(crate) fn usable_view(v: &View) -> bool {
