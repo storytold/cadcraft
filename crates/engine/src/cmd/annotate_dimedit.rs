@@ -61,7 +61,7 @@ fn handles_json(hs: &[Handle]) -> Value {
 }
 
 /// Change each dimension of `hs` with `f` (its block regenerated); returns how many changed. With
-/// none to change the drawing is not touched, so no undo step is made.
+/// no dimension given the drawing is not taken for writing, so no undo step is made.
 fn edit_dims(s: &mut Session, hs: &[Handle], f: &dyn Fn(&mut Dimension) -> bool) -> Result<usize> {
     if hs.is_empty() {
         return Ok(0);
@@ -96,15 +96,6 @@ fn echo_message(s: &mut Session, r: &Value) {
     if let Some(m) = r.get("message").and_then(Value::as_str) {
         s.echo(m.to_string());
     }
-}
-
-/// The refusal of a command for one dimension when that dimension is on a locked layer, or
-/// outside the working set of a reference edited in place.
-fn refuse_locked(s: &Session, h: Handle) -> Result<()> {
-    if crate::cmd::curves::is_locked(s, h) {
-        return Err(crate::EngineError::Other("The object is on a locked layer.".into()));
-    }
-    Ok(())
 }
 
 fn is_linear(dm: &Dimension) -> bool {
@@ -413,7 +404,7 @@ fn first_foot(dm: &Dimension) -> Option<(Vec2, Vec2)> {
 fn run_jogline(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = dims_of(s, &targets(s, p)?);
     let h = *hs.first().ok_or_else(|| bad("dimjogline", "`handle` of a linear or aligned dimension is required"))?;
-    refuse_locked(s, h)?;
+    LeftOut::refuse(s, h)?;
     let d = s.doc()?;
     let Some(EntityKind::Dimension(dm)) = d.entity(h).map(|e| &e.kind) else { return Err(bad("dimjogline", "not a dimension")) };
     let (f1, dir) = first_foot(dm).ok_or_else(|| bad("dimjogline", "only linear and aligned dimensions take a jog"))?;
@@ -548,13 +539,13 @@ fn run_dimbreak(s: &mut Session, p: &Value) -> Result<Value> {
                 return Err(bad("dimbreak", "`first` and `second` must differ"));
             }
             // One break, on the first dimension given: that one, or none.
-            refuse_locked(s, first)?;
+            LeftOut::refuse(s, first)?;
             let br = DimBreak { at: v3(a.mid(b)), size: a.dist(b), auto: false };
             let n = edit_dims(s, &[first], &|dm| {
                 dm.marks.breaks.push(br.clone());
                 true
             })?;
-            Ok(json!({ "changed": n }))
+            Ok(changed(n, &LeftOut::default()))
         }
         "auto" => {
             // The breaking objects: those given, else every object (not a dimension or text).

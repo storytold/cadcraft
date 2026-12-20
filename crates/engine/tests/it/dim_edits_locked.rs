@@ -1,6 +1,7 @@
 //! The commands that edit dimensions leave one on a locked layer as it is and say how many they
 //! left, as DIMOVERRIDE and `properties.set` do.
 use cadcraft_engine::doc::{Dimension, EntityKind, Handle};
+use cadcraft_engine::geom::Vec2;
 use cadcraft_engine::{Input, Session};
 use serde_json::{Value, json};
 
@@ -33,6 +34,13 @@ fn with_handles(p: &Value, hs: &[&String]) -> Value {
 fn lock(s: &mut Session, h: &String) {
     s.execute("properties.set", &json!({ "handles": [h], "layer": "HELD" })).unwrap();
     s.execute("layer.set", &json!({ "name": "HELD", "locked": true })).unwrap();
+}
+
+/// How many dimensions a command's answer says it changed, under the name that command gives
+/// the count.
+fn count(r: &Value) -> u64 {
+    let names = ["changed", "updated", "spaced", "associated", "disassociated"];
+    names.iter().find_map(|k| r[*k].as_u64()).unwrap_or_else(|| panic!("no count in {r}"))
 }
 
 fn steps(s: &Session) -> (usize, usize) {
@@ -84,7 +92,7 @@ fn dimension_edits_leave_a_dimension_on_a_locked_layer_as_it_is() {
         p["base"] = json!(base);
 
         let r = s.execute(id, &with_handles(&p, &[&free, &held])).unwrap();
-        assert_eq!(r["locked"], 1, "{what}: {r}");
+        assert_eq!((count(&r), &r["locked"]), (1, &json!(1)), "{what}: {r}");
         assert!(r["message"].as_str().is_some_and(|m| m.contains("locked layer")), "{what}: {r}");
         assert_ne!(dim(&s, &free), before[0], "{what}: the free dimension");
         assert_eq!(dim(&s, &held), before[1], "{what}: the dimension on the locked layer");
@@ -96,13 +104,14 @@ fn dimension_edits_leave_a_dimension_on_a_locked_layer_as_it_is() {
         let history = steps(&s);
         assert!(history.1 > 0, "the undone circle can be redone");
         let r = s.execute(id, &with_handles(&p, &[&held])).unwrap();
-        assert_eq!(r["locked"], 1, "{what}: {r}");
+        assert_eq!((count(&r), &r["locked"]), (0, &json!(1)), "{what}: {r}");
         assert_eq!(dim(&s, &held), before[1], "{what}");
         assert_eq!(steps(&s), history, "{what}: undo and redo steps after changing nothing");
 
         // Unlocked, it takes the change.
         s.execute("layer.set", &json!({ "name": "HELD", "locked": false })).unwrap();
         let r = s.execute(id, &with_handles(&p, &[&held])).unwrap();
+        assert_eq!((count(&r), &r["locked"]), (1, &json!(0)), "{what}: {r}");
         assert!(r.get("message").is_none_or(|m| !m.as_str().unwrap_or("").contains("locked layer")), "{what}: {r}");
         assert_ne!(dim(&s, &held), before[1], "{what}");
     }
@@ -131,9 +140,61 @@ fn edits_of_one_dimension_refuse_one_on_a_locked_layer() {
         assert_eq!(steps(&s), history, "{what}: undo and redo steps");
 
         s.execute("layer.set", &json!({ "name": "HELD", "locked": false })).unwrap();
-        s.execute(id, &p).unwrap();
+        let r = s.execute(id, &p).unwrap();
         assert_ne!(dim(&s, &held), before, "{what}");
+        // A break by two points answers in the shape of the other DIMBREAK modes.
+        assert!(id != "dimbreak" || (count(&r), &r["locked"]) == (1, &json!(0)), "{what}: {r}");
     }
+}
+
+/// While a reference is edited in place, a dimension outside its working set is refused for that
+/// reason: the layer is not locked, so "locked layer" would send the user the wrong way.
+#[test]
+fn edits_of_one_dimension_outside_the_working_set_say_so() {
+    for (id, params) in [
+        ("dimjogline", json!({})),
+        ("dimbreak", json!({ "mode": "manual", "first": [4, 43], "second": [6, 43] })),
+        ("dimstyle.saveas", json!({ "name": "FROM-DIM" })),
+    ] {
+        let what = format!("{id} {params}");
+        let (mut s, [_, _, outside]) = drawing();
+        s.execute("line", &json!({ "points": [[200, 0], [210, 0]] })).unwrap();
+        let line = s.doc().unwrap().model.last().unwrap().handle.hex();
+        s.execute("block", &json!({ "name": "B", "base": [200, 0], "handles": [line], "keep": "delete" })).unwrap();
+        s.execute("insert", &json!({ "name": "B", "at": [300, 0] })).unwrap();
+        let reference = s.doc().unwrap().model.last().unwrap().handle.hex();
+        s.execute("refedit", &json!({ "handle": reference })).unwrap();
+        let before = dim(&s, &outside);
+        let styles = s.doc().unwrap().dim_styles.len();
+
+        let e = s.execute(id, &with_handles(&params, &[&outside])).unwrap_err().to_string();
+        assert!(e.contains("working set") && !e.contains("locked layer"), "{what}: {e}");
+        assert_eq!(dim(&s, &outside), before, "{what}");
+        assert_eq!(s.doc().unwrap().dim_styles.len(), styles, "{what}: dimension styles");
+    }
+}
+
+/// Save as New Style at the prompts refuses such a dimension when it is given. Refused only at
+/// the name, every name typed after it was refused too and the command had to be cancelled.
+#[test]
+fn save_as_new_style_refuses_a_locked_dimension_before_it_asks_for_a_name() {
+    let (mut s, [_, free, held]) = drawing();
+    lock(&mut s, &held);
+    let before = dim(&s, &held);
+
+    // Selected beforehand: the command says why and asks for another dimension.
+    s.set_selection(vec![Handle::parse_hex(&held).unwrap()]);
+    s.start("dimstyle.saveas").unwrap();
+    assert!(s.log.iter().any(|l| l.contains("locked layer")), "{:?}", s.log);
+    // Picked: it is refused again, and another dimension can be picked in the same command.
+    let said = s.log.len();
+    s.input(Input::Point(Vec2::new(2.0, 43.0))).unwrap();
+    assert!(s.log[said..].iter().any(|l| l.contains("locked layer")), "{:?}", s.log);
+    s.input(Input::Point(Vec2::new(2.0, 23.0))).unwrap();
+    s.input(Input::Text("PICKED".into())).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(dim(&s, &free).style, "PICKED");
+    assert_eq!(dim(&s, &held), before);
 }
 
 /// At the prompts the count alone would hide it, so the command line says what was left.

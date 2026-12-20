@@ -284,6 +284,18 @@ impl LeftOut {
         Ok((free, out))
     }
 
+    /// For a command that edits the one object `h`: the refusal when it can't be edited, saying
+    /// which of the two reasons holds.
+    pub(in crate::cmd) fn refuse(s: &Session, h: Handle) -> Result<()> {
+        let d = s.doc()?;
+        let mut out = LeftOut::default();
+        if !d.entity(h).is_some_and(|e| out.leaves(d, working_set(d).as_ref(), h, e)) {
+            return Ok(());
+        }
+        let why = if out.outside > 0 { "The object is not in the working set." } else { "The object is on a locked layer." };
+        Err(crate::EngineError::Other(why.into()))
+    }
+
     /// Counts `e` when it can't be edited; whether it was counted.
     fn leaves(&mut self, d: &Drawing, working: Option<&std::collections::HashSet<Handle>>, h: Handle, e: &Entity) -> bool {
         if working.is_some_and(|w| !w.contains(&h)) {
