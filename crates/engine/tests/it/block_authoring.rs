@@ -438,16 +438,9 @@ fn hostile_visibility_params_never_panic() {
 
 #[test]
 fn dynamic_actions_survive_library_and_clipboard_transfers() {
-    use cadcraft_engine::cmd::{
-        clipboard,
-        file::{IoHooks, set_io},
-    };
+    use cadcraft_engine::cmd::clipboard;
     use cadcraft_engine::doc::Drawing;
-    set_io(IoHooks {
-        read: |bytes, _| cadcraft_io::read_dxf(bytes).map_err(|e| e.to_string()),
-        write: |d, _| Ok(cadcraft_io::write_dxf(d).into_bytes()),
-        plot: None,
-    });
+    crate::refedit_xref::hooks();
     let mut s = Session::new();
     let (r, c, i) = boxed(&mut s);
     s.execute("bedit", &json!({"name":"Box"})).unwrap();
@@ -773,4 +766,50 @@ fn dynamic_repeat_preserves_existing_action_targets() {
     let m = dynamic_block(s.doc().unwrap(), "Box").unwrap();
     assert_eq!(m.actions[0].selection, vec![h(&r)]);
     assert!(s.doc().unwrap().model.iter().any(|e| e.handle == h(&r)));
+}
+
+#[test]
+fn bsaveas_preserves_parameters_without_geometry() {
+    let mut s = Session::new();
+    boxed(&mut s);
+    s.execute("bedit", &json!({"name": "Box"})).unwrap();
+
+    let handles: Vec<String> = s.doc().unwrap().model.iter().map(|e| e.handle.hex()).collect();
+
+    s.execute("erase", &json!({"handles": handles})).unwrap();
+    assert!(s.doc().unwrap().model.is_empty());
+
+    s.execute(
+        "bparameter",
+        &json!({
+            "type": "linear",
+            "start": [0, 0],
+            "end": [10, 0]
+        }),
+    )
+    .unwrap();
+
+    s.execute("bsave", &json!({})).unwrap();
+    s.execute("bsaveas", &json!({"name": "EmptyDynamicCopy"})).unwrap();
+
+    let check = |s: &Session| {
+        let d = s.doc().unwrap();
+        let m = dynamic_block(d, "EmptyDynamicCopy").expect("The copied block must retain its dynamic graph");
+        assert_eq!(m.parameters.len(), 1);
+        assert!(matches!(m.parameters[0].kind, ParameterKind::Linear { .. }));
+    };
+
+    check(&s);
+
+    let st = s.state().unwrap();
+    assert_eq!(st.block_edit.as_ref().unwrap().marks(&st.doc).len(), 1);
+
+    s.execute("bsave", &json!({})).unwrap();
+    check(&s);
+
+    s.execute("bclose", &json!({})).unwrap();
+    check(&s);
+
+    let original = dynamic_block(s.doc().unwrap(), "Box").unwrap();
+    assert_eq!(original.parameters.len(), 1);
 }

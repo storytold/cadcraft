@@ -433,6 +433,7 @@ impl DocState {
             && let Some(b) = d.block(&name).cloned()
         {
             let was = be.name.clone();
+            let dynamic_copy = has_dynamic_data(&d, &name) || !remap.is_empty();
             let reconcile = |doc: &mut Arc<Drawing>| {
                 let editor = Arc::make_mut(doc);
                 restore_saved_definition(editor, &d, &was);
@@ -440,13 +441,13 @@ impl DocState {
                 editor.blocks.insert(name.clone(), b.clone());
                 // A dynamic block's copy: the editor edits it from here on, with its graph and
                 // the handles its objects got.
-                if !remap.is_empty() {
+                if dynamic_copy {
                     editor.foreign = d.foreign.clone();
                     editor.model = cadcraft_doc::dynblock::remap_handles(&editor.model, &remap);
                 }
             };
             reconcile(&mut self.doc);
-            if remap.is_empty() {
+            if !dynamic_copy {
                 for step in self.undo.iter_mut().chain(self.redo.iter_mut()) {
                     reconcile(&mut step.doc);
                 }
