@@ -114,6 +114,7 @@ pub struct Session {
     /// across a switch is rejected even when a later switch returns to the same drawing.
     pub doc_epoch: u64,
     pub settings: Settings,
+    room_label_defaults: cmd::blocks::roomtag::Defaults,
     pub running: Option<Running>,
     /// How many commands were started, nested transparent ones left out.
     pub commands_started: u64,
@@ -247,6 +248,7 @@ impl Session {
             active: 0,
             doc_epoch: 0,
             settings: Settings::default(),
+            room_label_defaults: Default::default(),
             running: None,
             commands_started: 0,
             inputs: 0,

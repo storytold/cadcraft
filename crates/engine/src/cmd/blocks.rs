@@ -6,7 +6,7 @@ pub(in crate::cmd) mod purge;
 
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Block, Entity, EntityKind, HAlign, Handle, Insert, Text, VAlign};
+use cadcraft_doc::{Attrib, Block, Drawing, Entity, EntityKind, HAlign, Handle, Insert, Text, VAlign};
 use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
@@ -186,12 +186,22 @@ fn keep_param(cmd: &str, p: &Value, default: Keep) -> Result<Keep> {
     }
 }
 
+/// The table entry selected by the drawing's block lookup, including its write key.
+pub(crate) fn block_entry<'a>(d: &'a Drawing, name: &str) -> Option<(&'a String, &'a Arc<Block>)> {
+    d.blocks.get_key_value(name).or_else(|| {
+        let block = d.block(name)?;
+        d.blocks.iter().find(|(_, candidate)| std::ptr::eq(*candidate, block))
+    })
+}
+
 /// Create a block from entities. Returns the insert handle when converting.
 pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle], keep: Keep, description: &str) -> Result<Option<Handle>> {
     if !valid_block_name(name) {
         return Err(bad("block", "invalid block name"));
     }
     let d = s.doc()?;
+    let name = block_entry(d, name).map_or(name, |(key, _)| key).to_owned();
+    let name = name.as_str();
     let ents: Vec<Entity> = hs.iter().filter_map(|h| d.entity(*h).map(|e| (**e).clone())).collect();
     if ents.is_empty() {
         return Err(bad("block", "no objects selected"));
@@ -202,9 +212,9 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     if d.refedit.as_ref().is_some_and(|r| r.block.eq_ignore_ascii_case(name)) {
         return Err(bad("block", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
-    // Block names are case-insensitive: redefining keeps the existing definition's name.
-    let name = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.to_string());
-    let name = name.as_str();
+    if let Some(why) = roomtag::invalid_redefinition(d, name, ents.iter()) {
+        return Err(bad("block", why));
+    }
     let mut b = Block::new(name);
     b.base = v3(base);
     b.description = description.to_string();
@@ -371,7 +381,8 @@ fn run_block(s: &mut Session, p: &Value) -> Result<Value> {
     if bool_or(p, "annotative", false) {
         let d = s.doc_mut()?;
         let cur = d.current_anno_scale();
-        if let Some(b) = d.blocks.iter_mut().find(|(k, _)| k.eq_ignore_ascii_case(&name)).map(|(_, b)| b) {
+        let key = block_entry(d, &name).map(|(key, _)| key.clone());
+        if let Some(b) = key.and_then(|key| d.blocks.get_mut(&key)) {
             Arc::make_mut(b).annotative = true;
         }
         if let Some(h) = r {
@@ -891,8 +902,23 @@ const ANGLE_TWO_POINTS: &str = "Requires valid numeric angle or two points.";
 const SECOND_POINT: &str = "Requires numeric distance or second point.";
 const NUMERIC: &str = "Requires numeric value.";
 
+fn attribute_prompts(b: &Block) -> Vec<(String, String, String, bool)> {
+    b.entities
+        .iter()
+        .filter_map(|e| {
+            if let EntityKind::AttDef(a) = &e.kind {
+                (!a.constant && !a.modes.preset).then(|| (a.tag.clone(), a.prompt.clone(), a.text.value.clone(), a.modes.verify))
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
 #[derive(Default)]
 struct InsertM {
+    /// Collect insertion answers for ROOMTAG, which places the reference and its link together.
+    collect_only: bool,
     stage: InsStage,
     name: Option<String>,
     at: Option<Vec2>,
@@ -959,6 +985,9 @@ impl InsertM {
             self.stage = InsStage::Verify;
             return Ok(Step::Continue);
         }
+        if self.stage == InsStage::Attribs && self.asked >= self.attdefs.len() && self.collect_only {
+            return Ok(Step::Done);
+        }
         if self.stage == InsStage::Attribs
             && self.asked >= self.attdefs.len()
             && let (Some(n), Some(a), Some(sc), Some(r)) = (self.name.clone(), self.at, self.scale, self.rotation)
@@ -1013,20 +1042,7 @@ impl InsertM {
         };
         // A program cannot click the dialog: it asks at the command line, as ATTDIA 0 does.
         self.dialog = s.settings.attdia && self.person;
-        self.attdefs = if self.explode || !s.settings.attreq {
-            Vec::new()
-        } else {
-            b.entities
-                .iter()
-                .filter_map(|e| {
-                    if let EntityKind::AttDef(a) = &e.kind {
-                        (!a.constant && !a.modes.preset).then(|| (a.tag.clone(), a.prompt.clone(), a.text.value.clone(), a.modes.verify))
-                    } else {
-                        None
-                    }
-                })
-                .collect()
-        };
+        self.attdefs = if self.explode || !s.settings.attreq { Vec::new() } else { attribute_prompts(&b) };
         self.asked = 0;
         self.name = Some(b.name.clone());
         self.stage = InsStage::Point;
@@ -1168,6 +1184,9 @@ impl Interactive for InsertM {
             InsStage::BasePoint => Prompt::new("Specify base point", Accept::POINT),
             // Exploded, after the insertion point, it takes a number only.
             InsStage::PresetScale if self.at.is_some() => Prompt::new("Specify scale factor for XYZ axes", Accept::NUMBER).default("1"),
+            InsStage::PresetScale if self.collect_only => {
+                Prompt::new("Specify scale factor for XYZ axes", Accept::POINT_OR_NUMBER).default(self.scale.map_or(1.0, |v| v.x).to_string())
+            }
             InsStage::PresetScale => Prompt::new("Specify scale factor for XYZ axes", Accept::POINT_OR_NUMBER).default("1"),
             InsStage::PresetAxis(i) => {
                 Prompt::new(format!("Specify {} scale factor", ["X", "Y", "Z"][i.min(2)]), Accept::POINT_OR_NUMBER).default("1")
@@ -1288,6 +1307,10 @@ impl Interactive for InsertM {
                         Ok(Step::Continue)
                     }
                     Input::Text(t) => self.preset_scale(s, nonzero(&t, TWO_POINTS)?),
+                    Input::Enter if self.collect_only => {
+                        self.stage = InsStage::Point;
+                        Ok(Step::Continue)
+                    }
                     Input::Enter => self.preset_scale(s, 1.0),
                     _ => Err(EngineError::Other(TWO_POINTS.into())),
                 };

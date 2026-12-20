@@ -6,16 +6,17 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use cadcraft_doc::{Drawing, Entity, EntityKind, EntityStore, Handle, Space};
+use cadcraft_doc::{Block, Drawing, Entity, EntityKind, EntityStore, Handle, Space};
 use serde_json::{Value, json};
 
-use crate::{Result, Session};
+use crate::{Result, Session, cmd::blocks::roomtag};
 
 /// One erased object, with the objects that were directly under and above it.
 #[derive(Clone, Debug)]
 struct Taken {
     space: Space,
     entity: Arc<Entity>,
+    label_definition: Option<Arc<Block>>,
     below: Option<Handle>,
     above: Option<Handle>,
 }
@@ -47,7 +48,8 @@ pub(crate) fn erase_kept(s: &mut Session, hs: &[Handle]) -> Result<usize> {
     let mut taken = Vec::with_capacity(at.len());
     for (h, space, below, above) in at {
         if let Some(entity) = d.space_mut(&space).and_then(|st| st.remove(h)) {
-            taken.push(Taken { space, entity, below, above });
+            let label_definition = roomtag::saved_definition(d, &entity);
+            taken.push(Taken { space, entity, label_definition, below, above });
         }
     }
     let n = taken.len();
@@ -73,7 +75,15 @@ pub(super) fn run_oops(s: &mut Session, _p: &Value) -> Result<Value> {
     let back: Vec<bool> = {
         let d = s.doc()?;
         let in_blocks = in_blocks(d, &taken, editing.as_deref());
-        taken.iter().map(|t| !in_blocks.contains(&t.entity.handle) && can_return(d, t)).collect()
+        let mut back = Vec::with_capacity(taken.len());
+        for t in &taken {
+            let can_return = !in_blocks.contains(&t.entity.handle) && can_return(d, t);
+            if can_return {
+                roomtag::check_restoration(d, "oops", &t.entity, t.label_definition.as_deref())?;
+            }
+            back.push(can_return);
+        }
+        back
     };
     // Nothing to bring back leaves the drawing as it is: no undo step.
     if !back.contains(&true) {

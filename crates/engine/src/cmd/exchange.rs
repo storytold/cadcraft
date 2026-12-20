@@ -7,8 +7,9 @@
 //! stays I/O-agnostic; the JSON forms never open dialogs (the UI asks for files when these
 //! commands come from a menu, the tool bar or the command line).
 
-use std::collections::BTreeMap;
 use std::sync::Arc;
+
+use super::merge::Renames;
 
 use cadcraft_color::Rgb;
 use cadcraft_doc::{Drawing, Entity, EntityKind, Space};
@@ -133,6 +134,7 @@ fn run_export(s: &mut Session, p: &Value) -> Result<Value> {
     if opts.binary && format != "dxf" {
         return Err(bad("export", "`binary` applies to DXF files only"));
     }
+    super::file::update_room_labels(s)?;
     let (bytes, notes) = if opts.version.is_some() || opts.binary {
         let w =
             super::file::write_as().ok_or_else(|| bad("export", "exporting at a chosen version or as binary DXF is not available in this build"))?;
@@ -316,28 +318,32 @@ fn import_pdf(s: &mut Session, cmd: &str, p: &Value, bytes: &[u8], name: &str, a
 /// Copy `src`'s model space into the current space (scaled about the origin, then moved to
 /// `at`), with the layers, linetypes, styles and blocks it needs.
 fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &str) -> Result<Value> {
+    use super::blocks::roomtag;
     let m = Mat3::scale(scale, scale).then(Mat3::translate(at));
     let moved = at != Vec2::ZERO || scale != 1.0;
     let space = s.space();
-    let d = s.doc_mut()?;
-    let (layers, styles) = merge_tables(d, src);
-    let renames = crate::cmd::merge::block_renames(d, src, None);
-    for (from, to) in &renames {
+    let mut d = s.doc()?.clone();
+    let (layers, styles) = merge_tables(&mut d, src);
+    let renames = Renames::new(crate::cmd::merge::block_renames(&d, src, None));
+    for (from, to) in &renames.exact {
         let Some(b) = src.blocks.get(from) else { continue };
         let mut nb = (**b).clone();
         nb.name = to.clone();
         nb.entities = Default::default();
         for e in b.entities.iter() {
-            let e = adopt(d, e, &renames);
+            let e = adopt(&mut d, e, &renames);
             nb.entities.push(e);
         }
         d.blocks.insert(to.clone(), Arc::new(nb));
     }
+    roomtag::check_reused_definitions(&d, src, "import", src.model.iter().map(AsRef::as_ref), &renames)?;
+    roomtag::check_transferred_blocks(&d, "import", renames.exact.values())?;
     let mut handles = Vec::new();
     let mut copies = Vec::new();
     for e in src.model.iter() {
         let old = e.handle;
-        let mut e = adopt(d, e, &renames);
+        let mut e = adopt(&mut d, e, &renames);
+        roomtag::check_transfer(&d, "import", [&e])?;
         copies.push((old, e.handle));
         if moved {
             e.kind.transform(&m);
@@ -348,7 +354,8 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
             st.push(e);
         }
     }
-    super::blocks::roomtag::relink(d, &copies);
+    roomtag::relink(&mut d, &copies);
+    *s.doc_mut()? = d;
     s.set_selection(handles.clone());
     // The objects as ZOOM Extents counts them: none on a frozen layer.
     let d = s.doc()?;
@@ -366,7 +373,7 @@ fn import_drawing(s: &mut Session, src: &Drawing, at: Vec2, scale: f64, file: &s
         "handles": handles.iter().map(|h| h.hex()).collect::<Vec<_>>(),
         "layers": layers,
         "styles": styles,
-        "blocks": renames.len(),
+        "blocks": renames.exact.len(),
         "message": format!("{} objects imported from {file}", handles.len()),
     }))
 }
@@ -398,7 +405,7 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) -> (usize, usize) {
 
 /// A copy of a source entity for this drawing: a fresh handle, block references renamed, and
 /// links to other source objects (associative dimension points) dropped.
-fn adopt(d: &mut Drawing, e: &Entity, renames: &BTreeMap<String, String>) -> Entity {
+fn adopt(d: &mut Drawing, e: &Entity, renames: &Renames) -> Entity {
     let mut e = e.clone();
     e.handle = d.new_handle();
     super::blocks::roomtag::cut(&mut e);

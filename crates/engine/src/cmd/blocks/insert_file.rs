@@ -6,13 +6,14 @@
 //! (names this drawing already has keep this drawing's definitions). The file is read through the
 //! host's io hooks like OPEN, so the engine stays I/O-agnostic.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use cadcraft_doc::{Block, Drawing, Entity, EntityKind, Handle};
 use serde_json::{Value, json};
 
 use super::super::file::io;
+use super::super::merge::Renames;
 use super::super::modify::explode_kind;
 use super::purge::{Kind, candidates, is_arrow_override, leader_override_arrows, override_arrows, override_name, scan_reads_everything};
 use super::{referenced_block, references_block, valid_block_name};
@@ -112,8 +113,7 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     }
     let mut d = s.doc()?.clone();
     let before = TableNames::of(&d);
-    // Redefining keeps the existing definition's name (block names are case-insensitive).
-    let name = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.to_string());
+    let name = super::block_entry(&d, name).map_or(name, |(key, _)| key).to_owned();
     let own_dim_styles = names_of(&d, Kind::Dimstyles);
     merge_tables(&mut d, src);
     let mut renames = crate::cmd::merge::block_renames(&d, src, Some(&name));
@@ -154,7 +154,12 @@ pub(super) fn define_from(s: &mut Session, src: &Drawing, name: &str, only_neede
     for e in ents {
         b.entities.push(e);
     }
+    if let Some(why) = super::roomtag::invalid_redefinition(&d, &name, b.entities.iter().map(AsRef::as_ref)) {
+        return Err(bad("insert", why));
+    }
     d.blocks.insert(name.clone(), Arc::new(b));
+    super::roomtag::check_reused_definitions(&d, src, "insert", src.model.iter().map(AsRef::as_ref), &renames)?;
+    super::roomtag::check_transferred_blocks(&d, "insert", renames.exact.values().chain(std::iter::once(&name)))?;
     if only_needed {
         drop_unused_new(&mut d, &before, &name);
     }
@@ -293,27 +298,6 @@ fn merge_tables(d: &mut Drawing, src: &Drawing) {
     merge(&mut d.mleader_styles, &src.mleader_styles, |t| &t.name);
     merge(&mut d.table_styles, &src.table_styles, |t| &t.name);
     merge(&mut d.mline_styles, &src.mline_styles, |t| &t.name);
-}
-
-/// The names the copied source blocks take, found as `Drawing::block` finds a block: a reference
-/// may spell a name differently from its definition.
-struct Renames {
-    exact: BTreeMap<String, String>,
-    upper: BTreeMap<String, String>,
-}
-
-impl Renames {
-    fn new(exact: BTreeMap<String, String>) -> Self {
-        let mut upper = BTreeMap::new();
-        for (from, to) in &exact {
-            upper.entry(from.to_ascii_uppercase()).or_insert_with(|| to.clone());
-        }
-        Renames { exact, upper }
-    }
-
-    fn get(&self, name: &str) -> Option<&String> {
-        self.exact.get(name).or_else(|| self.upper.get(&name.to_ascii_uppercase()))
-    }
 }
 
 /// Point the dimension styles the source brought at their renamed arrowhead blocks. The styles

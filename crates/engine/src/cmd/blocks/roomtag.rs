@@ -9,15 +9,33 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::sync::Arc;
 
-use cadcraft_doc::{Attrib, Block, Drawing, Entity, EntityKind, EntityStore, Handle, Insert, RawTag, Space, set_xdata_app, xdata_of};
+use cadcraft_doc::{Attrib, Block, Drawing, Entity, EntityKind, EntityStore, Handle, Insert, RawTag, Space, TagKey, set_xdata_app, xdata_of};
 use cadcraft_geom::{Bounds2, Polyline, Segment, Vec2, intersect_segments};
 use serde_json::{Value, json};
 
 use super::{Grid, attedit, attribs, bedit, new_reference, scale_param};
 use crate::cmd::curves::handle_param;
-use crate::cmd::inquiry::shapes::first_crossing;
+use crate::cmd::inquiry::shapes::first_crossing_with;
 use crate::cmd::{CommandSpec, bad, f64_or, has_doc, point_value, str_param};
 use crate::{Result, Session};
+
+mod prompts;
+
+const STARTER: &str = "Starter";
+const STARTER_UNIT: &str = "CADCRAFT_ROOMTAG_UNIT";
+const DRAWING_UNIT: &str = "square drawing units";
+
+#[derive(Default)]
+pub(crate) struct Defaults {
+    block: String,
+    scale: Option<Vec2>,
+    by_block: HashMap<String, BlockDefaults>,
+}
+
+struct BlockDefaults {
+    field: String,
+    unit: Option<Unit>,
+}
 
 const APP: &str = "CADCRAFT_ROOMTAG";
 const UNKNOWN: &str = "####";
@@ -27,7 +45,9 @@ type Found<T> = std::result::Result<T, Trouble>;
 
 pub(super) fn spec() -> CommandSpec {
     CommandSpec::new("roomtag", "Room Label...", run)
-        .params("{block, outline: handle of a closed polyline in the current space, at?: [x,y] (default the middle of the outline), attribs?: {TAG: value}, areaTag? (the attribute that takes the area; default AREA), unit?: \"m2\" | \"ft2\" (for a label that names both), scale?: number | [x, y], rotation? (degrees)} → {handle, area, unknownTags?}")
+        .menu(&["Draw", "Block", "Room Label..."])
+        .interactive(|_| Ok(Box::new(prompts::RoomTagM::default())))
+        .params("{block (existing block name or Starter), height? (when creating Starter; defaults to TEXTSIZE), outline: handle of a closed polyline in the current space, at?: [x,y] (default the middle of the outline), attribs?: {TAG: value}, areaTag? (the attribute that takes the area; default AREA), unit?: \"m2\" | \"ft2\" (for a label that names both), scale?: number | [x, y], rotation? (degrees)} → {handle, area, unknownTags?}. Place a room label linked to a closed polyline. At the command line choose its block (or Starter), the area attribute and unit when asked, the outline, the insertion point and the remaining attributes. Starter updates m² and ft² automatically from drawing units. To keep a fixed unit, edit its unit text to SQM or SQ.FT.")
         .enabled(|s| {
             has_doc(s)?;
             if s.doc().is_ok_and(|d| d.refedit.is_some()) {
@@ -71,20 +91,60 @@ fn decoded(text: &str) -> String {
 /// The lower-case words of `text`, with its dots left out (`sq.ft`, `S.F.`) and with them as
 /// spaces (`AREA....SF`).
 fn readings(text: &str) -> [Vec<String>; 2] {
-    ["", " "].map(|dot| {
-        let text = text.to_lowercase().replace('.', dot);
-        text.split(|c: char| !c.is_alphanumeric() && c != '^').filter(|w| !w.is_empty()).map(str::to_string).collect()
+    [true, false].map(|join_dots| words(text, join_dots).into_iter().map(|(_, word)| word).collect())
+}
+
+fn words(text: &str, join_dots: bool) -> Vec<(Range<usize>, String)> {
+    let mut words = Vec::new();
+    let mut start = None;
+    for (i, c) in text.char_indices().chain(std::iter::once((text.len(), '\0'))) {
+        let after_dot = i.checked_sub(1).and_then(|previous| text.as_bytes().get(previous)) == Some(&b'.');
+        let leader_dot = c == '.' && (after_dot || text.as_bytes().get(i + 1) == Some(&b'.'));
+        if c.is_alphanumeric() || c == '^' || (join_dots && c == '.' && !leader_dot) {
+            start.get_or_insert(i);
+        } else if let Some(start) = start.take()
+            && let Some(word) = text.get(start..i)
+        {
+            let normalized = word.to_lowercase().replace('.', "");
+            if !normalized.is_empty() {
+                words.push((start..i, normalized));
+            }
+        }
+    }
+    words
+}
+
+/// The units named in the text and the byte ranges that spell them, including compact dotted units.
+fn unit_mentions(text: &str) -> impl Iterator<Item = (Unit, Range<usize>)> + '_ {
+    [true, false].into_iter().flat_map(move |join_dots| {
+        let tokens = words(text, join_dots);
+        let normalized: Vec<_> = tokens.iter().map(|(_, w)| w.trim_start_matches(|c: char| c.is_ascii_digit()).to_string()).collect();
+        let mut mentions = Vec::new();
+        for n in 1..=2 {
+            for (word, tokens) in normalized.windows(n).zip(tokens.windows(n)) {
+                if let (Some(unit), Some((first, _)), Some((last, _))) = (Unit::spelled(word), tokens.first(), tokens.last()) {
+                    mentions.push((unit, first.start..last.end));
+                }
+            }
+        }
+        mentions
     })
 }
 
 /// The units named anywhere in `text`, also right after a number (`0.00m²`).
 fn units_in(text: &str) -> BTreeSet<Unit> {
-    let mut out = BTreeSet::new();
-    for words in readings(text) {
-        let words: Vec<String> = words.iter().map(|w| w.trim_start_matches(|c: char| c.is_ascii_digit()).to_string()).collect();
-        out.extend((1..=2).flat_map(|n| words.windows(n)).filter_map(Unit::spelled));
-    }
-    out
+    unit_mentions(text).map(|(unit, _)| unit).collect()
+}
+
+/// A sample that can settle the AREA field without asking. A heading like ZONE 0 does not.
+fn plain_area_sample(text: &str) -> bool {
+    let text = text.trim();
+    text.is_empty()
+        || text.eq_ignore_ascii_case("AREA")
+        || text.bytes().all(|c| c == b'0')
+        || has_placeholder(text)
+        || (has_zeros(text) && (has_decimal(text) || !units_in(text).is_empty()))
+        || whole_unit(text).is_some()
 }
 
 /// The unit that is all `text` says.
@@ -92,15 +152,47 @@ fn whole_unit(text: &str) -> Option<Unit> {
     readings(text).iter().find_map(|words| Unit::spelled(words))
 }
 
+/// An independent number next to the unit, on the same line as the start or end of the unit.
+/// Unit spellings such as FT2 and m^2 contain digits of their own, which `numbers` excludes.
+fn measurement_beside(text: &str, unit: Range<usize>) -> bool {
+    let separator = |c: char| !c.is_alphanumeric();
+    let before = text[..unit.start].rsplit('\n').next().unwrap_or_default().trim_end_matches(separator);
+    let digit = |c: char| c.is_ascii_digit();
+    let number_char = |c: char| digit(c) || SEPARATORS.contains(&c);
+    let start = before.trim_end_matches(number_char).len();
+    let number = before[start..].trim_start_matches(SEPARATORS);
+    let prefix = &before[..before.len() - number.len()];
+    let left_number = before.ends_with(digit) && !prefix.ends_with(|c: char| c.is_alphabetic() || c == '^');
+    let suffix = text[unit.end..].split('\n').next().unwrap_or_default().trim_start_matches(separator);
+    let after_number = suffix.trim_start_matches(number_char);
+    let right_number =
+        suffix.starts_with(digit) && (!after_number.starts_with(char::is_alphabetic) || unit_mentions(after_number).any(|(_, span)| span.start == 0));
+    left_number || text[unit.start..].starts_with(digit) || right_number
+}
+
+fn printed_units(text: &str) -> impl Iterator<Item = Unit> + '_ {
+    unit_mentions(text).filter(|(_, span)| !measurement_beside(text, span.clone())).map(|(unit, _)| unit)
+}
+
 /// The units a heading gives: alone in brackets (`NET (SF)`), or beside the word AREA.
 fn heading_units(text: &str) -> BTreeSet<Unit> {
-    let bracketed = text.split(['(', '[']).skip(1).filter_map(|part| part.split_once([')', ']'])).filter_map(|(inside, _)| whole_unit(inside));
+    let bracketed = text.match_indices(['(', '[']).filter_map(|(i, mark)| {
+        let (inside, _) = text.get(i + mark.len()..)?.split_once([')', ']'])?;
+        (!measurement_beside(text, i..i + mark.len() + inside.len() + 1)).then(|| whole_unit(inside)).flatten()
+    });
     let mut out: BTreeSet<Unit> = bracketed.collect();
-    for words in readings(text) {
-        let area = |i: Option<usize>| i.and_then(|i| words.get(i)).is_some_and(|w| w == "area");
+    for join_dots in [true, false] {
+        let tokens = words(text, join_dots);
+        let area = |i: Option<usize>| i.and_then(|i| tokens.get(i)).is_some_and(|(_, w)| w == "area");
         for n in 1..=2 {
-            let beside = words.windows(n).enumerate().filter(|(i, _)| area(i.checked_sub(1)) || area(i.checked_add(n)));
-            out.extend(beside.filter_map(|(_, w)| Unit::spelled(w)));
+            for (i, unit) in tokens.windows(n).enumerate() {
+                if (area(i.checked_sub(1)) || area(i.checked_add(n)))
+                    && let (Some((first, _)), Some((last, _))) = (unit.first(), unit.last())
+                    && !measurement_beside(text, first.start..last.end)
+                {
+                    out.extend(whole_unit(&text[first.start..last.end]));
+                }
+            }
         }
     }
     out
@@ -108,7 +200,7 @@ fn heading_units(text: &str) -> BTreeSet<Unit> {
 
 /// The unit another visible attribute of the label prints for the area.
 fn units_beside(tag: &str, default: &str, value: &str) -> BTreeSet<Unit> {
-    if is_area_sample(default) {
+    if is_area_sample(tag, default) {
         return BTreeSet::new(); // an area of its own, with its own unit
     }
     // `M2` can be a room, `SF` the second floor and `FT2` a floor finish.
@@ -153,33 +245,84 @@ fn has_zeros(text: &str) -> bool {
     !found.is_empty() && found.into_iter().all(|r| text.get(r).is_some_and(|n| n.iter().all(|c| *c == '0' || SEPARATORS.contains(c))))
 }
 
-/// Whether a default shows where an area goes: `XX.XX`, or zeros with decimals or a unit. A bare
-/// `0` is as likely a room number's.
-fn is_area_sample(text: &str) -> bool {
-    let xs = |t: &str| !t.is_empty() && t.chars().all(|c| c.eq_ignore_ascii_case(&'x'));
-    let placeholder = |w: &str| w.split_once(SEPARATORS).is_some_and(|(a, b)| xs(a) && b.starts_with(['x', 'X']));
-    text.split_whitespace().any(|w| placeholder(w.trim_start_matches(['(', '['])))
-        || (has_zeros(text) && (text.contains(SEPARATORS) || !units_in(text).is_empty()))
+/// Whether a default shows where an area goes. NUMBER can use an integer zero as a room number.
+fn is_area_sample(tag: &str, text: &str) -> bool {
+    let text = text.trim();
+    has_placeholder(text) || (has_zeros(text) && (!tag.eq_ignore_ascii_case("NUMBER") || has_decimal(text) || !units_in(text).is_empty()))
 }
 
-/// `area` written as `sample` writes its number; a sample without one gives two decimals and the
-/// unit as the sample spells it.
-fn written(sample: &str, area: f64, unit: Option<Unit>) -> Found<String> {
-    let chars = cadcraft_fonts::decode_controls(sample);
-    let text: Vec<char> = chars.iter().map(|(c, ..)| *c).collect();
-    let found = numbers(&text);
+/// An integer after ':' or '=' is a possible secondary measurement. In the retained field,
+/// require a zero placeholder or other measurement evidence when the integer has a heading.
+fn measurement_default(tag: &str, text: &str, allow_labeled_integer: bool) -> bool {
+    if has_placeholder(text) {
+        return true;
+    }
+    let chars: Vec<_> = text.trim().chars().collect();
+    sample_number(&chars).is_ok_and(|n| {
+        n.is_some_and(|n| {
+            let prefix = chars.get(..n.start).unwrap_or_default();
+            let suffix = chars.get(n.end..).unwrap_or_default();
+            let number = chars.get(n).unwrap_or_default();
+            let labeled = matches!(prefix.iter().rev().find(|c| !c.is_whitespace()), Some(':' | '='));
+            !units_in(text).is_empty()
+                || number.iter().any(|c| SEPARATORS.contains(c))
+                || (!tag.eq_ignore_ascii_case("NUMBER")
+                    && suffix.iter().all(|c| !c.is_alphanumeric())
+                    && (prefix.iter().all(|c| !c.is_alphanumeric()) || (labeled && allow_labeled_integer) || number.iter().all(|c| *c == '0')))
+        })
+    })
+}
+
+/// When another measurement appears, a zero or decimal pattern alone cannot tell
+/// an area heading from a descriptive code. Leave ambiguous replacements untouched.
+fn retains_measurement(tag: &str, text: &str) -> bool {
+    let normalized;
+    let text = if has_placeholder(text) {
+        let Ok(sample) = Sample::new(text) else { return false };
+        normalized = sample.text.iter().collect::<String>();
+        normalized.as_str()
+    } else {
+        text
+    };
+    if !measurement_default(tag, text, false) {
+        return false;
+    }
+    !units_in(text).is_empty()
+        || words(text, false).iter().all(|(_, word)| word.bytes().all(|c| c.is_ascii_digit()) || matches!(word.as_str(), "area" | "net" | "gross"))
+}
+
+fn has_decimal(text: &str) -> bool {
+    let chars: Vec<_> = text.chars().collect();
+    numbers(&chars).into_iter().any(|n| chars.get(n).is_some_and(|n| n.iter().any(|c| SEPARATORS.contains(c))))
+}
+
+fn is_x(c: &char) -> bool {
+    matches!(c, 'X' | 'x')
+}
+
+/// Find decimal placeholder candidates, including mixed digits to reject in a selected sample.
+fn placeholders(text: &[char]) -> impl Iterator<Item = Range<usize>> + '_ {
+    let digit_or_x = |c: &&char| c.is_ascii_digit() || is_x(c);
+    text.iter().enumerate().filter(|(_, c)| SEPARATORS.contains(c)).filter_map(move |(i, _)| {
+        let start = i - text[..i].iter().rev().take_while(digit_or_x).count();
+        let end = i + 1 + text[i + 1..].iter().take_while(digit_or_x).count();
+        (start < i && end > i + 1 && text[start..end].iter().any(is_x)).then_some(start..end)
+    })
+}
+
+/// Only decimal runs of Xs separated from preceding words count as measurement evidence.
+fn has_placeholder(text: &str) -> bool {
+    let chars: Vec<_> = text.chars().collect();
+    placeholders(&chars).any(|span| {
+        let follows_word = span.start.checked_sub(1).is_some_and(|i| chars[i].is_alphabetic() || chars[i] == '^');
+        !follows_word && !chars[span].iter().any(char::is_ascii_digit)
+    })
+}
+
+fn sample_number(text: &[char]) -> Found<Option<Range<usize>>> {
+    let found = numbers(text);
     let [number] = found.as_slice() else {
-        if !found.is_empty() {
-            return Err(Trouble::Sample);
-        }
-        let number = rounded(area, 2);
-        let text: String = text.into_iter().collect();
-        let words: Vec<&str> = text.split_whitespace().collect();
-        let mut phrases = (1..=2).flat_map(|n| words.windows(n)).map(|w| w.join(" "));
-        return Ok(match phrases.find(|w| unit.is_some() && whole_unit(w) == unit) {
-            Some(w) => format!("{number} {}", w.trim_matches(['(', ')', '[', ']', ':', ',', ';'])),
-            None => number,
-        });
+        return if found.is_empty() { Ok(None) } else { Err(Trouble::Sample) };
     };
     let digits = text.get(number.clone()).unwrap_or_default();
     let mut parts = digits.split(|c| SEPARATORS.contains(c));
@@ -187,34 +330,92 @@ fn written(sample: &str, area: f64, unit: Option<Unit>) -> Found<String> {
     let thousands = decimals.is_some_and(|d| d.len() == 3) && whole.iter().any(|c| *c != '0');
     // `.00`, but not the dots that lead to a number (`AREA....0.00`).
     let before = |n: usize| number.start.checked_sub(n).and_then(|i| text.get(i));
-    let no_whole = before(1).is_some_and(|c| SEPARATORS.contains(c)) && before(2).is_none_or(|c| c.is_whitespace());
+    let no_whole = matches!(before(1), Some(',')) || (matches!(before(1), Some('.')) && !matches!(before(2), Some('.')));
     if more.is_some() || thousands || no_whole {
         return Err(Trouble::Sample);
     }
-    let mut shown = rounded(area, decimals.map_or(0, <[char]>::len));
-    if digits.contains(&',') {
-        shown = shown.replace('.', ",");
+    Ok(Some(number.clone()))
+}
+
+struct Sample {
+    controls: Vec<(char, bool, bool)>,
+    text: Vec<char>,
+    number: Option<Range<usize>>,
+}
+
+impl Sample {
+    /// Normalize one placeholder and check the pattern before resolving units or choosing an outline.
+    fn new(raw: &str) -> Found<Self> {
+        let mut controls = cadcraft_fonts::decode_controls(raw);
+        let mut text: Vec<_> = controls.iter().map(|(c, ..)| *c).collect();
+        let mark = placeholders(&text).next();
+        if let Some(span) = &mark {
+            if text[span.clone()].iter().any(char::is_ascii_digit) || !numbers(&text).is_empty() {
+                return Err(Trouble::Sample);
+            }
+            for i in span.clone() {
+                if is_x(&text[i]) {
+                    text[i] = '0';
+                    controls[i].0 = '0';
+                }
+            }
+            if placeholders(&text).next().is_some() {
+                return Err(Trouble::Sample);
+            }
+        }
+        let number = sample_number(&text)?;
+        if mark.is_some() && number.is_none() {
+            return Err(Trouble::Sample);
+        }
+        if number.is_some() && units_in(&text.iter().collect::<String>()).len() > 1 {
+            return Err(Trouble::SampleUnits);
+        }
+        Ok(Self { controls, text, number })
     }
-    let mut out = String::new();
-    let (mut under, mut over) = (false, false);
-    for (i, (c, u, o)) in chars.into_iter().enumerate() {
-        if u != under {
-            out.push_str("%%u");
+
+    /// Write the measurement with the sample's number format and unit spelling.
+    fn written(self, area: f64, unit: Option<Unit>) -> String {
+        let Some(number) = self.number else {
+            let number = rounded(area, 2);
+            let text: String = self.text.into_iter().collect();
+            return match unit_mentions(&text).find(|(u, _)| Some(*u) == unit) {
+                Some((_, span)) => format!("{number} {}", &text[span]),
+                None => number,
+            };
+        };
+        let digits = self.text.get(number.clone()).unwrap_or_default();
+        let fraction = digits.split(|c| SEPARATORS.contains(c)).nth(1);
+        let mut shown = rounded(area, fraction.map_or(0, <[char]>::len));
+        if digits.contains(&',') {
+            shown = shown.replace('.', ",");
         }
-        if o != over {
-            out.push_str("%%o");
+        let mut out = String::new();
+        let (mut under, mut over) = (false, false);
+        for (i, (c, u, o)) in self.controls.into_iter().enumerate() {
+            if u != under {
+                out.push_str("%%u");
+            }
+            if o != over {
+                out.push_str("%%o");
+            }
+            (under, over) = (u, o);
+            if number.contains(&i) {
+                // Align at the right so fractional digits keep their original decoration.
+                if i == number.start {
+                    out.push_str(&shown[..shown.len().saturating_sub(number.len())]);
+                }
+                if let Some(index) = shown.len().checked_sub(number.end - i) {
+                    out.push(char::from(shown.as_bytes()[index]));
+                }
+                continue;
+            }
+            match c {
+                '%' => out.push_str("%%%"),
+                c => out.push(c),
+            }
         }
-        (under, over) = (u, o);
-        if i == number.start {
-            out.push_str(&shown);
-        }
-        match c {
-            _ if number.contains(&i) => {}
-            '%' => out.push_str("%%%"),
-            c => out.push(c),
-        }
+        out
     }
-    Ok(out)
 }
 
 /// `v` with `decimals` places, a half rounded up as on paper, also where binary holds it a hair low.
@@ -238,7 +439,10 @@ enum Trouble {
     Copied,
     InBlock,
     NoField,
+    ExternalBlock,
+    PendingSync,
     Sample,
+    SampleUnits,
     NoUnits,
     BothUnits,
 }
@@ -255,14 +459,17 @@ impl Trouble {
             Trouble::Copied => "copied without its outline; run ROOMTAG again",
             Trouble::InBlock => "inside a block, where an area does not follow its outline",
             Trouble::NoField => "the block no longer has the area attribute; run ROOMTAG again",
+            Trouble::ExternalBlock => "a room label needs a local block; bind the xref first",
+            Trouble::PendingSync => "the area attribute was renamed; run ATTSYNC to show its area",
             Trouble::Sample => "the area attribute's default needs one plain number; use 0 or 0.00",
+            Trouble::SampleUnits => "the area attribute's default names both m² and ft²; use one unit in the sample",
             Trouble::NoUnits => "the label names a unit but the drawing has none; set the drawing units first (UNITS)",
             Trouble::BothUnits => "the label names both m² and ft²",
         }
     }
     /// Whether the link ends with it. An outline that is only missing may come back (Undo, OOPS).
     fn ends_link(self) -> bool {
-        matches!(self, Trouble::Copied | Trouble::InBlock | Trouble::NoField)
+        matches!(self, Trouble::Copied | Trouble::InBlock | Trouble::NoField | Trouble::ExternalBlock)
     }
 }
 
@@ -285,24 +492,69 @@ fn outline(e: &Entity, checked: bool) -> Found<Polyline> {
     let g = Polyline { vertices, closed: true };
     let around = g.len();
     if !checked {
-        match first_crossing(&g) {
+        let origin = g.vertices.first().map_or(Vec2::ZERO, |v| v.p);
+        let local = Polyline { vertices: g.vertices.iter().map(|v| cadcraft_geom::PolyVertex { p: v.p - origin, ..*v }).collect(), closed: true };
+        let coordinate_error = 16.0 * f64::EPSILON * size.min.len().max(size.max.len());
+        let segments = local.segments();
+        match first_crossing_with(&segments, |a, b| boundary_contact(a, b, &[], coordinate_error)) {
             (_, true) => return Err(Trouble::Unchecked),
             (Some(_), _) => return Err(Trouble::Crosses),
-            _ if neighbours_cross(&g.segments(), 1e-4 * around) => return Err(Trouble::Crosses),
+            _ if neighbours_cross(&segments, coordinate_error) => return Err(Trouble::Crosses),
             _ => {}
         }
     }
     if g.area().abs() <= 1e-9 * around * around { Err(Trouble::NoArea) } else { Ok(g) }
 }
 
-/// Whether an edge crosses the next one anywhere but at a corner they share, within `tol` (an arc
-/// that leaves a wall along its tangent meets it almost there).
-fn neighbours_cross(segs: &[Segment], tol: f64) -> bool {
+/// Allow one computed intersection per shared corner. A second root by the same corner is a crossing.
+fn neighbours_cross(segs: &[Segment], coordinate_error: f64) -> bool {
     segs.iter().zip(segs.iter().cycle().skip(1)).any(|(a, b)| {
+        let edge_scale = a.len().max(b.len());
+        let line_arc = match (a, b) {
+            (Segment::Line(line), Segment::Arc { arc, .. }) => Some((line, arc, line.b, -line.dir())),
+            (Segment::Arc { arc, .. }, Segment::Line(line)) => Some((line, arc, line.a, line.dir())),
+            _ => None,
+        };
+        if let Some((line, arc, corner, ray)) = line_arc {
+            // The corner is a known root. Factor it out so rounding at a tangent cannot
+            // split that contact into two apparent intersections.
+            let distance = 2.0 * (arc.center - corner).dot(ray);
+            let tolerance = coordinate_error + 16.0 * f64::EPSILON * edge_scale;
+            let length = line.len();
+            return distance > tolerance
+                && distance <= length + tolerance
+                && (segs.len() != 2 || (distance - length).abs() > tolerance)
+                && arc.contains_angle(arc.center.angle_to(corner + ray * distance));
+        }
         // Two arcs that make a round room share both corners.
-        let shared = |x: &Vec2| x.dist(a.end()) <= tol || (segs.len() == 2 && x.dist(a.start()) <= tol);
-        intersect_segments(a, b).iter().any(|x| !shared(x))
+        let corners = [a.end(), a.start()];
+        let shared = if segs.len() == 2 { &corners[..] } else { &corners[..1] };
+        boundary_contact(a, b, shared, coordinate_error).is_some()
     })
+}
+
+fn boundary_contact(a: &Segment, b: &Segment, shared: &[Vec2], coordinate_error: f64) -> Option<Vec2> {
+    if let (Segment::Arc { arc: arc_a, .. }, Segment::Arc { arc: arc_b, .. }) = (a, b) {
+        let roundoff = coordinate_error + 16.0 * f64::EPSILON * arc_a.radius.max(arc_b.radius);
+        if arc_a.center.dist(arc_b.center) <= roundoff && (arc_a.radius - arc_b.radius).abs() <= roundoff {
+            // The centres of arcs cut from one circle can differ by a few ulps after rotation.
+            // Test the sweeps for overlap instead of intersecting those nearly identical circles.
+            // Midpoints catch identical sweeps whose endpoints are both shared.
+            return [(a, arc_b), (b, arc_a)]
+                .into_iter()
+                .flat_map(|(segment, other)| [segment.start(), segment.mid(), segment.end()].map(|p| (p, other)))
+                .find(|(p, other)| shared.iter().all(|corner| p.dist(*corner) > roundoff) && other.contains_angle(other.center.angle_to(*p)))
+                .map(|(p, _)| p);
+        }
+    }
+    let mut intersections = intersect_segments(a, b);
+    for corner in shared {
+        let tol = 1e-6 * a.len().max(b.len()) + coordinate_error;
+        if let Some(i) = intersections.iter().position(|p| p.dist(*corner) <= tol) {
+            intersections.swap_remove(i);
+        }
+    }
+    intersections.first().copied()
 }
 
 // ---------------- the link ----------------
@@ -317,7 +569,14 @@ struct Link {
     field: String,
     /// The answer for a label that names both units.
     unit: Option<Unit>,
+    /// The old attribute still on the reference until ATTSYNC.
+    pending: Option<String>,
+    /// Other displayed attribute tags and their current definition tags until ATTSYNC.
+    renamed: Vec<(String, String)>,
 }
+
+const PENDING_FIELD: &str = "pending:";
+const RENAMED_ATTRIBUTE: &str = "att-rename:";
 
 impl Link {
     /// The link of an object, if it has one. One that cannot be read is dead.
@@ -330,12 +589,28 @@ impl Link {
         let outline = groups.iter().find(|t| t.code == 1005).and_then(|t| Handle::parse_hex(&t.value));
         let own = texts.next().unwrap_or_default();
         let hex = own.trim_start_matches('-');
-        let (field, unit) = (texts.next().unwrap_or("AREA").to_string(), texts.next().and_then(whole_unit));
-        Some(match outline.zip(Handle::parse_hex(hex)) {
-            Some((outline, own_handle)) => Link { outline, own: own_handle, cuts: own.len().saturating_sub(hex.len()), field, unit },
-            // Two cuts: nothing revives it.
-            None => Link { outline: Handle(0), own: Handle(0), cuts: 2, field, unit },
-        })
+        let field = texts.next().filter(|tag| !tag.is_empty());
+        let mut unit = None;
+        let mut pending = None;
+        let mut renamed = Vec::new();
+        while let Some(text) = texts.next() {
+            if let Some(old) = text.strip_prefix(PENDING_FIELD).filter(|old| !old.is_empty()) {
+                pending = Some(old.to_string());
+            } else if let Some(old) = text.strip_prefix(RENAMED_ATTRIBUTE).filter(|old| !old.is_empty()) {
+                if let Some(new) = texts.next() {
+                    renamed.push((old.to_string(), new.to_string()));
+                }
+            } else if unit.is_none() {
+                unit = whole_unit(text);
+            }
+        }
+        // Two cuts: nothing revives an invalid link.
+        let (outline, own, cuts) = outline
+            .filter(|_| field.is_some())
+            .zip(Handle::parse_hex(hex).filter(|h| *h != Handle(0)))
+            .map_or((Handle(0), Handle(0), 2), |(outline, handle)| (outline, handle, own.len().saturating_sub(hex.len())));
+        let field = field.unwrap_or("AREA").to_string();
+        Some(Link { outline, own, cuts, field, unit, pending, renamed })
     }
 
     fn write(&self, e: &mut Entity) {
@@ -343,15 +618,53 @@ impl Link {
         let own = format!("{}{}", "-".repeat(self.cuts), self.own.hex());
         let mut groups = vec![group(1005, self.outline.hex()), group(1000, own), group(1000, self.field.clone())];
         groups.extend(self.unit.map(|u| group(1000, if u == Unit::M2 { "m2" } else { "ft2" }.into())));
+        groups.extend(self.pending.as_ref().map(|old| group(1000, format!("{PENDING_FIELD}{old}"))));
+        for (old, new) in &self.renamed {
+            groups.extend([group(1000, format!("{RENAMED_ATTRIBUTE}{old}")), group(1000, new.clone())]);
+        }
         set_xdata_app(&mut e.common.xdata, APP, Some(&groups));
     }
+
+    fn belongs_to(&self, label: Handle) -> bool {
+        (self.cuts, self.own) == (0, label)
+    }
+
+    fn displayed_field(&self) -> &str {
+        self.pending.as_deref().unwrap_or(&self.field)
+    }
+
+    fn definition_tag<'a>(&'a self, shown: &'a str) -> &'a str {
+        if self.displayed_field().eq_ignore_ascii_case(shown) {
+            &self.field
+        } else {
+            self.renamed.iter().find(|(old, _)| old.eq_ignore_ascii_case(shown)).map_or(shown, |(_, new)| new)
+        }
+    }
+
+    fn rename(&mut self, ins: &Insert, old: &str, new: &str) -> Option<bool> {
+        let area = self.field.eq_ignore_ascii_case(old);
+        if area {
+            self.pending.get_or_insert_with(|| old.to_string());
+            self.field = new.to_string();
+        } else if let Some((_, target)) = self.renamed.iter_mut().find(|(_, target)| target.eq_ignore_ascii_case(old)) {
+            *target = new.to_string();
+        } else {
+            let a = ins.attribs.iter().find(|a| self.definition_tag(&a.tag).eq_ignore_ascii_case(old))?;
+            self.renamed.push((a.tag.clone(), new.to_string()));
+        }
+        Some(area)
+    }
+}
+
+pub(crate) fn is_label(e: &Entity) -> bool {
+    Link::of(e).is_some()
 }
 
 /// The link of `e`, a copy or an object taken out of another drawing, is dead until [`relink`]
 /// revives it.
 pub(crate) fn cut(e: &mut Entity) {
     if let Some(mut link) = Link::of(e) {
-        link.cuts += 1;
+        link.cuts = (link.cuts + 1).min(2);
         link.write(e);
     }
 }
@@ -360,9 +673,10 @@ pub(crate) fn cut(e: &mut Entity) {
 /// handle to new). A link that was dead before stays dead.
 fn revive(e: &mut Entity, copies: &HashMap<Handle, Handle>) {
     if let Some(mut link) = Link::of(e).filter(|l| l.cuts == 1)
-        && let (Some(own), Some(outline)) = (copies.get(&link.own), copies.get(&link.outline))
+        && copies.get(&link.own) == Some(&e.handle)
+        && let Some(outline) = copies.get(&link.outline)
     {
-        (link.cuts, link.own, link.outline) = (0, *own, *outline);
+        (link.cuts, link.own, link.outline) = (0, e.handle, *outline);
         link.write(e);
     }
 }
@@ -386,12 +700,298 @@ pub(super) fn relink_objects(ents: &mut [Entity], copies: &[(Handle, Handle)]) {
     ents.iter_mut().for_each(|e| revive(e, &map));
 }
 
-/// The attribute `old` of reference `e` was renamed `new`: a link to it follows.
-pub(super) fn rename_field(e: &mut Entity, old: &str, new: &str) {
-    if let Some(mut link) = Link::of(e).filter(|l| l.field.eq_ignore_ascii_case(old)) {
-        link.field = new.to_string();
+/// Follow a known BATTMAN rename. Until ATTSYNC creates the new attribute, the old one
+/// still shows on the reference, so clear its measurement immediately.
+pub(super) fn rename_attribute(e: &mut Entity, old: &str, new: &str) -> Option<bool> {
+    let mut link = Link::of(e)?;
+    if let EntityKind::Insert(ins) = &e.kind
+        && let Some(area) = link.rename(ins, old, new)
+    {
+        link.write(e);
+        return Some(area);
+    }
+    Some(false)
+}
+
+/// Match stale tags to their new definitions when syncing, carrying the label's entered values.
+pub(super) fn prepare_field_sync(e: &mut Entity) {
+    if let Some(link) = Link::of(e)
+        && let EntityKind::Insert(ins) = &mut e.kind
+    {
+        for a in &mut ins.attribs {
+            let tag = link.definition_tag(&a.tag);
+            if tag != a.tag {
+                a.tag = tag.to_string();
+            }
+        }
+    }
+}
+
+/// After ATTSYNC installs the new field, seed it with an unknown area. Only a live link can
+/// replace it with a measurement in the refresh pass.
+pub(super) fn complete_field_sync(e: &mut Entity) {
+    if let Some(mut link) = Link::of(e) {
+        if link.pending.take().is_some() {
+            show(e, &link.field, UNKNOWN);
+        } else if link.renamed.is_empty() {
+            return;
+        }
+        link.renamed.clear();
         link.write(e);
     }
+}
+
+fn protected_references(d: &Drawing) -> impl Iterator<Item = (Link, &Insert)> {
+    let spaces = std::iter::once(&d.model)
+        .chain(d.layouts.iter().map(|l| &l.entities))
+        .chain(d.blocks.iter().filter(|(name, b)| !name.contains('|') && b.xref_path.is_none()).map(|(_, b)| &b.entities));
+    spaces.flat_map(|store| store.iter()).filter_map(|e| {
+        let EntityKind::Insert(ins) = &e.kind else { return None };
+        Some((Link::of(e)?, ins))
+    })
+}
+
+/// A room-label field that must remain editable, including disconnected and pending labels.
+fn protected_field<T>(d: &Drawing, block: &str, check: impl Fn(Link, &Insert) -> Option<T>) -> Option<T> {
+    let target = d.block(block)?;
+    protected_references(d).find_map(|(link, ins)| {
+        let same_block =
+            d.block(&ins.block).is_some_and(|b| Arc::ptr_eq(b, target)) || definition(d, &ins.block).is_some_and(|b| Arc::ptr_eq(b, target));
+        same_block.then(|| check(link, ins)).flatten()
+    })
+}
+
+pub(super) fn protects_field(d: &Drawing, block: &str, field: &str) -> bool {
+    protected_field(d, block, |link, _| link.field.eq_ignore_ascii_case(field).then_some(())).is_some()
+}
+
+pub(super) fn has_protected_labels(d: &Drawing, block: &str) -> bool {
+    protected_field(d, block, |_, _| Some(())).is_some()
+}
+
+fn pending_removal(link: &Link, block: &str) -> Option<String> {
+    // Removing the area definition ends the link, which also stores deferred attribute renames.
+    (!link.renamed.is_empty()).then(|| {
+        format!("close the Block Editor if open, then run ATTSYNC on block \"{block}\" to keep renamed values before removing {}", link.field)
+    })
+}
+
+pub(super) fn check_deferred_removal(d: &Drawing, block: &str, tag: &str) -> Result<()> {
+    protected_field(d, block, |link, _| link.field.eq_ignore_ascii_case(tag).then(|| pending_removal(&link, block)).flatten())
+        .map_or(Ok(()), |why| Err(bad("battman", why)))
+}
+
+fn compatible_field(defs: &[(&Attrib, bool)], block: &str, link: &Link, required: bool) -> std::result::Result<(), String> {
+    check_unique_tags(block, defs.iter().filter(|(a, _)| !a.constant).map(|(a, _)| a.tag.as_str()))?;
+    if eligible_field(defs, block, &link.field)?.is_none() {
+        let reuses_pending = link.pending.as_ref().is_some_and(|shown| defs.iter().any(|(a, _)| a.tag.eq_ignore_ascii_case(shown)));
+        if required || reuses_pending {
+            return Err(format!("block \"{block}\" has no area attribute {} for the room label; copy or place the label again", link.field));
+        }
+    }
+    Ok(())
+}
+
+fn check_unique_tags<'a>(block: &str, tags: impl Iterator<Item = &'a str>) -> std::result::Result<(), String> {
+    let mut seen = BTreeSet::new();
+    for tag in tags {
+        if !seen.insert(TagKey(tag)) {
+            return Err(format!(
+                "attribute {tag} must be the only editable attribute of room label block \"{block}\" with that tag; rename one of the attributes"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn check_reference_tags(ins: &Insert, link: &Link) -> std::result::Result<(), String> {
+    check_unique_tags(&ins.block, ins.attribs.iter().map(|a| link.definition_tag(&a.tag)))
+}
+
+pub(super) fn check_sync_tags(d: &Drawing, block: &str, defs: &[&Attrib], rename: Option<(&str, &str)>, cmd: &str) -> Result<()> {
+    let invalid_defs = check_unique_tags(block, defs.iter().map(|a| a.tag.as_str())).err();
+    protected_field(d, block, |mut link, ins| {
+        if !ins.block.eq_ignore_ascii_case(block) {
+            // ATTSYNC on the parent cannot rename the anonymous reference's linked field.
+            if rename.is_some_and(|(old, _)| link.field.eq_ignore_ascii_case(old)) {
+                return Some(format!("Cannot rename {} while a dynamic room label uses it for the area.", link.field));
+            }
+            return None;
+        }
+        if let Some((old, new)) = rename {
+            link.rename(ins, old, new);
+        }
+        invalid_defs.clone().or_else(|| check_reference_tags(ins, &link).err())
+    })
+    .map_or(Ok(()), |why| Err(bad(cmd, why)))
+}
+
+/// Removing an area definition ends its link. Retaining it must preserve the user's values.
+pub(crate) fn invalid_redefinition<'a>(d: &Drawing, name: &str, replacement: impl Iterator<Item = &'a Entity>) -> Option<String> {
+    let original = d.block(name)?;
+    let before: Vec<_> = area_definitions(original.entities.iter().map(AsRef::as_ref)).collect();
+    let after: Vec<_> = area_definitions(replacement).collect();
+    protected_field(d, name, |link, ins| invalid_reference_redefinition(ins, &link, name, &before, &after))
+}
+
+/// Host labels can resolve to a different table key after an editor rename. BATTMAN can check
+/// its proposed replacement before inserting it into the editor's table.
+pub(crate) fn invalid_host_redefinition(host: &Drawing, edited: &Drawing, proposed: Option<&Block>) -> Option<String> {
+    protected_references(host).find_map(|(link, ins)| {
+        let name = &ins.block;
+        [(host.block(name), edited.block(name)), (definition(host, name), definition(edited, name))].into_iter().find_map(|(before, after)| {
+            let before = before?.as_ref();
+            let after = match proposed {
+                Some(b) => after.filter(|current| current.name == b.name).map(|_| b)?,
+                None => match after {
+                    Some(b) => b.as_ref(),
+                    None => return Some(format!("room label block \"{name}\" is missing")),
+                },
+            };
+            if std::ptr::eq(before, after) {
+                return None;
+            }
+            let before: Vec<_> = area_definitions(before.entities.iter().map(AsRef::as_ref)).collect();
+            let defs: Vec<_> = area_definitions(after.entities.iter().map(AsRef::as_ref)).collect();
+            invalid_reference_redefinition(ins, &link, &after.name, &before, &defs)
+        })
+    })
+}
+
+fn invalid_reference_redefinition(ins: &Insert, link: &Link, name: &str, before: &[(&Attrib, bool)], after: &[(&Attrib, bool)]) -> Option<String> {
+    let retains_area = after.iter().any(|(a, _)| a.tag.eq_ignore_ascii_case(&link.field));
+    if !retains_area && let Some(why) = pending_removal(link, name) {
+        return Some(why);
+    }
+    check_reference_tags(ins, link)
+        .and_then(|()| compatible_field(after, name, link, false))
+        .err()
+        .or_else(|| retains_area.then(|| changed_fields(ins, link, before, after, false)).flatten())
+}
+
+/// Validate against the block that actually renders the label in the destination drawing.
+pub(crate) fn check_transfer<'a>(d: &Drawing, cmd: &str, entities: impl IntoIterator<Item = &'a Entity>) -> Result<()> {
+    for e in entities {
+        let EntityKind::Insert(ins) = &e.kind else { continue };
+        let Some(link) = Link::of(e).filter(|l| l.own != Handle(0)) else { continue };
+        check_reference_tags(ins, &link).map_err(|why| bad(cmd, why))?;
+        let b = definition(d, &ins.block).ok_or_else(|| bad(cmd, format!("room label block \"{}\" is missing", ins.block)))?;
+        let defs: Vec<_> = area_definitions(b.entities.iter().map(AsRef::as_ref)).collect();
+        compatible_field(&defs, &b.name, &link, true).map_err(|why| bad(cmd, why))?;
+        if let Some(shown) = d.block(&ins.block).filter(|shown| !Arc::ptr_eq(b, shown)) {
+            let defs: Vec<_> = area_definitions(shown.entities.iter().map(AsRef::as_ref)).collect();
+            compatible_field(&defs, &shown.name, &link, false).map_err(|why| bad(cmd, why))?;
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn check_transferred_blocks(d: &Drawing, cmd: &str, names: impl IntoIterator<Item = impl AsRef<str>>) -> Result<()> {
+    let entities = names.into_iter().filter_map(|name| d.block(name.as_ref())).flat_map(|b| b.entities.iter().map(AsRef::as_ref));
+    check_transfer(d, cmd, entities)
+}
+
+/// The definition to remember while a label is outside the drawing.
+pub(crate) fn saved_definition(d: &Drawing, e: &Entity) -> Option<Arc<Block>> {
+    let EntityKind::Insert(ins) = &e.kind else { return None };
+    Link::of(e).filter(|l| l.own != Handle(0))?;
+    definition(d, &ins.block).cloned()
+}
+
+/// A named block collision can reuse a tag for a different field. Across drawings the ATTDEF
+/// handles have no shared identity. Check for lost fields as well as exchanged samples.
+pub(crate) fn check_reused_definitions<'a>(
+    d: &Drawing,
+    src: &'a Drawing,
+    cmd: &str,
+    model: impl Iterator<Item = &'a Entity>,
+    copies: &crate::cmd::merge::Renames,
+) -> Result<()> {
+    let nested = copies.exact.keys().filter_map(|name| src.block(name)).flat_map(|b| b.entities.iter().map(AsRef::as_ref));
+    for e in model.chain(nested) {
+        let EntityKind::Insert(ins) = &e.kind else { continue };
+        if copies.copied_definition(src, &ins.block) {
+            continue;
+        }
+        let (Some(saved), Some(current)) = (definition(src, &ins.block), definition(d, &ins.block)) else { continue };
+        check_reused_definition(e, saved, current).map_err(|why| bad(cmd, why))?;
+    }
+    Ok(())
+}
+
+pub(crate) fn check_reused_definition(e: &Entity, saved: &Block, current: &Block) -> std::result::Result<(), String> {
+    let (EntityKind::Insert(ins), Some(link)) = (&e.kind, Link::of(e).filter(|l| l.own != Handle(0))) else { return Ok(()) };
+    if std::ptr::eq(saved, current) {
+        return Ok(());
+    }
+    check_reference_tags(ins, &link)?;
+    let before: Vec<_> = area_definitions(saved.entities.iter().map(AsRef::as_ref)).collect();
+    let after: Vec<_> = area_definitions(current.entities.iter().map(AsRef::as_ref)).collect();
+    changed_fields(ins, &link, &before, &after, true).map_or(Ok(()), Err)
+}
+
+fn changed_fields(ins: &Insert, link: &Link, before: &[(&Attrib, bool)], after: &[(&Attrib, bool)], keep_defaults: bool) -> Option<String> {
+    for a in &ins.attribs {
+        let tag = link.definition_tag(&a.tag);
+        let has_destination = after.iter().any(|(dest, _)| !dest.constant && dest.tag.eq_ignore_ascii_case(tag));
+        // An explicit redefinition can remove fields still showing their original default.
+        let unchanged = || {
+            before.iter().find(|(old, _)| !old.constant && old.tag.eq_ignore_ascii_case(tag)).is_some_and(|(old, _)| old.text.value == a.text.value)
+        };
+        if !has_destination && (keep_defaults || !unchanged()) {
+            return Some(format!("room label block \"{}\" cannot keep attribute {tag} when syncing {}", ins.block, link.field));
+        }
+    }
+    let sample = |a: &Attrib| decoded(&a.text.value);
+    let old_field = eligible_field(before, &ins.block, &link.field).ok().flatten()?;
+    let new_field = eligible_field(after, &ins.block, &link.field).ok().flatten()?;
+    let (old_sample, new_sample) = (sample(old_field), sample(new_field));
+    let other = |a: &Attrib| !a.tag.eq_ignore_ascii_case(&link.field);
+    let secondary = |&(a, visible): &(&Attrib, bool)| other(a) && visible && !a.constant && !a.invisible;
+    let swapped = old_sample != new_sample
+        && after.iter().any(|(a, _)| other(a) && sample(a) == old_sample)
+        && before.iter().any(|(a, _)| other(a) && sample(a) == new_sample);
+    let reassigned = old_sample != new_sample
+        && !new_sample.trim().is_empty()
+        && !new_sample.trim().eq_ignore_ascii_case("AREA")
+        && whole_unit(&new_sample).is_none()
+        && !retains_measurement(&new_field.tag, &new_sample)
+        && after.iter().any(|def| {
+            if !secondary(def) {
+                return false;
+            }
+            let tag = &def.0.tag;
+            let next = sample(def.0);
+            (is_area_sample(tag, &next) || measurement_default(tag, &next, true))
+                && !before.iter().any(|old| {
+                    if !secondary(old) || !old.0.tag.eq_ignore_ascii_case(tag) {
+                        return false;
+                    }
+                    let previous = sample(old.0);
+                    previous == next || retains_measurement(tag, &previous)
+                })
+        });
+    (swapped || reassigned).then(|| format!("room label block \"{}\" changed attribute {}; copy or place the label again", ins.block, link.field))
+}
+
+/// The same drawing can reuse a tag after a rename. Check the original ATTDEF handles as well
+/// as eligibility when restoring a label from the clipboard or OOPS.
+pub(crate) fn check_restoration(d: &Drawing, cmd: &str, e: &Entity, saved: Option<&Block>) -> Result<()> {
+    check_transfer(d, cmd, [e])?;
+    let (Some(saved), Some(current), EntityKind::Insert(ins), Some(link)) = (saved, saved_definition(d, e), &e.kind, Link::of(e)) else {
+        return Ok(());
+    };
+    if std::ptr::eq(saved, current.as_ref()) {
+        return Ok(());
+    }
+    for tag in std::iter::once(link.field.as_str()).chain(ins.attribs.iter().map(|a| link.definition_tag(&a.tag))) {
+        let owns_tag = |e: &Entity| matches!(&e.kind, EntityKind::AttDef(a) if !a.constant && a.tag.eq_ignore_ascii_case(tag));
+        let had = saved.entities.iter().find(|e| owns_tag(e));
+        if had.is_some_and(|old| !current.entities.get(old.handle).is_some_and(|new| owns_tag(new))) {
+            return Err(bad(cmd, format!("room label block \"{}\" changed attribute {tag}; copy or place the label again", ins.block)));
+        }
+    }
+    Ok(())
 }
 
 // ---------------- reading a label ----------------
@@ -400,6 +1000,10 @@ pub(super) fn rename_field(e: &mut Entity, old: &str, new: &str) {
 /// block of its own, made from the one it came from.
 fn definition<'a>(d: &'a Drawing, block: &str) -> Option<&'a Arc<Block>> {
     d.block(bedit::dynamic_definition(d, block).as_deref().unwrap_or(block))
+}
+
+fn local_block(b: &Block) -> bool {
+    b.xref_path.is_none() && !cadcraft_doc::foreign::xref_dependent(&b.name)
 }
 
 /// What a block says about the labels made of it.
@@ -412,13 +1016,26 @@ struct Look {
 
 impl Look {
     fn of(d: &Drawing, block: &str) -> Look {
-        let defs = definition(d, block).map(|b| attribs::attdefs(b)).unwrap_or_default();
+        match d.block(block) {
+            Some(b) => Self::of_block(d, b, definition(d, block).map_or(b.as_ref(), Arc::as_ref)),
+            None => Look { fields: Vec::new(), printed: BTreeSet::new() },
+        }
+    }
+
+    fn of_block(d: &Drawing, block: &Block, definition: &Block) -> Look {
+        let defs = attribs::attdefs(definition);
         let mut printed = BTreeSet::new();
-        for e in d.block(block).iter().flat_map(|b| b.entities.iter()).filter(|e| e.common.visible) {
+        for e in block.entities.iter().filter(|e| e.common.visible) {
             match &e.kind {
-                EntityKind::Text(t) => printed.extend(units_in(&decoded(&t.value))),
-                EntityKind::MText(t) => printed.extend(units_in(&decoded(&cadcraft_fonts::plain_mtext(&t.contents)))),
-                EntityKind::AttDef(a) if a.constant && !a.invisible => printed.extend(units_in(&decoded(&a.text.value))),
+                EntityKind::Text(_) if is_starter_unit(e) => printed.extend(drawing_units(d).1),
+                EntityKind::Text(t) => printed.extend(printed_units(&decoded(&t.value))),
+                EntityKind::MText(t) => printed.extend(printed_units(&decoded(&cadcraft_fonts::plain_mtext(&t.contents)))),
+                EntityKind::AttDef(a) if a.constant && !a.invisible => {
+                    let value = decoded(&a.text.value);
+                    if !is_area_sample(&a.tag, &value) {
+                        printed.extend(printed_units(&value));
+                    }
+                }
                 _ => {}
             }
         }
@@ -439,19 +1056,37 @@ struct Reading {
     both: bool,
 }
 
+impl Reading {
+    fn unit_label(&self) -> &'static str {
+        self.unit.map_or(DRAWING_UNIT, Unit::label)
+    }
+}
+
+fn drawing_units(d: &Drawing) -> (Option<i64>, Option<Unit>) {
+    let insunits = Some(d.header.i64("INSUNITS", 0)).filter(|u| (1..=24).contains(u));
+    let unit = insunits.map(|u| if matches!(u, 1 | 2 | 3 | 8 | 9 | 10 | 21..=24) { Unit::Ft2 } else { Unit::M2 });
+    (insunits, unit)
+}
+
+fn preview_area(d: &Drawing, b: &Block, look: &Look, field: &str, asked: Option<Unit>, area: f64) -> Found<Reading> {
+    let ins = new_reference(b, Vec2::ZERO, cadcraft_geom::Vec3::new(1.0, 1.0, 1.0), 0.0, None, &Default::default(), Grid::ONE);
+    reading(d, look, &ins, field, asked, area, None)
+}
+
 /// `area` (in square drawing units) as the label `ins` shows it in its attribute `field`.
-fn reading(d: &Drawing, look: &Look, ins: &Insert, field: &str, asked: Option<Unit>, area: f64) -> Found<Reading> {
-    let (drawn, sample) = look.default(field).ok_or(Trouble::NoField)?;
-    let mut named = units_in(drawn);
+fn reading(d: &Drawing, look: &Look, ins: &Insert, field: &str, asked: Option<Unit>, area: f64, link: Option<&Link>) -> Found<Reading> {
+    let (_, sample) = look.default(field).ok_or(Trouble::NoField)?;
+    let sample = Sample::new(sample)?;
+    let mut named = units_in(&sample.text.iter().collect::<String>());
     if named.is_empty() {
         named.extend(&look.printed);
         for a in ins.attribs.iter().filter(|a| a.shown() && !a.tag.eq_ignore_ascii_case(field)) {
-            named.extend(units_beside(&a.tag, look.default(&a.tag).unwrap_or_default().0, &decoded(&a.text.value)));
+            let definition = link.map_or(a.tag.as_str(), |link| link.definition_tag(&a.tag));
+            named.extend(units_beside(&a.tag, look.default(definition).unwrap_or_default().0, &decoded(&a.text.value)));
         }
     }
     let both = named.len() > 1;
-    let insunits = Some(d.header.i64("INSUNITS", 0)).filter(|u| (1..=24).contains(u));
-    let own = insunits.map(|u| if matches!(u, 1 | 2 | 3 | 8 | 9 | 10 | 21..=24) { Unit::Ft2 } else { Unit::M2 });
+    let (insunits, own) = drawing_units(d);
     let unit = if both { Some(asked.ok_or(Trouble::BothUnits)?) } else { named.first().copied().or(own) };
     let shown = match unit {
         None => area,
@@ -464,7 +1099,7 @@ fn reading(d: &Drawing, look: &Look, ins: &Insert, field: &str, asked: Option<Un
     if !shown.is_finite() {
         return Err(Trouble::NoArea);
     }
-    Ok(Reading { text: written(sample, shown, unit)?, unit, both })
+    Ok(Reading { text: sample.written(shown, unit), unit, both })
 }
 
 /// Show `text` in attribute `field` of label `e`.
@@ -513,9 +1148,10 @@ enum Place {
 struct Edit {
     place: Place,
     label: Handle,
-    field: String,
+    link: Link,
     text: String,
     unlink: bool,
+    seal: bool,
 }
 
 /// Bring the area of every room label up to date with its outline. The drawing is copied only when
@@ -528,10 +1164,32 @@ pub(crate) fn refresh(doc: &mut Arc<Drawing>) -> Refreshed {
 fn refresh_since(doc: &mut Arc<Drawing>, before: Option<&Drawing>) -> Refreshed {
     // The working copies of an edit in place were passed over.
     let (edits, done) = out_of_date(doc, before.filter(|b| b.refedit.is_none()));
-    if edits.is_empty() {
+    let unit = drawing_units(doc).1.map_or(DRAWING_UNIT, Unit::label);
+    // Starter units are fixed text for exchange, and follow INSUNITS in this drawing.
+    let unit_edits: Vec<_> = doc
+        .blocks
+        .iter()
+        .filter(|(name, b)| !name.contains('|') && b.xref_path.is_none())
+        .filter_map(|(name, b)| {
+            b.entities
+                .iter()
+                .find(|e| is_starter_unit(e) && matches!(&e.kind, EntityKind::Text(t) if t.value != unit))
+                .map(|e| (name.clone(), e.handle))
+        })
+        .collect();
+    if edits.is_empty() && unit_edits.is_empty() {
         return done;
     }
     let d = Arc::make_mut(doc);
+    for (name, h) in unit_edits {
+        if let Some(b) = d.blocks.get_mut(&name) {
+            Arc::make_mut(b).entities.modify(h, |e| {
+                if let EntityKind::Text(t) = &mut e.kind {
+                    t.value = unit.into();
+                }
+            });
+        }
+    }
     for edit in edits {
         let store = match &edit.place {
             Place::Space(space) => d.space_mut(space),
@@ -539,9 +1197,11 @@ fn refresh_since(doc: &mut Arc<Drawing>, before: Option<&Drawing>) -> Refreshed 
         };
         let Some(store) = store else { continue };
         store.modify(edit.label, |e| {
-            show(e, &edit.field, &edit.text);
+            show(e, edit.link.displayed_field(), &edit.text);
             if edit.unlink {
                 set_xdata_app(&mut e.common.xdata, APP, None);
+            } else if edit.seal {
+                edit.link.write(e);
             }
         });
     }
@@ -562,33 +1222,48 @@ fn out_of_date(d: &Drawing, before: Option<&Drawing>) -> (Vec<Edit>, Refreshed) 
         let was = if let Place::Space(space) = &place { before.and_then(|b| b.space(space)) } else { None };
         for e in store.iter() {
             let EntityKind::Insert(ins) = &e.kind else { continue };
-            let Some(link) = Link::of(e) else { continue };
+            let Some(mut link) = Link::of(e) else { continue };
             // The working copies of an edit in place are sorted out when it ends.
             if d.refedit.as_ref().is_some_and(|r| r.owns(e.handle)) {
                 continue;
             }
             let shown = if matches!(place, Place::Block(_)) {
                 Err(Trouble::InBlock)
-            } else if (link.cuts, link.own) != (0, e.handle) {
+            } else if !link.belongs_to(e.handle) {
                 Err(Trouble::Copied)
+            } else if cadcraft_doc::foreign::xref_dependent(&ins.block) || d.block(&ins.block).is_some_and(|b| !local_block(b)) {
+                Err(Trouble::ExternalBlock)
             } else {
                 let look = looks.entry(&ins.block).or_insert_with(|| Look::of(d, &ins.block));
                 // An attribute that is gone ends the link, whatever the outline is like.
-                let area = if look.default(&link.field).is_none() { Err(Trouble::NoField) } else { area_of(store, was, e, &link) };
-                area.and_then(|a| reading(d, look, ins, &link.field, link.unit, a)).map(|r| r.text)
+                let area = if look.default(&link.field).is_none() {
+                    Err(Trouble::NoField)
+                } else if link.pending.is_some() {
+                    Err(Trouble::PendingSync)
+                } else {
+                    area_of(store, was, e, &link)
+                };
+                area.and_then(|a| reading(d, look, ins, &link.field, link.unit, a, Some(&link))).map(|r| r.text)
             };
             let trouble = shown.as_ref().err().copied();
             let text = shown.unwrap_or_else(|_| UNKNOWN.to_string());
-            let unlink = trouble.is_some_and(Trouble::ends_link);
-            let stale = ins.attribs.iter().any(|a| a.tag.eq_ignore_ascii_case(&link.field) && a.text.value != text);
-            if !stale && !unlink {
+            // A disconnected room label still has a field to protect through edits and ATTSYNC.
+            // Seal its marker so a later copy cannot restore the outline association.
+            let keep = link.own != Handle(0) && matches!(trouble, Some(Trouble::InBlock | Trouble::Copied));
+            let seal = keep && link.cuts < 2;
+            if seal {
+                link.cuts = 2;
+            }
+            let unlink = !keep && trouble.is_some_and(Trouble::ends_link);
+            let stale = ins.attribs.iter().any(|a| a.text.value != text && a.tag.eq_ignore_ascii_case(link.displayed_field()));
+            if !stale && !unlink && !seal {
                 continue;
             }
             match trouble {
                 Some(t) => *done.troubles.entry(t).or_default() += 1,
                 None => done.corrected += 1,
             }
-            edits.push(Edit { place: place.clone(), label: e.handle, field: link.field, text, unlink });
+            edits.push(Edit { place: place.clone(), label: e.handle, link, text, unlink, seal });
         }
     }
     (edits, done)
@@ -600,8 +1275,8 @@ fn out_of_date(d: &Drawing, before: Option<&Drawing>) -> (Vec<Edit>, Refreshed) 
 fn area_of(store: &EntityStore, was: Option<&EntityStore>, label: &Arc<Entity>, link: &Link) -> Found<f64> {
     let e = store.get(link.outline).ok_or(Trouble::Gone)?;
     let same = |now: &Arc<Entity>| was.and_then(|w| w.get(now.handle)).is_some_and(|then| Arc::ptr_eq(then, now));
-    let unknown = |a: &Attrib| a.tag.eq_ignore_ascii_case(&link.field) && a.text.value == UNKNOWN;
-    let shown = matches!(&label.kind, EntityKind::Insert(ins) if !ins.attribs.iter().any(unknown));
+    let measured = |a: &Attrib| a.tag.eq_ignore_ascii_case(&link.field) && a.text.value != UNKNOWN;
+    let shown = matches!(&label.kind, EntityKind::Insert(ins) if ins.attribs.iter().any(measured));
     outline(e, shown && same(e) && same(label)).map(|g| g.area().abs())
 }
 
@@ -621,39 +1296,101 @@ pub(crate) fn after_command(s: &mut Session, before: Option<&Arc<Drawing>>, uid:
 // ---------------- the command ----------------
 
 /// The attribute of `block` that takes the area: `asked`, or AREA when nothing speaks against it.
-fn area_field(d: &Drawing, look: &Look, block: &str, asked: Option<&str>) -> std::result::Result<String, String> {
-    let objects = definition(d, block).into_iter().flat_map(|b| b.entities.iter());
-    let defs: Vec<&Attrib> = objects.filter_map(|e| if let EntityKind::AttDef(a) = &e.kind { Some(a) } else { None }).collect();
+fn area_definitions<'a>(entities: impl Iterator<Item = &'a Entity>) -> impl Iterator<Item = (&'a Attrib, bool)> {
+    entities.filter_map(|e| match &e.kind {
+        EntityKind::AttDef(a) => Some((a, e.common.visible)),
+        _ => None,
+    })
+}
+
+fn check_placement_tags(block: &Block, definition: &Block) -> std::result::Result<(), String> {
+    for b in std::iter::once(block).chain((!std::ptr::eq(block, definition)).then_some(definition)) {
+        check_unique_tags(&b.name, attribs::attdefs(b).into_iter().map(|a| a.tag.as_str()))?;
+    }
+    Ok(())
+}
+
+fn eligible_field<'a>(defs: &[(&'a Attrib, bool)], block: &str, tag: &str) -> std::result::Result<Option<&'a Attrib>, String> {
+    let mut matches = defs.iter().filter(|(a, _)| a.tag.eq_ignore_ascii_case(tag));
+    let Some(&(a, visible)) = matches.next() else { return Ok(None) };
+    if matches.next().is_some() {
+        return Err(format!("{tag} must be the only attribute of block \"{block}\" with that tag"));
+    }
+    if a.constant || a.invisible || !visible {
+        return Err(format!("attribute {tag} must be visible and not constant to show the area"));
+    }
+    Ok(Some(a))
+}
+
+fn area_field(look: &Look, block: &Block, asked: Option<&str>) -> std::result::Result<String, String> {
+    let defs: Vec<_> = area_definitions(block.entities.iter().map(AsRef::as_ref)).collect();
+    let block = &block.name;
     if defs.is_empty() {
         return Err(format!("block \"{block}\" has no attribute to show the area in"));
     }
-    let tag = asked.unwrap_or("AREA");
-    let mut tagged = defs.iter().filter(|a| a.tag.eq_ignore_ascii_case(tag));
-    let (found, again) = (tagged.next(), tagged.next());
+    let tag = asked.unwrap_or("AREA").trim();
     if asked.is_none() {
-        // A default that only repeats the tag says as little as none.
-        let plain =
-            |v: &str| v.trim().is_empty() || v.trim().eq_ignore_ascii_case(tag) || is_area_sample(v) || has_zeros(v) || whole_unit(v).is_some();
-        let another = look.fields.iter().any(|(t, v, _)| !t.eq_ignore_ascii_case(tag) && is_area_sample(v));
-        if another || !found.is_some_and(|a| plain(&decoded(&a.text.value))) {
-            let tags: Vec<&str> = defs.iter().filter(|a| !a.constant && !a.invisible).map(|a| a.tag.as_str()).collect();
+        let found = defs.iter().find(|(a, _)| a.tag.eq_ignore_ascii_case(tag));
+        let another = look.fields.iter().any(|(t, v, _)| !t.eq_ignore_ascii_case(tag) && is_area_sample(t, v));
+        if another || !found.is_some_and(|(a, _)| plain_area_sample(&decoded(&a.text.value))) {
+            let tags: Vec<&str> = defs.iter().filter(|(a, visible)| *visible && !a.constant && !a.invisible).map(|(a, _)| a.tag.as_str()).collect();
             return Err(format!(
                 "name the attribute that takes the area with `areaTag` ({}); AREA takes it unasked only when its default is a sample like 0.00 and no other attribute has one",
                 tags.join(", ")
             ));
         }
     }
-    let found = found.ok_or_else(|| format!("block \"{block}\" has no attribute {tag}"))?;
-    if again.is_some() {
-        return Err(format!("{tag} must be the only attribute of block \"{block}\" with that tag"));
-    }
-    if found.constant || found.invisible {
-        return Err(format!("attribute {tag} must be visible and not constant to show the area"));
-    }
+    let found = eligible_field(&defs, block, tag)?.ok_or_else(|| format!("block \"{block}\" has no attribute {tag}"))?;
+    Sample::new(&found.text.value).map_err(|t| t.text().to_string())?;
     Ok(found.tag.clone())
 }
 
+fn is_starter_unit(e: &Entity) -> bool {
+    xdata_of(&e.common.xdata, STARTER_UNIT).is_some()
+        && matches!(&e.kind, EntityKind::Text(t) if matches!(t.value.as_str(), DRAWING_UNIT | "m²" | "ft²"))
+}
+
+fn starter(s: &Session, h: f64) -> Block {
+    let mut block = Block::new(STARTER);
+    let justify = (cadcraft_doc::HAlign::Left, cadcraft_doc::VAlign::Baseline);
+    let style = super::current_style_values(s);
+    for (i, (tag, prompt, sample)) in
+        [("NAME", "Room name", ""), ("NUMBER", "Room number", ""), ("AREA", "Room area", "0.00")].into_iter().enumerate()
+    {
+        let kind = super::attdef_kind(tag, prompt, sample, Vec2::new(0.0, -(i as f64) * 1.5 * h), h, false, justify, style.clone());
+        block.entities.push(Entity::new(Handle(i as u64 + 1), kind));
+    }
+    let unit = s.try_doc().and_then(|d| drawing_units(d).1).map_or(DRAWING_UNIT, Unit::label);
+    if let EntityKind::AttDef(a) = super::attdef_kind("UNIT", "", unit, Vec2::new(7.0 * h, -3.0 * h), h, false, justify, style) {
+        let mut e = Entity::new(Handle(4), EntityKind::Text(a.text));
+        set_xdata_app(&mut e.common.xdata, STARTER_UNIT, Some(&[RawTag { code: 1000, value: "UNIT".into() }]));
+        block.entities.push(e);
+    }
+    block
+}
+
+fn outline_in(s: &Session, h: Handle) -> Result<Polyline> {
+    let d = s.doc()?;
+    match d.space(&s.space()).and_then(|st| st.get(h)) {
+        Some(e) => outline(e, false).map_err(|t| bad("roomtag", t.text())),
+        None if d.entity(h).is_some() => Err(bad("roomtag", "the outline must be in the current space")),
+        None => Err(bad("roomtag", format!("there is no outline {}", h.hex()))),
+    }
+}
+
 fn run(s: &mut Session, p: &Value) -> Result<Value> {
+    match place(s, p, None, false)? {
+        Placement::Placed(value) => Ok(value),
+        Placement::ChooseUnit => Err(bad("roomtag", format!("{}; say which with `unit`", Trouble::BothUnits.text()))),
+    }
+}
+
+enum Placement {
+    Placed(Value),
+    ChooseUnit,
+}
+
+fn place(s: &mut Session, p: &Value, draft: Option<&Block>, interactive: bool) -> Result<Placement> {
     let refuse = |why: &str| bad("roomtag", why);
     let given = |key: &str| p.get(key).filter(|v| !v.is_null());
     let block = str_param(p, "block").ok_or_else(|| refuse("`block` is required"))?;
@@ -663,39 +1400,65 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
     let asked = given("unit").map(|v| v.as_str().and_then(whole_unit).ok_or_else(|| refuse("`unit` must be \"m2\" or \"ft2\""))).transpose()?;
     let values = p.get("attribs").and_then(Value::as_object).cloned().unwrap_or_default();
 
-    let space = s.space();
+    let room = outline_in(s, h)?;
     let d = s.doc()?;
-    let block = d.block(block).cloned().ok_or_else(|| refuse(&format!("block \"{block}\" not found")))?;
-    let look = Look::of(d, &block.name);
-    let field = area_field(d, &look, &block.name, str_param(p, "areaTag")).map_err(|e| refuse(&e))?;
-    let room = match d.space(&space).and_then(|st| st.get(h)) {
-        Some(e) => outline(e, false).map_err(|t| refuse(t.text()))?,
-        None if d.entity(h).is_some() => return Err(refuse("the outline must be in the current space")),
-        None => return Err(refuse(&format!("there is no outline {}", h.hex()))),
+    let starter_block = if draft.is_none() && block.eq_ignore_ascii_case(STARTER) && d.block(block).is_none() {
+        let height = given("height")
+            .map_or(Some(d.header.f64("TEXTSIZE", 0.2)), Value::as_f64)
+            .filter(|h| h.is_finite() && *h > 0.0)
+            .ok_or_else(|| refuse("Specify a positive text height."))?;
+        Some(starter(s, height))
+    } else {
+        None
     };
+    let draft = draft.or(starter_block.as_ref());
+    let block = draft.or_else(|| d.block(block).map(Arc::as_ref)).ok_or_else(|| refuse(&format!(r#"block "{block}" not found"#)))?;
+    let defs = if draft.is_some() { block } else { definition(d, &block.name).map_or(block, Arc::as_ref) };
+    if !local_block(block) || !local_block(defs) {
+        return Err(refuse(Trouble::ExternalBlock.text()));
+    }
+    check_placement_tags(block, defs).map_err(|why| refuse(&why))?;
+    let look = Look::of_block(d, block, defs);
+    let field = area_field(&look, defs, str_param(p, "areaTag")).map_err(|e| refuse(&e))?;
     let at = at.or_else(|| room.centroid()).unwrap_or(Vec2::ZERO);
-    let ins = new_reference(&block, at, scale, f64_or(p, "rotation", 0.0).to_radians(), None, &values, Grid::ONE);
+    let ins = new_reference(block, at, scale, f64_or(p, "rotation", 0.0).to_radians(), None, &values, Grid::ONE);
     // The values of its other attributes can name the unit.
-    let read = reading(d, &look, &ins, &field, asked, room.area().abs()).map_err(|t| match t {
-        Trouble::BothUnits => refuse(&format!("{}; say which with `unit`", t.text())),
-        t => refuse(t.text()),
-    })?;
-    let in_unit = read.unit.map_or("square drawing units", Unit::label);
-    if let Some(u) = asked.filter(|u| Some(*u) != read.unit) {
+    let read = match reading(d, &look, &ins, &field, asked, room.area().abs(), None) {
+        Ok(read) => read,
+        Err(Trouble::BothUnits) => return Ok(Placement::ChooseUnit),
+        Err(t) => return Err(refuse(t.text())),
+    };
+    let in_unit = read.unit_label();
+    if let Some(u) = asked.filter(|u| Some(*u) != read.unit && !interactive) {
         return Err(refuse(&format!("the area of this label is in {in_unit}, not {}", u.label())));
     }
 
+    let name = block.name.clone();
+    if let Some(b) = draft {
+        let d = s.doc_mut()?;
+        let mut created = Block::new(&name);
+        for e in b.entities.iter() {
+            let mut e = (**e).clone();
+            e.handle = d.new_handle();
+            created.entities.push(e);
+        }
+        d.blocks.insert(name.clone(), Arc::new(created));
+    }
     let label = s.add_entity(EntityKind::Insert(ins))?;
     s.doc_mut()?.modify_entity(label, |e| {
         show(e, &field, &read.text);
-        Link { outline: h, own: label, cuts: 0, field: field.clone(), unit: asked.filter(|_| read.both) }.write(e);
+        Link { outline: h, own: label, cuts: 0, field: field.clone(), unit: asked.filter(|_| read.both), pending: None, renamed: Vec::new() }
+            .write(e);
     })?;
+    s.room_label_defaults.scale = Some(scale.xy());
+    s.room_label_defaults.block.clone_from(&name);
+    s.room_label_defaults.by_block.insert(name, BlockDefaults { field: field.clone(), unit: asked });
     s.echo(format!("{field} reads {}, in {in_unit}.", decoded(&read.text)));
     let others =
-        look.fields.iter().filter(|(t, v, _)| !t.eq_ignore_ascii_case(&field) && (t.to_ascii_uppercase().contains("AREA") || is_area_sample(v)));
+        look.fields.iter().filter(|(t, v, _)| !t.eq_ignore_ascii_case(&field) && (t.to_ascii_uppercase().contains("AREA") || is_area_sample(t, v)));
     let others: Vec<&str> = others.map(|(t, ..)| t.as_str()).collect();
     if !others.is_empty() {
         s.echo(format!("Not following the outline: {}.", others.join(", ")));
     }
-    Ok(attedit::with_unknown_tags(s, label, &values, json!({ "handle": label.hex(), "area": read.text })))
+    Ok(Placement::Placed(attedit::with_unknown_tags(s, label, &values, json!({ "handle": label.hex(), "area": read.text }))))
 }

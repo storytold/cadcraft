@@ -33,17 +33,19 @@ fn not_replaceable(d: &Drawing, old: &str) -> Option<String> {
     cadcraft_doc::dynblock::dynamic_block(d, old).map(|_| format!("Block \"{old}\" is a dynamic block; its references cannot be replaced."))
 }
 
-/// Why block `new` cannot replace block `old`: references of `old` inside `new` would make `new`
-/// reference itself.
+/// Refuse a replacement that would hide a measured field behind constant text or reference itself.
 fn cannot_replace_with(d: &Drawing, old: &str, new: &str) -> Option<String> {
     let blk = d.block(new)?;
+    if let Some(why) = super::roomtag::invalid_redefinition(d, old, blk.entities.iter().map(AsRef::as_ref)) {
+        return Some(why);
+    }
     references_block(d, &blk.entities.iter().map(|e| (**e).clone()).collect::<Vec<_>>(), old)
         .then(|| format!("Block \"{new}\" references \"{old}\", so it cannot replace it."))
 }
 
 /// Replace every reference of `old` by a reference of `new`; with `purge`, remove `old`'s
-/// definition when nothing references it afterwards. Returns (references replaced, purged).
-fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(usize, bool)> {
+/// definition when nothing references it afterwards. Returns the resolved names, count and purge result.
+fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(String, String, usize, bool)> {
     let cmd = "blockreplace";
     if s.state()?.block_edit.is_some() {
         return Err(bad(cmd, "the Block Editor is open; close it with BCLOSE first"));
@@ -64,14 +66,17 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(usize,
         return Err(bad(cmd, why));
     }
     let blk = d.block(&new).cloned().ok_or_else(|| bad(cmd, format!("Block \"{new}\" not found.")))?;
+    let key = super::block_entry(d, &old).map(|(key, _)| key.clone());
     let defs = attdefs(&blk);
     let scale = d.current_anno_scale();
     let d = s.doc_mut()?;
     let n = update_reference_entities(d, &old, |e| {
+        super::roomtag::prepare_field_sync(e);
         if let EntityKind::Insert(ins) = &mut e.kind {
             ins.block.clone_from(&blk.name);
             ins.attribs = synced(&blk, &defs, ins);
         }
+        super::roomtag::complete_field_sync(e);
         // A reference of an annotative block is annotative, as INSERT makes it.
         if !blk.annotative {
             e.common.anno_scales.clear();
@@ -79,11 +84,10 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(usize,
             e.common.anno_scales = vec![scale.clone()];
         }
     });
-    let key = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(&old)).cloned();
-    let purged = purge && !referenced(d, &old) && key.is_some_and(|k| d.blocks.remove(&k).is_some());
+    let purged = purge && key.is_some_and(|k| !referenced(d, &k) && d.blocks.remove(&k).is_some());
     // Replaced references have new ATTRIBs: names given to the old ones hold no longer (#1660).
     s.state_mut()?.expire_names();
-    Ok((n, purged))
+    Ok((old, new, n, purged))
 }
 
 /// Whether anything still names block `name`: what PURGE counts as in use, and the dimensions,
@@ -102,9 +106,9 @@ fn referenced(d: &Drawing, name: &str) -> bool {
         }
     };
     d.blocks
-        .values()
-        .filter(|b| !b.name.eq_ignore_ascii_case(name))
-        .flat_map(|b| b.entities.iter())
+        .iter()
+        .filter(|(key, _)| key.as_str() != name)
+        .flat_map(|(_, b)| b.entities.iter())
         .any(|e| names(e).iter().any(|n| n.trim().eq_ignore_ascii_case(name)))
 }
 
@@ -117,11 +121,8 @@ fn run_blockreplace(s: &mut Session, p: &Value) -> Result<Value> {
         Some(Value::Bool(b)) => *b,
         Some(v) => return Err(bad(cmd, format!("`purge` must be true or false, not {v}"))),
     };
-    let (old, new) = (old.to_string(), new.to_string());
-    let (n, purged) = replace(s, &old, &new, purge)?;
-    let d = s.doc()?;
-    let defined = |name: &str| named_block(d, name).unwrap_or_else(|| name.trim().to_string());
-    Ok(json!({ "block": defined(&old), "with": defined(&new), "replaced": n, "purged": purged }))
+    let (old, new, n, purged) = replace(s, old, new, purge)?;
+    Ok(json!({ "block": old, "with": new, "replaced": n, "purged": purged }))
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -169,13 +170,13 @@ impl BlockreplaceM {
     }
 
     fn finish(&mut self, s: &mut Session, purge: bool) -> Result<Step> {
-        let (n, purged) = replace(s, &self.old, &self.new, purge)?;
+        let (old, new, n, purged) = replace(s, &self.old, &self.new, purge)?;
         s.echo(format!(
             "{n} reference{} of block {} replaced with {}.{}",
             if n == 1 { "" } else { "s" },
-            self.old,
-            self.new,
-            if purged { format!(" Block {} purged.", self.old) } else { String::new() }
+            old,
+            new,
+            if purged { format!(" Block {old} purged.") } else { String::new() }
         ));
         Ok(Step::Done)
     }

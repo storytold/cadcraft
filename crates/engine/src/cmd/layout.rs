@@ -475,7 +475,9 @@ fn run_copy(s: &mut Session, p: &Value) -> Result<Value> {
     let mut store = EntityStore::new();
     for e in src.entities.iter() {
         let h = d.new_handle();
-        store.push(Entity { handle: h, ..Entity::clone(e) });
+        let mut copy = Entity { handle: h, ..Entity::clone(e) };
+        super::blocks::roomtag::cut(&mut copy);
+        store.push(copy);
     }
     d.layouts.push(Layout {
         name: to.clone(),
@@ -1101,6 +1103,7 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     if is_image && sheets.as_ref().is_some_and(|names| names.len() > 1) {
         return Err(bad(cmd, "`layouts` with several sheets needs PDF output; PNG and SVG hold one sheet, so plot each layout separately"));
     }
+    super::file::update_room_labels(s)?;
     let (bytes, notes) = super::file::plot_noted(hook, s.doc()?, &space, &opts).map_err(|e| bad(cmd, e))?;
     let layout = match &sheets {
         Some(names) => names.first().cloned().unwrap_or_default(),

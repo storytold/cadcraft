@@ -662,7 +662,9 @@ struct Written {
 /// Replace the block's objects by the working set (and move the drawing objects added to it
 /// into the block). Returns the number of objects the block has now.
 fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
-    let blk = nd.block(&r.block).cloned().ok_or_else(|| bad("refclose", format!("block \"{}\" is gone; use REFCLOSE Discard", r.block)))?;
+    let (key, blk) = super::block_entry(nd, &r.block)
+        .map(|(key, blk)| (key.clone(), blk.clone()))
+        .ok_or_else(|| bad("refclose", format!("block \"{}\" is gone; use REFCLOSE Discard", r.block)))?;
     let inv = r.to_world.inverse().ok_or_else(|| bad("refclose", "the reference can't be inverted; use REFCLOSE Discard"))?;
     let mut ents: Vec<Entity> = Vec::new();
     for e in blk.entities.iter() {
@@ -690,12 +692,14 @@ fn commit_block(nd: &mut Drawing, r: &RefEdit) -> Result<usize> {
     if references_block(nd, &ents, &r.block) {
         return Err(bad("refclose", format!("Block \"{}\" would reference itself; remove that reference or use REFCLOSE Discard.", r.block)));
     }
+    if let Some(why) = super::roomtag::invalid_redefinition(nd, &key, ents.iter()) {
+        return Err(bad("refclose", why));
+    }
     let n = ents.len();
     let mut store = EntityStore::new();
     for e in ents {
         store.push(e);
     }
-    let key = nd.blocks.keys().find(|k| k.eq_ignore_ascii_case(&r.block)).cloned().unwrap_or_else(|| r.block.clone());
     let mut nb = (*blk).clone();
     nb.entities = store;
     nd.blocks.insert(key, Arc::new(nb));
@@ -817,11 +821,8 @@ fn put_edit(nd: &Drawing, r: &RefEdit, x: &XrefSource, src: &mut Drawing) -> Res
     match &x.block {
         None => src.model = store,
         Some(name) => {
-            let key = src
-                .blocks
-                .keys()
-                .find(|k| k.eq_ignore_ascii_case(name))
-                .cloned()
+            let key = super::block_entry(src, name)
+                .map(|(key, _)| key.clone())
                 .ok_or_else(|| bad("refclose", format!("block \"{name}\" is gone from {}", file.display())))?;
             if let Some(b) = src.blocks.get_mut(&key) {
                 Arc::make_mut(b).entities = store;

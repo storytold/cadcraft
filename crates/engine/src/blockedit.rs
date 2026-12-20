@@ -164,7 +164,7 @@ impl BlockEdit {
             None => cadcraft_doc::Block::new(name),
         };
         // Block names are case-insensitive: an existing block keeps its name's spelling.
-        let key = d.blocks.keys().find(|k| k.eq_ignore_ascii_case(name)).cloned().unwrap_or_else(|| name.to_string());
+        let key = crate::cmd::blocks::block_entry(&d, name).map(|(key, _)| key.clone()).unwrap_or_else(|| name.to_string());
         if !b.name.eq_ignore_ascii_case(name) {
             b.name = key.clone();
         }
@@ -291,6 +291,11 @@ impl DocState {
         let Some(be) = &self.block_edit else { return Err(EngineError::Other("The Block Editor is not open.".into())) };
         let name = as_name.unwrap_or(&be.name).to_string();
         let d = be.compose(&self.doc, &name)?;
+        if !be.current
+            && let Some(why) = crate::cmd::blocks::roomtag::invalid_host_redefinition(&be.host.doc, &d, None)
+        {
+            return Err(EngineError::Other(why));
+        }
         let original = d.block(&name).map(|b| b.entities.clone()).unwrap_or_default();
         let name = d.block(&name).map(|b| b.name.clone()).unwrap_or(name);
         // When BSAVEAS saves the block under another name, the editor's drawing and each undo and

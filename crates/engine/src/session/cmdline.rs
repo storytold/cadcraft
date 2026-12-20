@@ -137,10 +137,12 @@ impl Session {
             let keys = crate::keyboard::latin_keys(word).unwrap_or_else(|| word.to_ascii_lowercase());
             matches!(keys.as_str(), "all" | "l" | "last" | "p" | "previous")
         };
-        // A Greek word that is an existing name at a prompt that takes one is that name, in any case:
-        // ΣΟΛΙΔ is also the keys of Solid.
+        // ROOMTAG accepts an existing ST before expanding it to Starter. BLOCKREPLACE keeps S for Select.
+        // Greek names also win over keywords read from their Latin keys.
         let existing = if matches!(prompt.picker, Some(crate::Picker::HatchPattern(_))) {
             crate::keyboard::greek_fold(tt).and_then(|_| cmd::hatch::pattern_named(tt))
+        } else if prompt.takes_block && self.running.as_ref().is_some_and(|r| r.id == "roomtag") {
+            self.try_doc().and_then(|d| d.block(tt)).map(|b| b.name.clone()).or_else(|| self.greek_block_name(tt))
         } else if prompt.takes_block {
             self.greek_block_name(tt)
         } else {

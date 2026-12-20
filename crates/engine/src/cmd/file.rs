@@ -845,9 +845,8 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
     Ok((n, notes))
 }
 
-/// A drawing is written with its room labels up to date, also by a routine that has just changed
-/// an outline itself.
-fn update_room_labels(s: &mut Session) -> Result<()> {
+/// Refresh room labels before a command writes or copies their shown text, even inside a LISP routine.
+pub(crate) fn update_room_labels(s: &mut Session) -> Result<()> {
     let notes = super::blocks::roomtag::refresh(s.state_mut()?.drawing_arc_mut()).notes();
     notes.into_iter().for_each(|n| s.echo(n));
     Ok(())

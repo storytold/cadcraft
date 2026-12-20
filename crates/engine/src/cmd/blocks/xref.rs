@@ -340,7 +340,7 @@ fn run_dash_xref(s: &mut Session, p: &Value) -> Result<Value> {
             let insert = bool_or(p, "insert", false);
             let mut d = s.doc()?.clone();
             for n in &names {
-                bind::bind(&mut d, n, insert).map_err(|e| bad("-xref", e))?;
+                bind::bind(&mut d, n, insert)?;
             }
             *s.doc_mut()? = d;
             for n in &names {

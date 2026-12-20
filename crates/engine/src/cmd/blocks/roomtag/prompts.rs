@@ -1,0 +1,252 @@
+use std::sync::Arc;
+
+use cadcraft_doc::{Block, EntityKind, Handle};
+use cadcraft_geom::Vec2;
+use serde_json::json;
+
+use super::super::{Accept, Input, InsStage, InsertM, Interactive, Prompt, Step, attribs, nonzero};
+use super::{
+    Look, Placement, Result, STARTER, Session, Trouble, Unit, area_field, bad, check_placement_tags, decoded, definition, local_block, outline_in,
+    place, preview_area, starter,
+};
+
+#[derive(Default)]
+enum Ask {
+    #[default]
+    Block,
+    Height,
+    Field,
+    Unit,
+    UnitAfterAttributes,
+    Outline,
+    Insert,
+}
+
+#[derive(Default)]
+pub(super) struct RoomTagM {
+    ask: Ask,
+    block: Option<Arc<Block>>,
+    draft: bool,
+    field: String,
+    unit: Option<Unit>,
+    outline: Option<Handle>,
+    insert: InsertM,
+}
+
+fn block_default(s: &Session) -> String {
+    if let Ok(d) = s.doc() {
+        let local = |b: &Block| local_block(b) && definition(d, &b.name).is_some_and(|defs| local_block(defs));
+        if let Some(b) = d.block(&s.room_label_defaults.block).filter(|b| local(b)) {
+            return b.name.clone();
+        }
+        if let Some(b) =
+            d.blocks.values().find(|b| !b.anonymous && local(b) && attribs::attdefs(b).iter().any(|a| a.tag.eq_ignore_ascii_case("AREA")))
+        {
+            return b.name.clone();
+        }
+    }
+    STARTER.into()
+}
+
+fn height_default(s: &Session) -> f64 {
+    s.try_doc().map_or(0.2, |d| d.header.f64("TEXTSIZE", 0.2))
+}
+
+fn answer(input: Input, default: impl FnOnce() -> String) -> Option<String> {
+    match input {
+        Input::Enter => Some(default()),
+        Input::Text(text) | Input::Keyword(text) => Some(text.trim().to_string()),
+        _ => None,
+    }
+}
+
+impl RoomTagM {
+    fn design<'a>(&'a self, s: &'a Session) -> Result<(&'a Block, Look)> {
+        let b = self.block.as_deref().ok_or_else(|| bad("roomtag", "choose a room label block"))?;
+        let d = s.doc()?;
+        let defs = if self.draft { b } else { definition(d, &b.name).map_or(b, Arc::as_ref) };
+        Ok((defs, Look::of_block(d, b, defs)))
+    }
+
+    fn remembered<'a>(&self, s: &'a Session) -> Option<&'a super::BlockDefaults> {
+        self.block.as_ref().and_then(|b| s.room_label_defaults.by_block.get(&b.name))
+    }
+
+    fn field_default(&self, s: &Session) -> String {
+        self.remembered(s)
+            .map(|r| r.field.clone())
+            .unwrap_or_else(|| self.design(s).ok().and_then(|(_, look)| look.default("AREA").map(|_| "AREA".into())).unwrap_or_default())
+    }
+
+    fn choose_field(&mut self, s: &Session, name: Option<&str>) -> Result<()> {
+        let (defs, look) = self.design(s)?;
+        let field = area_field(&look, defs, name).map_err(|e| bad("roomtag", e))?;
+        let b = self.block.as_ref().ok_or_else(|| bad("roomtag", "choose a room label block"))?;
+        let reading = preview_area(s.doc()?, b, &look, &field, None, 0.0);
+        self.field = field;
+        self.ask = if matches!(reading, Err(Trouble::BothUnits)) { Ask::Unit } else { Ask::Outline };
+        Ok(())
+    }
+
+    fn choose_block(&mut self, s: &mut Session, b: Arc<Block>) -> Result<()> {
+        let d = s.doc()?;
+        let defs = if self.draft { b.as_ref() } else { definition(d, &b.name).map_or(b.as_ref(), Arc::as_ref) };
+        if !local_block(&b) || !local_block(defs) {
+            return Err(bad("roomtag", Trouble::ExternalBlock.text()));
+        }
+        check_placement_tags(&b, defs).map_err(|why| bad("roomtag", why))?;
+        let look = Look::of_block(d, &b, defs);
+        if !look.fields.iter().any(|(tag, ..)| area_field(&look, defs, Some(tag)).is_ok()) {
+            return Err(bad("roomtag", format!("block \"{}\" has no attribute usable to show the area", b.name)));
+        }
+        self.block = Some(b);
+        self.ask = Ask::Field;
+        if let Err(e) = self.choose_field(s, None) {
+            s.echo(e.to_string());
+        }
+        Ok(())
+    }
+
+    fn start_insertion(&mut self, s: &mut Session, h: Handle) -> Result<()> {
+        let room = outline_in(s, h)?;
+        let b = self.block.as_ref().ok_or_else(|| bad("roomtag", "choose a room label block"))?;
+        let (defs, look) = self.design(s)?;
+        let reading = preview_area(s.doc()?, b, &look, &self.field, self.unit, room.area().abs()).map_err(|t| bad("roomtag", t.text()))?;
+        let prompts = super::super::attribute_prompts(defs)
+            .into_iter()
+            .filter(|a| !a.0.eq_ignore_ascii_case(&self.field))
+            .map(|(tag, prompt, default, _)| (tag, prompt, default, false))
+            .collect();
+        let scale = s.room_label_defaults.scale.unwrap_or(Vec2::new(1.0, 1.0));
+        let text = decoded(&reading.text);
+        let text_units = super::units_in(&text);
+        if text_units.len() != 1 || reading.unit.is_none_or(|u| !text_units.contains(&u)) {
+            s.echo(format!("{} will read: {text} ({})", self.field, reading.unit_label()));
+        } else {
+            s.echo(format!("{} will read: {text}", self.field));
+        }
+        self.outline = Some(h);
+        self.insert = InsertM {
+            stage: InsStage::Point,
+            name: (!self.draft).then(|| b.name.clone()),
+            collect_only: true,
+            scale: Some(scale),
+            rotation: Some(0.0),
+            attdefs: prompts,
+            ..Default::default()
+        };
+        self.ask = Ask::Insert;
+        Ok(())
+    }
+
+    fn finish_insertion(&mut self, s: &mut Session) -> Result<Step> {
+        let b = self.block.as_ref().ok_or_else(|| bad("roomtag", "choose a room label block"))?;
+        let scale = self.insert.scale.unwrap_or(Vec2::new(1.0, 1.0));
+        let p = json!({
+            "block": b.name,
+            "outline": self.outline.map(Handle::hex),
+            "at": self.insert.at.map(|a| [a.x, a.y]),
+            "attribs": self.insert.values,
+            "areaTag": self.field,
+            "unit": self.unit.map(Unit::label),
+            "scale": [scale.x, scale.y],
+            "rotation": self.insert.rotation.unwrap_or(0.0).to_degrees()
+        });
+        match place(s, &p, self.draft.then_some(b.as_ref()), true) {
+            Ok(Placement::Placed(_)) => Ok(Step::Done),
+            Ok(Placement::ChooseUnit) => {
+                self.ask = Ask::UnitAfterAttributes;
+                Ok(Step::Continue)
+            }
+            Err(e) => {
+                self.ask = Ask::Insert;
+                self.insert.stage = InsStage::Point;
+                self.insert.values.clear();
+                self.insert.asked = 0;
+                Err(e)
+            }
+        }
+    }
+}
+
+impl Interactive for RoomTagM {
+    fn name(&self) -> &'static str {
+        "ROOMTAG"
+    }
+
+    fn prompt(&self, s: &Session) -> Prompt {
+        match self.ask {
+            Ask::Block => Prompt::new("Choose a room label block", Accept::TEXT).kw(&["Starter"]).takes_block().default(block_default(s)),
+            Ask::Height => Prompt::new("Specify text height", Accept::NUMBER).default(height_default(s).to_string()),
+            Ask::Field => {
+                let p = Prompt::new("Enter the area attribute tag", Accept::TEXT);
+                let default = self.field_default(s);
+                if default.is_empty() { p } else { p.default(default) }
+            }
+            Ask::Unit | Ask::UnitAfterAttributes => {
+                let p = Prompt::new("Choose the area unit", Accept::TEXT).kw(&["m²", "ft²"]);
+                if let Some(unit) = self.remembered(s).and_then(|r| r.unit) { p.default(unit.label()) } else { p }
+            }
+            Ask::Outline => Prompt::new("Select a closed room outline", Accept { text: true, ..Accept::POINT }),
+            Ask::Insert if self.insert.stage == InsStage::Point => Prompt::new("Specify insertion point", Accept::POINT).kw(&["Scale", "Rotate"]),
+            Ask::Insert => self.insert.prompt(s),
+        }
+    }
+
+    fn preview(&self, s: &Session, cursor: Vec2) -> Vec<EntityKind> {
+        if matches!(self.ask, Ask::Insert) { self.insert.preview(s, cursor) } else { Vec::new() }
+    }
+
+    fn input(&mut self, s: &mut Session, input: Input) -> Result<Step> {
+        match self.ask {
+            Ask::Block => {
+                let Some(name) = answer(input, || block_default(s)) else { return Ok(Step::Continue) };
+                if let Some(b) = s.doc()?.block(&name).cloned() {
+                    self.choose_block(s, b)?;
+                } else if name.eq_ignore_ascii_case(STARTER) {
+                    self.ask = Ask::Height;
+                } else {
+                    return Err(bad("roomtag", format!("block \"{name}\" not found")));
+                }
+            }
+            Ask::Height => {
+                let Some(h) = answer(input, || height_default(s).to_string()) else { return Ok(Step::Continue) };
+                let height = nonzero(&h, "Specify a positive text height.")?;
+                if !height.is_finite() || height <= 0.0 {
+                    return Err(bad("roomtag", "Specify a positive text height."));
+                }
+                self.draft = true;
+                self.choose_block(s, Arc::new(starter(s, height)))?;
+            }
+            Ask::Field => {
+                let Some(name) = answer(input, || self.field_default(s)) else { return Ok(Step::Continue) };
+                self.choose_field(s, Some(&name))?;
+            }
+            Ask::Unit | Ask::UnitAfterAttributes => {
+                let Some(unit) = answer(input, || self.remembered(s).and_then(|r| r.unit).map_or("", Unit::label).into()) else {
+                    return Ok(Step::Continue);
+                };
+                self.unit = Some(super::whole_unit(&unit).ok_or_else(|| bad("roomtag", "Choose m² or ft²."))?);
+                if matches!(self.ask, Ask::UnitAfterAttributes) {
+                    return self.finish_insertion(s);
+                }
+                self.ask = Ask::Outline;
+            }
+            Ask::Outline => {
+                let h = match input {
+                    Input::Pick(handles) => handles.first().copied(),
+                    Input::Point(p) => s.pick_object(&s.space(), p, crate::cmd::curves::pick_aperture(s))?,
+                    Input::Text(text) => Handle::parse_hex(text.trim()),
+                    _ => None,
+                };
+                self.start_insertion(s, h.ok_or_else(|| bad("roomtag", "Pick a closed room outline or enter its handle."))?)?;
+            }
+            Ask::Insert => {
+                if self.insert.input(s, input)? == Step::Done {
+                    return self.finish_insertion(s);
+                }
+            }
+        }
+        Ok(Step::Continue)
+    }
+}

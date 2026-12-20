@@ -48,6 +48,13 @@ impl LispError {
     }
 }
 
+/// An object that a subsequent call to `entdel` can restore.
+pub struct DeletedEntity {
+    space: cadcraft_doc::Space,
+    entity: Arc<cadcraft_doc::Entity>,
+    label_definition: Option<Arc<cadcraft_doc::Block>>,
+}
+
 /// One drawing's LISP environment.
 pub struct Env {
     pub globals: HashMap<Sym, Value>,
@@ -59,7 +66,7 @@ pub struct Env {
     pub files: HashMap<u32, builtins::LispFile>,
     pub next_file: u32,
     /// Entities `entdel` deleted (it brings them back when called again), with their space.
-    pub deleted: HashMap<Handle, (cadcraft_doc::Space, Arc<cadcraft_doc::Entity>)>,
+    pub deleted: HashMap<Handle, DeletedEntity>,
     /// Every entity's handle in creation order (`entlast`, `entnext`), with clones of the spaces
     /// it was taken from (model space, then each layout): it is reused only while the drawing's
     /// spaces still share every chunk with them ([`cadcraft_doc::EntityStore::same_as`]).
