@@ -158,7 +158,9 @@ fn image_and_its_definition_survive_save_and_reopen() {
     assert!(dicts.iter().any(|t| t.iter().any(|g| g.code == 3 && g.str() == "logo") && t.iter().any(|g| g.code == 350 && g.str() == val(&def, 5))));
     let classes = section(&saved, "CLASSES");
     for c in ["IMAGE", "IMAGEDEF", "IMAGEDEF_REACTOR", "RASTERVARIABLES"] {
-        assert!(classes.iter().any(|(_, t)| val(t, 1) == c), "CLASS {c}");
+        let entries: Vec<_> = classes.iter().filter(|(_, t)| val(t, 1) == c).collect();
+        assert_eq!(entries.len(), 1, "CLASS {c}");
+        assert_eq!(val(&entries[0].1, 3), "ISM", "CLASS {c} must load with the raster module");
     }
     // Saving again is stable.
     let again = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&back).as_bytes()).unwrap();
