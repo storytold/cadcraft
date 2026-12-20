@@ -161,8 +161,8 @@ In the file name, characters other than letters, digits, spaces and `-_()+,` bec
   - `exportpdf` takes the same options and always writes PDF.
 
 Model-space PDF plots apply the device paper's margins as the printable area (#633; `io/src/pdf.rs`),
-as PNG plots do. SVG plots show a layout's whole sheet, or only its page setup's saved window when it
-plots one, or the model-space extents.
+as PNG plots do. SVG plots show a layout's whole sheet, or its page setup's saved window when it has
+one; in model space, the extents or the window given.
 
 ## At the command line: -PLOT and -PAGESETUP
 
