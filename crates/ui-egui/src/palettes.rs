@@ -379,7 +379,7 @@ pub fn right_palettes(app: &mut CadApp, ui: &mut egui::Ui) {
 /// One of a layer row's On/Off, Freeze/Thaw or Lock/Unlock buttons, named with the layer as well,
 /// so a screen reader tells the rows' buttons apart.
 fn layer_row_icon(ui: &mut egui::Ui, icon: Icon, tip: &str, layer: &str) -> egui::Response {
-    let r = icons::button(ui, icon, 18.0, tip, false);
+    let r = crate::layers::state_button(ui, icon, 18.0, tip, false);
     let enabled = ui.is_enabled();
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, false, format!("{}, {layer}", crate::i18n::t(tip))));
     r
@@ -553,13 +553,13 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         for (name, on, frozen, locked, color) in &layers {
             ui.horizontal(|ui| {
                 ui.add_space(14.0);
-                if icons::button(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, 18.0, "On/Off", false).clicked() {
+                if crate::layers::state_button(ui, if *on { Icon::Bulb } else { Icon::BulbOff }, 18.0, "On/Off", false).clicked() {
                     toggle = Some((name.clone(), "on", !*on));
                 }
-                if icons::button(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, 18.0, "Freeze/Thaw", false).clicked() {
+                if crate::layers::state_button(ui, if *frozen { Icon::Snowflake } else { Icon::Sun }, 18.0, "Freeze/Thaw", false).clicked() {
                     toggle = Some((name.clone(), "frozen", !*frozen));
                 }
-                if icons::button(ui, if *locked { Icon::Lock } else { Icon::Unlock }, 18.0, "Lock/Unlock", false).clicked() {
+                if crate::layers::state_button(ui, if *locked { Icon::Lock } else { Icon::Unlock }, 18.0, "Lock/Unlock", false).clicked() {
                     toggle = Some((name.clone(), "locked", !*locked));
                 }
                 let (sr, _) = ui.allocate_exact_size(vec2(12.0, 12.0), Sense::hover());
@@ -576,7 +576,8 @@ pub(crate) fn layers_section(app: &mut CadApp, ui: &mut egui::Ui) {
         let _ = app.run("layer.current", json!({ "name": n }));
     }
     if let Some((n, k, v)) = toggle {
-        let _ = app.run("layer.set", json!({ "name": n, k: v }));
+        let (command, params) = crate::layers::state_action(ui.input(|i| i.modifiers.shift), &n, k, v);
+        let _ = app.run(command, params);
     }
 }
 
@@ -1033,7 +1034,8 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let mut bad: Option<String> = None;
     if sel.is_empty() {
         // Current properties for new objects; each row runs the command that sets it.
-        let layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+        let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+        layers.sort_by_key(|name| crate::layers::natural_lower(name));
         let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
         let text_styles: Vec<String> = d.text_styles.iter().map(|l| l.name.clone()).collect();
         let dim_styles: Vec<String> = d.dim_styles.iter().map(|l| l.name.clone()).collect();
@@ -1213,7 +1215,8 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let lts = same("ltscale", &|e| format!("{:.4}", e.common.ltscale));
     let lw = same("lineweight", &|e| e.common.lineweight.name());
     let tr = same("transparency", &|e| e.common.transparency.name());
-    let layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+    let mut layers: Vec<String> = d.layers.iter().map(|l| l.name.clone()).collect();
+    layers.sort_by_key(|name| crate::layers::natural_lower(name));
     let linetypes: Vec<String> = d.linetypes.iter().map(|l| l.name.clone()).collect();
     let ids = &*memo.ids();
     let mut set: Option<Value> = None;

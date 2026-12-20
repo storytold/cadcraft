@@ -47,7 +47,11 @@ fn names<'a>(d: &'a Drawing, table: &str, filter: &str) -> Vec<&'a str> {
     let filter = filter.trim().to_lowercase();
     let styles = matches!(table, "style" | "dimstyle" | "mleaderstyle" | "tablestyle");
     names.retain(|n| !(styles && n.eq_ignore_ascii_case("Standard")) && n.to_lowercase().contains(&filter));
-    names.sort_by_cached_key(|n| n.to_lowercase());
+    if table == "layer" {
+        names.sort_by_cached_key(|n| crate::layers::natural_lower(n));
+    } else {
+        names.sort_by_cached_key(|n| n.to_lowercase());
+    }
     names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     names
 }

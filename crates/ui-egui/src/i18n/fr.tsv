@@ -1625,3 +1625,5 @@
 
 # ArtCraft feature naming
 	Additional Tools	Outils supplémentaires
+	Shift-click: invert this state on all other layers	Maj + clic : inverser cet état sur tous les autres calques
+	Invert Other Layer States	Inverser les états des autres calques
