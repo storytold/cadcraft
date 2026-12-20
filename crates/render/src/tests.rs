@@ -3506,7 +3506,8 @@ fn block_copies_stop_at_the_point_budget_and_say_so() {
         crate::MAX_DISPLAY_PRIMS,
         crate::MAX_DASH_ELEMENTS,
     );
-    assert!(l.truncated);
+    assert!(l.truncated && l.left_out, "the point budget leaves objects out");
+    assert!(!full.left_out);
     assert!(points(&l) > 0 && points(&l) <= 10_000, "{}", points(&l));
     assert!(l.prims.iter().all(|p| p.start as usize + p.len as usize <= l.verts.len()));
 }
@@ -3527,8 +3528,55 @@ fn objects_built_on_all_cores_stop_at_the_point_budget_and_say_so() {
         crate::MAX_DISPLAY_PRIMS,
         crate::MAX_DASH_ELEMENTS,
     );
-    assert!(l.truncated);
+    assert!(l.truncated && l.left_out);
     assert!(points(&l) > 0 && points(&l) <= 10_000, "{}", points(&l));
+}
+
+/// The point budget at its boundary, computed from the input: `n` lines of two points each fit a
+/// budget of `2 n` points, and one more line does not (#4110).
+#[test]
+fn the_point_budget_leaves_objects_out_exactly_past_its_limit() {
+    let lines = |n: usize| {
+        let mut d = Drawing::new_imperial();
+        for i in 0..n {
+            let y = i as f64;
+            d.add(&Space::Model, Common::default(), EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(1.0, y, 0.0) }))
+                .unwrap();
+        }
+        d
+    };
+    let within = |d: &Drawing, max_points: usize| {
+        crate::pipeline::build_space_within(d, &Space::Model, &Options::default(), false, max_points, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS)
+    };
+    for n in [1usize, 7, 40] {
+        let fits = within(&lines(n), 2 * n);
+        assert!(!fits.left_out && !fits.truncated && fits.prims.len() == n, "{n} lines in {} points", 2 * n);
+        let short = within(&lines(n + 1), 2 * n);
+        assert!(short.left_out && short.truncated && short.prims.len() == n, "{} lines in {} points: {} drawn", n + 1, 2 * n, short.prims.len());
+    }
+}
+
+/// The block-expansion budget at its boundary: an empty block's copies are each charged one visit,
+/// so [`MAX_BLOCK_EXPANSION`] copies fit and one more leaves contents out (#4110).
+#[test]
+fn the_block_budget_leaves_contents_out_exactly_past_its_limit() {
+    let copies = |extra: usize| {
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        // 10,000 columns is the most one reference charges for a row.
+        (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(ins)).unwrap();
+        for _ in 0..extra {
+            let EntityKind::Insert(single) = insert_of("B") else { panic!("an insert") };
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(single)).unwrap();
+        }
+        build(&d, &Space::Model, &Options::default())
+    };
+    let at = copies(0);
+    assert!(at.expanded == MAX_BLOCK_EXPANSION && !at.truncated && !at.left_out, "{} visits", at.expanded);
+    let past = copies(1);
+    assert!(past.truncated && past.left_out, "one visit past the budget");
 }
 
 fn point_at(x: f64) -> EntityKind {
@@ -3906,6 +3954,7 @@ fn dashed_runs_past_the_build_dash_budget_are_drawn_continuous_and_counted() {
     let l = crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), true, MAX_DISPLAY_POINTS, MAX_DISPLAY_PRIMS, 40_000);
     let dashed = 40 - l.undashed;
     assert!(l.truncated && l.undashed > 0 && dashed > 0, "{}", l.undashed);
+    assert!(!l.left_out, "dashes drawn continuous leave no object out");
     assert!(dashed * 2004 <= 40_000, "{dashed} lines dashed");
     // The first lines keep their dashes; from the first that does not fit, each is one stroke.
     let got = prims_per_entity(&l);

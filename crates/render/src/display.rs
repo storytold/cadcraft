@@ -115,6 +115,11 @@ pub struct DisplayList {
     /// plots and exports draw what is here; the control channel and the MCP render report this,
     /// so an output that leaves contents out is never silent (#1070).
     pub truncated: bool,
+    /// Objects, block contents or plot style details are missing from the list because a budget
+    /// ran out (block expansion, points, primitives, a fill or clip cap, plot style geometry):
+    /// [`DisplayList::truncated`] without the case of dashed runs drawn continuous, which
+    /// [`DisplayList::undashed`] counts. Plots and exports tell the user when it is set (#4110).
+    pub left_out: bool,
     /// Dashed runs drawn continuous because of a dash limit: one run repeating its pattern past
     /// [`crate::MAX_RUN_DASH_ELEMENTS`], or the build past [`crate::MAX_DASH_ELEMENTS`] (#1069). Runs drawn
     /// continuous by rule (shorter than one period, a pattern under two pixels or, on screen, past
@@ -218,5 +223,6 @@ pub(crate) fn append(dst: &mut DisplayList, src: DisplayList) {
     dst.bounds = dst.bounds.union(&src.bounds);
     dst.expanded = dst.expanded.saturating_add(src.expanded);
     dst.truncated |= src.truncated;
+    dst.left_out |= src.left_out;
     dst.undashed = dst.undashed.saturating_add(src.undashed);
 }

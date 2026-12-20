@@ -231,6 +231,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     pen::apply_within(&mut sub.list, unit_mm, room);
     b.list.expanded = b.list.expanded.saturating_add(sub.list.expanded);
     b.list.truncated |= sub.list.truncated;
+    b.list.left_out |= sub.list.left_out;
     b.list.undashed = b.list.undashed.saturating_add(sub.list.undashed);
     if !append_clipped(&mut b.list, &sub.list, clip, limits) {
         b.spend();
@@ -270,7 +271,13 @@ pub fn viewport_clip(d: &Drawing, handle: Handle, vp: &cadcraft_doc::Viewport) -
 /// drawn inside a clipped viewport apart from its contents. It says what `list` left out
 /// (`truncated`, `undashed`) and counts its block copies, as viewport contents do.
 pub fn clip_list(list: &DisplayList, clip: &clip::PolyClip) -> DisplayList {
-    let mut out = DisplayList { truncated: list.truncated, undashed: list.undashed, expanded: list.expanded, ..DisplayList::default() };
+    let mut out = DisplayList {
+        truncated: list.truncated,
+        left_out: list.left_out,
+        undashed: list.undashed,
+        expanded: list.expanded,
+        ..DisplayList::default()
+    };
     append_clipped(&mut out, list, &Clip::Poly(clip), Limits::BUILD);
     out
 }
@@ -295,6 +302,7 @@ impl Limits {
         let ok = list.prims.len() < self.prims && list.verts.len().saturating_add(list.tris.len()).saturating_add(n) <= self.points;
         if !ok {
             list.truncated = true;
+            list.left_out = true;
         }
         ok
     }
@@ -311,6 +319,7 @@ impl Limits {
 fn whole(list: &mut DisplayList, whole: bool) -> bool {
     if !whole {
         list.truncated = true;
+        list.left_out = true;
     }
     whole
 }
@@ -388,7 +397,9 @@ fn clip_prim(dst: &mut DisplayList, src: &DisplayList, p: &DPrim, clip: &Clip, l
         (Kind::Tris | Kind::Mask, Clip::Rect(rect)) => fill(dst, clip::clip_triangles_within(pts, rect, cap.points)),
         (Kind::Tris | Kind::Mask, Clip::Poly(c)) => {
             // Cut against region triangles that stop short: drawn as far as they reach (#3636).
-            dst.truncated |= c.may_leave_out(pts);
+            let leaves_out = c.may_leave_out(pts);
+            dst.truncated |= leaves_out;
+            dst.left_out |= leaves_out;
             fill(dst, c.clip_triangles_within(pts, cap.points))
         }
         (Kind::Tris | Kind::Mask, Clip::Outside(c)) => fill(dst, c.clip_triangles_outside_within(pts, cap.points)),

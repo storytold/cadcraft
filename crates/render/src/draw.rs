@@ -30,6 +30,7 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     // computed).
     if b.spent() {
         b.list.truncated = true;
+        b.list.left_out = true;
         return;
     }
     // The entity's named plot style and transparency (set by `entity_parts`), for everything it

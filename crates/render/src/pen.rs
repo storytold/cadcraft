@@ -105,6 +105,7 @@ pub(crate) fn apply_within(list: &mut DisplayList, mm_per_unit: f64, max_points:
         };
         if out.full {
             list.truncated = true;
+            list.left_out = true;
             break;
         }
         let tris = out.pts;

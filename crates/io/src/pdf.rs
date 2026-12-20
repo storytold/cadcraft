@@ -34,7 +34,7 @@ use kr::paint::{Fill, FillRule, LineCap, LineJoin, Stroke};
 use kr::surface::Surface;
 use kr::text::{GlyphId, KrillaGlyph};
 
-use crate::{IoError, Result};
+use crate::{IoError, PlotLoss, Result};
 
 mod fonts;
 mod outline;
@@ -231,9 +231,9 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
     plot_noted(d, space, opts).map(|(bytes, _)| bytes)
 }
 
-/// [`plot`], also returning the dashed runs its pages drew continuous because of a dash limit
+/// [`plot`], also returning what its pages left out or drew continuous (a [`crate::PlotLoss`])
 /// ([`cadcraft_render::DisplayList::undashed`]).
-pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
+pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, PlotLoss)> {
     validate_plot_offset_json(opts)?;
     // `layouts: [name | "Model"] | "all"` plots those sheets into one file, one page each,
     // instead of `space`; "all" = Model if it has objects, then the layouts in tab order.
@@ -361,9 +361,9 @@ pub fn pdf(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<Vec<u8>> {
     pdf_sheets(d, std::slice::from_ref(space), o)
 }
 
-/// [`pdf`], also returning the dashed runs it drew continuous because of a dash limit
+/// [`pdf`], also returning what it left out or drew continuous (a [`crate::PlotLoss`])
 /// ([`cadcraft_render::DisplayList::undashed`]).
-pub fn pdf_noted(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<(Vec<u8>, usize)> {
+pub fn pdf_noted(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<(Vec<u8>, PlotLoss)> {
     pdf_items_noted(d, &sheet_items(std::slice::from_ref(space), o), o)
 }
 
@@ -395,7 +395,7 @@ pub fn pdf_items(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions) -> 
 
 /// [`pdf_items`], also returning the dashed runs its pages drew continuous because of a dash
 /// limit ([`cadcraft_render::DisplayList::undashed`]).
-pub fn pdf_items_noted(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions) -> Result<(Vec<u8>, usize)> {
+pub fn pdf_items_noted(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions) -> Result<(Vec<u8>, PlotLoss)> {
     if items.iter().any(|(_, io)| io.offset.is_some_and(|offset| !valid_plot_offset(offset))) {
         return Err(IoError::Format("plot offset must contain two finite values within ±100000 mm".into()));
     }
@@ -451,9 +451,13 @@ impl Failure {
 }
 
 /// Write the file, one sheet at a time: each sheet's display list is built, written as its page
-/// and dropped before the next. Also the dashed runs the pages drew continuous because of a dash
-/// limit ([`cadcraft_render::DisplayList::undashed`]).
-fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as_geometry: bool) -> std::result::Result<(Vec<u8>, usize), Failure> {
+/// and dropped before the next. Also what the pages left out or drew continuous (a [`crate::PlotLoss`]).
+fn write_pdf(
+    d: &Drawing,
+    items: &[(Space, PdfOptions)],
+    o: &PdfOptions,
+    text_as_geometry: bool,
+) -> std::result::Result<(Vec<u8>, PlotLoss), Failure> {
     write::guard(|| {
         // Layers that are off plot on PDF layers that start hidden: draw them from a copy with
         // them on.
@@ -489,7 +493,7 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
         // Link annotations of the whole file: each page keeps its own copy of the targets, so the
         // pages times the links must not multiply without a bound.
         let mut annotations_left = MAX_FILE_ANNOTATIONS;
-        let mut undashed = 0usize;
+        let mut loss = PlotLoss::default();
         for (s, po) in items {
             // Once the budget is spent no link is built (scanned and cloned) for later pages.
             let mut page = sheet(drawn, s, po, if annotations_left == 0 { &links[..0] } else { &links })?;
@@ -501,12 +505,12 @@ fn write_pdf(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions, text_as
             // Groups are added to the document, so they must exist before the page starts.
             groups.add(doc, d, &page.layers);
             write_page(doc, &page, &groups, &mut fonts, &mut images, o.portrait_media)?;
-            undashed = undashed.saturating_add(page.list.undashed);
+            loss = loss.plus(PlotLoss::of(&page.list));
         }
         if items.len() == 1 && !groups.ids.is_empty() {
             writer.document_mut().set_optional_content_page_mode(true);
         }
-        Ok((writer.finish()?, undashed))
+        Ok((writer.finish()?, loss))
     })
 }
 

@@ -225,8 +225,8 @@ pub fn write_framed(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>
 }
 
 /// [`write_framed`], also returning what an image (PNG, SVG, PDF) draws short of the drawing
-/// because of a render limit, one note each: the dashed runs drawn continuous
-/// ([`undashed_note`]). DXF and DWG have none.
+/// because of a render limit, one note each: the dashed runs drawn continuous and objects left out
+/// ([`PlotLoss::notes`]). DXF and DWG have none.
 pub fn write_framed_noted(d: &Drawing, name: impl AsRef<Path>, window: Option<Bounds2>) -> Result<(Vec<u8>, Vec<String>)> {
     write_framed_noted_with_background(d, name, window, svg::SvgBackground::White)
 }
@@ -252,17 +252,17 @@ pub fn write_framed_noted_with_background(
     {
         check_window(w)?;
     }
-    let (bytes, undashed) = match format {
-        Some(Format::Dxf | Format::Dwg) => (write_with(d, name, &SaveOptions::default())?, 0),
+    let (bytes, loss) = match format {
+        Some(Format::Dxf | Format::Dwg) => (write_with(d, name, &SaveOptions::default())?, PlotLoss::default()),
         Some(Format::Svg) => {
-            let (svg, undashed) = svg::export_noted_with(d, &Space::Model, window, true, background);
-            (svg.into_bytes(), undashed)
+            let (svg, loss) = svg::export_noted_with(d, &Space::Model, window, true, background);
+            (svg.into_bytes(), loss)
         }
         Some(Format::Png) => png_framed_noted(d, &Space::Model, 2400, 1600, window)?,
         Some(Format::Pdf) => pdf::pdf_noted(d, &Space::Model, &PdfOptions { compress: true, window, ..PdfOptions::default() })?,
         _ => return Err(IoError::Unsupported(ext(name))),
     };
-    Ok((bytes, undashed_note(undashed).into_iter().collect()))
+    Ok((bytes, loss.notes()))
 }
 
 /// [`write_framed_noted_with_background`], without the notes.
@@ -279,6 +279,45 @@ pub fn undashed_note(n: usize) -> Option<String> {
             "{n} dashed {runs} (each a line, a curve or a polyline segment) drawn continuous: past the dash limit of {} pattern elements per run or {} per drawing",
             cadcraft_render::MAX_RUN_DASH_ELEMENTS,
             cadcraft_render::MAX_DASH_ELEMENTS
+        )
+    })
+}
+
+/// What a plot or an image export left short of the drawing because of a render limit, taken from
+/// its display lists ([`cadcraft_render::DisplayList`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PlotLoss {
+    /// Dashed runs drawn continuous ([`cadcraft_render::DisplayList::undashed`]).
+    pub undashed: usize,
+    /// Objects, block contents or plot style details missing ([`cadcraft_render::DisplayList::left_out`]).
+    pub left_out: bool,
+}
+
+impl PlotLoss {
+    /// What `list` left out.
+    pub fn of(list: &cadcraft_render::DisplayList) -> PlotLoss {
+        PlotLoss { undashed: list.undashed, left_out: list.left_out }
+    }
+
+    /// The loss of two parts of one output (the pages of a PDF).
+    pub fn plus(self, other: PlotLoss) -> PlotLoss {
+        PlotLoss { undashed: self.undashed.saturating_add(other.undashed), left_out: self.left_out || other.left_out }
+    }
+
+    /// One note for each kind of loss, empty when nothing was left short.
+    pub fn notes(self) -> Vec<String> {
+        undashed_note(self.undashed).into_iter().chain(left_out_note(self.left_out)).collect()
+    }
+}
+
+/// The note for an output that is missing objects because the drawing is past a render limit
+/// ([`cadcraft_render::DisplayList::left_out`]), or `None` when `left_out` is false.
+pub fn left_out_note(left_out: bool) -> Option<String> {
+    left_out.then(|| {
+        format!(
+            "the drawing is past a render limit ({} points, {} block contents or the fill and clip caps): objects drawn after the limit was reached, or plot style details, are missing from the output",
+            cadcraft_render::MAX_DISPLAY_POINTS,
+            cadcraft_render::MAX_BLOCK_EXPANSION
         )
     })
 }
@@ -323,14 +362,13 @@ pub fn png_framed(d: &Drawing, space: &Space, width: u32, height: u32, window: O
     png_framed_noted(d, space, width, height, window).map(|(png, _)| png)
 }
 
-/// [`png_framed`], also returning the dashed runs it drew continuous because of a dash limit
-/// ([`cadcraft_render::DisplayList::undashed`]).
-pub fn png_framed_noted(d: &Drawing, space: &Space, width: u32, height: u32, window: Option<Bounds2>) -> Result<(Vec<u8>, usize)> {
+/// [`png_framed`], also returning what it left short of the drawing because of a render limit.
+pub fn png_framed_noted(d: &Drawing, space: &Space, width: u32, height: u32, window: Option<Bounds2>) -> Result<(Vec<u8>, PlotLoss)> {
     let list = cadcraft_render::build(d, space, &cadcraft_render::Options { transparency: true, ..cadcraft_render::Options::default() });
     let view = png_view(&list.bounds, width, height, window);
     let png = cadcraft_render::raster::render_png(&list, &view, &cadcraft_render::raster::RasterOptions::default())
         .ok_or_else(|| IoError::Format("render failed".into()))?;
-    Ok((png, list.undashed))
+    Ok((png, PlotLoss::of(&list)))
 }
 
 /// The raster view a PNG export uses.

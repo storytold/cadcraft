@@ -6225,3 +6225,61 @@ fn attribute_keeps_its_xdata_when_its_owner_group_names_another_reference() {
     assert!(with_value("first").contains(&("1001", "APP")), "first lost its xdata: {attribs:?}");
     assert!(!with_value("second").contains(&("1001", "APP")), "second took first's xdata: {attribs:?}");
 }
+
+/// A model with one line and `extra` single references to an empty block, after a reference that
+/// arrays the block `MAX_BLOCK_EXPANSION` times: an empty block's copies are each charged one
+/// visit, so `extra == 0` is exactly the render limit and `extra == 1` is one past it (#4110).
+fn drawing_at_the_block_limit(extra: usize) -> Drawing {
+    let mut d = Drawing::new_imperial();
+    d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(10.0, 5.0, 0.0) })).unwrap();
+    d.blocks.insert("E".into(), std::sync::Arc::new(Block::new("E")));
+    let insert = |cols: u32, rows: u32| Insert {
+        block: "E".into(),
+        insert: Vec3::ZERO,
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs: Vec::new(),
+        cols,
+        rows,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    // 10,000 columns is the most one reference charges for a row.
+    let rows = u32::try_from(cadcraft_render::MAX_BLOCK_EXPANSION / 10_000).unwrap();
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(insert(10_000, rows))).unwrap();
+    for _ in 0..extra {
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(insert(1, 1))).unwrap();
+    }
+    d
+}
+
+/// An image export or a plot of a drawing past a render limit says objects are missing, in every
+/// output, and says nothing for a drawing exactly at the limit (#4110).
+#[test]
+fn outputs_past_a_render_limit_say_objects_are_left_out() {
+    let note = left_out_note(true).expect("a note");
+    for (extra, left_out) in [(0, false), (1, true)] {
+        let d = drawing_at_the_block_limit(extra);
+        let says = |notes: &[String]| notes.contains(&note);
+        for name in ["a.pdf", "a.png", "a.svg"] {
+            let (_, notes) = write_framed_noted(&d, name, None).unwrap();
+            assert_eq!(says(&notes), left_out, "{name} export with {extra} extra visits: {notes:?}");
+        }
+        for output in ["pdf", "png", "svg"] {
+            let (_, notes) = plotter::plot_noted(&d, &Space::Model, &serde_json::json!({ "output": output })).unwrap();
+            assert_eq!(says(&notes), left_out, "{output} plot with {extra} extra visits: {notes:?}");
+        }
+    }
+}
+
+/// Dashed runs drawn continuous and objects left out are noted apart, and a loss adds up over the
+/// pages of a PDF.
+#[test]
+fn a_plot_loss_names_each_kind_and_adds_up() {
+    assert!(PlotLoss::default().notes().is_empty());
+    assert_eq!(PlotLoss { undashed: 2, left_out: false }.notes(), [undashed_note(2).unwrap()]);
+    assert_eq!(PlotLoss { undashed: 0, left_out: true }.notes(), [left_out_note(true).unwrap()]);
+    assert_eq!(PlotLoss { undashed: 1, left_out: true }.notes().len(), 2);
+    assert_eq!(PlotLoss { undashed: 1, left_out: false }.plus(PlotLoss { undashed: 2, left_out: true }), PlotLoss { undashed: 3, left_out: true });
+}
