@@ -333,6 +333,9 @@ fn write_table_in(d: &mut Drawing, block: &str, action: i32, columns: &[TableCol
         let pi = index(c.node).ok_or("A parameter of the table is missing from the graph.")?;
         pair(&mut edges, ai, pi, 1, inputs > 0);
     }
+    if edges.len() > super::MAX_NODES.saturating_mul(16) {
+        return Err("The block's evaluation graph has too many edges.".into());
+    }
     g.relink(&edges);
     let tags = g.tags();
     if let Some(o) = std::sync::Arc::make_mut(&mut d.foreign).objects.iter_mut().find(|o| o.handle == gh) {

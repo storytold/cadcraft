@@ -361,7 +361,7 @@ struct Author<'a> {
 impl<'a> Author<'a> {
     /// Open block `name`'s graph for authoring, making the dictionary, graph and purge preventer
     /// when it has none.
-    fn open(d: &'a mut Drawing, name: &str) -> Result<Author<'a>, String> {
+    fn open(d: &'a mut Drawing, name: &str, additional_nodes: usize, additional_edges: usize) -> Result<Author<'a>, String> {
         let record = name.trim().to_ascii_uppercase();
         if record.is_empty() || record.starts_with('*') {
             return Err(format!("\"{name}\" can't have parameters or actions."));
@@ -373,7 +373,14 @@ impl<'a> Author<'a> {
         let graph = match xdict.and_then(|x| dict_entry(d, x, "ACAD_ENHANCEDBLOCK")) {
             Some(g) => {
                 let o = d.foreign.objects.iter().find(|o| o.handle == g).ok_or("The block's evaluation graph is missing.")?;
-                Graph::read(o).ok_or("The block's evaluation graph can't be extended.")?
+                let graph = Graph::read(o).ok_or("The block's evaluation graph can't be extended.")?;
+                if graph.nodes.len().saturating_add(additional_nodes) > MAX_NODES {
+                    return Err("The block's evaluation graph has too many nodes.".into());
+                }
+                if graph.edges.len().saturating_add(additional_edges) > MAX_NODES.saturating_mul(16) {
+                    return Err("The block's evaluation graph has too many edges.".into());
+                }
+                graph
             }
             None => {
                 let rec = record_handle(d, &record);
@@ -580,7 +587,7 @@ pub fn add_parameter(d: &mut Drawing, name: &str, spec: &ParameterSpec) -> Resul
             }
             let record = name.trim().to_ascii_uppercase();
             let label = label.clone().unwrap_or_else(|| free_label(d, &record, if rotation { "Angle" } else { "Distance" }));
-            let mut a = Author::open(d, name)?;
+            let mut a = Author::open(d, name, 1 + 3 * usize::from(*grips), 3 * usize::from(*grips))?;
             let element = a.element_name(if rotation { "Rotation" } else { "Linear" });
             let (h, id) = (a.d.new_handle(), a.graph.next_id());
             let param = a.graph.add_node(id, h);
@@ -645,7 +652,7 @@ pub fn add_parameter(d: &mut Drawing, name: &str, spec: &ParameterSpec) -> Resul
             }
             let record = name.trim().to_ascii_uppercase();
             let label = label.clone().unwrap_or_else(|| free_label(d, &record, "Position"));
-            let mut a = Author::open(d, name)?;
+            let mut a = Author::open(d, name, 1 + 3 * usize::from(*grips), 3 * usize::from(*grips))?;
             let element = a.element_name("Point");
             let (h, id) = (a.d.new_handle(), a.graph.next_id());
             let param = a.graph.add_node(id, h);
@@ -685,7 +692,7 @@ pub fn add_parameter(d: &mut Drawing, name: &str, spec: &ParameterSpec) -> Resul
             // The other parameters and their grips show in the first state.
             let active: Vec<Handle> = m.map(|m| parameter_objects(&m, None)).unwrap_or_default();
             let label = label.clone().unwrap_or_else(|| free_label(d, &record, "Visibility"));
-            let mut a = Author::open(d, name)?;
+            let mut a = Author::open(d, name, 1 + 3 * usize::from(*grips), 3 * usize::from(*grips))?;
             let element = a.element_name("Visibility State");
             let (h, id) = (a.d.new_handle(), a.graph.next_id());
             let param = a.graph.add_node(id, h);
@@ -711,7 +718,7 @@ pub fn add_parameter(d: &mut Drawing, name: &str, spec: &ParameterSpec) -> Resul
             }
             let record = name.trim().to_ascii_uppercase();
             let label = label.clone().unwrap_or_else(|| free_label(d, &record, "Lookup"));
-            let mut a = Author::open(d, name)?;
+            let mut a = Author::open(d, name, 1 + 3 * usize::from(*grips), 3 * usize::from(*grips))?;
             let element = match element.as_deref().map(str::trim).filter(|e| !e.is_empty()) {
                 Some(e) if !a.name_free(e) => return Err(format!("A parameter or action is already named \"{e}\".")),
                 Some(e) => e.to_string(),
@@ -884,7 +891,7 @@ pub fn add_action(d: &mut Drawing, name: &str, spec: &ActionSpec) -> Result<i32,
         (ParameterKind::Point { .. }, _) => ["XDelta", "YDelta"],
         _ => return Err(format!("A {} can't be followed by this action yet.", p.element)),
     };
-    let mut a = Author::open(d, name)?;
+    let mut a = Author::open(d, name, 1, 1)?;
     let pindex = a.graph.index_of(parameter).ok_or_else(|| format!("No parameter {parameter} in the block."))?;
     let (h, id) = (a.d.new_handle(), a.graph.next_id());
     let (kind, cpp, element) = match spec {
@@ -986,7 +993,7 @@ fn add_lookup_action(d: &mut Drawing, name: &str, parameter: i32, at: Vec3) -> R
         return Err("Lookup parameter already associated with a lookup table.".into());
     }
     let param_handle = p.handle;
-    let mut a = Author::open(d, name)?;
+    let mut a = Author::open(d, name, 1, 1)?;
     let pindex = a.graph.index_of(parameter).ok_or_else(|| format!("No parameter {parameter} in the block."))?;
     let (h, id) = (a.d.new_handle(), a.graph.next_id());
     let element = a.numbered_name("Lookup");
@@ -1064,4 +1071,46 @@ pub(super) fn dict_entry(d: &Drawing, dict: Handle, key: &str) -> Option<Handle>
         }
     }
     None
+}
+
+#[cfg(test)]
+mod graph_capacity_tests {
+    use super::*;
+
+    fn drawing_with_graph(nodes: usize, edges: usize) -> Drawing {
+        let mut d = Drawing::default();
+        let mut a = Author::open(&mut d, "B", 0, 0).unwrap();
+
+        a.graph.nodes =
+            (0..nodes).map(|i| Node { index: i as i32, flags: 32, id: i as i32 + 1, handle: Handle(i as u64 + 100), links: [-1; 4] }).collect();
+
+        a.graph.edges = (0..edges).map(|i| Edge { index: i as i32, flags: 0, kind: 1, from: 0, to: 0, links: [-1; 5] }).collect();
+
+        a.finish();
+        d
+    }
+
+    #[test]
+    fn graph_capacity_accepts_exact_limit() {
+        let mut d = drawing_with_graph(MAX_NODES - 4, 0);
+        assert!(Author::open(&mut d, "B", 4, 3).is_ok());
+    }
+
+    #[test]
+    fn graph_capacity_rejects_node_overflow() {
+        let mut d = drawing_with_graph(MAX_NODES - 1, 0);
+        let before = d.foreign.clone();
+
+        assert!(Author::open(&mut d, "B", 4, 3).is_err());
+        assert!(std::sync::Arc::ptr_eq(&before, &d.foreign));
+    }
+
+    #[test]
+    fn graph_capacity_rejects_edge_overflow() {
+        let mut d = drawing_with_graph(1, MAX_NODES.saturating_mul(16));
+        let before = d.foreign.clone();
+
+        assert!(Author::open(&mut d, "B", 1, 1).is_err());
+        assert!(std::sync::Arc::ptr_eq(&before, &d.foreign));
+    }
 }
