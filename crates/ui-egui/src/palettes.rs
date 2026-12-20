@@ -1090,7 +1090,7 @@ fn several_attribute_summary(d: &cadcraft_doc::Drawing, sel: &[cadcraft_engine::
                 rows.push(Row { tag: a.tag.clone(), ..Row::default() });
                 rows.len() - 1
             });
-            rows[at].editable |= a.editable && !a.multiline && !a.value.contains('\n');
+            rows[at].editable |= a.editable && !a.multiline && !a.value.contains(['\n', '\r']);
             // Every attribute is hashed as it is, before attributes sharing a tag are collapsed to one value:
             // a change to either of two duplicates tells.
             (n, &a.value).hash(&mut rows[at].hash);
@@ -1612,7 +1612,7 @@ fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
                         data_row(ui, &a.tag, |ui| {
                             // A value with line breaks is edited in the Edit Attributes dialog;
                             // a single-line field would join its lines.
-                            if !a.editable || a.value.contains('\n') {
+                            if !a.editable || a.value.contains(['\n', '\r']) {
                                 // The value cannot be edited here now (it became constant, or it
                                 // gained a line break), but text typed while it could still waits
                                 // under this place: drop and report it, as `attr_field` does.

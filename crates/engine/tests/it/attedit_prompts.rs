@@ -532,3 +532,14 @@ fn attedit_without_a_handle_edits_only_the_first_selected_object() {
     s.execute("attedit", &json!({"values": {"T": "x"}})).unwrap();
     assert_eq!((value(&s, a, "T"), value(&s, b, "T")), ("x".into(), "b".into()));
 }
+
+#[test]
+fn attedit_among_several_handles_treats_a_carriage_return_as_a_line_break() {
+    let mut s = with_block();
+    let a = handle(&insert(&mut s, 100.0, json!({"T": "a"})));
+    let b = handle(&insert(&mut s, 200.0, json!({"T": "b"})));
+    set_t(&mut s, b, |t| t.text.value = "one\rtwo".into());
+    let r = s.execute("attedit", &json!({"handles": [a.hex(), b.hex()], "values": {"T": "x"}})).unwrap();
+    assert_eq!((value(&s, a, "T"), value(&s, b, "T")), ("x".into(), "one\rtwo".into()));
+    assert_eq!(r["multilineTags"], json!(["T"]));
+}
