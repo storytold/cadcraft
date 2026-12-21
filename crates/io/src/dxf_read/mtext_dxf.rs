@@ -107,9 +107,10 @@ pub(crate) fn before_columns(tags: &[Tag]) -> &[Tag] {
 }
 
 /// The MTEXT's own groups before its columns, without the ones inside application-defined
-/// (`102 {...`) groups, which may hold any code.
+/// (`102 {...`) groups, which may hold any code: those are skipped first, then the groups stop at
+/// the first column group (75) outside them, as `read_columns` finds it.
 pub(crate) fn own_values(tags: &[Tag]) -> Vec<&Tag> {
-    super::common::outside_app(before_columns(tags)).map(|(_, t)| t).collect()
+    super::common::outside_app(own(tags)).map(|(_, t)| t).take_while(|t| t.code != 75).collect()
 }
 
 fn finite(v: f64) -> f64 {

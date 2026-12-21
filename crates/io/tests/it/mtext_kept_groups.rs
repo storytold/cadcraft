@@ -136,6 +136,20 @@ fn a_group_inside_an_application_group_is_not_the_direction() {
 }
 
 #[test]
+fn a_column_group_inside_an_application_group_does_not_end_the_own_groups() {
+    // Ahead of the real 46 and 72: an application group holding a 75 (the column type's code),
+    // and another with a 72 and a 46 after it.
+    let one = source();
+    let text = one.replace("46\n7.5\n71\n1\n72\n1\n", "102\n{APP\n75\n2\n102\n}\n102\n{APP2\n72\n3\n46\n99\n102\n}\n46\n7.5\n71\n1\n72\n1\n");
+    assert_ne!(text, one, "the source has the groups patched");
+    let d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    let g = mtext_groups(&save(&d));
+    assert_eq!(value(&g, 72), Some(DIRECTION as f64), "the MTEXT's own direction, past the application's 75");
+    assert_eq!(value(&g, 46), Some(DEFINED_HEIGHT), "the MTEXT's own defined height, not the application's");
+    assert_eq!(value(&g, 42), Some(EXTENT_WIDTH), "the extents after them are still its own");
+}
+
+#[test]
 fn a_block_record_does_not_lend_its_groups_to_the_top_level_one_of_its_handle() {
     // A block's MTEXT and a top-level one both with handle 100: the reader keeps 100 for the
     // top-level one, so its groups are the ones kept (the block's is renumbered).
