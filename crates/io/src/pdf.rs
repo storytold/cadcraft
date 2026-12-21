@@ -272,7 +272,9 @@ pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, 
                 po.window = Some(w);
                 po.fit = Some(true);
                 po.compress = o.compress;
-                po.model_view = o.model_view;
+                // Sheet frames are world-aligned: plot each in plan, so neither the live Model
+                // view nor the saved tile turns the page (an explicit zero twist is no twist).
+                po.model_view = Some((0.0, Vec2::ZERO));
                 Ok((Space::Model, po))
             })
             .collect::<Result<Vec<_>>>()?;

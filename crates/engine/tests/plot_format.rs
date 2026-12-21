@@ -140,3 +140,30 @@ fn publish_single_pdf_respects_each_layout_page_setup_and_subset() {
     assert!((boxes[1].0 - 210.0 * pt_per_mm).abs() < 2.0 && (boxes[1].1 - 297.0 * pt_per_mm).abs() < 2.0, "page 2 A4: {:?}", boxes[1]);
     std::fs::remove_dir_all(&dir).ok();
 }
+
+/// PDFBOOK pages are world-aligned sheet frames: a twisted Model view must not turn, rescale or
+/// clip them, so the book is byte for byte the one an untwisted view gives (each page fits its
+/// frame at 1:1).
+#[test]
+fn pdfbook_pages_ignore_the_model_view_twist() {
+    let book = |twist: i32| {
+        let mut s = session();
+        for c in ["pline 0,0 297,0 297,210 0,210 c", "pline 297,0 594,0 594,210 297,210 c"] {
+            s.cmdline(c).unwrap();
+            s.cmdline("").unwrap();
+        }
+        s.execute("dview", &json!({ "twist": twist })).unwrap();
+        let dir = std::env::temp_dir().join(format!("cadcraft-pdfbook-twist-{}-{twist}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("book.pdf");
+        let r = s.execute("pdfbook", &json!({ "path": out.to_string_lossy(), "frameHeight": 210 })).unwrap();
+        assert_eq!(r["books"][0]["pages"], 2);
+        let bytes = std::fs::read(&out).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        bytes
+    };
+    let plan = book(0);
+    assert!(plan.starts_with(b"%PDF-"));
+    assert!(book(90) == plan, "a 90 degree view twist changes the book");
+    assert!(book(45) == plan, "a 45 degree view twist changes the book");
+}
