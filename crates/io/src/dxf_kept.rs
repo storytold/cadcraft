@@ -57,7 +57,7 @@ pub(crate) fn hatch_fingerprint(hatch: &Hatch) -> u64 {
 
 /// A multileader's whole model, the multileader style it names (its landing gap is one of the
 /// groups kept) and the text styles it lays its text out with: the one its own text names and
-/// the one its multileader style names.
+/// the one its multileader style names, and the base of the block it holds as content.
 pub(crate) fn mleader_fingerprint(d: &Drawing, m: &MLeader) -> u64 {
     let mut h = DefaultHasher::new();
     format!("{m:?}").hash(&mut h);
@@ -67,6 +67,9 @@ pub(crate) fn mleader_fingerprint(d: &Drawing, m: &MLeader) -> u64 {
     for name in [own, style.map(|s| s.text_style.as_str())].into_iter().flatten() {
         format!("{:?}", d.text_styles.by_name(name)).hash(&mut h);
     }
+    // The matrix of block content (group 47) is made from the block's base.
+    let base = m.block.as_ref().and_then(|b| d.block(&b.block)).map(|b| b.base);
+    format!("{base:?}").hash(&mut h);
     finish(h)
 }
 

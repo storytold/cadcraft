@@ -208,3 +208,56 @@ fn an_edited_multileader_is_written_from_the_model() {
     assert_ne!(numbers(g, 174).first(), Some(&(ATTACHMENT as f64)), "the model's attachment, not the stale one");
     assert_ne!(numbers(g, 145), vec![LANDING_GAP]);
 }
+
+fn block_leader(base: Vec3) -> Drawing {
+    let mut d = Drawing::new_metric();
+    let mut blk = Block::new("TAG");
+    blk.base = base;
+    blk.entities.push(Entity::new(Handle(0x100), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 1.0, 0.0) })));
+    d.blocks.insert(blk.name.clone(), std::sync::Arc::new(blk));
+    let m = MLeader {
+        leaders: vec![vec![Vec3::ZERO, Vec3::new(5.0, 5.0, 0.0)]],
+        landing: Vec3::new(10.0, 0.0, 0.0),
+        dogleg: 1.0,
+        text: None,
+        style: "Standard".into(),
+        arrow_size: 1.0,
+        spline: false,
+        block: Some(Insert {
+            block: "TAG".into(),
+            insert: Vec3::new(11.0, 0.0, 2.0),
+            scale: Vec3::new(1.0, 1.0, 1.0),
+            rotation: 0.0,
+            attribs: Vec::new(),
+            cols: 1,
+            rows: 1,
+            col_spacing: 0.0,
+            row_spacing: 0.0,
+            clip: None,
+        }),
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
+    d
+}
+
+#[test]
+fn changing_the_base_of_the_content_block_drops_the_matrix_it_made_stale() {
+    let new_base = Vec3::new(3.0, 4.0, 1.0);
+    // A landing gap the model has no field for marks whether the kept groups are written.
+    let mut lines: Vec<String> = save(&block_leader(Vec3::ZERO)).lines().map(str::to_string).collect();
+    let start = (1..lines.len()).find(|&i| lines[i].trim() == "MULTILEADER" && lines[i - 1].trim() == "0").unwrap();
+    let end = start + lines[start..].iter().position(|l| l.trim() == "ENDSEC").unwrap();
+    let at: Vec<usize> = (start..end).filter(|i| (i - start) % 2 == 1 && lines[*i].trim() == "145").collect();
+    for i in at {
+        lines[i + 1] = LANDING_GAP.to_string();
+    }
+    let mut d = cadcraft_io::read_dxf((lines.join("\n") + "\n").as_bytes()).unwrap();
+    let kept = numbers(record(&records(&save(&d)), "MULTILEADER"), 145);
+    assert_eq!(kept, vec![LANDING_GAP], "unedited, the kept groups are written");
+    // The multileader is as read; the block it names is what changed.
+    std::sync::Arc::make_mut(d.blocks.get_mut("TAG").unwrap()).base = new_base;
+    let got = numbers(record(&records(&save(&d)), "MULTILEADER"), 47);
+    let want = numbers(record(&records(&save(&block_leader(new_base))), "MULTILEADER"), 47);
+    assert_eq!(got.len(), 16);
+    assert_eq!(got, want, "the matrix of the current block base, not the one read");
+}

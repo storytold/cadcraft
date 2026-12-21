@@ -93,9 +93,15 @@ pub(crate) fn encode_contents(s: &str) -> String {
     out
 }
 
+/// The index of the MTEXT's embedded object (group 101), whose groups reuse MTEXT's codes. A 101
+/// inside an application-defined (`102 {...`) group is the application's, not the object's.
+fn embedded_at(tags: &[Tag]) -> Option<usize> {
+    super::common::outside_app(tags).find(|(_, t)| t.code == 101).map(|(i, _)| i)
+}
+
 /// The MTEXT's own tags: up to an embedded object (group 101), whose groups reuse MTEXT's codes.
 pub(crate) fn own(tags: &[Tag]) -> &[Tag] {
-    let end = tags.iter().position(|t| t.code == 101).unwrap_or(tags.len());
+    let end = embedded_at(tags).unwrap_or(tags.len());
     tags.get(..end).unwrap_or(tags)
 }
 
@@ -156,7 +162,7 @@ pub(crate) fn read_columns(tags: &[Tag]) -> Option<(MTextColumns, f64)> {
 /// MTEXT's codes: 71 type, 72 count, 44 column width, 45 gutter, 73 auto height, 74 flow
 /// reversed, 46 heights. The column width is also the MTEXT's width.
 fn read_embedded_columns(tags: &[Tag]) -> Option<(MTextColumns, f64)> {
-    let obj = tags.get(tags.iter().position(|t| t.code == 101)? + 1..)?;
+    let obj = tags.get(embedded_at(tags)? + 1..)?;
     let first = |code: i32| obj.iter().find(|t| t.code == code);
     let kind = match first(71).map(Tag::i64) {
         Some(1) => MTextColumnType::Static,

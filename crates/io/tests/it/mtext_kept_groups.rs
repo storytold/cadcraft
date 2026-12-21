@@ -185,3 +185,18 @@ fn a_record_repeating_a_handle_does_not_lend_its_groups() {
     assert_eq!(value(&g, 72), Some(DIRECTION as f64), "the first record's direction");
     assert_eq!(value(&g, 46), Some(DEFINED_HEIGHT), "the first record's defined height");
 }
+
+#[test]
+fn an_embedded_object_tag_inside_an_application_group_does_not_end_the_own_groups() {
+    // An application group holding a 101 ahead of the real 72 and 46: it is the application's,
+    // not the MTEXT's embedded object.
+    let one = source();
+    let text = one.replace("46\n7.5\n71\n1\n72\n1\n", "102\n{APP\n101\nEmbedded\n102\n}\n46\n7.5\n71\n1\n72\n1\n");
+    assert_ne!(text, one, "the source has the groups patched");
+    let d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    let g = mtext_groups(&save(&d));
+    assert!(g.iter().any(|(c, v)| *c == 1 && v.contains("First line")), "the contents are read past the application's 101: {g:?}");
+    assert_eq!(value(&g, 72), Some(DIRECTION as f64), "the MTEXT's own direction, past the application's 101");
+    assert_eq!(value(&g, 46), Some(DEFINED_HEIGHT));
+    assert_eq!(value(&g, 42), Some(EXTENT_WIDTH));
+}
