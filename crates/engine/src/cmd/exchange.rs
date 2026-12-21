@@ -472,6 +472,7 @@ fn plot_scale(b: &Bounds2, sheet: &Sheet, fit: bool, scale: Option<f64>) -> f64 
 
 fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let space = plot_space("preview", s, p)?;
+    let live_model_view = s.state().ok().and_then(|st| st.live_model_view());
     let d = s.doc()?;
     let mut page = match space.layout() {
         Some(n) => d.layout(n).map(|l| l.page.clone()).unwrap_or_default(),
@@ -509,7 +510,7 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     // Curves are flattened to about half a pixel.
     let est = plot_scale(&saved.window.unwrap_or_else(|| d.extents(&space)), &sheet, fit, scale);
     let tol = 0.5 / (px_per_paper_unit * est);
-    let ropts = cadcraft_render::Options {
+    let mut ropts = cadcraft_render::Options {
         tolerance: if tol.is_finite() && tol > 0.0 { tol } else { 0.01 },
         min_dash: 0.0,
         text: true,
@@ -518,6 +519,20 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
         transparency,
         ..Default::default()
     };
+    // The preview turns with the Model tab's live view (the active tile's on a tiled Model tab),
+    // as the PDF/PNG plots do.
+    let twist = if matches!(space, Space::Model) {
+        match live_model_view {
+            Some(v) => Drawing::model_plot_twist(v.twist, v.center),
+            None => d.active_model_view_twist(),
+        }
+    } else {
+        None
+    };
+    if let Some((t, c)) = twist {
+        ropts.view_twist = t;
+        ropts.view_center = c;
+    }
     let list = cadcraft_render::build_plot(d, &space, &ropts);
     let b = saved.window.unwrap_or(list.bounds);
     // Paper point q shows drawing point (q - to) / k + from.
@@ -540,6 +555,7 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let ro = RasterOptions {
         background: Rgb(255, 255, 255),
         hairline: 1.0,
+        point_scale: 1.0,
         px_per_mm: if lineweights && px_per_mm.is_finite() { px_per_mm } else { 0.0 },
         antialias: true,
     };
