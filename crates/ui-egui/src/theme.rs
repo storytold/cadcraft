@@ -1126,9 +1126,9 @@ mod tests {
         (hi + 0.05) / (lo + 0.05)
     }
 
-    /// The text colours of the dark theme read at WCAG AA (4.5:1 for normal text) on every
-    /// surface the interface sets text on: the panels, chrome, fields and lists (#4170). The
-    /// dim and faint colours stay below the main one, so the hierarchy remains.
+    /// The text colours of the dark theme read at WCAG AA (4.5:1 for normal text) on the six
+    /// surfaces below: the panels, chrome, fields and lists (#4170). The dim and faint colours
+    /// stay below the main one, so the hierarchy remains.
     #[test]
     fn dark_theme_text_reads_at_aa_on_its_surfaces() {
         let t = super::Tokens::DARK;
