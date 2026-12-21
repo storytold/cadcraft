@@ -331,7 +331,7 @@ pub(super) fn entity_with_table_budget(
         "RAY" => EntityKind::Ray(RayLine { base: t.p(10), dir: t.p(11) }),
         "XLINE" => EntityKind::XLine(RayLine { base: t.p(10), dir: t.p(11) }),
         "TEXT" => {
-            let mut tx = text_from(&t);
+            let mut tx = text_from(&t, false);
             let n = c.extrusion;
             // A text in a tilted plane: its insertion point, alignment point and rotation are in that
             // plane's OCS, so reading them as WCS ones puts the text millions of units away in a
@@ -473,7 +473,9 @@ pub(super) fn entity_with_table_budget(
                     let dir = m.apply(Vec3::new(a.cos(), a.sin(), 0.0)).xy();
                     if dir.len() > 1e-9 { cadcraft_geom::norm_angle(dir.y.atan2(dir.x)) } else { a }
                 };
-                h.angle = plan_angle(h.angle);
+                if !h.solid {
+                    h.angle = plan_angle(h.angle);
+                }
                 if let Some(g) = h.gradient.as_mut() {
                     g.angle = plan_angle(g.angle);
                 }
@@ -490,9 +492,11 @@ pub(super) fn entity_with_table_budget(
                     v.p.x = -v.p.x;
                     v.bulge = -v.bulge;
                 }
-                let ocs_angle = h.angle;
-                h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
-                super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
+                if !h.solid {
+                    let ocs_angle = h.angle;
+                    h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
+                    super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
+                }
             }
             k
         }
@@ -927,7 +931,7 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilt
             let (own, embedded) = split_embedded(t2);
             let multiline = multiline_attrib(embedded, &common(&tt));
             let own = T(own);
-            let mut text = text_from(&own);
+            let mut text = text_from(&own, true);
             // An ATTRIB keeps no plane of its own: one in a tilted plane is drawn as seen from above,
             // unless its reference is left in its own tilted plane.
             if !left_tilted {
