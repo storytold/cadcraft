@@ -370,10 +370,9 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
             let shift = normal * a;
             nd.defpt.x += shift.x;
             nd.defpt.y += shift.y;
-            if nd.user_text_pos {
-                nd.text_mid.x += shift.x;
-                nd.text_mid.y += shift.y;
-            }
+            // Per-scale text offsets also use this anchor, even without user_text_pos.
+            nd.text_mid.x += shift.x;
+            nd.text_mid.y += shift.y;
         }
     }
     if nd != *dm {
