@@ -95,6 +95,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.toggle.quickcalc", "QuickCalc", &["Window", "QuickCalc"], Some("Cmd+8")),
     ("ui.panel.quickcalc", "QuickCalc", &[], None),
     ("ui.toggle.systemcursor", "Show System Cursor", &["View", "Accessibility", "Show System Cursor"], None),
+    ("ui.toggle.layoutmode", "Layout Mode", &["View", "Layout Mode"], None),
     ("ui.animations.system", "Use System Setting", &["View", "Accessibility", "Animation Effects", "Use System Setting"], None),
     ("ui.animations.on", "On", &["View", "Accessibility", "Animation Effects", "On"], None),
     ("ui.animations.off", "Off", &["View", "Accessibility", "Animation Effects", "Off"], None),
@@ -322,6 +323,10 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
             toggle(&mut app.ui.show_command_line, params);
             Ok(Value::Null)
         }
+        "ui.toggle.layoutmode" => {
+            toggle(&mut app.canvas.layout.on, params);
+            Ok(Value::Null)
+        }
         "ui.toggle.systemcursor" => {
             toggle(&mut app.ui.system_cursor, params);
             Ok(Value::Null)
@@ -355,6 +360,18 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
     Some(result)
 }
 
+/// Why Bangla stays English, naming only fonts `theme::bangla_font` looks for on this system. The web
+/// build embeds no Bangla face and cannot read installed fonts, so installing one would not help.
+const NO_BANGLA_FONT: &str = if cfg!(target_arch = "wasm32") {
+    "The web version has no Bangla font, so the interface stays in English. Use the desktop app for Bangla."
+} else if cfg!(windows) {
+    "No Bangla font is installed, so the interface stays in English. Install one (Nirmala UI or Vrinda) and restart CADCraft to use Bangla."
+} else if cfg!(target_os = "macos") {
+    "No Bangla font is installed, so the interface stays in English. Install one (Kohinoor Bangla or Bangla MN) and restart CADCraft to use Bangla."
+} else {
+    "No Bangla font is installed, so the interface stays in English. Install one (Noto Sans Bengali or Lohit Bengali) and restart CADCraft to use Bangla."
+};
+
 fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
     if id != "ui.language" {
         return None;
@@ -376,6 +393,7 @@ fn run_language_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             "he" => "No Hebrew font is installed, so the interface stays in English. Install one (Noto Sans Hebrew, for example) to use Hebrew.",
             "ka" => "This build has no Georgian font, so the interface stays in English. Build with craft-fonts (its Geor face) to use Georgian.",
             "ta" => "No Tamil font is installed, so the interface stays in English. Install one (Noto Sans Tamil or Lohit Tamil, for example) to use Tamil.",
+            "bn" => NO_BANGLA_FONT,
             _ => "No Chinese font is installed, so the interface stays in English. Install one (Noto Sans CJK, for example) to use Chinese.",
         });
     }
@@ -401,8 +419,9 @@ fn should_pick_file_path(id: &str, params: &Value) -> bool {
 }
 
 /// A user's QSAVE: a drawing with no file yet picks one, and saving over a file that would lose
-/// content asks first. `None` lets the engine save. JSON calls carry params and never get here;
-/// they report the loss in their result instead.
+/// content asks first ([`crate::save_loss`]), then saving over a file another program changed
+/// ([`crate::save_changed`]). `None` lets the engine save. JSON calls carry params and never get
+/// here; they report the loss in their result, and the engine refuses the changed file.
 fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
     if app.file_providers.enabled() {
         return Some(crate::file_provider_app::save(app, false));
@@ -410,7 +429,11 @@ fn user_qsave(app: &mut CadApp) -> Option<Result<Value, String>> {
     if app.session.state().is_ok_and(|s| s.path.is_none()) {
         return run_ui_command(app, "ui.saveas", &Value::Null);
     }
-    app.hold_lossy_save().then_some(Ok(Value::Null))
+    if app.hold_lossy_save() {
+        return Some(Ok(Value::Null));
+    }
+    let path = app.session.state().ok().and_then(|s| s.path.clone())?;
+    app.hold_changed_save(&path, crate::save_changed::Save::Qsave).then_some(Ok(Value::Null))
 }
 
 fn run_settings_and_close_command(app: &mut CadApp, id: &str, params: &Value) -> Option<Result<Value, String>> {
@@ -505,7 +528,12 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             let name = format.suggested_name(title.as_deref());
             // Bound to this drawing: the answer saves it, not whichever drawing is active then.
             app.pick_then(Pick::Save(name), |app, p| {
-                app.session.execute("saveas", &crate::exchange::version_params(&app.ui, &p)).map_err(|e| e.to_string())
+                let params = crate::exchange::version_params(&app.ui, &p);
+                // Onto the drawing's own file, which another program changed: ask first.
+                if app.hold_changed_save(&p, crate::save_changed::Save::SaveAs(params.clone())) {
+                    return Ok(Value::Null);
+                }
+                app.session.execute("saveas", &params).map_err(|e| e.to_string())
             })
             .unwrap_or(Ok(Value::Null))
         }
@@ -647,7 +675,17 @@ fn run_ui_command_inner(app: &mut CadApp, id: &str, params: &Value) -> Option<Re
             crate::arraydlg::open(app, cadcraft_engine::ArrayLiveKind::Polar);
             Ok(Value::Null)
         }
+        // Typed or from a menu (no parameters): ARRAYEDIT starts the command and opens the Array
+        // window on it (edit mode: only Exit). JSON calls keep the JSON form.
+        "arrayedit" if params.is_null() => {
+            crate::arraydlg::open_edit(app);
+            Ok(Value::Null)
+        }
         // Typed or from the Tools menu: the Command Aliases dialog. JSON calls keep the JSON form.
+        "rename" | "ren" if params.is_null() && app.session.doc().is_ok() => {
+            crate::renamedlg::open(app);
+            Ok(Value::Null)
+        }
         "aliasedit" if params.is_null() => {
             crate::aliasdlg::open(app);
             Ok(Value::Null)
@@ -752,7 +790,11 @@ pub fn tree(app: &CadApp) -> Vec<(String, Vec<Entry>)> {
     };
     for c in cadcraft_engine::command_specs() {
         if !c.menu.is_empty() {
-            add(c.menu, c.label, c.id, c.shortcut, crate::clipboard::offered(&app.session, c));
+            let enabled = crate::clipboard::offered(&app.session, c);
+            add(c.menu, c.label, c.id, c.shortcut, enabled);
+            if c.id == "rename" {
+                add(&["Modify", ""], c.label, c.id, c.shortcut, enabled);
+            }
         }
     }
     for (id, label, menu, sc) in UI_COMMANDS {
@@ -1041,11 +1083,15 @@ pub(crate) fn builtin_shortcuts() -> Vec<(egui::KeyboardShortcut, &'static str)>
 /// Keyboard shortcuts and function keys: the user's ([`crate::keys`]) and CADCraft's own.
 pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     use egui::{Key, KeyboardShortcut, Modifiers};
-    // A recording ends with the dialog it was started in; while it lasts the keys are its own.
+    // A recording ends with the dialog it was started in; while it lasts the keys are its own, and so
+    // is the key that ended it until it is released or the user moves on, even once the dialog has closed.
+    // A Copy, Cut or Paste a floating panel's window ran ends that wait, as the same chord here does;
+    // a recording in progress (no key pressed yet) drops it.
+    let float_edits = std::mem::take(&mut app.fired_edits);
+    crate::keys::settle_recording(ctx, !float_edits.is_empty());
     if app.ui.dialog.as_deref() != Some(crate::keys::DIALOG) {
         crate::keys::stop_recording(ctx);
     }
-    let float_edits = std::mem::take(&mut app.fired_edits);
     if crate::keys::recording(ctx) {
         return;
     }
@@ -1070,6 +1116,7 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     enum QueuedShortcut {
         Command { id: String, from_clipboard: bool },
         PasteTable(String),
+        PasteImage(Vec<u8>),
     }
 
     let mut queue: Vec<QueuedShortcut> = Vec::new();
@@ -1088,6 +1135,7 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
                 pasted_table = true;
                 queue.push(QueuedShortcut::PasteTable(tsv));
             }
+            crate::clipboard::ShortcutAction::PasteImage(png) => queue.push(QueuedShortcut::PasteImage(png)),
         }
     }
     ctx.input_mut(|i| {
@@ -1103,6 +1151,13 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
             QueuedShortcut::PasteTable(tsv) => {
                 app.cmd.buffer.clear();
                 if let Err(e) = app.session.start_paste_table(&tsv, None) {
+                    app.session.echo(e.to_string());
+                }
+                continue;
+            }
+            QueuedShortcut::PasteImage(png) => {
+                app.cmd.buffer.clear();
+                if let Err(e) = app.session.start_paste_image(&png) {
                     app.session.echo(e.to_string());
                 }
                 continue;

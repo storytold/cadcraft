@@ -49,6 +49,12 @@ fn is_zero_twist(v: &f64) -> bool {
     *v == 0.0
 }
 impl Viewport {
+    /// Whether this is a layout's own paper-space viewport (DXF group 69 = 1), the one that stands
+    /// for the sheet itself. Its frame says nothing about where content is (some programs centre
+    /// it on 0,0), so it is not content for extents.
+    pub fn is_sheet(&self) -> bool {
+        self.id == 1
+    }
     /// The view twist, usable: 0 when it isn't finite.
     pub fn view_twist(&self) -> f64 {
         if self.twist.is_finite() { self.twist } else { 0.0 }

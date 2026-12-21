@@ -395,9 +395,69 @@ fn hostile_viewport_ucs_groups_do_not_panic() {
     assert_eq!((u.x_axis, u.y_axis), (Vec3::new(1.0, 0.0, 0.0), Vec3::new(0.0, 1.0, 0.0)));
 }
 
+#[test]
+fn a_viewport_keeps_its_nondefault_style_sheet_and_ucs_icon_origin() {
+    let (d, h) = base();
+    let text = cadcraft_io::write_dxf(&d);
+    let groups = [(1, "monochrome.ctb".into()), (74, "1".into())];
+    let back = cadcraft_io::read_dxf(inject(&text, h, &groups).as_bytes()).unwrap();
+    let (_, viewport) = the_viewport(&back);
+    assert!(viewport.extra.iter().any(|t| t.code == 1 && t.value == "monochrome.ctb"));
+    assert!(viewport.extra.iter().any(|t| t.code == 74 && t.value == "1"));
+}
+
+/// An explicit 282=1 selects two lights. A DXF consumer can interpret an omitted 282
+/// as one light; keep the authored groups even when they match DWG-generated values.
+#[test]
+fn explicit_dxf_lighting_survives_save_and_reopen() {
+    let (d, h) = base();
+    let text = cadcraft_io::write_dxf(&d);
+    for (enabled, brightness, ambient) in [("1", "0.0", false), ("0", "0.0", false), ("1", "0.25", false), ("1", "0.0", true)] {
+        let mut groups = vec![(292, enabled.into()), (282, "1".into()), (141, brightness.into()), (142, "0.0".into())];
+        if ambient {
+            groups.push((63, "250".into()));
+        }
+        let drawing = cadcraft_io::read_dxf(inject(&text, h, &groups).as_bytes()).unwrap();
+        let saved = cadcraft_io::write_dxf(&drawing);
+        let native = viewport_record(&saved, h);
+        for (code, value) in &groups {
+            assert_eq!(group(&native, &code.to_string()).and_then(num), num(value), "native DXF viewport group {code}");
+        }
+        let back = cadcraft_io::read_dxf(saved.as_bytes()).unwrap();
+        let (_, viewport) = the_viewport(&back);
+        for (code, value) in &groups {
+            assert!(viewport.extra.iter().any(|t| t.code == *code && num(&t.value) == num(value)), "{code}: {:?}", viewport.extra);
+        }
+    }
+}
+
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn dwg_preserves_explicit_viewport_lighting() {
+    cadcraft_io::dwg_worker::allow_in_process();
+    let (d, h) = base();
+    let text = cadcraft_io::write_dxf(&d);
+    for (enabled, brightness) in [("1", "0.0"), ("0", "0.0"), ("1", "0.25")] {
+        let groups = [(292, enabled.into()), (282, "1".into()), (141, brightness.into()), (142, "0.0".into())];
+        let drawing = cadcraft_io::read_dxf(inject(&text, h, &groups).as_bytes()).unwrap();
+        let bytes = cadcraft_io::write_with(
+            &drawing,
+            "lighting.dwg",
+            &cadcraft_io::SaveOptions { version: Some(cadcraft_io::Version::R2010), binary: false },
+        )
+        .unwrap();
+        let back = cadcraft_io::read(&bytes, "lighting.dwg").unwrap();
+        let (_, viewport) = the_viewport(&back);
+        for (code, value) in &groups {
+            let want = num(value).unwrap();
+            assert!(viewport.extra.iter().any(|t| t.code == *code && num(&t.value) == Some(want)), "{code}: {:?}", viewport.extra);
+        }
+    }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn a_default_viewport_reads_back_without_ucs_or_extras() {
+fn a_default_dwg_viewport_exports_its_effective_lighting() {
     cadcraft_io::dwg_worker::allow_in_process();
     for version in [cadcraft_io::Version::R2000, cadcraft_io::Version::R2010] {
         let (d, _) = base();
@@ -406,7 +466,17 @@ fn a_default_viewport_reads_back_without_ucs_or_extras() {
         let (_, viewport) = the_viewport(&back);
         assert!(viewport.ucs.is_none(), "{version}: {:?}", viewport.ucs);
         assert!(!viewport.ucs_per_viewport, "{version}");
-        assert!(viewport.extra.is_empty(), "{version}: {:?}", viewport.extra);
+        let native = viewport_record(&cadcraft_io::write_dxf(&back), the_viewport(&back).0);
+        let lighting = [(292, "1"), (282, "1"), (141, "0.0"), (142, "0.0")];
+        if version >= cadcraft_io::Version::R2007 {
+            assert_eq!(viewport.extra.len(), lighting.len());
+            for (code, value) in lighting {
+                assert_eq!(group(&native, &code.to_string()).and_then(num), num(value), "exported DWG lighting {code}");
+            }
+        } else {
+            assert!(viewport.extra.is_empty(), "{version}: {:?}", viewport.extra);
+            assert!(group(&native, "282").is_none());
+        }
     }
 }
 
@@ -427,6 +497,11 @@ fn a_viewport_with_non_default_snap_keeps_it() {
         for code in [14, 24] {
             assert_eq!(viewport.extra.iter().find(|t| t.code == code).and_then(|t| num(&t.value)), Some(2.0), "{version}");
         }
-        assert_eq!(viewport.extra.len(), 2, "only the non-default snap spacing remains: {version}: {:?}", viewport.extra);
+        let extras = viewport.extra.iter().map(|t| t.code).collect::<Vec<_>>();
+        let mut expected = vec![14, 24];
+        if version >= cadcraft_io::Version::R2007 {
+            expected.extend([292, 282, 141, 142]);
+        }
+        assert_eq!(extras, expected, "{version}");
     }
 }

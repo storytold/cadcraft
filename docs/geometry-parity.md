@@ -112,7 +112,13 @@ Where line and arc are supported the results are exact.
 `geom/src/region.rs`: curves are polygonised, crossings split on a grid, vertices merged at
 `tol`, a ray picks the edge and the face is traced by sharpest left turn; islands by
 connectivity (including islands made of separate lines, #163). Caps: 60,000 segments, 4,096
-islands. Gap tolerance (HPGAPTOL) bridges gaps between open curve ends only (`build_gap`). Each
+islands; a pick point searches only the curves whose outlines reach into a window around it,
+grown until nothing outside it can change the boundary found (`engine/src/cmd/hatch/window.rs`),
+so a boundary that settles in a window is not limited by the drawing's size; when none settles,
+the last try is the whole drawing under the same cap, and a window over the cap before any
+settles answers "Too many objects", after one try of the smallest window that holds the
+boundary the window before it found (#1014). Gap tolerance (HPGAPTOL)
+bridges gaps between open curve ends only (`build_gap`). Each
 traced edge keeps the input polyline it came from, so the circular runs of a loop traced around a
 point become arcs again with their corners on the exact curves (`engine/src/cmd/hatch/arcs.rs`,
 #1167): a hatched circle is two half circles and its area is exact. BOUNDARY uses the same tracing,
@@ -177,3 +183,4 @@ Total ≈ 90–140 h; items 1–6 parallelise across two or three agents.
 | 2026-10-11 | minor | FILLET/CHAMFER with polyline segments (same polyline, end segment with a line); section 65% → 70% (#466) |
 | 2026-10-11 | minor | Constraint solver (#546): DOF report, G2 Smooth, ellipse/spline/block geometry, CONSTRAINTINFER |
 | 2026-10-16 | minor | Hatch by internal point keeps exact arcs: circles, arcs and polyline arc segments in traced outer loops and open-curve islands, also after an associative refill (#1167) |
+| 2026-12-06 | trivial | HATCH/GRADIENT/BOUNDARY pick points search a growing window around the point, not the whole drawing: boundaries are found in drawings past the 60,000-segment cap; a window answer stands only when nothing outside it can change the boundary (#1014) |

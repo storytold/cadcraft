@@ -37,20 +37,37 @@ const TOOLBAR: &[&[(Icon, &str, &str, Option<&str>)]] = &[
         (Icon::Layers, "ui.dialog.layers", "Layer Properties Manager", None),
         (Icon::Blocks, "ui.dialog.blocks", "Blocks", None),
     ],
-    &[(Icon::Measure, "dist", "Measure Distance", None), (Icon::List, "list", "List", None), (Icon::Area, "area", "Area", None)],
+    &[
+        (Icon::Measure, "dist", "Measure Distance", None),
+        (Icon::List, "list", "List", None),
+        (Icon::Area, "area", "Area", None),
+        (Icon::ParallelCheck, "parallel.check", "Check Parallel", None),
+    ],
     &[(Icon::Help, "ui.dialog.about", "Help", None)],
 ];
 
 /// Height of the macOS integrated title row (#161): the standard 28 pt title-bar band AppKit centres the traffic
 /// lights in.
 const MAC_TITLE_BAR: f32 = 28.0;
+/// Height of the framework's title bar where it carries the window buttons (GNOME on Wayland, [`crate::title_bar`]):
+/// the framework theme's `size.bar.title`.
+const INTEGRATED_TITLE_BAR: f32 = 38.0;
 /// The width of the toolbar's More button.
 const MORE_WIDTH: f32 = 30.0;
 
-/// Title row (with the integrated macOS title bar) and the Tool Bar.
+/// Title row (with the integrated macOS title bar, or the framework's title bar with the window buttons where the
+/// desktop leaves the frame to the app) and the Tool Bar.
 pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
-    let title_h = if app.integrated_titlebar { MAC_TITLE_BAR } else { 0.0 };
+    let mac = ui.ctx().os().is_mac();
+    // In full screen the framework's bar shows no window buttons, so the row goes too; the macOS row is unchanged.
+    let fullscreen = ui.ctx().input(|i| i.viewport().fullscreen.unwrap_or(false));
+    let title_h = match (app.integrated_titlebar, mac) {
+        (false, _) => 0.0,
+        (true, true) => MAC_TITLE_BAR,
+        (true, false) if fullscreen => 0.0,
+        (true, false) => INTEGRATED_TITLE_BAR,
+    };
     let tb_h = if app.ui.show_toolbar { 34.0 } else { 0.0 };
     egui::Panel::top("cc_title_toolbar").exact_size(title_h + tb_h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let r = ui.max_rect();
@@ -70,10 +87,9 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
         }
         if tb_h > 0.0 {
             let row = Rect::from_min_size(pos2(r.left(), r.top() + title_h), vec2(r.width(), tb_h));
-            let mut x = r.left() + if app.integrated_titlebar { 120.0 } else { 12.0 };
+            let mut x = r.left() + if app.integrated_titlebar && mac { 120.0 } else { 12.0 };
             let size = 26.0;
             let mut clicked = None;
-            let mac = ui.ctx().os().is_mac();
             let widths: Vec<_> = TOOLBAR.iter().map(|group| group.len() as f32 * (size + 6.0) - 6.0).collect();
             let available = (row.right() - 12.0 - x).max(0.0);
             let items: Vec<_> = widths.iter().enumerate().map(|(i, w)| FitItem::new(*w, i as u16, FitKeep::Free)).collect();
@@ -316,6 +332,33 @@ fn draw_status_toggles(
     }
 }
 
+/// The status bar's Layout Mode toggle, its right edge at `right`: it shows the model area of every
+/// layout in the Model tab and edits them. Returns the right edge left for the controls before it.
+fn layout_mode_button(app: &mut CadApp, ui: &mut egui::Ui, p: &egui::Painter, t: &Tokens, right: f32, cy: f32) -> f32 {
+    let label = crate::i18n::t("Layout Mode");
+    let width = label.chars().count() as f32 * 6.6 + 16.0;
+    let br = Rect::from_min_size(pos2(right - width, cy - 9.0), vec2(width, 18.0));
+    let resp = ui.interact(br, ui.scope_id().with("layout_mode_button"), Sense::click());
+    let on = app.canvas.layout.on;
+    p.rect_filled(
+        br,
+        3.0,
+        if on {
+            t.toggle_on
+        } else if resp.hovered() {
+            t.control_hover
+        } else {
+            t.toggle_on.gamma_multiply(0.25)
+        },
+    );
+    p.text(br.center(), egui::Align2::CENTER_CENTER, label, crate::theme::small(), t.text);
+    icons::describe_control(ui, &resp, "Layout Mode", Some(on), false);
+    if resp.on_hover_text(crate::tl!("Show, move, resize and add the model area of every layout")).clicked() {
+        let _ = app.run("ui.toggle.layoutmode", json!({}));
+    }
+    br.left() - 10.0
+}
+
 /// Status bar: layout tabs follow the left-hand layout actions, independent of palette docking.
 /// Coordinates and drafting toggles remain on the right.
 pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
@@ -347,6 +390,7 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             }
             x += 22.0;
         }
+
         x += 8.0;
         // Right side: toggles, right-aligned.
         let s = app.session.settings.clone();
@@ -401,6 +445,8 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             // Scale and lock of the active or selected viewport.
             coord_right = crate::vpscale::status(app, ui, coord_right + 4.0, r.center().y) - 10.0;
         }
+        // The Layout Mode toggle, right-aligned before the annotation scale, and left of the sheet toggle in a layout.
+        coord_right = layout_mode_button(app, ui, &p, &t, coord_right, r.center().y);
         // Layout tabs: Model, "+", then the layouts that fit before the right-hand controls (the
         // current one always); the layout list reaches the rest.
         let mut tabs: Vec<String> = vec!["Model".into()];
@@ -532,13 +578,17 @@ pub fn start_page(app: &mut CadApp, ui: &mut egui::Ui) {
         egui::FontId::proportional(28.0),
         t.text,
     );
-    p.text(
-        pos2(left.left() + 34.0, left.top() + 98.0),
-        egui::Align2::LEFT_CENTER,
-        crate::tf!("Version {version}", version = env!("CARGO_PKG_VERSION")),
-        crate::theme::small(),
-        t.text_faint,
-    );
+    // A downstream build can add a long `+label`: keep the line inside this column, elided, and
+    // show the whole version on hover (About shows it in full too).
+    let version = crate::tf!("Version {version}", version = crate::dialogs::build_version());
+    let mut job = egui::text::LayoutJob::simple_singleline(version.clone(), crate::theme::small(), t.text_faint);
+    job.wrap.max_width = left.width() - 34.0 - 16.0;
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let galley = p.layout_job(job);
+    let version_rect = Rect::from_min_size(pos2(left.left() + 34.0, left.top() + 98.0 - galley.size().y / 2.0), galley.size());
+    p.galley(version_rect.min, galley, t.text_faint);
+    ui.interact(version_rect, ui.scope_id().with("start_version"), Sense::hover()).on_hover_text(version);
     let mut y = left.top() + 140.0;
     let mut action = None;
     for (label, cmd) in [("Open...", "open"), ("New", "new"), ("New (metric)", "new.metric"), ("Open sample drawing", "sample")] {
