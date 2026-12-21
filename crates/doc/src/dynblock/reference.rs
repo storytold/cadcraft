@@ -350,7 +350,7 @@ pub fn custom_properties(d: &Drawing, insert: Handle) -> Option<(String, Vec<Cus
 /// Whether every lookup table that sets lookup parameter `node` allows reverse lookup and sets
 /// only what [`super::set_property`] can apply with it: visibility states, distances, angles,
 /// positions and flip states.
-fn lookup_sets_what_changes(m: &DynamicBlock, node: i32) -> bool {
+pub(super) fn lookup_sets_what_changes(m: &DynamicBlock, node: i32) -> bool {
     let mut any = false;
     for a in &m.actions {
         let ActionKind::Lookup { columns, rows } = &a.kind else { continue };

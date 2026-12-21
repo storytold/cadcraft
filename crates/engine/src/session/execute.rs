@@ -110,6 +110,7 @@ impl Session {
             return Err(EngineError::Other(why));
         }
         if let Some(label) = self.lisp_take_back(false) {
+            self.refresh_block_visibility()?;
             return Ok(Some(label));
         }
         let st = self.state_mut()?;
@@ -120,6 +121,7 @@ impl Session {
         let cur = st.swap_in(snap);
         let label = cur.label.clone();
         st.redo.push(cur);
+        self.refresh_block_visibility()?;
         self.lisp_rebase();
         Ok(Some(label))
     }
@@ -127,6 +129,7 @@ impl Session {
     /// Bring back what the last undo took back; inside a LISP routine, what U inside it took first.
     pub fn redo(&mut self) -> Result<Option<String>> {
         if let Some(label) = self.lisp_take_back(true) {
+            self.refresh_block_visibility()?;
             return Ok(Some(label));
         }
         let st = self.state_mut()?;
@@ -134,6 +137,7 @@ impl Session {
         let cur = st.swap_in(snap);
         let label = cur.label.clone();
         st.undo.push(cur);
+        self.refresh_block_visibility()?;
         self.lisp_rebase();
         Ok(Some(label))
     }

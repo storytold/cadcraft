@@ -457,6 +457,40 @@ mod dynamic_collision_tests {
     }
 
     #[test]
+    fn mleader_clipboard_collision_preserves_dynamic_block_reference() {
+        let mut s = Session::new();
+        box_with_parameter(&mut s, "Width", "20");
+
+        let leader = s.execute("mleader", &json!({"points": [[0, 0], [10, 5]], "block": "Box"})).unwrap()["handle"].clone();
+
+        s.execute("copyclip", &json!({"handles": [leader]})).unwrap();
+
+        let mut other = Session::new();
+        let existing = box_with_parameter(&mut other, "Height", "17");
+        let existing_values = reference(other.doc().unwrap(), existing).unwrap().values;
+
+        s.open_drawing(other.doc().unwrap().clone(), "destination", None);
+
+        let copied = paste(&mut s, &Mat3::IDENTITY).unwrap()[0];
+        let d = s.doc().unwrap();
+
+        let EntityKind::MLeader(m) = &d.entity(copied).unwrap().kind else {
+            panic!("expected a multileader");
+        };
+
+        let imported = &m.block.as_ref().unwrap().block;
+        assert!(!imported.eq_ignore_ascii_case("Box"));
+
+        let model = cadcraft_doc::dynblock::dynamic_block(d, imported).unwrap();
+        assert!(model.parameters.iter().any(|p| p.kind.label() == Some("Width")));
+        assert!(!model.parameters.iter().any(|p| p.kind.label() == Some("Height")));
+
+        let original = reference(d, existing).unwrap();
+        assert_eq!(original.definition, "Box");
+        assert_eq!(original.values, existing_values);
+    }
+
+    #[test]
     fn dynamic_transfer_clipboard_collisions_keep_the_source_graph_and_values() {
         let mut s = Session::new();
         let source = box_with_parameter(&mut s, "Width", "20");

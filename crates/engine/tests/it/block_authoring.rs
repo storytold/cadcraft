@@ -359,6 +359,31 @@ fn visibility_states_follow_autocads_rules() {
 }
 
 #[test]
+fn visibility_mask_stays_consistent_after_undo_redo() {
+    let mut s = Session::new();
+    let (r, c, _) = boxed(&mut s);
+    let (r, c) = (h(&r), h(&c));
+    s.execute("bedit", &json!({"name": "Box"})).unwrap();
+    s.execute("bparameter", &json!({"type": "visibility", "at": [0, 6]})).unwrap();
+    s.execute("bvstate", &json!({"new": "Hid", "visibility": "hide"})).unwrap();
+    assert_eq!(hidden(&s), [r, c]);
+
+    s.execute("bvshow", &json!({"handles": [c.hex()]})).unwrap();
+    assert_eq!(hidden(&s), [r]);
+
+    s.execute("bvstate", &json!({"set": "VisibilityState0"})).unwrap();
+    assert!(hidden(&s).is_empty());
+
+    let undone = s.execute("undo", &json!({})).unwrap();
+    assert_eq!(undone["undone"].as_array().unwrap().len(), 1);
+    assert!(hidden(&s).is_empty(), "Inconsistent visibility after undo");
+
+    let redone = s.execute("redo", &json!({})).unwrap();
+    assert_eq!(redone["redone"].as_array().unwrap().len(), 1);
+    assert!(hidden(&s).is_empty(), "Inconsistent visibility after redo");
+}
+
+#[test]
 fn visibility_commands_ask_as_autocad_does() {
     let mut s = Session::new();
     let (r, c, _) = boxed(&mut s);

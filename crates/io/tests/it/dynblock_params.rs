@@ -220,6 +220,43 @@ fn a_lookup_sets_and_reads_an_angle() {
 }
 
 #[test]
+fn a_read_only_lookup_rejects_direct_changes() {
+    let src = include_str!("../data/dynblock_params.txt").replace("\r\n", "\n");
+    let old = "94 6\n95 1\n96 0\n282 1\n305 Custom\n281 1\n304 lookupString";
+    let new = "94 6\n95 1\n96 0\n282 1\n305 Custom\n281 0\n304 lookupString";
+    assert_eq!(src.matches(old).count(), 1);
+    let src = src.replace(old, new);
+    let mut d = read_dxf(dxf(&src).as_bytes()).unwrap();
+
+    let ins = cadcraft_doc::Insert {
+        block: "Turn".into(),
+        insert: Vec3::new(100.0, 100.0, 0.0),
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs: Vec::new(),
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    let r = d.add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), EntityKind::Insert(ins)).unwrap();
+
+    assert_eq!(prop(&d, r, "Lookup1"), "Zero");
+    assert!(custom_properties(&d, r).unwrap().1.iter().any(|p| p.name == "Lookup1" && !p.editable));
+
+    let before = d.clone();
+    assert!(set_property(&mut d, r, "Lookup1", "Up").is_err());
+    assert_eq!(props(&d, r), props(&before, r));
+    assert_eq!(outline(&d, r), outline(&before, r));
+    assert_eq!(insert(&d, r).block, insert(&before, r).block);
+
+    set_property(&mut d, r, "Angle1", "90").unwrap();
+    assert_eq!(prop(&d, r, "Lookup1"), "Up");
+    assert_eq!(outline(&d, r), [-2.0, 0.0, 0.0, 4.0]);
+}
+
+#[test]
 fn a_lookup_sets_flips_xy_polar_and_positions() {
     let (mut d, r) = reference_to("Many", 0.0);
     // The block's own values are row B.
