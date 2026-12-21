@@ -376,3 +376,90 @@ fn deleting_an_earlier_layer_while_the_prompt_waits_does_not_change_the_destinat
     let copy = s.doc().unwrap().model.iter().map(|e| e.handle).max_by_key(|h| h.0).unwrap();
     assert_eq!(layer_of(&s, copy), "A");
 }
+
+/// The UCS at (10, 20), turned `deg` degrees. The line on layer 0 runs from world (0, 0) to (10, 0).
+fn moved_ucs(deg: f64) -> (Session, Handle, Handle) {
+    let (mut s, zero, a) = scene();
+    s.execute("ucs", &json!({ "option": "origin", "origin": [10, 20] })).unwrap();
+    if deg != 0.0 {
+        s.execute("ucs", &json!({ "option": "z", "angle": deg })).unwrap();
+    }
+    (s, zero, a)
+}
+
+type Line = ((f64, f64), (f64, f64));
+
+/// The lines on layer `layer`, other than `not`, as ((ax, ay), (bx, by)).
+fn copies_on(s: &Session, layer: &str, not: &[Handle]) -> Vec<Line> {
+    s.doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter(|e| e.common.layer == layer && !not.contains(&e.handle))
+        .filter_map(|e| match &e.kind {
+            cadcraft_doc::EntityKind::Line(l) => Some(((l.a.x, l.a.y), (l.b.x, l.b.y))),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Exactly one copy, and it is `want`.
+fn is_copy(got: &[Line], want: Line) {
+    assert_eq!(got.len(), 1, "{got:?}");
+    let g = got[0];
+    let pairs = [(g.0.0, want.0.0), (g.0.1, want.0.1), (g.1.0, want.1.0), (g.1.1, want.1.1)];
+    assert!(pairs.iter().all(|(x, y)| (x - y).abs() < 1e-9), "{g:?} against {want:?}");
+}
+
+/// The typed `2,3` is a vector in the current UCS, whatever its origin: it is not added to (10, 20).
+/// Turned 90 degrees, UCS X is world +Y and UCS Y is world -X, so the vector is world (-3, 2).
+const TYPED_VECTOR: [(f64, Line); 2] = [(0.0, ((2.0, 3.0), (12.0, 3.0))), (90.0, ((-3.0, 2.0), (7.0, 2.0)))];
+
+#[test]
+fn a_typed_displacement_at_the_displacement_prompt_is_a_ucs_vector() {
+    for (deg, want) in TYPED_VECTOR {
+        let (mut s, zero, a) = moved_ucs(deg);
+        s.start("copytolayer").unwrap();
+        s.input(Input::Pick(vec![zero])).unwrap();
+        s.input(Input::Enter).unwrap();
+        s.cmdline("n").unwrap();
+        s.cmdline("A").unwrap();
+        s.cmdline("d").unwrap();
+        assert!(s.prompt_text().contains("displacement"), "{}", s.prompt_text());
+        s.cmdline("2,3").unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        is_copy(&copies_on(&s, "A", &[zero, a]), want);
+    }
+}
+
+#[test]
+fn enter_at_the_second_point_takes_a_typed_first_point_as_the_ucs_vector() {
+    for (deg, want) in TYPED_VECTOR {
+        let (mut s, zero, a) = moved_ucs(deg);
+        s.start("copytolayer").unwrap();
+        s.input(Input::Pick(vec![zero])).unwrap();
+        s.input(Input::Enter).unwrap();
+        s.cmdline("n").unwrap();
+        s.cmdline("A").unwrap();
+        s.cmdline("2,3").unwrap();
+        assert!(s.prompt_text().contains("second point"), "{}", s.prompt_text());
+        s.input(Input::Enter).unwrap();
+        assert!(s.running.is_none(), "{}", s.prompt_text());
+        is_copy(&copies_on(&s, "A", &[zero, a]), want);
+    }
+}
+
+#[test]
+fn a_picked_first_point_taken_with_enter_is_still_the_world_point() {
+    // Only typed text is read as a vector: a clicked base point (12, 23) is the world point it is.
+    let (mut s, zero, a) = moved_ucs(0.0);
+    s.start("copytolayer").unwrap();
+    s.input(Input::Pick(vec![zero])).unwrap();
+    s.input(Input::Enter).unwrap();
+    s.cmdline("n").unwrap();
+    s.cmdline("A").unwrap();
+    s.input(Input::Point(Vec2::new(12.0, 23.0))).unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    is_copy(&copies_on(&s, "A", &[zero, a]), ((12.0, 23.0), (22.0, 23.0)));
+}

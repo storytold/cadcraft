@@ -189,7 +189,7 @@ impl Interactive for CopyToLayer {
                 Prompt::new(format!("Layer \"{name}\" does not exist. Create it?"), Accept::TEXT).kw(&["Yes", "No"]).default("Yes")
             }
             Stage::Base => Prompt::new("Specify base point", Accept::POINT).kw(&["Displacement", "Exit"]).default("Exit"),
-            Stage::Displacement => Prompt::new("Specify displacement", Accept::POINT),
+            Stage::Displacement => Prompt::new("Specify displacement", Accept::POINT).displacement(),
             Stage::Second(base) => Prompt::new("Specify second point or <use first point as displacement>", Accept::POINT).base(*base),
         }
     }
@@ -242,7 +242,12 @@ impl Interactive for CopyToLayer {
             },
             (Stage::Displacement, Input::Point(p)) => return self.finish(s, p),
             (Stage::Second(base), Input::Point(p)) => return self.finish(s, p - base),
-            (Stage::Second(base), Input::Enter) => return self.finish(s, base),
+            // Enter at the second point: the first point is the displacement, a typed one as the
+            // vector it names in the current UCS (`first_point_as_displacement`), a picked one as it is.
+            (Stage::Second(base), Input::Enter) => {
+                let d = s.first_point_as_displacement(base);
+                return self.finish(s, d);
+            }
             _ => {}
         }
         Ok(Step::Continue)
