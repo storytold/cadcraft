@@ -171,14 +171,18 @@ fn include_blocks_changes_the_definition_an_unselected_instance_also_shows() {
     s.execute("block", &json!({ "name": "SHARED", "base": [0, 0], "handles": hex(&[inner]), "keep": "delete" })).unwrap();
     let selected = h(&s.execute("insert", &json!({ "name": "SHARED", "at": [20, 0] })).unwrap()["handle"]);
     let unselected = h(&s.execute("insert", &json!({ "name": "SHARED", "at": [40, 0] })).unwrap()["handle"]);
+    // An override of its own, so "unchanged" below means the reference kept it, not that it was ByLayer already.
+    s.doc_mut().unwrap().modify_entity(unselected, |e| e.common.color = Color::Index(2)).unwrap();
     s.set_selection(Vec::new());
     let unselected_before = common(&s, unselected);
+    assert_eq!(unselected_before.color, Color::Index(2));
     assert_eq!(block_override_color(&s, "SHARED"), vec![Color::Index(1)]);
 
     let r = s.execute("setbylayer", &json!({ "handles": hex(&[selected]), "includeBlocks": true })).unwrap();
     assert_eq!(r["changedInBlocks"], 1, "{r}");
     assert!(definition_lines(&s, "SHARED").iter().all(is_by_layer), "the shared definition changed");
     assert_eq!(common(&s, unselected), unselected_before, "the unselected reference itself was not selected");
+    assert_eq!(common(&s, unselected).color, Color::Index(2), "its own override stays");
     let EntityKind::Insert(i) = &s.doc().unwrap().entity(unselected).unwrap().kind else { panic!("not an insert") };
     assert_eq!(i.block, "SHARED", "it still shows the changed definition");
 }
@@ -207,6 +211,7 @@ fn typed_form_asks_for_the_two_options_and_applies_them() {
     assert!(s.prompt_text().contains("Change ByBlock to ByLayer?"), "{}", s.prompt_text());
     s.cmdline("n").unwrap();
     assert!(s.prompt_text().contains("Include blocks?"), "{}", s.prompt_text());
+    assert!(s.prompt_text().contains("every instance"), "{}", s.prompt_text());
     s.cmdline("y").unwrap();
     assert!(s.running.is_none(), "{}", s.prompt_text());
     assert_eq!(common(&s, ins).color, Color::ByLayer);
@@ -334,6 +339,38 @@ fn block_definitions_are_left_alone_during_refedit() {
     s.execute("refclose", &json!({ "option": "discard" })).unwrap();
     assert_eq!(block_override_color(&s, "B"), b_before, "Discard leaves the block as it was");
     assert_eq!(block_override_color(&s, "C"), c_before, "and the nested one too");
+}
+
+/// A run whose objects were picked inside a REFEDIT must not write a block definition once that edit
+/// has ended: REFCLOSE Discard can run from the JSON form while the typed run waits at Include
+/// blocks, and then the run has no working set behind it.
+#[test]
+fn a_typed_run_picked_inside_refedit_does_not_outlive_that_edit() {
+    let mut s = Session::new();
+    let inner = line(&mut s, 0);
+    override_all(&mut s, inner);
+    s.execute("block", &json!({ "name": "SHARED", "base": [0, 0], "handles": hex(&[inner]), "keep": "delete" })).unwrap();
+    let c_line = line(&mut s, 3);
+    s.execute("block", &json!({ "name": "C", "base": [0, 0], "handles": hex(&[c_line]), "keep": "delete" })).unwrap();
+    let c_ref = h(&s.execute("insert", &json!({ "name": "C", "at": [40, 0] })).unwrap()["handle"]);
+    // A host reference to SHARED, brought into the working set by REFSET Add: Discard keeps it.
+    let host = h(&s.execute("insert", &json!({ "name": "SHARED", "at": [20, 0] })).unwrap()["handle"]);
+    s.set_selection(Vec::new());
+    s.execute("refedit", &json!({ "handle": c_ref.hex() })).unwrap();
+    s.execute("refset", &json!({ "add": [host.hex()] })).unwrap();
+
+    s.set_selection(vec![host]);
+    s.start("setbylayer").unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.prompt_text().contains("Include blocks?"), "{}", s.prompt_text());
+    assert!(s.prompt_text().contains("every instance"), "{}", s.prompt_text());
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+    assert!(s.doc().unwrap().refedit.is_none());
+
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(block_override_color(&s, "SHARED"), vec![Color::Index(1)], "the shared definition was not changed");
 }
 
 /// An object outside the working set is left alone and counted, as -ATTEDIT does, instead of being

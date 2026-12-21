@@ -313,12 +313,21 @@ pub(super) struct SetByLayer {
     sel: SelectPhase,
     props: Props,
     by_block: bool,
+    /// The REFEDIT in force when the objects were picked (its reference's handle; `None` outside
+    /// one). The run is bound to it: if an edit starts or ends before the run is confirmed, the
+    /// picked objects were chosen under other rules, so nothing is changed.
+    edit: Option<Handle>,
 }
 
 impl Default for SetByLayer {
     fn default() -> Self {
-        SetByLayer { stage: Stage::Objects, sel: SelectPhase::default(), props: Props::ALL, by_block: true }
+        SetByLayer { stage: Stage::Objects, sel: SelectPhase::default(), props: Props::ALL, by_block: true, edit: None }
     }
+}
+
+/// The handle of the reference a REFEDIT is editing, if one is active.
+fn active_edit(s: &Session) -> Option<Handle> {
+    s.doc().ok().and_then(|d| d.refedit.as_ref().map(|r| r.insert))
 }
 
 const TOGGLES: &[&str] = &["Color", "Linetype", "LWeight", "Transparency", "Plotstyle"];
@@ -343,6 +352,13 @@ impl SetByLayer {
     }
 
     fn finish(&self, s: &mut Session, include_blocks: bool) -> Result<Step> {
+        // REFCLOSE (or REFEDIT) can run while this waits for Include blocks, from the JSON form.
+        // A run picked under one edit never writes after that edit has ended, or under another one.
+        if active_edit(s) != self.edit {
+            s.set_selection(Vec::new());
+            s.echo("A REFEDIT started or ended while this run was waiting for input; nothing was changed.");
+            return Ok(Step::Done);
+        }
         if self.props.names().is_empty() {
             s.set_selection(Vec::new());
             s.echo("Every property is switched off in Settings; nothing was changed.");
@@ -386,6 +402,7 @@ impl Interactive for SetByLayer {
         self.sel = SelectPhase::begin(s);
         if self.sel.done {
             self.stage = Stage::ByBlock;
+            self.edit = active_edit(s);
         }
         Ok(Step::Continue)
     }
@@ -398,7 +415,9 @@ impl Interactive for SetByLayer {
             }
             Stage::Settings => Prompt::new("Property to switch", Accept::TEXT).kw(TOGGLES).default("done"),
             Stage::ByBlock => Prompt::new("Change ByBlock to ByLayer?", Accept::TEXT).kw(&["Yes", "No"]).default("Yes"),
-            Stage::Blocks => Prompt::new("Include blocks?", Accept::TEXT).kw(&["Yes", "No"]).default("Yes"),
+            Stage::Blocks => Prompt::new("Include blocks? (Yes: every instance of a changed block shows the change, selected or not)", Accept::TEXT)
+                .kw(&["Yes", "No"])
+                .default("Yes"),
         }
     }
 
@@ -415,7 +434,10 @@ impl Interactive for SetByLayer {
                 match self.sel.feed(s, &i)? {
                     SelOutcome::More => {}
                     SelOutcome::Empty => return Ok(Step::Done),
-                    SelOutcome::Done(_) => self.stage = Stage::ByBlock,
+                    SelOutcome::Done(_) => {
+                        self.stage = Stage::ByBlock;
+                        self.edit = active_edit(s);
+                    }
                 }
             }
             Stage::Settings => match i {
