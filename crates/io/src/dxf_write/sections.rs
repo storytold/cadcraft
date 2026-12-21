@@ -1176,7 +1176,20 @@ fn table_block_definitions(d: &Drawing, every: &[&Entity], w: &mut W, cx: &mut C
             tn += 1;
             let brh = w.h();
             cx.tables.insert(e.handle, (name.clone(), brh.clone()));
-            table_defs.push((name, brh, table_block_entities(d, t, &e.common.layer)));
+            let block = match cx.kept_table(d, t, &e.common.layer) {
+                // Copies of a table share what was kept, so the entities get handles of their own.
+                Some(k) => k
+                    .block
+                    .iter()
+                    .cloned()
+                    .map(|mut e| {
+                        e.handle = Handle(0);
+                        e
+                    })
+                    .collect(),
+                None => table_block_entities(d, t, &e.common.layer),
+            };
+            table_defs.push((name, brh, block));
         }
     }
 
@@ -1207,13 +1220,6 @@ fn plan_dimension_associations(d: &Drawing, all_spaces: &[&EntityStore], w: &mut
             }
         }
     }
-}
-
-/// The DWG bridge's DXF tags, declaring `version` in `$ACADVER`, with what `target` (the DWG
-/// version the bridge writes) has.
-/// `frozen_341`: see [`Ctx::frozen_341`].
-pub(super) fn tags_for(d: &Drawing, version: Version, target: Version, frozen_341: bool) -> Vec<Tag> {
-    tags_kept_for(d, version, target, frozen_341, true).0
 }
 
 /// The drawing's DXF tags, declaring `version` in `$ACADVER`, with what `target` (the version the
@@ -1267,7 +1273,8 @@ pub(super) fn tags_kept_for(
         .collect();
     user_blocks.iter_mut().for_each(|b| b.1 = format!("{:X}", 0));
     let user_blocks: Vec<(String, String, &Block)> = user_blocks.into_iter().map(|(n, _, b)| (n, w.h(), b)).collect();
-    let mut cx = Ctx { paper_views: paper_views(d), target, frozen_341, modern_table_values: !bridge && version >= Version::R2007, ..Ctx::default() };
+    let mut cx =
+        Ctx { paper_views: paper_views(d), target, frozen_341, modern_table_values: !bridge && version >= Version::R2007, bridge, ..Ctx::default() };
     cx.block_records = user_blocks.iter().map(|(n, h, _)| (n.to_ascii_uppercase(), h.clone())).collect();
     let all_spaces: Vec<&EntityStore> = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities)).collect();
     // Annotation scale contexts (from AutoCAD 2008, the 2007 format). Not through the DWG bridge

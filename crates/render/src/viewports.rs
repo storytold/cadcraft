@@ -90,6 +90,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
         max_dashes: MAX_DASH_ELEMENTS,
         loops: &loops,
         fade: fade.as_ref(),
+        ole_keys: Default::default(),
     };
     contents(&mut b, d, vp, area, &Clip::Rect(area), paper::unit_mm_of(d, handle));
     b.list
@@ -155,6 +156,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
         max_dashes: b.max_dashes,
         loops: b.loops,
         fade: b.fade,
+        ole_keys: b.ole_keys.clone(),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let parallel = !b.plotting && b.styles.is_none() && d.model.len() >= 2 * PARALLEL_CHUNK;
@@ -189,6 +191,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
                         max_dashes,
                         loops,
                         fade,
+                        ole_keys: Default::default(),
                     };
                     // Each thread culls to the same window with block bounds of its own.
                     let cull = Cull::with(d, cull_win, &xf, decorated);

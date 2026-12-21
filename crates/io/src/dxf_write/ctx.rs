@@ -64,6 +64,8 @@ pub(super) struct Ctx {
     /// entity types exist (MULTILEADER from 2007).
     pub(super) target: Version,
     pub(super) modern_table_values: bool,
+    /// The text is for the DWG bridge, which reads a table's cells in either form.
+    pub(super) bridge: bool,
     /// A VIEWPORT's frozen layers in group 341, as an R2000 DXF has them; otherwise 331 (DXF 2004
     /// and later, and the DWG bridge, which reads only 331).
     pub(super) frozen_341: bool,
@@ -76,6 +78,46 @@ pub(super) struct Ctx {
 }
 
 impl Ctx {
+    /// What another program's file held for table `t` (on `layer`), while it is unchanged since it
+    /// was read and its cells are in the form this file writes them in (#4178).
+    pub(super) fn kept_table<'a>(&self, d: &Drawing, t: &'a cadcraft_doc::Table, layer: &str) -> Option<&'a cadcraft_doc::KeptTable> {
+        let uses_known = |k: &cadcraft_doc::KeptTable| {
+            k.block.iter().all(|e| {
+                use cadcraft_doc::EntityKind as K;
+                // Only what the block writer writes for entities outside the drawing's stores,
+                // with no foreign data of their own (the snapshot's entities are not in them).
+                let plain = matches!(
+                    e.kind,
+                    K::Line(_)
+                        | K::Arc(_)
+                        | K::Circle(_)
+                        | K::Ellipse(_)
+                        | K::LwPolyline(_)
+                        | K::Solid(_)
+                        | K::Text(_)
+                        | K::MText(_)
+                        | K::Point(_)
+                        | K::Face3d(_)
+                ) && e.common.xdata.is_empty()
+                    && !d.foreign.entities.contains_key(&e.handle);
+                let lt = e.common.linetype.as_str();
+                plain
+                    && d.layer(&e.common.layer).is_some()
+                    && (lt.is_empty() || lt.eq_ignore_ascii_case("ByLayer") || lt.eq_ignore_ascii_case("ByBlock") || d.linetype(lt).is_some())
+                    && match &e.kind {
+                        K::MText(m) => d.text_style(&m.style).is_some(),
+                        // Group 7 names the style, so it must still exist; aligned and fit text
+                        // take their height / width factor from the font it was read with, and
+                        // retained entities get no fit records, so those are rebuilt.
+                        K::Text(t) => {
+                            d.text_style(&t.style).is_some() && !matches!(t.halign, cadcraft_doc::HAlign::Aligned | cadcraft_doc::HAlign::Fit)
+                        }
+                        _ => true,
+                    }
+            })
+        };
+        t.kept_for(layer, d.table_styles.by_name(&t.style)).filter(|k| (self.bridge || k.modern == self.modern_table_values) && uses_known(k))
+    }
     /// Whether multileaders are written as MULTILEADER (AutoCAD 2007 / AC1021 and later);
     /// older files get LEADER + MTEXT/INSERT.
     pub(super) fn native_mleader(&self) -> bool {

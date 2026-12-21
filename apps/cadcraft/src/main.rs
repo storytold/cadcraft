@@ -189,7 +189,13 @@ pub fn install_io() {
     // The same writers, with what an image draws short of the drawing (dashed lines past the
     // dash limit), so EXPORT, SAVEAS and PLOT can say so.
     cadcraft_engine::cmd::file::set_noted_io(cadcraft_engine::cmd::file::NotedIo {
-        write: |d, name| cadcraft_io::write_framed_noted(d, name, None).map_err(|e| e.to_string()),
+        write: |d, name, background| {
+            let background = match background {
+                cadcraft_engine::cmd::file::ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
+                cadcraft_engine::cmd::file::ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
+            };
+            cadcraft_io::write_framed_noted_with_background(d, name, None, background).map_err(|e| e.to_string())
+        },
         plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
     });
     cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
@@ -225,6 +231,8 @@ fn services() -> Services {
         pick_plot_style_save: Some(Box::new(|name: &str| {
             file_dialog(&Pick::PlotStyleSave(name.into())).save_file().map(|p| p.to_string_lossy().to_string())
         })),
+        // PDFIMPORT: PDF files first.
+        pick_pdf: Some(Box::new(|| file_dialog(&Pick::Pdf).pick_file().map(|p| p.to_string_lossy().to_string()))),
         pick_save: Some(Box::new(|name: &str| file_dialog(&Pick::Save(name.into())).save_file().map(|p| p.to_string_lossy().to_string()))),
         // macOS shows the dialogs as sheets (`sheet::start_pick`), set once the window exists.
         start_pick: None,
@@ -272,6 +280,7 @@ fn filters(pick: &Pick) -> Vec<(&'static str, Vec<&'static str>)> {
             (i18n::t("PDF files (PDF)"), vec!["pdf"]),
             (i18n::t("All files"), vec!["*"]),
         ],
+        Pick::Pdf => vec![(i18n::t("PDF files (PDF)"), vec!["pdf"]), (i18n::t("All files"), vec!["*"])],
         Pick::Save(name) => filters_for_save(name).iter().map(|(label, ext)| (i18n::t(label), vec![*ext])).collect(),
         Pick::PlotStyleOpen | Pick::PlotStyleSave(_) => {
             vec![(i18n::t("CADCraft plot styles (JSON)"), vec!["json"]), (i18n::t("All files"), vec!["*"])]
@@ -294,7 +303,7 @@ fn start_pick(ui: egui::Context) -> cadcraft_ui_egui::StartPick {
         let filters = filters(&pick);
         let spawned = std::thread::Builder::new().name("file-dialog".into()).spawn(move || {
             let dialog = file_dialog_with(&pick, &filters);
-            let picked = if matches!(pick, Pick::Save(_)) { dialog.save_file() } else { dialog.pick_file() };
+            let picked = if matches!(pick, Pick::Save(_) | Pick::PlotStyleSave(_)) { dialog.save_file() } else { dialog.pick_file() };
             done(picked.map(|p| p.to_string_lossy().to_string()));
             ui.request_repaint();
         });
@@ -925,6 +934,18 @@ fn first_drawing(app: &mut cadcraft_ui_egui::CadApp, defaults_error: Option<Stri
 mod tests {
     use super::{filters_for_save, follow_desktop, nightly_version_line, saved_window, version_string, window_options, without_tiny_window};
     use crate::renderer::STENCIL_BITS;
+
+    /// PDFIMPORT's dialog lists PDF files first and keeps All files; OPEN's keeps its drawing
+    /// types first, with PDF third.
+    #[test]
+    fn the_pdf_dialog_lists_pdf_files_first_and_open_keeps_its_types() {
+        use cadcraft_ui_egui::Pick;
+        let kinds = |pick: &Pick| super::filters(pick).into_iter().map(|(_, exts)| exts).collect::<Vec<_>>();
+        let pdf = kinds(&Pick::Pdf);
+        assert_eq!(pdf.first(), Some(&vec!["pdf"]));
+        assert_eq!(pdf.last(), Some(&vec!["*"]));
+        assert_eq!(kinds(&Pick::Open), [vec!["dwg", "dxf", "dwt"], vec!["svg", "svgz"], vec!["pdf"], vec!["*"]]);
+    }
 
     /// A Wayland desktop without the X11 libraries (libxkbcommon-x11 removed, or a package
     /// installed without its recommendations) crashed at startup: X11 was forced through XWayland
