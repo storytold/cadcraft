@@ -600,10 +600,14 @@ fn roots_need_headless(cli: &Cli) -> Option<UsageError> {
 }
 
 /// An output that is the same file as an input (without `--in-place`), or the `--commands` file
-/// (never overwritable, even with `--in-place`). An output that doesn't exist can't be an input,
-/// and an I/O error in the comparison is left to the open or write that follows.
+/// (never overwritable, even with `--in-place`). Also resolves missing parent segments such as
+/// `missing/../file` that `create_dir_all` would later turn into an existing input. An I/O
+/// error in the comparison is left to the open or write that follows.
 fn out_is_input(cli: &Cli) -> Option<UsageError> {
-    let same = |input: &Path, out: &Path| out.exists() && same_file::is_same_file(input, out).unwrap_or(false);
+    let same = |input: &Path, out: &Path| {
+        (out.exists() && same_file::is_same_file(input, out).unwrap_or(false))
+            || crate::roundtrip::resolved(out).is_ok_and(|r| r.exists() && same_file::is_same_file(input, &r).unwrap_or(false))
+    };
     match &cli.command {
         Command::Convert(c) if !c.in_place && same(&c.input, &c.output) => Some(UsageError::OutIsInput(c.output.clone())),
         Command::Run(r) => {

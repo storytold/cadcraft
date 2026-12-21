@@ -449,11 +449,16 @@ mod tests {
         let sub = dir.join("sub");
         std::fs::create_dir_all(&sub).unwrap();
         let rel = sub.join("..").join("commands.json");
+        let missing_sub = dir.join("nonexistent_sub");
+        let missing_rel = missing_sub.join("..").join("commands.json");
         let alias = dir.join("alias.json");
         std::fs::hard_link(&cmds, &alias).unwrap();
+        let missing_alias = missing_sub.join("..").join("alias.json");
         let cmds_s = cmds.to_str().unwrap();
         let rel_s = rel.to_str().unwrap();
+        let missing_rel_s = missing_rel.to_str().unwrap();
         let alias_s = alias.to_str().unwrap();
+        let missing_alias_s = missing_alias.to_str().unwrap();
 
         #[cfg(unix)]
         let sym = dir.join("sym.json");
@@ -469,6 +474,11 @@ mod tests {
             vec!["run", "--commands", cmds_s, "--export", cmds_s, "--in-place"],
             vec!["run", "--commands", cmds_s, "--save", rel_s],
             vec!["run", "--commands", cmds_s, "--export", alias_s],
+            vec!["run", "--commands", cmds_s, "--save", missing_rel_s],
+            vec!["run", "--commands", cmds_s, "--export", missing_rel_s],
+            vec!["run", "--commands", cmds_s, "--save", missing_rel_s, "--in-place"],
+            vec!["run", "--commands", cmds_s, "--export", missing_rel_s, "--in-place"],
+            vec!["run", "--commands", cmds_s, "--save", missing_alias_s],
             #[cfg(unix)]
             vec!["run", "--commands", cmds_s, "--save", &sym_s],
         ];
@@ -480,6 +490,7 @@ mod tests {
             let msg = String::from_utf8_lossy(&err);
             assert!(msg.contains("--commands"), "missing --commands in stderr for {args:?}: {msg}");
             assert!(out.is_empty(), "{args:?}");
+            assert!(!missing_sub.exists(), "missing parent should not be created: {args:?}");
             assert_eq!(std::fs::read(&cmds).unwrap(), body, "{args:?}");
         }
         let _ = std::fs::remove_dir_all(&dir);
