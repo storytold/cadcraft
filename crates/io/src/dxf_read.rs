@@ -19,6 +19,7 @@ use crate::{IoError, Result};
 
 mod common;
 mod dimassoc;
+pub(crate) use dimassoc::inferred_links;
 mod document;
 mod entities;
 /// IMAGEFRAME's group 70 in a RASTERVARIABLES object (see the module's own comment).

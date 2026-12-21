@@ -143,6 +143,15 @@ impl DimPath {
 }
 
 impl KeptDimAssoc {
+    /// A single radial circle reference constrains both measured points, even
+    /// when only flag 2 is set. Neither point is the text position.
+    pub fn origins(dm: &crate::Dimension) -> [crate::geom::Vec3; 4] {
+        match dm.kind {
+            crate::DimKind::Radius | crate::DimKind::Diameter => [dm.defpt, dm.p15, crate::geom::Vec3::ZERO, crate::geom::Vec3::ZERO],
+            _ => [dm.p13, dm.p14, dm.p15, dm.p16],
+        }
+    }
+
     /// A common change of frame carries every saved point, including the last
     /// point of a perpendicular. A copy changes only the outer handles: nested
     /// entities still live in the same shared definition.
@@ -191,16 +200,23 @@ impl KeptDimAssoc {
         }
     }
 
+    fn origins_match(&self, dm: &crate::Dimension) -> bool {
+        let current = Self::origins(dm);
+        if matches!(dm.kind, crate::DimKind::Radius | crate::DimKind::Diameter) {
+            return self.origins == current;
+        }
+        self.origins
+            .iter()
+            .zip(current)
+            .zip(["p13", "p14", "p15", "p16"])
+            .enumerate()
+            .all(|(i, ((was, now), name))| self.flags & (1 << i) == 0 || *was == now || self.links.iter().any(|link| link.point == name))
+    }
+
     pub fn applies_to(&self, d: &crate::Drawing, st: &crate::EntityStore, dm: &crate::Dimension) -> bool {
         self.kind == dm.kind
             && self.links == dm.assoc
-            && self
-                .origins
-                .iter()
-                .zip([dm.p13, dm.p14, dm.p15, dm.p16])
-                .zip(["p13", "p14", "p15", "p16"])
-                .enumerate()
-                .all(|(i, ((was, now), name))| self.flags & (1 << i) == 0 || *was == now || self.links.iter().any(|link| link.point == name))
+            && self.origins_match(dm)
             && self
                 .paths
                 .iter()
@@ -318,9 +334,10 @@ impl Foreign {
     }
 
     /// Explicit detach or reassociation, including when the editable subset is empty or
-    /// unchanged (adapted from CADCraft #2096). The undo snapshot still holds the old map.
+    /// unchanged (adapted from CADCraft #2096). Removing a loss marker also counts.
+    /// The undo snapshot still holds the old map.
     pub fn drop_dimassoc(this: &mut std::sync::Arc<Self>, dim: Handle) -> bool {
-        this.dimassocs.contains_key(&dim) && std::sync::Arc::make_mut(this).dimassocs.remove(&dim).flatten().is_some()
+        this.dimassocs.contains_key(&dim) && std::sync::Arc::make_mut(this).dimassocs.remove(&dim).is_some()
     }
 
     /// The class of the file's CLASSES a proxy's group 91 names (see [`class_number`]), if any.

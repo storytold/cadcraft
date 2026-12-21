@@ -181,14 +181,13 @@ pub(super) fn dstyle_xdata(w: &mut W, overrides: &serde_json::Map<String, serde_
 }
 
 /// Override (`ACAD` DSTYLE) and associativity (`CADCRAFT` ASSOC) xdata of a dimension.
-pub(super) fn dim_xdata(w: &mut W, dm: &Dimension, cx: &Ctx, kept: bool) {
+pub(super) fn dim_xdata(w: &mut W, dm: &Dimension, cx: &Ctx, covered: bool) {
     dstyle_xdata(w, &dm.overrides, cx);
     let mut ours = Vec::new();
     if matches!(dm.kind, DimKind::ArcLength) {
         ours.extend(dxf_ext::arclen_xdata(dm.p15));
     }
-    // ASSOC wins on import. Never let a subset shadow or revive a kept association.
-    if !dm.assoc.is_empty() && !kept {
+    if !dm.assoc.is_empty() && !covered {
         ours.extend(dxf_ext::assoc_xdata(&dm.assoc));
     }
     ours.extend(dxf_ext::marks_xdata(&dm.marks));

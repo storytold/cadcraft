@@ -75,7 +75,7 @@ pub(super) fn keep(
                     kind: dm.kind,
                     links: dm.assoc.clone(),
                     flags,
-                    origins: [dm.p13, dm.p14, dm.p15, dm.p16],
+                    origins: KeptDimAssoc::origins(dm),
                     body: body.iter().map(raw).collect(),
                     paths,
                     sources,
@@ -99,7 +99,7 @@ pub(crate) fn body(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension)
     // Endpoint readers may use the saved point to distinguish a line's ends. After
     // moving an editable end, don't leave its old coordinates pointing to the other end.
     // Whole-group transforms have already carried the dependent points too.
-    if !a.links.is_empty() && a.origins != [dm.p13, dm.p14, dm.p15, dm.p16] {
+    if !a.links.is_empty() && a.origins != KeptDimAssoc::origins(dm) {
         let mut slots =
             [("p13", dm.p13), ("p14", dm.p14), ("p15", dm.p15), ("p16", dm.p16)].into_iter().enumerate().filter(|(i, _)| a.flags & (1 << i) != 0);
         let mut dependent = false;

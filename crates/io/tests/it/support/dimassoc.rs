@@ -35,7 +35,7 @@ pub fn written(text: &str) -> Result<Vec<(String, String)>, Box<dyn std::error::
 }
 
 /// A LINE record with handle `h` in the space or block `owner`, at height `y`.
-fn line(h: &str, owner: &str, y: f64) -> String {
+pub fn line(h: &str, owner: &str, y: f64) -> String {
     format!("0\nLINE\n5\n{h}\n330\n{owner}\n100\nAcDbEntity\n8\n0\n100\nAcDbLine\n10\n0\n20\n{y}\n30\n0\n11\n10\n21\n{y}\n31\n0\n")
 }
 

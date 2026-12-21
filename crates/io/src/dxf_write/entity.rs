@@ -477,7 +477,8 @@ pub(super) fn seqend_record(w: &mut W, e: &Entity) {
 fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     if let EntityKind::Dimension(dm) = &e.kind {
         w.s(0, "DIMENSION");
-        common_x(w, e, owner, paper, "AcDbDimension", cx.assoc.get(&e.handle));
+        let assoc = cx.assoc.get(&e.handle);
+        common_x(w, e, owner, paper, "AcDbDimension", assoc);
         // What a negative DIMLFAC does follows the dimension's own space, as in its *D block;
         // `paper` is false for the entities of later layouts, written inside their blocks.
         let in_paper = d.space_of(e.handle).is_some_and(|s| s.is_paper());
@@ -581,7 +582,13 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
                 w.p(14, dm.p14);
             }
         }
-        dim_xdata(w, dm, cx, d.foreign.has_dimassoc(e.handle));
+        // The reader infers links in model and paper space only. A kept pick on
+        // one end need not encode the other end's exact CADCraft link.
+        let covered = !dm.assoc.is_empty()
+            && assoc
+                .and_then(|a| a.kept.as_deref())
+                .is_some_and(|body| d.entity(e.handle).is_some() && crate::dxf_read::inferred_links(d, dm, body) == dm.assoc);
+        dim_xdata(w, dm, cx, covered);
         cx.anno_xdata(w, e);
     }
 }

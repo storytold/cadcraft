@@ -45,6 +45,100 @@ fn saved(s: &Session) -> TestResult<(bool, Vec<String>)> {
 }
 
 #[test]
+fn kept_first_pick_and_xdata_second_end_survive_reopen() -> TestResult {
+    let end = "1001\nCADCRAFT\n1000\nASSOC\n1002\n{\n1002\n{\n1000\np14\n1005\n52\n1070\n1\n1002\n}\n1002\n}\n";
+    let input = fixture::source()
+        .replace("0\nDIMENSION\n5\n51", &format!("{}0\nDIMENSION\n5\n51", fixture::line("52", "1F", 20.)))
+        .replace("34\n0\n0\nENDSEC", &format!("34\n0\n{end}0\nENDSEC"));
+    let mut d = cadcraft_io::read_dxf(input.as_bytes())?;
+    let h = Handle(0x51);
+    for save in 0..=2 {
+        let pick = d.foreign.dimassocs.get(&h).and_then(Option::as_ref).ok_or("missing first pick")?;
+        assert!(pick.body.iter().any(|t| t.code == 72 && t.value == "8"));
+        assert_eq!(pick.sources, [Handle(0x50)].into());
+        let Some(cadcraft_doc::EntityKind::Dimension(dm)) = d.entity(h).map(|e| &e.kind) else { return Err("missing dimension".into()) };
+        assert_eq!(
+            dm.assoc,
+            [cadcraft_doc::DimAssoc { point: "p14".into(), handle: Handle(0x52), snap: cadcraft_doc::AssocSnap::End }],
+            "save {save}"
+        );
+        if save < 2 {
+            d = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes())?;
+        }
+    }
+    let mut s = Session::empty();
+    s.open_drawing(d, "reopened", None);
+    s.execute("move", &json!({"handles":["52"],"delta":[5,0]}))?;
+    let Some(cadcraft_doc::EntityKind::Dimension(dm)) = s.doc()?.entity(h).map(|e| &e.kind) else { return Err("missing dimension".into()) };
+    assert_eq!((dm.p13.x, dm.p14.x), (0., 15.));
+    assert!(s.doc()?.foreign.has_dimassoc(h));
+    Ok(())
+}
+
+/// Original variation of the synthetic drawing: measure a circle inside WALL.
+fn radial_pick(ty: i32, subclass: &str, x: i32) -> TestResult {
+    use cadcraft_engine::cmd::file::dimassoc_warning;
+    let circle = "0\nCIRCLE\n5\n32\n330\n20\n100\nAcDbEntity\n8\n0\n100\nAcDbCircle\n10\n0\n20\n0\n40\n10\n";
+    let insert = "0\nINSERT\n5\n53\n330\n1F\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockReference\n2\nWALL\n10\n0\n20\n20\n";
+    let input = fixture::source()
+        .replace("0\nENDBLK", &format!("{circle}0\nENDBLK"))
+        .replace(&fixture::line("50", "1F", 20.), insert)
+        .replace("330\n51\n90\n1", "330\n51\n90\n2")
+        .replace("72\n8\n331\n50", "72\n3\n331\n53\n331\n32")
+        .replace("10\n10\n20\n22\n", &format!("10\n{x}\n20\n20\n"))
+        .replace(
+            "70\n33\n3\nStandard\n100\nAcDbAlignedDimension\n13\n0\n23\n20\n33\n0\n14\n10\n24\n20\n34\n0\n",
+            &format!("70\n{ty}\n3\nStandard\n100\n{subclass}\n15\n10\n25\n20\n35\n0\n40\n0\n"),
+        );
+    let original = cadcraft_io::read_dxf(input.as_bytes())?;
+    let h = Handle(0x51);
+    assert!(original.foreign.has_dimassoc(h));
+    for field in ["text", "defpt", "p15"] {
+        let mut d = original.clone();
+        d.modify_entity(h, |e| {
+            if let cadcraft_doc::EntityKind::Dimension(dm) = &mut e.kind {
+                match field {
+                    "defpt" => dm.defpt.x += 3.,
+                    "p15" => dm.p15.x += 3.,
+                    _ => {
+                        dm.user_text_pos = true;
+                        dm.text_mid.x += 3.;
+                    }
+                }
+            }
+        })?;
+        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes())?;
+        let warns = dimassoc_warning(&d, "out.dxf").is_some();
+        assert_eq!((back.foreign.has_dimassoc(h), warns), (field == "text", field != "text"), "{field}");
+    }
+    Ok(())
+}
+
+#[test]
+fn radius_checks_center_and_rim_but_not_text() -> TestResult {
+    radial_pick(36, "AcDbRadialDimension", 0)
+}
+
+#[test]
+fn diameter_checks_both_ends_but_not_text() -> TestResult {
+    radial_pick(35, "AcDbDiametricDimension", -10)
+}
+
+#[test]
+fn disassociate_counts_a_loss_marker_once() -> TestResult {
+    let mut s = mixed()?;
+    s.execute("erase", &json!({"handles":["50","52"]}))?;
+    assert_eq!(saved(&s)?, (false, vec![]));
+    assert_eq!(s.doc()?.lost_dimassocs(), [Handle(0x51)]);
+    for expected in [1, 0] {
+        let result = s.execute("dimdisassociate", &json!({"handles":["51"]}))?;
+        assert!(s.doc()?.lost_dimassocs().is_empty());
+        assert_eq!(result["disassociated"], expected);
+    }
+    Ok(())
+}
+
+#[test]
 fn mixed_detach_reassociate_erase_and_undo() -> TestResult {
     let mut s = mixed()?;
     let original = (true, vec!["p14".to_owned()]);

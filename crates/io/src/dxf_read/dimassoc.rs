@@ -15,25 +15,26 @@ pub(super) fn dimassoc(d: &mut Drawing, tags: &[Tag]) {
     if !dm.assoc.is_empty() {
         return;
     }
-    // A radial or diametric dimension names its circle once, by its centre.
-    if matches!(dm.kind, DimKind::Radius | DimKind::Diameter) {
-        let links = radial_links(d, dm, tail);
-        if !links.is_empty() {
-            let _ = d.modify_entity(dim_h, |e| {
-                if let EntityKind::Dimension(dm) = &mut e.kind {
-                    dm.assoc = links;
-                }
-            });
-        }
-        return;
+    let links = inferred_links(d, dm, tail);
+    if !links.is_empty() {
+        let _ = d.modify_entity(dim_h, |e| {
+            if let EntityKind::Dimension(dm) = &mut e.kind {
+                dm.assoc = links;
+            }
+        });
     }
+}
+
+/// What reopening this DIMASSOC would recover without CADCraft ASSOC xdata.
+pub(crate) fn inferred_links(d: &Drawing, dm: &Dimension, tail: &[Tag]) -> Vec<DimAssoc> {
+    // A radial or diametric dimension names its circle once, by its centre.
     let slots: &[&str] = match dm.kind {
         DimKind::Linear { .. } | DimKind::Aligned => &["p13", "p14"],
         DimKind::Angular => &["p13", "p14", "p15", "p16"],
         DimKind::Angular3P => &["p13", "p14", "p15"],
         DimKind::ArcLength => &["p13", "p14"],
         DimKind::Ordinate { .. } => &["p13"],
-        DimKind::Radius | DimKind::Diameter => return,
+        DimKind::Radius | DimKind::Diameter => return radial_links(d, dm, tail),
     };
     let flags = T(tail).i(90).unwrap_or(0);
     let used: Vec<&str> = slots.iter().enumerate().filter(|(i, _)| flags & (1 << i) != 0).map(|(_, s)| *s).collect();
@@ -65,13 +66,7 @@ pub(super) fn dimassoc(d: &mut Drawing, tags: &[Tag]) {
             links.push(DimAssoc { point: point.to_string(), handle: main, snap });
         }
     }
-    if !links.is_empty() {
-        let _ = d.modify_entity(dim_h, |e| {
-            if let EntityKind::Dimension(dm) = &mut e.kind {
-                dm.assoc = links;
-            }
-        });
-    }
+    links
 }
 
 /// Associations of a radial or diametric dimension from its one standard reference: the circle

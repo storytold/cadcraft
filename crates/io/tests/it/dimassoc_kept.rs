@@ -142,6 +142,30 @@ fn losing_the_intersection_operand_keeps_the_direct_end() -> TestResult {
     Ok(())
 }
 
+/// No straight segment can represent this vertex in the fallback DIMASSOC.
+#[test]
+fn rejected_body_keeps_curved_vertex_xdata() -> TestResult {
+    let arc = "0\nLWPOLYLINE\n5\n52\n330\n1F\n100\nAcDbEntity\n8\n0\n100\nAcDbPolyline\n90\n2\n70\n0\n10\n0\n20\n20\n42\n1\n10\n10\n20\n20\n";
+    let input = fixture::mixed().replace(&fixture::line("52", "1F", 20.), arc);
+    let mut d = cadcraft_io::read_dxf(input.as_bytes())?;
+    let dim = Handle(0x51);
+    let check = |d: &cadcraft_doc::Drawing| -> TestResult {
+        let Some(EntityKind::Dimension(dm)) = d.entity(dim).map(|e| &e.kind) else { return Err("missing dimension".into()) };
+        assert_eq!(
+            dm.assoc,
+            [cadcraft_doc::DimAssoc { point: "p14".into(), handle: Handle(0x52), snap: cadcraft_doc::AssocSnap::Vertex { index: 1 } }]
+        );
+        Ok(())
+    };
+    check(&d)?;
+    assert!(d.model.remove(Handle(0x50)).is_some());
+    assert!(d.foreign.has_dimassoc(dim));
+    assert_eq!(d.lost_dimassocs(), [dim]);
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes())?;
+    assert!(!back.foreign.has_dimassoc(dim));
+    check(&back)
+}
+
 /// Associations CADCraft does not model are written back, through two DXF saves.
 #[test]
 fn associations_cadcraft_doesnt_model_are_written_back_with_their_references() -> TestResult {
