@@ -776,7 +776,7 @@ impl TextHit {
 /// The readable texts `e` holds in the space itself: a text, a multiline text, a multileader's,
 /// and the visible attributes of a block reference (an attribute definition is not drawn — only a
 /// reference's own attributes are, and those live on the reference).
-fn texts_of(e: &Entity) -> Vec<TextHit> {
+fn texts_of(d: &cadcraft_doc::Drawing, e: &Entity) -> Vec<TextHit> {
     let hit = |ty: &'static str, raw: String, text: String, at: Vec3, height: f64, rotation: f64, style: &str, tag: Option<String>| TextHit {
         handle: e.handle,
         ty,
@@ -792,14 +792,26 @@ fn texts_of(e: &Entity) -> Vec<TextHit> {
         depth: 0,
     };
     match &e.kind {
-        EntityKind::Text(t) => vec![hit("Text", raw_text(&t.value), plain_text(&t.value), t.insert, t.height, t.rotation, &t.style, None)],
+        EntityKind::Text(t) => {
+            let rotation = if e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
+            vec![hit(
+                "Text",
+                raw_text(&t.value),
+                plain_text(&t.value),
+                crate::cmd::ucs::text_origin(d, t, rotation),
+                t.height,
+                t.rotation,
+                &t.style,
+                None,
+            )]
+        }
         EntityKind::MText(t) => {
             vec![hit("MText", raw_text(&t.contents), cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style, None)]
         }
         EntityKind::Insert(i) => i
             .attribs
             .iter()
-            .filter(|a| !a.invisible)
+            .filter(|a| a.shown())
             .map(|a| {
                 // A multiline attribute keeps its formatted contents apart; the raw reading is
                 // the stored string, codes intact, until the value was edited past them.
@@ -807,16 +819,13 @@ fn texts_of(e: &Entity) -> Vec<TextHit> {
                     Some(m) if m.read_as == a.text.value => m.mtext.contents.clone(),
                     _ => raw_text(&a.text.value),
                 };
-                hit(
-                    "Attribute",
-                    raw,
-                    plain_text(&a.text.value),
-                    a.text.insert,
-                    a.text.height,
-                    a.text.rotation,
-                    &a.text.style,
-                    Some(a.tag.clone()),
-                )
+                // A multiline attribute is placed by its embedded MTEXT; a
+                // single-line one by its baseline (recomputed when spent).
+                let at = match a.multiline_text() {
+                    Some(m) => m.insert,
+                    None => crate::cmd::ucs::text_origin(d, &a.text, a.text.rotation),
+                };
+                hit("Attribute", raw, plain_text(&a.text.value), at, a.text.height, a.text.rotation, &a.text.style, Some(a.tag.clone()))
             })
             .collect(),
         EntityKind::MLeader(m) => match &m.text {
@@ -901,12 +910,18 @@ impl Walk<'_> {
         // copy, too — and draws it even when the definition is missing, which only the contents
         // miss). A top-level one's are the space's own texts, already collected.
         if level >= 1 {
-            for a in i.attribs.iter().filter(|a| !a.invisible) {
+            for a in i.attribs.iter().filter(|a| a.shown()) {
                 self.work += 1;
                 if self.work > MAX_TEXT_HITS as u64 {
                     self.truncated = true;
                     return;
                 }
+                // A multiline attribute is placed by its embedded MTEXT; a
+                // single-line one by its baseline (recomputed when spent).
+                let at = match a.multiline_text() {
+                    Some(m) => m.insert,
+                    None => crate::cmd::ucs::text_origin(self.d, &a.text, a.text.rotation),
+                };
                 let h = TextHit {
                     handle: e.handle,
                     ty: "Attribute",
@@ -916,7 +931,7 @@ impl Walk<'_> {
                         _ => raw_text(&a.text.value),
                     },
                     text: plain_text(&a.text.value),
-                    at: a.text.insert,
+                    at,
                     height: a.text.height,
                     rotation: a.text.rotation,
                     style: a.text.style.clone(),
@@ -955,7 +970,7 @@ impl Walk<'_> {
                         }
                         self.reference(inner, level + 1, world, &def.name);
                     } else {
-                        for h in texts_in_definition(inner, &source, level + 1) {
+                        for h in texts_in_definition(self.d, inner, &source, level + 1) {
                             self.place(h, &world);
                         }
                     }
@@ -981,7 +996,7 @@ fn nested_texts(d: &cadcraft_doc::Drawing, store: &cadcraft_doc::EntityStore, ke
 
 /// The texts an entity of a block definition holds (attribute definitions excluded: a reference
 /// does not draw them), tagged with the definition they sit in.
-fn texts_in_definition(e: &Entity, source: &str, depth: u32) -> Vec<TextHit> {
+fn texts_in_definition(d: &cadcraft_doc::Drawing, e: &Entity, source: &str, depth: u32) -> Vec<TextHit> {
     let hit = |ty: &'static str, raw: String, text: String, at: Vec3, height: f64, rotation: f64, style: &str| TextHit {
         handle: e.handle,
         ty,
@@ -997,7 +1012,10 @@ fn texts_in_definition(e: &Entity, source: &str, depth: u32) -> Vec<TextHit> {
         depth,
     };
     match &e.kind {
-        EntityKind::Text(t) => vec![hit("Text", raw_text(&t.value), plain_text(&t.value), t.insert, t.height, t.rotation, &t.style)],
+        EntityKind::Text(t) => {
+            let rotation = if e.common.matches_layout_orientation() { 0.0 } else { t.rotation };
+            vec![hit("Text", raw_text(&t.value), plain_text(&t.value), crate::cmd::ucs::text_origin(d, t, rotation), t.height, t.rotation, &t.style)]
+        }
         EntityKind::MText(t) => {
             vec![hit("MText", raw_text(&t.contents), cadcraft_fonts::plain_mtext(&t.contents), t.insert, t.height, t.rotation, &t.style)]
         }
@@ -1063,7 +1081,7 @@ fn run_texts(s: &mut Session, p: &Value) -> Result<Value> {
     };
     let mut found: Vec<TextHit> = Vec::new();
     for e in store.iter() {
-        found.extend(texts_of(e).into_iter().filter(|h| keep(h)));
+        found.extend(texts_of(&st.doc, e).into_iter().filter(|h| keep(h)));
     }
     let mut truncated = false;
     if scope {
@@ -1099,7 +1117,15 @@ fn run_readability(s: &mut Session, _p: &Value) -> Result<Value> {
     fn is_anonymous(d: &cadcraft_doc::Drawing, name: &str) -> bool {
         d.block(name).is_some_and(|b| b.anonymous || b.name.starts_with('*'))
     }
-    fn count_refs(d: &cadcraft_doc::Drawing, x: &mut count::Expander, name: &str, copies: u64, anonymous: &mut u64, missing: &mut u64, placed: &mut std::collections::BTreeMap<String, u64>) {
+    fn count_refs(
+        d: &cadcraft_doc::Drawing,
+        x: &mut count::Expander,
+        name: &str,
+        copies: u64,
+        anonymous: &mut u64,
+        missing: &mut u64,
+        placed: &mut std::collections::BTreeMap<String, u64>,
+    ) {
         if d.block(name).is_none() {
             *missing = missing.saturating_add(copies);
             return;
@@ -1209,9 +1235,9 @@ fn run_readability(s: &mut Session, _p: &Value) -> Result<Value> {
     }
 
     // The texts: in the spaces themselves, and inside the blocks their references draw.
-    let texts_in_model: usize = d.model.iter().map(|e| texts_of(e).len()).sum();
-    let texts_in_layouts: usize = d.layouts.iter().flat_map(|l| l.entities.iter()).map(|e| texts_of(e).len()).sum();
-    let texts_in_block_defs: usize = d.blocks.values().flat_map(|b| b.entities.iter()).map(|e| texts_in_definition(e, "", 1).len()).sum();
+    let texts_in_model: usize = d.model.iter().map(|e| texts_of(d, e).len()).sum();
+    let texts_in_layouts: usize = d.layouts.iter().flat_map(|l| l.entities.iter()).map(|e| texts_of(d, e).len()).sum();
+    let texts_in_block_defs: usize = d.blocks.values().flat_map(|b| b.entities.iter()).map(|e| texts_in_definition(d, e, "", 1).len()).sum();
     let keep_all = |_: &TextHit| true;
     let walk = nested_texts(d, &d.model, &keep_all);
     // The reference expansion can give up too (its work or depth cap): the counts it fed are

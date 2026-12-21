@@ -126,7 +126,7 @@ fn attribs_tell_declared_absent_from_empty_and_from_value() {
 
 /// An unmodelled entity of `dxf_type` carrying `tags`, placed in model space.
 fn unknown(handle: Handle, dxf_type: &str, tags: Vec<RawTag>) -> cadcraft_engine::doc::Entity {
-    cadcraft_engine::doc::Entity::new(handle, EntityKind::Unknown(Unknown { dxf_type: dxf_type.to_string(), tags }))
+    cadcraft_engine::doc::Entity::new(handle, EntityKind::Unknown(Unknown { dxf_type: dxf_type.to_string(), tags, graphics: Vec::new() }))
 }
 
 fn tag(code: i32, value: &str) -> RawTag {
@@ -348,6 +348,8 @@ fn doc_text(at: [f64; 2], value: &str) -> cadcraft_engine::doc::Text {
         style: "Standard".into(),
         halign: Default::default(),
         valign: Default::default(),
+        backwards: false,
+        upside_down: false,
     }
 }
 
@@ -365,6 +367,8 @@ fn block(name: &str) -> Block {
         explodable: true,
         units: 0,
         array: None,
+        scale_uniformly: false,
+        xref_stamp: None,
     }
 }
 
@@ -490,12 +494,15 @@ fn a_self_nesting_reference_says_its_texts_are_partial() {
         let d = s.doc_mut().unwrap();
         let mut looping = block("Loop");
         looping.entities.push(cadcraft_engine::doc::Entity::new(Handle(0x300), EntityKind::Text(doc_text([1.0, 1.0], "DEEP"))));
-        looping
-            .entities
-            .push(cadcraft_engine::doc::Entity::new(Handle(0x301), EntityKind::Insert(cadcraft_engine::doc::Insert { block: "Loop".into(), ..Default::default() })));
+        looping.entities.push(cadcraft_engine::doc::Entity::new(
+            Handle(0x301),
+            EntityKind::Insert(cadcraft_engine::doc::Insert { block: "Loop".into(), ..Default::default() }),
+        ));
         d.blocks.insert("Loop".into(), Arc::new(looping));
-        d.model
-            .push(cadcraft_engine::doc::Entity::new(Handle(0x302), EntityKind::Insert(cadcraft_engine::doc::Insert { block: "Loop".into(), ..Default::default() })));
+        d.model.push(cadcraft_engine::doc::Entity::new(
+            Handle(0x302),
+            EntityKind::Insert(cadcraft_engine::doc::Insert { block: "Loop".into(), ..Default::default() }),
+        ));
     }
     // The walk stops at the nesting cap and says the list is partial instead of reporting a
     // complete-looking one.
@@ -548,11 +555,7 @@ fn an_unparsable_proxy_graphic_says_so() {
 
 fn d_model_junk_proxy(s: &mut Session, h: Handle) {
     let junk = [0xDE, 0xAD, 0xBE, 0xEF];
-    s.doc_mut().unwrap().model.push(unknown(
-        h,
-        "ACAD_PROXY_ENTITY",
-        vec![tag(0, "ACAD_PROXY_ENTITY"), tag(92, "999999"), tag(310, &hex(&junk))],
-    ));
+    s.doc_mut().unwrap().model.push(unknown(h, "ACAD_PROXY_ENTITY", vec![tag(0, "ACAD_PROXY_ENTITY"), tag(92, "999999"), tag(310, &hex(&junk))]));
 }
 
 #[test]
@@ -599,8 +602,10 @@ fn a_reference_chain_past_the_expansion_cap_says_its_counts_are_partial() {
             }
             d.blocks.insert(name, Arc::new(b));
         }
-        d.model
-            .push(cadcraft_engine::doc::Entity::new(Handle(0x600), EntityKind::Insert(cadcraft_engine::doc::Insert { block: "L00".into(), ..Default::default() })));
+        d.model.push(cadcraft_engine::doc::Entity::new(
+            Handle(0x600),
+            EntityKind::Insert(cadcraft_engine::doc::Insert { block: "L00".into(), ..Default::default() }),
+        ));
     }
     let r = s.execute("drawing.readability", &json!({})).unwrap();
     // The expansion stopped at its depth cap: the self-check names the cap the counts hit.
@@ -685,6 +690,7 @@ fn a_multiline_attribute_reports_its_formatted_contents_as_raw() {
                 line_spacing: 1.0,
                 line_spacing_exact: false,
                 columns: None,
+                background: None,
             },
             read_as: "line1 line2".into(),
         });
@@ -739,11 +745,7 @@ fn saturated_reference_weights_do_not_overflow_the_tallies() {
     {
         let d = s.doc_mut().unwrap();
         let mut leaf = block("Leaf");
-        leaf.entities.push(unknown(
-            Handle(0x740),
-            "ACAD_PROXY_ENTITY",
-            vec![tag(0, "ACAD_PROXY_ENTITY"), tag(91, "500")],
-        ));
+        leaf.entities.push(unknown(Handle(0x740), "ACAD_PROXY_ENTITY", vec![tag(0, "ACAD_PROXY_ENTITY"), tag(91, "500")]));
         d.blocks.insert("Leaf".into(), Arc::new(leaf));
         let mut wide = block("Wide");
         wide.entities.push(cadcraft_engine::doc::Entity::new(
