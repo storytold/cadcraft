@@ -535,7 +535,17 @@ pub(crate) fn resolve(secs: &[SectionRef<'_>], d: &mut Drawing) {
 fn current_scale(objs: &HashMap<Handle, (String, &[Tag])>, d: &mut Drawing) {
     let root = objs.iter().filter(|(_, (k, t))| k == "DICTIONARY" && own(t).iter().find(|t| t.code == 330).is_some_and(|o| o.str().trim() == "0"));
     let Some((_, (_, root))) = root.min_by_key(|(h, _)| h.0) else { return };
-    let var = entry(root, "AcDbVariableDictionary").and_then(|v| objs.get(&v)).and_then(|(_, t)| entry(t, "CANNOSCALE")).and_then(|c| objs.get(&c));
+    let variables = entry(root, "AcDbVariableDictionary").and_then(|v| objs.get(&v));
+    if let Some(on) = variables
+        .and_then(|(_, t)| entry(t, "MSLTSCALE"))
+        .and_then(|c| objs.get(&c))
+        .and_then(|(_, t)| own(t).iter().find(|t| t.code == 1))
+        .and_then(|t| t.str().parse::<f64>().ok())
+        .filter(|v| v.is_finite())
+    {
+        d.header.set_i64("MSLTSCALE", i64::from(on != 0.0));
+    }
+    let var = variables.and_then(|(_, t)| entry(t, "CANNOSCALE")).and_then(|c| objs.get(&c));
     let Some(name) = var.and_then(|(_, t)| own(t).iter().find(|t| t.code == 1).map(Tag::str)) else { return };
     let name = name.trim();
     if d.anno_scale(name).is_some_and(AnnoScale::is_valid) {

@@ -39,6 +39,7 @@ pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
         // The reference's own linetype scale (group 48) multiplies that of the objects inside,
         // as LTSCALE does for the drawing (tests/block_ltscale.rs).
         lt_factor: ctx.lt_factor * if e.common.ltscale.is_finite() && e.common.ltscale > 0.0 { e.common.ltscale } else { 1.0 },
+        lt_text_factor: ctx.lt_text_factor,
         // The window carries into the block: its contents are culled through their own transform.
         cull: ctx.cull,
         block_pstyle: ctx.block_pstyle,

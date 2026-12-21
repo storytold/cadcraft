@@ -6,9 +6,9 @@
 //! or gap that carries it, it is placed where that element ends, at every repeat of the pattern
 //! (laid out on the run as [`crate::linetype::apply_as`] lays out its dashes, so none on a run
 //! drawn continuous):
-//! - height: the element's scale (`46`), times the text style's fixed height when it has one,
-//!   times the linetype scale;
-//! - origin: the anchor shifted by the X/Y offsets (`44`/`45`, times the linetype scale) along
+//! - height: the element's scale (`46`), times the text style's fixed height when it has one
+//!   (not the global linetype scale);
+//! - origin: the anchor shifted by the X/Y offsets (`44`/`45`) along
 //!   and across the line;
 //! - rotation (`50`): relative to the line direction, or absolute (`74` bit 1);
 //! - font, width factor, oblique angle and mirroring from the text style (`340`).
@@ -51,7 +51,7 @@ struct Element {
 /// The texts and shapes of `lt` along the polyline `pts`, in the coordinates of `pts`. Empty
 /// when the linetype has none or its scaled pattern is drawn continuous (shorter than
 /// `min_pattern`, or, in a display build, repeating too often: see [`crate::linetype::phase`]).
-pub fn texts(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, min_pattern: f64, how: Layout) -> Vec<Shaped> {
+pub fn texts(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, text_scale: f64, min_pattern: f64, how: Layout) -> Vec<Shaped> {
     let mut out = Vec::new();
     if pts.len() < 2 || !lt.pattern.iter().any(|e| e.text.as_deref().is_some_and(|t| !t.trim().is_empty()) || e.shape.is_some()) {
         return out;
@@ -62,7 +62,8 @@ pub fn texts(d: &Drawing, pts: &[Vec2], lt: &Linetype, scale: f64, min_pattern: 
     if !(total.is_finite() && total > 1e-12 && len.is_finite()) || total < min_pattern {
         return out;
     }
-    let elements = elements(d, lt, scale);
+    let text_scale = if text_scale.is_finite() && text_scale > 0.0 { text_scale } else { 1.0 };
+    let elements = elements(d, lt, scale, text_scale);
     let Some((start, stretch)) = crate::linetype::phase(len, lt, scale, min_pattern, how) else { return out };
     if elements.is_empty() {
         return out;
@@ -117,7 +118,7 @@ fn shape(d: &Drawing, el: &cadcraft_doc::DashElement, scale: f64) -> Option<Shap
 }
 
 /// The text and shape elements of `lt`, scaled by `scale`, in pattern order.
-fn elements(d: &Drawing, lt: &Linetype, scale: f64) -> Vec<Element> {
+fn elements(d: &Drawing, lt: &Linetype, scale: f64, text_scale: f64) -> Vec<Element> {
     let mut out = Vec::new();
     let mut at = 0.0;
     let finite = |v: f64| if v.is_finite() { v } else { 0.0 };
@@ -139,8 +140,8 @@ fn elements(d: &Drawing, lt: &Linetype, scale: f64) -> Vec<Element> {
         let Some(text) = el.text.as_deref().filter(|t| !t.trim().is_empty()) else { continue };
         let ts = d.text_style(el.style.as_deref().unwrap_or("Standard")).cloned().unwrap_or_default();
         let k = if el.scale.is_finite() && el.scale > 0.0 { el.scale } else { 1.0 };
-        let fixed = if ts.height.is_finite() && ts.height > 0.0 { ts.height } else { 1.0 };
-        let height = k * fixed * scale;
+        let fixed = if ts.height.is_finite() && ts.height > 0.0 { ts.height } else { d.header.f64("TEXTSIZE", 2.5) };
+        let height = k * fixed * text_scale;
         if !(height.is_finite() && height > 0.0) {
             continue;
         }
@@ -166,7 +167,7 @@ fn elements(d: &Drawing, lt: &Linetype, scale: f64) -> Vec<Element> {
             local,
             rotation: finite(el.rotation),
             absolute: el.absolute,
-            offset: Vec2::new(finite(el.offset.x), finite(el.offset.y)) * scale,
+            offset: Vec2::new(finite(el.offset.x), finite(el.offset.y)) * text_scale,
         });
     }
     out
@@ -213,7 +214,7 @@ mod tests {
             description: String::new(),
             pattern: vec![
                 DashElement::dash(0.5),
-                DashElement { text: Some("G".into()), scale: 0.1, ..DashElement::dash(-0.2) },
+                DashElement { text: Some("G".into()), scale: 0.1, offset: Vec2::new(0.0, -0.1), ..DashElement::dash(-0.2) },
                 DashElement::dash(-0.25),
             ],
         }
@@ -227,7 +228,7 @@ mod tests {
     #[test]
     fn one_text_per_repeat_at_the_end_of_its_element() {
         let d = Drawing::new_imperial();
-        let t = texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &gas(), 1.0, 0.0, Layout::Open);
+        let t = texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &gas(), 1.0, 1.0, 0.0, Layout::Open);
         // Pattern 0.95 long, centred on the 2.0 run (p0 = 0.2): anchors at 0.7 − 0.2 and 1.65 − 0.2.
         assert_eq!(t.len(), 2);
         let x = starts(&t);
@@ -238,9 +239,35 @@ mod tests {
     #[test]
     fn no_text_when_drawn_continuous() {
         let d = Drawing::new_imperial();
-        assert!(texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &gas(), 1.0, 5.0, Layout::Open).is_empty());
+        assert!(texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &gas(), 1.0, 1.0, 5.0, Layout::Open).is_empty());
         let plain = Linetype::simple("DASHED", "", &[0.5, -0.25]);
-        assert!(texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &plain, 1.0, 0.0, Layout::Open).is_empty());
+        assert!(texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &plain, 1.0, 1.0, 0.0, Layout::Open).is_empty());
+    }
+
+    #[test]
+    fn linetype_scale_changes_text_spacing_not_text_size() {
+        let mut d = Drawing::new_imperial();
+        d.header.set_f64("TEXTSIZE", 1.0);
+        let lt = gas();
+        let small = texts(&d, &[Vec2::ZERO, Vec2::new(20.0, 0.0)], &lt, 1.0, 1.0, 0.0, Layout::Open);
+        let large = texts(&d, &[Vec2::ZERO, Vec2::new(20.0, 0.0)], &lt, 8.0, 1.0, 0.0, Layout::Open);
+        let ink_y = |all: &[Shaped]| all.first().unwrap().strokes.iter().flatten().map(|p| p.y).fold(f64::INFINITY, f64::min);
+        let ink_range = |all: &[Shaped]| {
+            all.first().unwrap().strokes.iter().flatten().map(|p| p.y).fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), y| (lo.min(y), hi.max(y)))
+        };
+        let ink_height = |all: &[Shaped]| ink_range(all).1 - ink_range(all).0;
+        assert!((ink_height(&small) - ink_height(&large)).abs() < 1e-9);
+        assert!(large.len() < small.len(), "{} < {}", large.len(), small.len());
+        let small_x = starts(&small);
+        let large_x = starts(&large);
+        assert!(large_x.get(1).unwrap() - large_x.first().unwrap() > small_x.get(1).unwrap() - small_x.first().unwrap());
+        assert!((ink_y(&small) - ink_y(&large)).abs() < 1e-9, "{} vs {}", ink_y(&small), ink_y(&large));
+        d.header.set_f64("TEXTSIZE", 2.5);
+        let unfixed = texts(&d, &[Vec2::ZERO, Vec2::new(20.0, 0.0)], &lt, 8.0, 1.0, 0.0, Layout::Open);
+        assert!((ink_height(&unfixed) / ink_height(&large) - 2.5).abs() < 1e-9);
+        d.text_styles[0].height = 2.5;
+        let fixed = texts(&d, &[Vec2::ZERO, Vec2::new(20.0, 0.0)], &lt, 8.0, 1.0, 0.0, Layout::Open);
+        assert!(ink_height(&fixed) > ink_height(&large));
     }
 
     /// A long label repeated along a long run stops at the point allowance, well before MAX_TEXTS.
@@ -250,7 +277,7 @@ mod tests {
         let mut lt = gas();
         lt.pattern[1].text = Some("MMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMMM".into());
         // 0.95 per repeat over 9,000: about 9,500 repeats, under the 50,000 the run is drawn for.
-        let t = texts(&d, &[Vec2::ZERO, Vec2::new(9_000.0, 0.0)], &lt, 1.0, 0.0, Layout::Open);
+        let t = texts(&d, &[Vec2::ZERO, Vec2::new(9_000.0, 0.0)], &lt, 1.0, 1.0, 0.0, Layout::Open);
         let points: usize =
             t.iter().map(|s| s.strokes.iter().map(Vec::len).sum::<usize>() + s.glyphs.iter().flatten().map(Vec::len).sum::<usize>()).sum();
         assert!(!t.is_empty() && t.len() < MAX_TEXTS, "{}", t.len());
@@ -280,7 +307,7 @@ mod tests {
         register_shapes();
         let d = Drawing::new_imperial();
         // An unnamed shape-file style reads as its file name (DXF); scale 0.1 per vector unit.
-        let t = texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &fence("cadcraft-render-lt.shx"), 1.0, 0.0, Layout::Open);
+        let t = texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &fence("cadcraft-render-lt.shx"), 1.0, 1.0, 0.0, Layout::Open);
         // Laid out as the text above: the 0.95 pattern centred on the 2.0 run, anchors at 0.7 − 0.2
         // and 1.65 − 0.2.
         assert_eq!(t.len(), 2);
@@ -289,19 +316,19 @@ mod tests {
         let ys = t[0].strokes.iter().flatten().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.y), b.max(p.y)));
         assert!((ys.0).abs() < 1e-9 && (ys.1 - 0.2).abs() < 1e-9, "{ys:?}");
         // Along a vertical line the shape turns with it; absolute rotation keeps it level.
-        let t = texts(&d, &[Vec2::ZERO, Vec2::new(0.0, 2.0)], &fence("cadcraft-render-lt.shx"), 2.0, 0.0, Layout::Open);
+        let t = texts(&d, &[Vec2::ZERO, Vec2::new(0.0, 2.0)], &fence("cadcraft-render-lt.shx"), 2.0, 1.0, 0.0, Layout::Open);
         assert_eq!(t.len(), 1);
         let xs = t[0].strokes.iter().flatten().fold((f64::MAX, f64::MIN), |(a, b), p| (a.min(p.x), b.max(p.x)));
         assert!((xs.0 + 0.4).abs() < 1e-9 && xs.1.abs() < 1e-9, "{xs:?}");
         // A named style whose font is the shape file.
         let mut d = Drawing::new_imperial();
         d.text_styles.push(cadcraft_doc::TextStyle { name: "SHAPES".into(), font: "cadcraft-render-lt.shx".into(), ..Default::default() });
-        assert_eq!(texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &fence("SHAPES"), 1.0, 0.0, Layout::Open).len(), 2);
+        assert_eq!(texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &fence("SHAPES"), 1.0, 1.0, 0.0, Layout::Open).len(), 2);
         // A shape file that isn't found, or a shape it lacks, draws nothing.
-        assert!(texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &fence("cadcraft-no-such-file.shx"), 1.0, 0.0, Layout::Open).is_empty());
+        assert!(texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &fence("cadcraft-no-such-file.shx"), 1.0, 1.0, 0.0, Layout::Open).is_empty());
         let mut lt = fence("cadcraft-render-lt.shx");
         lt.pattern[1].shape = Some(131);
-        assert!(texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &lt, 1.0, 0.0, Layout::Open).is_empty());
+        assert!(texts(&d, &[Vec2::ZERO, Vec2::new(2.0, 0.0)], &lt, 1.0, 1.0, 0.0, Layout::Open).is_empty());
     }
 
     #[test]
@@ -314,7 +341,7 @@ mod tests {
         let mut lt = fence("cadcraft-render-big.shx");
         lt.pattern[1].shape = Some(131);
         // 3,000 repeats would hold about 3 million points.
-        let t = texts(&d, &[Vec2::ZERO, Vec2::new(2850.0, 0.0)], &lt, 1.0, 0.0, Layout::Open);
+        let t = texts(&d, &[Vec2::ZERO, Vec2::new(2850.0, 0.0)], &lt, 1.0, 1.0, 0.0, Layout::Open);
         let points: usize = t.iter().map(point_count).sum();
         assert!(!t.is_empty() && t.len() < 3000 && points <= MAX_POINTS, "{} shapes, {points} points", t.len());
     }
@@ -357,7 +384,7 @@ mod tests {
         }
         let pts = [Vec2::ZERO, Vec2::ZERO, Vec2::new(1e6, 0.0), Vec2::new(1e6, 0.0)];
         for scale in [f64::NAN, 0.0, -1.0, 1e-9, 1e300] {
-            let t = texts(&d, &pts, &lt, scale, 0.0, Layout::Open);
+            let t = texts(&d, &pts, &lt, scale, 1.0, 0.0, Layout::Open);
             assert!(t.len() <= MAX_TEXTS);
         }
     }
