@@ -44,6 +44,7 @@ pub fn plain_mtext(s: &str) -> String {
 /// A colour set inline with `\C` (ACI) or `\c` (24-bit RGB as 0xRRGGBB).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MTextColor {
+    /// 1..=255, or 256 for ByLayer (`\C256;`): the layer's colour, whatever the object's own.
     Aci(u16),
     Rgb(u32),
 }
@@ -139,11 +140,20 @@ impl Allowance {
         self.0 > 0
     }
 
+    /// What keeping `sh` costs: its points, kept twice (in the piece and again in the layout's
+    /// flat `strokes`).
+    fn cost(sh: &Shaped) -> usize {
+        2 * (sh.strokes.iter().map(Vec::len).sum::<usize>() + sh.glyphs.iter().flatten().map(Vec::len).sum::<usize>())
+    }
+
+    /// Whether `cost` (as [`Self::cost`] counts it) still fits in what is left.
+    fn covers(&self, cost: usize) -> bool {
+        cost <= self.0
+    }
+
     /// Charge the points of `sh`; false (and nothing left) when it does not fit.
     pub(crate) fn charge(&mut self, sh: &Shaped) -> bool {
-        // Kept twice: in the piece and again in the layout's flat `strokes`.
-        let n = 2 * (sh.strokes.iter().map(Vec::len).sum::<usize>() + sh.glyphs.iter().flatten().map(Vec::len).sum::<usize>());
-        match self.0.checked_sub(n) {
+        match self.0.checked_sub(Self::cost(sh)) {
             Some(rest) => {
                 self.0 = rest;
                 true
@@ -165,6 +175,8 @@ struct Fmt {
     under: bool,
     over: bool,
     wf: f64,
+    /// `\T` tracking: each character's advance times this (0.75 to 4, the format's range); 1 is normal.
+    tracking: f64,
     oblique: f64,
     /// `\A`: vertical alignment of tolerance stacks (`^`) on the line: 0 bottom, 1 centre, 2 top.
     valign: u8,
@@ -191,9 +203,21 @@ enum Atom {
 const MAX_ATOMS: usize = 200_000;
 /// Scale of stacked text relative to the surrounding text.
 const STACK_SCALE: f64 = 0.7;
+/// The tracking (`\T`) the MTEXT format allows, as a factor of the normal spacing.
+const MIN_TRACKING: f64 = 0.75;
+const MAX_TRACKING: f64 = 4.0;
 
 // Shared DXF escape handling and parameterized-command classification.
 pub(crate) use craft_dxf::mtext::unescape_codes;
+
+/// A size code's argument (`\H`, `\W`, `\T`): `2x` multiplies the current value (`true`),
+/// `2` sets it; `None` when it isn't a number.
+fn factor(a: &str) -> (bool, Option<f64>) {
+    match a.trim().strip_suffix(['x', 'X']) {
+        Some(r) => (true, num(r)),
+        None => (false, num(a)),
+    }
+}
 
 /// The line-spacing factor to lay out with: AutoCAD's 0.25..=4 range, 1 for a missing or
 /// non-finite value.
@@ -282,6 +306,7 @@ fn parse(contents: &str, base: Fmt) -> (Vec<Atom>, Vec<Fmt>) {
             under: false,
             over: false,
             wf: 1.0,
+            tracking: 1.0,
             oblique: 0.0,
             valign: 1,
         });
@@ -316,10 +341,7 @@ fn parse(contents: &str, base: Fmt) -> (Vec<Atom>, Vec<Fmt>) {
                 }
             }
             Token::Argument('H', a) => {
-                let (rel, v) = match a.trim().strip_suffix(['x', 'X']) {
-                    Some(r) => (true, num(r)),
-                    None => (false, num(a)),
-                };
+                let (rel, v) = factor(a);
                 if let Some(v) = v.filter(|v| *v > 0.0 && *v < 1e6) {
                     // Relative heights compound; keep the result within 1e-3..1e3 times the
                     // MTEXT's own height, never infinite.
@@ -328,13 +350,21 @@ fn parse(contents: &str, base: Fmt) -> (Vec<Atom>, Vec<Fmt>) {
             }
             Token::Argument('W', a) => {
                 // `\W2x;` multiplies the current factor (like `\H2x;`); `\W2;` sets it.
-                let (rel, v) = match a.trim().strip_suffix(['x', 'X']) {
-                    Some(r) => (true, num(r)),
-                    None => (false, num(a)),
-                };
+                let (rel, v) = factor(a);
                 if let Some(v) = v.filter(|v| *v > 0.01 && *v < 100.0) {
                     // Relative factors compound; keep the result within the absolute range.
                     derive(&mut fmts, &mut cur, &|f| f.wf = if rel { (f.wf * v).clamp(0.01, 100.0) } else { v });
+                }
+            }
+            Token::Argument('T', a) => {
+                // Tracking, as a factor of the normal spacing: `\T1.55;` sets it, `\T2x;`
+                // multiplies the current one (like `\W` and `\H`). The format allows 0.75 to 4; a
+                // value outside, or a product outside, is held to that range.
+                let (rel, v) = factor(a);
+                if let Some(v) = v.filter(|v| *v > 0.0) {
+                    derive(&mut fmts, &mut cur, &|f| {
+                        f.tracking = (if rel { f.tracking * v } else { v }).clamp(MIN_TRACKING, MAX_TRACKING);
+                    });
                 }
             }
             Token::Argument('Q', a) => {
@@ -344,7 +374,8 @@ fn parse(contents: &str, base: Fmt) -> (Vec<Atom>, Vec<Fmt>) {
             }
             Token::Argument('C', a) => {
                 if let Ok(v) = a.trim().parse::<u16>() {
-                    let col = if v == 0 || v >= 256 { None } else { Some(MTextColor::Aci(v)) };
+                    // 256 is ByLayer and kept; 0 (ByBlock) and values past 256 use the object's colour.
+                    let col = if v == 0 || v > 256 { None } else { Some(MTextColor::Aci(v)) };
                     derive(&mut fmts, &mut cur, &|f| f.color = col);
                 }
             }
@@ -443,9 +474,96 @@ fn split_thai(word: Vec<(Seg, usize)>) -> Vec<Vec<(Seg, usize)>> {
     pieces
 }
 
+/// Whether `t` is spread by `f`'s tracking. Right-to-left text is shaped as a whole, so it keeps
+/// its normal spacing.
+fn tracked(f: &Fmt, t: &str) -> bool {
+    (f.tracking - 1.0).abs() > 1e-9 && !crate::bidi::has_rtl(t)
+}
+
+/// `t` cut where tracking spreads it: each piece is a grapheme cluster (UAX #29), what a reader
+/// sees as one character, so a mark stays on its letter, Thai sara am on its consonant and a
+/// joined emoji whole. An invisible format character (a bidi mark, a zero-width space) may be a
+/// cluster of its own there; it stays with the one before it, so it adds no step.
+fn track_clusters(t: &str) -> Vec<&str> {
+    let mut out: Vec<&str> = Vec::new();
+    let mut start = 0;
+    for at in icu_segmenter::GraphemeClusterSegmenter::new().segment_str(t) {
+        if at == 0 || t.get(at..).and_then(|rest| rest.chars().next()).is_none_or(crate::bidi::is_format_control) {
+            continue;
+        }
+        out.push(&t[start..at]);
+        start = at;
+    }
+    if start < t.len() {
+        out.push(&t[start..]);
+    }
+    out
+}
+
+/// Each cluster's normal advance in `f`: what it adds to the width of the text when followed by
+/// the next one, so the spacing a font puts between characters (and any kerning) counts. The
+/// last cluster adds its own width. Linear in the clusters: two widths are measured per cluster.
+fn track_advances(f: &Fmt, clusters: &[&str]) -> Vec<f64> {
+    let width = |s: &str| text_width(&f.font, s, f.height, f.wf);
+    clusters
+        .iter()
+        .enumerate()
+        .map(|(i, c)| match clusters.get(i + 1) {
+            Some(next) => width(&format!("{c}{next}")) - width(next),
+            None => width(c),
+        })
+        .collect()
+}
+
+/// The width of text `t` in format `f`: with tracking, the step from each character to the next is
+/// its advance times the factor (the characters keep their shapes, and the last one its width).
+fn text_width_in(f: &Fmt, t: &str) -> f64 {
+    if !tracked(f, t) {
+        return text_width(&f.font, t, f.height, f.wf);
+    }
+    let advances = track_advances(f, &track_clusters(t));
+    match advances.split_last() {
+        Some((last, steps)) => steps.iter().sum::<f64>() * f.tracking + last,
+        None => 0.0,
+    }
+}
+
+/// Whether `seg` is right-to-left text, which tracking leaves as it is (see [`tracked`]).
+fn seg_rtl(seg: &Seg) -> bool {
+    matches!(seg, Seg::Text(t) if crate::bidi::has_rtl(t))
+}
+
+/// The width of a space between words in format `f`, tracked like any character, except next to
+/// right-to-left text: that keeps its normal spacing, so the space between its words does too.
+/// `before` is the segment before the space on the line, `after` the word after it. Both layouts
+/// decide here, so they wrap alike.
+fn space_width_in(f: &Fmt, before: Option<&Seg>, after: &[(Seg, usize)]) -> f64 {
+    let width = crate::space_width(&f.font, f.height, f.wf);
+    if before.is_some_and(seg_rtl) || after.first().is_some_and(|(seg, _)| seg_rtl(seg)) { width } else { width * f.tracking }
+}
+
+/// What tracking adds after the last character of `seg` when something follows it on the line (a
+/// space, a tab or the next segment of the word): the step from that character to the next one is
+/// its advance times the factor, as it is inside the text. [`seg_width`] ends at the character's
+/// own width, so a line still ends where its last character does.
+fn seg_trail(seg: &Seg, f: &Fmt) -> f64 {
+    match seg {
+        Seg::Text(t) if tracked(f, t) => track_clusters(t).last().map_or(0.0, |c| text_width(&f.font, c, f.height, f.wf) * (f.tracking - 1.0)),
+        _ => 0.0,
+    }
+}
+
+/// The width of a word's segments set one after the other, each in its format: the tracking after
+/// every segment but the last counts.
+fn run_width<'f>(segments: &[(Seg, usize)], fmt: impl Fn(usize) -> &'f Fmt) -> f64 {
+    let widths: f64 = segments.iter().map(|(segment, format)| seg_width(segment, fmt(*format))).sum();
+    let trails: f64 = segments.iter().rev().skip(1).map(|(segment, format)| seg_trail(segment, fmt(*format))).sum();
+    widths + trails
+}
+
 fn seg_width(seg: &Seg, f: &Fmt) -> f64 {
     match seg {
-        Seg::Text(t) => text_width(&f.font, t, f.height, f.wf),
+        Seg::Text(t) => text_width_in(f, t),
         Seg::Stack(top, bottom, sep) => {
             let hs = f.height * STACK_SCALE;
             let wt = text_width(&f.font, top, hs, f.wf);
@@ -463,6 +581,19 @@ fn seg_width(seg: &Seg, f: &Fmt) -> f64 {
 /// slanted by an oblique angle); a stacked fraction by its width and the text height.
 fn seg_extent(seg: &Seg, f: &Fmt, measure: &Measure) -> Option<Bounds2> {
     match seg {
+        // Each character where its tracked advance puts it, as `seg_shape` draws them.
+        Seg::Text(t) if tracked(f, t) => {
+            let single = Fmt { tracking: 1.0, ..f.clone() };
+            let clusters = track_clusters(t);
+            let mut at = 0.0;
+            let mut out = None;
+            for (cluster, advance) in clusters.iter().zip(track_advances(f, &clusters)) {
+                let b = seg_extent(&Seg::Text((*cluster).to_string()), &single, measure);
+                out = union(out, b.map(|b| shifted(b, at)));
+                at += advance * f.tracking;
+            }
+            out
+        }
         // An SHX font's extents come from its cached glyphs; nothing is shaped.
         Seg::Text(t) if f.font.is_shx() => text_extent(&f.font, t, f.height, f.wf, f.oblique),
         Seg::Text(_) if measure.0.get() == 0 => Some(Bounds2::new(Vec2::ZERO, Vec2::new(seg_width(seg, f), f.height))),
@@ -510,7 +641,7 @@ fn word_extents<'f>(segments: &[(Seg, usize)], fmt: impl Fn(usize) -> &'f Fmt, m
         let b = seg_extent(segment, f, measure);
         out = union(out, b.map(|b| shifted(b, x)));
         each.push(b);
-        x += seg_width(segment, f);
+        x += seg_width(segment, f) + seg_trail(segment, f);
     }
     (out, each)
 }
@@ -526,6 +657,7 @@ fn same_format(a: &Fmt, b: &Fmt) -> bool {
     same_font
         && a.height.to_bits() == b.height.to_bits()
         && a.wf.to_bits() == b.wf.to_bits()
+        && a.tracking.to_bits() == b.tracking.to_bits()
         && a.oblique.to_bits() == b.oblique.to_bits()
         && a.color == b.color
         && a.under == b.under
@@ -548,9 +680,10 @@ fn overflows(needed: f64, available: f64) -> bool {
     needed > available - 1e-9
 }
 
-/// The total width of pending spaces, each in its format (AutoCAD keeps every space of a run).
-fn spaces_width<'f>(pending: &[usize], fmt: impl Fn(usize) -> &'f Fmt) -> f64 {
-    pending.iter().map(|&format| crate::space_width(&fmt(format).font, fmt(format).height, fmt(format).wf)).sum()
+/// The total width of pending spaces, each in its format (AutoCAD keeps every space of a run),
+/// between the segment `before` them on the line and the word `after` ([`space_width_in`]).
+fn spaces_width<'f>(pending: &[usize], fmt: impl Fn(usize) -> &'f Fmt, before: Option<&Seg>, after: &[(Seg, usize)]) -> f64 {
+    pending.iter().map(|&format| space_width_in(fmt(format), before, after)).sum()
 }
 
 /// How far the first line's baseline sits below the top of an MTEXT: its height, or as much
@@ -586,8 +719,11 @@ fn room_needed(extent: Option<Bounds2>, advance: f64) -> f64 {
     extent.map_or(advance, |b| b.width())
 }
 
-/// Shape a segment with its left end at `x` on the baseline.
-fn seg_shape(seg: &Seg, format: &Fmt, origin_x: f64) -> Shaped {
+/// Shape a segment with its left end at `origin_x` on the baseline. `budget` is what is left of
+/// the layout's allowance. A tracked segment is shaped a character at a time and stops once it
+/// has outgrown it, so it holds at most that plus one character's shape (capped like any one
+/// shape); a segment that stopped early never fits, and the layout drops it.
+fn seg_shape(seg: &Seg, format: &Fmt, origin_x: f64, budget: &Allowance) -> Shaped {
     let height = format.height;
     let mut out = Shaped::default();
     let put = |text: &str, size: f64, at: Vec2| {
@@ -600,6 +736,21 @@ fn seg_shape(seg: &Seg, format: &Fmt, origin_x: f64) -> Shaped {
     };
     let width = seg_width(seg, format);
     match seg {
+        Seg::Text(text) if tracked(format, text) => {
+            // Each character where its tracked advance puts it.
+            let clusters = track_clusters(text);
+            let mut at = origin_x;
+            let mut spent = 0;
+            for (cluster, advance) in clusters.iter().zip(track_advances(format, &clusters)) {
+                if !budget.covers(spent) {
+                    break;
+                }
+                let piece = put(cluster, height, Vec2::new(at, 0.0));
+                spent += Allowance::cost(&piece);
+                out.extend(piece);
+                at += advance * format.tracking;
+            }
+        }
         Seg::Text(text) => out.extend(put(text, height, Vec2::new(origin_x, 0.0))),
         Seg::Stack(top, bottom, sep) => {
             let hs = height * STACK_SCALE;
@@ -664,6 +815,8 @@ struct Item {
 struct Line {
     items: Vec<Item>,
     width: f64,
+    /// Tracking owed after the last segment ([`seg_trail`]), added once something follows it.
+    trail: f64,
     max_h: f64,
     text: String,
     /// Running character count of `text`, kept incrementally so appending a segment need not
@@ -757,6 +910,14 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, measure: &M
         line.para = paragraph;
         lines.push(std::mem::take(line));
     };
+    // Something follows the last segment on the line: its tracking now counts.
+    let settle = |line: &mut Line| {
+        if let Some(last) = line.items.last_mut() {
+            last.w += line.trail;
+            line.width += line.trail;
+        }
+        line.trail = 0.0;
+    };
 
     for atom in atoms {
         match atom {
@@ -774,8 +935,7 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, measure: &M
                 last_fmt = *format;
             }
             Atom::Word(word) => {
-                let word_width =
-                    |segments: &[(Seg, usize)]| -> f64 { segments.iter().map(|(segment, format)| seg_width(segment, fmt(*format))).sum() };
+                let word_width = |segments: &[(Seg, usize)]| -> f64 { run_width(segments, fmt) };
                 // Wider than the column: Thai breaks between its words (see `split_thai`).
                 let split;
                 let pieces = if width > 0.0 && word_width(word) > width + 1e-9 {
@@ -787,16 +947,18 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, measure: &M
                 for segments in pieces {
                     let word_width = word_width(segments);
                     let (word_ext, seg_exts) = word_extents(segments, fmt, measure);
-                    let space_width = spaces_width(&pending, fmt);
+                    let before = line.items.iter().rev().find_map(|item| item.seg.as_ref());
+                    let space_width = spaces_width(&pending, fmt, before, segments);
                     // Leading spaces count as the line's first word: AutoCAD wraps a word that
                     // doesn't fit after them and leaves the spaces on a line of their own.
                     if width > 0.0
                         && (!line.items.is_empty() || !pending.is_empty())
-                        && overflows(line.width + space_width + room_needed(word_ext, word_width), width)
+                        && overflows(line.width + line.trail + space_width + room_needed(word_ext, word_width), width)
                     {
                         finish(&mut lines, &mut line, fmt(last_fmt), paragraph);
                         pending.clear();
                     }
+                    settle(&mut line);
                     // A line is justified by its drawing (its first character's side bearing
                     // dropped), unless it starts with spaces or holds spaces formatted unlike
                     // both neighbouring words: then AutoCAD justifies it from its start.
@@ -819,7 +981,9 @@ fn plain_lines(atoms: &[Atom], fmts: &[Fmt], base: &Fmt, width: f64, measure: &M
                     let start = line.width;
                     line.ext = union(line.ext, word_ext.map(|b| shifted(b, start)));
                     for ((segment, format), ext) in segments.iter().zip(seg_exts) {
+                        settle(&mut line);
                         let segment_width = seg_width(segment, fmt(*format));
+                        line.trail = seg_trail(segment, fmt(*format));
                         line.max_h = line.max_h.max(fmt(*format).height);
                         let at = line.chars;
                         let plain = seg_plain(segment);
@@ -848,7 +1012,7 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
     let width = if p.width.is_finite() && p.width > 0.0 { p.width } else { 0.0 };
     let rotation = if p.rotation.is_finite() { p.rotation } else { 0.0 };
     let oblique = if p.oblique.is_finite() { p.oblique } else { 0.0 };
-    let base = Fmt { font: p.font.clone(), height: h, color: None, under: false, over: false, wf, oblique, valign: 1 };
+    let base = Fmt { font: p.font.clone(), height: h, color: None, under: false, over: false, wf, tracking: 1.0, oblique, valign: 1 };
     if para::needed(contents, p) {
         return para::layout(contents, p, &base);
     }
@@ -930,7 +1094,7 @@ pub fn layout_mtext_with(contents: &str, p: &MTextParams) -> MTextLayout {
                 out.truncated = true;
                 continue;
             }
-            let mut sh = seg_shape(sg, fm, it.x);
+            let mut sh = seg_shape(sg, fm, it.x, &allowance);
             if !allowance.charge(&sh) {
                 out.truncated = true;
                 continue;
@@ -976,7 +1140,7 @@ mod tests {
     /// advances and the text height.
     #[test]
     fn a_layout_measures_words_against_one_budget() {
-        let f = Fmt { font: TextFont::Stroke, height: 10.0, color: None, under: false, over: false, wf: 1.0, oblique: 0.0, valign: 1 };
+        let f = Fmt { font: TextFont::Stroke, height: 10.0, color: None, under: false, over: false, wf: 1.0, tracking: 1.0, oblique: 0.0, valign: 1 };
         let word = Seg::Text("Ag".to_string());
         let measure = Measure::new();
         let drawn = seg_extent(&word, &f, &measure).expect("the word draws");
@@ -991,7 +1155,8 @@ mod tests {
     /// also once the measuring budget has run out.
     #[test]
     fn bidi_reordering_keeps_the_measured_height_past_the_budget() {
-        let base = Fmt { font: TextFont::Stroke, height: 10.0, color: None, under: false, over: false, wf: 1.0, oblique: 0.0, valign: 1 };
+        let base =
+            Fmt { font: TextFont::Stroke, height: 10.0, color: None, under: false, over: false, wf: 1.0, tracking: 1.0, oblique: 0.0, valign: 1 };
         let (atoms, fmts) = parse("g\u{5d0}", base.clone());
         let measure = Measure::new();
         let mut lines = plain_lines(&atoms, &fmts, &base, 0.0, &measure);
@@ -1007,7 +1172,8 @@ mod tests {
     /// out stays justified by its ink, not by its advances.
     #[test]
     fn bidi_reordering_keeps_the_measured_ends_past_the_budget() {
-        let base = Fmt { font: TextFont::Stroke, height: 10.0, color: None, under: false, over: false, wf: 1.0, oblique: 0.0, valign: 1 };
+        let base =
+            Fmt { font: TextFont::Stroke, height: 10.0, color: None, under: false, over: false, wf: 1.0, tracking: 1.0, oblique: 0.0, valign: 1 };
         let (atoms, fmts) = parse("A\u{200f}", base.clone());
         let measure = Measure::new();
         let mut lines = plain_lines(&atoms, &fmts, &base, 0.0, &measure);
@@ -1017,6 +1183,168 @@ mod tests {
         lines[0].reorder_bidi(Some(true));
         let display = lines[0].ext.expect("still measured");
         assert_eq!((display.min, display.max), (logical.min, logical.max));
+    }
+
+    /// `\T` tracking spreads the characters: each one's advance is the factor times its normal
+    /// advance, its shape unchanged (#2827). Four equal characters: the last one starts three
+    /// tracked advances after the first, so the run is `3 · advance · (factor − 1)` wider.
+    #[test]
+    fn tracking_multiplies_each_characters_advance() {
+        // An H's advance: what a second H adds, with the spacing the font puts between them.
+        let advance = crate::text_width(&TextFont::Stroke, "HH", 1.0, 1.0) - crate::text_width(&TextFont::Stroke, "H", 1.0, 1.0);
+        let width = |s: &str| {
+            let b = lay(s, 0.0).bounds;
+            b.max.x - b.min.x
+        };
+        let normal = width("HHHH");
+        for t in [1.55, 0.8, 3.0] {
+            let tracked = width(&format!("\\T{t};HHHH"));
+            assert!((tracked - normal - 3.0 * advance * (t - 1.0)).abs() < 1e-6, "\\T{t}: {tracked} vs {normal}");
+        }
+        assert!((width("\\T1.55x;HHHH") - width("\\T1.55;HHHH")).abs() < 1e-9, "x multiplies the normal spacing");
+        assert!((width("\\T2;\\T1.5x;HHHH") - width("\\T3;HHHH")).abs() < 1e-9, "x multiplies the current tracking");
+        // Only the text after the code, up to the end of its group, is tracked.
+        let grouped = width("{\\T2;HH}HH");
+        assert!(width("{HH}HH") < grouped && grouped < width("\\T2;HHHH"), "{grouped}");
+    }
+
+    /// Tracked text takes more room, so it wraps sooner; spaces between words are tracked too.
+    #[test]
+    fn tracked_text_wraps_by_its_tracked_width() {
+        let one_line = lay("HHH HHH HHH", 0.0).bounds;
+        let column = (one_line.max.x - one_line.min.x) * 1.1;
+        assert_eq!(lay("HHH HHH HHH", column).lines.len(), 1);
+        assert!(lay("\\T2;HHH HHH HHH", column).lines.len() > 1, "twice as wide, it no longer fits");
+    }
+
+    /// Tracking spreads every step from one character to the next, also the steps out of a text
+    /// segment: from the last letter of a word to the space after it, and across a format change
+    /// inside a word. Only the line's last character keeps its own width, so a line is
+    /// `(factor − 1) · (width − last character's width)` wider. In both layouts (the paragraph
+    /// one runs for `\p` codes).
+    #[test]
+    fn tracking_spreads_the_steps_between_words_and_across_format_changes() {
+        let width = |s: &str| {
+            let b = lay(s, 0.0).bounds;
+            b.max.x - b.min.x
+        };
+        // The block is as wide as its drawing, so without one drawn H the steps are left.
+        let h = width("H");
+        for para in ["", "\\pxi0;"] {
+            for text in ["HHH HHH", "HH{\\C1;H}H", "H{\\C1;H} H"] {
+                for t in [2.0, 0.8] {
+                    let normal = width(&format!("{para}{text}"));
+                    let tracked = width(&format!("{para}\\T{t};{text}"));
+                    assert!((tracked - normal - (t - 1.0) * (normal - h)).abs() < 1e-6, "{para}{text} \\T{t}: {tracked} vs {normal}");
+                }
+            }
+        }
+    }
+
+    /// The box a tracked segment is measured by is the box of what it draws: lines wrap and are
+    /// justified by it, and the next segment of the word follows after the tracked step.
+    #[test]
+    fn tracked_text_is_measured_by_its_drawing() {
+        let f = Fmt { font: TextFont::Stroke, height: 10.0, color: None, under: false, over: false, wf: 1.0, tracking: 2.0, oblique: 0.0, valign: 1 };
+        let near = |a: Bounds2, b: Bounds2| [(a.min, b.min), (a.max, b.max)].iter().all(|(p, q)| (p.x - q.x).hypot(p.y - q.y) < 1e-9);
+        let text = Seg::Text("nAg".to_string());
+        let drawn = crate::ink_extent(&seg_shape(&text, &f, 0.0, &Allowance::new())).expect("draws");
+        let measured = seg_extent(&text, &f, &Measure::new()).expect("draws");
+        assert!(near(drawn, measured), "{drawn:?} vs {measured:?}");
+        // A word in two segments: the step out of the first one is tracked.
+        let (first, second) = (Seg::Text("nA".to_string()), Seg::Text("g".to_string()));
+        let mut drawn = seg_shape(&first, &f, 0.0, &Allowance::new());
+        drawn.extend(seg_shape(&second, &f, seg_width(&first, &f) + seg_trail(&first, &f), &Allowance::new()));
+        let drawn = crate::ink_extent(&drawn).expect("draws");
+        let word = word_extent(&[(first, 0), (second, 0)], |_| &f, &Measure::new()).expect("draws");
+        assert!(near(drawn, word), "{drawn:?} vs {word:?}");
+    }
+
+    /// The format allows tracking from 0.75 to 4 times: a value outside is held to the nearest end, and
+    /// one that isn't a positive number is ignored.
+    #[test]
+    fn tracking_is_held_to_the_formats_range() {
+        let width = |s: &str| {
+            let b = lay(s, 0.0).bounds;
+            b.max.x - b.min.x
+        };
+        assert!((width("\\T10;HHHH") - width("\\T4;HHHH")).abs() < 1e-9);
+        assert!((width("\\T0.1;HHHH") - width("\\T0.75;HHHH")).abs() < 1e-9);
+        for ignored in ["\\T0;HHHH", "\\T-2;HHHH", "\\Tabc;HHHH", "\\TNaN;HHHH"] {
+            assert!((width(ignored) - width("HHHH")).abs() < 1e-9, "{ignored}");
+        }
+    }
+
+    /// Tracking moves letters, not the marks on them: a combining mark stays with its letter, and
+    /// right-to-left text, shaped as a whole, keeps its normal spacing.
+    #[test]
+    fn tracking_keeps_marks_on_their_letters_and_leaves_right_to_left_text() {
+        assert_eq!(track_clusters("e\u{301}x\u{200D}y"), ["e\u{301}", "x\u{200D}", "y"]);
+        assert_eq!(track_clusters("a"), ["a"]);
+        assert!(track_clusters("").is_empty());
+        let base =
+            Fmt { font: TextFont::Stroke, height: 1.0, color: None, under: false, over: false, wf: 1.0, tracking: 2.0, oblique: 0.0, valign: 1 };
+        let hebrew = "\u{5E9}\u{5DC}\u{5D5}\u{5DD}";
+        assert!(!tracked(&base, hebrew));
+        assert!((text_width_in(&base, hebrew) - text_width(&base.font, hebrew, 1.0, 1.0)).abs() < 1e-12);
+        assert!(tracked(&base, "HH"));
+    }
+
+    /// Tracking spreads what a reader sees as characters: grapheme clusters, so a joined emoji,
+    /// a flag, Thai sara am on its consonant and a Devanagari vowel sign on its letter are each
+    /// shaped and moved as one. An invisible format character stays with the one before it.
+    #[test]
+    fn tracking_keeps_each_grapheme_cluster_whole() {
+        let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+        assert_eq!(track_clusters(&format!("{family}x")), [family, "x"]);
+        assert_eq!(track_clusters("\u{1F1EE}\u{1F1F3}a"), ["\u{1F1EE}\u{1F1F3}", "a"]);
+        assert_eq!(track_clusters("\u{E01}\u{E48}\u{E33}\u{E02}"), ["\u{E01}\u{E48}\u{E33}", "\u{E02}"]);
+        assert_eq!(track_clusters("\u{915}\u{93E}\u{916}"), ["\u{915}\u{93E}", "\u{916}"]);
+        assert_eq!(track_clusters("a\u{200B}b\u{200E}"), ["a\u{200B}", "b\u{200E}"]);
+    }
+
+    /// Right-to-left words keep their normal spacing under tracking, and so do the spaces next to
+    /// them; a left-to-right word on the same line is still spread. In both layouts.
+    #[test]
+    fn tracking_leaves_the_spaces_beside_right_to_left_words() {
+        let width = |s: &str| {
+            let b = lay(s, 0.0).bounds;
+            b.max.x - b.min.x
+        };
+        let hebrew = "\u{5E9}\u{5DC}\u{5D5}\u{5DD} \u{5E2}\u{5D5}\u{5DC}\u{5DD}";
+        let hhh = crate::text_width(&TextFont::Stroke, "HHH", 1.0, 1.0);
+        let h = crate::text_width(&TextFont::Stroke, "H", 1.0, 1.0);
+        for para in ["", "\\pxi0;"] {
+            for t in [2.0, 0.8] {
+                let (normal, tracked) = (width(&format!("{para}{hebrew}")), width(&format!("{para}\\T{t};{hebrew}")));
+                assert!((tracked - normal).abs() < 1e-9, "{para}\\T{t}: {tracked} vs {normal}");
+                // HHH's steps are spread, the last one into the space too; the space is not.
+                let mixed = format!("HHH {hebrew}");
+                let (normal, tracked) = (width(&format!("{para}{mixed}")), width(&format!("{para}\\T{t};{mixed}")));
+                assert!((tracked - normal - (t - 1.0) * hhh).abs() < 1e-6, "{para}\\T{t} mixed: {tracked} vs {normal}");
+                // The space after a Hebrew word isn't spread either; HHH ends the line, so its last
+                // H keeps its own width.
+                let mixed = format!("{hebrew} HHH");
+                let (normal, tracked) = (width(&format!("{para}{mixed}")), width(&format!("{para}\\T{t};{mixed}")));
+                assert!((tracked - normal - (t - 1.0) * (hhh - h)).abs() < 1e-6, "{para}\\T{t} after Hebrew: {tracked} vs {normal}");
+            }
+        }
+    }
+
+    /// A tracked segment is shaped a character at a time, each within its own shaping cap: it
+    /// stops shaping once it has outgrown what is left of the layout's allowance, so a long
+    /// tracked line can't hold many times the allowance before the layout drops it.
+    #[test]
+    fn a_tracked_segment_stops_shaping_past_the_allowance_left() {
+        let f = Fmt { font: TextFont::Stroke, height: 1.0, color: None, under: false, over: false, wf: 1.0, tracking: 2.0, oblique: 0.0, valign: 1 };
+        let text = Seg::Text("H".repeat(40));
+        let whole = seg_shape(&text, &f, 0.0, &Allowance::new());
+        let one = Allowance::cost(&seg_shape(&Seg::Text("H".into()), &f, 0.0, &Allowance::new()));
+        assert_eq!(Allowance::cost(&whole), 40 * one, "with room, every character is shaped");
+        let budget = Allowance(5 * one);
+        let cut = seg_shape(&text, &f, 0.0, &budget);
+        assert_eq!(Allowance::cost(&cut), 6 * one, "it stops one character past the budget");
+        assert!(!Allowance(5 * one).charge(&cut), "and the layout then drops the segment");
     }
 
     /// The points of all the segments of one layout are charged against one allowance.
@@ -1127,8 +1455,28 @@ mod tests {
 
     /// The width factor of the last format `parse` derived.
     fn last_wf(contents: &str, base_wf: f64) -> f64 {
-        let base = Fmt { font: TextFont::Stroke, height: 1.0, color: None, under: false, over: false, wf: base_wf, oblique: 0.0, valign: 1 };
+        let base =
+            Fmt { font: TextFont::Stroke, height: 1.0, color: None, under: false, over: false, wf: base_wf, tracking: 1.0, oblique: 0.0, valign: 1 };
         parse(contents, base).1.last().map_or(f64::NAN, |f| f.wf)
+    }
+
+    /// The tracking of the last format `parse` derived.
+    fn last_tracking(contents: &str) -> f64 {
+        let base =
+            Fmt { font: TextFont::Stroke, height: 1.0, color: None, under: false, over: false, wf: 1.0, tracking: 1.0, oblique: 0.0, valign: 1 };
+        parse(contents, base).1.last().map_or(f64::NAN, |f| f.tracking)
+    }
+
+    /// `\T2x;` multiplies the current tracking, as `\W2x;` does the width factor; the product is
+    /// held to the format's 0.75..=4.
+    #[test]
+    fn tracking_x_is_relative() {
+        assert_eq!(last_tracking("\\T2;a"), 2.0, "absolute sets it");
+        assert_eq!(last_tracking("\\T2;\\T1.5x;a"), 3.0, "x multiplies the current tracking");
+        assert_eq!(last_tracking("\\T1.5X;a"), 1.5, "capital X too, from the normal spacing");
+        assert_eq!(last_tracking(&"\\T3x;".repeat(10)), 4.0, "a long chain stays in range");
+        assert_eq!(last_tracking("\\T2;\\T0.1x;a"), 0.75);
+        assert_eq!(last_tracking("\\Tx;\\T0x;\\T-2x;a"), 1.0, "nothing to read, or not positive: ignored");
     }
 
     #[test]
@@ -1220,6 +1568,10 @@ mod tests {
         let l = lay("A{\\C1;B}C", 0.0);
         let cols: Vec<Option<MTextColor>> = l.pieces.iter().map(|p| p.color).collect();
         assert_eq!(cols, vec![None, Some(MTextColor::Aci(1)), None]);
+        let l = lay("{\\C256;B}{\\C0;C}{\\C257;D}", 0.0);
+        let cols: Vec<Option<MTextColor>> = l.pieces.iter().map(|p| p.color).collect();
+        assert_eq!(cols.first(), Some(&Some(MTextColor::Aci(256))), "ByLayer is kept");
+        assert!(cols.iter().skip(1).all(Option::is_none), "ByBlock and out of range use the object's colour: {cols:?}");
         let l = lay("\\c16711680;R", 0.0);
         assert_eq!(l.pieces.first().map(|p| p.color), Some(Some(MTextColor::Rgb(0x00FF_0000))));
     }
@@ -1359,7 +1711,8 @@ mod tests {
         // as wide as the word laid out in one piece (up to kerning).
         let pieces = split_thai(vec![(Seg::Text(text.to_string()), 0)]);
         if one.pieces.iter().any(|p| !p.shaped.glyphs.is_empty()) {
-            let base = Fmt { font: TextFont::Stroke, height: 1.0, color: None, under: false, over: false, wf: 1.0, oblique: 0.0, valign: 1 };
+            let base =
+                Fmt { font: TextFont::Stroke, height: 1.0, color: None, under: false, over: false, wf: 1.0, tracking: 1.0, oblique: 0.0, valign: 1 };
             let sum: f64 = pieces.iter().flatten().map(|(seg, _)| seg_width(seg, &base)).sum();
             assert!((sum - wide).abs() < 0.01 * wide, "{sum} {wide}");
         }

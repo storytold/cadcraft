@@ -835,7 +835,9 @@ version = "0.22.1"
 dependencies = [
  "cadcraft-color",
  "cadcraft-geom",
+ "craft-cfb",
  "craft-dxf",
+ "craft-image-codecs",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -947,6 +949,8 @@ dependencies = [
  "cadcraft-fonts",
  "cadcraft-geom",
  "craft-image-codecs",
+ "craft-metafile",
+ "kurbo",
  "lyon_tessellation",
  "rayon",
  "serde_json",
@@ -957,6 +961,7 @@ dependencies = [
 name = "cadcraft-ui-egui"
 version = "0.22.1"
 dependencies = [
+ "arboard",
  "cadcraft-color",
  "cadcraft-doc",
  "cadcraft-engine",
@@ -1487,6 +1492,11 @@ dependencies = [
 ]
 
 [[package]]
+name = "craft-cfb"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=85856141f16244b6487273426b6b72973bc1225c#85856141f16244b6487273426b6b72973bc1225c"
+
+[[package]]
 name = "craft-cloud-ui"
 version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=85856141f16244b6487273426b6b72973bc1225c#85856141f16244b6487273426b6b72973bc1225c"
@@ -1743,6 +1753,17 @@ dependencies = [
  "craft-tiff",
  "quick-xml 0.41.0",
  "serde",
+]
+
+[[package]]
+name = "craft-metafile"
+version = "0.1.0"
+source = "git+https://github.com/storytold/craft-libs?rev=85856141f16244b6487273426b6b72973bc1225c#85856141f16244b6487273426b6b72973bc1225c"
+dependencies = [
+ "encoding_rs",
+ "image",
+ "kurbo",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
