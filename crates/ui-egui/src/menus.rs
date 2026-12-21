@@ -95,6 +95,7 @@ pub const UI_COMMANDS: &[(&str, &str, &[&str], Option<&str>)] = &[
     ("ui.toggle.quickcalc", "QuickCalc", &["Window", "QuickCalc"], Some("Cmd+8")),
     ("ui.panel.quickcalc", "QuickCalc", &[], None),
     ("ui.toggle.systemcursor", "Show System Cursor", &["View", "Accessibility", "Show System Cursor"], None),
+    ("ui.toggle.layoutmode", "Layout Mode", &["View", "Layout Mode"], None),
     ("ui.animations.system", "Use System Setting", &["View", "Accessibility", "Animation Effects", "Use System Setting"], None),
     ("ui.animations.on", "On", &["View", "Accessibility", "Animation Effects", "On"], None),
     ("ui.animations.off", "Off", &["View", "Accessibility", "Animation Effects", "Off"], None),
@@ -320,6 +321,10 @@ fn run_ui_toggle_command(app: &mut CadApp, id: &str, params: &Value) -> Option<R
         }
         "ui.toggle.cmdline" => {
             toggle(&mut app.ui.show_command_line, params);
+            Ok(Value::Null)
+        }
+        "ui.toggle.layoutmode" => {
+            toggle(&mut app.canvas.layout.on, params);
             Ok(Value::Null)
         }
         "ui.toggle.systemcursor" => {
@@ -1111,6 +1116,7 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     enum QueuedShortcut {
         Command { id: String, from_clipboard: bool },
         PasteTable(String),
+        PasteImage(Vec<u8>),
     }
 
     let mut queue: Vec<QueuedShortcut> = Vec::new();
@@ -1129,6 +1135,7 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
                 pasted_table = true;
                 queue.push(QueuedShortcut::PasteTable(tsv));
             }
+            crate::clipboard::ShortcutAction::PasteImage(png) => queue.push(QueuedShortcut::PasteImage(png)),
         }
     }
     ctx.input_mut(|i| {
@@ -1144,6 +1151,13 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
             QueuedShortcut::PasteTable(tsv) => {
                 app.cmd.buffer.clear();
                 if let Err(e) = app.session.start_paste_table(&tsv, None) {
+                    app.session.echo(e.to_string());
+                }
+                continue;
+            }
+            QueuedShortcut::PasteImage(png) => {
+                app.cmd.buffer.clear();
+                if let Err(e) = app.session.start_paste_image(&png) {
                     app.session.echo(e.to_string());
                 }
                 continue;

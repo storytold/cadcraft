@@ -127,7 +127,7 @@ mod tests {
         );
         let u = Unknown {
             dxf_type: "OLE2FRAME".into(),
-            tags: vec![tag(10, "-1.7e308"), tag(20, "0"), tag(11, "1.7e308"), tag(21, "10")],
+            tags: vec![tag(10, "-1.7e308"), tag(20, "0"), tag(11, "1.7e308"), tag(21, "10"), tag(310, &"AB".repeat(8))],
             graphics: vec![line],
         };
         let mut d = Drawing::new_imperial();
