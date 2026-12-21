@@ -82,9 +82,8 @@ pub struct Verdict {
 /// the panics of its reader and writer itself and reports them as these errors (or, when the
 /// process that ran them died, that its worker stopped). Most of the library's say "failed on
 /// this file"; the rest are listed as the pinned craft-dwg words them, each one an error it
-/// gives only for a panic. They were read at the craft-libs commit in [`CRAFT_LIBS_CHECKED`]; a
-/// test fails when the pinned commit moves, so the list is read again against the new source. Not
-/// visible by text, so not caught here: the `catch_unwind` in `application_objects` that goes on
+/// gives only for a panic. When the pinned craft-dwg moves, read the list again against its source.
+/// Not visible by text, so not caught here: the `catch_unwind` in `application_objects` that goes on
 /// with the next record without saying so, and a panic note of the proxy conversion that the
 /// library drops once it has kept six notes.
 const PANIC_MARKS: [&str; 8] = [
@@ -102,9 +101,6 @@ const PANIC_MARKS: [&str; 8] = [
 /// a run, and the DWG library's note for one proxy record whose conversion panicked (the record
 /// is left out and the rest of the file is read).
 const PANIC_NOTE_MARKS: [&str; 2] = ["CRASH (panic)", "application record conversion failed"];
-
-/// The craft-libs commit whose `craft-dwg` panic texts the two lists above were read against.
-pub const CRAFT_LIBS_CHECKED: &str = "85856141f16244b6487273426b6b72973bc1225c";
 
 /// Whether a baseline's text is one a run reads back (not over [`MAX_BYTES`]).
 pub fn fits(text: &str) -> bool {

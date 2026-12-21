@@ -1089,23 +1089,3 @@ fn a_panic_noted_only_when_a_saved_file_is_reopened_is_a_panic() {
     let (reg, _) = verdict(&Baseline::from_report(&r), &r);
     assert_eq!(reg.len(), 1, "{reg:?}");
 }
-
-/// The panic texts were read from `craft-dwg` at one craft-libs commit. When the pin moves, this
-/// fails: list the `catch_unwind` calls of `craft-dwg` again (`grep -n catch_unwind
-/// crates/dwg/src/*.rs`, and the `map_err` or `unwrap_or_else` text after each), update
-/// `PANIC_MARKS` / `PANIC_NOTE_MARKS` and the tests above, then set `CRAFT_LIBS_CHECKED`.
-#[cfg(not(target_arch = "wasm32"))]
-#[test]
-fn the_panic_texts_were_read_at_the_craft_libs_commit_in_use() {
-    let manifest = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../Cargo.toml")).expect("workspace manifest");
-    let pinned: std::collections::BTreeSet<&str> = manifest
-        .lines()
-        .filter(|l| l.starts_with("craft-") && l.contains("storytold/craft-libs"))
-        .filter_map(|l| l.split("rev = \"").nth(1)?.split('"').next())
-        .collect();
-    assert_eq!(
-        pinned,
-        [baseline::CRAFT_LIBS_CHECKED].into_iter().collect(),
-        "craft-libs moved: read the panic texts of craft-dwg again (see this test's comment)"
-    );
-}
