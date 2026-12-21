@@ -110,20 +110,24 @@ impl Rasters {
     /// A reference to this very set of loaded images that doesn't keep their pixels alive
     /// ([`RastersRef::is`]).
     pub fn downgrade(&self) -> RastersRef {
-        RastersRef(Arc::downgrade(&self.0))
+        RastersRef { files: Arc::downgrade(&self.files), ole: Arc::downgrade(&self.ole) }
     }
 }
 
 /// A set of loaded images, by identity, without keeping it alive ([`Rasters::downgrade`]).
 #[derive(Clone, Default)]
-pub struct RastersRef(Weak<BTreeMap<String, Arc<Raster>>>);
+pub struct RastersRef {
+    files: Weak<BTreeMap<String, Arc<Raster>>>,
+    ole: Weak<BTreeMap<OleKey, Arc<Raster>>>,
+}
 
 impl RastersRef {
-    /// Whether `r` holds this very set of loaded images (not merely an equal one: `==` is always
-    /// true for rasters). Loading or dropping an image while a copy is kept makes a new set; the
-    /// set's allocation outlives it while this reference does, so no other set can take its place.
+    /// Whether `r` holds this very set of loaded images and OLE pictures (not merely an equal one:
+    /// `==` is always true for rasters). Loading or dropping one while a copy is kept makes a new
+    /// set; each set's allocation outlives it while this reference does, so no other set can take
+    /// its place.
     pub fn is(&self, r: &Rasters) -> bool {
-        Weak::as_ptr(&self.0) == Arc::as_ptr(&r.0)
+        Weak::as_ptr(&self.files) == Arc::as_ptr(&r.files) && Weak::as_ptr(&self.ole) == Arc::as_ptr(&r.ole)
     }
 }
 
