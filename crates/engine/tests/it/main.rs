@@ -284,6 +284,7 @@ mod wblock_pick;
 mod window_rotated_text;
 mod wipeout_grips;
 mod xclip;
+mod xclip_grips;
 mod xdata_api;
 mod xdata_follows_entity;
 mod zoom_keywords;

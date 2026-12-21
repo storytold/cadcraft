@@ -164,7 +164,11 @@ fn base_point(s: &Session, cmd: &str, p: &Value, hs: &[Handle]) -> Result<Vec2> 
 /// The displayed grip's planar point and its Z, when the entity has one.
 pub(super) fn shown_grip_location(d: &Drawing, e: &Entity, index: usize, view: Option<f64>) -> Option<(Vec2, Option<f64>)> {
     let kind = d.anno_shown_in(e, view);
-    let point = kind.grips().get(index).copied()?;
+    let Some(point) = kind.grips().get(index).copied() else {
+        // A clipped reference's boundary vertex: it lies on the reference's plane.
+        let EntityKind::Insert(i) = &e.kind else { return None };
+        return Some((shown_grips(d, e, view).get(index).copied()?, Some(i.insert.z)));
+    };
     Some((point, grip_z(&kind, index)))
 }
 
