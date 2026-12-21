@@ -133,12 +133,13 @@ RFC-0020; открыт один PR из форка — #3937 (`feat/collab-adapt
   `Session` (ordered submit, scope locks с TTL, lock-free `crdt.*`, join от
   persistent counter, реплики от relay), `Presence`, `Invites`,
   `Conversations`, `Texts`, `MockHub`, `NoLive`. Пока PR не влиты, адаптер
-  пинит их по ADR-0016 §3 из форка `copoka/craft-libs`: `craft-live`,
-  `craft-crdt` и `craft-live-relay` — `rev = 83724dbd…`, merge-коммит
+  пинит их по ADR-0016 §3 из `storytold/craft-libs` на `rev = 83724dbd…`
+  (голова PR #8201, `refs/pull/8201/head`; CI `git-sources` принимает только
+  storytold): `craft-live`, `craft-crdt` и `craft-live-relay` — merge-коммит
   #8139 `a2dacd5e` и #8201 `410d71b4` над `bd573ed6`. Один rev обязателен:
   `craft-crdt`/`craft-live-relay` тянут `craft-live` через `path`, и два rev
   дали бы вторую копию `craft_live` и рассыпали бы типы `Session`. После
-  мержа пин переезжает на `storytold/craft-libs`.
+  мержа пин переезжает на merge-коммит в `storytold/main`.
 - `Texts` работает на общем `craft-crdt` (инкремент 24), серверная половина
   `LiveRelay` — на общем `craft-live-relay` (инкремент 25); журнал, стор,
   endpoint/TLS, метрики и компакция остаются app-local (инкременты 26–31).

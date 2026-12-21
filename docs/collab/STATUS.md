@@ -1727,3 +1727,34 @@
   обе ветки запушены в форк `copoka/cadcraft`; behind `origin/main` — 0,
   #3937 `MERGEABLE` на новой голове; #4091 не трогалась (голову ведёт
   pr-agent), #3935 `MERGED`.
+
+## 5.66 — 2026-12-21 — пин live-крейтов переведён на `storytold/craft-libs`; дрейф `main` `7bcc872f` в #3937
+
+- CI run `50707867273` (голова `92e724ed`) упал в job `git-sources`: git
+  dependency outside `https://github.com/storytold/` —
+  `copoka/craft-libs?rev=83724dbd…` (`craft-live`, `craft-crdt`,
+  `craft-live-relay`). Тот же rev достижим в `storytold/craft-libs`
+  (`refs/pull/8201/head == 83724dbd`) — прецедент pdfcraft (§«The CI
+  git-source gate — one git source, storytold»).
+- `Cargo.toml`: три пина `copoka/craft-libs` → `storytold/craft-libs`, rev тот
+  же `83724dbd82aaa851b807a96b477b43b33e072052`; комментарий дополнен (пин —
+  голова #8201 в storytold). `Cargo.lock` пересобран на `agents` (`cargo
+  metadata`): изменены только три `source`-строки; `copoka` в
+  `Cargo.toml`/`Cargo.lock` нет, все 83 `git+`-строки — `storytold/`.
+  `docs/collab/adapters.md` — та же формулировка пина.
+- Дрейф `origin/main` `7bcc872f` (+49 после `8ba4ac54`: layout mode, pagesetup
+  multi, zh-TW i18n, craft-fonts `c1db6d1`, 47 файлов +3283/−97; `Cargo.lock`
+  +`arboard`). Коммит `2626bb84` (пин), затем merge `4558a9de` (`--no-ff`,
+  родители `2626bb84`, `7bcc872f`): `.github/workflows/nightly.yml`
+  (modify/delete) — дерево truth, `Cargo.lock` (dependencies
+  `cadcraft-ui-egui`) — объединение (`arboard` + `cadcraft-collab`/
+  `cadcraft-collab-client`); `.github` diff к truth-родителю пуст, `Cargo.lock`
+  diff к `2626bb84` — только `arboard`; `merge-tree HEAD origin/main` rc=0,
+  behind 0.
+- Проверки на `agents`: `cargo metadata --locked --format-version 1` — EXIT=0;
+  все `git+` в `Cargo.lock` — `storytold/`. Гейт (env §5.44): `cargo xtask ci`
+  на `4558a9de` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm),
+  nextest 7632 passed, 24 skipped; live-крейты собраны из storytold.
+- Truth `collab/integration` ff на docs-голову `feat/collab-adapter-cadcraft`,
+  обе ветки запушены в форк `copoka/cadcraft`; #3937 `MERGEABLE`, `.github`,
+  прочие пины и #4091 не тронуты.
