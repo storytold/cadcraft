@@ -560,9 +560,8 @@ mod hit_geom_cache {
         let in_scope = CURRENT.get().is_some_and(|(d_at, f_at, f_len, _)| (d_at, f_at, f_len) == here);
         let large_key = (generation, key);
         if in_scope
-            && let Some(hit) = LARGE.with_borrow(|l| {
-                l.as_ref().filter(|(k, entry)| *k == large_key && entry.is_for(e, &anno, paper)).map(|(_, entry)| entry.hit.clone())
-            })
+            && let Some(hit) = LARGE
+                .with_borrow(|l| l.as_ref().filter(|(k, entry)| *k == large_key && entry.is_for(e, &anno, paper)).map(|(_, entry)| entry.hit.clone()))
         {
             return hit;
         }
@@ -3381,7 +3380,13 @@ mod hit_geom_cache_tests {
         let builds = std::cell::Cell::new(0);
         let build = || {
             builds.set(builds.get() + 1);
-            hit_geom_cache::Hit { list: Default::default(), image_tris: Vec::new(), polys: Default::default(), bounds: Bounds2::EMPTY, text: Vec::new() }
+            hit_geom_cache::Hit {
+                list: Default::default(),
+                image_tris: Vec::new(),
+                polys: Default::default(),
+                bounds: Bounds2::EMPTY,
+                text: Vec::new(),
+            }
         };
         let _ = hit_geom_cache::get(&d, &e, 0.1, &[], build);
         cadcraft_fonts::ttf::register("hit-geom-cache-test.ttf", Vec::new());
@@ -3403,7 +3408,13 @@ mod hit_geom_cache_tests {
         let builds = std::cell::Cell::new(0);
         let build = || {
             builds.set(builds.get() + 1);
-            hit_geom_cache::Hit { list: Default::default(), image_tris: Vec::new(), polys: Default::default(), bounds: Bounds2::EMPTY, text: Vec::new() }
+            hit_geom_cache::Hit {
+                list: Default::default(),
+                image_tris: Vec::new(),
+                polys: Default::default(),
+                bounds: Bounds2::EMPTY,
+                text: Vec::new(),
+            }
         };
         let frozen: Vec<String> = Vec::new();
         let _ = hit_geom_cache::get(&d, &large, 0.1, &frozen, build);
@@ -3433,7 +3444,13 @@ mod hit_geom_cache_tests {
         let builds = std::cell::Cell::new(0);
         let build = || {
             builds.set(builds.get() + 1);
-            hit_geom_cache::Hit { list: Default::default(), image_tris: Vec::new(), polys: Default::default(), bounds: Bounds2::EMPTY, text: Vec::new() }
+            hit_geom_cache::Hit {
+                list: Default::default(),
+                image_tris: Vec::new(),
+                polys: Default::default(),
+                bounds: Bounds2::EMPTY,
+                text: Vec::new(),
+            }
         };
         let e = d.entity(h).unwrap().clone();
         let _ = hit_geom_cache::get(&d, &e, 0.1, &[], build);
