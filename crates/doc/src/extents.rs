@@ -955,7 +955,9 @@ fn bounds_in<'a>(
             b
         }
         EntityKind::MLeader(m) => {
-            let mut b = Bounds2::from_points(m.leaders.iter().flatten().map(|v| v.xy()).chain(std::iter::once(m.landing.xy())));
+            let mut b = Bounds2::from_points(
+                m.leaders.iter().flatten().map(|v| v.xy()).chain(m.leader_ends.iter().map(|v| v.xy())).chain(std::iter::once(m.landing.xy())),
+            );
             if let Some(t) = &m.text {
                 b.add(t.insert.xy());
                 if !blank(&t.contents) {
@@ -1178,6 +1180,7 @@ mod tests {
         };
         let ml = crate::MLeader {
             leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0)]],
+            leader_ends: Vec::new(),
             landing: Vec3::new(25.0, 0.0, 0.0),
             dogleg: 0.45,
             text: Some(mtext.clone()),
@@ -1422,6 +1425,7 @@ mod tests {
             crate::Handle(4),
             EntityKind::MLeader(crate::MLeader {
                 leaders: vec![vec![Vec3::ZERO]],
+                leader_ends: Vec::new(),
                 landing: Vec3::new(1.0, 0.0, 0.0),
                 dogleg: 0.45,
                 text: None,

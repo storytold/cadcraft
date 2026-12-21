@@ -423,6 +423,7 @@ impl EntityKind {
                 for l in &mut ml.leaders {
                     l.iter_mut().for_each(t3);
                 }
+                ml.leader_ends.iter_mut().for_each(t3);
                 t3(&mut ml.landing);
                 // Scaled whole, as AutoCAD scales it: the arrowhead and dogleg with the text.
                 ml.arrow_size *= s;
@@ -668,7 +669,13 @@ impl EntityKind {
             EntityKind::Dimension(d) => vec![d.p13.xy(), d.p14.xy(), d.defpt.xy(), d.text_mid.xy()],
             EntityKind::MLine(m) => m.points(),
             EntityKind::Leader(l) => l.vertices.iter().map(|v| v.xy()).collect(),
-            EntityKind::MLeader(m) => m.leaders.iter().flat_map(|l| l.iter().map(|v| v.xy())).chain(std::iter::once(m.landing.xy())).collect(),
+            EntityKind::MLeader(m) => m
+                .leaders
+                .iter()
+                .flat_map(|l| l.iter().map(|v| v.xy()))
+                .chain(m.leader_ends.iter().map(|v| v.xy()))
+                .chain(std::iter::once(m.landing.xy()))
+                .collect(),
             EntityKind::Hatch(h) => {
                 let b = Bounds2::from_points(h.loops.iter().flat_map(|l| l.vertices.iter().map(|v| v.p)));
                 vec![b.center()]

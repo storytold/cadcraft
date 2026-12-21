@@ -143,6 +143,7 @@ fn many_attributes_are_written_without_comparing_every_pair_with_the_definitions
     };
     let m = MLeader {
         leaders: vec![vec![Vec3::ZERO]],
+        leader_ends: Vec::new(),
         landing: Vec3::new(10.0, 0.0, 0.0),
         dogleg: 1.0,
         text: None,

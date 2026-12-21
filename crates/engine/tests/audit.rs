@@ -238,6 +238,7 @@ fn many_objects_naming_missing_styles_audit_quickly() {
     let mleader = |style: String| {
         EntityKind::MLeader(MLeader {
             leaders: vec![vec![Vec3::ZERO, Vec3::new(1.0, 1.0, 0.0)]],
+            leader_ends: Vec::new(),
             landing: Vec3::new(2.0, 1.0, 0.0),
             dogleg: 0.5,
             text: None,

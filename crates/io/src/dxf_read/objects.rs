@@ -265,6 +265,7 @@ impl<'a> Objects<'a> {
             let text_style = t.s(342).and_then(|sh| rx.styles.get(&sh.trim().to_ascii_uppercase()).cloned()).filter(|n| !n.is_empty());
             let st = MLeaderStyle {
                 name: name.clone(),
+                arrow_block: t.s(341).and_then(|h| rx.brs.get(&h.trim().to_ascii_uppercase()).cloned()).filter(|n| !n.is_empty()).unwrap_or_default(),
                 arrow_size: num(44, def.arrow_size, 0.0),
                 text_height: t.f(45).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(def.text_height),
                 landing_gap: num(42, def.landing_gap, 0.0),

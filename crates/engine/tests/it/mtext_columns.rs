@@ -108,6 +108,7 @@ fn scale_scales_multileader_text_width_and_columns() {
     let mut s = Session::new();
     let ml = MLeader {
         leaders: Vec::new(),
+        leader_ends: Vec::new(),
         landing: Default::default(),
         dogleg: 1.0,
         text: Some(text),

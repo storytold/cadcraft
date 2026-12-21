@@ -11,7 +11,7 @@ use super::{
     Builder, Ctx, DimGeometry, Drawing, Entity, EntityKind, Handle, Ink, Mat3, Polyline, Prim, Vec2, dim, fill, hatch, linetype, linetype_text,
     mline, point, table, tolerance, wide,
 };
-use cadcraft_geom::Segment;
+use cadcraft_geom::{Bounds2, Segment};
 
 /// The layer `e` is drawn on, as an index in the layer table: layer 0 inside a block is the
 /// block reference's layer.
@@ -338,7 +338,7 @@ fn draw_leader_arrow(b: &mut Builder, ctx: &Ctx, leader: &cadcraft_doc::Leader, 
     if !leader.arrow {
         return;
     }
-    let (kind, size) = leader_arrow(ctx.d, leader);
+    let (kind, size) = leader_arrow(ctx, leader);
     let arrow = dim::arrowhead(kind, *tip, (*tip - *next).normalized(), size);
     if !b.straight || !kind.has_curved_outline() {
         for outline in &arrow.lines {
@@ -416,9 +416,61 @@ fn thin_runs(p: &cadcraft_doc::LwPolyline) -> Vec<cadcraft_doc::LwPolyline> {
 }
 
 /// `own`: the leader's transparency without its locked-layer fade, for its block content.
+fn clip_mleader_to_block(d: &Drawing, ins: &cadcraft_doc::Insert, pts: &mut [Vec2]) {
+    if pts.len() < 2 {
+        return;
+    }
+    let Some(blk) = d.block(&ins.block) else { return };
+    let bounds = blk
+        .entities
+        .iter()
+        .filter(|e| {
+            e.common.visible
+                && !matches!(
+                    e.kind,
+                    EntityKind::AttDef(_) | EntityKind::Insert(_) | EntityKind::Dimension(_) | EntityKind::MLeader(_) | EntityKind::Unknown(_)
+                )
+        })
+        .fold(Bounds2::EMPTY, |b, e| b.union(&cadcraft_doc::entity_bounds(d, e, 1)));
+    let Some(inverse) = ins.transform(blk.base.xy()).inverse() else { return };
+    if bounds.is_empty() {
+        return;
+    }
+    let start_world = pts[pts.len() - 2];
+    let end_world = pts[pts.len() - 1];
+    let start = inverse.apply(start_world);
+    let end = inverse.apply(end_world);
+    if start == end || !bounds.contains(end) {
+        return;
+    }
+    let delta = end - start;
+    let axis = |a: f64, step: f64, low: f64, high: f64, enter: f64, exit: f64| {
+        if step.abs() <= f64::EPSILON {
+            return (a >= low && a <= high).then_some((enter, exit));
+        }
+        let t0 = (low - a) / step;
+        let t1 = (high - a) / step;
+        Some((enter.max(t0.min(t1)), exit.min(t0.max(t1))))
+    };
+    let Some((enter, exit)) = axis(start.x, delta.x, bounds.min.x, bounds.max.x, 0.0, 1.0) else { return };
+    let Some((enter, exit)) = axis(start.y, delta.y, bounds.min.y, bounds.max.y, enter, exit) else { return };
+    if enter > 0.0 && enter < exit && enter <= 1.0 {
+        pts[pts.len() - 1] = ins.transform(blk.base.xy()).apply(start + delta * enter);
+    }
+}
+
 fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeader, rgb: Ink, lw: f32, own: u8) {
+    let arrow = ctx
+        .d
+        .mleader_styles
+        .iter()
+        .find(|s| s.name.eq_ignore_ascii_case(&m.style))
+        .map_or(dim::Arrowhead::ClosedFilled, |s| dim::Arrowhead::parse(&s.arrow_block));
     // Straight or spline leader lines; block content draws like a block reference.
-    for pts in m.leader_paths() {
+    for mut pts in m.leader_paths() {
+        if let Some(ins) = &m.block {
+            clip_mleader_to_block(ctx.d, ins, &mut pts);
+        }
         // A spline leader draws a curve: a selection along a fence takes no chord of it. With
         // only two points it draws a straight line (`leader_paths` samples longer paths only).
         if b.straight && m.spline && pts.len() > 2 {
@@ -426,22 +478,32 @@ fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeade
         }
         b.polyline(ctx, rgb, lw, &pts);
         if let (Some(a), Some(n)) = (pts.first(), pts.get(1)) {
-            b.tris(ctx, rgb, &dim::arrow(*a, (*a - *n).normalized(), m.arrow_size));
+            let head = dim::arrowhead(arrow, *a, (*a - *n).normalized(), m.arrow_size);
+            if !b.straight || !arrow.has_curved_outline() {
+                for outline in &head.lines {
+                    b.polyline(ctx, rgb, lw, outline);
+                }
+            }
+            b.tris(ctx, rgb, &head.tris);
         }
     }
     if let Some(t) = &m.text {
         let land = m.landing.xy();
         let dir = if t.insert.x >= land.x { 1.0 } else { -1.0 };
-        b.polyline(ctx, rgb, lw, &[land, land + Vec2::new(m.dogleg * dir, 0.0)]);
+        if m.leader_ends.is_empty() {
+            b.polyline(ctx, rgb, lw, &[land, land + Vec2::new(m.dogleg * dir, 0.0)]);
+        }
         if b.opts.text {
             mtext(b, ctx, &e.common.layer, t, rgb, lw);
         }
     }
     if let Some(ins) = &m.block {
-        if m.dogleg > 0.0 && !m.leaders.is_empty() {
+        if m.leader_ends.is_empty() && m.dogleg > 0.0 && !m.leaders.is_empty() {
             let land = m.landing.xy();
             let dir = if ins.insert.x >= land.x { 1.0 } else { -1.0 };
-            b.polyline(ctx, rgb, lw, &[land, land + Vec2::new(m.dogleg * dir, 0.0)]);
+            let mut dogleg = [land, land + Vec2::new(m.dogleg * dir, 0.0)];
+            clip_mleader_to_block(ctx.d, ins, &mut dogleg);
+            b.polyline(ctx, rgb, lw, &dogleg);
         }
         insert(b, ctx, e, ins, rgb, own);
     }
@@ -639,9 +701,14 @@ fn table(b: &mut Builder, ctx: &Ctx, t: &cadcraft_doc::Table, rgb: Ink, lw: f32)
 /// style with the leader's own overrides applied (as a dimension applies its overrides):
 /// DIMLDRBLK ("" = closed filled), and DIMASZ × DIMSCALE (the drawing's DIMSCALE when the
 /// style's is 0). A leader whose style is missing draws with the default style's values.
-fn leader_arrow(d: &Drawing, l: &cadcraft_doc::Leader) -> (dim::Arrowhead, f64) {
-    let st = d.dim_style(&l.style).cloned().unwrap_or_default().with_overrides(&l.overrides);
-    let size = st.arrow_size * st.effective_scale(d.header.f64("DIMSCALE", 1.0));
+fn leader_arrow(ctx: &Ctx, l: &cadcraft_doc::Leader) -> (dim::Arrowhead, f64) {
+    let st = ctx.d.dim_style(&l.style).cloned().unwrap_or_default().with_overrides(&l.overrides);
+    let scale = if st.annotative {
+        if ctx.top == super::display::VIEWPORT_CONTENT { 1.0 / ctx.xf.scale_factor().max(1e-12) } else { ctx.d.current_anno_scale().factor() }
+    } else {
+        st.effective_scale(ctx.d.header.f64("DIMSCALE", 1.0))
+    };
+    let size = st.arrow_size * scale;
     (dim::Arrowhead::parse(&st.leader_arrow_block), size)
 }
 
@@ -654,4 +721,46 @@ fn leader_color_override(ctx: &Ctx, e: &Entity, l: &cadcraft_doc::Leader) -> Opt
     }
     let st = ctx.d.dim_style(&l.style).cloned().unwrap_or_default().with_overrides(&l.overrides);
     Some(style_ink(ctx, e, st.dim_line_color))
+}
+
+#[cfg(test)]
+mod mleader_tests {
+    use super::*;
+    use cadcraft_doc::{Block, Common, Insert};
+    use cadcraft_geom::Vec3;
+    use std::sync::Arc;
+
+    #[test]
+    fn block_leader_stops_at_transformed_block_boundary() {
+        let mut d = Drawing::new_imperial();
+        let mut block = Block::new("BOX");
+        for (i, (a, b)) in [
+            (Vec3::new(-2.0, -1.0, 0.0), Vec3::new(2.0, -1.0, 0.0)),
+            (Vec3::new(2.0, -1.0, 0.0), Vec3::new(2.0, 1.0, 0.0)),
+            (Vec3::new(2.0, 1.0, 0.0), Vec3::new(-2.0, 1.0, 0.0)),
+            (Vec3::new(-2.0, 1.0, 0.0), Vec3::new(-2.0, -1.0, 0.0)),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            block.entities.push(Entity {
+                handle: Handle(u64::try_from(i + 1).unwrap_or(1)),
+                common: Common::default(),
+                kind: EntityKind::Line(cadcraft_doc::Line { a, b }),
+            });
+        }
+        d.blocks.insert(block.name.clone(), Arc::new(block));
+        let ins = Insert {
+            block: "BOX".into(),
+            insert: Vec3::new(10.0, 0.0, 0.0),
+            scale: Vec3::new(2.0, 1.0, 1.0),
+            rotation: std::f64::consts::FRAC_PI_2,
+            ..Insert::default()
+        };
+        let mut points = [Vec2::new(10.0, 10.0), ins.insert.xy()];
+
+        clip_mleader_to_block(&d, &ins, &mut points);
+
+        assert!(points[1].near(Vec2::new(10.0, 4.0), 1e-9), "{:?}", points[1]);
+    }
 }

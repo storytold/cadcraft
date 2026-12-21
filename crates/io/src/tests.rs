@@ -687,6 +687,7 @@ fn many_multileaders_among_many_styles_save_quickly() {
     let mleader = |style: String, x: f64| {
         EntityKind::MLeader(MLeader {
             leaders: vec![vec![Vec3::new(x, 0.0, 0.0), Vec3::new(x + 1.0, 1.0, 0.0)]],
+            leader_ends: Vec::new(),
             landing: Vec3::new(x + 2.0, 1.0, 0.0),
             dogleg: 0.5,
             text: None,
@@ -723,6 +724,7 @@ fn a_multileaders_entity_groups_have_its_styles_landing_gap() {
     d.mleader_styles.push(MLeaderStyle { name: "Notes".into(), landing_gap: 0.5, ..MLeaderStyle::default() });
     let m = MLeader {
         leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 1.0, 0.0)]],
+        leader_ends: Vec::new(),
         landing: Vec3::new(2.0, 1.0, 0.0),
         dogleg: 0.5,
         text: None,
@@ -3510,6 +3512,7 @@ fn mleader_is_written_as_multileader() {
     };
     let m = cadcraft_doc::MLeader {
         leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0)]],
+        leader_ends: Vec::new(),
         landing: Vec3::new(10.0, 5.0, 0.0),
         dogleg: 2.0,
         text: Some(text),

@@ -13,6 +13,7 @@ fn spline_leader_and_block_content_are_written() {
     d.blocks.insert(blk.name.clone(), std::sync::Arc::new(blk));
     let m = MLeader {
         leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(5.0, 5.0, 0.0)]],
+        leader_ends: Vec::new(),
         landing: Vec3::new(10.0, 0.0, 0.0),
         dogleg: 1.0,
         text: None,
@@ -81,6 +82,7 @@ fn balloon_attribute_index_counts_the_definitions_from_one() {
     d.blocks.insert(blk.name.clone(), std::sync::Arc::new(blk));
     let m = MLeader {
         leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(5.0, 5.0, 0.0)]],
+        leader_ends: Vec::new(),
         landing: Vec3::new(10.0, 0.0, 0.0),
         dogleg: 1.0,
         text: None,
