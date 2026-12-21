@@ -417,9 +417,10 @@ fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
 }
 
 /// Set the shown layout's view to its first fit: its visible content, or its sheet when empty.
-pub(crate) fn fit_paper_view(st: &mut crate::DocState, (vw, vh): (f64, f64)) {
+/// Whether it set one: not for a model space, nor a layout with nothing to fit.
+pub(crate) fn fit_paper_view(st: &mut crate::DocState, (vw, vh): (f64, f64)) -> bool {
     let space = st.space.clone();
-    let Space::Paper(n) = &space else { return };
+    let Space::Paper(n) = &space else { return false };
     // Why: fit only visible content on the automatic initial switch so far-away geometry on
     // turned-off layers does not push the visible title block out of sight; explicit
     // ZOOM Extents continues to use `Drawing::extents` (which includes turned-off layers).
@@ -429,9 +430,26 @@ pub(crate) fn fit_paper_view(st: &mut crate::DocState, (vw, vh): (f64, f64)) {
         let (center, bw, bh) = View::twisted_box(ext, 0.0);
         let height = bh.max(bw / aspect.max(1e-6)).max(1e-6) * 1.15;
         st.set_view_quiet(View { center, height, twist: 0.0 });
+        true
     } else if let Some(sh) = cadcraft_render::paper::sheet(&st.doc, n) {
         // Default paper view: the layout's sheet in its own paper units.
         st.set_view_quiet(View { center: sh.bounds().center(), height: sh.size.y * 1.15, twist: 0.0 });
+        true
+    } else {
+        false
+    }
+}
+
+impl Session {
+    /// The shown space's fit on the UI's first frame, made once the canvas has its real size. A
+    /// layout with no sheet view of its own fits its visible content, as its first switch does;
+    /// anything else, or a layout with nothing to fit, fits its extents as ZOOM Extents does.
+    pub fn fit_on_first_frame(&mut self) -> Result<Option<&'static str>> {
+        let px = self.viewport_px;
+        if fit_paper_view(self.state_mut()?, px) {
+            return Ok(None);
+        }
+        self.zoom_extents()
     }
 }
 

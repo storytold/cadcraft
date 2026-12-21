@@ -49,7 +49,6 @@ impl Session {
             too_large = !ext.is_empty();
             st.set_view_quiet(View { twist, ..st.view() });
         }
-        st.open_fit_refused = too_large;
         // Each layout opens on the part of its sheet it was saved showing (its own paper-space
         // viewport); without one, its first switch fits it as before.
         let sheets: Vec<(Space, View)> =
@@ -58,6 +57,11 @@ impl Session {
         // A drawing saved on a layout tab (`$TILEMODE` 0) opens on it: the current one is the
         // layout of `*Paper_Space`, the first tab when none is marked.
         let current_layout = (st.doc.header.i64("TILEMODE", 1) == 0).then(|| st.doc.paper_space_layouts().first().map(|l| l.name.clone())).flatten();
+        // A layout shown with no sheet view of its own is fitted to its visible content on the
+        // first frame, at the canvas's real size, so the open-time Model fit does not apply to it.
+        let fitted_on_first_frame =
+            current_layout.as_ref().is_some_and(|name| st.doc.layout(name).is_some_and(|l| crate::view::sheet_view(l).is_none()));
+        st.open_fit_refused = too_large && !fitted_on_first_frame;
         self.end_running();
         self.docs.push(st);
         self.active = self.docs.len() - 1;

@@ -1555,6 +1555,53 @@ mod tests {
         }
     }
 
+    /// A layout with no sheet view fits its visible content on its first frame, so a Model fit
+    /// that OPEN refused (no view holds the drawing) is not reported as one a viewer keeps.
+    #[test]
+    fn the_open_reply_does_not_refuse_a_layout_with_no_sheet_view_for_the_model_fit() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space};
+        use cadcraft_geom::Vec3;
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        // A span no view holds: the Model fit is refused at open.
+        let span = EntityKind::Line(Line { a: Vec3::new(-1e308, 0.0, 0.0), b: Vec3::new(1e308, 0.0, 0.0) });
+        d.add(&Space::Model, Common::default(), span).unwrap();
+        let line = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) });
+        d.add(&Space::Paper("A".into()), Common::default(), line).unwrap();
+        let mut s = Session::new();
+        let i = s.open_drawing(d, "t", None);
+        assert_eq!(s.docs[i].space, Space::Paper("A".into()));
+        let r = super::opened(&s, i, true);
+        assert_eq!(r["view_refused"], json!(false), "{r}");
+        assert_eq!(r["saved_view"], json!(false), "{r}");
+    }
+
+    /// The first frame of a layout with no sheet view fits what is visible on it, as its first
+    /// switch does: geometry on a turned-off layer, which ZOOM Extents counts, does not make the
+    /// view taller.
+    #[test]
+    fn the_first_frame_of_a_layout_with_no_sheet_view_fits_its_visible_content() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space};
+        use cadcraft_geom::Vec3;
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        d.ensure_layer("Off");
+        d.layer_mut("Off").unwrap().on = false;
+        let far = EntityKind::Line(Line { a: Vec3::new(1e6, 1e6, 0.0), b: Vec3::new(1e6, 1e6 + 1.0, 0.0) });
+        d.add(&Space::Paper("A".into()), Common { layer: "Off".into(), ..Common::default() }, far).unwrap();
+        let near = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) });
+        d.add(&Space::Paper("A".into()), Common::default(), near).unwrap();
+        let mut s = Session::new();
+        s.open_drawing(d, "t", None);
+        s.viewport_px = (1200.0, 800.0);
+        s.fit_on_first_frame().unwrap();
+        let v = s.state().unwrap().view();
+        assert!(v.height < 1e3, "the visible line is fitted, not the turned-off one: {v:?}");
+        assert!((v.center.x - 50.0).abs() < v.height && (v.center.y - 25.0).abs() < v.height, "{v:?}");
+    }
+
     /// Notes join the warnings a result already has instead of replacing them, and are said on
     /// the command line.
     #[test]
