@@ -279,3 +279,19 @@ fn a_frame_whose_ratio_overflows_takes_the_sheets_shape() {
     assert_eq!((v.view_center, v.view_height), (Vec2::new(30.0, 20.0), 24.0));
     assert!(v.width.is_finite() && v.width > 0.0 && v.width < 1e6, "{}", v.width);
 }
+
+/// The Last selection takes the last entity of a layout's list, and a reader that does not skip
+/// the sheet viewport would take it: the one a save adds goes ahead of the layout's own objects.
+#[test]
+fn a_sheet_viewport_added_by_a_save_goes_ahead_of_the_objects_of_the_layout() {
+    let mut d = drawing();
+    let a = Space::Paper("A".into());
+    let line = Line { a: Vec3::new(1.0, 1.0, 0.0), b: Vec3::new(4.0, 2.0, 0.0) };
+    d.add(&a, Common::default(), EntityKind::Line(line)).unwrap();
+    let view = View { center: Vec2::new(5.0, 6.0), height: 8.0, twist: 0.0 };
+    let (_, back) = saved(d, "A", view, None);
+    assert!(sheet(&back, "A").is_some(), "a sheet viewport was written");
+    let layout = back.layouts.iter().find(|l| l.name == "A").unwrap();
+    let last = layout.entities.iter().last().expect("the layout has entities");
+    assert!(matches!(last.kind, EntityKind::Line(_)), "the last object is the drawing's own, not the sheet: {:?}", last.kind);
+}
