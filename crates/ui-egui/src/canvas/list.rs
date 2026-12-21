@@ -149,6 +149,7 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
         lineweights: lwdisplay,
         view_height: st.paper_view().height,
         plot_style_table: None,
+        plot_scale: 1.0,
         view: build_window(views),
         transparency: app.session.settings.transparency_display,
         on_screen: true,
