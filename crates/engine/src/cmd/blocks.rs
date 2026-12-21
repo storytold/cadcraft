@@ -18,6 +18,7 @@ use super::has_doc;
 use crate::{Accept, AttribAsk, AttribEntry, EngineError, Input, Interactive, Origin, Prompt, Result, Session, Step};
 
 mod attdef;
+pub(crate) use attdef::valid_tag;
 pub(crate) mod attedit;
 mod attin;
 mod burst;

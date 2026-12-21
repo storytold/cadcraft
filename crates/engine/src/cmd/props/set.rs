@@ -136,10 +136,11 @@ impl Prepared {
             let Some(e) = d.entity(*h) else { continue };
             match &e.kind {
                 EntityKind::Text(_) | EntityKind::AttDef(_) if two_points => {
-                    // What is drawn: a text's contents, an attribute definition's tag.
+                    // What is drawn: a text's contents, an attribute definition's tag as it is stored
+                    // (trimmed and upper-cased, below).
                     let (t, value) = match &e.kind {
-                        EntityKind::AttDef(a) => (&a.text, str_param(p, "tag").unwrap_or(&a.tag)),
-                        EntityKind::Text(t) => (t, str_param(p, "text").unwrap_or(&t.value)),
+                        EntityKind::AttDef(a) => (&a.text, str_param(p, "tag").map_or_else(|| a.tag.clone(), |t| t.trim().to_ascii_uppercase())),
+                        EntityKind::Text(t) => (t, str_param(p, "text").unwrap_or(&t.value).to_string()),
                         _ => continue,
                     };
                     // The text as this call leaves it: its contents, style, height, width factor
@@ -149,8 +150,7 @@ impl Prepared {
                     let height = num("height").filter(|x| *x > 0.0).unwrap_or(t.height);
                     let width_factor = num("widthFactor").filter(|x| *x > 0.0).unwrap_or(t.width_factor);
                     let rotation = num("rotation").map_or(t.rotation, f64::to_radians);
-                    let font = cadcraft_render::style_font(&d.text_style(style).cloned().unwrap_or_default());
-                    let w = cadcraft_fonts::text_width(&font, value, height, width_factor);
+                    let w = crate::cmd::draw::styled_width(d.text_style(style), &value, height, width_factor);
                     let w = if w.is_finite() && w > 1e-9 { w } else { height.max(1e-9) };
                     out.ends.insert(*h, Vec2::polar(t.justify_point(), w, rotation));
                 }
@@ -337,8 +337,8 @@ pub(super) fn run_set(s: &mut Session, p: &Value) -> Result<Value> {
     let tag = str_param(p, "tag")
         .map(|t| {
             let t = t.trim();
-            if t.is_empty() || t.contains(' ') {
-                Err(bad("properties.set", "an attribute tag must not be empty or contain spaces"))
+            if !crate::cmd::blocks::valid_tag(t) {
+                Err(bad("properties.set", "an attribute tag must not be empty or contain spaces (or tabs)"))
             } else {
                 Ok(t.to_ascii_uppercase())
             }

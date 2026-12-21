@@ -29,7 +29,7 @@ const MODES: [&str; 7] = ["Invisible", "Constant", "Verify", "Preset", "Lock pos
 const JUSTIFY: [&str; 15] = ["Left", "Center", "Right", "Align", "Middle", "Fit", "TL", "TC", "TR", "ML", "MC", "MR", "BL", "BC", "BR"];
 
 const JUSTIFY_ERROR: &str = "`justify` must be L, C, R, A, M, F, TL, TC, TR, ML, MC, MR, BL, BC or BR";
-const TAG_ERROR: &str = "tag must be non-empty without spaces";
+const TAG_ERROR: &str = "tag must be non-empty without spaces (or tabs)";
 
 /// What a new attribute definition is made from: -ATTDEF's answers, the dialog's or the JSON
 /// form's.
@@ -118,10 +118,11 @@ impl AttdefSpec {
     }
 }
 
-/// A tag for the JSON form and the dialog: not empty, no spaces (typed -ATTDEF takes spaces, as
-/// AutoCAD's command line does).
-fn valid_tag(t: &str) -> bool {
-    !t.trim().is_empty() && !t.trim().contains(' ')
+/// A tag for the JSON form and the dialog: not empty, no whitespace inside (a tab or a no-break
+/// space either). Typed -ATTDEF takes spaces, as AutoCAD's command line does.
+pub(crate) fn valid_tag(t: &str) -> bool {
+    let t = t.trim();
+    !t.is_empty() && !t.chars().any(char::is_whitespace)
 }
 
 /// The text style a new definition is written with: `name` (which must exist) or the current
@@ -201,7 +202,7 @@ pub(super) fn run_attdef(s: &mut Session, p: &Value) -> Result<Value> {
         let at = point_req("attdef", p, "at")?;
         let (style, fixed) = attdef_style(s, style_name)?;
         let justify = match justify_code {
-            Some(j) => justify(j).ok_or_else(|| bad("attdef", JUSTIFY_ERROR))?,
+            Some(j) => justify(j.trim()).ok_or_else(|| bad("attdef", JUSTIFY_ERROR))?,
             None => (HAlign::Left, VAlign::Baseline),
         };
         let height = match p.get("height").and_then(Value::as_f64) {
@@ -333,7 +334,7 @@ impl AttdefM {
         self.prompt = if self.flags & CONSTANT != 0 { String::new() } else { str_param(a, "prompt").unwrap_or("").to_string() };
         self.value = str_param(a, "default").unwrap_or("").to_string();
         if let Some(j) = str_param(a, "justify") {
-            self.justify = justify(j).ok_or_else(|| bad("attdef", JUSTIFY_ERROR))?;
+            self.justify = justify(j.trim()).ok_or_else(|| bad("attdef", JUSTIFY_ERROR))?;
         }
         if let Some(n) = str_param(a, "style") {
             self.style = attdef_style(s, Some(n))?.0.0;
@@ -377,6 +378,13 @@ impl AttdefM {
         };
         spec.baseline(s)?;
         s.add_entity(spec.kind())?;
+        // The dialog's modes are kept in AFLAGS once its definition is made, as -ATTDEF keeps the
+        // typed ones (Multiple lines, which the dialog doesn't show, stays).
+        if self.from_dialog {
+            let d = s.doc_mut()?;
+            let multiline = d.header.i64("AFLAGS", LOCK) & 32;
+            d.header.set_i64("AFLAGS", self.flags & 31 | multiline);
+        }
         Ok(Step::Done)
     }
 }
@@ -485,6 +493,9 @@ impl Interactive for AttdefM {
                         self.ask = if self.height.is_some() { Ask::Rotation } else { Ask::Height };
                     }
                 }
+                // After the dialog only the point is asked: its text settings stand, so Enter asks
+                // again (the dialog's "Align below previous attribute definition" is the way there).
+                Input::Enter if self.from_dialog => s.echo("Specify the start point."),
                 // Enter: one line under the previous definition, with its text settings.
                 Input::Enter => {
                     let Some(prev) = previous_attdef(s) else {

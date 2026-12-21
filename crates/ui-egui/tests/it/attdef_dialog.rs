@@ -210,3 +210,21 @@ fn the_modes_start_from_aflags_and_ok_keeps_them_there() {
     assert!(app.session.log.iter().any(|l| l.starts_with("Invisible=Y  Constant=N  Verify=N  Preset=Y  Lock position=N")), "{:?}", app.session.log);
     app.session.cancel();
 }
+
+/// A definition the dialog can't make leaves AFLAGS as it was; a tab in the tag is refused.
+#[test]
+fn a_failed_ok_keeps_aflags() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.run("setvar", json!({ "name": "AFLAGS", "value": 16 })).unwrap();
+    attdefdlg::open(&mut app);
+    app.attdef.tag = "A\tB".into();
+    assert!(!attdefdlg::confirm(&mut app));
+    // Align below with no definition to align below: the command fails.
+    app.attdef.tag = "A".into();
+    app.attdef.align_below = true;
+    app.attdef.invisible = true;
+    assert!(!attdefdlg::confirm(&mut app));
+    assert!(app.attdef.error.is_some());
+    assert_eq!(app.session.doc().unwrap().header.i64("AFLAGS", 0), 16, "nothing made, AFLAGS kept");
+    assert!(attdefs(&app).is_empty());
+}

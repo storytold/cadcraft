@@ -2,8 +2,9 @@
 //! it (-ATTDEF and JSON calls keep the command line). It collects the modes, tag, prompt and
 //! default, the insertion point and the text settings. OK runs one `attdef` call, or, with the
 //! point to be specified on screen, starts -ATTDEF with every other answer so that only the start
-//! point is asked. Its modes start from AFLAGS and OK keeps them there, as -ATTDEF does; beyond
-//! that the dialog itself never changes the drawing.
+//! point is asked. Its modes start from AFLAGS and the definition it makes keeps them there, as
+//! -ATTDEF does; beyond that the dialog itself never changes the drawing, and nothing when the
+//! definition can't be made.
 
 use cadcraft_engine::doc::{EntityKind, HAlign, VAlign};
 use egui::RichText;
@@ -265,7 +266,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
 pub fn confirm(app: &mut CadApp) -> bool {
     let st = &app.attdef;
     let tag = st.tag.trim().to_string();
-    if tag.is_empty() || tag.contains(' ') {
+    if tag.is_empty() || tag.chars().any(char::is_whitespace) {
         app.attdef.error = Some(crate::tl!("The tag must not be empty or contain spaces").to_string());
         return false;
     }
@@ -303,14 +304,17 @@ pub fn confirm(app: &mut CadApp) -> bool {
             return false;
         }
     }
-    // The modes are kept in AFLAGS, as -ATTDEF keeps them (its Multiple lines bit stays).
-    if let Ok(d) = app.session.doc_mut() {
-        let multiline = d.header.i64("AFLAGS", 16) & 32;
-        d.header.set_i64("AFLAGS", AFLAGS_MODES.iter().zip(modes).filter(|(_, on)| *on).fold(multiline, |f, (b, _)| f | b));
-    }
     if align_below || !on_screen {
         return match app.run("attdef", p) {
-            Ok(_) => true,
+            Ok(_) => {
+                // The modes are kept in AFLAGS once the definition is made, as -ATTDEF keeps them
+                // (its Multiple lines bit stays). On screen, -ATTDEF keeps them when it makes it.
+                if let Ok(d) = app.session.doc_mut() {
+                    let multiline = d.header.i64("AFLAGS", 16) & 32;
+                    d.header.set_i64("AFLAGS", AFLAGS_MODES.iter().zip(modes).filter(|(_, on)| *on).fold(multiline, |f, (b, _)| f | b));
+                }
+                true
+            }
             Err(e) => {
                 app.attdef.error = Some(e);
                 false

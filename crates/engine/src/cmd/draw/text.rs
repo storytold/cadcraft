@@ -44,9 +44,10 @@ pub(crate) fn spans_baseline(h: HAlign) -> bool {
     matches!(h, HAlign::Aligned | HAlign::Fit)
 }
 
-/// The width of `s` in text style `style`'s font (the stroke font without a style).
+/// The width of `s` in text style `style`'s font as the text is drawn: with the style's big font
+/// and vertical flag ([`cadcraft_render::style_font`]); the stroke font without a style.
 pub(crate) fn styled_width(style: Option<&cadcraft_doc::TextStyle>, s: &str, height: f64, width_factor: f64) -> f64 {
-    let font = cadcraft_fonts::TextFont::resolve(style.map_or("", |st| st.font.as_str()));
+    let font = style.map_or_else(|| cadcraft_fonts::TextFont::resolve(""), cadcraft_render::style_font);
     cadcraft_fonts::text_width(&font, s, height, width_factor)
 }
 

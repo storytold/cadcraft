@@ -87,7 +87,7 @@ fn json_attdef_takes_justification_style_rotation_and_modes() {
 #[test]
 fn json_attdef_refuses_tags_with_spaces_and_below_without_a_previous_definition() {
     let mut s = Session::new();
-    for tag in ["", "  ", "ROOM NO", " A B "] {
+    for tag in ["", "  ", "ROOM NO", " A B ", "ROOM\tNO", "ROOM\u{a0}NO"] {
         let e = s.execute("attdef", &json!({"tag": tag, "at": [0, 0]})).unwrap_err().to_string();
         assert!(e.contains("without spaces") || e.contains("`tag` is required"), "{tag:?}: {e}");
     }
@@ -358,4 +358,47 @@ fn an_empty_prompt_stays_empty_from_the_dialog_and_as_json() {
         s.execute("attdef", &p).unwrap();
         assert_eq!(attdefs(&s).last().unwrap().prompt, prompt, "{p}");
     }
+}
+
+/// Review fixes: the JSON form trims `justify` as it trims the tag; `properties.set` refuses a
+/// tab or a no-break space in a tag, and spans Align and Fit with the tag as it stores it.
+#[test]
+fn json_justify_is_trimmed_and_properties_set_measures_the_stored_tag() {
+    let mut s = Session::new();
+    s.execute("attdef", &json!({"tag": "A", "at": [0, 0], "justify": " MC "})).unwrap();
+    assert_eq!((attdefs(&s)[0].text.halign, attdefs(&s)[0].text.valign), (HAlign::Center, VAlign::Middle));
+    let mut fit = |tag: &str| {
+        let r = s.execute("attdef", &json!({"tag": "X", "at": [0, 10], "height": 2.0})).unwrap();
+        s.execute("properties.set", &json!({"handles": [r["handle"]], "tag": tag, "justify": "F"})).unwrap();
+        let a = attdefs(&s).pop().unwrap();
+        (a.tag.clone(), a.text.align_pt.unwrap().xy().dist(a.text.insert.xy()))
+    };
+    let (typed, stored) = (fit("  wide  "), fit("WIDE"));
+    assert_eq!(typed.0, "WIDE");
+    assert!((typed.1 - stored.1).abs() < 1e-9, "the baseline spans the stored tag: {typed:?} vs {stored:?}");
+    let h = s.execute("attdef", &json!({"tag": "Y", "at": [0, 20]})).unwrap()["handle"].clone();
+    for tag in ["A\tB", "A\u{a0}B"] {
+        assert!(s.execute("properties.set", &json!({"handles": [h], "tag": tag})).is_err(), "{tag:?}");
+    }
+}
+
+/// After the dialog with the start point on screen, Enter at the point prompt asks again: the
+/// dialog's justification, style, height and rotation stand. Its modes go to AFLAGS only once
+/// the definition is made.
+#[test]
+fn enter_after_the_dialog_asks_the_point_again() {
+    let mut s = Session::new();
+    s.execute("attdef", &json!({"tag": "P", "at": [0, 0], "height": 5.0, "rotation": 90})).unwrap();
+    s.execute("setvar", &json!({"name": "AFLAGS", "value": 32})).unwrap();
+    s.attdef_answers = Some(json!({"tag": "Q", "justify": "TR", "height": 2.0, "preset": true}));
+    s.start("-attdef").unwrap();
+    s.input(Input::Enter).unwrap();
+    assert!(s.running.is_some() && s.prompt_text().contains("top-right point"), "{}", s.prompt_text());
+    assert_eq!(attdefs(&s).len(), 1, "nothing made yet");
+    assert_eq!(s.doc().unwrap().header.i64("AFLAGS", 0), 32, "AFLAGS untouched while nothing is made");
+    s.input(Input::Point(Vec2::new(7.0, 8.0))).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let q = &attdefs(&s)[1];
+    assert_eq!((q.text.halign, q.text.valign, q.text.height, q.text.rotation), (HAlign::Right, VAlign::Top, 2.0, 0.0));
+    assert_eq!(s.doc().unwrap().header.i64("AFLAGS", 0), 8 + 32, "the dialog's modes, Multiple lines kept");
 }
