@@ -30,7 +30,8 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     // computed).
     if b.spent() {
         b.list.truncated = true;
-        b.list.left_out = true;
+        // An object that is not drawn anyway (hidden, on an off or frozen layer) is not left out.
+        b.list.left_out |= crate::props::is_shown(ctx, e, b.plotting);
         return;
     }
     // The entity's named plot style and transparency (set by `entity_parts`), for everything it

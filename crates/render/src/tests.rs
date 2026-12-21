@@ -4078,6 +4078,61 @@ fn viewports_after_a_spent_layout_build_say_what_they_leave_out() {
     // The dashed line past the dash budget: drawn continuous, and both viewports drawn.
     let l = build(&both, MAX_DISPLAY_POINTS, 100);
     assert!(l.truncated && l.undashed == 1 && shown(&l) == 2, "{} {}", l.undashed, shown(&l));
+    // The same with the line drawn continuous (2 points), the clip outline (5) and the first
+    // viewport's point filling the list exactly: the list is truncated by the dash budget alone,
+    // which leaves nothing out, so the clipped viewport's point is still said to be left out.
+    let exact = points(&build(&first, MAX_DISPLAY_POINTS, 100));
+    let l = build(&first, exact, 100);
+    assert!(l.truncated && l.undashed == 1 && !l.left_out && shown(&l) == 1, "{} {}", l.undashed, shown(&l));
+    let l = build(&both, exact, 100);
+    assert!(l.truncated && l.left_out && shown(&l) == 1, "{} {}", l.left_out, shown(&l));
+}
+
+/// What a spent build leaves out is what would have been drawn: a model object that is hidden, on
+/// a frozen layer or on a layer the viewport freezes is not (#4110). Checked after the block
+/// budget is used up exactly, and after the point budget is.
+#[test]
+fn objects_that_are_not_drawn_anyway_are_not_left_out_by_a_spent_build() {
+    let paper = Space::Paper("Layout1".into());
+    // The model point is drawn (0), hidden (1), on a frozen layer (2) or on a layer the viewport freezes (3).
+    let layout = |variant: u8| {
+        let mut d = Drawing::new_imperial();
+        d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+        d.layers.push(cadcraft_doc::Layer { name: "Model".into(), ..Default::default() });
+        let mut common = Common { layer: "Model".into(), ..Default::default() };
+        match variant {
+            1 => common.visible = false,
+            2 => d.layer_mut("Model").unwrap().frozen = true,
+            _ => {}
+        }
+        d.add(&Space::Model, common, point_at(5.0)).unwrap();
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+        d.add(&paper, Common::default(), EntityKind::Insert(ins)).unwrap();
+        let mut v = vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::new(5.0, 5.0), 20.0, 2);
+        if variant == 3 {
+            v.frozen_layers = vec!["Model".into()];
+        }
+        d.add(&paper, Common::default(), EntityKind::Viewport(v)).unwrap();
+        d
+    };
+    for variant in 0..4u8 {
+        let l = build(&layout(variant), &paper, &Options::default());
+        assert!(l.expanded == MAX_BLOCK_EXPANSION, "variant {variant}: {} visits", l.expanded);
+        assert_eq!(l.left_out, variant == 0, "block budget, variant {variant}");
+    }
+    // The point budget used up exactly by one line: a second object that is hidden is not left out.
+    let model = |visible: bool| {
+        let mut d = Drawing::new_imperial();
+        for (y, visible) in [(0.0, true), (1.0, visible)] {
+            let line = EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(1.0, y, 0.0) });
+            d.add(&Space::Model, Common { visible, ..Default::default() }, line).unwrap();
+        }
+        crate::pipeline::build_space_within(&d, &Space::Model, &Options::default(), false, 2, MAX_DISPLAY_PRIMS, MAX_DASH_ELEMENTS)
+    };
+    let (shown, hidden) = (model(true), model(false));
+    assert!(shown.truncated && shown.left_out, "the second line is left out");
+    assert!(!hidden.left_out, "a hidden second line is not");
 }
 
 /// A block reference cut by an XCLIP boundary is drawn apart and then joined: a run in it drawn

@@ -103,10 +103,12 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     if !vp.on {
         return;
     }
-    // A spent build draws nothing more: once its list says so, the model is not scanned (and its
-    // objects' bounds worked out) for nothing. A build spent by a list filled exactly has left
-    // nothing out yet: the scan still marks the list for the contents it can't draw.
-    if b.spent() && b.list.truncated {
+    // A spent build draws nothing more: once its list says objects are left out, the model is not
+    // scanned (and its objects' bounds worked out) for nothing. A build spent by a list filled
+    // exactly has left nothing out yet, and a list truncated only by the dash budget has not
+    // either (its runs were drawn continuous): the scan still marks the list for the contents it
+    // can't draw.
+    if b.spent() && b.list.left_out {
         return;
     }
     let center = vp.center.xy();
@@ -134,10 +136,12 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     // The block budget is spent: nothing more is built. A viewport with model objects in its window
     // marks the list, as a visit past the budget would have (a budget used up exactly has not
     // yet); one that shows none of them leaves nothing out. Objects are matched by their box, so a
-    // viewport whose only objects are hidden (a frozen layer) is marked too: it errs towards saying so.
+    // viewport whose only objects are not drawn (hidden, or on an off or frozen layer) leaves
+    // nothing out.
     if b.list.expanded >= MAX_BLOCK_EXPANSION {
         let cull = Cull::with(d, cull_win, &xf, decorated);
-        if d.model.iter().any(|me| seen(&cull, me, &win)) {
+        let c = content_ctx(d, vp, xf, 1.0, &cull);
+        if d.model.iter().any(|me| seen(&cull, me, &win) && crate::props::is_shown(&c, me, b.plotting)) {
             b.list.truncated = true;
             b.list.left_out = true;
         }
