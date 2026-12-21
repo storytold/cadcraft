@@ -586,7 +586,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
     }
 }
 
-fn write_table_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
+fn write_table_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     if let EntityKind::Table(t) = &e.kind {
         // Tables without a generated block (none expected) are not written.
         let Some((bname, brh)) = cx.tables.get(&e.handle) else { return };
@@ -595,6 +595,17 @@ fn write_table_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: b
         w.s(2, bname);
         w.p(10, t.insert);
         w.s(100, "AcDbTable");
+        if let Some(k) = cx.kept_table(d, t, &e.common.layer) {
+            // As read, but for the handles of the style and the block, which are this file's.
+            for g in &k.groups {
+                match g.code {
+                    342 => w.s(342, cx.table_style(&t.style)),
+                    343 => w.s(343, brh),
+                    _ => w.s(g.code, &g.value),
+                }
+            }
+            return;
+        }
         w.i(280, 0);
         w.s(342, cx.table_style(&t.style));
         w.s(343, brh);

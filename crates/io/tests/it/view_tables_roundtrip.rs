@@ -378,6 +378,7 @@ fn table_blocks_do_not_take_a_layouts_preserved_name() {
         row_styles: Default::default(),
         breaks: Default::default(),
         data_link: Default::default(),
+        kept: None,
     };
     d.add(&Space::Model, Common::default(), EntityKind::Table(table)).unwrap();
     let text = write_dxf(&d);
