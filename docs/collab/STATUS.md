@@ -1817,3 +1817,28 @@
   фильтры, `release.yml` `macos-architectures`) сняты восстановлением дерева
   main — ответы + resolve, нерезолвнутых 0. #3937/#4091 `MERGEABLE` на
   форк-головах `f66d570d`/`3a31e0dc`; #3935 `MERGED` 2026-12-19.
+
+## 5.69 — 2026-12-21 — дрейф `main` `2153990b` сведён в #3937 и #4091; `.github` веток оставлен как в форк-головах
+
+- `origin/main` `2153990b` (+32 после `7bcc872f`: `Cargo.lock`, `apps/cadcraft-cli/Cargo.toml`,
+  `crates/mcp/Cargo.toml`, `docs/mcp.md`, `docs/releasing.md`, `crates/engine` annotate/array/
+  purge/lisp, `packaging/linux/*`; 20 файлов +380/−57). `merge-tree --write-tree` rc=0 для
+  обеих форк-голов `f66d570d`/`3a31e0dc`; `.github` в `2153990b` не менялся (`7bcc872f`).
+- `feat/collab-adapter-cadcraft`: ветка перестроена от форк-головы `f66d570d` (без
+  коммитов `9200ee64`/`68b52e06` в истории; они сохранены `backup/restore-github-*` и
+  в `.craft/artifacts/cadcraft/20261221/`), docs §5.68 cherry-pick `ec001b80`, merge
+  `--no-ff` `a17b1a58` (родители `ec001b80`, `2153990b`). `.github` = `222339c` = форк-голова;
+  `git diff fork/feat/collab-adapter-cadcraft HEAD -- .github` пуст; пины `83724dbd` не
+  тронуты; `merge-tree HEAD origin/main` rc=0, behind 0.
+- `fix/rename-cascade`: merge `0ecdbc8c` (`--no-ff`, родители `3a31e0dc`, `2153990b`);
+  `.github` = `27f1263` = форк-голова; пины/`Cargo.toml` не тронуты; merge-tree rc=0, behind 0.
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=4`,
+  `CRAFT_FONTS_DIR=/home/markin/craft-fonts`, `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`):
+  `cargo xtask ci` на `a17b1a58` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm),
+  nextest 7638 passed, 24 skipped, 0 failed; на `0ecdbc8c` — 7/7 (без collab-шага),
+  nextest 7358 passed, 24 skipped, 0 failed.
+- Восстановление `.github` веток к дереву main (ревью 2ez4gcx) парковано: пункт
+  `cadcraft-3937-4091-restore-github-20261221` — `blocked-platform`, recheck 2026-12-24;
+  пуш с workflow-файлами не повторялся (§5.68). Docs-коммит поверх `a17b1a58` — в
+  `feat/collab-adapter-cadcraft` и truth `collab/integration`; форк `copoka/cadcraft`
+  запушен (feat, collab/integration, fix); #3937/#4091 `MERGEABLE` на новых головах.
