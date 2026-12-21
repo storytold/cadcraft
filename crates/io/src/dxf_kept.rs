@@ -55,12 +55,18 @@ pub(crate) fn hatch_fingerprint(hatch: &Hatch) -> u64 {
     finish(h)
 }
 
-/// A multileader's whole model, and the multileader style it names (its landing gap is one of
-/// the groups kept).
+/// A multileader's whole model, the multileader style it names (its landing gap is one of the
+/// groups kept) and the text styles it lays its text out with: the one its own text names and
+/// the one its multileader style names.
 pub(crate) fn mleader_fingerprint(d: &Drawing, m: &MLeader) -> u64 {
     let mut h = DefaultHasher::new();
     format!("{m:?}").hash(&mut h);
-    format!("{:?}", d.mleader_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&m.style))).hash(&mut h);
+    let style = d.mleader_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&m.style));
+    format!("{style:?}").hash(&mut h);
+    let own = m.text.as_ref().map(|t| t.style.as_str());
+    for name in [own, style.map(|s| s.text_style.as_str())].into_iter().flatten() {
+        format!("{:?}", d.text_styles.by_name(name)).hash(&mut h);
+    }
     finish(h)
 }
 

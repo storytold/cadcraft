@@ -166,6 +166,26 @@ fn changing_the_multileader_style_drops_the_landing_gap_it_made_stale() {
 }
 
 #[test]
+fn changing_the_text_style_of_a_multileader_drops_the_groups_it_made_stale() {
+    let mut d = cadcraft_io::read_dxf(patched_source().as_bytes()).unwrap();
+    // The multileader is as read; the text style its text names is what changed.
+    d.text_styles.by_name_mut("Notes").unwrap().width_factor = 2.0;
+    let recs = records(&save(&d));
+    let g = record(&recs, "MULTILEADER");
+    assert_ne!(numbers(g, 174).first(), Some(&(ATTACHMENT as f64)), "written from the model, not the groups read");
+}
+
+#[test]
+fn changing_the_text_style_of_the_multileader_style_drops_the_groups_it_made_stale() {
+    let mut d = cadcraft_io::read_dxf(patched_source().as_bytes()).unwrap();
+    let style = d.mleader_styles.iter().find(|s| s.name == "Callout").unwrap().text_style.clone();
+    d.text_styles.by_name_mut(&style).unwrap().width_factor = 2.0;
+    let recs = records(&save(&d));
+    let g = record(&recs, "MULTILEADER");
+    assert_ne!(numbers(g, 174).first(), Some(&(ATTACHMENT as f64)), "written from the model, not the groups read");
+}
+
+#[test]
 fn a_pointer_that_is_no_handle_is_not_written_as_null() {
     let source = patched_source();
     let mut lines: Vec<String> = source.lines().map(str::to_string).collect();
