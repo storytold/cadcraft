@@ -165,8 +165,19 @@ fn as_text(v: &Value) -> String {
     }
 }
 
-/// Does `prop` satisfy `op value`?
+/// Does `prop` satisfy `op value`? A colour value also equals its other spellings.
 pub fn compare(prop: &Value, op: Op, value: &Value) -> bool {
+    compare_as(prop, op, value, true)
+}
+
+/// A colour property's value equals its other spellings (`red` = `1`); another property's text
+/// is only text, so a layer named `1` is not one named `Red`.
+fn is_colour_property(name: &str) -> bool {
+    let n = norm(name);
+    n.contains("color") || n.contains("colour")
+}
+
+fn compare_as(prop: &Value, op: Op, value: &Value, colours: bool) -> bool {
     let num = matches!(prop, Value::Number(_)).then(|| as_num(prop)).flatten().zip(as_num(value));
     let ptxt = as_text(prop);
     let vtxt = as_text(value);
@@ -175,6 +186,9 @@ pub fn compare(prop: &Value, op: Op, value: &Value) -> bool {
         None => {
             if ptxt.eq_ignore_ascii_case(vtxt.trim()) {
                 return true;
+            }
+            if !colours {
+                return false;
             }
             // Colours: `red` = `1` = `Red`; `bylayer` = `ByLayer`. No colour spelling is long, so a
             // long text (a layer name from a file) isn't parsed, copied and split per entity.
@@ -270,7 +284,7 @@ fn run_qselect(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(pr) = &prop {
             let v = value.clone().unwrap_or(Value::String("*".into()));
             ok &= match property(d, e, pr) {
-                Some(pv) => compare(&pv, op.unwrap_or(Op::Eq), &v),
+                Some(pv) => compare_as(&pv, op.unwrap_or(Op::Eq), &v, is_colour_property(pr)),
                 // A property the object doesn't have never matches (`!=` included, like QSELECT).
                 None => false,
             };
