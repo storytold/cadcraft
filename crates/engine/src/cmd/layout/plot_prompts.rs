@@ -470,9 +470,58 @@ impl PlotM {
         !self.on_layout(s) && self.device(s).is_some_and(|d| d.output == PlotOutput::Svg)
     }
 
-    /// The offset: answered, else none (centred where only that is available).
+    /// Whether the plot is of a layout's stored window or extents, which sit on the sheet by the
+    /// page setup's centring and plot offset (#3821), and not of its sheet in place.
+    fn places_stored_area(&self, s: &Session) -> bool {
+        // A sheet answered for a page setup plots in place.
+        if !self.on_layout(s) || self.a.area == Some(Area::Layout) {
+            return false;
+        }
+        if self.form == Form::PageSetup {
+            // The stored placement is edited whatever device the page is set for.
+            return self.page(s).is_some_and(|p| {
+                let saved = cadcraft_render::paper::saved_plot(&p);
+                saved.window.is_some() || saved.extents
+            });
+        }
+        matches!(self.plotted_area(s), "Window" | "Extents")
+    }
+
+    /// The offset: answered, else the stored placement of a layout's stored area, else none
+    /// (centred where only that is available).
     fn offset(&self, s: &Session) -> Offset {
-        self.a.offset.unwrap_or(if self.center_only(s) { Offset::Center } else { Offset::At(0.0, 0.0) })
+        if let Some(o) = self.a.offset {
+            return o;
+        }
+        if self.center_only(s) {
+            return Offset::Center;
+        }
+        if self.places_stored_area(s)
+            && let Some(p) = self.page(s)
+        {
+            let unit = self.unit_mm(s);
+            // A stored pair the plots refuse (a value not finite or past the limit) counts as none.
+            let valid = p.plot_offset.iter().all(|v| v.is_finite() && v.abs() <= MAX_OFFSET_MM);
+            let [x, y] = if valid { p.plot_offset.map(|v| v / unit) } else { [0.0; 2] };
+            return if p.center { Offset::Center } else { Offset::At(x, y) };
+        }
+        Offset::At(0.0, 0.0)
+    }
+
+    /// The `plot` / `pagesetup` parameters of an answered offset on a layout's stored area: its
+    /// centring, and its plot offset in millimetres when not centred. Empty when not answered.
+    fn placement_params(&self, s: &Session, offset_key: &str) -> Vec<(&'static str, Value)> {
+        if !self.places_stored_area(s) {
+            return Vec::new();
+        }
+        match self.a.offset {
+            Some(Offset::Center) => vec![("center", json!(true))],
+            Some(Offset::At(x, y)) => {
+                let unit = self.unit_mm(s);
+                vec![("center", json!(false)), (if offset_key == "offset" { "offset" } else { "plotOffset" }, json!([x * unit, y * unit]))]
+            }
+            None => Vec::new(),
+        }
     }
 
     /// The area a plot of the layout covers, as its keyword: the plot window its page setup
@@ -647,6 +696,10 @@ impl PlotM {
         if self.a.area == Some(Area::Layout) {
             o.insert("plotArea".into(), json!("layout"));
         }
+        // An answered offset on a layout's stored area is stored with it (#3821).
+        for (k, v) in self.placement_params(s, "plotOffset") {
+            o.insert(k.into(), v);
+        }
         match self.scale(s) {
             Scale::Fit => {
                 o.insert("scaleToFit".into(), json!(true));
@@ -707,6 +760,11 @@ impl PlotM {
                     o.insert("center".into(), json!(false));
                     o.insert("offset".into(), json!([x * unit, y * unit]));
                 }
+            }
+        } else {
+            // A layout's stored area is placed by the answered offset, not the page setup's.
+            for (k, v) in self.placement_params(s, "offset") {
+                o.insert(k.into(), v);
             }
         }
         o.insert("fit".into(), json!(self.scale(s) == Scale::Fit));
@@ -844,7 +902,8 @@ impl Interactive for PlotM {
                     Offset::At(x, y) => format!("{},{}", number_text(x), number_text(y)),
                 };
                 let p = Prompt::new(format!("Enter plot offset in {units} (x,y)"), VALUE).default(default);
-                if layout { p } else { p.kw(&["Center"]) }
+                // A layout's stored area can be centred; its sheet plots in place.
+                if layout && !self.places_stored_area(s) { p } else { p.kw(&["Center"]) }
             }
             Ask::Styles => yes_no_q("Plot with plot styles?", true),
             Ask::Table => {
@@ -1016,7 +1075,7 @@ impl Interactive for PlotM {
                     if self.center_only(s) {
                         return Err(refuse("An SVG plot of model space keeps its extents view: only Center is available."));
                     }
-                    if self.on_layout(s) && (x != 0.0 || y != 0.0) {
+                    if self.on_layout(s) && !self.places_stored_area(s) && (x != 0.0 || y != 0.0) {
                         return Err(refuse("A layout plots its sheet in place: only the offset 0,0 is available."));
                     }
                     let unit = self.unit_mm(s);

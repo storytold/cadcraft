@@ -475,6 +475,19 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     // positive number (null, 0, text) is no scale, as in the PDF.
     let given_scale = p.get("scale").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0);
     let plain = p.get("fit").and_then(Value::as_bool) == Some(false) && given_scale.is_none();
+    // An explicit plot offset (millimetres) must be a finite pair within the limit, as for a plot.
+    let valid_offset = |o: [f64; 2]| o.iter().all(|v| v.is_finite() && v.abs() <= cadcraft_render::paper::MAX_PLOT_OFFSET_MM);
+    let explicit_offset = match p.get("offset") {
+        None => None,
+        Some(raw) => {
+            let pair = raw.as_array().filter(|a| a.len() == 2).and_then(|a| Some([a.first()?.as_f64()?, a.get(1)?.as_f64()?]));
+            let max = cadcraft_render::paper::MAX_PLOT_OFFSET_MM;
+            Some(
+                pair.filter(|o| valid_offset(*o))
+                    .ok_or_else(|| bad("preview", format!("plot offset must contain exactly two finite values from -{max} to {max} mm")))?,
+            )
+        }
+    };
     let saved = if space.is_paper() && !plain { cadcraft_render::paper::saved_plot(&page) } else { Default::default() };
     let sheet = Sheet::from_page(&page, paper::page_unit_mm(d, &page));
     let lineweights = p.get("lineweights").and_then(Value::as_bool).unwrap_or(if space.is_paper() { page.lineweights } else { true });
@@ -504,10 +517,13 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
     let (from, k, to) = if saved.window.is_some() || saved.extents {
         // A saved window or the layout's extents, fitted or at a saved scale: the centre (or the
         // corner, moved by the saved plot offset) on the printable area's (#3821).
-        let c = saved.center;
-        // A saved offset the PDF and PNG plots would refuse (not finite, past the limit) counts as none.
-        let saved_offset = page.plot_offset.map(|v| if v.is_finite() && v.abs() <= cadcraft_render::paper::MAX_PLOT_OFFSET_MM { v } else { 0.0 });
-        let offset = if c { Vec2::ZERO } else { Vec2::new(saved_offset[0] / sheet.unit_mm, saved_offset[1] / sheet.unit_mm) };
+        // The call's `center` and `offset` win over the saved ones, as in the PDF and PNG plots.
+        let c = p.get("center").and_then(Value::as_bool).unwrap_or(saved.center);
+        // A saved offset the PDF and PNG plots would refuse (either value not finite or past the
+        // limit) counts as none, the pair as a whole.
+        let saved_offset = if valid_offset(page.plot_offset) { page.plot_offset } else { [0.0; 2] };
+        let offset_mm = explicit_offset.unwrap_or(saved_offset);
+        let offset = if c { Vec2::ZERO } else { Vec2::new(offset_mm[0] / sheet.unit_mm, offset_mm[1] / sheet.unit_mm) };
         let from = if b.is_empty() {
             Vec2::ZERO
         } else if c {
@@ -1409,6 +1425,52 @@ mod tests {
             assert_eq!(got, sheet, "fit: false with scale {bad}");
         }
         assert_ne!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "fit": false, "scale": 1 })), sheet, "an explicit scale 1 is placed");
+    }
+
+    /// A saved offset the plots refuse counts as none as a pair, and the call's own `center` and
+    /// `offset` win over the saved ones, as in the PDF and PNG plots (#3821).
+    #[test]
+    fn preview_takes_the_offset_as_a_pair_and_the_calls_centre_and_offset_over_the_saved_ones() {
+        let mut s = Session::new();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        s.execute("line", &json!({ "points": [[0.0, 0.0], [100.0, 0.0]] })).unwrap();
+        s.execute("line", &json!({ "points": [[0.0, 0.0], [0.0, 60.0]] })).unwrap();
+        s.execute("pagesetup", &json!({ "layout": "Layout1", "paper": "A4", "landscape": true, "margins": [10, 10, 10, 10] })).unwrap();
+        let setup = |s: &mut Session, center: bool, offset: [f64; 2]| {
+            let page = &mut s.doc_mut().unwrap().layouts.iter_mut().find(|l| l.name == "Layout1").unwrap().page;
+            page.plot_area = "extents".into();
+            page.center = center;
+            page.plot_offset = offset;
+        };
+        let png = |s: &mut Session, p: Value| s.execute("preview", &p).unwrap()["data"].as_str().unwrap_or_default().to_string();
+        let call = json!({ "layout": "Layout1", "width": 300 });
+        setup(&mut s, false, [0.0; 2]);
+        let corner = png(&mut s, call.clone());
+        // One bad value drops the whole pair, not that value only.
+        setup(&mut s, false, [5.0, 1e12]);
+        assert_eq!(png(&mut s, call.clone()), corner, "a pair with a bad value is no offset");
+        setup(&mut s, false, [f64::NAN, 15.0]);
+        assert_eq!(png(&mut s, call.clone()), corner);
+        // The call's offset and centring beat the saved ones.
+        setup(&mut s, false, [20.0, 15.0]);
+        let saved = png(&mut s, call.clone());
+        assert_ne!(saved, corner);
+        assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "offset": [0, 0] })), corner, "the call's offset");
+        setup(&mut s, true, [0.0; 2]);
+        let centred = png(&mut s, call.clone());
+        assert_eq!(
+            png(&mut s, json!({ "layout": "Layout1", "width": 300, "center": false, "offset": [20, 15] })),
+            saved,
+            "the call's centring and offset"
+        );
+        setup(&mut s, false, [20.0, 15.0]);
+        assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "center": true })), centred, "the call's centring");
+        assert!(centred != saved && centred != corner, "centring moves the extents");
+        // A malformed offset is refused as a plot refuses it.
+        for bad in [json!([1]), json!([1, 2, 3]), json!([null, 0]), json!([100_001, 0]), json!(null), json!("1,2")] {
+            let r = s.execute("preview", &json!({ "layout": "Layout1", "width": 300, "offset": bad }));
+            assert!(r.is_err(), "offset {bad}");
+        }
     }
 
     #[test]
