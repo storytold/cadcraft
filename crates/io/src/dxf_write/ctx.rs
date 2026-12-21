@@ -6,10 +6,10 @@ use crate::dxf_ext::ByName;
 pub(super) struct AssocObj {
     pub(super) xdict: String,
     pub(super) handle: String,
-    /// Associativity flag (bit per point reference).
+    /// Flags for the generated references only, excluding any retained slots.
     pub(super) flags: i64,
     pub(super) refs: Vec<OsnapRef>,
-    /// Complete original body instead of a lossy list of inferred references.
+    /// Complete original body, including dependent points.
     pub(super) kept: Option<Vec<Tag>>,
 }
 

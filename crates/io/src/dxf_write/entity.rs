@@ -582,13 +582,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
                 w.p(14, dm.p14);
             }
         }
-        // The reader infers links in model and paper space only. A kept pick on
-        // one end need not encode the other end's exact CADCraft link.
-        let covered = !dm.assoc.is_empty()
-            && assoc
-                .and_then(|a| a.kept.as_deref())
-                .is_some_and(|body| d.entity(e.handle).is_some() && crate::dxf_read::inferred_links(d, dm, body) == dm.assoc);
-        dim_xdata(w, dm, cx, covered);
+        dim_xdata(w, dm, cx);
         cx.anno_xdata(w, e);
     }
 }

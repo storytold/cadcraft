@@ -905,13 +905,19 @@ fn write_associative_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
         w.s(330, a.xdict.clone());
         w.s(100, "AcDbDimAssoc");
         w.s(330, dh);
+        // Keep a pick and all its continuations together. The only addition
+        // to a kept body is the missing first or second end, in slot order.
+        let mut trailing = &[][..];
         if let Some(body) = &a.kept {
-            w.t.extend_from_slice(body);
-            continue;
+            let split = if a.flags == 1 { body.iter().position(|t| t.code == 1).unwrap_or(body.len()) } else { body.len() };
+            let (before, after) = body.split_at(split);
+            w.t.extend(before.iter().map(|t| if t.code == 90 { Tag::i(90, t.i64() | a.flags) } else { t.clone() }));
+            trailing = after;
+        } else {
+            w.i(90, a.flags);
+            w.i(70, 0);
+            w.i(71, 0);
         }
-        w.i(90, a.flags);
-        w.i(70, 0);
-        w.i(71, 0);
         for r in &a.refs {
             w.s(1, "AcDbOsnapPointRef");
             w.i(72, r.osnap);
@@ -929,6 +935,7 @@ fn write_associative_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
             }
             w.i(75, 0);
         }
+        w.t.extend_from_slice(trailing);
     }
 }
 
@@ -1193,7 +1200,8 @@ fn plan_dimension_associations(d: &Drawing, all_spaces: &[&EntityStore], w: &mut
         for e in st.iter() {
             if let EntityKind::Dimension(dm) = &e.kind {
                 let kept = crate::dxf_raw::dimassoc::body(d, st, e.handle, dm);
-                let (flags, refs) = if kept.is_some() || in_block { (0, Vec::new()) } else { std_assoc_refs(d, dm) };
+                let kept_flags = kept.as_ref().and_then(|body| body.iter().find(|t| t.code == 90)).map_or(0, Tag::i64);
+                let (flags, refs) = if in_block { (0, Vec::new()) } else { std_assoc_refs(d, dm, kept_flags) };
                 if !refs.is_empty() || kept.is_some() {
                     let assoc = AssocObj { xdict: w.h(), handle: w.h(), flags, refs, kept };
                     // Source geometry must name the DIMASSOC as well, or other readers do not

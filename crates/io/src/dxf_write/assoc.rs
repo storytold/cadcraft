@@ -4,7 +4,7 @@ use super::{AssocSnap, DimAssoc, DimKind, Dimension, Drawing, EntityKind, LwPoly
 /// Compare against the references the writer would actually emit (not simply the number
 /// of links the reader inferred). A flag identifies a slot even if it is the only one.
 pub(crate) fn reproduces(d: &Drawing, dm: &Dimension, body: &[super::Tag]) -> bool {
-    let (flags, refs) = std_assoc_refs(d, dm);
+    let (flags, refs) = std_assoc_refs(d, dm, 0);
     let mut groups = body.split(|t| t.code == 1);
     let value = |tags: &[super::Tag], c| tags.iter().find(|t| t.code == c).map_or(0, super::Tag::i64);
     let header = groups.next().unwrap_or_default();
@@ -70,7 +70,12 @@ pub(crate) fn polyline_vertex_ref(p: &LwPolyline, index: usize) -> Option<(i64, 
 /// origins of linear/aligned dimensions, both ends of both lines of an angular dimension, the
 /// feature point of ordinate dimensions and the circle of a radial/diametric dimension, linked
 /// to objects that exist ([`whole_object_ref`]). CADCraft's exact links travel in xdata as well.
-pub(super) fn std_assoc_refs(d: &Drawing, dm: &Dimension) -> (i64, Vec<OsnapRef>) {
+pub(super) fn std_assoc_refs(d: &Drawing, dm: &Dimension, kept_flags: i64) -> (i64, Vec<OsnapRef>) {
+    // Only fill a vacant end of a two-origin dimension. A radial reference
+    // already constrains both points and must never acquire a second circle.
+    if kept_flags != 0 && !matches!(dm.kind, DimKind::Linear { .. } | DimKind::Aligned | DimKind::ArcLength) {
+        return (0, Vec::new());
+    }
     if matches!(dm.kind, DimKind::Radius | DimKind::Diameter) {
         return radial_ref(d, &dm.assoc);
     }
@@ -86,6 +91,9 @@ pub(super) fn std_assoc_refs(d: &Drawing, dm: &Dimension) -> (i64, Vec<OsnapRef>
     let mut flags = 0;
     let mut refs = Vec::new();
     for (slot, name) in slots.iter().enumerate() {
+        if kept_flags & (1 << slot) != 0 {
+            continue;
+        }
         let Some(a) = dm.assoc.iter().find(|a| a.point == *name) else { continue };
         let Some(ent) = d.entity(a.handle) else { continue };
         let point = match *name {

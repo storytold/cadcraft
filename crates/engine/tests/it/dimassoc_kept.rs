@@ -55,7 +55,12 @@ fn kept_first_pick_and_xdata_second_end_survive_reopen() -> TestResult {
     for save in 0..=2 {
         let pick = d.foreign.dimassocs.get(&h).and_then(Option::as_ref).ok_or("missing first pick")?;
         assert!(pick.body.iter().any(|t| t.code == 72 && t.value == "8"));
-        assert_eq!(pick.sources, [Handle(0x50)].into());
+        let mut sources = std::collections::BTreeSet::from([Handle(0x50)]);
+        if save > 0 {
+            sources.insert(Handle(0x52));
+            assert_eq!(pick.flags, 3);
+        }
+        assert_eq!(pick.sources, sources);
         let Some(cadcraft_doc::EntityKind::Dimension(dm)) = d.entity(h).map(|e| &e.kind) else { return Err("missing dimension".into()) };
         assert_eq!(
             dm.assoc,
@@ -63,7 +68,14 @@ fn kept_first_pick_and_xdata_second_end_survive_reopen() -> TestResult {
             "save {save}"
         );
         if save < 2 {
-            d = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes())?;
+            let text = cadcraft_io::write_dxf(&d);
+            // A reader ignoring CADCraft xdata still gets the same second end.
+            let standard = cadcraft_io::read_dxf(text.replace("CADCRAFT", "IGNORED").as_bytes())?;
+            let Some(cadcraft_doc::EntityKind::Dimension(other)) = standard.entity(h).map(|e| &e.kind) else {
+                return Err("missing dimension".into());
+            };
+            assert_eq!(other.assoc, dm.assoc);
+            d = cadcraft_io::read_dxf(text.as_bytes())?;
         }
     }
     let mut s = Session::empty();
@@ -76,21 +88,66 @@ fn kept_first_pick_and_xdata_second_end_survive_reopen() -> TestResult {
 }
 
 /// Original variation of the synthetic drawing: measure a circle inside WALL.
-fn radial_pick(ty: i32, subclass: &str, x: i32) -> TestResult {
-    use cadcraft_engine::cmd::file::dimassoc_warning;
+fn radial_input(ty: i32, subclass: &str, x: i32, nested: bool) -> String {
     let circle = "0\nCIRCLE\n5\n32\n330\n20\n100\nAcDbEntity\n8\n0\n100\nAcDbCircle\n10\n0\n20\n0\n40\n10\n";
     let insert = "0\nINSERT\n5\n53\n330\n1F\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockReference\n2\nWALL\n10\n0\n20\n20\n";
-    let input = fixture::source()
-        .replace("0\nENDBLK", &format!("{circle}0\nENDBLK"))
-        .replace(&fixture::line("50", "1F", 20.), insert)
+    let direct = "0\nCIRCLE\n5\n53\n330\n1F\n100\nAcDbEntity\n8\n0\n100\nAcDbCircle\n10\n0\n20\n20\n40\n10\n";
+    let source = if nested { fixture::source().replace("0\nENDBLK", &format!("{circle}0\nENDBLK")) } else { fixture::source() };
+    source
+        .replace(&fixture::line("50", "1F", 20.), if nested { insert } else { direct })
         .replace("330\n51\n90\n1", "330\n51\n90\n2")
-        .replace("72\n8\n331\n50", "72\n3\n331\n53\n331\n32")
+        .replace("72\n8\n331\n50", if nested { "72\n3\n331\n53\n331\n32" } else { "72\n3\n331\n53" })
         .replace("10\n10\n20\n22\n", &format!("10\n{x}\n20\n20\n"))
         .replace(
             "70\n33\n3\nStandard\n100\nAcDbAlignedDimension\n13\n0\n23\n20\n33\n0\n14\n10\n24\n20\n34\n0\n",
             &format!("70\n{ty}\n3\nStandard\n100\n{subclass}\n15\n10\n25\n20\n35\n0\n40\n0\n"),
-        );
-    let original = cadcraft_io::read_dxf(input.as_bytes())?;
+        )
+}
+
+#[test]
+fn a_single_radial_centre_stays_at_the_moved_centre() -> TestResult {
+    // Non-default centre snap (4) keeps the original flag-2 record.
+    let input = radial_input(36, "AcDbRadialDimension", 0, false).replace("72\n3\n331\n53", "72\n4\n331\n53");
+    let mut s = Session::empty();
+    s.open_drawing(cadcraft_io::read_dxf(input.as_bytes())?, "centre", None);
+    s.execute("move", &json!({"handles":["53"],"delta":[5,8]}))?;
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(s.doc()?).as_bytes())?;
+    let a = back.foreign.dimassocs.get(&Handle(0x51)).and_then(Option::as_ref).ok_or("lost centre")?;
+    let xy = a.body.iter().filter(|t| matches!(t.code, 10 | 20)).map(|t| t.value.parse::<f64>()).collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(xy, [5., 28.]);
+    Ok(())
+}
+
+#[test]
+fn moving_only_the_circle_updates_the_kept_radial_points() -> TestResult {
+    use cadcraft_engine::cmd::file::dimassoc_warning;
+    let h = Handle(0x51);
+    for (ty, subclass, x) in [(36, "AcDbRadialDimension", 0), (35, "AcDbDiametricDimension", -10)] {
+        // Direct circle, with two explicit picks instead of the writer's single centre reference.
+        let rim = "1\nAcDbOsnapPointRef\n72\n10\n331\n53\n73\n0\n91\n0\n40\n0\n10\n10\n20\n20\n30\n0\n75\n0\n";
+        let input = radial_input(ty, subclass, x, false)
+            .replace("40\n0.0\n10\n0\n20\n20", &format!("40\n0.0\n10\n{x}\n20\n20"))
+            .replace("330\n51\n90\n2", "330\n51\n90\n3")
+            .replace("75\n0\n0\nENDSEC", &format!("75\n0\n{rim}0\nENDSEC"));
+        let mut s = Session::empty();
+        s.open_drawing(cadcraft_io::read_dxf(input.as_bytes())?, "radial", None);
+        assert_eq!(saved(&s)?, (true, vec!["defpt".into(), "p15".into()]));
+        s.execute("move", &json!({"handles":["53"],"delta":[5,8]}))?;
+        let d = s.doc()?;
+        assert!(dimassoc_warning(d, "out.dxf").is_none());
+        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes())?;
+        let a = back.foreign.dimassocs.get(&h).and_then(Option::as_ref).ok_or("lost radial picks")?;
+        for (code, expected) in [(10, [f64::from(x) + 5., 15.]), (20, [28., 28.])] {
+            let actual = a.body.iter().filter(|t| t.code == code).map(|t| t.value.parse::<f64>()).collect::<Result<Vec<_>, _>>()?;
+            assert_eq!(actual, expected);
+        }
+        check_radial_edits(&back)?;
+    }
+    Ok(())
+}
+
+fn check_radial_edits(original: &cadcraft_doc::Drawing) -> TestResult {
+    use cadcraft_engine::cmd::file::dimassoc_warning;
     let h = Handle(0x51);
     assert!(original.foreign.has_dimassoc(h));
     for field in ["text", "defpt", "p15"] {
@@ -116,12 +173,12 @@ fn radial_pick(ty: i32, subclass: &str, x: i32) -> TestResult {
 
 #[test]
 fn radius_checks_center_and_rim_but_not_text() -> TestResult {
-    radial_pick(36, "AcDbRadialDimension", 0)
+    check_radial_edits(&cadcraft_io::read_dxf(radial_input(36, "AcDbRadialDimension", 0, true).as_bytes())?)
 }
 
 #[test]
 fn diameter_checks_both_ends_but_not_text() -> TestResult {
-    radial_pick(35, "AcDbDiametricDimension", -10)
+    check_radial_edits(&cadcraft_io::read_dxf(radial_input(35, "AcDbDiametricDimension", -10, true).as_bytes())?)
 }
 
 #[test]

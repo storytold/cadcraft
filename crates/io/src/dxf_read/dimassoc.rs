@@ -26,7 +26,7 @@ pub(super) fn dimassoc(d: &mut Drawing, tags: &[Tag]) {
 }
 
 /// What reopening this DIMASSOC would recover without CADCraft ASSOC xdata.
-pub(crate) fn inferred_links(d: &Drawing, dm: &Dimension, tail: &[Tag]) -> Vec<DimAssoc> {
+fn inferred_links(d: &Drawing, dm: &Dimension, tail: &[Tag]) -> Vec<DimAssoc> {
     // A radial or diametric dimension names its circle once, by its centre.
     let slots: &[&str] = match dm.kind {
         DimKind::Linear { .. } | DimKind::Aligned => &["p13", "p14"],

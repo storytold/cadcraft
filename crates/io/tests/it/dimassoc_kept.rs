@@ -30,7 +30,57 @@ fn mixed_owner_and_sources_have_one_consistent_link_each() -> TestResult {
     for h in ["50", "51", "52"] {
         let (_, r) = records.iter().find(|(_, r)| id(r).as_deref() == Some(h)).ok_or("missing entity")?;
         assert_eq!(r.iter().filter(|t| t.code == 330 && t.str() == reactor).count(), 1);
-        assert!(!r.iter().any(|t| t.code == 1000 && t.str() == "ASSOC"));
+        assert_eq!(r.iter().filter(|t| t.code == 1000 && t.str() == "ASSOC").count(), usize::from(h == "51"));
+    }
+    Ok(())
+}
+
+#[test]
+fn continuation_does_not_replace_the_exact_second_link() -> TestResult {
+    // Older readers take the continuation on 50 as the second pick unless xdata supplies it.
+    let end = "1001\nCADCRAFT\n1000\nASSOC\n1002\n{\n1002\n{\n1000\np14\n1005\n52\n1070\n1\n1002\n}\n1002\n}\n";
+    let input = fixture::mixed().replacen("72\n1\n331\n52", "72\n13\n331\n50", 1).replace("34\n0\n0\nENDSEC", &format!("34\n0\n{end}0\nENDSEC"));
+    let mut d = cadcraft_io::read_dxf(input.as_bytes())?;
+    let h = Handle(0x51);
+    for _ in 0..2 {
+        let a = d.foreign.dimassocs.get(&h).and_then(Option::as_ref).ok_or("missing retained body")?;
+        assert_eq!(a.body.iter().filter(|t| t.code == 331).map(|t| t.value.as_str()).collect::<Vec<_>>(), ["50", "50", "52"]);
+        assert_eq!(a.links, [cadcraft_doc::DimAssoc { point: "p14".into(), handle: Handle(0x52), snap: cadcraft_doc::AssocSnap::End }]);
+        let text = cadcraft_io::write_dxf(&d);
+        let tags = craft_dxf::parse(text.as_bytes())?;
+        let records = craft_dxf::records(&tags);
+        let (_, dim) =
+            records.iter().find(|(k, r)| k == "DIMENSION" && r.iter().any(|t| t.code == 5 && t.str() == "51")).ok_or("missing dimension")?;
+        let links: Vec<_> = dim.iter().filter(|t| matches!(t.code, 1000 | 1005 | 1070)).map(Tag::str).collect();
+        assert_eq!(links, ["ASSOC", "p14", "52", "1"]);
+        let back = cadcraft_io::read_dxf(text.as_bytes())?;
+        assert_eq!(back.foreign.dimassocs.get(&h), Some(&Some(a.clone())));
+        d = back;
+    }
+    Ok(())
+}
+
+#[test]
+fn missing_standard_end_gets_a_reference_and_reactor_in_either_order() -> TestResult {
+    for (flags, point, snap, expected) in [(1, "p14", 1, ["50", "52"]), (2, "p13", 0, ["52", "50"])] {
+        let end = format!("1001\nCADCRAFT\n1000\nASSOC\n1002\n{{\n1002\n{{\n1000\n{point}\n1005\n52\n1070\n{snap}\n1002\n}}\n1002\n}}\n");
+        let input = source()
+            .replace("0\nDIMENSION\n5\n51", &format!("{}0\nDIMENSION\n5\n51", fixture::line("52", "1F", 20.)))
+            .replace("330\n51\n90\n1", &format!("330\n51\n90\n{flags}"))
+            .replace("34\n0\n0\nENDSEC", &format!("34\n0\n{end}0\nENDSEC"));
+        let mut d = cadcraft_io::read_dxf(input.as_bytes())?;
+        for _ in 0..2 {
+            let text = cadcraft_io::write_dxf(&d);
+            let tags = craft_dxf::parse(text.as_bytes())?;
+            let records = craft_dxf::records(&tags);
+            let (_, body) =
+                records.iter().find(|(k, r)| k == "DIMASSOC" && r.iter().any(|t| t.code == 331 && t.str() == "50")).ok_or("missing pick")?;
+            assert_eq!(body.iter().filter(|t| t.code == 331).map(Tag::str).collect::<Vec<_>>(), expected);
+            let id = body.iter().find(|t| t.code == 5).ok_or("missing handle")?.str();
+            let (_, line) = records.iter().find(|(k, r)| k == "LINE" && r.iter().any(|t| t.code == 5 && t.str() == "52")).ok_or("missing line")?;
+            assert_eq!(line.iter().filter(|t| t.code == 330 && t.str() == id).count(), 1);
+            d = cadcraft_io::read_dxf(text.as_bytes())?;
+        }
     }
     Ok(())
 }

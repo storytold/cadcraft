@@ -200,10 +200,28 @@ impl KeptDimAssoc {
         }
     }
 
-    fn origins_match(&self, dm: &crate::Dimension) -> bool {
+    fn origins_match(&self, d: &crate::Drawing, dm: &crate::Dimension) -> bool {
         let current = Self::origins(dm);
         if matches!(dm.kind, crate::DimKind::Radius | crate::DimKind::Diameter) {
-            return self.origins == current;
+            // A single circle constrains both points regardless of flags. A direct
+            // edit can leave the old links in place, so check the actual snap too.
+            return ["defpt", "p15"].into_iter().zip(self.origins).zip(current).all(|((name, was), now)| {
+                if was == now {
+                    return true;
+                }
+                let Some(link) = self.links.iter().find(|l| l.point == name) else { return false };
+                let (center, radius) = match d.entity(link.handle).map(|e| &e.kind) {
+                    Some(crate::EntityKind::Circle(c)) => (c.center.xy(), c.radius),
+                    Some(crate::EntityKind::Arc(a)) => (a.center.xy(), a.radius),
+                    _ => return false,
+                };
+                let snap = match link.snap {
+                    crate::AssocSnap::Center => center,
+                    crate::AssocSnap::OnCircle { angle } => center + crate::geom::Vec2::from_angle(angle) * radius,
+                    _ => return false,
+                };
+                now.z == was.z && now.xy().dist(snap) <= 1e-9 * (1.0 + radius.abs())
+            });
         }
         self.origins
             .iter()
@@ -216,7 +234,7 @@ impl KeptDimAssoc {
     pub fn applies_to(&self, d: &crate::Drawing, st: &crate::EntityStore, dm: &crate::Dimension) -> bool {
         self.kind == dm.kind
             && self.links == dm.assoc
-            && self.origins_match(dm)
+            && self.origins_match(d, dm)
             && self
                 .paths
                 .iter()

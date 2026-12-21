@@ -100,8 +100,9 @@ pub(crate) fn body(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension)
     // moving an editable end, don't leave its old coordinates pointing to the other end.
     // Whole-group transforms have already carried the dependent points too.
     if !a.links.is_empty() && a.origins != KeptDimAssoc::origins(dm) {
-        let mut slots =
-            [("p13", dm.p13), ("p14", dm.p14), ("p15", dm.p15), ("p16", dm.p16)].into_iter().enumerate().filter(|(i, _)| a.flags & (1 << i) != 0);
+        let radial = matches!(dm.kind, DimKind::Radius | DimKind::Diameter);
+        let names: &[&str] = if radial { &["defpt", "p15"] } else { &["p13", "p14", "p15", "p16"] };
+        let mut slots = names.iter().copied().zip(KeptDimAssoc::origins(dm)).enumerate().filter(|(i, _)| a.flags & (1 << i) != 0);
         let mut dependent = false;
         for point in body.split_mut(|t| t.code == 1).skip(1) {
             let continuation = dependent;
@@ -110,9 +111,19 @@ pub(crate) fn body(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension)
                 continue;
             }
             let Some((i, (name, at))) = slots.next() else { break };
-            if a.origins.get(i) == Some(&at) || !a.links.iter().any(|l| l.point == name) {
+            // A lone centre reference names the circle itself, even in slot 2.
+            let at = if radial && a.flags.count_ones() == 1 && point.iter().any(|t| t.code == 72 && matches!(t.i64(), 3 | 4)) {
+                let Some(h) = point.iter().find(|t| t.code == 331).and_then(|t| handle(&t.str())) else { continue };
+                match d.entity(h).map(|e| &e.kind) {
+                    Some(EntityKind::Circle(c)) => c.center,
+                    Some(EntityKind::Arc(a)) => a.center,
+                    _ => continue,
+                }
+            } else if a.origins.get(i) == Some(&at) || !a.links.iter().any(|l| l.point == name) {
                 continue;
-            }
+            } else {
+                at
+            };
             for t in point {
                 match t.code {
                     10 => *t = Tag::f(10, at.x),
