@@ -49,7 +49,7 @@ fn move_text(t: &mut Text, m: &Mat3) -> Mat3 {
     shift
 }
 
-fn scaled(d: &Drawing, mut kind: EntityKind, m: &Mat3, uniform: bool) -> Result<EntityKind> {
+fn scaled(d: &Drawing, mut kind: EntityKind, m: &Mat3, ucs_angle: f64, x: f64, y: f64) -> Result<EntityKind> {
     match &mut kind {
         EntityKind::Text(t) => {
             move_text(t, m);
@@ -60,9 +60,15 @@ fn scaled(d: &Drawing, mut kind: EntityKind, m: &Mat3, uniform: bool) -> Result<
         }
         EntityKind::MText(t) => t.insert = m.apply(t.insert.xy()).to3(t.insert.z),
         EntityKind::Insert(i) => {
-            let dir = Vec2::from_angle(i.rotation);
-            let u = m.apply_vec(dir);
-            let v = m.apply_vec(dir.perp());
+            let relative = i.rotation - ucs_angle;
+            let (sin, cos) = relative.sin_cos();
+            let (u, v) = if sin.abs() <= 1e-15 {
+                (Vec2::new(x, 0.0), Vec2::new(0.0, y))
+            } else if cos.abs() <= 1e-15 {
+                (Vec2::new(0.0, y), Vec2::new(-x, 0.0))
+            } else {
+                (Vec2::new(x * cos, y * sin), Vec2::new(-x * sin, y * cos))
+            };
             if u.dot(v).abs() > 1e-10 * u.len() * v.len() {
                 return Err(bad("scale", "XY would shear a rotated block. Align the UCS with the block first."));
             }
@@ -96,7 +102,7 @@ fn scaled(d: &Drawing, mut kind: EntityKind, m: &Mat3, uniform: bool) -> Result<
             dm.block = None;
             crate::assoc::remeasure(dm, d);
         }
-        EntityKind::Circle(_) | EntityKind::Arc(_) | EntityKind::Ellipse(_) | EntityKind::LwPolyline(_) if uniform => kind.transform(m),
+        EntityKind::Circle(_) | EntityKind::Arc(_) | EntityKind::Ellipse(_) | EntityKind::LwPolyline(_) if x == y => kind.transform(m),
         EntityKind::Circle(c) => {
             let e = cadcraft_doc::Ellipse {
                 center: c.center,
@@ -204,7 +210,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         if !bounds.is_empty() && bounds.corners().iter().any(|p| !m.apply(*p).is_finite()) {
             return Err(bad("scale", "Scaled geometry exceeds numeric limits"));
         }
-        edits.insert(h, scaled(d, e.kind.clone(), &m, x == y)?);
+        edits.insert(h, scaled(d, e.kind.clone(), &m, a, x, y)?);
         handles.push(h);
     }
     if !super::transform::clip_pairs(s, &handles).is_empty() {

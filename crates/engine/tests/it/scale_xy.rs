@@ -533,3 +533,19 @@ fn invalid_xy_copy_leaves_originals_unchanged() {
     assert!(s.execute("scale", &json!({"handles":all(&s),"base":[0,0],"x":2,"y":3,"copy":"true"})).is_err());
     assert_eq!(lengths(&s), before);
 }
+
+#[test]
+fn aligned_blocks_accept_extreme_xy_factors() {
+    for (ucs, rotation) in [(0, 90), (30, 120), (30, 30)] {
+        let mut s = Session::new();
+        s.execute("circle", &json!({"center":[0,0],"radius":1})).unwrap();
+        s.execute("block", &json!({"name":"B","base":[0,0],"handles":all(&s),"keep":"delete"})).unwrap();
+        s.execute("insert", &json!({"name":"B","at":[0,0],"rotation":rotation})).unwrap();
+        s.execute("ucs", &json!({"option":"z","angle":ucs})).unwrap();
+        s.execute("scale", &json!({"handles":all(&s),"base":[0,0],"x":1e6,"y":1e-6})).unwrap();
+        let EntityKind::Insert(i) = &s.doc().unwrap().model.iter().last().unwrap().kind else { panic!() };
+        let (sx, sy) = if rotation == ucs { (1e6, 1e-6) } else { (1e-6, 1e6) };
+        assert!((i.scale.x / sx - 1.0).abs() < 1e-10);
+        assert!((i.scale.y / sy - 1.0).abs() < 1e-10);
+    }
+}
