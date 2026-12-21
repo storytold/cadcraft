@@ -1155,6 +1155,16 @@ mod tests {
         assert!(on_panel(t.text) > on_panel(t.text_dim) && on_panel(t.text_dim) > on_panel(t.text_faint), "text, dim and faint stay in that order");
     }
 
+    /// The numbers on the MTEXT editor's ruler are 8 pt text on `control`. `text_faint` reads
+    /// about 3.3:1 there in the dark theme, so the ruler draws them in `text` (#4170).
+    #[test]
+    fn ruler_labels_read_at_aa_on_control() {
+        for (name, t) in [("dark", super::Tokens::DARK), ("light", super::Tokens::LIGHT)] {
+            let ratio = contrast(t.text, t.control);
+            assert!(ratio >= 4.5, "{name}: text on control is {ratio:.2}:1");
+        }
+    }
+
     use cadcraft_fonts::CraftFont;
 
     /// A face shaped like `build.rs` writes them, with no font file (as in `cadcraft-fonts`).
