@@ -1309,6 +1309,14 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
         if mods.ctrl && app.session.running.as_ref().is_some_and(|r| r.id == "grip") {
             let _ = app.session.input(Input::Keyword("Copy".into()));
         }
+        // A locked value on a displacement prompt is a vector, as Enter makes it: the text Enter
+        // sends (`#x,y` in the UCS), not the world point the boxes hold, which would carry the UCS
+        // origin into the displacement.
+        let typed = dyn_frame.as_ref().and_then(|f| {
+            let displacement = app.session.current_prompt().is_some_and(|q| q.displacement);
+            let e = crate::dyninput::parse(&app.cmd.buffer, f)?;
+            displacement.then(|| crate::dyninput::complete(&e, f, p, app.session.last_point)).flatten()
+        });
         // Clicking places the point; a value typed into the Dynamic Input boxes is used up.
         if let Some(f) = dyn_frame
             && crate::dyninput::parse(&app.cmd.buffer, &f).is_some()
@@ -1316,9 +1324,10 @@ fn press_at(app: &mut CadApp, xf: &Xf, ctx: &egui::Context, pos: Pos2, mods: egu
             app.cmd.clear_entry();
         }
         // Preserve a snap's viewport origin for DIST, and its deferred curve where needed.
-        let result = match app.canvas.snap {
-            Some(hit) => app.session.input_snapped(hit),
-            None => app.session.input(Input::Point(p)),
+        let result = match (typed, app.canvas.snap) {
+            (Some(text), _) => app.session.cmdline(&text),
+            (None, Some(hit)) => app.session.input_snapped(hit),
+            (None, None) => app.session.input(Input::Point(p)),
         };
         if let Err(e) = result {
             app.session.echo(e.to_string());
