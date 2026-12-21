@@ -484,6 +484,11 @@ pub struct LiveDock {
 }
 
 impl LiveDock {
+    #[cfg(test)]
+    pub(crate) fn test_panel_label(&self, panel: Panel) -> Option<&str> {
+        Panel::EVERY.iter().position(|p| *p == panel).and_then(|index| self.specs.labels.get(index)).map(String::as_str)
+    }
+
     /// The `Arc` the dock shows for `workspace`: the last one while its arrangement is the same, so an idle pass keeps
     /// the workspace's revision and the dock reads no spec.
     fn shown(&mut self, workspace: &Workspace) -> Arc<Workspace> {
