@@ -119,31 +119,47 @@ fn a_single_radial_centre_stays_at_the_moved_centre() -> TestResult {
 }
 
 #[test]
+fn diameter_centre_and_rim_keep_distinct_coordinates() -> TestResult {
+    let input = radial_input(35, "AcDbDiametricDimension", -10, false);
+    check_moved_radial(&input, 10, 10, [5., 15.])?;
+    // A previous save may already have put the left endpoint in the centre record.
+    let stale = input.replace("72\n3\n331\n53", "72\n4\n331\n53").replace("40\n0.0\n10\n0\n20\n20", "40\n0.0\n10\n-10\n20\n20");
+    let d = cadcraft_io::read_dxf(stale.as_bytes())?;
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(&d).as_bytes())?;
+    let a = back.foreign.dimassocs.get(&Handle(0x51)).and_then(Option::as_ref).ok_or("lost centre")?;
+    assert_eq!(a.body.iter().find(|t| t.code == 10).ok_or("missing x")?.value.parse::<f64>()?, 0.);
+    Ok(())
+}
+
+#[test]
 fn moving_only_the_circle_updates_the_kept_radial_points() -> TestResult {
+    let radius = radial_input(36, "AcDbRadialDimension", 0, false);
+    check_moved_radial(&radius, 10, 10, [5., 15.])?;
+    // The left end of a diameter is a rim pick, not a centre snap.
+    let diameter = radial_input(35, "AcDbDiametricDimension", -10, false)
+        .replace("72\n3\n331\n53", "72\n10\n331\n53")
+        .replace("40\n0.0\n10\n0\n20\n20", "40\n3.141592653589793\n10\n-10\n20\n20");
+    check_moved_radial(&diameter, 3, 0, [-5., 5.])
+}
+
+fn check_moved_radial(input: &str, second_snap: i32, second_x: i32, expected_x: [f64; 2]) -> TestResult {
     use cadcraft_engine::cmd::file::dimassoc_warning;
     let h = Handle(0x51);
-    for (ty, subclass, x) in [(36, "AcDbRadialDimension", 0), (35, "AcDbDiametricDimension", -10)] {
-        // Direct circle, with two explicit picks instead of the writer's single centre reference.
-        let rim = "1\nAcDbOsnapPointRef\n72\n10\n331\n53\n73\n0\n91\n0\n40\n0\n10\n10\n20\n20\n30\n0\n75\n0\n";
-        let input = radial_input(ty, subclass, x, false)
-            .replace("40\n0.0\n10\n0\n20\n20", &format!("40\n0.0\n10\n{x}\n20\n20"))
-            .replace("330\n51\n90\n2", "330\n51\n90\n3")
-            .replace("75\n0\n0\nENDSEC", &format!("75\n0\n{rim}0\nENDSEC"));
-        let mut s = Session::empty();
-        s.open_drawing(cadcraft_io::read_dxf(input.as_bytes())?, "radial", None);
-        assert_eq!(saved(&s)?, (true, vec!["defpt".into(), "p15".into()]));
-        s.execute("move", &json!({"handles":["53"],"delta":[5,8]}))?;
-        let d = s.doc()?;
-        assert!(dimassoc_warning(d, "out.dxf").is_none());
-        let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes())?;
-        let a = back.foreign.dimassocs.get(&h).and_then(Option::as_ref).ok_or("lost radial picks")?;
-        for (code, expected) in [(10, [f64::from(x) + 5., 15.]), (20, [28., 28.])] {
-            let actual = a.body.iter().filter(|t| t.code == code).map(|t| t.value.parse::<f64>()).collect::<Result<Vec<_>, _>>()?;
-            assert_eq!(actual, expected);
-        }
-        check_radial_edits(&back)?;
+    let second = format!("1\nAcDbOsnapPointRef\n72\n{second_snap}\n331\n53\n73\n0\n91\n0\n40\n0\n10\n{second_x}\n20\n20\n30\n0\n75\n0\n");
+    let input = input.replace("330\n51\n90\n2", "330\n51\n90\n3").replace("75\n0\n0\nENDSEC", &format!("75\n0\n{second}0\nENDSEC"));
+    let mut s = Session::empty();
+    s.open_drawing(cadcraft_io::read_dxf(input.as_bytes())?, "radial", None);
+    assert_eq!(saved(&s)?, (true, vec!["defpt".into(), "p15".into()]));
+    s.execute("move", &json!({"handles":["53"],"delta":[5,8]}))?;
+    let d = s.doc()?;
+    assert!(dimassoc_warning(d, "out.dxf").is_none());
+    let back = cadcraft_io::read_dxf(cadcraft_io::write_dxf(d).as_bytes())?;
+    let a = back.foreign.dimassocs.get(&h).and_then(Option::as_ref).ok_or("lost radial picks")?;
+    for (code, expected) in [(10, expected_x), (20, [28., 28.]), (30, [0., 0.])] {
+        let actual = a.body.iter().filter(|t| t.code == code).map(|t| t.value.parse::<f64>()).collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(actual, expected);
     }
-    Ok(())
+    check_radial_edits(&back)
 }
 
 fn check_radial_edits(original: &cadcraft_doc::Drawing) -> TestResult {
