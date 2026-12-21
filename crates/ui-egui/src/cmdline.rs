@@ -102,9 +102,9 @@ pub fn typed_factor(text: &str) -> Option<f64> {
 }
 
 /// Whether Tab on the command line has something to act on: a running command or LISP prompt, typed
-/// text, the Dynamic Input or grip value boxes, or a snap marker under the cursor.
+/// text, the Dynamic Input edit frame (or grip value boxes), or a snap marker under the cursor.
 pub(crate) fn tab_has_work(app: &CadApp) -> bool {
-    app.session.prompting() || !app.cmd.buffer.is_empty() || dyn_frame(app).is_some() || app.canvas.snap.is_some()
+    app.session.prompting() || !app.cmd.buffer.is_empty() || entry_frame(app).is_some() || app.canvas.snap.is_some()
 }
 
 /// Tab on the command line: cycle the object snaps under the cursor, type the Dynamic Input
@@ -135,11 +135,11 @@ fn tab(app: &mut CadApp) {
     // Over a snap marker with nothing typed, Tab cycles the candidate snaps.
     if app.cmd.buffer.is_empty() && app.canvas.snap.is_some() {
         app.canvas.snap_tab = true;
-    } else if let Some(f) = dyn_frame(app)
+    } else if let Some(f) = entry_frame(app)
         && let Some(sep) = crate::dyninput::tab_separator(&app.cmd.buffer, &f)
     {
         app.cmd.buffer.push(sep);
-    } else if let Some(f) = dyn_frame(app)
+    } else if let Some(f) = entry_frame(app)
         && crate::dyninput::is_split(&app.cmd.buffer, &f)
     {
         lock_second(app, &f);
@@ -277,18 +277,19 @@ impl CmdLine {
 
     /// Forget the first-box record once the command line no longer holds its text (Escape, history
     /// recall, a picked option or a click cleared or replaced it), so typing the same text again later
-    /// does not reactivate the first box without Tab. `dyn_live` is false while the Dynamic Input
-    /// boxes are not on screen (F12 turned it off): the record goes too, and Backspace and typing
-    /// edit the end of the command line again.
-    fn forget_stale_first(&mut self, dyn_live: bool) {
-        if !dyn_live || !self.first_active() {
+    /// does not reactivate the first box without Tab. `edit_live` is false while the Dynamic Input
+    /// edit frame is off (F12 turned it off, or no point prompt accepts input): the record goes too,
+    /// and Backspace and typing edit the end of the command line again.
+    fn forget_stale_first(&mut self, edit_live: bool) {
+        if !edit_live || !self.first_active() {
             self.first_active = None;
         }
     }
 
     /// Type `text` at the command line: at the end, or into the first Dynamic Input box when Tab
     /// wrapped around to it (the second value, and its lock, are kept). `frame` is the Dynamic
-    /// Input frame on screen (`dyn_frame`), which decides whether a separator may switch formats.
+    /// Input edit frame ([`entry_frame`], also on show at a scalar prompt), which decides whether
+    /// a separator may switch formats.
     fn type_text(&mut self, text: &str, frame: Option<crate::dyninput::Frame>) {
         if self.first_active()
             && let Some(f) = frame
@@ -441,7 +442,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
     }
     options_still_fit(app);
     for ev in events {
-        app.cmd.forget_stale_first(dyn_frame(app).is_some());
+        app.cmd.forget_stale_first(entry_frame(app).is_some());
         let space_is_text = app.session.space_is_text(&app.cmd.buffer);
         // The options menu takes the arrows, Enter and Escape; typing closes it.
         if app.cmd.options.is_some() {
@@ -480,7 +481,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
                     submit(app);
                 } else {
                     app.cmd.preedit.clear();
-                    let f = dyn_frame(app);
+                    let f = entry_frame(app);
                     app.cmd.type_text(&t, f);
                 }
             }
@@ -491,7 +492,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
             egui::Event::Ime(egui::ImeEvent::Commit(text)) => {
                 app.cmd.preedit.clear();
                 if text != "\n" && text != "\r" {
-                    let f = dyn_frame(app);
+                    let f = entry_frame(app);
                     app.cmd.type_text(&text, f);
                 }
             }
@@ -563,7 +564,7 @@ pub fn keyboard(app: &mut CadApp, ctx: &egui::Context) {
         }
         app.cmd.note_typing();
     }
-    app.cmd.forget_stale_first(dyn_frame(app).is_some());
+    app.cmd.forget_stale_first(entry_frame(app).is_some());
 }
 
 /// What Escape does, and the right-click or menu "Cancel" that stand for it: what was typed so far
@@ -1623,6 +1624,25 @@ mod dyn_tab_tests {
         run_frame(&mut app, &ctx, vec![egui::Event::PointerMoved(at)]);
         let c = app.canvas.cursor.expect("cursor over the canvas");
         assert!(app.session.live_value(c).is_some(), "the new angle has a live value at the cursor");
+    }
+
+    /// At a scalar prompt, editing a split point after Tab works on the first box through the
+    /// edit frame (`entry_frame`): Backspace removes the first value, not the second, and typing
+    /// replaces the first value while `<90` and its lock stay.
+    #[test]
+    fn a_scalar_prompt_edits_the_first_value_of_a_split_point() {
+        let (mut app, ctx, _) = rotate_at_angle();
+        run_frame(&mut app, &ctx, typed("4<90\t"));
+        assert_eq!(app.cmd.buffer, "4<90");
+        assert!(app.cmd.first_active() && app.cmd.second_locked(), "Tab wrapped to the first box and locked the second");
+        let back = egui::Key::Backspace;
+        let m = egui::Modifiers::NONE;
+        run_frame(&mut app, &ctx, vec![egui::Event::Key { key: back, physical_key: None, pressed: true, repeat: false, modifiers: m }]);
+        assert_eq!(app.cmd.buffer, "<90", "Backspace edits the first value, not the angle");
+        assert!(app.cmd.first_active() && app.cmd.second_locked(), "the first box and the second lock stay");
+        run_frame(&mut app, &ctx, typed("5"));
+        assert_eq!(app.cmd.buffer, "5<90", "typing replaces the first value and keeps the angle");
+        assert!(app.cmd.first_active() && app.cmd.second_locked());
     }
 
     #[test]

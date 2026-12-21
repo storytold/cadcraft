@@ -28,7 +28,7 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
     {
         let message = if show_prompt { crate::i18n::t(&prompt.message) } else { "" };
         let typed = !app.cmd.buffer.is_empty();
-        let value = if typed { app.cmd.buffer.clone() } else { app.session.live_value(c).unwrap_or_default() };
+        let value = if typed { app.cmd.buffer.clone() } else { scalar_box_text(&app.session, &prompt, c) };
         let r = value_box(p, at, message, &value, typed, None, options);
         options_menu(app, p, r, hover);
         return;
@@ -54,7 +54,7 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
     {
         let message = if show_prompt { crate::i18n::t(&prompt.message) } else { "" };
         let typed = !app.cmd.buffer.is_empty();
-        let value = if typed { app.cmd.buffer.clone() } else { app.session.live_value(c).unwrap_or_default() };
+        let value = if typed { app.cmd.buffer.clone() } else { scalar_box_text(&app.session, &prompt, c) };
         let r = value_box(p, at, message, &value, typed, None, options);
         options_menu(app, p, r, hover);
         return;
@@ -97,6 +97,13 @@ pub(super) fn dynamic_input(app: &mut CadApp, p: &egui::Painter, hover: Pos2, fi
         options_hint(p, r);
     }
     options_menu(app, p, r, hover);
+}
+
+/// What a scalar box shows before anything is typed: the command's live value at the cursor,
+/// else the prompt's default when it is a number (TEXT's height, INSERT's scale, array spacing),
+/// else nothing.
+fn scalar_box_text(session: &cadcraft_engine::Session, prompt: &cadcraft_engine::Prompt, c: Vec2) -> String {
+    session.live_value(c).or_else(|| prompt.default.as_deref().filter(|d| d.trim().parse::<f64>().is_ok()).map(str::to_owned)).unwrap_or_default()
 }
 
 /// What the scale factor box shows with the cursor at `c` and `typed` on the command line: the
@@ -387,6 +394,22 @@ mod tests {
         // No size known (nothing but construction lines): the factor alone.
         let no_size = cadcraft_engine::Prompt { factor_size: None, ..prompt };
         assert_eq!(factor_box_texts(&s, &no_size, "", c).1, None);
+    }
+
+    /// A scalar prompt without a live value shows its numeric default (TEXT's height) until
+    /// something is typed; a non-numeric default (INSERT's Z scale) stays out of the value box.
+    #[test]
+    fn a_scalar_box_without_a_live_value_shows_its_numeric_default() {
+        let mut s = cadcraft_engine::Session::new();
+        s.cmdline("text").unwrap();
+        s.cmdline("0,0").unwrap();
+        let prompt = s.current_prompt().unwrap();
+        assert_eq!(prompt.message, "Specify height");
+        let shown = scalar_box_text(&s, &prompt, Vec2::new(10.0, 0.0));
+        assert_eq!(Some(&shown), prompt.default.as_ref(), "the height default shows");
+        assert!(shown.parse::<f64>().is_ok(), "{shown}");
+        let keyword = cadcraft_engine::Prompt { default: Some("use X scale factor".into()), ..prompt };
+        assert_eq!(scalar_box_text(&s, &keyword, Vec2::new(10.0, 0.0)), "", "a word default is not a value");
     }
 
     /// The size note's colour has the 4.5:1 text contrast on the tooltip in both themes, whatever

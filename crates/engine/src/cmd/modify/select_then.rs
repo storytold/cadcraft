@@ -872,7 +872,9 @@ impl Interactive for SelectThen {
         positive_length(Some(self.drag_factor(self.pts[0], c)))
     }
     /// ROTATE at "Specify rotation angle": the angle from the base point to the cursor, as the
-    /// drawing measures it (`AUNITS`/`AUPREC`, clockwise positive when `ANGDIR` is 1).
+    /// drawing measures it (`AUNITS`/`AUPREC`, clockwise positive when `ANGDIR` is 1). ROTATE
+    /// Reference's new angle is a direction, shown from `ANGBASE` in the UCS and the `ANGDIR`
+    /// sense ([`AngleSettings::shown`]), as its typed input reads it.
     fn live_value(&self, s: &Session, c: Vec2) -> Option<String> {
         if self.op != Op::Rotate || !self.sel.done || self.pts.len() != 1 {
             return None;
@@ -883,9 +885,18 @@ impl Interactive for SelectThen {
             return None;
         }
         let a = self.pts[0].angle_to(c);
-        let (au, ap) = s.try_doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
-        let shown = if s.angle_settings().clockwise { -a } else { a };
-        Some(crate::units::format_angle(shown, au, ap))
+        let au = s.angle_settings();
+        // A rotation amount turns clockwise when ANGDIR is 1; a direction is measured from
+        // ANGBASE in the current UCS too.
+        let shown = if self.reference {
+            au.shown(a)
+        } else if au.clockwise {
+            -a
+        } else {
+            a
+        };
+        let (aunits, auprec) = s.try_doc().map(|d| (d.header.i64("AUNITS", 0), d.header.i64("AUPREC", 0))).unwrap_or((0, 0));
+        Some(crate::units::format_angle(shown, aunits, auprec))
     }
 }
 
