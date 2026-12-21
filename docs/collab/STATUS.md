@@ -1705,3 +1705,25 @@
 - Truth `collab/integration` ff на docs-голову `feat/collab-adapter-cadcraft`,
   обе ветки запушены в форк `copoka/cadcraft`; behind `origin/main` — 0,
   #3937 `MERGEABLE`, #4091/#3935 не трогались.
+
+## 5.65 — 2026-12-21 — дрейф `main` `8ba4ac54` сведён в #3937
+
+- `origin/main` `8ba4ac54` (+363 коммита после `de82572c1`, 357 файлов
+  +25697/−30440: DIFF/attr xdata, OLE2FRAME/EMF, MLINE/region/extents,
+  viewport clip, block copy, CLI, autocomplete aliases и прочее).
+- `feat/collab-adapter-cadcraft`: merge-коммит `89397fc4` (`--no-ff`, родители
+  `8beaf34f` и `8ba4ac54`), 259 файлов +25294/−1362; конфликты: `.github/
+  workflows/cache-prune.yml` и `nightly.yml` (modify/delete) и `packaging-lint.yml`
+  (content) — дерево truth; `Cargo.lock` — результат merge (`craft-cfb`,
+  `craft-metafile` с пина `85856141`; `craft-live`/`craft-crdt`/
+  `craft-live-relay` остаются `83724dbd`). `.github` diff к truth-родителю
+  пуст; `Cargo.toml` получил только `craft-cfb`/`craft-metafile` из main;
+  пин `83724dbd` не тронут.
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR`, `CRAFT_I18N_DIR`): `cargo xtask ci`
+  на `89397fc4` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm),
+  nextest 7549 passed, 24 skipped.
+- Truth `collab/integration` ff на docs-голову `feat/collab-adapter-cadcraft`,
+  обе ветки запушены в форк `copoka/cadcraft`; behind `origin/main` — 0,
+  #3937 `MERGEABLE` на новой голове; #4091 не трогалась (голову ведёт
+  pr-agent), #3935 `MERGED`.
