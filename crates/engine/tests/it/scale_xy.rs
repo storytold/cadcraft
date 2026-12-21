@@ -515,3 +515,21 @@ fn clipped_viewport_and_boundary_reject_scale_xy() {
         }
     }
 }
+
+#[test]
+fn rotated_linear_dimension_follows_scaled_axis() {
+    let mut s = Session::new();
+    s.execute("dimlinear", &json!({"p1":[0,0],"p2":[10,10],"at":[0,15],"rotation":45})).unwrap();
+    s.execute("scale", &json!({"handles":all(&s),"base":[0,0],"x":2,"y":1})).unwrap();
+    let EntityKind::Dimension(d) = &s.doc().unwrap().model.iter().next().unwrap().kind else { panic!() };
+    assert!((d.measurement - d.p13.xy().dist(d.p14.xy())).abs() < 1e-8);
+}
+
+#[test]
+fn invalid_xy_copy_leaves_originals_unchanged() {
+    let mut s = Session::new();
+    s.execute("line", &json!({"points":[[0,0],[10,10]]})).unwrap();
+    let before = lengths(&s);
+    assert!(s.execute("scale", &json!({"handles":all(&s),"base":[0,0],"x":2,"y":3,"copy":"true"})).is_err());
+    assert_eq!(lengths(&s), before);
+}

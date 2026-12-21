@@ -90,6 +90,9 @@ fn scaled(d: &Drawing, mut kind: EntityKind, m: &Mat3, uniform: bool) -> Result<
             for b in &mut dm.marks.breaks {
                 b.at = m.apply(b.at.xy()).to3(b.at.z);
             }
+            if let DimKind::Linear { rotation } = &mut dm.kind {
+                *rotation = m.apply_vec(Vec2::from_angle(*rotation)).angle();
+            }
             dm.block = None;
             crate::assoc::remeasure(dm, d);
         }
@@ -279,7 +282,8 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
     }
     if !copy && !out.is_empty() {
         let uid = s.state()?.uid;
-        edits.retain(|h, _| out.contains(h));
+        let applied: HashSet<_> = out.iter().copied().collect();
+        edits.retain(|h, _| applied.contains(h));
         s.hatch_scale_xy = Some(crate::assoc::HatchScaleXY { uid, matrix: m, sources: edits });
     }
     if !skipped.is_empty() {

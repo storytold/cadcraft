@@ -389,7 +389,11 @@ pub(super) fn run_scale(s: &mut Session, p: &Value) -> Result<Value> {
         if p.get("factor").is_some() {
             return Err(bad("scale", "Use either factor or both X and Y"));
         }
-        return super::scale_xy::apply(s, &hs, base, f64_req("scale", p, "x")?, f64_req("scale", p, "y")?, bool_or(p, "copy", false));
+        let copy = match p.get("copy") {
+            None => false,
+            Some(v) => v.as_bool().ok_or_else(|| bad("scale", "`copy` must be a boolean"))?,
+        };
+        return super::scale_xy::apply(s, &hs, base, f64_req("scale", p, "x")?, f64_req("scale", p, "y")?, copy);
     }
     let f = f64_req("scale", p, "factor")?;
     if f <= 0.0 {
