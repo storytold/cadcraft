@@ -294,6 +294,7 @@ impl Session {
     /// command (as in AutoCAD) and points do nothing. A LISP routine waiting in a `get…`
     /// function takes the input instead; one paused in `command` carries on after it.
     pub fn input(&mut self, input: Input) -> Result<()> {
+        let typed = self.point_typed.take();
         self.lisp_settle_answer();
         self.inputs = self.inputs.wrapping_add(1);
         if self.lisp_input(input.clone()) {
@@ -305,7 +306,11 @@ impl Session {
         if self.lisp_busy() && self.running.is_some() && input != Input::Cancel {
             return Ok(());
         }
+        // How a typed point was typed travels with it to the command that gets it, and no further:
+        // not to a routine resumed afterwards, nor to a point a modifier builds from it.
+        self.feed_typed = typed;
         let r = self.input_to_command(input);
+        self.feed_typed = None;
         self.lisp_after_command_input();
         r
     }
@@ -332,6 +337,7 @@ impl Session {
             return Ok(());
         }
         if !self.point_mods.is_empty() {
+            self.feed_typed = None;
             return self.modifier_input(input);
         }
         // A deferred snap is only meaningful where the prompt resolves it; elsewhere it is the
@@ -511,7 +517,14 @@ impl Session {
             }
             Some(i) => {
                 if let Input::Point(p) = &i {
+                    // A typed displacement is a vector: LASTPOINT stays the point the typed text
+                    // names, as before.
+                    let typed = self.feed_typed.take();
+                    let p = &typed.map_or(*p, |(_, place)| place);
                     self.last_point = *p;
+                    if self.suspended.is_none() {
+                        self.last_point_vec = typed.map(|(v, place)| (place, v));
+                    }
                     self.last_point_z = (*p, self.point_z);
                     if let Some(b) = base.filter(|b| b.is_finite() && p.is_finite() && b.dist(*p) > 1e-12) {
                         self.last_segment = Some((b, *p));
