@@ -46,7 +46,10 @@ pub struct Fill {
 /// The dialog while open (and while a pick it started runs).
 #[derive(Clone, Debug, PartialEq)]
 pub struct HatchDlgState {
+    choices: Vec<cadcraft_engine::PatternChoice>,
     pub fill: Fill,
+    custom: Option<CustomPattern>,
+    saved_source: Option<String>,
     /// The fill as the dialog opened: edit mode sends only what changed.
     pub opened: Fill,
     /// The hatches being edited; empty in create mode.
@@ -61,6 +64,8 @@ pub struct HatchDlgState {
     pub remove_loops: Vec<usize>,
     /// A HATCHPICK the dialog started that hasn't ended yet.
     pub picking: Option<PickMode>,
+    /// The next point pick defines a repeating tile for the custom pattern.
+    capture_tile: bool,
     /// The last command error, shown in the dialog.
     pub error: Option<String>,
     /// The drawing the dialog belongs to (`DocState::uid`).
@@ -70,9 +75,79 @@ pub struct HatchDlgState {
     pub space: Space,
 }
 
+#[derive(Clone, Debug, PartialEq)]
+struct CustomPattern {
+    name: String,
+    families: Vec<PatternFamily>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct PatternFamily {
+    origin: (f64, f64),
+    shift: f64,
+    angle: f64,
+    spacing: f64,
+    dashes: String,
+}
+
+impl Default for PatternFamily {
+    fn default() -> Self {
+        Self { origin: (0., 0.), shift: 0., angle: 45.0, spacing: 5.0, dashes: String::new() }
+    }
+}
+
+fn available_name(base: &str) -> String {
+    let choices = cadcraft_engine::pattern_choices();
+    let used = |name: &str| choices.iter().any(|p| p.name.eq_ignore_ascii_case(name));
+    let mut name = base.to_owned();
+    let mut suffix = 2;
+    while used(&name) {
+        name = format!("{base}_{suffix}");
+        suffix += 1;
+    }
+    name
+}
+
+impl Default for CustomPattern {
+    fn default() -> Self {
+        Self { name: available_name("MY_PATTERN"), families: vec![PatternFamily::default()] }
+    }
+}
+
+impl CustomPattern {
+    fn encode(&self) -> Option<(String, String)> {
+        let name = self.name.trim().to_ascii_uppercase();
+        if name.is_empty() || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') || cadcraft_doc::library::is_reserved_pattern_name(&name)
+        {
+            return None;
+        }
+        let mut text = format!("*{name}, Custom pattern\n");
+        for family in &self.families {
+            if !family.angle.is_finite() || !family.spacing.is_finite() || family.spacing <= 0.0 {
+                return None;
+            }
+            text.push_str(&format!("{},{},{},{},{}", family.angle, family.origin.0, family.origin.1, family.shift, family.spacing));
+            if !family.dashes.trim().is_empty() {
+                let dashes: Vec<_> =
+                    family.dashes.split_whitespace().map(|value| value.parse::<f64>().ok().filter(|v| v.is_finite())).collect::<Option<_>>()?;
+                if dashes.iter().all(|d| *d == 0.0) {
+                    return None;
+                }
+                for dash in dashes {
+                    text.push_str(&format!(",{dash}"));
+                }
+            }
+            text.push('\n');
+        }
+        let parsed = cadcraft_doc::library::files::parse_pat(&text);
+        (parsed.items.len() == 1 && parsed.warnings.is_empty()).then_some((name, text))
+    }
+}
+
 /// Create mode, from the drawing's HATCH settings (HPNAME, HPSCALE, HPANG, HPASSOC, HPSEPARATE,
 /// HPORIGINMODE, HPISLANDDETECTION); values a file got wrong fall back to the defaults.
 pub fn create_state(d: &Drawing, uid: u64, gradient: bool) -> HatchDlgState {
+    cadcraft_engine::register_drawing_patterns(d);
     let h = &d.header;
     let scale = Some(h.f64("HPSCALE", 1.0)).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0);
     let angle = Some(h.f64("HPANG", 0.0).to_degrees()).filter(|v| v.is_finite()).unwrap_or(0.0);
@@ -96,8 +171,11 @@ pub fn create_state(d: &Drawing, uid: u64, gradient: bool) -> HatchDlgState {
         style: u8::try_from(h.i64("HPISLANDDETECTION", 0).clamp(0, 2)).unwrap_or(0),
     };
     HatchDlgState {
+        choices: cadcraft_engine::pattern_choices_in(d),
         opened: fill.clone(),
         fill,
+        custom: None,
+        saved_source: None,
         edit: Vec::new(),
         separate: h.i64("HPSEPARATE", 0) != 0,
         points: Vec::new(),
@@ -105,6 +183,7 @@ pub fn create_state(d: &Drawing, uid: u64, gradient: bool) -> HatchDlgState {
         loop_outer: Vec::new(),
         remove_loops: Vec::new(),
         picking: None,
+        capture_tile: false,
         error: None,
         uid,
         space: Space::Model,
@@ -189,7 +268,17 @@ pub fn ok_call(st: &HatchDlgState) -> Option<(&'static str, Value)> {
             p.insert("color2".into(), json!(f.color2.name()));
             p.insert("centered".into(), json!(f.centered));
         } else {
-            p.insert("pattern".into(), json!(f.pattern));
+            let pattern = if let Some(custom) = &st.custom {
+                let (name, text) = custom.encode()?;
+                p.insert("patternText".into(), json!(text));
+                name
+            } else {
+                if let Some(text) = &st.saved_source {
+                    p.insert("patternText".into(), json!(text));
+                }
+                f.pattern.clone()
+            };
+            p.insert("pattern".into(), json!(pattern));
             p.insert("scale".into(), json!(f.scale));
         }
         p.insert("angle".into(), json!(f.angle));
@@ -260,7 +349,7 @@ pub fn ok_call(st: &HatchDlgState) -> Option<(&'static str, Value)> {
 /// Take a HATCHPICK's picks into the dialog (Hatch picks are taken by `resume`).
 pub fn merge_picks(st: &mut HatchDlgState, picks: HatchPicks) {
     match picks.mode {
-        PickMode::Points | PickMode::Objects => {
+        PickMode::Points | PickMode::TileRect | PickMode::Objects => {
             st.points.extend(picks.points.iter().map(|q| [q.x, q.y]));
             for h in picks.handles {
                 if !st.handles.contains(&h) {
@@ -324,6 +413,7 @@ pub fn start_pick(app: &mut CadApp, mode: PickMode) {
     app.start("hatchpick");
     let kw = match mode {
         PickMode::Points => "Points",
+        PickMode::TileRect => "TileRect",
         PickMode::Objects => "Objects",
         PickMode::Origin => "oRigin",
         PickMode::Hatch => "Hatch",
@@ -333,6 +423,27 @@ pub fn start_pick(app: &mut CadApp, mode: PickMode) {
     {
         app.session.echo(e.to_string());
     }
+}
+
+/// Convert the engine's PAT result into editable fields in the dialog.
+fn capture_draft(app: &mut CadApp, a: cadcraft_geom::Vec2, b: cadcraft_geom::Vec2) -> Result<CustomPattern, String> {
+    let params = json!({"first":[a.x,a.y], "second":[b.x,b.y], "name":available_name("CAPTURED_TILE")});
+    let result = app.run("hatch.capture", params)?;
+    let text = result["patternText"].as_str().ok_or_else(|| crate::tl!("Missing captured PAT definition").to_owned())?;
+    let parsed = cadcraft_doc::library::files::parse_pat(text);
+    let pattern = parsed.items.into_iter().next().ok_or_else(|| crate::tl!("Invalid captured PAT definition").to_owned())?;
+    let families = pattern
+        .lines
+        .into_iter()
+        .map(|line| PatternFamily {
+            origin: line.origin,
+            shift: line.delta.0,
+            angle: line.angle,
+            spacing: line.delta.1,
+            dashes: line.dashes.iter().map(ToString::to_string).collect::<Vec<_>>().join(" "),
+        })
+        .collect();
+    Ok(CustomPattern { name: pattern.name, families })
 }
 
 /// Every frame: once a HATCHPICK the dialog started has ended, take its picks and bring the
@@ -356,7 +467,17 @@ pub fn resume(app: &mut CadApp) {
         next.space = st.space.clone();
         st = next;
     } else if let Some(p) = picks {
-        merge_picks(&mut st, p);
+        if st.capture_tile && mode == PickMode::TileRect {
+            st.capture_tile = false;
+            if let [a, b] = p.points.as_slice() {
+                match capture_draft(app, *a, *b) {
+                    Ok(pattern) => st.custom = Some(pattern),
+                    Err(message) => st.error = Some(message),
+                }
+            }
+        } else {
+            merge_picks(&mut st, p);
+        }
     }
     app.hatch_dlg = Some(st);
     app.ui.dialog = Some("hatch".into());
@@ -370,8 +491,12 @@ pub fn ok(app: &mut CadApp) -> bool {
         app.hatch_dlg = None;
         return true;
     };
+    let authored = p["pattern"].as_str().zip(p["patternText"].as_str()).map(|(n, t)| (n.to_owned(), t.to_owned()));
     match app.run(cmd, p) {
         Ok(_) => {
+            if let Some((name, text)) = authored {
+                app.ui.hatch_patterns.insert(name, text);
+            }
             app.hatch_dlg = None;
             true
         }
@@ -384,7 +509,31 @@ pub fn ok(app: &mut CadApp) -> bool {
     }
 }
 
+/// Register a finished draft even when the user has not picked a surface to fill.
+fn save_pattern(app: &mut CadApp) {
+    let Some((name, text)) = app.hatch_dlg.as_ref().and_then(|s| s.custom.as_ref()).and_then(CustomPattern::encode) else { return };
+    let result = app.run("hatch.patterns", json!({"text": text}));
+    let Some(st) = app.hatch_dlg.as_mut() else { return };
+    match result {
+        Ok(value) if value["added"].as_array().is_some_and(|a| a.iter().any(|n| n.as_str() == Some(&name))) => {
+            st.saved_source = Some(text.clone());
+            app.ui.hatch_patterns.insert(name.clone(), text);
+            st.fill.pattern = name;
+            if let Ok(d) = app.session.doc() {
+                st.choices = cadcraft_engine::pattern_choices_in(d);
+            }
+            st.custom = None;
+            st.error = None;
+        }
+        Ok(value) => {
+            st.error = Some(value["warnings"].as_array().into_iter().flatten().filter_map(Value::as_str).collect::<Vec<_>>().join("\n"));
+        }
+        Err(error) => st.error = Some(error),
+    }
+}
+
 enum Action {
+    SavePattern,
     None,
     Ok,
     Cancel,
@@ -429,12 +578,16 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         return;
     };
     let title = if st.edit.is_empty() { crate::tl!("Hatch and Gradient") } else { crate::tl!("Hatch Edit") };
-    let mut action = Action::None;
+    // Esc cancels, as the Cancel button does.
+    let mut action = if crate::framework::escape_pressed(ctx) { Action::Cancel } else { Action::None };
     egui::Window::new(title).id(egui::Id::unique("hatch_dialog")).open(open).collapsible(false).resizable(false).show(ctx, |ui| {
         ui.horizontal_top(|ui| {
             ui.vertical(|ui| {
                 ui.set_width(340.0);
-                fill_ui(ui, &mut st.fill, &mut action);
+                fill_ui(ui, &mut st.fill, &st.choices, &mut st.saved_source, &mut action);
+                if st.edit.is_empty() && !st.fill.gradient {
+                    custom_pattern_ui(ui, &mut st.custom, &mut st.capture_tile, &mut action);
+                }
             });
             // Space, not a vertical separator: a separator takes the height available, and the
             // window grew by it every frame until the buttons left the screen.
@@ -449,7 +602,8 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
         }
         ui.separator();
         ui.horizontal(|ui| {
-            let ready = !st.edit.is_empty() || !(st.points.is_empty() && st.handles.is_empty());
+            let valid = st.fill.gradient || st.custom.as_ref().is_none_or(|draft| draft.encode().is_some());
+            let ready = valid && (!st.edit.is_empty() || !(st.points.is_empty() && st.handles.is_empty()));
             if ui.add_enabled(ready, egui::Button::new(crate::tl!("OK"))).clicked() {
                 action = Action::Ok;
             }
@@ -469,6 +623,7 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
             app.hatch_dlg = None;
             *open = false;
         }
+        Action::SavePattern => save_pattern(app),
         Action::Pick(mode) => start_pick(app, mode),
         Action::None => {
             if !*open {
@@ -478,8 +633,62 @@ pub fn dialog(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) {
     }
 }
 
+fn custom_pattern_ui(ui: &mut egui::Ui, custom: &mut Option<CustomPattern>, capture_tile: &mut bool, action: &mut Action) {
+    let mut enabled = custom.is_some();
+    if ui.checkbox(&mut enabled, crate::tl!("Create a custom hatch pattern")).changed() {
+        *custom = enabled.then(CustomPattern::default);
+    }
+    let Some(draft) = custom else { return };
+    if ui
+        .button(crate::tl!("Capture square tile from drawing"))
+        .on_hover_text(crate::tl!("Pick two opposite corners to define the repeating tile"))
+        .clicked()
+    {
+        // The two corners become the horizontal and vertical repeat steps.
+        // The normal boundary picker remains available separately.
+        *capture_tile = true;
+        *action = Action::Pick(PickMode::TileRect);
+    }
+    let name = ui.label(crate::tl!("Pattern name"));
+    ui.add(egui::TextEdit::singleline(&mut draft.name).char_limit(31)).labelled_by(name.id);
+    ui.label(crate::tl!("Use spaces between dashes: positive draws, negative skips, zero marks a dot."));
+    let mut remove = None;
+    egui::ScrollArea::vertical().id_salt("custom-hatch-families").max_height(125.0).show(ui, |ui| {
+        for (index, family) in draft.families.iter_mut().enumerate() {
+            ui.push_id(index, |ui| {
+                ui.horizontal(|ui| {
+                    let angle = ui.label(crate::tl!("Angle"));
+                    ui.add(egui::DragValue::new(&mut family.angle).suffix("°")).labelled_by(angle.id);
+                    let spacing = ui.label(crate::tl!("Spacing"));
+                    ui.add(egui::DragValue::new(&mut family.spacing).range(0.0001..=1e6).clamp_existing_to_range(false)).labelled_by(spacing.id);
+                    let dashes = ui.label(crate::tl!("Dashes"));
+                    ui.add(egui::TextEdit::singleline(&mut family.dashes).char_limit(120).desired_width(70.0)).labelled_by(dashes.id);
+                    if ui.small_button("×").on_hover_text(crate::tl!("Remove")).clicked() {
+                        remove = Some(index);
+                    }
+                })
+            });
+        }
+    });
+    if let Some(index) = remove
+        && draft.families.len() > 1
+    {
+        draft.families.remove(index);
+    }
+    if ui.add_enabled(draft.families.len() < 16, egui::Button::new(crate::tl!("Add line family"))).clicked() {
+        draft.families.push(PatternFamily::default());
+    }
+    let valid = draft.encode().is_some();
+    if ui.add_enabled(valid, egui::Button::new(crate::tl!("Save pattern"))).clicked() {
+        *action = Action::SavePattern;
+    }
+    if !valid {
+        ui.colored_label(Tokens::get().warn, crate::tl!("Check the pattern name, spacing and dash values."));
+    }
+}
+
 /// Pattern/gradient fill selector and its controls; an origin pick is reported through `action`.
-fn fill_ui(ui: &mut egui::Ui, f: &mut Fill, action: &mut Action) {
+fn fill_ui(ui: &mut egui::Ui, f: &mut Fill, choices: &[cadcraft_engine::PatternChoice], saved_source: &mut Option<String>, action: &mut Action) {
     ui.horizontal(|ui| {
         ui.selectable_value(&mut f.gradient, false, crate::tl!("Pattern"));
         ui.selectable_value(&mut f.gradient, true, crate::tl!("Gradient"));
@@ -515,11 +724,10 @@ fn fill_ui(ui: &mut egui::Ui, f: &mut Fill, action: &mut Action) {
             ui.end_row();
         });
     } else {
-        egui::ScrollArea::vertical().id_salt("hatch_swatches").max_height(220.0).show(ui, |ui| {
-            if let Some(name) = crate::palettes::patterns::grid(ui, &f.pattern, "") {
-                f.pattern = name;
-            }
-        });
+        if let Some(name) = crate::palettes::patterns::manager(ui, &f.pattern, choices) {
+            *saved_source = None;
+            f.pattern = name;
+        }
         egui::Grid::new("hatch_pattern").num_columns(2).spacing(vec2(12.0, 6.0)).show(ui, |ui| {
             ui.label(crate::tl!("Angle"));
             ui.add(egui::DragValue::new(&mut f.angle).speed(1.0).range(-360.0..=360.0).clamp_existing_to_range(false).suffix("°"));

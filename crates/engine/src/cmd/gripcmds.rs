@@ -1,13 +1,13 @@
 //! `grip.*` commands: the undoable, scriptable form of grip editing (see `crate::grips`).
 
-use cadcraft_doc::{Entity, EntityKind, Handle};
-use cadcraft_geom::{Mat3, Vec2};
+use cadcraft_doc::{Drawing, Entity, EntityKind, Handle};
+use cadcraft_geom::{Mat3, Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::curves;
 use super::{CommandSpec, bad, bool_or, point_param, point_req, str_param, targets};
 
-use crate::grips::{GripAction, GripMode, grip_action, mode_matrix, stretch_grip};
+use crate::grips::{GripAction, GripMode, grip_action, mode_matrix, shown_grips, stretch_shown};
 use crate::{EngineError, Result, Session};
 
 pub fn specs() -> Vec<CommandSpec> {
@@ -46,25 +46,28 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
         return Err(EngineError::Other("The object is on a locked layer.".into()));
     }
     let e = curves::entity(s, h)?;
-    let k = stretch_grip(&e.kind, i, to).ok_or_else(|| bad(cmd, "no such grip, or the result would be degenerate"))?;
-    let mut edits = vec![(h, k)];
+    let view = s.anno_view();
+    let doc = s.doc()?;
+    let ne = stretch_shown(doc, &e, i, to, view).ok_or_else(|| bad(cmd, "no such grip, or the result would be degenerate"))?;
+    let mut edits = vec![(h, ne)];
     // The other `handles` with a grip on the same point stretch with it (connected objects stay
     // connected); locked ones and edits that would be degenerate are left alone.
-    let from = e.kind.grips().get(i).copied().unwrap_or(to);
+    let from = shown_grips(doc, &e, view).get(i).copied().unwrap_or(to);
     let tol = 1e-9 * (1.0 + from.len());
     for o in targets(s, p)? {
         if o == h || edits.iter().any(|(x, _)| *x == o) || curves::is_locked(s, o) {
             continue;
         }
         let Ok(oe) = curves::entity(s, o) else { continue };
-        if let Some(j) = oe.kind.grips().iter().position(|g| g.near(from, tol))
-            && let Some(k) = stretch_grip(&oe.kind, j, to)
+        if let Some(j) = shown_grips(doc, &oe, view).iter().position(|g| g.near(from, tol))
+            && let Some(ne) = stretch_shown(doc, &oe, j, to, view)
         {
-            edits.push((o, k));
+            edits.push((o, ne));
         }
     }
     let d = s.doc_mut()?;
-    for (o, k) in &mut edits {
+    for (o, ne) in &mut edits {
+        let (k, moves) = (&mut ne.kind, &ne.common.anno_moves);
         // A dimension's text moved by its grip: with DIMTMOVE 0 the dimension line follows.
         if let cadcraft_doc::EntityKind::Dimension(dm) = k
             && let Some(cadcraft_doc::EntityKind::Dimension(old)) = d.entity(*o).map(|e| &e.kind)
@@ -73,9 +76,76 @@ fn stretch(s: &mut Session, cmd: &str, p: &Value) -> Result<Value> {
             let st = d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides);
             st.follow_text(dm, d.header.f64("DIMSCALE", 1.0));
         }
-        d.modify_entity(*o, |e| e.kind = k.clone())?;
+        d.modify_entity(*o, |e| {
+            e.kind = k.clone();
+            e.common.anno_moves = moves.clone();
+        })?;
     }
     Ok(json!({ "handle": h.hex(), "handles": edits.iter().map(|(o, _)| o.hex()).collect::<Vec<_>>() }))
+}
+
+/// Z coordinate of grip `index` on `kind` (matching `EntityKind::grips()` order), when the
+/// entity stores a 3D position for that grip.
+fn grip_z(kind: &EntityKind, index: usize) -> Option<f64> {
+    let text_z = |t: &cadcraft_doc::Text| match (t.halign, t.valign) {
+        (cadcraft_doc::HAlign::Left, cadcraft_doc::VAlign::Baseline) | (cadcraft_doc::HAlign::Aligned | cadcraft_doc::HAlign::Fit, _) => t.insert.z,
+        _ => t.align_pt.unwrap_or(t.insert).z,
+    };
+    let z = match kind {
+        EntityKind::Line(l) => match index {
+            0 => Some(l.a.z),
+            1 => Some((l.a.z + l.b.z) * 0.5),
+            2 => Some(l.b.z),
+            _ => None,
+        },
+        EntityKind::Point(p) => (index == 0).then_some(p.p.z),
+        EntityKind::Circle(c) => (index < 5).then_some(c.center.z),
+        EntityKind::Arc(a) => (index < 4).then_some(a.center.z),
+        EntityKind::Ellipse(e) => (index < 5).then_some(e.center.z),
+        EntityKind::LwPolyline(p) => (index < kind.grips().len()).then_some(p.elevation),
+        EntityKind::Polyline3d(p) => p.points.get(index).map(|q| q.z),
+        EntityKind::Helix(h) => match index {
+            0 => Some(h.center.z),
+            1 => Some(h.start_point().z),
+            2 => Some(h.end_point().z),
+            _ => None,
+        },
+        EntityKind::Ray(r) | EntityKind::XLine(r) => match index {
+            0 => Some(r.base.z),
+            1 => Some(r.base.z + r.dir.z),
+            _ => None,
+        },
+        EntityKind::Text(t) => (index == 0).then(|| text_z(t)),
+        EntityKind::MText(t) => (index == 0).then_some(t.insert.z),
+        EntityKind::AttDef(a) => (index == 0).then(|| text_z(&a.text)),
+        EntityKind::Insert(i) => {
+            if index == 0 {
+                Some(i.insert.z)
+            } else {
+                i.grip_attribs().nth(index - 1).map(|(_, a)| text_z(&a.text))
+            }
+        }
+        EntityKind::Dimension(d) => match index {
+            0 => Some(d.p13.z),
+            1 => Some(d.p14.z),
+            2 => Some(d.defpt.z),
+            3 => Some(d.text_mid.z),
+            _ => None,
+        },
+        EntityKind::MLine(m) => m.vertices.get(index).map(|v| v.p.z),
+        EntityKind::Leader(l) => l.vertices.get(index).map(|v| v.z),
+        EntityKind::MLeader(m) => m.leaders.iter().flatten().map(|v| v.z).chain(std::iter::once(m.landing.z)).nth(index),
+        EntityKind::Hatch(h) => (index == 0).then_some(h.elevation),
+        EntityKind::Solid(s) | EntityKind::Trace(s) => s.corners.get(index).map(|c| c.z),
+        EntityKind::Face3d(f) => f.corners.get(index).map(|c| c.z),
+        EntityKind::PolyfaceMesh(m) => m.vertices.get(index).map(|v| v.z),
+        EntityKind::Viewport(v) => (index < 4).then_some(v.center.z),
+        EntityKind::Image(i) => (index == 0).then_some(i.insert.z),
+        EntityKind::Table(t) => (index < kind.grips().len()).then_some(t.insert.z),
+        EntityKind::Tolerance(t) => (index == 0).then_some(t.insert.z),
+        EntityKind::Spline(_) | EntityKind::Region(_) | EntityKind::Wipeout(_) | EntityKind::Unknown(_) => None,
+    };
+    z.filter(|v| v.is_finite())
 }
 
 /// Base point: `base`, or grip `index` of `baseHandle` (default: the first target).
@@ -87,8 +157,36 @@ fn base_point(s: &Session, cmd: &str, p: &Value, hs: &[Handle]) -> Result<Vec2> 
         .or_else(|| hs.first().copied())
         .ok_or_else(|| bad(cmd, "`base` or `baseHandle` + `index` is required"))?;
     let i = index_param(cmd, p)?;
-    let g = curves::entity(s, h)?.kind.grips();
+    let g = shown_grips(s.doc()?, &curves::entity(s, h)?, s.anno_view());
     g.get(i).copied().ok_or_else(|| bad(cmd, "no such grip"))
+}
+
+/// The displayed grip's planar point and its Z, when the entity has one.
+pub(super) fn shown_grip_location(d: &Drawing, e: &Entity, index: usize, view: Option<f64>) -> Option<(Vec2, Option<f64>)> {
+    let kind = d.anno_shown_in(e, view);
+    let point = kind.grips().get(index).copied()?;
+    Some((point, grip_z(&kind, index)))
+}
+
+/// 3D base point for SCALE: explicit `base` (with optional Z or ELEVATION), or the selected grip's
+/// full 3D position so the grip stays stationary in all three coordinates.
+fn base_point_3d(s: &Session, cmd: &str, p: &Value, hs: &[Handle]) -> Result<Vec3> {
+    if let Some(b) = point_param(p, "base") {
+        return match p.get("base").and_then(|v| v.get(2)) {
+            Some(z) => z.as_f64().filter(|v| v.is_finite()).map(|z| Vec3::new(b.x, b.y, z)).ok_or_else(|| bad(cmd, "`base` Z must be a number")),
+            None => Ok(super::modify::at_elevation(s, b)),
+        };
+    }
+    let h = curves::handle_param(p, "baseHandle")
+        .or_else(|| hs.first().copied())
+        .ok_or_else(|| bad(cmd, "`base` or `baseHandle` + `index` is required"))?;
+    let i = index_param(cmd, p)?;
+    let e = curves::entity(s, h)?;
+    let (g, z) = shown_grip_location(s.doc()?, &e, i, s.anno_view()).ok_or_else(|| bad(cmd, "no such grip"))?;
+    Ok(match z {
+        Some(z) => Vec3::new(g.x, g.y, z),
+        None => super::modify::at_elevation(s, g),
+    })
 }
 
 fn apply(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Value> {
@@ -116,7 +214,7 @@ fn run_grip_stretch(s: &mut Session, p: &Value) -> Result<Value> {
         None => {
             let base = match point_param(p, "base") {
                 Some(b) => b,
-                None => curves::entity(s, h0)?.kind.grips().get(i0).copied().ok_or_else(|| bad(cmd, "no such grip"))?,
+                None => shown_grips(s.doc()?, &curves::entity(s, h0)?, s.anno_view()).get(i0).copied().ok_or_else(|| bad(cmd, "no such grip"))?,
             };
             point_req(cmd, p, "to")? - base
         }
@@ -160,8 +258,9 @@ const MAX_GRIPS: usize = 1000;
 /// The objects as they'd be after moving the grips `hot` by `delta`, with the grips of `others`
 /// that sit on a hot grip's point (connected objects stay connected). Locked objects and edits
 /// that would be degenerate are left out; several hot grips of one object move together.
-pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle], delta: Vec2) -> Vec<(Handle, EntityKind)> {
+pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle], delta: Vec2) -> Vec<(Handle, Entity)> {
     let Ok(d) = s.doc() else { return Vec::new() };
+    let view = s.anno_view();
     // Every grip to move, per object, with its target point.
     let mut moves: Vec<(Handle, Vec<(usize, Vec2)>)> = Vec::new();
     let mut add = |h: Handle, i: usize, to: Vec2| match moves.iter_mut().find(|(x, _)| *x == h) {
@@ -173,14 +272,14 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         None => moves.push((h, vec![(i, to)])),
     };
     for &(h, i) in hot.iter().take(MAX_GRIPS) {
-        let Some(from) = d.entity(h).and_then(|e| e.kind.grips().get(i).copied()) else { continue };
+        let Some(from) = d.entity(h).and_then(|e| shown_grips(d, e, view).get(i).copied()) else { continue };
         add(h, i, from + delta);
         let tol = 1e-9 * (1.0 + from.len());
         for &o in others.iter().take(MAX_GRIPS) {
             if o == h {
                 continue;
             }
-            if let Some(j) = d.entity(o).and_then(|e| e.kind.grips().iter().position(|g| g.near(from, tol))) {
+            if let Some(j) = d.entity(o).and_then(|e| shown_grips(d, e, view).iter().position(|g| g.near(from, tol))) {
                 add(o, j, from + delta);
             }
         }
@@ -191,16 +290,16 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
             continue;
         }
         let Some(e) = d.entity(h) else { continue };
-        let mut k = e.kind.clone();
+        let mut ne = (**e).clone();
         let mut changed = false;
         for (i, to) in mv {
-            if let Some(nk) = stretch_grip(&k, i, to) {
-                k = nk;
+            if let Some(n) = stretch_shown(d, &ne, i, to, view) {
+                ne = n;
                 changed = true;
             }
         }
         if changed {
-            out.push((h, k));
+            out.push((h, ne));
         }
     }
     out
@@ -212,16 +311,19 @@ pub(super) fn stretch_grips(s: &mut Session, hot: &[(Handle, usize)], others: &[
     let edits = stretched(s, hot, others, delta);
     let d = s.doc_mut()?;
     let mut out = Vec::new();
-    for (h, k) in edits {
+    for (h, ne) in edits {
         if copy {
-            let (Some(sp), Some(e)) = (d.space_of(h), d.entity(h).map(|e| (**e).clone())) else { continue };
+            let Some(sp) = d.space_of(h) else { continue };
             let nh = d.new_handle();
             if let Some(st) = d.space_mut(&sp) {
-                st.push(Entity { handle: nh, kind: k, ..e });
+                st.push(Entity { handle: nh, ..ne });
                 out.push(nh);
             }
         } else {
-            d.modify_entity(h, |e| e.kind = k)?;
+            d.modify_entity(h, |e| {
+                e.kind = ne.kind;
+                e.common.anno_moves = ne.common.anno_moves;
+            })?;
             out.push(h);
         }
     }
@@ -252,15 +354,18 @@ fn run_grip_rotate(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn run_grip_scale(s: &mut Session, p: &Value) -> Result<Value> {
     let hs = targets(s, p)?;
-    let base = base_point(s, "grip.scale", p, &hs)?;
-    let m = match p.get("factor").and_then(Value::as_f64).filter(|a| a.is_finite()) {
-        Some(f) if f > 0.0 => Mat3::scale_about(base, f),
+    // Why: Selected grip is the SCALE base point and must remain stationary in all three coordinates.
+    let base = base_point_3d(s, "grip.scale", p, &hs)?;
+    let f = match p.get("factor").and_then(Value::as_f64).filter(|a| a.is_finite()) {
+        Some(f) if f > 1e-12 => f,
         Some(_) => return Err(bad("grip.scale", "factor must be positive")),
         None => {
-            mode_matrix(GripMode::Scale, base, point_req("grip.scale", p, "to")?).ok_or_else(|| bad("grip.scale", "scale factor would be zero"))?
+            let f = base.xy().dist(point_req("grip.scale", p, "to")?);
+            if f.is_finite() && f > 1e-12 { f } else { return Err(bad("grip.scale", "scale factor would be zero")) }
         }
     };
-    apply(s, &hs, &m, bool_or(p, "copy", false))
+    let r = super::modify::scale_entities(s, &hs, base, f, bool_or(p, "copy", false))?;
+    Ok(json!({ "handles": r.iter().map(|h| h.hex()).collect::<Vec<_>>() }))
 }
 
 fn run_grip_mirror(s: &mut Session, p: &Value) -> Result<Value> {

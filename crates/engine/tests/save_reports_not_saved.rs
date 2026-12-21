@@ -115,10 +115,11 @@ fn solids_whose_geometry_the_data_store_keeps_are_not_reported_from_2013() {
     assert_eq!(not_saved_as(&d, Version::R2010), [("3DSOLID".to_string(), 2), ("REGION".to_string(), 1)].into_iter().collect());
 }
 
-/// Another program's proxy entity reaches a 2013 or later DWG with the class its group 91 names;
-/// before 2013, or when the file has no such class, the DWG leaves it out and says so.
+/// Another program's proxy entity reaches a DWG from 2013 with the class its group 91
+/// names; before 2013 the pinned bridge still leaves it out, so it is reported. When
+/// the file has no such class, the DWG leaves it out and says so at every version.
 #[test]
-fn proxy_entities_are_reported_only_before_2013() {
+fn proxy_entities_are_reported_only_when_their_class_is_unnamed() {
     use cadcraft_engine::cmd::file::{Version, not_saved_as};
     use cadcraft_engine::doc::foreign::Foreign;
     let proxy = |class: i64| {
@@ -136,11 +137,13 @@ fn proxy_entities_are_reported_only_before_2013() {
     d.add(&Space::Model, Common::default(), proxy(500)).unwrap();
     d.add(&Space::Model, Common::default(), unknown("MLINE")).unwrap();
     d.foreign = std::sync::Arc::new(Foreign { class_order: vec!["MYAPP_THING".into()], ..Foreign::default() });
-    for v in [Version::R2013, Version::R2018] {
-        assert_eq!(not_saved_as(&d, v), [("MLINE".to_string(), 1)].into_iter().collect(), "{v:?}");
-    }
-    for v in [Version::R2004, Version::R2010] {
-        assert_eq!(not_saved_as(&d, v), [("ACAD_PROXY_ENTITY".to_string(), 1), ("MLINE".to_string(), 1)].into_iter().collect(), "{v:?}");
+    for v in [Version::R2004, Version::R2010, Version::R2013, Version::R2018] {
+        let expected = if v < Version::R2013 {
+            [("ACAD_PROXY_ENTITY".to_string(), 1), ("MLINE".to_string(), 1)].into_iter().collect()
+        } else {
+            [("MLINE".to_string(), 1)].into_iter().collect()
+        };
+        assert_eq!(not_saved_as(&d, v), expected, "{v:?}");
     }
     // A class number the file's CLASSES don't have, or none at all: the DWG can't name the class,
     // leaves the proxy out, and says so from 2013 on too.
@@ -149,8 +152,8 @@ fn proxy_entities_are_reported_only_before_2013() {
     assert_eq!(not_saved_as(&d, Version::R2018), [("ACAD_PROXY_ENTITY".to_string(), 2), ("MLINE".to_string(), 1)].into_iter().collect());
 }
 
-/// Another program's proxy objects are left out of a DWG the same way as its proxy entities, and
-/// said so: before 2013 always, from 2013 when the file names no class for them (#2471 review).
+/// Another program's proxy objects are kept in a DWG like its proxy entities, and said so
+/// only when the file names no class for them (#2471 review).
 #[test]
 fn proxy_objects_are_reported_like_proxy_entities() {
     use cadcraft_engine::cmd::file::{Version, not_saved_as};
@@ -172,9 +175,9 @@ fn proxy_objects_are_reported_like_proxy_entities() {
         ..Foreign::default()
     });
     let lost = |v| not_saved_as(&d, v).get("ACAD_PROXY_OBJECT").copied().unwrap_or(0);
-    assert_eq!(lost(Version::R2004), 2, "before 2013 every proxy object is left out");
+    assert_eq!(lost(Version::R2004), 2, "before 2013 the pinned bridge leaves both out");
     assert_eq!(lost(Version::R2010), 2);
-    assert_eq!(lost(Version::R2018), 1, "from 2013 only the one whose class the file doesn't name");
+    assert_eq!(lost(Version::R2018), 1, "only the one whose class the file doesn't name");
 }
 
 /// A DXF of 2013 or later can't hold a solid's SAT-text geometry (it lives in the data store
@@ -311,6 +314,37 @@ fn ole_objects_are_not_reported() {
     d.blocks.insert("Logo".into(), std::sync::Arc::new(b));
     for v in [Version::R2000, Version::R2010, Version::R2018] {
         assert_eq!(not_saved_as(&d, v), [("MLINE".to_string(), 1), ("ole2frame".to_string(), 1)].into_iter().collect(), "{v:?}");
+    }
+}
+
+/// Express Tools arc-aligned text (ARCALIGNEDTEXT) with its CLASS reaches a DWG of every version
+/// the save offers through the bridge (#4180): what the save reports as not saved and what the
+/// DWG read back holds agree.
+#[test]
+fn arc_aligned_text_is_reported_only_if_the_dwg_loses_it() {
+    use cadcraft_engine::cmd::file::{Version, not_saved_as};
+    cadcraft_io::dwg_worker::allow_in_process();
+    let text = |handle: &str, words: &str| {
+        format!(
+            "0\nARCALIGNEDTEXT\n5\n{handle}\n100\nAcDbEntity\n8\n0\n100\nAcDbArcAlignedText\n1\n{words}\n2\ntxt.shx\n7\nStandard\n\
+             10\n55\n20\n30\n30\n0\n40\n25\n41\n1\n42\n4.5\n50\n30\n51\n210\n79\n1\n90\n7\n"
+        )
+    };
+    let dxf = format!(
+        "0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\nAC1032\n9\n$HANDSEED\n5\n100\n0\nENDSEC\n\
+         0\nSECTION\n2\nCLASSES\n0\nCLASS\n1\nARCALIGNEDTEXT\n2\nAcDbArcAlignedText\n3\nACAD Express Tools\n90\n127\n91\n2\n280\n0\n281\n1\n0\nENDSEC\n\
+         0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n",
+        text("2A", "Arc text"),
+        text("2B", "More text")
+    );
+    let d = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    let arc_texts = |d: &Drawing| d.model.iter().filter(|e| matches!(&e.kind, EntityKind::Unknown(u) if u.dxf_type == "ARCALIGNEDTEXT")).count();
+    assert_eq!(arc_texts(&d), 2);
+    for v in [Version::R2000, Version::R2010, Version::R2018] {
+        let dwg = cadcraft_io::write_with(&d, "x.dwg", &cadcraft_io::SaveOptions { version: Some(v), binary: false }).unwrap();
+        let back = cadcraft_io::read(&dwg, "x.dwg").unwrap();
+        let reported = not_saved_as(&d, v).get("ARCALIGNEDTEXT").copied().unwrap_or(0);
+        assert_eq!(arc_texts(&d) - arc_texts(&back), reported, "{v:?}: kept {} of {}", arc_texts(&back), arc_texts(&d));
     }
 }
 
