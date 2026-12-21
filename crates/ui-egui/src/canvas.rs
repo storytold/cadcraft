@@ -1320,10 +1320,20 @@ fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
 /// Toggle the unsnapped vertex under the pointer, or submit the normal snapped point.
 fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: Option<crate::dyninput::Frame>) -> cadcraft_engine::Result<()> {
     let mut vertex = raw;
-    if let Some(entry) = frame.and_then(|f| crate::dyninput::parse(&app.cmd.buffer, &f)) {
+    // A locked value on a displacement prompt is a vector, as Enter makes it: the text Enter
+    // sends (`#x,y` in the UCS), not the world point the boxes hold, which would carry the UCS
+    // origin into the displacement.
+    let mut typed = None;
+    if let Some(f) = frame.as_ref()
+        && let Some(entry) = crate::dyninput::parse(&app.cmd.buffer, f)
+    {
+        if app.session.current_prompt().is_some_and(|q| q.displacement) {
+            typed = crate::dyninput::complete(&entry, f, p, app.session.last_point);
+        }
         if crate::dyninput::holds_cursor(&entry, app.cmd.second_locked()) {
             vertex = p;
         }
+        // Clicking places the point; a value typed into the Dynamic Input boxes is used up.
         app.cmd.clear_entry();
     }
     if shift
@@ -1339,6 +1349,9 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: 
         && app.session.point_mods.iter().all(|m| matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }))
     {
         return app.session.input(Input::Point(vertex));
+    }
+    if let Some(text) = typed {
+        return app.session.cmdline(&text);
     }
     match app.canvas.snap {
         Some(hit) => app.session.input_snapped(hit),

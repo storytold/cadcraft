@@ -267,6 +267,7 @@ mod trim_highlight;
 mod trim_keeps_z_and_width;
 mod turkish_keyboard;
 mod ucs;
+mod ucs_displacement;
 mod ucs_drafting;
 mod undo_count;
 mod undo_handles;
