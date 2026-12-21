@@ -13,6 +13,7 @@
 //! aliases set in a script last for that session only.
 
 use std::collections::BTreeMap;
+use std::ops::Bound;
 use std::sync::{Mutex, MutexGuard, OnceLock, PoisonError};
 
 use serde_json::{Value, json};
@@ -54,9 +55,55 @@ fn store() -> MutexGuard<'static, Aliases> {
     USER.get_or_init(|| Mutex::new(Aliases::default())).lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// The command a user alias stands for, `name` typed in any case; `None` when it is no user alias.
+/// The interface resolves a lone typed alias with this before its own command routes, so a user
+/// alias of HATCH opens the Hatch dialog as HATCH does.
+pub fn user_alias_command(name: &str) -> Option<String> {
+    // Keys are stored with their ASCII letters in lower case. Past ASCII, the key and the name
+    // are compared in lower case, so `ΚΡ` finds `κρ` and `éx` finds a key stored as `Éx`.
+    let name = name.trim();
+    if let Some(command) = user_alias(&name.to_ascii_lowercase()) {
+        return Some(command);
+    }
+    let lower = name.to_lowercase();
+    let aliases = store();
+    aliases.map.iter().find(|(key, _)| key.to_lowercase() == lower).map(|(_, command)| command.clone())
+}
+
 /// The command a user alias stands for (`name` in lower case).
 pub(crate) fn user_alias(name: &str) -> Option<String> {
     store().map.get(name).cloned()
+}
+
+/// The user aliases that start with `prefix` (ASCII in lower case), with the command each stands
+/// for. AutoComplete offers them while a name is typed; there are at most [`MAX_ALIASES`]. Past
+/// ASCII, `prefix` matches in any case, so `lä` offers an alias stored as `lÄnge`, the way
+/// [`user_alias_command`] finds the whole name. A Greek `prefix` also matches a Greek alias with
+/// another accent or final sigma, the way [`greek_alias`] resolves the whole name when Enter runs it.
+pub fn user_aliases_starting_with(prefix: &str) -> Vec<(String, String)> {
+    let st = store();
+    let mut out: Vec<(String, String)> = st
+        .map
+        .range::<str, _>((Bound::Included(prefix), Bound::Unbounded))
+        .take_while(|(alias, _)| alias.starts_with(prefix))
+        .map(|(alias, id)| (alias.clone(), id.clone()))
+        .collect();
+    // Keys have only their ASCII lower-cased, so an ASCII prefix is matched in full above.
+    let lower = (!prefix.is_ascii()).then(|| prefix.to_lowercase());
+    let fold = crate::keyboard::greek_fold(prefix);
+    if lower.is_some() || fold.is_some() {
+        for (alias, id) in &st.map {
+            if alias.starts_with(prefix) {
+                continue;
+            }
+            let other_case = lower.as_ref().is_some_and(|l| alias.to_lowercase().starts_with(l.as_str()));
+            let greek = fold.as_ref().is_some_and(|f| crate::keyboard::greek_fold(alias).is_some_and(|a| a.starts_with(f.as_str())));
+            if other_case || greek {
+                out.push((alias.clone(), id.clone()));
+            }
+        }
+    }
+    out
 }
 
 /// The user alias that is the Greek word `word` in another case or accent.

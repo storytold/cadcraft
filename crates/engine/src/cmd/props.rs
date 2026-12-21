@@ -7,8 +7,10 @@ mod dash_units;
 mod matchprop;
 mod rename;
 mod set;
+pub(crate) mod xdata;
 
 pub use matchprop::MatchProps;
+pub(in crate::cmd) use set::LeftOut;
 use set::run_set;
 
 use cadcraft_color::Color;
@@ -24,11 +26,14 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("properties", "Properties", run_get).menu(&["Modify", "Properties"]).alias(&["pr", "props", "ch"]).params("{handles?} → properties of the selection").noundo(),
         CommandSpec::new("properties.set", "Set Properties", run_set).params(
             "{handles?, layer?, color?, linetype?, lineweight?, ltscale?, thickness?, transparency?: \"ByLayer\" | \"ByBlock\" | 0..90, visible?, annotative?, \
-             <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, positionX/Y/Z?, alignmentX/Y?, \
+             <geometry fields: radius, center, start, end, text, height, rotation…>, text: style?, justify?, oblique?, backwards?, upsideDown?, positionX/Y/Z?, alignmentX/Y?, \
              mtext: style?, justify?, lineSpacing?, lineSpacingDistance?, lineSpacingStyle?: atLeast | exactly, positionX/Y/Z?, \
              dimension: dimStyle?, textOverride?, textRotation?, textPositionX/Y?, prefix?, suffix?, altPrefix?, altSuffix?, dimScale?, precision?, \
-             <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable]} \
-             → {changed, locked, message?, ignored: keys no selected object took} (the keys are those of `properties.describe` rows): objects on locked layers \
+             layout viewport: locked?, scale?: paper units per model unit | \"1:50\" (a viewport's only when every object of the call is a viewport, \
+             refused while one of them is locked, unless `locked` is false), \
+             <dimension style variables (field or DIM* name, e.g. textHeight / DIMTXT) set as overrides of each dimension>, clearOverrides?, clear?: [variable], \
+             xdata?: {\"APP\": [[code, value], …] | null} (replaces or removes that application's extended data; codes 1000–1071, points as [1010, [x, y, z]])} \
+             → {changed: objects that took at least one key, locked, message?, ignored: keys no selected object took} (the keys are those of `properties.describe` rows): objects on locked layers \
              (and, during REFEDIT, outside the working set) are left out, and `message` says how many",
         ),
         CommandSpec::new("chprop", "Change Properties", run_set)
@@ -42,7 +47,7 @@ pub fn specs() -> Vec<CommandSpec> {
             .params(
                 "{handles?, type?: one of the `types` names, to describe only those objects} → {types: [{type, count}], filter?, count, \
                  groups: [{name, rows: [{key, label, kind, value, varies, display, editable, note?, overridden?, options?: [{value, label}], quick?}]}]} \
-                 (each row's `key` is the `properties.set` key that changes it; text, mtext and dimensions have their own groups)",
+                 (each row's `key` is the `properties.set` key that changes it; text, mtext, dimensions and layout viewports have their own groups)",
             )
             .noundo(),
         CommandSpec::new("matchprop", "Match Properties", matchprop::run_matchprop)
@@ -124,6 +129,9 @@ pub(super) fn entity_props(d: &cadcraft_doc::Drawing, e: &cadcraft_doc::Entity) 
     {
         o.insert("annotative".into(), json!(cadcraft_doc::is_annotative(e)));
         o.insert("annotativeScales".into(), json!(e.common.anno_scales.iter().map(|s| s.name.clone()).collect::<Vec<_>>()));
+    }
+    if let (Some(x), Some(o)) = (xdata::xdata_json(&e.common.xdata), v.as_object_mut()) {
+        o.insert("xdata".into(), x);
     }
     let geo = serde_json::to_value(&e.kind).unwrap_or(Value::Null);
     if let (Some(o), Some(g)) = (v.as_object_mut(), geo.as_object()) {
@@ -226,7 +234,14 @@ pub(crate) fn set_current_color_value(s: &mut Session, v: &Value) -> Option<()> 
         Value::Number(n) => n.as_i64().and_then(|i| Color::parse(&i.to_string())),
         _ => None,
     }?;
-    set_current_color(s.doc_mut().ok()?, c);
+    let d = match s.doc_mut() {
+        Ok(d) => d,
+        Err(e) => {
+            log::debug!("CECOLOR: {e}");
+            return None;
+        }
+    };
+    set_current_color(d, c);
     Some(())
 }
 
@@ -319,7 +334,7 @@ impl Interactive for LtscaleM {
         "LTSCALE"
     }
     fn prompt(&self, s: &Session) -> Prompt {
-        let cur = s.doc().map(|d| d.header.f64("LTSCALE", 1.0)).unwrap_or(1.0);
+        let cur = s.try_doc().map(|d| d.header.f64("LTSCALE", 1.0)).unwrap_or(1.0);
         Prompt::new("Enter new linetype scale factor", Accept::NUMBER).default(format!("{cur:.4}"))
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -368,7 +383,7 @@ impl Interactive for ThicknessM {
         "THICKNESS"
     }
     fn prompt(&self, s: &Session) -> Prompt {
-        let cur = s.doc().map(|d| d.header.f64("THICKNESS", 0.0)).unwrap_or(0.0);
+        let cur = s.try_doc().map(|d| d.header.f64("THICKNESS", 0.0)).unwrap_or(0.0);
         Prompt::new("Enter new value for THICKNESS", Accept::NUMBER).default(format!("{cur:.4}"))
     }
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
@@ -441,7 +456,7 @@ fn styles_json(d: &cadcraft_doc::Drawing) -> Value {
     json!({ "current": cur, "styles": d.text_styles.iter().map(|t| style_json(t, &cur)).collect::<Vec<_>>() })
 }
 
-fn run_style(s: &mut Session, p: &Value) -> Result<Value> {
+pub(super) fn run_style(s: &mut Session, p: &Value) -> Result<Value> {
     let name = str_param(p, "name").ok_or_else(|| bad("style", "`name` is required"))?.trim().to_string();
     if name.is_empty() || name.len() > 255 {
         return Err(bad("style", "bad style name"));
@@ -449,7 +464,7 @@ fn run_style(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     // As it was (none for a new style), so dimensions are redrawn only when it changes.
     let before = d.text_style(&name).cloned();
-    let idx = match d.text_styles.iter().position(|t| t.name.eq_ignore_ascii_case(&name)) {
+    let idx = match d.text_styles.position_by_name(&name) {
         Some(i) => i,
         None => {
             d.text_styles.push(cadcraft_doc::TextStyle { name: name.clone(), ..Default::default() });
@@ -511,7 +526,7 @@ fn run_style_current(s: &mut Session, p: &Value) -> Result<Value> {
 
 /// Text style names used by entities (in model, paper spaces and blocks), dimension,
 /// multileader and table styles (their cell styles), and the text of complex linetypes.
-pub(super) fn text_styles_in_use(d: &cadcraft_doc::Drawing) -> Vec<String> {
+pub fn text_styles_in_use(d: &cadcraft_doc::Drawing) -> Vec<String> {
     let mut out: Vec<String> = d.dim_styles.iter().map(|s| s.text_style.clone()).collect();
     out.extend(d.mleader_styles.iter().map(|s| s.text_style.clone()));
     out.extend(d.table_styles.iter().flat_map(|s| s.cell_styles.iter().map(|c| c.text_style.clone())));
@@ -554,8 +569,9 @@ fn run_style_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if d.text_style(&to).is_some() && !to.eq_ignore_ascii_case(&from) {
         return Err(bad("style.rename", format!("a text style `{to}` already exists")));
     }
-    let st = d.text_styles.iter_mut().find(|t| t.name.eq_ignore_ascii_case(&from)).ok_or_else(|| bad("style.rename", "no such style"))?;
+    let st = d.text_styles.by_name_mut(&from).ok_or_else(|| bad("style.rename", "no such style"))?;
     st.name = to.clone();
+    cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["STYLE"], &from, &to);
     // References follow the new name.
     let fix = |n: &mut String| {
         if n.eq_ignore_ascii_case(&from) {
@@ -642,7 +658,7 @@ fn run_dimstyle(s: &mut Session, p: &Value) -> Result<Value> {
     // As it was (none for a new style), so dimensions are redrawn only when it changes.
     let before = d.dim_style(&name).cloned();
     let base = d.dim_style(&d.header.str("DIMSTYLE", "Standard")).cloned().unwrap_or_default();
-    let idx = match d.dim_styles.iter().position(|t| t.name.eq_ignore_ascii_case(&name)) {
+    let idx = match d.dim_styles.position_by_name(&name) {
         Some(i) => i,
         None => {
             d.dim_styles.push(cadcraft_doc::DimStyle { name: name.clone(), ..base });
@@ -792,8 +808,9 @@ fn run_dimstyle_rename(s: &mut Session, p: &Value) -> Result<Value> {
     if d.dim_style(&to).is_some() && !to.eq_ignore_ascii_case(&from) {
         return Err(bad("dimstyle.rename", format!("a dimension style `{to}` already exists")));
     }
-    let st = d.dim_styles.iter_mut().find(|t| t.name.eq_ignore_ascii_case(&from)).ok_or_else(|| bad("dimstyle.rename", "no such dimension style"))?;
+    let st = d.dim_styles.by_name_mut(&from).ok_or_else(|| bad("dimstyle.rename", "no such dimension style"))?;
     st.name = to.clone();
+    cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["DIMSTYLE"], &from, &to);
     if d.header.str("DIMSTYLE", "Standard").eq_ignore_ascii_case(&from) {
         d.header.set_str("DIMSTYLE", &to);
     }
@@ -857,9 +874,18 @@ fn dim_overrides(p: &Value) -> Result<serde_json::Map<String, Value>> {
     Ok(o)
 }
 
-/// Per-dimension style overrides (DIMOVERRIDE): merge fields, or `clear` them.
+/// Per-dimension style overrides (DIMOVERRIDE): merge fields, or `clear` them. A dimension on a
+/// locked layer, or outside the working set of a reference edited in place, is left as it is and
+/// counted in `locked`.
 pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
-    let hs = targets(s, p)?;
+    let all = targets(s, p)?;
+    // A handle that names no object is an error here, as it was when every target was written to
+    // (`split_dimensions` passes over what is no dimension, and would pass over this too).
+    let d = s.doc()?;
+    if let Some(h) = all.iter().copied().find(|h| d.entity(*h).is_none()) {
+        return Err(cadcraft_doc::DocError::NoEntity(h).into());
+    }
+    let (hs, left_out) = LeftOut::split_dimensions(s, all)?;
     let clear = bool_or(p, "clear", false);
     let fields: serde_json::Map<String, Value> = p
         .as_object()
@@ -876,23 +902,29 @@ pub(super) fn dim_override(s: &mut Session, p: &Value) -> Result<Value> {
     if !clear && good.is_empty() {
         return Err(bad("dimoverride", format!("no valid dimension variables given (ignored: {})", rejected.join(", "))));
     }
-    let d = s.doc_mut()?;
     let mut n = 0;
-    for h in &hs {
-        d.modify_entity(*h, |e| {
-            if let EntityKind::Dimension(dm) = &mut e.kind {
-                if clear {
-                    dm.overrides.clear();
+    // With no dimension to change the drawing is not touched: taking it for writing alone makes
+    // an undo step, and that drops what could be redone.
+    if !hs.is_empty() {
+        let d = s.doc_mut()?;
+        for h in &hs {
+            d.modify_entity(*h, |e| {
+                if let EntityKind::Dimension(dm) = &mut e.kind {
+                    if clear {
+                        dm.overrides.clear();
+                    }
+                    for (k, v) in &good {
+                        dm.overrides.insert(k.clone(), v.clone());
+                    }
+                    dm.block = None;
+                    n += 1;
                 }
-                for (k, v) in &good {
-                    dm.overrides.insert(k.clone(), v.clone());
-                }
-                dm.block = None;
-                n += 1;
-            }
-        })?;
+            })?;
+        }
     }
-    Ok(json!({ "changed": n, "ignored": rejected }))
+    let mut r = json!({ "changed": n, "ignored": rejected });
+    left_out.add_to(&mut r, n);
+    Ok(r)
 }
 
 fn run_tablestyle(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1015,8 +1047,9 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
             if d.linetype(&to).is_some() && !to.eq_ignore_ascii_case(&from) {
                 return Err(bad("rename", format!("a linetype `{to}` already exists")));
             }
-            let st = d.linetypes.iter_mut().find(|t| t.name.eq_ignore_ascii_case(&from)).ok_or_else(|| bad("rename", "no such linetype"))?;
+            let st = d.linetypes.by_name_mut(&from).ok_or_else(|| bad("rename", "no such linetype"))?;
             st.name = to.clone();
+            cadcraft_doc::foreign::Foreign::rename_shared(&mut d.foreign, &["LTYPE"], &from, &to);
             // References follow the new name.
             let fix = |n: &mut String| {
                 if n.eq_ignore_ascii_case(&from) {
@@ -1044,6 +1077,7 @@ fn run_rename(s: &mut Session, p: &Value) -> Result<Value> {
                     }
                 }
             }
+            d.rename_proxy_linetype(&from, &to);
         }
         _ => return Err(bad("rename", "unsupported table")),
     }

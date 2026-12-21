@@ -120,7 +120,7 @@ fn typed_window_and_crossing_corners_are_selection_windows() {
         let w = s.selection_window().expect("the opposite corner is a selection window");
         assert_eq!((w.corner, w.crossing), (Vec2::ZERO, crossing), "{kw}");
         let p = s.current_prompt().unwrap();
-        assert!(!cadcraft_engine::pointmod::accepts(&p), "{kw}: a window corner picks objects, no object snaps");
+        assert!(cadcraft_engine::pointmod::accepts(&p), "{kw}: a typed window's corner takes object snaps (#3667)");
         point(&mut s, 3.0, 3.0);
         assert!(s.selection_window().is_none());
     }
@@ -214,4 +214,18 @@ fn the_selection_windows_crossing_follows_the_screen_in_a_twisted_view() {
     point(&mut s, 300.0, 50.0);
     let w = s.selection_window().expect("TRIM's crossing waits for its corner");
     assert!(s.selection_window_crossing(&w, Vec2::new(250.0, 40.0)), "TRIM's crossing is one whichever way it goes");
+}
+
+/// A typed `BOX` in a twisted view shows as the crossing or window it selects as: along the
+/// drawing's X axis, not the screen's.
+#[test]
+fn a_typed_box_shows_the_kind_it_selects_as_in_a_twisted_view() {
+    let mut s = session();
+    s.execute("dview", &json!({ "twist": 180 })).unwrap();
+    s.start("erase").unwrap();
+    s.input(Input::Text("BOX".into())).unwrap();
+    point(&mut s, 0.0, 0.0);
+    let w = s.selection_window().unwrap();
+    assert!(!s.selection_window_crossing(&w, Vec2::new(3.0, 3.0)), "rightwards in the drawing: a window");
+    assert!(s.selection_window_crossing(&w, Vec2::new(-3.0, 3.0)), "leftwards in the drawing: a crossing");
 }
