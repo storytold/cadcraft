@@ -86,7 +86,7 @@ fn cached_drawing(path: &str) -> Result<Arc<Drawing>> {
     // The palette reads previews outside a command, so a parser panic stops here too.
     let read = std::panic::catch_unwind(|| {
         read_drawing(path).map(|mut d| {
-            super::roomtag::receive(&mut d, None);
+            super::roomtag::receive(&mut d);
             d
         })
     });

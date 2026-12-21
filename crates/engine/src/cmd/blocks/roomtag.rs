@@ -5,7 +5,7 @@
 //! while the handle it names for its own label is the label's: a copy has another, so its link is
 //! dead until [`relink`] finds the outline among the objects copied with it.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -1555,16 +1555,36 @@ struct Edit {
     seal: bool,
 }
 
+/// The labels a pass looks at.
+enum Scope {
+    All,
+    /// Those of model space: the part of an xref source an edit in place of the whole xref replaces.
+    Model,
+    /// Those a block holds or draws.
+    Block(Arc<Block>),
+}
+
+impl Scope {
+    /// The part of an xref source an edit in place replaced: nested block `block`, else model
+    /// space. `None`: that block is gone.
+    fn of_source(d: &Drawing, block: Option<&str>) -> Option<Scope> {
+        match block {
+            None => Some(Scope::Model),
+            Some(name) => d.block(name).cloned().map(Scope::Block),
+        }
+    }
+}
+
 /// Bring the area of every room label up to date with its outline. The drawing is copied only when
 /// something changes.
 pub(crate) fn refresh(doc: &mut Arc<Drawing>) -> Refreshed {
-    refresh_since(doc, None, None)
+    refresh_since(doc, None, &Scope::All)
 }
 
 /// [`refresh`] of a drawing read from a file, which another program may have changed: its labels
 /// are [`receive`]d first.
 pub(crate) fn refresh_opened(doc: &mut Arc<Drawing>) -> Refreshed {
-    let (edits, received) = out_of_date(doc, None, None, true);
+    let (edits, received) = out_of_date(doc, None, &Scope::All, true);
     if !edits.is_empty() {
         apply(Arc::make_mut(doc), edits);
     }
@@ -1575,47 +1595,99 @@ pub(crate) fn refresh_opened(doc: &mut Arc<Drawing>) -> Refreshed {
     done
 }
 
-/// [`refresh`] of an xref source that took an edit, its labels [`receive`]d as read. With `block`,
-/// only the labels that block holds or draws: the rest stays as it was.
-pub(crate) fn refresh_source(doc: &mut Arc<Drawing>, block: Option<&str>) {
-    match block.map(|name| doc.block(name).cloned()) {
-        None => _ = refresh_since(doc, None, None),
-        Some(Some(target)) => _ = refresh_since(doc, None, Some(&target)),
-        Some(None) => {}
+/// For a drawing whose blocks hold changes BSAVE refuses (a recovery copy): the labels [`refresh`]
+/// would change keep what they show, which no longer follows from their block, and their links are
+/// [`cut`], so they show [`UNKNOWN`] once the copy is recovered.
+pub(crate) fn hold(doc: &mut Arc<Drawing>) {
+    let (edits, _) = out_of_date(doc, None, &Scope::All, false);
+    if edits.is_empty() {
+        return;
     }
+    let cut = edits.into_iter().map(|mut e| {
+        e.link.cuts = (e.link.cuts + 1).min(2);
+        Edit { text: None, unlink: false, seal: true, ..e }
+    });
+    apply(Arc::make_mut(doc), cut);
+}
+
+/// [`refresh`] of an xref source that took an edit, its labels [`receive_source`]d as read: only
+/// those of the part the edit replaced ([`Scope::of_source`]), the rest stays as it was. An error
+/// when that would change the unit a Starter block prints beside labels the rest keeps as they are.
+pub(crate) fn refresh_source(doc: &mut Arc<Drawing>, block: Option<&str>) -> std::result::Result<(), String> {
+    let Some(scope) = Scope::of_source(doc, block) else { return Ok(()) };
+    if matches!(scope, Scope::Model) {
+        let local = doc.blocks.iter().filter(|(name, b)| !name.contains('|') && b.xref_path.is_none()).map(|(_, b)| &b.entities);
+        let elsewhere = drawn(doc, doc.layouts.iter().map(|l| &l.entities).chain(local));
+        let unit = drawing_units(doc).1.map_or(DRAWING_UNIT, Unit::label);
+        let shared =
+            stale_units(doc, &scope, unit).into_iter().find(|(name, _)| doc.blocks.get(name).is_some_and(|b| elsewhere.contains(&Arc::as_ptr(b))));
+        if let Some((name, _)) = shared {
+            return Err(format!(
+                "room label block \"{name}\" prints its unit beside labels outside model space too, which an edit of the whole xref leaves as they are: its unit text would no longer match them (open and save that drawing to bring them all up to date)"
+            ));
+        }
+    }
+    refresh_since(doc, None, &scope);
+    Ok(())
+}
+
+/// The blocks the references in `stores` draw.
+fn drawn<'a>(d: &Drawing, stores: impl Iterator<Item = &'a EntityStore>) -> HashSet<*const Block> {
+    let inserts = stores.flat_map(|store| store.iter()).filter_map(|e| match &e.kind {
+        EntityKind::Insert(i) => d.block(&i.block).map(Arc::as_ptr),
+        _ => None,
+    });
+    inserts.collect()
+}
+
+/// The Starter unit texts in the blocks of `scope` that do not say `unit`. They are fixed text for
+/// exchange, and follow INSUNITS in this drawing.
+fn stale_units(doc: &Drawing, scope: &Scope, unit: &str) -> Vec<(String, Handle)> {
+    // Model space: the blocks its labels draw, which can come from another drawing with the edit.
+    let model = match scope {
+        Scope::Model => drawn(doc, std::iter::once(&doc.model)),
+        _ => HashSet::new(),
+    };
+    let in_scope = |b: &Arc<Block>| match scope {
+        Scope::All => true,
+        Scope::Model => model.contains(&Arc::as_ptr(b)),
+        Scope::Block(s) => Arc::ptr_eq(s, b),
+    };
+    doc.blocks
+        .iter()
+        .filter(|(name, b)| !name.contains('|') && b.xref_path.is_none() && in_scope(b))
+        .flat_map(|(name, b)| {
+            let stale = b.entities.iter().filter(|e| is_starter_unit(e) && matches!(&e.kind, EntityKind::Text(t) if t.value != unit));
+            stale.map(|e| (name.clone(), e.handle))
+        })
+        .collect()
 }
 
 /// Labels just read from a file, which another program may have written: one whose area attribute
-/// holds what this program cannot have written there keeps what it shows, and its link ends. With
-/// `block`, only the labels that block holds or draws.
-pub(crate) fn receive(d: &mut Drawing, block: Option<&str>) -> Refreshed {
-    let scope = match block.map(|name| d.block(name).cloned()) {
-        Some(None) => return Refreshed::default(),
-        scope => scope.flatten(),
-    };
-    let (edits, done) = out_of_date(d, None, scope.as_ref(), true);
+/// holds what this program cannot have written there keeps what it shows, and its link ends.
+pub(crate) fn receive(d: &mut Drawing) -> Refreshed {
+    receive_in(d, &Scope::All)
+}
+
+/// [`receive`] for an xref source an edit in place writes back: only the labels of the part it
+/// replaces ([`Scope::of_source`]).
+pub(crate) fn receive_source(d: &mut Drawing, block: Option<&str>) -> Refreshed {
+    Scope::of_source(d, block).map(|scope| receive_in(d, &scope)).unwrap_or_default()
+}
+
+fn receive_in(d: &mut Drawing, scope: &Scope) -> Refreshed {
+    let (edits, done) = out_of_date(d, None, scope, true);
     apply(d, edits);
     done
 }
 
-/// [`refresh`] after a command that started from `before`, which was up to date. With `scope`, only
-/// that block and the labels drawn with it.
-fn refresh_since(doc: &mut Arc<Drawing>, before: Option<&Drawing>, scope: Option<&Arc<Block>>) -> Refreshed {
+/// [`refresh`] after a command that started from `before`, which was up to date, of the labels in
+/// `scope`.
+fn refresh_since(doc: &mut Arc<Drawing>, before: Option<&Drawing>, scope: &Scope) -> Refreshed {
     // The working copies of an edit in place were passed over.
     let (edits, done) = out_of_date(doc, before.filter(|b| b.refedit.is_none()), scope, false);
     let unit = drawing_units(doc).1.map_or(DRAWING_UNIT, Unit::label);
-    // Starter units are fixed text for exchange, and follow INSUNITS in this drawing.
-    let unit_edits: Vec<_> = doc
-        .blocks
-        .iter()
-        .filter(|(name, b)| !name.contains('|') && b.xref_path.is_none() && scope.is_none_or(|s| Arc::ptr_eq(s, b)))
-        .filter_map(|(name, b)| {
-            b.entities
-                .iter()
-                .find(|e| is_starter_unit(e) && matches!(&e.kind, EntityKind::Text(t) if t.value != unit))
-                .map(|e| (name.clone(), e.handle))
-        })
-        .collect();
+    let unit_edits = stale_units(doc, scope, unit);
     if edits.is_empty() && unit_edits.is_empty() {
         return done;
     }
@@ -1682,7 +1754,7 @@ fn repurposed(look: &Look, ins: &Insert, link: &Link, field: &Attrib) -> bool {
 }
 
 /// The labels of `d` to change. With `received`, only those of a file just read that keep what they show.
-fn out_of_date(d: &Drawing, before: Option<&Drawing>, scope: Option<&Arc<Block>>, received: bool) -> (Vec<Edit>, Refreshed) {
+fn out_of_date(d: &Drawing, before: Option<&Drawing>, scope: &Scope, received: bool) -> (Vec<Edit>, Refreshed) {
     let mut done = Refreshed::default();
     let mut edits = Vec::new();
     let mut looks: HashMap<&str, Look> = HashMap::new();
@@ -1691,14 +1763,21 @@ fn out_of_date(d: &Drawing, before: Option<&Drawing>, scope: Option<&Arc<Block>>
     // An attached drawing shows what its own file says.
     let blocks = d.blocks.iter().filter(|(name, b)| b.xref_path.is_none() && !name.contains('|'));
     let blocks = blocks.map(|(name, b)| (Place::Block(name.clone()), &b.entities));
-    let in_scope = |b: Option<&Arc<Block>>| scope.is_none_or(|s| b.is_some_and(|b| Arc::ptr_eq(s, b)));
+    let scoped = |b: Option<&Arc<Block>>| matches!(scope, Scope::Block(s) if b.is_some_and(|b| Arc::ptr_eq(s, b)));
     for (place, store) in model.chain(layouts).chain(blocks) {
         let was = if let Place::Space(space) = &place { before.and_then(|b| b.space(space)) } else { None };
-        let whole_store = matches!(&place, Place::Block(name) if in_scope(d.blocks.get(name)));
+        let whole_store = match scope {
+            Scope::All => true,
+            Scope::Model => matches!(place, Place::Space(Space::Model)),
+            Scope::Block(_) => matches!(&place, Place::Block(name) if scoped(d.blocks.get(name))),
+        };
+        if matches!(scope, Scope::Model) && !whole_store {
+            continue;
+        }
         for e in store.iter() {
             let EntityKind::Insert(ins) = &e.kind else { continue };
             let Some(mut link) = Link::of(e) else { continue };
-            if scope.is_some() && !whole_store && !in_scope(d.block(&ins.block)) && !in_scope(definition(d, &ins.block)) {
+            if !whole_store && !scoped(d.block(&ins.block)) && !scoped(definition(d, &ins.block)) {
                 continue;
             }
             // The working copies of an edit in place are sorted out when it ends.
@@ -1790,7 +1869,7 @@ pub(crate) fn after_command(s: &mut Session, before: Option<&Arc<Drawing>>, uid:
         && uid.is_none_or(|u| u == st.uid)
         && (validated.is_none() || !Arc::ptr_eq(before, &st.doc))
     {
-        notes = refresh_since(&mut st.doc, validated, None).notes();
+        notes = refresh_since(&mut st.doc, validated, &Scope::All).notes();
     }
     notes.into_iter().for_each(|n| s.echo(n));
 }

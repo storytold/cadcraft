@@ -1074,6 +1074,24 @@ impl InsertM {
         }
     }
 
+    /// The reference of `b` the preview draws with the cursor at `c`.
+    fn reference_at(&self, b: &Block, c: Vec2) -> Insert {
+        // Picking a new base point: the block sits at its definition position.
+        if self.stage == InsStage::BasePoint {
+            return insert_entity(b, self.dropped.unwrap_or(b.base.xy()), Vec3::new(1.0, 1.0, 1.0), 0.0, None);
+        }
+        let at = self.at.unwrap_or(c);
+        let scale = self.scale.unwrap_or_else(|| match (self.stage, self.x_scale) {
+            (InsStage::XScale | InsStage::Corner, _) => Self::corner(at, c).unwrap_or(Vec2::new(1.0, 1.0)),
+            (_, Some(x)) => Vec2::new(x, x),
+            _ => Vec2::new(1.0, 1.0),
+        });
+        let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
+        let mut ins = insert_entity(b, at, self.scale3(scale), rot, self.base);
+        self.grid().apply(&mut ins);
+        ins
+    }
+
     /// The grid answered so far (one copy for INSERT).
     fn grid(&self) -> Grid {
         Grid::new(self.rows.unwrap_or(1), self.cols.unwrap_or(1), self.row_spacing.unwrap_or(0.0), self.col_spacing.unwrap_or(0.0))
@@ -1537,20 +1555,7 @@ impl Interactive for InsertM {
     fn preview(&self, s: &Session, c: Vec2) -> Vec<EntityKind> {
         let (Some(n), Ok(d)) = (&self.name, s.doc()) else { return Vec::new() };
         let Some(b) = d.block(n) else { return Vec::new() };
-        // Picking a new base point: the block sits at its definition position.
-        if self.stage == InsStage::BasePoint {
-            return vec![EntityKind::Insert(insert_entity(b, self.dropped.unwrap_or(b.base.xy()), Vec3::new(1.0, 1.0, 1.0), 0.0, None))];
-        }
-        let at = self.at.unwrap_or(c);
-        let scale = self.scale.unwrap_or_else(|| match (self.stage, self.x_scale) {
-            (InsStage::XScale | InsStage::Corner, _) => Self::corner(at, c).unwrap_or(Vec2::new(1.0, 1.0)),
-            (_, Some(x)) => Vec2::new(x, x),
-            _ => Vec2::new(1.0, 1.0),
-        });
-        let rot = self.rotation.unwrap_or(if self.stage == InsStage::Rotation { at.angle_to(c) } else { 0.0 });
-        let mut ins = insert_entity(b, at, self.scale3(scale), rot, self.base);
-        self.grid().apply(&mut ins);
-        vec![EntityKind::Insert(ins)]
+        vec![EntityKind::Insert(self.reference_at(b, c))]
     }
     fn attribute_entry(&self) -> Option<AttribEntry> {
         // Only before the first answer: values typed at the command line go on there.

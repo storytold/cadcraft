@@ -5522,3 +5522,345 @@ fn rev_k_a_reused_zone_field_pasted_from_another_program_is_kept() {
     let shown: Vec<String> = labels(&s).into_iter().map(|h| field(&s, h, "AREA")).collect();
     assert_eq!(shown, ["101"], "{:?}", s.log);
 }
+
+// ---------------- PR #4428 review fixes ----------------
+
+/// The AREA a label in `d` shows: in a space, or in block `block`.
+fn shown_in(d: &Drawing, block: Option<&str>, h: Handle) -> String {
+    let e = match block {
+        Some(name) => d.block(name).unwrap().entities.get(h).unwrap().clone(),
+        None => d.entity(h).unwrap().clone(),
+    };
+    let EntityKind::Insert(i) = &e.kind else { panic!("not a reference") };
+    i.attribs.iter().find(|a| a.tag == "AREA").unwrap().text.value.clone()
+}
+
+/// The values of the unit texts of the Starter block.
+fn starter_units(d: &Drawing) -> Vec<String> {
+    let texts = d.block("Starter").unwrap().entities.iter().filter_map(|e| match &e.kind {
+        EntityKind::Text(t) => Some(t.value.clone()),
+        _ => None,
+    });
+    texts.collect()
+}
+
+/// A new heading in the Block Editor, not saved yet, goes into the recovery file with the labels
+/// written for it: RECOVER keeps their links.
+#[test]
+fn pr4428_recovery_writes_the_labels_of_an_unsaved_heading_change() {
+    recovered_heading(false);
+}
+
+/// The same once BSAVE put the heading in the block and the editor is still open.
+#[test]
+fn pr4428_recovery_writes_the_labels_of_a_heading_saved_in_the_open_block_editor() {
+    recovered_heading(true);
+}
+
+fn recovered_heading(bsave: bool) {
+    let mut d = studio(4, &[("NAME", "ROOM"), ("AREA", "NIA: 0.00 m²")], Vec::new());
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = tag(&mut s, o);
+    run(&mut s, "bedit", json!({"name":"TAG"}));
+    let def = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == "AREA")).unwrap().handle;
+    run(&mut s, "textedit", json!({"handle":def.hex(),"text":"GIA: 0.00 m²"}));
+    if bsave {
+        run(&mut s, "bsave", json!({}));
+    }
+    let host = s.state().unwrap().drawing().clone();
+    let recovered = s.state().unwrap().recovery_drawing().unwrap();
+    assert!(Arc::ptr_eq(&host, s.state().unwrap().drawing()), "the drawing open stays as it is");
+    let temp = TempDir::new("roomtag-recovery-heading");
+    let path = temp.file("plan.dxf", cadcraft_io::write(&recovered, "plan.dxf").unwrap());
+    let mut r = open(plain());
+    run(&mut r, "recover", json!({"path":path}));
+    assert!(linked(&r, t), "{:?}", r.log);
+    assert_eq!(area(&mut r, t), "GIA: 20.00 m²");
+    widen(&mut r, 0.0, 0.0);
+    assert_eq!(area(&mut r, t), "GIA: 24.00 m²");
+}
+
+/// A whole xref edited in place replaces only its model space: written back, the labels of its
+/// layouts and blocks keep what the file says, even out of date, and one holding text typed there
+/// keeps its link. A Starter its model draws follows the file's units.
+#[test]
+fn pr4428_a_whole_xref_edit_writes_back_only_model_space_labels() {
+    let temp = TempDir::new("roomtag-xref-model");
+    let mut d = plain();
+    let o = room(&mut d, 0.0, 0.0);
+    let small = rect(&mut d, 0.0, 20_000.0, 1000.0, 2000.0);
+    let mut src = open(d);
+    let model = tag(&mut src, o);
+    run(&mut src, "roomtag", json!({"block":"Starter","height":200,"outline":small.hex()}));
+    run(&mut src, "layout.set", json!({"name":"Layout1"}));
+    let po = handle(&run(&mut src, "rectang", json!({"p1":[0,0],"p2":[5000,4000]})));
+    let paper = tag(&mut src, po);
+    let typed_room = handle(&run(&mut src, "rectang", json!({"p1":[10_000,0],"p2":[15_000,4000]})));
+    let typed = tag(&mut src, typed_room);
+    let path = file_of(&mut src, &temp, "plan.dxf");
+    // Another program left a paper label out of date, typed a name in another, put a label in a
+    // block, and left a Starter unit stale.
+    let mut d = written(&path);
+    d.modify_entity(paper, |e| show_area(e, "1.00 m²")).unwrap();
+    d.modify_entity(typed, |e| show_area(e, "Lobby")).unwrap();
+    let mut nested = (**d.entity(model).unwrap()).clone();
+    nested.handle = d.new_handle();
+    show_area(&mut nested, "7.00 m²");
+    let in_block = nested.handle;
+    let mut b = Block::new("NEST");
+    b.entities.push(nested);
+    d.blocks.insert("NEST".into(), Arc::new(b));
+    Arc::make_mut(d.blocks.get_mut("Starter").unwrap()).entities.modify_each(
+        |e| matches!(&e.kind, EntityKind::Text(t) if t.value == "m²").then_some(()),
+        |e, ()| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.value = "ft²".into();
+            }
+        },
+    );
+    std::fs::write(&path, cadcraft_io::write(&d, "plan.dxf").unwrap()).unwrap();
+
+    let host = file_of(&mut open(plain()), &temp, "host.dxf");
+    let mut s = reopen(&host);
+    let x = handle(&run(&mut s, "xattach", json!({"path":"plan.dxf","at":[0,0]})));
+    run(&mut s, "refedit", json!({"handle":x.hex()}));
+    widen(&mut s, 0.0, 0.0);
+    run(&mut s, "refclose", json!({}));
+    let file = written(&path);
+    let shown = [shown_in(&file, None, model), shown_in(&file, None, paper), shown_in(&file, Some("NEST"), in_block), shown_in(&file, None, typed)];
+    let typed_linked = file.entity(typed).unwrap().common.xdata.iter().any(|x| x.value == APP);
+    assert_eq!(
+        (shown, starter_units(&file), typed_linked),
+        (["24.00 m²", "1.00 m²", "7.00 m²", "Lobby"].map(String::from), vec!["m²".to_string()], true),
+        "{:?}",
+        s.log
+    );
+}
+
+fn show_area(e: &mut Entity, value: &str) {
+    if let EntityKind::Insert(i) = &mut e.kind {
+        i.attribs.iter_mut().filter(|a| a.tag == "AREA").for_each(|a| a.text.value = value.into());
+    }
+}
+
+/// Every unit text of a Starter block follows the drawing units, not only the first.
+#[test]
+fn pr4428_every_starter_unit_follows_the_drawing_units() {
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("INSUNITS", 4);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    run(&mut s, "roomtag", json!({"block":"Starter","height":200,"outline":o.hex()}));
+    // A second unit text, as a copy made in the Block Editor leaves it.
+    let d = s.doc_mut().unwrap();
+    let h = d.new_handle();
+    let b = Arc::make_mut(d.blocks.get_mut("Starter").unwrap());
+    let mut copy = (**b.entities.iter().find(|e| matches!(&e.kind, EntityKind::Text(_))).unwrap()).clone();
+    copy.handle = h;
+    b.entities.push(copy);
+    assert_eq!(starter_units(s.doc().unwrap()), ["m²", "m²"]);
+    run(&mut s, "setvar", json!({"name":"INSUNITS","value":1}));
+    assert_eq!(starter_units(s.doc().unwrap()), ["ft²", "ft²"]);
+}
+
+/// The answers belong to the block they were asked for: one a JSON call changes while ROOMTAG
+/// asks takes no label, and ROOMTAG says why rather than drop an answer. The same answers given to
+/// the block as it is now place one.
+#[test]
+fn pr4428_interactive_roomtag_cancels_when_its_block_changes_while_it_asks() {
+    block_changed_while_asked(false);
+}
+
+/// The same when the block changes before the late unit answer.
+#[test]
+fn pr4428_interactive_roomtag_cancels_when_its_block_changes_before_the_late_unit() {
+    block_changed_while_asked(true);
+}
+
+fn block_changed_while_asked(late: bool) {
+    let mut d = studio(4, &[("NAME", ""), ("UNIT", ""), ("AREA", "0.00")], vec![fixed("m²")]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let (first, rest) = if late { ("Kitchen\nSF\n", "m2\n") } else { ("", "Kitchen\nSF\n") };
+    s.script(&format!("ROOMTAG\nTAG\n{}\n10,20\n{first}", o.hex())).unwrap();
+    run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"NAME","newTag":"TITLE"}));
+    let _ = s.script(rest);
+    assert!(labels(&s).is_empty(), "{:?}", s.log);
+    assert!(said(&s, "changed while"), "{:?}", s.log);
+    assert!(s.current_prompt().is_none(), "{:?}", s.log);
+    s.script(&format!("ROOMTAG\nTAG\n{}\n10,20\nKitchen\nSF\nm2\n", o.hex())).unwrap();
+    let t = labels(&s)[0];
+    assert_eq!((field(&s, t, "TITLE"), field(&s, t, "AREA")), ("Kitchen".into(), "20.00".into()));
+}
+
+/// A Starter block made while the first Starter label is asked for is not replaced.
+#[test]
+fn pr4428_interactive_starter_keeps_a_starter_block_made_while_it_asks() {
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("INSUNITS", 4);
+    let [first, second] = [room(&mut d, 0.0, 0.0), room(&mut d, 10_000.0, 0.0)];
+    let mut s = open(d);
+    s.script(&format!("ROOMTAG\nStarter\n200\n{}\n10,20\n", first.hex())).unwrap();
+    run(&mut s, "roomtag", json!({"block":"Starter","height":100,"outline":second.hex()}));
+    let made = s.doc().unwrap().block("Starter").unwrap().clone();
+    let _ = s.script("Kitchen\n101\n");
+    assert!(Arc::ptr_eq(&made, s.doc().unwrap().block("Starter").unwrap()), "{:?}", s.log);
+    assert!(said(&s, "changed while"), "{:?}", s.log);
+}
+
+/// The first Starter label is drawn under the cursor at its scale before its block exists, and
+/// Escape leaves no block behind.
+#[test]
+fn pr4428_the_first_starter_label_previews_without_a_definition() {
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("INSUNITS", 4);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let before = s.state().unwrap().doc.clone();
+    s.script(&format!("ROOMTAG\nStarter\n200\n{}\nScale\n2\n", o.hex())).unwrap();
+    assert!(s.prompt_text().contains("insertion point"), "{:?}", s.log);
+    let at = Vec2::new(30_000.0, 40_000.0);
+    let texts: Vec<Text> = s
+        .preview(at)
+        .into_iter()
+        .filter_map(|e| match e.kind {
+            EntityKind::Text(t) => Some(t),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t.value == "m²"), "{texts:?}");
+    assert!(texts.iter().all(|t| t.insert.xy().dist(at) < 5000.0 && t.height == 400.0), "{texts:?}");
+    assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc), "previewing changes nothing");
+    s.cancel();
+    assert!(s.doc().unwrap().block("Starter").is_none());
+    assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
+}
+
+/// The system clipboard's text is what another program pastes: a label copied without its room
+/// shows no area there, and one copied with its room shows its area and follows it.
+#[test]
+fn pr4428_system_clipboard_text_shows_no_area_for_a_label_copied_alone() {
+    for with_room in [true, false] {
+        let (mut s, o, t) = tagged();
+        let picked = if with_room { json!([t.hex(), o.hex()]) } else { json!([t.hex()]) };
+        run(&mut s, "copyclip", json!({ "handles": picked }));
+        let text = clipboard::system_text(&s).expect("DXF text");
+        let d = cadcraft_io::read(text.as_bytes(), "clipboard.dxf").unwrap();
+        let shown: Vec<String> = d
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Insert(i) => Some(i.attribs.iter().find(|a| a.tag == "AREA").unwrap().text.value.clone()),
+                _ => None,
+            })
+            .collect();
+        let own = if with_room { "20.00 m²" } else { UNKNOWN };
+        assert_eq!(shown, [own], "with room {with_room}");
+    }
+}
+
+/// A default can decide the area's unit: one a JSON call changes while ROOMTAG asks takes no
+/// label, as a changed definition does, rather than show the area in a unit the answers no longer
+/// name.
+#[test]
+fn pr4428_interactive_roomtag_cancels_when_a_default_changes_while_it_asks() {
+    let mut d = studio(4, &[("AREA", "0.00"), ("LABEL", "SF"), ("NAME", "")], Vec::new());
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    s.script(&format!("ROOMTAG\nTAG\n{}\n10,20\nSF\n", o.hex())).unwrap();
+    run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"LABEL","default":""}));
+    let _ = s.script("Kitchen\n");
+    assert!(labels(&s).is_empty(), "{:?}", s.log);
+    assert!(said(&s, "changed while"), "{:?}", s.log);
+    assert!(s.current_prompt().is_none(), "{:?}", s.log);
+}
+
+/// The default a label's unit comes from: the Block Editor clears it, BSAVE refuses, and the
+/// recovery file still holds the edit. The label keeps the area it showed there, and RECOVER
+/// shows it as unknown, saying so, rather than in the unit the drawing reads without that default.
+#[test]
+fn pr4428_recovery_keeps_the_area_of_a_label_whose_unit_the_block_editor_drops() {
+    let mut d = studio(4, &[("AREA", "0.00"), ("LABEL", "SF")], Vec::new());
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex(),"attribs":{"LABEL":"SF"}})));
+    let good = field(&s, t, "AREA");
+    run(&mut s, "bedit", json!({"name":"TAG"}));
+    let def = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == "LABEL")).unwrap().handle;
+    run(&mut s, "textedit", json!({"handle":def.hex(),"text":""}));
+    let err = s.execute("bsave", &json!({})).expect_err("the unit is lost").to_string();
+    assert!(err.contains("LABEL"), "{err}");
+    let recovered = s.state().unwrap().recovery_drawing().unwrap();
+    let cleared =
+        |d: &Drawing| d.block("TAG").unwrap().entities.get(def).is_some_and(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.text.value.is_empty()));
+    assert!(cleared(&recovered), "the edit is kept");
+    assert_eq!(shown_in(&recovered, None, t), good);
+    let temp = TempDir::new("roomtag-recovery-unit");
+    let path = temp.file("plan.dxf", cadcraft_io::write(&recovered, "plan.dxf").unwrap());
+    let mut r = open(plain());
+    run(&mut r, "recover", json!({"path":path}));
+    assert!(cleared(r.doc().unwrap()), "{:?}", r.log);
+    assert_eq!(area(&mut r, t), UNKNOWN, "{:?}", r.log);
+    assert!(said(&r, UNKNOWN), "{:?}", r.log);
+    assert_eq!(field(&r, t, "LABEL"), "SF");
+}
+
+/// A Starter block that the file's model space and a layout both draw, its unit text and areas
+/// in ft² from another program: written back, a whole xref edit would put the model's unit beside
+/// the area the layout keeps. The file is not written, and the edit stays open.
+#[test]
+fn pr4428_a_whole_xref_edit_does_not_change_a_starter_unit_a_layout_also_shows() {
+    let temp = TempDir::new("roomtag-xref-shared-starter");
+    let mut d = plain();
+    let o = room(&mut d, 0.0, 0.0);
+    let mut src = open(d);
+    let model = handle(&run(&mut src, "roomtag", json!({"block":"Starter","height":200,"outline":o.hex()})));
+    run(&mut src, "layout.set", json!({"name":"Layout1"}));
+    let po = handle(&run(&mut src, "rectang", json!({"p1":[0,0],"p2":[5000,4000]})));
+    let paper = handle(&run(&mut src, "roomtag", json!({"block":"Starter","height":200,"outline":po.hex()})));
+    let path = file_of(&mut src, &temp, "plan.dxf");
+    let mut d = written(&path);
+    for h in [model, paper] {
+        d.modify_entity(h, |e| show_area(e, "215.28")).unwrap();
+    }
+    Arc::make_mut(d.blocks.get_mut("Starter").unwrap()).entities.modify_each(
+        |e| matches!(&e.kind, EntityKind::Text(t) if t.value == "m²").then_some(()),
+        |e, ()| {
+            if let EntityKind::Text(t) = &mut e.kind {
+                t.value = "ft²".into();
+            }
+        },
+    );
+    std::fs::write(&path, cadcraft_io::write(&d, "plan.dxf").unwrap()).unwrap();
+    let before = std::fs::read(&path).unwrap();
+
+    let host = file_of(&mut open(plain()), &temp, "host.dxf");
+    let mut s = reopen(&host);
+    let x = handle(&run(&mut s, "xattach", json!({"path":"plan.dxf","at":[0,0]})));
+    run(&mut s, "refedit", json!({"handle":x.hex()}));
+    widen(&mut s, 0.0, 0.0);
+    let err = s.execute("refclose", &json!({})).map(|_| written(&path));
+    assert!(err.is_err(), "written: {:?}", err.as_ref().map(|f| (shown_in(f, None, model), shown_in(f, None, paper), starter_units(f))).ok());
+    let err = err.unwrap_err().to_string();
+    assert!(err.contains("Starter"), "{err}");
+    assert_eq!(std::fs::read(&path).unwrap(), before, "the file is not written");
+    run(&mut s, "refclose", json!({"save":false}));
+}
+
+#[test]
+fn cutting_an_xref_room_label_cannot_discard_its_source_link() {
+    let temp = TempDir::new("roomtag-xref-cut");
+    let (mut s, path, reference) = with_xref(&temp);
+    let before = std::fs::read(&path).unwrap();
+    run(&mut s, "refedit", json!({"handle":reference}));
+    let outline = polylines(&s)[0];
+    let label = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Insert(i) if i.block.ends_with("|TAG"))).unwrap().handle;
+    for cmd in ["cutbase", "cutclip"] {
+        let err = s.execute(cmd, &json!({"handles":[outline.hex(),label.hex()],"base":[0,0]})).unwrap_err();
+        assert!(err.to_string().contains("MOVE"), "{err}");
+        assert!(s.doc().unwrap().entity(label).is_some() && s.doc().unwrap().entity(outline).is_some());
+    }
+    run(&mut s, "refclose", json!({"save":false}));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+}

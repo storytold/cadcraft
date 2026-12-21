@@ -215,11 +215,24 @@ impl DocState {
     /// block, so a crash doesn't lose them. An error when the editor's changes can't be put in the
     /// block (it would contain itself): the host drawing alone would lose them.
     pub fn recovery_drawing(&self) -> Result<Arc<Drawing>> {
-        match &self.block_edit {
-            Some(be) if self.block_unsaved() => be.compose(&self.doc, &be.name).map(Arc::new),
-            Some(be) => Ok(be.host.doc.clone()),
-            None => Ok(self.doc.clone()),
-        }
+        let mut d = match &self.block_edit {
+            Some(be) if self.block_unsaved() => {
+                let mut d = Arc::new(be.compose(&self.doc, &be.name)?);
+                // A block BSAVE refuses: its labels keep the areas the host shows, which it can no
+                // longer give them (a unit gone), and are not passed off as up to date.
+                if !be.current && crate::cmd::blocks::roomtag::invalid_host_redefinition(&be.host.doc, &d, None).is_some() {
+                    crate::cmd::blocks::roomtag::hold(&mut d);
+                    return Ok(d);
+                }
+                d
+            }
+            Some(be) => be.host.doc.clone(),
+            None => return Ok(self.doc.clone()),
+        };
+        // The room labels as BCLOSE leaves them: one showing the block's old heading would read as
+        // text entered elsewhere when the file is recovered, and lose its link.
+        crate::cmd::blocks::roomtag::refresh(&mut d);
+        Ok(d)
     }
 
     /// Open the Block Editor on block `name` (BEDIT).

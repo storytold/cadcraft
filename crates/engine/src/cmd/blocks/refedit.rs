@@ -731,11 +731,12 @@ fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource) -> Result<Written> {
     // What is written over is what was just read, and that is the file the edit began with.
     unchanged(file, x, read_as)?;
     // What the file's labels hold is told apart before the edit, which can change their samples.
-    super::roomtag::receive(&mut src, x.block.as_deref());
+    super::roomtag::receive_source(&mut src, x.block.as_deref());
     let dropped = put_edit(nd, r, x, &mut src)?;
     let mut src = Arc::new(src);
     // A nested block edit changes only the labels drawn with that block, not others in a shared file.
-    super::roomtag::refresh_source(&mut src, x.block.as_deref());
+    super::roomtag::refresh_source(&mut src, x.block.as_deref())
+        .map_err(|why| bad("refclose", format!("{}: {why}; it is not written (REFCLOSE Discard ends the edit)", file.display())))?;
     // The xref is loaded again from the file: one it could no longer load is not written.
     let objects = load::object_count(&src);
     if objects > load::MAX_XREF_OBJECTS {

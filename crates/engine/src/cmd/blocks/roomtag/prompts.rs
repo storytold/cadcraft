@@ -4,7 +4,7 @@ use cadcraft_doc::{Block, EntityKind, Handle};
 use cadcraft_geom::Vec2;
 use serde_json::json;
 
-use super::super::{Accept, Input, InsStage, InsertM, Interactive, Prompt, Step, attribs, nonzero};
+use super::super::{Accept, AttAsk, Input, InsStage, InsertM, Interactive, Prompt, Step, attribs, nonzero};
 use super::{
     Look, Placement, Result, STARTER, Sample, Session, Trouble, Unit, area_field, bad, check_placement_tags, decoded, definition, local_block,
     outline_in, place, preview_area, starter,
@@ -46,6 +46,11 @@ fn block_default(s: &Session) -> String {
         }
     }
     STARTER.into()
+}
+
+/// The attributes asked for a label of `b`: all but `field`, which takes the area, none asked twice.
+fn asked(b: &Block, field: &str) -> Vec<AttAsk> {
+    AttAsk::of(b).into_iter().filter(|a| !a.tag.eq_ignore_ascii_case(field)).map(|a| AttAsk { verify: false, ..a }).collect()
 }
 
 fn height_default(s: &Session) -> f64 {
@@ -119,11 +124,7 @@ impl RoomTagM {
         let b = self.block.as_ref().ok_or_else(|| bad("roomtag", "choose a room label block"))?;
         let (_, look) = self.design(s)?;
         // The reference takes the attributes of the block it draws; the reading takes the defaults of the one it came from.
-        let prompts: Vec<_> = super::super::AttAsk::of(b)
-            .into_iter()
-            .filter(|a| !a.tag.eq_ignore_ascii_case(&self.field))
-            .map(|a| super::super::AttAsk { verify: false, ..a })
-            .collect();
+        let prompts = asked(b, &self.field);
         let scale = s.room_label_defaults.scale.unwrap_or(Vec2::new(1.0, 1.0));
         let d = s.doc()?;
         let area = room.area().abs();
@@ -164,6 +165,21 @@ impl RoomTagM {
 
     fn finish_insertion(&mut self, s: &mut Session) -> Result<Step> {
         let b = self.block.as_ref().ok_or_else(|| bad("roomtag", "choose a room label block"))?;
+        // The answers belong to the block they were asked for: one changed since (a JSON call while
+        // ROOMTAG asks) would drop them or give them to other attributes, a changed default can
+        // change the unit they show the area in, and a draft would replace a block made since.
+        let now = s.doc()?.block(&b.name);
+        let changed = if self.draft {
+            now.is_some()
+        } else {
+            !now.map(|now| asked(now, &self.field)).is_some_and(|now| {
+                now.len() == self.insert.attdefs.len() && now.iter().zip(&self.insert.attdefs).all(|(a, b)| a.same_as(b) && a.default == b.default)
+            })
+        };
+        if changed {
+            s.echo(format!("Block \"{}\" changed while its attribute values were entered; no room label was placed.", b.name));
+            return Ok(Step::Cancel);
+        }
         let scale = self.insert.scale.unwrap_or(Vec2::new(1.0, 1.0));
         let p = json!({
             "block": b.name,
@@ -221,7 +237,25 @@ impl Interactive for RoomTagM {
     }
 
     fn preview(&self, s: &Session, cursor: Vec2) -> Vec<EntityKind> {
-        if matches!(self.ask, Ask::Insert) { self.insert.preview(s, cursor) } else { Vec::new() }
+        if !matches!(self.ask, Ask::Insert) {
+            return Vec::new();
+        }
+        match self.block.as_deref() {
+            // A draft is made only when the label is placed: its objects are drawn where the reference puts them.
+            Some(draft) if self.draft => {
+                let m = self.insert.reference_at(draft, cursor).transform(draft.base.xy());
+                // As for a block in the drawing, the reference draws the attributes, not their definitions.
+                let shown = draft.entities.iter().filter(|e| !matches!(e.kind, EntityKind::AttDef(_)));
+                shown
+                    .map(|e| {
+                        let mut k = e.kind.clone();
+                        k.transform(&m);
+                        k
+                    })
+                    .collect()
+            }
+            _ => self.insert.preview(s, cursor),
+        }
     }
 
     fn input(&mut self, s: &mut Session, input: Input) -> Result<Step> {

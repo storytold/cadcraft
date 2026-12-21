@@ -243,7 +243,7 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let hooks = io().ok_or_else(|| bad("import", "file formats are not available in this build"))?;
     let mut src = (hooks.read)(&bytes, &name).map_err(|e| bad("import", e))?;
-    let notes = super::blocks::roomtag::receive(&mut src, None).notes();
+    let notes = super::blocks::roomtag::receive(&mut src).notes();
     let imported = import_drawing(s, &src, at, scale, &source_name(&name))?;
     notes.into_iter().for_each(|n| s.echo(n));
     Ok(imported)

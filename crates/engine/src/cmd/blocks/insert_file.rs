@@ -41,7 +41,7 @@ impl FileRef {
     /// copied blocks' extension dictionaries were removed ([`define_from`]).
     pub fn define(&self, s: &mut Session, exploded: bool) -> Result<(String, usize)> {
         let mut src = read_drawing(&self.path)?;
-        let notes = super::roomtag::receive(&mut src, None).notes();
+        let notes = super::roomtag::receive(&mut src).notes();
         // Exploded, its room labels follow their outlines again, though their dynamic blocks no
         // longer know the blocks they came from. In the block they only show ####.
         if exploded {

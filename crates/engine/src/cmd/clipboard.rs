@@ -187,6 +187,9 @@ pub fn system_text(s: &Session) -> Option<String> {
         d.model.push(e);
     }
     super::blocks::roomtag::relink(&mut d, &copies);
+    // Labels as a paste here shows them: one copied without its outline shows no area for another program.
+    let mut d = Arc::new(d);
+    super::blocks::roomtag::refresh(&mut d);
     let bytes = (hooks.write)(&d, "clipboard.dxf").ok()?;
     String::from_utf8(bytes).ok()
 }
@@ -206,7 +209,7 @@ pub fn load_system_text(s: &mut Session, text: &str) -> bool {
     }
     // The pictures of OLE objects are not in the text: they are read from the objects, as when a file is opened.
     super::image::load_pictures_of(&mut src);
-    super::blocks::roomtag::receive(&mut src, None);
+    super::blocks::roomtag::receive(&mut src);
     if let Err(why) = super::blocks::roomtag::check_copy(&src, "pasteclip", src.model.iter().map(AsRef::as_ref)) {
         // This is DXF. Consume it so the paste cannot fall back to the previous selection.
         set(s, Vec::new(), Vec2::ZERO, Drawing::new_imperial(), None);
