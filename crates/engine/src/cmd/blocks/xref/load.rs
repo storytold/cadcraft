@@ -122,7 +122,10 @@ impl Outcome {
 }
 
 /// What one load (with its nested xrefs) has used so far.
+#[derive(Default)]
 struct Ctx {
+    #[cfg(not(target_arch = "wasm32"))]
+    sources: Sources,
     /// The files being loaded, outermost first (a file already here is a circular reference).
     chain: Vec<PathBuf>,
     objects: usize,
@@ -131,6 +134,52 @@ struct Ctx {
     bytes: u64,
     /// Messages about nested xrefs.
     notes: Vec<String>,
+}
+
+/// Decoded sources for one traversal. Only keep the drawing *before* loading children:
+/// cycles, relative paths and the remaining depth depend on the branch that reached it.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+struct Sources {
+    entries: std::collections::HashMap<PathBuf, (Vec<u8>, Drawing)>,
+    bytes: usize,
+    objects: usize,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Sources {
+    fn decode(
+        &mut self,
+        path: &Path,
+        depth: usize,
+        bytes: Vec<u8>,
+        decode: impl FnOnce(&[u8]) -> Result<Drawing, String>,
+    ) -> Result<Drawing, String> {
+        // Compare the actual input, even for a replacement of the same size and timestamp.
+        if let Some((previous, drawing)) = self.entries.get(path)
+            && *previous == bytes
+        {
+            return Ok(drawing.clone());
+        }
+        let drawing = decode(&bytes)?;
+        // Sibling drawings can share children. A flat set of attachments should retain
+        // nothing, though a top-level attachment can reuse an earlier nested source.
+        if depth == 0 {
+            return Ok(drawing);
+        }
+        // Bound retained inputs and decoded objects independently. Once full, fall back to
+        // ordinary decoding. These limits never change which attachments can be imported.
+        let total = self.bytes.saturating_add(bytes.len());
+        if self.entries.len() < 32 && total <= 64 << 20 && !self.entries.contains_key(path) {
+            let objects = self.objects.saturating_add(object_count(&drawing));
+            if objects <= MAX_XREF_OBJECTS / 8 {
+                self.entries.insert(path.to_owned(), (bytes, drawing.clone()));
+                self.bytes = total;
+                self.objects = objects;
+            }
+        }
+        Ok(drawing)
+    }
 }
 
 /// The folder of the host drawing at `host` (a file path).
@@ -303,7 +352,7 @@ const HEAD_BYTES: usize = 4096;
 /// was read (or the system can't tell its time), so an edit in place refuses until it is reloaded.
 /// And the first [`HEAD_BYTES`] of those bytes, so what is told from them (a DWG's version, a
 /// binary DXF) describes the same read.
-fn read(file: &Path, cx: &mut Ctx) -> Result<(Drawing, Option<Stamp>, Vec<u8>), String> {
+fn read(file: &Path, source: Option<(&Path, usize)>, cx: &mut Ctx) -> Result<(Drawing, Option<Stamp>, Vec<u8>), String> {
     let hooks = super::super::super::file::io().ok_or("file formats are not available in this build")?;
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -335,11 +384,18 @@ fn read(file: &Path, cx: &mut Ctx) -> Result<(Drawing, Option<Stamp>, Vec<u8>), 
         let after = f.metadata().ok().as_ref().and_then(stamp_of);
         let read_as = before.filter(|b| Some(*b) == after);
         let head = bytes.get(..HEAD_BYTES).unwrap_or(&bytes).to_vec();
-        Ok(((hooks.read)(&bytes, &file.to_string_lossy())?, read_as, head))
+        let decode = |input: &[u8]| (hooks.read)(input, &file.to_string_lossy());
+        // The reader selects the format by extension for some inputs. A link with another
+        // extension must still go through that selection.
+        let drawing = match source.filter(|(p, _)| p.extension() == file.extension()) {
+            Some((path, depth)) => cx.sources.decode(path, depth, bytes, decode)?,
+            None => decode(&bytes)?,
+        };
+        Ok((drawing, read_as, head))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        let _ = (hooks, file, cx);
+        let _ = (hooks, file, source, cx);
         Err("files are not available on the web".into())
     }
 }
@@ -368,7 +424,7 @@ pub(crate) fn stamp(_file: &Path) -> Option<Stamp> {
 /// Read the drawing file `file` (with the size limits of xref loading), with the [`Stamp`] and the
 /// first bytes of the bytes read (see [`read`]).
 pub(crate) fn read_file(file: &Path) -> Result<(Drawing, Option<Stamp>, Vec<u8>), String> {
-    read(file, &mut Ctx::new(None))
+    read(file, None, &mut Ctx::new(None))
 }
 
 /// Load every xref of `d` that isn't unloaded from the paths saved in it; `host` is the drawing's
@@ -415,7 +471,7 @@ pub(crate) fn load_each(d: &mut Drawing, names: &[String], host: Option<&str>, c
 impl Ctx {
     fn new(host: Option<&str>) -> Self {
         let host_file = host.map(Path::new).filter(|p| p.file_name().is_some());
-        Ctx { chain: host_file.map(canonical).into_iter().collect(), objects: 0, files: 0, bytes: 0, notes: Vec::new() }
+        Ctx { chain: host_file.map(canonical).into_iter().collect(), ..Self::default() }
     }
 }
 
@@ -476,7 +532,8 @@ fn fetch(
         return Err(unresolved("too many referenced files"));
     }
     cx.files += 1;
-    let (mut x, read_as, _) = read(&file, cx).map_err(|e| (XrefStatus::Unresolved, format!("{}: {e}", file.to_string_lossy())))?;
+    let (mut x, read_as, _) =
+        read(&file, Some((&canon, depth)), cx).map_err(|e| (XrefStatus::Unresolved, format!("{}: {e}", file.to_string_lossy())))?;
     cx.chain.push(canon);
     let nested: Vec<String> =
         x.blocks.values().filter(|b| b.xref_path.is_some() && !b.xref_overlay && !b.name.contains('|')).map(|b| b.name.clone()).collect();
@@ -679,6 +736,36 @@ pub(crate) fn detach(d: &mut Drawing, key: &str) -> usize {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn only_nested_reads_populate_the_cache() {
+        let mut sources = Sources::default();
+        let path = Path::new("site.dxf");
+        let mut calls = 0;
+        for depth in [0, 1, 0] {
+            sources
+                .decode(path, depth, vec![1], |_| {
+                    calls += 1;
+                    Ok(Drawing::default())
+                })
+                .unwrap();
+        }
+        // The first top-level read retains nothing. The nested read serves the last one.
+        assert_eq!(calls, 2);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn replaced_source_of_the_same_length_is_decoded_again() {
+        let mut sources = Sources::default();
+        let path = Path::new("site.dxf");
+        sources.decode(path, 1, vec![1], |_| Ok(Drawing::default())).unwrap();
+        // A changed file can now fail to decode. Never substitute the old drawing or
+        // remember a failed read when a later attachment retries it.
+        assert!(sources.decode(path, 1, vec![2], |_| Err("invalid".into())).is_err());
+        assert!(sources.decode(path, 1, vec![2], |_| Ok(Drawing::default())).is_ok());
+    }
+
     #[test]
     fn paths_resolve_against_the_host_folder_then_by_name() {
         let dir = std::env::temp_dir().join("proj").join("plans");
@@ -768,7 +855,7 @@ mod tests {
 
         let mut d = Drawing::default();
         d.blocks.insert("SITE".into(), Arc::new(Block::new("SITE")));
-        let mut cx = Ctx { chain: Vec::new(), objects: 0, files: 0, bytes: 0, notes: Vec::new() };
+        let mut cx = Ctx::default();
         assert!(import(&mut d, "SITE", &x, &mut cx).is_ok());
 
         let got = d.blocks.get("SITE|*U2").and_then(|b| b.array.clone());

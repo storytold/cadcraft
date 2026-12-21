@@ -37,7 +37,12 @@ const TOOLBAR: &[&[(Icon, &str, &str, Option<&str>)]] = &[
         (Icon::Layers, "ui.dialog.layers", "Layer Properties Manager", None),
         (Icon::Blocks, "ui.dialog.blocks", "Blocks", None),
     ],
-    &[(Icon::Measure, "dist", "Measure Distance", None), (Icon::List, "list", "List", None), (Icon::Area, "area", "Area", None)],
+    &[
+        (Icon::Measure, "dist", "Measure Distance", None),
+        (Icon::List, "list", "List", None),
+        (Icon::Area, "area", "Area", None),
+        (Icon::ParallelCheck, "parallel.check", "Check Parallel", None),
+    ],
     &[(Icon::Help, "ui.dialog.about", "Help", None)],
 ];
 
@@ -66,6 +71,17 @@ pub fn title_and_toolbar(app: &mut CadApp, ui: &mut egui::Ui) {
     let tb_h = if app.ui.show_toolbar { 34.0 } else { 0.0 };
     egui::Panel::top("cc_title_toolbar").exact_size(title_h + tb_h).frame(egui::Frame::NONE.fill(t.chrome)).show(ui, |ui| {
         let r = ui.max_rect();
+        // With the in-window menu bar hidden, a right-click on this strip offers to bring it back
+        // (Alt on its own does too). The title bar and the tool buttons take their own clicks. Not
+        // focusable, so Tab still starts at the first tool button.
+        if !app.native_menus && !app.ui.in_window_menu {
+            ui.interact(r, ui.scope_id().with("restore_menu_bar"), Sense::CLICK).context_menu(|ui| {
+                if ui.button(crate::tl!("Show Menu Bar")).clicked() {
+                    app.ui.in_window_menu = true;
+                    ui.close();
+                }
+            });
+        }
         if title_h > 0.0 {
             // The window's title bar: its free area moves the window and follows the system's double-click setting.
             let title = match app.session.state() {
@@ -327,6 +343,33 @@ fn draw_status_toggles(
     }
 }
 
+/// The status bar's Layout Mode toggle, its right edge at `right`: it shows the model area of every
+/// layout in the Model tab and edits them. Returns the right edge left for the controls before it.
+fn layout_mode_button(app: &mut CadApp, ui: &mut egui::Ui, p: &egui::Painter, t: &Tokens, right: f32, cy: f32) -> f32 {
+    let label = crate::i18n::t("Layout Mode");
+    let width = label.chars().count() as f32 * 6.6 + 16.0;
+    let br = Rect::from_min_size(pos2(right - width, cy - 9.0), vec2(width, 18.0));
+    let resp = ui.interact(br, ui.scope_id().with("layout_mode_button"), Sense::click());
+    let on = app.canvas.layout.on;
+    p.rect_filled(
+        br,
+        3.0,
+        if on {
+            t.toggle_on
+        } else if resp.hovered() {
+            t.control_hover
+        } else {
+            t.toggle_on.gamma_multiply(0.25)
+        },
+    );
+    p.text(br.center(), egui::Align2::CENTER_CENTER, label, crate::theme::small(), t.text);
+    icons::describe_control(ui, &resp, "Layout Mode", Some(on), false);
+    if resp.on_hover_text(crate::tl!("Show, move, resize and add the model area of every layout")).clicked() {
+        let _ = app.run("ui.toggle.layoutmode", json!({}));
+    }
+    br.left() - 10.0
+}
+
 /// Status bar: layout tabs follow the left-hand layout actions, independent of palette docking.
 /// Coordinates and drafting toggles remain on the right.
 pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
@@ -358,6 +401,7 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             }
             x += 22.0;
         }
+
         x += 8.0;
         // Right side: toggles, right-aligned.
         let s = app.session.settings.clone();
@@ -412,6 +456,8 @@ pub fn status_bar(app: &mut CadApp, ui: &mut egui::Ui) {
             // Scale and lock of the active or selected viewport.
             coord_right = crate::vpscale::status(app, ui, coord_right + 4.0, r.center().y) - 10.0;
         }
+        // The Layout Mode toggle, right-aligned before the annotation scale, and left of the sheet toggle in a layout.
+        coord_right = layout_mode_button(app, ui, &p, &t, coord_right, r.center().y);
         // Layout tabs: Model, "+", then the layouts that fit before the right-hand controls (the
         // current one always); the layout list reaches the rest.
         let mut tabs: Vec<String> = vec!["Model".into()];

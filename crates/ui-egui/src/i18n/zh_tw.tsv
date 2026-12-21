@@ -2371,6 +2371,25 @@
 	⌘↩ to finish	按 ⌘↩ 完成
 @plural	{n} commit	{n} 次提交|{n} 次提交
 @plural	{n} contributor	{n} 位貢獻者|{n} 位貢獻者
+	Check Parallel	檢查平行
+	Edit Selected Vertices	編輯選定頂點
+	Edit Selected Vertices...	編輯選定頂點...
+	Image Frame	影像邊框
+	Layout Mode	配置模式
+	Layout Areas	配置區域
+	Set Layout Area	設定配置區域
+	Paste Image	貼上影像
+	Rename Drawing Objects...	重新命名圖面物件...
+	Source	來源
+	Become blocks	成為圖塊
+	Become ordinary objects	成為一般物件
+	Object color	物件顏色
+	Proxy objects made into blocks or ordinary objects are saved as those, not as the custom objects they were.	轉為圖塊或一般物件的代理物件將以該形式儲存，不再是原來的自訂物件。
+	Proxy objects of opened drawings	已開啟圖面的代理物件
+	Show Menu Bar	顯示功能表列
+	Show, move, resize and add the model area of every layout	顯示、移動、調整大小並新增每個配置的模型區域
+	Stay as they were read	保持讀取時的原樣
+	Locked	鎖定
 menu	Dimension	標註
 menu	Draw	繪圖
 menu	Edit	編輯
