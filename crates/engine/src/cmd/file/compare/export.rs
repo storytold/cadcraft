@@ -178,6 +178,8 @@ fn snapshot(cur: &Drawing, c: &Comparison, folders: &Folders) -> Snapshot {
     // A drawing of its own: the handles it takes below must not move the open drawing's floor.
     let mut d = cur.clone();
     d.detach_floor();
+    // Its objects are all in model space: it opens there, whatever tab the drawing was saved on.
+    d.header.set_i64("TILEMODE", 1);
     if folders.here.is_some() {
         for b in d.blocks.values_mut().filter(|b| has_relative_paths(b)) {
             rebase_block(Arc::make_mut(b), folders.here.as_deref());
