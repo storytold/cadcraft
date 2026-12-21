@@ -1947,3 +1947,30 @@
   Восстановление `.github` веток к main парковано
   (`cadcraft-3937-4091-restore-github-20261221`, blocked-platform, recheck
   2026-12-24).
+
+## 5.74 — 2026-12-21 — дрейф `main` `59126fd0` (включая `9cbdae5b` layout first-frame/saved_view, `#4227` COPYTOLAYER, `#4243` select parts) сведён в #3937 и #4091
+
+- `origin/main` `59126fd0` (+28 после `051250a3`: `9cbdae5b` — layout
+  first-frame / `saved_view` #4311/#4316; `#4227` COPYTOLAYER (UCS displacement,
+  имя слоя, отказы); `#4243` select: `parts` в `select.rs`, пикирование текста
+  вложенных блоков #3908; 24 файла +1786/−100 в `crates/engine`,
+  `crates/ui-egui`; `.github`/пины/`Cargo.*` не затронуты). `merge-tree
+  --write-tree` rc=0 для обеих форк-голов `31adf918`/`e7a96a9b`.
+- `feat/collab-adapter-cadcraft`: merge `--no-ff` `5b821618` (родители
+  `31adf918`, `59126fd0`), конфликтов нет; `.github` diff к форк-голове пуст;
+  пины `83724dbd`/`85856141` и `Cargo.toml`/`Cargo.lock` не тронуты;
+  `merge-tree HEAD origin/main` rc=0, behind 0.
+- `fix/rename-cascade`: merge `--no-ff` `3d079f11` (родители `e7a96a9b`,
+  `59126fd0`), конфликтов нет; `.github` diff пуст, пины/`Cargo.*` не тронуты;
+  merge-tree rc=0, behind 0.
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на
+  `5b821618` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm),
+  nextest 7803 passed, 24 skipped, 0 failed; на `3d079f11` — 7/7 (без
+  collab-шага), nextest 7523 passed, 24 skipped, 0 failed.
+- Пуш в форк `copoka/cadcraft`: feat, `collab/integration` (truth, ff на docs
+  head), `fix/rename-cascade`; #3937/#4091 `MERGEABLE`/CHANGES_REQUESTED.
+  Восстановление `.github` веток к main парковано
+  (`cadcraft-3937-4091-restore-github-20261221`, blocked-platform, recheck
+  2026-12-24).
