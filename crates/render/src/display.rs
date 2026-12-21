@@ -116,9 +116,12 @@ pub struct DisplayList {
     /// so an output that leaves contents out is never silent (#1070).
     pub truncated: bool,
     /// Objects, block contents or plot style details are missing from the list because a budget
-    /// ran out (block expansion, points, primitives, a fill or clip cap, plot style geometry):
-    /// [`DisplayList::truncated`] without the case of dashed runs drawn continuous, which
-    /// [`DisplayList::undashed`] counts. Plots and exports tell the user when it is set (#4110).
+    /// ran out (block expansion, points, primitives, a fill or clip cap, plot style geometry).
+    /// It implies [`DisplayList::truncated`], but not the other way round: dashed runs drawn
+    /// continuous ([`DisplayList::undashed`] counts them) and top-level objects past a spent
+    /// budget that are hidden or on an off or frozen layer set `truncated` alone. Contents of a
+    /// block reference past a spent budget set it whether or not they would have been drawn.
+    /// Plots and exports tell the user when it is set (#4110).
     pub left_out: bool,
     /// Dashed runs drawn continuous because of a dash limit: one run repeating its pattern past
     /// [`crate::MAX_RUN_DASH_ELEMENTS`], or the build past [`crate::MAX_DASH_ELEMENTS`] (#1069). Runs drawn

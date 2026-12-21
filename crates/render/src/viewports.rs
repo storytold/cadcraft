@@ -136,12 +136,16 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     // The block budget is spent: nothing more is built. A viewport with model objects in its window
     // marks the list, as a visit past the budget would have (a budget used up exactly has not
     // yet); one that shows none of them leaves nothing out. Objects are matched by their box, so a
-    // viewport whose only objects are not drawn (hidden, or on an off or frozen layer) leaves
-    // nothing out.
+    // viewport whose only objects are hidden (their visibility flag, HIDEOBJECTS or ISOLATEOBJECTS,
+    // or an off, frozen or viewport-frozen layer) leaves nothing out. Once the list says so the
+    // later viewports do not scan again: the scan could only set what is already set.
     if b.list.expanded >= MAX_BLOCK_EXPANSION {
+        if b.list.left_out {
+            return;
+        }
         let cull = Cull::with(d, cull_win, &xf, decorated);
         let c = content_ctx(d, vp, xf, 1.0, &cull);
-        if d.model.iter().any(|me| seen(&cull, me, &win) && crate::props::is_shown(&c, me, b.plotting)) {
+        if d.model.iter().any(|me| seen(&cull, me, &win) && !d.is_hidden_object(me.handle) && crate::props::is_shown(&c, me, b.plotting)) {
             b.list.truncated = true;
             b.list.left_out = true;
         }

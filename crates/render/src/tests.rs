@@ -4094,7 +4094,7 @@ fn viewports_after_a_spent_layout_build_say_what_they_leave_out() {
 #[test]
 fn objects_that_are_not_drawn_anyway_are_not_left_out_by_a_spent_build() {
     let paper = Space::Paper("Layout1".into());
-    // The model point is drawn (0), hidden (1), on a frozen layer (2) or on a layer the viewport freezes (3).
+    // The model point is drawn (0), hidden (1), on a frozen layer (2), on a layer the viewport freezes (3) or hidden by HIDEOBJECTS (4).
     let layout = |variant: u8| {
         let mut d = Drawing::new_imperial();
         d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
@@ -4105,7 +4105,10 @@ fn objects_that_are_not_drawn_anyway_are_not_left_out_by_a_spent_build() {
             2 => d.layer_mut("Model").unwrap().frozen = true,
             _ => {}
         }
-        d.add(&Space::Model, common, point_at(5.0)).unwrap();
+        let point = d.add(&Space::Model, common, point_at(5.0)).unwrap();
+        if variant == 4 {
+            d.hidden_objects.insert(point);
+        }
         let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
         (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
         d.add(&paper, Common::default(), EntityKind::Insert(ins)).unwrap();
@@ -4116,7 +4119,7 @@ fn objects_that_are_not_drawn_anyway_are_not_left_out_by_a_spent_build() {
         d.add(&paper, Common::default(), EntityKind::Viewport(v)).unwrap();
         d
     };
-    for variant in 0..4u8 {
+    for variant in 0..5u8 {
         let l = build(&layout(variant), &paper, &Options::default());
         assert!(l.expanded == MAX_BLOCK_EXPANSION, "variant {variant}: {} visits", l.expanded);
         assert_eq!(l.left_out, variant == 0, "block budget, variant {variant}");
