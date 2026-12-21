@@ -21,6 +21,8 @@ mod common;
 mod dimassoc;
 mod document;
 mod entities;
+/// IMAGEFRAME's group 70 in a RASTERVARIABLES object (see the module's own comment).
+mod frame;
 mod hatch;
 mod objects;
 mod tables;
@@ -66,6 +68,21 @@ struct Rx {
     inserted: std::collections::HashSet<String>,
     /// Tables whose style is known only by TABLESTYLE handle: (table, style handle).
     table_style_fix: Vec<(Handle, String)>,
+    /// Tables of other programs whose own groups and `*T` block are kept while unchanged (#4178):
+    /// (table, upper-case block name, groups from `AcDbTable` on).
+    table_keep: Vec<(Handle, String, Vec<cadcraft_doc::RawTag>)>,
+    /// The block names of `table_keep`, and how many of them name each.
+    table_keep_blocks: HashMap<String, usize>,
+    /// Upper-case names of blocks whose records carry extended data or an extension dictionary,
+    /// which a table's retained display block would drop.
+    block_extras: std::collections::HashSet<String>,
+    /// Upper-case names of blocks in which the reader skipped a record: what it read is not the
+    /// whole block, so it is not a saved display block a table can keep (#4178).
+    partial_blocks: std::collections::HashSet<String>,
+    /// How many ACAD_TABLE entities of any kind name each (upper-case) block.
+    table_block_claims: HashMap<String, usize>,
+    /// Upper-case name of a `*T` block → its entities, for the tables in `table_keep`.
+    table_block_ents: HashMap<String, Vec<cadcraft_doc::Entity>>,
     /// Multileaders' style handles and block attribute values, resolved with the objects.
     mleader_fix: Vec<(Handle, crate::dxf_mleader::Pending)>,
     /// Upper-case xref block name → the external drawing's path (BLOCK group 1).
@@ -408,7 +425,15 @@ fn read_budgeted(
     draw_kept_dimensions_from_their_blocks(&mut d);
     number_unknown_viewport_ids(&mut d, &dropped_paper_views(&rx, &paper_block_for, &first_layout));
     apply_sortents(&mut d, &objs.sortents, &rx.brs, &paper_block_for, &first_layout);
+    // IMAGEFRAME is the RASTERVARIABLES object's group 70, not a HEADER variable: the mode the
+    // parser selected there, from the file's own spelling, else the default (1). A `$IMAGEFRAME`
+    // tag another writer put in HEADER must not decide what the drawing does.
+    let image_frame = frame::image_frame(bytes, &tags);
     objs.apply(&mut d, &rx);
+    d.header.vars.remove("IMAGEFRAME");
+    if let Some(mode) = image_frame {
+        d.header.set_i64("IMAGEFRAME", mode);
+    }
     rx.check()?;
     crate::dxf_image::resolve(&secs, &mut d, &rx.image_defs);
     crate::dxf_mline::resolve(&secs, &mut d);

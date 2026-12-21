@@ -2,6 +2,7 @@ mod block_resources;
 mod cli;
 mod dash_limit_note;
 mod drafting_spacing;
+mod empty_model_layouts;
 mod help;
 mod lisp_script;
 // DWG output needs craft-dwg's bridge.

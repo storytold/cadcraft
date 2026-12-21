@@ -331,7 +331,7 @@ pub(super) fn entity_with_table_budget(
         "RAY" => EntityKind::Ray(RayLine { base: t.p(10), dir: t.p(11) }),
         "XLINE" => EntityKind::XLine(RayLine { base: t.p(10), dir: t.p(11) }),
         "TEXT" => {
-            let mut tx = text_from(&t);
+            let mut tx = text_from(&t, false);
             let n = c.extrusion;
             // A text in a tilted plane: its insertion point, alignment point and rotation are in that
             // plane's OCS, so reading them as WCS ones puts the text millions of units away in a
@@ -473,7 +473,9 @@ pub(super) fn entity_with_table_budget(
                     let dir = m.apply(Vec3::new(a.cos(), a.sin(), 0.0)).xy();
                     if dir.len() > 1e-9 { cadcraft_geom::norm_angle(dir.y.atan2(dir.x)) } else { a }
                 };
-                h.angle = plan_angle(h.angle);
+                if !h.solid {
+                    h.angle = plan_angle(h.angle);
+                }
                 if let Some(g) = h.gradient.as_mut() {
                     g.angle = plan_angle(g.angle);
                 }
@@ -490,9 +492,11 @@ pub(super) fn entity_with_table_budget(
                     v.p.x = -v.p.x;
                     v.bulge = -v.bulge;
                 }
-                let ocs_angle = h.angle;
-                h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
-                super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
+                if !h.solid {
+                    let ocs_angle = h.angle;
+                    h.angle = cadcraft_geom::norm_angle(std::f64::consts::PI - h.angle);
+                    super::hatch::mirror_pattern_lines(&mut h.pattern_lines, h.origin, h.scale, ocs_angle, h.angle);
+                }
             }
             k
         }
@@ -559,6 +563,23 @@ pub(super) fn entity_with_table_budget(
         }),
     };
     Some((c, k))
+}
+
+/// The groups of another program's table from its `AcDbTable` subclass on, without extended data,
+/// when they can be written back as they are: none holds a handle or names an object other than
+/// the table style (342) and the block record (343), which the writer points at its own. A table
+/// with a field or a block in a cell names one (a pointer group), and is written from the model
+/// instead.
+fn keepable_table_groups(tags: &[Tag]) -> Option<Vec<RawTag>> {
+    let start = tags.iter().position(|x| x.code == 100 && x.str() == "AcDbTable")? + 1;
+    let tail = tags.get(start..).unwrap_or(&[]);
+    let end = tail.iter().position(|x| x.code >= 1000).unwrap_or(tail.len());
+    let groups = tail.get(..end).unwrap_or(&[]);
+    // Subclass markers inside the range mean a layout this does not know.
+    // Handles (5, 105), pointers (the file's own classification, but for 342/343) and anything
+    // negative are not written back as read.
+    let pointer = |c: i32| c < 0 || matches!(c, 5 | 105) || (crate::dxf_raw::is_pointer(c) && c != 342 && c != 343);
+    (!groups.iter().any(|x| x.code == 100 || pointer(x.code))).then(|| groups.iter().map(|x| RawTag { code: x.code, value: x.str() }).collect())
 }
 
 /// An ACAD_TABLE entity: sizes, cell texts and merges (DXF Reference), plus CADCraft's
@@ -751,10 +772,16 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
             let t = T(tags);
             if let Some(b) = t.s(2) {
                 rx.table_blocks.insert(b.to_ascii_uppercase());
+                *rx.table_block_claims.entry(b.to_ascii_uppercase()).or_default() += 1;
             }
             let ours = crate::dxf_ext::xdata(tags, crate::dxf_ext::APP).iter().any(|t| t.code == 1000 && t.str() == "TABLE");
             if !ours {
                 rx.table_style_fix.push((h, t.s(342).map(|sh| sh.trim().to_ascii_uppercase()).unwrap_or_default()));
+                if let (Some(b), Some(groups)) = (t.s(2), keepable_table_groups(tags)) {
+                    let b = b.to_ascii_uppercase();
+                    *rx.table_keep_blocks.entry(b.clone()).or_default() += 1;
+                    rx.table_keep.push((h, b, groups));
+                }
             }
         }
         // Keyed by the handle the entity was given, so an IMAGE whose repeated handle was
@@ -927,7 +954,7 @@ pub(super) fn insert_attribs(recs: &[(String, &[Tag])], i: &mut usize, left_tilt
             let (own, embedded) = split_embedded(t2);
             let multiline = multiline_attrib(embedded, &common(&tt));
             let own = T(own);
-            let mut text = text_from(&own);
+            let mut text = text_from(&own, true);
             // An ATTRIB keeps no plane of its own: one in a tilted plane is drawn as seen from above,
             // unless its reference is left in its own tilted plane.
             if !left_tilted {

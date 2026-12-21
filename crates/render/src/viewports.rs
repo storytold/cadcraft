@@ -76,6 +76,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
         list: DisplayList::default(),
         opts,
         plotting: false,
+        straight: false,
         styles: styler.as_ref(),
         named: None,
         shared_budget: None,
@@ -89,6 +90,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
         max_dashes: MAX_DASH_ELEMENTS,
         loops: &loops,
         fade: fade.as_ref(),
+        ole_keys: Default::default(),
     };
     contents(&mut b, d, vp, area, &Clip::Rect(area), paper::unit_mm_of(d, handle));
     b.list
@@ -140,6 +142,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
         list: DisplayList::default(),
         opts: b.opts,
         plotting: b.plotting,
+        straight: b.straight,
         styles: b.styles,
         named: None,
         shared_budget: Some(&budget),
@@ -153,6 +156,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
         max_dashes: b.max_dashes,
         loops: b.loops,
         fade: b.fade,
+        ole_keys: b.ole_keys.clone(),
     };
     #[cfg(not(target_arch = "wasm32"))]
     let parallel = !b.plotting && b.styles.is_none() && d.model.len() >= 2 * PARALLEL_CHUNK;
@@ -164,8 +168,8 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
             // As `build_parallel`: chunks built side by side, joined in drawing order.
             use rayon::prelude::*;
             let ents: Vec<&std::sync::Arc<Entity>> = d.model.iter().collect();
-            let (opts, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
-                (b.opts, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
+            let (opts, straight, points, max_points, prims, max_prims, dashes, max_dashes, loops, fade) =
+                (b.opts, b.straight, b.points, b.max_points, b.prims, b.max_prims, b.dashes, b.max_dashes, b.loops, b.fade);
             let parts: Vec<DisplayList> = ents
                 .par_chunks(PARALLEL_CHUNK)
                 .map(|chunk| {
@@ -173,6 +177,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
                         list: DisplayList::default(),
                         opts,
                         plotting: false,
+                        straight,
                         styles: None,
                         named: None,
                         shared_budget: Some(&budget),
@@ -186,6 +191,7 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
                         max_dashes,
                         loops,
                         fade,
+                        ole_keys: Default::default(),
                     };
                     // Each thread culls to the same window with block bounds of its own.
                     let cull = Cull::with(d, cull_win, &xf, decorated);

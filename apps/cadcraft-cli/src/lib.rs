@@ -48,7 +48,13 @@ fn install_io() {
     // The same writers, with what an image draws short of the drawing (dashed lines past the
     // dash limit), so EXPORT, SAVEAS and PLOT can say so.
     cadcraft_engine::cmd::file::set_noted_io(cadcraft_engine::cmd::file::NotedIo {
-        write: |d, name| cadcraft_io::write_framed_noted(d, name, None).map_err(|e| e.to_string()),
+        write: |d, name, background| {
+            let background = match background {
+                cadcraft_engine::cmd::file::ImageBackground::Transparent => cadcraft_io::svg::SvgBackground::Transparent,
+                cadcraft_engine::cmd::file::ImageBackground::White => cadcraft_io::svg::SvgBackground::White,
+            };
+            cadcraft_io::write_framed_noted_with_background(d, name, None, background).map_err(|e| e.to_string())
+        },
         plot: |d, space, opts| cadcraft_io::plotter::plot_noted(d, space, opts).map_err(|e| e.to_string()),
     });
     cadcraft_engine::cmd::file::set_image_decoder(|b| cadcraft_io::raster::decode(b).map_err(|e| e.to_string()));
@@ -353,6 +359,43 @@ mod tests {
         assert_eq!(run(["run", "--sample", "--window", "0,0,NaN,1", "--export", &path("bad.png")], &mut Vec::new(), &mut err), 2);
         assert!(String::from_utf8_lossy(&err).contains("--window"));
         assert!(!dir.join("bad.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn svg_background_flag_keeps_white_by_default_and_omits_the_rect_when_transparent() {
+        const RECT: &str = r#"width="100%" height="100%" fill="white""#;
+        let dir = std::env::temp_dir().join(format!("cadcraft-cli-svg-bg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = |n: &str| dir.join(n).to_string_lossy().to_string();
+        let run_svg = |args: &[&str], out: &str| -> String {
+            let mut a: Vec<String> = args.iter().map(|s| s.to_string()).collect();
+            a.extend(["--export".to_string(), path(out)]);
+            assert_eq!(run(a, &mut Vec::new(), &mut Vec::new()), 0);
+            std::fs::read_to_string(path(out)).unwrap()
+        };
+        let default = run_svg(&["run", "--sample"], "default.svg");
+        assert!(default.contains(RECT), "default SVG keeps the white page rectangle");
+        let transparent = run_svg(&["run", "--sample", "--background", "transparent"], "clear.svg");
+        assert!(!transparent.contains(RECT), "transparent SVG omits the white page rectangle");
+        assert!(transparent.contains("<polyline"), "the drawing is still exported");
+        // The engine EXPORT command takes the same option through the app's IO hooks.
+        let via_cmd = path("via-cmd.svg");
+        let cmd = format!(r#"export {{"path":"{}","background":"transparent"}}"#, via_cmd.replace('\\', "/"));
+        assert_eq!(run(["run", "--sample", "--cmd", &cmd], &mut Vec::new(), &mut Vec::new()), 0);
+        let svg = std::fs::read_to_string(path("via-cmd.svg")).unwrap();
+        assert!(!svg.contains(RECT), "engine EXPORT background reaches the SVG writer");
+        // convert accepts the same option and rejects it for a non-SVG output before writing.
+        let mut err = Vec::new();
+        assert_eq!(run(["convert", "in.dxf", &path("bad.png"), "--background", "transparent"], &mut Vec::new(), &mut err), 2);
+        assert!(String::from_utf8_lossy(&err).contains("--background"));
+        assert!(!dir.join("bad.png").exists());
+        // An unknown background value is a clap usage error (exit 2).
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--sample", "--background", "foo", "--export", &path("foo.svg")], &mut Vec::new(), &mut err), 2);
+        let msg = String::from_utf8_lossy(&err);
+        assert!(msg.contains("--background") && msg.contains("foo"), "{msg}");
+        assert!(!dir.join("foo.svg").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
