@@ -8,6 +8,7 @@ use serde_json::{Value, json};
 use super::machines::{SelectRun, number};
 use super::{CommandSpec, bad, bool_or, f64_or, f64_req, ok, point_param, point_req, str_param, targets};
 
+use crate::view::Refused;
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step, View};
 
 mod dview;
@@ -20,7 +21,7 @@ pub fn specs() -> Vec<CommandSpec> {
     let mut v = vec![
         CommandSpec::new("zoom", "Zoom", run_zoom)
             .alias(&["z"])
-            .params("{mode: extents|all|window|previous|in|out|center|dynamic|scale|realtime|object, p1?, p2?, center?, height?, factor?, xp?: bool (scale relative to paper space: in a viewport, `factor` paper units per model unit), limits?: bool (scale relative to the limits)} (center/dynamic: `center` + `height`, or `factor` with `xp`/`limits`; realtime: `factor` about the view centre; typed: Enter at the first prompt starts Realtime)")
+            .params("{mode: extents|all|window|previous|in|out|center|dynamic|scale|realtime|object, p1?, p2?, center?, height?, factor?, xp?: bool (scale relative to paper space: in a viewport, `factor` paper units per model unit), limits?: bool (scale relative to the limits)} (center/dynamic: `center` + `height`, or `factor` with `xp`/`limits`; realtime: `factor` about the view centre; typed: Enter at the first prompt starts Realtime) → {refused?: why a fit (extents, all, window, object) left the view alone, as said on the command line}")
             .noundo()
             .transparent()
             .interactive(|_| Ok(Box::new(ZoomM::default()))),
@@ -122,19 +123,33 @@ fn ext_bounds(s: &Session) -> Result<Bounds2> {
     Ok(s.doc()?.extents(&space))
 }
 
-fn fit(s: &mut Session, b: Bounds2) -> Result<()> {
+/// Fit the view to `b`. A refused fit keeps the view, says why on the command line and returns
+/// that message. (ZOOM's result carries it as `refused`: most callers echo a result's `message`
+/// and would say it twice. The `cmd {json}` command line prints every result, this one too.)
+fn fit(s: &mut Session, b: Bounds2) -> Result<Option<&'static str>> {
     if b.is_empty() {
-        return Ok(());
+        return Ok(None);
     }
     let (w, h) = s.viewport_px;
     let st = s.state_mut()?;
     let aspect = st.zoom_aspect(w / h.max(1.0));
-    // A twisted view fits the box the bounds make on screen.
+    // A twisted view fits the box the bounds make on screen. Near the limits of a number the
+    // margin or the turn overflows corners of the box, or its span, or the view holding it would
+    // be taller than a number: the view stays, and the command line says so (#3812). A
+    // viewport at a large scale can refuse a view as too small instead.
     let twist = st.zoom_frame().twist;
-    let (center, bw, bh) = View::twisted_box(b, twist);
-    let height = bh.max(bw / aspect.max(1e-6)).max(1e-9);
-    st.set_zoom_frame(View { center, height, twist });
-    Ok(())
+    let refused = match View::twisted_box_whole(b, twist) {
+        None => Some(Refused::TooLarge),
+        Some((center, bw, bh)) => {
+            let height = bh.max(bw / aspect.max(1e-6)).max(1e-9);
+            st.try_zoom_frame(View { center, height, twist }).err()
+        }
+    };
+    let said = refused.map(Refused::zoom_message);
+    if let Some(m) = said {
+        s.echo(m);
+    }
+    Ok(said)
 }
 
 /// Fit the objects whose boxes are `boxes` as ZOOM Object does when none of them is in view, and
@@ -190,16 +205,19 @@ pub(crate) fn bring_into_view(s: &mut Session, boxes: &[Bounds2]) -> Result<bool
 
 pub(crate) fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
     let mode = str_param(p, "mode").unwrap_or("extents").to_ascii_lowercase();
+    // The message a refused fit put on the command line, returned too (as `refused`, not
+    // `message`, which most callers echo: it would be said twice).
+    let mut refused = None;
     match mode.as_str() {
-        "extents" | "e" => s.zoom_extents()?,
+        "extents" | "e" => refused = s.zoom_extents()?,
         "all" | "a" => {
             let b = ext_bounds(s)?.union(&s.zoom_limits()?);
-            fit(s, b.expand(b.height().max(b.width()) * 0.02))?;
+            refused = fit(s, b.expand(b.height().max(b.width()) * 0.02))?;
         }
         "window" | "w" => {
             let a = point_req("zoom", p, "p1")?;
             let b = point_req("zoom", p, "p2")?;
-            fit(s, Bounds2::new(a, b))?;
+            refused = fit(s, Bounds2::new(a, b))?;
         }
         "previous" | "p" => {
             let st = s.state_mut()?;
@@ -238,14 +256,14 @@ pub(crate) fn zoom(s: &mut Session, p: &Value) -> Result<Value> {
             let hs = targets(s, p)?;
             let d = s.doc()?;
             let b = hs.iter().filter_map(|h| d.entity(*h)).fold(Bounds2::EMPTY, |a, e| a.union(&entity_bounds(d, e, 0)));
-            fit(s, b.expand(b.height().max(b.width()) * 0.05))?;
+            refused = fit(s, b.expand(b.height().max(b.width()) * 0.05))?;
         }
         _ => return Err(bad("zoom", "unknown mode")),
     }
     // No `touch`: a zoom changes the view, not the drawing. The canvas follows the view by
     // itself and regenerates in the background (AutoCAD redraws instead of regenerating);
     // zooming an unlocked viewport changes the drawing, which shows on its own.
-    Ok(Value::Null)
+    Ok(refused.map_or(Value::Null, |m| json!({ "refused": m })))
 }
 
 /// The view height for a zoom `factor`: relative to the current height `cur` (nX), to paper space
@@ -369,7 +387,7 @@ fn visible_extents(doc: &Drawing, space: &Space) -> Bounds2 {
     let mut cache = BlockBoundsCache::default();
     if let Some(store) = doc.space(space) {
         for e in store.iter() {
-            if doc.is_visible(e) {
+            if doc.is_visible(e) && !Drawing::is_sheet_viewport(space, e) {
                 b = b.union(&entity_bounds_cached(doc, e, 0, &mut cache));
             }
         }
@@ -403,12 +421,9 @@ fn run_layout_set(s: &mut Session, p: &Value) -> Result<Value> {
             let (center, bw, bh) = View::twisted_box(ext, 0.0);
             let height = bh.max(bw / aspect.max(1e-6)).max(1e-6) * 1.15;
             st.set_view_quiet(View { center, height, twist: 0.0 });
-        } else {
-            // Default paper view: the sheet.
-            let page = st.doc.layout(n).map(|l| l.page.clone()).unwrap_or_default();
-            let (w, h) = if page.landscape { (page.height_mm, page.width_mm) } else { (page.width_mm, page.height_mm) };
-            let unit = if st.doc.header.i64("MEASUREMENT", 0) == 1 { 1.0 } else { 1.0 / 25.4 };
-            st.set_view_quiet(View { center: Vec2::new(w * unit / 2.0, h * unit / 2.0), height: h * unit * 1.15, twist: 0.0 });
+        } else if let Some(sh) = cadcraft_render::paper::sheet(&st.doc, n) {
+            // Default paper view: the layout's sheet in its own paper units.
+            st.set_view_quiet(View { center: sh.bounds().center(), height: sh.size.y * 1.15, twist: 0.0 });
         }
     }
     s.touch();
@@ -705,13 +720,15 @@ impl Session {
         Ok(())
     }
     /// The zoom of a mouse wheel scroll by `delta` points (up zooms in): ZOOMFACTOR scales it
-    /// (60, the default, zooms about 18% per wheel step).
+    /// (60, the default, zooms about 18% per wheel step), and ZOOMWHEEL 1 reverses the direction.
+    /// Only the mouse wheel goes through here; pinch and the 3D mouse zoom by other routes.
     pub fn wheel_zoom_factor(&self, delta: f64) -> f64 {
         if !delta.is_finite() {
             return 1.0;
         }
         let k = f64::from(self.settings.zoomfactor.clamp(3, 100)) / 60.0;
-        (delta / 300.0 * k).clamp(-40.0, 40.0).exp()
+        let sign = if self.settings.zoomwheel { -1.0 } else { 1.0 };
+        (sign * delta / 300.0 * k).clamp(-40.0, 40.0).exp()
     }
 }
 
@@ -783,5 +800,32 @@ impl Interactive for PanPointsM {
             (None, Input::Enter) => Ok(Step::Done),
             _ => Ok(Step::Continue),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadcraft_doc::Drawing;
+
+    #[test]
+    fn layout_set_initial_view_uses_sheet_paper_units_and_orientation() {
+        // Imperial MEASUREMENT = 0, but layout explicitly uses mm (paper_mm = Some(true))
+        // with width_mm > height_mm already in landscape order.
+        let mut d = Drawing::new_imperial();
+        let l = d.layouts.iter_mut().find(|l| l.name == "Layout1").unwrap();
+        l.page.width_mm = 297.0;
+        l.page.height_mm = 210.0;
+        l.page.landscape = true;
+        l.page.paper_mm = Some(true);
+
+        let mut s = Session::new();
+        s.state_mut().unwrap().doc = d.into();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        let v = s.state().unwrap().view();
+        let sh = cadcraft_render::paper::sheet(s.doc().unwrap(), "Layout1").unwrap();
+        assert!(v.center.dist(sh.bounds().center()) < 1e-9, "expected sheet center {:?}, got {:?}", sh.bounds().center(), v.center);
+        assert!(v.center.x > v.center.y, "landscape sheet should stay wider than tall: {:?}", v.center);
+        assert!((v.height - sh.size.y * 1.15).abs() < 1e-9, "expected sheet height {}, got {}", sh.size.y * 1.15, v.height);
     }
 }

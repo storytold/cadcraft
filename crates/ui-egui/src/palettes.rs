@@ -9,7 +9,7 @@ use crate::CadApp;
 use crate::icons::{self, Icon};
 use crate::theme::Tokens;
 
-/// Rows the engine describes (text, mtext, dimensions).
+/// Rows the engine describes (text, mtext, dimensions, layout viewports).
 mod described;
 #[cfg(test)]
 mod layer_menu_tests;
@@ -77,6 +77,7 @@ pub const DRAFTING: &[(&str, &[Tool], &[Tool])] = &[
             (Icon::Erase, "erase", "Erase"),
             (Icon::Lengthen, "lengthen", "Lengthen"),
             (Icon::MatchProp, "matchprop", "Match Properties"),
+            (Icon::List, "rename", "Rename Drawing Objects..."),
         ],
     ),
     (
@@ -620,6 +621,13 @@ fn value_box(ui: &mut egui::Ui, text: &str, combo: bool, enabled: bool) -> egui:
     resp
 }
 
+/// Expose a painted value as static text for the described property row.
+fn read_only_value_box(ui: &mut egui::Ui, text: &str, name: &str) -> egui::Response {
+    let response = value_box(ui, text, false, false);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, response.enabled(), name));
+    response
+}
+
 /// An editable numeric/text field that commits on Enter or focus loss.
 fn edit_field(ui: &mut egui::Ui, id: egui::Id, value: String) -> Option<String> {
     let mut buf = ui.data_mut(|d| d.get_temp::<String>(id)).unwrap_or_else(|| value.clone());
@@ -970,8 +978,47 @@ fn shown_part(s: &str) -> String {
     }
 }
 
+/// The Properties palette's Plot style table row for `sheet`: its menu ends in New..., and Edit...
+/// beside it opens the table. Returns the Plot Style Manager to open: the table to select, or the
+/// sheet a new table is for.
+fn plot_style_table_row(
+    ui: &mut egui::Ui,
+    d: &cadcraft_doc::Drawing,
+    sheet: &str,
+    current: &str,
+    act: &mut dyn FnMut(&'static str, Value),
+) -> Option<(Option<String>, Option<crate::plotstyles::Assign>)> {
+    let current = current.trim();
+    let mut manager = None;
+    prop_row(ui, "Plot style table", |ui| {
+        let shown = if current.is_empty() { "None".to_string() } else { current.to_string() };
+        let new_item = crate::tl!("New...").to_string();
+        let items = std::iter::once("None".to_string()).chain(cadcraft_doc::plot_style_table_names(d)).chain(std::iter::once(new_item.clone()));
+        match pick_menu(ui, &shown, items) {
+            Some(n) if n == new_item => manager = Some((None, Some(crate::plotstyles::Assign::Page(sheet.to_string())))),
+            Some(n) => act("pagesetup", json!({ "layout": sheet, "plotStyleTable": n })),
+            None => {}
+        }
+        let edit = ui
+            .add_enabled(!current.is_empty() && !cadcraft_doc::no_plot_style_table(current), egui::Button::new(crate::tl!("Edit...")).small())
+            .on_hover_text(crate::tl!("Edit this plot style table in the Plot Style Manager"));
+        if edit.clicked() {
+            manager = Some((Some(current.to_string()), None));
+        }
+    });
+    manager
+}
+
 /// Properties palette: the selection's common properties, or the current defaults when nothing is selected; formats lengths per drawing units and dispatches setter commands.
 pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
+    // A field keeps unconfirmed text under its id, and handles repeat across drawings: with the
+    // drawing (and the block the Block Editor has open in it) in every id, text typed into one
+    // drawing's field never reaches another's.
+    let drawing = app.session.state().ok().map(|st| (st.uid, st.block_edit.as_ref().map(|be| be.name.clone())));
+    ui.push_id(drawing, |ui| drawing_properties(app, ui));
+}
+
+fn drawing_properties(app: &mut CadApp, ui: &mut egui::Ui) {
     let t = Tokens::get();
     properties_header(app, ui);
     let sel = app.session.selection();
@@ -1113,13 +1160,8 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             }),
             None => prop_row(ui, "Plot style", |ui| read_only(ui, "ByColor")),
         }
-        prop_row(ui, "Plot style table", |ui| {
-            let shown = if current.trim().is_empty() { "None".to_string() } else { current.trim().to_string() };
-            let items = std::iter::once("None".to_string()).chain(cadcraft_doc::plot_style_table_names(d));
-            if let Some(n) = pick_menu(ui, &shown, items) {
-                act("pagesetup", json!({ "layout": &sheet, "plotStyleTable": n }));
-            }
-        });
+        // New... and Edit... open the Plot Style Manager (after this palette's own command).
+        let manager = plot_style_table_row(ui, d, &sheet, &current, &mut act);
         prop_row(ui, "Plot style attached to", |ui| read_only(ui, &sheet));
         let kind = match &table {
             Some(t) if t.is_color_dependent() => "Color-dependent",
@@ -1129,6 +1171,10 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         prop_row(ui, "Plot table type", |ui| read_only(ui, kind));
         if let Some((c, p)) = action {
             let _ = app.run(c, p);
+        }
+        if let Some((table, new_for)) = manager {
+            let back = crate::plotstyles::return_dialog(app.ui.dialog.as_deref()).map(str::to_string);
+            crate::plotstyles::open_from(app, ui.ctx(), table.as_deref(), new_for, back.as_deref());
         }
         report_bad(app, bad);
         return;
@@ -1185,7 +1231,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         let width = (ui.available_width() - 10.0).max(0.0);
         if let Some(c) = crate::layers::color_button_resolved(
             ui,
-            egui::Id::unique(("properties_color", ids)),
+            ui.scope_id().with(("properties_color", ids)),
             selected_color.unwrap_or(Color::ByLayer),
             resolved_color,
             &color,
@@ -1242,6 +1288,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
     });
     prop_row(ui, "Transparency", |ui| {
+        let tid = ui.scope_id().with(("prop_tr", ids));
         // A click inside leaves the menu open, so a click on the percentage box starts typing in
         // it instead of closing the menu (#3573); ByLayer and ByBlock close it themselves.
         let keep_open = egui::containers::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
@@ -1254,7 +1301,6 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             }
             ui.separator();
             // A fixed percentage, committed when the drag or edit ends.
-            let tid = egui::Id::unique(("prop_tr", ids));
             let cur = tr.parse::<u8>().ok();
             let mut pct = ui.data_mut(|d| d.get_temp::<u8>(tid)).or(cur).unwrap_or(0);
             ui.horizontal(|ui| {
@@ -1284,7 +1330,7 @@ pub(crate) fn properties_section(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         });
     };
-    // Text, mtext and dimensions: the rows the engine describes, for one or many of them.
+    // Text, mtext, dimensions and layout viewports: the rows the engine describes, for one or many of them.
     let desc = described::described(ui, app, &sel);
     let mut edit: Option<described::Edit> = None;
     let drawn = desc.as_ref().is_some_and(|desc| described::groups(ui, d, desc, ids, &mut edit, &mut bad));

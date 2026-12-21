@@ -124,7 +124,8 @@ pub fn render(list: &DisplayList, view: &View, o: &RasterOptions) -> Option<Pixm
             }
             Kind::Tris | Kind::Mask => {
                 if p.kind == Kind::Mask {
-                    paint.set_color_rgba8(o.background.0, o.background.1, o.background.2, 255);
+                    // The background, faded by the wipeout's transparency (as in AutoCAD).
+                    paint.set_color_rgba8(o.background.0, o.background.1, o.background.2, p.alpha());
                 }
                 let mut pb = PathBuilder::new();
                 for t in pts.chunks(3) {
@@ -236,7 +237,9 @@ impl Hairlines {
 
 /// Blank (white) everything outside `printable`, a rectangle in paper units with the origin at the
 /// sheet's bottom-left, on a pixmap showing the whole sheet at `px_per_unit` pixels per paper unit.
-/// A placed plot is clipped to the printable area this way, in the PNG plot and in the preview.
+/// The PNG plot clips a placed plot this way, to its plot area (`paper::plot_area`: the printable
+/// area, cut to the window of a window plot). The preview's view need not show the whole sheet, so
+/// it uses [`blank_outside_pixels`].
 pub fn blank_outside_printable(pm: &mut Pixmap, printable: &Bounds2, px_per_unit: f64) {
     let ph = f64::from(pm.height());
     blank_outside_pixels(
