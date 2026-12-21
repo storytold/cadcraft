@@ -512,6 +512,51 @@ fn block_text_is_picked_inside_its_box_after_a_huge_nested_array() {
     assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "between the letters of the block's own text");
 }
 
+/// Every copy of a block array keeps its own text boxed when the block also holds a huge nested
+/// array: the nested references take their work after the boxes of all copies are placed.
+#[test]
+fn every_copy_of_a_block_array_keeps_its_text_boxed_beside_a_huge_nested_array() {
+    let mut s = Session::new();
+    let t = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I"})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Dot", "base": [0, 0], "handles": [t]})).unwrap();
+    let word = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    let grid = s
+        .execute("minsert", &json!({"name": "Dot", "at": [0, -1000], "rows": 10, "columns": 10000, "rowSpacing": -10, "columnSpacing": 10}))
+        .unwrap()["handle"]
+        .clone();
+    s.execute("block", &json!({"name": "Holder", "base": [0, 0], "handles": [word, grid]})).unwrap();
+    let r =
+        s.execute("minsert", &json!({"name": "Holder", "at": [100, 100], "rows": 1, "columns": 2, "rowSpacing": 0, "columnSpacing": 500})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    for (copy, dx) in [(1, 100.0), (2, 600.0)] {
+        let mut text = text_def(d, "Holder");
+        text.insert = (text.insert.xy() + Vec2::new(dx, 100.0)).to3(0.0);
+        let (gap, _) = turned_box(d, &text);
+        assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "between the letters of the block's own text in copy {copy}");
+    }
+}
+
+/// A block of 100,000 or more objects keeps its own text boxed wherever the text is listed: the
+/// block's own objects are scanned whole, not against the work the nested blocks may take.
+#[test]
+fn text_after_a_hundred_thousand_objects_of_a_block_is_picked_inside_its_box() {
+    let mut s = Session::new();
+    let points: Vec<_> = (0..=100_000).map(|i| json!([f64::from(i) * 0.001, 500])).collect();
+    let lines = s.execute("line", &json!({"points": points})).unwrap()["handles"].clone();
+    let word = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    let mut handles = lines.as_array().unwrap().clone();
+    handles.push(word);
+    s.execute("block", &json!({"name": "Big", "base": [0, 0], "handles": handles})).unwrap();
+    let r = s.execute("insert", &json!({"name": "Big", "at": [100, 100]})).unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let mut text = text_def(d, "Big");
+    text.insert = (text.insert.xy() + Vec2::new(100.0, 100.0)).to3(0.0);
+    let (gap, _) = turned_box(d, &text);
+    assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "between the letters of the block's own text");
+}
+
 /// The handle a drawing command reports for the one object it added.
 fn added(r: &serde_json::Value) -> Handle {
     let v = r.get("handle").unwrap_or(&r["handles"][0]);

@@ -278,8 +278,8 @@ fn in_text(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, p: Vec2) -> bool 
 }
 
 /// The outlines (closed, in drawing coordinates) of the boxes around the text of a dimension,
-/// multileader or block reference (its attributes and its block's own text), turned with the
-/// text. Points are picked inside them; window, crossing and fence selection test them with the
+/// multileader or block reference (its attributes, its block's own text and the text of the
+/// block references nested in it), turned with the text. Points are picked inside them; window, crossing and fence selection test them with the
 /// object's lines.
 fn text_outlines(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>) -> Vec<Vec<Vec2>> {
     match &e.kind {
@@ -312,15 +312,16 @@ fn text_outlines(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>) -> Vec<Vec<
     }
 }
 
-/// The most work the text boxes of one block reference take per selection test: each attribute
-/// and block object looked at (at every level of nesting) and each box placed (in every copy of a
-/// block array) counts one. A huge array, or nested and arrayed references in a hostile file,
-/// then cost a bounded number of box tests per pick; text past it is picked on its strokes only.
+/// The most work the text boxes of one block reference take per selection test: each attribute,
+/// each block object looked at inside a nested block (the objects of the reference's own block
+/// are not counted), each nested reference entered and each box placed (in every copy of a block
+/// array) counts one. A huge array, or nested and arrayed references in a hostile file, then cost
+/// a bounded number of box tests per pick; text past it is picked on its strokes only.
 const MAX_BLOCK_TEXT_WORK: usize = 100_000;
 
 /// What the text boxes of one block reference have used: the work left, the box of each block
-/// object's text in block coordinates (laid out once however many references draw it), and the
-/// boxes placed so far, in drawing coordinates.
+/// object's text in block coordinates (laid out once however many copies and nested references
+/// of this one reference draw it), and the boxes placed so far, in drawing coordinates.
 struct BlockTextWork {
     left: usize,
     boxes: std::collections::HashMap<*const Entity, Option<Vec<Vec2>>>,
@@ -330,8 +331,11 @@ struct BlockTextWork {
 impl BlockTextWork {
     /// Take one unit of work; `false` once there is none left.
     fn take(&mut self) -> bool {
-        self.left = self.left.saturating_sub(1);
-        self.left > 0
+        if self.left == 0 {
+            return false;
+        }
+        self.left -= 1;
+        true
     }
 }
 
@@ -355,9 +359,9 @@ fn insert_text_outlines(d: &Drawing, e: &Entity, ins: &cadcraft_doc::Insert, vie
 /// Adds to `work.out` the text boxes of the block reference `ins`, drawn `depth` blocks down,
 /// placed in drawing coordinates by `to` (the placement of the references it is nested in). Each
 /// box is placed once, straight into drawing coordinates, so running out of work later never
-/// takes back a box already placed. `layers` is the layer the reference draws on (layer 0
-/// already resolved), the layer its block's layer-0 objects take, and what layer 0 means where
-/// the reference itself is (the enclosing reference's layer, "0" at the top).
+/// takes back a box already placed. `layer` is the layer the reference draws on (layer 0
+/// already resolved), the layer its block's layer-0 objects take; `outer` is what layer 0 means
+/// where the reference itself is (the enclosing reference's layer, "0" at the top).
 fn reference_text_outlines<'a>(
     d: &'a Drawing,
     ins: &'a cadcraft_doc::Insert,
@@ -411,7 +415,9 @@ fn reference_text_outlines<'a>(
     let carried = ins.attribs_by_tag();
     let mut parts: Vec<TextPart<'a>> = Vec::new();
     for be in blk.entities.iter() {
-        if !work.take() {
+        // The reference's own block is scanned whole, as before nesting was walked; only the
+        // blocks nested in it are metered.
+        if depth > 0 && !work.take() {
             break;
         }
         if view.leaves_out(be) || !part_drawn(d, layer, be) {
@@ -434,6 +440,12 @@ fn reference_text_outlines<'a>(
             EntityKind::Text(t) if upright && t.rotation != 0.0 => plain_text_box(d, &cadcraft_doc::Text { rotation: 0.0, ..t.clone() }),
             EntityKind::MText(t) => mtext_box(d, t),
             EntityKind::Text(t) => plain_text_box(d, t),
+            // A constant definition is drawn as text that keeps the definition's own properties,
+            // so one set to match the layout's orientation is drawn upright too.
+            EntityKind::AttDef(a) if upright => match a.multiline_text() {
+                Some(m) => mtext_box(d, &cadcraft_doc::MText { rotation: 0.0, ..m }),
+                None => plain_text_box(d, &cadcraft_doc::Text { rotation: 0.0, ..a.text.clone() }),
+            },
             EntityKind::AttDef(a) => attribute_box(d, a),
             _ => None,
         });
@@ -442,19 +454,29 @@ fn reference_text_outlines<'a>(
     if parts.is_empty() {
         return;
     }
-    // The block's own text first, so a large nested reference listed before it cannot use up the
-    // work and leave it out (the sort is stable: each kind keeps the block's order).
-    parts.sort_by_key(|part| matches!(part, TextPart::Nested(..)));
+    // The boxes of every copy before any nested reference is entered, so the work a large nested
+    // reference takes cannot leave out the block's own text in a later copy.
     for copy in ins.copy_transforms(blk.base.xy()) {
         let m = to.then_before(copy);
         for part in &parts {
-            // Each box placed and each nested reference entered is one unit of work.
-            if !work.take() {
-                return;
+            if let TextPart::Box(o) = part {
+                // Each box placed is one unit of work.
+                if !work.take() {
+                    return;
+                }
+                work.out.push(o.iter().map(|q| m.apply(*q)).collect());
             }
-            match part {
-                TextPart::Box(o) => work.out.push(o.iter().map(|q| m.apply(*q)).collect()),
-                TextPart::Nested(nested, inner) => reference_text_outlines(d, nested, m, (inner, layer), depth + 1, view, work),
+        }
+    }
+    for copy in ins.copy_transforms(blk.base.xy()) {
+        let m = to.then_before(copy);
+        for part in &parts {
+            if let TextPart::Nested(nested, inner) = part {
+                // Each nested reference entered is one unit of work.
+                if !work.take() {
+                    return;
+                }
+                reference_text_outlines(d, nested, m, (inner, layer), depth + 1, view, work);
             }
         }
     }
