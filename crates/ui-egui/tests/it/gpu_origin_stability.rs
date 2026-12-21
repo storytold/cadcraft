@@ -411,12 +411,18 @@ fn hover_highlight_is_uploaded_once_per_hovered_object() {
     app.canvas.zoom_pending = false;
     app.set_wgpu(&rs, None);
     let mut h = harness(app);
-    let _ = step_and_render(&mut h, &rs, 0);
+    // Nothing hovered yet: only the drawing's callback, so step without rendering.
+    let step = |h: &mut Harness<'static, CadApp>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().before_input(&ctx);
+        h.step();
+    };
+    step(&mut h);
     h.state_mut().session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::new(5.0, 2.5), height: 20.0, twist: 0.0 });
-    let _ = step_and_render(&mut h, &rs, 0);
+    step(&mut h);
     while h.state().canvas.building() {
         std::thread::sleep(std::time::Duration::from_millis(5));
-        let _ = step_and_render(&mut h, &rs, 0);
+        step(&mut h);
     }
     let hover = |h: &mut Harness<'static, CadApp>, at: Vec2| {
         let p = h.state().canvas.xf.unwrap().to_screen(at);
