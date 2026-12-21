@@ -3,6 +3,7 @@
 //! whenever Shift is held in the drawing area, with or without a command running.
 
 use cadcraft_engine::Session;
+use cadcraft_engine::doc::EntityKind;
 use cadcraft_ui_egui::control::{ControlRequest, Outcome, handle};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Event, Modifiers, PointerButton, Pos2, RawInput, Rect, Vec2};
@@ -147,6 +148,57 @@ fn shift_double_click_returns_to_the_previous_view() {
     assert!((back - start).abs() < 1e-6, "a Shift+double-click must restore the previous view (start={start}, back={back})");
 }
 
+/// A Shift+double-click Zoom Previous while LINE runs is the zoom gesture alone: it restores the
+/// view and neither click places a point, so LINE stays at its first point prompt and draws
+/// nothing.
+#[test]
+fn shift_double_click_while_line_runs_zooms_previous_and_places_no_point() {
+    let (ctx, mut app) = new_app();
+    let start = view_height(&app);
+    call(&mut app, &ctx, "engine.execute", json!({"command": "zoom", "params": {"mode": "in"}}));
+    let zoomed_in = view_height(&app);
+    assert!(zoomed_in < start, "zoom in must shrink the view height (start={start}, in={zoomed_in})");
+
+    call(&mut app, &ctx, "cmdline.input", json!({"text": "LINE"}));
+    for i in 0..4 {
+        step(&mut app, &ctx, vec![], 1.0 + f64::from(i) * 0.05);
+    }
+    let started = call(&mut app, &ctx, "cmdline.state", json!({}));
+    assert_eq!(started["running"], "line");
+    let center = app.canvas.rect.unwrap().center();
+
+    let s = shift();
+    let mut t = 2.0;
+    for _ in 0..2 {
+        t += 0.05;
+        step(
+            &mut app,
+            &ctx,
+            vec![
+                Event::ModifiersChanged(s),
+                Event::PointerMoved(center),
+                Event::PointerButton { pos: center, button: PointerButton::Primary, pressed: true, modifiers: s },
+            ],
+            t,
+        );
+        t += 0.05;
+        step(
+            &mut app,
+            &ctx,
+            vec![Event::ModifiersChanged(s), Event::PointerButton { pos: center, button: PointerButton::Primary, pressed: false, modifiers: s }],
+            t,
+        );
+    }
+    step(&mut app, &ctx, vec![Event::ModifiersChanged(Modifiers::NONE)], t + 0.05);
+
+    let back = view_height(&app);
+    assert!((back - start).abs() < 1e-6, "a Shift+double-click must restore the previous view (start={start}, back={back})");
+    let after = call(&mut app, &ctx, "cmdline.state", json!({}));
+    assert_eq!(after["running"], "line", "the zoom gesture must not cancel the running LINE");
+    assert_eq!(after["prompt"], started["prompt"], "neither click of the Shift+double-click places a point in LINE");
+    assert!(!app.session.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Line(_))), "no line was drawn from the Shift+double-click");
+}
+
 /// Shift can be let go before the button: the release still belongs to the zoom drag and must not
 /// reach the running command as a point.
 #[test]
@@ -190,10 +242,11 @@ fn shift_drag_released_after_shift_places_no_point() {
     assert_eq!(after["prompt"], started["prompt"], "the release that ends a Shift zoom drag must not place a point");
 }
 
-/// Shift held on the press is enough: even if Shift is let go before the button, the release is a
-/// Shift click for the running command at the press point.
+/// Shift held on the press is enough for the press to be the zoom gesture: even if Shift is let
+/// go before the button, the release must not become an ordinary point for a command that does
+/// not use Shift+click (LINE).
 #[test]
-fn shift_click_released_after_shift_reaches_the_command() {
+fn shift_click_released_before_the_button_places_no_point_in_line() {
     let (ctx, mut app) = new_app();
     call(&mut app, &ctx, "cmdline.input", json!({"text": "LINE"}));
     for i in 0..4 {
@@ -224,5 +277,6 @@ fn shift_click_released_after_shift_reaches_the_command() {
 
     let after = call(&mut app, &ctx, "cmdline.state", json!({}));
     assert_eq!(after["running"], "line");
-    assert_ne!(after["prompt"], started["prompt"], "Shift held on the press is still a Shift click when let go before the button");
+    assert_eq!(after["prompt"], started["prompt"], "Shift held on the press keeps a LINE click from placing a point even if Shift is let go first");
+    assert!(!app.session.doc().unwrap().model.iter().any(|e| matches!(e.kind, EntityKind::Line(_))), "no line was drawn");
 }

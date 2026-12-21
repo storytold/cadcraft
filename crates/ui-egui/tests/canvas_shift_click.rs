@@ -1,6 +1,7 @@
 //! Shift+left over the drawing area: a click (press and release without a Shift+drag Zoom
-//! Window) still reaches a running command as a Shift click at the press point, while a Shift drag
-//! is the zoom gesture and feeds the command nothing.
+//! Window) still reaches a running command that uses Shift+click (TRIM/EXTEND, VERTEXEDIT's
+//! Toggle) as a Shift click at the press point, while a Shift drag is the zoom gesture and feeds
+//! the command nothing. A plain point command such as LINE gets nothing from Shift.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
@@ -92,8 +93,12 @@ fn shift_click(app: &mut CadApp, ctx: &egui::Context, at: Pos2, t: f64) {
     step(app, ctx, vec![Event::ModifiersChanged(Modifiers::NONE)], t + 0.1);
 }
 
+fn line_count(app: &CadApp) -> usize {
+    app.session.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).count()
+}
+
 #[test]
-fn shift_left_click_reaches_a_running_command() {
+fn shift_click_places_no_point_in_line() {
     let ctx = egui::Context::default();
     cadcraft_ui_egui::framework::install_headless(&ctx);
     let mut app = CadApp::new(Session::new(), Services::default());
@@ -107,8 +112,52 @@ fn shift_left_click_reaches_a_running_command() {
     call(&mut app, &ctx, "ui.click", json!({"x": center.x, "y": center.y, "shift": true}));
     pump(&mut app, &ctx);
     let after_shift = call(&mut app, &ctx, "cmdline.state", json!({}));
-    assert_eq!(after_shift["running"], "line", "Shift+left must not cancel the running command");
-    assert_ne!(after_shift["prompt"], started["prompt"], "Shift+left is a Shift click the running command receives");
+    assert_eq!(after_shift["running"], "line", "Shift+click must not cancel the running command");
+    assert_eq!(after_shift["prompt"], started["prompt"], "Shift+click is the zoom gesture, not a point for LINE");
+    assert_eq!(line_count(&app), 0, "no line was drawn from the Shift click");
+
+    // LINE is still waiting for its first point: a plain click gives it one.
+    call(&mut app, &ctx, "ui.click", json!({"x": center.x, "y": center.y}));
+    pump(&mut app, &ctx);
+    let after_click = call(&mut app, &ctx, "cmdline.state", json!({}));
+    assert_ne!(after_click["prompt"], started["prompt"], "LINE still takes the next plain click");
+}
+
+#[test]
+fn shift_click_released_before_the_button_still_toggles_a_vertex() {
+    let (ctx, mut app) = new_app();
+    call(&mut app, &ctx, "engine.execute", json!({"command": "line", "params": {"points": [[20.0, 20.0], [60.0, 20.0]]}}));
+    call(&mut app, &ctx, "engine.execute", json!({"command": "view.set", "params": {"center": [50.0, 50.0], "height": 100.0}}));
+    app.session.settings.osmode = 0;
+    app.session.settings.snapmode = false;
+    app.session.settings.orthomode = false;
+    let line = app.session.doc().unwrap().model.last().unwrap().handle;
+    app.session.set_selection(vec![line]);
+    app.session.start("vertexedit").unwrap();
+    for i in 0..4 {
+        step(&mut app, &ctx, vec![], 1.0 + 0.05 * f64::from(i));
+    }
+    let at = app.canvas.xf.unwrap().to_screen(WVec2::new(60.0, 20.0));
+    let s = shift();
+    step(
+        &mut app,
+        &ctx,
+        vec![
+            Event::ModifiersChanged(s),
+            Event::PointerMoved(at),
+            Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: true, modifiers: s },
+        ],
+        2.0,
+    );
+    step(&mut app, &ctx, vec![Event::ModifiersChanged(Modifiers::NONE)], 2.05);
+    step(&mut app, &ctx, vec![Event::PointerButton { pos: at, button: PointerButton::Primary, pressed: false, modifiers: Modifiers::NONE }], 2.1);
+
+    let session = &mut app.session;
+    session.input(Input::Enter).unwrap();
+    session.input(Input::Point(WVec2::new(0.0, 0.0))).unwrap();
+    session.input(Input::Point(WVec2::new(5.0, 0.0))).unwrap();
+    let EntityKind::Line(edited) = &session.doc().unwrap().entity(line).unwrap().kind else { panic!("the line is still a line") };
+    assert_eq!((edited.a.x, edited.b.x), (20.0, 65.0), "Shift held on the press still toggles the vertex when Shift is let go before the button");
 }
 
 #[test]

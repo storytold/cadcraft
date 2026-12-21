@@ -395,9 +395,9 @@ fn navigate_canvas(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>) ->
     handle_button_navigation(app, nav, inside);
     // Shift+left over the drawing area is a zoom modifier, with or without a command running: a
     // drag sets a region (Zoom Window) and a double-click goes back (Zoom Previous). A plain
-    // Shift+click while a command runs is held and delivered to it on release (see
-    // `handle_presses`); with no command running it keeps its usual idle meaning (deselect, or a
-    // grip click).
+    // Shift+click while a command runs is held and delivered on release only to a command that
+    // uses Shift+click (TRIM/EXTEND, VERTEXEDIT's Toggle: see `shift_click_takes_command`); with
+    // no command running it keeps its usual idle meaning (deselect, or a grip click).
     let shift_zoom = inside && p.mods.shift && !p.mods.ctrl && !p.mods.alt;
     if !shift_zoom && nav.response.dragged_by(egui::PointerButton::Primary) && app.session.realtime_zoom_active() {
         let _ = app.session.realtime_zoom(f64::from(nav.response.drag_delta().y));
@@ -1135,10 +1135,12 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
                     app.cmd.options = None;
                 }
                 // Shift+left is the zoom gesture: the press never opens a selection window or
-                // picks. While a command runs it is held until the button comes up: a Shift+drag
+                // picks. While a command prompts it is held until the button comes up: a Shift+drag
                 // Zoom Window drops it, and anything else is a Shift click placed where the button
-                // went down with the modifiers of this press (see the Up step below). A Shift press
-                // on a grip with no command running keeps its grip click on release.
+                // went down with the modifiers of this press — but only for a command that uses
+                // Shift+click (see the Up step below), so LINE and other plain point prompts never
+                // get a point from Shift (a Shift+double-click Zoom Previous would draw a line). A
+                // Shift press on a grip with no command running keeps its grip click on release.
                 if app.canvas.shift_press {
                     if app.session.prompting() {
                         app.canvas.press = Some(press::Press::shift_click(pos, m));
@@ -1172,11 +1174,14 @@ fn handle_presses(app: &mut CadApp, ui: &egui::Ui, context: &PressContext) -> bo
             press::Step::Up(pos) => {
                 let Some(mut p) = app.canvas.press.take() else { continue };
                 // A Shift+left press held for a running command: a Shift+drag Zoom Window drops
-                // it, anything else is a Shift click the command gets where the button went down
-                // with the modifiers of the press (Shift may have been let go before the button).
+                // it, and so does a command that does not use Shift+click (LINE and other plain
+                // point prompts), so the zoom gesture never feeds it a point. For TRIM/EXTEND and
+                // VERTEXEDIT's Toggle the release is a Shift click the command gets where the
+                // button went down with the modifiers of the press (Shift may have been let go
+                // before the button).
                 if let Some(modifiers) = p.shift_modifiers() {
                     click_used = true;
-                    if !app.canvas.zoom_drag_stopped && app.session.prompting() {
+                    if !app.canvas.zoom_drag_stopped && app.session.prompting() && shift_click_takes_command(app) {
                         // The command reads Shift from the session (TRIM/EXTEND pick the opposite
                         // edit with it) as well as from the modifiers passed to `press_at`.
                         app.session.shift_down = modifiers.shift;
@@ -1550,6 +1555,20 @@ fn press_takes(app: &mut CadApp, xf: &Xf, pos: Pos2) -> bool {
     crate::dyngrips::at(app, xf, Some(pos)).is_none() && crate::clipgrips::at(app, xf, Some(pos)).is_none() && grip_at(app, xf, Some(pos)).is_none()
 }
 
+/// Whether the running command is VERTEXEDIT at a prompt that offers its `Toggle` option: a
+/// Shift+click there enters Toggle and picks the raw vertex under the pointer.
+fn vertex_toggle_offered(app: &CadApp) -> bool {
+    app.session.active_command_id() == Some("vertexedit") && app.session.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "Toggle"))
+}
+
+/// Whether the running command uses Shift+click: TRIM and EXTEND pick the opposite edit with
+/// Shift, and VERTEXEDIT's Toggle adds or removes the vertex under the pointer. Any other
+/// command only knows Shift+left as the zoom gesture, so a held Shift press is dropped on release
+/// there and places no point (including the two clicks of a Shift+double-click Zoom Previous).
+fn shift_click_takes_command(app: &CadApp) -> bool {
+    matches!(app.session.active_command_id(), Some("trim" | "extend")) || vertex_toggle_offered(app)
+}
+
 /// Toggle the unsnapped vertex under the pointer, or submit the normal snapped point.
 fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: Option<crate::dyninput::Frame>) -> cadcraft_engine::Result<()> {
     let mut vertex = raw;
@@ -1569,10 +1588,7 @@ fn pick_command_point(app: &mut CadApp, p: Vec2, raw: Vec2, shift: bool, frame: 
         // Clicking places the point; a value typed into the Dynamic Input boxes is used up.
         app.cmd.clear_entry();
     }
-    if shift
-        && app.session.active_command_id() == Some("vertexedit")
-        && app.session.current_prompt().is_some_and(|p| p.keywords.iter().any(|k| k == "Toggle"))
-    {
+    if shift && vertex_toggle_offered(app) {
         // Toggle uses the raw pointer, consuming any one-shot NON override.
         app.session.point_mods.retain(|m| !matches!(m, cadcraft_engine::pointmod::Frame::Snap { mode: 0 }));
         app.session.input(Input::Keyword("Toggle".into()))?;
