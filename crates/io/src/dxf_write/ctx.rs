@@ -64,6 +64,8 @@ pub(super) struct Ctx {
     /// entity types exist (MULTILEADER from 2007).
     pub(super) target: Version,
     pub(super) modern_table_values: bool,
+    /// The groups are the DWG bridge's, not a DXF file's.
+    pub(super) bridge: bool,
     /// A VIEWPORT's frozen layers in group 341, as an R2000 DXF has them; otherwise 331 (DXF 2004
     /// and later, and the DWG bridge, which reads only 331).
     pub(super) frozen_341: bool,

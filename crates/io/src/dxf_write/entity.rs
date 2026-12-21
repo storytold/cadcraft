@@ -93,12 +93,11 @@ fn polyface(w: &mut W, d: &Drawing, e: &Entity, m: &cadcraft_doc::PolyfaceMesh, 
     w.s(8, &e.common.layer);
 }
 
-/// A fit spline's knot spacing as xdata, for every target before R2013 (a DXF of that release too,
-/// which the DXF reader does not read: `spline()` reads it only on the DWG path): a DWG of that
-/// release has no field for it, so the DWG bridge carries it here. From R2013 the record keeps it
-/// (group 70 bits 64/128).
+/// A fit spline's knot spacing as xdata, for a DWG before R2013: that release has no field for it,
+/// so the DWG bridge carries it here. From R2013 the record keeps it (group 70 bits 64/128), and a
+/// DXF file never gets it: the DXF reader does not read it.
 fn knot_spacing(w: &mut W, s: &cadcraft_geom::Spline, cx: &Ctx) {
-    if s.fit.is_empty() || cx.target >= Version::R2013 {
+    if s.fit.is_empty() || !cx.bridge || cx.target >= Version::R2013 {
         return;
     }
     let spacing = dxf_ext::knot_spacing_xdata(s.fit_opts.knots);

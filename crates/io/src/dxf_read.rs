@@ -53,6 +53,9 @@ struct BlockProps {
 #[derive(Default)]
 struct Rx {
     from_dwg: bool,
+    /// The DWG is of a release before R2013, whose SPLINE record has no knot spacing field: CADCraft's
+    /// xdata carries it (`knot_spacing_xdata`). Never for a DXF, nor a DWG of R2013 or later.
+    knots_in_xdata: bool,
     /// STYLE record handle (upper case) → text style name.
     styles: HashMap<String, String>,
     /// BLOCK_RECORD handle (upper case) → block name.
@@ -292,6 +295,11 @@ fn read_budgeted(
         curves: hatch::CurvePoints { left: curve_points, cut: 0 },
         entities_refused_past,
         from_dwg,
+        knots_in_xdata: from_dwg
+            && crate::dxf_raw::file_version(&secs)
+                .as_deref()
+                .and_then(craft_dxf::Version::for_acadver)
+                .is_some_and(|v| v < craft_dxf::Version::R2013),
         control: control.clone(),
         records_total: secs.iter().filter(|s| RECORD_SECTIONS.contains(&s.name)).map(|s| s.tags.iter().filter(|t| t.code == 0).count()).sum(),
         ..Rx::default()
@@ -1062,27 +1070,44 @@ mod dwg_spline_tests {
         assert_eq!(sp.fit_opts.knots, cadcraft_geom::KnotParam::Uniform);
     }
 
-    /// A DWG fit spline of a release without a knot-parameter field (flags 8 only) takes its spacing
-    /// from CADCraft's xdata; one the record names itself (bit 64) wins over it, and a value the
-    /// reader does not know is ignored.
+    /// A DWG fit spline of a release without a knot-parameter field (before R2013, flags 8 only)
+    /// takes its spacing from CADCraft's xdata; one the record names itself (bit 64) wins over it,
+    /// and a value the reader does not know is ignored. From R2013 the record's own bits are the
+    /// whole answer: xdata left on a chord-spaced spline (another program changed the spacing and
+    /// kept the xdata) is not read, and neither is it when the DWG declares no release or a DXF.
     #[test]
-    fn a_dwg_fit_spline_takes_its_knot_spacing_from_xdata_only_when_the_record_has_none() {
+    fn a_dwg_fit_spline_takes_its_knot_spacing_from_xdata_only_before_r2013_and_when_the_record_has_none() {
         let fit = [Vec2::ZERO, Vec2::new(2.0, 3.0), Vec2::new(5.0, -1.0), Vec2::new(8.0, 2.0), Vec2::new(9.0, 6.0)];
-        let spacing = |flags: u8, value: &str| {
-            let mut s = format!("0\nSECTION\n2\nENTITIES\n0\nSPLINE\n8\n0\n70\n{flags}\n71\n3\n74\n{}\n", fit.len());
+        let spacing = |acadver: Option<&str>, from_dwg: bool, flags: u8, value: &str| {
+            let mut s = String::new();
+            if let Some(v) = acadver {
+                s.push_str(&format!("0\nSECTION\n2\nHEADER\n9\n$ACADVER\n1\n{v}\n0\nENDSEC\n"));
+            }
+            s.push_str(&format!("0\nSECTION\n2\nENTITIES\n0\nSPLINE\n8\n0\n70\n{flags}\n71\n3\n74\n{}\n", fit.len()));
             for p in &fit {
                 s.push_str(&format!("11\n{}\n21\n{}\n31\n0\n", p.x, p.y));
             }
             s.push_str(&format!("1001\nCADCRAFT\n1000\nKNOTSPACING\n1002\n{{\n1000\n{value}\n1002\n}}\n0\nENDSEC\n0\nEOF\n"));
-            let d = read_with_origin(s.as_bytes(), true, &ReadControl::default()).unwrap();
+            let d = read_with_origin(s.as_bytes(), from_dwg, &ReadControl::default()).unwrap();
             let Some(EntityKind::Spline(sp)) = d.model.iter().next().map(|e| &e.kind) else { panic!("no spline") };
             sp.fit_opts.knots
         };
         use cadcraft_geom::KnotParam::{Chord, SqrtChord, Uniform};
-        assert_eq!(spacing(8, "UNIFORM"), Uniform);
-        assert_eq!(spacing(8, "sqrtchord"), SqrtChord);
-        assert_eq!(spacing(8 | 64, "UNIFORM"), SqrtChord, "the record's own field wins");
-        assert_eq!(spacing(8, "CUSTOM"), Chord, "an unknown value is ignored");
-        assert_eq!(spacing(8, ""), Chord, "an empty value is ignored");
+        // AC1015 is R2000, AC1024 is R2010: before R2013.
+        for v in ["AC1015", "AC1024"] {
+            assert_eq!(spacing(Some(v), true, 8, "UNIFORM"), Uniform, "{v}");
+            assert_eq!(spacing(Some(v), true, 8, "sqrtchord"), SqrtChord, "{v}");
+            assert_eq!(spacing(Some(v), true, 8 | 64, "UNIFORM"), SqrtChord, "{v}: the record's own field wins");
+            assert_eq!(spacing(Some(v), true, 8, "CUSTOM"), Chord, "{v}: an unknown value is ignored");
+            assert_eq!(spacing(Some(v), true, 8, ""), Chord, "{v}: an empty value is ignored");
+        }
+        // AC1027 is R2013, AC1032 is R2018: the record has the field, so the xdata is not read.
+        for v in ["AC1027", "AC1032"] {
+            assert_eq!(spacing(Some(v), true, 8, "UNIFORM"), Chord, "{v}: chord, whatever xdata is left on it");
+            assert_eq!(spacing(Some(v), true, 8, "SQRTCHORD"), Chord, "{v}");
+            assert_eq!(spacing(Some(v), true, 8 | 128, "SQRTCHORD"), Uniform, "{v}: the record's own field is read");
+        }
+        assert_eq!(spacing(None, true, 8, "UNIFORM"), Chord, "no declared release");
+        assert_eq!(spacing(Some("AC1015"), false, 8, "UNIFORM"), Chord, "a DXF is not read this way");
     }
 }

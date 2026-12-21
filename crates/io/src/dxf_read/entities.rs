@@ -155,7 +155,7 @@ fn viewport_extra(tags: &[Tag], from_dwg: bool) -> Vec<RawTag> {
 
 /// Parse one entity record. POLYLINE/INSERT followers are handled by the caller.
 pub(super) fn entity(kind: &str, tags: &[Tag]) -> Option<(Common, EntityKind)> {
-    entity_with_table_budget(kind, tags, &mut 4_000_000, &mut CurvePoints::default(), false)
+    entity_with_table_budget(kind, tags, &mut 4_000_000, &mut CurvePoints::default(), false, false)
 }
 
 /// Parse one entity while charging materialized table cells to the caller's shared import budget.
@@ -245,7 +245,7 @@ fn lwpolyline(tags: &[Tag], c: &mut Common, t: &T) -> Option<EntityKind> {
     crate::dxf_region::from_polyline(tags, pl)
 }
 
-fn spline(t: &T, tags: &[Tag], from_dwg: bool) -> Spline {
+fn spline(t: &T, tags: &[Tag], from_dwg: bool, knots_in_xdata: bool) -> Spline {
     let degree = t.i(71).unwrap_or(3).clamp(1, 10) as usize;
     let knots = t.all_f(40);
     let control = t.pts(10);
@@ -269,8 +269,10 @@ fn spline(t: &T, tags: &[Tag], from_dwg: bool) -> Spline {
         _ => None,
     };
     // Before R2013 the record has no field for it: CADCraft's xdata carries it (`knot_spacing_xdata`).
+    // From R2013 the record's own bits are the whole answer, so xdata left on a chord-spaced spline
+    // (another program changed the spacing and kept it) is not read.
     let marked = crate::dxf_ext::read_knot_spacing(tags);
-    let spacing = spacing.or(marked.filter(|_| from_dwg));
+    let spacing = spacing.or(marked.filter(|_| knots_in_xdata));
     // AutoCAD takes a 12/13 tangent with its length (for a closed spline, its tangent where it
     // closes), keeps it through fit-point edits and writes it back as it read it.
     let fit_opts = cadcraft_geom::FitOptions { knots: spacing.unwrap_or_default(), start_tangent: tangent(12), end_tangent: tangent(13), tolerance }
@@ -315,6 +317,7 @@ pub(super) fn entity_with_table_budget(
     table_cells_left: &mut usize,
     curves: &mut CurvePoints,
     from_dwg: bool,
+    knots_in_xdata: bool,
 ) -> Option<(Common, EntityKind)> {
     // The paper-space viewport our writer adds (dxf_write::paper_view) stays implicit.
     if kind == "VIEWPORT" && crate::dxf_ext::is_paper_view(tags) {
@@ -329,7 +332,7 @@ pub(super) fn entity_with_table_budget(
         "ARC" => EntityKind::Arc(arc(&c, &t)),
         "ELLIPSE" => EntityKind::Ellipse(ellipse(&c, &t)),
         "LWPOLYLINE" => lwpolyline(tags, &mut c, &t)?,
-        "SPLINE" => EntityKind::Spline(spline(&t, tags, from_dwg)),
+        "SPLINE" => EntityKind::Spline(spline(&t, tags, from_dwg, knots_in_xdata)),
         "HELIX" => EntityKind::Helix(helix(tags)),
         "RAY" => EntityKind::Ray(RayLine { base: t.p(10), dir: t.p(11) }),
         "XLINE" => EntityKind::XLine(RayLine { base: t.p(10), dir: t.p(11) }),

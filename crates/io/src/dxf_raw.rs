@@ -639,7 +639,7 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
 
 /// The `$ACADVER` the file's own HEADER section declares, if it does. Not the drawing's: a new
 /// drawing starts as AC1032, and a file without the variable would leave that default there.
-fn file_version(secs: &[SectionRef<'_>]) -> Option<String> {
+pub(crate) fn file_version(secs: &[SectionRef<'_>]) -> Option<String> {
     let header = secs.iter().find(|s| s.name.eq_ignore_ascii_case("HEADER"))?;
     let at = header.tags.iter().position(|t| t.code == 9 && t.str().trim().eq_ignore_ascii_case("$ACADVER"))?;
     let value = header.tags.get(at + 1).filter(|t| t.code != 9)?.str();
