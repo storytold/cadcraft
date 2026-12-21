@@ -916,6 +916,46 @@ impl Session {
         crate::cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)
     }
 
+    /// Whether the running routine has an undo step of its own that `U` would take back before
+    /// reaching the drawing's undo stack.
+    pub(crate) fn lisp_has_undo_step(&self) -> bool {
+        self.routine_steps().is_some() && !self.lisp.steps.undo.is_empty()
+    }
+
+    /// Whether the running routine was started inside a host command that is still running.
+    pub(crate) fn lisp_has_host_command(&self) -> bool {
+        self.lisp.active && self.lisp.steps.hosts > 0
+    }
+
+    /// Why aborting the waiting LISP routine and undoing its folded step would cross a REFCLOSE
+    /// Save that already wrote an xref's file: either one of the routine's recorded steps or its
+    /// starting snapshot holds that xref edit before the save.
+    pub(crate) fn lisp_cancel_undo_barrier(&self) -> Option<String> {
+        let uid = self.routine_steps()?;
+        let st = self.docs.iter().find(|d| d.uid == uid)?;
+        for snap in self.lisp.steps.undo.iter().rev() {
+            if let Some(why) = crate::cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc) {
+                return Some(why);
+            }
+        }
+        let base = self.lisp.steps.base.as_ref().or_else(|| self.lisp.run.as_ref()?.before.as_ref())?;
+        crate::cmd::blocks::refedit::undo_barrier(&st.doc, &base.0)
+    }
+
+    /// Whether aborting the waiting LISP routine will push a folded undo step onto the active
+    /// drawing's undo stack.
+    pub(crate) fn lisp_cancel_records_step(&self) -> bool {
+        let Some(uid) = self.routine_steps() else { return false };
+        let Some(st) = self.docs.iter().find(|d| d.uid == uid) else { return false };
+        if st.undo_ctl.control == undoctl::Control::None {
+            return false;
+        }
+        let Some((doc, _)) = self.lisp.steps.base.as_ref().or_else(|| self.lisp.run.as_ref()?.before.as_ref()) else {
+            return false;
+        };
+        !Arc::ptr_eq(doc, &st.doc) && !(doc.model.content_token() == st.doc.model.content_token() && *doc == st.doc)
+    }
+
     /// U or REDO inside the running routine went on to the drawing's steps before it: the
     /// routine's own undo step starts from the drawing as that left it, and REDO brings back that
     /// step before what U took back of the routine's.

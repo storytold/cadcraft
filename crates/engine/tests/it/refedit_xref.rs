@@ -1089,3 +1089,31 @@ fn an_xref_is_not_renamed_while_it_is_edited_in_place() {
         rename(&mut s, "site").unwrap();
     }
 }
+
+/// Direct `Session::undo` while a LISP routine that started before REFEDIT, saved the xref via
+/// REFCLOSE Save, and paused inside a command must refuse at the barrier before aborting the
+/// routine and folding its history back to before REFEDIT.
+#[test]
+fn undo_while_lisp_routine_paused_after_refclose_save_refuses_without_aborting_routine() {
+    let (mut s, dir, _, insert) = attached("undo-lisp-refclose");
+    let file = dir.join("site.dxf");
+    s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    s.lisp_eval(
+        r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") (command "COPY" "L" "" pause)"#,
+        false,
+        false,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(s.running.is_some(), "COPY waits inside the paused LISP routine: {}", s.prompt_text());
+    assert!(s.lisp_running(), "routine stays active while paused");
+    assert_eq!(read(&file).model.len(), 3, "REFCLOSE Save wrote the xref");
+
+    let err = s.undo().unwrap_err().to_string();
+    assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    assert!(s.running.is_some(), "refused undo must leave COPY waiting");
+    assert!(s.lisp_running(), "refused undo must not abort the paused LISP routine");
+    assert_eq!(s.doc().unwrap().block("site").unwrap().entities.len(), 3, "saved xref edit stays intact");
+}

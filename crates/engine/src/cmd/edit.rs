@@ -115,7 +115,7 @@ fn undo_off() -> EngineError {
 }
 
 fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
-    s.end_running_command();
+    s.lisp_settle_answer();
     let mode = match p.get("mode") {
         None | Some(Value::Null) => UndoMode::Count,
         Some(v) => v.as_str().and_then(undo_mode).ok_or_else(|| bad("undo", "mode: count, mark, back, begin, end, auto or control"))?,
@@ -124,6 +124,15 @@ fn run_undo(s: &mut Session, p: &Value) -> Result<Value> {
     if control != Control::All && !matches!(mode, UndoMode::Count | UndoMode::Control | UndoMode::Auto) {
         return Err(EngineError::Other(format!("UNDO {mode:?} needs UNDO Control All.")));
     }
+    if mode == UndoMode::Count {
+        if control == Control::None {
+            return Err(undo_off());
+        }
+        if let Some(why) = s.undo_barrier_before_cancel()? {
+            return Err(EngineError::Other(why));
+        }
+    }
+    s.end_running_command()?;
     match mode {
         UndoMode::Count => {
             if control == Control::None {
@@ -373,7 +382,7 @@ impl Interactive for UndoM {
 
 /// Redo up to `n` undone steps.
 fn redo_steps(s: &mut Session, n: u64) -> Result<Value> {
-    s.end_running_command();
+    s.end_running_command()?;
     let mut labels = Vec::new();
     for _ in 0..n {
         match s.redo()? {

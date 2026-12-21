@@ -139,24 +139,83 @@ impl Session {
 
     // ---------------- undo ----------------
 
+    /// Most times [`Session::end_running_command`] cancels a running command before giving up,
+    /// in case a paused LISP routine's `*error*` handler starts another command.
+    const MAX_END_RUNNING_PASSES: usize = 8;
+
     /// End a running interactive command the way Esc does before undo or redo swaps the drawing,
     /// matching [`Session::start`] for Cmd+Z, the menu and the command line. Otherwise swapping
     /// the drawing under a waiting command would pop the previous step and leave `run.before`
     /// stale, so ending the command later would record a spurious undo step and clear redo.
     /// Any pending LISP expression answers its prompt first so the command it ends is the step
-    /// to take back.
-    pub(crate) fn end_running_command(&mut self) {
-        self.lisp_settle_answer();
-        if self.running.is_some() {
+    /// to take back. Repeats if cancelling a paused LISP routine triggers a `*error*` handler
+    /// that starts another command, stopping at a finite bound so undo/redo never swaps the
+    /// drawing underneath a running command.
+    pub(crate) fn end_running_command(&mut self) -> Result<()> {
+        for _ in 0..Self::MAX_END_RUNNING_PASSES {
+            self.lisp_settle_answer();
+            if self.running.is_none() {
+                return Ok(());
+            }
             self.cancel();
         }
+        self.lisp_settle_answer();
+        if self.running.is_some() {
+            return Err(EngineError::Other("the running command could not be cancelled".into()));
+        }
+        Ok(())
     }
 
-    /// Take the last step back. Ends any running interactive command first so undo never swaps
-    /// the drawing underneath it. Inside a LISP routine, the routine's last command first; past
-    /// those, the drawing's step before the routine, which then starts from there.
+    /// Whether `undo` would be refused by a REFCLOSE Save barrier, checked before cancelling any
+    /// running interactive command or waiting LISP routine so a refused undo leaves them intact.
+    pub(crate) fn undo_barrier_before_cancel(&mut self) -> Result<Option<String>> {
+        self.lisp_settle_answer();
+        let st = self.state()?;
+        // When a waiting LISP routine is cancelled by `end_running_command`, `cancel()` aborts
+        // the routine and folds its steps back to its starting snapshot into one drawing undo
+        // step. Refuse up front if any step inside the routine (or its starting snapshot) crosses
+        // a REFCLOSE Save barrier, or if the routine made no drawing edits and the drawing's top
+        // undo step hits the barrier.
+        if self.running.is_some() && self.lisp_waiting() {
+            if let Some(why) = self.lisp_cancel_undo_barrier() {
+                return Ok(Some(why));
+            }
+            if !self.lisp_has_host_command() {
+                if !self.lisp_cancel_records_step() {
+                    return Ok(st.undo.last().and_then(|snap| cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)));
+                }
+                return Ok(None);
+            }
+        }
+        // Check if cancelling the running interactive command (with any suspended outer command)
+        // will record an undo step; if so, that snapshot is what `undo` will take back.
+        if let Some(outer) = self.suspended.as_ref().or(self.running.as_ref()) {
+            let undoable = !find_command(&outer.id).is_some_and(|c| !c.undoable);
+            if undoable && !Arc::ptr_eq(&outer.before, &st.doc) && st.undo_ctl.control != crate::undoctl::Control::None {
+                return Ok(cmd::blocks::refedit::undo_barrier(&st.doc, &outer.before));
+            }
+        }
+        // Otherwise no new undo step will be recorded: `undo` will take back the routine's last
+        // step (when inside an active routine) or the drawing's top undo step.
+        if let Some(why) = self.lisp_undo_barrier() {
+            return Ok(Some(why));
+        }
+        if self.lisp_has_undo_step() {
+            return Ok(None);
+        }
+        Ok(st.undo.last().and_then(|snap| cmd::blocks::refedit::undo_barrier(&st.doc, &snap.doc)))
+    }
+
+    /// Take the last step back. Checks REFCLOSE Save undo barriers before ending any running
+    /// interactive command or waiting LISP routine so a refused undo leaves them intact; otherwise
+    /// ends any running command first so undo never swaps the drawing underneath it. Inside a LISP
+    /// routine, the routine's last command first; past those, the drawing's step before the
+    /// routine, which then starts from there.
     pub fn undo(&mut self) -> Result<Option<String>> {
-        self.end_running_command();
+        if let Some(why) = self.undo_barrier_before_cancel()? {
+            return Err(EngineError::Other(why));
+        }
+        self.end_running_command()?;
         // A REFCLOSE Save that wrote an xref's file stops U inside a routine as it does outside.
         if let Some(why) = self.lisp_undo_barrier() {
             return Err(EngineError::Other(why));
@@ -189,7 +248,7 @@ impl Session {
     /// redo never swaps the drawing underneath it. Inside a LISP routine, what U inside it took
     /// first.
     pub fn redo(&mut self) -> Result<Option<String>> {
-        self.end_running_command();
+        self.end_running_command()?;
         let pre = self.state().ok().map(|st| Arc::clone(&st.doc));
         if let Some(label) = self.lisp_take_back(true) {
             if let Some(pre) = pre {
@@ -231,8 +290,54 @@ mod tests {
     use serde_json::json;
 
     fn start_copy_at_base_point(s: &mut Session) {
-        s.cmdline("copy L  ").unwrap();
-        assert!(s.running.is_some(), "COPY waits for base point: {}", s.prompt_text());
+        s.cmdline("copy L ").unwrap();
+        assert!(s.running.is_some() && s.prompt_text().contains("Specify base point"), "COPY waits for base point: {}", s.prompt_text());
+    }
+
+    /// Put a REFCLOSE Save barrier on top of the active undo stack (the drawing's, or the running
+    /// LISP routine's), matching a saved xref edit whose source file was written and reloaded.
+    fn push_refclose_save_barrier(s: &mut Session) {
+        let t0 = std::time::UNIX_EPOCH + std::time::Duration::from_secs(100);
+        let t1 = std::time::UNIX_EPOCH + std::time::Duration::from_secs(200);
+        let mut blk = cadcraft_doc::Block::new("site");
+        blk.xref_path = Some("site.dxf".into());
+        blk.xref_stamp = Some((10, t0));
+        let mut before = (*s.doc().unwrap()).clone();
+        before.blocks.insert("site".into(), Arc::new(blk.clone()));
+        before.refedit = Some(cadcraft_doc::RefEdit {
+            block: "site".into(),
+            insert: cadcraft_doc::Handle(1),
+            insert_was_visible: true,
+            space: crate::Space::Model,
+            to_world: cadcraft_geom::Mat3::IDENTITY,
+            items: Vec::new(),
+            ghosts: Vec::new(),
+            released: Vec::new(),
+            unlocked_images: Vec::new(),
+            path: Vec::new(),
+            xref: Some(cadcraft_doc::XrefSource {
+                xref: "site".into(),
+                file: "site.dxf".into(),
+                real: "site.dxf".into(),
+                version: None,
+                binary: false,
+                block: None,
+                stamp: Some((10, t0)),
+                sources: Vec::new(),
+            }),
+        });
+        let snap = Snapshot { label: "Save Reference Edits".into(), doc: Arc::new(before), selection: Vec::new() };
+        blk.xref_stamp = Some((20, t1));
+        {
+            let doc = s.doc_mut().unwrap();
+            doc.blocks.insert("site".into(), Arc::new(blk));
+            doc.refedit = None;
+        }
+        if s.lisp_groups_undo() {
+            s.lisp_record_step(snap);
+        } else {
+            s.state_mut().unwrap().push_undo(snap);
+        }
     }
 
     #[test]
@@ -291,8 +396,7 @@ mod tests {
     }
 
     #[test]
-    fn redo_while_command_waits_cancels_it_and_preserves_history() {
-        // Command with no edits yet: Redo cancels it without clearing Redo and restores B.
+    fn redo_while_no_edit_command_waits_cancels_it_and_preserves_history() {
         let mut s = Session::new();
         s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
         s.execute("layer.new", &json!({ "name": "B" })).unwrap();
@@ -306,8 +410,10 @@ mod tests {
         s.cancel();
         assert!(s.undo().unwrap().is_some());
         assert!(s.doc().unwrap().layer("B").is_none(), "no spurious undo step between redo and B");
+    }
 
-        // Command with partial edits: Redo commits its edit (clearing Redo) and keeps the edit.
+    #[test]
+    fn redo_while_edited_command_waits_commits_it_and_clears_redo() {
         let mut s = Session::new();
         s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
         s.execute("layer.new", &json!({ "name": "B" })).unwrap();
@@ -338,5 +444,137 @@ mod tests {
         assert!(s.doc().unwrap().layer("B").is_none());
         assert!(s.redo().unwrap().is_some());
         assert!(s.doc().unwrap().layer("B").is_some());
+    }
+
+    #[test]
+    fn undo_refused_by_refclose_barrier_keeps_no_edit_command_running() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        push_refclose_save_barrier(&mut s);
+        start_copy_at_base_point(&mut s);
+
+        let err = s.undo().unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+        assert!(s.running.is_some(), "refused undo must leave COPY waiting");
+
+        // The waiting COPY command can still complete normally.
+        s.cmdline("0,0 5,0 ").unwrap();
+        assert!(s.running.is_none(), "COPY completed: {}", s.prompt_text());
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+    }
+
+    #[test]
+    fn undo_refused_by_refclose_barrier_keeps_transparent_and_outer_command_running() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        push_refclose_save_barrier(&mut s);
+        start_copy_at_base_point(&mut s);
+        s.cmdline("'zoom").unwrap();
+        assert!(s.running.is_some() && s.suspended.is_some());
+
+        let err = s.undo().unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+        assert!(s.running.is_some() && s.suspended.is_some(), "refused undo must keep both commands waiting");
+    }
+
+    #[test]
+    fn undo_after_refclose_barrier_still_undoes_partial_edits_of_waiting_command() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        push_refclose_save_barrier(&mut s);
+        s.cmdline("line 0,10 10,10").unwrap();
+        assert!(s.running.is_some());
+        assert_eq!(s.doc().unwrap().model.len(), 2);
+
+        assert!(s.undo().unwrap().is_some(), "partial edit happened after REFCLOSE Save and can be undone");
+        assert!(s.running.is_none());
+        assert_eq!(s.doc().unwrap().model.len(), 1);
+
+        // The next undo hits the REFCLOSE Save barrier.
+        let err = s.undo().unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    }
+
+    #[test]
+    fn undo_cancels_command_restarted_by_lisp_error_handler() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+        s.lisp_eval(r#"(defun *error* (msg) (command "LINE"))"#, false, true, Vec::new()).unwrap();
+        s.lisp_eval(r#"(command "COPY" "L" "" pause)"#, false, false, Vec::new()).unwrap();
+        assert!(s.running.is_some() && s.lisp_waiting());
+
+        assert!(s.undo().unwrap().is_some());
+        assert!(s.running.is_none(), "undo must cancel LINE restarted by *error* before swapping the drawing");
+        assert!(s.doc().unwrap().layer("B").is_none());
+        assert!(s.redo().unwrap().is_some());
+        assert!(s.doc().unwrap().layer("B").is_some());
+    }
+
+    #[test]
+    fn undo_cancels_paused_command_restarted_by_lisp_error_handler() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+        s.lisp_eval(r#"(defun *error* (msg) (command "LINE" "0,0" pause))"#, false, true, Vec::new()).unwrap();
+        s.lisp_eval(r#"(command "COPY" "L" "" pause)"#, false, false, Vec::new()).unwrap();
+        assert!(s.running.is_some() && s.lisp_waiting());
+
+        assert!(s.undo().unwrap().is_some());
+        assert!(s.running.is_none(), "undo must cancel paused LINE restarted by *error*");
+        assert!(!s.lisp_waiting(), "error handler routine must also be ended");
+        assert!(s.doc().unwrap().layer("B").is_none());
+        assert!(s.redo().unwrap().is_some());
+        assert!(s.doc().unwrap().layer("B").is_some());
+    }
+
+    #[test]
+    fn redo_cancels_command_restarted_by_lisp_error_handler() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+        assert!(s.undo().unwrap().is_some());
+        assert!(s.doc().unwrap().layer("B").is_none());
+
+        s.lisp_eval(r#"(defun *error* (msg) (command "LINE"))"#, false, true, Vec::new()).unwrap();
+        s.lisp_eval(r#"(command "COPY" "L" "" pause)"#, false, false, Vec::new()).unwrap();
+        assert!(s.running.is_some() && s.lisp_waiting());
+
+        assert!(s.redo().unwrap().is_some());
+        assert!(s.running.is_none(), "redo must cancel LINE restarted by *error* before swapping the drawing");
+        assert!(s.doc().unwrap().layer("B").is_some());
+    }
+
+    #[test]
+    fn undo_refused_by_refclose_barrier_keeps_noundo_command_running() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        push_refclose_save_barrier(&mut s);
+        s.cmdline("select").unwrap();
+        assert!(s.running.is_some());
+
+        let err = s.undo().unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+        assert!(s.running.is_some(), "refused undo must keep noundo command SELECT waiting");
+
+        let err = s.execute("u", &json!({})).unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+        assert!(s.running.is_some(), "programmatic U must also leave SELECT waiting when refused");
+    }
+
+    #[test]
+    fn undo_refused_by_lisp_refclose_barrier_keeps_paused_routine_and_partial_command_running() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        // Start a LISP routine paused inside LINE with a partial segment, with a REFCLOSE Save
+        // barrier recorded in the routine's earlier undo steps.
+        s.lisp_eval(r#"(command "LINE" "0,10" "10,10" pause)"#, false, false, Vec::new()).unwrap();
+        assert!(s.running.is_some() && s.lisp_waiting());
+        push_refclose_save_barrier(&mut s);
+
+        let err = s.undo().unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+        assert!(s.running.is_some(), "refused undo must keep paused LINE running");
+        assert!(s.lisp_waiting(), "refused undo must not abort the paused LISP routine");
     }
 }
