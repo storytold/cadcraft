@@ -471,13 +471,14 @@ fn run_preview(s: &mut Session, p: &Value) -> Result<Value> {
         page.landscape = l;
     }
     // A layout's saved page setup (plot window, scale to fit, scale, centring) applies unless the call says otherwise (#2493).
-    // An explicit `fit: false` without a `scale` asks for the plain 1:1 plot.
-    let plain = p.get("fit").and_then(Value::as_bool) == Some(false) && p.get("scale").is_none();
+    // An explicit `fit: false` without a `scale` asks for the plain 1:1 plot. A `scale` that isn't a
+    // positive number (null, 0, text) is no scale, as in the PDF.
+    let given_scale = p.get("scale").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0);
+    let plain = p.get("fit").and_then(Value::as_bool) == Some(false) && given_scale.is_none();
     let saved = if space.is_paper() && !plain { cadcraft_render::paper::saved_plot(&page) } else { Default::default() };
     let sheet = Sheet::from_page(&page, paper::page_unit_mm(d, &page));
     let lineweights = p.get("lineweights").and_then(Value::as_bool).unwrap_or(if space.is_paper() { page.lineweights } else { true });
     let transparency = super::plotters::plot_transparency(s, p).unwrap_or(page.plot_transparency);
-    let given_scale = p.get("scale").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0);
     // A saved scale to fit applies only when the call gives neither `fit` nor `scale`, as in the PDF.
     let fit = p.get("fit").and_then(Value::as_bool).unwrap_or(matches!(space, Space::Model) || (saved.fit && given_scale.is_none()));
     let scale = given_scale.or(saved.scale);
@@ -1402,6 +1403,12 @@ mod tests {
         setup(&mut s, "extents", true, [20.0, 15.0]);
         assert_eq!(png(&mut s, call.clone()), centred, "the plot offset is ignored while centred");
         assert_eq!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "fit": false })), sheet, "fit: false is the plain sheet");
+        // A scale that is no positive number is no scale: still the plain sheet, as in the PDF.
+        for bad in [json!(null), json!(0), json!(-2), json!("1:2")] {
+            let got = png(&mut s, json!({ "layout": "Layout1", "width": 300, "fit": false, "scale": bad }));
+            assert_eq!(got, sheet, "fit: false with scale {bad}");
+        }
+        assert_ne!(png(&mut s, json!({ "layout": "Layout1", "width": 300, "fit": false, "scale": 1 })), sheet, "an explicit scale 1 is placed");
     }
 
     #[test]
