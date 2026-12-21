@@ -27,7 +27,8 @@ mod widgets;
 
 use area_fill::{AreaPreviewCache, area_preview_fill};
 use cursor::{crosshair_spot, draw_crosshair, draw_snap_marker, draw_tracking, effective_point, override_cursor};
-use cycle::{CycleList, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
+pub(crate) use cycle::close_menus;
+use cycle::{CycleList, canvas_menu_open, cycle_badge, cycle_click, cycle_list, over_canvas_menu, shift_space_cycle};
 use draw::{
     CLIP_MARGIN, dashed_path, dashed_polygon, dashed_rect, draw_drag_gpu, draw_highlight_gpu, draw_list_gpu, list_mesh_key, selection_area_fill,
 };
@@ -157,6 +158,10 @@ pub struct CanvasState {
     /// Milliseconds spent converting the display list to vertex data (last rebuild).
     pub mesh_ms: f64,
     pub rect: Option<Rect>,
+    /// The drawing area's own widget; overlays such as the ViewCube are widgets above it.
+    widget: Option<egui::Id>,
+    /// The pan and zoom of two fingers that may still lift as a tap, for when they do not.
+    touch_held: Option<(egui::Vec2, f32)>,
     pub xf: Option<Xf>,
     pub hover: Option<Handle>,
     pub snap: Option<SnapHit>,
@@ -201,6 +206,8 @@ pub struct CanvasState {
     pub param: crate::parametric::Cache,
     /// The primary-button press being held, when it was acted on (see [`press`]).
     press: Option<press::Press>,
+    /// The drawing and space `press` went down in ([`keep_press_on`]).
+    press_on: Option<(u64, cadcraft_doc::Space)>,
     /// The right-click that opened the shortcut menu held Shift or Ctrl: it is the object snap
     /// menu ([`crate::context_menu`]).
     pub snap_menu: bool,
@@ -399,11 +406,42 @@ fn handle_scroll_zoom(app: &mut CadApp, ui: &mut egui::Ui, nav: &Navigation<'_>,
         let _ = app.session.zoom_about(factor, about);
     }
     let pinch = ui.input(|i| crate::animation::zoom_delta(i, &opts, app.shows_animations()));
+    let fingers = ui.input(egui::InputState::multi_touch);
+    // Fingers the virtual mouse has are no pinch here: theirs is [`handle_touch_navigation`]'s, and
+    // those that landed off the canvas (on a panel, a menu) belong there, wherever they move.
     if inside
+        && (fingers.is_none() || !app.touch.touching())
         && (pinch - 1.0).abs() > 1e-4
-        && let Some(at) = p.hover_pos
+        && let Some(at) = fingers.map(|t| t.center_pos).filter(|at| nav.rect.contains(*at)).or(p.hover_pos)
     {
         let _ = app.session.zoom_about(f64::from(pinch), nav.xf.to_world(at));
+    }
+    handle_touch_navigation(app, nav, fingers);
+}
+
+/// Two fingers on the canvas zoom about their midpoint and pan with it, wherever the crosshair is;
+/// one finger drives the crosshair ([`crate::touch`]). Only under the virtual mouse: elsewhere the
+/// first finger is already a left drag.
+fn handle_touch_navigation(app: &mut CadApp, nav: &Navigation<'_>, fingers: Option<egui::MultiTouchInfo>) {
+    let held = app.canvas.touch_held.take();
+    let Some(fingers) = fingers.filter(|_| app.touch.gesturing()) else { return };
+    let (pan, zoom) = held.unwrap_or((egui::Vec2::ZERO, 1.0));
+    let (pan, zoom) = (pan + fingers.translation_delta, zoom * fingers.zoom_delta);
+    if !app.touch.navigating() {
+        app.canvas.touch_held = Some((pan, zoom));
+        return;
+    }
+    if !nav.rect.contains(fingers.center_pos) {
+        return;
+    }
+    if (zoom - 1.0).abs() > 1e-4 {
+        let _ = app.session.zoom_about(f64::from(zoom), nav.xf.to_world(fingers.center_pos));
+    }
+    if pan != egui::Vec2::ZERO
+        && let Ok(st) = app.session.state_mut()
+    {
+        let view = st.view();
+        st.set_view_quiet(cadcraft_engine::View { center: view.center - nav.xf.screen_delta_to_world(pan), ..view });
     }
 }
 
@@ -1035,6 +1073,44 @@ pub(crate) fn focus_opened(app: &mut CadApp, ctx: &egui::Context) {
     }
 }
 
+/// The drawing and space now on screen (`None`: the Start page): a press that went down on another
+/// is no click or drag here, wherever it is let go, and the selection window it opened there goes.
+pub(crate) fn keep_press_on(app: &mut CadApp, shown: Option<(u64, cadcraft_doc::Space)>) {
+    if app.canvas.press_on != shown {
+        if app.canvas.press.take().is_some_and(|p| p.opened_window) {
+            app.session.pending_window = None;
+        }
+        app.canvas.press_on = shown;
+    }
+}
+
+/// What a touch at `p` lands on ([`crate::touch`]). The drawing gets only the touches a mouse
+/// click there would give it: not those on another layer (a menu, a floating panel), on an overlay
+/// widget above it (the ViewCube, the UCS icon, a dimensional constraint) or on a menu it paints
+/// itself ([`over_canvas_menu`]).
+pub(crate) fn touch_target(app: &CadApp, ctx: &egui::Context, p: Pos2) -> crate::touch::Target {
+    use crate::touch::Target;
+    let on_canvas = app.canvas.rect.is_some_and(|r| r.contains(p)) && !over_canvas_menu(app, p);
+    let layer = ctx.layer_id_at(p);
+    if !on_canvas || layer.is_some_and(|l| l.order != egui::Order::Background) {
+        return Target::Foreground;
+    }
+    // The last widget of a layer is its topmost.
+    let top = layer.and_then(|layer| {
+        ctx.viewport(|v| {
+            let widgets = v.prev_pass.widgets.get_layer(layer);
+            widgets.filter(|w| w.enabled && w.sense.interactive() && w.interact_rect.contains(p)).last().map(|w| w.id)
+        })
+    });
+    if top.is_some() && top != app.canvas.widget {
+        Target::Foreground
+    } else if egui::Popup::is_any_open(ctx) || canvas_menu_open(app) {
+        Target::Dismiss
+    } else {
+        Target::Canvas
+    }
+}
+
 /// Draw the drawing area and handle its input (zoom and pan, picking, the crosshair) for this
 /// frame.
 ///
@@ -1050,8 +1126,14 @@ pub fn show(app: &mut CadApp, ui: &mut egui::Ui) {
     // draws the others.
     let tiles = tile_rects(app, full);
     let rect = tiles.iter().find(|(_, tile)| tile.active).map_or(full, |(r, _)| *r);
-    let resp = ui.interact(full, crate::framework::drawing_id(), Sense::click_and_drag());
+    let mut resp = ui.interact(full, crate::framework::drawing_id(), Sense::click_and_drag());
     focus_on_press(&resp);
+    app.canvas.widget = Some(resp.id);
+    if app.touch.pressing() {
+        // The button held at the crosshair is a drag about to start, not egui's long touch (which
+        // counts as a right-click).
+        resp.flags.remove(egui::response::Flags::LONG_TOUCHED);
+    }
     settle_before_click(app, ui, full);
     let painter = ui.painter_at(rect);
     app.canvas.rect = Some(rect);

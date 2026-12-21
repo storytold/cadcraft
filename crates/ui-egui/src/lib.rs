@@ -79,6 +79,7 @@ pub mod save_loss;
 pub mod shortcut_menus;
 pub mod theme;
 pub mod title_bar;
+pub mod touch;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod updates_ui;
 pub mod viewcube;
@@ -265,6 +266,9 @@ pub struct Services {
     pub no_file_system: bool,
     /// Pick a `.pgp` alias file, starting in the folder given (the last import's).
     pub pick_pgp: Option<Box<dyn Fn(Option<&str>) -> Option<String>>>,
+    /// Whether the touch with this id ([`egui::TouchId`]) is a pen's, where the backend reports
+    /// pens as touches. A pen points where it is; a finger drives the virtual mouse ([`touch`]).
+    pub is_pen: Option<Box<dyn Fn(u64) -> bool>>,
     /// Show a folder in the system's file manager, creating it first if needed. `None` where
     /// there is no file manager to open (the web).
     pub open_folder: Option<Box<dyn Fn(&str) -> Result<(), Box<dyn std::error::Error>>>>,
@@ -353,6 +357,8 @@ pub struct CadApp {
     /// Admitted `ui.screenshot` requests, including completed-but-undrained ones.
     pub(crate) shots: capture::Shots,
     pub synthetic: Vec<egui::Event>,
+    /// The virtual mouse that turns canvas touches into pointer events ([`touch`]).
+    pub touch: touch::TouchMouse,
     /// Paste commands waiting for the system clipboard ([`clipboard::defer`]).
     pub(crate) paste: clipboard::Paste,
     /// Keys, text and clipboard events a floating panel's own OS window left over, with the
@@ -479,6 +485,7 @@ impl CadApp {
             capture_identity_epoch: 0,
             shots: capture::Shots::default(),
             synthetic: Vec::new(),
+            touch: touch::TouchMouse::default(),
             paste: clipboard::Paste::default(),
             forwarded: Vec::new(),
             forwarded_modifiers: None,
@@ -1209,6 +1216,44 @@ impl CadApp {
         self.close_prompt().is_some() || self.save_loss.is_some() || self.save_changed.is_some() || !self.recovery.items.is_empty()
     }
 
+    /// Whether a drawing is on screen, rather than the Start page.
+    fn shows_drawing(&self) -> bool {
+        !self.session.docs.is_empty() && !self.ui.start_tab
+    }
+
+    /// Turn touches that start on the drawing canvas into virtual-mouse pointer events
+    /// ([`touch`]). Touches on anything else, the whole Start page included, pen touches and mouse
+    /// input pass through.
+    ///
+    /// Input of a hidden window stays as it is: eframe runs no `ui` pass with it, and brings it here
+    /// again with the next frame's.
+    pub fn touch_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let hidden = raw.viewports.get(&raw.viewport_id).and_then(egui::ViewportInfo::visible) == Some(false);
+        if raw.viewport_id != egui::ViewportId::ROOT || hidden {
+            return;
+        }
+        let canvas = self.canvas.rect.filter(|_| self.shows_drawing());
+        let now = raw.time.unwrap_or_else(|| now_ms() / 1000.0);
+        let mut touch = std::mem::take(&mut self.touch);
+        // Past the time-sensitive right-click's limit, with a margin for the frames in between.
+        touch.right_hold = f64::from(self.options.right_click_hold_ms) / 1000.0 + 0.05;
+        if !egui::Popup::is_any_open(ctx) {
+            touch.restore_pointer();
+        }
+        if let Some(is_pen) = &self.services.is_pen {
+            touch.classify(&raw.events, is_pen);
+        }
+        let drawing = self.session.state().ok().map(|st| (st.uid, st.space.clone()));
+        canvas::keep_press_on(self, drawing.clone().filter(|_| canvas.is_some()));
+        touch.set_drawing(drawing);
+        touch.filter(&mut raw.events, now, canvas, &|p| canvas::touch_target(self, ctx, p));
+        if touch.take_dismissed() {
+            egui::Popup::close_all(ctx);
+            canvas::close_menus(self);
+        }
+        self.touch = touch;
+    }
+
     /// Input hook: refresh the raw surface snapshot, put in keys forwarded from floating panels'
     /// OS windows, and release at most one synthetic batch.
     ///
@@ -1348,7 +1393,7 @@ impl CadApp {
                 }
             }
         }
-        if !self.synthetic.is_empty() {
+        if !self.synthetic.is_empty() || self.touch.busy() {
             ctx.request_repaint();
         }
     }
@@ -1373,7 +1418,7 @@ impl CadApp {
         if self.ui.show_file_tabs {
             chrome::file_tabs(self, ui);
         }
-        let has_doc = !self.session.docs.is_empty() && !self.ui.start_tab;
+        let has_doc = self.shows_drawing();
         if has_doc && !self.ui.show_toolsets {
             palettes::toolsets_strip(self, ui);
         }

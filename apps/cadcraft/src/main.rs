@@ -39,6 +39,7 @@ mod sheet;
 mod single_instance;
 mod spacemouse;
 mod system_animations;
+mod touch_input;
 mod workspace;
 
 use cadcraft_engine::Session;
@@ -145,6 +146,7 @@ impl eframe::App for App {
     /// runtime.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
         follow_desktop(raw, self.desktop_theme.current());
+        self.cad.touch_hook(ctx, raw);
         self.cad.raw_input_hook(ctx, raw);
         self.cad.before_input(ctx);
     }
@@ -236,6 +238,7 @@ fn services() -> Services {
         pick_pgp: Some(Box::new(|dir: Option<&str>| {
             file_dialog(&Pick::Pgp(dir.unwrap_or_default().into())).pick_file().map(|p| p.to_string_lossy().to_string())
         })),
+        is_pen: Some(Box::new(touch_input::is_pen)),
         open_folder: Some(Box::new(|dir: &str| open_folder(dir).map_err(Into::into))),
         // Set in `main` once the Nightly session record exists.
         at_exit: None,
@@ -752,6 +755,7 @@ fn main() -> eframe::Result {
         Box::new(move |cc, started| {
             cadcraft_ui_egui::framework::install(&cc.egui_ctx, forced_x11, frame.clone())?;
             let mut app = CadApp::new(Session::empty(), services());
+            app.touch = cadcraft_ui_egui::touch::TouchMouse::native();
             // The exit hook runs in `on_exit`: macOS ends the process inside AppKit's terminate after
             // it, so nothing after `run_native` can be relied on there.
             app.services.at_exit = Some(Box::new(move || nightly_session::finish_once(&exit_watch, previous_unclean)));
