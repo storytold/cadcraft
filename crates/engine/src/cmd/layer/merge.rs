@@ -78,11 +78,16 @@ fn for_each_store(d: &mut Drawing, set: &HashSet<String>, mut f: impl FnMut(&mut
     }
     for block in d.blocks.values_mut() {
         // Copy-on-write: only definitions that use the layers are touched.
-        if block.xref_path.is_none() && on_layers(&block.entities, set).next().is_some() {
+        if block.xref_path.is_none() && block.entities.iter().any(|e| references_layer(e, set)) {
             n += f(&mut std::sync::Arc::make_mut(block).entities);
         }
     }
     n
+}
+
+fn references_layer(e: &cadcraft_doc::Entity, set: &HashSet<String>) -> bool {
+    set.contains(&e.common.layer.to_ascii_lowercase())
+        || super::super::blocks::object_attribs(e).iter().any(|a| a.props.layer.as_ref().is_some_and(|l| set.contains(&l.to_ascii_lowercase())))
 }
 
 fn on_layers<'a>(store: &'a EntityStore, set: &'a HashSet<String>) -> impl Iterator<Item = Handle> + 'a {
@@ -168,9 +173,20 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
     let set = lower_set(&sources);
     let d = s.doc_mut()?;
     let moved = for_each_store(d, &set, |store| {
-        let hs: Vec<Handle> = on_layers(store, &set).collect();
+        let hs: Vec<Handle> = store.iter().filter(|e| references_layer(e, &set)).map(|e| e.handle).collect();
         for h in &hs {
-            store.modify(*h, |e| e.common.layer = target.clone());
+            store.modify(*h, |e| {
+                if set.contains(&e.common.layer.to_ascii_lowercase()) {
+                    e.common.layer.clone_from(&target);
+                }
+                if let EntityKind::Insert(i) = &mut e.kind {
+                    for a in &mut i.attribs {
+                        if a.props.layer.as_ref().is_some_and(|l| set.contains(&l.to_ascii_lowercase())) {
+                            a.props.layer = Some(target.clone());
+                        }
+                    }
+                }
+            });
         }
         hs.len()
     });

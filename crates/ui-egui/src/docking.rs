@@ -30,12 +30,14 @@ pub enum Panel {
     #[serde(rename = "externalReferences")]
     ExternalRefs,
     Blocks,
+    LayerManager,
 }
 
 impl Panel {
     pub const ALL: &[Self] = &[Self::Canvas, Self::ToolSets, Self::Layers, Self::Properties, Self::ExternalRefs];
     /// Every panel, the ones opened on request included.
-    const EVERY: [Self; 7] = [Self::Canvas, Self::ToolSets, Self::QuickCalc, Self::Layers, Self::Properties, Self::ExternalRefs, Self::Blocks];
+    const EVERY: [Self; 8] =
+        [Self::Canvas, Self::ToolSets, Self::QuickCalc, Self::Layers, Self::Properties, Self::ExternalRefs, Self::Blocks, Self::LayerManager];
     pub fn id(self) -> &'static str {
         match self {
             Self::Canvas => "canvas",
@@ -45,6 +47,7 @@ impl Panel {
             Self::Properties => "properties",
             Self::ExternalRefs => "externalReferences",
             Self::Blocks => "blocks",
+            Self::LayerManager => "layerManager",
         }
     }
     fn label(self) -> &'static str {
@@ -56,6 +59,7 @@ impl Panel {
             Self::Properties => "Properties",
             Self::ExternalRefs => "External References",
             Self::Blocks => "Blocks",
+            Self::LayerManager => "Layer Properties Manager",
         }
     }
     /// The icon a palette shows in a column collapsed to icons.
@@ -65,14 +69,14 @@ impl Panel {
             Self::Canvas => None,
             Self::ToolSets => Some(Icon::Switcher),
             Self::QuickCalc => Some(Icon::Table),
-            Self::Layers => Some(Icon::Layers),
+            Self::Layers | Self::LayerManager => Some(Icon::Layers),
             Self::Properties => Some(Icon::Properties),
             Self::ExternalRefs => Some(Icon::Attach),
             Self::Blocks => Some(Icon::Blocks),
         }
     }
     /// Palettes outside the default arrangement, opened on request (QUICKCALC).
-    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks];
+    pub const ON_DEMAND: &[Self] = &[Self::QuickCalc, Self::Blocks, Self::LayerManager];
 }
 
 /// The drawing view never moves, floats, closes or takes tabs; palettes dock beside it.
@@ -161,6 +165,7 @@ fn home_anchor(layout: &Layout<Panel>, panel: Panel) -> Option<(Panel, bool)> {
         Panel::Properties => &[(Panel::Layers, true), (Panel::ExternalRefs, false)],
         Panel::ExternalRefs => &[(Panel::Properties, true), (Panel::Layers, true)],
         Panel::QuickCalc => &[(Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
+        Panel::LayerManager => &[(Panel::Layers, true)],
         Panel::Blocks => &[(Panel::QuickCalc, true), (Panel::ExternalRefs, true), (Panel::Properties, true), (Panel::Layers, true)],
     };
     if let Some(found) = neighbours.iter().copied().find(|(neighbour, _)| docked(layout, *neighbour)) {
@@ -544,7 +549,7 @@ impl PanelGlyph {
             Panel::Canvas => None,
             Panel::ToolSets => Some(&TOOL_SETS),
             Panel::QuickCalc => Some(&QUICK_CALC),
-            Panel::Layers => Some(&LAYERS),
+            Panel::Layers | Panel::LayerManager => Some(&LAYERS),
             Panel::Properties => Some(&PROPERTIES),
             Panel::ExternalRefs => Some(&EXTERNAL_REFS),
             Panel::Blocks => Some(&BLOCKS),
@@ -585,10 +590,10 @@ pub fn show(app: &mut crate::CadApp, ui: &mut egui::Ui) {
     let specs = std::mem::take(&mut app.dock.specs);
     let raise = app.dock.raise.take();
     // AutoCAD's palettes dock only in the left and right dock columns: a window edge without a dock makes one, and
-    // neither the drawing nor the top and bottom edges take a drop. Floating title bars only move windows. Each
+    // neither the drawing nor the top and bottom edges take a drop. Floating title bars can also dock windows. Each
     // closable tab has its close button.
     let config =
-        DockConfig::default().side_edge_zones(false).new_dock_zones(true).drop_edges(DockSides::NONE).title_bar_docks(false).tab_close_buttons(true);
+        DockConfig::default().side_edge_zones(false).new_dock_zones(true).drop_edges(DockSides::NONE).title_bar_docks(true).tab_close_buttons(true);
     let (output, focused_windows) = {
         let mut panels = Panels { app: &mut *app, focused_windows: Vec::new() };
         let mut area = DockArea::new("Panels", Bind::given(shown), &specs, &mut panels, config);
@@ -688,6 +693,7 @@ impl DockPanels<Panel> for Panels<'_> {
             Panel::ExternalRefs => {
                 egui::ScrollArea::both().id_salt("dock-xrefs").auto_shrink([false, false]).show(ui, |ui| crate::xrefs::section(app, ui));
             }
+            Panel::LayerManager => crate::layers::section(app, ui),
             Panel::Blocks => {
                 egui::ScrollArea::vertical()
                     .id_salt("dock-blocks")
@@ -729,6 +735,7 @@ fn panel_limits(panel: &Panel) -> SizeLimits {
         Panel::ToolSets => (vec2(220.0, 150.0), 480.0),
         Panel::Layers | Panel::Properties | Panel::ExternalRefs => (vec2(220.0, 100.0), 720.0),
         Panel::Blocks => (vec2(240.0, 260.0), 720.0),
+        Panel::LayerManager => (vec2(300.0, 240.0), SizeLimits::BOUND),
     };
     SizeLimits::new(min, vec2(max_width, SizeLimits::BOUND))
 }

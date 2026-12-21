@@ -23,6 +23,7 @@ pub fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("layer.new", "New Layer", run_new).params("{name, color?, linetype?, lineweight? (mm), current?: bool}"),
         CommandSpec::new("layer.set", "Set Layer Properties", run_set)
             .params("{name, on?, frozen?, locked?, plot?, color?, linetype?, lineweight?, transparency?, description?, newVpFreeze?, plotStyle? (named plot style), newName?}"),
+        CommandSpec::new("layer.setmany", "Set Layer Properties", run_set_many).params("{names, properties}"),
         CommandSpec::new("layer.current", "Make Current", run_current)
             .menu(&["Format", "Layer Tools", "Make Current"])
             .alias(&["clayer"])
@@ -220,6 +221,37 @@ fn run_new(s: &mut Session, p: &Value) -> Result<Value> {
     d.layers.push(l);
     if bool_or(p, "current", false) {
         d.header.set_str("CLAYER", &name);
+    }
+    ok()
+}
+
+fn run_set_many(s: &mut Session, p: &Value) -> Result<Value> {
+    let names = p.get("names").and_then(Value::as_array).ok_or_else(|| bad("layer.setmany", "names required"))?;
+    let props = p.get("properties").filter(|v| v.is_object()).ok_or_else(|| bad("layer.setmany", "properties required"))?;
+    if props.get("newName").is_some() || names.is_empty() {
+        return Err(bad("layer.setmany", "invalid grouped edit"));
+    }
+    let d = s.doc()?;
+    let cur = d.header.str("CLAYER", "0");
+    let lt = loaded_linetype(d, "layer.setmany", props)?;
+    let mut updates = Vec::new();
+    for name in names {
+        let name = name.as_str().ok_or_else(|| bad("layer.setmany", "invalid name"))?;
+        let mut l = d.layer(name).cloned().ok_or_else(|| bad("layer.setmany", "unknown layer"))?;
+        apply(&mut l, props)?;
+        if let Some(lt) = &lt {
+            l.linetype.clone_from(lt);
+        }
+        if l.frozen && l.name.eq_ignore_ascii_case(&cur) {
+            return Err(bad("layer.setmany", "cannot freeze the current layer"));
+        }
+        updates.push(l);
+    }
+    let d = s.doc_mut()?;
+    for l in updates {
+        if let Some(dst) = d.layer_mut(&l.name) {
+            *dst = l;
+        }
     }
     ok()
 }
