@@ -33,6 +33,9 @@ pub struct Settings {
     /// QNEWTEMPLATE: the template file NEW and QNEW start from when no template is named
     /// ("" = none, a blank drawing). A profile setting: it is kept across restarts.
     pub qnewtemplate: String,
+    /// DIMLAYER: the layer new dimensions go on ("" = the current layer). A profile setting; a
+    /// layer the drawing lacks is made when the first dimension needs it.
+    pub dimlayer: String,
     /// -VIEW sEttings > Layer snapshot: named views save the layer settings with them.
     pub view_layer_snapshot: bool,
     /// -LAYER stAte Save: the properties a new layer state restores (its mask), as the last Save
@@ -85,6 +88,10 @@ pub struct Settings {
     pub pickadd: bool,
     /// COPYMODE: COPY makes one copy and ends (true, 1), or copies until Enter (false, 0).
     pub copymode: bool,
+    /// PROXYOBJECTSIMPORT: what a drawing's proxies (custom objects, drawn from their proxy graphics)
+    /// become as it opens: 0 they stay as read, 1 ordinary objects, 2 one block each. CADCraft only,
+    /// and 0 by default: saving then writes the pictures in place of the custom objects.
+    pub proxy_objects_import: u8,
     /// PICKDRAG: false = two-click windows (0), true = clicks or dragging (2).
     /// Drag-only mode (1) is not supported yet.
     pub pickdrag: bool,
@@ -179,6 +186,7 @@ impl Default for Settings {
             zoomwheel: false,
             measureinit: false,
             qnewtemplate: String::new(),
+            dimlayer: String::new(),
             view_layer_snapshot: true,
             layer_state_mask: cadcraft_doc::LayerState::ALL,
             dynmode: true,
@@ -202,6 +210,7 @@ impl Default for Settings {
             filedia: true,
             pickadd: true,
             copymode: false,
+            proxy_objects_import: 0,
             pickdrag: true,
             pickstyle: 1,
             groupdisplaymode: 2,

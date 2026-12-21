@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::file::base64_decode;
 use super::{CommandSpec, bad, point_value, str_param};
-use crate::{Result, Session};
+use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
 /// Most image files loaded per drawing.
 const MAX_IMAGE_FILES: usize = 1000;
@@ -47,6 +47,10 @@ pub fn specs() -> Vec<CommandSpec> {
             .alias(&["im"])
             .params("{} → {images: [{name, path, foundAt, status: Loaded|Not Found|Not loaded, references, pixels?: [w, h]}]}")
             .noundo(),
+        CommandSpec::new("imageframe", "Image Frame", run_imageframe)
+            .params("{value?: 0|1|2} (none: report) → {value, message}")
+            .transparent()
+            .interactive(|_| Ok(Box::new(ImageframeM))),
     ]
 }
 
@@ -131,11 +135,13 @@ fn bytes_of(r: &Raster) -> u64 {
 pub(crate) fn after_open(s: &mut Session, i: usize) {
     let Some(st) = s.docs.get_mut(i) else { return };
     let paths = paths(&st.doc);
-    if paths.is_empty() {
+    let mut rasters = st.doc.rasters.clone();
+    let (ole, ole_bytes, mut notes) = load_ole_pictures(&st.doc, &mut rasters);
+    if paths.is_empty() && !ole && notes.is_empty() {
         return;
     }
-    let mut rasters = st.doc.rasters.clone();
-    let notes = load_missing(&paths, st.path.as_deref(), &mut rasters);
+    // The pictures of the OLE objects count against the same memory limit as the image files.
+    notes.extend(load_missing(&paths, st.path.as_deref(), &mut rasters, ole_bytes));
     if !rasters.is_empty() {
         // Loading pixels is not a change to the drawing. A drawing counts as unchanged while
         // it is the very one that was saved, so the saved one follows.
@@ -145,23 +151,89 @@ pub(crate) fn after_open(s: &mut Session, i: usize) {
             st.saved = st.doc.clone();
         }
     }
+    // A drawing with no saved view was fitted to its extents before the pictures were known, and they can add to them.
+    if ole {
+        s.fit_unsaved_view(i);
+    }
     for n in notes {
         s.echo(n);
     }
 }
 
+/// Decode the picture of each OLE object of `d` that holds a bitmap into `rasters`, under
+/// [`cadcraft_doc::ole_key`]. The object itself is not changed. Whether any was added, and how many bytes of
+/// pixels were kept, and one message for the pictures left out for the memory limit.
+fn load_ole_pictures(d: &Drawing, rasters: &mut cadcraft_doc::Rasters) -> (bool, u64, Vec<String>) {
+    let model = std::iter::once(&d.model);
+    let layouts = d.layouts.iter().map(|l| &l.entities);
+    let blocks = d.blocks.values().map(|b| &b.entities);
+    // The pictures the host's reader already put in the drawing count, as do those loaded here.
+    let mut kept_bytes = rasters.bytes();
+    let mut added = false;
+    // Keys tried in this pass: a later copy of an object whose picture did not load or did not fit is not decoded again.
+    let mut tried = std::collections::HashSet::new();
+    let mut left_out = 0usize;
+    let mut in_part = 0usize;
+    for e in model.chain(layouts).chain(blocks).flat_map(|store| store.iter()) {
+        let EntityKind::Unknown(u) = &e.kind else { continue };
+        if !u.is_ole_frame() {
+            continue;
+        }
+        let Some(key) = cadcraft_doc::ole_key(&u.tags) else { continue };
+        if rasters.get_ole(key).is_some() || !tried.insert(key) {
+            continue;
+        }
+        // Opening a drawing does not decode without end: with the memory limit used up, or after as many objects as
+        // image files are read, the rest are left out unread.
+        if kept_bytes >= MAX_LOADED_BYTES || tried.len() > MAX_IMAGE_FILES {
+            left_out += 1;
+            continue;
+        }
+        let data = cadcraft_doc::ole_data(&u.tags, usize::try_from(MAX_IMAGE_BYTES).unwrap_or(usize::MAX));
+        // A metafile (cells or text pasted from an office program) is played onto a bitmap, and a bitmap is
+        // decoded. The metafile is tried first, but one that does not play is not the end: a bitmap can look like
+        // one (its width and a later pixel can spell the signature), so the bitmap decoder gets its turn. It goes
+        // through `decode`, which holds a decoder that panics on a damaged bitmap to this one picture.
+        let played = cadcraft_doc::ole_emf_bytes(&data).and_then(|emf| cadcraft_render::emf::rasterize_checked(&emf));
+        let partial = played.as_ref().is_some_and(|(_, partial)| *partial);
+        let picture = played.map(|(r, _)| r).or_else(|| cadcraft_doc::ole_bitmap_file(&data).and_then(|file| decode(&file).ok()));
+        let Some(r) = picture else { continue };
+        // One that does not fit is left out, and counts for nothing; a smaller one after it may still fit.
+        let bytes = bytes_of(&r);
+        if kept_bytes.saturating_add(bytes) > MAX_LOADED_BYTES {
+            left_out += 1;
+            continue;
+        }
+        kept_bytes += bytes;
+        in_part += usize::from(partial);
+        rasters.insert_ole(key, Arc::new(r));
+        added = true;
+    }
+    let mut notes = Vec::new();
+    if left_out > 0 {
+        notes.push(format!(
+            "{left_out} OLE picture(s) not shown (more than {} MB of images, or more than {MAX_IMAGE_FILES} objects)",
+            MAX_LOADED_BYTES >> 20
+        ));
+    }
+    if in_part > 0 {
+        notes.push(format!("{in_part} OLE picture(s) shown in part: the metafile has more to draw than one picture is given time for"));
+    }
+    (added, kept_bytes, notes)
+}
+
 /// Read and decode into `rasters` the files of `paths` that are not in it yet, for a drawing at
 /// `host`. Returns one message per file that could not be loaded.
-fn load_missing(paths: &[String], host: Option<&str>, rasters: &mut cadcraft_doc::Rasters) -> Vec<String> {
+fn load_missing(paths: &[String], host: Option<&str>, rasters: &mut cadcraft_doc::Rasters, already: u64) -> Vec<String> {
     let mut notes = Vec::new();
     let mut missing: Vec<&str> = paths.iter().map(String::as_str).filter(|p| rasters.get(p).is_none()).collect();
     if missing.len() > MAX_IMAGE_FILES {
         missing.truncate(MAX_IMAGE_FILES);
         notes.push(format!("Images: only the first {MAX_IMAGE_FILES} image files are loaded"));
     }
-    let decoded = decode_files(&missing, host);
+    let decoded = decode_files(&missing, host, already);
     // Kept in the order the drawing uses them, up to the memory limit.
-    let mut kept_bytes = 0u64;
+    let mut kept_bytes = already;
     for (path, result) in missing.iter().zip(decoded) {
         match result {
             Ok(r) => {
@@ -184,9 +256,10 @@ fn over_limit(path: &str) -> String {
 
 /// Read and decode the image files `paths` of a drawing at `host`, a few at a time (decoding is
 /// what opening a drawing with large images waits for). The results are in the order of `paths`.
-fn decode_files(paths: &[&str], host: Option<&str>) -> Vec<std::result::Result<Raster, String>> {
-    // Decoded bytes so far, shared by the loaders: past the limit no further file is started.
-    let budget = Budget::default();
+fn decode_files(paths: &[&str], host: Option<&str>, already: u64) -> Vec<std::result::Result<Raster, String>> {
+    // Decoded bytes so far (`already` are kept from elsewhere), shared by the loaders: past the limit no further file is
+    // started.
+    let budget = Budget { spent: Mutex::new(Spent { decoded: already, decoding: 0 }), ..Budget::default() };
     let load = |path: &str| -> std::result::Result<Raster, String> {
         let mut decoding = budget.start().ok_or_else(|| format!("not loaded (more than {} MB of images)", MAX_LOADED_BYTES >> 20))?;
         let r = read_file(path, host).and_then(|bytes| decode(&bytes))?;
@@ -339,6 +412,61 @@ fn def_name(d: &Drawing, path: &str, wanted: &str) -> String {
 }
 
 const ID: &str = "imageattach";
+
+/// IMAGEFRAME `{value?}`: the drawing's raster image frame mode. It is a system variable first
+/// (SETVAR, GETVAR and AutoLISP's `setvar`/`getvar` reach it), so this command only reports it or
+/// hands the value to the same validation: there is no second store.
+fn run_imageframe(s: &mut Session, p: &Value) -> Result<Value> {
+    // No `value` asks for the mode; an explicit `null` is a value, and the setter refuses it.
+    let Some(v) = p.get("value") else { return frame_report(s) };
+    crate::sysvars::set(s, "IMAGEFRAME", v)?;
+    s.touch();
+    frame_report(s)
+}
+
+fn frame_report(s: &Session) -> Result<Value> {
+    let value = crate::sysvars::get(s, "IMAGEFRAME").unwrap_or_else(|| json!(1));
+    let n = value.as_i64().unwrap_or(1);
+    Ok(json!({ "value": value, "message": format!("<Imageframe {n}>") }))
+}
+
+/// IMAGEFRAME at the command line: "Enter image frame setting or [0/1/2] <1>".
+#[derive(Default)]
+struct ImageframeM;
+
+impl Interactive for ImageframeM {
+    fn name(&self) -> &'static str {
+        "IMAGEFRAME"
+    }
+    fn prompt(&self, s: &Session) -> Prompt {
+        let current = crate::sysvars::get(s, "IMAGEFRAME").map_or_else(|| "1".to_string(), |v| v.to_string());
+        // Not a number-only prompt: a wrong entry is reported by the command, as SETVAR's value
+        // prompt reports it, instead of being refused before it reaches the variable.
+        Prompt::new("Enter image frame setting", Accept { number: true, ..Accept::TEXT }).kw(&["0", "1", "2"]).default(current)
+    }
+    fn input(&mut self, s: &mut Session, i: Input) -> Result<Step> {
+        let text = match i {
+            Input::Enter => return Ok(Step::Done),
+            Input::Text(t) | Input::Keyword(t) => t,
+            Input::Cancel => return Ok(Step::Cancel),
+            _ => return Ok(Step::Continue),
+        };
+        let Ok(n) = text.trim().parse::<i64>() else {
+            s.echo("Invalid value: enter 0, 1 or 2.".to_string());
+            return Ok(Step::Continue);
+        };
+        match crate::sysvars::set(s, "IMAGEFRAME", &json!(n)) {
+            Ok(()) => {
+                s.touch();
+                Ok(Step::Done)
+            }
+            Err(e) => {
+                s.echo(e.to_string());
+                Ok(Step::Continue)
+            }
+        }
+    }
+}
 
 pub(crate) fn run_imageattach(s: &mut Session, p: &Value) -> Result<Value> {
     let path = str_param(p, "path").map(str::trim).filter(|x| !x.is_empty()).ok_or_else(|| bad(ID, "`path` is required"))?.to_string();
@@ -511,8 +639,20 @@ mod tests {
     #[test]
     fn decode_files_finishes_when_every_file_fails() {
         let paths = ["a.png", "b.png", "c.png", "d.png", "e.png", "f.png"];
-        let results = decode_files(&paths, None);
+        let results = decode_files(&paths, None, 0);
         assert_eq!(results.len(), paths.len());
         assert!(results.iter().all(std::result::Result::is_err), "none of these files exists");
+    }
+
+    /// The pictures of OLE objects count against the limit the image files share: with it already used up, no file is
+    /// started, and the refusal says why (not that the file is missing).
+    #[test]
+    fn bytes_kept_by_ole_pictures_count_against_the_image_limit() {
+        let results = decode_files(&["a.png"], None, MAX_LOADED_BYTES + 1);
+        let reason = results.into_iter().next().and_then(std::result::Result::err).unwrap_or_default();
+        assert!(reason.contains("more than"), "{reason}");
+        let results = decode_files(&["a.png"], None, 0);
+        let reason = results.into_iter().next().and_then(std::result::Result::err).unwrap_or_default();
+        assert!(!reason.contains("more than"), "{reason}");
     }
 }

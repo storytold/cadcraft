@@ -9,6 +9,7 @@
 
 pub mod clip;
 mod dim;
+pub mod emf;
 mod fill;
 mod hatch;
 mod linetype;
@@ -135,14 +136,19 @@ struct Builder<'a> {
     opts: &'a Options,
     /// Plotting: skip layers marked "do not plot".
     plotting: bool,
+    /// Selection-only: keep what an object draws straight and leave curves out, rather than
+    /// drawing their chords (see [`build_straight_entities_in_viewport`]).
+    straight: bool,
     /// The plot style table drawn with.
     styles: Option<&'a plotstyle::Styler>,
     /// Named plot style (table index) of the entity being drawn.
     named: Option<usize>,
     /// The block-expansion budget shared by the parts of a list built in parallel.
     shared_budget: Option<&'a std::sync::atomic::AtomicUsize>,
-    /// Transparency (percent) of the entity being drawn.
+    /// Transparency (percent) of the entity being drawn, with its locked-layer or REFEDIT fade.
     transparency: u8,
+    /// Its own transparency, without the fade: what its masks draw with (see [`Builder::mask`]).
+    own_transparency: u8,
     /// Points (polyline vertices and triangle corners) the whole build has charged so far, shared
     /// by every part of it: the parts built in parallel, XCLIP parts and viewport contents.
     points: &'a std::sync::atomic::AtomicUsize,
@@ -161,6 +167,9 @@ struct Builder<'a> {
     loops: &'a std::sync::OnceLock<loops::BlockLoops>,
     /// While a reference is edited in place: what is drawn faded ([`Fade::of`]).
     fade: Option<&'a Fade>,
+    /// The picture key of each OLE object met so far by this builder, by the address of its tags: a key hashes the whole
+    /// object, and the entities of a block are the same ones in every copy of it.
+    ole_keys: std::rc::Rc<std::cell::RefCell<std::collections::HashMap<usize, Option<cadcraft_doc::OleKey>>>>,
 }
 
 /// While a reference is edited in place (REFEDIT), everything outside the working set is drawn
@@ -492,6 +501,16 @@ impl<'a> Builder<'a> {
             len: 4,
         });
     }
+    /// Make primitive `n`, just drawn, a mask (if it was drawn). A mask draws with the object's
+    /// own transparency, never with a locked-layer or REFEDIT fade: a faded mask still hides what
+    /// is under it.
+    fn mask(&mut self, n: usize) {
+        let own = self.own_transparency;
+        if let Some(p) = self.list.prims.get_mut(n) {
+            p.kind = Kind::Mask;
+            p.transparency = own;
+        }
+    }
     fn tris(&mut self, ctx: &Ctx, color: Ink, tris: &[Vec2]) {
         self.tris_at(ctx, color, tris, ctx.xf);
     }
@@ -629,10 +648,12 @@ impl<'a> Builder<'a> {
             list,
             opts: self.opts,
             plotting: self.plotting,
+            straight: self.straight,
             styles: self.styles,
             named: self.named,
             shared_budget: self.shared_budget,
             transparency: self.transparency,
+            own_transparency: self.own_transparency,
             points: self.points,
             max_points: self.max_points,
             prims: self.prims,
@@ -641,6 +662,7 @@ impl<'a> Builder<'a> {
             max_dashes: self.max_dashes,
             loops: self.loops,
             fade: self.fade,
+            ole_keys: self.ole_keys.clone(),
         }
     }
     /// Whether block `to` leads back to block `from` in `d`, the drawing being built (see
@@ -774,7 +796,7 @@ mod viewports;
 pub use dim_block::dim_block_entities;
 pub use dim_draw::{dim_text, dimension_in, dimension_in_space};
 pub use display::{DImage, DPrim, DisplayList, Kind, MAX_TRANSPARENCY, NO_LAYER, PlotText, VIEWPORT_CONTENT, alpha};
-pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot};
+pub use pipeline::{Options, build, build_entities, build_entities_in_viewport, build_plot, build_straight_entities_in_viewport};
 use props::{default_lineweight, resolve_common};
 use text_entity::text_style;
 pub use text_entity::{fitted_text_entity, layout_mtext_entity, place_text_entity, style_font, text_align};
