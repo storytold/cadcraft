@@ -356,6 +356,7 @@ pub const NO_FILES: &[&str] = &[
     "layer.set",
     "layer.current",
     "layer.delete",
+    "copytolayer",
     "laymcur",
     "laymch",
     "setbylayer",
