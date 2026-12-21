@@ -6,10 +6,13 @@
 //! - once the pointer leaves the tolerance a timer starts; a button still down [`DRAG_DELAY`]
 //!   later is a drag (a selection window the press opened closes where the button comes up);
 //! - returning within the selection-window tolerance resets the timer; a button that comes up
-//!   there or before the delay was a click (the window waits for the next press).
+//!   there or before the delay was a click (the window waits for the next press);
+//! - a button that comes up [`SWEEP_DISTANCE`] or more from the press was a drag however soon: a
+//!   fast sweep is over before the timer runs out (#2092).
 //!
 //! The timer starts on leaving the tolerance, not on the press: pressing, holding still and then
-//! moving and letting go quickly is still a click, as in AutoCAD.
+//! moving a short way and letting go quickly is still a click, as in AutoCAD.
+//! A click made while the mouse moves fast enough to end [`SWEEP_DISTANCE`] away is a drag.
 //!
 //! A press on a grip with no command running ([`Press::on_grip`]) is the exception: the grip is
 //! clicked when the button comes up within [`TOLERANCE`] of the press, however long it was held
@@ -23,6 +26,11 @@ pub(crate) const TOLERANCE: f32 = 6.0;
 const WINDOW_TOLERANCE: f32 = 12.0;
 /// How long (seconds) the button must stay down outside the tolerance for the press to be a drag.
 pub(crate) const DRAG_DELAY: f64 = 0.25;
+/// How far (points) from the press the button may come up for the press to be a drag whatever
+/// the time held (#2092). A fast sweep across the drawing is over before [`DRAG_DELAY`] runs out;
+/// a click made while the mouse moves drifts less (the moving clicks the tests make that open or
+/// close a window end 15 to 45 points from the press), so a release this far away was a drag.
+pub(crate) const SWEEP_DISTANCE: f32 = 150.0;
 
 /// A primary-button press being held.
 #[derive(Clone, Copy, Debug)]
@@ -70,10 +78,12 @@ impl Press {
         }
     }
 
-    /// Whether the button coming up at `pos` at time `now` ends a drag rather than a click.
+    /// Whether the button coming up at `pos` at time `now` ends a drag rather than a click: the
+    /// pointer has been outside the tolerance for [`DRAG_DELAY`], or it is [`SWEEP_DISTANCE`] or
+    /// more from the press.
     pub(crate) fn released_as_drag(&mut self, pos: Pos2, now: f64) -> bool {
         self.moved(pos, now);
-        self.left_at.is_some_and(|t| now - t >= DRAG_DELAY)
+        self.left_at.is_some_and(|t| now - t >= DRAG_DELAY) || pos.distance(self.origin) >= SWEEP_DISTANCE
     }
 }
 
@@ -132,6 +142,23 @@ mod tests {
         p.moved(pos2(115.0, 100.0), 1.0);
         p.moved(pos2(200.0, 150.0), 1.1);
         assert!(p.released_as_drag(pos2(250.0, 160.0), 1.0 + DRAG_DELAY));
+    }
+
+    #[test]
+    fn a_fast_sweep_far_from_the_press_is_a_drag_before_the_delay() {
+        // 1 frame, and 5 frames: both well under DRAG_DELAY.
+        let mut p = Press::new(pos2(100.0, 100.0), true);
+        assert!(p.released_as_drag(pos2(100.0 + SWEEP_DISTANCE, 100.0), 1.0));
+        let mut p = Press::new(pos2(100.0, 100.0), true);
+        p.moved(pos2(150.0, 150.0), 1.0);
+        assert!(p.released_as_drag(pos2(400.0, 300.0), 1.0 + 5.0 / 60.0));
+    }
+
+    #[test]
+    fn a_release_just_inside_the_sweep_distance_is_still_a_click() {
+        let mut p = Press::new(pos2(100.0, 100.0), true);
+        p.moved(pos2(150.0, 100.0), 1.0);
+        assert!(!p.released_as_drag(pos2(100.0 + SWEEP_DISTANCE - 1.0, 100.0), 1.05));
     }
 
     #[test]

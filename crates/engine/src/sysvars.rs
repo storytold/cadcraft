@@ -32,6 +32,7 @@ const SESSION_VARS: &[&str] = &[
     "SNAPTYPE",
     "AUTOSNAP",
     "QNEWTEMPLATE",
+    "DIMLAYER",
     "GRIDMODE",
     "SNAPMODE",
     "SNAPSTYL",
@@ -73,6 +74,7 @@ const SESSION_VARS: &[&str] = &[
     "FILEDIA",
     "PICKADD",
     "COPYMODE",
+    "PROXYOBJECTSIMPORT",
     "PICKDRAG",
     "PICKSTYLE",
     "GROUPDISPLAYMODE",
@@ -113,15 +115,15 @@ const DOLLAR_VARS: &[&str] = &["DIMASO", "TEXTEVAL", "REGENMODE", "POPUPS"];
 /// typed at the command line arrives as text and goes through [`typed_value`] first.
 const NUMBER_ONLY: &[&str] = &["DIMASO", "TEXTEVAL", "REGENMODE"];
 
-/// The value of `text` typed at a SETVAR prompt for `name`: typed digits are a number for the
-/// [`NUMBER_ONLY`] variables. Anything else stays text.
+/// Convert a typed SETVAR reply to an integer for [`NUMBER_ONLY`] and integer-mode variables
+/// such as IMAGEFRAME. Other replies keep their original text.
 pub(crate) fn typed_value(name: &str, text: String) -> Value {
-    if NUMBER_ONLY.contains(&bare_name(name).as_str())
-        && let Ok(number) = text.trim().parse::<i64>()
-    {
-        return json!(number);
+    let n = bare_name(name);
+    let number = if NUMBER_ONLY.contains(&n.as_str()) { text.trim().parse().ok() } else { table::typed_int(&n, &text) };
+    match number {
+        Some(number) => json!(number),
+        None => Value::String(text),
     }
-    Value::String(text)
 }
 
 /// `name` trimmed and upper case, without the `$` those names take. Every other name keeps the
@@ -205,6 +207,7 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "FILEDIA" => json!(i32::from(st.filedia)),
         "PICKADD" => json!(i32::from(st.pickadd)),
         "COPYMODE" => json!(i32::from(st.copymode)),
+        "PROXYOBJECTSIMPORT" => json!(i32::from(st.proxy_objects_import)),
         "PICKDRAG" => json!(i32::from(st.pickdrag) * 2),
         "PICKSTYLE" => json!(st.pickstyle),
         "GROUPDISPLAYMODE" => json!(st.groupdisplaymode),
@@ -262,6 +265,8 @@ pub fn get(s: &Session, name: &str) -> Option<Value> {
         "BLOCKEDITOR" => json!(i32::from(s.state().is_ok_and(|d| d.block_edit.is_some()))),
         // The template NEW/QNEW start from (a profile setting, like FONTALT; "" = none).
         "QNEWTEMPLATE" => json!(s.settings.qnewtemplate),
+        // The layer new dimensions go on (a profile setting; "" = the current layer).
+        "DIMLAYER" => json!(s.settings.dimlayer),
         "CTAB" => json!(s.state().map(|d| d.space.tab_name().to_string()).unwrap_or_default()),
         // UNDO state of the drawing: Control/Auto/group bits and the number of marks.
         "UNDOCTL" => json!(s.state().ok()?.undo_ctl.bits()),
@@ -334,6 +339,15 @@ fn dimassoc(s: &Session) -> Option<i64> {
 fn as_bool(v: &Value) -> Option<bool> {
     v.as_bool().or_else(|| v.as_i64().map(|i| i != 0)).or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()).map(|i| i != 0))
 }
+/// A DIMLAYER value as the setting keeps it: exactly "" or "." is the current layer, anything else
+/// must be a valid layer name and is kept as typed, as LAYER keeps the names it makes.
+pub(crate) fn dim_layer_name(text: &str) -> Option<String> {
+    if text.is_empty() || text == "." {
+        return Some(String::new());
+    }
+    crate::cmd::valid_layer_name(text).then(|| text.to_string())
+}
+
 /// QPMODE is -1/0 (off), 1 or 2 (on) in AutoCAD; booleans work too.
 fn as_i(v: &Value) -> Option<i64> {
     v.as_i64().or_else(|| v.as_bool().map(i64::from)).or_else(|| v.as_str().and_then(|s| s.trim().parse::<i64>().ok()))
@@ -450,6 +464,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
             st.otrack = bits & 16 != 0;
         }
         "QNEWTEMPLATE" => st.qnewtemplate = crate::cmd::file::clean_template(v.as_str().ok_or_else(bad)?),
+        "DIMLAYER" => st.dimlayer = dim_layer_name(v.as_str().ok_or_else(bad)?).ok_or_else(bad)?,
         "POLARANG" => st.polarang = as_f64(v).filter(|a| *a > 0.0).ok_or_else(bad)?.to_radians(),
         "GRIDMODE" => st.gridmode = as_bool(v).ok_or_else(bad)?,
         "SNAPMODE" => st.snapmode = as_bool(v).ok_or_else(bad)?,
@@ -504,6 +519,7 @@ pub fn set(s: &mut Session, name: &str, v: &Value) -> Result<()> {
         "FILEDIA" => st.filedia = small(v, 1).ok_or_else(bad)? == 1,
         "PICKADD" => st.pickadd = as_bool(v).ok_or_else(bad)?,
         "COPYMODE" => st.copymode = small(v, 1).ok_or_else(bad)? == 1,
+        "PROXYOBJECTSIMPORT" => st.proxy_objects_import = small(v, 2).ok_or_else(bad)?,
         "PICKDRAG" => st.pickdrag = as_i(v).filter(|b| matches!(b, 0 | 2)).map(|b| b == 2).ok_or_else(bad)?,
         "PICKSTYLE" => st.pickstyle = as_i(v).filter(|b| (0..=3).contains(b)).and_then(|b| u8::try_from(b).ok()).ok_or_else(bad)?,
         "GROUPDISPLAYMODE" => st.groupdisplaymode = small(v, 2).ok_or_else(bad)?,
