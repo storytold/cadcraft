@@ -923,7 +923,8 @@ struct PressContext {
 /// (#1001, #815): each press among this frame's events places its point, picks its object or sets a
 /// selection window's corner at once. What the pointer does while the button is held only decides
 /// whether the press becomes a drag ([`press`]): a drag closes the window its press opened where
-/// the button comes up; after a click the window waits for the next press. A press on a grip
+/// the button comes up, or far from where it went down whatever the time held ([`press::SWEEP_DISTANCE`]);
+/// after a click the window waits for the next press. A press on a grip
 /// (idle) clicks the grip when the button comes up near it, however long it was held (#2813).
 /// Presses while ZOOM Realtime runs are left to the clicks in [`show`]. Returns whether a press
 /// handled here was released this frame (its click must not count again).

@@ -23,6 +23,7 @@ mod drafting_polar_increment;
 mod drafting_settings_scroll;
 mod drafting_spacing;
 mod drawing_tab_keys;
+mod fast_drag;
 mod file_tab_close;
 mod file_tab_titles;
 mod flatpak_updates;
