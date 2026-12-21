@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use super::corpus::{CorpusReport, FileReport, RouteReport};
+use super::corpus::{CorpusReport, FileReport, KEEP_FAILED_NOTE, RouteReport};
 use super::{Category, Tally};
 
 /// The baseline file format this build reads and writes.
@@ -199,7 +199,9 @@ fn crashes(f: &FileReport, v: &mut Verdict) {
         if is_crash(&r.save_error) || is_crash(&r.reopen_error) {
             v.regressions.push(format!("{} ({}): CADCraft panicked", f.path, r.route));
         }
-        for n in r.reopen_notes.iter().filter(|n| is_crash_note(n)) {
+        // A note on a kept file that could not be written is the harness's, and its path may
+        // carry panic text: only the reader's notes on a reopen are looked at.
+        for n in r.reopen_notes.iter().filter(|n| !n.starts_with(KEEP_FAILED_NOTE) && is_crash_note(n)) {
             v.regressions.push(format!("{} ({}): CADCraft panicked reopening it ({n})", f.path, r.route));
         }
     }

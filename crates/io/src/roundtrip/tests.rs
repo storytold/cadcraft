@@ -1089,3 +1089,25 @@ fn a_panic_noted_only_when_a_saved_file_is_reopened_is_a_panic() {
     let (reg, _) = verdict(&Baseline::from_report(&r), &r);
     assert_eq!(reg.len(), 1, "{reg:?}");
 }
+
+/// A saved file that cannot be kept is the harness's note, not the reader's: its path names a
+/// panic text here, and the route still reopened, so it is not reported as a panic.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_keep_failure_whose_path_names_a_panic_is_not_a_panic() {
+    use baseline::Baseline;
+    use corpus::{Format, round_trip};
+    let d = scratch_dir("keep-failed");
+    // The keep folder is a file, so the saved file cannot be written into it.
+    let blocker = d.join("not-a-folder");
+    std::fs::write(&blocker, b"x").unwrap();
+    let keep = blocker.join("application record conversion failed.dxf.roundtrip.dxf");
+    let r = round_trip(&drawing(), Format::Dxf, Format::Dxf, &Options::default(), Some(&keep));
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(r.reopen_error.is_none(), "{r:#?}");
+    assert!(r.reopen_notes.iter().any(|n| n.starts_with(corpus::KEEP_FAILED_NOTE)), "{:?}", r.reopen_notes);
+    let mut report = baseline_report();
+    report.files[0].routes[0] = r;
+    let (reg, _) = verdict(&Baseline::from_report(&report), &report);
+    assert!(reg.is_empty(), "{reg:?}");
+}
