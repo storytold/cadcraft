@@ -94,7 +94,10 @@ pub fn profile(s: &Session) -> Value {
 pub const DRAWING_VARS: &[&str] = &["SNAPUNIT", "GRIDUNIT"];
 
 /// Set the profile variables named in `values` (an object; other keys are refused). All or
-/// nothing: one bad name or value leaves every setting, and the drawing, as they were.
+/// nothing: one bad name or value leaves every setting, and the drawing, as they were. Values are
+/// taken as given: the rule for old profiles in [`restore`] (AUTOSNAP without APBOX keeps the
+/// tooltip) does not apply, as Options ▸ Drafting writes AUTOSNAP alone when one of its boxes
+/// changes, and turning the tooltip off there must stick.
 /// A change to drawing spacing must wait for an interactive command or paused LISP routine to finish.
 pub fn apply(s: &mut Session, values: &Value) -> Result<()> {
     let Some(obj) = values.as_object() else { return Err(bad("options", "expected an object of profile variables")) };
@@ -331,5 +334,8 @@ mod tests {
         reset(&mut new);
         assert!(new.settings.autosnap_tooltip && !new.settings.apbox);
         assert_eq!(new.settings.autosnap(), Settings::default().autosnap());
+        // Setting AUTOSNAP alone, as the Drafting tab does for one box, takes it as written.
+        apply(&mut new, &json!({"AUTOSNAP": 61})).unwrap();
+        assert!(!new.settings.autosnap_tooltip, "the tooltip turned off stays off");
     }
 }

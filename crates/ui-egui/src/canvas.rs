@@ -680,8 +680,10 @@ fn paint_pointer_overlay(frame: &mut CanvasPaint<'_>, paper_rect: Option<Rect>, 
             let (at, ink) = crosshair_spot(app, &xf, hp, paper_rect, &t, surround);
             let picking = app.session.picking_objects() && app.session.pending_window.is_none();
             draw_crosshair(app, painter, rect, at, picking, ink);
+            // Around the pointer, which the snap search measures from, not the crosshair the
+            // magnet holds on the snap point: the box shows how far the search reaches.
             if aperture_box_shown(app) {
-                draw_aperture_box(painter, at, app.session.settings.aperture, ink);
+                draw_aperture_box(painter, hp, app.session.settings.aperture, ink);
             }
             if app.canvas.cycle_badge && app.canvas.cycle.is_none() {
                 cycle_badge(painter, hp);

@@ -1,6 +1,6 @@
 //! AutoSnap settings (AUTOSNAP bits, APBOX): the magnet holds the crosshair on the snap point,
-//! the aperture box frames it, the marker and the tooltip can be turned off, and Options ▸
-//! Drafting offers them all.
+//! the aperture box shows the search's reach around the pointer, the marker and the tooltip can
+//! be turned off, and Options ▸ Drafting offers them all.
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{Common, Drawing, EntityKind, Line, Space};
@@ -73,6 +73,21 @@ fn collect(shape: &Shape, rects: &mut Vec<(Rect, egui::Color32)>, text: &mut Str
     }
 }
 
+/// Where the crosshair's vertical arms were painted in the last frame: the x of each vertical
+/// segment at least 10 pixels long.
+fn crosshair_xs(h: &Harness<'_, CadApp>) -> Vec<f32> {
+    fn walk(shape: &Shape, xs: &mut Vec<f32>) {
+        match shape {
+            Shape::LineSegment { points: [a, b], .. } if (a.x - b.x).abs() < 0.01 && (a.y - b.y).abs() >= 10.0 => xs.push(a.x),
+            Shape::Vec(v) => v.iter().for_each(|s| walk(s, xs)),
+            _ => {}
+        }
+    }
+    let mut xs = Vec::new();
+    h.output().shapes.iter().for_each(|s| walk(&s.shape, &mut xs));
+    xs
+}
+
 /// The stroked, unfilled rectangles and the text painted in the last frame.
 fn painted(h: &Harness<'_, CadApp>) -> (Vec<(Rect, egui::Color32)>, String) {
     let (mut rects, mut text) = (Vec::new(), String::new());
@@ -88,7 +103,7 @@ fn aperture_box(h: &Harness<'_, CadApp>, pos: Pos2) -> Option<Rect> {
 }
 
 #[test]
-fn magnet_holds_the_crosshair_on_the_snap_point_and_the_aperture_box_frames_it() {
+fn magnet_holds_the_crosshair_on_the_snap_point_and_the_aperture_box_stays_round_the_pointer() {
     let mut h = harness();
     setvar(&mut h, "APBOX", json!(1));
     h.state_mut().cmdline("line");
@@ -98,19 +113,22 @@ fn magnet_holds_the_crosshair_on_the_snap_point_and_the_aperture_box_frames_it()
     assert_eq!(hit.mode, mode::END);
     let snap_px = h.state().canvas.xf.unwrap().to_screen(hit.point);
 
-    // Magnet on (the default): the aperture box, drawn around the crosshair, sits on the snap point.
+    // Magnet on (the default): the crosshair sits on the snap point; the aperture box stays round
+    // the pointer, where the search that found the snap is measured from.
     shot(&mut h, "magnet-on");
+    let near = |xs: Vec<f32>, x: f32| xs.iter().any(|v| (v - x).abs() < 0.75);
+    assert!(near(crosshair_xs(&h), snap_px.x) && !near(crosshair_xs(&h), pos.x), "crosshair on the snap at {snap_px:?}");
     let b = aperture_box(&h, pos).expect("APBOX draws the aperture box at a point prompt");
-    assert!(b.center().distance(snap_px) < 0.75, "box {b:?} on the snap at {snap_px:?}");
-    assert!(b.center().distance(pos) > 2.0, "not under the mouse at {pos:?}");
+    assert!(b.center().distance(pos) < 0.75, "box {b:?} round the pointer at {pos:?}");
 
     // Magnet off: the crosshair stays under the mouse while the marker still shows the snap.
     let bits = h.state().session.settings.autosnap() & !4;
     setvar(&mut h, "AUTOSNAP", json!(bits));
     assert!(h.state().canvas.snap.is_some(), "the snap still holds the pick");
     shot(&mut h, "magnet-off");
-    let b = aperture_box(&h, pos).expect("the box follows the crosshair");
-    assert!(b.center().distance(pos) < 0.75, "box {b:?} under the mouse at {pos:?}");
+    assert!(near(crosshair_xs(&h), pos.x), "crosshair under the mouse at {pos:?}");
+    let b = aperture_box(&h, pos).expect("the box stays round the pointer");
+    assert!(b.center().distance(pos) < 0.75, "box {b:?} round the pointer at {pos:?}");
 
     // No box without APBOX, and none outside a point prompt.
     setvar(&mut h, "APBOX", json!(0));

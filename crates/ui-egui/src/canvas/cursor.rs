@@ -180,8 +180,8 @@ pub(super) fn effective_point(app: &mut CadApp, raw: Vec2, xf: &Xf, ctx: &egui::
 /// Where the crosshair is drawn for the pointer at `hover`: on the object snap point while the
 /// AutoSnap magnet (AUTOSNAP bit 4) holds the cursor there, or on the grid point snap mode holds the
 /// cursor on at a point prompt, so it steps from grid point to grid point; at the pointer otherwise.
-/// With the magnet off the crosshair stays under the mouse, and only the marker shows where the
-/// pick will land.
+/// With the magnet off the crosshair goes where it would without an object snap (the grid point
+/// with snap mode on, else the pointer), and only the marker shows where the pick will land.
 pub(super) fn crosshair_at(app: &CadApp, xf: &Xf, hover: Pos2) -> Pos2 {
     let magnet = app.session.settings.autosnap_magnet && app.canvas.snap.is_some();
     let held = if magnet { app.canvas.cursor } else { app.canvas.grid };
@@ -263,7 +263,8 @@ pub(super) fn override_cursor(app: &mut CadApp, raw: Vec2, xf: &Xf) {
 }
 
 /// The aperture box (APBOX) shows while a point prompt runs object snaps: a square of APERTURE
-/// pixels around the crosshair's centre, the reach of the snap search. A one-off override
+/// pixels around the pointer, the reach of the snap search, which is measured from the pointer
+/// even while the magnet holds the crosshair on a snap point. A one-off override
 /// (`END`, `NON`) decides for its pick, as it does in [`override_cursor`]: `END` shows the box
 /// while F3 has the running snaps off, `NON` hides it while they are on.
 pub(super) fn aperture_box_shown(app: &CadApp) -> bool {
@@ -276,7 +277,7 @@ pub(super) fn aperture_box_shown(app: &CadApp) -> bool {
         && app.session.current_prompt().is_some_and(|p| cadcraft_engine::pointmod::accepts(&p))
 }
 
-/// The aperture box around `at`, in the crosshair's colour.
+/// The aperture box around `at` (the pointer), in the crosshair's colour.
 pub(super) fn draw_aperture_box(p: &egui::Painter, at: Pos2, aperture: f64, ink: Color32) {
     let half = aperture as f32;
     if half.is_finite() && half >= 1.0 {

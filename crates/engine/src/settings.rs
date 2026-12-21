@@ -170,8 +170,8 @@ pub struct Settings {
     pub autosnap_magnet: bool,
     /// AUTOSNAP bit 32: the AutoTrack tooltips (polar, object snap tracking, ortho).
     pub autotrack_tooltip: bool,
-    /// APBOX: the aperture box is drawn around the crosshair while object snaps run at a point
-    /// prompt.
+    /// APBOX: the aperture box is drawn around the pointer while object snaps run at a point
+    /// prompt, the reach of the snap search.
     pub apbox: bool,
 }
 
