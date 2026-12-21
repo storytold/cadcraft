@@ -566,4 +566,21 @@ mod tests {
         }
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn commands_file_rejects_oversized_file_before_running() {
+        let dir = scratch_dir("commands-oversize");
+        let huge = dir.join("huge.json");
+        let saved = dir.join("should-not-exist.dxf");
+        std::fs::write(&huge, vec![b' '; run::MAX_COMMANDS_FILE_BYTES + 1]).unwrap();
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        assert_eq!(run(["run", "--commands", huge.to_str().unwrap(), "--save", saved.to_str().unwrap()], &mut out, &mut err), 2);
+        let msg = String::from_utf8_lossy(&err);
+        let limit = run::MAX_COMMANDS_FILE_BYTES.to_string();
+        assert!(msg.contains("--commands") && msg.contains("huge.json") && msg.contains(&limit), "{msg}");
+        assert!(out.is_empty());
+        assert!(!saved.exists(), "nothing is saved when --commands exceeds the size limit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

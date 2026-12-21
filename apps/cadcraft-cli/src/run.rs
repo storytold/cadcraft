@@ -158,32 +158,45 @@ enum Ready {
     Cmd(CmdStep),
 }
 
+/// Maximum `--commands` file size read into memory (16 MiB, matching `roundtrip::baseline::MAX_BYTES`).
+pub(crate) const MAX_COMMANDS_FILE_BYTES: usize = 16 << 20;
+
 /// Read a `--commands` file: a UTF-8 (optionally BOM-prefixed) JSON array of
 /// `{"command": "...", "params": {...}}` entries. `params` defaults to `{}` when absent; when
 /// present it must be a JSON object. Paths inside `params` are handed to the commands as written,
 /// so they resolve against the current working directory like `--cmd` paths.
 fn load_commands(path: &Path) -> Result<Vec<CmdStep>, RunError> {
     let error = |message: String| RunError::Commands { path: path.to_path_buf(), message };
-    let bytes = std::fs::read(path).map_err(|source| RunError::ReadCommands { path: path.to_path_buf(), source })?;
-    let bytes = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
-    let text = std::str::from_utf8(bytes).map_err(|_| error("the file is not valid UTF-8".into()))?;
-    let value: Value = serde_json::from_str(text).map_err(|e| error(format!("invalid JSON: {e}")))?;
-    let entries = value.as_array().ok_or_else(|| error("expected a JSON array of {\"command\": string, \"params\": object} entries".into()))?;
+    let bytes = cadcraft_engine::capped_read::read_capped(path, MAX_COMMANDS_FILE_BYTES)
+        .map_err(|source| RunError::ReadCommands { path: path.to_path_buf(), source })?;
+    let value: Value = {
+        let stripped = bytes.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(&bytes);
+        let text = std::str::from_utf8(stripped).map_err(|_| error("the file is not valid UTF-8".into()))?;
+        serde_json::from_str(text).map_err(|e| error(format!("invalid JSON: {e}")))?
+    };
+    drop(bytes);
+    let Value::Array(entries) = value else {
+        return Err(error("expected a JSON array of {\"command\": string, \"params\": object} entries".into()));
+    };
     let mut out = Vec::with_capacity(entries.len());
-    for (i, entry) in entries.iter().enumerate() {
-        let obj = entry.as_object().ok_or_else(|| error(format!("entry [{i}]: expected a JSON object")))?;
-        let command = obj
-            .get("command")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|c| !c.is_empty())
-            .ok_or_else(|| error(format!("entry [{i}]: `command` must be a non-empty string")))?;
-        let params = match obj.get("params") {
+    for (i, entry) in entries.into_iter().enumerate() {
+        let Value::Object(mut obj) = entry else {
+            return Err(error(format!("entry [{i}]: expected a JSON object")));
+        };
+        let Some(Value::String(raw)) = obj.remove("command") else {
+            return Err(error(format!("entry [{i}]: `command` must be a non-empty string")));
+        };
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(error(format!("entry [{i}]: `command` must be a non-empty string")));
+        }
+        let id = if trimmed.len() == raw.len() { raw } else { trimmed.to_string() };
+        let params = match obj.remove("params") {
             None => Value::Object(serde_json::Map::new()),
-            Some(Value::Object(m)) => Value::Object(m.clone()),
+            Some(v @ Value::Object(_)) => v,
             Some(_) => return Err(error(format!("entry [{i}]: `params` must be a JSON object"))),
         };
-        out.push(CmdStep { id: command.to_string(), params });
+        out.push(CmdStep { id, params });
     }
     Ok(out)
 }
