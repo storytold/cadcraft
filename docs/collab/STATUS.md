@@ -2002,3 +2002,29 @@
   Восстановление `.github` веток к main парковано
   (`cadcraft-3937-4091-restore-github-20261221`, blocked-platform, recheck
   2026-12-24).
+
+## 5.76 — 2026-12-21 — дрейф `main` `77c3a2e4` (DATALINK UTF-16/codepage, ATTIN test) сведён в #3937 и #4091
+
+- `origin/main` `77c3a2e4` (+4 после `8b64009b`: `16b2be8c` DATALINK читает
+  связанный файл в UTF-16 или Windows code page; `2ad607fe` ATTIN test —
+  unmarked UTF-16 отклонён декодером; 3 файла +38/−5 в `crates/engine`;
+  `.github`/пины/`Cargo.*` не затронуты). `merge-tree --write-tree` rc=0 для
+  обеих форк-голов `f131c7e3`/`b63931e4`.
+- `feat/collab-adapter-cadcraft`: merge `--no-ff` `184fa5af` (родители
+  `f131c7e3`, `77c3a2e4`), конфликтов нет; `.github` diff к форк-голове пуст;
+  пины `83724dbd`/`85856141` и `Cargo.toml`/`Cargo.lock` не тронуты;
+  `merge-tree HEAD origin/main` rc=0, behind 0.
+- `fix/rename-cascade`: merge `--no-ff` `2698196a` (родители `b63931e4`,
+  `77c3a2e4`), конфликтов нет; `.github` diff пуст, пины/`Cargo.*` не тронуты;
+  merge-tree rc=0, behind 0.
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на
+  `184fa5af` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm),
+  nextest 7816 passed, 24 skipped, 0 failed; на `2698196a` — 7/7 (без
+  collab-шага), nextest 7536 passed, 24 skipped, 0 failed.
+- Пуш в форк `copoka/cadcraft`: feat, `collab/integration` (truth, ff на docs
+  head), `fix/rename-cascade`; #3937/#4091 `MERGEABLE`/CHANGES_REQUESTED.
+  Восстановление `.github` веток к main парковано
+  (`cadcraft-3937-4091-restore-github-20261221`, blocked-platform, recheck
+  2026-12-24).
