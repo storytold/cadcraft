@@ -349,9 +349,11 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
         // Scaling can spread the origins along the dimension while shifting both equally
         // across it. Carry only that shared normal displacement, keeping the signed gap.
         // Compare against dm (already transformed if selected), not the pre-command points.
+        let old_span = dm.p14.xy() - dm.p13.xy();
+        let new_span = nd.p14.xy() - nd.p13.xy();
         let axis = match dm.kind {
             DimKind::Linear { rotation } => Vec2::from_angle(rotation),
-            _ => (dm.p14.xy() - dm.p13.xy()).normalized(),
+            _ => old_span.normalized(),
         };
         let normal = axis.perp();
         let a = (nd.p13.xy() - dm.p13.xy()).dot(normal);
@@ -362,10 +364,16 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
         let roundoff = 8.0 * f64::EPSILON * magnitude;
         if a * b > 0.0
             && (a - b).abs() <= (1e-9 * (1.0 + a.abs())).max(roundoff)
-            && (!matches!(dm.kind, DimKind::Aligned) || (nd.p14.xy() - nd.p13.xy()).dot(axis) > 0.0)
+            // Either pick order is valid, but it must not reverse along the dimension axis.
+            && old_span.dot(axis) * new_span.dot(axis) > 0.0
         {
-            nd.defpt.x += normal.x * a;
-            nd.defpt.y += normal.y * a;
+            let shift = normal * a;
+            nd.defpt.x += shift.x;
+            nd.defpt.y += shift.y;
+            if nd.user_text_pos {
+                nd.text_mid.x += shift.x;
+                nd.text_mid.y += shift.y;
+            }
         }
     }
     if nd != *dm {
