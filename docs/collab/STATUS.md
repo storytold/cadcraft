@@ -1185,22 +1185,26 @@
 ## Next session
 
 1. Приёмка: 11/11 критериев `TASK.md` ✅ (`docs/collab/acceptance.md`);
-   инкременты 37–39 сданы (§5.51–§5.53): браузерная половина и приёмка в
-   Chromium, кадр снапшота в wire, ответ кабинета на commit страницы.
-   Истина `collab/integration` `083cb957` = `fork/feat/collab-adapter-cadcraft`;
-   `origin/main` `059c46f5`, behind — 0.
-2. PR #3937/#4091/#3935 — `MERGEABLE`, нерезолвнутых тредов 0 (§5.59).
-   Держать `MERGEABLE`; новые треды CodeRabbit закрывать проверкой по коду,
-   правкой с тестом, ответом и `resolve`; каждый пуш — новый прогон.
-3. Гейты `agents` (§5.44 env): `cargo xtask ci` на `f887f847` — 8/8, на
-   `2a281e80` — 7/7 (§5.59); docs-only изменения полного гейта не требуют.
+   инкременты 37–41 сданы (§5.51–§5.53, §5.61, §5.62): браузерная половина и
+   приёмка в Chromium, кадр снапшота в wire, ответ кабинета на commit,
+   `Texts` для TEXT/ATTDEF, словарь кабинета на `craft-cloud`.
+2. PR #3937/#4091 — `MERGEABLE` (форк-головы `f66d570d`/`3a31e0dc`);
+   ревью 2ez4gcx CHANGES_REQUESTED требует `.github` = main: локальные
+   merge-коммиты `9200ee64`/`3f3389fc` готовы, гейт 8/8, пуш в форк
+   отклонён workflow-scope (§5.68); нерезолвнутых тредов 0. #3935 `MERGED`
+   2026-12-19. Держать `MERGEABLE`; новые треды CodeRabbit закрывать
+   проверкой по коду, правкой с тестом, ответом и `resolve`.
+3. Гейты `agents` (§5.44 env): `cargo xtask ci` на `9200ee64` — 8/8 (§5.68);
+   docs-only изменения полного гейта не требуют.
 4. Внешние ожидания (одной строкой): `storytold/craft-libs` #8139/#8201,
-   #345 (`craft-crdt`), #8547 (`craft-structure`) OPEN — re-pin на
-   `storytold/craft-libs` ждёт их мержа (сейчас пин `83724dbd`, §5.44);
-   approve/мерж #3935/#3937/#4091 — мейнтейнер. `.github` без `workflow`
-   scope не пушится — пункт `fork-workflow-scope-cadcraft`.
+   #345 (`craft-crdt`), #8547 (`craft-structure`) OPEN — re-pin ждёт их
+   мержа (сейчас пин `83724dbd`); approve/мерж #3937/#4091 — мейнтейнер;
+   `.github` main без `workflow` scope не пушится — пункт
+   `fork-workflow-scope-cadcraft` (credential с workflow scope или кнопка
+   Update branch мейнтейнера; артефакт `.craft/artifacts/cadcraft/20261221/`).
 5. Следующий шаг — новый инкремент из очереди и RFC-0020; дрейф `main` —
-   merge-коммит при сдвиге `origin/main` (ADR-0021 §2).
+   merge-коммит при сдвиге `origin/main`, `.github` берётся деревом
+   `origin/main` (ADR-0021 §2, house rule 17).
 
 
 ## 5.44 — 2026-12-13 — re-pin craft-libs на merge-коммит `83724dbd`
@@ -1783,3 +1787,33 @@
   `MERGEABLE` на `3a31e0dc`; `feat/collab-adapter-cadcraft` и
   `collab/integration` (`893bd83b`), `.github`, пины и #3937/#3935 не
   тронуты.
+
+## 5.68 — 2026-12-21 — ревью 2ez4gcx: `.github` веток #3937 и #4091 возвращён к дереву `origin/main` `7bcc872f`
+
+- Must fix 2ez4gcx (CHANGES_REQUESTED: #3937 2026-12-19T21:36Z на `8beaf34f`,
+  #4091 2026-12-18T21:09Z на `2a281e80a`): merge-коммиты main деревом ветки
+  не принесли `.github` main — diff к `7bcc872f`: feat 14 файлов +8/−379, fix
+  15 файлов +8/−512 (удалены nightly-*, cache-prune/lockfile/notify-services;
+  урезаны release.yml, packaging-lint.yml; изменены sonarcloud/dependabot и
+  политика подписи).
+- Обе ветки: `.github` = дерево `origin/main` `7bcc872f` (`git rm -r .github;
+  git checkout origin/main -- .github`), merge-коммит с родителями old head и
+  `7bcc872f`: feat `9200ee64` (f66d570d), fix `3f3389fc` (3a31e0dc).
+  `git diff origin/main <head> -- .github` пуст; PR #4091 = `props.rs`,
+  `it/main.rs`, `rename_cascade.rs` (3 файла +222/−6); пины/`Cargo.toml`/
+  `Cargo.lock` не тронуты.
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR`, `CRAFT_I18N_DIR`): `cargo xtask ci`
+  на `9200ee64` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm).
+- Пуш в форк отклонён workflow-scope: `refusing to allow an OAuth App to
+  create or update workflow .github/workflows/actions.lock without workflow
+  scope` (HTTPS-токен и SSH deploy key `id_craft_fork_cadcraft`); API:
+  `update-branch` PR — 422 «There are no new commits on the base branch»,
+  `merges` форка `head=7bcc872f` — 404, `PATCH git/refs` — 404. Головы,
+  патчи и bundle — `.craft/artifacts/cadcraft/20261221/`; публикация =
+  credential с `workflow` scope или Update branch мейнтейнера (пункт
+  `fork-workflow-scope-cadcraft`).
+- #4091: 2 нерезолвнутых треда CodeRabbit (2026-12-21: `packaging-lint.yml`
+  фильтры, `release.yml` `macos-architectures`) сняты восстановлением дерева
+  main — ответы + resolve, нерезолвнутых 0. #3937/#4091 `MERGEABLE` на
+  форк-головах `f66d570d`/`3a31e0dc`; #3935 `MERGED` 2026-12-19.
