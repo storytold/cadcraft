@@ -1974,3 +1974,31 @@
   Восстановление `.github` веток к main парковано
   (`cadcraft-3937-4091-restore-github-20261221`, blocked-platform, recheck
   2026-12-24).
+
+## 5.75 — 2026-12-21 — дрейф `main` `8b64009b` (plot view twist, File > Exit, GPU origin tests) сведён в #3937 и #4091
+
+- `origin/main` `8b64009b` (+30 после `59126fd0`: plot model space в
+  saved/active view под twist — клип rotated polygon в PDF/SVG/preview,
+  PDFBOOK pages в plan, `Drawing::active_model_view_twist`; File > Exit #4352;
+  GPU origin stability tests; 19 файлов +983/−60 в `crates/doc`,
+  `crates/engine`, `crates/io`, `crates/render`, `crates/ui-egui`;
+  `.github`/пины/`Cargo.*` не затронуты). `merge-tree --write-tree` rc=0 для
+  обеих форк-голов `c7f74301`/`3d079f11`.
+- `feat/collab-adapter-cadcraft`: merge `--no-ff` `2b5bb3db` (родители
+  `c7f74301`, `8b64009b`), конфликтов нет; `.github` diff к форк-голове пуст;
+  пины `83724dbd`/`85856141` и `Cargo.toml`/`Cargo.lock` не тронуты;
+  `merge-tree HEAD origin/main` rc=0, behind 0.
+- `fix/rename-cascade`: merge `--no-ff` `b63931e4` (родители `3d079f11`,
+  `8b64009b`), конфликтов нет; `.github` diff пуст, пины/`Cargo.*` не тронуты;
+  merge-tree rc=0, behind 0.
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на
+  `2b5bb3db` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm),
+  nextest 7815 passed, 24 skipped, 0 failed; на `b63931e4` — 7/7 (без
+  collab-шага), nextest 7535 passed, 24 skipped, 0 failed.
+- Пуш в форк `copoka/cadcraft`: feat, `collab/integration` (truth, ff на docs
+  head), `fix/rename-cascade`; #3937/#4091 `MERGEABLE`/CHANGES_REQUESTED.
+  Восстановление `.github` веток к main парковано
+  (`cadcraft-3937-4091-restore-github-20261221`, blocked-platform, recheck
+  2026-12-24).
