@@ -1,5 +1,5 @@
 use super::common::T;
-use super::{Arc, AssocSnap, Circle, DimAssoc, DimKind, Dimension, Drawing, EntityKind, Handle, Tag, Vec2, Vec3};
+use super::{Arc, AssocSnap, Circle, DimAssoc, DimKind, Dimension, Drawing, EntityKind, Handle, Tag, Vec2};
 
 /// Associativity from a DIMASSOC object (files from other writers). The dimension kind decides
 /// which definition points the references name, in the order AutoCAD writes them: `p13`/`p14`
@@ -75,13 +75,22 @@ fn radial_links(d: &Drawing, dm: &Dimension, tail: &[Tag]) -> Vec<DimAssoc> {
         }
         let Some(handle) = r.s(331).and_then(|h| Handle::parse_hex(&h)) else { continue };
         let Some(centre) = circle_centre(d, handle) else { continue };
-        let on = |point: &str, p: Vec3| {
-            let angle = centre.angle_to(p.xy());
-            angle.is_finite().then(|| DimAssoc { point: point.into(), handle, snap: AssocSnap::OnCircle { angle } })
-        };
+        let on = |point: &str, angle: f64| angle.is_finite().then(|| DimAssoc { point: point.into(), handle, snap: AssocSnap::OnCircle { angle } });
         let links = match dm.kind {
-            DimKind::Radius => on("p15", dm.p15).map(|p15| vec![DimAssoc { point: "defpt".into(), handle, snap: AssocSnap::Center }, p15]),
-            DimKind::Diameter => [on("defpt", dm.defpt), on("p15", dm.p15)].into_iter().collect::<Option<Vec<_>>>(),
+            DimKind::Radius => {
+                on("p15", centre.angle_to(dm.p15.xy())).map(|p15| vec![DimAssoc { point: "defpt".into(), handle, snap: AssocSnap::Center }, p15])
+            }
+            DimKind::Diameter => {
+                // The circle may have moved since these endpoints were stored. Recover the
+                // diameter's direction from the pair so the snaps stay on opposite sides.
+                let direction = dm.p15.xy() - dm.defpt.xy();
+                let (defpt, p15) = if direction.is_finite() && direction != Vec2::ZERO {
+                    ((-direction).angle(), direction.angle())
+                } else {
+                    (centre.angle_to(dm.defpt.xy()), centre.angle_to(dm.p15.xy()))
+                };
+                [on("defpt", defpt), on("p15", p15)].into_iter().collect::<Option<Vec<_>>>()
+            }
             _ => None,
         };
         if let Some(links) = links {

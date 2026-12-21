@@ -632,6 +632,7 @@
 	Redraw	重绘
 	Regen	重生成
 	Regen All	全部重生成
+	Regenerate Associative Dimensions	重新生成关联标注
 	Region	面域
 	Region/Mass Properties	面域/质量特性
 	Relative	相对
