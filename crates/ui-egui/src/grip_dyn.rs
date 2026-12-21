@@ -149,7 +149,7 @@ pub fn draw(app: &mut CadApp, p: &egui::Painter) -> bool {
     }
     let t = Tokens::get();
     let font = crate::theme::small();
-    let line = Stroke::new(1.0, t.text_dim);
+    let line = Stroke::new(1.0, t.canvas_ink);
     let st = app.canvas.grip_dyn.clone();
     let cs = xf.to_screen(c);
     let units = crate::canvas::length_units(&app.session);
@@ -189,8 +189,8 @@ pub fn draw(app: &mut CadApp, p: &egui::Painter) -> bool {
             // Each further length sits farther out and farther along, clear of the one before.
             let off = n * (24.0 * offset_rank);
             p.line_segment([a + off, cs + off], line);
-            p.line_segment([a + off * 0.2, a + off * 1.1], Stroke::new(1.0, t.text_faint));
-            p.line_segment([cs + off * 0.2, cs + off * 1.1], Stroke::new(1.0, t.text_faint));
+            p.line_segment([a + off * 0.2, a + off * 1.1], Stroke::new(1.0, t.canvas_ink_faint()));
+            p.line_segment([cs + off * 0.2, cs + off * 1.1], Stroke::new(1.0, t.canvas_ink_faint()));
             a + off + along * (0.25 + 0.25 * offset_rank.min(2.0))
         };
         let live = locked.is_none() && !(active && !app.cmd.buffer.is_empty());

@@ -222,6 +222,13 @@ impl Tokens {
         CANVAS.with(Cell::get).over(Tokens::of(active()))
     }
 
+    /// A fainter `canvas_ink` for graphics aids on the drawing area (extension lines, the unit
+    /// circle of SCALE's reLative option): it follows the model background like `canvas_ink`
+    /// does, which `text_dim` and `text_faint` (colours for text on panels) do not.
+    pub fn canvas_ink_faint(&self) -> Color32 {
+        mix(self.canvas, self.canvas_ink, 0.75)
+    }
+
     /// These tokens with `bg` as the model-space background: the grid, axes, crosshair and the
     /// lines drawn on the drawing area are recomputed to stay visible on it.
     pub fn with_model_background(self, bg: Color32) -> Tokens {
@@ -1162,6 +1169,26 @@ mod tests {
         for (name, t) in [("dark", super::Tokens::DARK), ("light", super::Tokens::LIGHT)] {
             let ratio = contrast(t.text, t.control);
             assert!(ratio >= 4.5, "{name}: text on control is {ratio:.2}:1");
+        }
+    }
+
+    /// Graphics aids drawn straight on the drawing area (grip dimension lines, extension lines,
+    /// the unit circle of SCALE's reLative option) keep 3:1 against the model background the user
+    /// picks, in both themes, where the panel text tokens (`text_dim`, `text_faint`) do not on a
+    /// white one.
+    #[test]
+    fn drawing_area_aids_keep_graphic_contrast_on_any_model_background() {
+        let white = egui::Color32::WHITE;
+        for (name, base) in [("dark", super::Tokens::DARK), ("light", super::Tokens::LIGHT)] {
+            for (bgname, t) in
+                [("default", base), ("white", base.with_model_background(white)), ("black", base.with_model_background(egui::Color32::BLACK))]
+            {
+                for (inkname, ink) in [("canvas_ink", t.canvas_ink), ("canvas_ink_faint", t.canvas_ink_faint())] {
+                    let ratio = contrast(ink, t.canvas);
+                    assert!(ratio >= 3.0, "{name} theme, {bgname} model background: {inkname} is {ratio:.2}:1");
+                }
+                assert!(contrast(t.canvas_ink, t.canvas) > contrast(t.canvas_ink_faint(), t.canvas), "{name}/{bgname}: faint stays fainter");
+            }
         }
     }
 
