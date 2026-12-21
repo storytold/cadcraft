@@ -149,9 +149,8 @@ impl Session {
         // Enter repeats this command, not the last one the routine ran itself.
         self.lisp.repeat_as = Some(lower.to_string());
         let started = self.lisp_run_command(lower, f);
-        if started.is_err() {
-            self.lisp.repeat_as = None;
-        }
+        // A start that never made a run (an error before it) leaves nothing for a later routine.
+        self.lisp.repeat_as = None;
         started
     }
 

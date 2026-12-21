@@ -118,3 +118,17 @@ fn a_greek_word_in_another_case_has_the_precedence_the_engine_gives_it() {
     assert_eq!(circles(&s), 1, "c:ΛΤ ran, not LINETYPE");
     s.execute("aliasedit", &json!({ "clear": true })).unwrap();
 }
+
+#[test]
+fn a_later_routine_does_not_bring_an_earlier_command_name_back() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.cmdline(&defun_circle("ls")).unwrap();
+    s.cmdline("ls").unwrap();
+    s.cmdline("line").unwrap();
+    s.cancel();
+    assert_eq!(s.last_command.as_deref(), Some("line"));
+    // A typed expression is a routine too; its end must not put `ls` back.
+    s.cmdline("(setq a 1)").unwrap();
+    assert_eq!(s.last_command.as_deref(), Some("line"));
+}

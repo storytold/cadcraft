@@ -138,6 +138,9 @@ pub struct LispState {
     active: bool,
     /// The name a routine started by typing its `c:` command repeats as: once the routine ends, that
     /// is the last command again, whatever commands the routine ran (#4193).
+    ///
+    /// Only handed to the routine that starts next ([`Session::lisp_start`] moves it into the
+    /// [`Run`]), so it lives and dies with that run.
     pub(crate) repeat_as: Option<String>,
     /// The running routine's own undo steps (also while its machine is out of `run`).
     steps: RoutineSteps,
@@ -220,6 +223,8 @@ struct Run {
     deferred: bool,
     /// Steps taken, for the caps on blocking runs and on routines run on without frames.
     steps: u64,
+    /// The command name this run repeats as when it ends (a `c:` command typed at the command line).
+    repeat_as: Option<String>,
     /// The `*error*` handler is the one running.
     handler: bool,
     /// The machine the handler replaced, stopped (Esc, a step cap) with its calls' bindings in
@@ -358,6 +363,7 @@ impl Session {
             answer,
             deferred: false,
             steps: 0,
+            repeat_as: self.lisp.repeat_as.take(),
             handler: false,
             stopped: None,
             string_bytes: 0,
@@ -608,7 +614,7 @@ impl Session {
     /// The routine finished: print its value (command-line expressions), record its undo step.
     fn lisp_end(&mut self, result: std::result::Result<Value, String>) {
         let Some(mut run) = self.lisp.run.take() else { return };
-        if let Some(name) = self.lisp.repeat_as.take() {
+        if let Some(name) = run.repeat_as.take() {
             self.last_command = Some(name);
         }
         let (deferred, handler) = (run.deferred, run.handler);
