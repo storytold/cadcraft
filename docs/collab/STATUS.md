@@ -1865,3 +1865,31 @@
   head), `fix/rename-cascade`; #3937/#4091 `MERGEABLE` на новых головах.
   `.github` веток оставлен как в форк-головах; восстановление к main парковано
   (`cadcraft-3937-4091-restore-github-20261221`, recheck 2026-12-24).
+
+## 5.71 — 2026-12-21 — дрейф `main` `550dc6f7` (web fonts, import block xdict) сведён поверх `cd89b9f8`
+
+- `origin/main` за время гейта сдвинулся `cd89b9f8` → `550dc6f7` (+10: web
+  fonts on demand `craft-fonts-build`/`craft-ui`, extension dictionaries при
+  `IMPORT`/`INSERT`/`INSERT of a file`; 29 файлов +1463/−53, `.github` не
+  менялся). `merge-tree` feat дал rc=1: конфликты `Cargo.lock` и
+  `apps/cadcraft-web/Cargo.toml`.
+- `feat/collab-adapter-cadcraft`: merge `--no-ff` `8e6fa0ec` (родители
+  `2d4280f0`, `550dc6f7`); разрешение — union: `web-sys` features (main
+  `AbortController`/`AbortSignal` + ветка `WebSocket`/`Request`/…),
+  `cadcraft-web` wasm-зависимости (`craft-ui` + `craft-live`/
+  `cadcraft-collab-*`), `Cargo.lock` — обе строки (`craft-live` + `craft-ui`);
+  `cargo metadata --locked` на `agents` — OK. Пины `craft-live`/`craft-crdt`/
+  `craft-live-relay` — `83724dbd`, не тронуты; `craft-fonts-build` — main-пин
+  `85856141`; `.github` diff к форк-голове пуст.
+- `fix/rename-cascade`: merge `--no-ff` `6c60f120` (родители `5a3b49c1`,
+  `550dc6f7`), конфликтов нет; `.github` diff пуст, пины/`Cargo.toml` не
+  тронуты; `merge-tree HEAD origin/main` rc=0, behind 0 у обеих веток.
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на
+  `8e6fa0ec` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm),
+  nextest 7683 passed, 24 skipped, 0 failed; на `6c60f120` — 7/7 (без
+  collab-шага), nextest 7403 passed, 24 skipped, 0 failed.
+- Пуш в форк `copoka/cadcraft`: feat, `collab/integration` (truth, ff на docs
+  head), `fix/rename-cascade`; #3937/#4091 `MERGEABLE`. Восстановление
+  `.github` веток к main парковано (`cadcraft-3937-4091-restore-github-20261221`).
