@@ -239,7 +239,8 @@ pub(super) fn run_setbylayer(s: &mut Session, p: &Value) -> Result<Value> {
     }
     // Definitions still queued when the walk stopped are not changed: the run is partial. This is
     // apart from `blocksLeft`, which counts the definitions REFEDIT keeps out on purpose.
-    let truncated = next < blocks.len();
+    // An xref definition is never walked, so one still queued does not make the run partial.
+    let truncated = blocks[next..].iter().any(|n| d.block(n).is_some_and(|b| b.xref_path.is_none()));
 
     let mut in_blocks = 0usize;
     // Nothing to change leaves the drawing, and the Undo history, untouched.
