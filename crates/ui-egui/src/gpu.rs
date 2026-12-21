@@ -55,8 +55,8 @@ pub fn surface_config(vsync: Switch, low_latency: bool) -> egui_wgpu::SurfaceCon
     }
 }
 
-/// Frame-rate cap for presenting without vsync. Nothing else paces frames then (on X11; Wayland
-/// still throttles to the compositor), so a 1000 Hz mouse made the app render ~900 frames per
+/// Frame-rate cap for presenting without vsync. Nothing else paces frames then (on X11 and on
+/// Windows when the surface gets Immediate; Wayland still throttles to the compositor), so a 1000 Hz mouse made the app render ~900 frames per
 /// second and keep a CPU core busy. Waiting out the rest of a short minimum interval adds at most
 /// that interval of input age, far less than a vsync queue.
 #[cfg(not(target_arch = "wasm32"))]

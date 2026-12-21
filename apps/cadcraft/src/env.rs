@@ -47,7 +47,7 @@ pub(crate) struct Env {
     pub(crate) config_dir: Option<PathBuf>,
     /// The interface language, instead of the system's.
     pub(crate) locale: Option<String>,
-    /// Present with vsync (default: off on Linux and BSD, on elsewhere).
+    /// Present with vsync (default: off on Windows, Linux and BSD, on elsewhere).
     pub(crate) vsync: Switch,
     /// Off: the window has no stencil buffer; on: it keeps one on every attempt at starting the
     /// graphics. Default: it starts with one, and a start that can't draw with it drops it (see
