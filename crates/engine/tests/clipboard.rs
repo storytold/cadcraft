@@ -9,7 +9,8 @@ use cadcraft_engine::cmd::clipboard;
 use cadcraft_engine::cmd::file::{IoHooks, set_io};
 use cadcraft_engine::doc::color::Color;
 use cadcraft_engine::doc::{
-    Block, Common, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MLine, MLineElement, MLineJust, MLineStyle,
+    Block, Common, Drawing, Entity, EntityKind, Handle, Insert, Layer, Line, Linetype, MLeader, MLeaderStyle, MLine, MLineElement, MLineJust,
+    MLineStyle,
 };
 use cadcraft_engine::geom::{Vec2, Vec3};
 use serde_json::json;
@@ -118,6 +119,41 @@ fn paste_into_another_drawing_brings_layers_and_blocks() {
     // Undo removes the paste.
     s.execute("u", &json!({})).unwrap();
     assert!(s.doc().unwrap().model.is_empty());
+}
+
+#[test]
+fn clipboard_brings_nested_multileader_arrow_dependencies() {
+    let mut source = Drawing::new_metric();
+    let leaf = line(&mut source, "0", (0.0, 0.0), (1.0, 0.0));
+    block(&mut source, "Leaf", vec![leaf]);
+    let nested = insert(&mut source, "Leaf", (0.0, 0.0));
+    block(&mut source, "Arrow", vec![nested]);
+    source.mleader_styles.push(MLeaderStyle { name: "Callout".into(), arrow_block: "Arrow".into(), ..MLeaderStyle::default() });
+    let mleader = MLeader {
+        leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0)]],
+        leader_ends: Vec::new(),
+        landing: Vec3::new(10.0, 0.0, 0.0),
+        dogleg: 0.0,
+        text: None,
+        style: "Callout".into(),
+        arrow_size: 1.0,
+        spline: false,
+        block: None,
+    };
+    source.add(&cadcraft_engine::doc::Space::Model, Common::default(), EntityKind::MLeader(mleader)).unwrap();
+
+    let mut s = Session::empty();
+    let a = s.open_drawing(source, "A", None);
+    s.active = a;
+    s.execute("copyclip", &json!({ "handles": handles(&s) })).unwrap();
+    let b = s.open_drawing(Drawing::new_metric(), "B", None);
+    s.active = b;
+    s.execute("pasteclip", &json!({ "at": [0, 0] })).unwrap();
+
+    let d = s.doc().unwrap();
+    assert!(d.mleader_styles.iter().any(|s| s.name == "Callout"));
+    assert!(d.block("Arrow").is_some());
+    assert!(d.block("Leaf").is_some());
 }
 
 /// Multiline style WALL with `linetype` on its upper element.

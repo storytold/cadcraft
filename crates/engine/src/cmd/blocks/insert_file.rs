@@ -226,6 +226,7 @@ fn needed_blocks(src: &Drawing) -> BTreeSet<String> {
         let arrows = [&st.arrow_block, &st.arrow_block1, &st.arrow_block2, &st.leader_arrow_block];
         roots.extend(arrows.into_iter().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()));
     }
+    roots.extend(src.mleader_styles.iter().map(|s| s.arrow_block.trim().to_string()).filter(|n| !n.is_empty()));
     reachable(src, roots)
 }
 
@@ -318,6 +319,11 @@ fn rename_style_arrows(d: &mut Drawing, own: &BTreeSet<String>, renames: &Rename
         for arrow in [&mut st.arrow_block, &mut st.arrow_block1, &mut st.arrow_block2, &mut st.leader_arrow_block] {
             if let Some(n) = renames.get(arrow.trim()) {
                 arrow.clone_from(n);
+            }
+            for st in d.mleader_styles.iter_mut().filter(|t| !own.contains(&t.name.to_ascii_lowercase())) {
+                if let Some(n) = renames.get(st.arrow_block.trim()) {
+                    st.arrow_block.clone_from(n);
+                }
             }
         }
     }
@@ -596,21 +602,31 @@ mod tests {
             dm.overrides.insert("DIMBLK1".into(), json!("*U1"));
         }
         let style = |name: &str| cadcraft_doc::DimStyle { name: name.into(), arrow_block: "*U1".into(), ..Default::default() };
+        let mstyle = |name: &str| cadcraft_doc::MLeaderStyle { name: name.into(), arrow_block: "*U1".into(), ..Default::default() };
         let mut src = Drawing::new_metric();
         src.blocks.insert("*U1".into(), anonymous("from the file"));
         src.dim_styles.extend([style("Came"), style("Own")]);
+        src.mleader_styles.extend([mstyle("Came"), mstyle("Own")]);
         src.model.push(dim);
+        let mut m: cadcraft_doc::MLeader =
+            serde_json::from_value(json!({ "leaders": [], "landing": [0, 0, 0], "dogleg": 0.0, "text": null })).unwrap();
+        m.style = "Came".into();
+        src.model.push(Entity::new(Handle(0x501), EntityKind::MLeader(m)));
         let mut t = Session::new();
         let d = t.doc_mut().unwrap();
         d.blocks.insert("*U1".into(), anonymous("from the drawing"));
         d.dim_styles.push(style("Own"));
+        d.mleader_styles.push(mstyle("Own"));
         define_from(&mut t, &src, "Part", true).unwrap();
 
         let d = t.doc().unwrap();
         let of = |name: &str| d.block(name).unwrap().description.clone();
         let arrow = |name: &str| d.dim_styles.iter().find(|st| st.name == name).unwrap().arrow_block.clone();
+        let marrow = |name: &str| d.mleader_styles.iter().find(|st| st.name == name).unwrap().arrow_block.clone();
         assert_eq!(of(&arrow("Came")), "from the file");
         assert_eq!(of(&arrow("Own")), "from the drawing");
+        assert_eq!(of(&marrow("Came")), "from the file");
+        assert_eq!(of(&marrow("Own")), "from the drawing");
         let e = d.block("Part").unwrap().entities.iter().next().unwrap().clone();
         let EntityKind::Dimension(dm) = &e.kind else { return };
         assert_eq!(of(dm.overrides["DIMBLK1"].as_str().unwrap()), "from the file");

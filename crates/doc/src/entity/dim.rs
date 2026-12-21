@@ -208,6 +208,9 @@ pub struct Leader {
 #[serde(rename_all = "camelCase")]
 pub struct MLeader {
     pub leaders: Vec<Vec<Vec3>>,
+    /// Imported leader-line endpoints when a file gives each root its own non-horizontal dogleg.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub leader_ends: Vec<Vec3>,
     pub landing: Vec3,
     pub dogleg: f64,
     pub text: Option<MText>,
@@ -225,14 +228,69 @@ pub struct MLeader {
 }
 
 impl MLeader {
-    /// Each leader line as drawn: through its points to the landing, smoothed for spline leaders.
+    /// Each leader line as drawn: through its points to its content, smoothed for spline leaders.
     pub fn leader_paths(&self) -> Vec<Vec<Vec2>> {
         self.leaders
             .iter()
-            .map(|l| {
-                let pts: Vec<Vec2> = l.iter().map(|v| v.xy()).chain(std::iter::once(self.landing.xy())).collect();
+            .enumerate()
+            .map(|(i, l)| {
+                let end = self
+                    .leader_ends
+                    .get(i)
+                    .copied()
+                    .or_else(|| (self.dogleg == 0.0).then_some(self.block.as_ref().map_or(self.landing, |b| b.insert)))
+                    .unwrap_or(self.landing);
+                let mut pts: Vec<Vec2> = l.iter().map(|v| v.xy()).collect();
+                if self.leader_ends.is_empty() && pts.last().is_none_or(|p| *p != self.landing.xy()) {
+                    pts.push(self.landing.xy());
+                }
+                if pts.last().is_none_or(|p| *p != end.xy()) {
+                    pts.push(end.xy());
+                }
                 if self.spline && pts.len() > 2 { GSpline::from_fit_points(&pts).tessellate(1e-3) } else { pts }
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Insert;
+
+    #[test]
+    fn block_leader_without_dogleg_ends_at_block_insertion() {
+        let insertion = Vec3::new(8.0, 9.0, 0.0);
+        let m = MLeader {
+            leaders: vec![vec![Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0)]],
+            leader_ends: Vec::new(),
+            landing: Vec3::new(7.5, 9.5, 0.0),
+            dogleg: 0.0,
+            text: None,
+            style: "Standard".into(),
+            arrow_size: 1.0,
+            spline: false,
+            block: Some(Insert { block: "TAG".into(), insert: insertion, ..Insert::default() }),
+        };
+
+        assert_eq!(m.leader_paths()[0].last().copied(), Some(insertion.xy()));
+    }
+
+    #[test]
+    fn imported_leader_uses_its_directional_endpoint() {
+        let endpoint = Vec3::new(8.0, 9.0, 0.0);
+        let m = MLeader {
+            leaders: vec![vec![Vec3::ZERO, Vec3::new(1.0, 0.0, 0.0)]],
+            leader_ends: vec![endpoint],
+            landing: Vec3::new(7.5, 9.5, 0.0),
+            dogleg: 0.75,
+            text: None,
+            style: "Standard".into(),
+            arrow_size: 1.0,
+            spline: false,
+            block: None,
+        };
+
+        assert_eq!(m.leader_paths()[0], vec![Vec2::ZERO, Vec2::new(1.0, 0.0), endpoint.xy()]);
     }
 }

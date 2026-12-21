@@ -34,6 +34,32 @@ fn new_metric_drawing_has_metric_multileader_and_table_styles() {
 }
 
 #[test]
+fn annotative_multileader_scales_endpoint_and_later_root_with_content() {
+    let landing = Vec3::new(10.0, 20.0, 0.0);
+    let entity = Entity::new(
+        Handle(1),
+        EntityKind::MLeader(MLeader {
+            leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0)], vec![Vec3::new(5.0, 5.0, 0.0), Vec3::new(11.0, 21.0, 0.0)]],
+            leader_ends: vec![Vec3::new(11.0, 21.0, 0.0), Vec3::new(12.0, 22.0, 0.0)],
+            landing,
+            dogleg: 1.0,
+            text: None,
+            style: "Standard".into(),
+            arrow_size: 1.0,
+            spline: false,
+            block: Some(Insert { insert: Vec3::new(11.0, 21.0, 0.0), ..Insert::default() }),
+        }),
+    );
+
+    let scaled = anno_scaled(&entity, 3.0);
+    let EntityKind::MLeader(m) = scaled.kind else { panic!("not a multileader") };
+    assert_eq!(m.leaders[0][0], Vec3::new(0.0, 0.0, 0.0));
+    assert_eq!(m.leaders[1][1], Vec3::new(13.0, 23.0, 0.0));
+    assert_eq!(m.leader_ends, vec![Vec3::new(13.0, 23.0, 0.0), Vec3::new(16.0, 26.0, 0.0)]);
+    assert_eq!(m.block.unwrap().insert, Vec3::new(13.0, 23.0, 0.0));
+}
+
+#[test]
 fn add_and_extents() {
     let mut d = Drawing::new_imperial();
     d.add(&Space::Model, Common::default(), line((0.0, 0.0), (10.0, 5.0))).unwrap();

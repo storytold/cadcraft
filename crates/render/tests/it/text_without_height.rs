@@ -126,6 +126,7 @@ fn an_annotative_multileader_text_stored_without_a_height_takes_the_scaled_text_
         let EntityKind::MText(t) = mtext(height, "Standard") else { unreachable!() };
         EntityKind::MLeader(MLeader {
             leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0)]],
+            leader_ends: Vec::new(),
             landing: Vec3::new(10.0, 5.0, 0.0),
             dogleg: 0.0,
             text: Some(t),

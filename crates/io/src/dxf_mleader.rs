@@ -66,6 +66,8 @@ impl P {
 #[derive(Default)]
 struct Root {
     landing: P,
+    dogleg_on: Option<bool>,
+    direction: P,
     dogleg: Option<f64>,
     lines: Vec<Vec<Vec3>>,
 }
@@ -226,6 +228,16 @@ fn parse(tags: &[Tag]) -> Parsed {
                         r.landing.take(10, c, f);
                     }
                 }
+                291 if root_kept => {
+                    if let Some(r) = p.roots.last_mut() {
+                        r.dogleg_on = Some(t.i64() != 0);
+                    }
+                }
+                11 | 21 | 31 if root_kept => {
+                    if let Some(r) = p.roots.last_mut() {
+                        r.direction.take(11, c, f);
+                    }
+                }
                 40 if root_kept => {
                     if let Some(r) = p.roots.last_mut() {
                         r.dogleg = finite(f);
@@ -269,30 +281,42 @@ pub(crate) fn read(tags: &[Tag]) -> MLeader {
     // Leader lines: those of the first root run to its landing; a further root's lines get
     // their own landing as a last vertex (one landing per multileader here).
     let mut leaders: Vec<Vec<Vec3>> = Vec::new();
-    for (i, r) in p.roots.iter().enumerate() {
+    let mut leader_ends: Vec<Vec3> = Vec::new();
+    let text_location = p.text_location.get();
+    let block_location = p.block_location.get();
+    let has_block = p.has_block.unwrap_or(p.content == Some(1));
+    let global_landing = p.roots.iter().find_map(|r| r.landing.get()).or(p.base.get()).or(text_location).or(block_location).unwrap_or(Vec3::ZERO);
+    for r in &p.roots {
         for l in r.lines.iter().filter(|l| !l.is_empty()) {
-            let mut l = l.clone();
-            if i > 0
-                && let Some(land) = r.landing.get()
-            {
-                l.push(land);
+            let mut points = l.clone();
+            if let Some(land) = r.landing.get() {
+                if land != global_landing {
+                    points.push(land);
+                }
+                let length = r.dogleg.filter(|d| *d >= 0.0).unwrap_or(0.0);
+                let end = if has_block && let Some(content) = block_location {
+                    content
+                } else if r.dogleg_on != Some(false) && length > 0.0 {
+                    let direction = r.direction.get().filter(|d| d.x != 0.0 || d.y != 0.0 || d.z != 0.0).unwrap_or(Vec3::new(1.0, 0.0, 0.0));
+                    let magnitude = direction.len();
+                    land + direction * (length / magnitude.max(f64::EPSILON))
+                } else {
+                    land
+                };
+                leader_ends.push(end);
+            } else {
+                let land = global_landing;
+                leader_ends.push(land);
             }
-            leaders.push(l);
+            leaders.push(points);
         }
     }
     let none = p.leader_type == Some(0);
     if none {
         leaders.clear();
     }
-    let text_location = p.text_location.get();
-    let block_location = p.block_location.get();
-    let landing = p.roots.iter().find_map(|r| r.landing.get()).or(p.base.get()).or(text_location).or(block_location).unwrap_or(Vec3::ZERO);
-    let dogleg = if leaders.is_empty() || p.dogleg_on == Some(false) {
-        0.0
-    } else {
-        p.roots.iter().find_map(|r| r.dogleg).or(p.dogleg).filter(|d| *d >= 0.0).unwrap_or(0.0)
-    };
-    let has_block = p.has_block.unwrap_or(p.content == Some(1));
+    let landing = global_landing;
+    let dogleg = if leaders.is_empty() { 0.0 } else { p.roots.iter().find_map(|r| r.dogleg).or(p.dogleg).filter(|d| *d >= 0.0).unwrap_or(0.0) };
     let has_text = !has_block && p.has_text.unwrap_or(p.content == Some(2));
     let text = has_text.then(|| {
         let rotation = match p.text_direction.get() {
@@ -329,8 +353,17 @@ pub(crate) fn read(tags: &[Tag]) -> MLeader {
             clip: None,
         }
     });
+    let preserves_content_endpoint = text.as_ref().map(|t| t.insert).or(block.as_ref().map(|b| b.insert)).is_some_and(|content| {
+        let dir = if content.x < landing.x { -1.0 } else { 1.0 };
+        let standard = landing + Vec3::new(dogleg * dir, 0.0, 0.0);
+        leader_ends.iter().all(|p| (*p - standard).len() <= 1e-9)
+    });
+    if preserves_content_endpoint {
+        leader_ends.clear();
+    }
     MLeader {
         leaders,
+        leader_ends,
         landing,
         dogleg,
         text,
@@ -482,7 +515,9 @@ pub(crate) fn entity_tags(d: &Drawing, m: &MLeader, r: &Refs<'_>) -> Vec<Tag> {
     let block = m.block.as_ref().zip(r.block.as_ref());
     let text = if block.is_some() { None } else { m.text.as_ref() };
     let content_pt = block.map(|(b, _)| b.insert).or(text.map(|x| x.insert));
-    let dir = if content_pt.is_some_and(|c| c.x < m.landing.x) { -1.0 } else { 1.0 };
+    let fallback_dir = if content_pt.is_some_and(|p| p.x < m.landing.x) { -1.0 } else { 1.0 };
+    let fallback_end = m.landing + Vec3::new(m.dogleg * fallback_dir, 0.0, 0.0);
+    let leader_end = m.leader_ends.first().copied().unwrap_or(fallback_end);
     let attach = text.map_or(1, |x| x.attach.clamp(1, 9));
     // The text's row as its attachment to the landing (top of top line, middle of text,
     // bottom of bottom line) and its column as the text side and alignment.
@@ -495,7 +530,7 @@ pub(crate) fn entity_tags(d: &Drawing, m: &MLeader, r: &Refs<'_>) -> Vec<Tag> {
     i(&mut t, 270, 2);
     s(&mut t, 300, "CONTEXT_DATA{");
     f(&mut t, 40, 1.0);
-    p(&mut t, 10, m.landing + Vec3::new(m.dogleg * dir, 0.0, 0.0));
+    p(&mut t, 10, leader_end);
     f(&mut t, 41, text.map_or(style.text_height, |x| x.height));
     f(&mut t, 140, m.arrow_size);
     f(&mut t, 145, style.landing_gap);
@@ -553,23 +588,32 @@ pub(crate) fn entity_tags(d: &Drawing, m: &MLeader, r: &Refs<'_>) -> Vec<Tag> {
     p(&mut t, 112, Vec3::new(0.0, 1.0, 0.0));
     i(&mut t, 297, 0);
     if !m.leaders.is_empty() {
-        s(&mut t, 302, "LEADER{");
-        i(&mut t, 290, 1);
-        i(&mut t, 291, 1);
-        p(&mut t, 10, m.landing);
-        p(&mut t, 11, Vec3::new(dir, 0.0, 0.0));
-        i(&mut t, 90, 0);
-        f(&mut t, 40, m.dogleg);
         for (n, l) in m.leaders.iter().enumerate() {
+            let landing = if m.leader_ends.is_empty() || n == 0 { m.landing } else { l.last().copied().unwrap_or(m.landing) };
+            let endpoint = m
+                .leader_ends
+                .get(n)
+                .copied()
+                .or_else(|| (m.leader_ends.is_empty()).then_some(landing + Vec3::new(m.dogleg * fallback_dir, 0.0, 0.0)))
+                .unwrap_or(landing + Vec3::new(m.dogleg, 0.0, 0.0));
+            let direction = endpoint - landing;
+            let leader_dir = direction.xy().normalized();
+            s(&mut t, 302, "LEADER{");
+            i(&mut t, 290, 1);
+            i(&mut t, 291, 1);
+            p(&mut t, 10, landing);
+            p(&mut t, 11, Vec3::new(leader_dir.x, leader_dir.y, 0.0));
+            i(&mut t, 90, 0);
+            f(&mut t, 40, direction.len());
             s(&mut t, 304, "LEADER_LINE{");
-            for v in l {
+            for v in if m.leader_ends.is_empty() || n == 0 { l.as_slice() } else { l.get(..l.len().saturating_sub(1)).unwrap_or(&[]) } {
                 p(&mut t, 10, *v);
             }
             i(&mut t, 91, i64::try_from(n).unwrap_or(i64::MAX));
             s(&mut t, 305, "}");
+            i(&mut t, 271, 0);
+            s(&mut t, 303, "}");
         }
-        i(&mut t, 271, 0);
-        s(&mut t, 303, "}");
     }
     i(&mut t, 272, 9);
     i(&mut t, 273, 9);

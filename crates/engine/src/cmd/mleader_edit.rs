@@ -81,7 +81,13 @@ fn seg_dist(p: Vec2, a: Vec2, b: Vec2) -> f64 {
 fn nearest_leader(m: &MLeader, p: Vec2) -> Option<usize> {
     let mut best: Option<(usize, f64)> = None;
     for (i, l) in m.leaders.iter().enumerate() {
-        let pts: Vec<Vec2> = l.iter().map(|v| v.xy()).chain(std::iter::once(m.landing.xy())).collect();
+        let landing = if m.leader_ends.is_empty() { m.landing } else { l.last().copied().unwrap_or(m.landing) };
+        let pts: Vec<Vec2> = l
+            .iter()
+            .map(|v| v.xy())
+            .chain(std::iter::once(landing.xy()))
+            .chain(std::iter::once(m.leader_ends.get(i).copied().unwrap_or(landing).xy()))
+            .collect();
         let d = pts.windows(2).filter_map(|w| Some(seg_dist(p, *w.first()?, *w.get(1)?))).fold(f64::INFINITY, f64::min);
         if d.is_finite() && best.is_none_or(|(_, bd)| d < bd) {
             best = Some((i, d));
@@ -99,7 +105,13 @@ fn add_leaders(s: &mut Session, h: Handle, pts: &[Vec2]) -> Result<()> {
     }
     s.doc_mut()?.modify_entity(h, |e| {
         if let EntityKind::MLeader(m) = &mut e.kind {
-            m.leaders.extend(pts.iter().map(|p| vec![v3(*p)]));
+            let end = m.leader_ends.first().copied().unwrap_or(m.landing);
+            if m.leader_ends.is_empty() {
+                m.leaders.extend(pts.iter().map(|p| vec![v3(*p)]));
+            } else {
+                m.leaders.extend(pts.iter().map(|p| vec![v3(*p), m.landing]));
+                m.leader_ends.extend((0..pts.len()).map(|_| end));
+            }
         }
     })?;
     Ok(())
@@ -121,6 +133,9 @@ fn remove_leaders(s: &mut Session, h: Handle, idx: &[usize]) -> Result<()> {
             for i in sorted.into_iter().rev() {
                 if i < m.leaders.len() {
                     m.leaders.remove(i);
+                    if i < m.leader_ends.len() {
+                        m.leader_ends.remove(i);
+                    }
                 }
             }
         }
@@ -271,6 +286,16 @@ impl Interactive for EditM {
 fn shift_content(m: &mut MLeader, d: Vec2) {
     let mv = |v: &mut Vec3| *v = Vec3::new(v.x + d.x, v.y + d.y, v.z);
     mv(&mut m.landing);
+    if !m.leader_ends.is_empty() {
+        for line in &mut m.leaders {
+            if let Some(p) = line.last_mut() {
+                mv(p);
+            }
+        }
+    }
+    for p in &mut m.leader_ends {
+        mv(p);
+    }
     if let Some(t) = &mut m.text {
         mv(&mut t.insert);
     }
@@ -307,7 +332,8 @@ enum Spacing {
 /// The direction of the last leader segment (arrowhead side to landing).
 fn segment_dir(m: &MLeader) -> Option<Vec2> {
     let last = m.leaders.first()?.last()?;
-    let v = m.landing.xy() - last.xy();
+    let end = m.leader_ends.first().copied().unwrap_or(m.landing);
+    let v = end.xy() - last.xy();
     (v.len() > 1e-12).then(|| v.normalized())
 }
 
@@ -316,8 +342,9 @@ fn align_parallel(items: &[(Handle, MLeader)], reference: Option<&MLeader>) -> R
     let mut moves = Vec::new();
     for (h, m) in items {
         let Some(arrow) = m.leaders.first().and_then(|l| l.last()) else { continue };
-        let len = (m.landing.xy() - arrow.xy()).len();
-        moves.push((*h, arrow.xy() + rdir * len - m.landing.xy()));
+        let end = m.leader_ends.first().copied().unwrap_or(m.landing);
+        let len = (end.xy() - arrow.xy()).len();
+        moves.push((*h, arrow.xy() + rdir * len - end.xy()));
     }
     Ok(moves)
 }
@@ -660,8 +687,23 @@ fn collect(s: &mut Session, hs: &[Handle], at: Vec2, layout: Layout, spacing: Op
     }
     let (first_h, first) = items[0].clone();
     let mut merged = first;
-    merged.leaders = items.iter().flat_map(|(_, m)| m.leaders.iter().cloned()).collect();
-    merged.landing = Vec3::new(at.x, at.y, merged.landing.z);
+    let landing = Vec3::new(at.x, at.y, merged.landing.z);
+    merged.leaders.clear();
+    for (_, m) in &items {
+        for (i, line) in m.leaders.iter().enumerate() {
+            let mut line = line.clone();
+            if i < m.leader_ends.len() && !line.is_empty() {
+                if let Some(last) = line.last_mut() {
+                    *last = landing;
+                }
+            } else {
+                line.push(landing);
+            }
+            merged.leaders.push(line);
+        }
+    }
+    merged.leader_ends = vec![landing; merged.leaders.len()];
+    merged.landing = landing;
     merged.dogleg = 0.0;
     merged.text = None;
     let mut rest = placed.split_off(1.min(placed.len()));

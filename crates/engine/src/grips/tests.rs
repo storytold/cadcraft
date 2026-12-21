@@ -1,5 +1,5 @@
-use cadcraft_doc::{EntityKind, Handle};
-use cadcraft_geom::{Arc, Vec2};
+use cadcraft_doc::{EntityKind, Handle, MLeader};
+use cadcraft_geom::{Arc, Vec2, Vec3};
 use serde_json::{Value, json};
 
 use super::{GripMode, stretch_grip};
@@ -182,6 +182,36 @@ fn wipeout_grips_reject_the_closing_marker_and_hostile_input() {
             assert_eq!(result.is_some(), index < kind.grips().len());
         }
     }
+}
+
+#[test]
+fn multileader_endpoint_and_position_grips_move_the_right_geometry() {
+    let kind = EntityKind::MLeader(MLeader {
+        leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 4.0, 0.0)], vec![Vec3::new(10.0, 0.0, 0.0), Vec3::new(14.0, 4.0, 0.0)]],
+        leader_ends: vec![Vec3::new(5.0, 4.0, 0.0), Vec3::new(15.0, 4.0, 0.0)],
+        landing: Vec3::new(4.0, 4.0, 0.0),
+        dogleg: 0.0,
+        text: None,
+        style: String::new(),
+        arrow_size: 1.0,
+        spline: false,
+        block: None,
+    });
+
+    let stretched = stretch_grip(&kind, 5, v(16.0, 8.0)).expect("first endpoint grip");
+    let EntityKind::MLeader(stretched) = stretched else { panic!() };
+    assert!(near(stretched.leader_ends[1].xy(), 16.0, 8.0));
+    assert!(near(stretched.leader_ends[0].xy(), 5.0, 4.0));
+    assert!(near(stretched.landing.xy(), 4.0, 4.0));
+
+    let moved = stretch_grip(&kind, 6, v(7.0, 6.0)).expect("position grip");
+    let EntityKind::MLeader(moved) = moved else { panic!() };
+    assert!(near(moved.landing.xy(), 7.0, 6.0));
+    assert!(near(moved.leaders[0][1].xy(), 7.0, 6.0));
+    assert!(near(moved.leaders[1][1].xy(), 17.0, 6.0));
+    assert!(near(moved.leader_ends[0].xy(), 8.0, 6.0));
+    assert!(near(moved.leader_ends[1].xy(), 18.0, 6.0));
+    assert!(near(moved.leaders[0][0].xy(), 0.0, 0.0));
 }
 
 #[test]

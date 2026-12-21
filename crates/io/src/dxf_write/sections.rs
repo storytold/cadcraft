@@ -809,7 +809,7 @@ fn write_style_objects(w: &mut W, plan: &ObjectWritePlan<'_>, mleader_dict: &str
     }
     let byblock_ltype = ltype_handles.get("BYBLOCK").cloned();
     for (s, h) in mleader_styles.iter().zip(mleader_handles) {
-        mleader_style_obj(w, s, h, mleader_dict, byblock_ltype.as_deref(), cx.style(&s.text_style));
+        mleader_style_obj(w, s, h, mleader_dict, byblock_ltype.as_deref(), cx.arrow(&s.arrow_block), cx.style(&s.text_style));
     }
     // Multiline styles.
     w.t.extend(crate::dxf_mline::objects(&cx.mlines, root_dict));
@@ -1119,6 +1119,7 @@ fn arrow_block_definitions(
     for s in &d.dim_styles {
         arrow_names.extend([s.arrow_block.clone(), s.arrow_block1.clone(), s.arrow_block2.clone(), s.leader_arrow_block.clone()]);
     }
+    arrow_names.extend(d.mleader_styles.iter().map(|s| s.arrow_block.clone()));
     for e in every {
         // The arrowheads a dimension's or a leader's own overrides name.
         let overrides = match &e.kind {

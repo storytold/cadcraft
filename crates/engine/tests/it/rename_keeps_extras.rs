@@ -3,9 +3,10 @@
 //! dynamic block stays dynamic, and saving writes the kept data on the new name.
 
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::Drawing;
 use cadcraft_engine::doc::dynblock::dynamic_block;
+use cadcraft_engine::doc::{Block, DimStyle, Drawing, MLeaderStyle};
 use serde_json::json;
+use std::sync::Arc;
 
 /// DXF text from lines of `code value` (the value may be empty).
 fn dxf(src: &str) -> String {
@@ -72,6 +73,20 @@ fn a_renamed_dynamic_block_stays_dynamic_through_a_save() {
     let after = dynamic_block(&d, "Gate").expect("Gate is still a dynamic block after a save");
     assert_eq!(after.parameters.len(), before.parameters.len());
     assert_eq!(after.actions.len(), before.actions.len());
+}
+
+#[test]
+fn renaming_a_block_updates_style_arrow_references() {
+    let mut s = Session::new();
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert("Arrow".into(), Arc::new(Block::new("Arrow")));
+    d.dim_styles.push(DimStyle { name: "Pinned".into(), leader_arrow_block: "Arrow".into(), ..DimStyle::default() });
+    d.mleader_styles.push(MLeaderStyle { name: "Callout".into(), arrow_block: "Arrow".into(), ..MLeaderStyle::default() });
+
+    s.execute("rename", &json!({ "table": "block", "from": "Arrow", "to": "Marker" })).unwrap();
+    let d = s.doc().unwrap();
+    assert_eq!(d.dim_style("Pinned").unwrap().leader_arrow_block, "Marker");
+    assert_eq!(d.mleader_styles.last().unwrap().arrow_block, "Marker");
 }
 
 #[test]

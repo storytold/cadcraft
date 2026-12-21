@@ -2,7 +2,7 @@
 //! back as multileaders (#459), instead of being broken into LEADER + MTEXT / INSERT.
 
 use cadcraft_doc::*;
-use cadcraft_geom::Vec3;
+use cadcraft_geom::{Vec2, Vec3};
 
 /// Saved as 2007 DXF: older versions have no MULTILEADER (they get LEADER + MTEXT / INSERT).
 fn roundtrip(d: &Drawing) -> (String, Drawing) {
@@ -19,6 +19,7 @@ fn mleaders(d: &Drawing) -> Vec<&MLeader> {
 fn text_mleader() -> MLeader {
     MLeader {
         leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 3.0, 0.0)], vec![Vec3::new(1.0, -2.0, 0.0)]],
+        leader_ends: Vec::new(),
         landing: Vec3::new(5.0, 4.0, 0.0),
         dogleg: 0.75,
         text: Some(MText {
@@ -128,6 +129,7 @@ fn spline_leader_with_block_content_and_attributes() {
     });
     let m = MLeader {
         leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(4.0, 5.0, 0.0), Vec3::new(8.0, 4.0, 0.0)]],
+        leader_ends: Vec::new(),
         landing: Vec3::new(10.0, 3.0, 0.0),
         dogleg: 1.0,
         text: None,
@@ -216,11 +218,61 @@ fn foreign_multileader_with_two_landings() {
     assert_eq!(m.dogleg, 0.5);
     assert_eq!(m.arrow_size, 1.5);
     assert_eq!(m.leaders, vec![vec![Vec3::ZERO], vec![Vec3::new(25.0, 0.0, 0.0), Vec3::new(20.0, 5.0, 0.0)]]);
+    assert_eq!(m.leader_ends, vec![Vec3::new(5.5, 5.0, 0.0), Vec3::new(20.5, 5.0, 0.0)]);
     let t = m.text.as_ref().unwrap();
     assert_eq!(t.contents, "HELLO");
     assert_eq!(t.insert, Vec3::new(6.0, 5.0, 0.0));
     assert_eq!(t.height, 2.5);
     assert_eq!(t.attach, 4);
+
+    let saved = String::from_utf8(cadcraft_io::write(&d, "x.dxf").unwrap()).unwrap();
+    let back = cadcraft_io::read_dxf(saved.as_bytes()).unwrap();
+    assert_eq!(mleaders(&back)[0].leader_ends, vec![Vec3::new(5.5, 5.0, 0.0), Vec3::new(20.5, 5.0, 0.0)]);
+    assert_eq!(mleaders(&back)[0].leaders, m.leaders);
+}
+
+#[test]
+fn foreign_leader_without_content_keeps_directional_dogleg() {
+    let body = "\
+270\n2\n300\nCONTEXT_DATA{\n40\n1.0\n10\n0.5\n20\n0.0\n30\n0.0\n290\n0\n296\n0\n\
+302\nLEADER{\n10\n0.0\n20\n0.0\n30\n0.0\n11\n0.0\n21\n1.0\n31\n0.0\n291\n1\n40\n0.5\n\
+304\nLEADER_LINE{\n10\n2.0\n20\n2.0\n30\n0.0\n305\n}\n303\n}\n\
+301\n}\n170\n1\n291\n0\n172\n0\n";
+    let d = cadcraft_io::read_dxf(dxf_with(body).as_bytes()).unwrap();
+    let m = mleaders(&d)[0];
+
+    assert!(m.block.is_none() && m.text.is_none());
+    assert_eq!(m.leaders, vec![vec![Vec3::new(2.0, 2.0, 0.0)]]);
+    assert_eq!(m.leader_ends, vec![Vec3::new(0.0, 0.5, 0.0)]);
+    assert_eq!(m.leader_paths()[0].last().copied(), Some(Vec2::new(0.0, 0.5)));
+}
+
+#[test]
+fn foreign_leader_normalizes_scaled_dogleg_direction() {
+    let body = "\
+270\n2\n300\nCONTEXT_DATA{\n40\n1.0\n10\n0.5\n20\n0.0\n30\n0.0\n290\n0\n296\n0\n\
+302\nLEADER{\n10\n0.0\n20\n0.0\n30\n0.0\n11\n0.0\n21\n0.25\n31\n0.0\n291\n1\n40\n2.0\n\
+304\nLEADER_LINE{\n10\n2.0\n20\n2.0\n30\n0.0\n305\n}\n303\n}\n\
+301\n}\n170\n1\n291\n0\n172\n0\n";
+    let d = cadcraft_io::read_dxf(dxf_with(body).as_bytes()).unwrap();
+    let m = mleaders(&d)[0];
+
+    assert_eq!(m.leader_ends, vec![Vec3::new(0.0, 2.0, 0.0)]);
+    assert_eq!(m.leader_paths()[0].last().copied(), Some(Vec2::new(0.0, 2.0)));
+}
+
+#[test]
+fn foreign_block_leader_ends_at_block_insertion() {
+    let body = "\
+270\n2\n300\nCONTEXT_DATA{\n40\n1.0\n10\n0.5\n20\n0.0\n30\n0.0\n296\n1\n15\n4.0\n25\n3.0\n35\n0.0\n\
+302\nLEADER{\n10\n0.0\n20\n0.0\n30\n0.0\n11\n0.0\n21\n0.25\n31\n0.0\n291\n1\n40\n0.5\n\
+304\nLEADER_LINE{\n10\n2.0\n20\n2.0\n30\n0.0\n305\n}\n303\n}\n\
+301\n}\n170\n1\n291\n0\n172\n1\n";
+    let d = cadcraft_io::read_dxf(dxf_with(body).as_bytes()).unwrap();
+    let m = mleaders(&d)[0];
+
+    assert_eq!(m.leader_ends, vec![Vec3::new(4.0, 3.0, 0.0)]);
+    assert_eq!(m.leader_paths()[0].last().copied(), Some(Vec2::new(4.0, 3.0)));
 }
 
 #[test]

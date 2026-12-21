@@ -294,6 +294,22 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     }
     for ms in src.mleader_styles.iter().filter(|t| used.mleader_styles.contains(&up(&t.name))) {
         used.text_styles.insert(up(&ms.text_style));
+        if !ms.arrow_block.trim().is_empty() {
+            frontier.push(ms.arrow_block.trim().to_string());
+        }
+    }
+    while let Some(name) = frontier.pop() {
+        if !used.blocks.insert(up(&name)) {
+            continue;
+        }
+        let Some(b) = src.block(&name) else { continue };
+        for e in b.entities.iter() {
+            walked += 1;
+            if walked > MAX_WALK {
+                break;
+            }
+            frontier.extend(used.note(e));
+        }
     }
     fn pick<T: Clone>(all: &[T], used: &HashSet<String>, name: fn(&T) -> &str) -> Vec<T> {
         all.iter().filter(|t| used.contains(&up(name(t)))).cloned().collect()

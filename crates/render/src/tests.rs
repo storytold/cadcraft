@@ -3298,6 +3298,7 @@ fn mtext_background_mask_resolves_bylayer_byblock_and_nonfinite_rotation() {
         Common::default(),
         EntityKind::MLeader(cadcraft_doc::MLeader {
             leaders: Vec::new(),
+            leader_ends: Vec::new(),
             landing: Vec3::ZERO,
             dogleg: 1.0,
             style: "Standard".into(),
@@ -4153,6 +4154,11 @@ fn leader_arrow_length(d: &Drawing) -> f64 {
     cadcraft_geom::Bounds2::from_points(leader_fill(d)).width()
 }
 
+fn leader_arrow_length_in(d: &Drawing, space: &Space) -> f64 {
+    let list = build(d, space, &Options::default());
+    cadcraft_geom::Bounds2::from_points(list.prims.iter().filter(|p| p.kind == Kind::Tris).flat_map(|p| list.points(p).to_vec())).width()
+}
+
 /// A leader's own DIMASZ and DIMSCALE overrides size its arrowhead, over its style's values.
 #[test]
 fn leader_arrow_size_and_scale_overrides_shrink_the_arrowhead() {
@@ -4166,6 +4172,45 @@ fn leader_arrow_size_and_scale_overrides_shrink_the_arrowhead() {
     assert!(scaled > 0.0 && scaled < plain, "DIMSCALE override: {scaled} < {plain}");
     let both = leader_arrow_length(&leader_drawing(serde_json::json!({ "arrowSize": 1.0, "scale": 0.5 })));
     assert!(both < small && both < scaled, "both overrides: {both} < {small}, {scaled}");
+}
+
+#[test]
+fn annotative_leader_arrow_uses_the_current_annotation_scale() {
+    let mut d = leader_drawing(serde_json::json!({}));
+    d.scales.retain(|s| !matches!(s.name.as_str(), "1:250" | "1:100"));
+    d.scales.push(cadcraft_doc::AnnoScale::new("1:250", 4.0, 1.0));
+    d.scales.push(cadcraft_doc::AnnoScale::new("1:100", 10.0, 1.0));
+    d.header.set_str("CANNOSCALE", "1:250");
+    if let Some(st) = d.dim_styles.iter_mut().find(|s| s.name == "BIG") {
+        st.annotative = true;
+    }
+    let plain = leader_arrow_length(&d);
+
+    d.header.set_str("CANNOSCALE", "1:100");
+    let smaller = leader_arrow_length(&d);
+
+    assert!(smaller > 0.0 && plain > smaller, "1:250 arrow {plain} > 1:100 arrow {smaller}");
+}
+
+#[test]
+fn annotative_leader_in_paper_space_keeps_the_paper_arrow_size() {
+    let mut d = leader_drawing(serde_json::json!({}));
+    d.scales.retain(|s| !matches!(s.name.as_str(), "1:250" | "1:100"));
+    d.scales.push(cadcraft_doc::AnnoScale::new("1:250", 4.0, 1.0));
+    d.scales.push(cadcraft_doc::AnnoScale::new("1:100", 10.0, 1.0));
+    d.header.set_str("CANNOSCALE", "1:250");
+    d.dim_styles.iter_mut().find(|s| s.name == "BIG").unwrap().annotative = true;
+    let leader = match &d.model.iter().next().unwrap().kind {
+        EntityKind::Leader(l) => l.clone(),
+        _ => panic!(),
+    };
+    d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Leader(leader)).unwrap();
+    let paper = Space::Paper("Layout1".into());
+    let first = leader_arrow_length_in(&d, &paper);
+
+    d.header.set_str("CANNOSCALE", "1:100");
+    let second = leader_arrow_length_in(&d, &paper);
+    assert!(first > 0.0 && (first - second).abs() < 1e-9, "{first} != {second}");
 }
 
 /// A leader's own DIMLDRBLK override picks its arrowhead, over its style's.
@@ -4183,6 +4228,31 @@ fn leader_arrowhead_block_override_changes_the_arrowhead() {
     let mut styled = leader_drawing(serde_json::json!({}));
     styled.dim_styles.iter_mut().filter(|s| s.name == "BIG").for_each(|s| s.leader_arrow_block = "_ArchTick".into());
     assert_eq!(leader_fill(&tick), leader_fill(&styled));
+}
+
+/// MLEADERs use their MLEADERSTYLE arrowhead, including a style that explicitly has none.
+#[test]
+fn mleader_style_controls_arrowhead() {
+    let mut d = Drawing::new_imperial();
+    d.mleader_styles.push(cadcraft_doc::MLeaderStyle { name: "No arrow".into(), arrow_block: "_None".into(), ..Default::default() });
+    d.add(
+        &Space::Model,
+        Common::default(),
+        EntityKind::MLeader(cadcraft_doc::MLeader {
+            leaders: vec![vec![Vec3::ZERO, Vec3::new(20.0, 0.0, 0.0)]],
+            leader_ends: Vec::new(),
+            landing: Vec3::new(20.0, 0.0, 0.0),
+            dogleg: 0.0,
+            text: None,
+            style: "No arrow".into(),
+            arrow_size: 4.0,
+            spline: false,
+            block: None,
+        }),
+    )
+    .unwrap();
+    let list = build(&d, &Space::Model, &Options::default());
+    assert!(!list.prims.iter().any(|p| p.kind == Kind::Tris));
 }
 
 /// A leader's own DIMCLRD override colours its line and arrowhead; ByBlock is its own colour.

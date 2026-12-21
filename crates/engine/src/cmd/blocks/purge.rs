@@ -174,6 +174,7 @@ pub(in crate::cmd) fn used_blocks(d: &Drawing) -> HashSet<String> {
                 .filter(|n| !n.is_empty()),
         );
     }
+    frontier.extend(d.mleader_styles.iter().map(|s| s.arrow_block.trim().to_string()).filter(|n| !n.is_empty()));
     for e in d.model.iter().chain(d.layouts.iter().flat_map(|l| l.entities.iter())) {
         match &e.kind {
             EntityKind::Insert(i) => frontier.push(i.block.clone()),

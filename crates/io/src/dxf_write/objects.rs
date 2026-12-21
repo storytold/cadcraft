@@ -49,7 +49,15 @@ pub(super) fn group_obj(w: &mut W, g: &Group, h: &str, dict: &str, written: &std
 /// A MLEADERSTYLE object (DXF Reference, OBJECTS: MLEADERSTYLE): MText content and straight
 /// ByBlock leaders with the style's landing gap, dogleg length, arrow size, text style and
 /// text height.
-pub(super) fn mleader_style_obj(w: &mut W, s: &MLeaderStyle, h: &str, dict: &str, byblock_ltype: Option<&str>, text_style: Option<String>) {
+pub(super) fn mleader_style_obj(
+    w: &mut W,
+    s: &MLeaderStyle,
+    h: &str,
+    dict: &str,
+    byblock_ltype: Option<&str>,
+    arrow_block: Option<String>,
+    text_style: Option<String>,
+) {
     // ByBlock as a 32-bit colour value (0xC1000000).
     const BYBLOCK: i64 = -1_056_964_608;
     w.s(0, "MLEADERSTYLE");
@@ -68,6 +76,9 @@ pub(super) fn mleader_style_obj(w: &mut W, s: &MLeaderStyle, h: &str, dict: &str
     w.i(91, BYBLOCK);
     if let Some(lt) = byblock_ltype {
         w.s(340, lt);
+    }
+    if let Some(ab) = arrow_block {
+        w.s(341, &ab);
     }
     w.i(92, -2);
     w.i(290, 1);

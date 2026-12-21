@@ -1,5 +1,5 @@
 use cadcraft_doc::{EntityKind, Handle, MLeader};
-use cadcraft_geom::Vec2;
+use cadcraft_geom::{Vec2, Vec3};
 use serde_json::{Value, json};
 
 use crate::{Input, Session};
@@ -82,6 +82,40 @@ fn align_distribute_parallel_and_spacing() {
 }
 
 #[test]
+fn edit_and_align_keep_explicit_endpoints_attached_to_content() {
+    let mut s = Session::new();
+    let h = text_ml(&mut s, [0.0, 0.0], [5.0, 4.0]);
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::MLeader(m) = &mut e.kind else { panic!() };
+            m.leaders[0].push(m.landing);
+            m.leader_ends.push(Vec3::new(7.0, 4.0, 0.0));
+        })
+        .unwrap();
+
+    s.execute("mleaderedit", &json!({ "handle": h.hex(), "points": [[10, 0]] })).unwrap();
+    let added = ml(&s, h);
+    assert!(added.leaders[1].last().unwrap().xy().near(added.landing.xy(), 1e-9));
+    assert!(added.leader_ends[1].xy().near(added.leader_ends[0].xy(), 1e-9));
+
+    let reference = text_ml(&mut s, [20.0, 0.0], [25.0, 9.0]);
+    s.execute(
+        "mleaderalign",
+        &json!({
+            "handles": [h.hex()],
+            "to": reference.hex(),
+            "direction": [[0, 0], [1, 0]]
+        }),
+    )
+    .unwrap();
+    let aligned = ml(&s, h);
+    assert_eq!(aligned.landing.y, 9.0);
+    assert!(aligned.leaders.iter().all(|line| line.last().unwrap().y == 9.0));
+    assert!(aligned.leader_ends.iter().all(|end| end.y == 9.0));
+}
+
+#[test]
 fn collect_blocks_into_one_multileader() {
     let mut s = Session::new();
     s.execute("line", &json!({ "points": [[0, 0], [2, 2]] })).unwrap();
@@ -98,6 +132,41 @@ fn collect_blocks_into_one_multileader() {
     assert_eq!(r["blocks"].as_array().map(Vec::len), Some(2));
     // Wrap needs a width.
     assert!(s.execute("mleadercollect", &json!({ "handles": [a.hex()], "at": [0, 0], "mode": "wrap" })).is_err());
+}
+
+#[test]
+fn collect_replaces_each_imported_root_with_the_new_landing() {
+    let mut s = Session::new();
+    s.execute("line", &json!({ "points": [[0, 0], [2, 2]] })).unwrap();
+    let line = s.doc().unwrap().model.iter().next().map(|e| e.handle).unwrap();
+    s.execute("block", &json!({ "name": "B", "base": [0, 0], "handles": [line.hex()], "keep": "delete" })).unwrap();
+    let a = hd(&s.execute("mleader", &json!({ "points": [[10, 0], [10, 5]], "block": "B" })).unwrap());
+    let b = hd(&s.execute("mleader", &json!({ "points": [[20, 0], [20, 5]], "block": "B" })).unwrap());
+    for (h, old_root, end) in [(a, [11.0, 5.0], [12.0, 5.0]), (b, [21.0, 5.0], [22.0, 5.0])] {
+        s.doc_mut()
+            .unwrap()
+            .modify_entity(h, |e| {
+                let EntityKind::MLeader(m) = &mut e.kind else { panic!() };
+                m.leaders[0].push(Vec3::new(old_root[0], old_root[1], 0.0));
+                m.leader_ends.push(Vec3::new(end[0], end[1], 0.0));
+            })
+            .unwrap();
+    }
+
+    s.execute(
+        "mleadercollect",
+        &json!({
+            "handles": [a.hex(), b.hex()],
+            "at": [0, 20],
+            "mode": "horizontal",
+            "spacing": 1
+        }),
+    )
+    .unwrap();
+    let merged = ml(&s, a);
+    assert_eq!(merged.leaders.len(), 2);
+    assert!(merged.leaders.iter().all(|line| *line.last().unwrap() == merged.landing));
+    assert!(merged.leader_ends.iter().all(|end| *end == merged.landing));
 }
 
 #[test]
@@ -129,6 +198,7 @@ mod units {
     fn unit_ml(arrow: [f64; 2], land: [f64; 2]) -> MLeader {
         MLeader {
             leaders: vec![vec![Vec3::new(arrow[0], arrow[1], 0.0)]],
+            leader_ends: Vec::new(),
             landing: Vec3::new(land[0], land[1], 0.0),
             dogleg: 0.0,
             text: None,
@@ -142,6 +212,7 @@ mod units {
     fn no_leader(land: [f64; 2]) -> MLeader {
         MLeader {
             leaders: vec![],
+            leader_ends: Vec::new(),
             landing: Vec3::new(land[0], land[1], 0.0),
             dogleg: 0.0,
             text: None,

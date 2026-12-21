@@ -222,6 +222,7 @@ fn a_loop_through_a_multileader_or_proxy_graphics_is_cut_too() {
             } else {
                 EntityKind::MLeader(cadcraft_doc::MLeader {
                     leaders: vec![vec![Vec3::new(-5.0, 0.0, 0.0)]],
+                    leader_ends: Vec::new(),
                     landing: Vec3::ZERO,
                     dogleg: 1.0,
                     text: None,

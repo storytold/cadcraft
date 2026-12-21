@@ -74,6 +74,45 @@ fn poly_grip(p: &LwPolyline, index: usize) -> Option<PolyGrip> {
     None
 }
 
+fn stretch_mleader(m: &mut cadcraft_doc::MLeader, index: usize, to: Vec2, delta: Vec2) {
+    let mut idx = 0usize;
+    for line in &mut m.leaders {
+        for point in line {
+            if idx == index {
+                set_xy(point, to);
+                return;
+            }
+            idx += 1;
+        }
+    }
+    if let Some(point) = m.leader_ends.get_mut(index - idx) {
+        set_xy(point, to);
+        return;
+    }
+    let landing = m.landing.xy() + delta;
+    set_xy(&mut m.landing, landing);
+    if !m.leader_ends.is_empty() {
+        for line in &mut m.leaders {
+            if let Some(point) = line.last_mut() {
+                let moved = point.xy() + delta;
+                set_xy(point, moved);
+            }
+        }
+    }
+    for point in &mut m.leader_ends {
+        let moved = point.xy() + delta;
+        set_xy(point, moved);
+    }
+    if let Some(text) = &mut m.text {
+        let moved = text.insert.xy() + delta;
+        set_xy(&mut text.insert, moved);
+    }
+    if let Some(block) = &mut m.block {
+        let moved = block.insert.xy() + delta;
+        set_xy(&mut block.insert, moved);
+    }
+}
+
 /// The shape after dragging grip `index` to `to` (STRETCH mode). `None` when the grip does not
 /// exist or the result would be degenerate.
 pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityKind> {
@@ -207,33 +246,7 @@ pub fn stretch_grip(kind: &EntityKind, index: usize, to: Vec2) -> Option<EntityK
         }
         EntityKind::Leader(l) => set_xy(l.vertices.get_mut(index)?, to),
         EntityKind::MLine(m) => set_xy(&mut m.vertices.get_mut(index)?.p, to),
-        EntityKind::MLeader(m) => {
-            let mut idx = 0usize;
-            let mut done = false;
-            'outer: for l in &mut m.leaders {
-                for v in l.iter_mut() {
-                    if idx == index {
-                        set_xy(v, to);
-                        done = true;
-                        break 'outer;
-                    }
-                    idx += 1;
-                }
-            }
-            if !done {
-                // The landing grip moves the landing and its content.
-                let ld = m.landing.xy() + delta;
-                set_xy(&mut m.landing, ld);
-                if let Some(t) = &mut m.text {
-                    let q = t.insert.xy() + delta;
-                    set_xy(&mut t.insert, q);
-                }
-                if let Some(b) = &mut m.block {
-                    let q = b.insert.xy() + delta;
-                    set_xy(&mut b.insert, q);
-                }
-            }
-        }
+        EntityKind::MLeader(m) => stretch_mleader(m, index, to, delta),
         EntityKind::Solid(s) | EntityKind::Trace(s) => set_xy(s.corners.get_mut(index)?, to),
         EntityKind::Face3d(f) => set_xy(f.corners.get_mut(index)?, to),
         EntityKind::PolyfaceMesh(m) => set_xy(m.vertices.get_mut(index)?, to),

@@ -189,6 +189,14 @@ pub fn shift_position(k: &mut EntityKind, by: Vec2) {
         EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Insert(_) => k.transform(&Mat3::translate(by)),
         EntityKind::MLeader(m) => {
             add(&mut m.landing);
+            if !m.leader_ends.is_empty() {
+                for line in &mut m.leaders {
+                    if let Some(p) = line.last_mut() {
+                        add(p);
+                    }
+                }
+            }
+            m.leader_ends.iter_mut().for_each(add);
             if let Some(t) = &mut m.text {
                 add(&mut t.insert);
             }
@@ -212,7 +220,7 @@ pub fn is_position_grip(k: &EntityKind, index: usize) -> bool {
         EntityKind::Text(_) | EntityKind::MText(_) => true,
         EntityKind::Insert(_) => index == 0,
         EntityKind::Dimension(_) => index == 3,
-        EntityKind::MLeader(m) => index == m.leaders.iter().map(Vec::len).sum::<usize>(),
+        EntityKind::MLeader(m) => index == m.leaders.iter().map(Vec::len).sum::<usize>() + m.leader_ends.len(),
         _ => false,
     }
 }
@@ -298,6 +306,18 @@ pub fn anno_scaled(e: &Entity, f: f64) -> Entity {
             let land = m.landing;
             m.arrow_size *= f;
             m.dogleg *= f;
+            if !m.leader_ends.is_empty() {
+                for (index, line) in m.leaders.iter_mut().enumerate() {
+                    if index > 0
+                        && let Some(root) = line.last_mut()
+                    {
+                        *root = land + (*root - land) * f;
+                    }
+                }
+                for end in &mut m.leader_ends {
+                    *end = land + (*end - land) * f;
+                }
+            }
             if let Some(t) = &mut m.text {
                 t.insert = land + (t.insert - land) * f;
                 t.height *= f;

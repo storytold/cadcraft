@@ -71,9 +71,14 @@ pub(super) fn block(s: &mut Session, from: &str, to: &str) -> Result<()> {
         d.header.set_str("INSNAME", &to);
     }
     for ds in &mut d.dim_styles {
-        for a in [&mut ds.arrow_block, &mut ds.arrow_block1, &mut ds.arrow_block2] {
+        for a in [&mut ds.arrow_block, &mut ds.arrow_block1, &mut ds.arrow_block2, &mut ds.leader_arrow_block] {
             if a.eq_ignore_ascii_case(&key) {
                 *a = to.clone();
+            }
+        }
+        for ms in &mut d.mleader_styles {
+            if ms.arrow_block.eq_ignore_ascii_case(&key) {
+                ms.arrow_block = to.clone();
             }
         }
     }

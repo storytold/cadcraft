@@ -33,6 +33,7 @@ fn mleader_drawing() -> (Drawing, MLeader) {
     let mut d = Drawing::new_metric();
     let m = MLeader {
         leaders: vec![vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(2.0, 3.0, 0.0)], vec![Vec3::new(1.0, -2.0, 0.0)]],
+        leader_ends: Vec::new(),
         landing: Vec3::new(5.0, 4.0, 0.0),
         dogleg: 0.75,
         text: Some(MText {
