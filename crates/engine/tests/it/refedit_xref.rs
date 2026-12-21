@@ -1117,3 +1117,56 @@ fn undo_while_lisp_routine_paused_after_refclose_save_refuses_without_aborting_r
     assert!(s.lisp_running(), "refused undo must not abort the paused LISP routine");
     assert_eq!(s.doc().unwrap().block("site").unwrap().entities.len(), 3, "saved xref edit stays intact");
 }
+
+/// CodeRabbit Major #1: cancelling a paused pre-REFEDIT LISP routine that already ran REFCLOSE
+/// Save (via `Session::redo`, Esc, or UNDO Back) must keep the REFCLOSE Save barrier on the
+/// drawing's undo stack so a later `Session::undo` cannot roll back past the saved xref.
+#[test]
+fn redo_then_undo_after_lisp_refclose_save_keeps_barrier() {
+    let (mut s, dir, _, insert) = attached("redo-undo-lisp-refclose");
+    let file = dir.join("site.dxf");
+    s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    s.lisp_eval(
+        r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" "") (command "REFCLOSE" "Save") (command "COPY" "L" "" pause)"#,
+        false,
+        false,
+        Vec::new(),
+    )
+    .unwrap();
+    assert!(s.running.is_some() && s.lisp_running(), "{}", s.prompt_text());
+    assert_eq!(read(&file).model.len(), 3, "REFCLOSE Save wrote the xref");
+
+    assert!(s.redo().unwrap().is_none(), "no redo entry exists after REFCLOSE Save");
+    assert!(s.running.is_none() && !s.lisp_running(), "redo cancelled the paused routine");
+
+    let err = s.undo().unwrap_err().to_string();
+    assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    let d = s.doc().unwrap();
+    assert!(d.refedit.is_none(), "undo must not reopen the saved REFEDIT");
+    assert_eq!(d.block("site").unwrap().entities.len(), 3, "saved xref edit stays intact");
+}
+
+/// CodeRabbit Major #2: when `Session::undo` cancels a paused pre-REFEDIT LISP routine whose
+/// `*error*` handler runs `REFCLOSE Save`, `lisp_end` must preserve the barrier snapshot so the
+/// undo call hits the barrier instead of rolling back past the saved xref.
+#[test]
+fn undo_when_lisp_error_handler_runs_refclose_save_keeps_barrier() {
+    let (mut s, dir, _, insert) = attached("undo-lisp-error-refclose");
+    let file = dir.join("site.dxf");
+    s.execute("line", &json!({ "points": [[0, 50], [10, 50]] })).unwrap();
+    let ins_h = Handle::parse_hex(&insert).unwrap();
+    s.set_selection(vec![ins_h]);
+    s.lisp_eval(r#"(defun *error* (msg) (command "REFCLOSE" "Save"))"#, false, true, Vec::new()).unwrap();
+    s.lisp_eval(r#"(command "REFEDIT" "OK") (command "LINE" "100,20" "110,20" pause)"#, false, false, Vec::new()).unwrap();
+    assert!(s.running.is_some() && s.lisp_running(), "{}", s.prompt_text());
+    assert!(s.doc().unwrap().refedit.is_some(), "REFEDIT is active before undo");
+
+    let err = s.undo().unwrap_err().to_string();
+    assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+    assert_eq!(read(&file).model.len(), 3, "*error* saved the xref");
+    let d = s.doc().unwrap();
+    assert!(d.refedit.is_none(), "undo must not reopen the saved REFEDIT");
+    assert_eq!(d.block("site").unwrap().entities.len(), 3, "saved xref edit stays intact");
+}

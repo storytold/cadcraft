@@ -730,8 +730,13 @@ impl Session {
         if let Some(st) = self.docs.iter_mut().find(|d| d.uid == run.doc_uid)
             && !Arc::ptr_eq(&run.before, &st.doc)
         {
-            st.push_undo(Snapshot { label: label.to_string(), doc: run.before, selection: run.selection_before });
-            st.revision += 1;
+            let dup = st.undo.last().is_some_and(|last| Arc::ptr_eq(&last.doc, &run.before) && last.selection == run.selection_before);
+            if dup {
+                st.redo.clear();
+            } else {
+                st.push_undo(Snapshot { label: label.to_string(), doc: run.before, selection: run.selection_before });
+                st.revision += 1;
+            }
         }
         // The routine's own undo step starts after the command it was started in.
         if host {

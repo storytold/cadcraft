@@ -112,6 +112,24 @@ pub(super) fn set_twist(s: &mut Session, target: Target, twist: f64) -> Result<(
     Ok(())
 }
 
+/// Whether ending a running `id` command would record a layout viewport twist edit
+/// ([`record_viewport_edit`]), even though `dview` is marked `.noundo()`.
+pub(crate) fn will_record_viewport_edit(s: &Session, id: &str, before: &Arc<cadcraft_doc::Drawing>) -> bool {
+    if s.lisp_groups_undo() || !crate::find_command(id).is_some_and(|c| c.id == "dview") {
+        return false;
+    }
+    let Ok(st) = s.state() else { return false };
+    if Arc::ptr_eq(before, &st.doc) {
+        return false;
+    }
+    let Some((h, vp)) = st.active_viewport() else { return false };
+    let old = before.entity(h).and_then(|e| match &e.kind {
+        EntityKind::Viewport(v) => Some(v.view_twist()),
+        _ => None,
+    });
+    old != Some(vp.view_twist())
+}
+
 /// Record a layout viewport's twist change as one undo step, `before` being the drawing (and
 /// selection) before it. Nothing when the twist did not change, and nothing inside a LISP routine
 /// (its own single step holds it).

@@ -653,8 +653,14 @@ impl Session {
                 messages = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, &doc, |handle| env.deleted.contains_key(&handle));
             }
             messages.extend(crate::cmd::blocks::roomtag::refresh(&mut st.doc).notes());
-            // Restoring drawing settings can change the Arc without leaving an edit to undo.
-            if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
+            // If the routine ran REFCLOSE Save, keep the barrier snapshot instead of folding back
+            // to the pre-REFEDIT base so UNDO cannot roll past the saved xref file.
+            let barrier = steps.undo.into_iter().rev().find(|s| crate::cmd::blocks::refedit::undo_barrier(&st.doc, &s.doc).is_some());
+            if let Some(barrier) = barrier {
+                st.push_undo(barrier);
+                st.revision += 1;
+            } else if sel == st.selection && doc.model.content_token() == st.doc.model.content_token() && doc == st.doc {
+                // Restoring drawing settings can change the Arc without leaving an edit to undo.
                 // Keep the saved Arc if the routine saved this drawing after restoring its settings.
                 if !Arc::ptr_eq(&st.doc, &st.saved) {
                     st.doc = doc;

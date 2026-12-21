@@ -190,7 +190,8 @@ impl Session {
         // Check if cancelling the running interactive command (with any suspended outer command)
         // will record an undo step; if so, that snapshot is what `undo` will take back.
         if let Some(outer) = self.suspended.as_ref().or(self.running.as_ref()) {
-            let undoable = !find_command(&outer.id).is_some_and(|c| !c.undoable);
+            let undoable =
+                !find_command(&outer.id).is_some_and(|c| !c.undoable) || cmd::view::dview::will_record_viewport_edit(self, &outer.id, &outer.before);
             if undoable && !Arc::ptr_eq(&outer.before, &st.doc) && st.undo_ctl.control != crate::undoctl::Control::None {
                 return Ok(cmd::blocks::refedit::undo_barrier(&st.doc, &outer.before));
             }
@@ -576,5 +577,66 @@ mod tests {
         assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
         assert!(s.running.is_some(), "refused undo must keep paused LINE running");
         assert!(s.lisp_waiting(), "refused undo must not abort the paused LISP routine");
+    }
+
+    #[test]
+    fn undo_cancels_error_handler_line_without_duplicate_undo_snapshot() {
+        let mut s = Session::new();
+        s.execute("line", &json!({ "points": [[0, 0], [10, 0]] })).unwrap();
+        s.execute("layer.new", &json!({ "name": "B" })).unwrap();
+        let before_undo_len = s.state().unwrap().undo.len();
+        s.lisp_eval(r#"(defun *error* (msg) (command "LINE" "0,0" "10,0"))"#, false, true, Vec::new()).unwrap();
+        s.lisp_eval(r#"(command "COPY" "L" "" pause)"#, false, false, Vec::new()).unwrap();
+        assert!(s.running.is_some() && s.lisp_waiting());
+
+        assert!(s.undo().unwrap().is_some());
+        assert!(s.running.is_none());
+        assert!(!s.lisp_running());
+        let st = s.state().unwrap();
+        assert_eq!(st.undo.len(), before_undo_len, "no duplicate undo snapshot after cancelling *error* LINE");
+        assert!(
+            !st.undo.windows(2).any(|w| Arc::ptr_eq(&w[0].doc, &w[1].doc) && w[0].selection == w[1].selection),
+            "undo stack must not contain duplicate consecutive snapshots"
+        );
+    }
+
+    #[test]
+    fn undo_after_refclose_barrier_with_dview_twist_change_cancels_and_undoes_twist() {
+        let mut s = Session::new();
+        s.viewport_px = (1200.0, 800.0);
+        s.execute("line", &json!({ "points": [[0, 0], [100, 50]] })).unwrap();
+        s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+        let r = s.execute("mview", &json!({ "p1": [20, 20], "p2": [220, 120] })).unwrap();
+        let vp_h = cadcraft_doc::Handle::parse_hex(r["viewports"][0].as_str().unwrap()).unwrap();
+        s.execute("mspace", &json!({ "handle": vp_h.hex() })).unwrap();
+        push_refclose_save_barrier(&mut s);
+
+        let twist = |s: &Session| match &s.doc().unwrap().entity(vp_h).unwrap().kind {
+            cadcraft_doc::EntityKind::Viewport(v) => v.view_twist(),
+            _ => panic!("expected viewport"),
+        };
+
+        // DVIEW without a twist change records no undo step, so undo must refuse at the barrier.
+        s.cmdline("dview").unwrap();
+        s.cmdline("").unwrap();
+        assert!(s.running.is_some());
+        let err = s.undo().unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
+        assert!(s.running.is_some(), "refused undo must keep untwisted DVIEW running");
+
+        // Changing the viewport twist makes ending DVIEW record an undo step; undo must cancel
+        // DVIEW and revert the twist instead of falsely refusing at the earlier barrier.
+        s.cmdline("tw").unwrap();
+        s.cmdline("30").unwrap();
+        assert!(s.running.is_some());
+        assert!((twist(&s).to_degrees() - 30.0).abs() < 1e-9);
+
+        assert!(s.undo().unwrap().is_some());
+        assert!(s.running.is_none());
+        assert!(twist(&s).abs() < 1e-9, "undo must revert the viewport twist to 0");
+
+        // A second undo hits the REFCLOSE Save barrier.
+        let err = s.undo().unwrap_err().to_string();
+        assert!(err.contains("saved to") && err.contains("site.dxf"), "{err}");
     }
 }
