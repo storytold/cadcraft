@@ -88,7 +88,7 @@ fn valid_tag(tag: &str) -> Result<String> {
 }
 
 /// Apply `c` to the definition tagged `tag`. Returns its new tag and whether it owned a reference attribute.
-fn edit(s: &mut Session, name: &str, tag: &str, c: &Change) -> Result<(String, bool)> {
+fn edit(s: &mut Session, name: &str, tag: &str, c: &Change, sync: bool) -> Result<(String, bool)> {
     let new_tag = c.tag.as_deref().map(valid_tag).transpose()?;
     let tag = tag.trim();
     if let Some(editor) = &s.state()?.block_edit
@@ -150,6 +150,7 @@ fn edit(s: &mut Session, name: &str, tag: &str, c: &Change) -> Result<(String, b
         });
         let rename = (was_editable && !tag.eq_ignore_ascii_case(&result)).then_some((tag, result.as_str()));
         super::roomtag::check_sync_tags(d, &b.name, &attdefs(b), rename, "battman")?;
+        super::roomtag::check_unit_change(d, b, rename, sync, "battman")?;
         Ok(())
     })?;
     Ok((result, was_editable))
@@ -211,6 +212,7 @@ fn remove(s: &mut Session, name: &str, tag: &str, sync_now: bool) -> Result<()> 
             super::roomtag::check_deferred_removal(d, &b.name, tag.trim())?;
         }
         b.entities.remove(h);
+        super::roomtag::check_unit_change(d, b, None, sync_now, "battman")?;
         if let Some(why) = host.as_ref().and_then(|host| super::roomtag::invalid_host_redefinition(host, d, Some(b))) {
             return Err(bad("battman", why));
         }
@@ -254,7 +256,7 @@ fn run(s: &mut Session, p: &Value) -> Result<Value> {
                 layer: opt_str("layer"),
             };
             let old = tag()?;
-            let (new, was_editable) = edit(s, &name, &old, &c)?;
+            let (new, was_editable) = edit(s, &name, &old, &c, sync_now)?;
             renamed = was_editable.then_some((old, new));
         }
         "remove" => remove(s, &name, &tag()?, sync_now)?,
@@ -383,7 +385,7 @@ impl BattmanM {
     fn change(&mut self, s: &mut Session, c: Change) -> Result<()> {
         let old = self.tag.clone();
         let name = self.block.clone();
-        let (new, was_editable) = edit(s, &name, &old, &c)?;
+        let (new, was_editable) = edit(s, &name, &old, &c, true)?;
         apply(s, &name, was_editable.then_some((&old, &new)))?;
         self.tag = new;
         Ok(())

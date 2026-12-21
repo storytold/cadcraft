@@ -214,6 +214,7 @@ pub(super) fn sync(s: &mut Session, name: &str) -> Result<(String, usize)> {
     let blk = s.doc()?.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?;
     let defs = attdefs(&blk);
     super::roomtag::check_sync_tags(s.doc()?, &blk.name, &defs, None, "attsync")?;
+    super::roomtag::check_unit_change(s.doc()?, &blk, None, true, "attsync")?;
     let d = s.doc_mut()?;
     let n = update_reference_entities(d, &blk.name, |e| {
         super::roomtag::prepare_field_sync(e);

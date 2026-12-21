@@ -6,8 +6,8 @@ use serde_json::json;
 
 use super::super::{Accept, Input, InsStage, InsertM, Interactive, Prompt, Step, attribs, nonzero};
 use super::{
-    Look, Placement, Result, STARTER, Session, Trouble, Unit, area_field, bad, check_placement_tags, decoded, definition, local_block, outline_in,
-    place, preview_area, starter,
+    Look, Placement, Result, STARTER, Sample, Session, Trouble, Unit, area_field, bad, check_placement_tags, decoded, definition, local_block,
+    outline_in, place, preview_area, starter,
 };
 
 #[derive(Default)]
@@ -80,9 +80,9 @@ impl RoomTagM {
 
     fn choose_field(&mut self, s: &Session, name: Option<&str>) -> Result<()> {
         let (defs, look) = self.design(s)?;
-        let field = area_field(&look, defs, name).map_err(|e| bad("roomtag", e))?;
         let b = self.block.as_ref().ok_or_else(|| bad("roomtag", "choose a room label block"))?;
-        let reading = preview_area(s.doc()?, b, &look, &field, None, 0.0);
+        let field = area_field(&look, b, defs, name).map_err(|e| bad("roomtag", e))?;
+        let reading = preview_area(s.doc()?, b, &look, &field, None, 0.0, |_| false);
         self.field = field;
         self.ask = if matches!(reading, Err(Trouble::BothUnits)) { Ask::Unit } else { Ask::Outline };
         Ok(())
@@ -96,7 +96,10 @@ impl RoomTagM {
         }
         check_placement_tags(&b, defs).map_err(|why| bad("roomtag", why))?;
         let look = Look::of_block(d, &b, defs);
-        if !look.fields.iter().any(|(tag, ..)| area_field(&look, defs, Some(tag)).is_ok()) {
+        if !look.fields.iter().any(|(tag, ..)| area_field(&look, &b, defs, Some(tag)).is_ok()) {
+            if look.fields.iter().any(|(_, _, sample)| matches!(Sample::new(sample), Err(Trouble::UnsupportedUnit))) {
+                return Err(bad("roomtag", Trouble::UnsupportedUnit.text()));
+            }
             return Err(bad("roomtag", format!("block \"{}\" has no attribute usable to show the area", b.name)));
         }
         self.block = Some(b);
@@ -117,7 +120,9 @@ impl RoomTagM {
             .map(|(tag, prompt, default, _)| (tag, prompt, default, false))
             .collect();
         let scale = s.room_label_defaults.scale.unwrap_or(Vec2::new(1.0, 1.0));
-        match preview_area(s.doc()?, b, &look, &self.field, self.unit, room.area().abs()) {
+        let d = s.doc()?;
+        let area = room.area().abs();
+        match preview_area(d, b, &look, &self.field, self.unit, area, |_| false) {
             Ok(reading) => {
                 let text = decoded(&reading.text);
                 let text_units = super::units_in(&text);
@@ -127,10 +132,12 @@ impl RoomTagM {
                     s.echo(format!("{} will read: {text}", self.field));
                 }
             }
-            Err(Trouble::NoUnits)
-                if !prompts.is_empty()
-                    && look.printed.is_empty()
-                    && look.default(&self.field).is_some_and(|(drawn, _)| super::units_in(drawn).is_empty()) =>
+            Err(Trouble::NoUnits | Trouble::UnsupportedUnit)
+                // Test whether a valid reading is possible after the editable answers and any later unit choice.
+                if preview_area(d, b, &look, &self.field, self.unit.or(Some(Unit::M2)), area, |tag| {
+                    prompts.iter().any(|a| a.0.eq_ignore_ascii_case(tag))
+                })
+                .is_ok() =>
             {
                 s.echo("The area unit will be checked after entering attributes.");
             }
@@ -172,6 +179,7 @@ impl RoomTagM {
             Err(e) => {
                 self.ask = Ask::Insert;
                 self.insert.stage = InsStage::Point;
+                self.insert.at = None;
                 self.insert.values.clear();
                 self.insert.asked = 0;
                 Err(e)

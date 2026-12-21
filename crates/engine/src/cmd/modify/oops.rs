@@ -88,13 +88,11 @@ pub(super) fn run_oops(s: &mut Session, _p: &Value) -> Result<Value> {
         }
         back
     };
-    // Preserve the refusal for label-only batches. A mixed batch can still restore its geometry.
-    if !skipped.is_empty() && !taken.iter().zip(&back).any(|(t, &eligible)| eligible && !roomtag::is_label(&t.entity)) {
-        let (_, why) = skipped.swap_remove(0);
-        return Err(why);
-    }
     // Nothing to bring back leaves the drawing as it is: no undo step.
     if !back.contains(&true) {
+        if let Some((_, why)) = skipped.into_iter().next() {
+            return Err(why);
+        }
         return Ok(json!({ "restored": 0 }));
     }
     let n = restore(s.doc_mut()?, &taken, &back);

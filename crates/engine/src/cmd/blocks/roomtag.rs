@@ -72,13 +72,36 @@ impl Unit {
             Unit::Ft2 => "ft²",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum UnitHint {
+    Supported(Unit),
+    Unsupported,
+}
+
+impl UnitHint {
     /// The area unit that one or two lower-case words spell.
-    fn spelled(words: &[String]) -> Option<Unit> {
+    fn spelled(words: &[String]) -> Option<Self> {
         let words: Vec<&str> = words.iter().map(String::as_str).collect();
-        match words.as_slice() {
-            ["m²" | "m2" | "m^2" | "sqm"] | ["sq" | "square", "m" | "metre" | "metres" | "meter" | "meters"] => Some(Unit::M2),
-            ["ft²" | "ft2" | "ft^2" | "sqft" | "sft" | "sf"] | ["sq" | "square", "ft" | "foot" | "feet"] => Some(Unit::Ft2),
-            _ => None,
+        let unit = match words.as_slice() {
+            ["m²" | "m2" | "m^2" | "sqm" | "sqmt" | "sqmtr" | "sqmts" | "م²"]
+            | ["sq" | "square", "m" | "mt" | "mtr" | "mts" | "metre" | "metres" | "meter" | "meters"] => Unit::M2,
+            ["ft²" | "ft2" | "ft^2" | "sqft" | "sft" | "sf"] | ["sq" | "square", "ft" | "foot" | "feet"] => Unit::Ft2,
+            [
+                "mm²" | "mm2" | "mm^2" | "cm²" | "cm2" | "cm^2" | "in²" | "in2" | "in^2" | "yd²" | "yd2" | "yd^2" | "sqmm" | "sqcm" | "sqin" | "sqyd"
+                | "ha" | "hectare" | "hectares",
+            ]
+            | ["sq" | "square", "mm" | "cm" | "in" | "inch" | "inches" | "yd" | "yard" | "yards"] => return Some(Self::Unsupported),
+            _ => return None,
+        };
+        Some(Self::Supported(unit))
+    }
+
+    fn supported(self) -> Option<Unit> {
+        match self {
+            Self::Supported(unit) => Some(unit),
+            Self::Unsupported => None,
         }
     }
 }
@@ -115,14 +138,14 @@ fn words(text: &str, join_dots: bool) -> Vec<(Range<usize>, String)> {
 }
 
 /// The units named in the text and the byte ranges that spell them, including compact dotted units.
-fn unit_mentions(text: &str) -> impl Iterator<Item = (Unit, Range<usize>)> + '_ {
+fn unit_mentions(text: &str) -> impl Iterator<Item = (UnitHint, Range<usize>)> + '_ {
     [true, false].into_iter().flat_map(move |join_dots| {
         let tokens = words(text, join_dots);
         let normalized: Vec<_> = tokens.iter().map(|(_, w)| w.trim_start_matches(|c: char| c.is_ascii_digit()).to_string()).collect();
         let mut mentions = Vec::new();
         for n in 1..=2 {
             for (word, tokens) in normalized.windows(n).zip(tokens.windows(n)) {
-                if let (Some(unit), Some((first, _)), Some((last, _))) = (Unit::spelled(word), tokens.first(), tokens.last()) {
+                if let (Some(unit), Some((first, _)), Some((last, _))) = (UnitHint::spelled(word), tokens.first(), tokens.last()) {
                     mentions.push((unit, first.start..last.end));
                 }
             }
@@ -133,7 +156,7 @@ fn unit_mentions(text: &str) -> impl Iterator<Item = (Unit, Range<usize>)> + '_ 
 
 /// The units named anywhere in `text`, also right after a number (`0.00m²`).
 fn units_in(text: &str) -> BTreeSet<Unit> {
-    unit_mentions(text).map(|(unit, _)| unit).collect()
+    unit_mentions(text).filter_map(|(unit, _)| unit.supported()).collect()
 }
 
 /// A sample that can settle the AREA field without asking. A heading like ZONE 0 does not.
@@ -144,12 +167,16 @@ fn plain_area_sample(text: &str) -> bool {
         || text.bytes().all(|c| c == b'0')
         || has_placeholder(text)
         || (has_zeros(text) && (has_decimal(text) || !units_in(text).is_empty()))
-        || whole_unit(text).is_some()
+        || whole_unit_hint(text).is_some()
 }
 
 /// The unit that is all `text` says.
 fn whole_unit(text: &str) -> Option<Unit> {
-    readings(text).iter().find_map(|words| Unit::spelled(words))
+    whole_unit_hint(text).and_then(UnitHint::supported)
+}
+
+fn whole_unit_hint(text: &str) -> Option<UnitHint> {
+    readings(text).iter().find_map(|words| UnitHint::spelled(words))
 }
 
 /// An independent number next to the unit, on the same line as the start or end of the unit.
@@ -170,17 +197,24 @@ fn measurement_beside(text: &str, unit: Range<usize>) -> bool {
     left_number || text[unit.start..].starts_with(digit) || right_number
 }
 
-fn printed_units(text: &str) -> impl Iterator<Item = Unit> + '_ {
-    unit_mentions(text).filter(|(_, span)| !measurement_beside(text, span.clone())).map(|(unit, _)| unit)
+fn printed_units(text: &str) -> impl Iterator<Item = UnitHint> + '_ {
+    unit_mentions(text).filter_map(|(hint, span)| {
+        (!measurement_beside(text, span)
+            && (hint != UnitHint::Unsupported || whole_unit_hint(text) == Some(hint) || heading_units(text).contains(&hint)))
+        .then_some(hint)
+    })
 }
 
 /// The units a heading gives: alone in brackets (`NET (SF)`), or beside the word AREA.
-fn heading_units(text: &str) -> BTreeSet<Unit> {
+fn heading_units(text: &str) -> BTreeSet<UnitHint> {
     let bracketed = text.match_indices(['(', '[']).filter_map(|(i, mark)| {
         let (inside, _) = text.get(i + mark.len()..)?.split_once([')', ']'])?;
-        (!measurement_beside(text, i..i + mark.len() + inside.len() + 1)).then(|| whole_unit(inside)).flatten()
+        let unit = whole_unit_hint(inside)?;
+        let heading = text[..i].rsplit('\n').next().unwrap_or_default();
+        let area_heading = || words(heading, false).iter().any(|(_, word)| matches!(word.as_str(), "area" | "net" | "gross"));
+        (!measurement_beside(text, i..i + mark.len() + inside.len() + 1) && (unit != UnitHint::Unsupported || area_heading())).then_some(unit)
     });
-    let mut out: BTreeSet<Unit> = bracketed.collect();
+    let mut out: BTreeSet<UnitHint> = bracketed.collect();
     for join_dots in [true, false] {
         let tokens = words(text, join_dots);
         let area = |i: Option<usize>| i.and_then(|i| tokens.get(i)).is_some_and(|(_, w)| w == "area");
@@ -190,7 +224,7 @@ fn heading_units(text: &str) -> BTreeSet<Unit> {
                     && let (Some((first, _)), Some((last, _))) = (unit.first(), unit.last())
                     && !measurement_beside(text, first.start..last.end)
                 {
-                    out.extend(whole_unit(&text[first.start..last.end]));
+                    out.extend(whole_unit_hint(&text[first.start..last.end]));
                 }
             }
         }
@@ -198,16 +232,22 @@ fn heading_units(text: &str) -> BTreeSet<Unit> {
     out
 }
 
+/// Short spellings can be room, floor or finish codes rather than units.
+fn unit_code(text: &str) -> bool {
+    readings(text).iter().any(|w| matches!(w.as_slice(), [w] if matches!(w.as_str(), "m2" | "sf" | "ft2" | "mm2" | "cm2" | "in2" | "yd2" | "ha")))
+}
+
 /// The unit another visible attribute of the label prints for the area.
-fn units_beside(tag: &str, default: &str, value: &str) -> BTreeSet<Unit> {
+fn units_beside(tag: &str, default: &str, value: &str) -> BTreeSet<UnitHint> {
     if is_area_sample(tag, default) {
         return BTreeSet::new(); // an area of its own, with its own unit
     }
-    // `M2` can be a room, `SF` the second floor and `FT2` a floor finish.
-    let code = readings(value).iter().any(|w| matches!(w.as_slice(), [w] if matches!(w.as_str(), "m2" | "sf" | "ft2")));
-    let for_units = || ["UNIT", "UNITS", "UOM"].iter().any(|t| tag.eq_ignore_ascii_case(t)) || whole_unit(default).is_some();
     let mut out = heading_units(value);
-    out.extend(whole_unit(value).filter(|_| !code || for_units()));
+    out.extend(whole_unit_hint(value).filter(|_| {
+        !unit_code(value)
+            || ["UNIT", "UNITS", "UOM", "AREA_UNIT", "AREA_UNITS", "AREA_UOM"].iter().any(|t| tag.eq_ignore_ascii_case(t))
+            || whole_unit_hint(default).is_some_and(|hint| hint != UnitHint::Unsupported || !unit_code(default))
+    }));
     out
 }
 
@@ -331,7 +371,9 @@ fn sample_number(text: &[char]) -> Found<Option<Range<usize>>> {
     // `.00`, but not the dots that lead to a number (`AREA....0.00`).
     let before = |n: usize| number.start.checked_sub(n).and_then(|i| text.get(i));
     let no_whole = matches!(before(1), Some(',')) || (matches!(before(1), Some('.')) && !matches!(before(2), Some('.')));
-    if more.is_some() || thousands || no_whole {
+    // A hyphen can separate a heading from its number, as in NET-0.00.
+    let negative = before(1) == Some(&'\u{2212}') || (before(1) == Some(&'-') && before(2).is_none_or(|c| !c.is_alphanumeric()));
+    if more.is_some() || thousands || no_whole || negative {
         return Err(Trouble::Sample);
     }
     Ok(Some(number.clone()))
@@ -341,6 +383,7 @@ struct Sample {
     controls: Vec<(char, bool, bool)>,
     text: Vec<char>,
     number: Option<Range<usize>>,
+    units: BTreeSet<Unit>,
 }
 
 impl Sample {
@@ -367,10 +410,25 @@ impl Sample {
         if mark.is_some() && number.is_none() {
             return Err(Trouble::Sample);
         }
-        if number.is_some() && units_in(&text.iter().collect::<String>()).len() > 1 {
+        let shown: String = text.iter().collect();
+        let mut units = BTreeSet::new();
+        for (hint, span) in unit_mentions(&shown) {
+            match hint {
+                UnitHint::Supported(unit) => {
+                    units.insert(unit);
+                }
+                UnitHint::Unsupported
+                    if measurement_beside(&shown, span) || whole_unit_hint(&shown) == Some(hint) || heading_units(&shown).contains(&hint) =>
+                {
+                    return Err(Trouble::UnsupportedUnit);
+                }
+                UnitHint::Unsupported => {}
+            }
+        }
+        if number.is_some() && units.len() > 1 {
             return Err(Trouble::SampleUnits);
         }
-        Ok(Self { controls, text, number })
+        Ok(Self { controls, text, number, units })
     }
 
     /// Write the measurement with the sample's number format and unit spelling.
@@ -378,7 +436,7 @@ impl Sample {
         let Some(number) = self.number else {
             let number = rounded(area, 2);
             let text: String = self.text.into_iter().collect();
-            return match unit_mentions(&text).find(|(u, _)| Some(*u) == unit) {
+            return match unit_mentions(&text).find(|(hint, _)| hint.supported().is_some_and(|u| Some(u) == unit)) {
                 Some((_, span)) => format!("{number} {}", &text[span]),
                 None => number,
             };
@@ -443,6 +501,7 @@ enum Trouble {
     PendingSync,
     Sample,
     SampleUnits,
+    UnsupportedUnit,
     NoUnits,
     BothUnits,
 }
@@ -463,6 +522,7 @@ impl Trouble {
             Trouble::PendingSync => "the area attribute was renamed; run ATTSYNC to show its area",
             Trouble::Sample => "the area attribute's default needs one plain number; use 0 or 0.00",
             Trouble::SampleUnits => "the area attribute's default names both m² and ft²; use one unit in the sample",
+            Trouble::UnsupportedUnit => "the label names an unsupported area unit; use m² or ft²",
             Trouble::NoUnits => "the label names a unit but the drawing has none; set the drawing units first (UNITS)",
             Trouble::BothUnits => "the label names both m² and ft²",
         }
@@ -781,6 +841,82 @@ pub(super) fn check_deferred_removal(d: &Drawing, block: &str, tag: &str) -> Res
         .map_or(Ok(()), |why| Err(bad("battman", why)))
 }
 
+pub(super) fn check_unit_change(d: &Drawing, proposed: &Block, rename: Option<(&str, &str)>, sync: bool, cmd: &str) -> Result<()> {
+    let Some(original) = d.block(&proposed.name) else { return Ok(()) };
+    let already_defined = std::ptr::eq(original.as_ref(), proposed);
+    let before: Vec<_> = area_definitions(original.entities.iter().map(AsRef::as_ref)).collect();
+    let proposed_defs: Vec<_> = area_definitions(proposed.entities.iter().map(AsRef::as_ref)).collect();
+    protected_field(d, &proposed.name, |link, ins| {
+        let shown = d.block(&ins.block);
+        let effective = definition(d, &ins.block)?;
+        let direct = shown.is_some_and(|b| Arc::ptr_eq(b, original));
+        if already_defined && (!direct || link.renamed.is_empty()) {
+            return None;
+        }
+        let parent;
+        let changes_defaults = Arc::ptr_eq(effective, original);
+        let (before, after) = if changes_defaults {
+            (before.as_slice(), proposed_defs.as_slice())
+        } else {
+            // Sync uses the anonymous block's tags, but the reading uses its parent's defaults.
+            parent = area_definitions(effective.entities.iter().map(AsRef::as_ref)).collect::<Vec<_>>();
+            (parent.as_slice(), parent.as_slice())
+        };
+        let reference_rename = rename.filter(|_| direct);
+        let reference_defs = (direct && !changes_defaults).then_some(proposed_defs.as_slice());
+        lost_attribute_unit(ins, &link, before, after, reference_rename, sync && direct, reference_defs).filter(|_| {
+            if rename.is_none() && link.renamed.is_empty() {
+                return true;
+            }
+            let Some(shown) = shown else { return true };
+            let before = Look::of_block(d, shown, effective);
+            let after = Look::of_block(d, if direct { proposed } else { shown }, if changes_defaults { proposed } else { effective });
+            !fixed_unit_preserved(&before, &after, ins, link, reference_rename, direct.then_some(proposed), sync && direct)
+        })
+    })
+    .map_or(Ok(()), |why| Err(bad(cmd, why)))
+}
+
+/// An unchanged fixed unit can cover a redundant hint if it is the label's sole unit throughout the rename.
+fn fixed_unit_preserved(
+    before: &Look,
+    after: &Look,
+    ins: &Insert,
+    mut link: Link,
+    rename: Option<(&str, &str)>,
+    sync_block: Option<&Block>,
+    sync: bool,
+) -> bool {
+    if before.printed.len() != 1 || before.printed.contains(&UnitHint::Unsupported) {
+        return false;
+    }
+    let only_fixed = |look: &Look, ins: &Insert, shown: &str, link: &Link| {
+        look.default(&link.field)
+            .and_then(|(_, stored)| Sample::new(stored).ok())
+            .is_some_and(|sample| named_units(&sample, look, ins, shown, Some(link)) == before.printed)
+    };
+    if !only_fixed(before, ins, link.displayed_field(), &link) {
+        return false;
+    }
+    if let Some((old, new)) = rename {
+        link.rename(ins, old, new);
+    }
+    if after.printed != before.printed || (!sync && !only_fixed(after, ins, link.displayed_field(), &link)) {
+        return false;
+    }
+    // A deferred direct rename also has to survive ATTSYNC. Syncing the parent
+    // never installs its attributes on a reference to the anonymous block.
+    let Some(block) = sync_block else { return true };
+    let mut synced = ins.clone();
+    for a in &mut synced.attribs {
+        a.tag = link.definition_tag(&a.tag).to_string();
+    }
+    synced.attribs = attribs::synced(block, &attribs::attdefs(block), &synced);
+    link.pending = None;
+    link.renamed.clear();
+    only_fixed(after, &synced, &link.field, &link)
+}
+
 fn compatible_field(defs: &[(&Attrib, bool)], block: &str, link: &Link, required: bool) -> std::result::Result<(), String> {
     check_unique_tags(block, defs.iter().filter(|(a, _)| !a.constant).map(|(a, _)| a.tag.as_str()))?;
     if eligible_field(defs, block, &link.field)?.is_none() {
@@ -811,21 +947,24 @@ fn check_reference_tags(ins: &Insert, link: &Link) -> std::result::Result<(), St
 pub(super) fn check_sync_tags(d: &Drawing, block: &str, defs: &[&Attrib], rename: Option<(&str, &str)>, cmd: &str) -> Result<()> {
     let invalid_defs = check_unique_tags(block, defs.iter().map(|a| a.tag.as_str())).err();
     protected_field(d, block, |mut link, ins| {
-        if !ins.block.eq_ignore_ascii_case(block) {
-            // ATTSYNC on the parent cannot rename the anonymous reference's linked field.
+        let indirect = !ins.block.eq_ignore_ascii_case(block);
+        if let Some((old, _)) = rename
+            && link.field.eq_ignore_ascii_case(old)
+            && (indirect || bedit::dynamic_definition(d, &ins.block).is_some())
+        {
+            // A rename in one definition cannot keep the linked field in both.
+            return Some(format!("Cannot rename {} while a dynamic room label uses it for the area.", link.field));
+        }
+        if indirect {
             let (old, _) = rename?;
-            if link.field.eq_ignore_ascii_case(old) {
-                return Some(format!("Cannot rename {} while a dynamic room label uses it for the area.", link.field));
-            }
             let mut look = Look::of(d, &ins.block);
             let sample = Sample::new(look.default(&link.field)?.1).ok()?;
             // Compare the label's unit hints even when INSUNITS prevents conversion.
             let units = |look: &Look| named_units(&sample, look, ins, &link.field, Some(&link));
             let before = units(&look);
-            let selected = if before.len() == 1 { *before.first()? } else { link.unit? };
             look.fields = Look::fields(defs);
-            return (before.contains(&selected) && !units(&look).contains(&selected))
-                .then(|| format!("Cannot rename {old} while a dynamic room label uses it to select the area unit."));
+            return (before != units(&look))
+                .then(|| format!("Cannot rename {old} because it changes the hints used to select the area unit on a dynamic room label."));
         }
         if let Some((old, new)) = rename {
             link.rename(ins, old, new);
@@ -940,6 +1079,9 @@ pub(crate) fn check_reused_definition(e: &Entity, saved: &Block, current: &Block
 }
 
 fn changed_fields(ins: &Insert, link: &Link, before: &[(&Attrib, bool)], after: &[(&Attrib, bool)], keep_defaults: bool) -> Option<String> {
+    if let Some(why) = lost_attribute_unit(ins, link, before, after, None, false, None) {
+        return Some(why);
+    }
     for a in &ins.attribs {
         let tag = link.definition_tag(&a.tag);
         let has_destination = after.iter().any(|(dest, _)| !dest.constant && dest.tag.eq_ignore_ascii_case(tag));
@@ -983,6 +1125,46 @@ fn changed_fields(ins: &Insert, link: &Link, before: &[(&Attrib, bool)], after: 
     (swapped || reassigned).then(|| format!("room label block \"{}\" changed attribute {}; copy or place the label again", ins.block, link.field))
 }
 
+/// A retained attribute can print the same short code after its default stops identifying it as a unit.
+fn lost_attribute_unit(
+    ins: &Insert,
+    link: &Link,
+    before: &[(&Attrib, bool)],
+    after: &[(&Attrib, bool)],
+    rename: Option<(&str, &str)>,
+    sync: bool,
+    reference_defs: Option<&[(&Attrib, bool)]>,
+) -> Option<String> {
+    eligible_field(before, &ins.block, &link.field).ok().flatten()?;
+    let area = rename.filter(|(old, _)| link.field.eq_ignore_ascii_case(old)).map_or(link.field.as_str(), |(_, new)| new);
+    let new_area = eligible_field(after, &ins.block, area).ok().flatten()?;
+    if Sample::new(&new_area.text.value).is_ok_and(|sample| !sample.units.is_empty()) {
+        return None;
+    }
+    ins.attribs.iter().filter(|a| a.shown() && !a.tag.eq_ignore_ascii_case(link.displayed_field())).find_map(|a| {
+        let old = link.definition_tag(&a.tag);
+        let renamed = rename.filter(|(from, _)| old.eq_ignore_ascii_case(from));
+        let new = renamed.map_or(old, |(_, to)| to);
+        let previous = before.iter().find(|(def, _)| !def.constant && def.tag.eq_ignore_ascii_case(old));
+        let proposed = after.iter().find(|(def, _)| !def.constant && def.tag.eq_ignore_ascii_case(new));
+        let previous = previous.map(|(a, _)| a.text.value.as_str()).unwrap_or_default();
+        let proposed = proposed.map(|(a, _)| a.text.value.as_str()).unwrap_or_default();
+        if previous == proposed && new.eq_ignore_ascii_case(&a.tag) {
+            return None;
+        }
+        let value = decoded(&a.text.value);
+        let old_units = units_beside(&a.tag, &decoded(previous), &value);
+        let proposed = decoded(proposed);
+        let loses_unit = |tag| !old_units.is_subset(&units_beside(tag, &proposed, &value));
+        let loses_now = !sync && loses_unit(&a.tag);
+        let loses_on_sync = (sync || renamed.is_some())
+            && loses_unit(new)
+            && reference_defs.unwrap_or(after).iter().any(|(def, _)| !def.constant && def.tag.eq_ignore_ascii_case(new) && def.shown());
+        (loses_now || loses_on_sync)
+            .then(|| format!("room label block \"{}\" would change the area unit shown by attribute {}; keep its unit definition", ins.block, a.tag))
+    })
+}
+
 /// The same drawing can reuse a tag after a rename. Check the original ATTDEF handles as well
 /// as eligibility when restoring a label from the clipboard or OOPS.
 pub(crate) fn check_restoration(d: &Drawing, cmd: &str, e: &Entity, saved: Option<&Block>) -> Result<()> {
@@ -992,6 +1174,11 @@ pub(crate) fn check_restoration(d: &Drawing, cmd: &str, e: &Entity, saved: Optio
     };
     if std::ptr::eq(saved, current.as_ref()) {
         return Ok(());
+    }
+    let before: Vec<_> = area_definitions(saved.entities.iter().map(AsRef::as_ref)).collect();
+    let after: Vec<_> = area_definitions(current.entities.iter().map(AsRef::as_ref)).collect();
+    if let Some(why) = lost_attribute_unit(ins, &link, &before, &after, None, false, None) {
+        return Err(bad(cmd, why));
     }
     for tag in std::iter::once(link.field.as_str()).chain(ins.attribs.iter().map(|a| link.definition_tag(&a.tag))) {
         let owns_tag = |e: &Entity| matches!(&e.kind, EntityKind::AttDef(a) if !a.constant && a.tag.eq_ignore_ascii_case(tag));
@@ -1020,7 +1207,7 @@ struct Look {
     /// The attributes its references carry: tag, and default as drawn and as stored.
     fields: Vec<(String, String, String)>,
     /// The units its fixed text names.
-    printed: BTreeSet<Unit>,
+    printed: BTreeSet<UnitHint>,
 }
 
 impl Look {
@@ -1036,13 +1223,15 @@ impl Look {
         let mut printed = BTreeSet::new();
         for e in block.entities.iter().filter(|e| e.common.visible) {
             match &e.kind {
-                EntityKind::Text(_) if is_starter_unit(e) => printed.extend(drawing_units(d).1),
+                EntityKind::Text(_) if is_starter_unit(e) => printed.extend(drawing_units(d).1.map(UnitHint::Supported)),
                 EntityKind::Text(t) => printed.extend(printed_units(&decoded(&t.value))),
                 EntityKind::MText(t) => printed.extend(printed_units(&decoded(&cadcraft_fonts::plain_mtext(&t.contents)))),
                 EntityKind::AttDef(a) if a.constant && !a.invisible => {
                     let value = decoded(&a.text.value);
                     if !is_area_sample(&a.tag, &value) {
-                        printed.extend(printed_units(&value));
+                        printed.extend(printed_units(&value).filter(|hint| {
+                            *hint != UnitHint::Unsupported || !unit_code(&value) || units_beside(&a.tag, &value, &value).contains(hint)
+                        }));
                     }
                 }
                 _ => {}
@@ -1081,19 +1270,21 @@ fn drawing_units(d: &Drawing) -> (Option<i64>, Option<Unit>) {
     (insunits, unit)
 }
 
-fn preview_area(d: &Drawing, b: &Block, look: &Look, field: &str, asked: Option<Unit>, area: f64) -> Found<Reading> {
-    let ins = new_reference(b, Vec2::ZERO, cadcraft_geom::Vec3::new(1.0, 1.0, 1.0), 0.0, None, &Default::default(), Grid::ONE);
+fn preview_area(d: &Drawing, b: &Block, look: &Look, field: &str, asked: Option<Unit>, area: f64, ignore: impl Fn(&str) -> bool) -> Found<Reading> {
+    let mut ins = new_reference(b, Vec2::ZERO, cadcraft_geom::Vec3::new(1.0, 1.0, 1.0), 0.0, None, &Default::default(), Grid::ONE);
+    ins.attribs.retain(|a| !ignore(&a.tag));
     reading(d, look, &ins, field, asked, area, None)
 }
 
-fn named_units(sample: &Sample, look: &Look, ins: &Insert, field: &str, link: Option<&Link>) -> BTreeSet<Unit> {
-    let mut named = units_in(&sample.text.iter().collect::<String>());
-    if named.is_empty() {
-        named.extend(&look.printed);
-        for a in ins.attribs.iter().filter(|a| a.shown() && !a.tag.eq_ignore_ascii_case(field)) {
-            let definition = link.map_or(a.tag.as_str(), |link| link.definition_tag(&a.tag));
-            named.extend(units_beside(&a.tag, look.default(definition).unwrap_or_default().0, &decoded(&a.text.value)));
-        }
+fn named_units(sample: &Sample, look: &Look, ins: &Insert, field: &str, link: Option<&Link>) -> BTreeSet<UnitHint> {
+    let mut named = look.printed.clone();
+    for a in ins.attribs.iter().filter(|a| a.shown() && !a.tag.eq_ignore_ascii_case(field)) {
+        let definition = link.map_or(a.tag.as_str(), |link| link.definition_tag(&a.tag));
+        named.extend(units_beside(&a.tag, look.default(definition).unwrap_or_default().0, &decoded(&a.text.value)));
+    }
+    if !sample.units.is_empty() {
+        named.retain(|hint| *hint == UnitHint::Unsupported);
+        named.extend(sample.units.iter().copied().map(UnitHint::Supported));
     }
     named
 }
@@ -1103,9 +1294,12 @@ fn reading(d: &Drawing, look: &Look, ins: &Insert, field: &str, asked: Option<Un
     let (_, sample) = look.default(field).ok_or(Trouble::NoField)?;
     let sample = Sample::new(sample)?;
     let named = named_units(&sample, look, ins, field, link);
+    if named.contains(&UnitHint::Unsupported) {
+        return Err(Trouble::UnsupportedUnit);
+    }
     let both = named.len() > 1;
     let (insunits, own) = drawing_units(d);
-    let unit = if both { Some(asked.ok_or(Trouble::BothUnits)?) } else { named.first().copied().or(own) };
+    let unit = if both { Some(asked.ok_or(Trouble::BothUnits)?) } else { named.first().and_then(|hint| hint.supported()).or(own) };
     let shown = match unit {
         None => area,
         Some(_) if insunits.is_none() => return Err(Trouble::NoUnits),
@@ -1342,16 +1536,21 @@ fn eligible_field<'a>(defs: &[(&'a Attrib, bool)], block: &str, tag: &str) -> st
     Ok(Some(a))
 }
 
-fn area_field(look: &Look, block: &Block, asked: Option<&str>) -> std::result::Result<String, String> {
-    let defs: Vec<_> = area_definitions(block.entities.iter().map(AsRef::as_ref)).collect();
-    let block = &block.name;
+fn area_field(look: &Look, block: &Block, definition: &Block, asked: Option<&str>) -> std::result::Result<String, String> {
+    let defs: Vec<_> = area_definitions(definition.entities.iter().map(AsRef::as_ref)).collect();
+    let name = &definition.name;
     if defs.is_empty() {
-        return Err(format!("block \"{block}\" has no attribute to show the area in"));
+        return Err(format!("block \"{name}\" has no attribute to show the area in"));
     }
     let tag = asked.unwrap_or("AREA").trim();
     if asked.is_none() {
         let found = defs.iter().find(|(a, _)| a.tag.eq_ignore_ascii_case(tag));
-        let another = look.fields.iter().any(|(t, v, _)| !t.eq_ignore_ascii_case(tag) && is_area_sample(t, v));
+        let blank = found.is_some_and(|(a, _)| decoded(&a.text.value).trim().is_empty());
+        let another = look.fields.iter().any(|(t, v, _)| {
+            !t.eq_ignore_ascii_case(tag)
+                && (is_area_sample(t, v)
+                    || (blank && unit_mentions(v).any(|(_, span)| measurement_beside(v, span)) && measurement_default(t, v, true)))
+        });
         if another || !found.is_some_and(|(a, _)| plain_area_sample(&decoded(&a.text.value))) {
             let tags: Vec<&str> = defs.iter().filter(|(a, visible)| *visible && !a.constant && !a.invisible).map(|(a, _)| a.tag.as_str()).collect();
             return Err(format!(
@@ -1360,7 +1559,17 @@ fn area_field(look: &Look, block: &Block, asked: Option<&str>) -> std::result::R
             ));
         }
     }
-    let found = eligible_field(&defs, block, tag)?.ok_or_else(|| format!("block \"{block}\" has no attribute {tag}"))?;
+    let missing = |b: &Block| format!("block \"{}\" has no attribute {tag}", b.name);
+    let found = eligible_field(&defs, name, tag)?.ok_or_else(|| missing(definition))?;
+    let actual = if std::ptr::eq(block, definition) {
+        found
+    } else {
+        let actual: Vec<_> = area_definitions(block.entities.iter().map(AsRef::as_ref)).collect();
+        eligible_field(&actual, &block.name, tag)?.ok_or_else(|| missing(block))?
+    };
+    if !actual.shown() {
+        return Err(format!("attribute {tag} must be visible to show the area"));
+    }
     Sample::new(&found.text.value).map_err(|t| t.text().to_string())?;
     Ok(found.tag.clone())
 }
@@ -1439,7 +1648,7 @@ fn place(s: &mut Session, p: &Value, draft: Option<&Block>, interactive: bool) -
     }
     check_placement_tags(block, defs).map_err(|why| refuse(&why))?;
     let look = Look::of_block(d, block, defs);
-    let field = area_field(&look, defs, str_param(p, "areaTag")).map_err(|e| refuse(&e))?;
+    let field = area_field(&look, block, defs, str_param(p, "areaTag")).map_err(|e| refuse(&e))?;
     let at = at.or_else(|| room.centroid()).unwrap_or(Vec2::ZERO);
     let ins = new_reference(block, at, scale, f64_or(p, "rotation", 0.0).to_radians(), None, &values, Grid::ONE);
     // The values of its other attributes can name the unit.

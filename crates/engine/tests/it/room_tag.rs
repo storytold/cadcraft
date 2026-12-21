@@ -3819,3 +3819,554 @@ fn pr4428_oops_restores_geometry_and_can_retry_the_skipped_label() {
     assert_eq!(run(&mut s, "oops", json!({}))["restored"], 1);
     assert_eq!(field(&s, t, "AREA"), "20.00 m²");
 }
+
+#[test]
+fn pr4428_reused_dynamic_tag_cannot_add_a_conflicting_unit() {
+    let mut d = dynamic_door();
+    d.header.set_i64("INSUNITS", 4);
+    for (tag, value) in [("AREA", "0.00"), ("UNIT", "SF"), ("OLD", "Room"), ("Y", "Other")] {
+        let h = d.new_handle();
+        Arc::make_mut(d.blocks.get_mut("Door").unwrap()).entities.push(Entity::new(h, EntityKind::AttDef(attdef(0.0, tag, value))));
+    }
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "roomtag", json!({"block":"Door","outline":o.hex()})));
+    run(&mut s, "blocks.reference.set", json!({"handle":t.hex(),"name":"Width","value":30}));
+    run(&mut s, "attedit", json!({"handle":t.hex(),"values":{"OLD":"m2"}}));
+    run(&mut s, "battman", json!({"name":"Door","action":"edit","tag":"OLD","newTag":"X"}));
+    assert_eq!(field(&s, t, "AREA"), "215.28");
+    for sync in [true, false] {
+        let before = s.state().unwrap().doc.clone();
+        let rename = json!({"name":"Door","action":"edit","tag":"Y","newTag":"OLD","default":"m2","sync":sync});
+        let result = s.execute("battman", &rename);
+        assert!(result.is_err(), "area after rename: {}", field(&s, t, "AREA"));
+        assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
+    }
+    widen(&mut s, 0.0, 0.0);
+    assert_eq!(field(&s, t, "AREA"), "258.33");
+}
+
+#[test]
+fn pr4428_oops_restores_each_compatible_label_independently() {
+    let mut d = studio(4, &[("AREA", "0.00")], vec![]);
+    add_block(&mut d, "OTHER", &[("AREA", "0.00")], vec![]);
+    let first = room(&mut d, 0.0, 0.0);
+    let second = room(&mut d, 10000.0, 0.0);
+    let mut s = open(d);
+    let stale = tag(&mut s, first);
+    let good = handle(&run(&mut s, "roomtag", json!({"block":"OTHER","outline":second.hex()})));
+    run(&mut s, "erase", json!({"handles":[stale.hex(),good.hex()]}));
+    run(&mut s, "battman", round5_rename(false));
+    assert_eq!(run(&mut s, "oops", json!({}))["restored"], 1);
+    assert!(said(&s, "Skipped room label"));
+    assert!(s.doc().unwrap().entity(stale).is_none());
+    widen(&mut s, 10000.0, 0.0);
+    assert_eq!(field(&s, good, "AREA"), "24.00");
+    run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"SIZE","newTag":"AREA","sync":false}));
+    assert_eq!(run(&mut s, "oops", json!({}))["restored"], 1);
+    assert_eq!(field(&s, stale, "AREA"), "20.00");
+}
+
+fn short_unit_label(dual: bool) -> (Session, Handle, Handle) {
+    let fixed_text = if dual { vec![fixed("m2")] } else { vec![] };
+    let mut d = studio(4, &[("AREA", "0.00"), ("LABEL", "SF")], fixed_text);
+    let outline = rect(&mut d, 0.0, 0.0, 6200.0, 3500.0);
+    let mut s = open(d);
+    let label = handle(&run(&mut s, "roomtag", json!({"block":"TAG","outline":outline.hex(),"unit":"ft2"})));
+    assert_eq!(field(&s, label, "AREA"), "233.58");
+    (s, outline, label)
+}
+
+#[test]
+fn pr4428_transfer_cannot_strip_the_meaning_of_a_visible_unit_code() {
+    for dual in [false, true] {
+        let (mut source, o, t) = short_unit_label(dual);
+        let temp = TempDir::new("roomtag-short-unit-transfer");
+        let path = file_of(&mut source, &temp, "plan.dxf");
+        let fixed_text = if dual { vec![fixed("m2")] } else { vec![] };
+        let mut target = open(studio(4, &[("AREA", "0.00"), ("LABEL", "")], fixed_text));
+        for cmd in ["copyclip", "cutclip"] {
+            run(&mut source, cmd, json!({"handles":[o.hex(),t.hex()]}));
+            assert!(clipboard::load_system_text(&mut target, &clipboard::system_text(&source).unwrap()));
+            let before = target.state().unwrap().doc.clone();
+            let result = target.execute("pasteclip", &json!({"at":[0,9000]}));
+            assert!(result.expect_err(cmd).to_string().contains("LABEL"));
+            assert!(Arc::ptr_eq(&before, &target.state().unwrap().doc));
+        }
+        let before = target.state().unwrap().doc.clone();
+        let result = target.execute("import", &json!({"path":path}));
+        assert!(result.expect_err("import accepted the lost unit hint").to_string().contains("LABEL"));
+        assert!(Arc::ptr_eq(&before, &target.state().unwrap().doc));
+    }
+}
+
+#[test]
+fn pr4428_xref_cannot_drop_the_default_of_a_visible_unit_code() {
+    let (mut src, _, _) = short_unit_label(true);
+    let temp = TempDir::new("roomtag-xref-unit");
+    let path = file_of(&mut src, &temp, "plan.dxf");
+    let before = std::fs::read(&path).unwrap();
+    let host = file_of(&mut open(plain()), &temp, "host.dxf");
+    let mut s = reopen(&host);
+    let x = handle(&run(&mut s, "xattach", json!({"path":"plan.dxf","at":[0,0]})));
+    run(&mut s, "refedit", json!({"handle":x.hex(),"nested":"plan|TAG"}));
+    let label = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == "LABEL")).unwrap().handle;
+    erase(&mut s, label);
+    let result = s.execute("refclose", &json!({}));
+    assert!(result.expect_err("REFCLOSE dropped the visible unit's default").to_string().contains("LABEL"));
+    assert_eq!(std::fs::read(&path).unwrap(), before);
+    assert!(s.doc().unwrap().refedit.is_some());
+}
+
+#[test]
+fn pr4428_battman_cannot_strip_the_meaning_of_a_visible_unit_code() {
+    for dual in [false, true] {
+        let (mut s, _, t) = short_unit_label(dual);
+        for args in [
+            json!({"name":"TAG","action":"remove","tag":"LABEL","sync":false}),
+            json!({"name":"TAG","action":"edit","tag":"LABEL","default":"","sync":false}),
+            json!({"name":"TAG","action":"edit","tag":"LABEL","default":"","sync":true}),
+        ] {
+            let before = s.state().unwrap().doc.clone();
+            let result = s.execute("battman", &args);
+            assert!(result.expect_err("BATTMAN dropped the visible unit's meaning").to_string().contains("LABEL"));
+            assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
+            assert_eq!(field(&s, t, "AREA"), "233.58");
+        }
+        run(&mut s, "attedit", json!({"handle":t.hex(),"values":{"LABEL":"m2"}}));
+        assert_eq!(field(&s, t, "AREA"), "21.70");
+        run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"AREA","default":"0.00 ft2"}));
+        assert_eq!(field(&s, t, "AREA"), "233.58 ft2");
+    }
+}
+
+#[test]
+fn pr4428_explicit_sample_units_and_synchronized_unit_removal_still_work() {
+    let (mut s, _, t) = short_unit_label(false);
+    run(&mut s, "battman", json!({"name":"TAG","action":"remove","tag":"LABEL","sync":true}));
+    assert!(reference(&s, t).attribs.iter().all(|a| a.tag != "LABEL"));
+    assert_eq!(field(&s, t, "AREA"), "21.70");
+
+    let (mut s, _, t) = short_unit_label(true);
+    add_block(s.doc_mut().unwrap(), "OTHER", &[("AREA", "XX.XXm2"), ("LABEL", "")], vec![]);
+    run(&mut s, "blockreplace", json!({"block":"TAG","with":"OTHER"}));
+    assert_eq!(field(&s, t, "AREA"), "21.70m2");
+}
+
+#[test]
+fn pr4428_oops_rechecks_the_default_of_a_visible_unit_code() {
+    for dual in [false, true] {
+        let (mut s, _, t) = short_unit_label(dual);
+        erase(&mut s, t);
+        run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"LABEL","default":"","sync":false}));
+        let result = s.execute("oops", &json!({}));
+        assert!(result.expect_err("OOPS restored a label with the wrong unit").to_string().contains("LABEL"));
+        assert!(s.doc().unwrap().entity(t).is_none());
+        run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"LABEL","default":"SF","sync":false}));
+        assert_eq!(run(&mut s, "oops", json!({}))["restored"], 1);
+        assert_eq!(field(&s, t, "AREA"), "233.58");
+    }
+}
+
+#[test]
+fn pr4428_preset_unit_in_a_unitless_drawing_is_refused_at_the_outline() {
+    let mut unit = attdef(-300.0, "UNIT", "SF");
+    unit.modes.preset = true;
+    let mut d = studio(0, &[("AREA", "0.00"), ("NOTE", "")], vec![EntityKind::AttDef(unit)]);
+    let o = rect(&mut d, 0.0, 0.0, 5.0, 4.0);
+    let mut s = open(d);
+    let _ = s.script(&format!("ROOMTAG\nTAG\n{}\n", o.hex()));
+    assert!(said(&s, "the drawing has none"), "{:?}", s.log);
+    assert!(labels(&s).is_empty());
+}
+
+#[test]
+fn pr4428_blank_unit_field_cannot_lose_the_meaning_of_entered_sf_on_rename() {
+    for sync in [false, true] {
+        let mut d = studio(4, &[("AREA", "0.00"), ("UNIT", "")], vec![]);
+        let o = room(&mut d, 0.0, 0.0);
+        let mut s = open(d);
+        let t = handle(&run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex(),"attribs":{"UNIT":"SF"}})));
+        assert_eq!(field(&s, t, "AREA"), "215.28");
+        let before = s.state().unwrap().doc.clone();
+        let result = s.execute("battman", &json!({"name":"TAG","action":"edit","tag":"UNIT","newTag":"LABEL","sync":sync}));
+        assert!(result.expect_err("rename lost the meaning of SF").to_string().contains("UNIT"));
+        assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
+        run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"UNIT","newTag":"UOM","sync":sync}));
+        assert_eq!(field(&s, t, "AREA"), "215.28");
+        run(&mut s, "attsync", json!({"name":"TAG"}));
+        assert_eq!(field(&s, t, "UOM"), "SF");
+        widen(&mut s, 0.0, 0.0);
+        assert_eq!(field(&s, t, "AREA"), "258.33");
+    }
+
+    let mut d = studio(4, &[("AREA", "0.00"), ("UNIT", "SF")], vec![]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = tag(&mut s, o);
+    run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"UNIT","newTag":"LABEL","sync":false}));
+    // Simulate a drawing saved with an unsafe pending rename by an older version.
+    let block = Arc::make_mut(s.doc_mut().unwrap().blocks.get_mut("TAG").unwrap());
+    let label = block.entities.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == "LABEL")).unwrap().handle;
+    block.entities.modify(label, |e| {
+        if let EntityKind::AttDef(a) = &mut e.kind {
+            a.text.value.clear();
+        }
+    });
+    let before = s.state().unwrap().doc.clone();
+    let result = s.execute("attsync", &json!({"name":"TAG"}));
+    assert!(result.expect_err("ATTSYNC lost the meaning of SF").to_string().contains("UNIT"));
+    assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
+    assert_eq!(field(&s, t, "UNIT"), "SF");
+    assert_eq!(field(&s, t, "AREA"), "215.28");
+}
+
+#[test]
+fn pr4428_nonzero_area_sample_requires_a_choice_before_replacing_a_zone() {
+    let mut d = studio(4, &[("AREA", ""), ("NET", "18.35 m\u{b2}")], vec![]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let mut args = json!({"block":"TAG","outline":o.hex(),"attribs":{"AREA":"ZONE 3"}});
+    assert!(refusal(&mut s, args.clone()).contains("areaTag"));
+    s.script("ROOMTAG\nTAG\n").unwrap();
+    assert!(s.prompt_text().contains("Enter the area attribute tag"));
+    s.cancel();
+    args["areaTag"] = json!("NET");
+    let t = handle(&run(&mut s, "roomtag", args));
+    assert_eq!(field(&s, t, "AREA"), "ZONE 3");
+    assert_eq!(field(&s, t, "NET"), "20.00 m\u{b2}");
+
+    for (tag_name, default, value, shown) in
+        [("NUMBER", "M1", "M2", "20.00"), ("FINISH", "FT1", "FT2", "20.00"), ("HEADING", "NET (SF)", "NET (SF)", "215.28")]
+    {
+        let mut d = studio(4, &[("AREA", ""), (tag_name, default)], vec![]);
+        let o = room(&mut d, 0.0, 0.0);
+        let mut s = open(d);
+        let t = handle(&run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex(),"attribs":{(tag_name):value}})));
+        assert_eq!(field(&s, t, tag_name), value);
+        assert_eq!(field(&s, t, "AREA"), shown);
+    }
+}
+
+#[test]
+fn pr4428_dynamic_placement_checks_the_area_field_on_the_anonymous_block() {
+    let mut d = dynamic_door();
+    d.header.set_i64("INSUNITS", 4);
+    let h = d.new_handle();
+    Arc::make_mut(d.blocks.get_mut("Door").unwrap()).entities.push(Entity::new(h, EntityKind::AttDef(attdef(0.0, "AREA", "0.00"))));
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "insert", json!({"name":"Door","at":[10000,0]})));
+    run(&mut s, "blocks.reference.set", json!({"handle":t.hex(),"name":"Width","value":30}));
+    let anonymous = reference(&s, t).block.clone();
+    assert!(anonymous.starts_with('*'));
+    let args = json!({"block":anonymous,"outline":o.hex(),"areaTag":"AREA"});
+    let placed = handle(&run(&mut s, "roomtag", args.clone()));
+    assert_eq!(field(&s, placed, "AREA"), "20.00");
+    let original = s.doc().unwrap().block(&anonymous).unwrap().clone();
+    let field_handle = original.entities.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == "AREA")).unwrap().handle;
+    for issue in ["missing", "invisible", "constant", "hidden", "visibility state"] {
+        let mut block = original.as_ref().clone();
+        if issue == "missing" {
+            block.entities.remove(field_handle);
+        } else {
+            block.entities.modify(field_handle, |e| {
+                e.common.visible = issue != "hidden";
+                if let EntityKind::AttDef(a) = &mut e.kind {
+                    a.invisible = issue == "invisible";
+                    a.constant = issue == "constant";
+                    a.modes.hidden = issue == "visibility state";
+                }
+            });
+        }
+        s.doc_mut().unwrap().blocks.insert(anonymous.clone(), Arc::new(block));
+        assert!(refusal(&mut s, args.clone()).contains("AREA"), "{issue}");
+    }
+}
+
+#[test]
+fn pr4428_negative_area_samples_are_refused_and_heading_separators_still_work() {
+    for sample in ["-0.00 m\u{b2}", "\u{2212}0.00 m\u{b2}", "NET: -0.00 m\u{b2}"] {
+        let mut d = studio(4, &[("AREA", sample)], vec![]);
+        let o = room(&mut d, 0.0, 0.0);
+        let mut s = open(d);
+        assert!(refusal(&mut s, json!({"block":"TAG","outline":o.hex(),"areaTag":"AREA"})).contains("plain number"));
+    }
+    for (sample, shown) in [("NET-0.00 m\u{b2}", "NET-20.00 m\u{b2}"), ("NET - 0.00 m\u{b2}", "NET - 20.00 m\u{b2}")] {
+        let mut d = studio(4, &[("AREA", sample)], vec![]);
+        let o = room(&mut d, 0.0, 0.0);
+        let mut s = open(d);
+        let t = tag(&mut s, o);
+        assert_eq!(field(&s, t, "AREA"), shown);
+    }
+}
+
+#[test]
+fn pr4428_retrying_unitless_placement_requires_a_new_point_after_scale() {
+    let mut d = studio(0, &[("AREA", "0.00"), ("UNIT", "SF")], vec![]);
+    let o = rect(&mut d, 0.0, 0.0, 5.0, 4.0);
+    let mut s = open(d);
+    s.script(&format!("ROOMTAG\nTAG\n{}\n10,20\n", o.hex())).unwrap();
+    let _ = s.input(cadcraft_engine::Input::Enter);
+    assert!(said(&s, "the drawing has none"), "{:?}", s.log);
+    assert!(labels(&s).is_empty());
+    s.script("Scale\n2\n").unwrap();
+    assert!(s.prompt_text().contains("Specify insertion point"), "{}", s.prompt_text());
+    s.script("30,40\ndrawing units\n").unwrap();
+    let [t] = labels(&s)[..] else { panic!("expected one label") };
+    assert_eq!(field(&s, t, "AREA"), "20.00");
+    let insert = reference(&s, t);
+    assert_eq!(insert.insert.xy(), Vec2::new(30.0, 40.0));
+    assert_eq!(insert.scale, Vec3::new(2.0, 2.0, 2.0));
+}
+
+#[test]
+fn pr4428_metric_area_aliases_keep_the_correct_value_in_an_inch_drawing() {
+    for unit in ["SQ.MT", "SQMT", "SQ.MTR", "Sq.Mts", "\u{645}\u{b2}", "m\u{b2}", "SQM"] {
+        let sample = format!("0.00 {unit}");
+        let mut d = studio(1, &[("AREA", &sample)], vec![]);
+        let o = rect(&mut d, 0.0, 0.0, 120.0, 120.0);
+        let mut s = open(d);
+        let t = tag(&mut s, o);
+        assert_eq!(field(&s, t, "AREA"), format!("9.29 {unit}"));
+    }
+    let mut d = studio(1, &[("AREA", "0.00"), ("UNIT", "SQ.MTR")], vec![]);
+    let o = rect(&mut d, 0.0, 0.0, 120.0, 120.0);
+    let mut s = open(d);
+    let t = tag(&mut s, o);
+    assert_eq!(field(&s, t, "AREA"), "9.29");
+}
+
+#[test]
+fn pr4428_unsupported_area_units_are_refused_before_placement() {
+    for unit in ["mm\u{b2}", "cm\u{b2}", "sq in", "sq yd", "ha", "mm^2", "square yards"] {
+        let sample = format!("0.00 {unit}");
+        for (fields, printed) in [
+            (vec![("AREA", sample.as_str())], vec![]),
+            (vec![("AREA", unit)], vec![]),
+            (vec![("AREA", "0.00")], vec![fixed(unit)]),
+            (vec![("AREA", "0.00"), ("UNIT", unit)], vec![]),
+        ] {
+            let mut d = studio(4, &fields, printed);
+            let o = room(&mut d, 0.0, 0.0);
+            let mut s = open(d);
+            assert!(refusal(&mut s, json!({"block":"TAG","outline":o.hex()})).contains("unsupported area unit"), "{unit}");
+        }
+    }
+    let mut unit = attdef(0.0, "UNIT", "mm\u{b2}");
+    unit.constant = true;
+    for kind in [EntityKind::MText(mtext("NET AREA (mm\u{b2})")), EntityKind::AttDef(unit)] {
+        let mut d = studio(4, &[("AREA", "0.00 m\u{b2}")], vec![kind]);
+        let o = room(&mut d, 0.0, 0.0);
+        let mut s = open(d);
+        assert!(refusal(&mut s, json!({"block":"TAG","outline":o.hex()})).contains("unsupported area unit"));
+    }
+
+    let mut d = studio(4, &[("AREA", "0.00"), ("UNIT", "mm\u{b2}")], vec![]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    s.script(&format!("ROOMTAG\nTAG\n{}\n10,20\nm2\n", o.hex())).unwrap();
+    assert_eq!(areas(&mut s), ["20.00"], "{:?}", s.log);
+}
+
+#[test]
+fn pr4428_unsupported_unit_edit_marks_the_area_unknown_until_corrected() {
+    let mut d = studio(4, &[("AREA", "0.00"), ("UNIT", "SF"), ("LEVEL", "GF"), ("NOTE", "Courtyard 1.25 ha")], vec![fixed("PLOT: 8.00 ha")]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex(),"attribs":{"LEVEL":"HA"}})));
+    assert_eq!(field(&s, t, "AREA"), "215.28");
+    assert_eq!(field(&s, t, "LEVEL"), "HA");
+    assert_eq!(field(&s, t, "NOTE"), "Courtyard 1.25 ha");
+    run(&mut s, "attedit", json!({"handle":t.hex(),"values":{"UNIT":"ha"}}));
+    assert_eq!(field(&s, t, "AREA"), UNKNOWN);
+    assert!(said(&s, "unsupported area unit"), "{:?}", s.log);
+    run(&mut s, "attedit", json!({"handle":t.hex(),"values":{"UNIT":"m2"}}));
+    assert_eq!(field(&s, t, "AREA"), "20.00");
+}
+
+#[test]
+fn pr4428_anonymous_rename_checks_the_parent_unit_default() {
+    let mut d = dynamic_door();
+    d.header.set_i64("INSUNITS", 4);
+    for (tag, value) in [("AREA", "0.00"), ("LABEL", "SF")] {
+        let h = d.new_handle();
+        Arc::make_mut(d.blocks.get_mut("Door").unwrap()).entities.push(Entity::new(h, EntityKind::AttDef(attdef(0.0, tag, value))));
+    }
+    let o = rect(&mut d, 0.0, 0.0, 6200.0, 3500.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "roomtag", json!({"block":"Door","outline":o.hex()})));
+    run(&mut s, "blocks.reference.set", json!({"handle":t.hex(),"name":"Width","value":30}));
+    let anonymous = reference(&s, t).block.clone();
+    assert!(anonymous.starts_with('*'));
+    assert_eq!(field(&s, t, "AREA"), "233.58");
+    for sync in [true, false] {
+        let before = s.state().unwrap().doc.clone();
+        let result = s.execute("battman", &json!({"name":anonymous,"action":"edit","tag":"LABEL","newTag":"NOTE2","sync":sync}));
+        assert!(result.expect_err("anonymous rename lost the parent's unit default").to_string().contains("LABEL"));
+        assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
+        let result = s.execute("battman", &json!({"name":anonymous,"action":"edit","tag":"AREA","newTag":"SIZE","sync":sync}));
+        assert!(result.expect_err("anonymous rename changed a linked parent field").to_string().contains("dynamic room label"));
+        assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
+        assert_eq!(field(&s, t, "AREA"), "233.58");
+    }
+    run(&mut s, "battman", json!({"name":anonymous,"action":"edit","tag":"LABEL","newTag":"UNIT","sync":true}));
+    assert_eq!(field(&s, t, "UNIT"), "SF");
+    assert_eq!(field(&s, t, "AREA"), "233.58");
+}
+
+#[test]
+fn pr4428_anonymous_printed_unit_covers_a_redundant_rename() {
+    let mut d = dynamic_door();
+    d.header.set_i64("INSUNITS", 4);
+    for (tag, value) in [("AREA", "0.00"), ("LABEL", "SF")] {
+        let h = d.new_handle();
+        Arc::make_mut(d.blocks.get_mut("Door").unwrap()).entities.push(Entity::new(h, EntityKind::AttDef(attdef(0.0, tag, value))));
+    }
+    let o = rect(&mut d, 0.0, 0.0, 6200.0, 3500.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "roomtag", json!({"block":"Door","outline":o.hex()})));
+    run(&mut s, "blocks.reference.set", json!({"handle":t.hex(),"name":"Width","value":30}));
+    let anonymous = reference(&s, t).block.clone();
+    assert!(anonymous.starts_with('*'));
+    let mut d = s.doc().unwrap().clone();
+    let h = d.new_handle();
+    Arc::make_mut(d.blocks.get_mut(&anonymous).unwrap()).entities.push(Entity::new(h, fixed("ft²")));
+    for block in [anonymous.as_str(), "Door"] {
+        for sync in [true, false] {
+            let mut s = open(d.clone());
+            assert_eq!(field(&s, t, "AREA"), "233.58");
+            run(&mut s, "battman", json!({"name":block,"action":"edit","tag":"LABEL","newTag":"NOTE2","sync":sync}));
+            assert_eq!(field(&s, t, "AREA"), "233.58");
+            run(&mut s, "attsync", json!({"name":block}));
+            let tag = if block == "Door" { "LABEL" } else { "NOTE2" };
+            assert_eq!(field(&s, t, tag), "SF");
+            assert_eq!(field(&s, t, "AREA"), "233.58");
+        }
+    }
+}
+
+#[test]
+fn pr4428_import_cannot_drop_both_explicit_and_attribute_units() {
+    let mut d = studio(4, &[("AREA", "0.00 ft²"), ("LABEL", "SF")], vec![]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut src = open(d);
+    let t = tag(&mut src, o);
+    assert_eq!(field(&src, t, "AREA"), "215.28 ft²");
+    let temp = TempDir::new("roomtag-explicit-unit-transfer");
+    let path = file_of(&mut src, &temp, "source.dxf");
+
+    for (sample, unit_default, expected) in [("0.00", "", None), ("0.00", "SF", Some("215.28")), ("0.00 ft²", "", Some("215.28 ft²"))] {
+        let mut target = open(studio(4, &[("AREA", sample), ("LABEL", unit_default)], vec![]));
+        let before = target.state().unwrap().doc.clone();
+        let result = target.execute("import", &json!({"path":path}));
+        if let Some(expected) = expected {
+            result.unwrap();
+            assert_eq!(areas(&mut target), [expected]);
+        } else {
+            assert!(result.expect_err("import lost both sources of the unit").to_string().contains("LABEL"));
+            assert!(Arc::ptr_eq(&before, &target.state().unwrap().doc));
+        }
+    }
+}
+
+#[test]
+fn pr4428_unsupported_unit_on_a_custom_unit_attribute_recovers_after_attedit() {
+    let mut d = studio(4, &[("AREA", "0.00"), ("AREA_UNIT", "SF")], vec![]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = tag(&mut s, o);
+    assert_eq!(field(&s, t, "AREA"), "215.28");
+    run(&mut s, "attedit", json!({"handle":t.hex(),"values":{"AREA_UNIT":"mm²"}}));
+    assert_eq!(field(&s, t, "AREA"), UNKNOWN);
+    run(&mut s, "attedit", json!({"handle":t.hex(),"values":{"AREA_UNIT":"SF"}}));
+    assert_eq!(field(&s, t, "AREA"), "215.28");
+}
+
+#[test]
+fn pr4428_fixed_unit_text_keeps_a_redundant_unit_rename_safe() {
+    for sync in [true, false] {
+        for competing in [false, true] {
+            let fields = &[("AREA", "0.00"), ("UNIT", ""), ("HEADING", if competing { "AREA m2" } else { "" })];
+            let mut d = studio(4, fields, vec![fixed("ft²")]);
+            let o = room(&mut d, 0.0, 0.0);
+            let mut s = open(d);
+            let t = handle(&run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex(),"unit":"ft2","attribs":{"UNIT":"SF"}})));
+            assert_eq!(field(&s, t, "AREA"), "215.28");
+            let result = s.execute("battman", &json!({"name":"TAG","action":"edit","tag":"UNIT","newTag":"LABEL","sync":sync}));
+            if competing {
+                assert!(result.expect_err("competing area unit hints must stay protected").to_string().contains("UNIT"));
+            } else {
+                result.unwrap();
+                run(&mut s, "attsync", json!({"name":"TAG"}));
+                assert_eq!(field(&s, t, "LABEL"), "SF");
+                assert_eq!(field(&s, t, "AREA"), "215.28");
+            }
+        }
+    }
+}
+
+#[test]
+fn pr4428_whole_unsupported_suffixes_are_units_and_short_codes_are_labels() {
+    let mut d = studio(4, &[("AREA", "0.00"), ("SUFFIX", "mm\u{b2}")], vec![]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    assert!(refusal(&mut s, json!({"block":"TAG","outline":o.hex()})).contains("unsupported area unit"));
+
+    let mut d = studio(4, &[("AREA", "0.00"), ("SUFFIX", "m\u{b2}"), ("LEVEL", "HA"), ("NUMBER", "MM2"), ("NOTE", "1.25 ha")], vec![]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = tag(&mut s, o);
+    assert_eq!(field(&s, t, "AREA"), "20.00");
+    run(&mut s, "attedit", json!({"handle":t.hex(),"values":{"SUFFIX":"cm\u{b2}"}}));
+    assert_eq!(field(&s, t, "AREA"), UNKNOWN);
+    run(&mut s, "attedit", json!({"handle":t.hex(),"values":{"SUFFIX":"m\u{b2}"}}));
+    assert_eq!(field(&s, t, "AREA"), "20.00");
+}
+
+#[test]
+fn pr4428_constant_room_codes_do_not_supply_an_unsupported_unit() {
+    let codes = [("LEVEL", "HA"), ("NUMBER", "MM2")];
+    let mut d = studio(4, &[("AREA", "0.00"), codes[0], codes[1]], vec![]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = tag(&mut s, o);
+    for (code, _) in codes {
+        run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":code,"constant":true}));
+        assert_eq!(field(&s, t, "AREA"), "20.00", "{code}");
+    }
+    let second = tag(&mut s, o);
+    assert_eq!(field(&s, second, "AREA"), "20.00");
+    widen(&mut s, 0.0, 0.0);
+    assert_eq!(areas(&mut s), ["24.00", "24.00"]);
+
+    for (tag, value) in
+        [("UNIT", "MM2"), ("AREA_UNIT", "mm2"), ("Area_Units", "cm2"), ("AREA_UOM", "yd2"), ("SUFFIX", "mm²"), ("NOTE", "NET AREA (mm²)")]
+    {
+        let mut unit = attdef(0.0, tag, value);
+        unit.constant = true;
+        let mut d = studio(4, &[("AREA", "0.00")], vec![EntityKind::AttDef(unit)]);
+        let o = room(&mut d, 0.0, 0.0);
+        assert!(refusal(&mut open(d), json!({"block":"TAG","outline":o.hex()})).contains("unsupported area unit"), "{tag}");
+    }
+}
+
+#[test]
+fn pr4428_editable_unsupported_default_can_reach_the_late_unit_choice() {
+    let mut d = studio(4, &[("AREA", "0.00"), ("UNIT", "mm²")], vec![fixed("m² / ft²")]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    s.script(&format!("ROOMTAG\nTAG\n{}\n10,20\n", o.hex())).unwrap();
+    assert_eq!(s.current_prompt().unwrap().default.as_deref(), Some("mm²"), "{:?}", s.log);
+    let _ = s.input(cadcraft_engine::Input::Enter);
+    assert!(labels(&s).is_empty());
+    assert!(said(&s, "unsupported area unit"), "{:?}", s.log);
+    s.script("10,20\nSF\n").unwrap();
+    assert!(s.prompt_text().contains("Choose the area unit"), "{:?}", s.log);
+    assert!(labels(&s).is_empty());
+    s.script("ft2\n").unwrap();
+    let t = labels(&s)[0];
+    assert_eq!(field(&s, t, "UNIT"), "SF");
+    assert_eq!(field(&s, t, "AREA"), "215.28");
+    assert_eq!(reference(&s, t).insert.xy(), Vec2::new(10.0, 20.0));
+}
