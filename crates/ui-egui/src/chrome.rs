@@ -189,6 +189,7 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
             app.ui.start_tab = false;
         }
         x += 24.0;
+        let tabs_left = x + START_TAB_W;
         // `label` is the drawing's name; `dirty` adds the unsaved-changes mark, kept visible when a
         // long name is cut short.
         let mut tab =
@@ -236,7 +237,7 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
                 (resp.clicked(), close, resp)
             };
         let (c, _, _) =
-            tab(ui, crate::tl!("Start"), false, app.ui.start_tab || app.session.docs.is_empty(), false, 110.0, ui.scope_id().with("tab_start"));
+            tab(ui, crate::tl!("Start"), false, app.ui.start_tab || app.session.docs.is_empty(), false, START_TAB_W, ui.scope_id().with("tab_start"));
         if c {
             app.ui.start_tab = true;
         }
@@ -244,8 +245,25 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
         let mut close = None;
         let titles: Vec<(usize, String, bool, bool)> =
             app.session.docs.iter().enumerate().map(|(i, d)| (i, d.title.clone(), d.is_dirty(), i == app.session.active)).collect();
-        for (i, title, dirty, active) in titles {
-            let (c, x, resp) = tab(ui, &title, dirty, active && !app.ui.start_tab, true, 170.0, ui.scope_id().with(("tab", i)));
+        // The drawings share what is left of the bar: they narrow down to `FILE_TAB_MIN`, and the ones
+        // that still don't fit are reached through the drawing list at the right end (#4427). The
+        // current drawing is always among the tabs shown, so Ctrl+Tab and Window > Next Drawing never
+        // switch to one that is out of sight.
+        let bar_right = r.right() - 4.0;
+        // The run of tabs shown stays where it was while the current drawing is in it, so clicking
+        // a tab doesn't move the tabs under the pointer.
+        let run_id = ui.scope_id().with("tab_run_start");
+        let prev_start = ui.ctx().data(|d| d.get_temp::<usize>(run_id)).unwrap_or(0);
+        let plan =
+            file_tab_plan(titles.len(), app.session.docs.get(app.session.active).map(|_| app.session.active), bar_right - tabs_left, prev_start);
+        ui.ctx().data_mut(|d| d.insert_temp(run_id, plan.shown.start));
+        let outer_clip = ui.clip_rect();
+        ui.set_clip_rect(outer_clip.intersect(Rect::from_min_max(pos2(tabs_left, r.top()), pos2(bar_right - plan.list_room, r.bottom()))));
+        for (i, title, dirty, active) in titles.iter().cloned() {
+            if !plan.shown.contains(&i) {
+                continue;
+            }
+            let (c, x, resp) = tab(ui, &title, dirty, active && !app.ui.start_tab, true, plan.width, ui.scope_id().with(("tab", i)));
             crate::shortcut_menus::attach(app, &resp, |app| crate::shortcut_menus::drawing_tab_entries(app, i));
             if c {
                 switch_to = Some(i);
@@ -253,6 +271,28 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
             if x {
                 close = Some(i);
             }
+        }
+        ui.set_clip_rect(outer_clip);
+        if plan.list_room > 0.0 {
+            let lr = Rect::from_min_size(pos2(bar_right - plan.list_room + 4.0, r.top() + 4.0), vec2(18.0, 18.0));
+            let resp = ui.interact(lr, ui.scope_id().with("tab_list"), Sense::click());
+            if resp.hovered() {
+                ui.painter().rect_filled(lr, 3.0, t.control_hover.gamma_multiply(0.5));
+            }
+            icons::paint(ui.painter(), lr.shrink(2.0), Icon::ChevronDown, false);
+            icons::describe_control(ui, &resp, "Drawing list", None, false);
+            let resp = resp.on_hover_text(crate::tl!("Drawing list"));
+            egui::Popup::from_toggle_button_response(&resp).width(240.0).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for (i, title, dirty, active) in &titles {
+                        let text = if *dirty { format!("{title}*") } else { title.clone() };
+                        if ui.add(egui::Button::selectable(*active && !app.ui.start_tab, text).truncate()).clicked() {
+                            switch_to = Some(*i);
+                            ui.close();
+                        }
+                    }
+                });
+            });
         }
         if let Some(i) = switch_to {
             let _ = app.run("document.switch", json!({ "index": i }));
@@ -262,6 +302,52 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
             app.request_close(Some(i));
         }
     });
+}
+
+/// Width of the Start tab.
+const START_TAB_W: f32 = 110.0;
+/// Widest a drawing's file tab gets.
+const FILE_TAB_MAX: f32 = 170.0;
+/// Narrowest a drawing's file tab gets: 8 of padding and the close button (24) leave 48 for the
+/// name, enough for the unsaved mark and a few letters of the name (cut with "…"; the full name is
+/// in the tooltip and the drawing list).
+const FILE_TAB_MIN: f32 = 80.0;
+/// Room the drawing list button takes at the right end of the bar.
+const FILE_TAB_LIST: f32 = 26.0;
+
+/// How the file tabs are laid out: the drawings (by index) with a tab, each tab's width, and the
+/// room kept for the drawing list button (0 when every drawing has its tab).
+struct FileTabPlan {
+    shown: std::ops::Range<usize>,
+    width: f32,
+    list_room: f32,
+}
+
+/// Lay out `count` drawing tabs in `room` points, the `active` drawing among them. Tabs share the
+/// room up to `FILE_TAB_MAX`, and shrink to `FILE_TAB_MIN`; past that only a run of tabs is shown,
+/// widened to fill the room, and the rest is left to the list. The run starts at `prev_start` (where
+/// it started last time) unless the `active` drawing is not in it: then it moves just far enough to
+/// hold it.
+fn file_tab_plan(count: usize, active: Option<usize>, room: f32, prev_start: usize) -> FileTabPlan {
+    let room = room.max(0.0);
+    if count as f32 * FILE_TAB_MIN <= room {
+        let width = if count == 0 { FILE_TAB_MAX } else { (room / count as f32).min(FILE_TAB_MAX) };
+        return FileTabPlan { shown: 0..count, width, list_room: 0.0 };
+    }
+    let room = (room - FILE_TAB_LIST).max(0.0);
+    // Here `count` * the minimum is more than the room, so `count` is at least 1.
+    let fit = ((room / FILE_TAB_MIN).floor() as usize).clamp(1, count.max(1));
+    let mut start = prev_start.min(count.saturating_sub(fit));
+    if let Some(a) = active.filter(|a| *a < count) {
+        if a < start {
+            start = a;
+        } else if a >= start + fit {
+            start = a + 1 - fit;
+        }
+    }
+    let shown = start..(start + fit).min(count);
+    let width = (room / shown.len().max(1) as f32).clamp(FILE_TAB_MIN, FILE_TAB_MAX);
+    FileTabPlan { shown, width, list_room: FILE_TAB_LIST }
 }
 
 /// `text` laid out on one line no wider than `max_width`, ending in "…" when it had to be cut;
@@ -688,5 +774,53 @@ mod tests {
         assert_eq!(visible_tabs(&w, Some(3), 0.0), 3..4);
         assert_eq!(visible_tabs(&w, Some(9), f32::NAN), 0..0);
         assert_eq!(visible_tabs(&[], Some(0), 100.0), 0..0);
+    }
+
+    #[test]
+    fn file_tabs_narrow_to_the_minimum_then_overflow_into_the_list() {
+        let room = 1000.0;
+        // Few drawings: full width, no list.
+        let p = file_tab_plan(3, Some(0), room, 0);
+        assert_eq!((p.shown, p.width, p.list_room), (0..3, FILE_TAB_MAX, 0.0));
+        // Many that still fit at the minimum: they share the room, none narrower than the minimum.
+        let mut last = FILE_TAB_MAX;
+        for n in 1..=12 {
+            let p = file_tab_plan(n, Some(n - 1), room, 0);
+            assert_eq!((p.shown.len(), p.list_room), (n, 0.0), "{n} drawings");
+            assert!((FILE_TAB_MIN..=last).contains(&p.width), "{n} drawings: {} wide", p.width);
+            assert!(p.width * n as f32 <= room + 0.01, "{n} drawings overflow the bar");
+            last = p.width;
+        }
+        // Too many at the minimum: a run with the active drawing, the list takes its room, and the
+        // run fills what is left without going under the minimum.
+        for active in [0, 7, 29] {
+            let p = file_tab_plan(30, Some(active), room, 0);
+            assert!(p.shown.contains(&active), "drawing {active} is out of sight");
+            assert_eq!(p.list_room, FILE_TAB_LIST);
+            assert!(p.width >= FILE_TAB_MIN && p.width <= FILE_TAB_MAX, "{} wide", p.width);
+            assert!(p.shown.len() < 30 && p.width * p.shown.len() as f32 <= room - FILE_TAB_LIST + 0.01);
+            assert!((p.width * p.shown.len() as f32 - (room - FILE_TAB_LIST)).abs() < 0.01, "the run does not fill the room: {} wide", p.width);
+        }
+        // Exactly enough room for every tab at the minimum: no list; one point less: the list.
+        let exact = 5.0 * FILE_TAB_MIN;
+        let p = file_tab_plan(5, Some(0), exact, 0);
+        assert_eq!((p.shown, p.width, p.list_room), (0..5, FILE_TAB_MIN, 0.0));
+        let p = file_tab_plan(5, Some(0), exact - 1.0, 0);
+        assert!(p.shown.len() < 5 && p.list_room == FILE_TAB_LIST);
+        // The run stays put while the active drawing is in it, and moves only as far as it must.
+        let first = file_tab_plan(30, Some(20), room, 17);
+        assert_eq!(first.shown.start, 17, "clicking a tab in the run moves the tabs");
+        let k = first.shown.len();
+        assert_eq!(file_tab_plan(30, Some(17 + k), room, 17).shown, 18..18 + k, "one step right");
+        assert_eq!(file_tab_plan(30, Some(16), room, 17).shown, 16..16 + k, "one step left");
+        assert_eq!(file_tab_plan(30, Some(2), room, 99).shown.end, 30.min(2 + k), "a stale start is clamped");
+        assert_eq!(file_tab_plan(30, Some(29), room, 99).shown, 30 - k..30);
+        // No drawings, no room, hostile numbers: nothing panics and no tab is under the minimum.
+        assert_eq!(file_tab_plan(0, None, room, 0).shown, 0..0);
+        for room in [0.0, -5.0, 30.0, f32::NAN, f32::INFINITY] {
+            let p = file_tab_plan(5, Some(4), room, 0);
+            assert!(p.width.is_nan() || p.width >= FILE_TAB_MIN, "room {room}: {} wide", p.width);
+        }
+        assert!(file_tab_plan(5, Some(4), 0.0, 0).shown.contains(&4), "the active drawing stays even with no room");
     }
 }

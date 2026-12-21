@@ -24,6 +24,7 @@ mod drafting_settings_scroll;
 mod drafting_spacing;
 mod drawing_tab_keys;
 mod file_tab_close;
+mod file_tab_overflow;
 mod file_tab_titles;
 mod flatpak_updates;
 mod gpu_origin_stability;
