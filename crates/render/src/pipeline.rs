@@ -213,7 +213,27 @@ fn twist_view(list: &mut DisplayList, opts: &Options) {
         return;
     }
     let c = opts.view_center;
-    for p in list.verts.iter_mut().chain(list.tris.iter_mut()) {
+    // An infinite line keeps two entries: its base point and its unit direction. The direction
+    // turns as a vector, and neither entry is in the bounds (the builder never adds them).
+    let mut role = vec![VertRole::Point; list.verts.len()];
+    for prim in &list.prims {
+        if matches!(prim.kind, Kind::Infinite { .. }) {
+            let start = prim.start as usize;
+            if let Some(r) = role.get_mut(start) {
+                *r = VertRole::InfiniteBase;
+            }
+            if let Some(r) = role.get_mut(start + 1) {
+                *r = VertRole::InfiniteDir;
+            }
+        }
+    }
+    for (p, role) in list.verts.iter_mut().zip(&role) {
+        *p = match role {
+            VertRole::InfiniteDir => p.rotate(t),
+            _ => c + (*p - c).rotate(t),
+        };
+    }
+    for p in list.tris.iter_mut() {
         *p = c + (*p - c).rotate(t);
     }
     for img in &mut list.images {
@@ -232,7 +252,18 @@ fn twist_view(list: &mut DisplayList, opts: &Options) {
         text.glyph.y = text.glyph.y.rotate(t);
         text.bounds = Bounds2::from_points(text.bounds.corners().map(|p| c + (p - c).rotate(t)));
     }
-    list.bounds = Bounds2::from_points(list.verts.iter().copied().chain(list.tris.iter().copied()));
+    let counted = list.verts.iter().zip(&role).filter(|(_, r)| matches!(r, VertRole::Point)).map(|(p, _)| *p);
+    list.bounds = Bounds2::from_points(counted.chain(list.tris.iter().copied()));
+}
+
+/// What a display-list vertex is, for turning a plot.
+#[derive(Clone, Copy)]
+enum VertRole {
+    Point,
+    /// The base point of an infinite line (not part of the bounds).
+    InfiniteBase,
+    /// The unit direction of an infinite line (a vector, not part of the bounds).
+    InfiniteDir,
 }
 
 /// Top-level entities per task when a display list is built on all cores.

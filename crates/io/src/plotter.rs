@@ -108,8 +108,11 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let window = o.window.filter(|w| !w.is_empty());
     // A layout over a saved window is placed like model space, the window on the printable area.
     let placed = fit || window.is_some();
+    // A model plot shows the saved view, twist included, as AutoCAD plots it.
+    let twist = if matches!(space, Space::Model) { pdf::plot_view_twist(d, &o) } else { None };
     let est = if fit {
-        fit_scale(&window.unwrap_or_else(|| d.extents(space)), &sheet, &o)
+        // The scale is fitted to the turned bounds, so the estimate is too.
+        fit_scale(&pdf::turned_bounds(window.unwrap_or_else(|| d.extents(space)), twist), &sheet, &o)
     } else {
         pdf::plot_scale(&Bounds2::EMPTY, &sheet, false, o.scale)
     };
@@ -117,8 +120,6 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     let tolerance = (0.2 / (k * est)).max(1e-9);
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
     let mut ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
-    // A model plot shows the saved view, twist included, as AutoCAD plots it.
-    let twist = if matches!(space, Space::Model) { pdf::plot_view_twist(d, &o) } else { None };
     if let Some((t, c)) = twist {
         ropts.view_twist = t;
         ropts.view_center = c;
@@ -147,8 +148,8 @@ fn png(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, usize)> {
     // Render at twice the resolution and box-downscale: direct tiny-skia coverage
     // at final size differs measurably from a PDF rasteriser's analytic coverage
     // (same-content PDF-vs-PNG IoU 0.93); supersampling closes most of that gap.
-    // The pixel budget is on the supersampled pixmap (peak memory), not the
-    // final image: at most 10 MP rendered, however large the final size.
+    // Supersample only while the 2x pixmap (peak memory) stays within 10 MP;
+    // larger plots render at 1x, at the final size.
     let ss: u32 = if u64::from(width) * 2 * u64::from(height) * 2 <= 10_000_000 && width <= 8192 && height <= 8192 { 2 } else { 1 };
     let view = raster::View { center, scale: k * s * f64::from(ss), width: width * ss, height: height * ss };
     let px_per_mm = if lineweights { (k * f64::from(ss) / sheet.unit_mm) as f32 } else { 0.0 };
@@ -204,13 +205,14 @@ fn svg(d: &Drawing, space: &Space, opts: &Value, background: crate::svg::SvgBack
     let window = o.window.filter(|w| !w.is_empty());
     let table = cadcraft_doc::plot_style_table(d, &page.plot_style_table).map(Arc::new);
     let lineweights = o.lineweights.unwrap_or(true);
-    let est = fit_scale(&window.unwrap_or_else(|| d.extents(space)), &sheet, &o);
+    // A model plot shows the saved view, twist included, as in PDF/PNG.
+    let twist = pdf::plot_view_twist(d, &o);
+    // The scale is fitted to the turned bounds, so the estimate is too.
+    let est = fit_scale(&pdf::turned_bounds(window.unwrap_or_else(|| d.extents(space)), twist), &sheet, &o);
     // Chord tolerance: about 0.05 mm on paper.
     let tolerance = (0.05 / (sheet.unit_mm * est)).max(1e-9);
     let tolerance = if tolerance.is_finite() { tolerance } else { cadcraft_render::Options::default().tolerance };
     let transparency = o.plot_transparency.unwrap_or(page.plot_transparency);
-    // A model plot shows the saved view, twist included, as in PDF/PNG.
-    let twist = pdf::plot_view_twist(d, &o);
     let mut ropts = cadcraft_render::Options { tolerance, lineweights, plot_style_table: table, transparency, ..cadcraft_render::Options::default() };
     if let Some((t, c)) = twist {
         ropts.view_twist = t;
