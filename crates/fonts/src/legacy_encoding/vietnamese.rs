@@ -343,8 +343,9 @@ fn has_legacy_evidence(chars: &[char], enc: VietnameseEncoding) -> bool {
 ///    Trade-off: standalone mixed-case Latin-1-only Unicode words without `> U+00FF` chars
 ///    (e.g. `"Công"`) under an explicit legacy font hint are treated as legacy, and
 ///    standalone ALL-CAPS Latin-1 homoglyphs that are also valid uppercase Unicode words
-///    (e.g. `"KÌM"` or `"HÌNH DÁNG"`) remain preserved unless accompanied by Tier-2 context
-///    (whereas `"kÌm"`, `"KÌm"`, and `"KÌM THEO B¶N VÏ"` decode cleanly).
+///    (e.g. `"KÌM"` or `"HÌNH DÁNG"`, and under a VNI font `"NGOÀI"` → `"NGỒI"`, `"XOÁY"` →
+///    `"XỐY"`) remain preserved unless accompanied by Tier-2 context (whereas `"kÌm"`, `"KÌm"`,
+///    and `"KÌM THEO B¶N VÏ"` decode cleanly).
 pub fn is_already_unicode_vietnamese(s: &str, enc: VietnameseEncoding) -> bool {
     let chars: Vec<char> = s.chars().collect();
 

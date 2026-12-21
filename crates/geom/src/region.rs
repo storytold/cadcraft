@@ -669,6 +669,67 @@ pub fn snap_ends(polys: &[Vec<Vec2>], snap: f64, tol: f64) -> Vec<Vec<Vec2>> {
     out
 }
 
+/// The open ends `boundary_at_gap` can bridge in `polys` (vertex tolerance `tol`): vertices
+/// with one edge in its graph, before its cap on how many it bridges. `None` when the search
+/// refuses `polys`.
+pub fn free_ends(polys: &[Vec<Vec2>], tol: f64) -> Option<Vec<Vec2>> {
+    let g = build(polys, tol.max(1e-12))?;
+    Some(g.adj.iter().zip(&g.pts).filter(|(ns, _)| ns.len() == 1).map(|(_, &q)| q).collect())
+}
+
+/// A gap [`boundary_at_gap`] bridges: its two ends, and the input polyline whose edge ends at
+/// each (the only edge there before the bridge).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct GapBridge {
+    pub ends: [Vec2; 2],
+    pub owners: [Option<usize>; 2],
+}
+
+/// A connected group of [`boundary_at_gap`]'s graph: its input polylines, ascending, and the
+/// gaps bridged in it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CurveGroup {
+    pub curves: Vec<usize>,
+    pub bridges: Vec<GapBridge>,
+}
+
+/// The connected groups of [`boundary_at_gap`]'s graph for `polys` (vertex tolerance `tol`,
+/// gaps up to `gap` bridged), in order of their curves. A polyline split by an unusable point
+/// can be in more than one group. `None` when the search refuses `polys`.
+pub fn curve_groups(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Option<Vec<CurveGroup>> {
+    let g = build_gap(polys, tol, gap)?;
+    let comp = components(&g);
+    let mut groups: HashMap<usize, CurveGroup> = HashMap::new();
+    for &(v, k) in &g.src {
+        if let Some(&c) = comp.get(v) {
+            groups.entry(c).or_insert_with(|| CurveGroup { curves: Vec::new(), bridges: Vec::new() }).curves.push(k);
+        }
+    }
+    // An end's own edge was its only one before bridging, so it is the first.
+    let owner = |u: usize| {
+        let w = *g.adj.get(u)?.first()?;
+        g.edge_src.get(&(u.min(w), u.max(w))).copied()
+    };
+    let mut bridged: Vec<(usize, usize)> = g.gap.iter().copied().collect();
+    bridged.sort_unstable();
+    for (u, v) in bridged {
+        let (Some(&c), Some(&pu), Some(&pv)) = (comp.get(u), g.pts.get(u), g.pts.get(v)) else { continue };
+        if let Some(group) = groups.get_mut(&c) {
+            group.bridges.push(GapBridge { ends: [pu, pv], owners: [owner(u), owner(v)] });
+        }
+    }
+    let mut out: Vec<CurveGroup> = groups
+        .into_values()
+        .map(|mut group| {
+            group.curves.sort_unstable();
+            group.curves.dedup();
+            group
+        })
+        .collect();
+    out.sort_unstable_by(|a, b| a.curves.cmp(&b.curves));
+    Some(out)
+}
+
 /// The closed loop enclosing `p`, counter-clockwise, or `None`.
 pub fn enclosing_loop(polys: &[Vec<Vec2>], p: Vec2, tol: f64) -> Option<Vec<Vec2>> {
     enclosing_loop_gap(polys, p, tol, 0.0)
@@ -1234,6 +1295,52 @@ mod tests {
         assert!((shoelace(&l) - 20.0).abs() < 1e-6, "{}", shoelace(&l));
         // Too far away: left alone.
         assert_eq!(snap_ends(&polys, 0.01, 1e-9), polys);
+    }
+
+    #[test]
+    fn curve_groups_follow_crossings_and_bridges() {
+        let v = Vec2::new;
+        // A square, a line across it, and a line apart whose end is 0.5 from the square's.
+        let polys = vec![
+            vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0), v(0.0, 0.0)],
+            vec![v(5.0, -1.0), v(5.0, 11.0)],
+            vec![v(10.5, 10.0), v(20.0, 10.0)],
+        ];
+        let curves = |groups: Option<Vec<CurveGroup>>| groups.map(|gs| gs.into_iter().map(|g| g.curves).collect::<Vec<_>>());
+        assert_eq!(curves(curve_groups(&polys, 1e-9, 0.0)), Some(vec![vec![0, 1], vec![2]]));
+        // Two lines whose ends are 0.5 apart: one group when gaps up to 1 are bridged, with the
+        // bridge between those ends, each owned by its line.
+        let open = vec![polys[1].clone(), vec![v(5.5, 11.0), v(9.0, 11.0)]];
+        let bridged = curve_groups(&open, 1e-9, 1.0).unwrap_or_default();
+        assert_eq!(bridged.iter().map(|g| g.curves.clone()).collect::<Vec<_>>(), vec![vec![0, 1]]);
+        let bridges: Vec<GapBridge> = bridged.iter().flat_map(|g| g.bridges.clone()).collect();
+        assert_eq!(bridges.len(), 1, "{bridges:?}");
+        for b in &bridges {
+            for (e, k) in b.ends.iter().zip(b.owners) {
+                let want = [(v(5.0, 11.0), 0), (v(5.5, 11.0), 1)].into_iter().find(|(q, _)| q == e).map(|(_, k)| k);
+                assert!(want.is_some() && k == want, "{b:?}");
+            }
+        }
+        assert_eq!(curves(curve_groups(&open, 1e-9, 0.0)), Some(vec![vec![0], vec![1]]));
+        assert!(curve_groups(&open, 1e-9, 0.0).unwrap_or_default().iter().all(|g| g.bridges.is_empty()));
+    }
+
+    #[test]
+    fn free_ends_are_the_vertices_with_one_edge() {
+        let v = Vec2::new;
+        // A closed square has none; a line across it adds its two ends. A narrow V whose arms
+        // are crossed next to its tip, the crossings under the vertex tolerance apart and here
+        // in one merge cell, leaves the tip with one edge.
+        let square = vec![v(0.0, 0.0), v(10.0, 0.0), v(10.0, 10.0), v(0.0, 10.0), v(0.0, 0.0)];
+        assert_eq!(free_ends(std::slice::from_ref(&square), 1e-9), Some(vec![]));
+        let mut ends = free_ends(&[square, vec![v(5.0, -1.0), v(5.0, 11.0)]], 1e-9).unwrap_or_default();
+        ends.sort_by(|a, b| a.y.total_cmp(&b.y));
+        assert_eq!(ends, vec![v(5.0, -1.0), v(5.0, 11.0)]);
+        let tip = v(20.0, 5.0);
+        let vee = vec![v(21.2, 5.05), tip, v(21.2, 4.95)];
+        let cross = vec![v(20.0 + 1e-8, 0.0), v(20.0 + 1e-8, 10.0)];
+        let ends = free_ends(&[vee, cross], 1e-9).unwrap_or_default();
+        assert!(ends.contains(&tip), "{ends:?}");
     }
 
     #[test]
