@@ -1758,3 +1758,28 @@
 - Truth `collab/integration` ff на docs-голову `feat/collab-adapter-cadcraft`,
   обе ветки запушены в форк `copoka/cadcraft`; #3937 `MERGEABLE`, `.github`,
   прочие пины и #4091 не тронуты.
+
+## 5.67 — 2026-12-21 — дрейф `main` `7bcc872f` сведён в #4091 (`fix/rename-cascade`)
+
+- `origin/main` `7bcc872f` (+49 к merge-base `8ba4ac54`: layout mode, pagesetup
+  multi, zh-TW i18n, craft-fonts `c1db6d1`, `arboard` в
+  `crates/ui-egui/Cargo.toml`; 47 файлов +3283/−97). `fix/rename-cascade`
+  (`b2e45a00`, PR #4091) отставала на 49; `git merge-tree --write-tree` дал
+  rc=1 — единственный конфликт `.github/workflows/nightly.yml`
+  (modify/delete: удалён в ветке, изменён в main), остальной код мёржится
+  чисто.
+- Merge-коммит `3a31e0dc` (`--no-ff`, родители `b2e45a00`, `7bcc872f`),
+  43 файла +3279/−93; `.github` разрешён деревом ветки — diff к первому
+  родителю пуст (main-правки `ci.yml`/`freebsd.yml`/`release.yml` и
+  `nightly.yml` не внесены, база форка не расширена); `Cargo.toml` не
+  изменён, `Cargo.lock` — только строка `arboard` у `cadcraft-ui-egui`
+  (diff к main-родителю пуст); `merge-tree HEAD origin/main` rc=0, behind
+  `origin/main` — 0.
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR`, `CRAFT_I18N_DIR`): `cargo xtask ci`
+  на `3a31e0dc` — 7/7 (fmt, clippy, test, i18n, assets, layers, wasm; идёт
+  без collab-шага ветки), nextest 7352 passed, 24 skipped, 0 failed.
+- Пуш в форк `copoka/cadcraft`: `fix/rename-cascade` → `3a31e0dc`; #4091
+  `MERGEABLE` на `3a31e0dc`; `feat/collab-adapter-cadcraft` и
+  `collab/integration` (`893bd83b`), `.github`, пины и #3937/#3935 не
+  тронуты.
