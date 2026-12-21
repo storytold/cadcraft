@@ -91,6 +91,41 @@ fn scaling_only_the_rectangle_keeps_signed_gaps_through_history_and_reopen() {
 }
 
 #[test]
+fn scaling_only_the_rectangle_carries_text_placed_at_one_annotation_scale() {
+    let mut s = Session::new();
+    s.execute("dimstyle", &json!({"name":"Anno", "annotative":true, "current":true})).unwrap();
+    let r = handle(&s.execute("rectang", &json!({"p1":[9,11], "p2":[57,35]})).unwrap());
+    let h = handle(&s.execute("dimlinear", &json!({"p1":[9,35], "p2":[57,35], "at":[33,43]})).unwrap());
+    s.execute("setvar", &json!({"name":"CANNOSCALE", "value":"1:2"})).unwrap();
+    s.execute("objectscale", &json!({"handles":[h.hex()], "add":"1:2"})).unwrap();
+    s.execute("grip.move", &json!({"handle":h.hex(), "index":3, "to":[20,43]})).unwrap();
+
+    // Inspect both views without adding scale changes to the undo history.
+    let verify = |s: &Session, centre: Vec2| {
+        let doc = s.doc().unwrap();
+        let e = doc.entity(h).unwrap();
+        for (scale, x) in [(1.0, centre.x), (2.0, 20.0)] {
+            let EntityKind::Dimension(d) = doc.anno_shown_in(e, Some(scale)) else { panic!("expected a dimension") };
+            let layout = cadcraft_engine::render::dimension_in(doc, &d);
+            let (a, b) = layout.dim_axis.unwrap();
+            assert!(a.mid(b).dist(centre) < 1e-8, "1:{scale} line from {a:?} to {b:?}");
+            assert_eq!(d.user_text_pos, scale == 2.0);
+            let expected = Vec2::new(x, centre.y);
+            assert!(layout.text_pos.dist(expected) < 1e-8, "1:{scale} number at {:?}, expected {expected:?}", layout.text_pos);
+        }
+    };
+    let before = Vec2::new(33.0, 43.0);
+    let after = Vec2::new(61.0, 71.0);
+    verify(&s, before);
+    s.execute("scale", &json!({"handles":[r.hex()], "base":[5,7], "factor":2})).unwrap();
+    verify(&s, after);
+    s.undo().unwrap();
+    verify(&s, before);
+    s.redo().unwrap();
+    verify(&s, after);
+}
+
+#[test]
 fn rotating_only_the_rectangle_half_a_turn_leaves_the_line_in_place() {
     for cmd in ["dimaligned", "dimlinear"] {
         let mut s = Session::new();
