@@ -21,6 +21,8 @@ mod common;
 mod dimassoc;
 mod document;
 mod entities;
+/// IMAGEFRAME's group 70 in a RASTERVARIABLES object (see the module's own comment).
+mod frame;
 mod hatch;
 mod objects;
 mod tables;
@@ -242,6 +244,19 @@ type LayoutDef = (String, u32, String, PageSetup, Option<(Vec2, Vec2)>, Option<i
 /// for a cancel as they are read (#3830).
 const RECORD_SECTIONS: [&str; 4] = ["TABLES", "BLOCKS", "ENTITIES", "OBJECTS"];
 
+/// The next handle a file CADCraft wrote saved for itself (its `CADCRAFT_HANDSEED` record), read
+/// from the raw OBJECTS section before anything is placed.
+fn saved_own_seed(secs: &[craft_dxf::SectionRef<'_>]) -> Option<Handle> {
+    let objects: Vec<_> = secs.iter().filter(|s| s.name == "OBJECTS").flat_map(|s| record_slices(s.tags)).collect();
+    let record = objects
+        .iter()
+        .flat_map(|(_, t)| t.windows(2))
+        .find(|w| w[0].code == 3 && w[0].str_ref() == Some(crate::dxf_ext::HANDSEED_KEY))
+        .and_then(|w| w[1].str_ref())?;
+    let (_, tags) = objects.iter().find(|(k, t)| k.as_str() == "XRECORD" && t.iter().any(|t| t.code == 5 && t.str_ref() == Some(record)))?;
+    tags.iter().find(|t| t.code == 1).and_then(Tag::str_ref).and_then(|t| Handle::parse_hex(t.trim()))
+}
+
 /// Import DXF sections while sharing one materialized-table-cell budget and one hatch curve-point
 /// budget across blocks and entity sections. `entities_refused_past` is for tests (see `Rx`).
 fn read_budgeted(
@@ -307,6 +322,12 @@ fn read_budgeted(
     // section that names one is placed would otherwise be given it and replace the record (#1276).
     let ours = secs.iter().any(|s| s.name == "OBJECTS" && s.tags.iter().any(|t| t.code == 3 && t.str_ref() == Some(crate::dxf_ext::HANDSEED_KEY)));
     if ours {
+        // Entities numbered while reading (one with no handle, or one that repeats another's,
+        // as BSAVEAS leaves two blocks) start at its saved seed too: xdata may keep handles
+        // below it that name nothing, and a new entity must not take one (#4177).
+        if let Some(h) = saved_own_seed(&secs) {
+            d.bump_handseed(Handle(h.0.saturating_sub(1)));
+        }
         // Its table and object records are numbered above its seed and rebuilt on save (#495),
         // so only its entities are reserved. Reading is section by section: an entity that has
         // no handle, or repeats one within its section, gets a fresh handle, and that must not
@@ -389,7 +410,15 @@ fn read_budgeted(
     draw_kept_dimensions_from_their_blocks(&mut d);
     number_unknown_viewport_ids(&mut d, &dropped_paper_views(&rx, &paper_block_for, &first_layout));
     apply_sortents(&mut d, &objs.sortents, &rx.brs, &paper_block_for, &first_layout);
+    // IMAGEFRAME is the RASTERVARIABLES object's group 70, not a HEADER variable: the mode the
+    // parser selected there, from the file's own spelling, else the default (1). A `$IMAGEFRAME`
+    // tag another writer put in HEADER must not decide what the drawing does.
+    let image_frame = frame::image_frame(bytes, &tags);
     objs.apply(&mut d, &rx);
+    d.header.vars.remove("IMAGEFRAME");
+    if let Some(mode) = image_frame {
+        d.header.set_i64("IMAGEFRAME", mode);
+    }
     rx.check()?;
     crate::dxf_image::resolve(&secs, &mut d, &rx.image_defs);
     crate::dxf_mline::resolve(&secs, &mut d);
@@ -970,5 +999,66 @@ mod entity_list_tests {
             assert_eq!(d.model.len() + in_layouts + d.block("B").map_or(0, |b| b.entities.len()), 3, "{dxf}");
             assert!(matches!(open(Some(2)), Err(IoError::Format(m)) if m.contains("out of memory")), "{dxf}");
         }
+    }
+}
+
+#[cfg(test)]
+mod dwg_spline_tests {
+    use super::*;
+
+    /// A DXF converted from DWG holding one uniform-spacing SPLINE with these fit points, and the
+    /// converter's control points and knots for them.
+    fn dwg_spline(fit: &[Vec2], converted: &cadcraft_geom::Spline, closed: bool) -> cadcraft_geom::Spline {
+        let mut s = format!(
+            "0\nSECTION\n2\nENTITIES\n0\nSPLINE\n8\n0\n70\n{}\n71\n3\n72\n{}\n73\n{}\n74\n{}\n",
+            8 | 128 | u8::from(closed),
+            converted.knots.len(),
+            converted.control.len(),
+            fit.len()
+        );
+        for k in &converted.knots {
+            s.push_str(&format!("40\n{k}\n"));
+        }
+        for c in &converted.control {
+            s.push_str(&format!("10\n{}\n20\n{}\n30\n0\n", c.x, c.y));
+        }
+        for p in fit {
+            s.push_str(&format!("11\n{}\n21\n{}\n31\n0\n", p.x, p.y));
+        }
+        s.push_str("0\nENDSEC\n0\nEOF\n");
+        let d = read_with_origin(s.as_bytes(), true, &ReadControl::default()).unwrap();
+        let Some(EntityKind::Spline(sp)) = d.model.iter().next().map(|e| &e.kind) else { panic!("no spline") };
+        sp.clone()
+    }
+
+    #[expect(clippy::cast_precision_loss, reason = "The fit point count is bounded by MAX_INTERP_POINTS + 1, so it is exact as f64.")]
+    fn zigzag(n: usize) -> (Vec<Vec2>, cadcraft_geom::Spline) {
+        let fit: Vec<Vec2> = (0..n).map(|i| Vec2::new(i as f64, (i % 3) as f64)).collect();
+        let converted = cadcraft_geom::Spline::from_control(fit.iter().map(|p| *p + Vec2::new(0.0, 1.0)).collect(), 3);
+        (fit, converted)
+    }
+
+    /// A DWG fit spline with uniform spacing and more fit points than the fitter interpolates keeps
+    /// the converter's curve, which passes through them, rather than one that makes them its
+    /// control points, and keeps the spacing for later refits.
+    #[test]
+    fn a_dwg_spline_with_more_fit_points_than_are_interpolated_keeps_the_converted_curve() {
+        let (fit, converted) = zigzag(cadcraft_geom::MAX_INTERP_POINTS + 1);
+        for closed in [false, true] {
+            let sp = dwg_spline(&fit, &converted, closed);
+            assert_eq!(sp.control, converted.control, "closed={closed}");
+            assert_eq!(sp.knots, converted.knots, "closed={closed}");
+            assert_eq!(sp.fit_opts.knots, cadcraft_geom::KnotParam::Uniform, "closed={closed}");
+        }
+    }
+
+    /// An open fit of exactly as many points as the fitter interpolates is still rebuilt with the
+    /// spacing the file gives, not kept as the converter's curve.
+    #[test]
+    fn an_open_dwg_spline_at_the_fit_point_limit_is_rebuilt_with_its_spacing() {
+        let (fit, converted) = zigzag(cadcraft_geom::MAX_INTERP_POINTS);
+        let sp = dwg_spline(&fit, &converted, false);
+        assert_ne!(sp.control, converted.control, "rebuilt, not the converter's curve");
+        assert_eq!(sp.fit_opts.knots, cadcraft_geom::KnotParam::Uniform);
     }
 }

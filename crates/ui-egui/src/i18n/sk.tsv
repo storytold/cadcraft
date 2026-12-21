@@ -2317,7 +2317,6 @@
 	Volume	Objem
 	W	W
 	WCS	WCS
-	WCS ⌄	WCS ⌄
 	What one paper-space unit is on this layout	Čomu v tomto rozložení zodpovedá jedna jednotka výkresového priestoru
 	When a command is active	Keď je aktívny príkaz
 	When no command is active	Keď nie je aktívny žiadny príkaz
@@ -2391,7 +2390,6 @@
 	{kind} (constraint {id})	{kind} (väzba {id})
 	{kind} constraint {name} = {expression}  (double-click to edit)	Väzba typu {kind}: {name} = {expression}  (upravíte dvojitým kliknutím)
 	{name}: {distance} < {angle}°	{name}: {distance} < {angle}°
-	{n} commit	Počet commitov: {n}
 	{n} contributor	Počet prispievateľov: {n}
 	{n} in the working set	Počet položiek v pracovnej množine: {n}
 	{n} more warnings; see the command line.	Ďalšie upozornenia ({n}) nájdete v príkazovom riadku.

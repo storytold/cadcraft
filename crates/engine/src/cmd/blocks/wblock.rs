@@ -98,7 +98,12 @@ fn write(s: &Session, cmd: &str, path: &str, what: Source) -> Result<(usize, usi
     // The base point becomes the written drawing's origin: by default 0,0 for objects and the
     // block's base point for a block.
     let d = match what {
-        Source::Whole => src.clone(),
+        Source::Whole => {
+            // The written drawing is a drawing of its own.
+            let mut d = src.clone();
+            d.detach_floor();
+            d
+        }
         Source::Block(name, base) => {
             let b = src.block(name).ok_or_else(|| bad(cmd, format!("no block `{name}`")))?;
             let m = Mat3::translate(-base.unwrap_or(b.base.xy()));

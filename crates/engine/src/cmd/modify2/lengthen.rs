@@ -123,7 +123,7 @@ pub(crate) fn lengthen_kind(k: &EntityKind, pick: Option<Vec2>, mode: LenMode) -
             }
             Ok(EntityKind::LwPolyline(LwPolyline { vertices: vs, ..p.clone() }))
         }
-        EntityKind::Ellipse(e) => curve_edits::lengthen_ellipse(e, pick, mode),
+        EntityKind::Ellipse(e) => curve_edits::lengthen_ellipse(e, pick, mode).map(|n| crate::cmd::modify::inherit(k, n)),
         EntityKind::Spline(sp) => curve_edits::lengthen_spline(sp, pick, mode),
         _ => Err(other("Select a line, arc, open polyline, elliptical arc or open spline.")),
     }

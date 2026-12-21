@@ -156,6 +156,10 @@ fn object_commands(app: &CadApp) -> Vec<(&'static str, Option<&'static str>)> {
             if ents.iter().any(|e| matches!(&e.kind, EntityKind::Insert(i) if i.attribs.iter().any(|a| !a.constant))) {
                 v.push(("attedit", Some("Edit Attributes...")));
             }
+            // A single selected associative array: ARRAYEDIT opens the live window on it.
+            if ents.len() == 1 && d.array_params(first).is_some() {
+                v.push(("arrayedit", None));
+            }
             v
         }
         EntityKind::Hatch(_) => vec![("hatchedit", None), ("hatchgenerateboundary", None)],
@@ -316,6 +320,10 @@ pub fn choose(app: &mut CadApp, id: &str) {
         let _ = app.run("properties.set", json!({ "handles": hs, "dimStyle": name }));
     } else if let Some(n) = id.strip_prefix(DIM_PRECISION).and_then(|n| n.parse::<u8>().ok()) {
         set_precision(app, n.min(8));
+    } else if id == "arrayedit" {
+        // A single selected array: ARRAYEDIT (null params) and the live window on it.
+        app.cmd.buffer.clear();
+        crate::arraydlg::open_edit(app);
     } else {
         activate(app, id);
     }
