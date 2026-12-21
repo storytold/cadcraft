@@ -152,7 +152,8 @@ fn split(tags: &[Tag]) -> Recs<'_> {
     out
 }
 
-type Recs<'a> = Vec<(&'a str, usize, &'a [Tag])>;
+type ReadRec<'a> = (&'a str, usize, &'a [Tag]);
+type Recs<'a> = Vec<ReadRec<'a>>;
 
 /// A record's handle, owner, reactors and extension dictionary (groups before its xdata).
 #[derive(Default)]
@@ -253,8 +254,7 @@ fn identities(tables: &Recs, blocks: &Recs, entities: &Recs, objects: &Recs) -> 
         }
     };
     // Attributes (written with new handles each time) by their reference and tag.
-    let attribs: Vec<&[Tag]> = blocks.iter().chain(entities).filter(|(k, _, _)| *k == "ATTRIB").map(|(_, _, t)| *t).collect();
-    for (t, key) in attribs.iter().zip(attrib_keys(attribs.iter().copied())) {
+    for (t, key) in attrib_keys(blocks.iter().chain(entities).map(|(k, _, t)| (*k, *t, *t))) {
         put(head(t).handle, ("ATTRIB".into(), key));
     }
     for (kind, _, t) in tables {
@@ -335,6 +335,45 @@ fn foreign_xdata(kind: &str, tags: &[Tag]) -> Vec<RawTag> {
     }
     out
 }
+
+/// What [`entity_extras`] keeps of one entity record: its xdata, which belongs to the entity
+/// itself (it follows the entity's copies), and the rest of its extra, boxed and only when there
+/// is any (most records have none, and every one is held until they are all read).
+struct EntityExtra {
+    handle: Handle,
+    xdata: Vec<RawTag>,
+    rest: Option<Box<ForeignExtra>>,
+}
+
+/// The extras ([`extra`]) of the entity records `records` whose handle is an entity of the
+/// drawing (`ents`), in the order of the records, leaving out those with none. Each takes a copy
+/// of its record's other applications' xdata, and a drawing exported from Revit tags nearly every
+/// one of its hundreds of thousands of objects: on native builds the records are read on all
+/// cores, and the result is the same as one after the other.
+fn entity_extras(records: &[&ReadRec<'_>], ents: &HashMap<Handle, bool>, kept: &HashSet<String>) -> Vec<EntityExtra> {
+    let one = |(kind, _, t): &&ReadRec<'_>| {
+        let handle = record_handle(t)?;
+        let &unknown = ents.get(&handle)?;
+        let mut x = extra(kind, t, true, unknown, kept);
+        let xdata = std::mem::take(&mut x.xdata);
+        let rest = (!x.is_empty()).then(|| Box::new(x));
+        (!xdata.is_empty() || rest.is_some()).then_some(EntityExtra { handle, xdata, rest })
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        use rayon::prelude::*;
+        records.par_iter().with_min_len(PARALLEL_RECORDS).filter_map(one).collect()
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        records.iter().filter_map(one).collect()
+    }
+}
+
+/// Records [`entity_extras`] reads on one thread at least: fewer cost more to hand out than to read.
+/// Tests use it on every target, to size a run that is read on several threads where there are.
+#[cfg(any(test, not(target_arch = "wasm32")))]
+const PARALLEL_RECORDS: usize = 512;
 
 /// The groups of an entity's AcDbEntity subclass (after `100 AcDbEntity`, up to the next `100`).
 fn entity_groups(tags: &[Tag]) -> &[Tag] {
@@ -497,20 +536,14 @@ pub(crate) fn read(secs: &[SectionRef<'_>], d: &mut Drawing) {
     }
     // Extras of entities, tables, table records and blocks.
     let mut xdata_of: HashMap<Handle, Vec<RawTag>> = HashMap::new();
-    for (kind, _, t) in blocks.iter().chain(&entities) {
-        if matches!(*kind, "BLOCK" | "ENDBLK") {
-            continue;
-        }
-        let Some(hh) = record_handle(t) else { continue };
-        let Some(&unknown) = ents.get(&hh) else { continue };
-        let mut x = extra(kind, t, true, unknown, &kept);
+    let records: Vec<&ReadRec<'_>> = blocks.iter().chain(&entities).filter(|(kind, _, _)| !matches!(*kind, "BLOCK" | "ENDBLK")).collect();
+    for EntityExtra { handle: hh, xdata: xd, rest } in entity_extras(&records, &ents, &kept) {
         // Xdata belongs to the entity itself (it follows the entity's copies).
-        let xd = std::mem::take(&mut x.xdata);
         if !xd.is_empty() {
             xdata_of.entry(hh).or_insert(xd);
         }
-        if !x.is_empty() {
-            f.entities.entry(hh).or_insert(x);
+        if let Some(x) = rest {
+            f.entities.entry(hh).or_insert(*x);
         }
     }
     put_xdata(d, xdata_of);
@@ -640,12 +673,14 @@ fn extension_dictionaries(
     dictionaries
 }
 
-/// Attributes' extension dictionaries (their annotation scale contexts), by attribute.
+/// Attributes' extension dictionaries (their annotation scale contexts) and other applications'
+/// xdata, by attribute: an attribute is not an entity of the drawing, so its xdata stays here.
 fn keep_attrib_dictionaries(f: &mut Foreign, (blocks, entities): (&Recs, &Recs), kept: &HashSet<String>) {
-    let attribs: Vec<&[Tag]> = blocks.iter().chain(entities).filter(|(k, _, _)| *k == "ATTRIB").map(|(_, _, t)| *t).collect();
-    for (t, key) in attribs.iter().zip(attrib_keys(attribs.iter().copied())) {
-        if let Some(xd) = head(t).xdict.filter(|x| kept.contains(x)).and_then(|x| handle(&x)) {
-            f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict: Some(xd), ..ForeignExtra::default() });
+    for (t, key) in attrib_keys(blocks.iter().chain(entities).map(|(k, _, t)| (*k, *t, *t))) {
+        let xdict = head(t).xdict.filter(|x| kept.contains(x)).and_then(|x| handle(&x));
+        let xdata = foreign_xdata("ATTRIB", t);
+        if xdict.is_some() || !xdata.is_empty() {
+            f.records.entry(("ATTRIB".into(), key)).or_insert(ForeignExtra { xdict, xdata, ..ForeignExtra::default() });
         }
     }
 }
@@ -957,21 +992,30 @@ fn constraint_nodes(sec: &[Tag]) -> Option<Vec<(usize, usize, bool)>> {
     Some(out)
 }
 
-/// The identities across saves (an attribute's handle is new each time) of ATTRIB records, in
-/// order: the reference's handle, the tag and the attribute's place among the reference's
-/// attributes with that tag (a block can have two attributes with one tag; reading and writing
-/// keep their order).
-fn attrib_keys<'a>(attribs: impl Iterator<Item = &'a [Tag]>) -> Vec<String> {
+/// The identities across saves (an attribute's handle is new each time) of the ATTRIB records
+/// among `recs` (type, groups, payload), in order: the reference's handle, the tag and the
+/// attribute's place among the reference's attributes with that tag (a block can have two
+/// attributes with one tag; reading and writing keep their order). An attribute belongs to the
+/// INSERT it follows, as the reader assigns it, whatever its own owner group says; only an
+/// attribute that follows no INSERT falls back to that group.
+fn attrib_keys<'a, T>(recs: impl Iterator<Item = (&'a str, &'a [Tag], T)>) -> Vec<(T, String)> {
     let mut seen: HashMap<String, usize> = HashMap::new();
-    attribs
-        .map(|t| {
-            let base = format!("{}/{}", head(t).owner.unwrap_or_default(), up(&val(t, 2).unwrap_or_default()));
-            let n = seen.entry(base.clone()).or_insert(0);
-            let key = format!("{base}/{n}");
-            *n += 1;
-            key
-        })
-        .collect()
+    let mut insert: Option<String> = None;
+    let mut out = Vec::new();
+    for (kind, t, payload) in recs {
+        match kind {
+            "INSERT" => insert = head(t).handle,
+            "ATTRIB" => {
+                let owner = insert.clone().or_else(|| head(t).owner).unwrap_or_default();
+                let base = format!("{owner}/{}", up(&val(t, 2).unwrap_or_default()));
+                let n = seen.entry(base.clone()).or_insert(0);
+                out.push((payload, format!("{base}/{n}")));
+                *n += 1;
+            }
+            _ => insert = None,
+        }
+    }
+    out
 }
 
 /// An attribute's identity ([`attrib_keys`]) split: its reference, tag and place among the
@@ -1535,8 +1579,8 @@ struct Rec {
 /// The written attributes' identities ([`attrib_keys`]), by record start.
 fn written_attribs(recs: &[Rec], tags: &[Tag]) -> HashMap<usize, String> {
     let body = |r: &Rec| tags.get(r.start + 1..r.end).unwrap_or(&[]);
-    let attrib_recs: Vec<&Rec> = recs.iter().filter(|r| matches!(r.sec.as_str(), "ENTITIES" | "BLOCKS") && r.kind == "ATTRIB").collect();
-    attrib_recs.iter().map(|r| r.start).zip(attrib_keys(attrib_recs.iter().map(|r| body(r)))).collect()
+    let recs = recs.iter().filter(|r| matches!(r.sec.as_str(), "ENTITIES" | "BLOCKS"));
+    attrib_keys(recs.map(|r| (r.kind.as_str(), body(r), r.start))).into_iter().collect()
 }
 
 /// The kept annotation scale contexts of block references and their attributes, up to date with
@@ -1819,6 +1863,13 @@ struct Map<'a> {
     entities: HashSet<String>,
     /// Stand-in handles of the scales new contexts name ([`Reconciled::scales`]).
     scales: &'a HashMap<String, ForeignKey>,
+    /// Handles records of the written file hold, kept objects' new handles included.
+    taken: HashSet<String>,
+    /// The first handle a new object can get, in this drawing or the file reopened: the drawing's
+    /// own seed, which the file carries and reopening starts from (#495), not the written header's,
+    /// which is above the records numbered here. Never in the band reserved from
+    /// [`cadcraft_doc::HANDLE_LIMIT`] up, whose seeds reading does not restore.
+    seed: u64,
 }
 
 impl Map<'_> {
@@ -1842,9 +1893,20 @@ impl Map<'_> {
         self.entities.contains(&v).then_some(v)
     }
 
-    /// A kept group with its handle remapped (a dangling one becomes null).
+    /// A kept group with its handle remapped (a dangling one becomes null). An xdata handle (1005)
+    /// to no object of the file is left to the application that wrote it, not cleared: it stays as read
+    /// unless it was a kept object's (renumbered here), a written record holds it now, or it is not
+    /// below the seed, where a new object could take it, now or once the file is reopened.
     fn group(&self, r: &RawTag) -> Tag {
-        if is_pointer(r.code) { Tag::s(r.code, self.get(&r.value).unwrap_or_else(|| "0".into())) } else { tag(r) }
+        if !is_pointer(r.code) {
+            return tag(r);
+        }
+        let mapped = self.get(&r.value).unwrap_or_else(|| {
+            let v = norm(&r.value);
+            let free = handle(&v).is_some_and(|h| h.0 < self.seed) && !self.raw.contains(&v) && !self.taken.contains(&v);
+            if r.code == 1005 && free { v } else { "0".into() }
+        });
+        Tag::s(r.code, mapped)
     }
 
     /// A `102 {NAME` group of the handles that still exist (nothing if none does).
@@ -2180,7 +2242,17 @@ pub(crate) fn finish(
         }
     }
     let merged_into: HashMap<String, &ForeignObject> = merged.iter().filter_map(|(kept, own)| Some((own.clone(), *objs.get(kept)?))).collect();
-    let map = Map { f, alive, raw: objs.keys().cloned().collect(), roles, entities, scales: &rec.scales };
+    let taken = written.iter().chain(alive.values()).cloned().collect();
+    let map = Map {
+        f,
+        alive,
+        raw: objs.keys().cloned().collect(),
+        roles,
+        entities,
+        scales: &rec.scales,
+        taken,
+        seed: seed(tags).min(d.handseed).min(cadcraft_doc::HANDLE_LIMIT),
+    };
     let mut out: Vec<Tag> = Vec::with_capacity(tags.len() + f.objects.iter().map(|o| o.tags.len() + 1).sum::<usize>());
     let mut block = String::new();
     for r in &recs {
@@ -2749,6 +2821,31 @@ mod hard_owner_tests {
         assert_eq!(holders.len(), count);
         for (i, holder) in holders.iter().enumerate() {
             assert_eq!(holder, &format!("{i:X}"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod entity_extras_tests {
+    use super::*;
+
+    /// Enough records to be read on several threads: each extra comes back with its own record's
+    /// handle and xdata, in the records' order, and a record of no entity of the drawing gives none.
+    #[test]
+    fn extras_keep_their_records_and_order() {
+        let count = 20 * PARALLEL_RECORDS;
+        let tags: Vec<Vec<Tag>> =
+            (1..=count).map(|i| vec![Tag::s(5, format!("{i:X}")), Tag::s(8, "0"), Tag::s(1001, "APP"), Tag::s(1000, format!("v{i}"))]).collect();
+        let recs: Vec<ReadRec<'_>> = tags.iter().map(|t| ("LINE", 0, t.as_slice())).collect();
+        let records: Vec<&ReadRec<'_>> = recs.iter().collect();
+        // Every third record is no entity of the drawing.
+        let ents: HashMap<Handle, bool> = (1..=count).filter(|i| i % 3 != 0).map(|i| (Handle(i as u64), false)).collect();
+        let extras = entity_extras(&records, &ents, &HashSet::new());
+        let expected: Vec<usize> = (1..=count).filter(|i| i % 3 != 0).collect();
+        assert_eq!(extras.len(), expected.len());
+        for (x, i) in extras.iter().zip(expected) {
+            assert_eq!(x.handle, Handle(i as u64));
+            assert_eq!(x.xdata.last().map(|r| r.value.as_str()), Some(format!("v{i}").as_str()));
         }
     }
 }

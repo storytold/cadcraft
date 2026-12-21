@@ -326,6 +326,91 @@ fn negative_dimlfac_follows_the_dimension_space() {
     assert!((stored_measurement(&paper) - 200.0).abs() < 1e-9, "paper space uses the absolute DIMLFAC");
 }
 
+/// The number in the text of the dimension block CADCraft's direct DXF output writes.
+fn block_text_value(d: &Drawing) -> f64 {
+    block_text_value_in(&write_dxf(d))
+}
+
+/// The same number in the DXF read back from `d`'s DWG.
+fn block_text_value_dwg(d: &Drawing) -> f64 {
+    block_text_value_in(&dxf_of_dwg(d))
+}
+
+fn block_text_value_in(dxf: &str) -> f64 {
+    let t = tags(dxf);
+    let mtext = t.iter().position(|(c, v)| *c == 0 && v == "MTEXT").expect("the dimension block's text");
+    let text = &t[mtext..].iter().find(|(c, _)| *c == 1).expect("its group 1").1;
+    let value = text.rsplit(';').next().unwrap_or(text);
+    value.chars().filter(|c| c.is_ascii_digit() || matches!(c, '-' | '.')).collect::<String>().parse().unwrap()
+}
+
+#[test]
+fn negative_dimlfac_text_follows_the_dimension_space() {
+    let model = with_linear_factor(linear(0.0), -2.0);
+    let raw = block_text_value(&with_linear_factor(linear(0.0), 1.0));
+    assert!(raw > 0.0);
+    let in_model = block_text_value(&model);
+    assert!((in_model - raw).abs() < 1e-9, "model space writes the measurement unscaled, not {in_model}");
+
+    let entity = model.model.iter().next().expect("the linear dimension");
+    let mut paper = Drawing::new_metric();
+    paper.dim_styles = model.dim_styles.clone();
+    paper.add(&Space::Paper("Layout1".into()), entity.common.clone(), entity.kind.clone()).unwrap();
+    let in_paper = block_text_value(&paper);
+    assert!((in_paper - 2.0 * raw).abs() < 1e-9, "paper space writes it times the absolute DIMLFAC, not {in_paper}");
+
+    // DWG goes through the same writer.
+    let (in_model, in_paper) = (block_text_value_dwg(&model), block_text_value_dwg(&paper));
+    assert!((in_model - raw).abs() < 1e-9 && (in_paper - 2.0 * raw).abs() < 1e-9, "DWG: model {in_model}, paper {in_paper}, unscaled {raw}");
+}
+
+#[test]
+fn negative_dimlfac_text_midpoint_follows_the_dimension_space() {
+    // Text over the first extension line (DIMJUST 3) sits further along it the longer it is.
+    let in_paper = |factor: f64| {
+        let mut model = with_linear_factor(linear(0.0), factor);
+        model.dim_styles.last_mut().expect("S25").text_just = 3;
+        let entity = model.model.iter().next().expect("the linear dimension");
+        let mut paper = Drawing::new_metric();
+        paper.dim_styles = model.dim_styles.clone();
+        paper.add(&Space::Paper("Layout1".into()), entity.common.clone(), entity.kind.clone()).unwrap();
+        text_midpoint_dxf(&paper)
+    };
+    let (scaled, negative, unscaled) = (in_paper(1000.0), in_paper(-1000.0), in_paper(1.0));
+    assert!((scaled.1 - unscaled.1).abs() > 1e-6, "the longer number moves the text: {scaled:?} vs {unscaled:?}");
+    assert!(
+        (negative.0 - scaled.0).abs() < 1e-9 && (negative.1 - scaled.1).abs() < 1e-9,
+        "paper space places it as DIMLFAC 1000: {negative:?} vs {scaled:?}"
+    );
+}
+
+#[test]
+fn negative_dimlfac_on_a_later_layout_writes_paper_space_values() {
+    // Layouts after the first are written inside their *Paper_Space blocks, not in ENTITIES.
+    let on_layout = |layout: &str| {
+        let mut model = with_linear_factor(linear(0.0), -1000.0);
+        model.dim_styles.last_mut().expect("S25").text_just = 3;
+        let entity = model.model.iter().next().expect("the linear dimension");
+        let mut paper = Drawing::new_metric();
+        paper.dim_styles = model.dim_styles.clone();
+        paper.add(&Space::Paper(layout.into()), entity.common.clone(), entity.kind.clone()).unwrap();
+        (stored_measurement_dxf(&paper), text_midpoint_dxf(&paper), block_text_value(&paper))
+    };
+    let (first, later) = (on_layout("Layout1"), on_layout("Layout2"));
+    assert!((first.0 - 100_000.0).abs() < 1e-6 && (first.2 - first.0).abs() < 1e-6, "the first layout: {first:?}");
+    assert!((later.2 - later.0).abs() < 1e-6, "group 42 and the block text agree on a later layout: {later:?}");
+    assert!((later.0 - first.0).abs() < 1e-6, "group 42 as on the first layout: {later:?} vs {first:?}");
+    assert!((later.1.0 - first.1.0).abs() < 1e-9 && (later.1.1 - first.1.1).abs() < 1e-9, "group 11 as on the first layout: {later:?} vs {first:?}");
+}
+
+/// Group 11 (the text midpoint) in CADCraft's direct DXF output.
+fn text_midpoint_dxf(d: &Drawing) -> (f64, f64) {
+    let t = tags(&write_dxf(d));
+    let dim = t.iter().position(|(c, v)| *c == 0 && v == "DIMENSION").unwrap();
+    let group = |code: i32| t[dim..].iter().find(|(c, _)| *c == code).unwrap().1.parse::<f64>().unwrap();
+    (group(11), group(21))
+}
+
 /// Group 42 in CADCraft's direct DXF output.
 fn stored_measurement_dxf(d: &Drawing) -> f64 {
     let t = tags(&write_dxf(d));
@@ -333,12 +418,16 @@ fn stored_measurement_dxf(d: &Drawing) -> f64 {
     t[dim..].iter().find(|(c, _)| *c == 42).unwrap().1.parse().unwrap()
 }
 
-/// Group 42 of a dimension in the DXF AutoCAD reads from `d`'s DWG.
-fn stored_measurement(d: &Drawing) -> f64 {
+/// The DXF of `d`'s DWG.
+fn dxf_of_dwg(d: &Drawing) -> String {
     cadcraft_io::dwg_worker::allow_in_process();
     let dwg = write_with(d, "case.dwg", &SaveOptions { version: Some(Version::R2018), binary: false }).unwrap();
-    let dxf = String::from_utf8(craft_dwg::dwg_to_dxf(&dwg).unwrap()).unwrap();
-    let t = tags(&dxf);
+    String::from_utf8(craft_dwg::dwg_to_dxf(&dwg).unwrap()).unwrap()
+}
+
+/// Group 42 of a dimension in the DXF AutoCAD reads from `d`'s DWG.
+fn stored_measurement(d: &Drawing) -> f64 {
+    let t = tags(&dxf_of_dwg(d));
     let dim = t.iter().position(|(c, v)| *c == 0 && v == "DIMENSION").unwrap();
     t[dim..].iter().find(|(c, _)| *c == 42).unwrap().1.parse().unwrap()
 }
