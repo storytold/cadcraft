@@ -16,6 +16,7 @@
   <array>
     <string>en</string>
     <string>ar</string>
+    <string>bn</string>
     <string>bs</string>
     <string>cs</string>
     <string>de</string>
@@ -75,7 +76,9 @@
   <key>NSHumanReadableCopyright</key>
   <string>Copyright © the CADCraft authors. MIT OR Apache-2.0.</string>
 
-  <!-- Drawing files CADCraft opens (declared here in case macOS has no type for them). -->
+  <!-- Drawing files CADCraft opens (declared here in case macOS has no type for them). They
+       conform to public.content as documents do: a downloaded file of a type that is only
+       public.data appears to be blocked with no way to open it (#3811). -->
   <key>UTImportedTypeDeclarations</key>
   <array>
     <dict>
@@ -84,7 +87,7 @@
       <key>UTTypeDescription</key>
       <string>Drawing Exchange Format</string>
       <key>UTTypeConformsTo</key>
-      <array><string>public.data</string></array>
+      <array><string>public.data</string><string>public.content</string></array>
       <key>UTTypeTagSpecification</key>
       <dict>
         <key>public.filename-extension</key>
@@ -99,7 +102,7 @@
       <key>UTTypeDescription</key>
       <string>Drawing</string>
       <key>UTTypeConformsTo</key>
-      <array><string>public.data</string></array>
+      <array><string>public.data</string><string>public.content</string></array>
       <key>UTTypeTagSpecification</key>
       <dict>
         <key>public.filename-extension</key>

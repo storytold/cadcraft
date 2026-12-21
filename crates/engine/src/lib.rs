@@ -29,6 +29,7 @@ pub mod grip_dims;
 pub mod grips;
 mod guard;
 pub mod keyboard;
+pub mod launch_defaults;
 pub mod lisp;
 pub mod mtext_edit;
 pub mod pointmod;
@@ -146,6 +147,8 @@ pub struct Session {
     /// Last TSV payload and optional text height passed to [`Session::start_paste_table`], so
     /// pressing Enter to repeat `pastetable` restarts interactive placement.
     pub(crate) last_paste_table: Option<(String, Option<f64>)>,
+    /// The last picture passed to [`Session::start_paste_image`] (PNG file contents), so that Enter repeats `pasteimage`.
+    pub(crate) last_paste_image: Option<Vec<u8>>,
     /// LASTPOINT.
     pub last_point: Vec2,
     /// LASTPOINT's Z, as `(last_point, z)`: it holds only while `last_point` is still that point
@@ -259,6 +262,7 @@ impl Session {
             echoed: 0,
             last_command: None,
             last_paste_table: None,
+            last_paste_image: None,
             last_point: Vec2::ZERO,
             last_point_z: (Vec2::ZERO, 0.0),
             point_z: 0.0,
@@ -405,10 +409,47 @@ impl Session {
 
     /// Add an entity to the current space with current properties.
     pub fn add_entity(&mut self, kind: EntityKind) -> Result<Handle> {
-        let common = self.current_common();
+        self.add_entity_on(kind, None)
+    }
+
+    /// Add a new dimension: like [`Session::add_entity`], on the DIMLAYER layer when one is set.
+    pub fn add_dimension(&mut self, kind: EntityKind) -> Result<Handle> {
+        let layer = Some(self.settings.dimlayer.clone()).filter(|l| !l.is_empty());
+        self.add_entity_on(kind, layer.as_deref())
+    }
+
+    /// Add an entity to the current space with current properties, except its layer: `layer`
+    /// names the one to put it on (made when the drawing has none of that name), `None` is the
+    /// current layer.
+    pub fn add_entity_on(&mut self, kind: EntityKind, layer: Option<&str>) -> Result<Handle> {
+        let mut common = self.current_common();
+        // The layer made here, to take it away again if the entity cannot be added.
+        let mut made: Option<String> = None;
+        if let Some(name) = layer {
+            let d = self.doc_mut()?;
+            // An existing layer keeps its own spelling: names match without case.
+            common.layer = match d.layer(name) {
+                Some(existing) => existing.name.clone(),
+                None => {
+                    d.ensure_layer(name);
+                    made = Some(name.to_string());
+                    name.to_string()
+                }
+            };
+        }
+        let h = self.add_entity_with(kind, common);
+        if h.is_err()
+            && let Some(name) = made
+            && let Ok(d) = self.doc_mut()
+        {
+            d.layers.retain(|l| l.name != name);
+        }
+        h
+    }
+
+    fn add_entity_with(&mut self, kind: EntityKind, mut common: Common) -> Result<Handle> {
         let space = self.space();
         let true_color = self.doc()?.header.get("CECOLOR_RGB").and_then(|v| v.as_i64());
-        let mut common = common;
         if let Some(rgb) = true_color {
             common.color = cadcraft_color::Color::True(cadcraft_color::Rgb::from_u32(rgb as u32));
         }

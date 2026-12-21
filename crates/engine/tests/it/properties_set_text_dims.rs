@@ -174,6 +174,27 @@ fn dimension_text_rows() {
     assert!(dim(&s, &dm).overrides.get("post").is_none());
 }
 
+/// In paper space a negative DIMLFAC scales the number, which moves text placed over an extension
+/// line (DIMJUST 3) along it. Moving only X keeps the Y Properties shows.
+#[test]
+fn moving_paper_space_dimension_text_in_x_keeps_the_y_shown() {
+    let mut s = Session::new();
+    s.execute("layout.set", &json!({ "name": "Layout1" })).unwrap();
+    let dm = handle(&s.execute("dimlinear", &json!({ "p1": [0, 0], "p2": [1, 0], "at": [0.5, -2] })).unwrap());
+    s.execute("dimoverride", &json!({ "handles": [dm], "DIMLFAC": -1000, "DIMJUST": 3 })).unwrap();
+    let rows = s.execute("properties.describe", &json!({ "handles": [dm] })).unwrap();
+    let shown = |key: &str| {
+        rows["groups"].as_array().unwrap().iter().flat_map(|g| g["rows"].as_array().unwrap()).find(|r| r["key"] == key).unwrap()["value"]
+            .as_f64()
+            .unwrap()
+    };
+    let (x, y) = (shown("textPositionX"), shown("textPositionY"));
+    set(&mut s, &dm, json!({ "textPositionX": x + 1.0 }));
+    let d = dim(&s, &dm);
+    assert!(d.user_text_pos && near(d.text_mid.x, x + 1.0));
+    assert!(near(d.text_mid.y, y), "Y stays where Properties showed it: {} vs {y}", d.text_mid.y);
+}
+
 #[test]
 fn rotating_aligned_text_turns_its_baseline() {
     let mut s = Session::new();

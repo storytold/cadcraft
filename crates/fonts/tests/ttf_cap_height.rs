@@ -35,7 +35,8 @@ fn face(glyphs: &[(char, Vec<Vec<(i16, i16)>>)], cap: Option<u16>) -> Face {
         all.push(sfnt::glyph(contours));
         cmap.push((*c as u16, *c as u16, (i as i16 + 1) - *c as i16));
     }
-    let font = sfnt::Sfnt { glyphs: &all, cmap: &cmap, advance: 600, lsb: 0, metrics: all.len(), fs_type: 0, ink_box: [0, 0, 600, 1000] };
+    let font =
+        sfnt::Sfnt { glyphs: &all, cmap: &cmap, advance: 600, lsb: 0, metrics: all.len(), fs_type: 0, ink_box: [0, 0, 600, 1000], family: None };
     Face::new(Arc::new(sfnt::bytes_with_cap_height(&font, cap)), 0).expect("the synthetic face parses")
 }
 
