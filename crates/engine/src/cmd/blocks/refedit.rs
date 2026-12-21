@@ -448,7 +448,9 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => return Err(bad("refedit", format!("`objects` must be \"all\" or an array of handles, got {v}"))),
     };
     let was_visible = d.entity(ih).is_some_and(|e| e.common.visible);
+    s.refedit_instances += 1;
     let mut r = RefEdit {
+        instance: s.refedit_instances,
         block: blk.name.clone(),
         insert: ih,
         insert_was_visible: was_visible,

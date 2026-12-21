@@ -313,10 +313,11 @@ pub(super) struct SetByLayer {
     sel: SelectPhase,
     props: Props,
     by_block: bool,
-    /// The REFEDIT in force when the objects were picked (its reference's handle; `None` outside
-    /// one). The run is bound to it: if an edit starts or ends before the run is confirmed, the
-    /// picked objects were chosen under other rules, so nothing is changed.
-    edit: Option<Handle>,
+    /// The REFEDIT in force when the objects were picked (its [`RefEdit::instance`]; `None` outside
+    /// one). The run is bound to that edit, not to its reference: a REFEDIT closed and started
+    /// again on the same reference is a new working set. If an edit starts or ends before the run
+    /// is confirmed, the picked objects were chosen under other rules, so nothing is changed.
+    edit: Option<u64>,
 }
 
 impl Default for SetByLayer {
@@ -325,9 +326,9 @@ impl Default for SetByLayer {
     }
 }
 
-/// The handle of the reference a REFEDIT is editing, if one is active.
-fn active_edit(s: &Session) -> Option<Handle> {
-    s.doc().ok().and_then(|d| d.refedit.as_ref().map(|r| r.insert))
+/// The instance of the REFEDIT in progress, if one is active.
+fn active_edit(s: &Session) -> Option<u64> {
+    s.doc().ok().and_then(|d| d.refedit.as_ref().map(|r| r.instance))
 }
 
 const TOGGLES: &[&str] = &["Color", "Linetype", "LWeight", "Transparency", "Plotstyle"];

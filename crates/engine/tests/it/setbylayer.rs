@@ -372,6 +372,41 @@ fn a_typed_run_picked_inside_refedit_does_not_outlive_that_edit() {
     assert_eq!(block_override_color(&s, "SHARED"), vec![Color::Index(1)], "the shared definition was not changed");
 }
 
+/// Closing a REFEDIT and opening another on the same reference is a new working set: a run picked
+/// under the first must not write once the second is open and waiting at Include blocks, even
+/// when the host object is back in the working set.
+#[test]
+fn a_typed_run_does_not_bind_to_a_reopened_refedit_on_the_same_reference() {
+    let mut s = Session::new();
+    let inner = line(&mut s, 0);
+    override_all(&mut s, inner);
+    s.execute("block", &json!({ "name": "SHARED", "base": [0, 0], "handles": hex(&[inner]), "keep": "delete" })).unwrap();
+    let c_line = line(&mut s, 3);
+    s.execute("block", &json!({ "name": "C", "base": [0, 0], "handles": hex(&[c_line]), "keep": "delete" })).unwrap();
+    let c_ref = h(&s.execute("insert", &json!({ "name": "C", "at": [40, 0] })).unwrap()["handle"]);
+    let host = h(&s.execute("insert", &json!({ "name": "SHARED", "at": [20, 0] })).unwrap()["handle"]);
+    s.set_selection(Vec::new());
+    s.execute("refedit", &json!({ "handle": c_ref.hex() })).unwrap();
+    s.execute("refset", &json!({ "add": [host.hex()] })).unwrap();
+
+    s.set_selection(vec![host]);
+    s.start("setbylayer").unwrap();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.prompt_text().contains("Include blocks?"), "{}", s.prompt_text());
+    s.execute("refclose", &json!({ "option": "discard" })).unwrap();
+
+    // The same reference, a new edit, the host brought back into its working set.
+    s.execute("refedit", &json!({ "handle": c_ref.hex() })).unwrap();
+    s.execute("refset", &json!({ "add": [host.hex()] })).unwrap();
+    assert!(s.doc().unwrap().refedit.is_some());
+
+    s.log.clear();
+    s.input(cadcraft_engine::Input::Enter).unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert!(s.log.iter().any(|l| l.contains("A REFEDIT started or ended")), "{:?}", s.log);
+    assert_eq!(block_override_color(&s, "SHARED"), vec![Color::Index(1)], "the shared definition was not changed");
+}
+
 /// An object outside the working set is left alone and counted, as -ATTEDIT does, instead of being
 /// changed and then undone by the working-set guard after the count was printed.
 #[test]
