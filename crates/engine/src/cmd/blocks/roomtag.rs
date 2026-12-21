@@ -813,10 +813,19 @@ pub(super) fn check_sync_tags(d: &Drawing, block: &str, defs: &[&Attrib], rename
     protected_field(d, block, |mut link, ins| {
         if !ins.block.eq_ignore_ascii_case(block) {
             // ATTSYNC on the parent cannot rename the anonymous reference's linked field.
-            if rename.is_some_and(|(old, _)| link.field.eq_ignore_ascii_case(old)) {
+            let (old, _) = rename?;
+            if link.field.eq_ignore_ascii_case(old) {
                 return Some(format!("Cannot rename {} while a dynamic room label uses it for the area.", link.field));
             }
-            return None;
+            let mut look = Look::of(d, &ins.block);
+            let sample = Sample::new(look.default(&link.field)?.1).ok()?;
+            // Compare the label's unit hints even when INSUNITS prevents conversion.
+            let units = |look: &Look| named_units(&sample, look, ins, &link.field, Some(&link));
+            let before = units(&look);
+            let selected = if before.len() == 1 { *before.first()? } else { link.unit? };
+            look.fields = Look::fields(defs);
+            return (before.contains(&selected) && !units(&look).contains(&selected))
+                .then(|| format!("Cannot rename {old} while a dynamic room label uses it to select the area unit."));
         }
         if let Some((old, new)) = rename {
             link.rename(ins, old, new);
@@ -1039,7 +1048,11 @@ impl Look {
                 _ => {}
             }
         }
-        Look { fields: defs.into_iter().map(|a| (a.tag.clone(), decoded(&a.text.value), a.text.value.clone())).collect(), printed }
+        Look { fields: Self::fields(&defs), printed }
+    }
+
+    fn fields(defs: &[&Attrib]) -> Vec<(String, String, String)> {
+        defs.iter().map(|a| (a.tag.clone(), decoded(&a.text.value), a.text.value.clone())).collect()
     }
 
     /// The default of attribute `tag`, as drawn and as stored.
@@ -1073,10 +1086,7 @@ fn preview_area(d: &Drawing, b: &Block, look: &Look, field: &str, asked: Option<
     reading(d, look, &ins, field, asked, area, None)
 }
 
-/// `area` (in square drawing units) as the label `ins` shows it in its attribute `field`.
-fn reading(d: &Drawing, look: &Look, ins: &Insert, field: &str, asked: Option<Unit>, area: f64, link: Option<&Link>) -> Found<Reading> {
-    let (_, sample) = look.default(field).ok_or(Trouble::NoField)?;
-    let sample = Sample::new(sample)?;
+fn named_units(sample: &Sample, look: &Look, ins: &Insert, field: &str, link: Option<&Link>) -> BTreeSet<Unit> {
     let mut named = units_in(&sample.text.iter().collect::<String>());
     if named.is_empty() {
         named.extend(&look.printed);
@@ -1085,6 +1095,14 @@ fn reading(d: &Drawing, look: &Look, ins: &Insert, field: &str, asked: Option<Un
             named.extend(units_beside(&a.tag, look.default(definition).unwrap_or_default().0, &decoded(&a.text.value)));
         }
     }
+    named
+}
+
+/// `area` (in square drawing units) as the label `ins` shows it in its attribute `field`.
+fn reading(d: &Drawing, look: &Look, ins: &Insert, field: &str, asked: Option<Unit>, area: f64, link: Option<&Link>) -> Found<Reading> {
+    let (_, sample) = look.default(field).ok_or(Trouble::NoField)?;
+    let sample = Sample::new(sample)?;
+    let named = named_units(&sample, look, ins, field, link);
     let both = named.len() > 1;
     let (insunits, own) = drawing_units(d);
     let unit = if both { Some(asked.ok_or(Trouble::BothUnits)?) } else { named.first().copied().or(own) };
@@ -1283,12 +1301,14 @@ fn area_of(store: &EntityStore, was: Option<&EntityStore>, label: &Arc<Entity>, 
 /// The post-command pass ([`Session::after_command`]).
 pub(crate) fn after_command(s: &mut Session, before: Option<&Arc<Drawing>>, uid: Option<u64>) {
     let Some(before) = before else { return };
+    // A nested command can start after entmod changed the outline, before it was validated.
+    let validated = (!s.lisp_groups_undo()).then_some(before.as_ref());
     let mut notes = Vec::new();
     if let Ok(st) = s.state_mut()
         && uid.is_none_or(|u| u == st.uid)
-        && !Arc::ptr_eq(before, &st.doc)
+        && (validated.is_none() || !Arc::ptr_eq(before, &st.doc))
     {
-        notes = refresh_since(&mut st.doc, Some(before)).notes();
+        notes = refresh_since(&mut st.doc, validated).notes();
     }
     notes.into_iter().for_each(|n| s.echo(n));
 }

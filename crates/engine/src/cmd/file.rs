@@ -350,17 +350,22 @@ fn is_dxf(path: &str) -> bool {
 /// The drawing written to `path` with `opts`: an image, or a drawing file with no option set,
 /// through [`IoHooks::write`] (with an image's notes, [`write_noted`]); a drawing file at a
 /// chosen version or as binary DXF through the [`write_as`] hook.
-fn write_bytes(s: &Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec<u8>, Vec<String>)> {
+fn write_bytes(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs) -> Result<(Vec<u8>, Vec<String>)> {
     let hooks = io().ok_or_else(|| bad(cmd, "file formats are not available in this build"))?;
     if opts.binary && !is_dxf(path) {
         return Err(bad(cmd, "binary applies to DXF files only"));
     }
     // A drawing file is the drawing outside the Block Editor; an image is what is shown.
-    let d: &cadcraft_doc::Drawing = if is_drawing_file(path) { s.state()?.drawing() } else { s.doc()? };
-    let copy = (opts.portable_fonts && is_drawing_file(path)).then(|| Drawing { portable_fonts: true, ..d.clone() });
+    let drawing_file = is_drawing_file(path);
+    let st = s.state_mut()?;
+    let doc = if drawing_file { st.drawing_arc_mut() } else { &mut st.doc };
+    let notes = super::blocks::roomtag::refresh(doc).notes();
+    notes.into_iter().for_each(|n| s.echo(n));
+    let d: &cadcraft_doc::Drawing = if drawing_file { s.state()?.drawing() } else { s.doc()? };
+    let copy = (opts.portable_fonts && drawing_file).then(|| Drawing { portable_fonts: true, ..d.clone() });
     let d = copy.as_ref().unwrap_or(d);
     // An image has no version: `write_as` would write the same bytes without the notes.
-    let r = if !is_drawing_file(path) || (opts.version.is_none() && !opts.binary) {
+    let r = if !drawing_file || (opts.version.is_none() && !opts.binary) {
         write_noted(hooks, d, path)
     } else {
         let w = write_as().ok_or_else(|| bad(cmd, "saving at a chosen version or as binary DXF is not available in this build"))?;
@@ -829,7 +834,6 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
             *st.drawing_arc_mut() = d;
         }
     }
-    update_room_labels(s)?;
     let (bytes, notes) = write_bytes(s, cmd, path, opts)?;
     let n = commit_save(s, path, &bytes, store)?;
     if is_drawing_file(path) {
@@ -847,7 +851,7 @@ fn save_as(s: &mut Session, cmd: &str, path: &str, opts: &SaveAs, overwrite: boo
 
 /// Refresh room labels before a command writes or copies their shown text, even inside a LISP routine.
 pub(crate) fn update_room_labels(s: &mut Session) -> Result<()> {
-    let notes = super::blocks::roomtag::refresh(s.state_mut()?.drawing_arc_mut()).notes();
+    let notes = super::blocks::roomtag::refresh(&mut s.state_mut()?.doc).notes();
     notes.into_iter().for_each(|n| s.echo(n));
     Ok(())
 }
@@ -1213,7 +1217,6 @@ fn run_bytes(s: &mut Session, p: &Value) -> Result<Value> {
     let opts = save_options("document.bytes", p)?;
     let version = opts.version.unwrap_or_else(|| drawing_version(s, &format!("drawing.{fmt}")));
     let lost = not_saved_as(s.doc()?, version);
-    update_room_labels(s)?;
     let (bytes, notes) = write_bytes(s, "document.bytes", &format!("drawing.{fmt}"), &opts)?;
     let mut r = json!({ "data": base64_encode(&bytes), "bytes": bytes.len() });
     report_notes(s, &mut r, notes);

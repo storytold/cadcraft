@@ -72,25 +72,45 @@ pub(crate) fn erase_kept(s: &mut Session, hs: &[Handle]) -> Result<usize> {
 pub(super) fn run_oops(s: &mut Session, _p: &Value) -> Result<Value> {
     let taken = s.state()?.erased.0.clone();
     let editing = s.state()?.block_edit.as_ref().map(|b| b.name.clone());
+    let mut skipped = Vec::new();
     let back: Vec<bool> = {
         let d = s.doc()?;
         let in_blocks = in_blocks(d, &taken, editing.as_deref());
         let mut back = Vec::with_capacity(taken.len());
         for t in &taken {
             let can_return = !in_blocks.contains(&t.entity.handle) && can_return(d, t);
-            if can_return {
-                roomtag::check_restoration(d, "oops", &t.entity, t.label_definition.as_deref())?;
+            if can_return && let Err(why) = roomtag::check_restoration(d, "oops", &t.entity, t.label_definition.as_deref()) {
+                skipped.push((t.entity.handle, why));
+                back.push(false);
+            } else {
+                back.push(can_return);
             }
-            back.push(can_return);
         }
         back
     };
+    // Preserve the refusal for label-only batches. A mixed batch can still restore its geometry.
+    if !skipped.is_empty() && !taken.iter().zip(&back).any(|(t, &eligible)| eligible && !roomtag::is_label(&t.entity)) {
+        let (_, why) = skipped.swap_remove(0);
+        return Err(why);
+    }
     // Nothing to bring back leaves the drawing as it is: no undo step.
     if !back.contains(&true) {
         return Ok(json!({ "restored": 0 }));
     }
     let n = restore(s.doc_mut()?, &taken, &back);
-    Ok(json!({ "restored": n }))
+    let mut result = json!({ "restored": n });
+    let notes = skipped
+        .into_iter()
+        .map(|(handle, why)| {
+            let reason = match why {
+                crate::EngineError::BadParams { msg, .. } => msg,
+                e => e.to_string(),
+            };
+            format!("Skipped room label {}: {reason}", handle.hex())
+        })
+        .collect();
+    crate::cmd::file::report_notes(s, &mut result, notes);
+    Ok(result)
 }
 
 /// The handles of `taken` that a block's object has now (an undo can take the drawing back to

@@ -111,19 +111,30 @@ impl RoomTagM {
         let room = outline_in(s, h)?;
         let b = self.block.as_ref().ok_or_else(|| bad("roomtag", "choose a room label block"))?;
         let (defs, look) = self.design(s)?;
-        let reading = preview_area(s.doc()?, b, &look, &self.field, self.unit, room.area().abs()).map_err(|t| bad("roomtag", t.text()))?;
-        let prompts = super::super::attribute_prompts(defs)
+        let prompts: Vec<_> = super::super::attribute_prompts(defs)
             .into_iter()
             .filter(|a| !a.0.eq_ignore_ascii_case(&self.field))
             .map(|(tag, prompt, default, _)| (tag, prompt, default, false))
             .collect();
         let scale = s.room_label_defaults.scale.unwrap_or(Vec2::new(1.0, 1.0));
-        let text = decoded(&reading.text);
-        let text_units = super::units_in(&text);
-        if text_units.len() != 1 || reading.unit.is_none_or(|u| !text_units.contains(&u)) {
-            s.echo(format!("{} will read: {text} ({})", self.field, reading.unit_label()));
-        } else {
-            s.echo(format!("{} will read: {text}", self.field));
+        match preview_area(s.doc()?, b, &look, &self.field, self.unit, room.area().abs()) {
+            Ok(reading) => {
+                let text = decoded(&reading.text);
+                let text_units = super::units_in(&text);
+                if text_units.len() != 1 || reading.unit.is_none_or(|u| !text_units.contains(&u)) {
+                    s.echo(format!("{} will read: {text} ({})", self.field, reading.unit_label()));
+                } else {
+                    s.echo(format!("{} will read: {text}", self.field));
+                }
+            }
+            Err(Trouble::NoUnits)
+                if !prompts.is_empty()
+                    && look.printed.is_empty()
+                    && look.default(&self.field).is_some_and(|(drawn, _)| super::units_in(drawn).is_empty()) =>
+            {
+                s.echo("The area unit will be checked after entering attributes.");
+            }
+            Err(t) => return Err(bad("roomtag", t.text())),
         }
         self.outline = Some(h);
         self.insert = InsertM {

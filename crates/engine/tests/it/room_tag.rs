@@ -1539,8 +1539,7 @@ fn case_40_a_multiline_and_an_annotative_label() {
     assert_eq!(areas(&mut s), ["24.00 m²"; 2]);
 }
 
-#[test]
-fn case_40_a_dynamic_label_takes_its_sample_from_the_block_it_came_from() {
+fn dynamic_door() -> Drawing {
     let text: String = include_str!("../../../io/tests/data/dynblock_door.txt")
         .lines()
         .map(str::trim)
@@ -1548,7 +1547,12 @@ fn case_40_a_dynamic_label_takes_its_sample_from_the_block_it_came_from() {
         .map(|l| l.split_once(' ').unwrap_or((l, "")))
         .map(|(code, value)| format!("{code}\n{value}\n"))
         .collect();
-    let mut d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    cadcraft_io::read_dxf(text.as_bytes()).unwrap()
+}
+
+#[test]
+fn case_40_a_dynamic_label_takes_its_sample_from_the_block_it_came_from() {
+    let mut d = dynamic_door();
     d.header.set_i64("INSUNITS", 4);
     let h = d.new_handle();
     let door = d.blocks.values_mut().find(|b| b.name == "Door").unwrap();
@@ -3685,4 +3689,133 @@ fn round6_roomtag_refuses_external_and_dependent_blocks() {
     let legacy = temp.file("legacy.dxf", cadcraft_io::write(&old, "legacy.dxf").unwrap());
     let mut reopened = reopen(&legacy);
     assert_eq!(area(&mut reopened, t), UNKNOWN);
+}
+
+#[test]
+fn pr4428_dynamic_parent_rename_keeps_the_selected_area_unit() {
+    for dual in [true, false] {
+        let mut d = dynamic_door();
+        d.header.set_i64("INSUNITS", 4);
+        let mut entities = vec![EntityKind::AttDef(attdef(0.0, "AREA", "0.00")), EntityKind::AttDef(attdef(1.0, "LABEL", "SF"))];
+        if dual {
+            entities.push(fixed("m2"));
+        }
+        for kind in entities {
+            let h = d.new_handle();
+            Arc::make_mut(d.blocks.get_mut("Door").unwrap()).entities.push(Entity::new(h, kind));
+        }
+        let o = room(&mut d, 0.0, 0.0);
+        let mut s = open(d);
+        let t = handle(&run(&mut s, "roomtag", json!({"block":"Door","outline":o.hex(),"unit":"ft2"})));
+        run(&mut s, "blocks.reference.set", json!({"handle":t.hex(),"name":"Width","value":30}));
+        assert!(reference(&s, t).block.starts_with('*'));
+        assert_eq!(field(&s, t, "AREA"), "215.28");
+        for sync in [false, true] {
+            let before = s.state().unwrap().doc.clone();
+            let rename = json!({"name":"Door","action":"edit","tag":"LABEL","newTag":"HEADING","sync":sync});
+            assert!(s.execute("battman", &rename).unwrap_err().to_string().contains("select the area unit"));
+            assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
+            assert_eq!(field(&s, t, "AREA"), "215.28");
+        }
+        run(&mut s, "setvar", json!({"name":"INSUNITS","value":0}));
+        let rename = json!({"name":"Door","action":"edit","tag":"LABEL","newTag":"HEADING"});
+        assert!(s.execute("battman", &rename).is_err());
+        run(&mut s, "setvar", json!({"name":"INSUNITS","value":4}));
+        assert_eq!(field(&s, t, "AREA"), "215.28");
+        run(&mut s, "attedit", json!({"handle":t.hex(),"values":{"LABEL":"m2"}}));
+        assert_eq!(field(&s, t, "AREA"), "20.00");
+    }
+}
+
+#[test]
+fn pr4428_nested_lisp_command_checks_the_edited_outline() {
+    use cadcraft_engine::cmd::file::{EntityCodec, set_entity_codec, set_entity_sub_record};
+    set_entity_codec(EntityCodec { groups: cadcraft_io::entity_groups, entity: cadcraft_io::entity_from_groups });
+    set_entity_sub_record(cadcraft_io::entity_sub_record);
+    for command in [r#""_.CIRCLE" '(20 20) 1"#, r#""_.REGENALL""#] {
+        let mut d = studio(0, &[("AREA", "0.00")], Vec::new());
+        let o = rect(&mut d, 0.0, 0.0, 5.0, 4.0);
+        let mut s = open(d);
+        let t = tag(&mut s, o);
+        s.cmdline(&format!(
+        r#"(progn (setq ed (entget (handent "{}"))) (entmod (subst '(10 -1.0 3.0) '(10 5.0 0.0) ed)) (command {command}) (princ (strcat "inner area: " (cdr (assoc 1 (entget (entnext (handent "{}"))))))))"#,
+        o.hex(), t.hex()
+    )).unwrap();
+        assert!(said(&s, "inner area: ####"), "{:?}", s.log);
+    }
+}
+
+#[test]
+fn pr4428_unitless_interactive_label_checks_the_entered_unit() {
+    for (sample, fixed_text) in [("0.00 m\u{b2}", vec![]), ("0.00", vec![fixed("m2")])] {
+        let mut d = studio(0, &[("NAME", ""), ("AREA", sample)], fixed_text);
+        let o = rect(&mut d, 0.0, 0.0, 5.0, 4.0);
+        let mut s = open(d);
+        let _ = s.script(&format!("ROOMTAG\nTAG\n{}\n", o.hex()));
+        assert!(said(&s, "the drawing has none"), "{:?}", s.log);
+    }
+    let mut d = studio(0, &[("UNIT", "SF"), ("AREA", "0.00")], Vec::new());
+    let o = rect(&mut d, 0.0, 0.0, 5.0, 4.0);
+    let mut s = open(d);
+    s.script(&format!("ROOMTAG\nTAG\n{}\n10,20\n", o.hex())).unwrap();
+    assert_eq!(s.current_prompt().unwrap().default.as_deref(), Some("SF"), "{:?}", s.log);
+    let _ = s.input(cadcraft_engine::Input::Enter);
+    assert!(labels(&s).is_empty());
+    assert!(said(&s, "the drawing has none"), "{:?}", s.log);
+    s.script("10,20\ndrawing units\n").unwrap();
+    assert_eq!(areas(&mut s), ["20.00"], "{:?}", s.log);
+}
+
+#[test]
+fn pr4428_burst_reads_the_active_drawing_inside_bedit() {
+    let (mut s, o, t) = tagged();
+    run(&mut s, "bedit", json!({"name":"<Current Drawing>"}));
+    s.cmdline(&format!(r#"(progn (entdel (handent "{}")) (command "_.BURST" (handent "{}") ""))"#, o.hex(), t.hex())).unwrap();
+    assert!(labels(&s).is_empty(), "{:?}", s.log);
+    assert!(s.doc().unwrap().model.iter().any(|e| matches!(&e.kind, EntityKind::Text(t) if t.value == UNKNOWN)), "{:?}", s.log);
+    let temp = TempDir::new("roomtag-editor-save");
+    let path = file_of(&mut s, &temp, "host.dxf");
+    let mut host = reopen(&path);
+    assert!(host.doc().unwrap().entity(o).is_some());
+    assert_eq!(area(&mut host, t), "20.00 m²");
+}
+
+#[test]
+fn pr4428_nested_xref_cannot_remove_an_entered_room_note() {
+    let temp = TempDir::new("roomtag-xref-note");
+    let mut d = studio(4, &[("AREA", "0.00"), ("NOTE", "")], Vec::new());
+    let o = room(&mut d, 0.0, 0.0);
+    let mut src = open(d);
+    run(&mut src, "roomtag", json!({"block":"TAG","outline":o.hex(),"attribs":{"NOTE":"VIP"}}));
+    let path = file_of(&mut src, &temp, "plan.dxf");
+    let before = std::fs::read(&path).unwrap();
+    let host = file_of(&mut open(plain()), &temp, "host.dxf");
+    let mut s = reopen(&host);
+    let x = handle(&run(&mut s, "xattach", json!({"path":"plan.dxf","at":[0,0]})));
+    run(&mut s, "refedit", json!({"handle":x.hex(),"nested":"plan|TAG"}));
+    let note = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == "NOTE")).unwrap().handle;
+    erase(&mut s, note);
+    let result = s.execute("refclose", &json!({}));
+    assert!(std::fs::read(&path).unwrap() == before, "REFCLOSE changed the xref file");
+    assert!(result.unwrap_err().to_string().contains("NOTE"));
+    assert!(s.doc().unwrap().refedit.is_some());
+}
+
+#[test]
+fn pr4428_oops_restores_geometry_and_can_retry_the_skipped_label() {
+    let (mut s, _, t) = tagged();
+    let c = handle(&run(&mut s, "circle", json!({"center":[10000,0],"radius":250})));
+    run(&mut s, "erase", json!({"handles":[t.hex(),c.hex()]}));
+    run(&mut s, "battman", round5_rename(false));
+    let mixed = run(&mut s, "oops", json!({}));
+    assert_eq!(mixed["restored"], 1);
+    assert!(!mixed["warnings"][0].as_str().unwrap().contains("invalid parameters"));
+    assert!(mixed["warnings"][0].as_str().unwrap().contains("Skipped room label"));
+    assert!(s.doc().unwrap().entity(t).is_none());
+    assert!(s.doc().unwrap().entity(c).is_some());
+    assert!(said(&s, "Skipped room label"));
+    assert!(s.execute("oops", &json!({})).is_err());
+    run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"SIZE","newTag":"AREA","sync":false}));
+    assert_eq!(run(&mut s, "oops", json!({}))["restored"], 1);
+    assert_eq!(field(&s, t, "AREA"), "20.00 m²");
 }
