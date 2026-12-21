@@ -163,11 +163,21 @@ pub(crate) fn block_text_box(d: &Drawing, be: &Entity, gap: f64) -> Option<Vec<V
         EntityKind::Text(t) => return text_box(d, t, gap),
         _ => return None,
     };
-    let (bounds, at, rot) = (layout_mtext_entity(d, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() }).bounds, t.insert.xy(), t.rotation);
-    if !(bounds.width().is_finite() && bounds.height().is_finite()) || bounds.width() <= 0.0 {
+    let layout = layout_mtext_entity(d, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() });
+    let mut bounds = cadcraft_geom::Bounds2::EMPTY;
+    layout.strokes.iter().flatten().for_each(|p| bounds.add(*p));
+    layout.pieces.iter().flat_map(|p| p.shaped.glyphs.iter()).flatten().flatten().for_each(|p| bounds.add(*p));
+    if bounds.is_empty() {
+        bounds = layout.bounds;
+    }
+    let (at, rot) = (t.insert.xy(), t.rotation);
+    if !bounds.width().is_finite() || !bounds.height().is_finite() {
         return None;
     }
     let (lo, hi) = (bounds.min - Vec2::new(gap, gap), bounds.max + Vec2::new(gap, gap));
+    if !(hi.x - lo.x > 0.0 && hi.y - lo.y > 0.0) {
+        return None;
+    }
     let (x, y) = (Vec2::from_angle(rot), Vec2::from_angle(rot).perp());
     let turn = |p: Vec2| at + x * (p.x - at.x) + y * (p.y - at.y);
     Some([lo, Vec2::new(hi.x, lo.y), hi, Vec2::new(lo.x, hi.y)].into_iter().map(turn).collect())

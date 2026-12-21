@@ -165,6 +165,152 @@ fn a_dimension_read_with_its_block_keeps_the_block_and_gets_the_background() {
 }
 
 #[test]
+fn a_dimensions_mtext_mask_does_not_cover_its_arrowheads() {
+    let mut d = Drawing::new_imperial();
+    let mut blk = Block::new("*D1");
+    let text = MText {
+        insert: Vec3::new(20.0, 20.0, 0.0),
+        height: 0.18,
+        width: 8.0,
+        attach: 5,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: "2.0".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: Some(cadcraft_doc::MTextBackground { mask: 3, color: None, scale: 1.5 }),
+    };
+    blk.entities.push(Entity::new(Handle(1), EntityKind::MText(text)));
+    d.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(Dimension { block: Some("*D1".into()), ..dimension() })).unwrap();
+    let list = build(&d, &Space::Model, &Options::default());
+    let mask = list.prims.iter().find(|p| p.kind == Kind::Mask).expect("MText background");
+    let tris = &list.tris[mask.start as usize..(mask.start + mask.len) as usize];
+    let min = tris.iter().fold(Vec2::new(f64::INFINITY, f64::INFINITY), |a, b| a.min(*b));
+    let max = tris.iter().fold(Vec2::new(f64::NEG_INFINITY, f64::NEG_INFINITY), |a, b| a.max(*b));
+    assert!(max.x - min.x < 2.0, "mask follows the short glyph, not the 8-unit reference box: {min:?} {max:?}");
+}
+
+#[test]
+fn dimension_block_background_uses_glyph_bounds_not_mtext_reference_width() {
+    let mut d = Drawing::new_imperial();
+    d.dim_styles.push(style(1, Color::ByBlock));
+    let mut blk = Block::new("*D1");
+    let text = MText {
+        insert: Vec3::new(20.0, 20.0, 0.0),
+        height: 0.625,
+        width: 15.0,
+        attach: 5,
+        rotation: 0.3,
+        style: "Standard".into(),
+        contents: "2.5".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    blk.entities.push(Entity::new(Handle(2), EntityKind::MText(text)));
+    d.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(Dimension { block: Some("*D1".into()), ..dimension() })).unwrap();
+    let list = build(&d, &Space::Model, &Options::default());
+    let mask = list.prims.iter().find(|p| p.kind == Kind::Mask).expect("dimension background");
+    let pts = list.points(mask);
+    let bounds = cadcraft_geom::Bounds2::from_points(pts.iter().copied());
+    let mid = pts.iter().fold(Vec2::ZERO, |s, p| s + *p) * (1.0 / pts.len() as f64);
+    assert!(mid.dist(Vec2::new(20.0, 20.0)) < 0.05, "{mid:?}");
+    let edge = pts[1] - pts[0];
+    assert!((edge.y.atan2(edge.x) - 0.3).abs() < 1e-6, "{edge:?}");
+    assert!(bounds.width() < 3.0 && bounds.height() < 3.0, "{bounds:?}");
+}
+
+#[test]
+fn single_stroke_mtext_ink_gets_a_background_after_border_expansion() {
+    let mut d = Drawing::new_imperial();
+    let text = MText {
+        insert: Vec3::new(20.0, 20.0, 0.0),
+        height: 1.0,
+        width: 0.0,
+        attach: 5,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: "I".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: Some(cadcraft_doc::MTextBackground { mask: 3, color: None, scale: 1.5 }),
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::MText(text)).unwrap();
+    let list = build(&d, &Space::Model, &Options::default());
+    assert_eq!(list.prims.iter().filter(|p| p.kind == Kind::Mask).count(), 1);
+}
+
+#[test]
+fn dimension_block_single_stroke_text_keeps_dimtfill() {
+    let mut d = Drawing::new_imperial();
+    d.dim_styles.push(style(1, Color::ByBlock));
+    let mut blk = Block::new("*D1");
+    let text = MText {
+        insert: Vec3::new(20.0, 20.0, 0.0),
+        height: 1.0,
+        width: 0.0,
+        attach: 5,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: "I".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    blk.entities.push(Entity::new(Handle(1), EntityKind::MText(text)));
+    d.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(Dimension { block: Some("*D1".into()), ..dimension() })).unwrap();
+    let list = build(&d, &Space::Model, &Options::default());
+    assert_eq!(list.prims.iter().filter(|p| p.kind == Kind::Mask).count(), 1);
+}
+
+#[test]
+fn tight_dimension_mask_leaves_a_nearby_arrowhead_clear() {
+    let mut d = Drawing::new_imperial();
+    d.dim_styles.push(style(1, Color::ByBlock));
+    let mut blk = Block::new("*D1");
+    let arrow =
+        cadcraft_doc::Solid { corners: [Vec3::new(0.0, 5.0, 0.0), Vec3::new(0.6, 4.8, 0.0), Vec3::new(0.6, 5.2, 0.0), Vec3::new(0.0, 5.0, 0.0)] };
+    blk.entities.push(Entity::new(Handle(1), EntityKind::Solid(arrow)));
+    let text = MText {
+        insert: Vec3::new(2.0, 5.0, 0.0),
+        height: 0.625,
+        width: 15.0,
+        attach: 5,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: "2.5".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: None,
+    };
+    blk.entities.push(Entity::new(Handle(2), EntityKind::MText(text)));
+    d.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(Dimension { block: Some("*D1".into()), ..dimension() })).unwrap();
+    let list = build(&d, &Space::Model, &Options::default());
+    let mask = list.prims.iter().find(|p| p.kind == Kind::Mask).expect("dimension background");
+    let mask_bounds = cadcraft_geom::Bounds2::from_points(list.points(mask).iter().copied());
+    let left_arrow = list
+        .prims
+        .iter()
+        .filter(|p| p.kind == Kind::Tris)
+        .flat_map(|p| list.points(p))
+        .filter(|p| p.x < 1.0 && (p.y - 5.0).abs() < 0.5)
+        .copied()
+        .collect::<Vec<_>>();
+    assert!(!left_arrow.is_empty(), "the dimension's left arrowhead");
+    let arrow_max_x = left_arrow.iter().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+    assert!(mask_bounds.min.x > arrow_max_x, "mask {mask_bounds:?} overlaps arrow ending at {arrow_max_x}");
+}
+
+#[test]
 fn every_text_of_a_block_gets_a_background() {
     // A measurement and a tolerance as two MTEXTs of the block.
     let mut d = Drawing::new_imperial();
@@ -224,6 +370,31 @@ fn a_block_that_holds_its_background_gets_no_second_one() {
     assert_eq!(masks([(19.0, 19.5), (21.0, 19.5), (19.0, 20.5), (21.0, 20.5)]), 0, "the SOLID covers the text");
     // A small SOLID (an arrowhead) over the middle of the text only: the background is drawn.
     assert_eq!(masks([(19.9, 19.95), (20.1, 20.0), (19.9, 20.05), (19.9, 20.05)]), 1, "the SOLID covers part of the text");
+}
+
+#[test]
+fn a_dimension_blocks_mtext_background_replaces_dimtfill() {
+    let mut d = Drawing::new_imperial();
+    d.dim_styles.push(style(1, Color::ByBlock));
+    let mut blk = Block::new("*D1");
+    let text = MText {
+        insert: Vec3::new(20.0, 20.0, 0.0),
+        height: 0.18,
+        width: 0.0,
+        attach: 5,
+        rotation: 0.0,
+        style: "Standard".into(),
+        contents: "2.5".into(),
+        line_spacing: 1.0,
+        line_spacing_exact: false,
+        columns: None,
+        background: Some(cadcraft_doc::MTextBackground { mask: 3, color: None, scale: 1.1 }),
+    };
+    blk.entities.push(Entity::new(Handle(1), EntityKind::MText(text)));
+    d.blocks.insert("*D1".into(), std::sync::Arc::new(blk));
+    d.add(&Space::Model, Common::default(), EntityKind::Dimension(Dimension { block: Some("*D1".into()), ..dimension() })).unwrap();
+    let list = build(&d, &Space::Model, &Options::default());
+    assert_eq!(list.prims.iter().filter(|p| p.kind == Kind::Mask).count(), 1);
 }
 
 #[test]

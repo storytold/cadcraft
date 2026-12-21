@@ -128,10 +128,12 @@ fn mtext_bg_tris(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MText
         u_owned = layout_mtext_entity(d, &cadcraft_doc::MText { rotation: 0.0, background: None, ..t.clone() });
         &u_owned
     };
-    let mut boxes = u.column_bounds.clone();
+    let column_boxes = u.column_bounds.clone();
+    let tight = column_boxes.len() == 1;
+    let mut boxes = if tight { (0..column_boxes.len()).map(|_| Bounds2::EMPTY).collect() } else { column_boxes.clone() };
     // Each point grows the column nearest to it across: the last one starting at or left of it,
     // or the next one when that is closer.
-    let mut starts: Vec<(f64, usize)> = boxes.iter().map(|c| c.min.x).zip(0..).collect();
+    let mut starts: Vec<(f64, usize)> = column_boxes.iter().map(|c| c.min.x).zip(0..).collect();
     starts.sort_by(|a, b| a.0.total_cmp(&b.0));
     for stroke in &u.strokes {
         // The column of the stroke's point before this one. A stroke that goes on into another
@@ -145,7 +147,7 @@ fn mtext_bg_tris(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MText
             }
             let k = starts.partition_point(|(x, _)| *x <= q.x);
             let next = starts.get(k).map(|&(x, i)| (x - q.x, i));
-            let prev = k.checked_sub(1).and_then(|k| starts.get(k)).map(|&(_, i)| (boxes.get(i).map_or(0.0, |c| q.x - c.max.x), i));
+            let prev = k.checked_sub(1).and_then(|k| starts.get(k)).map(|&(_, i)| (column_boxes.get(i).map_or(0.0, |c| q.x - c.max.x), i));
             let nearest = match (prev, next) {
                 (Some((past, i)), Some((short, j))) => {
                     if short < past {
@@ -165,6 +167,9 @@ fn mtext_bg_tris(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MText
             from = Some(nearest);
         }
     }
+    if tight && boxes.iter().all(Bounds2::is_empty) {
+        boxes = column_boxes;
+    }
     // The border is a factor of the height the text is laid out at, not of the stored one (a text
     // stored without a height is laid out at its style's or the drawing's text size).
     let gap = (scale - 1.0).clamp(0.0, 4.0) * d.mtext_height(t);
@@ -173,10 +178,13 @@ fn mtext_bg_tris(d: &Drawing, t: &cadcraft_doc::MText, l: &cadcraft_fonts::MText
     let turn = |p: cadcraft_geom::Vec2| at + x * (p.x - at.x) + y * (p.y - at.y);
     let mut tris = Vec::with_capacity(boxes.len() * 6);
     for bounds in boxes {
-        if !(bounds.width().is_finite() && bounds.height().is_finite()) || bounds.width() <= 0.0 || bounds.height() <= 0.0 {
+        if !bounds.width().is_finite() || !bounds.height().is_finite() || bounds.is_empty() {
             continue;
         }
         let (lo, hi) = (bounds.min - cadcraft_geom::Vec2::new(gap, gap), bounds.max + cadcraft_geom::Vec2::new(gap, gap));
+        if !(hi.x - lo.x > 0.0 && hi.y - lo.y > 0.0) {
+            continue;
+        }
         let [p0, p1, p2, p3] = [lo, cadcraft_geom::Vec2::new(hi.x, lo.y), hi, cadcraft_geom::Vec2::new(lo.x, hi.y)].map(turn);
         tris.extend([p0, p1, p2, p0, p2, p3]);
     }
