@@ -44,6 +44,8 @@ pub mod settings_dir;
 pub mod snap;
 pub mod spatial;
 pub mod sysvars;
+#[cfg(test)]
+mod test_log;
 pub mod ucs;
 pub mod undoctl;
 pub mod units;
