@@ -1893,3 +1893,30 @@
 - Пуш в форк `copoka/cadcraft`: feat, `collab/integration` (truth, ff на docs
   head), `fix/rename-cascade`; #3937/#4091 `MERGEABLE`. Восстановление
   `.github` веток к main парковано (`cadcraft-3937-4091-restore-github-20261221`).
+
+## 5.72 — 2026-12-21 — дрейф `main` `60152d71` (kept tables roundtrip) сведён в #3937 и #4091
+
+- `origin/main` `60152d71` (+11 после `550dc6f7`: kept tables roundtrip #4178 —
+  `Table::kept`/`Table::kept_for`, baseline check note, pin-drop test, #4159,
+  #4273, #4371; 18 файлов +892/−10, `.github`/`Cargo.toml`/`Cargo.lock` не
+  затронуты). `merge-tree --write-tree` rc=0 для обеих форк-голов `914a7967`/
+  `6c60f120`, но `#4178` добавил поле `Table::kept` — семантический конфликт
+  в нашем `crates/collab/src/tests.rs` (литерал `Table`).
+- `feat/collab-adapter-cadcraft`: merge `--no-ff` `a43f7a0e` (родители
+  `914a7967`, `60152d71`) с `kept: None` в литерале теста; `.github` diff к
+  форк-голове пуст; пины `83724dbd`/`85856141` и `Cargo.toml`/`Cargo.lock`
+  не тронуты; `merge-tree HEAD origin/main` rc=0, behind 0.
+- `fix/rename-cascade`: merge `--no-ff` `b7c244fa` (родители `6c60f120`,
+  `60152d71`), конфликтов нет; `.github` diff пуст, пины/`Cargo.*` не тронуты;
+  merge-tree rc=0, behind 0.
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на
+  `a43f7a0e` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm),
+  nextest 7708 passed, 24 skipped, 0 failed; на `b7c244fa` — 7/7 (без
+  collab-шага), nextest 7428 passed, 24 skipped, 0 failed.
+- Пуш в форк `copoka/cadcraft`: feat, `collab/integration` (truth, ff на docs
+  head), `fix/rename-cascade`; #3937/#4091 `MERGEABLE`/CHANGES_REQUESTED.
+  Восстановление `.github` веток к main парковано
+  (`cadcraft-3937-4091-restore-github-20261221`, blocked-platform, recheck
+  2026-12-24).
