@@ -229,6 +229,13 @@ impl Tokens {
         mix(self.canvas, self.canvas_ink, 0.75)
     }
 
+    /// The ink and the fainter ink for graphics aids drawn over `surface`: the model background,
+    /// or the sheet on a layout tab (as the crosshair takes its ink from the surface under it).
+    pub fn aids_over(&self, surface: Color32) -> (Color32, Color32) {
+        let t = self.with_model_background(surface);
+        (t.canvas_ink, t.canvas_ink_faint())
+    }
+
     /// These tokens with `bg` as the model-space background: the grid, axes, crosshair and the
     /// lines drawn on the drawing area are recomputed to stay visible on it.
     pub fn with_model_background(self, bg: Color32) -> Tokens {
@@ -1173,21 +1180,21 @@ mod tests {
     }
 
     /// Graphics aids drawn straight on the drawing area (grip dimension lines, extension lines,
-    /// the unit circle of SCALE's reLative option) keep 3:1 against the model background the user
-    /// picks, in both themes, where the panel text tokens (`text_dim`, `text_faint`) do not on a
-    /// white one.
+    /// the unit circle of SCALE's reLative option) keep 3:1 over the surface under them: the
+    /// theme's own model background, a white and a black model background, and the sheet of a
+    /// layout tab, in both themes. The panel text tokens (`text_dim`, `text_faint`) do not on a
+    /// white surface. Mid-grey backgrounds are not covered: `canvas_ink` itself is near 2:1 there.
     #[test]
-    fn drawing_area_aids_keep_graphic_contrast_on_any_model_background() {
-        let white = egui::Color32::WHITE;
+    fn drawing_area_aids_keep_graphic_contrast_on_default_white_and_black_backgrounds_and_the_sheet() {
         for (name, base) in [("dark", super::Tokens::DARK), ("light", super::Tokens::LIGHT)] {
-            for (bgname, t) in
-                [("default", base), ("white", base.with_model_background(white)), ("black", base.with_model_background(egui::Color32::BLACK))]
-            {
-                for (inkname, ink) in [("canvas_ink", t.canvas_ink), ("canvas_ink_faint", t.canvas_ink_faint())] {
-                    let ratio = contrast(ink, t.canvas);
-                    assert!(ratio >= 3.0, "{name} theme, {bgname} model background: {inkname} is {ratio:.2}:1");
+            let surfaces = [("default", base.canvas), ("white", egui::Color32::WHITE), ("black", egui::Color32::BLACK), ("sheet", base.paper)];
+            for (surface_name, surface) in surfaces {
+                let (ink, faint) = base.aids_over(surface);
+                for (inkname, c) in [("ink", ink), ("faint", faint)] {
+                    let ratio = contrast(c, surface);
+                    assert!(ratio >= 3.0, "{name} theme over {surface_name}: {inkname} is {ratio:.2}:1");
                 }
-                assert!(contrast(t.canvas_ink, t.canvas) > contrast(t.canvas_ink_faint(), t.canvas), "{name}/{bgname}: faint stays fainter");
+                assert!(contrast(ink, surface) > contrast(faint, surface), "{name}/{surface_name}: faint stays fainter");
             }
         }
     }

@@ -140,8 +140,9 @@ fn format(kind: GripDimKind, v: f64, (lu, lp): (i64, i64)) -> String {
 }
 
 /// Draw the fields for the stretched grip at the cursor; `false` when there are none (the
-/// pointer boxes show instead).
-pub fn draw(app: &mut CadApp, p: &egui::Painter) -> bool {
+/// pointer boxes show instead). `surface` is what the lines are drawn over (the model background,
+/// or the sheet on a layout tab).
+pub fn draw(app: &mut CadApp, p: &egui::Painter, surface: egui::Color32) -> bool {
     let dims = dims(app);
     let (Some(xf), Some(c)) = (app.canvas.xf, app.canvas.cursor) else { return false };
     if dims.is_empty() {
@@ -149,7 +150,8 @@ pub fn draw(app: &mut CadApp, p: &egui::Painter) -> bool {
     }
     let t = Tokens::get();
     let font = crate::theme::small();
-    let line = Stroke::new(1.0, t.canvas_ink);
+    let (ink, faint) = t.aids_over(surface);
+    let line = Stroke::new(1.0, ink);
     let st = app.canvas.grip_dyn.clone();
     let cs = xf.to_screen(c);
     let units = crate::canvas::length_units(&app.session);
@@ -189,8 +191,8 @@ pub fn draw(app: &mut CadApp, p: &egui::Painter) -> bool {
             // Each further length sits farther out and farther along, clear of the one before.
             let off = n * (24.0 * offset_rank);
             p.line_segment([a + off, cs + off], line);
-            p.line_segment([a + off * 0.2, a + off * 1.1], Stroke::new(1.0, t.canvas_ink_faint()));
-            p.line_segment([cs + off * 0.2, cs + off * 1.1], Stroke::new(1.0, t.canvas_ink_faint()));
+            p.line_segment([a + off * 0.2, a + off * 1.1], Stroke::new(1.0, faint));
+            p.line_segment([cs + off * 0.2, cs + off * 1.1], Stroke::new(1.0, faint));
             a + off + along * (0.25 + 0.25 * offset_rank.min(2.0))
         };
         let live = locked.is_none() && !(active && !app.cmd.buffer.is_empty());
