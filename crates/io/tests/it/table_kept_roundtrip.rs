@@ -415,6 +415,36 @@ fn each_reason_a_block_is_not_retained_is_guarded() {
     let header_xdic = base.replace("3\n*T1\n1\n\n0\nLINE", "3\n*T1\n1\n\n102\n{ACAD_XDICTIONARY\n360\nFFFF\n102\n}\n0\nLINE");
     assert_ne!(header_xdic, base);
     assert_eq!(flags_of(&header_xdic).as_deref(), Some("0"), "extension dictionary on the BLOCK record");
+    // Extended data and an extension dictionary on the ENDBLK record: the writer's footer has neither.
+    let footer = base.replace("100\nAcDbBlockEnd\n", "100\nAcDbBlockEnd\n1001\nOTHERAPP\n1000\nnote\n");
+    assert_ne!(footer, base);
+    assert_eq!(flags_of(&footer).as_deref(), Some("0"), "xdata on the ENDBLK record");
+    let footer_xdic = base.replace("100\nAcDbBlockEnd\n", "100\nAcDbBlockEnd\n102\n{ACAD_XDICTIONARY\n360\nFFFF\n102\n}\n");
+    assert_ne!(footer_xdic, base);
+    assert_eq!(flags_of(&footer_xdic).as_deref(), Some("0"), "extension dictionary on the ENDBLK record");
+    // An entity kind the block writer cannot emit (an unknown record type).
+    let unknown = base.replace("0\nENDBLK\n", "0\nXYZWIDGET\n5\nB9\n100\nAcDbEntity\n8\n0\n0\nENDBLK\n");
+    assert_ne!(unknown, base);
+    assert_eq!(flags_of(&unknown).as_deref(), Some("0"), "unknown entity in the block");
+    // A nested table in the block (naming another block, so it does not claim this one).
+    let nested = base.replace(
+        "0\nENDBLK\n",
+        "0\nACAD_TABLE\n5\nB10\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockReference\n2\n*T9\n10\n9\n20\n9\n30\n0\n100\nAcDbTable\n90\n22\n91\n0\n92\n0\n0\nENDBLK\n",
+    );
+    assert_ne!(nested, base);
+    assert_eq!(flags_of(&nested).as_deref(), Some("0"), "nested table in the block");
+}
+
+#[test]
+fn a_block_the_reader_partly_skipped_is_rebuilt() {
+    // A stray VERTEX (no polyline before it) is a record the reader skips: the block it came from
+    // is not a whole saved display block, so the table is rebuilt rather than written back short.
+    let stray = file(&[], &[]).replace("0\nENDBLK\n", "0\nVERTEX\n5\nB12\n10\n0\n20\n0\n30\n0\n0\nENDBLK\n");
+    let d = cadcraft_io::read_dxf(stray.as_bytes()).unwrap();
+    let dxf = saved(&d);
+    let table = record(&dxf, "ENTITIES", "ACAD_TABLE", 0);
+    assert_eq!(values(&table, 90).first().copied(), Some("0"), "rebuilt table has no kept flags");
+    assert!(values(&table, 170).is_empty(), "rebuilt table has no kept alignment");
 }
 
 fn with_text(extra: &str, style: &str) -> String {

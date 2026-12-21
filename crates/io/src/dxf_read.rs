@@ -76,6 +76,9 @@ struct Rx {
     /// Upper-case names of blocks whose records carry extended data or an extension dictionary,
     /// which a table's retained display block would drop.
     block_extras: std::collections::HashSet<String>,
+    /// Upper-case names of blocks in which the reader skipped a record: what it read is not the
+    /// whole block, so it is not a saved display block a table can keep (#4178).
+    partial_blocks: std::collections::HashSet<String>,
     /// How many ACAD_TABLE entities of any kind name each (upper-case) block.
     table_block_claims: HashMap<String, usize>,
     /// Upper-case name of a `*T` block → its entities, for the tables in `table_keep`.
