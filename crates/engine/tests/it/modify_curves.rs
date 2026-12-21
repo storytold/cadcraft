@@ -131,6 +131,148 @@ fn trimming_a_closed_spline_leaves_one_open_spline() {
     }
 }
 
+/// A tilted ellipse whose touch points below fall between TRIM's 720 samples.
+const TILTED: Ellipse = Ellipse { center: Vec2 { x: 1.0, y: 2.0 }, major: Vec2 { x: 3.0, y: 2.0 }, ratio: 0.5, start: 0.0, end: 2.0 * PI };
+
+fn add_tilted(s: &mut Session, start_deg: f64, end_deg: f64) -> String {
+    let (c, m) = (TILTED.center, TILTED.major);
+    h(&s.execute("ellipse", &json!({ "center": [c.x, c.y], "major": [m.x, m.y], "ratio": TILTED.ratio, "start": start_deg, "end": end_deg }))
+        .unwrap())
+}
+
+/// The point at parameter `t` of the tilted ellipse, and its outward unit normal there.
+fn tilted_touch(t: f64) -> (Vec2, Vec2) {
+    let p = TILTED.at_param(t);
+    let n = (TILTED.minor() * t.cos() - TILTED.major * t.sin()).perp().normalized();
+    (p, if n.dot(p - TILTED.center) > 0.0 { n } else { -n })
+}
+
+/// A line tangent to the tilted ellipse at `t`, moved `gap` outwards.
+fn tangent_line(s: &mut Session, t: f64, gap: f64) {
+    let (p, n) = tilted_touch(t);
+    let (a, b) = (p + n * gap - n.perp() * 3.0, p + n * gap + n.perp() * 3.0);
+    s.execute("line", &json!({ "points": [[a.x, a.y], [b.x, b.y]] })).unwrap();
+}
+
+/// A circle of radius 1 touching the tilted ellipse from outside at `t`, moved `gap` outwards.
+fn tangent_circle(s: &mut Session, t: f64, gap: f64) {
+    let (p, n) = tilted_touch(t);
+    let c = p + n * (1.0 + gap);
+    s.execute("circle", &json!({ "center": [c.x, c.y], "radius": 1 })).unwrap();
+}
+
+#[test]
+fn trim_cuts_an_ellipse_where_a_line_and_a_circle_only_touch_it() {
+    let (t1, t2) = (0.3, 2.0);
+    let mut s = Session::new();
+    let e = add_tilted(&mut s, 0.0, 360.0);
+    tangent_line(&mut s, t1, 0.0);
+    tangent_circle(&mut s, t2, 0.0);
+    let pick = TILTED.at_param(4.0);
+    s.execute("trim", &json!({ "handle": e, "pick": [pick.x, pick.y] })).unwrap();
+    let g = ellipse(&s, &e);
+    let (a, b) = (g.at_param(g.start), g.at_param(g.end));
+    let (p1, p2) = (TILTED.at_param(t1), TILTED.at_param(t2));
+    assert!(a.near(p1, 1e-9) && b.near(p2, 1e-9), "{a:?} {b:?}");
+    // The side between the touch points that held the pick is gone.
+    assert!(cadcraft_engine::geom::angle_in_sweep((t1 + t2) / 2.0, g.start, g.end), "{g:?}");
+    assert!(!cadcraft_engine::geom::angle_in_sweep(4.0, g.start, g.end), "{g:?}");
+}
+
+#[test]
+fn trim_does_not_cut_an_ellipse_where_only_a_short_edges_line_touches_it() {
+    // The tilted ellipse's top is (2.8, 4.5), so y = 4.5 touches it. A 5e-10 edge on that
+    // line one unit to the right does not, so only the circle cuts the ellipse.
+    let mut s = Session::new();
+    let e = add_tilted(&mut s, 0.0, 360.0);
+    s.execute("line", &json!({ "points": [[3.8, 4.5], [3.8 + 5e-10, 4.5]] })).unwrap();
+    tangent_circle(&mut s, 2.0, 0.0);
+    let pick = TILTED.at_param(4.0);
+    assert!(s.execute("trim", &json!({ "handle": e, "pick": [pick.x, pick.y] })).is_err());
+    assert!(ellipse(&s, &e).is_full());
+}
+
+#[test]
+fn trim_cuts_an_ellipse_where_a_short_edge_touches_it() {
+    // A 5e-10 edge across the tilted ellipse's top (2.8, 4.5) still touches it there.
+    let mut s = Session::new();
+    let e = add_tilted(&mut s, 0.0, 360.0);
+    s.execute("line", &json!({ "points": [[2.8 - 2.5e-10, 4.5], [2.8 + 2.5e-10, 4.5]] })).unwrap();
+    tangent_circle(&mut s, 2.0, 0.0);
+    let pick = TILTED.at_param(4.0);
+    s.execute("trim", &json!({ "handle": e, "pick": [pick.x, pick.y] })).unwrap();
+    assert!(!ellipse(&s, &e).is_full());
+}
+
+#[test]
+fn trim_does_not_cut_an_ellipse_at_a_near_miss() {
+    let mut s = Session::new();
+    let e = add_tilted(&mut s, 0.0, 360.0);
+    tangent_line(&mut s, 0.3, 1e-7);
+    tangent_circle(&mut s, 2.0, 1e-7);
+    let pick = TILTED.at_param(4.0);
+    assert!(s.execute("trim", &json!({ "handle": e, "pick": [pick.x, pick.y] })).is_err());
+    assert!(ellipse(&s, &e).is_full());
+}
+
+#[test]
+fn extend_runs_an_elliptical_arc_to_a_line_that_touches_the_ellipse() {
+    let mut s = Session::new();
+    let e = add_tilted(&mut s, 0.0, 60.0);
+    tangent_line(&mut s, 2.0, 0.0);
+    let pick = TILTED.at_param(1.0);
+    s.execute("extend", &json!({ "handle": e, "pick": [pick.x, pick.y] })).unwrap();
+    let g = ellipse(&s, &e);
+    assert!(g.at_param(g.start).near(TILTED.at_param(0.0), 1e-12), "{g:?}");
+    assert!(g.at_param(g.end).near(TILTED.at_param(2.0), 1e-9), "{g:?}");
+}
+
+/// The crest and the trough of [`s_curve`]: y = 9t(1 - t)(1 - 2t) is level at t = (3 ∓ √3) / 6,
+/// which falls between TRIM's 512 chords.
+fn s_curve_extremes() -> (Vec2, Vec2) {
+    let at = |t: f64| Vec2::new(9.0 * t, 9.0 * t * (1.0 - t) * (1.0 - 2.0 * t));
+    let r = 3.0_f64.sqrt();
+    (at((3.0 - r) / 6.0), at((3.0 + r) / 6.0))
+}
+
+/// A level line `gap` above the crest of [`s_curve`] and a circle of radius 1 `gap` below its trough.
+fn s_curve_edges(s: &mut Session, gap: f64) {
+    let (crest, trough) = s_curve_extremes();
+    s.execute("line", &json!({ "points": [[crest.x - 2.0, crest.y + gap], [crest.x + 2.0, crest.y + gap]] })).unwrap();
+    s.execute("circle", &json!({ "center": [trough.x, trough.y - 1.0 - gap], "radius": 1 })).unwrap();
+}
+
+#[test]
+fn trim_cuts_a_spline_where_a_line_and_a_circle_only_touch_it() {
+    let mut s = Session::new();
+    let sp = s_curve(&mut s);
+    let before = spline(&s, &sp);
+    s_curve_edges(&mut s, 0.0);
+    let (crest, trough) = s_curve_extremes();
+    // The middle of the S goes; the parts outside the two touch points stay.
+    let r = s.execute("trim", &json!({ "handle": sp, "pick": [4.5, 0] })).unwrap();
+    let hs = r["handles"].as_array().unwrap();
+    assert_eq!(hs.len(), 2, "{r}");
+    let mut pieces: Vec<Spline> = hs.iter().map(|v| spline(&s, v.as_str().unwrap())).collect();
+    pieces.sort_by(|a, b| ends(a).0.x.total_cmp(&ends(b).0.x));
+    let ((a0, a1), (b0, b1)) = (ends(&pieces[0]), ends(&pieces[1]));
+    assert!(a0.near(Vec2::ZERO, 1e-9) && a1.near(crest, 1e-9), "{a0:?} {a1:?}");
+    assert!(b0.near(trough, 1e-9) && b1.near(Vec2::new(9.0, 0.0), 1e-9), "{b0:?} {b1:?}");
+    for p in pieces.iter().flat_map(|piece| samples(piece, 20)) {
+        assert!(dist_to(&before, p) < 1e-9, "{p:?}");
+    }
+}
+
+#[test]
+fn trim_does_not_cut_a_spline_at_a_near_miss() {
+    let mut s = Session::new();
+    let sp = s_curve(&mut s);
+    let before = spline(&s, &sp);
+    s_curve_edges(&mut s, 1e-7);
+    assert!(s.execute("trim", &json!({ "handle": sp, "pick": [4.5, 0] })).is_err());
+    assert_eq!(spline(&s, &sp), before);
+}
+
 // ---------------- LENGTHEN ----------------
 
 /// A quarter of the ellipse x²/16 + y²/4 = 1, from (4,0) to (0,2).
