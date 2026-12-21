@@ -36,6 +36,11 @@ fn scaling_only_the_rectangle_keeps_signed_gaps_through_history_and_reopen() {
         let right = handle(&s.execute("dimlinear", &json!({"p1":[57,11], "p2":[57,35], "at":[57+gap,23]})).unwrap());
         dims.push((top, right, f64::from(gap)));
     }
+    // Place one number on its line and one three units beyond it. Leave the other pair automatic.
+    let (top, right, _) = dims[0];
+    s.execute("dimtedit", &json!({"handles":[top.hex()], "at":[20,43]})).unwrap();
+    s.execute("dimoverride", &json!({"handles":[right.hex()], "DIMTMOVE":2})).unwrap();
+    s.execute("dimtedit", &json!({"handles":[right.hex()], "at":[68,16]})).unwrap();
     let neighbour = handle(&s.execute("rectang", &json!({"p1":[150,11], "p2":[198,35]})).unwrap());
     let other = handle(&s.execute("dimlinear", &json!({"p1":[150,35], "p2":[198,35], "at":[174,43]})).unwrap());
     let unchanged = s.doc().unwrap().entity(neighbour).unwrap().kind.clone();
@@ -46,6 +51,13 @@ fn scaling_only_the_rectangle_keeps_signed_gaps_through_history_and_reopen() {
         for &(top, right, gap) in &dims {
             check(s, top, r, corner(9.0, 35.0), corner(57.0, 35.0), Vec2::new(0.0, gap));
             check(s, right, r, corner(57.0, 11.0), corner(57.0, 35.0), Vec2::new(gap, 0.0));
+        }
+        // Keep the position along each line and the perpendicular offset from it.
+        for (h, expected) in [(top, Vec2::new(20.0, dim(s, top).defpt.y)), (right, Vec2::new(dim(s, right).defpt.x + 3.0, 16.0))] {
+            let d = dim(s, h);
+            assert!(d.user_text_pos);
+            assert!(d.text_mid.xy().dist(expected) < 1e-8, "number at {:?}, expected {expected:?}", d.text_mid);
+            assert!(cadcraft_engine::render::dimension_in(s.doc().unwrap(), d).text_pos.dist(expected) < 1e-8);
         }
         check(s, other, neighbour, Vec2::new(150.0, 35.0), Vec2::new(198.0, 35.0), Vec2::new(0.0, 8.0));
     };
@@ -75,6 +87,30 @@ fn scaling_only_the_rectangle_keeps_signed_gaps_through_history_and_reopen() {
         verify(&back, 2.0);
         back.redo().unwrap();
         verify(&reopen(&back), 0.5);
+    }
+}
+
+#[test]
+fn rotating_only_the_rectangle_half_a_turn_leaves_the_line_in_place() {
+    for cmd in ["dimaligned", "dimlinear"] {
+        let mut s = Session::new();
+        let r = handle(&s.execute("rectang", &json!({"p1":[9,11], "p2":[57,35]})).unwrap());
+        let h = handle(&s.execute(cmd, &json!({"p1":[9,35], "p2":[57,35], "at":[33,43]})).unwrap());
+        let line = dim(&s, h).defpt.y;
+        s.execute("rotate", &json!({"handles":[r.hex()], "base":[33,23], "angle":180})).unwrap();
+        check(&s, h, r, Vec2::new(57.0, 11.0), Vec2::new(9.0, 11.0), Vec2::new(0.0, line - 11.0));
+    }
+}
+
+#[test]
+fn scaling_right_to_left_picks_keeps_the_gap() {
+    for cmd in ["dimlinear", "dimaligned"] {
+        let mut s = Session::new();
+        let r = handle(&s.execute("rectang", &json!({"p1":[9,11], "p2":[57,35]})).unwrap());
+        let h = handle(&s.execute(cmd, &json!({"p1":[57,35], "p2":[9,35], "at":[33,43]})).unwrap());
+        let gap = dim(&s, h).defpt.y - 35.0;
+        s.execute("scale", &json!({"handles":[r.hex()], "base":[5,7], "factor":2})).unwrap();
+        check(&s, h, r, Vec2::new(109.0, 63.0), Vec2::new(13.0, 63.0), Vec2::new(0.0, gap));
     }
 }
 
