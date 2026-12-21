@@ -221,6 +221,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
     }
     // Trace against a temporary view with the original handles. All geometry
     // errors must be reported before edit_entities allocates the first copy.
+    let mut copied_fills = 0;
     let mut preview = None;
     for (h, fill) in fills {
         let mut sources = fill.loops.iter().flat_map(|l| &l.sources);
@@ -233,6 +234,10 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         if fill.loops.is_empty() || fill.loops.iter().any(|l| l.sources.is_empty()) || !sources.all(|src| edits.contains_key(src)) {
             skipped.push(h.hex());
             continue;
+        }
+        copied_fills += 1;
+        if copied_fills > crate::cmd::hatch::MAX_NEW_CHECKED {
+            return Err(bad("scale", "XY Copy exceeds the associative hatch limit. Split the selection into smaller batches."));
         }
         let mut fill = fill.clone();
         fill.origin = m.apply(fill.origin);

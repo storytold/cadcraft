@@ -549,3 +549,16 @@ fn aligned_blocks_accept_extreme_xy_factors() {
         assert!((i.scale.y / sy - 1.0).abs() < 1e-10);
     }
 }
+
+#[test]
+fn excessive_associative_hatch_copy_is_atomic() {
+    let mut s = Session::new();
+    let c = s.execute("circle", &json!({"center":[0,0],"radius":5})).unwrap();
+    for _ in 0..1001 {
+        s.execute("hatch", &json!({"handles":[c["handle"]],"associative":true,"pattern":"SOLID"})).unwrap();
+    }
+    let before: Vec<_> = s.doc().unwrap().model.iter().map(|e| e.kind.clone()).collect();
+    assert_eq!(before.len(), 1002);
+    assert!(s.execute("scale", &json!({"handles":all(&s),"base":[0,0],"x":2,"y":3,"copy":true})).is_err());
+    assert!(s.doc().unwrap().model.iter().map(|e| &e.kind).eq(&before));
+}

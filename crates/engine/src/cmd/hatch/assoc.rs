@@ -24,7 +24,7 @@ use super::{closed_loop, gap_tolerance, object_polys};
 const MAX_SOURCES: usize = 4096;
 /// Upper bound on new associative hatches checked against their objects in one command (bulk
 /// paste); the ones beyond it stop being associative.
-const MAX_NEW_CHECKED: usize = 1000;
+pub(crate) const MAX_NEW_CHECKED: usize = 1000;
 
 /// How a loop came out of its objects.
 enum Refill {
