@@ -361,8 +361,8 @@ pub fn pdf(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<Vec<u8>> {
     pdf_sheets(d, std::slice::from_ref(space), o)
 }
 
-/// [`pdf`], also returning what it left out or drew continuous (a [`crate::PlotLoss`])
-/// ([`cadcraft_render::DisplayList::undashed`]).
+/// [`pdf`], also returning what it left out because of a render limit or drew continuous because
+/// of a dash limit (a [`crate::PlotLoss`]).
 pub fn pdf_noted(d: &Drawing, space: &Space, o: &PdfOptions) -> Result<(Vec<u8>, PlotLoss)> {
     pdf_items_noted(d, &sheet_items(std::slice::from_ref(space), o), o)
 }

@@ -58,8 +58,8 @@ pub fn export_window_with_background(d: &Drawing, space: &Space, window: Option<
     export_noted_with(d, space, window, true, background).0
 }
 
-/// [`export_window`], also returning what it left out or drew continuous (a [`crate::PlotLoss`])
-/// ([`cadcraft_render::DisplayList::undashed`]).
+/// [`export_window`], also returning what it left out because of a render limit or drew
+/// continuous because of a dash limit (a [`crate::PlotLoss`]).
 pub fn export_window_noted(d: &Drawing, space: &Space, window: Option<Bounds2>) -> (String, crate::PlotLoss) {
     export_noted(d, space, window, true)
 }
