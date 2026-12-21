@@ -978,6 +978,7 @@ dependencies = [
  "cadcraft-geom",
  "craft-dxf",
  "craft-font-catalog",
+ "craft-fonts-build",
  "craft-shx",
  "encoding_rs",
  "harfrust 0.16.2",
@@ -1075,6 +1076,7 @@ dependencies = [
  "craft-automation",
  "craft-behavior",
  "craft-control",
+ "craft-fonts-build",
  "craft-host",
  "craft-image-codecs",
  "craft-keymap",
@@ -1108,6 +1110,7 @@ dependencies = [
  "cadcraft-io",
  "cadcraft-ui-egui",
  "craft-live",
+ "craft-ui",
  "craft-web-api",
  "craft-web-host",
  "eframe",
@@ -8897,6 +8900,7 @@ name = "xtask"
 version = "0.22.1"
 dependencies = [
  "chrono",
+ "craft-fonts-build",
  "serde_json",
 ]
 
