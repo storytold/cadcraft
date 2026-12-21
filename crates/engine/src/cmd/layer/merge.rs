@@ -179,7 +179,12 @@ pub(super) fn run_laymrg(s: &mut Session, p: &Value) -> Result<Value> {
                 if set.contains(&e.common.layer.to_ascii_lowercase()) {
                     e.common.layer.clone_from(&target);
                 }
-                if let EntityKind::Insert(i) = &mut e.kind {
+                let insert = match &mut e.kind {
+                    EntityKind::Insert(i) => Some(i),
+                    EntityKind::MLeader(m) => m.block.as_mut(),
+                    _ => None,
+                };
+                if let Some(i) = insert {
                     for a in &mut i.attribs {
                         if a.props.layer.as_ref().is_some_and(|l| set.contains(&l.to_ascii_lowercase())) {
                             a.props.layer = Some(target.clone());

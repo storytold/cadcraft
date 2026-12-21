@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use cadcraft_engine::Session;
-use cadcraft_ui_egui::{CadApp, Services, menus};
+use cadcraft_ui_egui::{CadApp, Services, docking::Panel, menus};
 use serde_json::json;
 
 /// An app whose file pickers count their calls and cancel.
@@ -74,11 +74,13 @@ fn json_file_commands_never_open_pickers() {
 fn greek_layout_names_open_the_dialogs_and_pickers() {
     let (mut app, picks) = app();
     app.cmdline("ΛΑΥΕΡ");
-    assert_eq!(app.ui.dialog.as_deref(), Some("layers"));
-    app.ui.dialog = None;
+    assert!(app.ui.docking.layout().contains(&Panel::LayerManager));
+    assert!(app.ui.dialog.is_none());
+    app.run("ui.dock", json!({"operation":"close", "panel":"layerManager"})).unwrap();
+    assert!(!app.ui.docking.layout().contains(&Panel::LayerManager));
     app.cmdline("λάυερ");
-    assert_eq!(app.ui.dialog.as_deref(), Some("layers"), "lower case and an accent");
-    app.ui.dialog = None;
+    assert!(app.ui.docking.layout().contains(&Panel::LayerManager), "lower case and an accent");
+    assert!(app.ui.dialog.is_none());
     assert_eq!(picks.get(), 0);
     app.cmdline(";ΣΑΩΕ");
     assert_eq!(picks.get(), 1, "the Save picker opens");
@@ -88,11 +90,14 @@ fn greek_layout_names_open_the_dialogs_and_pickers() {
 fn typed_json_form_runs_the_command() {
     let (mut app, _) = app();
     app.cmdline("LAYER");
-    assert_eq!(app.ui.dialog.as_deref(), Some("layers"));
-    app.ui.dialog = None;
+    assert!(app.ui.docking.layout().contains(&Panel::LayerManager));
+    assert!(app.ui.dialog.is_none());
+    app.run("ui.dock", json!({"operation":"close", "panel":"layerManager"})).unwrap();
+    assert!(!app.ui.docking.layout().contains(&Panel::LayerManager));
     let n = app.session.log.len();
     app.cmdline("layer {}");
     assert!(app.ui.dialog.is_none());
+    assert!(!app.ui.docking.layout().contains(&Panel::LayerManager));
     assert!(app.session.log[n..].iter().any(|l| l.contains("\"layers\"")), "the layer list is echoed");
     app.cmdline(r#"dsettings {"gridmajor": 7}"#);
     assert!(app.ui.dialog.is_none());

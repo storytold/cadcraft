@@ -152,6 +152,7 @@ pub struct UiState {
     pub save_version: String,
     /// Drawings opened from a path, newest first (File ▸ Open Recent and the Start page).
     pub recent_files: Vec<String>,
+    pub(crate) layer_filters: Vec<(String, String)>,
     pub(crate) hatch_patterns: std::collections::BTreeMap<String, String>,
     /// The folder the last APPLOAD file came from: the next pick starts there.
     pub last_lisp_dir: Option<String>,
@@ -238,6 +239,7 @@ impl Default for UiState {
             save_format: SaveFormat::default(),
             save_version: SaveVersion::default().year().to_string(),
             recent_files: Vec::new(),
+            layer_filters: Vec::new(),
             hatch_patterns: Default::default(),
             last_lisp_dir: None,
             last_pgp_dir: None,
@@ -844,6 +846,9 @@ impl CadApp {
         if self.spacemouse.settings != spacemouse::Settings::default() {
             prefs["spacemouse"] = json!(self.spacemouse.settings);
         }
+        if !self.ui.layer_filters.is_empty() {
+            prefs["layerFilters"] = json!(self.ui.layer_filters);
+        }
         if !self.ui.hatch_patterns.is_empty() {
             prefs["hatchPatterns"] = json!(self.ui.hatch_patterns);
         }
@@ -865,6 +870,11 @@ impl CadApp {
     /// Restore preferences saved by [`Self::prefs_json`]; unknown or malformed values are ignored.
     pub fn load_prefs(&mut self, json: &str) {
         let Ok(v) = serde_json::from_str::<Value>(json) else { return };
+        if let Some(filters) = v.get("layerFilters")
+            && let Ok(filters) = serde_json::from_value::<Vec<(String, String)>>(filters.clone())
+        {
+            self.ui.layer_filters = filters;
+        }
         if let Some(patterns) = v["hatchPatterns"].as_object() {
             for (name, text) in patterns {
                 if let Some(text) = text.as_str()

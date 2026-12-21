@@ -233,6 +233,19 @@ fn run_set_many(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let d = s.doc()?;
     let cur = d.header.str("CLAYER", "0");
+    for key in ["on", "frozen", "locked", "plot", "newVpFreeze"] {
+        if props.get(key).is_some_and(|v| !v.is_boolean()) {
+            return Err(bad("layer.setmany", format!("invalid {key}")));
+        }
+    }
+    for key in ["plotStyle", "linetype", "description"] {
+        if props.get(key).is_some_and(|v| !v.is_string()) {
+            return Err(bad("layer.setmany", format!("invalid {key}")));
+        }
+    }
+    if props.get("transparency").is_some_and(|v| v.as_u64().is_none()) {
+        return Err(bad("layer.setmany", "invalid transparency"));
+    }
     let lt = loaded_linetype(d, "layer.setmany", props)?;
     let mut updates = Vec::new();
     for name in names {

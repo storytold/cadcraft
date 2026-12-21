@@ -23,8 +23,10 @@ struct LpmState {
     visible: Vec<String>,
     filters: Vec<(String, String)>,
     active_filter: Option<usize>,
+    filter_open: bool,
     filter_name: String,
     filter_pattern: String,
+    drawing_uid: Option<u64>,
     pending_delete: Vec<String>,
     destination: String,
     /// (layer, buffer) while renaming.
@@ -239,14 +241,15 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let t = Tokens::get();
     let sid = egui::Id::unique("lpm_state");
-    let filters_id = egui::Id::unique("lpm_saved_filters");
-    let mut st: LpmState = ctx
-        .data_mut(|d| d.get_temp(sid))
-        .unwrap_or_else(|| LpmState { filters: ctx.data_mut(|d| d.get_persisted(filters_id)).unwrap_or_default(), ..Default::default() });
+    let mut st: LpmState = ctx.data_mut(|d| d.get_temp(sid)).unwrap_or_default();
+    st.filters.clone_from(&app.ui.layer_filters);
     let mut actions: Vec<(&str, Value)> = Vec::new();
     let Ok(dst) = app.session.state() else {
         return;
     };
+    if st.drawing_uid != Some(dst.uid) {
+        st = LpmState { drawing_uid: Some(dst.uid), filters: st.filters, ..Default::default() };
+    }
     let d = &dst.doc;
     let cur = d.header.str("CLAYER", "0");
     let used = used_layers(d);
@@ -262,6 +265,9 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
     let total = layers.len();
     let q = st.search.to_lowercase();
     st.selection.retain(|n| d.layer(n).is_some());
+    if st.selected.as_ref().is_none_or(|n| !st.selection.contains(n)) {
+        st.selected = st.selection.last().cloned();
+    }
     let shown: Vec<Layer> = layers
         .into_iter()
         .filter(|l| st.filter == 0 || used.contains(&l.name.to_ascii_lowercase()))
@@ -284,13 +290,13 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
             st.selection = vec![name.clone()];
             st.selected = Some(name);
         }
-        if icons::button(ui, Icon::Close, 24.0, "Delete Layer", false).clicked()
+        if ui.add_enabled_ui(st.selected.is_some(), |ui| icons::button(ui, Icon::Close, 24.0, "Delete Layer", false)).inner.clicked()
             && let Some(s) = &st.selected
         {
             st.pending_delete = if st.selection.is_empty() { vec![s.clone()] } else { st.selection.clone() };
             st.destination.clear();
         }
-        if icons::button(ui, Icon::MakeCurrent, 24.0, "Set Current", false).clicked()
+        if ui.add_enabled_ui(st.selected.is_some(), |ui| icons::button(ui, Icon::MakeCurrent, 24.0, "Set Current", false)).inner.clicked()
             && let Some(s) = &st.selected
         {
             actions.push(("layer.current", json!({ "name": s })));
@@ -363,16 +369,9 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
                     }
                 }
             });
-            ui.menu_button(crate::tl!("New filter"), |ui| {
-                ui.text_edit_singleline(&mut st.filter_name);
-                ui.add(egui::TextEdit::singleline(&mut st.filter_pattern).hint_text("A*"));
-                if ui.button(crate::tl!("Save")).clicked() && !st.filter_name.trim().is_empty() && !st.filter_pattern.trim().is_empty() {
-                    st.filters.push((std::mem::take(&mut st.filter_name), std::mem::take(&mut st.filter_pattern)));
-                    st.active_filter = Some(st.filters.len() - 1);
-                    st.filter = 0;
-                    ui.close();
-                }
-            });
+            if ui.button(crate::tl!("New filter")).clicked() {
+                st.filter_open = true;
+            }
             if let Some(i) = st.active_filter
                 && ui.button(crate::tl!("Delete filter")).clicked()
             {
@@ -441,6 +440,7 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
             .color(t.text_dim),
         );
     });
+    filter_editor(&ctx, &mut st);
     if !st.pending_delete.is_empty() {
         egui::Window::new(crate::tl!("Delete Layer")).id(egui::Id::unique("lpm_delete")).collapsible(false).show(&ctx, |ui| {
             ui.label(st.pending_delete.join(", "));
@@ -459,12 +459,44 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
             }
         });
     }
-    ctx.data_mut(|dd| {
-        dd.insert_persisted(filters_id, st.filters.clone());
-        dd.insert_temp(sid, st);
-    });
+    app.ui.layer_filters.clone_from(&st.filters);
+    ctx.data_mut(|dd| dd.insert_temp(sid, st));
     for (c, p) in actions {
         let _ = app.run(c, p);
+    }
+}
+
+fn filter_editor(ctx: &egui::Context, st: &mut LpmState) {
+    if !st.filter_open {
+        return;
+    }
+    let mut open = true;
+    let mut finished = false;
+    egui::Window::new(crate::tl!("New filter")).id(egui::Id::unique("lpm_filter_editor")).open(&mut open).collapsible(false).resizable(false).show(
+        ctx,
+        |ui| {
+            let label = ui.label(crate::tl!("Filter Name"));
+            ui.text_edit_singleline(&mut st.filter_name).labelled_by(label.id);
+            let label = ui.label(crate::tl!("Filter Pattern"));
+            ui.add(egui::TextEdit::singleline(&mut st.filter_pattern).hint_text("A*")).labelled_by(label.id);
+            ui.horizontal(|ui| {
+                let valid = !st.filter_name.trim().is_empty() && !st.filter_pattern.trim().is_empty();
+                if ui.add_enabled(valid, egui::Button::new(crate::tl!("Save"))).clicked() {
+                    st.filters.push((st.filter_name.trim().to_string(), st.filter_pattern.trim().to_string()));
+                    st.active_filter = Some(st.filters.len() - 1);
+                    st.filter = 0;
+                    finished = true;
+                }
+                if ui.button(crate::tl!("Cancel")).clicked() {
+                    finished = true;
+                }
+            });
+        },
+    );
+    if !open || finished {
+        st.filter_open = false;
+        st.filter_name.clear();
+        st.filter_pattern.clear();
     }
 }
 
@@ -771,7 +803,7 @@ fn layer_identity(
                 } else {
                     st.selection = vec![name.clone()];
                 }
-                st.selected = Some(name.clone());
+                st.selected = if st.selection.contains(&name) { Some(name.clone()) } else { st.selection.last().cloned() };
             }
             if r.double_clicked() && name != "0" && !name.eq_ignore_ascii_case("Defpoints") {
                 st.renaming = Some((name.clone(), name.clone()));
@@ -803,7 +835,12 @@ fn used_layers(d: &cadcraft_doc::Drawing) -> std::collections::HashSet<String> {
         if !set.contains(&e.common.layer.to_ascii_lowercase()) {
             set.insert(e.common.layer.to_ascii_lowercase());
         }
-        if let cadcraft_doc::EntityKind::Insert(i) = &e.kind {
+        let insert = match &e.kind {
+            cadcraft_doc::EntityKind::Insert(i) => Some(i),
+            cadcraft_doc::EntityKind::MLeader(m) => m.block.as_ref(),
+            _ => None,
+        };
+        if let Some(i) = insert {
             set.extend(i.attribs.iter().filter_map(|a| a.props.layer.as_ref()).map(|l| l.to_ascii_lowercase()));
         }
         // Layers proxy graphics draw on are in use too (as in the engine's PURGE scan).
@@ -851,6 +888,15 @@ fn wild(p: &[u8], t: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layer_filters_survive_preferences_roundtrip() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.ui.layer_filters = vec![("Walls".into(), "W*".into())];
+        let mut restored = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        restored.load_prefs(&app.prefs_json());
+        assert_eq!(restored.ui.layer_filters, app.ui.layer_filters);
+    }
 
     #[test]
     fn layer_search() {

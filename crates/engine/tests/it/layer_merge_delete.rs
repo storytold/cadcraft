@@ -172,3 +172,39 @@ fn renaming_a_layer_repoints_viewport_lists() {
     s.undo().unwrap();
     assert_eq!(viewport_lists(&s), vec![(vec!["Murs".to_string(), "C".to_string()], vec!["B".to_string()])], "undo brings the old name back");
 }
+
+#[test]
+fn grouped_layer_edits_reject_invalid_types_atomically() {
+    let mut s = drawing();
+    for properties in [json!({"locked": true, "frozen": "true"}), json!({"locked": true, "linetype": 5})] {
+        let undo = s.state().unwrap().undo.len();
+        assert!(s.execute("layer.setmany", &json!({"names": ["A", "B"], "properties": properties})).is_err());
+        assert!(!s.doc().unwrap().layer("A").unwrap().locked);
+        assert!(!s.doc().unwrap().layer("B").unwrap().locked);
+        assert_eq!(s.state().unwrap().undo.len(), undo);
+    }
+    s.execute("layer.setmany", &json!({"names": ["A", "B"], "properties": {"locked": true}})).unwrap();
+    assert!(s.doc().unwrap().layer("A").unwrap().locked);
+    assert!(s.doc().unwrap().layer("B").unwrap().locked);
+}
+
+#[test]
+fn laymrg_transfers_mleader_attribute_layers() {
+    let mut s = drawing();
+    s.execute("mleader", &json!({"points": [[0, 0], [10, 5]], "block": "Part"})).unwrap();
+    let h = s.doc().unwrap().model.last().unwrap().handle;
+    let mut attrib: cadcraft_engine::doc::Attrib = serde_json::from_value(json!({
+        "tag": "A", "text": {"insert": cadcraft_engine::geom::Vec3::ZERO, "height": 1.0, "value": "1"}
+    }))
+    .unwrap();
+    attrib.props.layer = Some("A".into());
+    assert!(s.doc_mut().unwrap().model.modify(h, |e| {
+        let EntityKind::MLeader(m) = &mut e.kind else { panic!("expected multileader") };
+        m.block.as_mut().unwrap().attribs.push(attrib);
+    }));
+    s.execute("laymrg", &json!({"from": ["A"], "to": "B"})).unwrap();
+    assert!(s.doc().unwrap().layer("A").is_none());
+    let e = s.doc().unwrap().model.iter().find(|e| e.handle == h).unwrap();
+    let EntityKind::MLeader(m) = &e.kind else { panic!("expected multileader") };
+    assert_eq!(m.block.as_ref().unwrap().attribs.last().unwrap().props.layer.as_deref(), Some("B"));
+}
