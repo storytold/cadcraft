@@ -153,8 +153,8 @@ fn the_model_view_is_kept_when_the_drawing_opens_on_a_layout() {
 
 /// A host drawing on layout "A" (current, `$TILEMODE` 0) whose paper space holds a reference to
 /// the xref `x.dxf`, a long line from (-reach, -reach) to (reach, reach) in its model space; the
-/// sheet viewport is given, if any.
-fn xref_host(dir: &crate::temp_dir::TempDir, sheet: Option<(Vec2, f64)>, reach: f64) -> String {
+/// sheet viewport is given, if any. With `model`, the Model tab holds a reference too.
+fn xref_host(dir: &crate::temp_dir::TempDir, sheet: Option<(Vec2, f64)>, reach: f64, model: bool) -> String {
     let mut x = Drawing::new_metric();
     let far = EntityKind::Line(Line { a: Vec3::new(-reach, -reach, 0.0), b: Vec3::new(reach, reach, 0.0) });
     x.add(&Space::Model, Common::default(), far).unwrap();
@@ -165,8 +165,11 @@ fn xref_host(dir: &crate::temp_dir::TempDir, sheet: Option<(Vec2, f64)>, reach: 
     let mut block = cadcraft_doc::Block::new("XR");
     block.xref_path = Some("x.dxf".into());
     d.blocks.insert("XR".into(), std::sync::Arc::new(block));
-    let at = cadcraft_doc::Insert { block: "XR".into(), ..Default::default() };
-    d.add(&Space::Paper("A".into()), Common::default(), EntityKind::Insert(at)).unwrap();
+    let insert = || EntityKind::Insert(cadcraft_doc::Insert { block: "XR".into(), ..Default::default() });
+    d.add(&Space::Paper("A".into()), Common::default(), insert()).unwrap();
+    if model {
+        d.add(&Space::Model, Common::default(), insert()).unwrap();
+    }
     if let Some((center, height)) = sheet {
         let vp = Viewport { center: center.to3(0.0), width: height * 1.5, height, id: 1, ..Viewport::default() };
         d.add(&Space::Paper("A".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
@@ -179,7 +182,7 @@ fn xref_host(dir: &crate::temp_dir::TempDir, sheet: Option<(Vec2, f64)>, reach: 
 fn a_layouts_derived_fit_includes_the_content_of_its_xrefs() {
     crate::refedit_xref::hooks();
     let dir = crate::temp_dir::TempDir::new("open-layout-xref");
-    let path = xref_host(&dir, None, 40_000.0);
+    let path = xref_host(&dir, None, 40_000.0, false);
     let mut s = Session::new();
     s.execute("open", &serde_json::json!({ "path": path })).unwrap();
     assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
@@ -191,7 +194,7 @@ fn a_layouts_derived_fit_includes_the_content_of_its_xrefs() {
 fn a_layouts_saved_sheet_view_is_kept_when_its_xrefs_load() {
     crate::refedit_xref::hooks();
     let dir = crate::temp_dir::TempDir::new("open-layout-xref-sheet");
-    let path = xref_host(&dir, Some(A), 40_000.0);
+    let path = xref_host(&dir, Some(A), 40_000.0, false);
     let mut s = Session::new();
     s.execute("open", &serde_json::json!({ "path": path })).unwrap();
     assert_eq!(paper(&s), A);
@@ -201,13 +204,21 @@ fn a_layouts_saved_sheet_view_is_kept_when_its_xrefs_load() {
 fn a_refused_model_fit_from_an_xref_does_not_refuse_the_layout_shown() {
     crate::refedit_xref::hooks();
     let dir = crate::temp_dir::TempDir::new("open-layout-xref-refused");
-    // Extents no view holds: the Model fit is refused once the xref loads, and the layout shown
-    // (with no sheet view of its own) still gets its first-frame fit.
-    let path = xref_host(&dir, None, 1e308);
+    // Extents no view holds: the Model fit is refused once the xref loads (both tabs reference
+    // it), and the layout shown (with no sheet view of its own) still gets its first-frame fit.
+    let path = xref_host(&dir, None, 1e308, true);
     let mut s = Session::new();
     let r = s.execute("open", &serde_json::json!({ "path": path })).unwrap();
     assert_eq!(s.state().unwrap().space, Space::Paper("A".into()));
+    // OPEN reports the layout shown, not the refused Model fit behind it.
     assert_eq!(r["view_refused"], serde_json::json!(false), "{r}");
+    // The layout's own fit holds its sheet: its xref's extents overflow, so the sheet is the fit.
+    let sheet = cadcraft_render::paper::sheet(s.doc().unwrap(), "A").unwrap();
+    assert!(paper(&s).1 >= sheet.size.y, "the sheet is in view: {:?} {:?}", paper(&s), sheet.size);
+    // And Model's own fit is genuinely refused: ZOOM Extents there keeps the view and says why.
+    s.execute("layout.set", &serde_json::json!({ "name": "Model" })).unwrap();
+    let z = s.execute("zoom", &serde_json::json!({ "mode": "extents" })).unwrap();
+    assert!(z["refused"].is_string(), "the Model fit is refused: {z}");
 }
 
 #[test]
