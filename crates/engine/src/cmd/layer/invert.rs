@@ -12,7 +12,18 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
         return Err(bad("layer.invertothers", "Layer does not exist"));
     }
     let current = d.header.str("CLAYER", "0");
-    let mut skipped = false;
+    let skipped = property == "frozen"
+        && d.layers.iter().any(|layer| !layer.name.eq_ignore_ascii_case(name) && layer.name.eq_ignore_ascii_case(&current) && !layer.frozen);
+    let has_changes = d
+        .layers
+        .iter()
+        .any(|layer| !layer.name.eq_ignore_ascii_case(name) && !(property == "frozen" && layer.name.eq_ignore_ascii_case(&current) && !layer.frozen));
+    if !has_changes {
+        if skipped {
+            s.echo("The current layer was kept thawed");
+        }
+        return Ok(json!({"changed":0,"currentLayerSkipped":skipped}));
+    }
     let mut changed = 0usize;
     for layer in &mut s.doc_mut()?.layers {
         if layer.name.eq_ignore_ascii_case(name) {
@@ -23,7 +34,6 @@ pub(super) fn run(s: &mut Session, p: &Value) -> Result<Value> {
             "locked" => layer.locked = !layer.locked,
             // Match layer.set: freezing the current layer is forbidden.
             "frozen" if layer.name.eq_ignore_ascii_case(&current) && !layer.frozen => {
-                skipped = true;
                 continue;
             }
             "frozen" => layer.frozen = !layer.frozen,

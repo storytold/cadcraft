@@ -46,3 +46,19 @@ fn invalid_property_leaves_layers_unchanged() {
     assert!(s.execute("layer.invertothers", &json!({"name":"0","property":"plot"})).is_err());
     assert_eq!(s.execute("layer", &json!({})).unwrap(), before);
 }
+
+#[test]
+fn no_change_inversion_does_not_record_undo() {
+    let mut s = Session::new();
+
+    s.execute("layer.set", &json!({"name":"Defpoints","locked":true})).unwrap();
+    assert!(s.doc().unwrap().layer("Defpoints").unwrap().locked);
+
+    let result = s.execute("layer.invertothers", &json!({"name":"Defpoints","property":"frozen"})).unwrap();
+
+    assert_eq!(result["changed"], 0);
+    assert_eq!(result["currentLayerSkipped"], true);
+
+    s.execute("undo", &json!({})).unwrap();
+    assert!(!s.doc().unwrap().layer("Defpoints").unwrap().locked);
+}
