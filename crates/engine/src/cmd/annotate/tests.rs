@@ -100,6 +100,35 @@ fn dimregen_refreshes_stale_dimension_origins_read_from_dxf() {
 }
 
 #[test]
+fn dimregen_keeps_a_standard_dxf_diameter_across_its_circle() {
+    // Original fixture using the standard single centre reference, without CADCraft xdata.
+    let dxf = "0\nSECTION\n2\nENTITIES\n\
+               0\nCIRCLE\n5\n10\n10\n0\n20\n10\n40\n10\n\
+               0\nDIMENSION\n5\n11\n10\n-10\n20\n0\n70\n3\n15\n10\n25\n0\n42\n20\n\
+               0\nENDSEC\n0\nSECTION\n2\nOBJECTS\n\
+               0\nDIMASSOC\n5\n12\n100\nAcDbDimAssoc\n330\n11\n90\n2\n\
+               1\nAcDbOsnapPointRef\n72\n3\n331\n10\n\
+               0\nENDSEC\n0\nEOF\n";
+    let drawing = cadcraft_io::read_dxf(dxf.as_bytes()).unwrap();
+    let mut s = Session::new();
+    s.open_drawing(drawing, "stale-diameter.dxf", None);
+    let handle = Handle(0x11);
+    let stale = dim(&s, handle);
+    assert_eq!(stale.assoc.len(), 2);
+    assert!(stale.assoc.iter().all(|link| link.handle == Handle(0x10)));
+
+    assert_eq!(s.execute("dimregen", &json!({})).unwrap()["updated"], 1);
+    let refreshed = dim(&s, handle);
+    assert!((refreshed.measurement - 20.0).abs() < 1e-9, "diameter was {}", refreshed.measurement);
+    assert!(near(refreshed.defpt.xy(), Vec2::new(-10.0, 10.0)));
+    assert!(near(refreshed.p15.xy(), Vec2::new(10.0, 10.0)));
+    assert_eq!(refreshed.assoc, stale.assoc);
+    assert_eq!(s.execute("dimregen", &json!({})).unwrap()["updated"], 0);
+    s.undo().unwrap();
+    assert_eq!(dim(&s, handle), stale);
+}
+
+#[test]
 fn dimregen_leaves_links_that_need_a_viewport_projection_in_place() {
     let mut model = Session::new();
     let line = line(&mut model, [0.0, 0.0], [10.0, 0.0]);
