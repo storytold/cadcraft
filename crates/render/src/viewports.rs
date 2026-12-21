@@ -100,7 +100,7 @@ pub fn viewport_content(d: &Drawing, space: &Space, handle: Handle, area: Bounds
 /// `area` (the clip's bounds on paper) picks the model objects to draw, and the objects inside
 /// blocks: those that cannot reach it are not built (#1719).
 fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bounds2, clip: &Clip, unit_mm: f64) {
-    if b.list.expanded >= MAX_BLOCK_EXPANSION || !vp.on {
+    if !vp.on {
         return;
     }
     // A spent build draws nothing more: once its list says so, the model is not scanned (and its
@@ -131,6 +131,18 @@ fn contents(b: &mut Builder, d: &Drawing, vp: &cadcraft_doc::Viewport, area: Bou
     let cull_win = if Bounds2::from_points(win.corners().map(|c| xf.apply(c))).contains_box(&area) { win } else { Bounds2::EMPTY };
     // Whether any linetype of the drawing is decorated: the same for every chunk of the build.
     let decorated = d.linetypes.iter().any(crate::decorated);
+    // The block budget is spent: nothing more is built. A viewport with model objects in its window
+    // marks the list, as a visit past the budget would have (a budget used up exactly has not
+    // yet); one that shows none of them leaves nothing out. Objects are matched by their box, so a
+    // viewport whose only objects are hidden (a frozen layer) is marked too: it errs towards saying so.
+    if b.list.expanded >= MAX_BLOCK_EXPANSION {
+        let cull = Cull::with(d, cull_win, &xf, decorated);
+        if d.model.iter().any(|me| seen(&cull, me, &win)) {
+            b.list.truncated = true;
+            b.list.left_out = true;
+        }
+        return;
+    }
     // PSLTSCALE on: model-space dashes are scaled so they measure the same on paper as in
     // paper space, whatever the viewport scale.
     let lt_factor = if d.header.i64("PSLTSCALE", 1) != 0 { 1.0 / s } else { 1.0 };

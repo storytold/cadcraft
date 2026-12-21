@@ -3579,6 +3579,45 @@ fn the_block_budget_leaves_contents_out_exactly_past_its_limit() {
     assert!(past.truncated && past.left_out, "one visit past the budget");
 }
 
+/// A viewport that comes after a block budget used up exactly has nothing left to show its model
+/// with: the list says so, and not for a viewport that shows nothing (#4110). The existing test
+/// in the io crate has the same for a follow-up viewport whose window is empty.
+#[test]
+fn a_viewport_after_the_block_budget_leaves_its_model_out_and_says_so() {
+    let layout = |model: bool, on: bool| {
+        let mut d = if model { sample() } else { Drawing::new_imperial() };
+        d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+        let paper = Space::Paper("Layout1".into());
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+        d.add(&paper, Common::default(), EntityKind::Insert(ins)).unwrap();
+        let mut v = vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::new(5.0, 5.0), 20.0, 2);
+        v.on = on;
+        d.add(&paper, Common::default(), EntityKind::Viewport(v)).unwrap();
+        build(&d, &paper, &Options::default())
+    };
+    let shown = layout(true, true);
+    assert!(shown.expanded == MAX_BLOCK_EXPANSION, "{} visits", shown.expanded);
+    assert!(shown.truncated && shown.left_out, "the model seen through the viewport is left out");
+    let empty = layout(false, true);
+    assert!(!empty.truncated && !empty.left_out, "a viewport over an empty model leaves nothing out");
+    // Its window misses the model: the line is at the origin, the viewport 1000 units away.
+    let far = {
+        let mut d = sample();
+        d.blocks.insert("B".into(), std::sync::Arc::new(cadcraft_doc::Block::new("B")));
+        let paper = Space::Paper("Layout1".into());
+        let EntityKind::Insert(mut ins) = insert_of("B") else { panic!("an insert") };
+        (ins.cols, ins.rows) = (10_000, u32::try_from(MAX_BLOCK_EXPANSION / 10_000).unwrap());
+        d.add(&paper, Common::default(), EntityKind::Insert(ins)).unwrap();
+        let v = vp(Vec2::new(5.0, 5.0), 20.0, 20.0, Vec2::new(1000.0, 1000.0), 20.0, 2);
+        d.add(&paper, Common::default(), EntityKind::Viewport(v)).unwrap();
+        build(&d, &paper, &Options::default())
+    };
+    assert!(far.expanded == MAX_BLOCK_EXPANSION && !far.truncated && !far.left_out, "a viewport whose window has no objects");
+    let off = layout(true, false);
+    assert!(!off.truncated && !off.left_out, "a viewport that is off leaves nothing out");
+}
+
 fn point_at(x: f64) -> EntityKind {
     EntityKind::Point(cadcraft_doc::Point { p: Vec3::new(x, 0.0, 0.0), angle: 0.0 })
 }
