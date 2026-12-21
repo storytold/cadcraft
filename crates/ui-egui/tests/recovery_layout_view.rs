@@ -62,7 +62,8 @@ fn first_frame(app: &mut CadApp, ctx: &egui::Context) {
     };
     app.before_input(ctx);
     app.logic(ctx);
-    let _ = ctx.run_ui(input, |ui| app.ui(ui));
+    let mut output = ctx.run_ui(input, |ui| app.ui(ui));
+    output.textures_delta.clear(); // no renderer here
 }
 
 /// Wait for a drawing read in the background (as the desktop build reads OPEN's file).
