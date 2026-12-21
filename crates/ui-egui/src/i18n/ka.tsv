@@ -1560,3 +1560,5 @@ menu	View	ხედი
 	Keep my aliases	ჩემი ფსევდონიმების შენარჩუნება
 	{n} more warnings; see the command line.	კიდევ {n} გაფრთხილება; იხილეთ ბრძანების სტრიქონი.
 	Drawing list	ნახაზების სია
+	Scroll tabs left	ჩანართების გადაადგილება მარცხნივ
+	Scroll tabs right	ჩანართების გადაადგილება მარჯვნივ

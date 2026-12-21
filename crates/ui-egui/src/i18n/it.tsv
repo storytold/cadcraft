@@ -1455,3 +1455,5 @@ menu	Modify	Edita
 	Tag: {tag}	Etichetta: {tag}
 	Values typed at the command line work too	Anche i valori digitati nella riga di comando vengono accettati
 	Drawing list	Elenco disegni
+	Scroll tabs left	Scorri le schede a sinistra
+	Scroll tabs right	Scorri le schede a destra

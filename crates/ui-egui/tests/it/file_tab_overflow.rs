@@ -1,6 +1,6 @@
 //! With many drawings open, every drawing stays reachable from the file tab bar (#4427): the tabs
 //! narrow down to a minimum, then a drawing list at the right end holds all of them, and the
-//! current drawing always has its tab in view, also after Ctrl+Tab.
+//! current drawing has its tab in view whenever it changes, also after Ctrl+Tab.
 
 use cadcraft_engine::Session;
 use cadcraft_ui_egui::{CadApp, Services};
@@ -124,10 +124,10 @@ fn the_list_shows_the_unsaved_mark() {
     assert_eq!(h.get_all_by_role_and_label(Role::Button, &title(28)).count(), 1, "a saved drawing has no mark");
 }
 
-/// Painted texts: what they say and where.
-fn texts(shape: &Shape, out: &mut Vec<(String, Rect)>) {
+/// Painted texts: what they say, where, and whether they were cut short.
+fn texts(shape: &Shape, out: &mut Vec<(String, Rect, bool)>) {
     match shape {
-        Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect())),
+        Shape::Text(t) => out.push((t.galley.text().to_string(), t.visual_bounding_rect(), t.galley.elided)),
         Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
         _ => {}
     }
@@ -145,7 +145,7 @@ fn a_narrow_tab_keeps_the_unsaved_mark_inside_it() {
     for s in &h.output().shapes {
         texts(&s.shape, &mut found);
     }
-    let mark = found.iter().find(|(t, r)| t == "*" && tab.contains_rect(*r));
+    let mark = found.iter().find(|(t, r, _)| t == "*" && tab.contains_rect(*r));
     assert!(mark.is_some(), "the mark is not inside the tab {tab:?}: {found:?}");
 }
 
@@ -221,4 +221,236 @@ fn start_new_and_the_tab_menu_still_work_with_the_list() {
     h.get_by_role_and_label(Role::Tab, &title(shown)).click_secondary();
     h.run_steps(3);
     assert!(h.query_by_label("Close All Other Drawings").is_some());
+}
+
+/// The drawings that have a tab in the bar, in order.
+fn visible(h: &Harness<'_, CadApp>, count: usize) -> Vec<usize> {
+    (0..count).filter(|i| has_tab(h, *i)).collect()
+}
+
+fn arrow_disabled(h: &Harness<'_, CadApp>, label: &str) -> bool {
+    h.get_by_label(label).accesskit_node().is_disabled()
+}
+
+const LEFT: &str = "Scroll tabs left";
+const RIGHT: &str = "Scroll tabs right";
+
+#[test]
+fn the_scroll_arrows_show_only_when_the_tabs_overflow() {
+    let few = harness(5);
+    assert!(few.query_by_label(LEFT).is_none() && few.query_by_label(RIGHT).is_none(), "arrows with room for every tab");
+    assert!(few.query_by_label("Drawing list").is_none());
+    let many = harness(30);
+    assert!(many.query_by_label(LEFT).is_some() && many.query_by_label(RIGHT).is_some(), "no arrows with tabs out of sight");
+    assert!(many.query_by_label("Drawing list").is_some(), "the list stays at the right end");
+}
+
+#[test]
+fn the_arrows_shift_the_run_by_one_tab_without_switching_drawings() {
+    let mut h = harness(30);
+    let before = visible(&h, 30);
+    assert_eq!(*before.last().unwrap(), 29, "the current drawing ends the run");
+    h.get_by_label(LEFT).click();
+    h.run_steps(3);
+    let after = visible(&h, 30);
+    assert_eq!(h.state().session.active, 29, "scrolling switched drawings");
+    assert_eq!(after.len(), before.len());
+    assert_eq!(after[0] + 1, before[0], "one tab to the left");
+    assert!(!after.contains(&29), "the current tab scrolled out of sight");
+    h.get_by_label(RIGHT).click();
+    h.run_steps(3);
+    assert_eq!(visible(&h, 30), before, "one tab to the right, back where it was");
+    assert_eq!(h.state().session.active, 29);
+}
+
+#[test]
+fn the_arrows_are_dimmed_and_inert_at_the_ends_of_the_run() {
+    let mut h = harness(30);
+    let at_end = visible(&h, 30);
+    assert!(arrow_disabled(&h, RIGHT), "nothing more to the right");
+    assert!(!arrow_disabled(&h, LEFT));
+    h.get_by_label(RIGHT).click();
+    h.run_steps(3);
+    assert_eq!(visible(&h, 30), at_end, "the dimmed arrow scrolled");
+    assert_eq!(h.state().session.active, 29);
+    h.state_mut().run("document.switch", json!({ "index": 0 })).unwrap();
+    h.run_steps(3);
+    let at_start = visible(&h, 30);
+    assert_eq!(at_start[0], 0);
+    assert!(arrow_disabled(&h, LEFT), "nothing more to the left");
+    assert!(!arrow_disabled(&h, RIGHT));
+    h.get_by_label(LEFT).click();
+    h.run_steps(3);
+    assert_eq!(visible(&h, 30), at_start, "the dimmed arrow scrolled");
+    assert_eq!(h.state().session.active, 0);
+}
+
+#[test]
+fn a_new_current_drawing_still_brings_its_tab_into_view_after_scrolling() {
+    let ctrl = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND };
+    let mut h = harness(30);
+    for _ in 0..3 {
+        h.get_by_label(LEFT).click();
+        h.run_steps(3);
+    }
+    assert!(!has_tab(&h, 29), "the current tab is scrolled out of sight");
+    // document.switch to a hidden drawing.
+    assert!(!has_tab(&h, 2));
+    h.state_mut().run("document.switch", json!({ "index": 2 })).unwrap();
+    h.run_steps(3);
+    assert!(has_tab(&h, 2), "document.switch to a hidden drawing leaves its tab out of sight");
+    // Ctrl+Tab, after scrolling away again.
+    for _ in 0..3 {
+        h.get_by_label(RIGHT).click();
+        h.run_steps(3);
+    }
+    assert!(!has_tab(&h, 2));
+    h.key_press_modifiers(ctrl, Key::Tab);
+    h.run_steps(3);
+    assert_eq!(h.state().session.active, 3);
+    assert!(has_tab(&h, 3), "Ctrl+Tab to a hidden drawing leaves its tab out of sight");
+    // Clicking a tab of the run.
+    let shown = visible(&h, 30);
+    let target = shown[shown.len() / 2];
+    h.get_by_role_and_label(Role::Tab, &title(target)).click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.active, target);
+    assert!(has_tab(&h, target));
+}
+
+const LONG: &str = "A rather long drawing name that cannot fit the drawing list even when it is wide.dwg";
+
+#[test]
+fn the_list_keeps_the_unsaved_mark_after_a_name_that_is_cut_short() {
+    let mut h = harness(30);
+    h.state_mut().run("circle", json!({"center": [0, 0], "radius": 1})).unwrap();
+    h.state_mut().session.docs[29].title = LONG.into();
+    h.run_steps(3);
+    h.get_by_label("Drawing list").click();
+    h.run_steps(3);
+    let label = format!("{LONG}*");
+    h.get_all_by_role_and_label(Role::Button, &label).last().expect("the entry").scroll_to_me();
+    h.run_steps(3);
+    let entry = h.get_all_by_role_and_label(Role::Button, &label).last().unwrap().rect();
+    let mut found = Vec::new();
+    for s in &h.output().shapes {
+        texts(&s.shape, &mut found);
+    }
+    let name = found.iter().find(|(t, r, _)| t.starts_with("A rather") && entry.contains_rect(*r)).expect("the entry's name");
+    assert!(name.2, "the name is not cut short inside the entry");
+    let mark = found.iter().find(|(t, r, _)| t == "*" && entry.contains_rect(*r));
+    assert!(mark.is_some_and(|(_, r, _)| r.left() >= name.1.right() - 1.0), "the mark is missing or not after the name: {found:?}");
+}
+
+#[test]
+fn the_list_shows_the_full_name_on_hover_when_it_is_cut_short() {
+    let mut h = harness(30);
+    h.state_mut().session.docs[28].title = LONG.into();
+    h.run_steps(3);
+    h.get_by_label("Drawing list").click();
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::Button, LONG).last().expect("the entry").scroll_to_me();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Label, LONG).is_none(), "a tooltip before any hover");
+    h.get_all_by_role_and_label(Role::Button, LONG).last().unwrap().hover();
+    h.run_steps(8);
+    assert!(h.query_by_role_and_label(Role::Label, LONG).is_some(), "no tooltip with the full name");
+}
+
+/// Scroll the run left three tabs: the current drawing (the last one) is out of sight.
+fn scrolled_away(h: &mut Harness<'_, CadApp>) {
+    for _ in 0..3 {
+        h.get_by_label(LEFT).click();
+        h.run_steps(3);
+    }
+    assert!(!has_tab(h, 29), "the current tab is scrolled out of sight");
+}
+
+#[test]
+fn the_current_tab_stays_in_view_when_the_window_narrows_or_widens() {
+    let mut h = harness(30);
+    h.set_size(vec2(700.0, 760.0));
+    h.run_steps(4);
+    assert!(has_tab(&h, 29), "narrowing the window hid the current tab");
+    h.set_size(vec2(3000.0, 760.0));
+    h.run_steps(4);
+    assert!(has_tab(&h, 29) && h.query_by_label("Drawing list").is_none(), "every tab fits");
+    h.state_mut().run("document.switch", json!({ "index": 11 })).unwrap();
+    h.run_steps(3);
+    h.set_size(vec2(WIDTH, 760.0));
+    h.run_steps(4);
+    assert!(has_tab(&h, 11), "overflowing again hid the current tab");
+}
+
+#[test]
+fn the_current_tab_stays_in_view_when_the_window_changes_after_scrolling() {
+    // Scrolled away by the arrows, then the window widens until everything fits and narrows again:
+    // the run follows the current drawing as soon as it is no longer held off.
+    let mut h = harness(30);
+    scrolled_away(&mut h);
+    h.set_size(vec2(3000.0, 760.0));
+    h.run_steps(4);
+    h.set_size(vec2(WIDTH, 760.0));
+    h.run_steps(4);
+    assert!(has_tab(&h, 29), "the current tab stayed out of sight after the tabs had all fitted");
+    // Scrolled away and back over the current tab: it is no longer held off, so narrowing the window
+    // keeps it in view.
+    let mut h = harness(30);
+    h.get_by_label(LEFT).click();
+    h.run_steps(3);
+    h.get_by_label(RIGHT).click();
+    h.run_steps(3);
+    assert!(has_tab(&h, 29));
+    h.set_size(vec2(700.0, 760.0));
+    h.run_steps(4);
+    assert!(has_tab(&h, 29), "narrowing the window hid the current tab after scrolling back over it");
+}
+
+#[test]
+fn closing_the_current_drawing_after_scrolling_shows_the_one_that_takes_over() {
+    let mut h = harness(30);
+    scrolled_away(&mut h);
+    h.state_mut().run("close", json!({ "index": 29 })).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.active, 28);
+    assert!(has_tab(&h, 28), "the drawing that became current has no tab in view");
+}
+
+#[test]
+fn closing_another_drawing_after_scrolling_leaves_the_run_alone() {
+    let mut h = harness(30);
+    scrolled_away(&mut h);
+    let before = visible(&h, 30);
+    h.state_mut().run("close", json!({ "index": 0 })).unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().session.active, 28, "still the same drawing, one index lower");
+    assert!(!has_tab(&h, 29) && !has_tab(&h, 0));
+    // The run keeps its place by position: the same slots are shown, now one drawing further on
+    // because drawing 0 is gone.
+    assert_eq!(visible(&h, 30), before.iter().map(|i| i + 1).collect::<Vec<_>>());
+}
+
+#[test]
+fn picking_the_current_drawing_in_the_list_brings_its_tab_into_view() {
+    let mut h = harness(30);
+    scrolled_away(&mut h);
+    h.get_by_label("Drawing list").click();
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::Button, &title(29)).last().expect("the entry").scroll_to_me();
+    h.run_steps(3);
+    h.get_all_by_role_and_label(Role::Button, &title(29)).last().unwrap().click();
+    h.run_steps(5);
+    assert_eq!(h.state().session.active, 29);
+    assert!(has_tab(&h, 29), "picking the current drawing left its tab out of sight");
+}
+
+#[test]
+fn ctrl_shift_tab_to_a_visible_drawing_does_not_move_the_tabs() {
+    let ctrl = if cfg!(target_os = "macos") { Modifiers::CTRL } else { Modifiers::COMMAND };
+    let mut h = harness(30);
+    let before = visible(&h, 30);
+    h.key_press_modifiers(ctrl | Modifiers::SHIFT, Key::Tab);
+    h.run_steps(3);
+    assert_eq!(h.state().session.active, 28);
+    assert_eq!(visible(&h, 30), before, "the tabs moved although drawing 28's tab was in view");
 }

@@ -1899,3 +1899,5 @@ menu	Draw	ציור
 menu	Modify	שינוי
 menu	View	תצוגה
 	Drawing list	רשימת שרטוטים
+	Scroll tabs left	גלול לשוניות שמאלה
+	Scroll tabs right	גלול לשוניות ימינה
