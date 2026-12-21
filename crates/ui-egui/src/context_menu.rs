@@ -98,6 +98,16 @@ pub fn entries(app: &CadApp) -> Vec<Vec<Entry>> {
     if let Some(last) = app.session.last_command.as_deref().and_then(find_command) {
         let label = crate::tf!("Repeat {command}", command = last.id.to_ascii_uppercase());
         first.push(Entry::Item { label, id: last.id.to_string(), shortcut: None, enabled: crate::clipboard::offered(&app.session, last) });
+    } else if let Some(last) = app.session.last_command.as_deref()
+        && app.session.lisp_commands().iter().any(|c| c.eq_ignore_ascii_case(last))
+    {
+        // A command the drawing's LISP defines (also one named like an alias, which runs it first).
+        first.push(Entry::Item {
+            label: crate::tf!("Repeat {command}", command = last.to_uppercase()),
+            id: last.to_string(),
+            shortcut: None,
+            enabled: true,
+        });
     }
     let recent: Vec<Entry> = app
         .session

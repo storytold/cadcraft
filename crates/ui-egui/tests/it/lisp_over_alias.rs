@@ -4,7 +4,8 @@
 
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::EntityKind;
-use cadcraft_ui_egui::{CadApp, Services};
+use cadcraft_ui_egui::menus::Entry;
+use cadcraft_ui_egui::{CadApp, Services, context_menu};
 
 fn circles(app: &CadApp) -> usize {
     app.session.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Circle(_))).count()
@@ -31,4 +32,35 @@ fn starting_a_command_by_name_again_runs_the_lisp_command_too() {
     app.session.cmdline("(defun c:lt () (command \"_.CIRCLE\" '(0 0) 5) (princ))").unwrap();
     app.start("lt");
     assert_eq!(circles(&app), 1, "c:lt ran");
+}
+
+#[test]
+fn the_idle_menu_repeats_an_alias_named_lisp_command() {
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.cmdline("(defun c:ls () (command \"_.CIRCLE\" '(0 0) 5) (princ))").unwrap();
+    app.cmdline("ls");
+    assert_eq!(circles(&app), 1);
+    let repeat = context_menu::entries(&app)
+        .into_iter()
+        .flatten()
+        .find_map(|e| match e {
+            Entry::Item { label, id, enabled, .. } if label.starts_with("Repeat") => Some((label, id, enabled)),
+            _ => None,
+        })
+        .expect("a Repeat row");
+    assert_eq!(repeat, ("Repeat LS".to_string(), "ls".to_string(), true));
+    // The row starts the routine again.
+    app.start(&repeat.1);
+    assert_eq!(circles(&app), 2);
+}
+
+#[test]
+fn a_greek_word_in_another_case_runs_the_lisp_command_not_the_dialog() {
+    let _one = crate::alias_dialog::ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut app = CadApp::new(Session::new(), Services::default());
+    app.session.execute("aliasedit", &serde_json::json!({ "set": { "ΛΤ": "linetype" } })).unwrap();
+    app.session.cmdline("(defun c:ΛΤ () (command \"_.CIRCLE\" '(0 0) 5) (princ))").unwrap();
+    app.cmdline("λτ");
+    assert_eq!(circles(&app), 1, "c:ΛΤ ran");
+    app.session.execute("aliasedit", &serde_json::json!({ "clear": true })).unwrap();
 }

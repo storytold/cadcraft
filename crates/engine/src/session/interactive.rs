@@ -127,7 +127,14 @@ impl Session {
         if name.trim_start_matches('_').starts_with(['.', '-']) {
             return false;
         }
-        let lower = name.trim_start_matches(['_', '.', '-']).to_ascii_lowercase();
+        let mut lower = name.trim_start_matches(['_', '.', '-']).to_ascii_lowercase();
+        // The Greek word in another case or accent (λτ for c:ΛΤ) is the command the engine
+        // starts it as: those lookups fold ASCII only.
+        if self.lisp_command(&lower).is_none()
+            && let Some(greek) = self.greek_command_name(name)
+        {
+            lower = greek;
+        }
         find_command(&lower).is_none() && self.lisp_command(&lower).is_some()
     }
 
@@ -139,7 +146,13 @@ impl Session {
         }
         self.last_command = Some(lower.to_string());
         self.echo(format!("Command: {}", lower.to_ascii_uppercase()));
-        self.lisp_run_command(lower, f)
+        // Enter repeats this command, not the last one the routine ran itself.
+        self.lisp.repeat_as = Some(lower.to_string());
+        let started = self.lisp_run_command(lower, f);
+        if started.is_err() {
+            self.lisp.repeat_as = None;
+        }
+        started
     }
 
     /// Start a command as a program does: an AutoLISP `(command …)` cannot answer a dialog, so

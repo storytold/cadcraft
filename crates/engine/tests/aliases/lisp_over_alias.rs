@@ -79,3 +79,42 @@ fn a_built_in_command_name_and_a_dot_prefix_still_start_the_built_in_command() {
     s.cmdline("ls").unwrap();
     assert_eq!(lines(&s), 1, "plain ls is the routine");
 }
+
+#[test]
+fn repeating_an_alias_named_routine_runs_the_routine_again() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.cmdline(&defun_circle("ls")).unwrap();
+    s.cmdline("ls").unwrap();
+    assert_eq!(s.last_command.as_deref(), Some("ls"), "the CIRCLE the routine ran is not what repeats");
+    // Enter on an empty line.
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    assert_eq!(circles(&s), 2, "c:ls ran again");
+}
+
+#[test]
+fn a_routine_that_waits_for_a_point_repeats_as_itself_once_it_ends() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.cmdline("(defun c:ls () (command \"_.CIRCLE\" (getpoint \"Centre: \") 5) (princ))").unwrap();
+    s.cmdline("ls").unwrap();
+    assert!(s.running.is_some() || s.prompting(), "the routine waits for its point");
+    s.cmdline("1,1").unwrap();
+    assert_eq!(circles(&s), 1);
+    assert_eq!(s.last_command.as_deref(), Some("ls"));
+}
+
+#[test]
+fn a_greek_word_in_another_case_has_the_precedence_the_engine_gives_it() {
+    let _one = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = Session::new();
+    s.execute("aliasedit", &json!({ "set": { "ΛΤ": "linetype" } })).unwrap();
+    s.cmdline(&defun_circle("ΛΤ")).unwrap();
+    // The interface asks this before it routes the typed word to a dialog.
+    assert!(s.lisp_command_beats_alias("λτ"));
+    assert!(s.lisp_command_beats_alias("ΛΤ"));
+    s.cmdline("λτ").unwrap();
+    assert_eq!(circles(&s), 1, "c:ΛΤ ran, not LINETYPE");
+    s.execute("aliasedit", &json!({ "clear": true })).unwrap();
+}

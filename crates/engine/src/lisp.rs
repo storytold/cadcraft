@@ -136,6 +136,9 @@ pub struct LispState {
     run: Option<Box<Run>>,
     /// A routine runs, from its start to its end (also while its machine is out of `run`).
     active: bool,
+    /// The name a routine started by typing its `c:` command repeats as: once the routine ends, that
+    /// is the last command again, whatever commands the routine ran (#4193).
+    pub(crate) repeat_as: Option<String>,
     /// The running routine's own undo steps (also while its machine is out of `run`).
     steps: RoutineSteps,
     /// Files loaded by APPLOAD, by name, for `(load name)` where there is no file system.
@@ -605,6 +608,9 @@ impl Session {
     /// The routine finished: print its value (command-line expressions), record its undo step.
     fn lisp_end(&mut self, result: std::result::Result<Value, String>) {
         let Some(mut run) = self.lisp.run.take() else { return };
+        if let Some(name) = self.lisp.repeat_as.take() {
+            self.last_command = Some(name);
+        }
         let (deferred, handler) = (run.deferred, run.handler);
         self.lisp.active = false;
         let steps = std::mem::take(&mut self.lisp.steps);
