@@ -161,6 +161,28 @@ fn include_blocks_reaches_the_definitions_of_selected_references() {
     assert!(definition_lines(&s, "INNER").iter().all(|c| c.color == Color::Index(1)));
 }
 
+/// Include blocks changes the one definition, so an instance that was not selected shows the change
+/// too: the selected reference and the unselected one name the same block.
+#[test]
+fn include_blocks_changes_the_definition_an_unselected_instance_also_shows() {
+    let mut s = Session::new();
+    let inner = line(&mut s, 0);
+    override_all(&mut s, inner);
+    s.execute("block", &json!({ "name": "SHARED", "base": [0, 0], "handles": hex(&[inner]), "keep": "delete" })).unwrap();
+    let selected = h(&s.execute("insert", &json!({ "name": "SHARED", "at": [20, 0] })).unwrap()["handle"]);
+    let unselected = h(&s.execute("insert", &json!({ "name": "SHARED", "at": [40, 0] })).unwrap()["handle"]);
+    s.set_selection(Vec::new());
+    let unselected_before = common(&s, unselected);
+    assert_eq!(block_override_color(&s, "SHARED"), vec![Color::Index(1)]);
+
+    let r = s.execute("setbylayer", &json!({ "handles": hex(&[selected]), "includeBlocks": true })).unwrap();
+    assert_eq!(r["changedInBlocks"], 1, "{r}");
+    assert!(definition_lines(&s, "SHARED").iter().all(is_by_layer), "the shared definition changed");
+    assert_eq!(common(&s, unselected), unselected_before, "the unselected reference itself was not selected");
+    let EntityKind::Insert(i) = &s.doc().unwrap().entity(unselected).unwrap().kind else { panic!("not an insert") };
+    assert_eq!(i.block, "SHARED", "it still shows the changed definition");
+}
+
 #[test]
 fn a_reference_on_a_locked_layer_keeps_its_block_as_it_is() {
     let mut s = Session::new();
