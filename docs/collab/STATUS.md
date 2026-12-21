@@ -1842,3 +1842,26 @@
   пуш с workflow-файлами не повторялся (§5.68). Docs-коммит поверх `a17b1a58` — в
   `feat/collab-adapter-cadcraft` и truth `collab/integration`; форк `copoka/cadcraft`
   запушен (feat, collab/integration, fix); #3937/#4091 `MERGEABLE` на новых головах.
+
+## 5.70 — 2026-12-21 — дрейф `main` `cd89b9f8` сведён в #3937 и #4091
+
+- `origin/main` `cd89b9f8` (+8 после `2153990b`: menubar/Alt-tap #3836, fast
+  drag release #4330, PDF import picker #4215; 11 файлов +675/−9, `.github` не
+  менялся, `Cargo.toml`/`Cargo.lock` не тронуты). `merge-tree --write-tree` rc=0
+  для обеих форк-голов `decd79b6`/`0ecdbc8c`.
+- `feat/collab-adapter-cadcraft`: merge `--no-ff` `fbbca44c` (родители
+  `decd79b6`, `cd89b9f8`); `.github` diff к форк-голове пуст; пины `83724dbd`
+  не тронуты; `merge-tree HEAD origin/main` rc=0, behind 0.
+- `fix/rename-cascade`: merge `--no-ff` `5a3b49c1` (родители `0ecdbc8c`,
+  `cd89b9f8`); `.github` diff к форк-голове пуст; пины/`Cargo.toml` не тронуты;
+  merge-tree rc=0, behind 0.
+- Гейт `agents` (env §5.44: `umask 022`, `CARGO_INCREMENTAL=0`,
+  `CARGO_BUILD_JOBS=4`, `CRAFT_FONTS_DIR=/home/markin/craft-fonts`,
+  `CRAFT_I18N_DIR=/home/markin/build/i18n-9fa32aec`): `cargo xtask ci` на
+  `fbbca44c` — 8/8 (fmt, clippy, test, collab, i18n, assets, layers, wasm),
+  nextest 7655 passed, 24 skipped, 0 failed; на `5a3b49c1` — 7/7 (без
+  collab-шага), nextest 7375 passed, 24 skipped, 0 failed.
+- Пуш в форк `copoka/cadcraft`: feat, `collab/integration` (truth, ff на docs
+  head), `fix/rename-cascade`; #3937/#4091 `MERGEABLE` на новых головах.
+  `.github` веток оставлен как в форк-головах; восстановление к main парковано
+  (`cadcraft-3937-4091-restore-github-20261221`, recheck 2026-12-24).
