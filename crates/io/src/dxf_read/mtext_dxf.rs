@@ -106,6 +106,12 @@ pub(crate) fn before_columns(tags: &[Tag]) -> &[Tag] {
     tags.get(..end).unwrap_or(tags)
 }
 
+/// The MTEXT's own groups before its columns, without the ones inside application-defined
+/// (`102 {...`) groups, which may hold any code.
+pub(crate) fn own_values(tags: &[Tag]) -> Vec<&Tag> {
+    super::common::outside_app(before_columns(tags)).map(|(_, t)| t).collect()
+}
+
 fn finite(v: f64) -> f64 {
     if v.is_finite() { v } else { 0.0 }
 }

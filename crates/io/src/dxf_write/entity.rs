@@ -369,8 +369,9 @@ fn write_text_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: boo
             // The defined height (46) and extents (42, 43) the file gave, while the text, style
             // and size are as read (#4182).
             let kept = d.foreign.kept.get(&e.handle);
-            let sized: &[(usize, Vec<cadcraft_doc::RawTag>)] =
-                kept.filter(|k| k.fingerprint == crate::dxf_kept::mtext_fingerprint(t)).map_or(&[], |k| k.parts.as_slice());
+            let sized: &[(usize, Vec<cadcraft_doc::RawTag>)] = kept
+                .filter(|k| k.fingerprint == crate::dxf_kept::mtext_fingerprint(t, d.text_styles.by_name(&t.style)))
+                .map_or(&[], |k| k.parts.as_slice());
             let sized_tags = sized.iter().flat_map(|(_, g)| g.iter());
             // (Columns write the entity's 46 themselves.)
             w.t.extend(sized_tags.clone().filter(|g| g.code == 46 && t.columns.is_none()).map(crate::dxf_raw::tag));
@@ -773,11 +774,13 @@ fn write_hatch_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         let edges = d.foreign.kept.get(&e.handle).filter(|k| {
             k.fingerprint == crate::dxf_kept::hatch_fingerprint(h) && crate::dxf_kept::fits_target(d.foreign.kept_version.as_deref(), cx.target)
         });
+        // The retained loops are in loop order: one pass over them, not a search for each loop.
+        let mut retained = edges.into_iter().flat_map(|k| k.parts.iter()).peekable();
         for (index, l) in h.loops.iter().enumerate() {
             // Polyline (2), External (1) from `outer`, and Textbox (8) and Outermost (16) as read.
             let derived = if keep_derived { l.boundary_flags.unwrap_or(0) & 4 } else { 0 };
             let flags = 2 | i64::from(l.outer) | (l.boundary_flags.unwrap_or(0) & (8 | 16)) | derived;
-            if let Some((_, groups)) = edges.and_then(|k| k.parts.iter().find(|(i, _)| *i == index)) {
+            if let Some((_, groups)) = retained.next_if(|(i, _)| *i == index) {
                 w.i(92, flags & !2);
                 w.t.extend(groups.iter().map(crate::dxf_raw::tag));
             } else {

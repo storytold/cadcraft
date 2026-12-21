@@ -156,6 +156,30 @@ fn kept_groups_point_at_the_records_of_the_saved_file() {
 }
 
 #[test]
+fn changing_the_multileader_style_drops_the_landing_gap_it_made_stale() {
+    let mut d = cadcraft_io::read_dxf(patched_source().as_bytes()).unwrap();
+    // The multileader is as read; the style it names is what changed.
+    d.mleader_styles.iter_mut().find(|s| s.name == "Callout").unwrap().landing_gap = 0.5;
+    let recs = records(&save(&d));
+    let g = record(&recs, "MULTILEADER");
+    assert_eq!(numbers(g, 145), vec![0.5], "the style's landing gap, not the one read");
+}
+
+#[test]
+fn a_pointer_that_is_no_handle_is_not_written_as_null() {
+    let source = patched_source();
+    let mut lines: Vec<String> = source.lines().map(str::to_string).collect();
+    let start = (1..lines.len()).find(|&i| lines[i].trim() == "MULTILEADER" && lines[i - 1].trim() == "0").unwrap();
+    let at = (start..lines.len()).find(|&i| (i - start) % 2 == 1 && lines[i].trim() == "340").unwrap();
+    lines[at + 1] = "NOT-A-HANDLE".to_string();
+    let d = cadcraft_io::read_dxf((lines.join("\n") + "\n").as_bytes()).unwrap();
+    let recs = records(&save(&d));
+    let g = record(&recs, "MULTILEADER");
+    assert_ne!(numbers(g, 174).first(), Some(&(ATTACHMENT as f64)), "written from the model, whose pointers are real");
+    assert!(g.iter().filter(|(c, _)| *c == 340).all(|(_, v)| v != "0"), "no null style pointer: {g:?}");
+}
+
+#[test]
 fn an_edited_multileader_is_written_from_the_model() {
     let mut d = cadcraft_io::read_dxf(patched_source().as_bytes()).unwrap();
     edit_mleader(&mut d, |m| m.dogleg += 1.0);

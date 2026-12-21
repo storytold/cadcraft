@@ -11,7 +11,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
 use cadcraft_doc::foreign::KeptGroups;
-use cadcraft_doc::{Hatch, MLeader, MText, RawTag};
+use cadcraft_doc::{Drawing, Hatch, MLeader, MText, RawTag, TextStyle};
 use craft_dxf::{Tag, Version};
 
 fn raw(t: &Tag) -> RawTag {
@@ -24,11 +24,13 @@ fn finish(h: DefaultHasher) -> u64 {
 
 /// The model fields an MTEXT's defined height and extents (groups 46, 42, 43) depend on. The
 /// insertion point, rotation and attachment do not change them, so a moved or rotated text keeps
-/// them.
-pub(crate) fn mtext_fingerprint(t: &MText) -> u64 {
+/// them. `style` is the text style the MTEXT names, as the drawing has it: a style whose font or
+/// width factor changed lays the same text out differently.
+pub(crate) fn mtext_fingerprint(t: &MText, style: Option<&TextStyle>) -> u64 {
     let mut h = DefaultHasher::new();
     t.contents.hash(&mut h);
     t.style.hash(&mut h);
+    format!("{style:?}").hash(&mut h);
     for v in [t.height, t.width, t.line_spacing] {
         v.to_bits().hash(&mut h);
     }
@@ -53,26 +55,28 @@ pub(crate) fn hatch_fingerprint(hatch: &Hatch) -> u64 {
     finish(h)
 }
 
-/// A multileader's whole model.
-pub(crate) fn mleader_fingerprint(m: &MLeader) -> u64 {
+/// A multileader's whole model, and the multileader style it names (its landing gap is one of
+/// the groups kept).
+pub(crate) fn mleader_fingerprint(d: &Drawing, m: &MLeader) -> u64 {
     let mut h = DefaultHasher::new();
     format!("{m:?}").hash(&mut h);
+    format!("{:?}", d.mleader_styles.iter().find(|s| s.name.eq_ignore_ascii_case(&m.style))).hash(&mut h);
     finish(h)
 }
 
 /// An MTEXT's groups outside the model: its drawing direction (72) when it is not "by style"
 /// (5), which holds whatever is edited, and its defined height (46) and extents (42, 43), which
 /// hold while its text, style and size do. `tags` are the record's groups after the type.
-pub(crate) fn mtext_groups(tags: &[Tag], t: &MText) -> Option<KeptGroups> {
-    let own = crate::dxf_read::mtext_dxf::before_columns(tags);
-    let first = |code: i32| own.iter().find(|x| x.code == code);
+pub(crate) fn mtext_groups(tags: &[Tag], t: &MText, style: Option<&TextStyle>) -> Option<KeptGroups> {
+    let own = crate::dxf_read::mtext_dxf::own_values(tags);
+    let first = |code: i32| own.iter().copied().find(|x| x.code == code);
     let always: Vec<RawTag> = first(72).filter(|x| x.i64() != 5).map(raw).into_iter().collect();
     let sized: Vec<RawTag> = [46, 42, 43].into_iter().filter_map(first).map(raw).collect();
     if always.is_empty() && sized.is_empty() {
         return None;
     }
     let parts = if sized.is_empty() { Vec::new() } else { vec![(0, sized)] };
-    Some(KeptGroups { fingerprint: mtext_fingerprint(t), always, parts })
+    Some(KeptGroups { fingerprint: mtext_fingerprint(t, style), always, parts })
 }
 
 /// A hatch's boundary loops made of edges, some of them elliptic or spline (index and groups
@@ -95,18 +99,66 @@ pub(crate) fn hatch_groups(tags: &[Tag], h: &Hatch) -> Option<KeptGroups> {
 
 /// A multileader's own groups, after its `AcDbMLeader` marker and up to its xdata. None when it
 /// holds block attribute values (their ATTDEF handles are not remapped).
-pub(crate) fn mleader_groups(tags: &[Tag], m: &MLeader) -> Option<KeptGroups> {
+pub(crate) fn mleader_groups(tags: &[Tag], d: &Drawing, m: &MLeader) -> Option<KeptGroups> {
     let start = tags.iter().position(|t| t.code == 100 && t.str().trim() == "AcDbMLeader")? + 1;
     let rest = tags.get(start..)?;
     let own = rest.get(..rest.iter().position(|t| t.code >= 1000).unwrap_or(rest.len()))?;
     if own.iter().any(|t| t.code == 330 && t.str().trim() != "0") {
         return None;
     }
-    Some(KeptGroups { fingerprint: mleader_fingerprint(m), always: Vec::new(), parts: vec![(0, own.iter().map(raw).collect())] })
+    Some(KeptGroups { fingerprint: mleader_fingerprint(d, m), always: Vec::new(), parts: vec![(0, own.iter().map(raw).collect())] })
 }
 
 /// Whether groups read from a file of version `read` may be written to one of `target`: not to
 /// an older one, whose readers may not know their forms.
 pub(crate) fn fits_target(read: Option<&str>, target: Version) -> bool {
     read.and_then(Version::for_acadver).is_some_and(|v| v <= target)
+}
+
+#[cfg(test)]
+mod tests {
+    use cadcraft_doc::{AnnoScale, Common, Drawing, EntityKind, MLeader, Space};
+    use cadcraft_geom::Vec3;
+
+    /// The groups of the multileader's record in the text the DWG bridge converts, as lines.
+    fn bridge_attachment(d: &Drawing) -> Vec<String> {
+        let (text, _) = crate::dxf_write::dwg_bridge(d, craft_dxf::Version::R2018);
+        let lines: Vec<&str> = text.lines().map(str::trim).collect();
+        let start = (1..lines.len()).find(|&i| lines[i] == "MULTILEADER" && lines[i - 1] == "0").unwrap();
+        let end = start + lines[start..].iter().position(|l| *l == "ENDSEC").unwrap();
+        (start..end).filter(|i| (i - start) % 2 == 1 && lines[*i] == "174").map(|i| lines[i + 1].to_string()).collect()
+    }
+
+    #[test]
+    fn an_annotative_multileader_is_written_from_the_model_through_the_dwg_bridge() {
+        let mut d = Drawing::new_metric();
+        let m = MLeader {
+            leaders: vec![vec![Vec3::ZERO, Vec3::new(2.0, 3.0, 0.0)]],
+            landing: Vec3::new(5.0, 4.0, 0.0),
+            dogleg: 0.75,
+            text: None,
+            style: "Standard".into(),
+            arrow_size: 0.3,
+            spline: false,
+            block: None,
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::MLeader(m)).unwrap();
+        let opts = crate::SaveOptions { version: Some(craft_dxf::Version::R2018), binary: false };
+        let mut lines: Vec<String> = String::from_utf8(crate::write_with(&d, "x.dxf", &opts).unwrap()).unwrap().lines().map(str::to_string).collect();
+        let start = (1..lines.len()).find(|&i| lines[i].trim() == "MULTILEADER" && lines[i - 1].trim() == "0").unwrap();
+        let end = start + lines[start..].iter().position(|l| l.trim() == "ENDSEC").unwrap();
+        let at: Vec<usize> = (start..end).filter(|i| (i - start) % 2 == 1 && lines[*i].trim() == "174").collect();
+        for i in at {
+            lines[i + 1] = "6".into();
+        }
+        let mut d = crate::read_dxf((lines.join("\n") + "\n").as_bytes()).unwrap();
+        let kept = bridge_attachment(&d);
+        assert!(!kept.is_empty() && kept.iter().all(|v| v == "6"), "unedited, the kept groups are written: {kept:?}");
+        // The bridge writes no annotation contexts, so no entity is planned as annotative: the
+        // multileader is written from its model all the same.
+        let h = d.model.iter().find(|e| matches!(e.kind, EntityKind::MLeader(_))).map(|e| e.handle).unwrap();
+        d.modify_entity(h, |e| e.common.anno_scales = vec![AnnoScale::unit()]).unwrap();
+        let annotative = bridge_attachment(&d);
+        assert!(annotative.iter().all(|v| v != "6"), "an annotative multileader keeps none of the source-scale groups: {annotative:?}");
+    }
 }

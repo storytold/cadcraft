@@ -102,11 +102,11 @@ impl Ctx {
     /// was read from a newer version than this file's, or names something this file has no
     /// record for: it is then written from the model.
     pub(super) fn mleader_kept(&self, d: &Drawing, e: &Entity, m: &MLeader) -> Option<Vec<Tag>> {
-        if self.anno.objs.contains_key(&e.handle) {
+        if self.anno.objs.contains_key(&e.handle) || cadcraft_doc::is_annotative(e) {
             return None;
         }
         let kept = d.foreign.kept.get(&e.handle)?;
-        if kept.fingerprint != crate::dxf_kept::mleader_fingerprint(m)
+        if kept.fingerprint != crate::dxf_kept::mleader_fingerprint(d, m)
             || !crate::dxf_kept::fits_target(d.foreign.kept_version.as_deref(), self.target)
         {
             return None;
@@ -118,10 +118,10 @@ impl Ctx {
                 out.push(crate::dxf_raw::tag(g));
                 continue;
             }
-            let old = Handle::parse_hex(g.value.trim()).filter(|h| h.0 != 0);
-            let new = match old {
-                None => "0".to_string(),
-                Some(h) => {
+            // A value that is no handle is no pointer to write: the model's groups stand.
+            let new = match Handle::parse_hex(g.value.trim())? {
+                Handle(0) => "0".to_string(),
+                h => {
                     let (kind, name) = d.foreign.targets.get(&h)?;
                     match kind.as_str() {
                         "LTYPE" => self.ltypes.get(name)?.clone(),

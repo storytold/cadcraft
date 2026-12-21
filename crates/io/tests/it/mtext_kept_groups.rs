@@ -115,6 +115,50 @@ fn keeping_mtext_groups_sets_no_version() {
 }
 
 #[test]
+fn changing_the_text_style_drops_the_extents_it_made_stale() {
+    let mut d = cadcraft_io::read_dxf(source().as_bytes()).unwrap();
+    // The MTEXT is as read; its style is what changed (a wider font lays the same text out wider).
+    d.text_styles.by_name_mut("Standard").unwrap().width_factor = 2.0;
+    let g = mtext_groups(&save(&d));
+    assert!(value(&g, 42).is_none() && value(&g, 43).is_none(), "extents of the old style's layout are not written: {g:?}");
+    assert_eq!(value(&g, 72), Some(DIRECTION as f64), "the direction holds whatever the style says");
+}
+
+#[test]
+fn a_group_inside_an_application_group_is_not_the_direction() {
+    let one = source();
+    let text = one.replace("71\n1\n72\n1\n", "102\n{APP\n72\n3\n46\n99\n102\n}\n71\n1\n72\n1\n");
+    assert_ne!(text, one, "the source has the groups patched");
+    let d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    let g = mtext_groups(&save(&d));
+    assert_eq!(value(&g, 72), Some(DIRECTION as f64), "the MTEXT's own direction, not the application's");
+    assert_eq!(value(&g, 46), Some(DEFINED_HEIGHT), "the MTEXT's own defined height, not the application's");
+}
+
+#[test]
+fn a_block_record_does_not_lend_its_groups_to_the_top_level_one_of_its_handle() {
+    // A block's MTEXT and a top-level one both with handle 100: the reader keeps 100 for the
+    // top-level one, so its groups are the ones kept (the block's is renumbered).
+    let one = source();
+    let from = one.find("0\nMTEXT").unwrap();
+    let to = one.find("0\nENDSEC\n0\nEOF").unwrap();
+    let in_block = one[from..to].replace("72\n1\n", "72\n3\n").replace("46\n7.5\n", "46\n9\n");
+    let blocks = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n5\n200\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockBegin\n2\nB1\n70\n0\n10\n0\n20\n0\n30\n0\n3\nB1\n1\n\n{in_block}\
+         0\nENDBLK\n5\n201\n100\nAcDbEntity\n8\n0\n100\nAcDbBlockEnd\n0\nENDSEC\n"
+    );
+    let at = one.find("0\nSECTION\n2\nENTITIES").unwrap();
+    let text = format!("{}{}{}", &one[..at], blocks, &one[at..]);
+    let d = cadcraft_io::read_dxf(text.as_bytes()).unwrap();
+    let saved = save(&d);
+    // The groups after the section's name, which pair up from their first code.
+    let entities = saved[saved.find("ENTITIES").unwrap() + "ENTITIES".len()..].trim_start();
+    let g = mtext_groups(entities);
+    assert_eq!(value(&g, 72), Some(DIRECTION as f64), "the top-level record's direction");
+    assert_eq!(value(&g, 46), Some(DEFINED_HEIGHT), "the top-level record's defined height");
+}
+
+#[test]
 fn a_record_repeating_a_handle_does_not_lend_its_groups() {
     // Two records with handle 100: the first keeps it, so its groups are the ones kept.
     let one = source();
