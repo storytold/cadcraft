@@ -8,7 +8,7 @@ use cadcraft_color::Color;
 use cadcraft_engine::Session;
 use cadcraft_engine::doc::{Common, Drawing, EntityKind, Line, Space, Viewport};
 use cadcraft_engine::geom::{Vec2, Vec3};
-use cadcraft_ui_egui::gpu::{self, LAYER_DRAWING, LAYER_HIGHLIGHT, LAYER_VIEWPORT};
+use cadcraft_ui_egui::gpu::{self, LAYER_DRAWING, LAYER_HIGHLIGHT, LAYER_HOVER, LAYER_VIEWPORT};
 use cadcraft_ui_egui::{CadApp, Services};
 use egui::{Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
@@ -393,4 +393,50 @@ fn layout_viewport_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_ali
     assert!(gpu::layer_uploads(&rs, LAYER_VIEWPORT) > vp_uploads0);
     assert!(gpu::layer_uploads(&rs, LAYER_HIGHLIGHT) > hl_uploads0);
     assert_aligned(h.state(), &r2, TARGET2, "viewport recentered");
+}
+
+/// The hover highlight goes through the GPU and is uploaded once per hovered object: moving the
+/// pointer along the object or panning keeps the uploaded vertex data (#4448: re-dashing a dense
+/// block's outlines on the CPU every frame cost ~57 ms).
+#[test]
+fn hover_highlight_is_uploaded_once_per_hovered_object() {
+    let rs = create_render_state();
+    let mut d = Drawing::new_metric();
+    let line = |y: f64| EntityKind::Line(Line { a: Vec3::new(0.0, y, 0.0), b: Vec3::new(10.0, y, 0.0) });
+    let a = d.add(&Space::Model, Common::default(), line(0.0)).unwrap();
+    let b = d.add(&Space::Model, Common::default(), line(5.0)).unwrap();
+    let mut session = Session::empty();
+    session.open_drawing(d, "gpu-hover", None);
+    let mut app = CadApp::new(session, Services::default());
+    app.canvas.zoom_pending = false;
+    app.set_wgpu(&rs, None);
+    let mut h = harness(app);
+    let _ = step_and_render(&mut h, &rs, 0);
+    h.state_mut().session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::new(5.0, 2.5), height: 20.0, twist: 0.0 });
+    let _ = step_and_render(&mut h, &rs, 0);
+    while h.state().canvas.building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        let _ = step_and_render(&mut h, &rs, 0);
+    }
+    let hover = |h: &mut Harness<'static, CadApp>, at: Vec2| {
+        let p = h.state().canvas.xf.unwrap().to_screen(at);
+        h.event(egui::Event::PointerMoved(p));
+        step_and_render(h, &rs, 0)
+    };
+    let uploads0 = gpu::layer_uploads(&rs, LAYER_HOVER);
+    let r = hover(&mut h, Vec2::new(2.0, 0.0));
+    assert_eq!(h.state().canvas.hover, Some(a));
+    assert!(r.hl.lit > 0, "the hover highlight is drawn");
+    assert_eq!(gpu::layer_uploads(&rs, LAYER_HOVER), uploads0 + 1);
+    for x in [3.0, 4.0, 6.0] {
+        let _ = hover(&mut h, Vec2::new(x, 0.0));
+        assert_eq!(h.state().canvas.hover, Some(a));
+    }
+    h.state_mut().session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: Vec2::new(5.5, 2.5), height: 21.0, twist: 0.0 });
+    let _ = hover(&mut h, Vec2::new(6.0, 0.0));
+    assert_eq!(h.state().canvas.hover, Some(a));
+    assert_eq!(gpu::layer_uploads(&rs, LAYER_HOVER), uploads0 + 1, "same object, moved pointer and view: no re-upload");
+    let _ = hover(&mut h, Vec2::new(6.0, 5.0));
+    assert_eq!(h.state().canvas.hover, Some(b));
+    assert_eq!(gpu::layer_uploads(&rs, LAYER_HOVER), uploads0 + 2, "another object is uploaded");
 }
