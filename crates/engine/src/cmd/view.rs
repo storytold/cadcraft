@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::machines::{SelectRun, number};
 use super::{CommandSpec, bad, bool_or, f64_or, f64_req, ok, point_param, point_req, str_param, targets};
 
-use crate::view::Refused;
+use crate::view::{Refused, usable_view};
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step, View};
 
 mod dview;
@@ -425,19 +425,29 @@ pub(crate) fn fit_paper_view(st: &mut crate::DocState, (vw, vh): (f64, f64)) -> 
     // turned-off layers does not push the visible title block out of sight; explicit
     // ZOOM Extents continues to use `Drawing::extents` (which includes turned-off layers).
     let ext = visible_extents(&st.doc, &space);
+    // The canvas's aspect too: a view as tall as the sheet alone is too narrow for a wider sheet.
+    let aspect = st.zoom_aspect(vw / vh.max(1.0)).max(1e-6);
     if !ext.is_empty() && ext.width().is_finite() && ext.height().is_finite() {
-        let aspect = st.zoom_aspect(vw / vh.max(1.0));
         let (center, bw, bh) = View::twisted_box(ext, 0.0);
-        let height = bh.max(bw / aspect.max(1e-6)).max(1e-6) * 1.15;
-        st.set_view_quiet(View { center, height, twist: 0.0 });
-        true
-    } else if let Some(sh) = cadcraft_render::paper::sheet(&st.doc, n) {
-        // Default paper view: the layout's sheet in its own paper units.
-        st.set_view_quiet(View { center: sh.bounds().center(), height: sh.size.y * 1.15, twist: 0.0 });
-        true
-    } else {
-        false
+        let height = bh.max(bw / aspect).max(1e-6) * 1.15;
+        let v = View { center, height, twist: 0.0 };
+        // A fit a number can't hold (its margin overflows) is not stored and not a fit: the caller
+        // falls back to ZOOM Extents, which holds it at the limit.
+        let stored = usable_view(&v);
+        if stored {
+            st.set_view_quiet(v);
+        }
+        return stored;
     }
+    if let Some(sh) = cadcraft_render::paper::sheet(&st.doc, n) {
+        // Default paper view: the layout's sheet in its own paper units, the canvas's width too.
+        let v = View { center: sh.bounds().center(), height: sh.size.y.max(sh.size.x / aspect) * 1.15, twist: 0.0 };
+        if usable_view(&v) {
+            st.set_view_quiet(v);
+            return true;
+        }
+    }
+    false
 }
 
 impl Session {

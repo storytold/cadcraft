@@ -21,7 +21,7 @@ impl Session {
     /// turned by that twist, and the command line says so (#3812).
     pub fn open_drawing(&mut self, d: Drawing, title: &str, path: Option<String>) -> usize {
         let i = self.open_drawing_unsaid(d, title, path);
-        if self.docs[i].open_fit_refused {
+        if self.docs[i].view_refused() {
             self.echo(crate::view::OPEN_TOO_LARGE);
         }
         i
@@ -57,11 +57,7 @@ impl Session {
         // A drawing saved on a layout tab (`$TILEMODE` 0) opens on it: the current one is the
         // layout of `*Paper_Space`, the first tab when none is marked.
         let current_layout = (st.doc.header.i64("TILEMODE", 1) == 0).then(|| st.doc.paper_space_layouts().first().map(|l| l.name.clone())).flatten();
-        // A layout shown with no sheet view of its own is fitted to its visible content on the
-        // first frame, at the canvas's real size, so the open-time Model fit does not apply to it.
-        let fitted_on_first_frame =
-            current_layout.as_ref().is_some_and(|name| st.doc.layout(name).is_some_and(|l| crate::view::sheet_view(l).is_none()));
-        st.open_fit_refused = too_large && !fitted_on_first_frame;
+        st.open_fit_refused = too_large;
         self.end_running();
         self.docs.push(st);
         self.active = self.docs.len() - 1;

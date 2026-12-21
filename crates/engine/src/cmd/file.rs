@@ -654,7 +654,7 @@ fn opened(s: &Session, i: usize, entities: bool) -> Value {
     // On a layout tab: the sheet view it was saved at, which the UI's first zoom must not replace.
     let saved_view = s.docs.get(i).is_some_and(opened_on_a_view);
     // Too large to fit in a view (the command line said so): a viewer doesn't fit it again.
-    let view_refused = s.docs.get(i).is_some_and(|st| st.open_fit_refused);
+    let view_refused = s.docs.get(i).is_some_and(|st| st.view_refused());
     if entities {
         json!({ "index": i, "entities": d.map(|d| d.entity_count()), "warnings": warnings, "saved_view": saved_view, "view_refused": view_refused })
     } else {
@@ -1600,6 +1600,25 @@ mod tests {
         let v = s.state().unwrap().view();
         assert!(v.height < 1e3, "the visible line is fitted, not the turned-off one: {v:?}");
         assert!((v.center.x - 50.0).abs() < v.height && (v.center.y - 25.0).abs() < v.height, "{v:?}");
+    }
+
+    /// A visible line taller than a number can hold is no fit of its own: the first frame falls
+    /// back to ZOOM Extents, which holds it, instead of keeping the default view.
+    #[test]
+    fn the_first_frame_of_a_layout_holds_a_visible_line_no_fit_of_its_own_can_hold() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space};
+        use cadcraft_geom::Vec3;
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        let tall = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(0.0, 1.6e308, 0.0) });
+        d.add(&Space::Paper("A".into()), Common::default(), tall).unwrap();
+        let mut s = Session::new();
+        s.open_drawing(d, "t", None);
+        s.viewport_px = (1200.0, 800.0);
+        s.fit_on_first_frame().unwrap();
+        let v = s.state().unwrap().view();
+        assert!(v.height >= 1.6e308, "the line is in the view, not the default one: {v:?}");
     }
 
     /// Notes join the warnings a result already has instead of replacing them, and are said on

@@ -149,7 +149,7 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
         // An unsaved copy (Drawing Recovery): closing it asks to save it under a name.
         st.saved = Arc::new((*st.doc).clone());
     }
-    let (uid, view_refused, saved_view) = (st.uid, st.open_fit_refused, file::opened_on_a_view(st));
+    let (uid, view_refused, saved_view) = (st.uid, st.view_refused(), file::opened_on_a_view(st));
     if view_refused {
         s.echo(crate::view::OPEN_TOO_LARGE);
     }

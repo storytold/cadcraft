@@ -63,10 +63,8 @@ pub struct DocState {
     /// DATALINKUPDATE reads these also outside the drawing's folder ([`crate::doc_path`]). Kept
     /// with the open drawing only, never saved.
     pub(crate) chosen_links: std::collections::HashMap<std::path::PathBuf, u64>,
-    /// Opening the drawing could not fit it in a view (#3812), and the command line says so:
-    /// OPEN, for its own extents (the xref pass after it then does not say it again), or the xref
-    /// pass, for the drawing with its xrefs; RECOVER says it after its repair, if still true.
-    /// The replies of OPEN and RECOVER report it.
+    /// The Model fit could not fit the drawing in a view (#3812), at open, after the xref pass or
+    /// after RECOVER's repair. What OPEN and RECOVER report and say is [`Self::view_refused`].
     pub(crate) open_fit_refused: bool,
 }
 
@@ -388,6 +386,13 @@ impl DocState {
             None => f,
         };
         self.try_set_view(v)
+    }
+    /// Whether OPEN and RECOVER say the drawing is too large for a view, and their replies report
+    /// it: `open_fit_refused`, except on a layout with no sheet view of its own, which shows a fit
+    /// of its own (its first frame makes it at the canvas's size) and is not refused.
+    pub(crate) fn view_refused(&self) -> bool {
+        let sheetless = matches!(&self.space, Space::Paper(n) if self.doc.layout(n).is_some_and(|l| crate::view::sheet_view(l).is_none()));
+        self.open_fit_refused && !sheetless
     }
     /// The Model tab's own view, whichever tab is shown (the default view before one is set).
     pub(crate) fn model_view(&self) -> View {
