@@ -3,14 +3,16 @@
 //! value reads in the drawing's units, and whether it can be edited. `properties.describe`
 //! returns the same description, so the palette, Quick Properties and agents read one list.
 //!
-//! Text, MText and Dimension have their own groups; other objects have the General group only
-//! (the palette draws their rows itself). Dimension rows are the dimension style variables,
+//! Text, MText, Dimension and layout viewports have their own groups; other objects have the
+//! General group only (the palette draws their rows itself). Dimension rows are the dimension style variables,
 //! valued as the dimension draws them (its style with its overrides); setting one stores a
 //! per-dimension override, as AutoCAD's Properties palette does (DIMOVERRIDE).
 
 use std::collections::HashSet;
 
-use cadcraft_doc::{DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Lineweight, MText, Text, Transparency, VAlign};
+use cadcraft_doc::{
+    DimKind, DimStyle, Dimension, Drawing, Entity, EntityKind, HAlign, Handle, Lineweight, MText, Text, Transparency, VAlign, Viewport,
+};
 use serde::Serialize;
 use serde_json::{Value, json};
 
@@ -125,6 +127,9 @@ pub enum Kind {
     Number,
     /// A length in drawing units.
     Distance,
+    /// A layout viewport's scale: `value` is paper units per model unit, `display` a ratio such
+    /// as `1:50`; `properties.set` takes either.
+    Scale,
     /// An angle in degrees.
     Angle,
     /// A direction (a text's rotation): `value` is in degrees counterclockwise from +X, as
@@ -174,6 +179,11 @@ pub fn describe(d: &Drawing, handles: &[Handle], filter: Option<&str>) -> Descri
         let texts: Vec<&Text> = ents.iter().filter_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t) } else { None }).collect();
         let mtexts: Vec<&MText> = ents.iter().filter_map(|e| if let EntityKind::MText(t) = &e.kind { Some(t) } else { None }).collect();
         let dims: Vec<&Dimension> = ents.iter().filter_map(|e| if let EntityKind::Dimension(t) = &e.kind { Some(t) } else { None }).collect();
+        // The sheet's own viewport has no scale or lock: beside other viewports (everything on a
+        // layout selected) the rows are theirs.
+        let only_viewports = ents.iter().all(|e| matches!(e.kind, EntityKind::Viewport(_)));
+        let viewports: Vec<&Viewport> =
+            ents.iter().filter_map(|e| if let EntityKind::Viewport(v) = &e.kind { Some(v) } else { None }).filter(|v| !v.is_sheet()).collect();
         // Type groups only when every described object is of that type (AutoCAD shows the
         // common properties of a mixed selection).
         if texts.len() == ents.len() {
@@ -182,6 +192,8 @@ pub fn describe(d: &Drawing, handles: &[Handle], filter: Option<&str>) -> Descri
             groups.extend(mtext_groups(&c, &ents, &mtexts));
         } else if dims.len() == ents.len() {
             groups.extend(dimension_groups(&c, &ents, &dims));
+        } else if only_viewports && !viewports.is_empty() {
+            groups.push(viewport_group(&c, &viewports));
         }
     }
     Description { types, filter, count: ents.len(), groups }
@@ -223,6 +235,7 @@ impl<'a> Ctx<'a> {
         match kind {
             Kind::Distance => v.as_f64().map(|x| self.distance(x)).unwrap_or_default(),
             Kind::Number => v.as_f64().map(|x| format!("{x:.4}")).unwrap_or_default(),
+            Kind::Scale => v.as_f64().map(scale_text).unwrap_or_default(),
             Kind::Angle => v.as_f64().map(|x| self.angle(x)).unwrap_or_default(),
             Kind::Direction => v.as_f64().map(|x| self.angle(self.angles.shown(x.to_radians()).to_degrees())).unwrap_or_default(),
             Kind::Bool => (if v.as_bool() == Some(true) { "Yes" } else { "No" }).to_string(),
@@ -317,7 +330,12 @@ fn options(list: &[(&str, &str)]) -> Vec<Choice> {
 
 /// The justification code of a TEXT (one of [`TEXT_JUSTIFY`]).
 pub fn text_justify(t: &Text) -> &'static str {
-    match (t.halign, t.valign) {
+    justify_code(t.halign, t.valign)
+}
+
+/// The justification code of a horizontal and vertical alignment (one of [`TEXT_JUSTIFY`]).
+pub(crate) fn justify_code(halign: HAlign, valign: VAlign) -> &'static str {
+    match (halign, valign) {
         (HAlign::Aligned, _) => "Align",
         (HAlign::Fit, _) => "Fit",
         (HAlign::Middle, _) => "Middle",
@@ -407,6 +425,46 @@ fn mtext_groups(c: &Ctx, ents: &[&Entity], mts: &[&MText]) -> Vec<Group> {
         c.row("positionZ", "Position Z", Kind::Distance, mts.iter().map(|t| json!(t.insert.z))),
     ];
     vec![Group { name: "Text", rows: text }, Group { name: "Geometry", rows: geometry }]
+}
+
+/// A viewport scale (paper units per model unit) as a ratio: `1:50`, `2:1`, `1:37.5`.
+fn scale_text(scale: f64) -> String {
+    let n = |x: f64| {
+        // To 15 significant digits first: one ratio set on viewports of different heights
+        // divides back to numbers a rounding apart, which then seldom read as two ratios.
+        let x = format!("{x:.14e}").parse().ok().filter(|r: &f64| r.is_finite()).unwrap_or(x);
+        let t = format!("{x:.6}");
+        t.trim_end_matches('0').trim_end_matches('.').to_string()
+    };
+    if scale >= 1.0 { format!("{}:1", n(scale)) } else { format!("1:{}", n(1.0 / scale)) }
+}
+
+/// A viewport scale as typed, in paper units per model unit: a ratio (`1:50`, `1/50`) or a number.
+/// `None` when the text is no scale.
+pub fn parse_scale(text: &str) -> Option<f64> {
+    crate::cmd::parse_scale(&json!(text))
+}
+
+/// Layout viewports: the lock, and the scale the lock keeps.
+fn viewport_group(c: &Ctx, vps: &[&Viewport]) -> Group {
+    // A viewport without a usable view (a height or view height that isn't positive, or a
+    // quotient that vanishes or overflows) has no scale to show.
+    let shown = |v: &Viewport| Some(v.scale()).filter(|s| v.height > 0.0 && v.view_height > 0.0 && s.is_normal()).map_or(Value::Null, |s| json!(s));
+    let values: Vec<Value> = vps.iter().map(|v| shown(v)).collect();
+    let scales: Vec<f64> = values.iter().filter_map(Value::as_f64).collect();
+    let (least, most) = scales.iter().fold((f64::INFINITY, 0.0_f64), |(least, most), s| (least.min(*s), most.max(*s)));
+    // One scale when the least and the most are a rounding apart, whichever viewport is first
+    // and however small they are; a viewport without a scale beside one with one varies.
+    let alike = scales.is_empty() || scales.len() == values.len() && most - least <= 1e-12 * most;
+    let mut scale = c.row("scale", "Viewport scale", Kind::Scale, values.into_iter().take(1));
+    if !alike {
+        (scale.varies, scale.value, scale.display) = (true, Value::Null, VARIES.to_string());
+    }
+    if vps.iter().any(|v| v.locked) {
+        scale.editable = false;
+        scale.note = Some("Viewport is locked".into());
+    }
+    Group { name: "Misc", rows: vec![c.row("locked", "Locked", Kind::Bool, vps.iter().map(|v| json!(v.locked))), scale] }
 }
 
 /// How a dimension style variable is entered.
@@ -673,14 +731,15 @@ pub fn join_post(prefix: &str, suffix: &str) -> String {
     if prefix.is_empty() { suffix.to_string() } else { format!("{prefix}<>{suffix}") }
 }
 
-/// The measurement as the dimension writes it (its own units and precision).
-fn measurement_text(dm: &Dimension, st: &DimStyle, meas: f64) -> String {
+/// The measurement as the dimension writes it (its own units and precision), in paper space
+/// (`paper`) or model space.
+fn measurement_text(dm: &Dimension, st: &DimStyle, meas: f64, paper: bool) -> String {
     match dm.kind {
         // As the renderer writes angles: DIMAUNIT, DIMADEC, and DIMAZIN's leading and trailing zeros.
         DimKind::Angular | DimKind::Angular3P => {
             cadcraft_render::units::format_angle(meas, st.angular_unit, st.angular_decimals, (st.angular_zero_suppression & 3) * 4)
         }
-        _ => cadcraft_render::format_linear_value(meas, st),
+        _ => cadcraft_render::format_linear_value(meas, &DimStyle { linear_factor: st.linear_factor_in(paper), ..st.clone() }),
     }
 }
 
@@ -688,8 +747,9 @@ fn dimension_groups(c: &Ctx, ents: &[&Entity], dims: &[&Dimension]) -> Vec<Group
     let styles: Vec<DimStyle> = dims.iter().map(|dm| c.d.dim_style(&dm.style).cloned().unwrap_or_default().with_overrides(&dm.overrides)).collect();
     let values: Vec<Value> = styles.iter().map(|st| serde_json::to_value(st).unwrap_or(Value::Null)).collect();
     // Measurement and text position need each dimension's geometry.
+    let paper: Vec<bool> = ents.iter().map(|e| c.d.space_of(e.handle).is_some_and(|s| s.is_paper())).collect();
     let geometry: Option<Vec<cadcraft_render::DimGeometry>> =
-        (dims.len() <= GEOMETRY_CAP).then(|| dims.iter().map(|dm| cadcraft_render::dimension_in(c.d, dm)).collect());
+        (dims.len() <= GEOMETRY_CAP).then(|| dims.iter().zip(&paper).map(|(dm, p)| cadcraft_render::dimension_in_space(c.d, dm, *p)).collect());
     let mut groups = vec![Group {
         name: "Misc",
         rows: vec![
@@ -722,9 +782,10 @@ fn dimension_groups(c: &Ctx, ents: &[&Entity], dims: &[&Dimension]) -> Vec<Group
                         .iter()
                         .zip(dims)
                         .zip(&styles)
-                        .map(|((g, dm), st)| {
+                        .zip(&paper)
+                        .map(|(((g, dm), st), p)| {
                             let angular = matches!(dm.kind, DimKind::Angular | DimKind::Angular3P);
-                            (json!(if angular { g.measurement.to_degrees() } else { g.measurement }), measurement_text(dm, st, g.measurement))
+                            (json!(if angular { g.measurement.to_degrees() } else { g.measurement }), measurement_text(dm, st, g.measurement, *p))
                         })
                         .collect(),
                     None => vec![(Value::Null, String::new()), (json!(VARIES), String::new())],
