@@ -4259,3 +4259,61 @@ fn mtext_background_mask_takes_the_text_transparency() {
     assert_eq!(mask(&with_transparency()), 50);
     assert_eq!(mask(&Options::default()), 0);
 }
+
+/// A 100 x 50 hatch with four text boxes (boundary path flag 8): A across the right edge with its
+/// centre outside, B across the left edge with its centre inside, C inside, D beside the fill.
+fn hatch_with_text_boxes(pattern: &str) -> Hatch {
+    let text_box = |(x0, y0, x1, y1): (f64, f64, f64, f64)| HatchLoop {
+        vertices: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| PolyVertex::new(Vec2::new(x, y))).to_vec(),
+        outer: false,
+        boundary_flags: Some(2 | 8),
+        sources: Vec::new(),
+    };
+    let mut h = pattern_hatch(pattern, 1.0, (0.0, 0.0, 100.0, 50.0));
+    h.solid = pattern == "SOLID";
+    h.loops[0].boundary_flags = Some(2 | 1);
+    h.loops.extend([(78.0, 18.0, 132.0, 32.0), (-8.0, 10.0, 12.0, 22.0), (40.0, 30.0, 60.0, 40.0), (200.0, 0.0, 210.0, 10.0)].map(text_box));
+    h
+}
+
+/// Whether `p` is filled by `loops` under odd parity.
+fn filled(loops: &[Vec<Vec2>], p: Vec2) -> bool {
+    loops.iter().filter(|l| cadcraft_geom::point_in_polygon(l, p)).count() % 2 == 1
+}
+
+#[test]
+fn text_boxes_are_cut_out_of_the_fill_also_across_its_edge() {
+    // #2928: a text box only leaves its text out; no part of it is filled, not even the part that
+    // lies outside the other loops, whether its centre is inside the fill or not.
+    let loops = loops_of(&hatch_with_text_boxes("SOLID"));
+    for (p, want, what) in [
+        ((50.0, 10.0), true, "the fill"),
+        ((90.0, 25.0), false, "A inside the fill"),
+        ((110.0, 25.0), false, "A outside the fill"),
+        ((5.0, 16.0), false, "B inside the fill"),
+        ((-4.0, 16.0), false, "B outside the fill"),
+        ((50.0, 35.0), false, "C"),
+        ((205.0, 5.0), false, "D"),
+        ((95.0, 40.0), true, "beside A"),
+    ] {
+        assert_eq!(filled(&loops, Vec2::new(p.0, p.1)), want, "{what}");
+    }
+}
+
+#[test]
+fn pattern_lines_stay_out_of_text_boxes_across_the_edge() {
+    // A pattern is clipped to the same loops: no line in a text box, nor outside the fill.
+    let d = drawing_with(hatch_with_text_boxes("ANSI31"));
+    let l = build(&d, &Space::Model, &Options::default());
+    assert!(!l.prims.is_empty());
+    let boxes = [(78.0, 18.0, 132.0, 32.0), (-8.0, 10.0, 12.0, 22.0), (40.0, 30.0, 60.0, 40.0)];
+    for p in &l.prims {
+        let pts = l.points(p);
+        let mid = (pts[0] + pts[pts.len() - 1]) * 0.5;
+        assert!((-1e-6..=100.0 + 1e-6).contains(&mid.x) && (-1e-6..=50.0 + 1e-6).contains(&mid.y), "a line outside the fill at {mid:?}");
+        assert!(
+            !boxes.iter().any(|&(x0, y0, x1, y1)| mid.x > x0 + 1e-6 && mid.x < x1 - 1e-6 && mid.y > y0 + 1e-6 && mid.y < y1 - 1e-6),
+            "a line in a text box at {mid:?}: {pts:?}"
+        );
+    }
+}

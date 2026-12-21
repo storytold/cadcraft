@@ -186,10 +186,25 @@ pub fn fill_loops(h: &Hatch, tol: f64) -> Vec<Vec<Vec2>> {
     fill_loop_indices(h, tol).into_iter().map(|(_, l)| l).collect()
 }
 
-/// [`fill_loops`] with the index in `h.loops` of each loop kept (AREA measures those exactly).
+/// [`fill_loops`] with the index in `h.loops` of each loop kept. A hatch with text boxes is filled
+/// by the loops of its fill less the boxes ([`cut_text_boxes`]), which carry the index of its
+/// first other loop.
 pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
+    fill_loop_shapes(h, tol).into_iter().map(|(i, _, l)| (i, l)).collect()
+}
+
+/// [`fill_loop_indices`] with each loop's exact outline (its arcs as bulges), which AREA
+/// measures: the loop of `h` itself, or a loop of the fill less its text boxes.
+pub fn fill_loop_shapes(h: &Hatch, tol: f64) -> Vec<(usize, Polyline, Vec<Vec2>)> {
     // One point budget for all the loops: many short arcs across loops must not add up unbounded.
     let mut budget = cadcraft_geom::MAX_TESSELLATED_POINTS;
+    let kept = kept_loops(h, tol, &mut budget);
+    cut_text_boxes(h, kept, tol, &mut budget)
+}
+
+/// The loops of `h` the fill keeps, tessellated within `budget`: repeats and cancelling pairs
+/// gone ([`dedup_roles`]), then the island detection style applied.
+fn kept_loops(h: &Hatch, tol: f64, budget: &mut usize) -> Vec<(usize, Vec<Vec2>)> {
     // Source loops that are the same boundary up to start vertex and winding are tessellated once and
     // share that tessellation, so a duplicate cannot be sampled coarser than its twin by the shared
     // budget and then escape `dedup_roles`. Each keeps its own role: a repeat in the same role still
@@ -202,7 +217,7 @@ pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
         .map(|(i, l)| {
             let pts = tessellated
                 .entry(canonical_key(&l.vertices))
-                .or_insert_with(|| Polyline { vertices: l.vertices.clone(), closed: true }.tessellate_within(tol, &mut budget))
+                .or_insert_with(|| Polyline { vertices: l.vertices.clone(), closed: true }.tessellate_within(tol, budget))
                 .clone();
             (i, l.outer, pts)
         })
@@ -222,6 +237,37 @@ pub fn fill_loop_indices(h: &Hatch, tol: f64) -> Vec<(usize, Vec<Vec2>)> {
         loops.iter().enumerate().filter(|(j, (_, o))| *j != i && point_in_polygon(o, p)).count()
     };
     loops.iter().enumerate().filter(|(i, (_, l))| depth(*i, l) <= max_depth).map(|(_, x)| x.clone()).collect()
+}
+
+/// Boundary path flag of a text box: the box around a text the hatch leaves out.
+const TEXT_BOX: i64 = 8;
+
+/// The kept loops with the text boxes cut out of the fill. A text box (boundary path flag 8)
+/// leaves its text out of the fill and fills nothing itself, as AutoCAD draws it: the fill is
+/// that of the other loops less the boxes. Under odd parity alone a box filled whatever part of it
+/// lies outside the other loops (a label beside a solid dot, or one across the fill's edge). So
+/// the region of the other loops less the union of the boxes takes the loops' place, as the
+/// loops of that region (each with the index of the first loop it replaces). Without other loops,
+/// or when the exact boolean gives up (too complex, not finite), the loops stay as they are.
+fn cut_text_boxes(h: &Hatch, kept: Vec<(usize, Vec<Vec2>)>, tol: f64, budget: &mut usize) -> Vec<(usize, Polyline, Vec<Vec2>)> {
+    let exact = |i: usize| Polyline { vertices: h.loops.get(i).map(|l| l.vertices.clone()).unwrap_or_default(), closed: true };
+    let is_box = |i: usize| h.loops.get(i).and_then(|l| l.boundary_flags).is_some_and(|f| f & TEXT_BOX != 0);
+    let as_is = |kept: Vec<(usize, Vec<Vec2>)>| kept.into_iter().map(|(i, l)| (i, exact(i), l)).collect::<Vec<_>>();
+    let (boxes, fill): (Vec<usize>, Vec<usize>) = kept.iter().map(|(i, _)| *i).partition(|i| is_box(*i));
+    let (Some(&first), false) = (fill.first(), boxes.is_empty()) else { return as_is(kept) };
+    use cadcraft_geom::bool2d::{BoolOp, boolean_regions};
+    let region: Vec<Polyline> = fill.iter().map(|&i| exact(i)).collect();
+    let cut = boxes
+        .iter()
+        .try_fold(Vec::new(), |union: Vec<Polyline>, &i| boolean_regions(&union, &[exact(i)], BoolOp::Union))
+        .and_then(|union| boolean_regions(&region, &union, BoolOp::Subtract));
+    let Ok(cut) = cut else { return as_is(kept) };
+    cut.into_iter()
+        .filter_map(|piece| {
+            let pts = Polyline { closed: true, ..piece.clone() }.tessellate_within(tol, budget);
+            (pts.len() >= 3).then_some((first, piece, pts))
+        })
+        .collect()
 }
 
 /// Start index of the least rotation of `s` (two-pointer scan, O(n)).

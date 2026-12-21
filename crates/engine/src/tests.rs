@@ -1190,6 +1190,40 @@ fn area_of_hatch_excludes_island() {
 }
 
 #[test]
+fn area_of_hatch_leaves_out_its_text_boxes_across_the_edge() {
+    // #2928: a 100 x 50 fill less the parts of its text boxes inside it, whichever side their
+    // centres are on: A across the right edge (22 x 14 inside), B across the left (12 x 12), C
+    // inside (20 x 10), D beside it (nothing).
+    let mut s = Session::new();
+    s.execute("rectang", &json!({"p1": [0, 0], "p2": [1, 1]})).unwrap();
+    s.execute("hatch", &json!({"points": [[0.5, 0.5]], "pattern": "SOLID"})).unwrap();
+    let h = s.doc().unwrap().model.iter().find_map(|e| if let EntityKind::Hatch(_) = &e.kind { Some(e.handle) } else { None }).unwrap();
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            let EntityKind::Hatch(hatch) = &mut e.kind else { panic!("not a hatch") };
+            let drawn = hatch.loops[0].clone();
+            let rect = |(x0, y0, x1, y1): (f64, f64, f64, f64), flags: i64| cadcraft_doc::HatchLoop {
+                vertices: [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| cadcraft_geom::PolyVertex::new(Vec2::new(x, y))).to_vec(),
+                outer: flags & 1 != 0,
+                boundary_flags: Some(flags),
+                ..drawn.clone()
+            };
+            hatch.loops = vec![
+                rect((0.0, 0.0, 100.0, 50.0), 3),
+                rect((78.0, 18.0, 132.0, 32.0), 10),
+                rect((-8.0, 10.0, 12.0, 22.0), 10),
+                rect((40.0, 30.0, 60.0, 40.0), 10),
+                rect((200.0, 0.0, 210.0, 10.0), 10),
+            ];
+        })
+        .unwrap();
+    let r = s.execute("area", &json!({"handle": h.hex()})).unwrap();
+    let want = 5000.0 - 308.0 - 144.0 - 200.0;
+    assert!((r["area"].as_f64().unwrap() - want).abs() < 1e-6, "{}", r["area"]);
+}
+
+#[test]
 fn hatch_by_pick_point_with_island() {
     let mut s = Session::new();
     s.execute("rectang", &json!({"p1": [0, 0], "p2": [10, 10]})).unwrap();
