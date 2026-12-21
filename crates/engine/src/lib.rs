@@ -114,6 +114,9 @@ pub struct Session {
     /// Monotonic count of changes to the open drawings and the active one. A screenshot queued
     /// across a switch is rejected even when a later switch returns to the same drawing.
     pub doc_epoch: u64,
+    /// How many REFEDIT edits were started in this session ([`cmd::blocks::refedit`]). Kept here,
+    /// not in a drawing, so undo can't roll it back and give an edit's number out again.
+    pub(crate) refedit_instances: u64,
     pub settings: Settings,
     pub running: Option<Running>,
     /// How many commands were started, nested transparent ones left out.
@@ -259,6 +262,7 @@ impl Session {
             docs: Vec::new(),
             active: 0,
             doc_epoch: 0,
+            refedit_instances: 0,
             settings: Settings::default(),
             running: None,
             commands_started: 0,
