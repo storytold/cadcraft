@@ -1109,7 +1109,7 @@ fn run_plot(s: &mut Session, p: &Value, cmd: &str) -> Result<Value> {
     // tile's view (the untiled record alone follows view changes). Send the override when the
     // live view is turned or the saved tile is (an explicit zero suppresses a stale saved twist);
     // an unrotated plot with no saved twist adds nothing to the plot options.
-    let live_model_view = s.state().ok().and_then(|st| st.model_view());
+    let live_model_view = s.state().ok().and_then(|st| st.live_model_view());
     let live_twist = live_model_view.and_then(|v| Drawing::model_plot_twist(v.twist, v.center));
     let saved_twist = s.doc().ok().and_then(Drawing::active_model_view_twist);
     if let Some(v) = live_model_view

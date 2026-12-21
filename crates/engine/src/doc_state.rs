@@ -245,7 +245,7 @@ impl DocState {
     }
     /// The Model tab's live view (centre, height and twist), if this session has shown it. On a
     /// tiled Model tab the current tile's view lives here, not in the drawing's saved tiles.
-    pub fn model_view(&self) -> Option<View> {
+    pub fn live_model_view(&self) -> Option<View> {
         self.views.iter().find(|(s, _)| *s == Space::Model).map(|(_, v)| *v)
     }
     /// The screen view. Inside an MSPACE viewport this is the model-space view that maps the
