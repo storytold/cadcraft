@@ -408,6 +408,33 @@ fn each_reason_a_block_is_not_retained_is_guarded() {
     let trimmed = base.replace("91\n1\n92\n2\n", "91\n20000\n92\n2\n");
     assert_ne!(trimmed, base);
     assert_eq!(flags_of(&trimmed).as_deref(), Some("0"), "table cut down by the reader");
+    // Extended data on the BLOCK record itself: the writer's block header carries none.
+    let header = base.replace("3\n*T1\n1\n\n0\nLINE", "3\n*T1\n1\n\n1001\nOTHERAPP\n1000\nnote\n0\nLINE");
+    assert_ne!(header, base);
+    assert_eq!(flags_of(&header).as_deref(), Some("0"), "xdata on the BLOCK record");
+    let header_xdic = base.replace("3\n*T1\n1\n\n0\nLINE", "3\n*T1\n1\n\n102\n{ACAD_XDICTIONARY\n360\nFFFF\n102\n}\n0\nLINE");
+    assert_ne!(header_xdic, base);
+    assert_eq!(flags_of(&header_xdic).as_deref(), Some("0"), "extension dictionary on the BLOCK record");
+}
+
+fn with_text(extra: &str, style: &str) -> String {
+    let text = format!(
+        "0\nTEXT\n5\nB8\n100\nAcDbEntity\n8\n0\n100\nAcDbText\n10\n0.1\n20\n-0.2\n30\n0\n40\n0.09\n1\nabc\n7\n{style}\n{extra}100\nAcDbText\n"
+    );
+    file(&[], &[]).replace("0\nENDBLK\n", &format!("{text}0\nENDBLK\n"))
+}
+
+#[test]
+fn retained_text_needs_its_style_and_no_fitting() {
+    // Control: plain left-aligned TEXT in an existing style is kept.
+    assert_eq!(flags_of(&with_text("", "Standard")).as_deref(), Some("22"));
+    // A style the drawing does not have would be named in group 7 of the saved block.
+    assert_eq!(flags_of(&with_text("", "NoSuchStyle")).as_deref(), Some("0"), "text style is gone");
+    // Aligned (72 = 3) and fit (72 = 5) text take their size from the font it was read with.
+    let aligned = with_text("72\n3\n11\n2\n21\n-0.2\n31\n0\n", "Standard");
+    assert_eq!(flags_of(&aligned).as_deref(), Some("0"), "aligned text");
+    let fit = with_text("72\n5\n11\n2\n21\n-0.2\n31\n0\n", "Standard");
+    assert_eq!(flags_of(&fit).as_deref(), Some("0"), "fit text");
 }
 
 #[test]

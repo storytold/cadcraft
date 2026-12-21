@@ -106,6 +106,12 @@ impl Ctx {
                     && (lt.is_empty() || lt.eq_ignore_ascii_case("ByLayer") || lt.eq_ignore_ascii_case("ByBlock") || d.linetype(lt).is_some())
                     && match &e.kind {
                         K::MText(m) => d.text_style(&m.style).is_some(),
+                        // Group 7 names the style, so it must still exist; aligned and fit text
+                        // take their height / width factor from the font it was read with, and
+                        // retained entities get no fit records, so those are rebuilt.
+                        K::Text(t) => {
+                            d.text_style(&t.style).is_some() && !matches!(t.halign, cadcraft_doc::HAlign::Aligned | cadcraft_doc::HAlign::Fit)
+                        }
                         _ => true,
                     }
             })

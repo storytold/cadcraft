@@ -265,7 +265,9 @@ pub(super) fn read_blocks(
             }
             let body = recs.get(i + 1..j).unwrap_or(&[]);
             rx.block = Some(name.to_ascii_uppercase());
-            if body.iter().any(|(_, tg)| tg.iter().any(|x| x.code == 1001 || (x.code == 102 && x.str().starts_with("{ACAD_XDICTIONARY")))) {
+            // The BLOCK record's own tags count too: the writer emits a fixed header without them.
+            let foreign = |tg: &[Tag]| tg.iter().any(|x| x.code == 1001 || (x.code == 102 && x.str().starts_with("{ACAD_XDICTIONARY")));
+            if foreign(tg) || body.iter().any(|(_, tg)| foreign(tg)) {
                 rx.block_extras.insert(name.to_ascii_uppercase());
             }
             let ents = parse_entities(
