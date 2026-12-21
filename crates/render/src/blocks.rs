@@ -215,6 +215,9 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
             }
         }
     }
+    // What the reference drew so far (its clip frame) is on its layer, before clipped attributes
+    // are appended after it with layers of their own.
+    claim_layer(b, ctx, || common_layer(ctx, &e.common));
     // Attributes are cut by the reference's clip too.
     let attr_clip = ctx.d.block(&ins.block).and_then(|blk| xclip_region(ins, &ctx.xf.then_before(ins.transform(blk.base.xy()))));
     let mut part = attr_clip.as_ref().map(|_| b.part());
@@ -346,8 +349,7 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
         }
         // In plots each attribute is on its own layer (that of the reference when it follows the
         // reference): what the reference drew before them is the reference's.
-        let reference_layer = common_layer(ctx, &e.common);
-        claim_layer(b, ctx, reference_layer);
+        claim_layer(b, ctx, || common_layer(ctx, &e.common));
         for a in &ins.attribs {
             // Hidden by a visibility state: hidden whatever ATTDISP says, as its definition is.
             if !attribute_shown(a.invisible, attmode) || a.modes.hidden {
@@ -390,7 +392,7 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
                     (None, Some(sh)) => b.shaped(ctx, ink, lw, sh),
                     (None, None) => {}
                 }
-                claim_layer(b, ctx, named_layer(&attr_ctx, &attr_layer));
+                claim_layer(b, ctx, || named_layer(&attr_ctx, &attr_layer));
             }
         }
         (b.transparency, b.own_transparency) = reference;

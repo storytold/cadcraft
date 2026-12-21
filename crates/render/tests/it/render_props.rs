@@ -368,7 +368,72 @@ fn the_clip_frame_of_a_block_reference_on_a_layer_that_is_off_is_not_plotted() {
         })
     };
     assert!(frame(&d), "layer on: the frame is plotted");
+    // On the reference's PDF layer, also with the attributes (drawn and clipped after it) plotted.
+    let l = cadcraft_render::build_plot(&d, &Space::Model, &Options::default());
+    let frame_layers: Vec<u32> = (0..l.prims.len())
+        .filter(|&i| {
+            let b = Bounds2::from_points(l.points(&l.prims[i]).to_vec());
+            b.min.x < -1.0 && b.max.x > 39.0
+        })
+        .map(|i| l.prim_layers[i])
+        .collect();
+    assert_eq!(frame_layers, vec![layer_index(&d, "INS")], "the frame is on the reference's layer");
     d.layer_mut("INS").unwrap().on = false;
     assert!(!frame(&d), "layer off: no frame");
     assert_eq!(plotted_at(&d, 10.0), vec![layer_index(&d, "OWN")], "the part on its own layer still is");
+}
+
+/// A reference on a layer that is off inside another block still shows its own layers through a
+/// viewport: the outer block's box counts them, so the viewport doesn't leave the outer reference
+/// out when the rest of its block lies outside the window.
+#[test]
+fn a_nested_block_reference_on_a_layer_that_is_off_shows_its_own_layers_in_a_viewport() {
+    let mut d = Drawing::new_imperial();
+    layer(&mut d, "OWN", 3, Lineweight::ByLayer);
+    layer(&mut d, "INS", 5, Lineweight::ByLayer);
+    d.layer_mut("INS").unwrap().on = false;
+    let line = |h: u64, x: f64, layer: &str| Entity {
+        common: on(layer),
+        ..Entity::new(Handle(h), EntityKind::Line(Line { a: Vec3::new(x, 0.0, 0.0), b: Vec3::new(x + 4.0, 0.0, 0.0) }))
+    };
+    let reference = |block: &str| Insert {
+        block: block.into(),
+        insert: Vec3::ZERO,
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs: Vec::new(),
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    let mut inner = Block::new("INNER");
+    inner.entities.push(line(0x20, 0.0, "OWN"));
+    d.blocks.insert(inner.name.clone(), Arc::new(inner));
+    let mut outer = Block::new("OUTER");
+    outer.entities.push(line(0x21, 100.0, "OWN"));
+    outer.entities.push(Entity { common: on("INS"), ..Entity::new(Handle(0x22), EntityKind::Insert(reference("INNER"))) });
+    d.blocks.insert(outer.name.clone(), Arc::new(outer));
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(reference("OUTER"))).unwrap();
+    let vp = Viewport {
+        center: Vec3::new(50.0, 50.0, 0.0),
+        width: 20.0,
+        height: 10.0,
+        view_center: Vec2::new(2.0, 0.0),
+        view_height: 10.0,
+        id: 2,
+        locked: false,
+        frozen_layers: Vec::new(),
+        layer_colors: Vec::new(),
+        clip: None,
+        on: true,
+        ucs: None,
+        ucs_per_viewport: false,
+        extra: Vec::new(),
+        twist: 0.0,
+    };
+    d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+    let l = build(&d, &Space::Paper("Layout1".into()), &Options::default());
+    assert!(l.prims.iter().any(|p| p.handle == VIEWPORT_CONTENT), "the inner line on OWN shows through the viewport");
 }

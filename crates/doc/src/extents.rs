@@ -604,8 +604,11 @@ pub fn point_on_defpoints(e: &Entity) -> bool {
 /// `off_counts`: a layer turned off counts too, as in the drawing's extents ([`extent_bounds`]).
 /// `frozen`: the layers frozen in the layout viewport measured through ([`ViewportBounds`]); a
 /// point on the layer Defpoints counts whatever that viewport freezes ([`point_on_defpoints`]).
+/// A block reference on a layer that is off counts, as it still draws what its block has on
+/// layers of their own; a frozen one doesn't.
 fn in_block_visible(d: &Drawing, e: &Entity, off_counts: bool, frozen: &[String]) -> bool {
     let frozen: &[String] = if point_on_defpoints(e) { &[] } else { frozen };
+    let off_counts = off_counts || matches!(e.kind, EntityKind::Insert(_));
     // Attribute definitions are not drawn in an insert (its attribs are, see below), except
     // constant ones, which the insert's bounds add on their own.
     !matches!(e.kind, EntityKind::AttDef(_)) && e.common.visible && layer_counts(d, &e.common.layer, off_counts, frozen)

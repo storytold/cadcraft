@@ -26,9 +26,10 @@ pub(crate) fn named_layer(ctx: &Ctx, layer: &str) -> u32 {
 }
 
 /// When plotting: put what has been drawn and not yet claimed by a layer on `layer` (an index in
-/// the layer table), for the PDF layers.
-pub(crate) fn claim_layer(b: &mut Builder, ctx: &Ctx, layer: u32) {
+/// the layer table, looked up only then), for the PDF layers.
+pub(crate) fn claim_layer(b: &mut Builder, ctx: &Ctx, layer: impl FnOnce() -> u32) {
     if b.plotting && b.list.prim_layers.len() < b.list.prims.len() {
+        let layer = layer();
         let from = b.list.prim_layers.len();
         b.list.prim_layers.resize(b.list.prims.len(), layer);
         if ctx.top == VIEWPORT_CONTENT {
@@ -61,7 +62,7 @@ pub(crate) fn entity(b: &mut Builder, ctx: &Ctx, e: &Entity) {
     b.named = saved;
     (b.transparency, b.own_transparency) = saved_transparency;
     // What it drew that its block contents (and attributes) didn't claim is on its own layer.
-    claim_layer(b, ctx, common_layer(ctx, &e.common));
+    claim_layer(b, ctx, || common_layer(ctx, &e.common));
 }
 
 /// Whether `e`, `visible` as resolved, is drawn: `None` not at all, `Some(true)` in full,
@@ -464,6 +465,8 @@ fn draw_mleader(b: &mut Builder, ctx: &Ctx, e: &Entity, m: &cadcraft_doc::MLeade
             let dir = if ins.insert.x >= land.x { 1.0 } else { -1.0 };
             b.polyline(ctx, rgb, lw, &[land, land + Vec2::new(m.dogleg * dir, 0.0)]);
         }
+        // The leader is the multileader's, not its block's first object's.
+        claim_layer(b, ctx, || common_layer(ctx, &e.common));
         insert(b, ctx, e, ins, rgb, own, true);
     }
 }
