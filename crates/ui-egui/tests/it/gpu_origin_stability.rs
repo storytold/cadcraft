@@ -312,6 +312,11 @@ fn model_space_pass(rs: &egui_wgpu::RenderState, font_set_changed: impl Fn() -> 
     }
     let r2 = step_and_render(&mut h, rs, 0);
     let s2 = h.state().canvas.gpu_mesh_state();
+    // A font-triggered rebuild also changes the origins and raises the upload counts, so the
+    // recenter asserts below would pass without the recentering they are meant to check.
+    if font_set_changed() {
+        return false;
+    }
     assert_ne!(s2.drawing_origin, s0.drawing_origin);
     assert_ne!(s2.highlight_origin, s0.highlight_origin);
     assert!((s2.drawing_origin.x - TARGET2.x).abs() <= 128.0 && (s2.drawing_origin.y - TARGET2.y).abs() <= 128.0);
