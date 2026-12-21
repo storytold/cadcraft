@@ -562,3 +562,28 @@ fn excessive_associative_hatch_copy_is_atomic() {
     assert!(s.execute("scale", &json!({"handles":all(&s),"base":[0,0],"x":2,"y":3,"copy":true})).is_err());
     assert!(s.doc().unwrap().model.iter().map(|e| &e.kind).eq(&before));
 }
+
+#[test]
+fn interactive_xy_uses_immediate_hatch_snapshot() {
+    let mut s = Session::new();
+    let c = s.execute("circle", &json!({"center":[0,0],"radius":5})).unwrap();
+    s.execute("hatch", &json!({"handles":[c["handle"]],"associative":true,"pattern":"SOLID"})).unwrap();
+
+    for input in ["SCALE", "ALL", "", "0,0", "XY", "2"] {
+        s.cmdline(input).unwrap();
+    }
+
+    s.execute("scale", &json!({"handles":[c["handle"]],"base":[0,0],"x":0.5,"y":0.5})).unwrap();
+
+    s.cmdline("2").unwrap();
+
+    let d = s.doc().unwrap();
+    let circle = d.model.iter().find_map(|e| if let EntityKind::Circle(c) = &e.kind { Some(c) } else { None }).unwrap();
+    let fill = d.model.iter().find_map(|e| if let EntityKind::Hatch(h) = &e.kind { Some(h) } else { None }).unwrap();
+    assert!((circle.radius - 5.0).abs() < 1e-8);
+    assert!(fill.associative);
+    assert!(!fill.loops[0].sources.is_empty());
+    for v in &fill.loops[0].vertices {
+        assert!((v.p.len() - 5.0).abs() < 1e-6);
+    }
+}

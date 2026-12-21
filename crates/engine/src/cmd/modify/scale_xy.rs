@@ -259,6 +259,7 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
         edits.insert(h, EntityKind::Hatch(fill));
         handles.push(h);
     }
+    let before = (!copy).then(|| std::sync::Arc::new(d.clone()));
     let out = super::transform::edit_entities(s, &handles, copy, &[], |e| {
         if let Some(k) = edits.get(&e.handle) {
             e.kind = k.clone();
@@ -291,11 +292,11 @@ pub(super) fn apply(s: &mut Session, hs: &[Handle], base: Vec2, x: f64, y: f64, 
             })?;
         }
     }
-    if !copy && !out.is_empty() {
+    if let Some(before) = before.filter(|_| !out.is_empty()) {
         let uid = s.state()?.uid;
         let applied: HashSet<_> = out.iter().copied().collect();
         edits.retain(|h, _| applied.contains(h));
-        s.hatch_scale_xy = Some(crate::assoc::HatchScaleXY { uid, matrix: m, sources: edits });
+        s.hatch_scale_xy = Some(crate::assoc::HatchScaleXY { before, uid, matrix: m, sources: edits });
     }
     if !skipped.is_empty() {
         s.echo(format!("SCALE XY left out {} object(s).", skipped.len()));
