@@ -208,3 +208,16 @@ fn laymrg_transfers_mleader_attribute_layers() {
     let EntityKind::MLeader(m) = &e.kind else { panic!("expected multileader") };
     assert_eq!(m.block.as_ref().unwrap().attribs.last().unwrap().props.layer.as_deref(), Some("B"));
 }
+
+#[test]
+fn grouped_edits_allow_unrelated_changes_to_a_frozen_current_layer() {
+    let mut s = drawing();
+    s.execute("layer.current", &json!({"name": "A"})).unwrap();
+    s.doc_mut().unwrap().layer_mut("A").unwrap().frozen = true;
+    s.execute("layer.setmany", &json!({"names": ["A", "B"], "properties": {"locked": true}})).unwrap();
+    assert!(s.doc().unwrap().layer("A").unwrap().locked);
+    assert!(s.doc().unwrap().layer("B").unwrap().locked);
+    assert!(s.doc().unwrap().layer("A").unwrap().frozen);
+    assert!(s.execute("layer.setmany", &json!({"names": ["B", "A"], "properties": {"frozen": true}})).is_err());
+    assert!(!s.doc().unwrap().layer("B").unwrap().frozen);
+}

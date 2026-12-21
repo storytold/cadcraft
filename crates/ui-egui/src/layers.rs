@@ -460,9 +460,19 @@ pub fn section(app: &mut CadApp, ui: &mut egui::Ui) {
         });
     }
     app.ui.layer_filters.clone_from(&st.filters);
-    ctx.data_mut(|dd| dd.insert_temp(sid, st));
     for (c, p) in actions {
-        let _ = app.run(c, p);
+        run_layer_action(app, &mut st, c, p);
+    }
+    ctx.data_mut(|dd| dd.insert_temp(sid, st));
+}
+
+fn run_layer_action(app: &mut CadApp, st: &mut LpmState, cmd: &str, params: Value) {
+    let renamed = if cmd == "layer.set" { params.get("newName").and_then(Value::as_str).map(str::to_owned) } else { None };
+    if app.run(cmd, params).is_ok()
+        && let Some(name) = renamed
+    {
+        st.selection = vec![name.clone()];
+        st.selected = Some(name);
     }
 }
 
@@ -768,8 +778,6 @@ fn layer_identity(
                 let cancel = ui.input(|i| i.key_pressed(egui::Key::Escape));
                 if !cancel && buf.trim() != name && !buf.trim().is_empty() {
                     actions.push(("layer.set", json!({ "name": name, "newName": buf.trim() })));
-                    st.selection = vec![buf.trim().to_string()];
-                    st.selected = Some(buf.trim().to_string());
                 }
                 st.renaming = None;
             } else {
@@ -896,6 +904,21 @@ mod tests {
         let mut restored = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
         restored.load_prefs(&app.prefs_json());
         assert_eq!(restored.ui.layer_filters, app.ui.layer_filters);
+    }
+
+    #[test]
+    fn rename_selection_changes_only_on_success() {
+        let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
+        app.run("layer.new", json!({"name": "RenameSource"})).unwrap();
+        app.run("layer.new", json!({"name": "RenameTarget"})).unwrap();
+        let mut st = LpmState { selected: Some("RenameSource".into()), selection: vec!["RenameSource".into()], ..Default::default() };
+        run_layer_action(&mut app, &mut st, "layer.set", json!({"name": "RenameSource", "newName": "RenameTarget"}));
+        assert_eq!(st.selected.as_deref(), Some("RenameSource"));
+        assert_eq!(st.selection, vec!["RenameSource".to_string()]);
+        run_layer_action(&mut app, &mut st, "layer.set", json!({"name": "RenameSource", "newName": "Renamed"}));
+        assert_eq!(st.selected.as_deref(), Some("Renamed"));
+        assert_eq!(st.selection, vec!["Renamed".to_string()]);
+        assert!(app.session.doc().unwrap().layer("Renamed").is_some());
     }
 
     #[test]

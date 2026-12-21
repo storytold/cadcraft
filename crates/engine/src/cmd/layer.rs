@@ -255,7 +255,7 @@ fn run_set_many(s: &mut Session, p: &Value) -> Result<Value> {
         if let Some(lt) = &lt {
             l.linetype.clone_from(lt);
         }
-        if l.frozen && l.name.eq_ignore_ascii_case(&cur) {
+        if props.get("frozen").and_then(Value::as_bool) == Some(true) && l.name.eq_ignore_ascii_case(&cur) {
             return Err(bad("layer.setmany", "cannot freeze the current layer"));
         }
         updates.push(l);
