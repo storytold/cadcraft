@@ -356,8 +356,12 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
         let normal = axis.perp();
         let a = (nd.p13.xy() - dm.p13.xy()).dot(normal);
         let b = (nd.p14.xy() - dm.p14.xy()).dot(normal);
+        // Subtracting nearby survey coordinates can lose precision at either end.
+        // Allow a few rounding steps at the largest coordinate before or after the edit.
+        let magnitude = [dm.p13, dm.p14, nd.p13, nd.p14].iter().map(|p| p.x.abs().max(p.y.abs())).fold(0.0, f64::max);
+        let roundoff = 8.0 * f64::EPSILON * magnitude;
         if a * b > 0.0
-            && (a - b).abs() <= 1e-9 * (1.0 + a.abs())
+            && (a - b).abs() <= (1e-9 * (1.0 + a.abs())).max(roundoff)
             && (!matches!(dm.kind, DimKind::Aligned) || (nd.p14.xy() - nd.p13.xy()).dot(axis) > 0.0)
         {
             nd.defpt.x += normal.x * a;

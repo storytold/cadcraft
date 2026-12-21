@@ -107,3 +107,46 @@ fn aligned_gap_is_normal_to_the_unchanged_direction() {
     s.execute("scale", &json!({"handles":[r.hex()], "base":[0,0], "factor":2})).unwrap();
     check(&s, h, r, Vec2::new(0.0, 20.0), Vec2::new(80.0, 80.0), Vec2::new(-6.0, 8.0));
 }
+
+#[test]
+fn scaling_only_the_rectangle_keeps_the_gap_at_large_coordinates() {
+    let gaps = [1e8, 5e9].map(|grid| {
+        let mut s = Session::new();
+        // Link the same 48 by 24 rectangle locally before moving it to the survey grid.
+        // A sloping edge makes the two corners round independently during SCALE.
+        let r = handle(&s.execute("rectang", &json!({"p1":[0,0], "dimensions":[48,24], "rotation":20})).unwrap());
+        let axis = Vec2::from_angle(20_f64.to_radians());
+        let a = axis.perp() * 24.0;
+        let b = a + axis * 48.0;
+        let at = a.mid(b) + axis.perp() * 8.0;
+        let h = handle(&s.execute("dimaligned", &json!({"p1":[a.x,a.y], "p2":[b.x,b.y], "at":[at.x,at.y]})).unwrap());
+        s.execute("move", &json!({"handles":[r.hex(),h.hex()], "delta":[grid,grid]})).unwrap();
+        s.execute("scale", &json!({"handles":[r.hex()], "base":[grid,grid], "factor":1.5})).unwrap();
+        let d = dim(&s, h);
+        let span = d.p14.xy() - d.p13.xy();
+        assert!((span.len() - 48.0 * 1.5).abs() < 1e-5);
+        (d.defpt.xy() - d.p13.xy()).dot(span.normalized().perp())
+    });
+    assert!(gaps.iter().all(|gap| (gap - 8.0).abs() < 1e-5), "gaps at 1e8 and 5e9: {gaps:?}");
+}
+
+#[test]
+fn unequal_shifts_or_a_reversed_span_do_not_carry_the_dimension_line() {
+    for (grid, difference) in [(0.0, 1e-7), (5e9, 0.01)] {
+        let mut s = Session::new();
+        let l = s.execute("line", &json!({"points":[[0,0],[48,0]]})).unwrap();
+        let r = l["handles"][0].as_str().unwrap();
+        let h = handle(&s.execute("dimaligned", &json!({"p1":[0,0], "p2":[48,0], "at":[24,8]})).unwrap());
+        s.execute("move", &json!({"handles":[r,h.hex()], "delta":[grid,grid]})).unwrap();
+        let original = dim(&s, h).defpt;
+        // Unequal rises, a reversed span, then tiny shifts in opposite directions.
+        for (rise, x, y) in [(8.0, 72.0, 8.0 + difference), (8.0, -72.0, 8.0), (2e-6, 72.0, -2e-6)] {
+            s.execute("properties.set", &json!({"handles":[r], "start":[grid,grid+rise], "end":[grid+x,grid+y]})).unwrap();
+            let d = dim(&s, h);
+            assert_eq!(d.p13.xy(), Vec2::new(grid, grid + rise));
+            assert_eq!(d.p14.xy(), Vec2::new(grid + x, grid + y));
+            assert_eq!(d.defpt, original);
+            s.undo().unwrap();
+        }
+    }
+}
