@@ -280,6 +280,7 @@ fn generated_geometry_never_takes_a_handle_an_object_holds() {
                 text_rotation: 0.0,
                 user_text_pos: false,
                 block: None,
+                block_scale: None,
                 insertion_point: Vec3::ZERO,
                 overrides: serde_json::Map::new(),
                 assoc: Vec::new(),

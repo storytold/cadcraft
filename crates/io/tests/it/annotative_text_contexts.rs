@@ -430,6 +430,24 @@ fn contexts_make_text_mtext_and_dimensions_annotative_at_paper_size() {
     assert!((t.insert.x - 23.0).abs() < 1e-12, "{:?}", t.insert);
     let Some(EntityKind::MText(m)) = d.entity(Handle(0x40)).map(|e| &e.kind) else { panic!("mtext") };
     assert!((m.height - 1.25).abs() < 1e-12 && (m.width - 10.0).abs() < 1e-12, "{} {}", m.height, m.width);
+    let Some(EntityKind::Dimension(dm)) = d.entity(Handle(0x50)).map(|e| &e.kind) else { panic!("dimension") };
+    assert!(dm.block_scale.is_some_and(|s| (s - 2.0).abs() < 1e-12));
+    let EntityKind::Dimension(at_default) = cadcraft_doc::anno_scaled(d.entity(Handle(0x50)).unwrap(), 2.0).kind else { panic!("dimension") };
+    let EntityKind::Dimension(at_other) = cadcraft_doc::anno_scaled(d.entity(Handle(0x50)).unwrap(), 10.0).kind else { panic!("dimension") };
+    assert!(at_default.block.is_some() && at_other.block.is_none());
+}
+
+#[test]
+fn dimension_block_scale_requires_the_selected_context_block() {
+    let one = FIXTURE.replacen("340 12\n100 AcDbDimensionObjectContextData\n2 *D1", "340 11\n100 AcDbDimensionObjectContextData\n2 *D1", 1);
+    let d = cadcraft_io::read_dxf(dxf(&one).as_bytes()).unwrap();
+    let EntityKind::Dimension(dm) = &d.entity(Handle(0x50)).unwrap().kind else { panic!("dimension") };
+    assert_eq!(dm.block_scale, Some(1.0));
+
+    let mismatch = FIXTURE.replacen("340 12\n100 AcDbDimensionObjectContextData\n2 *D1", "340 12\n100 AcDbDimensionObjectContextData\n2 *D_OTHER", 1);
+    let d = cadcraft_io::read_dxf(dxf(&mismatch).as_bytes()).unwrap();
+    let EntityKind::Dimension(dm) = &d.entity(Handle(0x50)).unwrap().kind else { panic!("dimension") };
+    assert_eq!(dm.block_scale, None);
 }
 
 #[test]
@@ -459,6 +477,7 @@ fn each_object_is_written_at_its_default_scale_with_a_context_per_scale() {
     assert!(dim.iter().all(|c| c.class == "ACDB_ALDIMOBJECTCONTEXTDATA_CLASS"));
     let blocks: Vec<String> = dim.iter().map(|c| get(&c.tags, 2).unwrap().to_string()).collect();
     assert_eq!(get(&ent("50").1, 2), Some(blocks[0].as_str()));
+    assert_eq!(get(&ent("50").1, 2), Some("*D1"), "matching default context keeps the imported block");
     let text_height = |block: &str| {
         let start = recs.iter().position(|(k, t)| k == "BLOCK" && get(t, 2) == Some(block)).unwrap();
         let end = start + recs[start..].iter().position(|(k, _)| k == "ENDBLK").unwrap();
@@ -543,6 +562,7 @@ fn made() -> Drawing {
         text_rotation: 0.0,
         user_text_pos: false,
         block: None,
+        block_scale: None,
         insertion_point: Vec3::ZERO,
         overrides: Default::default(),
         assoc: Vec::new(),

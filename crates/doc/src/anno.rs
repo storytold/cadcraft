@@ -292,7 +292,9 @@ pub fn anno_scaled(e: &Entity, f: f64) -> Entity {
         }
         EntityKind::Dimension(dm) => {
             dm.overrides.insert("scale".into(), serde_json::json!(f));
-            dm.block = None;
+            if !dm.block_scale.is_some_and(|s| same_factor(s, f)) {
+                dm.block = None;
+            }
         }
         EntityKind::MLeader(m) => {
             let land = m.landing;

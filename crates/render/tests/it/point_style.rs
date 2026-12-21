@@ -97,6 +97,7 @@ fn a_dimension_blocks_definition_points_stay_dots_under_a_point_style() {
         text_rotation: 0.0,
         user_text_pos: false,
         block: Some("*D1".into()),
+        block_scale: None,
         overrides: Default::default(),
         assoc: Vec::new(),
         marks: Default::default(),

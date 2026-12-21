@@ -1215,6 +1215,7 @@ fn add_associated_dimension(d: &mut Drawing, a: cadcraft_doc::Handle, b: cadcraf
         text_rotation: 0.0,
         user_text_pos: false,
         block: None,
+        block_scale: None,
         overrides: Default::default(),
         assoc: vec![at("p13", a), at("p14", b)],
         marks: Default::default(),

@@ -419,6 +419,7 @@ pub(super) fn entity_with_table_budget(
                 text_rotation: t.fd(53, 0.0).to_radians(),
                 user_text_pos: t.i(70).unwrap_or(0) & 128 != 0,
                 block: t.s(2).filter(|s| !s.is_empty()),
+                block_scale: None,
                 insertion_point: t.p(12),
                 overrides: Default::default(),
                 assoc: Vec::new(),
