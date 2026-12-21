@@ -294,18 +294,22 @@ impl Prompt {
         // or a prefix of it as typed (ΘΝ for ΘΝΔΟ, not UN for Undo) is read before the Latin keys.
         if let Some(latin) = crate::keyboard::latin_keys(t) {
             // Greek letters have case, accents and a final sigma, which the ASCII-only folding above does not see.
-            let typed = crate::keyboard::greek_fold(t).unwrap_or_else(|| latin.clone());
-            let greek = || self.keywords.iter().filter_map(|k| crate::keyboard::greek_fold(k).map(|fold| (k, fold)));
-            return greek()
-                .find(|(_, k)| *k == typed)
-                .or_else(|| greek().find(|(_, k)| k.starts_with(&typed)))
-                .map(|(k, _)| k.clone())
-                .or_else(|| self.match_latin_keyword(&latin));
+            if let Some(typed) = crate::keyboard::greek_fold(t) {
+                let greek = || self.keywords.iter().filter_map(|k| crate::keyboard::greek_fold(k).map(|fold| (k, fold)));
+                return greek()
+                    .find(|(_, k)| *k == typed)
+                    .or_else(|| greek().find(|(_, k)| k.starts_with(&typed)))
+                    .map(|(k, _)| k.clone())
+                    .or_else(|| self.match_latin_keyword(&latin));
+            }
+            // The Turkish İ or ı: a keyword spelled with it (İptal in a LISP program's list) comes
+            // before the Latin i it also types (WİDTH for Width).
+            return self.match_latin_keyword(&tl).or_else(|| self.match_latin_keyword(&latin));
         }
         self.match_latin_keyword(&tl)
     }
 
-    /// [`Prompt::match_keyword`] for text already read as Latin letters, in lower case.
+    /// [`Prompt::match_keyword`] for text in ASCII lower case: as typed, or read as Latin keys.
     fn match_latin_keyword(&self, tl: &str) -> Option<String> {
         let keys = self.keywords.iter().map(|k| {
             let shortcut: String = k.chars().filter(|c| c.is_ascii_uppercase() || c.is_ascii_digit()).collect::<String>().to_ascii_lowercase();
@@ -352,6 +356,15 @@ pub enum Step {
 
 /// A prompt-driven command.
 pub trait Interactive: Send {
+    /// Command-specific vertex handles: world position and selected state.
+    fn vertex_markers(&self, _s: &Session) -> Vec<(Vec2, bool)> {
+        Vec::new()
+    }
+    /// Whether the pending point identifies a vertex directly under the pointer.
+    fn picks_raw_vertex(&self) -> bool {
+        false
+    }
+
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;
@@ -683,6 +696,20 @@ mod tests {
         assert_eq!(latin.match_keyword("ΘΝ").as_deref(), Some("Undo"));
         assert_eq!(latin.match_keyword("ΘΝΔΟ").as_deref(), Some("Undo"));
         assert_eq!(latin.match_keyword("Θ").as_deref(), Some("Undo"), "a Greek-layout shortcut still works");
+    }
+
+    /// A keyword a LISP program spells with İ or ı (`(initget "İptal Hayır")`) is answered as typed;
+    /// the Latin reading of those letters is for the keywords that have a Latin i.
+    #[test]
+    fn a_turkish_keyword_is_matched_as_typed_before_its_latin_reading() {
+        let own = Prompt::new("", Accept::TEXT).kw(&["İptal", "Hayır", "Width"]);
+        for (typed, keyword) in [("İptal", "İptal"), ("İPTAL", "İptal"), ("İ", "İptal"), ("hayır", "Hayır"), ("WİDTH", "Width")] {
+            assert_eq!(own.match_keyword(typed).as_deref(), Some(keyword), "{typed}");
+        }
+        // DİK is the Latin D-I-K in capitals, not the Greek word those keys also type.
+        let both = Prompt::new("", Accept::TEXT).kw(&["Dik", "ΔΙΚ"]);
+        assert_eq!(both.match_keyword("DİK").as_deref(), Some("Dik"));
+        assert_eq!(both.match_keyword("ΔΙΚ").as_deref(), Some("ΔΙΚ"));
     }
 
     #[test]

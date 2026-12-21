@@ -2133,6 +2133,134 @@ fn shared_dwg_diagnostics_keep_cadcraft_vocabulary() {
     );
 }
 
+/// An attribute's vertical alignment is group 74; its group 73 is the field length. acadrust's
+/// DWG bridge writes the field length (0) for every ATTRIB and ATTDEF, and the reader took it
+/// for the alignment, so a middle-centred attribute from any DWG was drawn with its baseline on
+/// the alignment point, half a height too high (a top-aligned one a whole height, a
+/// bottom-aligned one a third below); left-aligned ones were saved by their precomputed
+/// insertion point.
+#[test]
+fn attribute_vertical_alignment_is_group_74_not_the_field_length() {
+    let dxf = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nB\n10\n0\n20\n0\n0\nLINE\n8\n0\n10\n0\n20\n0\n11\n1\n21\n0\n0\nENDBLK\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n\
+0\nINSERT\n66\n1\n2\nB\n10\n0\n20\n0\n\
+0\nATTRIB\n8\n0\n10\n0\n20\n0\n40\n2\n1\nX\n11\n5\n21\n7\n2\nT\n70\n0\n73\n0\n72\n1\n74\n3\n\
+0\nSEQEND\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n40\n2\n1\nX\n3\nP\n11\n5\n21\n7\n2\nT\n70\n0\n73\n0\n72\n2\n74\n2\n\
+0\nTEXT\n8\n0\n10\n0\n20\n0\n40\n2\n1\nX\n11\n5\n21\n7\n72\n1\n73\n2\n\
+0\nENDSEC\n0\nEOF\n";
+    let d = read(dxf.as_bytes(), "x.dxf").unwrap();
+    let ins = d.model.iter().find_map(|e| if let EntityKind::Insert(i) = &e.kind { Some(i) } else { None }).unwrap();
+    let a = &ins.attribs[0].text;
+    assert_eq!(
+        (a.halign, a.valign, a.align_pt),
+        (HAlign::Center, VAlign::Top, Some(Vec3::new(5.0, 7.0, 0.0))),
+        "placed attribute: 74 = 3 is top, 73 = 0 is the field length"
+    );
+    let def = d.model.iter().find_map(|e| if let EntityKind::AttDef(a) = &e.kind { Some(&a.text) } else { None }).unwrap();
+    assert_eq!(
+        (def.halign, def.valign, def.align_pt),
+        (HAlign::Right, VAlign::Middle, Some(Vec3::new(5.0, 7.0, 0.0))),
+        "definition: 74 = 2 is middle"
+    );
+    let t = d.model.iter().find_map(|e| if let EntityKind::Text(t) = &e.kind { Some(t) } else { None }).unwrap();
+    assert_eq!((t.halign, t.valign), (HAlign::Center, VAlign::Middle), "TEXT keeps group 73");
+}
+
+/// The writer's side of the above: an attribute definition and an attribute in each of the 15
+/// justifications come back with the same one from a DXF CADCraft saved (it writes the
+/// alignment as group 74 and no field length) and from a DWG saved from that DXF, whose
+/// DWG→DXF rendition writes the field length `73 0` before `74`.
+#[test]
+fn attributes_keep_all_fifteen_justifications_through_dxf_and_dwg() {
+    use HAlign as H;
+    use VAlign as V;
+    let justifications = [
+        (H::Left, V::Baseline),
+        (H::Center, V::Baseline),
+        (H::Right, V::Baseline),
+        (H::Aligned, V::Baseline),
+        (H::Middle, V::Baseline),
+        (H::Fit, V::Baseline),
+        (H::Left, V::Top),
+        (H::Center, V::Top),
+        (H::Right, V::Top),
+        (H::Left, V::Middle),
+        (H::Center, V::Middle),
+        (H::Right, V::Middle),
+        (H::Left, V::Bottom),
+        (H::Center, V::Bottom),
+        (H::Right, V::Bottom),
+    ];
+    let text = |i: usize, (halign, valign): (HAlign, VAlign)| Text {
+        insert: Vec3::new(0.0, 10.0 * i as f64, 0.0),
+        align_pt: ((halign, valign) != (H::Left, V::Baseline)).then(|| Vec3::new(20.0, 10.0 * i as f64, 0.0)),
+        height: 2.5,
+        value: format!("V{i}"),
+        rotation: 0.0,
+        width_factor: 1.0,
+        oblique: 0.0,
+        style: "Standard".into(),
+        halign,
+        valign,
+        backwards: false,
+        upside_down: false,
+    };
+    let attrib = |i: usize, j: (HAlign, VAlign)| Attrib {
+        tag: format!("T{i}"),
+        text: text(i, j),
+        invisible: false,
+        constant: false,
+        prompt: String::new(),
+        props: Default::default(),
+        multiline: None,
+        modes: Default::default(),
+    };
+    let mut d = Drawing::new_metric();
+    let mut b = Block::new("J");
+    for (i, &j) in justifications.iter().enumerate() {
+        b.entities.push(Entity::new(Handle(0x50 + i as u64), EntityKind::AttDef(attrib(i, j))));
+    }
+    d.blocks.insert("J".into(), std::sync::Arc::new(b));
+    let insert = Insert {
+        block: "J".into(),
+        insert: Vec3::ZERO,
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs: justifications.iter().enumerate().map(|(i, &j)| attrib(i, j)).collect(),
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+    let dxf = write_dxf(&d);
+    // The DWG half needs the DWG bridge, which wasm32 and FreeBSD aarch64 build without
+    // (craft-dwg's build script); the DXF half runs everywhere.
+    #[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+    let from_dwg = Some(read_dxf(&craft_dwg::dwg_to_dxf(&craft_dwg::dxf_to_dwg(dxf.as_bytes()).unwrap()).unwrap()).unwrap());
+    #[cfg(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64")))]
+    let from_dwg = None;
+    for (back, what) in [Some((read_dxf(dxf.as_bytes()).unwrap(), "DXF")), from_dwg.map(|d| (d, "DWG"))].into_iter().flatten() {
+        let ins = first(&back, |k| if let EntityKind::Insert(i) = k { Some(i.clone()) } else { None });
+        let defs: Vec<Attrib> = back
+            .block("J")
+            .unwrap()
+            .entities
+            .iter()
+            .filter_map(|e| if let EntityKind::AttDef(a) = &e.kind { Some(a.clone()) } else { None })
+            .collect();
+        for (i, &j) in justifications.iter().enumerate() {
+            let tag = format!("T{i}");
+            let att = ins.attribs.iter().find(|a| a.tag == tag).unwrap_or_else(|| panic!("{what}: attribute {tag}"));
+            assert_eq!((att.text.halign, att.text.valign), j, "{what}: attribute {tag}");
+            let def = defs.iter().find(|a| a.tag == tag).unwrap_or_else(|| panic!("{what}: definition {tag}"));
+            assert_eq!((def.text.halign, def.text.valign), j, "{what}: definition {tag}");
+        }
+    }
+}
+
 /// Issue #800: one unreadable object record doesn't fail the whole DWG. The reader skips it, the
 /// rest opens, and the drawing's read notes say how many records were left out and of which
 /// types, so a partial read never passes for a complete one. A complete read has no notes.
@@ -6030,4 +6158,70 @@ fn duplicate_handles_keep_the_first_non_empty_xdata() {
     }
     // Both cases come up, many times over.
     assert!(own > 100 && given > 100, "{own} {given}");
+}
+
+/// #4175: other applications' xdata on an ATTRIB is written back with the attribute: its
+/// application, strings, integers and reals, and a handle group, in the file's order.
+#[test]
+fn attribute_keeps_its_xdata_on_save() {
+    let xdata = "1001\nAPP\n1000\npin 3\n1070\n7\n1040\n2.5\n1005\n7FFF1\n";
+    let text = format!(
+        "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B0\n330\n40\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT\n70\n0\n{xdata}0\nSEQEND\n5\n2B1\n330\n40\n8\n0\n0\nENDSEC\n0\nEOF\n"
+    );
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let saved = String::from_utf8(crate::write_with(&d, "x.dxf", &crate::SaveOptions::default()).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let at = pairs.iter().position(|p| *p == ("0", "ATTRIB")).expect("ATTRIB written");
+    let record: Vec<(&str, &str)> = pairs[at + 1..].iter().take_while(|(c, _)| *c != "0").copied().collect();
+    let app = record.iter().position(|p| *p == ("1001", "APP")).expect("the attribute's xdata");
+    let kept: Vec<&str> = record[app..].iter().map(|(c, _)| *c).collect();
+    let read: Vec<&str> = xdata.lines().step_by(2).collect();
+    assert_eq!(kept, read, "its groups: {:?}", &record[app..]);
+    assert!(record[app..].contains(&("1000", "pin 3")) && record[app..].contains(&("1070", "7")), "{record:?}");
+}
+
+/// An ATTRIB without an owner group (`330`) keeps its xdata on save too: it belongs to the
+/// INSERT before it, which is the owner the attribute is written with.
+#[test]
+fn attribute_without_an_owner_keeps_its_xdata_on_save() {
+    let text = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B0\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nv\n2\nT\n70\n0\n1001\nAPP\n1000\npin 3\n0\nSEQEND\n5\n2B1\n8\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let saved = String::from_utf8(crate::write_with(&d, "x.dxf", &crate::SaveOptions::default()).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let at = pairs.iter().position(|p| *p == ("0", "ATTRIB")).expect("ATTRIB written");
+    let record: Vec<(&str, &str)> = pairs[at + 1..].iter().take_while(|(c, _)| *c != "0").copied().collect();
+    assert!(record.contains(&("1001", "APP")) && record.contains(&("1000", "pin 3")), "{record:?}");
+}
+
+/// An ATTRIB belongs to the INSERT it follows, whatever its own owner group (`330`) says, so its
+/// xdata stays with it rather than moving to the attribute of the reference the `330` names.
+#[test]
+fn attribute_keeps_its_xdata_when_its_owner_group_names_another_reference() {
+    let text = "0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n8\n0\n2\nB\n70\n2\n10\n0\n20\n0\n30\n0\n3\nB\n\
+0\nATTDEF\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nx\n3\n\n2\nT\n70\n0\n0\nENDBLK\n8\n0\n0\nENDSEC\n\
+0\nSECTION\n2\nENTITIES\n0\nINSERT\n5\n40\n8\n0\n66\n1\n2\nB\n10\n0\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B0\n330\n41\n8\n0\n10\n0\n20\n0\n30\n0\n40\n1\n1\nfirst\n2\nT\n70\n0\n1001\nAPP\n1000\npin 3\n0\nSEQEND\n5\n2B1\n8\n0\n\
+0\nINSERT\n5\n41\n8\n0\n66\n1\n2\nB\n10\n5\n20\n0\n30\n0\n\
+0\nATTRIB\n5\n2B2\n330\n41\n8\n0\n10\n5\n20\n0\n30\n0\n40\n1\n1\nsecond\n2\nT\n70\n0\n0\nSEQEND\n5\n2B3\n8\n0\n0\nENDSEC\n0\nEOF\n";
+    let d = read_dxf(text.as_bytes()).unwrap();
+    let saved = String::from_utf8(crate::write_with(&d, "x.dxf", &crate::SaveOptions::default()).unwrap()).unwrap();
+    let lines: Vec<&str> = saved.lines().map(str::trim).collect();
+    let pairs: Vec<(&str, &str)> = lines.chunks(2).filter_map(|c| Some((*c.first()?, *c.get(1)?))).collect();
+    let attribs: Vec<Vec<(&str, &str)>> = pairs
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| **p == ("0", "ATTRIB"))
+        .map(|(at, _)| pairs[at + 1..].iter().take_while(|(c, _)| *c != "0").copied().collect())
+        .collect();
+    let with_value = |v: &str| attribs.iter().find(|r| r.contains(&("1", v))).unwrap_or_else(|| panic!("ATTRIB {v} written"));
+    assert!(with_value("first").contains(&("1001", "APP")), "first lost its xdata: {attribs:?}");
+    assert!(!with_value("second").contains(&("1001", "APP")), "second took first's xdata: {attribs:?}");
 }
