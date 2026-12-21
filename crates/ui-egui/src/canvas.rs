@@ -140,6 +140,13 @@ pub struct CanvasState {
     hl_origin: Vec2,
     /// Selected infinite lines (clipped and drawn on the CPU each frame).
     hl_infinite: Vec<usize>,
+    /// The rollover highlight of the hovered object on the GPU, uploaded once per hovered object
+    /// like the selection's (an object of millions of points cost seconds per frame when its
+    /// highlight was rebuilt as egui shapes on every frame).
+    hover_hl_key: Option<u64>,
+    hover_hl_slot: crate::gpu::MeshSlot,
+    hover_hl_origin: Vec2,
+    hover_hl_infinite: Vec<usize>,
     /// The selection and hover highlights inside the active MSPACE viewport (see [`VpHighlight`]).
     vp_sel: VpHighlight,
     vp_hover: VpHighlight,
@@ -560,7 +567,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
                     let list_id = c.vp_sel.list_gen | 1 << 63;
                     let stencil = if masked { crate::gpu::Stencil::Inside } else { crate::gpu::Stencil::Off };
                     let hl = (&mut c.hl_key, &c.hl_slot, &mut c.hl_origin, &mut c.hl_infinite);
-                    draw_highlight_gpu(&clipped, &xf, list, list_id, all, sel, t.selection, look, hl, stencil);
+                    draw_highlight_gpu(&clipped, &xf, list, list_id, all, sel, t.selection, look, hl, stencil, crate::gpu::LAYER_HIGHLIGHT);
                     draw_highlight(&clipped, &xf, list, &c.hl_infinite, t.selection, look);
                 } else {
                     draw_highlight(&clipped, &xf, list, &all(), t.selection, look);
@@ -578,6 +585,10 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
         hl_slot,
         hl_origin,
         hl_infinite,
+        hover_hl_key,
+        hover_hl_slot,
+        hover_hl_origin,
+        hover_hl_infinite,
         anno_others,
         ..
     } = &mut app.canvas
@@ -587,7 +598,30 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
         } else if let Some(h) = *hover
             && !sel.contains(&h)
         {
-            draw_highlight(painter, &xf, list, &prim_index.prims(*list_gen, list, &[h]), t.hover, preview_look);
+            if gpu.is_some() {
+                // Uploaded once per hovered object: an object of millions of points was rebuilt
+                // as egui shapes (and tessellated) on every frame, seconds each.
+                let list_id = *list_gen;
+                let hl = (hover_hl_key, &*hover_hl_slot, hover_hl_origin, &mut *hover_hl_infinite);
+                let one = [h];
+                let prims = || prim_index.prims(list_id, list, &one);
+                draw_highlight_gpu(
+                    painter,
+                    &xf,
+                    list,
+                    list_id,
+                    prims,
+                    &one,
+                    t.hover,
+                    preview_look,
+                    hl,
+                    crate::gpu::Stencil::Off,
+                    crate::gpu::LAYER_HOVER,
+                );
+                draw_highlight(painter, &xf, list, hover_hl_infinite, t.hover, preview_look);
+            } else {
+                draw_highlight(painter, &xf, list, &prim_index.prims(*list_gen, list, &[h]), t.hover, preview_look);
+            }
         }
         if let Some(look) = selection_look {
             if !sel.is_empty() {
@@ -607,6 +641,7 @@ fn paint_content_highlights(frame: &mut CanvasPaint<'_>, bg: Rgb, sel: &[Handle]
                     look,
                     hl,
                     crate::gpu::Stencil::Off,
+                    crate::gpu::LAYER_HIGHLIGHT,
                 );
                 draw_highlight(painter, &xf, list, hl_infinite, t.selection, look);
             } else {
