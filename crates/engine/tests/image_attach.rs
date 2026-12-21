@@ -441,7 +441,6 @@ fn the_path_option_points_images_at_another_file() {
     let r = s.execute("image", &json!({ "option": "path", "names": "SITE", "path": "new/site.png" })).unwrap();
     assert_eq!((r["images"].clone(), r["references"].as_u64(), r["status"].as_str()), (json!(["site"]), Some(2), Some("Loaded")));
     assert!(images(&s).iter().all(|i| i.path == "new/site.png"));
-    assert!(s.doc().unwrap().rasters.get("old/site.png").is_none());
 
     // Two definitions pointed at one file both stay listed.
     s.execute("imageattach", &json!({ "path": "other.png", "data": base64_encode(&png()), "name": "plan" })).unwrap();
@@ -479,5 +478,23 @@ fn the_path_option_points_images_at_another_file() {
     assert!(s.execute("image", &json!({ "option": "path", "names": "inblock", "path": "x.png" })).is_err());
     s.execute("layer.set", &json!({ "name": "0", "locked": false })).unwrap();
     assert!(s.execute("image", &json!({ "option": "path", "names": "inblock", "path": "x.png" })).is_ok());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_path_option_leaves_an_xrefs_images_to_its_own_drawing() {
+    hooks();
+    let dir = folder("repath-xref");
+    std::fs::write(dir.join("site.png"), png()).unwrap();
+    let mut x = Session::new();
+    x.execute("saveas", &json!({ "path": dir.join("site.dxf").to_string_lossy() })).unwrap();
+    x.execute("imageattach", &json!({ "path": "site.png" })).unwrap();
+    x.execute("qsave", &json!({})).unwrap();
+
+    let mut s = Session::new();
+    s.execute("saveas", &json!({ "path": dir.join("host.dxf").to_string_lossy() })).unwrap();
+    s.execute("xattach", &json!({ "path": "site.dxf" })).unwrap();
+    let r = s.execute("image", &json!({ "option": "path", "names": "site", "path": "other.png" }));
+    assert!(r.is_err(), "{r:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }

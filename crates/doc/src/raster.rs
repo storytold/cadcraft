@@ -72,6 +72,10 @@ impl Rasters {
             Arc::make_mut(&mut self.0).remove(path);
         }
     }
+    /// Every loaded file and its pixels, by path.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Arc<Raster>)> {
+        self.0.iter().map(|(k, v)| (k.as_str(), v))
+    }
     pub fn len(&self) -> usize {
         self.0.len()
     }
