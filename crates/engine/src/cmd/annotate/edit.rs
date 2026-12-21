@@ -88,6 +88,7 @@ pub(super) fn run_reassociate(s: &mut Session, p: &Value) -> Result<Value> {
     let mut n = 0;
     let d = s.doc_mut()?;
     for (h, a) in plan {
+        cadcraft_doc::foreign::Foreign::drop_dimassoc(&mut d.foreign, h);
         points += a.len();
         n += usize::from(!a.is_empty());
         let _ = d.modify_entity(h, |e| {
@@ -104,14 +105,16 @@ pub(super) fn run_disassociate(s: &mut Session, p: &Value) -> Result<Value> {
     let d = s.doc_mut()?;
     let mut n = 0;
     for h in &hs {
+        let mut had = cadcraft_doc::foreign::Foreign::drop_dimassoc(&mut d.foreign, *h);
         let _ = d.modify_entity(*h, |e| {
             if let EntityKind::Dimension(dm) = &mut e.kind
                 && !dm.assoc.is_empty()
             {
                 dm.assoc.clear();
-                n += 1;
+                had = true;
             }
         });
+        n += usize::from(had);
     }
     Ok(json!({ "disassociated": n, "message": format!("{n} disassociated.") }))
 }

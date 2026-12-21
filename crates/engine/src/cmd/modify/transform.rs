@@ -16,7 +16,7 @@ pub(crate) fn transform_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy:
 pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
     let pairs = clip_pairs(s, hs);
-    edit_entities(s, hs, copy, &pairs, |e| {
+    edit_entities(s, hs, copy, &pairs, m, None, |e| {
         e.kind.transform(m);
         e.common.transform_moves(m);
     })
@@ -27,7 +27,7 @@ pub(crate) fn transform_entities_quiet(s: &mut Session, hs: &[Handle], m: &Mat3,
 /// pay it per copy.
 pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool, pairs: &[(Handle, Handle)]) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
-    edit_entities(s, hs, copy, pairs, |e| {
+    edit_entities(s, hs, copy, pairs, m, None, |e| {
         e.kind.transform(m);
         e.common.transform_moves(m);
     })
@@ -39,7 +39,7 @@ pub(crate) fn transform_entities_paired(s: &mut Session, hs: &[Handle], m: &Mat3
 /// through the coupled paths, like MOVE.)
 pub(crate) fn transform_entities_uncoupled(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bool) -> Result<Vec<Handle>> {
     refuse_ole_frames(s, hs, m, copy)?;
-    edit_entities(s, hs, copy, &[], |e| {
+    edit_entities(s, hs, copy, &[], m, None, |e| {
         e.kind.transform(m);
         e.common.transform_moves(m);
     })
@@ -116,7 +116,7 @@ pub(super) fn mirror_entities(s: &mut Session, hs: &[Handle], m: &Mat3, copy: bo
     refuse_ole_frames(s, hs, m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
-    edit_entities(s, hs, copy, &pairs, |e| mirror_kind(&mut e.kind, m))
+    edit_entities(s, hs, copy, &pairs, m, None, |e| mirror_kind(&mut e.kind, m))
 }
 
 /// Scale `hs` by `f` about `base` in 3D, as AutoCAD 2024's SCALE does: about the base point's XY,
@@ -126,7 +126,7 @@ pub(crate) fn scale_entities(s: &mut Session, hs: &[Handle], base: Vec3, f: f64,
     refuse_ole_frames(s, hs, &m, copy)?;
     say_skipped(s, hs);
     let pairs = clip_pairs(s, hs);
-    edit_entities(s, hs, copy, &pairs, |e| {
+    edit_entities(s, hs, copy, &pairs, &m, Some((base.z, f)), |e| {
         e.kind.transform(&m);
         e.common.transform_moves(&m);
         e.kind.scale_heights(base.z, f);
@@ -192,7 +192,15 @@ pub(crate) fn at_elevation(s: &Session, p: Vec2) -> Vec3 {
 
 /// Apply `edit` to each of `hs` still in the drawing, or to a copy of each when `copy`; an object
 /// on a locked layer is left alone unless it is copied. The handles edited or made.
-fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, pairs: &[(Handle, Handle)], edit: impl Fn(&mut Entity)) -> Result<Vec<Handle>> {
+fn edit_entities(
+    s: &mut Session,
+    hs: &[Handle],
+    copy: bool,
+    pairs: &[(Handle, Handle)],
+    m: &Mat3,
+    scale_z: Option<(f64, f64)>,
+    edit: impl Fn(&mut Entity),
+) -> Result<Vec<Handle>> {
     // Each handle once: a repeated target would be edited (or copied) twice, and on a copy
     // the source-to-copy map could keep only one destination, leaving the other copy
     // pointing at the original.
@@ -288,6 +296,10 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, pairs: &[(Handle, H
         crate::cmd::groups::replicate_groups_for_copies(d, &copies);
         let picked = read_records(&d.foreign, &copies);
         keep_read_records(d, picked);
+        crate::assoc::transform_kept(d, &map, m, scale_z);
+    } else if out.iter().any(|h| d.foreign.has_dimassoc(*h)) {
+        let moved = out.iter().map(|&h| (h, h)).collect();
+        crate::assoc::transform_kept(d, &moved, m, scale_z);
     }
     Ok(out)
 }

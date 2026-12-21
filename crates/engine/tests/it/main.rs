@@ -66,6 +66,7 @@ mod dim_radial_outside;
 mod dim_style_menu;
 mod dim_text_frame;
 mod dim_vars;
+mod dimassoc_kept;
 mod dimassoc_mode;
 mod dimassoc_saved;
 mod dimoverride_locked;

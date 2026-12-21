@@ -9,6 +9,8 @@ pub(super) struct AssocObj {
     /// Associativity flag (bit per point reference).
     pub(super) flags: i64,
     pub(super) refs: Vec<OsnapRef>,
+    /// Complete original body instead of a lossy list of inferred references.
+    pub(super) kept: Option<Vec<Tag>>,
 }
 
 /// An `AcDbOsnapPointRef` of a DIMASSOC object.

@@ -1,6 +1,6 @@
  # File-format parity
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-14 · **Change:** minor (the corpus baseline: what it records and how to run and update it; previously minor: re-audit against main 9a1c0919: PDFIMPORT (#3419), SHX fonts (#1944), dynamic block reference actions (#3424), proxy graphics, the DIMENSION rows merged into one, raster pyramid, crate locations, io test count; percentages and hours not re-scored; previously: re-audit against main 7cee28580: justification, ATTDEF and CLASS rows; file-test count; previously: an entity's xdata is readable and editable through `entities`, `properties.set` and AutoLISP's `-3` group; previously: R2000 DXF CLASS records without instance counts, so AutoCAD LT 2026 opens them; previously: attribute value edits refresh exported baselines; previously: LAYOUT SAveas writes a layout as a DWT template; previously: re-audit against main 41d9b5e95: acadrust 0.6.5, ACIS data, dynamic block, SCRIPT and SHX rows, io test count; previously: DIMASSOC objects for angular, diametric and radial dimensions) · **Target:** Autodesk AutoCAD 2027
+> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-12-20 · **Change:** minor (preserve dimension links on save. Previously: the corpus baseline: what it records and how to run and update it; previously minor: re-audit against main 9a1c0919: PDFIMPORT (#3419), SHX fonts (#1944), dynamic block reference actions (#3424), proxy graphics, the DIMENSION rows merged into one, raster pyramid, crate locations, io test count; percentages and hours not re-scored; previously: re-audit against main 7cee28580: justification, ATTDEF and CLASS rows; file-test count; previously: an entity's xdata is readable and editable through `entities`, `properties.set` and AutoLISP's `-3` group; previously: R2000 DXF CLASS records without instance counts, so AutoCAD LT 2026 opens them; previously: attribute value edits refresh exported baselines; previously: LAYOUT SAveas writes a layout as a DWT template; previously: re-audit against main 41d9b5e95: acadrust 0.6.5, ACIS data, dynamic block, SCRIPT and SHX rows, io test count; previously: DIMASSOC objects for angular, diametric and radial dimensions) · **Target:** Autodesk AutoCAD 2027
 
 Every format AutoCAD 2027 reads or writes, with CADCraft's support, fidelity and tests. Work
 items are in [gaps.md](gaps.md#file-formats); the weighted score feeds
@@ -111,12 +111,33 @@ R2000 structure with the selected `$ACADVER`, version-specific groups and UTF-8 
 | Header variables | all read | 36 written | AutoCAD writes about 280 |
 | Tables: LAYER (+ transparency, description), LTYPE, STYLE, DIMSTYLE, BLOCK_RECORD | yes | yes | |
 | Tables: VPORT, VIEW, UCS, APPID | yes | yes: saved viewport configurations (#504) with each tile's view twist (51), named views, UCSs | UCS elevation lost |
-| Objects: LAYOUT, DICTIONARY, XRECORD, TABLESTYLE, DIMASSOC | yes | yes | |
+| Objects: LAYOUT, DICTIONARY, XRECORD, TABLESTYLE, DIMASSOC | yes | yes | See dimension links below. |
 | Objects: GROUP, MLINESTYLE, MLEADERSTYLE, IMAGEDEF, SCALE | yes | yes (groups #417, scale list #468) | |
 | Objects: VISUALSTYLE, PLOTSETTINGS, materials, field objects and other unmodelled objects | kept raw (#528) | written back as read; a proxy object (ACAD_PROXY_OBJECT) keeps its class: its group 91 is renumbered to the written CLASSES, which keep the class it names, and one whose number names no class is dropped (#1812) | not editable |
 | Foreign xdata, extension dictionaries, reactors, unmodelled objects, colour books | kept raw (#528); an entity's xdata is part of the entity, so COPY, MIRROR, ARRAY and paste keep it on the copies (EXPLODE pieces don't); a renamed layer, block, linetype, text style or dimension style keeps its own; readable per application through `entities {xdata}`, `properties` and AutoLISP `entget` (`-3`) | written back, handles remapped, references to deleted objects dropped; an entity's xdata is editable (`properties.set {xdata}`, `entmod`, `entmake`), with an APPID record written for each application | through DWG: xdata on table records and blocks, entity colour books and reactors, custom-class objects lost (acadrust) |
 | Objects: dynamic block data (ACAD_EVALUATION_GRAPH, BLOCK…PARAMETER, BLOCK…ACTION, grips) | read into a model (`dynblock`, `blocks.dynamic`): parameters, visibility states, value sets, stretch and lookup actions; references: their dynamic block, values and custom properties (`blocks.reference`, Properties ▸ Custom); kept raw (#528) | written back as read; a changed reference is written as AutoCAD writes it (a new anonymous block with its `AcDbBlockRepBTag`, the objects' `AcDbBlockRepETag`, the reference's representation data) | visibility states, lookups (both ways), distances and positions can be changed (`blocks.reference.set`, Properties ▸ Custom, #860, #878), running the stretch and move actions that follow, and their grips show and drag (#883); polar, XY, angle, position, flip, base point and alignment parameters and the rotate, flip, scale, array and polar stretch actions are applied too, with their grips (#3424, which lands #963, #993, #1030, #1098, #1699, #1723 and #1752; `crates/doc/src/dynblock/apply.rs`; the new grips were not looked at on screen, as gaps.md F3 says); no authoring; DWG open and save keep it too (checked with an AutoCAD dynamic block; PR #1000, which kept the C++ class names the file gives, was closed without merging; whether DWG keeps them since is not checked) |
 | Handles and owners | entity handles kept; others regenerated | consistent | stable across CADCraft re-saves (#495); other programs' table and object handles renumbered once |
+
+**Dimension links.** DXF and DWG saves retain imported DIMASSOC point
+references that pass ownership and path checks, including nested inserts
+and perpendicular picks with a linked last point. A point without a source
+(group 331) is outside this support. A perpendicular-first pick followed by
+a free last point therefore does not round-trip in full.
+
+For linear and aligned dimensions, MOVE, uniform SCALE, ROTATE and MIRROR
+carry the saved points when the dimension and all its sources transform
+together. Moving an insert carries its nested path. Mirrored copies refer
+to the copies of the geometry. Rotation and reflection are limited to
+direct lines, points, lightweight polylines and inserts. Viewport paths
+are excluded from group transforms.
+
+Kept links do not update live. Editable links can still follow their sources.
+Moving an origin off its object breaks that link. If a reference becomes
+invalid, including when one linked object is erased, saving warns and
+writes only supported links that still match their objects. DIMDISASSOCIATE
+removes all links and DIMREASSOCIATE replaces them. Undo and redo restore
+the corresponding links and warnings.
+The tests use synthetic drawings (`dimassoc_kept`, `mixed_dimassoc`).
 
 **DXF ≈ 50% read, ≈ 30% write** (estimated; weights: common 2D entities 50%, annotation objects
 20%, tables/objects 15%, foreign data preservation 15%).
@@ -188,6 +209,7 @@ cargo xtask corpus ../cadcraft-corpus --baseline crates/io/corpus/baseline.json 
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-20 | minor | DXF and DWG retain checked dimension references through saves and group transforms, with fallback for broken links (#2096). |
 | 2026-12-14 | minor | Tests: the corpus baseline (`crates/io/corpus/baseline.json`, `cargo xtask corpus --baseline FILE`): a run fails on a file or route that does worse than recorded, and how to update it. Percentages and hours not re-scored |
 | 2026-12-04 | minor | Re-audit against main 9a1c0919 (code only, nothing run): PDF import row (PDFIMPORT landed, #3419 which lands #3375; PDFATTACH still missing); SHX fonts are read and drawn (#1944); dynamic block reference actions and grips (#3424); proxy entities drawn from their proxy graphics (#2697, #3435, #3437); three duplicate DIMENSION rows merged into one; raster pyramid noted (#2505, which lands #1756); DXF and DWG code now lives in craft-libs, so the paths are corrected; io test count 86 → 197. Percentages and hours not re-scored |
 | 2026-10-30 | minor | Raster images: the picture is loaded from its file when a drawing opens and drawn on screen and in PNG output (#1756, viewport part; based on #1029) |

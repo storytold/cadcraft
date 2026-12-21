@@ -581,7 +581,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
                 w.p(14, dm.p14);
             }
         }
-        dim_xdata(w, dm, cx);
+        dim_xdata(w, dm, cx, d.foreign.has_dimassoc(e.handle));
         cx.anno_xdata(w, e);
     }
 }

@@ -352,6 +352,55 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
     nd
 }
 
+/// Use the handles actually transformed (locked objects may have been skipped).
+/// A picked insert carries its entire path; the definition itself need not move.
+pub(crate) fn transform_kept(
+    d: &mut Drawing,
+    moved: &std::collections::HashMap<Handle, Handle>,
+    m: &cadcraft_geom::Mat3,
+    scale_z: Option<(f64, f64)>,
+) {
+    if d.foreign.dimassocs.is_empty() {
+        return;
+    }
+    for (&old, &new) in moved {
+        let Some(Some(a)) = d.foreign.dimassocs.get(&old) else { continue };
+        let Some(EntityKind::Dimension(dm)) = d.entity(new).map(|e| &e.kind) else { continue };
+        if !matches!(dm.kind, DimKind::Linear { .. } | DimKind::Aligned) {
+            continue;
+        }
+        // A rotated quadrant need not be a quadrant. Reflection can also
+        // reverse an arc's endpoints. Only carry paths we can transform intact.
+        let turns = m.is_mirroring() || m.rotation() != 0.;
+        let complete = m.similarity_scale().is_some()
+            && a.paths.iter().all(|path| {
+                let Some(root) = path.handles.first() else { return false };
+                moved.contains_key(root)
+                    && match d.entity(*root).map(|e| &e.kind) {
+                        Some(EntityKind::Line(_) | EntityKind::Point(_) | EntityKind::Insert(_) | EntityKind::LwPolyline(_)) => true,
+                        Some(EntityKind::Viewport(_)) | None => false,
+                        _ => !turns,
+                    }
+            });
+        if !complete && old == new {
+            // The normal validation still accepts e.g. a dimension line moved
+            // without changing either origin.
+            continue;
+        }
+        let mut a = a.clone();
+        a.kind = dm.kind;
+        a.transform(m, scale_z, moved);
+        if old != new {
+            let _ = d.modify_entity(new, |e| {
+                if let EntityKind::Dimension(dm) = &mut e.kind {
+                    dm.assoc.clone_from(&a.links);
+                }
+            });
+        }
+        Arc::make_mut(&mut d.foreign).dimassocs.insert(new, complete.then_some(a));
+    }
+}
+
 /// After a change: update every associative dimension whose objects changed.
 /// Returns the number of dimensions updated.
 pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
@@ -376,10 +425,22 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
                         || matches!(a.snap, AssocSnap::Intersection { other } if src_changed(before, d, other))
                         || prev.is_some_and(|p| !p.assoc.contains(a))
                 });
-                if !touched {
+                // Undo can bring back an editable end even after the original
+                // record was lost. Validate that snap against the restored
+                // geometry, not the detached origin from the previous state.
+                let tracked = d.foreign.dimassocs.contains_key(&e.handle);
+                let restored = tracked && prev.is_some_and(|p| p.assoc.len() < dm.assoc.len());
+                let nd = if touched && !restored {
+                    recompute(dm, prev, before, d)
+                } else if tracked && prev != Some(dm) {
+                    // A grip can move just the editable origin, without touching its source.
+                    // Check copies too: they must not stay attached to the originals.
+                    let mut nd = dm.clone();
+                    nd.assoc.retain(|a| def_point(dm, &a.point).zip(snap_point(d, a)).is_some_and(|(p, snap)| close(p.xy(), snap)));
+                    nd
+                } else {
                     continue;
-                }
-                let nd = recompute(dm, prev, before, d);
+                };
                 if nd != *dm {
                     changes.push((e.handle, nd));
                 }
@@ -407,6 +468,14 @@ pub fn after_command(s: &mut crate::Session, before: Option<&Arc<Drawing>>, uid:
         && !Arc::ptr_eq(before, &st.doc)
     {
         update(&mut st.doc, before);
+        // Forget the invalid body now, so moving back cannot resurrect it.
+        // The editable subset was checked above. None keeps the save warning undoable.
+        for h in st.doc.lost_dimassocs() {
+            if st.doc.foreign.has_dimassoc(h) {
+                let d = Arc::make_mut(&mut st.doc);
+                Arc::make_mut(&mut d.foreign).dimassocs.insert(h, None);
+            }
+        }
         notes = crate::cmd::hatch::refill_associative(&mut st.doc, before);
     }
     notes.into_iter().for_each(|n| s.echo(n));

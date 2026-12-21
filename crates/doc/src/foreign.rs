@@ -4,7 +4,7 @@
 //! It is kept as the file's own DXF groups, with the file's handles. The file reader fills it and
 //! the writer puts it back, pointing references at whatever now has the referenced role (the
 //! named object dictionary, a table record, a block, an entity); references to objects that are
-//! gone are dropped. Commands don't edit it.
+//! gone are dropped. Detaching a dimension removes its kept association.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -84,9 +84,158 @@ impl ForeignExtra {
     }
 }
 
+/// An imported DIMASSOC the standard writer cannot reproduce completely. Only its body
+/// after the dimension handle is kept. Its owner and reactors are allocated again on save.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptDimAssoc {
+    pub kind: crate::DimKind,
+    /// The editable subset at import. A replacement must never inherit the previous paths.
+    pub links: Vec<crate::DimAssoc>,
+    pub flags: i64,
+    pub origins: [crate::geom::Vec3; 4],
+    pub body: Vec<RawTag>,
+    /// Each main, secondary and dependent path in order, including its terminal shape.
+    pub paths: Vec<DimPath>,
+    /// The path members that carry the DIMASSOC reactor. A shared block definition
+    /// need not carry a reactor just because one of its inserts does.
+    pub sources: BTreeSet<Handle>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct DimPath {
+    pub handles: Vec<Handle>,
+    target: &'static str,
+    polyline: Option<(usize, bool)>,
+}
+
+impl DimPath {
+    /// Walk from the dimension's own space through the viewport or nested inserts.
+    /// Changing a block reference must invalidate a path even if all its handles exist.
+    fn end<'a>(d: &'a crate::Drawing, mut st: &'a crate::EntityStore, path: &[Handle]) -> Option<&'a crate::EntityKind> {
+        let (last, prefix) = path.split_last()?;
+        for (i, h) in prefix.iter().enumerate() {
+            st = match &st.get(*h)?.kind {
+                crate::EntityKind::Insert(ins) => &d.block(&ins.block)?.entities,
+                crate::EntityKind::Viewport(_) if i == 0 => &d.model,
+                _ => return None,
+            };
+        }
+        Some(&st.get(*last)?.kind)
+    }
+
+    fn shape(kind: &crate::EntityKind) -> Option<(usize, bool)> {
+        match kind {
+            crate::EntityKind::LwPolyline(p) => Some((p.vertices.len(), p.closed)),
+            _ => None,
+        }
+    }
+
+    pub fn new(d: &crate::Drawing, st: &crate::EntityStore, handles: Vec<Handle>, segment: i64) -> Option<Self> {
+        let end = Self::end(d, st, &handles)?;
+        let polyline = Self::shape(end);
+        if let Some((n, closed)) = polyline
+            && usize::try_from(segment).ok()? > n.saturating_sub(usize::from(!closed))
+        {
+            return None;
+        }
+        Some(Self { handles, target: end.type_name(), polyline })
+    }
+}
+
+impl KeptDimAssoc {
+    /// A common change of frame carries every saved point, including the last
+    /// point of a perpendicular. A copy changes only the outer handles: nested
+    /// entities still live in the same shared definition.
+    pub fn transform(&mut self, m: &crate::geom::Mat3, scale_z: Option<(f64, f64)>, moved: &std::collections::HashMap<Handle, Handle>) {
+        let remap = |h: Handle| moved.get(&h).copied().unwrap_or(h);
+        for path in &mut self.paths {
+            if let Some(h) = path.handles.first_mut() {
+                *h = remap(*h);
+            }
+        }
+        self.sources = self.sources.iter().copied().map(remap).collect();
+        for link in &mut self.links {
+            link.handle = remap(link.handle);
+            if let crate::AssocSnap::Intersection { other } = &mut link.snap {
+                *other = remap(*other);
+            }
+        }
+        let height = |z| scale_z.map_or(z, |(base, f)| base + f * (z - base));
+        for p in &mut self.origins {
+            let xy = m.apply(p.xy());
+            *p = crate::geom::Vec3::new(xy.x, xy.y, height(p.z));
+        }
+        for point in self.body.split_mut(|t| t.code == 1).skip(1) {
+            let value = |code| point.iter().find(|t| t.code == code)?.value.trim().parse::<f64>().ok();
+            let xy = value(10).zip(value(20)).map(|(x, y)| m.apply(crate::geom::Vec2::new(x, y)));
+            for t in point {
+                match t.code {
+                    331 | 332 => {
+                        if let Some(h) = Handle::parse_hex(&t.value).and_then(|h| moved.get(&h)) {
+                            t.value = h.hex();
+                        }
+                    }
+                    10 | 20 => {
+                        if let Some(p) = xy {
+                            t.value = if t.code == 10 { p.x } else { p.y }.to_string();
+                        }
+                    }
+                    30 if scale_z.is_some() => {
+                        if let Ok(z) = t.value.trim().parse() {
+                            t.value = height(z).to_string();
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    pub fn applies_to(&self, d: &crate::Drawing, st: &crate::EntityStore, dm: &crate::Dimension) -> bool {
+        self.kind == dm.kind
+            && self.links == dm.assoc
+            && self
+                .origins
+                .iter()
+                .zip([dm.p13, dm.p14, dm.p15, dm.p16])
+                .zip(["p13", "p14", "p15", "p16"])
+                .enumerate()
+                .all(|(i, ((was, now), name))| self.flags & (1 << i) == 0 || *was == now || self.links.iter().any(|link| link.point == name))
+            && self
+                .paths
+                .iter()
+                .all(|p| DimPath::end(d, st, &p.handles).is_some_and(|k| p.target == k.type_name() && p.polyline == DimPath::shape(k)))
+    }
+}
+
+impl crate::Drawing {
+    /// Only surviving dimensions need a warning. An explicit detach removes the entry.
+    pub fn lost_dimassocs(&self) -> Vec<Handle> {
+        let mut lost = Vec::new();
+        if !self.foreign.dimassocs.is_empty() {
+            let stores =
+                std::iter::once(&self.model).chain(self.layouts.iter().map(|l| &l.entities)).chain(self.blocks.values().map(|b| &b.entities));
+            for st in stores {
+                for e in st.iter() {
+                    if let crate::EntityKind::Dimension(dm) = &e.kind
+                        && let Some(a) = self.foreign.dimassocs.get(&e.handle)
+                        && a.as_ref().is_none_or(|a| !a.applies_to(self, st, dm))
+                    {
+                        lost.push(e.handle);
+                    }
+                }
+            }
+        }
+        lost
+    }
+}
+
 /// Everything of a file CADCraft keeps without modelling it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Foreign {
+    /// Complete point references of partly or wholly unmodelled dimension associations.
+    /// `None` records a broken link for save warnings without retaining a path that could revive.
+    pub dimassocs: BTreeMap<Handle, Option<KeptDimAssoc>>,
     /// Original two-point text (justified, aligned or fit) and style, by entity handle and
     /// attribute position.
     /// Kept with imported metadata so new entities never inherit another entity's fitting. A
@@ -163,6 +312,17 @@ pub struct KeptAttrib {
 }
 
 impl Foreign {
+    /// Whether the dimension has a retained association, including a partially modelled one.
+    pub fn has_dimassoc(&self, dim: Handle) -> bool {
+        self.dimassocs.get(&dim).is_some_and(Option::is_some)
+    }
+
+    /// Explicit detach or reassociation, including when the editable subset is empty or
+    /// unchanged (adapted from CADCraft #2096). The undo snapshot still holds the old map.
+    pub fn drop_dimassoc(this: &mut std::sync::Arc<Self>, dim: Handle) -> bool {
+        this.dimassocs.contains_key(&dim) && std::sync::Arc::make_mut(this).dimassocs.remove(&dim).flatten().is_some()
+    }
+
     /// The class of the file's CLASSES a proxy's group 91 names (see [`class_number`]), if any.
     /// Saving as DWG keeps a proxy with that class and leaves out one whose class it can't name.
     pub fn proxy_class(&self, tags: &[RawTag]) -> Option<&str> {
@@ -171,6 +331,7 @@ impl Foreign {
 
     pub fn is_empty(&self) -> bool {
         self.objects.is_empty()
+            && self.dimassocs.is_empty()
             && self.dictionary.is_empty()
             && self.entities.is_empty()
             && self.records.is_empty()

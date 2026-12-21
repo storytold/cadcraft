@@ -40,17 +40,29 @@ pub(super) fn dimassoc(d: &mut Drawing, tags: &[Tag]) {
     // Point references start at each `1 AcDbOsnapPointRef`.
     let starts: Vec<usize> = tail.iter().enumerate().filter(|(_, x)| x.code == 1).map(|(i, _)| i).take(8).collect();
     let mut links = Vec::new();
+    let mut points = used.into_iter();
+    let mut dependent = false;
     for (k, s) in starts.iter().enumerate() {
-        let Some(point) = used.get(k) else { break };
         let end = starts.get(k + 1).copied().unwrap_or(tail.len());
         let r = T(tail.get(s + 1..end).unwrap_or(&[]));
+        // A last-point reference is part of this pick, never the next active slot.
+        let continuation = dependent;
+        dependent = r.i(75) == Some(1);
+        if continuation {
+            continue;
+        }
+        let Some(point) = points.next() else { break };
+        // Neither a nested path nor a dependent pick means a snap to its first object.
+        if dependent || r.0.iter().filter(|t| t.code == 331).count() != 1 || r.0.iter().filter(|t| t.code == 332).count() > 1 {
+            continue;
+        }
         let Some(main) = r.s(331).and_then(|h| Handle::parse_hex(&h)) else { continue };
         let other = r.s(332).and_then(|h| Handle::parse_hex(&h));
         let at = r.p(10).xy();
         // A polyline's segment (subentity type 73 = 2, edge; 91 its 1-based index).
         let segment = r.i(91).filter(|k| *k >= 1 && r.i(73) == Some(2));
         if let Some(snap) = infer_snap(d, r.i(72).unwrap_or(0), main, other, at, segment) {
-            links.push(DimAssoc { point: (*point).to_string(), handle: main, snap });
+            links.push(DimAssoc { point: point.to_string(), handle: main, snap });
         }
     }
     if !links.is_empty() {
