@@ -1116,6 +1116,7 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
     enum QueuedShortcut {
         Command { id: String, from_clipboard: bool },
         PasteTable(String),
+        PasteImage(Vec<u8>),
     }
 
     let mut queue: Vec<QueuedShortcut> = Vec::new();
@@ -1134,6 +1135,7 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
                 pasted_table = true;
                 queue.push(QueuedShortcut::PasteTable(tsv));
             }
+            crate::clipboard::ShortcutAction::PasteImage(png) => queue.push(QueuedShortcut::PasteImage(png)),
         }
     }
     ctx.input_mut(|i| {
@@ -1149,6 +1151,13 @@ pub fn shortcuts(app: &mut CadApp, ctx: &egui::Context) {
             QueuedShortcut::PasteTable(tsv) => {
                 app.cmd.buffer.clear();
                 if let Err(e) = app.session.start_paste_table(&tsv, None) {
+                    app.session.echo(e.to_string());
+                }
+                continue;
+            }
+            QueuedShortcut::PasteImage(png) => {
+                app.cmd.buffer.clear();
+                if let Err(e) = app.session.start_paste_image(&png) {
                     app.session.echo(e.to_string());
                 }
                 continue;
