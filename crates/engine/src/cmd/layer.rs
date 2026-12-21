@@ -526,7 +526,13 @@ pub fn state_is_applied(d: &cadcraft_doc::Drawing, st: &cadcraft_doc::LayerState
         current.clone_from(&l.name);
     }
     let mut compared = false;
-    for saved in &st.layers {
+    // Entries naming one layer (without regard to case) all land on it in the restore, so only
+    // the last of them counts: walk from the end and skip a name already seen.
+    let mut seen = std::collections::HashSet::new();
+    for saved in st.layers.iter().rev() {
+        if !seen.insert(saved.name.to_ascii_lowercase()) {
+            continue;
+        }
         let Some(l) = d.layer(&saved.name) else { continue };
         compared = true;
         let same = (!has(S::ON) || l.on == saved.on)
@@ -675,6 +681,28 @@ mod tests {
         assert!(!applied(&s, "frozenb"));
         s.execute("layerstate.restore", &json!({ "name": "frozenb" })).unwrap();
         assert!(applied(&s, "frozenb"));
+    }
+
+    /// A state read from a file can name one layer twice (names differing only in case): the
+    /// restore writes both entries to the same layer, so the last one wins and is what the
+    /// comparison must check.
+    #[test]
+    fn layer_state_is_applied_judges_the_last_entry_of_a_repeated_name() {
+        use cadcraft_doc::LayerState;
+        let mut s = Session::new();
+        s.execute("layer.new", &json!({ "name": "Walls" })).unwrap();
+        let mut off = s.doc().unwrap().layer("Walls").unwrap().clone();
+        off.on = false;
+        let mut on = off.clone();
+        on.name = "walls".into();
+        on.on = true;
+        let mut st = LayerState::new("dup", vec![off, on], "");
+        st.mask = LayerState::ON | 512;
+        s.doc_mut().unwrap().layer_states.push(st);
+        s.execute("layerstate.restore", &json!({ "name": "dup" })).unwrap();
+        let d = s.doc().unwrap();
+        assert!(d.layer("Walls").unwrap().on);
+        assert!(super::state_is_applied(d, &d.layer_states[0]));
     }
 
     /// Restoring follows AutoCAD 2024 (measured with -LAYER stAte and states written into a DXF):
