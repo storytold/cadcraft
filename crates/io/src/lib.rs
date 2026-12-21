@@ -313,13 +313,17 @@ impl PlotLoss {
 /// The note for an output that is missing objects because the drawing is past a render limit
 /// ([`cadcraft_render::DisplayList::left_out`]), or `None` when `left_out` is false.
 pub fn left_out_note(left_out: bool) -> Option<String> {
-    left_out.then(|| {
-        format!(
-            "the drawing is past a render limit ({} points, {} block contents or the fill and clip caps): objects drawn after the limit was reached, or plot style details, are missing from the output",
-            cadcraft_render::MAX_DISPLAY_POINTS,
-            cadcraft_render::MAX_BLOCK_EXPANSION
-        )
-    })
+    left_out.then(|| limits_text(cadcraft_render::MAX_DISPLAY_POINTS, cadcraft_render::MAX_DISPLAY_PRIMS, cadcraft_render::MAX_BLOCK_EXPANSION))
+}
+
+/// The note's text for these limits. The primitive limit is named only where it is below the
+/// point limit (32-bit targets, the web build), the one a drawing of many small primitives hits
+/// first there.
+fn limits_text(points: usize, prims: usize, blocks: usize) -> String {
+    let prims = if prims < points { format!(", {prims} primitives") } else { String::new() };
+    format!(
+        "the drawing is past a render limit ({points} points{prims}, {blocks} block contents or the fill and clip caps): objects drawn after the limit was reached, or plot style details, are missing from the output"
+    )
 }
 
 /// Whether `name` is written as an image (PNG, SVG, PDF), i.e. whether framing applies to it.

@@ -6273,6 +6273,21 @@ fn outputs_past_a_render_limit_say_objects_are_left_out() {
     }
 }
 
+/// The note names the limits that can bind: the primitive limit is named where it is below the
+/// point limit (the 32-bit web build) and not where it equals it, whatever this build's target.
+#[test]
+fn the_left_out_note_names_the_primitive_limit_only_where_it_is_the_lower_one() {
+    let (points, blocks) = (64_000_000, 2_000_000);
+    let web = limits_text(points, 1 << 24, blocks);
+    assert!(web.contains(&format!("{} primitives", 1 << 24)) && web.contains(&format!("{points} points")), "{web}");
+    let desktop = limits_text(points, points, blocks);
+    assert!(!desktop.contains("primitives") && desktop.contains(&format!("{points} points, {blocks} block contents")), "{desktop}");
+    // This build's own note names its real limits.
+    let note = left_out_note(true).expect("a note");
+    assert!(note.contains(&cadcraft_render::MAX_DISPLAY_POINTS.to_string()) && note.contains(&cadcraft_render::MAX_BLOCK_EXPANSION.to_string()));
+    assert_eq!(note.contains("primitives"), cadcraft_render::MAX_DISPLAY_PRIMS < cadcraft_render::MAX_DISPLAY_POINTS);
+}
+
 /// Dashed runs drawn continuous and objects left out are noted apart, and a loss adds up over the
 /// pages of a PDF.
 #[test]

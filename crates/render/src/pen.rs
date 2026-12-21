@@ -75,8 +75,9 @@ const ROUND_STEPS: usize = 12;
 /// The build's budgets don't count this geometry, and a 2-point line with round ends becomes 78
 /// triangle corners, so the list holds at most [`MAX_DISPLAY_POINTS`] points: from the first
 /// primitive whose geometry doesn't fit, the primitives left keep their plain line or solid fill
-/// and the list is marked truncated. Without the limit a wide-line plot style on a list near the
-/// budget made more points than the web build can allocate (#1603).
+/// and the list is marked truncated. A patterned fill that needs more than the [`MAX_PATTERN_CELLS`]
+/// cells left stays solid and marks the list the same way. Without the limit a wide-line plot
+/// style on a list near the budget made more points than the web build can allocate (#1603).
 pub fn apply(list: &mut DisplayList, mm_per_unit: f64) {
     apply_within(list, mm_per_unit, MAX_DISPLAY_POINTS);
 }

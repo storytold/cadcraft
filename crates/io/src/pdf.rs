@@ -231,8 +231,8 @@ pub fn plot(d: &Drawing, space: &Space, opts: &Value) -> Result<Vec<u8>> {
     plot_noted(d, space, opts).map(|(bytes, _)| bytes)
 }
 
-/// [`plot`], also returning what its pages left out or drew continuous (a [`crate::PlotLoss`])
-/// ([`cadcraft_render::DisplayList::undashed`]).
+/// [`plot`], also returning what its pages left out because of a render limit or drew continuous
+/// because of a dash limit (a [`crate::PlotLoss`]).
 pub fn plot_noted(d: &Drawing, space: &Space, opts: &Value) -> Result<(Vec<u8>, PlotLoss)> {
     validate_plot_offset_json(opts)?;
     // `layouts: [name | "Model"] | "all"` plots those sheets into one file, one page each,
@@ -393,8 +393,8 @@ pub fn pdf_items(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions) -> 
     pdf_items_noted(d, items, o).map(|(bytes, _)| bytes)
 }
 
-/// [`pdf_items`], also returning the dashed runs its pages drew continuous because of a dash
-/// limit ([`cadcraft_render::DisplayList::undashed`]).
+/// [`pdf_items`], also returning what its pages left out because of a render limit or drew
+/// continuous because of a dash limit (a [`crate::PlotLoss`]).
 pub fn pdf_items_noted(d: &Drawing, items: &[(Space, PdfOptions)], o: &PdfOptions) -> Result<(Vec<u8>, PlotLoss)> {
     if items.iter().any(|(_, io)| io.offset.is_some_and(|offset| !valid_plot_offset(offset))) {
         return Err(IoError::Format("plot offset must contain two finite values within ±100000 mm".into()));
