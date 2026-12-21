@@ -1342,6 +1342,26 @@ fn tables_and_variables() {
 }
 
 #[test]
+fn tblsearch_block_reports_xref_flags_and_path() {
+    let mut s = session();
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert("plain".to_string(), std::sync::Arc::new(cadcraft_doc::Block::new("plain")));
+    let mut b = cadcraft_doc::Block::new("xr");
+    b.xref_path = Some("c:/x/src.dxf".into());
+    b.xref_overlay = true;
+    b.xref_status = cadcraft_doc::XrefStatus::Loaded;
+    d.blocks.insert("xr".to_string(), std::sync::Arc::new(b));
+    let mut attached = cadcraft_doc::Block::new("xa");
+    attached.xref_path = Some("c:/x/other.dxf".into());
+    d.blocks.insert("xa".to_string(), std::sync::Arc::new(attached));
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"xa\")))"), "4");
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"xr\")))"), "44");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (tblsearch \"BLOCK\" \"xr\")))"), "\"c:/x/src.dxf\"");
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"plain\")))"), "0");
+    assert_eq!(ok(&mut s, "(assoc 1 (tblsearch \"BLOCK\" \"plain\"))"), "nil");
+}
+
+#[test]
 fn getvar_drawing_and_session_variables() {
     let mut s = session();
     assert_eq!(ok(&mut s, "(list (getvar \"DWGPREFIX\") (getvar \"DWGTITLED\"))"), "(\"\" 0)");
@@ -1644,6 +1664,74 @@ fn a_named_object_holds_for_its_own_input_in_its_own_space() {
     ok(&mut s, &format!("(command \"_.BREAK\" (handent \"{}\"))", p.hex()));
     assert!(s.prompt_text().contains("Select object"), "{}", s.prompt_text());
     s.cancel();
+}
+
+fn var_text(s: &Session, name: &str) -> String {
+    to_text(&s.lisp_var(name), true)
+}
+
+/// A script line that answers `(getstring T)` is the whole line, spaces included, as at a CAD
+/// prompt for free text and as the command line takes it (#4011): at the top level of a routine, in
+/// a `mapcar` lambda, in a function, after an earlier input on the same line, and with the rest of the
+/// script going on after it.
+#[test]
+fn a_script_line_answers_getstring_t_whole() {
+    let cases = [
+        ("(setq r (getstring T \"Name: \"))", "hello big world", "\"hello big world\""),
+        ("(mapcar '(lambda (x) (setq r (getstring T))) '(1))", "hello big world", "\"hello big world\""),
+        ("(defun f () (setq r (getstring T))) (f)", "two  spaces here", "\"two  spaces here\""),
+        ("(progn (setq n (getint)) (setq r (getstring T)))", "7 hello big world", "\"hello big world\""),
+    ];
+    let mut bad = Vec::new();
+    for (code, line, want) in cases {
+        let mut s = session();
+        if let Err(e) = s.script(&format!("{code}\n{line}\n(setq after 1)\n")) {
+            bad.push(format!("{code}: {e}"));
+            continue;
+        }
+        let (r, a, n) = (var_text(&s, "R"), var_text(&s, "AFTER"), var_text(&s, "N"));
+        if r != want || a != "1" || (code.contains("getint") && n != "7") {
+            bad.push(format!("{code}: R = {r}, AFTER = {a}, N = {n}, wanted R = {want}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A file name with spaces typed by a script is one name (`getfiled`, new-file mode).
+#[test]
+fn a_script_line_answers_getfiled_whole() {
+    let path = std::env::temp_dir().join("cadcraft 4011 no such file.txt").to_string_lossy().replace('\\', "/");
+    let mut s = session();
+    s.script(&format!("(setq f (getfiled \"Save\" \"\" \"txt\" 33))\n{path}\n")).unwrap();
+    assert_eq!(var_text(&s, "F"), format!("\"{path}\""));
+}
+
+/// What must not change: `getstring` without T stops at the first space (the rest of the script
+/// line is not its text), a prompt with keywords reads one word, numbers are read one a token, and
+/// the typed command line and a programmatic run's `inputs` still give the whole text.
+#[test]
+fn other_lisp_input_is_read_as_before() {
+    // `getstring` without T: a word is an answer, so two words are two answers.
+    let mut s = session();
+    s.script("(setq r (list (getstring) (getstring)))\nhello big\n").unwrap();
+    assert_eq!(var_text(&s, "R"), "(\"hello\" \"big\")");
+    // A keyword prompt takes the first word of the line, which is the keyword.
+    let mut s = session();
+    let _ = s.script("(initget 1 \"Yes No\")\n(setq r (getstring T))\nyes more words\n");
+    assert_eq!(var_text(&s, "R"), "\"Yes\"");
+    // Two integers on one line are two answers.
+    let mut s = session();
+    s.script("(setq r (list (getint) (getint)))\n5 6\n").unwrap();
+    assert_eq!(var_text(&s, "R"), "(5 6)");
+    // The command line takes the whole line at `(getstring T)`.
+    let mut s = session();
+    s.cmdline("(setq r (getstring T))").unwrap();
+    s.cmdline("hello big world").unwrap();
+    assert_eq!(var_text(&s, "R"), "\"hello big world\"");
+    // A programmatic run gets its `inputs` as they are.
+    let mut s = session();
+    let r = s.lisp_eval("(getstring T)", false, true, vec![Value::str("hello big world")]).unwrap();
+    assert!(matches!(&r, Some(Ok(v)) if to_text(v, true) == "\"hello big world\""), "{r:?}");
 }
 
 #[test]
@@ -2283,6 +2371,23 @@ fn an_empty_block_has_no_first_entity() {
 }
 
 #[test]
+fn close_reports_a_failed_write_and_keeps_the_stream() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("cadcraft-lisp-close-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.to_string_lossy().replace('\\', "/");
+    // A directory cannot be opened for writing, so the buffered output cannot be saved.
+    ok(&mut s, &format!("(setq f (open \"{path}\" \"w\"))"));
+    ok(&mut s, "(write-line \"data\" f)");
+    let err = eval(&mut s, "(close f)").unwrap_err();
+    assert!(err.contains("cannot write file"), "{err}");
+    // The stream is still open, so closing it again reports the same failure instead of "bad argument".
+    let err = eval(&mut s, "(close f)").unwrap_err();
+    assert!(err.contains("cannot write file"), "{err}");
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
 fn angtof_reads_the_string_in_the_given_units() {
     let mut s = Session::new();
     assert_eq!(ok(&mut s, "(angtof \"1.5\" 3)"), "1.5");
@@ -2432,6 +2537,30 @@ fn atof_out_of_range_exponent_reads_whole_token() {
     assert_eq!(ok(&mut s, "(> (atof \"1e400\") 1e300)"), "T");
     assert_eq!(ok(&mut s, "(< (atof \"-1e400\") -1e300)"), "T");
     assert_eq!(ok(&mut s, "(= (atof \"1e-400\") 0.0)"), "T");
+}
+
+/// #3002: routines that update menus or the status line called `menucmd` and `grtext`, which were
+/// undefined, so the routine stopped with "no function definition". Headless they show nothing but
+/// return as AutoLISP does: `grtext` its text, `menucmd` nil (or the text of a plain `M=` string).
+#[test]
+fn menucmd_and_grtext_are_defined() {
+    let mut s = session();
+    assert_eq!(ok(&mut s, "(list (type menucmd) (type grtext))"), "(SUBR SUBR)");
+    assert_eq!(ok(&mut s, "(grtext -1 \"Working...\")"), "\"Working...\"");
+    assert_eq!(ok(&mut s, "(grtext -2 \"x\" 1)"), "\"x\"");
+    assert_eq!(ok(&mut s, "(grtext)"), "nil");
+    assert_eq!(eval(&mut s, "(grtext -1)"), Err("too few arguments".into()));
+    assert_eq!(eval(&mut s, "(grtext \"a\" \"b\")"), Err("bad argument type: fixnump: \"a\"".into()));
+    assert_eq!(eval(&mut s, "(grtext -1 2)"), Err("bad argument type: stringp: 2".into()));
+    assert_eq!(ok(&mut s, "(menucmd \"P1=*\")"), "nil");
+    assert_eq!(ok(&mut s, "(menucmd \"M=plain\")"), "\"plain\"");
+    assert_eq!(ok(&mut s, "(menucmd \"m=\")"), "\"\"");
+    assert_eq!(eval(&mut s, "(menucmd 1)"), Err("bad argument type: stringp: 1".into()));
+    assert_eq!(eval(&mut s, "(menucmd)"), Err("too few arguments".into()));
+    // DIESEL is not evaluated: nil, and the command line says why.
+    s.log.clear();
+    assert_eq!(ok(&mut s, "(menucmd \"M=$(getvar,clayer)\")"), "nil");
+    assert!(s.log.iter().any(|l| l.contains("DIESEL")), "{:?}", s.log);
 }
 
 /// #1927: with a support folder, a relative `load` name is found there, never through the
@@ -2622,6 +2751,31 @@ fn entmod_of_an_attrib_changes_only_its_value() {
     // The edit is one undo step: the value goes back with it.
     s.undo().unwrap();
     assert_eq!(attribute_values(&s), [("T1".into(), "A1".into()), ("T2".into(), "P2".into())]);
+}
+
+/// entmod of a centred ATTRIB returns the record as it now stands: the value
+/// edit spends its baseline, so the returned group 10 is the recomputed start
+/// for the new value, not the submitted list's stored point.
+#[test]
+fn entmod_of_a_centred_attrib_returns_the_refreshed_baseline() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A" }));
+    // Centre the attribute on its insertion point, as a centred ATTDEF reads.
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+                let a = &mut i.attribs[0];
+                a.text.halign = cadcraft_doc::HAlign::Center;
+                a.text.align_pt = Some(a.text.insert);
+            }
+        })
+        .unwrap();
+    ok(&mut s, "(setq a (entnext i) d (entget a))");
+    let submitted_x: f64 = ok(&mut s, "(car (cdr (assoc 10 d)))").parse().unwrap();
+    let returned_x: f64 = ok(&mut s, "(car (cdr (assoc 10 (entmod (subst (cons 1 \"WW\") (assoc 1 d) d)))) )").parse().unwrap();
+    assert!(returned_x < submitted_x - 1.0, "returned group 10 {returned_x} is the recomputed baseline, submitted {submitted_x}");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"WW\"");
 }
 
 #[test]

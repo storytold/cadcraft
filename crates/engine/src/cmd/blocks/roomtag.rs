@@ -170,6 +170,29 @@ fn plain_area_sample(text: &str) -> bool {
         || whole_unit_hint(text).is_some()
 }
 
+/// Whether `value` is an area: one number with a unit or nothing around it, or with the words of
+/// the label's own `sample` (`NIA: 0.00 m²`). Digits in a name (`Zone 2B`, `A1`) make none.
+fn area_value(value: &str, sample: Option<&Sample>) -> bool {
+    let chars: Vec<char> = value.trim().chars().collect();
+    let Ok([number]) = <[_; 1]>::try_from(numbers(&chars)) else { return false };
+    let text = |part: &[char]| part.iter().collect::<String>().trim().to_string();
+    let (before, after) = (text(&chars[..number.start]), text(&chars[number.end..]));
+    let (own_before, own_after) =
+        sample.and_then(|s| Some((text(s.text.get(..s.number.as_ref()?.start)?), text(s.text.get(s.number.as_ref()?.end..)?)))).unwrap_or_default();
+    let unit = after.is_empty() || whole_unit_hint(&after).is_some();
+    (before == own_before || before.is_empty()) && (unit || after == own_after)
+}
+
+/// Whether a label with `sample` could have written `value`, an area: its number in the sample's format.
+fn written_from(sample: &str, value: &str) -> bool {
+    let chars: Vec<char> = value.chars().collect();
+    let Ok([number]) = <[_; 1]>::try_from(numbers(&chars)) else { return false };
+    let Ok(n) = chars[number].iter().map(|c| if *c == ',' { '.' } else { *c }).collect::<String>().parse::<f64>() else { return false };
+    [None, Some(Unit::M2), Some(Unit::Ft2)]
+        .into_iter()
+        .any(|unit| Sample::new(sample).is_ok_and(|s| decoded(&s.written(n, unit)).trim() == value.trim()))
+}
+
 /// The unit that is all `text` says.
 fn whole_unit(text: &str) -> Option<Unit> {
     whole_unit_hint(text).and_then(UnitHint::supported)
@@ -197,15 +220,29 @@ fn measurement_beside(text: &str, unit: Range<usize>) -> bool {
     left_number || text[unit.start..].starts_with(digit) || right_number
 }
 
+/// The units fixed text prints. A short code (`SF`, `M2`) given as a finish, floor, level or room
+/// (`FLOOR FINISH: FT2`, `LEVEL = SF`) is no unit.
 fn printed_units(text: &str) -> impl Iterator<Item = UnitHint> + '_ {
     unit_mentions(text).filter_map(|(hint, span)| {
-        (!measurement_beside(text, span)
-            && (hint != UnitHint::Unsupported || whole_unit_hint(text) == Some(hint) || heading_units(text).contains(&hint)))
-        .then_some(hint)
+        let shown = match hint {
+            UnitHint::Unsupported => whole_unit_hint(text) == Some(hint),
+            _ => !unit_code(&text[span.clone()]) || !code_value(text, span.start),
+        };
+        (!measurement_beside(text, span) && (shown || heading_units(text).contains(&hint))).then_some(hint)
     })
 }
 
-/// The units a heading gives: alone in brackets (`NET (SF)`), or beside the word AREA.
+/// Whether what starts at `at` follows a finish, floor, level or room heading and `:` or `=` on its line.
+fn code_value(text: &str, at: usize) -> bool {
+    let line = text[..at].rsplit('\n').next().unwrap_or_default().trim_end();
+    line.strip_suffix([':', '=']).is_some_and(|heading| {
+        let words = words(heading, false);
+        let says = |names: &[&str]| words.iter().any(|(_, w)| names.contains(&w.as_str()));
+        says(&["finish", "floor", "level", "room"]) && !says(&["area", "net", "gross"])
+    })
+}
+
+/// The units a heading gives in brackets, beside AREA, or after AREA IN.
 fn heading_units(text: &str) -> BTreeSet<UnitHint> {
     let bracketed = text.match_indices(['(', '[']).filter_map(|(i, mark)| {
         let (inside, _) = text.get(i + mark.len()..)?.split_once([')', ']'])?;
@@ -220,7 +257,8 @@ fn heading_units(text: &str) -> BTreeSet<UnitHint> {
         let area = |i: Option<usize>| i.and_then(|i| tokens.get(i)).is_some_and(|(_, w)| w == "area");
         for n in 1..=2 {
             for (i, unit) in tokens.windows(n).enumerate() {
-                if (area(i.checked_sub(1)) || area(i.checked_add(n)))
+                let after_area_in = area(i.checked_sub(2)) && tokens[i - 1].1 == "in";
+                if (area(i.checked_sub(1)) || after_area_in || area(i.checked_add(n)))
                     && let (Some((first, _)), Some((last, _))) = (unit.first(), unit.last())
                     && !measurement_beside(text, first.start..last.end)
                 {
@@ -311,6 +349,11 @@ fn measurement_default(tag: &str, text: &str, allow_labeled_integer: bool) -> bo
                     && (prefix.iter().all(|c| !c.is_alphanumeric()) || (labeled && allow_labeled_integer) || number.iter().all(|c| *c == '0')))
         })
     })
+}
+
+/// A default that is a measurement of its own, its unit beside the number (`18.35 m²`).
+fn explicit_measurement(tag: &str, text: &str) -> bool {
+    unit_mentions(text).any(|(_, span)| measurement_beside(text, span)) && measurement_default(tag, text, true)
 }
 
 /// When another measurement appears, a zero or decimal pattern alone cannot tell
@@ -504,6 +547,8 @@ enum Trouble {
     UnsupportedUnit,
     NoUnits,
     BothUnits,
+    Ambiguous,
+    Repurposed,
 }
 
 impl Trouble {
@@ -525,11 +570,13 @@ impl Trouble {
             Trouble::UnsupportedUnit => "the label names an unsupported area unit; use m² or ft²",
             Trouble::NoUnits => "the label names a unit but the drawing has none; set the drawing units first (UNITS)",
             Trouble::BothUnits => "the label names both m² and ft²",
+            Trouble::Ambiguous => "its block has more than one attribute with the area tag; rename one, then run ROOMTAG again",
+            Trouble::Repurposed => "its area attribute holds text that is no area; run ROOMTAG again to choose the attribute",
         }
     }
     /// Whether the link ends with it. An outline that is only missing may come back (Undo, OOPS).
     fn ends_link(self) -> bool {
-        matches!(self, Trouble::Copied | Trouble::InBlock | Trouble::NoField | Trouble::ExternalBlock)
+        matches!(self, Trouble::Copied | Trouble::InBlock | Trouble::NoField | Trouble::ExternalBlock | Trouble::Ambiguous | Trouble::Repurposed)
     }
 }
 
@@ -551,6 +598,12 @@ fn outline(e: &Entity, checked: bool) -> Found<Polyline> {
     let vertices: Vec<_> = pl.vertices.iter().zip(next).filter(|(v, n)| !same(v.p, n.p)).map(|(v, _)| *v).collect();
     let g = Polyline { vertices, closed: true };
     let around = g.len();
+    // Corners on one line enclose nothing, though walls that run back along it meet themselves.
+    let start = g.vertices.first().map_or(Vec2::ZERO, |v| v.p);
+    let far = g.vertices.iter().map(|v| v.p).fold(start, |f, p| if start.dist(p) > start.dist(f) { p } else { f });
+    if g.vertices.iter().all(|v| v.bulge == 0.0 && (v.p - start).cross((far - start).normalized()).abs() <= 1e-9 * around) {
+        return Err(Trouble::NoArea);
+    }
     if !checked {
         let origin = g.vertices.first().map_or(Vec2::ZERO, |v| v.p);
         let local = Polyline { vertices: g.vertices.iter().map(|v| cadcraft_geom::PolyVertex { p: v.p - origin, ..*v }).collect(), closed: true };
@@ -570,6 +623,13 @@ fn outline(e: &Entity, checked: bool) -> Found<Polyline> {
 fn neighbours_cross(segs: &[Segment], coordinate_error: f64) -> bool {
     segs.iter().zip(segs.iter().cycle().skip(1)).any(|(a, b)| {
         let edge_scale = a.len().max(b.len());
+        // A wall that turns straight back runs along the one before it, where crossing points find none.
+        if let (Segment::Line(p), Segment::Line(q)) = (a, b) {
+            let back = q.b - q.a;
+            if back.cross(p.dir()).abs() <= 1e-6 * edge_scale + coordinate_error && back.dot(p.dir()) < 0.0 {
+                return true;
+            }
+        }
         let line_arc = match (a, b) {
             (Segment::Line(line), Segment::Arc { arc, .. }) => Some((line, arc, line.b, -line.dir())),
             (Segment::Arc { arc, .. }, Segment::Line(line)) => Some((line, arc, line.a, line.dir())),
@@ -619,6 +679,7 @@ fn boundary_contact(a: &Segment, b: &Segment, shared: &[Vec2], coordinate_error:
 
 // ---------------- the link ----------------
 
+#[derive(Clone)]
 struct Link {
     outline: Handle,
     /// The label the link was made for.
@@ -731,12 +792,12 @@ pub(crate) fn cut(e: &mut Entity) {
 
 /// Link `e`, which was [`cut`] once, to the copy of its outline when that is in `copies` (old
 /// handle to new). A link that was dead before stays dead.
-fn revive(e: &mut Entity, copies: &HashMap<Handle, Handle>) {
+fn revive(e: &mut Entity, copied: impl Fn(Handle) -> Option<Handle>) {
     if let Some(mut link) = Link::of(e).filter(|l| l.cuts == 1)
-        && copies.get(&link.own) == Some(&e.handle)
-        && let Some(outline) = copies.get(&link.outline)
+        && copied(link.own) == Some(e.handle)
+        && let Some(outline) = copied(link.outline)
     {
-        (link.cuts, link.own, link.outline) = (0, e.handle, *outline);
+        (link.cuts, link.own, link.outline) = (0, e.handle, outline);
         link.write(e);
     }
 }
@@ -750,14 +811,13 @@ pub(crate) fn relink(d: &mut Drawing, copies: &[(Handle, Handle)]) {
     }
     let map: HashMap<Handle, Handle> = copies.iter().copied().collect();
     for h in labels {
-        let _ = d.modify_entity(h, |e| revive(e, &map));
+        let _ = d.modify_entity(h, |e| revive(e, |h| map.get(&h).copied()));
     }
 }
 
 /// [`relink`] for copies that are not in a space of the drawing.
-pub(super) fn relink_objects(ents: &mut [Entity], copies: &[(Handle, Handle)]) {
-    let map: HashMap<Handle, Handle> = copies.iter().copied().collect();
-    ents.iter_mut().for_each(|e| revive(e, &map));
+pub(super) fn relink_objects(ents: &mut [Entity], copies: &BTreeMap<Handle, Handle>) {
+    ents.iter_mut().for_each(|e| revive(e, |h| copies.get(&h).copied()));
 }
 
 /// Follow a known BATTMAN rename. Until ATTSYNC creates the new attribute, the old one
@@ -836,9 +896,22 @@ fn pending_removal(link: &Link, block: &str) -> Option<String> {
     })
 }
 
-pub(super) fn check_deferred_removal(d: &Drawing, block: &str, tag: &str) -> Result<()> {
-    protected_field(d, block, |link, _| link.field.eq_ignore_ascii_case(tag).then(|| pending_removal(&link, block)).flatten())
-        .map_or(Ok(()), |why| Err(bad("battman", why)))
+pub(super) fn check_removal(d: &Drawing, block: &str, tag: &str, sync: bool) -> Result<()> {
+    protected_field(d, block, |link, ins| {
+        if !link.field.eq_ignore_ascii_case(tag) {
+            return None;
+        }
+        // A dynamic label reads the default from its parent, so its link would outlive the attribute.
+        let own = d.block(&ins.block).zip(d.block(block)).is_some_and(|(shown, target)| Arc::ptr_eq(shown, target));
+        if let Some(parent) = definition(d, &ins.block).filter(|parent| own && !d.block(block).is_some_and(|b| Arc::ptr_eq(b, parent))) {
+            return Some(format!(
+                "Cannot remove {tag} from block \"{block}\": a dynamic room label made from block \"{}\" shows its area there.",
+                parent.name
+            ));
+        }
+        (!sync).then(|| pending_removal(&link, block)).flatten()
+    })
+    .map_or(Ok(()), |why| Err(bad("battman", why)))
 }
 
 pub(super) fn check_unit_change(d: &Drawing, proposed: &Block, rename: Option<(&str, &str)>, sync: bool, cmd: &str) -> Result<()> {
@@ -846,6 +919,7 @@ pub(super) fn check_unit_change(d: &Drawing, proposed: &Block, rename: Option<(&
     let already_defined = std::ptr::eq(original.as_ref(), proposed);
     let before: Vec<_> = area_definitions(original.entities.iter().map(AsRef::as_ref)).collect();
     let proposed_defs: Vec<_> = area_definitions(proposed.entities.iter().map(AsRef::as_ref)).collect();
+    let proposed_editable = attribs::attdefs(proposed);
     protected_field(d, &proposed.name, |link, ins| {
         let shown = d.block(&ins.block);
         let effective = definition(d, &ins.block)?;
@@ -865,35 +939,34 @@ pub(super) fn check_unit_change(d: &Drawing, proposed: &Block, rename: Option<(&
         let reference_rename = rename.filter(|_| direct);
         let reference_defs = (direct && !changes_defaults).then_some(proposed_defs.as_slice());
         lost_attribute_unit(ins, &link, before, after, reference_rename, sync && direct, reference_defs).filter(|_| {
-            if rename.is_none() && link.renamed.is_empty() {
-                return true;
-            }
             let Some(shown) = shown else { return true };
             let before = Look::of_block(d, shown, effective);
             let after = Look::of_block(d, if direct { proposed } else { shown }, if changes_defaults { proposed } else { effective });
-            !fixed_unit_preserved(&before, &after, ins, link, reference_rename, direct.then_some(proposed), sync && direct)
+            !fixed_unit_preserved(&before, &after, ins, link, reference_rename, direct.then_some(&proposed_editable), sync && direct)
         })
     })
     .map_or(Ok(()), |why| Err(bad(cmd, why)))
 }
 
-/// An unchanged fixed unit can cover a redundant hint if it is the label's sole unit throughout the rename.
+/// An unchanged fixed unit can cover a redundant hint if it is the label's sole unit throughout the
+/// rename, now and once ATTSYNC gives the reference the attributes `sync_defs` define.
 fn fixed_unit_preserved(
     before: &Look,
     after: &Look,
     ins: &Insert,
     mut link: Link,
     rename: Option<(&str, &str)>,
-    sync_block: Option<&Block>,
+    sync_defs: Option<&[&Attrib]>,
     sync: bool,
 ) -> bool {
-    if before.printed.len() != 1 || before.printed.contains(&UnitHint::Unsupported) {
+    let fixed = before.printed_by(ins);
+    if fixed.len() != 1 || fixed.contains(&UnitHint::Unsupported) {
         return false;
     }
     let only_fixed = |look: &Look, ins: &Insert, shown: &str, link: &Link| {
         look.default(&link.field)
             .and_then(|(_, stored)| Sample::new(stored).ok())
-            .is_some_and(|sample| named_units(&sample, look, ins, shown, Some(link)) == before.printed)
+            .is_some_and(|sample| look.printed_by(ins) == fixed && named_units(&sample, look, ins, shown, Some(link)) == fixed)
     };
     if !only_fixed(before, ins, link.displayed_field(), &link) {
         return false;
@@ -901,20 +974,58 @@ fn fixed_unit_preserved(
     if let Some((old, new)) = rename {
         link.rename(ins, old, new);
     }
-    if after.printed != before.printed || (!sync && !only_fixed(after, ins, link.displayed_field(), &link)) {
+    if after.printed_by(ins) != fixed || (!sync && !only_fixed(after, ins, link.displayed_field(), &link)) {
         return false;
     }
-    // A deferred direct rename also has to survive ATTSYNC. Syncing the parent
-    // never installs its attributes on a reference to the anonymous block.
-    let Some(block) = sync_block else { return true };
+    // A deferred direct rename also has to survive ATTSYNC, as does an attribute it adds over a
+    // constant. Syncing the parent never installs its attributes on a reference to the anonymous block.
+    let Some(defs) = sync_defs else { return true };
     let mut synced = ins.clone();
     for a in &mut synced.attribs {
         a.tag = link.definition_tag(&a.tag).to_string();
     }
-    synced.attribs = attribs::synced(block, &attribs::attdefs(block), &synced);
+    // Where the attributes go does not matter to the reading: any base point will do.
+    synced.attribs = attribs::synced(&Block::new(""), defs, &synced);
     link.pending = None;
     link.renamed.clear();
     only_fixed(after, &synced, &link.field, &link)
+}
+
+/// What a reference draws of a definition being replaced.
+#[derive(Clone, Copy)]
+enum Drawn<'a> {
+    /// The definition itself, and after the next ATTSYNC its attributes.
+    Itself,
+    /// A dynamic block of its own, which the replacement leaves as it is.
+    Own(&'a [&'a Entity]),
+    /// Something its fixed text cannot be told from.
+    Unknown,
+}
+
+impl Drawn<'_> {
+    fn of(reference: &str, definition: &str) -> Self {
+        if reference.eq_ignore_ascii_case(definition) { Drawn::Itself } else { Drawn::Unknown }
+    }
+}
+
+/// A whole definition `before` replaced by `after` without a rename.
+fn lost_unit_on_redefinition(d: &Drawing, ins: &Insert, link: &Link, drawn: Drawn, before: &[&Entity], after: &[&Entity]) -> Option<String> {
+    fn defs<'a>(ents: &[&'a Entity]) -> Vec<(&'a Attrib, bool)> {
+        area_definitions(ents.iter().copied()).collect()
+    }
+    fn editable<'a>(ents: &[&'a Entity]) -> Vec<&'a Attrib> {
+        defs(ents).into_iter().filter(|(a, _)| !a.constant).map(|(a, _)| a).collect()
+    }
+    lost_attribute_unit(ins, link, &defs(before), &defs(after), None, false, None).filter(|_| {
+        let (was, now, sync) = match drawn {
+            Drawn::Itself => (before, after, true),
+            Drawn::Own(shown) => (shown, shown, false),
+            Drawn::Unknown => return true,
+        };
+        let (old, new) = (editable(before), editable(after));
+        let (was, now) = (Look::of_parts(d, was.iter().copied(), &old), Look::of_parts(d, now.iter().copied(), &new));
+        !fixed_unit_preserved(&was, &now, ins, link.clone(), None, sync.then_some(new.as_slice()), false)
+    })
 }
 
 fn compatible_field(defs: &[(&Attrib, bool)], block: &str, link: &Link, required: bool) -> std::result::Result<(), String> {
@@ -977,9 +1088,9 @@ pub(super) fn check_sync_tags(d: &Drawing, block: &str, defs: &[&Attrib], rename
 /// Removing an area definition ends its link. Retaining it must preserve the user's values.
 pub(crate) fn invalid_redefinition<'a>(d: &Drawing, name: &str, replacement: impl Iterator<Item = &'a Entity>) -> Option<String> {
     let original = d.block(name)?;
-    let before: Vec<_> = area_definitions(original.entities.iter().map(AsRef::as_ref)).collect();
-    let after: Vec<_> = area_definitions(replacement).collect();
-    protected_field(d, name, |link, ins| invalid_reference_redefinition(ins, &link, name, &before, &after))
+    let before: Vec<_> = original.entities.iter().map(AsRef::as_ref).collect();
+    let after: Vec<_> = replacement.collect();
+    protected_field(d, name, |link, ins| invalid_reference_redefinition(d, ins, &link, name, &before, &after))
 }
 
 /// Host labels can resolve to a different table key after an editor rename. BATTMAN can check
@@ -999,22 +1110,23 @@ pub(crate) fn invalid_host_redefinition(host: &Drawing, edited: &Drawing, propos
             if std::ptr::eq(before, after) {
                 return None;
             }
-            let before: Vec<_> = area_definitions(before.entities.iter().map(AsRef::as_ref)).collect();
-            let defs: Vec<_> = area_definitions(after.entities.iter().map(AsRef::as_ref)).collect();
-            invalid_reference_redefinition(ins, &link, &after.name, &before, &defs)
+            let before: Vec<_> = before.entities.iter().map(AsRef::as_ref).collect();
+            let defs: Vec<_> = after.entities.iter().map(AsRef::as_ref).collect();
+            invalid_reference_redefinition(host, ins, &link, &after.name, &before, &defs)
         })
     })
 }
 
-fn invalid_reference_redefinition(ins: &Insert, link: &Link, name: &str, before: &[(&Attrib, bool)], after: &[(&Attrib, bool)]) -> Option<String> {
-    let retains_area = after.iter().any(|(a, _)| a.tag.eq_ignore_ascii_case(&link.field));
+fn invalid_reference_redefinition(d: &Drawing, ins: &Insert, link: &Link, name: &str, before: &[&Entity], after: &[&Entity]) -> Option<String> {
+    let defs: Vec<_> = area_definitions(after.iter().copied()).collect();
+    let retains_area = defs.iter().any(|(a, _)| a.tag.eq_ignore_ascii_case(&link.field));
     if !retains_area && let Some(why) = pending_removal(link, name) {
         return Some(why);
     }
     check_reference_tags(ins, link)
-        .and_then(|()| compatible_field(after, name, link, false))
+        .and_then(|()| compatible_field(&defs, name, link, false))
         .err()
-        .or_else(|| retains_area.then(|| changed_fields(ins, link, before, after, false)).flatten())
+        .or_else(|| retains_area.then(|| changed_fields(d, ins, link, Drawn::of(&ins.block, name), before, after, false)).flatten())
 }
 
 /// Validate against the block that actually renders the label in the destination drawing.
@@ -1029,6 +1141,33 @@ pub(crate) fn check_transfer<'a>(d: &Drawing, cmd: &str, entities: impl IntoIter
         if let Some(shown) = d.block(&ins.block).filter(|shown| !Arc::ptr_eq(b, shown)) {
             let defs: Vec<_> = area_definitions(shown.entities.iter().map(AsRef::as_ref)).collect();
             compatible_field(&defs, &shown.name, &link, false).map_err(|why| bad(cmd, why))?;
+        }
+    }
+    Ok(())
+}
+
+/// A dynamic label reads its defaults from the block it came from, which a copy on the clipboard or
+/// in another drawing leaves behind: the copy reads those of its own block. Refuse a copy that would
+/// read another sample or unit.
+pub(crate) fn check_copy<'a>(d: &Drawing, cmd: &str, entities: impl IntoIterator<Item = &'a Entity>) -> Result<()> {
+    for e in entities {
+        let (EntityKind::Insert(ins), Some(link)) = (&e.kind, Link::of(e).filter(|l| l.belongs_to(e.handle))) else { continue };
+        let (Some(own), Some(parent)) = (d.block(&ins.block), definition(d, &ins.block)) else { continue };
+        if Arc::ptr_eq(own, parent) {
+            continue;
+        }
+        let reads = |look: &Look| {
+            let (_, sample) = look.default(&link.field)?;
+            Some((sample.to_string(), Sample::new(sample).ok().map(|s| named_units(&s, look, ins, link.displayed_field(), Some(&link)))))
+        };
+        if reads(&Look::of_block(d, own, parent)) != reads(&Look::of_block(d, own, own)) {
+            return Err(bad(
+                cmd,
+                format!(
+                    "a copy of the room label drawn with block \"{}\" would read its area with that block's attribute defaults, not those of block \"{}\"; make them match first",
+                    ins.block, parent.name
+                ),
+            ));
         }
     }
     Ok(())
@@ -1062,26 +1201,37 @@ pub(crate) fn check_reused_definitions<'a>(
             continue;
         }
         let (Some(saved), Some(current)) = (definition(src, &ins.block), definition(d, &ins.block)) else { continue };
-        check_reused_definition(e, saved, current).map_err(|why| bad(cmd, why))?;
+        check_reused_definition(d, e, saved, current).map_err(|why| bad(cmd, why))?;
     }
     Ok(())
 }
 
-pub(crate) fn check_reused_definition(e: &Entity, saved: &Block, current: &Block) -> std::result::Result<(), String> {
+pub(crate) fn check_reused_definition(d: &Drawing, e: &Entity, saved: &Block, current: &Block) -> std::result::Result<(), String> {
     let (EntityKind::Insert(ins), Some(link)) = (&e.kind, Link::of(e).filter(|l| l.own != Handle(0))) else { return Ok(()) };
     if std::ptr::eq(saved, current) {
         return Ok(());
     }
     check_reference_tags(ins, &link)?;
-    let before: Vec<_> = area_definitions(saved.entities.iter().map(AsRef::as_ref)).collect();
-    let after: Vec<_> = area_definitions(current.entities.iter().map(AsRef::as_ref)).collect();
-    changed_fields(ins, &link, &before, &after, true).map_or(Ok(()), Err)
+    let before: Vec<_> = saved.entities.iter().map(AsRef::as_ref).collect();
+    let after: Vec<_> = current.entities.iter().map(AsRef::as_ref).collect();
+    // XREF Bind renames the block the reference draws (`plan|TAG`) to the one it is checked against.
+    changed_fields(d, ins, &link, Drawn::of(&ins.block, &saved.name), &before, &after, true).map_or(Ok(()), Err)
 }
 
-fn changed_fields(ins: &Insert, link: &Link, before: &[(&Attrib, bool)], after: &[(&Attrib, bool)], keep_defaults: bool) -> Option<String> {
-    if let Some(why) = lost_attribute_unit(ins, link, before, after, None, false, None) {
+fn changed_fields(
+    d: &Drawing,
+    ins: &Insert,
+    link: &Link,
+    drawn: Drawn,
+    before: &[&Entity],
+    after: &[&Entity],
+    keep_defaults: bool,
+) -> Option<String> {
+    if let Some(why) = lost_unit_on_redefinition(d, ins, link, drawn, before, after) {
         return Some(why);
     }
+    let before: Vec<_> = area_definitions(before.iter().copied()).collect();
+    let after: Vec<_> = area_definitions(after.iter().copied()).collect();
     for a in &ins.attribs {
         let tag = link.definition_tag(&a.tag);
         let has_destination = after.iter().any(|(dest, _)| !dest.constant && dest.tag.eq_ignore_ascii_case(tag));
@@ -1094,8 +1244,8 @@ fn changed_fields(ins: &Insert, link: &Link, before: &[(&Attrib, bool)], after: 
         }
     }
     let sample = |a: &Attrib| decoded(&a.text.value);
-    let old_field = eligible_field(before, &ins.block, &link.field).ok().flatten()?;
-    let new_field = eligible_field(after, &ins.block, &link.field).ok().flatten()?;
+    let old_field = eligible_field(&before, &ins.block, &link.field).ok().flatten()?;
+    let new_field = eligible_field(&after, &ins.block, &link.field).ok().flatten()?;
     let (old_sample, new_sample) = (sample(old_field), sample(new_field));
     let other = |a: &Attrib| !a.tag.eq_ignore_ascii_case(&link.field);
     let secondary = |&(a, visible): &(&Attrib, bool)| other(a) && visible && !a.constant && !a.invisible;
@@ -1175,9 +1325,20 @@ pub(crate) fn check_restoration(d: &Drawing, cmd: &str, e: &Entity, saved: Optio
     if std::ptr::eq(saved, current.as_ref()) {
         return Ok(());
     }
-    let before: Vec<_> = area_definitions(saved.entities.iter().map(AsRef::as_ref)).collect();
-    let after: Vec<_> = area_definitions(current.entities.iter().map(AsRef::as_ref)).collect();
-    if let Some(why) = lost_attribute_unit(ins, &link, &before, &after, None, false, None) {
+    let before: Vec<_> = saved.entities.iter().map(AsRef::as_ref).collect();
+    let after: Vec<_> = current.entities.iter().map(AsRef::as_ref).collect();
+    // A dynamic label draws its own block. It is as it was when the definition it came from still
+    // draws the same fixed objects: only attribute definitions changed.
+    fn fixed(b: &Block) -> Vec<(&EntityKind, bool)> {
+        b.entities.iter().filter(|e| !matches!(&e.kind, EntityKind::AttDef(a) if !a.constant)).map(|e| (&e.kind, e.common.visible)).collect()
+    }
+    let shown: Option<Vec<&Entity>> =
+        d.block(&ins.block).filter(|_| fixed(saved) == fixed(&current)).map(|b| b.entities.iter().map(AsRef::as_ref).collect());
+    let drawn = match (Drawn::of(&ins.block, &current.name), &shown) {
+        (Drawn::Unknown, Some(shown)) => Drawn::Own(shown.as_slice()),
+        (drawn, _) => drawn,
+    };
+    if let Some(why) = lost_unit_on_redefinition(d, ins, &link, drawn, &before, &after) {
         return Err(bad(cmd, why));
     }
     for tag in std::iter::once(link.field.as_str()).chain(ins.attribs.iter().map(|a| link.definition_tag(&a.tag))) {
@@ -1208,20 +1369,28 @@ struct Look {
     fields: Vec<(String, String, String)>,
     /// The units its fixed text names.
     printed: BTreeSet<UnitHint>,
+    /// The units its constant attributes name, by tag: a reference carrying that tag draws its
+    /// own attribute instead.
+    constants: Vec<(String, BTreeSet<UnitHint>)>,
 }
 
 impl Look {
     fn of(d: &Drawing, block: &str) -> Look {
         match d.block(block) {
             Some(b) => Self::of_block(d, b, definition(d, block).map_or(b.as_ref(), Arc::as_ref)),
-            None => Look { fields: Vec::new(), printed: BTreeSet::new() },
+            None => Look { fields: Vec::new(), printed: BTreeSet::new(), constants: Vec::new() },
         }
     }
 
     fn of_block(d: &Drawing, block: &Block, definition: &Block) -> Look {
-        let defs = attribs::attdefs(definition);
+        Self::of_parts(d, block.entities.iter().map(AsRef::as_ref), &attribs::attdefs(definition))
+    }
+
+    /// The look of the objects `shown`, with the editable attribute definitions `defs`.
+    fn of_parts<'a>(d: &Drawing, shown: impl Iterator<Item = &'a Entity>, defs: &[&Attrib]) -> Look {
         let mut printed = BTreeSet::new();
-        for e in block.entities.iter().filter(|e| e.common.visible) {
+        let mut constants = Vec::new();
+        for e in shown.filter(|e| e.common.visible) {
             match &e.kind {
                 EntityKind::Text(_) if is_starter_unit(e) => printed.extend(drawing_units(d).1.map(UnitHint::Supported)),
                 EntityKind::Text(t) => printed.extend(printed_units(&decoded(&t.value))),
@@ -1229,15 +1398,23 @@ impl Look {
                 EntityKind::AttDef(a) if a.constant && !a.invisible => {
                     let value = decoded(&a.text.value);
                     if !is_area_sample(&a.tag, &value) {
-                        printed.extend(printed_units(&value).filter(|hint| {
+                        let hints = printed_units(&value).filter(|hint| {
                             *hint != UnitHint::Unsupported || !unit_code(&value) || units_beside(&a.tag, &value, &value).contains(hint)
-                        }));
+                        });
+                        constants.push((a.tag.clone(), hints.collect()));
                     }
                 }
                 _ => {}
             }
         }
-        Look { fields: Self::fields(&defs), printed }
+        Look { fields: Self::fields(defs), printed, constants }
+    }
+
+    /// The units reference `ins` draws from the block's fixed text, as the renderer masks constants.
+    fn printed_by(&self, ins: &Insert) -> BTreeSet<UnitHint> {
+        // Tags match as attributes match their definitions (`TagKey`): ASCII case aside.
+        let constants = self.constants.iter().filter(|(tag, _)| !ins.attribs.iter().any(|a| a.tag.eq_ignore_ascii_case(tag)));
+        self.printed.iter().copied().chain(constants.flat_map(|(_, hints)| hints.iter().copied())).collect()
     }
 
     fn fields(defs: &[&Attrib]) -> Vec<(String, String, String)> {
@@ -1271,13 +1448,14 @@ fn drawing_units(d: &Drawing) -> (Option<i64>, Option<Unit>) {
 }
 
 fn preview_area(d: &Drawing, b: &Block, look: &Look, field: &str, asked: Option<Unit>, area: f64, ignore: impl Fn(&str) -> bool) -> Found<Reading> {
-    let mut ins = new_reference(b, Vec2::ZERO, cadcraft_geom::Vec3::new(1.0, 1.0, 1.0), 0.0, None, &Default::default(), Grid::ONE);
-    ins.attribs.retain(|a| !ignore(&a.tag));
+    let mut ins = new_reference(b, Vec2::ZERO, cadcraft_geom::Vec3::new(1.0, 1.0, 1.0), 0.0, None, &|_, _| None, Grid::ONE);
+    // Blank rather than drop them: a carried tag still masks a constant of the same tag.
+    ins.attribs.iter_mut().filter(|a| ignore(&a.tag)).for_each(|a| a.text.value.clear());
     reading(d, look, &ins, field, asked, area, None)
 }
 
 fn named_units(sample: &Sample, look: &Look, ins: &Insert, field: &str, link: Option<&Link>) -> BTreeSet<UnitHint> {
-    let mut named = look.printed.clone();
+    let mut named = look.printed_by(ins);
     for a in ins.attribs.iter().filter(|a| a.shown() && !a.tag.eq_ignore_ascii_case(field)) {
         let definition = link.map_or(a.tag.as_str(), |link| link.definition_tag(&a.tag));
         named.extend(units_beside(&a.tag, look.default(definition).unwrap_or_default().0, &decoded(&a.text.value)));
@@ -1332,16 +1510,26 @@ pub(crate) struct Refreshed {
     corrected: usize,
     /// Labels that lost their area or their link, by the reason.
     troubles: BTreeMap<Trouble, usize>,
+    /// Labels whose link ended with nothing written to them, by the reason.
+    ended: BTreeMap<Trouble, usize>,
 }
 
 impl Refreshed {
-    /// What to tell the user after a command: the labels that lost their area, and why.
+    /// What to tell the user after a command: the labels that lost their area or their link, and why.
     pub(crate) fn notes(&self) -> Vec<String> {
         let line = |(t, n): (&Trouble, &usize)| {
             let labels = if *n == 1 { "room label shows" } else { "room labels show" };
             format!("{n} {labels} {UNKNOWN}: {}.", t.text())
         };
-        self.troubles.iter().map(line).collect()
+        let ended = |(t, n): (&Trouble, &usize)| {
+            let labels = if *n == 1 {
+                "room label no longer follows its outline and keeps what it shows"
+            } else {
+                "room labels no longer follow their outlines and keep what they show"
+            };
+            format!("{n} {labels}: {}.", t.text())
+        };
+        self.troubles.iter().map(line).chain(self.ended.iter().map(ended)).collect()
     }
     /// [`Refreshed::notes`] for a drawing just opened: the areas that were out of date too.
     pub(crate) fn opening_notes(&self) -> Vec<String> {
@@ -1361,7 +1549,8 @@ struct Edit {
     place: Place,
     label: Handle,
     link: Link,
-    text: String,
+    /// What to show in the area attribute, if anything.
+    text: Option<String>,
     unlink: bool,
     seal: bool,
 }
@@ -1369,19 +1558,57 @@ struct Edit {
 /// Bring the area of every room label up to date with its outline. The drawing is copied only when
 /// something changes.
 pub(crate) fn refresh(doc: &mut Arc<Drawing>) -> Refreshed {
-    refresh_since(doc, None)
+    refresh_since(doc, None, None)
 }
 
-/// [`refresh`] after a command that started from `before`, which was up to date.
-fn refresh_since(doc: &mut Arc<Drawing>, before: Option<&Drawing>) -> Refreshed {
+/// [`refresh`] of a drawing read from a file, which another program may have changed: its labels
+/// are [`receive`]d first.
+pub(crate) fn refresh_opened(doc: &mut Arc<Drawing>) -> Refreshed {
+    let (edits, received) = out_of_date(doc, None, None, true);
+    if !edits.is_empty() {
+        apply(Arc::make_mut(doc), edits);
+    }
+    let mut done = refresh(doc);
+    for (t, n) in received.ended {
+        *done.ended.entry(t).or_default() += n;
+    }
+    done
+}
+
+/// [`refresh`] of an xref source that took an edit, its labels [`receive`]d as read. With `block`,
+/// only the labels that block holds or draws: the rest stays as it was.
+pub(crate) fn refresh_source(doc: &mut Arc<Drawing>, block: Option<&str>) {
+    match block.map(|name| doc.block(name).cloned()) {
+        None => _ = refresh_since(doc, None, None),
+        Some(Some(target)) => _ = refresh_since(doc, None, Some(&target)),
+        Some(None) => {}
+    }
+}
+
+/// Labels just read from a file, which another program may have written: one whose area attribute
+/// holds what this program cannot have written there keeps what it shows, and its link ends. With
+/// `block`, only the labels that block holds or draws.
+pub(crate) fn receive(d: &mut Drawing, block: Option<&str>) -> Refreshed {
+    let scope = match block.map(|name| d.block(name).cloned()) {
+        Some(None) => return Refreshed::default(),
+        scope => scope.flatten(),
+    };
+    let (edits, done) = out_of_date(d, None, scope.as_ref(), true);
+    apply(d, edits);
+    done
+}
+
+/// [`refresh`] after a command that started from `before`, which was up to date. With `scope`, only
+/// that block and the labels drawn with it.
+fn refresh_since(doc: &mut Arc<Drawing>, before: Option<&Drawing>, scope: Option<&Arc<Block>>) -> Refreshed {
     // The working copies of an edit in place were passed over.
-    let (edits, done) = out_of_date(doc, before.filter(|b| b.refedit.is_none()));
+    let (edits, done) = out_of_date(doc, before.filter(|b| b.refedit.is_none()), scope, false);
     let unit = drawing_units(doc).1.map_or(DRAWING_UNIT, Unit::label);
     // Starter units are fixed text for exchange, and follow INSUNITS in this drawing.
     let unit_edits: Vec<_> = doc
         .blocks
         .iter()
-        .filter(|(name, b)| !name.contains('|') && b.xref_path.is_none())
+        .filter(|(name, b)| !name.contains('|') && b.xref_path.is_none() && scope.is_none_or(|s| Arc::ptr_eq(s, b)))
         .filter_map(|(name, b)| {
             b.entities
                 .iter()
@@ -1402,6 +1629,12 @@ fn refresh_since(doc: &mut Arc<Drawing>, before: Option<&Drawing>) -> Refreshed 
             });
         }
     }
+    apply(d, edits);
+    done
+}
+
+/// Make the changes [`out_of_date`] found.
+fn apply(d: &mut Drawing, edits: impl IntoIterator<Item = Edit>) {
     for edit in edits {
         let store = match &edit.place {
             Place::Space(space) => d.space_mut(space),
@@ -1409,7 +1642,9 @@ fn refresh_since(doc: &mut Arc<Drawing>, before: Option<&Drawing>) -> Refreshed 
         };
         let Some(store) = store else { continue };
         store.modify(edit.label, |e| {
-            show(e, edit.link.displayed_field(), &edit.text);
+            if let Some(text) = &edit.text {
+                show(e, edit.link.displayed_field(), text);
+            }
             if edit.unlink {
                 set_xdata_app(&mut e.common.xdata, APP, None);
             } else if edit.seal {
@@ -1417,11 +1652,37 @@ fn refresh_since(doc: &mut Arc<Drawing>, before: Option<&Drawing>) -> Refreshed 
             }
         });
     }
-    done
 }
 
-/// The labels of `d` to change.
-fn out_of_date(d: &Drawing, before: Option<&Drawing>) -> (Vec<Edit>, Refreshed) {
+/// Another program may have reassigned the linked tag to a different field.
+fn repurposed(look: &Look, ins: &Insert, link: &Link, field: &Attrib) -> bool {
+    let value = decoded(&field.text.value);
+    if value.trim() == UNKNOWN || plain_area_sample(&value) {
+        return false;
+    }
+    let default = look.default(&link.field);
+    let sample = default.and_then(|(_, stored)| Sample::new(stored).ok());
+    if !area_value(&value, sample.as_ref()) {
+        return true;
+    }
+    // A number in a descriptive field can be a zone code when another field holds the area.
+    let Some((drawn, stored)) = default else { return false };
+    // A heading with a zero (`Zone 0`) is no sample of an area here, unlike `0.00` or `NIA: 0.00 m²`.
+    if plain_area_sample(drawn) || written_from(stored, &value) {
+        return false;
+    }
+    ins.attribs.iter().any(|a| {
+        let value = decoded(&a.text.value);
+        !a.tag.eq_ignore_ascii_case(link.displayed_field())
+            && !plain_area_sample(&value)
+            && look.default(link.definition_tag(&a.tag)).is_some_and(|(drawn, stored)| {
+                (is_area_sample(&a.tag, drawn) || explicit_measurement(&a.tag, drawn)) && area_value(&value, Sample::new(stored).ok().as_ref())
+            })
+    })
+}
+
+/// The labels of `d` to change. With `received`, only those of a file just read that keep what they show.
+fn out_of_date(d: &Drawing, before: Option<&Drawing>, scope: Option<&Arc<Block>>, received: bool) -> (Vec<Edit>, Refreshed) {
     let mut done = Refreshed::default();
     let mut edits = Vec::new();
     let mut looks: HashMap<&str, Look> = HashMap::new();
@@ -1430,23 +1691,47 @@ fn out_of_date(d: &Drawing, before: Option<&Drawing>) -> (Vec<Edit>, Refreshed) 
     // An attached drawing shows what its own file says.
     let blocks = d.blocks.iter().filter(|(name, b)| b.xref_path.is_none() && !name.contains('|'));
     let blocks = blocks.map(|(name, b)| (Place::Block(name.clone()), &b.entities));
+    let in_scope = |b: Option<&Arc<Block>>| scope.is_none_or(|s| b.is_some_and(|b| Arc::ptr_eq(s, b)));
     for (place, store) in model.chain(layouts).chain(blocks) {
         let was = if let Place::Space(space) = &place { before.and_then(|b| b.space(space)) } else { None };
+        let whole_store = matches!(&place, Place::Block(name) if in_scope(d.blocks.get(name)));
         for e in store.iter() {
             let EntityKind::Insert(ins) = &e.kind else { continue };
             let Some(mut link) = Link::of(e) else { continue };
+            if scope.is_some() && !whole_store && !in_scope(d.block(&ins.block)) && !in_scope(definition(d, &ins.block)) {
+                continue;
+            }
             // The working copies of an edit in place are sorted out when it ends.
             if d.refedit.as_ref().is_some_and(|r| r.owns(e.handle)) {
                 continue;
             }
-            let shown = if matches!(place, Place::Block(_)) {
+            let fields: Vec<&Attrib> = ins.attribs.iter().filter(|a| a.tag.eq_ignore_ascii_case(link.displayed_field())).collect();
+            let look = looks.entry(&ins.block).or_insert_with(|| Look::of(d, &ins.block));
+            // Another program can add a second attribute with the tag, or give the tag to another field.
+            // Which one holds the area is not known then, so what they show stays as it is.
+            let ambiguous = fields.len() > 1 || look.fields.iter().filter(|(tag, ..)| tag.eq_ignore_ascii_case(&link.field)).count() > 1;
+            // A local edit can change the sample while the reference still shows the old format.
+            // Only labels read from a file can carry text entered elsewhere under a reused tag.
+            let protect = if ambiguous {
+                Some(Trouble::Ambiguous)
+            } else if received && fields.iter().any(|a| repurposed(look, ins, &link, a)) {
+                Some(Trouble::Repurposed)
+            } else {
+                None
+            };
+            // What the others show is for the drawing the file goes to.
+            if received && protect.is_none() {
+                continue;
+            }
+            let shown = if let Some(t) = protect {
+                Err(t)
+            } else if matches!(place, Place::Block(_)) {
                 Err(Trouble::InBlock)
             } else if !link.belongs_to(e.handle) {
                 Err(Trouble::Copied)
             } else if cadcraft_doc::foreign::xref_dependent(&ins.block) || d.block(&ins.block).is_some_and(|b| !local_block(b)) {
                 Err(Trouble::ExternalBlock)
             } else {
-                let look = looks.entry(&ins.block).or_insert_with(|| Look::of(d, &ins.block));
                 // An attribute that is gone ends the link, whatever the outline is like.
                 let area = if look.default(&link.field).is_none() {
                     Err(Trouble::NoField)
@@ -1467,14 +1752,17 @@ fn out_of_date(d: &Drawing, before: Option<&Drawing>) -> (Vec<Edit>, Refreshed) 
                 link.cuts = 2;
             }
             let unlink = !keep && trouble.is_some_and(Trouble::ends_link);
-            let stale = ins.attribs.iter().any(|a| a.text.value != text && a.tag.eq_ignore_ascii_case(link.displayed_field()));
+            let stale = protect.is_none() && fields.iter().any(|a| a.text.value != text);
             if !stale && !unlink && !seal {
                 continue;
             }
             match trouble {
+                // Nothing shows ####: no attribute takes it, or it keeps what it shows.
+                Some(t) if protect.is_some() || fields.is_empty() => *done.ended.entry(t).or_default() += 1,
                 Some(t) => *done.troubles.entry(t).or_default() += 1,
                 None => done.corrected += 1,
             }
+            let text = protect.is_none().then_some(text);
             edits.push(Edit { place: place.clone(), label: e.handle, link, text, unlink, seal });
         }
     }
@@ -1502,7 +1790,7 @@ pub(crate) fn after_command(s: &mut Session, before: Option<&Arc<Drawing>>, uid:
         && uid.is_none_or(|u| u == st.uid)
         && (validated.is_none() || !Arc::ptr_eq(before, &st.doc))
     {
-        notes = refresh_since(&mut st.doc, validated).notes();
+        notes = refresh_since(&mut st.doc, validated, None).notes();
     }
     notes.into_iter().for_each(|n| s.echo(n));
 }
@@ -1546,11 +1834,8 @@ fn area_field(look: &Look, block: &Block, definition: &Block, asked: Option<&str
     if asked.is_none() {
         let found = defs.iter().find(|(a, _)| a.tag.eq_ignore_ascii_case(tag));
         let blank = found.is_some_and(|(a, _)| decoded(&a.text.value).trim().is_empty());
-        let another = look.fields.iter().any(|(t, v, _)| {
-            !t.eq_ignore_ascii_case(tag)
-                && (is_area_sample(t, v)
-                    || (blank && unit_mentions(v).any(|(_, span)| measurement_beside(v, span)) && measurement_default(t, v, true)))
-        });
+        let another =
+            look.fields.iter().any(|(t, v, _)| !t.eq_ignore_ascii_case(tag) && (is_area_sample(t, v) || (blank && explicit_measurement(t, v))));
         if another || !found.is_some_and(|(a, _)| plain_area_sample(&decoded(&a.text.value))) {
             let tags: Vec<&str> = defs.iter().filter(|(a, visible)| *visible && !a.constant && !a.invisible).map(|(a, _)| a.tag.as_str()).collect();
             return Err(format!(
@@ -1650,7 +1935,8 @@ fn place(s: &mut Session, p: &Value, draft: Option<&Block>, interactive: bool) -
     let look = Look::of_block(d, block, defs);
     let field = area_field(&look, block, defs, str_param(p, "areaTag")).map_err(|e| refuse(&e))?;
     let at = at.or_else(|| room.centroid()).unwrap_or(Vec2::ZERO);
-    let ins = new_reference(block, at, scale, f64_or(p, "rotation", 0.0).to_radians(), None, &values, Grid::ONE);
+    let ins =
+        new_reference(block, at, scale, f64_or(p, "rotation", 0.0).to_radians(), None, &|_, ad| attedit::value_for(&values, &ad.tag), Grid::ONE);
     // The values of its other attributes can name the unit.
     let read = match reading(d, &look, &ins, &field, asked, room.area().abs(), None) {
         Ok(read) => read,

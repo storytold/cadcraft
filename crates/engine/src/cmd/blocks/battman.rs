@@ -208,9 +208,7 @@ fn remove(s: &mut Session, name: &str, tag: &str, sync_now: bool) -> Result<()> 
     let host = s.state()?.block_edit.as_ref().filter(|editor| !editor.current).map(|editor| editor.host.doc.clone());
     update_block(s, name, |d, b| {
         let h = find(b, tag)?;
-        if !sync_now {
-            super::roomtag::check_deferred_removal(d, &b.name, tag.trim())?;
-        }
+        super::roomtag::check_removal(d, &b.name, tag.trim(), sync_now)?;
         b.entities.remove(h);
         super::roomtag::check_unit_change(d, b, None, sync_now, "battman")?;
         if let Some(why) = host.as_ref().and_then(|host| super::roomtag::invalid_host_redefinition(host, d, Some(b))) {

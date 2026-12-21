@@ -41,7 +41,14 @@ pub struct ClipSource {
 /// Put copies of `ents` from the active drawing on the clipboard, with `base` as base point.
 pub(crate) fn copy(s: &mut Session, ents: Vec<Entity>, base: Vec2) -> Result<()> {
     let uid = s.state()?.uid;
-    let defs = defs_for(s.doc()?, &ents);
+    let src = s.doc()?;
+    let mut defs = defs_for(src, &ents);
+    // The read-time text records of the objects, as they are now: where a paste lands their
+    // handles may name other objects (another drawing has handles of its own). Those of the texts in
+    // the blocks they use go along, for a drawing that gets these blocks with the paste.
+    let in_blocks = defs.blocks.values().flat_map(|b| b.entities.iter());
+    let own: Vec<_> = ents.iter().chain(in_blocks.map(|e| &**e)).map(|e| (e.handle, e.handle)).collect();
+    super::modify::keep_read_records(&mut defs, super::modify::read_records(&src.foreign, &own));
     // The system clipboard merges case-only duplicates. Report lost fields before CUT erases anything.
     let mut seen = HashSet::new();
     if let Some(name) = defs.blocks.keys().find(|name| !seen.insert(up(name)))
@@ -49,6 +56,7 @@ pub(crate) fn copy(s: &mut Session, ents: Vec<Entity>, base: Vec2) -> Result<()>
     {
         return Err(bad("copyclip", format!("room labels cannot be copied with block names differing only by case; rename block \"{name}\" first")));
     }
+    super::blocks::roomtag::check_copy(s.doc()?, "copyclip", &ents)?;
     set(s, ents, base, defs, Some(uid));
     Ok(())
 }
@@ -109,6 +117,10 @@ pub(crate) fn paste(s: &mut Session, m: &Mat3) -> Result<Vec<Handle>> {
         super::groups::replicate_groups_from(&mut d, &c.groups, &copies);
     } else {
         super::groups::replicate_groups_for_copies(&mut d, &copies);
+    }
+    // The records the clipboard took with the objects ([`copy`]); the system clipboard has none.
+    if let Some(c) = &defs {
+        super::modify::keep_read_records(&mut d, super::modify::read_records(&c.foreign, &copies));
     }
     super::blocks::roomtag::relink(&mut d, &copies);
     *s.doc_mut()? = d;
@@ -188,10 +200,20 @@ pub fn load_system_text(s: &mut Session, text: &str) -> bool {
         return false;
     }
     let Some(hooks) = super::file::io() else { return false };
-    let Ok(src) = (hooks.read)(text.as_bytes(), "clipboard.dxf") else { return false };
+    let Ok(mut src) = (hooks.read)(text.as_bytes(), "clipboard.dxf") else { return false };
     if src.model.is_empty() || src.model.len() > MAX_SYSTEM_OBJECTS {
         return false;
     }
+    // The pictures of OLE objects are not in the text: they are read from the objects, as when a file is opened.
+    super::image::load_pictures_of(&mut src);
+    super::blocks::roomtag::receive(&mut src, None);
+    if let Err(why) = super::blocks::roomtag::check_copy(&src, "pasteclip", src.model.iter().map(AsRef::as_ref)) {
+        // This is DXF. Consume it so the paste cannot fall back to the previous selection.
+        set(s, Vec::new(), Vec2::ZERO, Drawing::new_imperial(), None);
+        s.echo(why.to_string());
+        return true;
+    }
+
     let ents: Vec<Entity> = src.model.iter().map(|e| (**e).clone()).collect();
     let base = src.header.point("INSBASE").map(|p| p.xy()).filter(|p| p.is_finite()).unwrap_or(Vec2::ZERO);
     let defs = defs_for(&src, &ents);
@@ -318,7 +340,38 @@ fn defs_for(src: &Drawing, ents: &[Entity]) -> Drawing {
     let ent_handles: HashSet<Handle> = ents.iter().map(|e| e.handle).collect();
     d.groups = src.groups.iter().filter(|g| !g.members.is_empty() && g.members.iter().all(|m| ent_handles.contains(m))).cloned().collect();
     d.layouts.clear();
+    // The pictures of OLE objects, so that a paste into another drawing shows them at once.
+    if !src.rasters.is_empty() {
+        let found: Vec<_> =
+            ents.iter().chain(d.blocks.values().flat_map(|b| b.entities.iter().map(|e| &**e))).filter_map(|e| ole_picture_of(src, e)).collect();
+        for (key, r) in found {
+            d.rasters.insert_ole(key, r);
+        }
+    }
     d
+}
+
+/// The key and picture of `e` when it is an OLE object whose picture `d` holds.
+fn ole_picture_of(d: &Drawing, e: &Entity) -> Option<(cadcraft_doc::OleKey, Arc<cadcraft_doc::Raster>)> {
+    let EntityKind::Unknown(u) = &e.kind else { return None };
+    if !u.is_ole_frame() {
+        return None;
+    }
+    let key = cadcraft_doc::ole_key(&u.tags)?;
+    let r = d.rasters.get_ole(key)?.clone();
+    Some((key, r))
+}
+
+/// Give `d` the pictures of the OLE objects among `ents` and in the blocks of `defs`, from `defs`.
+fn adopt_pictures(d: &mut Drawing, ents: &[Entity], defs: Option<&Drawing>) {
+    let Some(defs) = defs.filter(|x| !x.rasters.is_empty()) else { return };
+    let found: Vec<_> =
+        ents.iter().chain(defs.blocks.values().flat_map(|b| b.entities.iter().map(|e| &**e))).filter_map(|e| ole_picture_of(defs, e)).collect();
+    for (key, r) in found {
+        if d.rasters.get_ole(key).is_none() {
+            d.rasters.insert_ole(key, r);
+        }
+    }
 }
 
 /// Add `defs`' table records and blocks that `d` doesn't have. Returns the blocks copied, from
@@ -332,6 +385,7 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> Renames {
     add(&mut d.mleader_styles, &defs.mleader_styles, |t| &t.name);
     add(&mut d.table_styles, &defs.table_styles, |t| &t.name);
     add(&mut d.mline_styles, &defs.mline_styles, |t| &t.name);
+    let mut copies = Vec::new();
     let renames = Renames::new(crate::cmd::merge::block_renames(d, defs, None));
     for (from, to) in &renames.exact {
         let Some(b) = defs.blocks.get(from) else { continue };
@@ -339,12 +393,16 @@ fn merge(d: &mut Drawing, defs: &Drawing) -> Renames {
         nb.name = to.clone();
         nb.entities = Default::default();
         for e in b.entities.iter() {
+            let old_h = e.handle;
             let e = adopt(d, e, &renames);
+            copies.push((old_h, e.handle));
             d.ensure_layer(&e.common.layer);
             nb.entities.push(e);
         }
         d.blocks.insert(to.clone(), Arc::new(nb));
     }
+    // The texts in the copied blocks keep the records the clipboard took for them ([`copy`]).
+    super::modify::keep_read_records(d, super::modify::read_records(&defs.foreign, &copies));
     renames
 }
 
@@ -355,6 +413,7 @@ fn paste_definitions(s: &Session, cmd: &str) -> Result<(Drawing, Renames)> {
     let mut d = s.doc()?.clone();
     let Some(source) = &s.clipboard_source else { return Ok((d, Renames::default())) };
     let renames = merge(&mut d, &source.defs);
+    adopt_pictures(&mut d, &s.clipboard, Some(&source.defs));
     roomtag::check_reused_definitions(&d, &source.defs, cmd, s.clipboard.iter(), &renames)?;
     roomtag::check_transferred_blocks(&d, cmd, renames.exact.values())?;
     if from_active(s) {

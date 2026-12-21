@@ -448,7 +448,9 @@ fn run_refedit(s: &mut Session, p: &Value) -> Result<Value> {
         Some(v) => return Err(bad("refedit", format!("`objects` must be \"all\" or an array of handles, got {v}"))),
     };
     let was_visible = d.entity(ih).is_some_and(|e| e.common.visible);
+    s.refedit_instances += 1;
     let mut r = RefEdit {
+        instance: s.refedit_instances,
         block: blk.name.clone(),
         insert: ih,
         insert_was_visible: was_visible,
@@ -616,6 +618,7 @@ fn close(s: &mut Session, save: bool) -> Result<Value> {
     if let (Some(x), Some(_)) = (&r.xref, &written) {
         let host = s.state().ok().and_then(|st| st.path.clone());
         notes = load::load(&mut nd, &x.xref, host.as_deref(), false);
+        crate::cmd::image::load_pictures_of(&mut nd);
     }
     *s.doc_mut()? = nd;
     // The objects the edit managed were its own: OOPS doesn't bring them back after it.
@@ -727,9 +730,12 @@ fn write_back(nd: &Drawing, r: &RefEdit, x: &XrefSource) -> Result<Written> {
     let (mut src, read_as, _) = load::read_file(file).map_err(|e| bad("refclose", format!("{}: {e}", file.display())))?;
     // What is written over is what was just read, and that is the file the edit began with.
     unchanged(file, x, read_as)?;
+    // What the file's labels hold is told apart before the edit, which can change their samples.
+    super::roomtag::receive(&mut src, x.block.as_deref());
     let dropped = put_edit(nd, r, x, &mut src)?;
     let mut src = Arc::new(src);
-    super::roomtag::refresh(&mut src);
+    // A nested block edit changes only the labels drawn with that block, not others in a shared file.
+    super::roomtag::refresh_source(&mut src, x.block.as_deref());
     // The xref is loaded again from the file: one it could no longer load is not written.
     let objects = load::object_count(&src);
     if objects > load::MAX_XREF_OBJECTS {

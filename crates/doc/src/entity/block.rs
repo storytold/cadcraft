@@ -239,6 +239,10 @@ impl PartialOrd for TagKey<'_> {
     }
 }
 
+/// The most rows, and the most columns, of a block array (MINSERT) that are drawn, measured,
+/// picked and snapped to ([`Insert::array_size`]).
+pub const MAX_ARRAY_LINES: u32 = 10_000;
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Insert {
@@ -296,10 +300,51 @@ impl Insert {
 
     /// Block-to-world transform (2D part).
     pub fn transform(&self, base: Vec2) -> Mat3 {
+        self.transform_with_rotation(base, Mat3::rotate(self.rotation))
+    }
+
+    /// Block-to-world transform with the given rotation matrix.
+    pub fn transform_with_rotation(&self, base: Vec2, rotation: Mat3) -> Mat3 {
         Mat3::translate(self.insert.xy())
-            .then_before(Mat3::rotate(self.rotation))
+            .then_before(rotation)
             .then_before(Mat3::scale(self.scale.x, self.scale.y))
             .then_before(Mat3::translate(-base))
+    }
+
+    /// The rows and columns of this reference's array (MINSERT) that are drawn, measured, picked
+    /// and snapped to: each 1 to [`MAX_ARRAY_LINES`].
+    pub fn array_size(&self) -> (u32, u32) {
+        (self.rows.clamp(1, MAX_ARRAY_LINES), self.cols.clamp(1, MAX_ARRAY_LINES))
+    }
+
+    /// How far the copy in `row` and `col` of this reference's array sits from the first: the
+    /// spacing along the reference's own axes (not scaled with it), turned with it.
+    pub fn copy_offset(&self, row: u32, col: u32) -> Vec2 {
+        Vec2::new(self.col_spacing * f64::from(col), self.row_spacing * f64::from(row)).rotate(self.rotation)
+    }
+
+    /// The block-to-world transform of every copy of this reference's array, row by row (one for
+    /// a reference that is no array): [`Self::transform`] moved by [`Self::copy_offset`]. Drawing,
+    /// picking and snapping all place the copies through this, so they can't drift apart.
+    pub fn copy_transforms(&self, base: Vec2) -> impl Iterator<Item = Mat3> + '_ {
+        self.copy_transforms_turned(base, None)
+    }
+
+    /// [`Self::copy_transforms`], turned by `rotation` in place of the reference's own angle when
+    /// one is given (the exact axes of a quarter turn, for picking straight edges): the copies'
+    /// offsets turn with it too.
+    pub fn copy_transforms_turned(&self, base: Vec2, rotation: Option<Mat3>) -> impl Iterator<Item = Mat3> + '_ {
+        let (rows, cols) = self.array_size();
+        let place = rotation.map_or_else(|| self.transform(base), |m| self.transform_with_rotation(base, m));
+        (0..rows).flat_map(move |r| {
+            (0..cols).map(move |c| {
+                let off = match rotation {
+                    Some(m) => m.apply_vec(Vec2::new(self.col_spacing * f64::from(c), self.row_spacing * f64::from(r))),
+                    None => self.copy_offset(r, c),
+                };
+                Mat3::translate(off).then_before(place)
+            })
+        })
     }
 
     /// The reference's attributes by tag: of several with one tag (in any ASCII case), the first.

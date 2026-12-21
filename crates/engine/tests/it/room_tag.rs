@@ -2164,7 +2164,9 @@ fn review_2_dataextraction_inside_lisp_uses_current_area() {
 
 #[test]
 fn review_3_measurement_with_area_word_is_not_a_heading() {
-    for (value, expected) in [("22.50 (SF) AREA", "20.00"), ("22.50 SF AREA", "20.00"), ("NET (SF)", "215.28"), ("NET AREA SF", "215.28")] {
+    for (value, expected) in
+        [("22.50 (SF) AREA", "20.00"), ("22.50 SF AREA", "20.00"), ("NET (SF)", "215.28"), ("NET AREA SF", "215.28"), ("AREA IN SQ. FT.", "215.28")]
+    {
         let mut d = studio(4, &[("GROSS", ""), ("AREA", "0.00")], Vec::new());
         let o = room(&mut d, 0.0, 0.0);
         let mut s = open(d);
@@ -2869,7 +2871,8 @@ fn round5_independent_measurements_do_not_set_the_unit() {
         ("NET (FT2)", "215.28"),
         ("NET AREA M2", "20.00"),
     ] {
-        let mut constant = attdef(0.0, "GROSS", sample);
+        // Its own tag: a reference carrying GROSS draws that attribute instead of a constant GROSS.
+        let mut constant = attdef(0.0, "HEADING", sample);
         constant.constant = true;
         for kind in [Some(EntityKind::AttDef(constant)), Some(fixed(sample)), Some(EntityKind::MText(mtext(sample))), None] {
             let entered = if kind.is_none() { sample } else { "" };
@@ -3116,7 +3119,8 @@ fn round7_signed_measurements_do_not_set_the_unit() {
         ("NET (SF) / 2A", "215.28", "258.33"),
         ("GROSS AREA (SF) 250ft²", "20.00", "24.00"),
     ] {
-        let mut constant = attdef(0.0, "GROSS", sample);
+        // Its own tag: a reference carrying GROSS draws that attribute instead of a constant GROSS.
+        let mut constant = attdef(0.0, "HEADING", sample);
         constant.constant = true;
         for kind in [None, Some(EntityKind::AttDef(constant)), Some(fixed(sample)), Some(EntityKind::MText(mtext(sample)))] {
             let entered = if kind.is_none() { sample } else { "" };
@@ -4369,4 +4373,1152 @@ fn pr4428_editable_unsupported_default_can_reach_the_late_unit_choice() {
     assert_eq!(field(&s, t, "UNIT"), "SF");
     assert_eq!(field(&s, t, "AREA"), "215.28");
     assert_eq!(reference(&s, t).insert.xy(), Vec2::new(10.0, 20.0));
+}
+
+/// AREA `0.00` beside a fixed `ft²` text and an editable LABEL `SF`, on a 6.2 m by 3.5 m room.
+fn fixed_ft2_label(extra: &[(&str, &str)], unit: Option<&str>) -> (Session, Handle, Handle) {
+    let fields: Vec<_> = [("AREA", "0.00"), ("LABEL", "SF")].into_iter().chain(extra.iter().copied()).collect();
+    let mut d = studio(4, &fields, vec![fixed("ft²")]);
+    let o = rect(&mut d, 0.0, 0.0, 6200.0, 3500.0);
+    let mut s = open(d);
+    let mut args = json!({"block":"TAG","outline":o.hex()});
+    if let Some(unit) = unit {
+        args["unit"] = json!(unit);
+    }
+    let t = handle(&run(&mut s, "roomtag", args));
+    assert_eq!(field(&s, t, "AREA"), "233.58");
+    (s, o, t)
+}
+
+fn blank_label(sync: bool) -> Value {
+    json!({"name":"TAG","action":"edit","tag":"LABEL","default":"","sync":sync})
+}
+
+#[test]
+fn review_fix_fixed_unit_text_keeps_a_blank_unit_code_default_safe() {
+    let blank = blank_label;
+    for sync in [false, true] {
+        let (mut s, _, t) = fixed_ft2_label(&[], None);
+        run(&mut s, "battman", blank(sync));
+        assert_eq!(field(&s, t, "LABEL"), "SF");
+        assert_eq!(field(&s, t, "AREA"), "233.58");
+        // The fixed text also covers removing the redundant LABEL.
+        let (mut s, _, t) = fixed_ft2_label(&[], None);
+        run(&mut s, "battman", json!({"name":"TAG","action":"remove","tag":"LABEL","sync":sync}));
+        assert_eq!(field(&s, t, "AREA"), "233.58");
+
+        // A competing hint still needs the LABEL default.
+        let (mut s, _, t) = fixed_ft2_label(&[("HEADING", "AREA m2")], Some("ft2"));
+        let before = s.state().unwrap().doc.clone();
+        assert!(s.execute("battman", &blank(sync)).expect_err("competing hint").to_string().contains("LABEL"));
+        assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
+        assert_eq!(field(&s, t, "AREA"), "233.58");
+    }
+}
+
+#[test]
+fn review_fix_fixed_unit_text_lets_oops_restore_after_a_blank_unit_code_default() {
+    let (mut s, _, t) = fixed_ft2_label(&[], None);
+    erase(&mut s, t);
+    run(&mut s, "battman", blank_label(false));
+    assert_eq!(run(&mut s, "oops", json!({}))["restored"], 1);
+    assert_eq!(field(&s, t, "AREA"), "233.58");
+}
+
+#[test]
+fn review_fix_fixed_unit_text_lets_a_redefinition_blank_the_unit_code_default() {
+    // A redefinition keeping the fixed unit may blank the default; one changing it may not.
+    let (mut s, _, t) = fixed_ft2_label(&[], None);
+    add_block(s.doc_mut().unwrap(), "SAME", &[("AREA", "0.00"), ("LABEL", "")], vec![fixed("ft²")]);
+    add_block(s.doc_mut().unwrap(), "METRIC", &[("AREA", "0.00"), ("LABEL", "")], vec![fixed("m²")]);
+    let before = s.state().unwrap().doc.clone();
+    let result = s.execute("blockreplace", &json!({"block":"TAG","with":"METRIC"}));
+    assert!(result.expect_err("changed fixed unit").to_string().contains("LABEL"));
+    assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
+    run(&mut s, "blockreplace", json!({"block":"TAG","with":"SAME"}));
+    assert_eq!(field(&s, t, "LABEL"), "SF");
+    assert_eq!(field(&s, t, "AREA"), "233.58");
+}
+
+#[test]
+fn review_fix_a_carried_attribute_masks_a_constant_unit_of_the_same_tag() {
+    let mut note = attdef(300.0, "NOTE", "mm²");
+    note.constant = true;
+    let mut d = studio(4, &[("AREA", "0.00 m²"), ("NOTE", "ROOM")], vec![EntityKind::AttDef(note.clone())]);
+    let rooms = [room(&mut d, 0.0, 0.0), room(&mut d, 10_000.0, 0.0)];
+    let mut s = open(d);
+    let [masked, bare] = rooms.map(|o| tag(&mut s, o));
+    assert_eq!(field(&s, masked, "AREA"), "20.00 m²");
+    // The same block without the carried NOTE draws the constant mm²: its label cannot be read.
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(bare, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.attribs.retain(|a| a.tag != "NOTE");
+            }
+        })
+        .unwrap();
+    widen(&mut s, 0.0, 0.0);
+    assert_eq!(field(&s, masked, "AREA"), "24.00 m²");
+    assert_eq!(field(&s, bare, "AREA"), UNKNOWN);
+
+    let mut d = studio(4, &[("AREA", "0.00 m²")], vec![EntityKind::AttDef(note)]);
+    let o = room(&mut d, 0.0, 0.0);
+    assert!(refusal(&mut open(d), json!({"block":"TAG","outline":o.hex()})).contains("unsupported area unit"));
+}
+
+#[test]
+fn review_fix_nested_xref_edit_refreshes_only_its_own_labels() {
+    let temp = TempDir::new("roomtag-nested-scope");
+    let mut d = studio(4, &[("AREA", "0.00")], vec![fixed("ft²")]);
+    add_block(&mut d, "OTHER", &[("AREA", "0.00")], vec![]);
+    let rooms = [room(&mut d, 0.0, 0.0), room(&mut d, 10_000.0, 0.0), room(&mut d, 20_000.0, 0.0)];
+    let mut src = open(d);
+    let own = tag(&mut src, rooms[0]);
+    let others = [rooms[1], rooms[2]].map(|o| handle(&run(&mut src, "roomtag", json!({"block":"OTHER","outline":o.hex()}))));
+    assert_eq!(field(&src, own, "AREA"), "215.28");
+    // Another program widened one OTHER room and erased the other's outline without updating the labels.
+    let mut d = src.doc().unwrap().clone();
+    d.modify_entity(rooms[1], |e| {
+        if let EntityKind::LwPolyline(p) = &mut e.kind {
+            p.vertices[1].p.x += 1000.0;
+            p.vertices[2].p.x += 1000.0;
+        }
+    })
+    .unwrap();
+    d.remove_entity(rooms[2]);
+    let path = temp.file("plan.dxf", cadcraft_io::write(&d, "plan.dxf").unwrap());
+    let host = file_of(&mut open(plain()), &temp, "host.dxf");
+    let mut s = reopen(&host);
+    let x = handle(&run(&mut s, "xattach", json!({"path":"plan.dxf","at":[0,0]})));
+    run(&mut s, "refedit", json!({"handle":x.hex(),"nested":"plan|TAG"}));
+    let unit = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::Text(t) if t.value == "ft²")).unwrap().handle;
+    erase(&mut s, unit);
+    run(&mut s, "refclose", json!({}));
+    let file = written(&path);
+    let label = |h: Handle| match &file.entity(h).unwrap().kind {
+        EntityKind::Insert(i) => (i.attribs[0].text.value.clone(), file.entity(h).unwrap().common.xdata.iter().any(|x| x.value == APP)),
+        _ => panic!("not a label"),
+    };
+    assert_eq!(label(own), ("20.00".to_string(), true), "the edited block's label follows the edit");
+    for other in others {
+        assert_eq!(label(other), ("20.00".to_string(), true), "an unrelated label is left as the file had it");
+    }
+}
+
+/// Block `name`: AREA `0.00`, LABEL `label` and a constant NOTE `ft²`; with `note`, also an editable
+/// NOTE, which a synced reference draws in place of the constant.
+fn constant_ft2(d: &mut Drawing, name: &str, label: &str, note: bool) {
+    let mut unit = attdef(-600.0, "NOTE", "ft²");
+    unit.constant = true;
+    let mut fields = vec![("AREA", "0.00"), ("LABEL", label)];
+    if note {
+        fields.push(("NOTE", "ROOM"));
+    }
+    add_block(d, name, &fields, vec![EntityKind::AttDef(unit)]);
+}
+
+fn constant_ft2_label() -> (Session, Handle, Handle) {
+    let mut d = studio(4, &[], vec![]);
+    constant_ft2(&mut d, "TAG", "SF", false);
+    constant_ft2(&mut d, "HIDDEN", "", true);
+    constant_ft2(&mut d, "SAME", "", false);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = tag(&mut s, o);
+    assert_eq!(field(&s, t, "AREA"), "215.28");
+    (s, o, t)
+}
+
+#[test]
+fn review_fix_a_fixed_unit_must_outlast_the_sync_a_redefinition_brings() {
+    let (mut s, _, t) = constant_ft2_label();
+    let before = s.state().unwrap().doc.clone();
+    let err = s.execute("blockreplace", &json!({"block":"TAG","with":"HIDDEN"})).expect_err("the synced NOTE hides the constant ft²");
+    assert!(err.to_string().contains("LABEL"), "{err}");
+    assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
+    run(&mut s, "blockreplace", json!({"block":"TAG","with":"SAME"}));
+    run(&mut s, "attsync", json!({"name":"TAG"}));
+    assert_eq!(area(&mut s, t), "215.28");
+}
+
+#[test]
+fn review_fix_a_fixed_unit_must_outlast_the_sync_after_a_paste_or_oops() {
+    for hidden in [true, false] {
+        let (mut source, o, t) = constant_ft2_label();
+        run(&mut source, "copyclip", json!({"handles":[o.hex(),t.hex()]}));
+        let serialized = clipboard::system_text(&source).expect("DXF clipboard text");
+        let mut d = studio(4, &[], vec![]);
+        constant_ft2(&mut d, "TAG", "", hidden);
+        let mut target = open(d);
+        assert!(clipboard::load_system_text(&mut target, &serialized));
+        let paste = json!({"at":[0,9000]});
+        if hidden {
+            let before = target.state().unwrap().doc.clone();
+            assert!(target.execute("pasteclip", &paste).expect_err("paste").to_string().contains("LABEL"));
+            assert!(Arc::ptr_eq(&before, &target.state().unwrap().doc));
+        } else {
+            run(&mut target, "pasteclip", paste);
+            run(&mut target, "attsync", json!({"name":"TAG"}));
+            assert_eq!(areas(&mut target), ["215.28"]);
+        }
+
+        // OOPS after the definition changed under the erased label, keeping its attribute definitions.
+        let (mut s, _, t) = constant_ft2_label();
+        erase(&mut s, t);
+        run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"LABEL","default":""}));
+        if hidden {
+            let d = s.doc_mut().unwrap();
+            let note = Entity::new(d.new_handle(), EntityKind::AttDef(attdef(-900.0, "NOTE", "ROOM")));
+            Arc::make_mut(d.blocks.get_mut("TAG").unwrap()).entities.push(note);
+        }
+        if hidden {
+            assert!(s.execute("oops", &json!({})).is_err());
+            assert!(s.doc().unwrap().entity(t).is_none());
+        } else {
+            assert_eq!(run(&mut s, "oops", json!({}))["restored"], 1);
+            run(&mut s, "attsync", json!({"name":"TAG"}));
+            assert_eq!(area(&mut s, t), "215.28");
+        }
+    }
+}
+
+#[test]
+fn review_fix_xref_bind_keeps_a_label_whose_host_block_prints_the_same_unit() {
+    let temp = TempDir::new("roomtag-bind-unit");
+    let (mut source, _, _) = fixed_ft2_label(&[], None);
+    let path = file_of(&mut source, &temp, "room.dxf");
+    for unit in ["ft²", "m²"] {
+        let mut s = open(studio(4, &[("AREA", "0.00"), ("LABEL", "")], vec![fixed(unit)]));
+        run(&mut s, "xattach", json!({"path":path,"at":[0,0]}));
+        let bind = json!({"option":"bind","names":"room","insert":true});
+        if unit == "ft²" {
+            run(&mut s, "-xref", bind);
+            let room = s.doc().unwrap().block("room").unwrap().clone();
+            let label = room.entities.iter().find_map(|e| match &e.kind {
+                EntityKind::Insert(i) if i.block == "TAG" => Some(i.attribs.clone()),
+                _ => None,
+            });
+            // Inside the bound block the label shows no area; its entered unit code stays.
+            assert!(label.unwrap().iter().any(|a| a.tag == "LABEL" && a.text.value == "SF"));
+        } else {
+            let before = s.state().unwrap().doc.clone();
+            assert!(s.execute("-xref", &bind).expect_err("another unit").to_string().contains("LABEL"));
+            assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc));
+        }
+    }
+}
+
+/// A dynamic Door label (AREA `0.00`, LABEL `SF`, fixed `ft²`) with a block of its own, erased.
+fn erased_dynamic_label() -> (Session, Handle) {
+    let mut d = dynamic_door();
+    d.header.set_i64("INSUNITS", 4);
+    let parts = [EntityKind::AttDef(attdef(0.0, "AREA", "0.00")), EntityKind::AttDef(attdef(-300.0, "LABEL", "SF")), fixed("ft²")];
+    for kind in parts {
+        let h = d.new_handle();
+        let door = d.blocks.values_mut().find(|b| b.name == "Door").unwrap();
+        Arc::make_mut(door).entities.push(Entity::new(h, kind));
+    }
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "roomtag", json!({ "block": "Door", "outline": o.hex() })));
+    run(&mut s, "blocks.reference.set", json!({ "handle": t.hex(), "name": "Width", "value": 30 }));
+    assert!(reference(&s, t).block.starts_with('*'));
+    assert_eq!(area(&mut s, t), "215.28");
+    erase(&mut s, t);
+    (s, t)
+}
+
+#[test]
+fn review_fix_oops_restores_a_dynamic_label_whose_fixed_unit_is_kept() {
+    let (mut s, t) = erased_dynamic_label();
+    run(&mut s, "battman", json!({"name":"Door","action":"edit","tag":"LABEL","default":""}));
+    assert_eq!(run(&mut s, "oops", json!({}))["restored"], 1);
+    assert_eq!(area(&mut s, t), "215.28");
+
+    // Fixed text changed in the definition: what the label's own block drew is not known.
+    let (mut s, t) = erased_dynamic_label();
+    run(&mut s, "battman", json!({"name":"Door","action":"edit","tag":"LABEL","default":""}));
+    let door = s.doc_mut().unwrap().blocks.values_mut().find(|b| b.name == "Door").unwrap();
+    let texts = |e: &Entity| matches!(e.kind, EntityKind::Text(_)).then_some(());
+    Arc::make_mut(door).entities.modify_each(texts, |e, ()| {
+        if let EntityKind::Text(text) = &mut e.kind {
+            text.value = "m²".into();
+        }
+    });
+    assert!(s.execute("oops", &json!({})).is_err());
+    assert!(s.doc().unwrap().entity(t).is_none());
+}
+
+#[test]
+fn review_fix_codes_in_descriptive_fixed_text_do_not_set_the_unit() {
+    for insunits in [4, 2] {
+        let measured = |kind: Option<EntityKind>| {
+            let mut d = studio(insunits, &[("AREA", "0.00")], kind.into_iter().collect());
+            let o = room(&mut d, 0.0, 0.0);
+            let mut s = open(d);
+            let t = tag(&mut s, o);
+            field(&s, t, "AREA")
+        };
+        let plain = measured(None);
+        for text in ["FLOOR FINISH: FT2", "LEVEL: SF", "ROOM: M2"] {
+            let mut constant = attdef(-600.0, "FINISH", text);
+            constant.constant = true;
+            for kind in [fixed(text), EntityKind::MText(mtext(text)), EntityKind::AttDef(constant)] {
+                assert_eq!(measured(Some(kind)), plain, "{text} in INSUNITS {insunits}");
+            }
+        }
+        // Headings and units standing alone still name it.
+        let (other, units) = if insunits == 4 { ("ft²", ["NET AREA (SF)", "SF", "AREA FT2"]) } else { ("m²", ["NET AREA (M2)", "M2", "AREA M2"]) };
+        for text in units.into_iter().chain([other]) {
+            assert_ne!(measured(Some(fixed(text))), plain, "{text} in INSUNITS {insunits}");
+        }
+    }
+}
+
+#[test]
+fn review_fix_a_script_missing_the_late_unit_choice_says_so_and_takes_no_command_for_it() {
+    let rooms = |d: &mut Drawing| [room(d, 0.0, 0.0), room(d, 10_000.0, 0.0)];
+    let mut d = studio(4, &[("AREA", "0.00"), ("UNIT", "")], vec![fixed("SF")]);
+    let [first, second] = rooms(&mut d);
+    let mut s = open(d);
+    let script = format!("ROOMTAG\nTAG\n{}\n1000,1000\nM2\nROOMTAG\nTAG\n{}\n11000,1000\nSF\n", first.hex(), second.hex());
+    let _ = s.script(&script);
+    assert!(said(&s, "both m² and ft²"), "{:?}", s.log);
+    // The next command is not taken for the unit: nothing reads the second room's SF for the first.
+    assert!(labels(&s).iter().all(|h| field(&s, *h, "UNIT") != "M2"), "{:?}", s.log);
+    assert!(!said(&s, "Choose m² or ft²"), "{:?}", s.log);
+
+    // Typed at the command line, a wrong answer asks again.
+    let mut d = studio(4, &[("AREA", "0.00"), ("UNIT", "")], vec![fixed("SF")]);
+    let [first, _] = rooms(&mut d);
+    let mut s = open(d);
+    for line in ["ROOMTAG", "TAG", &first.hex(), "1000,1000", "M2", "ROOMTAG"] {
+        s.cmdline(line).unwrap();
+    }
+    assert!(s.prompt_text().contains("Choose the area unit"), "{:?}", s.log);
+    s.cmdline("ft2").unwrap();
+    let t = labels(&s)[0];
+    assert_eq!((field(&s, t, "UNIT"), field(&s, t, "AREA")), ("M2".into(), "215.28".into()));
+}
+
+#[test]
+fn review_fix_choosing_the_area_attribute_at_the_prompt_is_not_an_error() {
+    let mut d = studio(4, &[("ROOM", "ROOM"), ("NIA", "0,00")], vec![]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    s.script(&format!("ROOMTAG\nTAG\nNIA\n{}\n1000,1000\nLOBBY\n", o.hex())).unwrap();
+    assert!(!said(&s, "areaTag") && !said(&s, "invalid parameters"), "{:?}", s.log);
+    assert!(said(&s, "NIA"), "{:?}", s.log);
+    assert_eq!(field(&s, labels(&s)[0], "NIA"), "20,00");
+}
+
+/// `text` as fixed text, as MTEXT and as a constant attribute.
+fn printed(text: &str) -> [EntityKind; 3] {
+    let mut constant = attdef(-600.0, "HEADING", text);
+    constant.constant = true;
+    [fixed(text), EntityKind::MText(mtext(text)), EntityKind::AttDef(constant)]
+}
+
+#[test]
+fn rev_g_area_headings_in_fixed_text_name_the_unit() {
+    for insunits in [4, 2] {
+        let place = |kind: Option<EntityKind>| {
+            let mut d = studio(insunits, &[("AREA", "0.00")], kind.into_iter().collect());
+            let o = room(&mut d, 0.0, 0.0);
+            let mut s = open(d);
+            s.execute("roomtag", &json!({"block":"TAG","outline":o.hex()})).map(|v| v["area"].to_string()).map_err(|e| e.to_string())
+        };
+        let plain = place(None).unwrap();
+        let headings: &[&str] = if insunits == 4 {
+            &["AREA IN SF", "NET SF", "GROSS SF", "NET S.F.", "SF NET", "NET SF/GROSS SF", "UNIT: SF", "RENTABLE: SF"]
+        } else {
+            &["NET M2", "AREA IN M2", "M2 NET", "UOM: M2", "NIA: M2"]
+        };
+        for text in headings {
+            for kind in printed(text) {
+                assert_ne!(place(Some(kind)).unwrap(), plain, "{text} in INSUNITS {insunits}");
+            }
+        }
+        for text in ["AREA M2 / FT2", "M2/SF"] {
+            for kind in printed(text) {
+                let e = place(Some(kind)).expect_err("names both units");
+                assert!(e.contains("both m² and ft²"), "{text}: {e}");
+            }
+        }
+    }
+}
+
+/// A dynamic Door label (AREA `0.00`, NOTE `HAND`, ROOM `Z-45`, LABEL `SF`) on a 6.2 m by 3.5 m
+/// room, drawn with a block of its own: 233.58 ft².
+fn door_label() -> (Session, Handle, Handle) {
+    let mut d = dynamic_door();
+    d.header.set_i64("INSUNITS", 4);
+    for (i, (tag, sample)) in [("AREA", "0.00"), ("NOTE", ""), ("ROOM", ""), ("LABEL", "SF")].into_iter().enumerate() {
+        let h = d.new_handle();
+        let door = d.blocks.values_mut().find(|b| b.name == "Door").unwrap();
+        Arc::make_mut(door).entities.push(Entity::new(h, EntityKind::AttDef(attdef(i as f64 * -300.0, tag, sample))));
+    }
+    let o = rect(&mut d, 0.0, 0.0, 6200.0, 3500.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "roomtag", json!({"block":"Door","outline":o.hex(),"attribs":{"NOTE":"HAND","ROOM":"Z-45"}})));
+    run(&mut s, "blocks.reference.set", json!({ "handle": t.hex(), "name": "Width", "value": 30 }));
+    assert!(reference(&s, t).block.starts_with('*'));
+    assert_eq!(area(&mut s, t), "233.58");
+    (s, o, t)
+}
+
+#[test]
+fn rev_g_the_area_attribute_of_a_dynamic_labels_own_block_cannot_be_removed() {
+    for sync in [true, false] {
+        let (mut s, _, t) = door_label();
+        let own = reference(&s, t).block.clone();
+        let before = s.state().unwrap().doc.clone();
+        let e = s.execute("battman", &json!({"name":own,"action":"remove","tag":"AREA","sync":sync})).expect_err("refused").to_string();
+        assert!(e.contains("AREA"), "{e}");
+        assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc), "sync {sync}");
+        // Another attribute of it can go.
+        run(&mut s, "battman", json!({"name":own,"action":"remove","tag":"ROOM","sync":sync}));
+        assert_eq!((area(&mut s, t), field(&s, t, "NOTE")), ("233.58".into(), "HAND".into()), "sync {sync}");
+    }
+}
+
+#[test]
+fn rev_g_a_copy_of_a_dynamic_label_cannot_lose_its_parents_defaults() {
+    let (mut s, o, t) = door_label();
+    let own = reference(&s, t).block.clone();
+    run(&mut s, "battman", json!({"name":own,"action":"edit","tag":"LABEL","default":""}));
+    assert_eq!(area(&mut s, t), "233.58");
+    let before = s.state().unwrap().doc.clone();
+    for cmd in ["copyclip", "cutclip"] {
+        let e = s.execute(cmd, &json!({"handles":[o.hex(), t.hex()]})).expect_err("refused").to_string();
+        assert!(e.contains("Door"), "{cmd}: {e}");
+        assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc), "{cmd}");
+    }
+    assert!(s.clipboard.is_empty());
+
+    // A label whose own block still says what its parent says copies, also through the system clipboard.
+    let (mut s, o, t) = door_label();
+    run(&mut s, "copyclip", json!({"handles":[o.hex(), t.hex()]}));
+    let serialized = clipboard::system_text(&s).expect("DXF clipboard text");
+    run(&mut s, "pasteclip", json!({"at":[0,9000]}));
+    let mut target = open(studio(4, &[], vec![]));
+    assert!(clipboard::load_system_text(&mut target, &serialized));
+    run(&mut target, "pasteclip", json!({"at":[0,9000]}));
+    for s in [&mut s, &mut target] {
+        settled(s);
+        let shown: Vec<String> = s
+            .doc()
+            .unwrap()
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Insert(i) => i.attribs.iter().find(|a| a.tag == "AREA").map(|a| a.text.value.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(!shown.is_empty() && shown.iter().all(|a| a == "233.58"), "{shown:?}");
+    }
+}
+
+#[test]
+fn rev_g_attribute_prompts_follow_the_block_the_label_draws() {
+    let (mut s, _, t) = door_label();
+    let own = reference(&s, t).block.clone();
+    run(&mut s, "battman", json!({"name":own,"action":"edit","tag":"LABEL","newTag":"UNIT"}));
+    let o = {
+        let d = s.doc_mut().unwrap();
+        rect(d, 10_000.0, 0.0, 6200.0, 3500.0)
+    };
+    let _ = s.script(&format!("ROOMTAG\n{own}\n{}\n12000,2000\nabc\nLOBBY\nM2\n", o.hex()));
+    let placed = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .filter(|e| e.handle != t && matches!(e.kind, EntityKind::Insert(_)))
+        .map(|e| e.handle)
+        .next()
+        .unwrap_or_else(|| panic!("{:?}", s.log));
+    assert_eq!((field(&s, placed, "ROOM"), field(&s, placed, "UNIT")), ("LOBBY".into(), "M2".into()), "{:?}", s.log);
+    assert_eq!(area(&mut s, placed), "21.70");
+}
+
+/// One label on a 5 m by 4 m room of a block TAG (NAME `Suite`, AREA `0.00 m²`), and the drawing
+/// as another program returns it after `change`, opened.
+fn returned(change: impl FnOnce(&mut Drawing, Handle)) -> (Session, Handle) {
+    let mut d = studio(4, &[("NAME", "Suite"), ("AREA", "0.00 m²")], vec![]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex(),"attribs":{"NAME":"Cafe"}})));
+    assert_eq!(field(&s, t, "AREA"), "20.00 m²");
+    let mut d = s.doc().unwrap().clone();
+    // The outline changed too, so a label that still followed it would be written.
+    d.modify_entity(o, |e| {
+        if let EntityKind::LwPolyline(p) = &mut e.kind {
+            p.vertices[1].p.x += 1000.0;
+            p.vertices[2].p.x += 1000.0;
+        }
+    })
+    .unwrap();
+    change(&mut d, t);
+    (open(d), t)
+}
+
+/// A field added to block TAG and to label `t`.
+fn add_field(d: &mut Drawing, t: Handle, tag: &str, default: &str, value: &str) {
+    let def = Entity::new(d.new_handle(), EntityKind::AttDef(attdef(-900.0, tag, default)));
+    Arc::make_mut(d.blocks.get_mut("TAG").unwrap()).entities.push(def);
+    d.modify_entity(t, |e| {
+        if let EntityKind::Insert(i) = &mut e.kind {
+            let mut a = i.attribs[0].clone();
+            (a.tag, a.text.value) = (tag.into(), value.into());
+            i.attribs.push(a);
+        }
+    })
+    .unwrap();
+}
+
+/// Rename field `old` of block TAG and of label `t`.
+fn rename_field(d: &mut Drawing, t: Handle, old: &str, new: &str) {
+    let tag = |a: &mut Attrib| {
+        if a.tag == old {
+            a.tag = new.into();
+        }
+    };
+    let defs = |e: &Entity| matches!(e.kind, EntityKind::AttDef(_)).then_some(());
+    Arc::make_mut(d.blocks.get_mut("TAG").unwrap()).entities.modify_each(defs, |e, ()| {
+        if let EntityKind::AttDef(a) = &mut e.kind {
+            tag(a);
+        }
+    });
+    d.modify_entity(t, |e| {
+        if let EntityKind::Insert(i) = &mut e.kind {
+            i.attribs.iter_mut().for_each(tag);
+        }
+    })
+    .unwrap();
+}
+
+fn shown(s: &Session, t: Handle) -> Vec<(String, String)> {
+    reference(s, t).attribs.iter().map(|a| (a.tag.clone(), a.text.value.clone())).collect()
+}
+
+fn linked(s: &Session, t: Handle) -> bool {
+    s.doc().unwrap().entity(t).unwrap().common.xdata.iter().any(|x| x.value == APP)
+}
+
+#[test]
+fn rev_g_a_returned_label_keeps_what_was_entered_in_a_field_it_cannot_tell_apart() {
+    let pairs = |p: &[(&str, &str)]| p.iter().map(|(t, v)| (t.to_string(), v.to_string())).collect::<Vec<_>>();
+    // A second AREA beside the linked one.
+    let (s, t) = returned(|d, t| add_field(d, t, "AREA", "0.00 SF", "216.00 SF"));
+    assert_eq!(shown(&s, t), pairs(&[("NAME", "Cafe"), ("AREA", "20.00 m²"), ("AREA", "216.00 SF")]));
+    assert!(!linked(&s, t) && said(&s, "no longer follows") && !said(&s, UNKNOWN), "{:?}", s.log);
+
+    // The linked AREA renamed NIA and the tag reused for a zone, with a default or without.
+    for default in ["Zone", ""] {
+        let (s, t) = returned(|d, t| {
+            rename_field(d, t, "AREA", "NIA");
+            add_field(d, t, "AREA", default, "Front of House");
+        });
+        assert_eq!(shown(&s, t), pairs(&[("NAME", "Cafe"), ("NIA", "20.00 m²"), ("AREA", "Front of House")]), "{default:?}");
+        assert!(!linked(&s, t) && said(&s, "no longer follows") && !said(&s, UNKNOWN), "{:?}", s.log);
+    }
+
+    // Renamed with nothing in its place: nothing shows ####, so the note does not say so.
+    let (s, t) = returned(|d, t| rename_field(d, t, "AREA", "NIA"));
+    assert_eq!(shown(&s, t), pairs(&[("NAME", "Cafe"), ("NIA", "20.00 m²")]));
+    assert!(!linked(&s, t) && said(&s, "no longer follows") && !said(&s, UNKNOWN), "{:?}", s.log);
+
+    // Controls: a returned label whose area was only out of date, or shows a sample, is corrected.
+    for sample in [None, Some("AREA"), Some("X.XX m²")] {
+        let (mut s, t) = returned(|d, t| {
+            if let Some(sample) = sample {
+                d.modify_entity(t, |e| {
+                    if let EntityKind::Insert(i) = &mut e.kind {
+                        i.attribs.iter_mut().filter(|a| a.tag == "AREA").for_each(|a| a.text.value = sample.into());
+                    }
+                })
+                .unwrap();
+            }
+        });
+        assert_eq!(area(&mut s, t), "24.00 m²", "{sample:?}");
+        assert!(linked(&s, t));
+    }
+
+    // Text typed over a linked area in this program is the same field: the area comes back, as on any edit.
+    let (mut s, _, t) = tagged();
+    run(&mut s, "attedit", json!({"handle":t.hex(),"values":{"AREA":"TBC"}}));
+    assert_eq!(area(&mut s, t), "20.00 m²");
+    assert!(linked(&s, t), "{:?}", s.log);
+}
+
+/// One label of block TAG whose area default is `sample`, returned with `value` in its AREA after
+/// another program reused the tag for a field of its own (`reused`, its default) or only typed over it.
+fn returned_value(sample: &str, value: &str, reused: Option<&str>) -> (Session, Handle) {
+    let (d, t) = returned_drawing(sample, value, reused);
+    (open(d), t)
+}
+
+/// [`returned_value`] before it is opened.
+fn returned_drawing(sample: &str, value: &str, reused: Option<&str>) -> (Drawing, Handle) {
+    let mut d = studio(4, &[("NAME", "Suite"), ("AREA", sample)], vec![]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex()})));
+    assert!(field(&s, t, "AREA").contains("20"), "{sample:?} {}", field(&s, t, "AREA"));
+    let mut d = s.doc().unwrap().clone();
+    // The outline changed too (24 m²), so a label that still followed it would be written.
+    d.modify_entity(o, |e| {
+        if let EntityKind::LwPolyline(p) = &mut e.kind {
+            p.vertices[1].p.x += 1000.0;
+            p.vertices[2].p.x += 1000.0;
+        }
+    })
+    .unwrap();
+    if let Some(default) = reused {
+        rename_field(&mut d, t, "AREA", "NIA");
+        add_field(&mut d, t, "AREA", default, value);
+    } else {
+        d.modify_entity(t, |e| {
+            if let EntityKind::Insert(i) = &mut e.kind {
+                i.attribs.iter_mut().filter(|a| a.tag == "AREA").for_each(|a| a.text.value = value.into());
+            }
+        })
+        .unwrap();
+    }
+    (d, t)
+}
+
+#[test]
+fn rev_g_a_returned_label_tells_names_with_digits_from_areas() {
+    // A name, room or zone code in a reused AREA tag is kept, whatever digits it has.
+    for value in ["Front of House 2", "A1", "Zone 1.25", "Zone 2B", "Front of House"] {
+        for default in ["Zone", ""] {
+            let (s, t) = returned_value("0.00 m²", value, Some(default));
+            assert_eq!(field(&s, t, "AREA"), value, "{default:?}");
+            assert!(!linked(&s, t) && said(&s, "no longer follows") && !said(&s, UNKNOWN), "{value} {default:?} {:?}", s.log);
+        }
+    }
+    // An area as the label writes it, or a number typed over it with a unit or none, follows the outline again.
+    for (sample, value, now) in [
+        ("0.00 m²", "20.00 m²", "24.00 m²"),
+        ("0.00 m²", "18", "24.00 m²"),
+        ("0.00 m²", "18,50 m2", "24.00 m²"),
+        ("0.00 m²", "21.5 SF", "24.00 m²"),
+        ("0.00 m²", UNKNOWN, "24.00 m²"),
+        ("NIA: 0.00 m²", "NIA: 20.00 m²", "NIA: 24.00 m²"),
+        ("Zone 0.00", "Zone 1.25", "Zone 24.00"),
+        ("0,000 m²", "20,000 m²", "24,000 m²"),
+        ("AREA", "20.00", "24.00"),
+        ("", "20.00", "24.00"),
+        ("", "", "24.00"),
+    ] {
+        let (mut s, t) = returned_value(sample, value, None);
+        assert_eq!(area(&mut s, t), now, "{sample:?} {value:?} {:?}", s.log);
+        assert!(linked(&s, t));
+    }
+}
+
+#[test]
+fn rev_g_typing_over_a_label_in_this_program_never_ends_its_link() {
+    // A sealed copy keeps its marker, so a later edit or ATTSYNC still protects its field.
+    let (mut s, _, t) = tagged();
+    run(&mut s, "copy", json!({ "handles": [t.hex()], "delta": [0, 9000] }));
+    let copy = labels(&s).into_iter().find(|h| *h != t).unwrap();
+    run(&mut s, "attedit", json!({"handle":copy.hex(),"values":{"AREA":"TBC"}}));
+    assert_eq!(area(&mut s, copy), UNKNOWN);
+    assert!(linked(&s, copy) && !said(&s, "no longer follows"), "{:?}", s.log);
+
+    // A link waiting for ATTSYNC survives text typed over it, and a reopened drawing keeps it.
+    let (mut s, _, t) = tagged();
+    run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"AREA","newTag":"SIZE","sync":false}));
+    run(&mut s, "attedit", json!({"handle":t.hex(),"values":{"AREA":"TBC"}}));
+    assert_eq!(area(&mut s, t), UNKNOWN);
+    let mut s = open(s.doc().unwrap().clone());
+    assert!(linked(&s, t), "{:?}", s.log);
+    run(&mut s, "attsync", json!({"name":"TAG"}));
+    assert_eq!(field(&s, t, "SIZE"), "20.00 m²");
+}
+
+/// IMPORT, an exploded file INSERT and WBLOCK leave behind the block a dynamic label came from:
+/// one whose own block reads another unit is refused, and one whose own block reads the same goes.
+#[test]
+fn rev_g_a_dynamic_label_taken_to_another_drawing_cannot_lose_its_parents_defaults() {
+    let temp = TempDir::new("roomtag-dynamic-transfer");
+    let shown = |s: &mut Session| {
+        settled(s);
+        let d = s.doc().unwrap();
+        d.model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Insert(i) => i.attribs.iter().find(|a| a.tag == "AREA").map(|a| a.text.value.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    for blank in [true, false] {
+        let (mut s, o, t) = door_label();
+        if blank {
+            let own = reference(&s, t).block.clone();
+            run(&mut s, "battman", json!({"name":own,"action":"edit","tag":"LABEL","default":""}));
+            assert_eq!(area(&mut s, t), "233.58");
+        }
+        let path = file_of(&mut s, &temp, &format!("door-{blank}.dxf"));
+        let mut dest = Drawing::new_metric();
+        dest.header.set_i64("INSUNITS", 4);
+        let mut dest = open(dest);
+        let text = std::fs::read_to_string(&path).unwrap();
+        run(&mut dest, "line", json!({"points":[[0,0],[1,1]]}));
+        let prior = dest.doc().unwrap().model.iter().next().unwrap().handle;
+        run(&mut dest, "copyclip", json!({"handles":[prior.hex()]}));
+        assert!(clipboard::load_system_text(&mut dest, &text));
+        let pasted = dest.execute("pasteclip", &json!({"at":[0,0]}));
+        if blank {
+            assert!(pasted.is_err(), "unexpected paste: {:?}", shown(&mut dest));
+            assert_eq!(dest.doc().unwrap().model.len(), 1);
+        } else {
+            pasted.unwrap();
+            assert_eq!(shown(&mut dest), ["233.58"]);
+        }
+        let written = temp.path_str(&format!("w-{blank}.dxf"));
+        for (cmd, args) in [
+            ("import", json!({"path":path})),
+            ("insert", json!({"name":"OTHER","file":path,"explode":true,"at":[0,0]})),
+            ("wblock", json!({"path":written,"handles":[o.hex(), t.hex()]})),
+        ] {
+            let mut target = if cmd == "wblock" {
+                reopen(&path)
+            } else {
+                let mut d = Drawing::new_metric();
+                d.header.set_i64("INSUNITS", 4);
+                open(d)
+            };
+            let before = target.state().unwrap().doc.clone();
+            match target.execute(cmd, &args) {
+                Ok(_) => {
+                    let mut result = if cmd == "wblock" { reopen(&written) } else { target };
+                    let areas = shown(&mut result);
+                    assert!(!areas.is_empty() && areas.iter().all(|a| a == "233.58"), "{cmd} blank {blank}: {areas:?}");
+                }
+                Err(e) => {
+                    assert!(blank && e.to_string().contains("Door"), "{cmd}: {e}");
+                    assert!(Arc::ptr_eq(&before, &target.state().unwrap().doc), "{cmd}");
+                    assert!(!std::path::Path::new(&written).exists(), "{cmd}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn rev_g_an_outline_running_back_along_its_own_wall_is_refused() {
+    let mut d = plain();
+    let back = outline(
+        &mut d,
+        &[(0.0, 0.0, 0.0), (5000.0, 0.0, 0.0), (5000.0, 4000.0, 0.0), (0.0, 4000.0, 0.0), (0.0, 1800.0, 0.0), (0.0, 2400.0, 0.0)],
+        true,
+    );
+    let first =
+        outline(&mut d, &[(0.0, 0.0, 0.0), (5000.0, 0.0, 0.0), (5000.0, 4000.0, 0.0), (0.0, 4000.0, 0.0), (0.0, 0.0, 0.0), (1500.0, 0.0, 0.0)], true);
+    // A corner in the middle of a wall is no retrace.
+    let straight = outline(&mut d, &[(0.0, 0.0, 0.0), (5000.0, 0.0, 0.0), (5000.0, 4000.0, 0.0), (0.0, 4000.0, 0.0), (0.0, 2000.0, 0.0)], true);
+    let mut s = open(d);
+    for o in [back, first] {
+        let e = refusal(&mut s, json!({ "block": "TAG", "outline": o.hex(), "at": [0, 0] }));
+        assert!(e.contains("crosses itself"), "{e}");
+    }
+    let t = tag(&mut s, straight);
+    assert_eq!(area(&mut s, t), "20.00 m²");
+}
+
+/// COMPAREEXPORT copies a dynamic label, either drawing's, away from the block it came from: one
+/// whose own block reads another unit is refused before the new drawing opens, one that reads the
+/// same goes.
+#[test]
+fn rev_h_compareexport_cannot_lose_a_dynamic_labels_parents_defaults() {
+    for blank in [true, false] {
+        for door_is_current in [true, false] {
+            let (mut s, _, t) = door_label();
+            if blank {
+                let own = reference(&s, t).block.clone();
+                run(&mut s, "battman", json!({"name":own,"action":"edit","tag":"LABEL","default":""}));
+                assert_eq!(area(&mut s, t), "233.58");
+            }
+            let mut empty = Drawing::new_metric();
+            empty.header.set_i64("INSUNITS", 4);
+            s.open_drawing(empty, "empty", None);
+            let other = if door_is_current {
+                run(&mut s, "document.switch", json!({"index": 0}));
+                "empty"
+            } else {
+                "plan"
+            };
+            run(&mut s, "compare", json!({"document": other}));
+            let (docs, before) = (s.docs.len(), s.state().unwrap().doc.clone());
+            let case = format!("blank {blank}, door current {door_is_current}");
+            match s.execute("compareexport", &json!({})) {
+                Ok(_) => {
+                    assert!(!blank, "{case}");
+                    settled(&mut s);
+                    let areas: Vec<String> = s
+                        .doc()
+                        .unwrap()
+                        .model
+                        .iter()
+                        .filter_map(|e| match &e.kind {
+                            EntityKind::Insert(i) => i.attribs.iter().find(|a| a.tag == "AREA").map(|a| a.text.value.clone()),
+                            _ => None,
+                        })
+                        .collect();
+                    assert!(!areas.is_empty() && areas.iter().all(|a| a == "233.58"), "{case}: {areas:?}");
+                }
+                Err(e) => {
+                    assert!(blank && e.to_string().contains("Door"), "{case}: {e}");
+                    assert_eq!(s.docs.len(), docs, "{case}");
+                    assert!(Arc::ptr_eq(&before, &s.state().unwrap().doc), "{case}");
+                }
+            }
+        }
+    }
+}
+
+/// Another program renamed the linked AREA to NIA, which still shows its measurement, and gave the
+/// tag to a zone: a number typed there is the zone's, kept as typed.
+#[test]
+fn rev_h_a_number_in_a_reused_zone_field_is_kept() {
+    let pairs = |p: &[(&str, &str)]| p.iter().map(|(t, v)| (t.to_string(), v.to_string())).collect::<Vec<_>>();
+    for value in ["101", "18"] {
+        let (s, t) = returned_value("0.00 m²", value, Some("Zone"));
+        assert_eq!(shown(&s, t), pairs(&[("NAME", "Suite"), ("NIA", "20.00 m²"), ("AREA", value)]));
+        assert!(!linked(&s, t) && said(&s, "no longer follows") && !said(&s, UNKNOWN), "{value} {:?}", s.log);
+    }
+    // The returned file imported, or inserted exploded, into another drawing: the copy keeps it too.
+    let temp = TempDir::new("roomtag-reused-zone");
+    let path = temp.path_str("returned.dxf");
+    std::fs::write(&path, cadcraft_io::write_dxf(&returned_drawing("0.00 m²", "101", Some("Zone")).0)).unwrap();
+    for (cmd, args) in [("import", json!({"path":path})), ("insert", json!({"name":"OTHER","file":path,"explode":true,"at":[0,0]}))] {
+        let mut d = Drawing::new_metric();
+        d.header.set_i64("INSUNITS", 4);
+        let mut s = open(d);
+        run(&mut s, cmd, args);
+        settled(&mut s);
+        let shown: Vec<String> = s
+            .doc()
+            .unwrap()
+            .model
+            .iter()
+            .filter_map(|e| match &e.kind {
+                EntityKind::Insert(i) => i.attribs.iter().find(|a| a.tag == "AREA").map(|a| a.text.value.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, vec!["101".to_string()], "{cmd} {:?}", s.log);
+    }
+    // A blank default says nothing of what the field is: the number still reads as an area.
+    let (mut s, t) = returned_value("0.00 m²", "101", Some(""));
+    assert_eq!(area(&mut s, t), "24.00");
+    assert!(linked(&s, t));
+}
+
+/// The same block chosen on purpose: AREA (default `Zone`) takes the area, NIA was filled in by
+/// hand. What the label wrote is followed on reopening, and a number typed over it comes back.
+#[test]
+fn rev_h_an_area_chosen_on_a_zone_default_keeps_following() {
+    for nia in ["18.00 m²", "0.00 m²"] {
+        let chosen = || {
+            let mut d = studio(4, &[("NAME", "Suite"), ("NIA", "0.00 m²"), ("AREA", "Zone")], vec![]);
+            let o = room(&mut d, 0.0, 0.0);
+            let mut s = open(d);
+            let r = run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex(),"areaTag":"AREA","attribs":{"NIA":nia}}));
+            let t = handle(&r);
+            assert_eq!((area(&mut s, t), field(&s, t, "NIA")), ("20.00".into(), nia.into()));
+            (s, o, t)
+        };
+        // Reopened as it was, and with the outline widened elsewhere.
+        for widen in [false, true] {
+            let (s, o, t) = chosen();
+            let mut d = s.doc().unwrap().clone();
+            if widen {
+                d.modify_entity(o, |e| {
+                    if let EntityKind::LwPolyline(p) = &mut e.kind {
+                        p.vertices[1].p.x += 1000.0;
+                        p.vertices[2].p.x += 1000.0;
+                    }
+                })
+                .unwrap();
+            }
+            let mut s = open(d);
+            assert_eq!(area(&mut s, t), if widen { "24.00" } else { "20.00" }, "{nia} {widen}");
+            assert!(linked(&s, t), "{nia} {widen} {:?}", s.log);
+        }
+        // Typed over in this program: the area comes back.
+        let (mut s, _, t) = chosen();
+        run(&mut s, "attedit", json!({"handle":t.hex(),"values":{"AREA":"101"}}));
+        assert_eq!(area(&mut s, t), "20.00");
+        assert!(linked(&s, t));
+    }
+    // Typed over in another program beside an NIA that shows only its sample: still an area.
+    let mut d = studio(4, &[("NAME", "Suite"), ("NIA", "0.00 m²"), ("AREA", "Zone")], vec![]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex(),"areaTag":"AREA"})));
+    let mut d = s.doc().unwrap().clone();
+    d.modify_entity(t, |e| {
+        if let EntityKind::Insert(i) = &mut e.kind {
+            i.attribs.iter_mut().filter(|a| a.tag == "AREA").for_each(|a| a.text.value = "101".into());
+        }
+    })
+    .unwrap();
+    let mut s = open(d);
+    assert_eq!(area(&mut s, t), "20.00");
+    assert!(linked(&s, t));
+}
+
+/// An area chosen on purpose beside a filled SQM, whose sample becomes `ZONE A` in the Block
+/// Editor: the label takes the new sample when it closes and keeps following.
+#[test]
+fn rev_h_a_zone_sample_set_in_the_block_editor_keeps_the_link() {
+    let mut d = studio(4, &[("NAME", "ROOM"), ("AREA", "18.35 m²"), ("SQM", "0.0 m²")], Vec::new());
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex(),"areaTag":"AREA","attribs":{"SQM":"19.00"}})));
+    assert_eq!(area(&mut s, t), "20.00 m²");
+    run(&mut s, "bedit", json!({ "name": "TAG" }));
+    let sample = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == "AREA")).unwrap().handle;
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(sample, |e| {
+            if let EntityKind::AttDef(a) = &mut e.kind {
+                a.text.value = "ZONE A".into();
+            }
+        })
+        .unwrap();
+    run(&mut s, "bclose", json!({}));
+    assert!(linked(&s, t), "{:?}", s.log);
+    assert_eq!(area(&mut s, t), "20.00");
+}
+
+#[test]
+fn closing_the_block_editor_reformats_the_linked_area_before_a_stretch() {
+    let mut d = studio(4, &[("AREA", "NIA: 0.00 m²")], Vec::new());
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = tag(&mut s, o);
+    assert_eq!(area(&mut s, t), "NIA: 20.00 m²");
+    run(&mut s, "bedit", json!({"name":"TAG"}));
+    let h = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::AttDef(_))).unwrap().handle;
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let EntityKind::AttDef(a) = &mut e.kind {
+                a.text.value = "GIA: 0.00 m²".into();
+            }
+        })
+        .unwrap();
+    run(&mut s, "bclose", json!({}));
+    assert!(linked(&s, t), "{:?}", s.log);
+    widen(&mut s, 0.0, 0.0);
+    assert_eq!(area(&mut s, t), "GIA: 24.00 m²");
+}
+
+/// BATTMAN gives the area a new sample format: what the label wrote in the old one is its own, so
+/// it keeps following its outline.
+#[test]
+fn rev_i_a_sample_reformatted_by_battman_keeps_the_link() {
+    let mut d = studio(4, &[("AREA", "A: 0.0 sqm")], Vec::new());
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = tag(&mut s, o);
+    assert_eq!(area(&mut s, t), "A: 20.0 sqm");
+    run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"AREA","default":"0.00 m²"}));
+    assert!(linked(&s, t) && !said(&s, "no longer follows"), "{:?}", s.log);
+    widen(&mut s, 0.0, 0.0);
+    assert_eq!(area(&mut s, t), "24.00 m²");
+}
+
+/// Field `tag` of block TAG gets default `default`.
+fn set_default(d: &mut Drawing, tag: &str, default: &str) {
+    let defs = |e: &Entity| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == tag).then_some(());
+    Arc::make_mut(d.blocks.get_mut("TAG").unwrap()).entities.modify_each(defs, |e, ()| {
+        if let EntityKind::AttDef(a) = &mut e.kind {
+            a.text.value = default.into();
+        }
+    });
+}
+
+/// The renamed field's default is a measurement of its own rather than a zero sample: the number
+/// in the reused zone field is still the zone's.
+#[test]
+fn rev_i_a_reused_zone_field_beside_a_measured_default_is_kept() {
+    let (mut d, t) = returned_drawing("0.00 m²", "101", Some("Zone"));
+    set_default(&mut d, "NIA", "18.35 m²");
+    let s = open(d);
+    assert_eq!(field(&s, t, "AREA"), "101");
+    assert!(!linked(&s, t) && said(&s, "no longer follows"), "{:?}", s.log);
+}
+
+/// An xref edited in place and written back: its file may come from another program, so a reused
+/// zone field there keeps its number, for a whole-xref edit and a nested block edit alike.
+#[test]
+fn rev_i_an_xref_written_back_keeps_a_reused_zone_field() {
+    for nested in [false, true] {
+        let temp = TempDir::new("roomtag-xref-reused");
+        let (d, t) = returned_drawing("0.00 m²", "101", Some("Zone"));
+        let path = temp.path_str("plan.dxf");
+        std::fs::write(&path, cadcraft_io::write_dxf(&d)).unwrap();
+        let host = file_of(&mut open(plain()), &temp, "host.dxf");
+        let mut s = reopen(&host);
+        let x = handle(&run(&mut s, "xattach", json!({"path":"plan.dxf","at":[0,0]})));
+        let edit = if nested { json!({"handle":x.hex(),"nested":"plan|TAG"}) } else { json!({"handle":x.hex()}) };
+        run(&mut s, "refedit", edit);
+        run(&mut s, "line", json!({"points":[[100,100],[200,200]]}));
+        run(&mut s, "refclose", json!({}));
+        let source = written(&path);
+        let EntityKind::Insert(i) = &source.entity(t).unwrap().kind else { panic!("not a reference") };
+        let zone = i.attribs.iter().find(|a| a.tag == "AREA").unwrap().text.value.clone();
+        assert_eq!(zone, "101", "nested {nested}: {:?}", s.log);
+    }
+}
+
+/// BATTMAN gives an erased label's area a new heading: OOPS brings back this program's own label,
+/// which takes the new heading and keeps following its outline.
+#[test]
+fn rev_k_a_label_brought_back_by_oops_after_a_new_heading_keeps_following() {
+    let mut d = studio(4, &[("AREA", "GIA: 0.00 m²")], Vec::new());
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = tag(&mut s, o);
+    widen(&mut s, 0.0, 0.0);
+    assert_eq!(area(&mut s, t), "GIA: 24.00 m²");
+    erase(&mut s, t);
+    run(&mut s, "battman", json!({"name":"TAG","action":"edit","tag":"AREA","default":"NIA: 0.00 m²"}));
+    assert_eq!(run(&mut s, "oops", json!({}))["restored"], 1);
+    assert!(linked(&s, t) && !said(&s, "no longer follows"), "{:?}", s.log);
+    assert_eq!(area(&mut s, t), "NIA: 24.00 m²");
+    widen(&mut s, 1000.0, 0.0);
+    assert_eq!(area(&mut s, t), "NIA: 28.00 m²");
+}
+
+/// A nested block edit of an xref gives the area a new heading: the label written back to the
+/// file takes the new heading and keeps its link.
+#[test]
+fn rev_k_a_heading_changed_in_a_nested_xref_edit_is_written_back_linked() {
+    let temp = TempDir::new("roomtag-xref-heading");
+    let mut d = studio(4, &[("AREA", "NIA: 0.00 m²")], Vec::new());
+    let o = room(&mut d, 0.0, 0.0);
+    let mut src = open(d);
+    let t = tag(&mut src, o);
+    let path = file_of(&mut src, &temp, "plan.dxf");
+    let host = file_of(&mut open(plain()), &temp, "host.dxf");
+    let mut s = reopen(&host);
+    let x = handle(&run(&mut s, "xattach", json!({"path":"plan.dxf","at":[0,0]})));
+    run(&mut s, "refedit", json!({"handle":x.hex(),"nested":"plan|TAG"}));
+    let def = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == "AREA")).unwrap().handle;
+    run(&mut s, "textedit", json!({"handle":def.hex(),"text":"GIA: 0.00 m²"}));
+    run(&mut s, "refclose", json!({}));
+    let file = written(&path);
+    let label = file.entity(t).unwrap();
+    let EntityKind::Insert(i) = &label.kind else { panic!("not a reference") };
+    assert_eq!(i.attribs[0].text.value, "GIA: 20.00 m²", "{:?}", s.log);
+    assert!(label.common.xdata.iter().any(|x| x.value == APP), "{:?}", s.log);
+}
+
+/// A reused zone field whose default is `Zone 0`, beside the renamed area that still shows its
+/// measurement: the number there is the zone's, kept as typed. Control: a label that chose that
+/// field for its area on purpose writes `Zone 20` and still follows its outline when reopened.
+#[test]
+fn rev_k_a_reused_zone_field_with_a_zero_default_is_kept() {
+    // The last is the returned file as it came, with a measurement typed in the renamed area.
+    for (nia, shown) in [("0.00 m²", None), ("18.35 m²", None), ("18.35 m²", Some("18.00 m²"))] {
+        let (mut d, t) = returned_drawing("0.00 m²", "101", Some("Zone 0"));
+        set_default(&mut d, "NIA", nia);
+        if let Some(shown) = shown {
+            d.modify_entity(t, |e| {
+                if let EntityKind::Insert(i) = &mut e.kind {
+                    i.attribs.iter_mut().filter(|a| a.tag == "NIA").for_each(|a| a.text.value = shown.into());
+                }
+            })
+            .unwrap();
+        }
+        let s = open(d);
+        assert_eq!(field(&s, t, "AREA"), "101", "{nia}");
+        assert!(!linked(&s, t) && said(&s, "no longer follows"), "{nia} {:?}", s.log);
+    }
+    let mut d = studio(4, &[("NAME", "Suite"), ("NIA", "0.00 m²"), ("AREA", "Zone 0")], vec![]);
+    let o = room(&mut d, 0.0, 0.0);
+    let mut s = open(d);
+    let t = handle(&run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex(),"areaTag":"AREA","attribs":{"NIA":"18.00 m²"}})));
+    assert_eq!(area(&mut s, t), "Zone 20");
+    let mut d = s.doc().unwrap().clone();
+    d.modify_entity(o, |e| {
+        if let EntityKind::LwPolyline(p) = &mut e.kind {
+            p.vertices[1].p.x += 1000.0;
+            p.vertices[2].p.x += 1000.0;
+        }
+    })
+    .unwrap();
+    let mut s = open(d);
+    assert_eq!(area(&mut s, t), "Zone 24");
+    assert!(linked(&s, t), "{:?}", s.log);
+}
+
+/// A returned file with a reused zone field, taken into another drawing as a block by INSERT or
+/// XREF Bind: the zone keeps its number, while a label of the file that measured its room shows
+/// #### in the block, as any label there does.
+#[test]
+fn rev_k_a_reused_zone_field_taken_into_a_block_is_kept() {
+    let temp = TempDir::new("roomtag-reused-zone-block");
+    let mut d = studio(4, &[("NAME", "Suite"), ("AREA", "0.00 m²")], vec![]);
+    add_block(&mut d, "OTHER", &[("AREA", "0.00")], vec![]);
+    let (o, g) = (room(&mut d, 0.0, 0.0), room(&mut d, 10_000.0, 0.0));
+    let mut s = open(d);
+    let t = tag(&mut s, o);
+    run(&mut s, "roomtag", json!({"block":"OTHER","outline":g.hex()}));
+    let mut d = s.doc().unwrap().clone();
+    rename_field(&mut d, t, "AREA", "NIA");
+    add_field(&mut d, t, "AREA", "Zone", "101");
+    set_default(&mut d, "NIA", "18.35 m²");
+    let path = temp.path_str("plan.dxf");
+    std::fs::write(&path, cadcraft_io::write_dxf(&d)).unwrap();
+    for bind in [None, Some(true), Some(false)] {
+        let mut host = Drawing::new_metric();
+        host.header.set_i64("INSUNITS", 4);
+        let mut s = open(host);
+        let block = match bind {
+            None => {
+                run(&mut s, "insert", json!({"name":"PLAN","file":path,"at":[0,0]}));
+                "PLAN"
+            }
+            Some(insert) => {
+                run(&mut s, "xattach", json!({"path":path,"at":[0,0]}));
+                run(&mut s, "-xref", json!({"option":"bind","names":"plan","insert":insert}));
+                "plan"
+            }
+        };
+        settled(&mut s);
+        let d = s.doc().unwrap();
+        let shown = |name: &str| {
+            d.block(block).unwrap().entities.iter().find_map(|e| match &e.kind {
+                EntityKind::Insert(i) if i.block.ends_with(name) => i.attribs.iter().find(|a| a.tag == "AREA").map(|a| a.text.value.clone()),
+                _ => None,
+            })
+        };
+        assert_eq!((shown("TAG"), shown("OTHER")), (Some("101".into()), Some(UNKNOWN.into())), "{bind:?} {:?}", s.log);
+    }
+}
+
+/// The returned file copied as DXF text by another program and pasted: the zone keeps its number.
+#[test]
+fn rev_k_a_reused_zone_field_pasted_from_another_program_is_kept() {
+    let text = cadcraft_io::write_dxf(&returned_drawing("0.00 m²", "101", Some("Zone")).0);
+    let mut d = Drawing::new_metric();
+    d.header.set_i64("INSUNITS", 4);
+    let mut s = open(d);
+    assert!(clipboard::load_system_text(&mut s, &text));
+    run(&mut s, "pasteclip", json!({"at":[0,0]}));
+    settled(&mut s);
+    let shown: Vec<String> = labels(&s).into_iter().map(|h| field(&s, h, "AREA")).collect();
+    assert_eq!(shown, ["101"], "{:?}", s.log);
 }

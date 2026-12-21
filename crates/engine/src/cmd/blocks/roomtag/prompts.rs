@@ -96,16 +96,20 @@ impl RoomTagM {
         }
         check_placement_tags(&b, defs).map_err(|why| bad("roomtag", why))?;
         let look = Look::of_block(d, &b, defs);
-        if !look.fields.iter().any(|(tag, ..)| area_field(&look, &b, defs, Some(tag)).is_ok()) {
+        let fields: Vec<&str> =
+            look.fields.iter().map(|(tag, ..)| tag.as_str()).filter(|tag| area_field(&look, &b, defs, Some(tag)).is_ok()).collect();
+        if fields.is_empty() {
             if look.fields.iter().any(|(_, _, sample)| matches!(Sample::new(sample), Err(Trouble::UnsupportedUnit))) {
                 return Err(bad("roomtag", Trouble::UnsupportedUnit.text()));
             }
             return Err(bad("roomtag", format!("block \"{}\" has no attribute usable to show the area", b.name)));
         }
+        // The next prompt asks which attribute takes the area; one with an unusable default says why when chosen.
+        let hint = format!("Enter the attribute that takes the area ({}).", fields.join(", "));
         self.block = Some(b);
         self.ask = Ask::Field;
-        if let Err(e) = self.choose_field(s, None) {
-            s.echo(e.to_string());
+        if self.choose_field(s, None).is_err() {
+            s.echo(hint);
         }
         Ok(())
     }
@@ -113,11 +117,12 @@ impl RoomTagM {
     fn start_insertion(&mut self, s: &mut Session, h: Handle) -> Result<()> {
         let room = outline_in(s, h)?;
         let b = self.block.as_ref().ok_or_else(|| bad("roomtag", "choose a room label block"))?;
-        let (defs, look) = self.design(s)?;
-        let prompts: Vec<_> = super::super::attribute_prompts(defs)
+        let (_, look) = self.design(s)?;
+        // The reference takes the attributes of the block it draws; the reading takes the defaults of the one it came from.
+        let prompts: Vec<_> = super::super::AttAsk::of(b)
             .into_iter()
-            .filter(|a| !a.0.eq_ignore_ascii_case(&self.field))
-            .map(|(tag, prompt, default, _)| (tag, prompt, default, false))
+            .filter(|a| !a.tag.eq_ignore_ascii_case(&self.field))
+            .map(|a| super::super::AttAsk { verify: false, ..a })
             .collect();
         let scale = s.room_label_defaults.scale.unwrap_or(Vec2::new(1.0, 1.0));
         let d = s.doc()?;
@@ -135,7 +140,7 @@ impl RoomTagM {
             Err(Trouble::NoUnits | Trouble::UnsupportedUnit)
                 // Test whether a valid reading is possible after the editable answers and any later unit choice.
                 if preview_area(d, b, &look, &self.field, self.unit.or(Some(Unit::M2)), area, |tag| {
-                    prompts.iter().any(|a| a.0.eq_ignore_ascii_case(tag))
+                    prompts.iter().any(|a| a.tag.eq_ignore_ascii_case(tag))
                 })
                 .is_ok() =>
             {
@@ -164,7 +169,7 @@ impl RoomTagM {
             "block": b.name,
             "outline": self.outline.map(Handle::hex),
             "at": self.insert.at.map(|a| [a.x, a.y]),
-            "attribs": self.insert.values,
+            "attribs": self.insert.attdefs.iter().filter_map(|a| a.value.as_ref().map(|v| (a.tag.clone(), json!(v)))).collect::<serde_json::Map<_, _>>(),
             "areaTag": self.field,
             "unit": self.unit.map(Unit::label),
             "scale": [scale.x, scale.y],
@@ -173,6 +178,7 @@ impl RoomTagM {
         match place(s, &p, self.draft.then_some(b.as_ref()), true) {
             Ok(Placement::Placed(_)) => Ok(Step::Done),
             Ok(Placement::ChooseUnit) => {
+                s.echo(format!("{}: choose m² or ft² to place it.", super::Trouble::BothUnits.text()));
                 self.ask = Ask::UnitAfterAttributes;
                 Ok(Step::Continue)
             }
@@ -180,7 +186,9 @@ impl RoomTagM {
                 self.ask = Ask::Insert;
                 self.insert.stage = InsStage::Point;
                 self.insert.at = None;
-                self.insert.values.clear();
+                for a in &mut self.insert.attdefs {
+                    a.value = None;
+                }
                 self.insert.asked = 0;
                 Err(e)
             }
@@ -245,7 +253,15 @@ impl Interactive for RoomTagM {
                 let Some(unit) = answer(input, || self.remembered(s).and_then(|r| r.unit).map_or("", Unit::label).into()) else {
                     return Ok(Step::Continue);
                 };
-                self.unit = Some(super::whole_unit(&unit).ok_or_else(|| bad("roomtag", "Choose m² or ft²."))?);
+                let Some(chosen) = super::whole_unit(&unit) else {
+                    // A script or routine would go on answering with its next lines, commands included.
+                    if !s.person_input() {
+                        s.echo(format!("No room label placed: \"{unit}\" is not m² or ft²; answer the unit question with m² or ft²."));
+                        return Ok(Step::Cancel);
+                    }
+                    return Err(bad("roomtag", "Choose m² or ft²."));
+                };
+                self.unit = Some(chosen);
                 if matches!(self.ask, Ask::UnitAfterAttributes) {
                     return self.finish_insertion(s);
                 }

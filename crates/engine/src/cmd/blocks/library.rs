@@ -84,7 +84,12 @@ fn cached_drawing(path: &str) -> Result<Arc<Drawing>> {
         return Ok(hit.drawing.clone());
     }
     // The palette reads previews outside a command, so a parser panic stops here too.
-    let read = std::panic::catch_unwind(|| read_drawing(path));
+    let read = std::panic::catch_unwind(|| {
+        read_drawing(path).map(|mut d| {
+            super::roomtag::receive(&mut d, None);
+            d
+        })
+    });
     let drawing = Arc::new(read.unwrap_or_else(|p| Err(bad("blocklibrary", format!("{path}: {}", crate::guard::message(p.as_ref())))))?);
     if let Some(now) = now
         && let Ok(mut cache) = CACHE.lock()
@@ -238,7 +243,7 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
         picked = Some(b);
     }
     // Only the layers, linetypes and styles the block needs come along, not the whole file's.
-    let name = define_from(s, &src, &name, true)?;
+    let (name, cleared) = define_from(s, &src, &name, true, picked.as_ref().map(|b| b.name.as_str()))?;
     // The definition is a new one: what the block says about itself still comes along.
     if let Some(from) = picked
         && let Some(b) = s.doc_mut()?.blocks.get_mut(&name)
@@ -249,7 +254,7 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
         b.units = from.units;
         b.explodable = from.explodable;
     }
-    Ok(json!({ "name": name }))
+    Ok(json!({ "name": name, "clearedReferences": cleared }))
 }
 
 /// Where the library list is kept.

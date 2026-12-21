@@ -382,7 +382,26 @@ fn system_font_dirs() -> Vec<PathBuf> {
         // directory once and skips missing ones.
         dirs.extend(dirs::font_dirs(|k| std::env::var_os(k), dirs::read_config).into_iter().rev());
     }
+    add_font_store(&mut dirs, &craft_font_catalog::FontEnv::from_process(), std::env::var_os("HOST_XDG_DATA_HOME").map(PathBuf::from));
     dirs
+}
+
+/// Adds the craft-fonts store (where FontCraft installs fonts, shared by the Craft apps) to the
+/// search directories, last so it is read first like the user's other folders.
+///
+/// Inside a Flatpak, `XDG_DATA_HOME` points into the sandbox (`~/.var/app/<id>/data`), while the
+/// `xdg-data/craft-fonts` grant mounts the host's store at its host path, so the host's data
+/// folder is used there: `host_data_home` (`HOST_XDG_DATA_HOME`), else `~/.local/share`.
+#[cfg(not(target_arch = "wasm32"))]
+fn add_font_store(dirs: &mut Vec<PathBuf>, env: &craft_font_catalog::FontEnv, host_data_home: Option<PathBuf>) {
+    let mut store_env = env.clone();
+    if env.flatpak {
+        store_env.xdg_data_home = host_data_home;
+    }
+    if let Some(store) = craft_font_catalog::font_store_dir(&store_env) {
+        dirs.retain(|d| *d != store);
+        dirs.push(store);
+    }
 }
 
 /// Every font file under [`system_font_dirs`], by lower-case file stem.
@@ -1402,6 +1421,47 @@ impl Local {
     }
 }
 
+/// Most faces whose hint-reliance is remembered; the memory is emptied when it would pass this.
+const MAX_TRICKY_FACES: usize = 64;
+
+/// A face's hinting instance, when its outlines are only right hinted, remembered by face.
+type TrickyEntry = (std::sync::Weak<Vec<u8>>, u32, Option<Arc<skrifa::outline::HintingInstance>>);
+
+/// The hinting instance for `face` at [`UPEM`] when the face is hint-reliant (FreeType calls
+/// these "tricky": DFKai-SB, MingLiU and other older CJK fonts build characters from parts that
+/// only their hinting program puts in place), run through the TrueType interpreter as the font
+/// expects. `None` for every other face, which is drawn unhinted as before. Finding out reads the
+/// name table and may checksum tables, so the answer is kept per face.
+fn tricky_hinting(face: &Face, outlines: &skrifa::outline::OutlineGlyphCollection) -> Option<Arc<skrifa::outline::HintingInstance>> {
+    use skrifa::outline::{Engine, HintingInstance, HintingOptions, Target};
+    static SEEN: OnceLock<Mutex<Vec<TrickyEntry>>> = OnceLock::new();
+    let seen = SEEN.get_or_init(Mutex::default);
+    let same = |(bytes, index, _): &TrickyEntry| *index == face.index && bytes.upgrade().is_some_and(|b| Arc::ptr_eq(&b, &face.bytes));
+    if let Some((_, _, h)) = seen.lock().unwrap_or_else(PoisonError::into_inner).iter().find(|e| same(e)) {
+        return h.clone();
+    }
+    let hinting = outlines
+        .require_interpreter()
+        .then(|| {
+            HintingInstance::new(
+                outlines,
+                Size::new(UPEM),
+                LocationRef::default(),
+                HintingOptions { engine: Engine::Interpreter, target: Target::Mono },
+            )
+            .ok()
+        })
+        .flatten()
+        .map(Arc::new);
+    let mut seen = seen.lock().unwrap_or_else(PoisonError::into_inner);
+    seen.retain(|(bytes, _, _)| bytes.strong_count() > 0);
+    if seen.len() >= MAX_TRICKY_FACES {
+        seen.clear();
+    }
+    seen.push((Arc::downgrade(&face.bytes), face.index, hinting.clone()));
+    hinting
+}
+
 /// [`outline`] through the shared cache.
 fn outline_shared(face: &Face, key: GlyphCacheKey) -> Arc<GlyphOutline> {
     let k = key.3;
@@ -1415,8 +1475,15 @@ fn outline_shared(face: &Face, key: GlyphCacheKey) -> Arc<GlyphOutline> {
     };
     let gid = mapped.unwrap_or_default();
     let mut pen = Pen::default();
-    if let Some(g) = f.outline_glyphs().get(gid) {
-        let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+    let outlines = f.outline_glyphs();
+    if let Some(g) = outlines.get(gid) {
+        // Hint-reliant ("tricky") faces such as DFKai-SB and MingLiU place a glyph's strokes with
+        // their hinting program: drawn unhinted, the parts of a character land in the wrong place.
+        let drawn = tricky_hinting(face, &outlines).is_some_and(|h| g.draw(DrawSettings::hinted(&h, true), &mut pen).is_ok());
+        if !drawn {
+            pen = Pen::default();
+            let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+        }
         pen.flush();
     }
     let advance = f64::from(f.glyph_metrics(Size::new(UPEM), LocationRef::default()).advance_width(gid).unwrap_or(UPEM * 0.5));
@@ -2033,6 +2100,45 @@ mod scan_tests {
         assert!(dirs.iter().any(|d| d == std::path::Path::new("/usr/share/fonts")), "{dirs:?}");
     }
 
+    /// The craft-fonts store is searched on every platform, so fonts installed through FontCraft
+    /// show up without being copied into a system folder.
+    #[test]
+    fn the_craft_fonts_store_is_searched() {
+        let store = std::env::temp_dir().join("cadcraft-font-store-dirs");
+        let env = craft_font_catalog::FontEnv { font_store: Some(store.clone()), ..Default::default() };
+        let mut dirs = vec![PathBuf::from("/some/system/fonts")];
+        add_font_store(&mut dirs, &env, None);
+        assert_eq!(dirs, vec![PathBuf::from("/some/system/fonts"), store.clone()]);
+        // A directory listed twice is kept once.
+        add_font_store(&mut dirs, &env, None);
+        assert_eq!(dirs.iter().filter(|d| **d == store).count(), 1);
+    }
+
+    /// Inside a Flatpak the store is the host's one that the `xdg-data/craft-fonts` grant mounts,
+    /// not one in the sandbox's private `XDG_DATA_HOME`.
+    #[test]
+    fn a_flatpak_searches_the_hosts_craft_fonts_store() {
+        let home = std::env::temp_dir().join("cadcraft-flatpak-home");
+        let env = craft_font_catalog::FontEnv {
+            os: craft_font_catalog::Os::Unix,
+            home: Some(home.clone()),
+            xdg_data_home: Some(home.join(".var/app/ai.storyteller.cadcraft/data")),
+            flatpak: true,
+            ..Default::default()
+        };
+        let mut dirs = Vec::new();
+        add_font_store(&mut dirs, &env, None);
+        assert_eq!(dirs, vec![home.join(".local/share").join("craft-fonts")]);
+        let host = std::env::temp_dir().join("cadcraft-flatpak-host-data");
+        let mut dirs = Vec::new();
+        add_font_store(&mut dirs, &env, Some(host.clone()));
+        assert_eq!(dirs, vec![host.join("craft-fonts")]);
+        // Outside a Flatpak, XDG_DATA_HOME is the user's own data folder.
+        let mut dirs = Vec::new();
+        add_font_store(&mut dirs, &craft_font_catalog::FontEnv { flatpak: false, ..env.clone() }, Some(host));
+        assert_eq!(dirs, vec![home.join(".var/app/ai.storyteller.cadcraft/data/craft-fonts")]);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_symlink_back_up_the_tree_does_not_hide_the_other_font_directories() {
@@ -2052,5 +2158,89 @@ mod scan_tests {
         let found = scan_dirs(&[other.clone(), looped.clone()], false);
         std::fs::remove_dir_all(&root).unwrap();
         assert!(found.contains_key("a") && found.contains_key("b"), "{found:?}");
+    }
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+#[path = "../tests/support/sfnt.rs"]
+mod sfnt_support;
+
+#[cfg(test)]
+mod tricky_tests {
+    use super::*;
+
+    use super::sfnt_support as sfnt;
+
+    fn synthetic(program: &[u8]) -> Face {
+        let glyphs = [sfnt::notdef(), sfnt::glyph_with_program(&[vec![(0, 0), (100, 0), (100, 100), (0, 100)]], program)];
+        let bytes = sfnt::bytes(&sfnt::Sfnt {
+            glyphs: &glyphs,
+            cmap: &[(0x41, 0x41, 1 - 0x41)],
+            advance: 1000,
+            lsb: 0,
+            metrics: 2,
+            fs_type: 0,
+            ink_box: [0, 0, 100, 100],
+            family: Some("DFKai-SB"),
+        });
+        Face::new(Arc::new(bytes), 0).expect("synthetic font parses")
+    }
+
+    fn unhinted_bounds(face: &Face) -> Bounds2 {
+        let f = face.font().expect("synthetic font parses");
+        let gid = f.charmap().map('A').expect("synthetic font maps A");
+        let mut pen = Pen::default();
+        if let Some(g) = f.outline_glyphs().get(gid) {
+            let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+        }
+        pen.flush();
+        Bounds2::from_points(pen.contours.iter().flatten().copied())
+    }
+
+    #[test]
+    fn synthetic_hint_reliant_glyph_program_moves_points_and_failure_falls_back() {
+        let shift_right = [0xB0, 1, 0xB8, 0x64, 0x00, 0x38, 0xB0, 2, 0xB8, 0x64, 0x00, 0x38];
+        let moved = synthetic(&shift_right);
+        let mut failing_program = shift_right.to_vec();
+        failing_program.push(0x21);
+        let failing = synthetic(&failing_program);
+        for face in [&moved, &failing] {
+            assert!(face.font().expect("synthetic font parses").outline_glyphs().require_interpreter());
+        }
+        let unhinted = unhinted_bounds(&moved);
+        assert!(glyph(&moved, 'A').bounds.width() > unhinted.width() * 4.0, "hinted {:?}, unhinted {unhinted:?}", glyph(&moved, 'A').bounds);
+        let fallen_back = glyph(&failing, 'A').bounds;
+        assert!(
+            (fallen_back.width() - unhinted.width()).abs() < 1.0 && (fallen_back.height() - unhinted.height()).abs() < 1.0,
+            "failed hinting {fallen_back:?}, unhinted {unhinted:?}"
+        );
+    }
+
+    /// A hint-reliant face (DFKai-SB, installed as `kaiu` on Windows) builds its characters from
+    /// parts that only its hinting program puts in place: drawn unhinted they huddle in a corner
+    /// of the character cell. Our outlines spread over the cell and stay inside it. Skips when the
+    /// font is not installed.
+    #[test]
+    fn hint_reliant_cjk_glyphs_fill_their_cell() {
+        let Some(face) = find("kaiu") else { return };
+        let Some(f) = face.font() else { return };
+        let outlines = f.outline_glyphs();
+        if !outlines.require_interpreter() {
+            return;
+        }
+        for c in "大中方戶地".chars() {
+            let Some(gid) = f.charmap().map(c) else { continue };
+            let mut pen = Pen::default();
+            if let Some(g) = outlines.get(gid) {
+                let _ = g.draw(DrawSettings::unhinted(Size::new(UPEM), LocationRef::default()), &mut pen);
+            }
+            pen.flush();
+            let unhinted = Bounds2::from_points(pen.contours.iter().flatten().copied());
+            let g = glyph(&face, c);
+            let area = |b: &Bounds2| b.width() * b.height();
+            assert!(area(&g.bounds) > area(&unhinted) * 1.4, "{c}: hinted {:?}, unhinted {unhinted:?}", g.bounds);
+            assert!(g.bounds.min.x > -0.05 * g.advance && g.bounds.max.x < 1.05 * g.advance, "{c}: {:?} out of a cell {} wide", g.bounds, g.advance);
+        }
     }
 }

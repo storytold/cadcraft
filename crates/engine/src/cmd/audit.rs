@@ -138,7 +138,7 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
         let saved = st.saved.clone();
         st.restore_drawing(saved);
     }
-    let labels = crate::cmd::blocks::roomtag::refresh(&mut st.doc).opening_notes();
+    let labels = crate::cmd::blocks::roomtag::refresh_opened(&mut st.doc).opening_notes();
     if copy && !st.is_dirty() {
         // An unsaved copy (Drawing Recovery): closing it asks to save it under a name.
         st.saved = Arc::new((*st.doc).clone());

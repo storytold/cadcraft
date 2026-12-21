@@ -68,7 +68,7 @@ fn run(s: &mut Session, _p: &Value) -> Result<Value> {
     let c = s.compare.as_ref().filter(|c| c.uid == uid).ok_or_else(|| bad("compareexport", "no comparison: run COMPARE first"))?;
     let name = format!("compare_{} vs {}.dwg", stem(&title), stem(&c.other_name));
     let folders = Folders { here: cur_folder, there: folder_of(c.other_path.as_deref()) };
-    let Snapshot { drawing, current, compared, counts, truncated, blocks_left_out, uncolored } = snapshot(&cur, c, &folders);
+    let Snapshot { drawing, current, compared, counts, truncated, blocks_left_out, uncolored } = snapshot(&cur, c, &folders)?;
     let i = s.open_drawing(drawing, &name, None);
     // Not saved yet: closing it asks to save it under a name.
     let st = s.state_mut()?;
@@ -173,7 +173,7 @@ fn stem(title: &str) -> String {
     std::path::Path::new(title).file_stem().map(|n| n.to_string_lossy().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| title.to_string())
 }
 
-fn snapshot(cur: &Drawing, c: &Comparison, folders: &Folders) -> Snapshot {
+fn snapshot(cur: &Drawing, c: &Comparison, folders: &Folders) -> Result<Snapshot> {
     let other: &Drawing = &c.other;
     // A drawing of its own: the handles it takes below must not move the open drawing's floor.
     let mut d = cur.clone();
@@ -228,6 +228,10 @@ fn snapshot(cur: &Drawing, c: &Comparison, folders: &Folders) -> Snapshot {
         .filter(|e| theirs.contains(&e.handle) && !matches!(e.kind, EntityKind::Viewport(_)))
         .map(|e| (e.as_ref(), OTHER))
         .collect();
+    // The copies read the defaults of recolored blocks, not those of a dynamic block's parent.
+    for (src, objs) in [(cur, &here), (other, &there)] {
+        crate::cmd::blocks::roomtag::check_copy(src, "compareexport", objs.iter().map(|(e, _)| *e))?;
+    }
     let mut tinted = Tinted::default();
     let (renames, blocks_left_out) = copy_blocks(&mut d, other, there.iter().map(|(e, _)| *e), folders.there.as_deref(), &mut tinted);
 
@@ -235,7 +239,7 @@ fn snapshot(cur: &Drawing, c: &Comparison, folders: &Folders) -> Snapshot {
     let compared = add_group(&mut d, "COMPARE_COMPARED", &there, &renames, folders.there.as_deref(), &mut tinted);
     let current = add_group(&mut d, "COMPARE_CURRENT", &here, &Renames::new(), folders.here.as_deref(), &mut tinted);
     let uncolored = tinted.uncolored;
-    Snapshot { drawing: d, current, compared, counts: (here.len(), there.len()), truncated: diff.truncated, blocks_left_out, uncolored }
+    Ok(Snapshot { drawing: d, current, compared, counts: (here.len(), there.len()), truncated: diff.truncated, blocks_left_out, uncolored })
 }
 
 /// Add copies of `objs` to model space with new handles, their block references renamed by

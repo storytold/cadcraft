@@ -1019,3 +1019,95 @@ fn replacing_a_file_with_a_name_near_the_limit_works() {
     assert_eq!(std::fs::read_dir(&d).unwrap().count(), 1);
     let _ = std::fs::remove_dir_all(&d);
 }
+
+/// A DWG library error that is not a caught panic stays an ordinary failure: the panic texts must
+/// not be mistaken for the library's other errors (or the worker's that are not a stopped worker).
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn ordinary_dwg_failures_are_not_panics() {
+    use baseline::Baseline;
+    for text in [
+        "not a DWG file",
+        "DWG: the file is 12.0 MB, larger than the 8.0 MB accepted by this bridge",
+        "DWG: the file's objects couldn't be read",
+        "DXF: unexpected end of file",
+        "DWG write: unsupported version",
+        "DWG\u{2192}DXF: the output is too large",
+        "the DWG worker could not start (no pipes); nothing else is affected",
+        "the DWG worker could not read its request: broken pipe",
+        "opening it took too long, so the DWG worker was stopped; nothing else is affected",
+        "the writer failed",
+    ] {
+        let mut r = baseline_report();
+        r.files[1].open_error = Some(text.into());
+        r.files[0].routes[1].save_error = Some(text.into());
+        r.files[0].routes[1].reopen_error = Some(text.into());
+        let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+        assert!(reg.is_empty(), "{text}: {reg:?}");
+    }
+}
+
+/// A panic the DWG library catches inside one proxy record is a note, not an error; it is a panic
+/// all the same. An ordinary note about a record that was left out is not.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_panic_the_dwg_library_notes_for_one_record_is_a_panic() {
+    use baseline::Baseline;
+    let note = "DWG: proxy entity 2F left out: application record conversion failed";
+    let mut r = baseline_report();
+    r.files[1].open_notes.push(note.into());
+    let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+    assert_eq!(reg, [format!("sub/b.dwg: CADCraft panicked ({note})")]);
+    // The note's panic does not make the comparison count as empty: the read numbers are still compared.
+    let mut r = baseline_report();
+    r.files[1].open_notes.push(note.into());
+    let base = Baseline::from_report(&r);
+    r.files[1].read.totals.entry(Category::Read).or_default().lost = 2;
+    let (reg, _) = verdict(&base, &r);
+    assert!(reg.iter().any(|l| l.contains("read lost 0 \u{2192} 2")), "{reg:?}");
+    let mut r = baseline_report();
+    r.files[1].open_notes.push("DWG: proxy entity 2F left out: unknown class".into());
+    assert!(verdict(&Baseline::from_report(&r), &r).0.is_empty());
+}
+
+/// The same panic noted only while the saved file is read back belongs to that route.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_panic_noted_only_when_a_saved_file_is_reopened_is_a_panic() {
+    use baseline::Baseline;
+    let note = "DWG: proxy entity 2F left out: application record conversion failed";
+    let mut r = baseline_report();
+    r.files[0].routes[1].reopen_notes.push(note.into());
+    let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+    assert_eq!(reg, [format!("a.dxf (dxf \u{2192} dwg): CADCraft panicked reopening it ({note})")]);
+    // An ordinary note there, and the harness's guard (a panic in its own step), are told apart.
+    let mut r = baseline_report();
+    r.files[0].routes[1].reopen_notes.push("DWG: proxy entity 2F left out: unknown class".into());
+    assert!(verdict(&Baseline::from_report(&r), &r).0.is_empty());
+    let mut r = baseline_report();
+    r.files[0].routes[1].reopen_notes.push("CRASH (panic): counting what was read".into());
+    let (reg, _) = verdict(&Baseline::from_report(&r), &r);
+    assert_eq!(reg.len(), 1, "{reg:?}");
+}
+
+/// A saved file that cannot be kept is the harness's note, not the reader's: its path names a
+/// panic text here, and the route still reopened, so it is not reported as a panic.
+#[cfg(not(any(target_arch = "wasm32", all(target_os = "freebsd", target_arch = "aarch64"))))]
+#[test]
+fn a_keep_failure_whose_path_names_a_panic_is_not_a_panic() {
+    use baseline::Baseline;
+    use corpus::{Format, round_trip};
+    let d = scratch_dir("keep-failed");
+    // The keep folder is a file, so the saved file cannot be written into it.
+    let blocker = d.join("not-a-folder");
+    std::fs::write(&blocker, b"x").unwrap();
+    let keep = blocker.join("application record conversion failed.dxf.roundtrip.dxf");
+    let r = round_trip(&drawing(), Format::Dxf, Format::Dxf, &Options::default(), Some(&keep));
+    let _ = std::fs::remove_dir_all(&d);
+    assert!(r.reopen_error.is_none(), "{r:#?}");
+    assert!(r.reopen_notes.iter().any(|n| n.starts_with(corpus::KEEP_FAILED_NOTE)), "{:?}", r.reopen_notes);
+    let mut report = baseline_report();
+    report.files[0].routes[0] = r;
+    let (reg, _) = verdict(&Baseline::from_report(&report), &report);
+    assert!(reg.is_empty(), "{reg:?}");
+}
