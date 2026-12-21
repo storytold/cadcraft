@@ -194,7 +194,7 @@ fn a_drawing_opens_on_the_view_it_was_saved_at() {
 
     let mut s = Session::new();
     s.open_drawing(d.clone(), "saved-view.dxf", None);
-    assert_eq!(s.state().unwrap().view(), View { center: Vec2::new(50.0, 50.0), height: 20.0, twist: 0.0 });
+    assert_eq!(s.state().unwrap().view(), View { center: Vec2::new(50.0, 50.0), height: 20.0, twist: 0.0, dir: cadcraft_geom::PLAN_DIR });
 
     // No stored view: the extents, as before. They are what makes this drawing unusable without
     // the stored one -- the fit is more than a hundred thousand times taller than the detail.
@@ -229,7 +229,7 @@ fn a_drawing_with_an_xref_keeps_the_view_it_was_saved_at() {
     let mut s = Session::new();
     let i = s.open_drawing(d, "saved-view.dxf", None);
     crate::cmd::blocks::xref::after_open(&mut s, i);
-    assert_eq!(s.state().unwrap().view(), View { center: Vec2::new(50.0, 50.0), height: 20.0, twist: 0.0 });
+    assert_eq!(s.state().unwrap().view(), View { center: Vec2::new(50.0, 50.0), height: 20.0, twist: 0.0, dir: cadcraft_geom::PLAN_DIR });
 
     // With no stored view, the xrefs' pass still frames the drawing.
     plain.header.vars.remove("VIEWCTR");
@@ -246,7 +246,7 @@ fn move_with_pickfirst_and_window_selection() {
     s.execute("line", &json!({"points": [[0, 0], [1, 0]]})).unwrap();
     s.execute("line", &json!({"points": [[5, 5], [6, 5]]})).unwrap();
     s.viewport_px = (1000.0, 1000.0);
-    s.state_mut().unwrap().set_view(View { center: Vec2::new(3.0, 3.0), height: 10.0, twist: 0.0 });
+    s.state_mut().unwrap().set_view(View { center: Vec2::new(3.0, 3.0), height: 10.0, twist: 0.0, dir: cadcraft_geom::PLAN_DIR });
     // Window selection from left to right picks only the first line.
     s.cmdline("move").unwrap();
     s.input(Input::Point(Vec2::new(-1.0, -1.0))).unwrap();
@@ -2074,7 +2074,7 @@ mod zoom_fit_overflow {
     /// Its corners are finite, padded or not, but 2e308 apart (FredApps' review). Turned by TURN
     /// they are about 1.41e308 apart, which a number holds.
     const WIDE: [(f64, f64); 2] = [(-1e308, 0.0), (1e308, 0.0)];
-    const START: View = View { center: Vec2 { x: 50.0, y: 25.0 }, height: 60.0, twist: 0.0 };
+    const START: View = View { center: Vec2 { x: 50.0, y: 25.0 }, height: 60.0, twist: 0.0, dir: cadcraft_geom::PLAN_DIR };
     const ZOOM_REFUSED: &str = "Too large to fit in the view; the view is unchanged.";
     const ZOOM_TOO_SMALL: &str = "Too small to show in the view; the view is unchanged.";
     const OPEN_REFUSED: &str = "The drawing is too large to fit in the view.";
@@ -2088,7 +2088,7 @@ mod zoom_fit_overflow {
         d.vports.retain(|c| !c.is_active());
         if twist != 0.0 {
             let tile =
-                cadcraft_doc::VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: START.center, height: START.height, aspect: 1.5, twist };
+                cadcraft_doc::VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: START.center, height: START.height, aspect: 1.5, twist, dir: cadcraft_geom::PLAN_DIR };
             d.vports.insert(0, cadcraft_doc::VportConfig { name: cadcraft_doc::VportConfig::ACTIVE.into(), tiles: vec![tile] });
         }
         if xref {

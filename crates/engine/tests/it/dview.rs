@@ -194,6 +194,21 @@ fn vp(s: &Session, h: Handle) -> Viewport {
     }
 }
 
+/// Turning an active viewport to another view (view.set preset, as the view menu and the cube do)
+/// is one undo step that turns it back, and leaves the viewport in place.
+#[test]
+fn turning_an_active_viewport_is_one_undo_step() {
+    let (mut s, h) = layout_session();
+    s.execute("mspace", &json!({ "handle": h.hex() })).unwrap();
+    let undo = s.state().unwrap().undo.len();
+    s.execute("view.set", &json!({ "preset": "front" })).unwrap();
+    assert!(!vp(&s, h).is_plan(), "the viewport looks from the front");
+    assert_eq!(s.state().unwrap().undo.len(), undo + 1);
+    s.execute("undo", &json!({})).unwrap();
+    assert!(s.doc().unwrap().entity(h).is_some(), "the viewport is still there");
+    assert!(vp(&s, h).is_plan(), "undo turned it back to the plan view");
+}
+
 #[test]
 fn on_a_layout_sheet_it_is_not_available() {
     let (mut s, _) = layout_session();

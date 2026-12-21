@@ -262,6 +262,7 @@ fn a_layout_viewport_cuts_the_image_to_its_outline() {
         ucs_per_viewport: false,
         extra: Vec::new(),
         twist: 0.0,
+        view_dir: cadcraft_geom::PLAN_DIR,
     };
     d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
     let list = build(&d, &Space::Paper("Layout1".into()), &Options::default());

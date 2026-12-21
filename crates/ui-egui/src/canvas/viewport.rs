@@ -35,8 +35,10 @@ pub(super) struct VpContent {
     pub(super) key: Option<(u64, u64, usize, Handle, i32, bool, bool)>,
     /// The viewport's view (centre, height) the list was built for, and the paper area it covers.
     view: (Vec2, f64),
-    /// The view twist it was built for: [`vp_motion`] moves and scales a list, it can't turn it.
+    /// The view twist and direction it was built for: [`vp_motion`] moves and scales a list, it
+    /// can't turn or tilt it.
     twist: f64,
+    dir: cadcraft_geom::Vec3,
     area: Bounds2,
     /// The view on the previous frame and when it last changed (ms).
     last_view: (Vec2, f64),
@@ -63,12 +65,13 @@ impl VpContent {
 }
 
 /// How a list built for view `built` (centre, height) of viewport `vp` maps to its current
-/// view, as `p = k·p0 + b` on paper. A model point m is at p0 = c + s0 R(m − c0) in the list and
-/// belongs at p = c + s R(m − vc), with c the viewport's centre, R its view twist and s, s0 paper
-/// units per model unit, so k = s / s0 and b = c (1 − k) + s R(c0 − vc).
+/// view, as `p = k·p0 + b` on paper. A model point m is at p0 = c + s0 P(m − c0) in the list and
+/// belongs at p = c + s P(m − vc), with c the viewport's centre, P its view's projection of the
+/// XY plane (the twist in a plan view) and s, s0 paper units per model unit, so k = s / s0 and
+/// b = c (1 − k) + s P(c0 − vc), that is, where the view's own mapping puts c0, less k c.
 fn vp_motion(vp: &cadcraft_doc::Viewport, built: (Vec2, f64)) -> Option<(f64, Vec2)> {
-    let (s, k) = (vp.height / vp.view_height, built.1 / vp.view_height);
-    let b = vp.center.xy() * (1.0 - k) + (built.0 - vp.view_center).rotate(vp.view_twist()) * s;
+    let k = built.1 / vp.view_height;
+    let b = vp.model_to_paper(built.0) - vp.center.xy() * k;
     (k.is_finite() && k > 0.0 && b.is_finite()).then_some((k, b))
 }
 
@@ -108,7 +111,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
         c.last_view = view;
         c.moved_at = now;
     }
-    let rebuild = match vp_motion(&vp, c.view).filter(|_| c.key == Some(key) && c.twist == vp.view_twist()) {
+    let rebuild = match vp_motion(&vp, c.view).filter(|_| c.key == Some(key) && c.twist == vp.view_twist() && c.dir == vp.view_dir) {
         Some((k, b)) => {
             // The viewport in the list's own coordinates.
             let visible = Bounds2::new((rect.min - b) / k, (rect.max - b) / k);
@@ -145,6 +148,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
         c.key = Some(key);
         c.view = view;
         c.twist = vp.view_twist();
+        c.dir = vp.view_dir;
         c.area = area;
         c.builds = c.builds.wrapping_add(1);
         app.canvas.build_ms = crate::now_ms() - t0;
@@ -153,7 +157,7 @@ pub(super) fn ensure_vp_content(app: &mut CadApp, xf_paper: &Xf, ctx: &egui::Con
     let (k, b) = vp_motion(&vp, c.view)?;
     c.motion = Some((k, b));
     // Paper p = k·p0 + b, so the list is drawn by the paper transform scaled by k about b.
-    let xf = Xf { rect: xf_paper.rect, center: (xf_paper.center - b) / k, scale: xf_paper.scale * k, twist: xf_paper.twist };
+    let xf = Xf { rect: xf_paper.rect, center: (xf_paper.center - b) / k, scale: xf_paper.scale * k, twist: xf_paper.twist, cam: xf_paper.cam };
     let on_screen = Rect::from_two_pos(xf_paper.to_screen(Vec2::new(rect.min.x, rect.max.y)), xf_paper.to_screen(Vec2::new(rect.max.x, rect.min.y)));
     Some(VpFrame { xf, on_screen, outline: clip.map(|p| p.polygon().to_vec()) })
 }
@@ -362,5 +366,30 @@ impl HoverPart {
         let ents = session.highlight_all(c).or_else(|| hover.and_then(|h| session.highlight(h, c)));
         self.list = ents.map(|ents| super::list::rebuilt_preview(&st.doc, ents.iter(), scale));
         self.list_gen = self.list_gen.wrapping_add(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A list built for one view and moved by `vp_motion` lands where a fresh build at the
+    /// viewport's current view draws it, also when the view is not a plan view.
+    #[test]
+    fn a_reused_list_lands_where_a_rebuild_draws_it() {
+        for dir in [cadcraft_geom::PLAN_DIR, cadcraft_geom::Vec3::new(0.0, -1.0, 1.0), cadcraft_geom::Vec3::new(1.0, -2.0, 0.5)] {
+            let mut vp = cadcraft_doc::Viewport { center: cadcraft_geom::Vec3::new(10.0, 5.0, 0.0), height: 40.0, view_dir: dir, twist: 0.4, ..Default::default() };
+            vp.view_height = 20.0;
+            let built_center = Vec2::new(3.0, -2.0);
+            let built_height = 25.0;
+            let built = cadcraft_doc::Viewport { view_center: built_center, view_height: built_height, ..vp.clone() };
+            vp.view_center = Vec2::new(3.0, -1.0);
+            let (k, b) = vp_motion(&vp, (built_center, built_height)).unwrap();
+            for m in [Vec2::ZERO, Vec2::new(4.0, 7.0), Vec2::new(-3.0, 1.0)] {
+                let moved = built.model_to_paper(m) * k + b;
+                let fresh = vp.model_to_paper(m);
+                assert!(moved.dist(fresh) < 1e-9, "{dir:?}: {moved:?} vs {fresh:?}");
+            }
+        }
     }
 }

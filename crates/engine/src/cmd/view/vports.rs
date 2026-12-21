@@ -104,7 +104,8 @@ fn rect(t: &VportTile) -> Rect {
 }
 
 fn view_of(t: &VportTile) -> View {
-    View { center: t.center, height: t.height, twist: if t.twist.is_finite() { t.twist } else { 0.0 } }
+    let dir = if t.dir.is_finite() && t.dir.len() > 1e-12 { t.dir } else { cadcraft_geom::PLAN_DIR };
+    View { center: t.center, height: t.height, twist: if t.twist.is_finite() { t.twist } else { 0.0 }, dir }
 }
 
 fn active_config(d: &Drawing) -> Option<&VportConfig> {
@@ -117,7 +118,18 @@ fn live(st: &DocState, px: (f64, f64)) -> (Vec<VportTile>, usize) {
     let now = st.views.iter().find(|(sp, _)| *sp == Space::Model).map(|(_, v)| *v).unwrap_or_default();
     let Some(cfg) = active_config(&st.doc) else {
         let aspect = px.0 / px.1.max(1.0);
-        return (vec![VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: now.center, height: now.height, aspect, twist: now.twist }], 0);
+        return (
+            vec![VportTile {
+                min: Vec2::ZERO,
+                max: Vec2::new(1.0, 1.0),
+                center: now.center,
+                height: now.height,
+                aspect,
+                twist: now.twist,
+                dir: now.dir,
+            }],
+            0,
+        );
     };
     let mut tiles = cfg.tiles.clone();
     let synced =
@@ -125,11 +137,11 @@ fn live(st: &DocState, px: (f64, f64)) -> (Vec<VportTile>, usize) {
     let active = if synced { st.tiles.active.min(tiles.len() - 1) } else { 0 };
     if synced {
         for (t, v) in tiles.iter_mut().zip(&st.tiles.views) {
-            (t.center, t.height, t.twist) = (v.center, v.height, v.twist);
+            (t.center, t.height, t.twist, t.dir) = (v.center, v.height, v.twist, v.dir);
         }
     }
     if let Some(t) = tiles.get_mut(active) {
-        (t.center, t.height, t.twist) = (now.center, now.height, now.twist);
+        (t.center, t.height, t.twist, t.dir) = (now.center, now.height, now.twist, now.dir);
     }
     // Screen aspects from the current tile's size in pixels.
     if let Some(cur) = tiles.get(active).copied() {

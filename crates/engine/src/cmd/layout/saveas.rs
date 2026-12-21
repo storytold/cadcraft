@@ -215,6 +215,7 @@ mod template_tests {
             ucs_per_viewport: false,
             extra: Vec::new(),
             twist: 0.0,
+            view_dir: cadcraft_geom::PLAN_DIR,
         };
         d.add(&Space::Paper("Layout1".into()), Common::default(), EntityKind::Viewport(viewport)).unwrap();
         let next = d.next_handle();

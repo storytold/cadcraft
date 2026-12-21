@@ -27,13 +27,13 @@ impl Session {
         let ext = if ext.is_empty() { self.zoom_limits()? } else { ext };
         let st = self.state_mut()?;
         let aspect = st.zoom_aspect(w / h.max(1.0));
-        let twist = st.zoom_frame().twist;
+        let frame = st.zoom_frame();
         // As ZOOM's other fits: extents a view can't hold keep the view, and say so (#3812).
-        let refused = match View::twisted_box_whole(ext, twist) {
+        let refused = match View::framed_box_whole(ext, &frame) {
             None => Some(Refused::TooLarge),
             Some((center, bw, bh)) => {
                 let height = with_margin(bh.max(bw / aspect.max(1e-6)).max(1e-6), 1.05);
-                st.try_zoom_frame(View { center, height, twist }).err()
+                st.try_zoom_frame(View { center, height, ..frame }).err()
             }
         };
         let said = refused.map(Refused::zoom_message);
@@ -57,7 +57,7 @@ impl Session {
         let h = (v.height / factor).clamp(1e-9, Self::MAX_ZOOM_HEIGHT);
         let k = h / v.height;
         let c = about + (v.center - about) * k;
-        st.set_view_quiet(View { center: c, height: h, twist: v.twist });
+        st.set_view_quiet(View { center: c, height: h, ..v });
         Ok(())
     }
 }

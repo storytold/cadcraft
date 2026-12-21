@@ -278,3 +278,28 @@ fn a_closed_spline_has_one_grip_per_control_vertex_and_stays_closed() {
         assert!(x.eval(lo).near(x.eval(hi), 1e-9), "still closed: {:?} {:?}", x.eval(lo), x.eval(hi));
     }
 }
+
+/// Stretching a layout viewport's frame by a corner grip keeps what it shows where it was on the
+/// paper, at the same scale: a larger frame shows more of the drawing around it.
+#[test]
+fn stretching_a_viewport_frame_keeps_its_scale_and_the_drawing_on_the_paper() {
+    let before = cadcraft_doc::Viewport {
+        center: cadcraft_geom::Vec3::new(50.0, 40.0, 0.0),
+        width: 40.0,
+        height: 30.0,
+        view_center: v(100.0, 100.0),
+        view_height: 60.0,
+        id: 2,
+        ..Default::default()
+    };
+    let scale = |vp: &cadcraft_doc::Viewport| vp.height / vp.view_height;
+    // Grip 2 and grip 0 are opposite corners; drag one far out.
+    let corners = EntityKind::Viewport(before.clone()).grips();
+    let far = corners[2] + (corners[2] - corners[0]) * 0.5;
+    let Some(EntityKind::Viewport(after)) = stretch_grip(&EntityKind::Viewport(before.clone()), 2, far) else { panic!("not stretched") };
+    assert!(after.width > before.width && after.height > before.height, "the frame grew");
+    assert!((scale(&after) - scale(&before)).abs() < 1e-9, "the scale stayed");
+    // A paper point inside both frames shows the same model point before and after.
+    let p = before.center.xy() + (corners[2] - before.center.xy()) * 0.5;
+    assert!(before.paper_to_model(p).near(after.paper_to_model(p), 1e-9), "the drawing stayed on the paper");
+}

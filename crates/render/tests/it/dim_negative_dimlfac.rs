@@ -50,6 +50,7 @@ fn drawing(space: &Space, factor: f64) -> Drawing {
         ucs_per_viewport: false,
         extra: Vec::new(),
         twist: 0.0,
+        view_dir: cadcraft_geom::PLAN_DIR,
     };
     d.add(&layout(), Common::default(), EntityKind::Viewport(viewport)).unwrap();
     d

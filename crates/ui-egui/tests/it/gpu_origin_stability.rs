@@ -236,7 +236,7 @@ fn model_space_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_aligned
 
     {
         let st = h.state_mut().session.state_mut().unwrap();
-        st.set_view_quiet(cadcraft_engine::View { center: TARGET1, height: h_base, twist: 0.0 });
+        st.set_view_quiet(cadcraft_engine::View { center: TARGET1, height: h_base, twist: 0.0, dir: cadcraft_geom::PLAN_DIR });
     }
     let _ = step_and_render(&mut h, &rs, 0);
     while h.state().canvas.building() {
@@ -255,7 +255,12 @@ fn model_space_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_aligned
     // Zoom and pan inside the hysteresis window: GPU meshes must be reused without re-uploading.
     {
         let st = h.state_mut().session.state_mut().unwrap();
-        st.set_view_quiet(cadcraft_engine::View { center: TARGET1 + Vec2::new(0.12, -0.08), height: h_zoom, twist: 0.0 });
+        st.set_view_quiet(cadcraft_engine::View {
+            center: TARGET1 + Vec2::new(0.12, -0.08),
+            height: h_zoom,
+            twist: 0.0,
+            dir: cadcraft_geom::PLAN_DIR,
+        });
     }
     let r1 = step_and_render(&mut h, &rs, 0);
     let s1 = h.state().canvas.gpu_mesh_state();
@@ -270,7 +275,7 @@ fn model_space_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_aligned
     // Pan across the recenter boundary (> 512 * view_height): both layers must recenter and re-upload.
     {
         let st = h.state_mut().session.state_mut().unwrap();
-        st.set_view_quiet(cadcraft_engine::View { center: TARGET2, height: h_base, twist: 0.0 });
+        st.set_view_quiet(cadcraft_engine::View { center: TARGET2, height: h_base, twist: 0.0, dir: cadcraft_geom::PLAN_DIR });
     }
     let r2 = step_and_render(&mut h, &rs, 0);
     let s2 = h.state().canvas.gpu_mesh_state();
@@ -325,6 +330,7 @@ fn layout_viewport_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_ali
             ucs_per_viewport: false,
             extra: Vec::new(),
             twist: 0.0,
+            view_dir: cadcraft_geom::PLAN_DIR,
         }),
     )
     .unwrap();
@@ -365,7 +371,12 @@ fn layout_viewport_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_ali
     {
         let st = h.state_mut().session.state_mut().unwrap();
         let v = st.view();
-        st.set_view_quiet(cadcraft_engine::View { center: TARGET1 + Vec2::new(0.12, -0.08), height: v.height / zoom_factor, twist: 0.0 });
+        st.set_view_quiet(cadcraft_engine::View {
+            center: TARGET1 + Vec2::new(0.12, -0.08),
+            height: v.height / zoom_factor,
+            twist: 0.0,
+            dir: cadcraft_geom::PLAN_DIR,
+        });
     }
     let r1 = step_and_render(&mut h, &rs, 0);
     let (_, builds1) = h.state().canvas.viewport_content().expect("active viewport content");
@@ -382,7 +393,7 @@ fn layout_viewport_far_from_origin_reuses_mesh_recenters_and_keeps_highlight_ali
     // Pan inside MSPACE across the recenter boundary (> 512 * view_height, still inside VpContent margin).
     {
         let st = h.state_mut().session.state_mut().unwrap();
-        st.set_view_quiet(cadcraft_engine::View { center: TARGET2, height: 1.0, twist: 0.0 });
+        st.set_view_quiet(cadcraft_engine::View { center: TARGET2, height: 1.0, twist: 0.0, dir: cadcraft_geom::PLAN_DIR });
     }
     let r2 = step_and_render(&mut h, &rs, 0);
     let (_, builds2) = h.state().canvas.viewport_content().expect("active viewport content");

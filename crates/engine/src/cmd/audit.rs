@@ -122,8 +122,8 @@ fn run_recover(s: &mut Session, p: &Value) -> Result<Value> {
     // point in the extents). Too large then, but not after the repair: fit it again (#3812).
     if st.open_fit_refused && !report.issues.is_empty() {
         let ext = st.doc.extents(&cadcraft_doc::Space::Model);
-        let twist = st.view().twist;
-        match crate::view::open_fit(ext, twist, px) {
+        let frame = st.view();
+        match crate::view::open_fit(ext, &frame, px) {
             Some(v) => {
                 st.set_view_quiet(v);
                 st.open_fit_refused = false;

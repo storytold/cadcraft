@@ -6,7 +6,7 @@ impl Session {
         self.untitled_counter += 1;
         let d = if metric { Drawing::new_metric() } else { Drawing::new_imperial() };
         let mut st = DocState::new(d, &format!("Drawing{}", self.untitled_counter), None);
-        st.set_view_quiet(if metric { View { center: Vec2::new(210.0, 148.5), height: 297.0, twist: 0.0 } } else { View::default() });
+        st.set_view_quiet(if metric { View::plan(Vec2::new(210.0, 148.5), 297.0, 0.0) } else { View::default() });
         self.end_running();
         self.docs.push(st);
         self.active = self.docs.len() - 1;
@@ -38,16 +38,20 @@ impl Session {
         let saved = crate::view::saved_view(&st.doc);
         let ext = st.doc.extents(&Space::Model);
         // The current tile (the first), or the lone untiled view, keeps its saved twist.
-        let twist = cadcraft_geom::norm_angle(st.doc.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist));
+        let first = st.doc.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first());
+        let twist = cadcraft_geom::norm_angle(first.map_or(0.0, |t| t.twist));
+        // And its view direction (a 3D view of the Model tab).
+        let dir = first.map(|t| t.dir).filter(|d| d.is_finite() && d.len() > 1e-12).unwrap_or(cadcraft_geom::PLAN_DIR);
+        let frame = View { twist, dir, ..st.view() };
         let mut too_large = false;
         if let Some(v) = saved {
-            st.set_view_quiet(View { twist, ..v });
-        } else if let Some(v) = crate::view::open_fit(ext, twist, self.viewport_px) {
+            st.set_view_quiet(View { twist, dir, ..v });
+        } else if let Some(v) = crate::view::open_fit(ext, &frame, self.viewport_px) {
             st.set_view_quiet(v);
         } else {
-            // Nothing to fit, or too large for a view: the default view, keeping the twist.
+            // Nothing to fit, or too large for a view: the default view, keeping the twist and direction.
             too_large = !ext.is_empty();
-            st.set_view_quiet(View { twist, ..st.view() });
+            st.set_view_quiet(frame);
         }
         st.open_fit_refused = too_large;
         self.end_running();
@@ -69,10 +73,10 @@ impl Session {
         if ext.is_empty() {
             return;
         }
-        let twist = cadcraft_geom::norm_angle(st.doc.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first()).map_or(0.0, |t| t.twist));
-        // As OPEN fits it: a view that can't hold the extents keeps the current one, and the command line says so
-        // (once: not again when OPEN had already refused).
-        let fit = crate::view::open_fit(ext, twist, px);
+        // As OPEN fits it, in the view's current frame (twist and direction): a view that can't hold the
+        // extents keeps the current one, and the command line says so (once: not again when OPEN had
+        // already refused).
+        let fit = crate::view::open_fit(ext, &st.view(), px);
         let was_refused = st.open_fit_refused;
         st.open_fit_refused = fit.is_none();
         match fit {

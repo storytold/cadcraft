@@ -356,7 +356,7 @@ mod tests {
         app.session.set_selection(vec![h]);
         let list = of_selection(&mut app).iter().find(|(_, g)| !g.choices.is_empty()).cloned().expect("the door's visibility grip");
         let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
-        let xf = crate::canvas::Xf { rect, center: list.1.at, scale: 1.0, twist: 0.0 };
+        let xf = crate::canvas::Xf { rect, center: list.1.at, scale: 1.0, twist: 0.0, cam: None };
         let ctx = egui::Context::default();
         let esc = || egui::RawInput {
             events: vec![egui::Event::Key {

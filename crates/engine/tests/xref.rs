@@ -644,7 +644,7 @@ fn an_xref_too_large_for_the_view_keeps_the_view_and_says_so() {
     let mut host = host_with(&[("far.dxf", false)]);
     line(&mut host, "0", (0.0, 0.0), (100.0, 0.0));
     host.vports.retain(|c| !c.is_active());
-    let tile = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: Vec2::new(50.0, 0.0), height: 60.0, aspect: 1.5, twist: turn };
+    let tile = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center: Vec2::new(50.0, 0.0), height: 60.0, aspect: 1.5, twist: turn, dir: cadcraft_geom::PLAN_DIR };
     host.vports.insert(0, VportConfig { name: VportConfig::ACTIVE.into(), tiles: vec![tile] });
     let path = dir.join("host.dxf");
     save_without_view(&host, &path);

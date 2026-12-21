@@ -24,7 +24,7 @@ fn tooltip_angles_are_measured_from_the_ucs_x_axis() {
 #[test]
 fn the_unit_circle_is_drawn_at_the_unit_radius() {
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
-    let xf = Xf { rect, center: Vec2::new(5.0, 0.0), scale: 10.0, twist: 0.3 };
+    let xf = Xf { rect, center: Vec2::new(5.0, 0.0), scale: 10.0, twist: 0.3, cam: None };
     let base = Vec2::new(2.0, 1.0);
     let arc = unit_circle(&xf, base, 7.0).expect("a circle of radius 70 points");
     let c = xf.to_screen(base);
@@ -41,7 +41,7 @@ fn the_unit_circle_is_drawn_at_the_unit_radius() {
 #[test]
 fn a_small_unit_circle_is_dashed_not_solid() {
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
-    let xf = Xf { rect, center: Vec2::ZERO, scale: 10.0, twist: 0.0 };
+    let xf = Xf { rect, center: Vec2::ZERO, scale: 10.0, twist: 0.0, cam: None };
     let shapes = unit_circle_shapes(&xf, rect, Vec2::ZERO, 2.0, Stroke::new(1.0, Color32::WHITE));
     let drawn: f64 =
         shapes.iter().map(|s| if let Shape::LineSegment { points, .. } = s { f64::from(points[0].distance(points[1])) } else { 0.0 }).sum();
@@ -55,7 +55,7 @@ fn a_small_unit_circle_is_dashed_not_solid() {
 fn a_unit_circle_zoomed_in_on_its_far_corner_is_still_drawn() {
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
     // A unit radius of 1 at 5 million points to the unit, the far corner (1,0) in the view's middle.
-    let xf = Xf { rect, center: Vec2::new(1.0, 0.0), scale: 5.0e6, twist: 0.0 };
+    let xf = Xf { rect, center: Vec2::new(1.0, 0.0), scale: 5.0e6, twist: 0.0, cam: None };
     let arc = unit_circle(&xf, Vec2::ZERO, 1.0).expect("the arc through the view's middle");
     let (cx, cy) = (f64::from(rect.center().x) - 5.0e6, f64::from(rect.center().y));
     assert!(arc.pts.iter().all(|p| ((f64::from(p.x) - cx).hypot(f64::from(p.y) - cy) - 5.0e6).abs() < 0.01), "{:?}", arc.pts);
@@ -82,7 +82,7 @@ fn the_unit_circle_dashes_are_anchored_to_the_circle() {
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
     // A circle of 300 points, the view cutting an arc of it, the centre 400 points to the left of the
     // view's middle (outside it).
-    let xf = Xf { rect, center: Vec2::new(4.0, 0.5), scale: 100.0, twist: 0.0 };
+    let xf = Xf { rect, center: Vec2::new(4.0, 0.5), scale: 100.0, twist: 0.0, cam: None };
     let arc = unit_circle(&xf, Vec2::ZERO, 3.0).expect("an arc in view");
     // The first point's angle round the centre, which is at screen (200 - 400, 150 + 50).
     let (cx, cy) = (f64::from(rect.center().x) - 400.0, f64::from(rect.center().y) + 50.0);
@@ -103,7 +103,7 @@ fn the_unit_circle_anchor_stays_within_one_turn_all_round_the_circle() {
     for i in 0..16 {
         let a = std::f64::consts::TAU * f64::from(i) / 16.0;
         // The circle's centre 400 points from the view's middle, in direction `a`.
-        let xf = Xf { rect, center: Vec2::new(-4.0 * a.cos(), -4.0 * a.sin()), scale: 100.0, twist: 0.0 };
+        let xf = Xf { rect, center: Vec2::new(-4.0 * a.cos(), -4.0 * a.sin()), scale: 100.0, twist: 0.0, cam: None };
         let Some(arc) = unit_circle(&xf, Vec2::ZERO, 3.0) else { continue };
         seen += 1;
         assert!((0.0..std::f64::consts::TAU * radius).contains(&arc.along), "direction {i}: along {}", arc.along);
@@ -158,7 +158,7 @@ fn dragged_objects_keep_their_transparency() {
     let h = d.add(&cadcraft_doc::Space::Model, common, cadcraft_doc::EntityKind::Line(line)).unwrap();
     let drag = cadcraft_engine::Drag { handles: vec![h], matrix: cadcraft_geom::Mat3::IDENTITY, extra: Vec::new(), clipboard: false };
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(200.0, 100.0));
-    let xf = Xf { rect, center: Vec2::new(5.0, 0.0), scale: 10.0, twist: 0.0 };
+    let xf = Xf { rect, center: Vec2::new(5.0, 0.0), scale: 10.0, twist: 0.0, cam: None };
     let painter = egui::Painter::new(egui::Context::default(), egui::LayerId::background(), rect);
     // One canvas across the toggle: the cached drag mesh must be rebuilt.
     let mut c = CanvasState::default();
@@ -510,7 +510,7 @@ fn clicking_a_hot_grip_leaves_out_objects_the_viewport_does_not_draw() {
 fn the_cursor_finds_no_grip_of_an_object_the_viewport_does_not_draw() {
     let (mut app, shown, hidden, a, b) = lines_in_two_viewports();
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0));
-    let xf = Xf { rect, center: Vec2::new(50.0, 15.0), scale: 2.0, twist: 0.0 };
+    let xf = Xf { rect, center: Vec2::new(50.0, 15.0), scale: 2.0, twist: 0.0, cam: None };
     // The start of each line, where its first grip is.
     let (on_shown, on_hidden) = (Some(xf.to_screen(Vec2::new(0.0, 0.0))), Some(xf.to_screen(Vec2::new(0.0, 30.0))));
     app.session.execute("mspace", &serde_json::json!({ "handle": a })).unwrap();
@@ -770,7 +770,7 @@ fn shift_modifier_at_rest_flips_the_rollover_preview_through_the_canvas() {
 fn grid_snap_holds_the_crosshair_on_the_grid_at_a_point_prompt() {
     let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
-    let xf = Xf { rect, center: Vec2::ZERO, scale: 20.0, twist: 0.0 };
+    let xf = Xf { rect, center: Vec2::ZERO, scale: 20.0, twist: 0.0, cam: None };
     let ctx = egui::Context::default();
     let unit = app.session.doc().unwrap().header.snap_unit();
     // A pointer a little off a grid point, nearer it than half a snap step.
@@ -797,7 +797,7 @@ fn grid_snap_holds_the_crosshair_on_the_grid_at_a_point_prompt() {
 fn a_grid_held_crosshair_takes_its_ink_from_the_paper_it_sits_on() {
     let mut app = CadApp::new(cadcraft_engine::Session::new(), crate::Services::default());
     let rect = Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0));
-    let xf = Xf { rect, center: Vec2::ZERO, scale: 20.0, twist: 0.0 };
+    let xf = Xf { rect, center: Vec2::ZERO, scale: 20.0, twist: 0.0, cam: None };
     let ctx = egui::Context::default();
     let unit = app.session.doc().unwrap().header.snap_unit();
     let grid_pt = Vec2::new(3.0 * unit.x, -2.0 * unit.y);
@@ -817,4 +817,21 @@ fn a_grid_held_crosshair_takes_its_ink_from_the_paper_it_sits_on() {
     assert_eq!(drawn, at);
     assert_eq!(ink, crate::theme::crosshair_color(t.paper), "the ink of the paper under the crosshair");
     assert_ne!(ink, crate::theme::crosshair_color(surround));
+}
+
+/// An infinite line seen edge-on with a twist is drawn through its true screen position: the
+/// segment passes through the screen point of a point on the line, however far the world box
+/// reaches.
+#[test]
+fn an_infinite_line_is_drawn_through_its_screen_position() {
+    let rect = Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 1000.0));
+    let cam = cadcraft_geom::Camera3D::from_view(cadcraft_geom::Vec3::new(0.0, -1.0, 0.0), 30f64.to_radians());
+    let xf = Xf { rect, center: Vec2::ZERO, scale: 10.0, twist: 30f64.to_radians(), cam: Some(cam) };
+    let seg = draw::clip_infinite(&xf, Vec2::ZERO, Vec2::new(1.0, 0.0), false).expect("the line shows");
+    let o = xf.to_screen(Vec2::ZERO);
+    let (a, b) = (seg[0], seg[1]);
+    let (d, w) = (b - a, o - a);
+    let dist = (d.x * w.y - d.y * w.x).abs() / d.length();
+    assert!(dist < 1.0, "{dist} px off the origin: {seg:?}");
+    assert!(seg.iter().all(|p| rect.expand(2.0).contains(*p)), "{seg:?}");
 }

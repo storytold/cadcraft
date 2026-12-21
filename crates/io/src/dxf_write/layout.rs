@@ -85,6 +85,7 @@ pub(super) fn vport_table(w: &mut W, d: &Drawing, ext: Bounds2) {
         .find(|c| c.is_active() && c.tiles.len() == 1)
         .and_then(|c| c.tiles.first())
         .map_or(0.0, |t| cadcraft_geom::norm_angle(t.twist));
+    let dir = d.vports.iter().find(|c| c.is_active() && c.tiles.len() == 1).and_then(|c| c.tiles.first()).map_or(cadcraft_geom::PLAN_DIR, |t| t.dir);
     let (center, height) = match d.header.saved_view() {
         Some(v) => v,
         None if ext.is_empty() => (Vec2::new(6.0, 4.5), 9.0),
@@ -96,7 +97,7 @@ pub(super) fn vport_table(w: &mut W, d: &Drawing, ext: Bounds2) {
             (r.center().rotate(-twist), if height.is_finite() { height.max(1e-6) } else { 9.0 })
         }
     };
-    let single = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center, height, aspect: ASPECT, twist };
+    let single = VportTile { min: Vec2::ZERO, max: Vec2::new(1.0, 1.0), center, height, aspect: ASPECT, twist, dir };
     let tiled = d.vports.iter().find(|c| c.is_active() && c.tiles.len() > 1);
     // The first `*ACTIVE` record is the one a reader takes the view from, so it carries the saved
     // view while keeping its own place on the screen and the tiles after it unchanged. Writing
@@ -129,13 +130,24 @@ pub(super) fn vport_table(w: &mut W, d: &Drawing, ext: Bounds2) {
         w.p2(10, finite(t.min, Vec2::ZERO));
         w.p2(11, finite(t.max, Vec2::new(1.0, 1.0)));
         let twist = cadcraft_geom::norm_angle(t.twist);
-        w.p2(12, dxf_ext::model_center_to_dcs(finite(t.center, Vec2::ZERO), twist));
+        let plan = cadcraft_geom::is_plan_dir(t.dir) || !t.dir.is_finite();
+        if plan {
+            w.p2(12, dxf_ext::model_center_to_dcs(finite(t.center, Vec2::ZERO), twist));
+        } else {
+            w.p2(12, Vec2::ZERO);
+        }
         // Snap grid origin and rotation (SNAPBASE, SNAPANG in degrees): R13+ files keep them here.
         w.p2(13, d.header.point("SNAPBASE").map(|p| p.xy()).filter(|p| p.is_finite()).unwrap_or(Vec2::ZERO));
         w.p2(14, d.header.snap_unit());
         w.p2(15, d.header.grid_unit());
-        w.p(16, Vec3::Z);
-        w.p(17, Vec3::ZERO);
+        if plan {
+            w.p(16, Vec3::Z);
+            w.p(17, Vec3::ZERO);
+        } else {
+            // A 3D view: the target is the view centre on the XY plane.
+            w.p(16, t.dir.normalized());
+            w.p(17, finite(t.center, Vec2::ZERO).to3(0.0));
+        }
         w.f(40, if t.height.is_finite() && t.height > 0.0 { t.height } else { 1.0 });
         w.f(41, if t.aspect.is_finite() && t.aspect > 0.0 { t.aspect } else { 1.0 });
         w.f(42, 50.0);

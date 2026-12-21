@@ -9,6 +9,7 @@
 
 pub mod bool2d;
 mod bounds;
+pub mod camera;
 mod curve;
 mod fillet;
 mod intersect;
@@ -20,6 +21,7 @@ mod spline_fit;
 mod vec;
 
 pub use bounds::Bounds2;
+pub use camera::{Camera3D, NavDir, PLAN_DIR, is_plan_dir};
 pub use curve::{
     Arc, Circle, Ellipse, Line, LoopMoments, MAX_TESSELLATED_POINTS, PolyVertex, Polyline, Segment, arc_to_bulge, bulge_to_arc, point_in_polygon,
     polygon_centroid, shoelace,

@@ -1,25 +1,71 @@
 use cadcraft_geom::Bounds2;
 
+use cadcraft_geom::Vec3;
+
 use super::{Deserialize, Serialize, Vec2};
 
-/// A 2D view of a space: world centre and visible height in drawing units, and the view twist
-/// (VIEWTWIST, DVIEW TWist): how far the view is turned on screen, in radians counterclockwise
-/// (the drawing appears turned by `twist`; 0 is the plain plan view).
+/// A view of a space: world centre (on the XY plane) and visible height in drawing units, the
+/// view twist (VIEWTWIST, DVIEW TWist): how far the view is turned on screen, in radians
+/// counterclockwise (the drawing appears turned by `twist`; 0 is the plain plan view), and the
+/// view direction (VIEWDIR: from the centre toward the viewer; `+Z` is the plan view).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct View {
     pub center: Vec2,
     pub height: f64,
     #[serde(default)]
     pub twist: f64,
+    #[serde(default = "plan_dir")]
+    pub dir: Vec3,
+}
+
+fn plan_dir() -> Vec3 {
+    cadcraft_geom::PLAN_DIR
 }
 
 impl Default for View {
     fn default() -> Self {
-        View { center: Vec2::new(6.0, 4.5), height: 10.0, twist: 0.0 }
+        View::plan(Vec2::new(6.0, 4.5), 10.0, 0.0)
     }
 }
 
 impl View {
+    /// A plan view (looking down onto the XY plane).
+    pub const fn plan(center: Vec2, height: f64, twist: f64) -> Self {
+        View { center, height, twist, dir: cadcraft_geom::PLAN_DIR }
+    }
+    /// True when this view looks straight down onto the XY plane.
+    pub fn is_plan(&self) -> bool {
+        cadcraft_geom::is_plan_dir(self.dir)
+    }
+    /// The camera this view's direction and twist describe.
+    pub fn camera(&self) -> cadcraft_geom::Camera3D {
+        cadcraft_geom::Camera3D::from_view(self.dir, self.twist)
+    }
+    /// A screen offset (drawing units, x right, y up) as the offset on the XY plane it shows.
+    pub fn screen_to_world(&self, d: Vec2) -> Vec2 {
+        if self.is_plan() { d.rotate(-self.twist) } else { self.camera().xy_unprojection().apply_vec(d) }
+    }
+    /// An offset on the XY plane as the screen offset it makes (drawing units, x right, y up).
+    pub fn world_to_screen(&self, d: Vec2) -> Vec2 {
+        if self.is_plan() { d.rotate(self.twist) } else { self.camera().xy_projection().apply_vec(d) }
+    }
+    /// Box `b` (world) as a view with `frame`'s direction and twist shows it: the world centre of
+    /// the box it makes on screen, and that box's width and height ([`Self::twisted_box`] for a
+    /// plan view).
+    pub fn framed_box(b: Bounds2, frame: &View) -> (Vec2, f64, f64) {
+        if frame.is_plan() {
+            return Self::twisted_box(b, frame.twist);
+        }
+        // A linear projection keeps the box's centre at the centre of the box it makes on screen,
+        // even when the view sees the XY plane edge-on (and the projection can't be inverted).
+        let screen = Bounds2::from_points(b.corners().map(|p| frame.world_to_screen(p)));
+        (b.center(), screen.width(), screen.height())
+    }
+    /// This view seen from `cam` (its direction and twist), keeping centre and height.
+    pub fn with_camera(self, cam: &cadcraft_geom::Camera3D) -> Self {
+        let (dir, twist) = cam.to_view();
+        View { dir, twist, ..self }
+    }
     /// Box `b` (world) as a view turned by `twist` shows it: the world centre of the box it
     /// makes on screen, and that box's width and height (`b`'s own when there is no twist).
     pub fn twisted_box(b: Bounds2, twist: f64) -> (Vec2, f64, f64) {
@@ -44,6 +90,22 @@ impl View {
         let r = Bounds2::from_points(turned);
         let whole = turned.iter().all(|p| p.is_finite()) && (r.max.x - r.min.x).is_finite() && (r.max.y - r.min.y).is_finite();
         whole.then(|| Self::twisted_box(b, twist))
+    }
+
+    /// [`Self::framed_box`] of `b`, when it is whole as [`Self::twisted_box_whole`] describes (for
+    /// a plan view that is `twisted_box_whole`; for a 3D view every projected corner and the
+    /// span they make must be finite).
+    pub fn framed_box_whole(b: Bounds2, frame: &View) -> Option<(Vec2, f64, f64)> {
+        if frame.is_plan() {
+            return Self::twisted_box_whole(b, frame.twist);
+        }
+        if b.is_empty() {
+            return None;
+        }
+        let shown = b.corners().map(|p| frame.world_to_screen(p));
+        let r = Bounds2::from_points(shown);
+        let whole = shown.iter().all(|p| p.is_finite()) && (r.max.x - r.min.x).is_finite() && (r.max.y - r.min.y).is_finite();
+        whole.then(|| Self::framed_box(b, frame))
     }
 }
 
@@ -95,24 +157,24 @@ pub(crate) fn with_margin(fit: f64, margin: f64) -> f64 {
     if h.is_finite() { h } else { fit }
 }
 
-/// The view OPEN frames extents `ext` with on a `px` canvas (width, height) in a view turned by
-/// `twist`: 10% to spare (as the DXF writer's view for a drawing that stores none), at least
+/// The view OPEN frames extents `ext` with on a `px` canvas (width, height) in a view turned and
+/// directed as `frame`: 10% to spare (as the DXF writer's view for a drawing that stores none), at least
 /// 1e-6 high. None when `ext` is empty or a number can't hold the view.
-pub(crate) fn open_fit(ext: Bounds2, twist: f64, px: (f64, f64)) -> Option<View> {
-    let (center, w, h) = View::twisted_box_whole(ext, twist)?;
+pub(crate) fn open_fit(ext: Bounds2, frame: &View, px: (f64, f64)) -> Option<View> {
+    let (center, w, h) = View::framed_box_whole(ext, frame)?;
     // Divide before multiplying: `w * px.1` overflowed for drawings wider than f64::MAX / px.1.
-    let v = View { center, height: with_margin(h.max(w / px.0.max(1.0) * px.1), 1.1).max(1e-6), twist };
+    let v = View { center, height: with_margin(h.max(w / px.0.max(1.0) * px.1), 1.1).max(1e-6), ..*frame };
     usable_view(&v).then_some(v)
 }
 
 pub(crate) fn usable_view(v: &View) -> bool {
-    v.center.is_finite() && v.height.is_finite() && v.height > 1e-12 && v.twist.is_finite()
+    v.center.is_finite() && v.height.is_finite() && v.height > 1e-12 && v.twist.is_finite() && v.dir.is_finite()
 }
 
 /// The view drawing `d` was saved at, when it records a usable one: OPEN opens on it, and nothing
 /// after the open (resolving xrefs, the UI's first frame) fits the extents over it.
 pub(crate) fn saved_view(d: &cadcraft_doc::Drawing) -> Option<View> {
-    d.header.saved_view().map(|(center, height)| View { center, height, twist: 0.0 }).filter(usable_view)
+    d.header.saved_view().map(|(center, height)| View::plan(center, height, 0.0)).filter(usable_view)
 }
 
 /// Tiled model viewports (VPORTS): the session side of the drawing's `*Active` configuration.

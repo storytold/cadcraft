@@ -150,6 +150,8 @@ pub const NO_FILES: &[&str] = &[
     "dview",
     "view.set",
     "view.get",
+    "view.roll",
+    "plan",
     "layout.set",
     "view",
     "-vports",

@@ -131,6 +131,12 @@ pub(super) fn ensure_list(app: &mut CadApp, xf: &Xf, views: &[(Bounds2, f64)], c
     }
     // Only the view moved: keep drawing the current list and build the new one in the background.
     let view_only = app.canvas.list.is_some() && same_content(&app.canvas.key, &key);
+    // While a navigation drag runs, the current list is drawn as it is (its GPU buffers move with
+    // the view): no rebuild starts, and one still running for an earlier view is kept. The view
+    // it ends on is built once the drag ends.
+    if view_only && super::navigating(app) {
+        return;
+    }
     if view_only && app.canvas.job.as_ref().is_some_and(|j| j.serves(&key, &visible)) {
         return;
     }

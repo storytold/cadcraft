@@ -149,10 +149,17 @@ fn write_tables(w: &mut W, plan: TableWritePlan<'_>) -> (HashMap<String, String>
         w.i(70, i64::from(v.layout.is_some()));
         w.f(40, v.height);
         let twist = cadcraft_geom::norm_angle(v.twist);
-        w.p2(10, dxf_ext::model_center_to_dcs(v.center, twist));
+        let plan = cadcraft_geom::is_plan_dir(v.dir) || !v.dir.is_finite();
+        w.p2(10, if plan { dxf_ext::model_center_to_dcs(v.center, twist) } else { Vec2::ZERO });
         w.f(41, v.width);
-        w.p(11, Vec3::Z);
-        w.p(12, Vec3::ZERO);
+        if plan {
+            w.p(11, Vec3::Z);
+            w.p(12, Vec3::ZERO);
+        } else {
+            // A 3D view: the target is the view centre on the XY plane.
+            w.p(11, v.dir.normalized());
+            w.p(12, v.center.to3(0.0));
+        }
         w.f(42, 50.0);
         w.f(43, 0.0);
         w.f(44, 0.0);
