@@ -50,6 +50,7 @@ pub const FILES: &[&str] = &[
     "plot",
     "plotstyle",
     "plottermanager",
+    "pluginload",
     "preview",
     "publish",
     "qsave",
@@ -518,6 +519,8 @@ pub const NO_FILES: &[&str] = &[
     "constraintinfer",
     "constraints.inspect",
     "constraints.dof",
+    "pluginlist",
+    "pluginunload",
 ];
 
 /// Why command `id` may not run here; `None` when it may. Without roots in force everything may.

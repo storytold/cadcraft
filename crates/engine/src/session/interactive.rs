@@ -16,6 +16,7 @@ impl Session {
         find_command(&cmd::resolve_alias(dashed)).is_some()
             || find_command(&cmd::resolve_alias(&lower)).is_some()
             || self.lisp_command(&lower).is_some()
+            || self.plugin_command_id(&lower).is_some()
     }
 
     /// The alias or LISP command that is the Greek word `name` in another case or accent (λινε for
@@ -154,6 +155,20 @@ impl Session {
                 self.last_command = Some(lower.clone());
                 self.echo(format!("Command: {}", lower.to_ascii_uppercase()));
                 return self.lisp_run_command(&lower, f);
+            }
+            // A command registered by a loaded WebAssembly plug-in.
+            if !transparent && let Some(plugin_cmd) = self.plugin_command_id(&lower) {
+                self.commands_started = self.commands_started.wrapping_add(1);
+                if self.running.is_some() {
+                    self.cancel();
+                }
+                self.last_command = Some(plugin_cmd.clone());
+                self.echo(format!("Command: {}", plugin_cmd.to_ascii_uppercase()));
+                let r = self.execute(&plugin_cmd, &Value::Null)?;
+                if !r.is_null() {
+                    self.echo(r.to_string());
+                }
+                return Ok(());
             }
             // A bare system variable name (ORTHOMODE, GRIDMODE…) acts as SETVAR on that variable.
             let var = lower.to_ascii_uppercase();
@@ -668,7 +683,7 @@ impl Session {
     /// `before` is the drawing the command started from; `uid` (when known) is the document it
     /// started in, so associativity is not applied across a document switch; `ok` is false for a
     /// failed or non-undoable programmatic command, which skips the constraint pass.
-    pub(super) fn after_command(&mut self, before: Option<&Arc<Drawing>>, uid: Option<u64>, ok: bool) {
+    pub(crate) fn after_command(&mut self, before: Option<&Arc<Drawing>>, uid: Option<u64>, ok: bool) {
         #[cfg(test)]
         crate::guard::tests::panic_if_armed();
         cmd::groups::after_command(self, before);

@@ -18,6 +18,7 @@ craft-dxf = { workspace = true }
 craft-csv = { workspace = true }
 cadcraft-constraints = { workspace = true }
 cadcraft-fonts = { workspace = true }
+cadcraft-plugin = { workspace = true }
 cadcraft-render = { workspace = true }
 craft-docpath = { workspace = true }
 # The agent settings (Options › AI Agents) the app and `cadcraft-cli mcp` share.
@@ -39,3 +40,4 @@ chrono = { workspace = true, features = ["clock"] }
 [dev-dependencies]
 # Real DXF files for the external reference tests (io is a lower layer).
 cadcraft-io = { workspace = true }
+wat = { workspace = true }

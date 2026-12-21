@@ -28,6 +28,7 @@ cadcraft-constraints = { path = "crates/constraints" }
 cadcraft-fonts = { path = "crates/fonts" }
 cadcraft-render = { path = "crates/render" }
 cadcraft-io = { path = "crates/io" }
+cadcraft-plugin = { path = "crates/plugin" }
 cadcraft-engine = { path = "crates/engine" }
 cadcraft-ui-egui = { path = "crates/ui-egui" }
 cadcraft-mcp = { path = "crates/mcp" }
@@ -70,6 +71,9 @@ log = "0.4"
 # All date/time conversion goes through chrono (no hand-rolled calendar code beyond the 400-year range extension; AGENTS.md).
 chrono = { version = "0.4.45", default-features = false, features = ["std"] }
 rayon = "1"
+# Pure-Rust WebAssembly interpreter for sandboxed plug-ins on desktop and web (MIT OR Apache-2.0).
+wasmi = { version = "2.0", default-features = false, features = ["std", "validate", "deterministic", "portable-dispatch"] }
+wat = "1.264"
 
 # rendering / formats
 tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd", "png-format"] }

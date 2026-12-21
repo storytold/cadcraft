@@ -41,6 +41,7 @@ mod overkill;
 mod pline_opts;
 pub mod plotstyle_folder;
 pub mod plotters;
+mod plugin;
 mod props;
 pub use blocks::library::{clear_library_cache, list_library, read_library_file};
 pub use dimstyle_cli::usable_dim_style_name;
@@ -233,6 +234,7 @@ pub fn command_specs() -> &'static [CommandSpec] {
         v.extend(text_justify::specs());
         v.extend(constraints::specs());
         v.extend(lisp::specs());
+        v.extend(plugin::specs());
         v
     })
 }
