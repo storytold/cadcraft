@@ -199,6 +199,44 @@ fn white_arcs_keep_the_automatic_colour_since_they_may_leave_the_fill() {
 }
 
 #[test]
+fn white_ink_cut_to_a_fill_edge_is_still_on_the_fill_whatever_the_rounding() {
+    // The clip and the fill are the same rectangle, 10..170. These two lines are cut at its left and
+    // right edge, and the cut points come out a rounding step beyond the edge (as the numbers
+    // 214 and 249 are chosen to show with the default unit).
+    let d = import("q 10 20 160 60 re W n 0 0 1 rg 10 20 160 60 re f 1 1 1 RG 0 50 m 214 50 l S 0 60 m 249 60 l S Q");
+    let lines: Vec<&Entity> = kinds(&d).into_iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).collect();
+    assert_eq!(lines.len(), 2, "{lines:?}");
+    assert!(lines.iter().all(|e| e.common.color == Color::True(Rgb(255, 255, 255))), "{lines:?}");
+}
+
+#[test]
+fn a_white_arc_wholly_inside_a_fill_is_true_white() {
+    // The half circle rises from y=10 to y=50 and stays inside the 100 x 100 fill.
+    let d = import("0 0 1 rg 0 0 100 100 re f 1 1 1 RG 10 10 m 10 32.09 27.91 50 50 50 c 72.09 50 90 32.09 90 10 c S");
+    let strokes: Vec<&Entity> = kinds(&d).into_iter().filter(|e| e.common.layer == "PDF_Geometry").collect();
+    assert!(!strokes.is_empty());
+    assert!(strokes.iter().all(|e| e.common.color == Color::True(Rgb(255, 255, 255))), "{strokes:?}");
+}
+
+#[test]
+fn white_ink_over_a_fill_that_was_not_remembered_is_reported() {
+    // 1001 squares of 10 on a grid 40 wide, then a white line on the last one (at the left of the
+    // 26th row): only the first 1000 fills are remembered.
+    let fills: String = (0..=1000).map(|i| format!("0 0 1 rg {} {} 10 10 re f ", (i % 40) * 14, (i / 40) * 14)).collect();
+    let d = import(&format!("{fills} 1 1 1 RG 2 355 m 8 355 l S"));
+    let lines: Vec<&Entity> = kinds(&d).into_iter().filter(|e| matches!(e.kind, EntityKind::Line(_))).collect();
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert_eq!(lines[0].common.color, Color::Index(7));
+    assert!(d.read_notes.iter().any(|n| n.contains("past the 1000th")), "{:?}", d.read_notes);
+    // A white line on bare paper in a drawing with few fills raises no such note.
+    let d = import("0 0 1 rg 0 0 10 10 re f 1 1 1 RG 2 50 m 8 50 l S");
+    assert!(!d.read_notes.iter().any(|n| n.contains("past the 1000th")), "{:?}", d.read_notes);
+    // After the cap, white text that is clipped away is not counted either.
+    let d = import(&format!("{fills} q 0 0 5 5 re W n BT /F1 12 Tf 1 1 1 rg 200 700 Td (X) Tj ET Q"));
+    assert!(!d.read_notes.iter().any(|n| n.contains("past the 1000th")), "{:?}", d.read_notes);
+}
+
+#[test]
 fn white_ink_near_the_top_of_a_round_fill_is_inside_it_even_past_the_corner_points() {
     // A circle of radius 50 drawn as four curves turned 45 degrees: its end points all lie within
     // 35.4 of the centre, yet the fill reaches 50. A short white line at 45 above the centre is

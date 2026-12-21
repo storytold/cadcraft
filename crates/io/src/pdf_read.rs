@@ -255,6 +255,8 @@ struct Collector {
     /// The bounding boxes (drawing units) of the fills drawn so far, for pure white ink: white over
     /// a fill is part of the picture, white over the bare page is the colour of the paper.
     backdrops: Vec<(Vec2, Vec2)>,
+    /// Whether a fill was not remembered because `backdrops` was full.
+    backdrops_full: bool,
 }
 
 fn v3(p: Vec2) -> Vec3 {
@@ -326,28 +328,43 @@ impl Collector {
             clips: Vec::new(),
             approx: BTreeMap::new(),
             backdrops: Vec::new(),
+            backdrops_full: false,
         }
     }
 
-    /// [`Collector::ink`] for the vertices of a stroke that is drawn. A stroke with an arc keeps
-    /// its colour: the arc may bow out of a fill its end points lie in.
-    fn stroke_ink(&self, color: Color, white: bool, verts: &[PolyVertex]) -> Color {
-        if verts.iter().any(|v| v.bulge != 0.0) {
-            return color;
-        }
-        self.ink(color, white, verts.iter().map(|v| v.p))
-    }
-
-    /// The colour for ink that is `white` (pure white in the PDF) and was given `color` by
-    /// [`color_of`]: it stays true white when the box of `points` lies inside the box of a fill
-    /// already drawn, and is the automatic colour otherwise. Any other ink keeps `color`.
-    fn ink(&self, color: Color, white: bool, points: impl Iterator<Item = Vec2>) -> Color {
+    /// [`Collector::ink`] for the vertices of a stroke that is drawn. A stroke with an arc is judged
+    /// by its arc-aware box, since an arc can bow past its end points.
+    fn stroke_ink(&mut self, color: Color, white: bool, verts: &[PolyVertex], closed: bool) -> Color {
         if !white {
             return color;
         }
-        let (lo, hi) = bounds(points);
-        let over = self.backdrops.iter().any(|(blo, bhi)| blo.x <= lo.x && blo.y <= lo.y && hi.x <= bhi.x && hi.y <= bhi.y);
-        if over { Color::True(Rgb(255, 255, 255)) } else { color }
+        let (lo, hi) = if verts.iter().any(|v| v.bulge != 0.0) {
+            let b = Polyline { vertices: verts.to_vec(), closed }.bounds();
+            (b.min, b.max)
+        } else {
+            bounds(verts.iter().map(|v| v.p))
+        };
+        self.ink(color, white, lo, hi)
+    }
+
+    /// The colour for ink that is `white` (pure white in the PDF) and was given `color` by
+    /// [`color_of`]: it stays true white when the box `lo`..`hi` lies inside the box of a fill
+    /// already drawn, and is the automatic colour otherwise. Any other ink keeps `color`.
+    fn ink(&mut self, color: Color, white: bool, lo: Vec2, hi: Vec2) -> Color {
+        // The ends of a line cut to a rectangle are interpolated and can land a rounding step beyond
+        // an edge they lie on, as `relation` allows for.
+        const EPS: f64 = 1e-9;
+        if !white {
+            return color;
+        }
+        let over = self.backdrops.iter().any(|(blo, bhi)| blo.x - EPS <= lo.x && blo.y - EPS <= lo.y && hi.x <= bhi.x + EPS && hi.y <= bhi.y + EPS);
+        if over {
+            return Color::True(Rgb(255, 255, 255));
+        }
+        if self.backdrops_full {
+            self.approximated("white lines or text that may lie on a fill past the 1000th, kept as the automatic colour");
+        }
+        color
     }
 
     fn approximated(&mut self, what: &'static str) {
@@ -505,25 +522,25 @@ impl Collector {
         let white = is_pure_white(paint);
         for (verts, closed) in self.subpaths(path, to_page) {
             let Some((lo, hi)) = clip else {
-                let color = self.stroke_ink(color, white, &verts);
+                let color = self.stroke_ink(color, white, &verts, closed);
                 self.add_poly(verts, closed, color, weight);
                 continue;
             };
             match relation(&verts, closed, lo, hi) {
                 Relation::Inside => {
-                    let color = self.stroke_ink(color, white, &verts);
+                    let color = self.stroke_ink(color, white, &verts, closed);
                     self.add_poly(verts, closed, color, weight);
                 }
                 Relation::Outside => {}
                 Relation::Crossing if verts.iter().all(|v| v.bulge == 0.0) => {
                     for run in clipped_runs(&verts, closed, lo, hi) {
-                        let color = self.stroke_ink(color, white, &run);
+                        let color = self.stroke_ink(color, white, &run, false);
                         self.add_poly(run, false, color, weight);
                     }
                 }
                 Relation::Crossing => {
                     self.approximated("curved lines crossing a clip kept whole");
-                    let color = self.stroke_ink(color, white, &verts);
+                    let color = self.stroke_ink(color, white, &verts, closed);
                     self.add_poly(verts, closed, color, weight);
                 }
             }
@@ -589,7 +606,9 @@ impl Collector {
             self.approximated("curved fill boundaries sampled for winding-rule conversion");
         }
         let verts = loops.iter().map(|l| l.vertices.len()).sum();
-        if self.backdrops.len() < MAX_BACKDROPS {
+        if self.backdrops.len() >= MAX_BACKDROPS {
+            self.backdrops_full = true;
+        } else {
             // A bulged edge can bow past its end points, so the box is the arc-aware one.
             let boxes = loops.iter().map(|l| Polyline { vertices: l.vertices.clone(), closed: true }.bounds());
             if let Some(b) = boxes.reduce(|a, b| a.union(&b)) {
@@ -663,7 +682,6 @@ impl Collector {
         // with no area (two clips that only touch) shows nothing.
         let half = end.map_or(dir * (0.25 * em), |e| (e - origin) * 0.5);
         let middle = origin + half + ey * (0.5 * CAP_HEIGHT);
-        let color = self.ink(color, is_pure_white(paint), std::iter::once(middle));
         if let Some((lo, hi)) = self.clip()
             && !(lo.x < hi.x && lo.y < hi.y && (lo.x..=hi.x).contains(&middle.x) && (lo.y..=hi.y).contains(&middle.y))
         {
@@ -678,6 +696,8 @@ impl Collector {
             }
             self.filled.clear();
         }
+        // Only a glyph that is drawn counts towards a read note.
+        let color = self.ink(color, is_pure_white(paint), middle, middle);
         // The characters this glyph adds, and a space before them, against the page's text budget.
         let Some(left) = self.text_left.checked_sub(ch.chars().count().saturating_add(1)) else {
             return self.fail(&format!("more than {MAX_TEXT_CHARS} characters of text on the page"));
