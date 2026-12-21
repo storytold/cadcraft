@@ -160,14 +160,23 @@ fn round_parallel(s: &mut Session, (e1, l1, p1): (&Entity, Line, Vec2), (h2, e2,
     let (a1, a2) = (c.angle_to(end1), c.angle_to(end2));
     let ar = if (end1 - c).perp().dot(out) > 0.0 { Arc::new(c, r, a1, a2) } else { Arc::new(c, r, a2, a1) };
     // A pick off the tangent keeps the end on its side. A pick on it says nothing about either
-    // end, so whichever order the ends are stored in, keep the end farther from the tangent (a line
-    // already ending there stays as it is) or, when they are as far, the end along the first line.
+    // end, so whichever order the ends are stored in, keep the end that is off the tangent when only
+    // one end is on it (the line already ends there and stays as it is), else the end farther from
+    // it or, when they are as far, the end along the first line.
     let along = dir.dot(p2 - end2);
     let keep_a = if along.abs() > 1e-9 {
         (l2.a - l2.b).dot(dir) * along > 0.0
     } else {
+        let (a_on, b_on) = (l2.a.near(end2, 1e-12), l2.b.near(end2, 1e-12));
         let (da, db) = (l2.a.dist(end2), l2.b.dist(end2));
-        if (da - db).abs() > 1e-9 { da > db } else { (l2.a - l2.b).dot(far1 - end1) > 0.0 }
+        if a_on != b_on {
+            // Exactly one end is on the tangent: keep the other, however close it is.
+            b_on
+        } else if (da - db).abs() > 1e-9 {
+            da > db
+        } else {
+            (l2.a - l2.b).dot(far1 - end1) > 0.0
+        }
     };
     if (if keep_a { l2.a } else { l2.b }).near(end2, 1e-12) {
         return Err(EngineError::Other("The second line would have no length left.".into()));

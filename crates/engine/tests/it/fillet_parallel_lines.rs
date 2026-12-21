@@ -153,6 +153,30 @@ fn fillet_picked_at_the_tangent_does_not_depend_on_the_end_order() {
     }
 }
 
+/// A second line with one end exactly on the tangent and the other end a hair away from it (less
+/// than the distance tie-break): the pick on the tangent still keeps the end that is off it, so the
+/// line is not refused as a zero-length remainder. Both orders of the ends give the same result.
+#[test]
+fn fillet_picked_at_the_tangent_keeps_the_end_that_is_off_it_even_when_it_is_a_hair_away() {
+    let tangent = Vec2::new(10.0, 4.0);
+    let hair = Vec2::new(10.000_000_000_5, 4.0);
+    let mut results = vec![];
+    for (a, b) in [(hair, tangent), (tangent, hair)] {
+        let mut s = Session::new();
+        let first = line(&mut s, [0.0, 0.0], [10.0, 0.0]);
+        let second = line(&mut s, [a.x, a.y], [b.x, b.y]);
+        let q = json!({ "h1": first, "p1": [9, 0], "h2": second, "p2": [10, 4] });
+        let made = s.execute("fillet", &q).unwrap_or_else(|e| panic!("{q}: {e}"));
+        assert!(made["arc"].is_string(), "{made}");
+        assert!(same_ends(ends(&s, &second), (hair, tangent)), "{q}: second line {:?}", ends(&s, &second));
+        let arc = arcs(&s);
+        assert_eq!(arc.len(), 1, "{arc:?}");
+        results.push(arc[0]);
+    }
+    let ((c0, r0, f0, t0, m0), (c1, r1, f1, t1, m1)) = (results[0], results[1]);
+    assert!(c0.near(c1, EPS) && (r0 - r1).abs() < EPS && same_ends((f0, t0), (f1, t1)) && m0.near(m1, EPS), "{results:?}");
+}
+
 /// Moves both ends of line `h` to elevation `z`.
 fn lift(s: &mut Session, h: &str, z: f64) {
     s.doc_mut()
