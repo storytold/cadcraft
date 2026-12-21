@@ -834,10 +834,11 @@ fn stretch_displacement_prompt_in_a_turned_ucs() -> (CadApp, Handle, Xf) {
     let xf = Xf { rect: Rect::from_min_size(Pos2::ZERO, vec2(800.0, 600.0)), center: Vec2::ZERO, scale: 20.0, twist: 0.0 };
     app.canvas.xf = Some(xf);
     app.start("stretch");
-    // The crossing window takes the line's start (0, 0) alone, then the base point, then Displacement.
-    app.session.input(Input::Point(Vec2::new(-1.0, -1.0))).unwrap();
+    // The crossing window (right to left) takes the line's start (0, 0) alone; Enter ends
+    // selection, then Displacement at the base point prompt.
     app.session.input(Input::Point(Vec2::new(1.0, 1.0))).unwrap();
-    app.session.input(Input::Point(Vec2::ZERO)).unwrap();
+    app.session.input(Input::Point(Vec2::new(-1.0, -1.0))).unwrap();
+    app.session.input(Input::Enter).unwrap();
     app.session.input(Input::Keyword("Displacement".into())).unwrap();
     assert!(app.session.current_prompt().is_some_and(|p| p.displacement), "STRETCH asks for the displacement");
     app.cmd.buffer = "3,".into();
