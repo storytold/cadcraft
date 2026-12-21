@@ -880,7 +880,8 @@ fn enter_on_a_locked_displacement_prompt_moves_the_drawing_by_the_same_vector() 
     let (mut app, line, xf) = stretch_displacement_prompt_in_a_turned_ucs();
     let ctx = egui::Context::default();
     let world = Vec2::new(80.0, 99.0);
-    track_cursor(&mut app, Some(world), &xf, &ctx, crate::cmdline::entry_frame(&app));
+    let frame = crate::cmdline::entry_frame(&app);
+    track_cursor(&mut app, Some(world), &xf, &ctx, frame);
     crate::cmdline::submit(&mut app);
     assert!(app.session.running.is_none(), "Enter completed STRETCH: {:?}", app.session.prompt_text());
     let (start, end) = line_ends(&app, line);
