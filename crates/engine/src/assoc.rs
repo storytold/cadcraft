@@ -345,6 +345,24 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
         }
         nd.text_mid.x += first.x;
         nd.text_mid.y += first.y;
+    } else if linear && moved.len() == 2 && moved.iter().any(|p| p == "p13") && moved.iter().any(|p| p == "p14") {
+        // Scaling can spread the origins along the dimension while shifting both equally
+        // across it. Carry only that shared normal displacement, keeping the signed gap.
+        // Compare against dm (already transformed if selected), not the pre-command points.
+        let axis = match dm.kind {
+            DimKind::Linear { rotation } => Vec2::from_angle(rotation),
+            _ => (dm.p14.xy() - dm.p13.xy()).normalized(),
+        };
+        let normal = axis.perp();
+        let a = (nd.p13.xy() - dm.p13.xy()).dot(normal);
+        let b = (nd.p14.xy() - dm.p14.xy()).dot(normal);
+        if a * b > 0.0
+            && (a - b).abs() <= 1e-9 * (1.0 + a.abs())
+            && (!matches!(dm.kind, DimKind::Aligned) || (nd.p14.xy() - nd.p13.xy()).dot(axis) > 0.0)
+        {
+            nd.defpt.x += normal.x * a;
+            nd.defpt.y += normal.y * a;
+        }
     }
     if nd != *dm {
         nd.block = None;
