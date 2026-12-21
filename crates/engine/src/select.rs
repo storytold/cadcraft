@@ -339,13 +339,6 @@ impl BlockTextWork {
     }
 }
 
-/// What a block draws that has text: the box of its own text (in block coordinates), or a block
-/// reference nested in it, with the layer that reference draws on.
-enum TextPart<'a> {
-    Box(Vec<Vec2>),
-    Nested(&'a cadcraft_doc::Insert, &'a str),
-}
-
 /// [`text_outlines`] of the block reference `e` (`ins`): the attributes ATTDISP shows, and in
 /// every copy of its block (MINSERT rows and columns, placed as the renderer places them) the
 /// block's own shown text, the values of its constant attribute definitions and, the same way,
@@ -413,7 +406,8 @@ fn reference_text_outlines<'a>(
     // attribute definition's value unless the reference carries an attribute of that tag (then
     // that attribute is drawn instead, as the renderer does), and the nested references.
     let carried = ins.attribs_by_tag();
-    let mut parts: Vec<TextPart<'a>> = Vec::new();
+    let mut boxes: Vec<Vec<Vec2>> = Vec::new();
+    let mut nested_refs: Vec<(&'a cadcraft_doc::Insert, &'a str)> = Vec::new();
     for be in blk.entities.iter() {
         // The reference's own block is scanned whole, as before nesting was walked; only the
         // blocks nested in it are metered.
@@ -428,7 +422,7 @@ fn reference_text_outlines<'a>(
             EntityKind::AttDef(a)
                 if a.constant && cadcraft_render::attribute_shown(a.invisible, attmode) && !carried.contains_key(&cadcraft_doc::TagKey(&a.tag)) => {}
             EntityKind::Insert(nested) => {
-                parts.push(TextPart::Nested(nested, if be.common.layer == "0" { layer } else { be.common.layer.as_str() }));
+                nested_refs.push((nested, if be.common.layer == "0" { layer } else { be.common.layer.as_str() }));
                 continue;
             }
             _ => continue,
@@ -449,17 +443,16 @@ fn reference_text_outlines<'a>(
             EntityKind::AttDef(a) => attribute_box(d, a),
             _ => None,
         });
-        parts.extend(o.clone().map(TextPart::Box));
-    }
-    if parts.is_empty() {
-        return;
+        boxes.extend(o.clone());
     }
     // The boxes of every copy before any nested reference is entered, so the work a large nested
-    // reference takes cannot leave out the block's own text in a later copy.
-    for copy in ins.copy_transforms(blk.base.xy()) {
-        let m = to.then_before(copy);
-        for part in &parts {
-            if let TextPart::Box(o) = part {
+    // reference takes cannot leave out the block's own text in a later copy. A pass with nothing
+    // to place is skipped, and every step of a pass takes one unit of work, so a huge array
+    // costs no more than the work left.
+    if !boxes.is_empty() {
+        for copy in ins.copy_transforms(blk.base.xy()) {
+            let m = to.then_before(copy);
+            for o in &boxes {
                 // Each box placed is one unit of work.
                 if !work.take() {
                     return;
@@ -468,10 +461,10 @@ fn reference_text_outlines<'a>(
             }
         }
     }
-    for copy in ins.copy_transforms(blk.base.xy()) {
-        let m = to.then_before(copy);
-        for part in &parts {
-            if let TextPart::Nested(nested, inner) = part {
+    if !nested_refs.is_empty() {
+        for copy in ins.copy_transforms(blk.base.xy()) {
+            let m = to.then_before(copy);
+            for &(nested, inner) in &nested_refs {
                 // Each nested reference entered is one unit of work.
                 if !work.take() {
                     return;

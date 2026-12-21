@@ -537,6 +537,28 @@ fn every_copy_of_a_block_array_keeps_its_text_boxed_beside_a_huge_nested_array()
     }
 }
 
+/// A huge block array whose block holds only a nested reference (no box of its own to place) is
+/// picked in bounded time: every copy walked takes work.
+#[test]
+fn a_huge_block_array_of_a_nested_reference_is_picked_in_bounded_time() {
+    let mut s = Session::new();
+    let t = s.execute("text", &json!({"at": [0, 0], "height": 2, "text": "I      I"})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Word", "base": [0, 0], "handles": [t]})).unwrap();
+    let inner = s.execute("insert", &json!({"name": "Word", "at": [0, 0]})).unwrap()["handle"].clone();
+    s.execute("block", &json!({"name": "Holder", "base": [0, 0], "handles": [inner]})).unwrap();
+    let r = s
+        .execute("minsert", &json!({"name": "Holder", "at": [100, 100], "rows": 10000, "columns": 10000, "rowSpacing": 10, "columnSpacing": 10}))
+        .unwrap();
+    let h = Handle::parse_hex(r["handle"].as_str().unwrap()).unwrap();
+    let d = s.doc().unwrap();
+    let mut text = text_def(d, "Word");
+    text.insert = (text.insert.xy() + Vec2::new(100.0, 100.0)).to3(0.0);
+    let (gap, _) = turned_box(d, &text);
+    let started = std::time::Instant::now();
+    assert_eq!(pick(d, &Space::Model, gap, 0.01), Some(h), "between the letters of the first copy's text");
+    assert!(started.elapsed() < std::time::Duration::from_secs(30), "the pick walks only the work it is allowed");
+}
+
 /// A block of 100,000 or more objects keeps its own text boxed wherever the text is listed: the
 /// block's own objects are scanned whole, not against the work the nested blocks may take.
 #[test]
