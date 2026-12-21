@@ -356,6 +356,12 @@ impl StretchM {
     }
 
     fn apply(&self, s: &mut Session, d: Vec2) -> Result<Step> {
+        // Check every object is still in the drawing before any is written: one erased while
+        // STRETCH waited would otherwise leave the objects before it moved and the rest not.
+        let doc = s.doc()?;
+        if self.objs.iter().any(|h| doc.entity(*h).is_none()) {
+            return Err(bad("stretch", "an object selected for STRETCH is gone; nothing was moved"));
+        }
         let whole: Vec<Handle> = self.objs.iter().filter(|h| self.whole.contains(h)).copied().collect();
         transform_entities(s, &whole, &Mat3::translate(d), false)?;
         let doc = s.doc_mut()?;

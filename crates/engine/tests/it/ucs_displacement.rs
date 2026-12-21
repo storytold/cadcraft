@@ -340,3 +340,29 @@ fn stretch_keeps_its_own_base_displacement_after_a_second_point_is_refused() {
     assert!(s.running.is_none(), "{}", s.prompt_text());
     same(&lines(&s), &[((0.0, 0.0), (12.0, 0.0)), ((0.0, 2.0), (12.0, 2.0))]);
 }
+
+#[test]
+fn stretch_writes_nothing_when_a_selected_object_has_gone() {
+    // Two lines crossing-selected; the line at y = 2 (selected second) is erased while STRETCH
+    // waits for the second point. Enter must refuse before the first line is moved, and the
+    // refusal keeps STRETCH at its prompt. Put the line back and Enter moves both.
+    let mut s = session(0.0);
+    s.cmdline("LINE *0,2 *10,2").unwrap();
+    s.cmdline("").unwrap();
+    s.script("STRETCH C *12,3 *8,-1\n\n2,0\n").unwrap();
+    let second = s
+        .doc()
+        .unwrap()
+        .model
+        .iter()
+        .find_map(|e| if let EntityKind::Line(l) = &e.kind { (l.a.y == 2.0).then_some(e.handle) } else { None })
+        .unwrap();
+    let removed = s.doc_mut().unwrap().remove_entity(second).unwrap();
+    s.cmdline("").unwrap();
+    assert!(s.running.is_some(), "the selection was refused and STRETCH still prompts");
+    same(&lines(&s), &[((0.0, 0.0), (10.0, 0.0))]);
+    s.doc_mut().unwrap().model.push((*removed).clone());
+    s.cmdline("").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    same(&lines(&s), &[((0.0, 0.0), (12.0, 0.0)), ((0.0, 2.0), (12.0, 2.0))]);
+}
