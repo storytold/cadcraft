@@ -454,3 +454,21 @@ fn ctrl_shift_tab_to_a_visible_drawing_does_not_move_the_tabs() {
     assert_eq!(h.state().session.active, 28);
     assert_eq!(visible(&h, 30), before, "the tabs moved although drawing 28's tab was in view");
 }
+
+#[test]
+fn keyboard_focus_scrolls_the_drawing_list_to_the_focused_entry() {
+    let mut h = harness(30);
+    h.get_by_label("Drawing list").click();
+    h.run_steps(3);
+    // The list is a scroll area of 360 px: its first entry is at the top, so the view runs from there.
+    let first = h.get_all_by_role_and_label(Role::Button, &title(0)).last().expect("the first entry").rect();
+    let view = Rect::from_min_size(first.min, vec2(first.width(), 360.0));
+    let last = h.get_all_by_role_and_label(Role::Button, &title(25)).last().expect("an entry far down").rect();
+    assert!(!view.contains_rect(last), "entry 25 should start below the view: {last:?} vs {view:?}");
+    // Keyboard focus lands on it (as Tab or the arrow keys would take it there).
+    h.get_all_by_role_and_label(Role::Button, &title(25)).last().unwrap().focus();
+    h.run_steps(6);
+    let now = h.get_all_by_role_and_label(Role::Button, &title(25)).last().unwrap().rect();
+    assert!(view.contains_rect(now), "the focused entry is outside the list's view: {now:?} vs {view:?}");
+    assert_eq!(h.state().session.active, 29, "moving focus must not switch drawings");
+}

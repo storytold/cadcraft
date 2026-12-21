@@ -349,6 +349,11 @@ pub fn file_tabs(app: &mut CadApp, ui: &mut egui::Ui) {
                     for (i, title, dirty, active) in &titles {
                         let selected = *active && !app.ui.start_tab;
                         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui.spacing().interact_size.y), Sense::click());
+                        // Egui does not scroll to a widget that gains keyboard focus: ask for it, or Tab and the arrows
+                        // would move focus to an entry below the view.
+                        if resp.gained_focus() {
+                            resp.scroll_to_me(None);
+                        }
                         let visuals = ui.style().interact_selectable(&resp, selected);
                         if selected || resp.hovered() {
                             let fill = if selected { ui.visuals().selection.bg_fill } else { visuals.weak_bg_fill };
