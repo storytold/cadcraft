@@ -66,6 +66,7 @@ fn multileader_styles_and_current_style_round_trip() {
     d.text_styles.push(TextStyle { name: "Slanted".into(), oblique: 0.2, ..TextStyle::default() });
     let callout = MLeaderStyle {
         name: "Callout".into(),
+        arrow_block: "_None".into(),
         arrow_size: 2.0,
         text_height: 3.0,
         landing_gap: 1.0,

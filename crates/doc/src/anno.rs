@@ -189,6 +189,7 @@ pub fn shift_position(k: &mut EntityKind, by: Vec2) {
         EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::Insert(_) => k.transform(&Mat3::translate(by)),
         EntityKind::MLeader(m) => {
             add(&mut m.landing);
+            m.leader_ends.iter_mut().for_each(add);
             if let Some(t) = &mut m.text {
                 add(&mut t.insert);
             }

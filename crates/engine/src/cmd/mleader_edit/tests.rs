@@ -129,6 +129,7 @@ mod units {
     fn unit_ml(arrow: [f64; 2], land: [f64; 2]) -> MLeader {
         MLeader {
             leaders: vec![vec![Vec3::new(arrow[0], arrow[1], 0.0)]],
+            leader_ends: Vec::new(),
             landing: Vec3::new(land[0], land[1], 0.0),
             dogleg: 0.0,
             text: None,
@@ -142,6 +143,7 @@ mod units {
     fn no_leader(land: [f64; 2]) -> MLeader {
         MLeader {
             leaders: vec![],
+            leader_ends: Vec::new(),
             landing: Vec3::new(land[0], land[1], 0.0),
             dogleg: 0.0,
             text: None,

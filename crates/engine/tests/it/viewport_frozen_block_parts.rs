@@ -815,6 +815,7 @@ fn block_drawers() -> BlockDrawers {
     // A multileader from (110, -20) to (130, 0) with BM at (127.36, -4), where AutoCAD put it.
     let leader = MLeader {
         leaders: vec![vec![Vec3::new(110.0, -20.0, 0.0)]],
+        leader_ends: Vec::new(),
         landing: Vec3::new(130.0, 0.0, 0.0),
         dogleg: 0.36,
         text: None,
@@ -997,6 +998,7 @@ fn point_holders() -> PointHolders {
     let scaled = d.add(&model, annotative, EntityKind::Insert(reference("BQ", [40.0, -30.0]))).unwrap();
     let leader = MLeader {
         leaders: vec![vec![Vec3::new(60.0, -30.0, 0.0)]],
+        leader_ends: Vec::new(),
         landing: Vec3::new(75.0, -15.0, 0.0),
         dogleg: 0.36,
         text: None,

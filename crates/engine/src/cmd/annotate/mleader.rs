@@ -18,6 +18,7 @@ fn mleader_kind(s: &Session, pts: &[Vec2], text: &str, landing: bool) -> Option<
     let tpos = *landing_pt + Vec2::new((dogleg + st.landing_gap) * dir, 0.0);
     Some(EntityKind::MLeader(MLeader {
         leaders: vec![arrow_pts.iter().map(|p| v3(*p)).collect()],
+        leader_ends: Vec::new(),
         landing: v3(*landing_pt),
         dogleg,
         text: (!text.is_empty()).then(|| MText {

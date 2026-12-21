@@ -316,6 +316,7 @@ fn annotative_mtext_columns_follow_the_scale() {
     let ml = Entity {
         kind: EntityKind::MLeader(cadcraft_engine::doc::MLeader {
             leaders: Vec::new(),
+            leader_ends: Vec::new(),
             landing: Default::default(),
             dogleg: 1.0,
             text: Some(mtext),

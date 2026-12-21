@@ -656,6 +656,7 @@ impl DimStyle {
 #[serde(default, rename_all = "camelCase")]
 pub struct MLeaderStyle {
     pub name: String,
+    pub arrow_block: String,
     pub arrow_size: f64,
     pub text_height: f64,
     pub landing_gap: f64,
@@ -669,6 +670,7 @@ impl Default for MLeaderStyle {
     fn default() -> Self {
         MLeaderStyle {
             name: "Standard".into(),
+            arrow_block: String::new(),
             arrow_size: 0.18,
             text_height: 0.18,
             landing_gap: 0.09,

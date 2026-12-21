@@ -703,6 +703,7 @@ fn with_mleader() -> (Drawing, Handle) {
     };
     let m = cadcraft_doc::MLeader {
         leaders: vec![vec![Vec3::ZERO]],
+        leader_ends: Vec::new(),
         landing: Vec3::new(10.0, 10.0, 0.0),
         dogleg: 0.36,
         text: Some(text),
