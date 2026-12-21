@@ -28,7 +28,7 @@ pub use curve::{
 pub use fillet::{CornerFit, TanCurve, tangent_circles};
 pub use intersect::{circle_circle, intersect_ext, intersect_segments, line_circle, line_line, line_line_infinite};
 pub use mat::{Mat3, Mat4};
-pub use mtext_text::{is_blank_mtext, plain_mtext};
+pub use mtext_text::{MTextSize, is_blank_mtext, mtext_size, plain_mtext};
 pub use spline::{MAX_DEGREE as MAX_SPLINE_DEGREE, Spline};
 pub use spline_fit::{FitOptions, KnotParam, MAX_INTERP_POINTS};
 pub use vec::{Vec2, Vec3};
