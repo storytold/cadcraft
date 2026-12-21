@@ -7,7 +7,7 @@ use cadcraft_color::Color;
 use cadcraft_geom::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 
-use crate::{EntityStore, Lineweight};
+use crate::{Drawing, EntityStore, Lineweight};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -999,6 +999,29 @@ pub struct VportTile {
 pub struct VportConfig {
     pub name: String,
     pub tiles: Vec<VportTile>,
+}
+
+impl Drawing {
+    /// The saved model view's twist and centre (DXF VPORT groups 51 and 12/22 of
+    /// the `*Active` configuration's first tile), for plotting model space in its
+    /// saved view as AutoCAD does. `None` when there is no `*Active` tile or its twist does
+    /// not turn the view (see [`Drawing::model_plot_twist`]); an untiled Model tab keeps its
+    /// twist in that lone tile.
+    pub fn active_model_view_twist(&self) -> Option<(f64, Vec2)> {
+        let tile = self.vports.iter().find(|c| c.is_active()).and_then(|c| c.tiles.first())?;
+        Self::model_plot_twist(tile.twist, tile.center)
+    }
+
+    /// A model-space plot's twist and centre, when the twist turns the view: finite values, the
+    /// twist reduced modulo a full turn with 0 (or 2π) meaning no twist.
+    pub fn model_plot_twist(twist: f64, center: Vec2) -> Option<(f64, Vec2)> {
+        if !twist.is_finite() || !center.is_finite() {
+            return None;
+        }
+        // Reduced modulo a full turn: 2*pi (or 1e-15) is no twist, not a twist path.
+        let t = twist.rem_euclid(std::f64::consts::TAU);
+        (t > 1e-9 && (std::f64::consts::TAU - t) > 1e-9).then_some((t, center))
+    }
 }
 
 impl VportConfig {
