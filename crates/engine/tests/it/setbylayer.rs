@@ -362,7 +362,6 @@ fn a_typed_run_picked_inside_refedit_does_not_outlive_that_edit() {
     s.set_selection(vec![host]);
     s.start("setbylayer").unwrap();
     s.input(cadcraft_engine::Input::Enter).unwrap();
-    s.input(cadcraft_engine::Input::Enter).unwrap();
     assert!(s.prompt_text().contains("Include blocks?"), "{}", s.prompt_text());
     assert!(s.prompt_text().contains("every instance"), "{}", s.prompt_text());
     s.execute("refclose", &json!({ "option": "discard" })).unwrap();
