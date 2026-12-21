@@ -416,11 +416,72 @@ mod tests {
         assert_eq!(run(args, &mut out, &mut err), 0, "{}", String::from_utf8_lossy(&err));
         let lines: Vec<&str> = std::str::from_utf8(&out).unwrap().lines().collect();
         assert_eq!(lines.len(), 65, "one JSON line per command result: {}", String::from_utf8_lossy(&err));
-        assert!(lines.iter().all(|l| serde_json::from_str::<serde_json::Value>(l).is_ok()), "stdout must be JSON lines");
+        let handles: Vec<cadcraft_engine::doc::Handle> = lines
+            .iter()
+            .map(|l| {
+                let v: serde_json::Value = serde_json::from_str(l).expect("stdout must be JSON lines");
+                cadcraft_engine::doc::Handle::parse_hex(v["handles"][0].as_str().expect("handle string")).expect("valid handle")
+            })
+            .collect();
+        let doc = cadcraft_io::read(&std::fs::read(&dxf).unwrap(), "many.dxf").unwrap();
+        for (i, h) in handles.iter().enumerate() {
+            let e = doc.entity(*h).unwrap_or_else(|| panic!("missing handle {h:?} for entry {i}"));
+            let cadcraft_engine::doc::EntityKind::Line(l) = &e.kind else {
+                panic!("entry {i} ({h:?}) is not a Line: {:?}", e.kind);
+            };
+            let x = f64::from(i as u32);
+            assert!((l.a.x - x).abs() < 1e-9 && l.a.y.abs() < 1e-9, "entry {i} start {:?} != ({x}, 0)", l.a);
+            assert!((l.b.x - x).abs() < 1e-9 && (l.b.y - 1.0).abs() < 1e-9, "entry {i} end {:?} != ({x}, 1)", l.b);
+        }
         let mut info = Vec::new();
         assert_eq!(run(["info", dxf.to_str().unwrap(), "--compact"], &mut info, &mut Vec::new()), 0);
         let v: serde_json::Value = serde_json::from_slice(&info).unwrap();
         assert_eq!(v["counts"]["Line"].as_u64(), Some(65), "{v}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn commands_file_cannot_be_overwritten_by_save_or_export() {
+        let dir = scratch_dir("commands-no-overwrite");
+        let cmds = dir.join("commands.json");
+        let body = br#"[{"command":"line","params":{"points":[[0,0],[1,0]]}}]"#;
+        std::fs::write(&cmds, body).unwrap();
+        let sub = dir.join("sub");
+        std::fs::create_dir_all(&sub).unwrap();
+        let rel = sub.join("..").join("commands.json");
+        let alias = dir.join("alias.json");
+        std::fs::hard_link(&cmds, &alias).unwrap();
+        let cmds_s = cmds.to_str().unwrap();
+        let rel_s = rel.to_str().unwrap();
+        let alias_s = alias.to_str().unwrap();
+
+        #[cfg(unix)]
+        let sym = dir.join("sym.json");
+        #[cfg(unix)]
+        let sym_s = {
+            std::os::unix::fs::symlink(&cmds, &sym).unwrap();
+            sym.to_str().unwrap().to_string()
+        };
+        let cases: Vec<Vec<&str>> = vec![
+            vec!["run", "--commands", cmds_s, "--save", cmds_s],
+            vec!["run", "--commands", cmds_s, "--export", cmds_s],
+            vec!["run", "--commands", cmds_s, "--save", cmds_s, "--in-place"],
+            vec!["run", "--commands", cmds_s, "--export", cmds_s, "--in-place"],
+            vec!["run", "--commands", cmds_s, "--save", rel_s],
+            vec!["run", "--commands", cmds_s, "--export", alias_s],
+            #[cfg(unix)]
+            vec!["run", "--commands", cmds_s, "--save", &sym_s],
+        ];
+
+        for args in cases {
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            assert_eq!(run(args.clone(), &mut out, &mut err), 2, "{args:?}");
+            let msg = String::from_utf8_lossy(&err);
+            assert!(msg.contains("--commands"), "missing --commands in stderr for {args:?}: {msg}");
+            assert!(out.is_empty(), "{args:?}");
+            assert_eq!(std::fs::read(&cmds).unwrap(), body, "{args:?}");
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

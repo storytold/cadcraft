@@ -481,6 +481,9 @@ enum UsageError {
     /// The output is one of the input files, so writing it would replace the original.
     #[error("{} is an input file, so the result would replace the original: choose another output, or pass --in-place to overwrite it", .0.display())]
     OutIsInput(PathBuf),
+    /// The output is the `--commands` file, which is never a drawing target (even with `--in-place`).
+    #[error("{} is the --commands input file, so the result would overwrite it: choose another output", .0.display())]
+    OutIsCommands(PathBuf),
     /// The automation roots confine the headless server; a running app enforces its own access.
     #[error(
         "--automation-read-root and --automation-write-root confine the headless MCP server; a running app enforces its own file access (not yet available: see issue #1585)"
@@ -496,6 +499,7 @@ impl UsageError {
             | Self::BackgroundNeedsSvg { .. }
             | Self::BackgroundNeedsOutput
             | Self::OutIsInput(_)
+            | Self::OutIsCommands(_)
             | Self::AutomationRootsNeedHeadless => ErrorKind::ArgumentConflict,
         };
         cmd.error(kind, self)
@@ -595,16 +599,25 @@ fn roots_need_headless(cli: &Cli) -> Option<UsageError> {
         .then_some(UsageError::AutomationRootsNeedHeadless)
 }
 
-/// An output that is the same file as an input, without `--in-place`. An output that doesn't exist
-/// can't be an input, and an I/O error in the comparison is left to the open or write that follows.
+/// An output that is the same file as an input (without `--in-place`), or the `--commands` file
+/// (never overwritable, even with `--in-place`). An output that doesn't exist can't be an input,
+/// and an I/O error in the comparison is left to the open or write that follows.
 fn out_is_input(cli: &Cli) -> Option<UsageError> {
     let same = |input: &Path, out: &Path| out.exists() && same_file::is_same_file(input, out).unwrap_or(false);
     match &cli.command {
         Command::Convert(c) if !c.in_place && same(&c.input, &c.output) => Some(UsageError::OutIsInput(c.output.clone())),
-        Command::Run(r) if !r.in_place => {
-            let inputs = r.drawings.iter().filter_map(|d| if let Drawing::File(f) = d { Some(f) } else { None });
-            let inputs: Vec<&PathBuf> = inputs.collect();
-            [&r.save, &r.export].into_iter().flatten().find(|out| inputs.iter().any(|i| same(i, out))).map(|out| UsageError::OutIsInput(out.clone()))
+        Command::Run(r) => {
+            let outs = [&r.save, &r.export];
+            if let Some(cmds) = &r.commands
+                && let Some(out) = outs.into_iter().flatten().find(|out| same(cmds, out))
+            {
+                return Some(UsageError::OutIsCommands(out.clone()));
+            }
+            if !r.in_place {
+                let inputs: Vec<&PathBuf> = r.drawings.iter().filter_map(|d| if let Drawing::File(f) = d { Some(f) } else { None }).collect();
+                return outs.into_iter().flatten().find(|out| inputs.iter().any(|i| same(i, out))).map(|out| UsageError::OutIsInput(out.clone()));
+            }
+            None
         }
         _ => None,
     }
