@@ -59,6 +59,10 @@ pub struct RasterOptions {
     pub background: Rgb,
     /// Line width in pixels for zero-lineweight lines.
     pub hairline: f32,
+    /// Scale for point marks (1.5px squares at scale 1): a supersampled plot
+    /// passes its factor here so marks keep their final size after downscale,
+    /// independent of any caller's hairline width.
+    pub point_scale: f32,
     /// Pixels per mm for lineweights (0 = ignore lineweights).
     pub px_per_mm: f32,
     pub antialias: bool,
@@ -71,7 +75,7 @@ impl RasterOptions {
 
 impl Default for RasterOptions {
     fn default() -> Self {
-        RasterOptions { background: Self::DARK_BACKGROUND, hairline: 1.0, px_per_mm: 0.0, antialias: true }
+        RasterOptions { background: Self::DARK_BACKGROUND, hairline: 1.0, point_scale: 1.0, px_per_mm: 0.0, antialias: true }
     }
 }
 
@@ -146,9 +150,13 @@ pub fn render(list: &DisplayList, view: &View, o: &RasterOptions) -> Option<Pixm
             Kind::Point => {
                 if let Some(q) = pts.first() {
                     let (x, y) = view.to_screen(*q);
+                    // A device-pixel mark: it scales with point_scale (a supersampled
+                    // plot passes its factor, and the mark survives the downscale at
+                    // its intended 1.5 final pixels).
+                    let s = f64::from(o.point_scale.max(1.0));
                     // Filled as a path: tiny-skia's anti-aliased `fill_rect` trips a debug
                     // assertion on rects under two pixels wide whose sides both fall mid-pixel.
-                    if let Some(r) = tiny_skia::Rect::from_xywh(x - 0.5, y - 0.5, 1.5, 1.5) {
+                    if let Some(r) = tiny_skia::Rect::from_xywh(x - 0.5 * s as f32, y - 0.5 * s as f32, 1.5 * s as f32, 1.5 * s as f32) {
                         pm.fill_path(&PathBuilder::from_rect(r), &paint, FillRule::Winding, Transform::identity(), None);
                     }
                 }
@@ -262,6 +270,35 @@ pub fn blank_outside_pixels(pm: &mut Pixmap, top_left: (f64, f64), bottom_right:
     for (r, line) in pm.data_mut().chunks_exact_mut(stride.max(4)).enumerate() {
         for (c, px) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             if r < y0 || r >= y1 || c < x0 || c >= x1 {
+                px.copy_from_slice(&[255, 255, 255, 255]);
+            }
+        }
+    }
+}
+
+/// Blank (white) everything outside `poly` (image coordinates, y down, vertices in order
+/// around the polygon; even-odd rule, sampled at pixel centres). A plot window turned by a
+/// view twist becomes a parallelogram on the sheet: blanking to its bounding box would
+/// keep what lies past its slanted edges.
+pub fn blank_outside_polygon(pm: &mut Pixmap, poly: &[Vec2]) {
+    if poly.len() < 3 {
+        return;
+    }
+    let stride = pm.width() as usize * 4;
+    let mut xs: Vec<f64> = Vec::with_capacity(poly.len());
+    for (r, line) in pm.data_mut().chunks_exact_mut(stride.max(4)).enumerate() {
+        let y = r as f64 + 0.5;
+        xs.clear();
+        for i in 0..poly.len() {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            if (a.y <= y) != (b.y <= y) && b.y != a.y {
+                xs.push(a.x + (y - a.y) * (b.x - a.x) / (b.y - a.y));
+            }
+        }
+        xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        for (c, px) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let x = c as f64 + 0.5;
+            if !xs.chunks(2).any(|s| s.len() == 2 && x >= s[0] && x < s[1]) {
                 px.copy_from_slice(&[255, 255, 255, 255]);
             }
         }
@@ -405,4 +442,31 @@ pub fn encode_png(pixmap: &Pixmap) -> Option<Vec<u8>> {
 /// Render and encode as PNG.
 pub fn render_png(list: &DisplayList, view: &View, o: &RasterOptions) -> Option<Vec<u8>> {
     encode_png(&render(list, view, o)?)
+}
+
+/// Box-downscale `pm` (rendered at `ss` times `w` x `h`) to `w` x `h`, averaging
+/// each `ss` x `ss` block (premultiplied channels). Returns `pm` cloned when the
+/// output pixmap cannot be allocated.
+pub fn downscale_box(pm: &Pixmap, w: u32, h: u32, ss: u32) -> Pixmap {
+    let Some(mut out) = Pixmap::new(w, h) else { return pm.clone() };
+    let (sw, n) = (pm.width(), f64::from(ss * ss));
+    let (src, dst) = (pm.data(), out.data_mut());
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0u32; 4];
+            for dy in 0..ss {
+                for dx in 0..ss {
+                    let i = (((y * ss + dy) * sw + (x * ss + dx)) * 4) as usize;
+                    for (c, a) in acc.iter_mut().enumerate() {
+                        *a += u32::from(src[i + c]);
+                    }
+                }
+            }
+            let o = ((y * w + x) * 4) as usize;
+            for (c, a) in acc.iter().enumerate() {
+                dst[o + c] = ((*a as f64 + n / 2.0) / n) as u8;
+            }
+        }
+    }
+    out
 }
