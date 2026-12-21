@@ -140,7 +140,8 @@ fn drawn_geometry<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>,
             })
             .collect();
         let text = text_outlines_of(d, e, view);
-        hit_geom_cache::Hit { list: hit_geom_cache::fills_only(list), polys, bounds, text }
+        let (list, image_tris) = hit_geom_cache::fills_only(list);
+        hit_geom_cache::Hit { list, image_tris, polys, bounds, text }
     })
 }
 
@@ -190,7 +191,9 @@ fn insert_geometry(d: &Drawing, e: &Entity, tol: f64, frozen: &[String]) -> std:
             frozen,
         );
         let text = text_outlines_of(d, e, &ViewportBounds::new(frozen));
-        hit_geom_cache::Hit { polys: insert_polylines(&list), list: hit_geom_cache::fills_only(list), bounds: Bounds2::EMPTY, text }
+        let polys = insert_polylines(&list);
+        let (list, image_tris) = hit_geom_cache::fills_only(list);
+        hit_geom_cache::Hit { list, image_tris, polys, bounds: Bounds2::EMPTY, text }
     })
 }
 
@@ -231,16 +234,19 @@ fn insert_polylines(list: &cadcraft_render::DisplayList) -> hit_geom_cache::Poly
 ///
 /// An entry is reused only while the object itself (compared by value), how it draws where it
 /// is (an annotative object draws 1:1 in a layout and at the annotation scale in model space,
-/// [`Drawing::anno_draw`]), the tolerance and the context it is drawn in are unchanged: the frozen
+/// [`Drawing::anno_draw`]; a dimension's text scales by a negative DIMLFAC only in a layout), the
+/// tolerance and the context it is drawn in are unchanged: the frozen
 /// layers, every block definition (by identity, as [`crate::spatial`] keys its index), the loaded
 /// images (by identity), the hidden objects, the header, the drawing tables the renderer reads and
 /// the fonts installed and substituted. A stale entry can therefore never be returned, whatever
 /// made the change (a command, a prompt, undo, a script, a font setting). The context is compared
 /// once per [`scope`] (one pick or selection) rather than once per object; outside a scope it is
-/// compared on every call. It refers to the block definitions and images without keeping them
-/// alive, so a closed drawing's are freed.
+/// compared on every call. It refers to the block definitions and loaded images without keeping
+/// them alive, and keeps no image's pixels ([`Hit::image_tris`]), so a closed drawing's are
+/// freed. An object too large to keep is drawn once per scope, as before the cache, not once
+/// per test of it.
 mod hit_geom_cache {
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::collections::{BTreeSet, HashMap};
     use std::marker::PhantomData;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -253,12 +259,17 @@ mod hit_geom_cache {
     use cadcraft_geom::{Bounds2, Vec2};
     use cadcraft_render::DisplayList;
 
-    /// An object's hit geometry: the fills and images drawn of it ([`fills_only`]), the polylines
-    /// it is hit along (worked out from what is drawn, fills by their outlines), its box when that
-    /// is kept with it (`EMPTY` when not) and the boxes around its text
-    /// (`super::text_outlines_of`).
+    /// An object's hit geometry: the fills drawn of it ([`fills_only`]), the part of each image it
+    /// shows, the polylines it is hit along (worked out from what is drawn, fills by their
+    /// outlines), its box when that is kept with it (`EMPTY` when not) and the boxes around its
+    /// text (`super::text_outlines_of`).
     pub(super) struct Hit {
         pub list: DisplayList,
+        /// Triangles (three points each) covering what its images show
+        /// (`super::shown_image_tris`): where they are is all a hit test reads of an image, so
+        /// their pixels, which can run to hundreds of megabytes and belong to the drawing, are not
+        /// kept.
+        pub image_tris: Vec<Vec2>,
         pub polys: Polylines,
         pub bounds: Bounds2,
         pub text: Vec<Vec<Vec2>>,
@@ -302,17 +313,28 @@ mod hit_geom_cache {
     }
 
     /// What a hit test reads of a display list once the polylines are worked out from it: its
-    /// fills (by their triangles) and images. Its lines, already in the polylines, are dropped
-    /// rather than kept twice.
-    pub(super) fn fills_only(mut list: DisplayList) -> DisplayList {
+    /// fills (by their triangles), and the triangles covering what its images show ([`Hit::image_tris`]).
+    /// Its lines, already in the polylines, are dropped rather than kept twice, and its images'
+    /// pixels are not kept at all.
+    pub(super) fn fills_only(mut list: DisplayList) -> (DisplayList, Vec<Vec2>) {
         use cadcraft_render::Kind;
-        list.prims.retain(|p| matches!(p.kind, Kind::Tris | Kind::Mask | Kind::Image { .. }));
+        let images = list
+            .prims
+            .iter()
+            .filter_map(|p| match p.kind {
+                Kind::Image { index } => list.images.get(index as usize),
+                _ => None,
+            })
+            .flat_map(super::shown_image_tris)
+            .collect();
+        list.prims.retain(|p| matches!(p.kind, Kind::Tris | Kind::Mask));
         list.prims.shrink_to_fit();
         list.verts = Vec::new();
+        list.images = Vec::new();
         list.prim_layers = Vec::new();
         list.texts = Vec::new();
         list.pens = Vec::new();
-        list
+        (list, images)
     }
 
     impl std::ops::Deref for Hit {
@@ -342,7 +364,7 @@ mod hit_geom_cache {
             + size_of_val(&*l.prim_layers)
             + size_of_val(&*l.texts)
             + size_of_val(&*l.pens);
-        let polys = size_of_val(&*h.polys.pts) + size_of_val(&*h.polys.ends);
+        let polys = size_of_val(&*h.polys.pts) + size_of_val(&*h.polys.ends) + size_of_val(&*h.image_tris);
         let text = h.text.iter().map(|p| size_of::<Vec<Vec2>>() + size_of_val(&**p)).sum::<usize>();
         entity + list + polys + text
     }
@@ -415,10 +437,28 @@ mod hit_geom_cache {
     struct Cache {
         context: Context,
         generation: u64,
-        entries: HashMap<(Handle, u64), (Entity, AnnoDraw, Arc<Hit>, usize)>,
+        entries: HashMap<(Handle, u64), Entry>,
         bytes: usize,
     }
 
+    /// One object's geometry and what it was built from besides the context: the object, how it
+    /// draws where it is ([`Drawing::anno_draw`]) and whether that is a layout (a dimension's
+    /// text scales by a negative DIMLFAC only there), compared on each lookup.
+    struct Entry {
+        entity: Entity,
+        anno: AnnoDraw,
+        paper: bool,
+        hit: Arc<Hit>,
+        bytes: usize,
+    }
+
+    impl Entry {
+        fn is_for(&self, e: &Entity, anno: &AnnoDraw, paper: bool) -> bool {
+            self.anno == *anno && self.paper == paper && self.entity == *e
+        }
+    }
+
+    #[cfg(not(test))]
     static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
     static GENERATION: AtomicU64 = AtomicU64::new(0);
 
@@ -426,6 +466,11 @@ mod hit_geom_cache {
         /// The drawing (address), frozen layers (address, length) of the open [`scope`], and the
         /// generation once a lookup in it has checked the context.
         static CURRENT: Cell<Option<(usize, usize, usize, Option<u64>)>> = const { Cell::new(None) };
+        /// In the open [`scope`], the last object too large to keep ([`MAX_ENTRY_BYTES`]), with
+        /// its tolerance: a pick reads an object's polylines and then its text boxes, and a
+        /// window its polylines and then its fills, so without it such an object was drawn two or
+        /// three times per cursor move. Dropped with the scope.
+        static LARGE: RefCell<Option<((u64, (Handle, u64)), Entry)>> = const { RefCell::new(None) };
     }
 
     #[cfg(test)]
@@ -434,8 +479,21 @@ mod hit_geom_cache {
         pub(super) static COMPARISONS: Cell<usize> = const { Cell::new(0) };
     }
 
+    #[cfg(not(test))]
     fn lock() -> std::sync::MutexGuard<'static, Option<Cache>> {
         CACHE.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    thread_local! {
+        /// Tests run on parallel threads: each has a cache of its own, so no other test can
+        /// start it over between two lookups (and a test pass because its entry was dropped).
+        static CACHE: &'static Mutex<Option<Cache>> = Box::leak(Box::new(Mutex::new(None)));
+    }
+
+    #[cfg(test)]
+    fn lock() -> std::sync::MutexGuard<'static, Option<Cache>> {
+        CACHE.with(|c| *c).lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The generation of the cache that holds geometry for `d` seen through `frozen`, starting
@@ -458,6 +516,7 @@ mod hit_geom_cache {
     /// drawing with thousands of blocks that comparison is most of a pick).
     pub(super) struct Scope<'a> {
         previous: Option<(usize, usize, usize, Option<u64>)>,
+        previous_large: Option<((u64, (Handle, u64)), Entry)>,
         _drawing: PhantomData<&'a Drawing>,
         /// It restores its thread's scope when dropped, so it stays on that thread.
         _thread: PhantomData<*const ()>,
@@ -465,12 +524,13 @@ mod hit_geom_cache {
 
     pub(super) fn scope<'a>(d: &'a Drawing, frozen: &'a [String]) -> Scope<'a> {
         let current = (std::ptr::from_ref(d) as usize, frozen.as_ptr() as usize, frozen.len(), None);
-        Scope { previous: CURRENT.replace(Some(current)), _drawing: PhantomData, _thread: PhantomData }
+        Scope { previous: CURRENT.replace(Some(current)), previous_large: LARGE.take(), _drawing: PhantomData, _thread: PhantomData }
     }
 
     impl Drop for Scope<'_> {
         fn drop(&mut self) {
             CURRENT.set(self.previous);
+            LARGE.set(self.previous_large.take());
         }
     }
 
@@ -488,19 +548,32 @@ mod hit_geom_cache {
         };
         let key = (e.handle, tol.to_bits());
         let anno = d.anno_draw(e);
+        let paper = d.space_of(e.handle).is_some_and(|s| s.is_paper());
         if let Some(c) = lock().as_ref()
             && c.generation == generation
-            && let Some((cached, cached_anno, list, _)) = c.entries.get(&key)
-            && *cached_anno == anno
-            && cached == e
+            && let Some(entry) = c.entries.get(&key)
+            && entry.is_for(e, &anno, paper)
         {
-            return list.clone();
+            return entry.hit.clone();
+        }
+        // In a scope, an object too large to keep that was just drawn ([`LARGE`]).
+        let in_scope = CURRENT.get().is_some_and(|(d_at, f_at, f_len, _)| (d_at, f_at, f_len) == here);
+        let large_key = (generation, key);
+        if in_scope
+            && let Some(hit) = LARGE.with_borrow(|l| {
+                l.as_ref().filter(|(k, entry)| *k == large_key && entry.is_for(e, &anno, paper)).map(|(_, entry)| entry.hit.clone())
+            })
+        {
+            return hit;
         }
         // Build outside the lock so other threads aren't blocked.
-        let list = Arc::new(build());
-        let size = bytes(e, &list);
+        let hit = Arc::new(build());
+        let size = bytes(e, &hit);
         if size > MAX_ENTRY_BYTES {
-            return list;
+            if in_scope {
+                LARGE.set(Some((large_key, Entry { entity: e.clone(), anno, paper, hit: hit.clone(), bytes: size })));
+            }
+            return hit;
         }
         if let Some(c) = lock().as_mut()
             && c.generation == generation
@@ -509,12 +582,12 @@ mod hit_geom_cache {
                 c.entries.clear();
                 c.bytes = 0;
             }
-            if let Some((_, _, _, old)) = c.entries.insert(key, (e.clone(), anno, list.clone(), size)) {
-                c.bytes -= old;
+            if let Some(old) = c.entries.insert(key, Entry { entity: e.clone(), anno, paper, hit: hit.clone(), bytes: size }) {
+                c.bytes -= old.bytes;
             }
             c.bytes += size;
         }
-        list
+        hit
     }
 }
 
@@ -537,11 +610,10 @@ fn shown_image_tris(img: &cadcraft_render::DImage) -> Vec<Vec2> {
 /// layout viewport that freezes the layers in `frozen` draws of it ([`insert_geometry`]).
 fn insert_fill_hits_box(d: &Drawing, e: &Entity, bx: &Bounds2, tol: f64, frozen: &[String]) -> bool {
     let list = insert_geometry(d, e, tol, frozen);
+    if !cadcraft_render::clip::clip_triangles(&list.image_tris, bx).is_empty() {
+        return true;
+    }
     list.prims.iter().any(|p| {
-        if let cadcraft_render::Kind::Image { index } = p.kind {
-            let Some(img) = list.images.get(index as usize) else { return false };
-            return !cadcraft_render::clip::clip_triangles(&shown_image_tris(img), bx).is_empty();
-        }
         if !matches!(p.kind, cadcraft_render::Kind::Tris | cadcraft_render::Kind::Mask) {
             return false;
         }
@@ -3162,7 +3234,7 @@ mod hit_geom_cache_tests {
             assert_eq!(select(&d), 50, "{name}");
             hit_geom_cache::COMPARISONS.set(0);
             assert_eq!(select(&d), 50, "{name}");
-            assert!(hit_geom_cache::COMPARISONS.get() <= 1, "{name}: {} comparisons", hit_geom_cache::COMPARISONS.get());
+            assert_eq!(hit_geom_cache::COMPARISONS.get(), 1, "{name}: comparisons");
         }
     }
 
@@ -3258,6 +3330,33 @@ mod hit_geom_cache_tests {
         }
     }
 
+    /// The cache keeps where a block's image is, not its pixels: a crossing box inside the image
+    /// still takes the reference from cached geometry, and the pixels go with the drawing.
+    #[test]
+    fn cached_insert_geometry_keeps_no_pixels() {
+        let mut d = Drawing::new_metric();
+        let mut blk = Block::new("PHOTO");
+        let image = cadcraft_doc::Image {
+            u: Vec3::new(1.0, 0.0, 0.0),
+            v: Vec3::new(0.0, 1.0, 0.0),
+            size: Vec2::new(10.0, 10.0),
+            path: "photo.png".into(),
+            ..Default::default()
+        };
+        blk.entities.push(Entity::new(Handle(1_000_002), EntityKind::Image(image)));
+        d.blocks.insert("PHOTO".into(), Arc::new(blk));
+        let pixels = Arc::new(cadcraft_doc::Raster::new(2, 2, vec![255; 16]).unwrap());
+        d.rasters.insert("photo.png", pixels.clone());
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Insert(Insert { block: "PHOTO".into(), ..Default::default() })).unwrap();
+        let inside = Bounds2::from_points([Vec2::new(4.0, 4.0), Vec2::new(6.0, 6.0)]);
+        for _ in 0..2 {
+            assert_eq!(select_window(&d, &Space::Model, inside, true), vec![h], "crossing inside the image");
+        }
+        let pixels = Arc::downgrade(&{ pixels });
+        drop(d);
+        assert!(pixels.upgrade().is_none(), "the image's pixels are freed with the drawing");
+    }
+
     /// Geometry read while a block reference was hidden (HIDEOBJECTS draws nothing of it) is not
     /// reused once it is shown again.
     #[test]
@@ -3282,7 +3381,7 @@ mod hit_geom_cache_tests {
         let builds = std::cell::Cell::new(0);
         let build = || {
             builds.set(builds.get() + 1);
-            hit_geom_cache::Hit { list: Default::default(), polys: Default::default(), bounds: Bounds2::EMPTY, text: Vec::new() }
+            hit_geom_cache::Hit { list: Default::default(), image_tris: Vec::new(), polys: Default::default(), bounds: Bounds2::EMPTY, text: Vec::new() }
         };
         let _ = hit_geom_cache::get(&d, &e, 0.1, &[], build);
         cadcraft_fonts::ttf::register("hit-geom-cache-test.ttf", Vec::new());
@@ -3304,11 +3403,46 @@ mod hit_geom_cache_tests {
         let builds = std::cell::Cell::new(0);
         let build = || {
             builds.set(builds.get() + 1);
-            hit_geom_cache::Hit { list: Default::default(), polys: Default::default(), bounds: Bounds2::EMPTY, text: Vec::new() }
+            hit_geom_cache::Hit { list: Default::default(), image_tris: Vec::new(), polys: Default::default(), bounds: Bounds2::EMPTY, text: Vec::new() }
         };
-        let _ = hit_geom_cache::get(&d, &large, 0.1, &[], build);
-        let _ = hit_geom_cache::get(&d, &large, 0.1, &[], build);
+        let frozen: Vec<String> = Vec::new();
+        let _ = hit_geom_cache::get(&d, &large, 0.1, &frozen, build);
+        let _ = hit_geom_cache::get(&d, &large, 0.1, &frozen, build);
         assert_eq!(builds.get(), 2, "a 10 MB object is drawn each time");
+
+        // In one pick or selection (a scope) it is drawn once, however often it is tested (its
+        // polylines, then its text boxes or fills), and not kept after.
+        builds.set(0);
+        {
+            let _scope = hit_geom_cache::scope(&d, &frozen);
+            for _ in 0..3 {
+                let _ = hit_geom_cache::get(&d, &large, 0.1, &frozen, build);
+            }
+        }
+        assert_eq!(builds.get(), 1, "drawn once in a scope");
+        let _ = hit_geom_cache::get(&d, &large, 0.1, &frozen, build);
+        assert_eq!(builds.get(), 2, "dropped with the scope");
+    }
+
+    /// An object moved from model space into a layout unchanged (its handle kept) is drawn again
+    /// there: a dimension's text scales by a negative DIMLFAC only in a layout.
+    #[test]
+    fn cached_geometry_follows_a_move_to_a_layout() {
+        let mut d = Drawing::new_metric();
+        let h = d.add(&Space::Model, Common::default(), EntityKind::Line(Line { a: Vec3::ZERO, b: Vec3::new(1.0, 0.0, 0.0) })).unwrap();
+        let builds = std::cell::Cell::new(0);
+        let build = || {
+            builds.set(builds.get() + 1);
+            hit_geom_cache::Hit { list: Default::default(), image_tris: Vec::new(), polys: Default::default(), bounds: Bounds2::EMPTY, text: Vec::new() }
+        };
+        let e = d.entity(h).unwrap().clone();
+        let _ = hit_geom_cache::get(&d, &e, 0.1, &[], build);
+        let _ = hit_geom_cache::get(&d, &e, 0.1, &[], build);
+        assert_eq!(builds.get(), 1, "kept");
+        let moved = d.model.remove(h).unwrap();
+        d.layouts.first_mut().expect("a layout").entities.push((*moved).clone());
+        let _ = hit_geom_cache::get(&d, &e, 0.1, &[], build);
+        assert_eq!(builds.get(), 2, "drawn again in the layout");
     }
 
     /// A dimension is picked from cached geometry too: it follows the dimension when it moves and
