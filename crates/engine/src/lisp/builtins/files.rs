@@ -15,6 +15,8 @@ pub struct LispFile {
     /// The last of `lines` had no terminator in the file, so `read-char` gives no 10 after it.
     pub unterminated: bool,
     pub text: String,
+    /// How much (bytes) of `text` a failed `close` of an append stream already put in the file.
+    pub written: usize,
 }
 
 /// The lines of a file's text, ended by LF or CRLF (a lone CR is data), and whether the last of
@@ -51,7 +53,8 @@ pub(super) fn open(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError> 
             return Err(LispError::new(format!("bad argument value: file mode {mode}")));
         }
     };
-    let mut f = LispFile { path: path.clone(), writing, append, lines: Default::default(), pos: 0, unterminated: false, text: String::new() };
+    let mut f =
+        LispFile { path: path.clone(), writing, append, lines: Default::default(), pos: 0, unterminated: false, text: String::new(), written: 0 };
     if !writing {
         match read_text_file(&path) {
             Some(t) => {
@@ -78,11 +81,20 @@ pub(super) fn close(ctx: &mut Ctx<'_>, a: Vec<Value>) -> Result<Flow, LispError>
     let Value::File(id) = a[0] else {
         return Err(LispError::bad_arg("streamp", &a[0]));
     };
-    let Some(f) = ctx.env.files.remove(&id) else {
+    let Some(mut f) = ctx.env.files.remove(&id) else {
         return Err(LispError::bad_arg("streamp", &a[0]));
     };
-    if f.writing {
-        write_text_file(&f.path, &f.text, f.append);
+    if f.writing
+        && let Err((written, e)) = write_text_file(&f.path, &f.text.as_bytes()[f.written..], f.append)
+    {
+        // Keep the stream so the buffered output is not lost and CLOSE can be retried. An append
+        // stream already put `written` bytes in the file, so the retry resumes after them.
+        if f.append {
+            f.written += written;
+        }
+        let msg = format!("cannot write file {}: {e}", f.path);
+        ctx.env.files.insert(id, f);
+        return Err(LispError::new(msg));
     }
     Ok(Flow::Value(Value::Nil))
 }
@@ -146,12 +158,13 @@ fn can_write(_path: &str) -> bool {
     false
 }
 
-/// Write or append `text`, doing nothing when the automation roots refuse the path.
+/// Write or append `bytes`, doing nothing when the automation roots refuse the path. On failure the
+/// error comes with the number of bytes already written to the file.
 #[cfg(not(target_arch = "wasm32"))]
-fn write_text_file(path: &str, text: &str, append: bool) {
+fn write_text_file(path: &str, bytes: &[u8], append: bool) -> Result<(), (usize, std::io::Error)> {
     use std::io::Write;
     if crate::file_access::check_write(path).is_err() {
-        return;
+        return Ok(());
     }
     // Opened without blocking and without truncating, so a FIFO with no reader fails at once
     // instead of stalling the interpreter; only a regular file is then truncated and written.
@@ -163,16 +176,29 @@ fn write_text_file(path: &str, text: &str, append: bool) {
         use std::os::unix::fs::OpenOptionsExt;
         o.custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW);
     }
-    if let Ok(mut f) = o.open(path)
-        && f.metadata().is_ok_and(|m| m.is_file())
-        && (append || f.set_len(0).is_ok())
-    {
-        let _ = f.write_all(text.as_bytes());
+    let mut f = o.open(path).map_err(|e| (0, e))?;
+    if !f.metadata().is_ok_and(|m| m.is_file()) {
+        return Ok(());
     }
+    if !append {
+        f.set_len(0).map_err(|e| (0, e))?;
+    }
+    let mut done = 0;
+    while done < bytes.len() {
+        match f.write(&bytes[done..]) {
+            Ok(0) => return Err((done, std::io::ErrorKind::WriteZero.into())),
+            Ok(n) => done += n,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(e) => return Err((done, e)),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(target_arch = "wasm32")]
-fn write_text_file(_path: &str, _text: &str, _append: bool) {}
+fn write_text_file(_path: &str, _bytes: &[u8], _append: bool) -> Result<(), (usize, std::io::Error)> {
+    Ok(())
+}
 
 /// A file or a folder: routines test whether a module is installed with `(findfile "module/.")`.
 /// Outside the automation roots the answer is no.
@@ -201,13 +227,13 @@ mod tests {
         let fifo = dir.join("pipe");
         assert!(std::process::Command::new("mkfifo").arg(&fifo).status().unwrap().success());
         let started = std::time::Instant::now();
-        write_text_file(fifo.to_str().unwrap(), "x", false);
+        assert!(write_text_file(fifo.to_str().unwrap(), b"x", false).is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
         let f = dir.join("f.txt");
         std::fs::write(&f, "long old text").unwrap();
-        write_text_file(f.to_str().unwrap(), "new", false);
+        write_text_file(f.to_str().unwrap(), b"new", false).unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "new");
-        write_text_file(f.to_str().unwrap(), "+", true);
+        write_text_file(f.to_str().unwrap(), b"+", true).unwrap();
         assert_eq!(std::fs::read_to_string(&f).unwrap(), "new+");
         std::fs::remove_dir_all(&dir).ok();
     }
@@ -222,8 +248,8 @@ mod tests {
         std::fs::write(&target, "precious").unwrap();
         let link = dir.join("link.txt");
         std::os::unix::fs::symlink(&target, &link).unwrap();
-        write_text_file(link.to_str().unwrap(), "evil", false);
-        write_text_file(link.to_str().unwrap(), "evil", true);
+        write_text_file(link.to_str().unwrap(), b"evil", false).unwrap_err();
+        write_text_file(link.to_str().unwrap(), b"evil", true).unwrap_err();
         assert_eq!(std::fs::read_to_string(&target).unwrap(), "precious");
         std::fs::remove_dir_all(&dir).ok();
     }

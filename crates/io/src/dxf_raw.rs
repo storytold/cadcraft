@@ -129,9 +129,9 @@ fn handle(s: &str) -> Option<Handle> {
     Handle::parse_hex(s).filter(|h| h.0 != 0)
 }
 
-/// Group codes whose values are handles of other objects (DXF Reference, group code ranges).
+/// Group codes whose values are handles of other objects ([`cadcraft_doc::foreign::is_handle_group`]).
 pub(crate) fn is_pointer(code: i32) -> bool {
-    matches!(code, 320..=369 | 390..=399 | 480..=481 | 1005)
+    cadcraft_doc::foreign::is_handle_group(code)
 }
 
 /// The records of a run of tags: (type, index of the record's `0` group, groups after it).

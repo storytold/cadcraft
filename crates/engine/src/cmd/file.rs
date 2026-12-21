@@ -678,14 +678,26 @@ pub(crate) fn open_bytes(s: &mut Session, bytes: &[u8], name: &str, path: Option
     Ok(add_read(s, drawing, binary_dxf, &name, path, disk))
 }
 
+/// Whether drawing `st` opened on a view read from its file: the Model tab's saved view, or the
+/// shown layout's sheet viewport. A fit made at open time is not one: it used the session's
+/// canvas size, which is stale before the first canvas is shown, so a viewer fits it again on
+/// its first frame, as for a Model tab with no saved view.
+pub(crate) fn opened_on_a_view(st: &crate::DocState) -> bool {
+    match &st.space {
+        cadcraft_doc::Space::Model => crate::view::saved_view(&st.doc).is_some(),
+        cadcraft_doc::Space::Paper(name) => st.doc.layout(name).is_some_and(|l| crate::view::sheet_view(l).is_some()),
+    }
+}
+
 /// OPEN's reply: the drawing's index and what reading it left out.
 fn opened(s: &Session, i: usize, entities: bool) -> Value {
     let d = s.docs.get(i).map(|st| &st.doc);
     let warnings = d.map(|d| d.read_notes.clone()).unwrap_or_default();
     // Opened on the view it was saved at: a viewer keeps it instead of fitting the extents.
-    let saved_view = d.is_some_and(|d| crate::view::saved_view(d).is_some());
+    // On a layout tab: the sheet view it was saved at, which the UI's first zoom must not replace.
+    let saved_view = s.docs.get(i).is_some_and(opened_on_a_view);
     // Too large to fit in a view (the command line said so): a viewer doesn't fit it again.
-    let view_refused = s.docs.get(i).is_some_and(|st| st.open_fit_refused);
+    let view_refused = s.docs.get(i).is_some_and(|st| st.view_refused());
     if entities {
         json!({ "index": i, "entities": d.map(|d| d.entity_count()), "warnings": warnings, "saved_view": saved_view, "view_refused": view_refused })
     } else {
@@ -1581,6 +1593,93 @@ mod tests {
 
     use crate::Session;
     use crate::temp_dir::TempDir;
+
+    /// A drawing opened on a layout tab reports a saved view only when it was read from the file
+    /// (the layout's sheet viewport): a fit made at open time used the session's stale canvas
+    /// size, so a viewer still fits it on its first frame.
+    #[test]
+    fn the_open_reply_reports_only_a_read_sheet_view_as_saved() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Space, Viewport};
+        for sheet in [true, false] {
+            let mut d = Drawing::new_metric();
+            d.layouts = vec![Layout::new("A", 1)].into();
+            d.header.set_i64("TILEMODE", 0);
+            if sheet {
+                let vp = Viewport { width: 90.0, height: 60.0, id: 1, ..Viewport::default() };
+                d.add(&Space::Paper("A".into()), Common::default(), EntityKind::Viewport(vp)).unwrap();
+            }
+            let mut s = Session::new();
+            let i = s.open_drawing(d, "t", None);
+            assert_eq!(s.docs[i].space, Space::Paper("A".into()));
+            assert_eq!(super::opened(&s, i, true)["saved_view"], json!(sheet), "sheet viewport: {sheet}");
+        }
+    }
+
+    /// A layout with no sheet view fits its visible content on its first frame, so a Model fit
+    /// that OPEN refused (no view holds the drawing) is not reported as one a viewer keeps.
+    #[test]
+    fn the_open_reply_does_not_refuse_a_layout_with_no_sheet_view_for_the_model_fit() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space};
+        use cadcraft_geom::Vec3;
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        // A span no view holds: the Model fit is refused at open.
+        let span = EntityKind::Line(Line { a: Vec3::new(-1e308, 0.0, 0.0), b: Vec3::new(1e308, 0.0, 0.0) });
+        d.add(&Space::Model, Common::default(), span).unwrap();
+        let line = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) });
+        d.add(&Space::Paper("A".into()), Common::default(), line).unwrap();
+        let mut s = Session::new();
+        let i = s.open_drawing(d, "t", None);
+        assert_eq!(s.docs[i].space, Space::Paper("A".into()));
+        let r = super::opened(&s, i, true);
+        assert_eq!(r["view_refused"], json!(false), "{r}");
+        assert_eq!(r["saved_view"], json!(false), "{r}");
+    }
+
+    /// The first frame of a layout with no sheet view fits what is visible on it, as its first
+    /// switch does: geometry on a turned-off layer, which ZOOM Extents counts, does not make the
+    /// view taller.
+    #[test]
+    fn the_first_frame_of_a_layout_with_no_sheet_view_fits_its_visible_content() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space};
+        use cadcraft_geom::Vec3;
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        d.ensure_layer("Off");
+        d.layer_mut("Off").unwrap().on = false;
+        let far = EntityKind::Line(Line { a: Vec3::new(1e6, 1e6, 0.0), b: Vec3::new(1e6, 1e6 + 1.0, 0.0) });
+        d.add(&Space::Paper("A".into()), Common { layer: "Off".into(), ..Common::default() }, far).unwrap();
+        let near = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(100.0, 50.0, 0.0) });
+        d.add(&Space::Paper("A".into()), Common::default(), near).unwrap();
+        let mut s = Session::new();
+        s.open_drawing(d, "t", None);
+        s.viewport_px = (1200.0, 800.0);
+        s.fit_on_first_frame().unwrap();
+        let v = s.state().unwrap().view();
+        assert!(v.height < 1e3, "the visible line is fitted, not the turned-off one: {v:?}");
+        assert!((v.center.x - 50.0).abs() < v.height && (v.center.y - 25.0).abs() < v.height, "{v:?}");
+    }
+
+    /// A visible line taller than a number can hold is no fit of its own: the first frame falls
+    /// back to ZOOM Extents, which holds it, instead of keeping the default view.
+    #[test]
+    fn the_first_frame_of_a_layout_holds_a_visible_line_no_fit_of_its_own_can_hold() {
+        use cadcraft_doc::{Common, Drawing, EntityKind, Layout, Line, Space};
+        use cadcraft_geom::Vec3;
+        let mut d = Drawing::new_metric();
+        d.layouts = vec![Layout::new("A", 1)].into();
+        d.header.set_i64("TILEMODE", 0);
+        let tall = EntityKind::Line(Line { a: Vec3::new(0.0, 0.0, 0.0), b: Vec3::new(0.0, 1.6e308, 0.0) });
+        d.add(&Space::Paper("A".into()), Common::default(), tall).unwrap();
+        let mut s = Session::new();
+        s.open_drawing(d, "t", None);
+        s.viewport_px = (1200.0, 800.0);
+        s.fit_on_first_frame().unwrap();
+        let v = s.state().unwrap().view();
+        assert!(v.height >= 1.6e308, "the line is in the view, not the default one: {v:?}");
+    }
 
     /// Notes join the warnings a result already has instead of replacing them, and are said on
     /// the command line.

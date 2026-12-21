@@ -1841,7 +1841,7 @@ mod tests {
             cadcraft_doc::Entity::new(cadcraft_doc::Handle(0), EntityKind::Line(Line { a: Vec3::new(1.0, 1.0, 0.0), b: Vec3::new(5.0, 5.0, 0.0) }));
         let u = cadcraft_doc::Unknown {
             dxf_type: "OLE2FRAME".into(),
-            tags: vec![tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0")],
+            tags: vec![tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0"), tag(310, &"AB".repeat(8))],
             graphics: vec![line],
         };
         let mut d = Drawing::new_imperial();
