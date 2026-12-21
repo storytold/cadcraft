@@ -240,3 +240,41 @@ fn a_metafile_in_an_ole_frame_is_played_onto_a_picture_and_the_object_is_unchang
     let kept = d.model.iter().find_map(|e| if let EntityKind::Unknown(u) = &e.kind { Some(data(u)) } else { None });
     assert_eq!(kept, Some(data(&before)), "the OLE data is kept as it was read");
 }
+
+#[test]
+fn the_picture_of_an_object_in_an_attached_xref_is_loaded() {
+    let (_first, dir) = open(frame(OLE_HEX));
+    // Another drawing, with no picture of its own, attaches the one that was just written.
+    let mut s = Session::new();
+    s.execute("xattach", &serde_json::json!({ "path": dir.path_str("ole.dxf"), "name": "PIC", "at": [0, 0] })).unwrap();
+    let d = s.doc().unwrap();
+    let block = d.block("PIC").expect("the xref block");
+    let key = block
+        .entities
+        .iter()
+        .find_map(|e| if let EntityKind::Unknown(u) = &e.kind { ole_key(&u.tags) } else { None })
+        .expect("an OLE object came in with the xref");
+    assert!(d.rasters.get_ole(key).is_some(), "its picture is decoded");
+}
+
+#[test]
+fn the_pictures_of_a_detached_xref_are_released() {
+    let (_first, dir) = open(frame(OLE_HEX));
+    let mut s = Session::new();
+    s.execute("xattach", &serde_json::json!({ "path": dir.path_str("ole.dxf"), "name": "PIC", "at": [0, 0] })).unwrap();
+    assert!(!s.doc().unwrap().rasters.is_empty(), "the xref's picture is loaded");
+    s.execute("-xref", &serde_json::json!({ "option": "detach", "names": "PIC" })).unwrap();
+    assert!(s.doc().unwrap().rasters.is_empty(), "nothing uses it any more");
+}
+
+#[test]
+fn an_xref_repointed_with_the_path_option_shows_the_picture_of_the_new_file() {
+    let (_first, dir) = open(frame(OLE_HEX));
+    let empty = cadcraft_io::write(&Drawing::new_imperial(), "empty.dxf").unwrap();
+    std::fs::write(dir.path_str("empty.dxf"), empty).unwrap();
+    let mut s = Session::new();
+    s.execute("xattach", &serde_json::json!({ "path": dir.path_str("empty.dxf"), "name": "PIC", "at": [0, 0] })).unwrap();
+    assert!(s.doc().unwrap().rasters.is_empty(), "the file it points at first has no picture");
+    s.execute("-xref", &serde_json::json!({ "option": "path", "names": "PIC", "path": dir.path_str("ole.dxf") })).unwrap();
+    assert!(!s.doc().unwrap().rasters.is_empty(), "the picture of the file it points at now is loaded");
+}
