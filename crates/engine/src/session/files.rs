@@ -118,9 +118,7 @@ impl Session {
     /// waiting when a person's command holds its keyword prompt; end that routine too.
     pub(crate) fn end_running(&mut self) {
         let held_prompt = self.lisp_holds_prompt();
-        if self.running.is_some() {
-            self.cancel();
-        } else if self.lisp_waiting() && !held_prompt {
+        if self.running.is_some() || (self.lisp_waiting() && !held_prompt) {
             self.cancel();
         }
         if held_prompt && self.lisp_running() {
