@@ -120,9 +120,13 @@ R2000 structure with the selected `$ACADVER`, version-specific groups and UTF-8 
 
 **Dimension links.** DXF and DWG saves retain imported DIMASSOC point
 references that pass ownership and path checks, including nested inserts
-and perpendicular picks with a linked last point. A point without a source
-(group 331) is outside this support. A perpendicular-first pick followed by
-a free last point therefore does not round-trip in full.
+and perpendicular picks with a linked or free last point. Only a dependent
+last point can omit its source (group 331). It keeps its Z value and has
+no subentity type or marker (73 or 91). A blank free endpoint supplies no
+position for the right-angle check. A real point moves with the group.
+If a dimension owns a record with active picks but a path fails validation,
+saving warns about the lost link and still writes any supported end.
+Zero flags alone cause no warning.
 
 CADCraft writes retained point groups in order and supplies zero for
 omitted optional numeric groups so a DWG save keeps each point intact.
@@ -172,10 +176,14 @@ does not count as a loss. DIMDISASSOCIATE removes all links and DIMREASSOCIATE
 replaces them. Undo and redo restore the corresponding links and warnings.
 
 WBLOCK and -WBLOCK exports of selected objects or a named block omit the
-retained records. The lost-link warning counts only affected dimensions
-in the output, including those in block definitions it uses. These exports
+retained records. The lost-link warning counts each affected dimension
+in the output once, including existing losses and dimensions in referenced
+block definitions. These exports
 can also leave editable links pointing at old handles. WBLOCK of the whole
 drawing uses the ordinary save checks.
+
+BSAVEAS can reuse the original block's entity handles. Erasing a source
+in the copy and saving it can also discard the original dimension's link.
 The tests use synthetic drawings (`dimassoc_kept`, `mixed_dimassoc`).
 
 **DXF ≈ 50% read, ≈ 30% write** (estimated; weights: common 2D entities 50%, annotation objects

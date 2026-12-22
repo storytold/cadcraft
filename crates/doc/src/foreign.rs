@@ -124,7 +124,15 @@ struct Pick {
     /// None for a blank endpoint. Its position comes from the dimension.
     at: Option<Vec2>,
     original: [Vec2; 2],
-    has_last: bool,
+    last: Option<LastPoint>,
+}
+
+/// A dependent point can be a reference to another object or just a
+/// coordinate. A blank free endpoint has no position to check.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum LastPoint {
+    Path(usize),
+    Free(Vec2),
 }
 
 impl DimPath {
@@ -202,13 +210,23 @@ impl DimPath {
         self.target == "Line" && self.pick.as_ref().is_some_and(|pick| pick.snap == 13)
     }
 
-    pub fn remember_pick(&mut self, d: &crate::Drawing, st: &crate::EntityStore, snap: i64, segment: i64, at: Vec2, has_last: bool) {
+    pub fn remember_pick(&mut self, d: &crate::Drawing, st: &crate::EntityStore, snap: i64, segment: i64, at: Vec2) {
         if let Some(original @ [a, b]) = self.geometry(d, st, snap, segment) {
             // As in the reader, code 1 can also name the start of a line.
             // Decide once. After a move the other end may be nearer.
             let at = (!Self::blank_endpoint(snap, at)).then_some(at);
             let snap = if self.target == "Line" && snap == 1 && at.is_some_and(|p| a.dist(p) <= b.dist(p)) { 13 } else { snap };
-            self.pick = Some(Pick { snap, segment, at, original, has_last });
+            self.pick = Some(Pick { snap, segment, at, original, last: None });
+        }
+    }
+
+    pub fn remember_last(&mut self, path: Option<usize>, snap: i64, at: Vec2) {
+        if let Some(pick) = &mut self.pick {
+            pick.last = match path {
+                Some(i) => Some(LastPoint::Path(i)),
+                None if Self::blank_endpoint(snap, at) => None,
+                None => Some(LastPoint::Free(at)),
+            };
         }
     }
 }
@@ -232,6 +250,9 @@ impl KeptDimAssoc {
             if let Some(pick) = &mut path.pick {
                 pick.at = pick.at.map(|p| m.apply(p));
                 pick.original = pick.original.map(|p| m.apply(p));
+                if let Some(LastPoint::Free(p)) = &mut pick.last {
+                    *p = m.apply(*p);
+                }
             }
             if let Some(h) = path.handles.first_mut() {
                 *h = remap(*h);
@@ -286,15 +307,22 @@ impl KeptDimAssoc {
             (Some(now) != self.origins.get(i)).then(|| now.xy())
         };
         let position = |path: &DimPath| moved(path).or_else(|| path.pick.as_ref()?.at).or_else(|| current.get(path.origin_slot?).map(|p| p.xy()));
-        self.paths.iter().enumerate().any(|(i, path)| {
+        self.paths.iter().any(|path| {
             let Some(pick) = &path.pick else { return false };
             let Some([a, b]) = path.geometry(d, st, pick.snap, pick.segment) else { return false };
-            let next = self.paths.get(i + 1).filter(|_| pick.has_last && pick.snap == 8);
+            let (last, last_moved) = match pick.last.filter(|_| pick.snap == 8) {
+                Some(LastPoint::Path(i)) => {
+                    let next = self.paths.get(i);
+                    (next.and_then(position), next.and_then(moved).is_some())
+                }
+                Some(LastPoint::Free(p)) => (Some(p), false),
+                None => (None, false),
+            };
             let Some(p) = position(path) else { return false };
             let edge = b - a;
             let tol = 1e-9 + 16. * f64::EPSILON * a.len().max(b.len()).max(p.len());
             let [old_a, old_b] = pick.original;
-            if a.dist(old_a) <= tol && b.dist(old_b) <= tol && next.and_then(moved).is_none() {
+            if a.dist(old_a) <= tol && b.dist(old_b) <= tol && !last_moved {
                 return false;
             }
             match pick.snap {
@@ -308,7 +336,7 @@ impl KeptDimAssoc {
                         || (p - a).cross(axis).abs() > tol
                         // Perpendicular projects onto the line, nearest onto the segment.
                         || (pick.snap == 10 && (along < -tol || along > edge.len() + tol))
-                        || next.and_then(position).is_some_and(|q| (q - p).dot(axis).abs() > tol)
+                        || last.is_some_and(|q| (q - p).dot(axis).abs() > tol)
                 }
                 _ => false,
             }

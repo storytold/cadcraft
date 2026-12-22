@@ -69,6 +69,20 @@ fn both_slots_survive_two_saves_with_or_without_an_editable_end() -> TestResult 
 }
 
 #[test]
+fn a_blank_free_start_does_not_follow_the_next_editable_end() -> TestResult {
+    let src = input(false, true, true).replace("72\n1\n40\n1", "72\n13\n40\n1");
+    let mut s = from_input(&src)?;
+    s.execute("move", &json!({"handles":["50","51","52"],"delta":[5,8]}))?;
+    s.execute("move", &json!({"handles":["52"],"delta":[0,3]}))?;
+    check_notice(&s, false)?;
+    let expected = src.replace("10\n0\n20\n20\n30\n0", "10\n5\n20\n28\n30\n0").replace("10\n10\n20\n20\n30\n0", "10\n15\n20\n31\n30\n0");
+    for path in OUTPUTS {
+        check(&s, path, "51", &expected)?;
+    }
+    Ok(())
+}
+
+#[test]
 fn source_moves_check_the_foot_and_only_known_last_points() -> TestResult {
     for (second, editable, blank) in cases() {
         let src = input(second, editable, blank);

@@ -132,7 +132,11 @@ fn ordered_body(body: &[Tag]) -> Vec<RawTag> {
     append(&mut out, groups.next().unwrap_or_default(), &[90, 70, 71]);
     for point in groups {
         out.push(RawTag { code: 1, value: "AcDbOsnapPointRef".into() });
-        append(&mut out, point, &[72, 331, 73, 91, 301, 40, 10, 20, 30]);
+        append(&mut out, point, &[72]);
+        if point.iter().any(|t| t.code == 331) {
+            append(&mut out, point, &[331, 73, 91, 301]);
+        }
+        append(&mut out, point, &[40, 10, 20, 30]);
         if point.iter().any(|t| t.code == 332) {
             append(&mut out, point, &[332, 74, 92, 302]);
         } else {
@@ -158,6 +162,11 @@ pub(crate) fn body(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension)
     let current = KeptDimAssoc::origins(dm);
     let mut paths = a.paths.iter();
     for point in body.split_mut(|t| t.code == 1).skip(1) {
+        // A free last point has no path or editable origin. Its coordinates
+        // are already in the saved body, including the original Z.
+        if !point.iter().any(|t| t.code == 331) {
+            continue;
+        }
         let path = paths.next()?;
         if point.iter().any(|t| t.code == 332) {
             paths.next()?;
@@ -213,24 +222,41 @@ fn paths(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension, body: &[T
     {
         return None;
     }
-    let mut paths = Vec::new();
+    let mut paths: Vec<DimPath> = Vec::new();
     let radial = matches!(dm.kind, DimKind::Radius | DimKind::Diameter);
     let names: &[&str] = if radial { &["defpt", "p15"] } else { &["p13", "p14", "p15", "p16"] };
     let mut slots = names.iter().enumerate().filter(|(i, _)| flags & (1 << i) != 0);
-    let mut dependent = false;
+    let mut parent: Option<usize> = None;
     for point in groups {
-        let continuation = dependent;
-        dependent = value(point, 75) == 1;
         if paths.len() >= MAX_DEPTH
             || point.iter().filter(|t| t.code == 72).count() != 1
-            || !point.iter().any(|t| t.code == 331)
             || !matches!(value(point, 75), 0 | 1)
             || (matches!(value(point, 72), 6 | 11) && !point.iter().any(|t| t.code == 332))
             || point.iter().any(|t| !matches!(t.code, 72..=75 | 91 | 92 | 301 | 302 | 331 | 332 | 40 | 10 | 20 | 30))
         {
             return None;
         }
-        let slot = if continuation { crate::dxf_read::dependent_slot(d, dm, point, names) } else { Some(slots.next()?.0) };
+        let sourced = point.iter().any(|t| t.code == 331);
+        let slot = if let Some(i) = parent.take() {
+            // Only a continuation can be a free point. It consumes neither
+            // a dimension slot nor a path, so it needs no synthetic handle.
+            let next = sourced.then_some(paths.len());
+            paths[i].remember_last(next, value(point, 72), pick_position(point)?);
+            if !sourced {
+                if value(point, 75) != 0 || point.iter().any(|t| matches!(t.code, 301 | 332)) {
+                    return None;
+                }
+                continue;
+            }
+            crate::dxf_read::dependent_slot(d, dm, point, names)
+        } else if sourced {
+            Some(slots.next()?.0)
+        } else {
+            return None;
+        };
+        if value(point, 75) == 1 {
+            parent = Some(paths.len());
+        }
         for (code, index) in [(331, 91), (332, 92)] {
             let mut handles = Vec::new();
             for t in point.iter().filter(|t| t.code == code) {
@@ -251,12 +277,12 @@ fn paths(d: &Drawing, st: &EntityStore, owner: Handle, dm: &Dimension, body: &[T
                         && let Some(at) = pick_position(point)
                     {
                         let edge = if value(point, 73) == 2 { segment } else { 0 };
-                        path.remember_pick(d, st, snap, edge, at, dependent);
+                        path.remember_pick(d, st, snap, edge, at);
                     }
                 }
                 paths.push(path);
             }
         }
     }
-    (!dependent && slots.next().is_none()).then_some((flags, paths))
+    (parent.is_none() && slots.next().is_none()).then_some((flags, paths))
 }
