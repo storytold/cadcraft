@@ -6,7 +6,7 @@
 
 use cadcraft_color::Color;
 use cadcraft_engine::Session;
-use cadcraft_engine::doc::{Common, Drawing, EntityKind, Line, Space, Viewport};
+use cadcraft_engine::doc::{Common, Drawing, EntityKind, Line, Point, Space, Viewport};
 use cadcraft_engine::geom::{Vec2, Vec3};
 use cadcraft_ui_egui::gpu::{self, LAYER_DRAWING, LAYER_HIGHLIGHT, LAYER_HOVER, LAYER_VIEWPORT};
 use cadcraft_ui_egui::{CadApp, Services};
@@ -445,4 +445,39 @@ fn hover_highlight_is_uploaded_once_per_hovered_object() {
     let _ = hover(&mut h, Vec2::new(6.0, 5.0));
     assert_eq!(h.state().canvas.hover, Some(b));
     assert_eq!(gpu::layer_uploads(&rs, LAYER_HOVER), uploads0 + 2, "another object is uploaded");
+}
+
+/// A hovered POINT (PDMODE 0, dashed hover by default) is a quad with both ends at the point: its
+/// highlight is drawn whole, centred on the point, not with the half before it dashed away.
+#[test]
+fn hovered_point_highlight_is_whole_and_centred() {
+    let rs = create_render_state();
+    let mut d = Drawing::new_metric();
+    let at = Vec2::new(5.0, 5.0);
+    let p = d.add(&Space::Model, Common::default(), EntityKind::Point(Point { p: Vec3::new(at.x, at.y, 0.0), angle: 0.0 })).unwrap();
+    let mut session = Session::empty();
+    session.open_drawing(d, "gpu-hover-point", None);
+    let mut app = CadApp::new(session, Services::default());
+    app.canvas.zoom_pending = false;
+    app.set_wgpu(&rs, None);
+    let mut h = harness(app);
+    let step = |h: &mut Harness<'static, CadApp>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().before_input(&ctx);
+        h.step();
+    };
+    step(&mut h);
+    h.state_mut().session.state_mut().unwrap().set_view_quiet(cadcraft_engine::View { center: at, height: 20.0, twist: 0.0 });
+    step(&mut h);
+    while h.state().canvas.building() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        step(&mut h);
+    }
+    let screen = h.state().canvas.xf.unwrap().to_screen(at);
+    h.event(egui::Event::PointerMoved(screen));
+    let r = step_and_render(&mut h, &rs, 0);
+    assert_eq!(h.state().canvas.hover, Some(p));
+    println!("point highlight: {} px, centroid {:?}, point at {screen:?}", r.hl.lit, r.hl.centroid);
+    assert!(r.hl.lit > 0, "the hover highlight is drawn");
+    assert!(r.hl.centroid.distance(screen) <= 0.75, "highlight centroid {:?} vs point {screen:?}", r.hl.centroid);
 }

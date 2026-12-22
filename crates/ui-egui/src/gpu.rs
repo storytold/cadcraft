@@ -581,6 +581,10 @@ fn vs_quad(
     o.pos = px_to_clip(along + n * hw * s);
     o.color = out_color(color);
     o.along = start * view.a.z + mix(-hw, len + hw, t);
+    // A point (PDMODE 0) is a quad with a == b: a negative `along` would dash away half of it.
+    if (all(a == b)) {
+        o.along = start * view.a.z;
+    }
     return o;
 }
 
