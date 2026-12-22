@@ -33,7 +33,7 @@ use cadcraft_geom::{Bounds2, Mat3, Polyline, Vec2};
 use pen::Pen;
 
 pub use dim::{
-    ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrowhead, dimension_geometry, dimension_geometry_in, dimension_geometry_with,
+    ArrowGeom, Arrowhead, DimGeometry, DimText, LineRole, arrow, arrowhead, dimension_geometry, dimension_geometry_in, dimension_geometry_with,
     format_linear_value,
 };
 pub use fill::triangulate_evenodd;
