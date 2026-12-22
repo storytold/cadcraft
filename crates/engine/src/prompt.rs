@@ -375,6 +375,11 @@ pub trait Interactive: Send {
         false
     }
 
+    /// This command has an open undo batch: independent undoable edits must wait until it ends.
+    fn exclusive_undo_batch(&self) -> bool {
+        false
+    }
+
     fn name(&self) -> &'static str;
     fn prompt(&self, s: &Session) -> Prompt;
     fn input(&mut self, s: &mut Session, i: Input) -> Result<Step>;

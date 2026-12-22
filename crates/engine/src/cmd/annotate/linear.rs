@@ -172,6 +172,10 @@ impl LinearM {
 }
 
 impl Interactive for LinearM {
+    fn exclusive_undo_batch(&self) -> bool {
+        self.multiple
+    }
+
     fn name(&self) -> &'static str {
         if self.aligned { "DIMALIGNED" } else { "DIMLINEAR" }
     }
@@ -272,6 +276,8 @@ impl Interactive for LinearM {
                 if self.multiple {
                     self.pts.clear();
                     self.circle = None;
+                    self.rotation = None;
+                    self.text = DimText::default();
                     Ok(Step::Continue)
                 } else {
                     Ok(Step::Done)
