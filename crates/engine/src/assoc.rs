@@ -297,6 +297,15 @@ fn src_changed(before: &Drawing, after: &Drawing, h: Handle) -> bool {
 /// this change) are dropped.
 /// `prev` is the dimension as it was before the change (when it existed).
 pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, after: &Drawing) -> Dimension {
+    recompute_carrying(dm, prev, before, after).0
+}
+
+/// [`recompute`], and how far the shared text anchor slid along the dimension line when the
+/// objects were scaled (zero otherwise). An offset kept for one annotation scale
+/// (`Common::anno_moves`) is measured from that anchor, so it takes the slide off again to keep
+/// the number where it was placed along the line, as a number placed at every scale stays.
+fn recompute_carrying(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, after: &Drawing) -> (Dimension, Vec2) {
+    let mut carry_axis = None;
     let mut nd = dm.clone();
     let mut deltas: Vec<Vec2> = Vec::new();
     let mut moved: Vec<String> = Vec::new();
@@ -373,18 +382,20 @@ pub fn recompute(dm: &Dimension, prev: Option<&Dimension>, before: &Drawing, aft
             // Per-scale text offsets also use this anchor, even without user_text_pos.
             nd.text_mid.x += shift.x;
             nd.text_mid.y += shift.y;
+            carry_axis = Some(axis);
         }
     }
     if nd != *dm {
         nd.block = None;
     }
-    nd
+    let carry = carry_axis.map_or(Vec2::ZERO, |axis| axis * (nd.text_mid.xy() - dm.text_mid.xy()).dot(axis));
+    (nd, carry)
 }
 
 /// After a change: update every associative dimension whose objects changed.
 /// Returns the number of dimensions updated.
 pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
-    let mut changes: Vec<(Handle, Dimension)> = Vec::new();
+    let mut changes: Vec<(Handle, Dimension, Vec2)> = Vec::new();
     {
         let d: &Drawing = after;
         let stores = std::iter::once(&d.model).chain(d.layouts.iter().map(|l| &l.entities));
@@ -408,9 +419,9 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
                 if !touched {
                     continue;
                 }
-                let nd = recompute(dm, prev, before, d);
+                let (nd, carry) = recompute_carrying(dm, prev, before, d);
                 if nd != *dm {
-                    changes.push((e.handle, nd));
+                    changes.push((e.handle, nd, carry));
                 }
             }
         }
@@ -420,8 +431,15 @@ pub fn update(after: &mut Arc<Drawing>, before: &Drawing) -> usize {
     }
     let d = Arc::make_mut(after);
     let n = changes.len();
-    for (h, nd) in changes {
-        let _ = d.modify_entity(h, |e| e.kind = EntityKind::Dimension(nd));
+    for (h, nd, carry) in changes {
+        let _ = d.modify_entity(h, |e| {
+            e.kind = EntityKind::Dimension(nd);
+            if carry != Vec2::ZERO {
+                for m in &mut e.common.anno_moves {
+                    m.by -= carry;
+                }
+            }
+        });
     }
     n
 }
