@@ -1156,6 +1156,12 @@ fn plot_page(d: &cadcraft_doc::Drawing, target: &str) -> cadcraft_doc::PageSetup
 /// The `plot` parameters for the dialog's settings (without the output path). `preview_dpi`
 /// asks for a PNG at that resolution instead of the device's output, on the same sheet.
 fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
+    plot_params_for(st, preview_dpi, cadcraft_engine::cmd::plotters::find_device(&st.page.device).as_ref())
+}
+
+/// [`plot_params`] for the page's device as `known` found it (`None`: not available here), so a
+/// caller that also decides by the device (printer or file) decides by the same lookup.
+fn plot_params_for(st: &PlotState, preview_dpi: Option<f64>, known: Option<&cadcraft_doc::PlotterConfig>) -> Value {
     let page = &st.page;
     let mut p = json!({
         "layout": st.target,
@@ -1167,7 +1173,6 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
     if let Some(o) = p.as_object_mut() {
         // Only a device known here is handed on: another program's (`DWG To PDF.pc3`, read from
         // its drawing) plots on the page's own sheet, as a page without a device does.
-        let known = cadcraft_engine::cmd::plotters::find_device(&page.device);
         let device = known.is_some();
         let output = known.map_or("pdf", |d| d.output.as_str());
         match preview_dpi {
@@ -1183,7 +1188,7 @@ fn plot_params(st: &PlotState, preview_dpi: Option<f64>) -> Value {
             // A sheet of the user's own size goes by its size and margins: no paper has its name.
             None => {
                 o.insert("device".into(), json!(if device { page.device.as_str() } else { "None" }));
-                if custom_sheet(page) {
+                if cadcraft_engine::cmd::plotters::custom_paper(known, page) {
                     o.insert("width".into(), json!(page.width_mm));
                     o.insert("height".into(), json!(page.height_mm));
                     o.insert("margins".into(), json!(page.margins_mm));
@@ -1444,12 +1449,13 @@ fn plot(app: &mut CadApp, ctx: &egui::Context, open: &mut bool) -> Action {
         return action;
     }
     if ok {
-        let mut params = plot_params(&st, None);
-        let target = st.target.clone();
         // The device as it is now, not as the dialog's device list (kept a while) last saw it: a
         // printer listed since prints rather than asking for a file, and one gone since (a user
-        // plotter of that name, say) asks for one. The file type follows that device too.
+        // plotter of that name, say) asks for one. The file type and the parameters follow that
+        // one lookup: a second could see a printer the first did not (printing to no device).
         let found = cadcraft_engine::cmd::plotters::find_device(&st.page.device);
+        let mut params = plot_params_for(&st, None, found.as_ref());
+        let target = st.target.clone();
         let printer = found.as_ref().is_some_and(|d| d.system);
         let ext = found.as_ref().map_or("pdf", |d| d.output.as_str());
         if printer {
@@ -1678,6 +1684,12 @@ mod plot_dialog_tests {
         let p = plot_params(&st, None);
         assert_eq!((p["device"].as_str(), p.get("paper")), (Some("None"), None));
         assert_eq!((p["width"].as_f64(), p["height"].as_f64()), (Some(400.0), Some(280.0)));
+        // The parameters follow the lookup they are given, not one of their own: OK decides
+        // printer or file by that same lookup, so the two cannot disagree.
+        let png = cadcraft_engine::cmd::plotters::find_device("CADCraft PNG").unwrap();
+        assert_eq!(plot_params_for(&st, None, Some(&png))["device"].as_str(), Some("DWG To PDF.pc3"));
+        st.page.device = "CADCraft PNG".into();
+        assert_eq!(plot_params_for(&st, None, None)["device"].as_str(), Some("None"));
     }
 
     #[test]
