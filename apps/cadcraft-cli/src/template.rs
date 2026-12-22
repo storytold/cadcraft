@@ -7,6 +7,7 @@
 //! handle bindings. Anything malformed fails closed with a usage error (exit 2).
 
 use cadcraft_constraints::expr::{self, ExprError};
+use cadcraft_engine::doc::Handle;
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::io::{self, Write};
@@ -82,11 +83,16 @@ pub(crate) enum ParamError {
     Name(String),
 }
 
+/// Exceeding the shared 16 MiB template/runtime byte budget.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[error("resolved command parameters exceed the {MAX_RESOLVED_BYTES}-byte limit")]
+pub(crate) struct BudgetExceeded;
+
 /// Why static template resolution failed for one entry (a usage error, exit 2).
 #[derive(Debug, thiserror::Error)]
 enum ResolveError {
-    #[error("resolved command parameters exceed the {MAX_RESOLVED_BYTES}-byte limit")]
-    Budget,
+    #[error(transparent)]
+    Budget(#[from] BudgetExceeded),
     #[error("nested JSON is too deeply nested")]
     TooDeep,
     #[error("invalid binding name `{name}` in `{{ref:{name}}}`")]
@@ -133,16 +139,29 @@ impl Write for Counter {
     }
 }
 
-fn value_len(v: &Value) -> usize {
+pub(crate) fn value_len(v: &Value) -> usize {
     let mut c = Counter::default();
     let _ = serde_json::to_writer(&mut c, v);
     c.0
 }
 
-fn string_len(s: &str) -> usize {
+pub(crate) fn string_len(s: &str) -> usize {
     let mut c = Counter::default();
     let _ = serde_json::to_writer(&mut c, s);
     c.0
+}
+
+/// Serialized JSON string length of one handle (`"1A2B"`), counted without allocating.
+pub(crate) fn handle_json_len(h: Handle) -> usize {
+    let bits = 64 - h.0.leading_zeros();
+    let digits = usize::try_from(bits.div_ceil(4)).unwrap_or(16).max(1);
+    2usize.saturating_add(digits)
+}
+
+/// Serialized JSON array length of handles as strings (`["1","2"]`), counted before allocating.
+pub(crate) fn handle_group_json_len(hs: &[Handle]) -> usize {
+    let items = hs.iter().map(|&h| handle_json_len(h)).fold(0usize, |acc, n| acc.saturating_add(n));
+    2usize.saturating_add(hs.len().saturating_sub(1)).saturating_add(items)
 }
 
 /// One parameter value with its precomputed JSON length so repeated substitutions can be checked
@@ -239,15 +258,17 @@ enum BindingKind {
     Group,
 }
 
+/// The shared JSON byte budget for static resolution and run-time `{ref:...}` materialization.
 #[derive(Default)]
-struct Budget {
+pub(crate) struct Budget {
     used: usize,
 }
 
 impl Budget {
-    fn charge(&mut self, bytes: usize) -> Result<(), ResolveError> {
+    /// Charge `bytes` against [`MAX_RESOLVED_BYTES`] before the caller allocates the value.
+    pub(crate) fn charge(&mut self, bytes: usize) -> Result<(), BudgetExceeded> {
         self.used = self.used.saturating_add(bytes);
-        if self.used > MAX_RESOLVED_BYTES { Err(ResolveError::Budget) } else { Ok(()) }
+        if self.used > MAX_RESOLVED_BYTES { Err(BudgetExceeded) } else { Ok(()) }
     }
 }
 

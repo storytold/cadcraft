@@ -278,6 +278,27 @@ fn bindings_reset_when_the_active_drawing_changes() {
     assert!(!Path::new(&out).exists(), "nothing is saved after a runtime binding failure");
 }
 
+/// An intermediate `new` followed by `document.switch` back to the original drawing inside one
+/// script still resets bindings: the drawing epoch moved even though the endpoint identity matches.
+#[test]
+fn bindings_reset_after_an_intermediate_drawing_switch_cycle() {
+    let s = Scratch::new("aba");
+    let commands = s.write_json(
+        "aba.json",
+        &json!([
+            {"command":"line","params":{"points":[[0,0],[10,0]]},"as":"post"},
+            {"command":"script","params":{"text":"new {\"metric\":true}\ndocument.switch {\"index\":0}"}},
+            {"command":"erase","params":{"handles":["{ref:post}"]}}
+        ]),
+    );
+    let out = s.path("should-not-exist.dxf");
+    let r = invoke(&["run", "--metric", "--commands", &commands, "--save", &out]);
+    assert_eq!(r.code, 1, "stdout: {}\nstderr: {}", r.stdout, r.stderr);
+    assert!(r.stderr.contains("--commands") && r.stderr.contains("entry [2]") && r.stderr.contains("ref:post"), "{}", r.stderr);
+    assert!(!r.stderr.contains("panicked"), "{}", r.stderr);
+    assert!(!Path::new(&out).exists(), "nothing is saved after a runtime binding failure");
+}
+
 /// A binding that needs a returned handle fails with exit 1 when the command returns none, without
 /// saving; the successful engine result line is still published before the binding error.
 #[test]
