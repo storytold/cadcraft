@@ -1518,3 +1518,6 @@
 	Keep my aliases	என் புனைப்பெயர்களை வைத்திரு
 	Run ALIASEDIT with the file's contents using its text parameter.	கோப்பின் உள்ளடக்கத்தை ALIASEDIT-இன் text அளவுருவில் கொடுத்து இயக்கவும்.
 	Turned off, a right-click while a command runs does what Right-Click Customization sets for Command mode.	நிறுத்தப்பட்டால், கட்டளை இயங்கும்போது வலது சொடுக்கு, வலது சொடுக்குத் தனிப்பயனாக்கத்தில் கட்டளைப் பயன்முறைக்கு அமைத்ததைச் செய்யும்.
+	Drawing list	வரைபடப் பட்டியல்
+	Scroll tabs left	தாவல்களை இடப்புறம் உருட்டு
+	Scroll tabs right	தாவல்களை வலப்புறம் உருட்டு

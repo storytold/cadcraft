@@ -294,10 +294,46 @@ fn files(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
         ui.end_row();
         savefile_row(ui, changes);
         ui.end_row();
+        proxy_row(ui, app, changes);
+        ui.end_row();
+        // The web build cannot read a template path, so a bare NEW ignores the setting there: the
+        // row is only offered where it has an effect. A value in an imported profile is left as is.
+        if !cfg!(target_arch = "wasm32") {
+            template_row(app, ui, changes);
+            ui.end_row();
+        }
     });
-    hint(ui, crate::tl!("New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE)."));
+    if cfg!(target_arch = "wasm32") {
+        // No template on the web: say only what is true there.
+        hint(ui, crate::tl!("New and the first drawing at startup use these units."));
+    } else {
+        hint(ui, crate::tl!("New and the first drawing at startup use these units unless a default template is set (QNEWTEMPLATE)."));
+        hint(ui, crate::tl!("Leave the default template empty to start from a blank drawing."));
+    }
     hint(ui, crate::tl!("A drawing opened from a file keeps that file's format."));
     hint(ui, crate::tl!("Drawings with no file yet are saved in the default version. 0 minutes turns automatic save off."));
+    hint(ui, crate::tl!("Proxy objects made into blocks or ordinary objects are saved as those, not as the custom objects they were."));
+}
+
+/// PROXYOBJECTSIMPORT: what the custom objects (proxies) of a drawing become as it opens.
+fn proxy_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, Value>) {
+    let caption = ui.label(crate::tl!("Proxy objects of opened drawings"));
+    let name = |v: u8| match v {
+        1 => crate::tl!("Become ordinary objects"),
+        2 => crate::tl!("Become blocks"),
+        _ => crate::tl!("Stay as they were read"),
+    };
+    let current = app.session.settings.proxy_objects_import.min(2);
+    let mut value = current;
+    let combo = egui::ComboBox::from_id_salt("options_proxy_objects_import").selected_text(name(value)).show_ui(ui, |ui| {
+        for v in 0..=2u8 {
+            ui.selectable_value(&mut value, v, name(v));
+        }
+    });
+    combo.response.labelled_by(caption.id);
+    if value != current {
+        changes.insert("PROXYOBJECTSIMPORT".into(), json!(value));
+    }
 }
 
 fn save_format_row(ui: &mut egui::Ui, app: &CadApp, changes: &mut Map<String, Value>) {
@@ -358,6 +394,25 @@ fn backup_row(ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
     let mut bak = cadcraft_engine::autosave::isavebak();
     if ui.checkbox(&mut bak, crate::tl!("Create backup copy with each save")).changed() {
         changes.insert("ISAVEBAK".into(), json!(i32::from(bak)));
+    }
+}
+
+/// QNEWTEMPLATE: the drawing template New and the first drawing at startup start from.
+fn template_row(app: &CadApp, ui: &mut egui::Ui, changes: &mut Map<String, Value>) {
+    let label = ui.label(crate::tl!("Default template"));
+    // Edited as text; the setting changes when the field loses focus, like the autosave folder.
+    let id = egui::Id::unique("cc_options_qnewtemplate");
+    let current = app.session.settings.qnewtemplate.clone();
+    let mut path = ui.data(|d| d.get_temp::<String>(id)).unwrap_or_else(|| current.clone());
+    let r = ui.add(egui::TextEdit::singleline(&mut path).desired_width(330.0)).labelled_by(label.id);
+    if r.changed() {
+        ui.data_mut(|d| d.insert_temp(id, path.clone()));
+    }
+    if r.lost_focus() {
+        ui.data_mut(|d| d.remove::<String>(id));
+        if path.trim() != current {
+            changes.insert("QNEWTEMPLATE".into(), json!(path.trim()));
+        }
     }
 }
 
