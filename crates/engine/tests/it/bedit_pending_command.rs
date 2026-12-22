@@ -4,7 +4,8 @@
 //! stack: one Undo then replaces a drawing with the other.
 use cadcraft_doc::Handle;
 use cadcraft_engine::doc::color::Color;
-use cadcraft_engine::geom::Vec2;
+use cadcraft_engine::doc::{Entity, EntityKind, Insert};
+use cadcraft_engine::geom::{Vec2, Vec3};
 use cadcraft_engine::lisp::value::to_text;
 use cadcraft_engine::{Input, Session};
 use serde_json::{Value, json};
@@ -339,6 +340,77 @@ fn a_routine_erasing_after_bclose_still_refills_the_host_hatch() {
     assert_eq!(loops, 1, "the erased island now fills");
 }
 
+/// The refill made when such a routine ends changes the drawing, so the revision moves with it
+/// (what is cached by revision would otherwise stay stale).
+#[test]
+fn the_hatch_refill_after_the_editor_closed_moves_the_revision() {
+    let mut s = Session::new();
+    s.cmdline(
+        r#"(progn (setvar "HPASSOC" 1)
+        (command "_.PLINE" '(0 0) '(6 0) '(6 6) '(0 6) "_Close") (setq outer (entlast))
+        (command "_.PLINE" '(2 2) '(4 2) '(4 4) '(2 4) "_Close") (setq island (entlast))
+        (command "_.HATCH" "_u" "45" 1 "_n" (ssadd island (ssadd outer)) ""))"#,
+    )
+    .unwrap();
+    let l = line(&mut s, [20.0, 20.0], [22.0, 20.0]);
+    s.execute("block", &json!({ "name": "Door", "base": [20.0, 20.0], "handles": [l.hex()] })).unwrap();
+    s.set_selection(Vec::new());
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+    s.lisp_eval("(progn (command \"_.bclose\") (entdel island) (getint \"n: \"))", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_running() && !in_editor(&s));
+    let before = s.state().unwrap().revision;
+
+    s.cmdline("5").unwrap();
+
+    assert!(!s.lisp_running());
+    assert_ne!(s.state().unwrap().revision, before, "the refill changed the drawing");
+}
+
+/// A `bedit` that is refused changes nothing: the command keeps waiting.
+#[test]
+fn bedit_on_a_missing_block_leaves_a_waiting_command_running() {
+    let mut s = host();
+    let h = line(&mut s, [0.0, 70.0], [5.0, 70.0]);
+    copy_waiting(&mut s, h);
+
+    let e = s.execute("bedit", &json!({ "name": "Nope" })).unwrap_err();
+
+    assert!(e.to_string().contains("not found"), "{e}");
+    assert!(s.running.is_some(), "COPY still waits");
+    assert!(!in_editor(&s));
+}
+
+/// A save that would be refused is refused before anything ends.
+#[test]
+fn a_refused_save_leaves_a_waiting_command_running() {
+    let mut s = host();
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+    let e = line(&mut s, [0.0, 50.0], [10.0, 50.0]);
+    let d = s.doc_mut().unwrap();
+    let h = d.new_handle();
+    let insert = Insert {
+        block: "Door".into(),
+        insert: Vec3::ZERO,
+        scale: Vec3::new(1.0, 1.0, 1.0),
+        rotation: 0.0,
+        attribs: vec![],
+        cols: 1,
+        rows: 1,
+        col_spacing: 0.0,
+        row_spacing: 0.0,
+        clip: None,
+    };
+    d.model.push(Entity::new(h, EntityKind::Insert(insert)));
+    copy_waiting(&mut s, e);
+
+    for (id, params) in [("bclose", json!({})), ("bedit", json!({ "name": "Leaf", "save": true }))] {
+        let err = s.execute(id, &params).unwrap_err();
+        assert!(err.to_string().contains("reference to itself"), "{id}: {err}");
+        assert!(s.running.is_some(), "{id}: COPY still waits");
+        assert_eq!(s.state().unwrap().block_editor(), Some("Door"), "{id}");
+    }
+}
+
 /// Redo is cleared by an edit made in the drawing, also when the routine that was running when
 /// the editor closed no longer groups it.
 #[test]
@@ -423,6 +495,43 @@ fn a_refused_block_definition_after_a_routine_closed_the_editor_keeps_redo() {
     assert!(!in_editor(&s));
     assert_eq!(s.doc().unwrap().blocks["Door"].entities.len(), 1, "the definition that inserts itself was refused");
     assert_eq!(s.state().unwrap().redo.len(), 1, "nothing was defined, so the undone line can still be redone");
+}
+
+/// A host with a Redo and a routine that closed the editor under itself: `code` runs in it.
+fn host_redo_then_routine_closes_editor(code: &str) -> (Session, usize) {
+    let mut s = Session::new();
+    let l = line(&mut s, [20.0, 20.0], [22.0, 20.0]);
+    s.execute("block", &json!({ "name": "Door", "base": [20.0, 20.0], "handles": [l.hex()] })).unwrap();
+    line(&mut s, [0.0, 90.0], [5.0, 90.0]);
+    s.undo().unwrap();
+    assert_eq!(s.state().unwrap().redo.len(), 1);
+    // The host's history: inside the editor `undo` is the editor's own.
+    let host_undo = undo_len(&s);
+    s.execute("bedit", &json!({ "name": "Door" })).unwrap();
+    s.lisp_eval(&format!("(progn (command \"_.bclose\") {code})"), false, false, Vec::new()).unwrap();
+    assert!(!in_editor(&s));
+    (s, host_undo)
+}
+
+/// A refused `entmake` of a STYLE changes nothing: Redo stays.
+#[test]
+fn a_refused_style_after_a_routine_closed_the_editor_keeps_redo() {
+    let (s, _) = host_redo_then_routine_closes_editor(
+        r#"(entmake '((0 . "STYLE") (2 . "Standard") (70 . 0) (40 . 0.0) (41 . 1.0) (50 . 0.0) (71 . 0) (3 . "txt") (4 . "")))"#,
+    );
+    assert_eq!(s.doc().unwrap().text_styles.iter().filter(|t| t.name.eq_ignore_ascii_case("Standard")).count(), 1, "no second Standard");
+    assert_eq!(s.state().unwrap().redo.len(), 1, "nothing was made, so the undone line can still be redone");
+}
+
+/// A STYLE that is made is a direct edit after the editor changed: it ends Redo.
+#[test]
+fn a_made_style_after_a_routine_closed_the_editor_clears_redo() {
+    let (s, host_undo) = host_redo_then_routine_closes_editor(
+        r#"(entmake '((0 . "STYLE") (2 . "Notes") (70 . 0) (40 . 0.0) (41 . 1.0) (50 . 0.0) (71 . 0) (3 . "txt") (4 . "")))"#,
+    );
+    assert!(s.doc().unwrap().text_styles.iter().any(|t| t.name == "Notes"), "the style was made");
+    assert_eq!(s.state().unwrap().redo.len(), 0, "a direct edit of the host ends its Redo");
+    assert_eq!(undo_len(&s), host_undo, "a direct edit after the editor changed is no undo step of its own");
 }
 
 /// A refused close must not run the outer command's association pass on the block the handler

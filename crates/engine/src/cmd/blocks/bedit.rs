@@ -131,6 +131,7 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>, ends_pend
             return Err(unsaved_changes(&current));
         }
         if ends_pending {
+            s.state()?.check_block_save(save == Some(true))?;
             end_pending_command(s)?;
         }
         let save = match (s.state()?.block_unsaved(), save) {
@@ -141,6 +142,10 @@ fn open(s: &mut Session, name: &str, create: bool, save: Option<bool>, ends_pend
         saved = close(s, save, false)?.get("saved").cloned();
     }
     if ends_pending {
+        // A request that would be refused changes nothing: it is judged before anything ends.
+        if !name.eq_ignore_ascii_case(crate::blockedit::CURRENT_DRAWING) {
+            s.state()?.editor_target(name, create)?;
+        }
         end_pending_command(s)?;
     }
     let mut r = open_closed(s, name, create)?;
@@ -283,6 +288,7 @@ fn run_bsaveas(s: &mut Session, p: &Value) -> Result<Value> {
 
 fn close(s: &mut Session, save: bool, ends_pending: bool) -> Result<Value> {
     if ends_pending && s.state()?.block_editor().is_some() {
+        s.state()?.check_block_save(save)?;
         end_pending_command(s)?;
     }
     let st = s.state()?;

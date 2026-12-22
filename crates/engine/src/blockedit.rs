@@ -139,9 +139,7 @@ impl BlockEdit {
             }
             return Ok(editor.clone());
         }
-        if refers_to(editor, &editor.model, name) {
-            return Err(EngineError::Other(format!("Block \"{name}\" can't contain a reference to itself.")));
-        }
+        refuse_self_reference(editor, name)?;
         let host = &self.host.doc;
         let mut d = editor.clone();
         // When saving a copy, the source keeps its last saved definition. The editor's own
@@ -174,6 +172,14 @@ impl BlockEdit {
         d.blocks.insert(key, Arc::new(b));
         Ok(d)
     }
+}
+
+/// Refuse to save `editor`'s objects as block `name` when one of them inserts that block.
+fn refuse_self_reference(editor: &Drawing, name: &str) -> Result<()> {
+    if refers_to(editor, &editor.model, name) {
+        return Err(EngineError::Other(format!("Block \"{name}\" can't contain a reference to itself.")));
+    }
+    Ok(())
 }
 
 /// Keep the source block's saved objects and metadata when the edited objects are saved as a copy.
@@ -241,15 +247,7 @@ impl DocState {
             });
             return Ok(());
         }
-        let block = match self.doc.block(name) {
-            None if create => Arc::new(cadcraft_doc::Block::new(name)),
-            _ => {
-                if let Some(why) = refusal(&self.doc, name) {
-                    return Err(EngineError::Other(why));
-                }
-                self.doc.block(name).cloned().ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))?
-            }
-        };
+        let block = self.editor_target(name, create)?.unwrap_or_else(|| Arc::new(cadcraft_doc::Block::new(name)));
         let base = block.base.xy();
         let mut d = (*self.doc).clone();
         d.model = if base == Vec2::ZERO { block.entities.clone() } else { moved(&block.entities, &Mat3::translate(-base)) };
@@ -262,6 +260,26 @@ impl DocState {
         self.doc = editor.clone();
         self.enter_block_editor(BlockEdit { name: block.name.clone(), host, saved: editor, original: block.entities.clone(), base, current: false });
         Ok(())
+    }
+
+    /// The block [`Self::open_block_editor`] would open on `name`, or why it would refuse;
+    /// `None` when `create` starts a new one.
+    pub(crate) fn editor_target(&self, name: &str, create: bool) -> Result<Option<Arc<cadcraft_doc::Block>>> {
+        if self.doc.block(name).is_none() && create {
+            return Ok(None);
+        }
+        if let Some(why) = refusal(&self.doc, name) {
+            return Err(EngineError::Other(why));
+        }
+        self.doc.block(name).cloned().map(Some).ok_or_else(|| EngineError::Other(format!("Block \"{name}\" not found.")))
+    }
+
+    /// Why saving the Block Editor's unsaved changes would be refused, when `save` asks for it.
+    pub(crate) fn check_block_save(&self, save: bool) -> Result<()> {
+        match &self.block_edit {
+            Some(be) if save && !be.current && self.block_unsaved() => refuse_self_reference(&self.doc, &be.name),
+            _ => Ok(()),
+        }
     }
 
     /// Start editing in the Block Editor `be` (the drawing is already the editor's): a fresh

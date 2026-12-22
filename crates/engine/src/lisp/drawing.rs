@@ -1127,7 +1127,7 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
     if d.text_style(&style.name).is_some() || d.text_styles.len() >= MAX_TEXT_STYLES {
         return Value::Nil;
     }
-    let Ok(d) = ctx.s.doc_mut() else { return Value::Nil };
+    let Ok(d) = ctx.s.doc_mut_unrecorded() else { return Value::Nil };
     let name = style.name.clone();
     d.text_styles.push(style);
     // Dimensions whose text names the new style drop the geometry they were read with: their text
@@ -1136,7 +1136,7 @@ fn make_style(ctx: &mut Ctx<'_>, list: &Value, tags: &[Tag]) -> Value {
         d.text_styles.pop();
         return Value::Nil;
     }
-    ctx.s.touch();
+    ctx.s.edited();
     list.clone()
 }
 

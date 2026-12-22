@@ -643,6 +643,10 @@ impl Session {
                 let current = st.doc.clone();
                 let before = if foreign { &current } else { &doc };
                 hatch_messages = crate::cmd::hatch::refill_erased_boundaries(&mut st.doc, before, |handle| env.deleted.contains_key(&handle));
+                // Another session gets no step below that would move the revision for the refill.
+                if foreign && !Arc::ptr_eq(&current, &st.doc) {
+                    st.revision += 1;
+                }
             }
             // Another session's snapshot is not pushed. Restoring drawing settings can change the
             // Arc without leaving an edit to undo.
