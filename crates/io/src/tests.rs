@@ -2767,6 +2767,7 @@ fn text_style_flags_roundtrip() {
         font: "romans.shx".into(),
         big_font: "bigfont.shx".into(),
         height: 0.0,
+        last_height: 3.7,
         width_factor: 0.8,
         oblique: 15f64.to_radians(),
         backwards: true,
