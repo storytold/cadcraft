@@ -148,6 +148,97 @@ fn fill_slabs(loops: &[Vec<Vec2>], rule: Rule, max: usize, cuts: usize, visits: 
     fill_slabs_budgeted(loops, rule, max, cuts, visits, carry, None).unwrap_or((Vec::new(), false, 0))
 }
 
+/// Build and sort the fill's oriented edges and slab boundaries, charging the optional budget.
+fn prepare_fill_edges(loops: &[Vec<Vec2>], budget: &mut Option<&mut WorkBudget>) -> Option<(Vec<(Vec2, Vec2)>, Vec<i32>, Vec<f64>)> {
+    // Each edge bottom to top, with +1 when its loop runs up it and -1 when down.
+    let mut edges: Vec<(Vec2, Vec2)> = Vec::new();
+    let mut winds: Vec<i32> = Vec::new();
+    for l in loops {
+        let n = l.len();
+        if n < 3 {
+            continue;
+        }
+        if !spend(budget, n) {
+            return None;
+        }
+        for i in 0..n {
+            let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
+            if (a.y - b.y).abs() > 1e-15 && a.is_finite() && b.is_finite() {
+                if !keep(budget, edges.len().saturating_add(1), 2) {
+                    return None;
+                }
+                edges.push(if a.y < b.y { (a, b) } else { (b, a) });
+                winds.push(if a.y < b.y { 1 } else { -1 });
+            }
+        }
+    }
+    if edges.is_empty() || edges.len() > MAX_FILL_EDGES {
+        return Some((edges, winds, Vec::new()));
+    }
+    let ys_len = edges.len().saturating_mul(2);
+    if !keep(budget, ys_len, ys_len.saturating_add(sort_cost(ys_len))) {
+        return None;
+    }
+    let mut ys: Vec<f64> = edges.iter().flat_map(|(a, b)| [a.y, b.y]).collect();
+    ys.sort_by(f64::total_cmp);
+    ys.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+    let mut sorted: Vec<((Vec2, Vec2), i32)> = edges.into_iter().zip(winds).collect();
+    if !spend(budget, sort_cost(sorted.len())) {
+        return None;
+    }
+    sorted.sort_by(|a, b| a.0.0.y.total_cmp(&b.0.0.y));
+    let (edges, winds): (Vec<(Vec2, Vec2)>, Vec<i32>) = sorted.into_iter().unzip();
+    Some((edges, winds, ys))
+}
+
+/// Cut a slab at its crossings, pushing the parts top-down so the lowest is processed first.
+/// Returns whether the slab was cut and pushed; `None` when the budget refuses the work.
+fn push_fill_cuts(
+    xs: &[Cross],
+    ya: f64,
+    yb: f64,
+    cuts_left: &mut usize,
+    pending: &mut Vec<(f64, f64)>,
+    budget: &mut Option<&mut WorkBudget>,
+) -> Option<bool> {
+    if !spend(budget, xs.len()) {
+        return None;
+    }
+    let mut cuts: Vec<f64> = Vec::new();
+    for pair in xs.windows(2) {
+        let (Some(l), Some(r)) = (pair.first(), pair.get(1)) else { continue };
+        if let Some(y) = crossing_y_tol(l, r, ya, yb) {
+            if !keep(budget, cuts.len().saturating_add(1), 1) {
+                return None;
+            }
+            cuts.push(y);
+        }
+    }
+    if cuts.is_empty() {
+        return Some(false);
+    }
+    if !spend(budget, sort_cost(cuts.len())) {
+        return None;
+    }
+    cuts.sort_by(f64::total_cmp);
+    cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
+    cuts.truncate(*cuts_left);
+    *cuts_left -= cuts.len();
+    let mut top = yb;
+    for &c in cuts.iter().rev() {
+        if !keep(budget, pending.len().saturating_add(1), 1) {
+            return None;
+        }
+        pending.push((c, top));
+        top = c;
+    }
+    if !keep(budget, pending.len().saturating_add(1), 1) {
+        return None;
+    }
+    pending.push((ya, top));
+    Some(true)
+}
+
 fn fill_slabs_budgeted(
     loops: &[Vec<Vec2>],
     rule: Rule,
@@ -157,28 +248,7 @@ fn fill_slabs_budgeted(
     carry: Carry,
     mut budget: Option<&mut WorkBudget>,
 ) -> Option<(Vec<Vec2>, bool, usize)> {
-    // Each edge bottom to top, with +1 when its loop runs up it and -1 when down.
-    let mut edges: Vec<(Vec2, Vec2)> = Vec::new();
-    let mut winds: Vec<i32> = Vec::new();
-    for l in loops {
-        let n = l.len();
-        if n < 3 {
-            continue;
-        }
-        if !spend(&mut budget, n) {
-            return None;
-        }
-        for i in 0..n {
-            let (Some(&a), Some(&b)) = (l.get(i), l.get((i + 1) % n)) else { continue };
-            if (a.y - b.y).abs() > 1e-15 && a.is_finite() && b.is_finite() {
-                if !keep(&mut budget, edges.len().saturating_add(1), 2) {
-                    return None;
-                }
-                edges.push(if a.y < b.y { (a, b) } else { (b, a) });
-                winds.push(if a.y < b.y { 1 } else { -1 });
-            }
-        }
-    }
+    let (edges, winds, ys) = prepare_fill_edges(loops, &mut budget)?;
     if edges.is_empty() {
         return Some((Vec::new(), true, 0));
     }
@@ -186,19 +256,6 @@ fn fill_slabs_budgeted(
         return Some((Vec::new(), false, 0));
     }
     let close = nonzero_close(loops, &edges);
-    let ys_len = edges.len().saturating_mul(2);
-    if !keep(&mut budget, ys_len, ys_len.saturating_add(sort_cost(ys_len))) {
-        return None;
-    }
-    let mut ys: Vec<f64> = edges.iter().flat_map(|(a, b)| [a.y, b.y]).collect();
-    ys.sort_by(f64::total_cmp);
-    ys.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
-    let mut sorted: Vec<((Vec2, Vec2), i32)> = edges.into_iter().zip(winds).collect();
-    if !spend(&mut budget, sort_cost(sorted.len())) {
-        return None;
-    }
-    sorted.sort_by(|a, b| a.0.0.y.total_cmp(&b.0.0.y));
-    let (edges, winds): (Vec<(Vec2, Vec2)>, Vec<i32>) = sorted.into_iter().unzip();
     let mut out = Vec::new();
     Runs::check_new(edges.len(), &mut budget)?;
     let mut runs = Runs::new(edges.len());
@@ -265,43 +322,8 @@ fn fill_slabs_budgeted(
             let ymid = (ya + yb) / 2.0;
             let mut xs: Vec<Cross> = active.iter().filter_map(|&i| edges.get(i).map(|e| (x_at(e, ymid), x_at(e, ya), x_at(e, yb), i))).collect();
             xs.sort_by(|a, b| a.0.total_cmp(&b.0));
-            if cuts_left > 0 {
-                if !spend(&mut budget, xs.len()) {
-                    return None;
-                }
-                let mut cuts: Vec<f64> = Vec::new();
-                for pair in xs.windows(2) {
-                    let (Some(l), Some(r)) = (pair.first(), pair.get(1)) else { continue };
-                    if let Some(y) = crossing_y_tol(l, r, ya, yb) {
-                        if !keep(&mut budget, cuts.len().saturating_add(1), 1) {
-                            return None;
-                        }
-                        cuts.push(y);
-                    }
-                }
-                if !cuts.is_empty() {
-                    if !spend(&mut budget, sort_cost(cuts.len())) {
-                        return None;
-                    }
-                    cuts.sort_by(f64::total_cmp);
-                    cuts.dedup_by(|a, b| (*a - *b).abs() < 1e-12);
-                    cuts.truncate(cuts_left);
-                    cuts_left -= cuts.len();
-                    // Push the parts top-down so the lowest is processed first.
-                    let mut top = yb;
-                    for &c in cuts.iter().rev() {
-                        if !keep(&mut budget, pending.len().saturating_add(1), 1) {
-                            return None;
-                        }
-                        pending.push((c, top));
-                        top = c;
-                    }
-                    if !keep(&mut budget, pending.len().saturating_add(1), 1) {
-                        return None;
-                    }
-                    pending.push((ya, top));
-                    continue;
-                }
+            if cuts_left > 0 && push_fill_cuts(&xs, ya, yb, &mut cuts_left, &mut pending, &mut budget)? {
+                continue;
             }
             // Past the cap the slabs from this one up are left out: the trapezoids still open
             // end below it. It is checked before a slab that adds triangles, counting the points
