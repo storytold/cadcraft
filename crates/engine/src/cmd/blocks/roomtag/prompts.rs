@@ -26,6 +26,8 @@ enum Ask {
 pub(super) struct RoomTagM {
     ask: Ask,
     block: Option<Arc<Block>>,
+    /// The block `block` takes its attribute defaults from, as it was when chosen.
+    parent: Option<Arc<Block>>,
     draft: bool,
     field: String,
     unit: Option<Unit>,
@@ -111,6 +113,7 @@ impl RoomTagM {
         }
         // The next prompt asks which attribute takes the area; one with an unusable default says why when chosen.
         let hint = format!("Enter the attribute that takes the area ({}).", fields.join(", "));
+        self.parent = definition(d, &b.name).cloned();
         self.block = Some(b);
         self.ask = Ask::Field;
         if self.choose_field(s, None).is_err() {
@@ -166,15 +169,16 @@ impl RoomTagM {
     fn finish_insertion(&mut self, s: &mut Session) -> Result<Step> {
         let b = self.block.as_ref().ok_or_else(|| bad("roomtag", "choose a room label block"))?;
         // The answers belong to the block they were asked for: one changed since (a JSON call while
-        // ROOMTAG asks) would drop them or give them to other attributes, a changed default can
-        // change the unit they show the area in, and a draft would replace a block made since.
-        let now = s.doc()?.block(&b.name);
+        // ROOMTAG asks) would drop them or give them to other attributes, a change to it or to the
+        // block it takes its defaults from (the area's sample, a constant or Preset text) can change
+        // the unit they show the area in, and a draft would replace a block made since.
+        let d = s.doc()?;
+        let now = d.block(&b.name);
         let changed = if self.draft {
             now.is_some()
         } else {
-            !now.map(|now| asked(now, &self.field)).is_some_and(|now| {
-                now.len() == self.insert.attdefs.len() && now.iter().zip(&self.insert.attdefs).all(|(a, b)| a.same_as(b) && a.default == b.default)
-            })
+            let same = |now: Option<&Arc<Block>>, then: Option<&Arc<Block>>| now.zip(then).is_some_and(|(now, then)| Arc::ptr_eq(now, then));
+            !same(now, Some(b)) || !same(definition(d, &b.name), self.parent.as_ref())
         };
         if changed {
             s.echo(format!("Block \"{}\" changed while its attribute values were entered; no room label was placed.", b.name));

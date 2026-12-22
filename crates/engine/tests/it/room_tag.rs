@@ -5776,26 +5776,94 @@ fn pr4428_interactive_roomtag_cancels_when_a_default_changes_while_it_asks() {
     assert!(s.current_prompt().is_none(), "{:?}", s.log);
 }
 
+/// ROOMTAG on a new room with block `block`, answered up to `first`; the JSON BATTMAN call `change`
+/// comes before the answers `rest`. No label is placed, and ROOMTAG says why.
+fn changed_while_asked(s: &mut Session, block: &str, first: &str, change: Value, rest: &str) {
+    let o = rect(s.doc_mut().unwrap(), 20_000.0, 0.0, 5000.0, 4000.0);
+    let references = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, EntityKind::Insert(_))).count();
+    let before = references(s);
+    s.script(&format!("ROOMTAG\n{block}\n{}\n22000,2000\n{first}", o.hex())).unwrap();
+    run(s, "battman", change);
+    let _ = s.script(rest);
+    assert_eq!(references(s), before, "{:?}", s.log);
+    assert!(said(s, "changed while"), "{:?}", s.log);
+    assert!(s.current_prompt().is_none(), "{:?}", s.log);
+}
+
+/// The area attribute's default, and the unit it names, can change while ROOMTAG asks, also
+/// before the late unit answer.
+#[test]
+fn pr4428_interactive_roomtag_cancels_when_the_area_sample_changes_while_it_asks() {
+    for (first, rest) in [("", "Kitchen\nSF\n"), ("Kitchen\nSF\n", "m2\n")] {
+        let mut s = open(studio(4, &[("NAME", ""), ("UNIT", ""), ("AREA", "0.00")], vec![fixed("m²")]));
+        changed_while_asked(&mut s, "TAG", first, json!({"name":"TAG","action":"edit","tag":"AREA","default":"0.00 SF"}), rest);
+    }
+}
+
+/// A dynamic label's own block reads the defaults of the block it came from, which can change
+/// while ROOMTAG asks.
+#[test]
+fn pr4428_interactive_roomtag_cancels_when_a_dynamic_labels_parent_changes_while_it_asks() {
+    let (mut s, _, t) = door_label();
+    let own = reference(&s, t).block.clone();
+    let change = json!({"name":"Door","action":"edit","tag":"AREA","default":"0.00 m²"});
+    changed_while_asked(&mut s, &own, "abc\n", change, "LOBBY\nSF\n");
+}
+
+/// Constant and Preset attributes are not asked for, but the unit they name can change while
+/// ROOMTAG asks.
+#[test]
+fn pr4428_interactive_roomtag_cancels_when_an_unasked_unit_changes_while_it_asks() {
+    let mut constant = attdef(-600.0, "LABEL", "m²");
+    constant.constant = true;
+    let mut preset = attdef(-600.0, "LABEL", "SF");
+    preset.modes.preset = true;
+    for (unit, now) in [(constant, "ft²"), (preset, "m²")] {
+        let mut s = open(studio(4, &[("NAME", ""), ("AREA", "0.00")], vec![EntityKind::AttDef(unit)]));
+        changed_while_asked(&mut s, "TAG", "", json!({"name":"TAG","action":"edit","tag":"LABEL","default":now}), "Kitchen\n");
+    }
+}
+
 /// The default a label's unit comes from: the Block Editor clears it, BSAVE refuses, and the
 /// recovery file still holds the edit. The label keeps the area it showed there, and RECOVER
 /// shows it as unknown, saying so, rather than in the unit the drawing reads without that default.
 #[test]
 fn pr4428_recovery_keeps_the_area_of_a_label_whose_unit_the_block_editor_drops() {
-    let mut d = studio(4, &[("AREA", "0.00"), ("LABEL", "SF")], Vec::new());
+    recovered_unit(None);
+}
+
+/// The same edit gives the area a new heading too: the area kept in the old heading is not taken
+/// for text typed elsewhere, and RECOVER shows it as unknown.
+#[test]
+fn pr4428_recovery_shows_no_area_for_a_label_whose_unit_and_heading_the_block_editor_change() {
+    recovered_unit(Some(("NIA: 0.00", "GIA: 0.00")));
+}
+
+fn recovered_unit(heading: Option<(&str, &str)>) {
+    let sample = heading.map_or("0.00", |(old, _)| old);
+    let mut d = studio(4, &[("AREA", sample), ("LABEL", "SF")], Vec::new());
     let o = room(&mut d, 0.0, 0.0);
     let mut s = open(d);
     let t = handle(&run(&mut s, "roomtag", json!({"block":"TAG","outline":o.hex(),"attribs":{"LABEL":"SF"}})));
     let good = field(&s, t, "AREA");
     run(&mut s, "bedit", json!({"name":"TAG"}));
-    let def = s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == "LABEL")).unwrap().handle;
+    let def_of =
+        |s: &Session, tag: &str| s.doc().unwrap().model.iter().find(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.tag == tag)).unwrap().handle;
+    let def = def_of(&s, "LABEL");
     run(&mut s, "textedit", json!({"handle":def.hex(),"text":""}));
+    if let Some((_, new)) = heading {
+        let area_def = def_of(&s, "AREA");
+        run(&mut s, "textedit", json!({"handle":area_def.hex(),"text":new}));
+    }
     let err = s.execute("bsave", &json!({})).expect_err("the unit is lost").to_string();
     assert!(err.contains("LABEL"), "{err}");
     let recovered = s.state().unwrap().recovery_drawing().unwrap();
     let cleared =
         |d: &Drawing| d.block("TAG").unwrap().entities.get(def).is_some_and(|e| matches!(&e.kind, EntityKind::AttDef(a) if a.text.value.is_empty()));
     assert!(cleared(&recovered), "the edit is kept");
-    assert_eq!(shown_in(&recovered, None, t), good);
+    if heading.is_none() {
+        assert_eq!(shown_in(&recovered, None, t), good);
+    }
     let temp = TempDir::new("roomtag-recovery-unit");
     let path = temp.file("plan.dxf", cadcraft_io::write(&recovered, "plan.dxf").unwrap());
     let mut r = open(plain());

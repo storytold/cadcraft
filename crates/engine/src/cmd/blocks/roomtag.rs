@@ -1553,6 +1553,8 @@ struct Edit {
     text: Option<String>,
     unlink: bool,
     seal: bool,
+    /// What it shows now would read as text typed elsewhere ([`repurposed`]).
+    misread: bool,
 }
 
 /// The labels a pass looks at.
@@ -1597,7 +1599,8 @@ pub(crate) fn refresh_opened(doc: &mut Arc<Drawing>) -> Refreshed {
 
 /// For a drawing whose blocks hold changes BSAVE refuses (a recovery copy): the labels [`refresh`]
 /// would change keep what they show, which no longer follows from their block, and their links are
-/// [`cut`], so they show [`UNKNOWN`] once the copy is recovered.
+/// [`cut`], so they show [`UNKNOWN`] once the copy is recovered. One whose text would then read as
+/// typed elsewhere, and be kept (a heading changed with the unit), shows it now.
 pub(crate) fn hold(doc: &mut Arc<Drawing>) {
     let (edits, _) = out_of_date(doc, None, &Scope::All, false);
     if edits.is_empty() {
@@ -1605,7 +1608,7 @@ pub(crate) fn hold(doc: &mut Arc<Drawing>) {
     }
     let cut = edits.into_iter().map(|mut e| {
         e.link.cuts = (e.link.cuts + 1).min(2);
-        Edit { text: None, unlink: false, seal: true, ..e }
+        Edit { text: e.misread.then(|| UNKNOWN.to_string()), unlink: false, seal: true, ..e }
     });
     apply(Arc::make_mut(doc), cut);
 }
@@ -1842,7 +1845,8 @@ fn out_of_date(d: &Drawing, before: Option<&Drawing>, scope: &Scope, received: b
                 None => done.corrected += 1,
             }
             let text = protect.is_none().then_some(text);
-            edits.push(Edit { place: place.clone(), label: e.handle, link, text, unlink, seal });
+            let misread = protect.is_none() && fields.iter().any(|a| repurposed(look, ins, &link, a));
+            edits.push(Edit { place: place.clone(), label: e.handle, link, text, unlink, seal, misread });
         }
     }
     (edits, done)

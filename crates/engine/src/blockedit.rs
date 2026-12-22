@@ -218,8 +218,8 @@ impl DocState {
         let mut d = match &self.block_edit {
             Some(be) if self.block_unsaved() => {
                 let mut d = Arc::new(be.compose(&self.doc, &be.name)?);
-                // A block BSAVE refuses: its labels keep the areas the host shows, which it can no
-                // longer give them (a unit gone), and are not passed off as up to date.
+                // A refused edit can make the displayed area unreliable. Mark affected labels
+                // for recovery before the changed heading can be mistaken for user-entered text.
                 if !be.current && crate::cmd::blocks::roomtag::invalid_host_redefinition(&be.host.doc, &d, None).is_some() {
                     crate::cmd::blocks::roomtag::hold(&mut d);
                     return Ok(d);
