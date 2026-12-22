@@ -2009,6 +2009,17 @@ mod geometry_budget_tests {
         assert_eq!(mixed.glyphs.len(), 1, "only the letter is an outline");
         let notdef = shape_dir_with(&face, "\u{E000}", 10.0, 1.0, 0.0, None, &no_fb).expect("shapes");
         assert!(notdef.glyphs.first().is_some_and(|box_| !mixed.glyphs.contains(box_)), "no missing-glyph box");
+        // Right-to-left puts the sign, the later character, to the left of the letter: all of
+        // its strokes end before the letter's outline starts.
+        let sign_right = mixed.strokes.iter().flatten().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+        let letter_left = mixed.glyphs.iter().flatten().flatten().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        assert!(sign_right.is_finite() && letter_left.is_finite(), "both the sign and the letter have points");
+        assert!(sign_right <= letter_left + 1e-9, "the sign ({sign_right}) is drawn left of the letter ({letter_left})");
+        // The same text left to right is the other way round, so the check can tell the two apart.
+        let ltr_mixed = shape_dir_with(&face, "A%%c", 10.0, 1.0, 0.0, Some(false), &no_fb).expect("LTR shapes");
+        let ltr_sign_left = ltr_mixed.strokes.iter().flatten().map(|p| p.x).fold(f64::INFINITY, f64::min);
+        let ltr_letter_right = ltr_mixed.glyphs.iter().flatten().flatten().map(|p| p.x).fold(f64::NEG_INFINITY, f64::max);
+        assert!(ltr_sign_left >= ltr_letter_right - 1e-9, "left to right, the sign is right of the letter");
     }
 
     #[test]
