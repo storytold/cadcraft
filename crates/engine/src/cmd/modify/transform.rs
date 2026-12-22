@@ -247,6 +247,10 @@ fn edit_entities(s: &mut Session, hs: &[Handle], copy: bool, pairs: &[(Handle, H
         }
     }
     let hs: &[Handle] = &expanded;
+    // Coupling can add a partner the caller did not name (a viewport's boundary entity, whose
+    // handle a malformed file may name an IMAGE through). Refuse the whole edit if any object
+    // that will actually move is a locked image, before any write.
+    crate::image_lock::refuse_moved(s, hs, copy)?;
     // Nothing to edit leaves the drawing untouched, so the command records no empty undo step.
     let any = {
         let d = s.doc()?;

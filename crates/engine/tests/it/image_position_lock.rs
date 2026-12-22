@@ -278,6 +278,31 @@ fn direct_placement_edits_refuse_and_preserve_the_drawing_and_history() {
 }
 
 #[test]
+fn a_viewport_partner_cannot_move_a_locked_image() {
+    hooks();
+    let mut s = Session::new();
+    let img = add_image(&mut s, (20.0, 0.0), true);
+    let placed = image_of(&s, img);
+    let vp = s
+        .doc_mut()
+        .unwrap()
+        .add(&Space::Model, Common::default(), EntityKind::Viewport(Viewport { clip: Some(img), ..Viewport::default() }))
+        .unwrap();
+    let before = s.state().unwrap().doc.clone();
+    let (undo, redo) = stacks(&s);
+    let e = s.execute("move", &json!({ "handles": [vp.hex()], "delta": [5, 0] })).expect_err("locked viewport partner move").to_string();
+    assert!(e.to_lowercase().contains("locked"), "the refusal names the lock: {e}");
+    assert_eq!(image_of(&s, img), placed, "the locked image did not move with the viewport partner");
+    let st = s.state().unwrap();
+    assert!(Arc::ptr_eq(&before, &st.doc), "a refused viewport move changes nothing");
+    assert_eq!((st.undo.len(), st.redo.len()), (undo, redo), "a refused viewport move records no history");
+    // The unlocked control moves both.
+    set_lock(&mut s, img, false);
+    s.execute("move", &json!({ "handles": [vp.hex()], "delta": [5, 0] })).unwrap();
+    assert_eq!(image_of(&s, img).insert.x, 25.0, "an unlocked partner moves with the viewport");
+}
+
+#[test]
 fn a_coincident_locked_image_grip_is_passive_for_an_in_place_stretch() {
     hooks();
     for mode in ["single", "multi", "copy"] {
