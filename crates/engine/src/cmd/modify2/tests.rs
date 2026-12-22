@@ -1,5 +1,5 @@
 use cadcraft_doc::{EntityKind, Handle, Space};
-use cadcraft_geom::{Arc, Line, Polyline, Segment, Vec2};
+use cadcraft_geom::{Arc, Line, PolyVertex, Polyline, Segment, Vec2};
 use serde_json::{Value, json};
 
 use super::Chain;
@@ -123,7 +123,14 @@ fn assert_spline_taper(p: &cadcraft_doc::LwPolyline, start: f64, end: f64) {
         assert!(change * (end - start).signum() >= -1e-9);
     }
     if lower < upper {
-        assert!(segments.iter().any(|segment| segment.start_width > lower && segment.start_width < upper));
+        let middle = segments.len() / 2;
+        let length = |vertices: &[PolyVertex]| vertices.windows(2).map(|pair| pair[0].p.dist(pair[1].p)).sum::<f64>();
+        let length_fraction = length(&p.vertices[..=middle]) / length(&p.vertices);
+        let index_fraction = middle as f64 / segments.len() as f64;
+        assert!((length_fraction - index_fraction).abs() > 0.01, "the fixture must have uneven sample spacing");
+        let expected = start + (end - start) * length_fraction;
+        let actual = segments[middle].start_width;
+        assert!((actual - expected).abs() < 1e-9, "width {actual} at sampled length fraction {length_fraction} should be {expected}");
     }
 }
 
