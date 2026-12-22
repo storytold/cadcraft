@@ -832,7 +832,12 @@ mod hatch_budget_tests {
     /// A HATCH of `edges` strongly curved degree-3 spline edges: a dozen groups each, sampled
     /// into thousands of points.
     fn spline_hatch(edges: usize) -> String {
-        let mut s = format!("0\nHATCH\n2\nSOLID\n70\n1\n91\n1\n92\n0\n93\n{edges}\n");
+        spline_hatch_flagged(edges, 0)
+    }
+
+    /// [`spline_hatch`] with the loop's type flags (group 92) given.
+    fn spline_hatch_flagged(edges: usize, flags: i32) -> String {
+        let mut s = format!("0\nHATCH\n2\nSOLID\n70\n1\n91\n1\n92\n{flags}\n93\n{edges}\n");
         for _ in 0..edges {
             s.push_str("72\n4\n94\n3\n73\n0\n74\n0\n95\n8\n96\n4\n");
             for k in [0, 0, 0, 0, 1, 1, 1, 1] {
@@ -867,6 +872,19 @@ mod hatch_budget_tests {
         assert!(hatch_points(&d) <= 1000 + 4001 + 20 * 4, "{}", hatch_points(&d));
         assert_eq!(d.model.len(), 2);
         assert!(matches!(d.read_notes.as_slice(), [note] if note.contains("2 hatches")), "{:?}", d.read_notes);
+    }
+
+    /// A loop flagged as not closed is dropped on read, so its spline edges spend none of the
+    /// file's curve-point budget and cause no coarse-read note: the closed hatch after it is
+    /// still sampled in full.
+    #[test]
+    fn a_not_closed_loop_spends_none_of_the_read_budget() {
+        let dxf = format!("0\nSECTION\n2\nENTITIES\n{}{}0\nENDSEC\n0\nEOF\n", spline_hatch_flagged(10, 32), spline_hatch(1));
+        let d = read_budgeted(dxf.as_bytes(), 4_000_000, 1000, None, false, &ReadControl::default()).unwrap();
+        assert_eq!(d.model.len(), 2);
+        // One edge sampled in full is far more than its four control points.
+        assert!(hatch_points(&d) > 4, "{}", hatch_points(&d));
+        assert!(d.read_notes.is_empty(), "{:?}", d.read_notes);
     }
 }
 
