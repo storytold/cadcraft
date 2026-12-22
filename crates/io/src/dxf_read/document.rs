@@ -3,7 +3,9 @@ use std::collections::HashSet;
 use super::common::T;
 use super::entities::{entity_extras, entity_plot_style, entity_with_table_budget, insert_attribs, polyline_entity, reference_left_tilted};
 use super::objects::{MAX_OBJECTS, Objects, page_setup};
-use super::{Block, BlockDef, Drawing, Entity, EntityKind, Handle, HashMap, Layout, LayoutDef, Rx, Tag, Vec2, record_slices};
+use super::{
+    Block, BlockDef, Color, Common, Drawing, Entity, EntityKind, Handle, HashMap, Layout, LayoutDef, Lineweight, Rx, Tag, Vec2, record_slices,
+};
 use crate::{IoError, Result};
 
 /// Allocate an entity handle that is unique within the DXF, including against handles assigned
@@ -135,7 +137,13 @@ pub(super) fn parse_entities(
     let records = recs.iter().filter(|(kind, _)| !matches!(kind.as_str(), "VERTEX" | "ATTRIB" | "SEQEND")).count();
     let mut out = entity_list(records, MAX_RESERVED_ENTITIES)?;
     let mut i = 0;
+    let mut next_check = 0;
     while let Some((kind, tags)) = recs.get(i) {
+        // A record can take the ones after it (a polyline's vertices), so `i` can jump.
+        if i >= next_check {
+            rx.check_record(i)?;
+            next_check = i + Rx::RECORDS_PER_CHECK;
+        }
         let t = T(tags);
         let owner = crate::dxf_ext::owner(tags);
         let paper = t.i(67) == Some(1);
@@ -154,7 +162,7 @@ pub(super) fn parse_entities(
         i += 1;
         match kind.as_str() {
             "POLYLINE" => {
-                let Some((c, k, more)) = polyline_entity(recs, &mut i, &t) else {
+                let Some((c, k, more)) = polyline_entity(recs, &mut i, &t, &|j| rx.check_record(j).is_ok()) else {
                     *skipped = skipped.saturating_add(1);
                     continue;
                 };
@@ -163,7 +171,7 @@ pub(super) fn parse_entities(
             }
             "INSERT" if t.i(66) == Some(1) => {
                 let left_tilted = kindent.as_ref().is_some_and(|(c, _)| reference_left_tilted(c.extrusion));
-                let attribs = insert_attribs(recs, &mut i, left_tilted);
+                let attribs = insert_attribs(recs, &mut i, left_tilted, &|j| rx.check_record(j).is_ok());
                 if let Some((_, EntityKind::Insert(ins))) = kindent.as_mut() {
                     ins.attribs = attribs;
                 }
@@ -210,6 +218,7 @@ pub(super) fn parse_entities(
             *skipped = skipped.saturating_add(1);
         }
     }
+    rx.records_done = rx.records_done.saturating_add(recs.len());
     Ok(out)
 }
 
@@ -233,7 +242,16 @@ pub(super) fn read_blocks(
     let mut blocks = Vec::new();
     let mut n = 0;
     let mut i = 0;
+    // Blocks with no records in them never reach the checks in `parse_entities`: the blocks are
+    // checked here too, as often as records are (#3830).
+    let mut next_check = 0;
     while let Some((k, tg)) = recs.get(i) {
+        if i >= next_check {
+            rx.check_record(0)?;
+            next_check = i + Rx::RECORDS_PER_CHECK;
+        }
+        // The BLOCK and ENDBLK records count as read, as the records between them do.
+        rx.records_done = rx.records_done.saturating_add(1);
         if k == "BLOCK" {
             let t = T(tg);
             let name = t.s(2).unwrap_or_default();
@@ -247,6 +265,13 @@ pub(super) fn read_blocks(
             }
             let body = recs.get(i + 1..j).unwrap_or(&[]);
             rx.block = Some(name.to_ascii_uppercase());
+            // The BLOCK record's own tags count too, and the ENDBLK record's: the writer emits a
+            // fixed header and footer without them.
+            let foreign = |tg: &[Tag]| tg.iter().any(|x| x.code == 1001 || (x.code == 102 && x.str().starts_with("{ACAD_XDICTIONARY")));
+            if foreign(tg) || recs.get(j).is_some_and(|(_, tg)| foreign(tg)) || body.iter().any(|(_, tg)| foreign(tg)) {
+                rx.block_extras.insert(name.to_ascii_uppercase());
+            }
+            let skipped_before = n;
             let ents = parse_entities(
                 body,
                 d,
@@ -255,9 +280,14 @@ pub(super) fn read_blocks(
                 table_cells_left,
                 &mut HandlePolicy { seen: seen_handles, reserved: reserved_handles, source_wins: false },
             )?;
+            // A record the reader skipped leaves the block short of what the file holds.
+            if n != skipped_before {
+                rx.partial_blocks.insert(name.to_ascii_uppercase());
+            }
             rx.block = None;
             blocks.try_reserve(1).map_err(|_| out_of_memory(blocks.len().saturating_add(1), "block definitions"))?;
             blocks.push((name, base, description, ents, xref));
+            rx.records_done = rx.records_done.saturating_add(usize::from(j < recs.len()));
             i = j + 1;
         } else {
             // A record outside any BLOCK ... ENDBLK pair.
@@ -271,9 +301,15 @@ pub(super) fn read_blocks(
     Ok(blocks)
 }
 
-/// Read the OBJECTS section into `objs`, and each LAYOUT into `layout_objs`.
-pub(super) fn read_objects<'a>(tags: &'a [Tag], objs: &mut Objects<'a>, layout_objs: &mut Vec<LayoutDef>) {
-    for (k, tg) in record_slices(tags) {
+/// Read the OBJECTS section into `objs`, and each LAYOUT into `layout_objs`, stopping if the read
+/// is cancelled.
+pub(super) fn read_objects<'a>(tags: &'a [Tag], objs: &mut Objects<'a>, layout_objs: &mut Vec<LayoutDef>, rx: &mut Rx) -> Result<()> {
+    let recs = record_slices(tags);
+    let count = recs.len();
+    for (i, (k, tg)) in recs.into_iter().enumerate() {
+        if i % Rx::RECORDS_PER_CHECK == 0 {
+            rx.check_record(i)?;
+        }
         objs.add(&k, tg);
         if k == "LAYOUT" {
             // Fields after the AcDbLayout marker (AcDbPlotSettings also has a code 1).
@@ -295,6 +331,8 @@ pub(super) fn read_objects<'a>(tags: &'a [Tag], objs: &mut Objects<'a>, layout_o
             ));
         }
     }
+    rx.records_done = rx.records_done.saturating_add(count);
+    Ok(())
 }
 
 /// A LAYOUT's limits (groups 10/20 and 11/21 after the AcDbLayout marker), when both corners
@@ -412,6 +450,14 @@ pub(super) fn place_blocks(
             crate::dxf_ext::is_standard_arrow(&name) && !rx.inserted.contains(&up) && crate::dxf_write::is_generated_arrow(&name, &own)
         };
         if rx.table_blocks.contains(&up) || generated_arrow() {
+            if rx.table_keep_blocks.contains_key(&up)
+                && rx.table_block_claims.get(&up) == Some(&1)
+                && !rx.block_extras.contains(&up)
+                && !rx.partial_blocks.contains(&up)
+                && base == cadcraft_geom::Vec3::ZERO
+            {
+                rx.table_block_ents.insert(up, ents.into_iter().map(|(_, _, e)| e).collect());
+            }
             continue;
         }
         let mut b = Block::new(&name);
@@ -496,21 +542,32 @@ pub(super) fn count_skipped(skipped: &mut std::collections::BTreeMap<String, usi
     }
 }
 
-/// Records between sections, which [`sections`] passes over: everything after an ENDSEC up to the
-/// next SECTION. Stray ENDSECs and the EOF hold nothing and don't count.
-pub(super) fn outside_sections(tags: &[Tag]) -> usize {
+/// Count records outside sections and check the delimiters that `section_slices` leaves out.
+/// A cut between complete pairs parses successfully, even in the middle of a section.
+pub(super) fn check_sections(tags: &[Tag], skipped: &mut std::collections::BTreeMap<String, usize>, notes: &mut Vec<String>) {
     let mut inside = false;
+    let mut missing_endsec = false;
+    let mut eof = false;
     let mut n = 0usize;
     for t in tags.iter().filter(|t| t.code == 0) {
-        match t.str().as_str() {
-            "SECTION" => inside = true,
-            "ENDSEC" => inside = false,
-            "EOF" => {}
+        match t.str_ref().map(str::trim_end) {
+            Some("SECTION") => {
+                missing_endsec |= inside;
+                inside = true;
+            }
+            Some("ENDSEC") => inside = false,
+            Some("EOF") => eof = true,
             _ if !inside => n = n.saturating_add(1),
             _ => {}
         }
     }
-    n
+    count_skipped(skipped, "(no section)", n);
+    // A single cut can remove both markers. Report it once, without guessing how much was lost.
+    if !eof {
+        notes.push("The DXF file had no EOF marker. The drawing may be incomplete.".into());
+    } else if inside || missing_endsec {
+        notes.push("A DXF section had no ENDSEC marker. The drawing may be incomplete.".into());
+    }
 }
 
 /// A SORTENTSTABLE (DXF Reference, OBJECTS section): after its AcDbSortentsTable marker, the
@@ -582,16 +639,18 @@ pub(super) fn apply_sortents(
 /// An attribute on its reference's layer follows its definition's layer only where that is the
 /// same layer (layer 0 being the reference's own): there it needs no layer of its own, and keeps
 /// following the reference if that moves. Where the definition is on another layer, the layer the
-/// attribute names stays its own. The blocks and entities are as read, before they are placed.
+/// attribute names stays its own. An attribute without a colour, linetype or lineweight group is
+/// ByLayer in each (#4181), so where its definition's is not ByLayer it gets ByLayer of its own
+/// rather than following the definition. The blocks and entities are as read, before they are placed.
 pub(super) fn drop_followed_attrib_layers(blocks: &mut [BlockDef], entities: &mut [(Option<String>, bool, Entity)]) {
     // The first definition of each tag, by lower-cased block name. Of several BLOCK records of
     // one name the last is the block that is kept ([`place_blocks`]), so it is the one that counts.
-    let mut defs: HashMap<String, HashMap<String, String>> = HashMap::new();
+    let mut defs: HashMap<String, HashMap<String, Common>> = HashMap::new();
     for (name, _, _, ents, _) in blocks.iter() {
-        let mut by_tag: HashMap<String, String> = HashMap::new();
+        let mut by_tag: HashMap<String, Common> = HashMap::new();
         for (_, _, e) in ents {
             if let EntityKind::AttDef(a) = &e.kind {
-                by_tag.entry(a.tag.to_ascii_lowercase()).or_insert_with(|| e.common.layer.clone());
+                by_tag.entry(a.tag.to_ascii_lowercase()).or_insert_with(|| e.common.clone());
             }
         }
         defs.insert(name.to_ascii_lowercase(), by_tag);
@@ -600,10 +659,21 @@ pub(super) fn drop_followed_attrib_layers(blocks: &mut [BlockDef], entities: &mu
         let EntityKind::Insert(ins) = &mut e.kind else { return };
         let of_block = defs.get(&ins.block.to_ascii_lowercase());
         for a in &mut ins.attribs {
-            let def = of_block.and_then(|m| m.get(&a.tag.to_ascii_lowercase())).map_or("0", String::as_str);
-            let follows = |l: &str| l.eq_ignore_ascii_case(&e.common.layer) && (def == "0" || def.eq_ignore_ascii_case(l));
+            let def = of_block.and_then(|m| m.get(&a.tag.to_ascii_lowercase()));
+            let def_layer = def.map_or("0", |c| c.layer.as_str());
+            let follows = |l: &str| l.eq_ignore_ascii_case(&e.common.layer) && (def_layer == "0" || def_layer.eq_ignore_ascii_case(l));
             if a.props.layer.as_deref().is_some_and(follows) {
                 a.props.layer = None;
+            }
+            let Some(def) = def else { continue };
+            if a.props.color.is_none() && def.color != Color::ByLayer {
+                a.props.color = Some(Color::ByLayer);
+            }
+            if a.props.linetype.is_none() && !def.linetype.eq_ignore_ascii_case("ByLayer") {
+                a.props.linetype = Some("ByLayer".into());
+            }
+            if a.props.lineweight.is_none() && def.lineweight != Lineweight::ByLayer {
+                a.props.lineweight = Some(Lineweight::ByLayer);
             }
         }
     };

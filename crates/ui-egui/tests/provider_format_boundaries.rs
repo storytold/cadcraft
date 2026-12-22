@@ -323,6 +323,25 @@ fn self_contained_provider_save_and_save_as_encode_real_dxf_and_wait_for_app_ack
     Ok(())
 }
 
+/// A provider save is a save of the user's: the file carries the view on screen, as a local one does.
+#[test]
+fn provider_save_keeps_the_view_on_screen() -> Result<(), String> {
+    let (services, _) = picker(None);
+    let mut app = app_with_real_formats(services)?;
+    connect(&mut app)?;
+    let center = cadcraft_engine::geom::Vec2::new(4.0, 3.0);
+    let view = cadcraft_engine::View { center, height: 2.0, twist: 0.0 };
+    assert!(app.session.state_mut().map_err(|error| error.to_string())?.set_view(view));
+    let value = app.run("qsave", Value::Null)?;
+    let request = value["requestId"].as_str().ok_or("save command did not return its capture ID")?;
+    only_event(&app, "saveDialog", request)?;
+    app.file_providers.resolve_dialog(request, "provider", "View.dxf")?;
+    let save = only_event(&app, "save", request)?;
+    let drawing = real_read(save.bytes.as_deref().ok_or("provider write omitted its real DXF bytes")?, "View.dxf")?;
+    assert_eq!(drawing.header.saved_view(), Some((center, 2.0)));
+    Ok(())
+}
+
 fn assert_local_save(app: &CadApp, path: &str, value: &Value) -> Result<(), String> {
     let bytes = std::fs::read(path).map_err(|error| error.to_string())?;
     assert_eq!(value["path"], path);

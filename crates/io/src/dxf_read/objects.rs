@@ -253,6 +253,42 @@ impl<'a> Objects<'a> {
         }
     }
 
+    /// Give each table of another program the groups and `*T` block it was read with, as the
+    /// model stands after its style is known (#4178).
+    fn apply_kept_tables(&self, d: &mut Drawing, rx: &Rx) {
+        for (h, block, groups) in &rx.table_keep {
+            // A block of two tables is no table's own display block: leave both to the model.
+            if rx.table_block_claims.get(block) != Some(&1) {
+                continue;
+            }
+            let Some(block) = rx.table_block_ents.get(block) else { continue };
+            let modern = groups.iter().any(|g| g.code == 301);
+            let Some(EntityKind::Table(now)) = d.entity(*h).map(|e| &e.kind) else { continue };
+            // A table the reader cut down (declared size refused, cell budget used up) is not the
+            // table the groups describe.
+            let declared = |code: i32| groups.iter().find(|g| g.code == code).and_then(|g| g.value.trim().parse::<usize>().ok());
+            if declared(91) != Some(now.row_heights.len()) || declared(92) != Some(now.col_widths.len()) {
+                continue;
+            }
+            let style = d.table_styles.by_name(&now.style).cloned();
+            let _ = d.modify_entity(*h, |e| {
+                let layer = e.common.layer.clone();
+                if let EntityKind::Table(t) = &mut e.kind {
+                    t.kept = None;
+                    let model = t.clone();
+                    t.kept = Some(std::sync::Arc::new(cadcraft_doc::KeptTable {
+                        model,
+                        layer,
+                        style,
+                        groups: groups.clone(),
+                        block: block.clone(),
+                        modern,
+                    }));
+                }
+            });
+        }
+    }
+
     fn apply_mleader_styles(&self, d: &mut Drawing, rx: &Rx) {
         // Multileader styles (named by their ACAD_MLEADERSTYLE dictionary entries); a later style
         // of a name replaces the first.
@@ -317,6 +353,7 @@ impl<'a> Objects<'a> {
         self.apply_ucs_name(d);
         self.apply_table_styles(d);
         self.apply_table_style_fixes(d, rx);
+        self.apply_kept_tables(d, rx);
         // Parametric constraints and parameters.
         if let Some((c, p)) = self.xrecord_text(crate::dxf_ext::CONSTRAINTS_KEY).and_then(|t| crate::dxf_ext::parse_constraints(&t)) {
             d.constraints = c;
@@ -501,7 +538,7 @@ mod tests {
         let tags = craft_dxf::parse(DXF.as_bytes()).unwrap();
         let section = craft_dxf::section_slices(&tags).into_iter().find(|s| s.name == "OBJECTS").unwrap();
         let mut objs = Objects::default();
-        crate::dxf_read::document::read_objects(section.tags, &mut objs, &mut Vec::new());
+        crate::dxf_read::document::read_objects(section.tags, &mut objs, &mut Vec::new(), &mut crate::dxf_read::Rx::default()).unwrap();
         let list = tags.as_ptr_range();
         let kept: [(&str, &[Tag]); 5] = [
             ("XRECORD", objs.xrecords["A1"]),

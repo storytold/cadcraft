@@ -238,7 +238,7 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
         picked = Some(b);
     }
     // Only the layers, linetypes and styles the block needs come along, not the whole file's.
-    let name = define_from(s, &src, &name, true)?;
+    let (name, cleared) = define_from(s, &src, &name, true, picked.as_ref().map(|b| b.name.as_str()))?;
     // The definition is a new one: what the block says about itself still comes along.
     if let Some(from) = picked
         && let Some(b) = s.doc_mut()?.blocks.get_mut(&name)
@@ -249,7 +249,7 @@ fn run_import(s: &mut Session, p: &Value) -> Result<Value> {
         b.units = from.units;
         b.explodable = from.explodable;
     }
-    Ok(json!({ "name": name }))
+    Ok(json!({ "name": name, "clearedReferences": cleared }))
 }
 
 /// Where the library list is kept.
@@ -300,8 +300,10 @@ fn load_list() -> (Vec<String>, Option<String>) {
 #[cfg(not(target_arch = "wasm32"))]
 fn write_list(path: &Path, list: &[String]) -> bool {
     let Ok(bytes) = serde_json::to_vec_pretty(list) else { return false };
-    if let Some(dir) = path.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    if let Some(dir) = path.parent()
+        && let Err(e) = std::fs::create_dir_all(dir)
+    {
+        log::warn!("block library: could not create the settings folder: {e}");
     }
     crate::atomic_write::write_atomic(path, &bytes).is_ok()
 }
@@ -379,6 +381,38 @@ mod tests {
             assert!(list_library(&inside.to_string_lossy()).is_ok());
         });
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    struct Capture(std::sync::Mutex<Vec<String>>);
+
+    impl log::Log for Capture {
+        fn enabled(&self, _: &log::Metadata) -> bool {
+            true
+        }
+        fn log(&self, r: &log::Record) {
+            self.0.lock().unwrap().push(r.args().to_string());
+        }
+        fn flush(&self) {}
+    }
+
+    /// The warning for a settings folder that cannot be made names the OS error, not the path.
+    #[test]
+    fn the_folder_warning_leaves_the_path_out() {
+        static CAPTURE: Capture = Capture(std::sync::Mutex::new(Vec::new()));
+        log::set_logger(&CAPTURE).unwrap();
+        log::set_max_level(log::LevelFilter::Warn);
+        let dir = std::env::temp_dir().join(format!("cadcraft-library-warn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let blocker = dir.join("a-file");
+        std::fs::write(&blocker, b"x").unwrap();
+        let target = blocker.join("profile-name").join("block-libraries.json");
+        assert!(!write_list(&target, &["C:/kept".to_string()]));
+        let logged = CAPTURE.0.lock().unwrap().join("\n");
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(logged.contains("could not create the settings folder: "), "{logged}");
+        assert!(!logged.contains("profile-name") && !logged.contains("cadcraft-library-warn"), "{logged}");
+        let os_error = logged.split("settings folder: ").nth(1).unwrap_or("").trim();
+        assert!(!os_error.is_empty(), "{logged}");
     }
 
     /// A list that could not be written stays the list of this session, whatever the file says.

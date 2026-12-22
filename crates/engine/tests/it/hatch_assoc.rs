@@ -121,6 +121,103 @@ fn erased_island_is_filled_erased_boundary_ends_the_link() {
 }
 
 #[test]
+fn a_boundary_erased_from_the_command_line_by_lisp_detaches_its_hatch() {
+    let mut session = Session::new();
+    let boundary = handle(&session.execute("rectang", &json!({ "p1": [0, 0], "p2": [4, 2] })).unwrap());
+    let hatch_handle = handle(&session.execute("hatch", &json!({ "handles": [&boundary], "associative": true })).unwrap());
+    let before = hatch(&session, &hatch_handle);
+    assert!(before.associative);
+    assert_eq!(before.loops[0].sources.len(), 1);
+
+    session.cmdline(&format!(r#"(entdel (handent "{boundary}"))"#)).unwrap();
+
+    assert!(session.doc().unwrap().entity(Handle::parse_hex(&boundary).unwrap()).is_none());
+    let after = hatch(&session, &hatch_handle);
+    assert!(!after.associative);
+    assert!(after.loops.iter().all(|loop_| loop_.sources.is_empty()));
+    assert!(close(area(&after), area(&before)));
+
+    session.execute("u", &json!({})).unwrap();
+    assert!(session.doc().unwrap().entity(Handle::parse_hex(&boundary).unwrap()).is_some());
+    assert_eq!(hatch(&session, &hatch_handle), before);
+}
+
+#[test]
+fn restoring_the_boundary_in_the_same_lisp_expression_keeps_the_hatch_link() {
+    let mut session = Session::new();
+    let boundary = handle(&session.execute("rectang", &json!({ "p1": [0, 0], "p2": [4, 2] })).unwrap());
+    let hatch_handle = handle(&session.execute("hatch", &json!({ "handles": [&boundary], "associative": true })).unwrap());
+    let before = hatch(&session, &hatch_handle);
+
+    session.cmdline(&format!(r#"(progn (setq boundary (handent "{boundary}")) (entdel boundary) (entdel boundary))"#)).unwrap();
+
+    assert_eq!(hatch(&session, &hatch_handle), before);
+}
+
+#[test]
+fn a_new_hatch_loses_the_link_to_a_boundary_erased_in_the_same_expression() {
+    let mut session = Session::new();
+    session
+        .cmdline(
+            r#"(progn
+        (setvar "HPASSOC" 1)
+        (command "_.PLINE" '(0 0) '(4 0) '(4 2) '(0 2) "_Close")
+        (setq boundary (entlast))
+        (command "_.HATCH" "_u" "45" 1 "_n" boundary "")
+        (entdel boundary))"#,
+        )
+        .unwrap();
+    let drawing = session.doc().unwrap();
+    assert_eq!(drawing.model.len(), 1);
+    let EntityKind::Hatch(created) = &drawing.model.iter().next().unwrap().kind else { panic!("expected the hatch") };
+    assert!(!created.associative);
+    assert!(created.loops.iter().all(|loop_| loop_.sources.is_empty()));
+    assert!(close(area(created), 8.0));
+}
+
+#[test]
+fn a_new_hatch_fills_an_island_erased_in_the_same_lisp_expression() {
+    let create = r#"
+        (setvar "HPASSOC" 1)
+        (command "_.PLINE" '(0 0) '(6 0) '(6 6) '(0 6) "_Close")
+        (setq outer (entlast))
+        (command "_.PLINE" '(2 2) '(4 2) '(4 4) '(2 4) "_Close")
+        (setq island (entlast))
+        (command "_.HATCH" "_u" "45" 1 "_n" (ssadd island (ssadd outer)) "")"#;
+    let mut intact = Session::new();
+    intact.cmdline(&format!("(progn {create})")).unwrap();
+    let drawing = intact.doc().unwrap();
+    let intact_hatch = drawing
+        .model
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::Hatch(hatch) => Some(hatch),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(intact_hatch.loops.len(), 2, "the nested boundary is an island");
+    assert!(intact_hatch.associative);
+
+    let mut session = Session::new();
+    session.cmdline(&format!("(progn {create} (entdel island))")).unwrap();
+    let drawing = session.doc().unwrap();
+    assert_eq!(drawing.model.len(), 2, "the outer boundary and the hatch remain");
+    let outer = drawing.model.iter().find(|entity| !matches!(entity.kind, EntityKind::Hatch(_))).unwrap();
+    let filled = drawing
+        .model
+        .iter()
+        .find_map(|entity| match &entity.kind {
+            EntityKind::Hatch(hatch) => Some(hatch),
+            _ => None,
+        })
+        .unwrap();
+    assert!(filled.associative, "the outer boundary keeps its association");
+    assert_eq!(filled.loops.len(), 1, "the erased island now fills");
+    assert_eq!(filled.loops[0].sources, [outer.handle]);
+    assert!(close(area(filled), 36.0));
+}
+
+#[test]
 fn opening_the_boundary_ends_the_link() {
     let mut s = Session::new();
     let (ls, h) = square_of_lines(&mut s);
@@ -164,6 +261,29 @@ fn imported_boundary_flags_survive_refill_and_copy() {
     assert_eq!(copied.loops[0].boundary_flags, expected);
 }
 
+/// Removing the outer loop through HATCHEDIT re-nests the island into the outer loop, and
+/// the stored External (1) bit follows: the island's flags go from 6 (bit clear) to 7.
+#[test]
+fn hatchedit_keeps_the_stored_external_bit_in_step_when_the_outer_loop_goes() {
+    let mut session = Session::new();
+    let outer = handle(&session.execute("rectang", &json!({ "p1": [0, 0], "p2": [4, 4] })).unwrap());
+    let inner = handle(&session.execute("rectang", &json!({ "p1": [1, 1], "p2": [3, 3] })).unwrap());
+    let hatch_handle = handle(&session.execute("hatch", &json!({ "handles": [outer, inner], "associative": false })).unwrap());
+    session.doc_mut().unwrap().model.modify(Handle::parse_hex(&hatch_handle).unwrap(), |entity| {
+        if let EntityKind::Hatch(hatch) = &mut entity.kind {
+            for l in &mut hatch.loops {
+                l.boundary_flags = Some(if l.outer { 7 } else { 6 });
+            }
+        }
+    });
+    let outer_index = hatch(&session, &hatch_handle).loops.iter().position(|l| l.outer).expect("an outer loop");
+    session.execute("hatchedit", &json!({ "handles": [hatch_handle.clone()], "removeLoops": [outer_index] })).unwrap();
+    let loops = &hatch(&session, &hatch_handle).loops;
+    assert_eq!(loops.len(), 1);
+    assert!(loops[0].outer, "the island becomes the outer loop");
+    assert_eq!(loops[0].boundary_flags, Some(7), "its stored External bit follows the new nesting");
+}
+
 #[test]
 fn non_associative_hatch_keeps_no_sources() {
     let mut s = Session::new();
@@ -199,6 +319,7 @@ fn hostile_sources_never_panic() {
         origin: Vec2::ZERO,
         background: None,
         pattern_lines: Vec::new(),
+        pixel_size: None,
     });
     s.add_entity(k).unwrap();
     s.execute("move", &json!({ "handles": [r], "delta": [1, 1] })).unwrap();
@@ -216,4 +337,147 @@ fn interactive_stretch_at_the_command_line_refills() {
     let hh = hatch(&s, &h);
     assert!(hh.associative);
     assert!(close(area(&hh), 150.0), "area {}", area(&hh));
+}
+
+/// A 20 x 20 square with a 4 x 4 square hole as a region, made by BOUNDARY from two rectangles
+/// that stay in the drawing. Returns the outer rectangle, the inner one and the region.
+fn square_with_hole_region(s: &mut Session) -> (String, String, String) {
+    let a = handle(&s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap());
+    let b = handle(&s.execute("rectang", &json!({ "p1": [8, 8], "p2": [12, 12] })).unwrap());
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 2 2) \"\")").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let d = s.doc().unwrap();
+    let r = d.model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle.hex();
+    (a, b, r)
+}
+
+#[test]
+fn hatch_over_a_region_and_its_objects_stays_associative() {
+    let mut s = Session::new();
+    let (_, b, _) = square_with_hole_region(&mut s);
+    let h = handle(&s.execute("hatch", &json!({ "points": [[2, 2]] })).unwrap());
+    let hh = hatch(&s, &h);
+    assert!(hh.associative, "the new hatch keeps its link");
+    assert!(hh.loops.iter().all(|l| !l.sources.is_empty()), "every loop remembers its objects");
+    let before = area(&hh);
+    // Grow the inner rectangle: the hole follows it and the filled area shrinks.
+    s.execute("scale", &json!({ "handles": [b], "base": [10, 10], "factor": 1.5 })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert!(area(&hh) < before, "area {} was {before}", area(&hh));
+}
+
+#[test]
+fn hatch_over_a_region_alone_follows_it() {
+    let mut s = Session::new();
+    let (a, b, r) = square_with_hole_region(&mut s);
+    s.execute("erase", &json!({ "handles": [a, b] })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[2, 2]] })).unwrap());
+    let hh = hatch(&s, &h);
+    assert!(hh.associative, "the new hatch keeps its link");
+    assert!(hh.loops.iter().any(|l| !l.outer), "the region's hole is an island");
+    let (area0, b0) = (area(&hh), bounds(&hh));
+    s.execute("move", &json!({ "handles": [r], "delta": [100, 50] })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert!(close(area(&hh), area0), "the hole moved along: area {} was {area0}", area(&hh));
+    assert!(bounds(&hh).min.x > b0.max.x, "the hatch moved with the region");
+}
+
+#[test]
+fn hatch_over_a_rotated_region_keeps_its_hole() {
+    // A hole off-centre: a half turn puts it where the outer loop was closest by bounds.
+    let mut s = Session::new();
+    let a = handle(&s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap());
+    let b = handle(&s.execute("rectang", &json!({ "p1": [1, 1], "p2": [3, 3] })).unwrap());
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 10 10) \"\")").unwrap();
+    assert!(s.running.is_none(), "{}", s.prompt_text());
+    let r = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle.hex();
+    s.execute("erase", &json!({ "handles": [a, b] })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[10, 10]] })).unwrap());
+    let area0 = area(&hatch(&s, &h));
+    s.execute("rotate", &json!({ "handles": [r], "base": [10, 10], "angle": 180 })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert!(close(area(&hh), area0), "the hole turned with the region: area {} was {area0}", area(&hh));
+    let hole = hh.loops.iter().find(|l| !l.outer).expect("the hole stays");
+    assert!(Bounds2::from_points(outline(hole)).min.x > 10.0, "the hole is where the region's hole went");
+}
+
+#[test]
+fn moving_or_rotating_holed_region_with_its_hatch_keeps_hole() {
+    let mut s = Session::new();
+    let a = handle(&s.execute("rectang", &json!({ "p1": [0, 0], "p2": [20, 20] })).unwrap());
+    let b = handle(&s.execute("rectang", &json!({ "p1": [1, 1], "p2": [5, 5] })).unwrap());
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 10 10) \"\")").unwrap();
+    let r = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle.hex();
+    s.execute("erase", &json!({ "handles": [a, b] })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[10, 10]] })).unwrap());
+
+    s.execute("move", &json!({ "handles": [r.clone(), h.clone()], "delta": [100, 0] })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert_eq!(hh.loops.len(), 2);
+    assert!(close(area(&hh), 384.0), "area {}", area(&hh));
+    let hole = hh.loops.iter().find(|l| !l.outer).expect("hole stays");
+    assert!(Bounds2::from_points(outline(hole)).min.dist(Vec2::new(101.0, 1.0)) < 1e-6);
+
+    s.execute("move", &json!({ "handles": [r.clone(), h.clone()], "delta": [-100, 0] })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert_eq!(hh.loops.len(), 2);
+    assert!(close(area(&hh), 384.0), "area {}", area(&hh));
+    let hole = hh.loops.iter().find(|l| !l.outer).expect("hole stays");
+    assert!(Bounds2::from_points(outline(hole)).min.dist(Vec2::new(1.0, 1.0)) < 1e-6);
+
+    s.execute("rotate", &json!({ "handles": [r, h.clone()], "base": [50, 50], "angle": 180 })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert_eq!(hh.loops.len(), 2);
+    assert!(close(area(&hh), 384.0), "area {}", area(&hh));
+}
+
+#[test]
+fn union_filling_region_hole_drops_hatch_island() {
+    let mut s = Session::new();
+    let (a, b, r) = square_with_hole_region(&mut s);
+    s.execute("erase", &json!({ "handles": [a, b] })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[2, 2]] })).unwrap());
+    assert_eq!(hatch(&s, &h).loops.len(), 2);
+
+    let c = handle(&s.execute("circle", &json!({ "center": [10, 10], "radius": 4 })).unwrap());
+    s.execute("region", &json!({ "handles": [c.clone()] })).unwrap();
+    s.execute("union", &json!({ "handles": [r, c] })).unwrap();
+
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert_eq!(hh.loops.len(), 1, "filled hole is dropped: {:?}", hh.loops);
+    assert!(hh.loops[0].outer);
+    assert!(close(area(&hh), 400.0), "area {}", area(&hh));
+}
+
+#[test]
+fn thin_walled_region_hatch_keeps_its_hole_on_move() {
+    let mut s = Session::new();
+    let a = handle(&s.execute("rectang", &json!({ "p1": [0, 0], "p2": [1000, 1000] })).unwrap());
+    let b = handle(&s.execute("rectang", &json!({ "p1": [0.05, 0.05], "p2": [999.95, 999.95] })).unwrap());
+    s.cmdline("(command \"_.-boundary\" \"_A\" \"_O\" \"_R\" \"\" (list 0.025 500) \"\")").unwrap();
+    let r = s.doc().unwrap().model.iter().find(|e| matches!(e.kind, EntityKind::Region(_))).unwrap().handle.hex();
+    s.execute("erase", &json!({ "handles": [a, b] })).unwrap();
+    let h = handle(&s.execute("hatch", &json!({ "points": [[0.025, 500]] })).unwrap());
+    let expected = 1000.0 * 1000.0 - 999.9 * 999.9;
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert_eq!(hh.loops.len(), 2);
+    assert!(close(area(&hh), expected), "area {}", area(&hh));
+
+    s.execute("move", &json!({ "handles": [r], "delta": [10, 0] })).unwrap();
+    let hh = hatch(&s, &h);
+    assert!(hh.associative);
+    assert_eq!(hh.loops.len(), 2);
+    let outer = hh.loops.iter().find(|l| l.outer).unwrap();
+    let island = hh.loops.iter().find(|l| !l.outer).unwrap();
+    assert!(close(shoelace(&outline(outer)).abs(), 1_000_000.0));
+    assert!(close(shoelace(&outline(island)).abs(), 999.9 * 999.9));
+    assert!(close(area(&hh), expected), "area {}", area(&hh));
 }
