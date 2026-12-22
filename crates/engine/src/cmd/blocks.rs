@@ -117,7 +117,7 @@ pub(crate) fn valid_block_name(n: &str) -> bool {
 
 /// The block an entity draws, if any: a block reference's block, a dimension's block or a
 /// multileader's block content.
-fn referenced_block(e: &Entity) -> Option<String> {
+pub(crate) fn referenced_block(e: &Entity) -> Option<String> {
     match &e.kind {
         EntityKind::Insert(i) => Some(i.block.clone()),
         EntityKind::Dimension(dm) => dm.block.clone(),
@@ -138,9 +138,13 @@ pub(crate) fn object_attribs(e: &Entity) -> &[Attrib] {
 /// Whether any of `ents` refers to block `name`, directly or through nested block references,
 /// dimension blocks and multileader block content.
 pub(crate) fn references_block(d: &cadcraft_doc::Drawing, ents: &[Entity], name: &str) -> bool {
+    blocks_reach(d, ents.iter().filter_map(referenced_block).collect(), name)
+}
+
+/// Whether any of the blocks `todo` is block `name` or contains it, at any depth.
+pub(crate) fn blocks_reach(d: &cadcraft_doc::Drawing, mut todo: Vec<String>, name: &str) -> bool {
     // Definitions are compared by identity: names can differ only by case.
     let target = d.block(name).map(std::ptr::from_ref);
-    let mut todo: Vec<String> = ents.iter().filter_map(referenced_block).collect();
     let mut seen = std::collections::HashSet::new();
     while let Some(b) = todo.pop() {
         let Some(blk) = d.block(&b) else {
@@ -215,7 +219,7 @@ pub(crate) fn make_block(s: &mut Session, name: &str, base: Vec2, hs: &[Handle],
     if references_block(d, &ents, name) {
         return Err(bad("block", format!("Block \"{name}\" references itself.")));
     }
-    if d.refedit.as_ref().is_some_and(|r| r.block.eq_ignore_ascii_case(name)) {
+    if d.refedit.as_ref().is_some_and(|r| r.block == name) {
         return Err(bad("block", format!("Block \"{name}\" is being edited in place; finish with REFCLOSE first.")));
     }
     if let Some(why) = roomtag::invalid_redefinition(d, name, ents.iter()) {

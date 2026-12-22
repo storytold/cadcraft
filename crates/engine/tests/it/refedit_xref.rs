@@ -1074,3 +1074,18 @@ fn undo_after_a_saved_xref_edit_does_not_bring_the_edit_back() {
     s.execute("refclose", &json!({ "option": "save" })).unwrap();
     assert_eq!(read(&file).model.len(), 4);
 }
+
+#[test]
+fn an_xref_is_not_renamed_while_it_is_edited_in_place() {
+    let rename = |s: &mut Session, name: &str| s.execute("rename", &json!({ "table": "block", "from": name, "to": "Plan" }));
+    for (nested, names) in [(None, &["site"][..]), (Some("site|Tree"), &["site", "site|Tree"])] {
+        let (mut s, _dir, _, insert) = attached("rename");
+        s.execute("refedit", &json!({ "handle": insert, "nested": nested })).unwrap();
+        for name in names {
+            let err = rename(&mut s, name).unwrap_err().to_string();
+            assert!(err.contains("REFCLOSE"), "{name}: {err}");
+        }
+        s.execute("refclose", &json!({ "save": true })).unwrap();
+        rename(&mut s, "site").unwrap();
+    }
+}

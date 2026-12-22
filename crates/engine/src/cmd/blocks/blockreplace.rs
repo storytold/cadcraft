@@ -6,7 +6,7 @@ use cadcraft_doc::{Drawing, Entity, EntityKind};
 use serde_json::{Value, json};
 
 use super::attribs::{attdefs, synced, update_reference_entities};
-use super::purge::{leader_override_arrows, override_arrows, used_blocks};
+use super::purge::{leader_override_arrows, override_arrows, used_definitions};
 use super::references_block;
 use crate::cmd::curves::KW;
 use crate::cmd::machines::{SelOutcome, SelectPhase};
@@ -21,10 +21,10 @@ pub(super) fn blockreplace_spec() -> CommandSpec {
         .interactive(|_| Ok(Box::new(BlockreplaceM::default())))
 }
 
-/// The defined name of block `name` (names are case-insensitive), when it is a named block of
+/// The table key of block `name` (names are case-insensitive), when it is a named block of
 /// this drawing: not anonymous and not one an xref brings in (`X|A`), which is never saved.
 fn named_block(d: &Drawing, name: &str) -> Option<String> {
-    d.block(name.trim()).filter(|b| !b.anonymous && !b.name.starts_with('*') && !b.name.contains('|')).map(|b| b.name.clone())
+    super::block_entry(d, name.trim()).filter(|(_, b)| !b.anonymous && !b.name.starts_with('*') && !b.name.contains('|')).map(|(key, _)| key.clone())
 }
 
 /// Why the references of block `old` cannot be replaced: a dynamic block's references keep their
@@ -59,21 +59,20 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(String
     }
     let old = named_block(d, old).ok_or_else(|| bad(cmd, format!("Block \"{}\" not found.", old.trim())))?;
     let new = named_block(d, new).ok_or_else(|| bad(cmd, format!("Block \"{}\" not found.", new.trim())))?;
-    if old.eq_ignore_ascii_case(&new) {
+    if old == new {
         return Err(bad(cmd, "the replacement block must be a different block"));
     }
     if let Some(why) = not_replaceable(d, &old).or_else(|| cannot_replace_with(d, &old, &new)) {
         return Err(bad(cmd, why));
     }
     let blk = d.block(&new).cloned().ok_or_else(|| bad(cmd, format!("Block \"{new}\" not found.")))?;
-    let key = super::block_entry(d, &old).map(|(key, _)| key.clone());
     let defs = attdefs(&blk);
     let scale = d.current_anno_scale();
     let d = s.doc_mut()?;
     let n = update_reference_entities(d, &old, |e| {
         super::roomtag::prepare_field_sync(e);
         if let EntityKind::Insert(ins) = &mut e.kind {
-            ins.block.clone_from(&blk.name);
+            ins.block.clone_from(&new);
             ins.attribs = synced(&blk, &defs, ins);
         }
         super::roomtag::complete_field_sync(e);
@@ -84,16 +83,17 @@ fn replace(s: &mut Session, old: &str, new: &str, purge: bool) -> Result<(String
             e.common.anno_scales = vec![scale.clone()];
         }
     });
-    let purged = purge && key.is_some_and(|k| !referenced(d, &k) && d.blocks.remove(&k).is_some());
+    let purged = purge && !referenced(d, &old) && d.blocks.remove(&old).is_some();
     // Replaced references have new ATTRIBs: names given to the old ones hold no longer (#1660).
     s.state_mut()?.expire_names();
     Ok((old, new, n, purged))
 }
 
-/// Whether anything still names block `name`: what PURGE counts as in use, and the dimensions,
-/// multileaders and block references of every other block definition, used or not.
+/// Whether anything still names the block with key `name`: what PURGE counts as in use, and the
+/// dimensions, multileaders and block references of every other block definition, used or not.
 fn referenced(d: &Drawing, name: &str) -> bool {
-    if used_blocks(d).contains(&name.to_ascii_uppercase()) {
+    let target = d.blocks.get(name).map(std::ptr::from_ref);
+    if target.is_some_and(|t| used_definitions(d).contains(&t)) {
         return true;
     }
     let names = |e: &Entity| -> Vec<String> {
@@ -109,7 +109,7 @@ fn referenced(d: &Drawing, name: &str) -> bool {
         .iter()
         .filter(|(key, _)| key.as_str() != name)
         .flat_map(|(_, b)| b.entities.iter())
-        .any(|e| names(e).iter().any(|n| n.trim().eq_ignore_ascii_case(name)))
+        .any(|e| names(e).iter().any(|n| n.trim().eq_ignore_ascii_case(name) && d.block(n.trim()).map(std::ptr::from_ref) == target))
 }
 
 fn run_blockreplace(s: &mut Session, p: &Value) -> Result<Value> {
@@ -157,7 +157,7 @@ impl BlockreplaceM {
             self.old = name;
             self.stage = Stage::New;
         } else {
-            if name.eq_ignore_ascii_case(&self.old) {
+            if name == self.old {
                 return Err(EngineError::Other("The replacement block must be a different block.".into()));
             }
             if let Some(why) = cannot_replace_with(d, &self.old, &name) {
