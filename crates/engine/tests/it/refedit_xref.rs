@@ -745,6 +745,41 @@ fn a_host_dimension_styles_arrow_block_comes_along() {
 }
 
 #[test]
+fn refclose_warns_when_a_retained_perpendicular_no_longer_fits() {
+    use crate::dimassoc_kept::fixture;
+    hooks();
+    cadcraft_io::dwg_worker::allow_in_process();
+    let mut results = Vec::new();
+    for ext in ["dxf", "dwg"] {
+        for (edit, delta) in [("none", None), ("slide", Some([3, 0])), ("sideways", Some([0, 5]))] {
+            let dir = folder(&format!("perpendicular-{edit}-{ext}"));
+            let name = format!("dims.{ext}");
+            let file = dir.join(&name);
+            save(&cadcraft_io::read_dxf(fixture::source().as_bytes()).unwrap(), &file);
+            let (mut s, insert) = host_with(&dir, &name, "dims");
+            let r = s.execute("refedit", &json!({"handle":insert})).unwrap();
+            if let Some(delta) = delta {
+                let line = find_line(&s, &working(&r));
+                s.execute("move", &json!({"handles":[line],"delta":delta})).unwrap();
+            }
+            let out = s.execute("refclose", &json!({"option":"save"})).unwrap();
+            let back = read(&file);
+            assert!(back.foreign.has_dimassoc(Handle(0x51)));
+            let EntityKind::Line(l) = &back.model.get(Handle(0x50)).unwrap().kind else { panic!() };
+            assert_eq!(l.a.x, if edit == "slide" { 3. } else { 0. });
+            assert_eq!(l.a.y, if edit == "sideways" { 25. } else { 20. });
+            assert!(out["notSaved"]["dimension associations"].is_null(), "{out}");
+            let warning = "1 dimension was not updated after its source changed (DIMASSOC). The imported link was kept.";
+            let count = s.log.iter().filter(|m| m.contains(warning)).count();
+            assert!(!s.log.iter().any(|m| m.contains("Lost imported links")));
+            let expected = if edit == "sideways" { json!([warning]) } else { json!(null) };
+            results.push((ext, edit, count, out["warnings"] == expected));
+        }
+    }
+    assert!(results.iter().all(|&(_, edit, count, matches)| matches && count == usize::from(edit == "sideways")), "{results:?}");
+}
+
+#[test]
 fn retained_xref_links_report_only_surviving_dimensions_that_lose_links() {
     use crate::dimassoc_kept::fixture;
     hooks();
