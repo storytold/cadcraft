@@ -1,13 +1,18 @@
 # Приёмка CADCraft — трассировка критериев TASK.md
 
-- Дата: 2026-12-14 (обновлено 2026-12-18 по фактам §5.59–§5.60).
-- Кодовая голова: `f887f847` (merge `origin/main` `059c46f5` в
-  `feat/collab-adapter-cadcraft`; инкремент 39 — `80deff32`); docs поверх кода
-  — `083cb957` и этот коммит. Truth `collab/integration` = голова
-  `feat/collab-adapter-cadcraft`; behind `origin/main` — 0.
-  PR #3937 `OPEN`, `MERGEABLE`, база `main`, нерезолвнутых тредов 0.
-- Гейт: `cargo xtask ci` на `agents` — 8/8 на `f887f847` и 7/7 на
-  `2a281e80` (#4091), §5.59; env гейта — STATUS §5.44.
+- Дата: 2026-12-14 (обновлено 2026-12-22 по фактам §5.61–§5.62, §5.76).
+- Кодовая голова: `184fa5af` (merge `origin/main` `77c3a2e4` в
+  `feat/collab-adapter-cadcraft`; инкремент 40 — `efe84597`, 41 — `e6c4392b`);
+  docs поверх кода — `960dd501` и этот коммит. Truth `collab/integration` =
+  голова `feat/collab-adapter-cadcraft`; behind `origin/main` — 0.
+  PR #3937 `OPEN`, `MERGEABLE`, `CHANGES_REQUESTED` (must-fix `.github` = main,
+  push заблокирован workflow scope), база `main`, нерезолвнутых тредов 0.
+- Гейт: `cargo xtask ci` на `agents` — 8/8 на `184fa5af` (nextest 7816 passed,
+  24 skipped) и 7/7 на `2698196a` (#4091, 7536 passed), §5.76; env гейта —
+  STATUS §5.44.
+- Пины: `craft-live`/`craft-crdt`/`craft-live-relay` — `storytold/craft-libs`
+  `83724dbd`; `craft-cloud`/`craft-cloud-ui` — `storytold/craft-libs`
+  `85856141`; re-pin ждёт мержа `craft-libs`.
 - Браузерная приёмка: `apps/cadcraft-web/tests/browser/acceptance.mjs` на
   headless Chromium (SwiftShader), release-сборка `trunk build --features
   collab`; 18 проверок, артефакты — `.craft/artifacts/cadcraft/20261214/`.
@@ -22,15 +27,15 @@
 |---|---|---|---|
 | 1 | Два и более клиента одновременно редактируют один чертёж | ✅ | `collab-client/tests/it/live.rs::two_clients_converge_through_the_contract`; `collab-server/tests/it/main.rs::two_sessions_converge_through_one_room`; браузер — `apps/cadcraft-web/tests/browser/acceptance.mjs` |
 | 2 | Курсоры/выделения/участники видны | ✅ | участники — `ui-egui/src/collab.rs` (окно Participants); курсор — `CanvasState::pointer` → `Collab::publish_place`, выделение — `Session::selection()` → `publish_selection`, чужие — `canvas.rs::paint_peers`; тесты §2; браузер §2 |
-| 3 | Сущности, слои и блоки сходятся без потерь | ✅ | `crates/collab/src/tests.rs`, `collab-client/tests/it/room.rs`, `collab-server/tests/it/big.rs` (12 000 линий) |
+| 3 | Сущности, слои и блоки сходятся без потерь | ✅ | `crates/collab/src/tests.rs`, `collab-client/tests/it/room.rs`, `collab-server/tests/it/big.rs` (12 000 линий); `Texts` для `TEXT`/`ATTDEF` — `collab-client/src/text.rs` (инкремент 40, §5.61) |
 | 4 | Reconnect работает | ✅ | `collab-client/tests/it/main.rs::a_closed_link_keeps_the_outbox_and_a_reconnect_resends_it_in_order`; `room.rs::a_reconnect_resumes_the_session_and_keeps_the_lock`; браузер §4 |
 | 5 | Undo/redo на пользователя | ✅ | `collab-client/src/history.rs`; `room.rs::a_peers_change_does_not_take_away_this_participants_undo`, `undo_survives_a_reconnect`, `redo_brings_a_step_again_and_a_new_change_clears_it`, `undo_of_a_new_layer_is_not_recorded_as_a_new_step`; одиночный undo — `engine/tests/undo_control.rs` |
 | 6 | Viewer не может редактировать | ✅ | сервер, клиент и UI гейтят; см. §6 |
-| 7 | Commit создаёт новую версию, исходная сохраняется | ✅ | `collab-commit` `plan`/`Publication`/`Answer`; `a_room_commit_opens_in_a_third_party_reader`; браузер §7 |
+| 7 | Commit создаёт новую версию, исходная сохраняется | ✅ | `collab-commit` `plan`/`Publication`/`Answer`; кабинет на `craft-cloud` (`Entry`/`Fault`/`Event::Saved`, инкремент 41, §5.62); `a_room_commit_opens_in_a_third_party_reader`; браузер §7 |
 | 8 | Есть предупреждение о неподдерживаемых сущностях | ✅ | `doc/src/unsupported.rs`; `collab-commit/tests/it/unsupported.rs`; окно Participants |
 | 9 | Одиночный режим не сломан; фича за флагом | ✅ | `default = []` в `apps/cadcraft` и `ui-egui`; `Collab::disabled`; см. §9 |
 | 10 | RFC, протокол, тесты, документация | ✅ | RFC-0020 в `storytold/craft-contrib`; ADR 0001–0010; `adapters.md`; `STATUS.md`; 8/8 |
-| 11 | PR в `storytold/cadcraft` | ✅ | #3937 `OPEN/MERGEABLE` |
+| 11 | PR в `storytold/cadcraft` | ✅ | #3937 `OPEN/MERGEABLE` head `960dd501`; #4091 `MERGEABLE` head `2698196a`; #3935 `MERGED` 2026-12-19 |
 
 ## 1. Два и более клиента одновременно редактируют один чертёж — ✅
 
@@ -102,6 +107,13 @@
 - Таблицы, стили, layout'ы, constraints, группы, hatch/clip: `crates/collab/src/tests.rs`
   (73 unit-теста), `TableRegistry`/`TableRenames` в `engine/src/records.rs`.
 - Сходимость через контракт: `collab-server/tests/it/live.rs::a_command_through_the_contract_converges_at_a_peer`.
+- Тексты и атрибуты (инкремент 40, §5.61): `collab-client/src/text.rs` —
+  адреса `cadcraft:text/<HANDLE>` (`TEXT`) и `cadcraft:attdef/<HANDLE>/<TAG>`
+  (`ATTDEF`); две комнаты сходятся на обоих видах, viewer получает отказ,
+  текст переживает реконнект (`Resume` несёт `drafts`), `EntityDelete` и
+  геометрическая правка упорядоченного пути выигрывают; юнит +2,
+  `room.rs` +3, `ui-egui/collab_text` 6 (`TEXT`/`ATTDEF`, многострочность
+  только у `MTEXT`, сходимость всех четырёх видов адресов, viewer).
 - Граница модели: объекты, которые CADCraft не моделирует, не теряются, а
   предупреждаются — §8.
 
@@ -176,6 +188,12 @@
   `CRAFT_SOFFICE=1`); unit-тесты `cabinet.rs` — первый коммит без precondition,
   конфликт и оба списка в job/ответе; `tests/it/publication.rs` — прокси и
   форматная потеря в одном плане; `collab-server/tests/it/main.rs::every_committed_version_is_journaled_once`.
+- Кабинет на общем `craft-cloud` (инкремент 41, §5.62): `Publication` несёт
+  `craft_cloud::Entry` без смены JSON job'а, `Answer` — `Result<Entry, Fault>`
+  и оба списка ADR-0009; `409`/`Fault::Conflict` сохраняет байты для копии,
+  отказ — `Fault::Refused`, сохранение — `Event::Saved`; `SaveQueue` берёт
+  `expectedVersion` из `Entry::etag`; `notSaved`/`unsupported` остаются в
+  каждом ответе.
 - Публикация — у хоста (кабинет), адаптер отдаёт `Publication`/`Answer`; кнопки
   commit в приложении нет, потому что файл принадлежит кабинету.
 - Браузер: Save с `?cabinet=` шлёт `Publication` (fileId `plan.dxf`,
@@ -194,7 +212,8 @@
 - Комната и реплика: `Room::unsupported()`, `LiveRelay::unsupported()`,
   `LiveRoom::unsupported()`.
 - Commit: `CommitPlan.unsupported` + `warning()`; `may_publish` не меняется —
-  DXF пишет сырые записи обратно.
+  DXF пишет сырые записи обратно; в `Answer` инкремента 41 (`craft-cloud`,
+  §5.62) списки `notSaved`/`unsupported` остаются в каждом ответе.
 - Тесты: `doc` +3; `collab-commit/tests/it/unsupported.rs::a_commit_reports_the_objects_cadcraft_does_not_model_without_refusing_the_file`
   (фикстура с `ACAD_PROXY_ENTITY`); `ui-egui/src/collab.rs::a_join_names_the_objects_cadcraft_does_not_model`.
 - UI: строка в статусе на join/resume/resync и строки в окне Participants;
@@ -220,31 +239,38 @@
 - RFC-0020 「Live collaboration」 смержен в `storytold/craft-contrib`
   2026-11-13; ADR 0001–0010 — в `../.craft/bus/decisions/`.
 - Локально: `docs/collab/adapters.md` — инвентарь шести поверхностей и
-  инкрементов; `docs/collab/STATUS.md` §5.1–§5.60 — состояние и замеры; этот
+  инкрементов; `docs/collab/STATUS.md` §5.1–§5.77 — состояние и замеры; этот
   файл — трассировка приёмки.
-- Тесты на голове: `collab` 73 unit; `collab-server` 54 integration;
-  `collab-client` 66 integration; `collab-commit` 4 integration + unit;
-  `ui-egui` 20 unit (`collab` + `collab_text`); плюс 8 шагов гейта.
+- Тесты на голове: гейт 8/8 (§5.76, nextest 7816 passed, 24 skipped на
+  `184fa5af`); `collab` unit, `collab-server`/`collab-client`/`collab-commit`
+  integration, `ui-egui` unit; инкременты 40–41 добавили `collab-client`
+  `text.rs` +2 и `room.rs` +3, `ui-egui/collab_text` 6, `collab-commit` unit 17
+  и `tests/it/publication.rs` 4 (§5.61–§5.62).
 - Примечание: `docs/collab/rfc.md` был локальной копией до мержа RFC в
   `craft-contrib` и в ветке отсутствует; канонический текст — внешний. Это не
   блокирует критерий, но локальный указатель можно добавить отдельным docs-шагом.
 
 ## 11. PR в `storytold/cadcraft` — ✅
 
-- `gh pr view 3937`: `OPEN`, `MERGEABLE`, `headRefOid` — docs-коммит `083cb957`
-  поверх кодовой головы `f887f847`, база `main`,
-  заголовок «feat(collab): realtime collaborative editing for drawings»; тело
-  сверено с `../PR-CHECKLIST.md` (39 инкрементов, гейт, чек-лист).
-- Файловый список PR показывает 5 удалённых и 3 изменённых workflow `main`:
-  ни один не-merge коммит ветки `.github` не трогает, набор workflow — из базы
-  `1ed59388` (merge `7f961118` сохранил его); это артефакт базы
-  (форк не пушит `.github/workflows` без `workflow` scope, пункт
-  `fork-workflow-scope-cadcraft`). `merge-tree` с `origin/main` — 0
-  конфликтов.
-- #4091 (каскад `RENAME`) — отдельный upstream-остаток, `MERGEABLE` на
-  `2a281e80` (гейт 7/7, §5.59); #3935 — house rules, `MERGEABLE` на
-  `be81e900`; нерезолвнутых тредов на всех трёх — 0. Пин `83724dbd` не
-  менялся (re-pin ждёт мержа `craft-libs` #8139/#8201/#345/#8547).
+- `gh pr view 3937`: `OPEN`, `MERGEABLE`, `CHANGES_REQUESTED` (2ez4gcx),
+  `headRefOid` — docs-коммит `960dd501` (этот docs-коммит) поверх кодовой
+  головы `184fa5af`, база `main`, `origin/main` `77c3a2e4`, behind 0,
+  `merge-tree` rc=0; заголовок «feat(collab): realtime collaborative editing
+  for drawings»; тело сверено с `../PR-CHECKLIST.md`.
+- Единственный must-fix ревью — `.github` ветки = main; ни один не-merge
+  коммит ветки `.github` не трогает (он равен форк-голове `f66d570d`, набор
+  workflow — из базы; пункт `fork-workflow-scope-cadcraft`), пуш в форк
+  отклонён workflow scope (§5.68). Восстановление к main парковано:
+  `cadcraft-3937-4091-restore-github-20261221`, blocked-platform, recheck
+  2026-12-24; локальные коммиты `9200ee64`/`68b52e06`/`3f3389fc` —
+  `backup/restore-github-*` и `.craft/artifacts/cadcraft/20261221/`.
+- #4091 (каскад `RENAME`) — отдельный upstream-остаток, `MERGEABLE` /
+  `CHANGES_REQUESTED`, голова `2698196a` (гейт 7/7, 7536 passed, §5.76),
+  `.github` = форк-голова `3a31e0dc`; #3935 (house rules) — `MERGED`
+  2026-12-19 (`be81e900`); нерезолвнутых тредов на #3937/#4091 — 0.
+  Пины: `craft-live`/`craft-crdt`/`craft-live-relay` — `storytold/craft-libs`
+  `83724dbd`, `craft-cloud`/`craft-cloud-ui` — `85856141`; re-pin ждёт мержа
+  `craft-libs` #8139/#8201/#345/#8547.
 - Истина — `collab/integration` в форке `copoka/cadcraft` (ADR-0027 §3); мерж
   мейнтейнером — внешнее действие, не на критическом пути, PR держится «под клик».
 
@@ -252,15 +278,19 @@
 
 Критериев `TASK.md` 11/11 ✅: браузерная половина и приёмка в Chromium
 (инкремент 37, §5.51), кадр снапшота в wire (инкремент 38, §5.52), ответ
-кабинета на commit страницы (инкремент 39, §5.53).
+кабинета на commit страницы (инкремент 39, §5.53), `Texts` для `TEXT`/`ATTDEF`
+(инкремент 40, §5.61), словарь кабинета на `craft-cloud` (инкремент 41,
+§5.62).
 
-Статус на 2026-12-18: `origin/main` `059c46f5`, behind — 0; `#3937`
-`MERGEABLE` на `f887f847`/docs `083cb957`, `#4091` `MERGEABLE` на `2a281e80`,
-`#3935` `MERGEABLE` на `be81e900`, нерезолвнутых тредов 0; гейты 8/8 и 7/7
-(§5.59).
+Статус на 2026-12-22: `origin/main` `77c3a2e4`, behind — 0, `merge-tree` rc=0;
+`#3937` `MERGEABLE`/`CHANGES_REQUESTED` на `184fa5af`/docs `960dd501`
+(+ этот коммит), `#4091` `MERGEABLE`/`CHANGES_REQUESTED` на `2698196a`,
+`#3935` `MERGED` 2026-12-19, нерезолвнутых тредов 0; гейты 8/8 (7816 passed)
+и 7/7 (7536 passed) (§5.76).
 
 Внешние ожидания: `storytold/craft-libs` #8139/#8201/#345/#8547 OPEN —
-переезд пинов `craft-live`/`craft-crdt`/`craft-live-relay` на
-`storytold/craft-libs` ждёт их мержа (пин `83724dbd`, §5.44); approve/мерж
-#3935/#3937/#4091 — мейнтейнер. Следующий шаг по RFC-0020 — новый инкремент
-из очереди и дрейф `main` merge-коммитом (ADR-0021 §2).
+переезд пинов `craft-live`/`craft-crdt`/`craft-live-relay` (`83724dbd`) ждёт
+их мержа; approve/мерж #3937/#4091 — мейнтейнер; `.github` = main парковано
+(`cadcraft-3937-4091-restore-github-20261221`, blocked-platform, recheck
+2026-12-24). Следующий шаг по RFC-0020 — новый инкремент из очереди и дрейф
+`main` merge-коммитом (ADR-0021 §2).

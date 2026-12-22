@@ -1184,27 +1184,31 @@
 
 ## Next session
 
-1. Приёмка: 11/11 критериев `TASK.md` ✅ (`docs/collab/acceptance.md`);
-   инкременты 37–41 сданы (§5.51–§5.53, §5.61, §5.62): браузерная половина и
-   приёмка в Chromium, кадр снапшота в wire, ответ кабинета на commit,
-   `Texts` для TEXT/ATTDEF, словарь кабинета на `craft-cloud`.
-2. PR #3937/#4091 — `MERGEABLE` (форк-головы `f66d570d`/`3a31e0dc`);
-   ревью 2ez4gcx CHANGES_REQUESTED требует `.github` = main: локальные
-   merge-коммиты `9200ee64`/`3f3389fc` готовы, гейт 8/8, пуш в форк
-   отклонён workflow-scope (§5.68); нерезолвнутых тредов 0. #3935 `MERGED`
-   2026-12-19. Держать `MERGEABLE`; новые треды CodeRabbit закрывать
-   проверкой по коду, правкой с тестом, ответом и `resolve`.
-3. Гейты `agents` (§5.44 env): `cargo xtask ci` на `9200ee64` — 8/8 (§5.68);
+1. Приёмка: 11/11 критериев `TASK.md` ✅ (`docs/collab/acceptance.md`,
+   обновлено 2026-12-22 по §5.61–§5.62, §5.76); инкременты 37–41 сданы
+   (§5.51–§5.53, §5.61, §5.62): браузерная половина и приёмка в Chromium,
+   кадр снапшота в wire, ответ кабинета на commit, `Texts` для TEXT/ATTDEF,
+   словарь кабинета на `craft-cloud`.
+2. PR #3937/#4091 — `MERGEABLE`/`CHANGES_REQUESTED` (2ez4gcx): #3937 docs
+   `960dd501` поверх кода `184fa5af`, #4091 `2698196a`; форк-головы
+   feat/truth `960dd501`, fix `2698196a`, `.github` = форк-головы
+   `f66d570d`/`3a31e0dc`. Единственный must-fix — `.github` = main:
+   локальные коммиты `9200ee64`/`68b52e06`/`3f3389fc` готовы (гейт 8/8),
+   пуш в форк отклонён workflow scope (§5.68); восстановление парковано —
+   `cadcraft-3937-4091-restore-github-20261221`, blocked-platform, recheck
+   2026-12-24, не повторять. Нерезолвнутых тредов 0. #3935 `MERGED`
+   2026-12-19 (`be81e900`). Держать `MERGEABLE`; новые треды CodeRabbit
+   закрывать проверкой по коду, правкой с тестом, ответом и `resolve`.
+3. Гейты `agents` (§5.44 env): `cargo xtask ci` на `184fa5af` — 8/8 (nextest
+   7816 passed, 24 skipped) и на `2698196a` — 7/7 (7536 passed), §5.76;
    docs-only изменения полного гейта не требуют.
 4. Внешние ожидания (одной строкой): `storytold/craft-libs` #8139/#8201,
    #345 (`craft-crdt`), #8547 (`craft-structure`) OPEN — re-pin ждёт их
-   мержа (сейчас пин `83724dbd`); approve/мерж #3937/#4091 — мейнтейнер;
-   `.github` main без `workflow` scope не пушится — пункт
-   `fork-workflow-scope-cadcraft` (credential с workflow scope или кнопка
-   Update branch мейнтейнера; артефакт `.craft/artifacts/cadcraft/20261221/`).
+   мержа (пины `83724dbd` live и `85856141` cloud, оба storytold);
+   approve/мерж #3937/#4091 — мейнтейнер.
 5. Следующий шаг — новый инкремент из очереди и RFC-0020; дрейф `main` —
-   merge-коммит при сдвиге `origin/main`, `.github` берётся деревом
-   `origin/main` (ADR-0021 §2, house rule 17).
+   merge-коммит `--no-ff` при сдвиге `origin/main` (сейчас `77c3a2e4`,
+   behind 0), `.github` ветки остаётся как в форк-голове (ADR-0021 §2).
 
 
 ## 5.44 — 2026-12-13 — re-pin craft-libs на merge-коммит `83724dbd`
@@ -2028,3 +2032,23 @@
   Восстановление `.github` веток к main парковано
   (`cadcraft-3937-4091-restore-github-20261221`, blocked-platform, recheck
   2026-12-24).
+
+## 5.77 — 2026-12-22 — приёмка обновлена по truth `960dd501` поверх кода `184fa5af`
+
+- `docs/collab/acceptance.md`: шапка и доказательства сверены с фактами —
+  кодовая голова `184fa5af` (инкременты 40–41 `efe84597`/`e6c4392b`), docs
+  `960dd501` + этот коммит; гейт 8/8 на `184fa5af` (nextest 7816 passed, 24
+  skipped) и 7/7 на `2698196a` (7536 passed), §5.76; #3937/#4091
+  `MERGEABLE`/`CHANGES_REQUESTED` (must-fix `.github` = main), #3935 `MERGED`
+  2026-12-19; пины `craft-live`/`craft-crdt`/`craft-live-relay` `83724dbd` и
+  `craft-cloud`/`craft-cloud-ui` `85856141` (storytold); `origin/main`
+  `77c3a2e4`, behind 0.
+- В трассировку добавлены инкременты 40 (`Texts` на `TEXT`/`ATTDEF` §5.61) и
+  41 (кабинет на `craft-cloud` §5.62); §10/§11 и «Следующий шаг» обновлены.
+- `## Next session` обновлён: головы PR, гейты §5.76, внешние ожидания,
+  блок `.github` restore-github blocked-platform recheck 2026-12-24.
+- Ветки: docs-коммит в `feat/collab-adapter-cadcraft` = truth
+  `collab/integration` (`960dd501` → этот коммит), пуш в форк `copoka/cadcraft`;
+  #3937/#4091 держатся `MERGEABLE` (диапазон без `.github/workflows`);
+  `.github`, `Cargo.toml`/`Cargo.lock` и пины не тронуты. Docs-only — полного
+  гейта не требует.
