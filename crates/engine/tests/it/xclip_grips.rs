@@ -248,3 +248,73 @@ fn a_boundary_that_crosses_itself_elsewhere_can_still_be_edited_at_a_clean_verte
     s.grip_edit(r1, 5, Vec2::new(-40.0, 20.0), GripMode::Stretch).unwrap();
     assert_eq!(clip_points(&s, r1)[4], Vec2::new(-40.0, 20.0));
 }
+
+/// Two hot corners of one rectangle move together against the rectangle as it is now, not one
+/// after the other (the first edit would otherwise swap which corner is which).
+#[test]
+fn two_hot_corners_of_one_rectangle_move_together() {
+    let (mut s, r1, _) = setup();
+    s.execute("xclip", &json!({ "handle": r1.hex(), "rectangle": [[20, -10], [70, 10]] })).unwrap();
+    s.set_selection(vec![r1]);
+    // Grips 1 and 3 are the lower left and upper right corners: the whole rectangle moves.
+    s.execute("grip.stretch", &json!({ "grips": [[r1.hex(), 1], [r1.hex(), 3]], "delta": [100, 0] })).unwrap();
+    let w = world(&mut s, r1);
+    assert!(near(w[0], Vec2::new(120.0, -10.0)) && near(w[2], Vec2::new(170.0, 10.0)), "{w:?}");
+    s.undo().unwrap();
+    // Two corners on one side: that side moves, the other stays.
+    s.execute("grip.stretch", &json!({ "grips": [[r1.hex(), 3], [r1.hex(), 4]], "delta": [0, 30] })).unwrap();
+    let w = world(&mut s, r1);
+    assert!(near(w[0], Vec2::new(20.0, -10.0)) && near(w[2], Vec2::new(70.0, 40.0)), "{w:?}");
+}
+
+/// A boundary of many vertices still takes a one-vertex edit: only the edges at that vertex are
+/// checked, which is linear, so the cap on the all-edges check does not apply.
+#[test]
+fn a_big_boundary_refuses_a_crossing_drag_of_one_vertex() {
+    let (mut s, r1, _) = setup();
+    // 600 points on a circle of radius 40 around (50, 0).
+    let pts: Vec<[f64; 2]> = (0..600)
+        .map(|k| {
+            let a = k as f64 / 600.0 * std::f64::consts::TAU;
+            [50.0 + 40.0 * a.cos(), 40.0 * a.sin()]
+        })
+        .collect();
+    s.execute("xclip", &json!({ "handle": r1.hex(), "points": pts })).unwrap();
+    let before = clip_points(&s, r1);
+    assert_eq!(before.len(), 600);
+    s.set_selection(vec![r1]);
+    // Vertex 0 (grip 1) across the circle, past the opposite side: its edges cross the others.
+    assert!(s.grip_edit(r1, 1, Vec2::new(-100.0, 5.0), GripMode::Stretch).is_err());
+    assert_eq!(clip_points(&s, r1), before);
+    // Moved a little outward it is fine.
+    s.grip_edit(r1, 1, Vec2::new(95.0, 0.0), GripMode::Stretch).unwrap();
+}
+
+/// A rectangle with a side XCLIP creation would refuse (the renderer ignores such a clip) is not
+/// one a corner drag may leave behind.
+#[test]
+fn a_corner_drag_cannot_leave_a_rectangle_xclip_would_refuse() {
+    let (mut s, r1, _) = setup();
+    s.execute("xclip", &json!({ "handle": r1.hex(), "rectangle": [[20, -10], [70, 10]] })).unwrap();
+    let before = clip_points(&s, r1);
+    s.set_selection(vec![r1]);
+    // The upper right corner onto the lower left corner's x: no width.
+    assert!(s.grip_edit(r1, 3, Vec2::new(20.0, 30.0), GripMode::Stretch).is_err());
+    // ... or within the creation tolerance of its y: no height.
+    assert!(s.grip_edit(r1, 3, Vec2::new(90.0, -10.0 + 1e-13), GripMode::Stretch).is_err());
+    assert_eq!(clip_points(&s, r1), before);
+}
+
+/// Far from the origin a small boundary keeps its area (a plain cross-product sum loses it).
+#[test]
+fn a_small_boundary_far_from_the_origin_still_has_an_arrow_and_edits() {
+    let (mut s, r1, _) = setup();
+    let o = 1.0e10;
+    s.execute("xclip", &json!({ "handle": r1.hex(), "points": [[o, o], [o + 1.0, o], [o + 1.0, o + 1.0], [o, o + 1.0]] })).unwrap();
+    let a = arrow(&s, r1).unwrap();
+    assert!(near(a.out, Vec2::new(0.0, -1.0)), "{a:?}");
+    s.set_selection(vec![r1]);
+    s.grip_edit(r1, 3, Vec2::new(o + 2.0, o + 2.0), GripMode::Stretch).unwrap();
+    let p = clip_points(&s, r1);
+    assert!(p[2].near(Vec2::new(o + 2.0, o + 2.0), 1e-4), "{p:?}");
+}

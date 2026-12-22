@@ -85,7 +85,8 @@ pub(crate) fn draw(app: &CadApp, painter: &Painter, xf: &Xf, rect: Rect, hover: 
 pub(crate) fn at(app: &CadApp, xf: &Xf, hover: Option<Pos2>) -> Option<Handle> {
     let p = hover?;
     let gs = app.session.settings.gripsize as f32;
-    of_selection(app).into_iter().find(|(_, a)| hit(xf, a, gs, p)).map(|(h, _)| h)
+    // An arrow whose centre is off the canvas is not drawn, so it takes no click either.
+    of_selection(app).into_iter().find(|(_, a)| xf.rect.contains(xf.to_screen(a.at)) && hit(xf, a, gs, p)).map(|(h, _)| h)
 }
 
 /// A click on the invert arrow of reference `h`.
@@ -169,6 +170,22 @@ mod tests {
         assert!(inverted(&app, h));
         app.session.undo().unwrap();
         assert!(!inverted(&app, h));
+    }
+
+    /// `draw` leaves out an arrow whose centre is off the canvas; its box then takes no click.
+    #[test]
+    fn an_arrow_that_is_not_drawn_takes_no_click() {
+        let (mut app, h) = clipped();
+        app.session.set_selection(vec![h]);
+        let (_, a) = of_selection(&app).remove(0);
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(800.0, 600.0));
+        // The arrow's centre one pixel left of the canvas, its box reaching into it.
+        let off = Xf { rect, center: cadcraft_engine::geom::Vec2::new(45.0 + 401.0 / 4.0, 0.0), scale: 4.0, twist: 0.0 };
+        let c = off.to_screen(a.at);
+        assert!(c.x < 0.0 && c.x > -2.0, "{c:?}");
+        assert_eq!(at(&app, &off, Some(egui::pos2(1.0, c.y))), None);
+        let on = view(&app);
+        assert_eq!(at(&app, &on, Some(on.to_screen(a.at))), Some(h));
     }
 
     /// The arrow points out of the boundary while the clip keeps the inside, and turns round once

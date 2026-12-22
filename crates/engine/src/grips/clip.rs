@@ -9,11 +9,7 @@
 //! show at, which the boundary grips do not follow.
 
 use cadcraft_doc::{ClipBoundary, Drawing, Entity, EntityKind, Insert, MAX_CLIP_VERTICES, is_annotative};
-use cadcraft_geom::{Mat3, Vec2};
-
-/// Longest boundary whose edges are checked for crossing when a vertex is dragged (the check is
-/// quadratic in the vertex count).
-const MAX_CROSS_CHECK: usize = 512;
+use cadcraft_geom::{Mat3, Vec2, shoelace};
 
 /// The invert arrow of a clipped reference, in drawing coordinates.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,7 +52,8 @@ pub fn clip_arrow(d: &Drawing, e: &Entity) -> Option<ClipArrow> {
     if edge.len() <= 1e-12 {
         return None;
     }
-    let area: f64 = w.iter().zip(w.iter().cycle().skip(1)).map(|(p, q)| p.cross(*q)).sum();
+    // About a local origin, so far from the origin a small boundary keeps its area.
+    let area = shoelace(&w);
     if area.abs() <= 1e-12 {
         return None;
     }
@@ -65,36 +62,57 @@ pub fn clip_arrow(d: &Drawing, e: &Entity) -> Option<ClipArrow> {
     Some(ClipArrow { at: a.mid(b), out: if area > 0.0 { right } else { -right }, inverted: c.inverted })
 }
 
-/// `e` with boundary grip `index` (counted after the reference's own grips by the caller) moved
-/// to `to`, in drawing coordinates. `None` when the grip does not exist or the boundary would
-/// enclose no area or cross itself.
-pub(super) fn stretch(d: &Drawing, e: &Entity, index: usize, to: Vec2) -> Option<Entity> {
-    if !to.is_finite() {
-        return None;
-    }
+/// `e` with boundary grips moved: each `(index, to)` takes boundary grip `index` (counted after
+/// the reference's own grips by the caller) to `to`, in drawing coordinates. All the moves apply to
+/// the boundary as it is now, so two hot corners of one rectangle keep their meaning. `None` when
+/// a grip does not exist or the boundary would be one the renderer ignores (no area, or a
+/// rectangle side shorter than XCLIP accepts) or an edge at a moved vertex would cross another.
+pub(super) fn stretch(d: &Drawing, e: &Entity, moves: &[(usize, Vec2)]) -> Option<Entity> {
     let (_, c, m) = clipped(d, e)?;
-    let q = m.inverse()?.apply(to);
-    if !q.is_finite() {
-        return None;
-    }
-    // The vertex that moves, for a polygon: only the edges it touches are checked for crossings, so
-    // a boundary that already crosses itself elsewhere can still be edited.
-    let moved = (!c.is_rectangle()).then_some(index);
-    let points = if c.is_rectangle() {
-        // Two corners of a rectangle: the dragged corner moves, the opposite one stays.
-        let poly = c.polygon();
-        if index >= poly.len() {
+    let inv = m.inverse()?;
+    let mut targets = Vec::with_capacity(moves.len());
+    for (i, to) in moves {
+        let q = inv.apply(*to);
+        if !to.is_finite() || !q.is_finite() {
             return None;
         }
-        vec![*poly.get((index + 2) % 4)?, q]
+        targets.push((*i, q));
+    }
+    let (points, moved) = if c.is_rectangle() {
+        // Corner `j` of the rectangle: x on the max side for 1 and 2, y on the max side for 2 and 3.
+        // A moved corner sets its two sides, the others stay (the opposite corner for one move).
+        let poly = c.polygon();
+        let (mut lo, mut hi) = (*poly.first()?, *poly.get(2)?);
+        for (j, q) in &targets {
+            if *j >= 4 {
+                return None;
+            }
+            if matches!(j, 1 | 2) {
+                hi.x = q.x;
+            } else {
+                lo.x = q.x;
+            }
+            if matches!(j, 2 | 3) {
+                hi.y = q.y;
+            } else {
+                lo.y = q.y;
+            }
+        }
+        (vec![lo, hi], None)
     } else {
         let mut p = c.points.clone();
-        *p.get_mut(index)? = q;
-        p
+        for (j, q) in &targets {
+            *p.get_mut(*j)? = *q;
+        }
+        (p, Some(targets.iter().map(|(j, _)| *j).collect::<Vec<_>>()))
     };
     let nc = ClipBoundary { points, ..c.clone() };
     let poly = nc.polygon();
-    if poly.len() < 3 || poly.len() > MAX_CLIP_VERTICES || !valid_outline(&poly, moved) {
+    if poly.len() < 3 || poly.len() > MAX_CLIP_VERTICES {
+        return None;
+    }
+    let world: Vec<Vec2> = poly.iter().map(|p| m.apply(*p)).collect();
+    if !valid_outline(&world, moved.as_deref()) {
         return None;
     }
     let mut out = e.clone();
@@ -104,22 +122,23 @@ pub(super) fn stretch(d: &Drawing, e: &Entity, index: usize, to: Vec2) -> Option
     Some(out)
 }
 
-/// Whether `poly` encloses an area and (up to [`MAX_CROSS_CHECK`] vertices) the edges at vertex
-/// `moved` (every edge when `None`) cross no other edge.
-fn valid_outline(poly: &[Vec2], moved: Option<usize>) -> bool {
+/// Whether the outline `poly` (drawing coordinates) is one XCLIP would accept and the renderer
+/// would draw, and the edges at the vertices `moved` (every edge when `None`) cross no other edge.
+/// Only edges at moved vertices are checked (linear in the vertex count); `None` is a rectangle,
+/// which has four edges.
+fn valid_outline(poly: &[Vec2], moved: Option<&[usize]>) -> bool {
     let n = poly.len();
-    let area: f64 = (0..n).map(|i| poly[i].cross(poly[(i + 1) % n])).sum();
-    if area.abs() <= 1e-12 {
+    // The renderer's own rule: no area, or a side of no extent, and it ignores the clip.
+    if cadcraft_render::clip::PolyClip::new(poly).is_none() {
         return false;
     }
-    if n > MAX_CROSS_CHECK {
-        return true;
-    }
     // Edge `i` runs from vertex `i` to the next one; the edges at vertex `k` are `k - 1` and `k`.
-    let tested: Vec<usize> = match moved {
-        Some(k) => vec![(k + n - 1) % n, k],
+    let mut tested: Vec<usize> = match moved {
+        Some(ks) => ks.iter().flat_map(|k| [(k + n - 1) % n, *k]).collect(),
         None => (0..n).collect(),
     };
+    tested.sort_unstable();
+    tested.dedup();
     for &i in &tested {
         for j in 0..n {
             // An edge is not tested against itself or the edges that share a vertex with it.

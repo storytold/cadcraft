@@ -296,11 +296,21 @@ pub(super) fn stretched(s: &Session, hot: &[(Handle, usize)], others: &[Handle],
         let Some(e) = d.entity(h) else { continue };
         let mut ne = (**e).clone();
         let mut changed = false;
+        // A clipped reference's boundary grips come after its own: they move together, against the
+        // boundary as it is. The targets are where the grips end up, so a reference moved in the same edit keeps them.
+        let own = e.kind.grips().len();
+        let (boundary, mv): (Vec<_>, Vec<_>) = mv.into_iter().partition(|(i, _)| *i >= own && matches!(e.kind, cadcraft_doc::EntityKind::Insert(_)));
         for (i, to) in mv {
             if let Some(n) = stretch_shown(d, &ne, i, to, view) {
                 ne = n;
                 changed = true;
             }
+        }
+        if !boundary.is_empty()
+            && let Some(n) = crate::grips::stretch_boundary_grips(d, &ne, &boundary.iter().map(|(i, to)| (i - own, *to)).collect::<Vec<_>>())
+        {
+            ne = n;
+            changed = true;
         }
         if changed {
             out.push((h, ne));

@@ -587,7 +587,7 @@ pub fn stretch_shown(d: &Drawing, e: &Entity, index: usize, to: Vec2, view: Opti
     let with = |kind: EntityKind| Some(Entity { kind, ..e.clone() });
     // A boundary grip of a clipped reference comes after the reference's own grips.
     if let Some(i) = index.checked_sub(e.kind.grips().len()).filter(|_| matches!(e.kind, EntityKind::Insert(_))) {
-        return clip::stretch(d, e, i, to);
+        return clip::stretch(d, e, &[(i, to)]);
     }
     let (Some(scale), cadcraft_doc::AnnoDraw::Scaled { factor, by }) = (d.anno_shown_scale_in(e, view), d.anno_draw_in(e, view)) else {
         return with(stretch_grip(&e.kind, index, to)?);
@@ -670,6 +670,14 @@ pub fn polyline_grip_count(p: &LwPolyline) -> usize {
 
 mod clip;
 pub use clip::{ClipArrow, clip_arrow};
+
+/// `e` (a clipped reference) with several boundary grips moved at once: `moves` are
+/// `(index, to)` with `index` counted from the first boundary grip, `to` in drawing coordinates.
+/// All apply to the boundary as it is now, so two hot corners of one rectangle keep their
+/// meaning. `None` when a move is impossible or the result is not a boundary XCLIP accepts.
+pub fn stretch_boundary_grips(d: &Drawing, e: &Entity, moves: &[(usize, Vec2)]) -> Option<Entity> {
+    clip::stretch(d, e, moves)
+}
 
 #[cfg(test)]
 mod tests;
