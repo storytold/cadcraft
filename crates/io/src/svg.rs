@@ -178,11 +178,16 @@ fn export_list_impl(
         let c = p.display_rgb(white).hex();
         let op = opacity(p);
         let pts = list.points(p);
-        let stroke = mm_per_unit
-            .filter(|mm| *mm > 0.0 && mm.is_finite())
-            .map(|mm| f64::from(p.lw) / mm)
-            .filter(|width| *width > 0.0 && width.is_finite())
-            .unwrap_or(stroke);
+        let stroke_width = || {
+            let width =
+                mm_per_unit.filter(|mm| *mm > 0.0 && mm.is_finite()).map(|mm| f64::from(p.lw) / mm).filter(|width| *width > 0.0 && width.is_finite());
+            let Some(width) = width else { return num(stroke, dp).to_string() };
+            // Widths in plot units can be much smaller than the legacy hairline.
+            // Give them enough digits of their own, using SVG's exponent notation
+            // when fixed decimals would need more than the writer's precision cap.
+            let places = 6.0 - width.log10().floor();
+            if places > 15.0 { format!("{width:.6e}") } else { num(width, dp.max(places as usize)).to_string() }
+        };
         match p.kind {
             Kind::Polyline => {
                 let points = craft_svg::drawing_write::points(pts.iter().map(|q| [tx(q.x), ty(q.y)]), dp);
@@ -190,7 +195,7 @@ fn export_list_impl(
                 if let Some(op) = &op {
                     tag = tag.attr("opacity", op);
                 }
-                tag.attr("stroke-width", num(stroke, dp))
+                tag.attr("stroke-width", stroke_width())
                     .attr("stroke-linecap", "round")
                     .attr("stroke-linejoin", "round")
                     .attr("points", points)
@@ -234,7 +239,7 @@ fn export_list_impl(
                     if let Some(op) = &op {
                         tag = tag.attr("opacity", op);
                     }
-                    tag.attr("stroke-width", num(stroke, dp)).empty();
+                    tag.attr("stroke-width", stroke_width()).empty();
                 }
             }
         }

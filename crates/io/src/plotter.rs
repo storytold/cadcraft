@@ -363,14 +363,14 @@ mod tests {
         assert!(svg.contains("clipPath") && svg.contains("url(#twist-window)"), "SVG carries the polygon clip: {svg}");
     }
 
-    fn svg_stroke_widths(space: &Space, lineweights: bool) -> Vec<f64> {
+    fn svg_stroke_widths(space: &Space, lineweights: bool, scale: f64) -> Vec<f64> {
         let mut d = Drawing::new_metric();
         for (y, weight) in [(20.0, 25), (40.0, 70)] {
             let common = Common { lineweight: cadcraft_doc::Lineweight::Mm100(weight), ..Default::default() };
             let line = Line { a: Vec3::new(20.0, y, 0.0), b: Vec3::new(120.0, y, 0.0) };
             d.add(space, common, EntityKind::Line(line)).unwrap();
         }
-        let opts = json!({"output": "svg", "lineweights": lineweights, "fit": false, "scale": 0.5});
+        let opts = json!({"output": "svg", "lineweights": lineweights, "fit": false, "scale": scale});
         let svg = String::from_utf8(plot(&d, space, &opts).unwrap()).unwrap();
         svg.match_indices("<polyline")
             .map(|(i, _)| {
@@ -382,10 +382,10 @@ mod tests {
     }
 
     fn assert_svg_lineweights(space: &Space, mm_per_unit: f64) {
-        let hairlines = svg_stroke_widths(space, false);
+        let hairlines = svg_stroke_widths(space, false, 0.5);
         assert_eq!(hairlines.len(), 2, "both ordinary lines must be written");
         assert!(hairlines[0] > 0.0 && hairlines[0] == hairlines[1], "lineweights off keeps a common hairline: {hairlines:?}");
-        let weights = svg_stroke_widths(space, true);
+        let weights = svg_stroke_widths(space, true, 0.5);
         assert_eq!(weights.len(), 2, "both ordinary lines must be written");
         for (width, expected_mm) in weights.into_iter().zip([0.25, 0.70]) {
             assert!((width * mm_per_unit - expected_mm).abs() < 1e-5, "{space:?}: expected {expected_mm} mm, got SVG width {width}");
@@ -396,6 +396,16 @@ mod tests {
     fn svg_plot_honors_model_lineweights() {
         // At 1:2, one metric drawing unit is half a millimetre on paper.
         assert_svg_lineweights(&Space::Model, 0.5);
+    }
+
+    #[test]
+    fn svg_plot_preserves_tiny_scaled_lineweights() {
+        let scale = 1_000_000.0;
+        let widths = svg_stroke_widths(&Space::Model, true, scale);
+        assert_eq!(widths.len(), 2, "both ordinary lines must be written");
+        for (width, expected_mm) in widths.into_iter().zip([0.25, 0.70]) {
+            assert!((width * scale - expected_mm).abs() < 1e-5, "expected {expected_mm} mm, got SVG width {width}");
+        }
     }
 
     #[test]
