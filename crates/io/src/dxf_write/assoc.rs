@@ -72,9 +72,8 @@ pub(crate) fn polyline_vertex_ref(p: &LwPolyline, index: usize) -> Option<(i64, 
 /// feature point of ordinate dimensions and the circle of a radial/diametric dimension, linked
 /// to objects that exist ([`whole_object_ref`]). CADCraft's exact links travel in xdata as well.
 pub(super) fn std_assoc_refs(d: &Drawing, dm: &Dimension, kept_flags: i64) -> (i64, Vec<OsnapRef>) {
-    // Only fill a vacant end of a two-origin dimension. A radial reference
-    // already constrains both points and must never acquire a second circle.
-    if kept_flags != 0 && !matches!(dm.kind, DimKind::Linear { .. } | DimKind::Aligned | DimKind::ArcLength) {
+    // Radial and ordinate references don't have independent vacant slots.
+    if kept_flags != 0 && matches!(dm.kind, DimKind::Radius | DimKind::Diameter | DimKind::Ordinate { .. }) {
         return (0, Vec::new());
     }
     if matches!(dm.kind, DimKind::Radius | DimKind::Diameter) {

@@ -905,20 +905,29 @@ fn write_associative_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
         w.s(330, a.xdict.clone());
         w.s(100, "AcDbDimAssoc");
         w.s(330, dh);
-        // Keep a pick and all its continuations together. The only addition
-        // to a kept body is the missing first or second end, in slot order.
-        let mut trailing = &[][..];
-        if let Some(body) = &a.kept {
-            let split = if a.flags == 1 { body.iter().position(|t| t.code == 1).unwrap_or(body.len()) } else { body.len() };
-            let (before, after) = body.split_at(split);
-            w.t.extend(before.iter().map(|t| if t.code == 90 { Tag::i(90, t.i64() | a.flags) } else { t.clone() }));
-            trailing = after;
-        } else {
-            w.i(90, a.flags);
+        let body = a.kept.as_deref().unwrap_or_default();
+        let (header, points) = body.split_at(body.iter().position(|t| t.code == 1).unwrap_or(body.len()));
+        let kept_flags = header.iter().find(|t| t.code == 90).map_or(0, Tag::i64);
+        w.i(90, kept_flags | a.flags);
+        if header.is_empty() {
             w.i(70, 0);
             w.i(71, 0);
+        } else {
+            w.t.extend(header.iter().filter(|t| t.code != 90).cloned());
         }
-        for r in &a.refs {
+        // Group 75 ends each normalized pick. A nonzero value continues
+        // the same slot, even when a new angular reference follows it.
+        let mut kept = points.split_inclusive(|t| t.code == 75 && t.i64() == 0);
+        let mut refs = a.refs.iter();
+        for slot in 0..4 {
+            if kept_flags & (1 << slot) != 0 {
+                w.t.extend_from_slice(kept.next().unwrap_or_default());
+                continue;
+            }
+            if a.flags & (1 << slot) == 0 {
+                continue;
+            }
+            let Some(r) = refs.next() else { break };
             w.s(1, "AcDbOsnapPointRef");
             w.i(72, r.osnap);
             w.s(331, r.main.hex());
@@ -935,7 +944,6 @@ fn write_associative_objects(w: &mut W, plan: &ObjectWritePlan<'_>) {
             }
             w.i(75, 0);
         }
-        w.t.extend_from_slice(trailing);
     }
 }
 
