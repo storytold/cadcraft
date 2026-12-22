@@ -224,7 +224,15 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
         EntityKind::Spline(s) => {
             w.s(0, "SPLINE");
             common(w, e, owner, paper, "AcDbSpline");
-            let flags = 8 | i64::from(s.closed) | if s.is_periodic() { 2 } else { 0 } | if s.weights.is_empty() { 0 } else { 4 };
+            // A fit spline's square-root (64) or uniform (128) knot spacing: a DWG keeps fit data
+            // without knots, so the DWG writer stores it from here (chord, 0, is its default).
+            let spacing = match s.fit_opts.knots {
+                _ if s.fit.is_empty() => 0,
+                cadcraft_geom::KnotParam::Chord => 0,
+                cadcraft_geom::KnotParam::SqrtChord => 64,
+                cadcraft_geom::KnotParam::Uniform => 128,
+            };
+            let flags = 8 | i64::from(s.closed) | if s.is_periodic() { 2 } else { 0 } | if s.weights.is_empty() { 0 } else { 4 } | spacing;
             // AutoCAD 2024 rebuilds a spline with fit data from its fit points and end tangents,
             // whatever its flags say. A closed one starts at its first fit point, has it again at
             // the end and its tangent where it closes at both ends: without the point AutoCAD
@@ -242,7 +250,7 @@ fn write_basic_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bo
             w.i(74, (s.fit.len() + usize::from(closing)) as i64);
             w.f(42, 1e-10);
             w.f(43, 1e-10);
-            // Fit data: tolerance and end tangents (the knot parametrisation is implied by the knots).
+            // Fit data: tolerance and end tangents (the knot spacing is in group 70).
             if !s.fit.is_empty() {
                 w.f(44, s.fit_opts.tolerance);
                 let (lo, hi) = s.domain();
@@ -410,7 +418,7 @@ fn write_insert_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: b
         if !i.attribs.is_empty() {
             w.i(66, 1);
         }
-        w.s(2, &i.block);
+        w.s(2, cx.block_renames.get(&i.block.to_ascii_uppercase()).map(|s| s.as_str()).unwrap_or(&i.block));
         w.p(10, i.insert);
         w.f(41, i.scale.x);
         w.f(42, i.scale.y);
@@ -578,7 +586,7 @@ fn write_dimension_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper
     }
 }
 
-fn write_table_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
+fn write_table_entity(w: &mut W, d: &Drawing, e: &Entity, owner: &str, paper: bool, cx: &Ctx) {
     if let EntityKind::Table(t) = &e.kind {
         // Tables without a generated block (none expected) are not written.
         let Some((bname, brh)) = cx.tables.get(&e.handle) else { return };
@@ -587,6 +595,17 @@ fn write_table_entity(w: &mut W, _d: &Drawing, e: &Entity, owner: &str, paper: b
         w.s(2, bname);
         w.p(10, t.insert);
         w.s(100, "AcDbTable");
+        if let Some(k) = cx.kept_table(d, t, &e.common.layer) {
+            // As read, but for the handles of the style and the block, which are this file's.
+            for g in &k.groups {
+                match g.code {
+                    342 => w.s(342, cx.table_style(&t.style)),
+                    343 => w.s(343, brh),
+                    _ => w.s(g.code, &g.value),
+                }
+            }
+            return;
+        }
         w.i(280, 0);
         w.s(342, cx.table_style(&t.style));
         w.s(343, brh);
