@@ -240,16 +240,313 @@ fn runaway_routines_are_errors_not_crashes() {
     assert_eq!(r, Ok("3000000".into()));
 }
 
-/// An infinite comparator stops at its callback cap, and a later finite comparator still succeeds.
+/// #3634: the function `vl-sort`, `vl-remove-if`, `vl-remove-if-not`, `vl-member-if`, `vl-every`
+/// or `vl-some` calls runs as steps of the routine, a slice per frame, so the window keeps drawing
+/// and Esc stops the routine inside the call; a later call still works. Each loop here takes
+/// several slices.
 #[test]
-fn synchronous_callback_loop_is_an_error_not_a_hang() {
-    // A comparator with an infinite loop used to run with u64::MAX fuel and hang the thread; it
-    // now terminates at the synchronous-callback step cap (CWE-400, finding row 2).
+fn a_callback_runs_a_slice_at_a_time_and_esc_stops_it() {
+    let count = |s: &Session| to_text(&s.lisp_var("I"), true).parse::<i64>().unwrap();
+    let n = 1_000_000;
+    let body = format!("(repeat {n} (setq i (1+ i)))");
+    let cases = [
+        format!("(vl-sort '(1 2) '(lambda (a b) {body} (< a b)))"),
+        format!("(vl-remove-if '(lambda (x) {body} nil) '(1))"),
+        format!("(vl-remove-if-not '(lambda (x) {body} t) '(1))"),
+        format!("(vl-member-if '(lambda (x) {body} nil) '(1))"),
+        format!("(vl-every '(lambda (x) {body} t) '(1))"),
+        format!("(vl-some '(lambda (x) {body} nil) '(1))"),
+        // A callback inside a callback inside a callback.
+        format!("(vl-every '(lambda (x) (vl-sort '(1 2) '(lambda (a b) (vl-some '(lambda (y) {body} nil) '(1))))) '(1))"),
+    ];
+    for code in cases {
+        let mut s = session();
+        ok(&mut s, "(setq i 0)");
+        let r = s.lisp_eval(&code, false, false, Vec::new()).unwrap();
+        assert!(r.is_none() && s.lisp_busy(), "{code}: the routine gave the interface a frame");
+        let first = count(&s);
+        assert!(first > 0 && first < n, "{code}: the first frame came inside the callback ({first})");
+        s.lisp_tick();
+        let second = count(&s);
+        assert!(second > first && second < n, "{code}: the next frame carried on inside it ({second})");
+        s.cancel();
+        assert!(!s.lisp_running(), "{code}: Esc ended the routine");
+        assert!(s.log.iter().any(|l| l.contains("Function cancelled")), "{code}: {:?}", s.log);
+        s.lisp_tick();
+        assert_eq!(count(&s), second, "{code}: nothing ran after Esc");
+        assert_eq!(ok(&mut s, "(vl-sort '(3 1 2) '(lambda (a b) (< a b)))"), "(1 2 3)");
+    }
+}
+
+/// A call's arguments and locals hide the variable's value for as long as the call lasts. A
+/// routine stopped in the middle of such a call (Esc, a step cap) gives the values back,
+/// innermost call first, once `*error*` has run; a variable the stopped routine wrote that no call
+/// hid stays written. The first frame of each case is inside the call.
+fn failing(cases: &[impl AsRef<str>], check: impl Fn(&str) -> Result<(), String>) -> Vec<String> {
+    cases.iter().filter_map(|c| check(c.as_ref()).err().map(|e| format!("{}: {e}", c.as_ref()))).collect()
+}
+
+fn shadow_state(s: &Session) -> (String, i64, String) {
+    let n = |name: &str| to_text(&s.lisp_var(name), true);
+    (n("GX"), n("I").parse().unwrap_or(-1), n("FRESH"))
+}
+
+#[test]
+fn esc_in_a_suspended_call_gives_back_the_bindings_it_hid() {
+    let spin = "(repeat 1000000 (setq i (1+ i)))";
+    let cases = [
+        format!("(vl-sort '(1 2) '(lambda (gx b) (setq fresh 9) {spin} (< gx b)))"),
+        format!("(vl-remove-if '(lambda (gx) (setq fresh 9) {spin} nil) '(1))"),
+        format!("(vl-remove-if-not '(lambda (gx) (setq fresh 9) {spin} t) '(1))"),
+        format!("(vl-member-if '(lambda (gx) (setq fresh 9) {spin} nil) '(1))"),
+        format!("(vl-every '(lambda (gx) (setq fresh 9) {spin} t) '(1))"),
+        format!("(vl-some '(lambda (gx) (setq fresh 9) {spin} nil) '(1))"),
+        // A local, not an argument.
+        format!("(vl-remove-if '(lambda (x / gx) (setq gx 55 fresh 9) {spin} nil) '(1))"),
+        // A callback inside a function that hides the same name.
+        format!("(defun outer (gx) (vl-remove-if '(lambda (gx) (setq fresh 9) {spin} nil) '(7))) (outer 50)"),
+        // Calls that are not callbacks of these six: a user function, `mapcar`, `foreach`.
+        format!("(defun f (gx) (setq fresh 9) {spin}) (f 5)"),
+        format!("(mapcar '(lambda (gx) (setq fresh 9) {spin}) '(1))"),
+        format!("(foreach gx '(1 2) (setq fresh 9) {spin})"),
+    ];
+    let bad = failing(&cases, |code| {
+        let mut s = session();
+        ok(&mut s, "(setq gx 100 i 0)");
+        let r = s.lisp_eval(code, false, false, Vec::new()).unwrap();
+        if !(r.is_none() && s.lisp_busy()) {
+            return Err("the routine did not give the interface a frame".into());
+        }
+        let inside = shadow_state(&s);
+        if !(inside.0 != "100" && inside.1 > 0 && inside.1 < 1_000_000) {
+            return Err(format!("the first frame is not inside the call {inside:?}"));
+        }
+        s.cancel();
+        if s.lisp_running() {
+            return Err("Esc did not end the routine".into());
+        }
+        let (gx, i, fresh) = shadow_state(&s);
+        if gx != "100" || ok(&mut s, "gx") != "100" {
+            return Err(format!("the next command sees GX = {gx}, not the value from before the call"));
+        }
+        if i <= 0 || fresh != "9" {
+            return Err(format!("what no call hid is not still written ({i}, {fresh})"));
+        }
+        Ok(())
+    });
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A routine stopped at an input (`getint`, a command's `pause`) inside a call is stopped by Esc
+/// in the same way.
+#[test]
+fn esc_at_an_input_inside_a_call_gives_back_the_bindings_it_hid() {
+    let cases = [
+        "(defun f (gx) (getint \"n: \")) (f 5)",
+        "(vl-remove-if '(lambda (gx) (getint \"n: \")) '(1))",
+        "(defun f (gx) (command \"_.CIRCLE\" \"0,0\" pause) (setq fresh 9)) (f 5)",
+    ];
+    let bad = failing(&cases, |code| {
+        let mut s = session();
+        ok(&mut s, "(setq gx 100)");
+        let r = s.lisp_eval(code, false, false, Vec::new()).unwrap();
+        if !(r.is_none() && s.lisp_running() && !s.lisp_busy()) {
+            return Err("the routine does not wait for input".into());
+        }
+        if to_text(&s.lisp_var("GX"), true) == "100" {
+            return Err("the call's value is not in place while it waits".into());
+        }
+        s.cancel();
+        if s.lisp_running() || s.running.is_some() {
+            return Err("Esc did not end the routine and the command".into());
+        }
+        match ok(&mut s, "gx").as_str() {
+            "100" => Ok(()),
+            other => Err(format!("the next command sees GX = {other}")),
+        }
+    });
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// `*error*` runs in the scope of the calls the routine was stopped in (Esc, a step cap), and the
+/// calls give their bindings back once it has run: the handler sees
+/// what the stopped call had (the callback's own value), the next command the value from before.
+/// Esc and the script step cap give the same.
+#[test]
+fn error_handler_runs_in_the_stopped_calls_scope_then_they_give_back_their_bindings() {
+    let spin = "(repeat 1000000 (setq i (1+ i)))";
+    let handler = "(defun *error* (m) (setq seen (list m gx)))";
+    let seen = |s: &Session| to_text(&s.lisp_var("SEEN"), true);
+    let gx = |s: &Session| to_text(&s.lisp_var("GX"), true);
+    // Esc inside a comparator that hides GX, in a function that hides it too.
     let mut s = session();
-    s.lisp.limits.callback_steps = 1_000;
-    assert!(eval(&mut s, "(vl-sort '(1 2) (function (lambda (a b) (while t))))").is_err());
-    // A well-behaved comparator still works afterwards.
-    assert_eq!(ok(&mut s, "(vl-sort '(3 1 2) '<)"), "(1 2 3)");
+    ok(&mut s, &format!("(setq gx 100 i 0) {handler} (defun outer (gx) (vl-sort '(1 2) '(lambda (gx b) {spin} (< gx b))))"));
+    s.lisp_eval("(outer 50)", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_busy() && gx(&s) != "100");
+    let inside = gx(&s);
+    s.cancel();
+    assert_eq!(seen(&s), format!("(\"Function cancelled\" {inside})"), "the handler ran in the callback's scope");
+    assert_eq!(ok(&mut s, "gx"), "100", "the next command sees the value from before the calls");
+    // The same after the script's step cap, inside a comparator.
+    let mut s = session();
+    s.lisp.limits.frameless_steps = 4 * super::SLICE;
+    let script = format!("(setq gx 100 i 0)\n{handler}\n(vl-sort '(1 2) '(lambda (gx b) (while T (setq i (1+ i)))))\n(setq after gx)\n");
+    s.script(&script).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(seen(&s).starts_with("(\"routine stopped after") && !seen(&s).ends_with(" 100)"), "{}", seen(&s));
+    assert_eq!(ok(&mut s, "(list gx after)"), "(100 100)", "the line after the stopped routine runs");
+    // A handler that fails or waits is stopped the same way: both stacks give back.
+    let mut s = session();
+    ok(&mut s, "(setq gx 100) (defun *error* (gx) (getint \"again: \"))");
+    s.lisp_eval("(defun f (gx) (getint \"n: \")) (f 5)", false, false, Vec::new()).unwrap();
+    s.cancel();
+    assert!(s.lisp_running(), "the handler waits for input");
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert_eq!(ok(&mut s, "gx"), "100");
+}
+
+/// The usual way to restore a setting on Esc: a function-local `*error*` and the saved value. Esc
+/// at `getpoint` runs the handler, which puts the setting back (a guard: main ran it too), and the
+/// handler and its local are gone afterwards.
+#[test]
+fn a_local_error_handler_restores_a_setting_on_esc_at_getpoint() {
+    let mut s = session();
+    ok(&mut s, "(setvar \"OSMODE\" 33)");
+    let code = "(defun f (/ *error* oldos) (setq oldos (getvar \"OSMODE\")) (defun *error* (m) (setvar \"OSMODE\" oldos)) (setvar \"OSMODE\" 0) (setq mid (getvar \"OSMODE\")) (getpoint \"pick: \"))";
+    ok(&mut s, code);
+    s.lisp_eval("(f)", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy());
+    assert_eq!(to_text(&s.lisp_var("MID"), true), "0", "the routine changed the setting");
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert_eq!(ok(&mut s, "(getvar \"OSMODE\")"), "33", "the handler put the setting back");
+    assert!(s.lisp_var("*ERROR*").is_nil() && s.lisp_var("OLDOS").is_nil(), "the handler and its local went with the call");
+}
+
+/// A handler that fails, or no handler at all: the stopped calls still give their bindings back
+/// and the next command sees the value from before. Esc inside a callback that hides GX.
+#[test]
+fn a_failing_or_absent_error_handler_still_gives_back_the_bindings() {
+    let spin = "(repeat 1000000 (setq i (1+ i)))";
+    let stop = |setup: &str| {
+        let mut s = session();
+        ok(&mut s, &format!("(setq gx 100 i 0) {setup}"));
+        s.lisp_eval(&format!("(defun outer (gx) (vl-remove-if '(lambda (gx) {spin} nil) '(7))) (outer 50)"), false, false, Vec::new()).unwrap();
+        assert!(s.lisp_busy() && to_text(&s.lisp_var("GX"), true) != "100", "{setup}: inside the callback");
+        s.cancel();
+        assert!(!s.lisp_running(), "{setup}: the run ended");
+        (to_text(&s.lisp_var("GX"), true), ok(&mut s, "gx"))
+    };
+    for setup in ["(defun *error* (gx) (car 5))", "(defun *error* (gx) (exit))", ""] {
+        let (after, next) = stop(setup);
+        assert_eq!((after.as_str(), next.as_str()), ("100", "100"), "{setup:?}");
+    }
+}
+
+/// A `*error*` a function made local (`/ *error* oldos`), the usual way to restore settings on Esc,
+/// runs on Esc at an input with its locals in place, and is gone with them afterwards.
+#[test]
+fn a_local_error_handler_runs_on_esc_then_goes_with_its_locals() {
+    let mut s = session();
+    let code = "(defun f (/ *error* oldos) (setq oldos 7) (defun *error* (m) (setq seen (list m oldos))) (getint \"n: \"))";
+    ok(&mut s, code);
+    s.lisp_eval("(f)", false, false, Vec::new()).unwrap();
+    assert!(s.lisp_running() && !s.lisp_busy());
+    s.cancel();
+    assert_eq!(to_text(&s.lisp_var("SEEN"), true), "(\"Function cancelled\" 7)", "the handler saw its function's local");
+    assert!(s.lisp_var("*ERROR*").is_nil() && s.lisp_var("OLDOS").is_nil(), "the locals went with the call");
+    // An error raised in the machine unwinds its calls first, as on main (current behaviour, not a
+    // goal; a follow-up may change it): the local handler is gone
+    // when `lisp_error` looks for it and is not run.
+    ok(&mut s, "(setq seen nil)");
+    assert!(eval(&mut s, "(defun g (/ *error* oldos) (setq oldos 7) (defun *error* (m) (setq seen 1)) (car 5)) (g)").is_err());
+    assert!(s.lisp_var("*ERROR*").is_nil() && s.lisp_var("SEEN").is_nil(), "the local handler did not run");
+}
+
+/// The routine `*error*` replaces is kept for the bindings it gives back, not for what it holds:
+/// the lists in its frames and the result of its last step would count against the handler's cell
+/// limit (on main the machine was dropped whole). Here: a step makes a copy of a list that goes
+/// past the limit, and its result is what the stopped machine would still hold.
+#[test]
+fn error_handler_does_not_pay_for_the_result_of_the_step_that_broke_the_limit() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    // A step makes a copy that goes past the limit (20,000 cells held, 20,000 more made).
+    let mut s = session();
+    s.lisp.limits.cells = 30_000;
+    ok(&mut s, "(defun *error* (m) (setq seen m))");
+    let e = eval(&mut s, "(setq l nil) (repeat 20000 (setq l (cons 1 l))) (reverse l)").unwrap_err();
+    assert!(e.contains("too many list cells"), "{e}");
+    let seen = to_text(&s.lisp_var("SEEN"), true);
+    assert!(seen.contains("too many list cells"), "the handler did not run: SEEN = {seen}");
+    ok(&mut s, "(setq l nil seen nil)");
+}
+
+/// Esc while a `foreach` holds its own copy of a list: the handler makes one more copy, which
+/// fits only when the stopped routine's copy is not counted.
+#[test]
+fn error_handler_does_not_pay_for_the_list_a_foreach_held_at_esc() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    s.lisp.limits.cells = 50_000;
+    ok(&mut s, "(setq l nil) (repeat 20000 (setq l (cons 1 l))) (defun *error* (m) (setq seen (length (reverse l))))");
+    let r = s.lisp_eval("(foreach x (reverse l) (getint \"n: \"))", false, false, Vec::new()).unwrap();
+    assert!(r.is_none() && s.lisp_running(), "the routine does not wait for input");
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert_eq!(to_text(&s.lisp_var("SEEN"), true), "20000", "the handler did not run");
+    ok(&mut s, "(setq l nil seen nil)");
+}
+
+/// Carried on over frames, these functions give what they give run in one go, with the same
+/// calls: `vl-sort` keeps its merge (equal items keep their order), the others their place in
+/// their lists. Each call takes about a slice.
+#[test]
+fn callbacks_carried_on_over_frames_give_the_same_values() {
+    let calls = |s: &Session| to_text(&s.lisp_var("CALLS"), true).parse::<i64>().unwrap();
+    let slow = "(defun slow (v) (repeat 100000 (setq k 1)) (setq calls (1+ calls)) v)";
+    let cases = [
+        ("(vl-sort '((3 a) (1 b) (3 c) (2 d) (1 e) (2 f)) '(lambda (p q) (< (slow (car p)) (car q))))", "((1 B) (1 E) (2 D) (2 F) (3 A) (3 C))"),
+        ("(vl-remove-if '(lambda (x) (zerop (rem (slow x) 2))) '(1 2 3 4 5 6))", "(1 3 5)"),
+        ("(vl-remove-if-not '(lambda (x) (zerop (rem (slow x) 2))) '(1 2 3 4 5 6))", "(2 4 6)"),
+        ("(vl-member-if '(lambda (x) (> (slow x) 3)) '(1 2 3 4 5 6))", "(4 5 6)"),
+        ("(vl-member-if '(lambda (x) (> (slow x) 9)) '(1 2 3))", "nil"),
+        ("(vl-every '(lambda (x y) (< (slow x) y)) '(1 2 3) '(2 3 4))", "T"),
+        ("(vl-every '(lambda (x y) (< (slow x) y)) '(1 5 3) '(2 3 4))", "nil"),
+        ("(vl-some '(lambda (x) (if (> (slow x) 2) (* x 10))) '(1 2 3 4))", "30"),
+        ("(vl-some '(lambda (x) (if (> (slow x) 9) (* x 10))) '(1 2 3))", "nil"),
+    ];
+    for (code, value) in cases {
+        let mut s = session();
+        ok(&mut s, slow);
+        // In one go, as a programmatic call runs it.
+        assert_eq!(ok(&mut s, &format!("(setq calls 0) {code}")), value, "{code}");
+        let all = calls(&s);
+        // At Command:, a slice per frame.
+        ok(&mut s, "(setq calls 0)");
+        let r = s.lisp_eval(&format!("(setq result {code})"), false, false, Vec::new()).unwrap();
+        assert!(r.is_none() && calls(&s) < all, "{code}: the first frame came before the last call");
+        for _ in 0..100 {
+            if !s.lisp_busy() {
+                break;
+            }
+            s.lisp_tick();
+        }
+        assert!(!s.lisp_running(), "{code}: the routine ended");
+        assert_eq!(to_text(&s.lisp_var("RESULT"), true), value, "{code}");
+        assert_eq!(calls(&s), all, "{code}: the same calls");
+    }
+}
+
+/// A function these call may ask for input, as `mapcar`'s may: a programmatic run answers it from
+/// its inputs, and with none left it gets nil, as `mapcar`'s does.
+#[test]
+fn a_callback_may_ask_for_input() {
+    let mut s = session();
+    let inputs = vec![Value::Int(2), Value::Int(5), Value::Int(3)];
+    assert_eq!(eval_with(&mut s, "(vl-remove-if '(lambda (x) (= x (getint))) '(1 2 3))", inputs), Ok("(1 2)".into()));
+    let none_left = "(list (vl-remove-if '(lambda (x) (getint)) '(1 2)) (mapcar '(lambda (x) (getint)) '(1 2)))";
+    assert_eq!(eval_with(&mut s, none_left, Vec::new()), Ok("((1 2) (nil nil))".into()));
 }
 
 /// A step that walks a long list counts its work: one `length` of 32768 cells is past a 1000-step
@@ -260,7 +557,7 @@ fn walking_a_long_list_counts_against_the_slice() {
     let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
     let mut s = session();
     let mut env = super::Env::default();
-    let mut ctx = Ctx { s: &mut s, env: &mut env, depth: 0 };
+    let mut ctx = Ctx { s: &mut s, env: &mut env };
     // Built before the measured run, so only the `length` is counted.
     let mut build = Machine::forms(super::read::read_all("(setq l '(1)) (repeat 15 (setq l (append l l)))").unwrap());
     assert!(matches!(build.run(&mut ctx, u64::MAX), Outcome::Done(_)));
@@ -306,126 +603,93 @@ fn the_last_steps_list_walk_is_charged_to_its_run() {
     let mut env = super::Env::default();
     env.globals.insert(super::value::Sym::new("L"), Value::list(vec![Value::Int(1); 100_000]));
     let mut m = super::eval::Machine::forms(super::read::read_all("(acad_strlsort l)").unwrap());
-    let mut ctx = super::eval::Ctx { s: &mut s, env: &mut env, depth: 0 };
+    let mut ctx = super::eval::Ctx { s: &mut s, env: &mut env };
     assert!(matches!(m.run(&mut ctx, u64::MAX), super::eval::Outcome::Error(_)));
     assert!(m.used > 100_000, "{}", m.used);
     assert_eq!(super::value::take_work(), 0, "nothing is left for the next run");
 }
 
-/// Nested callbacks share one cap: an inner endless callback retried by an outer one stops.
+/// A sort's comparisons are steps of the run that sorts: all their work reaches it.
 #[test]
-fn nested_callback_steps_count_against_the_outer_callback() {
+fn a_sorts_comparisons_are_steps_of_its_run() {
     let mut s = session();
-    s.lisp.limits.callback_steps = 10_000;
-    // Each level retried the endless level inside it with a fresh cap: 10000^3 steps, a hang.
-    let code = "(defun g (a b) (while t)) \
-                (defun f (a b) (while t (vl-catch-all-apply 'vl-sort (list '(1 2) 'g)))) \
-                (defun h (a b) (while t (vl-catch-all-apply 'vl-sort (list '(1 2) 'f)))) \
-                (vl-sort '(1 2) 'h)";
-    assert_eq!(eval(&mut s, code), Err("callback stopped after 10000 steps".into()));
-    // A callback's own steps count once, however many slices it runs in: three slices do three
-    // times the work of one.
-    let counts: Vec<u64> = [400_000, 1_200_000]
-        .into_iter()
-        .map(|cap| {
-            s.lisp.limits.callback_steps = cap;
-            ok(&mut s, "(setq n 0)");
-            assert!(eval(&mut s, "(vl-remove-if '(lambda (x) (while t (setq n (1+ n)))) '(1))").is_err());
-            ok(&mut s, "n").parse().unwrap()
-        })
-        .collect();
-    assert!(counts[1] * 10 >= counts[0] * 29, "{counts:?}");
-}
-
-/// The callback cap holds for each callback: a sort's comparisons together take more steps than
-/// it, and all their work still reaches the enclosing run.
-#[test]
-fn each_callback_has_its_own_cap_and_its_work_reaches_the_caller() {
-    let mut s = session();
-    s.lisp.limits.callback_steps = 1_000;
     let mut env = super::Env::default();
     env.globals.insert(super::value::Sym::new("L"), Value::list((0..300).rev().map(Value::Int)));
     let mut m = super::eval::Machine::forms(super::read::read_all("(vl-sort l (function (lambda (a b) (< a b))))").unwrap());
-    let mut ctx = super::eval::Ctx { s: &mut s, env: &mut env, depth: 0 };
+    let mut ctx = super::eval::Ctx { s: &mut s, env: &mut env };
     let v = match m.run(&mut ctx, u64::MAX) {
         super::eval::Outcome::Done(v) => v,
         super::eval::Outcome::Error(e) => panic!("the sort failed: {e:?}"),
         super::eval::Outcome::Wait(_) => panic!("the sort waited"),
     };
     assert_eq!(to_text(&v, true), to_text(&Value::list((0..300).map(Value::Int)), true));
-    // Over a thousand comparisons of several steps each, together well past the cap.
+    // Over a thousand comparisons of several steps each.
     assert!(m.used > 3_000, "{}", m.used);
     assert_eq!(super::value::take_work(), 0, "nothing is left for the next run");
+    // A built-in comparator is called inside the sort's own step: the sort costs its walks of the
+    // list (in and out, about 600), not a step for each of its more than a thousand comparisons.
+    let mut m = super::eval::Machine::forms(super::read::read_all("(vl-sort l '<)").unwrap());
+    let v = match m.run(&mut ctx, u64::MAX) {
+        super::eval::Outcome::Done(v) => v,
+        _ => panic!("the sort did not finish"),
+    };
+    assert_eq!(to_text(&v, true), to_text(&Value::list((0..300).map(Value::Int)), true));
+    assert!(m.used < 3 * 300, "{}", m.used);
 }
 
-/// A zero-step callback limit prevents even the first callback side effect.
+/// A callback's steps are steps of the machine running its caller: a slice of no steps doesn't
+/// start it, a slice of 1,000 ends inside one that counts to 1,000, sooner after an outer
+/// callback's own steps, and the next slice carries on from there.
 #[test]
-fn a_zero_callback_budget_does_not_run_the_callback() {
-    let mut s = session();
-    s.lisp.limits.callback_steps = 0;
-    ok(&mut s, "(setq callback-ran nil)");
-    let result = eval(&mut s, "(vl-remove-if '(lambda (x) (setq callback-ran t)) '(1))");
-    assert_eq!(result, Err("callback stopped after 0 steps".into()));
-    assert_eq!(ok(&mut s, "callback-ran"), "nil");
-}
-
-/// A callback stops at a cap smaller than one scheduling slice without completing all its assignments.
-#[test]
-fn a_callback_must_fit_within_a_partial_slice() {
-    let mut s = session();
-    s.lisp.limits.callback_steps = 1_000;
-    ok(&mut s, "(setq callback-count 0)");
-    let result = eval(&mut s, "(vl-remove-if '(lambda (x) (repeat 1000 (setq callback-count (1+ callback-count)))) '(1))");
-    assert_eq!(result, Err("callback stopped after 1000 steps".into()));
-    assert_eq!(ok(&mut s, "(and (> callback-count 0) (< callback-count 1000))"), "T");
-}
-
-/// Crossing a scheduling boundary grants only the additional configured step, rather than another slice.
-#[test]
-fn reaching_a_callback_slice_boundary_does_not_grant_another_slice() {
-    let counts: Vec<u64> = [399_999, 400_000]
+fn a_callback_runs_within_its_callers_slice() {
+    use super::eval::{Ctx, Machine, Need, Outcome};
+    let count = |env: &super::Env| to_text(&env.get("C"), true).parse::<i64>().unwrap();
+    let cases = [
+        "(vl-remove-if '(lambda (x) (repeat 1000 (setq c (1+ c)))) '(1))",
+        "(vl-remove-if '(lambda (x) (repeat 150 (setq a 1)) (vl-remove-if '(lambda (y) (repeat 1000 (setq c (1+ c)))) '(1)) nil) '(1))",
+    ];
+    let parts: Vec<i64> = cases
         .into_iter()
-        .map(|cap| {
+        .map(|code| {
             let mut s = session();
-            s.lisp.limits.callback_steps = cap;
-            ok(&mut s, "(setq callback-count 0)");
-            let result = eval(&mut s, "(vl-remove-if '(lambda (x) (while t (setq callback-count (1+ callback-count)))) '(1))");
-            assert_eq!(result, Err(format!("callback stopped after {cap} steps")));
-            ok(&mut s, "callback-count").parse().unwrap()
+            let mut env = super::Env::default();
+            env.set(&super::value::Sym::new("C"), Value::Int(0));
+            let mut m = Machine::forms(super::read::read_all(code).unwrap());
+            let mut ctx = Ctx { s: &mut s, env: &mut env };
+            assert!(matches!(m.run(&mut ctx, 0), Outcome::Wait(Need::Yield)));
+            assert_eq!(count(ctx.env), 0, "{code}: a slice of no steps didn't start it");
+            assert!(matches!(m.run(&mut ctx, 1_000), Outcome::Wait(Need::Yield)));
+            let part = count(ctx.env);
+            assert!(part > 0 && part < 1_000, "{code}: {part}");
+            assert!(matches!(m.run(&mut ctx, u64::MAX), Outcome::Done(_)));
+            assert_eq!(count(ctx.env), 1_000, "{code}: the next slice carried on where it stopped");
+            part
         })
         .collect();
-    // One additional VM step can perform at most one assignment, even at SYNC_SLICE's boundary.
-    assert!(counts[0] > 0);
-    assert!(counts[1] >= counts[0] && counts[1] - counts[0] <= 1, "{counts:?}");
+    assert!(parts[1] < parts[0], "the outer callback's steps came out of the same slice: {parts:?}");
 }
 
-/// Callbacks that call callbacks share one allowance: a branching routine can't multiply it.
+/// `vl-sort` asks its comparator what a recursive merge sort asks, in the same order: each half
+/// sorted, left first, before the two merge, the right half's item first.
 #[test]
-fn nested_callbacks_share_one_step_allowance() {
+fn vl_sort_compares_in_merge_sort_order() {
     let mut s = session();
-    s.lisp.limits.callback_steps = 1_000_000;
-    // 4^14 leaf calls if every callback took a fresh allowance; the whole tree gets one.
-    let started = std::time::Instant::now();
-    let e = eval(&mut s, "(defun f (n) (if (> n 0) (vl-every '(lambda (x) (f (1- n)) t) '(1 2 3 4)) t)) (f 14)").unwrap_err();
-    assert!(e.contains("callback stopped after 1000000 steps"), "{e}");
-    assert!(started.elapsed() < std::time::Duration::from_secs(60));
-    // The next run starts afresh.
-    assert_eq!(ok(&mut s, "(f 1)"), "T");
+    let code = "(setq asked nil) (vl-sort '(5 3 8 1 9 2 7) '(lambda (a b) (setq asked (cons (list a b) asked)) (< a b))) (reverse asked)";
+    assert_eq!(ok(&mut s, code), "((8 3) (3 5) (8 5) (9 1) (7 2) (2 1) (2 9) (7 9) (1 3) (2 3) (7 3) (7 5) (7 8) (9 8))");
 }
 
-/// An outer callback's own steps count against the allowance before the callbacks it calls run.
+/// Callbacks nest only a few dozen deep (a `vl-sort` holds a copy of its list meanwhile): deeper
+/// is the error deep recursion gets, long before the machine's stack is full. A callback an error
+/// left, caught or not, no longer counts.
 #[test]
-fn an_outer_callbacks_steps_are_charged_before_a_nested_one() {
+fn callbacks_nest_a_bounded_depth() {
     let mut s = session();
-    s.lisp.limits.callback_steps = 1_000;
-    ok(&mut s, "(setq inner-steps 0)");
-    // The outer callback spends ~600 steps, then a nested one tries to spend ~600 more.
-    let r = eval(
-        &mut s,
-        "(vl-remove-if '(lambda (x) (repeat 150 (setq a 1)) (vl-remove-if '(lambda (y) (repeat 150 (setq inner-steps (1+ inner-steps)))) '(1)) nil) '(1))",
-    );
-    assert_eq!(r, Err("callback stopped after 1000 steps".into()));
-    assert!(ok(&mut s, "inner-steps").parse::<i64>().unwrap() < 150);
+    ok(&mut s, "(defun f (n) (if (> n 0) (vl-every '(lambda (x) (f (1- n))) '(1)) t))");
+    assert_eq!(ok(&mut s, "(f 30)"), "T");
+    assert_eq!(eval(&mut s, "(f 1000)"), Err("internal stack limit reached".into()));
+    assert_eq!(ok(&mut s, "(f 2)"), "T");
+    let caught = "(repeat 100 (vl-catch-all-apply 'vl-some (list '(lambda (x) (/ x 0)) '(1))))";
+    assert_eq!(ok(&mut s, &format!("{caught} (f 30)")), "T");
 }
 
 /// System-variable conversion rejects a shared list whose owned JSON expansion would exceed its budget.
@@ -457,6 +721,25 @@ fn printing_many_lines_is_linear() {
     ok(&mut s, "(setq x \"a\\r\\n\") (repeat 17 (setq x (strcat x x))) (princ x) (princ)");
     assert!(started.elapsed() < std::time::Duration::from_secs(10), "took {:?}", started.elapsed());
     assert_eq!(s.log.last().map(String::as_str), Some("a"));
+}
+
+#[test]
+fn command_block_runs_the_command_line_form_and_erases_the_selection() {
+    // #2990: `command` runs -BLOCK, which erases the selected objects once the block is defined.
+    for name in ["_.block", "BLOCK", "'BLOCK", "'_.block", "b", "-block"] {
+        let mut s = session();
+        let code =
+            format!("(command \"_.line\" (list 0 0) (list 10 0) \"\") (command \"{name}\" \"B1\" (list 0 0) (ssget \"_L\") \"\") (ssget \"_X\")");
+        assert_eq!(ok(&mut s, &code), "nil", "{name}: the line is erased");
+        assert!(s.doc().unwrap().blocks.contains_key("B1"), "{name}: the block is defined");
+    }
+    // Typed at Command:, BLOCK keeps converting the selection into a reference.
+    let mut s = session();
+    for t in ["line 0,0 10,0", "", "block", "B1", "0,0", "all", ""] {
+        s.cmdline(t).unwrap();
+    }
+    assert_eq!(ok(&mut s, "(sslength (ssget \"_X\"))"), "1");
+    assert_eq!(ok(&mut s, "(sslength (ssget \"_X\" '((0 . \"INSERT\"))))"), "1", "the line became a reference");
 }
 
 #[test]
@@ -528,6 +811,76 @@ fn entity_lists_round_trip() {
     assert_eq!(ok(&mut s, "(cdr (assoc 0 (entget e)))"), "\"LINE\"");
     assert_eq!(ok(&mut s, "(entmake '((0 . \"NOSUCHTHING\")))"), "nil");
     assert_eq!(ok(&mut s, "(handent \"ZZZZZZ\")"), "nil");
+}
+
+/// `command` passes each argument to the command line before it evaluates the next, so an
+/// `(entlast)` after LINE's closing "" is the new line (#2983). `vl-cmdf` evaluates them all first.
+#[test]
+fn command_evaluates_each_argument_after_the_previous_one_ran() {
+    let mut s = session();
+    let code = "(command \"_.-layer\" \"_m\" \"L1\" \"\") (setvar \"CLAYER\" \"0\") \
+                (command \"_.line\" '(0 0) '(10 0) \"\" \"_.chprop\" (entlast) \"\" \"_la\" \"L1\" \"\") \
+                (cdr (assoc 8 (entget (entlast))))";
+    assert_eq!(ok(&mut s, code), "\"L1\"");
+    assert!(s.running.is_none(), "CHPROP finished");
+    // An argument may also see a variable an earlier command changed.
+    assert_eq!(ok(&mut s, "(command \"_.-layer\" \"_m\" \"L2\" \"\" (setq c (getvar \"CLAYER\"))) c"), "\"L2\"");
+    // `vl-cmdf` evaluates every argument before any runs: its `(entlast)` is the entity that was
+    // last before the call, not the line the call makes.
+    let code = "(setq before (entlast)) (vl-cmdf \"_.line\" '(0 0) '(0 10) \"\" (setq e (entlast))) \
+                (list (eq e before) (eq e (entlast)))";
+    assert_eq!(ok(&mut s, code), "(T nil)");
+}
+
+/// After a `pause` in `command`, the arguments still to come are evaluated once the user answered,
+/// so an `(entlast)` among them is the line the answer finished. The routine resumes with nil,
+/// which `command` drops: the answered point goes in once, from the user, and LINE makes one line.
+#[test]
+fn command_evaluates_the_arguments_after_a_pause_once_it_is_answered() {
+    let mut s = session();
+    let lines = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Line(_))).count();
+    ok(&mut s, "(command \"_.-layer\" \"_m\" \"L1\" \"\") (setvar \"CLAYER\" \"0\")");
+    s.cmdline("(command \"_.line\" \"0,0\" pause \"\" \"_.chprop\" (setq e (entlast)) \"\" \"_la\" \"L1\" \"\")").unwrap();
+    assert!(s.lisp_running());
+    assert_eq!(lines(&s), 0);
+    assert!(s.lisp_var("E").is_nil(), "nothing after the pause ran yet");
+    s.input(crate::Input::Point(cadcraft_geom::Vec2::new(7.0, 3.0))).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(s.running.is_none(), "CHPROP finished");
+    assert_eq!(lines(&s), 1, "{:?}", s.log);
+    assert_eq!(ok(&mut s, "(eq e (entlast))"), "T");
+    assert_eq!(ok(&mut s, "(cdr (assoc 11 (entget e)))"), "(7.0 3.0 0.0)");
+    assert_eq!(ok(&mut s, "(cdr (assoc 8 (entget e)))"), "\"L1\"");
+}
+
+/// A routine that gives the interface a frame in the middle of `command` (a slow argument) has
+/// LINE running already, but the routine is the one that feeds it: a click made meanwhile is not
+/// an input of that command. Esc still stops the routine and the command.
+#[test]
+fn a_click_while_a_command_argument_is_still_evaluating_does_not_reach_the_command() {
+    let mut s = session();
+    let lines = |s: &Session| s.doc().unwrap().model.iter().filter(|e| matches!(e.kind, cadcraft_doc::EntityKind::Line(_))).count();
+    let slow = "(command \"_.LINE\" '(0 0) (progn (repeat 500000 (setq x 1)) '(10 0)) \"\")";
+    assert!(s.lisp_eval(slow, false, false, Vec::new()).unwrap().is_none(), "the slow argument gave the interface a frame");
+    assert!(s.lisp_busy());
+    assert!(s.running.is_some(), "LINE already started");
+    s.input(crate::Input::Point(cadcraft_geom::Vec2::new(5.0, 5.0))).unwrap();
+    for _ in 0..100 {
+        if !s.lisp_busy() {
+            break;
+        }
+        s.lisp_tick();
+    }
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(s.running.is_none(), "the routine's own empty string ended LINE: {:?}", s.log);
+    assert_eq!(lines(&s), 1, "only the scripted segment, not one for the click: {:?}", s.log);
+    // Esc during the yield still stops the routine and the command.
+    let mut s = session();
+    assert!(s.lisp_eval(slow, false, false, Vec::new()).unwrap().is_none());
+    s.cancel();
+    assert!(!s.lisp_running());
+    assert!(s.running.is_none());
+    assert_eq!(lines(&s), 0);
 }
 
 /// entlast, entnext and (ssget "L") see what the routine itself just made, changed or deleted:
@@ -989,6 +1342,26 @@ fn tables_and_variables() {
 }
 
 #[test]
+fn tblsearch_block_reports_xref_flags_and_path() {
+    let mut s = session();
+    let d = s.doc_mut().unwrap();
+    d.blocks.insert("plain".to_string(), std::sync::Arc::new(cadcraft_doc::Block::new("plain")));
+    let mut b = cadcraft_doc::Block::new("xr");
+    b.xref_path = Some("c:/x/src.dxf".into());
+    b.xref_overlay = true;
+    b.xref_status = cadcraft_doc::XrefStatus::Loaded;
+    d.blocks.insert("xr".to_string(), std::sync::Arc::new(b));
+    let mut attached = cadcraft_doc::Block::new("xa");
+    attached.xref_path = Some("c:/x/other.dxf".into());
+    d.blocks.insert("xa".to_string(), std::sync::Arc::new(attached));
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"xa\")))"), "4");
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"xr\")))"), "44");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (tblsearch \"BLOCK\" \"xr\")))"), "\"c:/x/src.dxf\"");
+    assert_eq!(ok(&mut s, "(cdr (assoc 70 (tblsearch \"BLOCK\" \"plain\")))"), "0");
+    assert_eq!(ok(&mut s, "(assoc 1 (tblsearch \"BLOCK\" \"plain\"))"), "nil");
+}
+
+#[test]
 fn getvar_drawing_and_session_variables() {
     let mut s = session();
     assert_eq!(ok(&mut s, "(list (getvar \"DWGPREFIX\") (getvar \"DWGTITLED\"))"), "(\"\" 0)");
@@ -1291,6 +1664,74 @@ fn a_named_object_holds_for_its_own_input_in_its_own_space() {
     ok(&mut s, &format!("(command \"_.BREAK\" (handent \"{}\"))", p.hex()));
     assert!(s.prompt_text().contains("Select object"), "{}", s.prompt_text());
     s.cancel();
+}
+
+fn var_text(s: &Session, name: &str) -> String {
+    to_text(&s.lisp_var(name), true)
+}
+
+/// A script line that answers `(getstring T)` is the whole line, spaces included, as at a CAD
+/// prompt for free text and as the command line takes it (#4011): at the top level of a routine, in
+/// a `mapcar` lambda, in a function, after an earlier input on the same line, and with the rest of the
+/// script going on after it.
+#[test]
+fn a_script_line_answers_getstring_t_whole() {
+    let cases = [
+        ("(setq r (getstring T \"Name: \"))", "hello big world", "\"hello big world\""),
+        ("(mapcar '(lambda (x) (setq r (getstring T))) '(1))", "hello big world", "\"hello big world\""),
+        ("(defun f () (setq r (getstring T))) (f)", "two  spaces here", "\"two  spaces here\""),
+        ("(progn (setq n (getint)) (setq r (getstring T)))", "7 hello big world", "\"hello big world\""),
+    ];
+    let mut bad = Vec::new();
+    for (code, line, want) in cases {
+        let mut s = session();
+        if let Err(e) = s.script(&format!("{code}\n{line}\n(setq after 1)\n")) {
+            bad.push(format!("{code}: {e}"));
+            continue;
+        }
+        let (r, a, n) = (var_text(&s, "R"), var_text(&s, "AFTER"), var_text(&s, "N"));
+        if r != want || a != "1" || (code.contains("getint") && n != "7") {
+            bad.push(format!("{code}: R = {r}, AFTER = {a}, N = {n}, wanted R = {want}"));
+        }
+    }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+/// A file name with spaces typed by a script is one name (`getfiled`, new-file mode).
+#[test]
+fn a_script_line_answers_getfiled_whole() {
+    let path = std::env::temp_dir().join("cadcraft 4011 no such file.txt").to_string_lossy().replace('\\', "/");
+    let mut s = session();
+    s.script(&format!("(setq f (getfiled \"Save\" \"\" \"txt\" 33))\n{path}\n")).unwrap();
+    assert_eq!(var_text(&s, "F"), format!("\"{path}\""));
+}
+
+/// What must not change: `getstring` without T stops at the first space (the rest of the script
+/// line is not its text), a prompt with keywords reads one word, numbers are read one a token, and
+/// the typed command line and a programmatic run's `inputs` still give the whole text.
+#[test]
+fn other_lisp_input_is_read_as_before() {
+    // `getstring` without T: a word is an answer, so two words are two answers.
+    let mut s = session();
+    s.script("(setq r (list (getstring) (getstring)))\nhello big\n").unwrap();
+    assert_eq!(var_text(&s, "R"), "(\"hello\" \"big\")");
+    // A keyword prompt takes the first word of the line, which is the keyword.
+    let mut s = session();
+    let _ = s.script("(initget 1 \"Yes No\")\n(setq r (getstring T))\nyes more words\n");
+    assert_eq!(var_text(&s, "R"), "\"Yes\"");
+    // Two integers on one line are two answers.
+    let mut s = session();
+    s.script("(setq r (list (getint) (getint)))\n5 6\n").unwrap();
+    assert_eq!(var_text(&s, "R"), "(5 6)");
+    // The command line takes the whole line at `(getstring T)`.
+    let mut s = session();
+    s.cmdline("(setq r (getstring T))").unwrap();
+    s.cmdline("hello big world").unwrap();
+    assert_eq!(var_text(&s, "R"), "\"hello big world\"");
+    // A programmatic run gets its `inputs` as they are.
+    let mut s = session();
+    let r = s.lisp_eval("(getstring T)", false, true, vec![Value::str("hello big world")]).unwrap();
+    assert!(matches!(&r, Some(Ok(v)) if to_text(v, true) == "\"hello big world\""), "{r:?}");
 }
 
 #[test]
@@ -1621,6 +2062,42 @@ fn strings_are_capped() {
     assert_eq!(ok(&mut s, "(strcat \"a\" \"b\")"), "\"ab\"");
 }
 
+/// A built-in given to `vl-every`, `vl-sort` and the like is called inside the routine's step, and
+/// the strings it makes count against the run's text budget as when the routine calls it itself.
+#[test]
+fn a_built_in_callbacks_strings_count_against_the_budget() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    s.lisp.limits.string_bytes = 1_000_000;
+    let setup = "(setq a \"0123456789\") (repeat 3 (setq a (strcat a a a a))) (setq l nil) (repeat 2000 (setq l (cons a l))) (strlen a)";
+    assert_eq!(ok(&mut s, setup), "640");
+    // 2,000 copies of 640 bytes: more than the budget, though each call stays far under it.
+    let e = eval(&mut s, "(vl-every 'strcat l)").unwrap_err();
+    assert!(e.contains("too much text"), "{e}");
+    let e = eval(&mut s, "(vl-sort l 'strcat)").unwrap_err();
+    assert!(e.contains("too much text"), "{e}");
+    // Under the budget it gives its value.
+    assert_eq!(ok(&mut s, "(vl-every 'strcat (list a a))"), "T");
+    ok(&mut s, "(setq l nil)");
+}
+
+/// A string a callback makes and `vl-some` returns is counted once, when the callback makes it,
+/// as when the routine makes it itself: 640 bytes fit a budget of 640 and not one of 639.
+#[test]
+fn a_string_vl_some_returns_is_charged_once() {
+    let _heavy = super::value::HEAVY_CELLS.lock().unwrap_or_else(|e| e.into_inner());
+    let mut s = session();
+    let setup = "(setq a \"0123456789\") (repeat 3 (setq a (strcat a a a a))) (strlen a)";
+    assert_eq!(ok(&mut s, setup), "640");
+    for expr in ["(strlen (strcat a))", "(strlen (vl-some 'strcat (list a)))", "(strlen (vl-some '(lambda (x) (strcat x)) (list a)))"] {
+        s.lisp.limits.string_bytes = 640;
+        assert_eq!(ok(&mut s, expr), "640", "{expr}");
+        s.lisp.limits.string_bytes = 639;
+        let e = eval(&mut s, expr).unwrap_err();
+        assert!(e.contains("too much text"), "{expr}: {e}");
+    }
+}
+
 #[test]
 fn a_panic_inside_a_routine_ends_it_with_an_error() {
     let mut s = session();
@@ -1894,6 +2371,23 @@ fn an_empty_block_has_no_first_entity() {
 }
 
 #[test]
+fn close_reports_a_failed_write_and_keeps_the_stream() {
+    let mut s = session();
+    let dir = std::env::temp_dir().join(format!("cadcraft-lisp-close-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.to_string_lossy().replace('\\', "/");
+    // A directory cannot be opened for writing, so the buffered output cannot be saved.
+    ok(&mut s, &format!("(setq f (open \"{path}\" \"w\"))"));
+    ok(&mut s, "(write-line \"data\" f)");
+    let err = eval(&mut s, "(close f)").unwrap_err();
+    assert!(err.contains("cannot write file"), "{err}");
+    // The stream is still open, so closing it again reports the same failure instead of "bad argument".
+    let err = eval(&mut s, "(close f)").unwrap_err();
+    assert!(err.contains("cannot write file"), "{err}");
+    let _ = std::fs::remove_dir(&dir);
+}
+
+#[test]
 fn angtof_reads_the_string_in_the_given_units() {
     let mut s = Session::new();
     assert_eq!(ok(&mut s, "(angtof \"1.5\" 3)"), "1.5");
@@ -2004,6 +2498,20 @@ fn a_script_stops_an_endless_routine() {
     assert!(ok(&mut s, "caught").contains("routine stopped after"));
 }
 
+/// #3634: a routine a script runs on that is stuck in a callback (`vl-sort`'s comparator) is
+/// stopped the same way, at the steps it may take, since the callback's steps are the routine's;
+/// the script goes on.
+#[test]
+fn a_script_stops_a_routine_stuck_in_a_callback() {
+    let mut s = session();
+    s.lisp.limits.frameless_steps = 4 * super::SLICE;
+    let lines = "(setq i 0)\n(vl-sort '(1 2) '(lambda (a b) (while T (setq i (1+ i)))))\n(setq after i)\n";
+    s.script(lines).unwrap();
+    assert!(!s.lisp_running(), "{:?}", s.log);
+    assert!(s.log.iter().any(|l| l.starts_with("; error: routine stopped after")), "{:?}", s.log);
+    assert!(ok(&mut s, "after").parse::<i64>().unwrap() > 0, "the comparator ran, then the next line");
+}
+
 /// #1933: a whole number past 32 bits is a real, as the reader and `fix` make one, not a wrapped
 /// or clamped integer: `atoi` gives the number its digits read as, `gcd` the true divisor.
 #[test]
@@ -2029,6 +2537,30 @@ fn atof_out_of_range_exponent_reads_whole_token() {
     assert_eq!(ok(&mut s, "(> (atof \"1e400\") 1e300)"), "T");
     assert_eq!(ok(&mut s, "(< (atof \"-1e400\") -1e300)"), "T");
     assert_eq!(ok(&mut s, "(= (atof \"1e-400\") 0.0)"), "T");
+}
+
+/// #3002: routines that update menus or the status line called `menucmd` and `grtext`, which were
+/// undefined, so the routine stopped with "no function definition". Headless they show nothing but
+/// return as AutoLISP does: `grtext` its text, `menucmd` nil (or the text of a plain `M=` string).
+#[test]
+fn menucmd_and_grtext_are_defined() {
+    let mut s = session();
+    assert_eq!(ok(&mut s, "(list (type menucmd) (type grtext))"), "(SUBR SUBR)");
+    assert_eq!(ok(&mut s, "(grtext -1 \"Working...\")"), "\"Working...\"");
+    assert_eq!(ok(&mut s, "(grtext -2 \"x\" 1)"), "\"x\"");
+    assert_eq!(ok(&mut s, "(grtext)"), "nil");
+    assert_eq!(eval(&mut s, "(grtext -1)"), Err("too few arguments".into()));
+    assert_eq!(eval(&mut s, "(grtext \"a\" \"b\")"), Err("bad argument type: fixnump: \"a\"".into()));
+    assert_eq!(eval(&mut s, "(grtext -1 2)"), Err("bad argument type: stringp: 2".into()));
+    assert_eq!(ok(&mut s, "(menucmd \"P1=*\")"), "nil");
+    assert_eq!(ok(&mut s, "(menucmd \"M=plain\")"), "\"plain\"");
+    assert_eq!(ok(&mut s, "(menucmd \"m=\")"), "\"\"");
+    assert_eq!(eval(&mut s, "(menucmd 1)"), Err("bad argument type: stringp: 1".into()));
+    assert_eq!(eval(&mut s, "(menucmd)"), Err("too few arguments".into()));
+    // DIESEL is not evaluated: nil, and the command line says why.
+    s.log.clear();
+    assert_eq!(ok(&mut s, "(menucmd \"M=$(getvar,clayer)\")"), "nil");
+    assert!(s.log.iter().any(|l| l.contains("DIESEL")), "{:?}", s.log);
 }
 
 /// #1927: with a support folder, a relative `load` name is found there, never through the
@@ -2221,6 +2753,31 @@ fn entmod_of_an_attrib_changes_only_its_value() {
     assert_eq!(attribute_values(&s), [("T1".into(), "A1".into()), ("T2".into(), "P2".into())]);
 }
 
+/// entmod of a centred ATTRIB returns the record as it now stands: the value
+/// edit spends its baseline, so the returned group 10 is the recomputed start
+/// for the new value, not the submitted list's stored point.
+#[test]
+fn entmod_of_a_centred_attrib_returns_the_refreshed_baseline() {
+    let mut s = with_attributes(&[("T1", 0, "D1")]);
+    let h = inserted(&mut s, json!({ "T1": "A" }));
+    // Centre the attribute on its insertion point, as a centred ATTDEF reads.
+    s.doc_mut()
+        .unwrap()
+        .modify_entity(h, |e| {
+            if let cadcraft_doc::EntityKind::Insert(i) = &mut e.kind {
+                let a = &mut i.attribs[0];
+                a.text.halign = cadcraft_doc::HAlign::Center;
+                a.text.align_pt = Some(a.text.insert);
+            }
+        })
+        .unwrap();
+    ok(&mut s, "(setq a (entnext i) d (entget a))");
+    let submitted_x: f64 = ok(&mut s, "(car (cdr (assoc 10 d)))").parse().unwrap();
+    let returned_x: f64 = ok(&mut s, "(car (cdr (assoc 10 (entmod (subst (cons 1 \"WW\") (assoc 1 d) d)))) )").parse().unwrap();
+    assert!(returned_x < submitted_x - 1.0, "returned group 10 {returned_x} is the recomputed baseline, submitted {submitted_x}");
+    assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"WW\"");
+}
+
 #[test]
 fn a_subentity_name_expires_when_its_record_is_rebuilt() {
     let mut s = with_attributes(&[("T1", 0, "D1"), ("T2", 8, "P2")]);
@@ -2390,17 +2947,18 @@ fn a_name_given_in_the_block_editor_never_resolves_in_the_host() {
     inserted(&mut s, json!({ "T1": "A1" }));
     s.execute("bedit", &json!({ "name": "K" })).unwrap();
     // A reference made in the editor's drawing, named there. The editor starts from the host's
-    // drawing, so its handle is the one the host gives its next new object.
+    // drawing, so its handle is the one the host would have given its next new object.
     s.execute("insert", &json!({ "name": "K", "at": [40, 40], "attribs": { "T1": "E1" } })).unwrap();
     let editor = *s.doc().unwrap().model.handles().last().unwrap();
     ok(&mut s, &format!("(setq a (entnext (handent \"{}\")))", editor.hex()));
     assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget a)))"), "\"E1\"");
     s.execute("bclose", &json!({ "save": false })).unwrap();
-    // The host's next reference takes the handle the editor's reference had: the name given in
-    // the editor must not reach its ATTRIB, or `entmod` through it would edit the wrong one.
+    // The host's next reference gets a handle of its own, not the one the editor's reference had
+    // (#4010): the name given in the editor must not reach its ATTRIB, or `entmod` through it
+    // would edit the wrong one.
     s.execute("insert", &json!({ "name": "K", "at": [80, 80], "attribs": { "T1": "H1" } })).unwrap();
     let host = *s.doc().unwrap().model.handles().last().unwrap();
-    assert_eq!(host, editor, "the host takes the handle the editor's reference had");
+    assert_ne!(host, editor, "the host does not take the handle the editor's reference had");
     assert_eq!(ok(&mut s, "(entget a)"), "nil");
     assert_eq!(ok(&mut s, "(entdel a)"), "nil");
     assert_eq!(
@@ -2454,15 +3012,15 @@ fn a_block_replace_expires_an_old_attrib_name() {
 }
 
 #[test]
-fn a_reinsert_after_undo_takes_the_handle_and_no_old_name() {
+fn a_reinsert_after_undo_takes_a_new_handle_and_no_old_name() {
     let mut s = with_attributes(&[("T1", 0, "D1")]);
     let h = inserted(&mut s, json!({ "T1": "A1" }));
     ok(&mut s, "(setq a (entnext i))");
-    // U takes the reference back; INSERT then gives a new one the handle it had.
+    // U takes the reference back; INSERT then gives a new one a handle of its own (#4010).
     s.undo().unwrap();
     assert!(s.doc().unwrap().entity(h).is_none());
     let again = inserted(&mut s, json!({ "T1": "B1" }));
-    assert_eq!(again, h, "the same handle");
+    assert_ne!(again, h, "a handle of its own");
     assert_eq!(ok(&mut s, "(list (entget a) (cdr (assoc 1 (entget (entnext i)))))"), "(nil \"B1\")");
 }
 
@@ -2732,14 +3290,14 @@ fn a_drawing_put_back_after_a_refused_change_ends_its_names() {
     s.doc_mut().unwrap().add(&cadcraft_doc::Space::Model, cadcraft_doc::Common::default(), bad).unwrap();
     assert!(s.refuse_non_finite(None, &before, &[], "line").is_err());
     assert!(s.doc().unwrap().entity(h).is_none());
-    // The next reference takes the handle back: the old name names nothing in it.
-    assert_eq!(inserted(&mut s, json!({ "T1": "B1" })), h);
+    // The next reference gets a handle of its own (#4010): the old name names nothing in it.
+    assert_ne!(inserted(&mut s, json!({ "T1": "B1" })), h);
     assert_eq!(ok(&mut s, "(entget a)"), "nil");
     assert_eq!(ok(&mut s, "(cdr (assoc 1 (entget (entnext i))))"), "\"B1\"");
 }
 
 /// MOCORO's own Undo puts the drawing from before the Copy back, handle seed included.
-/// The next Copy is given that handle again. The name of the removed copy's attribute
+/// The next Copy is still given a new handle (#4010). The name of the removed copy's attribute
 /// must not read it, walk from it, or change it.
 #[test]
 fn mocoro_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
@@ -2754,8 +3312,8 @@ fn mocoro_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
         (command "_Undo" "_Copy" '(20 0) "_eXit"))"#,
     );
     // The name was given for a copy with a handle of its own, and it read that copy's attribute.
-    // The copy made after the Undo has the removed copy's handle.
-    assert_eq!(ok(&mut s, "(list (= ch (cdr (assoc 5 (entget i)))) v (= ch (cdr (assoc 5 (entget (entlast))))))"), "(nil \"A1\" T)");
+    // The copy made after the Undo has a handle of its own, not the removed copy's.
+    assert_eq!(ok(&mut s, "(list (= ch (cdr (assoc 5 (entget i)))) v (= ch (cdr (assoc 5 (entget (entlast))))))"), "(nil \"A1\" nil)");
     assert_eq!(
         ok(
             &mut s,
@@ -2768,7 +3326,7 @@ fn mocoro_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
     );
 }
 
-/// A grip Copy's Undo is the same kind of restore: the next copy reuses the handle.
+/// A grip Copy's Undo is the same kind of restore: the next copy still gets a new handle.
 #[test]
 fn grip_copy_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
     let mut s = with_attributes(&[("T1", 0, "D1")]);
@@ -2790,7 +3348,7 @@ fn grip_copy_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
     );
     s.input(crate::Input::Keyword("Undo".into())).unwrap();
     s.input(crate::Input::Point(cadcraft_geom::Vec2::new(30.0, 10.0))).unwrap();
-    assert_eq!(ok(&mut s, "(= ch (cdr (assoc 5 (entget (entlast)))))"), "T", "the next copy takes the removed copy's handle");
+    assert_eq!(ok(&mut s, "(= ch (cdr (assoc 5 (entget (entlast)))))"), "nil", "the next copy does not take the removed copy's handle");
     assert_eq!(
         ok(
             &mut s,
@@ -2800,6 +3358,28 @@ fn grip_copy_undo_does_not_let_an_old_record_name_reach_the_next_copy() {
             (list (null d) (null w) (cdr (assoc 1 (entget (entnext (entlast)))))))"#
         ),
         "(T T \"A1\")"
+    );
+}
+
+/// An undone object's name stays with it: the object made after the undo gets a handle of its
+/// own, so the old name reads nothing (#4010). Both for U after the routine and U inside one.
+#[test]
+fn an_undone_objects_name_does_not_reach_the_next_object() {
+    let mut s = session();
+    ok(&mut s, "(command \"_.LINE\" '(0 0) '(10 0) \"\") (setq a (entlast) ah (cdr (assoc 5 (entget a))))");
+    s.execute("u", &json!({})).unwrap();
+    assert_eq!(ok(&mut s, "(entget a)"), "nil");
+    ok(&mut s, "(command \"_.LINE\" '(0 5) '(10 5) \"\")");
+    assert_eq!(ok(&mut s, "(list (entget a) (= ah (cdr (assoc 5 (entget (entlast))))))"), "(nil nil)");
+    let mut s = session();
+    assert_eq!(
+        ok(
+            &mut s,
+            "(command \"_.LINE\" '(0 0) '(10 0) \"\") (setq a (entlast) ah (cdr (assoc 5 (entget a))))
+             (command \"_.U\") (command \"_.LINE\" '(0 5) '(10 5) \"\")
+             (list (entget a) (= ah (cdr (assoc 5 (entget (entlast))))))"
+        ),
+        "(nil nil)"
     );
 }
 

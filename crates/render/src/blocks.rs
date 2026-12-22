@@ -5,7 +5,7 @@ use cadcraft_doc::TagKey;
 use super::draw::entity;
 use super::props::{resolve, resolve_common, transparency};
 use super::text_entity::{mtext, place_text_entity};
-use super::{Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip};
+use super::{Builder, Clip, Color, Ctx, Entity, EntityKind, Ink, Lineweight, Mat3, Vec2, append_clipped_keep, clip, pen};
 
 pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
     let layer = if e.common.layer == "0" { ctx.block_layer.clone() } else { Some(e.common.layer.clone()) };
@@ -39,6 +39,8 @@ pub(crate) fn sub_ctx<'a>(ctx: &Ctx<'a>, e: &Entity, m: Mat3) -> Ctx<'a> {
         // The reference's own linetype scale (group 48) multiplies that of the objects inside,
         // as LTSCALE does for the drawing (tests/block_ltscale.rs).
         lt_factor: ctx.lt_factor * if e.common.ltscale.is_finite() && e.common.ltscale > 0.0 { e.common.ltscale } else { 1.0 },
+        // The window carries into the block: its contents are culled through their own transform.
+        cull: ctx.cull,
         block_pstyle: ctx.block_pstyle,
         // The reference's own, set by the caller (`Builder::transparency` while it draws).
         block_transparency: ctx.block_transparency,
@@ -67,10 +69,53 @@ pub(crate) fn proxy(b: &mut Builder, ctx: &Ctx, e: &Entity, u: &cadcraft_doc::Un
     }
 }
 
+/// Use the exact axes of a quarter turn for the straight-edge selection pass.
+fn exact_quarter_turn(angle: f64) -> Option<Mat3> {
+    use std::f64::consts::{FRAC_PI_2, PI, TAU};
+    match angle.rem_euclid(TAU) {
+        0.0 => Some(Mat3::IDENTITY),
+        FRAC_PI_2 => Some(Mat3 { a: 0.0, b: 1.0, c: -1.0, d: 0.0, ..Mat3::IDENTITY }),
+        PI => Some(Mat3::scale(-1.0, -1.0)),
+        a if a == PI + FRAC_PI_2 => Some(Mat3 { a: 0.0, b: -1.0, c: 1.0, d: 0.0, ..Mat3::IDENTITY }),
+        _ => None,
+    }
+}
+
+/// Whether `e`, drawn in `ctx`, can draw past its box before the viewport clips it, so culling it
+/// by its box would lose what shows: text or shapes of its effective linetype (its own, its
+/// layer's, the block reference's, or a plot style's in its place), or a plot style's line ends
+/// and joins on a line wider than [`pen::WIDE_MM`] (#3898).
+fn draws_past_box(b: &Builder, ctx: &Ctx, e: &Entity) -> bool {
+    // Nothing to resolve (the common case, and the one the cull is for) when no linetype of the
+    // drawing is decorated and no plot style can widen a line or bring its own decorated linetype.
+    if !ctx.cull.is_some_and(|c| c.decorated_linetypes) && !b.styles.is_some_and(|s| s.may_draw_past_box()) {
+        return false;
+    }
+    let (rgb, lw, lt, ..) = resolve(ctx, e, b.plotting);
+    let named = b.styles.and_then(|s| s.named_index(ctx, &e.common));
+    let lt = match b.styles.and_then(|s| s.linetype(rgb, named)) {
+        Some(over) => over,
+        None => lt,
+    };
+    // The draw lays out linetypes and builds their texts and shapes only when the options ask.
+    if lt.as_ref().is_some_and(crate::decorated) && b.opts.linetypes && b.opts.text {
+        return true;
+    }
+    b.styles.is_some_and(|s| {
+        let lw = if b.opts.lineweights { lw } else { 0.0 };
+        s.pen(rgb, named).shapes_lines() && s.apply(rgb, named, lw, b.opts.lineweights).1 > pen::WIDE_MM
+    })
+}
+
 /// `own` is the reference's resolved transparency without its locked-layer fade: what ByBlock
 /// children inherit (a child fades only for its own layer).
 pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert, rgb: Ink, own: u8) {
     if ctx.depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
+        return;
+    }
+    // A cancelled build draws nothing more, not even the reference's attributes (its list is
+    // discarded).
+    if b.opts.cancelled() {
         return;
     }
     if let Some(blk) = ctx.d.block(&ins.block) {
@@ -88,51 +133,81 @@ pub(crate) fn insert(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc:
         // The reference's attributes by tag, gathered at the first constant definition that asks
         // and kept for the others and every copy.
         let mut carried = None;
-        let cols = ins.cols.clamp(1, 10_000);
-        let rows = ins.rows.clamp(1, 10_000);
-        'copies: for r in 0..rows {
-            for c in 0..cols {
-                if !b.expand() {
-                    break 'copies;
+        // Picking straight edges places the copies along a quarter turn's exact axes.
+        let rotation = if b.straight { exact_quarter_turn(ins.rotation) } else { None };
+        'copies: for m in ins.copy_transforms_turned(blk.base.xy(), rotation) {
+            // Before the copy is set up (its transform, XCLIP region and part): a block with
+            // no objects never reaches the check on its objects below.
+            if b.opts.cancelled() {
+                return;
+            }
+            if !b.expand() {
+                break 'copies;
+            }
+            let mut sub = Ctx { block: Some(blk), block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, m) };
+            if b.straight {
+                sub.xf = ctx.xf.then_before_stable(m);
+            }
+            // XCLIP: the copy is drawn on its own, then cut to the boundary.
+            let clip = xclip_region(ins, &sub.xf);
+            let mut part = clip.as_ref().map(|_| b.part());
+            let target = part.as_mut().unwrap_or(&mut *b);
+            let mut stop = false;
+            for be in blk.entities.iter() {
+                // A cancelled build ends the reference here, before the cull reads geometry
+                // (a spline's control points) and without the clip, the frame and the
+                // attributes below, unlike an expansion-budget stop, which finishes them.
+                if target.opts.cancelled() {
+                    return;
                 }
-                let off = Vec2::new(ins.col_spacing * f64::from(c), ins.row_spacing * f64::from(r)).rotate(ins.rotation);
-                let m = Mat3::translate(off).then_before(ins.transform(blk.base.xy()));
-                let sub = Ctx { block: Some(blk), block_pstyle: b.named, block_transparency: own, ..sub_ctx(ctx, e, m) };
-                // XCLIP: the copy is drawn on its own, then cut to the boundary.
-                let clip = xclip_region(ins, &sub.xf);
-                let mut part = clip.as_ref().map(|_| b.part());
-                let target = part.as_mut().unwrap_or(&mut *b);
-                let mut stop = false;
-                for be in blk.entities.iter() {
-                    // Every visit is charged, drawn or not, so a block of definitions can't make
-                    // the copies loop free.
-                    if !target.expand() {
-                        stop = true;
-                        break;
+                // Every visit is charged, drawn or not, so a block of definitions can't make
+                // the copies loop free.
+                if !target.expand() {
+                    stop = true;
+                    break;
+                }
+                // Attribute definitions inside blocks are not drawn (the reference's attributes
+                // are), except a constant one: its value draws with the block's geometry.
+                if let EntityKind::AttDef(a) = &be.kind {
+                    if let Some(text) = constant_attribute(be, a, ins, attmode, &mut carried) {
+                        entity(target, &sub, &text);
                     }
-                    // Attribute definitions inside blocks are not drawn (the reference's attributes
-                    // are), except a constant one: its value draws with the block's geometry.
-                    if let EntityKind::AttDef(a) = &be.kind {
-                        if let Some(text) = constant_attribute(be, a, ins, attmode, &mut carried) {
-                            entity(target, &sub, &text);
-                        }
+                    continue;
+                }
+                // Model space seen through a viewport builds only what can reach its window,
+                // not the whole block to clip it away afterwards (#1719). An object that draws
+                // past its box before the clip (a decorated linetype, a plot style's wide ends)
+                // is built and clipped as before.
+                // For a spline the cull may scan its controls and knots on every copy.
+                // An invisible one pays no geometry cost, as in the normal draw path.
+                if sub.cull.is_some() && matches!(be.kind, EntityKind::Spline(_)) {
+                    let (_, _, _, _, visible, _, _) = resolve(&sub, be, target.plotting);
+                    if !visible {
                         continue;
                     }
-                    entity(target, &sub, be);
                 }
-                if let (Some(part), Some((region, inverted))) = (part, &clip) {
-                    b.list.expanded = part.list.expanded;
-                    b.list.truncated |= part.list.truncated;
-                    b.list.undashed = b.list.undashed.saturating_add(part.list.undashed);
-                    let limits = b.limits();
-                    if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
-                        b.spend();
-                    }
-                    xclip_frame(b, ctx, region, rgb);
+                if sub.cull.is_some_and(|c| !c.reaches(be, &sub.xf, sub.depth)) && !draws_past_box(target, &sub, be) {
+                    continue;
                 }
-                if stop {
-                    break 'copies;
+                entity(target, &sub, be);
+            }
+            // A cancel that came during the last object (a nested reference ends at its own
+            // check and returns here) finishes no copy either: no clip, frame or attributes.
+            if target.opts.cancelled() {
+                return;
+            }
+            if let (Some(part), Some((region, inverted))) = (part, &clip) {
+                b.list.expanded = part.list.expanded;
+                b.list.truncated |= part.list.truncated;
+                b.list.undashed = b.list.undashed.saturating_add(part.list.undashed);
+                let limits = b.limits();
+                if !append_clipped_keep(&mut b.list, &part.list, &if *inverted { Clip::Outside(region) } else { Clip::Poly(region) }, limits) {
+                    b.spend();
                 }
+                xclip_frame(b, ctx, region, rgb);
+            }
+            if stop {
+                break 'copies;
             }
         }
     }
@@ -223,6 +298,10 @@ fn xclip_region(ins: &cadcraft_doc::Insert, xf: &Mat3) -> Option<(clip::PolyClip
 /// The clipping boundary's frame as XCLIPFRAME says: 0 hidden, 1 shown and plotted, 2 shown but
 /// not plotted (the default).
 fn xclip_frame(b: &mut Builder, ctx: &Ctx, region: &clip::PolyClip, rgb: Ink) {
+    if b.straight {
+        // A selection along a fence looks for the block's own edges, not its clip frame.
+        return;
+    }
     let mode = ctx.d.header.i64("XCLIPFRAME", 2);
     if mode == 0 || (b.plotting && mode != 1) {
         return;
@@ -249,7 +328,7 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
         // ATTMODE (ATTDISP): 0 shows no attributes, 1 the visible ones, 2 all of them.
         let attmode = ctx.d.header.i64("ATTMODE", 1);
         // The reference's transparency; each attribute draws with its own.
-        let reference = b.transparency;
+        let reference = (b.transparency, b.own_transparency);
         // The block's first definition per tag (without case), built once for all the attributes.
         let mut defs: std::collections::HashMap<String, &Entity> = std::collections::HashMap::new();
         if !ins.attribs.is_empty()
@@ -286,12 +365,12 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
                     let (ink, lw, _, _, shown, layer_t, fade) = resolve_common(&sub, &c, b.plotting);
                     // ByBlock takes the reference's own transparency, not its locked-layer fade.
                     let t = if b.opts.transparency { transparency(c.transparency, layer_t, own) } else { 0 };
-                    let t = if b.opts.on_screen { t.max(fade) } else { t };
-                    (ink, lw, shown, t, sub, c.layer)
+                    let shown_t = if b.opts.on_screen { t.max(fade) } else { t };
+                    (ink, lw, shown, (shown_t, t), sub, c.layer)
                 }
             };
             if shown {
-                b.transparency = t;
+                (b.transparency, b.own_transparency) = t;
                 let lw = if b.opts.lineweights { lw } else { 0.0 };
                 match (&multiline, &sh) {
                     (Some(m), _) => mtext(b, &attr_ctx, &attr_layer, m, ink, lw),
@@ -300,7 +379,7 @@ fn attributes(b: &mut Builder, ctx: &Ctx, e: &Entity, ins: &cadcraft_doc::Insert
                 }
             }
         }
-        b.transparency = reference;
+        (b.transparency, b.own_transparency) = reference;
     }
 }
 

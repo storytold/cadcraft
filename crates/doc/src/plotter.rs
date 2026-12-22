@@ -64,9 +64,6 @@ pub enum Orientation {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct DevicePaper {
-    /// Native media identifier, retained exactly for system-printer submission.
-    #[serde(skip)]
-    pub native_key: Option<String>,
     pub name: String,
     pub width: f64,
     pub height: f64,
@@ -75,7 +72,7 @@ pub struct DevicePaper {
 
 impl Default for DevicePaper {
     fn default() -> Self {
-        DevicePaper { native_key: None, name: String::new(), width: 210.0, height: 297.0, margins: [0.0; 4] }
+        DevicePaper { name: String::new(), width: 210.0, height: 297.0, margins: [0.0; 4] }
     }
 }
 
@@ -126,9 +123,6 @@ pub struct PlotterConfig {
     /// file): a plot to it is a PDF the host prints rather than a file.
     #[serde(skip)]
     pub system: bool,
-    /// With `system`: the operating system's default printer (never in a file either).
-    #[serde(skip)]
-    pub system_default: bool,
 }
 
 impl Default for PlotterConfig {
@@ -143,7 +137,6 @@ impl Default for PlotterConfig {
             default_paper: String::new(),
             papers: Vec::new(),
             system: false,
-            system_default: false,
         }
     }
 }
@@ -293,9 +286,9 @@ mod tests {
             resolution: 1_000_000,
             default_paper: "nope".into(),
             papers: vec![
-                DevicePaper { native_key: None, name: "A3 borderless".into(), width: 420.0, height: 297.0, margins: [0.0; 4] },
+                DevicePaper { name: "A3 borderless".into(), width: 420.0, height: 297.0, margins: [0.0; 4] },
                 DevicePaper { name: "a3-BORDERLESS".into(), ..DevicePaper::default() },
-                DevicePaper { native_key: None, name: String::new(), width: f64::NAN, height: 1e12, margins: [f64::INFINITY, 9e9, -1.0, 5.0] },
+                DevicePaper { name: String::new(), width: f64::NAN, height: 1e12, margins: [f64::INFINITY, 9e9, -1.0, 5.0] },
             ],
             ..PlotterConfig::default()
         };
@@ -309,8 +302,7 @@ mod tests {
         assert_eq!(back.papers[1].margins, [0.0, 1000.0, 0.0, 5.0], "hostile margins clamped");
         let wide = DevicePaper { margins: [150.0, 0.0, 100.0, 0.0], ..DevicePaper::default() }.sanitized();
         assert_eq!(wide.margins, [0.0; 4], "margins wider than the paper are dropped");
-        let turned =
-            DevicePaper { native_key: None, name: "Banner".into(), width: 400.0, height: 200.0, margins: [150.0, 0.0, 150.0, 0.0] }.sanitized();
+        let turned = DevicePaper { name: "Banner".into(), width: 400.0, height: 200.0, margins: [150.0, 0.0, 150.0, 0.0] }.sanitized();
         assert_eq!((turned.width, turned.height), (200.0, 400.0), "portrait");
         assert_eq!(turned.margins, [0.0, 150.0, 0.0, 150.0], "margins turn with the sheet");
         assert!(back.paper("a3 BORDERLESS").is_some());

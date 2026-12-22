@@ -34,7 +34,7 @@ fn dialog_device_lookup_does_not_wait_for_refresh() {
         std::thread::yield_now();
     }
     assert!(CALLS.load(Ordering::SeqCst) >= 2, "the refresh started a listing");
-    plotters::page_device_now("plot", &json!({ "device": "Cached printer" }), &mut page).unwrap();
+    plotters::page_device_listed("plot", &json!({ "device": "Cached printer" }), &mut page).unwrap();
     let still_blocked = RETURNED.load(Ordering::SeqCst) == 0;
     *RELEASE.0.lock().unwrap() = true;
     RELEASE.1.notify_all();

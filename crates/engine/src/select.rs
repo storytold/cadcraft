@@ -11,6 +11,11 @@ fn draws_a_block(e: &Entity) -> bool {
     matches!(&e.kind, EntityKind::Unknown(u) if u.graphics.iter().any(|g| matches!(g.kind, EntityKind::Insert(_))))
 }
 
+/// Whether a hatch draws pattern strokes: not solid, not a gradient and not the SOLID pattern.
+fn draws_pattern_lines(h: &cadcraft_doc::Hatch) -> bool {
+    !h.solid && h.gradient.is_none() && !h.pattern.eq_ignore_ascii_case("SOLID")
+}
+
 /// Polylines approximating an entity for hit testing, tessellated at `tol`.
 pub fn hit_polylines(d: &Drawing, e: &Entity, tol: f64) -> Vec<Vec<Vec2>> {
     hit_polylines_in(d, e, &mut ViewportBounds::new(&[]), tol)
@@ -128,9 +133,7 @@ fn hit_polylines_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a
             }
             // A pattern hatch is also picked on its drawn pattern strokes, not only its boundary.
             if let EntityKind::Hatch(h) = kind
-                && !h.solid
-                && h.gradient.is_none()
-                && !h.pattern.eq_ignore_ascii_case("SOLID")
+                && draws_pattern_lines(h)
             {
                 let list = cadcraft_render::build_entities(
                     d,
@@ -234,11 +237,21 @@ pub fn entity_distance(d: &Drawing, e: &Entity, p: Vec2, tol: f64) -> f64 {
 /// [`entity_distance`] through the layout viewport `view`: to what that viewport draws of the
 /// entity ([`hit_polylines_in`]).
 fn entity_distance_in<'a>(d: &'a Drawing, e: &Entity, view: &mut ViewportBounds<'a>, p: Vec2, tol: f64) -> f64 {
-    let polys = hit_polylines_in(d, e, view, tol);
+    // A single-line text is hit on and inside the box around what it draws ([`drawn_text_box`]),
+    // not the document's box, which reaches past the letters.
+    let drawn = drawn_text_box(d, e);
+    let polys = match &drawn {
+        Some(outline) => vec![outline.clone()],
+        None => hit_polylines_in(d, e, view, tol),
+    };
     let mut best = polys.iter().map(|pl| dist_to_polyline(pl, p)).fold(f64::INFINITY, f64::min);
     let filled = matches!(e.kind, EntityKind::Text(_) | EntityKind::MText(_) | EntityKind::AttDef(_) | EntityKind::Table(_))
         || matches!(e.kind, EntityKind::Tolerance(_));
-    if (filled && entity_bounds(d, e, 0).contains(p)) || in_blank_mtext(d, e, p) || in_text(d, e, view, p) {
+    let inside = match &drawn {
+        Some(outline) => point_in_polygon(outline, p),
+        None => filled && entity_bounds(d, e, 0).contains(p),
+    };
+    if inside || in_blank_mtext(d, e, p) || in_text(d, e, view, p) {
         best = 0.0;
     }
     // A solid hatch fills its loops with odd parity under its island style, as it is drawn, not
@@ -265,8 +278,8 @@ fn in_text(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, p: Vec2) -> bool 
 }
 
 /// The outlines (closed, in drawing coordinates) of the boxes around the text of a dimension,
-/// multileader or block reference (its attributes and its block's own text), turned with the
-/// text. Points are picked inside them; window, crossing and fence selection test them with the
+/// multileader or block reference (its attributes, its block's own text and the text of the
+/// block references nested in it), turned with the text. Points are picked inside them; window, crossing and fence selection test them with the
 /// object's lines.
 fn text_outlines(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>) -> Vec<Vec<Vec2>> {
     match &e.kind {
@@ -288,7 +301,8 @@ fn text_outlines(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>) -> Vec<Vec<
                     .collect()
             }
             None => {
-                let g = cadcraft_render::dimension_in(d, dm);
+                // The text as drawn: in paper space a negative DIMLFAC scales it.
+                let g = cadcraft_render::dimension_in_space(d, dm, d.space_of(e.handle).is_some_and(|s| s.is_paper()));
                 text_box(g.text.iter().flatten().chain(g.text_glyphs.iter().flatten().flatten()).copied(), g.text_angle).into_iter().collect()
             }
         },
@@ -298,19 +312,62 @@ fn text_outlines(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>) -> Vec<Vec<
     }
 }
 
-/// The most text boxes the copies of a block reference (MINSERT rows and columns) give one
-/// selection test, so a huge array costs a bounded number of box tests per pick.
-const MAX_COPY_TEXT_OUTLINES: usize = 100_000;
+/// The most work the text boxes of one block reference take per selection test: each attribute,
+/// each block object looked at inside a nested block (the objects of the reference's own block
+/// are not counted), each nested reference entered and each box placed (in every copy of a block
+/// array) counts one. A huge array, or nested and arrayed references in a hostile file, then cost
+/// a bounded number of box tests per pick; text past it is picked on its strokes only.
+const MAX_BLOCK_TEXT_WORK: usize = 100_000;
+
+/// What the text boxes of one block reference have used: the work left, the box of each block
+/// object's text in block coordinates (laid out once however many copies and nested references
+/// of this one reference draw it), and the boxes placed so far, in drawing coordinates.
+struct BlockTextWork {
+    left: usize,
+    boxes: std::collections::HashMap<*const Entity, Option<Vec<Vec2>>>,
+    out: Vec<Vec<Vec2>>,
+}
+
+impl BlockTextWork {
+    /// Take one unit of work; `false` once there is none left.
+    fn take(&mut self) -> bool {
+        if self.left == 0 {
+            return false;
+        }
+        self.left -= 1;
+        true
+    }
+}
 
 /// [`text_outlines`] of the block reference `e` (`ins`): the attributes ATTDISP shows, and in
 /// every copy of its block (MINSERT rows and columns, placed as the renderer places them) the
-/// block's own shown text and the values of its constant attribute definitions. The text of
-/// nested blocks is not included.
+/// block's own shown text, the values of its constant attribute definitions and, the same way,
+/// the text of the block references nested in it, down to `MAX_BLOCK_DEPTH`.
 fn insert_text_outlines(d: &Drawing, e: &Entity, ins: &cadcraft_doc::Insert, view: &ViewportBounds<'_>) -> Vec<Vec<Vec2>> {
+    let mut work = BlockTextWork { left: MAX_BLOCK_TEXT_WORK, boxes: std::collections::HashMap::new(), out: Vec::new() };
+    reference_text_outlines(d, ins, cadcraft_geom::Mat3::IDENTITY, (&e.common.layer, "0"), 0, view, &mut work);
+    work.out
+}
+
+/// Adds to `work.out` the text boxes of the block reference `ins`, drawn `depth` blocks down,
+/// placed in drawing coordinates by `to` (the placement of the references it is nested in). Each
+/// box is placed once, straight into drawing coordinates, so running out of work later never
+/// takes back a box already placed. `layer` is the layer the reference draws on (layer 0
+/// already resolved), the layer its block's layer-0 objects take; `outer` is what layer 0 means
+/// where the reference itself is (the enclosing reference's layer, "0" at the top).
+fn reference_text_outlines<'a>(
+    d: &'a Drawing,
+    ins: &'a cadcraft_doc::Insert,
+    to: cadcraft_geom::Mat3,
+    (layer, outer): (&'a str, &'a str),
+    depth: usize,
+    view: &ViewportBounds<'_>,
+    work: &mut BlockTextWork,
+) {
     // The renderer's hit geometry already clips these glyphs. An unclipped synthetic box would
-    // bring back text that the clip hides.
-    if ins.clip.as_ref().is_some_and(cadcraft_doc::ClipBoundary::active) {
-        return Vec::new();
+    // bring back text that the clip hides. Past the deepest level the renderer draws nothing.
+    if ins.clip.as_ref().is_some_and(cadcraft_doc::ClipBoundary::active) || depth >= cadcraft_doc::MAX_BLOCK_DEPTH {
+        return;
     }
     // The attributes ATTDISP shows, as the renderer draws them.
     let attmode = d.header.i64("ATTMODE", 1);
@@ -321,67 +378,101 @@ fn insert_text_outlines(d: &Drawing, e: &Entity, ins: &cadcraft_doc::Insert, vie
             definitions.entry(cadcraft_doc::TagKey(&definition.tag)).or_insert(&part.common);
         }
     }
-    let mut out: Vec<Vec<Vec2>> = ins
-        .attribs
-        .iter()
-        .filter(|a| {
-            let definition = definitions.get(&cadcraft_doc::TagKey(&a.tag));
-            // Definition layer 0 inherits the reference's layer. An explicit layer 0 on a
-            // top-level attribute stays on layer 0.
-            let layer = a
-                .props
-                .layer
-                .as_deref()
-                .or_else(|| definition.map(|common| common.layer.as_str()).filter(|layer| *layer != "0"))
-                .unwrap_or(&e.common.layer);
-            // As the renderer draws it: an attribute a dynamic block's visibility state hides with
-            // its definition is not drawn, so it is not picked either.
-            cadcraft_render::attribute_shown(a.invisible, attmode)
-                && !a.modes.hidden
-                && definition.is_none_or(|common| common.visible)
-                && d.layer(layer).is_none_or(cadcraft_doc::Layer::visible)
-                && !view.frozen().iter().any(|name| name.eq_ignore_ascii_case(layer))
-        })
-        .filter_map(|a| attribute_box(d, a))
-        .collect();
-    let Some(blk) = block else { return out };
-    // The shown text of the block, in block coordinates: its own TEXT and MTEXT, and a constant
+    for a in &ins.attribs {
+        if !work.take() {
+            return;
+        }
+        let definition = definitions.get(&cadcraft_doc::TagKey(&a.tag));
+        // Definition layer 0 inherits the reference's layer. An explicit layer 0 on the
+        // attribute stays on layer 0 where the reference is.
+        let layer = match a.props.layer.as_deref() {
+            Some("0") => outer,
+            Some(own) => own,
+            None => definition.map(|common| common.layer.as_str()).filter(|l| *l != "0").unwrap_or(layer),
+        };
+        // As the renderer draws it: an attribute a dynamic block's visibility state hides with
+        // its definition is not drawn, so it is not picked either.
+        let shown = cadcraft_render::attribute_shown(a.invisible, attmode)
+            && !a.modes.hidden
+            && definition.is_none_or(|common| common.visible)
+            && d.layer(layer).is_none_or(cadcraft_doc::Layer::visible)
+            && !view.frozen().iter().any(|name| name.eq_ignore_ascii_case(layer));
+        if let Some(o) = shown.then(|| attribute_box(d, a)).flatten() {
+            work.out.push(o.into_iter().map(|q| to.apply(q)).collect());
+        }
+    }
+    let Some(blk) = block else { return };
+    // The shown text of the block, in block coordinates: its own TEXT and MTEXT, a constant
     // attribute definition's value unless the reference carries an attribute of that tag (then
-    // that attribute is drawn instead, as the renderer does).
+    // that attribute is drawn instead, as the renderer does), and the nested references.
     let carried = ins.attribs_by_tag();
-    let local: Vec<Vec<Vec2>> = blk
-        .entities
-        .iter()
-        .filter(|be| !view.leaves_out(be) && block_object_drawn(d, e, be))
-        .filter_map(|be| match &be.kind {
+    let mut boxes: Vec<Vec<Vec2>> = Vec::new();
+    let mut nested_refs: Vec<(&'a cadcraft_doc::Insert, &'a str)> = Vec::new();
+    for be in blk.entities.iter() {
+        // The reference's own block is scanned whole, as before nesting was walked; only the
+        // blocks nested in it are metered.
+        if depth > 0 && !work.take() {
+            break;
+        }
+        if view.leaves_out(be) || !part_drawn(d, layer, be) {
+            continue;
+        }
+        match &be.kind {
+            EntityKind::MText(_) | EntityKind::Text(_) => {}
+            EntityKind::AttDef(a)
+                if a.constant && cadcraft_render::attribute_shown(a.invisible, attmode) && !carried.contains_key(&cadcraft_doc::TagKey(&a.tag)) => {}
+            EntityKind::Insert(nested) => {
+                nested_refs.push((nested, if be.common.layer == "0" { layer } else { be.common.layer.as_str() }));
+                continue;
+            }
+            _ => continue,
+        }
+        // Text set to match the layout's orientation is drawn upright, its stored rotation ignored.
+        let upright = be.common.matches_layout_orientation();
+        let o = work.boxes.entry(std::ptr::from_ref::<Entity>(be)).or_insert_with(|| match &be.kind {
+            EntityKind::MText(t) if upright && t.rotation != 0.0 => mtext_box(d, &cadcraft_doc::MText { rotation: 0.0, ..t.clone() }),
+            EntityKind::Text(t) if upright && t.rotation != 0.0 => plain_text_box(d, &cadcraft_doc::Text { rotation: 0.0, ..t.clone() }),
             EntityKind::MText(t) => mtext_box(d, t),
             EntityKind::Text(t) => plain_text_box(d, t),
-            EntityKind::AttDef(a)
-                if a.constant && cadcraft_render::attribute_shown(a.invisible, attmode) && !carried.contains_key(&cadcraft_doc::TagKey(&a.tag)) =>
-            {
-                attribute_box(d, a)
-            }
+            // A constant definition is drawn as text that keeps the definition's own properties,
+            // so one set to match the layout's orientation is drawn upright too.
+            EntityKind::AttDef(a) if upright => match a.multiline_text() {
+                Some(m) => mtext_box(d, &cadcraft_doc::MText { rotation: 0.0, ..m }),
+                None => plain_text_box(d, &cadcraft_doc::Text { rotation: 0.0, ..a.text.clone() }),
+            },
+            EntityKind::AttDef(a) => attribute_box(d, a),
             _ => None,
-        })
-        .collect();
-    if local.is_empty() {
-        return out;
+        });
+        boxes.extend(o.clone());
     }
-    let place = ins.transform(blk.base.xy());
-    let (cols, rows) = (ins.cols.clamp(1, 10_000), ins.rows.clamp(1, 10_000));
-    'copies: for r in 0..rows {
-        for c in 0..cols {
-            let off = Vec2::new(ins.col_spacing * f64::from(c), ins.row_spacing * f64::from(r)).rotate(ins.rotation);
-            let m = cadcraft_geom::Mat3::translate(off).then_before(place);
-            for o in &local {
-                if out.len() >= MAX_COPY_TEXT_OUTLINES {
-                    break 'copies;
+    // The boxes of every copy before any nested reference is entered, so the work a large nested
+    // reference takes cannot leave out the block's own text in a later copy. A pass with nothing
+    // to place is skipped, and every step of a pass takes one unit of work, so a huge array
+    // costs no more than the work left.
+    if !boxes.is_empty() {
+        for copy in ins.copy_transforms(blk.base.xy()) {
+            let m = to.then_before(copy);
+            for o in &boxes {
+                // Each box placed is one unit of work.
+                if !work.take() {
+                    return;
                 }
-                out.push(o.iter().map(|q| m.apply(*q)).collect());
+                work.out.push(o.iter().map(|q| m.apply(*q)).collect());
             }
         }
     }
-    out
+    if !nested_refs.is_empty() {
+        for copy in ins.copy_transforms(blk.base.xy()) {
+            let m = to.then_before(copy);
+            for &(nested, inner) in &nested_refs {
+                // Each nested reference entered is one unit of work.
+                if !work.take() {
+                    return;
+                }
+                reference_text_outlines(d, nested, m, (inner, layer), depth + 1, view, work);
+            }
+        }
+    }
 }
 
 /// The turned box around an attribute's (or attribute definition's) text, multiline or not.
@@ -456,10 +547,15 @@ fn wholly_inside(d: &Drawing, e: &Entity, view: &ViewportBounds<'_>, tol: f64, p
 /// them (`crates/render/src/props.rs`). A layer frozen for the whole drawing, or turned off, draws
 /// nothing there, so nothing there is picked.
 fn block_object_drawn(d: &Drawing, e: &Entity, be: &Entity) -> bool {
+    part_drawn(d, &e.common.layer, be)
+}
+
+/// [`block_object_drawn`] for a block drawn on `layer` (layer 0 inside it takes that layer).
+fn part_drawn(d: &Drawing, layer: &str, be: &Entity) -> bool {
     if !be.common.visible {
         return false;
     }
-    let layer = if be.common.layer == "0" { e.common.layer.as_str() } else { be.common.layer.as_str() };
+    let layer = if be.common.layer == "0" { layer } else { be.common.layer.as_str() };
     d.layer(layer).is_none_or(cadcraft_doc::Layer::visible)
 }
 
@@ -484,7 +580,39 @@ pub(crate) fn last_in(store: &cadcraft_doc::EntityStore, frozen: &[String]) -> O
 /// A proxy (or another record CADCraft keeps as it was read) is drawn and snapped to, but never
 /// selected: commands can't edit it, and saving writes its record as it was read.
 pub(crate) fn selectable(d: &Drawing, e: &Entity, frozen: &[String]) -> bool {
-    d.is_visible(e) && !on_frozen_layer(frozen, e) && !kept_as_read(&e.kind)
+    d.is_visible(e) && !on_frozen_layer(frozen, e) && (!kept_as_read(&e.kind) || (proxies_pickable() && is_drawn_proxy(&e.kind)))
+}
+
+thread_local! {
+    static PROXIES_PICKABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether the selection under way may take a proxy ([`ProxyPicking`]).
+fn proxies_pickable() -> bool {
+    PROXIES_PICKABLE.with(std::cell::Cell::get)
+}
+
+/// A proxy that draws something: the kind of record ERASE and EXPLODE take ([`ProxyPicking`]).
+fn is_drawn_proxy(k: &EntityKind) -> bool {
+    matches!(k, EntityKind::Unknown(u) if !u.graphics.is_empty())
+}
+
+/// While it lives, selections take proxies that draw something. Only the "Select objects" step of
+/// ERASE and EXPLODE sets it: erasing a proxy leaves nothing out of step with its saved record, and
+/// exploding replaces it by its picture as ordinary objects. Any other command keeps leaving a
+/// proxy out: it can't edit one without the saved record telling another story.
+pub(crate) struct ProxyPicking(bool);
+
+impl ProxyPicking {
+    pub(crate) fn allow(on: bool) -> Self {
+        Self(PROXIES_PICKABLE.with(|c| c.replace(on)))
+    }
+}
+
+impl Drop for ProxyPicking {
+    fn drop(&mut self) {
+        PROXIES_PICKABLE.with(|c| c.set(self.0));
+    }
 }
 
 /// Whether `k` is a record CADCraft keeps as it was read and commands can't edit: every
@@ -648,6 +776,27 @@ fn touch_box_in<'a>(d: &'a Drawing, e: &Entity, known: Option<Bounds2>, view: &m
 /// text (a window, a window polygon) takes it when it holds the box, as before, or else when it
 /// holds these. A selection that only has to touch the text tests the box alone.
 fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
+    drawn_text_placed(d, e).map(|(strokes, _, _)| strokes)
+}
+
+/// The box a click picks a top-level TEXT or ATTDEF in: around what it draws ([`drawn_text`]) and
+/// the point it is placed from (its insertion point, or its alignment point when justified), turned
+/// with the line as it is drawn. The document's box ([`entity_bounds`]) reaches well past the
+/// letters, since it allows every character the widest glyph's room, so a click in the empty space
+/// beside a text took the text over a line drawn there. `None` for any other entity and for text
+/// that draws nothing.
+fn drawn_text_box(d: &Drawing, e: &Entity) -> Option<Vec<Vec2>> {
+    if !matches!(e.kind, EntityKind::Text(_) | EntityKind::AttDef(_)) {
+        return None;
+    }
+    let (strokes, angle, origin) = drawn_text_placed(d, e)?;
+    text_box(strokes.into_iter().flatten().chain(origin), angle)
+}
+
+/// [`drawn_text`], the angle its line is drawn at (for Aligned and Fit text, the direction from
+/// its first point to its second, whatever rotation is stored, as the fonts place it) and, for a
+/// single-line text, the point it is placed from.
+fn drawn_text_placed(d: &Drawing, e: &Entity) -> Option<(Vec<Vec<Vec2>>, f64, Option<Vec2>)> {
     match &e.kind {
         EntityKind::Text(_) | EntityKind::AttDef(_) => {}
         EntityKind::MText(t) if !is_blank_mtext(t) => {}
@@ -662,13 +811,21 @@ fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
             &scaled
         }
     };
-    let line = |sh: cadcraft_fonts::Shaped| sh.strokes.into_iter().chain(sh.glyphs.into_iter().flatten()).collect::<Vec<_>>();
-    let strokes = match &e.kind {
-        EntityKind::Text(t) if e.common.matches_layout_orientation() => {
-            line(cadcraft_render::place_text_entity(d, &cadcraft_doc::Text { rotation: 0.0, ..t.clone() }, &t.value).0)
-        }
-        EntityKind::Text(t) => line(cadcraft_render::place_text_entity(d, t, &t.value).0),
-        EntityKind::AttDef(a) => line(cadcraft_render::place_text_entity(d, &a.text, &a.tag).0),
+    let line = |t: &cadcraft_doc::Text, value: &str| {
+        let sh = cadcraft_render::place_text_entity(d, t, value).0;
+        // The angle the fonts draw the line at (`place` takes a rotation that isn't finite as 0).
+        let angle = if matches!(t.halign, cadcraft_doc::HAlign::Aligned | cadcraft_doc::HAlign::Fit) {
+            cadcraft_render::fitted_text_entity(d, t, value).rotation
+        } else {
+            t.rotation
+        };
+        let strokes = sh.strokes.into_iter().chain(sh.glyphs.into_iter().flatten()).collect::<Vec<_>>();
+        (strokes, if angle.is_finite() { angle } else { 0.0 }, Some(t.justify_point()).filter(|p| p.is_finite()))
+    };
+    let (strokes, angle, origin) = match &e.kind {
+        EntityKind::Text(t) if e.common.matches_layout_orientation() => line(&cadcraft_doc::Text { rotation: 0.0, ..t.clone() }, &t.value),
+        EntityKind::Text(t) => line(t, &t.value),
+        EntityKind::AttDef(a) => line(&a.text, &a.tag),
         EntityKind::MText(t) => {
             let upright;
             let t = if e.common.matches_layout_orientation() && t.rotation != 0.0 {
@@ -677,14 +834,14 @@ fn drawn_text(d: &Drawing, e: &Entity) -> Option<Vec<Vec<Vec2>>> {
             } else {
                 t
             };
-            cadcraft_render::layout_mtext_entity(d, t).strokes
+            (cadcraft_render::layout_mtext_entity(d, t).strokes, if t.rotation.is_finite() { t.rotation } else { 0.0 }, None)
         }
         _ => return None,
     };
     // Points that aren't finite are left out; a text left with none draws nothing to hold.
     let strokes: Vec<Vec<Vec2>> =
         strokes.into_iter().map(|s| s.into_iter().filter(|p| p.is_finite()).collect::<Vec<_>>()).filter(|s| !s.is_empty()).collect();
-    (!strokes.is_empty()).then_some(strokes)
+    (!strokes.is_empty()).then_some((strokes, angle, origin))
 }
 
 pub(crate) fn is_infinite(e: &Entity) -> bool {
@@ -943,7 +1100,7 @@ fn in_window_in<'a>(
     false
 }
 
-/// Fence selection: entities crossed by the fence polyline.
+/// Fence selection: entities crossed by, or running along, the fence polyline.
 pub fn select_fence(d: &Drawing, space: &Space, fence: &[Vec2]) -> Vec<Handle> {
     select_fence_in(d, space, &[], fence)
 }
@@ -955,6 +1112,149 @@ pub fn select_fence_in(d: &Drawing, space: &Space, frozen: &[String], fence: &[V
     select_fence_with(d, space, &ix, frozen, fence)
 }
 
+/// Fence selection for editing commands that work at crossings. Ordinary FENCE also takes
+/// collinear edges.
+pub(crate) fn select_fence_crossings_in(d: &Drawing, space: &Space, frozen: &[String], fence: &[Vec2]) -> Vec<Handle> {
+    let ix = spatial::index(d, space);
+    fence_hits_with(d, space, &ix, frozen, fence, false)
+}
+
+/// Whether the finite straight segments `a` and `b` are collinear and share more than a point.
+/// Collinear allows for rounding: each coordinate can be a few units in its last place off the
+/// value drawn, and the subtractions and products below round again. The offset is measured from
+/// `line.a` because a point snapped on the line is computed as `line.a + (line.b - line.a) * t`
+/// and carries `line.a`'s rounding. A parallel line beside the fence is a miss, except in the
+/// small band that the allowance gives; the band is widest near the end that a long sloped line
+/// is not drawn from (see ROUNDING).
+fn segments_share_length(a: &Line, b: &Line) -> bool {
+    /// Units in the last place allowed for each rounding. A point that comes through block
+    /// transforms has been rounded a few times; 6 is a margin above that count, not a derived
+    /// bound. Beside a diagonal from (0, 0) to (1e12, 1e12), a fence near the origin misses from
+    /// an offset of about 0.008 when the line is drawn from the far end, and from 1.6e-14 when it
+    /// is drawn from the origin. Beside a short line near (1e12, 1e12), a fence misses from about
+    /// 0.003 in both directions.
+    const ROUNDING: f64 = 6.0;
+    let scale = |v: Vec2| v.x.abs().max(v.y.abs());
+    let (da, db) = (a.b - a.a, b.b - b.a);
+    let (sa, sb) = (scale(da), scale(db));
+    if !(da.is_finite() && db.is_finite() && sa > 0.0 && sb > 0.0) {
+        return false;
+    }
+    let (line, probe, run, length) = if sa >= sb { (a, b, da, sa) } else { (b, a, db, sb) };
+    let direction = run / length;
+    // The direction's smaller part is rounded to a multiple of the smallest subnormal when it is
+    // that small. A horizontal or vertical line has none to round.
+    let tilt = if run.x == 0.0 || run.y == 0.0 { 0.0 } else { ROUNDING * f64::from_bits(1) };
+    // The coordinate along the line's dominant axis, where the direction is exactly 1 or -1.
+    let coord = |p: Vec2| if direction.x.abs() >= direction.y.abs() { p.x } else { p.y };
+    let on_line = |point: Vec2| {
+        let offset = point - line.a;
+        if !offset.is_finite() {
+            return false;
+        }
+        // The distance from the line, times the direction's length (1 to √2).
+        let across = (direction.x * offset.y - direction.y * offset.x).abs();
+        // `ROUNDING` units in the last place of a magnitude `v`, taken before any sum, so that
+        // coordinates near the largest finite value cannot overflow the allowance.
+        let relative = |v: f64| ROUNDING * f64::EPSILON * v;
+        // The same for a value rounded where it is stored or computed: below the normal range a
+        // unit in the last place is the smallest subnormal, not a part of the value.
+        let ulps = |v: f64| relative(v).max(ROUNDING * f64::from_bits(1));
+        // How far a rounding of the x and the y coordinates of `p` and `q`, or of their
+        // difference, moves a point across the line, per unit of rounding.
+        let spread = |p: Vec2, q: Vec2| [direction.y.abs() * p.x.abs().max(q.x.abs()), direction.x.abs() * p.y.abs().max(q.y.abs())];
+        let ([px, py], [lx, ly]) = (spread(line.a, point), spread(line.a, line.b));
+        // Across the line: the rounding of `line.a` and the probe point, and of the offset
+        // between them; the direction's, which only the offset's part along the line multiplies,
+        // from both ends of the line (over its length, and only as a part of their size: a whole
+        // subnormal over a line a few subnormals long would turn it by any angle) and from its
+        // smaller part; and the products'.
+        let along = coord(offset).abs();
+        let allowance = ulps(px)
+            + ulps(py)
+            + (relative(lx) + relative(ly)) * (along / length)
+            + tilt * along
+            + ulps((direction.x * offset.y).abs())
+            + ulps((direction.y * offset.x).abs());
+        allowance.is_finite() && across <= allowance
+    };
+    if !on_line(probe.a) || !on_line(probe.b) {
+        return false;
+    }
+    // The dominant axis already measures the common interval. It also works for a short
+    // segment whose length is smaller than the usual drawing tolerance.
+    let (a0, a1, b0, b1) = (coord(a.a), coord(a.b), coord(b.a), coord(b.b));
+    a0.min(a1).max(b0.min(b1)) < a0.max(a1).min(b0.max(b1))
+}
+
+/// The straight segments `e` draws, for the fence overlap test. Curves stay with the tessellation
+/// the crossing test uses: a chord is not a drawn straight segment. A block reference, a
+/// dimension or multileader drawn from a block, a tolerance frame, a table, an image and an OLE
+/// object's frame draw through the renderer; there a selection-only build leaves curves and text
+/// out, so every polyline it returns is a run of drawn straight pieces, a closed block polyline's
+/// sides included. A pattern hatch's drawn strokes count too, its boundary sides staying with
+/// prims. A ray counts only ahead of its base, and an xline counts on both sides. A SOLID or TRACE
+/// draws the sides of its outline.
+fn has_straight_overlap(d: &Drawing, e: &Entity, tol: f64, frozen: &[String], fence: &[Line]) -> bool {
+    let overlaps = |edge: Line| fence.iter().any(|f| segments_share_length(f, &edge));
+    let renderer = matches!(
+        &e.kind,
+        EntityKind::Insert(_)
+            | EntityKind::Dimension(_)
+            | EntityKind::MLeader(_)
+            | EntityKind::Tolerance(_)
+            | EntityKind::Table(_)
+            | EntityKind::Image(_)
+    ) || draws_a_block(e)
+        || matches!(&e.kind, EntityKind::Unknown(u) if u.is_ole_frame());
+    let hatch = matches!(&e.kind, EntityKind::Hatch(h) if draws_pattern_lines(h));
+    if renderer || hatch {
+        let list = cadcraft_render::build_straight_entities_in_viewport(
+            d,
+            std::iter::once(e),
+            &cadcraft_render::Options { tolerance: tol, fill: false, ..Default::default() },
+            frozen,
+        );
+        let drawn = list.prims.iter().any(|p| match p.kind {
+            cadcraft_render::Kind::Polyline => list.points(p).windows(2).any(|w| overlaps(Line::new(w[0], w[1]))),
+            cadcraft_render::Kind::Infinite { ray } => match list.points(p) {
+                [base, dir] => infinite_straight_overlap(*base, *dir, ray, fence),
+                _ => false,
+            },
+            _ => false,
+        });
+        if renderer {
+            // What these types draw comes from the renderer, so a miss there is a miss: prims()
+            // could add a spline multileader's chords.
+            return drawn;
+        }
+        if drawn {
+            return true;
+        }
+        // A pattern hatch's boundary sides stay with prims.
+    }
+    e.kind.prims().into_iter().any(|p| match p {
+        Prim::Seg(cadcraft_geom::Segment::Line(l)) => overlaps(l),
+        Prim::Infinite { base, dir, ray } => infinite_straight_overlap(base, dir, ray, fence),
+        // Each side of the outline, the one back to the first corner included; no diagonal.
+        Prim::Fill(outline) => outline.iter().zip(outline.iter().cycle().skip(1)).any(|(a, b)| overlaps(Line::new(*a, *b))),
+        _ => false,
+    })
+}
+
+/// Whether a fence runs along the part of a ray or xline that is drawn. The measured edge starts
+/// at the base point and ends at the farthest fence point: a line out to 1e9 would widen the
+/// rounding allowance of [`segments_share_length`] with its distance from the base.
+fn infinite_straight_overlap(base: Vec2, dir: Vec2, ray: bool, fence: &[Line]) -> bool {
+    let directions = if ray { [Some(dir), None] } else { [Some(dir), Some(-dir)] };
+    directions.into_iter().flatten().any(|dir| {
+        let reach = fence.iter().flat_map(|f| [f.a, f.b]).map(|p| (p - base).dot(dir)).fold(f64::NEG_INFINITY, f64::max);
+        // A ray is not drawn behind its base, and a fence touching the base at one point shares
+        // no length.
+        reach > 0.0 && fence.iter().any(|f| segments_share_length(f, &Line::new(base, base + dir * reach)))
+    })
+}
+
 pub(crate) fn select_fence_with(
     d: &Drawing,
     space: &Space,
@@ -962,9 +1262,24 @@ pub(crate) fn select_fence_with(
     frozen: &[String],
     fence: &[Vec2],
 ) -> Vec<Handle> {
+    fence_hits_with(d, space, ix, frozen, fence, true)
+}
+
+fn fence_hits_with(
+    d: &Drawing,
+    space: &Space,
+    ix: &Option<std::sync::Arc<SpatialIndex>>,
+    frozen: &[String],
+    fence: &[Vec2],
+    include_overlap: bool,
+) -> Vec<Handle> {
     let fb = Bounds2::from_points(fence.iter().copied());
     let tol = (fb.width() + fb.height()).max(1e-9) / 2000.0;
     let probe = fb.expand(tol);
+    let fence_lines: Vec<Line> = fence.windows(2).filter_map(|f| Some(Line::new(*f.first()?, *f.get(1)?))).collect();
+    if fence_lines.is_empty() {
+        return Vec::new();
+    }
     let Some(cands) = candidates(d, space, ix, &probe, true, false) else { return Vec::new() };
     let mut view = ViewportBounds::new(frozen);
     let mut out = Vec::new();
@@ -974,14 +1289,13 @@ pub(crate) fn select_fence_with(
             continue;
         }
         let polys = selection_polylines(d, e, &mut view, tol);
-        let hit = fence.windows(2).any(|f| {
-            let (Some(a), Some(b)) = (f.first(), f.get(1)) else { return false };
-            let fl = Line::new(*a, *b);
+        let crossed = fence_lines.iter().any(|fl| {
             polys.iter().any(|pl| {
-                pl.windows(2).any(|w| w.first().zip(w.get(1)).is_some_and(|(p, q)| cadcraft_geom::line_line(&fl, &Line::new(*p, *q)).is_some()))
+                pl.windows(2).any(|w| w.first().zip(w.get(1)).is_some_and(|(p, q)| cadcraft_geom::line_line(fl, &Line::new(*p, *q)).is_some()))
             })
         });
-        if hit {
+        let along = include_overlap && !crossed && has_straight_overlap(d, e, tol, frozen, &fence_lines);
+        if crossed || along {
             out.push(e.handle);
         }
     }
@@ -1147,7 +1461,7 @@ impl SelectMode {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadcraft_doc::{Common, Image, Raster, RayLine};
+    use cadcraft_doc::{Common, Hatch, HatchLoop, Image, Raster, RayLine};
     use cadcraft_geom::Vec3;
 
     fn fence_hits(kind: EntityKind, fence: [(f64, f64); 2]) -> usize {
@@ -1155,6 +1469,420 @@ mod tests {
         d.add(&Space::Model, Common::default(), kind).unwrap();
         let f = [Vec2::new(fence[0].0, fence[0].1), Vec2::new(fence[1].0, fence[1].1)];
         select_fence(&d, &Space::Model, &f).len()
+    }
+
+    /// A fence selects an object whose drawn straight segment shares a positive length with
+    /// one of its segments, whichever way either runs.
+    fn line(a: (f64, f64), b: (f64, f64)) -> EntityKind {
+        EntityKind::Line(cadcraft_doc::Line { a: Vec3::new(a.0, a.1, 0.0), b: Vec3::new(b.0, b.1, 0.0) })
+    }
+
+    /// A block `name` of `parts`, with handles 10, 11, ….
+    fn block_of(name: &str, parts: Vec<EntityKind>) -> cadcraft_doc::Block {
+        let mut block = cadcraft_doc::Block::new(name);
+        for (i, kind) in parts.into_iter().enumerate() {
+            block.entities.push(Entity::new(Handle(10 + u64::try_from(i).unwrap_or(0)), kind));
+        }
+        block
+    }
+
+    /// A reference to block `name` at `at`, uniformly scaled and turned by `rotation`.
+    fn insert_of(name: &str, at: (f64, f64), scale: f64, rotation: f64) -> cadcraft_doc::Insert {
+        cadcraft_doc::Insert {
+            block: name.into(),
+            insert: Vec3::new(at.0, at.1, 0.0),
+            scale: Vec3::new(scale, scale, 1.0),
+            rotation,
+            ..Default::default()
+        }
+    }
+
+    /// How many objects a fence from `a` to `b` takes in `d`, with `frozen` layers left out as a
+    /// viewport leaves them out.
+    fn fence_hits_in(d: &Drawing, fence: [(f64, f64); 2], frozen: &[&str]) -> usize {
+        let f = [Vec2::new(fence[0].0, fence[0].1), Vec2::new(fence[1].0, fence[1].1)];
+        let frozen: Vec<String> = frozen.iter().map(|name| (*name).to_string()).collect();
+        select_fence_in(d, &Space::Model, &frozen, &f).len()
+    }
+
+    /// How many objects a fence from `a` to `b` takes of `block` inserted as `insert`.
+    fn block_fence_hits(block: &cadcraft_doc::Block, insert: &cadcraft_doc::Insert, fence: [(f64, f64); 2], frozen: &[&str]) -> usize {
+        let mut d = Drawing::new_metric();
+        d.blocks.insert(block.name.clone(), std::sync::Arc::new(block.clone()));
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(insert.clone())).unwrap();
+        fence_hits_in(&d, fence, frozen)
+    }
+
+    #[test]
+    fn fence_selects_a_line_it_runs_along() {
+        let along = line((2.0, 0.0), (8.0, 0.0));
+        assert_eq!(fence_hits(along.clone(), [(0.0, 0.0), (10.0, 0.0)]), 1, "same direction");
+        assert_eq!(fence_hits(along.clone(), [(10.0, 0.0), (0.0, 0.0)]), 1, "fence reversed");
+        assert_eq!(fence_hits(line((8.0, 0.0), (2.0, 0.0)), [(0.0, 0.0), (10.0, 0.0)]), 1, "line reversed");
+        assert_eq!(fence_hits(along.clone(), [(0.0, 1e-6), (10.0, 1e-6)]), 0, "a nearby parallel miss");
+        assert_eq!(fence_hits(along.clone(), [(5.0, 0.0), (5.0, 0.0)]), 0, "a zero-length probe");
+        assert_eq!(fence_hits(along.clone(), [(8.0, 0.0), (12.0, 0.0)]), 0, "only an endpoint in common");
+        assert_eq!(fence_hits(along.clone(), [(2.0, 0.0), (5.0, 0.0)]), 1, "both start at the same point");
+        assert_eq!(fence_hits(along, [(2.0, 0.0), (8.0, 0.0)]), 1, "both endpoints match");
+        let tiny = line((1e6 + 2.0, 0.0), (1e6 + 2.000001, 0.0));
+        assert_eq!(fence_hits(tiny, [(0.0, 0.0), (1e6 + 10.0, 0.0)]), 1, "a short overlap on a long fence");
+        let translated = line((1e12 + 2.0, 0.001), (1e12 + 8.0, 0.001));
+        assert_eq!(fence_hits(translated, [(1e12, 0.0), (1e12 + 10.0, 0.0)]), 0, "a translated parallel miss");
+        let long = line((0.0, 0.0), (1.0, 0.0));
+        assert_eq!(fence_hits(long, [(0.5, 0.0), (0.5000000001, 0.0)]), 1, "a very short fence inside a line");
+    }
+
+    /// A block's arc is a curve, whatever one chord its tessellation at a fence's tolerance
+    /// becomes: a fence along that chord does not run along a straight edge of the block.
+    #[test]
+    fn a_fence_along_a_blocks_arc_chord_does_not_select_it() {
+        // Radius 1, from 0 to 0.001 rad: one chord at the tolerance a fence this size has.
+        let arc = EntityKind::Arc(cadcraft_doc::Arc { center: Vec3::ZERO, radius: 1.0, start: 0.0, end: 0.001 });
+        let block = block_of("arc", vec![arc]);
+        let insert = insert_of("arc", (0.0, 0.0), 1.0, 0.0);
+        let (x, y) = (0.001f64.cos(), 0.001f64.sin());
+        assert_eq!(block_fence_hits(&block, &insert, [(1.0, 0.0), (x, y)], &[]), 0, "along the arc's chord");
+        assert_eq!(block_fence_hits(&block, &insert, [(2.0, 0.0005), (0.5, 0.0005)], &[]), 1, "across the arc");
+    }
+
+    /// An arc length dimension draws its arc as a run of chords: a fence along the chord does not
+    /// run along a straight piece of it.
+    #[test]
+    fn a_fence_along_a_dimensions_arc_chord_does_not_select_it() {
+        let mut d = Drawing::new_metric();
+        let dim = cadcraft_doc::Dimension {
+            kind: cadcraft_doc::DimKind::ArcLength,
+            defpt: Vec3::new(100.0, 0.0, 0.0),
+            text_mid: Vec3::new(150.0, 150.0, 0.0),
+            p13: Vec3::new(100.0, 0.0, 0.0),
+            p14: Vec3::new(0.0, 100.0, 0.0),
+            p15: Vec3::ZERO,
+            p16: Vec3::ZERO,
+            text: String::new(),
+            style: "Standard".into(),
+            measurement: 0.0,
+            text_rotation: 0.0,
+            user_text_pos: true,
+            block: None,
+            insertion_point: Vec3::ZERO,
+            overrides: Default::default(),
+            assoc: Vec::new(),
+            marks: Default::default(),
+        };
+        // Take one part of a middle chord, clear of the arrowheads and the pick box's sides.
+        let geom = cadcraft_render::dimension_in(&d, &dim);
+        let arc = &geom.lines[0];
+        let mid = arc.len() / 2;
+        let (a, b) = (arc[mid - 1], arc[mid]);
+        let fence = [a + (b - a) * 0.25, a + (b - a) * 0.75];
+        d.add(&Space::Model, Common::default(), EntityKind::Dimension(dim)).unwrap();
+        assert!(select_fence_crossings_in(&d, &Space::Model, &[], &fence).is_empty(), "fixture has no crossings");
+        assert!(select_fence(&d, &Space::Model, &fence).is_empty(), "along the arc's chord");
+    }
+
+    /// A block's closed polyline draws its sides straight: a fence along one runs along it,
+    /// though the renderer draws the closed polyline as one run of five points.
+    #[test]
+    fn a_fence_along_a_blocks_polyline_side_selects_it() {
+        let at = |x, y| cadcraft_geom::PolyVertex::new(Vec2::new(x, y));
+        let rectangle = cadcraft_doc::LwPolyline {
+            vertices: vec![at(0.0, 0.0), at(10.0, 0.0), at(10.0, 5.0), at(0.0, 5.0)],
+            closed: true,
+            const_width: 0.0,
+            elevation: 0.0,
+            plinegen: false,
+        };
+        let block = block_of("rectangle", vec![EntityKind::LwPolyline(rectangle)]);
+        // At (30, 40), a quarter turn and scaled 2: the side from (0,0) to (10,0) runs from
+        // (30,40) to (30,60).
+        let insert = insert_of("rectangle", (30.0, 40.0), 2.0, std::f64::consts::FRAC_PI_2);
+        assert_eq!(block_fence_hits(&block, &insert, [(30.0, 45.0), (30.0, 55.0)], &[]), 1, "along the drawn side");
+        assert_eq!(block_fence_hits(&block, &insert, [(29.0, 45.0), (29.0, 55.0)], &[]), 0, "beside it");
+    }
+
+    #[test]
+    fn a_fence_along_a_blocks_ray_or_xline_selects_only_the_drawn_part() {
+        let axis = RayLine { base: Vec3::ZERO, dir: Vec3::new(1.0, 0.0, 0.0) };
+        for (entity, behind) in [(EntityKind::Ray(axis.clone()), false), (EntityKind::XLine(axis), true)] {
+            // Give the block finite bounds on both sides of the base without crossing the fence.
+            let block = block_of("axis", vec![entity, line((-10.0, -1.0), (10.0, -1.0)), line((-10.0, 1.0), (10.0, 1.0))]);
+            let mut d = Drawing::new_metric();
+            d.blocks.insert(block.name.clone(), std::sync::Arc::new(block));
+            let insert = insert_of("axis", (30.0, 40.0), 2.0, std::f64::consts::FRAC_PI_2);
+            let handle = d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+            let ahead = [Vec2::new(30.0, 42.0), Vec2::new(30.0, 48.0)];
+            let back = [Vec2::new(30.0, 32.0), Vec2::new(30.0, 38.0)];
+            assert!(select_fence_crossings_in(&d, &Space::Model, &[], &ahead).is_empty());
+            assert_eq!(select_fence(&d, &Space::Model, &ahead), vec![handle]);
+            assert_eq!(select_fence(&d, &Space::Model, &back).contains(&handle), behind);
+            assert_eq!(fence_hits_in(&d, [(30.001, 42.0), (30.001, 48.0)], &[]), 0, "a parallel miss");
+        }
+    }
+
+    #[test]
+    fn fence_follows_a_quarter_turned_block_edge() {
+        let block = block_of("edge", vec![line((0.0, 0.0), (10.0, 0.0))]);
+        let insert = insert_of("edge", (0.0, 0.0), 1.0, std::f64::consts::FRAC_PI_2);
+        assert_eq!(block_fence_hits(&block, &insert, [(0.0, 2.0), (0.0, 8.0)], &[]), 1);
+        assert_eq!(block_fence_hits(&block, &insert, [(1e-8, 2.0), (1e-8, 8.0)], &[]), 0);
+        let shifted_edge = block_of("edge", vec![line((30.0, 0.0), (40.0, 0.0))]);
+        assert_eq!(block_fence_hits(&shifted_edge, &insert, [(0.0, 32.0), (0.0, 38.0)], &[]), 1);
+    }
+
+    #[test]
+    fn fence_distinguishes_parallel_misses_on_translated_rotated_blocks() {
+        let block = block_of("edge", vec![line((0.0, 0.0), (10.0, 0.0))]);
+        let y = 1e12;
+        let mut insert = insert_of("edge", (0.0, y), 1.0, std::f64::consts::FRAC_PI_2);
+        assert_eq!(block_fence_hits(&block, &insert, [(0.0, y + 2.0), (0.0, y + 8.0)], &[]), 1);
+        assert_eq!(block_fence_hits(&block, &insert, [(1e-5, y + 2.0), (1e-5, y + 8.0)], &[]), 0);
+        insert.cols = 2;
+        insert.col_spacing = 40.0;
+        assert_eq!(block_fence_hits(&block, &insert, [(0.0, y + 42.0), (0.0, y + 48.0)], &[]), 1);
+    }
+
+    #[test]
+    fn fence_follows_a_quarter_turn_composed_from_nested_rotations() {
+        let angle = std::f64::consts::FRAC_PI_4;
+        let mut d = Drawing::new_metric();
+        let edge = block_of("edge", vec![line((0.0, 0.0), (10.0, 0.0))]);
+        let inner = EntityKind::Insert(insert_of("edge", (3.0, 3.0), 1.0, angle));
+        let outer = block_of("outer", vec![inner]);
+        for block in [edge, outer] {
+            d.blocks.insert(block.name.clone(), std::sync::Arc::new(block));
+        }
+        for y in [0.0, 1e12] {
+            let mut sample = d.clone();
+            let insert = insert_of("outer", (0.0, y), 1.0, angle);
+            sample.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+            assert_eq!(fence_hits_in(&sample, [(0.0, y + 6.0), (0.0, y + 10.0)], &[]), 1);
+            assert_eq!(fence_hits_in(&sample, [(1e-5, y + 6.0), (1e-5, y + 10.0)], &[]), 0);
+        }
+    }
+
+    /// A block's straight edge counts only where it is drawn: a fence along the part an XCLIP
+    /// cuts away, or along a line on a frozen layer, takes nothing.
+    #[test]
+    fn a_fence_along_a_blocks_clipped_or_hidden_edge() {
+        let block = block_of("edge", vec![line((0.0, 0.0), (10.0, 0.0))]);
+        let mut clip = insert_of("edge", (0.0, 0.0), 1.0, 0.0);
+        clip.clip = Some(cadcraft_doc::ClipBoundary::new(vec![Vec2::new(0.0, -1.0), Vec2::new(4.0, 1.0)]));
+        assert_eq!(block_fence_hits(&block, &clip, [(1.0, 0.0), (3.0, 0.0)], &[]), 1, "along the part the clip shows");
+        assert_eq!(block_fence_hits(&block, &clip, [(5.0, 0.0), (9.0, 0.0)], &[]), 0, "along the part it cuts away");
+
+        let mut hidden = cadcraft_doc::Block::new("hidden");
+        let mut on_hidden = Entity::new(Handle(10), line((0.0, 0.0), (10.0, 0.0)));
+        on_hidden.common.layer = "Hidden".into();
+        hidden.entities.push(on_hidden);
+        let insert = insert_of("hidden", (0.0, 0.0), 1.0, 0.0);
+        assert_eq!(block_fence_hits(&hidden, &insert, [(5.0, 0.0), (9.0, 0.0)], &["Hidden"]), 0, "the viewport freezes its layer");
+        assert_eq!(block_fence_hits(&hidden, &insert, [(5.0, 0.0), (9.0, 0.0)], &[]), 1, "drawn where nothing is frozen");
+    }
+
+    /// Decimal coordinates far from the origin are rounded to binary, so a line collinear in the
+    /// drawing is a few units in the last place off the fence. A fence along it takes it; a
+    /// parallel fence 1e-6 away does not.
+    #[test]
+    fn a_fence_along_a_line_with_rounded_coordinates_selects_it() {
+        let along = line((1_000_000.0, 1_000_000.0), (1_000_010.0, 1_000_003.0));
+        assert_eq!(fence_hits(along.clone(), [(1_000_001.0, 1_000_000.3), (1_000_006.0, 1_000_001.8)]), 1, "along it");
+        let beside = [(1_000_001.0, 1_000_000.3 + 1e-6), (1_000_006.0, 1_000_001.8 + 1e-6)];
+        assert_eq!(fence_hits(along, beside), 0, "a nearby parallel miss");
+    }
+
+    /// The same at the sizes drawings have, for a fence between two inner points of a sloped line:
+    /// the points are a few units in the last place off it. A fence 1e-5 beside it does not take it.
+    #[test]
+    fn a_fence_between_two_inner_points_of_a_sloped_line_selects_it() {
+        for (x, y) in [(10_000.0, 10_000.0), (500_000.0, 6_250_000.0)] {
+            let sloped = line((x + 12.345, y + 67.891), (x + 98.765, y + 23.457));
+            let at = |t: f64| (x + 12.345 + 86.42 * t, y + 67.891 - 44.434 * t);
+            for (from, to) in [(0.1, 0.9), (0.23, 0.71), (0.37, 0.64)] {
+                let (a, b) = (at(from), at(to));
+                assert_eq!(fence_hits(sloped.clone(), [a, b]), 1, "along it from {a:?} to {b:?}");
+                assert_eq!(fence_hits(sloped.clone(), [(a.0, a.1 + 1e-5), (b.0, b.1 + 1e-5)]), 0, "beside it at {a:?}");
+            }
+        }
+    }
+
+    /// A point snapped with Nearest is computed as `line.a + (line.b - line.a) * t`, so it
+    /// carries `line.a`'s rounding even when that end is far away. A fence snapped near the
+    /// origin end of a 10,000-long line drawn from its far end still selects the line.
+    #[test]
+    fn a_fence_snapped_near_the_end_of_a_far_drawn_line_selects_it() {
+        let far = (8000.0, 6000.0);
+        let near = (0.0, 0.0);
+        let geometry = Line::new(Vec2::new(far.0, far.1), Vec2::new(near.0, near.1));
+        let fence =
+            [geometry.closest(Vec2::new(1.0075185857112956, 0.7556389392839264)), geometry.closest(Vec2::new(6.565257161982117, 4.92394287148727))];
+        assert_eq!(fence_hits(line(far, near), [(fence[0].x, fence[0].y), (fence[1].x, fence[1].y)]), 1);
+    }
+
+    /// The rounding allowed is across the line only, and comes from the points near the probe:
+    /// far along a long horizontal line, or near the base of a long diagonal whose far end is
+    /// large, a parallel fence 0.001 away still misses. Far from the origin it is a few units in
+    /// the last place of the coordinates: near (1e12, 1e12) a fence 0.005 beside a diagonal
+    /// (about 41 of them) misses, whichever end the line starts from. Coordinates near the
+    /// largest finite value neither make the allowance unlimited nor overflow it. Near the
+    /// smallest, where a unit in the last place is the smallest subnormal and not a part of the
+    /// coordinate, a fence along a line still takes it and one 1e-320 beside it misses; a line a
+    /// few subnormals long is not turned by that unit, so a fence 1e-16 above it misses.
+    #[test]
+    fn the_rounding_allowance_takes_no_separate_parallel_line() {
+        let long = line((0.0, 0.0), (1e12, 0.0));
+        assert_eq!(fence_hits(long.clone(), [(1e12 - 8.0, 0.0), (1e12 - 2.0, 0.0)]), 1, "along it");
+        assert_eq!(fence_hits(long, [(1e12 - 8.0, 0.001), (1e12 - 2.0, 0.001)]), 0, "0.001 above it");
+        let diagonal = line((0.0, 0.0), (1e12, 1e12));
+        assert_eq!(fence_hits(diagonal.clone(), [(2.0, 2.0), (8.0, 8.0)]), 1, "along the diagonal");
+        assert_eq!(fence_hits(diagonal, [(2.0, 2.001), (8.0, 8.001)]), 0, "0.001 above the diagonal");
+        let t = 1e12;
+        for far in [line((t, t), (t + 10.0, t + 10.0)), line((t + 10.0, t + 10.0), (t, t))] {
+            assert_eq!(fence_hits(far.clone(), [(t + 2.0, t + 2.0), (t + 8.0, t + 8.0)]), 1, "along the far diagonal");
+            assert_eq!(fence_hits(far, [(t + 2.0, t + 2.005), (t + 8.0, t + 8.005)]), 0, "0.005 above the far diagonal");
+        }
+        let huge = line((0.0, 0.0), (1e308, 1e308));
+        assert_eq!(fence_hits(huge.clone(), [(2.0, 2.0), (8.0, 8.0)]), 1, "along a line that ends near the largest value");
+        assert_eq!(fence_hits(huge.clone(), [(5e307, 5e307), (7e307, 7e307)]), 1, "along it far out");
+        assert_eq!(fence_hits(huge, [(5e307, 6e307), (7e307, 8e307)]), 0, "a parallel 1e307 away");
+        let s = 1e-308;
+        let tiny = line((0.0, 0.0), (8.0 * s, 3.0 * s));
+        assert_eq!(fence_hits(tiny.clone(), [(0.24 * s, 0.09 * s), (6.0 * s, 2.25 * s)]), 1, "along a line near the smallest values");
+        assert_eq!(fence_hits(tiny, [(0.24 * s, 0.09 * s + 1e-320), (6.0 * s, 2.25 * s + 1e-320)]), 0, "a parallel 1e-320 away");
+        let m = f64::from_bits(1);
+        let short = line((0.0, 0.0), (8.0 * m, 0.0));
+        assert_eq!(fence_hits(short, [(2.0 * m, 1e-16), (6.0 * m, 1e-16)]), 0, "1e-16 above a line 8 subnormals long");
+    }
+
+    /// A direction whose smaller part is subnormal is rounded to a multiple of the smallest
+    /// subnormal, and a long offset multiplies that rounding: a fence along such a line still
+    /// takes it, and one 1e-13 beside it does not. A horizontal or vertical line has no such part, so
+    /// a fence as little as 2^-51 beside a long one misses.
+    #[test]
+    fn a_fence_along_a_line_with_a_subnormal_slope_selects_it() {
+        let (x, y) = (2f64.powi(1023), 3.0 * 2f64.powi(-52));
+        let flat = line((0.0, 0.0), (x, y));
+        assert_eq!(fence_hits(flat.clone(), [(x / 4.0, y / 4.0), (x / 2.0, y / 2.0)]), 1, "along it");
+        assert_eq!(fence_hits(flat, [(x / 4.0, y / 4.0 + 1e-13), (x / 2.0, y / 2.0 + 1e-13)]), 0, "1e-13 beside it");
+        let h = 2f64.powi(-51);
+        assert_eq!(fence_hits(line((0.0, 0.0), (x, 0.0)), [(x / 4.0, h), (x / 2.0, h)]), 0, "above a horizontal line");
+        assert_eq!(fence_hits(line((0.0, 0.0), (0.0, x)), [(h, x / 4.0), (h, x / 2.0)]), 0, "beside a vertical line");
+    }
+
+    /// The direction of a side only a few units in the last place long is uncertain, but that moves
+    /// a point across it only as far as the point is along it: a fence 1000 units beside the short
+    /// first side of a polyline far from the origin misses, and one along it takes the polyline.
+    #[test]
+    fn a_fence_beside_a_side_a_few_units_long_misses() {
+        let (x, unit) = (2f64.powi(32), 2f64.powi(-20));
+        let at = |x, y| cadcraft_geom::PolyVertex::new(Vec2::new(x, y));
+        let pline = cadcraft_doc::LwPolyline {
+            vertices: vec![at(x, 0.0), at(x, 4.0 * unit), at(x - 1.0, 1.0)],
+            closed: false,
+            elevation: 0.0,
+            const_width: 0.0,
+            plinegen: false,
+        };
+        let fence = |x: f64| [(x, unit), (x, 3.0 * unit)];
+        assert_eq!(fence_hits(EntityKind::LwPolyline(pline.clone()), fence(x)), 1, "along it");
+        assert_eq!(fence_hits(EntityKind::LwPolyline(pline), fence(x - 1000.0 * unit)), 0, "beside it");
+    }
+
+    /// The edge of a reference turned a unit off a quarter turn is off the exact axis where it is
+    /// drawn far from the base point: a fence along it as drawn takes the reference.
+    #[test]
+    fn a_fence_along_the_drawn_edge_of_a_nearly_quarter_turned_reference_selects_it() {
+        let block = block_of("edge", vec![line((1e12, 0.0), (1e12 + 10.0, 0.0))]);
+        let insert = insert_of("edge", (0.0, 0.0), 1.0, f64::from_bits(std::f64::consts::FRAC_PI_2.to_bits() + 1));
+        let mut d = Drawing::new_metric();
+        d.blocks.insert(block.name.clone(), std::sync::Arc::new(block));
+        d.add(&Space::Model, Common::default(), EntityKind::Insert(insert)).unwrap();
+        // The edge as the renderer draws it.
+        let e = d.model.iter().next().unwrap();
+        let list = cadcraft_render::build_entities(&d, std::iter::once(&**e), &cadcraft_render::Options::default());
+        let drawn = list.prims.iter().find(|p| p.kind == cadcraft_render::Kind::Polyline).map(|p| list.points(p)).unwrap();
+        let (a, b) = (drawn[0], drawn[drawn.len() - 1]);
+        assert!(a.x.abs() > 1e-5, "the drawn edge is off the axis: {a:?}");
+        let fence = [a + (b - a) * 0.25, a + (b - a) * 0.75].map(|p| (p.x, p.y));
+        assert_eq!(fence_hits_in(&d, fence, &[]), 1, "along the drawn edge");
+        assert_eq!(fence_hits_in(&d, fence.map(|(x, y)| (x + 1e-6, y)), &[]), 0, "beside the drawn edge");
+    }
+
+    /// 16 levels of nested references, with a quarter turn or none, the deepest holding 64 lines,
+    /// still reach the outer block's own edge, drawn after its nested reference, within the
+    /// block-expansion budget.
+    #[test]
+    fn deep_nesting_still_reaches_the_outer_edge() {
+        for turn in [0.0, 90f64.to_radians()] {
+            let mut d = Drawing::new_metric();
+            d.blocks.insert("b0".into(), std::sync::Arc::new(block_of("b0", vec![line((0.0, 0.0), (10.0, 0.0)); 64])));
+            for level in 1..16 {
+                let mut parts = vec![EntityKind::Insert(insert_of(&format!("b{}", level - 1), (0.0, 0.0), 1.0, turn))];
+                if level == 15 {
+                    parts.push(line((0.0, 100.0), (10.0, 100.0)));
+                }
+                d.blocks.insert(format!("b{level}"), std::sync::Arc::new(block_of(&format!("b{level}"), parts)));
+            }
+            d.add(&Space::Model, Common::default(), EntityKind::Insert(insert_of("b15", (0.0, 0.0), 1.0, 0.0))).unwrap();
+            assert_eq!(fence_hits_in(&d, [(2.0, 100.0), (8.0, 100.0)], &[]), 1, "the outer edge, nested turns {turn}");
+        }
+    }
+
+    /// How many objects the two-point `fence` takes in `s`'s model space, and how many it crosses
+    /// (what the editing commands take).
+    fn session_fence(s: &crate::Session, fence: [Vec2; 2]) -> (usize, usize) {
+        let d = s.doc().unwrap();
+        (select_fence(d, &Space::Model, &fence).len(), select_fence_crossings_in(d, &Space::Model, &[], &fence).len())
+    }
+
+    /// A tolerance frame draws its sides straight: a fence along one takes the frame, as it does
+    /// inside a block reference.
+    #[test]
+    fn a_fence_along_a_tolerance_frame_side_selects_it() {
+        let mut s = crate::Session::new();
+        s.execute("tolerance", &serde_json::json!({ "at": [0, 0], "symbol": "position", "tol1": "0.1" })).unwrap();
+        let d = s.doc().unwrap();
+        let e = d.model.iter().next().unwrap();
+        // The frame's left side as the renderer draws it: the vertical drawn segment farthest left.
+        let list = cadcraft_render::build_entities(d, std::iter::once(&**e), &cadcraft_render::Options::default());
+        let segments: Vec<(Vec2, Vec2)> = list
+            .prims
+            .iter()
+            .filter(|p| p.kind == cadcraft_render::Kind::Polyline)
+            .flat_map(|p| list.points(p).windows(2).map(|w| (w[0], w[1])).collect::<Vec<_>>())
+            .collect();
+        let (a, b) = segments
+            .into_iter()
+            .filter(|(a, b)| (a.x - b.x).abs() < 1e-9 && (a.y - b.y).abs() > 1e-3)
+            .min_by(|p, q| p.0.x.total_cmp(&q.0.x))
+            .unwrap();
+        let fence = [a + (b - a) * 0.25, a + (b - a) * 0.75];
+        assert_eq!(session_fence(&s, fence), (1, 0), "along the left side, crossing nothing");
+        assert_eq!(session_fence(&s, fence.map(|p| p - Vec2::new(1e-6, 0.0))).0, 0, "beside it");
+    }
+
+    /// A SOLID draws the sides of its outline: a fence along one takes it, the side back to the
+    /// first corner included, but a fence along a diagonal inside it takes nothing.
+    #[test]
+    fn a_fence_along_a_solid_side_selects_it() {
+        let mut s = crate::Session::new();
+        s.execute("solid", &serde_json::json!({ "points": [[0, 0], [10, 0], [0, 10], [10, 10]] })).unwrap();
+        let v = Vec2::new;
+        assert_eq!(session_fence(&s, [v(2.0, 0.0), v(8.0, 0.0)]), (1, 0), "along the first side");
+        assert_eq!(session_fence(&s, [v(0.0, 8.0), v(0.0, 2.0)]), (1, 0), "along the side back to the first corner");
+        assert_eq!(session_fence(&s, [v(2.0, -1e-6), v(8.0, -1e-6)]).0, 0, "beside a side");
+        assert_eq!(session_fence(&s, [v(2.0, 2.0), v(8.0, 8.0)]).0, 0, "along one diagonal");
+        assert_eq!(session_fence(&s, [v(8.0, 2.0), v(2.0, 8.0)]).0, 0, "along the other");
+    }
+
+    /// A spline multileader with only an arrow point and a landing draws that leader straight: a
+    /// fence along it takes the multileader.
+    #[test]
+    fn a_fence_along_a_two_point_spline_leader_selects_it() {
+        let mut s = crate::Session::new();
+        s.execute("mleader", &serde_json::json!({ "points": [[0, 0], [10, 10]], "leaderType": "spline" })).unwrap();
+        let v = Vec2::new;
+        assert_eq!(session_fence(&s, [v(4.0, 4.0), v(6.0, 6.0)]), (1, 0), "along the leader");
+        assert_eq!(session_fence(&s, [v(4.0, 4.0 + 1e-6), v(6.0, 6.0 + 1e-6)]).0, 0, "beside it");
     }
 
     #[test]
@@ -1672,6 +2400,226 @@ mod tests {
         assert_eq!(select_window(&d, &Space::Model, visible, true), vec![h]);
         assert!(select_window(&d, &Space::Model, hidden, true).is_empty());
     }
+
+    /// A fence along a table border takes the table and one beside it does not; a fence along a
+    /// drawn text stroke takes nothing, as does one on a frozen or hidden table.
+    #[test]
+    fn a_fence_along_a_table_border_selects_it() {
+        let mut s = crate::Session::new();
+        s.execute("table", &serde_json::json!({ "at": [0, 0], "rows": 2, "cols": 2, "cells": [["A1", "B1"], ["C1", "D1"]] })).unwrap();
+        let d = s.doc().unwrap();
+        let e = d.model.iter().find(|e| matches!(e.kind, EntityKind::Table(_))).expect("a table");
+        let EntityKind::Table(t) = &e.kind else { panic!("expected a table") };
+        let g = cadcraft_render::table_geometry(d, t);
+        let horizontal: Vec<&cadcraft_render::TableLine> = g.lines.iter().filter(|l| (l.a.y - l.b.y).abs() < 1e-9).collect();
+        let top = horizontal.iter().max_by(|p, q| p.a.y.total_cmp(&q.a.y)).expect("a top border");
+        let (lo, hi) = (top.a.x.min(top.b.x), top.a.x.max(top.b.x));
+        let y = top.a.y;
+        let fence = [(lo + (hi - lo) * 0.25, y), (lo + (hi - lo) * 0.75, y)];
+        assert_eq!(fence_hits_in(d, fence, &[]), 1, "along the top border");
+        assert_eq!(fence_hits_in(d, fence.map(|(x, y)| (x, y + 1e-6)), &[]), 0, "beside it");
+        // A fence along a straight stroke of the cell text: text is not an edge.
+        let text = g.texts.iter().find(|tx| tx.text == "C1").expect("the C1 text");
+        let layout = cadcraft_render::layout_table_text(d, text);
+        let segment =
+            layout.strokes.iter().flat_map(|s| s.windows(2)).max_by(|a, b| a[0].dist(a[1]).total_cmp(&b[0].dist(b[1]))).expect("a text stroke");
+        let (from, to) = (segment[0], segment[1]);
+        let text_fence = [from + (to - from) * 0.25, from + (to - from) * 0.75];
+        let edges = |sizes: &[f64]| {
+            let mut out = vec![0.0];
+            for s in sizes {
+                out.push(out.last().copied().unwrap_or(0.0) + s);
+            }
+            out
+        };
+        let (xs, ys) = (edges(&t.col_widths), edges(&t.row_heights));
+        let cell = Bounds2::new(
+            Vec2::new(t.insert.x + xs.get(text.col).copied().unwrap_or(0.0), t.insert.y - ys.get(text.row + 1).copied().unwrap_or(0.0)),
+            Vec2::new(t.insert.x + xs.get(text.col + 1).copied().unwrap_or(0.0), t.insert.y - ys.get(text.row).copied().unwrap_or(0.0)),
+        );
+        assert!(cell.contains(text_fence[0]) && cell.contains(text_fence[1]), "the stroke is inside cell ({}, {})", text.row, text.col);
+        assert_eq!(fence_hits_in(d, [(text_fence[0].x, text_fence[0].y), (text_fence[1].x, text_fence[1].y)], &[]), 0, "along the text stroke");
+        let mut hidden = d.clone();
+        hidden.modify_entity(e.handle, |e| e.common.layer = "Hidden".into()).unwrap();
+        assert_eq!(fence_hits_in(&hidden, fence, &["Hidden"]), 0, "its layer is frozen");
+        hidden.modify_entity(e.handle, |e| e.common.visible = false).unwrap();
+        assert_eq!(fence_hits_in(&hidden, fence, &[]), 0, "it is hidden");
+    }
+
+    /// A fence along an OLE object's frame side takes it, one beside it does not, and the
+    /// editing commands' fence, which takes crossings, does not take the side.
+    #[test]
+    fn a_fence_along_an_ole_frame_edge_selects_it() {
+        let tag = |code: i32, value: &str| cadcraft_doc::RawTag { code, value: value.into() };
+        let mut d = Drawing::new_metric();
+        let ole = EntityKind::Unknown(cadcraft_doc::Unknown {
+            dxf_type: "OLE2FRAME".into(),
+            tags: vec![tag(10, "0"), tag(20, "10"), tag(11, "20"), tag(21, "0")],
+            graphics: Vec::new(),
+        });
+        d.add(&Space::Model, Common::default(), ole).unwrap();
+        assert_eq!(fence_hits_in(&d, [(2.0, 0.0), (8.0, 0.0)], &[]), 1, "along the bottom side");
+        assert_eq!(fence_hits_in(&d, [(2.0, 1e-6), (8.0, 1e-6)], &[]), 0, "beside it");
+        let fence = [Vec2::new(2.0, 0.0), Vec2::new(8.0, 0.0)];
+        assert!(select_fence_crossings_in(&d, &Space::Model, &[], &fence).is_empty(), "along is not a crossing");
+    }
+
+    /// An image draws its frame and, without pixels, two diagonals: a fence along either takes
+    /// it, and one beside it does not.
+    #[test]
+    fn a_fence_along_an_image_frame_or_diagonal_selects_it() {
+        for pixels in [false, true] {
+            let mut d = Drawing::new_metric();
+            let image = Image {
+                insert: Vec3::ZERO,
+                u: Vec3::new(1.0, 0.0, 0.0),
+                v: Vec3::new(0.0, 1.0, 0.0),
+                size: Vec2::new(20.0, 20.0),
+                path: if pixels { "a.png".into() } else { "missing.png".into() },
+                ..Default::default()
+            };
+            if pixels {
+                d.rasters.insert("a.png", std::sync::Arc::new(Raster::new(2, 2, vec![255; 16]).unwrap()));
+            }
+            d.add(&Space::Model, Common::default(), EntityKind::Image(image)).unwrap();
+            let frame = [(2.0, 0.0), (8.0, 0.0)];
+            assert_eq!(fence_hits_in(&d, frame, &[]), 1, "along the frame, pixels {pixels}");
+            assert_eq!(fence_hits_in(&d, frame.map(|(x, y)| (x, y + 1e-6)), &[]), 0, "beside the frame, pixels {pixels}");
+            if !pixels {
+                let diagonal = [(6.0, 6.0), (14.0, 14.0)];
+                assert_eq!(fence_hits_in(&d, diagonal, &[]), 1, "along a drawn diagonal");
+                assert_eq!(fence_hits_in(&d, diagonal.map(|(x, y)| (x + 1e-6, y)), &[]), 0, "beside the diagonal");
+            }
+        }
+    }
+
+    /// A clipped image still draws its whole frame: a fence along a frame side the clip cuts away
+    /// takes it, and one beside it does not.
+    #[test]
+    fn a_fence_along_the_frame_of_a_clipped_image_selects_it() {
+        let mut d = Drawing::new_metric();
+        d.rasters.insert("a.png", std::sync::Arc::new(Raster::new(2, 2, vec![255; 16]).unwrap()));
+        let image = Image {
+            insert: Vec3::ZERO,
+            u: Vec3::new(1.0, 0.0, 0.0),
+            v: Vec3::new(0.0, 1.0, 0.0),
+            size: Vec2::new(20.0, 20.0),
+            path: "a.png".into(),
+            clip: vec![Vec2::new(0.0, 0.0), Vec2::new(10.0, 10.0)],
+            clipping: true,
+            ..Default::default()
+        };
+        d.add(&Space::Model, Common::default(), EntityKind::Image(image)).unwrap();
+        assert_eq!(fence_hits_in(&d, [(2.0, 0.0), (8.0, 0.0)], &[]), 1, "along the cut-away bottom side");
+        assert_eq!(fence_hits_in(&d, [(2.0, 1e-6), (8.0, 1e-6)], &[]), 0, "beside it");
+    }
+
+    /// A fence along a ray or xline takes only the drawn part: behind a ray's base or touching it
+    /// at one point takes nothing, a fence across an xline's base takes it, and so does one
+    /// along a sloped xline far from its base.
+    #[test]
+    fn a_fence_along_a_ray_or_xline_selects_only_what_is_drawn() {
+        let of = |r: RayLine, make: fn(RayLine) -> EntityKind| {
+            let mut d = Drawing::new_metric();
+            d.add(&Space::Model, Common::default(), make(r)).unwrap();
+            d
+        };
+        let line = RayLine { base: Vec3::ZERO, dir: Vec3::new(1.0, 0.0, 0.0) };
+        let ray = of(line.clone(), EntityKind::Ray);
+        assert_eq!(fence_hits_in(&ray, [(2.0, 0.0), (8.0, 0.0)], &[]), 1, "along the ray");
+        assert_eq!(fence_hits_in(&ray, [(2.0, 1e-6), (8.0, 1e-6)], &[]), 0, "beside it");
+        assert_eq!(fence_hits_in(&ray, [(-8.0, 0.0), (-2.0, 0.0)], &[]), 0, "behind its start");
+        assert_eq!(fence_hits_in(&ray, [(-5.0, 0.0), (0.0, 0.0)], &[]), 0, "only its start in common");
+        assert_eq!(fence_hits_in(&ray, [(5.0, -1.0), (5.0, 1.0)], &[]), 1, "across it");
+        let xline = of(line.clone(), EntityKind::XLine);
+        assert_eq!(fence_hits_in(&xline, [(2.0, 0.0), (8.0, 0.0)], &[]), 1, "along it ahead of the base");
+        assert_eq!(fence_hits_in(&xline, [(-8.0, 0.0), (-2.0, 0.0)], &[]), 1, "along it behind the base");
+        assert_eq!(fence_hits_in(&xline, [(-8.0, 0.0), (8.0, 0.0)], &[]), 1, "through the base point");
+        assert_eq!(fence_hits_in(&xline, [(2.0, 1e-6), (8.0, 1e-6)], &[]), 0, "beside it");
+        assert_eq!(fence_hits_in(&xline, [(0.0, -1.0), (0.0, 1.0)], &[]), 1, "across the base point");
+        for d in [&ray, &xline] {
+            let fence = [Vec2::new(2.0, 0.0), Vec2::new(8.0, 0.0)];
+            assert!(select_fence_crossings_in(d, &Space::Model, &[], &fence).is_empty(), "along is not a crossing");
+        }
+        let base = Vec2::new(500_000.0, 6_250_000.0);
+        let far = RayLine { base: Vec3::new(base.x, base.y, 0.0), dir: Vec3::new(3.0, 1.0, 0.0) };
+        let far_xline = of(far, EntityKind::XLine);
+        let at = |t: f64| base + Vec2::new(3.0, 1.0) * t;
+        let fence = [(at(316.0).x, at(316.0).y), (at(632.0).x, at(632.0).y)];
+        assert_eq!(fence_hits_in(&far_xline, fence, &[]), 1, "along a sloped xline far from its base");
+        let n = Vec2::new(-1.0, 3.0).normalized() * 1e-6;
+        assert_eq!(fence_hits_in(&far_xline, fence.map(|(x, y)| (x + n.x, y + n.y)), &[]), 0, "beside it");
+    }
+
+    /// A pattern hatch of the square `lo`..`hi`, as ANSI31 draws it.
+    fn ansi31_square(lo: f64, hi: f64) -> Drawing {
+        let vertices = [(lo, lo), (hi, lo), (hi, hi), (lo, hi)].iter().map(|&(x, y)| cadcraft_geom::PolyVertex::new(Vec2::new(x, y))).collect();
+        let hatch = Hatch {
+            pattern: "ANSI31".into(),
+            solid: false,
+            loops: vec![HatchLoop { vertices, outer: true, boundary_flags: None, sources: Vec::new() }],
+            scale: 1.0,
+            angle: 0.0,
+            associative: false,
+            style: 0,
+            elevation: 0.0,
+            gradient: None,
+            origin: Vec2::ZERO,
+            background: None,
+            pattern_lines: Vec::new(),
+            pixel_size: None,
+        };
+        let mut d = Drawing::new_metric();
+        d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch)).unwrap();
+        d
+    }
+
+    /// The polylines a build of the only object in `d` draws.
+    fn drawn(d: &Drawing, fill: bool) -> Vec<Vec<Vec2>> {
+        let e = d.model.iter().next().unwrap();
+        let list = cadcraft_render::build_entities(
+            d,
+            std::iter::once(&**e),
+            &cadcraft_render::Options { tolerance: 0.005, text: false, fill, ..Default::default() },
+        );
+        list.prims.iter().map(|p| list.points(p).to_vec()).collect()
+    }
+
+    /// A fence along a hatch's pattern stroke takes the hatch, one between two strokes does not,
+    /// and one along the boundary does.
+    #[test]
+    fn a_fence_along_a_hatch_pattern_line_selects_it() {
+        let d = ansi31_square(0.0, 10.0);
+        let strokes: Vec<Vec<Vec2>> = drawn(&d, false).into_iter().filter(|p| p.len() >= 2).collect();
+        let longest = strokes
+            .iter()
+            .max_by(|p, q| {
+                let len = |s: &&Vec<Vec2>| s.first().zip(s.last()).map_or(0.0, |(a, b)| a.dist(*b));
+                len(p).total_cmp(&len(q))
+            })
+            .expect("a pattern stroke");
+        let (p0, p1) = (longest[0], longest[longest.len() - 1]);
+        let dir = (p1 - p0).normalized();
+        let normal = Vec2::new(-dir.y, dir.x);
+        let (from, to) = (p0 + (p1 - p0) * 0.25, p0 + (p1 - p0) * 0.75);
+        assert_eq!(fence_hits_in(&d, [(from.x, from.y), (to.x, to.y)], &[]), 1, "along a pattern stroke");
+        let beside = [(from.x + normal.x * 1e-6, from.y + normal.y * 1e-6), (to.x + normal.x * 1e-6, to.y + normal.y * 1e-6)];
+        assert_eq!(fence_hits_in(&d, beside, &[]), 0, "beside it");
+        assert!(select_fence_crossings_in(&d, &Space::Model, &[], &[from, to]).is_empty(), "along is not a crossing");
+        let c0 = normal.dot(p0);
+        let next = strokes
+            .iter()
+            .filter_map(|s| {
+                let c = normal.dot(s[0]);
+                ((c - c0).abs() > 1e-9).then_some(c)
+            })
+            .min_by(|p, q| (p - c0).abs().total_cmp(&(q - c0).abs()))
+            .expect("a neighbouring stroke");
+        let mid = (from + to) / 2.0 + normal * ((next - c0) / 2.0);
+        let half = (to - from) / 2.0;
+        assert_eq!(fence_hits_in(&d, [(mid.x - half.x, mid.y - half.y), (mid.x + half.x, mid.y + half.y)], &[]), 0, "between two strokes");
+        assert_eq!(fence_hits_in(&d, [(2.0, 0.0), (8.0, 0.0)], &[]), 1, "along the boundary");
+    }
 }
 
 #[cfg(test)]
@@ -1751,6 +2699,7 @@ mod hatch_pattern_pick_tests {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         };
         d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch)).unwrap();
         d
@@ -1789,6 +2738,7 @@ mod hatch_pattern_pick_tests {
             origin: Vec2::ZERO,
             background: None,
             pattern_lines: Vec::new(),
+            pixel_size: None,
         };
         d.add(&Space::Model, Common::default(), EntityKind::Hatch(hatch)).unwrap();
         d

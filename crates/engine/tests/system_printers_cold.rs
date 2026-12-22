@@ -17,10 +17,7 @@ fn printer(name: &str, papers: &[(&str, f64, f64)]) -> PlotterConfig {
     PlotterConfig {
         name: name.into(),
         default_paper: papers[0].0.into(),
-        papers: papers
-            .iter()
-            .map(|(n, w, h)| DevicePaper { native_key: None, name: (*n).into(), width: *w, height: *h, margins: [5.0; 4] })
-            .collect(),
+        papers: papers.iter().map(|(n, w, h)| DevicePaper { name: (*n).into(), width: *w, height: *h, margins: [5.0; 4] }).collect(),
         system: true,
         ..PlotterConfig::default()
     }
@@ -58,7 +55,7 @@ fn commands_naming_a_printer_wait_for_the_listing_under_way() {
     // A user device named like a system printer, kept before anything is listed.
     let user = PlotterConfig {
         name: "Office".into(),
-        papers: vec![DevicePaper { native_key: None, name: "A4".into(), width: 210.0, height: 297.0, margins: [5.0; 4] }],
+        papers: vec![DevicePaper { name: "A4".into(), width: 210.0, height: 297.0, margins: [5.0; 4] }],
         ..PlotterConfig::default()
     };
     let file = cadcraft_doc::plotter_file_name("Office").unwrap();
