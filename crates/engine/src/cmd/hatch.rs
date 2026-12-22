@@ -1320,11 +1320,13 @@ struct HatchM {
     settings: HatchSettings,
     /// Loops by picked point (one hatch each when separate).
     loops: Vec<Vec<HatchLoop>>,
-    /// Boundary objects selected so far, in pick order (at most [`pick::MAX_PICKS`]): separate
-    /// LINEs close a boundary only together, so their loops are traced from all of them.
+    /// Boundary objects selected so far, in pick order: separate LINEs close a boundary only
+    /// together, so their loops are traced from all of them.
     objects: Vec<Handle>,
     /// The same objects, to find one picked again.
     object_set: HashSet<Handle>,
+    /// How many of them are open curves (at most [`MAX_OPEN_CURVES`]).
+    open_curves: usize,
     /// The loops of `objects` ([`boundary_loops`]).
     object_loops: Vec<HatchLoop>,
     asking: Option<HatchAsk>,
@@ -1345,6 +1347,7 @@ impl HatchM {
             loops: Vec::new(),
             objects: Vec::new(),
             object_set: HashSet::new(),
+            open_curves: 0,
             object_loops: Vec::new(),
             asking: None,
             properties: false,
@@ -1359,26 +1362,28 @@ impl HatchM {
             s.last_used.hatch_select = selecting;
         }
     }
-    /// Add selected objects to the boundary objects, up to [`pick::MAX_PICKS`] in all; the number
-    /// of them that can bound a hatch, and whether some were left out at the limit.
-    fn add_objects(&mut self, s: &Session, hs: &[Handle]) -> Result<(usize, bool)> {
+    /// Add selected objects to the boundary objects: every closed one, and open curves up to
+    /// [`MAX_OPEN_CURVES`] in all. The number of them taken, and how many open curves were left
+    /// out at the limit.
+    fn add_objects(&mut self, s: &Session, hs: &[Handle]) -> Result<(usize, usize)> {
         let d = s.doc()?;
-        let (mut taken, mut full) = (0, false);
+        let (mut taken, mut left_out) = (0, 0);
         for h in hs {
-            if d.entity(*h).is_some_and(|e| boundary_object(d, e)) {
-                if self.object_set.contains(h) {
-                    taken += 1;
-                } else if self.objects.len() < pick::MAX_PICKS {
-                    taken += 1;
-                    self.object_set.insert(*h);
-                    self.objects.push(*h);
-                } else {
-                    full = true;
-                }
+            let Some(e) = d.entity(*h).filter(|e| boundary_object(d, e)) else { continue };
+            let open = closed_loop(d, e).is_none();
+            if self.object_set.contains(h) {
+                taken += 1;
+            } else if !open || self.open_curves < MAX_OPEN_CURVES {
+                taken += 1;
+                self.open_curves += usize::from(open);
+                self.object_set.insert(*h);
+                self.objects.push(*h);
+            } else {
+                left_out += 1;
             }
         }
         self.object_loops = boundary_loops(d, &self.objects)?.0;
-        Ok((taken, full))
+        Ok((taken, left_out))
     }
     fn finish(&mut self, s: &mut Session) -> Result<Step> {
         let mut groups = std::mem::take(&mut self.loops);
@@ -1621,9 +1626,9 @@ impl Interactive for HatchM {
             Input::Pick(hs) => {
                 // Loops are traced from every object selected so far: the four LINEs of a
                 // rectangle are picked one at a time and close the boundary together.
-                let (taken, full) = self.add_objects(s, &hs)?;
-                if full {
-                    s.echo(format!("At most {} boundary objects; the others are left out.", pick::MAX_PICKS));
+                let (taken, left_out) = self.add_objects(s, &hs)?;
+                if left_out > 0 {
+                    s.echo(format!("At most {MAX_OPEN_CURVES} open curves trace boundaries together; {left_out} more are left out."));
                 }
                 s.echo(match (taken, self.object_loops.len()) {
                     (0, _) => "No closed boundary objects selected.".to_string(),
@@ -1640,6 +1645,7 @@ impl Interactive for HatchM {
                         self.loops.clear();
                         self.objects.clear();
                         self.object_set.clear();
+                        self.open_curves = 0;
                         self.object_loops.clear();
                     }
                     "Pattern" | "seTtings" => {
@@ -2514,7 +2520,34 @@ mod tests {
         s.cmdline("-hatch").unwrap();
         s.cmdline("S").unwrap();
         s.input(Input::Pick(lines)).unwrap();
-        assert!(s.log.iter().any(|l| l.contains("the others are left out")), "{:?}", s.log);
+        assert!(s.log.iter().any(|l| l.contains("more are left out")), "{:?}", s.log);
+    }
+
+    /// Review of #3916: closed objects don't count toward the open-curve limit at Select objects:
+    /// with that many circles picked first, a square of LINEs still closes.
+    #[test]
+    fn closed_objects_do_not_count_toward_the_open_curve_limit() {
+        let mut s = Session::new();
+        for i in 0..MAX_OPEN_CURVES {
+            s.execute("circle", &json!({ "center": [100.0 + 3.0 * i as f64, 0], "radius": 1 })).unwrap();
+        }
+        let circles = s.doc().unwrap().model.handles();
+        let lines = line_rect(&mut s, [-20.0, 0.0], [-10.0, 10.0]);
+        s.cmdline("-hatch").unwrap();
+        s.cmdline("S").unwrap();
+        s.input(Input::Pick(circles)).unwrap();
+        s.input(Input::Pick(lines.clone())).unwrap();
+        assert!(!s.log.iter().any(|l| l.contains("left out")), "{:?}", s.log);
+        s.input(Input::Enter).unwrap();
+        let (_, h) = only_hatch(&s);
+        assert!(
+            h.loops.iter().any(|l| {
+                let mut src = l.sources.clone();
+                src.sort_unstable();
+                src == lines
+            }),
+            "the square is hatched"
+        );
     }
 
     /// Review of #3916: HATCHEDIT's add Object takes a figure's lines picked one at a time, and its

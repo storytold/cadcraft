@@ -23,8 +23,9 @@ const MAX_EDITED: usize = 10_000;
 /// Upper bound on loops looked up when linking hatches to boundary objects in one call (each
 /// lookup scans the hatch's space), and on the loops of a hatch split into separate hatches.
 const MAX_LOOPS: usize = 2000;
-/// Most objects interactive add Object collects before they close a boundary.
-const MAX_ADDED_OBJECTS: usize = super::pick::MAX_PICKS;
+/// Most open curves interactive add Object collects before they close a boundary (closed objects
+/// are not counted).
+const MAX_ADDED_OPEN: usize = super::MAX_OPEN_CURVES;
 
 fn hatches(s: &Session, p: &Value) -> Result<Vec<Handle>> {
     let hs = targets(s, p)?;
@@ -734,24 +735,26 @@ impl Interactive for HatchEditM {
             }
             (Ask::AddPoint, Input::Point(p)) => self.apply(s, json!({ "addPoints": [[p.x, p.y]] })),
             (Ask::AddObject, Input::Pick(hs)) => {
-                let (used, full) = {
+                let (used, left_out) = {
                     let d = s.doc()?;
                     let mut have: HashSet<Handle> = self.added.iter().copied().collect();
-                    let mut full = false;
+                    let mut open = self.added.iter().filter(|h| d.entity(**h).is_some_and(|e| closed_loop(d, e).is_none())).count();
+                    let mut left_out = 0;
                     for h in hs {
-                        if !have.contains(&h) && d.entity(h).is_some_and(|e| boundary_object(d, e)) {
-                            if self.added.len() < MAX_ADDED_OBJECTS {
-                                have.insert(h);
-                                self.added.push(h);
-                            } else {
-                                full = true;
-                            }
+                        let Some(e) = d.entity(h).filter(|e| !have.contains(&h) && boundary_object(d, e)) else { continue };
+                        let is_open = closed_loop(d, e).is_none();
+                        if !is_open || open < MAX_ADDED_OPEN {
+                            open += usize::from(is_open);
+                            have.insert(h);
+                            self.added.push(h);
+                        } else {
+                            left_out += 1;
                         }
                     }
-                    (boundary_loops(d, &self.added)?.1, full)
+                    (boundary_loops(d, &self.added)?.1, left_out)
                 };
-                if full {
-                    s.echo(format!("At most {MAX_ADDED_OBJECTS} boundary objects; the others are left out."));
+                if left_out > 0 {
+                    s.echo(format!("At most {MAX_ADDED_OPEN} open curves trace boundaries together; {left_out} more are left out."));
                 }
                 // Added once every object picked so far is part of a boundary.
                 if !self.added.is_empty() && self.added.iter().all(|h| used.contains(h)) {

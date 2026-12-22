@@ -806,7 +806,9 @@ pub const MAX_OUTLINES: usize = 4096;
 
 /// [`outline_edges`] for every separate group of curves that encloses an area (a rectangle
 /// drawn as four lines and a triangle drawn as three): one counter-clockwise outline each, with
-/// the input polyline of each edge. Curves that enclose nothing are left out.
+/// the input polyline of each edge. Curves that enclose nothing are left out. At most
+/// [`MAX_OUTLINES`] groups are traced; a caller that can pass more must limit its input (HATCH
+/// traces at most 1000 open curves, so fewer groups than that).
 pub fn outlines_edges(polys: &[Vec<Vec2>], tol: f64, gap: f64) -> Vec<(Vec<Vec2>, Vec<Option<usize>>)> {
     let Some(g) = build_gap(polys, tol, gap) else { return Vec::new() };
     let core = prune(&g);
