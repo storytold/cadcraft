@@ -972,6 +972,74 @@ fn mtext_contents_write_the_diameter_sign_as_a_code() {
 }
 
 #[test]
+fn short_dimension_justification_stays_on_its_side_and_inside() {
+    let d12 = lin((0.0, 0.0), (1.2, 0.0), (0.6, 1.0), 0.0);
+    let left = dimension_geometry(
+        &d12,
+        &st_with(|s| {
+            s.text_inside = true;
+            s.text_just = 1;
+        }),
+        1.0,
+    );
+    let center = dimension_geometry(
+        &d12,
+        &st_with(|s| {
+            s.text_inside = true;
+            s.text_just = 0;
+        }),
+        1.0,
+    );
+    let right = dimension_geometry(
+        &d12,
+        &st_with(|s| {
+            s.text_inside = true;
+            s.text_just = 2;
+        }),
+        1.0,
+    );
+    let (lb, rb) = (bbox(&left.text), bbox(&right.text));
+    assert!(left.text_pos.x < 0.6 && lb.min.x >= -1e-9 && lb.max.x <= 1.2 + 1e-9, "left: {:?} {lb:?}", left.text_pos);
+    assert!(right.text_pos.x > 0.6 && rb.min.x >= -1e-9 && rb.max.x <= 1.2 + 1e-9, "right: {:?} {rb:?}", right.text_pos);
+    assert!(left.text_pos.x < center.text_pos.x && center.text_pos.x < right.text_pos.x);
+
+    let d10 = lin((0.0, 0.0), (1.0, 0.0), (0.5, 1.0), 0.0);
+    let l10 = dimension_geometry(
+        &d10,
+        &st_with(|s| {
+            s.text_inside = true;
+            s.text_just = 1;
+        }),
+        1.0,
+    );
+    let r10 = dimension_geometry(
+        &d10,
+        &st_with(|s| {
+            s.text_inside = true;
+            s.text_just = 2;
+        }),
+        1.0,
+    );
+    assert!(l10.text_pos.x >= 0.0 && l10.text_pos.x <= 0.5 + 1e-9, "{:?}", l10.text_pos);
+    assert!(r10.text_pos.x >= 0.5 - 1e-9 && r10.text_pos.x <= 1.0, "{:?}", r10.text_pos);
+    assert!(l10.text_pos.x <= r10.text_pos.x + 1e-9);
+
+    let d50 = lin((0.0, 0.0), (5.0, 0.0), (2.5, 1.0), 0.0);
+    for just in [1, 2] {
+        let g = dimension_geometry(
+            &d50,
+            &st_with(|s| {
+                s.text_inside = true;
+                s.text_height = 2.5;
+                s.text_just = just;
+            }),
+            1.0,
+        );
+        assert!((g.text_pos.x - 2.5).abs() < 1e-9, "just={just}: {:?}", g.text_pos);
+    }
+}
+
+#[test]
 fn dimtmove_2_turned_split_text_rows_stay_apart() {
     // #2513 review: `\X` text moved off the line by DIMTMOVE 2 and turned a quarter turn, so its
     // rows run across the dimension line. The row above keeps its distance; the row below must

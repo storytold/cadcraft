@@ -565,6 +565,23 @@ pub(super) fn entity_with_table_budget(
     Some((c, k))
 }
 
+/// The groups of another program's table from its `AcDbTable` subclass on, without extended data,
+/// when they can be written back as they are: none holds a handle or names an object other than
+/// the table style (342) and the block record (343), which the writer points at its own. A table
+/// with a field or a block in a cell names one (a pointer group), and is written from the model
+/// instead.
+fn keepable_table_groups(tags: &[Tag]) -> Option<Vec<RawTag>> {
+    let start = tags.iter().position(|x| x.code == 100 && x.str() == "AcDbTable")? + 1;
+    let tail = tags.get(start..).unwrap_or(&[]);
+    let end = tail.iter().position(|x| x.code >= 1000).unwrap_or(tail.len());
+    let groups = tail.get(..end).unwrap_or(&[]);
+    // Subclass markers inside the range mean a layout this does not know.
+    // Handles (5, 105), pointers (the file's own classification, but for 342/343) and anything
+    // negative are not written back as read.
+    let pointer = |c: i32| c < 0 || matches!(c, 5 | 105) || (crate::dxf_raw::is_pointer(c) && c != 342 && c != 343);
+    (!groups.iter().any(|x| x.code == 100 || pointer(x.code))).then(|| groups.iter().map(|x| RawTag { code: x.code, value: x.str() }).collect())
+}
+
 /// An ACAD_TABLE entity: sizes, cell texts and merges (DXF Reference), plus CADCraft's
 /// title/header flags, text height and style name from xdata when present.
 pub(super) fn acad_table(tags: &[Tag], table_cells_left: &mut usize) -> Table {
@@ -731,6 +748,11 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
         }
         ("DIMENSION", EntityKind::Dimension(dm)) => {
             dm.overrides = crate::dxf_ext::read_dstyle(tags, &rx.styles, &rx.brs, &rx.ltypes);
+            if dm.overrides.get("textInside") == Some(&serde_json::Value::Bool(true))
+                && let Some(before) = crate::dxf_ext::read_text_inside_before(tags)
+            {
+                dm.overrides.insert(cadcraft_doc::Dimension::TEXT_INSIDE_BEFORE.into(), before);
+            }
             dm.assoc = crate::dxf_ext::read_assoc(tags);
             if let Some(center) = crate::dxf_ext::read_arclen(tags) {
                 dm.kind = DimKind::ArcLength;
@@ -755,10 +777,16 @@ pub(super) fn entity_extras(kind: &str, tags: &[Tag], h: Handle, k: &mut EntityK
             let t = T(tags);
             if let Some(b) = t.s(2) {
                 rx.table_blocks.insert(b.to_ascii_uppercase());
+                *rx.table_block_claims.entry(b.to_ascii_uppercase()).or_default() += 1;
             }
             let ours = crate::dxf_ext::xdata(tags, crate::dxf_ext::APP).iter().any(|t| t.code == 1000 && t.str() == "TABLE");
             if !ours {
                 rx.table_style_fix.push((h, t.s(342).map(|sh| sh.trim().to_ascii_uppercase()).unwrap_or_default()));
+                if let (Some(b), Some(groups)) = (t.s(2), keepable_table_groups(tags)) {
+                    let b = b.to_ascii_uppercase();
+                    *rx.table_keep_blocks.entry(b.clone()).or_default() += 1;
+                    rx.table_keep.push((h, b, groups));
+                }
             }
         }
         // Keyed by the handle the entity was given, so an IMAGE whose repeated handle was

@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use super::super::helpers::v3;
 use super::super::machines::{SelOutcome, SelectPhase};
 use super::super::{CommandSpec, bad, bool_or, point_param, point_req, size_param, str_param, targets};
-use super::{DimText, add_dim, circle_at, circle_of, dim, dims_of};
+use super::{DimText, add_dim, circle_at, dim, dims_of, home_text_inside, radial_of};
 
 use crate::{Accept, Input, Interactive, Prompt, Result, Session, Step};
 
@@ -29,7 +29,7 @@ pub(super) fn specs() -> Vec<CommandSpec> {
         CommandSpec::new("dimjogged", "Jogged", run_jogged)
             .menu(&["Dimension", "Jogged"])
             .alias(&["djo", "jog"])
-            .params("{handle (arc or circle), centerOverride: [x,y], at: [x,y] (dimension line location), jog?: [x,y], text?}")
+            .params("{handle (arc, circle or polyline), point?: [x,y], centerOverride: [x,y], at: [x,y] (dimension line location), jog?: [x,y], text?}")
             .interactive(|_| Ok(Box::new(JoggedM::default()))),
         CommandSpec::new("dimjogline", "Jogged Linear", run_jogline)
             .menu(&["Dimension", "Jogged Linear"])
@@ -107,6 +107,7 @@ fn run_dimedit(s: &mut Session, p: &Value) -> Result<Value> {
             dm.user_text_pos = false;
             dm.text_rotation = 0.0;
             dm.overrides.remove("textJust");
+            home_text_inside(dm);
             true
         })?,
         "new" => {
@@ -296,7 +297,7 @@ fn jogged_kind(s: &Session, c: Vec2, r: f64, center: Vec2, at: Vec2, jog: Option
 
 fn run_jogged(s: &mut Session, p: &Value) -> Result<Value> {
     let h = targets(s, p)?.first().copied().ok_or_else(|| bad("dimjogged", "`handle` of an arc or circle is required"))?;
-    let (c, r) = circle_of(s, h).ok_or_else(|| bad("dimjogged", "object is not a circle or arc"))?;
+    let (c, r) = radial_of(s, h, point_param(p, "point")).ok_or_else(|| bad("dimjogged", "object is not a circle or arc"))?;
     let center = point_req("dimjogged", p, "centerOverride")?;
     let at = point_req("dimjogged", p, "at")?;
     let k = jogged_kind(s, c, r, center, at, point_param(p, "jog"), str_param(p, "text").unwrap_or(""))
